@@ -53,6 +53,27 @@ public enum StrengthPool
     Slow = 2,
 }
 
+/// <summary>The real acts of the game, each wired to what it costs: the class
+/// its metabolic watts split by, the force it demands from each group, and the
+/// metabolic effort it bills.</summary>
+public enum ActKind
+{
+    Walk,
+    Run,
+    LoadedMarch,
+    StairsUp,
+    StairsDown,
+    LadderClimb,
+    PushCart,
+    OneHandCarry,
+    FarmersCarry,
+    SuitcaseCarry,
+    LoadedCarriage,
+    ChopAndDig,
+    Strike,
+    FightingGuard,
+}
+
 /// <summary>
 /// The energy system — pure model, no engine or I/O dependencies.
 ///
@@ -224,6 +245,144 @@ public static class Energy
             MuscleGroup.Arms => ArmsPct,
             _ => TrunkPct,
         };
+    }
+
+    // --- the real acts, mapped
+
+    /// <summary>Which act class an act's metabolic watts split by.</summary>
+    public static ActClass ActClassFor(ActKind Act) => Act switch
+    {
+        ActKind.Walk => ActClass.Locomotion,
+        ActKind.Run => ActClass.Locomotion,
+        ActKind.LoadedMarch => ActClass.Locomotion,
+        ActKind.StairsUp => ActClass.Locomotion,
+        ActKind.StairsDown => ActClass.Locomotion,
+        ActKind.LadderClimb => ActClass.Locomotion,
+        ActKind.PushCart => ActClass.Hauling,
+        ActKind.ChopAndDig => ActClass.Hauling,
+        ActKind.LoadedCarriage => ActClass.Hauling,
+        ActKind.OneHandCarry => ActClass.HandCarry,
+        ActKind.FarmersCarry => ActClass.HandCarry,
+        ActKind.SuitcaseCarry => ActClass.Hauling,
+        ActKind.Strike => ActClass.Combat,
+        _ => ActClass.Combat,
+    };
+
+    /// <summary>The design's demand kind behind an act, per group. The strike is
+    /// three rows in the design's table — legs 50, trunk 50, arms 60 — because a
+    /// strike recruits the whole kinetic chain, so it is answered per group
+    /// rather than by one row.</summary>
+    public static DemandKind DemandKindFor(ActKind Act, MuscleGroup Group)
+        => Act switch
+        {
+            ActKind.Walk => DemandKind.LevelWalk,
+            ActKind.Run => DemandKind.SteepGrade15Pct,
+            ActKind.LoadedMarch => DemandKind.LoadedMarch25Kg,
+            ActKind.StairsUp => DemandKind.StairsUp,
+            ActKind.StairsDown => DemandKind.StairsDown,
+            ActKind.LadderClimb => Group == MuscleGroup.Arms
+                ? DemandKind.LadderUp : DemandKind.LadderUp,
+            ActKind.PushCart => DemandKind.PushCart23Kg,
+            ActKind.OneHandCarry => DemandKind.OneHandCarry20Kg,
+            ActKind.FarmersCarry => DemandKind.FarmersCarry25Kg,
+            ActKind.SuitcaseCarry => DemandKind.SuitcaseCarry25Kg,
+            ActKind.LoadedCarriage => DemandKind.LoadedCarriage,
+            ActKind.ChopAndDig => DemandKind.ChoppingAndDigging,
+            ActKind.Strike => Group switch
+            {
+                MuscleGroup.Arms => DemandKind.CombatStrikeArms,
+                MuscleGroup.Trunk => DemandKind.CombatStrike,
+                _ => DemandKind.CombatStrike,
+            },
+            _ => Group switch
+            {
+                MuscleGroup.Arms => DemandKind.FightingGuardArms,
+                MuscleGroup.Trunk => DemandKind.FightingGuardTrunk,
+                _ => DemandKind.FightingGuard,
+            },
+        };
+
+    /// <summary>The force an act demands of one group.</summary>
+    public static double DemandOf(ActKind Act, MuscleGroup Group)
+        => DemandPctFor(ActClassFor(Act), DemandKindFor(Act, Group), Group);
+
+    /// <summary>The group an act's demand is checked against: the one that
+    /// carries it. A strike is checked on the arms, a cart on the arms, a
+    /// carried load on the trunk, and everything moved on foot on the legs.</summary>
+    public static MuscleGroup LeadGroupFor(ActKind Act) => Act switch
+    {
+        ActKind.PushCart => MuscleGroup.Arms,
+        ActKind.OneHandCarry => MuscleGroup.Arms,
+        ActKind.FarmersCarry => MuscleGroup.Arms,
+        ActKind.ChopAndDig => MuscleGroup.Arms,
+        ActKind.SuitcaseCarry => MuscleGroup.Trunk,
+        ActKind.LoadedCarriage => MuscleGroup.Trunk,
+        ActKind.Strike => MuscleGroup.Arms,
+        ActKind.FightingGuard => MuscleGroup.Arms,
+        _ => MuscleGroup.Legs,
+    };
+
+    /// <summary>The metabolic effort an act bills, from the inputs that drive
+    /// it: the two-curve locomotion model for anything moved on foot, the
+    /// published ladder rate for a climb, and the combat intensity for a
+    /// fight.</summary>
+    public static double EffortWFor(ActKind Act, SimInputs Inp, BodyState State)
+    {
+        if (Act == ActKind.LadderClimb || Inp.SpeedVerticalMps > 0.05)
+            return LadderW(MassKg, Inp.LoadKg);
+        if (Act == ActKind.Strike || Act == ActKind.FightingGuard
+            || Inp.Combat)
+            return WattsVo2max * CombatIntensityFrac;
+        (double TerrainFrac, double MaxSpeedMps) =
+            Surfaces.TryGetValue(Inp.Surface, out var Surface)
+                ? Surface : (1.0, 6.0);
+        double SpeedNowMps = Inp.SpeedMps;
+        if (SpeedNowMps > MaxSpeedMps) SpeedNowMps = MaxSpeedMps;
+        double Watts = LocomotionWatts(MassKg, Inp.LoadKg, SpeedNowMps,
+            Inp.GradePct, 1.0, State.PctEimd, TerrainFrac);
+        return Watts < WattsRest ? WattsRest : Watts;
+    }
+
+    /// <summary>Whether the group that carries an act can still produce the
+    /// force it demands. A demand above current strength is refused, except for
+    /// acts at or below the floor, which stay available at any strength.</summary>
+    public static bool CanPerformAct(BodyState State, ActKind Act)
+    {
+        MuscleGroup Group = LeadGroupFor(Act);
+        double DemandPct = DemandOf(Act, Group);
+        if (DemandPct <= StrengthFloorPct) return true;
+        return DemandPct <= State.StrengthPctOf(Group);
+    }
+
+    /// <summary>The refusal read for the diary: an act is refused for force when
+    /// it is above the floor and the acting group cannot pay it.</summary>
+    public static bool IsRefusedForForce(BodyState State, ActKind Act)
+        => !CanPerformAct(State, Act);
+
+    /// <summary>The heaviest one-hand carry the arms can still hold: the
+    /// reference carry costs 45% of fresh max at 20 kg, so the mass scales with
+    /// what the arms have left.</summary>
+    public static double HeaviestOneHandCarryKg(BodyState State)
+        => State.StrengthPctOf(MuscleGroup.Arms) * 20.0
+            / DemandPctFor(ActClass.HandCarry, DemandKind.OneHandCarry20Kg,
+                MuscleGroup.Arms);
+
+    /// <summary>The body-part note for a group, for the diary. The doc's own
+    /// examples: a failing grip, a stooped back. This is a reading of strength,
+    /// so it says nothing about reserve tiredness, which is a different state.</summary>
+    public static string BodyNoteOf(BodyState State, MuscleGroup Group)
+    {
+        double StrengthPct = State.StrengthPctOf(Group);
+        string What = Group switch
+        {
+            MuscleGroup.Arms => "grip",
+            MuscleGroup.Trunk => "back",
+            _ => "legs",
+        };
+        if (Group == MuscleGroup.Legs && StrengthPct >= 75.0) return "legs fine";
+        if (StrengthPct >= 75.0) return $"{What} fine";
+        if (StrengthPct >= 50.0) return $"failing {What}";
+        return $"failing {What}, badly";
     }
 
     /// <summary>The slow yield of the loss law: nothing at or below the floor,
