@@ -8,22 +8,22 @@ and its fuel store is shared.
 
 | Scientific term | Our term | Plain definition |
 |---|---|---|
-| W′ (W-prime), work capacity above critical power | `reserve_legs`, `reserve_arms`, `reserve_trunk` | Each muscle group holds its own finite reserve behind all-out effort — legs 13 kJ, arms 5 kJ, trunk 2 kJ. W′ is measured per limb, not partitioned by muscle group; the tanks are a modelling split of the whole-body scale, and whole-body values run 10-30 kJ while single-limb measurements give arm cranking 9.2 ± 2.8 kJ and leg cycling 11.0 ± 4.0 kJ (trained 12.7 ± 3.4, untrained 9.6 ± 4.1). Empties in under a minute of maximum effort; refills in minutes. Drains only from its own group's work. |
-| Biphasic reconstitution (Ferguson 2010) | `reserve_*_fast`, `reserve_*_slow` | Each group's deficit split 30/70 between a fast-closing share (τ ≈ 45 s) and a slow-closing share (τ ≈ 550 s) — the model's biphasic fit to Ferguson 2010's measured curvilinear recovery (t½ ≈ 234 s; the paper's points read ~37% back at 2 min, ~65% at 6 min, ~86% at 15 min; the fit reproduces 41.6/63.6/86.4). |
+| W′ (W-prime), work capacity above critical power | `ReserveLegsPct`, `ReserveArmsPct`, `ReserveTrunkPct` | Each muscle group holds its own finite reserve behind all-out effort — legs 13 kJ, arms 5 kJ, trunk 2 kJ. W′ is measured per limb, not partitioned by muscle group; the tanks are a modelling split of the whole-body scale, and whole-body values run 10-30 kJ while single-limb measurements give arm cranking 9.2 ± 2.8 kJ and leg cycling 11.0 ± 4.0 kJ (trained 12.7 ± 3.4, untrained 9.6 ± 4.1). Empties in under a minute of maximum effort; refills in minutes. Drains only from its own group's work. |
+| Biphasic reconstitution (Ferguson 2010) | `ReserveRefillFastLegsPct`, `ReserveRefillSlowLegsPct` (and the arms and trunk pair) | Each group's deficit split 30/70 between a fast-closing share (τ ≈ 45 s) and a slow-closing share (τ ≈ 550 s) — the model's biphasic fit to Ferguson 2010's measured curvilinear recovery (t½ ≈ 234 s; the paper's points read ~37% back at 2 min, ~65% at 6 min, ~86% at 15 min; the fit reproduces 41.6/63.6/86.4). |
 | Phosphocreatine (PCr) | (component of the fast refill) | The instant chemical reserve that rebuilds ATP without oxygen for the first seconds of all-out effort; rebuilt using oxygen within minutes. |
-| Muscle glycogen | `glycogen_store` | 800 kcal of stored carbohydrate — 200 g of working-muscle glycogen — the fuel for all sustained work. The 200 g is the model's store, not a whole-body figure: reference reviews put total muscle glycogen at 300-500 g. Only food and sleep refill it, and only when the body has substrate. Whole-body by nature: the liver and bloodstream make fuel a shared supply, and the bonk is a whole-body, blood-sugar event. |
-| Exercise-induced muscle damage (EIMD) | `eimd` | Microtears and temporary force loss from eccentric (braking) work — downhill. A legs condition: the quadriceps take the braking — walking downhill raises rectus femoris activation to 310% of its level-walking value and vastus medialis to 246%, while the medial gastrocnemius falls at every downhill grade (Franz & Kram 2012) — and the damage literature measures knee-extensor loss. Cuts the legs' ceiling and CP for about 4 days. |
+| Muscle glycogen | `GlycogenStorePct` | 800 kcal of stored carbohydrate — 200 g of working-muscle glycogen — the fuel for all sustained work. The 200 g is the model's store, not a whole-body figure: reference reviews put total muscle glycogen at 300-500 g. Only food and sleep refill it, and only when the body has substrate. Whole-body by nature: the liver and bloodstream make fuel a shared supply, and the bonk is a whole-body, blood-sugar event. |
+| Exercise-induced muscle damage (EIMD) | `EimdPct` | Microtears and temporary force loss from eccentric (braking) work — downhill. A legs condition: the quadriceps take the braking — walking downhill raises rectus femoris activation to 310% of its level-walking value and vastus medialis to 246%, while the medial gastrocnemius falls at every downhill grade (Franz & Kram 2012) — and the damage literature measures knee-extensor loss. Cuts the legs' ceiling and CP for about 4 days. |
 | Eccentric loading | (described in place) | Muscle working while lengthening — braking, lowering, walking downhill. Cheap in energy, hard on fibers. |
-| Critical power (CP) | `critical_power` | The highest effort the body can hold indefinitely without draining reserve; ≈ 819 W for the 80 kg reference — a reference value derived as 0.70 of the estimated VO2max, not a measured power. Scales with the strength of the working group. |
+| Critical power (CP) | `WattsCriticalPower` | The highest effort the body can hold indefinitely without draining reserve; ≈ 819 W for the 80 kg reference — a reference value derived as 0.70 of the estimated VO2max, not a measured power. Scales with the strength of the working group. |
 | Sub-CP / supra-CP | (described in place) | Below critical power: sustainable, burns glycogen only. Above it: also drains the working group's reserve. |
-| VO2max | `vo2max` | The body's maximum oxygen-powered output — the aerobic ceiling; ≈ 1170 W for the reference. |
+| VO2max | `Vo2maxMlPerKgMin` | The body's maximum oxygen-powered output — the aerobic ceiling; ≈ 1170 W for the reference. |
 | Crossover point (CHO) | (described in place) | The exercise intensity where fuel use shifts from mostly fat to mostly carbohydrate. |
 | Circadian rhythm | `circadian` | The daily internal performance rhythm: ±5%, peak ~17:00, low point ~05:00. Measured: maximal strength peaks in the late afternoon (16:00–20:00) across more than 20 studies, and the effect is intrinsic to the muscle, not motivation or body temperature (Douglas, Hesketh & Esser 2020). |
 | Pandolf (1977) / Minetti (2002) | (described in place) | The published equations for the energy cost of walking and of running; the model takes whichever is cheaper at the current speed and grade. |
 | Substrate | (described in place) | The raw materials the body builds and recovers from — here, dietary carbohydrate. |
 | Repeated-bout effect | (1 − E/200) | One bout of eccentric work protects against the next — same work, much less damage — for weeks to months. |
 | Time constant (tau, τ) | (described in place) | The characteristic time of an exponential change: after one τ, ~63% of the change has happened. |
-| Neuromuscular fatigue | `strength` | The force a muscle group can currently produce, as a percent of fresh max. Falls with hard muscular work and returns over hours; sustained effort suffers most. |
+| Neuromuscular fatigue | `StrengthLegsPct`, `StrengthArmsPct`, `StrengthTrunkPct` | The force a muscle group can currently produce, as a percent of fresh max. Falls with hard muscular work and returns over hours; sustained effort suffers most. |
 | Maximal voluntary contraction (MVC) | fresh max | The most force a muscle group can produce when fresh; strength is measured against it. |
 | Endurance-time curves (Rohmert 1960; Frey Law & Avin 2010, 2012) | (described in place) | The published relationship between how hard a muscle works (percent of its maximum) and how long it can hold out. Rohmert determined it for arm, leg and trunk muscles; Frey Law & Avin's joint-specific meta-analysis is the quantitative version, a power law with no asymptote. The curve that carries an asymptote is theirs of 2012 — knee 9.05% MVC, all joints 6.1-9.4%. Near-maximal holds last tens of seconds; the model's endurance rule is calibrated to it. |
 | Perfusion threshold | (described in place) | Sustained demand below ~10% of max keeps pace with blood flow (Sjøgaard 1988); at higher sustained intensities inflow persists but tissue oxygenation still falls — to about a third of rest at maximal effort (McNeil 2015) — so the accumulating cost above the floor is metabolite- and calcium-handling-driven, not simple occlusion. Low-force work is not free of cost: an hour at 5% MVC keeps perfusion steady and still costs 12% of maximal force (Sjøgaard 1986). The modeled drain floor at 12% of max is a design choice at the shallow end of the published asymptote band, not a measured no-drain threshold. |
@@ -41,7 +41,7 @@ The body's force is produced by three muscle groups: **legs**, **arms**,
 and **trunk**. Each group carries its own reserve tank, its own refill
 pools, and its own strength.
 
-- **Reserve (`reserve_legs`, `reserve_arms`, `reserve_trunk`)** — the
+- **Reserve (`ReserveLegsPct`, `ReserveArmsPct`, `ReserveTrunkPct`)** — the
   group's own short-term reserve for effort above its sustainable line
   (physiology: W′). Tank fulls: legs 13 kJ, arms 5 kJ, trunk 2 kJ. The
   split is the model's, not a published partition — W′ is measured per
@@ -57,15 +57,16 @@ pools, and its own strength.
   when exhausted, bonked, or when it would cross the exhaustion threshold.
   The reserve is a percent of its own group's full, so every group's scale
   runs 0 to 100 whatever its tank size in joules.
-- **Refill pools (`reserve_*_fast`, `reserve_*_slow`)** — each group's
+- **Refill pools (`ReserveRefillFastLegsPct`, `ReserveRefillSlowLegsPct`,
+  and the same pair for arms and trunk)** — each group's
   deficit split 30/70 between a fast-closing share (τ ≈ 45 s;
   phosphocreatine rebuild) and a slow-closing share (τ ≈ 550 s; metabolite
   clearance), reproducing the measured biphasic refill (Ferguson 2010).
   Refill is oxidative and independent of hydration and fuel state — starved
   refill from empty runs at the fed rate; the starvation penalty is on
   sprint work and glycogen, not on rest recovery.
-- **Strength (`strength_<group>_fast`, `strength_<group>_mid`,
-  `strength_<group>_slow`)** — three pools per group, nine persisted
+- **Strength (`StrengthPoolPctOf(group, pool)`)** — three
+  pools per group, nine persisted
   pools. Strength = 100 minus the sum of the three pools. Groups
   start fresh: pools empty, strength 100. Fast
   clears on a 9-min tau, mid on 45 min, slow on 42 h; accrual splits
@@ -74,17 +75,20 @@ pools, and its own strength.
   restore strength; rest does, and sleep is simply the longest rest a
   character takes — its pools run on game time like every other process,
   so a night of sleep is a long stretch of recovery.
-- **Coupling (`coupling_<group>_latch`, `coupling_<group>_timer`)** — a
-  persisted latch flag and remaining 15-min decay per drained source group.
-- **Exhaustion (`exhausted_<group>`)** — one latch flag per group:
+- **Coupling (`CouplingLatchedOf(group)`, `CouplingTimerMinOf(group)`)** —
+  a latch flag and remaining 15-min decay per drained source group, held
+  through `SetCoupling` and carried with the rest of the body through a
+  save.
+- **Exhaustion (`ExhaustedLegs`, `ExhaustedArms`, `ExhaustedTrunk`)** — one
+  latch flag per group:
   engaged when the group's tank falls to 2%, released once it recovers
   past 10%, persisted across save and load.
-- **Glycogen store (`glycogen_store`)** — whole-body. Drains on the world
+- **Glycogen store (`GlycogenStorePct`)** — whole-body. Drains on the world
   clock from metabolic watts (the cheaper of the Pandolf and Minetti curves →
   crossover CHO → muscle-glycogen share, capped at VO2max); refuels from
   food and sleep, and only when the body has substrate to refuel from.
   Nothing recovers offline.
-- **Muscle damage (`eimd`)** — a legs condition: eccentric damage from
+- **Muscle damage (`EimdPct`)** — a legs condition: eccentric damage from
   downhill braking. Accrues on grades below −6% at
   `0.45·(1 + 0.5·load/mass)·v·|grade|` per game-hour of descent, damped by
   prior damage (×(1 − E/200), the repeated-bout effect); decays on a 32 h
@@ -374,11 +378,12 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
 
 ## Capacities (slow trainable state)
 
-- `vo2max_ml` (fast blood-volume pool + slow central/mitochondrial pool),
-  `cp_frac`, `wp_mod`, `econ`, `gly_g` — each with a record of how much
+- `Vo2maxMlPerKgMin` (fast blood-volume pool + slow central/mitochondrial
+  pool), `CpChoLossFrac`, `EimdCostFrac`, `EconFrac`, `GlycogenStoreG` — each
+  with a record of how much
   work drives it, how fast it is gained and lost, and how long adaptation
   takes in real life.
-- `strength_max` per group — fresh max is itself trainable, and follows
+- `StrengthFreshPct` per group — fresh max is itself trainable, and follows
   the same gain-and-loss accounting as the other capacities.
 - Capacities = what the body *can* do; stores = what it *has right now*.
 

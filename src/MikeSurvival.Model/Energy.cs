@@ -1304,6 +1304,8 @@ public sealed class BodyState
             Saved["ReserveRefillFast" + Group + "Pct"] = ReserveRefillFastPctOf(Group);
             Saved["ReserveRefillSlow" + Group + "Pct"] = ReserveRefillSlowPctOf(Group);
             Saved["Strength" + Group + "Pct"] = StrengthPctOf(Group);
+            Saved["CouplingLatched" + Group] = CouplingLatchedOf(Group);
+            Saved["CouplingTimer" + Group + "Min"] = CouplingTimerMinOf(Group);
             foreach (StrengthPool Pool in new[]
             {
                 StrengthPool.Fast, StrengthPool.Mid, StrengthPool.Slow,
@@ -1340,6 +1342,9 @@ public sealed class BodyState
                     System.Convert.ToDouble(d["Strength" + Group + Pool + "Pct"]));
             Restored.SetExhausted(Group,
                 System.Convert.ToBoolean(d["Exhausted" + Group]));
+            Restored.SetCoupling(Group,
+                System.Convert.ToBoolean(d["CouplingLatched" + Group]),
+                System.Convert.ToDouble(d["CouplingTimer" + Group + "Min"]));
         }
         return Restored;
     }

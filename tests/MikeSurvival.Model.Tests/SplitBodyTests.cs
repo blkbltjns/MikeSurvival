@@ -343,6 +343,34 @@ public class SplitBodyTests
     }
 
     [Fact]
+    public void TheCouplingLatchAndTimerPersist()
+    {
+        // The doc says the coupling is persisted as a latch flag and remaining
+        // time per drained source group, so a save taken mid-countdown keeps
+        // counting down from where it was rather than clearing.
+        var bodyState = new BodyState { ReserveArmsPct = 60.0 };
+        bodyState.SetCoupling(MuscleGroup.Legs, true, 11.5);
+        Assert.Equal(11.5, bodyState.CouplingTimerMinOf(MuscleGroup.Legs), 6);
+        Assert.True(bodyState.CouplingLatchedOf(MuscleGroup.Legs));
+
+        var restored = BodyState.FromDictionary(bodyState.ToDictionary());
+        Assert.True(restored.CouplingLatchedOf(MuscleGroup.Legs));
+        Assert.Equal(11.5, restored.CouplingTimerMinOf(MuscleGroup.Legs), 6);
+        // And it still penalises after the round trip.
+        Assert.Equal(0.38, restored.CouplingPenaltyFrac(MuscleGroup.Arms), 6);
+    }
+
+    [Fact]
+    public void AClearedLatchStaysClearedAcrossASave()
+    {
+        var bodyState = new BodyState();
+        bodyState.SetCoupling(MuscleGroup.Trunk, false, 0.0);
+        var restored = BodyState.FromDictionary(bodyState.ToDictionary());
+        Assert.False(restored.CouplingLatchedOf(MuscleGroup.Trunk));
+        Assert.Equal(0.0, restored.CouplingTimerMinOf(MuscleGroup.Trunk), 6);
+    }
+
+    [Fact]
     public void CouplingReducesUsableReserveNotTheTank()
     {
         // The rested limb's tank is untouched; what falls is what can be used.
