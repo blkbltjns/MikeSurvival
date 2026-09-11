@@ -58,8 +58,8 @@ if (args.Length > 0 && args[0] == "debug-climb")
     var climbClock = new WorldClock(6.0);
     double DistanceKm = 0.0;
     Console.WriteLine("hour  glycogen  legs  arms  trunk  ceiling  eimd  exhausted  bonked  km");
-    void Tick(double Hoursgame, bool sleeping, double SpeedMps, double Pctgrade,
-        string surface, double Kgload)
+    void Tick(double Hoursgame, bool sleeping, double SpeedMps, double GradePct,
+        string surface, double LoadKg)
     {
         double HoursremainingGame = Hoursgame;
         while (HoursremainingGame > 0.0001)
@@ -68,9 +68,9 @@ if (args.Length > 0 && args[0] == "debug-climb")
             var inp = new SimInputs
             {
                 SpeedMps = sleeping ? 0.0 : SpeedMps,
-                GradePct = Pctgrade,
+                GradePct = GradePct,
                 Surface = surface,
-                LoadKg = Kgload,
+                LoadKg = LoadKg,
                 Sleeping = sleeping,
             };
             double ElapsedHours = climbClock.Advance(
@@ -221,30 +221,30 @@ static string Legs(BodyState bodyState) =>
 /// tiredness are different states, and the diary has to show both.</summary>
 static string Force(BodyState bodyState) => Energy.CapabilityReport(bodyState);
 
-static string Soreness(double Pcteimd) =>
-    Pcteimd > 30 ? "legs badly sore, stiff"
-    : Pcteimd > 10 ? "legs noticeably sore"
-    : Pcteimd > 3 ? "mild leg ache"
+static string Soreness(double EimdPct) =>
+    EimdPct > 30 ? "legs badly sore, stiff"
+    : EimdPct > 10 ? "legs noticeably sore"
+    : EimdPct > 3 ? "mild leg ache"
     : "legs fine";
 
 /// <summary>One rendered hour: aggregated observable facts only. The Legs
 /// column is the capability at the END of the hour (what the character can
 /// do now); soreness is the symptom afterwards.</summary>
 static void Hour(StringBuilder diary, string timeLabel, string terrain,
-    double Kgload, double DistanceKm, double movingMinutes, string food,
+    double LoadKg, double DistanceKm, double movingMinutes, string food,
     string legs, string soreness, string note = "")
 {
     double paceKmh = movingMinutes > 0
         ? DistanceKm / (movingMinutes / 60.0) : 0.0;
-    diary.AppendLine($"| {timeLabel} | {terrain} | {Kgload:0} kg | " +
+    diary.AppendLine($"| {timeLabel} | {terrain} | {LoadKg:0} kg | " +
                      $"{(movingMinutes > 0 ? $"{paceKmh:0.0} km/h" : "—")} | " +
                      $"{DistanceKm:0.00} km " +
                      $"| {food} | {legs}{(note.Length > 0 ? $"; {note}" : "")} |");
 }
 
 static double RunMove(BodyState bodyState, WorldClock worldClock,
-    double SpeedMps, double Pctgrade, string surface, double Kgload,
-    double fracEnergy, int runSeconds, double DemandPct = 0.0,
+    double SpeedMps, double GradePct, string surface, double LoadKg,
+    double EnergyFrac, int runSeconds, double DemandPct = 0.0,
     (double Legs, double Arms, double Trunk)? DemandPerGroupPct = null)
 {
     double DistanceKm = 0.0;
@@ -253,10 +253,10 @@ static double RunMove(BodyState bodyState, WorldClock worldClock,
         var inp = new SimInputs
         {
             SpeedMps = SpeedMps,
-            GradePct = Pctgrade,
+            GradePct = GradePct,
             Surface = surface,
-            LoadKg = Kgload,
-            EnergyFrac = fracEnergy,
+            LoadKg = LoadKg,
+            EnergyFrac = EnergyFrac,
             DemandPct = DemandPct,
             DemandPerGroupPct = DemandPerGroupPct,
         };
@@ -269,15 +269,15 @@ static double RunMove(BodyState bodyState, WorldClock worldClock,
 }
 
 static void RunRest(BodyState bodyState, WorldClock worldClock, int restSeconds,
-    double Kgload, double fracEnergy = 1.0)
+    double LoadKg, double EnergyFrac = 1.0)
 {
     for (int second = 0; second < restSeconds; second++)
     {
         var inp = new SimInputs
         {
             SpeedMps = 0.0,
-            LoadKg = Kgload,
-            EnergyFrac = fracEnergy,
+            LoadKg = LoadKg,
+            EnergyFrac = EnergyFrac,
         };
         double ElapsedHours = worldClock.Advance(1.0);
         inp.TodHours = worldClock.DayHours;
@@ -287,30 +287,30 @@ static void RunRest(BodyState bodyState, WorldClock worldClock, int restSeconds,
 
 static void MoveHours(BodyState bodyState, WorldClock worldClock,
     StringBuilder diary, double Hoursstart, double Hoursend, double SpeedMps,
-    double Pctgrade, string surface, double Kgload, double fracEnergy = 1.0,
+    double GradePct, string surface, double LoadKg, double EnergyFrac = 1.0,
     string food = "—", Func<string>? sorenessFactory = null,
     double DemandPct = 0.0,
     (double Legs, double Arms, double Trunk)? DemandPerGroupPct = null)
 {
     for (double hour = Hoursstart; hour < Hoursend; hour += 1.0)
     {
-        double DistanceKm = RunMove(bodyState, worldClock, SpeedMps, Pctgrade,
-            surface, Kgload, fracEnergy, 3600, DemandPct, DemandPerGroupPct);
+        double DistanceKm = RunMove(bodyState, worldClock, SpeedMps, GradePct,
+            surface, LoadKg, EnergyFrac, 3600, DemandPct, DemandPerGroupPct);
         // Capability rendered from the end-of-hour state: what the character
         // can do now, not what they could do an hour ago. The Legs column is
         // the reserve reading and the force report follows it, because
         // tiredness and force loss are different states.
         Hour(diary, $"{LabelHours(hour)}–{LabelHours(hour + 1)}", surface,
-            Kgload, DistanceKm, 60.0, food,
+            LoadKg, DistanceKm, 60.0, food,
             $"{Legs(bodyState)}; {Force(bodyState)}",
             sorenessFactory?.Invoke() ?? Soreness(bodyState.EimdPct));
     }
 }
 
 static void Sleep(StringBuilder diary, BodyState bodyState,
-    WorldClock worldClock, double Hoursfrom, double Hoursto, double Kgload)
+    WorldClock worldClock, double HoursFrom, double HoursTo, double LoadKg)
 {
-    var target = (Hoursto - Hoursfrom + 24.0) % 24.0;
+    var target = (HoursTo - HoursFrom + 24.0) % 24.0;
     double advanced = 0.0;
     while (advanced < target - 0.001)
     {
@@ -318,14 +318,14 @@ static void Sleep(StringBuilder diary, BodyState bodyState,
         {
             SpeedMps = 0.0,
             Sleeping = true,
-            LoadKg = Kgload,
+            LoadKg = LoadKg,
         };
         double ElapsedHours = worldClock.Advance(60.0, sleeping: true);
         inp.TodHours = worldClock.DayHours;
         bodyState.Step(inp, ElapsedHours);
         advanced += ElapsedHours;
     }
-    diary.AppendLine($"| {LabelHours(Hoursfrom)}–{LabelHours(Hoursto)} | slept | " +
+    diary.AppendLine($"| {LabelHours(HoursFrom)}–{LabelHours(HoursTo)} | slept | " +
                      $"— | — | — | — | {Soreness(bodyState.EimdPct)} |");
 }
 

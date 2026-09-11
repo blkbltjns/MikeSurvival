@@ -90,7 +90,7 @@ public enum ActKind
 /// State and function names follow design/energy-system-design.md.
 ///
 /// Port decisions:
-/// - Thirst and starvation do not slow the refill of a reserve. In the
+/// - Hydration and starvation do not slow the refill of a reserve. In the
 ///   SCUM mod they only moved the stamina bar's smoothing; the pool decay
 ///   rates below are the physiology.
 /// - Surfaces are keyed by name rather than by the source engine's surface
@@ -130,8 +130,8 @@ public static class Energy
     // 862 s at full rest [Skiba 2012].
     public const double ReserveRefillFastTauSec = 45.0;   // phosphocreatine-scale
     public const double ReserveRefillSlowTauSec = 550.0;  // metabolite clearance
-    public const double ReserveRefillFastSharePct = 0.30;
-    public const double ReserveRefillSlowSharePct = 0.70;
+    public const double ReserveRefillFastShareFrac = 0.30;
+    public const double ReserveRefillSlowShareFrac = 0.70;
 
     /// <summary>[D] Tank sizes. W' is measured per limb, not partitioned by
     /// muscle group, so this split is the model's: single-limb measurements
@@ -356,15 +356,15 @@ public static class Energy
             return LadderW(MassKg, Inp.LoadKg);
         if (Act == ActKind.Strike || Act == ActKind.FightingGuard
             || Inp.Combat)
-            return WattsVo2max * CombatIntensityFrac;
+            return Vo2maxWatts * CombatIntensityFrac;
         (double TerrainFrac, double MaxSpeedMps) =
             Surfaces.TryGetValue(Inp.Surface, out var Surface)
                 ? Surface : (1.0, 6.0);
         double SpeedNowMps = Inp.SpeedMps;
         if (SpeedNowMps > MaxSpeedMps) SpeedNowMps = MaxSpeedMps;
         double Watts = LocomotionWatts(MassKg, Inp.LoadKg, SpeedNowMps,
-            Inp.GradePct, 1.0, State.PctEimd, TerrainFrac);
-        return Watts < WattsRest ? WattsRest : Watts;
+            Inp.GradePct, 1.0, State.EimdPct, TerrainFrac);
+        return Watts < RestWatts ? RestWatts : Watts;
     }
 
     /// <summary>Whether the group that carries an act can still produce the
@@ -666,10 +666,10 @@ public static class Energy
     /// SCUM mod applied it to the stamina bar only, so it is kept to match
     /// the mod's constant table and nothing reads it.</summary>
     public const double StarvedRefillFrac = 0.5;
-    /// <summary>[D] thirst factor bounds on refill — inert at
+    /// <summary>[D] hydration factor bounds on refill — inert at
     /// the model level, same as StarvedRefillFrac.</summary>
-    public const double ThirstMinFrac = 0.5;
-    public const double ThirstMaxFrac = 1.0;
+    public const double HydrationMinFrac = 0.5;
+    public const double HydrationMaxFrac = 1.0;
 
     // --- glycogen store (spec §5.2)
     /// <summary>[D] working-muscle glycogen store (g). Total muscle
@@ -728,7 +728,7 @@ public static class Energy
     public const double RestIntensityFrac = 0.10;
     /// <summary>[V] Compendium of Physical Activities 2024, code 17130:
     /// climbing a ladder.</summary>
-    public const double LadderMetFrac = 8.0;
+    public const double LadderMets = 8.0;
     /// <summary>[D] the legs' tank cost of a jump (percent).</summary>
     public const double JumpDrainPct = 5.0;
 
@@ -768,11 +768,11 @@ public static class Energy
         => MassKgBody * Vo2maxValue * 0.001 * 20.9 * (1000.0 / 60.0);
 
     // Multiplication order matches the source (bit-for-bit intent).
-    public static readonly double WattsVo2max =
+    public static readonly double Vo2maxWatts =
         WattsFromVo2(Vo2maxMlPerKgMin, MassKg);
-    public static readonly double WattsCriticalPowerFresh =
+    public static readonly double CriticalPowerFreshWatts =
         0.70 * MassKg * Vo2maxMlPerKgMin * 0.001 * 20.9 * (1000.0 / 60.0);
-    public static readonly double WattsRest = RestIntensityFrac * WattsVo2max;
+    public static readonly double RestWatts = RestIntensityFrac * Vo2maxWatts;
 
     /// <summary>Clamped piecewise-linear lookup over (x0, y0, x1, y1, ...).</summary>
     public static double PiecewiseLinear(double[] table, double xInput)
@@ -874,7 +874,7 @@ public static class Energy
     /// mass; applying the same rate per kilogram to the pack is the model's
     /// choice, not a measurement. [V rate, D load scaling]</summary>
     public static double LadderW(double MassKg, double LoadKg)
-        => LadderMetFrac * 3.5 * MassKg * 0.001 * 20.9 * (1000.0 / 60.0)
+        => LadderMets * 3.5 * MassKg * 0.001 * 20.9 * (1000.0 / 60.0)
            * ((MassKg + LoadKg) / MassKg);
 
     /// <summary>Locomotion watts used at a speed, floored at rest.</summary>
@@ -883,7 +883,7 @@ public static class Energy
     {
         double MetabolicWatts = LocomotionWatts(Energy.MassKg, LoadKg, SpeedMps,
             GradePct, 1.0, EimdPct, TerrainFrac);
-        return MetabolicWatts < WattsRest ? WattsRest : MetabolicWatts;
+        return MetabolicWatts < RestWatts ? RestWatts : MetabolicWatts;
     }
 
     /// <summary>Watts the whole body can move at before the given group's own
@@ -936,13 +936,13 @@ public static class Energy
         if (SpeedVerticalMps > 0.05)
         {
             double LadderWatts = LadderW(MassKg, LoadKg);
-            return LadderWatts < WattsRest ? WattsRest : LadderWatts;
+            return LadderWatts < RestWatts ? RestWatts : LadderWatts;
         }
         if (SpeedMps <= 1e-6)
-            return WattsRest;
+            return RestWatts;
         double UsedWatts = LocomotionWatts(MassKg, LoadKg, SpeedMps, GradePct,
             1.0, EimdPct, TerrainFrac);
-        return UsedWatts < WattsRest ? WattsRest : UsedWatts;
+        return UsedWatts < RestWatts ? RestWatts : UsedWatts;
     }
 
     /// <summary>Performance rhythm: symmetric cosine about the 17:00 peak,
@@ -973,13 +973,13 @@ public static class Energy
     /// muscle damage (-0.4 per point of eimd [D]), and the circadian rhythm
     /// [D]. This is the legs' line, since the whole-body rate comes from
     /// leg-dominant work.</summary>
-    public static double WattsCriticalPower(BodyState State, double TodHours)
+    public static double CriticalPowerWatts(BodyState State, double TodHours)
     {
         double ChoFrac = 1.0 - CpChoLossFrac
             * (1.0 - State.GlycogenStorePct / 100.0)
             * (1.0 - State.GlycogenStorePct / 100.0);
         double EimdFrac = 1.0 - 0.4 * State.EimdPct / 100.0;
-        return WattsCriticalPowerFresh * ChoFrac * EimdFrac * Circadian(TodHours);
+        return CriticalPowerFreshWatts * ChoFrac * EimdFrac * Circadian(TodHours);
     }
 
     /// <summary>The line one group drains against right now: its published
@@ -989,7 +989,7 @@ public static class Energy
         double TodHours)
     {
         double BaseWatts = Group == MuscleGroup.Legs
-            ? WattsCriticalPower(State, TodHours)
+            ? CriticalPowerWatts(State, TodHours)
             : GroupLineWatts[Group]
                 * Circadian(TodHours)
                 * (1.0 - CpChoLossFrac
@@ -1014,8 +1014,8 @@ public static class Energy
         => FuelFrac > FuelMinFrac ? 1.0 : 0.0;
 
     /// <summary>Hydration scales refill between 0.5 and 1.0. [D]</summary>
-    public static double ThirstFactor(double ThirstFrac)
-        => ThirstMinFrac + (ThirstMaxFrac - ThirstMinFrac) * ThirstFrac;
+    public static double HydrationFactor(double HydrationLevelFrac)
+        => HydrationMinFrac + (HydrationMaxFrac - HydrationMinFrac) * HydrationLevelFrac;
 }
 
 /// <summary>Persisted per character, integrating on the world clock.
@@ -1268,22 +1268,8 @@ public sealed class BodyState
         return Copy;
     }
 
-    public double PctGlycogenStore { get; set; } = 100.0;
-    public double PctEimd { get; set; } = 0.0;
-
-    /// <summary><see cref="PctGlycogenStore"/> under its older name.</summary>
-    public double GlycogenStorePct
-    {
-        get => PctGlycogenStore;
-        set => PctGlycogenStore = value;
-    }
-
-    /// <summary><see cref="PctEimd"/> under its older name.</summary>
-    public double EimdPct
-    {
-        get => PctEimd;
-        set => PctEimd = value;
-    }
+    public double GlycogenStorePct { get; set; } = 100.0;
+    public double EimdPct { get; set; } = 0.0;
 
     /// <summary>The three groups, for iteration. Enum.GetValues has no
     /// generic overload on the netstandard2.1 surface.</summary>
@@ -1299,8 +1285,8 @@ public sealed class BodyState
     {
         var Saved = new System.Collections.Generic.Dictionary<string, object>
         {
-            ["GlycogenStorePct"] = PctGlycogenStore,
-            ["EimdPct"] = PctEimd,
+            ["GlycogenStorePct"] = GlycogenStorePct,
+            ["EimdPct"] = EimdPct,
         };
         foreach (MuscleGroup Group in BodyState.AllGroups)
         {
@@ -1327,8 +1313,8 @@ public sealed class BodyState
     {
         var Restored = new BodyState
         {
-            PctGlycogenStore = System.Convert.ToDouble(d["GlycogenStorePct"]),
-            PctEimd = System.Convert.ToDouble(d["EimdPct"]),
+            GlycogenStorePct = System.Convert.ToDouble(d["GlycogenStorePct"]),
+            EimdPct = System.Convert.ToDouble(d["EimdPct"]),
         };
         foreach (MuscleGroup Group in BodyState.AllGroups)
         {
@@ -1361,7 +1347,7 @@ public sealed class SimInputs
     public double GradePct { get; set; } = 0.0;
     public double LoadKg { get; set; } = 0.0;
     public double EnergyFrac { get; set; } = 1.0;
-    public double ThirstFrac { get; set; } = 1.0;
+    public double HydrationLevelFrac { get; set; } = 1.0;
     public bool Sleeping { get; set; } = false;
     public bool Combat { get; set; } = false;
     public string Surface { get; set; } = "grass";
@@ -1393,8 +1379,8 @@ public sealed class Snapshot
     public double GlycogenStorePct { get; init; }
     public double EimdPct { get; init; }
     public double CeilingPct { get; init; }
-    public double WattsEffort { get; init; }
-    public double WattsCriticalPower { get; init; }
+    public double EffortWatts { get; init; }
+    public double CriticalPowerWatts { get; init; }
     /// <summary>The effective speed after pace caps (m/s); 0 at rest.</summary>
     public double SpeedMps { get; init; }
     /// <summary>Whether any tank was drawing on its reserve this tick.</summary>
@@ -1444,7 +1430,7 @@ public static class EnergyStepExtensions
         double FuelFrac = Energy.FuelFactor(Inp.EnergyFrac);
         double DemandPct = Inp.DemandPct;
         double EffortWatts = 0.0;
-        double WattsCriticalPowerNow = 0.0;
+        double CriticalPowerNowWatts = 0.0;
         double SpeedMps = 0.0;
         bool OnLadder = Inp.SpeedVerticalMps > 0.05;
         // Unknown surface: neutral terrain factor (1.0) and uncapped pace —
@@ -1464,7 +1450,7 @@ public static class EnergyStepExtensions
             double PaceMps = Inp.SpeedMps;
             double PaceVerticalMps = Inp.SpeedVerticalMps;
             if (PaceMps > MaxSpeedMps) PaceMps = MaxSpeedMps;
-            if (State.PctGlycogenStore <= Energy.BonkFloorPct)
+            if (State.GlycogenStorePct <= Energy.BonkFloorPct)
             {
                 PaceMps *= Energy.ShuffleFrac;
                 PaceVerticalMps *= Energy.ShuffleFrac; // a bonked climb is slower [D]
@@ -1481,7 +1467,7 @@ public static class EnergyStepExtensions
                     // for: its line cut by coupling, so a drained partner costs
                     // pace as well as the group's own emptiness.
                     double SustainableMps = Energy.SpeedSustainableMps(
-                        Inp.LoadKg, Inp.GradePct, State.PctEimd, TerrainFrac,
+                        Inp.LoadKg, Inp.GradePct, State.EimdPct, TerrainFrac,
                         Energy.WattsAtReserve(State, CapGroup,
                             Inp.TodHours ?? 11.0),
                         CapGroup);
@@ -1494,16 +1480,16 @@ public static class EnergyStepExtensions
 
             // Effort in watts.
             if (Inp.Combat)
-                EffortWatts = Energy.WattsVo2max * Energy.CombatIntensityFrac;
+                EffortWatts = Energy.Vo2maxWatts * Energy.CombatIntensityFrac;
             else if (OnLadder)
                 EffortWatts = Energy.LadderW(Energy.MassKg, Inp.LoadKg);
             else
                 EffortWatts = Energy.LocomotionWatts(Energy.MassKg, Inp.LoadKg,
-                    PaceMps, Inp.GradePct, 1.0, State.PctEimd, TerrainFrac);
-            if (EffortWatts < Energy.WattsRest)
-                EffortWatts = Energy.WattsRest;
+                    PaceMps, Inp.GradePct, 1.0, State.EimdPct, TerrainFrac);
+            if (EffortWatts < Energy.RestWatts)
+                EffortWatts = Energy.RestWatts;
 
-            WattsCriticalPowerNow = Energy.WattsCriticalPower(State,
+            CriticalPowerNowWatts = Energy.CriticalPowerWatts(State,
                 Inp.TodHours ?? 11.0);
             double[] WattsPerGroup = Energy.WattsPerGroup(EffortWatts, ActClassUsed);
 
@@ -1516,7 +1502,7 @@ public static class EnergyStepExtensions
                 double GroupLineWatts = Energy.GroupLineWattsNow(State, Group,
                     Inp.TodHours ?? 11.0);
                 // Bonked: no tank drains further.
-                double SurplusWatts = State.PctGlycogenStore <= Energy.BonkFloorPct
+                double SurplusWatts = State.GlycogenStorePct <= Energy.BonkFloorPct
                     ? 0.0
                     : GroupWatts - GroupLineWatts;
                 if (SurplusWatts <= 0.0) continue;
@@ -1538,17 +1524,17 @@ public static class EnergyStepExtensions
             // share -> percent of store. Oxidation caps at VO2max; demand
             // above it is reserve drain, never a faster burn.
             double BurnWatts = EffortWatts;
-            if (BurnWatts > Energy.WattsVo2max) BurnWatts = Energy.WattsVo2max;
+            if (BurnWatts > Energy.Vo2maxWatts) BurnWatts = Energy.Vo2maxWatts;
             double KcalMin = BurnWatts * 60.0 / 4184.0;
-            double IntensityFrac = EffortWatts / Energy.WattsVo2max;
+            double IntensityFrac = EffortWatts / Energy.Vo2maxWatts;
             double ChoG = KcalMin
                 * Energy.PiecewiseLinear(Energy.CrossoverFrac, IntensityFrac)
                 / Energy.ChoKcalPerG;
             double MuscleChoG = ChoG
                 * Energy.PiecewiseLinear(Energy.MuscleShareFrac, IntensityFrac);
-            State.PctGlycogenStore -= MuscleChoG / Energy.GlycogenStoreG
+            State.GlycogenStorePct -= MuscleChoG / Energy.GlycogenStoreG
                 * 100.0 * ElapsedGameHours * 60.0;
-            if (State.PctGlycogenStore < 0) State.PctGlycogenStore = 0.0;
+            if (State.GlycogenStorePct < 0) State.GlycogenStorePct = 0.0;
 
             // Muscle damage: downhill-only accrual, load term [D],
             // repeated-bout damp (prior damage reduces further damage).
@@ -1557,9 +1543,9 @@ public static class EnergyStepExtensions
                 double DeltaEimdPct = Energy.EccRateFrac
                     * (1.0 + 0.5 * Inp.LoadKg / Energy.MassKg)
                     * PaceMps * System.Math.Abs(Inp.GradePct) * ElapsedGameHours
-                    * (1.0 - State.PctEimd / 200.0);
-                State.PctEimd += DeltaEimdPct;
-                if (State.PctEimd > 100.0) State.PctEimd = 100.0;
+                    * (1.0 - State.EimdPct / 200.0);
+                State.EimdPct += DeltaEimdPct;
+                if (State.EimdPct > 100.0) State.EimdPct = 100.0;
             }
         }
 
@@ -1567,12 +1553,12 @@ public static class EnergyStepExtensions
         // fuel supply and saturating toward full.
         double RefillPctPerHour = Inp.Sleeping
             ? Energy.SleepGlycogenPctPerHour : Energy.AwakeGlycogenPctPerHour;
-        State.PctGlycogenStore += RefillPctPerHour * FuelFrac
-            * (1.0 - State.PctGlycogenStore / 100.0) * ElapsedGameHours;
-        if (State.PctGlycogenStore > 100.0) State.PctGlycogenStore = 100.0;
+        State.GlycogenStorePct += RefillPctPerHour * FuelFrac
+            * (1.0 - State.GlycogenStorePct / 100.0) * ElapsedGameHours;
+        if (State.GlycogenStorePct > 100.0) State.GlycogenStorePct = 100.0;
 
         // Muscle damage decays on the world clock.
-        State.PctEimd *= System.Math.Exp(-ElapsedGameHours / Energy.EimdTauHours);
+        State.EimdPct *= System.Math.Exp(-ElapsedGameHours / Energy.EimdTauHours);
 
         // Strength: the demand each group's share of the work puts on it, billed
         // through the loss law, then the pools clearing. This runs whether or not
@@ -1657,13 +1643,13 @@ public static class EnergyStepExtensions
                         && State.ReserveRefillSlowPctOf(Group) == 0.0)
                     {
                         State.ReserveRefillFastPctOf(Group,
-                            Energy.ReserveRefillFastSharePct * DeficitPct);
+                            Energy.ReserveRefillFastShareFrac * DeficitPct);
                         State.ReserveRefillSlowPctOf(Group,
-                            Energy.ReserveRefillSlowSharePct * DeficitPct);
+                            Energy.ReserveRefillSlowShareFrac * DeficitPct);
                     }
                     double ElapsedSec = ElapsedGameHours * 3600.0;
                     // Refill is oxidative and independent of food and water at
-                    // the model level: the SCUM mod applied its thirst and
+                    // the model level: the SCUM mod applied its hydration and
                     // starvation penalties to the stamina bar only (spec §9
                     // records a starved character refilling from empty at the
                     // fed rate, ~66.5 at 10 min). The starvation penalty falls
@@ -1707,11 +1693,11 @@ public static class EnergyStepExtensions
         return new Snapshot
         {
             ReservePct = ReserveMeanPct,
-            GlycogenStorePct = State.PctGlycogenStore,
-            EimdPct = State.PctEimd,
+            GlycogenStorePct = State.GlycogenStorePct,
+            EimdPct = State.EimdPct,
             CeilingPct = Energy.CeilingPctFor(State, MuscleGroup.Legs),
-            WattsEffort = EffortWatts,
-            WattsCriticalPower = WattsCriticalPowerNow,
+            EffortWatts = EffortWatts,
+            CriticalPowerWatts = CriticalPowerNowWatts,
             SpeedMps = SpeedMps,
             Drained = AnyDrained,
             DrainedByArray = DrainedBy,
@@ -1728,7 +1714,7 @@ public static class EnergyStepExtensions
     public static bool Jump(this BodyState State)
     {
         if (State.ExhaustedOf(MuscleGroup.Legs)
-            || State.PctGlycogenStore <= Energy.BonkFloorPct
+            || State.GlycogenStorePct <= Energy.BonkFloorPct
             || State.UsableReservePct(MuscleGroup.Legs) - Energy.JumpDrainPct
                 <= Energy.ExhaustionEntryPct)
             return false;

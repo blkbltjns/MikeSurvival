@@ -37,7 +37,7 @@ public class SplitBodyTests
     [Fact]
     public void EachGroupHasItsOwnLine()
     {
-        Assert.Equal(Energy.WattsCriticalPowerFresh,
+        Assert.Equal(Energy.CriticalPowerFreshWatts,
             Energy.GroupLineWatts[MuscleGroup.Legs]);
         Assert.Equal(100.0, Energy.GroupLineWatts[MuscleGroup.Arms]);
         Assert.Equal(210.0, Energy.GroupLineWatts[MuscleGroup.Trunk]);
@@ -119,7 +119,7 @@ public class SplitBodyTests
 
         double legsLineWatts = Energy.GroupLineWattsNow(bodyState,
             MuscleGroup.Legs, 12.0);
-        double legsWatts = 0.85 * samples[0].Snap.WattsEffort;
+        double legsWatts = 0.85 * samples[0].Snap.EffortWatts;
         double expectedPctPerSec = 100.0 * (legsWatts - legsLineWatts) / LegsTankJ;
 
         Assert.InRange(samples[0].Snap.DrainedBy[MuscleGroup.Legs], 0.5, 1.5);
@@ -156,7 +156,7 @@ public class SplitBodyTests
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             (secElapsed, clock) => new SimInputs { Combat = true }, 10.0);
 
-        double armsWatts = 0.35 * Energy.WattsVo2max * Energy.CombatIntensityFrac;
+        double armsWatts = 0.35 * Energy.Vo2maxWatts * Energy.CombatIntensityFrac;
         double armsSurplusWatts = armsWatts - Energy.GroupLineWatts[MuscleGroup.Arms];
         double expectedPctPerSec = 100.0 * armsSurplusWatts / ArmsTankJ;
 
@@ -218,7 +218,7 @@ public class SplitBodyTests
         // their line. For locomotion that share is 85%, so the whole-body rate
         // at the cap is the line divided by 0.85.
         double capSpeed = Energy.SpeedSustainableMps(0.0, 0.0, 0.0, 1.0,
-            Energy.WattsCriticalPowerFresh, MuscleGroup.Legs);
+            Energy.CriticalPowerFreshWatts, MuscleGroup.Legs);
         double wattsAtCap = Energy.UsedW(0.0, capSpeed, 0.0, 0.0, 1.0);
         double wattsAboveCap = Energy.UsedW(0.0, capSpeed + 0.01, 0.0, 0.0, 1.0);
         double legsLineWatts = Energy.GroupLineWatts[MuscleGroup.Legs];
@@ -499,7 +499,7 @@ public class SplitBodyTests
         // so half the reserve halves the rate the pace is solved against.
         var half = new BodyState { ReservePct = 50.0 };
         Assert.Equal(Energy.WattsAtReserve(half, MuscleGroup.Legs, 12.0),
-            Energy.WattsCriticalPower(half, 12.0) * 0.5, 6);
+            Energy.CriticalPowerWatts(half, 12.0) * 0.5, 6);
     }
 
     [Fact]

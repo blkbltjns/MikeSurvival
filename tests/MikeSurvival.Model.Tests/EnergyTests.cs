@@ -36,9 +36,19 @@ public class LocomotionTests
     [Fact]
     public void ReferenceWatts()
     {
-        Assert.InRange(Energy.WattsVo2max, 1170.4 - 1.0, 1170.4 + 1.0);
-        Assert.InRange(Energy.WattsCriticalPowerFresh, 819.3 - 1.0, 819.3 + 1.0);
-        Assert.InRange(Energy.WattsRest, 117.0 - 1.0, 117.0 + 1.0);
+        Assert.InRange(Energy.Vo2maxWatts, 1170.4 - 1.0, 1170.4 + 1.0);
+        Assert.InRange(Energy.CriticalPowerFreshWatts, 819.3 - 1.0, 819.3 + 1.0);
+        Assert.InRange(Energy.RestWatts, 117.0 - 1.0, 117.0 + 1.0);
+    }
+
+    [Fact]
+    public void HydrationScalesRefillBetweenItsBounds()
+    {
+        // Hydration is a fraction of normal, not a thirst level: 1.0 is fully
+        // hydrated and gives the full factor, 0.0 the floor, 0.5 the midpoint.
+        Assert.Equal(1.0, Energy.HydrationFactor(1.0), 6);
+        Assert.Equal(Energy.HydrationMinFrac, Energy.HydrationFactor(0.0), 6);
+        Assert.Equal(0.75, Energy.HydrationFactor(0.5), 6);
     }
 
     [Fact]
@@ -69,8 +79,8 @@ public class LocomotionTests
     public void RestFloor()
     {
         double wattsRest = Energy.EffortW(80.0, 0.0, 0.0, 0.0, 1.0, 0.0);
-        Assert.InRange(wattsRest, Energy.WattsRest - 0.001,
-            Energy.WattsRest + 0.001);
+        Assert.InRange(wattsRest, Energy.RestWatts - 0.001,
+            Energy.RestWatts + 0.001);
     }
 
     [Fact]
@@ -85,7 +95,7 @@ public class LocomotionTests
         double wattsExpected = Energy.LocomotionWatts(80.0, 0.0, MpsmaxSpeed,
             0.0, TerrainFrac: TerrainFrac);
         Assert.InRange(MpsmaxSpeed, 4.5 - 0.001, 4.5 + 0.001);
-        Assert.InRange(samples[0].Snap.WattsEffort,
+        Assert.InRange(samples[0].Snap.EffortWatts,
             wattsExpected - 0.5, wattsExpected + 0.5);
         Assert.InRange(samples[0].Snap.SpeedMps,
             MpsmaxSpeed - 0.001, MpsmaxSpeed + 0.001);
@@ -149,11 +159,11 @@ public class ReserveTests
         var worldClock = new WorldClock(12.0);
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Sprinting(), 15.0);
-        Assert.InRange(samples[0].Snap.WattsEffort, 1416.0 - 1.0, 1416.0 + 1.0);
-        Assert.InRange(samples[0].Snap.WattsCriticalPower,
+        Assert.InRange(samples[0].Snap.EffortWatts, 1416.0 - 1.0, 1416.0 + 1.0);
+        Assert.InRange(samples[0].Snap.CriticalPowerWatts,
             829.9 - 1.0, 829.9 + 1.0);
 
-        double legsWatts = 0.85 * samples[0].Snap.WattsEffort;
+        double legsWatts = 0.85 * samples[0].Snap.EffortWatts;
         double legsLineWatts = Energy.GroupLineWattsNow(bodyState,
             MuscleGroup.Legs, 12.0);
         double pctPerSec = 100.0 * (legsWatts - legsLineWatts) / 13000.0;
@@ -238,7 +248,7 @@ public class ReserveTests
             // Capped at the pace the drained group's own line supports: the
             // legs' 85% share of the effort sits at their line, and the pace
             // is under the 3.0 m/s that was asked for.
-            double legsShareWatts = 0.85 * s.Snap.WattsEffort;
+            double legsShareWatts = 0.85 * s.Snap.EffortWatts;
             double legsLineWatts = Energy.GroupLineWattsNow(bodyState,
                 MuscleGroup.Legs, s.TodHours);
             Assert.True(legsShareWatts <= legsLineWatts + 1.0);
@@ -275,7 +285,7 @@ public class ReserveTests
             Scenarios.Walking(3.0), 10.0);
         double wattsExpected = Energy.PandolfW(80.0, 0.0,
             3.0 * Energy.ShuffleFrac, 0.0);
-        Assert.InRange(samples[0].Snap.WattsEffort,
+        Assert.InRange(samples[0].Snap.EffortWatts,
             wattsExpected - 1.0, wattsExpected + 1.0);
         Assert.InRange(samples[0].Snap.CeilingPct, 20.0 - 0.01, 20.0 + 0.01);
         Assert.All(samples, s => Assert.False(s.Snap.Drained));
@@ -295,7 +305,7 @@ public class ReserveTests
             (Secelapsed, clock) => new SimInputs
             {
                 EnergyFrac = 0.0,
-                ThirstFrac = 0.0,
+                HydrationLevelFrac = 0.0,
             }, 600.0);
         Assert.InRange(bodyState.ReservePct, 66.5 - 0.5, 66.5 + 0.5);
     }
@@ -309,7 +319,7 @@ public class ReserveTests
         var worldClock = new WorldClock(12.0);
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(1.3, surface: "tarmac"), 1.0);
-        Assert.InRange(samples[0].Snap.WattsEffort,
+        Assert.InRange(samples[0].Snap.EffortWatts,
             Energy.PandolfW(80.0, 0.0, 1.3, 0.0) - 0.5,
             Energy.PandolfW(80.0, 0.0, 1.3, 0.0) + 0.5);
     }
@@ -324,9 +334,9 @@ public class ReserveTests
         var bodyState = new BodyState();
         var inp = new SimInputs { SpeedMps = 1.3 }; // TodHours left unstamped
         var snap = bodyState.Step(inp, 0.1 / 3600.0);
-        Assert.InRange(snap.WattsCriticalPower,
-            Energy.WattsCriticalPowerFresh - 0.01,
-            Energy.WattsCriticalPowerFresh + 0.01);
+        Assert.InRange(snap.CriticalPowerWatts,
+            Energy.CriticalPowerFreshWatts - 0.01,
+            Energy.CriticalPowerFreshWatts + 0.01);
     }
 
     [Fact]
@@ -345,7 +355,7 @@ public class ReserveTests
         bodyState.ExhaustedLegs = true;
         Assert.False(bodyState.Jump());
         bodyState.ExhaustedLegs = false;
-        bodyState.PctGlycogenStore = 10.0;
+        bodyState.GlycogenStorePct = 10.0;
         Assert.False(bodyState.Jump());
     }
 }
@@ -458,9 +468,9 @@ public class CeilingTests
     {
         // Damage cuts critical power (-0.4 per eimd point).
         var bodyState = new BodyState();
-        double wattsFresh = Energy.WattsCriticalPower(bodyState, 12.0);
+        double wattsFresh = Energy.CriticalPowerWatts(bodyState, 12.0);
         bodyState.EimdPct = 50.0;
-        double wattsDamaged = Energy.WattsCriticalPower(bodyState, 12.0);
+        double wattsDamaged = Energy.CriticalPowerWatts(bodyState, 12.0);
         Assert.InRange(wattsDamaged,
             wattsFresh * 0.8 - 0.5, wattsFresh * 0.8 + 0.5);
     }
@@ -518,5 +528,17 @@ public class PersistenceTests
         Assert.Equal(bodyState.ReserveRefillSlowPctOf(MuscleGroup.Legs),
             restored.ReserveRefillSlowPctOf(MuscleGroup.Legs));
         Assert.Equal(bodyState.Exhausted, restored.Exhausted);
+    }
+
+    [Fact]
+    public void StoreKeysAreStable()
+    {
+        // The whole-body conditions are saved under their unit-suffixed names.
+        var bodyState = new BodyState { GlycogenStorePct = 72.3, EimdPct = 6.5 };
+        var saved = bodyState.ToDictionary();
+        Assert.True(saved.ContainsKey("GlycogenStorePct"));
+        Assert.True(saved.ContainsKey("EimdPct"));
+        Assert.Equal(72.3, System.Convert.ToDouble(saved["GlycogenStorePct"]), 6);
+        Assert.Equal(6.5, System.Convert.ToDouble(saved["EimdPct"]), 6);
     }
 }
