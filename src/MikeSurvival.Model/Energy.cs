@@ -258,9 +258,10 @@ public static class Energy
         return RunWatts < WalkWatts ? RunWatts : WalkWatts;
     }
 
-    /// <summary>Vertical work at the published 8.0-MET ladder rate. The
-    /// carried load rides at the same rate, applied to total mass.
-    /// [V rate, D load scaling]</summary>
+    /// <summary>Vertical work at the published 8.0-MET ladder rate, applied
+    /// to body mass plus carried load. The 8.0-MET rate is published for body
+    /// mass; charging the pack at the same rate per kilogram is the model's
+    /// choice, not a measurement. [V rate, D load scaling]</summary>
     public static double LadderW(double MassKg, double LoadKg)
         => LadderMetFrac * 3.5 * MassKg * 0.001 * 20.9 * (1000.0 / 60.0)
            * ((MassKg + LoadKg) / MassKg);
