@@ -233,6 +233,13 @@ public static class Energy
         [DemandKind.FightingGuardArms] = (0.0, 20.0, 0.0),
     };
 
+    /// <summary>[D] Gait-class cycles bill a fraction of their per-cycle peak,
+    /// because the demand over one movement cycle is a profile whose peaks sit
+    /// well above its average: arithmetic stride averages run 22-34% of the peak
+    /// at the reference paper's speeds (Grimmer 2023). Sustained holds bill
+    /// their level directly and do not take this factor.</summary>
+    public const double GaitCycleFrac = 0.40;
+
     /// <summary>The force demand of a named act on one group, as a percent of
     /// fresh max.</summary>
     public static double DemandPctFor(ActClass ActType, DemandKind Kind,
@@ -246,6 +253,23 @@ public static class Energy
             _ => TrunkPct,
         };
     }
+
+    /// <summary>Whether an act's demand is a per-cycle peak, which bills at
+    /// <see cref="GaitCycleFrac"/> of itself, or a sustained hold, which bills
+    /// its level directly.</summary>
+    public static bool IsGaitClass(ActKind Act) => Act switch
+    {
+        ActKind.Strike => false,
+        ActKind.FightingGuard => false,
+        ActKind.ChopAndDig => false,
+        _ => true,
+    };
+
+    /// <summary>The demand the loss law actually bills for an act: the table's
+    /// value for a sustained hold, and the cycle fraction of it for a
+    /// gait-class cycle.</summary>
+    public static double BilledDemandPct(ActKind Act, MuscleGroup Group)
+        => DemandOf(Act, Group) * (IsGaitClass(Act) ? GaitCycleFrac : 1.0);
 
     // --- the real acts, mapped
 
@@ -383,6 +407,45 @@ public static class Energy
         if (StrengthPct >= 75.0) return $"{What} fine";
         if (StrengthPct >= 50.0) return $"failing {What}";
         return $"failing {What}, badly";
+    }
+
+    /// <summary>The acts whose availability is worth reporting to the diary, in
+    /// the order they are named.</summary>
+    public static readonly (ActKind Act, string Name)[] ReportedActs =
+    {
+        (ActKind.LoadedMarch, "loaded march"),
+        (ActKind.OneHandCarry, "20 kg one-hand carry"),
+        (ActKind.FarmersCarry, "farmer's carry"),
+        (ActKind.PushCart, "cart push"),
+        (ActKind.LadderClimb, "ladder climb"),
+        (ActKind.Strike, "strike"),
+    };
+
+    /// <summary>The one-line capability report the diary carries: the heaviest
+    /// thing the body can still carry, which named acts its strength refuses,
+    /// and the body-part notes. Every figure here is a reading of strength, so
+    /// the line says nothing about reserve tiredness.</summary>
+    public static string CapabilityReport(BodyState State)
+    {
+        var Parts = new System.Collections.Generic.List<string>();
+        Parts.Add($"heaviest one-hand carry "
+            + $"{HeaviestOneHandCarryKg(State):0} kg");
+
+        var Refused = new System.Collections.Generic.List<string>();
+        foreach (var (Act, Name) in ReportedActs)
+        {
+            if (IsRefusedForForce(State, Act)) Refused.Add(Name);
+        }
+        Parts.Add(Refused.Count == 0
+            ? "every reported act available"
+            : "refused for force: " + string.Join(", ", Refused));
+
+        foreach (MuscleGroup Group in BodyState.AllGroups)
+        {
+            string Note = BodyNoteOf(State, Group);
+            if (!Note.EndsWith("fine")) Parts.Add(Note);
+        }
+        return string.Join("; ", Parts);
     }
 
     /// <summary>The slow yield of the loss law: nothing at or below the floor,
@@ -1297,9 +1360,16 @@ public sealed class SimInputs
     /// <summary>Null -> Energy.MaxCapacityFedPct.</summary>
     public double? MaxCapacityPct { get; set; } = null;
     /// <summary>The force demand of the act being performed, as a percent of
-    /// fresh max on the group that leads it — the value from the demand table.
-    /// Zero means no act is being billed for strength.</summary>
+    /// fresh max. With <see cref="DemandPerGroupPct"/> unset, one figure is
+    /// spread across the groups by their share of the watts. With it set, each
+    /// group is billed its own act's demand — a march is 20 on the legs and 16
+    /// on the trunk, because it is two acts at once.</summary>
     public double DemandPct { get; set; } = 0.0;
+
+    /// <summary>Per-group force demands, for an act that bills more than one
+    /// group at once. Null bills <see cref="DemandPct"/> spread by watts.</summary>
+    public (double Legs, double Arms, double Trunk)? DemandPerGroupPct
+    { get; set; } = null;
 }
 
 /// <summary>What one tick produced, for inspection and recording.</summary>
@@ -1507,11 +1577,29 @@ public static class EnergyStepExtensions
         };
         foreach (MuscleGroup Group in BodyState.AllGroups)
         {
-            double GroupDemandPct = DemandPct <= 0.0
-                ? 0.0
-                : EffortWatts > 0.0
-                    ? DemandPct * WattsPerGroupNow[(int)Group] / EffortWatts
-                    : Group == LeadGroup ? DemandPct : 0.0;
+            double GroupDemandPct;
+            if (Inp.DemandPerGroupPct is { } PerGroup)
+            {
+                GroupDemandPct = Group switch
+                {
+                    MuscleGroup.Legs => PerGroup.Legs,
+                    MuscleGroup.Arms => PerGroup.Arms,
+                    _ => PerGroup.Trunk,
+                };
+            }
+            else if (DemandPct <= 0.0)
+            {
+                GroupDemandPct = 0.0;
+            }
+            else if (EffortWatts > 0.0)
+            {
+                GroupDemandPct = DemandPct * WattsPerGroupNow[(int)Group]
+                    / EffortWatts;
+            }
+            else
+            {
+                GroupDemandPct = Group == LeadGroup ? DemandPct : 0.0;
+            }
             Energy.StepStrength(State, Group, GroupDemandPct, ElapsedGameHours);
         }
 

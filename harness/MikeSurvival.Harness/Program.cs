@@ -206,7 +206,8 @@ static void Reset(BodyState bodyState, WorldClock worldClock, double Hourstod)
 /// <summary>Graded capability self-report, rendered from state. The labels
 /// are observable ("could run" / "holding pace" / "legs heavy" / "only
 /// shuffling"); the thresholds mapping state to labels are rendering
-/// choices, not model constants.</summary>
+/// choices, not model constants. This reads the reserve, so it is the
+/// tiredness half of the report; <see cref="Force"/> is the force half.</summary>
 static string Legs(BodyState bodyState) =>
     bodyState.GlycogenStorePct <= Energy.BonkFloorPct
         ? "legs empty — only shuffling"
@@ -214,6 +215,11 @@ static string Legs(BodyState bodyState) =>
     : bodyState.ReservePct >= 75.0 ? "fresh — could run"
     : bodyState.ReservePct >= 45.0 ? "holding pace"
     : "tired — legs heavy";
+
+/// <summary>The force half of the report: what the body can still lift, what
+/// its strength refuses, and which parts are failing. Strength loss and reserve
+/// tiredness are different states, and the diary has to show both.</summary>
+static string Force(BodyState bodyState) => Energy.CapabilityReport(bodyState);
 
 static string Soreness(double Pcteimd) =>
     Pcteimd > 30 ? "legs badly sore, stiff"
@@ -236,9 +242,25 @@ static void Hour(StringBuilder diary, string timeLabel, string terrain,
                      $"| {food} | {legs}{(note.Length > 0 ? $"; {note}" : "")} |");
 }
 
+/// <summary>One rendered hour with the force report appended, for the days
+/// where the body's strength is what the judges are being asked about.</summary>
+static void HourWithForce(StringBuilder diary, string timeLabel, string terrain,
+    double Kgload, double DistanceKm, double movingMinutes, string food,
+    string legs, string soreness, BodyState bodyState, string note = "")
+{
+    double paceKmh = movingMinutes > 0
+        ? DistanceKm / (movingMinutes / 60.0) : 0.0;
+    diary.AppendLine($"| {timeLabel} | {terrain} | {Kgload:0} kg | " +
+                     $"{(movingMinutes > 0 ? $"{paceKmh:0.0} km/h" : "—")} | " +
+                     $"{DistanceKm:0.00} km " +
+                     $"| {food} | {legs}; {Force(bodyState)}" +
+                     $"{(note.Length > 0 ? $"; {note}" : "")} |");
+}
+
 static double RunMove(BodyState bodyState, WorldClock worldClock,
     double SpeedMps, double Pctgrade, string surface, double Kgload,
-    double fracEnergy, int runSeconds)
+    double fracEnergy, int runSeconds, double DemandPct = 0.0,
+    (double Legs, double Arms, double Trunk)? DemandPerGroupPct = null)
 {
     double DistanceKm = 0.0;
     for (int second = 0; second < runSeconds; second++)
@@ -250,6 +272,8 @@ static double RunMove(BodyState bodyState, WorldClock worldClock,
             Surface = surface,
             LoadKg = Kgload,
             EnergyFrac = fracEnergy,
+            DemandPct = DemandPct,
+            DemandPerGroupPct = DemandPerGroupPct,
         };
         double ElapsedHours = worldClock.Advance(1.0);
         inp.TodHours = worldClock.DayHours;
@@ -279,16 +303,21 @@ static void RunRest(BodyState bodyState, WorldClock worldClock, int restSeconds,
 static void MoveHours(BodyState bodyState, WorldClock worldClock,
     StringBuilder diary, double Hoursstart, double Hoursend, double SpeedMps,
     double Pctgrade, string surface, double Kgload, double fracEnergy = 1.0,
-    string food = "—", Func<string>? sorenessFactory = null)
+    string food = "—", Func<string>? sorenessFactory = null,
+    double DemandPct = 0.0,
+    (double Legs, double Arms, double Trunk)? DemandPerGroupPct = null)
 {
     for (double hour = Hoursstart; hour < Hoursend; hour += 1.0)
     {
         double DistanceKm = RunMove(bodyState, worldClock, SpeedMps, Pctgrade,
-            surface, Kgload, fracEnergy, 3600);
+            surface, Kgload, fracEnergy, 3600, DemandPct, DemandPerGroupPct);
         // Capability rendered from the end-of-hour state: what the character
-        // can do now, not what they could do an hour ago.
+        // can do now, not what they could do an hour ago. The Legs column is
+        // the reserve reading and the force report follows it, because
+        // tiredness and force loss are different states.
         Hour(diary, $"{LabelHours(hour)}–{LabelHours(hour + 1)}", surface,
-            Kgload, DistanceKm, 60.0, food, Legs(bodyState),
+            Kgload, DistanceKm, 60.0, food,
+            $"{Legs(bodyState)}; {Force(bodyState)}",
             sorenessFactory?.Invoke() ?? Soreness(bodyState.EimdPct));
     }
 }
@@ -372,8 +401,10 @@ static void RenderMarchDay(BodyState bodyState, WorldClock worldClock,
     diary.AppendLine();
     diary.AppendLine("# Day 2 — Loaded March Day");
     diary.AppendLine();
-    diary.AppendLine("Training day with two loaded road marches. Morning: 13 km with a " +
-                     "16 kg pack at 6.5 km/h (~2 h). Afternoon: 13 km with a 25 kg pack at " +
+    diary.AppendLine("Training day with two loaded road marches and a water run. " +
+                     "Morning: 13 km with a " +
+                     "16 kg pack at 6.5 km/h (~2 h). Midday: 2 km carrying a 20 kg " +
+                     "water can in one hand. Afternoon: 13 km with a 25 kg pack at " +
                      "6.5 km/h (~2 h). Breakfast 700 kcal at 06:00; midday ration 800 kcal " +
                      "at 12:00; dinner 900 kcal at 18:00. Sleep 22:00–06:00.");
     diary.AppendLine();
@@ -381,11 +412,18 @@ static void RenderMarchDay(BodyState bodyState, WorldClock worldClock,
     diary.AppendLine("|---|---|---|---|---|---|---|");
     Hour(diary, "06:00", "camp", 16.0, 0.0, 0.0, "breakfast 700 kcal",
         Legs(bodyState), Soreness(bodyState.EimdPct));
-    MoveHours(bodyState, worldClock, diary, 7, 8.5, 1.8, 0.0, "road", 16.0);
+    MoveHours(bodyState, worldClock, diary, 7, 8.5, 1.8, 0.0, "road", 16.0,
+        DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, MuscleGroup.Legs),
+            0.0, Energy.BilledDemandPct(ActKind.LoadedCarriage, MuscleGroup.Trunk)));
     Hour(diary, LabelHours(12), "camp", 16.0, 0.0, 0.0, "midday ration 800 kcal",
         Legs(bodyState), Soreness(bodyState.EimdPct));
     RunRest(bodyState, worldClock, 3600, 16.0);
-    MoveHours(bodyState, worldClock, diary, 13, 15, 1.8, 0.0, "road", 25.0);
+    MoveHours(bodyState, worldClock, diary, 12.25, 13.0, 1.1, 0.0, "road", 20.0,
+        DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs),
+            Energy.BilledDemandPct(ActKind.OneHandCarry, MuscleGroup.Arms), 0.0));
+    MoveHours(bodyState, worldClock, diary, 13, 15, 1.8, 0.0, "road", 25.0,
+        DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, MuscleGroup.Legs),
+            0.0, Energy.BilledDemandPct(ActKind.LoadedCarriage, MuscleGroup.Trunk)));
     Hour(diary, LabelHours(18), "camp", 25.0, 0.0, 0.0, "dinner 900 kcal",
         Legs(bodyState), Soreness(bodyState.EimdPct),
         "26 km total for the day");
@@ -408,7 +446,9 @@ static void RenderLoadedClimb(BodyState bodyState, WorldClock worldClock,
     diary.AppendLine("| Time | Terrain | Load | Pace | Distance | Food | Legs |");
     diary.AppendLine("|---|---|---|---|---|---|---|");
     MoveHours(bodyState, worldClock, diary, 6, 10, 0.9, 15.0, "rock", 20.0,
-        food: "breakfast 800 kcal at 06:00");
+        food: "breakfast 800 kcal at 06:00",
+        DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, MuscleGroup.Legs),
+            0.0, Energy.BilledDemandPct(ActKind.LoadedCarriage, MuscleGroup.Trunk)));
     Hour(diary, LabelHours(10), "summit", 20.0, 0.0, 0.0,
         "trail lunch 700 kcal — 1 h sit", Legs(bodyState),
         Soreness(bodyState.EimdPct));
@@ -479,7 +519,9 @@ static void RenderConsecutiveMarches(BodyState bodyState, WorldClock worldClock,
         diary.AppendLine("|---|---|---|---|---|---|---|");
         Hour(diary, "06:00", "camp", 16.0, 0.0, 0.0, "breakfast 700 kcal",
             Legs(bodyState), Soreness(bodyState.EimdPct));
-        MoveHours(bodyState, worldClock, diary, 6 + 0.25, 10.25, 1.8, 0.0, "road", 16.0);
+        MoveHours(bodyState, worldClock, diary, 6 + 0.25, 10.25, 1.8, 0.0, "road", 16.0,
+            DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, MuscleGroup.Legs),
+            0.0, Energy.BilledDemandPct(ActKind.LoadedCarriage, MuscleGroup.Trunk)));
         Hour(diary, "10:25–11:25", "camp", 16.0, 0.0, 0.0,
             "midday ration 800 kcal", Legs(bodyState),
             Soreness(bodyState.EimdPct));

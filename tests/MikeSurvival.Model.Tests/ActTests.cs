@@ -93,6 +93,43 @@ public class ActTests
         Assert.Equal(50.0, Energy.DemandOf(ActKind.Strike, MuscleGroup.Trunk), 6);
     }
 
+    [Fact]
+    public void AGaitCycleBillsAFractionOfItsPeak()
+    {
+        // The table's value is the per-cycle peak. A march peaks at 20 on the
+        // legs but bills 8 for the cycle; a strike is a discrete near-maximal
+        // effort and bills its level.
+        Assert.Equal(20.0, Energy.DemandOf(ActKind.LoadedMarch,
+            MuscleGroup.Legs), 6);
+        Assert.Equal(8.0, Energy.BilledDemandPct(ActKind.LoadedMarch,
+            MuscleGroup.Legs), 6);
+        Assert.Equal(60.0, Energy.BilledDemandPct(ActKind.Strike,
+            MuscleGroup.Arms), 6);
+        Assert.Equal(18.0, Energy.BilledDemandPct(ActKind.OneHandCarry,
+            MuscleGroup.Arms), 6);
+    }
+
+    [Fact]
+    public void AShortCarryCostsTheGripWithoutDestroyingIt()
+    {
+        // Three quarters of an hour carrying 20 kg in one hand should cost the
+        // grip a few points, not the whole arm. Billed at the cycle fraction the
+        // arms lose about 5 points; billed at the peak they would lose 30.
+        var bodyState = new BodyState();
+        var worldClock = new WorldClock(12.0);
+        ScenarioRunner.Run(bodyState, worldClock,
+            (secElapsed, clock) => new SimInputs
+            {
+                SpeedMps = 1.1,
+                DemandPerGroupPct = (0.0,
+                    Energy.BilledDemandPct(ActKind.OneHandCarry, MuscleGroup.Arms),
+                    0.0),
+            }, 45 * 60.0);
+        double lost = 100.0 - bodyState.StrengthArmsPct;
+        Assert.InRange(lost, 3.0, 9.0);
+        Assert.True(Energy.CanPerformAct(bodyState, ActKind.OneHandCarry));
+    }
+
     // --- refusal
 
     [Fact]
@@ -181,5 +218,49 @@ public class ActTests
         var weak = new BodyState { StrengthLegsPct = 25.0 };
         Assert.DoesNotContain("weak", Energy.BodyNoteOf(tired, MuscleGroup.Legs));
         Assert.Contains("legs", Energy.BodyNoteOf(weak, MuscleGroup.Legs));
+    }
+
+    // --- the one-line capability report the diary carries
+
+    [Fact]
+    public void TheCapabilityReportNamesTheHeaviestCarryAndTheRefusals()
+    {
+        // What the doc asks the diary to render: the heaviest mass the character
+        // can carry, which acts are refused, and the body-part notes.
+        var fresh = new BodyState();
+        string freshLine = Energy.CapabilityReport(fresh);
+        Assert.Contains("carry", freshLine);
+
+        var weakened = new BodyState
+        {
+            StrengthArmsPct = 30.0,
+            StrengthTrunkPct = 40.0,
+            StrengthLegsPct = 95.0,
+        };
+        string weakLine = Energy.CapabilityReport(weakened);
+        Assert.Contains("refused", weakLine);
+        Assert.Contains("grip", weakLine);
+        Assert.Contains("back", weakLine);
+    }
+
+    [Fact]
+    public void TheReportNamesTheHeaviestActTheBodyCanStillDo()
+    {
+        // With arms at 30%, a 20 kg one-hand carry (45% of fresh max) is refused
+        // while level walking and a march stay available; the report should say
+        // what is heaviest and what is out.
+        var bodyState = new BodyState { StrengthArmsPct = 30.0 };
+        Assert.True(Energy.CanPerformAct(bodyState, ActKind.LoadedMarch));
+        Assert.False(Energy.CanPerformAct(bodyState, ActKind.OneHandCarry));
+        string line = Energy.CapabilityReport(bodyState);
+        Assert.Contains("20 kg one-hand carry", line);
+    }
+
+    [Fact]
+    public void AStrongBodyReportsNoRefusals()
+    {
+        string line = Energy.CapabilityReport(new BodyState());
+        Assert.DoesNotContain("refused for force", line);
+        Assert.Contains("every reported act available", line);
     }
 }
