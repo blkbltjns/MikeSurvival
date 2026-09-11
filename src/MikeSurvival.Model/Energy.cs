@@ -369,13 +369,17 @@ public static class Energy
 
     /// <summary>Whether the group that carries an act can still produce the
     /// force it demands. A demand above current strength is refused, except for
-    /// acts at or below the floor, which stay available at any strength.</summary>
+    /// acts at or below the floor, which stay available at any strength. The
+    /// comparison reads usable strength, so a drained partner can take an act
+    /// away that the acting group's own state would still allow.</summary>
     public static bool CanPerformAct(BodyState State, ActKind Act)
     {
         MuscleGroup Group = LeadGroupFor(Act);
         double DemandPct = DemandOf(Act, Group);
         if (DemandPct <= StrengthFloorPct) return true;
-        return DemandPct <= State.StrengthPctOf(Group);
+        double UsableStrengthPct = State.StrengthPctOf(Group)
+            * (1.0 - State.CouplingPenaltyFrac(Group));
+        return DemandPct <= UsableStrengthPct;
     }
 
     /// <summary>The refusal read for the diary: an act is refused for force when

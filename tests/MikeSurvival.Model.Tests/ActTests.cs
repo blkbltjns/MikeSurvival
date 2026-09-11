@@ -173,6 +173,26 @@ public class ActTests
         Assert.False(Energy.CanPerformAct(weakArms, ActKind.PushCart));
     }
 
+    [Fact]
+    public void CouplingCanRefuseAnActTheGroupCouldOtherwiseDo()
+    {
+        // The design says act refusal reads usable reserve. A one-hand carry
+        // demands 45% of the arms' fresh max; at 55% strength the arms could pay
+        // it, but with both other groups drained the coupling takes 49.4% of
+        // what they have, leaving 27.8% — so the carry is refused.
+        var alone = new BodyState { StrengthArmsPct = 55.0 };
+        Assert.True(Energy.CanPerformAct(alone, ActKind.OneHandCarry));
+
+        var coupled = new BodyState
+        {
+            StrengthArmsPct = 55.0,
+            ReserveLegsPct = 1.5,
+            ReserveTrunkPct = 1.5,
+        };
+        Assert.Equal(0.494, coupled.CouplingPenaltyFrac(MuscleGroup.Arms), 6);
+        Assert.False(Energy.CanPerformAct(coupled, ActKind.OneHandCarry));
+    }
+
     // --- the observable facts the doc asks the diary to render
 
     [Fact]
