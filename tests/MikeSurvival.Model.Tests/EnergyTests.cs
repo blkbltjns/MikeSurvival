@@ -122,15 +122,17 @@ public class LocomotionTests
     }
 
     [Fact]
-    public void SpeedSustainableBracketsCriticalPower()
+    public void SpeedSustainableBracketsTheTargetGroupLine()
     {
-        double wattsCriticalPower = Energy.WattsCriticalPowerFresh;
+        // The cap is solved against the named group's line, so it brackets
+        // that line divided by the group's share of the effort.
+        double legsLineWatts = Energy.GroupLineWatts[MuscleGroup.Legs];
         double SpeedMps = Energy.SpeedSustainableMps(0.0, 0.0, 0.0, 1.0,
-            wattsCriticalPower);
-        Assert.True(Energy.UsedW(0.0, SpeedMps, 0.0, 0.0, 1.0)
-            <= wattsCriticalPower + 1e-9);
-        Assert.True(Energy.UsedW(0.0, SpeedMps + 0.01, 0.0, 0.0, 1.0)
-            > wattsCriticalPower);
+            legsLineWatts, MuscleGroup.Legs);
+        Assert.True(0.85 * Energy.UsedW(0.0, SpeedMps, 0.0, 0.0, 1.0)
+            <= legsLineWatts + 1e-6);
+        Assert.True(0.85 * Energy.UsedW(0.0, SpeedMps + 0.01, 0.0, 0.0, 1.0)
+            > legsLineWatts);
     }
 }
 
@@ -139,33 +141,76 @@ public class ReserveTests
     [Fact]
     public void SprintDrain()
     {
-        // Max sprint, flat, 12:00: effort 1416 W, critical power ~829.9 W,
-        // drain 2.931 %/s -> 64.8 / 41.4 / 12.1 at 12/20/30 s. The exhaustion
-        // threshold holds the floor: the reserve bottoms at ~2%, never
-        // drains to zero through movement — the pace cap engages first.
+        // Max sprint, flat, 12:00: effort 1416 W, critical power ~829.9 W. The
+        // legs take 85% of the effort, 1203.6 W, against their own line —
+        // critical power at the current hour, 829.9 W at noon — leaving a
+        // 373.7 W surplus over the legs' 13 kJ tank, which is 2.875 %/s of it.
         var bodyState = new BodyState();
         var worldClock = new WorldClock(12.0);
         var samples = ScenarioRunner.Run(bodyState, worldClock,
-            Scenarios.Sprinting(), 35.0);
+            Scenarios.Sprinting(), 15.0);
         Assert.InRange(samples[0].Snap.WattsEffort, 1416.0 - 1.0, 1416.0 + 1.0);
         Assert.InRange(samples[0].Snap.WattsCriticalPower,
             829.9 - 1.0, 829.9 + 1.0);
-        Assert.InRange(samples[0].Snap.ReservePct,
-            100.0 - 0.29306 - 0.1, 100.0 - 0.29306 + 0.1);
-        Assert.InRange(samples.At(12.0).Snap.ReservePct, 64.83 - 0.5, 64.83 + 0.5);
-        Assert.InRange(samples.At(20.0).Snap.ReservePct, 41.39 - 0.5, 41.39 + 0.5);
-        Assert.InRange(samples.At(30.0).Snap.ReservePct, 12.08 - 0.5, 12.08 + 0.5);
-        double pctLowest = samples.Min(s => s.Snap.ReservePct);
-        Assert.InRange(pctLowest, 1.5, 2.6);
+
+        double legsWatts = 0.85 * samples[0].Snap.WattsEffort;
+        double legsLineWatts = Energy.GroupLineWattsNow(bodyState,
+            MuscleGroup.Legs, 12.0);
+        double pctPerSec = 100.0 * (legsWatts - legsLineWatts) / 13000.0;
+        Assert.InRange(pctPerSec, 2.86, 2.89);
+
+        // The tank drains at that rate all the way down: fifteen seconds takes
+        // it from the fed ceiling of 87 to about 43.8.
+        Assert.InRange(bodyState.ReserveLegsPct,
+            87.0 - pctPerSec * 15.0 - 0.1, 87.0 - pctPerSec * 15.0 + 0.1);
+        Assert.False(bodyState.ExhaustedLegs);
+
+        // The other two tanks never paid anything.
+        Assert.Equal(87.0, bodyState.ReserveArmsPct, 3);
+        Assert.Equal(87.0, bodyState.ReserveTrunkPct, 3);
+
+        Assert.InRange(samples.At(5.0).Snap.ReservePct,
+            (87.0 - pctPerSec * 5.0 + 87.0 + 87.0) / 3.0 - 0.1,
+            (87.0 - pctPerSec * 5.0 + 87.0 + 87.0) / 3.0 + 0.1);
+    }
+
+    [Fact]
+    public void SprintBottomsTheLegsAndTheCapHolds()
+    {
+        // Kept at a sprint, the legs reach the 2% floor at about half a minute.
+        // There the pace cap drops the demand to the fastest sub-line pace —
+        // 2.97 m/s instead of 4.5 — and the tank refills while moving, which
+        // releases the latch at 10% and lets the sprint start again. The tank
+        // therefore cycles between the floor and the release point.
+        var bodyState = new BodyState();
+        var worldClock = new WorldClock(12.0);
+        var samples = ScenarioRunner.Run(bodyState, worldClock,
+            Scenarios.Sprinting(), 90.0);
+
+        Assert.All(samples, s =>
+        {
+            // The tank never passes its ceiling and never goes below the floor.
+            Assert.InRange(s.Snap.ReservePerGroupPct[(int)MuscleGroup.Legs],
+                Energy.ExhaustionEntryPct - 0.01, Energy.MaxCapacityFedPct + 0.01);
+            // Exhausted means capped: the demand drops below the 4.5 m/s asked
+            // for, and the legs' share of it stays at their line.
+            if (s.Snap.Exhausted)
+                Assert.True(s.Snap.SpeedMps < 4.5);
+        });
+
+        // It did reach the floor, and the other two groups never did.
+        Assert.True(samples.Any(s => s.Snap.Exhausted));
+        Assert.False(bodyState.ExhaustedArms);
+        Assert.False(bodyState.ExhaustedTrunk);
     }
 
     [Fact]
     public void FergusonRefillFromEmpty()
     {
-        // From a fully drained reserve, rest refill follows the published
+        // From fully drained tanks, rest refill follows the published
         // biphasic curve — ~25.5 / 47.5 / 66.5 at 1/4/10 min. (Movement can
-        // never fully drain the reserve — the exhaustion cap stops the
-        // drain at the threshold — so the empty state is constructed.)
+        // never fully drain a tank — the exhaustion cap stops the drain at
+        // the threshold — so the empty state is constructed.)
         var bodyState = new BodyState { ReservePct = 0.0, Exhausted = true };
         var worldClock = new WorldClock(12.0);
         var samples = ScenarioRunner.Run(bodyState, worldClock,
@@ -187,11 +232,17 @@ public class ReserveTests
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Sprinting(), 35.0);
         Assert.True(bodyState.Exhausted);
         var samples = ScenarioRunner.Run(bodyState, worldClock,
-            Scenarios.Walking(3.0), 10.0);
+            Scenarios.Walking(3.0), 5.0);
         Assert.All(samples, s =>
         {
-            Assert.False(s.Snap.Drained);
-            Assert.True(s.Snap.WattsEffort <= s.Snap.WattsCriticalPower + 0.5);
+            // Capped at the pace the drained group's own line supports: the
+            // legs' 85% share of the effort sits at their line, and the pace
+            // is under the 3.0 m/s that was asked for.
+            double legsShareWatts = 0.85 * s.Snap.WattsEffort;
+            double legsLineWatts = Energy.GroupLineWattsNow(bodyState,
+                MuscleGroup.Legs, s.TodHours);
+            Assert.True(legsShareWatts <= legsLineWatts + 1.0);
+            Assert.True(s.Snap.SpeedMps < 3.0);
         });
         Assert.True(samples[0].Snap.Exhausted);
         // Ease to a genuinely sub-CP pace: refill runs, latch releases.
@@ -199,8 +250,7 @@ public class ReserveTests
         bodyState.Exhausted = true;
         var samples2 = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(2.0), 60.0);
-        Assert.False(samples2[^1].Snap.Exhausted);
-    }
+        Assert.False(samples2[^1].Snap.Exhausted);    }
 
     [Fact]
     public void BonkShufflesAndSparesReserve()
@@ -275,18 +325,20 @@ public class ReserveTests
     [Fact]
     public void JumpRules()
     {
-        var bodyState = new BodyState { ReservePct = 50.0 };
+        var bodyState = new BodyState { ReserveLegsPct = 50.0, ReserveArmsPct = 50.0 };
         Assert.True(bodyState.Jump());
-        Assert.InRange(bodyState.ReservePct, 45.0 - 0.001, 45.0 + 0.001);
+        Assert.InRange(bodyState.ReserveLegsPct, 45.0 - 0.001, 45.0 + 0.001);
+        // The jump draws on the legs only.
+        Assert.InRange(bodyState.ReserveArmsPct, 50.0 - 0.001, 50.0 + 0.001);
         // A jump that would cross the exhaustion threshold is refused.
-        bodyState.ReservePct = 5.0;
+        bodyState.ReserveLegsPct = 5.0;
         Assert.False(bodyState.Jump());
-        // Exhausted or bonked: refused.
-        bodyState.ReservePct = 50.0;
-        bodyState.Exhausted = true;
+        // Legs exhausted or bonked: refused.
+        bodyState.ReserveLegsPct = 50.0;
+        bodyState.ExhaustedLegs = true;
         Assert.False(bodyState.Jump());
-        bodyState.Exhausted = false;
-        bodyState.GlycogenStorePct = 10.0;
+        bodyState.ExhaustedLegs = false;
+        bodyState.PctGlycogenStore = 10.0;
         Assert.False(bodyState.Jump());
     }
 }
@@ -380,17 +432,17 @@ public class CeilingTests
             GlycogenStorePct = 50.0,
             EimdPct = 0.0,
         };
-        Assert.InRange(Energy.CeilingPct(bodyState, 87.0),
+        Assert.InRange(Energy.CeilingPctFor(bodyState, MuscleGroup.Legs),
             50.0 - 0.001, 50.0 + 0.001);
         bodyState.EimdPct = 20.0; // damage multiplier 0.9
-        Assert.InRange(Energy.CeilingPct(bodyState, 87.0),
+        Assert.InRange(Energy.CeilingPctFor(bodyState, MuscleGroup.Legs),
             45.0 - 0.001, 45.0 + 0.001);
         bodyState.GlycogenStorePct = 10.0;
         bodyState.EimdPct = 0.0;   // floored at the bonk floor
-        Assert.InRange(Energy.CeilingPct(bodyState, 87.0),
+        Assert.InRange(Energy.CeilingPctFor(bodyState, MuscleGroup.Legs),
             20.0 - 0.001, 20.0 + 0.001);
         bodyState.GlycogenStorePct = 100.0; // capped by max capacity
-        Assert.InRange(Energy.CeilingPct(bodyState, 87.0),
+        Assert.InRange(Energy.CeilingPctFor(bodyState, MuscleGroup.Legs),
             87.0 - 0.001, 87.0 + 0.001);
     }
 
@@ -446,16 +498,18 @@ public class PersistenceTests
             ReservePct = 31.4159,
             GlycogenStorePct = 72.3,
             EimdPct = 6.5,
-            ReserveRefillFastPct = 2.0,
-            ReserveRefillSlowPct = 9.1,
             Exhausted = true,
         };
+        bodyState.ReserveRefillFastPctOf(MuscleGroup.Legs, 2.0);
+        bodyState.ReserveRefillSlowPctOf(MuscleGroup.Legs, 9.1);
         var restored = BodyState.FromDictionary(bodyState.ToDictionary());
         Assert.Equal(bodyState.ReservePct, restored.ReservePct);
         Assert.Equal(bodyState.GlycogenStorePct, restored.GlycogenStorePct);
         Assert.Equal(bodyState.EimdPct, restored.EimdPct);
-        Assert.Equal(bodyState.ReserveRefillFastPct, restored.ReserveRefillFastPct);
-        Assert.Equal(bodyState.ReserveRefillSlowPct, restored.ReserveRefillSlowPct);
+        Assert.Equal(bodyState.ReserveRefillFastPctOf(MuscleGroup.Legs),
+            restored.ReserveRefillFastPctOf(MuscleGroup.Legs));
+        Assert.Equal(bodyState.ReserveRefillSlowPctOf(MuscleGroup.Legs),
+            restored.ReserveRefillSlowPctOf(MuscleGroup.Legs));
         Assert.Equal(bodyState.Exhausted, restored.Exhausted);
     }
 }

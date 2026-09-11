@@ -57,7 +57,7 @@ if (args.Length > 0 && args[0] == "debug-climb")
     var climbState = new BodyState();
     var climbClock = new WorldClock(6.0);
     double DistanceKm = 0.0;
-    Console.WriteLine("hour  glycogen  reserve  ceiling  eimd  exhausted  bonked  km");
+    Console.WriteLine("hour  glycogen  legs  arms  trunk  ceiling  eimd  exhausted  bonked  km");
     void Tick(double Hoursgame, bool sleeping, double SpeedMps, double Pctgrade,
         string surface, double Kgload)
     {
@@ -82,8 +82,9 @@ if (args.Length > 0 && args[0] == "debug-climb")
         }
         Console.WriteLine(
             $"{climbClock.DayHours,5:0.0}  {climbState.GlycogenStorePct,5:0.0}  " +
-            $"{climbState.ReservePct,5:0.0}  " +
-            $"{Energy.CeilingPct(climbState, Energy.MaxCapacityFedPct),5:0.0}  " +
+            $"{climbState.ReserveLegsPct,5:0.0}  {climbState.ReserveArmsPct,5:0.0}  " +
+            $"{climbState.ReserveTrunkPct,5:0.0}  " +
+            $"{Energy.CeilingPctFor(climbState, MuscleGroup.Legs),5:0.0}  " +
             $"{climbState.EimdPct,5:0.0}  {climbState.Exhausted}  " +
             $"{climbState.GlycogenStorePct <= Energy.BonkFloorPct}  {DistanceKm,6:0.00}");
     }
@@ -188,12 +189,17 @@ static string ComputeModelHash()
 
 static void Reset(BodyState bodyState, WorldClock worldClock, double Hourstod)
 {
-    bodyState.ReservePct = 100.0;
+    foreach (MuscleGroup Group in BodyState.AllGroups)
+    {
+        bodyState.ReservePctOf(Group, Energy.MaxCapacityFedPct);
+        bodyState.ReserveRefillFastPctOf(Group, 0.0);
+        bodyState.ReserveRefillSlowPctOf(Group, 0.0);
+        bodyState.StrengthPctOf(Group, Energy.StrengthFreshPct);
+        bodyState.SetExhausted(Group, false);
+        bodyState.SetCoupling(Group, false, 0.0);
+    }
     bodyState.GlycogenStorePct = 100.0;
     bodyState.EimdPct = 0.0;
-    bodyState.ReserveRefillFastPct = 0.0;
-    bodyState.ReserveRefillSlowPct = 0.0;
-    bodyState.Exhausted = false;
     worldClock.DayHours = Hourstod;
 }
 
