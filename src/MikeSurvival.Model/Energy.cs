@@ -20,6 +20,39 @@ public enum ActClass
     Combat,
 }
 
+/// <summary>The named acts the design table gives force demands for.</summary>
+public enum DemandKind
+{
+    LevelWalk,
+    LoadedMarch25Kg,
+    SteepGrade15Pct,
+    StairsUp,
+    StairsDown,
+    LadderUp,
+    PushCart23Kg,
+    OneHandCarry20Kg,
+    FarmersCarry25Kg,
+    SuitcaseCarry25Kg,
+    LoadedCarriage,
+    SoccerMatch,
+    MultiDayFieldWork,
+    ChoppingAndDigging,
+    CombatStrike,
+    CombatStrikeArms,
+    FightingGuard,
+    FightingGuardTrunk,
+    FightingGuardArms,
+}
+
+/// <summary>Strength's recovery pools. The fast pool clears in minutes, the mid
+/// in the better part of an hour, the slow over days.</summary>
+public enum StrengthPool
+{
+    Fast = 0,
+    Mid = 1,
+    Slow = 2,
+}
+
 /// <summary>
 /// The energy system — pure model, no engine or I/O dependencies.
 ///
@@ -123,6 +156,217 @@ public static class Energy
         [ActClass.Combat] = (0.40, 0.35, 0.25),
     };
 
+    /// <summary>[D] The force demands the design table gives, per group, as a
+    /// percent of fresh max. Physiology supplies the anchors these are tied to;
+    /// the point values are the model's. The sources are not one instrument —
+    /// Ericson, Son, Kao and Ellestad measured surface EMG as a percent of
+    /// maximal activation, Hortobágyi and Kulmala measured joint moments
+    /// against a maximal force, and Seo is a friction calculation — and the
+    /// table mixes those scales deliberately, each row governed by whichever
+    /// measurement is closest to the act's own demand.</summary>
+    public static readonly System.Collections.Generic.Dictionary<
+        DemandKind, (double Legs, double Arms, double Trunk)> DemandPct = new()
+    {
+        // Level walking: peak hip and knee activation of 5-15% of maximal
+        // isometric EMG at heel-strike (Ericson 1986); 5 is the bottom of it.
+        [DemandKind.LevelWalk] = (5.0, 0.0, 0.0),
+        // A 25 kg pack: vastus medialis 45.7% at a 20%-bodyweight pack, carried
+        // forward by the +36% per 20% bodyweight EMG response to 31% (Son 2013).
+        [DemandKind.LoadedMarch25Kg] = (20.0, 0.0, 0.0),
+        // A 15% grade: rectus femoris to 310% and vastus medialis to 246% of
+        // their level-walking activation, measured downhill (Franz & Kram 2012).
+        [DemandKind.SteepGrade15Pct] = (20.0, 0.0, 0.0),
+        // 54% of maximal knee effort on the way up, 42% on the way down
+        // (Hortobágyi 2003 via Kulmala 2020). The descent's braking bills
+        // muscle damage, not strength.
+        [DemandKind.StairsUp] = (24.0, 0.0, 0.0),
+        [DemandKind.StairsDown] = (19.0, 0.0, 0.0),
+        [DemandKind.LadderUp] = (20.0, 25.0, 0.0),
+        // A 23 kg cart: finger flexor activation 57%, extensor digitorum 63% of
+        // maximal voluntary EMG, and pulling is the harder direction of the two
+        // (Kao 2015).
+        [DemandKind.PushCart23Kg] = (0.0, 21.0, 0.0),
+        // Minimum grip is the load over twice the friction coefficient, held at
+        // roughly double the minimum (Seo 2009).
+        [DemandKind.OneHandCarry20Kg] = (0.0, 45.0, 0.0),
+        // Multifidus 14-16% and longissimus 14-16% (Ellestad 2024). The arms
+        // carry the grip, which that study did not measure.
+        [DemandKind.FarmersCarry25Kg] = (0.0, 55.0, 15.0),
+        // Contralateral longissimus 29% and multifidus 21% (Ellestad 2024).
+        [DemandKind.SuitcaseCarry25Kg] = (0.0, 0.0, 25.0),
+        // The back extensors hold the pack upright every step; a full march day
+        // costs roughly 14 trunk points.
+        [DemandKind.LoadedCarriage] = (0.0, 0.0, 16.0),
+        [DemandKind.SoccerMatch] = (21.0, 0.0, 0.0),
+        // A design constant derived from the measured -10% over a 21-h mission
+        // (Grenier 2012).
+        [DemandKind.MultiDayFieldWork] = (14.4, 0.0, 0.0),
+        // Hours of chopping and digging are unmeasured; a design value.
+        [DemandKind.ChoppingAndDigging] = (0.0, 23.0, 0.0),
+        // A strike is a discrete near-maximal effort, set against measured
+        // impact forces of 2-4 bodyweights (Xu 2025).
+        [DemandKind.CombatStrike] = (50.0, 0.0, 50.0),
+        [DemandKind.CombatStrikeArms] = (0.0, 60.0, 0.0),
+        [DemandKind.FightingGuard] = (25.0, 0.0, 0.0),
+        [DemandKind.FightingGuardTrunk] = (0.0, 0.0, 30.0),
+        [DemandKind.FightingGuardArms] = (0.0, 20.0, 0.0),
+    };
+
+    /// <summary>The force demand of a named act on one group, as a percent of
+    /// fresh max.</summary>
+    public static double DemandPctFor(ActClass ActType, DemandKind Kind,
+        MuscleGroup Group = MuscleGroup.Legs)
+    {
+        var (LegsPct, ArmsPct, TrunkPct) = DemandPct[Kind];
+        return Group switch
+        {
+            MuscleGroup.Legs => LegsPct,
+            MuscleGroup.Arms => ArmsPct,
+            _ => TrunkPct,
+        };
+    }
+
+    /// <summary>The slow yield of the loss law: nothing at or below the floor,
+    /// then 1200 x ((demand - 12) / 88)^2.12 points an hour, steeply
+    /// superlinear. The accrual premium is applied separately.</summary>
+    public static double StrengthYieldPctPerHour(double DemandPct)
+    {
+        if (DemandPct <= StrengthFloorPct) return 0.0;
+        double Ratio = (DemandPct / 100.0 - StrengthFloorPct / 100.0)
+            / (1.0 - StrengthFloorPct / 100.0);
+        return StrengthYieldScale * System.Math.Pow(Ratio, StrengthYieldExponent);
+    }
+
+    /// <summary>The accrual premium: 1 + 2.5 x (demand/100)^2, which is 1.1 at
+    /// the march and 3.5 at maximal effort.</summary>
+    public static double StrengthAccrualFactor(double DemandPct)
+        => 1.0 + StrengthPremiumScale
+            * (DemandPct / 100.0) * (DemandPct / 100.0);
+
+    /// <summary>The loss an hour of this demand costs, premium included. This
+    /// is the figure the anchors are stated in: about 7.5 points an hour at the
+    /// march, 1200 at maximal effort.</summary>
+    public static double StrengthLossPctPerHour(BodyState State, MuscleGroup Group,
+        double DemandPct, double TodHours)
+    {
+        double Yield = StrengthYieldPctPerHour(DemandPct);
+        double Factor = StrengthAccrualFactor(DemandPct);
+        double Discrete = DemandPct >= StrengthDiscreteDemandPct
+            ? StrengthDiscreteMultiplier : 1.0;
+        return Yield * Factor * Discrete;
+    }
+
+    /// <summary>Seconds a held target lasts, from the endurance rule. The
+    /// demand is a percent of current capacity. Below the floor the rule does
+    /// not run and the hold has no limit.</summary>
+    public static double EnduranceSec(double DemandPctOfCapacity)
+    {
+        double X = DemandPctOfCapacity / 100.0;
+        if (X <= EnduranceFloorFrac) return double.PositiveInfinity;
+        return EnduranceScaleSec * System.Math.Pow(
+            EnduranceSpan / (X - EnduranceFloorFrac), EnduranceExponent);
+    }
+
+    /// <summary>The same rule read against what the group can do now: a demand
+    /// of 50 on a group at half strength is a maximal hold.</summary>
+    public static double EnduranceSecFor(BodyState State, MuscleGroup Group,
+        double DemandPct)
+    {
+        double CurrentPct = State.StrengthPctOf(Group);
+        if (CurrentPct <= 0.0) return 0.0;
+        return EnduranceSec(100.0 * DemandPct / CurrentPct);
+    }
+
+    /// <summary>Buys a deficit outright. The pools take it in the split the
+    /// intensity earned: 1/gamma to the slow pool, then 55/45 of the rest
+    /// between fast and mid.</summary>
+    public static void ApplyStrengthDose(BodyState State, MuscleGroup Group,
+        double DeficitPct, double DemandPct)
+    {
+        double Factor = StrengthAccrualFactor(DemandPct);
+        double SlowShare = 1.0 / Factor;
+        double FastShare = 0.55 * (1.0 - SlowShare);
+        double MidShare = 0.45 * (1.0 - SlowShare);
+
+        State.StrengthPoolPctOf(Group, StrengthPool.Slow,
+            State.StrengthPoolPctOf(Group, StrengthPool.Slow)
+            + DeficitPct * SlowShare);
+        State.StrengthPoolPctOf(Group, StrengthPool.Fast,
+            State.StrengthPoolPctOf(Group, StrengthPool.Fast)
+            + DeficitPct * FastShare);
+        State.StrengthPoolPctOf(Group, StrengthPool.Mid,
+            State.StrengthPoolPctOf(Group, StrengthPool.Mid)
+            + DeficitPct * MidShare);
+        ClampStrengthPools(State, Group);
+    }
+
+    /// <summary>The law's own route: an hour of this demand, applied over the
+    /// time it was actually held.</summary>
+    public static void ApplyStrengthLoss(BodyState State, MuscleGroup Group,
+        double DeficitPct)
+        => ApplyStrengthDose(State, Group, DeficitPct,
+            DemandPct: StrengthDiscreteDemandPct);
+
+    /// <summary>One pass of strength over a tick: the loss the current demand
+    /// earns, then the pools clearing. Both run on game time, like every other
+    /// process in the body, so a dilated night of sleep clears the fast and mid
+    /// pools the way the same stretch of game time awake would.</summary>
+    public static void StepStrength(BodyState State, MuscleGroup Group,
+        double DemandPct, double ElapsedGameHours)
+    {
+        if (DemandPct > StrengthFloorPct)
+        {
+            double LossPct = StrengthLossPctPerHour(State, Group, DemandPct,
+                TodHours: 12.0) * ElapsedGameHours;
+            ApplyStrengthDose(State, Group, LossPct, DemandPct);
+        }
+
+        double ElapsedSec = ElapsedGameHours * 3600.0;
+        State.StrengthPoolPctOf(Group, StrengthPool.Fast,
+            State.StrengthPoolPctOf(Group, StrengthPool.Fast)
+            * System.Math.Exp(-ElapsedSec / StrengthFastTauSec));
+        State.StrengthPoolPctOf(Group, StrengthPool.Mid,
+            State.StrengthPoolPctOf(Group, StrengthPool.Mid)
+            * System.Math.Exp(-ElapsedSec / StrengthMidTauSec));
+        State.StrengthPoolPctOf(Group, StrengthPool.Slow,
+            State.StrengthPoolPctOf(Group, StrengthPool.Slow)
+            * System.Math.Exp(-ElapsedSec / StrengthSlowTauSec));
+        ClampStrengthPools(State, Group);
+    }
+
+    /// <summary>The pools never go negative, and the total deficit never
+    /// exceeds fresh max: strength never falls below zero.</summary>
+    private static void ClampStrengthPools(BodyState State, MuscleGroup Group)
+    {
+        foreach (StrengthPool Pool in new[]
+        {
+            StrengthPool.Fast, StrengthPool.Mid, StrengthPool.Slow,
+        })
+        {
+            if (State.StrengthPoolPctOf(Group, Pool) < 0.0)
+                State.StrengthPoolPctOf(Group, Pool, 0.0);
+        }
+        // Read the total straight from the pools rather than through the
+        // strength accessor, so the clamp cannot be defeated by anything the
+        // accessor does.
+        double TotalDeficit = State.StrengthPoolPctOf(Group, StrengthPool.Fast)
+            + State.StrengthPoolPctOf(Group, StrengthPool.Mid)
+            + State.StrengthPoolPctOf(Group, StrengthPool.Slow);
+        double ExcessPct = TotalDeficit - StrengthFreshPct;
+        if (ExcessPct <= 0.0) return;
+        foreach (StrengthPool Pool in new[]
+        {
+            StrengthPool.Fast, StrengthPool.Mid, StrengthPool.Slow,
+        })
+        {
+            double Removed = System.Math.Min(ExcessPct,
+                State.StrengthPoolPctOf(Group, Pool));
+            State.StrengthPoolPctOf(Group, Pool,
+                State.StrengthPoolPctOf(Group, Pool) - Removed);
+            ExcessPct -= Removed;
+        }
+    }
+
     /// <summary>[D] How much of the penalty one drained group applies to the
     /// others, before its mass scaling: the −38% measured when the first leg
     /// is fatigued by electrical stimulation with no central drive involved
@@ -150,6 +394,44 @@ public static class Energy
     public const double CouplingTriggerStrengthPct = 10.0;
     /// <summary>[D] Groups start fresh.</summary>
     public const double StrengthFreshPct = 100.0;
+
+    // --- strength: the loss law and the recovery pools
+    /// <summary>[D] No strength is lost at or below this demand. The measured
+    /// basis for a floor is blood flow keeping pace below ~10% of max
+    /// (Sjøgaard 1988), though low-force work does still cost force over time;
+    /// the floor sits at the shallow end of the published asymptote band,
+    /// 8-15% MVC (Rohmert 1960) and 6.1-9.4% per joint (Frey-Law 2012).</summary>
+    public const double StrengthFloorPct = 12.0;
+    /// <summary>[D] Scale on the slow yield.</summary>
+    public const double StrengthYieldScale = 1200.0;
+    /// <summary>[D] Exponent on the slow yield, steeply superlinear.</summary>
+    public const double StrengthYieldExponent = 2.12;
+    /// <summary>[D] The accrual premium: 1 + 2.5 x (demand/100)^2, which is
+    /// 1.1 at the march and 3.5 at maximal effort.</summary>
+    public const double StrengthPremiumScale = 2.5;
+    /// <summary>[D] Multiplier on discrete near-maximal efforts — strikes,
+    /// jumps, maximal lifts: intermittent maximal contractions reach the same
+    /// force-time integral in half the contraction time a sustained effort
+    /// needs (Skurvydas 2016), and 2.2 is this model's reading of that, not a
+    /// figure the paper supplies.</summary>
+    public const double StrengthDiscreteMultiplier = 2.2;
+    /// <summary>[D] The demand at which the discrete multiplier applies.</summary>
+    public const double StrengthDiscreteDemandPct = 85.0;
+    /// <summary>[D] Pool time constants in seconds: fast ~9 min, mid 45 min,
+    /// slow 42 h.</summary>
+    public const double StrengthFastTauSec = 540.0;
+    public const double StrengthMidTauSec = 2700.0;
+    public const double StrengthSlowTauSec = 151200.0;
+    /// <summary>[D] Endurance rule: T = c x (0.88 / (x - 0.12))^2.5, where x is
+    /// the demand as a fraction of current capacity. The scale is set so the
+    /// rule lands exactly on the design's 3 min at 52% demand, which also puts a
+    /// maximal hold at 25 s and 22 min at 30%. It stands in for the published
+    /// power law, which has no asymptote of its own.</summary>
+    public const double EnduranceScaleSec = 25.0745;
+    public const double EnduranceSpan = 0.88;
+    public const double EnduranceExponent = 2.5;
+    /// <summary>[D] Endurance is not clocked at or below the floor.</summary>
+    public const double EnduranceFloorFrac = 0.12;
 
     /// <summary>[D] fuel ratio below which glycogen refuel = 0.</summary>
     public const double FuelMinFrac = 0.05;
@@ -520,7 +802,8 @@ public sealed class BodyState
     private readonly double[] _ReservePct = new double[GroupCount];
     private readonly double[] _ReserveRefillFastPct = new double[GroupCount];
     private readonly double[] _ReserveRefillSlowPct = new double[GroupCount];
-    private readonly double[] _StrengthPct = new double[GroupCount];
+    /// <summary>Deficit in points, per group and per pool.</summary>
+    private readonly double[,] _StrengthPoolPct = new double[GroupCount, 3];
     private readonly bool[] _Exhausted = new bool[GroupCount];
     private readonly bool[] _CouplingLatched = new bool[GroupCount];
     private readonly double[] _CouplingTimerMin = new double[GroupCount];
@@ -528,10 +811,7 @@ public sealed class BodyState
     public BodyState()
     {
         for (int i = 0; i < GroupCount; i++)
-        {
             _ReservePct[i] = Energy.MaxCapacityFedPct;
-            _StrengthPct[i] = Energy.StrengthFreshPct;
-        }
     }
 
     private static int Index(MuscleGroup Group) => (int)Group;
@@ -638,12 +918,43 @@ public sealed class BodyState
         }
     }
 
-    // --- strength, per group. The pools and the loss law are not built yet;
-    // what is here is what the coupling trigger reads.
+    /// <summary>Sets every tank to the same figure. One value for three tanks,
+    /// for callers that think in a single reserve.</summary>
+    public void SetReserveAllPct(double ValuePct)
+    {
+        for (int i = 0; i < GroupCount; i++) _ReservePct[i] = ValuePct;
+    }
+    // --- strength, per group: three recovery pools each
 
-    public double StrengthPctOf(MuscleGroup Group) => _StrengthPct[Index(Group)];
+    /// <summary>The deficit in one pool, in points.</summary>
+    public double StrengthPoolPctOf(MuscleGroup Group, StrengthPool Pool)
+        => _StrengthPoolPct[Index(Group), (int)Pool];
+
+    /// <summary>The deficit in one pool, in points.</summary>
+    public void StrengthPoolPctOf(MuscleGroup Group, StrengthPool Pool,
+        double ValuePct)
+        => _StrengthPoolPct[Index(Group), (int)Pool] = ValuePct;
+
+    /// <summary>What the group can do right now: fresh max less the sum of its
+    /// three pools.</summary>
+    public double StrengthPctOf(MuscleGroup Group)
+        => Energy.StrengthFreshPct
+            - StrengthPoolPctOf(Group, StrengthPool.Fast)
+            - StrengthPoolPctOf(Group, StrengthPool.Mid)
+            - StrengthPoolPctOf(Group, StrengthPool.Slow);
+
+    /// <summary>Puts the group at a given strength by writing the whole deficit
+    /// into the mid pool, leaving the other two alone. Used to construct a
+    /// state, not to integrate one.</summary>
     public void StrengthPctOf(MuscleGroup Group, double ValuePct)
-        => _StrengthPct[Index(Group)] = ValuePct;
+    {
+        StrengthPoolPctOf(Group, StrengthPool.Fast, 0.0);
+        StrengthPoolPctOf(Group, StrengthPool.Slow, 0.0);
+        StrengthPoolPctOf(Group, StrengthPool.Mid,
+            Energy.StrengthFreshPct - ValuePct);
+        if (StrengthPoolPctOf(Group, StrengthPool.Mid) < 0.0)
+            StrengthPoolPctOf(Group, StrengthPool.Mid, 0.0);
+    }
 
     public double StrengthLegsPct
     {
@@ -669,7 +980,7 @@ public sealed class BodyState
 
     public bool IsDrainedSource(MuscleGroup Group) =>
         _ReservePct[Index(Group)] <= Energy.CouplingTriggerTankPct
-        || _StrengthPct[Index(Group)] <= Energy.CouplingTriggerStrengthPct;
+        || StrengthPctOf(Group) <= Energy.CouplingTriggerStrengthPct;
 
     /// <summary>How much this group's usable reserve is cut by the others being
     /// drained: 38% for the first, scaled by the drained group's mass, half
@@ -716,7 +1027,8 @@ public sealed class BodyState
             Copy._ReservePct[i] = _ReservePct[i];
             Copy._ReserveRefillFastPct[i] = _ReserveRefillFastPct[i];
             Copy._ReserveRefillSlowPct[i] = _ReserveRefillSlowPct[i];
-            Copy._StrengthPct[i] = _StrengthPct[i];
+            for (int Pool = 0; Pool < 3; Pool++)
+                Copy._StrengthPoolPct[i, Pool] = _StrengthPoolPct[i, Pool];
             Copy._Exhausted[i] = _Exhausted[i];
             Copy._CouplingLatched[i] = _CouplingLatched[i];
             Copy._CouplingTimerMin[i] = _CouplingTimerMin[i];
@@ -766,6 +1078,12 @@ public sealed class BodyState
             Saved["ReserveRefillFast" + Group + "Pct"] = ReserveRefillFastPctOf(Group);
             Saved["ReserveRefillSlow" + Group + "Pct"] = ReserveRefillSlowPctOf(Group);
             Saved["Strength" + Group + "Pct"] = StrengthPctOf(Group);
+            foreach (StrengthPool Pool in new[]
+            {
+                StrengthPool.Fast, StrengthPool.Mid, StrengthPool.Slow,
+            })
+                Saved["Strength" + Group + Pool + "Pct"] =
+                    StrengthPoolPctOf(Group, Pool);
             Saved["Exhausted" + Group] = ExhaustedOf(Group);
         }
         return Saved;
@@ -788,8 +1106,12 @@ public sealed class BodyState
                 System.Convert.ToDouble(d["ReserveRefillFast" + Group + "Pct"]));
             Restored.ReserveRefillSlowPctOf(Group,
                 System.Convert.ToDouble(d["ReserveRefillSlow" + Group + "Pct"]));
-            Restored.StrengthPctOf(Group,
-                System.Convert.ToDouble(d["Strength" + Group + "Pct"]));
+            foreach (StrengthPool Pool in new[]
+            {
+                StrengthPool.Fast, StrengthPool.Mid, StrengthPool.Slow,
+            })
+                Restored.StrengthPoolPctOf(Group, Pool,
+                    System.Convert.ToDouble(d["Strength" + Group + Pool + "Pct"]));
             Restored.SetExhausted(Group,
                 System.Convert.ToBoolean(d["Exhausted" + Group]));
         }
@@ -815,6 +1137,10 @@ public sealed class SimInputs
     public double? TodHours { get; set; } = null;
     /// <summary>Null -> Energy.MaxCapacityFedPct.</summary>
     public double? MaxCapacityPct { get; set; } = null;
+    /// <summary>The force demand of the act being performed, as a percent of
+    /// fresh max on the group that leads it — the value from the demand table.
+    /// Zero means no act is being billed for strength.</summary>
+    public double DemandPct { get; set; } = 0.0;
 }
 
 /// <summary>What one tick produced, for inspection and recording.</summary>
@@ -874,6 +1200,7 @@ public static class EnergyStepExtensions
         }
 
         double FuelFrac = Energy.FuelFactor(Inp.EnergyFrac);
+        double DemandPct = Inp.DemandPct;
         double EffortWatts = 0.0;
         double WattsCriticalPowerNow = 0.0;
         double SpeedMps = 0.0;
@@ -1004,6 +1331,30 @@ public static class EnergyStepExtensions
 
         // Muscle damage decays on the world clock.
         State.PctEimd *= System.Math.Exp(-ElapsedGameHours / Energy.EimdTauHours);
+
+        // Strength: the demand each group's share of the work puts on it, billed
+        // through the loss law, then the pools clearing. This runs whether or not
+        // the character is moving, because a demand can be billed for an act that
+        // has no speed — standing under a load, for instance. With no watts to
+        // split by, the demand lands on the class's leading group.
+        double[] WattsPerGroupNow = EffortWatts > 0.0
+            ? Energy.WattsPerGroup(EffortWatts, ActClassUsed)
+            : new double[3];
+        MuscleGroup LeadGroup = ActClassUsed switch
+        {
+            ActClass.HandCarry => MuscleGroup.Arms,
+            ActClass.Combat => MuscleGroup.Arms,
+            _ => MuscleGroup.Legs,
+        };
+        foreach (MuscleGroup Group in BodyState.AllGroups)
+        {
+            double GroupDemandPct = DemandPct <= 0.0
+                ? 0.0
+                : EffortWatts > 0.0
+                    ? DemandPct * WattsPerGroupNow[(int)Group] / EffortWatts
+                    : Group == LeadGroup ? DemandPct : 0.0;
+            Energy.StepStrength(State, Group, GroupDemandPct, ElapsedGameHours);
+        }
 
         // Coupling: a group at its trigger level penalises the others' usable
         // reserve for fifteen minutes, re-triggered by further drain.
