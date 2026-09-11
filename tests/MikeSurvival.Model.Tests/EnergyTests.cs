@@ -221,7 +221,7 @@ public class ReserveTests
     }
 
     [Fact]
-    public void ExhaustionSetsAndReleases()
+    public void ExhaustionBeginsAndEnds()
     {
         // At the entry threshold the exhaustion flag caps pace at the fastest
         // sub-CP speed (riding exactly that line is a steady state — no drain,
