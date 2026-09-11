@@ -1,0 +1,15 @@
+# Normalise line endings in the repository. Git stores LF; working copies
+# get the platform default (CRLF on Windows).
+* text=auto eol=lf
+
+*.slnx text eol=lf
+*.csproj text eol=lf
+*.cs text eol=lf
+*.md text eol=lf
+
+# Binary files
+*.png binary
+*.jpg binary
+*.dll binary
+*.pdb binary
+*.nupkg binary

@@ -1,0 +1,49 @@
+# AGENTS.md — MikeSurvival
+
+Survival game. Design: Mike. Code: the agent. Do not confuse the two roles.
+
+## Working method
+
+- **Mike owns all design.** Concept, mechanics, scope, tone, engine/platform choices, every design decision. Agents implement; they do not design.
+- **Never propose designs unprompted.** Do not write design documents, pitch features, suggest mechanics, or "take the pen" during design discussions. React to what Mike brings and dig into what he points at. If he asks for options or analysis, give them; otherwise hold your own ideas back.
+- **No question lists.** Do not walk Mike through setup questionnaires or decision trees. When something is genuinely missing and cannot be inferred, ask one direct question at most.
+- **Wait for the go signal.** Mike says when it is time to code. Do not scaffold, plan code, or create project files before he does.
+- **Plain speaking only.** Never use language that claims authority it has not earned. Three shapes to catch: a word that implies a mechanism but names nothing you can point at; a metaphor from another field used as if it were the name of the thing; and a claim that a number was measured, published, or sourced when it was chosen or estimated. Real terms are fine however obscure, as long as they mean something specific. The test: point at the thing and say what it is in one sentence, or use the plain word.
+- **Clean up after testing.** Once a round of testing is done and its findings are analyzed, everything created for it is removed — test scripts, scratch files, probe output, throwaway tools. The repository holds design, source, tests, and verified results; nothing else.
+
+## Documentation purity
+
+- Documentation in this folder describes the current design only. Never reference old, abandoned, or superseded designs in any way — no history of what was tried, deleted, or changed, no "previously we...", no design changelogs.
+- When the design changes, rewrite the affected docs so they state the current design as if it were always the design. Docs are regenerated, not annotated.
+- Do not create design-history, decision-log, or migration documents unless Mike explicitly asks.
+- **No meta-commentary or methodology slop in docs.** Documentation states the design — never the process around it. Forbidden: authority and ownership annotations ("Mike's call", "the team decides"), invented labels that dress up ordinary things ("completeness frame", "open design space", "layer" as decoration), section justifications ("this section explains why..."), and any sentence about the docs or the workflow rather than the game. Headings name what is there, not what it is for. If a sentence would survive being deleted without the design losing information, delete it.
+- **No open-questions lists in docs.** No "Open design decisions", "Open questions", "TODO", or "to be decided" sections. They are changelogs in waiting — stale the moment a decision lands, confusing right after. Docs state only what is decided. Undecided things live in the discussion until Mike decides; then they enter the docs as design, in the section where they belong.
+
+## Design pillars (Mike's words — treat as directives, not suggestions)
+
+- The game must stay hard after mastery: easier once you learn the mechanics, but never easy.
+- Real physiology. Where game feel conflicts with what physiology predicts, physiology wins.
+- Real survival elements: shelter, water, food. Real time, 1:1 with game time.
+- Crafting is hard and real; it does not make things easy, it just helps you not die.
+- Reference points: The Long Dark, Winter Survival — specifically the scramble of their early game, not their overall difficulty curve.
+- The body model comes first among systems: the game is about protecting that body.
+
+## References on disk
+
+- `E:\dev\scum-mod\` — Mike's SCUM realism mod. Literature-anchored two-compartment
+  stamina model (Tank 1 / Tank 2 / EIMD), one world clock at real time, no offline
+  recovery, simulation-first. This is the physiology
+  model precedent — read `README.md` there before touching any body-simulation work.
+- `E:\dev\CustomMiseryMod\` — additional context on the difficulty philosophy.
+
+## State
+
+- Stack decided: C# everywhere. The model is a plain C# library on the
+  .NET Standard 2.1 API surface (portable to plain dotnet, Godot, Unity);
+  the harness is plain dotnet; the shell engine (Godot vs Unity) is chosen
+  at the shell phase. The model must stay on the netstandard2.1 API surface.
+- The harness exists: `src/MikeSurvival.Model` (ported energy system +
+  world clock), `tests/MikeSurvival.Model.Tests` (xUnit tests).
+  Run: `dotnet test MikeSurvival.slnx`. The dev GUI does not exist yet.
+- The training-capacity simulation suite must be rebuilt before any
+  progression runs.

@@ -1,0 +1,12 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <Nullable>enable</Nullable>
+    <!-- netstandard2.1 templates default to C# 8; file-scoped namespaces and
+         init accessors (with the IsExternalInit shim) need 9+. The API
+         surface stays .NET Standard 2.1 for Godot/Unity portability. -->
+    <LangVersion>10.0</LangVersion>
+  </PropertyGroup>
+
+</Project>
