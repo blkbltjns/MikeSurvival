@@ -343,11 +343,12 @@ public class SplitBodyTests
     }
 
     [Fact]
-    public void TheCouplingArmedFlagAndTimerPersist()
+    public void ASavedCouplingCountdownSurvivesTheRoundTrip()
     {
-        // The doc says the coupling is persisted as an armed flag and remaining
-        // time per drained source group, so a save taken mid-countdown keeps
-        // counting down from where it was rather than clearing.
+        // A drained group keeps penalising the others for fifteen minutes
+        // after it has recovered, so the penalty is state rather than a
+        // reading of the tanks. A save taken mid-countdown has to carry the
+        // countdown and the penalty, or reloading mid-penalty wipes it.
         var bodyState = new BodyState { ReserveArmsPct = 60.0 };
         bodyState.SetCoupling(MuscleGroup.Legs, true, 11.5);
         Assert.Equal(11.5, bodyState.CouplingTimerMinOf(MuscleGroup.Legs), 6);
@@ -361,7 +362,7 @@ public class SplitBodyTests
     }
 
     [Fact]
-    public void AStandingDownCouplingStaysStandingDownAcrossASave()
+    public void NoCouplingStaysNoCouplingAcrossASave()
     {
         var bodyState = new BodyState();
         bodyState.SetCoupling(MuscleGroup.Trunk, false, 0.0);
