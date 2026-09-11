@@ -16,15 +16,15 @@ public sealed class WorldClock
     public const double FactorSleepDilation = 20.0;
 
     /// <summary>The in-world hour [0, 24).</summary>
-    public double HoursOfDay { get; set; } = 6.0;
+    public double DayHours { get; set; } = 6.0;
 
     public WorldClock()
     {
     }
 
-    public WorldClock(double hoursOfDay)
+    public WorldClock(double DayHour)
     {
-        HoursOfDay = hoursOfDay;
+        DayHours = DayHour;
     }
 
     /// <summary>
@@ -32,11 +32,11 @@ public sealed class WorldClock
     /// hour per real hour. Asleep: 20x dilation. The clock never advances
     /// on its own — no advancement, no recovery.
     /// </summary>
-    public double Advance(double secAdvance, bool sleeping = false)
+    public double Advance(double AdvanceSec, bool sleeping = false)
     {
-        double factorDilation = sleeping ? FactorSleepDilation : 1.0;
-        double hoursElapsed = secAdvance * factorDilation / 3600.0;
-        HoursOfDay = (HoursOfDay + hoursElapsed) % 24.0;
-        return hoursElapsed;
+        double FactorDilation = sleeping ? FactorSleepDilation : 1.0;
+        double ElapsedHours = AdvanceSec * FactorDilation / 3600.0;
+        DayHours = (DayHours + ElapsedHours) % 24.0;
+        return ElapsedHours;
     }
 }

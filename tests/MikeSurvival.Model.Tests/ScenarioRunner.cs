@@ -2,7 +2,7 @@ using MikeSurvival.Model;
 
 namespace MikeSurvival.Model.Tests;
 
-public sealed record Sample(double SecElapsed, double HoursTod, Snapshot Snap,
+public sealed record Sample(double ElapsedSec, double TodHours, Snapshot Snap,
     bool Sleeping);
 
 /// <summary>Scenario runner: steps the body model through time with an
@@ -16,16 +16,16 @@ public static class ScenarioRunner
     {
         var samples = new List<Sample>();
         int steps = (int)Math.Round(secDuration / dt);
-        double secElapsed = 0.0;
+        double Secelapsed = 0.0;
         for (int i = 0; i < steps; i++)
         {
-            SimInputs inp = inputsFn(secElapsed, worldClock);
-            double hoursElapsed = worldClock.Advance(dt, inp.Sleeping);
-            inp.HoursTod = worldClock.HoursOfDay;
-            Snapshot snap = bodyState.Step(inp, hoursElapsed);
-            samples.Add(new Sample(secElapsed, inp.HoursTod.Value, snap,
+            SimInputs inp = inputsFn(Secelapsed, worldClock);
+            double ElapsedHours = worldClock.Advance(dt, inp.Sleeping);
+            inp.TodHours = worldClock.DayHours;
+            Snapshot snap = bodyState.Step(inp, ElapsedHours);
+            samples.Add(new Sample(Secelapsed, inp.TodHours.Value, snap,
                 inp.Sleeping));
-            secElapsed += dt;
+            Secelapsed += dt;
         }
         return samples;
     }

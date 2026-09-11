@@ -41,7 +41,7 @@ efforts) and say why it seems implausible.
 The "Legs" column is the character's own capability self-report at the
 end of each hour.
 
-Output contract — return ONLY a JSON array, no prose before or after:
+Output contract — return ONLY a SONJ array, no prose before or after:
 [
   {"day": "<day title>", "plausible": true, "implausibleElements": [],
    "notes": "<one paragraph; 'none' if nothing implausible>"}
@@ -56,36 +56,36 @@ if (args.Length > 0 && args[0] == "debug-climb")
 {
     var climbState = new BodyState();
     var climbClock = new WorldClock(6.0);
-    double distanceKm = 0.0;
+    double DistanceKm = 0.0;
     Console.WriteLine("hour  glycogen  reserve  ceiling  eimd  exhausted  bonked  km");
-    void Tick(double gameHours, bool sleeping, double mpsSpeed, double pctGrade,
-        string surface, double kgLoad)
+    void Tick(double Hoursgame, bool sleeping, double SpeedMps, double Pctgrade,
+        string surface, double Kgload)
     {
-        double remainingGameHours = gameHours;
-        while (remainingGameHours > 0.0001)
+        double HoursremainingGame = Hoursgame;
+        while (HoursremainingGame > 0.0001)
         {
-            double stepGameHours = Math.Min(remainingGameHours, 1.0 / 3600.0);
+            double HoursstepGame = Math.Min(HoursremainingGame, 1.0 / 3600.0);
             var inp = new SimInputs
             {
-                MpsSpeed = sleeping ? 0.0 : mpsSpeed,
-                PctGrade = pctGrade,
+                SpeedMps = sleeping ? 0.0 : SpeedMps,
+                GradePct = Pctgrade,
                 Surface = surface,
-                KgLoad = kgLoad,
+                LoadKg = Kgload,
                 Sleeping = sleeping,
             };
-            double hoursElapsed = climbClock.Advance(
-                stepGameHours * 3600.0 / WorldClock.FactorSleepDilation, sleeping);
-            inp.HoursTod = climbClock.HoursOfDay;
-            var snap = climbState.Step(inp, hoursElapsed);
-            remainingGameHours -= hoursElapsed;
-            distanceKm += snap.MpsSpeed * hoursElapsed * 3600.0 / 1000.0;
+            double ElapsedHours = climbClock.Advance(
+                HoursstepGame * 3600.0 / WorldClock.FactorSleepDilation, sleeping);
+            inp.TodHours = climbClock.DayHours;
+            var snap = climbState.Step(inp, ElapsedHours);
+            HoursremainingGame -= ElapsedHours;
+            DistanceKm += snap.SpeedMps * ElapsedHours * 3600.0 / 1000.0;
         }
         Console.WriteLine(
-            $"{climbClock.HoursOfDay,5:0.0}  {climbState.PctGlycogenStore,5:0.0}  " +
-            $"{climbState.PctReserve,5:0.0}  " +
-            $"{Energy.PctCeiling(climbState, Energy.PctMaxCapacityFed),5:0.0}  " +
-            $"{climbState.PctEimd,5:0.0}  {climbState.Exhausted}  " +
-            $"{climbState.PctGlycogenStore <= Energy.PctBonkFloor}  {distanceKm,6:0.00}");
+            $"{climbClock.DayHours,5:0.0}  {climbState.GlycogenStorePct,5:0.0}  " +
+            $"{climbState.ReservePct,5:0.0}  " +
+            $"{Energy.CeilingPct(climbState, Energy.MaxCapacityFedPct),5:0.0}  " +
+            $"{climbState.EimdPct,5:0.0}  {climbState.Exhausted}  " +
+            $"{climbState.GlycogenStorePct <= Energy.BonkFloorPct}  {DistanceKm,6:0.00}");
     }
     for (int hour = 0; hour < 4; hour++) Tick(1.0, false, 0.9, 15.0, "rock", 20.0);   // 06-10
     Tick(1.0, false, 0.0, 0.0, "rock", 20.0);                                          // 10-11 sit
@@ -186,15 +186,15 @@ static string ComputeModelHash()
     return Convert.ToHexString(hashSha.ComputeHash(hashBytes.ToArray()))[..12].ToLower();
 }
 
-static void Reset(BodyState bodyState, WorldClock worldClock, double todHours)
+static void Reset(BodyState bodyState, WorldClock worldClock, double Hourstod)
 {
-    bodyState.PctReserve = 100.0;
-    bodyState.PctGlycogenStore = 100.0;
-    bodyState.PctEimd = 0.0;
-    bodyState.PctReserveRefillFast = 0.0;
-    bodyState.PctReserveRefillSlow = 0.0;
+    bodyState.ReservePct = 100.0;
+    bodyState.GlycogenStorePct = 100.0;
+    bodyState.EimdPct = 0.0;
+    bodyState.ReserveRefillFastPct = 0.0;
+    bodyState.ReserveRefillSlowPct = 0.0;
     bodyState.Exhausted = false;
-    worldClock.HoursOfDay = todHours;
+    worldClock.DayHours = Hourstod;
 }
 
 /// <summary>Graded capability self-report, rendered from state. The labels
@@ -202,111 +202,111 @@ static void Reset(BodyState bodyState, WorldClock worldClock, double todHours)
 /// shuffling"); the thresholds mapping state to labels are rendering
 /// choices, not model constants.</summary>
 static string Legs(BodyState bodyState) =>
-    bodyState.PctGlycogenStore <= Energy.PctBonkFloor
+    bodyState.GlycogenStorePct <= Energy.BonkFloorPct
         ? "legs empty — only shuffling"
     : bodyState.Exhausted ? "only shuffling"
-    : bodyState.PctReserve >= 75.0 ? "fresh — could run"
-    : bodyState.PctReserve >= 45.0 ? "holding pace"
+    : bodyState.ReservePct >= 75.0 ? "fresh — could run"
+    : bodyState.ReservePct >= 45.0 ? "holding pace"
     : "tired — legs heavy";
 
-static string Soreness(double pctEimd) =>
-    pctEimd > 30 ? "legs badly sore, stiff"
-    : pctEimd > 10 ? "legs noticeably sore"
-    : pctEimd > 3 ? "mild leg ache"
+static string Soreness(double Pcteimd) =>
+    Pcteimd > 30 ? "legs badly sore, stiff"
+    : Pcteimd > 10 ? "legs noticeably sore"
+    : Pcteimd > 3 ? "mild leg ache"
     : "legs fine";
 
 /// <summary>One rendered hour: aggregated observable facts only. The Legs
 /// column is the capability at the END of the hour (what the character can
 /// do now); soreness is the symptom afterwards.</summary>
 static void Hour(StringBuilder diary, string timeLabel, string terrain,
-    double kgLoad, double distanceKm, double movingMinutes, string food,
+    double Kgload, double DistanceKm, double movingMinutes, string food,
     string legs, string soreness, string note = "")
 {
     double paceKmh = movingMinutes > 0
-        ? distanceKm / (movingMinutes / 60.0) : 0.0;
-    diary.AppendLine($"| {timeLabel} | {terrain} | {kgLoad:0} kg | " +
+        ? DistanceKm / (movingMinutes / 60.0) : 0.0;
+    diary.AppendLine($"| {timeLabel} | {terrain} | {Kgload:0} kg | " +
                      $"{(movingMinutes > 0 ? $"{paceKmh:0.0} km/h" : "—")} | " +
-                     $"{distanceKm:0.00} km " +
+                     $"{DistanceKm:0.00} km " +
                      $"| {food} | {legs}{(note.Length > 0 ? $"; {note}" : "")} |");
 }
 
 static double RunMove(BodyState bodyState, WorldClock worldClock,
-    double mpsSpeed, double pctGrade, string surface, double kgLoad,
+    double SpeedMps, double Pctgrade, string surface, double Kgload,
     double fracEnergy, int runSeconds)
 {
-    double distanceKm = 0.0;
+    double DistanceKm = 0.0;
     for (int second = 0; second < runSeconds; second++)
     {
         var inp = new SimInputs
         {
-            MpsSpeed = mpsSpeed,
-            PctGrade = pctGrade,
+            SpeedMps = SpeedMps,
+            GradePct = Pctgrade,
             Surface = surface,
-            KgLoad = kgLoad,
-            FracEnergy = fracEnergy,
+            LoadKg = Kgload,
+            EnergyFrac = fracEnergy,
         };
-        double hoursElapsed = worldClock.Advance(1.0);
-        inp.HoursTod = worldClock.HoursOfDay;
-        var snap = bodyState.Step(inp, hoursElapsed);
-        distanceKm += snap.MpsSpeed * hoursElapsed * 3600.0 / 1000.0;
+        double ElapsedHours = worldClock.Advance(1.0);
+        inp.TodHours = worldClock.DayHours;
+        var snap = bodyState.Step(inp, ElapsedHours);
+        DistanceKm += snap.SpeedMps * ElapsedHours * 3600.0 / 1000.0;
     }
-    return distanceKm;
+    return DistanceKm;
 }
 
 static void RunRest(BodyState bodyState, WorldClock worldClock, int restSeconds,
-    double kgLoad, double fracEnergy = 1.0)
+    double Kgload, double fracEnergy = 1.0)
 {
     for (int second = 0; second < restSeconds; second++)
     {
         var inp = new SimInputs
         {
-            MpsSpeed = 0.0,
-            KgLoad = kgLoad,
-            FracEnergy = fracEnergy,
+            SpeedMps = 0.0,
+            LoadKg = Kgload,
+            EnergyFrac = fracEnergy,
         };
-        double hoursElapsed = worldClock.Advance(1.0);
-        inp.HoursTod = worldClock.HoursOfDay;
-        bodyState.Step(inp, hoursElapsed);
+        double ElapsedHours = worldClock.Advance(1.0);
+        inp.TodHours = worldClock.DayHours;
+        bodyState.Step(inp, ElapsedHours);
     }
 }
 
 static void MoveHours(BodyState bodyState, WorldClock worldClock,
-    StringBuilder diary, double startHours, double endHours, double mpsSpeed,
-    double pctGrade, string surface, double kgLoad, double fracEnergy = 1.0,
+    StringBuilder diary, double Hoursstart, double Hoursend, double SpeedMps,
+    double Pctgrade, string surface, double Kgload, double fracEnergy = 1.0,
     string food = "—", Func<string>? sorenessFactory = null)
 {
-    for (double hour = startHours; hour < endHours; hour += 1.0)
+    for (double hour = Hoursstart; hour < Hoursend; hour += 1.0)
     {
-        double distanceKm = RunMove(bodyState, worldClock, mpsSpeed, pctGrade,
-            surface, kgLoad, fracEnergy, 3600);
+        double DistanceKm = RunMove(bodyState, worldClock, SpeedMps, Pctgrade,
+            surface, Kgload, fracEnergy, 3600);
         // Capability rendered from the end-of-hour state: what the character
         // can do now, not what they could do an hour ago.
         Hour(diary, $"{LabelHours(hour)}–{LabelHours(hour + 1)}", surface,
-            kgLoad, distanceKm, 60.0, food, Legs(bodyState),
-            sorenessFactory?.Invoke() ?? Soreness(bodyState.PctEimd));
+            Kgload, DistanceKm, 60.0, food, Legs(bodyState),
+            sorenessFactory?.Invoke() ?? Soreness(bodyState.EimdPct));
     }
 }
 
 static void Sleep(StringBuilder diary, BodyState bodyState,
-    WorldClock worldClock, double fromHours, double toHours, double kgLoad)
+    WorldClock worldClock, double Hoursfrom, double Hoursto, double Kgload)
 {
-    var target = (toHours - fromHours + 24.0) % 24.0;
+    var target = (Hoursto - Hoursfrom + 24.0) % 24.0;
     double advanced = 0.0;
     while (advanced < target - 0.001)
     {
         var inp = new SimInputs
         {
-            MpsSpeed = 0.0,
+            SpeedMps = 0.0,
             Sleeping = true,
-            KgLoad = kgLoad,
+            LoadKg = Kgload,
         };
-        double hoursElapsed = worldClock.Advance(60.0, sleeping: true);
-        inp.HoursTod = worldClock.HoursOfDay;
-        bodyState.Step(inp, hoursElapsed);
-        advanced += hoursElapsed;
+        double ElapsedHours = worldClock.Advance(60.0, sleeping: true);
+        inp.TodHours = worldClock.DayHours;
+        bodyState.Step(inp, ElapsedHours);
+        advanced += ElapsedHours;
     }
-    diary.AppendLine($"| {LabelHours(fromHours)}–{LabelHours(toHours)} | slept | " +
-                     $"— | — | — | — | {Soreness(bodyState.PctEimd)} |");
+    diary.AppendLine($"| {LabelHours(Hoursfrom)}–{LabelHours(Hoursto)} | slept | " +
+                     $"— | — | — | — | {Soreness(bodyState.EimdPct)} |");
 }
 
 static string LabelHours(double hours)
@@ -345,14 +345,14 @@ static void RenderHillWalk(BodyState bodyState, WorldClock worldClock,
     diary.AppendLine("| Time | Terrain | Load | Pace | Distance | Food | Legs |");
     diary.AppendLine("|---|---|---|---|---|---|---|");
     Hour(diary, "06:00", "camp", 5.0, 0.0, 0.0, "breakfast 650 kcal",
-        Legs(bodyState), Soreness(bodyState.PctEimd));
+        Legs(bodyState), Soreness(bodyState.EimdPct));
     MoveHours(bodyState, worldClock, diary, 6.25, 9.25, 0.67, 0.0, "hill trail", 5.0);
     Hour(diary, "09:15–09:45", "ridge", 5.0, 0.0, 0.0, "lunch 750 kcal",
-        Legs(bodyState), Soreness(bodyState.PctEimd));
+        Legs(bodyState), Soreness(bodyState.EimdPct));
     RunRest(bodyState, worldClock, 1800, 5.0);
     MoveHours(bodyState, worldClock, diary, 9.75, 11.75, 0.67, 0.0, "hill trail", 5.0);
     Hour(diary, LabelHours(18), "home", 5.0, 0.0, 0.0, "dinner 950 kcal",
-        Legs(bodyState), Soreness(bodyState.PctEimd),
+        Legs(bodyState), Soreness(bodyState.EimdPct),
         "12 km total for the day");
     RunRest(bodyState, worldClock, 21600, 5.0);
     Sleep(diary, bodyState, worldClock, 22.0, 6.0, 5.0);
@@ -374,14 +374,14 @@ static void RenderMarchDay(BodyState bodyState, WorldClock worldClock,
     diary.AppendLine("| Time | Terrain | Load | Pace | Distance | Food | Legs |");
     diary.AppendLine("|---|---|---|---|---|---|---|");
     Hour(diary, "06:00", "camp", 16.0, 0.0, 0.0, "breakfast 700 kcal",
-        Legs(bodyState), Soreness(bodyState.PctEimd));
+        Legs(bodyState), Soreness(bodyState.EimdPct));
     MoveHours(bodyState, worldClock, diary, 7, 8.5, 1.8, 0.0, "road", 16.0);
     Hour(diary, LabelHours(12), "camp", 16.0, 0.0, 0.0, "midday ration 800 kcal",
-        Legs(bodyState), Soreness(bodyState.PctEimd));
+        Legs(bodyState), Soreness(bodyState.EimdPct));
     RunRest(bodyState, worldClock, 3600, 16.0);
     MoveHours(bodyState, worldClock, diary, 13, 15, 1.8, 0.0, "road", 25.0);
     Hour(diary, LabelHours(18), "camp", 25.0, 0.0, 0.0, "dinner 900 kcal",
-        Legs(bodyState), Soreness(bodyState.PctEimd),
+        Legs(bodyState), Soreness(bodyState.EimdPct),
         "26 km total for the day");
     RunRest(bodyState, worldClock, 21600, 25.0);
     Sleep(diary, bodyState, worldClock, 22.0, 6.0, 25.0);
@@ -405,18 +405,18 @@ static void RenderLoadedClimb(BodyState bodyState, WorldClock worldClock,
         food: "breakfast 800 kcal at 06:00");
     Hour(diary, LabelHours(10), "summit", 20.0, 0.0, 0.0,
         "trail lunch 700 kcal — 1 h sit", Legs(bodyState),
-        Soreness(bodyState.PctEimd));
+        Soreness(bodyState.EimdPct));
     RunRest(bodyState, worldClock, 3600, 20.0);
     MoveHours(bodyState, worldClock, diary, 11, 13, 1.0, -15.0, "rock", 20.0);
     Hour(diary, "13:00–13:30", "rock", 20.0, 0.0, 0.0, "— 30 min break",
-        Legs(bodyState), Soreness(bodyState.PctEimd));
+        Legs(bodyState), Soreness(bodyState.EimdPct));
     RunRest(bodyState, worldClock, 1800, 20.0);
     MoveHours(bodyState, worldClock, diary, 13.5, 15.5, 1.0, -10.0, "grass", 20.0,
-        sorenessFactory: () => Soreness(bodyState.PctEimd));
+        sorenessFactory: () => Soreness(bodyState.EimdPct));
     MoveHours(bodyState, worldClock, diary, 15.5, 17.5, 1.0, 0.0, "grass", 20.0,
-        sorenessFactory: () => Soreness(bodyState.PctEimd));
+        sorenessFactory: () => Soreness(bodyState.EimdPct));
     Hour(diary, LabelHours(17.5), "camp", 20.0, 0.0, 0.0, "dinner 1000 kcal",
-        Legs(bodyState), Soreness(bodyState.PctEimd), "camp for the night");
+        Legs(bodyState), Soreness(bodyState.EimdPct), "camp for the night");
     RunRest(bodyState, worldClock, 18000, 20.0);
     Sleep(diary, bodyState, worldClock, 22.0, 6.0, 20.0);
     diary.AppendLine();
@@ -426,20 +426,20 @@ static void RenderLoadedClimb(BodyState bodyState, WorldClock worldClock,
     diary.AppendLine("|---|---|---|---|---|---|---|");
     MoveHours(bodyState, worldClock, diary, 6, 8, 1.0, 0.0, "grass", 15.0,
         food: "breakfast 700 kcal",
-        sorenessFactory: () => Soreness(bodyState.PctEimd));
+        sorenessFactory: () => Soreness(bodyState.EimdPct));
     Hour(diary, "08:00–08:30", "trail", 15.0, 0.0, 0.0, "— 30 min sit",
-        Legs(bodyState), Soreness(bodyState.PctEimd));
+        Legs(bodyState), Soreness(bodyState.EimdPct));
     RunRest(bodyState, worldClock, 1800, 15.0);
     MoveHours(bodyState, worldClock, diary, 8.5, 10, 1.0, 0.0, "grass", 15.0,
-        sorenessFactory: () => Soreness(bodyState.PctEimd));
+        sorenessFactory: () => Soreness(bodyState.EimdPct));
     Hour(diary, "10:30–11:30", "trail", 15.0, 0.0, 0.0,
         "lunch 600 kcal — 1 h sit", Legs(bodyState),
-        Soreness(bodyState.PctEimd));
+        Soreness(bodyState.EimdPct));
     RunRest(bodyState, worldClock, 3600, 15.0);
     MoveHours(bodyState, worldClock, diary, 11.5, 12.5, 1.0, 0.0, "grass", 15.0,
-        sorenessFactory: () => Soreness(bodyState.PctEimd));
+        sorenessFactory: () => Soreness(bodyState.EimdPct));
     Hour(diary, LabelHours(12.5), "camp", 15.0, 0.0, 0.0,
-        "early dinner 900 kcal", Legs(bodyState), Soreness(bodyState.PctEimd),
+        "early dinner 900 kcal", Legs(bodyState), Soreness(bodyState.EimdPct),
         "short day — letting the legs recover");
     RunRest(bodyState, worldClock, 36000, 15.0);
     Sleep(diary, bodyState, worldClock, 22.0, 6.0, 15.0);
@@ -472,14 +472,14 @@ static void RenderConsecutiveMarches(BodyState bodyState, WorldClock worldClock,
         diary.AppendLine("| Time | Terrain | Load | Pace | Distance | Food | Legs |");
         diary.AppendLine("|---|---|---|---|---|---|---|");
         Hour(diary, "06:00", "camp", 16.0, 0.0, 0.0, "breakfast 700 kcal",
-            Legs(bodyState), Soreness(bodyState.PctEimd));
+            Legs(bodyState), Soreness(bodyState.EimdPct));
         MoveHours(bodyState, worldClock, diary, 6 + 0.25, 10.25, 1.8, 0.0, "road", 16.0);
         Hour(diary, "10:25–11:25", "camp", 16.0, 0.0, 0.0,
             "midday ration 800 kcal", Legs(bodyState),
-            Soreness(bodyState.PctEimd));
+            Soreness(bodyState.EimdPct));
         RunRest(bodyState, worldClock, 3600, 16.0);
         Hour(diary, LabelHours(12.5), "camp", 16.0, 0.0, 0.0, "—",
-            Legs(bodyState), Soreness(bodyState.PctEimd),
+            Legs(bodyState), Soreness(bodyState.EimdPct),
             $"march {day} complete — 26.0 km");
         RunRest(bodyState, worldClock, 32400, 16.0);
         Sleep(diary, bodyState, worldClock, 22.0, 6.0, 16.0);
