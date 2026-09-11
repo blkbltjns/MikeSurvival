@@ -255,10 +255,17 @@ public static class Energy
     }
 
     /// <summary>Whether an act's demand is a per-cycle peak, which bills at
-    /// <see cref="GaitCycleFrac"/> of itself, or a sustained hold, which bills
-    /// its level directly.</summary>
+    /// <see cref="GaitCycleFrac"/> of itself, or a sustained load, which bills
+    /// its level outright. An act qualifies only when the table's figure is the
+    /// peak of one cycle the act repeats: a carry is a step under load, so the
+    /// step is what is billed. A march or a load carried on the back is the same
+    /// load held for hours, not one cycle of it, and bills in full — otherwise
+    /// four hours of marching with a pack would bill less than the floor and
+    /// cost the legs and the trunk nothing at all.</summary>
     public static bool IsGaitClass(ActKind Act) => Act switch
     {
+        ActKind.LoadedMarch => false,
+        ActKind.LoadedCarriage => false,
         ActKind.Strike => false,
         ActKind.FightingGuard => false,
         ActKind.ChopAndDig => false,
@@ -452,15 +459,28 @@ public static class Energy
         return string.Join("; ", Parts);
     }
 
-    /// <summary>The slow yield of the loss law: nothing at or below the floor,
-    /// then 1200 x ((demand - 12) / 88)^2.12 points an hour, steeply
-    /// superlinear. The accrual premium is applied separately.</summary>
+    /// <summary>The slow yield of the loss law. At and above the floor it is the
+    /// superlinear curve 1200 x ((demand - 12)/88)^2.12, which puts the march at
+    /// demand 20 on about 7.4 points an hour and maximal effort on 1200. Below the
+    /// floor that curve has nothing to say, because its own zero is at the floor,
+    /// so the yield carries on down from the floor at a modest straight-line rate.
+    /// Nothing is discarded anywhere: light work is cheap, never free, and a small
+    /// cost always accumulates.
+    ///
+    /// An earlier version charged nothing at or below 12, which made four hours of
+    /// marching with a pack cost the legs and the trunk nothing at all. The accrual
+    /// premium is applied separately.</summary>
     public static double StrengthYieldPctPerHour(double DemandPct)
     {
-        if (DemandPct <= StrengthFloorPct) return 0.0;
-        double Ratio = (DemandPct / 100.0 - StrengthFloorPct / 100.0)
-            / (1.0 - StrengthFloorPct / 100.0);
-        return StrengthYieldScale * System.Math.Pow(Ratio, StrengthYieldExponent);
+        if (DemandPct <= 0.0) return 0.0;
+        if (DemandPct < StrengthFloorPct)
+            return StrengthLightSlopePctPerHour * DemandPct;
+        double Ratio = (DemandPct - StrengthFloorPct)
+            / (100.0 - StrengthFloorPct);
+        // The small rate at the floor keeps the join with the straight line below
+        // it from stepping backwards, and is far too small to matter above it.
+        return StrengthYieldFloorPctPerHour
+            + StrengthYieldAtMax * System.Math.Pow(Ratio, StrengthYieldExponent);
     }
 
     /// <summary>The accrual premium: 1 + 2.5 x (demand/100)^2, which is 1.1 at
@@ -628,11 +648,17 @@ public static class Energy
     /// the floor sits at the shallow end of the published asymptote band,
     /// 8-15% MVC (Rohmert 1960) and 6.1-9.4% per joint (Frey-Law 2012).</summary>
     public const double StrengthFloorPct = 12.0;
-    /// <summary>[D] Scale on the slow yield.</summary>
-    public const double StrengthYieldScale = 1200.0;
+    /// <summary>[D] Yield at maximal demand, the curve's own scale.</summary>
+    public const double StrengthYieldAtMax = 1200.0;
     /// <summary>[D] Exponent on the slow yield, steeply superlinear.</summary>
     public const double StrengthYieldExponent = 2.12;
-    /// <summary>[D] The accrual premium: 1 + 2.5 x (demand/100)^2, which is
+    /// <summary>[D] The rate light work costs, in points an hour per point of
+    /// demand, for demand below the floor. Small on purpose: it is the trickle
+    /// that accumulates over a long day rather than a cliff at the floor.</summary>
+    public const double StrengthLightSlopePctPerHour = 0.02;
+    /// <summary>[D] The rate the curve stands at when demand reaches the floor, so
+    /// that light and heavy work meet without a step.</summary>
+    public const double StrengthYieldFloorPctPerHour = 0.24;    /// <summary>[D] The accrual premium: 1 + 2.5 x (demand/100)^2, which is
     /// 1.1 at the march and 3.5 at maximal effort.</summary>
     public const double StrengthPremiumScale = 2.5;
     /// <summary>[D] Multiplier on discrete near-maximal efforts — strikes,

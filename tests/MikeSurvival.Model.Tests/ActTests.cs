@@ -96,13 +96,17 @@ public class ActTests
     [Fact]
     public void AGaitCycleBillsAFractionOfItsPeak()
     {
-        // The table's value is the per-cycle peak. A march peaks at 20 on the
-        // legs but bills 8 for the cycle; a strike is a discrete near-maximal
-        // effort and bills its level.
+        // The table's value is the per-cycle peak, and an act made of repeated
+        // cycles bills the cycle fraction of it: a carry is a step with a load,
+        // so 45 bills 18. A march is not a cycle — it is hours of the same load
+        // held — so it bills its value outright, and a strike is a discrete
+        // near-maximal effort, which does the same.
         Assert.Equal(20.0, Energy.DemandOf(ActKind.LoadedMarch,
             MuscleGroup.Legs), 6);
-        Assert.Equal(8.0, Energy.BilledDemandPct(ActKind.LoadedMarch,
+        Assert.Equal(20.0, Energy.BilledDemandPct(ActKind.LoadedMarch,
             MuscleGroup.Legs), 6);
+        Assert.Equal(16.0, Energy.BilledDemandPct(ActKind.LoadedCarriage,
+            MuscleGroup.Trunk), 6);
         Assert.Equal(60.0, Energy.BilledDemandPct(ActKind.Strike,
             MuscleGroup.Arms), 6);
         Assert.Equal(18.0, Energy.BilledDemandPct(ActKind.OneHandCarry,

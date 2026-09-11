@@ -94,6 +94,12 @@ if (args.Length > 0 && args[0] == "debug-climb")
     return 0;
 }
 
+if (args.Length > 0 && args[0] == "timeline")
+{
+    RenderMarchTimeline();
+    return 0;
+}
+
 if (args.Length > 0 && args[0] == "check")
 {
     string hashModel = ComputeModelHash();
@@ -521,29 +527,222 @@ static void RenderConsecutiveMarches(BodyState bodyState, WorldClock worldClock,
                      "800 kcal, dinner 900 kcal — ~2400 kcal/day), eight hours of sleep " +
                      "each night. The day's distance row states what the character actually " +
                      "covered, which is the prescribed distance only while the pace holds.");
+    for (int day = 1; day <= 3; day++) MarchDay(bodyState, worldClock, diary, day);
+}
+
+/// <summary>One march day of the three, as the diary renders it.</summary>
+static void MarchDay(BodyState bodyState, WorldClock worldClock,
+    StringBuilder diary, int day)
+{
+    diary.AppendLine();
+    diary.AppendLine($"**March day {day} of 3**");
+    diary.AppendLine();
+    diary.AppendLine("| Time | Terrain | Load | Pace | Distance | Food | Legs |");
+    diary.AppendLine("|---|---|---|---|---|---|---|");
+    Hour(diary, "06:00", "camp", 16.0, 0.0, 0.0, "breakfast 700 kcal",
+        Legs(bodyState), Soreness(bodyState.EimdPct));
+    double marchKm = MoveWholeHours(bodyState, worldClock, diary, 6, 10, 1.8, 0.0,
+        "road", 16.0,
+        DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, MuscleGroup.Legs),
+            0.0, Energy.BilledDemandPct(ActKind.LoadedCarriage, MuscleGroup.Trunk)));
+    Hour(diary, "10:00–11:00", "camp", 16.0, 0.0, 0.0,
+        "midday ration 800 kcal", Legs(bodyState),
+        Soreness(bodyState.EimdPct));
+    RunRest(bodyState, worldClock, 25200, 16.0);
+    Hour(diary, LabelHours(18), "camp", 16.0, 0.0, 0.0, "dinner 900 kcal",
+        Legs(bodyState), Soreness(bodyState.EimdPct),
+        $"march {day} complete — {marchKm:0.0} km");
+    RunRest(bodyState, worldClock, 14400, 16.0);
+    Sleep(diary, bodyState, worldClock, 22.0, 6.0, 16.0);
+}
+
+/// <summary>Three march days at fifteen-minute resolution: what the body is
+/// doing and what state it is in. The model is stepped a game-minute at a time
+/// and sampled every fifteen, because the fast refill pool closes on a
+/// 45-second tau that a fifteen-minute step would walk straight past. The
+/// inputs are the march day's own, so the sampled days are the days the diaries
+/// hold.</summary>
+static void RenderMarchTimeline()
+{
+    const string TimelineDirPath = "artifacts/timeline";
+    Directory.CreateDirectory(TimelineDirPath);
+    var bodyState = new BodyState();
+    var worldClock = new WorldClock(6.0);
+    double ElapsedWorldHours = 0.0;
+
+    var lines = new StringBuilder();
+    lines.AppendLine("# Three March Days — Body State Every 15 Minutes");
+    lines.AppendLine();
+    lines.AppendLine("The same three days the plausibility diaries hold: four moving " +
+                     "hours with a 16 kg pack, 06:00 to 10:00 each morning, at 6.5 km/h. " +
+                     "Sampled every 15 minutes from 06:00 through the night to the next " +
+                     "06:00, with the model stepped every game-minute between samples.");
+    lines.AppendLine();
+    lines.AppendLine("Reserves are a percent of that group's own full tank (legs 13 kJ, " +
+                     "arms 5 kJ, trunk 2 kJ), so the three are not comparable to each " +
+                     "other: one percent of the legs is 130 J and one percent of the " +
+                     "trunk is 20 J. Load is the group's share of the work in watts " +
+                     "against its own sustainable line, averaged over the fifteen " +
+                     "minutes; a line marked ! means the group was drawing on its tank. " +
+                     "The arms and trunk carry weight, not watts, on a march: their " +
+                     "shares stay far under their lines, so their tanks never drain.");
+    lines.AppendLine();
+    lines.AppendLine("While the fuel store is what limits the tanks, every tank sits at " +
+                     "the ceiling, so the tank columns repeat the ceiling and the fuel " +
+                     "figures behind it. They part company where a group is over its " +
+                     "line (a climb) or where damage cuts one group's ceiling and not " +
+                     "the others (a descent).");
+    lines.AppendLine();
+    lines.AppendLine("Capped counts the groups that have reached the 2% exhaustion " +
+                     "threshold, which holds their pace or act until they recover past " +
+                     "10%. Glycogen at or below 20% is the bonk floor, which shuffles " +
+                     "the pace.");
+    lines.AppendLine();
+
     for (int day = 1; day <= 3; day++)
     {
-        diary.AppendLine();
-        diary.AppendLine($"**March day {day} of 3**");
-        diary.AppendLine();
-        diary.AppendLine("| Time | Terrain | Load | Pace | Distance | Food | Legs |");
-        diary.AppendLine("|---|---|---|---|---|---|---|");
-        Hour(diary, "06:00", "camp", 16.0, 0.0, 0.0, "breakfast 700 kcal",
-            Legs(bodyState), Soreness(bodyState.EimdPct));
-        double marchKm = MoveWholeHours(bodyState, worldClock, diary, 6, 10, 1.8, 0.0,
-            "road", 16.0,
-            DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, MuscleGroup.Legs),
-                0.0, Energy.BilledDemandPct(ActKind.LoadedCarriage, MuscleGroup.Trunk)));
-        Hour(diary, "10:00–11:00", "camp", 16.0, 0.0, 0.0,
-            "midday ration 800 kcal", Legs(bodyState),
-            Soreness(bodyState.EimdPct));
-        RunRest(bodyState, worldClock, 25200, 16.0);
-        Hour(diary, LabelHours(18), "camp", 16.0, 0.0, 0.0, "dinner 900 kcal",
-            Legs(bodyState), Soreness(bodyState.EimdPct),
-            $"march {day} complete — {marchKm:0.0} km");
-        RunRest(bodyState, worldClock, 14400, 16.0);
-        Sleep(diary, bodyState, worldClock, 22.0, 6.0, 16.0);
+        SampleMarchHours(lines, bodyState, worldClock,
+            $"March day {day} of 3 — 06:00 to 22:00",
+            fromElapsed: 24.0 * (day - 1), toElapsed: 24.0 * (day - 1) + 16.0,
+            asleep: false, ElapsedWorldHours: ref ElapsedWorldHours);
+        SampleMarchHours(lines, bodyState, worldClock,
+            $"Night after march day {day} of 3 — 22:00 to 06:00, asleep",
+            fromElapsed: 24.0 * (day - 1) + 16.0, toElapsed: 24.0 * day,
+            asleep: true, ElapsedWorldHours: ref ElapsedWorldHours);
     }
+
+    string timelinePath = Path.Combine(TimelineDirPath, "march-days.md");
+    File.WriteAllText(timelinePath, lines.ToString());
+    Console.WriteLine($"Timeline written to {timelinePath}");
+}
+
+/// <summary>Samples one stretch of a march day every fifteen minutes, stepping
+/// the model a game-minute at a time. Time is counted from the start of the
+/// first day rather than read off the 24-hour clock, so a run that crosses
+/// midnight keeps its sample boundaries; the 24-hour clock labels a row and
+/// decides whether the four moving hours are on.
+///
+/// Each row carries what the body is being asked for as well as what state it
+/// is in. The load columns are the average watts the group's share of the work
+/// came to over the fifteen minutes, against that group's own sustainable line,
+/// and the line is what decides whether the tank drains at all. The tanks alone
+/// cannot say this: every tank sits at the fuel ceiling while the work is under
+/// the group's line, so all three read the same figure as the fuel store.</summary>
+static void SampleMarchHours(StringBuilder lines, BodyState bodyState,
+    WorldClock worldClock, string title, double fromElapsed, double toElapsed,
+    bool asleep, ref double ElapsedWorldHours)
+{
+    WriteTimelineHeader(lines, title);
+    const double SampleHours = 0.25;
+    int SampleCount = (int)Math.Round((toElapsed - fromElapsed) / SampleHours);
+    for (int sample = 0; sample <= SampleCount; sample++)
+    {
+        double TargetElapsed = fromElapsed + sample * SampleHours;
+        var WattsSum = new double[3];
+        double SpeedSumMps = 0.0;
+        double Steps = 0.0;
+        while (ElapsedWorldHours < TargetElapsed - 0.0001)
+        {
+            double GameMinutes = Math.Min(
+                (TargetElapsed - ElapsedWorldHours) * 60.0, 1.0);
+            double TodHours = worldClock.DayHours;
+            bool Marching = !asleep && TodHours >= 6.0 && TodHours < 10.0;
+            var inp = MarchInputs(asleep, Marching, TodHours);
+            double[] GroupWatts = GroupWattsFor(bodyState, asleep, Marching, TodHours);
+            for (int i = 0; i < 3; i++) WattsSum[i] += GroupWatts[i];
+            // Awake, a game-minute is a real minute; asleep, the world clock runs
+            // twenty times faster, so a game-minute is three real seconds. The
+            // step is always one game-minute.
+            double RealSeconds = GameMinutes * 60.0
+                / (asleep ? WorldClock.FactorSleepDilation : 1.0);
+            worldClock.Advance(RealSeconds, asleep);
+            var snap = bodyState.Step(inp, GameMinutes / 60.0);
+            SpeedSumMps += snap.SpeedMps;
+            Steps += 1.0;
+            ElapsedWorldHours += GameMinutes / 60.0;
+            ElapsedWorldHours = Math.Round(ElapsedWorldHours, 6);
+        }
+
+        bool IsMarching = !asleep
+            && worldClock.DayHours >= 6.0 && worldClock.DayHours < 10.0;
+        // The instant a block opens, no step has run yet, so the averages have
+        // no samples: report the demand the opening moment is under instead.
+        bool Sampled = Steps > 0.0;
+        double[] Watts = Sampled
+            ? new[] { WattsSum[0] / Steps, WattsSum[1] / Steps, WattsSum[2] / Steps }
+            : GroupWattsFor(bodyState, asleep, IsMarching, worldClock.DayHours);
+        double SpeedKmh = Sampled
+            ? SpeedSumMps / Steps * 3.6
+            : (IsMarching ? 1.8 * 3.6 : 0.0);
+        int flags = 0;
+        for (int i = 0; i < 3; i++)
+            if (bodyState.ExhaustedOf((MuscleGroup)i)) flags++;
+        string doing = asleep ? "asleep" : (IsMarching ? "marching" : "camp");
+        lines.AppendLine($"| {LabelHours(worldClock.DayHours)} | {doing} | " +
+                         $"{SpeedKmh:0.0} | " +
+                         $"{bodyState.GlycogenStorePct:0.0} | " +
+                         $"{Energy.CeilingPctFor(bodyState, MuscleGroup.Legs):0.0} | " +
+                         $"{bodyState.EimdPct:0.0} | " +
+                         $"{bodyState.ReserveLegsPct:0.0} | " +
+                         $"{WattsAgainstLine(Watts[0], MuscleGroup.Legs)} | " +
+                         $"{bodyState.ReserveArmsPct:0.0} | " +
+                         $"{WattsAgainstLine(Watts[1], MuscleGroup.Arms)} | " +
+                         $"{bodyState.ReserveTrunkPct:0.0} | " +
+                         $"{WattsAgainstLine(Watts[2], MuscleGroup.Trunk)} | " +
+                         $"{bodyState.StrengthLegsPct:0.0} | " +
+                         $"{(flags > 0 ? flags.ToString() : "—")} |");
+    }
+}
+
+/// <summary>The watts each group's share of the work came to over one step, in
+/// the same terms the drain test uses: the group's share of the effort that the
+/// metabolic cost of the movement implies. Zero when the body is not moving.</summary>
+static double[] GroupWattsFor(BodyState bodyState, bool asleep, bool marching,
+    double todHours)
+{
+    if (asleep || !marching) return new double[3];
+    double EffortWatts = Energy.LocomotionWatts(Energy.MassKg, 16.0, 1.8, 0.0,
+        1.0, bodyState.EimdPct, 1.0);
+    return Energy.WattsPerGroup(EffortWatts, ActClass.Locomotion);
+}
+
+/// <summary>A group's load as its watts against its own sustainable line, with
+/// the line marked when the group is drawing on its tank.</summary>
+static string WattsAgainstLine(double Watts, MuscleGroup Group)
+{
+    double LineWatts = Energy.GroupLineWatts[Group];
+    string Mark = Watts > LineWatts ? "!" : "";
+    return $"{Watts:0}/{LineWatts:0}{Mark}";
+}
+
+/// <summary>The march day's inputs at one moment: the 16 kg road march through
+/// the four moving hours, and standing camp otherwise. The force demands are
+/// the ones the diary bills, so strength moves here exactly as it moves
+/// there.</summary>
+static SimInputs MarchInputs(bool asleep, bool marching, double todHours) => new()
+{
+    SpeedMps = marching ? 1.8 : 0.0,
+    Surface = "road",
+    LoadKg = 16.0,
+    Sleeping = asleep,
+    TodHours = todHours,
+    DemandPerGroupPct = (marching
+            ? Energy.BilledDemandPct(ActKind.LoadedMarch, MuscleGroup.Legs) : 0.0,
+        0.0,
+        marching
+            ? Energy.BilledDemandPct(ActKind.LoadedCarriage, MuscleGroup.Trunk) : 0.0),
+};
+
+/// <summary>Opens a timeline table: the heading and the column names.</summary>
+static void WriteTimelineHeader(StringBuilder lines, string title)
+{
+    lines.AppendLine();
+    lines.AppendLine($"**{title}**");
+    lines.AppendLine();
+    lines.AppendLine("| Time | Doing | km/h | Glycogen% | Ceiling% | EIMD% | " +
+                     "Legs% | Legs load W/line | Arms% | Arms load W/line | " +
+                     "Trunk% | Trunk load W/line | Strength% | Capped |");
+    lines.AppendLine("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
 }
 
 public sealed record PanelVerdict(string Day, bool Plausible,

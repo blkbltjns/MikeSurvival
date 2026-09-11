@@ -271,10 +271,15 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   hours of unloaded walking cost no measurable force (Blacker
   2013). Demand D is always percent of fresh max; the endurance clock and
   the refusal compare it with current capacity (D ÷ current strength).
-  Above the floor the slow yield runs
-  `1200 · ((D/100 − 0.12)/0.88)^2.12` points per hour — steeply superlinear,
-  so the march at demand 20 costs about 7.5 points an hour while maximal
-  effort costs 1200. Total accrual multiplies the slow yield by
+  The slow yield runs
+  `1200 · ((D/100 − 0.12)/0.88)^2.12 + 0.24` points per hour — superlinear, and
+  it does not stop at the floor. Below 12% of max a demand is charged a trickle
+  that rises straight from zero at 0.02 points an hour per point of demand, so
+  light work costs a little every hour instead of nothing and a small demand held
+  all day still shows up. The 0.24 is what the curve stands at when demand reaches
+  the floor, so the two meet without a step. The march at demand 20 costs about
+  7.7 points an hour in the yield, 8.5 once the accrual premium is applied, and
+  maximal effort costs 1200. Total accrual multiplies the slow yield by
   κ = `1 + 2.5·(D/100)²` — 1.1 at the march, 3.5 at maximal effort — and
   splits it between three pools. Strength never falls below zero; accrual
   beyond empty is lost, and in practice a maximal hold ends on the

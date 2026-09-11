@@ -73,25 +73,58 @@ public class StrengthTests
     // --- the loss law
 
     [Fact]
-    public void NothingIsLostAtOrBelowTheFloor()
+    public void SmallCostsAccumulateInsteadOfBeingDiscarded()
     {
+        // Light work is cheap, never free. Holding 5% of max costs about a tenth
+        // of a point an hour; the march's 20 costs about 8. The old rule
+        // discarded everything at or below 12, which is what made four hours of
+        // marching with a pack cost the legs nothing at all.
         var bodyState = new BodyState();
-        double deficit = Energy.StrengthLossPctPerHour(bodyState, MuscleGroup.Legs, 12.0, 12.0);
-        Assert.Equal(0.0, deficit, 6);
-        Assert.Equal(0.0, Energy.StrengthLossPctPerHour(bodyState, MuscleGroup.Legs, 5.0, 12.0), 6);
+        double AtFive = Energy.StrengthLossPctPerHour(bodyState, MuscleGroup.Legs,
+            5.0, 12.0);
+        double AtTwenty = Energy.StrengthLossPctPerHour(bodyState, MuscleGroup.Legs,
+            20.0, 12.0);
+        Assert.InRange(AtFive, 0.08, 0.12);
+        Assert.InRange(AtTwenty, 8.4, 8.5);
+        // Monotonic: more demand never costs less.
+        double previous = 0.0;
+        for (double demand = 0.5; demand <= 100.0; demand += 1.0)
+        {
+            double rate = Energy.StrengthLossPctPerHour(bodyState, MuscleGroup.Legs,
+                demand, 12.0);
+            Assert.True(rate >= previous,
+                $"Demand {demand:0} cost less than the step below it.");
+            previous = rate;
+        }
+    }
+
+    [Fact]
+    public void LightWorkCostsSomethingBelowTheFloor()
+    {
+        // The floor is where the endurance rule stops, not where cost stops. A
+        // demand under the floor is charged a trickle rather than nothing, and the
+        // cost never steps backwards on the way up through the floor.
+        var bodyState = new BodyState();
+        Assert.InRange(Energy.StrengthLossPctPerHour(bodyState, MuscleGroup.Legs,
+            5.0, 12.0), 0.08, 0.12);
+        Assert.True(Energy.StrengthLossPctPerHour(bodyState, MuscleGroup.Legs,
+            11.9, 12.0) < Energy.StrengthLossPctPerHour(bodyState, MuscleGroup.Legs,
+            12.1, 12.0));
+        Assert.True(Energy.StrengthYieldPctPerHour(14.0)
+            > Energy.StrengthYieldPctPerHour(13.0));
     }
 
     [Fact]
     public void TheMarchDemandCostsAboutEightPointsAnHour()
     {
-        // The design's formula gives 7.44 in the slow yield at demand 20, and
-        // 8.18 once the 1.1 accrual premium is applied. The doc's prose says
-        // "about 7.5 points an hour"; the formula beside it says 8.18. The
-        // formula is what is implemented.
+        // The curve gives 7.68 in the slow yield at demand 20, and 8.45 once the
+        // 1.1 accrual premium is applied. The floor term adds a quarter of a point
+        // to the yield so that the join with the straight line below the floor does
+        // not step backwards; without it the march would be 7.44 and 8.18.
         var bodyState = new BodyState();
         double deficit = Energy.StrengthLossPctPerHour(bodyState, MuscleGroup.Legs, 20.0, 12.0);
-        Assert.InRange(deficit, 8.1, 8.3);
-        Assert.InRange(Energy.StrengthYieldPctPerHour(20.0), 7.4, 7.5);
+        Assert.InRange(deficit, 8.4, 8.5);
+        Assert.InRange(Energy.StrengthYieldPctPerHour(20.0), 7.6, 7.8);
     }
 
     [Fact]
@@ -243,6 +276,37 @@ public class StrengthTests
             bodyState.StrengthPoolPctOf(MuscleGroup.Arms, StrengthPool.Fast), 3);
         Assert.Equal(0.45 * (51.2 - 51.2 / 3.5),
             bodyState.StrengthPoolPctOf(MuscleGroup.Arms, StrengthPool.Mid), 3);
+    }
+
+    [Fact]
+    public void AMarchChargesTheLegsAndTheTrunk()
+    {
+        // Four hours with a 16 kg pack: the legs and the trunk are carrying it
+        // and both should be worn down by the end. The legs' demand is 20 and
+        // the trunk's is 16; the trunk's own note in the demand table is that a
+        // full march day costs it roughly 14 points.
+        var bodyState = new BodyState();
+        var worldClock = new WorldClock(6.0);
+        ScenarioRunner.Run(bodyState, worldClock,
+            (secElapsed, clock) => new SimInputs
+            {
+                SpeedMps = 1.8,
+                Surface = "road",
+                LoadKg = 16.0,
+                DemandPerGroupPct = (
+                    Energy.BilledDemandPct(ActKind.LoadedMarch, MuscleGroup.Legs),
+                    0.0,
+                    Energy.BilledDemandPct(ActKind.LoadedCarriage, MuscleGroup.Trunk)),
+            }, 4 * 3600.0);
+
+        double legsLost = 100.0 - bodyState.StrengthLegsPct;
+        double trunkLost = 100.0 - bodyState.StrengthTrunkPct;
+        Assert.True(legsLost > 20.0,
+            $"Four hours of marching left the legs at {legsLost:0.0} points lost.");
+        Assert.True(trunkLost > 4.0,
+            $"Four hours of carrying a pack left the trunk at {trunkLost:0.0} lost.");
+        // The arms carried nothing and should be untouched.
+        Assert.Equal(0.0, 100.0 - bodyState.StrengthArmsPct, 3);
     }
 
     [Fact]
