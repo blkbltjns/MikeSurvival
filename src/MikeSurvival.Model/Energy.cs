@@ -260,7 +260,7 @@ public static class Energy
 
     /// <summary>Vertical work at the published 8.0-MET ladder rate, applied
     /// to body mass plus carried load. The 8.0-MET rate is published for body
-    /// mass; charging the pack at the same rate per kilogram is the model's
+    /// mass; applying the same rate per kilogram to the pack is the model's
     /// choice, not a measurement. [V rate, D load scaling]</summary>
     public static double LadderW(double MassKg, double LoadKg)
         => LadderMetFrac * 3.5 * MassKg * 0.001 * 20.9 * (1000.0 / 60.0)
@@ -632,9 +632,8 @@ public static class EnergyStepExtensions
     }
 
     /// <summary>A jump is a supra-critical-power impulse on the
-    /// reserve. Refused when exhausted, bonked, or when the impulse would
-    /// cross the exhaustion threshold — the reserve cannot pay what it
-    /// does not hold.</summary>
+    /// reserve. Refused when exhausted, bonked, or when the drop would take
+    /// the reserve below the exhaustion threshold.</summary>
     public static bool Jump(this BodyState state)
     {
         if (state.Exhausted
