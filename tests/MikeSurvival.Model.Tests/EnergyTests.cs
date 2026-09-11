@@ -221,7 +221,7 @@ public class ReserveTests
     }
 
     [Fact]
-    public void ExhaustionEngagesAndReleases()
+    public void ExhaustionSetsAndReleases()
     {
         // At the entry threshold the exhaustion flag caps pace at the fastest
         // sub-CP speed (riding exactly that line is a steady state — no drain,
@@ -245,11 +245,17 @@ public class ReserveTests
             Assert.True(s.Snap.SpeedMps < 3.0);
         });
         Assert.True(samples[0].Snap.Exhausted);
-        // Ease to a genuinely sub-CP pace: refill runs, the flag releases.
+        // Ease to a genuinely sub-CP pace: refill runs while the flag stays
+        // set, and the flag clears only at 10%.
         bodyState.ReservePct = 5.0;
         bodyState.Exhausted = true;
         var samples2 = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(2.0), 60.0);
+        // Past the 2% entry threshold and still flagged: that is the gap the
+        // release threshold exists to create.
+        double tankAtOneMinPct = samples2.At(1.0).Snap.ReservePct;
+        Assert.True(tankAtOneMinPct > Energy.ExhaustionEntryPct);
+        Assert.True(samples2.At(1.0).Snap.Exhausted);
         Assert.False(samples2[^1].Snap.Exhausted);
     }
 
