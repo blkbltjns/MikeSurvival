@@ -75,12 +75,12 @@ pools, and its own strength.
   restore strength; rest does, and sleep is simply the longest rest a
   character takes — its pools run on game time like every other process,
   so a night of sleep is a long stretch of recovery.
-- **Coupling (`CouplingLatchedOf(group)`, `CouplingTimerMinOf(group)`)** —
-  a latch flag and remaining 15-min decay per drained source group, held
-  through `SetCoupling` and carried with the rest of the body through a
+- **Coupling (`CouplingArmedOf(group)`, `CouplingTimerMinOf(group)`)** —
+  an armed flag and the remaining 15-min countdown per drained source group,
+  held through `SetCoupling` and carried with the rest of the body through a
   save.
 - **Exhaustion (`ExhaustedLegs`, `ExhaustedArms`, `ExhaustedTrunk`)** — one
-  latch flag per group:
+  flag per group:
   engaged when the group's tank falls to 2%, released once it recovers
   past 10%, persisted across save and load.
 - **Glycogen store (`GlycogenStorePct`)** — whole-body. Drains on the world
@@ -134,10 +134,10 @@ step — and heavy lifts. Metabolic watts split separately, by activity type
   reserve, scaled by the drained group's mass — legs 1.0, trunk 0.6, arms
   0.4; handgrip-scale fatigue transfers nothing — and each further drained
   group adds half its penalty, capped at −60%. Usable reserve = tank ×
-  (1 − penalty). The exhaustion latch reads the actual tank; act refusal
+  (1 − penalty). The exhaustion flag reads the actual tank; act refusal
   and the pace cap read usable reserve; the jump refusal reads the legs'
   usable reserve. The decay is a 15-min countdown from the last trigger —
-  re-triggering resets it — persisted as a latch flag and remaining time
+  re-triggering resets it — persisted as an armed flag and remaining time
   per drained group. The coupling never touches strength: the rested limb's
   maximum force is unchanged, while its usable work-above-CP falls; the
   underlying tanks drain and refill by their own rules.
@@ -184,7 +184,7 @@ step — and heavy lifts. Metabolic watts split separately, by activity type
   holds and strikes cost almost no metabolic watt; their cost is the strength
   demand and the endurance clock.
 - **Tick order** — one pass per tick: advance the clock; update the
-  exhaustion latches and the coupling; compute each group's sustainable
+  exhaustion flags and the coupling; compute each group's sustainable
   line, ceiling, and usable reserve; use each act's watts through the
   allocation and its demand through the strength law; apply glycogen burn,
   damage accrual and decay, and glycogen refuel; run strength and reserve

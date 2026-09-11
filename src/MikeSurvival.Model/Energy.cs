@@ -115,9 +115,9 @@ public static class Energy
     public const double MaxCapacityFedPct = 87.0;
     /// <summary>[D] glycogen store bonk floor (hard floor).</summary>
     public const double BonkFloorPct = 20.0;
-    /// <summary>[D] tank exhaustion threshold (latched).</summary>
+    /// <summary>[D] tank exhaustion threshold.</summary>
     public const double ExhaustionEntryPct = 2.0;
-    /// <summary>[D] latch release threshold.</summary>
+    /// <summary>[D] exhaustion release threshold.</summary>
     public const double ExhaustionReleasePct = 10.0;
     /// <summary>[D] bonk speed fraction.</summary>
     public const double ShuffleFrac = 0.35;
@@ -1031,7 +1031,9 @@ public sealed class BodyState
     /// <summary>Deficit in points, per group and per pool.</summary>
     private readonly double[,] _StrengthPoolPct = new double[GroupCount, 3];
     private readonly bool[] _Exhausted = new bool[GroupCount];
-    private readonly bool[] _CouplingLatched = new bool[GroupCount];
+    /// <summary>Whether a drained group's coupling penalty is still counting
+    /// down, per group.</summary>
+    private readonly bool[] _CouplingArmed = new bool[GroupCount];
     private readonly double[] _CouplingTimerMin = new double[GroupCount];
 
     public BodyState()
@@ -1114,7 +1116,7 @@ public sealed class BodyState
         }
     }
 
-    // --- per-group exhaustion latches
+    // --- per-group exhaustion
 
     public bool ExhaustedOf(MuscleGroup Group) => _Exhausted[Index(Group)];
     public void SetExhausted(MuscleGroup Group, bool Value)
@@ -1200,7 +1202,7 @@ public sealed class BodyState
 
     // --- cross-group coupling
 
-    public bool CouplingLatchedOf(MuscleGroup Group) => _CouplingLatched[Index(Group)];
+    public bool CouplingArmedOf(MuscleGroup Group) => _CouplingArmed[Index(Group)];
     public double CouplingTimerMinOf(MuscleGroup Group)
         => _CouplingTimerMin[Index(Group)];
 
@@ -1220,7 +1222,7 @@ public sealed class BodyState
         {
             if (Other == Group) continue;
             bool Active = IsDrainedSource(Other)
-                || (_CouplingLatched[Index(Other)]
+                || (_CouplingArmed[Index(Other)]
                     && _CouplingTimerMin[Index(Other)] > 0.0);
             if (!Active) continue;
             double ThisPenaltyFrac = Energy.CouplingPenaltyFrac
@@ -1232,9 +1234,11 @@ public sealed class BodyState
         return PenaltyFrac > Energy.CouplingPenaltyMaxFrac
             ? Energy.CouplingPenaltyMaxFrac : PenaltyFrac;
     }
-    public void SetCoupling(MuscleGroup Group, bool Latched, double RemainingMin)
+    /// <summary>Sets a group's coupling: whether its penalty is armed, and how
+    /// much of the 15-min countdown is left.</summary>
+    public void SetCoupling(MuscleGroup Group, bool Armed, double RemainingMin)
     {
-        _CouplingLatched[Index(Group)] = Latched;
+        _CouplingArmed[Index(Group)] = Armed;
         _CouplingTimerMin[Index(Group)] = RemainingMin;
     }
 
@@ -1256,7 +1260,7 @@ public sealed class BodyState
             for (int Pool = 0; Pool < 3; Pool++)
                 Copy._StrengthPoolPct[i, Pool] = _StrengthPoolPct[i, Pool];
             Copy._Exhausted[i] = _Exhausted[i];
-            Copy._CouplingLatched[i] = _CouplingLatched[i];
+            Copy._CouplingArmed[i] = _CouplingArmed[i];
             Copy._CouplingTimerMin[i] = _CouplingTimerMin[i];
         }
         Copy.GlycogenStorePct = GlycogenStorePct;
@@ -1304,7 +1308,7 @@ public sealed class BodyState
             Saved["ReserveRefillFast" + Group + "Pct"] = ReserveRefillFastPctOf(Group);
             Saved["ReserveRefillSlow" + Group + "Pct"] = ReserveRefillSlowPctOf(Group);
             Saved["Strength" + Group + "Pct"] = StrengthPctOf(Group);
-            Saved["CouplingLatched" + Group] = CouplingLatchedOf(Group);
+            Saved["CouplingArmed" + Group] = CouplingArmedOf(Group);
             Saved["CouplingTimer" + Group + "Min"] = CouplingTimerMinOf(Group);
             foreach (StrengthPool Pool in new[]
             {
@@ -1343,7 +1347,7 @@ public sealed class BodyState
             Restored.SetExhausted(Group,
                 System.Convert.ToBoolean(d["Exhausted" + Group]));
             Restored.SetCoupling(Group,
-                System.Convert.ToBoolean(d["CouplingLatched" + Group]),
+                System.Convert.ToBoolean(d["CouplingArmed" + Group]),
                 System.Convert.ToDouble(d["CouplingTimer" + Group + "Min"]));
         }
         return Restored;
@@ -1424,9 +1428,9 @@ public static class EnergyStepExtensions
     public static Snapshot Step(this BodyState State, SimInputs Inp,
         double ElapsedGameHours)
     {
-        // Exhaustion latches, maintained unconditionally: engaged at the
-        // entry threshold, released at the release threshold, and surviving
-        // reload because they re-derive from the persisted reserves.
+        // Exhaustion, maintained unconditionally: engaged at the entry
+        // threshold, released at the release threshold, and surviving reload
+        // because they re-derive from the persisted reserves.
         foreach (MuscleGroup Group in BodyState.AllGroups)
         {
             double TankPct = State.ReservePctOf(Group);
@@ -1455,8 +1459,8 @@ public static class EnergyStepExtensions
 
         if (!Inp.Sleeping && (Inp.SpeedMps > 1e-6 || OnLadder || Inp.Combat))
         {
-            // Pace caps: terrain speed cap; bonk shuffles; a drained group's
-            // latch caps at the fastest pace that group's own line supports.
+            // Pace caps: terrain speed cap; bonk shuffles; an exhausted group
+            // caps at the fastest pace that group's own line supports.
             double PaceMps = Inp.SpeedMps;
             double PaceVerticalMps = Inp.SpeedVerticalMps;
             if (PaceMps > MaxSpeedMps) PaceMps = MaxSpeedMps;
@@ -1620,7 +1624,7 @@ public static class EnergyStepExtensions
             {
                 State.SetCoupling(Group, true, Energy.CouplingDecayMin);
             }
-            else if (State.CouplingLatchedOf(Group))
+            else if (State.CouplingArmedOf(Group))
             {
                 double RemainingMin = State.CouplingTimerMinOf(Group)
                     - ElapsedGameHours * 60.0;

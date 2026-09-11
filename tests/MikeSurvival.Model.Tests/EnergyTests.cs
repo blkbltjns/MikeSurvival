@@ -180,7 +180,7 @@ public class ReserveTests
         // Kept at a sprint, the legs reach the 2% floor at about half a minute.
         // There the pace cap drops the demand to the fastest sub-line pace —
         // 2.97 m/s instead of 4.5 — and the tank refills while moving, which
-        // releases the latch at 10% and lets the sprint start again. The tank
+        // releases the flag at 10% and lets the sprint start again. The tank
         // therefore cycles between the floor and the release point.
         var bodyState = new BodyState();
         var worldClock = new WorldClock(12.0);
@@ -199,7 +199,7 @@ public class ReserveTests
         });
 
         // It did reach the floor, and the other two groups never did.
-        Assert.True(samples.Any(s => s.Snap.Exhausted));
+        Assert.Contains(samples, s => s.Snap.Exhausted);
         Assert.False(bodyState.ExhaustedArms);
         Assert.False(bodyState.ExhaustedTrunk);
     }
@@ -221,11 +221,11 @@ public class ReserveTests
     }
 
     [Fact]
-    public void ExhaustionLatchAndRelease()
+    public void ExhaustionEngagesAndReleases()
     {
-        // At the entry threshold the latch caps pace at the fastest sub-CP
-        // speed (riding exactly that line is a steady state — no drain, no
-        // refill); below it, refill runs while moving and the latch
+        // At the entry threshold the exhaustion flag caps pace at the fastest
+        // sub-CP speed (riding exactly that line is a steady state — no drain,
+        // no refill); below it, refill runs while moving and the flag
         // releases at 10%.
         var bodyState = new BodyState();
         var worldClock = new WorldClock(12.0);
@@ -245,12 +245,13 @@ public class ReserveTests
             Assert.True(s.Snap.SpeedMps < 3.0);
         });
         Assert.True(samples[0].Snap.Exhausted);
-        // Ease to a genuinely sub-CP pace: refill runs, latch releases.
+        // Ease to a genuinely sub-CP pace: refill runs, the flag releases.
         bodyState.ReservePct = 5.0;
         bodyState.Exhausted = true;
         var samples2 = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(2.0), 60.0);
-        Assert.False(samples2[^1].Snap.Exhausted);    }
+        Assert.False(samples2[^1].Snap.Exhausted);
+    }
 
     [Fact]
     public void BonkShufflesAndSparesReserve()

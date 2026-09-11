@@ -231,7 +231,7 @@ public class SplitBodyTests
     [Fact]
     public void DrainedGroupPenaltyUsesItsMassScale()
     {
-        // A group at its 2% latch reduces the others by 38% of its weight:
+        // A group at its 2% trigger reduces the others by 38% of its weight:
         // legs 1.0, trunk 0.6, arms 0.4.
         var legsDrained = new BodyState { ReserveLegsPct = 1.5 };
         Assert.Equal(0.38, legsDrained.CouplingPenaltyFrac(MuscleGroup.Arms), 6);
@@ -343,30 +343,30 @@ public class SplitBodyTests
     }
 
     [Fact]
-    public void TheCouplingLatchAndTimerPersist()
+    public void TheCouplingArmedFlagAndTimerPersist()
     {
-        // The doc says the coupling is persisted as a latch flag and remaining
+        // The doc says the coupling is persisted as an armed flag and remaining
         // time per drained source group, so a save taken mid-countdown keeps
         // counting down from where it was rather than clearing.
         var bodyState = new BodyState { ReserveArmsPct = 60.0 };
         bodyState.SetCoupling(MuscleGroup.Legs, true, 11.5);
         Assert.Equal(11.5, bodyState.CouplingTimerMinOf(MuscleGroup.Legs), 6);
-        Assert.True(bodyState.CouplingLatchedOf(MuscleGroup.Legs));
+        Assert.True(bodyState.CouplingArmedOf(MuscleGroup.Legs));
 
         var restored = BodyState.FromDictionary(bodyState.ToDictionary());
-        Assert.True(restored.CouplingLatchedOf(MuscleGroup.Legs));
+        Assert.True(restored.CouplingArmedOf(MuscleGroup.Legs));
         Assert.Equal(11.5, restored.CouplingTimerMinOf(MuscleGroup.Legs), 6);
         // And it still penalises after the round trip.
         Assert.Equal(0.38, restored.CouplingPenaltyFrac(MuscleGroup.Arms), 6);
     }
 
     [Fact]
-    public void AClearedLatchStaysClearedAcrossASave()
+    public void AStandingDownCouplingStaysStandingDownAcrossASave()
     {
         var bodyState = new BodyState();
         bodyState.SetCoupling(MuscleGroup.Trunk, false, 0.0);
         var restored = BodyState.FromDictionary(bodyState.ToDictionary());
-        Assert.False(restored.CouplingLatchedOf(MuscleGroup.Trunk));
+        Assert.False(restored.CouplingArmedOf(MuscleGroup.Trunk));
         Assert.Equal(0.0, restored.CouplingTimerMinOf(MuscleGroup.Trunk), 6);
     }
 

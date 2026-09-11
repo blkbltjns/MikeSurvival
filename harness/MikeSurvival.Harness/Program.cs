@@ -242,21 +242,6 @@ static void Hour(StringBuilder diary, string timeLabel, string terrain,
                      $"| {food} | {legs}{(note.Length > 0 ? $"; {note}" : "")} |");
 }
 
-/// <summary>One rendered hour with the force report appended, for the days
-/// where the body's strength is what the judges are being asked about.</summary>
-static void HourWithForce(StringBuilder diary, string timeLabel, string terrain,
-    double Kgload, double DistanceKm, double movingMinutes, string food,
-    string legs, string soreness, BodyState bodyState, string note = "")
-{
-    double paceKmh = movingMinutes > 0
-        ? DistanceKm / (movingMinutes / 60.0) : 0.0;
-    diary.AppendLine($"| {timeLabel} | {terrain} | {Kgload:0} kg | " +
-                     $"{(movingMinutes > 0 ? $"{paceKmh:0.0} km/h" : "—")} | " +
-                     $"{DistanceKm:0.00} km " +
-                     $"| {food} | {legs}; {Force(bodyState)}" +
-                     $"{(note.Length > 0 ? $"; {note}" : "")} |");
-}
-
 static double RunMove(BodyState bodyState, WorldClock worldClock,
     double SpeedMps, double Pctgrade, string surface, double Kgload,
     double fracEnergy, int runSeconds, double DemandPct = 0.0,
