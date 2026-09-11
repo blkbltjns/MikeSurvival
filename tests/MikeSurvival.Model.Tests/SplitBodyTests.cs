@@ -373,6 +373,138 @@ public class SplitBodyTests
         Assert.False(bodyState.Jump());
     }
 
+    // --- the coupling bites: the pace cap, the pace solver and the jump
+
+    [Fact]
+    public void CouplingLowersThePaceTheLegsSupport()
+    {
+        // The pace cap is solved against usable reserve, so a drained partner
+        // costs the legs pace even though the legs' own tank is untouched.
+        // Draining the trunk and the arms cuts the legs' usable reserve to
+        // 1 - 0.494, or 50.6% of 60.
+        var drained = new BodyState
+        {
+            ReserveLegsPct = 60.0,
+            ReserveTrunkPct = 1.5,
+            ReserveArmsPct = 1.5,
+        };
+        // The legs are the survivor here, so their own weight is not counted:
+        // 0.38 x 0.4 plus half of 0.38 x 0.6 is 0.266, and usable reserve is
+        // 60 x 0.734, or 44.04.
+        double penalty = drained.CouplingPenaltyFrac(MuscleGroup.Legs);
+        Assert.Equal(0.266, penalty, 6);
+        double usablePct = 60.0 * (1.0 - penalty);
+        Assert.InRange(usablePct, 44.04 - 0.01, 44.04 + 0.01);
+
+        double capDrained = Energy.SpeedSustainableMps(0.0, 0.0, 0.0, 1.0,
+            Energy.WattsAtReserve(drained, MuscleGroup.Legs, 12.0),
+            MuscleGroup.Legs);
+        var fresh = new BodyState { ReserveLegsPct = 60.0 };
+        double capFresh = Energy.SpeedSustainableMps(0.0, 0.0, 0.0, 1.0,
+            Energy.WattsAtReserve(fresh, MuscleGroup.Legs, 12.0),
+            MuscleGroup.Legs);
+        Assert.True(capDrained < capFresh);
+    }
+
+    [Fact]
+    public void CouplingDoesNotMoveTheLineItself()
+    {
+        // The doc is explicit that the critical power is unchanged by coupling:
+        // what falls is the usable reserve, not the line it is measured against.
+        var fresh = new BodyState { ReserveLegsPct = 60.0 };
+        var drained = new BodyState
+        {
+            ReserveLegsPct = 60.0,
+            ReserveTrunkPct = 1.5,
+        };
+        Assert.Equal(Energy.GroupLineWattsNow(fresh, MuscleGroup.Legs, 12.0),
+            Energy.GroupLineWattsNow(drained, MuscleGroup.Legs, 12.0), 6);
+    }
+
+    [Fact]
+    public void CouplingLowersTheCapTheSolverReturns()
+    {
+        // The tick's cap is SpeedSustainableMps solved against WattsAtReserve,
+        // so the two runs differ only in whether a partner group is drained.
+        var alone = new BodyState { ReserveLegsPct = 40.0 };
+        alone.SetExhausted(MuscleGroup.Legs, true);
+        var withPartner = new BodyState { ReserveLegsPct = 40.0 };
+        withPartner.SetExhausted(MuscleGroup.Legs, true);
+        withPartner.StrengthTrunkPct = 5.0;
+
+        Assert.True(alone.CouplingPenaltyFrac(MuscleGroup.Legs) < 0.01);
+        Assert.Equal(0.38 * 0.6,
+            withPartner.CouplingPenaltyFrac(MuscleGroup.Legs), 6);
+
+        double capAlone = Energy.SpeedSustainableMps(0.0, 0.0, 0.0, 1.0,
+            Energy.WattsAtReserve(alone, MuscleGroup.Legs, 12.0),
+            MuscleGroup.Legs);
+        double capWithPartner = Energy.SpeedSustainableMps(0.0, 0.0, 0.0, 1.0,
+            Energy.WattsAtReserve(withPartner, MuscleGroup.Legs, 12.0),
+            MuscleGroup.Legs);
+
+        Assert.True(capAlone > 0.0);
+        Assert.True(capWithPartner < capAlone);
+    }
+
+    [Fact]
+    public void ExhaustedLegsBelowTheReleasePointStopMovement()
+    {
+        // Past the point of failure the legs' line is a percent of a tank that
+        // is nearly empty, so the pace its own line supports falls under the
+        // standing cost and the solver returns zero. The character stops rather
+        // than shuffling: that is the hard limit, not a bug, and it is why the
+        // release at 10% matters.
+        var spent = new BodyState { ReserveLegsPct = 5.0 };
+        spent.SetExhausted(MuscleGroup.Legs, true);
+        var samples = ScenarioRunner.Run(spent, new WorldClock(12.0),
+            Scenarios.Walking(5.0), 0.1);
+        Assert.Equal(0.0, samples[0].Snap.SpeedMps, 6);
+        Assert.True(samples[0].Snap.Exhausted);
+    }
+
+    [Fact]
+    public void CouplingScalesTheRateThePaceIsSolvedAgainst()
+    {
+        // WattsAtReserve is the whole-body rate a reserve percentage supports,
+        // so half the reserve halves the rate the pace is solved against.
+        var half = new BodyState { ReservePct = 50.0 };
+        Assert.Equal(Energy.WattsAtReserve(half, MuscleGroup.Legs, 12.0),
+            Energy.WattsCriticalPower(half, 12.0) * 0.5, 6);
+    }
+
+    [Fact]
+    public void JumpIsRefusedWhenCouplingLeavesTooLittleUsableReserve()
+    {
+        // The jump refusal reads the legs' usable reserve, so a drained partner
+        // can take the jump away while the legs' own tank still shows plenty.
+        var healthy = new BodyState { ReserveLegsPct = 50.0 };
+        Assert.True(healthy.UsableReservePct(MuscleGroup.Legs) > 45.0);
+
+        var coupled = new BodyState
+        {
+            ReserveLegsPct = 9.0,
+            ReserveTrunkPct = 1.5,
+        };
+        // On the tank alone the jump passes the refusal test: 9 - 5 clears the
+        // 2% entry. On usable reserve it does not: the coupling takes the tank
+        // to 6.948, and 6.948 - 5 is below the entry.
+        Assert.True(coupled.ReserveLegsPct - Energy.JumpDrainPct
+            > Energy.ExhaustionEntryPct);
+        Assert.InRange(coupled.UsableReservePct(MuscleGroup.Legs),
+            6.948 - 0.01, 6.948 + 0.01);
+        Assert.False(coupled.Jump());
+
+        // Three more points of tank and the same coupling allows it: usable
+        // 9.264 less the 5% jump clears the entry.
+        var roomier = new BodyState
+        {
+            ReserveLegsPct = 12.0,
+            ReserveTrunkPct = 1.5,
+        };
+        Assert.True(roomier.Jump());
+    }
+
     // --- persistence, one pair of refill pools per group
 
     [Fact]

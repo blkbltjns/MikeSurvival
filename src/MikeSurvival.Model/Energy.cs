@@ -490,6 +490,16 @@ public static class Energy
         return BaseWatts * State.StrengthPctOf(Group) / StrengthFreshPct;
     }
 
+    /// <summary>The rate a group can still be asked for, given what its tank
+    /// has in it. Coupling does not move the group's line — the critical power
+    /// is unchanged — but it does cut how much of that line the group can
+    /// reach, because the body withdraws drive earlier. This is the figure the
+    /// pace cap and act refusal are solved against.</summary>
+    public static double WattsAtReserve(BodyState State, MuscleGroup Group,
+        double TodHours)
+        => GroupLineWattsNow(State, Group, TodHours)
+            * State.UsableReservePct(Group) / 100.0;
+
     /// <summary>Binary fuel supply: glycogen refuel needs dietary
     /// carbohydrate.</summary>
     public static double FuelFactor(double FuelFrac)
@@ -898,9 +908,13 @@ public static class EnergyStepExtensions
                     : MuscleGroup.Legs;
                 if (State.ExhaustedOf(CapGroup))
                 {
+                    // Solved against what the drained group can still be asked
+                    // for: its line cut by coupling, so a drained partner costs
+                    // pace as well as the group's own emptiness.
                     double SustainableMps = Energy.SpeedSustainableMps(
                         Inp.LoadKg, Inp.GradePct, State.PctEimd, TerrainFrac,
-                        Energy.WattsCriticalPower(State, Inp.TodHours ?? 11.0),
+                        Energy.WattsAtReserve(State, CapGroup,
+                            Inp.TodHours ?? 11.0),
                         CapGroup);
                     if (PaceMps > SustainableMps) PaceMps = SustainableMps;
                 }
@@ -1097,12 +1111,14 @@ public static class EnergyStepExtensions
 
     /// <summary>A jump is a supra-critical-power impulse on the legs'
     /// tank. Refused when the legs are exhausted, bonked, or when the drop
-    /// would take the tank below the exhaustion threshold.</summary>
+    /// would take the legs' usable reserve below the exhaustion threshold —
+    /// usable, so a drained partner can take the jump away while the legs' own
+    /// tank still looks full enough.</summary>
     public static bool Jump(this BodyState State)
     {
         if (State.ExhaustedOf(MuscleGroup.Legs)
             || State.PctGlycogenStore <= Energy.BonkFloorPct
-            || State.ReserveLegsPct - Energy.JumpDrainPct
+            || State.UsableReservePct(MuscleGroup.Legs) - Energy.JumpDrainPct
                 <= Energy.ExhaustionEntryPct)
             return false;
         State.ReserveLegsPct -= Energy.JumpDrainPct;
