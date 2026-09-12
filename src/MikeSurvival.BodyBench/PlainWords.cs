@@ -21,7 +21,7 @@ public static class PlainWords
     /// half of the report; <see cref="Force"/> is the force half.</summary>
     public static string Legs(BodyState bodyState)
     {
-        if (bodyState.GlycogenStorePct <= Energy.BonkFloorPct)
+        if (bodyState.Glycogen.Bonked)
             return bodyState.Exhausted
                 ? "out of fuel and empty — shuffling" : "out of fuel — shuffling";
         if (bodyState.Exhausted)

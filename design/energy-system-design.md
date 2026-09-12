@@ -77,9 +77,12 @@ carries `[Unit]` and that base units carry `[BaseUnit]`.
 ## The muscle groups
 
 The body's state is its three muscle groups — **legs**, **arms**, **trunk** —
-each a first-class object (`MuscleGroup`). The
-composition rule: a group owns its intra-group state and the transitions over
-it; the body owns the cross-group orchestration.
+each a first-class object (`MuscleGroup`). The shared fuel store is a
+subsystem object the same way (`GlycogenStore`): it owns the store percent,
+the burn and refuel transitions, and the bonk read. The composition
+rule: a subsystem owns its state and the transitions over it; the body owns
+the cross-group orchestration, calling each subsystem's transitions in the
+tick's fixed order.
 
 Each group owns its reserve tank, its refill pools, its three strength pools,
 its exhaustion and held-pace flags, its coupling countdown, and the felt
@@ -164,7 +167,8 @@ pools, and its own strength.
   arms a held pace cap per group (`PaceCapHeldLegs`, `PaceCapHeldArms`,
   `PaceCapHeldTrunk`), likewise persisted: it keeps the pace capped past the
   release and clears when the body next stops moving or sleeps.
-- **Glycogen store (`GlycogenStorePct`)** — whole-body. Drains on the world
+- **Glycogen store (`GlycogenStorePct`, the `GlycogenStore` object)** —
+  whole-body, its own subsystem object. Drains on the world
   clock from metabolic watts (the cheaper of the Pandolf and Minetti curves →
   crossover CHO → muscle-glycogen share, capped at VO2max); refuels only while
   the body is at rest or asleep — working muscle takes blood glucose for

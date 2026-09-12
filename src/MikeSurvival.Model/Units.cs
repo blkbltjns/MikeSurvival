@@ -308,8 +308,6 @@ public readonly struct GlycogenPct : IEquatable<GlycogenPct>
     public override int GetHashCode() => Value.GetHashCode();
     public static bool operator ==(GlycogenPct a, GlycogenPct b) => a.Equals(b);
     public static bool operator !=(GlycogenPct a, GlycogenPct b) => !a.Equals(b);
-    public static bool operator <=(GlycogenPct a, GlycogenPct b) => a.Value <= b.Value;
-    public static bool operator >=(GlycogenPct a, GlycogenPct b) => a.Value >= b.Value;
     public override string ToString() => $"{Value:0.#}%";
 }
 

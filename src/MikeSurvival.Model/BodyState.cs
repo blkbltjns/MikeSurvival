@@ -3,10 +3,11 @@ namespace MikeSurvival.Model;
 /// <summary>The body's state, persisted per character and integrating on the
 /// world clock. Holds the three muscle groups — each owning its own tank, its
 /// own refill pools, its own strength pools and its own flags — the shared
-/// glycogen store and the damage, the whole-body aggregates, the coupling
+/// fuel store (<see cref="GlycogenStore"/>, its own subsystem object) and the
+/// damage, the whole-body aggregates, the coupling
 /// penalty and the usable reserve it cuts, the clone, and the save. Restores
 /// exactly at load (world-frozen persistence). The tick's cross-group
-/// orchestration and the calculated projections run on <see cref="Body"/>,
+/// orchestration runs on <see cref="Body"/>,
 /// which steps one BodyState.</summary>
 public sealed class BodyState
 {
@@ -17,6 +18,11 @@ public sealed class BodyState
     public MuscleGroup Legs { get; }
     public MuscleGroup Arms { get; }
     public MuscleGroup Trunk { get; }
+
+    /// <summary>The shared fuel store: its own subsystem object, whole-body
+    /// by nature. It owns the store percent and the burn and refuel
+    /// transitions; the body calls them in the tick's fixed order.</summary>
+    public GlycogenStore Glycogen { get; } = new();
 
     /// <summary>The three groups, for iteration.</summary>
     public System.Collections.Generic.IReadOnlyList<MuscleGroup> Groups { get; }
@@ -265,7 +271,14 @@ public sealed class BodyState
         return Copy;
     }
 
-    public GlycogenPct GlycogenStorePct { get; set; } = GlycogenPct.Pct(100.0);
+    /// <summary>The fuel store's percent, read and written through the
+    /// store object — the one figure a caller that thinks in the glycogen
+    /// percent wants. Persistence keeps the same key.</summary>
+    public GlycogenPct GlycogenStorePct
+    {
+        get => Glycogen.StorePct;
+        set => Glycogen.StorePct = value;
+    }
     public EimdPct EimdPct { get; set; } = EimdPct.Zero;
 
     /// <summary>World-frozen persistence: the exact state values.</summary>

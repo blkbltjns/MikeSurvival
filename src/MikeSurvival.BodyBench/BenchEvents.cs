@@ -76,8 +76,7 @@ public static class BenchEvents
                     "stopped moving — the held pace cap clears."));
         }
 
-        if (Prev.GlycogenStorePct.Value > Energy.BonkFloorPct.Value
-            && Body.GlycogenStorePct.Value <= Energy.BonkFloorPct.Value)
+        if (!Prev.Glycogen.Bonked && Body.Glycogen.Bonked)
         {
             Events.Add(new BenchEvent("",
                 $"out of fuel — glycogen at the {Energy.BonkFloorPct.Value:0}% bonk " +

@@ -28,11 +28,13 @@ public or internal surface. The body's state is its three muscle-group
 objects (`MuscleGroup`): a group owns its
 intra-group state and transitions — tank, refill pools, strength pools,
 exhaustion and pace-cap flags, coupling countdown, and the felt derivation
-from its own strength — while the body owns the cross-group orchestration:
+from its own strength. The shared fuel store is a subsystem object the same
+way (`GlycogenStore`): the store percent plus the burn and refuel
+transitions and the bonk read. The body owns the cross-group orchestration:
 the watt split, the demand routing, the ceilings, the coupling penalty, the
 aggregates, and the save. The body's structure and constants live in
 `body-design.md` and `energy-system-design.md`; the typed-value
-architecture and the group-object composition are specified there.
+architecture and the subsystem-object composition are specified there.
 
 Consumers read the body's state from its single sources — the groups'
 typed properties and felt words, and the bench render functions — at the

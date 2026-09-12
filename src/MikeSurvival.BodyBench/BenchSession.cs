@@ -397,7 +397,7 @@ public sealed class BenchSession
         }
         if (Body.ExhaustedOf(GroupKind.Legs))
             return "no jump — the legs are exhausted.";
-        if (Body.GlycogenStorePct <= Energy.BonkFloorPct)
+        if (Body.Glycogen.Bonked)
             return "no jump — out of fuel.";
         return "no jump — the jump would take the legs' usable reserve past " +
             $"the {Energy.ExhaustionEntryPct.Value:0}% floor.";
@@ -431,7 +431,7 @@ public sealed class BenchSession
         else
         {
             double CreditedKmh = _prevCreditedKmh;
-            if (Body.GlycogenStorePct <= Energy.BonkFloorPct)
+            if (Body.Glycogen.Bonked)
                 PaceText = $"{Fmt(CreditedKmh, "0.0")} km/h — out of fuel, " +
                     "shuffling";
             else if (Intent.CarryOn)
@@ -618,7 +618,7 @@ public sealed class BenchSession
     {
         if (Body.ExhaustedOf(GroupKind.Legs))
             return "no jump — the legs are exhausted.";
-        if (Body.GlycogenStorePct <= Energy.BonkFloorPct)
+        if (Body.Glycogen.Bonked)
             return "no jump — out of fuel.";
         if (Body.UsableReservePct(GroupKind.Legs).Value - Energy.JumpDrainPct.Value
             <= Energy.ExhaustionEntryPct.Value)

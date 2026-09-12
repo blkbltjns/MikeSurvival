@@ -84,7 +84,7 @@ public sealed class Body
             double PaceMps = Inp.SpeedMps.Value;
             double PaceVerticalMps = Inp.SpeedVerticalMps.Value;
             if (PaceMps > MaxSpeedMps.Value) PaceMps = MaxSpeedMps.Value;
-            if (_state.GlycogenStorePct.Value <= Energy.BonkFloorPct.Value)
+            if (_state.Glycogen.Bonked)
             {
                 PaceMps *= Energy.ShuffleFrac;
                 PaceVerticalMps *= Energy.ShuffleFrac; // a bonked climb is slower [D]
@@ -156,7 +156,7 @@ public sealed class Body
                 double GroupLineWatts = Energy.GroupLineWattsNow(_state, Group.Kind,
                     Inp.TodHours ?? TodHours.Hours(11.0)).Value;
                 // Bonked: no tank drains further.
-                double SurplusWatts = _state.GlycogenStorePct.Value <= Energy.BonkFloorPct.Value
+                double SurplusWatts = _state.Glycogen.Bonked
                     ? 0.0
                     : GroupWatts - GroupLineWatts;
                 if (SurplusWatts <= 0.0) continue;
@@ -165,23 +165,9 @@ public sealed class Body
                 DrainedBy[(int)Group.Kind] = true;
             }
 
-            // Glycogen burn: watts -> kcal/min -> carbohydrate
-            // g/min (crossover at fraction of VO2max) -> muscle-glycogen
-            // share -> percent of store. Oxidation caps at VO2max; demand
-            // above it is reserve drain, never a faster burn.
-            double BurnWatts = EffortWatts.Value;
-            if (BurnWatts > Energy.Vo2maxWatts.Value) BurnWatts = Energy.Vo2maxWatts.Value;
-            double KcalMin = BurnWatts * 60.0 / 4184.0;
-            double IntensityFrac = EffortWatts.Value / Energy.Vo2maxWatts.Value;
-            double ChoG = KcalMin
-                * Energy.PiecewiseLinear(Energy.CrossoverFrac, IntensityFrac)
-                / Energy.ChoKcalPerG;
-            double MuscleChoG = ChoG
-                * Energy.PiecewiseLinear(Energy.MuscleShareFrac, IntensityFrac);
-            _state.GlycogenStorePct = GlycogenPct.FromRaw(_state.GlycogenStorePct.Value
-                - MuscleChoG / Energy.GlycogenStoreG
-                * 100.0 * ElapsedWorldHours.Value * 60.0);
-            if (_state.GlycogenStorePct.Value < 0) _state.GlycogenStorePct = GlycogenPct.Pct(0.0);
+            // The fuel store pays its share: the burn at effort, capped at
+            // VO2max oxidation.
+            _state.Glycogen.Burn(EffortWatts, ElapsedWorldHours);
 
             // Muscle damage: downhill-only accrual, load term [D],
             // repeated-bout damp (prior damage reduces further damage).
@@ -196,19 +182,10 @@ public sealed class Body
             }
         }
 
-        // Glycogen refuel: sleep rate asleep, food rate awake at rest — and
-        // only at rest. Working muscle takes blood glucose for itself; the
-        // store resynthesizes when the body stops, not while it moves.
-        // Scales with fuel availability and saturates toward full.
-        if (Inp.Sleeping || !MovingInput)
-        {
-            double RefillPctPerHour = Inp.Sleeping
-                ? Energy.SleepGlycogenPctPerHour : Energy.AwakeGlycogenPctPerHour;
-            _state.GlycogenStorePct = GlycogenPct.FromRaw(_state.GlycogenStorePct.Value
-                + RefillPctPerHour * FuelFrac.Value
-                * (1.0 - _state.GlycogenStorePct.Value / 100.0) * ElapsedWorldHours.Value);
-            if (_state.GlycogenStorePct.Value > 100.0) _state.GlycogenStorePct = GlycogenPct.Pct(100.0);
-        }
+        // The fuel store refuels on its own gate: sleep rate asleep, food
+        // rate awake at rest, never while the body moves.
+        _state.Glycogen.Refuel(Inp.Sleeping, !MovingInput, FuelFrac,
+            ElapsedWorldHours);
 
         // Muscle damage decays on the world clock.
         _state.EimdPct = EimdPct.FromRaw(_state.EimdPct.Value
@@ -318,7 +295,7 @@ public sealed class Body
     public bool Jump()
     {
         if (_state.ExhaustedOf(GroupKind.Legs)
-            || _state.GlycogenStorePct.Value <= Energy.BonkFloorPct.Value
+            || _state.Glycogen.Bonked
             || _state.UsableReservePct(GroupKind.Legs).Value - Energy.JumpDrainPct.Value
                 <= Energy.ExhaustionEntryPct.Value)
             return false;

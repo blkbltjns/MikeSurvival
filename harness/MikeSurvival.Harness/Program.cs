@@ -89,7 +89,7 @@ if (args.Length > 0 && args[0] == "debug-climb")
             $"{climbBody.State.ReserveTrunkPct.Value,5:0.0}  " +
             $"{Energy.CeilingPctFor(climbBody.State, GroupKind.Legs).Value,5:0.0}  " +
             $"{climbBody.State.EimdPct.Value,5:0.0}  {climbBody.State.Exhausted}  " +
-            $"{climbBody.State.GlycogenStorePct <= Energy.BonkFloorPct}  {DistanceKm,6:0.00}");
+            $"{climbBody.State.Glycogen.Bonked}  {DistanceKm,6:0.00}");
     }
     for (int hour = 0; hour < 4; hour++) Tick(1.0, false, 0.9, 15.0, "rock", 20.0);   // 06-10
     Tick(1.0, false, 0.0, 0.0, "rock", 20.0);                                          // 10-11 sit
