@@ -22,6 +22,25 @@ xUnit suite in `tests/MikeSurvival.Model.Tests` gating every change. The
 body's structure and constants live in `body-design.md` and
 `energy-system-design.md`.
 
+Consumers read the body's state from its single sources — the groups'
+typed properties and felt words, and the bench render functions — at the
+moment of display. A consumer does not store a projection off to the
+side: a cached copy of felt state goes stale the tick after it is taken,
+and two readers holding different copies disagree about the same body.
+
+Correct — read the source at display time:
+
+```csharp
+hud.Legs = Energy.FeltBandOf(body.StrengthLegsPct).Legs;
+```
+
+Incorrect — store a projection and refer to it:
+
+```csharp
+var felt = Energy.FeltBandOf(body.StrengthLegsPct).Legs;  // a copy the body no longer updates
+hud.Legs = felt;   // true when taken, wrong the next tick
+```
+
 ## The harness
 
 `harness/MikeSurvival.Harness` — drives the model end to end over its
