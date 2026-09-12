@@ -1,17 +1,20 @@
 namespace MikeSurvival.Model;
 
 /// <summary>
-/// The body's behavior, run over one field: the
-/// <see cref="BodyState"/> the body owns.
+/// The body: the model's public API, and the behavior run over one
+/// <see cref="BodyState"/>.
 ///
 /// <see cref="BodyState"/> is the state and the persistence — the three
 /// muscle groups, the glycogen store, the damage, the aggregates, the clone
-/// and the save. This class is what the body does: <see cref="TakeStep"/> is
-/// the tick's cross-group orchestration and <see cref="Jump"/> is the body's
-/// one impulse act. Reads of the body are the state's own — consumers read
-/// <see cref="BodyState"/>'s per-group reads and the groups' typed
-/// properties at the moment of display. The felt views are the bench's
-/// render functions over the primitives, so no felt report lives here.
+/// and the save — internal machinery, reachable outside the model assembly
+/// only through the instrument tier's InternalsVisibleTo. This class is what
+/// the shell sees: <see cref="TakeStep"/> is the tick's cross-group
+/// orchestration, <see cref="Jump"/> is the body's one impulse act, and the
+/// capability queries answer what the body can do and how it feels — the
+/// can-do check as a bare bool, the felt words per group, the bonk, the
+/// sustainable pace, and the heaviest one-hand carry. The plain-words
+/// refusal reason is the instrument tier's separate query: the harness and
+/// the diary name the refusal, the public surface answers yes or no.
 ///
 /// Formula bodies read state through .Value and keep their arithmetic
 /// sequences verbatim, so results are bit-identical to the untyped form.
@@ -34,6 +37,81 @@ public sealed class Body
 
     /// <summary>The state this body runs and mutates.</summary>
     public BodyState State => _state;
+
+    // --- the capability queries
+
+    /// <summary>Whether the body can still perform an act: the group that
+    /// carries it can still produce the force it demands. Acts at or below
+    /// the strength floor stay available at any strength. The bare yes or no
+    /// is the public answer; the plain-words refusal is the instrument
+    /// tier's separate query.</summary>
+    public bool CanPerform(ActKind Act) => _state.CanPerformAct(Act);
+
+    /// <summary>The plain-words refusal: "refused for force: &lt;name&gt;"
+    /// when the act's demand outruns the strength of the group that carries
+    /// it, or the empty string when the act is available. The instrument
+    /// tier's query — the harness and the diary name the refusal; the public
+    /// surface answers yes or no.</summary>
+    internal string RefusalReason(ActKind Act)
+    {
+        if (_state.CanPerformAct(Act)) return "";
+        foreach (var (Candidate, Name) in Energy.ReportedActs)
+            if (Candidate == Act) return $"refused for force: {Name}";
+        return $"refused for force: {Act.ToString().ToLowerInvariant()}";
+    }
+
+    /// <summary>The heaviest one-hand carry the arms can still hold. The
+    /// reference carry costs 45% of fresh max at 20 kg, so the mass scales
+    /// with what the arms have left.</summary>
+    public LoadKg HeaviestOneHandCarryKg => _state.HeaviestOneHandCarryKg;
+
+    /// <summary>Whether the fuel store sits at or below the bonk floor: the
+    /// whole-body out-of-fuel state that shuffles the pace and holds the
+    /// tanks' surplus still.</summary>
+    public bool Bonked => _state.Glycogen.Bonked;
+
+    /// <summary>The fastest pace the legs still support for walking under the
+    /// given load and ground: their share of the effort solved against their
+    /// usable line, the figure the exhaustion cap and the march solve
+    /// against. The damage rides along — the legs' line carries it.</summary>
+    public SpeedMps SustainablePaceMps(LoadKg LoadKg, GradePct GradePct,
+        TerrainFrac TerrainFrac, TodHours TodHours)
+        => Energy.SpeedSustainableMps(LoadKg, GradePct, _state.EimdPct,
+            TerrainFrac.Value, _state.WattsAtReserve(GroupKind.Legs, TodHours),
+            GroupKind.Legs, ActClass.Locomotion);
+
+    // --- the felt words
+
+    /// <summary>The legs' graded self-report: the band word the legs'
+    /// strength reads as through the one felt table, overridden by the acute
+    /// now-states — out of fuel, empty past the exhaustion threshold, a held
+    /// pace cap. This is the diary's Legs column and the hiker's own answer
+    /// about the legs.</summary>
+    public string LegsFelt
+    {
+        get
+        {
+            if (_state.Glycogen.Bonked)
+                return _state.Exhausted
+                    ? "out of fuel and empty — shuffling" : "out of fuel — shuffling";
+            if (_state.Exhausted)
+                return "legs empty — pace capped at what they can hold";
+            if (_state.Legs.PaceCapHeld)
+                return "capped — the pace cap holds while the legs refill; " +
+                       "it lifts when you stop";
+            return _state.Legs.Felt.Legs;
+        }
+    }
+
+    /// <summary>The arms' body-part note: the grip's band word, read off the
+    /// arms' own strength through the one felt table. A reading of strength,
+    /// so it says nothing about reserve tiredness.</summary>
+    public string ArmsFelt => _state.Arms.BodyNote;
+
+    /// <summary>The trunk's body-part note: the back's band word, read off
+    /// the trunk's own strength through the one felt table. A reading of
+    /// strength, so it says nothing about reserve tiredness.</summary>
+    public string BackFelt => _state.Trunk.BodyNote;
 
     // --- the tick
 

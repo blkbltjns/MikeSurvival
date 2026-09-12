@@ -11,24 +11,31 @@ namespace MikeSurvival.Model;
 /// which steps one BodyState; the projections (the per-group ceilings,
 /// critical power, the groups' lines, the usable reserve, act refusal, the
 /// capability report) read the state at the moment of asking and store
-/// nothing.</summary>
+/// nothing.
+///
+/// The state is the model's machinery: every read and write on it is
+/// internal, reachable by the instrument tier through InternalsVisibleTo.
+/// The shell's public API is <see cref="Body"/> — the shell asks the body
+/// what it can do and how it feels; it never reads a tank. The persisted
+/// dictionary and its restore stay public: a save is data, and the shell
+/// owns saving.</summary>
 public sealed class BodyState
 {
     private const int GroupCount = 3;
 
     /// <summary>The body's groups, each first-class: it owns its per-group
     /// state and the intra-group transitions over it.</summary>
-    public MuscleGroup Legs { get; }
-    public MuscleGroup Arms { get; }
-    public MuscleGroup Trunk { get; }
+    internal MuscleGroup Legs { get; }
+    internal MuscleGroup Arms { get; }
+    internal MuscleGroup Trunk { get; }
 
     /// <summary>The shared fuel store: its own subsystem object, whole-body
     /// by nature. It owns the store percent and the burn and refuel
     /// transitions; the body calls them in the tick's fixed order.</summary>
-    public GlycogenStore Glycogen { get; } = new();
+    internal GlycogenStore Glycogen { get; } = new();
 
     /// <summary>The three groups, for iteration.</summary>
-    public System.Collections.Generic.IReadOnlyList<MuscleGroup> Groups { get; }
+    internal System.Collections.Generic.IReadOnlyList<MuscleGroup> Groups { get; }
 
     public BodyState()
     {
@@ -40,7 +47,7 @@ public sealed class BodyState
     }
 
     /// <summary>The group object a group kind names.</summary>
-    public MuscleGroup GroupFor(GroupKind Group) => Group switch
+    internal MuscleGroup GroupFor(GroupKind Group) => Group switch
     {
         GroupKind.Arms => Arms,
         GroupKind.Trunk => Trunk,
@@ -58,60 +65,60 @@ public sealed class BodyState
 
     // --- per-group reads and construct-time writes, through the groups
 
-    public ReservePct ReservePctOf(GroupKind Group) => GroupFor(Group).ReservePct;
-    public void ReservePctOf(GroupKind Group, ReservePct ValuePct)
+    internal ReservePct ReservePctOf(GroupKind Group) => GroupFor(Group).ReservePct;
+    internal void ReservePctOf(GroupKind Group, ReservePct ValuePct)
         => GroupFor(Group).ReservePct = ValuePct;
-    public ReservePct ReserveRefillFastPctOf(GroupKind Group)
+    internal ReservePct ReserveRefillFastPctOf(GroupKind Group)
         => GroupFor(Group).RefillFastPct;
-    public void ReserveRefillFastPctOf(GroupKind Group, ReservePct ValuePct)
+    internal void ReserveRefillFastPctOf(GroupKind Group, ReservePct ValuePct)
         => GroupFor(Group).RefillFastPct = ValuePct;
-    public ReservePct ReserveRefillSlowPctOf(GroupKind Group)
+    internal ReservePct ReserveRefillSlowPctOf(GroupKind Group)
         => GroupFor(Group).RefillSlowPct;
-    public void ReserveRefillSlowPctOf(GroupKind Group, ReservePct ValuePct)
+    internal void ReserveRefillSlowPctOf(GroupKind Group, ReservePct ValuePct)
         => GroupFor(Group).RefillSlowPct = ValuePct;
 
-    public ReservePct ReserveLegsPct
+    internal ReservePct ReserveLegsPct
     {
         get => Legs.ReservePct;
         set => Legs.ReservePct = value;
     }
-    public ReservePct ReserveArmsPct
+    internal ReservePct ReserveArmsPct
     {
         get => Arms.ReservePct;
         set => Arms.ReservePct = value;
     }
-    public ReservePct ReserveTrunkPct
+    internal ReservePct ReserveTrunkPct
     {
         get => Trunk.ReservePct;
         set => Trunk.ReservePct = value;
     }
 
-    public ReservePct ReserveRefillFastLegsPct
+    internal ReservePct ReserveRefillFastLegsPct
     {
         get => Legs.RefillFastPct;
         set => Legs.RefillFastPct = value;
     }
-    public ReservePct ReserveRefillSlowLegsPct
+    internal ReservePct ReserveRefillSlowLegsPct
     {
         get => Legs.RefillSlowPct;
         set => Legs.RefillSlowPct = value;
     }
-    public ReservePct ReserveRefillFastArmsPct
+    internal ReservePct ReserveRefillFastArmsPct
     {
         get => Arms.RefillFastPct;
         set => Arms.RefillFastPct = value;
     }
-    public ReservePct ReserveRefillSlowArmsPct
+    internal ReservePct ReserveRefillSlowArmsPct
     {
         get => Arms.RefillSlowPct;
         set => Arms.RefillSlowPct = value;
     }
-    public ReservePct ReserveRefillFastTrunkPct
+    internal ReservePct ReserveRefillFastTrunkPct
     {
         get => Trunk.RefillFastPct;
         set => Trunk.RefillFastPct = value;
     }
-    public ReservePct ReserveRefillSlowTrunkPct
+    internal ReservePct ReserveRefillSlowTrunkPct
     {
         get => Trunk.RefillSlowPct;
         set => Trunk.RefillSlowPct = value;
@@ -119,7 +126,7 @@ public sealed class BodyState
 
     /// <summary>The three tanks as one figure: their mean. Writing it sets all
     /// three, which is what a caller that thinks in one reserve wants.</summary>
-    public ReservePct ReservePct
+    internal ReservePct ReservePct
     {
         get => ReservePct.FromRaw((Legs.ReservePct.Value + Arms.ReservePct.Value
             + Trunk.ReservePct.Value) / GroupCount);
@@ -131,26 +138,26 @@ public sealed class BodyState
 
     // --- per-group exhaustion
 
-    public bool ExhaustedOf(GroupKind Group) => GroupFor(Group).Exhausted;
-    public void SetExhausted(GroupKind Group, bool Value)
+    internal bool ExhaustedOf(GroupKind Group) => GroupFor(Group).Exhausted;
+    internal void SetExhausted(GroupKind Group, bool Value)
         => GroupFor(Group).Exhausted = Value;
 
-    public bool ExhaustedLegs
+    internal bool ExhaustedLegs
     {
         get => Legs.Exhausted;
         set => Legs.Exhausted = value;
     }
-    public bool ExhaustedArms
+    internal bool ExhaustedArms
     {
         get => Arms.Exhausted;
         set => Arms.Exhausted = value;
     }
-    public bool ExhaustedTrunk
+    internal bool ExhaustedTrunk
     {
         get => Trunk.Exhausted;
         set => Trunk.Exhausted = value;
     }
-    public bool Exhausted
+    internal bool Exhausted
     {
         get => Legs.Exhausted || Arms.Exhausted || Trunk.Exhausted;
         set
@@ -165,54 +172,54 @@ public sealed class BodyState
     /// flag's release — sticky pacing: once the gate latches during effort, the
     /// cap stays on until the body next stops moving, so a fatiguing march
     /// settles at the capped pace instead of surging back with the refill.</summary>
-    public bool PaceCapHeldOf(GroupKind Group) => GroupFor(Group).PaceCapHeld;
+    internal bool PaceCapHeldOf(GroupKind Group) => GroupFor(Group).PaceCapHeld;
 
     /// <summary>Clears every group's held pace cap. The body's rest does that;
     /// a caller that stops the effort does too.</summary>
-    public void ClearPaceCapHeld()
+    internal void ClearPaceCapHeld()
     {
         foreach (MuscleGroup Group in Groups) Group.PaceCapHeld = false;
     }
 
     /// <summary>Sets every tank to the same figure. One value for three tanks,
     /// for callers that think in a single reserve.</summary>
-    public void SetReserveAllPct(ReservePct ValuePct)
+    internal void SetReserveAllPct(ReservePct ValuePct)
     {
         foreach (MuscleGroup Group in Groups) Group.ReservePct = ValuePct;
     }
     // --- strength, per group: three recovery pools each
 
     /// <summary>The deficit in one pool, in points.</summary>
-    public DosePct StrengthPoolPctOf(GroupKind Group, StrengthPool Pool)
+    internal DosePct StrengthPoolPctOf(GroupKind Group, StrengthPool Pool)
         => GroupFor(Group).StrengthPoolPct(Pool);
 
     /// <summary>The deficit in one pool, in points.</summary>
-    public void StrengthPoolPctOf(GroupKind Group, StrengthPool Pool,
+    internal void StrengthPoolPctOf(GroupKind Group, StrengthPool Pool,
         DosePct ValuePct)
         => GroupFor(Group).WriteStrengthPoolPct(Pool, ValuePct);
 
     /// <summary>What the group can do right now: fresh max less the sum of its
     /// three pools.</summary>
-    public StrengthPct StrengthPctOf(GroupKind Group)
+    internal StrengthPct StrengthPctOf(GroupKind Group)
         => GroupFor(Group).StrengthPct;
 
     /// <summary>Puts the group at a given strength by writing the whole deficit
     /// into the mid pool, leaving the other two alone. Used to construct a
     /// state, not to integrate one.</summary>
-    public void StrengthPctOf(GroupKind Group, StrengthPct ValuePct)
+    internal void StrengthPctOf(GroupKind Group, StrengthPct ValuePct)
         => GroupFor(Group).SetStrengthPct(ValuePct);
 
-    public StrengthPct StrengthLegsPct
+    internal StrengthPct StrengthLegsPct
     {
         get => Legs.StrengthPct;
         set => Legs.SetStrengthPct(value);
     }
-    public StrengthPct StrengthArmsPct
+    internal StrengthPct StrengthArmsPct
     {
         get => Arms.StrengthPct;
         set => Arms.SetStrengthPct(value);
     }
-    public StrengthPct StrengthTrunkPct
+    internal StrengthPct StrengthTrunkPct
     {
         get => Trunk.StrengthPct;
         set => Trunk.SetStrengthPct(value);
@@ -220,17 +227,17 @@ public sealed class BodyState
 
     // --- cross-group coupling
 
-    public bool CouplingArmedOf(GroupKind Group) => GroupFor(Group).CouplingArmed;
-    public WorldMinutes CouplingTimerMinOf(GroupKind Group)
+    internal bool CouplingArmedOf(GroupKind Group) => GroupFor(Group).CouplingArmed;
+    internal WorldMinutes CouplingTimerMinOf(GroupKind Group)
         => GroupFor(Group).CouplingTimerMin;
 
-    public bool IsDrainedSource(GroupKind Group) => GroupFor(Group).IsDrained;
+    internal bool IsDrainedSource(GroupKind Group) => GroupFor(Group).IsDrained;
 
     /// <summary>How much this group's usable reserve is cut by the others being
     /// drained: 38% for the first, scaled by the drained group's mass, half
     /// again for each further drained group, capped at 60%. The group's own
     /// drain does not penalise itself.</summary>
-    public CapacityFrac CouplingPenaltyFrac(GroupKind Group)
+    internal CapacityFrac CouplingPenaltyFrac(GroupKind Group)
     {
         double PenaltyFrac = 0.0;
         bool First = true;
@@ -252,23 +259,24 @@ public sealed class BodyState
     }
     /// <summary>Sets a group's coupling: whether its penalty is armed, and how
     /// much of the 15-min countdown is left.</summary>
-    public void SetCoupling(GroupKind Group, bool Armed, WorldMinutes RemainingMin)
+    internal void SetCoupling(GroupKind Group, bool Armed, WorldMinutes RemainingMin)
         => GroupFor(Group).SetCoupling(Armed, RemainingMin);
 
     /// <summary>What the group's tank can actually be used for right now: the
     /// tank less the coupling penalty. The tank itself is not touched.</summary>
-    public ReservePct UsableReservePct(GroupKind Group)
+    internal ReservePct UsableReservePct(GroupKind Group)
         => ReservePct.FromRaw(GroupFor(Group).ReservePct.Value
             * (1.0 - CouplingPenaltyFrac(Group).Value));
 
-    // --- the projections, read at the moment of asking
+    // --- the projections, read at the moment of asking; the instrument
+    // tier's reads, internal to the assembly — the shell asks Body instead.
 
     /// <summary>Whether the group that carries an act can still produce the
     /// force it demands. A demand above current strength is refused, except for
     /// acts at or below the floor, which stay available at any strength. The
     /// comparison reads usable strength, so a drained partner can take an act
     /// away that the acting group's own state would still allow.</summary>
-    public bool CanPerformAct(ActKind Act)
+    internal bool CanPerformAct(ActKind Act)
     {
         GroupKind Group = Energy.LeadGroupFor(Act);
         DemandPct Demand = Energy.DemandOf(Act, Group);
@@ -280,13 +288,13 @@ public sealed class BodyState
 
     /// <summary>The refusal read for the diary: an act is refused for force when
     /// it is above the floor and the acting group cannot pay it.</summary>
-    public bool IsRefusedForForce(ActKind Act)
+    internal bool IsRefusedForForce(ActKind Act)
         => !CanPerformAct(Act);
 
     /// <summary>The heaviest one-hand carry the arms can still hold: the
     /// reference carry costs 45% of fresh max at 20 kg, so the mass scales with
     /// what the arms have left.</summary>
-    public LoadKg HeaviestOneHandCarryKg =>
+    internal LoadKg HeaviestOneHandCarryKg =>
         LoadKg.FromRaw(StrengthPctOf(GroupKind.Arms).Value * 20.0
             / Energy.DemandPctFor(ActClass.HandCarry, DemandKind.OneHandCarry20Kg,
                 GroupKind.Arms).Value);
@@ -299,7 +307,7 @@ public sealed class BodyState
     /// column's subject and is not repeated here, and the higher bands' grip
     /// and back words belong to the bench's per-group lines, not to this
     /// problem line.</summary>
-    public string CapabilityReport()
+    internal string CapabilityReport()
     {
         var Parts = new System.Collections.Generic.List<string>();
         Parts.Add($"heaviest one-hand carry "
@@ -325,7 +333,7 @@ public sealed class BodyState
     /// <summary>How full one group's tank can be. The legs' ceiling carries
     /// the damage multiplier; arms and trunk do not — the damage is a legs
     /// condition.</summary>
-    public ReservePct CeilingPct(GroupKind Group)
+    internal ReservePct CeilingPct(GroupKind Group)
     {
         double DamageMultiplierFrac = Group == GroupKind.Legs
             ? 1.0 - 0.5 * EimdPct.Value / 100.0
@@ -341,7 +349,7 @@ public sealed class BodyState
     /// muscle damage (-0.4 per point of eimd [D]), and the circadian rhythm
     /// [D]. This is the legs' line, since the whole-body rate comes from
     /// leg-dominant work.</summary>
-    public PowerW CriticalPowerWatts(TodHours TodHours)
+    internal PowerW CriticalPowerWatts(TodHours TodHours)
     {
         double ChoFrac = 1.0 - Energy.CpChoLossFrac
             * (1.0 - GlycogenStorePct.Value / 100.0)
@@ -353,7 +361,7 @@ public sealed class BodyState
     /// <summary>The line one group drains against right now: its base
     /// rate, modulated by glycogen and the circadian rhythm, and scaled by
     /// the group's strength. Only the legs' line carries the damage factor.</summary>
-    public PowerW GroupLineWattsNow(GroupKind Group,
+    internal PowerW GroupLineWattsNow(GroupKind Group,
         TodHours TodHours)
     {
         double BaseWatts = Group == GroupKind.Legs
@@ -371,7 +379,7 @@ public sealed class BodyState
     /// is unchanged — but it does cut how much of that line the group can
     /// reach, because the body withdraws drive earlier. This is the figure the
     /// pace cap and act refusal are solved against.</summary>
-    public PowerW WattsAtReserve(GroupKind Group,
+    internal PowerW WattsAtReserve(GroupKind Group,
         TodHours TodHours)
         => PowerW.FromRaw(GroupLineWattsNow(Group, TodHours).Value
             * UsableReservePct(Group).Value / 100.0);
@@ -392,7 +400,7 @@ public sealed class BodyState
     /// line at walking paces and does not bind in practice, but it stays in
     /// the minimum so the allocation's third bearing group is honored.
     /// [D]</summary>
-    public SpeedMps CarryPaceCapMps(LoadKg LoadKg,
+    internal SpeedMps CarryPaceCapMps(LoadKg LoadKg,
         GradePct GradePct, TerrainFrac TerrainFrac, TodHours TodHours)
     {
         SpeedMps LegsCapMps = Energy.SpeedSustainableMps(LoadKg, GradePct, EimdPct,
@@ -424,12 +432,12 @@ public sealed class BodyState
     /// <summary>The fuel store's percent, read and written through the
     /// store object — the one figure a caller that thinks in the glycogen
     /// percent wants. Persistence keeps the same key.</summary>
-    public GlycogenPct GlycogenStorePct
+    internal GlycogenPct GlycogenStorePct
     {
         get => Glycogen.StorePct;
         set => Glycogen.StorePct = value;
     }
-    public EimdPct EimdPct { get; set; } = EimdPct.Zero;
+    internal EimdPct EimdPct { get; set; } = EimdPct.Zero;
 
     /// <summary>World-frozen persistence: the exact state values.</summary>
     public System.Collections.Generic.Dictionary<string, object> ToDictionary()

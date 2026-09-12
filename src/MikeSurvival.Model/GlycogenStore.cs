@@ -8,11 +8,14 @@ namespace MikeSurvival.Model;
 /// drains further. The store is whole-body by nature, not per muscle group:
 /// the bonk is a blood-sugar event, not a quadriceps event. The body calls
 /// the transitions in the tick's fixed order; the cited constants the
-/// transitions read stay on the Energy surface.
+/// transitions read stay on the Energy surface. The store is the body's
+/// machinery: internal to the model assembly, read outside only through
+/// the body's own answers (the store percent on the state, the bonk on
+/// the body).
 ///
 /// Formula bodies keep their arithmetic sequences verbatim, so results are
 /// bit-identical to the inline form.</summary>
-public sealed class GlycogenStore
+internal sealed class GlycogenStore
 {
     /// <summary>The store, as a percent of its full 200 g.</summary>
     public GlycogenPct StorePct { get; internal set; } = GlycogenPct.Pct(100.0);

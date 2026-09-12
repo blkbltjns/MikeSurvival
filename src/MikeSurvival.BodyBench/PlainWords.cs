@@ -17,20 +17,11 @@ public static class PlainWords
     /// report keyed to the reserve would wake up fresh every morning no
     /// matter what the day before cost. The acute states (out of fuel, drained
     /// past the exhaustion threshold, a held pace cap) override the graded
-    /// feel: they are now-states, not cumulative ones. This is the tiredness
+    /// feel: they are now-states, not cumulative ones. The composition is the
+    /// body's own felt query; the diary renders it. This is the tiredness
     /// half of the report; <see cref="Force"/> is the force half.</summary>
     public static string Legs(BodyState bodyState)
-    {
-        if (bodyState.Glycogen.Bonked)
-            return bodyState.Exhausted
-                ? "out of fuel and empty — shuffling" : "out of fuel — shuffling";
-        if (bodyState.Exhausted)
-            return "legs empty — pace capped at what they can hold";
-        if (bodyState.Legs.PaceCapHeld)
-            return "capped — the pace cap holds while the legs refill; " +
-                   "it lifts when you stop";
-        return bodyState.Legs.Felt.Legs;
-    }
+        => new Body(bodyState).LegsFelt;
 
     /// <summary>The force half of the report: what the body can still lift, what
     /// its strength refuses, and which parts are failing. Strength loss and

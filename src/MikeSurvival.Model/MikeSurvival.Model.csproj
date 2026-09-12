@@ -10,11 +10,14 @@
   </PropertyGroup>
 
   <ItemGroup>
-    <!-- The model's own suite and the scenario harness hold engine values
-         that no public factory expresses bit-identically (a timeline step's
-         world hours, a test's target watts); they enter through FromRaw. -->
+    <!-- The instrument tier: the model's own suite, the scenario harness,
+         the body bench and its suite, and the dev-walk bridge read the
+         state machinery directly. The shell-facing public API is Body. -->
     <InternalsVisibleTo Include="MikeSurvival.Model.Tests" />
     <InternalsVisibleTo Include="MikeSurvival.Harness" />
+    <InternalsVisibleTo Include="MikeSurvival.BodyBench" />
+    <InternalsVisibleTo Include="MikeSurvival.Bench.Tests" />
+    <InternalsVisibleTo Include="MikeSurvival.WalkSim" />
   </ItemGroup>
 
 </Project>

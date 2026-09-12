@@ -105,9 +105,50 @@ order; no group reaches into another.
 
 Which group a group is — the identity the demand tables, the tank sizes and
 the persistence keys are written against — is `GroupKind` (legs, arms,
-trunk). Consumers read the groups at the moment of display, through the
-per-group reads on `BodyState` and the group objects' own typed properties
-(`ReservePctOf(group)`, the group's `ReservePct`, `StrengthPct`, `BodyNote`).
+trunk). The groups and the fuel store are the body's machinery, internal to
+the model assembly. The instrument tier — the model's own suite, the
+scenario harness, the body bench, and the dev-walk bridge — reads them at
+the moment of display through the per-group reads on `BodyState` and the
+group objects' own typed properties (`ReservePctOf(group)`, the group's
+`ReservePct`, `StrengthPct`, `BodyNote`).
+
+## The body's public API
+
+The model's public surface is `Body`: the shell's handle on one body. The
+state machinery — `BodyState`, the `MuscleGroup` objects, the
+`GlycogenStore` — is internal to the model assembly and reachable outside
+only through the instrument tier's InternalsVisibleTo; the shell never
+names a group, it asks the body. The public queries:
+
+- `TakeStep(SimInputs, WorldHours)` — one tick of the cross-group
+  orchestration.
+- `CanPerform(ActKind)` — the can-do check, a bare bool: the group that
+  carries the act can still produce the force it demands, and acts at or
+  below the strength floor stay available at any strength.
+- `RefusalReason(ActKind)` — the plain-words refusal ("refused for force:
+  strike"), or the empty string when the act is available. It is the
+  instrument tier's separate query: the harness and the diary name the
+  refusal, the public surface answers yes or no.
+- `LegsFelt`, `ArmsFelt`, `BackFelt` — the felt words per group, read off
+  each group's own strength through the one felt table. The legs' figure is
+  the graded self-report, its acute now-states overriding the band word —
+  out of fuel, empty past the exhaustion threshold, a held pace cap; the
+  grip and back figures are the body-part words.
+- `Bonked` — the fuel store's whole-body out-of-fuel state.
+- `SustainablePaceMps(load, grade, terrain, hour)` — the fastest pace the
+  legs still support for walking under a load on a ground, their share of
+  the effort solved against their usable line.
+- `HeaviestOneHandCarryKg` — the heaviest one-hand carry the arms can
+  still hold.
+- `Jump()` — the impulse act on the legs' tank.
+- `State` — the state itself, for the instrument tier; its reads and
+  writes are internal. The persisted dictionary and its restore
+  (`ToDictionary`, `FromDictionary`) stay public: a save is data, and the
+  shell owns saving.
+
+What the hiker knows outside the body stays outside it, typed: the world
+clock, the distance walked, the food eaten are the session's own state.
+The body answers only about the body.
 
 ## Tracked state
 

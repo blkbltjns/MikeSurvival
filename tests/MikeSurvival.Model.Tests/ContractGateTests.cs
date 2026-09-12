@@ -104,6 +104,16 @@ public class ContractGateTests
     }
 
     [Fact]
+    public void TheGroupsAndTheFuelStoreAreNotPublic()
+    {
+        // The capability facade: the groups and the fuel store are the body's
+        // machinery, unreachable outside the model assembly — the shell asks
+        // Body. The gate pins the visibility so it cannot quietly regress.
+        Assert.True(typeof(MuscleGroup).IsNotPublic);
+        Assert.True(typeof(GlycogenStore).IsNotPublic);
+    }
+
+    [Fact]
     public void UnitTypesCarryTheMarker()
     {
         var assembly = typeof(Energy).Assembly;

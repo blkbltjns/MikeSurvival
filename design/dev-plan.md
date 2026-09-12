@@ -32,26 +32,37 @@ from its own strength. The shared fuel store is a subsystem object the same
 way (`GlycogenStore`): the store percent plus the burn and refuel
 transitions and the bonk read. The body owns the cross-group orchestration:
 the watt split, the demand routing, the ceilings, the coupling penalty, the
-aggregates, and the save. The body's structure and constants live in
+aggregates, and the save. The model's public API is `Body`: the shell steps
+the body (`TakeStep`), jumps it, and asks it what it can do and how it
+feels — the can-do check as a bare bool, the felt words per group, the
+bonk, the sustainable pace, the heaviest one-hand carry, and the
+plain-words refusal for the instrument tier. The state machinery
+(`BodyState`, `MuscleGroup`, `GlycogenStore`) is internal to the model
+assembly; the instrument tier — the model's suite, the harness, the body
+bench, the dev-walk bridge — reads it through InternalsVisibleTo, and the
+persisted save stays public. The body's structure and constants live in
 `body-design.md` and `energy-system-design.md`; the typed-value
-architecture and the subsystem-object composition are specified there.
+architecture, the subsystem-object composition, and the capability-facade
+query set are specified there.
 
-Consumers read the body's state from its single sources — the groups'
-typed properties and felt words, and the bench render functions — at the
-moment of display. A consumer does not store a projection off to the
+Consumers read the body at the moment of display: the shell through the
+body's own queries, the instrument tier through the groups' typed
+properties and felt words and the bench render functions. A consumer does
+not store a projection off to the
 side: a cached copy of felt state goes stale the tick after it is taken,
 and two readers holding different copies disagree about the same body.
 
 Correct — read the source at display time:
 
 ```csharp
-hud.Legs = bodyState.Legs.Felt.Legs;
+hud.Legs = body.LegsFelt;                 // the shell, through the body
+hud.Legs = bodyState.Legs.Felt.Legs;      // the instrument tier, through the state
 ```
 
 Incorrect — store a projection and refer to it:
 
 ```csharp
-var felt = bodyState.Legs.Felt.Legs;   // a copy the body no longer updates
+var felt = body.LegsFelt;   // a copy the body no longer updates
 hud.Legs = felt;   // true when taken, wrong the next tick
 ```
 

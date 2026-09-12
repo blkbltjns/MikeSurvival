@@ -35,9 +35,14 @@ public sealed record FeltBand(StrengthPct MinStrengthPct, string Legs,
 /// crosses between groups — the watt split, the demand routing, the
 /// coupling penalty, the ceilings — is the body's, not the group's.
 ///
+/// The group is the body's machinery: internal to the model assembly, its
+/// surface is what the tick's orchestration on <see cref="Body"/>, the
+/// state's persistence, and the felt pins require — the shell never names
+/// a group, it asks the body.
+///
 /// Formula bodies read state through .Value and keep their arithmetic
 /// sequences verbatim, so results are bit-identical to the untyped form.</summary>
-public sealed class MuscleGroup
+internal sealed class MuscleGroup
 {
     private readonly DosePct[] _StrengthPoolPct = new DosePct[3];
 
