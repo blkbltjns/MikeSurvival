@@ -83,7 +83,8 @@ public sealed class Body
     // --- the felt words
 
     /// <summary>The legs' graded self-report: the band word the legs'
-    /// strength reads as through the one felt table, overridden by the acute
+    /// binding constraint — the lesser of the tank and the strength — reads
+    /// as through the one felt table, overridden by the acute
     /// now-states — out of fuel, empty past the exhaustion threshold, a held
     /// pace cap. This is the diary's Legs column and the hiker's own answer
     /// about the legs.</summary>
@@ -104,13 +105,13 @@ public sealed class Body
     }
 
     /// <summary>The arms' body-part note: the grip's band word, read off the
-    /// arms' own strength through the one felt table. A reading of strength,
-    /// so it says nothing about reserve tiredness.</summary>
+    /// arms' binding constraint — the lesser of their tank and their
+    /// strength — through the one felt table.</summary>
     public string ArmsFelt => _state.Arms.BodyNote;
 
     /// <summary>The trunk's body-part note: the back's band word, read off
-    /// the trunk's own strength through the one felt table. A reading of
-    /// strength, so it says nothing about reserve tiredness.</summary>
+    /// the trunk's binding constraint — the lesser of its tank and its
+    /// strength — through the one felt table.</summary>
     public string BackFelt => _state.Trunk.BodyNote;
 
     // --- the tick

@@ -10,12 +10,12 @@ namespace MikeSurvival.BodyBench;
 public static class PlainWords
 {
     /// <summary>Graded capability self-report, rendered from state. The
-    /// graded feel reads the legs' strength — the slow-recovering capability
-    /// that carries yesterday's march — through the model's one
-    /// strength-to-feel translation table (<see cref="MikeSurvival.Model.MuscleGroup.FeltBands"/>),
-    /// because the reserve refills in minutes and sleep snaps it back, and a
-    /// report keyed to the reserve would wake up fresh every morning no
-    /// matter what the day before cost. The acute states (out of fuel, drained
+    /// graded feel reads the legs' binding constraint — the lesser of the
+    /// tank and the strength — through the model's one strength-to-feel
+    /// translation table (<see cref="MikeSurvival.Model.MuscleGroup.FeltBands"/>):
+    /// the strength carries yesterday's march, the tank carries the fuel
+    /// ceiling the last refuel left, and whichever sits lower is what the
+    /// body feels. The acute states (out of fuel, drained
     /// past the exhaustion threshold, a held pace cap) override the graded
     /// feel: they are now-states, not cumulative ones. The composition is the
     /// body's own felt query; the diary renders it. This is the tiredness

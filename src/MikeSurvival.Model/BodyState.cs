@@ -302,11 +302,13 @@ public sealed class BodyState
     /// <summary>The one-line capability report the diary carries: the heaviest
     /// thing the body can still carry, which named acts its strength refuses,
     /// and the body-part notes for the arms and the trunk when either is in the
-    /// failing band. Every figure here is a reading of strength, so the line
-    /// says nothing about reserve tiredness. The legs' own band is the Legs
-    /// column's subject and is not repeated here, and the higher bands' grip
-    /// and back words belong to the bench's per-group lines, not to this
-    /// problem line.</summary>
+    /// failing band. The carry figure and the refusals are readings of
+    /// strength; the body-part notes read the binding constraint — the lesser
+    /// of the group's tank and its strength — so a part the shared fuel
+    /// ceiling holds below its strength is named too. The legs' own band is
+    /// the Legs column's subject and is not repeated here, and the higher
+    /// bands' grip and back words belong to the bench's per-group lines, not
+    /// to this problem line.</summary>
     internal string CapabilityReport()
     {
         var Parts = new System.Collections.Generic.List<string>();

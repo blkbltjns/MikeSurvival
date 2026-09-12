@@ -19,8 +19,9 @@ public enum StrengthPool
 }
 
 /// <summary>One band of the strength-to-feel translation table: the words
-/// the diary renders for a group at or above <see cref="MinStrengthPct"/>
-/// of fresh max and below the next band's floor. The legs' text is the
+/// the diary renders for a value at or above <see cref="MinStrengthPct"/>
+/// and below the next band's floor — the value fed is the group's binding
+/// constraint, the lesser of its tank and its strength. The legs' text is the
 /// graded self-report's band; the grip and back texts are the body-part
 /// notes' band.</summary>
 public sealed record FeltBand(StrengthPct MinStrengthPct, string Legs,
@@ -31,7 +32,8 @@ public sealed record FeltBand(StrengthPct MinStrengthPct, string Legs,
 /// and pace-cap flags and its own coupling countdown, and it owns the
 /// intra-group transitions over that state: the exhaustion gate, the tank
 /// drain and refill, the strength dose and its pool clearing, the coupling
-/// arming and decay, and the felt derivation from its own strength. What
+/// arming and decay, and the felt derivation from the group's binding
+/// constraint. What
 /// crosses between groups — the watt split, the demand routing, the
 /// coupling penalty, the ceilings — is the body's, not the group's.
 ///
@@ -339,15 +341,29 @@ internal sealed class MuscleGroup
         CouplingTimerMin = Other.CouplingTimerMin;
     }
 
-    // --- the felt derivation, read off the group's own strength
+    // --- the felt derivation, read off the binding constraint
 
-    /// <summary>The group's strength band: the one mapping every felt word
-    /// in the diary comes from, read off the group's own strength.</summary>
-    public FeltBand Felt => FeltBandOf(StrengthPct);
+    /// <summary>The group's felt band: the one mapping every felt word
+    /// in the diary comes from, read off the group's binding constraint —
+    /// the lesser of its tank and its strength. The body feels its limiting
+    /// system: mid-effort the draining tank binds and the felt follows it
+    /// down; after a deficit the fuel-limited ceiling the partial refuel
+    /// left binds, and the felt sits on the tank while the strength is
+    /// still higher.</summary>
+    public FeltBand Felt
+    {
+        get
+        {
+            double FeltPct = ReservePct.Value < StrengthPct.Value
+                ? ReservePct.Value : StrengthPct.Value;
+            return FeltBandOf(StrengthPct.FromRaw(FeltPct));
+        }
+    }
 
     /// <summary>The body-part note for the group: its felt band, named with
-    /// the part that owns it. This is a reading of strength, so it says
-    /// nothing about reserve tiredness, which is a different state.</summary>
+    /// the part that owns it. The band reads the binding constraint, so a
+    /// part the shared fuel ceiling holds below its strength reads the
+    /// tank's band.</summary>
     public string BodyNote => Kind switch
     {
         GroupKind.Arms => Felt.Grip,

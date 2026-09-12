@@ -221,8 +221,9 @@ public class ActTests
     {
         // The doc's body-part notes: a failing grip, a stooped back. Each is a
         // reading of the group that owns it, through the one strength-to-feel
-        // translation table. Legs at 90% sit in the 75-93 band, so the legs'
-        // note reads sore rather than fine — the words track the number.
+        // translation table over the group's binding constraint. Legs at 90%
+        // strength bind at the 87 fed ceiling, inside the 75-93 band, so the
+        // legs' note reads sore rather than fine — the words track the number.
         var bodyState = new BodyState
         {
             StrengthArmsPct = StrengthPct.Pct(25.0),
@@ -242,7 +243,9 @@ public class ActTests
     public void AWeakGroupIsReportedAsWeakNotTired()
     {
         // The doc distinguishes reserve tiredness from force loss: "legs heavy"
-        // and "legs weak" are different states. This reads the strength half.
+        // and "legs weak" are different states, and neither binding
+        // constraint's band ever says "weak" — the drained tank reads its
+        // band, the lost strength its.
         var tired = new BodyState { ReserveLegsPct = ReservePct.Pct(20.0) };
         var weak = new BodyState { StrengthLegsPct = StrengthPct.Pct(25.0) };
         Assert.DoesNotContain("weak", tired.Legs.BodyNote);

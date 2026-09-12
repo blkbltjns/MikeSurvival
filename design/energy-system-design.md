@@ -86,13 +86,14 @@ tick's fixed order.
 
 Each group owns its reserve tank, its refill pools, its three strength pools,
 its exhaustion and held-pace flags, its coupling countdown, and the felt
-derivation from its own strength (`Felt` band, `BodyNote` part words). Its
+derivation from its binding constraint (`Felt` band, `BodyNote` part
+words). Its
 transitions are the tick's intra-group steps: the exhaustion gate
 (`StepExhaustion`), the tank's drain against the group's own line
 (`ApplyReserveDrain`), the paired-pool refill toward the ceiling
 (`StepReserve`), the strength dose and its pool clearing
 (`ApplyStrengthDose`, `StepStrength`), the coupling arming and countdown
-(`StepCoupling`), and the strength-to-feel lookup.
+(`StepCoupling`), and the felt lookup over that binding constraint.
 
 The body (`BodyState`) holds the three groups and owns what crosses between
 them: the metabolic watts split across the groups by act class, the demand
@@ -130,7 +131,8 @@ names a group, it asks the body. The public queries:
   instrument tier's separate query: the harness and the diary name the
   refusal, the public surface answers yes or no.
 - `LegsFelt`, `ArmsFelt`, `BackFelt` — the felt words per group, read off
-  each group's own strength through the one felt table. The legs' figure is
+  each group's binding constraint — the lesser of its tank and its strength
+  — through the one felt table. The legs' figure is
   the graded self-report, its acute now-states overriding the band word —
   out of fuel, empty past the exhaustion threshold, a held pace cap; the
   grip and back figures are the body-part words.
@@ -549,19 +551,27 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
 - **Diary.** Strength shows its own observable facts: the heaviest mass
   the character can currently carry, acts refused for lack of force, and
   body-part notes (a failing grip, a stooped back). The legs self-report
-  distinguishes reserve tiredness from force loss — "legs heavy" and
-  "legs weak" are different states. Every felt word the diary renders —
-  the legs' graded self-report, the body-part notes, the sleep rows — reads
-  the same strength-to-feel translation table, applied mechanically
-  wherever narrative is generated: a group at or above 93% of fresh max
-  reads fresh, at or above 75% sore, at or above 60% tired, below that
-  failing — the legs' band worded for the graded self-report ("fresh —
+  distinguishes force loss from the felt words — nothing in the band
+  vocabulary says "weak"; lost force renders as the carry figure and the
+  refusals, and the words render how the body feels. Every felt word the
+  diary renders — the legs' graded self-report, the body-part notes, the
+  sleep rows — reads the same translation table, applied mechanically
+  wherever narrative is generated, and what the group feeds it is its
+  binding constraint, the lesser of its tank and its strength. The body
+  feels its limiting system: mid-effort the draining tank binds and the
+  felt follows it down; after a deficit the fuel-limited ceiling the
+  partial refuel left binds, and the felt sits on the tank while the
+  strength is still higher. The tank's fed ceiling, 87, sits below the
+  fresh band's floor, so a group's felt tops out in the sore band — fresh
+  strength over a full tank reads "sore — legs heavy". The table's bands:
+  a value at or above 93 reads fresh, at or above 75 sore, at or above 60
+  tired, below that failing — the legs' band worded for the graded
+  self-report ("fresh —
   could run", "sore — legs heavy", "tired — legs heavy", "failing — legs
   heavy and slow") and the grip and back notes worded for the part
   ("fresh grip" through "failing grip", "fresh back" through "failing
-  back"). The thresholds are rendering choices [D], recalibrated so the
-  words track the number: a morning at 81.7% of leg strength renders
-  "sore — legs heavy", not a fine or holding read. The capability line
+  back"). The thresholds are rendering choices [D]; the words track the
+  number the band is fed. The capability line
   names a body part only when it sits in the failing band, and never
   repeats the legs' band — the Legs column carries it. The night's sleep
   row renders one felt statement — the same band the next morning's row

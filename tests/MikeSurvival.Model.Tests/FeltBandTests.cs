@@ -4,7 +4,8 @@ using Xunit;
 namespace MikeSurvival.Model.Tests;
 
 /// <summary>The strength-to-feel translation table. The table IS the design:
-/// one mapping from a group's strength to the felt words, and every felt word
+/// one mapping from a group's binding constraint to the felt words, and every
+/// felt word
 /// the diary renders — day rows, sleep rows, self-reports, body-part notes —
 /// reads its band from this table. These pins hold the floors and the words,
 /// and they hold the morning strengths the recalibration was made for, so the
@@ -81,10 +82,13 @@ public class FeltBandTests
     public void TheBodyPartNotesRideTheSameTable()
     {
         // One table for every felt word: the grip and back notes read the
-        // same floors the legs' self-report does, named for the part.
+        // same floors the legs' self-report does, named for the part, off
+        // the binding constraint. The fresh rows sit against the 87 fed
+        // ceiling, so the tank binds and the grip reads sore; the lower
+        // strengths bind on strength.
         var arms = new BodyState { StrengthArmsPct = StrengthPct.Pct(100.0) };
         var trunk = new BodyState { StrengthTrunkPct = StrengthPct.Pct(80.0) };
-        Assert.Equal("fresh grip", arms.Arms.BodyNote);
+        Assert.Equal("sore grip", arms.Arms.BodyNote);
         Assert.Equal("sore back", trunk.Trunk.BodyNote);
         arms = new BodyState { StrengthArmsPct = StrengthPct.Pct(65.0) };
         trunk = new BodyState { StrengthTrunkPct = StrengthPct.Pct(45.0) };
