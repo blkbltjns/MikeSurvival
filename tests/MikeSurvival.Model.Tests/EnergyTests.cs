@@ -4,8 +4,8 @@ using Xunit;
 namespace MikeSurvival.Model.Tests;
 
 /// <summary>Tests for the energy system. Anchors come from
-/// the validated source model's recorded results (stamina-model-v2.md section 9)
-/// and from first-principles identities of the published equations. The
+/// first-principles identities of the published equations and from the
+/// design's recorded reference results. The
 /// suite checks every change to the model.</summary>
 public static class Scenarios
 {
@@ -61,7 +61,7 @@ public class LocomotionTests
     [Fact]
     public void PandolfAnchor()
     {
-        // Level walk, 1.3 m/s, 80 kg unloaded: ~323 W (spec section 6.4 anchor).
+        // Level walk, 1.3 m/s, 80 kg unloaded: ~323 W (Pandolf at this pace).
         Assert.InRange(Energy.PandolfW(80.0, 0.0, 1.3, 0.0),
             322.8 - 0.5, 322.8 + 0.5);
     }
@@ -135,7 +135,8 @@ public class LocomotionTests
     [Fact]
     public void LadderRate()
     {
-        // 8.0-MET ladder climb at reference body: ~780 W (spec section 6.5).
+        // 8.0-MET ladder climb at reference body: ~780 W (8.0 METs x 3.5
+        // ml/kg/min x 20.9 kJ/L through the watts conversion).
         Assert.InRange(Energy.LadderW(80.0, 0.0), 780.3 - 1.0, 780.3 + 1.0);
     }
 
@@ -304,7 +305,7 @@ public class ReserveTests
     [Fact]
     public void StarvedRefillMatchesFedRate()
     {
-        // Spec section 9: refill is oxidative — starvation does not slow
+        // Refill is oxidative — starvation does not slow
         // reserve rest recovery; the recorded anchor (~66.5 at 10 min)
         // holds starved exactly as fed.
         var bodyState = new BodyState { ReservePct = 0.0, Exhausted = true };

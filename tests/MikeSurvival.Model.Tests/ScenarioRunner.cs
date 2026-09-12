@@ -7,7 +7,7 @@ public sealed record Sample(double ElapsedSec, double TodHours, Snapshot Snap,
 
 /// <summary>Scenario runner: steps the body model through time with an
 /// input script and records what happened. dt is the real-seconds tick
-/// (default 0.1, the spec's loop). A sample records the step that begins at
+/// (default 0.1). A sample records the step that begins at
 /// its ElapsedSec and holds the state after that step; At(secAt) returns the
 /// sample recorded for that step — the first sample of the run at 0, one
 /// sample later per dt, and the last recorded sample past the run's end.</summary>

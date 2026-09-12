@@ -77,25 +77,25 @@ public enum ActKind
 /// <summary>
 /// The energy system — pure model, no engine or I/O dependencies.
 ///
-/// Port of the validated two-compartment stamina model:
-///   source: E:\dev\scum-mod\mods\realism\scripts\model.lua
-///   spec:   E:\dev\scum-mod\mods\realism\docs\stamina-model-v2.md
+/// A two-compartment stamina model: each muscle group holds a finite
+/// reserve behind all-out effort, refilled on two timescales, under a
+/// whole-body critical power and a shared glycogen store.
 ///
 /// Prime directive: physiological accuracy. Where a feel target
 /// conflicts with what the kinetics predict, the kinetics win. Constants
-/// carry their source tags from the spec: [V] primary source verified,
-/// [T] from memory — verify against a primary source before trusting,
-/// [D] design knob, science-silent, [F] fitted to the cited measured
-/// points.
+/// carry source tags: [V] verified against the cited primary source,
+/// [T] from memory of the literature, unverified — verify against a
+/// primary source before trusting, [D] design choice, science-silent,
+/// [F] fitted to the cited measured points.
 ///
 /// State and function names follow design/energy-system-design.md.
 ///
-/// Port decisions:
-/// - Hydration and starvation do not slow the refill of a reserve. In the
-///   SCUM mod they only moved the stamina bar's smoothing; the pool decay
-///   rates below are the physiology.
-/// - Surfaces are keyed by name rather than by the source engine's surface
-///   index.
+/// Integration decisions:
+/// - Hydration and starvation do not slow the refill of a reserve — the
+///   pool decay rates below are the physiology; starvation's cost falls
+///   on sprint work and glycogen instead.
+/// - Surfaces are keyed by name; an unknown name reads neutral (factor
+///   1.0, uncapped pace).
 /// - Maximum reserve capacity is passed in (default 87, the fed ceiling).
 ///   The running ceiling is derived from body state (CeilingPctFor): the
 ///   glycogen store times the legs' damage multiplier, clamped to this
@@ -103,7 +103,7 @@ public enum ActKind
 /// </summary>
 public static class Energy
 {
-    // --- body reference (spec §6)
+    // --- body reference
     /// <summary>[D] Reference body mass (kg) — a chosen reference, not a
     /// measured population value.</summary>
     public const double MassKg = 80.0;
@@ -113,8 +113,8 @@ public static class Energy
     /// reference.</summary>
     public const double Vo2maxMlPerKgMin = 42.0;
 
-    // --- reserves and limits (spec §5)
-    /// <summary>[T] fed, fresh ceiling anchor (spec A_RATIO 0.87).
+    // --- reserves and limits
+    /// <summary>[T] fed, fresh ceiling anchor (0.87).
     /// Placeholder — real derivation undecided.</summary>
     public const double MaxCapacityFedPct = 87.0;
     /// <summary>[D] glycogen store bonk floor (hard floor). Depleted
@@ -129,7 +129,7 @@ public static class Energy
     /// <summary>[D] bonk speed fraction.</summary>
     public const double ShuffleFrac = 0.35;
 
-    // --- reserve refill (spec §5.1)
+    // --- reserve refill
     // Two-exponential refill from a full deficit: shares 0.30/0.70, taus
     // 45/550 s. Ferguson et al. 2010 measured W' reconstitution of
     // 37/65/86% at 2/6/15 min and report a curvilinear recovery with
@@ -743,16 +743,15 @@ public static class Energy
     /// <summary>[D] fuel ratio below which glycogen refuel = 0.</summary>
     public const double FuelMinFrac = 0.05;
     /// <summary>[D] starved refill factor. Inert at the model
-    /// level (spec §9: a starved character refills at the fed rate); the
-    /// SCUM mod applied it to the stamina bar only, so it is kept to match
-    /// the mod's constant table and nothing reads it.</summary>
+    /// level — a starved character refills at the fed rate — and nothing
+    /// reads it.</summary>
     public const double StarvedRefillFrac = 0.5;
     /// <summary>[D] hydration factor bounds on refill — inert at
     /// the model level, same as StarvedRefillFrac.</summary>
     public const double HydrationMinFrac = 0.5;
     public const double HydrationMaxFrac = 1.0;
 
-    // --- glycogen store (spec §5.2)
+    // --- glycogen store
     /// <summary>[D] working-muscle glycogen store (g). Baseline
     /// concentration runs 75-102 mmol/kg wet weight — 312-424 mmol/kg dry
     /// mass ÷ 4.17, at 1 mmol/kg ww = 0.162 g/kg (Solem, Clauss &amp; Jensen
@@ -792,7 +791,7 @@ public static class Energy
     /// availability.</summary>
     public const double SleepGlycogenPctPerHour = 7.0;
 
-    // --- muscle damage (spec §5.2)
+    // --- muscle damage
     /// <summary>[D] monophasic decay tau, world-clock hours (95% healed at 4
     /// days), a coarse fit to the verified recovery endpoint: eccentric-
     /// exercise force decrements generally last up to 4-5 days before
@@ -810,7 +809,7 @@ public static class Energy
     /// or above it.</summary>
     public const double EimdAccrualGradePct = -6.0;
 
-    // --- intensity / critical power (spec §6)
+    // --- intensity / critical power
     /// <summary>[V] critical-power loss at full glycogen depletion, endpoint
     /// from Clark 2019 / Norte 2026; the quadratic shape between fresh and
     /// empty is the model's choice.</summary>
@@ -895,7 +894,7 @@ public static class Energy
     public static double WattsFromVo2(double Vo2maxValue, double MassKgBody)
         => MassKgBody * Vo2maxValue * 0.001 * 20.9 * (1000.0 / 60.0);
 
-    // Multiplication order matches the source (bit-for-bit intent).
+    // Multiplication order is deliberate; reordering shifts floating-point results.
     public static readonly double Vo2maxWatts =
         WattsFromVo2(Vo2maxMlPerKgMin, MassKg);
     /// <summary>[D] Critical power at full freshness, 0.70 of aerobic max —
@@ -1055,7 +1054,7 @@ public static class Energy
     /// <summary>Fastest speed whose used watts stay at or under the
     /// critical power target — critical power applied as a movement cap
     /// (exhaustion), solved against the named group's line. 40-iteration
-    /// bisection, as in the SCUM mod.</summary>
+    /// bisection.</summary>
     public static double SpeedSustainableMps(double LoadKg, double GradePct,
         double EimdPct, double TerrainFrac, double TargetWatts,
         MuscleGroup Group = MuscleGroup.Legs)
@@ -1582,7 +1581,7 @@ public static class EnergyStepExtensions
 {
     /// <summary>
     /// One tick. ElapsedWorldHours = world-clock hours elapsed this tick (from the
-    /// world clock). Integrates in the source's exact order; all clocks are
+    /// world clock). Integrates in a fixed order; all clocks are
     /// the world clock. The effort's watts are split across the three groups
     /// by the act's class, and each group's tank pays only for its own share.
     /// </summary>
@@ -1617,7 +1616,7 @@ public static class EnergyStepExtensions
         double SpeedMps = 0.0;
         bool OnLadder = Inp.SpeedVerticalMps > 0.05;
         // Unknown surface: neutral terrain factor (1.0) and uncapped pace —
-        // the SCUM mod's own fallback for a surface it has no index for.
+        // the fallback for a surface name the model has no index for.
         (double TerrainFrac, double MaxSpeedMps) =
             Energy.Surfaces.TryGetValue(Inp.Surface, out var Surface)
                 ? Surface : (1.0, 6.0);
@@ -1834,11 +1833,9 @@ public static class EnergyStepExtensions
                     }
                     double ElapsedSec = ElapsedWorldHours * 3600.0;
                     // Refill is oxidative and independent of food and water at
-                    // the model level: the SCUM mod applied its hydration and
-                    // starvation penalties to the stamina bar only (spec §9
-                    // records a starved character refilling from empty at the
-                    // fed rate, ~66.5 at 10 min). The starvation penalty falls
-                    // on sprint work and glycogen instead.
+                    // the model level: a starved character refills from empty
+                    // at the fed rate. The starvation penalty falls on sprint
+                    // work and glycogen instead.
                     State.ReserveRefillFastPctOf(Group,
                         State.ReserveRefillFastPctOf(Group) * System.Math.Exp(
                             -ElapsedSec / Energy.ReserveRefillFastTauSec));

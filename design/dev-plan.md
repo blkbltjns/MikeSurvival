@@ -28,7 +28,7 @@ that do not care what renders them.
   model's output is realistic. The judges are formula-blind: they see only
   rendered day diaries written in observable terms (distance, duration,
   load, food in kcal, sleep, graded capability self-reports) — never the
-  formulas, constants, spec, or design docs. It rules with general
+  formulas, constants, specifications, or design docs. It rules with general
   physiology knowledge: could a human do this day, at these weights, on
   this food, in this time. Standing rules:
   - **Diary coverage:** every modeled system must render its observable

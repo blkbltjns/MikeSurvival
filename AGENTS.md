@@ -31,10 +31,6 @@ Survival simulator. The agent owns the model design and the code: the body simul
 
 ## References on disk
 
-- `E:\dev\scum-mod\` — Mike's SCUM realism mod. Literature-anchored two-compartment
-  stamina model (Tank 1 / Tank 2 / EIMD), one world clock at real time, no offline
-  recovery, simulation-first. This is the physiology
-  model precedent — read `README.md` there before touching any body-simulation work.
 - `E:\dev\CustomMiseryMod\` — additional context on the difficulty philosophy.
 
 ## State
