@@ -42,4 +42,11 @@ public static class DiaryTable
         lines.AppendLine($"| {fromLabel}–{toLabel} | slept | " +
                          $"— | — | — | — | {legs} |");
     }
+
+    /// <summary>The food cell for one hour of a block the meal was packed
+    /// into: the meal shows on its hour, the first of the block, and the
+    /// hours after read as an em-dash — a repeated meal text on every row
+    /// reads as a claim the character ate it four times.</summary>
+    public static string FoodFor(string Meal, int HourOfBlock)
+        => HourOfBlock == 0 ? Meal : "—";
 }

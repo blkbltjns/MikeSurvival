@@ -314,6 +314,10 @@ static double MoveWholeHours(Body body, WorldClock worldClock,
     double DistanceKm = 0.0;
     for (double hour = Hoursstart; hour < Hoursend - 0.001; hour += 1.0)
     {
+        // The meal shows on its hour — the block's first — and the hours
+        // after read as an em-dash: a repeated meal text on every row reads
+        // as a claim the character ate it four times.
+        int HourOfBlock = (int)(hour - Hoursstart);
         // The hour's own distance, not a running total: the column says
         // Distance and a judge reads pace against it.
         double HourKm = RunMove(body, worldClock, SpeedMps, GradePct,
@@ -325,7 +329,7 @@ static double MoveWholeHours(Body body, WorldClock worldClock,
         // the reserve reading and the force report follows it, because
         // tiredness and force loss are different states.
         DiaryTable.Hour(diary, $"{PlainWords.LabelHours(TodHours.Hours(hour))}–{PlainWords.LabelHours(TodHours.Hours(hour + 1))}", surface,
-            LoadKg, HourKm, 60.0, food,
+            LoadKg, HourKm, 60.0, DiaryTable.FoodFor(food, HourOfBlock),
             $"{PlainWords.Legs(body.State)}; {PlainWords.Force(body.State)}");
     }
     return DistanceKm;
@@ -333,7 +337,8 @@ static double MoveWholeHours(Body body, WorldClock worldClock,
 
 static void Sleep(StringBuilder diary, Body body,
     WorldClock worldClock, double HoursFrom, double HoursTo, double LoadKg,
-    EnergyFrac FuelFrac, bool DescentSoreness, int MarchesCompleted, int Day)
+    EnergyFrac FuelFrac, bool HasYesterday, bool DescentSoreness,
+    int MarchesCompleted)
 {
     var target = (HoursTo - HoursFrom + 24.0) % 24.0;
     double advanced = 0.0;
@@ -355,11 +360,12 @@ static void Sleep(StringBuilder diary, Body body,
     // composed prose the next morning's 06:00 row opens with — and nothing
     // else: one felt statement, so no second quantity reads against it. The
     // morning voice knows what yesterday did to the legs (a descent, the
-    // marches already in them) and whether the body woke fed.
+    // marches already in them) and whether the body woke fed, and it guards
+    // a first morning: no yesterday, no descent or march named.
     DiaryTable.SleepRow(diary, PlainWords.LabelHours(TodHours.Hours(HoursFrom)),
         PlainWords.LabelHours(TodHours.Hours(HoursTo)),
-        PlainWords.Morning(body.State, DescentSoreness, MarchesCompleted,
-            body.State.GlycogenStorePct.Value >= 95.0, Day));
+        PlainWords.Morning(body.State, HasYesterday, DescentSoreness,
+            MarchesCompleted));
 }
 
 // Golden days are modeled on published protocols so scenario realism is not
@@ -394,9 +400,8 @@ static void RenderHillWalk(Body body, WorldClock worldClock,
     diary.AppendLine();
     DiaryTable.OpenTable(diary);
     DiaryTable.Hour(diary, "06:00", "camp", 5.0, 0.0, 0.0, "breakfast 650 kcal",
-        PlainWords.Morning(body.State, DescentSoreness: false,
-            MarchesCompleted: 0,
-            Fed: body.State.GlycogenStorePct.Value >= 95.0, Day: 1));
+        PlainWords.Morning(body.State, HasYesterday: false,
+            DescentSoreness: false, MarchesCompleted: 0));
     double dayKm = 0.0;
     dayKm += MoveWholeHours(body, worldClock, diary, 6, 9, 0.67, 15.0,
         "hill trail", 5.0, FuelFrac);
@@ -411,7 +416,7 @@ static void RenderHillWalk(Body body, WorldClock worldClock,
         $"{dayKm:0.0} km total for the day");
     RunRest(body, worldClock, 14400, 5.0, FuelFrac);
     Sleep(diary, body, worldClock, 22.0, 6.0, 5.0, FuelFrac,
-        DescentSoreness: true, MarchesCompleted: 0, Day: 2);
+        HasYesterday: true, DescentSoreness: true, MarchesCompleted: 0);
 }
 
 static void RenderMarchDay(Body body, WorldClock worldClock,
@@ -435,9 +440,8 @@ static void RenderMarchDay(Body body, WorldClock worldClock,
     diary.AppendLine();
     DiaryTable.OpenTable(diary);
     DiaryTable.Hour(diary, "06:00", "camp", 16.0, 0.0, 0.0, "breakfast 700 kcal",
-        PlainWords.Morning(body.State, DescentSoreness: true,
-            MarchesCompleted: 0,
-            Fed: body.State.GlycogenStorePct.Value >= 95.0, Day: 2));
+        PlainWords.Morning(body.State, HasYesterday: true,
+            DescentSoreness: true, MarchesCompleted: 0));
     double dayKm = 0.0;
     dayKm += MoveWholeHours(body, worldClock, diary, 6, 8, 1.8, 0.0, "road", 16.0,
         FuelFrac,
@@ -462,7 +466,7 @@ static void RenderMarchDay(Body body, WorldClock worldClock,
         $"{dayKm:0.0} km total for the day");
     RunRest(body, worldClock, 14400, 25.0, FuelFrac);
     Sleep(diary, body, worldClock, 22.0, 6.0, 25.0, FuelFrac,
-        DescentSoreness: false, MarchesCompleted: 0, Day: 3);
+        HasYesterday: true, DescentSoreness: false, MarchesCompleted: 0);
 }
 
 static void RenderLoadedClimb(Body body, WorldClock worldClock,
@@ -503,7 +507,7 @@ static void RenderLoadedClimb(Body body, WorldClock worldClock,
         $"{climbKm:0.0} km total for the climb day; camp for the night");
     RunRest(body, worldClock, 14400, 20.0, ClimbFrac);
     Sleep(diary, body, worldClock, 22.0, 6.0, 20.0, ClimbFrac,
-        DescentSoreness: true, MarchesCompleted: 0, Day: 4);
+        HasYesterday: true, DescentSoreness: true, MarchesCompleted: 0);
     diary.AppendLine();
     diary.AppendLine("**Day 2 after the descent** — an easy valley day on sore legs, " +
                      "06:00 to 18:00.");
@@ -524,7 +528,7 @@ static void RenderLoadedClimb(Body body, WorldClock worldClock,
         $"{valleyKm:0.0} km total — short day, letting the legs recover");
     RunRest(body, worldClock, 14400, 15.0, ValleyFrac);
     Sleep(diary, body, worldClock, 22.0, 6.0, 15.0, ValleyFrac,
-        DescentSoreness: false, MarchesCompleted: 0, Day: 5);
+        HasYesterday: true, DescentSoreness: false, MarchesCompleted: 0);
 }
 
 /// <summary>Three consecutive loaded march days on adequate food — modeled on
@@ -569,9 +573,8 @@ static void MarchDay(Body body, WorldClock worldClock,
     diary.AppendLine();
     DiaryTable.OpenTable(diary);
     DiaryTable.Hour(diary, "06:00", "camp", 16.0, 0.0, 0.0, "breakfast 700 kcal",
-        PlainWords.Morning(body.State, DescentSoreness: false,
-            MarchesCompleted: day - 1,
-            Fed: body.State.GlycogenStorePct.Value >= 95.0, Day: 4 + day));
+        PlainWords.Morning(body.State, HasYesterday: true,
+            DescentSoreness: false, MarchesCompleted: day - 1));
     double marchKm = MoveWholeHours(body, worldClock, diary, 6, 10, 1.8, 0.0,
         "road", 16.0, FuelFrac,
         DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, GroupKind.Legs),
@@ -591,7 +594,7 @@ static void MarchDay(Body body, WorldClock worldClock,
         $"({marchKm:0.0} km marching)");
     RunRest(body, worldClock, 14400, 20.0, FuelFrac);
     Sleep(diary, body, worldClock, 22.0, 6.0, 20.0, FuelFrac,
-        DescentSoreness: false, MarchesCompleted: day, Day: 5 + day);
+        HasYesterday: true, DescentSoreness: false, MarchesCompleted: day);
 }
 
 /// <summary>Three march days at fifteen-minute resolution: what the body is

@@ -236,7 +236,7 @@ public class ActTests
 
         Assert.Contains("grip", arms);
         Assert.Contains("back", trunk);
-        Assert.Equal("legs feel heavy", legs);
+        Assert.Equal("legs heavy under me", legs);
     }
 
     // --- the one-line capability report the diary carries

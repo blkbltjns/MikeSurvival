@@ -94,8 +94,12 @@ public sealed class Body
         get
         {
             if (_state.Glycogen.Bonked)
+            {
+                MuscleGroup Legs = _state.Legs;
                 return FeltProse.ShuffleLine(_state.Exhausted,
-                    FeltProse.SeedOf(_state.DescribeFeltOf(GroupKind.Legs)));
+                    FeltProse.SeedOf(Legs.SupraLineDrainWatts,
+                        Legs.ReservePct, Legs.StrengthPct, _state.EimdPct));
+            }
             if (_state.Exhausted)
                 return "legs empty — pace capped at what they can hold";
             if (_state.Legs.PaceCapHeld)
@@ -126,6 +130,12 @@ public sealed class Body
     public Snapshot TakeStep(SimInputs Inp,
         WorldHours ElapsedWorldHours)
     {
+        // The supra-line drain records start the tick at silence: a tick at
+        // rest, in sleep, or under the lines leaves them there, and a group
+        // whose tank pays for effort writes its own surplus over the zero.
+        foreach (MuscleGroup Group in _state.Groups)
+            Group.WriteSupraLineDrainWatts(PowerW.Zero);
+
         // Exhaustion, maintained unconditionally: engaged at the entry
         // threshold, released at the release threshold, and surviving reload
         // because they re-derive from the persisted reserves. Latching during

@@ -87,7 +87,9 @@ tick's fixed order.
 Each group owns its reserve tank, its refill pools, its three strength pools,
 its exhaustion and held-pace flags, its coupling countdown, and its felt
 read — three components (`DescribeFelt`) taken off the group's own state:
-the wind off its tank, the muscle off its strength, the sore off the
+the wind off the supra-line drain the last tick left (the group's effort
+above its own line, in watts, positive part — silent at rest, in sleep,
+and at or under the line), the muscle off its strength, the sore off the
 damage the body hands in. The arms and trunk carry no damage condition,
 and their sore component reads zero.
 Its
@@ -135,10 +137,11 @@ names a group, it asks the body. The public queries:
   instrument tier's separate query: the harness and the diary name the
   refusal, the public surface answers yes or no.
 - `LegsFelt`, `ArmsFelt`, `BackFelt` — the felt words per group: each
-  group's three felt components — the wind off its tank, the muscle off
-  its strength, the sore off the legs' descent damage (zero for the arms
-  and trunk) — composed as the hiker's own words through the phrase bank.
-  The legs' figure is
+  group's three felt components — the wind off the supra-line drain (the
+  effort above the group's own line, silent at rest and sleep), the
+  muscle off its strength, the sore off the legs' descent damage (zero
+  for the arms and trunk) — composed as the hiker's own words through the
+  phrase bank. The legs' figure is
   the graded self-report, its acute now-states overriding the composed
   line — out of fuel, empty past the exhaustion threshold, a held pace
   cap; the grip and back figures are the body-part lines.
@@ -567,15 +570,23 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   vocabulary says "weak"; lost force renders as the carry figure and the
   refusals, and the words render how the body feels.
 
-  The felt is three components, each a pinned table mapping a percent of
+  The felt is three components, each a pinned table mapping a reading of
   the group's own state to words that sound like feeling, not a gauge —
   a value reads its band as [floor, next floor), and the thresholds are
   rendering choices [D]:
 
-  - **Wind** — the group's tank (`ReservePct`) to the breath's words:
-    unremarked at 75-100, "breathing hard" at 50-75, "gasping — can't
-    get enough air" at 25-50, "gassed — nothing left in the lungs" at
-    2-25, and "empty — every breath burns" at 2-0, the exhaustion floor.
+  - **Wind** — the supra-line drain rate (the group's share of the last
+    tick's effort above its own line, in watts, positive part) to the
+    breath's words: unremarked at or under the line, "breathing hard"
+    from a 0.25 W draw (the steady loaded-march draw runs 0.6-0.8 W),
+    "gasping — can't get enough air" from 1.5 W (the climb's draw),
+    "gassed — nothing left in the lungs" from 3 W, and "empty — every
+    breath burns" from 5 W, the draw that empties a full legs tank inside
+    the hour. At rest, in sleep, and at or under the line the drain is
+    zero or negative and the wind is silent — breathlessness is the draw
+    above the line, not a fuel-depleted tank: a low tank walking gently
+    is weakness (the muscle channel's word), and a low tank at rest is
+    silence.
   - **Muscle** — the group's strength (`StrengthPct`) to the legs'
     words: "strong" at 93-100, "heavy" at 75-93, "legs like lead" at
     60-75, "empty — nothing left in them" below 60.
@@ -601,26 +612,38 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   thresholds in their own part's words ("the grip is like lead", "the
   back is empty — nothing left in it").
 
-  The phrase bank holds the special voices, selected deterministically —
-  by the day for the morning rows, by the felt answer's own words for
-  the state-read voices; no language model, no wall clock. The morning
-  rows compose the waking prose from what yesterday did to the legs —
-  the descent's soreness, the marches already in them, the
-  fresh-and-fed all-clear — one thought per morning, the worst slot
-  speaking and the wind's complaint trailing when the fuel ceiling held
-  the tanks down overnight; the sleep row and the next 06:00 row carry
-  the same line. The tank-out shuffles speak the bonk in feeling's
-  words ("the legs have gone hollow — shuffling"). The wrecked
-  composite weaves a wrecked day into one sentence ("wrecked —
-  everything aches, legs like lead, breathing hard"). The bank's
-  phrasings are UI copy, reviewed as a design artifact.
+  Within a band the bank holds variant phrasings — plain rewordings of
+  the band's own word, the table's word the first of them — and the seed
+  picks among them. The seed is the state's own numbers (the drain, the
+  tank, the strength, the damage), folded deterministically per row: the
+  same state always speaks the same words, and consecutive rows in one
+  band, whose numbers moved, draw different phrases — identical verbatim
+  strings across many rows stop reading generated. No language model, no
+  wall clock.
+
+  The phrase bank's special voices select the same way. The morning rows
+  compose the waking prose from what yesterday did to the legs — the
+  descent's soreness, the marches already in them, the fresh-and-fed
+  all-clear — one thought per morning, and nothing trails: the wake is
+  rest, and the wind's channel is silent. The slots guard a first
+  morning: no yesterday, no descent and no march named; the sleep row
+  and the next 06:00 row carry the same line. The tank-out shuffles
+  speak the bonk in feeling's words ("the legs have gone hollow —
+  shuffling"). The wrecked composite weaves a wrecked day into one
+  sentence ("wrecked — everything aches, legs like lead, breathing
+  hard"). The bank's phrasings are UI copy, reviewed as a design
+  artifact.
 
   The capability line names a body part only when one of its components
   bottoms out at its table's worst band, and never repeats the legs'
   line — the Legs column carries it; the higher bands' part words
   belong to the bench's per-group lines. The night's sleep row renders
   one felt statement — the morning line the next 06:00 row opens with —
-  and nothing else, so no second quantity reads against the line.
+  and nothing else, so no second quantity reads against the line. The
+  diary's food cell shows the meal on its hour — the first of the block
+  it was packed into — and the hours after read as an em-dash, so a
+  repeated meal text never reads as a claim the character ate it four
+  times.
 
 ## Capacities (slow trainable state)
 

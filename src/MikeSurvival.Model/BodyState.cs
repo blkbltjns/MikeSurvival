@@ -353,12 +353,27 @@ public sealed class BodyState
         ? Legs.DescribeFelt(EimdPct)
         : GroupFor(Group).DescribeFelt(EimdPct.Zero);
 
+    /// <summary>The group's supra-line drain record, the wind channel's
+    /// input: the group's share of the last tick's effort above its own
+    /// line, in watts, positive part.</summary>
+    internal PowerW SupraLineDrainWattsOf(GroupKind Group)
+        => GroupFor(Group).SupraLineDrainWatts;
+
     /// <summary>The group's composed felt line: its felt read rendered as
     /// the hiker's words through the phrase bank's composition, in the
-    /// part's own voice. The legs' line is the diary's felt column; the
-    /// grip's and back's are the body-part lines.</summary>
+    /// part's own voice. The seed is the state's own numbers — the drain
+    /// rate, the strength, the damage — so the same state always speaks
+    /// the same words and the same band on finer states draws a different
+    /// phrase. The legs' line is the diary's felt column; the grip's and
+    /// back's are the body-part lines.</summary>
     internal string FeltLineOf(GroupKind Group)
-        => FeltProse.Line(DescribeFeltOf(Group), FeltPartOf(Group));
+    {
+        MuscleGroup G = GroupFor(Group);
+        EimdPct DamagePct = Group == GroupKind.Legs ? EimdPct : EimdPct.Zero;
+        int Seed = FeltProse.SeedOf(G.SupraLineDrainWatts,
+            G.ReservePct, G.StrengthPct, DamagePct);
+        return FeltProse.Line(DescribeFeltOf(Group), FeltPartOf(Group), Seed);
+    }
 
     private static FeltPart FeltPartOf(GroupKind Group) => Group switch
     {

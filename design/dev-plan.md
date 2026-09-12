@@ -28,8 +28,9 @@ public or internal surface. The body's state is its three muscle-group
 objects (`MuscleGroup`): a group owns its
 intra-group state and transitions — tank, refill pools, strength pools,
 exhaustion and pace-cap flags, coupling countdown, and the felt read off
-its own state (the wind, muscle and sore components through their
-component tables). The shared fuel store is a subsystem object the same
+its own state (the wind off the supra-line drain, the muscle off the
+strength, the sore off the damage, each through its component table).
+The shared fuel store is a subsystem object the same
 way (`GlycogenStore`): the store percent plus the burn and refuel
 transitions and the bonk read. The body owns the cross-group orchestration:
 the watt split, the demand routing, the ceilings, the coupling penalty, the

@@ -18,11 +18,20 @@ public enum StrengthPool
     Slow = 2,
 }
 
-/// <summary>One band of the wind component's table: the word the reserve
-/// tank renders as for a value at or above <see cref="MinPct"/> and below
-/// the next band up's floor. A null word is the band the hiker does not
-/// remark on — a tank at or above 75% is breath that asks for nothing.</summary>
-public sealed record WindBand(ReservePct MinPct, string? Word);
+/// <summary>One band of the wind component's table: the word a supra-line
+/// drain rate at or above <see cref="MinDrainWatts"/> and below the next
+/// band up's floor renders as. The wind keys on the drain rate — the
+/// group's effort above its own sustainable line, in watts, positive part —
+/// and not on the tank: breathlessness is the draw above the line, easing
+/// toward silence at rest and sleep, where the drain is zero or negative.
+/// The bands, a phrasing calibration [D]: silent at or under the line,
+/// "breathing hard" from a 0.25 W draw (the steady loaded-march draw runs
+/// 0.6-0.8 W), "gasping — can't get enough air" from 1.5 W (the climb's
+/// early draw), "gassed — nothing left in the lungs" from 3 W, and
+/// "empty — every breath burns" from 5 W (the draw that empties a full
+/// legs tank inside the hour). A null word is the band the hiker does not
+/// remark on.</summary>
+public sealed record WindBand(PowerW MinDrainWatts, string? Word);
 
 /// <summary>One band of the muscle component's table: the word the strength
 /// renders as for a value at or above <see cref="MinPct"/> and below the
@@ -108,6 +117,20 @@ internal sealed class MuscleGroup
         ReservePct.Value <= Energy.CouplingTriggerTankPct.Value
         || StrengthPct.Value <= Energy.CouplingTriggerStrengthPct.Value;
 
+    /// <summary>The supra-line drain the group's last tick left: its share
+    /// of the effort above its own sustainable line, in watts, positive
+    /// part — the breathlessness channel's input. The body's tick zeroes it
+    /// and the tank's drain writes it, so it reads zero at rest, in sleep,
+    /// and wherever the effort sits at or under the line. A now-state of
+    /// the last tick, not integrated state: it is not persisted, and a
+    /// restored body reads silent until its next tick.</summary>
+    public PowerW SupraLineDrainWatts { get; internal set; }
+
+    /// <summary>Writes the supra-line drain record. The body's tick zeroes
+    /// it before the drain runs; the tank's own drain writes its surplus.</summary>
+    internal void WriteSupraLineDrainWatts(PowerW DrainWatts)
+        => SupraLineDrainWatts = DrainWatts;
+
     // --- the intra-group transitions
 
     /// <summary>One pass of the exhaustion gate over the group: engaged at
@@ -136,6 +159,7 @@ internal sealed class MuscleGroup
     public void ApplyReserveDrain(PowerW SurplusWatts,
         WorldHours ElapsedWorldHours)
     {
+        SupraLineDrainWatts = SurplusWatts;
         ReservePct = ReservePct.FromRaw(ReservePct.Value
             - 100.0 * SurplusWatts.Value * ElapsedWorldHours.Value * 3600.0
             / Energy.TankJ[Kind].Value);
@@ -348,7 +372,8 @@ internal sealed class MuscleGroup
     }
 
     /// <summary>Copies another group's state over this one, value for
-    /// value — the body's clone is exact.</summary>
+    /// value — the body's clone is exact. The supra-line drain record is a
+    /// now-state of the last tick and rides along; it is not persisted.</summary>
     internal void CopyFrom(MuscleGroup Other)
     {
         ReservePct = Other.ReservePct;
@@ -360,6 +385,7 @@ internal sealed class MuscleGroup
         PaceCapHeld = Other.PaceCapHeld;
         CouplingArmed = Other.CouplingArmed;
         CouplingTimerMin = Other.CouplingTimerMin;
+        SupraLineDrainWatts = Other.SupraLineDrainWatts;
     }
 
     // --- the felt derivation, three components off the group's own state
@@ -373,7 +399,7 @@ internal sealed class MuscleGroup
     /// the read the tests pin component by component.</summary>
     public FeltAnswer DescribeFelt(EimdPct EimdDamagePct)
     {
-        WindBand Wind = WindBandOf(ReservePct);
+        WindBand Wind = WindBandOf(SupraLineDrainWatts);
         MuscleBand Muscle = MuscleBandOf(StrengthPct);
         SoreBand Sore = SoreBandOf(EimdDamagePct);
         return new FeltAnswer(
@@ -389,19 +415,22 @@ internal sealed class MuscleGroup
                     - System.Array.IndexOf(SoreBands, Sore)));
     }
 
-    /// <summary>The wind component's table — the tank's percent to the
-    /// breath's words. A value reads its band as [floor, next floor): 80 is
-    /// unremarked, 60 breathing hard, 30 gasping, 10 gassed, 1 empty. UI
-    /// copy, not model constants: no literature is involved, and the
-    /// thresholds are rendering choices [D]. The words are the breath's
-    /// own — sounds like feeling, not a gauge.</summary>
+    /// <summary>The wind component's table — the supra-line drain rate to
+    /// the breath's words. The input is the group's effort above its own
+    /// line, in watts, positive part; at rest, in sleep, and at or under
+    /// the line the drain is zero or negative and the wind is silent. A
+    /// value reads its band as [floor, next floor): 0.1 W is unremarked,
+    /// 0.6 W breathing hard, 2 W gasping, 4 W gassed, 6 W empty. The bands
+    /// are a phrasing calibration [D] — see <see cref="WindBand"/>. UI
+    /// copy, not model constants: no literature is involved. The words are
+    /// the breath's own — sounds like feeling, not a gauge.</summary>
     public static readonly WindBand[] WindBands =
     {
-        new(ReservePct.Pct(75.0), null),
-        new(ReservePct.Pct(50.0), "breathing hard"),
-        new(ReservePct.Pct(25.0), "gasping — can't get enough air"),
-        new(ReservePct.Pct(2.0), "gassed — nothing left in the lungs"),
-        new(ReservePct.Pct(0.0), "empty — every breath burns"),
+        new(PowerW.FromRaw(0.0), null),
+        new(PowerW.FromRaw(0.25), "breathing hard"),
+        new(PowerW.FromRaw(1.5), "gasping — can't get enough air"),
+        new(PowerW.FromRaw(3.0), "gassed — nothing left in the lungs"),
+        new(PowerW.FromRaw(5.0), "empty — every breath burns"),
     };
 
     /// <summary>The muscle component's table — the strength's percent to
@@ -431,13 +460,17 @@ internal sealed class MuscleGroup
         new(EimdPct.Pct(0.0), null),
     };
 
-    /// <summary>The band a tank value renders as: the first band whose
-    /// floor the value meets.</summary>
-    public static WindBand WindBandOf(ReservePct ReservePct)
+    /// <summary>The band a supra-line drain rate renders as: the band whose
+    /// floor the rate meets, reading the mildest band first and keeping the
+    /// last match — the drain's floors run upward, so the highest floor the
+    /// rate meets is its band. A rate at or under the line (zero or
+    /// negative) reads the unremarked floor-0 band.</summary>
+    public static WindBand WindBandOf(PowerW DrainWatts)
     {
+        WindBand Match = WindBands[0];
         foreach (WindBand Band in WindBands)
-            if (ReservePct.Value >= Band.MinPct.Value) return Band;
-        return WindBands[^1];
+            if (DrainWatts.Value >= Band.MinDrainWatts.Value) Match = Band;
+        return Match;
     }
 
     /// <summary>The band a strength value renders as: the first band whose
