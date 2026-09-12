@@ -11,6 +11,7 @@ Survival simulator. The agent owns the model design and the code: the body simul
 - **Plain speaking only.** Never use language that claims authority it has not earned. Three shapes to catch: a word that implies a mechanism but names nothing you can point at; a metaphor from another field used as if it were the name of the thing; and a claim that a number was measured, published, or sourced when it was chosen or estimated. Real terms are fine however obscure, as long as they mean something specific. The test: point at the thing and say what it is in one sentence, or use the plain word. Talking about your own writing is the same fault in another costume: "plain version", "stated plainly", "to put it simply", "let me be clear", "said differently". Announcing plainness is not plainness, and a second version of what you already wrote is padding. Say the thing once, the way a person would say it, and stop.
 - **Units in names.** Every stored or passed quantity ends with its unit of measure: `LoadKg`, `SpeedMps`, `ReservePct`, `GradePct`, `ReserveRefillFastTauSec`, `EimdTauHours`, `EffortWatts`, `WholeBodyReserveJ`, `ChoKcalPerG`, `EnergyFrac`. A name without a unit is a rating or a count that has none. Methods are actions, not quantities, so they keep action names.
 - **Clean up after testing.** Once a round of testing is done and its findings are analyzed, everything created for it is removed — test scripts, scratch files, probe output, throwaway tools. The repository holds design, source, tests, and verified results; nothing else.
+- **Keep the dev plan current.** `design/dev-plan.md` states what exists, what is next, and the standing plausibility-review rules. Every pass that lands, removes, or reshapes tooling or the shell updates it as part of that pass — it is never allowed to drift from what is actually built.
 
 ## Documentation purity
 
@@ -50,5 +51,7 @@ Survival simulator. The agent owns the model design and the code: the body simul
 - The LLM-judged end-to-end suite lives in
   `tests/MikeSurvival.E2E.Judge.Tests`; env-gated (MIKESURVIVAL_JUDGE_*),
   skipped when unset.
+- The development design document is `design/dev-plan.md`; the per-feature
+  docs it points at carry the detail.
 - The training-capacity simulation suite must be rebuilt before any
   capacity-adaptation runs.
