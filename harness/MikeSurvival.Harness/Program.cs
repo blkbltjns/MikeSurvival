@@ -286,7 +286,7 @@ static void RunRest(BodyState bodyState, WorldClock worldClock, int restSeconds,
 static double MoveWholeHours(BodyState bodyState, WorldClock worldClock,
     StringBuilder diary, double Hoursstart, double Hoursend, double SpeedMps,
     double GradePct, string surface, double LoadKg, double EnergyFrac = 1.0,
-    string food = "—", Func<string>? sorenessFactory = null,
+    string food = "—",
     double DemandPct = 0.0,
     (double Legs, double Arms, double Trunk)? DemandPerGroupPct = null,
     double HandCarryKg = 0.0)
@@ -314,8 +314,7 @@ static double MoveWholeHours(BodyState bodyState, WorldClock worldClock,
         // tiredness and force loss are different states.
         DiaryTable.Hour(diary, $"{PlainWords.LabelHours(hour)}–{PlainWords.LabelHours(hour + 1)}", surface,
             LoadKg, HourKm, 60.0, food,
-            $"{PlainWords.Legs(bodyState)}; {PlainWords.Force(bodyState)}",
-            sorenessFactory?.Invoke() ?? PlainWords.Soreness(bodyState.EimdPct));
+            $"{PlainWords.Legs(bodyState)}; {PlainWords.Force(bodyState)}");
     }
     return DistanceKm;
 }
@@ -380,18 +379,18 @@ static void RenderHillWalk(BodyState bodyState, WorldClock worldClock,
     diary.AppendLine();
     DiaryTable.OpenTable(diary);
     DiaryTable.Hour(diary, "06:00", "camp", 5.0, 0.0, 0.0, "breakfast 650 kcal",
-        PlainWords.Legs(bodyState), PlainWords.Soreness(bodyState.EimdPct));
+        PlainWords.Legs(bodyState));
     double dayKm = 0.0;
     dayKm += MoveWholeHours(bodyState, worldClock, diary, 6, 9, 0.67, 15.0,
         "hill trail", 5.0, EnergyFrac);
     RunRest(bodyState, worldClock, 3600, 5.0, EnergyFrac);
     DiaryTable.Hour(diary, "09:00–10:00", "ridge", 5.0, 0.0, 0.0, "lunch 750 kcal",
-        PlainWords.Legs(bodyState), PlainWords.Soreness(bodyState.EimdPct));
+        PlainWords.Legs(bodyState));
     dayKm += MoveWholeHours(bodyState, worldClock, diary, 10, 12, 0.67, -15.0,
         "hill trail", 5.0, EnergyFrac);
     RunRest(bodyState, worldClock, 21600, 5.0, EnergyFrac);
     DiaryTable.Hour(diary, PlainWords.LabelHours(18), "home", 5.0, 0.0, 0.0, "dinner 950 kcal",
-        PlainWords.Legs(bodyState), PlainWords.Soreness(bodyState.EimdPct),
+        PlainWords.Legs(bodyState),
         $"{dayKm:0.0} km total for the day");
     RunRest(bodyState, worldClock, 14400, 5.0, EnergyFrac);
     Sleep(diary, bodyState, worldClock, 22.0, 6.0, 5.0, EnergyFrac);
@@ -418,7 +417,7 @@ static void RenderMarchDay(BodyState bodyState, WorldClock worldClock,
     diary.AppendLine();
     DiaryTable.OpenTable(diary);
     DiaryTable.Hour(diary, "06:00", "camp", 16.0, 0.0, 0.0, "breakfast 700 kcal",
-        PlainWords.Legs(bodyState), PlainWords.Soreness(bodyState.EimdPct));
+        PlainWords.Legs(bodyState));
     double dayKm = 0.0;
     dayKm += MoveWholeHours(bodyState, worldClock, diary, 6, 8, 1.8, 0.0, "road", 16.0,
         EnergyFrac,
@@ -432,14 +431,14 @@ static void RenderMarchDay(BodyState bodyState, WorldClock worldClock,
         HandCarryKg: 20.0);
     RunRest(bodyState, worldClock, 3600, 20.0, EnergyFrac);
     DiaryTable.Hour(diary, "11:00–12:00", "camp", 20.0, 0.0, 0.0, "midday ration 800 kcal",
-        PlainWords.Legs(bodyState), PlainWords.Soreness(bodyState.EimdPct));
+        PlainWords.Legs(bodyState));
     dayKm += MoveWholeHours(bodyState, worldClock, diary, 12, 14, 1.8, 0.0, "road", 25.0,
         EnergyFrac,
         DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, MuscleGroup.Legs),
             0.0, Energy.BilledDemandPct(ActKind.LoadedCarriage, MuscleGroup.Trunk)));
     RunRest(bodyState, worldClock, 14400, 25.0, EnergyFrac);
     DiaryTable.Hour(diary, PlainWords.LabelHours(18), "camp", 25.0, 0.0, 0.0, "dinner 900 kcal",
-        PlainWords.Legs(bodyState), PlainWords.Soreness(bodyState.EimdPct),
+        PlainWords.Legs(bodyState),
         $"{dayKm:0.0} km total for the day");
     RunRest(bodyState, worldClock, 14400, 25.0, EnergyFrac);
     Sleep(diary, bodyState, worldClock, 22.0, 6.0, 25.0, EnergyFrac);
@@ -471,17 +470,15 @@ static void RenderLoadedClimb(BodyState bodyState, WorldClock worldClock,
         DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, MuscleGroup.Legs),
             0.0, Energy.BilledDemandPct(ActKind.LoadedCarriage, MuscleGroup.Trunk)));
     DiaryTable.Hour(diary, PlainWords.LabelHours(10), "summit", 20.0, 0.0, 0.0,
-        "trail lunch 700 kcal — 1 h sit", PlainWords.Legs(bodyState),
-        PlainWords.Soreness(bodyState.EimdPct));
+        "trail lunch 700 kcal — 1 h sit", PlainWords.Legs(bodyState));
     RunRest(bodyState, worldClock, 3600, 20.0, ClimbFrac);
     climbKm += MoveWholeHours(bodyState, worldClock, diary, 11, 12, 1.0, -15.0, "rock", 20.0,
         ClimbFrac);
     climbKm += MoveWholeHours(bodyState, worldClock, diary, 12, 13, 1.0, -10.0, "grass", 20.0,
-        ClimbFrac,
-        sorenessFactory: () => PlainWords.Soreness(bodyState.EimdPct));
+        ClimbFrac);
     RunRest(bodyState, worldClock, 18000, 20.0, ClimbFrac);
     DiaryTable.Hour(diary, PlainWords.LabelHours(18), "camp", 20.0, 0.0, 0.0, "dinner 1000 kcal",
-        PlainWords.Legs(bodyState), PlainWords.Soreness(bodyState.EimdPct),
+        PlainWords.Legs(bodyState),
         $"{climbKm:0.0} km total for the climb day; camp for the night");
     RunRest(bodyState, worldClock, 14400, 20.0, ClimbFrac);
     Sleep(diary, bodyState, worldClock, 22.0, 6.0, 20.0, ClimbFrac);
@@ -493,18 +490,15 @@ static void RenderLoadedClimb(BodyState bodyState, WorldClock worldClock,
     double valleyKm = 0.0;
     valleyKm += MoveWholeHours(bodyState, worldClock, diary, 6, 8, 1.0, 0.0, "grass", 15.0,
         ValleyFrac,
-        food: "breakfast 700 kcal",
-        sorenessFactory: () => PlainWords.Soreness(bodyState.EimdPct));
+        food: "breakfast 700 kcal");
     RunRest(bodyState, worldClock, 7200, 15.0, ValleyFrac);
     DiaryTable.Hour(diary, "10:00–11:00", "trail", 15.0, 0.0, 0.0,
-        "lunch 600 kcal — 1 h sit", PlainWords.Legs(bodyState),
-        PlainWords.Soreness(bodyState.EimdPct));
+        "lunch 600 kcal — 1 h sit", PlainWords.Legs(bodyState));
     valleyKm += MoveWholeHours(bodyState, worldClock, diary, 11, 13, 1.0, 0.0, "grass", 15.0,
-        ValleyFrac,
-        sorenessFactory: () => PlainWords.Soreness(bodyState.EimdPct));
+        ValleyFrac);
     RunRest(bodyState, worldClock, 18000, 15.0, ValleyFrac);
     DiaryTable.Hour(diary, PlainWords.LabelHours(18), "camp", 15.0, 0.0, 0.0,
-        "dinner 900 kcal", PlainWords.Legs(bodyState), PlainWords.Soreness(bodyState.EimdPct),
+        "dinner 900 kcal", PlainWords.Legs(bodyState),
         $"{valleyKm:0.0} km total — short day, letting the legs recover");
     RunRest(bodyState, worldClock, 14400, 15.0, ValleyFrac);
     Sleep(diary, bodyState, worldClock, 22.0, 6.0, 15.0, ValleyFrac);
@@ -552,14 +546,13 @@ static void MarchDay(BodyState bodyState, WorldClock worldClock,
     diary.AppendLine();
     DiaryTable.OpenTable(diary);
     DiaryTable.Hour(diary, "06:00", "camp", 16.0, 0.0, 0.0, "breakfast 700 kcal",
-        PlainWords.Legs(bodyState), PlainWords.Soreness(bodyState.EimdPct));
+        PlainWords.Legs(bodyState));
     double marchKm = MoveWholeHours(bodyState, worldClock, diary, 6, 10, 1.8, 0.0,
         "road", 16.0, EnergyFrac,
         DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, MuscleGroup.Legs),
             0.0, Energy.BilledDemandPct(ActKind.LoadedCarriage, MuscleGroup.Trunk)));
     DiaryTable.Hour(diary, "10:00–11:00", "camp", 16.0, 0.0, 0.0,
-        "midday ration 800 kcal", PlainWords.Legs(bodyState),
-        PlainWords.Soreness(bodyState.EimdPct));
+        "midday ration 800 kcal", PlainWords.Legs(bodyState));
     RunRest(bodyState, worldClock, 3600, 16.0, EnergyFrac);
     double waterKm = MoveWholeHours(bodyState, worldClock, diary, 11, 12, 1.1, 0.0,
         "road", 20.0, EnergyFrac,
@@ -568,7 +561,7 @@ static void MarchDay(BodyState bodyState, WorldClock worldClock,
         HandCarryKg: 20.0);
     RunRest(bodyState, worldClock, 21600, 20.0, EnergyFrac);
     DiaryTable.Hour(diary, PlainWords.LabelHours(18), "camp", 20.0, 0.0, 0.0, "dinner 900 kcal",
-        PlainWords.Legs(bodyState), PlainWords.Soreness(bodyState.EimdPct),
+        PlainWords.Legs(bodyState),
         $"march day {day} complete — {marchKm + waterKm:0.0} km day total " +
         $"({marchKm:0.0} km marching)");
     RunRest(bodyState, worldClock, 14400, 20.0, EnergyFrac);

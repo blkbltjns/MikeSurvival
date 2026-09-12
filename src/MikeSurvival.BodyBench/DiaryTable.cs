@@ -20,7 +20,7 @@ public static class DiaryTable
     /// <summary>One rendered hour: aggregated observable facts only.</summary>
     public static void Hour(StringBuilder lines, string timeLabel, string terrain,
         double LoadKg, double DistanceKm, double movingMinutes, string food,
-        string legs, string soreness, string note = "")
+        string legs, string note = "")
     {
         double paceKmh = movingMinutes > 0
             ? DistanceKm / (movingMinutes / 60.0) : 0.0;

@@ -539,8 +539,7 @@ public sealed class Executor
                 Row.StartLabel == Row.EndLabel
                     ? Row.StartLabel : $"{Row.StartLabel}–{Row.EndLabel}",
                 Row.Terrain, Row.LoadKg, Row.DistanceKm, MovingMinutes,
-                Row.Notes.Length > 0 ? Row.Notes : "—", Row.LegsText,
-                PlainWords.Soreness(Row.EndEimdPct));
+                Row.Notes.Length > 0 ? Row.Notes : "—", Row.LegsText);
         }
     }
 
