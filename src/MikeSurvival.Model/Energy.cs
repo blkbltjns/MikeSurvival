@@ -16,22 +16,15 @@ public enum DemandKind
     LevelWalk,
     LoadedMarch25Kg,
     SteepGrade15Pct,
-    StairsUp,
-    StairsDown,
     LadderUp,
     PushCart23Kg,
     OneHandCarry20Kg,
     FarmersCarry25Kg,
-    SuitcaseCarry25Kg,
     LoadedCarriage,
     SoccerMatch,
     MultiDayFieldWork,
-    ChoppingAndDigging,
     CombatStrike,
     CombatStrikeArms,
-    FightingGuard,
-    FightingGuardTrunk,
-    FightingGuardArms,
 }
 
 /// <summary>Strength's recovery pools. The fast pool clears in minutes, the mid
@@ -51,17 +44,12 @@ public enum ActKind
     Walk,
     Run,
     LoadedMarch,
-    StairsUp,
-    StairsDown,
     LadderClimb,
     PushCart,
     OneHandCarry,
     FarmersCarry,
-    SuitcaseCarry,
     LoadedCarriage,
-    ChopAndDig,
     Strike,
-    FightingGuard,
 }
 
 /// <summary>
@@ -183,7 +171,7 @@ public static class Energy
     };
 
     /// <summary>[D] How an act's metabolic watts split across the groups, by
-    /// activity type: locomotion (walking, running, climbing, stairs)
+    /// activity type: locomotion (walking, running, climbing)
     /// 85/5/10; hauling and pulling 45/30/25; carrying in the hands 55/20/25;
     /// combat 40/35/25. The three always add back to the whole effort.</summary>
     public static readonly System.Collections.Generic.Dictionary<
@@ -226,12 +214,6 @@ public static class Energy
         // Kram 2012). At the level-walk anchor of 5 that spans 8-18; the table
         // sets 20, just above the vastus-medialis reading.
         [DemandKind.SteepGrade15Pct] = (Pct(20.0), Pct(0.0), Pct(0.0)),
-        // Up stairs asks 54% of maximal knee effort, down 42% (Hortobágyi
-        // 2003 via Kulmala 2020). The rows set 24 and 19, the model's values
-        // anchored to those figures, not scaled from them. The descent's
-        // braking bills muscle damage, not strength.
-        [DemandKind.StairsUp] = (Pct(24.0), Pct(0.0), Pct(0.0)),
-        [DemandKind.StairsDown] = (Pct(19.0), Pct(0.0), Pct(0.0)),
         // Ladder climbing has no strength measurement behind it; design values.
         [DemandKind.LadderUp] = (Pct(20.0), Pct(25.0), Pct(0.0)),
         // A 23 kg cart: finger flexor activation 57% and extensor digitorum
@@ -245,8 +227,6 @@ public static class Energy
         // Multifidus 14-16% and longissimus 14-16% (Ellestad 2024). The arms
         // carry the grip, which that study did not measure.
         [DemandKind.FarmersCarry25Kg] = (Pct(0.0), Pct(55.0), Pct(15.0)),
-        // Contralateral longissimus 29% and multifidus 21% (Ellestad 2024).
-        [DemandKind.SuitcaseCarry25Kg] = (Pct(0.0), Pct(0.0), Pct(25.0)),
         // The back extensors hold the pack upright every step. No measurement
         // covers hours of it; the value is the model's.
         [DemandKind.LoadedCarriage] = (Pct(0.0), Pct(0.0), Pct(16.0)),
@@ -257,15 +237,10 @@ public static class Energy
         // this demand costs about 10 points of strength, the measurement
         // the row reproduces.
         [DemandKind.MultiDayFieldWork] = (Pct(13.9), Pct(0.0), Pct(0.0)),
-        // Hours of chopping and digging are unmeasured; a design value.
-        [DemandKind.ChoppingAndDigging] = (Pct(0.0), Pct(23.0), Pct(0.0)),
         // A strike is a discrete near-maximal effort, set against measured
         // impact forces of 2-4 bodyweights (Xu 2025).
         [DemandKind.CombatStrike] = (Pct(50.0), Pct(0.0), Pct(50.0)),
         [DemandKind.CombatStrikeArms] = (Pct(0.0), Pct(60.0), Pct(0.0)),
-        [DemandKind.FightingGuard] = (Pct(25.0), Pct(0.0), Pct(0.0)),
-        [DemandKind.FightingGuardTrunk] = (Pct(0.0), Pct(0.0), Pct(30.0)),
-        [DemandKind.FightingGuardArms] = (Pct(0.0), Pct(20.0), Pct(0.0)),
     };
 
     /// <summary>[D] Gait-class cycles bill a fraction of their per-cycle peak,
@@ -304,8 +279,6 @@ public static class Energy
         ActKind.LoadedMarch => false,
         ActKind.LoadedCarriage => false,
         ActKind.Strike => false,
-        ActKind.FightingGuard => false,
-        ActKind.ChopAndDig => false,
         _ => true,
     };
 
@@ -329,15 +302,11 @@ public static class Energy
         ActKind.Walk => ActClass.Locomotion,
         ActKind.Run => ActClass.Locomotion,
         ActKind.LoadedMarch => ActClass.Locomotion,
-        ActKind.StairsUp => ActClass.Locomotion,
-        ActKind.StairsDown => ActClass.Locomotion,
         ActKind.LadderClimb => ActClass.Locomotion,
         ActKind.PushCart => ActClass.Hauling,
-        ActKind.ChopAndDig => ActClass.Hauling,
         ActKind.LoadedCarriage => ActClass.Hauling,
         ActKind.OneHandCarry => ActClass.HandCarry,
         ActKind.FarmersCarry => ActClass.HandCarry,
-        ActKind.SuitcaseCarry => ActClass.Hauling,
         ActKind.Strike => ActClass.Combat,
         _ => ActClass.Combat,
     };
@@ -354,16 +323,11 @@ public static class Energy
                 ? DemandKind.SteepGrade15Pct : DemandKind.LevelWalk,
             ActKind.Run => DemandKind.SteepGrade15Pct,
             ActKind.LoadedMarch => DemandKind.LoadedMarch25Kg,
-            ActKind.StairsUp => DemandKind.StairsUp,
-            ActKind.StairsDown => DemandKind.StairsDown,
-            ActKind.LadderClimb => Group == GroupKind.Arms
-                ? DemandKind.LadderUp : DemandKind.LadderUp,
+            ActKind.LadderClimb => DemandKind.LadderUp,
             ActKind.PushCart => DemandKind.PushCart23Kg,
             ActKind.OneHandCarry => DemandKind.OneHandCarry20Kg,
             ActKind.FarmersCarry => DemandKind.FarmersCarry25Kg,
-            ActKind.SuitcaseCarry => DemandKind.SuitcaseCarry25Kg,
             ActKind.LoadedCarriage => DemandKind.LoadedCarriage,
-            ActKind.ChopAndDig => DemandKind.ChoppingAndDigging,
             ActKind.Strike => Group switch
             {
                 GroupKind.Arms => DemandKind.CombatStrikeArms,
@@ -372,9 +336,8 @@ public static class Energy
             },
             _ => Group switch
             {
-                GroupKind.Arms => DemandKind.FightingGuardArms,
-                GroupKind.Trunk => DemandKind.FightingGuardTrunk,
-                _ => DemandKind.FightingGuard,
+                GroupKind.Arms => DemandKind.CombatStrikeArms,
+                _ => DemandKind.CombatStrike,
             },
         };
 
@@ -397,11 +360,8 @@ public static class Energy
         ActKind.PushCart => GroupKind.Arms,
         ActKind.OneHandCarry => GroupKind.Arms,
         ActKind.FarmersCarry => GroupKind.Arms,
-        ActKind.ChopAndDig => GroupKind.Arms,
-        ActKind.SuitcaseCarry => GroupKind.Trunk,
         ActKind.LoadedCarriage => GroupKind.Trunk,
         ActKind.Strike => GroupKind.Arms,
-        ActKind.FightingGuard => GroupKind.Arms,
         _ => GroupKind.Legs,
     };
 
@@ -413,8 +373,7 @@ public static class Energy
     {
         if (Act == ActKind.LadderClimb || Inp.SpeedVerticalMps.Value > 0.05)
             return LadderW(MassKg, Inp.LoadKg);
-        if (Act == ActKind.Strike || Act == ActKind.FightingGuard
-            || Inp.Combat)
+        if (Act == ActKind.Strike || Inp.Combat)
             return PowerW.FromRaw(Vo2maxWatts.Value * CombatIntensityFrac);
         (double TerrainFrac, SpeedMps MaxSpeedMps) =
             Surfaces.TryGetValue(Inp.Surface, out var Surface)

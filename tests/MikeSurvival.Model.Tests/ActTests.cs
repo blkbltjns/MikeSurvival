@@ -76,13 +76,10 @@ public class ActTests
     public void HaulingAndCarryingUseTheirOwnClasses()
     {
         Assert.Equal(ActClass.Hauling, Energy.ActClassFor(ActKind.PushCart));
-        Assert.Equal(ActClass.Hauling, Energy.ActClassFor(ActKind.ChopAndDig));
         Assert.Equal(ActClass.HandCarry, Energy.ActClassFor(ActKind.OneHandCarry));
         Assert.Equal(ActClass.HandCarry, Energy.ActClassFor(ActKind.FarmersCarry));
         Assert.Equal(ActClass.Hauling, Energy.ActClassFor(ActKind.LoadedCarriage));
         Assert.Equal(ActClass.Combat, Energy.ActClassFor(ActKind.Strike));
-        Assert.Equal(ActClass.Combat, Energy.ActClassFor(ActKind.FightingGuard));
-        Assert.Equal(ActClass.Locomotion, Energy.ActClassFor(ActKind.StairsUp));
     }
 
     [Fact]

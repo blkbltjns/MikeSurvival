@@ -32,10 +32,6 @@ public class StrengthTests
             DemandKind.LoadedMarch25Kg).Value, 6);
         Assert.Equal(20.0, Energy.DemandPctFor(ActClass.Locomotion,
             DemandKind.SteepGrade15Pct).Value, 6);
-        Assert.Equal(24.0, Energy.DemandPctFor(ActClass.Locomotion,
-            DemandKind.StairsUp).Value, 6);
-        Assert.Equal(19.0, Energy.DemandPctFor(ActClass.Locomotion,
-            DemandKind.StairsDown).Value, 6);
         Assert.Equal(21.0, Energy.DemandPctFor(ActClass.Locomotion,
             DemandKind.PushCart23Kg, GroupKind.Arms).Value, 6);
         Assert.Equal(45.0, Energy.DemandPctFor(ActClass.HandCarry,
@@ -43,16 +39,12 @@ public class StrengthTests
         Assert.Equal(55.0, Energy.DemandPctFor(ActClass.HandCarry,
             DemandKind.FarmersCarry25Kg, GroupKind.Arms).Value, 6);
         Assert.Equal(15.0, Energy.DemandPctFor(ActClass.Hauling, DemandKind.FarmersCarry25Kg, GroupKind.Trunk).Value, 6);
-        Assert.Equal(25.0, Energy.DemandPctFor(ActClass.Hauling,
-            DemandKind.SuitcaseCarry25Kg, GroupKind.Trunk).Value, 6);
         Assert.Equal(16.0, Energy.DemandPctFor(ActClass.Hauling,
             DemandKind.LoadedCarriage, GroupKind.Trunk).Value, 6);
         Assert.Equal(21.0, Energy.DemandPctFor(ActClass.Locomotion,
             DemandKind.SoccerMatch).Value, 6);
         Assert.Equal(13.9, Energy.DemandPctFor(ActClass.Locomotion,
             DemandKind.MultiDayFieldWork).Value, 6);
-        Assert.Equal(23.0, Energy.DemandPctFor(ActClass.Hauling,
-            DemandKind.ChoppingAndDigging, GroupKind.Arms).Value, 6);
     }
 
     [Fact]
@@ -62,12 +54,6 @@ public class StrengthTests
             DemandKind.CombatStrike, GroupKind.Legs).Value, 6);
         Assert.Equal(60.0, Energy.DemandPctFor(ActClass.Combat,
             DemandKind.CombatStrikeArms, GroupKind.Arms).Value, 6);
-        Assert.Equal(25.0, Energy.DemandPctFor(ActClass.Combat,
-            DemandKind.FightingGuard, GroupKind.Legs).Value, 6);
-        Assert.Equal(30.0, Energy.DemandPctFor(ActClass.Combat,
-            DemandKind.FightingGuardTrunk, GroupKind.Trunk).Value, 6);
-        Assert.Equal(20.0, Energy.DemandPctFor(ActClass.Combat,
-            DemandKind.FightingGuardArms, GroupKind.Arms).Value, 6);
     }
 
     // --- the loss law

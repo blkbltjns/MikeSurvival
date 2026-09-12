@@ -187,7 +187,7 @@ pools, and its own strength.
   accrue it; the trunk's share of descent work demands strength instead.
 
 Force demands: the legs carry all locomotion — walking, running,
-climbing, stairs, ladders, jumping, sprinting. The arms carry fighting,
+climbing, ladders, jumping, sprinting. The arms carry fighting,
 pulling, hauling, and hand carries. The trunk carries loaded carriage — a
 pack pulls the torso backward and the back extensors hold it upright every
 step — and heavy lifts. Metabolic watts split separately, by activity type
@@ -282,8 +282,8 @@ step — and heavy lifts. Metabolic watts split separately, by activity type
   ground demands coactivation above the minimum-energy level (Koo 2023).
   Speed caps per surface are chosen values.
 - **Watt allocation** — an act's metabolic watts split across the groups
-  by activity type, legs/arms/trunk: locomotion (walking, running, climbing,
-  stairs) 85/5/10; hauling and pulling 45/30/25; carrying in the hands
+  by activity type, legs/arms/trunk: locomotion (walking, running, climbing)
+  85/5/10; hauling and pulling 45/30/25; carrying in the hands
   55/20/25; combat 40/35/25 and uses 0.75 × VO2max through that split —
   sustained continuous fighting, not all-out rounds: bout-averaged boxing
   measures 0.75-0.80 %VO2max and contest rounds 0.92-1.01 (Finlay et al.
@@ -291,10 +291,9 @@ step — and heavy lifts. Metabolic watts split separately, by activity type
   arms take about 307 W against a 100 W line, so sustained fighting
   empties the arms' tank in about half a minute, while
   the legs' share sits well below their 819 W line. Pulling and hauling
-  cost about 3.5 METs sustained; chopping and digging about 6 METs, split
-  like hauling at 45/30/25; carrying in
+  cost about 3.5 METs sustained; carrying in
   the hands uses locomotion watts through Pandolf's load term plus the
-  grip cost; stairs take the two-curve choice at the stair pace. Isometric
+  grip cost. Isometric
   holds and strikes cost almost no metabolic watt; their cost is the strength
   demand and the endurance clock.
 - **Tick order** — one pass per tick: advance the clock; update the
@@ -325,6 +324,10 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   at its measured speeds, so the band used sits at the top of that range
   and above it at brisk pace — Grimmer 2023). The 0.40 sits above that
   measured band; it is a deliberate margin, not the measured average.
+  The table's rows come in two kinds: the drivable acts, which an input
+  names and whose rows bill through the loss law, and the calibration
+  rows — literature anchors with no input mapping, billed directly by the
+  tests that pin their published protocols.
   Reference demands are listed with the per-cycle peak in parentheses.
   Level walking: 5 (5-15) — surface EMG of the hip and knee muscles peaks
   at 5-15% of maximal isometric EMG at heel-strike during level walking
@@ -341,10 +344,6 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   2012. At the level-walk anchor of 5 that spans 8-18; the table sets 20,
   just above the vastus-medialis reading. The eccentric braking of the
   descent costs muscle damage instead.)
-  Stairs up 24 (the measured 54% of maximal knee effort — Hortobágyi
-  2003 via Kulmala 2020 — is a joint moment, and the table's 24 is the
-  model's), stairs down 19 (42% by the same measure — the descent's
-  braking is eccentric work, which costs muscle damage rather than strength);
   ladder up 20 legs and
   25 arms;
   pulling a 23 kg cart 21 arms (Kao 2015 reads finger flexor activation at
@@ -354,9 +353,7 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   grip = load ÷ twice the friction coefficient, held at roughly double the
   minimum — Seo 2009 — a short-burst act near grip capacity); a farmer's
   carry 25 kg per hand 55 arms and 15 trunk (multifidus 14-16%,
-  longissimus 14-16%, Ellestad 2024); a 25 kg
-  suitcase 25 trunk (contralateral longissimus 29%, multifidus 21%,
-  Ellestad 2024); loaded
+  longissimus 14-16%, Ellestad 2024); loaded
   carriage on the trunk 16 (the back extensors hold the pack upright every
   step; the value is the model's, since no measurement covers hours of it);
   a soccer match 21
@@ -366,11 +363,9 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   (PLoS One 7(8):e43586): 21 h at this demand costs about 10 points of
   strength, which is the measurement the row reproduces;
   a combat strike demands legs 50, trunk 50, arms 60 — discrete near-maximal
-  efforts, so the higher loss applies — and sustained fighting guards demand
-  25/30/20 (design constants set against
-  measured strike impact forces of 2-4 bodyweights — Xu 2025 — near-maximal
-  recruitment of the whole kinetic chain for a tenth of a second). Hours of
-  chopping and digging are unmeasured; design value 23 arms. Kulmala's
+  efforts, so the higher loss applies — set against measured strike impact
+  forces of 2-4 bodyweights (Xu 2025), near-maximal
+  recruitment of the whole kinetic chain for a tenth of a second. Kulmala's
   level-walking 20.5% of maximal knee effort is a force-based effort, not
   muscle activation on this scale — taken at face value it would drain
   walking against the measured zero, so it does not enter the table.
