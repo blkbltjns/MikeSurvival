@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 
@@ -7,11 +8,16 @@ namespace MikeSurvival.E2E.Judge.Tests;
 
 /// <summary>The LLM judge: one OpenAI-compatible chat-completions call per
 /// scenario, temperature 0, bearer auth. Transport errors — connection
-/// failures and timeouts — retry once; a substantive verdict, including
-/// "not plausible", comes back as-is and is the test's result.</summary>
+/// failures, timeouts, a response stream breaking mid-read — retry once; a
+/// substantive verdict, including "not plausible", comes back as-is and is
+/// the test's result.</summary>
 public sealed class JudgeClient : IDisposable
 {
     public const int TimeoutMs = 180_000;
+
+    /// <summary>The reply's token budget, generous enough that a full
+    /// verdict array never truncates mid-JSON on a slow provider.</summary>
+    public const int MaxTokens = 4000;
 
     private readonly HttpClient _http;
     private readonly JudgeConfig _config;
@@ -55,11 +61,14 @@ public sealed class JudgeClient : IDisposable
         return VerdictParser.Parse(reply);
     }
 
-    /// <summary>A connection failure or a timeout — the only failures the
-    /// call retries. HTTP status failures are the protocol's, not the
-    /// transport's, and are not retried.</summary>
+    /// <summary>A connection failure, a timeout, or a response stream
+    /// breaking mid-read — the only failures the call retries. HTTP status
+    /// failures are the protocol's, not the transport's, and are not
+    /// retried.</summary>
     internal static bool IsTransportError(Exception e) =>
         e is HttpRequestException
+        || e is IOException
+        || e is SocketException
         || (e is TaskCanceledException canceled
             && canceled.InnerException is TimeoutException);
 
@@ -72,6 +81,11 @@ public sealed class JudgeClient : IDisposable
         {
             model = _config.Model,
             temperature = 0.0,
+            max_tokens = MaxTokens,
+            // The reasoning switch: off, so a reasoning model spends its
+            // budget on the verdict instead of hiding it behind
+            // reasoning_details. Ignored by models without one.
+            reasoning = new { enabled = false },
             messages = new object[]
             {
                 new { role = "system", content = JudgePrompt.SystemPrompt },
@@ -112,7 +126,9 @@ public sealed class JudgeClient : IDisposable
     }
 
     /// <summary>The reply text the judge wrote, out of the chat-completions
-    /// envelope.</summary>
+    /// envelope. A reply that carries reasoning but no content — a reasoning
+    /// model that spent its budget thinking — is a plain error naming
+    /// exactly that.</summary>
     private static string ChatReplyContent(string body)
     {
         JsonDocument doc;
@@ -134,14 +150,43 @@ public sealed class JudgeClient : IDisposable
                 throw new JudgeProtocolException(
                     "Judge reply holds no choices. Reply: " +
                     VerdictParser.Snippet(body));
-            JsonElement message = choices[0];
-            if (!message.TryGetProperty("message", out var messageEl)
-                || !messageEl.TryGetProperty("content", out var contentEl)
-                || contentEl.ValueKind != JsonValueKind.String)
+            JsonElement choice = choices[0];
+            if (!choice.TryGetProperty("message", out var messageEl))
+                throw new JudgeProtocolException(
+                    "Judge reply holds no message. Reply: " +
+                    VerdictParser.Snippet(body));
+            if (HoldsReasoningButNoContent(messageEl))
+                throw new JudgeProtocolException(
+                    "The judge model returned reasoning but no content.");
+            if (!messageEl.TryGetProperty("content", out var contentEl)
+                || contentEl.ValueKind != JsonValueKind.String
+                || contentEl.GetString() is not { Length: > 0 } content)
                 throw new JudgeProtocolException(
                     "Judge reply holds no message content. Reply: " +
                     VerdictParser.Snippet(body));
-            return contentEl.GetString()!;
+            return content;
         }
+    }
+
+    /// <summary>Content is missing or empty while the reply carries
+    /// reasoning instead — whether as a string or as the details array some
+    /// providers populate.</summary>
+    private static bool HoldsReasoningButNoContent(JsonElement message)
+    {
+        if (message.TryGetProperty("content", out var content)
+            && content.ValueKind == JsonValueKind.String
+            && content.GetString()!.Length > 0)
+            return false;
+        if (message.TryGetProperty("reasoning", out var reasoning)
+            && reasoning.ValueKind == JsonValueKind.String
+            && reasoning.GetString()!.Length > 0)
+            return true;
+        if (message.TryGetProperty("reasoning_details", out var details)
+            && (details.ValueKind == JsonValueKind.String
+                && details.GetString()!.Length > 0
+                || details.ValueKind == JsonValueKind.Array
+                && details.GetArrayLength() > 0))
+            return true;
+        return false;
     }
 }

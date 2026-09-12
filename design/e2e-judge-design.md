@@ -29,16 +29,21 @@ The temp directory is deleted afterward.
 
 ## The judge
 
-One OpenAI-compatible chat-completions call per scenario, temperature 0.
-The criteria and the verdict schema are the plausibility panel's, per the
-diary header and the entries the panel files in
-`artifacts/plausibility/verdicts-judge-*.json`: one entry per day — `day`,
-`plausible`, `implausibleElements`, `notes` — ruling on whether a human
-could do the day at these weights, on this food, at these paces, with this
-recovery. The test asserts every day plausible and that every day heading
-was judged; a failing verdict prints the judge's reasons verbatim in the
-assertion message. Transport errors — connection failure, timeout — retry
-once; anything else is the test's result.
+One OpenAI-compatible chat-completions call per scenario, temperature 0,
+reasoning disabled (`"reasoning": {"enabled": false}`) so a reasoning model
+spends its budget on the verdict instead of hiding it in reasoning
+details, and an explicit token budget (`max_tokens` 4000) so the verdict
+JSON can never truncate mid-array. The criteria and the verdict schema are
+the plausibility panel's, per the diary header and the entries the panel
+files in `artifacts/plausibility/verdicts-judge-*.json`: one entry per day
+— `day`, `plausible`, `implausibleElements`, `notes` — ruling on whether a
+human could do the day at these weights, on this food, at these paces,
+with this recovery. The test asserts every day plausible and that every
+day heading was judged; a failing verdict prints the judge's reasons
+verbatim in the assertion message. Transport errors — connection failure,
+timeout, a response stream breaking mid-read — retry once; a reply that
+carries reasoning but no content is a plain error naming exactly that,
+and anything else is the test's result.
 
 ## Configuration
 
@@ -56,11 +61,12 @@ Both judged tests carry `[Trait("Category", "LlmJudge")]` and skip with a
 one-line message naming the missing variables when any of the three is
 unset, so the suite is green offline. The unit tests run without a
 network: the request shape against a stub handler (URL, bearer header,
-temperature 0, system/user roles), transport-retry behavior, verdict
-parsing over canned replies (clean array, JSON wrapped in prose, object
-wrapper, malformed), the skip gate itself, and the artifact cut. The judged
-tests never read a credential value beyond sending it; presence checks
-only.
+temperature 0, reasoning disabled, token budget, system/user roles),
+transport-retry behavior (connection failure, stream break mid-read, HTTP
+status not retried), the reasoning-but-no-content reply, verdict parsing
+over canned replies (clean array, JSON wrapped in prose, object wrapper,
+malformed), the skip gate itself, and the artifact cut. The judged tests
+never read a credential value beyond sending it; presence checks only.
 
 ## Cost
 

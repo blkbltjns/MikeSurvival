@@ -1,4 +1,5 @@
 using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
 
@@ -41,6 +42,10 @@ public sealed class JudgeClientTests
         var root = json.RootElement;
         Assert.Equal("stub-model", root.GetProperty("model").GetString());
         Assert.Equal(0.0, root.GetProperty("temperature").GetDouble());
+        Assert.Equal(JudgeClient.MaxTokens,
+            root.GetProperty("max_tokens").GetInt32());
+        Assert.False(root.GetProperty("reasoning")
+            .GetProperty("enabled").GetBoolean());
         var messages = root.GetProperty("messages");
         Assert.Equal(2, messages.GetArrayLength());
         Assert.Equal("system", messages[0].GetProperty("role").GetString());
@@ -108,6 +113,75 @@ public sealed class JudgeClientTests
         Assert.Contains("500", error.Message);
         Assert.Equal(1, handler.Attempts);
     }
+
+    [Fact]
+    public async Task Mid_read_stream_failure_retries_once_then_succeeds()
+    {
+        var handler = new StubHandler();
+        handler.Respond = attempt => attempt == 0
+            ? throw new IOException(
+                "Unable to read data from the transport connection.")
+            : Ok(StubReply);
+        using var client = new JudgeClient(
+            new JudgeConfig("https://api.example.test/v1", "stub-key",
+                "stub-model"), handler);
+
+        var verdicts = await client.JudgeAsync("scenario", "artifact");
+
+        Assert.Equal(2, handler.Attempts);
+        Assert.True(Assert.Single(verdicts).Plausible);
+    }
+
+    [Fact]
+    public async Task Socket_failure_retries_once_then_succeeds()
+    {
+        var handler = new StubHandler();
+        handler.Respond = attempt => attempt == 0
+            ? throw new SocketException(
+                (int)SocketError.ConnectionReset)
+            : Ok(StubReply);
+        using var client = new JudgeClient(
+            new JudgeConfig("https://api.example.test/v1", "stub-key",
+                "stub-model"), handler);
+
+        var verdicts = await client.JudgeAsync("scenario", "artifact");
+
+        Assert.Equal(2, handler.Attempts);
+        Assert.True(Assert.Single(verdicts).Plausible);
+    }
+
+    [Fact]
+    public async Task Reasoning_without_content_is_a_plain_error()
+    {
+        var handler = new StubHandler();
+        handler.Respond = _ => Ok(ReasoningNoContentReply);
+        using var client = new JudgeClient(
+            new JudgeConfig("https://api.example.test/v1", "stub-key",
+                "stub-model"), handler);
+
+        var error = await Assert.ThrowsAsync<JudgeProtocolException>(
+            () => client.JudgeAsync("scenario", "artifact"));
+
+        Assert.Contains("reasoning but no content", error.Message);
+        Assert.Equal(1, handler.Attempts);
+    }
+
+    private const string ReasoningNoContentReply = """
+        {
+          "choices": [
+            {
+              "index": 0,
+              "message": {
+                "role": "assistant",
+                "content": null,
+                "reasoning": "Let me work through the diaries hour by hour...",
+                "reasoning_details": []
+              },
+              "finish_reason": "length"
+            }
+          ]
+        }
+        """;
 
     private sealed record CapturedRequest(
         string Method, string Uri, string? AuthScheme, string? AuthParameter,
