@@ -262,8 +262,8 @@ public sealed class BenchSession
     private int CappedCount()
     {
         int Count = 0;
-        foreach (MuscleGroup Group in BodyState.AllGroups)
-            if (Body.ExhaustedOf(Group) || Body.PaceCapHeldOf(Group))
+        foreach (MuscleGroup Group in Body.Groups)
+            if (Group.Exhausted || Group.PaceCapHeld)
                 Count++;
         return Count;
     }
@@ -300,17 +300,17 @@ public sealed class BenchSession
             Doing,
             Fmt(SpeedKmh, "0.0"),
             Fmt(Body.GlycogenStorePct.Value, "0.0"),
-            Fmt(Energy.CeilingPctFor(Body, MuscleGroup.Legs).Value, "0.0"),
+            Fmt(Energy.CeilingPctFor(Body, GroupKind.Legs).Value, "0.0"),
             Fmt(Body.EimdPct.Value, "0.0"),
             Fmt(Body.ReserveLegsPct.Value, "0.0"),
             TimelineTable.WattsAgainstLine(_watchWattsSum[0] / Steps,
-                MuscleGroup.Legs),
+                GroupKind.Legs),
             Fmt(Body.ReserveArmsPct.Value, "0.0"),
             TimelineTable.WattsAgainstLine(_watchWattsSum[1] / Steps,
-                MuscleGroup.Arms),
+                GroupKind.Arms),
             Fmt(Body.ReserveTrunkPct.Value, "0.0"),
             TimelineTable.WattsAgainstLine(_watchWattsSum[2] / Steps,
-                MuscleGroup.Trunk),
+                GroupKind.Trunk),
             Fmt(Body.StrengthLegsPct.Value, "0.0"),
             CappedCount() > 0 ? CappedCount().ToString() : "—",
         };
@@ -343,7 +343,7 @@ public sealed class BenchSession
             Asleep = Intent.Asleep,
             Notes = string.Join("; ", PendingNotes),
             EndGlycogenPct = Body.GlycogenStorePct.Value,
-            EndCeilingPct = Energy.CeilingPctFor(Body, MuscleGroup.Legs).Value,
+            EndCeilingPct = Energy.CeilingPctFor(Body, GroupKind.Legs).Value,
             EndEimdPct = Body.EimdPct.Value,
             EndLegsPct = Body.ReserveLegsPct.Value,
             EndArmsPct = Body.ReserveArmsPct.Value,
@@ -388,7 +388,7 @@ public sealed class BenchSession
                 "jump — 5% off the legs' tank."));
             return null;
         }
-        if (Body.ExhaustedOf(MuscleGroup.Legs))
+        if (Body.ExhaustedOf(GroupKind.Legs))
             return "no jump — the legs are exhausted.";
         if (Body.GlycogenStorePct <= Energy.BonkFloorPct)
             return "no jump — out of fuel.";
@@ -446,8 +446,8 @@ public sealed class BenchSession
                     Intent.LoadKg, MikeSurvival.Model.GradePct.Pct(Intent.GradePct),
                     Body.EimdPct,
                     TerrainFrac(), Energy.WattsAtReserve(Body,
-                        MuscleGroup.Legs, Clock.DayHours),
-                    MuscleGroup.Legs).Value * 3.6;
+                        GroupKind.Legs, Clock.DayHours),
+                    GroupKind.Legs).Value * 3.6;
                 PaceText = $"{Fmt(CreditedKmh, "0.0")} km/h — the cap is " +
                     $"holding it here (the legs' line supports " +
                     $"{Fmt(SustainableKmh, "0.0")})";
@@ -465,27 +465,27 @@ public sealed class BenchSession
         Out.AppendLine(LeftRight(
             $"  fuel    glycogen {Fmt(Body.GlycogenStorePct.Value, "0.0")}% — {FedText}",
             $"tank ceiling " +
-            $"{Fmt(Energy.CeilingPctFor(Body, MuscleGroup.Legs).Value, "0.0")}% " +
+            $"{Fmt(Energy.CeilingPctFor(Body, GroupKind.Legs).Value, "0.0")}% " +
             $"(bonk floor {Fmt(Energy.BonkFloorPct.Value, "0")}%)"));
         string DamageText = Body.EimdPct.Value > 0.05
             ? $"eimd {Fmt(Body.EimdPct.Value, "0.0")} — " +
               $"{PlainWords.Soreness(Body.EimdPct)}"
             : "none — eimd 0%";
         Out.AppendLine(LeftRight($"  damage  {DamageText}",
-            Energy.BodyNoteOf(Body, MuscleGroup.Legs)));
+            Body.Legs.BodyNote));
 
         Out.AppendLine();
         Out.AppendLine("  group   tank    watts/line     usable   strength   note");
-        foreach (MuscleGroup Group in BodyState.AllGroups)
+        foreach (MuscleGroup Group in Body.Groups)
         {
-            string Name = Group.ToString().ToLowerInvariant();
+            string Name = Group.Kind.ToString().ToLowerInvariant();
             Out.AppendLine(Formatted(
-                $"  {Name,-5}   {Body.ReservePctOf(Group).Value,3:0}%    " +
-                $"{_lastTickWatts[(int)Group],5:0} / " +
-                $"{Energy.GroupLineWatts[Group].Value,5:0} W   " +
-                $"{Body.UsableReservePct(Group).Value,3:0}%    " +
-                $"{Body.StrengthPctOf(Group).Value,5:0}%    " +
-                Energy.BodyNoteOf(Body, Group)));
+                $"  {Name,-5}   {Group.ReservePct.Value,3:0}%    " +
+                $"{_lastTickWatts[(int)Group.Kind],5:0} / " +
+                $"{Energy.GroupLineWatts[Group.Kind].Value,5:0} W   " +
+                $"{Body.UsableReservePct(Group.Kind).Value,3:0}%    " +
+                $"{Group.StrengthPct.Value,5:0}%    " +
+                Group.BodyNote));
         }
 
         Out.AppendLine();
@@ -553,8 +553,8 @@ public sealed class BenchSession
         SpeedMps SpeedMps = SpeedMps.Create(Meter.Create(Kmh / 3.6), Second.Create(1.0));
         SpeedMps SustainableMps = Energy.SpeedSustainableMps(Intent.LoadKg,
             MikeSurvival.Model.GradePct.Pct(Intent.GradePct), Body.EimdPct, TerrainFrac(),
-            Energy.WattsAtReserve(Body, MuscleGroup.Legs, Clock.DayHours),
-            MuscleGroup.Legs);
+            Energy.WattsAtReserve(Body, GroupKind.Legs, Clock.DayHours),
+            GroupKind.Legs);
         var Out = new System.Text.StringBuilder();
         if (Intent.PackKg > 0.0
             && Energy.IsRefusedForForce(Body, ActKind.LoadedMarch))
@@ -570,11 +570,11 @@ public sealed class BenchSession
                 Energy.UsedW(Intent.LoadKg, SpeedMps,
                     MikeSurvival.Model.GradePct.Pct(Intent.GradePct),
                     Body.EimdPct, TerrainFrac()), ActClass.Locomotion)[0].Value
-                - Energy.WattsAtReserve(Body, MuscleGroup.Legs, Clock.DayHours).Value;
+                - Energy.WattsAtReserve(Body, GroupKind.Legs, Clock.DayHours).Value;
             if (SurplusWatts > 0.0)
             {
-                double TankJoules = Energy.TankJ[MuscleGroup.Legs].Value
-                    * Body.UsableReservePct(MuscleGroup.Legs).Value / 100.0;
+                double TankJoules = Energy.TankJ[GroupKind.Legs].Value
+                    * Body.UsableReservePct(GroupKind.Legs).Value / 100.0;
                 double Minutes = TankJoules / SurplusWatts / 60.0;
                 Out.Append(
                     $" At that pace the legs' tank runs to the " +
@@ -609,11 +609,11 @@ public sealed class BenchSession
 
     public string CanJump()
     {
-        if (Body.ExhaustedOf(MuscleGroup.Legs))
+        if (Body.ExhaustedOf(GroupKind.Legs))
             return "no jump — the legs are exhausted.";
         if (Body.GlycogenStorePct <= Energy.BonkFloorPct)
             return "no jump — out of fuel.";
-        if (Body.UsableReservePct(MuscleGroup.Legs).Value - Energy.JumpDrainPct.Value
+        if (Body.UsableReservePct(GroupKind.Legs).Value - Energy.JumpDrainPct.Value
             <= Energy.ExhaustionEntryPct.Value)
             return "no jump — the jump would take the legs' usable reserve " +
                 $"past the {Energy.ExhaustionEntryPct.Value:0}% floor.";

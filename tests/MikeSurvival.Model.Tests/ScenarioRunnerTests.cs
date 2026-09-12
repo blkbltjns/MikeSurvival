@@ -24,8 +24,8 @@ public class ScenarioRunnerTests
         Sample first = samples.At(0.0);
         Assert.Equal(samples[0].ElapsedSec, first.ElapsedSec, 6);
         Assert.Equal(samples[0].TodHours, first.TodHours, 6);
-        Assert.Equal(samples[0].Snap.ReservePerGroupPct[(int)MuscleGroup.Legs].Value,
-            first.Snap.ReservePerGroupPct[(int)MuscleGroup.Legs].Value, 6);
+        Assert.Equal(samples[0].Snap.ReservePerGroupPct[(int)GroupKind.Legs].Value,
+            first.Snap.ReservePerGroupPct[(int)GroupKind.Legs].Value, 6);
     }
 
     [Fact]

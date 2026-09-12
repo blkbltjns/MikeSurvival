@@ -63,8 +63,8 @@ public class CarryCapTests
             HandCarryKg = TestValues.Kg(20.0),
             TodHours = clock.DayHours,
             DemandPerGroupPct = (
-                Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs),
-                Energy.BilledDemandPct(ActKind.OneHandCarry, MuscleGroup.Arms),
+                Energy.BilledDemandPct(ActKind.Walk, GroupKind.Legs),
+                Energy.BilledDemandPct(ActKind.OneHandCarry, GroupKind.Arms),
                 DemandPct.Zero),
         };
         WorldHours elapsedHours = clock.Advance(Second.Create(60.0));
@@ -110,9 +110,9 @@ public class CarryCapTests
         PowerW trunkShareWatts = Energy.WattsPerGroup(
             Energy.UsedW(TestValues.Kg(20.0), TestValues.Mps(1.1), GradePct.Pct(0.0),
                 EimdPct.Pct(0.0), 1.0),
-            ActClass.HandCarry)[(int)MuscleGroup.Trunk];
+            ActClass.HandCarry)[(int)GroupKind.Trunk];
         PowerW trunkLineWatts = Energy.GroupLineWattsNow(bodyState,
-            MuscleGroup.Trunk, TodHours.Hours(11.0));
+            GroupKind.Trunk, TodHours.Hours(11.0));
         Assert.True(trunkShareWatts.Value < trunkLineWatts.Value,
             $"the trunk's carry share {trunkShareWatts.Value:0} W meets its " +
             $"{trunkLineWatts.Value:0} W line at the carry's own pace");

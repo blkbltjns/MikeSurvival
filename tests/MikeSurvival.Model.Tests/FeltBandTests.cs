@@ -18,25 +18,25 @@ public class FeltBandTests
         // a distinct sore band for the post-heavy-day range 75-93, tired in
         // the middle, failing low. The legs' text is the graded self-report's
         // band; the grip and back texts are the body-part notes' band.
-        Assert.Equal(93.0, Energy.FeltBands[0].MinStrengthPct.Value);
-        Assert.Equal("fresh — could run", Energy.FeltBands[0].Legs);
-        Assert.Equal("fresh grip", Energy.FeltBands[0].Grip);
-        Assert.Equal("fresh back", Energy.FeltBands[0].Back);
+        Assert.Equal(93.0, MuscleGroup.FeltBands[0].MinStrengthPct.Value);
+        Assert.Equal("fresh — could run", MuscleGroup.FeltBands[0].Legs);
+        Assert.Equal("fresh grip", MuscleGroup.FeltBands[0].Grip);
+        Assert.Equal("fresh back", MuscleGroup.FeltBands[0].Back);
 
-        Assert.Equal(75.0, Energy.FeltBands[1].MinStrengthPct.Value);
-        Assert.Equal("sore — legs heavy", Energy.FeltBands[1].Legs);
-        Assert.Equal("sore grip", Energy.FeltBands[1].Grip);
-        Assert.Equal("sore back", Energy.FeltBands[1].Back);
+        Assert.Equal(75.0, MuscleGroup.FeltBands[1].MinStrengthPct.Value);
+        Assert.Equal("sore — legs heavy", MuscleGroup.FeltBands[1].Legs);
+        Assert.Equal("sore grip", MuscleGroup.FeltBands[1].Grip);
+        Assert.Equal("sore back", MuscleGroup.FeltBands[1].Back);
 
-        Assert.Equal(60.0, Energy.FeltBands[2].MinStrengthPct.Value);
-        Assert.Equal("tired — legs heavy", Energy.FeltBands[2].Legs);
-        Assert.Equal("tired grip", Energy.FeltBands[2].Grip);
-        Assert.Equal("tired back", Energy.FeltBands[2].Back);
+        Assert.Equal(60.0, MuscleGroup.FeltBands[2].MinStrengthPct.Value);
+        Assert.Equal("tired — legs heavy", MuscleGroup.FeltBands[2].Legs);
+        Assert.Equal("tired grip", MuscleGroup.FeltBands[2].Grip);
+        Assert.Equal("tired back", MuscleGroup.FeltBands[2].Back);
 
-        Assert.Equal(0.0, Energy.FeltBands[3].MinStrengthPct.Value);
-        Assert.Equal("failing — legs heavy and slow", Energy.FeltBands[3].Legs);
-        Assert.Equal("failing grip", Energy.FeltBands[3].Grip);
-        Assert.Equal("failing back", Energy.FeltBands[3].Back);
+        Assert.Equal(0.0, MuscleGroup.FeltBands[3].MinStrengthPct.Value);
+        Assert.Equal("failing — legs heavy and slow", MuscleGroup.FeltBands[3].Legs);
+        Assert.Equal("failing grip", MuscleGroup.FeltBands[3].Grip);
+        Assert.Equal("failing back", MuscleGroup.FeltBands[3].Back);
     }
 
     [Fact]
@@ -46,17 +46,17 @@ public class FeltBandTests
         // 75 is sore and 74.9 is not; 60 is tired and 59.9 is not. Every
         // renderer that maps strength to words goes through FeltBandOf, so
         // these edges pin the mapping everywhere narrative is generated.
-        Assert.Equal("fresh — could run", Energy.FeltBandOf(StrengthPct.Pct(100.0)).Legs);
-        Assert.Equal("fresh — could run", Energy.FeltBandOf(StrengthPct.Pct(93.0)).Legs);
-        Assert.Equal("sore — legs heavy", Energy.FeltBandOf(StrengthPct.Pct(92.999)).Legs);
-        Assert.Equal("sore — legs heavy", Energy.FeltBandOf(StrengthPct.Pct(85.0)).Legs);
-        Assert.Equal("sore — legs heavy", Energy.FeltBandOf(StrengthPct.Pct(75.0)).Legs);
-        Assert.Equal("tired — legs heavy", Energy.FeltBandOf(StrengthPct.Pct(74.999)).Legs);
-        Assert.Equal("tired — legs heavy", Energy.FeltBandOf(StrengthPct.Pct(65.0)).Legs);
-        Assert.Equal("tired — legs heavy", Energy.FeltBandOf(StrengthPct.Pct(60.0)).Legs);
-        Assert.Equal("failing — legs heavy and slow", Energy.FeltBandOf(StrengthPct.Pct(59.999)).Legs);
-        Assert.Equal("failing — legs heavy and slow", Energy.FeltBandOf(StrengthPct.Pct(0.0)).Legs);
-        Assert.Same(Energy.FeltBands[3], Energy.FeltBandOf(StrengthPct.Pct(-1.0)));
+        Assert.Equal("fresh — could run", MuscleGroup.FeltBandOf(StrengthPct.Pct(100.0)).Legs);
+        Assert.Equal("fresh — could run", MuscleGroup.FeltBandOf(StrengthPct.Pct(93.0)).Legs);
+        Assert.Equal("sore — legs heavy", MuscleGroup.FeltBandOf(StrengthPct.Pct(92.999)).Legs);
+        Assert.Equal("sore — legs heavy", MuscleGroup.FeltBandOf(StrengthPct.Pct(85.0)).Legs);
+        Assert.Equal("sore — legs heavy", MuscleGroup.FeltBandOf(StrengthPct.Pct(75.0)).Legs);
+        Assert.Equal("tired — legs heavy", MuscleGroup.FeltBandOf(StrengthPct.Pct(74.999)).Legs);
+        Assert.Equal("tired — legs heavy", MuscleGroup.FeltBandOf(StrengthPct.Pct(65.0)).Legs);
+        Assert.Equal("tired — legs heavy", MuscleGroup.FeltBandOf(StrengthPct.Pct(60.0)).Legs);
+        Assert.Equal("failing — legs heavy and slow", MuscleGroup.FeltBandOf(StrengthPct.Pct(59.999)).Legs);
+        Assert.Equal("failing — legs heavy and slow", MuscleGroup.FeltBandOf(StrengthPct.Pct(0.0)).Legs);
+        Assert.Same(MuscleGroup.FeltBands[3], MuscleGroup.FeltBandOf(StrengthPct.Pct(-1.0)));
     }
 
     [Fact]
@@ -68,13 +68,13 @@ public class FeltBandTests
         // "holding pace" and the sleep rows rendered "legs fine"; the
         // recalibration makes the prose track the number.
         Assert.Equal("fresh — could run",
-            Energy.FeltBandOf(StrengthPct.Pct(100.0)).Legs);   // day-1 morning, 100.0%
+            MuscleGroup.FeltBandOf(StrengthPct.Pct(100.0)).Legs);   // day-1 morning, 100.0%
         Assert.Equal("sore — legs heavy",
-            Energy.FeltBandOf(StrengthPct.Pct(81.7)).Legs);    // day-2 morning, 81.7%
+            MuscleGroup.FeltBandOf(StrengthPct.Pct(81.7)).Legs);    // day-2 morning, 81.7%
         Assert.Equal("tired — legs heavy",
-            Energy.FeltBandOf(StrengthPct.Pct(71.4)).Legs);    // day-3 morning, 71.4%
+            MuscleGroup.FeltBandOf(StrengthPct.Pct(71.4)).Legs);    // day-3 morning, 71.4%
         Assert.Equal("tired — legs heavy",
-            Energy.FeltBandOf(StrengthPct.Pct(65.6)).Legs);    // the morning after day 3, 65.6%
+            MuscleGroup.FeltBandOf(StrengthPct.Pct(65.6)).Legs);    // the morning after day 3, 65.6%
     }
 
     [Fact]
@@ -82,13 +82,13 @@ public class FeltBandTests
     {
         // One table for every felt word: the grip and back notes read the
         // same floors the legs' self-report does, named for the part.
-        Assert.Equal("fresh grip", Energy.BodyNoteOf(
-            new BodyState { StrengthArmsPct = StrengthPct.Pct(100.0) }, MuscleGroup.Arms));
-        Assert.Equal("sore back", Energy.BodyNoteOf(
-            new BodyState { StrengthTrunkPct = StrengthPct.Pct(80.0) }, MuscleGroup.Trunk));
-        Assert.Equal("tired grip", Energy.BodyNoteOf(
-            new BodyState { StrengthArmsPct = StrengthPct.Pct(65.0) }, MuscleGroup.Arms));
-        Assert.Equal("failing back", Energy.BodyNoteOf(
-            new BodyState { StrengthTrunkPct = StrengthPct.Pct(45.0) }, MuscleGroup.Trunk));
+        var arms = new BodyState { StrengthArmsPct = StrengthPct.Pct(100.0) };
+        var trunk = new BodyState { StrengthTrunkPct = StrengthPct.Pct(80.0) };
+        Assert.Equal("fresh grip", arms.Arms.BodyNote);
+        Assert.Equal("sore back", trunk.Trunk.BodyNote);
+        arms = new BodyState { StrengthArmsPct = StrengthPct.Pct(65.0) };
+        trunk = new BodyState { StrengthTrunkPct = StrengthPct.Pct(45.0) };
+        Assert.Equal("tired grip", arms.Arms.BodyNote);
+        Assert.Equal("failing back", trunk.Trunk.BodyNote);
     }
 }

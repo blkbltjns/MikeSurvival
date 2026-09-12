@@ -27,7 +27,7 @@ public class PaceCapTests
         // so the walk stays capped at what the refilling tank can hold instead
         // of jumping back to the asked pace.
         var bodyState = LatchedBodyState();
-        Assert.True(bodyState.PaceCapHeldOf(MuscleGroup.Legs),
+        Assert.True(bodyState.PaceCapHeldOf(GroupKind.Legs),
             "The sprint never armed the held cap.");
         var worldClock = new WorldClock(TodHours.Hours(6.0));
         var inp = new SimInputs { SpeedMps = TestValues.Mps(3.0), Surface = "grass" };
@@ -38,8 +38,8 @@ public class PaceCapTests
             WorldHours elapsedHours = worldClock.Advance(Second.Create(1.0));
             inp.TodHours = worldClock.DayHours;
             var snap = bodyState.Step(inp, elapsedHours);
-            if (!bodyState.ExhaustedOf(MuscleGroup.Legs)
-                && bodyState.PaceCapHeldOf(MuscleGroup.Legs)
+            if (!bodyState.ExhaustedOf(GroupKind.Legs)
+                && bodyState.PaceCapHeldOf(GroupKind.Legs)
                 && bodyState.ReserveLegsPct.Value > 10.0)
             {
                 Assert.True(snap.SpeedMps.Value < 3.0,
@@ -62,8 +62,8 @@ public class PaceCapTests
         var bodyState = LatchedBodyState();
         var worldClock = new WorldClock(TodHours.Hours(6.0));
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(), 2.0);
-        Assert.False(bodyState.PaceCapHeldOf(MuscleGroup.Legs));
-        Assert.False(bodyState.ExhaustedOf(MuscleGroup.Legs));
+        Assert.False(bodyState.PaceCapHeldOf(GroupKind.Legs));
+        Assert.False(bodyState.ExhaustedOf(GroupKind.Legs));
     }
 
     [Fact]
@@ -73,12 +73,12 @@ public class PaceCapTests
         // — the manual-exhaustion path — has no cap armed: the exhaustion flag
         // alone still stops movement at zero, and the held flag stays clear.
         var bodyState = new BodyState { ReserveLegsPct = ReservePct.Pct(5.0) };
-        bodyState.SetExhausted(MuscleGroup.Legs, true);
+        bodyState.SetExhausted(GroupKind.Legs, true);
         var worldClock = new WorldClock(TodHours.Hours(6.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(5.0), 1.0);
         Assert.Equal(0.0, samples[0].Snap.SpeedMps.Value, 6);
-        Assert.False(bodyState.PaceCapHeldOf(MuscleGroup.Legs),
+        Assert.False(bodyState.PaceCapHeldOf(GroupKind.Legs),
             "The gate never latched; the cap should not have armed itself.");
     }
 
@@ -87,7 +87,7 @@ public class PaceCapTests
     {
         var bodyState = LatchedBodyState();
         var restored = BodyState.FromDictionary(bodyState.ToDictionary());
-        Assert.True(restored.PaceCapHeldOf(MuscleGroup.Legs));
+        Assert.True(restored.PaceCapHeldOf(GroupKind.Legs));
         Assert.Equal(bodyState.ReserveLegsPct.Value, restored.ReserveLegsPct.Value, 6);
     }
 
@@ -112,7 +112,7 @@ public class PaceCapTests
         var days = new List<MarchDayResult>();
         var carryAfterWater = new double[3];
         DemandPct waterDemand = Energy.BilledDemandPct(ActKind.OneHandCarry,
-            MuscleGroup.Arms);
+            GroupKind.Arms);
         for (int day = 0; day < 3; day++)
         {
             double marchKm = 0.0;
@@ -129,16 +129,16 @@ public class PaceCapTests
                     LoadKg = TestValues.Kg(16.0),
                     TodHours = worldClock.DayHours,
                     DemandPerGroupPct = (
-                        Energy.BilledDemandPct(ActKind.LoadedMarch, MuscleGroup.Legs),
+                        Energy.BilledDemandPct(ActKind.LoadedMarch, GroupKind.Legs),
                         DemandPct.Zero,
-                        Energy.BilledDemandPct(ActKind.LoadedCarriage, MuscleGroup.Trunk)),
+                        Energy.BilledDemandPct(ActKind.LoadedCarriage, GroupKind.Trunk)),
                 };
                 WorldHours elapsedHours = worldClock.Advance(Second.Create(60.0));
                 inp.TodHours = worldClock.DayHours;
                 var snap = bodyState.Step(inp, elapsedHours);
                 marchKm += snap.SpeedMps.Value * elapsedHours.Value * 3600.0 / 1000.0;
                 paces.Add(snap.SpeedMps.Value * 3.6);
-                if (bodyState.ExhaustedOf(MuscleGroup.Legs)) latched = true;
+                if (bodyState.ExhaustedOf(GroupKind.Legs)) latched = true;
                 if (latched && bodyState.ReserveLegsPct.Value > 10.0)
                     refilledPastLatch = true;
                 if (refilledPastLatch)
@@ -169,7 +169,7 @@ public class PaceCapTests
                     HandCarryKg = TestValues.Kg(20.0),
                     TodHours = worldClock.DayHours,
                     DemandPerGroupPct = (
-                        Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs),
+                        Energy.BilledDemandPct(ActKind.Walk, GroupKind.Legs),
                         waterDemand, DemandPct.Zero),
                 };
                 WorldHours elapsedHours = worldClock.Advance(Second.Create(1.0));

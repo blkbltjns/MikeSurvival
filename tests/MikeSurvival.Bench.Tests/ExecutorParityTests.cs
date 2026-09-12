@@ -51,10 +51,10 @@ public class ExecutorParityTests
                 EnergyFrac = EnergyFrac.Full,
                 DemandPerGroupPct = (
                     Energy.BilledDemandPct(ActKind.LoadedMarch,
-                        MuscleGroup.Legs),
+                        GroupKind.Legs),
                     DemandPct.Zero,
                     Energy.BilledDemandPct(ActKind.LoadedCarriage,
-                        MuscleGroup.Trunk)),
+                        GroupKind.Trunk)),
             };
             WorldHours ElapsedHours = DirectClock.Advance(Second.Create(60.0));
             Inputs.TodHours = DirectClock.DayHours;

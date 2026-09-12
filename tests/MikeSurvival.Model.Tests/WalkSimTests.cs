@@ -69,7 +69,7 @@ public class WalkSimTests
             $"the drain step left the legs at {drainedPct}");
         Assert.True(sim.Latest.LegsPct > drainedPct + 30.0,
             $"legs tank {drainedPct} -> {sim.Latest.LegsPct} after 30 min standing");
-        Assert.False(sim.Body.ExhaustedOf(MuscleGroup.Legs));
+        Assert.False(sim.Body.ExhaustedOf(GroupKind.Legs));
     }
 
     [Fact]
@@ -136,7 +136,7 @@ public class WalkSimTests
         Assert.Equal("walking", snap.Doing);
         Assert.Equal(PacePresetsMps.Brisk * 3.6, snap.SpeedKph, 6);
         Assert.Equal(sim.Body.GlycogenStorePct.Value, snap.GlycogenPct, 6);
-        Assert.Equal(Energy.CeilingPctFor(sim.Body, MuscleGroup.Legs).Value,
+        Assert.Equal(Energy.CeilingPctFor(sim.Body, GroupKind.Legs).Value,
             snap.CeilingPct, 6);
         Assert.Equal(sim.Body.EimdPct.Value, snap.EimdPct, 6);
         Assert.Equal(sim.Body.ReserveLegsPct.Value, snap.LegsPct, 6);
@@ -150,9 +150,9 @@ public class WalkSimTests
         Assert.Equal(ExpectedWatts[0].Value, snap.LegsWatts, 6);
         Assert.Equal(ExpectedWatts[1].Value, snap.ArmsWatts, 6);
         Assert.Equal(ExpectedWatts[2].Value, snap.TrunkWatts, 6);
-        Assert.Equal(Energy.GroupLineWatts[MuscleGroup.Legs].Value, snap.LegsLineWatts, 6);
-        Assert.Equal(Energy.GroupLineWatts[MuscleGroup.Arms].Value, snap.ArmsLineWatts, 6);
-        Assert.Equal(Energy.GroupLineWatts[MuscleGroup.Trunk].Value, snap.TrunkLineWatts, 6);
+        Assert.Equal(Energy.GroupLineWatts[GroupKind.Legs].Value, snap.LegsLineWatts, 6);
+        Assert.Equal(Energy.GroupLineWatts[GroupKind.Arms].Value, snap.ArmsLineWatts, 6);
+        Assert.Equal(Energy.GroupLineWatts[GroupKind.Trunk].Value, snap.TrunkLineWatts, 6);
         Assert.Equal(0, snap.CappedCount);
         Assert.Equal(0.0, snap.GradePct, 6);
         Assert.Equal(PacePresetsMps.Brisk, snap.TargetSpeedMps, 6);

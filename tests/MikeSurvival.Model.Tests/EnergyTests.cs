@@ -157,10 +157,10 @@ public class LocomotionTests
     {
         // The cap is solved against the named group's line, so it brackets
         // that line divided by the group's share of the effort.
-        double legsLineWatts = Energy.GroupLineWatts[MuscleGroup.Legs].Value;
+        double legsLineWatts = Energy.GroupLineWatts[GroupKind.Legs].Value;
         SpeedMps SpeedMps = Energy.SpeedSustainableMps(TestValues.Kg(0.0),
             GradePct.Pct(0.0), EimdPct.Pct(0.0), 1.0,
-            Energy.GroupLineWatts[MuscleGroup.Legs], MuscleGroup.Legs);
+            Energy.GroupLineWatts[GroupKind.Legs], GroupKind.Legs);
         Assert.True(0.85 * Energy.UsedW(TestValues.Kg(0.0), SpeedMps,
                 GradePct.Pct(0.0), EimdPct.Pct(0.0), 1.0).Value
             <= legsLineWatts + 1e-6);
@@ -190,7 +190,7 @@ public class ReserveTests
 
         double legsWatts = 0.85 * samples[0].Snap.EffortWatts.Value;
         double legsLineWatts = Energy.GroupLineWattsNow(bodyState,
-            MuscleGroup.Legs, TodHours.Hours(12.0)).Value;
+            GroupKind.Legs, TodHours.Hours(12.0)).Value;
         double pctPerSec = 100.0 * (legsWatts - legsLineWatts) / 13000.0;
         Assert.InRange(pctPerSec, 2.86, 2.89);
 
@@ -225,7 +225,7 @@ public class ReserveTests
         Assert.All(samples, s =>
         {
             // The tank never passes its ceiling and never goes below the floor.
-            Assert.InRange(s.Snap.ReservePerGroupPct[(int)MuscleGroup.Legs].Value,
+            Assert.InRange(s.Snap.ReservePerGroupPct[(int)GroupKind.Legs].Value,
                 Energy.ExhaustionEntryPct.Value - 0.01,
                 Energy.MaxCapacityFedPct.Value + 0.01);
             // Exhausted means capped: the demand drops below the 4.5 m/s asked
@@ -276,7 +276,7 @@ public class ReserveTests
             // is under the 3.0 m/s that was asked for.
             double legsShareWatts = 0.85 * s.Snap.EffortWatts.Value;
             double legsLineWatts = Energy.GroupLineWattsNow(bodyState,
-                MuscleGroup.Legs, TodHours.Hours(s.TodHours)).Value;
+                GroupKind.Legs, TodHours.Hours(s.TodHours)).Value;
             Assert.True(legsShareWatts <= legsLineWatts + 1.0);
             Assert.True(s.Snap.SpeedMps.Value < 3.0);
         });
@@ -482,17 +482,17 @@ public class CeilingTests
             GlycogenStorePct = GlycogenPct.Pct(50.0),
             EimdPct = EimdPct.Pct(0.0),
         };
-        Assert.InRange(Energy.CeilingPctFor(bodyState, MuscleGroup.Legs).Value,
+        Assert.InRange(Energy.CeilingPctFor(bodyState, GroupKind.Legs).Value,
             50.0 - 0.001, 50.0 + 0.001);
         bodyState.EimdPct = EimdPct.Pct(20.0); // damage multiplier 0.9
-        Assert.InRange(Energy.CeilingPctFor(bodyState, MuscleGroup.Legs).Value,
+        Assert.InRange(Energy.CeilingPctFor(bodyState, GroupKind.Legs).Value,
             45.0 - 0.001, 45.0 + 0.001);
         bodyState.GlycogenStorePct = GlycogenPct.Pct(10.0);
         bodyState.EimdPct = EimdPct.Pct(0.0);   // floored at the bonk floor
-        Assert.InRange(Energy.CeilingPctFor(bodyState, MuscleGroup.Legs).Value,
+        Assert.InRange(Energy.CeilingPctFor(bodyState, GroupKind.Legs).Value,
             20.0 - 0.001, 20.0 + 0.001);
         bodyState.GlycogenStorePct = GlycogenPct.Pct(100.0); // capped by max capacity
-        Assert.InRange(Energy.CeilingPctFor(bodyState, MuscleGroup.Legs).Value,
+        Assert.InRange(Energy.CeilingPctFor(bodyState, GroupKind.Legs).Value,
             87.0 - 0.001, 87.0 + 0.001);
     }
 
@@ -552,16 +552,16 @@ public class PersistenceTests
             EimdPct = EimdPct.Pct(6.5),
             Exhausted = true,
         };
-        bodyState.ReserveRefillFastPctOf(MuscleGroup.Legs, ReservePct.Pct(2.0));
-        bodyState.ReserveRefillSlowPctOf(MuscleGroup.Legs, ReservePct.Pct(9.1));
+        bodyState.ReserveRefillFastPctOf(GroupKind.Legs, ReservePct.Pct(2.0));
+        bodyState.ReserveRefillSlowPctOf(GroupKind.Legs, ReservePct.Pct(9.1));
         var restored = BodyState.FromDictionary(bodyState.ToDictionary());
         Assert.Equal(bodyState.ReservePct.Value, restored.ReservePct.Value);
         Assert.Equal(bodyState.GlycogenStorePct.Value, restored.GlycogenStorePct.Value);
         Assert.Equal(bodyState.EimdPct.Value, restored.EimdPct.Value);
-        Assert.Equal(bodyState.ReserveRefillFastPctOf(MuscleGroup.Legs).Value,
-            restored.ReserveRefillFastPctOf(MuscleGroup.Legs).Value);
-        Assert.Equal(bodyState.ReserveRefillSlowPctOf(MuscleGroup.Legs).Value,
-            restored.ReserveRefillSlowPctOf(MuscleGroup.Legs).Value);
+        Assert.Equal(bodyState.ReserveRefillFastPctOf(GroupKind.Legs).Value,
+            restored.ReserveRefillFastPctOf(GroupKind.Legs).Value);
+        Assert.Equal(bodyState.ReserveRefillSlowPctOf(GroupKind.Legs).Value,
+            restored.ReserveRefillSlowPctOf(GroupKind.Legs).Value);
         Assert.Equal(bodyState.Exhausted, restored.Exhausted);
     }
 

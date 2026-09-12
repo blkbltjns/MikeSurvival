@@ -17,17 +17,17 @@ public sealed record BenchEvent(string TimeLabel, string Text)
 /// held below the pace asked for, and muscle damage accruing on a descent.</summary>
 public static class BenchEvents
 {
-    private static string GroupWord(MuscleGroup Group) => Group switch
+    private static string GroupWord(GroupKind Group) => Group switch
     {
-        MuscleGroup.Arms => "arms",
-        MuscleGroup.Trunk => "trunk",
+        GroupKind.Arms => "arms",
+        GroupKind.Trunk => "trunk",
         _ => "legs",
     };
 
-    private static string GroupPossessive(MuscleGroup Group) => Group switch
+    private static string GroupPossessive(GroupKind Group) => Group switch
     {
-        MuscleGroup.Arms => "arms'",
-        MuscleGroup.Trunk => "trunk'",
+        GroupKind.Arms => "arms'",
+        GroupKind.Trunk => "trunk'",
         _ => "legs'",
     };
 
@@ -41,7 +41,7 @@ public static class BenchEvents
     {
         var Events = new List<BenchEvent>();
 
-        foreach (MuscleGroup Group in BodyState.AllGroups)
+        foreach (GroupKind Group in BodyState.AllGroups)
         {
             bool WasExhausted = Prev.ExhaustedOf(Group);
             bool IsExhausted = Body.ExhaustedOf(Group);

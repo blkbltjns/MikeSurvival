@@ -105,14 +105,14 @@ public sealed class BenchIntent
                 // The harness march-day mapping: the loaded march on the legs,
                 // the pack's carriage on the trunk.
                 LegDemandPct = Energy.BilledDemandPct(
-                    ActKind.LoadedMarch, MuscleGroup.Legs);
+                    ActKind.LoadedMarch, GroupKind.Legs);
                 TrunkDemandPct = Energy.BilledDemandPct(
-                    ActKind.LoadedCarriage, MuscleGroup.Trunk);
+                    ActKind.LoadedCarriage, GroupKind.Trunk);
             }
             else
             {
                 LegDemandPct = Energy.BilledDemandPct(
-                    ActKind.Walk, MuscleGroup.Legs,
+                    ActKind.Walk, GroupKind.Legs,
                     MikeSurvival.Model.GradePct.Pct(GradePct));
             }
         }
@@ -121,7 +121,7 @@ public sealed class BenchIntent
             // The can in the hand bills the one-hand carry whether moving or
             // standing — a sustained hold.
             ArmDemandPct = Energy.BilledDemandPct(
-                ActKind.OneHandCarry, MuscleGroup.Arms);
+                ActKind.OneHandCarry, GroupKind.Arms);
         }
         return new SimInputs
         {

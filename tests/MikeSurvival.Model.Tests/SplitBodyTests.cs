@@ -26,21 +26,21 @@ public class SplitBodyTests
     public void EachGroupHasItsOwnTank()
     {
         var bodyState = new BodyState();
-        Assert.Equal(LegsTankJ, Energy.TankJ[MuscleGroup.Legs].Value);
-        Assert.Equal(ArmsTankJ, Energy.TankJ[MuscleGroup.Arms].Value);
-        Assert.Equal(TrunkTankJ, Energy.TankJ[MuscleGroup.Trunk].Value);
+        Assert.Equal(LegsTankJ, Energy.TankJ[GroupKind.Legs].Value);
+        Assert.Equal(ArmsTankJ, Energy.TankJ[GroupKind.Arms].Value);
+        Assert.Equal(TrunkTankJ, Energy.TankJ[GroupKind.Trunk].Value);
         Assert.Equal(LegsTankJ + ArmsTankJ + TrunkTankJ,
-            Energy.TankJ[MuscleGroup.Legs].Value + Energy.TankJ[MuscleGroup.Arms].Value
-            + Energy.TankJ[MuscleGroup.Trunk].Value);
+            Energy.TankJ[GroupKind.Legs].Value + Energy.TankJ[GroupKind.Arms].Value
+            + Energy.TankJ[GroupKind.Trunk].Value);
     }
 
     [Fact]
     public void EachGroupHasItsOwnLine()
     {
         Assert.Equal(Energy.CriticalPowerFreshWatts,
-            Energy.GroupLineWatts[MuscleGroup.Legs]);
-        Assert.Equal(100.0, Energy.GroupLineWatts[MuscleGroup.Arms].Value);
-        Assert.Equal(210.0, Energy.GroupLineWatts[MuscleGroup.Trunk].Value);
+            Energy.GroupLineWatts[GroupKind.Legs]);
+        Assert.Equal(100.0, Energy.GroupLineWatts[GroupKind.Arms].Value);
+        Assert.Equal(210.0, Energy.GroupLineWatts[GroupKind.Trunk].Value);
     }
 
     // --- the watt split
@@ -51,24 +51,24 @@ public class SplitBodyTests
         PowerW watts = PowerW.FromRaw(1000.0);
 
         PowerW[] legs = Energy.WattsPerGroup(watts, ActClass.Locomotion);
-        Assert.Equal(850.0, legs[(int)MuscleGroup.Legs].Value, 6);
-        Assert.Equal(50.0, legs[(int)MuscleGroup.Arms].Value, 6);
-        Assert.Equal(100.0, legs[(int)MuscleGroup.Trunk].Value, 6);
+        Assert.Equal(850.0, legs[(int)GroupKind.Legs].Value, 6);
+        Assert.Equal(50.0, legs[(int)GroupKind.Arms].Value, 6);
+        Assert.Equal(100.0, legs[(int)GroupKind.Trunk].Value, 6);
 
         PowerW[] hauling = Energy.WattsPerGroup(watts, ActClass.Hauling);
-        Assert.Equal(450.0, hauling[(int)MuscleGroup.Legs].Value, 6);
-        Assert.Equal(300.0, hauling[(int)MuscleGroup.Arms].Value, 6);
-        Assert.Equal(250.0, hauling[(int)MuscleGroup.Trunk].Value, 6);
+        Assert.Equal(450.0, hauling[(int)GroupKind.Legs].Value, 6);
+        Assert.Equal(300.0, hauling[(int)GroupKind.Arms].Value, 6);
+        Assert.Equal(250.0, hauling[(int)GroupKind.Trunk].Value, 6);
 
         PowerW[] carrying = Energy.WattsPerGroup(watts, ActClass.HandCarry);
-        Assert.Equal(550.0, carrying[(int)MuscleGroup.Legs].Value, 6);
-        Assert.Equal(200.0, carrying[(int)MuscleGroup.Arms].Value, 6);
-        Assert.Equal(250.0, carrying[(int)MuscleGroup.Trunk].Value, 6);
+        Assert.Equal(550.0, carrying[(int)GroupKind.Legs].Value, 6);
+        Assert.Equal(200.0, carrying[(int)GroupKind.Arms].Value, 6);
+        Assert.Equal(250.0, carrying[(int)GroupKind.Trunk].Value, 6);
 
         PowerW[] combat = Energy.WattsPerGroup(watts, ActClass.Combat);
-        Assert.Equal(400.0, combat[(int)MuscleGroup.Legs].Value, 6);
-        Assert.Equal(350.0, combat[(int)MuscleGroup.Arms].Value, 6);
-        Assert.Equal(250.0, combat[(int)MuscleGroup.Trunk].Value, 6);
+        Assert.Equal(400.0, combat[(int)GroupKind.Legs].Value, 6);
+        Assert.Equal(350.0, combat[(int)GroupKind.Arms].Value, 6);
+        Assert.Equal(250.0, combat[(int)GroupKind.Trunk].Value, 6);
     }
 
     [Fact]
@@ -79,8 +79,8 @@ public class SplitBodyTests
         foreach (ActClass ActClassValue in new[] { ActClass.Locomotion, ActClass.Hauling, ActClass.HandCarry, ActClass.Combat })
         {
             PowerW[] legs = Energy.WattsPerGroup(PowerW.FromRaw(1416.0), ActClassValue);
-            double total = legs[(int)MuscleGroup.Legs].Value + legs[(int)MuscleGroup.Arms].Value
-                + legs[(int)MuscleGroup.Trunk].Value;
+            double total = legs[(int)GroupKind.Legs].Value + legs[(int)GroupKind.Arms].Value
+                + legs[(int)GroupKind.Trunk].Value;
             Assert.Equal(1416.0, total, 6);
         }
     }
@@ -118,11 +118,11 @@ public class SplitBodyTests
             Scenarios.Sprinting(), 10.0);
 
         double legsLineWatts = Energy.GroupLineWattsNow(bodyState,
-            MuscleGroup.Legs, TodHours.Hours(12.0)).Value;
+            GroupKind.Legs, TodHours.Hours(12.0)).Value;
         double legsWatts = 0.85 * samples[0].Snap.EffortWatts.Value;
         double expectedPctPerSec = 100.0 * (legsWatts - legsLineWatts) / LegsTankJ;
 
-        Assert.True(samples[0].Snap.DrainedBy[MuscleGroup.Legs]);
+        Assert.True(samples[0].Snap.DrainedBy[GroupKind.Legs]);
         Assert.InRange(expectedPctPerSec, 2.86, 2.89);
 
         // The tanks start at the fed ceiling, 87, and at 10 s the legs have
@@ -157,10 +157,10 @@ public class SplitBodyTests
             (secElapsed, clock) => new SimInputs { Combat = true }, 10.0);
 
         double armsWatts = 0.35 * Energy.Vo2maxWatts.Value * Energy.CombatIntensityFrac;
-        double armsSurplusWatts = armsWatts - Energy.GroupLineWatts[MuscleGroup.Arms].Value;
+        double armsSurplusWatts = armsWatts - Energy.GroupLineWatts[GroupKind.Arms].Value;
         double expectedPctPerSec = 100.0 * armsSurplusWatts / ArmsTankJ;
 
-        Assert.True(samples[0].Snap.DrainedBy[MuscleGroup.Arms]);
+        Assert.True(samples[0].Snap.DrainedBy[GroupKind.Arms]);
         Assert.InRange(expectedPctPerSec, 4.14, 4.16);
         Assert.InRange(bodyState.ReserveArmsPct.Value, 87.0 - 41.5 - 1.0,
             87.0 - 41.5 + 1.0);
@@ -179,9 +179,9 @@ public class SplitBodyTests
             GlycogenStorePct = GlycogenPct.Pct(60.0),
             EimdPct = EimdPct.Pct(20.0),
         };
-        Assert.Equal(54.0, Energy.CeilingPctFor(bodyState, MuscleGroup.Legs).Value, 3);
-        Assert.Equal(60.0, Energy.CeilingPctFor(bodyState, MuscleGroup.Arms).Value, 3);
-        Assert.Equal(60.0, Energy.CeilingPctFor(bodyState, MuscleGroup.Trunk).Value, 3);
+        Assert.Equal(54.0, Energy.CeilingPctFor(bodyState, GroupKind.Legs).Value, 3);
+        Assert.Equal(60.0, Energy.CeilingPctFor(bodyState, GroupKind.Arms).Value, 3);
+        Assert.Equal(60.0, Energy.CeilingPctFor(bodyState, GroupKind.Trunk).Value, 3);
     }
 
     [Fact]
@@ -193,7 +193,7 @@ public class SplitBodyTests
             GlycogenStorePct = GlycogenPct.Pct(100.0),
             EimdPct = EimdPct.Pct(20.0),
         };
-        Assert.Equal(87.0, Energy.CeilingPctFor(bodyState, MuscleGroup.Legs).Value, 3);
+        Assert.Equal(87.0, Energy.CeilingPctFor(bodyState, GroupKind.Legs).Value, 3);
     }
 
     // --- exhaustion, per group
@@ -219,13 +219,13 @@ public class SplitBodyTests
         // at the cap is the line divided by 0.85.
         SpeedMps capSpeed = Energy.SpeedSustainableMps(TestValues.Kg(0.0),
             GradePct.Pct(0.0), EimdPct.Pct(0.0), 1.0,
-            Energy.CriticalPowerFreshWatts, MuscleGroup.Legs);
+            Energy.CriticalPowerFreshWatts, GroupKind.Legs);
         double wattsAtCap = Energy.UsedW(TestValues.Kg(0.0), capSpeed,
             GradePct.Pct(0.0), EimdPct.Pct(0.0), 1.0).Value;
         double wattsAboveCap = Energy.UsedW(TestValues.Kg(0.0),
             TestValues.Mps(capSpeed.Value + 0.01), GradePct.Pct(0.0),
             EimdPct.Pct(0.0), 1.0).Value;
-        double legsLineWatts = Energy.GroupLineWatts[MuscleGroup.Legs].Value;
+        double legsLineWatts = Energy.GroupLineWatts[GroupKind.Legs].Value;
         Assert.True(0.85 * wattsAtCap <= legsLineWatts + 1e-6);
         Assert.True(0.85 * wattsAboveCap > legsLineWatts);
     }
@@ -238,14 +238,14 @@ public class SplitBodyTests
         // A group at its 2% trigger reduces the others by 38% of its weight:
         // legs 1.0, trunk 0.6, arms 0.4.
         var legsDrained = new BodyState { ReserveLegsPct = ReservePct.Pct(1.5) };
-        Assert.Equal(0.38, legsDrained.CouplingPenaltyFrac(MuscleGroup.Arms).Value, 6);
-        Assert.Equal(0.38, legsDrained.CouplingPenaltyFrac(MuscleGroup.Trunk).Value, 6);
+        Assert.Equal(0.38, legsDrained.CouplingPenaltyFrac(GroupKind.Arms).Value, 6);
+        Assert.Equal(0.38, legsDrained.CouplingPenaltyFrac(GroupKind.Trunk).Value, 6);
 
         var trunkDrained = new BodyState { ReserveTrunkPct = ReservePct.Pct(1.5) };
-        Assert.Equal(0.38 * 0.6, trunkDrained.CouplingPenaltyFrac(MuscleGroup.Legs).Value, 6);
+        Assert.Equal(0.38 * 0.6, trunkDrained.CouplingPenaltyFrac(GroupKind.Legs).Value, 6);
 
         var armsDrained = new BodyState { ReserveArmsPct = ReservePct.Pct(1.5) };
-        Assert.Equal(0.38 * 0.4, armsDrained.CouplingPenaltyFrac(MuscleGroup.Legs).Value, 6);
+        Assert.Equal(0.38 * 0.4, armsDrained.CouplingPenaltyFrac(GroupKind.Legs).Value, 6);
     }
 
     [Fact]
@@ -253,7 +253,7 @@ public class SplitBodyTests
     {
         // The trigger is a tank at 2% or a strength at 10.
         var weak = new BodyState { StrengthLegsPct = StrengthPct.Pct(9.0) };
-        Assert.Equal(0.38, weak.CouplingPenaltyFrac(MuscleGroup.Arms).Value, 6);
+        Assert.Equal(0.38, weak.CouplingPenaltyFrac(GroupKind.Arms).Value, 6);
     }
 
     [Fact]
@@ -262,12 +262,12 @@ public class SplitBodyTests
         // Arms are the lightest group at 0.4, so their fatigue costs the legs
         // 15.2% of usable reserve rather than the 38% a drained leg costs.
         var armsDrained = new BodyState { ReserveArmsPct = ReservePct.Pct(1.5) };
-        Assert.Equal(0.0, armsDrained.CouplingPenaltyFrac(MuscleGroup.Arms).Value, 6);
+        Assert.Equal(0.0, armsDrained.CouplingPenaltyFrac(GroupKind.Arms).Value, 6);
         Assert.Equal(0.38 * 0.4,
-            armsDrained.CouplingPenaltyFrac(MuscleGroup.Legs).Value, 6);
+            armsDrained.CouplingPenaltyFrac(GroupKind.Legs).Value, 6);
 
         var legsDrained = new BodyState { ReserveLegsPct = ReservePct.Pct(1.5) };
-        Assert.Equal(0.38, legsDrained.CouplingPenaltyFrac(MuscleGroup.Arms).Value, 6);
+        Assert.Equal(0.38, legsDrained.CouplingPenaltyFrac(GroupKind.Arms).Value, 6);
     }
 
     [Fact]
@@ -294,19 +294,19 @@ public class SplitBodyTests
             ReserveTrunkPct = ReservePct.Pct(1.5),
         };
 
-        Assert.Equal(0.38, oneDrained.CouplingPenaltyFrac(MuscleGroup.Arms).Value, 6);
+        Assert.Equal(0.38, oneDrained.CouplingPenaltyFrac(GroupKind.Arms).Value, 6);
 
         // Legs first at full weight, trunk at half of 0.6.
-        Assert.Equal(0.494, legsAndTrunk.CouplingPenaltyFrac(MuscleGroup.Arms).Value, 6);
+        Assert.Equal(0.494, legsAndTrunk.CouplingPenaltyFrac(GroupKind.Arms).Value, 6);
 
         // Legs first at full weight, arms at half of 0.4.
-        Assert.Equal(0.456, legsAndArms.CouplingPenaltyFrac(MuscleGroup.Trunk).Value, 6);
+        Assert.Equal(0.456, legsAndArms.CouplingPenaltyFrac(GroupKind.Trunk).Value, 6);
 
         // The heaviest group never reaches the cap when it is the survivor,
         // because its own weight is not part of what penalises it.
-        Assert.Equal(0.266, allDrained.CouplingPenaltyFrac(MuscleGroup.Legs).Value, 6);
-        Assert.Equal(0.494, allDrained.CouplingPenaltyFrac(MuscleGroup.Arms).Value, 6);
-        Assert.Equal(0.456, allDrained.CouplingPenaltyFrac(MuscleGroup.Trunk).Value, 6);
+        Assert.Equal(0.266, allDrained.CouplingPenaltyFrac(GroupKind.Legs).Value, 6);
+        Assert.Equal(0.494, allDrained.CouplingPenaltyFrac(GroupKind.Arms).Value, 6);
+        Assert.Equal(0.456, allDrained.CouplingPenaltyFrac(GroupKind.Trunk).Value, 6);
     }
 
     [Fact]
@@ -318,7 +318,7 @@ public class SplitBodyTests
         // The 0.60 cap is therefore unreachable at these weights, and only bites
         // if the mass fractions are ever raised.
         double heaviest = 0.0;
-        foreach (MuscleGroup Group in BodyState.AllGroups)
+        foreach (GroupKind Group in BodyState.AllGroups)
         {
             var allDrained = new BodyState
             {
@@ -341,13 +341,13 @@ public class SplitBodyTests
             ReserveLegsPct = ReservePct.Pct(1.5),
             ReserveArmsPct = ReservePct.Pct(60.0),
         };
-        double before = bodyState.CouplingPenaltyFrac(MuscleGroup.Arms).Value;
+        double before = bodyState.CouplingPenaltyFrac(GroupKind.Arms).Value;
 
         var worldClock = new WorldClock(TodHours.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(), 16 * 60.0);
 
         Assert.True(before > 0.3);
-        Assert.Equal(0.0, bodyState.CouplingPenaltyFrac(MuscleGroup.Arms).Value, 6);
+        Assert.Equal(0.0, bodyState.CouplingPenaltyFrac(GroupKind.Arms).Value, 6);
     }
 
     [Fact]
@@ -358,25 +358,25 @@ public class SplitBodyTests
         // reading of the tanks. A save taken mid-countdown has to carry the
         // countdown and the penalty, or reloading mid-penalty wipes it.
         var bodyState = new BodyState { ReserveArmsPct = ReservePct.Pct(60.0) };
-        bodyState.SetCoupling(MuscleGroup.Legs, true, WorldMinutes.FromRaw(11.5));
-        Assert.Equal(11.5, bodyState.CouplingTimerMinOf(MuscleGroup.Legs).Value, 6);
-        Assert.True(bodyState.CouplingArmedOf(MuscleGroup.Legs));
+        bodyState.SetCoupling(GroupKind.Legs, true, WorldMinutes.FromRaw(11.5));
+        Assert.Equal(11.5, bodyState.CouplingTimerMinOf(GroupKind.Legs).Value, 6);
+        Assert.True(bodyState.CouplingArmedOf(GroupKind.Legs));
 
         var restored = BodyState.FromDictionary(bodyState.ToDictionary());
-        Assert.True(restored.CouplingArmedOf(MuscleGroup.Legs));
-        Assert.Equal(11.5, restored.CouplingTimerMinOf(MuscleGroup.Legs).Value, 6);
+        Assert.True(restored.CouplingArmedOf(GroupKind.Legs));
+        Assert.Equal(11.5, restored.CouplingTimerMinOf(GroupKind.Legs).Value, 6);
         // And it still penalises after the round trip.
-        Assert.Equal(0.38, restored.CouplingPenaltyFrac(MuscleGroup.Arms).Value, 6);
+        Assert.Equal(0.38, restored.CouplingPenaltyFrac(GroupKind.Arms).Value, 6);
     }
 
     [Fact]
     public void NoCouplingStaysNoCouplingAcrossASave()
     {
         var bodyState = new BodyState();
-        bodyState.SetCoupling(MuscleGroup.Trunk, false, WorldMinutes.FromRaw(0.0));
+        bodyState.SetCoupling(GroupKind.Trunk, false, WorldMinutes.FromRaw(0.0));
         var restored = BodyState.FromDictionary(bodyState.ToDictionary());
-        Assert.False(restored.CouplingArmedOf(MuscleGroup.Trunk));
-        Assert.Equal(0.0, restored.CouplingTimerMinOf(MuscleGroup.Trunk).Value, 6);
+        Assert.False(restored.CouplingArmedOf(GroupKind.Trunk));
+        Assert.Equal(0.0, restored.CouplingTimerMinOf(GroupKind.Trunk).Value, 6);
     }
 
     [Fact]
@@ -388,7 +388,7 @@ public class SplitBodyTests
             ReserveLegsPct = ReservePct.Pct(1.5),
             ReserveArmsPct = ReservePct.Pct(60.0),
         };
-        double usable = bodyState.UsableReservePct(MuscleGroup.Arms).Value;
+        double usable = bodyState.UsableReservePct(GroupKind.Arms).Value;
         Assert.InRange(usable, 60.0 * (1.0 - 0.38) - 0.01,
             60.0 * (1.0 - 0.38) + 0.01);
         Assert.Equal(60.0, bodyState.ReserveArmsPct.Value, 6);
@@ -428,20 +428,20 @@ public class SplitBodyTests
         // The legs are the survivor here, so their own weight is not counted:
         // 0.38 x 0.4 plus half of 0.38 x 0.6 is 0.266, and usable reserve is
         // 60 x 0.734, or 44.04.
-        double penalty = drained.CouplingPenaltyFrac(MuscleGroup.Legs).Value;
+        double penalty = drained.CouplingPenaltyFrac(GroupKind.Legs).Value;
         Assert.Equal(0.266, penalty, 6);
         double usablePct = 60.0 * (1.0 - penalty);
         Assert.InRange(usablePct, 44.04 - 0.01, 44.04 + 0.01);
 
         SpeedMps capDrained = Energy.SpeedSustainableMps(TestValues.Kg(0.0),
             GradePct.Pct(0.0), EimdPct.Pct(0.0), 1.0,
-            Energy.WattsAtReserve(drained, MuscleGroup.Legs, TodHours.Hours(12.0)),
-            MuscleGroup.Legs);
+            Energy.WattsAtReserve(drained, GroupKind.Legs, TodHours.Hours(12.0)),
+            GroupKind.Legs);
         var fresh = new BodyState { ReserveLegsPct = ReservePct.Pct(60.0) };
         SpeedMps capFresh = Energy.SpeedSustainableMps(TestValues.Kg(0.0),
             GradePct.Pct(0.0), EimdPct.Pct(0.0), 1.0,
-            Energy.WattsAtReserve(fresh, MuscleGroup.Legs, TodHours.Hours(12.0)),
-            MuscleGroup.Legs);
+            Energy.WattsAtReserve(fresh, GroupKind.Legs, TodHours.Hours(12.0)),
+            GroupKind.Legs);
         Assert.True(capDrained.Value < capFresh.Value);
     }
 
@@ -456,8 +456,8 @@ public class SplitBodyTests
             ReserveLegsPct = ReservePct.Pct(60.0),
             ReserveTrunkPct = ReservePct.Pct(1.5),
         };
-        Assert.Equal(Energy.GroupLineWattsNow(fresh, MuscleGroup.Legs, TodHours.Hours(12.0)).Value,
-            Energy.GroupLineWattsNow(drained, MuscleGroup.Legs, TodHours.Hours(12.0)).Value, 6);
+        Assert.Equal(Energy.GroupLineWattsNow(fresh, GroupKind.Legs, TodHours.Hours(12.0)).Value,
+            Energy.GroupLineWattsNow(drained, GroupKind.Legs, TodHours.Hours(12.0)).Value, 6);
     }
 
     [Fact]
@@ -466,23 +466,23 @@ public class SplitBodyTests
         // The tick's cap is SpeedSustainableMps solved against WattsAtReserve,
         // so the two runs differ only in whether a partner group is drained.
         var alone = new BodyState { ReserveLegsPct = ReservePct.Pct(40.0) };
-        alone.SetExhausted(MuscleGroup.Legs, true);
+        alone.SetExhausted(GroupKind.Legs, true);
         var withPartner = new BodyState { ReserveLegsPct = ReservePct.Pct(40.0) };
-        withPartner.SetExhausted(MuscleGroup.Legs, true);
+        withPartner.SetExhausted(GroupKind.Legs, true);
         withPartner.StrengthTrunkPct = StrengthPct.Pct(5.0);
 
-        Assert.True(alone.CouplingPenaltyFrac(MuscleGroup.Legs).Value < 0.01);
+        Assert.True(alone.CouplingPenaltyFrac(GroupKind.Legs).Value < 0.01);
         Assert.Equal(0.38 * 0.6,
-            withPartner.CouplingPenaltyFrac(MuscleGroup.Legs).Value, 6);
+            withPartner.CouplingPenaltyFrac(GroupKind.Legs).Value, 6);
 
         SpeedMps capAlone = Energy.SpeedSustainableMps(TestValues.Kg(0.0),
             GradePct.Pct(0.0), EimdPct.Pct(0.0), 1.0,
-            Energy.WattsAtReserve(alone, MuscleGroup.Legs, TodHours.Hours(12.0)),
-            MuscleGroup.Legs);
+            Energy.WattsAtReserve(alone, GroupKind.Legs, TodHours.Hours(12.0)),
+            GroupKind.Legs);
         SpeedMps capWithPartner = Energy.SpeedSustainableMps(TestValues.Kg(0.0),
             GradePct.Pct(0.0), EimdPct.Pct(0.0), 1.0,
-            Energy.WattsAtReserve(withPartner, MuscleGroup.Legs, TodHours.Hours(12.0)),
-            MuscleGroup.Legs);
+            Energy.WattsAtReserve(withPartner, GroupKind.Legs, TodHours.Hours(12.0)),
+            GroupKind.Legs);
 
         Assert.True(capAlone.Value > 0.0);
         Assert.True(capWithPartner.Value < capAlone.Value);
@@ -497,7 +497,7 @@ public class SplitBodyTests
         // than shuffling: that is the hard limit, not a bug, and it is why the
         // release at 10% matters.
         var spent = new BodyState { ReserveLegsPct = ReservePct.Pct(5.0) };
-        spent.SetExhausted(MuscleGroup.Legs, true);
+        spent.SetExhausted(GroupKind.Legs, true);
         var samples = ScenarioRunner.Run(spent, new WorldClock(TodHours.Hours(12.0)),
             Scenarios.Walking(5.0), 0.1);
         Assert.Equal(0.0, samples[0].Snap.SpeedMps.Value, 6);
@@ -510,7 +510,7 @@ public class SplitBodyTests
         // WattsAtReserve is the whole-body rate a reserve percentage supports,
         // so half the reserve halves the rate the pace is solved against.
         var half = new BodyState { ReservePct = ReservePct.Pct(50.0) };
-        Assert.Equal(Energy.WattsAtReserve(half, MuscleGroup.Legs, TodHours.Hours(12.0)).Value,
+        Assert.Equal(Energy.WattsAtReserve(half, GroupKind.Legs, TodHours.Hours(12.0)).Value,
             Energy.CriticalPowerWatts(half, TodHours.Hours(12.0)).Value * 0.5, 6);
     }
 
@@ -520,7 +520,7 @@ public class SplitBodyTests
         // The jump refusal reads the legs' usable reserve, so a drained partner
         // can take the jump away while the legs' own tank still shows plenty.
         var healthy = new BodyState { ReserveLegsPct = ReservePct.Pct(50.0) };
-        Assert.True(healthy.UsableReservePct(MuscleGroup.Legs).Value > 45.0);
+        Assert.True(healthy.UsableReservePct(GroupKind.Legs).Value > 45.0);
 
         var coupled = new BodyState
         {
@@ -532,7 +532,7 @@ public class SplitBodyTests
         // to 6.948, and 6.948 - 5 is below the entry.
         Assert.True(coupled.ReserveLegsPct.Value - Energy.JumpDrainPct.Value
             > Energy.ExhaustionEntryPct.Value);
-        Assert.InRange(coupled.UsableReservePct(MuscleGroup.Legs).Value,
+        Assert.InRange(coupled.UsableReservePct(GroupKind.Legs).Value,
             6.948 - 0.01, 6.948 + 0.01);
         Assert.False(coupled.Jump());
 
@@ -605,7 +605,7 @@ public class SplitBodyTests
         // From empty, the paired pools close on the same taus for every group,
         // so the percentage trajectory is group-independent.
         var bodyState = new BodyState();
-        foreach (MuscleGroup group in BodyState.AllGroups)
+        foreach (GroupKind group in BodyState.AllGroups)
         {
             bodyState.ReservePctOf(group, ReservePct.Pct(0.0));
             bodyState.SetExhausted(group, true);
@@ -614,7 +614,7 @@ public class SplitBodyTests
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Rest(), 600.0);
 
-        foreach (MuscleGroup group in BodyState.AllGroups)
+        foreach (GroupKind group in BodyState.AllGroups)
         {
             Assert.InRange(bodyState.ReservePctOf(group).Value, 66.5 - 0.5, 66.5 + 0.5);
         }

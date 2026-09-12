@@ -87,7 +87,7 @@ if (args.Length > 0 && args[0] == "debug-climb")
             $"{climbClock.DayHours.Value,5:0.0}  {climbState.GlycogenStorePct.Value,5:0.0}  " +
             $"{climbState.ReserveLegsPct.Value,5:0.0}  {climbState.ReserveArmsPct.Value,5:0.0}  " +
             $"{climbState.ReserveTrunkPct.Value,5:0.0}  " +
-            $"{Energy.CeilingPctFor(climbState, MuscleGroup.Legs).Value,5:0.0}  " +
+            $"{Energy.CeilingPctFor(climbState, GroupKind.Legs).Value,5:0.0}  " +
             $"{climbState.EimdPct.Value,5:0.0}  {climbState.Exhausted}  " +
             $"{climbState.GlycogenStorePct <= Energy.BonkFloorPct}  {DistanceKm,6:0.00}");
     }
@@ -226,7 +226,7 @@ static string ComputeModelHash(string RepoRoot)
 
 static void Reset(BodyState bodyState, WorldClock worldClock, double Hourstod)
 {
-    foreach (MuscleGroup Group in BodyState.AllGroups)
+    foreach (GroupKind Group in BodyState.AllGroups)
     {
         bodyState.ReservePctOf(Group, Energy.MaxCapacityFedPct);
         bodyState.ReserveRefillFastPctOf(Group, ReservePct.Zero);
@@ -424,21 +424,21 @@ static void RenderMarchDay(BodyState bodyState, WorldClock worldClock,
     double dayKm = 0.0;
     dayKm += MoveWholeHours(bodyState, worldClock, diary, 6, 8, 1.8, 0.0, "road", 16.0,
         FuelFrac,
-        DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, MuscleGroup.Legs),
-            DemandPct.Zero, Energy.BilledDemandPct(ActKind.LoadedCarriage, MuscleGroup.Trunk)));
+        DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, GroupKind.Legs),
+            DemandPct.Zero, Energy.BilledDemandPct(ActKind.LoadedCarriage, GroupKind.Trunk)));
     RunRest(bodyState, worldClock, 3600, 16.0, FuelFrac);
     dayKm += MoveWholeHours(bodyState, worldClock, diary, 9, 10, 1.1, 0.0, "road", 20.0,
         FuelFrac,
-        DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs),
-            Energy.BilledDemandPct(ActKind.OneHandCarry, MuscleGroup.Arms), DemandPct.Zero),
+        DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.Walk, GroupKind.Legs),
+            Energy.BilledDemandPct(ActKind.OneHandCarry, GroupKind.Arms), DemandPct.Zero),
         HandCarryKg: 20.0);
     RunRest(bodyState, worldClock, 3600, 20.0, FuelFrac);
     DiaryTable.Hour(diary, "11:00–12:00", "camp", 20.0, 0.0, 0.0, "midday ration 800 kcal",
         PlainWords.Legs(bodyState));
     dayKm += MoveWholeHours(bodyState, worldClock, diary, 12, 14, 1.8, 0.0, "road", 25.0,
         FuelFrac,
-        DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, MuscleGroup.Legs),
-            DemandPct.Zero, Energy.BilledDemandPct(ActKind.LoadedCarriage, MuscleGroup.Trunk)));
+        DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, GroupKind.Legs),
+            DemandPct.Zero, Energy.BilledDemandPct(ActKind.LoadedCarriage, GroupKind.Trunk)));
     RunRest(bodyState, worldClock, 14400, 25.0, FuelFrac);
     DiaryTable.Hour(diary, PlainWords.LabelHours(TodHours.Hours(18)), "camp", 25.0, 0.0, 0.0, "dinner 900 kcal",
         PlainWords.Legs(bodyState),
@@ -470,8 +470,8 @@ static void RenderLoadedClimb(BodyState bodyState, WorldClock worldClock,
     climbKm += MoveWholeHours(bodyState, worldClock, diary, 6, 10, 0.9, 15.0, "rock", 20.0,
         ClimbFrac,
         food: "breakfast 800 kcal at 06:00",
-        DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, MuscleGroup.Legs),
-            DemandPct.Zero, Energy.BilledDemandPct(ActKind.LoadedCarriage, MuscleGroup.Trunk)));
+        DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, GroupKind.Legs),
+            DemandPct.Zero, Energy.BilledDemandPct(ActKind.LoadedCarriage, GroupKind.Trunk)));
     DiaryTable.Hour(diary, PlainWords.LabelHours(TodHours.Hours(10)), "summit", 20.0, 0.0, 0.0,
         "trail lunch 700 kcal — 1 h sit", PlainWords.Legs(bodyState));
     RunRest(bodyState, worldClock, 3600, 20.0, ClimbFrac);
@@ -552,15 +552,15 @@ static void MarchDay(BodyState bodyState, WorldClock worldClock,
         PlainWords.Legs(bodyState));
     double marchKm = MoveWholeHours(bodyState, worldClock, diary, 6, 10, 1.8, 0.0,
         "road", 16.0, FuelFrac,
-        DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, MuscleGroup.Legs),
-            DemandPct.Zero, Energy.BilledDemandPct(ActKind.LoadedCarriage, MuscleGroup.Trunk)));
+        DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, GroupKind.Legs),
+            DemandPct.Zero, Energy.BilledDemandPct(ActKind.LoadedCarriage, GroupKind.Trunk)));
     DiaryTable.Hour(diary, "10:00–11:00", "camp", 16.0, 0.0, 0.0,
         "midday ration 800 kcal", PlainWords.Legs(bodyState));
     RunRest(bodyState, worldClock, 3600, 16.0, FuelFrac);
     double waterKm = MoveWholeHours(bodyState, worldClock, diary, 11, 12, 1.1, 0.0,
         "road", 20.0, FuelFrac,
-        DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs),
-            Energy.BilledDemandPct(ActKind.OneHandCarry, MuscleGroup.Arms), DemandPct.Zero),
+        DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.Walk, GroupKind.Legs),
+            Energy.BilledDemandPct(ActKind.OneHandCarry, GroupKind.Arms), DemandPct.Zero),
         HandCarryKg: 20.0);
     RunRest(bodyState, worldClock, 21600, 20.0, FuelFrac);
     DiaryTable.Hour(diary, PlainWords.LabelHours(TodHours.Hours(18)), "camp", 20.0, 0.0, 0.0, "dinner 900 kcal",
@@ -707,15 +707,15 @@ static void SampleMarchHours(StringBuilder lines, BodyState bodyState,
             : IsMarching ? 1.8 * 3.6 : IsCarrying ? 1.1 * 3.6 : 0.0;
         int flags = 0;
         for (int i = 0; i < 3; i++)
-            if (bodyState.ExhaustedOf((MuscleGroup)i)
-                || bodyState.PaceCapHeldOf((MuscleGroup)i)) flags++;
+            if (bodyState.ExhaustedOf((GroupKind)i)
+                || bodyState.PaceCapHeldOf((GroupKind)i)) flags++;
         string doing = asleep ? "asleep"
             : IsMarching ? "marching"
             : IsCarrying ? "carrying"
             : "camp";
         TimelineTable.Row(lines, PlainWords.LabelHours(worldClock.DayHours), doing,
             SpeedKmh, bodyState.GlycogenStorePct.Value,
-            Energy.CeilingPctFor(bodyState, MuscleGroup.Legs).Value, bodyState.EimdPct.Value,
+            Energy.CeilingPctFor(bodyState, GroupKind.Legs).Value, bodyState.EimdPct.Value,
             bodyState.ReserveLegsPct.Value, Watts[0],
             bodyState.ReserveArmsPct.Value, Watts[1],
             bodyState.ReserveTrunkPct.Value, Watts[2],
@@ -760,12 +760,12 @@ static SimInputs MarchInputs(bool asleep, bool marching, bool carrying,
     Sleeping = asleep,
     TodHours = TodHours.Hours(todHours),
     DemandPerGroupPct = marching
-        ? (Energy.BilledDemandPct(ActKind.LoadedMarch, MuscleGroup.Legs),
+        ? (Energy.BilledDemandPct(ActKind.LoadedMarch, GroupKind.Legs),
             DemandPct.Zero,
-            Energy.BilledDemandPct(ActKind.LoadedCarriage, MuscleGroup.Trunk))
+            Energy.BilledDemandPct(ActKind.LoadedCarriage, GroupKind.Trunk))
         : carrying
-        ? (Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs),
-            Energy.BilledDemandPct(ActKind.OneHandCarry, MuscleGroup.Arms), DemandPct.Zero)
+        ? (Energy.BilledDemandPct(ActKind.Walk, GroupKind.Legs),
+            Energy.BilledDemandPct(ActKind.OneHandCarry, GroupKind.Arms), DemandPct.Zero)
         : (DemandPct.Zero, DemandPct.Zero, DemandPct.Zero),
 };
 

@@ -12,7 +12,7 @@ public static class PlainWords
     /// <summary>Graded capability self-report, rendered from state. The
     /// graded feel reads the legs' strength — the slow-recovering capability
     /// that carries yesterday's march — through the model's one
-    /// strength-to-feel translation table (<see cref="Energy.FeltBands"/>),
+    /// strength-to-feel translation table (<see cref="MikeSurvival.Model.MuscleGroup.FeltBands"/>),
     /// because the reserve refills in minutes and sleep snaps it back, and a
     /// report keyed to the reserve would wake up fresh every morning no
     /// matter what the day before cost. The acute states (out of fuel, drained
@@ -26,10 +26,10 @@ public static class PlainWords
                 ? "out of fuel and empty — shuffling" : "out of fuel — shuffling";
         if (bodyState.Exhausted)
             return "legs empty — pace capped at what they can hold";
-        if (bodyState.PaceCapHeldOf(MuscleGroup.Legs))
+        if (bodyState.Legs.PaceCapHeld)
             return "capped — the pace cap holds while the legs refill; " +
                    "it lifts when you stop";
-        return Energy.FeltBandOf(bodyState.StrengthPctOf(MuscleGroup.Legs)).Legs;
+        return bodyState.Legs.Felt.Legs;
     }
 
     /// <summary>The force half of the report: what the body can still lift, what

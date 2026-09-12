@@ -18,7 +18,7 @@ public class ActTests
     {
         var inp = new SimInputs { SpeedMps = TestValues.Mps(1.3), Surface = "grass" };
         Assert.Equal(ActClass.Locomotion, Energy.ActClassFor(ActKind.Walk));
-        Assert.Equal(5.0, Energy.DemandOf(ActKind.Walk, MuscleGroup.Legs).Value, 6);
+        Assert.Equal(5.0, Energy.DemandOf(ActKind.Walk, GroupKind.Legs).Value, 6);
 
         PowerW effort = Energy.EffortWFor(ActKind.Walk, inp, new BodyState());
         Assert.InRange(effort.Value,
@@ -90,13 +90,13 @@ public class ActTests
     {
         // A cart is pulled by the arms; a loaded pack is carried by the trunk
         // and walked on the legs; a strike uses all three.
-        Assert.Equal(21.0, Energy.DemandOf(ActKind.PushCart, MuscleGroup.Arms).Value, 6);
-        Assert.Equal(0.0, Energy.DemandOf(ActKind.PushCart, MuscleGroup.Legs).Value, 6);
+        Assert.Equal(21.0, Energy.DemandOf(ActKind.PushCart, GroupKind.Arms).Value, 6);
+        Assert.Equal(0.0, Energy.DemandOf(ActKind.PushCart, GroupKind.Legs).Value, 6);
         Assert.Equal(16.0, Energy.DemandOf(ActKind.LoadedCarriage,
-            MuscleGroup.Trunk).Value, 6);
-        Assert.Equal(50.0, Energy.DemandOf(ActKind.Strike, MuscleGroup.Legs).Value, 6);
-        Assert.Equal(60.0, Energy.DemandOf(ActKind.Strike, MuscleGroup.Arms).Value, 6);
-        Assert.Equal(50.0, Energy.DemandOf(ActKind.Strike, MuscleGroup.Trunk).Value, 6);
+            GroupKind.Trunk).Value, 6);
+        Assert.Equal(50.0, Energy.DemandOf(ActKind.Strike, GroupKind.Legs).Value, 6);
+        Assert.Equal(60.0, Energy.DemandOf(ActKind.Strike, GroupKind.Arms).Value, 6);
+        Assert.Equal(50.0, Energy.DemandOf(ActKind.Strike, GroupKind.Trunk).Value, 6);
     }
 
     [Fact]
@@ -108,15 +108,15 @@ public class ActTests
         // held — so it bills its value outright, and a strike is a discrete
         // near-maximal effort, which does the same.
         Assert.Equal(20.0, Energy.DemandOf(ActKind.LoadedMarch,
-            MuscleGroup.Legs).Value, 6);
+            GroupKind.Legs).Value, 6);
         Assert.Equal(20.0, Energy.BilledDemandPct(ActKind.LoadedMarch,
-            MuscleGroup.Legs).Value, 6);
+            GroupKind.Legs).Value, 6);
         Assert.Equal(16.0, Energy.BilledDemandPct(ActKind.LoadedCarriage,
-            MuscleGroup.Trunk).Value, 6);
+            GroupKind.Trunk).Value, 6);
         Assert.Equal(60.0, Energy.BilledDemandPct(ActKind.Strike,
-            MuscleGroup.Arms).Value, 6);
+            GroupKind.Arms).Value, 6);
         Assert.Equal(18.0, Energy.BilledDemandPct(ActKind.OneHandCarry,
-            MuscleGroup.Arms).Value, 6);
+            GroupKind.Arms).Value, 6);
     }
 
     [Fact]
@@ -132,7 +132,7 @@ public class ActTests
             {
                 SpeedMps = TestValues.Mps(1.1),
                 DemandPerGroupPct = (DemandPct.Pct(0.0),
-                    Energy.BilledDemandPct(ActKind.OneHandCarry, MuscleGroup.Arms),
+                    Energy.BilledDemandPct(ActKind.OneHandCarry, GroupKind.Arms),
                     DemandPct.Pct(0.0)),
             }, 45 * 60.0);
         double lost = 100.0 - bodyState.StrengthArmsPct.Value;
@@ -199,7 +199,7 @@ public class ActTests
             ReserveLegsPct = ReservePct.Pct(1.5),
             ReserveTrunkPct = ReservePct.Pct(1.5),
         };
-        Assert.Equal(0.494, coupled.CouplingPenaltyFrac(MuscleGroup.Arms).Value, 6);
+        Assert.Equal(0.494, coupled.CouplingPenaltyFrac(GroupKind.Arms).Value, 6);
         Assert.False(Energy.CanPerformAct(coupled, ActKind.OneHandCarry));
     }
 
@@ -232,9 +232,9 @@ public class ActTests
             StrengthTrunkPct = StrengthPct.Pct(30.0),
             StrengthLegsPct = StrengthPct.Pct(90.0),
         };
-        string arms = Energy.BodyNoteOf(bodyState, MuscleGroup.Arms);
-        string trunk = Energy.BodyNoteOf(bodyState, MuscleGroup.Trunk);
-        string legs = Energy.BodyNoteOf(bodyState, MuscleGroup.Legs);
+        string arms = bodyState.Arms.BodyNote;
+        string trunk = bodyState.Trunk.BodyNote;
+        string legs = bodyState.Legs.BodyNote;
 
         Assert.Contains("grip", arms);
         Assert.Contains("back", trunk);
@@ -248,8 +248,8 @@ public class ActTests
         // and "legs weak" are different states. This reads the strength half.
         var tired = new BodyState { ReserveLegsPct = ReservePct.Pct(20.0) };
         var weak = new BodyState { StrengthLegsPct = StrengthPct.Pct(25.0) };
-        Assert.DoesNotContain("weak", Energy.BodyNoteOf(tired, MuscleGroup.Legs));
-        Assert.Contains("legs", Energy.BodyNoteOf(weak, MuscleGroup.Legs));
+        Assert.DoesNotContain("weak", tired.Legs.BodyNote);
+        Assert.Contains("legs", weak.Legs.BodyNote);
     }
 
     // --- the one-line capability report the diary carries

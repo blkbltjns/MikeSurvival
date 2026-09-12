@@ -109,11 +109,11 @@ public sealed class WalkSimulator
     {
         bool Moving = _targetSpeedMps > 0.0;
         DemandPct LegDemandPct = Moving
-            ? Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs,
+            ? Energy.BilledDemandPct(ActKind.Walk, GroupKind.Legs,
                 MikeSurvival.Model.GradePct.Pct(_gradePct))
             : DemandPct.Zero;
         DemandPct ArmDemandPct = _carrying
-            ? Energy.BilledDemandPct(ActKind.OneHandCarry, MuscleGroup.Arms)
+            ? Energy.BilledDemandPct(ActKind.OneHandCarry, GroupKind.Arms)
             : DemandPct.Zero;
         return new SimInputs
         {
@@ -139,25 +139,25 @@ public sealed class WalkSimulator
         PowerW[] GroupWatts = Energy.WattsPerGroup(EffortWatts,
             OnCarry ? ActClass.HandCarry : ActClass.Locomotion);
         int CappedCount = 0;
-        foreach (MuscleGroup Group in BodyState.AllGroups)
-            if (_body.ExhaustedOf(Group) || _body.PaceCapHeldOf(Group))
+        foreach (MuscleGroup Group in _body.Groups)
+            if (Group.Exhausted || Group.PaceCapHeld)
                 CappedCount++;
         return new SimSnapshot(
             ClockTime: LabelHours(_clock.DayHours),
             Doing: DoingFor(),
             SpeedKph: CreditedSpeedMps.Value * 3.6,
             GlycogenPct: _body.GlycogenStorePct.Value,
-            CeilingPct: Energy.CeilingPctFor(_body, MuscleGroup.Legs).Value,
+            CeilingPct: Energy.CeilingPctFor(_body, GroupKind.Legs).Value,
             EimdPct: _body.EimdPct.Value,
             LegsPct: _body.ReserveLegsPct.Value,
             LegsWatts: GroupWatts[0].Value,
-            LegsLineWatts: Energy.GroupLineWatts[MuscleGroup.Legs].Value,
+            LegsLineWatts: Energy.GroupLineWatts[GroupKind.Legs].Value,
             ArmsPct: _body.ReserveArmsPct.Value,
             ArmsWatts: GroupWatts[1].Value,
-            ArmsLineWatts: Energy.GroupLineWatts[MuscleGroup.Arms].Value,
+            ArmsLineWatts: Energy.GroupLineWatts[GroupKind.Arms].Value,
             TrunkPct: _body.ReserveTrunkPct.Value,
             TrunkWatts: GroupWatts[2].Value,
-            TrunkLineWatts: Energy.GroupLineWatts[MuscleGroup.Trunk].Value,
+            TrunkLineWatts: Energy.GroupLineWatts[GroupKind.Trunk].Value,
             StrengthPct: _body.StrengthLegsPct.Value,
             CappedCount: CappedCount,
             GradePct: _gradePct,

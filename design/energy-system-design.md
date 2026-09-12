@@ -74,6 +74,38 @@ carries `[Unit]` and that base units carry `[BaseUnit]`.
 | Perfusion threshold | (described in place) | Sustained demand below ~10% of max keeps pace with blood flow (Sjøgaard 1988); at higher sustained intensities inflow persists but tissue oxygenation still falls — to about a third of rest at maximal effort (McNeil 2015) — so the accumulating cost above the floor is metabolite- and calcium-handling-driven, not simple occlusion. Low-force work is not free of cost: an hour at 5% MVC keeps perfusion steady and still costs 12% of maximal force (Sjøgaard 1986). The modeled drain floor at 12% of max is a design choice at the shallow end of the published asymptote band, not a measured no-drain threshold. |
 | Non-local muscle fatigue | (described in place) | Exhausting one muscle group temporarily limits the others' endurance: drive withdraws earlier. Measured at −38% to −49% endurance immediately after exhaustive work, cleared within ~15 min. The affected group's own reserve is not consumed by the other group's work, but it does not reach its usual failure point either: the rested limb in the −49% protocol failed having spent a third of its own twitch force (Amann 2013). |
 
+## The muscle groups
+
+The body's state is its three muscle groups — **legs**, **arms**, **trunk** —
+each a first-class object (`MuscleGroup`, read through `IMuscleGroup`). The
+composition rule: a group owns its intra-group state and the transitions over
+it; the body owns the cross-group orchestration.
+
+Each group owns its reserve tank, its refill pools, its three strength pools,
+its exhaustion and held-pace flags, its coupling countdown, and the felt
+derivation from its own strength (`Felt` band, `BodyNote` part words). Its
+transitions are the tick's intra-group steps: the exhaustion gate
+(`StepExhaustion`), the tank's drain against the group's own line
+(`ApplyReserveDrain`), the paired-pool refill toward the ceiling
+(`StepReserve`), the strength dose and its pool clearing
+(`ApplyStrengthDose`, `StepStrength`), the coupling arming and countdown
+(`StepCoupling`), and the strength-to-feel lookup.
+
+The body (`BodyState`) holds the three groups and owns what crosses between
+them: the metabolic watts split across the groups by act class, the demand
+routed to each group, the per-group ceilings (they hang on the shared
+glycogen store and the legs' damage), the cross-group coupling penalty and
+the usable reserve it cuts, the whole-body aggregates (the mean tank, the
+any-group-exhausted flag), the clone, and the save. A tick runs the body's
+cross-group computations and calls each group's transitions in a fixed
+order; no group reaches into another.
+
+Which group a group is — the identity the demand tables, the tank sizes and
+the persistence keys are written against — is `GroupKind` (legs, arms,
+trunk). Consumers read the groups at the moment of display
+(`body.Legs.ReservePct`, `body.Arms.BodyNote`); the per-group reads on
+`BodyState` route through the same objects.
+
 ## Tracked state
 
 Persisted per character, integrating on the world clock. The shell owns and

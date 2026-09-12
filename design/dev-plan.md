@@ -24,9 +24,15 @@ a type (`ReservePct`, `PowerW`, `LoadKg`, `WorldHours`), built on base SI
 units (`Kilogram`, `Meter`, `Second`) whose `Create` factories are the only
 raw entry points, marked `[Unit]` and `[BaseUnit]` and enforced by a
 contract-gate test that fails on any bare `System.Double` in the model's
-public or internal surface. The body's structure and constants live in
+public or internal surface. The body's state is its three muscle-group
+objects (`MuscleGroup`, read through `IMuscleGroup`): a group owns its
+intra-group state and transitions — tank, refill pools, strength pools,
+exhaustion and pace-cap flags, coupling countdown, and the felt derivation
+from its own strength — while the body owns the cross-group orchestration:
+the watt split, the demand routing, the ceilings, the coupling penalty, the
+aggregates, and the save. The body's structure and constants live in
 `body-design.md` and `energy-system-design.md`; the typed-value
-architecture is specified there.
+architecture and the group-object composition are specified there.
 
 Consumers read the body's state from its single sources — the groups'
 typed properties and felt words, and the bench render functions — at the
@@ -37,13 +43,13 @@ and two readers holding different copies disagree about the same body.
 Correct — read the source at display time:
 
 ```csharp
-hud.Legs = Energy.FeltBandOf(body.StrengthLegsPct).Legs;
+hud.Legs = body.Legs.Felt.Legs;
 ```
 
 Incorrect — store a projection and refer to it:
 
 ```csharp
-var felt = Energy.FeltBandOf(body.StrengthLegsPct).Legs;  // a copy the body no longer updates
+var felt = body.Legs.Felt.Legs;   // a copy the body no longer updates
 hud.Legs = felt;   // true when taken, wrong the next tick
 ```
 

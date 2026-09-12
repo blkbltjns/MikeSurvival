@@ -173,8 +173,8 @@ public sealed class Executor
                 "(\"pack 16\"), or walk.");
         if (Energy.IsRefusedForForce(Session.Body, ActKind.LoadedMarch))
             return Err("the loaded march is refused for force — the legs " +
-                $"are at {Session.Body.StrengthPctOf(MuscleGroup.Legs).Value:0}%, " +
-                $"it asks {Energy.DemandOf(ActKind.LoadedMarch, MuscleGroup.Legs).Value:0}.");
+                $"are at {Session.Body.StrengthPctOf(GroupKind.Legs).Value:0}%, " +
+                $"it asks {Energy.DemandOf(ActKind.LoadedMarch, GroupKind.Legs).Value:0}.");
         Intent.TargetSpeedMps = M.Kmh / 3.6;
         Intent.MarchingAct = true;
         return new Report
@@ -227,8 +227,8 @@ public sealed class Executor
             if (Energy.IsRefusedForForce(Session.Body, ActKind.OneHandCarry))
                 return Err(Formatted(
                     $"the 20 kg carry — grip at " +
-                    $"{Session.Body.StrengthPctOf(MuscleGroup.Arms).Value:0}, it " +
-                    $"asks {Energy.DemandOf(ActKind.OneHandCarry, MuscleGroup.Arms).Value:0} " +
+                    $"{Session.Body.StrengthPctOf(GroupKind.Arms).Value:0}, it " +
+                    $"asks {Energy.DemandOf(ActKind.OneHandCarry, GroupKind.Arms).Value:0} " +
                     "— refused for force."));
             Intent.CarryOn = true;
             return new Report
@@ -917,12 +917,12 @@ public sealed class Executor
             _ => "legs",
         };
 
-    private static MuscleGroup ToModelGroup(BenchGroup Group)
+    private static GroupKind ToModelGroup(BenchGroup Group)
         => Group switch
         {
-            BenchGroup.Arms => MuscleGroup.Arms,
-            BenchGroup.Trunk => MuscleGroup.Trunk,
-            _ => MuscleGroup.Legs,
+            BenchGroup.Arms => GroupKind.Arms,
+            BenchGroup.Trunk => GroupKind.Trunk,
+            _ => GroupKind.Legs,
         };
 
     private static string SpanText(double Hours)

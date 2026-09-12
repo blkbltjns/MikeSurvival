@@ -1,15 +1,5 @@
 namespace MikeSurvival.Model;
 
-/// <summary>The three muscle groups. Each carries its own reserve tank, its own
-/// refill pools and its own strength; a tank drains only from its own group's
-/// work.</summary>
-public enum MuscleGroup
-{
-    Legs = 0,
-    Arms = 1,
-    Trunk = 2,
-}
-
 /// <summary>What kind of act is being billed. The class decides how an act's
 /// metabolic watts are split across the three groups.</summary>
 public enum ActClass
@@ -158,11 +148,11 @@ public static class Energy
     /// the 20 kJ whole-body point. A tank is stored as a percent of its own
     /// full, so every group's scale runs 0 to 100 whatever its size in
     /// joules.</summary>
-    public static readonly System.Collections.Generic.Dictionary<MuscleGroup, EnergyJ> TankJ = new()
+    public static readonly System.Collections.Generic.Dictionary<GroupKind, EnergyJ> TankJ = new()
     {
-        [MuscleGroup.Legs] = EnergyJ.FromRaw(13000.0),
-        [MuscleGroup.Arms] = EnergyJ.FromRaw(5000.0),
-        [MuscleGroup.Trunk] = EnergyJ.FromRaw(2000.0),
+        [GroupKind.Legs] = EnergyJ.FromRaw(13000.0),
+        [GroupKind.Arms] = EnergyJ.FromRaw(5000.0),
+        [GroupKind.Trunk] = EnergyJ.FromRaw(2000.0),
     };
 
     /// <summary>[D] The whole-body W' the three tanks divide. The tanks sum
@@ -184,12 +174,12 @@ public static class Energy
     /// memory, unverified, arm-crank critical power runs 90-105 W in
     /// recreationally active men, and 100 is the model's value inside that
     /// band. Trunk is a design constant for the postural stabilizers.</summary>
-    public static readonly System.Collections.Generic.Dictionary<MuscleGroup, PowerW> GroupLineWatts = new()
+    public static readonly System.Collections.Generic.Dictionary<GroupKind, PowerW> GroupLineWatts = new()
     {
-        [MuscleGroup.Legs] = PowerW.FromRaw(0.70 * MassKg.Value * Vo2maxMlPerKgMin * 0.001 * 20.9
+        [GroupKind.Legs] = PowerW.FromRaw(0.70 * MassKg.Value * Vo2maxMlPerKgMin * 0.001 * 20.9
             * (1000.0 / 60.0)),
-        [MuscleGroup.Arms] = PowerW.FromRaw(100.0),
-        [MuscleGroup.Trunk] = PowerW.FromRaw(210.0),
+        [GroupKind.Arms] = PowerW.FromRaw(100.0),
+        [GroupKind.Trunk] = PowerW.FromRaw(210.0),
     };
 
     /// <summary>[D] How an act's metabolic watts split across the groups, by
@@ -290,13 +280,13 @@ public static class Energy
     /// <summary>The force demand of a named act on one group, as a percent of
     /// fresh max.</summary>
     public static DemandPct DemandPctFor(ActClass ActType, DemandKind Kind,
-        MuscleGroup Group = MuscleGroup.Legs)
+        GroupKind Group = GroupKind.Legs)
     {
         var (LegsPct, ArmsPct, TrunkPct) = DemandPct[Kind];
         return Group switch
         {
-            MuscleGroup.Legs => LegsPct,
-            MuscleGroup.Arms => ArmsPct,
+            GroupKind.Legs => LegsPct,
+            GroupKind.Arms => ArmsPct,
             _ => TrunkPct,
         };
     }
@@ -322,7 +312,7 @@ public static class Energy
     /// <summary>The demand the loss law actually bills for an act: the table's
     /// value for a sustained hold, and the cycle fraction of it for a
     /// gait-class cycle.</summary>
-    public static DemandPct BilledDemandPct(ActKind Act, MuscleGroup Group,
+    public static DemandPct BilledDemandPct(ActKind Act, GroupKind Group,
         GradePct GradePct = default)
         => MikeSurvival.Model.DemandPct.FromRaw(DemandOf(Act, Group, GradePct).Value
             * (IsGaitClass(Act) ? GaitCycleFrac : 1.0));
@@ -356,7 +346,7 @@ public static class Energy
     /// three rows in the design's table — legs 50, trunk 50, arms 60 — because a
     /// strike recruits the whole kinetic chain, so it is answered per group
     /// rather than by one row.</summary>
-    public static DemandKind DemandKindFor(ActKind Act, MuscleGroup Group,
+    public static DemandKind DemandKindFor(ActKind Act, GroupKind Group,
         bool SteepGround = false)
         => Act switch
         {
@@ -366,7 +356,7 @@ public static class Energy
             ActKind.LoadedMarch => DemandKind.LoadedMarch25Kg,
             ActKind.StairsUp => DemandKind.StairsUp,
             ActKind.StairsDown => DemandKind.StairsDown,
-            ActKind.LadderClimb => Group == MuscleGroup.Arms
+            ActKind.LadderClimb => Group == GroupKind.Arms
                 ? DemandKind.LadderUp : DemandKind.LadderUp,
             ActKind.PushCart => DemandKind.PushCart23Kg,
             ActKind.OneHandCarry => DemandKind.OneHandCarry20Kg,
@@ -376,14 +366,14 @@ public static class Energy
             ActKind.ChopAndDig => DemandKind.ChoppingAndDigging,
             ActKind.Strike => Group switch
             {
-                MuscleGroup.Arms => DemandKind.CombatStrikeArms,
-                MuscleGroup.Trunk => DemandKind.CombatStrike,
+                GroupKind.Arms => DemandKind.CombatStrikeArms,
+                GroupKind.Trunk => DemandKind.CombatStrike,
                 _ => DemandKind.CombatStrike,
             },
             _ => Group switch
             {
-                MuscleGroup.Arms => DemandKind.FightingGuardArms,
-                MuscleGroup.Trunk => DemandKind.FightingGuardTrunk,
+                GroupKind.Arms => DemandKind.FightingGuardArms,
+                GroupKind.Trunk => DemandKind.FightingGuardTrunk,
                 _ => DemandKind.FightingGuard,
             },
         };
@@ -392,7 +382,7 @@ public static class Energy
     /// because walking is one act whatever the ground under it, and climbing is
     /// not flat strolling: past <see cref="SteepGroundPct"/> a walk bills the
     /// steep-ground row instead of the level one, uphill or down.</summary>
-    public static DemandPct DemandOf(ActKind Act, MuscleGroup Group,
+    public static DemandPct DemandOf(ActKind Act, GroupKind Group,
         GradePct GradePct = default)
         => DemandPctFor(ActClassFor(Act),
             DemandKindFor(Act, Group,
@@ -402,17 +392,17 @@ public static class Energy
     /// <summary>The group an act's demand is checked against: the one that
     /// carries it. A strike is checked on the arms, a cart on the arms, a
     /// carried load on the trunk, and everything moved on foot on the legs.</summary>
-    public static MuscleGroup LeadGroupFor(ActKind Act) => Act switch
+    public static GroupKind LeadGroupFor(ActKind Act) => Act switch
     {
-        ActKind.PushCart => MuscleGroup.Arms,
-        ActKind.OneHandCarry => MuscleGroup.Arms,
-        ActKind.FarmersCarry => MuscleGroup.Arms,
-        ActKind.ChopAndDig => MuscleGroup.Arms,
-        ActKind.SuitcaseCarry => MuscleGroup.Trunk,
-        ActKind.LoadedCarriage => MuscleGroup.Trunk,
-        ActKind.Strike => MuscleGroup.Arms,
-        ActKind.FightingGuard => MuscleGroup.Arms,
-        _ => MuscleGroup.Legs,
+        ActKind.PushCart => GroupKind.Arms,
+        ActKind.OneHandCarry => GroupKind.Arms,
+        ActKind.FarmersCarry => GroupKind.Arms,
+        ActKind.ChopAndDig => GroupKind.Arms,
+        ActKind.SuitcaseCarry => GroupKind.Trunk,
+        ActKind.LoadedCarriage => GroupKind.Trunk,
+        ActKind.Strike => GroupKind.Arms,
+        ActKind.FightingGuard => GroupKind.Arms,
+        _ => GroupKind.Legs,
     };
 
     /// <summary>The metabolic effort an act bills, from the inputs that drive
@@ -443,7 +433,7 @@ public static class Energy
     /// away that the acting group's own state would still allow.</summary>
     public static bool CanPerformAct(BodyState State, ActKind Act)
     {
-        MuscleGroup Group = LeadGroupFor(Act);
+        GroupKind Group = LeadGroupFor(Act);
         DemandPct Demand = DemandOf(Act, Group);
         if (Demand.Value <= StrengthFloorPct.Value) return true;
         double UsableStrengthPct = State.StrengthPctOf(Group).Value
@@ -460,62 +450,9 @@ public static class Energy
     /// reference carry costs 45% of fresh max at 20 kg, so the mass scales with
     /// what the arms have left.</summary>
     public static LoadKg HeaviestOneHandCarryKg(BodyState State)
-        => LoadKg.FromRaw(State.StrengthPctOf(MuscleGroup.Arms).Value * 20.0
+        => LoadKg.FromRaw(State.StrengthPctOf(GroupKind.Arms).Value * 20.0
             / DemandPctFor(ActClass.HandCarry, DemandKind.OneHandCarry20Kg,
-                MuscleGroup.Arms).Value);
-
-    /// <summary>The body-part note for a group, for the diary: the group's
-    /// felt band from the translation table, named with the part that owns it.
-    /// This is a reading of strength, so it says nothing about reserve
-    /// tiredness, which is a different state.</summary>
-    public static string BodyNoteOf(BodyState State, MuscleGroup Group)
-    {
-        FeltBand Band = FeltBandOf(State.StrengthPctOf(Group));
-        return Group switch
-        {
-            MuscleGroup.Arms => Band.Grip,
-            MuscleGroup.Trunk => Band.Back,
-            _ => Band.Legs,
-        };
-    }
-
-    /// <summary>One band of the strength-to-feel translation table: the words
-    /// the diary renders for a group at or above <see cref="MinStrengthPct"/>
-    /// of fresh max and below the next band's floor. The legs' text is the
-    /// graded self-report's band; the grip and back texts are the body-part
-    /// notes' band.</summary>
-    public sealed record FeltBand(StrengthPct MinStrengthPct, string Legs,
-        string Grip, string Back);
-
-    /// <summary>The strength-to-feel translation table — the one mapping every
-    /// felt word in the diary comes from, day rows and sleep rows and
-    /// self-reports alike. The bands are UI copy, not model constants: no
-    /// literature is involved, and the thresholds are rendering choices. [D]
-    /// They were recalibrated so the words track the number — the legs'
-    /// self-report moved from fresh at 92+ / holding at 75+ / tired at 55+ /
-    /// failing below 55 to fresh at 93+ / sore at 75+ / tired at 60+ /
-    /// failing below 60, and the body-part notes moved from fine at 75+ /
-    /// failing at 50+ / failing badly below 50 onto the same four bands —
-    /// because a morning at 81.7% of leg strength rendered as "legs fine"
-    /// while the number said the legs were a fifth gone. A strength value
-    /// reads its band as [floor, next floor): 100→fresh, 93→fresh, 85→sore,
-    /// 75→sore, 65→tired, 55→failing.</summary>
-    public static readonly FeltBand[] FeltBands =
-    {
-        new(StrengthPct.Pct(93.0), "fresh — could run", "fresh grip", "fresh back"),
-        new(StrengthPct.Pct(75.0), "sore — legs heavy", "sore grip", "sore back"),
-        new(StrengthPct.Pct(60.0), "tired — legs heavy", "tired grip", "tired back"),
-        new(StrengthPct.Pct(0.0), "failing — legs heavy and slow", "failing grip", "failing back"),
-    };
-
-    /// <summary>The band a strength value renders as: the first band whose
-    /// floor the value meets.</summary>
-    public static FeltBand FeltBandOf(StrengthPct StrengthPct)
-    {
-        foreach (FeltBand Band in FeltBands)
-            if (StrengthPct >= Band.MinStrengthPct) return Band;
-        return FeltBands[^1];
-    }
+                GroupKind.Arms).Value);
 
     /// <summary>The acts whose availability is worth reporting to the diary, in
     /// the order they are named.</summary>
@@ -552,10 +489,10 @@ public static class Energy
             ? "every reported act available"
             : "refused for force: " + string.Join(", ", Refused));
 
-        foreach (MuscleGroup Group in new[] { MuscleGroup.Arms, MuscleGroup.Trunk })
+        foreach (GroupKind Group in new[] { GroupKind.Arms, GroupKind.Trunk })
         {
-            if (FeltBandOf(State.StrengthPctOf(Group)).MinStrengthPct <= StrengthPct.Pct(0.0))
-                Parts.Add(BodyNoteOf(State, Group));
+            if (State.GroupFor(Group).Felt.MinStrengthPct <= StrengthPct.Pct(0.0))
+                Parts.Add(State.GroupFor(Group).BodyNote);
         }
         return string.Join("; ", Parts);
     }
@@ -593,9 +530,9 @@ public static class Energy
     /// <summary>The loss an hour of this demand costs, premium included. The
     /// design targets are stated in this figure: about 7.7 points an hour at
     /// the march (8.5 with the premium) and 1200 at maximal effort. Both
-    /// targets are the model's, not measurements.</summary>
-    public static double StrengthLossPctPerHour(BodyState State, MuscleGroup Group,
-        DemandPct DemandPct, TodHours TodHours)
+    /// targets are the model's, not measurements. A function of the demand
+    /// alone: the group that earns it applies it.</summary>
+    public static double StrengthLossPctPerHour(DemandPct DemandPct)
     {
         double Yield = StrengthYieldPctPerHour(DemandPct);
         double Factor = StrengthAccrualFactor(DemandPct);
@@ -617,106 +554,12 @@ public static class Energy
 
     /// <summary>The same rule read against what the group can do now: a demand
     /// of 50 on a group at half strength is a maximal hold.</summary>
-    public static WorldSeconds EnduranceSecFor(BodyState State, MuscleGroup Group,
+    public static WorldSeconds EnduranceSecFor(BodyState State, GroupKind Group,
         DemandPct DemandPct)
     {
         double CurrentPct = State.StrengthPctOf(Group).Value;
         if (CurrentPct <= 0.0) return WorldSeconds.FromRaw(0.0);
         return EnduranceSec(RelativeDemandPct.FromRaw(100.0 * DemandPct.Value / CurrentPct));
-    }
-
-    /// <summary>Buys a deficit outright. The pools take it in the split the
-    /// published recovery courses earn: a structural share interpolated
-    /// between the Blacker and Khassetarash anchors
-    /// (StrengthSlowShareAtLightDemand / StrengthSlowShareAtMaxDemand), fast
-    /// and mid splitting the remainder 55/45 for the acute fatigue that rest
-    /// and food clear.</summary>
-    public static void ApplyStrengthDose(BodyState State, MuscleGroup Group,
-        DosePct DeficitPct, DemandPct DemandPct)
-    {
-        double T = System.Math.Clamp((DemandPct.Value - 20.0) / 80.0, 0.0, 1.0);
-        double SlowShare = StrengthSlowShareAtLightDemand.Value + T
-            * (StrengthSlowShareAtMaxDemand.Value - StrengthSlowShareAtLightDemand.Value);
-        double FastShare = 0.55 * (1.0 - SlowShare);
-        double MidShare = 0.45 * (1.0 - SlowShare);
-
-        State.StrengthPoolPctOf(Group, StrengthPool.Slow,
-            DosePct.FromRaw(State.StrengthPoolPctOf(Group, StrengthPool.Slow).Value
-            + DeficitPct.Value * SlowShare));
-        State.StrengthPoolPctOf(Group, StrengthPool.Fast,
-            DosePct.FromRaw(State.StrengthPoolPctOf(Group, StrengthPool.Fast).Value
-            + DeficitPct.Value * FastShare));
-        State.StrengthPoolPctOf(Group, StrengthPool.Mid,
-            DosePct.FromRaw(State.StrengthPoolPctOf(Group, StrengthPool.Mid).Value
-            + DeficitPct.Value * MidShare));
-        ClampStrengthPools(State, Group);
-    }
-
-    /// <summary>The law's own route: an hour of this demand, applied over the
-    /// time it was actually held.</summary>
-    public static void ApplyStrengthLoss(BodyState State, MuscleGroup Group,
-        DosePct DeficitPct)
-        => ApplyStrengthDose(State, Group, DeficitPct,
-            DemandPct: StrengthDiscreteDemandPct);
-
-    /// <summary>One pass of strength over a tick: the loss the current demand
-    /// earns, then the pools clearing. Every demand is charged, however light;
-    /// nothing is discarded. Both run on the world clock, like every other process in
-    /// the body, so a dilated night of sleep clears the fast and mid pools the
-    /// way the same stretch of world time awake would. Pool recovery scales
-    /// with fuel availability: rebuilding muscle in a deep deficit runs slower
-    /// — the same exponential rates, throttled by the body's fuel state. [D]</summary>
-    public static void StepStrength(BodyState State, MuscleGroup Group,
-        DemandPct DemandPct, WorldHours ElapsedWorldHours, RefuelScaleFrac FuelFrac)
-    {
-        double LossPct = StrengthLossPctPerHour(State, Group, DemandPct,
-            TodHours: TodHours.Hours(12.0)) * ElapsedWorldHours.Value;
-        ApplyStrengthDose(State, Group, DosePct.FromRaw(LossPct), DemandPct);
-
-        double ElapsedSec = ElapsedWorldHours.Value * 3600.0;
-        State.StrengthPoolPctOf(Group, StrengthPool.Fast,
-            DosePct.FromRaw(State.StrengthPoolPctOf(Group, StrengthPool.Fast).Value
-            * System.Math.Exp(-ElapsedSec * FuelFrac.Value / StrengthFastTauSec.Value)));
-        State.StrengthPoolPctOf(Group, StrengthPool.Mid,
-            DosePct.FromRaw(State.StrengthPoolPctOf(Group, StrengthPool.Mid).Value
-            * System.Math.Exp(-ElapsedSec * FuelFrac.Value / StrengthMidTauSec.Value)));
-        State.StrengthPoolPctOf(Group, StrengthPool.Slow,
-            DosePct.FromRaw(State.StrengthPoolPctOf(Group, StrengthPool.Slow).Value
-            * System.Math.Exp(-ElapsedSec * FuelFrac.Value / StrengthSlowTauSec.Value)));
-        ClampStrengthPools(State, Group);
-    }
-
-    /// <summary>The pools never go negative, and the total deficit never
-    /// exceeds fresh max: strength never falls below zero.</summary>
-    private static void ClampStrengthPools(BodyState State, MuscleGroup Group)
-    {
-        foreach (StrengthPool Pool in new[]
-        {
-            StrengthPool.Fast, StrengthPool.Mid, StrengthPool.Slow,
-        })
-        {
-            if (State.StrengthPoolPctOf(Group, Pool).Value < 0.0)
-                State.StrengthPoolPctOf(Group, Pool, DosePct.Zero);
-        }
-        // Read the total straight from the pools rather than through the
-        // strength accessor, so the clamp cannot be defeated by anything the
-        // accessor does.
-        double TotalDeficit = State.StrengthPoolPctOf(Group, StrengthPool.Fast).Value
-            + State.StrengthPoolPctOf(Group, StrengthPool.Mid).Value
-            + State.StrengthPoolPctOf(Group, StrengthPool.Slow).Value;
-        double ExcessPct = TotalDeficit - StrengthFreshPct.Value;
-        if (ExcessPct <= 0.0) return;
-        foreach (StrengthPool Pool in new[]
-        {
-            StrengthPool.Fast, StrengthPool.Mid, StrengthPool.Slow,
-        })
-        {
-            double Removed = System.Math.Min(ExcessPct,
-                State.StrengthPoolPctOf(Group, Pool).Value);
-            State.StrengthPoolPctOf(Group, Pool,
-                DosePct.FromRaw(State.StrengthPoolPctOf(Group, Pool).Value - Removed));
-            ExcessPct -= Removed;
-        }
     }
 
     /// <summary>[D] How much of the penalty one drained group applies to the
@@ -729,11 +572,11 @@ public static class Energy
 
     /// <summary>[D] The mass scaling on that penalty — legs 1.0, trunk 0.6,
     /// arms 0.4 — so handgrip-scale fatigue transfers almost nothing.</summary>
-    public static readonly System.Collections.Generic.Dictionary<MuscleGroup, double> CouplingMassFrac = new()
+    public static readonly System.Collections.Generic.Dictionary<GroupKind, double> CouplingMassFrac = new()
     {
-        [MuscleGroup.Legs] = 1.0,
-        [MuscleGroup.Arms] = 0.4,
-        [MuscleGroup.Trunk] = 0.6,
+        [GroupKind.Legs] = 1.0,
+        [GroupKind.Arms] = 0.4,
+        [GroupKind.Trunk] = 0.6,
     };
 
     /// <summary>[D] Countdown from the last trigger, in minutes.</summary>
@@ -1121,14 +964,14 @@ public static class Energy
     /// reads the locomotion allocation; a hand carry reads the hand-carry
     /// allocation, where the legs' walking share under load is 55 and the
     /// arms' grip share is 20.</summary>
-    public static PowerW WattsForGroupAtLine(MuscleGroup Group, PowerW TargetWatts,
+    public static PowerW WattsForGroupAtLine(GroupKind Group, PowerW TargetWatts,
         ActClass ActClassUsed = ActClass.Locomotion)
     {
         var (LegsFrac, ArmsFrac, TrunkFrac) = AllocationFrac[ActClassUsed];
         double ShareFrac = Group switch
         {
-            MuscleGroup.Legs => LegsFrac,
-            MuscleGroup.Arms => ArmsFrac,
+            GroupKind.Legs => LegsFrac,
+            GroupKind.Arms => ArmsFrac,
             _ => TrunkFrac,
         };
         return PowerW.FromRaw(TargetWatts.Value / ShareFrac);
@@ -1140,7 +983,7 @@ public static class Energy
     /// act class's allocation. 40-iteration bisection.</summary>
     public static SpeedMps SpeedSustainableMps(LoadKg LoadKg, GradePct GradePct,
         EimdPct EimdPct, double TerrainFrac, PowerW TargetWatts,
-        MuscleGroup Group = MuscleGroup.Legs,
+        GroupKind Group = GroupKind.Legs,
         ActClass ActClassUsed = ActClass.Locomotion)
     {
         double WattsAtLine = WattsForGroupAtLine(Group, TargetWatts,
@@ -1191,9 +1034,9 @@ public static class Energy
     /// <summary>How full one group's tank can be. The legs' ceiling carries
     /// the damage multiplier; arms and trunk do not — the damage is a legs
     /// condition.</summary>
-    public static ReservePct CeilingPctFor(BodyState State, MuscleGroup Group)
+    public static ReservePct CeilingPctFor(BodyState State, GroupKind Group)
     {
-        double DamageMultiplierFrac = Group == MuscleGroup.Legs
+        double DamageMultiplierFrac = Group == GroupKind.Legs
             ? 1.0 - 0.5 * State.EimdPct.Value / 100.0
             : 1.0;
         double CeilingNowPct = State.GlycogenStorePct.Value * DamageMultiplierFrac;
@@ -1219,10 +1062,10 @@ public static class Energy
     /// <summary>The line one group drains against right now: its base
     /// rate, modulated by glycogen and the circadian rhythm, and scaled by
     /// the group's strength. Only the legs' line carries the damage factor.</summary>
-    public static PowerW GroupLineWattsNow(BodyState State, MuscleGroup Group,
+    public static PowerW GroupLineWattsNow(BodyState State, GroupKind Group,
         TodHours TodHours)
     {
-        double BaseWatts = Group == MuscleGroup.Legs
+        double BaseWatts = Group == GroupKind.Legs
             ? CriticalPowerWatts(State, TodHours).Value
             : GroupLineWatts[Group].Value
                 * Circadian(TodHours)
@@ -1237,7 +1080,7 @@ public static class Energy
     /// is unchanged — but it does cut how much of that line the group can
     /// reach, because the body withdraws drive earlier. This is the figure the
     /// pace cap and act refusal are solved against.</summary>
-    public static PowerW WattsAtReserve(BodyState State, MuscleGroup Group,
+    public static PowerW WattsAtReserve(BodyState State, GroupKind Group,
         TodHours TodHours)
         => PowerW.FromRaw(GroupLineWattsNow(State, Group, TodHours).Value
             * State.UsableReservePct(Group).Value / 100.0);
@@ -1262,14 +1105,14 @@ public static class Energy
         GradePct GradePct, EimdPct EimdPct, double TerrainFrac, TodHours TodHours)
     {
         SpeedMps LegsCapMps = SpeedSustainableMps(LoadKg, GradePct, EimdPct,
-            TerrainFrac, WattsAtReserve(State, MuscleGroup.Legs, TodHours),
-            MuscleGroup.Legs, ActClass.HandCarry);
+            TerrainFrac, WattsAtReserve(State, GroupKind.Legs, TodHours),
+            GroupKind.Legs, ActClass.HandCarry);
         SpeedMps GripCapMps = SpeedSustainableMps(LoadKg, GradePct, EimdPct,
-            TerrainFrac, GroupLineWattsNow(State, MuscleGroup.Arms, TodHours),
-            MuscleGroup.Arms, ActClass.HandCarry);
+            TerrainFrac, GroupLineWattsNow(State, GroupKind.Arms, TodHours),
+            GroupKind.Arms, ActClass.HandCarry);
         SpeedMps TrunkCapMps = SpeedSustainableMps(LoadKg, GradePct, EimdPct,
-            TerrainFrac, GroupLineWattsNow(State, MuscleGroup.Trunk, TodHours),
-            MuscleGroup.Trunk, ActClass.HandCarry);
+            TerrainFrac, GroupLineWattsNow(State, GroupKind.Trunk, TodHours),
+            GroupKind.Trunk, ActClass.HandCarry);
         SpeedMps CapMps = LegsCapMps < GripCapMps ? LegsCapMps : GripCapMps;
         return TrunkCapMps < CapMps ? TrunkCapMps : CapMps;
     }
@@ -1292,134 +1135,149 @@ public static class Energy
 }
 
 /// <summary>Persisted per character, integrating on the world clock.
-/// Restores exactly at load (world-frozen persistence). One tank, one pair of
-/// refill pools and one strength per muscle group.</summary>
+/// Restores exactly at load (world-frozen persistence). The body's state is
+/// its three muscle groups — each owning its own tank, its own refill pools,
+/// its own strength pools and its own flags — and what crosses between the
+/// groups: the coupling penalty, the whole-body aggregates, and the save.</summary>
 public sealed class BodyState
 {
     private const int GroupCount = 3;
 
-    private readonly double[] _ReservePct = new double[GroupCount];
-    private readonly double[] _ReserveRefillFastPct = new double[GroupCount];
-    private readonly double[] _ReserveRefillSlowPct = new double[GroupCount];
-    /// <summary>Deficit in points, per group and per pool.</summary>
-    private readonly double[,] _StrengthPoolPct = new double[GroupCount, 3];
-    private readonly bool[] _Exhausted = new bool[GroupCount];
-    /// <summary>Whether a group's pace cap is being held past the exhaustion
-    /// flag's release, per group. Armed when the exhaustion gate latches during
-    /// effort; cleared the next time the body stops moving.</summary>
-    private readonly bool[] _PaceCapHeld = new bool[GroupCount];
-    /// <summary>Whether a drained group's coupling penalty is still counting
-    /// down, per group.</summary>
-    private readonly bool[] _CouplingArmed = new bool[GroupCount];
-    private readonly double[] _CouplingTimerMin = new double[GroupCount];
+    /// <summary>The body's groups, each first-class: it owns its per-group
+    /// state and the intra-group transitions over it.</summary>
+    public MuscleGroup Legs { get; }
+    public MuscleGroup Arms { get; }
+    public MuscleGroup Trunk { get; }
+
+    /// <summary>The three groups, for iteration.</summary>
+    public System.Collections.Generic.IReadOnlyList<MuscleGroup> Groups { get; }
 
     public BodyState()
     {
-        for (int i = 0; i < GroupCount; i++)
-            _ReservePct[i] = Energy.MaxCapacityFedPct.Value;
+        Legs = new MuscleGroup(GroupKind.Legs);
+        Arms = new MuscleGroup(GroupKind.Arms);
+        Trunk = new MuscleGroup(GroupKind.Trunk);
+        Groups = new System.Collections.ObjectModel.ReadOnlyCollection<MuscleGroup>(
+            new[] { Legs, Arms, Trunk });
     }
 
-    private static int Index(MuscleGroup Group) => (int)Group;
+    /// <summary>The group object a group kind names.</summary>
+    public MuscleGroup GroupFor(GroupKind Group) => Group switch
+    {
+        GroupKind.Arms => Arms,
+        GroupKind.Trunk => Trunk,
+        _ => Legs,
+    };
 
-    // --- per-group reserves, as a percent of that group's own full
+    /// <summary>The three groups, for iteration. Enum.GetValues has no
+    /// generic overload on the netstandard2.1 surface.</summary>
+    public static readonly GroupKind[] AllGroups =
+    {
+        GroupKind.Legs,
+        GroupKind.Arms,
+        GroupKind.Trunk,
+    };
 
-    public ReservePct ReservePctOf(MuscleGroup Group) => ReservePct.FromRaw(_ReservePct[Index(Group)]);
-    public void ReservePctOf(MuscleGroup Group, ReservePct ValuePct)
-        => _ReservePct[Index(Group)] = ValuePct.Value;
-    public ReservePct ReserveRefillFastPctOf(MuscleGroup Group)
-        => ReservePct.FromRaw(_ReserveRefillFastPct[Index(Group)]);
-    public void ReserveRefillFastPctOf(MuscleGroup Group, ReservePct ValuePct)
-        => _ReserveRefillFastPct[Index(Group)] = ValuePct.Value;
-    public ReservePct ReserveRefillSlowPctOf(MuscleGroup Group)
-        => ReservePct.FromRaw(_ReserveRefillSlowPct[Index(Group)]);
-    public void ReserveRefillSlowPctOf(MuscleGroup Group, ReservePct ValuePct)
-        => _ReserveRefillSlowPct[Index(Group)] = ValuePct.Value;
+    // --- per-group reads and construct-time writes, through the groups
+
+    public ReservePct ReservePctOf(GroupKind Group) => GroupFor(Group).ReservePct;
+    public void ReservePctOf(GroupKind Group, ReservePct ValuePct)
+        => GroupFor(Group).ReservePct = ValuePct;
+    public ReservePct ReserveRefillFastPctOf(GroupKind Group)
+        => GroupFor(Group).RefillFastPct;
+    public void ReserveRefillFastPctOf(GroupKind Group, ReservePct ValuePct)
+        => GroupFor(Group).RefillFastPct = ValuePct;
+    public ReservePct ReserveRefillSlowPctOf(GroupKind Group)
+        => GroupFor(Group).RefillSlowPct;
+    public void ReserveRefillSlowPctOf(GroupKind Group, ReservePct ValuePct)
+        => GroupFor(Group).RefillSlowPct = ValuePct;
 
     public ReservePct ReserveLegsPct
     {
-        get => ReservePctOf(MuscleGroup.Legs);
-        set => ReservePctOf(MuscleGroup.Legs, value);
+        get => Legs.ReservePct;
+        set => Legs.ReservePct = value;
     }
     public ReservePct ReserveArmsPct
     {
-        get => ReservePctOf(MuscleGroup.Arms);
-        set => ReservePctOf(MuscleGroup.Arms, value);
+        get => Arms.ReservePct;
+        set => Arms.ReservePct = value;
     }
     public ReservePct ReserveTrunkPct
     {
-        get => ReservePctOf(MuscleGroup.Trunk);
-        set => ReservePctOf(MuscleGroup.Trunk, value);
+        get => Trunk.ReservePct;
+        set => Trunk.ReservePct = value;
     }
 
     public ReservePct ReserveRefillFastLegsPct
     {
-        get => ReserveRefillFastPctOf(MuscleGroup.Legs);
-        set => ReserveRefillFastPctOf(MuscleGroup.Legs, value);
+        get => Legs.RefillFastPct;
+        set => Legs.RefillFastPct = value;
     }
     public ReservePct ReserveRefillSlowLegsPct
     {
-        get => ReserveRefillSlowPctOf(MuscleGroup.Legs);
-        set => ReserveRefillSlowPctOf(MuscleGroup.Legs, value);
+        get => Legs.RefillSlowPct;
+        set => Legs.RefillSlowPct = value;
     }
     public ReservePct ReserveRefillFastArmsPct
     {
-        get => ReserveRefillFastPctOf(MuscleGroup.Arms);
-        set => ReserveRefillFastPctOf(MuscleGroup.Arms, value);
+        get => Arms.RefillFastPct;
+        set => Arms.RefillFastPct = value;
     }
     public ReservePct ReserveRefillSlowArmsPct
     {
-        get => ReserveRefillSlowPctOf(MuscleGroup.Arms);
-        set => ReserveRefillSlowPctOf(MuscleGroup.Arms, value);
+        get => Arms.RefillSlowPct;
+        set => Arms.RefillSlowPct = value;
     }
     public ReservePct ReserveRefillFastTrunkPct
     {
-        get => ReserveRefillFastPctOf(MuscleGroup.Trunk);
-        set => ReserveRefillFastPctOf(MuscleGroup.Trunk, value);
+        get => Trunk.RefillFastPct;
+        set => Trunk.RefillFastPct = value;
     }
     public ReservePct ReserveRefillSlowTrunkPct
     {
-        get => ReserveRefillSlowPctOf(MuscleGroup.Trunk);
-        set => ReserveRefillSlowPctOf(MuscleGroup.Trunk, value);
+        get => Trunk.RefillSlowPct;
+        set => Trunk.RefillSlowPct = value;
     }
 
     /// <summary>The three tanks as one figure: their mean. Writing it sets all
     /// three, which is what a caller that thinks in one reserve wants.</summary>
     public ReservePct ReservePct
     {
-        get => ReservePct.FromRaw((_ReservePct[0] + _ReservePct[1] + _ReservePct[2]) / GroupCount);
+        get => ReservePct.FromRaw((Legs.ReservePct.Value + Arms.ReservePct.Value
+            + Trunk.ReservePct.Value) / GroupCount);
         set
         {
-            for (int i = 0; i < GroupCount; i++) _ReservePct[i] = value.Value;
+            for (int i = 0; i < GroupCount; i++) Groups[i].ReservePct = value;
         }
     }
 
     // --- per-group exhaustion
 
-    public bool ExhaustedOf(MuscleGroup Group) => _Exhausted[Index(Group)];
-    public void SetExhausted(MuscleGroup Group, bool Value)
-        => _Exhausted[Index(Group)] = Value;
+    public bool ExhaustedOf(GroupKind Group) => GroupFor(Group).Exhausted;
+    public void SetExhausted(GroupKind Group, bool Value)
+        => GroupFor(Group).Exhausted = Value;
 
     public bool ExhaustedLegs
     {
-        get => ExhaustedOf(MuscleGroup.Legs);
-        set => SetExhausted(MuscleGroup.Legs, value);
+        get => Legs.Exhausted;
+        set => Legs.Exhausted = value;
     }
     public bool ExhaustedArms
     {
-        get => ExhaustedOf(MuscleGroup.Arms);
-        set => SetExhausted(MuscleGroup.Arms, value);
+        get => Arms.Exhausted;
+        set => Arms.Exhausted = value;
     }
     public bool ExhaustedTrunk
     {
-        get => ExhaustedOf(MuscleGroup.Trunk);
-        set => SetExhausted(MuscleGroup.Trunk, value);
+        get => Trunk.Exhausted;
+        set => Trunk.Exhausted = value;
     }
     public bool Exhausted
     {
-        get => _Exhausted[0] || _Exhausted[1] || _Exhausted[2];
+        get => Legs.Exhausted || Arms.Exhausted || Trunk.Exhausted;
         set
         {
-            for (int i = 0; i < GroupCount; i++) _Exhausted[i] = value;
+            for (int i = 0; i < GroupCount; i++) Groups[i].Exhausted = value;
         }
     }
 
@@ -1429,95 +1287,83 @@ public sealed class BodyState
     /// flag's release — sticky pacing: once the gate latches during effort, the
     /// cap stays on until the body next stops moving, so a fatiguing march
     /// settles at the capped pace instead of surging back with the refill.</summary>
-    public bool PaceCapHeldOf(MuscleGroup Group) => _PaceCapHeld[Index(Group)];
-    public void SetPaceCapHeld(MuscleGroup Group, bool Value)
-        => _PaceCapHeld[Index(Group)] = Value;
+    public bool PaceCapHeldOf(GroupKind Group) => GroupFor(Group).PaceCapHeld;
+    public void SetPaceCapHeld(GroupKind Group, bool Value)
+        => GroupFor(Group).PaceCapHeld = Value;
 
     /// <summary>Clears every group's held pace cap. The body's rest does that;
     /// a caller that stops the effort does too.</summary>
     public void ClearPaceCapHeld()
     {
-        for (int i = 0; i < GroupCount; i++) _PaceCapHeld[i] = false;
+        foreach (MuscleGroup Group in Groups) Group.PaceCapHeld = false;
     }
 
     /// <summary>Sets every tank to the same figure. One value for three tanks,
     /// for callers that think in a single reserve.</summary>
     public void SetReserveAllPct(ReservePct ValuePct)
     {
-        for (int i = 0; i < GroupCount; i++) _ReservePct[i] = ValuePct.Value;
+        foreach (MuscleGroup Group in Groups) Group.ReservePct = ValuePct;
     }
     // --- strength, per group: three recovery pools each
 
     /// <summary>The deficit in one pool, in points.</summary>
-    public DosePct StrengthPoolPctOf(MuscleGroup Group, StrengthPool Pool)
-        => DosePct.FromRaw(_StrengthPoolPct[Index(Group), (int)Pool]);
+    public DosePct StrengthPoolPctOf(GroupKind Group, StrengthPool Pool)
+        => GroupFor(Group).StrengthPoolPct(Pool);
 
     /// <summary>The deficit in one pool, in points.</summary>
-    public void StrengthPoolPctOf(MuscleGroup Group, StrengthPool Pool,
+    public void StrengthPoolPctOf(GroupKind Group, StrengthPool Pool,
         DosePct ValuePct)
-        => _StrengthPoolPct[Index(Group), (int)Pool] = ValuePct.Value;
+        => GroupFor(Group).WriteStrengthPoolPct(Pool, ValuePct);
 
     /// <summary>What the group can do right now: fresh max less the sum of its
     /// three pools.</summary>
-    public StrengthPct StrengthPctOf(MuscleGroup Group)
-        => StrengthPct.FromRaw(Energy.StrengthFreshPct.Value
-            - StrengthPoolPctOf(Group, StrengthPool.Fast).Value
-            - StrengthPoolPctOf(Group, StrengthPool.Mid).Value
-            - StrengthPoolPctOf(Group, StrengthPool.Slow).Value);
+    public StrengthPct StrengthPctOf(GroupKind Group)
+        => GroupFor(Group).StrengthPct;
 
     /// <summary>Puts the group at a given strength by writing the whole deficit
     /// into the mid pool, leaving the other two alone. Used to construct a
     /// state, not to integrate one.</summary>
-    public void StrengthPctOf(MuscleGroup Group, StrengthPct ValuePct)
-    {
-        StrengthPoolPctOf(Group, StrengthPool.Fast, DosePct.Zero);
-        StrengthPoolPctOf(Group, StrengthPool.Slow, DosePct.Zero);
-        StrengthPoolPctOf(Group, StrengthPool.Mid,
-            DosePct.FromRaw(Energy.StrengthFreshPct.Value - ValuePct.Value));
-        if (StrengthPoolPctOf(Group, StrengthPool.Mid).Value < 0.0)
-            StrengthPoolPctOf(Group, StrengthPool.Mid, DosePct.Zero);
-    }
+    public void StrengthPctOf(GroupKind Group, StrengthPct ValuePct)
+        => GroupFor(Group).SetStrengthPct(ValuePct);
 
     public StrengthPct StrengthLegsPct
     {
-        get => StrengthPctOf(MuscleGroup.Legs);
-        set => StrengthPctOf(MuscleGroup.Legs, value);
+        get => Legs.StrengthPct;
+        set => Legs.SetStrengthPct(value);
     }
     public StrengthPct StrengthArmsPct
     {
-        get => StrengthPctOf(MuscleGroup.Arms);
-        set => StrengthPctOf(MuscleGroup.Arms, value);
+        get => Arms.StrengthPct;
+        set => Arms.SetStrengthPct(value);
     }
     public StrengthPct StrengthTrunkPct
     {
-        get => StrengthPctOf(MuscleGroup.Trunk);
-        set => StrengthPctOf(MuscleGroup.Trunk, value);
+        get => Trunk.StrengthPct;
+        set => Trunk.SetStrengthPct(value);
     }
 
     // --- cross-group coupling
 
-    public bool CouplingArmedOf(MuscleGroup Group) => _CouplingArmed[Index(Group)];
-    public WorldMinutes CouplingTimerMinOf(MuscleGroup Group)
-        => WorldMinutes.FromRaw(_CouplingTimerMin[Index(Group)]);
+    public bool CouplingArmedOf(GroupKind Group) => GroupFor(Group).CouplingArmed;
+    public WorldMinutes CouplingTimerMinOf(GroupKind Group)
+        => GroupFor(Group).CouplingTimerMin;
 
-    public bool IsDrainedSource(MuscleGroup Group) =>
-        _ReservePct[Index(Group)] <= Energy.CouplingTriggerTankPct.Value
-        || StrengthPctOf(Group).Value <= Energy.CouplingTriggerStrengthPct.Value;
+    public bool IsDrainedSource(GroupKind Group) => GroupFor(Group).IsDrained;
 
     /// <summary>How much this group's usable reserve is cut by the others being
     /// drained: 38% for the first, scaled by the drained group's mass, half
     /// again for each further drained group, capped at 60%. The group's own
     /// drain does not penalise itself.</summary>
-    public CapacityFrac CouplingPenaltyFrac(MuscleGroup Group)
+    public CapacityFrac CouplingPenaltyFrac(GroupKind Group)
     {
         double PenaltyFrac = 0.0;
         bool First = true;
-        foreach (MuscleGroup Other in BodyState.AllGroups)
+        foreach (GroupKind Other in BodyState.AllGroups)
         {
             if (Other == Group) continue;
-            bool Active = IsDrainedSource(Other)
-                || (_CouplingArmed[Index(Other)]
-                    && _CouplingTimerMin[Index(Other)] > 0.0);
+            bool Active = GroupFor(Other).IsDrained
+                || (GroupFor(Other).CouplingArmed
+                    && GroupFor(Other).CouplingTimerMin.Value > 0.0);
             if (!Active) continue;
             double ThisPenaltyFrac = Energy.CouplingPenaltyFrac.Value
                 * Energy.CouplingMassFrac[Other];
@@ -1530,34 +1376,23 @@ public sealed class BodyState
     }
     /// <summary>Sets a group's coupling: whether its penalty is armed, and how
     /// much of the 15-min countdown is left.</summary>
-    public void SetCoupling(MuscleGroup Group, bool Armed, WorldMinutes RemainingMin)
-    {
-        _CouplingArmed[Index(Group)] = Armed;
-        _CouplingTimerMin[Index(Group)] = RemainingMin.Value;
-    }
+    public void SetCoupling(GroupKind Group, bool Armed, WorldMinutes RemainingMin)
+        => GroupFor(Group).SetCoupling(Armed, RemainingMin);
 
     /// <summary>What the group's tank can actually be used for right now: the
     /// tank less the coupling penalty. The tank itself is not touched.</summary>
-    public ReservePct UsableReservePct(MuscleGroup Group)
-        => ReservePct.FromRaw(_ReservePct[Index(Group)] * (1.0 - CouplingPenaltyFrac(Group).Value));
+    public ReservePct UsableReservePct(GroupKind Group)
+        => ReservePct.FromRaw(GroupFor(Group).ReservePct.Value
+            * (1.0 - CouplingPenaltyFrac(Group).Value));
 
     // --- persistence and copying
 
     public BodyState Clone()
     {
         var Copy = new BodyState();
-        for (int i = 0; i < GroupCount; i++)
-        {
-            Copy._ReservePct[i] = _ReservePct[i];
-            Copy._ReserveRefillFastPct[i] = _ReserveRefillFastPct[i];
-            Copy._ReserveRefillSlowPct[i] = _ReserveRefillSlowPct[i];
-            for (int Pool = 0; Pool < 3; Pool++)
-                Copy._StrengthPoolPct[i, Pool] = _StrengthPoolPct[i, Pool];
-            Copy._Exhausted[i] = _Exhausted[i];
-            Copy._PaceCapHeld[i] = _PaceCapHeld[i];
-            Copy._CouplingArmed[i] = _CouplingArmed[i];
-            Copy._CouplingTimerMin[i] = _CouplingTimerMin[i];
-        }
+        Copy.Legs.CopyFrom(Legs);
+        Copy.Arms.CopyFrom(Arms);
+        Copy.Trunk.CopyFrom(Trunk);
         Copy.GlycogenStorePct = GlycogenStorePct;
         Copy.EimdPct = EimdPct;
         return Copy;
@@ -1565,15 +1400,6 @@ public sealed class BodyState
 
     public GlycogenPct GlycogenStorePct { get; set; } = GlycogenPct.Pct(100.0);
     public EimdPct EimdPct { get; set; } = EimdPct.Zero;
-
-    /// <summary>The three groups, for iteration. Enum.GetValues has no
-    /// generic overload on the netstandard2.1 surface.</summary>
-    public static readonly MuscleGroup[] AllGroups =
-    {
-        MuscleGroup.Legs,
-        MuscleGroup.Arms,
-        MuscleGroup.Trunk,
-    };
 
     /// <summary>World-frozen persistence: the exact state values.</summary>
     public System.Collections.Generic.Dictionary<string, object> ToDictionary()
@@ -1583,22 +1409,22 @@ public sealed class BodyState
             ["GlycogenStorePct"] = GlycogenStorePct.Value,
             ["EimdPct"] = EimdPct.Value,
         };
-        foreach (MuscleGroup Group in BodyState.AllGroups)
+        foreach (MuscleGroup Group in Groups)
         {
-            Saved["Reserve" + Group + "Pct"] = ReservePctOf(Group).Value;
-            Saved["ReserveRefillFast" + Group + "Pct"] = ReserveRefillFastPctOf(Group).Value;
-            Saved["ReserveRefillSlow" + Group + "Pct"] = ReserveRefillSlowPctOf(Group).Value;
-            Saved["Strength" + Group + "Pct"] = StrengthPctOf(Group).Value;
-            Saved["CouplingArmed" + Group] = CouplingArmedOf(Group);
-            Saved["CouplingTimer" + Group + "Min"] = CouplingTimerMinOf(Group).Value;
+            Saved["Reserve" + Group.Kind + "Pct"] = Group.ReservePct.Value;
+            Saved["ReserveRefillFast" + Group.Kind + "Pct"] = Group.RefillFastPct.Value;
+            Saved["ReserveRefillSlow" + Group.Kind + "Pct"] = Group.RefillSlowPct.Value;
+            Saved["Strength" + Group.Kind + "Pct"] = Group.StrengthPct.Value;
+            Saved["CouplingArmed" + Group.Kind] = Group.CouplingArmed;
+            Saved["CouplingTimer" + Group.Kind + "Min"] = Group.CouplingTimerMin.Value;
             foreach (StrengthPool Pool in new[]
             {
                 StrengthPool.Fast, StrengthPool.Mid, StrengthPool.Slow,
             })
-                Saved["Strength" + Group + Pool + "Pct"] =
-                    StrengthPoolPctOf(Group, Pool).Value;
-            Saved["Exhausted" + Group] = ExhaustedOf(Group);
-            Saved["PaceCapHeld" + Group] = PaceCapHeldOf(Group);
+                Saved["Strength" + Group.Kind + Pool + "Pct"] =
+                    Group.StrengthPoolPct(Pool).Value;
+            Saved["Exhausted" + Group.Kind] = Group.Exhausted;
+            Saved["PaceCapHeld" + Group.Kind] = Group.PaceCapHeld;
         }
         return Saved;
     }
@@ -1612,27 +1438,25 @@ public sealed class BodyState
             GlycogenStorePct = GlycogenPct.Pct(System.Convert.ToDouble(d["GlycogenStorePct"])),
             EimdPct = EimdPct.Pct(System.Convert.ToDouble(d["EimdPct"])),
         };
-        foreach (MuscleGroup Group in BodyState.AllGroups)
+        foreach (MuscleGroup Group in Restored.Groups)
         {
-            Restored.ReservePctOf(Group,
-                ReservePct.Pct(System.Convert.ToDouble(d["Reserve" + Group + "Pct"])));
-            Restored.ReserveRefillFastPctOf(Group,
-                ReservePct.Pct(System.Convert.ToDouble(d["ReserveRefillFast" + Group + "Pct"])));
-            Restored.ReserveRefillSlowPctOf(Group,
-                ReservePct.Pct(System.Convert.ToDouble(d["ReserveRefillSlow" + Group + "Pct"])));
+            Group.ReservePct =
+                ReservePct.Pct(System.Convert.ToDouble(d["Reserve" + Group.Kind + "Pct"]));
+            Group.RefillFastPct =
+                ReservePct.Pct(System.Convert.ToDouble(d["ReserveRefillFast" + Group.Kind + "Pct"]));
+            Group.RefillSlowPct =
+                ReservePct.Pct(System.Convert.ToDouble(d["ReserveRefillSlow" + Group.Kind + "Pct"]));
             foreach (StrengthPool Pool in new[]
             {
                 StrengthPool.Fast, StrengthPool.Mid, StrengthPool.Slow,
             })
-                Restored.StrengthPoolPctOf(Group, Pool,
-                    DosePct.Pct(System.Convert.ToDouble(d["Strength" + Group + Pool + "Pct"])));
-            Restored.SetExhausted(Group,
-                System.Convert.ToBoolean(d["Exhausted" + Group]));
-            Restored.SetPaceCapHeld(Group,
-                System.Convert.ToBoolean(d["PaceCapHeld" + Group]));
-            Restored.SetCoupling(Group,
-                System.Convert.ToBoolean(d["CouplingArmed" + Group]),
-                WorldMinutes.FromRaw(System.Convert.ToDouble(d["CouplingTimer" + Group + "Min"])));
+                Group.WriteStrengthPoolPct(Pool,
+                    DosePct.Pct(System.Convert.ToDouble(d["Strength" + Group.Kind + Pool + "Pct"])));
+            Group.Exhausted = System.Convert.ToBoolean(d["Exhausted" + Group.Kind]);
+            Group.PaceCapHeld = System.Convert.ToBoolean(d["PaceCapHeld" + Group.Kind]);
+            Group.SetCoupling(
+                System.Convert.ToBoolean(d["CouplingArmed" + Group.Kind]),
+                WorldMinutes.FromRaw(System.Convert.ToDouble(d["CouplingTimer" + Group.Kind + "Min"])));
         }
         return Restored;
     }
@@ -1692,12 +1516,12 @@ public sealed class Snapshot
     /// false where it did not.</summary>
     public bool[] DrainedByArray { get; init; } = new bool[3];
     /// <summary>The same figure, keyed by group.</summary>
-    public System.Collections.Generic.Dictionary<MuscleGroup, bool> DrainedBy
+    public System.Collections.Generic.Dictionary<GroupKind, bool> DrainedBy
     {
         get
         {
-            var ByGroup = new System.Collections.Generic.Dictionary<MuscleGroup, bool>();
-            foreach (MuscleGroup Group in BodyState.AllGroups)
+            var ByGroup = new System.Collections.Generic.Dictionary<GroupKind, bool>();
+            foreach (GroupKind Group in BodyState.AllGroups)
                 ByGroup[Group] = DrainedByArray[(int)Group];
             return ByGroup;
         }
@@ -1721,21 +1545,12 @@ public static class EnergyStepExtensions
         // threshold, released at the release threshold, and surviving reload
         // because they re-derive from the persisted reserves. Latching during
         // effort also arms the group's held pace cap — sticky pacing, cleared
-        // the next tick the body is not moving.
+        // the next tick the body is not moving. The gate is each group's own
+        // transition over its own tank.
         bool MovingInput = Inp.SpeedMps.Value > 1e-6
             || Inp.SpeedVerticalMps.Value > 0.05 || Inp.Combat;
-        foreach (MuscleGroup Group in BodyState.AllGroups)
-        {
-            double TankPct = State.ReservePctOf(Group).Value;
-            if (TankPct <= Energy.ExhaustionEntryPct.Value)
-            {
-                if (MovingInput) State.SetPaceCapHeld(Group, true);
-                State.SetExhausted(Group, true);
-            }
-            else if (State.ExhaustedOf(Group)
-                && TankPct >= Energy.ExhaustionReleasePct.Value)
-                State.SetExhausted(Group, false);
-        }
+        foreach (MuscleGroup Group in State.Groups)
+            Group.StepExhaustion(MovingInput);
         if (!MovingInput && !Inp.Sleeping) State.ClearPaceCapHeld();
 
         RefuelScaleFrac FuelFrac = Energy.FuelFactor(Inp.EnergyFrac);
@@ -1772,8 +1587,7 @@ public static class EnergyStepExtensions
             else if (!OnLadder && PaceMps > 1e-6)
             {
                 MuscleGroup CapGroup = PaceCapGroup(State);
-                if (State.ExhaustedOf(CapGroup)
-                    || State.PaceCapHeldOf(CapGroup))
+                if (CapGroup.Exhausted || CapGroup.PaceCapHeld)
                 {
                     // Solved against what the drained group can still be asked
                     // for: its line cut by coupling, so a drained partner costs
@@ -1785,9 +1599,9 @@ public static class EnergyStepExtensions
                     // carry through its carry share, not its locomotion one.
                     SpeedMps SustainableMps = Energy.SpeedSustainableMps(
                         Inp.LoadKg, Inp.GradePct, State.EimdPct, TerrainFrac,
-                        Energy.WattsAtReserve(State, CapGroup,
+                        Energy.WattsAtReserve(State, CapGroup.Kind,
                             Inp.TodHours ?? TodHours.Hours(11.0)),
-                        CapGroup,
+                        CapGroup.Kind,
                         OnHandCarry ? ActClass.HandCarry : ActClass.Locomotion);
                     if (PaceMps > SustainableMps.Value) PaceMps = SustainableMps.Value;
                 }
@@ -1828,28 +1642,22 @@ public static class EnergyStepExtensions
 
             // Each tank pays for its own group's share of the effort, against
             // that group's own line. Nothing is moved for a group whose share
-            // is at or below its line.
-            foreach (MuscleGroup Group in BodyState.AllGroups)
+            // is at or below its line. The surplus is the body's to compute —
+            // the split, the line and the bonk are cross-group — and the drain
+            // is the group's own transition over its own tank.
+            foreach (MuscleGroup Group in State.Groups)
             {
-                double GroupWatts = WattsPerGroup[(int)Group].Value;
-                double GroupLineWatts = Energy.GroupLineWattsNow(State, Group,
+                double GroupWatts = WattsPerGroup[(int)Group.Kind].Value;
+                double GroupLineWatts = Energy.GroupLineWattsNow(State, Group.Kind,
                     Inp.TodHours ?? TodHours.Hours(11.0)).Value;
                 // Bonked: no tank drains further.
                 double SurplusWatts = State.GlycogenStorePct.Value <= Energy.BonkFloorPct.Value
                     ? 0.0
                     : GroupWatts - GroupLineWatts;
                 if (SurplusWatts <= 0.0) continue;
-                double TankJ = Energy.TankJ[Group].Value;
-                State.ReservePctOf(Group, ReservePct.FromRaw(State.ReservePctOf(Group).Value
-                    - 100.0 * SurplusWatts * ElapsedWorldHours.Value * 3600.0 / TankJ));
-                // The tank cannot be drawn below its exhaustion floor by
-                // movement: past that point the pace cap has already taken over,
-                // so a surplus can no longer be run up.
-                if (State.ReservePctOf(Group).Value < Energy.ExhaustionEntryPct.Value)
-                    State.ReservePctOf(Group, Energy.ExhaustionEntryPct);
-                State.ReserveRefillFastPctOf(Group, ReservePct.Zero);
-                State.ReserveRefillSlowPctOf(Group, ReservePct.Zero);
-                DrainedBy[(int)Group] = true;
+                Group.ApplyReserveDrain(PowerW.FromRaw(SurplusWatts),
+                    ElapsedWorldHours);
+                DrainedBy[(int)Group.Kind] = true;
             }
 
             // Glycogen burn: watts -> kcal/min -> carbohydrate
@@ -1905,25 +1713,26 @@ public static class EnergyStepExtensions
         // through the loss law, then the pools clearing. This runs whether or not
         // the character is moving, because a demand can be billed for an act that
         // has no speed — standing under a load, for instance. With no watts to
-        // split by, the demand lands on the class's leading group.
+        // split by, the demand lands on the class's leading group. Routing the
+        // demand is the body's; the dose and the pool clearing are the group's.
         PowerW[] WattsPerGroupNow = EffortWatts.Value > 0.0
             ? Energy.WattsPerGroup(EffortWatts, ActClassUsed)
             : new PowerW[3];
-        MuscleGroup LeadGroup = ActClassUsed switch
+        GroupKind LeadGroup = ActClassUsed switch
         {
-            ActClass.HandCarry => MuscleGroup.Arms,
-            ActClass.Combat => MuscleGroup.Arms,
-            _ => MuscleGroup.Legs,
+            ActClass.HandCarry => GroupKind.Arms,
+            ActClass.Combat => GroupKind.Arms,
+            _ => GroupKind.Legs,
         };
-        foreach (MuscleGroup Group in BodyState.AllGroups)
+        foreach (GroupKind Group in BodyState.AllGroups)
         {
             DemandPct GroupDemandPct;
             if (Inp.DemandPerGroupPct is { } PerGroup)
             {
                 GroupDemandPct = Group switch
                 {
-                    MuscleGroup.Legs => PerGroup.Legs,
-                    MuscleGroup.Arms => PerGroup.Arms,
+                    GroupKind.Legs => PerGroup.Legs,
+                    GroupKind.Arms => PerGroup.Arms,
                     _ => PerGroup.Trunk,
                 };
             }
@@ -1941,89 +1750,27 @@ public static class EnergyStepExtensions
             {
                 GroupDemandPct = Group == LeadGroup ? DemandAskedPct : DemandPct.Zero;
             }
-            Energy.StepStrength(State, Group, GroupDemandPct, ElapsedWorldHours,
+            State.GroupFor(Group).StepStrength(GroupDemandPct, ElapsedWorldHours,
                 FuelFrac);
         }
 
         // Coupling: a group at its trigger level penalises the others' usable
-        // reserve for fifteen minutes, re-triggered by further drain.
-        foreach (MuscleGroup Group in BodyState.AllGroups)
-        {
-            if (State.IsDrainedSource(Group))
-            {
-                State.SetCoupling(Group, true, Energy.CouplingDecayMin);
-            }
-            else if (State.CouplingArmedOf(Group))
-            {
-                double RemainingMin = State.CouplingTimerMinOf(Group).Value
-                    - ElapsedWorldHours.Value * 60.0;
-                State.SetCoupling(Group, RemainingMin > 0.0,
-                    WorldMinutes.FromRaw(RemainingMin > 0.0 ? RemainingMin : 0.0));
-            }
-        }
+        // reserve for fifteen minutes, re-triggered by further drain. The
+        // arming and the countdown are each group's own bookkeeping; the
+        // penalty itself is the body's cross-group computation.
+        foreach (MuscleGroup Group in State.Groups)
+            Group.StepCoupling(ElapsedWorldHours);
 
         // Each tank refills toward its own ceiling, or snaps to it in sleep.
+        // The ceiling is the body's read — it hangs on the shared glycogen
+        // store and the legs' damage — and the refill is the group's own.
         var ReservePerGroupPct = new ReservePct[3];
-        foreach (MuscleGroup Group in BodyState.AllGroups)
+        foreach (MuscleGroup Group in State.Groups)
         {
-            ReservePct CeilingNowPct = Energy.CeilingPctFor(State, Group);
-            if (Inp.Sleeping)
-            {
-                // Sleep is the fully-rested window: 20x dilation makes
-                // phosphocreatine kinetics in real seconds meaningless, so the
-                // tanks snap to their ceilings on waking. [D]
-                State.ReserveRefillFastPctOf(Group, ReservePct.Zero);
-                State.ReserveRefillSlowPctOf(Group, ReservePct.Zero);
-                State.ReservePctOf(Group, CeilingNowPct);
-            }
-            else
-            {
-                double DeficitPct = CeilingNowPct.Value - State.ReservePctOf(Group).Value;
-                bool Paying = DrainedBy[(int)Group];
-                if (DeficitPct > 0 && !Paying)
-                {
-                    if (State.ReserveRefillFastPctOf(Group).Value == 0.0
-                        && State.ReserveRefillSlowPctOf(Group).Value == 0.0)
-                    {
-                        State.ReserveRefillFastPctOf(Group,
-                            ReservePct.FromRaw(Energy.ReserveRefillFastShareFrac * DeficitPct));
-                        State.ReserveRefillSlowPctOf(Group,
-                            ReservePct.FromRaw(Energy.ReserveRefillSlowShareFrac * DeficitPct));
-                    }
-                    double ElapsedSec = ElapsedWorldHours.Value * 3600.0;
-                    // Refill is oxidative and independent of food and water at
-                    // the model level: a starved character refills from empty
-                    // at the fed rate. The starvation penalty falls on sprint
-                    // work and glycogen instead.
-                    State.ReserveRefillFastPctOf(Group,
-                        ReservePct.FromRaw(State.ReserveRefillFastPctOf(Group).Value * System.Math.Exp(
-                            -ElapsedSec / Energy.ReserveRefillFastTauSec.Value)));
-                    State.ReserveRefillSlowPctOf(Group,
-                        ReservePct.FromRaw(State.ReserveRefillSlowPctOf(Group).Value * System.Math.Exp(
-                            -ElapsedSec / Energy.ReserveRefillSlowTauSec.Value)));
-                    State.ReservePctOf(Group, ReservePct.FromRaw(CeilingNowPct.Value
-                        - State.ReserveRefillFastPctOf(Group).Value
-                        - State.ReserveRefillSlowPctOf(Group).Value));
-                }
-                else
-                {
-                    State.ReserveRefillFastPctOf(Group, ReservePct.Zero);
-                    State.ReserveRefillSlowPctOf(Group, ReservePct.Zero);
-                }
-            }
-
-            if (State.ReservePctOf(Group).Value > CeilingNowPct.Value)
-            {
-                // Easing down: the tank follows a falling ceiling
-                // (<= 0.1 %/world-clock second; hard floor at the ceiling).
-                State.ReservePctOf(Group, ReservePct.FromRaw(State.ReservePctOf(Group).Value
-                    - 0.1 * ElapsedWorldHours.Value * 3600.0));
-                if (State.ReservePctOf(Group).Value < CeilingNowPct.Value)
-                    State.ReservePctOf(Group, CeilingNowPct);
-            }
-            if (State.ReservePctOf(Group).Value < 0.0)
-                State.ReservePctOf(Group, ReservePct.Pct(0.0));
-            ReservePerGroupPct[(int)Group] = State.ReservePctOf(Group);
+            ReservePct CeilingNowPct = Energy.CeilingPctFor(State, Group.Kind);
+            Group.StepReserve(CeilingNowPct, Inp.Sleeping,
+                DrainedBy[(int)Group.Kind], ElapsedWorldHours);
+            ReservePerGroupPct[(int)Group.Kind] = Group.ReservePct;
         }
 
         ReservePct ReserveMeanPct = ReservePct.FromRaw((ReservePerGroupPct[0].Value
@@ -2037,7 +1784,7 @@ public static class EnergyStepExtensions
             ReservePct = ReserveMeanPct,
             GlycogenStorePct = State.GlycogenStorePct,
             EimdPct = State.EimdPct,
-            CeilingPct = Energy.CeilingPctFor(State, MuscleGroup.Legs),
+            CeilingPct = Energy.CeilingPctFor(State, GroupKind.Legs),
             EffortWatts = EffortWatts,
             CriticalPowerWatts = CriticalPowerNowWatts,
             SpeedMps = CreditedSpeedMps,
@@ -2053,13 +1800,10 @@ public static class EnergyStepExtensions
     /// exhaustion gate's latch and the sticky hold it arms count the same way —
     /// defaulting to the legs when none does.</summary>
     private static MuscleGroup PaceCapGroup(BodyState State)
-        => State.ExhaustedOf(MuscleGroup.Legs)
-                || State.PaceCapHeldOf(MuscleGroup.Legs) ? MuscleGroup.Legs
-            : State.ExhaustedOf(MuscleGroup.Arms)
-                || State.PaceCapHeldOf(MuscleGroup.Arms) ? MuscleGroup.Arms
-            : State.ExhaustedOf(MuscleGroup.Trunk)
-                || State.PaceCapHeldOf(MuscleGroup.Trunk) ? MuscleGroup.Trunk
-            : MuscleGroup.Legs;
+        => State.Legs.Exhausted || State.Legs.PaceCapHeld ? State.Legs
+            : State.Arms.Exhausted || State.Arms.PaceCapHeld ? State.Arms
+            : State.Trunk.Exhausted || State.Trunk.PaceCapHeld ? State.Trunk
+            : State.Legs;
 
     /// <summary>A jump is a supra-critical-power impulse on the legs'
     /// tank. Refused when the legs are exhausted, bonked, or when the drop
@@ -2068,9 +1812,9 @@ public static class EnergyStepExtensions
     /// tank still looks full enough.</summary>
     public static bool Jump(this BodyState State)
     {
-        if (State.ExhaustedOf(MuscleGroup.Legs)
+        if (State.ExhaustedOf(GroupKind.Legs)
             || State.GlycogenStorePct.Value <= Energy.BonkFloorPct.Value
-            || State.UsableReservePct(MuscleGroup.Legs).Value - Energy.JumpDrainPct.Value
+            || State.UsableReservePct(GroupKind.Legs).Value - Energy.JumpDrainPct.Value
                 <= Energy.ExhaustionEntryPct.Value)
             return false;
         State.ReserveLegsPct = ReservePct.FromRaw(State.ReserveLegsPct.Value - Energy.JumpDrainPct.Value);

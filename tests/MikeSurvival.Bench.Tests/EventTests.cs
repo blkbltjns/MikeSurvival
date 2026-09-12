@@ -66,7 +66,7 @@ public class EventTests
             .Where(T => T.Contains("the exhaustion flag lifts")).ToList();
         Assert.Single(Releases);
         Assert.Contains("back past 10%", Releases[0]);
-        Assert.False(Executor.Session.Body.ExhaustedOf(MikeSurvival.Model.MuscleGroup.Legs));
+        Assert.False(Executor.Session.Body.ExhaustedOf(MikeSurvival.Model.GroupKind.Legs));
     }
 
     [Fact]
@@ -109,7 +109,7 @@ public class EventTests
         // Two ticks: the first drains the tank past the 2% floor, the second
         // ticks the exhaustion gate over it.
         Drained.Execute("ff 2m");
-        Assert.True(Drained.Session.Body.ExhaustedOf(MikeSurvival.Model.MuscleGroup.Legs),
+        Assert.True(Drained.Session.Body.ExhaustedOf(MikeSurvival.Model.GroupKind.Legs),
             "the drain tick must leave the legs exhausted for the refusal.");
         Report Refused = Drained.Execute("jump");
         Assert.True(Refused.Error);

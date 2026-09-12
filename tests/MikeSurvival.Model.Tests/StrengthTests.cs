@@ -37,37 +37,37 @@ public class StrengthTests
         Assert.Equal(19.0, Energy.DemandPctFor(ActClass.Locomotion,
             DemandKind.StairsDown).Value, 6);
         Assert.Equal(21.0, Energy.DemandPctFor(ActClass.Locomotion,
-            DemandKind.PushCart23Kg, MuscleGroup.Arms).Value, 6);
+            DemandKind.PushCart23Kg, GroupKind.Arms).Value, 6);
         Assert.Equal(45.0, Energy.DemandPctFor(ActClass.HandCarry,
-            DemandKind.OneHandCarry20Kg, MuscleGroup.Arms).Value, 6);
+            DemandKind.OneHandCarry20Kg, GroupKind.Arms).Value, 6);
         Assert.Equal(55.0, Energy.DemandPctFor(ActClass.HandCarry,
-            DemandKind.FarmersCarry25Kg, MuscleGroup.Arms).Value, 6);
-        Assert.Equal(15.0, Energy.DemandPctFor(ActClass.Hauling, DemandKind.FarmersCarry25Kg, MuscleGroup.Trunk).Value, 6);
+            DemandKind.FarmersCarry25Kg, GroupKind.Arms).Value, 6);
+        Assert.Equal(15.0, Energy.DemandPctFor(ActClass.Hauling, DemandKind.FarmersCarry25Kg, GroupKind.Trunk).Value, 6);
         Assert.Equal(25.0, Energy.DemandPctFor(ActClass.Hauling,
-            DemandKind.SuitcaseCarry25Kg, MuscleGroup.Trunk).Value, 6);
+            DemandKind.SuitcaseCarry25Kg, GroupKind.Trunk).Value, 6);
         Assert.Equal(16.0, Energy.DemandPctFor(ActClass.Hauling,
-            DemandKind.LoadedCarriage, MuscleGroup.Trunk).Value, 6);
+            DemandKind.LoadedCarriage, GroupKind.Trunk).Value, 6);
         Assert.Equal(21.0, Energy.DemandPctFor(ActClass.Locomotion,
             DemandKind.SoccerMatch).Value, 6);
         Assert.Equal(13.9, Energy.DemandPctFor(ActClass.Locomotion,
             DemandKind.MultiDayFieldWork).Value, 6);
         Assert.Equal(23.0, Energy.DemandPctFor(ActClass.Hauling,
-            DemandKind.ChoppingAndDigging, MuscleGroup.Arms).Value, 6);
+            DemandKind.ChoppingAndDigging, GroupKind.Arms).Value, 6);
     }
 
     [Fact]
     public void AStrikeDemandsFromAllThreeGroups()
     {
         Assert.Equal(50.0, Energy.DemandPctFor(ActClass.Combat,
-            DemandKind.CombatStrike, MuscleGroup.Legs).Value, 6);
+            DemandKind.CombatStrike, GroupKind.Legs).Value, 6);
         Assert.Equal(60.0, Energy.DemandPctFor(ActClass.Combat,
-            DemandKind.CombatStrikeArms, MuscleGroup.Arms).Value, 6);
+            DemandKind.CombatStrikeArms, GroupKind.Arms).Value, 6);
         Assert.Equal(25.0, Energy.DemandPctFor(ActClass.Combat,
-            DemandKind.FightingGuard, MuscleGroup.Legs).Value, 6);
+            DemandKind.FightingGuard, GroupKind.Legs).Value, 6);
         Assert.Equal(30.0, Energy.DemandPctFor(ActClass.Combat,
-            DemandKind.FightingGuardTrunk, MuscleGroup.Trunk).Value, 6);
+            DemandKind.FightingGuardTrunk, GroupKind.Trunk).Value, 6);
         Assert.Equal(20.0, Energy.DemandPctFor(ActClass.Combat,
-            DemandKind.FightingGuardArms, MuscleGroup.Arms).Value, 6);
+            DemandKind.FightingGuardArms, GroupKind.Arms).Value, 6);
     }
 
     // --- the loss law
@@ -80,18 +80,15 @@ public class StrengthTests
         // discarded everything at or below 12, which is what made four hours of
         // marching with a pack cost the legs nothing at all.
         var bodyState = new BodyState();
-        double AtFive = Energy.StrengthLossPctPerHour(bodyState, MuscleGroup.Legs,
-            DemandPct.Pct(5.0), TodHours.Hours(12.0));
-        double AtTwenty = Energy.StrengthLossPctPerHour(bodyState, MuscleGroup.Legs,
-            DemandPct.Pct(20.0), TodHours.Hours(12.0));
+        double AtFive = Energy.StrengthLossPctPerHour(DemandPct.Pct(5.0));
+        double AtTwenty = Energy.StrengthLossPctPerHour(DemandPct.Pct(20.0));
         Assert.InRange(AtFive, 0.08, 0.12);
         Assert.InRange(AtTwenty, 8.4, 8.5);
         // Monotonic: more demand never costs less.
         double previous = 0.0;
         for (double demand = 0.5; demand <= 100.0; demand += 1.0)
         {
-            double rate = Energy.StrengthLossPctPerHour(bodyState, MuscleGroup.Legs,
-                DemandPct.Pct(demand), TodHours.Hours(12.0));
+            double rate = Energy.StrengthLossPctPerHour(DemandPct.Pct(demand));
             Assert.True(rate >= previous,
                 $"Demand {demand:0} cost less than the step below it.");
             previous = rate;
@@ -105,11 +102,8 @@ public class StrengthTests
         // demand under the floor is charged a trickle rather than nothing, and the
         // cost never steps backwards on the way up through the floor.
         var bodyState = new BodyState();
-        Assert.InRange(Energy.StrengthLossPctPerHour(bodyState, MuscleGroup.Legs,
-            DemandPct.Pct(5.0), TodHours.Hours(12.0)), 0.08, 0.12);
-        Assert.True(Energy.StrengthLossPctPerHour(bodyState, MuscleGroup.Legs,
-            DemandPct.Pct(11.9), TodHours.Hours(12.0)) < Energy.StrengthLossPctPerHour(bodyState, MuscleGroup.Legs,
-            DemandPct.Pct(12.1), TodHours.Hours(12.0)));
+        Assert.InRange(Energy.StrengthLossPctPerHour(DemandPct.Pct(5.0)), 0.08, 0.12);
+        Assert.True(Energy.StrengthLossPctPerHour(DemandPct.Pct(11.9)) < Energy.StrengthLossPctPerHour(DemandPct.Pct(12.1)));
         Assert.True(Energy.StrengthYieldPctPerHour(DemandPct.Pct(14.0))
             > Energy.StrengthYieldPctPerHour(DemandPct.Pct(13.0)));
     }
@@ -122,7 +116,7 @@ public class StrengthTests
         // to the yield so that the join with the straight line below the floor does
         // not step backwards; without it the march would be 7.44 and 8.18.
         var bodyState = new BodyState();
-        double deficit = Energy.StrengthLossPctPerHour(bodyState, MuscleGroup.Legs, DemandPct.Pct(20.0), TodHours.Hours(12.0));
+        double deficit = Energy.StrengthLossPctPerHour(DemandPct.Pct(20.0));
         Assert.InRange(deficit, 8.4, 8.5);
         Assert.InRange(Energy.StrengthYieldPctPerHour(DemandPct.Pct(20.0)), 7.6, 7.8);
     }
@@ -132,8 +126,8 @@ public class StrengthTests
     {
         // Doubling the demand multiplies the loss by well over two.
         var bodyState = new BodyState();
-        double atTwenty = Energy.StrengthLossPctPerHour(bodyState, MuscleGroup.Legs, DemandPct.Pct(20.0), TodHours.Hours(12.0));
-        double atForty = Energy.StrengthLossPctPerHour(bodyState, MuscleGroup.Legs, DemandPct.Pct(40.0), TodHours.Hours(12.0));
+        double atTwenty = Energy.StrengthLossPctPerHour(DemandPct.Pct(20.0));
+        double atForty = Energy.StrengthLossPctPerHour(DemandPct.Pct(40.0));
         Assert.True(atForty > 2.5 * atTwenty);
     }
 
@@ -146,7 +140,7 @@ public class StrengthTests
         // endurance rule long before that.
         var bodyState = new BodyState();
         Assert.InRange(Energy.StrengthYieldPctPerHour(DemandPct.Pct(100.0)), 1195.0, 1205.0);
-        double full = Energy.StrengthLossPctPerHour(bodyState, MuscleGroup.Legs, DemandPct.Pct(100.0), TodHours.Hours(12.0));
+        double full = Energy.StrengthLossPctPerHour(DemandPct.Pct(100.0));
         Assert.InRange(full, 9200.0, 9280.0);
         Assert.True(Energy.EnduranceSec(RelativeDemandPct.Pct(100.0)).Value < 60.0);
     }
@@ -171,14 +165,14 @@ public class StrengthTests
         // the excess out of the fast pool first, then the mid, then the slow, so
         // the slow pool is what survives when the dose overshoots.
         var bodyState = new BodyState();
-        Energy.ApplyStrengthLoss(bodyState, MuscleGroup.Legs, DosePct.Pct(400.0));
+        bodyState.Legs.ApplyStrengthLoss(DosePct.Pct(400.0));
         Assert.Equal(0.0, bodyState.StrengthLegsPct.Value, 6);
 
-        double fast = bodyState.StrengthPoolPctOf(MuscleGroup.Legs,
+        double fast = bodyState.StrengthPoolPctOf(GroupKind.Legs,
             StrengthPool.Fast).Value;
-        double mid = bodyState.StrengthPoolPctOf(MuscleGroup.Legs,
+        double mid = bodyState.StrengthPoolPctOf(GroupKind.Legs,
             StrengthPool.Mid).Value;
-        double slow = bodyState.StrengthPoolPctOf(MuscleGroup.Legs,
+        double slow = bodyState.StrengthPoolPctOf(GroupKind.Legs,
             StrengthPool.Slow).Value;
         Assert.Equal(0.0, fast, 6);
         Assert.Equal(100.0, fast + mid + slow, 6);
@@ -221,13 +215,13 @@ public class StrengthTests
     {
         // A demand of 50 on a group at 50% strength is a maximal hold.
         var bodyState = new BodyState { StrengthLegsPct = StrengthPct.Pct(50.0) };
-        double seconds = Energy.EnduranceSecFor(bodyState, MuscleGroup.Legs,
+        double seconds = Energy.EnduranceSecFor(bodyState, GroupKind.Legs,
             DemandPct.Pct(50.0)).Value;
         Assert.True(seconds < 60.0);
 
         // The same demand on a fresh group is easy.
         var fresh = new BodyState();
-        Assert.True(Energy.EnduranceSecFor(fresh, MuscleGroup.Legs, DemandPct.Pct(50.0)).Value
+        Assert.True(Energy.EnduranceSecFor(fresh, GroupKind.Legs, DemandPct.Pct(50.0)).Value
             > seconds * 5.0);
     }
 
@@ -252,7 +246,7 @@ public class StrengthTests
         // than hidden — the doc's intermittent protocol and the eccentric
         // bout disagree, and the model sits with the bout.
         var bodyState = new BodyState();
-        Energy.ApplyStrengthDose(bodyState, MuscleGroup.Arms, DosePct.Pct(51.2),
+        bodyState.Arms.ApplyStrengthDose(DosePct.Pct(51.2),
             DemandPct: DemandPct.Pct(100.0));
 
         var worldClock = new WorldClock(TodHours.Hours(12.0));
@@ -273,14 +267,14 @@ public class StrengthTests
         // The two-anchor interpolation: 0.50 at demand 100 (Khassetarash's
         // near-maximal bout), pinned so a change to it is deliberate.
         var bodyState = new BodyState();
-        Energy.ApplyStrengthDose(bodyState, MuscleGroup.Arms, DosePct.Pct(51.2),
+        bodyState.Arms.ApplyStrengthDose(DosePct.Pct(51.2),
             DemandPct: DemandPct.Pct(100.0));
         Assert.Equal(51.2 * 0.50,
-            bodyState.StrengthPoolPctOf(MuscleGroup.Arms, StrengthPool.Slow).Value, 3);
+            bodyState.StrengthPoolPctOf(GroupKind.Arms, StrengthPool.Slow).Value, 3);
         Assert.Equal(0.55 * (51.2 - 51.2 * 0.50),
-            bodyState.StrengthPoolPctOf(MuscleGroup.Arms, StrengthPool.Fast).Value, 3);
+            bodyState.StrengthPoolPctOf(GroupKind.Arms, StrengthPool.Fast).Value, 3);
         Assert.Equal(0.45 * (51.2 - 51.2 * 0.50),
-            bodyState.StrengthPoolPctOf(MuscleGroup.Arms, StrengthPool.Mid).Value, 3);
+            bodyState.StrengthPoolPctOf(GroupKind.Arms, StrengthPool.Mid).Value, 3);
     }
 
     [Fact]
@@ -299,9 +293,9 @@ public class StrengthTests
                 Surface = "road",
                 LoadKg = TestValues.Kg(16.0),
                 DemandPerGroupPct = (
-                    Energy.BilledDemandPct(ActKind.LoadedMarch, MuscleGroup.Legs),
+                    Energy.BilledDemandPct(ActKind.LoadedMarch, GroupKind.Legs),
                     DemandPct.Zero,
-                    Energy.BilledDemandPct(ActKind.LoadedCarriage, MuscleGroup.Trunk)),
+                    Energy.BilledDemandPct(ActKind.LoadedCarriage, GroupKind.Trunk)),
             }, 4 * 3600.0);
 
         double legsLost = 100.0 - bodyState.StrengthLegsPct.Value;
@@ -366,7 +360,7 @@ public class StrengthTests
     public void StrengthDoesNotRecoverWhileLoggedOut()
     {
         var bodyState = new BodyState();
-        Energy.ApplyStrengthDose(bodyState, MuscleGroup.Legs, DosePct.Pct(40.0),
+        bodyState.Legs.ApplyStrengthDose(DosePct.Pct(40.0),
             DemandPct: DemandPct.Pct(100.0));
         double before = bodyState.StrengthLegsPct.Value;
         var restored = BodyState.FromDictionary(bodyState.ToDictionary());
@@ -377,13 +371,13 @@ public class StrengthTests
     public void TheThreePoolsClearOnTheirOwnTaus()
     {
         var bodyState = new BodyState();
-        Energy.ApplyStrengthDose(bodyState, MuscleGroup.Legs, DosePct.Pct(51.2),
+        bodyState.Legs.ApplyStrengthDose(DosePct.Pct(51.2),
             DemandPct: DemandPct.Pct(100.0));
-        double fast = bodyState.StrengthPoolPctOf(MuscleGroup.Legs,
+        double fast = bodyState.StrengthPoolPctOf(GroupKind.Legs,
             StrengthPool.Fast).Value;
-        double mid = bodyState.StrengthPoolPctOf(MuscleGroup.Legs,
+        double mid = bodyState.StrengthPoolPctOf(GroupKind.Legs,
             StrengthPool.Mid).Value;
-        double slow = bodyState.StrengthPoolPctOf(MuscleGroup.Legs,
+        double slow = bodyState.StrengthPoolPctOf(GroupKind.Legs,
             StrengthPool.Slow).Value;
 
         // The split at maximal intensity: 0.50 slow (the Khassetarash anchor),
@@ -402,9 +396,9 @@ public class StrengthTests
         // share — prolonged loaded work is the low-frequency structural-creep
         // case).
         var bodyState = new BodyState();
-        Energy.ApplyStrengthDose(bodyState, MuscleGroup.Legs, DosePct.Pct(20.0),
+        bodyState.Legs.ApplyStrengthDose(DosePct.Pct(20.0),
             DemandPct: DemandPct.Pct(20.0));
-        double slow = bodyState.StrengthPoolPctOf(MuscleGroup.Legs,
+        double slow = bodyState.StrengthPoolPctOf(GroupKind.Legs,
             StrengthPool.Slow).Value;
         Assert.InRange(slow / 20.0, 0.90, 0.92);
     }
@@ -420,7 +414,7 @@ public class StrengthTests
         // anchors. Measured residuals at share 0.50: 2.63 at 48 h, 1.49 at
         // 72 h, 0.47 at 5 days.
         var bodyState = new BodyState();
-        Energy.ApplyStrengthDose(bodyState, MuscleGroup.Legs, DosePct.Pct(16.5),
+        bodyState.Legs.ApplyStrengthDose(DosePct.Pct(16.5),
             DemandPct: DemandPct.Pct(100.0));
         var worldClock = new WorldClock(TodHours.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(),
@@ -441,8 +435,8 @@ public class StrengthTests
     {
         var fresh = new BodyState();
         var weak = new BodyState { StrengthLegsPct = StrengthPct.Pct(50.0) };
-        double freshLine = Energy.GroupLineWattsNow(fresh, MuscleGroup.Legs, TodHours.Hours(12.0)).Value;
-        double weakLine = Energy.GroupLineWattsNow(weak, MuscleGroup.Legs, TodHours.Hours(12.0)).Value;
+        double freshLine = Energy.GroupLineWattsNow(fresh, GroupKind.Legs, TodHours.Hours(12.0)).Value;
+        double weakLine = Energy.GroupLineWattsNow(weak, GroupKind.Legs, TodHours.Hours(12.0)).Value;
         Assert.Equal(freshLine * 0.5, weakLine, 6);
     }
 
@@ -452,13 +446,13 @@ public class StrengthTests
     public void EveryPoolPersistsPerGroup()
     {
         var bodyState = new BodyState();
-        Energy.ApplyStrengthDose(bodyState, MuscleGroup.Legs, DosePct.Pct(10.0),
+        bodyState.Legs.ApplyStrengthDose(DosePct.Pct(10.0),
             DemandPct: DemandPct.Pct(100.0));
-        Energy.ApplyStrengthDose(bodyState, MuscleGroup.Trunk, DosePct.Pct(5.0),
+        bodyState.Trunk.ApplyStrengthDose(DosePct.Pct(5.0),
             DemandPct: DemandPct.Pct(20.0));
         var restored = BodyState.FromDictionary(bodyState.ToDictionary());
 
-        foreach (MuscleGroup group in BodyState.AllGroups)
+        foreach (GroupKind group in BodyState.AllGroups)
         {
             foreach (StrengthPool pool in new[]
             {
