@@ -47,24 +47,41 @@ public sealed class JudgeClient : IDisposable
 
     public void Dispose() => _http.Dispose();
 
-    /// <summary>One judge call over the scenario description and the
-    /// artifact text. One call per scenario; one retry on transport errors
-    /// only.</summary>
-    public async Task<IReadOnlyList<DayVerdict>> JudgeAsync(
-        string scenarioDescription, string artifactText)
+    /// <summary>One physiologist judge call over the scenario description
+    /// and the artifact text.</summary>
+    public Task<IReadOnlyList<DayVerdict>> JudgeAsync(
+        string scenarioDescription, string artifactText) =>
+        JudgeCoreAsync(
+            JudgePrompt.SystemPrompt,
+            JudgePrompt.UserContent(scenarioDescription, artifactText),
+            VerdictParser.Parse);
+
+    /// <summary>One smell-test judge call over the scenario and the
+    /// felt-experience narrative — the same client, the same call shape,
+    /// the naive reader's prompt and verdict schema.</summary>
+    public Task<IReadOnlyList<SmellVerdict>> JudgeSmellAsync(
+        string scenarioDescription, string narrative) =>
+        JudgeCoreAsync(
+            JudgePrompt.SmellSystemPrompt,
+            JudgePrompt.SmellUserContent(scenarioDescription, narrative),
+            VerdictParser.ParseFeelReal);
+
+    /// <summary>One call per scenario; one retry on transport errors
+    /// only; the parse turns the reply into the caller's verdicts.</summary>
+    private async Task<IReadOnlyList<T>> JudgeCoreAsync<T>(
+        string systemPrompt, string userContent,
+        Func<string, IReadOnlyList<T>> parse)
     {
-        string userContent = JudgePrompt.UserContent(
-            scenarioDescription, artifactText);
         string reply;
         try
         {
-            reply = await SendOnceAsync(userContent);
+            reply = await SendOnceAsync(systemPrompt, userContent);
         }
         catch (Exception e) when (IsTransportError(e))
         {
-            reply = await SendOnceAsync(userContent);
+            reply = await SendOnceAsync(systemPrompt, userContent);
         }
-        return VerdictParser.Parse(reply);
+        return parse(reply);
     }
 
     /// <summary>A connection failure, a timeout, or a response stream
@@ -81,7 +98,8 @@ public sealed class JudgeClient : IDisposable
     internal string ChatCompletionsUrl() =>
         _config.BaseUrl.TrimEnd('/') + "/chat/completions";
 
-    private async Task<string> SendOnceAsync(string userContent)
+    private async Task<string> SendOnceAsync(
+        string systemPrompt, string userContent)
     {
         var payload = new
         {
@@ -91,7 +109,7 @@ public sealed class JudgeClient : IDisposable
             reasoning = new { max_tokens = ReasoningMaxTokens },
             messages = new object[]
             {
-                new { role = "system", content = JudgePrompt.SystemPrompt },
+                new { role = "system", content = systemPrompt },
                 new { role = "user", content = userContent },
             },
         };

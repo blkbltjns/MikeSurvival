@@ -30,6 +30,39 @@ public static class JudgeAssertions
             string.Join(", ", unjudged.Select(g => g[0])) + ".");
     }
 
+    /// <summary>The smell-test gate: every day must ring true, every
+    /// expected day judged, and whatever read wrong or artificial printed
+    /// verbatim in the failure.</summary>
+    public static void AssertAllDaysFeelReal(
+        IReadOnlyList<SmellVerdict> verdicts,
+        params string[][] expectedDayPrefixGroups)
+    {
+        var failures = verdicts.Where(verdict => !verdict.FeelsReal).ToList();
+        Assert.True(failures.Count == 0, SmellFailureReport(failures));
+        var unjudged = expectedDayPrefixGroups
+            .Where(group => !verdicts.Any(verdict =>
+            {
+                string Text = Normalize(verdict.Day + " " +
+                    string.Join(" ", verdict.OffNotes));
+                return group.Any(prefix => Normalize(prefix)
+                    .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                    .All(word => Text.Contains(word)));
+            }))
+            .ToList();
+        Assert.True(unjudged.Count == 0,
+            "The smell judge returned no verdict covering: " +
+            string.Join(", ", unjudged.Select(g => g[0])) + ".");
+    }
+
+    private static string SmellFailureReport(
+        List<SmellVerdict> failures) =>
+        "Smell judge ruled the days not real:\n" +
+        string.Join("\n---\n", failures.Select(verdict =>
+            verdict.Day + "\nOff notes: " +
+            (verdict.OffNotes.Count > 0
+                ? string.Join("; ", verdict.OffNotes)
+                : "(none listed)")));
+
     /// <summary>Lowercase letters and digits only, so "Day 4–6", "Days 4-6"
     /// and "day 4" all collapse to comparable text.</summary>
     private static string Normalize(string text) =>

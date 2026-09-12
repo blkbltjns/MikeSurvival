@@ -13,6 +13,24 @@ public sealed record DayVerdict(
         $"{Day}: {(Plausible ? "plausible" : "IMPLAUSIBLE")}";
 }
 
+/// <summary>One day's verdict from the smell-test judge: the day title,
+/// whether it rings true as felt human experience, and what read wrong or
+/// artificial.</summary>
+public sealed record SmellVerdict(
+    string Day, bool FeelsReal, IReadOnlyList<string> OffNotes)
+{
+    public override string ToString() =>
+        $"{Day}: {(FeelsReal ? "feels real" : "OFF")}";
+}
+
+/// <summary>The smell judge's reply entry, decoded from its JSON.</summary>
+internal sealed class SmellVerdictDto
+{
+    public string Day { get; set; } = "";
+    public bool FeelsReal { get; set; }
+    public List<string>? OffNotes { get; set; }
+}
+
 /// <summary>The JSON the judge's reply is decoded from — the same entry
 /// shape the panel files in artifacts/plausibility/verdicts-judge-*.json.
 /// Nullable so a judge that omits an empty list still maps.</summary>
@@ -66,6 +84,38 @@ public static class VerdictParser
                 dto.Day, dto.Plausible,
                 dto.ImplausibleElements ?? new List<string>(),
                 dto.Notes ?? ""))
+            .ToList();
+    }
+
+    /// <summary>Parses the smell judge's reply the same way: the JSON
+    /// carved out of prose or fences, one {day, feelsReal, offNotes} entry
+    /// per day, anything else a plain error.</summary>
+    public static IReadOnlyList<SmellVerdict> ParseFeelReal(string reply)
+    {
+        string json = ExtractJson(reply);
+        List<SmellVerdictDto>? dtos;
+        try
+        {
+            using var doc = JsonDocument.Parse(json);
+            JsonElement array = doc.RootElement.ValueKind == JsonValueKind.Array
+                ? doc.RootElement
+                : FirstArrayProperty(doc.RootElement, reply);
+            dtos = JsonSerializer.Deserialize<List<SmellVerdictDto>>(
+                array, Options);
+        }
+        catch (JsonException e)
+        {
+            throw new JudgeProtocolException(
+                "Smell judge reply holds no parseable JSON (" + e.Message +
+                "). Reply: " + Snippet(reply));
+        }
+        if (dtos is null || dtos.Count == 0)
+            throw new JudgeProtocolException(
+                "Smell judge returned no day verdicts. Reply: " +
+                Snippet(reply));
+        return dtos.Select(dto => new SmellVerdict(
+                dto.Day, dto.FeelsReal,
+                dto.OffNotes ?? new List<string>()))
             .ToList();
     }
 

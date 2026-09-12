@@ -39,7 +39,47 @@ public static class JudgePrompt
         design allowance.
         """;
 
-    /// <summary>Scenario (b): the climb day's debug table, printed once per
+    /// <summary>The smell-test judge: a naive reader given only the
+    /// survivor's felt experience — no parameters beyond what the person
+    /// logged, no physiology framing, no criteria. Its only question is
+    /// whether the days ring true as felt human experience.</summary>
+    public const string SmellSystemPrompt = """
+        You read a person's day log from a survival trip — what they did
+        and how they felt, hour by hour. Your only question: does this read
+        like something a real person would actually experience — the
+        energy, the soreness, the struggle, the recovery, night after
+        night? You are not a physiologist and you have no data beyond the
+        story; judge only whether it rings true as felt human experience.
+        If anything reads wrong, artificial, or too convenient, say
+        exactly what and why.
+
+        Return ONLY a JSON array, no prose before or after, one entry per
+        day:
+        [
+          {"day": "<day title>", "feelsReal": true, "offNotes": []}
+        ]
+        offNotes lists anything that reads wrong or artificial; leave it
+        empty when the day rings true.
+        """;
+
+    /// <summary>The smell-test scenario: what the log is, in the reader's
+    /// terms — no model vocabulary, no parameters beyond the story.</summary>
+    public const string SmellScenario = """
+        A person's expedition log from a survival trip, hour by hour: the
+        walking and climbing they did, the loads they carried, what they
+        ate, how they felt at each hour in their own words, and their
+        nights. The "How they felt" column is the person's own report for
+        that hour.
+        """;
+
+    /// <summary>The smell-test user content: the scenario and the
+    /// narrative, asked as reading, not judging physiology.</summary>
+    public static string SmellUserContent(
+        string scenarioDescription, string narrative) =>
+        $"{scenarioDescription}\n\n<log>\n{narrative}\n</log>\n\n" +
+        "Read every day in the log and return the JSON array.";
+
+    /// <summary>The climb day's debug table, printed once per
     /// hour by the simulator's debug view.</summary>
     public const string ClimbScenario = """
         The simulator's debug view of the climb day, printed once per hour.
