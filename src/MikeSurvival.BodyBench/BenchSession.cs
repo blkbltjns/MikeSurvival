@@ -307,7 +307,7 @@ public sealed class BenchSession
             Doing,
             Fmt(SpeedKmh, "0.0"),
             Fmt(Body.GlycogenStorePct.Value, "0.0"),
-            Fmt(Energy.CeilingPctFor(Body, GroupKind.Legs).Value, "0.0"),
+            Fmt(Body.CeilingPct(GroupKind.Legs).Value, "0.0"),
             Fmt(Body.EimdPct.Value, "0.0"),
             Fmt(Body.ReserveLegsPct.Value, "0.0"),
             TimelineTable.WattsAgainstLine(_watchWattsSum[0] / Steps,
@@ -350,7 +350,7 @@ public sealed class BenchSession
             Asleep = Intent.Asleep,
             Notes = string.Join("; ", PendingNotes),
             EndGlycogenPct = Body.GlycogenStorePct.Value,
-            EndCeilingPct = Energy.CeilingPctFor(Body, GroupKind.Legs).Value,
+            EndCeilingPct = Body.CeilingPct(GroupKind.Legs).Value,
             EndEimdPct = Body.EimdPct.Value,
             EndLegsPct = Body.ReserveLegsPct.Value,
             EndArmsPct = Body.ReserveArmsPct.Value,
@@ -436,10 +436,10 @@ public sealed class BenchSession
                     "shuffling";
             else if (Intent.CarryOn)
             {
-                double CarryCapKmh = Energy.CarryPaceCapMps(Body,
+                double CarryCapKmh = Body.CarryPaceCapMps(
                     Intent.LoadKg, MikeSurvival.Model.GradePct.Pct(Intent.GradePct),
-                    Body.EimdPct,
-                    TerrainFrac(), Clock.DayHours).Value * 3.6;
+                    MikeSurvival.Model.TerrainFrac.Frac(TerrainFrac()),
+                    Clock.DayHours).Value * 3.6;
                 PaceText = CreditedKmh < Intent.TargetSpeedMps * 3.6 - 0.05
                     ? $"{Fmt(CreditedKmh, "0.0")} km/h — the carry act's own cap " +
                       $"holds it here (the legs' walking share under load, the " +
@@ -452,7 +452,7 @@ public sealed class BenchSession
                 double SustainableKmh = Energy.SpeedSustainableMps(
                     Intent.LoadKg, MikeSurvival.Model.GradePct.Pct(Intent.GradePct),
                     Body.EimdPct,
-                    TerrainFrac(), Energy.WattsAtReserve(Body,
+                    TerrainFrac(), Body.WattsAtReserve(
                         GroupKind.Legs, Clock.DayHours),
                     GroupKind.Legs).Value * 3.6;
                 PaceText = $"{Fmt(CreditedKmh, "0.0")} km/h — the cap is " +
@@ -472,7 +472,7 @@ public sealed class BenchSession
         Out.AppendLine(LeftRight(
             $"  fuel    glycogen {Fmt(Body.GlycogenStorePct.Value, "0.0")}% — {FedText}",
             $"tank ceiling " +
-            $"{Fmt(Energy.CeilingPctFor(Body, GroupKind.Legs).Value, "0.0")}% " +
+            $"{Fmt(Body.CeilingPct(GroupKind.Legs).Value, "0.0")}% " +
             $"(bonk floor {Fmt(Energy.BonkFloorPct.Value, "0")}%)"));
         string DamageText = Body.EimdPct.Value > 0.05
             ? $"eimd {Fmt(Body.EimdPct.Value, "0.0")} — " +
@@ -560,11 +560,11 @@ public sealed class BenchSession
         SpeedMps SpeedMps = SpeedMps.Create(Meter.Create(Kmh / 3.6), Second.Create(1.0));
         SpeedMps SustainableMps = Energy.SpeedSustainableMps(Intent.LoadKg,
             MikeSurvival.Model.GradePct.Pct(Intent.GradePct), Body.EimdPct, TerrainFrac(),
-            Energy.WattsAtReserve(Body, GroupKind.Legs, Clock.DayHours),
+            Body.WattsAtReserve(GroupKind.Legs, Clock.DayHours),
             GroupKind.Legs);
         var Out = new System.Text.StringBuilder();
         if (Intent.PackKg > 0.0
-            && Energy.IsRefusedForForce(Body, ActKind.LoadedMarch))
+            && Body.IsRefusedForForce(ActKind.LoadedMarch))
             Out.AppendLine(
                 "the loaded march is refused for force — the legs cannot pay " +
                 "its demand.");
@@ -577,7 +577,7 @@ public sealed class BenchSession
                 Energy.UsedW(Intent.LoadKg, SpeedMps,
                     MikeSurvival.Model.GradePct.Pct(Intent.GradePct),
                     Body.EimdPct, TerrainFrac()), ActClass.Locomotion)[0].Value
-                - Energy.WattsAtReserve(Body, GroupKind.Legs, Clock.DayHours).Value;
+                - Body.WattsAtReserve(GroupKind.Legs, Clock.DayHours).Value;
             if (SurplusWatts > 0.0)
             {
                 double TankJoules = Energy.TankJ[GroupKind.Legs].Value
@@ -606,8 +606,8 @@ public sealed class BenchSession
 
     public string CanCarry()
     {
-        LoadKg HeaviestKg = Energy.HeaviestOneHandCarryKg(Body);
-        bool Refused = Energy.IsRefusedForForce(Body, ActKind.OneHandCarry);
+        LoadKg HeaviestKg = Body.HeaviestOneHandCarryKg;
+        bool Refused = Body.IsRefusedForForce(ActKind.OneHandCarry);
         return Refused
             ? $"the one-hand carry is refused for force; the arms can hold " +
               $"about {Fmt(HeaviestKg.Value, "0")} kg."

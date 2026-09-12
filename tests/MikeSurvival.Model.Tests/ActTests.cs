@@ -134,7 +134,7 @@ public class ActTests
             }, 45 * 60.0);
         double lost = 100.0 - bodyState.StrengthArmsPct.Value;
         Assert.InRange(lost, 3.0, 9.0);
-        Assert.True(Energy.CanPerformAct(bodyState, ActKind.OneHandCarry));
+        Assert.True(bodyState.CanPerformAct(ActKind.OneHandCarry));
     }
 
     // --- refusal
@@ -145,16 +145,16 @@ public class ActTests
         // A one-hand carry of 20 kg demands 45% of the arms' fresh max. At 40%
         // strength that is above what the arms can produce, so it is refused.
         var bodyState = new BodyState { StrengthArmsPct = StrengthPct.Pct(40.0) };
-        Assert.False(Energy.CanPerformAct(bodyState, ActKind.OneHandCarry));
-        Assert.True(Energy.IsRefusedForForce(bodyState, ActKind.OneHandCarry));
+        Assert.False(bodyState.CanPerformAct(ActKind.OneHandCarry));
+        Assert.True(bodyState.IsRefusedForForce(ActKind.OneHandCarry));
     }
 
     [Fact]
     public void TheSameActIsAllowedWhenTheGroupIsFresh()
     {
         var bodyState = new BodyState();
-        Assert.True(Energy.CanPerformAct(bodyState, ActKind.OneHandCarry));
-        Assert.False(Energy.IsRefusedForForce(bodyState, ActKind.OneHandCarry));
+        Assert.True(bodyState.CanPerformAct(ActKind.OneHandCarry));
+        Assert.False(bodyState.IsRefusedForForce(ActKind.OneHandCarry));
     }
 
     [Fact]
@@ -163,8 +163,8 @@ public class ActTests
         // Level walking demands 5%, below the 12% floor, so it never needs a
         // force check however weak the legs are: the metabolic cap paces it.
         var exhausted = new BodyState { StrengthLegsPct = StrengthPct.Pct(1.0) };
-        Assert.True(Energy.CanPerformAct(exhausted, ActKind.Walk));
-        Assert.False(Energy.IsRefusedForForce(exhausted, ActKind.Walk));
+        Assert.True(exhausted.CanPerformAct(ActKind.Walk));
+        Assert.False(exhausted.IsRefusedForForce(ActKind.Walk));
     }
 
     [Fact]
@@ -172,12 +172,12 @@ public class ActTests
     {
         // Weak legs do not stop a cart push, and weak arms do not stop a march.
         var weakLegs = new BodyState { StrengthLegsPct = StrengthPct.Pct(5.0) };
-        Assert.True(Energy.CanPerformAct(weakLegs, ActKind.PushCart));
-        Assert.False(Energy.CanPerformAct(weakLegs, ActKind.LoadedMarch));
+        Assert.True(weakLegs.CanPerformAct(ActKind.PushCart));
+        Assert.False(weakLegs.CanPerformAct(ActKind.LoadedMarch));
 
         var weakArms = new BodyState { StrengthArmsPct = StrengthPct.Pct(5.0) };
-        Assert.True(Energy.CanPerformAct(weakArms, ActKind.LoadedMarch));
-        Assert.False(Energy.CanPerformAct(weakArms, ActKind.PushCart));
+        Assert.True(weakArms.CanPerformAct(ActKind.LoadedMarch));
+        Assert.False(weakArms.CanPerformAct(ActKind.PushCart));
     }
 
     [Fact]
@@ -188,7 +188,7 @@ public class ActTests
         // it, but with both other groups drained the coupling takes 49.4% of
         // what they have, leaving 27.8% — so the carry is refused.
         var alone = new BodyState { StrengthArmsPct = StrengthPct.Pct(55.0) };
-        Assert.True(Energy.CanPerformAct(alone, ActKind.OneHandCarry));
+        Assert.True(alone.CanPerformAct(ActKind.OneHandCarry));
 
         var coupled = new BodyState
         {
@@ -197,7 +197,7 @@ public class ActTests
             ReserveTrunkPct = ReservePct.Pct(1.5),
         };
         Assert.Equal(0.494, coupled.CouplingPenaltyFrac(GroupKind.Arms).Value, 6);
-        Assert.False(Energy.CanPerformAct(coupled, ActKind.OneHandCarry));
+        Assert.False(coupled.CanPerformAct(ActKind.OneHandCarry));
     }
 
     // --- the observable facts the doc asks the diary to render
@@ -209,8 +209,8 @@ public class ActTests
         // hold scales with what it has left.
         var fresh = new BodyState();
         var half = new BodyState { StrengthArmsPct = StrengthPct.Pct(50.0) };
-        LoadKg freshKg = Energy.HeaviestOneHandCarryKg(fresh);
-        LoadKg halfKg = Energy.HeaviestOneHandCarryKg(half);
+        LoadKg freshKg = fresh.HeaviestOneHandCarryKg;
+        LoadKg halfKg = half.HeaviestOneHandCarryKg;
         Assert.InRange(freshKg.Value, 20.0 * 100.0 / 45.0 - 0.1,
             20.0 * 100.0 / 45.0 + 0.1);
         Assert.InRange(halfKg.Value, freshKg.Value * 0.5 - 0.1, freshKg.Value * 0.5 + 0.1);
@@ -257,7 +257,7 @@ public class ActTests
         // What the doc asks the diary to render: the heaviest mass the character
         // can carry, which acts are refused, and the body-part notes.
         var fresh = new BodyState();
-        string freshLine = Energy.CapabilityReport(fresh);
+        string freshLine = fresh.CapabilityReport();
         Assert.Contains("carry", freshLine);
 
         var weakened = new BodyState
@@ -266,7 +266,7 @@ public class ActTests
             StrengthTrunkPct = StrengthPct.Pct(40.0),
             StrengthLegsPct = StrengthPct.Pct(95.0),
         };
-        string weakLine = Energy.CapabilityReport(weakened);
+        string weakLine = weakened.CapabilityReport();
         Assert.Contains("refused", weakLine);
         Assert.Contains("grip", weakLine);
         Assert.Contains("back", weakLine);
@@ -279,16 +279,16 @@ public class ActTests
         // while level walking and a march stay available; the report should say
         // what is heaviest and what is out.
         var bodyState = new BodyState { StrengthArmsPct = StrengthPct.Pct(30.0) };
-        Assert.True(Energy.CanPerformAct(bodyState, ActKind.LoadedMarch));
-        Assert.False(Energy.CanPerformAct(bodyState, ActKind.OneHandCarry));
-        string line = Energy.CapabilityReport(bodyState);
+        Assert.True(bodyState.CanPerformAct(ActKind.LoadedMarch));
+        Assert.False(bodyState.CanPerformAct(ActKind.OneHandCarry));
+        string line = bodyState.CapabilityReport();
         Assert.Contains("20 kg one-hand carry", line);
     }
 
     [Fact]
     public void AStrongBodyReportsNoRefusals()
     {
-        string line = Energy.CapabilityReport(new BodyState());
+        string line = new BodyState().CapabilityReport();
         Assert.DoesNotContain("refused for force", line);
         Assert.Contains("every reported act available", line);
     }

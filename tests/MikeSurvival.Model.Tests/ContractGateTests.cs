@@ -66,7 +66,6 @@ public class ContractGateTests
         "Energy.StrengthYieldPctPerHour",
         "Energy.StrengthAccrualFactor",
         "Energy.StrengthLossPctPerHour",
-        "Energy.CarryPaceCapMps",
         "WorldClock.FactorSleepDilation",
     };
 

@@ -87,7 +87,7 @@ if (args.Length > 0 && args[0] == "debug-climb")
             $"{climbClock.DayHours.Value,5:0.0}  {climbBody.State.GlycogenStorePct.Value,5:0.0}  " +
             $"{climbBody.State.ReserveLegsPct.Value,5:0.0}  {climbBody.State.ReserveArmsPct.Value,5:0.0}  " +
             $"{climbBody.State.ReserveTrunkPct.Value,5:0.0}  " +
-            $"{Energy.CeilingPctFor(climbBody.State, GroupKind.Legs).Value,5:0.0}  " +
+            $"{climbBody.State.CeilingPct(GroupKind.Legs).Value,5:0.0}  " +
             $"{climbBody.State.EimdPct.Value,5:0.0}  {climbBody.State.Exhausted}  " +
             $"{climbBody.State.Glycogen.Bonked}  {DistanceKm,6:0.00}");
     }
@@ -722,7 +722,7 @@ static void SampleMarchHours(StringBuilder lines, Body body,
             : "camp";
         TimelineTable.Row(lines, PlainWords.LabelHours(worldClock.DayHours), doing,
             SpeedKmh, body.State.GlycogenStorePct.Value,
-            Energy.CeilingPctFor(body.State, GroupKind.Legs).Value, body.State.EimdPct.Value,
+            body.State.CeilingPct(GroupKind.Legs).Value, body.State.EimdPct.Value,
             body.State.ReserveLegsPct.Value, Watts[0],
             body.State.ReserveArmsPct.Value, Watts[1],
             body.State.ReserveTrunkPct.Value, Watts[2],

@@ -153,7 +153,7 @@ public sealed class WalkSimulator
             Doing: DoingFor(),
             SpeedKph: CreditedSpeedMps.Value * 3.6,
             GlycogenPct: _body.GlycogenStorePct.Value,
-            CeilingPct: Energy.CeilingPctFor(_body, GroupKind.Legs).Value,
+            CeilingPct: _body.CeilingPct(GroupKind.Legs).Value,
             EimdPct: _body.EimdPct.Value,
             LegsPct: _body.ReserveLegsPct.Value,
             LegsWatts: GroupWatts[0].Value,

@@ -35,7 +35,7 @@ public static class PlainWords
     /// <summary>The force half of the report: what the body can still lift, what
     /// its strength refuses, and which parts are failing. Strength loss and
     /// reserve tiredness are different states, and the diary has to show both.</summary>
-    public static string Force(BodyState bodyState) => Energy.CapabilityReport(bodyState);
+    public static string Force(BodyState bodyState) => bodyState.CapabilityReport();
 
     public static string Soreness(EimdPct EimdPct) =>
         EimdPct.Value > 30 ? "legs badly sore, stiff"

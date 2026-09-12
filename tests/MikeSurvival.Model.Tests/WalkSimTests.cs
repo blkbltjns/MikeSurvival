@@ -136,7 +136,7 @@ public class WalkSimTests
         Assert.Equal("walking", snap.Doing);
         Assert.Equal(PacePresetsMps.Brisk * 3.6, snap.SpeedKph, 6);
         Assert.Equal(sim.Body.GlycogenStorePct.Value, snap.GlycogenPct, 6);
-        Assert.Equal(Energy.CeilingPctFor(sim.Body, GroupKind.Legs).Value,
+        Assert.Equal(sim.Body.CeilingPct(GroupKind.Legs).Value,
             snap.CeilingPct, 6);
         Assert.Equal(sim.Body.EimdPct.Value, snap.EimdPct, 6);
         Assert.Equal(sim.Body.ReserveLegsPct.Value, snap.LegsPct, 6);

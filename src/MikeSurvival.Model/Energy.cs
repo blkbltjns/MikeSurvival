@@ -22,9 +22,9 @@ namespace MikeSurvival.Model;
 ///   glycogen instead.
 /// - Surfaces are keyed by name; an unknown name reads neutral (factor
 ///   1.0, uncapped pace).
-/// - The running reserve ceiling is derived from body state (CeilingPctFor):
-///   the glycogen store times the legs' damage multiplier, clamped to the
-///   fed ceiling and the bonk floor.
+/// - The running reserve ceiling is derived from body state
+///   (BodyState.CeilingPct): the glycogen store times the legs' damage
+///   multiplier, clamped to the fed ceiling and the bonk floor.
 ///
 /// The constants surface carries typed members wherever a quantity type
 /// exists (percents, masses, powers, energies, durations); the derivation
@@ -324,34 +324,6 @@ public static class Energy
         return Watts.Value < RestWatts.Value ? RestWatts : Watts;
     }
 
-    /// <summary>Whether the group that carries an act can still produce the
-    /// force it demands. A demand above current strength is refused, except for
-    /// acts at or below the floor, which stay available at any strength. The
-    /// comparison reads usable strength, so a drained partner can take an act
-    /// away that the acting group's own state would still allow.</summary>
-    public static bool CanPerformAct(BodyState State, ActKind Act)
-    {
-        GroupKind Group = LeadGroupFor(Act);
-        DemandPct Demand = DemandOf(Act, Group);
-        if (Demand.Value <= StrengthFloorPct.Value) return true;
-        double UsableStrengthPct = State.StrengthPctOf(Group).Value
-            * (1.0 - State.CouplingPenaltyFrac(Group).Value);
-        return Demand.Value <= UsableStrengthPct;
-    }
-
-    /// <summary>The refusal read for the diary: an act is refused for force when
-    /// it is above the floor and the acting group cannot pay it.</summary>
-    public static bool IsRefusedForForce(BodyState State, ActKind Act)
-        => !CanPerformAct(State, Act);
-
-    /// <summary>The heaviest one-hand carry the arms can still hold: the
-    /// reference carry costs 45% of fresh max at 20 kg, so the mass scales with
-    /// what the arms have left.</summary>
-    public static LoadKg HeaviestOneHandCarryKg(BodyState State)
-        => LoadKg.FromRaw(State.StrengthPctOf(GroupKind.Arms).Value * 20.0
-            / DemandPctFor(ActClass.HandCarry, DemandKind.OneHandCarry20Kg,
-                GroupKind.Arms).Value);
-
     /// <summary>The acts whose availability is worth reporting to the diary, in
     /// the order they are named.</summary>
     public static readonly (ActKind Act, string Name)[] ReportedActs =
@@ -363,37 +335,6 @@ public static class Energy
         (ActKind.LadderClimb, "ladder climb"),
         (ActKind.Strike, "strike"),
     };
-
-    /// <summary>The one-line capability report the diary carries: the heaviest
-    /// thing the body can still carry, which named acts its strength refuses,
-    /// and the body-part notes for the arms and the trunk when either is in the
-    /// failing band. Every figure here is a reading of strength, so the line
-    /// says nothing about reserve tiredness. The legs' own band is the Legs
-    /// column's subject and is not repeated here, and the higher bands' grip
-    /// and back words belong to the bench's per-group lines, not to this
-    /// problem line.</summary>
-    public static string CapabilityReport(BodyState State)
-    {
-        var Parts = new System.Collections.Generic.List<string>();
-        Parts.Add($"heaviest one-hand carry "
-            + $"{HeaviestOneHandCarryKg(State).Value:0} kg");
-
-        var Refused = new System.Collections.Generic.List<string>();
-        foreach (var (Act, Name) in ReportedActs)
-        {
-            if (IsRefusedForForce(State, Act)) Refused.Add(Name);
-        }
-        Parts.Add(Refused.Count == 0
-            ? "every reported act available"
-            : "refused for force: " + string.Join(", ", Refused));
-
-        foreach (GroupKind Group in new[] { GroupKind.Arms, GroupKind.Trunk })
-        {
-            if (State.GroupFor(Group).Felt.MinStrengthPct <= StrengthPct.Pct(0.0))
-                Parts.Add(State.GroupFor(Group).BodyNote);
-        }
-        return string.Join("; ", Parts);
-    }
 
     /// <summary>The slow yield of the loss law. At and above the floor it is the
     /// superlinear curve 1200 x ((demand - 12)/88)^2.12, which puts the march at
@@ -494,7 +435,7 @@ public static class Energy
     /// <summary>[D] The demand where the superlinear loss curve begins. Below
     /// it the loss does not stop: it falls to a small straight-line trickle,
     /// and acts at or below this demand stay available at any strength (the
-    /// availability threshold in CanPerformAct). The measured basis for a
+    /// availability threshold in BodyState.CanPerformAct). The measured basis for a
     /// floor is blood flow keeping pace below ~10% of max (Sjøgaard 1988),
     /// though low-force work does still cost force over time; the floor sits
     /// at the shallow end of the published asymptote band, 8-15% MVC
@@ -919,92 +860,6 @@ public static class Energy
         double PhaseRadians = 2.0 * System.Math.PI
             * ((DayHour.Value % 24.0) - CircadianPeakHours.Value) / 24.0;
         return 1.0 + CircadianAmplitudeFrac * System.Math.Cos(PhaseRadians);
-    }
-
-    /// <summary>How full one group's tank can be. The legs' ceiling carries
-    /// the damage multiplier; arms and trunk do not — the damage is a legs
-    /// condition.</summary>
-    public static ReservePct CeilingPctFor(BodyState State, GroupKind Group)
-    {
-        double DamageMultiplierFrac = Group == GroupKind.Legs
-            ? 1.0 - 0.5 * State.EimdPct.Value / 100.0
-            : 1.0;
-        double CeilingNowPct = State.GlycogenStorePct.Value * DamageMultiplierFrac;
-        if (CeilingNowPct > MaxCapacityFedPct.Value) CeilingNowPct = MaxCapacityFedPct.Value;
-        if (CeilingNowPct < BonkFloorPct.Value) CeilingNowPct = BonkFloorPct.Value;
-        return ReservePct.FromRaw(CeilingNowPct);
-    }
-
-    /// <summary>Effective critical power in watts for the whole body: the
-    /// fresh anchor modulated by glycogen (quadratic, endpoint -15% [V]),
-    /// muscle damage (-0.4 per point of eimd [D]), and the circadian rhythm
-    /// [D]. This is the legs' line, since the whole-body rate comes from
-    /// leg-dominant work.</summary>
-    public static PowerW CriticalPowerWatts(BodyState State, TodHours TodHours)
-    {
-        double ChoFrac = 1.0 - CpChoLossFrac
-            * (1.0 - State.GlycogenStorePct.Value / 100.0)
-            * (1.0 - State.GlycogenStorePct.Value / 100.0);
-        double EimdFrac = 1.0 - 0.4 * State.EimdPct.Value / 100.0;
-        return PowerW.FromRaw(CriticalPowerFreshWatts.Value * ChoFrac * EimdFrac * Circadian(TodHours));
-    }
-
-    /// <summary>The line one group drains against right now: its base
-    /// rate, modulated by glycogen and the circadian rhythm, and scaled by
-    /// the group's strength. Only the legs' line carries the damage factor.</summary>
-    public static PowerW GroupLineWattsNow(BodyState State, GroupKind Group,
-        TodHours TodHours)
-    {
-        double BaseWatts = Group == GroupKind.Legs
-            ? CriticalPowerWatts(State, TodHours).Value
-            : GroupLineWatts[Group].Value
-                * Circadian(TodHours)
-                * (1.0 - CpChoLossFrac
-                    * (1.0 - State.GlycogenStorePct.Value / 100.0)
-                    * (1.0 - State.GlycogenStorePct.Value / 100.0));
-        return PowerW.FromRaw(BaseWatts * State.StrengthPctOf(Group).Value / StrengthFreshPct.Value);
-    }
-
-    /// <summary>The rate a group can still be asked for, given what its tank
-    /// has in it. Coupling does not move the group's line — the critical power
-    /// is unchanged — but it does cut how much of that line the group can
-    /// reach, because the body withdraws drive earlier. This is the figure the
-    /// pace cap and act refusal are solved against.</summary>
-    public static PowerW WattsAtReserve(BodyState State, GroupKind Group,
-        TodHours TodHours)
-        => PowerW.FromRaw(GroupLineWattsNow(State, Group, TodHours).Value
-            * State.UsableReservePct(Group).Value / 100.0);
-
-    /// <summary>The fastest pace a one-hand carry can be credited at, given
-    /// the body's state: the minimum of the three solves the act's bearing
-    /// groups run on, each through the hand-carry allocation. The legs'
-    /// walking share under load — their 55 share of the carry's locomotion
-    /// watts — is solved against the legs' usable line, the same figure every
-    /// pace cap solves against, so the credited pace falls with the legs'
-    /// tank and strength together; this is the solve that binds a failing
-    /// body's carry. The arms' grip line — the can's hold, priced through
-    /// strength and not through the arms' watts tank — is solved against the
-    /// arms' own sustainable line through their 20 share; it binds fast carry
-    /// paces with a tired grip and leaves a fresh body's carry uncapped. The
-    /// trunk's 25 share — the postural hold, priced the same way through
-    /// strength — is solved against the trunk's line; it sits far under that
-    /// line at walking paces and does not bind in practice, but it stays in
-    /// the minimum so the allocation's third bearing group is honored.
-    /// [D]</summary>
-    public static SpeedMps CarryPaceCapMps(BodyState State, LoadKg LoadKg,
-        GradePct GradePct, EimdPct EimdPct, double TerrainFrac, TodHours TodHours)
-    {
-        SpeedMps LegsCapMps = SpeedSustainableMps(LoadKg, GradePct, EimdPct,
-            TerrainFrac, WattsAtReserve(State, GroupKind.Legs, TodHours),
-            GroupKind.Legs, ActClass.HandCarry);
-        SpeedMps GripCapMps = SpeedSustainableMps(LoadKg, GradePct, EimdPct,
-            TerrainFrac, GroupLineWattsNow(State, GroupKind.Arms, TodHours),
-            GroupKind.Arms, ActClass.HandCarry);
-        SpeedMps TrunkCapMps = SpeedSustainableMps(LoadKg, GradePct, EimdPct,
-            TerrainFrac, GroupLineWattsNow(State, GroupKind.Trunk, TodHours),
-            GroupKind.Trunk, ActClass.HandCarry);
-        SpeedMps CapMps = LegsCapMps < GripCapMps ? LegsCapMps : GripCapMps;
-        return TrunkCapMps < CapMps ? TrunkCapMps : CapMps;
     }
 
     /// <summary>Fuel availability scales the refuel continuously: zero at or

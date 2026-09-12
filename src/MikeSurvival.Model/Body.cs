@@ -104,7 +104,7 @@ public sealed class Body
                     // carry through its carry share, not its locomotion one.
                     SpeedMps SustainableMps = Energy.SpeedSustainableMps(
                         Inp.LoadKg, Inp.GradePct, _state.EimdPct, TerrainFrac,
-                        Energy.WattsAtReserve(_state, CapGroup.Kind,
+                        _state.WattsAtReserve(CapGroup.Kind,
                             Inp.TodHours ?? TodHours.Hours(11.0)),
                         CapGroup.Kind,
                         OnHandCarry ? ActClass.HandCarry : ActClass.Locomotion);
@@ -120,8 +120,8 @@ public sealed class Body
                     // whether or not any group is latched — the carry has no
                     // prescribed pace to protect, so its pace follows the
                     // body's state down and back.
-                    SpeedMps CarryMps = Energy.CarryPaceCapMps(_state, Inp.LoadKg,
-                        Inp.GradePct, _state.EimdPct, TerrainFrac,
+                    SpeedMps CarryMps = _state.CarryPaceCapMps(Inp.LoadKg,
+                        Inp.GradePct, MikeSurvival.Model.TerrainFrac.Frac(TerrainFrac),
                         Inp.TodHours ?? TodHours.Hours(11.0));
                     if (PaceMps > CarryMps.Value) PaceMps = CarryMps.Value;
                 }
@@ -141,7 +141,7 @@ public sealed class Body
             if (EffortWatts.Value < Energy.RestWatts.Value)
                 EffortWatts = Energy.RestWatts;
 
-            CriticalPowerNowWatts = Energy.CriticalPowerWatts(_state,
+            CriticalPowerNowWatts = _state.CriticalPowerWatts(
                 Inp.TodHours ?? TodHours.Hours(11.0));
             PowerW[] WattsPerGroup = Energy.WattsPerGroup(EffortWatts, ActClassUsed);
 
@@ -153,7 +153,7 @@ public sealed class Body
             foreach (MuscleGroup Group in _state.Groups)
             {
                 double GroupWatts = WattsPerGroup[(int)Group.Kind].Value;
-                double GroupLineWatts = Energy.GroupLineWattsNow(_state, Group.Kind,
+                double GroupLineWatts = _state.GroupLineWattsNow(Group.Kind,
                     Inp.TodHours ?? TodHours.Hours(11.0)).Value;
                 // Bonked: no tank drains further.
                 double SurplusWatts = _state.Glycogen.Bonked
@@ -249,7 +249,7 @@ public sealed class Body
         var ReservePerGroupPct = new ReservePct[3];
         foreach (MuscleGroup Group in _state.Groups)
         {
-            ReservePct CeilingNowPct = Energy.CeilingPctFor(_state, Group.Kind);
+            ReservePct CeilingNowPct = _state.CeilingPct(Group.Kind);
             Group.StepReserve(CeilingNowPct, Inp.Sleeping,
                 DrainedBy[(int)Group.Kind], ElapsedWorldHours);
             ReservePerGroupPct[(int)Group.Kind] = Group.ReservePct;
@@ -266,7 +266,7 @@ public sealed class Body
             ReservePct = ReserveMeanPct,
             GlycogenStorePct = _state.GlycogenStorePct,
             EimdPct = _state.EimdPct,
-            CeilingPct = Energy.CeilingPctFor(_state, GroupKind.Legs),
+            CeilingPct = _state.CeilingPct(GroupKind.Legs),
             EffortWatts = EffortWatts,
             CriticalPowerWatts = CriticalPowerNowWatts,
             SpeedMps = CreditedSpeedMps,

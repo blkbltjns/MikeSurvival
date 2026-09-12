@@ -178,7 +178,7 @@ public class PaceCapTests
                 inp.TodHours = worldClock.DayHours;
                 body.TakeStep(inp, elapsedHours);
             }
-            carryAfterWater[day] = Energy.HeaviestOneHandCarryKg(bodyState).Value;
+            carryAfterWater[day] = bodyState.HeaviestOneHandCarryKg.Value;
             Rest(21600 + 14400, 20.0);               // camp 12:00–22:00
             var sleepInp = new SimInputs { SpeedMps = SpeedMps.Zero, LoadKg = TestValues.Kg(20.0),
                 Sleeping = true };
@@ -261,7 +261,7 @@ public class PaceCapTests
         // faster than a night of sleep clears it, so the heaviest one-hand
         // carry falls day over day — real degradation, and nowhere near zero.
         var bodyState = new BodyState();
-        Assert.InRange(Energy.HeaviestOneHandCarryKg(bodyState).Value, 44.0, 45.0);
+        Assert.InRange(bodyState.HeaviestOneHandCarryKg.Value, 44.0, 45.0);
         double[] carry = RunThreeMarchDays(bodyState).CarryKgAfterWater;
         Assert.True(carry[0] > carry[1],
             $"Carry went {carry[0]:0.0} to {carry[1]:0.0} kg across day 2; it should fall.");

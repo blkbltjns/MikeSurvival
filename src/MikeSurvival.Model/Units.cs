@@ -432,3 +432,20 @@ public readonly struct CapacityFrac : IEquatable<CapacityFrac>
     public static bool operator !=(CapacityFrac a, CapacityFrac b) => !a.Equals(b);
     public override string ToString() => $"{Value:0.###}";
 }
+
+/// <summary>A surface's terrain multiplier on the movement terms of the
+/// locomotion cost: neutral ground is 1.00, costlier ground above.</summary>
+[Unit]
+public readonly struct TerrainFrac : IEquatable<TerrainFrac>
+{
+    public double Value { get; }
+    private TerrainFrac(double value) => Value = value;
+    internal static TerrainFrac FromRaw(double value) => new(value);
+    public static TerrainFrac Frac(double frac) => new(frac);
+    public bool Equals(TerrainFrac other) => Value == other.Value;
+    public override bool Equals(object? o) => o is TerrainFrac t && Equals(t);
+    public override int GetHashCode() => Value.GetHashCode();
+    public static bool operator ==(TerrainFrac a, TerrainFrac b) => a.Equals(b);
+    public static bool operator !=(TerrainFrac a, TerrainFrac b) => !a.Equals(b);
+    public override string ToString() => $"{Value:0.00}";
+}

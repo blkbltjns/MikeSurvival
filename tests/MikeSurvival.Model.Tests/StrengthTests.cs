@@ -419,8 +419,8 @@ public class StrengthTests
     {
         var fresh = new BodyState();
         var weak = new BodyState { StrengthLegsPct = StrengthPct.Pct(50.0) };
-        double freshLine = Energy.GroupLineWattsNow(fresh, GroupKind.Legs, TodHours.Hours(12.0)).Value;
-        double weakLine = Energy.GroupLineWattsNow(weak, GroupKind.Legs, TodHours.Hours(12.0)).Value;
+        double freshLine = fresh.GroupLineWattsNow(GroupKind.Legs, TodHours.Hours(12.0)).Value;
+        double weakLine = weak.GroupLineWattsNow(GroupKind.Legs, TodHours.Hours(12.0)).Value;
         Assert.Equal(freshLine * 0.5, weakLine, 6);
     }
 

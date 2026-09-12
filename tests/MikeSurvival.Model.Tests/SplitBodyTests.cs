@@ -117,7 +117,7 @@ public class SplitBodyTests
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Sprinting(), 10.0);
 
-        double legsLineWatts = Energy.GroupLineWattsNow(bodyState,
+        double legsLineWatts = bodyState.GroupLineWattsNow(
             GroupKind.Legs, TodHours.Hours(12.0)).Value;
         double legsWatts = 0.85 * samples[0].Snap.EffortWatts.Value;
         double expectedPctPerSec = 100.0 * (legsWatts - legsLineWatts) / LegsTankJ;
@@ -179,9 +179,9 @@ public class SplitBodyTests
             GlycogenStorePct = GlycogenPct.Pct(60.0),
             EimdPct = EimdPct.Pct(20.0),
         };
-        Assert.Equal(54.0, Energy.CeilingPctFor(bodyState, GroupKind.Legs).Value, 3);
-        Assert.Equal(60.0, Energy.CeilingPctFor(bodyState, GroupKind.Arms).Value, 3);
-        Assert.Equal(60.0, Energy.CeilingPctFor(bodyState, GroupKind.Trunk).Value, 3);
+        Assert.Equal(54.0, bodyState.CeilingPct(GroupKind.Legs).Value, 3);
+        Assert.Equal(60.0, bodyState.CeilingPct(GroupKind.Arms).Value, 3);
+        Assert.Equal(60.0, bodyState.CeilingPct(GroupKind.Trunk).Value, 3);
     }
 
     [Fact]
@@ -193,7 +193,7 @@ public class SplitBodyTests
             GlycogenStorePct = GlycogenPct.Pct(100.0),
             EimdPct = EimdPct.Pct(20.0),
         };
-        Assert.Equal(87.0, Energy.CeilingPctFor(bodyState, GroupKind.Legs).Value, 3);
+        Assert.Equal(87.0, bodyState.CeilingPct(GroupKind.Legs).Value, 3);
     }
 
     // --- exhaustion, per group
@@ -436,12 +436,12 @@ public class SplitBodyTests
 
         SpeedMps capDrained = Energy.SpeedSustainableMps(TestValues.Kg(0.0),
             GradePct.Pct(0.0), EimdPct.Pct(0.0), 1.0,
-            Energy.WattsAtReserve(drained, GroupKind.Legs, TodHours.Hours(12.0)),
+            drained.WattsAtReserve(GroupKind.Legs, TodHours.Hours(12.0)),
             GroupKind.Legs);
         var fresh = new BodyState { ReserveLegsPct = ReservePct.Pct(60.0) };
         SpeedMps capFresh = Energy.SpeedSustainableMps(TestValues.Kg(0.0),
             GradePct.Pct(0.0), EimdPct.Pct(0.0), 1.0,
-            Energy.WattsAtReserve(fresh, GroupKind.Legs, TodHours.Hours(12.0)),
+            fresh.WattsAtReserve(GroupKind.Legs, TodHours.Hours(12.0)),
             GroupKind.Legs);
         Assert.True(capDrained.Value < capFresh.Value);
     }
@@ -457,8 +457,8 @@ public class SplitBodyTests
             ReserveLegsPct = ReservePct.Pct(60.0),
             ReserveTrunkPct = ReservePct.Pct(1.5),
         };
-        Assert.Equal(Energy.GroupLineWattsNow(fresh, GroupKind.Legs, TodHours.Hours(12.0)).Value,
-            Energy.GroupLineWattsNow(drained, GroupKind.Legs, TodHours.Hours(12.0)).Value, 6);
+        Assert.Equal(fresh.GroupLineWattsNow(GroupKind.Legs, TodHours.Hours(12.0)).Value,
+            drained.GroupLineWattsNow(GroupKind.Legs, TodHours.Hours(12.0)).Value, 6);
     }
 
     [Fact]
@@ -478,11 +478,11 @@ public class SplitBodyTests
 
         SpeedMps capAlone = Energy.SpeedSustainableMps(TestValues.Kg(0.0),
             GradePct.Pct(0.0), EimdPct.Pct(0.0), 1.0,
-            Energy.WattsAtReserve(alone, GroupKind.Legs, TodHours.Hours(12.0)),
+            alone.WattsAtReserve(GroupKind.Legs, TodHours.Hours(12.0)),
             GroupKind.Legs);
         SpeedMps capWithPartner = Energy.SpeedSustainableMps(TestValues.Kg(0.0),
             GradePct.Pct(0.0), EimdPct.Pct(0.0), 1.0,
-            Energy.WattsAtReserve(withPartner, GroupKind.Legs, TodHours.Hours(12.0)),
+            withPartner.WattsAtReserve(GroupKind.Legs, TodHours.Hours(12.0)),
             GroupKind.Legs);
 
         Assert.True(capAlone.Value > 0.0);
@@ -511,8 +511,8 @@ public class SplitBodyTests
         // WattsAtReserve is the whole-body rate a reserve percentage supports,
         // so half the reserve halves the rate the pace is solved against.
         var half = new BodyState { ReservePct = ReservePct.Pct(50.0) };
-        Assert.Equal(Energy.WattsAtReserve(half, GroupKind.Legs, TodHours.Hours(12.0)).Value,
-            Energy.CriticalPowerWatts(half, TodHours.Hours(12.0)).Value * 0.5, 6);
+        Assert.Equal(half.WattsAtReserve(GroupKind.Legs, TodHours.Hours(12.0)).Value,
+            half.CriticalPowerWatts(TodHours.Hours(12.0)).Value * 0.5, 6);
     }
 
     [Fact]

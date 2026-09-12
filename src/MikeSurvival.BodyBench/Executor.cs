@@ -164,7 +164,7 @@ public sealed class Executor
         if (Intent.PackKg <= 0.0)
             return Err("Nothing to march under — put a pack on first " +
                 "(\"pack 16\"), or walk.");
-        if (Energy.IsRefusedForForce(Session.Body, ActKind.LoadedMarch))
+        if (Session.Body.IsRefusedForForce(ActKind.LoadedMarch))
             return Err("the loaded march is refused for force — the legs " +
                 $"are at {Session.Body.StrengthPctOf(GroupKind.Legs).Value:0}%, " +
                 $"it asks {Energy.DemandOf(ActKind.LoadedMarch, GroupKind.Legs).Value:0}.");
@@ -217,7 +217,7 @@ public sealed class Executor
             if (Intent.PackKg > 0.0)
                 return Err("the can goes in one hand — put the pack down " +
                     "first: \"pack 0\".");
-            if (Energy.IsRefusedForForce(Session.Body, ActKind.OneHandCarry))
+            if (Session.Body.IsRefusedForForce(ActKind.OneHandCarry))
                 return Err(Formatted(
                     $"the 20 kg carry — grip at " +
                     $"{Session.Body.StrengthPctOf(GroupKind.Arms).Value:0}, it " +

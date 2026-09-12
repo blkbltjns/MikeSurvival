@@ -179,7 +179,7 @@ public class ReserveTests
             829.9 - 1.0, 829.9 + 1.0);
 
         double legsWatts = 0.85 * samples[0].Snap.EffortWatts.Value;
-        double legsLineWatts = Energy.GroupLineWattsNow(bodyState,
+        double legsLineWatts = bodyState.GroupLineWattsNow(
             GroupKind.Legs, TodHours.Hours(12.0)).Value;
         double pctPerSec = 100.0 * (legsWatts - legsLineWatts) / 13000.0;
         Assert.InRange(pctPerSec, 2.86, 2.89);
@@ -265,7 +265,7 @@ public class ReserveTests
             // legs' 85% share of the effort sits at their line, and the pace
             // is under the 3.0 m/s that was asked for.
             double legsShareWatts = 0.85 * s.Snap.EffortWatts.Value;
-            double legsLineWatts = Energy.GroupLineWattsNow(bodyState,
+            double legsLineWatts = bodyState.GroupLineWattsNow(
                 GroupKind.Legs, TodHours.Hours(s.TodHours)).Value;
             Assert.True(legsShareWatts <= legsLineWatts + 1.0);
             Assert.True(s.Snap.SpeedMps.Value < 3.0);
@@ -472,17 +472,17 @@ public class CeilingTests
             GlycogenStorePct = GlycogenPct.Pct(50.0),
             EimdPct = EimdPct.Pct(0.0),
         };
-        Assert.InRange(Energy.CeilingPctFor(bodyState, GroupKind.Legs).Value,
+        Assert.InRange(bodyState.CeilingPct(GroupKind.Legs).Value,
             50.0 - 0.001, 50.0 + 0.001);
         bodyState.EimdPct = EimdPct.Pct(20.0); // damage multiplier 0.9
-        Assert.InRange(Energy.CeilingPctFor(bodyState, GroupKind.Legs).Value,
+        Assert.InRange(bodyState.CeilingPct(GroupKind.Legs).Value,
             45.0 - 0.001, 45.0 + 0.001);
         bodyState.GlycogenStorePct = GlycogenPct.Pct(10.0);
         bodyState.EimdPct = EimdPct.Pct(0.0);   // floored at the bonk floor
-        Assert.InRange(Energy.CeilingPctFor(bodyState, GroupKind.Legs).Value,
+        Assert.InRange(bodyState.CeilingPct(GroupKind.Legs).Value,
             20.0 - 0.001, 20.0 + 0.001);
         bodyState.GlycogenStorePct = GlycogenPct.Pct(100.0); // capped by max capacity
-        Assert.InRange(Energy.CeilingPctFor(bodyState, GroupKind.Legs).Value,
+        Assert.InRange(bodyState.CeilingPct(GroupKind.Legs).Value,
             87.0 - 0.001, 87.0 + 0.001);
     }
 
@@ -491,10 +491,10 @@ public class CeilingTests
     {
         // Damage cuts critical power (-0.4 per eimd point).
         var bodyState = new BodyState();
-        double wattsFresh = Energy.CriticalPowerWatts(bodyState,
+        double wattsFresh = bodyState.CriticalPowerWatts(
             TodHours.Hours(12.0)).Value;
         bodyState.EimdPct = EimdPct.Pct(50.0);
-        double wattsDamaged = Energy.CriticalPowerWatts(bodyState,
+        double wattsDamaged = bodyState.CriticalPowerWatts(
             TodHours.Hours(12.0)).Value;
         Assert.InRange(wattsDamaged,
             wattsFresh * 0.8 - 0.5, wattsFresh * 0.8 + 0.5);
