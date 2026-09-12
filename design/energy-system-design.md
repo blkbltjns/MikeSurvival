@@ -132,11 +132,11 @@ step — and heavy lifts. Metabolic watts split separately, by activity type
   2014). A group triggers the penalty when its tank falls to 2% or its
   strength falls to 10. The penalty is then 38% of the others' usable
   reserve, scaled by the drained group's mass — legs 1.0, trunk 0.6, arms
-  0.4; handgrip-scale fatigue transfers nothing — and each further drained
+  0.4; handgrip-scale fatigue transfers almost nothing — and each further drained
   group adds half its penalty, capped at −60%. Usable reserve = tank ×
   (1 − penalty). The exhaustion flag reads the actual tank; act refusal
-  and the pace cap read usable reserve; the jump refusal reads the legs'
-  usable reserve. The decay is a 15-min countdown from the last trigger —
+  reads usable strength, the pace cap reads usable reserve; the jump
+  refusal reads the legs' usable reserve. The decay is a 15-min countdown from the last trigger —
   re-triggering resets it — persisted as an armed flag and remaining time
   per drained group. The coupling never touches strength: the rested limb's
   maximum force is unchanged, while its usable work-above-CP falls; the
@@ -156,16 +156,16 @@ step — and heavy lifts. Metabolic watts split separately, by activity type
   terrain tables are all relative to blacktop; the game's baseline is grass,
   so the published set rebases onto grass as follows.
   Dirt road and grass share one published coefficient — 1.1 on blacktop
-  (Soule & Goldman 1972) — which puts dirt at 1.00. Light brush 1.09 and
-  bog 1.64 (Soule & Goldman 1972: 1.2 and 1.8). Heavy brush 1.36
-  (same: 1.5). Sand 1.91, rebasing Lejeune 1998's measured walking cost of
-  2.1-2.7× a hard surface. Snow 2.50 at 15 cm of footprint depression
-  (Pandolf, Haisman & Goldman 1976; published soft-snow factors 15/25/35 cm
-  = 2.5/3.3/4.1). Gravel 1.06 (Kowalsky 2021, measured 1.16-1.17× a
-  sidewalk). Forest 1.22, between the published light and heavy brush
-  values.
+  (Soule & Goldman 1972) — which puts dirt at 1.00. Sand 1.91, rebasing
+  Lejeune 1998's measured walking cost of 2.1-2.7× a hard surface. Snow
+  2.50 at 15 cm of footprint depression (Pandolf, Haisman & Goldman 1976;
+  published soft-snow factors 15/25/35 cm = 2.5/3.3/4.1). Gravel 1.06
+  (Kowalsky 2021, measured 1.16-1.17× a sidewalk). Forest 1.22, set between
+  the published light- and heavy-brush coefficients (Soule & Goldman 1972:
+  1.2 and 1.5 on blacktop, 1.09 and 1.36 rebased onto grass).
   Rock, stone, mud and ice have no published coefficient. Rock and stone
-  use 1.10, mud takes the bog value at 1.64,
+  use 1.10, mud takes the published bog coefficient (Soule & Goldman 1972:
+  1.8 on blacktop, 1.64 rebased onto grass),
   and ice uses 1.20 — a penalty, never cheaper than grass: low
   friction raises knee and hip work for stabilisation (Whitmore 2016) and
   slippery ground demands coactivation above the minimum-energy level
@@ -178,7 +178,7 @@ step — and heavy lifts. Metabolic watts split separately, by activity type
   so all-out fighting empties the arms' tank in about half a minute, while
   the legs' share sits well below their 819 W line. Pulling and hauling
   cost about 3.5 METs sustained; chopping and digging about 6 METs, split
-  20/70/10; carrying in
+  like hauling at 45/30/25; carrying in
   the hands uses locomotion watts through Pandolf's load term plus the
   grip cost; stairs take the two-curve choice at the stair pace. Isometric
   holds and strikes cost almost no metabolic watt; their cost is the strength
@@ -188,7 +188,7 @@ step — and heavy lifts. Metabolic watts split separately, by activity type
   line, ceiling, and usable reserve; use each act's watts through the
   allocation and its demand through the strength law; apply glycogen burn,
   damage accrual and decay, and glycogen refuel; run strength and reserve
-  recovery; press the tanks down to their ceilings.
+  recovery; ease the tanks down to their ceilings.
 
 ## Strength
 
@@ -200,40 +200,43 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
 - **Demand.** Every activity puts a force demand on its group, as a percent
   of fresh max: the profile over one
   movement cycle weighted so repeated peaks count above their arithmetic
-  average — the 2.1-norm of the cycle profile. Gait-class demands scale
-  with speed and carried load between the measured anchors — the walking
-  values sit at brisk-pace references and rise with load by the measured
-  scalings — and fall toward the floor as pace drops. As strength falls the
-  pace cap forces slower marching, so protection comes from the demand
-  curve rather than from a rule. The walking values sit at reference speeds of
-  about 1.3–1.6 m/s; the run values at the run-crossover speeds.
+  average — the 2.1-norm of the cycle profile. The table's value is the
+  act's demand at its reference pace and load: the walking values sit at
+  brisk-pace references of about 1.3–1.6 m/s, the run values at the
+  run-crossover speeds, and a walk on a grade of 10% or more bills the
+  steep-ground row instead of the level one, uphill or down.
   Sustained holds demand their level
   directly; gait-class cycles demand about 0.35-0.45 of the per-stride peak
   (the reference paper's arithmetic stride averages run 22-34% of the peak
   at its measured speeds, so the band used sits at the top of that range
-  and above it at brisk pace — Grimmer 2023).
+  and above it at brisk pace — Grimmer 2023). The 0.40 sits above that
+  measured band; it is a deliberate margin, not the measured average.
   Reference demands are listed with the per-cycle peak in parentheses.
   Level walking: 5 (5-15) — surface EMG of the hip and knee muscles peaks
   at 5-15% of maximal isometric EMG at heel-strike during level walking
   (Ericson 1986), and the model's value 5 sits at the bottom of that band.
   Loaded march with a 25 kg pack:
-  20 (≈55 — Son 2013 vastus medialis 45.7% at a 20%-bodyweight pack; the
-  +36% per 20% bodyweight EMG response carried forward from the same
-  measurement scales it to the 31%-bodyweight pack).
+  20 (Son 2013 reads the vastus medialis at 45.7% of maximal activation
+  under a 20%-bodyweight pack, and the +36% per 20% bodyweight EMG response
+  carried forward from the same measurement lands near 55% at the
+  31%-bodyweight pack — the table's 20 is its own value, not scaled from
+  that reading).
   Steep grade ±15%:
-  20 (walking at a ±15% grade raises rectus femoris to 310% and vastus
-  medialis to 246% of their level-walking activation, measured downhill —
-  Franz & Kram 2012. Uphill walking demands the same of the leg muscles, so
-  the one figure covers the grade; the eccentric braking of the descent costs
-  muscle damage instead.
-  Stairs up 24 (54% of maximal knee effort,
-  Hortobágyi 2003 via Kulmala 2020), stairs down 19 (42% — the descent's
+  20 (walking up 9 degrees, about a 15% grade: rectus femoris to 165% and
+  vastus medialis to 366% of their level-walking activation — Franz & Kram
+  2012. At the level-walk anchor of 5 that spans 8-18; the table sets 20,
+  just above the vastus-medialis reading. The eccentric braking of the
+  descent costs muscle damage instead.)
+  Stairs up 24 (the measured 54% of maximal knee effort — Hortobágyi
+  2003 via Kulmala 2020 — is a joint moment, and the table's 24 is the
+  model's), stairs down 19 (42% by the same measure — the descent's
   braking is eccentric work, which costs muscle damage rather than strength);
   ladder up 20 legs and
   25 arms;
-  pulling a 23 kg cart 21 arms (finger flexor activation 57%, extensor
-  digitorum 63% of maximal voluntary EMG, and pulling is the harder
-  direction of the two — Kao 2015); a 20 kg one-hand carry 45 arms (minimum
+  pulling a 23 kg cart 21 arms (Kao 2015 reads finger flexor activation at
+  57% and extensor digitorum at 63% of maximal voluntary EMG, and pulling
+  is the harder direction of the two — the table's 21 is its own value, not
+  scaled from those readings); a 20 kg one-hand carry 45 arms (minimum
   grip = load ÷ twice the friction coefficient, held at roughly double the
   minimum — Seo 2009 — a short-burst act near grip capacity); a farmer's
   carry 25 kg per hand 55 arms and 15 trunk (multifidus 14-16%,
@@ -241,9 +244,12 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   suitcase 25 trunk (contralateral longissimus 29%, multifidus 21%,
   Ellestad 2024); loaded
   carriage on the trunk 16 (the back extensors hold the pack upright every
-  step; a full march day costs roughly 14 trunk points); a soccer match 21
-  legs (Brownstein 2017); multi-day field work averages 14.4 legs (a design
-  constant derived from Grenier 2012's measured −10% over a 21-h mission);
+  step; the value is the model's, since no measurement covers hours of it);
+  a soccer match 21
+  legs (Brownstein 2017); multi-day field work averages 14.4 legs, set
+  against Grenier 2012's measured −10% over a 21-h mission — under the
+  current loss law 21 h at this demand costs about 18 points, so the value
+  no longer reproduces the measurement it was set from;
   a combat strike demands legs 50, trunk 50, arms 60 — discrete near-maximal
   efforts, so the higher loss applies — and sustained fighting guards demand
   25/30/20 (design constants set against
@@ -261,8 +267,9 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   table mixes those scales, and the mixing is deliberate: each row is
   governed by whichever measurement is closest to the act's own demand.
 
-- **Loss.** No drain at or below 12% of fresh max. That floor is the
-  model's choice, not a measured threshold: blood flow does keep pace below
+- **Loss.** The drain never reaches zero: below 12% of fresh max it falls to
+  a small straight-line trickle. The 12% where the superlinear curve begins
+  is the model's choice, not a measured threshold: blood flow does keep pace below
   ~10% of max (Sjøgaard 1988), but low-force work is not free — an hour at
   5% MVC costs 12% of maximal force with perfusion steady (Sjøgaard 1986) —
   and the published asymptotes, below which holding time stops having a
@@ -293,26 +300,27 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   figure and not one the paper supplies. A demand
   above current strength is refused at
   initiation — never for acts at or below the floor, which stay available
-  at any strength, paced by the metabolic exhaustion cap instead; a forced
-  continuation reads its intensity against current
-  capacity, saturating at 110%, so working at absolute max on weakened
-  legs digs fast. Eccentric braking costs no strength here — it does
+  at any strength, paced by the metabolic exhaustion cap instead; the
+  endurance clock reads a hold's intensity against current
+  capacity, so the same demand fails sooner on weakened
+  legs. Eccentric braking costs no strength here — it does
   muscle damage.
 
 - **Recovery.** The deficit lives in three pools. The fast pool clears with
   τ ≈ 9 min, the mid pool with τ ≈ 45 min, the slow pool with τ ≈ 42 h —
   always, work or rest; sleep is the longest rest a character takes. The split
   depends on how hard the deficit was earned: at maximal intensity roughly 29%
-  slow, 39% fast, 32% mid; at march intensity roughly 91% slow. This reproduces
-  both measured trajectories — the deep intermittent deficit, which begins
-  at 51.2 (measured as 48.8% of force remaining), falls to 32.4 at
+  slow, 39% fast, 32% mid; at march intensity roughly 91% slow. The split
+  does not reproduce the deep intermittent deficit: measured, it begins
+  at 51.2 (48.8% of force remaining) and falls to 32.4 at
   10 min, 18.1 at 1 h and 7.1 at 24 h (Michaud 2024; elbow flexors, seven
-  subjects), and the march
-  deficit −13 acute, −10 at 24 h, cleared by 48–72 h (Blacker 2010). The
-  deep trajectory reproduces closely — predicted 32.8 at 10 min, 17.8 at
-  1 h, 7.9 at 24 h against the measured 32.4/18.1/7.1. The march
-  trajectory is fitted within its measurement band: predicted ~8 remaining
-  at 24 h against the measured 10 (±11), clearing to ~2 by 72 h. Two pools
+  subjects); the split's slow share holds more than that trajectory allows —
+  the model gives 34.4 at 10 min, 18.7 at 1 h and 8.3 at 24 h, and a test
+  pins those values so the gap stays on record. The march
+  deficit −13 acute, −10 at 24 h, cleared by 48–72 h (Blacker 2010) is
+  fitted within its measurement band, and a test pins it: the model gives
+  14.8 acute and 8.6 at 24 h against the measured 10 (±11), clearing to
+  ~2.7 by 72 h. Two pools
   are needed because one exponential cannot fit both: the recovery is fast
   in the first minutes after deep work and slow over the first day after
   marching. The split runs
@@ -325,8 +333,8 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   current capacity. The rule stands in for the published power law — hold
   `T = a · (intensity)^b`, fitted per joint, with no asymptote of its own
   (Frey Law & Avin 2010) — and its constants are this game's. What it
-  returns: 25 s at 110% of capacity, the shortest hold a maximal demand
-  produces and the 25 s constant's own value; exactly 3 min at 52% demand;
+  returns: 25 s at a maximal demand — the scale constant's own value, and
+  the shortest hold the rule produces; exactly 3 min at 52% demand;
   22 min at 30%; and past an hour by 20%. Below the floor the rule is
   undefined and is not evaluated — the clock only runs on targets above it.
   Rhythmic work does
@@ -344,8 +352,8 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   with strength. Single efforts —
   carry limits, hauls, lifts, fights — cap at the acting group's current
   strength; a demand above it is refused at initiation, and sustained acts
-  re-check every tick. Pace caps intersect as the minimum of terrain cap, bonk
-  shuffle, exhaustion cap, and strength cap — the strength cap being the fastest pace at which the act's demand no longer exceeds current strength. Jumping draws on the legs'
+  re-check every tick. Pace caps intersect as the minimum of terrain cap,
+  bonk shuffle, and exhaustion cap. Jumping draws on the legs'
   reserve: measured jump height barely drops under fatigue — 92% at exhaustion
   after prolonged cycling, and the drop did not recover over 30 min of rest (McIntyre 2012)
   — and was unchanged after a maximal 20 km march carrying 46 kg, while that
@@ -366,9 +374,9 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   −10% at 24 h, cleared
   by 48–72 h (Blacker 2010). A soccer match costs 14 (Brownstein 2017); a 21-h
   mission 10 (Grenier 2012). The measured 30/60/120-s sustained-maximal
-  protocols leave one-hour low-frequency deficits of 10/20/~60 — losses the
-  law reproduces as 10/20/40 slow-pool points with the balance riding the
-  fast and mid pools — and 12×5-s
+  protocols leave one-hour low-frequency deficits of 10/20/~60; the raw
+  yield prices the same 30/60/120 s of maximal work at 10/20/40 points —
+  the figure a test pins — and 12×5-s
   maximal bouts reach the 120-s case's force-time integral in half the
   contraction time (Skurvydas 2016). A long intermittent
   protocol starts at a 51.2 deficit (48.8% force remaining) and recovers

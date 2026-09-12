@@ -5,11 +5,11 @@ namespace MikeSurvival.Model.Tests;
 
 /// <summary>Strength: the force a group can currently produce, as a percent of
 /// fresh max. Every anchor here is one the design doc records, so a failure
-/// means the law has drifted from the published trajectory, not from a
+/// means the law has drifted from the doc's figures, not from a
 /// preference.
 ///
 /// The doc's anchors:
-///   - a march at demand 20 costs about 7.5 points an hour
+///   - a march at demand 20 costs about 7.7 points an hour
 ///   - a maximal hour costs 1200 points, so a maximal hold is ended by the
 ///     endurance rule long before that
 ///   - the 30/60/120-s sustained-maximal protocols leave one-hour
@@ -17,7 +17,7 @@ namespace MikeSurvival.Model.Tests;
 ///   - a deep intermittent deficit recovers 51.2 -> 32.4 at 10 min -> 18.1 at
 ///     1 h -> 7.1 at 24 h
 ///   - a loaded march leaves -13 acute, -10 at 24 h, clear by 48-72 h
-///   - endurance: about 25 s at a maximal hold, 3 min at half demand, 22 min
+///   - endurance: about 25 s at a maximal hold, 3 min at 52% demand, 22 min
 ///     at 30%</summary>
 public class StrengthTests
 {
@@ -190,8 +190,8 @@ public class StrengthTests
     [Fact]
     public void MaximalHoldsFailInTensOfSeconds()
     {
-        // 25 s at 110% of capacity is the rule's own top, and a maximal demand
-        // fails inside the published 19-35 s band.
+        // 25 s at a maximal demand is the rule's own scale — about 19 s at
+        // 110% of capacity — and the assertion holds it inside the 19-35 s band.
         double atFull = Energy.EnduranceSec(100.0);
         Assert.InRange(atFull, 19.0, 35.0);
     }
