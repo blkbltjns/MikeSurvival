@@ -6,7 +6,7 @@ tool for feeling the model, not the simulator.
 
 ## Projects
 
-- `src/MikeSurvival.Model` — the body model, netstandard2.1, unchanged.
+- `src/MikeSurvival.Model` — the body model, netstandard2.1.
 - `src/MikeSurvival.WalkSim` — the bridge: a plain class library on the
   netstandard2.1 surface, no Godot references, unit-tested without the
   engine.
@@ -38,11 +38,14 @@ included.
 The act an intent maps to is the harness timeline's own mapping: walking
 bills `ActKind.Walk` on the legs, with the grade choosing between the
 level row and the steep-ground row through
-`Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs, GradePct)`;
+`Energy.BilledDemandPct(ActKind.Walk, GroupKind.Legs, GradePct)`;
 carrying the can adds
-`Energy.BilledDemandPct(ActKind.OneHandCarry, MuscleGroup.Arms)` on the
+`Energy.BilledDemandPct(ActKind.OneHandCarry, GroupKind.Arms)` on the
 arms — also while standing with it, a sustained hold — and standing
-otherwise bills nothing. The can rides `SimInputs.LoadKg`; the surface is
+otherwise bills nothing. The can rides `SimInputs.LoadKg` and
+`SimInputs.HandCarryKg` — the mass in one hand, which names the act:
+above zero the movement is a hand carry, its watts split by the
+hand-carry allocation. The surface is
 "road", the timeline's own surface, which the model reads as its neutral
 fallback; the hour is stamped off the world clock after it advances; and
 the model is stepped one world-clock minute per `Step` — the timeline's step,
@@ -55,7 +58,11 @@ the caps left), `GlycogenPct`, `CeilingPct`, `EimdPct`, the three tanks
 sustainable line (`LegsWatts`/`LegsLineWatts` and the same pair for arms
 and trunk), `StrengthPct` (legs), `CappedCount` (groups exhausted or
 holding the pace cap), `GradePct`, and `TargetSpeedMps` (the pace asked
-for, before the caps).
+for, before the caps). The playground is a dev-tier consumer of the
+model, the bench's sibling: it reads the body's state at the moment of
+display — the snapshot is rebuilt from the body state and the step's own
+figures on every `Step` — and never stores a projection of the body off
+to the side.
 
 ## The world
 
@@ -142,9 +149,8 @@ real seconds feed the one-world-clock-minute step accumulator; it never
 changes the step itself. It is marked DEV in the HUD — a dev tool, not the
 simulator's clock. One frame contributes at most half a second of real
 seconds and at most five billed minutes; what a stall (window drag,
-breakpoint) reports beyond that pauses the dev clock instead of billing a
-pile of minutes at once, which had read as the legs bar slamming down half
-a tank in an instant.
+breakpoint) reports beyond that pauses the dev clock instead of billing
+a pile of minutes at once.
 
 ## Not in v1
 

@@ -37,8 +37,8 @@ under one convention.
   exhausted, the body is out of fuel, or the drop would take the legs'
   usable reserve past the 2% floor.
 - **Fed or starving** is the fuel gate: fed refuels the glycogen store,
-  starving stops the refuel. There are no meals; notes carry diary text
-  only.
+  at the full fed band or the fraction given (`fed 0.6`); starving stops
+  the refuel. There are no meals; notes carry diary text only.
 
 The act the intent maps to is what bills, not the pace the caps leave: a
 capped march is still a march, however slow the legs make it.
@@ -60,7 +60,8 @@ the multiplier, any key stopping it.
 drive     stand | walk <kmh> | march <kmh> | pace <kmh> | pack <kg> |
           carry on|off | grade <pct> (up 8 / down 15) | terrain <name> |
           ladder on|off | fight on|off | jump |
-          sleep [8h | until 06:00] | wake | fed | starve | clock <hh:mm> |
+          sleep [8h | until 06:00] | wake | fed [frac] | starve |
+          clock <hh:mm> |
           ff <2h | 30m | 1h30m> | step [n] | play [mult] / stop |
           tick <1s|1min>
 perturb   set legs|arms|trunk <pct> | set tanks <pct> | set glycogen <pct> |
@@ -143,10 +144,12 @@ session's command history (meta commands dropped) to
 `artifacts/bench/scripts/<name>.bench`. `scenarios/march-day.bench` holds
 the three consecutive loaded march days on their rations — the march at
 6.48 km/h (1.8 m/s, rendered 6.5) with a 16 kg pack 06:00–10:00, the 20 kg
-water can hauled one-handed 11:00–12:00 at 3.96 km/h (1.1 m/s, rendered
-4.0), camp to 22:00, sleep to 06:00 — and its day totals, 29.9 / 22.1 /
-20.8 km with 25.9 / 18.1 / 16.9 km marching, are asserted in the test
-suite. The harness stays the producer of the golden artifacts.
+water can hauled one-handed 11:00–12:00, asked at 3.96 km/h (1.1 m/s,
+rendered 4.0) and credited at the carry act's own solve, camp to 22:00,
+sleep to 06:00, on the harness's partial feeding (`fed 0.6`) — and its day
+totals, 29.9 / 16.4 / 15.2 km with 25.9 / 13.4 / 11.7 km marching and the
+water run at 3.96 / 2.99 / 3.51 km as the legs fail, are asserted in the
+test suite. The harness stays the producer of the golden artifacts.
 
 ## Determinism
 
