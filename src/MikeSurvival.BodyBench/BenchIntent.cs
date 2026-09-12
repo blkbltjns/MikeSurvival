@@ -72,7 +72,10 @@ public sealed class BenchIntent
 
     /// <summary>The total mass the body carries: the pack on the back, or the
     /// can in the hand — one load at a time.</summary>
-    public double LoadKg => CarryOn ? CanKg : PackKg;
+    public LoadKg LoadKg => CarryOn ? CanLoadKg : MikeSurvival.Model.LoadKg.From(Kilogram.Create(PackKg));
+
+    /// <summary>The can's own load, the carry act's 20 kg.</summary>
+    private static readonly LoadKg CanLoadKg = MikeSurvival.Model.LoadKg.From(Kilogram.Create(CanKg));
 
     /// <summary>The act the intent maps to, as the read models name it:
     /// asleep, fighting, climbing, and on foot the pace and the can.</summary>
@@ -88,13 +91,13 @@ public sealed class BenchIntent
 
     /// <summary>The model's inputs for one tick: the intent's pace, ground and
     /// load, the act's force demands, and the fuel gate.</summary>
-    public SimInputs BuildInputs(double TodHours)
+    public SimInputs BuildInputs(TodHours TodHours)
     {
         bool MovingOnFoot = !Asleep && !LadderOn && !FightOn
             && TargetSpeedMps > 0.0;
-        double LegDemandPct = 0.0;
-        double ArmDemandPct = 0.0;
-        double TrunkDemandPct = 0.0;
+        DemandPct LegDemandPct = DemandPct.Zero;
+        DemandPct ArmDemandPct = DemandPct.Zero;
+        DemandPct TrunkDemandPct = DemandPct.Zero;
         if (MovingOnFoot)
         {
             if (MarchingAct)
@@ -109,7 +112,8 @@ public sealed class BenchIntent
             else
             {
                 LegDemandPct = Energy.BilledDemandPct(
-                    ActKind.Walk, MuscleGroup.Legs, GradePct);
+                    ActKind.Walk, MuscleGroup.Legs,
+                    MikeSurvival.Model.GradePct.Pct(GradePct));
             }
         }
         if (CarryOn)
@@ -121,15 +125,18 @@ public sealed class BenchIntent
         }
         return new SimInputs
         {
-            SpeedMps = Asleep ? 0.0 : TargetSpeedMps,
-            GradePct = GradePct,
+            SpeedMps = SpeedMps.Create(Meter.Create(Asleep ? 0.0 : TargetSpeedMps),
+                Second.Create(1.0)),
+            GradePct = MikeSurvival.Model.GradePct.Pct(GradePct),
             Surface = Surface,
             LoadKg = LoadKg,
-            HandCarryKg = CarryOn ? CanKg : 0.0,
-            EnergyFrac = FedOn ? FedFrac : 0.0,
+            HandCarryKg = CarryOn ? CanLoadKg : MikeSurvival.Model.LoadKg.Zero,
+            EnergyFrac = FedOn ? EnergyFrac.Frac(FedFrac) : EnergyFrac.Frac(0.0),
             Sleeping = Asleep,
             Combat = FightOn,
-            SpeedVerticalMps = LadderOn && !Asleep ? LadderVerticalMps : 0.0,
+            SpeedVerticalMps = LadderOn && !Asleep
+                ? SpeedMps.Create(Meter.Create(LadderVerticalMps), Second.Create(1.0))
+                : SpeedMps.Zero,
             TodHours = TodHours,
             DemandPerGroupPct = (LegDemandPct, ArmDemandPct, TrunkDemandPct),
         };

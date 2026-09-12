@@ -45,26 +45,26 @@ public static class BenchEvents
         {
             bool WasExhausted = Prev.ExhaustedOf(Group);
             bool IsExhausted = Body.ExhaustedOf(Group);
-            double WasReserve = Prev.ReservePctOf(Group);
-            double IsReserve = Body.ReservePctOf(Group);
+            double WasReserve = Prev.ReservePctOf(Group).Value;
+            double IsReserve = Body.ReservePctOf(Group).Value;
 
             if (!WasExhausted && !IsExhausted
-                && WasReserve > Energy.ExhaustionEntryPct
-                && IsReserve <= Energy.ExhaustionEntryPct)
+                && WasReserve > Energy.ExhaustionEntryPct.Value
+                && IsReserve <= Energy.ExhaustionEntryPct.Value)
             {
                 string Text = $"{GroupPossessive(Group)} tank crossed the " +
-                    $"{Energy.ExhaustionEntryPct:0}% floor — exhausted.";
+                    $"{Energy.ExhaustionEntryPct.Value:0}% floor — exhausted.";
                 if (MovingInput)
                     Text += " pace now capped at what the " +
                         $"{GroupWord(Group)}' line supports.";
                 Events.Add(new BenchEvent("", Text));
             }
             else if (WasExhausted && !IsExhausted
-                && IsReserve >= Energy.ExhaustionReleasePct)
+                && IsReserve >= Energy.ExhaustionReleasePct.Value)
             {
                 Events.Add(new BenchEvent("",
                     $"{GroupPossessive(Group)} tank back past " +
-                    $"{Energy.ExhaustionReleasePct:0}% — the exhaustion flag " +
+                    $"{Energy.ExhaustionReleasePct.Value:0}% — the exhaustion flag " +
                     "lifts."));
             }
 
@@ -76,11 +76,11 @@ public static class BenchEvents
                     "stopped moving — the held pace cap clears."));
         }
 
-        if (Prev.GlycogenStorePct > Energy.BonkFloorPct
-            && Body.GlycogenStorePct <= Energy.BonkFloorPct)
+        if (Prev.GlycogenStorePct.Value > Energy.BonkFloorPct.Value
+            && Body.GlycogenStorePct.Value <= Energy.BonkFloorPct.Value)
         {
             Events.Add(new BenchEvent("",
-                $"out of fuel — glycogen at the {Energy.BonkFloorPct:0}% bonk " +
+                $"out of fuel — glycogen at the {Energy.BonkFloorPct.Value:0}% bonk " +
                 $"floor; the pace shuffles to {CreditedSpeedKmh:0.0} km/h."));
         }
 
@@ -97,13 +97,13 @@ public static class BenchEvents
             string OthersText;
             if (Others.Count > 0)
             {
-                double ReservePct = Body.ReservePctOf(Others[0]);
+                double ReservePct = Body.ReservePctOf(Others[0]).Value;
                 double UsableFrac = ReservePct > 0.0
-                    ? Body.UsableReservePct(Others[0]) / ReservePct : 1.0;
+                    ? Body.UsableReservePct(Others[0]).Value / ReservePct : 1.0;
                 // The countdown rides on the drained source's own timer.
                 double TimerMin = BodyState.AllGroups
                     .Where(Body.IsDrainedSource)
-                    .Max(Body.CouplingTimerMinOf);
+                    .Max(Body.CouplingTimerMinOf).Value;
                 int MinutesLeft = (int)Math.Round(TimerMin);
                 string OthersNames = string.Join(" and ",
                     Others.Select(GroupWord));
@@ -135,9 +135,9 @@ public static class BenchEvents
         // Descent damage, on the soreness thresholds the report names.
         foreach (double Threshold in new[] { 3.0, 10.0, 30.0 })
         {
-            if (Prev.EimdPct < Threshold && Body.EimdPct >= Threshold)
+            if (Prev.EimdPct.Value < Threshold && Body.EimdPct.Value >= Threshold)
                 Events.Add(new BenchEvent("",
-                    $"muscle damage accruing — eimd {Body.EimdPct:0.0}% " +
+                    $"muscle damage accruing — eimd {Body.EimdPct.Value:0.0}% " +
                     $"({PlainWords.Soreness(Body.EimdPct)})."));
         }
 

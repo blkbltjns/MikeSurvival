@@ -173,8 +173,8 @@ public sealed class Executor
                 "(\"pack 16\"), or walk.");
         if (Energy.IsRefusedForForce(Session.Body, ActKind.LoadedMarch))
             return Err("the loaded march is refused for force — the legs " +
-                $"are at {Session.Body.StrengthPctOf(MuscleGroup.Legs):0}%, " +
-                $"it asks {Energy.DemandOf(ActKind.LoadedMarch, MuscleGroup.Legs):0}.");
+                $"are at {Session.Body.StrengthPctOf(MuscleGroup.Legs).Value:0}%, " +
+                $"it asks {Energy.DemandOf(ActKind.LoadedMarch, MuscleGroup.Legs).Value:0}.");
         Intent.TargetSpeedMps = M.Kmh / 3.6;
         Intent.MarchingAct = true;
         return new Report
@@ -227,8 +227,8 @@ public sealed class Executor
             if (Energy.IsRefusedForForce(Session.Body, ActKind.OneHandCarry))
                 return Err(Formatted(
                     $"the 20 kg carry — grip at " +
-                    $"{Session.Body.StrengthPctOf(MuscleGroup.Arms):0}, it " +
-                    $"asks {Energy.DemandOf(ActKind.OneHandCarry, MuscleGroup.Arms):0} " +
+                    $"{Session.Body.StrengthPctOf(MuscleGroup.Arms).Value:0}, it " +
+                    $"asks {Energy.DemandOf(ActKind.OneHandCarry, MuscleGroup.Arms).Value:0} " +
                     "— refused for force."));
             Intent.CarryOn = true;
             return new Report
@@ -257,14 +257,14 @@ public sealed class Executor
     private Report CmdTerrain(SimCommand.Terrain T)
     {
         Session.Intent.Surface = T.Name;
-        (double TerrainFrac, double MaxSpeedMps) =
+        (double TerrainFrac, SpeedMps MaxSpeedMps) =
             Energy.Surfaces.TryGetValue(T.Name, out var Surface)
-                ? Surface : (1.0, 6.0);
+                ? Surface : (1.0, SpeedMps.Create(Meter.Create(6.0), Second.Create(1.0)));
         return new Report
         {
             Lines = { Formatted(
                 $"terrain {T.Name} — cost ×{TerrainFrac:0.00}, " +
-                $"pace capped at {MaxSpeedMps * 3.6:0} km/h.") },
+                $"pace capped at {MaxSpeedMps.Value * 3.6:0} km/h.") },
         };
     }
 
@@ -288,7 +288,7 @@ public sealed class Executor
         double Hours = S.Spec switch
         {
             SleepSpec.ForHours H => H.Hours,
-            SleepSpec.UntilHour U => (U.DayHours - Session.Clock.DayHours
+            SleepSpec.UntilHour U => (U.DayHours - Session.Clock.DayHours.Value
                 + 24.0) % 24.0,
             _ => 0.0,
         };
@@ -321,11 +321,11 @@ public sealed class Executor
 
     private Report CmdClock(SimCommand.Clock C)
     {
-        Session.Clock.DayHours = C.DayHours;
+        Session.Clock.DayHours = TodHours.Hours(C.DayHours);
         return new Report
         {
             Lines = { Formatted(
-                $"Clock set to {PlainWords.LabelHours(C.DayHours)}. The " +
+                $"Clock set to {PlainWords.LabelHours(TodHours.Hours(C.DayHours))}. The " +
                 "body's state is whatever its history made it — moving the " +
                 "clock does not restore anything; it only changes the hour " +
                 "(and the circadian phase).") },
@@ -372,14 +372,14 @@ public sealed class Executor
     {
         if (S.Group is { } Group)
         {
-            Session.Body.ReservePctOf(ToModelGroup(Group), S.Pct);
+            Session.Body.ReservePctOf(ToModelGroup(Group), ReservePct.Pct(S.Pct));
             return new Report
             {
                 Lines = { Formatted($"{GroupName(Group)}' tank set to " +
                     $"{S.Pct:0.#}%.") },
             };
         }
-        Session.Body.SetReserveAllPct(S.Pct);
+        Session.Body.SetReserveAllPct(ReservePct.Pct(S.Pct));
         return new Report
         {
             Lines = { Formatted($"all three tanks set to {S.Pct:0.#}%.") },
@@ -388,7 +388,7 @@ public sealed class Executor
 
     private Report CmdSetGlycogen(SimCommand.SetGlycogen G)
     {
-        Session.Body.GlycogenStorePct = G.Pct;
+        Session.Body.GlycogenStorePct = GlycogenPct.Pct(G.Pct);
         return new Report
         {
             Lines = { Formatted($"glycogen set to {G.Pct:0.#}%.") },
@@ -397,7 +397,7 @@ public sealed class Executor
 
     private Report CmdSetEimd(SimCommand.SetEimd E)
     {
-        Session.Body.EimdPct = E.Pct;
+        Session.Body.EimdPct = EimdPct.Pct(E.Pct);
         return new Report
         {
             Lines = { Formatted(E.Pct == 0.0
@@ -408,7 +408,7 @@ public sealed class Executor
 
     private Report CmdSetStrength(SimCommand.SetStrength S)
     {
-        Session.Body.StrengthPctOf(ToModelGroup(S.Group), S.Pct);
+        Session.Body.StrengthPctOf(ToModelGroup(S.Group), StrengthPct.Pct(S.Pct));
         return new Report
         {
             Lines = { Formatted($"{GroupName(S.Group)}' strength set to " +

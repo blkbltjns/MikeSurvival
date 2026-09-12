@@ -164,7 +164,7 @@ public partial class WalkHud : CanvasLayer
         _carryLabel.Text = carrying
             ? "carrying: the 20 kg one-hand can"
             : "carrying: nothing";
-        _bonkLabel.Visible = snap.GlycogenPct <= Energy.BonkFloorPct;
+        _bonkLabel.Visible = snap.GlycogenPct <= Energy.BonkFloorPct.Value;
     }
 
     /// <summary>Display-only easing: an exponential approach with

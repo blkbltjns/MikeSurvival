@@ -12,17 +12,19 @@ public sealed class WorldClock
 {
     /// <summary>[D] Sleep runs the clock 20x faster (the character sleeps;
     /// the world runs on). Awake, world time equals real time, so every
-    /// literature rate constant lands on its published anchor automatically.</summary>
-    public const double FactorSleepDilation = 20.0;
+    /// literature rate constant lands on its published anchor automatically.
+    /// A pure ratio with no unit of its own; callers reach it through
+    /// <see cref="RealSecondsFor"/>.</summary>
+    internal const double FactorSleepDilation = 20.0;
 
     /// <summary>The in-world hour [0, 24).</summary>
-    public double DayHours { get; set; } = 6.0;
+    public TodHours DayHours { get; set; } = TodHours.Hours(6.0);
 
     public WorldClock()
     {
     }
 
-    public WorldClock(double DayHour)
+    public WorldClock(TodHours DayHour)
     {
         DayHours = DayHour;
     }
@@ -32,11 +34,18 @@ public sealed class WorldClock
     /// hour per real hour. Asleep: 20x dilation. The clock never advances
     /// on its own — no advancement, no recovery.
     /// </summary>
-    public double Advance(double AdvanceSec, bool sleeping = false)
+    public WorldHours Advance(Second realSeconds, bool sleeping = false)
     {
         double FactorDilation = sleeping ? FactorSleepDilation : 1.0;
-        double ElapsedHours = AdvanceSec * FactorDilation / 3600.0;
-        DayHours = (DayHours + ElapsedHours) % 24.0;
-        return ElapsedHours;
+        double ElapsedHours = realSeconds.Value * FactorDilation / 3600.0;
+        DayHours = TodHours.FromRaw((DayHours.Value + ElapsedHours) % 24.0);
+        return WorldHours.FromRaw(ElapsedHours);
     }
+
+    /// <summary>The real seconds a stretch of world time runs on: the same
+    /// stretch undivided awake, divided by the sleep dilation asleep. Awake,
+    /// a world-clock minute is a real minute; asleep, it is three real
+    /// seconds.</summary>
+    public static Second RealSecondsFor(WorldSeconds worldSeconds, bool asleep)
+        => Second.Create(worldSeconds.Value / (asleep ? FactorSleepDilation : 1.0));
 }

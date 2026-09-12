@@ -19,8 +19,14 @@
 `src/MikeSurvival.Model` — the body simulation and the world clock, plain
 C#, no rendering, no engine calls, fully scriptable and testable, with the
 xUnit suite in `tests/MikeSurvival.Model.Tests` gating every change. The
-body's structure and constants live in `body-design.md` and
-`energy-system-design.md`.
+model's API is typed end to end: quantities carry their unit of measure as
+a type (`ReservePct`, `PowerW`, `LoadKg`, `WorldHours`), built on base SI
+units (`Kilogram`, `Meter`, `Second`) whose `Create` factories are the only
+raw entry points, marked `[Unit]` and `[BaseUnit]` and enforced by a
+contract-gate test that fails on any bare `System.Double` in the model's
+public or internal surface. The body's structure and constants live in
+`body-design.md` and `energy-system-design.md`; the typed-value
+architecture is specified there.
 
 Consumers read the body's state from its single sources — the groups'
 typed properties and felt words, and the bench render functions — at the

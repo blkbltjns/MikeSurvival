@@ -9,4 +9,12 @@
     <LangVersion>10.0</LangVersion>
   </PropertyGroup>
 
+  <ItemGroup>
+    <!-- The model's own suite and the scenario harness hold engine values
+         that no public factory expresses bit-identically (a timeline step's
+         world hours, a test's target watts); they enter through FromRaw. -->
+    <InternalsVisibleTo Include="MikeSurvival.Model.Tests" />
+    <InternalsVisibleTo Include="MikeSurvival.Harness" />
+  </ItemGroup>
+
 </Project>

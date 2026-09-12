@@ -47,7 +47,7 @@ public sealed class WalkSimulator
     private const string SurfaceName = "road";
 
     private readonly BodyState _body = new BodyState();
-    private readonly WorldClock _clock = new WorldClock(6.0);
+    private readonly WorldClock _clock = new WorldClock(TodHours.Hours(6.0));
     private double _targetSpeedMps = 0.0;
     private double _gradePct = 0.0;
     private bool _carrying = false;
@@ -55,7 +55,7 @@ public sealed class WalkSimulator
 
     public WalkSimulator()
     {
-        _latest = SnapshotFor(0.0, 0.0, false);
+        _latest = SnapshotFor(PowerW.Zero, SpeedMps.Zero, false);
     }
 
     public BodyState Body => _body;
@@ -93,7 +93,7 @@ public sealed class WalkSimulator
     /// sleep, so a world-clock minute is a real minute on the world clock.</summary>
     public SimSnapshot Step()
     {
-        double ElapsedWorldHours = _clock.Advance(60.0);
+        WorldHours ElapsedWorldHours = _clock.Advance(Second.Create(60.0));
         Snapshot StepSnapshot = _body.Step(BuildInputs(_clock.DayHours),
             ElapsedWorldHours);
         _latest = SnapshotFor(StepSnapshot.EffortWatts, StepSnapshot.SpeedMps,
@@ -105,25 +105,26 @@ public sealed class WalkSimulator
     /// the pace, the can as load, and the act's force demands — walking on
     /// the legs (the grade choosing the demand row), the can on the arms
     /// while carried or held, nothing further.</summary>
-    private SimInputs BuildInputs(double TodHours)
+    private SimInputs BuildInputs(TodHours TodHours)
     {
         bool Moving = _targetSpeedMps > 0.0;
-        double LegDemandPct = Moving
-            ? Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs, _gradePct)
-            : 0.0;
-        double ArmDemandPct = _carrying
+        DemandPct LegDemandPct = Moving
+            ? Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs,
+                MikeSurvival.Model.GradePct.Pct(_gradePct))
+            : DemandPct.Zero;
+        DemandPct ArmDemandPct = _carrying
             ? Energy.BilledDemandPct(ActKind.OneHandCarry, MuscleGroup.Arms)
-            : 0.0;
+            : DemandPct.Zero;
         return new SimInputs
         {
-            SpeedMps = _targetSpeedMps,
-            GradePct = _gradePct,
+            SpeedMps = SpeedMps.Create(Meter.Create(_targetSpeedMps), Second.Create(1.0)),
+            GradePct = MikeSurvival.Model.GradePct.Pct(_gradePct),
             Surface = SurfaceName,
-            LoadKg = _carrying ? CarryKg : 0.0,
-            HandCarryKg = _carrying ? CarryKg : 0.0,
-            EnergyFrac = 1.0,
+            LoadKg = _carrying ? LoadKg.From(Kilogram.Create(CarryKg)) : LoadKg.Zero,
+            HandCarryKg = _carrying ? LoadKg.From(Kilogram.Create(CarryKg)) : LoadKg.Zero,
+            EnergyFrac = EnergyFrac.Full,
             TodHours = TodHours,
-            DemandPerGroupPct = (LegDemandPct, ArmDemandPct, 0.0),
+            DemandPerGroupPct = (LegDemandPct, ArmDemandPct, DemandPct.Zero),
         };
     }
 
@@ -132,10 +133,10 @@ public sealed class WalkSimulator
     /// model's own split, and the timeline's load columns — against each
     /// group's sustainable line. A moving carry splits by the hand-carry
     /// allocation, not the locomotion one.</summary>
-    private SimSnapshot SnapshotFor(double EffortWatts, double CreditedSpeedMps,
+    private SimSnapshot SnapshotFor(PowerW EffortWatts, SpeedMps CreditedSpeedMps,
         bool OnCarry)
     {
-        double[] GroupWatts = Energy.WattsPerGroup(EffortWatts,
+        PowerW[] GroupWatts = Energy.WattsPerGroup(EffortWatts,
             OnCarry ? ActClass.HandCarry : ActClass.Locomotion);
         int CappedCount = 0;
         foreach (MuscleGroup Group in BodyState.AllGroups)
@@ -144,20 +145,20 @@ public sealed class WalkSimulator
         return new SimSnapshot(
             ClockTime: LabelHours(_clock.DayHours),
             Doing: DoingFor(),
-            SpeedKph: CreditedSpeedMps * 3.6,
-            GlycogenPct: _body.GlycogenStorePct,
-            CeilingPct: Energy.CeilingPctFor(_body, MuscleGroup.Legs),
-            EimdPct: _body.EimdPct,
-            LegsPct: _body.ReserveLegsPct,
-            LegsWatts: GroupWatts[0],
-            LegsLineWatts: Energy.GroupLineWatts[MuscleGroup.Legs],
-            ArmsPct: _body.ReserveArmsPct,
-            ArmsWatts: GroupWatts[1],
-            ArmsLineWatts: Energy.GroupLineWatts[MuscleGroup.Arms],
-            TrunkPct: _body.ReserveTrunkPct,
-            TrunkWatts: GroupWatts[2],
-            TrunkLineWatts: Energy.GroupLineWatts[MuscleGroup.Trunk],
-            StrengthPct: _body.StrengthLegsPct,
+            SpeedKph: CreditedSpeedMps.Value * 3.6,
+            GlycogenPct: _body.GlycogenStorePct.Value,
+            CeilingPct: Energy.CeilingPctFor(_body, MuscleGroup.Legs).Value,
+            EimdPct: _body.EimdPct.Value,
+            LegsPct: _body.ReserveLegsPct.Value,
+            LegsWatts: GroupWatts[0].Value,
+            LegsLineWatts: Energy.GroupLineWatts[MuscleGroup.Legs].Value,
+            ArmsPct: _body.ReserveArmsPct.Value,
+            ArmsWatts: GroupWatts[1].Value,
+            ArmsLineWatts: Energy.GroupLineWatts[MuscleGroup.Arms].Value,
+            TrunkPct: _body.ReserveTrunkPct.Value,
+            TrunkWatts: GroupWatts[2].Value,
+            TrunkLineWatts: Energy.GroupLineWatts[MuscleGroup.Trunk].Value,
+            StrengthPct: _body.StrengthLegsPct.Value,
             CappedCount: CappedCount,
             GradePct: _gradePct,
             TargetSpeedMps: _targetSpeedMps);
@@ -170,10 +171,10 @@ public sealed class WalkSimulator
             : "standing";
 
     /// <summary>The timeline's clock label, hour and minute.</summary>
-    private static string LabelHours(double DayHours)
+    private static string LabelHours(TodHours DayHours)
     {
-        int hour = (int)Math.Floor(DayHours) % 24;
-        int minute = (int)Math.Round((DayHours - Math.Floor(DayHours)) * 60.0);
+        int hour = (int)Math.Floor(DayHours.Value) % 24;
+        int minute = (int)Math.Round((DayHours.Value - Math.Floor(DayHours.Value)) * 60.0);
         if (minute == 60)
         {
             minute = 0;

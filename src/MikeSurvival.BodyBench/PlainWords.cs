@@ -37,17 +37,17 @@ public static class PlainWords
     /// reserve tiredness are different states, and the diary has to show both.</summary>
     public static string Force(BodyState bodyState) => Energy.CapabilityReport(bodyState);
 
-    public static string Soreness(double EimdPct) =>
-        EimdPct > 30 ? "legs badly sore, stiff"
-        : EimdPct > 10 ? "legs noticeably sore"
-        : EimdPct > 3 ? "mild leg ache"
+    public static string Soreness(EimdPct EimdPct) =>
+        EimdPct.Value > 30 ? "legs badly sore, stiff"
+        : EimdPct.Value > 10 ? "legs noticeably sore"
+        : EimdPct.Value > 3 ? "mild leg ache"
         : "legs fine";
 
     /// <summary>The timeline's clock label, hour and minute.</summary>
-    public static string LabelHours(double hours)
+    public static string LabelHours(TodHours hours)
     {
-        int hour = (int)Math.Floor(hours) % 24;
-        int minute = (int)Math.Round((hours - Math.Floor(hours)) * 60.0);
+        int hour = (int)Math.Floor(hours.Value) % 24;
+        int minute = (int)Math.Round((hours.Value - Math.Floor(hours.Value)) * 60.0);
         if (minute == 60) { minute = 0; hour = (hour + 1) % 24; }
         return $"{hour:00}:{minute:00}";
     }

@@ -5,6 +5,24 @@ namespace MikeSurvival.Model.Tests;
 public sealed record Sample(double ElapsedSec, double TodHours, Snapshot Snap,
     bool Sleeping);
 
+/// <summary>Test-value constructors: the raw literals the scenarios name,
+/// wrapped at the model's own factories — paces as a distance over one
+/// second, loads through the kilogram, durations exactly as written.</summary>
+public static class TestValues
+{
+    /// <summary>A pace in metres per second.</summary>
+    public static SpeedMps Mps(double metresPerSecond)
+        => SpeedMps.Create(Meter.Create(metresPerSecond), Second.Create(1.0));
+
+    /// <summary>A load in kilograms.</summary>
+    public static LoadKg Kg(double kilograms)
+        => LoadKg.From(Kilogram.Create(kilograms));
+
+    /// <summary>World-clock hours for a direct Step call, exactly as written.</summary>
+    public static WorldHours StepHours(double worldHours)
+        => WorldHours.FromRaw(worldHours);
+}
+
 /// <summary>Scenario runner: steps the body model through time with an
 /// input script and records what happened. dt is the real-seconds tick
 /// (default 0.1). A sample records the step that begins at
@@ -23,10 +41,11 @@ public static class ScenarioRunner
         for (int i = 0; i < steps; i++)
         {
             SimInputs inp = inputsFn(Secelapsed, worldClock);
-            double ElapsedHours = worldClock.Advance(dt, inp.Sleeping);
+            WorldHours ElapsedHours = worldClock.Advance(Second.Create(dt),
+                inp.Sleeping);
             inp.TodHours = worldClock.DayHours;
             Snapshot snap = bodyState.Step(inp, ElapsedHours);
-            samples.Add(new Sample(Secelapsed, inp.TodHours.Value, snap,
+            samples.Add(new Sample(Secelapsed, inp.TodHours.Value.Value, snap,
                 inp.Sleeping));
             Secelapsed += dt;
         }

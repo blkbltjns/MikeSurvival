@@ -15,7 +15,7 @@ public static class Snapshots
         var Fields = new SortedDictionary<string, string>();
         foreach (var Pair in Session.Body.ToDictionary())
             Fields[$"body.{Pair.Key}"] = ValueText(Pair.Value);
-        Fields["clock.hours"] = Dbl(Session.Clock.DayHours);
+        Fields["clock.hours"] = Dbl(Session.Clock.DayHours.Value);
         Fields["session.elapsedHours"] = Dbl(Session.ElapsedHours);
         Fields["session.distanceKm"] = Dbl(Session.DistanceKmTotal);
         Fields["session.tickSec"] = Dbl(Session.TickSec);
@@ -52,7 +52,7 @@ public static class Snapshots
                 BodyFields[Key] = double.Parse(Text, CultureInfo.InvariantCulture);
         }
         var Body = BodyState.FromDictionary(BodyFields);
-        var Clock = new WorldClock(Dbl(Fields["clock.hours"]));
+        var Clock = new WorldClock(TodHours.Hours(Dbl(Fields["clock.hours"])));
         var Intent = new BenchIntent
         {
             TargetSpeedMps = Dbl(Fields["intent.speedMps"]),

@@ -11,7 +11,7 @@ public class ScenarioRunnerTests
     private static (List<Sample> Samples, BodyState BodyState) RunSixtySeconds()
     {
         var bodyState = new BodyState();
-        var worldClock = new WorldClock(6.0);
+        var worldClock = new WorldClock(TodHours.Hours(6.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(1.4), 60.0);
         return (samples, bodyState);
@@ -24,8 +24,8 @@ public class ScenarioRunnerTests
         Sample first = samples.At(0.0);
         Assert.Equal(samples[0].ElapsedSec, first.ElapsedSec, 6);
         Assert.Equal(samples[0].TodHours, first.TodHours, 6);
-        Assert.Equal(samples[0].Snap.ReservePerGroupPct[(int)MuscleGroup.Legs],
-            first.Snap.ReservePerGroupPct[(int)MuscleGroup.Legs], 6);
+        Assert.Equal(samples[0].Snap.ReservePerGroupPct[(int)MuscleGroup.Legs].Value,
+            first.Snap.ReservePerGroupPct[(int)MuscleGroup.Legs].Value, 6);
     }
 
     [Fact]

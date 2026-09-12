@@ -2,10 +2,12 @@
 
 namespace MikeSurvival.Model;
 
-/// <summary>Marker: this type is a measurement type (base or quantity).
-/// The contract gate and the future analyzer use it as the positive
-/// identification of unit types.</summary>
-public interface IUnit { }
+/// <summary>Marks a measurement type (base or quantity). Attributes carry
+/// tooling metadata about types, so unit identification is an attribute, not
+/// an interface: the contract gate and the future analyzer read this marker
+/// as the positive identification of unit types.</summary>
+[AttributeUsage(AttributeTargets.Struct)]
+public sealed class UnitAttribute : Attribute { }
 
 /// <summary>Marks the base SI unit types — the only types whose Create
 /// factory may take a raw number, at definition and parse sites only.</summary>
@@ -33,24 +35,27 @@ public sealed class BaseUnitAttribute : Attribute { }
 
 // --- base SI units: the raw-entry points of the type system
 
+[Unit]
 [BaseUnit]
-public readonly record struct Kilogram : IUnit
+public readonly record struct Kilogram
 {
     public double Value { get; }
     private Kilogram(double value) => Value = value;
     public static Kilogram Create(double raw) => new(raw);
 }
 
+[Unit]
 [BaseUnit]
-public readonly record struct Meter : IUnit
+public readonly record struct Meter
 {
     public double Value { get; }
     private Meter(double value) => Value = value;
     public static Meter Create(double raw) => new(raw);
 }
 
+[Unit]
 [BaseUnit]
-public readonly record struct Second : IUnit
+public readonly record struct Second
 {
     public double Value { get; }
     private Second(double value) => Value = value;
@@ -60,7 +65,8 @@ public readonly record struct Second : IUnit
 // --- quantities: time
 
 /// <summary>A duration on the world clock.</summary>
-public readonly struct WorldHours : IUnit, IEquatable<WorldHours>
+[Unit]
+public readonly struct WorldHours : IEquatable<WorldHours>
 {
     public double Value { get; }
     private WorldHours(double value) => Value = value;
@@ -84,7 +90,8 @@ public readonly struct WorldHours : IUnit, IEquatable<WorldHours>
 }
 
 /// <summary>A duration in world-clock seconds.</summary>
-public readonly struct WorldSeconds : IUnit, IEquatable<WorldSeconds>
+[Unit]
+public readonly struct WorldSeconds : IEquatable<WorldSeconds>
 {
     public double Value { get; }
     private WorldSeconds(double value) => Value = value;
@@ -104,7 +111,8 @@ public readonly struct WorldSeconds : IUnit, IEquatable<WorldSeconds>
 }
 
 /// <summary>World-clock minutes (the coupling countdown's unit).</summary>
-public readonly struct WorldMinutes : IUnit, IEquatable<WorldMinutes>
+[Unit]
+public readonly struct WorldMinutes : IEquatable<WorldMinutes>
 {
     public double Value { get; }
     private WorldMinutes(double value) => Value = value;
@@ -124,7 +132,8 @@ public readonly struct WorldMinutes : IUnit, IEquatable<WorldMinutes>
 }
 
 /// <summary>The in-world hour of day [0, 24) â€” a clock phase, not a duration.</summary>
-public readonly struct TodHours : IUnit, IEquatable<TodHours>
+[Unit]
+public readonly struct TodHours : IEquatable<TodHours>
 {
     public double Value { get; }
     private TodHours(double value) => Value = value;
@@ -146,7 +155,8 @@ public readonly struct TodHours : IUnit, IEquatable<TodHours>
 // --- quantities: mass, load, speed, grade
 
 /// <summary>The survivor's body mass.</summary>
-public readonly struct MassKg : IUnit, IEquatable<MassKg>
+[Unit]
+public readonly struct MassKg : IEquatable<MassKg>
 {
     public double Value { get; }
     private MassKg(double value) => Value = value;
@@ -161,7 +171,8 @@ public readonly struct MassKg : IUnit, IEquatable<MassKg>
 }
 
 /// <summary>A carried load, in kilograms.</summary>
-public readonly struct LoadKg : IUnit, IEquatable<LoadKg>
+[Unit]
+public readonly struct LoadKg : IEquatable<LoadKg>
 {
     public double Value { get; }
     private LoadKg(double value) => Value = value;
@@ -176,7 +187,8 @@ public readonly struct LoadKg : IUnit, IEquatable<LoadKg>
     public override string ToString() => $"{Value:0.#} kg";
 }
 
-public readonly struct SpeedMps : IUnit, IEquatable<SpeedMps>
+[Unit]
+public readonly struct SpeedMps : IEquatable<SpeedMps>
 {
     public double Value { get; }
     private SpeedMps(double value) => Value = value;
@@ -197,7 +209,8 @@ public readonly struct SpeedMps : IUnit, IEquatable<SpeedMps>
     public override string ToString() => $"{Value:0.###} m/s";
 }
 
-public readonly struct GradePct : IUnit, IEquatable<GradePct>
+[Unit]
+public readonly struct GradePct : IEquatable<GradePct>
 {
     public double Value { get; }
     private GradePct(double value) => Value = value;
@@ -216,7 +229,8 @@ public readonly struct GradePct : IUnit, IEquatable<GradePct>
     public override string ToString() => $"{Value:0.#}%";
 }
 
-public readonly struct GradeFrac : IUnit, IEquatable<GradeFrac>
+[Unit]
+public readonly struct GradeFrac : IEquatable<GradeFrac>
 {
     public double Value { get; }
     private GradeFrac(double value) => Value = value;
@@ -231,7 +245,8 @@ public readonly struct GradeFrac : IUnit, IEquatable<GradeFrac>
 
 // --- quantities: power, energy
 
-public readonly struct PowerW : IUnit, IEquatable<PowerW>
+[Unit]
+public readonly struct PowerW : IEquatable<PowerW>
 {
     public double Value { get; }
     private PowerW(double value) => Value = value;
@@ -252,7 +267,8 @@ public readonly struct PowerW : IUnit, IEquatable<PowerW>
 }
 
 /// <summary>Energy, in joules: the tanks' size and the work spent from them.</summary>
-public readonly struct EnergyJ : IUnit, IEquatable<EnergyJ>
+[Unit]
+public readonly struct EnergyJ : IEquatable<EnergyJ>
 {
     public double Value { get; }
     private EnergyJ(double value) => Value = value;
@@ -268,7 +284,8 @@ public readonly struct EnergyJ : IUnit, IEquatable<EnergyJ>
 // --- quantities: the body's percents
 
 /// <summary>Strength as a percent of the group's fresh max.</summary>
-public readonly struct StrengthPct : IUnit, IEquatable<StrengthPct>
+[Unit]
+public readonly struct StrengthPct : IEquatable<StrengthPct>
 {
     public double Value { get; }
     private StrengthPct(double value) => Value = value;
@@ -287,7 +304,8 @@ public readonly struct StrengthPct : IUnit, IEquatable<StrengthPct>
 }
 
 /// <summary>A strength deficit dose, in points (percent of fresh max).</summary>
-public readonly struct DosePct : IUnit, IEquatable<DosePct>
+[Unit]
+public readonly struct DosePct : IEquatable<DosePct>
 {
     public double Value { get; }
     private DosePct(double value) => Value = value;
@@ -307,7 +325,8 @@ public readonly struct DosePct : IUnit, IEquatable<DosePct>
 }
 
 /// <summary>A muscle group's reserve tank, as a percent of its own full.</summary>
-public readonly struct ReservePct : IUnit, IEquatable<ReservePct>
+[Unit]
+public readonly struct ReservePct : IEquatable<ReservePct>
 {
     public double Value { get; }
     private ReservePct(double value) => Value = value;
@@ -327,7 +346,8 @@ public readonly struct ReservePct : IUnit, IEquatable<ReservePct>
 }
 
 /// <summary>The glycogen store, as a percent of its full 200 g.</summary>
-public readonly struct GlycogenPct : IUnit, IEquatable<GlycogenPct>
+[Unit]
+public readonly struct GlycogenPct : IEquatable<GlycogenPct>
 {
     public double Value { get; }
     private GlycogenPct(double value) => Value = value;
@@ -346,7 +366,8 @@ public readonly struct GlycogenPct : IUnit, IEquatable<GlycogenPct>
 }
 
 /// <summary>Accumulated eccentric muscle damage, as a percent.</summary>
-public readonly struct EimdPct : IUnit, IEquatable<EimdPct>
+[Unit]
+public readonly struct EimdPct : IEquatable<EimdPct>
 {
     public double Value { get; }
     private EimdPct(double value) => Value = value;
@@ -366,7 +387,8 @@ public readonly struct EimdPct : IUnit, IEquatable<EimdPct>
 }
 
 /// <summary>A force demand, as a percent of the group's fresh max.</summary>
-public readonly struct DemandPct : IUnit, IEquatable<DemandPct>
+[Unit]
+public readonly struct DemandPct : IEquatable<DemandPct>
 {
     public double Value { get; }
     private DemandPct(double value) => Value = value;
@@ -388,7 +410,8 @@ public readonly struct DemandPct : IUnit, IEquatable<DemandPct>
 /// <summary>A demand read against the group's CURRENT capacity, not its fresh
 /// max â€” a different scale from <see cref="DemandPct"/>; mixing them is the
 /// classic error this type prevents.</summary>
-public readonly struct RelativeDemandPct : IUnit, IEquatable<RelativeDemandPct>
+[Unit]
+public readonly struct RelativeDemandPct : IEquatable<RelativeDemandPct>
 {
     public double Value { get; }
     private RelativeDemandPct(double value) => Value = value;
@@ -405,7 +428,8 @@ public readonly struct RelativeDemandPct : IUnit, IEquatable<RelativeDemandPct>
 // --- dimensionless fractions with names
 
 /// <summary>Fuel availability: the fraction of full feeding the body has.</summary>
-public readonly struct EnergyFrac : IUnit, IEquatable<EnergyFrac>
+[Unit]
+public readonly struct EnergyFrac : IEquatable<EnergyFrac>
 {
     public double Value { get; }
     private EnergyFrac(double value) => Value = value;
@@ -424,7 +448,8 @@ public readonly struct EnergyFrac : IUnit, IEquatable<EnergyFrac>
     public override string ToString() => $"{Value:0.##}";
 }
 
-public readonly struct HydrationFrac : IUnit, IEquatable<HydrationFrac>
+[Unit]
+public readonly struct HydrationFrac : IEquatable<HydrationFrac>
 {
     public double Value { get; }
     private HydrationFrac(double value) => Value = value;
@@ -441,7 +466,8 @@ public readonly struct HydrationFrac : IUnit, IEquatable<HydrationFrac>
 
 /// <summary>The share of a strength dose apportioned to the slow pool,
 /// interpolated between the published anchors.</summary>
-public readonly struct SlowShareFrac : IUnit, IEquatable<SlowShareFrac>
+[Unit]
+public readonly struct SlowShareFrac : IEquatable<SlowShareFrac>
 {
     public double Value { get; }
     private SlowShareFrac(double value) => Value = value;
@@ -456,7 +482,8 @@ public readonly struct SlowShareFrac : IUnit, IEquatable<SlowShareFrac>
 }
 
 /// <summary>The scale the fuel gate applies to refuel and recovery rates.</summary>
-public readonly struct RefuelScaleFrac : IUnit, IEquatable<RefuelScaleFrac>
+[Unit]
+public readonly struct RefuelScaleFrac : IEquatable<RefuelScaleFrac>
 {
     public double Value { get; }
     private RefuelScaleFrac(double value) => Value = value;
@@ -473,7 +500,8 @@ public readonly struct RefuelScaleFrac : IUnit, IEquatable<RefuelScaleFrac>
 
 /// <summary>A fraction of capacity â€” usable capacity after coupling, the
 /// coupling penalty itself, the endurance floor.</summary>
-public readonly struct CapacityFrac : IUnit, IEquatable<CapacityFrac>
+[Unit]
+public readonly struct CapacityFrac : IEquatable<CapacityFrac>
 {
     public double Value { get; }
     private CapacityFrac(double value) => Value = value;

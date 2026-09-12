@@ -50,7 +50,7 @@ public static class TimelineTable
     /// the line marked when the group is drawing on its tank.</summary>
     public static string WattsAgainstLine(double Watts, MuscleGroup Group)
     {
-        double LineWatts = Energy.GroupLineWatts[Group];
+        double LineWatts = Energy.GroupLineWatts[Group].Value;
         string Mark = Watts > LineWatts ? "!" : "";
         return $"{Watts:0}/{LineWatts:0}{Mark}";
     }

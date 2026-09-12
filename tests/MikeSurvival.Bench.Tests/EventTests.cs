@@ -89,7 +89,7 @@ public class EventTests
             .Where(T => T.Contains("out of fuel")).ToList();
         Assert.Single(Bonks);
         Assert.Contains("20% bonk floor", Bonks[0]);
-        Assert.True(Executor.Session.Body.GlycogenStorePct <= 20.0);
+        Assert.True(Executor.Session.Body.GlycogenStorePct.Value <= 20.0);
         // And the credited pace is the shuffle, not the march asked for.
         Assert.True(Executor.Session.History[^1].SpeedKmh < 6.48 * 0.5,
             "the bonk must shuffle the pace.");
@@ -120,7 +120,7 @@ public class EventTests
         Report Jumped = Fresh.Execute("jump");
         Assert.False(Jumped.Error);
         // The fresh body's legs sit at the fed ceiling, 87; the jump takes 5.
-        Assert.Equal(82.0, Fresh.Session.Body.ReserveLegsPct, 6);
+        Assert.Equal(82.0, Fresh.Session.Body.ReserveLegsPct.Value, 6);
     }
 
     [Fact]
@@ -137,8 +137,8 @@ public class EventTests
         var Damage = EventTexts(Executor)
             .Where(T => T.Contains("muscle damage accruing")).ToList();
         Assert.NotEmpty(Damage);
-        Assert.True(Executor.Session.Body.EimdPct > 3.0,
-            $"eimd at {Executor.Session.Body.EimdPct:0.0} after two downhill " +
+        Assert.True(Executor.Session.Body.EimdPct.Value > 3.0,
+            $"eimd at {Executor.Session.Body.EimdPct.Value:0.0} after two downhill " +
             "hours — the accrual must show.");
     }
 

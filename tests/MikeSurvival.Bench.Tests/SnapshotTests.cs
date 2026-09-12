@@ -39,7 +39,7 @@ public class SnapshotTests
                 .Select(P => $"{P.Key}={P.Value}")),
             string.Join(";", Fresh.Body.ToDictionary()
                 .Select(P => $"{P.Key}={P.Value}")));
-        Assert.Equal(Executor.Session.Clock.DayHours, Fresh.Clock.DayHours, 9);
+        Assert.Equal(Executor.Session.Clock.DayHours.Value, Fresh.Clock.DayHours.Value, 9);
         Assert.Equal(Executor.Session.DistanceKmTotal,
             Fresh.DistanceKmTotal, 9);
         Assert.Equal(Executor.Session.ElapsedHours, Fresh.ElapsedHours, 9);
@@ -95,25 +95,25 @@ public class SnapshotTests
     {
         var Executor = StatefulExecutor("fork-iso");
         Executor.Execute("snap pre-fork");
-        double ForkGlycogen = Executor.Session.Body.GlycogenStorePct;
+        double ForkGlycogen = Executor.Session.Body.GlycogenStorePct.Value;
         Executor.Execute("fork pre-fork as b");
         Assert.Equal("b", Executor.ActiveName);
 
         // Back to the original; march on. The clone must not move.
         Executor.Execute("use main");
         Executor.Execute("ff 2h");
-        Assert.True(Executor.Session.Body.GlycogenStorePct < ForkGlycogen,
+        Assert.True(Executor.Session.Body.GlycogenStorePct.Value < ForkGlycogen,
             "the original session must keep marching past the fork.");
 
         BenchSession Clone = Executor.Sessions["b"];
-        Assert.Equal(ForkGlycogen, Clone.Body.GlycogenStorePct, 9);
+        Assert.Equal(ForkGlycogen, Clone.Body.GlycogenStorePct.Value, 9);
 
         // Now run the clone; both move, each on its own history. The clone
         // continues the snapshot's timeline: it was taken at 2 h, so its
         // history runs on from there.
         Executor.Execute("use b");
         Executor.Execute("ff 1h");
-        Assert.True(Executor.Session.Body.GlycogenStorePct < ForkGlycogen,
+        Assert.True(Executor.Session.Body.GlycogenStorePct.Value < ForkGlycogen,
             "the clone must run on from the fork under its own steam.");
         Assert.Equal(3.0, Clone.History[^1].ElapsedHours, 6);
         Assert.Equal(4.0,
@@ -125,11 +125,11 @@ public class SnapshotTests
     {
         var Executor = StatefulExecutor("reset");
         Executor.Execute("reset");
-        Assert.Equal(100.0, Executor.Session.Body.GlycogenStorePct, 9);
-        Assert.Equal(0.0, Executor.Session.Body.EimdPct, 9);
-        Assert.Equal(87.0, Executor.Session.Body.ReserveLegsPct, 9);
-        Assert.Equal(100.0, Executor.Session.Body.StrengthLegsPct, 9);
-        Assert.Equal(6.0, Executor.Session.Clock.DayHours, 9);
+        Assert.Equal(100.0, Executor.Session.Body.GlycogenStorePct.Value, 9);
+        Assert.Equal(0.0, Executor.Session.Body.EimdPct.Value, 9);
+        Assert.Equal(87.0, Executor.Session.Body.ReserveLegsPct.Value, 9);
+        Assert.Equal(100.0, Executor.Session.Body.StrengthLegsPct.Value, 9);
+        Assert.Equal(6.0, Executor.Session.Clock.DayHours.Value, 9);
         Assert.Equal(0.0, Executor.Session.DistanceKmTotal, 9);
         Assert.Equal(0.0, Executor.Session.ElapsedHours, 9);
         Assert.Equal(1, Executor.Session.Day);

@@ -25,8 +25,8 @@ public class ExecutorParityTests
         Executor.Execute("tick 1min");
         Executor.Execute("ff 4h");
 
-        Assert.InRange(Executor.Session.Body.StrengthLegsPct, 70.1, 70.7);
-        Assert.InRange(Executor.Session.Body.GlycogenStorePct, 33.3, 33.9);
+        Assert.InRange(Executor.Session.Body.StrengthLegsPct.Value, 70.1, 70.7);
+        Assert.InRange(Executor.Session.Body.GlycogenStorePct.Value, 33.3, 33.9);
         Assert.Equal("10:00",
             PlainWords.LabelHours(Executor.Session.Clock.DayHours));
         Assert.InRange(Executor.Session.DistanceKmTotal, 25.9, 25.95);
@@ -39,24 +39,24 @@ public class ExecutorParityTests
         // own inputs, one world-clock minute per tick: the bench must land on
         // the same state to within floating-point noise.
         var DirectBody = new BodyState();
-        var DirectClock = new WorldClock(6.0);
+        var DirectClock = new WorldClock(TodHours.Hours(6.0));
         for (int Tick = 0; Tick < 240; Tick++)
         {
             var Inputs = new SimInputs
             {
-                SpeedMps = 1.8,
-                GradePct = 0.0,
+                SpeedMps = SpeedMps.Create(Meter.Create(1.8), Second.Create(1.0)),
+                GradePct = GradePct.Pct(0.0),
                 Surface = "road",
-                LoadKg = 16.0,
-                EnergyFrac = 1.0,
+                LoadKg = LoadKg.From(Kilogram.Create(16.0)),
+                EnergyFrac = EnergyFrac.Full,
                 DemandPerGroupPct = (
                     Energy.BilledDemandPct(ActKind.LoadedMarch,
                         MuscleGroup.Legs),
-                    0.0,
+                    DemandPct.Zero,
                     Energy.BilledDemandPct(ActKind.LoadedCarriage,
                         MuscleGroup.Trunk)),
             };
-            double ElapsedHours = DirectClock.Advance(60.0);
+            WorldHours ElapsedHours = DirectClock.Advance(Second.Create(60.0));
             Inputs.TodHours = DirectClock.DayHours;
             DirectBody.Step(Inputs, ElapsedHours);
         }
@@ -68,15 +68,15 @@ public class ExecutorParityTests
         Executor.Execute("tick 1min");
         Executor.Execute("ff 4h");
 
-        Assert.Equal(DirectBody.StrengthLegsPct,
-            Executor.Session.Body.StrengthLegsPct, 6);
-        Assert.Equal(DirectBody.GlycogenStorePct,
-            Executor.Session.Body.GlycogenStorePct, 6);
-        Assert.Equal(DirectBody.ReserveLegsPct,
-            Executor.Session.Body.ReserveLegsPct, 6);
-        Assert.Equal(DirectBody.ReserveTrunkPct,
-            Executor.Session.Body.ReserveTrunkPct, 6);
-        Assert.Equal(DirectClock.DayHours, Executor.Session.Clock.DayHours, 9);
+        Assert.Equal(DirectBody.StrengthLegsPct.Value,
+            Executor.Session.Body.StrengthLegsPct.Value, 6);
+        Assert.Equal(DirectBody.GlycogenStorePct.Value,
+            Executor.Session.Body.GlycogenStorePct.Value, 6);
+        Assert.Equal(DirectBody.ReserveLegsPct.Value,
+            Executor.Session.Body.ReserveLegsPct.Value, 6);
+        Assert.Equal(DirectBody.ReserveTrunkPct.Value,
+            Executor.Session.Body.ReserveTrunkPct.Value, 6);
+        Assert.Equal(DirectClock.DayHours.Value, Executor.Session.Clock.DayHours.Value, 9);
     }
 
     [Fact]
@@ -92,8 +92,8 @@ public class ExecutorParityTests
         Executor.Execute("tick 1min");
         Executor.Execute("ff 1h");
 
-        Assert.True(Executor.Session.Body.StrengthArmsPct < 99.0,
-            $"arms strength at {Executor.Session.Body.StrengthArmsPct} after " +
+        Assert.True(Executor.Session.Body.StrengthArmsPct.Value < 99.0,
+            $"arms strength at {Executor.Session.Body.StrengthArmsPct.Value} after " +
             "an hour with the can — the hold must bill the arms.");
         Assert.InRange(Executor.Session.DistanceKmTotal, 3.9, 4.0);
     }
@@ -109,19 +109,19 @@ public class ExecutorParityTests
         Packed.Execute("pack 25");
         Packed.Execute("tick 1min");
         Packed.Execute("ff 2h");
-        Assert.Equal(100.0, Packed.Session.Body.StrengthLegsPct, 4);
-        Assert.Equal(100.0, Packed.Session.Body.StrengthArmsPct, 4);
-        Assert.Equal(100.0, Packed.Session.Body.StrengthTrunkPct, 4);
+        Assert.Equal(100.0, Packed.Session.Body.StrengthLegsPct.Value, 4);
+        Assert.Equal(100.0, Packed.Session.Body.StrengthArmsPct.Value, 4);
+        Assert.Equal(100.0, Packed.Session.Body.StrengthTrunkPct.Value, 4);
 
         var CanInHand = BenchTestBase.NewExecutor("parity-stand-can");
         CanInHand.Execute("reset");
         CanInHand.Execute("carry on");
         CanInHand.Execute("tick 1min");
         CanInHand.Execute("ff 2h");
-        Assert.True(CanInHand.Session.Body.StrengthArmsPct < 99.5,
+        Assert.True(CanInHand.Session.Body.StrengthArmsPct.Value < 99.5,
             "standing with the can must keep billing the arms — the " +
             "sustained hold.");
-        Assert.Equal(100.0, CanInHand.Session.Body.StrengthLegsPct, 4);
+        Assert.Equal(100.0, CanInHand.Session.Body.StrengthLegsPct.Value, 4);
     }
 
     [Fact]
@@ -174,10 +174,10 @@ public class ExecutorParityTests
         ByHand.Execute("tick 1min");
         ByHand.Execute("ff 4h");
 
-        Assert.Equal(ByHand.Session.Body.GlycogenStorePct,
-            FromScript.Session.Body.GlycogenStorePct, 9);
-        Assert.Equal(ByHand.Session.Body.StrengthLegsPct,
-            FromScript.Session.Body.StrengthLegsPct, 9);
+        Assert.Equal(ByHand.Session.Body.GlycogenStorePct.Value,
+            FromScript.Session.Body.GlycogenStorePct.Value, 9);
+        Assert.Equal(ByHand.Session.Body.StrengthLegsPct.Value,
+            FromScript.Session.Body.StrengthLegsPct.Value, 9);
         Assert.Equal(ByHand.Session.DistanceKmTotal,
             FromScript.Session.DistanceKmTotal, 9);
     }

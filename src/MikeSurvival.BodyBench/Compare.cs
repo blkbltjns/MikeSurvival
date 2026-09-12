@@ -77,7 +77,7 @@ public static class Compare
     }
 
     private static string Label(double ElapsedHours)
-        => PlainWords.LabelHours((6.0 + ElapsedHours) % 24.0);
+        => PlainWords.LabelHours(TodHours.Hours((6.0 + ElapsedHours) % 24.0));
 
     private static string Formatted(string Text) => Text;
 }

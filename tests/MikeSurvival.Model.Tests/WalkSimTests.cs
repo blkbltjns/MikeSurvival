@@ -37,18 +37,18 @@ public class WalkSimTests
         sim.SetTargetSpeedMps(PacePresetsMps.FastMarch);
         sim.SetGradePct(8.0);
         sim.Step();
-        Assert.True(sim.Body.ReserveLegsPct <= Energy.ExhaustionEntryPct + 1.0,
-            $"legs tank at {sim.Body.ReserveLegsPct} after one world-clock minute");
-        Assert.True(sim.Body.GlycogenStorePct < 100.0);
+        Assert.True(sim.Body.ReserveLegsPct.Value <= Energy.ExhaustionEntryPct.Value + 1.0,
+            $"legs tank at {sim.Body.ReserveLegsPct.Value} after one world-clock minute");
+        Assert.True(sim.Body.GlycogenStorePct.Value < 100.0);
         for (int minute = 1; minute < 10; minute++) sim.Step();
         Assert.True(sim.Latest.CappedCount >= 1,
             "the held pace cap must have latched");
         Assert.True(sim.Latest.SpeedKph < PacePresetsMps.FastMarch * 3.6,
             $"credited {sim.Latest.SpeedKph:0.0} km/h against the asked " +
             $"{PacePresetsMps.FastMarch * 3.6:0.0}");
-        Assert.True(sim.Body.ReserveLegsPct > Energy.ExhaustionEntryPct,
+        Assert.True(sim.Body.ReserveLegsPct.Value > Energy.ExhaustionEntryPct.Value,
             $"the tank recovers under the held cap, not pinned at " +
-            $"{sim.Body.ReserveLegsPct}");
+            $"{sim.Body.ReserveLegsPct.Value}");
     }
 
     [Fact]
@@ -65,7 +65,7 @@ public class WalkSimTests
         double drainedPct = sim.Latest.LegsPct;
         sim.SetTargetSpeedMps(0.0);
         for (int minute = 0; minute < 30; minute++) sim.Step();
-        Assert.True(drainedPct <= Energy.ExhaustionEntryPct + 1.0,
+        Assert.True(drainedPct <= Energy.ExhaustionEntryPct.Value + 1.0,
             $"the drain step left the legs at {drainedPct}");
         Assert.True(sim.Latest.LegsPct > drainedPct + 30.0,
             $"legs tank {drainedPct} -> {sim.Latest.LegsPct} after 30 min standing");
@@ -90,9 +90,9 @@ public class WalkSimTests
 
         Assert.True(carried.Latest.ArmsWatts > 0.0,
             "the can must put watts on the arms");
-        Assert.True(carried.Body.StrengthArmsPct < 99.0,
-            $"arms strength at {carried.Body.StrengthArmsPct} after an hour with the can");
-        Assert.Equal(100.0, unloaded.Body.StrengthArmsPct, 6);
+        Assert.True(carried.Body.StrengthArmsPct.Value < 99.0,
+            $"arms strength at {carried.Body.StrengthArmsPct.Value} after an hour with the can");
+        Assert.Equal(100.0, unloaded.Body.StrengthArmsPct.Value, 6);
         Assert.True(carried.Latest.GlycogenPct < unloaded.Latest.GlycogenPct,
             $"carried {carried.Latest.GlycogenPct} against unloaded " +
             $"{unloaded.Latest.GlycogenPct}");
@@ -135,23 +135,24 @@ public class WalkSimTests
         Assert.Equal("06:03", snap.ClockTime);
         Assert.Equal("walking", snap.Doing);
         Assert.Equal(PacePresetsMps.Brisk * 3.6, snap.SpeedKph, 6);
-        Assert.Equal(sim.Body.GlycogenStorePct, snap.GlycogenPct, 6);
-        Assert.Equal(Energy.CeilingPctFor(sim.Body, MuscleGroup.Legs),
+        Assert.Equal(sim.Body.GlycogenStorePct.Value, snap.GlycogenPct, 6);
+        Assert.Equal(Energy.CeilingPctFor(sim.Body, MuscleGroup.Legs).Value,
             snap.CeilingPct, 6);
-        Assert.Equal(sim.Body.EimdPct, snap.EimdPct, 6);
-        Assert.Equal(sim.Body.ReserveLegsPct, snap.LegsPct, 6);
-        Assert.Equal(sim.Body.ReserveArmsPct, snap.ArmsPct, 6);
-        Assert.Equal(sim.Body.ReserveTrunkPct, snap.TrunkPct, 6);
-        Assert.Equal(sim.Body.StrengthLegsPct, snap.StrengthPct, 6);
-        double[] ExpectedWatts = Energy.WattsPerGroup(
-            Energy.UsedW(0.0, PacePresetsMps.Brisk, 0.0, 0.0, 1.0),
+        Assert.Equal(sim.Body.EimdPct.Value, snap.EimdPct, 6);
+        Assert.Equal(sim.Body.ReserveLegsPct.Value, snap.LegsPct, 6);
+        Assert.Equal(sim.Body.ReserveArmsPct.Value, snap.ArmsPct, 6);
+        Assert.Equal(sim.Body.ReserveTrunkPct.Value, snap.TrunkPct, 6);
+        Assert.Equal(sim.Body.StrengthLegsPct.Value, snap.StrengthPct, 6);
+        PowerW[] ExpectedWatts = Energy.WattsPerGroup(
+            Energy.UsedW(TestValues.Kg(0.0), TestValues.Mps(PacePresetsMps.Brisk),
+                GradePct.Pct(0.0), EimdPct.Pct(0.0), 1.0),
             ActClass.Locomotion);
-        Assert.Equal(ExpectedWatts[0], snap.LegsWatts, 6);
-        Assert.Equal(ExpectedWatts[1], snap.ArmsWatts, 6);
-        Assert.Equal(ExpectedWatts[2], snap.TrunkWatts, 6);
-        Assert.Equal(Energy.GroupLineWatts[MuscleGroup.Legs], snap.LegsLineWatts, 6);
-        Assert.Equal(Energy.GroupLineWatts[MuscleGroup.Arms], snap.ArmsLineWatts, 6);
-        Assert.Equal(Energy.GroupLineWatts[MuscleGroup.Trunk], snap.TrunkLineWatts, 6);
+        Assert.Equal(ExpectedWatts[0].Value, snap.LegsWatts, 6);
+        Assert.Equal(ExpectedWatts[1].Value, snap.ArmsWatts, 6);
+        Assert.Equal(ExpectedWatts[2].Value, snap.TrunkWatts, 6);
+        Assert.Equal(Energy.GroupLineWatts[MuscleGroup.Legs].Value, snap.LegsLineWatts, 6);
+        Assert.Equal(Energy.GroupLineWatts[MuscleGroup.Arms].Value, snap.ArmsLineWatts, 6);
+        Assert.Equal(Energy.GroupLineWatts[MuscleGroup.Trunk].Value, snap.TrunkLineWatts, 6);
         Assert.Equal(0, snap.CappedCount);
         Assert.Equal(0.0, snap.GradePct, 6);
         Assert.Equal(PacePresetsMps.Brisk, snap.TargetSpeedMps, 6);
@@ -167,13 +168,13 @@ public class WalkSimTests
         sim.ToggleCarry();
         for (int minute = 0; minute < 60; minute++) sim.Step();
         Assert.Equal("standing", sim.Latest.Doing);
-        double heldStrengthPct = sim.Body.StrengthArmsPct;
+        double heldStrengthPct = sim.Body.StrengthArmsPct.Value;
         Assert.True(heldStrengthPct < 99.0,
             $"arms strength at {heldStrengthPct} after an hour holding the can");
         sim.ToggleCarry();
         for (int minute = 0; minute < 60; minute++) sim.Step();
-        Assert.True(sim.Body.StrengthArmsPct > heldStrengthPct,
-            $"arms {heldStrengthPct:0.0} -> {sim.Body.StrengthArmsPct:0.0} " +
+        Assert.True(sim.Body.StrengthArmsPct.Value > heldStrengthPct,
+            $"arms {heldStrengthPct:0.0} -> {sim.Body.StrengthArmsPct.Value:0.0} " +
             "with the can down — the hold must stop billing");
     }
 }

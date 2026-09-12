@@ -4,6 +4,51 @@ The energy system turns fuel and oxygen into force, and puts a cost on every eff
 against the body's real limits. Its finite reserves sit per muscle group,
 and its fuel store is shared.
 
+## Typed unit values
+
+Every quantity the model stores, passes, or returns carries its unit of
+measure as a type. The type system has two layers:
+
+- **Base SI units** — `Kilogram`, `Meter`, `Second`. The only types whose
+  contract accepts a raw number: each has a `Create` factory that takes the
+  raw literal, and `Create` calls appear only at definition sites (scenario
+  constants) and the parse boundary (command and text parsing).
+- **Quantity types** — `WorldHours`, `WorldSeconds`, `WorldMinutes`,
+  `TodHours`, `MassKg`, `LoadKg`, `SpeedMps`, `GradePct`, `GradeFrac`,
+  `PowerW`, `StrengthPct`, `DosePct`, `ReservePct`, `GlycogenPct`, `EimdPct`,
+  `DemandPct`, `RelativeDemandPct`, `EnergyFrac`, `HydrationFrac`,
+  `SlowShareFrac`, `RefuelScaleFrac`, `CapacityFrac`, `EnergyJ`. Built from
+  base units or other quantities, never from raw. Signatures, fields, and
+  persisted state carry these; `ReservePct` and `DemandPct` are different
+  types precisely because a percent of a tank's own full and a percent of
+  fresh max are different scales.
+
+Raw numbers appear in three places and nowhere else:
+
+- **Base-unit `Create`** at definition and parse sites — a scenario's pack
+  mass is `Kilogram.Create(16.0)` at its named declaration; the command
+  parser's text becomes raw doubles that enter through the factories.
+- **`FromRaw` internals** — the engine's computed results, wrapped at the
+  same points where the values are stored or returned.
+- **Derivation coefficients** — the published constants that have no
+  quantity type (ml/kg/min, METs, kcal per gram, exponents, intensity and
+  share fractions, interpolation tables). They stay raw on the constants
+  surface, each with its source tag.
+
+Formula bodies read state through `.Value` and keep their arithmetic
+sequences verbatim — same order, same operands, same operations, deliberate
+multiply order included — so a typed result is bit-identical to the untyped
+one. The artifacts are the proof: regenerating the diaries and the timeline
+produces the same bytes.
+
+The markers are attributes: `[Unit]` on every measurement type (base and
+quantity — attributes are tooling metadata about types, not capability
+declarations), and `[BaseUnit]` on the three base SI units. The contract
+gate in the model's test suite reflects over the assembly and fails the
+build if any public or internal member declares a bare `System.Double`
+outside the raw entries above; it also verifies that every unit type
+carries `[Unit]` and that base units carry `[BaseUnit]`.
+
 ## Terminology — scientific terms to our terms
 
 | Scientific term | Our term | Plain definition |

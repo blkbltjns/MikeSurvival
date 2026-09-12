@@ -1,3 +1,4 @@
+using MikeSurvival.Model;
 using Xunit;
 
 namespace MikeSurvival.Model.Tests;
@@ -15,10 +16,10 @@ public class GradeDemandTests
         // row. The two must not be the same number, or climbing charges the legs
         // for a stroll. Asserted on the demand itself, before the per-step
         // fraction that walking takes for being made of steps.
-        double flat = Energy.DemandOf(ActKind.Walk, MuscleGroup.Legs, GradePct: 0.0);
-        double steep = Energy.DemandOf(ActKind.Walk, MuscleGroup.Legs, GradePct: 15.0);
-        Assert.Equal(Energy.DemandOf(ActKind.Walk, MuscleGroup.Legs), flat, 6);
-        Assert.True(steep > flat,
+        DemandPct flat = Energy.DemandOf(ActKind.Walk, MuscleGroup.Legs, GradePct: GradePct.Pct(0.0));
+        DemandPct steep = Energy.DemandOf(ActKind.Walk, MuscleGroup.Legs, GradePct: GradePct.Pct(15.0));
+        Assert.Equal(Energy.DemandOf(ActKind.Walk, MuscleGroup.Legs).Value, flat.Value, 6);
+        Assert.True(steep.Value > flat.Value,
             $"A 15% climb demanded {steep} against flat ground's {flat}.");
     }
 
@@ -27,11 +28,11 @@ public class GradeDemandTests
     {
         // A stroll on the flat and a shallow rise are the same work; the steep
         // row is for ground that actually costs something.
-        double flat = Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs, GradePct: 0.0);
-        double gentle = Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs, GradePct: 3.0);
-        Assert.Equal(flat, gentle, 6);
-        Assert.Equal(Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs, GradePct: 15.0),
-            Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs, GradePct: 25.0), 6);
+        DemandPct flat = Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs, GradePct: GradePct.Pct(0.0));
+        DemandPct gentle = Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs, GradePct: GradePct.Pct(3.0));
+        Assert.Equal(flat.Value, gentle.Value, 6);
+        Assert.Equal(Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs, GradePct: GradePct.Pct(15.0)).Value,
+            Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs, GradePct: GradePct.Pct(25.0)).Value, 6);
     }
 
     [Fact]
@@ -40,9 +41,9 @@ public class GradeDemandTests
         // Going down is not free: the legs brake every step. It is billed on
         // the legs, and the muscle damage on top of it is what the descent
         // really costs.
-        double downhill = Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs, GradePct: -15.0);
-        double flat = Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs, GradePct: 0.0);
-        Assert.True(downhill >= flat,
+        DemandPct downhill = Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs, GradePct: GradePct.Pct(-15.0));
+        DemandPct flat = Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs, GradePct: GradePct.Pct(0.0));
+        Assert.True(downhill.Value >= flat.Value,
             $"A 15% descent billed {downhill} against flat ground's {flat}.");
     }
 
@@ -51,10 +52,10 @@ public class GradeDemandTests
     {
         // The grade only chooses between walking's rows. Every other act bills
         // what it always billed, at any ground.
-        Assert.Equal(20.0, Energy.BilledDemandPct(ActKind.LoadedMarch, MuscleGroup.Legs), 6);
-        Assert.Equal(18.0, Energy.BilledDemandPct(ActKind.OneHandCarry, MuscleGroup.Arms), 6);
+        Assert.Equal(20.0, Energy.BilledDemandPct(ActKind.LoadedMarch, MuscleGroup.Legs).Value, 6);
+        Assert.Equal(18.0, Energy.BilledDemandPct(ActKind.OneHandCarry, MuscleGroup.Arms).Value, 6);
         Assert.Equal(20.0, Energy.BilledDemandPct(ActKind.LoadedMarch,
-            MuscleGroup.Legs, GradePct: 20.0), 6);
+            MuscleGroup.Legs, GradePct: GradePct.Pct(20.0)).Value, 6);
     }
 
     [Fact]
@@ -65,10 +66,10 @@ public class GradeDemandTests
         // 12% floor, so climbing still charges the legs nothing. What the steep
         // row should actually be is a research question; this pins only that the
         // grade now reaches the lookup at all, which it did not before.
-        double flat = Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs, GradePct: 0.0);
-        double steep = Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs, GradePct: 25.0);
-        Assert.Equal(2.0, flat, 6);
-        Assert.Equal(8.0, steep, 6);
-        Assert.True(steep > flat);
+        DemandPct flat = Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs, GradePct: GradePct.Pct(0.0));
+        DemandPct steep = Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs, GradePct: GradePct.Pct(25.0));
+        Assert.Equal(2.0, flat.Value, 6);
+        Assert.Equal(8.0, steep.Value, 6);
+        Assert.True(steep.Value > flat.Value);
     }
 }
