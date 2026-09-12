@@ -6,8 +6,8 @@ namespace MikeSurvival.BodyBench;
 /// <summary>The day-diary table format: one row per hour block, columns for
 /// terrain, load, pace, distance, food, and the graded capability report. The
 /// Legs column is the capability at the END of the hour (what the character
-/// can do now); soreness is the symptom afterwards. Distance is that hour's
-/// own distance; a day's total is stated in the row that closes the day.</summary>
+/// can do now). Distance is that hour's own distance; a day's total is stated
+/// in the row that closes the day.</summary>
 public static class DiaryTable
 {
     /// <summary>Opens a diary table: the column names and their divider.</summary>
@@ -32,13 +32,14 @@ public static class DiaryTable
                          $"| {food} | {legs}{(note.Length > 0 ? $"; {note}" : "")} |");
     }
 
-    /// <summary>The night's row: slept, no load or pace figures, the same
-    /// morning band the next hour's row opens with, and the soreness the day
-    /// left behind it.</summary>
+    /// <summary>The night's row: slept, no load or pace figures, and the wake
+    /// strength band — one felt statement, the same band the next morning's
+    /// row opens with. Nothing follows it: a second quantity on the line
+    /// reads as a claim about the legs that can contradict the band.</summary>
     public static void SleepRow(StringBuilder lines, string fromLabel,
-        string toLabel, string legs, string soreness)
+        string toLabel, string legs)
     {
         lines.AppendLine($"| {fromLabel}–{toLabel} | slept | " +
-                         $"— | — | — | — | {legs}; {soreness} |");
+                         $"— | — | — | — | {legs} |");
     }
 }

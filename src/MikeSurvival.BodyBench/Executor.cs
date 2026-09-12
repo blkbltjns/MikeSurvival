@@ -525,11 +525,12 @@ public sealed class Executor
             if (Row.Asleep)
             {
                 // The night's row renders the graded self-report the wake
-                // state carries — PlainWords.Legs at the row's close, the same
-                // band the next morning's row opens with, never an automatic
-                // "legs fine" — and the soreness the day left behind it.
+                // state carries — PlainWords.Legs at the row's close, the
+                // same band the next morning's row opens with, never an
+                // automatic "legs fine" — and nothing else: one felt
+                // statement, identical to the harness's sleep row.
                 DiaryTable.SleepRow(Lines, Row.StartLabel, Row.EndLabel,
-                    Row.LegsText, PlainWords.Soreness(Row.EndEimdPct));
+                    Row.LegsText);
                 continue;
             }
             double MovingMinutes = Row.DistanceKm > 0.001

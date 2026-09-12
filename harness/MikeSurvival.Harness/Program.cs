@@ -342,10 +342,10 @@ static void Sleep(StringBuilder diary, BodyState bodyState,
     }
     // The night's row renders the same graded self-report the next morning's
     // 06:00 row opens with — the sleep row is the morning band, not an
-    // automatic "legs fine" — with the soreness the day left behind it.
+    // automatic "legs fine" — and nothing else: one felt statement, so no
+    // second quantity (soreness included) reads against the band.
     DiaryTable.SleepRow(diary, PlainWords.LabelHours(HoursFrom),
-        PlainWords.LabelHours(HoursTo), PlainWords.Legs(bodyState),
-        PlainWords.Soreness(bodyState.EimdPct));
+        PlainWords.LabelHours(HoursTo), PlainWords.Legs(bodyState));
 }
 
 // Golden days are modeled on published protocols so scenario realism is not

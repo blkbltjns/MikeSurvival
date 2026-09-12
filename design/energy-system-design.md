@@ -448,9 +448,9 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   "sore — legs heavy", not a fine or holding read. The capability line
   names a body part only when it sits in the failing band, and never
   repeats the legs' band — the Legs column carries it. The night's sleep
-  row renders the same band the next morning's row opens with — the wake
-  state's own self-report — plus the soreness the day left, never an
-  automatic fine.
+  row renders one felt statement — the same band the next morning's row
+  opens with, the wake state's own self-report — and nothing else, so no
+  second quantity reads against the band.
 
 ## Capacities (slow trainable state)
 

@@ -24,7 +24,7 @@ public sealed class SmellJudgeUnitTests
         | 11:00–12:00 | road | 20 kg | 4.0 km/h | 3.96 km | — | tired — legs heavy; heaviest one-hand carry 43 kg; every reported act available; failing legs |
         | 13:00–14:00 | road | 25 kg | 5.9 km/h | 5.86 km | — | capped — the pace cap holds while the legs refill; it lifts when you stop; heaviest one-hand carry 43 kg; every reported act available; refused for force: strike; failing legs |
         | 18:00 | camp | 20 kg | — | 0.0 km | dinner 900 kcal | tired — legs heavy; march day 1 complete — 29.9 km day total (25.9 km marching) |
-        | 22:00–06:00 | slept | — | — | — | — | legs fine |
+        | 22:00–06:00 | slept | — | — | — | — | sore — legs heavy |
         """;
 
     [Fact]
@@ -44,7 +44,7 @@ public sealed class SmellJudgeUnitTests
         Assert.Contains("tired — legs heavy", narrative);
         Assert.Contains("failing legs", narrative);
         Assert.Contains("legs worn out", narrative);
-        Assert.Contains("legs fine", narrative);
+        Assert.Contains("sore — legs heavy", narrative);
         Assert.Contains("How they felt", narrative);
         Assert.Contains("|---|---|---|---|---|---|---|", narrative);
 
