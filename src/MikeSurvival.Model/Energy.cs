@@ -96,17 +96,20 @@ public enum ActKind
 /// - Surfaces are keyed by name rather than by the source engine's surface
 ///   index.
 /// - Maximum reserve capacity is passed in (default 87, the fed ceiling).
-///   How this game derives it from body state is an undecided design point.
+///   The running ceiling is derived from body state (CeilingPctFor): the
+///   glycogen store times the legs' damage multiplier, clamped to this
+///   ceiling and the bonk floor.
 /// </summary>
 public static class Energy
 {
     // --- body reference (spec §6)
-    /// <summary>Reference body mass (kg) — a chosen reference, not a
+    /// <summary>[D] Reference body mass (kg) — a chosen reference, not a
     /// measured population value.</summary>
     public const double MassKg = 80.0;
-    /// <summary>[D] reference VO2max (ml/kg/min). 42 sits around the 35th
-    /// percentile of published norms for men aged 20-29 (median 45.4), so
-    /// it is a low-average adult rather than an untrained one.</summary>
+    /// <summary>[D] reference VO2max (ml/kg/min) — a chosen reference. From
+    /// memory, unverified: 42 sits around the 35th percentile of published
+    /// norms for men aged 20-29 (median 45.4), a low-average adult rather
+    /// than an untrained one.</summary>
     public const double Vo2maxMlPerKgMin = 42.0;
 
     // --- reserves and limits (spec §5)
@@ -123,22 +126,26 @@ public static class Energy
     public const double ShuffleFrac = 0.35;
 
     // --- reserve refill (spec §5.1)
-    // Biphasic fit to Ferguson 2010's measured recovery points (37/65/86%
-    // at 2/6/15 min). The paper reports a single curvilinear recovery
-    // (t½ 234±32 s) with no biphasic fit; τ2 550 s falls between the
-    // published two-component estimates, 256 s trained [Caen 2021] and
-    // 862 s at full rest [Skiba 2012].
-    public const double ReserveRefillFastTauSec = 45.0;   // phosphocreatine-scale
-    public const double ReserveRefillSlowTauSec = 550.0;  // metabolite clearance
-    public const double ReserveRefillFastShareFrac = 0.30;
-    public const double ReserveRefillSlowShareFrac = 0.70;
+    // Two-exponential refill from a full deficit: shares 0.30/0.70, taus
+    // 45/550 s. Ferguson 2010's recovery points (37/65/86% at 2/6/15 min —
+    // from memory, unverified) are the anchor, not a fit: the model lands
+    // on the 6- and 15-min points and overshoots the 2-min point, ~42%
+    // against 37. Ferguson is recalled as reporting a single curvilinear
+    // recovery (t½ 234±32 s) with no biphasic fit. τ2 550 s falls between
+    // the two-component estimates, 256 s trained [Caen 2021] and 862 s at
+    // full rest [Skiba 2012] — both from memory, unverified.
+    public const double ReserveRefillFastTauSec = 45.0;   // [D] phosphocreatine-scale
+    public const double ReserveRefillSlowTauSec = 550.0;  // [D] metabolite clearance
+    public const double ReserveRefillFastShareFrac = 0.30; // [D]
+    public const double ReserveRefillSlowShareFrac = 0.70; // [D]
 
     /// <summary>[D] Tank sizes. W' is measured per limb, not partitioned by
-    /// muscle group, so this split is the model's: single-limb measurements
-    /// run 9.2 ± 2.8 kJ for arm cranking and 11.0 ± 4.0 kJ for leg cycling
-    /// against a whole-body span of 10-30 kJ. Tank fulls: legs 13 kJ,
-    /// arms 5 kJ, trunk 2 kJ. A tank is stored as a percent of its own full,
-    /// so every group's scale runs 0 to 100 whatever its size in joules.</summary>
+    /// muscle group, so this split is the model's. From memory, unverified:
+    /// single-limb W' runs 9.2 ± 2.8 kJ for arm cranking and 11.0 ± 4.0 kJ
+    /// for leg cycling against a whole-body span of 10-30 kJ. Tank fulls:
+    /// legs 13 kJ, arms 5 kJ, trunk 2 kJ — chosen to sit inside that span.
+    /// A tank is stored as a percent of its own full, so every group's
+    /// scale runs 0 to 100 whatever its size in joules.</summary>
     public static readonly System.Collections.Generic.Dictionary<MuscleGroup, double> TankJ = new()
     {
         [MuscleGroup.Legs] = 13000.0,
@@ -146,16 +153,19 @@ public static class Energy
         [MuscleGroup.Trunk] = 2000.0,
     };
 
-    /// <summary>[D] The whole-body W' the three tanks divide. Kept because
-    /// the SUM of the tanks is the published whole-body scale.</summary>
+    /// <summary>[D] The whole-body W' the three tanks divide. The tanks sum
+    /// to it by construction; 20 kJ sits inside the 10-30 kJ whole-body
+    /// span quoted above, which is from memory and unverified.</summary>
     public const double WholeBodyReserveJ = 20000.0;
 
     /// <summary>[D] Each group's sustainable line: effort above it drains that
     /// group's tank, effort below it lets the tank refill even while moving.
     /// Legs carry the whole-body sustainable rate, because that rate comes
-    /// from leg-dominant work. Arms take measured arm-crank critical power,
-    /// which runs 90-105 W in recreationally active men. Trunk is a design
-    /// constant for the postural stabilizers.</summary>
+    /// from leg-dominant work; their 0.70 fraction of aerobic max is the
+    /// model's choice (see CriticalPowerFreshWatts). Arms sit at 100 W —
+    /// from memory, unverified, arm-crank critical power runs 90-105 W in
+    /// recreationally active men, and 100 is the model's value inside that
+    /// band. Trunk is a design constant for the postural stabilizers.</summary>
     public static readonly System.Collections.Generic.Dictionary<MuscleGroup, double> GroupLineWatts = new()
     {
         [MuscleGroup.Legs] = 0.70 * MassKg * Vo2maxMlPerKgMin * 0.001 * 20.9
@@ -191,21 +201,30 @@ public static class Energy
         // Level walking: peak hip and knee activation of 5-15% of maximal
         // isometric EMG at heel-strike (Ericson 1986); 5 is the bottom of it.
         [DemandKind.LevelWalk] = (5.0, 0.0, 0.0),
-        // A 25 kg pack: vastus medialis 45.7% at a 20%-bodyweight pack, carried
-        // forward by the +36% per 20% bodyweight EMG response to 31% (Son 2013).
+        // A 25 kg pack: from memory, unverified, Son 2013 measured vastus
+        // medialis at 45.7% of maximal EMG under a 20%-bodyweight pack, and
+        // its +36% per 20% bodyweight response carries that to about 55% at
+        // this pack's 31%-bodyweight load. The row sets 20, the model's own
+        // value on the force scale — the EMG reading is the anchor, not a
+        // derivation.
         [DemandKind.LoadedMarch25Kg] = (20.0, 0.0, 0.0),
-        // A 15% grade: rectus femoris to 310% and vastus medialis to 246% of
-        // their level-walking activation, measured downhill (Franz & Kram 2012).
+        // Walking up 9 degrees, about a 15% grade: rectus femoris to 165% and
+        // vastus medialis to 366% of their level-walking activation (Franz &
+        // Kram 2012). At the level-walk anchor of 5 that spans 8-18; the table
+        // sets 20, just above the vastus-medialis reading.
         [DemandKind.SteepGrade15Pct] = (20.0, 0.0, 0.0),
-        // 54% of maximal knee effort on the way up, 42% on the way down
-        // (Hortobágyi 2003 via Kulmala 2020). The descent's braking bills
-        // muscle damage, not strength.
+        // Up stairs asks 54% of maximal knee effort, down 42% (Hortobágyi
+        // 2003 via Kulmala 2020). The rows set 24 and 19, the model's values
+        // anchored to those figures, not scaled from them. The descent's
+        // braking bills muscle damage, not strength.
         [DemandKind.StairsUp] = (24.0, 0.0, 0.0),
         [DemandKind.StairsDown] = (19.0, 0.0, 0.0),
+        // Ladder climbing has no strength measurement behind it; design values.
         [DemandKind.LadderUp] = (20.0, 25.0, 0.0),
-        // A 23 kg cart: finger flexor activation 57%, extensor digitorum 63% of
-        // maximal voluntary EMG, and pulling is the harder direction of the two
-        // (Kao 2015).
+        // A 23 kg cart: finger flexor activation 57% and extensor digitorum
+        // 63% of maximal voluntary EMG, pulling the harder direction of the
+        // two (Kao 2015). The row sets 21 arms, the model's value anchored
+        // to those readings, not scaled from them.
         [DemandKind.PushCart23Kg] = (0.0, 21.0, 0.0),
         // Minimum grip is the load over twice the friction coefficient, held at
         // roughly double the minimum (Seo 2009).
@@ -215,12 +234,14 @@ public static class Energy
         [DemandKind.FarmersCarry25Kg] = (0.0, 55.0, 15.0),
         // Contralateral longissimus 29% and multifidus 21% (Ellestad 2024).
         [DemandKind.SuitcaseCarry25Kg] = (0.0, 0.0, 25.0),
-        // The back extensors hold the pack upright every step; a full march day
-        // costs roughly 14 trunk points.
+        // The back extensors hold the pack upright every step. No measurement
+        // covers hours of it; the value is the model's.
         [DemandKind.LoadedCarriage] = (0.0, 0.0, 16.0),
         [DemandKind.SoccerMatch] = (21.0, 0.0, 0.0),
-        // A design constant derived from the measured -10% over a 21-h mission
-        // (Grenier 2012).
+        // Aimed at Grenier 2012's measured -10% strength loss over a 21-h
+        // mission. Under the current loss law 21 h at this demand costs about
+        // 18 points, so the value no longer reproduces the measurement it was
+        // set from.
         [DemandKind.MultiDayFieldWork] = (14.4, 0.0, 0.0),
         // Hours of chopping and digging are unmeasured; a design value.
         [DemandKind.ChoppingAndDigging] = (0.0, 23.0, 0.0),
@@ -236,8 +257,10 @@ public static class Energy
     /// <summary>[D] Gait-class cycles bill a fraction of their per-cycle peak,
     /// because the demand over one movement cycle is a profile whose peaks sit
     /// well above its average: arithmetic stride averages run 22-34% of the peak
-    /// at the reference paper's speeds (Grimmer 2023). Sustained holds bill
-    /// their level directly and do not take this factor.</summary>
+    /// at the reference paper's speeds (Grimmer 2023). The 0.40 sits above that
+    /// measured band; it is a deliberate margin, not the measured average.
+    /// Sustained holds bill their level directly and do not take this
+    /// factor.</summary>
     public const double GaitCycleFrac = 0.40;
 
     /// <summary>The force demand of a named act on one group, as a percent of
@@ -275,10 +298,15 @@ public static class Energy
     /// <summary>The demand the loss law actually bills for an act: the table's
     /// value for a sustained hold, and the cycle fraction of it for a
     /// gait-class cycle.</summary>
-    public static double BilledDemandPct(ActKind Act, MuscleGroup Group)
-        => DemandOf(Act, Group) * (IsGaitClass(Act) ? GaitCycleFrac : 1.0);
+    public static double BilledDemandPct(ActKind Act, MuscleGroup Group,
+        double GradePct = 0.0)
+        => DemandOf(Act, Group, GradePct) * (IsGaitClass(Act) ? GaitCycleFrac : 1.0);
 
     // --- the real acts, mapped
+
+    /// <summary>[D] The gradient past which walking is billed as steep ground rather
+    /// than flat. Below it a rise is the same work as the flat.</summary>
+    public const double SteepGroundPct = 10.0;
 
     /// <summary>Which act class an act's metabolic watts split by.</summary>
     public static ActClass ActClassFor(ActKind Act) => Act switch
@@ -303,10 +331,12 @@ public static class Energy
     /// three rows in the design's table — legs 50, trunk 50, arms 60 — because a
     /// strike recruits the whole kinetic chain, so it is answered per group
     /// rather than by one row.</summary>
-    public static DemandKind DemandKindFor(ActKind Act, MuscleGroup Group)
+    public static DemandKind DemandKindFor(ActKind Act, MuscleGroup Group,
+        bool SteepGround = false)
         => Act switch
         {
-            ActKind.Walk => DemandKind.LevelWalk,
+            ActKind.Walk => SteepGround
+                ? DemandKind.SteepGrade15Pct : DemandKind.LevelWalk,
             ActKind.Run => DemandKind.SteepGrade15Pct,
             ActKind.LoadedMarch => DemandKind.LoadedMarch25Kg,
             ActKind.StairsUp => DemandKind.StairsUp,
@@ -333,9 +363,16 @@ public static class Energy
             },
         };
 
-    /// <summary>The force an act demands of one group.</summary>
-    public static double DemandOf(ActKind Act, MuscleGroup Group)
-        => DemandPctFor(ActClassFor(Act), DemandKindFor(Act, Group), Group);
+    /// <summary>The force an act demands of one group. The gradient is an input
+    /// because walking is one act whatever the ground under it, and climbing is
+    /// not flat strolling: past <see cref="SteepGroundPct"/> a walk bills the
+    /// steep-ground row instead of the level one, uphill or down.</summary>
+    public static double DemandOf(ActKind Act, MuscleGroup Group,
+        double GradePct = 0.0)
+        => DemandPctFor(ActClassFor(Act),
+            DemandKindFor(Act, Group,
+                System.Math.Abs(GradePct) >= SteepGroundPct),
+            Group);
 
     /// <summary>The group an act's demand is checked against: the one that
     /// carries it. A strike is checked on the arms, a cart on the arms, a
@@ -461,7 +498,7 @@ public static class Energy
 
     /// <summary>The slow yield of the loss law. At and above the floor it is the
     /// superlinear curve 1200 x ((demand - 12)/88)^2.12, which puts the march at
-    /// demand 20 on about 7.4 points an hour and maximal effort on 1200. Below the
+    /// demand 20 on about 7.7 points an hour and maximal effort on 1200. Below the
     /// floor that curve has nothing to say, because its own zero is at the floor,
     /// so the yield carries on down from the floor at a modest straight-line rate.
     /// Nothing is discarded anywhere: light work is cheap, never free, and a small
@@ -489,9 +526,10 @@ public static class Energy
         => 1.0 + StrengthPremiumScale
             * (DemandPct / 100.0) * (DemandPct / 100.0);
 
-    /// <summary>The loss an hour of this demand costs, premium included. This
-    /// is the figure the anchors are stated in: about 7.5 points an hour at the
-    /// march, 1200 at maximal effort.</summary>
+    /// <summary>The loss an hour of this demand costs, premium included. The
+    /// design targets are stated in this figure: about 7.7 points an hour at
+    /// the march (8.5 with the premium) and 1200 at maximal effort. Both
+    /// targets are the model's, not measurements.</summary>
     public static double StrengthLossPctPerHour(BodyState State, MuscleGroup Group,
         double DemandPct, double TodHours)
     {
@@ -554,18 +592,16 @@ public static class Energy
             DemandPct: StrengthDiscreteDemandPct);
 
     /// <summary>One pass of strength over a tick: the loss the current demand
-    /// earns, then the pools clearing. Both run on game time, like every other
-    /// process in the body, so a dilated night of sleep clears the fast and mid
-    /// pools the way the same stretch of game time awake would.</summary>
+    /// earns, then the pools clearing. Every demand is charged, however light;
+    /// nothing is discarded. Both run on game time, like every other process in
+    /// the body, so a dilated night of sleep clears the fast and mid pools the
+    /// way the same stretch of game time awake would.</summary>
     public static void StepStrength(BodyState State, MuscleGroup Group,
         double DemandPct, double ElapsedGameHours)
     {
-        if (DemandPct > StrengthFloorPct)
-        {
-            double LossPct = StrengthLossPctPerHour(State, Group, DemandPct,
-                TodHours: 12.0) * ElapsedGameHours;
-            ApplyStrengthDose(State, Group, LossPct, DemandPct);
-        }
+        double LossPct = StrengthLossPctPerHour(State, Group, DemandPct,
+            TodHours: 12.0) * ElapsedGameHours;
+        ApplyStrengthDose(State, Group, LossPct, DemandPct);
 
         double ElapsedSec = ElapsedGameHours * 3600.0;
         State.StrengthPoolPctOf(Group, StrengthPool.Fast,
@@ -614,9 +650,11 @@ public static class Energy
     }
 
     /// <summary>[D] How much of the penalty one drained group applies to the
-    /// others, before its mass scaling: the −38% measured when the first leg
-    /// is fatigued by electrical stimulation with no central drive involved
-    /// (Laginestra 2021).</summary>
+    /// others, before its mass scaling. 0.38 is the model's setting, not a
+    /// verified measurement: from memory, an electrical-stimulation study
+    /// found fatiguing one leg's quadriceps — no central drive involved —
+    /// cut performance in the other leg by about this much (Laginestra
+    /// 2021, unverified).</summary>
     public const double CouplingPenaltyFrac = 0.38;
 
     /// <summary>[D] The mass scaling on that penalty — legs 1.0, trunk 0.6,
@@ -642,11 +680,15 @@ public static class Energy
     public const double StrengthFreshPct = 100.0;
 
     // --- strength: the loss law and the recovery pools
-    /// <summary>[D] No strength is lost at or below this demand. The measured
-    /// basis for a floor is blood flow keeping pace below ~10% of max
-    /// (Sjøgaard 1988), though low-force work does still cost force over time;
-    /// the floor sits at the shallow end of the published asymptote band,
-    /// 8-15% MVC (Rohmert 1960) and 6.1-9.4% per joint (Frey-Law 2012).</summary>
+    /// <summary>[D] The demand where the superlinear loss curve begins. Below
+    /// it the loss does not stop: it falls to a small straight-line trickle,
+    /// and acts at or below this demand stay available at any strength (the
+    /// availability threshold in CanPerformAct). The measured basis for a
+    /// floor is blood flow keeping pace below ~10% of max (Sjøgaard 1988),
+    /// though low-force work does still cost force over time; the floor sits
+    /// at the shallow end of the published asymptote band, 8-15% MVC
+    /// (Rohmert 1960) and 6.1-9.4% per joint (Frey-Law 2012). The value is
+    /// the model's choice, not a measured threshold.</summary>
     public const double StrengthFloorPct = 12.0;
     /// <summary>[D] Yield at maximal demand, the curve's own scale.</summary>
     public const double StrengthYieldAtMax = 1200.0;
@@ -721,15 +763,16 @@ public static class Energy
     // --- muscle damage (spec §5.2)
     /// <summary>[V] decay tau, game hours (95% healed at 4 days).</summary>
     public const double EimdTauHours = 32.0;
-    /// <summary>[D calibrated] downhill accrual rate.</summary>
+    /// <summary>[D] downhill accrual rate, chosen.</summary>
     public const double EccRateFrac = 0.45;
     /// <summary>[D] downhill grade threshold (percent): no damage accrues at
     /// or above it.</summary>
     public const double EimdAccrualGradePct = -6.0;
 
     // --- intensity / critical power (spec §6)
-    /// <summary>[V endpoint Clark 2019 / Norte 2026; quadratic shape [D]]
-    /// critical-power loss at full glycogen depletion.</summary>
+    /// <summary>[V] critical-power loss at full glycogen depletion, endpoint
+    /// from Clark 2019 / Norte 2026; the quadratic shape between fresh and
+    /// empty is the model's choice.</summary>
     public const double CpChoLossFrac = 0.15;
     /// <summary>[D] circadian amplitude. The measurement review reports
     /// 4-13% morning-to-evening strength change across muscles and 5-6% for
@@ -741,16 +784,17 @@ public static class Energy
     public const double CircadianPeakHours = 17.0;
     /// <summary>[T] combat burst intensity (fraction of VO2max).</summary>
     public const double CombatIntensityFrac = 0.75;
-    /// <summary>[D from V band] damaged-legs oxygen penalty slope on the run
-    /// curve, proportional to eimd: +4.9% at the typical post-hike E≈38,
-    /// inside the published running-economy band. The penalty saturates at
-    /// EimdCostMaxFrac so extreme damage never exceeds the published 3-7% band
-    /// (Assumpção 2013 review).</summary>
+    /// <summary>[D] damaged-legs oxygen penalty slope on the run curve,
+    /// proportional to eimd: chosen so the penalty at the typical post-hike
+    /// E≈38 lands at +4.9%, inside the published running-economy band. The
+    /// penalty saturates at EimdCostMaxFrac so extreme damage never exceeds
+    /// the published 3-7% band (Assumpção 2013 review).</summary>
     public const double EimdCostFrac = 0.13;
     /// <summary>[V] published ceiling of running-economy impairment from
     /// muscle damage (3-7% band, Assumpção 2013).</summary>
     public const double EimdCostMaxFrac = 0.07;
-    /// <summary>Active-rest cost floor, fraction of VO2max.</summary>
+    /// <summary>[D] Active-rest cost floor, fraction of VO2max — chosen; it
+    /// sits just above resting metabolic rate.</summary>
     public const double RestIntensityFrac = 0.10;
     /// <summary>[V] Compendium of Physical Activities 2024, code 17130:
     /// climbing a ladder.</summary>
@@ -759,14 +803,16 @@ public static class Energy
     public const double JumpDrainPct = 5.0;
 
     /// <summary>Terrain: metabolic multiplier and speed cap (m/s) by surface
-    /// name. Sources, all rebased onto grass (the game's walking baseline,
-    /// set to 1.00; the published tables are relative to blacktop):
+    /// name. Sources, rebased onto grass (the game's walking baseline,
+    /// set to 1.00; the published tables are relative to blacktop) — snow is
+    /// the one exception, kept on its published blacktop basis:
     /// dirt and grass are the same published coefficient, 1.1 on blacktop
     /// (Soule &amp; Goldman 1972 via Herzog 2014); light brush 1.2 and bog 1.8
     /// [V] (Soule &amp; Goldman 1972); heavy brush 1.5 [V] (same); sand 1.91
     /// rebases Lejeune 1998's measured 2.1-2.7x the hard-surface cost [V];
     /// snow 2.50 at 15 cm depression [V] (Pandolf, Haisman &amp; Goldman 1976,
-    /// published soft-snow factors 15/25/35 cm = 2.5/3.3/4.1); gravel 1.06
+    /// published soft-snow factors 15/25/35 cm = 2.5/3.3/4.1) — unrebased; on
+    /// the same grass basis as the others it would be 2.27; gravel 1.06
     /// [V] (Kowalsky 2021, measured 1.16-1.17x sidewalk); forest 1.22 [D]
     /// between the published light and heavy brush values. No published
     /// coefficient exists for rock, stone or mud; for ice the published
@@ -796,6 +842,9 @@ public static class Energy
     // Multiplication order matches the source (bit-for-bit intent).
     public static readonly double Vo2maxWatts =
         WattsFromVo2(Vo2maxMlPerKgMin, MassKg);
+    /// <summary>[D] Critical power at full freshness, set at 0.70 of aerobic
+    /// max. [T] Critical power typically sits a little under 80% of VO2max
+    /// in untrained adults.</summary>
     public static readonly double CriticalPowerFreshWatts =
         0.70 * MassKg * Vo2maxMlPerKgMin * 0.001 * 20.9 * (1000.0 / 60.0);
     public static readonly double RestWatts = RestIntensityFrac * Vo2maxWatts;
@@ -896,9 +945,9 @@ public static class Energy
     }
 
     /// <summary>Vertical work at the published 8.0-MET ladder rate, applied
-    /// to body mass plus carried load. The 8.0-MET rate is published for body
-    /// mass; applying the same rate per kilogram to the pack is the model's
-    /// choice, not a measurement. [V rate, D load scaling]</summary>
+    /// to body mass plus carried load. [V] The 8.0-MET rate is published for
+    /// body mass; applying the same rate per kilogram to the pack is the
+    /// model's choice, not a measurement.</summary>
     public static double LadderW(double MassKg, double LoadKg)
         => LadderMets * 3.5 * MassKg * 0.001 * 20.9 * (1000.0 / 60.0)
            * ((MassKg + LoadKg) / MassKg);
@@ -1008,7 +1057,7 @@ public static class Energy
         return CriticalPowerFreshWatts * ChoFrac * EimdFrac * Circadian(TodHours);
     }
 
-    /// <summary>The line one group drains against right now: its published
+    /// <summary>The line one group drains against right now: its base
     /// rate, modulated by glycogen and the circadian rhythm, and scaled by
     /// the group's strength. Only the legs' line carries the damage factor.</summary>
     public static double GroupLineWattsNow(BodyState State, MuscleGroup Group,
