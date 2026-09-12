@@ -18,22 +18,41 @@ public enum StrengthPool
     Slow = 2,
 }
 
-/// <summary>One band of the strength-to-feel translation table: the words
-/// the diary renders for a value at or above <see cref="MinStrengthPct"/>
-/// and below the next band's floor — the value fed is the group's binding
-/// constraint, the lesser of its tank and its strength. The legs' text is the
-/// graded self-report's band; the grip and back texts are the body-part
-/// notes' band.</summary>
-public sealed record FeltBand(StrengthPct MinStrengthPct, string Legs,
-    string Grip, string Back);
+/// <summary>One band of the wind component's table: the word the reserve
+/// tank renders as for a value at or above <see cref="MinPct"/> and below
+/// the next band up's floor. A null word is the band the hiker does not
+/// remark on — a tank at or above 75% is breath that asks for nothing.</summary>
+public sealed record WindBand(ReservePct MinPct, string? Word);
+
+/// <summary>One band of the muscle component's table: the word the strength
+/// renders as for a value at or above <see cref="MinPct"/> and below the
+/// next band up's floor.</summary>
+public sealed record MuscleBand(StrengthPct MinPct, string Word);
+
+/// <summary>One band of the sore component's table: the word the damage
+/// renders as for a value at or above <see cref="MinPct"/> and below the
+/// next band up's floor. A null word is the band the hiker does not remark
+/// on — damage under 3% is not felt as soreness at all.</summary>
+public sealed record SoreBand(EimdPct MinPct, string? Word);
+
+/// <summary>One component of a group's felt read: the word the component's
+/// table gave the state, and the band it read — 0 the top band, each band
+/// below worse. A null word is the component's unremarked band.</summary>
+public sealed record FeltComponent(string? Word, int Band);
+
+/// <summary>One group's felt, structured: the wind, muscle and sore
+/// components read off the group's own state through the component tables.
+/// This is the felt read itself — data, not prose; the composition in
+/// <see cref="FeltProse"/> renders it as the hiker's words.</summary>
+public sealed record FeltAnswer(FeltComponent Wind, FeltComponent Muscle,
+    FeltComponent Sore);
 
 /// <summary>One muscle group of the body. Each group owns its own reserve
 /// tank, its own refill pools, its own strength pools, its own exhaustion
 /// and pace-cap flags and its own coupling countdown, and it owns the
 /// intra-group transitions over that state: the exhaustion gate, the tank
 /// drain and refill, the strength dose and its pool clearing, the coupling
-/// arming and decay, and the felt derivation from the group's binding
-/// constraint. What
+/// arming and decay, and the felt read off its own state. What
 /// crosses between groups — the watt split, the demand routing, the
 /// coupling penalty, the ceilings — is the body's, not the group's.
 ///
@@ -343,83 +362,99 @@ internal sealed class MuscleGroup
         CouplingTimerMin = Other.CouplingTimerMin;
     }
 
-    // --- the felt derivation, read off the binding constraint
+    // --- the felt derivation, three components off the group's own state
 
-    /// <summary>The group's felt band: the one mapping every felt word
-    /// in the diary comes from, read off the group's binding constraint —
-    /// the lesser of its tank and its strength. The body feels its limiting
-    /// system: mid-effort the draining tank binds and the felt follows it
-    /// down; after a deficit the fuel-limited ceiling the partial refuel
-    /// left binds, and the felt sits on the tank while the strength is
-    /// still higher. This is the whole read for the groups whose systems
-    /// are these two; the legs carry a third — the descent damage — and
-    /// their felt runs through <see cref="FeltOf"/>.</summary>
-    public FeltBand Felt
+    /// <summary>The group's felt read, structured: the three components —
+    /// the wind off the group's tank, the muscle off its strength, the sore
+    /// off the damage handed in — each through its own table. The damage is
+    /// the body's, so the state hands the term in; the arms and trunk have
+    /// no damage condition, and their read hands zero. The composition that
+    /// renders the answer as prose is <see cref="FeltProse"/>'s; this is
+    /// the read the tests pin component by component.</summary>
+    public FeltAnswer DescribeFelt(EimdPct EimdDamagePct)
     {
-        get
-        {
-            double FeltPct = ReservePct.Value < StrengthPct.Value
-                ? ReservePct.Value : StrengthPct.Value;
-            return FeltBandOf(StrengthPct.FromRaw(FeltPct));
-        }
+        WindBand Wind = WindBandOf(ReservePct);
+        MuscleBand Muscle = MuscleBandOf(StrengthPct);
+        SoreBand Sore = SoreBandOf(EimdDamagePct);
+        return new FeltAnswer(
+            Wind: new FeltComponent(Wind.Word,
+                System.Array.IndexOf(WindBands, Wind)),
+            Muscle: new FeltComponent(Muscle.Word,
+                System.Array.IndexOf(MuscleBands, Muscle)),
+            // The sore table reads worst-band-first, so its lookup index
+            // runs the other way from the wind's and muscle's; the band
+            // the answer carries is the severity — 0 the mildest band.
+            Sore: new FeltComponent(Sore.Word,
+                SoreBands.Length - 1
+                    - System.Array.IndexOf(SoreBands, Sore)));
     }
 
-    /// <summary>The legs' felt band: the binding constraint across all
-    /// three of the legs' systems — the tank, the strength, and the force
-    /// the descent damage leaves (100 − EIMD). The body feels its limiting
-    /// system, whatever it is. The damage is the body's, so the state
-    /// hands the term in; the arms and trunk have no damage condition, and
-    /// their note read never touches it.</summary>
-    public FeltBand FeltOf(EimdPct EimdDamagePct)
+    /// <summary>The wind component's table — the tank's percent to the
+    /// breath's words. A value reads its band as [floor, next floor): 80 is
+    /// unremarked, 60 breathing hard, 30 gasping, 10 gassed, 1 empty. UI
+    /// copy, not model constants: no literature is involved, and the
+    /// thresholds are rendering choices [D]. The words are the breath's
+    /// own — sounds like feeling, not a gauge.</summary>
+    public static readonly WindBand[] WindBands =
     {
-        double FeltPct = ReservePct.Value < StrengthPct.Value
-            ? ReservePct.Value : StrengthPct.Value;
-        double DamageForcePct = 100.0 - EimdDamagePct.Value;
-        if (DamageForcePct < FeltPct) FeltPct = DamageForcePct;
-        return FeltBandOf(StrengthPct.FromRaw(FeltPct));
+        new(ReservePct.Pct(75.0), null),
+        new(ReservePct.Pct(50.0), "breathing hard"),
+        new(ReservePct.Pct(25.0), "gasping — can't get enough air"),
+        new(ReservePct.Pct(2.0), "gassed — nothing left in the lungs"),
+        new(ReservePct.Pct(0.0), "empty — every breath burns"),
+    };
+
+    /// <summary>The muscle component's table — the strength's percent to
+    /// the legs' words. A value reads its band as [floor, next floor):
+    /// 95 strong, 80 heavy, 65 like lead, 30 empty. The thresholds are
+    /// rendering choices [D]; where a band's word names the legs, the
+    /// part notes speak their own part's word at the same threshold
+    /// (<see cref="FeltPart"/>) — the thresholds are the design, shared.</summary>
+    public static readonly MuscleBand[] MuscleBands =
+    {
+        new(StrengthPct.Pct(93.0), "strong"),
+        new(StrengthPct.Pct(75.0), "heavy"),
+        new(StrengthPct.Pct(60.0), "legs like lead"),
+        new(StrengthPct.Pct(0.0), "empty — nothing left in them"),
+    };
+
+    /// <summary>The sore component's table — the damage's percent to the
+    /// ache's words. A value reads its band as [floor, next floor): 1 is
+    /// unremarked, 5 a dull ache, 10 sore, 20 wrecked. The thresholds are
+    /// rendering choices [D]. The legs read the body's EIMD; the arms and
+    /// trunk have no damage condition and read zero.</summary>
+    public static readonly SoreBand[] SoreBands =
+    {
+        new(EimdPct.Pct(15.0), "wrecked — everything aches"),
+        new(EimdPct.Pct(8.0), "sore — aching with every step"),
+        new(EimdPct.Pct(3.0), "a dull ache"),
+        new(EimdPct.Pct(0.0), null),
+    };
+
+    /// <summary>The band a tank value renders as: the first band whose
+    /// floor the value meets.</summary>
+    public static WindBand WindBandOf(ReservePct ReservePct)
+    {
+        foreach (WindBand Band in WindBands)
+            if (ReservePct.Value >= Band.MinPct.Value) return Band;
+        return WindBands[^1];
     }
-
-    /// <summary>The body-part note for the group: its felt band, named with
-    /// the part that owns it. The band reads the binding constraint, so a
-    /// part the shared fuel ceiling holds below its strength reads the
-    /// tank's band. The legs' case reads their three systems through the
-    /// damage term; the arms' and trunk's cases never touch it — they have
-    /// no damage condition, and their constraint is the tank and the
-    /// strength.</summary>
-    public string BodyNoteOf(EimdPct EimdDamagePct) => Kind switch
-    {
-        GroupKind.Arms => Felt.Grip,
-        GroupKind.Trunk => Felt.Back,
-        _ => FeltOf(EimdDamagePct).Legs,
-    };
-
-    /// <summary>The strength-to-feel translation table — the one mapping every
-    /// felt word in the diary comes from, day rows and sleep rows and
-    /// self-reports alike. The bands are UI copy, not model constants: no
-    /// literature is involved, and the thresholds are rendering choices. [D]
-    /// They were recalibrated so the words track the number — the legs'
-    /// self-report moved from fresh at 92+ / holding at 75+ / tired at 55+ /
-    /// failing below 55 to fresh at 93+ / sore at 75+ / tired at 60+ /
-    /// failing below 60, and the body-part notes moved from fine at 75+ /
-    /// failing at 50+ / failing badly below 50 onto the same four bands —
-    /// because a morning at 81.7% of leg strength rendered as "legs fine"
-    /// while the number said the legs were a fifth gone. A strength value
-    /// reads its band as [floor, next floor): 100→fresh, 93→fresh, 85→sore,
-    /// 75→sore, 65→tired, 55→failing.</summary>
-    public static readonly FeltBand[] FeltBands =
-    {
-        new(StrengthPct.Pct(93.0), "fresh — could run", "fresh grip", "fresh back"),
-        new(StrengthPct.Pct(75.0), "sore — legs heavy", "sore grip", "sore back"),
-        new(StrengthPct.Pct(60.0), "tired — legs heavy", "tired grip", "tired back"),
-        new(StrengthPct.Pct(0.0), "failing — legs heavy and slow", "failing grip", "failing back"),
-    };
 
     /// <summary>The band a strength value renders as: the first band whose
     /// floor the value meets.</summary>
-    public static FeltBand FeltBandOf(StrengthPct StrengthPct)
+    public static MuscleBand MuscleBandOf(StrengthPct StrengthPct)
     {
-        foreach (FeltBand Band in FeltBands)
-            if (StrengthPct >= Band.MinStrengthPct) return Band;
-        return FeltBands[^1];
+        foreach (MuscleBand Band in MuscleBands)
+            if (StrengthPct.Value >= Band.MinPct.Value) return Band;
+        return MuscleBands[^1];
+    }
+
+    /// <summary>The band a damage value renders as: the first band whose
+    /// floor the value meets.</summary>
+    public static SoreBand SoreBandOf(EimdPct EimdDamagePct)
+    {
+        foreach (SoreBand Band in SoreBands)
+            if (EimdDamagePct.Value >= Band.MinPct.Value) return Band;
+        return SoreBands[^1];
     }
 }

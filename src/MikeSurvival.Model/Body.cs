@@ -82,38 +82,38 @@ public sealed class Body
 
     // --- the felt words
 
-    /// <summary>The legs' graded self-report: the band word the legs'
-    /// binding constraint — the lesser of the tank, the strength, and the
-    /// force the descent damage leaves — reads
-    /// as through the one felt table, overridden by the acute
-    /// now-states — out of fuel, empty past the exhaustion threshold, a held
-    /// pace cap. This is the diary's Legs column and the hiker's own answer
-    /// about the legs.</summary>
+    /// <summary>The legs' graded self-report: the legs' three felt
+    /// components — the wind off their tank, the muscle off their strength,
+    /// the sore off the descent damage — composed as the hiker's own words
+    /// through the phrase bank, overridden by the acute now-states — out
+    /// of fuel, empty past the exhaustion threshold, a held pace cap. This
+    /// is the diary's Legs column and the hiker's own answer about the
+    /// legs.</summary>
     public string LegsFelt
     {
         get
         {
             if (_state.Glycogen.Bonked)
-                return _state.Exhausted
-                    ? "out of fuel and empty — shuffling" : "out of fuel — shuffling";
+                return FeltProse.ShuffleLine(_state.Exhausted,
+                    FeltProse.SeedOf(_state.DescribeFeltOf(GroupKind.Legs)));
             if (_state.Exhausted)
                 return "legs empty — pace capped at what they can hold";
             if (_state.Legs.PaceCapHeld)
                 return "capped — the pace cap holds while the legs refill; " +
                        "it lifts when you stop";
-            return _state.BodyNoteOf(GroupKind.Legs);
+            return _state.FeltLineOf(GroupKind.Legs);
         }
     }
 
-    /// <summary>The arms' body-part note: the grip's band word, read off the
-    /// arms' binding constraint — the lesser of their tank and their
-    /// strength — through the one felt table.</summary>
-    public string ArmsFelt => _state.BodyNoteOf(GroupKind.Arms);
+    /// <summary>The arms' body-part line: the arms' three felt components —
+    /// the wind off their tank, the muscle off their strength, soreness
+    /// they cannot have — composed in the grip's own voice.</summary>
+    public string ArmsFelt => _state.FeltLineOf(GroupKind.Arms);
 
-    /// <summary>The trunk's body-part note: the back's band word, read off
-    /// the trunk's binding constraint — the lesser of its tank and its
-    /// strength — through the one felt table.</summary>
-    public string BackFelt => _state.BodyNoteOf(GroupKind.Trunk);
+    /// <summary>The trunk's body-part line: the trunk's three felt
+    /// components — the wind off its tank, the muscle off its strength,
+    /// soreness it cannot have — composed in the back's own voice.</summary>
+    public string BackFelt => _state.FeltLineOf(GroupKind.Trunk);
 
     // --- the tick
 

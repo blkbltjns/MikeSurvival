@@ -57,7 +57,7 @@ carries `[Unit]` and that base units carry `[BaseUnit]`.
 | Biphasic reconstitution (Ferguson 2010) | `ReserveRefillFastLegsPct`, `ReserveRefillSlowLegsPct` (and the arms and trunk pair) | Each group's deficit split 30/70 between a fast-closing share (τ ≈ 45 s) and a slow-closing share (τ ≈ 550 s) — fitted parameters reproducing the measured reconstitution points of Ferguson et al. 2010 (J Appl Physiol 108(4):866-874): 37% back at 2 min, 65% at 6 min, 86% at 15 min, a curvilinear recovery with t½ ≈ 234 s; the fit reproduces 41.6/63.6/86.4. |
 | Phosphocreatine (PCr) | (component of the fast refill) | The instant chemical reserve that rebuilds ATP without oxygen for the first seconds of all-out effort; rebuilt using oxygen within minutes. |
 | Muscle glycogen | `GlycogenStorePct` | 800 kcal of stored carbohydrate — 200 g of working-muscle glycogen — the fuel for all sustained work. The 200 g is the mid-range of a derived band: baseline concentration runs 75-102 mmol/kg wet weight (Solem, Clauss & Jensen 2025), and 12-15 kg of working muscle — an unsourced estimate — gives 156-240 g; whole-body muscle glycogen runs 300-500 g in reference reviews. Only food and sleep refill it, and only when the body has substrate. Whole-body by nature: the liver and bloodstream make fuel a shared supply, and the bonk is a whole-body, blood-sugar event. |
-| Exercise-induced muscle damage (EIMD) | `EimdPct` | Microtears and temporary force loss from eccentric (braking) work — downhill. A legs condition: the quadriceps take the braking — walking downhill raises rectus femoris activation to 310% of its level-walking value and vastus medialis to 246%, while the medial gastrocnemius falls at every downhill grade (Franz & Kram 2012) — and the damage literature measures knee-extensor loss: MVC loss runs −14% to −55% across 37 studies (Bontemps et al. 2020), with force decrements lasting up to 4-5 days before complete recovery; the model's 32 h monophasic decay is a coarse fit to that endpoint. Downhill-only accrual matches the measured markers: at matched 60% VO2max, creatine kinase is unchanged after uphill walking and +207% at 24 h after downhill (Pokora et al. 2014). Cuts the legs' ceiling and CP while present, and joins the legs' felt binding constraint as the force the damage leaves (100 − EIMD). |
+| Exercise-induced muscle damage (EIMD) | `EimdPct` | Microtears and temporary force loss from eccentric (braking) work — downhill. A legs condition: the quadriceps take the braking — walking downhill raises rectus femoris activation to 310% of its level-walking value and vastus medialis to 246%, while the medial gastrocnemius falls at every downhill grade (Franz & Kram 2012) — and the damage literature measures knee-extensor loss: MVC loss runs −14% to −55% across 37 studies (Bontemps et al. 2020), with force decrements lasting up to 4-5 days before complete recovery; the model's 32 h monophasic decay is a coarse fit to that endpoint. Downhill-only accrual matches the measured markers: at matched 60% VO2max, creatine kinase is unchanged after uphill walking and +207% at 24 h after downhill (Pokora et al. 2014). Cuts the legs' ceiling and CP while present, and speaks in the legs' felt as the sore component's word at the damage's own percent. |
 | Eccentric loading | (described in place) | Muscle working while lengthening — braking, lowering, walking downhill. Cheap in energy, hard on fibers. |
 | Critical power (CP) | `CriticalPowerWatts` | The highest effort the body can hold indefinitely without draining reserve; ≈ 819 W for the 80 kg reference — 0.70 of the estimated VO2max-power, the model's estimate inside the published 60-80% band, not a measured power. The concept is verified: critical power is the heavy/severe boundary, with W′ spent above it (Poole et al. 2016). Scales with the strength of the working group. |
 | Sub-CP / supra-CP | (described in place) | Below critical power: sustainable, burns glycogen only. Above it: also drains the working group's reserve. |
@@ -85,19 +85,19 @@ the cross-group orchestration, calling each subsystem's transitions in the
 tick's fixed order.
 
 Each group owns its reserve tank, its refill pools, its three strength pools,
-its exhaustion and held-pace flags, its coupling countdown, and the felt
-derivation from its binding constraint (`Felt` band, `BodyNote` part
-words). The binding constraint spans every system that limits the group:
-for the legs that is three systems — the tank, the strength, and the force
-the descent damage leaves (100 − EIMD); the arms and trunk carry no damage
-condition, and their constraint is the tank and the strength.
+its exhaustion and held-pace flags, its coupling countdown, and its felt
+read — three components (`DescribeFelt`) taken off the group's own state:
+the wind off its tank, the muscle off its strength, the sore off the
+damage the body hands in. The arms and trunk carry no damage condition,
+and their sore component reads zero.
 Its
 transitions are the tick's intra-group steps: the exhaustion gate
 (`StepExhaustion`), the tank's drain against the group's own line
 (`ApplyReserveDrain`), the paired-pool refill toward the ceiling
 (`StepReserve`), the strength dose and its pool clearing
-(`ApplyStrengthDose`, `StepStrength`), the coupling arming and countdown
-(`StepCoupling`), and the felt lookup over that binding constraint.
+(`ApplyStrengthDose`, `StepStrength`), and the coupling arming and
+countdown (`StepCoupling`). The felt read is a projection over the state
+at the moment of asking, like the body's other projections.
 
 The body (`BodyState`) holds the three groups and owns what crosses between
 them: the metabolic watts split across the groups by act class, the demand
@@ -115,7 +115,7 @@ the model assembly. The instrument tier — the model's own suite, the
 scenario harness, the body bench, and the dev-walk bridge — reads them at
 the moment of display through the per-group reads on `BodyState` and the
 group objects' own typed properties (`ReservePctOf(group)`, the group's
-`ReservePct`, `StrengthPct`, `BodyNote`).
+`ReservePct`, `StrengthPct`, `DescribeFelt`).
 
 ## The body's public API
 
@@ -134,14 +134,14 @@ names a group, it asks the body. The public queries:
   strike"), or the empty string when the act is available. It is the
   instrument tier's separate query: the harness and the diary name the
   refusal, the public surface answers yes or no.
-- `LegsFelt`, `ArmsFelt`, `BackFelt` — the felt words per group, read off
-  each group's binding constraint through the one felt table — the legs'
-  the lesser of their tank, their strength, and the force the descent
-  damage leaves; the arms' and trunk's the lesser of the tank and the
-  strength. The legs' figure is
-  the graded self-report, its acute now-states overriding the band word —
-  out of fuel, empty past the exhaustion threshold, a held pace cap; the
-  grip and back figures are the body-part words.
+- `LegsFelt`, `ArmsFelt`, `BackFelt` — the felt words per group: each
+  group's three felt components — the wind off its tank, the muscle off
+  its strength, the sore off the legs' descent damage (zero for the arms
+  and trunk) — composed as the hiker's own words through the phrase bank.
+  The legs' figure is
+  the graded self-report, its acute now-states overriding the composed
+  line — out of fuel, empty past the exhaustion threshold, a held pace
+  cap; the grip and back figures are the body-part lines.
 - `Bonked` — the fuel store's whole-body out-of-fuel state.
 - `SustainablePaceMps(load, grade, terrain, hour)` — the fastest pace the
   legs still support for walking under a load on a ground, their share of
@@ -562,38 +562,65 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
 
 - **Diary.** Strength shows its own observable facts: the heaviest mass
   the character can currently carry, acts refused for lack of force, and
-  body-part notes (a failing grip, a stooped back). The legs self-report
-  distinguishes force loss from the felt words — nothing in the band
+  body-part lines (the grip's, the back's). The legs self-report
+  distinguishes force loss from the felt words — nothing in the felt
   vocabulary says "weak"; lost force renders as the carry figure and the
-  refusals, and the words render how the body feels. Every felt word the
-  diary renders — the legs' graded self-report, the body-part notes, the
-  sleep rows — reads the same translation table, applied mechanically
-  wherever narrative is generated, and what the group feeds it is its
-  binding constraint: for the legs the lesser of the tank, the strength,
-  and the force the descent damage leaves (100 − EIMD); for the arms and
-  trunk the lesser of the tank and the strength. The body
-  feels its limiting system: mid-effort the draining tank binds and the
-  felt follows it down; after a deficit the fuel-limited ceiling the
-  partial refuel left binds, and the felt sits on the tank while the
-  strength is still higher; while the descent's damage heals in the legs,
-  the damage term binds where the tank and the strength sit higher. The
-  fully-fueled tank is full, so a group's
-  felt tops out on its strength: fresh strength over a full tank reads
-  "fresh — could run", and mid-effort or on a fuel-limited morning the
-  binding constraint carries the words down from there. The table's bands:
-  a value at or above 93 reads fresh, at or above 75 sore, at or above 60
-  tired, below that failing — the legs' band worded for the graded
-  self-report ("fresh —
-  could run", "sore — legs heavy", "tired — legs heavy", "failing — legs
-  heavy and slow") and the grip and back notes worded for the part
-  ("fresh grip" through "failing grip", "fresh back" through "failing
-  back"). The thresholds are rendering choices [D]; the words track the
-  number the band is fed. The capability line
-  names a body part only when it sits in the failing band, and never
-  repeats the legs' band — the Legs column carries it. The night's sleep
-  row renders one felt statement — the same band the next morning's row
-  opens with, the wake state's own self-report — and nothing else, so no
-  second quantity reads against the band.
+  refusals, and the words render how the body feels.
+
+  The felt is three components, each a pinned table mapping a percent of
+  the group's own state to words that sound like feeling, not a gauge —
+  a value reads its band as [floor, next floor), and the thresholds are
+  rendering choices [D]:
+
+  - **Wind** — the group's tank (`ReservePct`) to the breath's words:
+    unremarked at 75-100, "breathing hard" at 50-75, "gasping — can't
+    get enough air" at 25-50, "gassed — nothing left in the lungs" at
+    2-25, and "empty — every breath burns" at 2-0, the exhaustion floor.
+  - **Muscle** — the group's strength (`StrengthPct`) to the legs'
+    words: "strong" at 93-100, "heavy" at 75-93, "legs like lead" at
+    60-75, "empty — nothing left in them" below 60.
+  - **Sore** — the legs' damage (`EimdPct`) to the ache's words:
+    unremarked under 3, "a dull ache" at 3-8, "sore — aching with every
+    step" at 8-15, "wrecked — everything aches" at 15+. The arms and
+    trunk have no damage condition and read zero; the legs alone carry
+    the descent in their felt.
+
+  `DescribeFelt` on the group reads the three components off its own
+  state into the structured `FeltAnswer` — word and band per component;
+  the felt read itself, data, not prose. The composition (`FeltProse`)
+  renders the answer as the hiker's words: the worst component leads;
+  complaints phrase soft when mild ("legs feel heavy") and hard when
+  severe ("legs are empty — nothing left in them"), the lead band's word
+  standing alone ("legs like lead"); every component gets its word,
+  positives included — the complete report of a body with nothing to
+  complain of reads "legs feel fresh and strong", the wind's top band as
+  "fresh", the muscle's as "strong"; and soreness under its first
+  threshold is the only silence in the vocabularies. The clauses join
+  with semicolons, and equals keep the vocabulary's own wind, muscle,
+  sore order. The part lines speak the same tables at the same
+  thresholds in their own part's words ("the grip is like lead", "the
+  back is empty — nothing left in it").
+
+  The phrase bank holds the special voices, selected deterministically —
+  by the day for the morning rows, by the felt answer's own words for
+  the state-read voices; no language model, no wall clock. The morning
+  rows compose the waking prose from what yesterday did to the legs —
+  the descent's soreness, the marches already in them, the
+  fresh-and-fed all-clear — one thought per morning, the worst slot
+  speaking and the wind's complaint trailing when the fuel ceiling held
+  the tanks down overnight; the sleep row and the next 06:00 row carry
+  the same line. The tank-out shuffles speak the bonk in feeling's
+  words ("the legs have gone hollow — shuffling"). The wrecked
+  composite weaves a wrecked day into one sentence ("wrecked —
+  everything aches, legs like lead, breathing hard"). The bank's
+  phrasings are UI copy, reviewed as a design artifact.
+
+  The capability line names a body part only when one of its components
+  bottoms out at its table's worst band, and never repeats the legs'
+  line — the Legs column carries it; the higher bands' part words
+  belong to the bench's per-group lines. The night's sleep row renders
+  one felt statement — the morning line the next 06:00 row opens with —
+  and nothing else, so no second quantity reads against the line.
 
 ## Capacities (slow trainable state)
 

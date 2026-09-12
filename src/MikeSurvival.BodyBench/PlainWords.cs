@@ -10,20 +10,31 @@ namespace MikeSurvival.BodyBench;
 public static class PlainWords
 {
     /// <summary>Graded capability self-report, rendered from state. The
-    /// graded feel reads the legs' binding constraint — the lesser of the
-    /// tank, the strength, and the force the descent damage leaves — through
-    /// the model's one strength-to-feel
-    /// translation table (<see cref="MikeSurvival.Model.MuscleGroup.FeltBands"/>):
-    /// the strength carries yesterday's march, the tank carries the fuel
-    /// ceiling the last refuel left, the damage carries the descent, and
-    /// whichever sits lowest is what the
-    /// body feels. The acute states (out of fuel, drained
+    /// graded feel composes the legs' three felt components — the wind off
+    /// the tank, the muscle off the strength, the sore off the descent
+    /// damage — through the phrase bank's composition
+    /// (<see cref="MikeSurvival.Model.FeltProse"/>): the tank carries the
+    /// fuel ceiling the last refuel left, the strength carries yesterday's
+    /// march, the damage carries the descent, and each speaks its own word
+    /// — the worst leading. The acute states (out of fuel, drained
     /// past the exhaustion threshold, a held pace cap) override the graded
     /// feel: they are now-states, not cumulative ones. The composition is the
     /// body's own felt query; the diary renders it. This is the tiredness
     /// half of the report; <see cref="Force"/> is the force half.</summary>
     public static string Legs(BodyState bodyState)
         => new Body(bodyState).LegsFelt;
+
+    /// <summary>The morning row's waking prose: the legs' felt components at
+    /// the wake state, composed through the phrase bank's morning voice with
+    /// what yesterday did to the legs — a descent, the marches already in
+    /// them — and whether the body woke fed. The day seed picks among the
+    /// bank's variants deterministically; the same day always wakes to the
+    /// same words, and the sleep row and the next morning's row carry the
+    /// same line.</summary>
+    public static string Morning(BodyState bodyState, bool DescentSoreness,
+        int MarchesCompleted, bool Fed, int Day)
+        => FeltProse.MorningLine(bodyState.DescribeFeltOf(GroupKind.Legs),
+            new MorningContext(DescentSoreness, MarchesCompleted, Fed), Day);
 
     /// <summary>The force half of the report: what the body can still lift, what
     /// its strength refuses, and which parts are failing. Strength loss and

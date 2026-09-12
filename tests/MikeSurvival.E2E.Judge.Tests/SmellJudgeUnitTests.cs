@@ -19,12 +19,12 @@ public sealed class SmellJudgeUnitTests
 
         | Time | Terrain | Load | Pace | Distance | Food | Legs |
         |---|---|---|---|---|---|---|
-        | 06:00 | camp | 16 kg | — | 0.0 km | breakfast 700 kcal | fresh — could run |
-        | 07:00–08:00 | road | 16 kg | 6.5 km/h | 6.48 km | — | sore — legs heavy; heaviest one-hand carry 44 kg; every reported act available |
-        | 11:00–12:00 | road | 20 kg | 4.0 km/h | 3.96 km | — | tired — legs heavy; heaviest one-hand carry 43 kg; every reported act available |
+        | 06:00 | camp | 16 kg | — | 0.0 km | breakfast 700 kcal | woke fresh — legs feel fresh and strong |
+        | 07:00–08:00 | road | 16 kg | 6.5 km/h | 6.48 km | — | legs feel heavy; heaviest one-hand carry 44 kg; every reported act available |
+        | 11:00–12:00 | road | 20 kg | 4.0 km/h | 3.96 km | — | gasping — can't get enough air; legs like lead; heaviest one-hand carry 43 kg; every reported act available |
         | 13:00–14:00 | road | 25 kg | 5.9 km/h | 5.86 km | — | capped — the pace cap holds while the legs refill; it lifts when you stop; heaviest one-hand carry 43 kg; refused for force: strike |
-        | 18:00 | camp | 20 kg | — | 0.0 km | dinner 900 kcal | tired — legs heavy; march day 1 complete — 29.9 km day total (25.9 km marching) |
-        | 22:00–06:00 | slept | — | — | — | — | sore — legs heavy |
+        | 18:00 | camp | 20 kg | — | 0.0 km | dinner 900 kcal | gasping — can't get enough air; legs like lead; march day 1 complete — 29.9 km day total (25.9 km marching) |
+        | 22:00–06:00 | slept | — | — | — | — | one march in, and the legs woke heavy; breathing hard |
         """;
 
     [Fact]
@@ -39,15 +39,15 @@ public sealed class SmellJudgeUnitTests
         Assert.DoesNotContain("the body pays for it", narrative);
         Assert.DoesNotContain("overnight recovery runs on", narrative);
 
-        // The canned diary carries the current felt words only: the
-        // FeltBands table's four band words, and no body-part note naming
-        // the legs the band word already speaks for.
+        // The canned diary carries the composed felt prose only: the three
+        // component voices' words, and no body-part note naming the legs
+        // what the felt line already speaks for.
         Assert.DoesNotContain("holding pace", narrative);
         Assert.DoesNotContain("failing legs", narrative);
 
-        Assert.Contains("fresh — could run", narrative);
-        Assert.Contains("sore — legs heavy", narrative);
-        Assert.Contains("tired — legs heavy", narrative);
+        Assert.Contains("legs feel fresh and strong", narrative);
+        Assert.Contains("legs feel heavy", narrative);
+        Assert.Contains("legs like lead", narrative);
         Assert.Contains("legs worn out", narrative);
         Assert.Contains("How they felt", narrative);
         Assert.Contains("|---|---|---|---|---|---|---|", narrative);

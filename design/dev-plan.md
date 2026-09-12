@@ -27,9 +27,9 @@ contract-gate test that fails on any bare `System.Double` in the model's
 public or internal surface. The body's state is its three muscle-group
 objects (`MuscleGroup`): a group owns its
 intra-group state and transitions — tank, refill pools, strength pools,
-exhaustion and pace-cap flags, coupling countdown, and the felt derivation
-from the group's binding constraint. The shared fuel store is a subsystem
-object the same
+exhaustion and pace-cap flags, coupling countdown, and the felt read off
+its own state (the wind, muscle and sore components through their
+component tables). The shared fuel store is a subsystem object the same
 way (`GlycogenStore`): the store percent plus the burn and refuel
 transitions and the bonk read. The body owns the cross-group orchestration:
 the watt split, the demand routing, the ceilings, the coupling penalty, the
@@ -57,7 +57,7 @@ Correct — read the source at display time:
 
 ```csharp
 hud.Legs = body.LegsFelt;                 // the shell, through the body
-hud.Legs = bodyState.Legs.Felt.Legs;      // the instrument tier, through the state
+hud.Legs = bodyState.FeltLineOf(GroupKind.Legs);   // the instrument tier, through the state
 ```
 
 Incorrect — store a projection and refer to it:

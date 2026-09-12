@@ -301,14 +301,12 @@ public sealed class BodyState
 
     /// <summary>The one-line capability report the diary carries: the heaviest
     /// thing the body can still carry, which named acts its strength refuses,
-    /// and the body-part notes for the arms and the trunk when either is in the
-    /// failing band. The carry figure and the refusals are readings of
-    /// strength; the body-part notes read the binding constraint — the lesser
-    /// of the group's tank and its strength — so a part the shared fuel
-    /// ceiling holds below its strength is named too. The legs' own band is
-    /// the Legs column's subject and is not repeated here, and the higher
-    /// bands' grip and back words belong to the bench's per-group lines, not
-    /// to this problem line.</summary>
+    /// and the body-part lines for the arms and the trunk when either carries
+    /// a component at its worst band. The carry figure and the refusals are
+    /// readings of strength; the part lines read the group's own felt
+    /// components — so a part the shared fuel ceiling holds down is named
+    /// too. The legs' own line is the Legs column's subject and is not
+    /// repeated here.</summary>
     internal string CapabilityReport()
     {
         var Parts = new System.Collections.Generic.List<string>();
@@ -326,19 +324,48 @@ public sealed class BodyState
 
         foreach (GroupKind Group in new[] { GroupKind.Arms, GroupKind.Trunk })
         {
-            if (GroupFor(Group).Felt.MinStrengthPct <= StrengthPct.Pct(0.0))
-                Parts.Add(BodyNoteOf(Group));
+            if (AtWorstBand(Group)) Parts.Add(FeltLineOf(Group));
         }
         return string.Join("; ", Parts);
     }
 
-    /// <summary>The group's body-part note, read off its binding constraint.
-    /// The legs' read carries their third system — the force the descent
-    /// damage leaves — because the damage is the body's; the arms and trunk
-    /// read their own two systems, and the damage term never reaches them.</summary>
-    internal string BodyNoteOf(GroupKind Group) => Group == GroupKind.Legs
-        ? Legs.BodyNoteOf(EimdPct)
-        : GroupFor(Group).BodyNoteOf(EimdPct.Zero);
+    /// <summary>Whether the group's felt read has a component sitting in its
+    /// table's worst band — the capability line's trigger for naming the
+    /// part. The old single-band read named the part only from its bottom
+    /// band; the three components name it when any of the three bottoms
+    /// out.</summary>
+    private bool AtWorstBand(GroupKind Group)
+    {
+        FeltAnswer Felt = DescribeFeltOf(Group);
+        return WorstOf(Felt.Wind, MuscleGroup.WindBands.Length - 1)
+            || WorstOf(Felt.Muscle, MuscleGroup.MuscleBands.Length - 1)
+            || WorstOf(Felt.Sore, MuscleGroup.SoreBands.Length - 1);
+
+        static bool WorstOf(FeltComponent Component, int LastBand)
+            => Component.Word is not null && Component.Band == LastBand;
+    }
+
+    /// <summary>The group's felt read, structured: its three components —
+    /// the wind off the group's tank, the muscle off its strength, the sore
+    /// off the body's damage for the legs and zero for the arms and trunk,
+    /// which have no damage condition.</summary>
+    internal FeltAnswer DescribeFeltOf(GroupKind Group) => Group == GroupKind.Legs
+        ? Legs.DescribeFelt(EimdPct)
+        : GroupFor(Group).DescribeFelt(EimdPct.Zero);
+
+    /// <summary>The group's composed felt line: its felt read rendered as
+    /// the hiker's words through the phrase bank's composition, in the
+    /// part's own voice. The legs' line is the diary's felt column; the
+    /// grip's and back's are the body-part lines.</summary>
+    internal string FeltLineOf(GroupKind Group)
+        => FeltProse.Line(DescribeFeltOf(Group), FeltPartOf(Group));
+
+    private static FeltPart FeltPartOf(GroupKind Group) => Group switch
+    {
+        GroupKind.Arms => FeltPart.Grip,
+        GroupKind.Trunk => FeltPart.Back,
+        _ => FeltPart.Legs,
+    };
 
     /// <summary>How full one group's tank can be: the fuel store's own
     /// percent, carried one-for-one into tank percent, with the legs' damage

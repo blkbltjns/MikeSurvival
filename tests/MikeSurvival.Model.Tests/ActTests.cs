@@ -217,40 +217,26 @@ public class ActTests
     }
 
     [Fact]
-    public void TheBodyReportsFailingGripAndStoopedBack()
+    public void TheBodyPartLinesNameTheirParts()
     {
-        // The doc's body-part notes: a failing grip, a stooped back. Each is a
-        // reading of the group that owns it, through the one strength-to-feel
-        // translation table over the group's binding constraint. Legs at 90%
-        // strength bind on strength — the fully-fueled tank no longer holds
-        // the binding below strength — inside the 75-93 band, so the legs'
-        // note reads sore rather than fresh — the words track the number.
+        // The doc's body-part lines: the grip's and the back's own words.
+        // Each is a composition of the group that owns it — its three felt
+        // components through the part's own voice. Legs at 90% strength
+        // with a full tank read heavy — the muscle's band — while the arms
+        // and trunk, emptied here, read their worst band's words.
         var bodyState = new BodyState
         {
             StrengthArmsPct = StrengthPct.Pct(25.0),
             StrengthTrunkPct = StrengthPct.Pct(30.0),
             StrengthLegsPct = StrengthPct.Pct(90.0),
         };
-        string arms = bodyState.BodyNoteOf(GroupKind.Arms);
-        string trunk = bodyState.BodyNoteOf(GroupKind.Trunk);
-        string legs = bodyState.BodyNoteOf(GroupKind.Legs);
+        string arms = bodyState.FeltLineOf(GroupKind.Arms);
+        string trunk = bodyState.FeltLineOf(GroupKind.Trunk);
+        string legs = bodyState.FeltLineOf(GroupKind.Legs);
 
         Assert.Contains("grip", arms);
         Assert.Contains("back", trunk);
-        Assert.Equal("sore — legs heavy", legs);
-    }
-
-    [Fact]
-    public void AWeakGroupIsReportedAsWeakNotTired()
-    {
-        // The doc distinguishes reserve tiredness from force loss: "legs heavy"
-        // and "legs weak" are different states, and neither binding
-        // constraint's band ever says "weak" — the drained tank reads its
-        // band, the lost strength its.
-        var tired = new BodyState { ReserveLegsPct = ReservePct.Pct(20.0) };
-        var weak = new BodyState { StrengthLegsPct = StrengthPct.Pct(25.0) };
-        Assert.DoesNotContain("weak", tired.BodyNoteOf(GroupKind.Legs));
-        Assert.Contains("legs", weak.BodyNoteOf(GroupKind.Legs));
+        Assert.Equal("legs feel heavy", legs);
     }
 
     // --- the one-line capability report the diary carries
