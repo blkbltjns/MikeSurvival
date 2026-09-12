@@ -18,14 +18,15 @@ The temp directory is deleted afterward.
   logs — the hill walk, the loaded training day, the two-day loaded climb,
   and the three consecutive march days — and returns one verdict per day
   heading. The file's own header block stays out of what the judge sees;
-  the prompt carries the criteria and the output contract.
-- **Climb day.** The harness runs with `debug-climb` and prints the climb
-  day's hourly table on stdout. The judge reads the table as one day, cut
-  to the table itself the way the diaries are cut to the day logs. The
-  prompt states what the survivor did — 20 kg pack, uphill on rock at a 15%
-  grade 06:00–10:00, an hour sitting at the summit, downhill 11:00–13:00 —
-  and explains each column in observable terms, since the table itself is
-  simulator debug output.
+  the prompt carries the criteria and the output contract. The scenario
+  description states the simulator's sleep rule — the world clock runs 20×
+  while the survivor sleeps, so a night's recovery is dilated — because the
+  judge verifies the log against the simulator's stated design.
+
+The climb day's debug table is not judged: it is a fixed-pace stress probe
+whose inputs never vary, and a table of constant rows reads as a robot day
+no matter how the body behind it behaves. The probe stays a development
+tool; the judged artifact is the diary.
 
 ## The judge
 

@@ -31,7 +31,12 @@ public static class JudgePrompt
         day, a two-day loaded climb, and three consecutive loaded march
         days. Each day is an hour-by-hour log: terrain, load, pace,
         distance, food, and the survivor's own capability self-report under
-        "Legs". The world clock runs 1:1 — an hour is an hour.
+        "Legs". The world clock runs 1:1 — an hour is an hour — with one
+        stated exception: while the survivor sleeps, the simulator's world
+        clock runs 20x, so a night's recovery processes get a dilated night;
+        that is the simulator's stated design, and mornings are meant to
+        read restored. Judge the days as the log presents them under that
+        rule.
         """;
 
     /// <summary>Scenario (b): the climb day's debug table, printed once per
