@@ -19,9 +19,12 @@ The temp directory is deleted afterward.
   and the three consecutive march days — and returns one verdict per day
   heading. The file's own header block stays out of what the judge sees;
   the prompt carries the criteria and the output contract. The scenario
-  description states the simulator's sleep rule — the world clock runs 20×
-  while the survivor sleeps, so a night's recovery is dilated — because the
-  judge verifies the log against the simulator's stated design.
+  description states the clock plainly: the world clock runs 1:1, and while
+  the survivor sleeps the clock advances faster so the night passes without
+  waiting, but it is still a real night of about eight slept hours. The
+  judge judges recovery rates as physiology — recovery during sleep follows
+  real physiology for eight hours of sleep, and there is no design
+  allowance.
 
 The climb day's debug table is not judged: it is a fixed-pace stress probe
 whose inputs never vary, and a table of constant rows reads as a robot day
