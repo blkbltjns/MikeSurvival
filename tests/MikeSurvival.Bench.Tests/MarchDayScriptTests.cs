@@ -9,13 +9,14 @@ namespace MikeSurvival.Bench.Tests;
 public class MarchDayScriptTests
 {
     // The harness day's key numbers (artifacts/plausibility/diaries.md,
-    // the "march day N complete" rows): day totals 29.9 / 22.1 / 20.8 km,
-    // marching 25.9 / 18.1 / 16.9 km. The script reproduces them to within a
+    // the "march day N complete" rows): day totals 29.9 / 17.4 / 15.6 km,
+    // marching 25.9 / 13.4 / 11.6 km — partial feeding (fed 0.6), so the
+    // block degrades progressively. The script reproduces them to within a
     // tenth-and-a-half — the remainder is the transcription rounding at the
     // diaries' own 1-world-clock-second tick against the harness's mixed
     // 1-second and 20-world-minute steps.
-    private static readonly double[] DayTotals = { 29.9, 22.1, 20.8 };
-    private static readonly double[] Marching = { 25.9, 18.1, 16.9 };
+    private static readonly double[] DayTotals = { 29.9, 17.4, 15.6 };
+    private static readonly double[] Marching = { 25.9, 13.4, 11.6 };
     private const double Tolerance = 0.15;
 
     [Fact]

@@ -89,9 +89,17 @@ pools, and its own strength.
   release and clears when the body next stops moving or sleeps.
 - **Glycogen store (`GlycogenStorePct`)** — whole-body. Drains on the world
   clock from metabolic watts (the cheaper of the Pandolf and Minetti curves →
-  crossover CHO → muscle-glycogen share, capped at VO2max); refuels from
-  food and sleep, and only when the body has substrate to refuel from.
-  Nothing recovers offline.
+  crossover CHO → muscle-glycogen share, capped at VO2max); refuels only while
+  the body is at rest or asleep — working muscle takes blood glucose for
+  itself, so the store resynthesizes when the body stops, never while it
+  moves — and only when the body has substrate to refuel from. The refuel
+  rate scales continuously with fuel availability (`EnergyFrac`): zero at or
+  below the 5% starvation floor, rising linearly to the full fed band at
+  full availability, so a body in energy deficit buys back only the share
+  its intake covers. Nothing recovers offline.
+- **Strength-pool recovery** — the same fuel-availability scaling: the
+  pools' exponential clearance rates are throttled by `EnergyFrac`, so
+  rebuilding muscle in a deep deficit runs slower. [D]
 - **Muscle damage (`EimdPct`)** — a legs condition: eccentric damage from
   downhill braking. Accrues on grades below −6% at
   `0.45·(1 + 0.5·load/mass)·v·|grade|` per world-clock hour of descent, damped by
@@ -426,13 +434,15 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
 ## Sleep
 
 - Sleep dilates the clock 20×, snaps the working reserves to their
-  ceilings on waking, and refuels the glycogen store when the body has
-  substrate. Every process runs on the dilated clock while the character
-  sleeps — the strength pools clear and muscle damage heals through the
+  ceilings on waking, and refuels the glycogen store at the sleep rate when
+  the body has substrate — the rate scaled by fuel availability, so a night
+  on short rations restores less than a night on full feeding. Every process
+  runs on the dilated clock while the character sleeps — the strength pools
+  clear (at their fuel-scaled rates) and muscle damage heals through the
   night exactly as they would through the same stretch of world time awake.
   A night is therefore the largest single block of recovery a character
-  gets. Rest restores strength, and sleep is the longest rest a character
-  takes.
+  gets, and what it restores depends on what was eaten. Rest restores
+  strength, and sleep is the longest rest a character takes.
 
 ## Inputs the system consumes
 

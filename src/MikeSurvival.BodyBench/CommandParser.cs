@@ -155,8 +155,20 @@ public static class CommandParser
 
             case "fed":
             case "starve":
-                return NoArgs(Rest, Verb) is { } E4 ? Err(E4)
-                    : (new SimCommand.Fed(Verb == "fed"), null);
+            {
+                if (Verb == "starve")
+                    return NoArgs(Rest, Verb) is { } E4 ? Err(E4)
+                        : (new SimCommand.Fed(false), null);
+                if (Rest.Length == 0)
+                    return (new SimCommand.Fed(true), null);
+                if (Rest.Length != 1 || !double.TryParse(Rest[0],
+                        System.Globalization.NumberStyles.Float,
+                        System.Globalization.CultureInfo.InvariantCulture,
+                        out double FedFrac) || FedFrac is < 0.0 or > 1.0)
+                    return Err(One(Verb,
+                        "a feeding fraction from 0 to 1, like fed 0.6 — plain fed means fully fed"));
+                return (new SimCommand.Fed(true, FedFrac), null);
+            }
 
             case "clock":
             {

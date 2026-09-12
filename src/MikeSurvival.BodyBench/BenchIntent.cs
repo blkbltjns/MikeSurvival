@@ -61,6 +61,11 @@ public sealed class BenchIntent
     /// <summary>The fuel gate: fed refuels glycogen, starving does not.</summary>
     public bool FedOn { get; set; } = true;
 
+    /// <summary>Continuous fuel availability while fed: 1.0 is the full fed
+    /// band, lower values scale the refuel and the pool recovery down. [D]
+    /// The starve verb zeroes the gate; the fed verb's fraction sets this.</summary>
+    public double FedFrac { get; set; } = 1.0;
+
     /// <summary>The moving act a pace maps to: the loaded march when a pack
     /// is on, the plain walk otherwise. Set by the march/walk commands.</summary>
     public bool MarchingAct { get; set; } = false;
@@ -120,7 +125,7 @@ public sealed class BenchIntent
             GradePct = GradePct,
             Surface = Surface,
             LoadKg = LoadKg,
-            EnergyFrac = FedOn ? 1.0 : 0.0,
+            EnergyFrac = FedOn ? FedFrac : 0.0,
             Sleeping = Asleep,
             Combat = FightOn,
             SpeedVerticalMps = LadderOn && !Asleep ? LadderVerticalMps : 0.0,

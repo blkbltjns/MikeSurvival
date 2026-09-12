@@ -24,6 +24,8 @@ public static class PlainWords
             ? (bodyState.Exhausted ? "out of fuel and empty — shuffling"
                 : "out of fuel — shuffling")
         : bodyState.Exhausted ? "legs empty — pace capped at what they can hold"
+        : bodyState.PaceCapHeldOf(MuscleGroup.Legs)
+            ? "capped — the pace cap holds while the legs refill; it lifts when you stop"
         : bodyState.ReservePct >= 75.0 ? "fresh — could run"
         : bodyState.ReservePct >= 45.0 ? "holding pace"
         : "tired — legs heavy";

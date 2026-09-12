@@ -607,9 +607,11 @@ public static class Energy
     /// earns, then the pools clearing. Every demand is charged, however light;
     /// nothing is discarded. Both run on the world clock, like every other process in
     /// the body, so a dilated night of sleep clears the fast and mid pools the
-    /// way the same stretch of world time awake would.</summary>
+    /// way the same stretch of world time awake would. Pool recovery scales
+    /// with fuel availability: rebuilding muscle in a deep deficit runs slower
+    /// — the same exponential rates, throttled by the body's fuel state. [D]</summary>
     public static void StepStrength(BodyState State, MuscleGroup Group,
-        double DemandPct, double ElapsedWorldHours)
+        double DemandPct, double ElapsedWorldHours, double FuelFrac = 1.0)
     {
         double LossPct = StrengthLossPctPerHour(State, Group, DemandPct,
             TodHours: 12.0) * ElapsedWorldHours;
@@ -618,13 +620,13 @@ public static class Energy
         double ElapsedSec = ElapsedWorldHours * 3600.0;
         State.StrengthPoolPctOf(Group, StrengthPool.Fast,
             State.StrengthPoolPctOf(Group, StrengthPool.Fast)
-            * System.Math.Exp(-ElapsedSec / StrengthFastTauSec));
+            * System.Math.Exp(-ElapsedSec * FuelFrac / StrengthFastTauSec));
         State.StrengthPoolPctOf(Group, StrengthPool.Mid,
             State.StrengthPoolPctOf(Group, StrengthPool.Mid)
-            * System.Math.Exp(-ElapsedSec / StrengthMidTauSec));
+            * System.Math.Exp(-ElapsedSec * FuelFrac / StrengthMidTauSec));
         State.StrengthPoolPctOf(Group, StrengthPool.Slow,
             State.StrengthPoolPctOf(Group, StrengthPool.Slow)
-            * System.Math.Exp(-ElapsedSec / StrengthSlowTauSec));
+            * System.Math.Exp(-ElapsedSec * FuelFrac / StrengthSlowTauSec));
         ClampStrengthPools(State, Group);
     }
 
@@ -1157,10 +1159,16 @@ public static class Energy
         => GroupLineWattsNow(State, Group, TodHours)
             * State.UsableReservePct(Group) / 100.0;
 
-    /// <summary>Binary fuel supply: glycogen refuel needs dietary
-    /// carbohydrate.</summary>
+    /// <summary>Fuel availability scales the refuel continuously: zero at or
+    /// below the starvation floor, rising linearly to the full fed band at
+    /// full availability. [D] The measured resynthesis rates are fed-state
+    /// band rates and they need eaten carbohydrate — a body in deep deficit
+    /// buys back only the share its intake covers, so partial feeding scales
+    /// the band down proportionally.</summary>
     public static double FuelFactor(double FuelFrac)
-        => FuelFrac > FuelMinFrac ? 1.0 : 0.0;
+        => FuelFrac > FuelMinFrac
+            ? (FuelFrac - FuelMinFrac) / (1.0 - FuelMinFrac)
+            : 0.0;
 
     /// <summary>Hydration scales refill between 0.5 and 1.0. [D]</summary>
     public static double HydrationFactor(double HydrationLevelFrac)
@@ -1733,13 +1741,18 @@ public static class EnergyStepExtensions
             }
         }
 
-        // Glycogen refuel: sleep rate asleep, food rate awake, both requiring
-        // fuel supply and saturating toward full.
-        double RefillPctPerHour = Inp.Sleeping
-            ? Energy.SleepGlycogenPctPerHour : Energy.AwakeGlycogenPctPerHour;
-        State.GlycogenStorePct += RefillPctPerHour * FuelFrac
-            * (1.0 - State.GlycogenStorePct / 100.0) * ElapsedWorldHours;
-        if (State.GlycogenStorePct > 100.0) State.GlycogenStorePct = 100.0;
+        // Glycogen refuel: sleep rate asleep, food rate awake at rest — and
+        // only at rest. Working muscle takes blood glucose for itself; the
+        // store resynthesizes when the body stops, not while it moves.
+        // Scales with fuel availability and saturates toward full.
+        if (Inp.Sleeping || !MovingInput)
+        {
+            double RefillPctPerHour = Inp.Sleeping
+                ? Energy.SleepGlycogenPctPerHour : Energy.AwakeGlycogenPctPerHour;
+            State.GlycogenStorePct += RefillPctPerHour * FuelFrac
+                * (1.0 - State.GlycogenStorePct / 100.0) * ElapsedWorldHours;
+            if (State.GlycogenStorePct > 100.0) State.GlycogenStorePct = 100.0;
+        }
 
         // Muscle damage decays on the world clock.
         State.EimdPct *= System.Math.Exp(-ElapsedWorldHours / Energy.EimdTauHours);
@@ -1783,7 +1796,8 @@ public static class EnergyStepExtensions
             {
                 GroupDemandPct = Group == LeadGroup ? DemandPct : 0.0;
             }
-            Energy.StepStrength(State, Group, GroupDemandPct, ElapsedWorldHours);
+            Energy.StepStrength(State, Group, GroupDemandPct, ElapsedWorldHours,
+                FuelFrac);
         }
 
         // Coupling: a group at its trigger level penalises the others' usable

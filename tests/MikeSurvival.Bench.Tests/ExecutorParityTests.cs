@@ -5,7 +5,7 @@ namespace MikeSurvival.Bench.Tests;
 
 /// <summary>The executor against the model, pinned to the timeline's own
 /// figures: four moving hours at the timeline's march pace leave the legs'
-/// strength at 70.4 and the fuel store at 35.9 — and the bench's ticks land
+/// strength at 70.4 and the fuel store at 33.6 — and the bench's ticks land
 /// on the same numbers the model produces when driven by hand.</summary>
 public class ExecutorParityTests
 {
@@ -15,8 +15,9 @@ public class ExecutorParityTests
     public void FourMarchHoursLandOnTheTimelinesOwnFigures()
     {
         // march 6.48 km/h (the timeline's 1.8 m/s, rendered 6.5), 16 kg,
-        // tick 1min, 4 h: the legs' strength 70.4 ± 0.3, glycogen 35.9 ± 0.3
-        // — the march-days.md row at 10:00 on day 1.
+        // tick 1min, 4 h: the legs' strength 70.4 ± 0.3, glycogen 33.6 ± 0.3
+        // — the march row at 10:00 on day 1. No refuel runs during movement,
+        // so the store lands below the old fed-refill figure.
         var Executor = BenchTestBase.NewExecutor("parity");
         Executor.Execute("reset");
         Executor.Execute("pack 16");
@@ -25,7 +26,7 @@ public class ExecutorParityTests
         Executor.Execute("ff 4h");
 
         Assert.InRange(Executor.Session.Body.StrengthLegsPct, 70.1, 70.7);
-        Assert.InRange(Executor.Session.Body.GlycogenStorePct, 35.6, 36.2);
+        Assert.InRange(Executor.Session.Body.GlycogenStorePct, 33.3, 33.9);
         Assert.Equal("10:00",
             PlainWords.LabelHours(Executor.Session.Clock.DayHours));
         Assert.InRange(Executor.Session.DistanceKmTotal, 25.9, 25.95);

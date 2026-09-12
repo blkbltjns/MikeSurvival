@@ -54,7 +54,7 @@ public class ExportTests
         Assert.Contains(" 6.5 |", FirstRow);
         Assert.Contains("505/819", FirstRow);
         Assert.Contains(" 70.4 |", FirstRow);
-        Assert.Contains(" 35.9 |", FirstRow);
+        Assert.Contains(" 33.6 |", FirstRow);
     }
 
     [Fact]
@@ -173,8 +173,8 @@ public class ExportTests
         Assert.Contains("asked 6.5 km/h", Lines[0]);
         Assert.Contains("pace    6.5 km/h (uncapped)", Lines[1]);
         Assert.Contains("walked so far 13.0 km", Lines[1]);
-        Assert.Contains("glycogen 67.4% — fed", Lines[2]);
-        Assert.Contains("tank ceiling 67.4%", Lines[2]);
+        Assert.Contains("glycogen 66.8% — fed", Lines[2]);
+        Assert.Contains("tank ceiling 66.8%", Lines[2]);
         Assert.Contains("legs", Lines[6]);
         Assert.Contains("505 /   819 W", Lines[6]);
         Assert.Contains("none — no group exhausted, no pace cap held",

@@ -445,7 +445,9 @@ public sealed class BenchSession
         }
         Out.AppendLine(LeftRight($"  pace    {PaceText}",
             $"walked so far {Fmt(DistanceKmTotal, "0.0")} km"));
-        string FedText = Intent.FedOn ? "fed" : "starving";
+        string FedText = !Intent.FedOn ? "starving"
+            : Intent.FedFrac < 0.999 ? $"fed at {Fmt(Intent.FedFrac, "0.##")} availability"
+            : "fed";
         Out.AppendLine(LeftRight(
             $"  fuel    glycogen {Fmt(Body.GlycogenStorePct, "0.0")}% — {FedText}",
             $"tank ceiling " +

@@ -85,8 +85,9 @@ public abstract record SimCommand
     /// <summary>Wake from sleep.</summary>
     public sealed record Wake : SimCommand;
 
-    /// <summary>The fuel gate: fed or starving.</summary>
-    public sealed record Fed(bool On) : SimCommand;
+    /// <summary>Feeding. A fraction sets continuous fuel availability
+    /// (0–1); no fraction means fully fed; the starve verb is Fed(false).</summary>
+    public sealed record Fed(bool On, double? Frac = null) : SimCommand;
 
     /// <summary>Move the clock's hour only — state untouched.</summary>
     public sealed record Clock(double DayHours) : SimCommand;

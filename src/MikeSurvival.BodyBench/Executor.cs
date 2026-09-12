@@ -308,11 +308,14 @@ public sealed class Executor
     private Report CmdFed(SimCommand.Fed F)
     {
         Session.Intent.FedOn = F.On;
+        if (F.On && F.Frac is { } Frac) Session.Intent.FedFrac = Frac;
         return new Report
         {
-            Lines = { F.On
-                ? "fed — the glycogen store refuels."
-                : "starving — the glycogen store stops refuelling." },
+            Lines = { !F.On
+                ? "starving — the glycogen store stops refuelling."
+                : F.Frac is { } Fed && Fed < 0.999
+                    ? $"fed at {Fed:0.##} availability — the glycogen store refuels at that share of the fed band."
+                    : "fed — the glycogen store refuels." },
         };
     }
 

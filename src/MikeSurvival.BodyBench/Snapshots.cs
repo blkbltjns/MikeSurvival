@@ -29,6 +29,7 @@ public static class Snapshots
         Fields["intent.ladderOn"] = Session.Intent.LadderOn ? "true" : "false";
         Fields["intent.fightOn"] = Session.Intent.FightOn ? "true" : "false";
         Fields["intent.fedOn"] = Session.Intent.FedOn ? "true" : "false";
+        Fields["intent.fedFrac"] = Dbl(Session.Intent.FedFrac);
         Fields["intent.marchingAct"] = Session.Intent.MarchingAct
             ? "true" : "false";
         return Fields;
@@ -62,6 +63,8 @@ public static class Snapshots
             LadderOn = Fields["intent.ladderOn"] == "true",
             FightOn = Fields["intent.fightOn"] == "true",
             FedOn = Fields["intent.fedOn"] == "true",
+            FedFrac = Fields.TryGetValue("intent.fedFrac", out string? Frac)
+                ? Dbl(Frac) : 1.0,
             MarchingAct = Fields["intent.marchingAct"] == "true",
         };
         Session.RestoreState(Body, Clock, Intent,

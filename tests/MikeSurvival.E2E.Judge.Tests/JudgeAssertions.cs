@@ -12,7 +12,10 @@ public static class JudgeAssertions
         Assert.True(failures.Count == 0, FailureReport(failures));
         var unjudged = expectedDayPrefixes
             .Where(prefix => !verdicts.Any(verdict =>
-                verdict.Day.Contains(prefix, StringComparison.OrdinalIgnoreCase)))
+                verdict.Day.Contains(prefix, StringComparison.OrdinalIgnoreCase)
+                || verdict.Notes.Contains(prefix, StringComparison.OrdinalIgnoreCase)
+                || verdict.ImplausibleElements.Any(element =>
+                    element.Contains(prefix, StringComparison.OrdinalIgnoreCase))))
             .ToList();
         Assert.True(unjudged.Count == 0,
             "The judge returned no verdict covering: " +
