@@ -83,7 +83,8 @@ public sealed class Body
     // --- the felt words
 
     /// <summary>The legs' graded self-report: the band word the legs'
-    /// binding constraint — the lesser of the tank and the strength — reads
+    /// binding constraint — the lesser of the tank, the strength, and the
+    /// force the descent damage leaves — reads
     /// as through the one felt table, overridden by the acute
     /// now-states — out of fuel, empty past the exhaustion threshold, a held
     /// pace cap. This is the diary's Legs column and the hiker's own answer
@@ -100,19 +101,19 @@ public sealed class Body
             if (_state.Legs.PaceCapHeld)
                 return "capped — the pace cap holds while the legs refill; " +
                        "it lifts when you stop";
-            return _state.Legs.Felt.Legs;
+            return _state.BodyNoteOf(GroupKind.Legs);
         }
     }
 
     /// <summary>The arms' body-part note: the grip's band word, read off the
     /// arms' binding constraint — the lesser of their tank and their
     /// strength — through the one felt table.</summary>
-    public string ArmsFelt => _state.Arms.BodyNote;
+    public string ArmsFelt => _state.BodyNoteOf(GroupKind.Arms);
 
     /// <summary>The trunk's body-part note: the back's band word, read off
     /// the trunk's binding constraint — the lesser of its tank and its
     /// strength — through the one felt table.</summary>
-    public string BackFelt => _state.Trunk.BodyNote;
+    public string BackFelt => _state.BodyNoteOf(GroupKind.Trunk);
 
     // --- the tick
 

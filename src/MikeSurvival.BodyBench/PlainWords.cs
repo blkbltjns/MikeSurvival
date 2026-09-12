@@ -11,10 +11,12 @@ public static class PlainWords
 {
     /// <summary>Graded capability self-report, rendered from state. The
     /// graded feel reads the legs' binding constraint — the lesser of the
-    /// tank and the strength — through the model's one strength-to-feel
+    /// tank, the strength, and the force the descent damage leaves — through
+    /// the model's one strength-to-feel
     /// translation table (<see cref="MikeSurvival.Model.MuscleGroup.FeltBands"/>):
     /// the strength carries yesterday's march, the tank carries the fuel
-    /// ceiling the last refuel left, and whichever sits lower is what the
+    /// ceiling the last refuel left, the damage carries the descent, and
+    /// whichever sits lowest is what the
     /// body feels. The acute states (out of fuel, drained
     /// past the exhaustion threshold, a held pace cap) override the graded
     /// feel: they are now-states, not cumulative ones. The composition is the

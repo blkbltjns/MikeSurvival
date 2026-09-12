@@ -231,9 +231,9 @@ public class ActTests
             StrengthTrunkPct = StrengthPct.Pct(30.0),
             StrengthLegsPct = StrengthPct.Pct(90.0),
         };
-        string arms = bodyState.Arms.BodyNote;
-        string trunk = bodyState.Trunk.BodyNote;
-        string legs = bodyState.Legs.BodyNote;
+        string arms = bodyState.BodyNoteOf(GroupKind.Arms);
+        string trunk = bodyState.BodyNoteOf(GroupKind.Trunk);
+        string legs = bodyState.BodyNoteOf(GroupKind.Legs);
 
         Assert.Contains("grip", arms);
         Assert.Contains("back", trunk);
@@ -249,8 +249,8 @@ public class ActTests
         // band, the lost strength its.
         var tired = new BodyState { ReserveLegsPct = ReservePct.Pct(20.0) };
         var weak = new BodyState { StrengthLegsPct = StrengthPct.Pct(25.0) };
-        Assert.DoesNotContain("weak", tired.Legs.BodyNote);
-        Assert.Contains("legs", weak.Legs.BodyNote);
+        Assert.DoesNotContain("weak", tired.BodyNoteOf(GroupKind.Legs));
+        Assert.Contains("legs", weak.BodyNoteOf(GroupKind.Legs));
     }
 
     // --- the one-line capability report the diary carries

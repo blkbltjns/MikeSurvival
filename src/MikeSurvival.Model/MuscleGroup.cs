@@ -351,7 +351,9 @@ internal sealed class MuscleGroup
     /// system: mid-effort the draining tank binds and the felt follows it
     /// down; after a deficit the fuel-limited ceiling the partial refuel
     /// left binds, and the felt sits on the tank while the strength is
-    /// still higher.</summary>
+    /// still higher. This is the whole read for the groups whose systems
+    /// are these two; the legs carry a third — the descent damage — and
+    /// their felt runs through <see cref="FeltOf"/>.</summary>
     public FeltBand Felt
     {
         get
@@ -362,15 +364,33 @@ internal sealed class MuscleGroup
         }
     }
 
+    /// <summary>The legs' felt band: the binding constraint across all
+    /// three of the legs' systems — the tank, the strength, and the force
+    /// the descent damage leaves (100 − EIMD). The body feels its limiting
+    /// system, whatever it is. The damage is the body's, so the state
+    /// hands the term in; the arms and trunk have no damage condition, and
+    /// their note read never touches it.</summary>
+    public FeltBand FeltOf(EimdPct EimdDamagePct)
+    {
+        double FeltPct = ReservePct.Value < StrengthPct.Value
+            ? ReservePct.Value : StrengthPct.Value;
+        double DamageForcePct = 100.0 - EimdDamagePct.Value;
+        if (DamageForcePct < FeltPct) FeltPct = DamageForcePct;
+        return FeltBandOf(StrengthPct.FromRaw(FeltPct));
+    }
+
     /// <summary>The body-part note for the group: its felt band, named with
     /// the part that owns it. The band reads the binding constraint, so a
     /// part the shared fuel ceiling holds below its strength reads the
-    /// tank's band.</summary>
-    public string BodyNote => Kind switch
+    /// tank's band. The legs' case reads their three systems through the
+    /// damage term; the arms' and trunk's cases never touch it — they have
+    /// no damage condition, and their constraint is the tank and the
+    /// strength.</summary>
+    public string BodyNoteOf(EimdPct EimdDamagePct) => Kind switch
     {
         GroupKind.Arms => Felt.Grip,
         GroupKind.Trunk => Felt.Back,
-        _ => Felt.Legs,
+        _ => FeltOf(EimdDamagePct).Legs,
     };
 
     /// <summary>The strength-to-feel translation table — the one mapping every

@@ -88,11 +88,11 @@ public class FeltBandTests
         // on strength.
         var arms = new BodyState { StrengthArmsPct = StrengthPct.Pct(100.0) };
         var trunk = new BodyState { StrengthTrunkPct = StrengthPct.Pct(80.0) };
-        Assert.Equal("fresh grip", arms.Arms.BodyNote);
-        Assert.Equal("sore back", trunk.Trunk.BodyNote);
+        Assert.Equal("fresh grip", arms.BodyNoteOf(GroupKind.Arms));
+        Assert.Equal("sore back", trunk.BodyNoteOf(GroupKind.Trunk));
         arms = new BodyState { StrengthArmsPct = StrengthPct.Pct(65.0) };
         trunk = new BodyState { StrengthTrunkPct = StrengthPct.Pct(45.0) };
-        Assert.Equal("tired grip", arms.Arms.BodyNote);
-        Assert.Equal("failing back", trunk.Trunk.BodyNote);
+        Assert.Equal("tired grip", arms.BodyNoteOf(GroupKind.Arms));
+        Assert.Equal("failing back", trunk.BodyNoteOf(GroupKind.Trunk));
     }
 }

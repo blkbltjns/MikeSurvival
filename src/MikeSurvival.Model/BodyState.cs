@@ -327,10 +327,18 @@ public sealed class BodyState
         foreach (GroupKind Group in new[] { GroupKind.Arms, GroupKind.Trunk })
         {
             if (GroupFor(Group).Felt.MinStrengthPct <= StrengthPct.Pct(0.0))
-                Parts.Add(GroupFor(Group).BodyNote);
+                Parts.Add(BodyNoteOf(Group));
         }
         return string.Join("; ", Parts);
     }
+
+    /// <summary>The group's body-part note, read off its binding constraint.
+    /// The legs' read carries their third system — the force the descent
+    /// damage leaves — because the damage is the body's; the arms and trunk
+    /// read their own two systems, and the damage term never reaches them.</summary>
+    internal string BodyNoteOf(GroupKind Group) => Group == GroupKind.Legs
+        ? Legs.BodyNoteOf(EimdPct)
+        : GroupFor(Group).BodyNoteOf(EimdPct.Zero);
 
     /// <summary>How full one group's tank can be: the fuel store's own
     /// percent, carried one-for-one into tank percent, with the legs' damage

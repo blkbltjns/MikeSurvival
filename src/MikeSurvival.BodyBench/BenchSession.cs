@@ -479,7 +479,7 @@ public sealed class BenchSession
               $"{PlainWords.Soreness(Body.EimdPct)}"
             : "none — eimd 0%";
         Out.AppendLine(LeftRight($"  damage  {DamageText}",
-            Body.Legs.BodyNote));
+            Body.BodyNoteOf(GroupKind.Legs)));
 
         Out.AppendLine();
         Out.AppendLine("  group   tank    watts/line     usable   strength   note");
@@ -492,7 +492,7 @@ public sealed class BenchSession
                 $"{Energy.GroupLineWatts[Group.Kind].Value,5:0} W   " +
                 $"{Body.UsableReservePct(Group.Kind).Value,3:0}%    " +
                 $"{Group.StrengthPct.Value,5:0}%    " +
-                Group.BodyNote));
+                Body.BodyNoteOf(Group.Kind)));
         }
 
         Out.AppendLine();

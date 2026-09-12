@@ -57,7 +57,7 @@ carries `[Unit]` and that base units carry `[BaseUnit]`.
 | Biphasic reconstitution (Ferguson 2010) | `ReserveRefillFastLegsPct`, `ReserveRefillSlowLegsPct` (and the arms and trunk pair) | Each group's deficit split 30/70 between a fast-closing share (τ ≈ 45 s) and a slow-closing share (τ ≈ 550 s) — fitted parameters reproducing the measured reconstitution points of Ferguson et al. 2010 (J Appl Physiol 108(4):866-874): 37% back at 2 min, 65% at 6 min, 86% at 15 min, a curvilinear recovery with t½ ≈ 234 s; the fit reproduces 41.6/63.6/86.4. |
 | Phosphocreatine (PCr) | (component of the fast refill) | The instant chemical reserve that rebuilds ATP without oxygen for the first seconds of all-out effort; rebuilt using oxygen within minutes. |
 | Muscle glycogen | `GlycogenStorePct` | 800 kcal of stored carbohydrate — 200 g of working-muscle glycogen — the fuel for all sustained work. The 200 g is the mid-range of a derived band: baseline concentration runs 75-102 mmol/kg wet weight (Solem, Clauss & Jensen 2025), and 12-15 kg of working muscle — an unsourced estimate — gives 156-240 g; whole-body muscle glycogen runs 300-500 g in reference reviews. Only food and sleep refill it, and only when the body has substrate. Whole-body by nature: the liver and bloodstream make fuel a shared supply, and the bonk is a whole-body, blood-sugar event. |
-| Exercise-induced muscle damage (EIMD) | `EimdPct` | Microtears and temporary force loss from eccentric (braking) work — downhill. A legs condition: the quadriceps take the braking — walking downhill raises rectus femoris activation to 310% of its level-walking value and vastus medialis to 246%, while the medial gastrocnemius falls at every downhill grade (Franz & Kram 2012) — and the damage literature measures knee-extensor loss: MVC loss runs −14% to −55% across 37 studies (Bontemps et al. 2020), with force decrements lasting up to 4-5 days before complete recovery; the model's 32 h monophasic decay is a coarse fit to that endpoint. Downhill-only accrual matches the measured markers: at matched 60% VO2max, creatine kinase is unchanged after uphill walking and +207% at 24 h after downhill (Pokora et al. 2014). Cuts the legs' ceiling and CP while present. |
+| Exercise-induced muscle damage (EIMD) | `EimdPct` | Microtears and temporary force loss from eccentric (braking) work — downhill. A legs condition: the quadriceps take the braking — walking downhill raises rectus femoris activation to 310% of its level-walking value and vastus medialis to 246%, while the medial gastrocnemius falls at every downhill grade (Franz & Kram 2012) — and the damage literature measures knee-extensor loss: MVC loss runs −14% to −55% across 37 studies (Bontemps et al. 2020), with force decrements lasting up to 4-5 days before complete recovery; the model's 32 h monophasic decay is a coarse fit to that endpoint. Downhill-only accrual matches the measured markers: at matched 60% VO2max, creatine kinase is unchanged after uphill walking and +207% at 24 h after downhill (Pokora et al. 2014). Cuts the legs' ceiling and CP while present, and joins the legs' felt binding constraint as the force the damage leaves (100 − EIMD). |
 | Eccentric loading | (described in place) | Muscle working while lengthening — braking, lowering, walking downhill. Cheap in energy, hard on fibers. |
 | Critical power (CP) | `CriticalPowerWatts` | The highest effort the body can hold indefinitely without draining reserve; ≈ 819 W for the 80 kg reference — 0.70 of the estimated VO2max-power, the model's estimate inside the published 60-80% band, not a measured power. The concept is verified: critical power is the heavy/severe boundary, with W′ spent above it (Poole et al. 2016). Scales with the strength of the working group. |
 | Sub-CP / supra-CP | (described in place) | Below critical power: sustainable, burns glycogen only. Above it: also drains the working group's reserve. |
@@ -87,7 +87,11 @@ tick's fixed order.
 Each group owns its reserve tank, its refill pools, its three strength pools,
 its exhaustion and held-pace flags, its coupling countdown, and the felt
 derivation from its binding constraint (`Felt` band, `BodyNote` part
-words). Its
+words). The binding constraint spans every system that limits the group:
+for the legs that is three systems — the tank, the strength, and the force
+the descent damage leaves (100 − EIMD); the arms and trunk carry no damage
+condition, and their constraint is the tank and the strength.
+Its
 transitions are the tick's intra-group steps: the exhaustion gate
 (`StepExhaustion`), the tank's drain against the group's own line
 (`ApplyReserveDrain`), the paired-pool refill toward the ceiling
@@ -131,8 +135,10 @@ names a group, it asks the body. The public queries:
   instrument tier's separate query: the harness and the diary name the
   refusal, the public surface answers yes or no.
 - `LegsFelt`, `ArmsFelt`, `BackFelt` — the felt words per group, read off
-  each group's binding constraint — the lesser of its tank and its strength
-  — through the one felt table. The legs' figure is
+  each group's binding constraint through the one felt table — the legs'
+  the lesser of their tank, their strength, and the force the descent
+  damage leaves; the arms' and trunk's the lesser of the tank and the
+  strength. The legs' figure is
   the graded self-report, its acute now-states overriding the band word —
   out of fuel, empty past the exhaustion threshold, a held pace cap; the
   grip and back figures are the body-part words.
@@ -563,11 +569,15 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   diary renders — the legs' graded self-report, the body-part notes, the
   sleep rows — reads the same translation table, applied mechanically
   wherever narrative is generated, and what the group feeds it is its
-  binding constraint, the lesser of its tank and its strength. The body
+  binding constraint: for the legs the lesser of the tank, the strength,
+  and the force the descent damage leaves (100 − EIMD); for the arms and
+  trunk the lesser of the tank and the strength. The body
   feels its limiting system: mid-effort the draining tank binds and the
   felt follows it down; after a deficit the fuel-limited ceiling the
   partial refuel left binds, and the felt sits on the tank while the
-  strength is still higher. The fully-fueled tank is full, so a group's
+  strength is still higher; while the descent's damage heals in the legs,
+  the damage term binds where the tank and the strength sit higher. The
+  fully-fueled tank is full, so a group's
   felt tops out on its strength: fresh strength over a full tank reads
   "fresh — could run", and mid-effort or on a fuel-limited morning the
   binding constraint carries the words down from there. The table's bands:
