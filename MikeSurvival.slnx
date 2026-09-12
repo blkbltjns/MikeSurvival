@@ -11,6 +11,7 @@
   <Folder Name="/tests/">
     <Project Path="tests/MikeSurvival.Model.Tests/MikeSurvival.Model.Tests.csproj" />
     <Project Path="tests/MikeSurvival.Bench.Tests/MikeSurvival.Bench.Tests.csproj" />
+    <Project Path="tests/MikeSurvival.E2E.Judge.Tests/MikeSurvival.E2E.Judge.Tests.csproj" />
   </Folder>
   <Folder Name="/godot/">
     <Project Path="godot/MikeSurvival.Godot.csproj" />

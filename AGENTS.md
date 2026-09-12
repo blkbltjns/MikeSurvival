@@ -47,5 +47,8 @@ Survival simulator. The agent owns the model design and the code: the body simul
 - The manual testing bench lives in `src/MikeSurvival.BodyBench` +
   `harness/MikeSurvival.BenchCli`; run with no args for the REPL or
   `run <file>` for scripts.
+- The LLM-judged end-to-end suite lives in
+  `tests/MikeSurvival.E2E.Judge.Tests`; env-gated (MIKESURVIVAL_JUDGE_*),
+  skipped when unset.
 - The training-capacity simulation suite must be rebuilt before any
   capacity-adaptation runs.

@@ -1,0 +1,67 @@
+# E2E Judge Tests — Design
+
+`tests/MikeSurvival.E2E.Judge.Tests` runs the built harness end to end and
+asks an LLM judge whether the output is physiologically plausible. The judge
+is a member of the real test suite: a substantive "not plausible" verdict
+fails the test.
+
+## Scenarios
+
+Two scenarios, one test each. Each test runs the built harness binary
+(`harness/MikeSurvival.Harness/bin/<config>/net10.0/`, built from its csproj
+first if missing) with the working directory set to a fresh temp directory,
+so the harness writes its artifacts there and nothing lands in the repo.
+The temp directory is deleted afterward.
+
+- **Diaries.** The harness runs with no arguments and regenerates
+  `artifacts/plausibility/diaries.md`. The judge reads the survivor's day
+  logs — the hill walk, the loaded training day, the two-day loaded climb,
+  and the three consecutive march days — and returns one verdict per day
+  heading. The file's own header block stays out of what the judge sees;
+  the prompt carries the criteria and the output contract.
+- **Climb day.** The harness runs with `debug-climb` and prints the climb
+  day's hourly table on stdout. The judge reads the table as one day, cut
+  to the table itself the way the diaries are cut to the day logs. The
+  prompt states what the survivor did — 20 kg pack, uphill on rock at a 15%
+  grade 06:00–10:00, an hour sitting at the summit, downhill 11:00–13:00 —
+  and explains each column in observable terms, since the table itself is
+  simulator debug output.
+
+## The judge
+
+One OpenAI-compatible chat-completions call per scenario, temperature 0.
+The criteria and the verdict schema are the plausibility panel's, per the
+diary header and the entries the panel files in
+`artifacts/plausibility/verdicts-judge-*.json`: one entry per day — `day`,
+`plausible`, `implausibleElements`, `notes` — ruling on whether a human
+could do the day at these weights, on this food, at these paces, with this
+recovery. The test asserts every day plausible and that every day heading
+was judged; a failing verdict prints the judge's reasons verbatim in the
+assertion message. Transport errors — connection failure, timeout — retry
+once; anything else is the test's result.
+
+## Configuration
+
+Three environment variables, all required; the client sends bearer auth
+and never prints a value.
+
+- `MIKESURVIVAL_JUDGE_BASEURL` — an OpenAI-compatible root, e.g.
+  `https://openrouter.ai/api/v1` or `https://api.deepseek.com`.
+- `MIKESURVIVAL_JUDGE_APIKEY`
+- `MIKESURVIVAL_JUDGE_MODEL`
+
+## Gating
+
+Both judged tests carry `[Trait("Category", "LlmJudge")]` and skip with a
+one-line message naming the missing variables when any of the three is
+unset, so the suite is green offline. The unit tests run without a
+network: the request shape against a stub handler (URL, bearer header,
+temperature 0, system/user roles), transport-retry behavior, verdict
+parsing over canned replies (clean array, JSON wrapped in prose, object
+wrapper, malformed), the skip gate itself, and the artifact cut. The judged
+tests never read a credential value beyond sending it; presence checks
+only.
+
+## Cost
+
+Two judged calls per full run of the suite, at temperature 0.

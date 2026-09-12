@@ -1,0 +1,147 @@
+using System.Net;
+using System.Net.Http.Headers;
+using System.Text;
+using System.Text.Json;
+
+namespace MikeSurvival.E2E.Judge.Tests;
+
+/// <summary>The LLM judge: one OpenAI-compatible chat-completions call per
+/// scenario, temperature 0, bearer auth. Transport errors — connection
+/// failures and timeouts — retry once; a substantive verdict, including
+/// "not plausible", comes back as-is and is the test's result.</summary>
+public sealed class JudgeClient : IDisposable
+{
+    public const int TimeoutMs = 180_000;
+
+    private readonly HttpClient _http;
+    private readonly JudgeConfig _config;
+
+    public JudgeClient(JudgeConfig config)
+        : this(config, new SocketsHttpHandler()) { }
+
+    /// <summary>The handler injection the request-shape and retry tests
+    /// use; nothing here touches the network.</summary>
+    internal JudgeClient(JudgeConfig config, HttpMessageHandler handler)
+    {
+        _config = config;
+        _http = new HttpClient(handler)
+        {
+            Timeout = TimeSpan.FromMilliseconds(TimeoutMs),
+        };
+    }
+
+    public static JudgeClient FromEnvironment() =>
+        new(JudgeConfig.FromEnvironment());
+
+    public void Dispose() => _http.Dispose();
+
+    /// <summary>One judge call over the scenario description and the
+    /// artifact text. One call per scenario; one retry on transport errors
+    /// only.</summary>
+    public async Task<IReadOnlyList<DayVerdict>> JudgeAsync(
+        string scenarioDescription, string artifactText)
+    {
+        string userContent = JudgePrompt.UserContent(
+            scenarioDescription, artifactText);
+        string reply;
+        try
+        {
+            reply = await SendOnceAsync(userContent);
+        }
+        catch (Exception e) when (IsTransportError(e))
+        {
+            reply = await SendOnceAsync(userContent);
+        }
+        return VerdictParser.Parse(reply);
+    }
+
+    /// <summary>A connection failure or a timeout — the only failures the
+    /// call retries. HTTP status failures are the protocol's, not the
+    /// transport's, and are not retried.</summary>
+    internal static bool IsTransportError(Exception e) =>
+        e is HttpRequestException
+        || (e is TaskCanceledException canceled
+            && canceled.InnerException is TimeoutException);
+
+    internal string ChatCompletionsUrl() =>
+        _config.BaseUrl.TrimEnd('/') + "/chat/completions";
+
+    private async Task<string> SendOnceAsync(string userContent)
+    {
+        var payload = new
+        {
+            model = _config.Model,
+            temperature = 0.0,
+            messages = new object[]
+            {
+                new { role = "system", content = JudgePrompt.SystemPrompt },
+                new { role = "user", content = userContent },
+            },
+        };
+        using var request = new HttpRequestMessage(
+            HttpMethod.Post, ChatCompletionsUrl());
+        request.Headers.Authorization =
+            new AuthenticationHeaderValue("Bearer", _config.ApiKey);
+        request.Content = new StringContent(
+            JsonSerializer.Serialize(payload), Encoding.UTF8,
+            "application/json");
+        HttpResponseMessage? response = null;
+        try
+        {
+            try
+            {
+                response = await _http.SendAsync(request);
+            }
+            catch (TaskCanceledException e)
+                when (e.InnerException is TimeoutException)
+            {
+                throw new HttpRequestException(
+                    $"The judge call timed out after {TimeoutMs / 1000} s.", e);
+            }
+            string body = await response.Content.ReadAsStringAsync();
+            if (!response.IsSuccessStatusCode)
+                throw new JudgeProtocolException(
+                    $"Judge HTTP {(int)response.StatusCode}: " +
+                    VerdictParser.Snippet(body));
+            return ChatReplyContent(body);
+        }
+        finally
+        {
+            response?.Dispose();
+        }
+    }
+
+    /// <summary>The reply text the judge wrote, out of the chat-completions
+    /// envelope.</summary>
+    private static string ChatReplyContent(string body)
+    {
+        JsonDocument doc;
+        try
+        {
+            doc = JsonDocument.Parse(body);
+        }
+        catch (JsonException e)
+        {
+            throw new JudgeProtocolException(
+                "Judge HTTP reply is not JSON (" + e.Message + "). Reply: " +
+                VerdictParser.Snippet(body));
+        }
+        using (doc)
+        {
+            if (!doc.RootElement.TryGetProperty("choices", out var choices)
+                || choices.ValueKind != JsonValueKind.Array
+                || choices.GetArrayLength() == 0)
+                throw new JudgeProtocolException(
+                    "Judge reply holds no choices. Reply: " +
+                    VerdictParser.Snippet(body));
+            JsonElement message = choices[0];
+            if (!message.TryGetProperty("message", out var messageEl)
+                || !messageEl.TryGetProperty("content", out var contentEl)
+                || contentEl.ValueKind != JsonValueKind.String)
+                throw new JudgeProtocolException(
+                    "Judge reply holds no message content. Reply: " +
+                    VerdictParser.Snippet(body));
+            return contentEl.GetString()!;
+        }
+    }
+}
