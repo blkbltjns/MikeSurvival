@@ -21,7 +21,6 @@ public enum DemandKind
     OneHandCarry20Kg,
     FarmersCarry25Kg,
     LoadedCarriage,
-    SoccerMatch,
     MultiDayFieldWork,
     CombatStrike,
     CombatStrikeArms,
@@ -69,15 +68,14 @@ public enum ActKind
 /// State and function names follow design/energy-system-design.md.
 ///
 /// Integration decisions:
-/// - Hydration and starvation do not slow the refill of a reserve — the
-///   pool decay rates below are the physiology; starvation's cost falls
-///   on sprint work and glycogen instead.
+/// - Starvation does not slow the refill of a reserve — the pool decay rates
+///   below are the physiology; starvation's cost falls on sprint work and
+///   glycogen instead.
 /// - Surfaces are keyed by name; an unknown name reads neutral (factor
 ///   1.0, uncapped pace).
-/// - Maximum reserve capacity is passed in (default 87, the fed ceiling).
-///   The running ceiling is derived from body state (CeilingPctFor): the
-///   glycogen store times the legs' damage multiplier, clamped to this
-///   ceiling and the bonk floor.
+/// - The running reserve ceiling is derived from body state (CeilingPctFor):
+///   the glycogen store times the legs' damage multiplier, clamped to the
+///   fed ceiling and the bonk floor.
 ///
 /// The constants surface carries typed members wherever a quantity type
 /// exists (percents, masses, powers, energies, durations); the derivation
@@ -133,22 +131,15 @@ public static class Energy
     /// 2011, Med Sci Sports Exerc 43(11):2171-9, PMID 21552161) — an
     /// absolute population value, not mass-scaled; do not derive per-kg.
     /// Tank fulls: legs 13 kJ, arms 5 kJ, trunk 2 kJ — a modelling split of
-    /// the 20 kJ whole-body point. A tank is stored as a percent of its own
-    /// full, so every group's scale runs 0 to 100 whatever its size in
-    /// joules.</summary>
+    /// the whole-body scale at its chosen 20 kJ point. A tank is stored as a
+    /// percent of its own full, so every group's scale runs 0 to 100
+    /// whatever its size in joules.</summary>
     public static readonly System.Collections.Generic.Dictionary<GroupKind, EnergyJ> TankJ = new()
     {
         [GroupKind.Legs] = EnergyJ.FromRaw(13000.0),
         [GroupKind.Arms] = EnergyJ.FromRaw(5000.0),
         [GroupKind.Trunk] = EnergyJ.FromRaw(2000.0),
     };
-
-    /// <summary>[D] The whole-body W' the three tanks divide. The tanks sum
-    /// to it by construction; 20 kJ is the chosen point inside the verified
-    /// 10-30 kJ cluster (measured 16.0 ± 4.8 kJ, Burnley, Davison &amp;
-    /// Baker 2011, PMID 21552161) — an absolute value, not mass-scaled; do
-    /// not derive per-kg.</summary>
-    public static readonly EnergyJ WholeBodyReserveJ = EnergyJ.FromRaw(20000.0);
 
     /// <summary>[D] Each group's sustainable line: effort above it drains that
     /// group's tank, effort below it lets the tank refill even while moving.
@@ -230,7 +221,6 @@ public static class Energy
         // The back extensors hold the pack upright every step. No measurement
         // covers hours of it; the value is the model's.
         [DemandKind.LoadedCarriage] = (Pct(0.0), Pct(0.0), Pct(16.0)),
-        [DemandKind.SoccerMatch] = (Pct(21.0), Pct(0.0), Pct(0.0)),
         // Set against Grenier et al. 2012's measured knee-extensor MVC loss
         // of -10.2 ± 3.6% after a 21-h simulated military mission carrying
         // 27-43 kg loads (PLoS One 7(8):e43586, PMID 22927995): 21 h at
@@ -623,14 +613,6 @@ public static class Energy
 
     /// <summary>[D] fuel ratio below which glycogen refuel = 0.</summary>
     public static readonly EnergyFrac FuelMinFrac = EnergyFrac.Frac(0.05);
-    /// <summary>[D] starved refill factor. Inert at the model
-    /// level — a starved character refills at the fed rate — and nothing
-    /// reads it.</summary>
-    public const double StarvedRefillFrac = 0.5;
-    /// <summary>[D] hydration factor bounds on refill — inert at
-    /// the model level, same as StarvedRefillFrac.</summary>
-    public static readonly HydrationFrac HydrationMinFrac = HydrationFrac.Frac(0.5);
-    public static readonly HydrationFrac HydrationMaxFrac = HydrationFrac.Frac(1.0);
 
     // --- glycogen store
     /// <summary>[D] working-muscle glycogen store (g). Baseline
@@ -1086,11 +1068,6 @@ public static class Energy
         => FuelFrac.Value > FuelMinFrac.Value
             ? RefuelScaleFrac.FromRaw((FuelFrac.Value - FuelMinFrac.Value) / (1.0 - FuelMinFrac.Value))
             : RefuelScaleFrac.Zero;
-
-    /// <summary>Hydration scales refill between 0.5 and 1.0. [D]</summary>
-    public static RefuelScaleFrac HydrationFactor(HydrationFrac HydrationLevelFrac)
-        => RefuelScaleFrac.FromRaw(HydrationMinFrac.Value
-            + (HydrationMaxFrac.Value - HydrationMinFrac.Value) * HydrationLevelFrac.Value);
 }
 
 /// <summary>The body's state, persisted per character and integrating on the
@@ -1250,8 +1227,6 @@ public sealed class BodyState
     /// cap stays on until the body next stops moving, so a fatiguing march
     /// settles at the capped pace instead of surging back with the refill.</summary>
     public bool PaceCapHeldOf(GroupKind Group) => GroupFor(Group).PaceCapHeld;
-    public void SetPaceCapHeld(GroupKind Group, bool Value)
-        => GroupFor(Group).PaceCapHeld = Value;
 
     /// <summary>Clears every group's held pace cap. The body's rest does that;
     /// a caller that stops the effort does too.</summary>
@@ -1431,7 +1406,6 @@ public sealed class SimInputs
     public GradePct GradePct { get; set; } = GradePct.Pct(0.0);
     public LoadKg LoadKg { get; set; } = LoadKg.Zero;
     public EnergyFrac EnergyFrac { get; set; } = EnergyFrac.Full;
-    public HydrationFrac HydrationLevelFrac { get; set; } = HydrationFrac.Full;
     public bool Sleeping { get; set; } = false;
     public bool Combat { get; set; } = false;
     public string Surface { get; set; } = "grass";
@@ -1445,8 +1419,6 @@ public sealed class SimInputs
     /// world clock's hour after advancing; Null -> 11.0, the circadian-
     /// neutral hour (factor exactly 1.0, no bias on critical power).</summary>
     public TodHours? TodHours { get; set; } = null;
-    /// <summary>Null -> Energy.MaxCapacityFedPct.</summary>
-    public ReservePct? MaxCapacityPct { get; set; } = null;
     /// <summary>The force demand of the act being performed, as a percent of
     /// fresh max. With <see cref="DemandPerGroupPct"/> unset, one figure is
     /// spread across the groups by their share of the watts. With it set, each

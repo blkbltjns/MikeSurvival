@@ -16,7 +16,7 @@ measure as a type. The type system has two layers:
 - **Quantity types** — `WorldHours`, `WorldSeconds`, `WorldMinutes`,
   `TodHours`, `MassKg`, `LoadKg`, `SpeedMps`, `GradePct`, `GradeFrac`,
   `PowerW`, `StrengthPct`, `DosePct`, `ReservePct`, `GlycogenPct`, `EimdPct`,
-  `DemandPct`, `RelativeDemandPct`, `EnergyFrac`, `HydrationFrac`,
+  `DemandPct`, `RelativeDemandPct`, `EnergyFrac`,
   `SlowShareFrac`, `RefuelScaleFrac`, `CapacityFrac`, `EnergyJ`. Built from
   base units or other quantities, never from raw. Signatures, fields, and
   persisted state carry these; `ReservePct` and `DemandPct` are different
@@ -77,7 +77,7 @@ carries `[Unit]` and that base units carry `[BaseUnit]`.
 ## The muscle groups
 
 The body's state is its three muscle groups — **legs**, **arms**, **trunk** —
-each a first-class object (`MuscleGroup`, read through `IMuscleGroup`). The
+each a first-class object (`MuscleGroup`). The
 composition rule: a group owns its intra-group state and the transitions over
 it; the body owns the cross-group orchestration.
 
@@ -102,9 +102,9 @@ order; no group reaches into another.
 
 Which group a group is — the identity the demand tables, the tank sizes and
 the persistence keys are written against — is `GroupKind` (legs, arms,
-trunk). Consumers read the groups at the moment of display
-(`body.Legs.ReservePct`, `body.Arms.BodyNote`); the per-group reads on
-`BodyState` route through the same objects.
+trunk). Consumers read the groups at the moment of display, through the
+per-group reads on `BodyState` and the group objects' own typed properties
+(`ReservePctOf(group)`, the group's `ReservePct`, `StrengthPct`, `BodyNote`).
 
 ## Tracked state
 
@@ -140,7 +140,7 @@ pools, and its own strength.
   deficit split 30/70 between a fast-closing share (τ ≈ 45 s;
   phosphocreatine rebuild) and a slow-closing share (τ ≈ 550 s; metabolite
   clearance), reproducing the measured biphasic refill (Ferguson 2010).
-  Refill is oxidative and independent of hydration and fuel state — starved
+  Refill is oxidative and independent of fuel state — starved
   refill from empty runs at the fed rate; the starvation penalty is on
   sprint work and glycogen, not on rest recovery.
 - **Strength (`StrengthPoolPctOf(group, pool)`)** — three
@@ -356,8 +356,7 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   longissimus 14-16%, Ellestad 2024); loaded
   carriage on the trunk 16 (the back extensors hold the pack upright every
   step; the value is the model's, since no measurement covers hours of it);
-  a soccer match 21
-  legs (Brownstein 2017); multi-day field work averages 13.9 legs, set
+  multi-day field work averages 13.9 legs, set
   against Grenier et al. 2012's measured knee-extensor MVC loss of
   −10.2 ± 3.6% after a 21-h simulated military mission carrying 27-43 kg
   (PLoS One 7(8):e43586): 21 h at this demand costs about 10 points of
@@ -491,8 +490,8 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
 - **Anchors.** 2 h at 6.5 km/h with 25 kg costs ~15% leg strength, the same
   walk unloaded no measurable force (Blacker 2013); recovery −13% acute,
   −10% at 24 h, cleared
-  by 48–72 h (Blacker 2010). A soccer match costs 14 (Brownstein 2017); a 21-h
-  mission 10 (Grenier 2012). The measured 30/60/120-s sustained-maximal
+  by 48–72 h (Blacker 2010). A 21-h mission costs 10 (Grenier 2012). The
+  measured 30/60/120-s sustained-maximal
   protocols leave one-hour low-frequency deficits of 10/20/~60; the raw
   yield prices the same 30/60/120 s of maximal work at 10/20/40 points —
   the figure a test pins — and 12×5-s
@@ -552,7 +551,7 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
 
 Signals the model needs from the shell:
 
-- Fuel level and hydration level — from the intake/matter system.
+- Fuel level — from the intake/matter system.
 - Carried mass — from an inventory system, in two parts: the pack or
   held load the locomotion cost prices, and the mass carried in one hand
   (`HandCarryKg`), which names the act — above zero the movement is a hand

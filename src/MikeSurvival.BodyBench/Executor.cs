@@ -13,9 +13,6 @@ public sealed class Report
     public bool Error;
     public bool Quit;
     public string? Path;
-
-    public static Report From(IEnumerable<string> Lines, bool Error = false)
-        => new() { Lines = Lines.ToList(), Error = Error };
 }
 
 /// <summary>The command layer's dispatcher: a typed command in, session
@@ -80,10 +77,6 @@ public sealed class Executor
         _lastLine = Trimmed;
         return Dispatch(Command!);
     }
-
-    /// <summary>Runs one typed command, for callers that already hold the
-    /// parsed command (fork, A/B, tests). Not recorded in the history.</summary>
-    public Report ExecuteCommand(SimCommand Command) => Dispatch(Command);
 
     private Report Dispatch(SimCommand Command) => Command switch
     {

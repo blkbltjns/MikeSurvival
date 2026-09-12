@@ -9,60 +9,6 @@ public enum GroupKind
     Trunk = 2,
 }
 
-/// <summary>What one muscle group reads like from outside the body: its
-/// internal state, typed, and the felt words its strength renders as. The
-/// group's transitions are the body's to call; these reads are every
-/// consumer's, taken at the moment of display.</summary>
-public interface IMuscleGroup
-{
-    /// <summary>Which group this is.</summary>
-    GroupKind Kind { get; }
-
-    /// <summary>The group's reserve tank, as a percent of its own full.</summary>
-    ReservePct ReservePct { get; }
-
-    /// <summary>The fast-closing refill pool (τ ≈ 45 s).</summary>
-    ReservePct RefillFastPct { get; }
-
-    /// <summary>The slow-closing refill pool (τ ≈ 550 s).</summary>
-    ReservePct RefillSlowPct { get; }
-
-    /// <summary>The deficit in one strength pool, in points.</summary>
-    DosePct StrengthPoolPct(StrengthPool Pool);
-
-    /// <summary>What the group can do right now: fresh max less the sum of
-    /// its three pools.</summary>
-    StrengthPct StrengthPct { get; }
-
-    /// <summary>Whether the group's tank is past the exhaustion threshold.</summary>
-    bool Exhausted { get; }
-
-    /// <summary>Whether the group's pace cap is being held past the
-    /// exhaustion flag's release.</summary>
-    bool PaceCapHeld { get; }
-
-    /// <summary>Whether the group's drained-state coupling penalty is
-    /// armed.</summary>
-    bool CouplingArmed { get; }
-
-    /// <summary>How much of the coupling countdown is left.</summary>
-    WorldMinutes CouplingTimerMin { get; }
-
-    /// <summary>Whether the group sits at a coupling trigger: its tank at
-    /// the trigger level or its strength at the trigger strength.</summary>
-    bool IsDrained { get; }
-
-    /// <summary>The group's strength band from the strength-to-feel
-    /// translation table.</summary>
-    FeltBand Felt { get; }
-
-    /// <summary>The body-part note for the group: its felt band, named with
-    /// the part that owns it — the legs, the grip, or the back. This is a
-    /// reading of strength, so it says nothing about reserve tiredness,
-    /// which is a different state.</summary>
-    string BodyNote { get; }
-}
-
 /// <summary>One band of the strength-to-feel translation table: the words
 /// the diary renders for a group at or above <see cref="MinStrengthPct"/>
 /// of fresh max and below the next band's floor. The legs' text is the
@@ -82,7 +28,7 @@ public sealed record FeltBand(StrengthPct MinStrengthPct, string Legs,
 ///
 /// Formula bodies read state through .Value and keep their arithmetic
 /// sequences verbatim, so results are bit-identical to the untyped form.</summary>
-public sealed class MuscleGroup : IMuscleGroup
+public sealed class MuscleGroup
 {
     private readonly DosePct[] _StrengthPoolPct = new DosePct[3];
 
@@ -166,7 +112,7 @@ public sealed class MuscleGroup : IMuscleGroup
     /// sleep. The deficit seeds the paired pools 30/70, the pools close on
     /// their taus, and the tank sits at the ceiling less what the pools
     /// still hold. While the group is paying for effort the pools start
-    /// over. Refill is oxidative and independent of food and water at the
+    /// over. Refill is oxidative and independent of food at the
     /// model level: a starved character refills from empty at the fed rate —
     /// the starvation penalty falls on sprint work and glycogen instead.
     /// A falling ceiling eases the tank down at 0.1 % per world-clock

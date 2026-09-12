@@ -42,16 +42,6 @@ public class LocomotionTests
     }
 
     [Fact]
-    public void HydrationScalesRefillBetweenItsBounds()
-    {
-        // Hydration is a fraction of normal, not a thirst level: 1.0 is fully
-        // hydrated and gives the full factor, 0.0 the floor, 0.5 the midpoint.
-        Assert.Equal(1.0, Energy.HydrationFactor(HydrationFrac.Frac(1.0)).Value, 6);
-        Assert.Equal(Energy.HydrationMinFrac.Value, Energy.HydrationFactor(HydrationFrac.Frac(0.0)).Value, 6);
-        Assert.Equal(0.75, Energy.HydrationFactor(HydrationFrac.Frac(0.5)).Value, 6);
-    }
-
-    [Fact]
     public void Circadian()
     {
         Assert.InRange(Energy.Circadian(TodHours.Hours(17.0)), 1.05 - 0.001, 1.05 + 0.001);
@@ -332,7 +322,6 @@ public class ReserveTests
             (Secelapsed, clock) => new SimInputs
             {
                 EnergyFrac = EnergyFrac.Frac(0.0),
-                HydrationLevelFrac = HydrationFrac.Frac(0.0),
             }, 600.0);
         Assert.InRange(bodyState.ReservePct.Value, 66.5 - 0.5, 66.5 + 0.5);
     }

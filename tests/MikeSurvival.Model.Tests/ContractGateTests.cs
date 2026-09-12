@@ -43,7 +43,6 @@ public class ContractGateTests
         "Energy.EimdCostMaxFrac",
         "Energy.RestIntensityFrac",
         "Energy.LadderMets",
-        "Energy.StarvedRefillFrac",
         "Energy.CouplingAdditionalFrac",
         "Energy.CouplingMassFrac",
         "Energy.EnduranceSpan",

@@ -41,8 +41,6 @@ public class StrengthTests
         Assert.Equal(15.0, Energy.DemandPctFor(ActClass.Hauling, DemandKind.FarmersCarry25Kg, GroupKind.Trunk).Value, 6);
         Assert.Equal(16.0, Energy.DemandPctFor(ActClass.Hauling,
             DemandKind.LoadedCarriage, GroupKind.Trunk).Value, 6);
-        Assert.Equal(21.0, Energy.DemandPctFor(ActClass.Locomotion,
-            DemandKind.SoccerMatch).Value, 6);
         Assert.Equal(13.9, Energy.DemandPctFor(ActClass.Locomotion,
             DemandKind.MultiDayFieldWork).Value, 6);
     }

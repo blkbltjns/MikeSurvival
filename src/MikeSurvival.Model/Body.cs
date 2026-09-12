@@ -1,17 +1,16 @@
 namespace MikeSurvival.Model;
 
 /// <summary>
-/// The body's behavior and projections, run over one field: the
+/// The body's behavior, run over one field: the
 /// <see cref="BodyState"/> the body owns.
 ///
 /// <see cref="BodyState"/> is the state and the persistence — the three
 /// muscle groups, the glycogen store, the damage, the aggregates, the clone
 /// and the save. This class is what the body does: <see cref="TakeStep"/> is
-/// the tick's cross-group orchestration, <see cref="Jump"/> is the body's
-/// one impulse act, and the calculated projections (the heaviest one-hand
-/// carry the arms can still hold, the cross-group coupling and the usable
-/// reserve it cuts, the groups as <see cref="IMuscleGroup"/>) read the state
-/// at the moment of asking and store nothing. The felt views are the bench's
+/// the tick's cross-group orchestration and <see cref="Jump"/> is the body's
+/// one impulse act. Reads of the body are the state's own — consumers read
+/// <see cref="BodyState"/>'s per-group reads and the groups' typed
+/// properties at the moment of display. The felt views are the bench's
 /// render functions over the primitives, so no felt report lives here.
 ///
 /// Formula bodies read state through .Value and keep their arithmetic
@@ -35,34 +34,6 @@ public sealed class Body
 
     /// <summary>The state this body runs and mutates.</summary>
     public BodyState State => _state;
-
-    // --- the groups, read at the moment of display
-
-    public IMuscleGroup Legs => _state.Legs;
-    public IMuscleGroup Arms => _state.Arms;
-    public IMuscleGroup Trunk => _state.Trunk;
-
-    /// <summary>The three groups, for iteration.</summary>
-    public System.Collections.Generic.IReadOnlyList<IMuscleGroup> Groups => _state.Groups;
-
-    // --- the calculated projections
-
-    /// <summary>The heaviest one-hand carry the arms can still hold: the
-    /// reference carry costs 45% of fresh max at 20 kg, so the mass scales with
-    /// what the arms have left.</summary>
-    public LoadKg HeaviestOneHandCarry => Energy.HeaviestOneHandCarryKg(_state);
-
-    /// <summary>How much this group's usable reserve is cut by the others being
-    /// drained: 38% for the first, scaled by the drained group's mass, half
-    /// again for each further drained group, capped at 60%. The group's own
-    /// drain does not penalise itself.</summary>
-    public CapacityFrac CouplingPenaltyFrac(GroupKind Group)
-        => _state.CouplingPenaltyFrac(Group);
-
-    /// <summary>What the group's tank can actually be used for right now: the
-    /// tank less the coupling penalty. The tank itself is not touched.</summary>
-    public ReservePct UsableReservePct(GroupKind Group)
-        => _state.UsableReservePct(Group);
 
     // --- the tick
 

@@ -1,4 +1,4 @@
-﻿using System;
+using System;
 
 namespace MikeSurvival.Model;
 
@@ -17,12 +17,12 @@ public sealed class BaseUnitAttribute : Attribute { }
 /// <summary>
 /// The typed-value architecture, two layers:
 ///
-/// BASE SI UNITS â€” Kilogram, Meter, Second. The only types whose contract
+/// BASE SI UNITS — Kilogram, Meter, Second. The only types whose contract
 /// accepts a raw number: their Create factory takes the raw literal, and
 /// Create calls appear ONLY at definition sites (scenario constants) and the
 /// parse boundary (command/JSON parsing).
 ///
-/// QUANTITY TYPES â€” constructed from base units or other quantities, never
+/// QUANTITY TYPES — constructed from base units or other quantities, never
 /// from raw. Signatures, fields, and stored state carry these; raw doubles
 /// inside the engine exist only as scoped arithmetic locals, dead-ending at
 /// typed assignments, and inside the constants surface's derivation formulas
@@ -71,21 +71,11 @@ public readonly struct WorldHours : IEquatable<WorldHours>
     public double Value { get; }
     private WorldHours(double value) => Value = value;
     internal static WorldHours FromRaw(double value) => new(value);
-    public static WorldHours From(Second realSeconds) =>
-        new(realSeconds.Value / 3600.0);
-    public static WorldHours Zero { get; } = new(0.0);
-    public WorldHours Plus(WorldHours other) => new(Value + other.Value);
     public bool Equals(WorldHours other) => Value == other.Value;
     public override bool Equals(object? o) => o is WorldHours h && Equals(h);
     public override int GetHashCode() => Value.GetHashCode();
     public static bool operator ==(WorldHours a, WorldHours b) => a.Equals(b);
     public static bool operator !=(WorldHours a, WorldHours b) => !a.Equals(b);
-    public static bool operator <(WorldHours a, WorldHours b) => a.Value < b.Value;
-    public static bool operator >(WorldHours a, WorldHours b) => a.Value > b.Value;
-    public static bool operator <=(WorldHours a, WorldHours b) => a.Value <= b.Value;
-    public static bool operator >=(WorldHours a, WorldHours b) => a.Value >= b.Value;
-    public static WorldHours operator +(WorldHours a, WorldHours b) => new(a.Value + b.Value);
-    public static WorldHours operator -(WorldHours a, WorldHours b) => new(a.Value - b.Value);
     public override string ToString() => $"{Value:0.###} h";
 }
 
@@ -96,17 +86,12 @@ public readonly struct WorldSeconds : IEquatable<WorldSeconds>
     public double Value { get; }
     private WorldSeconds(double value) => Value = value;
     internal static WorldSeconds FromRaw(double value) => new(value);
-    public static WorldSeconds From(WorldHours h) => new(h.Value * 3600.0);
     public static WorldSeconds Seconds(double worldSeconds) => new(worldSeconds);
     public bool Equals(WorldSeconds other) => Value == other.Value;
     public override bool Equals(object? o) => o is WorldSeconds s && Equals(s);
     public override int GetHashCode() => Value.GetHashCode();
     public static bool operator ==(WorldSeconds a, WorldSeconds b) => a.Equals(b);
     public static bool operator !=(WorldSeconds a, WorldSeconds b) => !a.Equals(b);
-    public static bool operator <(WorldSeconds a, WorldSeconds b) => a.Value < b.Value;
-    public static bool operator >(WorldSeconds a, WorldSeconds b) => a.Value > b.Value;
-    public static bool operator <=(WorldSeconds a, WorldSeconds b) => a.Value <= b.Value;
-    public static bool operator >=(WorldSeconds a, WorldSeconds b) => a.Value >= b.Value;
     public override string ToString() => $"{Value:0.###} s";
 }
 
@@ -117,38 +102,27 @@ public readonly struct WorldMinutes : IEquatable<WorldMinutes>
     public double Value { get; }
     private WorldMinutes(double value) => Value = value;
     internal static WorldMinutes FromRaw(double value) => new(value);
-    public static WorldMinutes From(WorldHours h) => new(h.Value * 60.0);
     public bool Equals(WorldMinutes other) => Value == other.Value;
     public override bool Equals(object? o) => o is WorldMinutes m && Equals(m);
     public override int GetHashCode() => Value.GetHashCode();
     public static bool operator ==(WorldMinutes a, WorldMinutes b) => a.Equals(b);
     public static bool operator !=(WorldMinutes a, WorldMinutes b) => !a.Equals(b);
-    public static bool operator <(WorldMinutes a, WorldMinutes b) => a.Value < b.Value;
-    public static bool operator >(WorldMinutes a, WorldMinutes b) => a.Value > b.Value;
-    public static bool operator <=(WorldMinutes a, WorldMinutes b) => a.Value <= b.Value;
-    public static bool operator >=(WorldMinutes a, WorldMinutes b) => a.Value >= b.Value;
-    public static WorldMinutes operator -(WorldMinutes a, WorldMinutes b) => new(a.Value - b.Value);
     public override string ToString() => $"{Value:0.###} min";
 }
 
-/// <summary>The in-world hour of day [0, 24) â€” a clock phase, not a duration.</summary>
+/// <summary>The in-world hour of day [0, 24) — a clock phase, not a duration.</summary>
 [Unit]
 public readonly struct TodHours : IEquatable<TodHours>
 {
     public double Value { get; }
     private TodHours(double value) => Value = value;
     internal static TodHours FromRaw(double value) => new(value);
-    public static TodHours From(Second worldSecond) => new(worldSecond.Value / 3600.0);
     public static TodHours Hours(double hours) => new(hours);
     public bool Equals(TodHours other) => Value == other.Value;
     public override bool Equals(object? o) => o is TodHours t && Equals(t);
     public override int GetHashCode() => Value.GetHashCode();
     public static bool operator ==(TodHours a, TodHours b) => a.Equals(b);
     public static bool operator !=(TodHours a, TodHours b) => !a.Equals(b);
-    public static bool operator <(TodHours a, TodHours b) => a.Value < b.Value;
-    public static bool operator >(TodHours a, TodHours b) => a.Value > b.Value;
-    public static bool operator <=(TodHours a, TodHours b) => a.Value <= b.Value;
-    public static bool operator >=(TodHours a, TodHours b) => a.Value >= b.Value;
     public override string ToString() => $"{Value:0.##} h";
 }
 
@@ -196,7 +170,6 @@ public readonly struct SpeedMps : IEquatable<SpeedMps>
     public static SpeedMps Create(Meter distance, Second time) =>
         new(distance.Value / time.Value);
     public static SpeedMps Zero { get; } = new(0.0);
-    public SpeedMps Min(SpeedMps other) => Value <= other.Value ? this : other;
     public bool Equals(SpeedMps other) => Value == other.Value;
     public override bool Equals(object? o) => o is SpeedMps s && Equals(s);
     public override int GetHashCode() => Value.GetHashCode();
@@ -204,8 +177,6 @@ public readonly struct SpeedMps : IEquatable<SpeedMps>
     public static bool operator !=(SpeedMps a, SpeedMps b) => !a.Equals(b);
     public static bool operator <(SpeedMps a, SpeedMps b) => a.Value < b.Value;
     public static bool operator >(SpeedMps a, SpeedMps b) => a.Value > b.Value;
-    public static bool operator <=(SpeedMps a, SpeedMps b) => a.Value <= b.Value;
-    public static bool operator >=(SpeedMps a, SpeedMps b) => a.Value >= b.Value;
     public override string ToString() => $"{Value:0.###} m/s";
 }
 
@@ -216,16 +187,11 @@ public readonly struct GradePct : IEquatable<GradePct>
     private GradePct(double value) => Value = value;
     internal static GradePct FromRaw(double value) => new(value);
     public static GradePct Pct(double pct) => new(pct);
-    public GradeFrac ToFrac() => GradeFrac.FromRaw(Value / 100.0);
     public bool Equals(GradePct other) => Value == other.Value;
     public override bool Equals(object? o) => o is GradePct g && Equals(g);
     public override int GetHashCode() => Value.GetHashCode();
     public static bool operator ==(GradePct a, GradePct b) => a.Equals(b);
     public static bool operator !=(GradePct a, GradePct b) => !a.Equals(b);
-    public static bool operator <(GradePct a, GradePct b) => a.Value < b.Value;
-    public static bool operator >(GradePct a, GradePct b) => a.Value > b.Value;
-    public static bool operator <=(GradePct a, GradePct b) => a.Value <= b.Value;
-    public static bool operator >=(GradePct a, GradePct b) => a.Value >= b.Value;
     public override string ToString() => $"{Value:0.#}%";
 }
 
@@ -252,17 +218,11 @@ public readonly struct PowerW : IEquatable<PowerW>
     private PowerW(double value) => Value = value;
     internal static PowerW FromRaw(double value) => new(value);
     public static PowerW Zero { get; } = new(0.0);
-    public PowerW Min(PowerW other) => Value <= other.Value ? this : other;
-    public PowerW Max(PowerW other) => Value >= other.Value ? this : other;
     public bool Equals(PowerW other) => Value == other.Value;
     public override bool Equals(object? o) => o is PowerW p && Equals(p);
     public override int GetHashCode() => Value.GetHashCode();
     public static bool operator ==(PowerW a, PowerW b) => a.Equals(b);
     public static bool operator !=(PowerW a, PowerW b) => !a.Equals(b);
-    public static bool operator <(PowerW a, PowerW b) => a.Value < b.Value;
-    public static bool operator >(PowerW a, PowerW b) => a.Value > b.Value;
-    public static bool operator <=(PowerW a, PowerW b) => a.Value <= b.Value;
-    public static bool operator >=(PowerW a, PowerW b) => a.Value >= b.Value;
     public override string ToString() => $"{Value:0.#} W";
 }
 
@@ -296,8 +256,6 @@ public readonly struct StrengthPct : IEquatable<StrengthPct>
     public override int GetHashCode() => Value.GetHashCode();
     public static bool operator ==(StrengthPct a, StrengthPct b) => a.Equals(b);
     public static bool operator !=(StrengthPct a, StrengthPct b) => !a.Equals(b);
-    public static bool operator <(StrengthPct a, StrengthPct b) => a.Value < b.Value;
-    public static bool operator >(StrengthPct a, StrengthPct b) => a.Value > b.Value;
     public static bool operator <=(StrengthPct a, StrengthPct b) => a.Value <= b.Value;
     public static bool operator >=(StrengthPct a, StrengthPct b) => a.Value >= b.Value;
     public override string ToString() => $"{Value:0.#}%";
@@ -317,10 +275,6 @@ public readonly struct DosePct : IEquatable<DosePct>
     public override int GetHashCode() => Value.GetHashCode();
     public static bool operator ==(DosePct a, DosePct b) => a.Equals(b);
     public static bool operator !=(DosePct a, DosePct b) => !a.Equals(b);
-    public static bool operator <(DosePct a, DosePct b) => a.Value < b.Value;
-    public static bool operator >(DosePct a, DosePct b) => a.Value > b.Value;
-    public static bool operator <=(DosePct a, DosePct b) => a.Value <= b.Value;
-    public static bool operator >=(DosePct a, DosePct b) => a.Value >= b.Value;
     public override string ToString() => $"{Value:0.###} pts";
 }
 
@@ -338,10 +292,6 @@ public readonly struct ReservePct : IEquatable<ReservePct>
     public override int GetHashCode() => Value.GetHashCode();
     public static bool operator ==(ReservePct a, ReservePct b) => a.Equals(b);
     public static bool operator !=(ReservePct a, ReservePct b) => !a.Equals(b);
-    public static bool operator <(ReservePct a, ReservePct b) => a.Value < b.Value;
-    public static bool operator >(ReservePct a, ReservePct b) => a.Value > b.Value;
-    public static bool operator <=(ReservePct a, ReservePct b) => a.Value <= b.Value;
-    public static bool operator >=(ReservePct a, ReservePct b) => a.Value >= b.Value;
     public override string ToString() => $"{Value:0.#}%";
 }
 
@@ -358,8 +308,6 @@ public readonly struct GlycogenPct : IEquatable<GlycogenPct>
     public override int GetHashCode() => Value.GetHashCode();
     public static bool operator ==(GlycogenPct a, GlycogenPct b) => a.Equals(b);
     public static bool operator !=(GlycogenPct a, GlycogenPct b) => !a.Equals(b);
-    public static bool operator <(GlycogenPct a, GlycogenPct b) => a.Value < b.Value;
-    public static bool operator >(GlycogenPct a, GlycogenPct b) => a.Value > b.Value;
     public static bool operator <=(GlycogenPct a, GlycogenPct b) => a.Value <= b.Value;
     public static bool operator >=(GlycogenPct a, GlycogenPct b) => a.Value >= b.Value;
     public override string ToString() => $"{Value:0.#}%";
@@ -379,10 +327,6 @@ public readonly struct EimdPct : IEquatable<EimdPct>
     public override int GetHashCode() => Value.GetHashCode();
     public static bool operator ==(EimdPct a, EimdPct b) => a.Equals(b);
     public static bool operator !=(EimdPct a, EimdPct b) => !a.Equals(b);
-    public static bool operator <(EimdPct a, EimdPct b) => a.Value < b.Value;
-    public static bool operator >(EimdPct a, EimdPct b) => a.Value > b.Value;
-    public static bool operator <=(EimdPct a, EimdPct b) => a.Value <= b.Value;
-    public static bool operator >=(EimdPct a, EimdPct b) => a.Value >= b.Value;
     public override string ToString() => $"{Value:0.#}%";
 }
 
@@ -400,15 +344,11 @@ public readonly struct DemandPct : IEquatable<DemandPct>
     public override int GetHashCode() => Value.GetHashCode();
     public static bool operator ==(DemandPct a, DemandPct b) => a.Equals(b);
     public static bool operator !=(DemandPct a, DemandPct b) => !a.Equals(b);
-    public static bool operator <(DemandPct a, DemandPct b) => a.Value < b.Value;
-    public static bool operator >(DemandPct a, DemandPct b) => a.Value > b.Value;
-    public static bool operator <=(DemandPct a, DemandPct b) => a.Value <= b.Value;
-    public static bool operator >=(DemandPct a, DemandPct b) => a.Value >= b.Value;
     public override string ToString() => $"{Value:0.#}%";
 }
 
 /// <summary>A demand read against the group's CURRENT capacity, not its fresh
-/// max â€” a different scale from <see cref="DemandPct"/>; mixing them is the
+/// max — a different scale from <see cref="DemandPct"/>; mixing them is the
 /// classic error this type prevents.</summary>
 [Unit]
 public readonly struct RelativeDemandPct : IEquatable<RelativeDemandPct>
@@ -441,26 +381,6 @@ public readonly struct EnergyFrac : IEquatable<EnergyFrac>
     public override int GetHashCode() => Value.GetHashCode();
     public static bool operator ==(EnergyFrac a, EnergyFrac b) => a.Equals(b);
     public static bool operator !=(EnergyFrac a, EnergyFrac b) => !a.Equals(b);
-    public static bool operator <(EnergyFrac a, EnergyFrac b) => a.Value < b.Value;
-    public static bool operator >(EnergyFrac a, EnergyFrac b) => a.Value > b.Value;
-    public static bool operator <=(EnergyFrac a, EnergyFrac b) => a.Value <= b.Value;
-    public static bool operator >=(EnergyFrac a, EnergyFrac b) => a.Value >= b.Value;
-    public override string ToString() => $"{Value:0.##}";
-}
-
-[Unit]
-public readonly struct HydrationFrac : IEquatable<HydrationFrac>
-{
-    public double Value { get; }
-    private HydrationFrac(double value) => Value = value;
-    internal static HydrationFrac FromRaw(double value) => new(value);
-    public static HydrationFrac Frac(double frac) => new(frac);
-    public static HydrationFrac Full { get; } = new(1.0);
-    public bool Equals(HydrationFrac other) => Value == other.Value;
-    public override bool Equals(object? o) => o is HydrationFrac h && Equals(h);
-    public override int GetHashCode() => Value.GetHashCode();
-    public static bool operator ==(HydrationFrac a, HydrationFrac b) => a.Equals(b);
-    public static bool operator !=(HydrationFrac a, HydrationFrac b) => !a.Equals(b);
     public override string ToString() => $"{Value:0.##}";
 }
 
@@ -498,7 +418,7 @@ public readonly struct RefuelScaleFrac : IEquatable<RefuelScaleFrac>
     public override string ToString() => $"{Value:0.###}";
 }
 
-/// <summary>A fraction of capacity â€” usable capacity after coupling, the
+/// <summary>A fraction of capacity — usable capacity after coupling, the
 /// coupling penalty itself, the endurance floor.</summary>
 [Unit]
 public readonly struct CapacityFrac : IEquatable<CapacityFrac>
@@ -507,7 +427,6 @@ public readonly struct CapacityFrac : IEquatable<CapacityFrac>
     private CapacityFrac(double value) => Value = value;
     internal static CapacityFrac FromRaw(double value) => new(value);
     public static CapacityFrac Frac(double frac) => new(frac);
-    public CapacityFrac Complement() => new(1.0 - Value);
     public bool Equals(CapacityFrac other) => Value == other.Value;
     public override bool Equals(object? o) => o is CapacityFrac c && Equals(c);
     public override int GetHashCode() => Value.GetHashCode();

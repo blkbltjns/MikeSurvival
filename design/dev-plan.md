@@ -25,7 +25,7 @@ units (`Kilogram`, `Meter`, `Second`) whose `Create` factories are the only
 raw entry points, marked `[Unit]` and `[BaseUnit]` and enforced by a
 contract-gate test that fails on any bare `System.Double` in the model's
 public or internal surface. The body's state is its three muscle-group
-objects (`MuscleGroup`, read through `IMuscleGroup`): a group owns its
+objects (`MuscleGroup`): a group owns its
 intra-group state and transitions — tank, refill pools, strength pools,
 exhaustion and pace-cap flags, coupling countdown, and the felt derivation
 from its own strength — while the body owns the cross-group orchestration:
@@ -43,13 +43,13 @@ and two readers holding different copies disagree about the same body.
 Correct — read the source at display time:
 
 ```csharp
-hud.Legs = body.Legs.Felt.Legs;
+hud.Legs = bodyState.Legs.Felt.Legs;
 ```
 
 Incorrect — store a projection and refer to it:
 
 ```csharp
-var felt = body.Legs.Felt.Legs;   // a copy the body no longer updates
+var felt = bodyState.Legs.Felt.Legs;   // a copy the body no longer updates
 hud.Legs = felt;   // true when taken, wrong the next tick
 ```
 

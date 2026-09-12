@@ -242,7 +242,7 @@ static void Reset(Body body, WorldClock worldClock, double Hourstod)
 
 static double RunMove(Body body, WorldClock worldClock,
     double SpeedMps, double GradePct, string surface, double LoadKg,
-    EnergyFrac FuelFrac, int runSeconds, DemandPct DemandPct = default,
+    EnergyFrac FuelFrac, int runSeconds,
     (DemandPct Legs, DemandPct Arms, DemandPct Trunk)? DemandPerGroupPct = null,
     double HandCarryKg = 0.0)
 {
@@ -257,7 +257,6 @@ static double RunMove(Body body, WorldClock worldClock,
             Surface = surface,
             LoadKg = MikeSurvival.Model.LoadKg.From(Kilogram.Create(LoadKg)),
             EnergyFrac = FuelFrac,
-            DemandPct = DemandPct,
             DemandPerGroupPct = DemandPerGroupPct,
             HandCarryKg = MikeSurvival.Model.LoadKg.From(Kilogram.Create(HandCarryKg)),
         };
@@ -290,7 +289,6 @@ static double MoveWholeHours(Body body, WorldClock worldClock,
     StringBuilder diary, double Hoursstart, double Hoursend, double SpeedMps,
     double GradePct, string surface, double LoadKg, EnergyFrac FuelFrac,
     string food = "—",
-    DemandPct DemandPct = default,
     (DemandPct Legs, DemandPct Arms, DemandPct Trunk)? DemandPerGroupPct = null,
     double HandCarryKg = 0.0)
 {
@@ -308,7 +306,7 @@ static double MoveWholeHours(Body body, WorldClock worldClock,
         // The hour's own distance, not a running total: the column says
         // Distance and a judge reads pace against it.
         double HourKm = RunMove(body, worldClock, SpeedMps, GradePct,
-            surface, LoadKg, FuelFrac, 3600, DemandPct, DemandPerGroupPct,
+            surface, LoadKg, FuelFrac, 3600, DemandPerGroupPct,
             HandCarryKg);
         DistanceKm += HourKm;
         // Capability rendered from the end-of-hour state: what the character

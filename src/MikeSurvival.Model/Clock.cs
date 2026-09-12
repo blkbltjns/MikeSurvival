@@ -20,10 +20,6 @@ public sealed class WorldClock
     /// <summary>The in-world hour [0, 24).</summary>
     public TodHours DayHours { get; set; } = TodHours.Hours(6.0);
 
-    public WorldClock()
-    {
-    }
-
     public WorldClock(TodHours DayHour)
     {
         DayHours = DayHour;
