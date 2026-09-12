@@ -49,7 +49,7 @@ public class StrengthTests
             DemandKind.LoadedCarriage, MuscleGroup.Trunk), 6);
         Assert.Equal(21.0, Energy.DemandPctFor(ActClass.Locomotion,
             DemandKind.SoccerMatch), 6);
-        Assert.Equal(14.4, Energy.DemandPctFor(ActClass.Locomotion,
+        Assert.Equal(13.9, Energy.DemandPctFor(ActClass.Locomotion,
             DemandKind.MultiDayFieldWork), 6);
         Assert.Equal(23.0, Energy.DemandPctFor(ActClass.Hauling,
             DemandKind.ChoppingAndDigging, MuscleGroup.Arms), 6);
@@ -336,6 +336,25 @@ public class StrengthTests
         Assert.InRange(100.0 - bodyState.StrengthLegsPct, 2.0, 3.0);
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(), 24 * 3600.0);
         Assert.InRange(100.0 - bodyState.StrengthLegsPct, 0.0, 2.0);
+    }
+
+    [Fact]
+    public void AFieldWorkDayCostsTheGrenierAnchor()
+    {
+        // Grenier 2012 measured -10% strength over a 21-h field mission. The
+        // multi-day field work row is set so 21 h at its demand costs about
+        // that: the table pins the demand itself, this pins the deficit the
+        // loss law produces from it over the published protocol.
+        var bodyState = new BodyState();
+        var worldClock = new WorldClock(6.0);
+        double demand = Energy.DemandPctFor(ActClass.Locomotion,
+            DemandKind.MultiDayFieldWork);
+        ScenarioRunner.Run(bodyState, worldClock,
+            (secElapsed, clock) => new SimInputs
+            {
+                DemandPerGroupPct = (demand, 0.0, 0.0),
+            }, 21 * 3600.0);
+        Assert.InRange(100.0 - bodyState.StrengthLegsPct, 9.0, 11.0);
     }
 
     [Fact]

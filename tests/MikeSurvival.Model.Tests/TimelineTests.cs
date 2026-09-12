@@ -17,7 +17,7 @@ public class TimelineTests
         "artifacts", "timeline", "march-days.md");
 
     private sealed record Sample(string Time, string Doing, double SpeedKmh,
-        double GlycogenPct, double CeilingPct, string LegsLoad)
+        double GlycogenPct, double CeilingPct, string LegsLoad, string ArmsLoad)
     {
         /// <summary>Whether the legs were drawing on their tank: the load column
         /// marks a line the group went over.</summary>
@@ -36,7 +36,8 @@ public class TimelineTests
                     double.Parse(cells[2].Trim(), CultureInfo.InvariantCulture),
                     double.Parse(cells[3].Trim(), CultureInfo.InvariantCulture),
                     double.Parse(cells[4].Trim(), CultureInfo.InvariantCulture),
-                    cells[7].Trim());
+                    cells[7].Trim(),
+                    cells[9].Trim());
             })
             .ToList();
 
@@ -119,5 +120,45 @@ public class TimelineTests
             samples[8].LegsLoad.Split('/')[0], CultureInfo.InvariantCulture), 1);
         Assert.True(samples[8].CeilingPct < 87.0,
             "The tanks should be pressed to a falling ceiling, not left full.");
+    }
+
+    [Fact]
+    public void TheWaterRunHourCarriesItsOwnLoad()
+    {
+        // 11:00–12:00 each day hauls the 20 kg water can one-handed: the row
+        // reads as carrying, at the can's 4 km/h, with the arms' share of the
+        // work in their own load column instead of a zero.
+        var samples = Samples();
+        Sample carrying = samples[21];
+        Assert.Equal("11:15", carrying.Time);
+        Assert.Equal("carrying", carrying.Doing);
+        Assert.InRange(carrying.SpeedKmh, 3.5, 4.1);
+        double armsWatts = double.Parse(
+            carrying.ArmsLoad.Split('/')[0], CultureInfo.InvariantCulture);
+        Assert.True(armsWatts > 5.0,
+            $"The arms' load column read {armsWatts:0} W during the water run.");
+    }
+
+    [Fact]
+    public void MarchDayTwoCapHoldsThroughTheMorning()
+    {
+        // Day 2 latches the gate partway into the march and then settles: the
+        // pace fades below half the asked 6.5 and stays there, and the capped
+        // column stays on through the last march hour instead of flickering.
+        // The pace samples also never fall below a walking crawl and then jump
+        // back up inside the settled phase — the old limit cycle's signature.
+        var samples = Samples();
+        var day2 = samples.Skip(98).Take(20).ToList();   // day 2, 06:00–10:45
+        Sample lastMarchHour = day2.First(sample =>
+            sample.Time == "09:00");
+        Assert.InRange(lastMarchHour.SpeedKmh, 1.0, 4.0);
+        double settledMin = day2.Where(sample =>
+            sample.Time.CompareTo("08:30") >= 0 && sample.Time.CompareTo("10:00") <= 0)
+            .Min(sample => sample.SpeedKmh);
+        double settledMax = day2.Where(sample =>
+            sample.Time.CompareTo("08:30") >= 0 && sample.Time.CompareTo("10:00") <= 0)
+            .Max(sample => sample.SpeedKmh);
+        Assert.True(settledMax - settledMin < 1.5,
+            $"The settled pace swung {settledMin:0.0}–{settledMax:0.0} km/h; the cap is cycling.");
     }
 }

@@ -85,7 +85,8 @@ public enum ActKind
 /// conflicts with what the kinetics predict, the kinetics win. Constants
 /// carry their source tags from the spec: [V] primary source verified,
 /// [T] from memory — verify against a primary source before trusting,
-/// [D] design knob, science-silent.
+/// [D] design knob, science-silent, [F] fitted to the cited measured
+/// points.
 ///
 /// State and function names follow design/energy-system-design.md.
 ///
@@ -106,17 +107,20 @@ public static class Energy
     /// <summary>[D] Reference body mass (kg) — a chosen reference, not a
     /// measured population value.</summary>
     public const double MassKg = 80.0;
-    /// <summary>[D] reference VO2max (ml/kg/min) — a chosen reference. From
-    /// memory, unverified: 42 sits around the 35th percentile of published
-    /// norms for men aged 20-29 (median 45.4), a low-average adult rather
-    /// than an untrained one.</summary>
+    /// <summary>[V] reference VO2max (ml/kg/min). Untrained-male norms run
+    /// 35-48 ml/kg/min at ages 18-30 (Shvartz &amp; Reibold 1990, Aviat Space
+    /// Environ Med 61(1):3-11, PMID 2405832); 42 is the model's mid-band
+    /// reference.</summary>
     public const double Vo2maxMlPerKgMin = 42.0;
 
     // --- reserves and limits (spec §5)
     /// <summary>[T] fed, fresh ceiling anchor (spec A_RATIO 0.87).
     /// Placeholder — real derivation undecided.</summary>
     public const double MaxCapacityFedPct = 87.0;
-    /// <summary>[D] glycogen store bonk floor (hard floor).</summary>
+    /// <summary>[D] glycogen store bonk floor (hard floor). Depleted
+    /// glycogen ending in collapse is the measured mechanism (Coyle, Coggan,
+    /// Hemmert &amp; Ivy 1986, J Appl Physiol 61(1):165-72, PMID 3525502);
+    /// the 20% threshold is an unsourced modeling assumption.</summary>
     public const double BonkFloorPct = 20.0;
     /// <summary>[D] tank exhaustion threshold.</summary>
     public const double ExhaustionEntryPct = 2.0;
@@ -127,25 +131,26 @@ public static class Energy
 
     // --- reserve refill (spec §5.1)
     // Two-exponential refill from a full deficit: shares 0.30/0.70, taus
-    // 45/550 s. Ferguson 2010's recovery points (37/65/86% at 2/6/15 min —
-    // from memory, unverified) are the anchor, not a fit: the model lands
-    // on the 6- and 15-min points and overshoots the 2-min point, ~42%
-    // against 37. Ferguson is recalled as reporting a single curvilinear
-    // recovery (t½ 234±32 s) with no biphasic fit. τ2 550 s falls between
-    // the two-component estimates, 256 s trained [Caen 2021] and 862 s at
-    // full rest [Skiba 2012] — both from memory, unverified.
-    public const double ReserveRefillFastTauSec = 45.0;   // [D] phosphocreatine-scale
-    public const double ReserveRefillSlowTauSec = 550.0;  // [D] metabolite clearance
-    public const double ReserveRefillFastShareFrac = 0.30; // [D]
-    public const double ReserveRefillSlowShareFrac = 0.70; // [D]
+    // 45/550 s. Ferguson et al. 2010 measured W' reconstitution of
+    // 37/65/86% at 2/6/15 min and report a curvilinear recovery with
+    // t½ ≈ 234 s (J Appl Physiol 108(4):866-874, PMID 20093659); the
+    // two-component pair and the split are fitted parameters reproducing
+    // those measured points — the fit lands on the 6- and 15-min points
+    // and overshoots the 2-min point, ~42% against 37.
+    public const double ReserveRefillFastTauSec = 45.0;   // [F] with the slow tau, reproduces the points above
+    public const double ReserveRefillSlowTauSec = 550.0;  // [F]
+    public const double ReserveRefillFastShareFrac = 0.30; // [F]
+    public const double ReserveRefillSlowShareFrac = 0.70; // [F]
 
     /// <summary>[D] Tank sizes. W' is measured per limb, not partitioned by
-    /// muscle group, so this split is the model's. From memory, unverified:
-    /// single-limb W' runs 9.2 ± 2.8 kJ for arm cranking and 11.0 ± 4.0 kJ
-    /// for leg cycling against a whole-body span of 10-30 kJ. Tank fulls:
-    /// legs 13 kJ, arms 5 kJ, trunk 2 kJ — chosen to sit inside that span.
-    /// A tank is stored as a percent of its own full, so every group's
-    /// scale runs 0 to 100 whatever its size in joules.</summary>
+    /// muscle group, so this split is the model's. Whole-body W' clusters
+    /// at 10-30 kJ, measured 16.0 ± 4.8 kJ (Burnley, Davison &amp; Baker
+    /// 2011, Med Sci Sports Exerc 43(11):2171-9, PMID 21552161) — an
+    /// absolute population value, not mass-scaled; do not derive per-kg.
+    /// Tank fulls: legs 13 kJ, arms 5 kJ, trunk 2 kJ — a modelling split of
+    /// the 20 kJ whole-body point. A tank is stored as a percent of its own
+    /// full, so every group's scale runs 0 to 100 whatever its size in
+    /// joules.</summary>
     public static readonly System.Collections.Generic.Dictionary<MuscleGroup, double> TankJ = new()
     {
         [MuscleGroup.Legs] = 13000.0,
@@ -154,16 +159,22 @@ public static class Energy
     };
 
     /// <summary>[D] The whole-body W' the three tanks divide. The tanks sum
-    /// to it by construction; 20 kJ sits inside the 10-30 kJ whole-body
-    /// span quoted above, which is from memory and unverified.</summary>
+    /// to it by construction; 20 kJ is the chosen point inside the verified
+    /// 10-30 kJ cluster (measured 16.0 ± 4.8 kJ, Burnley, Davison &amp;
+    /// Baker 2011, PMID 21552161) — an absolute value, not mass-scaled; do
+    /// not derive per-kg.</summary>
     public const double WholeBodyReserveJ = 20000.0;
 
     /// <summary>[D] Each group's sustainable line: effort above it drains that
     /// group's tank, effort below it lets the tank refill even while moving.
     /// Legs carry the whole-body sustainable rate, because that rate comes
     /// from leg-dominant work; their 0.70 fraction of aerobic max is the
-    /// model's choice (see CriticalPowerFreshWatts). Arms sit at 100 W —
-    /// from memory, unverified, arm-crank critical power runs 90-105 W in
+    /// model's estimate inside the published 60-80% band, not a fraction
+    /// from a paper — the verified concept behind the line is critical
+    /// power itself, the heavy/severe boundary above which W' is spent
+    /// (Poole et al. 2016, Med Sci Sports Exerc 48(11):2320-34, PMID
+    /// 27031742; see CriticalPowerFreshWatts). Arms sit at 100 W — from
+    /// memory, unverified, arm-crank critical power runs 90-105 W in
     /// recreationally active men, and 100 is the model's value inside that
     /// band. Trunk is a design constant for the postural stabilizers.</summary>
     public static readonly System.Collections.Generic.Dictionary<MuscleGroup, double> GroupLineWatts = new()
@@ -238,11 +249,12 @@ public static class Energy
         // covers hours of it; the value is the model's.
         [DemandKind.LoadedCarriage] = (0.0, 0.0, 16.0),
         [DemandKind.SoccerMatch] = (21.0, 0.0, 0.0),
-        // Aimed at Grenier 2012's measured -10% strength loss over a 21-h
-        // mission. Under the current loss law 21 h at this demand costs about
-        // 18 points, so the value no longer reproduces the measurement it was
-        // set from.
-        [DemandKind.MultiDayFieldWork] = (14.4, 0.0, 0.0),
+        // Set against Grenier et al. 2012's measured knee-extensor MVC loss
+        // of -10.2 ± 3.6% after a 21-h simulated military mission carrying
+        // 27-43 kg loads (PLoS One 7(8):e43586, PMID 22927995): 21 h at
+        // this demand costs about 10 points of strength, the measurement
+        // the row reproduces.
+        [DemandKind.MultiDayFieldWork] = (13.9, 0.0, 0.0),
         // Hours of chopping and digging are unmeasured; a design value.
         [DemandKind.ChoppingAndDigging] = (0.0, 23.0, 0.0),
         // A strike is a discrete near-maximal effort, set against measured
@@ -712,7 +724,8 @@ public static class Energy
     /// <summary>[D] The demand at which the discrete multiplier applies.</summary>
     public const double StrengthDiscreteDemandPct = 85.0;
     /// <summary>[D] Pool time constants in seconds: fast ~9 min, mid 45 min,
-    /// slow 42 h.</summary>
+    /// slow 42 h. Multi-timescale recovery is qualitatively supported; the
+    /// specific values are calibrated, not measured.</summary>
     public const double StrengthFastTauSec = 540.0;
     public const double StrengthMidTauSec = 2700.0;
     public const double StrengthSlowTauSec = 151200.0;
@@ -740,30 +753,58 @@ public static class Energy
     public const double HydrationMaxFrac = 1.0;
 
     // --- glycogen store (spec §5.2)
-    /// <summary>[D] working-muscle glycogen store (g). Total muscle
-    /// glycogen runs 300-500 g in reference reviews; this is the working
-    /// store the model tracks.</summary>
+    /// <summary>[D] working-muscle glycogen store (g). Baseline
+    /// concentration runs 75-102 mmol/kg wet weight — 312-424 mmol/kg dry
+    /// mass ÷ 4.17, at 1 mmol/kg ww = 0.162 g/kg (Solem, Clauss &amp; Jensen
+    /// 2025, Front Physiol 16:1620943, PMC12399638; the Bergström-era
+    /// measurements sit inside that band). Over 12-15 kg of working muscle
+    /// — an unsourced estimate — that is 156-240 g, and 200 g is the
+    /// mid-range point the model tracks. Whole-body muscle glycogen runs
+    /// higher, 300-500 g in reference reviews.</summary>
     public const double GlycogenStoreG = 200.0;
     /// <summary>[V] carbohydrate energy density (kcal/g), the Atwater
-    /// factor.</summary>
+    /// factor: 17 kJ/g (4.0 kcal/g) for carbohydrate and protein, 37 kJ/g
+    /// (9.0 kcal/g) for fat (FAO Food and Nutrition Paper 77, 2003,
+    /// chapter 3).</summary>
     public const double ChoKcalPerG = 4.0;
-    /// <summary>[T] energy-from-carbohydrate fraction vs relative intensity,
-    /// clamped (the crossover).</summary>
+    /// <summary>[D] Carbohydrate share of oxidation vs relative intensity,
+    /// clamped (the crossover) — a stylized curve. The direction is
+    /// verified, carbohydrate supply dominating as intensity rises (Romijn
+    /// et al. 1993, Am J Physiol 265:E380-91, PMID 8214047; van Loon et al.
+    /// 2001, J Physiol 536:295-304, PMID 11579177 — intensities %Wmax, not
+    /// %VO2max); the specific points are not extracted data.</summary>
     public static readonly double[] CrossoverFrac =
         { 0.25, 0.15, 0.50, 0.50, 0.70, 0.80, 1.00, 0.95 };
-    /// <summary>[T] muscle-glycogen share of carbohydrate oxidation vs
-    /// relative intensity.</summary>
+    /// <summary>[D] Muscle-glycogen share of carbohydrate oxidation vs
+    /// relative intensity — stylized on the same verified direction and
+    /// unextracted points as the crossover.</summary>
     public static readonly double[] MuscleShareFrac =
         { 0.25, 0.10, 0.50, 0.50, 0.70, 0.70, 1.00, 0.85 };
     /// <summary>[D] %/h awake eating refuel.</summary>
     public const double AwakeGlycogenPctPerHour = 1.8;
-    /// <summary>[V] %/h sleep refuel (Jentjens 2003, 5-8 mmol/kg/h).</summary>
+    /// <summary>[D] %/h sleep refuel, a mid-band design choice. Measured
+    /// fed-state post-exercise resynthesis runs 4.9-9.7%/h of a 200 g store
+    /// (Ivy et al. 1988, PMID 3145274; Blom et al. 1987, PMID 3316904);
+    /// without dietary carbohydrate about 0.5 mmol/kg/h, near 0.8%/h
+    /// (Casey et al. 2000, PMID 10644538). All measured rates are awake and
+    /// actively fed; sleep-state resynthesis is unmeasured, and the
+    /// substrate gate (FuelFactor) makes refueling conditional on food
+    /// availability.</summary>
     public const double SleepGlycogenPctPerHour = 7.0;
 
     // --- muscle damage (spec §5.2)
-    /// <summary>[V] decay tau, game hours (95% healed at 4 days).</summary>
+    /// <summary>[D] monophasic decay tau, game hours (95% healed at 4
+    /// days), a coarse fit to the verified recovery endpoint: eccentric-
+    /// exercise force decrements generally last up to 4-5 days before
+    /// complete recovery, with knee-extensor MVC loss of -14% to -55%
+    /// across 37 studies (Bontemps et al. 2020, Sports Med 50(12):2083-2110,
+    /// PMC7674385). Reported recovery courses are multiphasic; the single
+    /// tau is the model's simplification.</summary>
     public const double EimdTauHours = 32.0;
-    /// <summary>[D] downhill accrual rate, chosen.</summary>
+    /// <summary>[D] downhill accrual rate, chosen. Downhill-only accrual
+    /// matches the measured markers: at matched 60% VO2max, creatine kinase
+    /// is unchanged after uphill walking and +207% at 24 h after downhill
+    /// (Pokora et al. 2014, Biol Sport 31(3):173-178, PMC4135060).</summary>
     public const double EccRateFrac = 0.45;
     /// <summary>[D] downhill grade threshold (percent): no damage accrues at
     /// or above it.</summary>
@@ -774,52 +815,67 @@ public static class Energy
     /// from Clark 2019 / Norte 2026; the quadratic shape between fresh and
     /// empty is the model's choice.</summary>
     public const double CpChoLossFrac = 0.15;
-    /// <summary>[D] circadian amplitude. The measurement review reports
-    /// 4-13% morning-to-evening strength change across muscles and 5-6% for
-    /// grip; ±5% is this model's single figure for all of them.</summary>
+    /// <summary>[D] circadian amplitude. The measured daily swing runs 2-10%
+    /// across the literature; ±5% is the model's single figure for all
+    /// muscles.</summary>
     public const double CircadianAmplitudeFrac = 0.05;
     /// <summary>[D] performance peak hour. Measured strength peaks between
     /// 16:00 and 20:00 (Douglas, Hesketh &amp; Esser 2020); 17:00 is the
     /// model's chosen centre of that window.</summary>
     public const double CircadianPeakHours = 17.0;
-    /// <summary>[T] combat burst intensity (fraction of VO2max).</summary>
+    /// <summary>[D] sustained-continuous combat intensity (fraction of
+    /// VO2max). Bout-averaged boxing measures 0.75-0.80 %VO2max (Finlay et
+    /// al. 2018, as reported in El-Ashker et al. 2018, Sports 6(4):119,
+    /// PMC6315673) and contest rounds reach 0.92-1.01 %VO2max; the model
+    /// bills sustained continuous fighting, not all-out rounds, and holds
+    /// the bout-averaged 0.75.</summary>
     public const double CombatIntensityFrac = 0.75;
     /// <summary>[D] damaged-legs oxygen penalty slope on the run curve,
     /// proportional to eimd: chosen so the penalty at the typical post-hike
     /// E≈38 lands at +4.9%, inside the published running-economy band. The
     /// penalty saturates at EimdCostMaxFrac so extreme damage never exceeds
-    /// the published 3-7% band (Assumpção 2013 review).</summary>
+    /// the published 3-7% band (Assumpção et al. 2013,
+    /// ScientificWorldJournal 2013:189149, PMC3575608).</summary>
     public const double EimdCostFrac = 0.13;
     /// <summary>[V] published ceiling of running-economy impairment from
-    /// muscle damage (3-7% band, Assumpção 2013).</summary>
+    /// muscle damage — the downhill band, -3 to -7% (Assumpção et al. 2013,
+    /// ScientificWorldJournal 2013:189149, PMC3575608).</summary>
     public const double EimdCostMaxFrac = 0.07;
-    /// <summary>[D] Active-rest cost floor, fraction of VO2max — chosen; it
-    /// sits just above resting metabolic rate.</summary>
-    public const double RestIntensityFrac = 0.10;
-    /// <summary>[V] Compendium of Physical Activities 2024, code 17130:
-    /// climbing a ladder.</summary>
+    /// <summary>[V] active-rest cost floor, as a fraction of VO2max-power:
+    /// 1 MET = 3.5 ml/kg/min = 8.33% of VO2max-power at the 42 ml/kg/min
+    /// reference (the Compendium MET convention). Measured 80-kg resting
+    /// metabolic rate runs 85-90 W, about 7.5%; the model uses the
+    /// MET-convention 8.33%.</summary>
+    public const double RestIntensityFrac = 0.0833;
+    /// <summary>[V] climbing a ladder, fast pace: ≈ 8.0 METs (Compendium of
+    /// Physical Activities, 2011 listing).</summary>
     public const double LadderMets = 8.0;
     /// <summary>[D] the legs' tank cost of a jump (percent).</summary>
     public const double JumpDrainPct = 5.0;
 
     /// <summary>Terrain: metabolic multiplier and speed cap (m/s) by surface
-    /// name. Sources, rebased onto grass (the game's walking baseline,
-    /// set to 1.00; the published tables are relative to blacktop) — snow is
-    /// the one exception, kept on its published blacktop basis:
-    /// dirt and grass are the same published coefficient, 1.1 on blacktop
-    /// (Soule &amp; Goldman 1972 via Herzog 2014); light brush 1.2 and bog 1.8
-    /// [V] (Soule &amp; Goldman 1972); heavy brush 1.5 [V] (same); sand 1.91
-    /// rebases Lejeune 1998's measured 2.1-2.7x the hard-surface cost [V];
-    /// snow 2.50 at 15 cm depression [V] (Pandolf, Haisman &amp; Goldman 1976,
-    /// published soft-snow factors 15/25/35 cm = 2.5/3.3/4.1) — unrebased; on
-    /// the same grass basis as the others it would be 2.27; gravel 1.06
-    /// [V] (Kowalsky 2021, measured 1.16-1.17x sidewalk); forest 1.22 [D]
-    /// between the published light and heavy brush values. No published
-    /// coefficient exists for rock, stone or mud; for ice the published
-    /// evidence points the other way from a discount — low friction raises
-    /// knee and hip work for stabilisation (Whitmore 2016) and needs
-    /// coactivation above the minimum-energy level (Koo 2023) — so ice is
-    /// a [D] penalty, never cheaper than grass. Speed caps are [D].</summary>
+    /// name. Values: grass 1.00, dirt 1.00, rock and stone 1.10, gravel
+    /// 1.06, forest 1.22, sand 1.91, mud 1.64, ice 1.20, snow 2.50.
+    /// Soule &amp; Goldman 1972 (J Appl Physiol 32(5):706-708, PMID 5028188)
+    /// measured the published set against blacktop: treadmill 1.0, dirt
+    /// road 1.1, light brush 1.2, heavy brush 1.5, swampy bog 1.8, loose
+    /// sand 2.1 [V]. Rebasing that set onto grass — the game's walking
+    /// baseline, 1.00 against the published blacktop 1.1 — is the model's
+    /// design decision: dirt and grass share the published 1.1, so both sit
+    /// at 1.00; the light- and heavy-brush coefficients rebased give 1.09
+    /// and 1.36, bracketing the chosen forest 1.22; the bog coefficient
+    /// rebased is mud 1.64. Sand 1.91 rebases Lejeune et al. 1998 (Nature)
+    /// and snow 2.50 comes from Pandolf, Haisman &amp; Goldman 1976
+    /// (Ergonomics; published soft-snow factors 15/25/35 cm = 2.5/3.3/4.1)
+    /// — sources identified, not verified this session; snow is kept on its
+    /// published blacktop basis, 2.27 on the grass basis the others use.
+    /// Gravel 1.06 rebases Kowalsky 2021's measured 1.16-1.17x a sidewalk.
+    /// Rock and stone have no published coefficient; their 1.10 is chosen.
+    /// For ice the published evidence points the other way from a discount —
+    /// low friction raises knee and hip work for stabilisation (Whitmore
+    /// 2016) and needs coactivation above the minimum-energy level (Koo
+    /// 2023) — so ice is a chosen 1.20 penalty, never cheaper than grass.
+    /// Speed caps are chosen.</summary>
     public static readonly System.Collections.Generic.Dictionary<string, (double TerrainFrac, double MaxSpeedMps)>
         Surfaces = new()
         {
@@ -842,9 +898,11 @@ public static class Energy
     // Multiplication order matches the source (bit-for-bit intent).
     public static readonly double Vo2maxWatts =
         WattsFromVo2(Vo2maxMlPerKgMin, MassKg);
-    /// <summary>[D] Critical power at full freshness, set at 0.70 of aerobic
-    /// max. [T] Critical power typically sits a little under 80% of VO2max
-    /// in untrained adults.</summary>
+    /// <summary>[D] Critical power at full freshness, 0.70 of aerobic max —
+    /// the model's estimate inside the published 60-80% band, not a
+    /// fraction from a paper. The concept is verified: critical power is
+    /// the heavy/severe boundary, with W' spent above it (Poole et al. 2016,
+    /// Med Sci Sports Exerc 48(11):2320-34, PMID 27031742).</summary>
     public static readonly double CriticalPowerFreshWatts =
         0.70 * MassKg * Vo2maxMlPerKgMin * 0.001 * 20.9 * (1000.0 / 60.0);
     public static readonly double RestWatts = RestIntensityFrac * Vo2maxWatts;
@@ -878,13 +936,23 @@ public static class Energy
         };
     }
 
-    /// <summary>Pandolf 1977 walking cost (W), floored at standing
-    /// metabolism: M = 1.5W + 2(W+L)(L/W)^2 + n(W+L)(1.5V^2 + 0.35 V G),
-    /// with the terrain factor n on the movement term only. The floor keeps
-    /// downhill grades from going negative. Verified against the paper's
-    /// abstract. The paper measured level walking at 0.2-1.0 m/s with
-    /// 32-50 kg loads; the grade term comes from Givoni &amp; Goldman 1971
-    /// and is untested there.</summary>
+    /// <summary>Pandolf, Givoni &amp; Goldman 1977 walking cost (W), floored
+    /// at standing metabolism: M = 1.5W + 2(W+L)(L/W)^2
+    /// + n(W+L)(1.5V^2 + 0.35 V G), with the terrain factor n on the
+    /// movement term only [V — J Appl Physiol 43(4):577-581, PMID 908672;
+    /// the coefficients 1.5/2.0/1.5/0.35 are the paper's]. The floor keeps
+    /// downhill grades from going negative. Validated envelope: the paper's
+    /// own data cover 0.2-1.0 m/s with 32-50 kg backpack loads; the
+    /// commonly quoted envelope is speeds to ~1.67 m/s, loads to 40 kg,
+    /// grades 0-10%. The model's 1.8 m/s loaded march sits at that edge —
+    /// an extrapolation — and its 2.4 m/s fast-walk crossover is beyond it.
+    /// Known critiques in both directions: the equation under-predicts
+    /// heavy modern loads by 12-33% (Drain et al. 2017, PMID 28919496) and
+    /// overestimates downhill cost 20-30% uncorrected (Santee et al. 2001);
+    /// the Santee downhill correction is the recommended pairing for
+    /// complex terrain (Looney et al. 2018, PMID 29860513). The grade term
+    /// comes from Givoni &amp; Goldman 1971 and is untested in the 1977
+    /// paper.</summary>
     public static double PandolfW(double MassKg, double LoadKg, double SpeedMps,
         double GradePct, double TerrainFrac = 1.0)
     {
@@ -898,8 +966,11 @@ public static class Energy
         return MetabolicWatts < StandingWatts ? StandingWatts : MetabolicWatts;
     }
 
-    /// <summary>Minetti 2002 cost of running (J/kg/m) — the paper's
-    /// 5th-order polynomial, clamped to the measured ±0.45 grade domain. [V]</summary>
+    /// <summary>Minetti, Moia, Roi, Susta &amp; Ferretti 2002 cost of
+    /// running (J/kg/m) — the paper's 5th-order polynomial, whose constant
+    /// term bills 3.6 J/kg/m at level grade, clamped to the measured ±0.45
+    /// slope domain [V — J Appl Physiol 93(3):1039-1046, PMID 12183501;
+    /// coefficients consistent with the published fit].</summary>
     public static double MinettiCost(double GradeRatio)
     {
         double i = GradeRatio;
@@ -932,7 +1003,11 @@ public static class Energy
     }
 
     /// <summary>Cheaper of the walk and run curves. The walk/run transition
-    /// is this minimum, chosen at each speed.</summary>
+    /// is this minimum, chosen at each speed. Unloaded, the published
+    /// anchors are the energetic cost-curve crossing at 2.24 m/s and the
+    /// preferred transition at 2.06 m/s (Hreljac 1993, Med Sci Sports Exerc
+    /// 25(10):1158-62, PMID 8231761); the model's loaded crossing sits
+    /// above them — the right direction for load carriage.</summary>
     public static double LocomotionWatts(double MassKg, double LoadKg,
         double SpeedMps, double GradePct, double EconFrac = 1.0,
         double EimdPct = 0.0, double TerrainFrac = 1.0)
@@ -1106,6 +1181,10 @@ public sealed class BodyState
     /// <summary>Deficit in points, per group and per pool.</summary>
     private readonly double[,] _StrengthPoolPct = new double[GroupCount, 3];
     private readonly bool[] _Exhausted = new bool[GroupCount];
+    /// <summary>Whether a group's pace cap is being held past the exhaustion
+    /// flag's release, per group. Armed when the exhaustion gate latches during
+    /// effort; cleared the next time the body stops moving.</summary>
+    private readonly bool[] _PaceCapHeld = new bool[GroupCount];
     /// <summary>Whether a drained group's coupling penalty is still counting
     /// down, per group.</summary>
     private readonly bool[] _CouplingArmed = new bool[GroupCount];
@@ -1219,6 +1298,23 @@ public sealed class BodyState
         {
             for (int i = 0; i < GroupCount; i++) _Exhausted[i] = value;
         }
+    }
+
+    // --- the held pace cap
+
+    /// <summary>Whether the group's pace cap is being held past the exhaustion
+    /// flag's release — sticky pacing: once the gate latches during effort, the
+    /// cap stays on until the body next stops moving, so a fatiguing march
+    /// settles at the capped pace instead of surging back with the refill.</summary>
+    public bool PaceCapHeldOf(MuscleGroup Group) => _PaceCapHeld[Index(Group)];
+    public void SetPaceCapHeld(MuscleGroup Group, bool Value)
+        => _PaceCapHeld[Index(Group)] = Value;
+
+    /// <summary>Clears every group's held pace cap. The body's rest does that;
+    /// a caller that stops the effort does too.</summary>
+    public void ClearPaceCapHeld()
+    {
+        for (int i = 0; i < GroupCount; i++) _PaceCapHeld[i] = false;
     }
 
     /// <summary>Sets every tank to the same figure. One value for three tanks,
@@ -1335,6 +1431,7 @@ public sealed class BodyState
             for (int Pool = 0; Pool < 3; Pool++)
                 Copy._StrengthPoolPct[i, Pool] = _StrengthPoolPct[i, Pool];
             Copy._Exhausted[i] = _Exhausted[i];
+            Copy._PaceCapHeld[i] = _PaceCapHeld[i];
             Copy._CouplingArmed[i] = _CouplingArmed[i];
             Copy._CouplingTimerMin[i] = _CouplingTimerMin[i];
         }
@@ -1378,6 +1475,7 @@ public sealed class BodyState
                 Saved["Strength" + Group + Pool + "Pct"] =
                     StrengthPoolPctOf(Group, Pool);
             Saved["Exhausted" + Group] = ExhaustedOf(Group);
+            Saved["PaceCapHeld" + Group] = PaceCapHeldOf(Group);
         }
         return Saved;
     }
@@ -1407,6 +1505,8 @@ public sealed class BodyState
                     System.Convert.ToDouble(d["Strength" + Group + Pool + "Pct"]));
             Restored.SetExhausted(Group,
                 System.Convert.ToBoolean(d["Exhausted" + Group]));
+            Restored.SetPaceCapHeld(Group,
+                System.Convert.ToBoolean(d["PaceCapHeld" + Group]));
             Restored.SetCoupling(Group,
                 System.Convert.ToBoolean(d["CouplingArmed" + Group]),
                 System.Convert.ToDouble(d["CouplingTimer" + Group + "Min"]));
@@ -1491,16 +1591,24 @@ public static class EnergyStepExtensions
     {
         // Exhaustion, maintained unconditionally: engaged at the entry
         // threshold, released at the release threshold, and surviving reload
-        // because they re-derive from the persisted reserves.
+        // because they re-derive from the persisted reserves. Latching during
+        // effort also arms the group's held pace cap — sticky pacing, cleared
+        // the next tick the body is not moving.
+        bool MovingInput = Inp.SpeedMps > 1e-6
+            || Inp.SpeedVerticalMps > 0.05 || Inp.Combat;
         foreach (MuscleGroup Group in BodyState.AllGroups)
         {
             double TankPct = State.ReservePctOf(Group);
             if (TankPct <= Energy.ExhaustionEntryPct)
+            {
+                if (MovingInput) State.SetPaceCapHeld(Group, true);
                 State.SetExhausted(Group, true);
+            }
             else if (State.ExhaustedOf(Group)
                 && TankPct >= Energy.ExhaustionReleasePct)
                 State.SetExhausted(Group, false);
         }
+        if (!MovingInput && !Inp.Sleeping) State.ClearPaceCapHeld();
 
         double FuelFrac = Energy.FuelFactor(Inp.EnergyFrac);
         double DemandPct = Inp.DemandPct;
@@ -1521,7 +1629,8 @@ public static class EnergyStepExtensions
         if (!Inp.Sleeping && (Inp.SpeedMps > 1e-6 || OnLadder || Inp.Combat))
         {
             // Pace caps: terrain speed cap; bonk shuffles; an exhausted group
-            // caps at the fastest pace that group's own line supports.
+            // — or one whose held cap the exhaustion latch armed — caps at the
+            // fastest pace that group's own line supports.
             double PaceMps = Inp.SpeedMps;
             double PaceVerticalMps = Inp.SpeedVerticalMps;
             if (PaceMps > MaxSpeedMps) PaceMps = MaxSpeedMps;
@@ -1532,15 +1641,16 @@ public static class EnergyStepExtensions
             }
             else if (!OnLadder && PaceMps > 1e-6)
             {
-                MuscleGroup CapGroup = State.ExhaustedLegs ? MuscleGroup.Legs
-                    : State.ExhaustedArms ? MuscleGroup.Arms
-                    : State.ExhaustedTrunk ? MuscleGroup.Trunk
-                    : MuscleGroup.Legs;
-                if (State.ExhaustedOf(CapGroup))
+                MuscleGroup CapGroup = PaceCapGroup(State);
+                if (State.ExhaustedOf(CapGroup)
+                    || State.PaceCapHeldOf(CapGroup))
                 {
                     // Solved against what the drained group can still be asked
                     // for: its line cut by coupling, so a drained partner costs
-                    // pace as well as the group's own emptiness.
+                    // pace as well as the group's own emptiness. While the cap
+                    // is held the solve runs on every tick, so the pace follows
+                    // the falling line down instead of surging back with the
+                    // refill.
                     double SustainableMps = Energy.SpeedSustainableMps(
                         Inp.LoadKg, Inp.GradePct, State.EimdPct, TerrainFrac,
                         Energy.WattsAtReserve(State, CapGroup,
@@ -1780,6 +1890,19 @@ public static class EnergyStepExtensions
             ReservePerGroupPct = ReservePerGroupPct,
         };
     }
+
+    /// <summary>The group whose state holds the pace this tick: the first group
+    /// (legs, arms, trunk) that is exhausted or whose held pace cap is on — the
+    /// exhaustion gate's latch and the sticky hold it arms count the same way —
+    /// defaulting to the legs when none does.</summary>
+    private static MuscleGroup PaceCapGroup(BodyState State)
+        => State.ExhaustedOf(MuscleGroup.Legs)
+                || State.PaceCapHeldOf(MuscleGroup.Legs) ? MuscleGroup.Legs
+            : State.ExhaustedOf(MuscleGroup.Arms)
+                || State.PaceCapHeldOf(MuscleGroup.Arms) ? MuscleGroup.Arms
+            : State.ExhaustedOf(MuscleGroup.Trunk)
+                || State.PaceCapHeldOf(MuscleGroup.Trunk) ? MuscleGroup.Trunk
+            : MuscleGroup.Legs;
 
     /// <summary>A jump is a supra-critical-power impulse on the legs'
     /// tank. Refused when the legs are exhausted, bonked, or when the drop

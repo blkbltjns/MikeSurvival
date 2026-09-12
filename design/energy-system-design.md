@@ -8,20 +8,20 @@ and its fuel store is shared.
 
 | Scientific term | Our term | Plain definition |
 |---|---|---|
-| W′ (W-prime), work capacity above critical power | `ReserveLegsPct`, `ReserveArmsPct`, `ReserveTrunkPct` | Each muscle group holds its own finite reserve behind all-out effort — legs 13 kJ, arms 5 kJ, trunk 2 kJ. W′ is measured per limb, not partitioned by muscle group; the tanks are a modelling split of the whole-body scale, and whole-body values run 10-30 kJ while single-limb measurements give arm cranking 9.2 ± 2.8 kJ and leg cycling 11.0 ± 4.0 kJ (trained 12.7 ± 3.4, untrained 9.6 ± 4.1). Empties in under a minute of maximum effort; refills in minutes. Drains only from its own group's work. |
-| Biphasic reconstitution (Ferguson 2010) | `ReserveRefillFastLegsPct`, `ReserveRefillSlowLegsPct` (and the arms and trunk pair) | Each group's deficit split 30/70 between a fast-closing share (τ ≈ 45 s) and a slow-closing share (τ ≈ 550 s) — the model's biphasic fit to Ferguson 2010's measured curvilinear recovery (t½ ≈ 234 s; the paper's points read ~37% back at 2 min, ~65% at 6 min, ~86% at 15 min; the fit reproduces 41.6/63.6/86.4). |
+| W′ (W-prime), work capacity above critical power | `ReserveLegsPct`, `ReserveArmsPct`, `ReserveTrunkPct` | Each muscle group holds its own finite reserve behind all-out effort — legs 13 kJ, arms 5 kJ, trunk 2 kJ. W′ is measured per limb, not partitioned by muscle group; the tanks are a modelling split of the whole-body scale, which runs 10-30 kJ, measured 16.0 ± 4.8 kJ (Burnley, Davison & Baker 2011) — an absolute population value, not mass-scaled. Empties in under a minute of maximum effort; refills in minutes. Drains only from its own group's work. |
+| Biphasic reconstitution (Ferguson 2010) | `ReserveRefillFastLegsPct`, `ReserveRefillSlowLegsPct` (and the arms and trunk pair) | Each group's deficit split 30/70 between a fast-closing share (τ ≈ 45 s) and a slow-closing share (τ ≈ 550 s) — fitted parameters reproducing the measured reconstitution points of Ferguson et al. 2010 (J Appl Physiol 108(4):866-874): 37% back at 2 min, 65% at 6 min, 86% at 15 min, a curvilinear recovery with t½ ≈ 234 s; the fit reproduces 41.6/63.6/86.4. |
 | Phosphocreatine (PCr) | (component of the fast refill) | The instant chemical reserve that rebuilds ATP without oxygen for the first seconds of all-out effort; rebuilt using oxygen within minutes. |
-| Muscle glycogen | `GlycogenStorePct` | 800 kcal of stored carbohydrate — 200 g of working-muscle glycogen — the fuel for all sustained work. The 200 g is the model's store, not a whole-body figure: reference reviews put total muscle glycogen at 300-500 g. Only food and sleep refill it, and only when the body has substrate. Whole-body by nature: the liver and bloodstream make fuel a shared supply, and the bonk is a whole-body, blood-sugar event. |
-| Exercise-induced muscle damage (EIMD) | `EimdPct` | Microtears and temporary force loss from eccentric (braking) work — downhill. A legs condition: the quadriceps take the braking — walking downhill raises rectus femoris activation to 310% of its level-walking value and vastus medialis to 246%, while the medial gastrocnemius falls at every downhill grade (Franz & Kram 2012) — and the damage literature measures knee-extensor loss. Cuts the legs' ceiling and CP for about 4 days. |
+| Muscle glycogen | `GlycogenStorePct` | 800 kcal of stored carbohydrate — 200 g of working-muscle glycogen — the fuel for all sustained work. The 200 g is the mid-range of a derived band: baseline concentration runs 75-102 mmol/kg wet weight (Solem, Clauss & Jensen 2025), and 12-15 kg of working muscle — an unsourced estimate — gives 156-240 g; whole-body muscle glycogen runs 300-500 g in reference reviews. Only food and sleep refill it, and only when the body has substrate. Whole-body by nature: the liver and bloodstream make fuel a shared supply, and the bonk is a whole-body, blood-sugar event. |
+| Exercise-induced muscle damage (EIMD) | `EimdPct` | Microtears and temporary force loss from eccentric (braking) work — downhill. A legs condition: the quadriceps take the braking — walking downhill raises rectus femoris activation to 310% of its level-walking value and vastus medialis to 246%, while the medial gastrocnemius falls at every downhill grade (Franz & Kram 2012) — and the damage literature measures knee-extensor loss: MVC loss runs −14% to −55% across 37 studies (Bontemps et al. 2020), with force decrements lasting up to 4-5 days before complete recovery; the model's 32 h monophasic decay is a coarse fit to that endpoint. Downhill-only accrual matches the measured markers: at matched 60% VO2max, creatine kinase is unchanged after uphill walking and +207% at 24 h after downhill (Pokora et al. 2014). Cuts the legs' ceiling and CP while present. |
 | Eccentric loading | (described in place) | Muscle working while lengthening — braking, lowering, walking downhill. Cheap in energy, hard on fibers. |
-| Critical power (CP) | `CriticalPowerWatts` | The highest effort the body can hold indefinitely without draining reserve; ≈ 819 W for the 80 kg reference — a reference value derived as 0.70 of the estimated VO2max, not a measured power. Scales with the strength of the working group. |
+| Critical power (CP) | `CriticalPowerWatts` | The highest effort the body can hold indefinitely without draining reserve; ≈ 819 W for the 80 kg reference — 0.70 of the estimated VO2max-power, the model's estimate inside the published 60-80% band, not a measured power. The concept is verified: critical power is the heavy/severe boundary, with W′ spent above it (Poole et al. 2016). Scales with the strength of the working group. |
 | Sub-CP / supra-CP | (described in place) | Below critical power: sustainable, burns glycogen only. Above it: also drains the working group's reserve. |
-| VO2max | `Vo2maxMlPerKgMin` | The body's maximum oxygen-powered output — the aerobic ceiling; ≈ 1170 W for the reference. |
+| VO2max | `Vo2maxMlPerKgMin` | The body's maximum oxygen-powered output — the aerobic ceiling; ≈ 1170 W for the reference. The 42 ml/kg/min reference sits mid-band in untrained-male norms of 35-48 ml/kg/min at ages 18-30 (Shvartz & Reibold 1990). |
 | Crossover point (CHO) | (described in place) | The exercise intensity where fuel use shifts from mostly fat to mostly carbohydrate. |
-| Circadian rhythm | `circadian` | The daily internal performance rhythm: ±5%, peak ~17:00, low point ~05:00. Measured: maximal strength peaks in the late afternoon (16:00–20:00) across more than 20 studies, and the effect is intrinsic to the muscle, not motivation or body temperature (Douglas, Hesketh & Esser 2020). |
-| Pandolf (1977) / Minetti (2002) | (described in place) | The published equations for the energy cost of walking and of running; the model takes whichever is cheaper at the current speed and grade. |
+| Circadian rhythm | `circadian` | The daily internal performance rhythm: ±5%, peak ~17:00, low point ~05:00. The measured daily swing runs 2-10% and maximal strength peaks in the late afternoon, 16:00–20:00 (Douglas, Hesketh & Esser 2020); the ±5%/17:00 pairing is the model's single figure for all of it. |
+| Pandolf (1977) / Minetti (2002) | (described in place) | The published equations for the energy cost of walking and of running; the model takes whichever is cheaper at the current speed and grade. Pandolf's validated envelope is the paper's own data, 0.2-1.0 m/s with 32-50 kg backpack loads, commonly quoted as speeds to ~1.67 m/s, loads to 40 kg, grades 0-10% — the model's 1.8 m/s march is an edge extrapolation and its 2.4 m/s walk crossover is beyond it. Minetti's polynomial bills 3.6 J/kg/m at level grade, its coefficients consistent with the published fit, measured over slopes of ±0.45. |
 | Substrate | (described in place) | The raw materials the body builds and recovers from — here, dietary carbohydrate. |
-| Repeated-bout effect | (1 − E/200) | One bout of eccentric work protects against the next — same work, much less damage — for weeks to months. |
+| Repeated-bout effect | (1 − E/200) | One bout of eccentric work protects against the next: the same downhill work does about half the damage three weeks later, 16.5% versus 8.4% (Khassetarash et al. 2022), and the protection holds for at least 3-6 weeks (McHugh 2003). |
 | Time constant (tau, τ) | (described in place) | The characteristic time of an exponential change: after one τ, ~63% of the change has happened. |
 | Neuromuscular fatigue | `StrengthLegsPct`, `StrengthArmsPct`, `StrengthTrunkPct` | The force a muscle group can currently produce, as a percent of fresh max. Falls with hard muscular work and returns over hours; sustained effort suffers most. |
 | Maximal voluntary contraction (MVC) | fresh max | The most force a muscle group can produce when fresh; strength is measured against it. |
@@ -45,8 +45,9 @@ pools, and its own strength.
   group's own short-term reserve for effort above its sustainable line
   (physiology: W′). Tank fulls: legs 13 kJ, arms 5 kJ, trunk 2 kJ. The
   split is the model's, not a published partition — W′ is measured per
-  limb, and single-limb values run 9.2 kJ for arm cranking and 9.6-12.7 kJ
-  for leg cycling. The tanks start at the fed ceiling, and refills never
+  limb, and the whole-body scale it divides runs 10-30 kJ, measured
+  16.0 ± 4.8 kJ (Burnley, Davison & Baker 2011), an absolute value, not
+  mass-scaled. The tanks start at the fed ceiling, and refills never
   rise past it. Drains only from its own group's work — the basis is that
   a fatigued group's metabolites stay in that group: a rested limb tested
   seconds after the other leg's exhaustive work fails early, withdrawing
@@ -82,7 +83,10 @@ pools, and its own strength.
 - **Exhaustion (`ExhaustedLegs`, `ExhaustedArms`, `ExhaustedTrunk`)** — one
   flag per group:
   engaged when the group's tank falls to 2%, released once it recovers
-  past 10%, persisted across save and load.
+  past 10%, persisted across save and load. A latch during movement also
+  arms a held pace cap per group (`PaceCapHeldLegs`, `PaceCapHeldArms`,
+  `PaceCapHeldTrunk`), likewise persisted: it keeps the pace capped past the
+  release and clears when the body next stops moving or sleeps.
 - **Glycogen store (`GlycogenStorePct`)** — whole-body. Drains on the world
   clock from metabolic watts (the cheaper of the Pandolf and Minetti curves →
   crossover CHO → muscle-glycogen share, capped at VO2max); refuels from
@@ -94,7 +98,7 @@ pools, and its own strength.
   prior damage (×(1 − E/200), the repeated-bout effect); decays on a 32 h
   game-time tau; cuts the legs' ceiling and CP while present, and adds a
   running-economy penalty on the run curve of `0.13·E`, saturating at +7%
-  (Assumpção 2013). Arms never
+  (Assumpção et al. 2013, ScientificWorldJournal 2013:189149). Arms never
   accrue it; the trunk's share of descent work demands strength instead.
 
 Force demands: the legs carry all locomotion — walking, running,
@@ -144,38 +148,52 @@ step — and heavy lifts. Metabolic watts split separately, by activity type
 - **Hard limits** — exhaustion: when the working group's tank falls to 2%,
   that activity is capped at the fastest sustainable pace — for locomotion
   solved against the whole-body line, for arm- and trunk-dominant acts
-  stepped down to what the drained group's line supports — until the tank
-  recovers past 10%; bonk: glycogen at or below 20 forces a shuffle. The
-  two never stack.
+  stepped down to what the drained group's line supports. A latch that
+  happens during movement also arms a held cap, which keeps the pace capped
+  after the tank recovers past 10%, re-solving each tick against the tank so
+  the pace follows it up, until the body next stops moving (or sleeps), when
+  the cap clears; bonk: glycogen at or below 20 forces a shuffle. The two
+  never stack.
 - **Two-curve locomotion** — Pandolf (walk) and Minetti 2002 (run); the
   cheaper curve is used at the current speed, which is where the walk/run
-  transition falls; terrain multiplier and speed caps per surface.
+  transition falls. Unloaded, the published anchors are the energetic
+  cost-curve crossing at 2.24 m/s and the preferred transition at 2.06 m/s
+  (Hreljac 1993); the model's loaded crossing sits above them, the right
+  direction for load carriage. Effort is floored at the resting metabolic
+  rate, 8.33% of VO2max-power — 1 MET, 3.5 ml/kg/min, the Compendium
+  convention (measured 80-kg resting metabolic rate runs 85-90 W, about
+  7.5%). Terrain multiplier and speed caps per surface.
 - **Terrain.** The multiplier scales the movement term of the locomotion
   equation, and nothing else: the standing term and the load term are the
-  same on any surface, as the published equation has them. The published
-  terrain tables are all relative to blacktop; the game's baseline is grass,
-  so the published set rebases onto grass as follows.
-  Dirt road and grass share one published coefficient — 1.1 on blacktop
-  (Soule & Goldman 1972) — which puts dirt at 1.00. Sand 1.91, rebasing
-  Lejeune 1998's measured walking cost of 2.1-2.7× a hard surface. Snow
-  2.50 at 15 cm of footprint depression (Pandolf, Haisman & Goldman 1976;
-  published soft-snow factors 15/25/35 cm = 2.5/3.3/4.1). Gravel 1.06
-  (Kowalsky 2021, measured 1.16-1.17× a sidewalk). Forest 1.22, set between
-  the published light- and heavy-brush coefficients (Soule & Goldman 1972:
-  1.2 and 1.5 on blacktop, 1.09 and 1.36 rebased onto grass).
-  Rock, stone, mud and ice have no published coefficient. Rock and stone
-  use 1.10, mud takes the published bog coefficient (Soule & Goldman 1972:
-  1.8 on blacktop, 1.64 rebased onto grass),
-  and ice uses 1.20 — a penalty, never cheaper than grass: low
-  friction raises knee and hip work for stabilisation (Whitmore 2016) and
-  slippery ground demands coactivation above the minimum-energy level
-  (Koo 2023). Speed caps per surface are gameplay values.
+  same on any surface, as the published equation has them. The multipliers:
+  grass 1.00, dirt 1.00, rock and stone 1.10, gravel 1.06, forest 1.22,
+  sand 1.91, mud 1.64, ice 1.20, snow 2.50. Soule & Goldman 1972 measured
+  the published set against blacktop — treadmill 1.0, dirt road 1.1, light
+  brush 1.2, heavy brush 1.5, swampy bog 1.8, loose sand 2.1. The game's
+  baseline is grass, and rebasing the set onto grass (grass 1.00 against
+  the published blacktop 1.1) is the model's design decision: dirt and
+  grass share the published 1.1, so both sit at 1.00; the light- and
+  heavy-brush coefficients rebased to 1.09 and 1.36 bracket the chosen
+  forest 1.22; the bog coefficient rebased is mud 1.64. Sand 1.91 rebases
+  Lejeune et al. 1998's measured walking cost of 2.1-2.7× a hard surface.
+  Snow 2.50 at 15 cm of footprint depression (Pandolf, Haisman & Goldman
+  1976; published soft-snow factors 15/25/35 cm = 2.5/3.3/4.1), kept on
+  its published blacktop basis — 2.27 on the grass basis the others use.
+  Gravel 1.06 rebases Kowalsky 2021's measured 1.16-1.17× a sidewalk.
+  Rock and stone have no published coefficient; their 1.10 is chosen. Ice
+  uses 1.20 — a chosen penalty, never cheaper than grass: low friction
+  raises knee and hip work for stabilisation (Whitmore 2016) and slippery
+  ground demands coactivation above the minimum-energy level (Koo 2023).
+  Speed caps per surface are chosen values.
 - **Watt allocation** — an act's metabolic watts split across the groups
   by activity type, legs/arms/trunk: locomotion (walking, running, climbing,
   stairs) 85/5/10; hauling and pulling 45/30/25; carrying in the hands
-  55/20/25; combat 40/35/25 and uses 0.75 × VO2max through that split
-  — at the reference body the arms take about 307 W against a 100 W line,
-  so all-out fighting empties the arms' tank in about half a minute, while
+  55/20/25; combat 40/35/25 and uses 0.75 × VO2max through that split —
+  sustained continuous fighting, not all-out rounds: bout-averaged boxing
+  measures 0.75-0.80 %VO2max and contest rounds 0.92-1.01 (Finlay et al.
+  2018, as reported in El-Ashker et al. 2018). At the reference body the
+  arms take about 307 W against a 100 W line, so sustained fighting
+  empties the arms' tank in about half a minute, while
   the legs' share sits well below their 819 W line. Pulling and hauling
   cost about 3.5 METs sustained; chopping and digging about 6 METs, split
   like hauling at 45/30/25; carrying in
@@ -246,10 +264,11 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   carriage on the trunk 16 (the back extensors hold the pack upright every
   step; the value is the model's, since no measurement covers hours of it);
   a soccer match 21
-  legs (Brownstein 2017); multi-day field work averages 14.4 legs, set
-  against Grenier 2012's measured −10% over a 21-h mission — under the
-  current loss law 21 h at this demand costs about 18 points, so the value
-  no longer reproduces the measurement it was set from;
+  legs (Brownstein 2017); multi-day field work averages 13.9 legs, set
+  against Grenier et al. 2012's measured knee-extensor MVC loss of
+  −10.2 ± 3.6% after a 21-h simulated military mission carrying 27-43 kg
+  (PLoS One 7(8):e43586): 21 h at this demand costs about 10 points of
+  strength, which is the measurement the row reproduces;
   a combat strike demands legs 50, trunk 50, arms 60 — discrete near-maximal
   efforts, so the higher loss applies — and sustained fighting guards demand
   25/30/20 (design constants set against
@@ -353,7 +372,11 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   carry limits, hauls, lifts, fights — cap at the acting group's current
   strength; a demand above it is refused at initiation, and sustained acts
   re-check every tick. Pace caps intersect as the minimum of terrain cap,
-  bonk shuffle, and exhaustion cap. Jumping draws on the legs'
+  bonk shuffle, and exhaustion cap. The exhaustion cap latched during
+  movement stays armed past the 10% recovery — re-solving each tick against
+  the refilling tank, so the pace settles smoothly at what the tank holds
+  instead of cycling between the 2% latch and the 10% release — until the
+  body next stops moving or sleeps. Jumping draws on the legs'
   reserve: measured jump height barely drops under fatigue — 92% at exhaustion
   after prolonged cycling, and the drop did not recover over 30 min of rest (McIntyre 2012)
   — and was unchanged after a maximal 20 km march carrying 46 kg, while that

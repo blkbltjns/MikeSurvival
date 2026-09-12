@@ -7,7 +7,10 @@ public sealed record Sample(double ElapsedSec, double TodHours, Snapshot Snap,
 
 /// <summary>Scenario runner: steps the body model through time with an
 /// input script and records what happened. dt is the real-seconds tick
-/// (default 0.1, the spec's loop).</summary>
+/// (default 0.1, the spec's loop). A sample records the step that begins at
+/// its ElapsedSec and holds the state after that step; At(secAt) returns the
+/// sample recorded for that step — the first sample of the run at 0, one
+/// sample later per dt, and the last recorded sample past the run's end.</summary>
 public static class ScenarioRunner
 {
     public static List<Sample> Run(BodyState bodyState, WorldClock worldClock,
@@ -31,5 +34,10 @@ public static class ScenarioRunner
     }
 
     public static Sample At(this List<Sample> samples, double secAt)
-        => samples[(int)Math.Round(secAt / 0.1) - 1];
+    {
+        int Index = (int)Math.Round(secAt / 0.1);
+        if (Index < 0) Index = 0;
+        if (Index > samples.Count - 1) Index = samples.Count - 1;
+        return samples[Index];
+    }
 }

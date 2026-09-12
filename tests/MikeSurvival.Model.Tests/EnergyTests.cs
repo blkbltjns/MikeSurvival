@@ -38,7 +38,7 @@ public class LocomotionTests
     {
         Assert.InRange(Energy.Vo2maxWatts, 1170.4 - 1.0, 1170.4 + 1.0);
         Assert.InRange(Energy.CriticalPowerFreshWatts, 819.3 - 1.0, 819.3 + 1.0);
-        Assert.InRange(Energy.RestWatts, 117.0 - 1.0, 117.0 + 1.0);
+        Assert.InRange(Energy.RestWatts, 97.5 - 1.0, 97.5 + 1.0);
     }
 
     [Fact]
@@ -70,9 +70,17 @@ public class LocomotionTests
     public void CurveCrossover()
     {
         // The walk and run curves meet continuously near 2.4 m/s flat.
+        // Extrapolation regime: 2.4 m/s sits beyond Pandolf's validated
+        // envelope (paper data 0.2-1.0 m/s with 32-50 kg loads; commonly
+        // quoted to ~1.67 m/s, 40 kg, grades 0-10%), so this pins the
+        // crossover's shape, not a validated prediction.
         double Wattswalk = Energy.PandolfW(80.0, 0.0, 2.4, 0.0);
         double Wattsrun = Energy.RunW(80.0, 0.0, 2.4, 0.0);
         Assert.InRange(Wattsrun, Wattswalk - 1.0, Wattswalk + 1.0);
+        // At the envelope's edge — the 1.8 m/s march — the walk curve is
+        // still the cheaper.
+        Assert.True(Energy.PandolfW(80.0, 0.0, 1.8, 0.0)
+            < Energy.RunW(80.0, 0.0, 1.8, 0.0));
     }
 
     [Fact]
