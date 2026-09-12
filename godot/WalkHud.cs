@@ -1,3 +1,4 @@
+using System;
 using Godot;
 using MikeSurvival.Model;
 using MikeSurvival.WalkSim;
@@ -6,13 +7,25 @@ namespace MikeSurvival.Godot;
 
 /// <summary>The HUD panel: the snapshot's meters as labelled bars and values,
 /// the dev time scale, and the controls footer. Built from code, updated
-/// once per rendered frame from the latest snapshot.</summary>
+/// once per rendered frame. The bars ease toward the sim's values instead of
+/// snapping to them: one billed world-clock minute can move a tank by most
+/// of its range at once, and at a high dev time scale those minutes arrive
+/// in bunches — the displayed bar glides through the change so the meter
+/// never teleports. The sim itself is untouched; only the display eases.
+/// The grade readout shows the ground under the survivor live, next to the
+/// grade the model was billed for the last minute.</summary>
 public partial class WalkHud : CanvasLayer
 {
     private const float PanelWidth = 360.0f;
     private const float PanelPad = 16.0f;
     private const float BarWidth = 328.0f;
     private const float BarHeight = 10.0f;
+
+    /// <summary>Display-only easing tau, in real seconds: after one second the
+    /// shown bar has covered 63% of the gap to the sim's value. The ease runs
+    /// every frame, so a one-point tick and a 75-point billed minute both
+    /// arrive as continuous motion.</summary>
+    private const double DisplayTauSec = 1.0;
 
     private static readonly Color TrackColor = new Color(0.13f, 0.13f, 0.13f);
     private static readonly Color LegsColor = new Color(0.35f, 0.72f, 0.35f);
@@ -37,6 +50,13 @@ public partial class WalkHud : CanvasLayer
     private Label _cappedLabel = new Label();
     private Label _carryLabel = new Label();
     private Label _bonkLabel = new Label();
+
+    /// <summary>The bars as last painted, eased toward the sim's values.</summary>
+    private bool _displayStarted;
+    private double _shownGlycogenPct;
+    private double _shownLegsPct;
+    private double _shownArmsPct;
+    private double _shownTrunkPct;
 
     /// <summary>Lays the panel out once, at the right edge of the view.</summary>
     public void Initialize(Vector2 viewSize)
@@ -82,34 +102,60 @@ public partial class WalkHud : CanvasLayer
             11, y - 62, 12);
         AddText(panel,
             "C toggle the 20 kg one-hand can",
-            11, y - 44, 12);
+            11, y - 56, 12);
+        AddText(panel,
+            "L write the current state to the session log",
+            11, y - 42, 12);
         AddText(panel,
             "+/- or scroll DEV time scale (1×-120×, 1 = real time)",
             11, y - 28, 12);
         AddText(panel, "Esc quit", 11, y - 14, 12);
     }
 
-    /// <summary>Repaints every meter from the latest snapshot.</summary>
+    /// <summary>Repaints every meter from the latest snapshot, the bars eased
+    /// toward the sim's values over this frame's real seconds. The live grade
+    /// is the ground under the survivor now; the billed grade is what the
+    /// model took for the last billed minute.</summary>
     public void Update(SimSnapshot snap, double timeScale, string presetName,
-        bool carrying)
+        bool carrying, double liveGradePct, double faceDir, double deltaSec)
     {
+        if (!_displayStarted)
+        {
+            _displayStarted = true;
+            _shownGlycogenPct = snap.GlycogenPct;
+            _shownLegsPct = snap.LegsPct;
+            _shownArmsPct = snap.ArmsPct;
+            _shownTrunkPct = snap.TrunkPct;
+        }
         _clockLabel.Text = $"{snap.ClockTime} · {snap.Doing} · " +
             $"{snap.SpeedKph:0.0} km/h (target {snap.TargetSpeedMps * 3.6:0.0})";
-        _gradeLabel.Text = $"grade {snap.GradePct:+0.#;-0.#;0}% · " +
-            $"pace preset {presetName} ({snap.TargetSpeedMps:0.0} m/s)";
+        string liveGrade = faceDir == 0.0
+            ? "underfoot —"
+            : $"{liveGradePct * faceDir:+0.#;-0.#;0}%";
+        _gradeLabel.Text = $"grade {liveGrade} · billed " +
+            $"{snap.GradePct:+0.#;-0.#;0}% · pace preset {presetName} " +
+            $"({snap.TargetSpeedMps:0.0} m/s)";
         _scaleLabel.Text = $"DEV time scale ×{timeScale:0.##} (1 = real time)";
+
+        double EaseOf(double shownPct, double simPct)
+            => Ease(_displayStarted, shownPct, simPct, deltaSec);
+        _shownGlycogenPct = EaseOf(_shownGlycogenPct, snap.GlycogenPct);
+        _shownLegsPct = EaseOf(_shownLegsPct, snap.LegsPct);
+        _shownArmsPct = EaseOf(_shownArmsPct, snap.ArmsPct);
+        _shownTrunkPct = EaseOf(_shownTrunkPct, snap.TrunkPct);
+
         _glycogenLabel.Text = $"glycogen {snap.GlycogenPct:0.0}% " +
             $"(tank ceiling {snap.CeilingPct:0.0}%)";
-        SetBar(_glycogenFill, snap.GlycogenPct);
-        _legsLabel.Text = TankText("Legs", snap.LegsPct, snap.LegsWatts,
+        SetBar(_glycogenFill, _shownGlycogenPct);
+        _legsLabel.Text = TankText("Legs", _shownLegsPct, snap.LegsWatts,
             snap.LegsLineWatts);
-        SetBar(_legsFill, snap.LegsPct);
-        _armsLabel.Text = TankText("Arms", snap.ArmsPct, snap.ArmsWatts,
+        SetBar(_legsFill, _shownLegsPct);
+        _armsLabel.Text = TankText("Arms", _shownArmsPct, snap.ArmsWatts,
             snap.ArmsLineWatts);
-        SetBar(_armsFill, snap.ArmsPct);
-        _trunkLabel.Text = TankText("Trunk", snap.TrunkPct, snap.TrunkWatts,
+        SetBar(_armsFill, _shownArmsPct);
+        _trunkLabel.Text = TankText("Trunk", _shownTrunkPct, snap.TrunkWatts,
             snap.TrunkLineWatts);
-        SetBar(_trunkFill, snap.TrunkPct);
+        SetBar(_trunkFill, _shownTrunkPct);
         _strengthLabel.Text = $"strength (legs) {snap.StrengthPct:0.0}%";
         _eimdLabel.Text = $"EIMD (legs) {snap.EimdPct:0.0}%";
         _cappedLabel.Text = snap.CappedCount > 0
@@ -119,6 +165,19 @@ public partial class WalkHud : CanvasLayer
             ? "carrying: the 20 kg one-hand can"
             : "carrying: nothing";
         _bonkLabel.Visible = snap.GlycogenPct <= Energy.BonkFloorPct;
+    }
+
+    /// <summary>Display-only easing: an exponential approach with
+    /// <see cref="DisplayTauSec"/>, snapping once the gap is under a tenth of
+    /// a point. The first paint starts at the sim's values, not at zeros. The
+    /// sim's value is never written over; the meter only reads.</summary>
+    private double Ease(bool started, double shownPct, double simPct,
+        double deltaSec)
+    {
+        if (!started || deltaSec <= 0.0) return simPct;
+        double movedPct = shownPct + (simPct - shownPct)
+            * (1.0 - Math.Exp(-deltaSec / DisplayTauSec));
+        return Math.Abs(simPct - movedPct) < 0.1 ? simPct : movedPct;
     }
 
     /// <summary>A tank row: percent full and the group's watts against its

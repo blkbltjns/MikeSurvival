@@ -14,8 +14,8 @@ tool for feeling the model, not the simulator.
   features "4.7" and ".NET", assembly name `MikeSurvival.Godot`), one
   hand-written scene `main.tscn` (format=3, a root Node2D with one
   script), and the C# behind it — `Main.cs`, `PlayerFigure.cs`,
-  `TerrainDeco.cs`, `RidgeLayer.cs`, `WalkHud.cs` — which build the world
-  and the HUD from code.
+  `TerrainDeco.cs`, `RidgeLayer.cs`, `WalkHud.cs`, `SessionRecorder.cs` —
+  which build the world and the HUD from code.
 - `tests/MikeSurvival.Model.Tests/WalkSimTests.cs` — the bridge's xUnit
   tests.
 
@@ -61,9 +61,15 @@ for, before the caps).
 
 One strip, 1 metre = 24 pixels: 100 m of flat road, a 60 m hill up at
 +8%, an 80 m descent at −6%, then 200 m of flat. The ground is a chain of
-static segments built from one slope table; the slope of the segment under
-the survivor, times the direction of travel, is the grade fed to the bridge
-each tick.
+static segments built from one slope table. The grade fed to the bridge
+for a billed minute is the distance-weighted mean over the ground the
+survivor covered while that minute passed — the surface-height drop over
+the walk since the last billed minute, with the direction of travel
+carrying the sign — so a hill crossing lands its share in whatever
+minute's billing window covers it and a stretch straddling a boundary
+bills its actual mix, never a slope sampled at one end. The HUD's grade
+readout shows the segment grade underfoot live, next to the billed
+figure; the session log carries the billed one.
 
 The camera is a `Camera2D` parented to the character, with no smoothing and
 no edge limits, so the character sits at the centre of the view for the
@@ -92,25 +98,53 @@ carrying arm holds the can steady while the free arm swings.
 - 1-5 — pace presets: 1 stand 0.0, 2 shuffle 1.0, 3 walk 1.4, 4 brisk
   1.8, 5 fast-march 2.4 m/s.
 - C — toggle the 20 kg one-hand can.
+- L — append a row with the current state to the session log.
 - +/- or mouse wheel — dev time scale, 1× to 120×.
 - Esc — quit.
+
+Headless verification drives the same scene with command-line user args
+after `--`: `--autowalk <preset index>` walks right at that preset, and
+`--start-m <metres>` and `--scale <index>` set the spawn and the dev time
+scale.
 
 ## HUD
 
 A right-side panel, updated once per rendered frame from the latest
-snapshot: clock, act, credited speed against target, grade and pace
-preset, the DEV time scale, a glycogen bar with the tank ceiling, the
-three tank bars with watts against line (a "!" marks a group over its
-line), legs strength, EIMD, the capped/latched group count, the carry
-state, and a bonk-floor warning when glycogen is at or below 20%. The
-controls are printed in the panel footer.
+snapshot: clock, act, credited speed against target, the live grade
+against the billed one, the pace preset, the DEV time scale, a glycogen
+bar with the tank ceiling, the three tank bars with watts against line (a
+"!" marks a group over its line), legs strength, EIMD, the capped/latched
+group count, the carry state, and a bonk-floor warning when glycogen is
+at or below 20%. The controls are printed in the panel footer.
+
+One billed world-clock minute can move a tank by most of its range, and
+at a high dev time scale such minutes arrive in bunches, so the displayed
+bars and percent figures ease toward the sim's values instead of snapping
+to them — an exponential approach with a one-second tau, display-only:
+the sim's numbers are never rewritten, and the watts-against-line columns
+and flags stay on the snapshot.
+
+## Session log
+
+The playground writes its own timeline file so a played session leaves
+numbers behind: `user://logs/walk-session-<timestamp>.md` in the engine's
+user directory, outside the repository. A row goes in every fifteen
+billed sim-minutes and on the L key, in the harness timeline's column
+format — time, doing, km/h, glycogen, ceiling, EIMD, each group's tank
+against its line with the line marked, strength, capped — plus the grade
+the model was billed. The recorder reads snapshots only; it never drives
+the simulation, and the file closes cleanly on quit.
 
 ## Time
 
 World time runs 1:1 with real time. The dev time scale multiplies how fast
 real seconds feed the one-world-clock-minute step accumulator; it never
 changes the step itself. It is marked DEV in the HUD — a dev tool, not the
-simulator's clock.
+simulator's clock. One frame contributes at most half a second of real
+seconds and at most five billed minutes; what a stall (window drag,
+breakpoint) reports beyond that pauses the dev clock instead of billing a
+pile of minutes at once, which had read as the legs bar slamming down half
+a tank in an instant.
 
 ## Not in v1
 

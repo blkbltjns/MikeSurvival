@@ -13,7 +13,18 @@ namespace MikeSurvival.Godot;
 /// survivor so the world streams past: the ground renders as a filled profile
 /// under a distinct surface line with seeded surface features and 100 m posts,
 /// a distant ridge scrolls behind at a fraction of the camera's speed, and the
-/// figure walks with a distance-driven cycle.</summary>
+/// figure walks with a distance-driven cycle.
+///
+/// The step loop bills each world-clock minute for the ground the body
+/// actually covered while that minute passed: the grade fed to the bridge is
+/// the distance-weighted mean over the walk since the last billed minute, so
+/// a hill crossing bills its share wherever the minute's sample lands. The
+/// real seconds a frame may feed the accumulator are clamped and the billed
+/// minutes per frame are capped, so a stall (window drag, GC pause) pauses
+/// the dev clock instead of dumping a pile of billed minutes into one frame.
+/// A session recorder writes the timeline columns to Godot's user logs, and
+/// dev command-line flags (--autowalk, --start-m, --scale) drive the strip
+/// headlessly for verification.</summary>
 public partial class Main : Node2D
 {
     /// <summary>World scale: 1 metre is 24 pixels.</summary>
@@ -47,6 +58,19 @@ public partial class Main : Node2D
     /// seconds feed the accumulator, never the step size.</summary>
     private const double StepMinuteSec = 60.0;
 
+    /// <summary>The real seconds one frame may feed the step accumulator. A
+    /// stall — window drag, breakpoint, GC pause — reports one huge delta;
+    /// clamping it pauses the dev clock instead of dumping a pile of billed
+    /// minutes into one frame, which the owner saw as the legs bar slamming
+    /// down half a tank in an instant. Real hitches stay under the clamp, so
+    /// they still catch up exactly.</summary>
+    private const double MaxFrameSec = 0.5;
+
+    /// <summary>The most world-clock minutes one frame may bill. At the top
+    /// dev time scale this bounds the billed minutes per rendered frame; the
+    /// remainder stays in the accumulator for the next frame.</summary>
+    private const int MaxStepsPerFrame = 5;
+
     private static readonly double[] TimeScales =
         { 1.0, 2.0, 5.0, 10.0, 20.0, 60.0, 120.0 };
 
@@ -67,6 +91,7 @@ public partial class Main : Node2D
     };
 
     private readonly WalkSimulator _sim = new WalkSimulator();
+    private readonly SessionRecorder _recorder = new SessionRecorder();
     private readonly Dictionary<Key, bool> _keyWasDown = new Dictionary<Key, bool>();
 
     private double _timeScale = 1.0;
@@ -74,6 +99,16 @@ public partial class Main : Node2D
     private int _presetIndex = 2;
     private double _faceDir = 0.0;
     private double _stepAccumSec = 0.0;
+
+    /// <summary>The player's x at the last billed minute. Each billed minute
+    /// charges the ground walked between the previous billed minute and this
+    /// one, so the grade it feeds the bridge is the distance-weighted mean
+    /// over that stretch, not a sample at one end.</summary>
+    private float _lastStepX;
+
+    /// <summary>The keys of the dev headless flags (--autowalk, --start-m,
+    /// --scale) parsed once at start.</summary>
+    private Dictionary<string, string> _args = new Dictionary<string, string>();
 
     private Vector2[] _groundPoints = Array.Empty<Vector2>();
     private Vector2[] _drawGroundPoints = Array.Empty<Vector2>();
@@ -84,53 +119,131 @@ public partial class Main : Node2D
     private WalkHud _hud = new WalkHud();
     private float _prevPlayerX;
 
+    /// <summary>Billed minutes issued this frame, against the per-frame cap.</summary>
+    private int _stepsThisFrame;
+
     public override void _Ready()
     {
+        ParseArgs();
         RenderingServer.SetDefaultClearColor(SkyColor);
         BuildRidge();
         BuildGround();
         BuildPlayer();
         AddChild(_hud);
         _hud.Initialize(GetViewport().GetVisibleRect().Size);
-        _hud.Update(_sim.Latest, _timeScale, PresetName(), _sim.Carrying);
+        if (_args.TryGetValue("--scale", out string scaleText)
+            && int.TryParse(scaleText, out int scaleIndex))
+            ScaleTime(Math.Clamp(scaleIndex, 0, TimeScales.Length - 1)
+                - _timeScaleIndex);
+        if (_args.TryGetValue("--start-m", out string startMText)
+            && float.TryParse(startMText, out float startM))
+        {
+            float x = Mathf.Clamp(startM * MetrePx, PlayerMarginPx,
+                _groundPoints[_groundPoints.Length - 1].X - PlayerMarginPx);
+            float y = SurfaceYAt(x);
+            _player.Position = new Vector2(x, y - 22f);
+            _prevPlayerX = x;
+            _lastStepX = x;
+        }
+        if (_args.TryGetValue("--autowalk", out string presetText)
+            && int.TryParse(presetText, out int presetIndex))
+            _presetIndex = Math.Clamp(presetIndex, 0,
+                PacePresetsMps.Ordered.Length - 1);
+        _lastStepX = _player.Position.X;
+        _recorder.Open();
+        _hud.Update(_sim.Latest, _timeScale, PresetName(), _sim.Carrying,
+            GradeUnderPlayer(), _faceDir, 0.0);
+    }
+
+    /// <summary>Reads the dev headless flags off the command line: OS.GetCmdlineArgs
+    /// carries them only after a "--" separator; the editor run supplies none.
+    /// Unknown flags are ignored.</summary>
+    private void ParseArgs()
+    {
+        string[] raw = OS.GetCmdlineUserArgs();
+        for (int i = 0; i < raw.Length; i++)
+        {
+            string arg = raw[i];
+            if (!arg.StartsWith("--")) continue;
+            int eq = arg.IndexOf('=');
+            if (eq > 0) _args[arg[..eq]] = arg[(eq + 1)..];
+            else if (i + 1 < raw.Length && !raw[i + 1].StartsWith("--"))
+                _args[arg] = raw[++i];
+        }
     }
 
     public override void _Process(double delta)
     {
-        ReadControls();
+        bool walkCommand = _args.ContainsKey("--autowalk");
+        if (!walkCommand) ReadControls();
 
-        double targetSpeedMps = 0.0;
-        bool left = Input.IsKeyPressed(Key.A) || Input.IsKeyPressed(Key.Left);
-        bool right = Input.IsKeyPressed(Key.D) || Input.IsKeyPressed(Key.Right);
-        if (left && !right)
-        {
-            targetSpeedMps = PresetSpeedMps();
-            _faceDir = -1.0;
-        }
-        else if (right && !left)
+        double targetSpeedMps;
+        if (walkCommand)
         {
             targetSpeedMps = PresetSpeedMps();
             _faceDir = 1.0;
         }
         else
         {
-            _faceDir = 0.0;
+            bool left = Input.IsKeyPressed(Key.A) || Input.IsKeyPressed(Key.Left);
+            bool right = Input.IsKeyPressed(Key.D) || Input.IsKeyPressed(Key.Right);
+            if (left && !right)
+            {
+                targetSpeedMps = PresetSpeedMps();
+                _faceDir = -1.0;
+            }
+            else if (right && !left)
+            {
+                targetSpeedMps = PresetSpeedMps();
+                _faceDir = 1.0;
+            }
+            else
+            {
+                targetSpeedMps = 0.0;
+                _faceDir = 0.0;
+            }
         }
 
         _sim.SetTargetSpeedMps(targetSpeedMps);
-        _sim.SetGradePct(GradeUnderPlayer());
         _figure.Carrying = _sim.Carrying;
         _figure.Facing = _faceDir;
         _figure.QueueRedraw();
 
-        _stepAccumSec += delta * _timeScale;
+        // The dev clock pauses on a stall: one frame may contribute at most
+        // MaxFrameSec of real seconds, and at most MaxStepsPerFrame billed
+        // minutes leave in one go. Anything beyond stays in the accumulator.
+        _stepAccumSec += Math.Min(delta, MaxFrameSec) * _timeScale;
         while (_stepAccumSec >= StepMinuteSec)
         {
-            _sim.Step();
+            BillMinute(targetSpeedMps);
             _stepAccumSec -= StepMinuteSec;
+            if (++_stepsThisFrame >= MaxStepsPerFrame)
+            {
+                _stepAccumSec = 0.0;
+                break;
+            }
         }
+        _stepsThisFrame = 0;
 
-        _hud.Update(_sim.Latest, _timeScale, PresetName(), _sim.Carrying);
+        if (_recorder.Opened && JustPressed(Key.L)) _recorder.DumpNow(_sim.Latest);
+
+        _hud.Update(_sim.Latest, _timeScale, PresetName(), _sim.Carrying,
+            GradeUnderPlayer(), _faceDir, delta);
+    }
+
+    /// <summary>Bills one world-clock minute for the ground walked since the
+    /// last billed minute: the bridge takes the distance-weighted mean grade
+    /// over that stretch, positive uphill in the direction of travel, so a
+    /// hill crossing lands in whatever minute's billing window covers it and
+    /// a flat minute on a curved strip bills its actual mix.</summary>
+    private void BillMinute(double TargetSpeedMps)
+    {
+        float x = _player.Position.X;
+        double MeanGradePct = MeanGradeBetween(_lastStepX, x, _faceDir);
+        _sim.SetGradePct(MeanGradePct);
+        SimSnapshot stepped = _sim.Step();
+        _recorder.OnStepped(stepped);
+        _lastStepX = x;
     }
 
     public override void _PhysicsProcess(double delta)
@@ -163,6 +276,17 @@ public partial class Main : Node2D
         _ridge.Position = RidgePosition();
     }
 
+    public override void _Notification(int what)
+    {
+        // The quit paths that do not pass through ReadControls — the window's
+        // close button, the OS — still close the recorder cleanly.
+        if (what == NotificationWMCloseRequest)
+        {
+            _recorder.Close();
+            GetTree().Quit();
+        }
+    }
+
     public override void _UnhandledInput(InputEvent @event)
     {
         if (@event is InputEventMouseButton button && button.Pressed)
@@ -184,6 +308,7 @@ public partial class Main : Node2D
     {
         if (JustPressed(Key.Escape))
         {
+            _recorder.Close();
             GetTree().Quit();
             return;
         }
@@ -218,24 +343,63 @@ public partial class Main : Node2D
 
     private string PresetName() => PacePresetsMps.Ordered[_presetIndex].Name;
 
-    /// <summary>The grade of the ground under the survivor, in percent,
-    /// positive uphill in the direction of travel. Screen y runs down, so an
-    /// uphill-to-the-right segment has a falling y and a positive grade.</summary>
+    /// <summary>The grade of the ground under the survivor right now, in
+    /// percent, positive uphill in the direction of travel — the HUD's live
+    /// read. The billed grade is the minute's distance-weighted mean, taken in
+    /// <see cref="BillMinute"/>. Screen y runs down, so an uphill-to-the-right
+    /// segment has a falling y and a positive grade.</summary>
     private double GradeUnderPlayer()
     {
-        if (_faceDir == 0.0 || _groundPoints.Length < 2) return 0.0;
-        float x = _player.Position.X;
+        if (_groundPoints.Length < 2) return 0.0;
+        return SegmentGrade(_player.Position.X) * (_faceDir == 0.0 ? 0.0 : _faceDir);
+    }
+
+    /// <summary>The slope of the ground segment holding x, as rise/run x 100
+    /// with screen-y's own sign — positive where the surface falls to the
+    /// right (uphill left-to-right).</summary>
+    private double SegmentGrade(float x)
+    {
+        for (int i = 0; i + 1 < _groundPoints.Length; i++)
+        {
+            Vector2 from = _groundPoints[i];
+            Vector2 to = _groundPoints[i + 1];
+            if (x >= from.X && x <= to.X)
+                return -(to.Y - from.Y) / (to.X - from.X) * 100.0;
+        }
+        return 0.0;
+    }
+
+    /// <summary>The distance-weighted mean grade over the walk from xa to xb,
+    /// positive uphill in the direction of travel: the drop in surface height
+    /// over the stretch against the distance covered, with the direction of
+    /// travel carrying the sign. On one straight segment this is exactly that
+    /// segment's grade; over a boundary it is the mix the body actually
+    /// climbed through. A stretch with no net travel bills no grade.</summary>
+    private double MeanGradeBetween(float xa, float xb, double dir)
+    {
+        double dx = xb - xa;
+        if (Math.Abs(dx) < 0.5) return 0.0;
+        double risePx = SurfaceYAt(xa) - SurfaceYAt(xb);
+        return risePx / Math.Abs(dx) * 100.0 * Math.Sign(dir);
+    }
+
+    /// <summary>The ground surface's y at x, lerped inside its segment; the
+    /// strip's ends hold their edge value.</summary>
+    private float SurfaceYAt(float x)
+    {
         for (int i = 0; i + 1 < _groundPoints.Length; i++)
         {
             Vector2 from = _groundPoints[i];
             Vector2 to = _groundPoints[i + 1];
             if (x >= from.X && x <= to.X)
             {
-                double slope = (to.Y - from.Y) / (to.X - from.X);
-                return -slope * 100.0 * _faceDir;
+                float span = to.X - from.X;
+                return Mathf.Lerp(from.Y, to.Y,
+                    span <= 0.0f ? 0.0f : (x - from.X) / span);
             }
         }
-        return 0.0;
+        return x <= _groundPoints[0].X ? _groundPoints[0].Y
+            : _groundPoints[_groundPoints.Length - 1].Y;
     }
 
     private void BuildGround()
