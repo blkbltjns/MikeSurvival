@@ -251,10 +251,12 @@ public partial class Main : Node2D
             LimitRight = (int)(_groundPoints[_groundPoints.Length - 1].X),
         };
         _player.AddChild(camera);
-        camera.MakeCurrent();
 
         _player.Position = new Vector2(240f, BaseGroundY - 22f);
         _player.FloorSnapLength = 8.0f;
         AddChild(_player);
+        // MakeCurrent requires the camera to be inside the tree; the player
+        // goes in first so the call never fires on a tree-less camera.
+        camera.MakeCurrent();
     }
 }
