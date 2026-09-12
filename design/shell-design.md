@@ -14,7 +14,8 @@ tool for feeling the model, not the simulator.
   features "4.7" and ".NET", assembly name `MikeSurvival.Godot`), one
   hand-written scene `main.tscn` (format=3, a root Node2D with one
   script), and the C# behind it — `Main.cs`, `PlayerFigure.cs`,
-  `WalkHud.cs` — which build the world and the HUD from code.
+  `TerrainDeco.cs`, `RidgeLayer.cs`, `WalkHud.cs` — which build the world
+  and the HUD from code.
 - `tests/MikeSurvival.Model.Tests/WalkSimTests.cs` — the bridge's xUnit
   tests.
 
@@ -62,9 +63,28 @@ One strip, 1 metre = 24 pixels: 100 m of flat road, a 60 m hill up at
 +8%, an 80 m descent at −6%, then 200 m of flat. The ground is a chain of
 static segments built from one slope table; the slope of the segment under
 the survivor, times the direction of travel, is the grade fed to the bridge
-each tick. The character is a `CharacterBody2D` with a code-drawn figure;
-it moves at the selected pace, while the HUD's speed reading shows the
-pace the model credited — the gap is the caps' work, and it is visible.
+each tick.
+
+The camera is a `Camera2D` parented to the character, with no smoothing and
+no edge limits, so the character sits at the centre of the view for the
+whole walk and the world streams past. The drawn ground runs flat past both
+ends of the strip so the centred camera never shows a void at the ends.
+
+The ground renders as a filled earth polygon under a distinct surface line,
+with a darker soil band hugging the line, so grade reads as slope. The
+surface carries seeded, world-anchored decoration: every ~7 m a jittered
+grass tuft, rock, or surface tick, with pebbles scattered in the soil, and
+a distance post with a label every 100 m (0 m, 100 m, 200 m, …) so progress
+is readable. A distant ridge silhouette scrolls at 0.3× of the camera's
+speed behind the strip.
+
+The character is a `CharacterBody2D` with a code-drawn figure; it moves at
+the selected pace, while the HUD's speed reading shows the pace the model
+credited — the gap is the caps' work, and it is visible. The figure walks
+with a distance-driven cycle: the legs swing half a cycle apart, the free
+arm swings against them, the body bobs, and the cycle eases to stillness
+when the survivor stands. One cycle passes per 1.4 m of travel; the
+carrying arm holds the can steady while the free arm swings.
 
 ## Controls
 

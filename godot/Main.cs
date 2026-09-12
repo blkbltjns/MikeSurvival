@@ -9,7 +9,11 @@ namespace MikeSurvival.Godot;
 /// survivor's figure and the HUD from code, reads the controls, feeds the
 /// survivor's intent and the ground's grade into the WalkSim bridge, steps the
 /// bridge one world-clock minute at a time on the dev time scale, and repaints
-/// the HUD from the latest snapshot every frame.</summary>
+/// the HUD from the latest snapshot every frame. The camera is locked to the
+/// survivor so the world streams past: the ground renders as a filled profile
+/// under a distinct surface line with seeded surface features and 100 m posts,
+/// a distant ridge scrolls behind at a fraction of the camera's speed, and the
+/// figure walks with a distance-driven cycle.</summary>
 public partial class Main : Node2D
 {
     /// <summary>World scale: 1 metre is 24 pixels.</summary>
@@ -19,6 +23,25 @@ public partial class Main : Node2D
     private const float GravityPps2 = 900.0f;
     private const float PlayerMarginPx = 24.0f;
 
+    /// <summary>The drawn ground runs this many pixels flat past both ends of
+    /// the strip, so the camera locked to the survivor never shows a void at
+    /// the ends.</summary>
+    private const float GroundOverrunPx = 1200.0f;
+
+    /// <summary>A darker soil band this many pixels deep just under the
+    /// surface line, so the grade reads at a glance.</summary>
+    private const float TopsoilPx = 14.0f;
+
+    /// <summary>One full walk cycle per this many metres travelled.</summary>
+    private const float WalkCycleMetres = 1.4f;
+
+    /// <summary>Walk-cycle radians per pixel of travel.</summary>
+    private const float WalkPhasePerPx =
+        (float)(2.0 * Math.PI / (WalkCycleMetres * MetrePx));
+
+    /// <summary>How fast the walk cycle eases in and out, per second.</summary>
+    private const float WalkAmpPerSec = 6.0f;
+
     /// <summary>One step is one world-clock minute: 60 real seconds awake, the
     /// harness timeline's step. The dev time scale multiplies how fast real
     /// seconds feed the accumulator, never the step size.</summary>
@@ -26,6 +49,12 @@ public partial class Main : Node2D
 
     private static readonly double[] TimeScales =
         { 1.0, 2.0, 5.0, 10.0, 20.0, 60.0, 120.0 };
+
+    private static readonly Color SkyColor = new Color(0.62f, 0.70f, 0.80f);
+    private static readonly Color SurfaceLineColor =
+        new Color(0.80f, 0.73f, 0.58f);
+    private static readonly Color EarthColor = new Color(0.40f, 0.31f, 0.22f);
+    private static readonly Color TopsoilColor = new Color(0.32f, 0.25f, 0.17f);
 
     /// <summary>The test strip: flat road, a hill up, a descent, then a long
     /// flat — lengths in metres, grades in percent.</summary>
@@ -47,12 +76,18 @@ public partial class Main : Node2D
     private double _stepAccumSec = 0.0;
 
     private Vector2[] _groundPoints = Array.Empty<Vector2>();
+    private Vector2[] _drawGroundPoints = Array.Empty<Vector2>();
+    private readonly RidgeLayer _ridge = new RidgeLayer();
+    private readonly TerrainDeco _deco = new TerrainDeco();
     private CharacterBody2D _player = new CharacterBody2D();
     private PlayerFigure _figure = new PlayerFigure();
     private WalkHud _hud = new WalkHud();
+    private float _prevPlayerX;
 
     public override void _Ready()
     {
+        RenderingServer.SetDefaultClearColor(SkyColor);
+        BuildRidge();
         BuildGround();
         BuildPlayer();
         AddChild(_hud);
@@ -107,6 +142,25 @@ public partial class Main : Node2D
         float clampedX = Mathf.Clamp(_player.Position.X, PlayerMarginPx,
             _groundPoints[_groundPoints.Length - 1].X - PlayerMarginPx);
         _player.Position = new Vector2(clampedX, _player.Position.Y);
+
+        // The walk cycle runs on the distance the body actually moved and
+        // eases to still when the movement stops.
+        float travelledPx = clampedX - _prevPlayerX;
+        if (MathF.Abs(travelledPx) > 0.01f)
+        {
+            _figure.WalkPhase = WrapPhase(
+                _figure.WalkPhase + travelledPx * WalkPhasePerPx);
+            _figure.WalkAmp = Mathf.MoveToward(_figure.WalkAmp, 1.0f,
+                WalkAmpPerSec * (float)delta);
+        }
+        else
+        {
+            _figure.WalkAmp = Mathf.MoveToward(_figure.WalkAmp, 0.0f,
+                WalkAmpPerSec * (float)delta);
+        }
+        _prevPlayerX = clampedX;
+
+        _ridge.Position = RidgePosition();
     }
 
     public override void _UnhandledInput(InputEvent @event)
@@ -208,29 +262,57 @@ public partial class Main : Node2D
             ground.AddChild(shape);
         }
 
-        var line = new Line2D
+        // The drawn ground runs flat past both ends of the strip so the
+        // camera, locked to the survivor, never shows a void at the ends.
+        var drawn = new List<Vector2>
         {
-            Points = _groundPoints,
-            Width = 4.0f,
-            DefaultColor = new Color(0.55f, 0.5f, 0.42f),
+            new Vector2(_groundPoints[0].X - GroundOverrunPx, BaseGroundY),
         };
-        ground.AddChild(line);
+        drawn.AddRange(_groundPoints);
+        drawn.Add(new Vector2(_groundPoints[_groundPoints.Length - 1].X
+            + GroundOverrunPx, BaseGroundY));
+        _drawGroundPoints = drawn.ToArray();
 
+        // Earth fills under the whole profile — the hill's bump included —
+        // so grade reads as slope, with a darker soil band hugging the
+        // surface line.
+        float deepY = BaseGroundY + 600.0f;
+        var fillPoints = new List<Vector2>(_drawGroundPoints);
+        fillPoints.Add(new Vector2(
+            _drawGroundPoints[_drawGroundPoints.Length - 1].X, deepY));
+        fillPoints.Add(new Vector2(_drawGroundPoints[0].X, deepY));
         var fill = new Polygon2D
         {
-            Polygon = new[]
-            {
-                _groundPoints[0],
-                _groundPoints[_groundPoints.Length - 1],
-                new Vector2(_groundPoints[_groundPoints.Length - 1].X,
-                    BaseGroundY + 600f),
-                new Vector2(_groundPoints[0].X, BaseGroundY + 600f),
-            },
-            Color = new Color(0.22f, 0.2f, 0.17f),
+            Polygon = fillPoints.ToArray(),
+            Color = EarthColor,
         };
         ground.AddChild(fill);
 
+        var bandPoints = new List<Vector2>(_drawGroundPoints);
+        for (int i = _drawGroundPoints.Length - 1; i >= 0; i--)
+            bandPoints.Add(new Vector2(_drawGroundPoints[i].X,
+                _drawGroundPoints[i].Y + TopsoilPx));
+        var topsoil = new Polygon2D
+        {
+            Polygon = bandPoints.ToArray(),
+            Color = TopsoilColor,
+        };
+        ground.AddChild(topsoil);
+
+        var line = new Line2D
+        {
+            Points = _drawGroundPoints,
+            Width = 6.0f,
+            DefaultColor = SurfaceLineColor,
+        };
+        ground.AddChild(line);
+
         AddChild(ground);
+
+        // The surface's seeded features and the 100 m posts ride the drawn
+        // profile, so the world's own scroll carries them past the camera.
+        _deco.Build(_drawGroundPoints, MetrePx);
+        AddChild(_deco);
     }
 
     private void BuildPlayer()
@@ -245,18 +327,42 @@ public partial class Main : Node2D
         _figure = new PlayerFigure();
         _player.AddChild(_figure);
 
-        var camera = new Camera2D
-        {
-            LimitLeft = 0,
-            LimitRight = (int)(_groundPoints[_groundPoints.Length - 1].X),
-        };
+        // Locked to the survivor: no smoothing and no edge limits, so the
+        // character sits at the centre of the view for the whole walk and
+        // the world streams past.
+        var camera = new Camera2D { PositionSmoothingEnabled = false };
         _player.AddChild(camera);
 
         _player.Position = new Vector2(240f, BaseGroundY - 22f);
         _player.FloorSnapLength = 8.0f;
+        _prevPlayerX = _player.Position.X;
         AddChild(_player);
         // MakeCurrent requires the camera to be inside the tree; the player
         // goes in first so the call never fires on a tree-less camera.
         camera.MakeCurrent();
+        _ridge.Position = RidgePosition();
+    }
+
+    /// <summary>The distant ridge behind the strip, added before the ground
+    /// so the ground draws over its base.</summary>
+    private void BuildRidge()
+    {
+        _ridge.Build();
+        AddChild(_ridge);
+    }
+
+    /// <summary>The ridge follows the camera at a fraction of its speed:
+    /// horizontally at the scroll factor, vertically locked to the view.</summary>
+    private Vector2 RidgePosition() => new Vector2(
+        _player.Position.X * (1.0f - RidgeLayer.ScrollFactor),
+        _player.Position.Y);
+
+    /// <summary>Folds the walk phase back into one turn once it has run far
+    /// past a full turn.</summary>
+    private static float WrapPhase(float phase)
+    {
+        if (phase is > 1024.0f or < -1024.0f)
+            phase %= MathF.PI * 2.0f;
+        return phase;
     }
 }
