@@ -15,9 +15,15 @@ public sealed class JudgeClient : IDisposable
 {
     public const int TimeoutMs = 180_000;
 
-    /// <summary>The reply's token budget, generous enough that a full
-    /// verdict array never truncates mid-JSON on a slow provider.</summary>
-    public const int MaxTokens = 4000;
+    /// <summary>The reply's completion budget: the verdict and the
+    /// reasoning the model may spend first. 4000 starved content entirely
+    /// on a reasoning model; 16384 covers both.</summary>
+    public const int MaxTokens = 16384;
+
+    /// <summary>The reasoning bound, not a switch: the endpoint mandates
+    /// reasoning and rejects disabling it, and unbounded reasoning runs a
+    /// judged call for minutes.</summary>
+    public const int ReasoningMaxTokens = 1024;
 
     private readonly HttpClient _http;
     private readonly JudgeConfig _config;
@@ -82,10 +88,7 @@ public sealed class JudgeClient : IDisposable
             model = _config.Model,
             temperature = 0.0,
             max_tokens = MaxTokens,
-            // No reasoning field: some judge models reason mandatorily and
-            // reject the switch outright. The verdict arrives in the
-            // content either way; reasoning riding along is the reply's
-            // business, and reasoning-without-content is an error.
+            reasoning = new { max_tokens = ReasoningMaxTokens },
             messages = new object[]
             {
                 new { role = "system", content = JudgePrompt.SystemPrompt },
