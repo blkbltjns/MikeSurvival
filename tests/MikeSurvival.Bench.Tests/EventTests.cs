@@ -1,0 +1,152 @@
+using MikeSurvival.BodyBench;
+
+namespace MikeSurvival.Bench.Tests;
+
+/// <summary>The act log's derivation: the 2% latch fires once, the 10%
+/// release fires, the cap clears on stopping, the bonk fires at the 20%
+/// floor, the cross-group penalty arms, and a jump refuses with its reason —
+/// each from public reads, each exactly once.</summary>
+public class EventTests
+{
+    private static List<string> EventTexts(Executor Executor)
+        => Executor.Session.Events.Select(E => E.Text).ToList();
+
+    private static Executor DrainedExecutor(string Tag)
+    {
+        // A fast walk up an 8% rise: one world-clock minute spends most of
+        // the legs' tank and crosses the 2% floor — the walk playground's
+        // own drain case.
+        var Executor = BenchTestBase.NewExecutor(Tag);
+        Executor.Execute("reset");
+        Executor.Execute("pack 16");
+        Executor.Execute("grade 8");
+        Executor.Execute("walk 8.64");
+        Executor.Execute("tick 1min");
+        Executor.Execute("ff 30m");
+        return Executor;
+    }
+
+    [Fact]
+    public void TheTwoPercentLatchFiresExactlyOnce()
+    {
+        var Executor = DrainedExecutor("event-latch");
+        var Latches = EventTexts(Executor)
+            .Where(T => T.Contains("crossed the 2% floor")).ToList();
+        Assert.Single(Latches);
+        Assert.Contains("legs'", Latches[0]);
+        Assert.Contains("exhausted", Latches[0]);
+    }
+
+    [Fact]
+    public void TheCrossGroupPenaltyArmsWithItsCountdown()
+    {
+        var Executor = DrainedExecutor("event-coupling");
+        var Armed = EventTexts(Executor)
+            .Where(T => T.Contains("cross-group penalty armed")).ToList();
+        Assert.Single(Armed);
+        Assert.Contains("15 min", Armed[0]);
+        Assert.Contains("arms", Armed[0]);
+    }
+
+    [Fact]
+    public void TheCapClearsOnStoppingAndTheFlagLiftsPastTen()
+    {
+        var Executor = DrainedExecutor("event-release");
+
+        // Stop: the held pace cap clears on the first standing tick.
+        Executor.Execute("stand");
+        Executor.Execute("ff 2m");
+        var Clears = EventTexts(Executor)
+            .Where(T => T.Contains("the held pace cap clears")).ToList();
+        Assert.Single(Clears);
+
+        // Keep standing: the tank refills past 10% and the flag lifts.
+        Executor.Execute("ff 28m");
+        var Releases = EventTexts(Executor)
+            .Where(T => T.Contains("the exhaustion flag lifts")).ToList();
+        Assert.Single(Releases);
+        Assert.Contains("back past 10%", Releases[0]);
+        Assert.False(Executor.Session.Body.ExhaustedOf(MikeSurvival.Model.MuscleGroup.Legs));
+    }
+
+    [Fact]
+    public void TheBonkFiresAtTheTwentyPercentFloor()
+    {
+        // Starving keeps the fall monotonic: fed, the refuel and the burn
+        // wrestle at the floor and the crossing can repeat — a real boundary
+        // cycle the log would honestly report. One clean crossing is what
+        // this asserts.
+        var Executor = BenchTestBase.NewExecutor("event-bonk");
+        Executor.Execute("reset");
+        Executor.Execute("pack 16");
+        Executor.Execute("march 6.48");
+        Executor.Execute("set glycogen 21");
+        Executor.Execute("starve");
+        Executor.Execute("tick 1min");
+        Executor.Execute("ff 30m");
+
+        var Bonks = EventTexts(Executor)
+            .Where(T => T.Contains("out of fuel")).ToList();
+        Assert.Single(Bonks);
+        Assert.Contains("20% bonk floor", Bonks[0]);
+        Assert.True(Executor.Session.Body.GlycogenStorePct <= 20.0);
+        // And the credited pace is the shuffle, not the march asked for.
+        Assert.True(Executor.Session.History[^1].SpeedKmh < 6.48 * 0.5,
+            "the bonk must shuffle the pace.");
+    }
+
+    [Fact]
+    public void AJumpRefusesWithItsReasonAndAFreshJumpLands()
+    {
+        // One tick of the uphill drain leaves the legs exhausted; the jump
+        // refuses with the reason while the flag is still up.
+        var Drained = BenchTestBase.NewExecutor("event-jump-no");
+        Drained.Execute("reset");
+        Drained.Execute("pack 16");
+        Drained.Execute("grade 8");
+        Drained.Execute("walk 8.64");
+        Drained.Execute("tick 1min");
+        // Two ticks: the first drains the tank past the 2% floor, the second
+        // ticks the exhaustion gate over it.
+        Drained.Execute("ff 2m");
+        Assert.True(Drained.Session.Body.ExhaustedOf(MikeSurvival.Model.MuscleGroup.Legs),
+            "the drain tick must leave the legs exhausted for the refusal.");
+        Report Refused = Drained.Execute("jump");
+        Assert.True(Refused.Error);
+        Assert.StartsWith("no jump", Refused.Lines[0]);
+
+        var Fresh = BenchTestBase.NewExecutor("event-jump-yes");
+        Fresh.Execute("reset");
+        Report Jumped = Fresh.Execute("jump");
+        Assert.False(Jumped.Error);
+        // The fresh body's legs sit at the fed ceiling, 87; the jump takes 5.
+        Assert.Equal(82.0, Fresh.Session.Body.ReserveLegsPct, 6);
+    }
+
+    [Fact]
+    public void ADescentAccruesDamageAndSaysSo()
+    {
+        var Executor = BenchTestBase.NewExecutor("event-descent");
+        Executor.Execute("reset");
+        Executor.Execute("pack 20");
+        Executor.Execute("down 15");
+        Executor.Execute("walk 3.6");
+        Executor.Execute("tick 1min");
+        Executor.Execute("ff 2h");
+
+        var Damage = EventTexts(Executor)
+            .Where(T => T.Contains("muscle damage accruing")).ToList();
+        Assert.NotEmpty(Damage);
+        Assert.True(Executor.Session.Body.EimdPct > 3.0,
+            $"eimd at {Executor.Session.Body.EimdPct:0.0} after two downhill " +
+            "hours — the accrual must show.");
+    }
+
+    [Fact]
+    public void EventsStampTheirClockLabel()
+    {
+        var Executor = DrainedExecutor("event-stamp");
+        Assert.All(Executor.Session.Events, E =>
+            Assert.Matches(@"^\d\d:\d\d$", E.TimeLabel));
+    }
+}

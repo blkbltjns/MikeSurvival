@@ -1,0 +1,183 @@
+using MikeSurvival.BodyBench;
+using MikeSurvival.Model;
+
+namespace MikeSurvival.Bench.Tests;
+
+/// <summary>The executor against the model, pinned to the timeline's own
+/// figures: four moving hours at the timeline's march pace leave the legs'
+/// strength at 70.4 and the fuel store at 35.9 — and the bench's ticks land
+/// on the same numbers the model produces when driven by hand.</summary>
+public class ExecutorParityTests
+{
+    private const string MarchPaceKmh = "6.48"; // 1.8 m/s — the timeline's march pace
+
+    [Fact]
+    public void FourMarchHoursLandOnTheTimelinesOwnFigures()
+    {
+        // march 6.48 km/h (the timeline's 1.8 m/s, rendered 6.5), 16 kg,
+        // tick 1min, 4 h: the legs' strength 70.4 ± 0.3, glycogen 35.9 ± 0.3
+        // — the march-days.md row at 10:00 on day 1.
+        var Executor = BenchTestBase.NewExecutor("parity");
+        Executor.Execute("reset");
+        Executor.Execute("pack 16");
+        Executor.Execute($"march {MarchPaceKmh}");
+        Executor.Execute("tick 1min");
+        Executor.Execute("ff 4h");
+
+        Assert.InRange(Executor.Session.Body.StrengthLegsPct, 70.1, 70.7);
+        Assert.InRange(Executor.Session.Body.GlycogenStorePct, 35.6, 36.2);
+        Assert.Equal("10:00",
+            PlainWords.LabelHours(Executor.Session.Clock.DayHours));
+        Assert.InRange(Executor.Session.DistanceKmTotal, 25.9, 25.95);
+    }
+
+    [Fact]
+    public void TheBenchTicksLandOnTheModelDrivenByHand()
+    {
+        // The same four hours, the model driven directly with the march day's
+        // own inputs, one world-clock minute per tick: the bench must land on
+        // the same state to within floating-point noise.
+        var DirectBody = new BodyState();
+        var DirectClock = new WorldClock(6.0);
+        for (int Tick = 0; Tick < 240; Tick++)
+        {
+            var Inputs = new SimInputs
+            {
+                SpeedMps = 1.8,
+                GradePct = 0.0,
+                Surface = "road",
+                LoadKg = 16.0,
+                EnergyFrac = 1.0,
+                DemandPerGroupPct = (
+                    Energy.BilledDemandPct(ActKind.LoadedMarch,
+                        MuscleGroup.Legs),
+                    0.0,
+                    Energy.BilledDemandPct(ActKind.LoadedCarriage,
+                        MuscleGroup.Trunk)),
+            };
+            double ElapsedHours = DirectClock.Advance(60.0);
+            Inputs.TodHours = DirectClock.DayHours;
+            DirectBody.Step(Inputs, ElapsedHours);
+        }
+
+        var Executor = BenchTestBase.NewExecutor("parity-direct");
+        Executor.Execute("reset");
+        Executor.Execute("pack 16");
+        Executor.Execute($"march {MarchPaceKmh}");
+        Executor.Execute("tick 1min");
+        Executor.Execute("ff 4h");
+
+        Assert.Equal(DirectBody.StrengthLegsPct,
+            Executor.Session.Body.StrengthLegsPct, 6);
+        Assert.Equal(DirectBody.GlycogenStorePct,
+            Executor.Session.Body.GlycogenStorePct, 6);
+        Assert.Equal(DirectBody.ReserveLegsPct,
+            Executor.Session.Body.ReserveLegsPct, 6);
+        Assert.Equal(DirectBody.ReserveTrunkPct,
+            Executor.Session.Body.ReserveTrunkPct, 6);
+        Assert.Equal(DirectClock.DayHours, Executor.Session.Clock.DayHours, 9);
+    }
+
+    [Fact]
+    public void TheWaterHourCarriesTheCanAndBillsTheArms()
+    {
+        // The 20 kg can in one hand at 3.96 km/h (1.1 m/s): the arms' share
+        // of the work shows against their line, and an hour of it costs arm
+        // strength — the sustained hold of the walk playground's mapping.
+        var Executor = BenchTestBase.NewExecutor("parity-water");
+        Executor.Execute("reset");
+        Executor.Execute("carry on");
+        Executor.Execute("walk 3.96");
+        Executor.Execute("tick 1min");
+        Executor.Execute("ff 1h");
+
+        Assert.True(Executor.Session.Body.StrengthArmsPct < 99.0,
+            $"arms strength at {Executor.Session.Body.StrengthArmsPct} after " +
+            "an hour with the can — the hold must bill the arms.");
+        Assert.InRange(Executor.Session.DistanceKmTotal, 3.9, 4.0);
+    }
+
+    [Fact]
+    public void StandingUnderALoadBillsNothingButTheCan()
+    {
+        // Decision 7: standing under the pack bills no demand — the pack on
+        // its own costs no strength. The can in hand is a sustained hold and
+        // keeps billing.
+        var Packed = BenchTestBase.NewExecutor("parity-stand-pack");
+        Packed.Execute("reset");
+        Packed.Execute("pack 25");
+        Packed.Execute("tick 1min");
+        Packed.Execute("ff 2h");
+        Assert.Equal(100.0, Packed.Session.Body.StrengthLegsPct, 4);
+        Assert.Equal(100.0, Packed.Session.Body.StrengthArmsPct, 4);
+        Assert.Equal(100.0, Packed.Session.Body.StrengthTrunkPct, 4);
+
+        var CanInHand = BenchTestBase.NewExecutor("parity-stand-can");
+        CanInHand.Execute("reset");
+        CanInHand.Execute("carry on");
+        CanInHand.Execute("tick 1min");
+        CanInHand.Execute("ff 2h");
+        Assert.True(CanInHand.Session.Body.StrengthArmsPct < 99.5,
+            "standing with the can must keep billing the arms — the " +
+            "sustained hold.");
+        Assert.Equal(100.0, CanInHand.Session.Body.StrengthLegsPct, 4);
+    }
+
+    [Fact]
+    public void MarchAndCarryAreMutuallyExclusive()
+    {
+        var Executor = BenchTestBase.NewExecutor("parity-exclusive");
+        Executor.Execute("reset");
+        Executor.Execute("pack 16");
+
+        Report CarriedWhilePacked = Executor.Execute("carry on");
+        Assert.True(CarriedWhilePacked.Error);
+        Assert.Contains("pack down", CarriedWhilePacked.Lines[0]);
+
+        Executor.Execute("pack 0");
+        Executor.Execute("carry on");
+        Report MarchedWithCan = Executor.Execute("march 6.48");
+        Assert.True(MarchedWithCan.Error);
+        Assert.Contains("carry off", MarchedWithCan.Lines[0]);
+
+        Executor.Execute("carry off");
+        Executor.Execute("pack 16");
+        Report MarchedOk = Executor.Execute("march 6.48");
+        Assert.False(MarchedOk.Error);
+
+        Executor.Execute("pack 0");
+        Report MarchedNoPack = Executor.Execute("march 6.48");
+        Assert.True(MarchedNoPack.Error);
+        Assert.Contains("pack on first", MarchedNoPack.Lines[0]);
+    }
+
+    [Fact]
+    public void AScriptRunAndTheSameCommandsByHandGiveTheSameNumbers()
+    {
+        // Same model, same commands, same numbers — the bench's determinism
+        // rule, driven once through the parser and once by hand.
+        string ScriptPath = Path.Combine(Path.GetTempPath(),
+            $"parity-script-{Guid.NewGuid():N}.bench");
+        File.WriteAllLines(ScriptPath, new[]
+        {
+            "reset", "pack 16", "march 6.48", "tick 1min", "ff 4h",
+        });
+
+        var FromScript = BenchTestBase.NewExecutor("parity-script");
+        FromScript.Execute($"run {ScriptPath}");
+
+        var ByHand = BenchTestBase.NewExecutor("parity-hand");
+        ByHand.Execute("reset");
+        ByHand.Execute("pack 16");
+        ByHand.Execute("march 6.48");
+        ByHand.Execute("tick 1min");
+        ByHand.Execute("ff 4h");
+
+        Assert.Equal(ByHand.Session.Body.GlycogenStorePct,
+            FromScript.Session.Body.GlycogenStorePct, 9);
+        Assert.Equal(ByHand.Session.Body.StrengthLegsPct,
+            FromScript.Session.Body.StrengthLegsPct, 9);
+        Assert.Equal(ByHand.Session.DistanceKmTotal,
+            FromScript.Session.DistanceKmTotal, 9);
+    }
+}

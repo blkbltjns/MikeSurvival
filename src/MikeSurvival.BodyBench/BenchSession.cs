@@ -1,0 +1,605 @@
+using System.Globalization;
+using MikeSurvival.Model;
+
+namespace MikeSurvival.BodyBench;
+
+/// <summary>One session row: a stretch of world time under one intent, closed
+/// by the command that moved the clock. It carries the observable facts the
+/// diary and timeline formats render — the span, the act, the load, the
+/// distance, the notes — plus the end-of-span state and the span's average
+/// load in watts, captured when the row closed.</summary>
+public sealed class BenchRow
+{
+    public string StartLabel = "";
+    public string EndLabel = "";
+    public string Doing = "";
+    public string Terrain = "road";
+    public double LoadKg;
+    public double DistanceKm;
+    public double SpanHours;
+    public bool Asleep;
+    public string Notes = "";
+    public double EndGlycogenPct;
+    public double EndCeilingPct;
+    public double EndEimdPct;
+    public double EndLegsPct;
+    public double EndArmsPct;
+    public double EndTrunkPct;
+    public double EndStrengthPct;
+    public int EndCappedCount;
+    public double AvgSpeedKmh;
+    public double[] AvgWatts = new double[3];
+    public string LegsText = "";
+}
+
+/// <summary>One per-tick history point, for the compare grid.</summary>
+public sealed record BenchHistoryPoint(
+    double ElapsedHours, double GlycogenPct, double LegsPct, double ArmsPct,
+    double TrunkPct, double StrengthPct, double DistanceKm, double SpeedKmh,
+    int CappedCount, double EimdPct);
+
+/// <summary>What an advance produced: the act-log lines and watch rows it
+/// emitted, and the distance it covered.</summary>
+public sealed class AdvanceResult
+{
+    public List<string> Lines = new();
+    public double DistanceKm;
+}
+
+/// <summary>One bench session: a body, a world clock, the survivor's intent,
+/// the tick, the totals, the rows and the act log. Everything the commands
+/// mutate lives here; two sessions never share state, which is what fork and
+/// compare stand on.</summary>
+public sealed class BenchSession
+{
+    public BodyState Body { get; private set; } = new();
+    public WorldClock Clock { get; private set; } = new(6.0);
+    public BenchIntent Intent { get; private set; } = new();
+
+    /// <summary>The tick in world-clock seconds: 1 steps like the diaries,
+    /// 60 like the timeline.</summary>
+    public double TickSec { get; set; } = 1.0;
+
+    /// <summary>World-clock hours since the session started.</summary>
+    public double ElapsedHours { get; private set; }
+
+    /// <summary>Distance covered since the session started, in km.</summary>
+    public double DistanceKmTotal { get; private set; }
+
+    public bool WatchOn { get; set; }
+    public double WatchIntervalHours { get; set; } = 0.25;
+
+    /// <summary>The session's rows, one per advance, in order.</summary>
+    public List<BenchRow> Rows { get; } = new();
+
+    /// <summary>The act log, oldest first.</summary>
+    public List<BenchEvent> Events { get; } = new();
+
+    /// <summary>Per-tick history for the compare grid.</summary>
+    public List<BenchHistoryPoint> History { get; } = new();
+
+    /// <summary>Notes waiting to attach to the next closed row.</summary>
+    public List<string> PendingNotes { get; } = new();
+
+    private BodyState _prevBody = new();
+    private double _prevCreditedKmh;
+    private bool _wasPaceHeld;
+    private readonly double[] _lastTickWatts = new double[3];
+
+    // The row under construction.
+    private double _rowStartHours;
+    private double _rowStartElapsed;
+    private double _rowStartDistanceKm;
+    private readonly double[] _rowWattsSum = new double[3];
+    private readonly double[] _watchWattsSum = new double[3];
+    private double _rowSpeedSumMps;
+    private double _watchSpeedSumMps;
+    private double _rowSteps;
+    private double _watchSteps;
+    private double _nextWatchElapsed;
+
+    public BenchSession()
+    {
+        OpenRow();
+    }
+
+    /// <summary>The session's day: whole world-clock days elapsed, from 1.</summary>
+    public int Day => (int)Math.Floor(ElapsedHours / 24.0) + 1;
+
+    /// <summary>The day label: "day 1".</summary>
+    public string DayLabel => $"day {Day}";
+
+    /// <summary>Fresh body, clock 06:00, totals zeroed, log and rows cleared.</summary>
+    public void Reset()
+    {
+        Body = new BodyState();
+        Clock = new WorldClock(6.0);
+        Intent = new BenchIntent();
+        ElapsedHours = 0.0;
+        DistanceKmTotal = 0.0;
+        Rows.Clear();
+        Events.Clear();
+        History.Clear();
+        PendingNotes.Clear();
+        _prevBody = Body.Clone();
+        _prevCreditedKmh = 0.0;
+        _wasPaceHeld = false;
+        _lastTickWatts[0] = _lastTickWatts[1] = _lastTickWatts[2] = 0.0;
+        _nextWatchElapsed = 0.0;
+        OpenRow();
+    }
+
+    /// <summary>Whether the body is moving under the current intent: a pace
+    /// asked for, awake, on foot.</summary>
+    public bool IsMoving => !Intent.Asleep && !Intent.LadderOn
+        && !Intent.FightOn && Intent.TargetSpeedMps > 0.0;
+
+    /// <summary>Restores a snapshot's pieces exactly: the body, the clock, the
+    /// intent, the tick, and the totals. Nothing recovers, nothing is
+    /// re-derived; the act log and rows of the snapshot are not carried.</summary>
+    internal void RestoreState(BodyState Body, WorldClock Clock,
+        BenchIntent Intent, double ElapsedHours, double DistanceKm,
+        double TickSec, bool WatchOn, double WatchIntervalHours)
+    {
+        this.Body = Body;
+        this.Clock = Clock;
+        this.Intent = Intent;
+        this.ElapsedHours = ElapsedHours;
+        this.DistanceKmTotal = DistanceKm;
+        this.TickSec = TickSec;
+        this.WatchOn = WatchOn;
+        this.WatchIntervalHours = WatchIntervalHours;
+        History.Clear();
+        Rows.Clear();
+        PendingNotes.Clear();
+        _prevBody = this.Body.Clone();
+        _prevCreditedKmh = 0.0;
+        _wasPaceHeld = false;
+        _lastTickWatts[0] = _lastTickWatts[1] = _lastTickWatts[2] = 0.0;
+        _nextWatchElapsed = 0.0;
+        OpenRow();
+    }
+
+    /// <summary>Advances world time by the given hours, asleep or awake,
+    /// stepping the model once per tick and returning what the ticks produced:
+    /// act-log lines, watch rows, and a closing summary. The advance closes
+    /// its session row unless closeRow is false — the play loop paces many
+    /// small advances and closes one row at the end.</summary>
+    public AdvanceResult Advance(double HoursToAdvance, bool Asleep,
+        bool CloseRow = true)
+    {
+        var Result = new AdvanceResult();
+        double RemainingSec = HoursToAdvance * 3600.0;
+        while (RemainingSec > 1e-9)
+        {
+            double WorldStepSec = Math.Min(RemainingSec, TickSec);
+            RemainingSec -= WorldStepSec;
+            StepOnce(WorldStepSec, Asleep, Result);
+        }
+        if (CloseRow)
+        {
+            Result.DistanceKm = DistanceKmTotal - _rowStartDistanceKm;
+            CloseRowNow();
+            Intent.Asleep = false;
+        }
+        return Result;
+    }
+
+    /// <summary>Closes the row under construction after a chunked advance.</summary>
+    public void CloseOpenRow()
+    {
+        CloseRowNow();
+        Intent.Asleep = false;
+    }
+
+    /// <summary>One tick: advance the clock by WorldStepSec of world time,
+    /// step the body, account the distance, derive events, record history.</summary>
+    private void StepOnce(double WorldStepSec, bool Asleep, AdvanceResult Result)
+    {
+        Intent.Asleep = Asleep;
+        double RealSeconds = WorldStepSec / (Asleep
+            ? WorldClock.FactorSleepDilation : 1.0);
+        double ElapsedWorldHours = Clock.Advance(RealSeconds, Asleep);
+        SimInputs Inputs = Intent.BuildInputs(Clock.DayHours);
+        MikeSurvival.Model.Snapshot Snap = Body.Step(Inputs, ElapsedWorldHours);
+
+        bool MovingInput = Asleep ? false : IsMoving;
+        double DistanceStepKm = Snap.SpeedMps * ElapsedWorldHours * 3600.0
+            / 1000.0;
+        DistanceKmTotal += DistanceStepKm;
+        ElapsedHours = Math.Round(ElapsedHours + ElapsedWorldHours, 9);
+        _rowSteps += 1.0;
+        _watchSteps += 1.0;
+        double CreditedKmh = Snap.SpeedMps * 3.6;
+        _rowSpeedSumMps += Snap.SpeedMps;
+        _watchSpeedSumMps += Snap.SpeedMps;
+        double[] GroupWatts = Energy.WattsPerGroup(Snap.EffortWatts,
+            Intent.FightOn ? ActClass.Combat : ActClass.Locomotion);
+        for (int i = 0; i < 3; i++)
+        {
+            _rowWattsSum[i] += GroupWatts[i];
+            _watchWattsSum[i] += GroupWatts[i];
+            _lastTickWatts[i] = GroupWatts[i];
+        }
+
+        // Events: the diff between the body before the tick and now.
+        bool PaceHeldNow = Intent.TargetSpeedMps > 0.0 && !Asleep
+            && CreditedKmh < Intent.TargetSpeedMps * 3.6 - 0.01;
+        List<BenchEvent> TickEvents = BenchEvents.Derive(_prevBody, Body,
+            _prevCreditedKmh, CreditedKmh, Intent.TargetSpeedMps * 3.6,
+            _wasPaceHeld, MovingInput);
+        foreach (BenchEvent TickEvent in TickEvents)
+        {
+            BenchEvent Stamped = TickEvent with
+            {
+                TimeLabel = PlainWords.LabelHours(Clock.DayHours),
+            };
+            Events.Add(Stamped);
+            Result.Lines.Add(Stamped.ToString());
+        }
+        _prevBody = Body.Clone();
+        _prevCreditedKmh = CreditedKmh;
+        _wasPaceHeld = PaceHeldNow;
+
+        History.Add(new BenchHistoryPoint(ElapsedHours, Body.GlycogenStorePct,
+            Body.ReserveLegsPct, Body.ReserveArmsPct, Body.ReserveTrunkPct,
+            Body.StrengthLegsPct, DistanceKmTotal, CreditedKmh,
+            CappedCount(), Body.EimdPct));
+
+        // Watch rows on the session's grid.
+        if (_nextWatchElapsed <= 0.0)
+            _nextWatchElapsed = WatchIntervalHours;
+        while (WatchOn && ElapsedHours >= _nextWatchElapsed - 1e-9)
+        {
+            Result.Lines.Add(WatchLine());
+            _watchWattsSum[0] = _watchWattsSum[1] = _watchWattsSum[2] = 0.0;
+            _watchSpeedSumMps = 0.0;
+            _watchSteps = 0.0;
+            _nextWatchElapsed += WatchIntervalHours;
+        }
+    }
+
+    private int CappedCount()
+    {
+        int Count = 0;
+        foreach (MuscleGroup Group in BodyState.AllGroups)
+            if (Body.ExhaustedOf(Group) || Body.PaceCapHeldOf(Group))
+                Count++;
+        return Count;
+    }
+
+    /// <summary>The watch table's columns, shared by the console header and
+    /// every row so the two always align.</summary>
+    internal static readonly (string Label, int Width, bool Left)[] WatchColumns =
+    {
+        ("time", 5, true), ("doing", 8, true), ("km/h", 6, false),
+        ("gly%", 6, false), ("ceil%", 6, false), ("eimd", 5, false),
+        ("legs%", 7, false), ("legs W/line", 13, false),
+        ("arms%", 7, false), ("arms W/line", 13, false),
+        ("trunk%", 7, false), ("trunk W/line", 13, false),
+        ("str%", 6, false), ("capped", 6, false),
+    };
+
+    /// <summary>The console watch header, aligned to <see cref="WatchLine"/>.</summary>
+    public static string WatchHeader()
+    {
+        var Cells = WatchColumns.Select(c => c.Left
+            ? c.Label.PadRight(c.Width) : c.Label.PadLeft(c.Width));
+        return string.Join("  ", Cells);
+    }
+
+    /// <summary>The console watch row: the timeline's columns, one line.</summary>
+    private string WatchLine()
+    {
+        double Steps = _watchSteps > 0.0 ? _watchSteps : 1.0;
+        string Doing = Intent.DoingLabel;
+        double SpeedKmh = _watchSpeedSumMps / Steps * 3.6;
+        string[] Cells =
+        {
+            PlainWords.LabelHours(Clock.DayHours),
+            Doing,
+            Fmt(SpeedKmh, "0.0"),
+            Fmt(Body.GlycogenStorePct, "0.0"),
+            Fmt(Energy.CeilingPctFor(Body, MuscleGroup.Legs), "0.0"),
+            Fmt(Body.EimdPct, "0.0"),
+            Fmt(Body.ReserveLegsPct, "0.0"),
+            TimelineTable.WattsAgainstLine(_watchWattsSum[0] / Steps,
+                MuscleGroup.Legs),
+            Fmt(Body.ReserveArmsPct, "0.0"),
+            TimelineTable.WattsAgainstLine(_watchWattsSum[1] / Steps,
+                MuscleGroup.Arms),
+            Fmt(Body.ReserveTrunkPct, "0.0"),
+            TimelineTable.WattsAgainstLine(_watchWattsSum[2] / Steps,
+                MuscleGroup.Trunk),
+            Fmt(Body.StrengthLegsPct, "0.0"),
+            CappedCount() > 0 ? CappedCount().ToString() : "—",
+        };
+        var Out = new System.Text.StringBuilder();
+        for (int i = 0; i < Cells.Length; i++)
+        {
+            if (i > 0) Out.Append("  ");
+            Out.Append(WatchColumns[i].Left
+                ? Cells[i].PadRight(WatchColumns[i].Width)
+                : Cells[i].PadLeft(WatchColumns[i].Width));
+        }
+        return Out.ToString();
+    }
+
+    private static string Fmt(double Value, string Format)
+        => Value.ToString(Format, CultureInfo.InvariantCulture);
+
+    /// <summary>Closes the row under construction and opens the next.</summary>
+    private void CloseRowNow()
+    {
+        var Row = new BenchRow
+        {
+            StartLabel = PlainWords.LabelHours(_rowStartHours),
+            EndLabel = PlainWords.LabelHours(Clock.DayHours),
+            Doing = Intent.DoingLabel,
+            Terrain = Intent.Surface,
+            LoadKg = Intent.LoadKg,
+            DistanceKm = DistanceKmTotal - _rowStartDistanceKm,
+            SpanHours = ElapsedHours - _rowStartElapsed,
+            Asleep = Intent.Asleep,
+            Notes = string.Join("; ", PendingNotes),
+            EndGlycogenPct = Body.GlycogenStorePct,
+            EndCeilingPct = Energy.CeilingPctFor(Body, MuscleGroup.Legs),
+            EndEimdPct = Body.EimdPct,
+            EndLegsPct = Body.ReserveLegsPct,
+            EndArmsPct = Body.ReserveArmsPct,
+            EndTrunkPct = Body.ReserveTrunkPct,
+            EndStrengthPct = Body.StrengthLegsPct,
+            EndCappedCount = CappedCount(),
+            AvgSpeedKmh = _rowSteps > 0.0
+                ? _rowSpeedSumMps / _rowSteps * 3.6 : 0.0,
+            AvgWatts = new[]
+            {
+                _rowWattsSum[0] / Math.Max(_rowSteps, 1.0),
+                _rowWattsSum[1] / Math.Max(_rowSteps, 1.0),
+                _rowWattsSum[2] / Math.Max(_rowSteps, 1.0),
+            },
+            LegsText = !IsMoving
+                ? PlainWords.Legs(Body)
+                : $"{PlainWords.Legs(Body)}; {PlainWords.Force(Body)}",
+        };
+        PendingNotes.Clear();
+        Rows.Add(Row);
+        OpenRow();
+    }
+
+    private void OpenRow()
+    {
+        _rowStartHours = Clock.DayHours;
+        _rowStartElapsed = ElapsedHours;
+        _rowStartDistanceKm = DistanceKmTotal;
+        _rowWattsSum[0] = _rowWattsSum[1] = _rowWattsSum[2] = 0.0;
+        _rowSpeedSumMps = 0.0;
+        _rowSteps = 0.0;
+    }
+
+    /// <summary>A jump: 5% off the legs' tank, or the plain reason it is
+    /// refused.</summary>
+    public string? Jump()
+    {
+        bool Jumped = Body.Jump();
+        if (Jumped)
+        {
+            Events.Add(new BenchEvent(PlainWords.LabelHours(Clock.DayHours),
+                "jump — 5% off the legs' tank."));
+            return null;
+        }
+        if (Body.ExhaustedOf(MuscleGroup.Legs))
+            return "no jump — the legs are exhausted.";
+        if (Body.GlycogenStorePct <= Energy.BonkFloorPct)
+            return "no jump — out of fuel.";
+        return "no jump — the jump would take the legs' usable reserve past " +
+            $"the {Energy.ExhaustionEntryPct:0}% floor.";
+    }
+
+    /// <summary>The state dump, the bench's one screen: clock and day, the act
+    /// and load, the pace against what holds it, the fuel store, the damage,
+    /// one line per muscle group, the flags, and the capability report.</summary>
+    public string StateDump()
+    {
+        var Out = new System.Text.StringBuilder();
+        double AskedKmh = Intent.TargetSpeedMps * 3.6;
+        string LoadText = Intent.CarryOn
+            ? $"{Fmt(BenchIntent.CanKg, "0")} kg can in one hand"
+            : Intent.PackKg > 0.0 ? $"{Fmt(Intent.PackKg, "0")} kg pack"
+            : "no load";
+        string GradeText = Intent.GradePct == 0.0 ? "flat"
+            : Intent.GradePct > 0.0
+                ? $"up {Fmt(Intent.GradePct, "0")}%"
+                : $"down {Fmt(Math.Abs(Intent.GradePct), "0")}%";
+        string HeadDoing = Intent.Asleep ? "asleep" : Intent.DoingLabel;
+        string AskedText = Intent.TargetSpeedMps > 0.0 && !Intent.Asleep
+            ? $" — asked {Fmt(AskedKmh, "0.#")} km/h" : "";
+        Out.AppendLine(Formatted(
+            $"{PlainWords.LabelHours(Clock.DayHours)}, {DayLabel} — " +
+            $"{HeadDoing}, {LoadText}, {Intent.Surface}, {GradeText}{AskedText}"));
+
+        string PaceText;
+        if (Intent.Asleep || Intent.TargetSpeedMps <= 0.0)
+            PaceText = "standing still";
+        else
+        {
+            double CreditedKmh = _prevCreditedKmh;
+            if (Body.GlycogenStorePct <= Energy.BonkFloorPct)
+                PaceText = $"{Fmt(CreditedKmh, "0.0")} km/h — out of fuel, " +
+                    "shuffling";
+            else if (CappedCount() > 0)
+            {
+                double SustainableKmh = Energy.SpeedSustainableMps(
+                    Intent.LoadKg, Intent.GradePct, Body.EimdPct,
+                    TerrainFrac(), Energy.WattsAtReserve(Body,
+                        MuscleGroup.Legs, Clock.DayHours),
+                    MuscleGroup.Legs) * 3.6;
+                PaceText = $"{Fmt(CreditedKmh, "0.0")} km/h — the cap is " +
+                    $"holding it here (the legs' line supports " +
+                    $"{Fmt(SustainableKmh, "0.0")})";
+            }
+            else
+            {
+                PaceText = $"{Fmt(CreditedKmh, "0.0")} km/h (uncapped)";
+            }
+        }
+        Out.AppendLine(LeftRight($"  pace    {PaceText}",
+            $"walked so far {Fmt(DistanceKmTotal, "0.0")} km"));
+        string FedText = Intent.FedOn ? "fed" : "starving";
+        Out.AppendLine(LeftRight(
+            $"  fuel    glycogen {Fmt(Body.GlycogenStorePct, "0.0")}% — {FedText}",
+            $"tank ceiling " +
+            $"{Fmt(Energy.CeilingPctFor(Body, MuscleGroup.Legs), "0.0")}% " +
+            $"(bonk floor {Fmt(Energy.BonkFloorPct, "0")}%)"));
+        string DamageText = Body.EimdPct > 0.05
+            ? $"eimd {Fmt(Body.EimdPct, "0.0")} — " +
+              $"{PlainWords.Soreness(Body.EimdPct)}"
+            : "none — eimd 0%";
+        Out.AppendLine(LeftRight($"  damage  {DamageText}",
+            Energy.BodyNoteOf(Body, MuscleGroup.Legs)));
+
+        Out.AppendLine();
+        Out.AppendLine("  group   tank    watts/line     usable   strength   note");
+        foreach (MuscleGroup Group in BodyState.AllGroups)
+        {
+            string Name = Group.ToString().ToLowerInvariant();
+            Out.AppendLine(Formatted(
+                $"  {Name,-5}   {Body.ReservePctOf(Group),3:0}%    " +
+                $"{_lastTickWatts[(int)Group],5:0} / " +
+                $"{Energy.GroupLineWatts[Group],5:0} W   " +
+                $"{Body.UsableReservePct(Group),3:0}%    " +
+                $"{Body.StrengthPctOf(Group),5:0}%    " +
+                Energy.BodyNoteOf(Body, Group)));
+        }
+
+        Out.AppendLine();
+        Out.AppendLine($"  flags   {FlagsText()}");
+        Out.AppendLine($"  body    {PlainWords.Force(Body)}");
+        return Out.ToString().TrimEnd();
+    }
+
+    private static string Formatted(string Text) => Text;
+
+    private static string LeftRight(string Left, string Right)
+        => Left.PadRight(44) + Right;
+
+    private double TerrainFrac()
+        => Energy.Surfaces.TryGetValue(Intent.Surface, out var Surface)
+            ? Surface.TerrainFrac : 1.0;
+
+    /// <summary>The flags line: which groups are exhausted, whether a pace cap
+    /// is held, and whether the cross-group penalty is on, with what it leaves
+    /// and how long is left.</summary>
+    private string FlagsText()
+    {
+        var Parts = new List<string>();
+        var Exhausted = BodyState.AllGroups.Where(Body.ExhaustedOf)
+            .Select(g => g.ToString().ToLowerInvariant()).ToList();
+        if (Exhausted.Count > 0)
+            Parts.Add($"{string.Join(", ", Exhausted)} exhausted");
+        var Held = BodyState.AllGroups.Where(Body.PaceCapHeldOf)
+            .Select(g => g.ToString().ToLowerInvariant()).ToList();
+        if (Held.Count > 0)
+            Parts.Add($"held pace cap on ({string.Join(", ", Held)})");
+        var Sources = BodyState.AllGroups.Where(Body.IsDrainedSource).ToList();
+        var Others = BodyState.AllGroups.Where(g => !Body.IsDrainedSource(g))
+            .ToList();
+        if (Sources.Count > 0 && Others.Count > 0)
+        {
+            double ReservePct = Body.ReservePctOf(Others[0]);
+            double UsableFrac = ReservePct > 0.0
+                ? Body.UsableReservePct(Others[0]) / ReservePct : 1.0;
+            string OthersNames = string.Join(" and ",
+                Others.Select(g => g.ToString().ToLowerInvariant()));
+            // The countdown rides on the drained source's own timer.
+            double TimerMin = BodyState.AllGroups
+                .Where(Body.IsDrainedSource)
+                .Max(Body.CouplingTimerMinOf);
+            Parts.Add("cross-group penalty on the " +
+                $"{OthersNames} " +
+                $"(usable {Fmt(UsableFrac * 100.0, "0")}% of tank), " +
+                $"{(int)Math.Round(TimerMin)} min left");
+        }
+        else if (Sources.Count > 0)
+        {
+            Parts.Add("cross-group penalty on — every group is drained");
+        }
+        if (Parts.Count == 0)
+            return "none — no group exhausted, no pace cap held, " +
+                "no cross-group penalty";
+        return string.Join("; ", Parts);
+    }
+
+    /// <summary>What the body can still do, asked in plain words: can march,
+    /// can carry, can jump.</summary>
+    public string CanMarchKmh(double Kmh)
+    {
+        double SpeedMps = Kmh / 3.6;
+        double SustainableMps = Energy.SpeedSustainableMps(Intent.LoadKg,
+            Intent.GradePct, Body.EimdPct, TerrainFrac(),
+            Energy.WattsAtReserve(Body, MuscleGroup.Legs, Clock.DayHours),
+            MuscleGroup.Legs);
+        var Out = new System.Text.StringBuilder();
+        if (Intent.PackKg > 0.0
+            && Energy.IsRefusedForForce(Body, ActKind.LoadedMarch))
+            Out.AppendLine(
+                "the loaded march is refused for force — the legs cannot pay " +
+                "its demand.");
+        if (SpeedMps <= SustainableMps + 1e-9)
+        {
+            Out.Append(
+                $"march {Fmt(Kmh, "0.#")} km/h now: the legs' line supports " +
+                $"{Fmt(SustainableMps * 3.6, "0.0")} km/h — yes.");
+            double SurplusWatts = Energy.WattsPerGroup(
+                Energy.UsedW(Intent.LoadKg, SpeedMps, Intent.GradePct,
+                    Body.EimdPct, TerrainFrac()), ActClass.Locomotion)[0]
+                - Energy.WattsAtReserve(Body, MuscleGroup.Legs, Clock.DayHours);
+            if (SurplusWatts > 0.0)
+            {
+                double TankJoules = Energy.TankJ[MuscleGroup.Legs]
+                    * Body.UsableReservePct(MuscleGroup.Legs) / 100.0;
+                double Minutes = TankJoules / SurplusWatts / 60.0;
+                Out.Append(
+                    $" At that pace the legs' tank runs to the " +
+                    $"{Energy.ExhaustionEntryPct:0}% floor in " +
+                    $"{Fmt(Minutes, "0")} min.");
+            }
+            else
+            {
+                Out.Append(" At that pace the legs sit under their line — " +
+                    "the tank holds.");
+            }
+        }
+        else
+        {
+            Out.Append(
+                $"march {Fmt(Kmh, "0.#")} km/h now: the legs' line supports " +
+                $"{Fmt(SustainableMps * 3.6, "0.0")} km/h — no, the pace caps " +
+                "at that.");
+        }
+        return Out.ToString();
+    }
+
+    public string CanCarry()
+    {
+        double HeaviestKg = Energy.HeaviestOneHandCarryKg(Body);
+        bool Refused = Energy.IsRefusedForForce(Body, ActKind.OneHandCarry);
+        return Refused
+            ? $"the one-hand carry is refused for force; the arms can hold " +
+              $"about {Fmt(HeaviestKg, "0")} kg."
+            : $"the arms can still hold {Fmt(HeaviestKg, "0")} kg one-handed.";
+    }
+
+    public string CanJump()
+    {
+        if (Body.ExhaustedOf(MuscleGroup.Legs))
+            return "no jump — the legs are exhausted.";
+        if (Body.GlycogenStorePct <= Energy.BonkFloorPct)
+            return "no jump — out of fuel.";
+        if (Body.UsableReservePct(MuscleGroup.Legs) - Energy.JumpDrainPct
+            <= Energy.ExhaustionEntryPct)
+            return "no jump — the jump would take the legs' usable reserve " +
+                $"past the {Energy.ExhaustionEntryPct:0}% floor.";
+        return "the jump is available — 5% off the legs' tank.";
+    }
+}

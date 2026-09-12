@@ -1,0 +1,65 @@
+# title: Loaded march day, three days in a row
+# The harness's march day, in bench commands: a pack march at 6.48 km/h
+# (1.8 m/s — the diaries render it 6.5), 06:00 to 10:00; the 20 kg water
+# can hauled one-handed 11:00 to 12:00 at 3.96 km/h (1.1 m/s — rendered
+# 4.0); camp to 22:00; sleep to 06:00. Three days. The food notes are
+# diary text — the bench has no meals, only the fed/starve gate.
+# The tick is 1 world-clock second, the diaries' own stepping convention,
+# so the script reproduces the golden days' numbers: day totals
+# 29.9 / 22.1 / 20.8 km, marching 25.9 / 18.1 / 16.9 km.
+tick 1s
+reset
+pack 16
+fed
+note breakfast 700 kcal
+march 6.48
+ff 4h
+stand
+note midday ration 800 kcal
+ff 1h
+pack 0
+carry on
+walk 3.96
+ff 1h
+stand
+carry off
+ff 6h
+note dinner 900 kcal
+ff 4h
+sleep 8h
+pack 16
+fed
+note breakfast 700 kcal
+march 6.48
+ff 4h
+stand
+note midday ration 800 kcal
+ff 1h
+pack 0
+carry on
+walk 3.96
+ff 1h
+stand
+carry off
+ff 6h
+note dinner 900 kcal
+ff 4h
+sleep 8h
+pack 16
+fed
+note breakfast 700 kcal
+march 6.48
+ff 4h
+stand
+note midday ration 800 kcal
+ff 1h
+pack 0
+carry on
+walk 3.96
+ff 1h
+stand
+carry off
+ff 6h
+note dinner 900 kcal
+ff 4h
+sleep 8h
