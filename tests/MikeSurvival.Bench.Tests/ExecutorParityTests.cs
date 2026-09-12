@@ -39,6 +39,7 @@ public class ExecutorParityTests
         // own inputs, one world-clock minute per tick: the bench must land on
         // the same state to within floating-point noise.
         var DirectBody = new BodyState();
+        var DirectRunner = new Body(DirectBody);
         var DirectClock = new WorldClock(TodHours.Hours(6.0));
         for (int Tick = 0; Tick < 240; Tick++)
         {
@@ -58,7 +59,7 @@ public class ExecutorParityTests
             };
             WorldHours ElapsedHours = DirectClock.Advance(Second.Create(60.0));
             Inputs.TodHours = DirectClock.DayHours;
-            DirectBody.Step(Inputs, ElapsedHours);
+            DirectRunner.TakeStep(Inputs, ElapsedHours);
         }
 
         var Executor = BenchTestBase.NewExecutor("parity-direct");

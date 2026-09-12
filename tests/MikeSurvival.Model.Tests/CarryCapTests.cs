@@ -69,7 +69,7 @@ public class CarryCapTests
         };
         WorldHours elapsedHours = clock.Advance(Second.Create(60.0));
         inp.TodHours = clock.DayHours;
-        return bodyState.Step(inp, elapsedHours);
+        return new Body(bodyState).TakeStep(inp, elapsedHours);
     }
 
     [Fact]

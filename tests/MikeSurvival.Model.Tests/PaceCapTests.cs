@@ -30,6 +30,7 @@ public class PaceCapTests
         Assert.True(bodyState.PaceCapHeldOf(GroupKind.Legs),
             "The sprint never armed the held cap.");
         var worldClock = new WorldClock(TodHours.Hours(6.0));
+        var body = new Body(bodyState);
         var inp = new SimInputs { SpeedMps = TestValues.Mps(3.0), Surface = "grass" };
         bool releasedAndCapped = false;
         for (int second = 0; second < 300 && !releasedAndCapped; second++)
@@ -37,7 +38,7 @@ public class PaceCapTests
             inp.TodHours = worldClock.DayHours;
             WorldHours elapsedHours = worldClock.Advance(Second.Create(1.0));
             inp.TodHours = worldClock.DayHours;
-            var snap = bodyState.Step(inp, elapsedHours);
+            var snap = body.TakeStep(inp, elapsedHours);
             if (!bodyState.ExhaustedOf(GroupKind.Legs)
                 && bodyState.PaceCapHeldOf(GroupKind.Legs)
                 && bodyState.ReserveLegsPct.Value > 10.0)
@@ -108,6 +109,7 @@ public class PaceCapTests
     /// water run.</summary>
     private static ThreeMarchDays RunThreeMarchDays(BodyState bodyState)
     {
+        var body = new Body(bodyState);
         var worldClock = new WorldClock(TodHours.Hours(6.0));
         var days = new List<MarchDayResult>();
         var carryAfterWater = new double[3];
@@ -135,7 +137,7 @@ public class PaceCapTests
                 };
                 WorldHours elapsedHours = worldClock.Advance(Second.Create(60.0));
                 inp.TodHours = worldClock.DayHours;
-                var snap = bodyState.Step(inp, elapsedHours);
+                var snap = body.TakeStep(inp, elapsedHours);
                 marchKm += snap.SpeedMps.Value * elapsedHours.Value * 3600.0 / 1000.0;
                 paces.Add(snap.SpeedMps.Value * 3.6);
                 if (bodyState.ExhaustedOf(GroupKind.Legs)) latched = true;
@@ -154,7 +156,7 @@ public class PaceCapTests
                     var inp = new SimInputs { SpeedMps = SpeedMps.Zero, LoadKg = TestValues.Kg(kg) };
                     WorldHours elapsedHours = worldClock.Advance(Second.Create(1.0));
                     inp.TodHours = worldClock.DayHours;
-                    bodyState.Step(inp, elapsedHours);
+                    body.TakeStep(inp, elapsedHours);
                 }
             }
 
@@ -174,7 +176,7 @@ public class PaceCapTests
                 };
                 WorldHours elapsedHours = worldClock.Advance(Second.Create(1.0));
                 inp.TodHours = worldClock.DayHours;
-                bodyState.Step(inp, elapsedHours);
+                body.TakeStep(inp, elapsedHours);
             }
             carryAfterWater[day] = Energy.HeaviestOneHandCarryKg(bodyState).Value;
             Rest(21600 + 14400, 20.0);               // camp 12:00–22:00
@@ -186,7 +188,7 @@ public class PaceCapTests
                 sleepInp.TodHours = worldClock.DayHours;
                 WorldHours elapsedHours = worldClock.Advance(Second.Create(60.0), sleeping: true);
                 sleepInp.TodHours = worldClock.DayHours;
-                bodyState.Step(sleepInp, elapsedHours);
+                body.TakeStep(sleepInp, elapsedHours);
                 sleptHours += elapsedHours.Value;
             }
         }

@@ -47,6 +47,11 @@ public sealed class WalkSimulator
     private const string SurfaceName = "road";
 
     private readonly BodyState _body = new BodyState();
+
+    /// <summary>The body over the owned state: it runs the tick's step, so the
+    /// behavior lives on the Body class and the state stays the character's
+    /// own.</summary>
+    private readonly Body _bodyRunner;
     private readonly WorldClock _clock = new WorldClock(TodHours.Hours(6.0));
     private double _targetSpeedMps = 0.0;
     private double _gradePct = 0.0;
@@ -55,6 +60,7 @@ public sealed class WalkSimulator
 
     public WalkSimulator()
     {
+        _bodyRunner = new Body(_body);
         _latest = SnapshotFor(PowerW.Zero, SpeedMps.Zero, false);
     }
 
@@ -94,7 +100,7 @@ public sealed class WalkSimulator
     public SimSnapshot Step()
     {
         WorldHours ElapsedWorldHours = _clock.Advance(Second.Create(60.0));
-        Snapshot StepSnapshot = _body.Step(BuildInputs(_clock.DayHours),
+        Snapshot StepSnapshot = _bodyRunner.TakeStep(BuildInputs(_clock.DayHours),
             ElapsedWorldHours);
         _latest = SnapshotFor(StepSnapshot.EffortWatts, StepSnapshot.SpeedMps,
             _carrying && _targetSpeedMps > 0.0);

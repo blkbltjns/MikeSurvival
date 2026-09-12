@@ -81,6 +81,10 @@ public sealed class BenchSession
     /// <summary>Notes waiting to attach to the next closed row.</summary>
     public List<string> PendingNotes { get; } = new();
 
+    /// <summary>The body over the session's <see cref="Body"/> state: it runs
+    /// the tick's step and the jump, and is rebuilt whenever the session's
+    /// state instance is replaced.</summary>
+    private Body _body;
     private BodyState _prevBody = new();
     private double _prevCreditedKmh;
     private bool _wasPaceHeld;
@@ -100,6 +104,7 @@ public sealed class BenchSession
 
     public BenchSession()
     {
+        _body = new Body(Body);
         OpenRow();
     }
 
@@ -113,6 +118,7 @@ public sealed class BenchSession
     public void Reset()
     {
         Body = new BodyState();
+        _body = new Body(Body);
         Clock = new WorldClock(TodHours.Hours(6.0));
         Intent = new BenchIntent();
         ElapsedHours = 0.0;
@@ -142,6 +148,7 @@ public sealed class BenchSession
         double TickSec, bool WatchOn, double WatchIntervalHours)
     {
         this.Body = Body;
+        _body = new Body(this.Body);
         this.Clock = Clock;
         this.Intent = Intent;
         this.ElapsedHours = ElapsedHours;
@@ -201,7 +208,7 @@ public sealed class BenchSession
             WorldSeconds.Seconds(WorldStepSec), Asleep);
         WorldHours ElapsedWorldHours = Clock.Advance(RealSeconds, Asleep);
         SimInputs Inputs = Intent.BuildInputs(Clock.DayHours);
-        MikeSurvival.Model.Snapshot Snap = Body.Step(Inputs, ElapsedWorldHours);
+        MikeSurvival.Model.Snapshot Snap = _body.TakeStep(Inputs, ElapsedWorldHours);
 
         bool MovingInput = Asleep ? false : IsMoving;
         double DistanceStepKm = Snap.SpeedMps.Value * ElapsedWorldHours.Value * 3600.0
@@ -381,7 +388,7 @@ public sealed class BenchSession
     /// refused.</summary>
     public string? Jump()
     {
-        bool Jumped = Body.Jump();
+        bool Jumped = _body.Jump();
         if (Jumped)
         {
             Events.Add(new BenchEvent(PlainWords.LabelHours(Clock.DayHours),

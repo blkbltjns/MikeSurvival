@@ -17,17 +17,17 @@ using MikeSurvival.Model;
 
 const string ArtifactsDirPath = "artifacts/plausibility";
 
-var bodyState = new BodyState();
+var body = new Body();
 var worldClock = new WorldClock(TodHours.Hours(6.0));
 var diary = new StringBuilder();
 
-RenderHillWalk(bodyState, worldClock, diary);
-Reset(bodyState, worldClock, 6.0);
-RenderMarchDay(bodyState, worldClock, diary);
-Reset(bodyState, worldClock, 6.0);
-RenderLoadedClimb(bodyState, worldClock, diary);
-Reset(bodyState, worldClock, 6.0);
-RenderConsecutiveMarches(bodyState, worldClock, diary);
+RenderHillWalk(body, worldClock, diary);
+Reset(body, worldClock, 6.0);
+RenderMarchDay(body, worldClock, diary);
+Reset(body, worldClock, 6.0);
+RenderLoadedClimb(body, worldClock, diary);
+Reset(body, worldClock, 6.0);
+RenderConsecutiveMarches(body, worldClock, diary);
 
 Directory.CreateDirectory(ArtifactsDirPath);
 const string header = """
@@ -55,7 +55,7 @@ Console.WriteLine($"Diaries written to {ArtifactsDirPath}/diaries.md");
 
 if (args.Length > 0 && args[0] == "debug-climb")
 {
-    var climbState = new BodyState();
+    var climbBody = new Body();
     var climbClock = new WorldClock(TodHours.Hours(6.0));
     double DistanceKm = 0.0;
     Console.WriteLine("hour  glycogen  legs  arms  trunk  ceiling  eimd  exhausted  bonked  km");
@@ -79,17 +79,17 @@ if (args.Length > 0 && args[0] == "debug-climb")
             Second RealSeconds = Second.Create(
                 HoursStep * 3600.0 / WorldClock.FactorSleepDilation);
             WorldHours ElapsedHours = climbClock.Advance(RealSeconds, sleeping);
-            var snap = climbState.Step(inp, ElapsedHours);
+            var snap = climbBody.TakeStep(inp, ElapsedHours);
             HoursRemaining -= ElapsedHours.Value;
             DistanceKm += snap.SpeedMps.Value * ElapsedHours.Value * 3600.0 / 1000.0;
         }
         Console.WriteLine(
-            $"{climbClock.DayHours.Value,5:0.0}  {climbState.GlycogenStorePct.Value,5:0.0}  " +
-            $"{climbState.ReserveLegsPct.Value,5:0.0}  {climbState.ReserveArmsPct.Value,5:0.0}  " +
-            $"{climbState.ReserveTrunkPct.Value,5:0.0}  " +
-            $"{Energy.CeilingPctFor(climbState, GroupKind.Legs).Value,5:0.0}  " +
-            $"{climbState.EimdPct.Value,5:0.0}  {climbState.Exhausted}  " +
-            $"{climbState.GlycogenStorePct <= Energy.BonkFloorPct}  {DistanceKm,6:0.00}");
+            $"{climbClock.DayHours.Value,5:0.0}  {climbBody.State.GlycogenStorePct.Value,5:0.0}  " +
+            $"{climbBody.State.ReserveLegsPct.Value,5:0.0}  {climbBody.State.ReserveArmsPct.Value,5:0.0}  " +
+            $"{climbBody.State.ReserveTrunkPct.Value,5:0.0}  " +
+            $"{Energy.CeilingPctFor(climbBody.State, GroupKind.Legs).Value,5:0.0}  " +
+            $"{climbBody.State.EimdPct.Value,5:0.0}  {climbBody.State.Exhausted}  " +
+            $"{climbBody.State.GlycogenStorePct <= Energy.BonkFloorPct}  {DistanceKm,6:0.00}");
     }
     for (int hour = 0; hour < 4; hour++) Tick(1.0, false, 0.9, 15.0, "rock", 20.0);   // 06-10
     Tick(1.0, false, 0.0, 0.0, "rock", 20.0);                                          // 10-11 sit
@@ -224,23 +224,23 @@ static string ComputeModelHash(string RepoRoot)
     return Convert.ToHexString(hashSha.ComputeHash(hashBytes.ToArray()))[..12].ToLower();
 }
 
-static void Reset(BodyState bodyState, WorldClock worldClock, double Hourstod)
+static void Reset(Body body, WorldClock worldClock, double Hourstod)
 {
     foreach (GroupKind Group in BodyState.AllGroups)
     {
-        bodyState.ReservePctOf(Group, Energy.MaxCapacityFedPct);
-        bodyState.ReserveRefillFastPctOf(Group, ReservePct.Zero);
-        bodyState.ReserveRefillSlowPctOf(Group, ReservePct.Zero);
-        bodyState.StrengthPctOf(Group, Energy.StrengthFreshPct);
-        bodyState.SetExhausted(Group, false);
-        bodyState.SetCoupling(Group, false, WorldMinutes.FromRaw(0.0));
+        body.State.ReservePctOf(Group, Energy.MaxCapacityFedPct);
+        body.State.ReserveRefillFastPctOf(Group, ReservePct.Zero);
+        body.State.ReserveRefillSlowPctOf(Group, ReservePct.Zero);
+        body.State.StrengthPctOf(Group, Energy.StrengthFreshPct);
+        body.State.SetExhausted(Group, false);
+        body.State.SetCoupling(Group, false, WorldMinutes.FromRaw(0.0));
     }
-    bodyState.GlycogenStorePct = GlycogenPct.Pct(100.0);
-    bodyState.EimdPct = EimdPct.Zero;
+    body.State.GlycogenStorePct = GlycogenPct.Pct(100.0);
+    body.State.EimdPct = EimdPct.Zero;
     worldClock.DayHours = TodHours.Hours(Hourstod);
 }
 
-static double RunMove(BodyState bodyState, WorldClock worldClock,
+static double RunMove(Body body, WorldClock worldClock,
     double SpeedMps, double GradePct, string surface, double LoadKg,
     EnergyFrac FuelFrac, int runSeconds, DemandPct DemandPct = default,
     (DemandPct Legs, DemandPct Arms, DemandPct Trunk)? DemandPerGroupPct = null,
@@ -263,13 +263,13 @@ static double RunMove(BodyState bodyState, WorldClock worldClock,
         };
         WorldHours ElapsedHours = worldClock.Advance(Second.Create(1.0));
         inp.TodHours = worldClock.DayHours;
-        var snap = bodyState.Step(inp, ElapsedHours);
+        var snap = body.TakeStep(inp, ElapsedHours);
         DistanceKm += snap.SpeedMps.Value * ElapsedHours.Value * 3600.0 / 1000.0;
     }
     return DistanceKm;
 }
 
-static void RunRest(BodyState bodyState, WorldClock worldClock, int restSeconds,
+static void RunRest(Body body, WorldClock worldClock, int restSeconds,
     double LoadKg, EnergyFrac FuelFrac)
 {
     for (int second = 0; second < restSeconds; second++)
@@ -282,11 +282,11 @@ static void RunRest(BodyState bodyState, WorldClock worldClock, int restSeconds,
         };
         WorldHours ElapsedHours = worldClock.Advance(Second.Create(1.0));
         inp.TodHours = worldClock.DayHours;
-        bodyState.Step(inp, ElapsedHours);
+        body.TakeStep(inp, ElapsedHours);
     }
 }
 
-static double MoveWholeHours(BodyState bodyState, WorldClock worldClock,
+static double MoveWholeHours(Body body, WorldClock worldClock,
     StringBuilder diary, double Hoursstart, double Hoursend, double SpeedMps,
     double GradePct, string surface, double LoadKg, EnergyFrac FuelFrac,
     string food = "—",
@@ -307,7 +307,7 @@ static double MoveWholeHours(BodyState bodyState, WorldClock worldClock,
     {
         // The hour's own distance, not a running total: the column says
         // Distance and a judge reads pace against it.
-        double HourKm = RunMove(bodyState, worldClock, SpeedMps, GradePct,
+        double HourKm = RunMove(body, worldClock, SpeedMps, GradePct,
             surface, LoadKg, FuelFrac, 3600, DemandPct, DemandPerGroupPct,
             HandCarryKg);
         DistanceKm += HourKm;
@@ -317,12 +317,12 @@ static double MoveWholeHours(BodyState bodyState, WorldClock worldClock,
         // tiredness and force loss are different states.
         DiaryTable.Hour(diary, $"{PlainWords.LabelHours(TodHours.Hours(hour))}–{PlainWords.LabelHours(TodHours.Hours(hour + 1))}", surface,
             LoadKg, HourKm, 60.0, food,
-            $"{PlainWords.Legs(bodyState)}; {PlainWords.Force(bodyState)}");
+            $"{PlainWords.Legs(body.State)}; {PlainWords.Force(body.State)}");
     }
     return DistanceKm;
 }
 
-static void Sleep(StringBuilder diary, BodyState bodyState,
+static void Sleep(StringBuilder diary, Body body,
     WorldClock worldClock, double HoursFrom, double HoursTo, double LoadKg,
     EnergyFrac FuelFrac)
 {
@@ -339,7 +339,7 @@ static void Sleep(StringBuilder diary, BodyState bodyState,
         };
         WorldHours ElapsedHours = worldClock.Advance(Second.Create(60.0), sleeping: true);
         inp.TodHours = worldClock.DayHours;
-        bodyState.Step(inp, ElapsedHours);
+        body.TakeStep(inp, ElapsedHours);
         advanced += ElapsedHours.Value;
     }
     // The night's row renders the same graded self-report the next morning's
@@ -347,7 +347,7 @@ static void Sleep(StringBuilder diary, BodyState bodyState,
     // automatic "legs fine" — and nothing else: one felt statement, so no
     // second quantity (soreness included) reads against the band.
     DiaryTable.SleepRow(diary, PlainWords.LabelHours(TodHours.Hours(HoursFrom)),
-        PlainWords.LabelHours(TodHours.Hours(HoursTo)), PlainWords.Legs(bodyState));
+        PlainWords.LabelHours(TodHours.Hours(HoursTo)), PlainWords.Legs(body.State));
 }
 
 // Golden days are modeled on published protocols so scenario realism is not
@@ -362,7 +362,7 @@ static void Sleep(StringBuilder diary, BodyState bodyState,
 //   the two-hour road blocks follow Blacker's protocol.
 // - Loaded climb: designer scenario [D].
 
-static void RenderHillWalk(BodyState bodyState, WorldClock worldClock,
+static void RenderHillWalk(Body body, WorldClock worldClock,
     StringBuilder diary)
 {
     diary.AppendLine();
@@ -382,24 +382,24 @@ static void RenderHillWalk(BodyState bodyState, WorldClock worldClock,
     diary.AppendLine();
     DiaryTable.OpenTable(diary);
     DiaryTable.Hour(diary, "06:00", "camp", 5.0, 0.0, 0.0, "breakfast 650 kcal",
-        PlainWords.Legs(bodyState));
+        PlainWords.Legs(body.State));
     double dayKm = 0.0;
-    dayKm += MoveWholeHours(bodyState, worldClock, diary, 6, 9, 0.67, 15.0,
+    dayKm += MoveWholeHours(body, worldClock, diary, 6, 9, 0.67, 15.0,
         "hill trail", 5.0, FuelFrac);
-    RunRest(bodyState, worldClock, 3600, 5.0, FuelFrac);
+    RunRest(body, worldClock, 3600, 5.0, FuelFrac);
     DiaryTable.Hour(diary, "09:00–10:00", "ridge", 5.0, 0.0, 0.0, "lunch 750 kcal",
-        PlainWords.Legs(bodyState));
-    dayKm += MoveWholeHours(bodyState, worldClock, diary, 10, 12, 0.67, -15.0,
+        PlainWords.Legs(body.State));
+    dayKm += MoveWholeHours(body, worldClock, diary, 10, 12, 0.67, -15.0,
         "hill trail", 5.0, FuelFrac);
-    RunRest(bodyState, worldClock, 21600, 5.0, FuelFrac);
+    RunRest(body, worldClock, 21600, 5.0, FuelFrac);
     DiaryTable.Hour(diary, PlainWords.LabelHours(TodHours.Hours(18)), "home", 5.0, 0.0, 0.0, "dinner 950 kcal",
-        PlainWords.Legs(bodyState),
+        PlainWords.Legs(body.State),
         $"{dayKm:0.0} km total for the day");
-    RunRest(bodyState, worldClock, 14400, 5.0, FuelFrac);
-    Sleep(diary, bodyState, worldClock, 22.0, 6.0, 5.0, FuelFrac);
+    RunRest(body, worldClock, 14400, 5.0, FuelFrac);
+    Sleep(diary, body, worldClock, 22.0, 6.0, 5.0, FuelFrac);
 }
 
-static void RenderMarchDay(BodyState bodyState, WorldClock worldClock,
+static void RenderMarchDay(Body body, WorldClock worldClock,
     StringBuilder diary)
 {
     diary.AppendLine();
@@ -420,34 +420,34 @@ static void RenderMarchDay(BodyState bodyState, WorldClock worldClock,
     diary.AppendLine();
     DiaryTable.OpenTable(diary);
     DiaryTable.Hour(diary, "06:00", "camp", 16.0, 0.0, 0.0, "breakfast 700 kcal",
-        PlainWords.Legs(bodyState));
+        PlainWords.Legs(body.State));
     double dayKm = 0.0;
-    dayKm += MoveWholeHours(bodyState, worldClock, diary, 6, 8, 1.8, 0.0, "road", 16.0,
+    dayKm += MoveWholeHours(body, worldClock, diary, 6, 8, 1.8, 0.0, "road", 16.0,
         FuelFrac,
         DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, GroupKind.Legs),
             DemandPct.Zero, Energy.BilledDemandPct(ActKind.LoadedCarriage, GroupKind.Trunk)));
-    RunRest(bodyState, worldClock, 3600, 16.0, FuelFrac);
-    dayKm += MoveWholeHours(bodyState, worldClock, diary, 9, 10, 1.1, 0.0, "road", 20.0,
+    RunRest(body, worldClock, 3600, 16.0, FuelFrac);
+    dayKm += MoveWholeHours(body, worldClock, diary, 9, 10, 1.1, 0.0, "road", 20.0,
         FuelFrac,
         DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.Walk, GroupKind.Legs),
             Energy.BilledDemandPct(ActKind.OneHandCarry, GroupKind.Arms), DemandPct.Zero),
         HandCarryKg: 20.0);
-    RunRest(bodyState, worldClock, 3600, 20.0, FuelFrac);
+    RunRest(body, worldClock, 3600, 20.0, FuelFrac);
     DiaryTable.Hour(diary, "11:00–12:00", "camp", 20.0, 0.0, 0.0, "midday ration 800 kcal",
-        PlainWords.Legs(bodyState));
-    dayKm += MoveWholeHours(bodyState, worldClock, diary, 12, 14, 1.8, 0.0, "road", 25.0,
+        PlainWords.Legs(body.State));
+    dayKm += MoveWholeHours(body, worldClock, diary, 12, 14, 1.8, 0.0, "road", 25.0,
         FuelFrac,
         DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, GroupKind.Legs),
             DemandPct.Zero, Energy.BilledDemandPct(ActKind.LoadedCarriage, GroupKind.Trunk)));
-    RunRest(bodyState, worldClock, 14400, 25.0, FuelFrac);
+    RunRest(body, worldClock, 14400, 25.0, FuelFrac);
     DiaryTable.Hour(diary, PlainWords.LabelHours(TodHours.Hours(18)), "camp", 25.0, 0.0, 0.0, "dinner 900 kcal",
-        PlainWords.Legs(bodyState),
+        PlainWords.Legs(body.State),
         $"{dayKm:0.0} km total for the day");
-    RunRest(bodyState, worldClock, 14400, 25.0, FuelFrac);
-    Sleep(diary, bodyState, worldClock, 22.0, 6.0, 25.0, FuelFrac);
+    RunRest(body, worldClock, 14400, 25.0, FuelFrac);
+    Sleep(diary, body, worldClock, 22.0, 6.0, 25.0, FuelFrac);
 }
 
-static void RenderLoadedClimb(BodyState bodyState, WorldClock worldClock,
+static void RenderLoadedClimb(Body body, WorldClock worldClock,
     StringBuilder diary)
 {
     diary.AppendLine();
@@ -467,44 +467,44 @@ static void RenderLoadedClimb(BodyState bodyState, WorldClock worldClock,
     EnergyFrac ValleyFrac = EnergyFrac.Frac(0.65);
     DiaryTable.OpenTable(diary);
     double climbKm = 0.0;
-    climbKm += MoveWholeHours(bodyState, worldClock, diary, 6, 10, 0.9, 15.0, "rock", 20.0,
+    climbKm += MoveWholeHours(body, worldClock, diary, 6, 10, 0.9, 15.0, "rock", 20.0,
         ClimbFrac,
         food: "breakfast 800 kcal at 06:00",
         DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, GroupKind.Legs),
             DemandPct.Zero, Energy.BilledDemandPct(ActKind.LoadedCarriage, GroupKind.Trunk)));
     DiaryTable.Hour(diary, PlainWords.LabelHours(TodHours.Hours(10)), "summit", 20.0, 0.0, 0.0,
-        "trail lunch 700 kcal — 1 h sit", PlainWords.Legs(bodyState));
-    RunRest(bodyState, worldClock, 3600, 20.0, ClimbFrac);
-    climbKm += MoveWholeHours(bodyState, worldClock, diary, 11, 12, 1.0, -15.0, "rock", 20.0,
+        "trail lunch 700 kcal — 1 h sit", PlainWords.Legs(body.State));
+    RunRest(body, worldClock, 3600, 20.0, ClimbFrac);
+    climbKm += MoveWholeHours(body, worldClock, diary, 11, 12, 1.0, -15.0, "rock", 20.0,
         ClimbFrac);
-    climbKm += MoveWholeHours(bodyState, worldClock, diary, 12, 13, 1.0, -10.0, "grass", 20.0,
+    climbKm += MoveWholeHours(body, worldClock, diary, 12, 13, 1.0, -10.0, "grass", 20.0,
         ClimbFrac);
-    RunRest(bodyState, worldClock, 18000, 20.0, ClimbFrac);
+    RunRest(body, worldClock, 18000, 20.0, ClimbFrac);
     DiaryTable.Hour(diary, PlainWords.LabelHours(TodHours.Hours(18)), "camp", 20.0, 0.0, 0.0, "dinner 1000 kcal",
-        PlainWords.Legs(bodyState),
+        PlainWords.Legs(body.State),
         $"{climbKm:0.0} km total for the climb day; camp for the night");
-    RunRest(bodyState, worldClock, 14400, 20.0, ClimbFrac);
-    Sleep(diary, bodyState, worldClock, 22.0, 6.0, 20.0, ClimbFrac);
+    RunRest(body, worldClock, 14400, 20.0, ClimbFrac);
+    Sleep(diary, body, worldClock, 22.0, 6.0, 20.0, ClimbFrac);
     diary.AppendLine();
     diary.AppendLine("**Day 2 after the descent** — an easy valley day on sore legs, " +
                      "06:00 to 18:00.");
     diary.AppendLine();
     DiaryTable.OpenTable(diary);
     double valleyKm = 0.0;
-    valleyKm += MoveWholeHours(bodyState, worldClock, diary, 6, 8, 1.0, 0.0, "grass", 15.0,
+    valleyKm += MoveWholeHours(body, worldClock, diary, 6, 8, 1.0, 0.0, "grass", 15.0,
         ValleyFrac,
         food: "breakfast 700 kcal");
-    RunRest(bodyState, worldClock, 7200, 15.0, ValleyFrac);
+    RunRest(body, worldClock, 7200, 15.0, ValleyFrac);
     DiaryTable.Hour(diary, "10:00–11:00", "trail", 15.0, 0.0, 0.0,
-        "lunch 600 kcal — 1 h sit", PlainWords.Legs(bodyState));
-    valleyKm += MoveWholeHours(bodyState, worldClock, diary, 11, 13, 1.0, 0.0, "grass", 15.0,
+        "lunch 600 kcal — 1 h sit", PlainWords.Legs(body.State));
+    valleyKm += MoveWholeHours(body, worldClock, diary, 11, 13, 1.0, 0.0, "grass", 15.0,
         ValleyFrac);
-    RunRest(bodyState, worldClock, 18000, 15.0, ValleyFrac);
+    RunRest(body, worldClock, 18000, 15.0, ValleyFrac);
     DiaryTable.Hour(diary, PlainWords.LabelHours(TodHours.Hours(18)), "camp", 15.0, 0.0, 0.0,
-        "dinner 900 kcal", PlainWords.Legs(bodyState),
+        "dinner 900 kcal", PlainWords.Legs(body.State),
         $"{valleyKm:0.0} km total — short day, letting the legs recover");
-    RunRest(bodyState, worldClock, 14400, 15.0, ValleyFrac);
-    Sleep(diary, bodyState, worldClock, 22.0, 6.0, 15.0, ValleyFrac);
+    RunRest(body, worldClock, 14400, 15.0, ValleyFrac);
+    Sleep(diary, body, worldClock, 22.0, 6.0, 15.0, ValleyFrac);
 }
 
 /// <summary>Three consecutive loaded march days on adequate food — modeled on
@@ -515,7 +515,7 @@ static void RenderLoadedClimb(BodyState bodyState, WorldClock worldClock,
 /// one-hand carry the training day runs. The question this day set puts to
 /// the judge: does the character degrade across consecutive days the way real
 /// bodies do?</summary>
-static void RenderConsecutiveMarches(BodyState bodyState, WorldClock worldClock,
+static void RenderConsecutiveMarches(Body body, WorldClock worldClock,
     StringBuilder diary)
 {
     diary.AppendLine();
@@ -533,11 +533,11 @@ static void RenderConsecutiveMarches(BodyState bodyState, WorldClock worldClock,
                      "than the last. Eight hours of sleep each night. The day's distance " +
                      "row states what the character actually covered, which is the " +
                      "prescribed distance only while the pace holds.");
-    for (int day = 1; day <= 3; day++) MarchDay(bodyState, worldClock, diary, day);
+    for (int day = 1; day <= 3; day++) MarchDay(body, worldClock, diary, day);
 }
 
 /// <summary>One march day of the three, as the diary renders it.</summary>
-static void MarchDay(BodyState bodyState, WorldClock worldClock,
+static void MarchDay(Body body, WorldClock worldClock,
     StringBuilder diary, int day)
 {
     // Fuel availability: 2400 kcal of rations against ~4000 kcal of demand
@@ -549,26 +549,26 @@ static void MarchDay(BodyState bodyState, WorldClock worldClock,
     diary.AppendLine();
     DiaryTable.OpenTable(diary);
     DiaryTable.Hour(diary, "06:00", "camp", 16.0, 0.0, 0.0, "breakfast 700 kcal",
-        PlainWords.Legs(bodyState));
-    double marchKm = MoveWholeHours(bodyState, worldClock, diary, 6, 10, 1.8, 0.0,
+        PlainWords.Legs(body.State));
+    double marchKm = MoveWholeHours(body, worldClock, diary, 6, 10, 1.8, 0.0,
         "road", 16.0, FuelFrac,
         DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.LoadedMarch, GroupKind.Legs),
             DemandPct.Zero, Energy.BilledDemandPct(ActKind.LoadedCarriage, GroupKind.Trunk)));
     DiaryTable.Hour(diary, "10:00–11:00", "camp", 16.0, 0.0, 0.0,
-        "midday ration 800 kcal", PlainWords.Legs(bodyState));
-    RunRest(bodyState, worldClock, 3600, 16.0, FuelFrac);
-    double waterKm = MoveWholeHours(bodyState, worldClock, diary, 11, 12, 1.1, 0.0,
+        "midday ration 800 kcal", PlainWords.Legs(body.State));
+    RunRest(body, worldClock, 3600, 16.0, FuelFrac);
+    double waterKm = MoveWholeHours(body, worldClock, diary, 11, 12, 1.1, 0.0,
         "road", 20.0, FuelFrac,
         DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.Walk, GroupKind.Legs),
             Energy.BilledDemandPct(ActKind.OneHandCarry, GroupKind.Arms), DemandPct.Zero),
         HandCarryKg: 20.0);
-    RunRest(bodyState, worldClock, 21600, 20.0, FuelFrac);
+    RunRest(body, worldClock, 21600, 20.0, FuelFrac);
     DiaryTable.Hour(diary, PlainWords.LabelHours(TodHours.Hours(18)), "camp", 20.0, 0.0, 0.0, "dinner 900 kcal",
-        PlainWords.Legs(bodyState),
+        PlainWords.Legs(body.State),
         $"march day {day} complete — {marchKm + waterKm:0.0} km day total " +
         $"({marchKm:0.0} km marching)");
-    RunRest(bodyState, worldClock, 14400, 20.0, FuelFrac);
-    Sleep(diary, bodyState, worldClock, 22.0, 6.0, 20.0, FuelFrac);
+    RunRest(body, worldClock, 14400, 20.0, FuelFrac);
+    Sleep(diary, body, worldClock, 22.0, 6.0, 20.0, FuelFrac);
 }
 
 /// <summary>Three march days at fifteen-minute resolution: what the body is
@@ -581,7 +581,7 @@ static void RenderMarchTimeline()
 {
     const string TimelineDirPath = "artifacts/timeline";
     Directory.CreateDirectory(TimelineDirPath);
-    var bodyState = new BodyState();
+    var body = new Body();
     var worldClock = new WorldClock(TodHours.Hours(6.0));
     double ElapsedWorldHours = 0.0;
 
@@ -620,11 +620,11 @@ static void RenderMarchTimeline()
 
     for (int day = 1; day <= 3; day++)
     {
-        SampleMarchHours(lines, bodyState, worldClock,
+        SampleMarchHours(lines, body, worldClock,
             $"March day {day} of 3 — 06:00 to 22:00",
             fromElapsed: 24.0 * (day - 1), toElapsed: 24.0 * (day - 1) + 16.0,
             asleep: false, ElapsedWorldHours: ref ElapsedWorldHours);
-        SampleMarchHours(lines, bodyState, worldClock,
+        SampleMarchHours(lines, body, worldClock,
             $"Night after march day {day} of 3 — 22:00 to 06:00, asleep",
             fromElapsed: 24.0 * (day - 1) + 16.0, toElapsed: 24.0 * day,
             asleep: true, ElapsedWorldHours: ref ElapsedWorldHours);
@@ -648,7 +648,7 @@ static void RenderMarchTimeline()
 /// at all. The tanks alone cannot say this: every tank sits at the fuel
 /// ceiling while the work is under the group's line, so all three read the
 /// same figure as the fuel store.</summary>
-static void SampleMarchHours(StringBuilder lines, BodyState bodyState,
+static void SampleMarchHours(StringBuilder lines, Body body,
     WorldClock worldClock, string title, double fromElapsed, double toElapsed,
     bool asleep, ref double ElapsedWorldHours)
 {
@@ -675,7 +675,7 @@ static void SampleMarchHours(StringBuilder lines, BodyState bodyState,
             Second RealSeconds = WorldClock.RealSecondsFor(
                 WorldSeconds.Seconds(StepMinutes * 60.0), asleep);
             worldClock.Advance(RealSeconds, asleep);
-            var snap = bodyState.Step(inp, WorldHours.FromRaw(StepMinutes / 60.0));
+            var snap = body.TakeStep(inp, WorldHours.FromRaw(StepMinutes / 60.0));
             // The load columns carry what the body actually did this step —
             // the effort at the pace the caps left it — not the pace asked
             // for, which a capped march never walks.
@@ -700,26 +700,26 @@ static void SampleMarchHours(StringBuilder lines, BodyState bodyState,
         bool Sampled = Steps > 0.0;
         double[] Watts = Sampled
             ? new[] { WattsSum[0] / Steps, WattsSum[1] / Steps, WattsSum[2] / Steps }
-            : GroupWattsFor(bodyState, asleep, IsMarching, IsCarrying,
+            : GroupWattsFor(body.State, asleep, IsMarching, IsCarrying,
                 worldClock.DayHours.Value);
         double SpeedKmh = Sampled
             ? SpeedSumMps / Steps * 3.6
             : IsMarching ? 1.8 * 3.6 : IsCarrying ? 1.1 * 3.6 : 0.0;
         int flags = 0;
         for (int i = 0; i < 3; i++)
-            if (bodyState.ExhaustedOf((GroupKind)i)
-                || bodyState.PaceCapHeldOf((GroupKind)i)) flags++;
+            if (body.State.ExhaustedOf((GroupKind)i)
+                || body.State.PaceCapHeldOf((GroupKind)i)) flags++;
         string doing = asleep ? "asleep"
             : IsMarching ? "marching"
             : IsCarrying ? "carrying"
             : "camp";
         TimelineTable.Row(lines, PlainWords.LabelHours(worldClock.DayHours), doing,
-            SpeedKmh, bodyState.GlycogenStorePct.Value,
-            Energy.CeilingPctFor(bodyState, GroupKind.Legs).Value, bodyState.EimdPct.Value,
-            bodyState.ReserveLegsPct.Value, Watts[0],
-            bodyState.ReserveArmsPct.Value, Watts[1],
-            bodyState.ReserveTrunkPct.Value, Watts[2],
-            bodyState.StrengthLegsPct.Value, flags);
+            SpeedKmh, body.State.GlycogenStorePct.Value,
+            Energy.CeilingPctFor(body.State, GroupKind.Legs).Value, body.State.EimdPct.Value,
+            body.State.ReserveLegsPct.Value, Watts[0],
+            body.State.ReserveArmsPct.Value, Watts[1],
+            body.State.ReserveTrunkPct.Value, Watts[2],
+            body.State.StrengthLegsPct.Value, flags);
     }
 }
 

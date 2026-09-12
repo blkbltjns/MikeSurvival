@@ -36,6 +36,7 @@ public static class ScenarioRunner
         double dt = 0.1)
     {
         var samples = new List<Sample>();
+        var body = new Body(bodyState);
         int steps = (int)Math.Round(secDuration / dt);
         double Secelapsed = 0.0;
         for (int i = 0; i < steps; i++)
@@ -44,7 +45,7 @@ public static class ScenarioRunner
             WorldHours ElapsedHours = worldClock.Advance(Second.Create(dt),
                 inp.Sleeping);
             inp.TodHours = worldClock.DayHours;
-            Snapshot snap = bodyState.Step(inp, ElapsedHours);
+            Snapshot snap = body.TakeStep(inp, ElapsedHours);
             samples.Add(new Sample(Secelapsed, inp.TodHours.Value.Value, snap,
                 inp.Sleeping));
             Secelapsed += dt;

@@ -401,13 +401,14 @@ public class SplitBodyTests
     public void JumpDrawsOnTheLegsTank()
     {
         var bodyState = new BodyState { ReserveLegsPct = ReservePct.Pct(50.0) };
-        Assert.True(bodyState.Jump());
+        var body = new Body(bodyState);
+        Assert.True(body.Jump());
         Assert.Equal(45.0, bodyState.ReserveLegsPct.Value, 3);
         Assert.Equal(87.0, bodyState.ReserveArmsPct.Value, 3);
 
         // Refused when the drop would cross the legs' exhaustion threshold.
         bodyState.ReserveLegsPct = ReservePct.Pct(5.0);
-        Assert.False(bodyState.Jump());
+        Assert.False(body.Jump());
     }
 
     // --- the coupling bites: the pace cap, the pace solver and the jump
@@ -534,7 +535,7 @@ public class SplitBodyTests
             > Energy.ExhaustionEntryPct.Value);
         Assert.InRange(coupled.UsableReservePct(GroupKind.Legs).Value,
             6.948 - 0.01, 6.948 + 0.01);
-        Assert.False(coupled.Jump());
+        Assert.False(new Body(coupled).Jump());
 
         // Three more points of tank and the same coupling allows it: usable
         // 9.264 less the 5% jump clears the entry.
@@ -543,7 +544,7 @@ public class SplitBodyTests
             ReserveLegsPct = ReservePct.Pct(12.0),
             ReserveTrunkPct = ReservePct.Pct(1.5),
         };
-        Assert.True(roomier.Jump());
+        Assert.True(new Body(roomier).Jump());
     }
 
     // --- persistence, one pair of refill pools per group

@@ -362,7 +362,7 @@ public class ReserveTests
         Assert.InRange(Energy.Circadian(TodHours.Hours(11.0)), 1.0 - 1e-9, 1.0 + 1e-9);
         var bodyState = new BodyState();
         var inp = new SimInputs { SpeedMps = TestValues.Mps(1.3) }; // TodHours left unstamped
-        var snap = bodyState.Step(inp, TestValues.StepHours(0.1 / 3600.0));
+        var snap = new Body(bodyState).TakeStep(inp, TestValues.StepHours(0.1 / 3600.0));
         Assert.InRange(snap.CriticalPowerWatts.Value,
             Energy.CriticalPowerFreshWatts.Value - 0.01,
             Energy.CriticalPowerFreshWatts.Value + 0.01);
@@ -376,20 +376,21 @@ public class ReserveTests
             ReserveLegsPct = ReservePct.Pct(50.0),
             ReserveArmsPct = ReservePct.Pct(50.0),
         };
-        Assert.True(bodyState.Jump());
+        var body = new Body(bodyState);
+        Assert.True(body.Jump());
         Assert.InRange(bodyState.ReserveLegsPct.Value, 45.0 - 0.001, 45.0 + 0.001);
         // The jump draws on the legs only.
         Assert.InRange(bodyState.ReserveArmsPct.Value, 50.0 - 0.001, 50.0 + 0.001);
         // A jump that would cross the exhaustion threshold is refused.
         bodyState.ReserveLegsPct = ReservePct.Pct(5.0);
-        Assert.False(bodyState.Jump());
+        Assert.False(body.Jump());
         // Legs exhausted or bonked: refused.
         bodyState.ReserveLegsPct = ReservePct.Pct(50.0);
         bodyState.ExhaustedLegs = true;
-        Assert.False(bodyState.Jump());
+        Assert.False(body.Jump());
         bodyState.ExhaustedLegs = false;
         bodyState.GlycogenStorePct = GlycogenPct.Pct(10.0);
-        Assert.False(bodyState.Jump());
+        Assert.False(body.Jump());
     }
 }
 
