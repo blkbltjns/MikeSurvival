@@ -9,6 +9,15 @@ public enum GroupKind
     Trunk = 2,
 }
 
+/// <summary>Strength's recovery pools. The fast pool clears in minutes, the mid
+/// in the better part of an hour, the slow over days.</summary>
+public enum StrengthPool
+{
+    Fast = 0,
+    Mid = 1,
+    Slow = 2,
+}
+
 /// <summary>One band of the strength-to-feel translation table: the words
 /// the diary renders for a group at or above <see cref="MinStrengthPct"/>
 /// of fresh max and below the next band's floor. The legs' text is the

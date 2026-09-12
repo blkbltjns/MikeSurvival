@@ -211,6 +211,10 @@ static string? FindRepoRoot()
     return null;
 }
 
+/// <summary>The model's design-bearing sources, stamped into every verdict
+/// log entry: the energy system (constants and laws), the act vocabulary,
+/// the body and its state, the muscle groups, the typed units, and the
+/// world clock. IsExternalInit.cs is a compiler shim and carries no design.</summary>
 static string ComputeModelHash(string RepoRoot)
 {
     using var hashSha = SHA256.Create();
@@ -218,6 +222,11 @@ static string ComputeModelHash(string RepoRoot)
     foreach (var file in new[]
     {
         Path.Combine(RepoRoot, "src", "MikeSurvival.Model", "Energy.cs"),
+        Path.Combine(RepoRoot, "src", "MikeSurvival.Model", "Acts.cs"),
+        Path.Combine(RepoRoot, "src", "MikeSurvival.Model", "Body.cs"),
+        Path.Combine(RepoRoot, "src", "MikeSurvival.Model", "BodyState.cs"),
+        Path.Combine(RepoRoot, "src", "MikeSurvival.Model", "MuscleGroup.cs"),
+        Path.Combine(RepoRoot, "src", "MikeSurvival.Model", "Units.cs"),
         Path.Combine(RepoRoot, "src", "MikeSurvival.Model", "Clock.cs"),
     })
         hashBytes.AddRange(File.ReadAllBytes(file));

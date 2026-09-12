@@ -329,3 +329,68 @@ public sealed class Body
         return true;
     }
 }
+
+/// <summary>One tick's inputs to the energy system.</summary>
+public sealed class SimInputs
+{
+    public SpeedMps SpeedMps { get; set; } = SpeedMps.Zero;
+    public GradePct GradePct { get; set; } = GradePct.Pct(0.0);
+    public LoadKg LoadKg { get; set; } = LoadKg.Zero;
+    public EnergyFrac EnergyFrac { get; set; } = EnergyFrac.Full;
+    public bool Sleeping { get; set; } = false;
+    public bool Combat { get; set; } = false;
+    public string Surface { get; set; } = "grass";
+    public SpeedMps SpeedVerticalMps { get; set; } = SpeedMps.Zero;
+    /// <summary>The mass, in kg, carried in one hand — the can the water run
+    /// hauls. Above zero it names the act: the movement is a hand carry, whose
+    /// watts split by the hand-carry allocation and whose credited pace is
+    /// capped by the carry's own solve. Null-equivalent at 0: no hand load.</summary>
+    public LoadKg HandCarryKg { get; set; } = LoadKg.Zero;
+    /// <summary>The in-world hour (circadian phase). The harness stamps the
+    /// world clock's hour after advancing; Null -> 11.0, the circadian-
+    /// neutral hour (factor exactly 1.0, no bias on critical power).</summary>
+    public TodHours? TodHours { get; set; } = null;
+    /// <summary>The force demand of the act being performed, as a percent of
+    /// fresh max. With <see cref="DemandPerGroupPct"/> unset, one figure is
+    /// spread across the groups by their share of the watts. With it set, each
+    /// group is billed its own act's demand — a march is 20 on the legs and 16
+    /// on the trunk, because it is two acts at once.</summary>
+    public DemandPct DemandPct { get; set; } = DemandPct.Zero;
+
+    /// <summary>Per-group force demands, for an act that bills more than one
+    /// group at once. Null bills <see cref="DemandPct"/> spread by watts.</summary>
+    public (DemandPct Legs, DemandPct Arms, DemandPct Trunk)? DemandPerGroupPct
+    { get; set; } = null;
+}
+
+/// <summary>What one tick produced, for inspection and recording.</summary>
+public sealed class Snapshot
+{
+    /// <summary>The three tanks as one figure: their mean.</summary>
+    public ReservePct ReservePct { get; init; }
+    public GlycogenPct GlycogenStorePct { get; init; }
+    public EimdPct EimdPct { get; init; }
+    public ReservePct CeilingPct { get; init; }
+    public PowerW EffortWatts { get; init; }
+    public PowerW CriticalPowerWatts { get; init; }
+    /// <summary>The effective speed after pace caps (m/s); 0 at rest.</summary>
+    public SpeedMps SpeedMps { get; init; }
+    /// <summary>Whether any tank was drawing on its reserve this tick.</summary>
+    public bool Drained { get; init; }
+    /// <summary>Per group: true where that group's tank paid for the effort,
+    /// false where it did not.</summary>
+    public bool[] DrainedByArray { get; init; } = new bool[3];
+    /// <summary>The same figure, keyed by group.</summary>
+    public System.Collections.Generic.Dictionary<GroupKind, bool> DrainedBy
+    {
+        get
+        {
+            var ByGroup = new System.Collections.Generic.Dictionary<GroupKind, bool>();
+            foreach (GroupKind Group in BodyState.AllGroups)
+                ByGroup[Group] = DrainedByArray[(int)Group];
+            return ByGroup;
+        }
+    }
+    public bool Exhausted { get; init; }
+    public ReservePct[] ReservePerGroupPct { get; init; } = new ReservePct[3];
+}
