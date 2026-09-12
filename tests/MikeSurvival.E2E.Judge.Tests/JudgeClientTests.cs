@@ -44,8 +44,9 @@ public sealed class JudgeClientTests
         Assert.Equal(0.0, root.GetProperty("temperature").GetDouble());
         Assert.Equal(JudgeClient.MaxTokens,
             root.GetProperty("max_tokens").GetInt32());
-        Assert.False(root.GetProperty("reasoning")
-            .GetProperty("enabled").GetBoolean());
+        // No reasoning field: judge models that reason mandatorily reject
+        // the switch outright.
+        Assert.False(root.TryGetProperty("reasoning", out _));
         var messages = root.GetProperty("messages");
         Assert.Equal(2, messages.GetArrayLength());
         Assert.Equal("system", messages[0].GetProperty("role").GetString());

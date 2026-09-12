@@ -82,10 +82,10 @@ public sealed class JudgeClient : IDisposable
             model = _config.Model,
             temperature = 0.0,
             max_tokens = MaxTokens,
-            // The reasoning switch: off, so a reasoning model spends its
-            // budget on the verdict instead of hiding it behind
-            // reasoning_details. Ignored by models without one.
-            reasoning = new { enabled = false },
+            // No reasoning field: some judge models reason mandatorily and
+            // reject the switch outright. The verdict arrives in the
+            // content either way; reasoning riding along is the reply's
+            // business, and reasoning-without-content is an error.
             messages = new object[]
             {
                 new { role = "system", content = JudgePrompt.SystemPrompt },

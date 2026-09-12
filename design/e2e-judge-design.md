@@ -30,10 +30,10 @@ The temp directory is deleted afterward.
 ## The judge
 
 One OpenAI-compatible chat-completions call per scenario, temperature 0,
-reasoning disabled (`"reasoning": {"enabled": false}`) so a reasoning model
-spends its budget on the verdict instead of hiding it in reasoning
-details, and an explicit token budget (`max_tokens` 4000) so the verdict
-JSON can never truncate mid-array. The criteria and the verdict schema are
+an explicit token budget (`max_tokens` 4000) so the verdict JSON can never
+truncate mid-array, and no reasoning field — the judge model reasons as it
+must, and the verdict arrives in the reply's content with any reasoning
+kept out of it. The criteria and the verdict schema are
 the plausibility panel's, per the diary header and the entries the panel
 files in `artifacts/plausibility/verdicts-judge-*.json`: one entry per day
 — `day`, `plausible`, `implausibleElements`, `notes` — ruling on whether a
@@ -61,7 +61,7 @@ Both judged tests carry `[Trait("Category", "LlmJudge")]` and skip with a
 one-line message naming the missing variables when any of the three is
 unset, so the suite is green offline. The unit tests run without a
 network: the request shape against a stub handler (URL, bearer header,
-temperature 0, reasoning disabled, token budget, system/user roles),
+temperature 0, token budget, no reasoning field, system/user roles),
 transport-retry behavior (connection failure, stream break mid-read, HTTP
 status not retried), the reasoning-but-no-content reply, verdict parsing
 over canned replies (clean array, JSON wrapped in prose, object wrapper,
