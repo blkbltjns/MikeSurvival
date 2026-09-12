@@ -24,7 +24,8 @@ namespace MikeSurvival.Model;
 ///   1.0, uncapped pace).
 /// - The running reserve ceiling is derived from body state
 ///   (BodyState.CeilingPct): the glycogen store times the legs' damage
-///   multiplier, clamped to the fed ceiling and the bonk floor.
+///   multiplier — a fully-fueled body's ceiling is its tank's own full —
+///   floored at the bonk floor.
 ///
 /// The constants surface carries typed members wherever a quantity type
 /// exists (percents, masses, powers, energies, durations); the derivation
@@ -46,9 +47,6 @@ public static class Energy
     public const double Vo2maxMlPerKgMin = 42.0;
 
     // --- reserves and limits
-    /// <summary>[T] fed, fresh ceiling anchor (0.87).
-    /// Placeholder — real derivation undecided.</summary>
-    public static readonly ReservePct MaxCapacityFedPct = ReservePct.Pct(87.0);
     /// <summary>[D] glycogen store bonk floor (hard floor). Depleted
     /// glycogen ending in collapse is the measured mechanism (Coyle, Coggan,
     /// Hemmert &amp; Ivy 1986, J Appl Physiol 61(1):165-72, PMID 3525502);

@@ -332,16 +332,23 @@ public sealed class BodyState
         return string.Join("; ", Parts);
     }
 
-    /// <summary>How full one group's tank can be. The legs' ceiling carries
-    /// the damage multiplier; arms and trunk do not — the damage is a legs
-    /// condition.</summary>
+    /// <summary>How full one group's tank can be: the fuel store's own
+    /// percent, carried one-for-one into tank percent, with the legs' damage
+    /// multiplier cutting the legs' ceiling. A fully-fueled body reaches its
+    /// full tank: the W′ anchors — the 819 W line, the 13 kJ tank — were
+    /// calibrated from exhaustion measurements of fully-fueled systems, so
+    /// full fuel is the state the tank's own full was measured at, and the
+    /// mapping scales down one-for-one as the store depletes. The mapping is
+    /// a design choice in that shape [D]; depleted fuel capping the refill
+    /// is its real consequence, not a separate clamp. Arms and trunk do not
+    /// carry the damage multiplier — the damage is a legs condition.</summary>
     internal ReservePct CeilingPct(GroupKind Group)
     {
         double DamageMultiplierFrac = Group == GroupKind.Legs
             ? 1.0 - 0.5 * EimdPct.Value / 100.0
             : 1.0;
         double CeilingNowPct = GlycogenStorePct.Value * DamageMultiplierFrac;
-        if (CeilingNowPct > Energy.MaxCapacityFedPct.Value) CeilingNowPct = Energy.MaxCapacityFedPct.Value;
+        if (CeilingNowPct > 100.0) CeilingNowPct = 100.0;
         if (CeilingNowPct < Energy.BonkFloorPct.Value) CeilingNowPct = Energy.BonkFloorPct.Value;
         return ReservePct.FromRaw(CeilingNowPct);
     }

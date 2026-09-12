@@ -222,8 +222,9 @@ public class ActTests
         // The doc's body-part notes: a failing grip, a stooped back. Each is a
         // reading of the group that owns it, through the one strength-to-feel
         // translation table over the group's binding constraint. Legs at 90%
-        // strength bind at the 87 fed ceiling, inside the 75-93 band, so the
-        // legs' note reads sore rather than fine — the words track the number.
+        // strength bind on strength — the fully-fueled tank no longer holds
+        // the binding below strength — inside the 75-93 band, so the legs'
+        // note reads sore rather than fresh — the words track the number.
         var bodyState = new BodyState
         {
             StrengthArmsPct = StrengthPct.Pct(25.0),

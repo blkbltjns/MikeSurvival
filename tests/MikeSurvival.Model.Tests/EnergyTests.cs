@@ -185,18 +185,22 @@ public class ReserveTests
         Assert.InRange(pctPerSec, 2.86, 2.89);
 
         // The tank drains at that rate all the way down: fifteen seconds takes
-        // it from the fed ceiling of 87 to about 43.8.
+        // it from the full tank of 100 to about 56.9.
         Assert.InRange(bodyState.ReserveLegsPct.Value,
-            87.0 - pctPerSec * 15.0 - 0.1, 87.0 - pctPerSec * 15.0 + 0.1);
+            100.0 - pctPerSec * 15.0 - 0.1, 100.0 - pctPerSec * 15.0 + 0.1);
         Assert.False(bodyState.ExhaustedLegs);
 
-        // The other two tanks never paid anything.
-        Assert.Equal(87.0, bodyState.ReserveArmsPct.Value, 3);
-        Assert.Equal(87.0, bodyState.ReserveTrunkPct.Value, 3);
+        // The other two tanks never paid anything; they ride the store's
+        // falling ceiling down the fraction of a point the sprint's burn
+        // costs (≈99.6 at 15 s).
+        Assert.InRange(bodyState.ReserveArmsPct.Value, 99.4, 100.0);
+        Assert.InRange(bodyState.ReserveTrunkPct.Value, 99.4, 100.0);
 
+        // At 5 s the legs have lost five seconds' drain and the un-drained
+        // tanks sit at the store's ceiling, ≈99.86: mean ≈95.1.
         Assert.InRange(samples.At(5.0).Snap.ReservePct.Value,
-            (87.0 - pctPerSec * 5.0 + 87.0 + 87.0) / 3.0 - 0.1,
-            (87.0 - pctPerSec * 5.0 + 87.0 + 87.0) / 3.0 + 0.1);
+            (100.0 - pctPerSec * 5.0 + 99.86 + 99.86) / 3.0 - 0.15,
+            (100.0 - pctPerSec * 5.0 + 99.86 + 99.86) / 3.0 + 0.15);
     }
 
     [Fact]
@@ -217,7 +221,7 @@ public class ReserveTests
             // The tank never passes its ceiling and never goes below the floor.
             Assert.InRange(s.Snap.ReservePerGroupPct[(int)GroupKind.Legs].Value,
                 Energy.ExhaustionEntryPct.Value - 0.01,
-                Energy.MaxCapacityFedPct.Value + 0.01);
+                100.01);
             // Exhausted means capped: the demand drops below the 4.5 m/s asked
             // for, and the legs' share of it stays at their line.
             if (s.Snap.Exhausted)
@@ -234,16 +238,18 @@ public class ReserveTests
     public void FergusonRefillFromEmpty()
     {
         // From fully drained tanks, rest refill follows the published
-        // biphasic curve — ~25.5 / 47.5 / 66.5 at 1/4/10 min. (Movement can
-        // never fully drain a tank — the exhaustion cap stops the drain at
-        // the threshold — so the empty state is constructed.)
+        // biphasic curve toward the full tank — the same measured fractions
+        // of the deficit the fit was pinned with, ≈29.3 / 54.6 / 76.5 at
+        // 1/4/10 min of a full tank. (Movement can never fully drain a tank
+        // — the exhaustion cap stops the drain at the threshold — so the
+        // empty state is constructed.)
         var bodyState = new BodyState { ReservePct = ReservePct.Pct(0.0), Exhausted = true };
         var worldClock = new WorldClock(TodHours.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Rest(), 600.0);
-        Assert.InRange(samples.At(60.0).Snap.ReservePct.Value, 25.5 - 0.5, 25.5 + 0.5);
-        Assert.InRange(samples.At(240.0).Snap.ReservePct.Value, 47.5 - 0.5, 47.5 + 0.5);
-        Assert.InRange(samples.At(600.0).Snap.ReservePct.Value, 66.5 - 0.5, 66.5 + 0.5);
+        Assert.InRange(samples.At(60.0).Snap.ReservePct.Value, 29.3 - 0.5, 29.3 + 0.5);
+        Assert.InRange(samples.At(240.0).Snap.ReservePct.Value, 54.6 - 0.5, 54.6 + 0.5);
+        Assert.InRange(samples.At(600.0).Snap.ReservePct.Value, 76.5 - 0.5, 76.5 + 0.5);
     }
 
     [Fact]
@@ -314,8 +320,8 @@ public class ReserveTests
     public void StarvedRefillMatchesFedRate()
     {
         // Refill is oxidative — starvation does not slow
-        // reserve rest recovery; the recorded anchor (~66.5 at 10 min)
-        // holds starved exactly as fed.
+        // reserve rest recovery; the recorded anchor (~76.5 of the full
+        // tank at 10 min) holds starved exactly as fed.
         var bodyState = new BodyState { ReservePct = ReservePct.Pct(0.0), Exhausted = true };
         var worldClock = new WorldClock(TodHours.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock,
@@ -323,7 +329,7 @@ public class ReserveTests
             {
                 EnergyFrac = EnergyFrac.Frac(0.0),
             }, 600.0);
-        Assert.InRange(bodyState.ReservePct.Value, 66.5 - 0.5, 66.5 + 0.5);
+        Assert.InRange(bodyState.ReservePct.Value, 76.5 - 0.5, 76.5 + 0.5);
     }
 
     [Fact]
@@ -388,15 +394,17 @@ public class GlycogenTests
     [Fact]
     public void SubcpWalkBurnsGlycogenNotReserve()
     {
-        // 1.3 m/s flat walking is sub-CP: reserve untouched, glycogen
-        // burns at the crossover rate (~0.92 % per hour).
+        // 1.3 m/s flat walking is sub-CP: reserve never drained, glycogen
+        // burns at the crossover rate (~0.92 % per hour). A tank below its
+        // ceiling refills toward it while the store burns, so a tank at 87
+        // rides up to the falling ceiling and ends at ≈99.07.
         var bodyState = new BodyState { ReservePct = ReservePct.Pct(87.0) };
         var worldClock = new WorldClock(TodHours.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(1.3), 3600.0);
-        Assert.InRange(bodyState.ReservePct.Value, 87.0 - 0.01, 87.0 + 0.01);
-        Assert.InRange(bodyState.GlycogenStorePct.Value, 99.09 - 0.1, 99.09 + 0.1);
         Assert.All(samples, s => Assert.False(s.Snap.Drained));
+        Assert.InRange(bodyState.ReservePct.Value, 99.0, 99.15);
+        Assert.InRange(bodyState.GlycogenStorePct.Value, 99.09 - 0.1, 99.09 + 0.1);
     }
 
     [Fact]
@@ -481,9 +489,9 @@ public class CeilingTests
         bodyState.EimdPct = EimdPct.Pct(0.0);   // floored at the bonk floor
         Assert.InRange(bodyState.CeilingPct(GroupKind.Legs).Value,
             20.0 - 0.001, 20.0 + 0.001);
-        bodyState.GlycogenStorePct = GlycogenPct.Pct(100.0); // capped by max capacity
+        bodyState.GlycogenStorePct = GlycogenPct.Pct(100.0); // full store, no damage: the full tank
         Assert.InRange(bodyState.CeilingPct(GroupKind.Legs).Value,
-            87.0 - 0.001, 87.0 + 0.001);
+            100.0 - 0.001, 100.0 + 0.001);
     }
 
     [Fact]

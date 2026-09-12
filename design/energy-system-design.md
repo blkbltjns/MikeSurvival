@@ -170,8 +170,9 @@ pools, and its own strength.
   split is the model's, not a published partition — W′ is measured per
   limb, and the whole-body scale it divides runs 10-30 kJ, measured
   16.0 ± 4.8 kJ (Burnley, Davison & Baker 2011), an absolute value, not
-  mass-scaled. The tanks start at the fed ceiling, and refills never
-  rise past it. Drains only from its own group's work — the basis is that
+  mass-scaled. The tanks start full — a fresh body is fully fueled, and a
+  fully-fueled body's tanks are full — and refills never rise past the
+  ceiling. Drains only from its own group's work — the basis is that
   a fatigued group's metabolites stay in that group: a rested limb tested
   seconds after the other leg's exhaustive work fails early, withdrawing
   drive rather than emptying its own tank (Amann 2013). Drains above the
@@ -243,9 +244,14 @@ step — and heavy lifts. Metabolic watts split separately, by activity type
 ## Computed values
 
 - **Ceiling per group** — how full a group's reserve tank can be.
-  Legs: `max(20, min(87, glycogen × (1 − 0.5·E/100)))`. Arms and trunk:
-  `max(20, min(87, glycogen))` — damage is legs-only. Refills never exceed
-  the ceiling; when the ceiling drops, the reserve eases down to it.
+  Legs: `max(20, min(100, glycogen × (1 − 0.5·E/100)))`. Arms and trunk:
+  `max(20, min(100, glycogen))` — damage is legs-only. A fully-fueled
+  body's ceiling is its tank's own full: the W′ anchors — the 819 W line,
+  the 13 kJ tank — were calibrated from exhaustion measurements of
+  fully-fueled systems, so full fuel is the state the tank's own full was
+  measured at, and the ceiling scales down one-for-one as the store
+  depletes, so depleted fuel genuinely caps the refill [D]. Refills never
+  exceed the ceiling; when the ceiling drops, the reserve eases down to it.
 - **Sustainable line per group** — the drain boundary for that group's
   tank, compared against the watts the act allocates to that group. Legs:
   819 W — the whole-body sustainable rate, which is leg-dominant work and
@@ -561,9 +567,10 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   feels its limiting system: mid-effort the draining tank binds and the
   felt follows it down; after a deficit the fuel-limited ceiling the
   partial refuel left binds, and the felt sits on the tank while the
-  strength is still higher. The tank's fed ceiling, 87, sits below the
-  fresh band's floor, so a group's felt tops out in the sore band — fresh
-  strength over a full tank reads "sore — legs heavy". The table's bands:
+  strength is still higher. The fully-fueled tank is full, so a group's
+  felt tops out on its strength: fresh strength over a full tank reads
+  "fresh — could run", and mid-effort or on a fuel-limited morning the
+  binding constraint carries the words down from there. The table's bands:
   a value at or above 93 reads fresh, at or above 75 sore, at or above 60
   tired, below that failing — the legs' band worded for the graded
   self-report ("fresh —

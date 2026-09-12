@@ -118,8 +118,8 @@ public class TimelineTests
         Assert.Equal(6.5, samples[8].SpeedKmh, 1);
         Assert.Equal(505.0, double.Parse(
             samples[8].LegsLoad.Split('/')[0], CultureInfo.InvariantCulture), 1);
-        Assert.True(samples[8].CeilingPct < 87.0,
-            "The tanks should be pressed to a falling ceiling, not left full.");
+        Assert.True(samples[8].CeilingPct < 100.0,
+            "The tanks should be pressed to the fuel-limited ceiling, not left full.");
     }
 
     [Fact]

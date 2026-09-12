@@ -29,18 +29,21 @@ public class WalkSimTests
     public void FastMarchUpHillDrainsTheLegsTank()
     {
         // 2.4 m/s against an 8% rise puts the legs' share of the effort well
-        // over their line: one world-clock minute spends most of the legs' tank and
-        // crosses the exhaustion threshold. The latch arms a held pace cap,
-        // and the cap re-solves every tick, so the model paces the body down
-        // to what the recovering tank supports — below the pace asked for.
+        // over their line: the drain spends nearly the whole legs' tank and
+        // crosses the exhaustion threshold early in the second world-clock
+        // minute — the fuller tank holds the first minute just above the
+        // floor. The latch arms a held pace cap, and the cap re-solves every
+        // tick, so the model paces the body down to what the recovering tank
+        // supports — below the pace asked for.
         var sim = new WalkSimulator();
         sim.SetTargetSpeedMps(PacePresetsMps.FastMarch);
         sim.SetGradePct(8.0);
         sim.Step();
+        sim.Step();
         Assert.True(sim.Body.ReserveLegsPct.Value <= Energy.ExhaustionEntryPct.Value + 1.0,
-            $"legs tank at {sim.Body.ReserveLegsPct.Value} after one world-clock minute");
+            $"legs tank at {sim.Body.ReserveLegsPct.Value} after two world-clock minutes");
         Assert.True(sim.Body.GlycogenStorePct.Value < 100.0);
-        for (int minute = 1; minute < 10; minute++) sim.Step();
+        for (int minute = 2; minute < 10; minute++) sim.Step();
         Assert.True(sim.Latest.CappedCount >= 1,
             "the held pace cap must have latched");
         Assert.True(sim.Latest.SpeedKph < PacePresetsMps.FastMarch * 3.6,
@@ -54,19 +57,20 @@ public class WalkSimTests
     [Fact]
     public void StandingRefillsTheLegsTank()
     {
-        // One fast-marched world-clock minute on a grade leaves the legs at the
-        // exhaustion floor; half an hour of standing closes the refill pools
-        // back out toward the ceiling, past the exhaustion release
+        // Two fast-marched world-clock minutes on a grade leave the legs at
+        // the exhaustion floor; half an hour of standing closes the refill
+        // pools back out toward the ceiling, past the exhaustion release
         // threshold.
         var sim = new WalkSimulator();
         sim.SetTargetSpeedMps(PacePresetsMps.FastMarch);
         sim.SetGradePct(8.0);
         sim.Step();
+        sim.Step();
         double drainedPct = sim.Latest.LegsPct;
         sim.SetTargetSpeedMps(0.0);
         for (int minute = 0; minute < 30; minute++) sim.Step();
         Assert.True(drainedPct <= Energy.ExhaustionEntryPct.Value + 1.0,
-            $"the drain step left the legs at {drainedPct}");
+            $"the drain steps left the legs at {drainedPct}");
         Assert.True(sim.Latest.LegsPct > drainedPct + 30.0,
             $"legs tank {drainedPct} -> {sim.Latest.LegsPct} after 30 min standing");
         Assert.False(sim.Body.ExhaustedOf(GroupKind.Legs));

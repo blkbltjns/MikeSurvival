@@ -49,7 +49,7 @@ public sealed class SimSnapshot
     public double GlycogenPct { get; }
 
     /// <summary>The legs' tank ceiling: glycogen behind the damage multiplier,
-    /// clamped to the fed ceiling and the bonk floor.</summary>
+    /// floored at the bonk floor — full fuel is a full tank.</summary>
     public double CeilingPct { get; }
 
     public double EimdPct { get; }

@@ -98,9 +98,11 @@ public class SplitBodyTests
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(1.3), 3600.0);
         Assert.All(samples, s => Assert.False(s.Snap.Drained));
-        Assert.Equal(87.0, bodyState.ReserveLegsPct.Value, 3);
-        Assert.Equal(87.0, bodyState.ReserveArmsPct.Value, 3);
-        Assert.Equal(87.0, bodyState.ReserveTrunkPct.Value, 3);
+        // Nothing drained; the full tanks follow the store's ceiling down the
+        // 0.92 points its hour of burn costs, refilling onto it as it falls.
+        Assert.InRange(bodyState.ReserveLegsPct.Value, 99.0, 99.15);
+        Assert.InRange(bodyState.ReserveArmsPct.Value, 99.0, 99.15);
+        Assert.InRange(bodyState.ReserveTrunkPct.Value, 99.0, 99.15);
     }
 
     [Fact]
@@ -125,12 +127,13 @@ public class SplitBodyTests
         Assert.True(samples[0].Snap.DrainedBy[GroupKind.Legs]);
         Assert.InRange(expectedPctPerSec, 2.86, 2.89);
 
-        // The tanks start at the fed ceiling, 87, and at 10 s the legs have
-        // lost about 28.7 points of that; the other two are untouched.
-        Assert.InRange(bodyState.ReserveLegsPct.Value, 87.0 - 28.75 - 0.5,
-            87.0 - 28.75 + 0.5);
-        Assert.Equal(87.0, bodyState.ReserveArmsPct.Value, 3);
-        Assert.Equal(87.0, bodyState.ReserveTrunkPct.Value, 3);
+        // The tanks start full, 100, and at 10 s the legs have lost about
+        // 28.7 points of that; the other two are untouched by the drain and
+        // ride the store's falling ceiling down (≈99.7).
+        Assert.InRange(bodyState.ReserveLegsPct.Value, 100.0 - 28.75 - 0.5,
+            100.0 - 28.75 + 0.5);
+        Assert.InRange(bodyState.ReserveArmsPct.Value, 99.5, 99.9);
+        Assert.InRange(bodyState.ReserveTrunkPct.Value, 99.5, 99.9);
     }
 
     [Fact]
@@ -141,8 +144,8 @@ public class SplitBodyTests
         var worldClock = new WorldClock(TodHours.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Sprinting(), 10.0);
         Assert.True(bodyState.ReserveLegsPct.Value < 86.0);
-        Assert.Equal(87.0, bodyState.ReserveArmsPct.Value, 3);
-        Assert.Equal(87.0, bodyState.ReserveTrunkPct.Value, 3);
+        Assert.InRange(bodyState.ReserveArmsPct.Value, 99.5, 99.9);
+        Assert.InRange(bodyState.ReserveTrunkPct.Value, 99.5, 99.9);
     }
 
     [Fact]
@@ -150,7 +153,7 @@ public class SplitBodyTests
     {
         // Combat bills 0.75 x VO2max = 878.4 W through a 40/35/25 split:
         // arms 307.4 W against their 100 W line, a 207.4 W surplus over 5 kJ
-        // = 4.149 %/s, so the arms empty from full in about 21 s.
+        // = 4.149 %/s, so the arms empty from the full tank in about 21 s.
         var bodyState = new BodyState();
         var worldClock = new WorldClock(TodHours.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
@@ -162,10 +165,11 @@ public class SplitBodyTests
 
         Assert.True(samples[0].Snap.DrainedBy[GroupKind.Arms]);
         Assert.InRange(expectedPctPerSec, 4.14, 4.16);
-        Assert.InRange(bodyState.ReserveArmsPct.Value, 87.0 - 41.5 - 1.0,
-            87.0 - 41.5 + 1.0);
-        // The legs' share of the same act, 351.4 W, is well under their line.
-        Assert.Equal(87.0, bodyState.ReserveLegsPct.Value, 3);
+        Assert.InRange(bodyState.ReserveArmsPct.Value, 100.0 - 41.5 - 1.0,
+            100.0 - 41.5 + 1.0);
+        // The legs' share of the same act, 351.4 W, is well under their line;
+        // their tank rides the store's falling ceiling down (≈99.7).
+        Assert.InRange(bodyState.ReserveLegsPct.Value, 99.5, 99.9);
     }
 
     // --- ceilings, per group
@@ -185,15 +189,16 @@ public class SplitBodyTests
     }
 
     [Fact]
-    public void DamageCannotLiftTheCeilingAboveTheFedCap()
+    public void DamageScalesTheFullTankDownAndNeverAboveIt()
     {
-        // A full store with damage is still capped at the fed ceiling.
+        // A full store with damage scales the full tank down by the damage
+        // multiplier; nothing lifts a ceiling above the tank's own full.
         var bodyState = new BodyState
         {
             GlycogenStorePct = GlycogenPct.Pct(100.0),
             EimdPct = EimdPct.Pct(20.0),
         };
-        Assert.Equal(87.0, bodyState.CeilingPct(GroupKind.Legs).Value, 3);
+        Assert.Equal(90.0, bodyState.CeilingPct(GroupKind.Legs).Value, 3);
     }
 
     // --- exhaustion, per group
@@ -404,7 +409,7 @@ public class SplitBodyTests
         var body = new Body(bodyState);
         Assert.True(body.Jump());
         Assert.Equal(45.0, bodyState.ReserveLegsPct.Value, 3);
-        Assert.Equal(87.0, bodyState.ReserveArmsPct.Value, 3);
+        Assert.Equal(100.0, bodyState.ReserveArmsPct.Value, 3);
 
         // Refused when the drop would cross the legs' exhaustion threshold.
         bodyState.ReserveLegsPct = ReservePct.Pct(5.0);
@@ -617,7 +622,7 @@ public class SplitBodyTests
 
         foreach (GroupKind group in BodyState.AllGroups)
         {
-            Assert.InRange(bodyState.ReservePctOf(group).Value, 66.5 - 0.5, 66.5 + 0.5);
+            Assert.InRange(bodyState.ReservePctOf(group).Value, 76.5 - 0.5, 76.5 + 0.5);
         }
         Assert.All(samples, s => Assert.False(s.Snap.Drained));
     }

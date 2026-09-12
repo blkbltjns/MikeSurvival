@@ -83,12 +83,12 @@ public class FeltBandTests
     {
         // One table for every felt word: the grip and back notes read the
         // same floors the legs' self-report does, named for the part, off
-        // the binding constraint. The fresh rows sit against the 87 fed
-        // ceiling, so the tank binds and the grip reads sore; the lower
-        // strengths bind on strength.
+        // the binding constraint. With the tank full the binding constraint
+        // is strength, so a fresh body reads fresh; the lower strengths bind
+        // on strength.
         var arms = new BodyState { StrengthArmsPct = StrengthPct.Pct(100.0) };
         var trunk = new BodyState { StrengthTrunkPct = StrengthPct.Pct(80.0) };
-        Assert.Equal("sore grip", arms.Arms.BodyNote);
+        Assert.Equal("fresh grip", arms.Arms.BodyNote);
         Assert.Equal("sore back", trunk.Trunk.BodyNote);
         arms = new BodyState { StrengthArmsPct = StrengthPct.Pct(65.0) };
         trunk = new BodyState { StrengthTrunkPct = StrengthPct.Pct(45.0) };

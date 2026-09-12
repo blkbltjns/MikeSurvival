@@ -119,8 +119,8 @@ public class EventTests
         Fresh.Execute("reset");
         Report Jumped = Fresh.Execute("jump");
         Assert.False(Jumped.Error);
-        // The fresh body's legs sit at the fed ceiling, 87; the jump takes 5.
-        Assert.Equal(82.0, Fresh.Session.Body.ReserveLegsPct.Value, 6);
+        // The fresh body's legs sit full at 100; the jump takes 5.
+        Assert.Equal(95.0, Fresh.Session.Body.ReserveLegsPct.Value, 6);
     }
 
     [Fact]

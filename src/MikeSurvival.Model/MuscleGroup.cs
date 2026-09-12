@@ -51,7 +51,9 @@ internal sealed class MuscleGroup
     internal MuscleGroup(GroupKind Group)
     {
         Kind = Group;
-        ReservePct = Energy.MaxCapacityFedPct;
+        // A fresh body is fully fueled, and a fully-fueled body's tanks are
+        // full — the same calibration logic the ceiling mapping runs on. [D]
+        ReservePct = ReservePct.Pct(100.0);
     }
 
     public GroupKind Kind { get; }
