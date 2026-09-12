@@ -19,16 +19,32 @@ public static class PlainWords
     /// still supports, which can be a little below the pace asked for. Calling
     /// both of those a shuffle would print a walking pace under a shuffling
     /// label.</summary>
-    public static string Legs(BodyState bodyState) =>
-        bodyState.GlycogenStorePct <= Energy.BonkFloorPct
-            ? (bodyState.Exhausted ? "out of fuel and empty — shuffling"
-                : "out of fuel — shuffling")
-        : bodyState.Exhausted ? "legs empty — pace capped at what they can hold"
-        : bodyState.PaceCapHeldOf(MuscleGroup.Legs)
-            ? "capped — the pace cap holds while the legs refill; it lifts when you stop"
-        : bodyState.ReservePct >= 75.0 ? "fresh — could run"
-        : bodyState.ReservePct >= 45.0 ? "holding pace"
-        : "tired — legs heavy";
+    /// <summary>Graded capability self-report, rendered from state. The
+    /// graded feel reads the legs' strength — the slow-recovering capability
+    /// that carries yesterday's march — because the reserve refills in
+    /// minutes and sleep snaps it back, and a report keyed to the reserve
+    /// would wake up fresh every morning no matter what the day before cost.
+    /// The acute states (out of fuel, drained past the exhaustion threshold,
+    /// a held pace cap) override the graded feel: they are now-states, not
+    /// cumulative ones. Thresholds are rendering choices, not model
+    /// constants. This is the tiredness half of the report;
+    /// <see cref="Force"/> is the force half.</summary>
+    public static string Legs(BodyState bodyState)
+    {
+        if (bodyState.GlycogenStorePct <= Energy.BonkFloorPct)
+            return bodyState.Exhausted
+                ? "out of fuel and empty — shuffling" : "out of fuel — shuffling";
+        if (bodyState.Exhausted)
+            return "legs empty — pace capped at what they can hold";
+        if (bodyState.PaceCapHeldOf(MuscleGroup.Legs))
+            return "capped — the pace cap holds while the legs refill; " +
+                   "it lifts when you stop";
+        double StrengthPct = bodyState.StrengthPctOf(MuscleGroup.Legs);
+        return StrengthPct >= 92.0 ? "fresh — could run"
+            : StrengthPct >= 75.0 ? "holding pace"
+            : StrengthPct >= 55.0 ? "tired — legs heavy"
+            : "failing — legs heavy and slow";
+    }
 
     /// <summary>The force half of the report: what the body can still lift, what
     /// its strength refuses, and which parts are failing. Strength loss and
