@@ -2,7 +2,7 @@
 
 ## Scope
 
-The body is the game's difficulty system: every other system exists to
+The body is the difficulty: every other system exists to
 protect it.
 
 ## Clock and persistence

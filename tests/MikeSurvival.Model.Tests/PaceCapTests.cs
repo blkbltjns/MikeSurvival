@@ -102,7 +102,7 @@ public class PaceCapTests
     /// <summary>Runs the three prescribed march days — four loaded hours at
     /// 6.5 km/h from 06:00, the midday ration 10:00–11:00, an hour hauling the
     /// 20 kg water can at 4 km/h from 11:00, camp to 22:00, sleep to 06:00 —
-    /// at one game-minute a step, recording each day's march distance, its
+    /// at one world-clock minute a step, recording each day's march distance, its
     /// 15-minute pace samples, the legs' tank minimum after the first refill
     /// past the release point, and the one-hand carry right after each day's
     /// water run.</summary>

@@ -53,7 +53,7 @@ public enum StrengthPool
     Slow = 2,
 }
 
-/// <summary>The real acts of the game, each wired to what it costs: the class
+/// <summary>The real acts the body performs, each wired to what it costs: the class
 /// its metabolic watts split by, the force it demands from each group, and the
 /// metabolic effort it bills.</summary>
 public enum ActKind
@@ -81,7 +81,7 @@ public enum ActKind
 ///   source: E:\dev\scum-mod\mods\realism\scripts\model.lua
 ///   spec:   E:\dev\scum-mod\mods\realism\docs\stamina-model-v2.md
 ///
-/// Prime directive: physiological accuracy. Where a game-feel target
+/// Prime directive: physiological accuracy. Where a feel target
 /// conflicts with what the kinetics predict, the kinetics win. Constants
 /// carry their source tags from the spec: [V] primary source verified,
 /// [T] from memory — verify against a primary source before trusting,
@@ -605,17 +605,17 @@ public static class Energy
 
     /// <summary>One pass of strength over a tick: the loss the current demand
     /// earns, then the pools clearing. Every demand is charged, however light;
-    /// nothing is discarded. Both run on game time, like every other process in
+    /// nothing is discarded. Both run on the world clock, like every other process in
     /// the body, so a dilated night of sleep clears the fast and mid pools the
-    /// way the same stretch of game time awake would.</summary>
+    /// way the same stretch of world time awake would.</summary>
     public static void StepStrength(BodyState State, MuscleGroup Group,
-        double DemandPct, double ElapsedGameHours)
+        double DemandPct, double ElapsedWorldHours)
     {
         double LossPct = StrengthLossPctPerHour(State, Group, DemandPct,
-            TodHours: 12.0) * ElapsedGameHours;
+            TodHours: 12.0) * ElapsedWorldHours;
         ApplyStrengthDose(State, Group, LossPct, DemandPct);
 
-        double ElapsedSec = ElapsedGameHours * 3600.0;
+        double ElapsedSec = ElapsedWorldHours * 3600.0;
         State.StrengthPoolPctOf(Group, StrengthPool.Fast,
             State.StrengthPoolPctOf(Group, StrengthPool.Fast)
             * System.Math.Exp(-ElapsedSec / StrengthFastTauSec));
@@ -793,7 +793,7 @@ public static class Energy
     public const double SleepGlycogenPctPerHour = 7.0;
 
     // --- muscle damage (spec §5.2)
-    /// <summary>[D] monophasic decay tau, game hours (95% healed at 4
+    /// <summary>[D] monophasic decay tau, world-clock hours (95% healed at 4
     /// days), a coarse fit to the verified recovery endpoint: eccentric-
     /// exercise force decrements generally last up to 4-5 days before
     /// complete recovery, with knee-extensor MVC loss of -14% to -55%
@@ -859,7 +859,7 @@ public static class Energy
     /// Soule &amp; Goldman 1972 (J Appl Physiol 32(5):706-708, PMID 5028188)
     /// measured the published set against blacktop: treadmill 1.0, dirt
     /// road 1.1, light brush 1.2, heavy brush 1.5, swampy bog 1.8, loose
-    /// sand 2.1 [V]. Rebasing that set onto grass — the game's walking
+    /// sand 2.1 [V]. Rebasing that set onto grass — the walking
     /// baseline, 1.00 against the published blacktop 1.1 — is the model's
     /// design decision: dirt and grass share the published 1.1, so both sit
     /// at 1.00; the light- and heavy-brush coefficients rebased give 1.09
@@ -1061,7 +1061,7 @@ public static class Energy
         MuscleGroup Group = MuscleGroup.Legs)
     {
         double WattsAtLine = WattsForGroupAtLine(Group, TargetWatts);
-        double HighMps = 6.0; // above any in-game pace (max sprint 4.5 m/s)
+        double HighMps = 6.0; // above any pace a person runs (max sprint 4.5 m/s)
         if (UsedW(LoadKg, HighMps, GradePct, EimdPct, TerrainFrac) <= WattsAtLine)
             return HighMps;
         double LowMps = 0.0;
@@ -1581,13 +1581,13 @@ public sealed class Snapshot
 public static class EnergyStepExtensions
 {
     /// <summary>
-    /// One tick. ElapsedGameHours = game hours elapsed this tick (from the
+    /// One tick. ElapsedWorldHours = world-clock hours elapsed this tick (from the
     /// world clock). Integrates in the source's exact order; all clocks are
     /// the world clock. The effort's watts are split across the three groups
     /// by the act's class, and each group's tank pays only for its own share.
     /// </summary>
     public static Snapshot Step(this BodyState State, SimInputs Inp,
-        double ElapsedGameHours)
+        double ElapsedWorldHours)
     {
         // Exhaustion, maintained unconditionally: engaged at the entry
         // threshold, released at the release threshold, and surviving reload
@@ -1693,7 +1693,7 @@ public static class EnergyStepExtensions
                 if (SurplusWatts <= 0.0) continue;
                 double TankJ = Energy.TankJ[Group];
                 State.ReservePctOf(Group, State.ReservePctOf(Group)
-                    - 100.0 * SurplusWatts * ElapsedGameHours * 3600.0 / TankJ);
+                    - 100.0 * SurplusWatts * ElapsedWorldHours * 3600.0 / TankJ);
                 // The tank cannot be drawn below its exhaustion floor by
                 // movement: past that point the pace cap has already taken over,
                 // so a surplus can no longer be run up.
@@ -1718,7 +1718,7 @@ public static class EnergyStepExtensions
             double MuscleChoG = ChoG
                 * Energy.PiecewiseLinear(Energy.MuscleShareFrac, IntensityFrac);
             State.GlycogenStorePct -= MuscleChoG / Energy.GlycogenStoreG
-                * 100.0 * ElapsedGameHours * 60.0;
+                * 100.0 * ElapsedWorldHours * 60.0;
             if (State.GlycogenStorePct < 0) State.GlycogenStorePct = 0.0;
 
             // Muscle damage: downhill-only accrual, load term [D],
@@ -1727,7 +1727,7 @@ public static class EnergyStepExtensions
             {
                 double DeltaEimdPct = Energy.EccRateFrac
                     * (1.0 + 0.5 * Inp.LoadKg / Energy.MassKg)
-                    * PaceMps * System.Math.Abs(Inp.GradePct) * ElapsedGameHours
+                    * PaceMps * System.Math.Abs(Inp.GradePct) * ElapsedWorldHours
                     * (1.0 - State.EimdPct / 200.0);
                 State.EimdPct += DeltaEimdPct;
                 if (State.EimdPct > 100.0) State.EimdPct = 100.0;
@@ -1739,11 +1739,11 @@ public static class EnergyStepExtensions
         double RefillPctPerHour = Inp.Sleeping
             ? Energy.SleepGlycogenPctPerHour : Energy.AwakeGlycogenPctPerHour;
         State.GlycogenStorePct += RefillPctPerHour * FuelFrac
-            * (1.0 - State.GlycogenStorePct / 100.0) * ElapsedGameHours;
+            * (1.0 - State.GlycogenStorePct / 100.0) * ElapsedWorldHours;
         if (State.GlycogenStorePct > 100.0) State.GlycogenStorePct = 100.0;
 
         // Muscle damage decays on the world clock.
-        State.EimdPct *= System.Math.Exp(-ElapsedGameHours / Energy.EimdTauHours);
+        State.EimdPct *= System.Math.Exp(-ElapsedWorldHours / Energy.EimdTauHours);
 
         // Strength: the demand each group's share of the work puts on it, billed
         // through the loss law, then the pools clearing. This runs whether or not
@@ -1784,7 +1784,7 @@ public static class EnergyStepExtensions
             {
                 GroupDemandPct = Group == LeadGroup ? DemandPct : 0.0;
             }
-            Energy.StepStrength(State, Group, GroupDemandPct, ElapsedGameHours);
+            Energy.StepStrength(State, Group, GroupDemandPct, ElapsedWorldHours);
         }
 
         // Coupling: a group at its trigger level penalises the others' usable
@@ -1798,7 +1798,7 @@ public static class EnergyStepExtensions
             else if (State.CouplingArmedOf(Group))
             {
                 double RemainingMin = State.CouplingTimerMinOf(Group)
-                    - ElapsedGameHours * 60.0;
+                    - ElapsedWorldHours * 60.0;
                 State.SetCoupling(Group, RemainingMin > 0.0,
                     RemainingMin > 0.0 ? RemainingMin : 0.0);
             }
@@ -1832,7 +1832,7 @@ public static class EnergyStepExtensions
                         State.ReserveRefillSlowPctOf(Group,
                             Energy.ReserveRefillSlowShareFrac * DeficitPct);
                     }
-                    double ElapsedSec = ElapsedGameHours * 3600.0;
+                    double ElapsedSec = ElapsedWorldHours * 3600.0;
                     // Refill is oxidative and independent of food and water at
                     // the model level: the SCUM mod applied its hydration and
                     // starvation penalties to the stamina bar only (spec §9
@@ -1859,9 +1859,9 @@ public static class EnergyStepExtensions
             if (State.ReservePctOf(Group) > CeilingNowPct)
             {
                 // Easing down: the tank follows a falling ceiling
-                // (<= 0.1 %/game-second; hard floor at the ceiling).
+                // (<= 0.1 %/world-clock second; hard floor at the ceiling).
                 State.ReservePctOf(Group, State.ReservePctOf(Group)
-                    - 0.1 * ElapsedGameHours * 3600.0);
+                    - 0.1 * ElapsedWorldHours * 3600.0);
                 if (State.ReservePctOf(Group) < CeilingNowPct)
                     State.ReservePctOf(Group, CeilingNowPct);
             }

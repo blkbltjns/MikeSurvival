@@ -39,7 +39,7 @@ public sealed class SimSnapshot
     /// <summary>The in-world clock as the timeline prints it, "06:15".</summary>
     public string ClockTime { get; }
 
-    /// <summary>The act the player's intent maps to: "standing", "walking",
+    /// <summary>The act the survivor's intent maps to: "standing", "walking",
     /// or "carrying".</summary>
     public string Doing { get; }
 
@@ -77,6 +77,6 @@ public sealed class SimSnapshot
     /// positive uphill in the direction of travel.</summary>
     public double GradePct { get; }
 
-    /// <summary>The pace the player asked for, before the caps.</summary>
+    /// <summary>The pace the survivor asked for, before the caps.</summary>
     public double TargetSpeedMps { get; }
 }

@@ -1,4 +1,4 @@
-﻿# Walking demand and eccentric damage by gradient
+# Walking demand and eccentric damage by gradient
 
 Literature review. Every claim is tagged **[measured]** (a number printed in the cited source),
 **[estimated]** (arithmetic performed here on measured inputs, or interpolated between measured
@@ -566,7 +566,7 @@ A 32-hour tau means a peak deviation decays to 37% of peak at 32 h and ~95% reso
   *J Musculoskelet Neuronal Interact* 19(2):207–214 found MVC at day 2 significantly **lower** than
   immediately post-exercise in the slow-recovering subgroup — the deficit *grew* for ~4 days before
    resolving. If the model applies damage as an instantaneous step and decays it on one tau, it will
-   **systematically understate the day-2-to-day-4 deficit** — exactly the window the player is in
+   **systematically understate the day-2-to-day-4 deficit** — exactly the window the survivor is in
    after a long descent. **[measured]** for the curves, **[estimated]** for the model consequence.
 2. **One tau cannot serve all endpoints.** Strength is slowest, soreness peaks at 42–72 h, CK peaks
    at 24 h to 7 days depending on model, swelling runs 4–9 days. If the model has one

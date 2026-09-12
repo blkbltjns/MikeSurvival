@@ -1,8 +1,8 @@
 # Walk Shell — Design
 
-A side-view 2D walk playground in Godot 4 .NET: the player walks left or
+A side-view 2D walk playground in Godot 4 .NET: the survivor walks left or
 right at a chosen pace and watches the body-model meters react. It is a dev
-tool for feeling the model, not the game.
+tool for feeling the model, not the simulator.
 
 ## Projects
 
@@ -25,14 +25,14 @@ included.
 ## The bridge
 
 `WalkSimulator` owns the character's `BodyState` and a `WorldClock`
-(starting 06:00) and takes the player's intent:
+(starting 06:00) and takes the survivor's intent:
 
 - `SetTargetSpeedMps` — the selected pace, in m/s.
 - `ToggleCarry` — picks up or puts down the 20 kg one-hand water can
   (`WalkSimulator.CarryKg`).
 - `SetGradePct` — the grade of the ground under the character, positive
   uphill in the direction of travel.
-- `Step` — advances one game-minute and returns the fresh `SimSnapshot`.
+- `Step` — advances one world-clock minute and returns the fresh `SimSnapshot`.
 
 The act an intent maps to is the harness timeline's own mapping: walking
 bills `ActKind.Walk` on the legs, with the grade choosing between the
@@ -44,7 +44,7 @@ arms — also while standing with it, a sustained hold — and standing
 otherwise bills nothing. The can rides `SimInputs.LoadKg`; the surface is
 "road", the timeline's own surface, which the model reads as its neutral
 fallback; the hour is stamped off the world clock after it advances; and
-the model is stepped one game-minute per `Step` — the timeline's step,
+the model is stepped one world-clock minute per `Step` — the timeline's step,
 and the smallest step that keeps the 45-second fast refill pool honest.
 
 `SimSnapshot` is the HUD read model, the timeline's columns: `ClockTime`
@@ -61,8 +61,8 @@ for, before the caps).
 One strip, 1 metre = 24 pixels: 100 m of flat road, a 60 m hill up at
 +8%, an 80 m descent at −6%, then 200 m of flat. The ground is a chain of
 static segments built from one slope table; the slope of the segment under
-the player, times the direction of travel, is the grade fed to the bridge
-each tick. The player is a `CharacterBody2D` with a code-drawn figure;
+the survivor, times the direction of travel, is the grade fed to the bridge
+each tick. The character is a `CharacterBody2D` with a code-drawn figure;
 it moves at the selected pace, while the HUD's speed reading shows the
 pace the model credited — the gap is the caps' work, and it is visible.
 
@@ -87,10 +87,10 @@ controls are printed in the panel footer.
 
 ## Time
 
-Game time runs 1:1 with real time. The dev time scale multiplies how fast
-real seconds feed the one-game-minute step accumulator; it never changes
-the step itself. It is marked DEV in the HUD — a dev tool, not the game's
-clock.
+World time runs 1:1 with real time. The dev time scale multiplies how fast
+real seconds feed the one-world-clock-minute step accumulator; it never
+changes the step itself. It is marked DEV in the HUD — a dev tool, not the
+simulator's clock.
 
 ## Not in v1
 

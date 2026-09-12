@@ -31,10 +31,10 @@ and its fuel store is shared.
 
 ## Tracked state
 
-Persisted per character, integrating on the world clock. The game owns and
+Persisted per character, integrating on the world clock. The shell owns and
 renders this state directly. One clock drives every integrator: while the
 character is awake it runs 1:1, and sleep dilates it 20×, so a night of
-sleep is a long stretch of game time and every process — reserves,
+sleep is a long stretch of world time and every process — reserves,
 glycogen, strength and muscle damage — runs through it together.
 
 The body's force is produced by three muscle groups: **legs**, **arms**,
@@ -74,7 +74,7 @@ pools, and its own strength.
   between them by the intensity the deficit was earned at. Scales the
   group's sustainable line and caps its single efforts. Food does not
   restore strength; rest does, and sleep is simply the longest rest a
-  character takes — its pools run on game time like every other process,
+  character takes — its pools run on the world clock like every other process,
   so a night of sleep is a long stretch of recovery.
 - **Coupling (`CouplingArmedOf(group)`, `CouplingTimerMinOf(group)`)** —
   an armed flag and the remaining 15-min countdown per drained source group,
@@ -94,9 +94,9 @@ pools, and its own strength.
   Nothing recovers offline.
 - **Muscle damage (`EimdPct`)** — a legs condition: eccentric damage from
   downhill braking. Accrues on grades below −6% at
-  `0.45·(1 + 0.5·load/mass)·v·|grade|` per game-hour of descent, damped by
+  `0.45·(1 + 0.5·load/mass)·v·|grade|` per world-clock hour of descent, damped by
   prior damage (×(1 − E/200), the repeated-bout effect); decays on a 32 h
-  game-time tau; cuts the legs' ceiling and CP while present, and adds a
+  world-clock tau; cuts the legs' ceiling and CP while present, and adds a
   running-economy penalty on the run curve of `0.13·E`, saturating at +7%
   (Assumpção et al. 2013, ScientificWorldJournal 2013:189149). Arms never
   accrue it; the trunk's share of descent work demands strength instead.
@@ -169,7 +169,7 @@ step — and heavy lifts. Metabolic watts split separately, by activity type
   grass 1.00, dirt 1.00, rock and stone 1.10, gravel 1.06, forest 1.22,
   sand 1.91, mud 1.64, ice 1.20, snow 2.50. Soule & Goldman 1972 measured
   the published set against blacktop — treadmill 1.0, dirt road 1.1, light
-  brush 1.2, heavy brush 1.5, swampy bog 1.8, loose sand 2.1. The game's
+  brush 1.2, heavy brush 1.5, swampy bog 1.8, loose sand 2.1. The model's
   baseline is grass, and rebasing the set onto grass (grass 1.00 against
   the published blacktop 1.1) is the model's design decision: dirt and
   grass share the published 1.1, so both sit at 1.00; the light- and
@@ -345,13 +345,13 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   marching. The split runs
   `1/κ` to the slow pool, `0.55·(1 − 1/κ)` to the fast pool, and
   `0.45·(1 − 1/κ)` to the mid pool, with the κ defined under Loss. Every
-  pool runs on game time, like every other process in the body.
+  pool runs on the world clock, like every other process in the body.
 
 - **Endurance.** A held target above the 12% floor fails on
   `T = 25 s · (0.88/(x − 0.12))^2.5`, where x is the demand as a fraction of
   current capacity. The rule stands in for the published power law — hold
   `T = a · (intensity)^b`, fitted per joint, with no asymptote of its own
-  (Frey Law & Avin 2010) — and its constants are this game's. What it
+  (Frey Law & Avin 2010) — and its constants are this model's. What it
   returns: 25 s at a maximal demand — the scale constant's own value, and
   the shortest hold the rule produces; exactly 3 min at 52% demand;
   22 min at 30%; and past an hour by 20%. Below the floor the rule is
@@ -429,14 +429,14 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   ceilings on waking, and refuels the glycogen store when the body has
   substrate. Every process runs on the dilated clock while the character
   sleeps — the strength pools clear and muscle damage heals through the
-  night exactly as they would through the same stretch of game time awake.
+  night exactly as they would through the same stretch of world time awake.
   A night is therefore the largest single block of recovery a character
   gets. Rest restores strength, and sleep is the longest rest a character
   takes.
 
 ## Inputs the system consumes
 
-Signals the model needs from the rest of the game:
+Signals the model needs from the shell:
 
 - Fuel level and hydration level — from the intake/matter system.
 - Carried mass — from an inventory system.

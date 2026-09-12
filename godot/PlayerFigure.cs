@@ -2,7 +2,7 @@ using Godot;
 
 namespace MikeSurvival.Godot;
 
-/// <summary>The player's figure, drawn from code: head, torso, legs, and the
+/// <summary>The survivor's figure, drawn from code: head, torso, legs, and the
 /// 20 kg can at the hand while it is carried. Faces the direction of
 /// travel.</summary>
 public partial class PlayerFigure : Node2D

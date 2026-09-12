@@ -58,13 +58,13 @@ if (args.Length > 0 && args[0] == "debug-climb")
     var climbClock = new WorldClock(6.0);
     double DistanceKm = 0.0;
     Console.WriteLine("hour  glycogen  legs  arms  trunk  ceiling  eimd  exhausted  bonked  km");
-    void Tick(double Hoursgame, bool sleeping, double SpeedMps, double GradePct,
+    void Tick(double TickHours, bool sleeping, double SpeedMps, double GradePct,
         string surface, double LoadKg)
     {
-        double HoursremainingGame = Hoursgame;
-        while (HoursremainingGame > 0.0001)
+        double HoursRemaining = TickHours;
+        while (HoursRemaining > 0.0001)
         {
-            double HoursstepGame = Math.Min(HoursremainingGame, 1.0 / 3600.0);
+            double HoursStep = Math.Min(HoursRemaining, 1.0 / 3600.0);
             var inp = new SimInputs
             {
                 SpeedMps = sleeping ? 0.0 : SpeedMps,
@@ -75,9 +75,9 @@ if (args.Length > 0 && args[0] == "debug-climb")
                 TodHours = climbClock.DayHours,
             };
             double ElapsedHours = climbClock.Advance(
-                HoursstepGame * 3600.0 / WorldClock.FactorSleepDilation, sleeping);
+                HoursStep * 3600.0 / WorldClock.FactorSleepDilation, sleeping);
             var snap = climbState.Step(inp, ElapsedHours);
-            HoursremainingGame -= ElapsedHours;
+            HoursRemaining -= ElapsedHours;
             DistanceKm += snap.SpeedMps * ElapsedHours * 3600.0 / 1000.0;
         }
         Console.WriteLine(
@@ -599,8 +599,8 @@ static void MarchDay(BodyState bodyState, WorldClock worldClock,
 }
 
 /// <summary>Three march days at fifteen-minute resolution: what the body is
-/// doing and what state it is in. The model is stepped a game-minute at a time
-/// and sampled every fifteen, because the fast refill pool closes on a
+/// doing and what state it is in. The model is stepped one world-clock minute
+/// at a time and sampled every fifteen, because the fast refill pool closes on a
 /// 45-second tau that a fifteen-minute step would walk straight past. The
 /// inputs are the march day's own, so the sampled days are the days the diaries
 /// hold.</summary>
@@ -619,7 +619,7 @@ static void RenderMarchTimeline()
                      "hours with a 16 kg pack, 06:00 to 10:00 each morning, at 6.5 km/h, " +
                      "then the 20 kg water can hauled one-handed 11:00 to 12:00 at " +
                      "4 km/h. Sampled every 15 minutes from 06:00 through the night to " +
-                     "the next 06:00, with the model stepped every game-minute between " +
+                     "the next 06:00, with the model stepped every world-clock minute between " +
                      "samples.");
     lines.AppendLine();
     lines.AppendLine("Reserves are a percent of that group's own full tank (legs 13 kJ, " +
@@ -663,7 +663,7 @@ static void RenderMarchTimeline()
 }
 
 /// <summary>Samples one stretch of a march day every fifteen minutes, stepping
-/// the model a game-minute at a time. Time is counted from the start of the
+/// the model one world-clock minute at a time. Time is counted from the start of the
 /// first day rather than read off the 24-hour clock, so a run that crosses
 /// midnight keeps its sample boundaries; the 24-hour clock labels a row and
 /// decides whether the four moving hours are on.
@@ -690,19 +690,19 @@ static void SampleMarchHours(StringBuilder lines, BodyState bodyState,
         double Steps = 0.0;
         while (ElapsedWorldHours < TargetElapsed - 0.0001)
         {
-            double GameMinutes = Math.Min(
+            double StepMinutes = Math.Min(
                 (TargetElapsed - ElapsedWorldHours) * 60.0, 1.0);
             double TodHours = worldClock.DayHours;
             bool Marching = !asleep && TodHours >= 6.0 && TodHours < 10.0;
             bool Carrying = !asleep && TodHours >= 11.0 && TodHours < 12.0;
             var inp = MarchInputs(asleep, Marching, Carrying, TodHours);
-            // Awake, a game-minute is a real minute; asleep, the world clock runs
-            // twenty times faster, so a game-minute is three real seconds. The
-            // step is always one game-minute.
-            double RealSeconds = GameMinutes * 60.0
+            // Awake, a world-clock minute is a real minute; asleep, the world
+            // clock runs twenty times faster, so a world-clock minute is three
+            // real seconds. The step is always one world-clock minute.
+            double RealSeconds = StepMinutes * 60.0
                 / (asleep ? WorldClock.FactorSleepDilation : 1.0);
             worldClock.Advance(RealSeconds, asleep);
-            var snap = bodyState.Step(inp, GameMinutes / 60.0);
+            var snap = bodyState.Step(inp, StepMinutes / 60.0);
             // The load columns carry what the body actually did this step —
             // the effort at the pace the caps left it — not the pace asked
             // for, which a capped march never walks.
@@ -714,7 +714,7 @@ static void SampleMarchHours(StringBuilder lines, BodyState bodyState,
             }
             SpeedSumMps += snap.SpeedMps;
             Steps += 1.0;
-            ElapsedWorldHours += GameMinutes / 60.0;
+            ElapsedWorldHours += StepMinutes / 60.0;
             ElapsedWorldHours = Math.Round(ElapsedWorldHours, 6);
         }
 

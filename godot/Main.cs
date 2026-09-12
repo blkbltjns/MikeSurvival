@@ -6,10 +6,10 @@ using MikeSurvival.WalkSim;
 namespace MikeSurvival.Godot;
 
 /// <summary>The dev walk playground's root. Builds the side-view strip, the
-/// player and the HUD from code, reads the controls, feeds the player's
-/// intent and the ground's grade into the WalkSim bridge, steps the bridge
-/// one game-minute at a time on the dev time scale, and repaints the HUD
-/// from the latest snapshot every frame.</summary>
+/// survivor's figure and the HUD from code, reads the controls, feeds the
+/// survivor's intent and the ground's grade into the WalkSim bridge, steps the
+/// bridge one world-clock minute at a time on the dev time scale, and repaints
+/// the HUD from the latest snapshot every frame.</summary>
 public partial class Main : Node2D
 {
     /// <summary>World scale: 1 metre is 24 pixels.</summary>
@@ -19,10 +19,10 @@ public partial class Main : Node2D
     private const float GravityPps2 = 900.0f;
     private const float PlayerMarginPx = 24.0f;
 
-    /// <summary>One step is one game-minute: 60 real seconds awake, the
+    /// <summary>One step is one world-clock minute: 60 real seconds awake, the
     /// harness timeline's step. The dev time scale multiplies how fast real
     /// seconds feed the accumulator, never the step size.</summary>
-    private const double GameMinuteSec = 60.0;
+    private const double StepMinuteSec = 60.0;
 
     private static readonly double[] TimeScales =
         { 1.0, 2.0, 5.0, 10.0, 20.0, 60.0, 120.0 };
@@ -89,10 +89,10 @@ public partial class Main : Node2D
         _figure.QueueRedraw();
 
         _stepAccumSec += delta * _timeScale;
-        while (_stepAccumSec >= GameMinuteSec)
+        while (_stepAccumSec >= StepMinuteSec)
         {
             _sim.Step();
-            _stepAccumSec -= GameMinuteSec;
+            _stepAccumSec -= StepMinuteSec;
         }
 
         _hud.Update(_sim.Latest, _timeScale, PresetName(), _sim.Carrying);
@@ -164,7 +164,7 @@ public partial class Main : Node2D
 
     private string PresetName() => PacePresetsMps.Ordered[_presetIndex].Name;
 
-    /// <summary>The grade of the ground under the player, in percent,
+    /// <summary>The grade of the ground under the survivor, in percent,
     /// positive uphill in the direction of travel. Screen y runs down, so an
     /// uphill-to-the-right segment has a falling y and a positive grade.</summary>
     private double GradeUnderPlayer()

@@ -28,10 +28,10 @@ public static class PacePresetsMps
 
 /// <summary>The dev walk playground's bridge between a moving character and
 /// the body model. It owns the character's <see cref="BodyState"/> and the
-/// <see cref="WorldClock"/>, takes the player's intent — a target pace, the
+/// <see cref="WorldClock"/>, takes the survivor's intent — a target pace, the
 /// one-hand carry toggle, the grade of the ground under the character — and
 /// steps the model the way the harness's timeline scenario steps it: one
-/// game-minute per step, awake, with the hour stamped after the clock
+/// world-clock minute per step, awake, with the hour stamped after the clock
 /// advances. The act an intent maps to is the timeline's own mapping:
 /// walking bills <see cref="ActKind.Walk"/> on the legs (the grade chooses
 /// between the level and steep-ground rows), carrying the 20 kg one-hand can
@@ -62,7 +62,7 @@ public sealed class WalkSimulator
 
     public WorldClock Clock => _clock;
 
-    /// <summary>The pace the player asked for, in m/s.</summary>
+    /// <summary>The pace the survivor asked for, in m/s.</summary>
     public double TargetSpeedMps => _targetSpeedMps;
 
     /// <summary>The grade fed to the model, in percent.</summary>
@@ -75,7 +75,7 @@ public sealed class WalkSimulator
     /// fresh body at 06:00.</summary>
     public SimSnapshot Latest => _latest;
 
-    /// <summary>Sets the pace the player is asking for, in m/s.</summary>
+    /// <summary>Sets the pace the survivor is asking for, in m/s.</summary>
     public void SetTargetSpeedMps(double SpeedMps)
         => _targetSpeedMps = Math.Max(0.0, SpeedMps);
 
@@ -87,20 +87,20 @@ public sealed class WalkSimulator
     /// <summary>Picks the 20 kg one-hand can up or puts it down.</summary>
     public void ToggleCarry() => _carrying = !_carrying;
 
-    /// <summary>Advances one game-minute — the harness timeline's step, and
-    /// the smallest step that keeps the 45-second fast refill pool honest —
+    /// <summary>Advances one world-clock minute — the harness timeline's step,
+    /// and the smallest step that keeps the 45-second fast refill pool honest —
     /// and returns the fresh read model. Awake only: the playground has no
-    /// sleep, so a game-minute is a real minute on the world clock.</summary>
+    /// sleep, so a world-clock minute is a real minute on the world clock.</summary>
     public SimSnapshot Step()
     {
-        double ElapsedGameHours = _clock.Advance(60.0);
+        double ElapsedWorldHours = _clock.Advance(60.0);
         Snapshot StepSnapshot = _body.Step(BuildInputs(_clock.DayHours),
-            ElapsedGameHours);
+            ElapsedWorldHours);
         _latest = SnapshotFor(StepSnapshot.EffortWatts, StepSnapshot.SpeedMps);
         return _latest;
     }
 
-    /// <summary>The model's inputs for this tick from the player's intent:
+    /// <summary>The model's inputs for this tick from the survivor's intent:
     /// the pace, the can as load, and the act's force demands — walking on
     /// the legs (the grade choosing the demand row), the can on the arms
     /// while carried or held, nothing further.</summary>

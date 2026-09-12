@@ -5,8 +5,8 @@ using Xunit;
 namespace MikeSurvival.Model.Tests;
 
 /// <summary>The dev walk playground's bridge, against the real model: pace,
-/// carry, grade, and the HUD read model, stepped one game-minute at a time
-/// the way the harness's timeline scenario steps the model.</summary>
+/// carry, grade, and the HUD read model, stepped one world-clock minute at a
+/// time the way the harness's timeline scenario steps the model.</summary>
 public class WalkSimTests
 {
     [Fact]
@@ -29,7 +29,7 @@ public class WalkSimTests
     public void FastMarchUpHillDrainsTheLegsTank()
     {
         // 2.4 m/s against an 8% rise puts the legs' share of the effort well
-        // over their line: one game-minute spends most of the legs' tank and
+        // over their line: one world-clock minute spends most of the legs' tank and
         // crosses the exhaustion threshold. The latch arms a held pace cap,
         // and the cap re-solves every tick, so the model paces the body down
         // to what the recovering tank supports — below the pace asked for.
@@ -38,7 +38,7 @@ public class WalkSimTests
         sim.SetGradePct(8.0);
         sim.Step();
         Assert.True(sim.Body.ReserveLegsPct <= Energy.ExhaustionEntryPct + 1.0,
-            $"legs tank at {sim.Body.ReserveLegsPct} after one game-minute");
+            $"legs tank at {sim.Body.ReserveLegsPct} after one world-clock minute");
         Assert.True(sim.Body.GlycogenStorePct < 100.0);
         for (int minute = 1; minute < 10; minute++) sim.Step();
         Assert.True(sim.Latest.CappedCount >= 1,
@@ -54,7 +54,7 @@ public class WalkSimTests
     [Fact]
     public void StandingRefillsTheLegsTank()
     {
-        // One fast-marched game-minute on a grade leaves the legs at the
+        // One fast-marched world-clock minute on a grade leaves the legs at the
         // exhaustion floor; half an hour of standing closes the refill pools
         // back out toward the ceiling, past the exhaustion release
         // threshold.
@@ -122,7 +122,7 @@ public class WalkSimTests
     [Fact]
     public void SnapshotPopulatesFromARealStep()
     {
-        // Three brisk game-minutes: the read model carries the timeline's
+        // Three brisk world-clock minutes: the read model carries the timeline's
         // columns straight off the body state and the step.
         var sim = new WalkSimulator();
         Assert.Equal("06:00", sim.Latest.ClockTime);

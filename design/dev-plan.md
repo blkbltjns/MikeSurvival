@@ -48,9 +48,9 @@ that do not care what renders them.
   expectation, or design question; design questions reach Mike with a
   recommendation.
 - **Dev GUI** — a minimal window into the running systems: watch state
-  evolve in real time, inject inputs by hand. Not the final game UI.
+  evolve in real time, inject inputs by hand. Not the final shell UI.
 - **Final stack** — the shell around the finished model; the model ports
-  behind a real game shell.
+  behind a real shell.
 
 ## Order of work
 

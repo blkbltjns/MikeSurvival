@@ -297,7 +297,7 @@ public class ReserveTests
             wattsExpected - 1.0, wattsExpected + 1.0);
         Assert.InRange(samples[0].Snap.CeilingPct, 20.0 - 0.01, 20.0 + 0.01);
         Assert.All(samples, s => Assert.False(s.Snap.Drained));
-        // Easing down at 0.1 %/game-second: 40 -> 39.0 after 10 s.
+        // Easing down at 0.1 %/world-clock second: 40 -> 39.0 after 10 s.
         Assert.InRange(bodyState.ReservePct, 39.0 - 0.05, 39.0 + 0.05);
     }
 
@@ -438,7 +438,7 @@ public class MuscleDamageTests
     [Fact]
     public void DecayTau()
     {
-        // 32 h tau: after 4 days of game time, 95% of the damage is healed.
+        // 32 h tau: after 4 days on the world clock, 95% of the damage is healed.
         var bodyState = new BodyState { EimdPct = 40.0 };
         var worldClock = new WorldClock(12.0);
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(),

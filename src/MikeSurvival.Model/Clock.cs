@@ -11,7 +11,7 @@ namespace MikeSurvival.Model;
 public sealed class WorldClock
 {
     /// <summary>[D] Sleep runs the clock 20x faster (the character sleeps;
-    /// the world runs on). Awake, game time equals real time, so every
+    /// the world runs on). Awake, world time equals real time, so every
     /// literature rate constant lands on its published anchor automatically.</summary>
     public const double FactorSleepDilation = 20.0;
 
@@ -28,7 +28,7 @@ public sealed class WorldClock
     }
 
     /// <summary>
-    /// Advance by real seconds. Returns game hours elapsed. Awake: 1 game
+    /// Advance by real seconds. Returns world-clock hours elapsed. Awake: 1 world-clock
     /// hour per real hour. Asleep: 20x dilation. The clock never advances
     /// on its own — no advancement, no recovery.
     /// </summary>
