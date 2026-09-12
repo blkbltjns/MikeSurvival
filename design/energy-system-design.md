@@ -161,7 +161,18 @@ step — and heavy lifts. Metabolic watts split separately, by activity type
   after the tank recovers past 10%, re-solving each tick against the tank so
   the pace follows it up, until the body next stops moving (or sleeps), when
   the cap clears; bonk: glycogen at or below 20 forces a shuffle. The two
-  never stack.
+  never stack. A moving hand carry carries its own cap, run every tick
+  whether or not any group is latched: the credited pace is the minimum of
+  the three bearing groups' solves through the hand-carry allocation — the
+  legs' walking share under load (their 55 share) against the legs' usable
+  line, the same figure the capped march solves against; the arms' grip line
+  through their 20 share; the trunk's postural share through its line. The
+  legs' solve is the one that binds a failing body — a fresh morning's carry
+  runs at the asked pace and a midday carry on legs the march has failed
+  walks materially under the ask — while the grip solve binds only a tired
+  grip at a fast carry pace and the trunk's share stays under its line at
+  walking paces. The harness's carry hour drives at a nominal pace and
+  credits the cap's pace, the same pattern as the capped march.
 - **Two-curve locomotion** — Pandolf (walk) and Minetti 2002 (run); the
   cheaper curve is used at the current speed, which is where the walk/run
   transition falls. Unloaded, the published anchors are the energetic
@@ -384,7 +395,8 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   carry limits, hauls, lifts, fights — cap at the acting group's current
   strength; a demand above it is refused at initiation, and sustained acts
   re-check every tick. Pace caps intersect as the minimum of terrain cap,
-  bonk shuffle, and exhaustion cap. The exhaustion cap latched during
+  bonk shuffle, exhaustion cap, and — on a moving hand carry — the carry
+  act's own cap (see Hard limits). The exhaustion cap latched during
   movement stays armed past the 10% recovery — re-solving each tick against
   the refilling tank, so the pace settles smoothly at what the tank holds
   instead of cycling between the 2% latch and the 10% release — until the
@@ -422,7 +434,23 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   the character can currently carry, acts refused for lack of force, and
   body-part notes (a failing grip, a stooped back). The legs self-report
   distinguishes reserve tiredness from force loss — "legs heavy" and
-  "legs weak" are different states.
+  "legs weak" are different states. Every felt word the diary renders —
+  the legs' graded self-report, the body-part notes, the sleep rows — reads
+  the same strength-to-feel translation table, applied mechanically
+  wherever narrative is generated: a group at or above 93% of fresh max
+  reads fresh, at or above 75% sore, at or above 60% tired, below that
+  failing — the legs' band worded for the graded self-report ("fresh —
+  could run", "sore — legs heavy", "tired — legs heavy", "failing — legs
+  heavy and slow") and the grip and back notes worded for the part
+  ("fresh grip" through "failing grip", "fresh back" through "failing
+  back"). The thresholds are rendering choices [D], recalibrated so the
+  words track the number: a morning at 81.7% of leg strength renders
+  "sore — legs heavy", not a fine or holding read. The capability line
+  names a body part only when it sits in the failing band, and never
+  repeats the legs' band — the Legs column carries it. The night's sleep
+  row renders the same band the next morning's row opens with — the wake
+  state's own self-report — plus the soreness the day left, never an
+  automatic fine.
 
 ## Capacities (slow trainable state)
 
@@ -453,7 +481,11 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
 Signals the model needs from the shell:
 
 - Fuel level and hydration level — from the intake/matter system.
-- Carried mass — from an inventory system.
+- Carried mass — from an inventory system, in two parts: the pack or
+  held load the locomotion cost prices, and the mass carried in one hand
+  (`HandCarryKg`), which names the act — above zero the movement is a hand
+  carry, its watts split by the hand-carry allocation and its credited
+  pace capped by the carry's own solve.
 - Surface type underfoot — from the world system.
 - Sleep state — from the sleep system.
 - Movement: speed, grade, displacement — from the character controller.

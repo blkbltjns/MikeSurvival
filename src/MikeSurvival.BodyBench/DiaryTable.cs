@@ -32,12 +32,13 @@ public static class DiaryTable
                          $"| {food} | {legs}{(note.Length > 0 ? $"; {note}" : "")} |");
     }
 
-    /// <summary>The night's row: slept, no load or pace figures, the soreness
-    /// the day left.</summary>
+    /// <summary>The night's row: slept, no load or pace figures, the same
+    /// morning band the next hour's row opens with, and the soreness the day
+    /// left behind it.</summary>
     public static void SleepRow(StringBuilder lines, string fromLabel,
-        string toLabel, string soreness)
+        string toLabel, string legs, string soreness)
     {
         lines.AppendLine($"| {fromLabel}–{toLabel} | slept | " +
-                         $"— | — | — | — | {soreness} |");
+                         $"— | — | — | — | {legs}; {soreness} |");
     }
 }

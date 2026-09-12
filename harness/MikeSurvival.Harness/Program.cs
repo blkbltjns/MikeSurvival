@@ -241,7 +241,8 @@ static void Reset(BodyState bodyState, WorldClock worldClock, double Hourstod)
 static double RunMove(BodyState bodyState, WorldClock worldClock,
     double SpeedMps, double GradePct, string surface, double LoadKg,
     double EnergyFrac, int runSeconds, double DemandPct = 0.0,
-    (double Legs, double Arms, double Trunk)? DemandPerGroupPct = null)
+    (double Legs, double Arms, double Trunk)? DemandPerGroupPct = null,
+    double HandCarryKg = 0.0)
 {
     double DistanceKm = 0.0;
     for (int second = 0; second < runSeconds; second++)
@@ -255,6 +256,7 @@ static double RunMove(BodyState bodyState, WorldClock worldClock,
             EnergyFrac = EnergyFrac,
             DemandPct = DemandPct,
             DemandPerGroupPct = DemandPerGroupPct,
+            HandCarryKg = HandCarryKg,
         };
         double ElapsedHours = worldClock.Advance(1.0);
         inp.TodHours = worldClock.DayHours;
@@ -286,7 +288,8 @@ static double MoveWholeHours(BodyState bodyState, WorldClock worldClock,
     double GradePct, string surface, double LoadKg, double EnergyFrac = 1.0,
     string food = "—", Func<string>? sorenessFactory = null,
     double DemandPct = 0.0,
-    (double Legs, double Arms, double Trunk)? DemandPerGroupPct = null)
+    (double Legs, double Arms, double Trunk)? DemandPerGroupPct = null,
+    double HandCarryKg = 0.0)
 {
     // Whole hours only: one simulated hour is one labelled hour, so the day's
     // clock and its rows agree. A fractional block would bill a whole hour and
@@ -302,7 +305,8 @@ static double MoveWholeHours(BodyState bodyState, WorldClock worldClock,
         // The hour's own distance, not a running total: the column says
         // Distance and a judge reads pace against it.
         double HourKm = RunMove(bodyState, worldClock, SpeedMps, GradePct,
-            surface, LoadKg, EnergyFrac, 3600, DemandPct, DemandPerGroupPct);
+            surface, LoadKg, EnergyFrac, 3600, DemandPct, DemandPerGroupPct,
+            HandCarryKg);
         DistanceKm += HourKm;
         // Capability rendered from the end-of-hour state: what the character
         // can do now, not what they could do an hour ago. The Legs column is
@@ -336,8 +340,12 @@ static void Sleep(StringBuilder diary, BodyState bodyState,
         bodyState.Step(inp, ElapsedHours);
         advanced += ElapsedHours;
     }
+    // The night's row renders the same graded self-report the next morning's
+    // 06:00 row opens with — the sleep row is the morning band, not an
+    // automatic "legs fine" — with the soreness the day left behind it.
     DiaryTable.SleepRow(diary, PlainWords.LabelHours(HoursFrom),
-        PlainWords.LabelHours(HoursTo), PlainWords.Soreness(bodyState.EimdPct));
+        PlainWords.LabelHours(HoursTo), PlainWords.Legs(bodyState),
+        PlainWords.Soreness(bodyState.EimdPct));
 }
 
 // Golden days are modeled on published protocols so scenario realism is not
@@ -420,7 +428,8 @@ static void RenderMarchDay(BodyState bodyState, WorldClock worldClock,
     dayKm += MoveWholeHours(bodyState, worldClock, diary, 9, 10, 1.1, 0.0, "road", 20.0,
         EnergyFrac,
         DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs),
-            Energy.BilledDemandPct(ActKind.OneHandCarry, MuscleGroup.Arms), 0.0));
+            Energy.BilledDemandPct(ActKind.OneHandCarry, MuscleGroup.Arms), 0.0),
+        HandCarryKg: 20.0);
     RunRest(bodyState, worldClock, 3600, 20.0, EnergyFrac);
     DiaryTable.Hour(diary, "11:00–12:00", "camp", 20.0, 0.0, 0.0, "midday ration 800 kcal",
         PlainWords.Legs(bodyState), PlainWords.Soreness(bodyState.EimdPct));
@@ -555,7 +564,8 @@ static void MarchDay(BodyState bodyState, WorldClock worldClock,
     double waterKm = MoveWholeHours(bodyState, worldClock, diary, 11, 12, 1.1, 0.0,
         "road", 20.0, EnergyFrac,
         DemandPerGroupPct: (Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs),
-            Energy.BilledDemandPct(ActKind.OneHandCarry, MuscleGroup.Arms), 0.0));
+            Energy.BilledDemandPct(ActKind.OneHandCarry, MuscleGroup.Arms), 0.0),
+        HandCarryKg: 20.0);
     RunRest(bodyState, worldClock, 21600, 20.0, EnergyFrac);
     DiaryTable.Hour(diary, PlainWords.LabelHours(18), "camp", 20.0, 0.0, 0.0, "dinner 900 kcal",
         PlainWords.Legs(bodyState), PlainWords.Soreness(bodyState.EimdPct),
@@ -676,7 +686,7 @@ static void SampleMarchHours(StringBuilder lines, BodyState bodyState,
             if (Marching || Carrying)
             {
                 double[] GroupWatts = Energy.WattsPerGroup(snap.EffortWatts,
-                    ActClass.Locomotion);
+                    Carrying ? ActClass.HandCarry : ActClass.Locomotion);
                 for (int i = 0; i < 3; i++) WattsSum[i] += GroupWatts[i];
             }
             SpeedSumMps += snap.SpeedMps;
@@ -719,7 +729,8 @@ static void SampleMarchHours(StringBuilder lines, BodyState bodyState,
 
 /// <summary>The watts each group's share of the work came to over one step, in
 /// the same terms the drain test uses: the group's share of the effort that the
-/// metabolic cost of the movement implies. Zero when the body is not moving.</summary>
+/// metabolic cost of the movement implies, split by the act's own allocation —
+/// a carry splits by the hand-carry shares. Zero when the body is not moving.</summary>
 static double[] GroupWattsFor(BodyState bodyState, bool asleep, bool marching,
     bool carrying, double todHours)
 {
@@ -728,19 +739,23 @@ static double[] GroupWattsFor(BodyState bodyState, bool asleep, bool marching,
     double LoadKg = marching ? 16.0 : 20.0;
     double EffortWatts = Energy.LocomotionWatts(Energy.MassKg, LoadKg, SpeedMps,
         0.0, 1.0, bodyState.EimdPct, 1.0);
-    return Energy.WattsPerGroup(EffortWatts, ActClass.Locomotion);
+    return Energy.WattsPerGroup(EffortWatts,
+        carrying ? ActClass.HandCarry : ActClass.Locomotion);
 }
 
 /// <summary>The march day's inputs at one moment: the 16 kg road march through
 /// the four moving hours, the 20 kg water can carried one-handed from 11:00 to
-/// 12:00, and standing camp otherwise. The force demands are the ones the
-/// diary bills, so strength moves here exactly as it moves there.</summary>
+/// 12:00, and standing camp otherwise. The hand-carry mass names the act, so
+/// the carry hour's credited pace is the body's sustainable pace for the
+/// carry. The force demands are the ones the diary bills, so strength moves
+/// here exactly as it moves there.</summary>
 static SimInputs MarchInputs(bool asleep, bool marching, bool carrying,
     double todHours) => new()
 {
     SpeedMps = marching ? 1.8 : carrying ? 1.1 : 0.0,
     Surface = "road",
     LoadKg = marching ? 16.0 : carrying ? 20.0 : 16.0,
+    HandCarryKg = carrying ? 20.0 : 0.0,
     Sleeping = asleep,
     TodHours = todHours,
     DemandPerGroupPct = marching

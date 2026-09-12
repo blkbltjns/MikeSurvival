@@ -166,6 +166,7 @@ public class PaceCapTests
                     SpeedMps = 1.1,
                     Surface = "road",
                     LoadKg = 20.0,
+                    HandCarryKg = 20.0,
                     TodHours = worldClock.DayHours,
                     DemandPerGroupPct = (
                         Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs),

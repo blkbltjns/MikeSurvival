@@ -427,6 +427,18 @@ public sealed class BenchSession
             if (Body.GlycogenStorePct <= Energy.BonkFloorPct)
                 PaceText = $"{Fmt(CreditedKmh, "0.0")} km/h — out of fuel, " +
                     "shuffling";
+            else if (Intent.CarryOn)
+            {
+                double CarryCapKmh = Energy.CarryPaceCapMps(Body,
+                    Intent.LoadKg, Intent.GradePct, Body.EimdPct,
+                    TerrainFrac(), Clock.DayHours) * 3.6;
+                PaceText = CreditedKmh < Intent.TargetSpeedMps * 3.6 - 0.05
+                    ? $"{Fmt(CreditedKmh, "0.0")} km/h — the carry act's own cap " +
+                      $"holds it here (the legs' walking share under load, the " +
+                      $"arms' grip line and the trunk's share support " +
+                      $"{Fmt(CarryCapKmh, "0.0")})"
+                    : $"{Fmt(CreditedKmh, "0.0")} km/h (uncapped)";
+            }
             else if (CappedCount() > 0)
             {
                 double SustainableKmh = Energy.SpeedSustainableMps(

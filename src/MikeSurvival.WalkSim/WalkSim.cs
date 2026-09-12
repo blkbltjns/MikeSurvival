@@ -55,7 +55,7 @@ public sealed class WalkSimulator
 
     public WalkSimulator()
     {
-        _latest = SnapshotFor(0.0, 0.0);
+        _latest = SnapshotFor(0.0, 0.0, false);
     }
 
     public BodyState Body => _body;
@@ -96,7 +96,8 @@ public sealed class WalkSimulator
         double ElapsedWorldHours = _clock.Advance(60.0);
         Snapshot StepSnapshot = _body.Step(BuildInputs(_clock.DayHours),
             ElapsedWorldHours);
-        _latest = SnapshotFor(StepSnapshot.EffortWatts, StepSnapshot.SpeedMps);
+        _latest = SnapshotFor(StepSnapshot.EffortWatts, StepSnapshot.SpeedMps,
+            _carrying && _targetSpeedMps > 0.0);
         return _latest;
     }
 
@@ -119,6 +120,7 @@ public sealed class WalkSimulator
             GradePct = _gradePct,
             Surface = SurfaceName,
             LoadKg = _carrying ? CarryKg : 0.0,
+            HandCarryKg = _carrying ? CarryKg : 0.0,
             EnergyFrac = 1.0,
             TodHours = TodHours,
             DemandPerGroupPct = (LegDemandPct, ArmDemandPct, 0.0),
@@ -126,13 +128,15 @@ public sealed class WalkSimulator
     }
 
     /// <summary>The read model for one moment: the meters off the body state,
-    /// the watts off the step's effort split by the locomotion shares — the
+    /// the watts off the step's effort split by the act's own shares — the
     /// model's own split, and the timeline's load columns — against each
-    /// group's sustainable line.</summary>
-    private SimSnapshot SnapshotFor(double EffortWatts, double CreditedSpeedMps)
+    /// group's sustainable line. A moving carry splits by the hand-carry
+    /// allocation, not the locomotion one.</summary>
+    private SimSnapshot SnapshotFor(double EffortWatts, double CreditedSpeedMps,
+        bool OnCarry)
     {
         double[] GroupWatts = Energy.WattsPerGroup(EffortWatts,
-            ActClass.Locomotion);
+            OnCarry ? ActClass.HandCarry : ActClass.Locomotion);
         int CappedCount = 0;
         foreach (MuscleGroup Group in BodyState.AllGroups)
             if (_body.ExhaustedOf(Group) || _body.PaceCapHeldOf(Group))

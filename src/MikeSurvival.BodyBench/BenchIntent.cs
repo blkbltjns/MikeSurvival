@@ -125,6 +125,7 @@ public sealed class BenchIntent
             GradePct = GradePct,
             Surface = Surface,
             LoadKg = LoadKg,
+            HandCarryKg = CarryOn ? CanKg : 0.0,
             EnergyFrac = FedOn ? FedFrac : 0.0,
             Sleeping = Asleep,
             Combat = FightOn,

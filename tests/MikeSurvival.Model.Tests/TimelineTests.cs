@@ -90,15 +90,15 @@ public class TimelineTests
     [Fact]
     public void TheFuelCurveMatchesTheDiarysOwnMarchDay()
     {
-        // The diary's march day reaches 83.5% glycogen after its first hour,
-        // 67.4% after its second, and 35.9% when the march ends. If the
+        // The diary's march day reaches 83.4% glycogen after its first hour,
+        // 66.8% after its second, and 33.6% when the march ends. If the
         // sampler's clock and the body's clock disagree, these part company and
         // the timeline stops describing the days the panel judges.
         var samples = Samples();
         Assert.InRange(samples[4].GlycogenPct, 83.0, 84.0);    // 07:00
-        Assert.InRange(samples[8].GlycogenPct, 66.9, 67.9);    // 08:00
-        Assert.InRange(samples[12].GlycogenPct, 51.0, 52.0);   // 09:00
-        Assert.InRange(samples[16].GlycogenPct, 35.4, 36.4);   // 10:00
+        Assert.InRange(samples[8].GlycogenPct, 66.3, 67.3);    // 08:00
+        Assert.InRange(samples[12].GlycogenPct, 49.7, 50.7);   // 09:00
+        Assert.InRange(samples[16].GlycogenPct, 33.1, 34.1);   // 10:00
         Assert.Equal("marching", samples[16].Doing);
         Assert.Equal("camp", samples[17].Doing);
         // Fuel recovers through the day while the tanks sit at their ceiling.

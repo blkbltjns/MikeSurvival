@@ -9,26 +9,16 @@ namespace MikeSurvival.BodyBench;
 /// rendering choices, not model constants.</summary>
 public static class PlainWords
 {
-    /// <summary>Graded capability self-report, rendered from state. This reads
-    /// the reserve and the fuel store, so it is the tiredness half of the
-    /// report; <see cref="Force"/> is the force half.
-    ///
-    /// The fuel store and the legs' own reserve are two different states and
-    /// are named separately. Running out of fuel shuffles the pace to a fixed
-    /// fraction of it; a drained reserve caps the pace at what the legs' line
-    /// still supports, which can be a little below the pace asked for. Calling
-    /// both of those a shuffle would print a walking pace under a shuffling
-    /// label.</summary>
     /// <summary>Graded capability self-report, rendered from state. The
     /// graded feel reads the legs' strength — the slow-recovering capability
-    /// that carries yesterday's march — because the reserve refills in
-    /// minutes and sleep snaps it back, and a report keyed to the reserve
-    /// would wake up fresh every morning no matter what the day before cost.
-    /// The acute states (out of fuel, drained past the exhaustion threshold,
-    /// a held pace cap) override the graded feel: they are now-states, not
-    /// cumulative ones. Thresholds are rendering choices, not model
-    /// constants. This is the tiredness half of the report;
-    /// <see cref="Force"/> is the force half.</summary>
+    /// that carries yesterday's march — through the model's one
+    /// strength-to-feel translation table (<see cref="Energy.FeltBands"/>),
+    /// because the reserve refills in minutes and sleep snaps it back, and a
+    /// report keyed to the reserve would wake up fresh every morning no
+    /// matter what the day before cost. The acute states (out of fuel, drained
+    /// past the exhaustion threshold, a held pace cap) override the graded
+    /// feel: they are now-states, not cumulative ones. This is the tiredness
+    /// half of the report; <see cref="Force"/> is the force half.</summary>
     public static string Legs(BodyState bodyState)
     {
         if (bodyState.GlycogenStorePct <= Energy.BonkFloorPct)
@@ -39,11 +29,7 @@ public static class PlainWords
         if (bodyState.PaceCapHeldOf(MuscleGroup.Legs))
             return "capped — the pace cap holds while the legs refill; " +
                    "it lifts when you stop";
-        double StrengthPct = bodyState.StrengthPctOf(MuscleGroup.Legs);
-        return StrengthPct >= 92.0 ? "fresh — could run"
-            : StrengthPct >= 75.0 ? "holding pace"
-            : StrengthPct >= 55.0 ? "tired — legs heavy"
-            : "failing — legs heavy and slow";
+        return Energy.FeltBandOf(bodyState.StrengthPctOf(MuscleGroup.Legs)).Legs;
     }
 
     /// <summary>The force half of the report: what the body can still lift, what

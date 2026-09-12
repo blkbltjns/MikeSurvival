@@ -451,22 +451,57 @@ public static class Energy
             / DemandPctFor(ActClass.HandCarry, DemandKind.OneHandCarry20Kg,
                 MuscleGroup.Arms);
 
-    /// <summary>The body-part note for a group, for the diary. The doc's own
-    /// examples: a failing grip, a stooped back. This is a reading of strength,
-    /// so it says nothing about reserve tiredness, which is a different state.</summary>
+    /// <summary>The body-part note for a group, for the diary: the group's
+    /// felt band from the translation table, named with the part that owns it.
+    /// This is a reading of strength, so it says nothing about reserve
+    /// tiredness, which is a different state.</summary>
     public static string BodyNoteOf(BodyState State, MuscleGroup Group)
     {
-        double StrengthPct = State.StrengthPctOf(Group);
-        string What = Group switch
+        FeltBand Band = FeltBandOf(State.StrengthPctOf(Group));
+        return Group switch
         {
-            MuscleGroup.Arms => "grip",
-            MuscleGroup.Trunk => "back",
-            _ => "legs",
+            MuscleGroup.Arms => Band.Grip,
+            MuscleGroup.Trunk => Band.Back,
+            _ => Band.Legs,
         };
-        if (Group == MuscleGroup.Legs && StrengthPct >= 75.0) return "legs fine";
-        if (StrengthPct >= 75.0) return $"{What} fine";
-        if (StrengthPct >= 50.0) return $"failing {What}";
-        return $"failing {What}, badly";
+    }
+
+    /// <summary>One band of the strength-to-feel translation table: the words
+    /// the diary renders for a group at or above <see cref="MinStrengthPct"/>
+    /// of fresh max and below the next band's floor. The legs' text is the
+    /// graded self-report's band; the grip and back texts are the body-part
+    /// notes' band.</summary>
+    public sealed record FeltBand(double MinStrengthPct, string Legs,
+        string Grip, string Back);
+
+    /// <summary>The strength-to-feel translation table — the one mapping every
+    /// felt word in the diary comes from, day rows and sleep rows and
+    /// self-reports alike. The bands are UI copy, not model constants: no
+    /// literature is involved, and the thresholds are rendering choices. [D]
+    /// They were recalibrated so the words track the number — the legs'
+    /// self-report moved from fresh at 92+ / holding at 75+ / tired at 55+ /
+    /// failing below 55 to fresh at 93+ / sore at 75+ / tired at 60+ /
+    /// failing below 60, and the body-part notes moved from fine at 75+ /
+    /// failing at 50+ / failing badly below 50 onto the same four bands —
+    /// because a morning at 81.7% of leg strength rendered as "legs fine"
+    /// while the number said the legs were a fifth gone. A strength value
+    /// reads its band as [floor, next floor): 100→fresh, 93→fresh, 85→sore,
+    /// 75→sore, 65→tired, 55→failing.</summary>
+    public static readonly FeltBand[] FeltBands =
+    {
+        new(93.0, "fresh — could run", "fresh grip", "fresh back"),
+        new(75.0, "sore — legs heavy", "sore grip", "sore back"),
+        new(60.0, "tired — legs heavy", "tired grip", "tired back"),
+        new(0.0, "failing — legs heavy and slow", "failing grip", "failing back"),
+    };
+
+    /// <summary>The band a strength value renders as: the first band whose
+    /// floor the value meets.</summary>
+    public static FeltBand FeltBandOf(double StrengthPct)
+    {
+        foreach (FeltBand Band in FeltBands)
+            if (StrengthPct >= Band.MinStrengthPct) return Band;
+        return FeltBands[^1];
     }
 
     /// <summary>The acts whose availability is worth reporting to the diary, in
@@ -483,8 +518,12 @@ public static class Energy
 
     /// <summary>The one-line capability report the diary carries: the heaviest
     /// thing the body can still carry, which named acts its strength refuses,
-    /// and the body-part notes. Every figure here is a reading of strength, so
-    /// the line says nothing about reserve tiredness.</summary>
+    /// and the body-part notes for the arms and the trunk when either is in the
+    /// failing band. Every figure here is a reading of strength, so the line
+    /// says nothing about reserve tiredness. The legs' own band is the Legs
+    /// column's subject and is not repeated here, and the higher bands' grip
+    /// and back words belong to the bench's per-group lines, not to this
+    /// problem line.</summary>
     public static string CapabilityReport(BodyState State)
     {
         var Parts = new System.Collections.Generic.List<string>();
@@ -500,10 +539,10 @@ public static class Energy
             ? "every reported act available"
             : "refused for force: " + string.Join(", ", Refused));
 
-        foreach (MuscleGroup Group in BodyState.AllGroups)
+        foreach (MuscleGroup Group in new[] { MuscleGroup.Arms, MuscleGroup.Trunk })
         {
-            string Note = BodyNoteOf(State, Group);
-            if (!Note.EndsWith("fine")) Parts.Add(Note);
+            if (FeltBandOf(State.StrengthPctOf(Group)).MinStrengthPct <= 0.0)
+                Parts.Add(BodyNoteOf(State, Group));
         }
         return string.Join("; ", Parts);
     }
@@ -1062,12 +1101,16 @@ public static class Energy
     }
 
     /// <summary>Watts the whole body can move at before the given group's own
-    /// sustainable line is reached, for locomotion. The group's share of the
-    /// effort is compared against its line, so the pace a drained group
-    /// supports is the pace at which its share stops rising.</summary>
-    public static double WattsForGroupAtLine(MuscleGroup Group, double TargetWatts)
+    /// sustainable line is reached, for an act of the named class. The group's
+    /// share of the effort is compared against its line, so the pace a drained
+    /// group supports is the pace at which its share stops rising. Locomotion
+    /// reads the locomotion allocation; a hand carry reads the hand-carry
+    /// allocation, where the legs' walking share under load is 55 and the
+    /// arms' grip share is 20.</summary>
+    public static double WattsForGroupAtLine(MuscleGroup Group, double TargetWatts,
+        ActClass ActClassUsed = ActClass.Locomotion)
     {
-        var (LegsFrac, ArmsFrac, TrunkFrac) = AllocationFrac[ActClass.Locomotion];
+        var (LegsFrac, ArmsFrac, TrunkFrac) = AllocationFrac[ActClassUsed];
         double ShareFrac = Group switch
         {
             MuscleGroup.Legs => LegsFrac,
@@ -1079,13 +1122,15 @@ public static class Energy
 
     /// <summary>Fastest speed whose used watts stay at or under the
     /// critical power target — critical power applied as a movement cap
-    /// (exhaustion), solved against the named group's line. 40-iteration
-    /// bisection.</summary>
+    /// (exhaustion), solved against the named group's line through the named
+    /// act class's allocation. 40-iteration bisection.</summary>
     public static double SpeedSustainableMps(double LoadKg, double GradePct,
         double EimdPct, double TerrainFrac, double TargetWatts,
-        MuscleGroup Group = MuscleGroup.Legs)
+        MuscleGroup Group = MuscleGroup.Legs,
+        ActClass ActClassUsed = ActClass.Locomotion)
     {
-        double WattsAtLine = WattsForGroupAtLine(Group, TargetWatts);
+        double WattsAtLine = WattsForGroupAtLine(Group, TargetWatts,
+            ActClassUsed);
         double HighMps = 6.0; // above any pace a person runs (max sprint 4.5 m/s)
         if (UsedW(LoadKg, HighMps, GradePct, EimdPct, TerrainFrac) <= WattsAtLine)
             return HighMps;
@@ -1182,6 +1227,38 @@ public static class Energy
         double TodHours)
         => GroupLineWattsNow(State, Group, TodHours)
             * State.UsableReservePct(Group) / 100.0;
+
+    /// <summary>The fastest pace a one-hand carry can be credited at, given
+    /// the body's state: the minimum of the three solves the act's bearing
+    /// groups run on, each through the hand-carry allocation. The legs'
+    /// walking share under load — their 55 share of the carry's locomotion
+    /// watts — is solved against the legs' usable line, the same figure every
+    /// pace cap solves against, so the credited pace falls with the legs'
+    /// tank and strength together; this is the solve that binds a failing
+    /// body's carry. The arms' grip line — the can's hold, priced through
+    /// strength and not through the arms' watts tank — is solved against the
+    /// arms' own sustainable line through their 20 share; it binds fast carry
+    /// paces with a tired grip and leaves a fresh body's carry uncapped. The
+    /// trunk's 25 share — the postural hold, priced the same way through
+    /// strength — is solved against the trunk's line; it sits far under that
+    /// line at walking paces and does not bind in practice, but it stays in
+    /// the minimum so the allocation's third bearing group is honored.
+    /// [D]</summary>
+    public static double CarryPaceCapMps(BodyState State, double LoadKg,
+        double GradePct, double EimdPct, double TerrainFrac, double TodHours)
+    {
+        double LegsCapMps = SpeedSustainableMps(LoadKg, GradePct, EimdPct,
+            TerrainFrac, WattsAtReserve(State, MuscleGroup.Legs, TodHours),
+            MuscleGroup.Legs, ActClass.HandCarry);
+        double GripCapMps = SpeedSustainableMps(LoadKg, GradePct, EimdPct,
+            TerrainFrac, GroupLineWattsNow(State, MuscleGroup.Arms, TodHours),
+            MuscleGroup.Arms, ActClass.HandCarry);
+        double TrunkCapMps = SpeedSustainableMps(LoadKg, GradePct, EimdPct,
+            TerrainFrac, GroupLineWattsNow(State, MuscleGroup.Trunk, TodHours),
+            MuscleGroup.Trunk, ActClass.HandCarry);
+        double CapMps = LegsCapMps < GripCapMps ? LegsCapMps : GripCapMps;
+        return TrunkCapMps < CapMps ? TrunkCapMps : CapMps;
+    }
 
     /// <summary>Fuel availability scales the refuel continuously: zero at or
     /// below the starvation floor, rising linearly to the full fed band at
@@ -1558,6 +1635,11 @@ public sealed class SimInputs
     public bool Combat { get; set; } = false;
     public string Surface { get; set; } = "grass";
     public double SpeedVerticalMps { get; set; } = 0.0;
+    /// <summary>The mass, in kg, carried in one hand — the can the water run
+    /// hauls. Above zero it names the act: the movement is a hand carry, whose
+    /// watts split by the hand-carry allocation and whose credited pace is
+    /// capped by the carry's own solve. Null-equivalent at 0: no hand load.</summary>
+    public double HandCarryKg { get; set; } = 0.0;
     /// <summary>The in-world hour (circadian phase). The harness stamps the
     /// world clock's hour after advancing; Null -> 11.0, the circadian-
     /// neutral hour (factor exactly 1.0, no bias on critical power).</summary>
@@ -1654,8 +1736,10 @@ public static class EnergyStepExtensions
                 ? Surface : (1.0, 6.0);
 
         var DrainedBy = new double[3];
-        ActClass ActClassUsed = Inp.Combat
-            ? ActClass.Combat : ActClass.Locomotion;
+        bool OnHandCarry = Inp.HandCarryKg > 1e-6;
+        ActClass ActClassUsed = Inp.Combat ? ActClass.Combat
+            : OnHandCarry && !OnLadder && Inp.SpeedMps > 1e-6
+                ? ActClass.HandCarry : ActClass.Locomotion;
 
         if (!Inp.Sleeping && (Inp.SpeedMps > 1e-6 || OnLadder || Inp.Combat))
         {
@@ -1681,13 +1765,31 @@ public static class EnergyStepExtensions
                     // pace as well as the group's own emptiness. While the cap
                     // is held the solve runs on every tick, so the pace follows
                     // the falling line down instead of surging back with the
-                    // refill.
+                    // refill. The group's share of the effort is the act's own:
+                    // a hand carry splits 55/20/25, so a drained group caps the
+                    // carry through its carry share, not its locomotion one.
                     double SustainableMps = Energy.SpeedSustainableMps(
                         Inp.LoadKg, Inp.GradePct, State.EimdPct, TerrainFrac,
                         Energy.WattsAtReserve(State, CapGroup,
                             Inp.TodHours ?? 11.0),
-                        CapGroup);
+                        CapGroup,
+                        OnHandCarry ? ActClass.HandCarry : ActClass.Locomotion);
                     if (PaceMps > SustainableMps) PaceMps = SustainableMps;
+                }
+                if (OnHandCarry)
+                {
+                    // The carry act's credited pace is the body's own
+                    // sustainable pace for the act: the minimum over the
+                    // bearing groups — the legs' walking share under load
+                    // against their usable line, the arms' grip line, and the
+                    // trunk's postural share. The solve runs every tick
+                    // whether or not any group is latched — the carry has no
+                    // prescribed pace to protect, so its pace follows the
+                    // body's state down and back.
+                    double CarryMps = Energy.CarryPaceCapMps(State, Inp.LoadKg,
+                        Inp.GradePct, State.EimdPct, TerrainFrac,
+                        Inp.TodHours ?? 11.0);
+                    if (PaceMps > CarryMps) PaceMps = CarryMps;
                 }
             }
             if (PaceVerticalMps > 0.05)

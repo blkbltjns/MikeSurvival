@@ -9,14 +9,17 @@ namespace MikeSurvival.Bench.Tests;
 public class MarchDayScriptTests
 {
     // The harness day's key numbers (artifacts/plausibility/diaries.md,
-    // the "march day N complete" rows): day totals 29.9 / 17.4 / 15.6 km,
-    // marching 25.9 / 13.4 / 11.6 km — partial feeding (fed 0.6), so the
-    // block degrades progressively. The script reproduces them to within a
+    // the "march day N complete" rows): day totals 29.9 / 16.4 / 15.2 km,
+    // marching 25.9 / 13.4 / 11.7 km — partial feeding (fed 0.6), so the
+    // block degrades progressively, and the carry hour rides the body's own
+    // sustainable carry pace (4.0 km on the fresh morning, then 3.0 and 3.5
+    // as the legs fail). The script reproduces them to within a
     // tenth-and-a-half — the remainder is the transcription rounding at the
     // diaries' own 1-world-clock-second tick against the harness's mixed
     // 1-second and 20-world-minute steps.
-    private static readonly double[] DayTotals = { 29.9, 17.4, 15.6 };
-    private static readonly double[] Marching = { 25.9, 13.4, 11.6 };
+    private static readonly double[] DayTotals = { 29.9, 16.4, 15.2 };
+    private static readonly double[] Marching = { 25.9, 13.4, 11.7 };
+    private static readonly double[] Water = { 3.96, 2.99, 3.51 };
     private const double Tolerance = 0.15;
 
     [Fact]
@@ -32,7 +35,7 @@ public class MarchDayScriptTests
             double Total = DayRows.Sum(Row => Row.DistanceKm);
             double March = DayRows.First(Row => Row.Doing == "marching")
                 .DistanceKm;
-            double Water = DayRows.First(Row => Row.Doing == "carrying")
+            double WaterKm = DayRows.First(Row => Row.Doing == "carrying")
                 .DistanceKm;
 
             Assert.True(Math.Abs(Total - DayTotals[Day]) <= Tolerance,
@@ -41,7 +44,9 @@ public class MarchDayScriptTests
             Assert.True(Math.Abs(March - Marching[Day]) <= Tolerance,
                 $"march day {Day + 1}: bench marching {March:0.00} km against " +
                 $"the harness's {Marching[Day]:0.0} km.");
-            Assert.InRange(Water, 3.9, 4.0);
+            Assert.True(Math.Abs(WaterKm - Water[Day]) <= 0.1,
+                $"march day {Day + 1}: bench water run {WaterKm:0.00} km against " +
+                $"the harness's {Water[Day]:0.0} km.");
         }
     }
 

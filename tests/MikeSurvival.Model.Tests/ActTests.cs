@@ -217,7 +217,9 @@ public class ActTests
     public void TheBodyReportsFailingGripAndStoopedBack()
     {
         // The doc's body-part notes: a failing grip, a stooped back. Each is a
-        // reading of the group that owns it.
+        // reading of the group that owns it, through the one strength-to-feel
+        // translation table. Legs at 90% sit in the 75-93 band, so the legs'
+        // note reads sore rather than fine — the words track the number.
         var bodyState = new BodyState
         {
             StrengthArmsPct = 25.0,
@@ -230,7 +232,7 @@ public class ActTests
 
         Assert.Contains("grip", arms);
         Assert.Contains("back", trunk);
-        Assert.Equal("legs fine", legs);
+        Assert.Equal("sore — legs heavy", legs);
     }
 
     [Fact]

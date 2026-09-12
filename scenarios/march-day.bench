@@ -7,7 +7,9 @@
 # feeding — 2400 kcal of rations against ~4000 kcal of demand = 0.6.
 # The tick is 1 world-clock second, the diaries' own stepping convention,
 # so the script reproduces the golden days' numbers: day totals
-# 29.9 / 17.4 / 15.6 km, marching 25.9 / 13.4 / 11.6 km.
+# 29.9 / 16.4 / 15.2 km, marching 25.9 / 13.4 / 11.7 km, the water run
+# at the body's own carry pace — 3.96 km fresh, then 2.99 and 3.51 km
+# as the legs fail.
 tick 1s
 reset
 pack 16
