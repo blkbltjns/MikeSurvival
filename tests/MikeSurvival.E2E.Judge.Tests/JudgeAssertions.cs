@@ -5,22 +5,35 @@ namespace MikeSurvival.E2E.Judge.Tests;
 /// verbatim in the failure.</summary>
 public static class JudgeAssertions
 {
+    /// <summary>Every group is one artifact block; the group's strings are
+    /// the acceptable ways the judge may title it (its own titling varies —
+    /// "Days 4–6", "Day 4" through "Day 6", "the march days"). A group is
+    /// covered when any verdict's text mentions any alternative.</summary>
     public static void AssertAllDaysPlausible(
-        IReadOnlyList<DayVerdict> verdicts, params string[] expectedDayPrefixes)
+        IReadOnlyList<DayVerdict> verdicts,
+        params string[][] expectedDayPrefixGroups)
     {
         var failures = verdicts.Where(verdict => !verdict.Plausible).ToList();
         Assert.True(failures.Count == 0, FailureReport(failures));
-        var unjudged = expectedDayPrefixes
-            .Where(prefix => !verdicts.Any(verdict =>
-                verdict.Day.Contains(prefix, StringComparison.OrdinalIgnoreCase)
-                || verdict.Notes.Contains(prefix, StringComparison.OrdinalIgnoreCase)
-                || verdict.ImplausibleElements.Any(element =>
-                    element.Contains(prefix, StringComparison.OrdinalIgnoreCase))))
+        var unjudged = expectedDayPrefixGroups
+            .Where(group => !verdicts.Any(verdict =>
+            {
+                string Text = Normalize(verdict.Day + " " + verdict.Notes + " " +
+                    string.Join(" ", verdict.ImplausibleElements));
+                return group.Any(prefix => Normalize(prefix)
+                    .Split(' ', StringSplitOptions.RemoveEmptyEntries)
+                    .All(word => Text.Contains(word)));
+            }))
             .ToList();
         Assert.True(unjudged.Count == 0,
             "The judge returned no verdict covering: " +
-            string.Join(", ", unjudged) + ".");
+            string.Join(", ", unjudged.Select(g => g[0])) + ".");
     }
+
+    /// <summary>Lowercase letters and digits only, so "Day 4–6", "Days 4-6"
+    /// and "day 4" all collapse to comparable text.</summary>
+    private static string Normalize(string text) =>
+        string.Concat(text.ToLowerInvariant().Where(char.IsLetterOrDigit));
 
     /// <summary>The judge's reasons, verbatim, one block per failed
     /// day.</summary>

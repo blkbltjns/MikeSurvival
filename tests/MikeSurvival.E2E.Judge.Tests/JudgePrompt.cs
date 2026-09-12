@@ -51,11 +51,6 @@ public static class JudgePrompt
         far.
         """;
 
-    /// <summary>The day headings the diaries hold, as the judge should
-    /// cover them.</summary>
-    public static readonly string[] DiaryDayPrefixes =
-        ["Day 1", "Day 2", "Day 3", "Days 4"];
-
     /// <summary>The diaries file minus its own header block: the judge sees
     /// the day logs only, and the prompt carries the criteria and the
     /// output contract.</summary>

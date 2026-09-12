@@ -16,6 +16,6 @@ public sealed class DebugClimbJudgeTests
         using var client = JudgeClient.FromEnvironment();
         var verdicts = await client.JudgeAsync(
             JudgePrompt.ClimbScenario, JudgePrompt.ClimbArtifact(run.StdOut));
-        JudgeAssertions.AssertAllDaysPlausible(verdicts, "climb");
+        JudgeAssertions.AssertAllDaysPlausible(verdicts, new[] { "climb" });
     }
 }
