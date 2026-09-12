@@ -336,24 +336,28 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
 - **Recovery.** The deficit lives in three pools. The fast pool clears with
   τ ≈ 9 min, the mid pool with τ ≈ 45 min, the slow pool with τ ≈ 42 h —
   always, work or rest; sleep is the longest rest a character takes. The split
-  depends on how hard the deficit was earned: at maximal intensity roughly 29%
-  slow, 39% fast, 32% mid; at march intensity roughly 91% slow. The split
-  does not reproduce the deep intermittent deficit: measured, it begins
-  at 51.2 (48.8% of force remaining) and falls to 32.4 at
-  10 min, 18.1 at 1 h and 7.1 at 24 h (Michaud 2024; elbow flexors, seven
-  subjects); the split's slow share holds more than that trajectory allows —
-  the model gives 34.4 at 10 min, 18.7 at 1 h and 8.3 at 24 h, and a test
-  pins those values so the gap stays on record. The march
-  deficit −13 acute, −10 at 24 h, cleared by 48–72 h (Blacker 2010) is
-  fitted within its measurement band, and a test pins it: the model gives
-  14.8 acute and 8.6 at 24 h against the measured 10 (±11), clearing to
-  ~2.7 by 72 h. Two pools
-  are needed because one exponential cannot fit both: the recovery is fast
-  in the first minutes after deep work and slow over the first day after
-  marching. The split runs
-  `1/κ` to the slow pool, `0.55·(1 − 1/κ)` to the fast pool, and
-  `0.45·(1 − 1/κ)` to the mid pool, with the κ defined under Loss. Every
-  pool runs on the world clock, like every other process in the body.
+  is interpolated linearly between two published anchors. At demand 20 the
+  share is 0.91 slow, pinned by Blacker 2010's loaded march — −13 acute, −10
+  at 24 h, cleared by 48–72 h: the model gives 14.8 acute and 8.6 at 24 h
+  against the measured 10 (±11), a test pins it. At demand 100 the share is
+  0.50 slow, pinned by Khassetarash et al. 2022 — one near-maximal eccentric
+  bout costs knee-extensor MVC −16.5%, still significantly reduced at 48 h
+  and resolved by 72 h: with the slow pool at share f3, the residual is
+  f3·D·e^(−t/42 h), so 48 h leaves 0.319·f3·16.5 (a significant 2–4 points
+  at f3 = 0.50) and 72 h leaves 0.180·f3·16.5 (about 1.5, at the noise
+  floor); Bontemps et al. 2020 puts full recovery of hard bouts at 4–5 days,
+  which the 42-hour tau meets. A test pins the whole course. The march at 62%
+  demand derives 0.70 — consecutive loaded days on short rations leave
+  mornings progressively sore and slower, because the 42-hour pool carries
+  what sleep does not clear. One published course the split does not
+  reproduce stays on record: the deep intermittent deficit (Michaud 2024;
+  elbow flexors, seven subjects) measured 51.2 → 32.4 at 10 min → 18.1 at
+  1 h → 7.1 at 24 h; the split gives 39.4 at 10 min, 28.0 at 1 h and 14.5 at
+  24 h, because an intermittent-contraction protocol and an eccentric bout
+  disagree at the same demand, and the model sits with the bout. The split
+  runs `0.91 − 0.005125·(demand − 20)` to the slow pool, `0.55` of the rest
+  to the fast pool and `0.45` to the mid pool, clamped to the anchor range.
+  Every pool runs on the world clock, like every other process in the body.
 
 - **Endurance.** A held target above the 12% floor fails on
   `T = 25 s · (0.88/(x − 0.12))^2.5`, where x is the demand as a fraction of

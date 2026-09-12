@@ -574,13 +574,17 @@ public static class Energy
     }
 
     /// <summary>Buys a deficit outright. The pools take it in the split the
-    /// intensity earned: 1/gamma to the slow pool, then 55/45 of the rest
-    /// between fast and mid.</summary>
+    /// published recovery courses earn: a structural share interpolated
+    /// between the Blacker and Khassetarash anchors
+    /// (StrengthSlowShareAtLightDemand / StrengthSlowShareAtMaxDemand), fast
+    /// and mid splitting the remainder 55/45 for the acute fatigue that rest
+    /// and food clear.</summary>
     public static void ApplyStrengthDose(BodyState State, MuscleGroup Group,
         double DeficitPct, double DemandPct)
     {
-        double Factor = StrengthAccrualFactor(DemandPct);
-        double SlowShare = 1.0 / Factor;
+        double T = System.Math.Clamp((DemandPct - 20.0) / 80.0, 0.0, 1.0);
+        double SlowShare = StrengthSlowShareAtLightDemand + T
+            * (StrengthSlowShareAtMaxDemand - StrengthSlowShareAtLightDemand);
         double FastShare = 0.55 * (1.0 - SlowShare);
         double MidShare = 0.45 * (1.0 - SlowShare);
 
@@ -725,6 +729,26 @@ public static class Energy
     public const double StrengthDiscreteMultiplier = 2.2;
     /// <summary>[D] The demand at which the discrete multiplier applies.</summary>
     public const double StrengthDiscreteDemandPct = 85.0;
+    /// <summary>[D] The structural share a dose sends to the slow pool,
+    /// interpolated linearly between two published anchors: 0.91 at demand 20
+    /// (Blacker 2010's loaded-march course, -13% acute and -10% at 24 h with
+    /// a 24-h residual the 42-hour pool must carry) and 0.50 at demand 100
+    /// (Khassetarash et al. 2022, J Sport Health Sci 11(3):319-329,
+    /// PMC9189713: knee-extensor MVC -16.5% after a near-maximal eccentric
+    /// bout, significantly reduced at 48 h and resolved by 72 h — with the
+    /// slow pool at share f3, the residual is f3 x D x e^(-t/151200 s), so
+    /// 0.319 x f3 x 16.5 at 48 h being a significant 2-4 points and 0.180 x
+    /// f3 x 16.5 under ~2 by 72 h brackets f3 at 0.38-0.67; 0.50 is the
+    /// mid-bracket stated choice. Bontemps et al. 2020, Sports Med
+    /// 50(12):2083-2110, PMC7674385, puts full recovery at 4-5 days, which
+    /// the 42-hour tau meets). The straight line through the two anchors is
+    /// the minimal curve they jointly support: hard near-maximal work is the
+    /// eccentric damage case, prolonged light work the low-frequency
+    /// structural-creep case, and the moderate zone between them leans on
+    /// the fast and mid pools that rest and food clear. The march at 62%
+    /// demand derives 0.70.</summary>
+    public const double StrengthSlowShareAtLightDemand = 0.91;
+    public const double StrengthSlowShareAtMaxDemand = 0.50;
     /// <summary>[D] Pool time constants in seconds: fast ~9 min, mid 45 min,
     /// slow 42 h. Multi-timescale recovery is qualitatively supported; the
     /// specific values are calibrated, not measured.</summary>

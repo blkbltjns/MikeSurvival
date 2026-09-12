@@ -241,40 +241,42 @@ public class StrengthTests
     public void TheDeepIntermittentDeficitRecoversOnTheMeasuredTrajectory()
     {
         // The doc's measured trajectory is 51.2 -> 32.4 at 10 min -> 18.1 at 1 h
-        // -> 7.1 at 24 h. The pool split the doc states alongside it does NOT
-        // reproduce that: it gives 34.4 / 18.7 / 8.3, because the slow pool it
-        // assigns (14.63) is larger than the trajectory allows (about 13.0). The
-        // assertions below record what the stated split actually does, so the
-        // gap is visible rather than hidden.
+        // -> 7.1 at 24 h. The two-anchor split gives 39.4 / 28.0 / 14.5: at
+        // demand 100 it sends half the dose to the 42-hour pool (the
+        // Khassetarash anchor), which holds more at every checkpoint than the
+        // intermittent-protocol course allows. The assertions below record
+        // what the derived split actually does, so the gap is visible rather
+        // than hidden — the doc's intermittent protocol and the eccentric
+        // bout disagree, and the model sits with the bout.
         var bodyState = new BodyState();
         Energy.ApplyStrengthDose(bodyState, MuscleGroup.Arms, 51.2,
             DemandPct: 100.0);
 
         var worldClock = new WorldClock(12.0);
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(), 600.0);
-        Assert.InRange(100.0 - bodyState.StrengthArmsPct, 34.3, 34.5);
+        Assert.InRange(100.0 - bodyState.StrengthArmsPct, 39.3, 39.4);
 
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(), 3000.0);
-        Assert.InRange(100.0 - bodyState.StrengthArmsPct, 18.6, 18.8);
+        Assert.InRange(100.0 - bodyState.StrengthArmsPct, 27.9, 28.1);
 
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(),
             23 * 3600.0);
-        Assert.InRange(100.0 - bodyState.StrengthArmsPct, 8.2, 8.4);
+        Assert.InRange(100.0 - bodyState.StrengthArmsPct, 14.4, 14.6);
     }
 
     [Fact]
-    public void ThePoolSplitIsTheDocsFormula()
+    public void ThePoolSplitIsTheDerivedFormula()
     {
-        // 1/gamma to the slow pool, then 55/45 of the rest: the split the doc
-        // states, pinned so a change to it is deliberate.
+        // The two-anchor interpolation: 0.50 at demand 100 (Khassetarash's
+        // near-maximal bout), pinned so a change to it is deliberate.
         var bodyState = new BodyState();
         Energy.ApplyStrengthDose(bodyState, MuscleGroup.Arms, 51.2,
             DemandPct: 100.0);
-        Assert.Equal(51.2 / 3.5,
+        Assert.Equal(51.2 * 0.50,
             bodyState.StrengthPoolPctOf(MuscleGroup.Arms, StrengthPool.Slow), 3);
-        Assert.Equal(0.55 * (51.2 - 51.2 / 3.5),
+        Assert.Equal(0.55 * (51.2 - 51.2 * 0.50),
             bodyState.StrengthPoolPctOf(MuscleGroup.Arms, StrengthPool.Fast), 3);
-        Assert.Equal(0.45 * (51.2 - 51.2 / 3.5),
+        Assert.Equal(0.45 * (51.2 - 51.2 * 0.50),
             bodyState.StrengthPoolPctOf(MuscleGroup.Arms, StrengthPool.Mid), 3);
     }
 
@@ -381,23 +383,52 @@ public class StrengthTests
         double slow = bodyState.StrengthPoolPctOf(MuscleGroup.Legs,
             StrengthPool.Slow);
 
-        // The split at maximal intensity: 1/3.5 slow, and the rest 55/45.
-        Assert.Equal(51.2 / 3.5, slow, 3);
-        Assert.Equal(0.55 * (51.2 - 51.2 / 3.5), fast, 3);
-        Assert.Equal(0.45 * (51.2 - 51.2 / 3.5), mid, 3);
+        // The split at maximal intensity: 0.50 slow (the Khassetarash anchor),
+        // and the rest 55/45.
+        Assert.Equal(51.2 * 0.50, slow, 3);
+        Assert.Equal(0.55 * (51.2 - 51.2 * 0.50), fast, 3);
+        Assert.Equal(0.45 * (51.2 - 51.2 * 0.50), mid, 3);
         Assert.Equal(51.2, fast + mid + slow, 3);
     }
 
     [Fact]
-    public void AMarchIntensityDoseIsNearlyAllSlowPool()
+    public void AMarchIntensityDoseIsMostlyStructural()
     {
-        // gamma = 1.1 at the march, so about 91% of it lands in the slow pool.
+        // At demand 20 the two-anchor interpolation sits at its light-demand
+        // end: 0.91 of the dose lands in the slow pool (the Blacker-anchored
+        // share — prolonged loaded work is the low-frequency structural-creep
+        // case).
         var bodyState = new BodyState();
         Energy.ApplyStrengthDose(bodyState, MuscleGroup.Legs, 20.0,
             DemandPct: 20.0);
         double slow = bodyState.StrengthPoolPctOf(MuscleGroup.Legs,
             StrengthPool.Slow);
-        Assert.InRange(slow / 20.0, 0.89, 0.93);
+        Assert.InRange(slow / 20.0, 0.90, 0.92);
+    }
+
+    [Fact]
+    public void AHardBoutFollowsThePublishedRecoveryCourse()
+    {
+        // Khassetarash et al. 2022: one hard bout leaves knee-extensor MVC
+        // -16.5%, still significantly reduced at 48 h, resolved by 72 h.
+        // Bontemps et al. 2020: hard bouts recover fully by 4-5 days. The
+        // model must reproduce that course through the 42-hour pool — this
+        // test fails if the split is ever re-tuned away from the published
+        // anchors. Measured residuals at share 0.50: 2.63 at 48 h, 1.49 at
+        // 72 h, 0.47 at 5 days.
+        var bodyState = new BodyState();
+        Energy.ApplyStrengthDose(bodyState, MuscleGroup.Legs, 16.5,
+            DemandPct: 100.0);
+        var worldClock = new WorldClock(12.0);
+        ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(),
+            48 * 3600.0);
+        Assert.InRange(100.0 - bodyState.StrengthLegsPct, 1.5, 4.0);
+        ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(),
+            24 * 3600.0);
+        Assert.InRange(100.0 - bodyState.StrengthLegsPct, 0.0, 2.0);
+        ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(),
+            72 * 3600.0);
+        Assert.InRange(100.0 - bodyState.StrengthLegsPct, 0.0, 1.0);
     }
 
     // --- strength feeds the line
