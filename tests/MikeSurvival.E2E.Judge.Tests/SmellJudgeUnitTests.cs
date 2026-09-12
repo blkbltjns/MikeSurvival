@@ -6,7 +6,8 @@ namespace MikeSurvival.E2E.Judge.Tests;
 
 /// <summary>The narrative strip: the simulator's meters come out, the
 /// person's day and their own words stay. The smell prompt carries no
-/// model vocabulary. The smell verdict parses like the expert's.</summary>
+/// model vocabulary. The smell verdict parses the way the plausibility
+/// verdicts do.</summary>
 public sealed class SmellJudgeUnitTests
 {
     private const string CannedDayLogs = """
@@ -45,6 +46,7 @@ public sealed class SmellJudgeUnitTests
         Assert.Contains("legs worn out", narrative);
         Assert.Contains("legs fine", narrative);
         Assert.Contains("How they felt", narrative);
+        Assert.Contains("|---|---|---|---|---|---|---|", narrative);
 
         Assert.Contains("6.5 km/h", narrative);
         Assert.Contains("6.48 km", narrative);

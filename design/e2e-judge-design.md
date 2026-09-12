@@ -7,49 +7,50 @@ when both pass.
 
 ## The two judges
 
-- **The physiologist** — the expert gate. It receives the scenario's
-  parameters (weights, paces, food, the clock rule) and the day logs, and
-  rules on physiological plausibility with the panel's criteria: could a
-  human do this day — at these weights, on this food, at these paces, with
-  this recovery?
-- **The smell tester** — the naive gate, and the opposite epistemic
-  position. It receives only the survivor's felt experience woven through
-  what they did: the narrative strip renders the hour-by-hour story (what
-  they did, what they ate, their own "How they felt" words) with all
+- **The physiology-plausibility judge** — the parameters-and-criteria
+  gate. It receives the scenario's parameters (weights, paces, food, the
+  clock rule) and the day logs, and rules on physiological plausibility
+  with the panel's criteria: could a human do this day — at these weights,
+  on this food, at these paces, with this recovery?
+- **The smell-test judge** — the naive-reader gate. It receives only the
+  survivor's felt experience woven through what they did: the narrative
+  strip renders the hour-by-hour story (what they did, what they ate,
+  their own "How they felt" words) with all
   model-internal meters stripped — no fuel percentages, tank percentages,
   watts or lines, ceilings, damage figures, carry limits, act inventories,
   refusal bookkeeping, or pace-cap mechanics. The recovery-mechanism
   sentence in the march days' preamble ("recovery runs on what was eaten")
-  is stripped with them — the smell tester reads like a reader, not like
-  the simulator's manual. Its only question: does this read like something
-  a real person would actually experience? What it read in the survivor's
-  own words stays: paces, distances, loads, food, the felt self-reports.
+  is stripped with them — the smell-test judge reads like a reader, not
+  like the simulator's manual. Its only question: does this read like
+  something a real person would actually experience? What it read in the
+  survivor's own words stays: paces, distances, loads, food, the felt
+  self-reports.
 
-Both judges read the same regenerated artifact — the diaries the harness
+Both judges read the regenerated diaries — the artifact the harness
 writes end to end. What one gate accepts, the other can still reject.
 
 ## Scenarios
 
-The diaries scenario, two tests over one harness run. Each test runs the
-built harness binary (`harness/MikeSurvival.Harness/bin/<config>/net10.0/`,
+The diaries scenario, two judged tests over it. Each test runs the built
+harness binary (`harness/MikeSurvival.Harness/bin/<config>/net10.0/`,
 built from its csproj first if missing) with the working directory set to
-a fresh temp directory, so the harness writes its artifacts there and
-nothing lands in the repo. The temp directory is deleted afterward.
+its own fresh temp directory, so the harness writes its artifacts there
+and nothing lands in the repo. The temp directory is deleted afterward.
 
 The harness runs with no arguments and regenerates
 `artifacts/plausibility/diaries.md` — the hill walk, the loaded training
 day, the two-day loaded climb, and the three consecutive march days. The
 file's own header block stays out of what either judge sees.
 
-- **The physiologist** reads the day logs with the scenario description,
-  which states the clock plainly: the world clock runs 1:1, and while the
-  survivor sleeps the clock advances faster so the night passes without
-  waiting, but it is still a real night of about eight slept hours. The
-  judge judges recovery rates as physiology — recovery during sleep
-  follows real physiology for eight hours of sleep, and there is no design
-  allowance.
-- **The smell tester** reads the narrative strip. Its prompt carries no
-  physiology vocabulary and no parameters beyond what the person
+- **The physiology-plausibility judge** reads the day logs with the
+  scenario description, which states the clock plainly: the world clock
+  runs 1:1, and while the survivor sleeps the clock advances faster so the
+  night passes without waiting, but it is still a real night of about
+  eight slept hours. The judge judges recovery rates as physiology —
+  recovery during sleep follows real physiology for eight hours of sleep,
+  and there is no design allowance.
+- **The smell-test judge** reads the narrative strip. Its prompt carries
+  no physiology vocabulary and no parameters beyond what the person
   themselves logged; it answers per day whether the log rings true, and
   its off-notes print verbatim when a day fails.
 
@@ -60,24 +61,26 @@ tool; the judged artifact is the diary.
 
 ## The judge call
 
-One OpenAI-compatible chat-completions call per judge per run, temperature
-0, completion budget `max_tokens` 16384, and reasoning bounded at 1024
-(`"reasoning": {"max_tokens": 1024}`) — the endpoint mandates reasoning
-and rejects the disable switch, and unbounded reasoning runs a judged call
-for minutes; the budget covers the reasoning and the verdict behind it,
-and a starved reply is caught by the reasoning-but-no-content error.
+Each judged test makes one OpenAI-compatible chat-completions call,
+temperature 0, completion budget `max_tokens` 16384, and reasoning
+bounded at 1024 (`"reasoning": {"max_tokens": 1024}`) — the endpoint
+mandates reasoning and rejects the disable switch, and unbounded
+reasoning runs a judged call for minutes; the budget covers the reasoning
+and the verdict behind it, and a starved reply is caught by the
+reasoning-but-no-content error.
 
-- **The physiologist's** criteria and verdict schema are the plausibility
-  panel's, per the diary header and the entries the panel files in
-  `artifacts/plausibility/verdicts-judge-*.json`: one entry per day —
-  `day`, `plausible`, `implausibleElements`, `notes`.
-- **The smell tester's** schema is its own: one entry per day — `day`,
+- The physiology-plausibility judge's criteria and verdict schema are the
+  plausibility panel's, per the diary header and the entries the panel
+  files in `artifacts/plausibility/verdicts-judge-*.json`: one entry per
+  day — `day`, `plausible`, `implausibleElements`, `notes`.
+- The smell-test judge's schema is its own: one entry per day — `day`,
   `feelsReal`, `offNotes` — with the prompt carrying no physiology
   vocabulary and no parameters beyond the story.
 
-Each test asserts its gate: every day plausible (physiologist) or every
-day `feelsReal` (smell tester), every day heading judged, and a failing
-verdict prints that judge's reasons verbatim in the assertion message.
+Each test asserts its gate: every day plausible (physiology-plausibility
+judge) or every day `feelsReal` (smell-test judge), every day heading
+judged, and a failing verdict prints that judge's reasons verbatim in the
+assertion message.
 Transport errors — connection failure, timeout, a response stream breaking
 mid-read — retry once; a reply that carries reasoning but no content is a
 plain error naming exactly that, and anything else is the test's result.
@@ -113,5 +116,5 @@ never read a credential value beyond sending it; presence checks only.
 
 ## Cost
 
-Two judged calls per full run of the suite — one per judge over the same
-regenerated diaries — at temperature 0.
+Two judged calls per full run of the suite — one per judge — at
+temperature 0.

@@ -47,8 +47,8 @@ public sealed class JudgeClient : IDisposable
 
     public void Dispose() => _http.Dispose();
 
-    /// <summary>One physiologist judge call over the scenario description
-    /// and the artifact text.</summary>
+    /// <summary>One physiology-plausibility judge call over the scenario
+    /// description and the artifact text.</summary>
     public Task<IReadOnlyList<DayVerdict>> JudgeAsync(
         string scenarioDescription, string artifactText) =>
         JudgeCoreAsync(

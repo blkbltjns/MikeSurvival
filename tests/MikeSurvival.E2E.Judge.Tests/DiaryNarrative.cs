@@ -38,10 +38,13 @@ public static partial class DiaryNarrative
     }
 
     /// <summary>The felt column is the row's last content cell; the header
-    /// row renames it to the plain-words column title.</summary>
+    /// row renames it to the plain-words column title. The divider row
+    /// passes through untouched.</summary>
     private static string TableLine(string line)
     {
         var cells = line.Split('|');
+        if (cells.Length > 1 && cells[1].Trim() == "---")
+            return line;
         for (int i = cells.Length - 2; i > 0; i--)
         {
             var cell = cells[i].Trim();
@@ -58,7 +61,7 @@ public static partial class DiaryNarrative
     /// <summary>One Legs cell, felt words only: the pace-cap mechanism
     /// sentence becomes the plain state it represents; the carry figure,
     /// the act inventory, and the refusal bookkeeping are dropped.</summary>
-    public static string FeltCell(string cell)
+    private static string FeltCell(string cell)
     {
         var text = cell.Replace(CapMechanism, CapFelt);
         var felt = text.Split(';')
