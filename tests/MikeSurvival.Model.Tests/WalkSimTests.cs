@@ -1,0 +1,179 @@
+using MikeSurvival.Model;
+using MikeSurvival.WalkSim;
+using Xunit;
+
+namespace MikeSurvival.Model.Tests;
+
+/// <summary>The dev walk playground's bridge, against the real model: pace,
+/// carry, grade, and the HUD read model, stepped one game-minute at a time
+/// the way the harness's timeline scenario steps the model.</summary>
+public class WalkSimTests
+{
+    [Fact]
+    public void MarchingPaceBurnsGlycogen()
+    {
+        // An hour at the timeline's march pace, 1.8 m/s on the flat road:
+        // the fuel store pays for the walking, awake refilling barely dents
+        // the burn, and the legs' tank stays full because the effort sits
+        // under the legs' line.
+        var sim = new WalkSimulator();
+        sim.SetTargetSpeedMps(PacePresetsMps.Brisk);
+        for (int minute = 0; minute < 60; minute++) sim.Step();
+        Assert.InRange(sim.Latest.GlycogenPct, 80.0, 97.0);
+        Assert.True(sim.Latest.LegsPct > 80.0,
+            $"legs tank at {sim.Latest.LegsPct} — a flat march must sit under the line");
+        Assert.Equal(0, sim.Latest.CappedCount);
+    }
+
+    [Fact]
+    public void FastMarchUpHillDrainsTheLegsTank()
+    {
+        // 2.4 m/s against an 8% rise puts the legs' share of the effort well
+        // over their line: one game-minute spends most of the legs' tank and
+        // crosses the exhaustion threshold. The latch arms a held pace cap,
+        // and the cap re-solves every tick, so the model paces the body down
+        // to what the recovering tank supports — below the pace asked for.
+        var sim = new WalkSimulator();
+        sim.SetTargetSpeedMps(PacePresetsMps.FastMarch);
+        sim.SetGradePct(8.0);
+        sim.Step();
+        Assert.True(sim.Body.ReserveLegsPct <= Energy.ExhaustionEntryPct + 1.0,
+            $"legs tank at {sim.Body.ReserveLegsPct} after one game-minute");
+        Assert.True(sim.Body.GlycogenStorePct < 100.0);
+        for (int minute = 1; minute < 10; minute++) sim.Step();
+        Assert.True(sim.Latest.CappedCount >= 1,
+            "the held pace cap must have latched");
+        Assert.True(sim.Latest.SpeedKph < PacePresetsMps.FastMarch * 3.6,
+            $"credited {sim.Latest.SpeedKph:0.0} km/h against the asked " +
+            $"{PacePresetsMps.FastMarch * 3.6:0.0}");
+        Assert.True(sim.Body.ReserveLegsPct > Energy.ExhaustionEntryPct,
+            $"the tank recovers under the held cap, not pinned at " +
+            $"{sim.Body.ReserveLegsPct}");
+    }
+
+    [Fact]
+    public void StandingRefillsTheLegsTank()
+    {
+        // One fast-marched game-minute on a grade leaves the legs at the
+        // exhaustion floor; half an hour of standing closes the refill pools
+        // back out toward the ceiling, past the exhaustion release
+        // threshold.
+        var sim = new WalkSimulator();
+        sim.SetTargetSpeedMps(PacePresetsMps.FastMarch);
+        sim.SetGradePct(8.0);
+        sim.Step();
+        double drainedPct = sim.Latest.LegsPct;
+        sim.SetTargetSpeedMps(0.0);
+        for (int minute = 0; minute < 30; minute++) sim.Step();
+        Assert.True(drainedPct <= Energy.ExhaustionEntryPct + 1.0,
+            $"the drain step left the legs at {drainedPct}");
+        Assert.True(sim.Latest.LegsPct > drainedPct + 30.0,
+            $"legs tank {drainedPct} -> {sim.Latest.LegsPct} after 30 min standing");
+        Assert.False(sim.Body.ExhaustedOf(MuscleGroup.Legs));
+    }
+
+    [Fact]
+    public void CarryingTheCanBillsTheArms()
+    {
+        // The 20 kg one-hand can bills the one-hand carry on the arms: the
+        // arms' watts show it against their line, and an hour of the same
+        // walk with the can costs arm strength that the same walk without it
+        // does not. Carrying also burns more fuel at the same pace.
+        var carried = new WalkSimulator();
+        carried.SetTargetSpeedMps(PacePresetsMps.Shuffle);
+        carried.ToggleCarry();
+        Assert.True(carried.Carrying);
+        for (int minute = 0; minute < 60; minute++) carried.Step();
+        var unloaded = new WalkSimulator();
+        unloaded.SetTargetSpeedMps(PacePresetsMps.Shuffle);
+        for (int minute = 0; minute < 60; minute++) unloaded.Step();
+
+        Assert.True(carried.Latest.ArmsWatts > 0.0,
+            "the can must put watts on the arms");
+        Assert.True(carried.Body.StrengthArmsPct < 99.0,
+            $"arms strength at {carried.Body.StrengthArmsPct} after an hour with the can");
+        Assert.Equal(100.0, unloaded.Body.StrengthArmsPct, 6);
+        Assert.True(carried.Latest.GlycogenPct < unloaded.Latest.GlycogenPct,
+            $"carried {carried.Latest.GlycogenPct} against unloaded " +
+            $"{unloaded.Latest.GlycogenPct}");
+    }
+
+    [Fact]
+    public void GradeRaisesLegEffortAtTheSameSpeed()
+    {
+        // The grade rides the movement term of the locomotion cost: the same
+        // 1.4 m/s walk up an 8% rise costs the legs well over what the flat
+        // does, and the fuel store notices within a step.
+        var flat = new WalkSimulator();
+        flat.SetTargetSpeedMps(PacePresetsMps.Walk);
+        SimSnapshot FlatSnapshot = flat.Step();
+        var rise = new WalkSimulator();
+        rise.SetTargetSpeedMps(PacePresetsMps.Walk);
+        rise.SetGradePct(8.0);
+        SimSnapshot RiseSnapshot = rise.Step();
+
+        Assert.True(RiseSnapshot.LegsWatts > FlatSnapshot.LegsWatts * 1.5,
+            $"uphill legs {RiseSnapshot.LegsWatts:0.#} W against flat " +
+            $"{FlatSnapshot.LegsWatts:0.#} W");
+        Assert.True(RiseSnapshot.GlycogenPct < FlatSnapshot.GlycogenPct);
+        Assert.Equal(8.0, RiseSnapshot.GradePct, 6);
+    }
+
+    [Fact]
+    public void SnapshotPopulatesFromARealStep()
+    {
+        // Three brisk game-minutes: the read model carries the timeline's
+        // columns straight off the body state and the step.
+        var sim = new WalkSimulator();
+        Assert.Equal("06:00", sim.Latest.ClockTime);
+        Assert.Equal("standing", sim.Latest.Doing);
+        sim.SetTargetSpeedMps(PacePresetsMps.Brisk);
+        sim.Step();
+        sim.Step();
+        SimSnapshot snap = sim.Step();
+
+        Assert.Equal("06:03", snap.ClockTime);
+        Assert.Equal("walking", snap.Doing);
+        Assert.Equal(PacePresetsMps.Brisk * 3.6, snap.SpeedKph, 6);
+        Assert.Equal(sim.Body.GlycogenStorePct, snap.GlycogenPct, 6);
+        Assert.Equal(Energy.CeilingPctFor(sim.Body, MuscleGroup.Legs),
+            snap.CeilingPct, 6);
+        Assert.Equal(sim.Body.EimdPct, snap.EimdPct, 6);
+        Assert.Equal(sim.Body.ReserveLegsPct, snap.LegsPct, 6);
+        Assert.Equal(sim.Body.ReserveArmsPct, snap.ArmsPct, 6);
+        Assert.Equal(sim.Body.ReserveTrunkPct, snap.TrunkPct, 6);
+        Assert.Equal(sim.Body.StrengthLegsPct, snap.StrengthPct, 6);
+        double[] ExpectedWatts = Energy.WattsPerGroup(
+            Energy.UsedW(0.0, PacePresetsMps.Brisk, 0.0, 0.0, 1.0),
+            ActClass.Locomotion);
+        Assert.Equal(ExpectedWatts[0], snap.LegsWatts, 6);
+        Assert.Equal(ExpectedWatts[1], snap.ArmsWatts, 6);
+        Assert.Equal(ExpectedWatts[2], snap.TrunkWatts, 6);
+        Assert.Equal(Energy.GroupLineWatts[MuscleGroup.Legs], snap.LegsLineWatts, 6);
+        Assert.Equal(Energy.GroupLineWatts[MuscleGroup.Arms], snap.ArmsLineWatts, 6);
+        Assert.Equal(Energy.GroupLineWatts[MuscleGroup.Trunk], snap.TrunkLineWatts, 6);
+        Assert.Equal(0, snap.CappedCount);
+        Assert.Equal(0.0, snap.GradePct, 6);
+        Assert.Equal(PacePresetsMps.Brisk, snap.TargetSpeedMps, 6);
+    }
+
+    [Fact]
+    public void StandingWithTheCanKeepsBillingTheArms()
+    {
+        // A sustained hold is billed whether the body moves or not: standing
+        // with the can holds the one-hand carry on the arms; putting it down
+        // stops the billing and the arms start recovering.
+        var sim = new WalkSimulator();
+        sim.ToggleCarry();
+        for (int minute = 0; minute < 60; minute++) sim.Step();
+        Assert.Equal("standing", sim.Latest.Doing);
+        double heldStrengthPct = sim.Body.StrengthArmsPct;
+        Assert.True(heldStrengthPct < 99.0,
+            $"arms strength at {heldStrengthPct} after an hour holding the can");
+        sim.ToggleCarry();
+        for (int minute = 0; minute < 60; minute++) sim.Step();
+        Assert.True(sim.Body.StrengthArmsPct > heldStrengthPct,
+            $"arms {heldStrengthPct:0.0} -> {sim.Body.StrengthArmsPct:0.0} " +
+            "with the can down — the hold must stop billing");
+    }
+}

@@ -41,10 +41,12 @@ Survival game. The agent owns the model design and the code: the body simulation
 
 - Stack decided: C# everywhere. The model is a plain C# library on the
   .NET Standard 2.1 API surface (portable to plain dotnet, Godot, Unity);
-  the harness is plain dotnet; the shell engine (Godot vs Unity) is chosen
-  at the shell phase. The model must stay on the netstandard2.1 API surface.
+  the harness is plain dotnet; the shell is Godot 4 .NET, and the dev
+  walk UI lives in `godot/`. The model and the WalkSim bridge stay on the
+  netstandard2.1 API surface.
 - The harness exists: `src/MikeSurvival.Model` (ported energy system +
   world clock), `tests/MikeSurvival.Model.Tests` (xUnit tests).
-  Run: `dotnet test MikeSurvival.slnx`. The dev GUI does not exist yet.
+  Run: `dotnet test MikeSurvival.slnx`. The dev walk playground runs from
+  `godot/project.godot` in Godot 4 (.NET).
 - The training-capacity simulation suite must be rebuilt before any
   progression runs.

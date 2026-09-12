@@ -1,0 +1,98 @@
+# Walk Shell — Design
+
+A side-view 2D walk playground in Godot 4 .NET: the player walks left or
+right at a chosen pace and watches the body-model meters react. It is a dev
+tool for feeling the model, not the game.
+
+## Projects
+
+- `src/MikeSurvival.Model` — the body model, netstandard2.1, unchanged.
+- `src/MikeSurvival.WalkSim` — the bridge: a plain class library on the
+  netstandard2.1 surface, no Godot references, unit-tested without the
+  engine.
+- `godot/` — the Godot project: `project.godot` (config_version=5,
+  features "4.7" and ".NET", assembly name `MikeSurvival.Godot`), one
+  hand-written scene `main.tscn` (format=3, a root Node2D with one
+  script), and the C# behind it — `Main.cs`, `PlayerFigure.cs`,
+  `WalkHud.cs` — which build the world and the HUD from code.
+- `tests/MikeSurvival.Model.Tests/WalkSimTests.cs` — the bridge's xUnit
+  tests.
+
+Run: open `godot/project.godot` in Godot 4.7 (.NET edition) and press F5.
+`dotnet build MikeSurvival.slnx` compiles everything, the Godot project
+included.
+
+## The bridge
+
+`WalkSimulator` owns the character's `BodyState` and a `WorldClock`
+(starting 06:00) and takes the player's intent:
+
+- `SetTargetSpeedMps` — the selected pace, in m/s.
+- `ToggleCarry` — picks up or puts down the 20 kg one-hand water can
+  (`WalkSimulator.CarryKg`).
+- `SetGradePct` — the grade of the ground under the character, positive
+  uphill in the direction of travel.
+- `Step` — advances one game-minute and returns the fresh `SimSnapshot`.
+
+The act an intent maps to is the harness timeline's own mapping: walking
+bills `ActKind.Walk` on the legs, with the grade choosing between the
+level row and the steep-ground row through
+`Energy.BilledDemandPct(ActKind.Walk, MuscleGroup.Legs, GradePct)`;
+carrying the can adds
+`Energy.BilledDemandPct(ActKind.OneHandCarry, MuscleGroup.Arms)` on the
+arms — also while standing with it, a sustained hold — and standing
+otherwise bills nothing. The can rides `SimInputs.LoadKg`; the surface is
+"road", the timeline's own surface, which the model reads as its neutral
+fallback; the hour is stamped off the world clock after it advances; and
+the model is stepped one game-minute per `Step` — the timeline's step,
+and the smallest step that keeps the 45-second fast refill pool honest.
+
+`SimSnapshot` is the HUD read model, the timeline's columns: `ClockTime`
+("06:15"), `Doing` (standing, walking, or carrying), `SpeedKph` (the pace
+the caps left), `GlycogenPct`, `CeilingPct`, `EimdPct`, the three tanks
+`LegsPct`/`ArmsPct`/`TrunkPct`, each with its watts against its own
+sustainable line (`LegsWatts`/`LegsLineWatts` and the same pair for arms
+and trunk), `StrengthPct` (legs), `CappedCount` (groups exhausted or
+holding the pace cap), `GradePct`, and `TargetSpeedMps` (the pace asked
+for, before the caps).
+
+## The world
+
+One strip, 1 metre = 24 pixels: 100 m of flat road, a 60 m hill up at
++8%, an 80 m descent at −6%, then 200 m of flat. The ground is a chain of
+static segments built from one slope table; the slope of the segment under
+the player, times the direction of travel, is the grade fed to the bridge
+each tick. The player is a `CharacterBody2D` with a code-drawn figure;
+it moves at the selected pace, while the HUD's speed reading shows the
+pace the model credited — the gap is the caps' work, and it is visible.
+
+## Controls
+
+- A/D or Left/Right — walk in that direction at the selected pace.
+- 1-5 — pace presets: 1 stand 0.0, 2 shuffle 1.0, 3 walk 1.4, 4 brisk
+  1.8, 5 fast-march 2.4 m/s.
+- C — toggle the 20 kg one-hand can.
+- +/- or mouse wheel — dev time scale, 1× to 120×.
+- Esc — quit.
+
+## HUD
+
+A right-side panel, updated once per rendered frame from the latest
+snapshot: clock, act, credited speed against target, grade and pace
+preset, the DEV time scale, a glycogen bar with the tank ceiling, the
+three tank bars with watts against line (a "!" marks a group over its
+line), legs strength, EIMD, the capped/latched group count, the carry
+state, and a bonk-floor warning when glycogen is at or below 20%. The
+controls are printed in the panel footer.
+
+## Time
+
+Game time runs 1:1 with real time. The dev time scale multiplies how fast
+real seconds feed the one-game-minute step accumulator; it never changes
+the step itself. It is marked DEV in the HUD — a dev tool, not the game's
+clock.
+
+## Not in v1
+
+No save or persistence, no enemies, no food or sleep, and no world beyond
+the test strip.

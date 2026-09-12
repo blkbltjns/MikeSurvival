@@ -3,6 +3,7 @@
 [Oo]bj/
 [Ll]og/
 [Ll]ogs/
+.godot/
 *.user
 *.suo
 *.userosscache

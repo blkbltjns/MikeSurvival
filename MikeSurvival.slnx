@@ -4,8 +4,12 @@
   </Folder>
   <Folder Name="/src/">
     <Project Path="src/MikeSurvival.Model/MikeSurvival.Model.csproj" />
+    <Project Path="src/MikeSurvival.WalkSim/MikeSurvival.WalkSim.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/MikeSurvival.Model.Tests/MikeSurvival.Model.Tests.csproj" />
+  </Folder>
+  <Folder Name="/godot/">
+    <Project Path="godot/MikeSurvival.Godot.csproj" />
   </Folder>
 </Solution>
