@@ -17,14 +17,14 @@ when both pass.
   strip renders the hour-by-hour story (what they did, what they ate,
   their own "How they felt" words) with all
   model-internal meters stripped — no fuel percentages, tank percentages,
-  watts or lines, ceilings, damage figures, carry limits, act inventories,
+  watts or limits, ceilings, damage figures, carry limits, act inventories,
   refusal bookkeeping, or pace-cap mechanics. The recovery-mechanism
   sentence in the march days' preamble ("recovery runs on what was eaten")
   is stripped with them — the smell-test judge reads like a reader, not
   like the simulator's manual. Its only question: does this read like
   something a real person would actually experience? What it read in the
   survivor's own words stays: paces, distances, loads, food, the felt
-  self-reports.
+  own words.
 
 Both judges read the regenerated diaries — the artifact the harness
 writes end to end. What one gate accepts, the other can still reject.
@@ -62,7 +62,7 @@ tool; the judged artifact is the diary.
 ## The judge call
 
 Each judged test makes one OpenAI-compatible chat-completions call,
-temperature 0, completion budget `max_tokens` 16384, and reasoning pinned
+temperature 0, completion budget `max_tokens` 16384, and reasoning fixed at
 to the model's lowest effort tier through the endpoint's unified
 `"reasoning": {"effort": "low"}` parameter. `deepseek-v4-flash-0731`
 thinks by default at high effort — thinking big enough to spend the whole
@@ -99,7 +99,7 @@ the verdict schema differ.
 The endpoint and the model are fixed in code: the judges call
 `https://openrouter.ai/api/v1` with `deepseek/deepseek-v4-flash-0731`,
 reasoning on the lowest effort tier through the endpoint's unified
-`reasoning: {effort: "low"}` parameter, and the serving provider pinned
+`reasoning: {effort: "low"}` parameter, and the serving provider fixed at
 to `together` with fallbacks off. The API key lives in the
 gitignored keys file `secrets/api-keys.env`, read from the field
 `OPENROUTER_API_KEY`, required and never printed.

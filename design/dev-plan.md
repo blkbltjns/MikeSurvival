@@ -57,8 +57,8 @@ the group line, the pace a line supports, the effort an act asks for — on
 with its source tag, its tables, and the VO₂-to-watts conversion. The shared
 fuel store is a subsystem object the same
 way (`GlycogenStore`): the store percent plus the burn and refuel
-transitions and the bonk read. The body owns the cross-group orchestration:
-the watt split, the demand routing, the ceilings, the coupling penalty, the
+transitions and the out-of-fuel read. The body owns the cross-group orchestration:
+the watt split, the demand routing, the refill caps, the coupling penalty, the
 aggregates, and the save. The model's public API is `Body`: the shell
 performs acts on it — standing, walking, the loaded march, the one-hand
 carry, the ladder, fighting, the jump — each act named by its own record
@@ -113,7 +113,7 @@ the judges read.
 
 `src/MikeSurvival.BodyBench` — the netstandard2.1 command layer over the
 body — and `harness/MikeSurvival.BenchCli`, the console REPL and script
-runner. The manual testing interface: drive the body, perturb it, inspect
+runner. The manual testing interface: drive the body, set it, inspect
 it, compare two runs of it, in plain words. `body-bench-design.md`.
 
 ## The judged suite
@@ -138,7 +138,7 @@ Standing rules:
 - **Diary coverage:** every modeled system must render its observable
   facts into the diary — a system the diary never shows is a system the
   judges cannot catch.
-- **Scenario sourcing:** golden days are modeled on published protocols
+- **Scenario sourcing:** recorded days are modeled on published protocols
   or measured field days, not invented; the sources live in code
   comments, never in the judge's copy.
 - **Two-judge panel:** independent judge runs over the same diaries;

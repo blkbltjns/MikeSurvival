@@ -38,9 +38,9 @@ It carries the world's rows — the clock label, what the survivor is doing, the
 pace the body credited against the pace asked for, the grade billed and the
 grade underfoot, the surface, position, elevation, the route left, the
 odometer, and any refusal in force — and the body's rows: glycogen and the
-tank ceiling, the legs' damage, each group's tank with its share of the step's
-effort against that group's own sustainable line, the watts split by the act
-the world billed, the legs' strength, and the capped or latched group count.
+refill cap, the legs' damage, each group's tank with its share of the step's
+effort against that group's own sustainable limit, the watts split by the act
+the world billed, the legs' strength, and the capped or held group count.
 
 `PacePresetsMps` is the dev walk's own data: the five paces the keys choose,
 in metres per second. The world takes a pace; it does not know about keys.
@@ -75,7 +75,7 @@ walk and the world streams past.
 The drawn ground runs flat past both ends of the strip so the centred camera
 never shows a void at the ends. The earth fills under the whole profile with a
 darker soil band hugging the surface line, so grade reads as slope. The
-surface carries seeded, world-anchored decoration: every ~7 m a jittered grass
+surface carries seeded, world-recorded figureed decoration: every ~7 m a jittered grass
 tuft, rock, or surface tick, with pebbles scattered in the soil, and a
 distance post with a label every 100 m so progress is readable. A distant
 ridge silhouette scrolls at 0.3× of the camera's speed behind the strip.
@@ -83,7 +83,7 @@ ridge silhouette scrolls at 0.3× of the camera's speed behind the strip.
 ## Controls
 
 - A/D or Left/Right — walk in that direction at the selected pace.
-- 1-5 — pace presets: 1 stand 0.0, 2 shuffle 1.0, 3 walk 1.4, 4 brisk
+- 1-5 — pace presets: 1 stand 0.0, 2 slow 1.0, 3 walk 1.4, 4 brisk
   1.8, 5 fast-march 2.4 m/s.
 - C — toggle the 20 kg one-hand can.
 - Z — sleep eight hours: an activity the world ends on the hour itself.
@@ -110,8 +110,8 @@ scale.
 A right-side panel, updated once per rendered frame from a fresh readout:
 clock and activity, credited speed against the pace asked for, the live grade
 against the billed one, the pace preset, the DEV time scale, a glycogen bar
-with the tank ceiling, the three tank bars with watts against line (a "!"
-marks a group over its line), legs strength, EIMD, the capped or latched group
+with the refill cap, the three tank bars with watts against line (a "!"
+marks a group over its line), legs strength, muscle damage, the capped or held group
 count, the carry state, and the world's own rows — where the survivor is, how
 high the ground has taken them, what is left of the route, the surface, and
 any refusal in force, in red when there is one. The controls are printed in
@@ -130,7 +130,7 @@ The playground writes its own timeline file so a played session leaves numbers
 behind: `user://logs/walk-session-<timestamp>.md` in the engine's user
 directory, outside the repository. A row goes in every fifteen billed
 world-clock minutes and on the L key, in the harness timeline's column format —
-time, doing, km/h, glycogen, ceiling, EIMD, each group's tank against its line
+time, doing, km/h, glycogen, ceiling, muscle damage, each group's tank against its line
 with the line marked, strength, capped — plus the world's own columns: the
 position in metres, the elevation, the surface, and the grade the body was
 billed. The recorder reads readouts only; it never drives the world, and the

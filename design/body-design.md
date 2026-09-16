@@ -31,7 +31,7 @@ serves at least one need.
 ## The musculature
 
 The body's force is produced by three muscle groups — legs, arms, and
-trunk. They are the final stage of energy conversion: fuel and oxygen
+back. They are the final stage of energy conversion: fuel and oxygen
 become force. Each group carries its own reserve for all-out effort and
 its own force capacity; force work drains them, rest restores them. The
 groups are described with the energy system — `energy-system-design.md`.

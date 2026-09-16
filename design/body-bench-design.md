@@ -1,7 +1,7 @@
 # Body Bench — Design
 
 The manual testing interface over the body simulation: drive the body,
-perturb its state by hand, inspect it, and compare two runs of it, in plain
+set its state by hand, inspect it, and compare two runs of it, in plain
 words. It runs as a console REPL, and the same command layer runs saved
 scripts headless — what you type by hand is what a script holds.
 
@@ -21,7 +21,7 @@ one convention.
 
 - **Marching** — a pack on the back and a pace asked for: the `March` act,
   whose composite bill is the loaded march on the legs (20) and the pack's
-  carriage on the trunk (16), the march-day demand pair the golden days
+  carriage on the back (16), the march-day demand pair the recorded days
   bill. Needs a pack; refuses the can in hand.
 - **Walking** — the `Walk` act on the legs, the grade choosing between the
   level and steep-ground rows. Walks with the can in hand too.
@@ -47,9 +47,9 @@ capped march is still a march, however slow the legs make it.
 ### Time
 
 The tick is the world time one step advances: 1 world-clock second (the
-diaries' convention) or 1 world-clock minute (the timeline's), pinned per
+diaries' convention) or 1 world-clock minute (the timeline's), fixed at per
 script. `ff` advances world time awake; `sleep` advances it asleep, with the
-clock's 20× dilation and the tanks snapping to their ceilings on waking.
+clock's 20× dilation and the tanks refilling to their caps on waking.
 `clock` moves the hour only — the body's state is whatever its history made
 it. There is no wall clock in the layer: `play` paces the ticks against the
 console's clock, in the CLI, one world-clock minute per real second times
@@ -65,8 +65,8 @@ drive     stand | walk <kmh> | march <kmh> | pace <kmh> | pack <kg> |
           clock <hh:mm> |
           ff <2h | 30m | 1h30m> | step [n] | play [mult] / stop |
           tick <1s|1min>
-perturb   set legs|arms|trunk <pct> | set tanks <pct> | set glycogen <pct> |
-          set eimd <pct> | set strength <group> <pct> | reset | note <text>
+set   set legs|arms|back <pct> | set tanks <pct> | set glycogen <pct> |
+          set muscle damage <pct> | set strength <group> <pct> | reset | note <text>
 inspect   state | can march <kmh> / carry / jump | watch [every 15m] /
           watch off | log [n] | export timeline|diary <name>
 sessions  snap <name> | load <name> | snaps | fork <name> [as <session>] |
@@ -98,7 +98,7 @@ totals (world time and distance), the act log, and the session's rows — one
 row per advance, carrying the span, the act, the load, the distance, the
 attached notes, and the end-of-span state and average watts. `state` prints
 the one screen: clock and day, the act and load, the pace against what holds
-it, the fuel store and damage behind the tanks' ceiling, one line per muscle
+it, the fuel store and damage behind the refill caps, one line per muscle
 group (tank, watts against the fresh line, usable, strength), the flags, and
 the capability report. `can` asks the model what the body can still do: the
 march answers with the pace the legs' line supports and the time to the 2%
@@ -109,8 +109,8 @@ with its refusal when refused.
 
 Derived per tick from public reads only: the 2% exhaustion floor, once per
 crossing; the 10% release; the held pace cap clearing the moment the body
-stops moving awake; the 20% bonk floor with the pace it shuffles to; the
-cross-group penalty arming on a drained group, with what the others can
+stops moving awake; the 20% out-of-fuel floor with the pace it drops to a slow walk to; the
+the cross-group hold arming on a drained group, with what the others can
 still draw on and the 15-minute countdown; the pace held below the pace
 asked for; muscle damage on the soreness thresholds; and act refusals with
 their reasons. `log` prints the last of it; `watch` prints timeline-format
@@ -150,12 +150,12 @@ rendered 4.0) and credited at the carry act's own solve, camp to 22:00,
 sleep to 06:00, on the harness's partial feeding (`fed 0.6`) — and its day
 totals, 29.9 / 16.4 / 15.2 km with 25.9 / 13.4 / 11.7 km marching and the
 water run at 3.96 / 2.99 / 3.51 km as the legs fail, are asserted in the
-test suite. The harness stays the producer of the golden artifacts.
+test suite. The harness stays the producer of the recorded artifacts.
 
 ## Determinism
 
 Same model, same script, same numbers. No wall clock in the layer; the tick
-pinned per script; compare refusing mismatched ticks; a test runs the march
+fixed at per script; compare refusing mismatched ticks; a test runs the march
 day twice and requires identical digits.
 
 ## Files

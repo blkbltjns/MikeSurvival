@@ -24,7 +24,7 @@ direction it is crossed.
 ## Time: steps and events
 
 The body is a stepped integrator whose state depends on the order of its ticks
-— exhaustion latches, held pace caps, coupling countdowns armed by drains, and
+— exhaustion holds, held pace caps, coupling countdowns armed by drains, and
 fast and slow refill pools are all path-dependent. Nothing in the world may
 solve the body forward in closed form, so the world bills it in fixed steps of
 one world-clock minute: the step the harness timeline uses, and the smallest
@@ -112,6 +112,6 @@ The world does not know about keys, cameras, pixels, or engines: the shell
 maps its controls onto activities and draws the route's own elevations, so the
 ground the figure stands on is the ground the body is billed for. The world
 also does not solve the body: there is no closed form for a tank, a pace cap,
-or a latch, and the world never pretends otherwise. What it solves exactly is
+or a hold, and the world never pretends otherwise. What it solves exactly is
 the world's own geometry and clock — where the ground changes, when the route
 ends, what hour it is — and those instants are exact to the microsecond.
