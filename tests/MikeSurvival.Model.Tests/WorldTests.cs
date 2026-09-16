@@ -327,11 +327,11 @@ public class WorldTests
         });
         World world = Walking(Route, 2.4);
         for (int i = 0; i < 20_000
-            && !world.Events.Any(e => e.What.Contains("exhaustion line")); i++)
+            && !world.Events.Any(e => e.What.Contains("empty mark")); i++)
             world.Advance(Second.Create(10.0));
 
         WorldEvent Line = world.Events
-            .First(e => e.What.Contains("exhaustion line"));
+            .First(e => e.What.Contains("empty mark"));
         Assert.True(OffGrid(Line.At),
             $"the event must land between grid lines, landed at {Line.At.Value}s " +
             $"(the legs are at {world.Body.State.ReserveLegsPct.Value:0.000} " +

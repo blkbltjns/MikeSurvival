@@ -28,7 +28,7 @@ public class FeltTests
         // The supra-line drain rate's bands, a phrasing calibration [D]:
         // silent at or under the line, "breathing hard" from a 0.25 W draw
         // (the steady loaded-march draw runs 0.6-0.8 W), "gasping" from
-        // 1.5 W (the climb's draw), "gassed" from 3 W, and "empty" from
+        // 1.5 W (the climb's draw), "breathless" from 3 W, and "starved of air" from
         // 5 W — the draw that empties a full legs tank inside the hour.
         Assert.Equal(5, MuscleGroup.BreathBands.Length);
         Assert.Equal(0.0, MuscleGroup.BreathBands[0].MinDrainWatts.Value);
@@ -39,10 +39,10 @@ public class FeltTests
         Assert.Equal("gasping — can't get enough air",
             MuscleGroup.BreathBands[2].Word);
         Assert.Equal(3.0, MuscleGroup.BreathBands[3].MinDrainWatts.Value);
-        Assert.Equal("gassed — nothing left in the lungs",
+        Assert.Equal("breathless — can't fill the lungs",
             MuscleGroup.BreathBands[3].Word);
         Assert.Equal(5.0, MuscleGroup.BreathBands[4].MinDrainWatts.Value);
-        Assert.Equal("empty — every breath burns", MuscleGroup.BreathBands[4].Word);
+        Assert.Equal("starved of air — every breath burns", MuscleGroup.BreathBands[4].Word);
     }
 
     [Fact]
@@ -60,7 +60,7 @@ public class FeltTests
         Assert.Equal(60.0, MuscleGroup.MuscleBands[2].MinPct.Value);
         Assert.Equal("legs like lead", MuscleGroup.MuscleBands[2].Word);
         Assert.Equal(0.0, MuscleGroup.MuscleBands[3].MinPct.Value);
-        Assert.Equal("empty — nothing left in them",
+        Assert.Equal("spent — nothing left in them",
             MuscleGroup.MuscleBands[3].Word);
     }
 
@@ -106,13 +106,13 @@ public class FeltTests
             MuscleGroup.BreathBandOf(PowerW.FromRaw(1.5)).Word);
         Assert.Equal("gasping — can't get enough air",
             MuscleGroup.BreathBandOf(PowerW.FromRaw(2.9)).Word);
-        Assert.Equal("gassed — nothing left in the lungs",
+        Assert.Equal("breathless — can't fill the lungs",
             MuscleGroup.BreathBandOf(PowerW.FromRaw(3.0)).Word);
-        Assert.Equal("gassed — nothing left in the lungs",
+        Assert.Equal("breathless — can't fill the lungs",
             MuscleGroup.BreathBandOf(PowerW.FromRaw(4.9)).Word);
-        Assert.Equal("empty — every breath burns",
+        Assert.Equal("starved of air — every breath burns",
             MuscleGroup.BreathBandOf(PowerW.FromRaw(5.0)).Word);
-        Assert.Equal("empty — every breath burns",
+        Assert.Equal("starved of air — every breath burns",
             MuscleGroup.BreathBandOf(PowerW.FromRaw(20.0)).Word);
 
         Assert.Equal("strong", MuscleGroup.MuscleBandOf(StrengthPct.Pct(100.0)).Word);
@@ -121,9 +121,9 @@ public class FeltTests
         Assert.Equal("heavy", MuscleGroup.MuscleBandOf(StrengthPct.Pct(75.0)).Word);
         Assert.Equal("legs like lead", MuscleGroup.MuscleBandOf(StrengthPct.Pct(74.999)).Word);
         Assert.Equal("legs like lead", MuscleGroup.MuscleBandOf(StrengthPct.Pct(60.0)).Word);
-        Assert.Equal("empty — nothing left in them",
+        Assert.Equal("spent — nothing left in them",
             MuscleGroup.MuscleBandOf(StrengthPct.Pct(59.999)).Word);
-        Assert.Equal("empty — nothing left in them",
+        Assert.Equal("spent — nothing left in them",
             MuscleGroup.MuscleBandOf(StrengthPct.Pct(0.0)).Word);
 
         Assert.Null(MuscleGroup.SoreBandOf(EimdPct.Pct(0.0)).Word);
@@ -236,7 +236,7 @@ public class FeltTests
         FeltAnswer armsFelt = arms.DescribeFeltOf(GroupKind.Arms);
         Assert.Equal("gasping — can't get enough air", armsFelt.Breath.Word);
         Assert.Equal(2, armsFelt.Breath.Band);
-        Assert.Equal("empty — nothing left in them", armsFelt.Muscle.Word);
+        Assert.Equal("spent — nothing left in them", armsFelt.Muscle.Word);
         Assert.Equal(3, armsFelt.Muscle.Band);
         Assert.Null(armsFelt.Sore.Word);                    // no damage condition
         Assert.Equal(0, armsFelt.Sore.Band);
@@ -278,10 +278,10 @@ public class FeltTests
             FeltProse.Line(
                 Felt("gasping — can't get enough air", 2, "heavy", 1, null, 0),
                 FeltPart.Legs, 0));
-        Assert.Equal("gassed — nothing left in the lungs; " +
-            "legs are empty — nothing left in them", FeltProse.Line(
-                Felt("gassed — nothing left in the lungs", 3,
-                    "empty — nothing left in them", 3, null, 0),
+        Assert.Equal("breathless — can't fill the lungs; " +
+            "the legs are spent — nothing left in them", FeltProse.Line(
+                Felt("breathless — can't fill the lungs", 3,
+                    "spent — nothing left in them", 3, null, 0),
                 FeltPart.Legs, 0));
         Assert.Equal("legs feel heavy; a dull ache in the legs", FeltProse.Line(
             Felt(null, 0, "heavy", 1, "a dull ache", 1), FeltPart.Legs, 0));
@@ -290,9 +290,9 @@ public class FeltTests
                 Felt("breathing hard", 1, "heavy", 1,
                     "sore — aching with every step", 2),
                 FeltPart.Legs, 0));
-        Assert.Equal("legs are empty — nothing left in them; breathing hard",
+        Assert.Equal("the legs are spent — nothing left in them; breathing hard",
             FeltProse.Line(
-                Felt("breathing hard", 1, "empty — nothing left in them", 3,
+                Felt("breathing hard", 1, "spent — nothing left in them", 3,
                     null, 0), FeltPart.Legs, 0));
     }
 
@@ -334,9 +334,9 @@ public class FeltTests
         // in their own part's words where the table's word names the legs.
         Assert.Equal("the grip is like lead", FeltProse.Line(
             Felt(null, 0, "legs like lead", 2, null, 0), FeltPart.Grip, 3));
-        Assert.Equal("the back is empty — nothing left in it; breathing hard",
+        Assert.Equal("the back is spent — nothing left in it; breathing hard",
             FeltProse.Line(
-                Felt("breathing hard", 1, "empty — nothing left in them", 3,
+                Felt("breathing hard", 1, "spent — nothing left in them", 3,
                     null, 0), FeltPart.Back, 3));
     }
 
@@ -363,7 +363,7 @@ public class FeltTests
         Assert.Equal("wrecked — everything aches, the legs emptied out besides, " +
             "gasping — can't get enough air", FeltProse.Line(
                 Felt("gasping — can't get enough air", 2,
-                    "empty — nothing left in them", 3,
+                    "spent — nothing left in them", 3,
                     "wrecked — everything aches", 3), FeltPart.Legs, 1));
     }
 
@@ -378,20 +378,20 @@ public class FeltTests
         foreach (int Seed in new[] { 0, 1, 2, 3, 7, -4 })
         {
             string Line = FeltProse.SlowLine(false, Seed);
-            Assert.Contains("shuffl", Line);
+            Assert.Contains("slow walk", Line);
             Assert.DoesNotContain("fuel", Line);
             Assert.DoesNotContain("glycogen", Line);
             Assert.DoesNotContain("tank", Line);
         }
-        Assert.Equal("the legs have gone hollow — shuffling",
+        Assert.Equal("the legs have gone hollow — a slow walk",
             FeltProse.SlowLine(false, 0));
-        Assert.Equal("run down to nothing — shuffling",
+        Assert.Equal("run down to nothing — a slow walk",
             FeltProse.SlowLine(false, 1));
-        Assert.Equal("nothing in the legs but the shuffle",
+        Assert.Equal("nothing in the legs but a slow walk",
             FeltProse.SlowLine(false, 2));
-        Assert.Equal("finished — the legs empty, shuffling on will alone",
+        Assert.Equal("finished — the legs worn out, dragging on will alone",
             FeltProse.SlowLine(true, 0));
-        Assert.Equal("empty and done — shuffling", FeltProse.SlowLine(true, 1));
+        Assert.Equal("out of fuel and done — a slow walk", FeltProse.SlowLine(true, 1));
     }
 
     // --- the morning bank
@@ -418,9 +418,9 @@ public class FeltTests
             FeltProse.MorningLine(
                 Felt(null, 0, "legs like lead", 2, null, 0),
                 new MorningContext(true, false, 2, false), 1));
-        Assert.Equal("3 marches in, and the legs woke empty — nothing left in them",
+        Assert.Equal("3 marches in, and the legs woke spent — nothing left in them",
             FeltProse.MorningLine(
-                Felt(null, 0, "empty — nothing left in them", 3, null, 0),
+                Felt(null, 0, "spent — nothing left in them", 3, null, 0),
                 new MorningContext(true, false, 3, false), 0));
 
         // The descent's soreness names yesterday's descent; without one the
@@ -539,7 +539,7 @@ public class FeltTests
             ReserveBackPct = ReserveTankPct.Pct(100.0),
         };
         Assert.Equal("the grip is like lead", arms.FeltLineOf(GroupKind.Arms));
-        Assert.Equal("the back is empty — nothing left in it",
+        Assert.Equal("the back is spent — nothing left in it",
             trunk.FeltLineOf(GroupKind.Back));
     }
 
@@ -579,7 +579,7 @@ public class FeltTests
         string weakLine = muscleEmpty.CapabilityReport();
         Assert.Contains("grip", weakLine);
         Assert.Contains("back", weakLine);
-        Assert.Equal("the grip is empty — nothing left in it",
+        Assert.Equal("the grip is spent — nothing left in it",
             muscleEmpty.FeltLineOf(GroupKind.Arms));
 
         var windMiddle = new BodyState
@@ -604,14 +604,14 @@ public class FeltTests
             StrengthLevelLegsPct = StrengthPct.Pct(50.0),
         });
         string bonkLine = bonk.GetStatus().LegsFelt;
-        Assert.Contains("shuffl", bonkLine);
+        Assert.Contains("slow walk", bonkLine);
 
         var bonkExhausted = new Body(new BodyState
         {
             GlycogenStorePct = GlycogenPct.Pct(15.0),
             ExhaustedLegs = true,
         });
-        Assert.Equal("finished — the legs empty, shuffling on will alone",
+        Assert.Equal("finished — the legs worn out, dragging on will alone",
             bonkExhausted.GetStatus().LegsFelt);
     }
 

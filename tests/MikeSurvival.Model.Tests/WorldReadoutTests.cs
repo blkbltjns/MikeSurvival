@@ -136,7 +136,7 @@ public class WorldReadoutTests
         world.Advance(Second.Create(180.0));
         Assert.True(world.RefusalReason.Length > 0,
             "a legless body cannot take the steep row");
-        Assert.Contains("refused", world.RefusalReason);
+        Assert.Contains("not strong enough yet", world.RefusalReason);
         Assert.Equal(180.0, world.State.ElapsedSeconds.Value, 6);
         Assert.Equal(0.0, world.State.OdometerMeters.Value, 6);
 

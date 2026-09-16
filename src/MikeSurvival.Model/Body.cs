@@ -116,12 +116,12 @@ public sealed class Body
         if (_state.ExhaustedOf(GroupKind.Legs))
             return PerformResult.Refused("refused — the legs are exhausted");
         if (_state.Glycogen.OutOfFuel)
-            return PerformResult.Refused("refused — out of fuel");
+            return PerformResult.Refused("no — out of fuel");
         if (_state.UsableReservePct(GroupKind.Legs) - Energy.JumpDrainPct
             <= Energy.ExhaustionEntryPct)
-            return PerformResult.Refused("refused — the jump would take the " +
-                $"legs' usable reserve past the " +
-                $"{Energy.ExhaustionEntryPct.Percent():0}% floor");
+            return PerformResult.Refused("no — the jump would leave your legs " +
+                "too empty to keep going: it would take them past the " +
+                $"{Energy.ExhaustionEntryPct.Percent():0}% empty mark");
         _state.ReserveLegsPct =
             _state.ReserveLegsPct - Energy.JumpDrainPct;
         if (_state.ReserveLegsPct < ReserveTankPct.Zero)
@@ -164,7 +164,7 @@ public sealed class Body
                     Legs.ReservePct, Legs.StrengthPct, _state.EimdPct));
         }
         if (_state.Exhausted)
-            return "legs empty — pace capped at what they can hold";
+            return "legs worn out — the pace is held to what they can hold";
         if (_state.Legs.PaceCapHeld)
             return "capped — the pace cap holds while the legs refill; " +
                    "it lifts when you stop";
@@ -216,7 +216,7 @@ public sealed class Body
     private PerformResult? StrengthGate(GroupKind Group, DemandPct DemandPct,
         ActKind Kind)
         => _state.CanPerformDemandPct(Group, DemandPct) ? null
-            : PerformResult.Refused($"refused for force: {NameOf(Kind)}");
+            : PerformResult.Refused($"not strong enough yet: {NameOf(Kind)}");
 
     /// <summary>The act's plain-words name, the demand table's own.</summary>
     private static string NameOf(ActKind Kind)

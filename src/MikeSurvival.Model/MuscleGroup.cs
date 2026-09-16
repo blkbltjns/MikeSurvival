@@ -510,8 +510,8 @@ internal sealed class MuscleGroup
         new(PowerW.W(Fraction.Zero), null),
         new(PowerW.W(Fraction.Of(0.25)), "breathing hard"),
         new(PowerW.W(Fraction.Of(1.5)), "gasping — can't get enough air"),
-        new(PowerW.W(Fraction.Of(3.0)), "gassed — nothing left in the lungs"),
-        new(PowerW.W(Fraction.Of(5.0)), "empty — every breath burns"),
+        new(PowerW.W(Fraction.Of(3.0)), "breathless — can't fill the lungs"),
+        new(PowerW.W(Fraction.Of(5.0)), "starved of air — every breath burns"),
     };
 
     /// <summary>The muscle component's table — the strength's percent to
@@ -525,7 +525,7 @@ internal sealed class MuscleGroup
         new(StrengthPct.Pct(93.0), "strong"),
         new(StrengthPct.Pct(75.0), "heavy"),
         new(StrengthPct.Pct(60.0), "legs like lead"),
-        new(StrengthPct.Pct(0.0), "empty — nothing left in them"),
+        new(StrengthPct.Pct(0.0), "spent — nothing left in them"),
     };
 
     /// <summary>The sore component's table — the damage's percent to the

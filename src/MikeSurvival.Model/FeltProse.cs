@@ -11,19 +11,19 @@ public sealed record FeltPart(string Noun, string SoreNoun, string SoftVerb,
     public static readonly FeltPart Legs = new(
         Noun: "legs", SoreNoun: "the legs", SoftVerb: "feel", HardVerb: "are",
         Strong: "strong", Heavy: "heavy",
-        Lead: "legs like lead", Empty: "empty — nothing left in them",
+        Lead: "legs like lead", Empty: "spent — nothing left in them",
         LeadPhrase: "legs like lead", EmptyWeave: "and there's nothing left in them");
 
     public static readonly FeltPart Grip = new(
         Noun: "the grip", SoreNoun: "the grip", SoftVerb: "feels", HardVerb: "is",
         Strong: "strong", Heavy: "heavy",
-        Lead: "the grip is like lead", Empty: "empty — nothing left in it",
+        Lead: "the grip is like lead", Empty: "spent — nothing left in it",
         LeadPhrase: "the grip like lead", EmptyWeave: "and there's nothing left in it");
 
     public static readonly FeltPart Back = new(
         Noun: "the back", SoreNoun: "the back", SoftVerb: "feels", HardVerb: "is",
         Strong: "strong", Heavy: "heavy",
-        Lead: "the back is like lead", Empty: "empty — nothing left in it",
+        Lead: "the back is like lead", Empty: "spent — nothing left in it",
         LeadPhrase: "the back like lead", EmptyWeave: "and there's nothing left in it");
 }
 
@@ -160,13 +160,13 @@ public static class FeltProse
         },
         3 => new[]
         {
-            "gassed — nothing left in the lungs",
-            "gassed — the lungs won't fill",
+            "breathless — can't fill the lungs",
+            "breathless — the lungs won't fill",
         },
         _ => new[]
         {
-            "empty — every breath burns",
-            "every breath scraping — the lungs empty",
+            "starved of air — every breath burns",
+            "every breath scraping — no air in the lungs",
         },
     };
 
@@ -187,8 +187,8 @@ public static class FeltProse
         },
         _ => new[]
         {
-            "legs are empty — nothing left in them",
-            "the legs are empty — nothing left",
+            "the legs are spent — nothing left in them",
+            "the legs are spent — nothing left",
             "nothing left in the legs at all",
         },
     };
@@ -204,14 +204,14 @@ public static class FeltProse
         string[] Lines = Exhausted
             ? new[]
               {
-                  "finished — the legs empty, shuffling on will alone",
-                  "empty and done — shuffling",
+                  "finished — the legs worn out, dragging on will alone",
+                  "out of fuel and done — a slow walk",
               }
             : new[]
               {
-                  "the legs have gone hollow — shuffling",
-                  "run down to nothing — shuffling",
-                  "nothing in the legs but the shuffle",
+                  "the legs have gone hollow — a slow walk",
+                  "run down to nothing — a slow walk",
+                  "nothing in the legs but a slow walk",
               };
         return Lines[Pick(Seed, Lines.Length)];
     }
@@ -332,7 +332,7 @@ public static class FeltProse
         0 => "strong",
         1 => "heavy",
         2 => "like lead",
-        _ => "empty — nothing left in them",
+        _ => "spent — nothing left in them",
     };
 
     /// <summary>The wrecked composite: soreness at its worst band weaves

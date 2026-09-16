@@ -453,8 +453,8 @@ public sealed class BodyState
             if (IsRefusedForForce(Act)) Refused.Add(Name);
         }
         Parts.Add(Refused.Count == 0
-            ? "every reported act available"
-            : "refused for force: " + string.Join(", ", Refused));
+            ? "you can still do everything on the list"
+            : "not strong enough yet: " + string.Join(", ", Refused));
 
         foreach (GroupKind Group in new[] { GroupKind.Arms, GroupKind.Back })
         {

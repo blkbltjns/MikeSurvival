@@ -433,11 +433,11 @@ public sealed class World
             int Index = (int)Group.Kind;
             string Part = Group.Kind.ToString().ToLowerInvariant();
             if (Group.Exhausted && !_wasExhausted[Index])
-                Note(At, $"the {Part} tank reaches the exhaustion line — " +
-                    "the pace cap arms");
+                Note(At, $"the {Part} tank reaches the empty mark — " +
+                    "the pace is held from here");
             else if (!Group.Exhausted && _wasExhausted[Index])
-                Note(At, $"the {Part} tank recovers past the release line — " +
-                    "the pace cap clears");
+                Note(At, $"the {Part} tank recovers past the release mark — " +
+                    "the held pace lifts");
             _wasExhausted[Index] = Group.Exhausted;
         }
     }

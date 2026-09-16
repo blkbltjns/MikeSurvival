@@ -245,7 +245,7 @@ public class ActTests
             StrengthLevelLegsPct = StrengthPct.Pct(95.0),
         };
         string weakLine = weakened.CapabilityReport();
-        Assert.Contains("refused", weakLine);
+        Assert.Contains("not strong enough yet", weakLine);
         Assert.Contains("grip", weakLine);
         Assert.Contains("back", weakLine);
     }
@@ -267,7 +267,7 @@ public class ActTests
     public void AStrongBodyReportsNoRefusals()
     {
         string line = new BodyState().CapabilityReport();
-        Assert.DoesNotContain("refused for force", line);
-        Assert.Contains("every reported act available", line);
+        Assert.DoesNotContain("refused", line);
+        Assert.Contains("you can still do everything on the list", line);
     }
 }

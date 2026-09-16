@@ -23,8 +23,8 @@ public static class CommandParser
     /// <summary>The terrain names, in the model's surface index.</summary>
     public static readonly string[] Terrains =
     {
-        "grass", "dirt", "rock", "stone", "gravel", "forest", "snow", "ice",
-        "sand", "mud",
+        "road", "grass", "dirt", "rock", "stone", "gravel", "forest",
+        "snow", "ice", "sand", "mud",
     };
 
     /// <summary>Parses one line. Null line (blank) means nothing to do;
