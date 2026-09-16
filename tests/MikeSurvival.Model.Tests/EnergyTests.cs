@@ -17,13 +17,13 @@ internal static class Scenarios
         => (Secelapsed, worldClock) => new SimInputs();
 
     internal static Func<double, WorldClock, SimInputs> Walking(
-        double PaceMps, double Pctgrade = 0.0, double Kgload = 0.0,
+        double PaceMps, double gradePct = 0.0, double loadKg = 0.0,
         string surface = "grass")
         => (Secelapsed, worldClock) => new SimInputs
         {
             SpeedMps = TestValues.Mps(PaceMps),
-            GradePct = GradePct.Pct(Pctgrade),
-            LoadKg = TestValues.Kg(Kgload),
+            GradePct = GradePct.Pct(gradePct),
+            LoadKg = TestValues.Kg(loadKg),
             Surface = surface,
         };
 
@@ -53,7 +53,7 @@ public class LocomotionTests
     }
 
     [Fact]
-    public void PandolfAnchor()
+    public void PandolfRecordedFigure()
     {
         // Level walk, 1.3 m/s, 80 kg unloaded: ~323 W (Pandolf at this pace).
         Assert.InRange(Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
@@ -296,7 +296,7 @@ public class ReserveTests
     }
 
     [Fact]
-    public void BonkShufflesAndSparesReserve()
+    public void RunningOutOfFuelSlowsAndSparesReserve()
     {
         // Glycogen at or below the bonk floor: pace shuffles to 35%, surplus
         // is zeroed — the reserve is never drained further. The ceiling
@@ -451,14 +451,14 @@ public class MuscleDamageTests
         var bodyState = new BodyState();
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock,
-            Scenarios.Walking(1.3, Pctgrade: -15.0), 4 * 3600.0, dt: 1.0);
+            Scenarios.Walking(1.3, gradePct: -15.0), 4 * 3600.0, dt: 1.0);
         Assert.True(bodyState.EimdPct.Value > 30.0 && bodyState.EimdPct.Value < 34.0);
 
         // Above the -6% threshold nothing accrues.
         var bodyState2 = new BodyState();
         var worldClock2 = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState2, worldClock2,
-            Scenarios.Walking(1.3, Pctgrade: -5.0), 3600.0, dt: 1.0);
+            Scenarios.Walking(1.3, gradePct: -5.0), 3600.0, dt: 1.0);
         Assert.Equal(0.0, bodyState2.EimdPct.Value, precision: 9);
     }
 

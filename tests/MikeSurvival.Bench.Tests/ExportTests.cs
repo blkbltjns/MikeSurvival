@@ -10,9 +10,9 @@ namespace MikeSurvival.Bench.Tests;
 public class ExportTests
 {
     private const string TimelineHeader =
-        "| Time | Doing | km/h | Glycogen% | Ceiling% | EIMD% | " +
-        "Legs% | Legs load W/line | Arms% | Arms load W/line | " +
-        "Trunk% | Trunk load W/line | Strength% | Capped |";
+        "| Time | Doing | km/h | Glycogen% | Refill cap % | Muscle damage % | " +
+        "Legs % | Legs W of limit | Arms % | Arms W of limit | " +
+        "Back % | Back W of limit | Strength % | Held back |";
     private const string DiaryHeader =
         "| Time | Terrain | Load | Pace | Distance | Food | Legs |";
 

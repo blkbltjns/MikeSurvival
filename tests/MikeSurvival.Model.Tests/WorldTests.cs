@@ -282,7 +282,7 @@ public class WorldTests
     }
 
     [Fact]
-    public void TheFuelStoreEventLandsExactlyOnTheBonkFloor()
+    public void TheFuelStoreEventLandsExactlyOnTheOutOfFuelFloor()
     {
         // A long fast march up a steady grade: the store burns at a rate the
         // piece holds still, so the bonk floor is one division away and the
@@ -295,11 +295,11 @@ public class WorldTests
         });
         World world = Walking(Route, 2.4);
         for (int i = 0; i < 20_000
-            && !world.Events.Any(e => e.What.Contains("bonk floor")); i++)
+            && !world.Events.Any(e => e.What.Contains("runs out")); i++)
             world.Advance(Second.Create(10.0));
 
         WorldEvent OutOfFuel = world.Events
-            .First(e => e.What.Contains("bonk floor"));
+            .First(e => e.What.Contains("runs out"));
         Assert.True(OffGrid(OutOfFuel.At),
             $"the event must land between grid lines, landed at {OutOfFuel.At.Value}s");
         Assert.True(world.Body.State.GlycogenStorePct.Value
@@ -311,7 +311,7 @@ public class WorldTests
         // Past the floor the pace shuffles: the turnover is the point.
         world.Advance(Second.Create(60.0));
         Assert.True(world.CreditedSpeedMps.Value < 2.4,
-            $"the bonk must shuffle the pace, credited " +
+            $"running out of fuel must slow the pace, credited " +
             $"{world.CreditedSpeedMps.Value}");
     }
 

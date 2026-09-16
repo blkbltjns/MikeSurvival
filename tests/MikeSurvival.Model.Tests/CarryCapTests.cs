@@ -97,7 +97,7 @@ public class CarryCapTests
     }
 
     [Fact]
-    public void TheTrunkShareStaysUnderItsLineAtCarryPaces()
+    public void TheBackShareStaysUnderItsLimitAtCarryPaces()
     {
         // The trunk's 25 share of the carry's watts at the 4 km/h ask sits
         // far under the trunk's line even on a failing morning — the third
@@ -107,15 +107,15 @@ public class CarryCapTests
             StrengthLevelBackPct = StrengthPct.Pct(85.0),
             GlycogenStorePct = GlycogenPct.Pct(52.0),
         };
-        PowerW trunkShareWatts = BodyState.SplitWatts(
+        PowerW backShareWatts = BodyState.SplitWatts(
             Gait.UsedW(TestValues.Kg(20.0), TestValues.Mps(1.1), GradePct.Pct(0.0),
                 EimdPct.Pct(0.0), TerrainFraction.Fraction(1.0)),
             ActClass.HandCarry)[(int)GroupKind.Back];
-        PowerW trunkLineWatts = bodyState.GroupLimitWattsNow(
+        PowerW backLimitWatts = bodyState.GroupLimitWattsNow(
             GroupKind.Back, HourOfDay.Hours(11.0));
-        Assert.True(trunkShareWatts.Value < trunkLineWatts.Value,
-            $"the trunk's carry share {trunkShareWatts.Value:0} W meets its " +
-            $"{trunkLineWatts.Value:0} W line at the carry's own pace");
+        Assert.True(backShareWatts.Value < backLimitWatts.Value,
+            $"the back's carry share {backShareWatts.Value:0} W meets its " +
+            $"{backLimitWatts.Value:0} W limit at the carry's own pace");
     }
 
     [Fact]

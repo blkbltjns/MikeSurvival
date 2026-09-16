@@ -73,7 +73,7 @@ public class MarchDayScriptTests
     }
 
     [Fact]
-    public void TheDaysDegradeTheWayTheGoldenDaysDo()
+    public void TheDaysDegradeTheWayTheRecordedDaysDo()
     {
         // The reason the march bills its demand: on day 2 the legs' line
         // falls under the march's 505 W, the tank drains, and the pace caps

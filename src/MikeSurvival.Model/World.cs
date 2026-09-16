@@ -426,7 +426,7 @@ public sealed class World
         BodyState Body = _body.State;
         bool OutOfFuel = Body.Glycogen.OutOfFuel;
         if (OutOfFuel && !_wasOutOfFuel)
-            Note(At, "the fuel store reaches the bonk floor — the pace shuffles");
+            Note(At, "the fuel store runs out — the pace drops to a slow walk");
         _wasOutOfFuel = OutOfFuel;
         foreach (MuscleGroup Group in Body.Groups)
         {

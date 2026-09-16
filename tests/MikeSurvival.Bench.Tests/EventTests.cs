@@ -76,7 +76,7 @@ public class EventTests
         // wrestle at the floor and the crossing can repeat — a real boundary
         // cycle the log would honestly report. One clean crossing is what
         // this asserts.
-        var Executor = BenchTestBase.NewExecutor("event-bonk");
+        var Executor = BenchTestBase.NewExecutor("event-out-of-fuel");
         Executor.Execute("reset");
         Executor.Execute("pack 16");
         Executor.Execute("march 6.48");
@@ -92,7 +92,7 @@ public class EventTests
         Assert.True(Executor.Session.Body.GlycogenStorePct.Value <= 20.0);
         // And the credited pace is the shuffle, not the march asked for.
         Assert.True(Executor.Session.History[^1].SpeedKmh < 6.48 * 0.5,
-            "the bonk must shuffle the pace.");
+            "running out of fuel must slow the pace.");
     }
 
     [Fact]

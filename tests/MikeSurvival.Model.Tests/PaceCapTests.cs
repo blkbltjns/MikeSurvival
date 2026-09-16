@@ -68,7 +68,7 @@ public class PaceCapTests
     }
 
     [Fact]
-    public void ExhaustionWithoutALatchLeavesTheCapOff()
+    public void ExhaustionWithoutTheHoldLeavesThePaceFree()
     {
         // A group pushed under its release point without touching the 2% latch
         // — the manual-exhaustion path — has no cap armed: the exhaustion flag

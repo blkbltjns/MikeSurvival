@@ -252,7 +252,7 @@ public class StrengthTests
     }
 
     [Fact]
-    public void AMarchChargesTheLegsAndTheTrunk()
+    public void AMarchChargesTheLegsAndTheBack()
     {
         // Four hours with a 16 kg pack: the legs and the trunk are carrying it
         // and both should be worn down by the end. The legs' demand is 20 and
@@ -277,7 +277,7 @@ public class StrengthTests
         Assert.True(legsLost > 20.0,
             $"Four hours of marching left the legs at {legsLost:0.0} points lost.");
         Assert.True(trunkLost > 4.0,
-            $"Four hours of carrying a pack left the trunk at {trunkLost:0.0} lost.");
+            $"Four hours of carrying a pack left the back at {trunkLost:0.0} lost.");
         // The arms carried nothing and should be untouched.
         Assert.Equal(0.0, 100.0 - bodyState.StrengthLevelArmsPct.Value, 3);
     }

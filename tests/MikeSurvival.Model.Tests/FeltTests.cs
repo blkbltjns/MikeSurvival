@@ -370,7 +370,7 @@ public class FeltTests
     // --- the tank-out shuffles
 
     [Fact]
-    public void TheTankOutShufflesSpeakFeelingNotGauge()
+    public void TheTankOutLinesSpeakFeelingNotGauge()
     {
         // The bonk's line: the shuffle in the legs' own words — no fuel
         // figure, no store percent. The variants select by the state's own

@@ -17,9 +17,9 @@ public static class TimelineTable
         lines.AppendLine();
         lines.AppendLine($"**{title}**");
         lines.AppendLine();
-        lines.AppendLine("| Time | Doing | km/h | Glycogen% | Ceiling% | EIMD% | " +
-                         "Legs% | Legs load W/line | Arms% | Arms load W/line | " +
-                         "Trunk% | Trunk load W/line | Strength% | Capped |");
+        lines.AppendLine("| Time | Doing | km/h | Glycogen% | Refill cap % | Muscle damage % | " +
+                         "Legs % | Legs W of limit | Arms % | Arms W of limit | " +
+                         "Back % | Back W of limit | Strength % | Held back |");
         lines.AppendLine("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     }
 
@@ -29,7 +29,7 @@ public static class TimelineTable
     public static void Row(StringBuilder lines, string timeLabel, string doing,
         double SpeedKmh, double GlycogenPct, double CeilingPct, double EimdPct,
         double LegsPct, double LegsWatts, double ArmsPct, double ArmsWatts,
-        double TrunkPct, double TrunkWatts, double StrengthPct, int CappedCount)
+        double BackPct, double BackWatts, double StrengthPct, int cappedGroupCount)
     {
         lines.AppendLine($"| {timeLabel} | {doing} | " +
                          $"{SpeedKmh:0.0} | " +
@@ -40,10 +40,10 @@ public static class TimelineTable
                          $"{WattsAgainstLimit(LegsWatts, GroupKind.Legs)} | " +
                          $"{ArmsPct:0.0} | " +
                          $"{WattsAgainstLimit(ArmsWatts, GroupKind.Arms)} | " +
-                         $"{TrunkPct:0.0} | " +
-                         $"{WattsAgainstLimit(TrunkWatts, GroupKind.Back)} | " +
+                         $"{BackPct:0.0} | " +
+                         $"{WattsAgainstLimit(BackWatts, GroupKind.Back)} | " +
                          $"{StrengthPct:0.0} | " +
-                         $"{(CappedCount > 0 ? CappedCount.ToString() : "—")} |");
+                         $"{(cappedGroupCount > 0 ? cappedGroupCount.ToString() : "—")} |");
     }
 
     /// <summary>A group's load as its watts against its own sustainable line, with
