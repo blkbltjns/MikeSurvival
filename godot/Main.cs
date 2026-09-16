@@ -88,7 +88,7 @@ public partial class Main : Node2D
     /// <summary>The surface the dev strip is billed as: a listed surface
     /// whose factor and cap match the neutral fallback, so the strip tests
     /// grade and pace rather than terrain.</summary>
-
+    private const string SurfaceName = "road";
     private World _world = null!;
     private readonly SessionRecorder _recorder = new SessionRecorder();
     private readonly Dictionary<Key, bool> _keyWasDown = new Dictionary<Key, bool>();
