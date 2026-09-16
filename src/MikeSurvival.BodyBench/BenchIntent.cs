@@ -92,12 +92,12 @@ public sealed class BenchIntent
     /// <summary>The world facts the commands have set that are not the
     /// survivor's choice: the surface, the fuel gate, sleep, and the hour the
     /// clock has stamped.</summary>
-    public SimContext BuildContext(TodHours TodHours) => new SimContext
+    public SimContext BuildContext(HourOfDay HourOfDay) => new SimContext
     {
         SurfaceName = Surface,
         EnergyFrac = FedOn ? EnergyFrac.Frac(FedFrac) : EnergyFrac.Frac(0.0),
         Sleeping = Asleep,
-        TodHours = TodHours,
+        HourOfDay = HourOfDay,
     };
 
     /// <summary>Standing, awake.</summary>

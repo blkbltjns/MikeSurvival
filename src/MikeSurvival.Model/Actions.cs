@@ -52,5 +52,5 @@ public sealed record SimContext
     public string SurfaceName { get; init; } = "grass";
     public EnergyFrac EnergyFrac { get; init; } = EnergyFrac.Full;
     public bool Sleeping { get; init; } = false;
-    public TodHours? TodHours { get; init; } = null;
+    public HourOfDay? HourOfDay { get; init; } = null;
 }

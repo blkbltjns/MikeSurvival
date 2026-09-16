@@ -7,7 +7,7 @@ namespace MikeSurvival.Model;
 /// is the way the current activity travels (+1 toward the far end, −1 back,
 /// 0 holding still).
 ///
-/// Two clocks, deliberately: <see cref="DayHours"/> is the phase of the day
+/// Two clocks, deliberately: <see cref="HourOfDay"/> is the phase of the day
 /// (what the body's circadian term reads, and what a "wake at 06:00" means),
 /// and <see cref="ElapsedSeconds"/> is the monotonic time this world has
 /// billed. The phase wraps at midnight; the elapsed total never does, because
@@ -20,7 +20,7 @@ namespace MikeSurvival.Model;
 public sealed class WorldState
 {
     /// <summary>The phase of the day, [0, 24).</summary>
-    public TodHours DayHours { get; set; } = TodHours.Hours(6.0);
+    public HourOfDay HourOfDay { get; set; } = HourOfDay.Hours(6.0);
 
     /// <summary>Monotonic world time billed. The step grid hangs on this.</summary>
     public WorldSeconds ElapsedSeconds { get; set; } = WorldSeconds.Seconds(0.0);
@@ -40,7 +40,7 @@ public sealed class WorldState
 
     public WorldState Clone() => new()
     {
-        DayHours = DayHours,
+        HourOfDay = HourOfDay,
         ElapsedSeconds = ElapsedSeconds,
         PositionMeters = PositionMeters,
         OdometerMeters = OdometerMeters,
@@ -52,7 +52,7 @@ public sealed class WorldState
     public System.Collections.Generic.Dictionary<string, object> ToDictionary()
         => new()
         {
-            ["DayHours"] = DayHours.Hours(),
+            ["DayHours"] = HourOfDay.Hours(),
             ["ElapsedSeconds"] = ElapsedSeconds.Seconds(),
             ["PositionMeters"] = PositionMeters.Meters(),
             ["OdometerMeters"] = OdometerMeters.Meters(),
@@ -66,7 +66,7 @@ public sealed class WorldState
         System.Collections.Generic.Dictionary<string, object> d)
         => new()
         {
-            DayHours = TodHours.Hours(Number(d["DayHours"])),
+            HourOfDay = HourOfDay.Hours(Number(d["DayHours"])),
             ElapsedSeconds = WorldSeconds.Seconds(Number(d["ElapsedSeconds"])),
             PositionMeters = Meter.Meters(Number(d["PositionMeters"])),
             OdometerMeters = Meter.Meters(Number(d["OdometerMeters"])),
@@ -105,7 +105,7 @@ internal sealed class PieceRates
     public PctPerHour StoreBurnPctPerHour { get; init; } = PctPerHour.Zero;
 
     /// <summary>Whether the store already sits at the bonk floor.</summary>
-    public bool Bonked { get; init; }
+    public bool OutOfFuel { get; init; }
 }
 
 /// <summary>
@@ -143,7 +143,7 @@ public sealed class World
     private Activity _current;
     private SpeedMps _creditedSpeed = SpeedMps.Zero;
     private PieceRates _rates = new();
-    private bool _wasBonked;
+    private bool _wasOutOfFuel;
     private readonly bool[] _wasExhausted = new bool[3];
     private string _refusalReason = "";
     private int _stretchUnderfoot;
@@ -162,7 +162,7 @@ public sealed class World
     /// 06:00 — what a test or the dev walk starts from.</summary>
     public World(Route Route)
         : this(Route, new BodyState(), new WorldState(),
-            new WorldClock(TodHours.Hours(6.0)))
+            new WorldClock(HourOfDay.Hours(6.0)))
     {
     }
 
@@ -221,7 +221,7 @@ public sealed class World
         WorldHours Elapsed = Clock.Advance(RealSeconds, _current.Sleeping);
         // The state carries the phase with it, so a world saved and restored
         // knows what time it is without its clock.
-        State.DayHours = Clock.DayHours;
+        State.HourOfDay = Clock.HourOfDay;
         State.PendingSeconds += Elapsed.ToWorldSeconds();
         Bill();
     }
@@ -273,7 +273,7 @@ public sealed class World
     {
         WorldSeconds StepStart = State.ElapsedSeconds;
         WorldSeconds PendingAfter = State.PendingSeconds - Step;
-        TodHours Phase = PhaseAt(PendingAfter);
+        HourOfDay Phase = PhaseAt(PendingAfter);
         WorldHours Hours = Step.ToHours();
         string Surface = Route.SurfaceAt(State.PositionMeters);
         GradePct Grade = Route.GradeFacing(State.PositionMeters, State.Direction);
@@ -330,7 +330,7 @@ public sealed class World
     /// <summary>The act the current activity bills, lowered onto the body's
     /// own act records: a walk or a one-hand carry moving, a stand or the
     /// sustained hold standing still.</summary>
-    private PerformResult PerformAct(string Surface, TodHours Phase, GradePct Grade,
+    private PerformResult PerformAct(string Surface, HourOfDay Phase, GradePct Grade,
         WorldHours Hours)
     {
         SimContext Ctx = Context(Surface, Phase);
@@ -348,14 +348,14 @@ public sealed class World
             : _body.Perform(new Stand(), Ctx, Hours);
     }
 
-    private SimContext Context(string Surface, TodHours Phase) => new()
+    private SimContext Context(string Surface, HourOfDay Phase) => new()
     {
         // Fuel availability is the intake system's to supply; until it exists
         // the body is fed, which is what the dev walk has always assumed.
         EnergyFrac = EnergyFrac.Full,
         SurfaceName = Surface,
         Sleeping = _current.Sleeping,
-        TodHours = Phase,
+        HourOfDay = Phase,
     };
 
     // --- events
@@ -394,9 +394,9 @@ public sealed class World
         // next step is what turns the state over, so the event drops out and
         // the grid step stands.
         BodyState Body = _body.State;
-        if (!_rates.Bonked && _rates.StoreBurnPctPerHour > PctPerHour.Zero)
+        if (!_rates.OutOfFuel && _rates.StoreBurnPctPerHour > PctPerHour.Zero)
         {
-            GlycogenPct Gap = Body.GlycogenStorePct - Energy.BonkFloorPct;
+            GlycogenPct Gap = Body.GlycogenStorePct - Energy.OutOfFuelFloorPct;
             if (Gap > GlycogenPct.Zero)
             {
                 WorldHours ToFloor = Gap / _rates.StoreBurnPctPerHour;
@@ -424,10 +424,10 @@ public sealed class World
     private void NoteThresholds(WorldSeconds At)
     {
         BodyState Body = _body.State;
-        bool Bonked = Body.Glycogen.Bonked;
-        if (Bonked && !_wasBonked)
+        bool OutOfFuel = Body.Glycogen.OutOfFuel;
+        if (OutOfFuel && !_wasOutOfFuel)
             Note(At, "the fuel store reaches the bonk floor — the pace shuffles");
-        _wasBonked = Bonked;
+        _wasOutOfFuel = OutOfFuel;
         foreach (MuscleGroup Group in Body.Groups)
         {
             int Index = (int)Group.Kind;
@@ -483,15 +483,15 @@ public sealed class World
     private void RefreshRates(SpeedMps PaceMps, PowerW EffortWatts, bool Carrying)
     {
         BodyState State = _body.State;
-        bool Bonked = State.Glycogen.Bonked;
+        bool OutOfFuel = State.Glycogen.OutOfFuel;
         ActClass Class = Carrying && PaceMps > SpeedMps.Zero
             ? ActClass.HandCarry : ActClass.Locomotion;
         PowerW[] Watts = BodyState.SplitWatts(EffortWatts, Class);
         var Drain = new PctPerHour[3];
         foreach (MuscleGroup Group in State.Groups)
         {
-            PowerW Line = State.GroupLineWattsNow(Group.Kind, Clock.DayHours);
-            PowerW Surplus = Bonked ? PowerW.Zero : Watts[(int)Group.Kind] - Line;
+            PowerW Line = State.GroupLimitWattsNow(Group.Kind, Clock.HourOfDay);
+            PowerW Surplus = OutOfFuel ? PowerW.Zero : Watts[(int)Group.Kind] - Line;
             Drain[(int)Group.Kind] = Surplus > PowerW.Zero
                 ? Group.ReserveDrainPerHour(Surplus)
                 : PctPerHour.Zero;
@@ -503,7 +503,7 @@ public sealed class World
             DrainPctPerHour = Drain,
             StoreBurnPctPerHour = PaceMps > SpeedMps.Zero
                 ? State.Glycogen.BurnPerHour(EffortWatts) : PctPerHour.Zero,
-            Bonked = Bonked,
+            OutOfFuel = OutOfFuel,
         };
     }
 
@@ -578,7 +578,7 @@ public sealed class World
 
     /// <summary>The phase of the day at the read instant: what the clock says
     /// now, including time not yet billed.</summary>
-    public TodHours DayHours => Clock.DayHours;
+    public HourOfDay HourOfDay => Clock.HourOfDay;
 
     /// <summary>How long until the next event, as the world solves it now:
     /// what the HUD counts down and what a test reads to see the event set.</summary>
@@ -604,11 +604,11 @@ public sealed class World
     /// <summary>The phase of the day at the billed instant: the clock's phase
     /// now, less the time still pending. This is the phase an activity opens
     /// on, and the phase a step ends at.</summary>
-    internal TodHours BilledPhase => PhaseAt(State.PendingSeconds);
+    internal HourOfDay BilledPhase => PhaseAt(State.PendingSeconds);
 
     /// <summary>The phase of the day at a billed instant: the clock's phase
     /// now, less the time still pending after that instant. The phase wraps at
     /// midnight; comparisons round, so dust never decides an event.</summary>
-    private TodHours PhaseAt(WorldSeconds PendingAfter)
-        => Clock.DayHours.HoursLater(-PendingAfter.ToHours());
+    private HourOfDay PhaseAt(WorldSeconds PendingAfter)
+        => Clock.HourOfDay.HoursLater(-PendingAfter.ToHours());
 }

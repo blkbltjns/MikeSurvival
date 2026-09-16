@@ -40,7 +40,7 @@ public static class PlayLoop
                     Console.ReadKey(true);
                     Session.CloseOpenRow();
                     Report.Lines.Add(
-                        $"stopped at {PlainWords.LabelHours(Session.Clock.DayHours)} " +
+                        $"stopped at {PlainWords.LabelHours(Session.Clock.HourOfDay)} " +
                         $"— {Session.DistanceKmTotal:0.0} km so far.");
                     return Report;
                 }

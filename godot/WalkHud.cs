@@ -182,7 +182,7 @@ public partial class WalkHud : CanvasLayer
         _refusalLabel.Text = readout.RefusalReason;
         _refusalLabel.Visible = readout.RefusalReason.Length > 0;
 
-        _bonkLabel.Visible = readout.Bonked;
+        _bonkLabel.Visible = readout.OutOfFuel;
     }
 
     /// <summary>Display-only easing: an exponential approach with

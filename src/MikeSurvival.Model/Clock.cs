@@ -18,11 +18,11 @@ public sealed class WorldClock
     internal const double FactorSleepDilation = 20.0;
 
     /// <summary>The in-world hour [0, 24).</summary>
-    public TodHours DayHours { get; set; } = TodHours.Hours(6.0);
+    public HourOfDay HourOfDay { get; set; } = HourOfDay.Hours(6.0);
 
-    public WorldClock(TodHours DayHour)
+    public WorldClock(HourOfDay DayHour)
     {
-        DayHours = DayHour;
+        HourOfDay = DayHour;
     }
 
     /// <summary>
@@ -35,7 +35,7 @@ public sealed class WorldClock
         Fraction FactorDilation = Fraction.Of(sleeping ? FactorSleepDilation : 1.0);
         WorldHours ElapsedHours = WorldHours.Hours(
             realSeconds.Seconds() * FactorDilation / Fraction.Of(3600.0));
-        DayHours = DayHours.HoursLater(ElapsedHours);
+        HourOfDay = HourOfDay.HoursLater(ElapsedHours);
         return ElapsedHours;
     }
 

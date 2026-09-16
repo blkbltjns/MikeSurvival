@@ -310,7 +310,7 @@ public partial class Main : Node2D
         // on their own condition, and a movement key takes them back.
         if (JustPressed(Key.Z))
         {
-            GiveIntent(new SleepingUntil(_world.DayHours.HoursLater(WorldHours.Hours(8.0)),
+            GiveIntent(new SleepingUntil(_world.HourOfDay.HoursLater(WorldHours.Hours(8.0)),
                 LoadKg.From(Kilogram.Create(_carrying ? CarryKg : 0.0))));
         }
         if (JustPressed(Key.R))

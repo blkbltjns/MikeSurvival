@@ -439,42 +439,42 @@ public readonly struct WorldMinutes : IEquatable<WorldMinutes>, IFormattable
 
 /// <summary>The in-world hour of day [0, 24) — a clock phase, not a duration.</summary>
 [Unit]
-public readonly struct TodHours : IEquatable<TodHours>, IFormattable
+public readonly struct HourOfDay : IEquatable<HourOfDay>, IFormattable
 {
     internal double Value { get; }
-    private TodHours(double value) => Value = value;
-    internal static TodHours FromRaw(double value) => new(value);
+    private HourOfDay(double value) => Value = value;
+    internal static HourOfDay FromRaw(double value) => new(value);
     /// <summary>This hour of day as a number of hours past midnight.</summary>
     public Fraction Hours() => Fraction.Of(Value);
 
     /// <summary>This type built from a figure in its own unit: what a
     /// law builds its answer with.</summary>
-    public static TodHours Hours(Fraction number) => Hours(number.Value);
+    public static HourOfDay Hours(Fraction number) => Hours(number.Value);
 
     /// <summary>How far one hour of day is from another, along the day -
     /// the clock's own difference, a stretch of world time.</summary>
-    public static WorldHours operator -(TodHours a, TodHours b) => WorldHours.FromRaw(a.Value - b.Value);
-    public static TodHours Hours(double hours) => new(System.Double.IsNaN(hours) || R(hours) < 0.0 || R(hours) > 24.0
+    public static WorldHours operator -(HourOfDay a, HourOfDay b) => WorldHours.FromRaw(a.Value - b.Value);
+    public static HourOfDay Hours(double hours) => new(System.Double.IsNaN(hours) || R(hours) < 0.0 || R(hours) > 24.0
         ? throw new System.ArgumentOutOfRangeException(nameof(hours), "an hour of day is within [0, 24].")
         : hours);
 
     /// <summary>This hour moved on by a stretch of world time, wrapping at
     /// midnight: the clock's own arithmetic, the phase never leaving [0, 24).</summary>
-    public TodHours HoursLater(WorldHours later)
+    public HourOfDay HoursLater(WorldHours later)
     {
         double Moved = (Value + later.Value) % 24.0;
         return new(Moved < 0.0 ? Moved + 24.0 : Moved);
     }
 
     private static double R(double v) => System.Math.Round(v, 9);
-    public static bool operator ==(TodHours a, TodHours b) => R(a.Value) == R(b.Value);
-    public static bool operator !=(TodHours a, TodHours b) => R(a.Value) != R(b.Value);
-    public static bool operator <(TodHours a, TodHours b) => R(a.Value) < R(b.Value);
-    public static bool operator >(TodHours a, TodHours b) => R(a.Value) > R(b.Value);
-    public static bool operator <=(TodHours a, TodHours b) => R(a.Value) <= R(b.Value);
-    public static bool operator >=(TodHours a, TodHours b) => R(a.Value) >= R(b.Value);
-    public bool Equals(TodHours other) => this == other;
-    public override bool Equals(object? o) => o is TodHours t && this == t;
+    public static bool operator ==(HourOfDay a, HourOfDay b) => R(a.Value) == R(b.Value);
+    public static bool operator !=(HourOfDay a, HourOfDay b) => R(a.Value) != R(b.Value);
+    public static bool operator <(HourOfDay a, HourOfDay b) => R(a.Value) < R(b.Value);
+    public static bool operator >(HourOfDay a, HourOfDay b) => R(a.Value) > R(b.Value);
+    public static bool operator <=(HourOfDay a, HourOfDay b) => R(a.Value) <= R(b.Value);
+    public static bool operator >=(HourOfDay a, HourOfDay b) => R(a.Value) >= R(b.Value);
+    public bool Equals(HourOfDay other) => this == other;
+    public override bool Equals(object? o) => o is HourOfDay t && this == t;
     public override int GetHashCode() => R(Value).GetHashCode();
     /// <summary>The figure in the caller's own format, so a message can
     /// print a quantity without reaching inside it.</summary>

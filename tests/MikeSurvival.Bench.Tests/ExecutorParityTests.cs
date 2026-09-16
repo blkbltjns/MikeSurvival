@@ -28,7 +28,7 @@ public class ExecutorParityTests
         Assert.InRange(Executor.Session.Body.StrengthLegsPct.Value, 70.1, 70.7);
         Assert.InRange(Executor.Session.Body.GlycogenStorePct.Value, 33.3, 33.9);
         Assert.Equal("10:00",
-            PlainWords.LabelHours(Executor.Session.Clock.DayHours));
+            PlainWords.LabelHours(Executor.Session.Clock.HourOfDay));
         Assert.InRange(Executor.Session.DistanceKmTotal, 25.9, 25.95);
     }
 
@@ -40,7 +40,7 @@ public class ExecutorParityTests
         // the same state to within floating-point noise.
         var DirectBody = new BodyState();
         var DirectRunner = new Body(DirectBody);
-        var DirectClock = new WorldClock(TodHours.Hours(6.0));
+        var DirectClock = new WorldClock(HourOfDay.Hours(6.0));
         for (int Tick = 0; Tick < 240; Tick++)
         {
             var Inputs = new SimInputs
@@ -55,10 +55,10 @@ public class ExecutorParityTests
                         GroupKind.Legs),
                     DemandPct.Zero,
                     Demand.Billed(ActKind.LoadedCarriage,
-                        GroupKind.Trunk)),
+                        GroupKind.Back)),
             };
             WorldHours ElapsedHours = DirectClock.Advance(Second.Create(60.0));
-            Inputs.TodHours = DirectClock.DayHours;
+            Inputs.HourOfDay = DirectClock.HourOfDay;
             DirectRunner.TakeStep(Inputs, ElapsedHours);
         }
 
@@ -75,9 +75,9 @@ public class ExecutorParityTests
             Executor.Session.Body.GlycogenStorePct.Value, 6);
         Assert.Equal(DirectBody.ReserveLegsPct.Value,
             Executor.Session.Body.ReserveLegsPct.Value, 6);
-        Assert.Equal(DirectBody.ReserveTrunkPct.Value,
-            Executor.Session.Body.ReserveTrunkPct.Value, 6);
-        Assert.Equal(DirectClock.DayHours.Value, Executor.Session.Clock.DayHours.Value, 9);
+        Assert.Equal(DirectBody.ReserveBackPct.Value,
+            Executor.Session.Body.ReserveBackPct.Value, 6);
+        Assert.Equal(DirectClock.HourOfDay.Value, Executor.Session.Clock.HourOfDay.Value, 9);
     }
 
     [Fact]

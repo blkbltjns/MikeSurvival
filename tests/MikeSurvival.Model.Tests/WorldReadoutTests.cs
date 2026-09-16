@@ -46,7 +46,7 @@ public class WorldReadoutTests
         Assert.Equal(world.ElevationMeters.Value, readout.ElevationMeters, 6);
         Assert.Equal(world.SurfaceName, readout.SurfaceName);
         Assert.Equal(world.CreditedSpeedMps.Value * 3.6, readout.SpeedKph, 6);
-        Assert.Equal(world.DayHours.Value, ParseClock(readout.ClockTime), 6);
+        Assert.Equal(world.HourOfDay.Value, ParseClock(readout.ClockTime), 6);
         Assert.Equal(world.Body.State.GlycogenStorePct.Value,
             readout.GlycogenPct, 6);
         Assert.Equal(world.Body.State.ReserveLegsPct.Value, readout.LegsPct, 6);
@@ -130,7 +130,7 @@ public class WorldReadoutTests
             Body.StrengthPoolPctOf(GroupKind.Legs, Pool, DosePct.Zero);
         Body.StrengthPctOf(GroupKind.Legs, StrengthPct.Pct(0.0));
         var world = new World(Steep, Body, new WorldState(),
-            new WorldClock(TodHours.Hours(6.0)));
+            new WorldClock(HourOfDay.Hours(6.0)));
         world.SetIntent(new Locomotion(TestValues.Mps(1.4), 1, LoadKg.Zero));
 
         world.Advance(Second.Create(180.0));

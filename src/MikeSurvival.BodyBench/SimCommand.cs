@@ -6,7 +6,7 @@ public enum BenchGroup
 {
     Legs,
     Arms,
-    Trunk,
+    Back,
 }
 
 /// <summary>What a sleep command means: a duration, or the stretch to a named
@@ -17,7 +17,7 @@ public abstract record SleepSpec
     public sealed record ForHours(double Hours) : SleepSpec;
 
     /// <summary>Sleep until the world clock reads this hour.</summary>
-    public sealed record UntilHour(double DayHours) : SleepSpec;
+    public sealed record UntilHour(double HourOfDay) : SleepSpec;
 }
 
 /// <summary>What a can command asks: the march, the carry, or the jump.</summary>
@@ -90,7 +90,7 @@ public abstract record SimCommand
     public sealed record Fed(bool On, double? Frac = null) : SimCommand;
 
     /// <summary>Move the clock's hour only — state untouched.</summary>
-    public sealed record Clock(double DayHours) : SimCommand;
+    public sealed record Clock(double HourOfDay) : SimCommand;
 
     /// <summary>Fast-forward a duration of world time.</summary>
     public sealed record FastForward(double Hours) : SimCommand;

@@ -282,20 +282,20 @@ public sealed class Executor
         double Hours = S.Spec switch
         {
             SleepSpec.ForHours H => H.Hours,
-            SleepSpec.UntilHour U => (U.DayHours - Session.Clock.DayHours.Value
+            SleepSpec.UntilHour U => (U.HourOfDay - Session.Clock.HourOfDay.Value
                 + 24.0) % 24.0,
             _ => 0.0,
         };
         if (Hours < 1e-9)
             return Err(Formatted(
-                $"it is {PlainWords.LabelHours(Session.Clock.DayHours)} — " +
+                $"it is {PlainWords.LabelHours(Session.Clock.HourOfDay)} — " +
                 "sleeping until then would sleep zero. Give a duration, " +
                 "like sleep 8h."));
         AdvanceResult Advanced = Session.Advance(Hours, Asleep: true);
         var Report = new Report { Lines = Advanced.Lines };
         Report.Lines.Add(Formatted(
             $"slept {Hours:0.#} h to " +
-            $"{PlainWords.LabelHours(Session.Clock.DayHours)}."));
+            $"{PlainWords.LabelHours(Session.Clock.HourOfDay)}."));
         return Report;
     }
 
@@ -315,11 +315,11 @@ public sealed class Executor
 
     private Report CmdClock(SimCommand.Clock C)
     {
-        Session.Clock.DayHours = TodHours.Hours(C.DayHours);
+        Session.Clock.HourOfDay = HourOfDay.Hours(C.HourOfDay);
         return new Report
         {
             Lines = { Formatted(
-                $"Clock set to {PlainWords.LabelHours(TodHours.Hours(C.DayHours))}. The " +
+                $"Clock set to {PlainWords.LabelHours(HourOfDay.Hours(C.HourOfDay))}. The " +
                 "body's state is whatever its history made it — moving the " +
                 "clock does not restore anything; it only changes the hour " +
                 "(and the circadian phase).") },
@@ -332,7 +332,7 @@ public sealed class Executor
         var Report = new Report { Lines = Advanced.Lines };
         Report.Lines.Add(Formatted(
             $"advanced {SpanText(F.Hours)} to " +
-            $"{PlainWords.LabelHours(Session.Clock.DayHours)} — " +
+            $"{PlainWords.LabelHours(Session.Clock.HourOfDay)} — " +
             $"{Advanced.DistanceKm:0.00} km."));
         return Report;
     }
@@ -344,7 +344,7 @@ public sealed class Executor
         var Report = new Report { Lines = Advanced.Lines };
         Report.Lines.Add(Formatted(
             $"{S.Count} tick{(S.Count == 1 ? "" : "s")} to " +
-            $"{PlainWords.LabelHours(Session.Clock.DayHours)} — " +
+            $"{PlainWords.LabelHours(Session.Clock.HourOfDay)} — " +
             $"{Advanced.DistanceKm:0.00} km."));
         return Report;
     }
@@ -554,7 +554,7 @@ public sealed class Executor
         {
             Lines = { Formatted(
                 $"snap {S.Name} taken — {Fields.Count} fields, at " +
-                $"{PlainWords.LabelHours(Session.Clock.DayHours)} {Session.DayLabel}. " +
+                $"{PlainWords.LabelHours(Session.Clock.HourOfDay)} {Session.DayLabel}. " +
                 $"Written to {Path}") },
             Path = Path,
         };
@@ -570,7 +570,7 @@ public sealed class Executor
         {
             Lines = { Formatted(
                 $"loaded {L.Name} — back at " +
-                $"{PlainWords.LabelHours(Session.Clock.DayHours)} " +
+                $"{PlainWords.LabelHours(Session.Clock.HourOfDay)} " +
                 $"{Session.DayLabel}.") },
         };
     }
@@ -907,7 +907,7 @@ public sealed class Executor
         => Group switch
         {
             BenchGroup.Arms => "arms",
-            BenchGroup.Trunk => "trunk",
+            BenchGroup.Back => "trunk",
             _ => "legs",
         };
 
@@ -915,7 +915,7 @@ public sealed class Executor
         => Group switch
         {
             BenchGroup.Arms => GroupKind.Arms,
-            BenchGroup.Trunk => GroupKind.Trunk,
+            BenchGroup.Back => GroupKind.Back,
             _ => GroupKind.Legs,
         };
 

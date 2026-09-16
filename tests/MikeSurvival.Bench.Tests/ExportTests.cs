@@ -80,14 +80,14 @@ public class ExportTests
         var Before = string.Join(";",
             Executor.Session.Body.ToDictionary()
                 .Select(P => $"{P.Key}={P.Value}"));
-        double ClockBefore = Executor.Session.Clock.DayHours.Value;
+        double ClockBefore = Executor.Session.Clock.HourOfDay.Value;
         Report Noted = Executor.Execute("note water stop at the spring");
         Assert.False(Noted.Error);
         var After = string.Join(";",
             Executor.Session.Body.ToDictionary()
                 .Select(P => $"{P.Key}={P.Value}"));
         Assert.Equal(Before, After);
-        Assert.Equal(ClockBefore, Executor.Session.Clock.DayHours.Value, 9);
+        Assert.Equal(ClockBefore, Executor.Session.Clock.HourOfDay.Value, 9);
 
         Executor.Execute("ff 30m");
         Executor.Execute("export diary noted");

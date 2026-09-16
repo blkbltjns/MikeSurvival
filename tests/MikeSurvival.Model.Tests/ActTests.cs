@@ -90,10 +90,10 @@ public class ActTests
         Assert.Equal(21.0, Demand.Of(ActKind.PushCart, GroupKind.Arms).Value, 6);
         Assert.Equal(0.0, Demand.Of(ActKind.PushCart, GroupKind.Legs).Value, 6);
         Assert.Equal(16.0, Demand.Of(ActKind.LoadedCarriage,
-            GroupKind.Trunk).Value, 6);
+            GroupKind.Back).Value, 6);
         Assert.Equal(50.0, Demand.Of(ActKind.Strike, GroupKind.Legs).Value, 6);
         Assert.Equal(60.0, Demand.Of(ActKind.Strike, GroupKind.Arms).Value, 6);
-        Assert.Equal(50.0, Demand.Of(ActKind.Strike, GroupKind.Trunk).Value, 6);
+        Assert.Equal(50.0, Demand.Of(ActKind.Strike, GroupKind.Back).Value, 6);
     }
 
     [Fact]
@@ -109,7 +109,7 @@ public class ActTests
         Assert.Equal(20.0, Demand.Billed(ActKind.LoadedMarch,
             GroupKind.Legs).Value, 6);
         Assert.Equal(16.0, Demand.Billed(ActKind.LoadedCarriage,
-            GroupKind.Trunk).Value, 6);
+            GroupKind.Back).Value, 6);
         Assert.Equal(60.0, Demand.Billed(ActKind.Strike,
             GroupKind.Arms).Value, 6);
         Assert.Equal(18.0, Demand.Billed(ActKind.OneHandCarry,
@@ -123,7 +123,7 @@ public class ActTests
         // grip a few points, not the whole arm. Billed at the cycle fraction the
         // arms lose about 5 points; billed at the peak they would lose 30.
         var bodyState = new BodyState();
-        var worldClock = new WorldClock(TodHours.Hours(12.0));
+        var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock,
             (secElapsed, clock) => new SimInputs
             {
@@ -194,7 +194,7 @@ public class ActTests
         {
             StrengthArmsPct = StrengthPct.Pct(55.0),
             ReserveLegsPct = ReservePct.Pct(1.5),
-            ReserveTrunkPct = ReservePct.Pct(1.5),
+            ReserveBackPct = ReservePct.Pct(1.5),
         };
         Assert.Equal(0.494, coupled.CouplingPenaltyFrac(GroupKind.Arms).Value, 6);
         Assert.False(coupled.CanPerformAct(ActKind.OneHandCarry));
@@ -231,7 +231,7 @@ public class ActTests
             StrengthLegsPct = StrengthPct.Pct(90.0),
         };
         string arms = bodyState.FeltLineOf(GroupKind.Arms);
-        string trunk = bodyState.FeltLineOf(GroupKind.Trunk);
+        string trunk = bodyState.FeltLineOf(GroupKind.Back);
         string legs = bodyState.FeltLineOf(GroupKind.Legs);
 
         Assert.Contains("grip", arms);

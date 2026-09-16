@@ -176,7 +176,7 @@ public class WorldTests
             _ = world.ElevationMeters;
             _ = world.SurfaceName;
             _ = world.DistanceToRouteEndMeters;
-            _ = world.DayHours;
+            _ = world.HourOfDay;
             _ = world.LastTick;
             _ = world.AtRouteEnd;
             _ = world.CreditedSpeedMps;
@@ -239,10 +239,10 @@ public class WorldTests
     [Fact]
     public void SleepDilatesRealTimeAndWakesOnTheHourExactly()
     {
-        var State = new WorldState { DayHours = TodHours.Hours(23.0) };
+        var State = new WorldState { HourOfDay = HourOfDay.Hours(23.0) };
         var world = new World(Flat(1_000.0), new BodyState(), State,
-            new WorldClock(TodHours.Hours(23.0)));
-        world.SetIntent(new SleepingUntil(TodHours.Hours(6.0), LoadKg.Zero));
+            new WorldClock(HourOfDay.Hours(23.0)));
+        world.SetIntent(new SleepingUntil(HourOfDay.Hours(6.0), LoadKg.Zero));
 
         // Asleep, one real minute is twenty world minutes.
         world.Advance(Second.Create(60.0));
@@ -254,8 +254,8 @@ public class WorldTests
             world.Advance(Second.Create(60.0));
 
         Assert.Contains(world.Events, e => e.What == "asleep until 06:00 is over");
-        Assert.Equal(6.0, world.DayHours.Value, 6);
-        Assert.Equal(6.0, world.State.DayHours.Value, 6);
+        Assert.Equal(6.0, world.HourOfDay.Value, 6);
+        Assert.Equal(6.0, world.State.HourOfDay.Value, 6);
         Assert.Equal(7.0 * 3_600.0, world.State.ElapsedSeconds.Value, 6);
         Assert.Equal("standing", world.CurrentActivity.Describe());
     }
@@ -298,15 +298,15 @@ public class WorldTests
             && !world.Events.Any(e => e.What.Contains("bonk floor")); i++)
             world.Advance(Second.Create(10.0));
 
-        WorldEvent Bonked = world.Events
+        WorldEvent OutOfFuel = world.Events
             .First(e => e.What.Contains("bonk floor"));
-        Assert.True(OffGrid(Bonked.At),
-            $"the event must land between grid lines, landed at {Bonked.At.Value}s");
+        Assert.True(OffGrid(OutOfFuel.At),
+            $"the event must land between grid lines, landed at {OutOfFuel.At.Value}s");
         Assert.True(world.Body.State.GlycogenStorePct.Value
-                <= Energy.BonkFloorPct.Value + 0.05,
+                <= Energy.OutOfFuelFloorPct.Value + 0.05,
             $"the store must be at the floor, not past it: " +
             $"{world.Body.State.GlycogenStorePct.Value:0.000} against " +
-            $"{Energy.BonkFloorPct.Value:0.0}");
+            $"{Energy.OutOfFuelFloorPct.Value:0.0}");
 
         // Past the floor the pace shuffles: the turnover is the point.
         world.Advance(Second.Create(60.0));
@@ -374,6 +374,6 @@ public class WorldTests
         "{4:0.000000000}|{5:0.000000000}|{6:0.000000000}|{7:0.000000000}",
         world.State.ElapsedSeconds.Value, world.State.PendingSeconds.Value,
         world.State.PositionMeters.Value, world.State.OdometerMeters.Value,
-        world.State.DayHours.Value, world.Body.State.GlycogenStorePct.Value,
+        world.State.HourOfDay.Value, world.Body.State.GlycogenStorePct.Value,
         world.Body.State.ReserveLegsPct.Value, world.Body.State.EimdPct.Value);
 }

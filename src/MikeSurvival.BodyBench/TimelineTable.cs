@@ -41,7 +41,7 @@ public static class TimelineTable
                          $"{ArmsPct:0.0} | " +
                          $"{WattsAgainstLine(ArmsWatts, GroupKind.Arms)} | " +
                          $"{TrunkPct:0.0} | " +
-                         $"{WattsAgainstLine(TrunkWatts, GroupKind.Trunk)} | " +
+                         $"{WattsAgainstLine(TrunkWatts, GroupKind.Back)} | " +
                          $"{StrengthPct:0.0} | " +
                          $"{(CappedCount > 0 ? CappedCount.ToString() : "—")} |");
     }
@@ -50,7 +50,7 @@ public static class TimelineTable
     /// the line marked when the group is drawing on its tank.</summary>
     public static string WattsAgainstLine(double Watts, GroupKind Group)
     {
-        double LineWatts = Energy.GroupLineWatts[Group].Value;
+        double LineWatts = Energy.GroupLimitWatts[Group].Value;
         string Mark = Watts > LineWatts ? "!" : "";
         return $"{Watts:0}/{LineWatts:0}{Mark}";
     }

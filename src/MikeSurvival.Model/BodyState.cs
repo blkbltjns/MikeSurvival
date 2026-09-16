@@ -28,7 +28,7 @@ public sealed class BodyState
     /// state and the intra-group transitions over it.</summary>
     internal MuscleGroup Legs { get; }
     internal MuscleGroup Arms { get; }
-    internal MuscleGroup Trunk { get; }
+    internal MuscleGroup Back { get; }
 
     /// <summary>The shared fuel store: its own subsystem object, whole-body
     /// by nature. It owns the store percent and the burn and refuel
@@ -42,16 +42,16 @@ public sealed class BodyState
     {
         Legs = new MuscleGroup(GroupKind.Legs);
         Arms = new MuscleGroup(GroupKind.Arms);
-        Trunk = new MuscleGroup(GroupKind.Trunk);
+        Back = new MuscleGroup(GroupKind.Back);
         Groups = new System.Collections.ObjectModel.ReadOnlyCollection<MuscleGroup>(
-            new[] { Legs, Arms, Trunk });
+            new[] { Legs, Arms, Back });
     }
 
     /// <summary>The group object a group kind names.</summary>
     internal MuscleGroup GroupFor(GroupKind Group) => Group switch
     {
         GroupKind.Arms => Arms,
-        GroupKind.Trunk => Trunk,
+        GroupKind.Back => Back,
         _ => Legs,
     };
 
@@ -61,7 +61,7 @@ public sealed class BodyState
     {
         GroupKind.Legs,
         GroupKind.Arms,
-        GroupKind.Trunk,
+        GroupKind.Back,
     };
 
     // --- per-group reads and construct-time writes, through the groups
@@ -88,10 +88,10 @@ public sealed class BodyState
         get => Arms.ReservePct;
         set => Arms.ReservePct = value;
     }
-    internal ReservePct ReserveTrunkPct
+    internal ReservePct ReserveBackPct
     {
-        get => Trunk.ReservePct;
-        set => Trunk.ReservePct = value;
+        get => Back.ReservePct;
+        set => Back.ReservePct = value;
     }
 
     internal ReservePct ReserveRefillFastLegsPct
@@ -114,15 +114,15 @@ public sealed class BodyState
         get => Arms.RefillSlowPct;
         set => Arms.RefillSlowPct = value;
     }
-    internal ReservePct ReserveRefillFastTrunkPct
+    internal ReservePct ReserveRefillFastBackPct
     {
-        get => Trunk.RefillFastPct;
-        set => Trunk.RefillFastPct = value;
+        get => Back.RefillFastPct;
+        set => Back.RefillFastPct = value;
     }
-    internal ReservePct ReserveRefillSlowTrunkPct
+    internal ReservePct ReserveRefillSlowBackPct
     {
-        get => Trunk.RefillSlowPct;
-        set => Trunk.RefillSlowPct = value;
+        get => Back.RefillSlowPct;
+        set => Back.RefillSlowPct = value;
     }
 
     /// <summary>The three tanks as one figure: their mean. Writing it sets all
@@ -132,7 +132,7 @@ public sealed class BodyState
         get
         {
             Fraction SumPct = Legs.ReservePct.Percent() + Arms.ReservePct.Percent()
-                + Trunk.ReservePct.Percent();
+                + Back.ReservePct.Percent();
             return ReservePct.Pct(SumPct / Fraction.Of(GroupCount));
         }
         set
@@ -157,14 +157,14 @@ public sealed class BodyState
         get => Arms.Exhausted;
         set => Arms.Exhausted = value;
     }
-    internal bool ExhaustedTrunk
+    internal bool ExhaustedBack
     {
-        get => Trunk.Exhausted;
-        set => Trunk.Exhausted = value;
+        get => Back.Exhausted;
+        set => Back.Exhausted = value;
     }
     internal bool Exhausted
     {
-        get => Legs.Exhausted || Arms.Exhausted || Trunk.Exhausted;
+        get => Legs.Exhausted || Arms.Exhausted || Back.Exhausted;
         set
         {
             for (int i = 0; i < GroupCount; i++) Groups[i].Exhausted = value;
@@ -226,8 +226,8 @@ public sealed class BodyState
     }
     internal StrengthPct StrengthTrunkPct
     {
-        get => Trunk.StrengthPct;
-        set => Trunk.SetStrengthPct(value);
+        get => Back.StrengthPct;
+        set => Back.SetStrengthPct(value);
     }
 
     // --- cross-group coupling
@@ -401,7 +401,7 @@ public sealed class BodyState
     /// away that the acting group's own state would still allow.</summary>
     internal bool CanPerformAct(ActKind Act)
     {
-        GroupKind Group = Demand.LeadGroupOf(Act);
+        GroupKind Group = Demand.CarryingGroupOf(Act);
         return CanPerformDemandPct(Group, Demand.Of(Act, Group));
     }
 
@@ -456,7 +456,7 @@ public sealed class BodyState
             ? "every reported act available"
             : "refused for force: " + string.Join(", ", Refused));
 
-        foreach (GroupKind Group in new[] { GroupKind.Arms, GroupKind.Trunk })
+        foreach (GroupKind Group in new[] { GroupKind.Arms, GroupKind.Back })
         {
             if (AtWorstBand(Group)) Parts.Add(FeltLineOf(Group));
         }
@@ -471,7 +471,7 @@ public sealed class BodyState
     private bool AtWorstBand(GroupKind Group)
     {
         FeltAnswer Felt = DescribeFeltOf(Group);
-        return WorstOf(Felt.Wind, MuscleGroup.WindBands.Length - 1)
+        return WorstOf(Felt.Breath, MuscleGroup.BreathBands.Length - 1)
             || WorstOf(Felt.Muscle, MuscleGroup.MuscleBands.Length - 1)
             || WorstOf(Felt.Sore, MuscleGroup.SoreBands.Length - 1);
 
@@ -490,8 +490,8 @@ public sealed class BodyState
     /// <summary>The group's supra-line drain record, the wind channel's
     /// input: the group's share of the last tick's effort above its own
     /// line, in watts, positive part.</summary>
-    internal PowerW SupraLineDrainWattsOf(GroupKind Group)
-        => GroupFor(Group).SupraLineDrainWatts;
+    internal PowerW AboveLimitDrainWattsOf(GroupKind Group)
+        => GroupFor(Group).AboveLimitDrainWatts;
 
     /// <summary>The group's composed felt line: its felt read rendered as
     /// the hiker's words through the phrase bank's composition, in the
@@ -504,7 +504,7 @@ public sealed class BodyState
     {
         MuscleGroup G = GroupFor(Group);
         EimdPct DamagePct = Group == GroupKind.Legs ? EimdPct : EimdPct.Zero;
-        int Seed = FeltProse.SeedOf(G.SupraLineDrainWatts,
+        int Seed = FeltProse.SeedOf(G.AboveLimitDrainWatts,
             G.ReservePct, G.StrengthPct, DamagePct);
         return FeltProse.Line(DescribeFeltOf(Group), FeltPartOf(Group), Seed);
     }
@@ -512,7 +512,7 @@ public sealed class BodyState
     private static FeltPart FeltPartOf(GroupKind Group) => Group switch
     {
         GroupKind.Arms => FeltPart.Grip,
-        GroupKind.Trunk => FeltPart.Back,
+        GroupKind.Back => FeltPart.Back,
         _ => FeltPart.Legs,
     };
 
@@ -535,8 +535,8 @@ public sealed class BodyState
             * DamageMultiplierFrac;
         if (CeilingNowPct > Fraction.Of(100.0))
             CeilingNowPct = Fraction.Of(100.0);
-        if (CeilingNowPct < Energy.BonkFloorPct.Percent())
-            CeilingNowPct = Energy.BonkFloorPct.Percent();
+        if (CeilingNowPct < Energy.OutOfFuelFloorPct.Percent())
+            CeilingNowPct = Energy.OutOfFuelFloorPct.Percent();
         return ReservePct.Pct(CeilingNowPct);
     }
 
@@ -545,7 +545,7 @@ public sealed class BodyState
     /// muscle damage (-0.4 per point of eimd [D]), and the circadian rhythm
     /// [D]. This is the legs' line, since the whole-body rate comes from
     /// leg-dominant work.</summary>
-    internal PowerW CriticalPowerWatts(TodHours TodHours)
+    internal PowerW CriticalPowerWatts(HourOfDay HourOfDay)
     {
         Fraction GlycogenDeficitFrac = Fraction.One
             - GlycogenStorePct.Percent() / Fraction.Of(100.0);
@@ -556,21 +556,21 @@ public sealed class BodyState
         Fraction EimdFrac = Fraction.One
             - Fraction.Of(0.4) * EimdPct.Percent() / Fraction.Of(100.0);
         return PowerW.W(Energy.CriticalPowerFreshWatts.W() * ChoFrac * EimdFrac
-            * BodyRhythm.Factor(TodHours));
+            * BodyRhythm.Factor(HourOfDay));
     }
 
     /// <summary>The line one group drains against right now: its base
     /// rate, modulated by glycogen and the circadian rhythm, and scaled by
     /// the group's strength. Only the legs' line carries the damage factor.</summary>
-    internal PowerW GroupLineWattsNow(GroupKind Group,
-        TodHours TodHours)
+    internal PowerW GroupLimitWattsNow(GroupKind Group,
+        HourOfDay HourOfDay)
     {
         Fraction GlycogenDeficitFrac = Fraction.One
             - GlycogenStorePct.Percent() / Fraction.Of(100.0);
         PowerW BaseWatts = Group == GroupKind.Legs
-            ? CriticalPowerWatts(TodHours)
-            : Energy.GroupLineWatts[Group]
-                * BodyRhythm.Factor(TodHours)
+            ? CriticalPowerWatts(HourOfDay)
+            : Energy.GroupLimitWatts[Group]
+                * BodyRhythm.Factor(HourOfDay)
                 * (Fraction.One - Fraction.Of(Energy.CpChoLossFrac)
                     * GlycogenDeficitFrac
                     * GlycogenDeficitFrac);
@@ -584,8 +584,8 @@ public sealed class BodyState
     /// reach, because the body withdraws drive earlier. This is the figure the
     /// pace cap and act refusal are solved against.</summary>
     internal PowerW WattsAtReserve(GroupKind Group,
-        TodHours TodHours)
-        => PowerW.W(GroupLineWattsNow(Group, TodHours).W()
+        HourOfDay HourOfDay)
+        => PowerW.W(GroupLimitWattsNow(Group, HourOfDay).W()
             * UsableReservePct(Group).Percent() / Fraction.Of(100.0));
 
     /// <summary>The fastest pace a one-hand carry can be credited at, given
@@ -605,23 +605,23 @@ public sealed class BodyState
     /// the minimum so the allocation's third bearing group is honored.
     /// [D]</summary>
     internal SpeedMps CarryPaceCapMps(LoadKg LoadKg,
-        GradePct GradePct, TerrainFrac TerrainFrac, TodHours TodHours)
+        GradePct GradePct, TerrainFrac TerrainFrac, HourOfDay HourOfDay)
     {
         // The terrain multiplier travels as the dimensionless number the
         // locomotion cost multiplies its movement term by.
         SpeedMps LegsCapMps = SustainablePaceMps(LoadKg, GradePct, EimdPct,
             TerrainFrac,
-            WattsAtReserve(GroupKind.Legs, TodHours),
+            WattsAtReserve(GroupKind.Legs, HourOfDay),
             GroupKind.Legs, ActClass.HandCarry);
-        SpeedMps GripCapMps = SustainablePaceMps(LoadKg, GradePct, EimdPct,
+        SpeedMps ArmCapMps = SustainablePaceMps(LoadKg, GradePct, EimdPct,
             TerrainFrac,
-            GroupLineWattsNow(GroupKind.Arms, TodHours),
+            GroupLimitWattsNow(GroupKind.Arms, HourOfDay),
             GroupKind.Arms, ActClass.HandCarry);
         SpeedMps TrunkCapMps = SustainablePaceMps(LoadKg, GradePct, EimdPct,
             TerrainFrac,
-            GroupLineWattsNow(GroupKind.Trunk, TodHours),
-            GroupKind.Trunk, ActClass.HandCarry);
-        SpeedMps CapMps = LegsCapMps < GripCapMps ? LegsCapMps : GripCapMps;
+            GroupLimitWattsNow(GroupKind.Back, HourOfDay),
+            GroupKind.Back, ActClass.HandCarry);
+        SpeedMps CapMps = LegsCapMps < ArmCapMps ? LegsCapMps : ArmCapMps;
         return TrunkCapMps < CapMps ? TrunkCapMps : CapMps;
     }
 
@@ -632,7 +632,7 @@ public sealed class BodyState
         var Copy = new BodyState();
         Copy.Legs.CopyFrom(Legs);
         Copy.Arms.CopyFrom(Arms);
-        Copy.Trunk.CopyFrom(Trunk);
+        Copy.Back.CopyFrom(Back);
         Copy.GlycogenStorePct = GlycogenStorePct;
         Copy.EimdPct = EimdPct;
         return Copy;

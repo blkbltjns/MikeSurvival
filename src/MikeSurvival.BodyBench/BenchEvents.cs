@@ -20,14 +20,14 @@ public static class BenchEvents
     private static string GroupWord(GroupKind Group) => Group switch
     {
         GroupKind.Arms => "arms",
-        GroupKind.Trunk => "trunk",
+        GroupKind.Back => "trunk",
         _ => "legs",
     };
 
     private static string GroupPossessive(GroupKind Group) => Group switch
     {
         GroupKind.Arms => "arms'",
-        GroupKind.Trunk => "trunk'",
+        GroupKind.Back => "trunk'",
         _ => "legs'",
     };
 
@@ -76,10 +76,10 @@ public static class BenchEvents
                     "stopped moving — the held pace cap clears."));
         }
 
-        if (!Prev.Glycogen.Bonked && Body.Glycogen.Bonked)
+        if (!Prev.Glycogen.OutOfFuel && Body.Glycogen.OutOfFuel)
         {
             Events.Add(new BenchEvent("",
-                $"out of fuel — glycogen at the {Energy.BonkFloorPct.Value:0}% bonk " +
+                $"out of fuel — glycogen at the {Energy.OutOfFuelFloorPct.Value:0}% bonk " +
                 $"floor; the pace shuffles to {CreditedSpeedKmh:0.0} km/h."));
         }
 

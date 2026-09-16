@@ -460,7 +460,7 @@ public static class CommandParser
         {
             case "legs": Group = BenchGroup.Legs; Error = ""; return true;
             case "arms": Group = BenchGroup.Arms; Error = ""; return true;
-            case "trunk": Group = BenchGroup.Trunk; Error = ""; return true;
+            case "trunk": Group = BenchGroup.Back; Error = ""; return true;
             default:
                 Group = BenchGroup.Legs;
                 Error = List("Groups are legs, arms, and trunk — like " +
@@ -562,10 +562,10 @@ public static class CommandParser
     }
 
     /// <summary>A clock time: HH:MM or H:MM.</summary>
-    public static bool TryClock(string Text, out double DayHours,
+    public static bool TryClock(string Text, out double hourOfDay,
         out string Error)
     {
-        DayHours = 0.0;
+        hourOfDay = 0.0;
         Match M = Regex.Match(Text.Trim(), @"^(?<h>\d{1,2}):(?<m>\d{2})$",
             RegexOptions.CultureInvariant);
         if (!M.Success)
@@ -582,7 +582,7 @@ public static class CommandParser
             Error = List("A clock time runs 00:00 to 23:59.")[0];
             return false;
         }
-        DayHours = H + Min / 60.0;
+        hourOfDay = H + Min / 60.0;
         Error = "";
         return true;
     }

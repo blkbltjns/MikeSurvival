@@ -12,12 +12,12 @@ internal static class Demand
     internal static DemandPct PercentFor(DemandKind Kind,
         GroupKind Group = GroupKind.Legs)
     {
-        var (LegsPct, ArmsPct, TrunkPct) = Energy.DemandPct[Kind];
+        var (LegsPct, ArmsPct, BackPct) = Energy.DemandTablePct[Kind];
         return Group switch
         {
             GroupKind.Legs => LegsPct,
             GroupKind.Arms => ArmsPct,
-            _ => TrunkPct,
+            _ => BackPct,
         };
     }
 
@@ -80,7 +80,7 @@ internal static class Demand
             ActKind.Strike => Group switch
             {
                 GroupKind.Arms => DemandKind.CombatStrikeArms,
-                GroupKind.Trunk => DemandKind.CombatStrike,
+                GroupKind.Back => DemandKind.CombatStrike,
                 _ => DemandKind.CombatStrike,
             },
             _ => Group switch
@@ -104,12 +104,12 @@ internal static class Demand
     /// <summary>The group an act's demand is checked against: the one that
     /// carries it. A strike is checked on the arms, a cart on the arms, a
     /// carried load on the trunk, and everything moved on foot on the legs.</summary>
-    internal static GroupKind LeadGroupOf(ActKind Act) => Act switch
+    internal static GroupKind CarryingGroupOf(ActKind Act) => Act switch
     {
         ActKind.PushCart => GroupKind.Arms,
         ActKind.OneHandCarry => GroupKind.Arms,
         ActKind.FarmersCarry => GroupKind.Arms,
-        ActKind.LoadedCarriage => GroupKind.Trunk,
+        ActKind.LoadedCarriage => GroupKind.Back,
         ActKind.Strike => GroupKind.Arms,
         _ => GroupKind.Legs,
     };

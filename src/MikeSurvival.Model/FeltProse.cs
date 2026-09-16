@@ -76,19 +76,19 @@ public static class FeltProse
             && Felt.Sore.Band == MuscleGroup.SoreBands.Length - 1)
             return Wrecked(Felt, Part, Seed);
 
-        bool WindSpeaks = Felt.Wind.Word is not null;
+        bool BreathSpeaks = Felt.Breath.Word is not null;
         bool MuscleSpeaks = Felt.Muscle.Band > 0;
         bool SoreSpeaks = Felt.Sore.Word is not null;
-        if (!WindSpeaks && !MuscleSpeaks && !SoreSpeaks)
+        if (!BreathSpeaks && !MuscleSpeaks && !SoreSpeaks)
             return Part == FeltPart.Legs
                 ? Pick(Seed, AllClearVariants)
                 : $"{Part.Noun} {Part.SoftVerb} fresh and {Part.Strong}";
 
         var Clauses = new System.Collections.Generic
             .List<(int Band, int Order, string Clause)>();
-        if (WindSpeaks)
-            Clauses.Add((Felt.Wind.Band, 0,
-                WindClause(Felt.Wind.Band, Part, Seed)));
+        if (BreathSpeaks)
+            Clauses.Add((Felt.Breath.Band, 0,
+                BreathClause(Felt.Breath.Band, Part, Seed)));
         if (MuscleSpeaks)
             Clauses.Add((Felt.Muscle.Band, 1,
                 MuscleClause(Felt.Muscle.Band, Part, Seed)));
@@ -105,10 +105,10 @@ public static class FeltProse
 
     /// <summary>The wind component's clause: the legs' voice draws its
     /// variant from the bank, the part lines speak the word verbatim.</summary>
-    private static string WindClause(int Band, FeltPart Part, int Seed)
+    private static string BreathClause(int Band, FeltPart Part, int Seed)
         => Part == FeltPart.Legs
-            ? Pick(Seed, WindVariants(Band))
-            : MuscleGroup.WindBands[Band].Word!;
+            ? Pick(Seed, BreathVariants(Band))
+            : MuscleGroup.BreathBands[Band].Word!;
 
     /// <summary>The muscle component's clause: soft-framed while mild, the
     /// word standing alone at its lead band, hard-framed when severe — the
@@ -150,7 +150,7 @@ public static class FeltProse
         "legs feel fresh, strong, ready",
     };
 
-    private static string[] WindVariants(int Band) => Band switch
+    private static string[] BreathVariants(int Band) => Band switch
     {
         1 => new[] { "breathing hard", "the breath running hard" },
         2 => new[]
@@ -356,8 +356,8 @@ public static class FeltProse
                 Part.EmptyWeave,
                 $"{Part.SoreNoun} emptied out besides"),
         };
-        string Wind = Felt.Wind.Word is null ? "" : $", {Felt.Wind.Word}";
-        return $"wrecked — everything aches, {Weave}{Wind}";
+        string Breath = Felt.Breath.Word is null ? "" : $", {Felt.Breath.Word}";
+        return $"wrecked — everything aches, {Weave}{Breath}";
     }
 
     /// <summary>The deterministic pick: the seed folded to a bank index.
@@ -377,9 +377,9 @@ public static class FeltProse
     /// processes and runtimes, unlike HashCode, so a given state always
     /// speaks the same variant, and consecutive rows in one band, whose
     /// numbers moved, draw different phrases.</summary>
-    public static int SeedOf(PowerW WindInput, ReservePct TankInput,
+    public static int SeedOf(PowerW BreathInput, ReservePct TankInput,
         StrengthPct MuscleInput, EimdPct SoreInput)
-        => Seed(WindInput.W().RoundTripText()
+        => Seed(BreathInput.W().RoundTripText()
             + "\u001f"
             + TankInput.Percent().RoundTripText()
             + "\u001f"

@@ -41,7 +41,7 @@ public class ParserTests
         Assert.IsType<SimCommand.Jump>(Parsed("jump"));
         Assert.True(((SimCommand.Fed)Parsed("fed")).On);
         Assert.False(((SimCommand.Fed)Parsed("starve")).On);
-        Assert.Equal(3.0, ((SimCommand.Clock)Parsed("clock 03:00")).DayHours, 9);
+        Assert.Equal(3.0, ((SimCommand.Clock)Parsed("clock 03:00")).HourOfDay, 9);
         Assert.IsType<SimCommand.Wake>(Parsed("wake"));
         Assert.IsType<SimCommand.Stop>(Parsed("stop"));
         Assert.IsType<SimCommand.Reset>(Parsed("reset"));
@@ -64,7 +64,7 @@ public class ParserTests
         Assert.Equal(8.0, Sleep.Hours, 9);
         SleepSpec.UntilHour Until = (SleepSpec.UntilHour)
             ((SimCommand.Sleep)Parsed("sleep until 06:00")).Spec;
-        Assert.Equal(6.0, Until.DayHours, 9);
+        Assert.Equal(6.0, Until.HourOfDay, 9);
         Assert.Equal(8.0, ((SleepSpec.ForHours)
             ((SimCommand.Sleep)Parsed("sleep")).Spec).Hours, 9);
     }
@@ -92,7 +92,7 @@ public class ParserTests
         Assert.Null(((SimCommand.SetReserve)Parsed("set tanks 30")).Group);
         Assert.Equal(40.0, ((SimCommand.SetGlycogen)Parsed("set glycogen 40")).Pct, 9);
         Assert.Equal(0.0, ((SimCommand.SetEimd)Parsed("set eimd 0")).Pct, 9);
-        Assert.Equal((BenchGroup.Trunk, 60.0),
+        Assert.Equal((BenchGroup.Back, 60.0),
             (((SimCommand.SetStrength)Parsed("set strength trunk 60")).Group,
              ((SimCommand.SetStrength)Parsed("set strength trunk 60")).Pct));
     }

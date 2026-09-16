@@ -24,7 +24,7 @@ internal sealed class GlycogenStore
     /// <summary>Whether the store sits at or below the bonk floor: the
     /// whole-body out-of-fuel state that shuffles the pace and zeroes the
     /// tanks' surplus.</summary>
-    public bool Bonked => StorePct <= Energy.BonkFloorPct;
+    public bool OutOfFuel => StorePct <= Energy.OutOfFuelFloorPct;
 
     /// <summary>Clamped piecewise-linear lookup over (x0, y0, x1, y1, ...).</summary>
     internal static Fraction Interpolate(double[] Table, Fraction X)

@@ -32,8 +32,8 @@ public class StrengthTests
         Assert.Equal(21.0, Demand.PercentFor(DemandKind.PushCart23Kg, GroupKind.Arms).Value, 6);
         Assert.Equal(45.0, Demand.PercentFor(DemandKind.OneHandCarry20Kg, GroupKind.Arms).Value, 6);
         Assert.Equal(55.0, Demand.PercentFor(DemandKind.FarmersCarry25Kg, GroupKind.Arms).Value, 6);
-        Assert.Equal(15.0, Demand.PercentFor(DemandKind.FarmersCarry25Kg, GroupKind.Trunk).Value, 6);
-        Assert.Equal(16.0, Demand.PercentFor(DemandKind.LoadedCarriage, GroupKind.Trunk).Value, 6);
+        Assert.Equal(15.0, Demand.PercentFor(DemandKind.FarmersCarry25Kg, GroupKind.Back).Value, 6);
+        Assert.Equal(16.0, Demand.PercentFor(DemandKind.LoadedCarriage, GroupKind.Back).Value, 6);
         Assert.Equal(13.9, Demand.PercentFor(DemandKind.MultiDayFieldWork).Value, 6);
     }
 
@@ -223,7 +223,7 @@ public class StrengthTests
         bodyState.Arms.ApplyStrengthDose(DosePct.Pct(51.2),
             DemandPct: DemandPct.Pct(100.0));
 
-        var worldClock = new WorldClock(TodHours.Hours(12.0));
+        var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(), 600.0);
         Assert.InRange(100.0 - bodyState.StrengthArmsPct.Value, 39.3, 39.4);
 
@@ -259,7 +259,7 @@ public class StrengthTests
         // the trunk's is 16; the trunk's own note in the demand table is that a
         // full march day costs it roughly 14 points.
         var bodyState = new BodyState();
-        var worldClock = new WorldClock(TodHours.Hours(6.0));
+        var worldClock = new WorldClock(HourOfDay.Hours(6.0));
         ScenarioRunner.Run(bodyState, worldClock,
             (secElapsed, clock) => new SimInputs
             {
@@ -269,7 +269,7 @@ public class StrengthTests
                 DemandPerGroupPct = (
                     Demand.Billed(ActKind.LoadedMarch, GroupKind.Legs),
                     DemandPct.Zero,
-                    Demand.Billed(ActKind.LoadedCarriage, GroupKind.Trunk)),
+                    Demand.Billed(ActKind.LoadedCarriage, GroupKind.Back)),
             }, 4 * 3600.0);
 
         double legsLost = 100.0 - bodyState.StrengthLegsPct.Value;
@@ -290,7 +290,7 @@ public class StrengthTests
         // model gives 14.8 acute and 8.6 at 24 h: both inside the published
         // bands, and decaying to a fraction of a point over the days after.
         var bodyState = new BodyState();
-        var worldClock = new WorldClock(TodHours.Hours(12.0));
+        var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock,
             (secElapsed, clock) => new SimInputs { DemandPct = DemandPct.Pct(20.0) },
             2 * 3600.0);
@@ -319,7 +319,7 @@ public class StrengthTests
         // that: the table pins the demand itself, this pins the deficit the
         // loss law produces from it over the published protocol.
         var bodyState = new BodyState();
-        var worldClock = new WorldClock(TodHours.Hours(6.0));
+        var worldClock = new WorldClock(HourOfDay.Hours(6.0));
         DemandPct demand = Demand.PercentFor(DemandKind.MultiDayFieldWork);
         ScenarioRunner.Run(bodyState, worldClock,
             (secElapsed, clock) => new SimInputs
@@ -389,7 +389,7 @@ public class StrengthTests
         var bodyState = new BodyState();
         bodyState.Legs.ApplyStrengthDose(DosePct.Pct(16.5),
             DemandPct: DemandPct.Pct(100.0));
-        var worldClock = new WorldClock(TodHours.Hours(12.0));
+        var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(),
             48 * 3600.0);
         Assert.InRange(100.0 - bodyState.StrengthLegsPct.Value, 1.5, 4.0);
@@ -408,8 +408,8 @@ public class StrengthTests
     {
         var fresh = new BodyState();
         var weak = new BodyState { StrengthLegsPct = StrengthPct.Pct(50.0) };
-        double freshLine = fresh.GroupLineWattsNow(GroupKind.Legs, TodHours.Hours(12.0)).Value;
-        double weakLine = weak.GroupLineWattsNow(GroupKind.Legs, TodHours.Hours(12.0)).Value;
+        double freshLine = fresh.GroupLimitWattsNow(GroupKind.Legs, HourOfDay.Hours(12.0)).Value;
+        double weakLine = weak.GroupLimitWattsNow(GroupKind.Legs, HourOfDay.Hours(12.0)).Value;
         Assert.Equal(freshLine * 0.5, weakLine, 6);
     }
 
@@ -421,7 +421,7 @@ public class StrengthTests
         var bodyState = new BodyState();
         bodyState.Legs.ApplyStrengthDose(DosePct.Pct(10.0),
             DemandPct: DemandPct.Pct(100.0));
-        bodyState.Trunk.ApplyStrengthDose(DosePct.Pct(5.0),
+        bodyState.Back.ApplyStrengthDose(DosePct.Pct(5.0),
             DemandPct: DemandPct.Pct(20.0));
         var restored = BodyState.FromDictionary(bodyState.ToDictionary());
 

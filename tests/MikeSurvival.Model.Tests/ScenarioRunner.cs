@@ -2,7 +2,7 @@ using MikeSurvival.Model;
 
 namespace MikeSurvival.Model.Tests;
 
-public sealed record Sample(double ElapsedSec, double TodHours, Snapshot Snap,
+public sealed record Sample(double ElapsedSec, double HourOfDay, Snapshot Snap,
     bool Sleeping);
 
 /// <summary>Test-value constructors: the raw literals the scenarios name,
@@ -49,9 +49,9 @@ public static class ScenarioRunner
             SimInputs inp = inputsFn(Secelapsed, worldClock);
             WorldHours ElapsedHours = worldClock.Advance(Second.Create(dt),
                 inp.Sleeping);
-            inp.TodHours = worldClock.DayHours;
+            inp.HourOfDay = worldClock.HourOfDay;
             Snapshot snap = body.TakeStep(inp, ElapsedHours);
-            samples.Add(new Sample(Secelapsed, inp.TodHours.Value.Value, snap,
+            samples.Add(new Sample(Secelapsed, inp.HourOfDay.Value.Value, snap,
                 inp.Sleeping));
             Secelapsed += dt;
         }

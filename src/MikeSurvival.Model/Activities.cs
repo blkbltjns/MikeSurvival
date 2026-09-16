@@ -130,14 +130,14 @@ public sealed class Idling : Activity
 /// sought in the day ahead.</summary>
 public sealed class SleepingUntil : Activity
 {
-    public SleepingUntil(TodHours WakeHour, LoadKg HandCarryKg)
+    public SleepingUntil(HourOfDay WakeHour, LoadKg HandCarryKg)
     {
         this.WakeHour = WakeHour;
         this.HandCarryKg = HandCarryKg;
     }
 
     /// <summary>The hour of day the sleep ends at.</summary>
-    public TodHours WakeHour { get; }
+    public HourOfDay WakeHour { get; }
 
     public override SpeedMps AskedPaceMps => SpeedMps.Zero;
 

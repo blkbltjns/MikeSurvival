@@ -6,7 +6,7 @@ public enum GroupKind
 {
     Legs = 0,
     Arms = 1,
-    Trunk = 2,
+    Back = 2,
 }
 
 /// <summary>Strength's recovery pools. The fast pool clears in minutes, the mid
@@ -31,7 +31,7 @@ public enum StrengthPool
 /// "empty — every breath burns" from 5 W (the draw that empties a full
 /// legs tank inside the hour). A null word is the band the hiker does not
 /// remark on.</summary>
-public sealed record WindBand(PowerW MinDrainWatts, string? Word);
+public sealed record BreathBand(PowerW MinDrainWatts, string? Word);
 
 /// <summary>One band of the muscle component's table: the word the strength
 /// renders as for a value at or above <see cref="MinPct"/> and below the
@@ -53,7 +53,7 @@ public sealed record FeltComponent(string? Word, int Band);
 /// components read off the group's own state through the component tables.
 /// This is the felt read itself — data, not prose; the composition in
 /// <see cref="FeltProse"/> renders it as the hiker's words.</summary>
-public sealed record FeltAnswer(FeltComponent Wind, FeltComponent Muscle,
+public sealed record FeltAnswer(FeltComponent Breath, FeltComponent Muscle,
     FeltComponent Sore);
 
 /// <summary>One muscle group of the body. Each group owns its own reserve
@@ -125,12 +125,12 @@ internal sealed class MuscleGroup
     /// and wherever the effort sits at or under the line. A now-state of
     /// the last tick, not integrated state: it is not persisted, and a
     /// restored body reads silent until its next tick.</summary>
-    public PowerW SupraLineDrainWatts { get; internal set; }
+    public PowerW AboveLimitDrainWatts { get; internal set; }
 
     /// <summary>Writes the supra-line drain record. The body's tick zeroes
     /// it before the drain runs; the tank's own drain writes its surplus.</summary>
-    internal void WriteSupraLineDrainWatts(PowerW DrainWatts)
-        => SupraLineDrainWatts = DrainWatts;
+    internal void WriteAboveLimitDrainWatts(PowerW DrainWatts)
+        => AboveLimitDrainWatts = DrainWatts;
 
     // --- the intra-group transitions
 
@@ -169,7 +169,7 @@ internal sealed class MuscleGroup
     public void ApplyReserveDrain(PowerW SurplusWatts,
         WorldHours ElapsedWorldHours)
     {
-        SupraLineDrainWatts = SurplusWatts;
+        AboveLimitDrainWatts = SurplusWatts;
         ReservePct = ReservePct - PctPoints.Points(Fraction.Of(100.0)
             * SurplusWatts.W() * ElapsedWorldHours.Hours()
             * Fraction.Of(3600.0) / Energy.TankJ[Kind].J());
@@ -466,7 +466,7 @@ internal sealed class MuscleGroup
         PaceCapHeld = Other.PaceCapHeld;
         CouplingArmed = Other.CouplingArmed;
         CouplingTimerMin = Other.CouplingTimerMin;
-        SupraLineDrainWatts = Other.SupraLineDrainWatts;
+        AboveLimitDrainWatts = Other.AboveLimitDrainWatts;
     }
 
     // --- the felt derivation, three components off the group's own state
@@ -480,12 +480,12 @@ internal sealed class MuscleGroup
     /// the read the tests pin component by component.</summary>
     public FeltAnswer DescribeFelt(EimdPct EimdDamagePct)
     {
-        WindBand Wind = WindBandOf(SupraLineDrainWatts);
+        BreathBand Breath = BreathBandOf(AboveLimitDrainWatts);
         MuscleBand Muscle = MuscleBandOf(StrengthPct);
         SoreBand Sore = SoreBandOf(EimdDamagePct);
         return new FeltAnswer(
-            Wind: new FeltComponent(Wind.Word,
-                System.Array.IndexOf(WindBands, Wind)),
+            Breath: new FeltComponent(Breath.Word,
+                System.Array.IndexOf(BreathBands, Breath)),
             Muscle: new FeltComponent(Muscle.Word,
                 System.Array.IndexOf(MuscleBands, Muscle)),
             // The sore table reads worst-band-first, so its lookup index
@@ -502,10 +502,10 @@ internal sealed class MuscleGroup
     /// the line the drain is zero or negative and the wind is silent. A
     /// value reads its band as [floor, next floor): 0.1 W is unremarked,
     /// 0.6 W breathing hard, 2 W gasping, 4 W gassed, 6 W empty. The bands
-    /// are a phrasing calibration [D] — see <see cref="WindBand"/>. UI
+    /// are a phrasing calibration [D] — see <see cref="BreathBand"/>. UI
     /// copy, not model constants: no literature is involved. The words are
     /// the breath's own — sounds like feeling, not a gauge.</summary>
-    public static readonly WindBand[] WindBands =
+    public static readonly BreathBand[] BreathBands =
     {
         new(PowerW.W(Fraction.Zero), null),
         new(PowerW.W(Fraction.Of(0.25)), "breathing hard"),
@@ -546,10 +546,10 @@ internal sealed class MuscleGroup
     /// last match — the drain's floors run upward, so the highest floor the
     /// rate meets is its band. A rate at or under the line (zero or
     /// negative) reads the unremarked floor-0 band.</summary>
-    public static WindBand WindBandOf(PowerW DrainWatts)
+    public static BreathBand BreathBandOf(PowerW DrainWatts)
     {
-        WindBand Match = WindBands[0];
-        foreach (WindBand Band in WindBands)
+        BreathBand Match = BreathBands[0];
+        foreach (BreathBand Band in BreathBands)
             if (DrainWatts >= Band.MinDrainWatts) Match = Band;
         return Match;
     }

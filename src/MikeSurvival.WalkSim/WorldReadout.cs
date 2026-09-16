@@ -61,7 +61,7 @@ public sealed class WorldReadout
     public double TotalRouteMeters { get; private set; }
 
     /// <summary>Whether the fuel is at or below the bonk floor.</summary>
-    public bool Bonked { get; private set; }
+    public bool OutOfFuel { get; private set; }
 
     /// <summary>The reason the current activity's act was refused, in plain
     /// words — empty when nothing was refused.</summary>
@@ -116,7 +116,7 @@ public sealed class WorldReadout
 
         return new WorldReadout
         {
-            ClockTime = LabelHours(world.DayHours),
+            ClockTime = LabelHours(world.HourOfDay),
             Doing = world.CurrentActivity.Describe(),
             SpeedKph = world.CreditedSpeedMps.Value * 3.6,
             TargetSpeedMps = world.CurrentActivity.AskedPaceMps.Value,
@@ -130,20 +130,20 @@ public sealed class WorldReadout
             OdometerMeters = world.State.OdometerMeters.Value,
             ElapsedWorldSeconds = world.State.ElapsedSeconds.Value,
             TotalRouteMeters = world.Route.TotalMeters.Value,
-            Bonked = Body.GlycogenStorePct.Value <= Energy.BonkFloorPct.Value,
+            OutOfFuel = Body.GlycogenStorePct.Value <= Energy.OutOfFuelFloorPct.Value,
             RefusalReason = world.RefusalReason,
             GlycogenPct = Body.GlycogenStorePct.Value,
             CeilingPct = Body.CeilingPct(GroupKind.Legs).Value,
             EimdPct = Body.EimdPct.Value,
             LegsPct = Body.ReserveLegsPct.Value,
             LegsWatts = Watts[0].Value,
-            LegsLineWatts = Energy.GroupLineWatts[GroupKind.Legs].Value,
+            LegsLineWatts = Energy.GroupLimitWatts[GroupKind.Legs].Value,
             ArmsPct = Body.ReserveArmsPct.Value,
             ArmsWatts = Watts[1].Value,
-            ArmsLineWatts = Energy.GroupLineWatts[GroupKind.Arms].Value,
-            TrunkPct = Body.ReserveTrunkPct.Value,
+            ArmsLineWatts = Energy.GroupLimitWatts[GroupKind.Arms].Value,
+            TrunkPct = Body.ReserveBackPct.Value,
             TrunkWatts = Watts[2].Value,
-            TrunkLineWatts = Energy.GroupLineWatts[GroupKind.Trunk].Value,
+            TrunkLineWatts = Energy.GroupLimitWatts[GroupKind.Back].Value,
             LegsStrengthPct = Body.StrengthLegsPct.Value,
             CappedCount = Capped,
             Carrying = HandCarryKg.Value > 1e-6,
@@ -151,11 +151,11 @@ public sealed class WorldReadout
     }
 
     /// <summary>The timeline's clock label, hour and minute.</summary>
-    private static string LabelHours(TodHours DayHours)
+    private static string LabelHours(HourOfDay hourOfDay)
     {
-        int Hour = (int)System.Math.Floor(DayHours.Value) % 24;
+        int Hour = (int)System.Math.Floor(hourOfDay.Value) % 24;
         int Minute = (int)System.Math.Round(
-            (DayHours.Value - System.Math.Floor(DayHours.Value)) * 60.0);
+            (hourOfDay.Value - System.Math.Floor(hourOfDay.Value)) * 60.0);
         if (Minute == 60)
         {
             Minute = 0;

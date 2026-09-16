@@ -48,8 +48,8 @@ public class LocomotionTests
     [Fact]
     public void Circadian()
     {
-        Assert.InRange(BodyRhythm.Factor(TodHours.Hours(17.0)).Value, 1.05 - 0.001, 1.05 + 0.001);
-        Assert.InRange(BodyRhythm.Factor(TodHours.Hours(5.0)).Value, 0.95 - 0.001, 0.95 + 0.001);
+        Assert.InRange(BodyRhythm.Factor(HourOfDay.Hours(17.0)).Value, 1.05 - 0.001, 1.05 + 0.001);
+        Assert.InRange(BodyRhythm.Factor(HourOfDay.Hours(5.0)).Value, 0.95 - 0.001, 0.95 + 0.001);
     }
 
     [Fact]
@@ -97,7 +97,7 @@ public class LocomotionTests
     {
         // Forest caps pace at 4.5 m/s: a 5.0 m/s demand uses 4.5 m/s.
         var bodyState = new BodyState();
-        var worldClock = new WorldClock(TodHours.Hours(12.0));
+        var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(5.0, surface: "forest"), 1.0);
         var (TerrainFrac, MpsmaxSpeed) = Energy.Surfaces["forest"];
@@ -151,10 +151,10 @@ public class LocomotionTests
     {
         // The cap is solved against the named group's line, so it brackets
         // that line divided by the group's share of the effort.
-        double legsLineWatts = Energy.GroupLineWatts[GroupKind.Legs].Value;
+        double legsLineWatts = Energy.GroupLimitWatts[GroupKind.Legs].Value;
         SpeedMps SpeedMps = BodyState.SustainablePaceMps(TestValues.Kg(0.0),
             GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFrac.Frac(1.0),
-            Energy.GroupLineWatts[GroupKind.Legs], GroupKind.Legs);
+            Energy.GroupLimitWatts[GroupKind.Legs], GroupKind.Legs);
         Assert.True(0.85 * Gait.UsedW(TestValues.Kg(0.0), SpeedMps,
                 GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFrac.Frac(1.0)).Value
             <= legsLineWatts + 1e-6);
@@ -175,7 +175,7 @@ public class ReserveTests
         // critical power at the current hour, 829.9 W at noon — leaving a
         // 373.7 W surplus over the legs' 13 kJ tank, which is 2.875 %/s of it.
         var bodyState = new BodyState();
-        var worldClock = new WorldClock(TodHours.Hours(12.0));
+        var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Sprinting(), 15.0);
         Assert.InRange(samples[0].Snap.EffortWatts.Value, 1416.0 - 1.0, 1416.0 + 1.0);
@@ -183,8 +183,8 @@ public class ReserveTests
             829.9 - 1.0, 829.9 + 1.0);
 
         double legsWatts = 0.85 * samples[0].Snap.EffortWatts.Value;
-        double legsLineWatts = bodyState.GroupLineWattsNow(
-            GroupKind.Legs, TodHours.Hours(12.0)).Value;
+        double legsLineWatts = bodyState.GroupLimitWattsNow(
+            GroupKind.Legs, HourOfDay.Hours(12.0)).Value;
         double pctPerSec = 100.0 * (legsWatts - legsLineWatts) / 13000.0;
         Assert.InRange(pctPerSec, 2.86, 2.89);
 
@@ -198,7 +198,7 @@ public class ReserveTests
         // falling ceiling down the fraction of a point the sprint's burn
         // costs (≈99.6 at 15 s).
         Assert.InRange(bodyState.ReserveArmsPct.Value, 99.4, 100.0);
-        Assert.InRange(bodyState.ReserveTrunkPct.Value, 99.4, 100.0);
+        Assert.InRange(bodyState.ReserveBackPct.Value, 99.4, 100.0);
 
         // At 5 s the legs have lost five seconds' drain and the un-drained
         // tanks sit at the store's ceiling, ≈99.86: mean ≈95.1.
@@ -216,7 +216,7 @@ public class ReserveTests
         // releases the flag at 10% and lets the sprint start again. The tank
         // therefore cycles between the floor and the release point.
         var bodyState = new BodyState();
-        var worldClock = new WorldClock(TodHours.Hours(12.0));
+        var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Sprinting(), 90.0);
 
@@ -235,7 +235,7 @@ public class ReserveTests
         // It did reach the floor, and the other two groups never did.
         Assert.Contains(samples, s => s.Snap.Exhausted);
         Assert.False(bodyState.ExhaustedArms);
-        Assert.False(bodyState.ExhaustedTrunk);
+        Assert.False(bodyState.ExhaustedBack);
     }
 
     [Fact]
@@ -248,7 +248,7 @@ public class ReserveTests
         // — the exhaustion cap stops the drain at the threshold — so the
         // empty state is constructed.)
         var bodyState = new BodyState { ReservePct = ReservePct.Pct(0.0), Exhausted = true };
-        var worldClock = new WorldClock(TodHours.Hours(12.0));
+        var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Rest(), 600.0);
         Assert.InRange(samples.At(60.0).Snap.ReservePct.Value, 29.3 - 0.5, 29.3 + 0.5);
@@ -264,7 +264,7 @@ public class ReserveTests
         // no refill); below it, refill runs while moving and the flag
         // releases at 10%.
         var bodyState = new BodyState();
-        var worldClock = new WorldClock(TodHours.Hours(12.0));
+        var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Sprinting(), 35.0);
         Assert.True(bodyState.Exhausted);
         var samples = ScenarioRunner.Run(bodyState, worldClock,
@@ -275,8 +275,8 @@ public class ReserveTests
             // legs' 85% share of the effort sits at their line, and the pace
             // is under the 3.0 m/s that was asked for.
             double legsShareWatts = 0.85 * s.Snap.EffortWatts.Value;
-            double legsLineWatts = bodyState.GroupLineWattsNow(
-                GroupKind.Legs, TodHours.Hours(s.TodHours)).Value;
+            double legsLineWatts = bodyState.GroupLimitWattsNow(
+                GroupKind.Legs, HourOfDay.Hours(s.HourOfDay)).Value;
             Assert.True(legsShareWatts <= legsLineWatts + 1.0);
             Assert.True(s.Snap.SpeedMps.Value < 3.0);
         });
@@ -306,7 +306,7 @@ public class ReserveTests
             GlycogenStorePct = GlycogenPct.Pct(15.0),
             ReservePct = ReservePct.Pct(40.0),
         };
-        var worldClock = new WorldClock(TodHours.Hours(12.0));
+        var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(3.0), 10.0);
         PowerW wattsExpected = Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
@@ -327,7 +327,7 @@ public class ReserveTests
         // reserve rest recovery; the recorded anchor (~76.5 of the full
         // tank at 10 min) holds starved exactly as fed.
         var bodyState = new BodyState { ReservePct = ReservePct.Pct(0.0), Exhausted = true };
-        var worldClock = new WorldClock(TodHours.Hours(12.0));
+        var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock,
             (Secelapsed, clock) => new SimInputs
             {
@@ -342,7 +342,7 @@ public class ReserveTests
         // An unmapped surface name falls back to the neutral terrain factor
         // (1.0) instead of throwing.
         var bodyState = new BodyState { ReservePct = ReservePct.Pct(87.0) };
-        var worldClock = new WorldClock(TodHours.Hours(12.0));
+        var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(1.3, surface: "tarmac"), 1.0);
         Assert.InRange(samples[0].Snap.EffortWatts.Value,
@@ -358,9 +358,9 @@ public class ReserveTests
         // The default hour (11:00) has circadian factor exactly 1.0: an
         // unstamped tick reads critical power at the fresh anchor with no
         // bias.
-        Assert.InRange(BodyRhythm.Factor(TodHours.Hours(11.0)).Value, 1.0 - 1e-9, 1.0 + 1e-9);
+        Assert.InRange(BodyRhythm.Factor(HourOfDay.Hours(11.0)).Value, 1.0 - 1e-9, 1.0 + 1e-9);
         var bodyState = new BodyState();
-        var inp = new SimInputs { SpeedMps = TestValues.Mps(1.3) }; // TodHours left unstamped
+        var inp = new SimInputs { SpeedMps = TestValues.Mps(1.3) }; // HourOfDay left unstamped
         var snap = new Body(bodyState).TakeStep(inp, TestValues.StepHours(0.1 / 3600.0));
         Assert.InRange(snap.CriticalPowerWatts.Value,
             Energy.CriticalPowerFreshWatts.Value - 0.01,
@@ -403,7 +403,7 @@ public class GlycogenTests
         // ceiling refills toward it while the store burns, so a tank at 87
         // rides up to the falling ceiling and ends at ≈99.07.
         var bodyState = new BodyState { ReservePct = ReservePct.Pct(87.0) };
-        var worldClock = new WorldClock(TodHours.Hours(12.0));
+        var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(1.3), 3600.0);
         Assert.All(samples, s => Assert.False(s.Snap.Drained));
@@ -416,7 +416,7 @@ public class GlycogenTests
     {
         // Above VO2max the glycogen burn caps at the VO2max rate.
         var bodyState = new BodyState();
-        var worldClock = new WorldClock(TodHours.Hours(12.0));
+        var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         double pctBefore = bodyState.GlycogenStorePct.Value;
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Sprinting(), 10.0);
         double pctBurned = pctBefore - bodyState.GlycogenStorePct.Value;
@@ -431,12 +431,12 @@ public class GlycogenTests
         // Awake eating refuels at 1.8 %/h x remaining fraction; with no
         // fuel supply there is no refuel.
         var bodyState = new BodyState { GlycogenStorePct = GlycogenPct.Pct(50.0) };
-        var worldClock = new WorldClock(TodHours.Hours(12.0));
+        var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(), 60.0);
         Assert.True(bodyState.GlycogenStorePct.Value > 50.0);
 
         var bodyState2 = new BodyState { GlycogenStorePct = GlycogenPct.Pct(50.0) };
-        var worldClock2 = new WorldClock(TodHours.Hours(12.0));
+        var worldClock2 = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState2, worldClock2,
             (Secelapsed, clock) => new SimInputs { EnergyFrac = EnergyFrac.Frac(0.0) }, 60.0);
         Assert.InRange(bodyState2.GlycogenStorePct.Value, 50.0 - 0.001, 50.0 + 0.001);
@@ -449,14 +449,14 @@ public class MuscleDamageTests
     public void DownhillOnlyAccrual()
     {
         var bodyState = new BodyState();
-        var worldClock = new WorldClock(TodHours.Hours(12.0));
+        var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(1.3, Pctgrade: -15.0), 4 * 3600.0, dt: 1.0);
         Assert.True(bodyState.EimdPct.Value > 30.0 && bodyState.EimdPct.Value < 34.0);
 
         // Above the -6% threshold nothing accrues.
         var bodyState2 = new BodyState();
-        var worldClock2 = new WorldClock(TodHours.Hours(12.0));
+        var worldClock2 = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState2, worldClock2,
             Scenarios.Walking(1.3, Pctgrade: -5.0), 3600.0, dt: 1.0);
         Assert.Equal(0.0, bodyState2.EimdPct.Value, precision: 9);
@@ -467,7 +467,7 @@ public class MuscleDamageTests
     {
         // 32 h tau: after 4 days on the world clock, 95% of the damage is healed.
         var bodyState = new BodyState { EimdPct = EimdPct.Pct(40.0) };
-        var worldClock = new WorldClock(TodHours.Hours(12.0));
+        var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(),
             4 * 24 * 3600.0, dt: 600.0);
         Assert.True(bodyState.EimdPct.Value < 2.5);
@@ -504,10 +504,10 @@ public class CeilingTests
         // Damage cuts critical power (-0.4 per eimd point).
         var bodyState = new BodyState();
         double wattsFresh = bodyState.CriticalPowerWatts(
-            TodHours.Hours(12.0)).Value;
+            HourOfDay.Hours(12.0)).Value;
         bodyState.EimdPct = EimdPct.Pct(50.0);
         double wattsDamaged = bodyState.CriticalPowerWatts(
-            TodHours.Hours(12.0)).Value;
+            HourOfDay.Hours(12.0)).Value;
         Assert.InRange(wattsDamaged,
             wattsFresh * 0.8 - 0.5, wattsFresh * 0.8 + 0.5);
     }
@@ -518,16 +518,16 @@ public class ClockTests
     [Fact]
     public void OneToOneAwake()
     {
-        var worldClock = new WorldClock(TodHours.Hours(6.0));
+        var worldClock = new WorldClock(HourOfDay.Hours(6.0));
         WorldHours ElapsedHours = worldClock.Advance(Second.Create(3600.0));
         Assert.InRange(ElapsedHours.Value, 1.0 - 1e-9, 1.0 + 1e-9);
-        Assert.InRange(worldClock.DayHours.Value, 7.0 - 1e-9, 7.0 + 1e-9);
+        Assert.InRange(worldClock.HourOfDay.Value, 7.0 - 1e-9, 7.0 + 1e-9);
     }
 
     [Fact]
     public void SleepDilation()
     {
-        var worldClock = new WorldClock(TodHours.Hours(6.0));
+        var worldClock = new WorldClock(HourOfDay.Hours(6.0));
         WorldHours ElapsedHours = worldClock.Advance(Second.Create(360.0), sleeping: true);
         Assert.InRange(ElapsedHours.Value, 2.0 - 1e-9, 2.0 + 1e-9);
     }
@@ -535,9 +535,9 @@ public class ClockTests
     [Fact]
     public void Wrap()
     {
-        var worldClock = new WorldClock(TodHours.Hours(23.5));
+        var worldClock = new WorldClock(HourOfDay.Hours(23.5));
         worldClock.Advance(Second.Create(3600.0));
-        Assert.InRange(worldClock.DayHours.Value, 0.5 - 1e-9, 0.5 + 1e-9);
+        Assert.InRange(worldClock.HourOfDay.Value, 0.5 - 1e-9, 0.5 + 1e-9);
     }
 }
 

@@ -37,7 +37,7 @@ public static class PlainWords
             new MorningContext(HasYesterday, DescentSoreness, MarchesCompleted,
                 bodyState.GlycogenStorePct.Value >= 95.0),
             FeltProse.SeedOf(
-                bodyState.SupraLineDrainWattsOf(GroupKind.Legs),
+                bodyState.AboveLimitDrainWattsOf(GroupKind.Legs),
                 bodyState.ReserveLegsPct, bodyState.StrengthLegsPct,
                 bodyState.EimdPct));
 
@@ -55,7 +55,7 @@ public static class PlainWords
         : "legs fine";
 
     /// <summary>The timeline's clock label, hour and minute.</summary>
-    public static string LabelHours(TodHours hours)
+    public static string LabelHours(HourOfDay hours)
     {
         int hour = (int)Math.Floor(hours.Value) % 24;
         int minute = (int)Math.Round((hours.Value - Math.Floor(hours.Value)) * 60.0);

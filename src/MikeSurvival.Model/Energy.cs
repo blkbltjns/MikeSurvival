@@ -49,7 +49,7 @@ public static class Energy
     /// glycogen ending in collapse is the measured mechanism (Coyle, Coggan,
     /// Hemmert &amp; Ivy 1986, J Appl Physiol 61(1):165-72, PMID 3525502);
     /// the 20% threshold is an unsourced modeling assumption.</summary>
-    public static readonly GlycogenPct BonkFloorPct = GlycogenPct.Pct(20.0);
+    public static readonly GlycogenPct OutOfFuelFloorPct = GlycogenPct.Pct(20.0);
     /// <summary>[D] tank exhaustion threshold.</summary>
     public static readonly ReservePct ExhaustionEntryPct = ReservePct.Pct(2.0);
     /// <summary>[D] exhaustion release threshold.</summary>
@@ -83,7 +83,7 @@ public static class Energy
     {
         [GroupKind.Legs] = EnergyJ.J(Fraction.Of(13000.0)),
         [GroupKind.Arms] = EnergyJ.J(Fraction.Of(5000.0)),
-        [GroupKind.Trunk] = EnergyJ.J(Fraction.Of(2000.0)),
+        [GroupKind.Back] = EnergyJ.J(Fraction.Of(2000.0)),
     };
 
     /// <summary>[D] Each group's sustainable line: effort above it drains that
@@ -97,13 +97,13 @@ public static class Energy
     /// 27031742; see CriticalPowerFreshWatts). Arms sit at 100 W — from
     /// memory, unverified, arm-crank critical power runs 90-105 W in
     /// recreationally active men, and 100 is the model's value inside that
-    /// band. Trunk is a design constant for the postural stabilizers.</summary>
-    public static readonly System.Collections.Generic.Dictionary<GroupKind, PowerW> GroupLineWatts = new()
+    /// band. Back is a design constant for the postural stabilizers.</summary>
+    public static readonly System.Collections.Generic.Dictionary<GroupKind, PowerW> GroupLimitWatts = new()
     {
         [GroupKind.Legs] = PowerW.W(Fraction.Of(0.70) * MassKg.Kg() * Fraction.Of(Vo2maxMlPerKgMin)
             * Fraction.Of(0.001) * Fraction.Of(20.9) * Fraction.Of(1000.0 / 60.0)),
         [GroupKind.Arms] = PowerW.W(Fraction.Of(100.0)),
-        [GroupKind.Trunk] = PowerW.W(Fraction.Of(210.0)),
+        [GroupKind.Back] = PowerW.W(Fraction.Of(210.0)),
     };
 
     /// <summary>[D] How an act's metabolic watts split across the groups, by
@@ -111,7 +111,7 @@ public static class Energy
     /// 85/5/10; hauling and pulling 45/30/25; carrying in the hands 55/20/25;
     /// combat 40/35/25. The three always add back to the whole effort.</summary>
     public static readonly System.Collections.Generic.Dictionary<
-        ActClass, (double Legs, double Arms, double Trunk)> AllocationFrac = new()
+        ActClass, (double Legs, double Arms, double Back)> AllocationFrac = new()
     {
         [ActClass.Locomotion] = (0.85, 0.05, 0.10),
         [ActClass.Hauling] = (0.45, 0.30, 0.25),
@@ -133,7 +133,7 @@ public static class Energy
     /// table mixes those scales deliberately, each row governed by whichever
     /// measurement is closest to the act's own demand.</summary>
     public static readonly System.Collections.Generic.Dictionary<
-        DemandKind, (DemandPct Legs, DemandPct Arms, DemandPct Trunk)> DemandPct = new()
+        DemandKind, (DemandPct Legs, DemandPct Arms, DemandPct Back)> DemandTablePct = new()
     {
         // Level walking: peak hip and knee activation of 5-15% of maximal
         // isometric EMG at heel-strike (Ericson 1986); 5 is the bottom of it.
@@ -219,7 +219,7 @@ public static class Energy
     {
         [GroupKind.Legs] = 1.0,
         [GroupKind.Arms] = 0.4,
-        [GroupKind.Trunk] = 0.6,
+        [GroupKind.Back] = 0.6,
     };
 
     /// <summary>[D] Countdown from the last trigger, in minutes.</summary>
@@ -378,7 +378,7 @@ public static class Energy
     /// <summary>[D] performance peak hour. Measured strength peaks between
     /// 16:00 and 20:00 (Douglas, Hesketh &amp; Esser 2020); 17:00 is the
     /// model's chosen centre of that window.</summary>
-    public static readonly TodHours CircadianPeakHours = TodHours.Hours(17.0);
+    public static readonly HourOfDay CircadianPeakHours = HourOfDay.Hours(17.0);
     /// <summary>[D] sustained-continuous combat intensity (fraction of
     /// VO2max). Bout-averaged boxing measures 0.75-0.80 %VO2max (Finlay et
     /// al. 2018, as reported in El-Ashker et al. 2018, Sports 6(4):119,

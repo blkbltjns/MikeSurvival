@@ -30,19 +30,19 @@ public class FeltTests
         // (the steady loaded-march draw runs 0.6-0.8 W), "gasping" from
         // 1.5 W (the climb's draw), "gassed" from 3 W, and "empty" from
         // 5 W — the draw that empties a full legs tank inside the hour.
-        Assert.Equal(5, MuscleGroup.WindBands.Length);
-        Assert.Equal(0.0, MuscleGroup.WindBands[0].MinDrainWatts.Value);
-        Assert.Null(MuscleGroup.WindBands[0].Word);
-        Assert.Equal(0.25, MuscleGroup.WindBands[1].MinDrainWatts.Value);
-        Assert.Equal("breathing hard", MuscleGroup.WindBands[1].Word);
-        Assert.Equal(1.5, MuscleGroup.WindBands[2].MinDrainWatts.Value);
+        Assert.Equal(5, MuscleGroup.BreathBands.Length);
+        Assert.Equal(0.0, MuscleGroup.BreathBands[0].MinDrainWatts.Value);
+        Assert.Null(MuscleGroup.BreathBands[0].Word);
+        Assert.Equal(0.25, MuscleGroup.BreathBands[1].MinDrainWatts.Value);
+        Assert.Equal("breathing hard", MuscleGroup.BreathBands[1].Word);
+        Assert.Equal(1.5, MuscleGroup.BreathBands[2].MinDrainWatts.Value);
         Assert.Equal("gasping — can't get enough air",
-            MuscleGroup.WindBands[2].Word);
-        Assert.Equal(3.0, MuscleGroup.WindBands[3].MinDrainWatts.Value);
+            MuscleGroup.BreathBands[2].Word);
+        Assert.Equal(3.0, MuscleGroup.BreathBands[3].MinDrainWatts.Value);
         Assert.Equal("gassed — nothing left in the lungs",
-            MuscleGroup.WindBands[3].Word);
-        Assert.Equal(5.0, MuscleGroup.WindBands[4].MinDrainWatts.Value);
-        Assert.Equal("empty — every breath burns", MuscleGroup.WindBands[4].Word);
+            MuscleGroup.BreathBands[3].Word);
+        Assert.Equal(5.0, MuscleGroup.BreathBands[4].MinDrainWatts.Value);
+        Assert.Equal("empty — every breath burns", MuscleGroup.BreathBands[4].Word);
     }
 
     [Fact]
@@ -95,25 +95,25 @@ public class FeltTests
         // under the line) read the unremarked floor-0 band. Every renderer
         // that maps state to words reads through these lookups, so these
         // edges pin the mapping everywhere prose is generated.
-        Assert.Null(MuscleGroup.WindBandOf(PowerW.FromRaw(-3.0)).Word);
-        Assert.Null(MuscleGroup.WindBandOf(PowerW.FromRaw(0.0)).Word);
-        Assert.Null(MuscleGroup.WindBandOf(PowerW.FromRaw(0.2)).Word);
+        Assert.Null(MuscleGroup.BreathBandOf(PowerW.FromRaw(-3.0)).Word);
+        Assert.Null(MuscleGroup.BreathBandOf(PowerW.FromRaw(0.0)).Word);
+        Assert.Null(MuscleGroup.BreathBandOf(PowerW.FromRaw(0.2)).Word);
         Assert.Equal("breathing hard",
-            MuscleGroup.WindBandOf(PowerW.FromRaw(0.25)).Word);
+            MuscleGroup.BreathBandOf(PowerW.FromRaw(0.25)).Word);
         Assert.Equal("breathing hard",
-            MuscleGroup.WindBandOf(PowerW.FromRaw(1.4)).Word);
+            MuscleGroup.BreathBandOf(PowerW.FromRaw(1.4)).Word);
         Assert.Equal("gasping — can't get enough air",
-            MuscleGroup.WindBandOf(PowerW.FromRaw(1.5)).Word);
+            MuscleGroup.BreathBandOf(PowerW.FromRaw(1.5)).Word);
         Assert.Equal("gasping — can't get enough air",
-            MuscleGroup.WindBandOf(PowerW.FromRaw(2.9)).Word);
+            MuscleGroup.BreathBandOf(PowerW.FromRaw(2.9)).Word);
         Assert.Equal("gassed — nothing left in the lungs",
-            MuscleGroup.WindBandOf(PowerW.FromRaw(3.0)).Word);
+            MuscleGroup.BreathBandOf(PowerW.FromRaw(3.0)).Word);
         Assert.Equal("gassed — nothing left in the lungs",
-            MuscleGroup.WindBandOf(PowerW.FromRaw(4.9)).Word);
+            MuscleGroup.BreathBandOf(PowerW.FromRaw(4.9)).Word);
         Assert.Equal("empty — every breath burns",
-            MuscleGroup.WindBandOf(PowerW.FromRaw(5.0)).Word);
+            MuscleGroup.BreathBandOf(PowerW.FromRaw(5.0)).Word);
         Assert.Equal("empty — every breath burns",
-            MuscleGroup.WindBandOf(PowerW.FromRaw(20.0)).Word);
+            MuscleGroup.BreathBandOf(PowerW.FromRaw(20.0)).Word);
 
         Assert.Equal("strong", MuscleGroup.MuscleBandOf(StrengthPct.Pct(100.0)).Word);
         Assert.Equal("strong", MuscleGroup.MuscleBandOf(StrengthPct.Pct(93.0)).Word);
@@ -156,19 +156,19 @@ public class FeltTests
             SpeedMps = SpeedMps.Create(Meter.Create(1.4), Second.Create(1.0)),
             GradePct = GradePct.Pct(15.0),
             LoadKg = LoadKg.From(Kilogram.Create(25.0)),
-            TodHours = TodHours.Hours(11.0),
+            HourOfDay = HourOfDay.Hours(11.0),
         };
         body.TakeStep(Inp, WorldHours.FromRaw(1.0 / 60.0));
-        Assert.True(body.State.SupraLineDrainWattsOf(GroupKind.Legs).Value > 0.0,
+        Assert.True(body.State.AboveLimitDrainWattsOf(GroupKind.Legs).Value > 0.0,
             "a steep loaded march draws above the legs' line");
 
-        body.TakeStep(new SimInputs { TodHours = TodHours.Hours(11.0) },
+        body.TakeStep(new SimInputs { HourOfDay = HourOfDay.Hours(11.0) },
             WorldHours.FromRaw(1.0 / 60.0));
-        Assert.Equal(0.0, body.State.SupraLineDrainWattsOf(GroupKind.Legs).Value);
+        Assert.Equal(0.0, body.State.AboveLimitDrainWattsOf(GroupKind.Legs).Value);
 
         var Sleeping = new SimInputs { Sleeping = true };
         body.TakeStep(Sleeping, WorldHours.FromRaw(1.0 / 60.0));
-        Assert.Equal(0.0, body.State.SupraLineDrainWattsOf(GroupKind.Legs).Value);
+        Assert.Equal(0.0, body.State.AboveLimitDrainWattsOf(GroupKind.Legs).Value);
     }
 
     [Fact]
@@ -184,10 +184,10 @@ public class FeltTests
             ReserveLegsPct = ReservePct.Pct(30.0),
             StrengthLegsPct = StrengthPct.Pct(90.0),
         });
-        Assert.Equal(0.0, body.State.SupraLineDrainWattsOf(GroupKind.Legs).Value);
+        Assert.Equal(0.0, body.State.AboveLimitDrainWattsOf(GroupKind.Legs).Value);
         FeltAnswer Felt = body.State.DescribeFeltOf(GroupKind.Legs);
-        Assert.Null(Felt.Wind.Word);                        // no draw, no breathlessness
-        Assert.Equal(0, Felt.Wind.Band);
+        Assert.Null(Felt.Breath.Word);                        // no draw, no breathlessness
+        Assert.Equal(0, Felt.Breath.Band);
         Assert.Equal("heavy", Felt.Muscle.Word);            // the strength's own word
 
         // The same tank drawn above the line breathes: the drain record set,
@@ -197,12 +197,12 @@ public class FeltTests
             SpeedMps = SpeedMps.Create(Meter.Create(1.4), Second.Create(1.0)),
             GradePct = GradePct.Pct(15.0),
             LoadKg = LoadKg.From(Kilogram.Create(25.0)),
-            TodHours = TodHours.Hours(11.0),
+            HourOfDay = HourOfDay.Hours(11.0),
         }, WorldHours.FromRaw(1.0 / 60.0));
-        PowerW Drain = body.State.SupraLineDrainWattsOf(GroupKind.Legs);
+        PowerW Drain = body.State.AboveLimitDrainWattsOf(GroupKind.Legs);
         Assert.True(Drain.Value > 0.0);
-        Assert.Equal(MuscleGroup.WindBandOf(Drain).Word,
-            body.State.DescribeFeltOf(GroupKind.Legs).Wind.Word);
+        Assert.Equal(MuscleGroup.BreathBandOf(Drain).Word,
+            body.State.DescribeFeltOf(GroupKind.Legs).Breath.Word);
     }
 
     // --- the structured read
@@ -218,10 +218,10 @@ public class FeltTests
             StrengthLegsPct = StrengthPct.Pct(80.0),
             EimdPct = EimdPct.Pct(5.0),
         };
-        legs.Legs.WriteSupraLineDrainWatts(PowerW.FromRaw(0.6));
+        legs.Legs.WriteAboveLimitDrainWatts(PowerW.FromRaw(0.6));
         FeltAnswer legsFelt = legs.DescribeFeltOf(GroupKind.Legs);
-        Assert.Equal("breathing hard", legsFelt.Wind.Word); // 0.6 W draw
-        Assert.Equal(1, legsFelt.Wind.Band);
+        Assert.Equal("breathing hard", legsFelt.Breath.Word); // 0.6 W draw
+        Assert.Equal(1, legsFelt.Breath.Band);
         Assert.Equal("heavy", legsFelt.Muscle.Word);        // strength 80
         Assert.Equal(1, legsFelt.Muscle.Band);
         Assert.Equal("a dull ache", legsFelt.Sore.Word);    // damage 5
@@ -232,10 +232,10 @@ public class FeltTests
             StrengthArmsPct = StrengthPct.Pct(50.0),
             EimdPct = EimdPct.Pct(40.0),
         };
-        arms.Arms.WriteSupraLineDrainWatts(PowerW.FromRaw(2.0));
+        arms.Arms.WriteAboveLimitDrainWatts(PowerW.FromRaw(2.0));
         FeltAnswer armsFelt = arms.DescribeFeltOf(GroupKind.Arms);
-        Assert.Equal("gasping — can't get enough air", armsFelt.Wind.Word);
-        Assert.Equal(2, armsFelt.Wind.Band);
+        Assert.Equal("gasping — can't get enough air", armsFelt.Breath.Word);
+        Assert.Equal(2, armsFelt.Breath.Band);
         Assert.Equal("empty — nothing left in them", armsFelt.Muscle.Word);
         Assert.Equal(3, armsFelt.Muscle.Band);
         Assert.Null(armsFelt.Sore.Word);                    // no damage condition
@@ -527,7 +527,7 @@ public class FeltTests
         var trunk = new BodyState { StrengthTrunkPct = StrengthPct.Pct(80.0) };
         Assert.Equal("the grip feels fresh and strong",
             arms.FeltLineOf(GroupKind.Arms));
-        Assert.Equal("the back feels heavy", trunk.FeltLineOf(GroupKind.Trunk));
+        Assert.Equal("the back feels heavy", trunk.FeltLineOf(GroupKind.Back));
         arms = new BodyState
         {
             StrengthArmsPct = StrengthPct.Pct(65.0),
@@ -536,11 +536,11 @@ public class FeltTests
         trunk = new BodyState
         {
             StrengthTrunkPct = StrengthPct.Pct(45.0),
-            ReserveTrunkPct = ReservePct.Pct(100.0),
+            ReserveBackPct = ReservePct.Pct(100.0),
         };
         Assert.Equal("the grip is like lead", arms.FeltLineOf(GroupKind.Arms));
         Assert.Equal("the back is empty — nothing left in it",
-            trunk.FeltLineOf(GroupKind.Trunk));
+            trunk.FeltLineOf(GroupKind.Back));
     }
 
     [Fact]
@@ -617,9 +617,9 @@ public class FeltTests
 
     /// <summary>A felt answer for the composition pins: the components as
     /// the tables read them, constructed directly.</summary>
-    private static FeltAnswer Felt(string? Wind, int WindBand, string Muscle,
+    private static FeltAnswer Felt(string? Breath, int BreathBand, string Muscle,
         int MuscleBand, string? Sore, int SoreBand)
-        => new(new FeltComponent(Wind, WindBand),
+        => new(new FeltComponent(Breath, BreathBand),
             new FeltComponent(Muscle, MuscleBand),
             new FeltComponent(Sore, SoreBand));
 }

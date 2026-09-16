@@ -115,7 +115,7 @@ public sealed class Body
     {
         if (_state.ExhaustedOf(GroupKind.Legs))
             return PerformResult.Refused("refused — the legs are exhausted");
-        if (_state.Glycogen.Bonked)
+        if (_state.Glycogen.OutOfFuel)
             return PerformResult.Refused("refused — out of fuel");
         if (_state.UsableReservePct(GroupKind.Legs) - Energy.JumpDrainPct
             <= Energy.ExhaustionEntryPct)
@@ -141,8 +141,8 @@ public sealed class Body
     public BodyStatus GetStatus() => new BodyStatus(
         LegsFelt: LegsFeltLine(),
         ArmsFelt: _state.FeltLineOf(GroupKind.Arms),
-        BackFelt: _state.FeltLineOf(GroupKind.Trunk),
-        Bonked: _state.Glycogen.Bonked,
+        BackFelt: _state.FeltLineOf(GroupKind.Back),
+        OutOfFuel: _state.Glycogen.OutOfFuel,
         Flags: FlagsLine(),
         HeaviestOneHandCarryKg: _state.HeaviestOneHandCarryKg,
         Capability: _state.CapabilityReport());
@@ -156,11 +156,11 @@ public sealed class Body
     /// legs.</summary>
     private string LegsFeltLine()
     {
-        if (_state.Glycogen.Bonked)
+        if (_state.Glycogen.OutOfFuel)
         {
             MuscleGroup Legs = _state.Legs;
             return FeltProse.ShuffleLine(_state.Exhausted,
-                FeltProse.SeedOf(Legs.SupraLineDrainWatts,
+                FeltProse.SeedOf(Legs.AboveLimitDrainWatts,
                     Legs.ReservePct, Legs.StrengthPct, _state.EimdPct));
         }
         if (_state.Exhausted)
@@ -248,7 +248,7 @@ public sealed class Body
         Surface = Ctx.SurfaceName,
         EnergyFrac = Ctx.EnergyFrac,
         Sleeping = Ctx.Sleeping,
-        TodHours = Ctx.TodHours,
+        HourOfDay = Ctx.HourOfDay,
         DemandPerGroupPct = (DemandPct.Zero, DemandPct.Zero, DemandPct.Zero),
     };
 
@@ -260,7 +260,7 @@ public sealed class Body
         Surface = Ctx.SurfaceName,
         EnergyFrac = Ctx.EnergyFrac,
         Sleeping = Ctx.Sleeping,
-        TodHours = Ctx.TodHours,
+        HourOfDay = Ctx.HourOfDay,
         DemandPerGroupPct = (
             Demand.Billed(ActKind.Walk, GroupKind.Legs, Act.GradePct),
             DemandPct.Zero, DemandPct.Zero),
@@ -274,13 +274,13 @@ public sealed class Body
         Surface = Ctx.SurfaceName,
         EnergyFrac = Ctx.EnergyFrac,
         Sleeping = Ctx.Sleeping,
-        TodHours = Ctx.TodHours,
+        HourOfDay = Ctx.HourOfDay,
         // The composite: the loaded march billed on the legs and the pack's
         // loaded carriage on the trunk, in one act.
         DemandPerGroupPct = (
             Demand.Billed(ActKind.LoadedMarch, GroupKind.Legs),
             DemandPct.Zero,
-            Demand.Billed(ActKind.LoadedCarriage, GroupKind.Trunk)),
+            Demand.Billed(ActKind.LoadedCarriage, GroupKind.Back)),
     };
 
     private SimInputs BuildInputs(HandCarry Act, SimContext Ctx) => new()
@@ -292,7 +292,7 @@ public sealed class Body
         Surface = Ctx.SurfaceName,
         EnergyFrac = Ctx.EnergyFrac,
         Sleeping = Ctx.Sleeping,
-        TodHours = Ctx.TodHours,
+        HourOfDay = Ctx.HourOfDay,
         // Moving, the walk on the legs plus the carry on the arms, the watts
         // split by the hand-carry allocation; standing, the sustained grip
         // hold on the arms alone.
@@ -313,7 +313,7 @@ public sealed class Body
         Surface = Ctx.SurfaceName,
         EnergyFrac = Ctx.EnergyFrac,
         Sleeping = Ctx.Sleeping,
-        TodHours = Ctx.TodHours,
+        HourOfDay = Ctx.HourOfDay,
         DemandPerGroupPct = (DemandPct.Zero, DemandPct.Zero, DemandPct.Zero),
     };
 
@@ -324,7 +324,7 @@ public sealed class Body
         Surface = Ctx.SurfaceName,
         EnergyFrac = Ctx.EnergyFrac,
         Sleeping = Ctx.Sleeping,
-        TodHours = Ctx.TodHours,
+        HourOfDay = Ctx.HourOfDay,
         DemandPerGroupPct = (DemandPct.Zero, DemandPct.Zero, DemandPct.Zero),
     };
 
@@ -349,7 +349,7 @@ public sealed class Body
         // rest, in sleep, or under the lines leaves them there, and a group
         // whose tank pays for effort writes its own surplus over the zero.
         foreach (MuscleGroup Group in _state.Groups)
-            Group.WriteSupraLineDrainWatts(PowerW.Zero);
+            Group.WriteAboveLimitDrainWatts(PowerW.Zero);
 
         // Exhaustion, maintained unconditionally: engaged at the entry
         // threshold, released at the release threshold, and surviving reload
@@ -392,7 +392,7 @@ public sealed class Body
             SpeedMps PaceMps = Inp.SpeedMps;
             SpeedMps PaceVerticalMps = Inp.SpeedVerticalMps;
             if (PaceMps > MaxSpeedMps) PaceMps = MaxSpeedMps;
-            if (_state.Glycogen.Bonked)
+            if (_state.Glycogen.OutOfFuel)
             {
                 PaceMps = PaceMps * Fraction.Of(Energy.ShuffleFrac);
                 PaceVerticalMps = PaceVerticalMps
@@ -416,7 +416,7 @@ public sealed class Body
                         Inp.LoadKg, Inp.GradePct, _state.EimdPct,
                         TerrainFactor,
                         _state.WattsAtReserve(CapGroup.Kind,
-                            Inp.TodHours ?? TodHours.Hours(11.0)),
+                            Inp.HourOfDay ?? HourOfDay.Hours(11.0)),
                         CapGroup.Kind,
                         OnHandCarry ? ActClass.HandCarry : ActClass.Locomotion);
                     if (PaceMps > SustainableMps) PaceMps = SustainableMps;
@@ -434,7 +434,7 @@ public sealed class Body
                     SpeedMps CarryMps = _state.CarryPaceCapMps(Inp.LoadKg,
                         Inp.GradePct,
                         TerrainFactor,
-                        Inp.TodHours ?? TodHours.Hours(11.0));
+                        Inp.HourOfDay ?? HourOfDay.Hours(11.0));
                     if (PaceMps > CarryMps) PaceMps = CarryMps;
                 }
             }
@@ -456,7 +456,7 @@ public sealed class Body
                 EffortWatts = Energy.RestWatts;
 
             CriticalPowerNowWatts = _state.CriticalPowerWatts(
-                Inp.TodHours ?? TodHours.Hours(11.0));
+                Inp.HourOfDay ?? HourOfDay.Hours(11.0));
             PowerW[] WattsPerGroup = BodyState.SplitWatts(EffortWatts, ActClassUsed);
 
             // Each tank pays for its own group's share of the effort, against
@@ -467,10 +467,10 @@ public sealed class Body
             foreach (MuscleGroup Group in _state.Groups)
             {
                 PowerW GroupWatts = WattsPerGroup[(int)Group.Kind];
-                PowerW GroupLineWatts = _state.GroupLineWattsNow(Group.Kind,
-                    Inp.TodHours ?? TodHours.Hours(11.0));
-                // Bonked: no tank drains further.
-                PowerW SurplusWatts = _state.Glycogen.Bonked
+                PowerW GroupLineWatts = _state.GroupLimitWattsNow(Group.Kind,
+                    Inp.HourOfDay ?? HourOfDay.Hours(11.0));
+                // OutOfFuel: no tank drains further.
+                PowerW SurplusWatts = _state.Glycogen.OutOfFuel
                     ? PowerW.Zero
                     : GroupWatts - GroupLineWatts;
                 if (SurplusWatts <= PowerW.Zero) continue;
@@ -520,7 +520,7 @@ public sealed class Body
         PowerW[] WattsPerGroupNow = EffortWatts > PowerW.Zero
             ? BodyState.SplitWatts(EffortWatts, ActClassUsed)
             : new PowerW[3];
-        GroupKind LeadGroup = ActClassUsed switch
+        GroupKind CarryingGroup = ActClassUsed switch
         {
             ActClass.HandCarry => GroupKind.Arms,
             ActClass.Combat => GroupKind.Arms,
@@ -535,7 +535,7 @@ public sealed class Body
                 {
                     GroupKind.Legs => PerGroup.Legs,
                     GroupKind.Arms => PerGroup.Arms,
-                    _ => PerGroup.Trunk,
+                    _ => PerGroup.Back,
                 };
             }
             else if (DemandAskedPct <= DemandPct.Zero)
@@ -549,7 +549,7 @@ public sealed class Body
             }
             else
             {
-                GroupDemandPct = Group == LeadGroup ? DemandAskedPct : DemandPct.Zero;
+                GroupDemandPct = Group == CarryingGroup ? DemandAskedPct : DemandPct.Zero;
             }
             _state.GroupFor(Group).StepStrength(GroupDemandPct, ElapsedWorldHours,
                 FuelFrac);
@@ -605,7 +605,7 @@ public sealed class Body
     private static MuscleGroup PaceCapGroup(BodyState State)
         => State.Legs.Exhausted || State.Legs.PaceCapHeld ? State.Legs
             : State.Arms.Exhausted || State.Arms.PaceCapHeld ? State.Arms
-            : State.Trunk.Exhausted || State.Trunk.PaceCapHeld ? State.Trunk
+            : State.Back.Exhausted || State.Back.PaceCapHeld ? State.Back
             : State.Legs;
 }
 
@@ -631,7 +631,7 @@ public sealed record BodyStatus(
     string LegsFelt,
     string ArmsFelt,
     string BackFelt,
-    bool Bonked,
+    bool OutOfFuel,
     string Flags,
     LoadKg HeaviestOneHandCarryKg,
     string Capability);
@@ -655,7 +655,7 @@ internal sealed class SimInputs
     /// <summary>The in-world hour (circadian phase). The harness stamps the
     /// world clock's hour after advancing; Null -> 11.0, the circadian-
     /// neutral hour (factor exactly 1.0, no bias on critical power).</summary>
-    public TodHours? TodHours { get; set; } = null;
+    public HourOfDay? HourOfDay { get; set; } = null;
     /// <summary>The force demand of the act being performed, as a percent of
     /// fresh max. With <see cref="DemandPerGroupPct"/> unset, one figure is
     /// spread across the groups by their share of the watts. With it set, each
@@ -665,7 +665,7 @@ internal sealed class SimInputs
 
     /// <summary>Per-group force demands, for an act that bills more than one
     /// group at once. Null bills <see cref="DemandPct"/> spread by watts.</summary>
-    public (DemandPct Legs, DemandPct Arms, DemandPct Trunk)? DemandPerGroupPct
+    public (DemandPct Legs, DemandPct Arms, DemandPct Back)? DemandPerGroupPct
     { get; set; } = null;
 }
 

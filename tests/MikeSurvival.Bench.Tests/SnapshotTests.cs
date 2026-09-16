@@ -39,7 +39,7 @@ public class SnapshotTests
                 .Select(P => $"{P.Key}={P.Value}")),
             string.Join(";", Fresh.Body.ToDictionary()
                 .Select(P => $"{P.Key}={P.Value}")));
-        Assert.Equal(Executor.Session.Clock.DayHours.Value, Fresh.Clock.DayHours.Value, 9);
+        Assert.Equal(Executor.Session.Clock.HourOfDay.Value, Fresh.Clock.HourOfDay.Value, 9);
         Assert.Equal(Executor.Session.DistanceKmTotal,
             Fresh.DistanceKmTotal, 9);
         Assert.Equal(Executor.Session.ElapsedHours, Fresh.ElapsedHours, 9);
@@ -83,7 +83,7 @@ public class SnapshotTests
         Report Loaded = Executor.Execute("load mid");
         Assert.False(Loaded.Error);
         Assert.Equal("08:00",
-            PlainWords.LabelHours(Executor.Session.Clock.DayHours));
+            PlainWords.LabelHours(Executor.Session.Clock.HourOfDay));
         Assert.Equal(2.0, Executor.Session.ElapsedHours, 6);
 
         Executor.Execute("ff 1h");
@@ -129,7 +129,7 @@ public class SnapshotTests
         Assert.Equal(0.0, Executor.Session.Body.EimdPct.Value, 9);
         Assert.Equal(100.0, Executor.Session.Body.ReserveLegsPct.Value, 9);
         Assert.Equal(100.0, Executor.Session.Body.StrengthLegsPct.Value, 9);
-        Assert.Equal(6.0, Executor.Session.Clock.DayHours.Value, 9);
+        Assert.Equal(6.0, Executor.Session.Clock.HourOfDay.Value, 9);
         Assert.Equal(0.0, Executor.Session.DistanceKmTotal, 9);
         Assert.Equal(0.0, Executor.Session.ElapsedHours, 9);
         Assert.Equal(1, Executor.Session.Day);
