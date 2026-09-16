@@ -42,12 +42,12 @@ public sealed record MorningContext(bool HasYesterday, bool DescentSoreness,
 /// the wrecked composite.
 ///
 /// The composition's rules: the worst component leads; complaints phrase
-/// soft when mild ("legs feel heavy") and hard when severe ("legs are
-/// empty — nothing left in them"); every component gets its word,
-/// positives included — the complete report of a body with nothing to
-/// complain of reads "legs feel fresh and strong", the wind's top band as
-/// "fresh", the muscle's as "strong"; and soreness under its first
-/// threshold is the only silence in the vocabularies. Within a band the
+/// soft when mild ("legs feel heavy") and hard when severe ("the
+/// legs are spent — nothing left in it"); every component gets its
+/// word, positives included — the complete report of a body with
+/// nothing to complain of reads "legs feel fresh and strong" — the
+/// wind's word as "fresh", the muscle's as "strong" — and soreness
+/// under its first threshold is the only silence in the vocabularies.
 /// bank holds variant phrasings — plain rewordings of the same word — and
 /// the seed picks among them, so consecutive rows in one band do not read
 /// generated.
@@ -216,15 +216,12 @@ public static class FeltProse
         return Lines[Pick(Seed, Lines.Length)];
     }
 
-    /// <summary>The morning row's waking prose, composed from the wake
-    /// state and what yesterday did to the legs: the descent's soreness,
-    /// the marches already in them, or the fresh-and-fed all-clear. One
-    /// thought per morning — the worst slot speaks — and nothing trails:
-    /// the wake is rest, the wind's channel is silent, and the morning
-    /// says what the day's first rows will not repeat. The slots guard
-    /// Day 1: no yesterday, no descent and no marches to name. The seed is
-    /// the wake state's own percents, so the same morning always wakes to
-    /// the same words.</summary>
+    /// <summary>The morning row's waking line: the group's felt read
+    /// composed with what yesterday did — soreness from a descent,
+    /// marches already in the legs, or the fresh-and-fed all-clear. A
+    /// first morning has no yesterday to name. The seed picks among
+    /// synonymous variants, so the same morning always reads the same.</summary>
+
     public static string MorningLine(FeltAnswer Felt, MorningContext Context,
         int Seed)
     {
