@@ -227,7 +227,7 @@ public class ReserveTests
                 Energy.ExhaustionEntryPct.Value - 0.01,
                 100.01);
             // Exhausted means capped: the demand drops below the 4.5 m/s asked
-            // for, and the legs' share of it stays at their line.
+            // for, and the legs' share of it stays at their limit.
             if (s.Snap.Exhausted)
                 Assert.True(s.Snap.SpeedMps.Value < 4.5);
         });
@@ -272,7 +272,7 @@ public class ReserveTests
         Assert.All(samples, s =>
         {
             // Capped at the pace the drained group's own line supports: the
-            // legs' 85% share of the effort sits at their line, and the pace
+            // legs' 85% share of the effort sits at their limit, and the pace
             // is under the 3.0 m/s that was asked for.
             double legsShareWatts = 0.85 * s.Snap.EffortWatts.Value;
             double legsLineWatts = bodyState.GroupLimitWattsNow(
@@ -298,9 +298,9 @@ public class ReserveTests
     [Fact]
     public void RunningOutOfFuelSlowsAndSparesReserve()
     {
-        // Glycogen at or below the bonk floor: pace shuffles to 35%, surplus
+        // Glycogen at or below the out-of-fuel floor: pace shuffles to 35%, surplus
         // is zeroed — the reserve is never drained further. The ceiling
-        // falls to the bonk floor and the reserve eases down toward it.
+        // falls to the out-of-fuel floor and the reserve eases down toward it.
         var bodyState = new BodyState
         {
             GlycogenStorePct = GlycogenPct.Pct(15.0),
@@ -383,7 +383,7 @@ public class ReserveTests
         // A jump that would cross the exhaustion threshold is refused.
         bodyState.ReserveLegsPct = ReserveTankPct.Pct(5.0);
         Assert.False(TestValues.Jump(body).Performed);
-        // Legs exhausted or bonked: refused.
+        // Legs exhausted or out of fuel: refused.
         bodyState.ReserveLegsPct = ReserveTankPct.Pct(50.0);
         bodyState.ExhaustedLegs = true;
         Assert.False(TestValues.Jump(body).Performed);
@@ -490,7 +490,7 @@ public class CeilingTests
         Assert.InRange(bodyState.CeilingPct(GroupKind.Legs).Value,
             45.0 - 0.001, 45.0 + 0.001);
         bodyState.GlycogenStorePct = GlycogenPct.Pct(10.0);
-        bodyState.EimdPct = EimdPct.Pct(0.0);   // floored at the bonk floor
+        bodyState.EimdPct = EimdPct.Pct(0.0);   // floored at the out-of-fuel floor
         Assert.InRange(bodyState.CeilingPct(GroupKind.Legs).Value,
             20.0 - 0.001, 20.0 + 0.001);
         bodyState.GlycogenStorePct = GlycogenPct.Pct(100.0); // full store, no damage: the full tank

@@ -46,7 +46,7 @@ public class ExportTests
         string[] Lines = ExportLines(Text);
         Assert.Contains(TimelineHeader, Lines);
         // The 4-hour march row: the timeline's own 10:00 figures — 6.5 km/h
-        // credited, the legs at 505 W against their 819 W line, strength
+        // credited, the legs at 505 W against their 819 W limit, strength
         // 70.4 from the march's demand.
         string FirstRow = Lines.First(L =>
             L.StartsWith("| 06:00–10:00", StringComparison.Ordinal));

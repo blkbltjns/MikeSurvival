@@ -73,7 +73,7 @@ public class ActTests
     [Fact]
     public void TheDemandLandsOnTheGroupThatCarriesTheAct()
     {
-        // A cart is pulled by the arms; a loaded pack is carried by the trunk
+        // A cart is pulled by the arms; a loaded pack is carried by the back
         // and walked on the legs; a strike uses all three.
         Assert.Equal(21.0, Demand.Of(ActKind.PullCart, GroupKind.Arms).Value, 6);
         Assert.Equal(0.0, Demand.Of(ActKind.PullCart, GroupKind.Legs).Value, 6);
@@ -211,7 +211,7 @@ public class ActTests
         // Each is a composition of the group that owns it — its three felt
         // components through the part's own voice. Legs at 90% strength
         // with a full tank read heavy — the muscle's band — while the arms
-        // and trunk, emptied here, read their worst band's words.
+        // and back, emptied here, read their worst band's words.
         var bodyState = new BodyState
         {
             StrengthLevelArmsPct = StrengthPct.Pct(25.0),
@@ -219,11 +219,11 @@ public class ActTests
             StrengthLevelLegsPct = StrengthPct.Pct(90.0),
         };
         string arms = bodyState.FeltLineOf(GroupKind.Arms);
-        string trunk = bodyState.FeltLineOf(GroupKind.Back);
+        string back = bodyState.FeltLineOf(GroupKind.Back);
         string legs = bodyState.FeltLineOf(GroupKind.Legs);
 
         Assert.Contains("grip", arms);
-        Assert.Contains("back", trunk);
+        Assert.Contains("back", back);
         Assert.Equal("legs heavy under me", legs);
     }
 

@@ -18,18 +18,18 @@ public enum StrengthPool
     Slow = 2,
 }
 
-/// <summary>One band of the wind component's table: the word a supra-line
+/// <summary>One band of the wind component's table: the word a above-limit
 /// drain rate at or above <see cref="MinDrainWatts"/> and below the next
 /// band up's floor renders as. The wind keys on the drain rate — the
-/// group's effort above its own sustainable line, in watts, positive part —
+/// group's effort above its own sustainable limit, in watts, positive part —
 /// and not on the tank: breathlessness is the draw above the line, easing
 /// toward silence at rest and sleep, where the drain is zero or negative.
-/// The bands, a phrasing calibration [D]: silent at or under the line,
+/// The bands, a phrasing calibration [D]: silent at or under the limit,
 /// "breathing hard" from a 0.25 W draw (the steady loaded-march draw runs
 /// 0.6-0.8 W), "gasping — can't get enough air" from 1.5 W (the climb's
-/// early draw), "gassed — nothing left in the lungs" from 3 W, and
-/// "empty — every breath burns" from 5 W (the draw that empties a full
-/// legs tank inside the hour). A null word is the band the hiker does not
+/// early draw), "breathless — can't fill the lungs" from 3 W, and
+/// "starved of air — every breath burns" from 5 W (the draw that empties
+/// a full legs tank inside the hour). A null word is the band the hiker does not
 /// remark on.</summary>
 public sealed record BreathBand(PowerW MinDrainWatts, string? Word);
 
@@ -63,7 +63,7 @@ public sealed record FeltAnswer(FeltComponent Breath, FeltComponent Muscle,
 /// drain and refill, the strength dose and its pool clearing, the coupling
 /// arming and decay, and the felt read off its own state. What
 /// crosses between groups — the watt split, the demand routing, the
-/// coupling penalty, the ceilings — is the body's, not the group's.
+/// coupling penalty, the refill caps — is the body's, not the group's.
 ///
 /// The group is the body's machinery: internal to the model assembly, its
 /// surface is what the tick's orchestration on <see cref="Body"/>, the
@@ -81,7 +81,7 @@ internal sealed class MuscleGroup
     {
         Kind = Group;
         // A fresh body is fully fueled, and a fully-fueled body's tanks are
-        // full — the same calibration logic the ceiling mapping runs on. [D]
+        // full — the same calibration logic the refill cap mapping runs on. [D]
         ReservePct = ReserveTankPct.Pct(100.0);
     }
 
@@ -118,16 +118,16 @@ internal sealed class MuscleGroup
         ReservePct <= Energy.CouplingTriggerTankPct
         || StrengthPct <= Energy.CouplingTriggerStrengthPct;
 
-    /// <summary>The supra-line drain the group's last tick left: its share
-    /// of the effort above its own sustainable line, in watts, positive
+    /// <summary>The above-limit drain the group's last tick left: its share
+    /// of the effort above its own sustainable limit, in watts, positive
     /// part — the breathlessness channel's input. The body's tick zeroes it
     /// and the tank's drain writes it, so it reads zero at rest, in sleep,
-    /// and wherever the effort sits at or under the line. A now-state of
+    /// and wherever the effort sits at or under the limit. A now-state of
     /// the last tick, not integrated state: it is not persisted, and a
     /// restored body reads silent until its next tick.</summary>
     public PowerW AboveLimitDrainWatts { get; internal set; }
 
-    /// <summary>Writes the supra-line drain record. The body's tick zeroes
+    /// <summary>Writes the above-limit drain record. The body's tick zeroes
     /// it before the drain runs; the tank's own drain writes its surplus.</summary>
     internal void WriteAboveLimitDrainWatts(PowerW DrainWatts)
         => AboveLimitDrainWatts = DrainWatts;
@@ -181,13 +181,13 @@ internal sealed class MuscleGroup
 
     /// <summary>Each tank refills toward its own ceiling, or snaps to it in
     /// sleep. The deficit seeds the paired pools 30/70, the pools close on
-    /// their taus, and the tank sits at the ceiling less what the pools
+    /// their taus, and the tank sits at the refill cap less what the pools
     /// still hold. While the group is paying for effort the pools start
     /// over. Refill is oxidative and independent of food at the
     /// model level: a starved character refills from empty at the fed rate —
     /// the starvation penalty falls on sprint work and glycogen instead.
     /// A falling ceiling eases the tank down at 0.1 % per world-clock
-    /// second, hard-floored at the ceiling, and the tank never goes
+    /// second, hard-floored at the refill cap, and the tank never goes
     /// negative.</summary>
     public void StepReserve(ReserveTankPct CeilingNowPct, bool Sleeping,
         bool Paying, WorldHours ElapsedWorldHours)
@@ -196,7 +196,7 @@ internal sealed class MuscleGroup
         {
             // Sleep is the fully-rested window: 20x dilation makes
             // phosphocreatine kinetics in real seconds meaningless, so the
-            // tanks snap to their ceilings on waking. [D]
+            // tanks snap to their refill caps on waking. [D]
             RefillFastPct = ReserveTankPct.Zero;
             RefillSlowPct = ReserveTankPct.Zero;
             ReservePct = CeilingNowPct;
@@ -235,7 +235,7 @@ internal sealed class MuscleGroup
         if (ReservePct > CeilingNowPct)
         {
             // Easing down: the tank follows a falling ceiling
-            // (<= 0.1 %/world-clock second; hard floor at the ceiling).
+            // (<= 0.1 %/world-clock second; hard floor at the refill cap).
             ReservePct = ReserveTankPct.FromArithmetic(ReservePct.Percent()
                 - Fraction.Of(0.1) * ElapsedWorldHours.Hours() * Fraction.Of(3600.0));
             if (ReservePct < CeilingNowPct)
@@ -351,10 +351,7 @@ internal sealed class MuscleGroup
     /// so the yield carries on down from the floor at a modest straight-line rate.
     /// Nothing is discarded anywhere: light work is cheap, never free, and a small
     /// cost always accumulates.
-    ///
-    /// An earlier version charged nothing at or below 12, which made four hours of
-    /// marching with a pack cost the legs and the trunk nothing at all. The accrual
-    /// premium is applied separately.</summary>
+    /// The accrual premium is applied separately.</summary>
     internal static PctPerHour StrengthYieldPctPerHour(DemandPct DemandPct)
     {
         Fraction Demand = DemandPct.Percent();
@@ -453,7 +450,7 @@ internal sealed class MuscleGroup
     }
 
     /// <summary>Copies another group's state over this one, value for
-    /// value — the body's clone is exact. The supra-line drain record is a
+    /// value — the body's clone is exact. The above-limit drain record is a
     /// now-state of the last tick and rides along; it is not persisted.</summary>
     internal void CopyFrom(MuscleGroup Other)
     {
@@ -474,7 +471,7 @@ internal sealed class MuscleGroup
     /// <summary>The group's felt read, structured: the three components —
     /// the wind off the group's tank, the muscle off its strength, the sore
     /// off the damage handed in — each through its own table. The damage is
-    /// the body's, so the state hands the term in; the arms and trunk have
+    /// the body's, so the state hands the term in; the arms and back have
     /// no damage condition, and their read hands zero. The composition that
     /// renders the answer as prose is <see cref="FeltProse"/>'s; this is
     /// the read the tests pin component by component.</summary>
@@ -496,12 +493,12 @@ internal sealed class MuscleGroup
                     - System.Array.IndexOf(SoreBands, Sore)));
     }
 
-    /// <summary>The wind component's table — the supra-line drain rate to
+    /// <summary>The wind component's table — the above-limit drain rate to
     /// the breath's words. The input is the group's effort above its own
     /// line, in watts, positive part; at rest, in sleep, and at or under
     /// the line the drain is zero or negative and the wind is silent. A
     /// value reads its band as [floor, next floor): 0.1 W is unremarked,
-    /// 0.6 W breathing hard, 2 W gasping, 4 W gassed, 6 W empty. The bands
+    /// 0.6 W breathing hard, 2 W gasping, 4 W breathless, 6 W empty. The bands
     /// are a phrasing calibration [D] — see <see cref="BreathBand"/>. UI
     /// copy, not model constants: no literature is involved. The words are
     /// the breath's own — sounds like feeling, not a gauge.</summary>
@@ -516,7 +513,7 @@ internal sealed class MuscleGroup
 
     /// <summary>The muscle component's table — the strength's percent to
     /// the legs' words. A value reads its band as [floor, next floor):
-    /// 95 strong, 80 heavy, 65 like lead, 30 empty. The thresholds are
+    /// 95 strong, 80 heavy, 65 like lead, 30 spent. The thresholds are
     /// rendering choices [D]; where a band's word names the legs, the
     /// part notes speak their own part's word at the same threshold
     /// (<see cref="FeltPart"/>) — the thresholds are the design, shared.</summary>
@@ -532,7 +529,7 @@ internal sealed class MuscleGroup
     /// ache's words. A value reads its band as [floor, next floor): 1 is
     /// unremarked, 5 a dull ache, 10 sore, 20 wrecked. The thresholds are
     /// rendering choices [D]. The legs read the body's EIMD; the arms and
-    /// trunk have no damage condition and read zero.</summary>
+    /// back have no damage condition and read zero.</summary>
     public static readonly SoreBand[] SoreBands =
     {
         new(EimdPct.Pct(15.0), "wrecked — everything aches"),
@@ -541,10 +538,10 @@ internal sealed class MuscleGroup
         new(EimdPct.Pct(0.0), null),
     };
 
-    /// <summary>The band a supra-line drain rate renders as: the band whose
+    /// <summary>The band a above-limit drain rate renders as: the band whose
     /// floor the rate meets, reading the mildest band first and keeping the
     /// last match — the drain's floors run upward, so the highest floor the
-    /// rate meets is its band. A rate at or under the line (zero or
+    /// rate meets is its band. A rate at or under the limit (zero or
     /// negative) reads the unremarked floor-0 band.</summary>
     public static BreathBand BreathBandOf(PowerW DrainWatts)
     {

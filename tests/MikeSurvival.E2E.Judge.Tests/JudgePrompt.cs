@@ -87,11 +87,11 @@ public static class JudgePrompt
         a 15% grade, 10:00 to 11:00 sitting at the summit, 11:00 to 13:00
         downhill on rock at a 15% grade. Columns: "hour" is the world clock
         hour; "glycogen" is the survivor's fuel store, percent of a full
-        store; "legs", "arms" and "trunk" are each muscle group's remaining
+        store; "legs", "arms" and "back" are each muscle group's remaining
         capacity, percent of its own full tank; "ceiling" is the most work
         the legs can hold right now, percent of their fresh capability;
         "damage" is accumulated muscle damage, percent; "exhausted" is true
-        when the legs have hit their exhaustion threshold; "bonked" is true
+        when the legs have hit their exhaustion threshold; "out of fuel" is true
         when the fuel store has hit its floor; "km" is distance covered so
         far.
         """;

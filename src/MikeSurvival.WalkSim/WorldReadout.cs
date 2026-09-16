@@ -11,7 +11,7 @@ namespace MikeSurvival.WalkSim;
 /// The world rows are the world's own reads (position, elevation, surface,
 /// how much route is left, what the ground is doing to the body); the body
 /// rows are the tanks and the group loads, the watts split by the act the
-/// current activity bills and read against each group's own sustainable line.
+/// current activity bills and read against each group's own sustainable limit.
 /// </summary>
 public sealed class WorldReadout
 {
@@ -60,7 +60,7 @@ public sealed class WorldReadout
     /// <summary>The route's whole length, for drawing the strip.</summary>
     public double TotalRouteMeters { get; private set; }
 
-    /// <summary>Whether the fuel is at or below the bonk floor.</summary>
+    /// <summary>Whether the fuel is at or below the out-of-fuel floor.</summary>
     public bool OutOfFuel { get; private set; }
 
     /// <summary>The reason the current activity's act was refused, in plain

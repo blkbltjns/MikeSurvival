@@ -38,7 +38,7 @@ public sealed record MorningContext(bool HasYesterday, bool DescentSoreness,
 
 /// <summary>The felt prose: the composition that renders a group's
 /// <see cref="FeltAnswer"/> as the hiker's own words, and the phrase bank
-/// for the special voices — the morning rows, the tank-out shuffles, and
+/// for the special voices — the morning rows, the out-of-fuel lines, and
 /// the wrecked composite.
 ///
 /// The composition's rules: the worst component leads; complaints phrase
@@ -195,8 +195,8 @@ public static class FeltProse
 
     // --- the phrase bank: the special voices
 
-    /// <summary>The tank-out shuffles: the legs' line when the body is
-    /// bonked — the out-of-fuel now-state in feeling's words. Two voices,
+    /// <summary>The out-of-fuel lines: the legs' line when the body is
+    /// out of fuel — the out-of-fuel now-state in feeling's words. Two voices,
     /// with and without the exhaustion flag's "finished" on top; the
     /// state's own percents pick the variant.</summary>
     public static string SlowLine(bool Exhausted, int Seed)
@@ -372,7 +372,7 @@ public static class FeltProse
         => Variants[((Seed % Variants.Length) + Variants.Length) % Variants.Length];
 
     /// <summary>The seed the state-read voices use: the felt state's own
-    /// numbers — the supra-line drain, the tank, the strength, the damage —
+    /// numbers — the above-limit drain, the tank, the strength, the damage —
     /// folded by FNV-1a over their round-trip-exact text — stable across
     /// processes and runtimes, unlike HashCode, so a given state always
     /// speaks the same variant, and consecutive rows in one band, whose

@@ -12,7 +12,7 @@ namespace MikeSurvival.Model;
 /// can attempt, each lowering to the internal tick core — <see cref="TakeStep"/>
 /// over its <see cref="SimInputs"/> — where the bit-identical arithmetic
 /// lives. The act's billing is composed here, once: the loaded march bills
-/// the march row on the legs and the loaded carriage on the trunk; the moving
+/// the march row on the legs and the loaded carriage on the back; the moving
 /// one-hand carry bills the walk row on the legs plus the carry row on the
 /// arms, its watts split by the hand-carry allocation; the standing carry is
 /// the sustained grip hold on the arms alone. <see cref="GetStatus"/> is the
@@ -75,7 +75,7 @@ public sealed class Body
 
     /// <summary>The loaded march: a pack on the back and a pace asked for. The
     /// composite act — the loaded-march demand on the legs and the pack's
-    /// loaded-carriage demand on the trunk, composed inside the act — and the
+    /// loaded-carriage demand on the back, composed inside the act — and the
     /// pack's mass in the locomotion cost.</summary>
     public PerformResult Perform(March Act, SimContext Ctx,
         WorldHours ElapsedWorldHours)
@@ -135,7 +135,7 @@ public sealed class Body
 
     /// <summary>The composite status read, assembled inside the body at the
     /// moment of asking: the felt lines with the acute now-states folded in,
-    /// the bonk state, the exhaustion and held-pace-cap flags in plain words,
+    /// the out of fuel state, the exhaustion and held-pace-cap flags in plain words,
     /// the heaviest one-hand carry the arms can still hold, and the
     /// capability line — what the body's strength still refuses.</summary>
     public BodyStatus GetStatus() => new BodyStatus(
@@ -276,7 +276,7 @@ public sealed class Body
         Sleeping = Ctx.Sleeping,
         HourOfDay = Ctx.HourOfDay,
         // The composite: the loaded march billed on the legs and the pack's
-        // loaded carriage on the trunk, in one act.
+        // loaded carriage on the back, in one act.
         DemandPerGroupPct = (
             Demand.Billed(ActKind.LoadedMarch, GroupKind.Legs),
             DemandPct.Zero,
@@ -345,8 +345,8 @@ public sealed class Body
     internal Snapshot TakeStep(SimInputs Inp,
         WorldHours ElapsedWorldHours)
     {
-        // The supra-line drain records start the tick at silence: a tick at
-        // rest, in sleep, or under the lines leaves them there, and a group
+        // The above-limit drain records start the tick at silence: a tick at
+        // rest, in sleep, or under the limits leaves them there, and a group
         // whose tank pays for effort writes its own surplus over the zero.
         foreach (MuscleGroup Group in _state.Groups)
             Group.WriteAboveLimitDrainWatts(PowerW.Zero);
@@ -369,8 +369,8 @@ public sealed class Body
         PowerW CriticalPowerNowWatts = PowerW.Zero;
         SpeedMps CreditedSpeedMps = SpeedMps.Zero;
         bool OnLadder = Inp.SpeedVerticalMps > ClimbingEpsilonMps;
-        // Unknown surface: neutral terrain factor (1.0) and uncapped pace —
-        // the fallback for a surface name the model has no index for.
+        // Unknown surface: neutral terrain factor (1.0), capped only by the
+        // fallback 6.0 m/s surface cap — for a surface name with no index entry.
         (TerrainFraction TerrainFactor, SpeedMps MaxSpeedMps) =
             Energy.Surfaces.TryGetValue(Inp.Surface, out var Surface)
                 ? Surface
@@ -386,7 +386,7 @@ public sealed class Body
         if (!Inp.Sleeping && (Inp.SpeedMps > MovingEpsilonMps || OnLadder
             || Inp.Combat))
         {
-            // Pace caps: terrain speed cap; bonk shuffles; an exhausted group
+            // Pace caps: terrain speed cap; out of fuel shuffles; an exhausted group
             // — or one whose held cap the exhaustion latch armed — caps at the
             // fastest pace that group's own line supports.
             SpeedMps PaceMps = Inp.SpeedMps;
@@ -397,7 +397,7 @@ public sealed class Body
                 PaceMps = PaceMps * Energy.SlowFrac;
                 PaceVerticalMps = PaceVerticalMps
                     * Energy.SlowFrac;
-                    // a bonked climb is slower [D]
+                    // a out of fuel climb is slower [D]
             }
             else if (!OnLadder && PaceMps > MovingEpsilonMps)
             {
@@ -427,7 +427,7 @@ public sealed class Body
                     // sustainable pace for the act: the minimum over the
                     // bearing groups — the legs' walking share under load
                     // against their usable line, the arms' grip line, and the
-                    // trunk's postural share. The solve runs every tick
+                    // back's postural share. The solve runs every tick
                     // whether or not any group is latched — the carry has no
                     // prescribed pace to protect, so its pace follows the
                     // body's state down and back.
@@ -442,7 +442,6 @@ public sealed class Body
                 PaceMps = SpeedMps.Zero; // climbing: the horizontal gait is not used
             CreditedSpeedMps = PaceMps;
 
-            // Effort in watts.
             if (Inp.Combat)
                 EffortWatts = Energy.Vo2maxWatts
                     * Fraction.Of(Energy.CombatIntensityFrac);
@@ -462,7 +461,7 @@ public sealed class Body
             // Each tank pays for its own group's share of the effort, against
             // that group's own line. Nothing is moved for a group whose share
             // is at or below its line. The surplus is the body's to compute —
-            // the split, the line and the bonk are cross-group — and the drain
+            // the split, the line and the out of fuel are cross-group — and the drain
             // is the group's own transition over its own tank.
             foreach (MuscleGroup Group in _state.Groups)
             {
@@ -599,7 +598,7 @@ public sealed class Body
     }
 
     /// <summary>The group whose state holds the pace this tick: the first group
-    /// (legs, arms, trunk) that is exhausted or whose held pace cap is on — the
+    /// (legs, arms, back) that is exhausted or whose held pace cap is on — the
     /// exhaustion gate's latch and the sticky hold it arms count the same way —
     /// defaulting to the legs when none does.</summary>
     private static MuscleGroup PaceCapGroup(BodyState State)
@@ -624,7 +623,7 @@ public sealed record PerformResult(
         => new(false, Reason, SpeedMps.Zero, null);
 }
 
-/// <summary>The composite status read: the felt lines, the bonk state, the
+/// <summary>The composite status read: the felt lines, the out of fuel state, the
 /// exhaustion and held-pace-cap flags in plain words, the heaviest one-hand
 /// carry figure, and the capability line.</summary>
 public sealed record BodyStatus(
@@ -660,7 +659,7 @@ internal sealed class SimInputs
     /// fresh max. With <see cref="DemandPerGroupPct"/> unset, one figure is
     /// spread across the groups by their share of the watts. With it set, each
     /// group is billed its own act's demand — a march is 20 on the legs and 16
-    /// on the trunk, because it is two acts at once.</summary>
+    /// on the back, because it is two acts at once.</summary>
     public DemandPct DemandPct { get; set; } = DemandPct.Zero;
 
     /// <summary>Per-group force demands, for an act that bills more than one

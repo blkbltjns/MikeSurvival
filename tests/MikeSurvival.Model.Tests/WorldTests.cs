@@ -285,7 +285,7 @@ public class WorldTests
     public void TheFuelStoreEventLandsExactlyOnTheOutOfFuelFloor()
     {
         // A long fast march up a steady grade: the store burns at a rate the
-        // piece holds still, so the bonk floor is one division away and the
+        // piece holds still, so the out-of-fuel floor is one division away and the
         // step is cut there — not at the next grid line. The grade is not
         // flat on purpose: at 2.4 m/s on the flat the burn is 48%/h, which
         // puts the floor on a grid line and the cut would be the grid.

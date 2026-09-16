@@ -109,7 +109,7 @@ public class TimelineTests
     public void AMarchLoadsTheLegsAndNobodyElse()
     {
         // The whole point of the load columns: on a flat road march the legs
-        // carry 505 W against an 819 W line and the arms and trunk stay far
+        // carry 505 W against an 819 W limit and the arms and back stay far
         // under theirs, which is why their tanks hold and the legs' does not
         // drain either. A column that showed all three groups alike would hide
         // exactly this.
@@ -119,7 +119,7 @@ public class TimelineTests
         Assert.Equal(505.0, double.Parse(
             samples[8].LegsLoad.Split('/')[0], CultureInfo.InvariantCulture), 1);
         Assert.True(samples[8].CeilingPct < 100.0,
-            "The tanks should be pressed to the fuel-limited ceiling, not left full.");
+            "The tanks should be pressed to the fuel-limited refill cap, not left full.");
     }
 
     [Fact]

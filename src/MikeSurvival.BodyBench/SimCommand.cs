@@ -1,7 +1,7 @@
 namespace MikeSurvival.BodyBench;
 
 /// <summary>The muscle group a set command names. Kept as the bench's own
-/// names — legs, arms, trunk — so the parser never has to spell the enum.</summary>
+/// names — legs, arms, back — so the parser never has to spell the enum.</summary>
 public enum BenchGroup
 {
     Legs,

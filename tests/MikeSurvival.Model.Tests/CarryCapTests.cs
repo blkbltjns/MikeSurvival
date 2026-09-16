@@ -6,7 +6,7 @@ namespace MikeSurvival.Model.Tests;
 /// <summary>The carry act's own pace cap. A moving hand carry splits its
 /// effort by the hand-carry allocation 55/20/25 and is credited at the pace
 /// the body's state supports: the legs' walking share under load solved
-/// against their usable line, the arms' grip line and the trunk's share solved
+/// against their usable line, the arms' grip line and the back's share solved
 /// against theirs. A fresh morning's carry runs at the asked pace; a failing
 /// body's carry binds materially below it.</summary>
 public class CarryCapTests
@@ -30,7 +30,7 @@ public class CarryCapTests
     {
         // The march days' carry hour as the diary holds it at 11:00 on the
         // second day — legs' strength 49%, legs' tank resting at the
-        // fuel-limited ceiling's 34%, glycogen 34%: the "failing, badly"
+        // fuel-limited refill cap's 34%, glycogen 34%: the "failing, badly"
         // state that credited the full 4.0 km/h hour under the old model,
         // the conviction the carry cap answers. The cap must sit materially
         // below the asked pace, without stopping it.
@@ -99,8 +99,8 @@ public class CarryCapTests
     [Fact]
     public void TheBackShareStaysUnderItsLimitAtCarryPaces()
     {
-        // The trunk's 25 share of the carry's watts at the 4 km/h ask sits
-        // far under the trunk's line even on a failing morning — the third
+        // The back's 25 share of the carry's watts at the 4 km/h ask sits
+        // far under the back's line even on a failing morning — the third
         // bearing group is honored and never the binding one.
         var bodyState = new BodyState
         {

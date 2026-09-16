@@ -36,7 +36,7 @@ public partial class WalkHud : CanvasLayer
     private static readonly Color ArmsColor = new Color(0.85f, 0.55f, 0.2f);
     private static readonly Color BackColor = new Color(0.6f, 0.4f, 0.8f);
     private static readonly Color GlycogenColor = new Color(0.85f, 0.75f, 0.25f);
-    private static readonly Color BonkColor = new Color(0.9f, 0.2f, 0.2f);
+    private static readonly Color OutOfFuelColor = new Color(0.9f, 0.2f, 0.2f);
     private static readonly Color WorldColor = new Color(0.75f, 0.85f, 0.95f);
 
     private Label _clockLabel = new Label();
@@ -57,7 +57,7 @@ public partial class WalkHud : CanvasLayer
     private Label _positionLabel = new Label();
     private Label _surfaceLabel = new Label();
     private Label _refusalLabel = new Label();
-    private Label _bonkLabel = new Label();
+    private Label _outOfFuelLabel = new Label();
 
     /// <summary>The bars as last painted, eased toward the sim's values.</summary>
     private bool _displayStarted;
@@ -101,12 +101,12 @@ public partial class WalkHud : CanvasLayer
         // The world's own rows: where, how high, on what, and what is left.
         _positionLabel = AddText(panel, "", 13, 358, 13, WorldColor);
         _surfaceLabel = AddText(panel, "", 13, 376, 13, WorldColor);
-        _refusalLabel = AddText(panel, "", 13, 396, 13, BonkColor);
+        _refusalLabel = AddText(panel, "", 13, 396, 13, OutOfFuelColor);
         _refusalLabel.Visible = false;
 
-        _bonkLabel = AddText(panel, "OUT OF FUEL — a slow walk", 13, 418, 14,
-            BonkColor);
-        _bonkLabel.Visible = false;
+        _outOfFuelLabel = AddText(panel, "OUT OF FUEL — a slow walk", 13, 418, 14,
+            OutOfFuelColor);
+        _outOfFuelLabel.Visible = false;
 
         AddText(panel,
             "A/D or ←/→ walk at the pace · 1-5 pace presets:",
@@ -162,7 +162,7 @@ public partial class WalkHud : CanvasLayer
         _armsLabel.Text = TankText("Arms", _shownArmsPct, readout.ArmsWatts,
             readout.ArmsLimitWatts);
         SetBar(_armsFill, _shownArmsPct);
-        _backLabel.Text = TankText("Trunk", _shownBackPct, readout.BackWatts,
+        _backLabel.Text = TankText("Back", _shownBackPct, readout.BackWatts,
             readout.BackLimitWatts);
         SetBar(_backFill, _shownBackPct);
         _strengthLabel.Text = $"strength (legs) {readout.LegsStrengthPct:0.0}%";
@@ -182,7 +182,7 @@ public partial class WalkHud : CanvasLayer
         _refusalLabel.Text = readout.RefusalReason;
         _refusalLabel.Visible = readout.RefusalReason.Length > 0;
 
-        _bonkLabel.Visible = readout.OutOfFuel;
+        _outOfFuelLabel.Visible = readout.OutOfFuel;
     }
 
     /// <summary>Display-only easing: an exponential approach with
@@ -199,7 +199,7 @@ public partial class WalkHud : CanvasLayer
     }
 
     /// <summary>A tank row: percent full and the group's watts against its
-    /// own sustainable line, with the timeline's "!" when the line is
+    /// own sustainable limit, with the timeline's "!" when the line is
     /// exceeded.</summary>
     private static string TankText(string name, double pct, double watts,
         double lineWatts)

@@ -254,9 +254,9 @@ public class StrengthTests
     [Fact]
     public void AMarchChargesTheLegsAndTheBack()
     {
-        // Four hours with a 16 kg pack: the legs and the trunk are carrying it
+        // Four hours with a 16 kg pack: the legs and the back are carrying it
         // and both should be worn down by the end. The legs' demand is 20 and
-        // the trunk's is 16; the trunk's own note in the demand table is that a
+        // the back's is 16; the back's own note in the demand table is that a
         // full march day costs it roughly 14 points.
         var bodyState = new BodyState();
         var worldClock = new WorldClock(HourOfDay.Hours(6.0));
@@ -273,11 +273,11 @@ public class StrengthTests
             }, 4 * 3600.0);
 
         double legsLost = 100.0 - bodyState.StrengthLevelLegsPct.Value;
-        double trunkLost = 100.0 - bodyState.StrengthLevelBackPct.Value;
+        double backLost = 100.0 - bodyState.StrengthLevelBackPct.Value;
         Assert.True(legsLost > 20.0,
             $"Four hours of marching left the legs at {legsLost:0.0} points lost.");
-        Assert.True(trunkLost > 4.0,
-            $"Four hours of carrying a pack left the back at {trunkLost:0.0} lost.");
+        Assert.True(backLost > 4.0,
+            $"Four hours of carrying a pack left the back at {backLost:0.0} lost.");
         // The arms carried nothing and should be untouched.
         Assert.Equal(0.0, 100.0 - bodyState.StrengthLevelArmsPct.Value, 3);
     }

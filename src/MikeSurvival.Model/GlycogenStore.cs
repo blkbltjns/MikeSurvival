@@ -3,14 +3,14 @@ namespace MikeSurvival.Model;
 /// <summary>The body's shared fuel store: one whole-body stock of working-
 /// muscle glycogen, the liver and bloodstream making fuel a single supply.
 /// It owns the store percent and the transitions over it — the burn at
-/// effort and the gated refuel at rest — and the bonk read: at or below the
-/// bonk floor the store is empty enough that the pace shuffles and no tank
+/// effort and the gated refuel at rest — and the out of fuel read: at or below the
+/// out-of-fuel floor the store is empty enough that the pace shuffles and no tank
 /// drains further. The store is whole-body by nature, not per muscle group:
-/// the bonk is a blood-sugar event, not a quadriceps event. The body calls
+/// the out of fuel is a blood-sugar event, not a quadriceps event. The body calls
 /// the transitions in the tick's fixed order; the cited constants the
 /// transitions read stay on the Energy surface. The store is the body's
 /// machinery: internal to the model assembly, read outside only through
-/// the body's own answers (the store percent on the state, the bonk on
+/// the body's own answers (the store percent on the state, the out of fuel on
 /// the body).
 ///
 /// Formula bodies compose through the types' operators and named doors and
@@ -21,7 +21,7 @@ internal sealed class GlycogenStore
     /// <summary>The store, as a percent of its full 200 g.</summary>
     public GlycogenPct StorePct { get; internal set; } = GlycogenPct.Pct(100.0);
 
-    /// <summary>Whether the store sits at or below the bonk floor: the
+    /// <summary>Whether the store sits at or below the out-of-fuel floor: the
     /// whole-body out-of-fuel state that shuffles the pace and zeroes the
     /// tanks' surplus.</summary>
     public bool OutOfFuel => StorePct <= Energy.OutOfFuelFloorPct;

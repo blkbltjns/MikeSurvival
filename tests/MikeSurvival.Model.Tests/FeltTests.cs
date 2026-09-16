@@ -4,7 +4,7 @@ using Xunit;
 namespace MikeSurvival.Model.Tests;
 
 /// <summary>The three-component felt vocabulary. The tables ARE the design:
-/// the wind off the group's supra-line drain rate, the muscle off its
+/// the wind off the group's above-limit drain rate, the muscle off its
 /// strength, the sore off the legs' descent damage — each a pinned mapping
 /// to the words that sound like feeling, not a gauge. The wind keys on the
 /// draw above the group's own line, not on the tank: a low tank walking
@@ -14,7 +14,7 @@ namespace MikeSurvival.Model.Tests;
 /// renders a group's structured felt read (<see cref="FeltAnswer"/>) as
 /// the hiker's prose; the bank holds within-band variants picked per row
 /// by the state's own numbers, and the special voices — the morning rows,
-/// the tank-out shuffles, the wrecked composite — select deterministically.
+/// the out-of-fuel lines, the wrecked composite — select deterministically.
 /// These pins hold every band boundary and word, the composition matrix's
 /// representative outputs, and the morning strengths the graded prose must
 /// track.</summary>
@@ -25,8 +25,8 @@ public class FeltTests
     [Fact]
     public void TheWindTablePinsEachBandFloorAndWord()
     {
-        // The supra-line drain rate's bands, a phrasing calibration [D]:
-        // silent at or under the line, "breathing hard" from a 0.25 W draw
+        // The above-limit drain rate's bands, a phrasing calibration [D]:
+        // silent at or under the limit, "breathing hard" from a 0.25 W draw
         // (the steady loaded-march draw runs 0.6-0.8 W), "gasping" from
         // 1.5 W (the climb's draw), "breathless" from 3 W, and "starved of air" from
         // 5 W — the draw that empties a full legs tank inside the hour.
@@ -69,7 +69,7 @@ public class FeltTests
     {
         // The legs' damage to the ache's words: unremarked under 3, a dull
         // ache, sore with every step, wrecked at the top. The arms and
-        // trunk have no damage condition and never read this table with a
+        // back have no damage condition and never read this table with a
         // percent but zero.
         Assert.Equal(4, MuscleGroup.SoreBands.Length);
         Assert.Equal(15.0, MuscleGroup.SoreBands[0].MinPct.Value);
@@ -92,7 +92,7 @@ public class FeltTests
         // A drain rate reads the highest band whose floor it meets: 0.2 W
         // is unremarked and 0.3 is not; 1.4 is breathing hard and 1.6 is
         // not; 5 is empty and 4.9 is not. Negative rates (effort at or
-        // under the line) read the unremarked floor-0 band. Every renderer
+        // under the limit) read the unremarked floor-0 band. Every renderer
         // that maps state to words reads through these lookups, so these
         // edges pin the mapping everywhere prose is generated.
         Assert.Null(MuscleGroup.BreathBandOf(PowerW.FromRaw(-3.0)).Word);
@@ -140,14 +140,14 @@ public class FeltTests
             MuscleGroup.SoreBandOf(EimdPct.Pct(100.0)).Word);
     }
 
-    // --- the supra-line drain record
+    // --- the above-limit drain record
 
     [Fact]
     public void TheDrainRecordReadsTheLastTicksSupraLine()
     {
         // The wind channel's input: the group's share of the last tick's
-        // effort above its own line, in watts, positive part. A tick whose
-        // effort stays at or under the line — rest, sleep, a gentle pace —
+        // effort above its own limit, in watts, positive part. A tick whose
+        // effort stays at or under the limit — rest, sleep, a gentle pace —
         // leaves the record at zero and the wind silent; a steep loaded
         // climb draws above it.
         var body = new Body(new BodyState());
@@ -175,7 +175,7 @@ public class FeltTests
     public void TheWindKeyIsTheDrainRateNotTheTank()
     {
         // The ruling's semantic fix: a fuel-depleted tank is not
-        // breathlessness. A body with a low tank and no supra-line draw —
+        // breathlessness. A body with a low tank and no above-limit draw —
         // walking gently, or resting — reads the wind silent; the low
         // tank's weakness belongs to the muscle channel, and a low tank at
         // rest is silence.
@@ -210,9 +210,9 @@ public class FeltTests
     [Fact]
     public void DescribeFeltReadsTheThreeComponentsOffTheGroupsOwnState()
     {
-        // The structured felt read: wind off the supra-line drain record,
+        // The structured felt read: wind off the above-limit drain record,
         // muscle off the strength, sore off the damage handed in. The arms
-        // and trunk read sore at zero damage however damaged the legs are.
+        // and back read sore at zero damage however damaged the legs are.
         var legs = new BodyState
         {
             StrengthLevelLegsPct = StrengthPct.Pct(80.0),
@@ -367,12 +367,12 @@ public class FeltTests
                     "wrecked — everything aches", 3), FeltPart.Legs, 1));
     }
 
-    // --- the tank-out shuffles
+    // --- the out-of-fuel lines
 
     [Fact]
     public void TheTankOutLinesSpeakFeelingNotGauge()
     {
-        // The bonk's line: the shuffle in the legs' own words — no fuel
+        // The out of fuel's line: the slow walk in the legs' own words — no fuel
         // figure, no store percent. The variants select by the state's own
         // numbers, so a given state always shuffles the same words.
         foreach (int Seed in new[] { 0, 1, 2, 3, 7, -4 })
@@ -488,7 +488,7 @@ public class FeltTests
             FeltProse.MorningLine(Answer, Context, 4));
     }
 
-    // --- the old single-band pins, re-derived
+    // --- the single-band pins, re-derived
 
     [Fact]
     public void TheRegeneratedMorningsReadTheirComposition()
@@ -524,23 +524,23 @@ public class FeltTests
         // unremarked, so a fresh body reads the all-clear; the lower
         // strengths speak their band.
         var arms = new BodyState { StrengthLevelArmsPct = StrengthPct.Pct(100.0) };
-        var trunk = new BodyState { StrengthLevelBackPct = StrengthPct.Pct(80.0) };
+        var back = new BodyState { StrengthLevelBackPct = StrengthPct.Pct(80.0) };
         Assert.Equal("the grip feels fresh and strong",
             arms.FeltLineOf(GroupKind.Arms));
-        Assert.Equal("the back feels heavy", trunk.FeltLineOf(GroupKind.Back));
+        Assert.Equal("the back feels heavy", back.FeltLineOf(GroupKind.Back));
         arms = new BodyState
         {
             StrengthLevelArmsPct = StrengthPct.Pct(65.0),
             ReserveArmsPct = ReserveTankPct.Pct(100.0),
         };
-        trunk = new BodyState
+        back = new BodyState
         {
             StrengthLevelBackPct = StrengthPct.Pct(45.0),
             ReserveBackPct = ReserveTankPct.Pct(100.0),
         };
         Assert.Equal("the grip is like lead", arms.FeltLineOf(GroupKind.Arms));
         Assert.Equal("the back is spent — nothing left in it",
-            trunk.FeltLineOf(GroupKind.Back));
+            back.FeltLineOf(GroupKind.Back));
     }
 
     [Fact]
@@ -598,21 +598,21 @@ public class FeltTests
         // Out of fuel, empty past the exhaustion threshold, and the held
         // pace cap are now-states, not cumulative ones: they override the
         // composed prose the way they always have.
-        var bonk = new Body(new BodyState
+        var outOfFuel = new Body(new BodyState
         {
             GlycogenStorePct = GlycogenPct.Pct(15.0),
             StrengthLevelLegsPct = StrengthPct.Pct(50.0),
         });
-        string bonkLine = bonk.GetStatus().LegsFelt;
-        Assert.Contains("slow walk", bonkLine);
+        string outOfFuelLine = outOfFuel.GetStatus().LegsFelt;
+        Assert.Contains("slow walk", outOfFuelLine);
 
-        var bonkExhausted = new Body(new BodyState
+        var outOfFuelExhausted = new Body(new BodyState
         {
             GlycogenStorePct = GlycogenPct.Pct(15.0),
             ExhaustedLegs = true,
         });
         Assert.Equal("finished — the legs worn out, dragging on will alone",
-            bonkExhausted.GetStatus().LegsFelt);
+            outOfFuelExhausted.GetStatus().LegsFelt);
     }
 
     /// <summary>A felt answer for the composition pins: the components as

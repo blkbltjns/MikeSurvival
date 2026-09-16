@@ -104,7 +104,7 @@ internal sealed class SpanRates
     /// <summary>The store's burn, in percent of store per world hour.</summary>
     public PctPerHour StoreBurnPctPerHour { get; init; } = PctPerHour.Zero;
 
-    /// <summary>Whether the store already sits at the bonk floor.</summary>
+    /// <summary>Whether the store already sits at the out-of-fuel floor.</summary>
     public bool OutOfFuel { get; init; }
 }
 
@@ -350,8 +350,8 @@ public sealed class World
 
     private SimContext Context(string Surface, HourOfDay Phase) => new()
     {
-        // Fuel availability is the intake system's to supply; until it exists
-        // the body is fed, which is what the dev walk has always assumed.
+        // Fuel availability is the intake system's to supply; until that
+        // system exists the body is fed.
         FoodFraction = FoodFraction.Full,
         SurfaceName = Surface,
         Sleeping = _current.Sleeping,
@@ -386,7 +386,7 @@ public sealed class World
         // The body's own thresholds. Inside a piece every rate holds still,
         // so each crossing is one division — the design's first inversion —
         // and the step is cut there so the rates re-derive at the instant the
-        // body's own bookkeeping turns over: the pace shuffles at the bonk,
+        // body's own bookkeeping turns over: the pace shuffles at the out of fuel,
         // and the tank's line arms the exhaustion latch and its pace cap.
         //
         // A threshold already reached is not an event: a zero-length crossing
@@ -418,7 +418,7 @@ public sealed class World
     }
 
     /// <summary>Records the body's thresholds turning over — the store
-    /// reaching the bonk floor, a tank reaching its exhaustion line and
+    /// reaching the out-of-fuel floor, a tank reaching its exhaustion line and
     /// leaving it again — stamped with the instant the step that turned them
     /// over began at.</summary>
     private void NoteThresholds(WorldSeconds At)

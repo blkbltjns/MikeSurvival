@@ -6,7 +6,7 @@ namespace MikeSurvival.Model;
 /// interface, the dispatch is compile-time overloads — and each lowers inside
 /// the body to the internal tick core, where the act's own billing is
 /// composed: the march bills the loaded march on the legs and the loaded
-/// carriage on the trunk; the moving one-hand carry bills the walk on the
+/// carriage on the back; the moving one-hand carry bills the walk on the
 /// legs plus the carry on the arms; the standing carry is the sustained grip
 /// hold on the arms alone.</summary>
 
@@ -20,7 +20,7 @@ public sealed record Walk(SpeedMps AskedPaceMps, GradePct GradePct, LoadKg PackK
 
 /// <summary>The loaded march: a pace asked for, the pack's mass, the grade of
 /// the ground under it. A composite act — the loaded-march demand on the legs
-/// and the loaded-carriage demand on the trunk, composed inside the act.</summary>
+/// and the loaded-carriage demand on the back, composed inside the act.</summary>
 public sealed record March(SpeedMps AskedPaceMps, GradePct GradePct,
     LoadKg PackKg);
 

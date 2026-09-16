@@ -199,7 +199,7 @@ public class PaceCapTests
     public void MarchDayOneHoldsThePaceAllMorning()
     {
         // A fresh body holds 6.5 km/h through the whole first march: the load
-        // sits under the line for hours, so the gate never latches and the day
+        // sits under the limit for hours, so the gate never latches and the day
         // covers the prescribed distance.
         var run = RunThreeMarchDays(new BodyState());
         Assert.False(run.Days[0].Latched, "Day 1 latched the exhaustion gate.");

@@ -501,7 +501,7 @@ public sealed class Executor
                 Row.EndGlycogenPct, Row.EndCeilingPct, Row.EndEimdPct,
                 Row.EndLegsPct, Row.AvgWatts[0],
                 Row.EndArmsPct, Row.AvgWatts[1],
-                Row.EndTrunkPct, Row.AvgWatts[2],
+                Row.EndBackPct, Row.AvgWatts[2],
                 Row.EndStrengthPct, Row.EndCappedCount);
         }
     }

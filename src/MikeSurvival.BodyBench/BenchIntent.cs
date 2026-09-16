@@ -8,7 +8,7 @@ namespace MikeSurvival.BodyBench;
 ///
 /// - marching (a pack on, a pace asked) is the loaded march: the model
 ///   composes the march's billing on the legs and the pack's carriage on the
-///   trunk, the demand pair the golden days bill;
+///   back, the demand pair the golden days bill;
 /// - walking is the walk, the grade choosing between the level and
 ///   steep-ground rows inside the model;
 /// - carrying the 20 kg one-hand can is the one-hand carry, billed while the

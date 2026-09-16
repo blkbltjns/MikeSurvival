@@ -666,17 +666,17 @@ static void RenderMarchTimeline()
                      "samples.");
     lines.AppendLine();
     lines.AppendLine("Reserves are a percent of that group's own full tank (legs 13 kJ, " +
-                     "arms 5 kJ, trunk 2 kJ), so the three are not comparable to each " +
+                     "arms 5 kJ, back 2 kJ), so the three are not comparable to each " +
                      "other: one percent of the legs is 130 J and one percent of the " +
-                     "trunk is 20 J. Load is the group's share of the work actually " +
-                     "performed in watts against its own sustainable line, averaged over " +
+                     "back is 20 J. Load is the group's share of the work actually " +
+                     "performed in watts against its own sustainable limit, averaged over " +
                      "the fifteen minutes; a line marked ! means the group was drawing on " +
-                     "its tank. The arms and trunk carry weight, not watts, on a march: " +
-                     "their shares stay far under their lines, so their tanks never " +
+                     "its tank. The arms and back carry weight, not watts, on a march: " +
+                     "their shares stay far under their limits, so their tanks never " +
                      "drain.");
     lines.AppendLine();
     lines.AppendLine("While the fuel store is what limits the tanks, every tank sits at " +
-                     "the ceiling, so the tank columns repeat the ceiling and the fuel " +
+                     "the refill cap, so the tank columns repeat the refill cap and the fuel " +
                      "figures behind it. They part company where a group is over its " +
                      "line (a climb) or where damage cuts one group's ceiling and not " +
                      "the others (a descent).");
@@ -684,7 +684,7 @@ static void RenderMarchTimeline()
     lines.AppendLine("Capped counts the groups whose pace or act is capped: a group " +
                      "that reached the 2% exhaustion threshold, or one whose held cap " +
                      "the latch armed, which keeps the cap past the 10% recovery until " +
-                     "the body next stops. Glycogen at or below 20% is the bonk floor, " +
+                     "the body next stops. Glycogen at or below 20% is the out-of-fuel floor, " +
                      "which shuffles the pace.");
     lines.AppendLine();
 
@@ -714,7 +714,7 @@ static void RenderMarchTimeline()
 /// Each row carries what the body is being asked for as well as what state it
 /// is in. The load columns are the average watts the group's share of the work
 /// actually performed came to over the fifteen minutes, against that group's
-/// own sustainable line, and the line is what decides whether the tank drains
+/// own sustainable limit, and the line is what decides whether the tank drains
 /// at all. The tanks alone cannot say this: every tank sits at the fuel
 /// ceiling while the work is under the group's line, so all three read the
 /// same figure as the fuel store.</summary>

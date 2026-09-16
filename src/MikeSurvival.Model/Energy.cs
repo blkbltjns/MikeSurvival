@@ -21,11 +21,11 @@ namespace MikeSurvival.Model;
 ///   below are the physiology; starvation's cost falls on sprint work and
 ///   glycogen instead.
 /// - Surfaces are keyed by name; an unknown name reads neutral (factor
-///   1.0, uncapped pace).
-/// - The running reserve ceiling is derived from body state
+///   1.0, capped only by the fallback 6.0 m/s surface cap).
+/// - The running reserve refill cap is derived from body state
 ///   (BodyState.CeilingPct): the glycogen store times the legs' damage
 ///   multiplier — a fully-fueled body's ceiling is its tank's own full —
-///   floored at the bonk floor.
+///   floored at the out-of-fuel floor.
 ///
 /// The constants surface carries typed members wherever a quantity type
 /// exists (percents, masses, powers, energies, durations); the derivation
@@ -45,7 +45,7 @@ public static class Energy
     public const double Vo2maxMlPerKgMin = 42.0;
 
     // --- reserves and limits
-    /// <summary>[D] glycogen store bonk floor (hard floor). Depleted
+    /// <summary>[D] glycogen store out-of-fuel floor (hard floor). Depleted
     /// glycogen ending in collapse is the measured mechanism (Coyle, Coggan,
     /// Hemmert &amp; Ivy 1986, J Appl Physiol 61(1):165-72, PMID 3525502);
     /// the 20% threshold is an unsourced modeling assumption.</summary>
@@ -54,7 +54,7 @@ public static class Energy
     public static readonly ReserveTankPct ExhaustionEntryPct = ReserveTankPct.Pct(2.0);
     /// <summary>[D] exhaustion release threshold.</summary>
     public static readonly ReserveTankPct ExhaustionReleasePct = ReserveTankPct.Pct(10.0);
-    /// <summary>[D] bonk speed fraction.</summary>
+    /// <summary>[D] out of fuel speed fraction.</summary>
     public static readonly Fraction SlowFrac = Fraction.Of(0.35);
 
     // --- reserve refill
@@ -75,7 +75,7 @@ public static class Energy
     /// at 10-30 kJ, measured 16.0 ± 4.8 kJ (Burnley, Davison &amp; Baker
     /// 2011, Med Sci Sports Exerc 43(11):2171-9, PMID 21552161) — an
     /// absolute population value, not mass-scaled; do not derive per-kg.
-    /// Tank fulls: legs 13 kJ, arms 5 kJ, trunk 2 kJ — a modelling split of
+    /// Tank fulls: legs 13 kJ, arms 5 kJ, back 2 kJ — a modelling split of
     /// the whole-body scale at its chosen 20 kJ point. A tank is stored as a
     /// percent of its own full, so every group's scale runs 0 to 100
     /// whatever its size in joules.</summary>
@@ -86,7 +86,7 @@ public static class Energy
         [GroupKind.Back] = EnergyJ.J(Fraction.Of(2000.0)),
     };
 
-    /// <summary>[D] Each group's sustainable line: effort above it drains that
+    /// <summary>[D] Each group's sustainable limit: effort above it drains that
     /// group's tank, effort below it lets the tank refill even while moving.
     /// Legs carry the whole-body sustainable rate, because that rate comes
     /// from leg-dominant work; their 0.70 fraction of aerobic max is the
@@ -213,7 +213,7 @@ public static class Energy
     /// 2021, unverified).</summary>
     public static readonly CapacityFraction CouplingPenaltyFraction = CapacityFraction.Fraction(0.38);
 
-    /// <summary>[D] The mass scaling on that penalty — legs 1.0, trunk 0.6,
+    /// <summary>[D] The mass scaling on that penalty — legs 1.0, back 0.6,
     /// arms 0.4 — so handgrip-scale fatigue transfers almost nothing.</summary>
     public static readonly System.Collections.Generic.Dictionary<GroupKind, double> CouplingMassFrac = new()
     {
@@ -387,8 +387,8 @@ public static class Energy
     /// the bout-averaged 0.75.</summary>
     public const double CombatIntensityFrac = 0.75;
     /// <summary>[D] damaged-legs oxygen penalty slope on the run curve,
-    /// proportional to eimd: chosen so the penalty at the typical post-hike
-    /// E≈38 lands at +4.9%, inside the published running-economy band. The
+    /// proportional to muscle damage: chosen so the penalty at heavy
+    /// damage (E = 38) lands at +4.9%, inside the published running-economy band. The
     /// penalty saturates at EimdCostMaxFrac so extreme damage never exceeds
     /// the published 3-7% band (Assumpção et al. 2013,
     /// ScientificWorldJournal 2013:189149, PMC3575608).</summary>
@@ -423,7 +423,7 @@ public static class Energy
     /// rebased is mud 1.64. Sand 1.91 rebases Lejeune et al. 1998 (Nature)
     /// and snow 2.50 comes from Pandolf, Haisman &amp; Goldman 1976
     /// (Ergonomics; published soft-snow factors 15/25/35 cm = 2.5/3.3/4.1)
-    /// — sources identified, not verified this session; snow is kept on its
+    /// — sources identified from the cited papers; snow is kept on its
     /// published blacktop basis, 2.27 on the grass basis the others use.
     /// Gravel 1.06 rebases Kowalsky 2021's measured 1.16-1.17x a sidewalk.
     /// Rock and stone have no published coefficient; their 1.10 is chosen.

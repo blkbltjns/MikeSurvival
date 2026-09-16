@@ -6,7 +6,7 @@ namespace MikeSurvival.BodyBench;
 /// <summary>The fifteen-minute timeline table format: what the body is doing
 /// and what state it is in, one row per sample. The load columns are each
 /// group's share of the work actually performed in watts against its own
-/// fresh sustainable line, averaged over the sample window; a line marked !
+/// fresh sustainable limit, averaged over the sample window; a line marked !
 /// means the group was drawing on its tank. Reserves are a percent of that
 /// group's own full tank, so the three are not comparable to each other.</summary>
 public static class TimelineTable
@@ -24,7 +24,7 @@ public static class TimelineTable
     }
 
     /// <summary>One sample row: the clock label, the act, the pace, the fuel
-    /// store and damage behind the tanks' ceiling, each group's tank and load,
+    /// store and damage behind the tanks' refill caps, each group's tank and load,
     /// the legs' strength, and how many groups are capped.</summary>
     public static void Row(StringBuilder lines, string timeLabel, string doing,
         double SpeedKmh, double GlycogenPct, double CeilingPct, double EimdPct,
@@ -46,7 +46,7 @@ public static class TimelineTable
                          $"{(cappedGroupCount > 0 ? cappedGroupCount.ToString() : "—")} |");
     }
 
-    /// <summary>A group's load as its watts against its own sustainable line, with
+    /// <summary>A group's load as its watts against its own sustainable limit, with
     /// the line marked when the group is drawing on its tank.</summary>
     public static string WattsAgainstLimit(double Watts, GroupKind Group)
     {

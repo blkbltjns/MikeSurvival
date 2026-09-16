@@ -84,7 +84,7 @@ public class ExecutorParityTests
     public void TheWaterHourCarriesTheCanAndBillsTheArms()
     {
         // The 20 kg can in one hand at 3.96 km/h (1.1 m/s): the arms' share
-        // of the work shows against their line, and an hour of it costs arm
+        // of the work shows against their limit, and an hour of it costs arm
         // strength — the sustained hold of the walk playground's mapping.
         var Executor = BenchTestBase.NewExecutor("parity-water");
         Executor.Execute("reset");

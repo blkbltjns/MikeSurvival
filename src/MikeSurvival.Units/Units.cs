@@ -4,8 +4,8 @@ namespace MikeSurvival.Model;
 
 /// <summary>Marks a measurement type (base or quantity). Attributes carry
 /// tooling metadata about types, so unit identification is an attribute, not
-/// an interface: the contract gate and the future analyzer read this marker
-/// as the positive identification of unit types.</summary>
+/// an interface: the contract gate reads this marker as the positive
+/// identification of unit types.</summary>
 [AttributeUsage(AttributeTargets.Struct)]
 public sealed class UnitAttribute : Attribute { }
 
@@ -306,7 +306,6 @@ public readonly struct WorldHours : IEquatable<WorldHours>, IFormattable
     public static WorldHours Zero => new(0.0);
 
     /// <summary>The same stretch of world time in seconds.</summary>
-    /// <summary>The same stretch of world time in seconds.</summary>
     public WorldSeconds ToWorldSeconds() => WorldSeconds.FromRaw(Value * 3600.0);
 
     /// <summary>A stretch of world time the other way.</summary>
@@ -369,7 +368,6 @@ public readonly struct WorldSeconds : IEquatable<WorldSeconds>, IFormattable
         : worldSeconds);
     public static WorldSeconds Zero => new(0.0);
 
-    /// <summary>The same stretch of world time in hours.</summary>
     /// <summary>The same stretch of world time in hours.</summary>
     public WorldHours ToHours() => WorldHours.FromRaw(Value / 3600.0);
 
@@ -720,7 +718,7 @@ public readonly struct PowerW : IEquatable<PowerW>, IFormattable
     public static PowerW operator -(PowerW a, PowerW b) => new(a.Value - b.Value);
 
     /// <summary>A power read against another: the share of a line, a
-    /// fraction of the ceiling.</summary>
+    /// fraction of the refill cap.</summary>
     public static Fraction operator /(PowerW a, PowerW b) => Fraction.Of(a.Value / b.Value);
 
     /// <summary>A power scaled by a dimensionless factor.</summary>
@@ -926,8 +924,6 @@ public readonly struct StrengthPct : IEquatable<StrengthPct>, IFormattable
     public override string ToString() => $"{Value:0.#}%";
 }
 
-/// <summary>A strength deficit dose, in points (percent of fresh max).</summary>
-
 /// <summary>A muscle group's reserve tank, as a percent of its own full.</summary>
 [Unit]
 public readonly struct ReserveTankPct : IEquatable<ReserveTankPct>, IFormattable
@@ -1044,7 +1040,7 @@ public readonly struct GlycogenPct : IEquatable<GlycogenPct>, IFormattable
     public static GlycogenPct Zero { get; } = new(0.0);
 
     /// <summary>How far the store sits above another reading — what an event
-    /// measures to the bonk floor.</summary>
+    /// measures to the out-of-fuel floor.</summary>
     public static GlycogenPct operator -(GlycogenPct a, GlycogenPct b) => new(a.Value - b.Value);
 
     /// <summary>The world hours the store takes to reach a threshold at a
@@ -1543,13 +1539,13 @@ public readonly struct PctPoints : IEquatable<PctPoints>, IFormattable
     /// <summary>The points as a plain number.</summary>
     public Fraction Points() => Fraction.Of(Value);
 
-    /// <summary>Points built from a plain number.</summary>
     /// <summary>A reading the model's own arithmetic produced, carried
     /// before the step's clamp: the arithmetic transits outside the scale for
     /// an instant and the law that owns it clamps it in the next line. A
     /// stated figure from outside the model goes through the checked factory.</summary>
     public static PctPoints FromArithmetic(Fraction figure) => new(figure.Value);
 
+    /// <summary>Points built from a fraction already in points.</summary>
     public static PctPoints Points(Fraction number) => new(number.Value);
 
     /// <summary>Points built from a figure in points: a strength loss is

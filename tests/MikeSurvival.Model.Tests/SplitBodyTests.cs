@@ -4,12 +4,12 @@ using Xunit;
 namespace MikeSurvival.Model.Tests;
 
 /// <summary>The split body: one reserve per muscle group, each draining from
-/// its own group's work against its own sustainable line, with the
+/// its own group's work against its own sustainable limit, with the
 /// cross-group coupling the design describes.
 ///
 /// Reference numbers used throughout, from design/energy-system-design.md:
-/// tanks legs 13 kJ, arms 5 kJ, trunk 2 kJ; lines legs 819 W, arms 100 W,
-/// trunk 210 W; locomotion splits 85/5/10, combat 40/35/25, hauling
+/// tanks legs 13 kJ, arms 5 kJ, back 2 kJ; lines legs 819 W, arms 100 W,
+/// back 210 W; locomotion splits 85/5/10, combat 40/35/25, hauling
 /// 45/30/25, hand carrying 55/20/25.
 ///
 /// Watt allocation is taken at face value as the design gives it. That the
@@ -18,7 +18,7 @@ public class SplitBodyTests
 {
     private const double LegsTankJ = 13000.0;
     private const double ArmsTankJ = 5000.0;
-    private const double TrunkTankJ = 2000.0;
+    private const double BackTankJ = 2000.0;
 
     // --- the tanks themselves
 
@@ -28,8 +28,8 @@ public class SplitBodyTests
         var bodyState = new BodyState();
         Assert.Equal(LegsTankJ, Energy.TankJ[GroupKind.Legs].Value);
         Assert.Equal(ArmsTankJ, Energy.TankJ[GroupKind.Arms].Value);
-        Assert.Equal(TrunkTankJ, Energy.TankJ[GroupKind.Back].Value);
-        Assert.Equal(LegsTankJ + ArmsTankJ + TrunkTankJ,
+        Assert.Equal(BackTankJ, Energy.TankJ[GroupKind.Back].Value);
+        Assert.Equal(LegsTankJ + ArmsTankJ + BackTankJ,
             Energy.TankJ[GroupKind.Legs].Value + Energy.TankJ[GroupKind.Arms].Value
             + Energy.TankJ[GroupKind.Back].Value);
     }
@@ -90,9 +90,9 @@ public class SplitBodyTests
     [Fact]
     public void SubCriticalWalkDrainsNoGroup()
     {
-        // A 1.3 m/s walk bills 323 W: legs get 274 W against an 819 W line,
-        // arms 16 W against 100 W, trunk 32 W against 210 W. Nothing is above
-        // its own line, so no tank moves.
+        // A 1.3 m/s walk bills 323 W: legs get 274 W against an 819 W limit,
+        // arms 16 W against 100 W, back 32 W against 210 W. Nothing is above
+        // its own limit, so no tank moves.
         var bodyState = new BodyState();
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
@@ -167,7 +167,7 @@ public class SplitBodyTests
         Assert.InRange(expectedPctPerSec, 4.14, 4.16);
         Assert.InRange(bodyState.ReserveArmsPct.Value, 100.0 - 41.5 - 1.0,
             100.0 - 41.5 + 1.0);
-        // The legs' share of the same act, 351.4 W, is well under their line;
+        // The legs' share of the same act, 351.4 W, is well under their limit;
         // their tank rides the store's falling ceiling down (≈99.7).
         Assert.InRange(bodyState.ReserveLegsPct.Value, 99.5, 99.9);
     }
@@ -192,7 +192,7 @@ public class SplitBodyTests
     public void DamageScalesTheFullTankDownAndNeverAboveIt()
     {
         // A full store with damage scales the full tank down by the damage
-        // multiplier; nothing lifts a ceiling above the tank's own full.
+        // multiplier; nothing lifts a refill cap above the tank's own full.
         var bodyState = new BodyState
         {
             GlycogenStorePct = GlycogenPct.Pct(100.0),
@@ -220,7 +220,7 @@ public class SplitBodyTests
     public void SpeedSustainableSolvesTheLegsShareOfTheEffort()
     {
         // The cap is the pace at which the legs' share of the effort reaches
-        // their line. For locomotion that share is 85%, so the whole-body rate
+        // their limit. For locomotion that share is 85%, so the whole-body rate
         // at the cap is the line divided by 0.85.
         SpeedMps capSpeed = BodyState.SustainablePaceMps(TestValues.Kg(0.0),
             GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFraction.Fraction(1.0),
@@ -241,13 +241,13 @@ public class SplitBodyTests
     public void DrainedGroupPenaltyUsesItsMassScale()
     {
         // A group at its 2% trigger reduces the others by 38% of its weight:
-        // legs 1.0, trunk 0.6, arms 0.4.
+        // legs 1.0, back 0.6, arms 0.4.
         var legsDrained = new BodyState { ReserveLegsPct = ReserveTankPct.Pct(1.5) };
         Assert.Equal(0.38, legsDrained.CouplingPenaltyFraction(GroupKind.Arms).Value, 6);
         Assert.Equal(0.38, legsDrained.CouplingPenaltyFraction(GroupKind.Back).Value, 6);
 
-        var trunkDrained = new BodyState { ReserveBackPct = ReserveTankPct.Pct(1.5) };
-        Assert.Equal(0.38 * 0.6, trunkDrained.CouplingPenaltyFraction(GroupKind.Legs).Value, 6);
+        var backDrained = new BodyState { ReserveBackPct = ReserveTankPct.Pct(1.5) };
+        Assert.Equal(0.38 * 0.6, backDrained.CouplingPenaltyFraction(GroupKind.Legs).Value, 6);
 
         var armsDrained = new BodyState { ReserveArmsPct = ReserveTankPct.Pct(1.5) };
         Assert.Equal(0.38 * 0.4, armsDrained.CouplingPenaltyFraction(GroupKind.Legs).Value, 6);
@@ -282,7 +282,7 @@ public class SplitBodyTests
         // one adds half of its weight again, so a survivor's penalty depends on
         // which groups are drained.
         var oneDrained = new BodyState { ReserveLegsPct = ReserveTankPct.Pct(1.5) };
-        var legsAndTrunk = new BodyState
+        var legsAndBack = new BodyState
         {
             ReserveLegsPct = ReserveTankPct.Pct(1.5),
             ReserveBackPct = ReserveTankPct.Pct(1.5),
@@ -301,8 +301,8 @@ public class SplitBodyTests
 
         Assert.Equal(0.38, oneDrained.CouplingPenaltyFraction(GroupKind.Arms).Value, 6);
 
-        // Legs first at full weight, trunk at half of 0.6.
-        Assert.Equal(0.494, legsAndTrunk.CouplingPenaltyFraction(GroupKind.Arms).Value, 6);
+        // Legs first at full weight, back at half of 0.6.
+        Assert.Equal(0.494, legsAndBack.CouplingPenaltyFraction(GroupKind.Arms).Value, 6);
 
         // Legs first at full weight, arms at half of 0.4.
         Assert.Equal(0.456, legsAndArms.CouplingPenaltyFraction(GroupKind.Back).Value, 6);
@@ -317,7 +317,7 @@ public class SplitBodyTests
     [Fact]
     public void TheCapIsNotReachedWithTheseMassFractions()
     {
-        // With legs 1.0, trunk 0.6, arms 0.4, the heaviest penalty any group can
+        // With legs 1.0, back 0.6, arms 0.4, the heaviest penalty any group can
         // take is 0.494: the group's own weight is never part of its own
         // penalty, so the two partners can only reach 1.0 plus half of 0.6.
         // The 0.60 cap is therefore unreachable at these weights, and only bites
@@ -423,7 +423,7 @@ public class SplitBodyTests
     {
         // The pace cap is solved against usable reserve, so a drained partner
         // costs the legs pace even though the legs' own tank is untouched.
-        // Draining the trunk and the arms cuts the legs' usable reserve to
+        // Draining the back and the arms cuts the legs' usable reserve to
         // 1 - 0.494, or 50.6% of 60.
         var drained = new BodyState
         {
@@ -498,9 +498,9 @@ public class SplitBodyTests
     public void ExhaustedLegsBelowTheReleasePointStopMovement()
     {
         // Past the point of failure the legs' line is a percent of a tank that
-        // is nearly empty, so the pace its own line supports falls under the
+        // is nearly empty, so the pace its own limit supports falls under the
         // standing cost and the solver returns zero. The character stops rather
-        // than shuffling: that is the hard limit, not a bug, and it is why the
+        // than a slow walk: that is the hard limit, not a bug, and it is why the
         // release at 10% matters.
         var spent = new BodyState { ReserveLegsPct = ReserveTankPct.Pct(5.0) };
         spent.SetExhausted(GroupKind.Legs, true);

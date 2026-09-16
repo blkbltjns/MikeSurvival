@@ -28,7 +28,7 @@ internal static class Demand
     /// step is what is billed. A march or a load carried on the back is the same
     /// load held for hours, not one cycle of it, and bills in full — otherwise
     /// four hours of marching with a pack would bill less than the floor and
-    /// cost the legs and the trunk nothing at all.</summary>
+    /// cost the legs and the back nothing at all.</summary>
     internal static bool IsGait(ActKind Act) => Act switch
     {
         ActKind.LoadedMarch => false,
@@ -60,7 +60,7 @@ internal static class Demand
     };
 
     /// <summary>The design's demand kind behind an act, per group. The strike is
-    /// three rows in the design's table — legs 50, trunk 50, arms 60 — because a
+    /// three rows in the design's table — legs 50, back 50, arms 60 — because a
     /// strike recruits the whole kinetic chain, so it is answered per group
     /// rather than by one row.</summary>
     internal static DemandKind KindFor(ActKind Act, GroupKind Group,
@@ -101,7 +101,7 @@ internal static class Demand
 
     /// <summary>The group an act's demand is checked against: the one that
     /// carries it. A strike is checked on the arms, a cart on the arms, a
-    /// carried load on the trunk, and everything moved on foot on the legs.</summary>
+    /// carried load on the back, and everything moved on foot on the legs.</summary>
     internal static GroupKind CarryingGroupOf(ActKind Act) => Act switch
     {
         ActKind.PullCart => GroupKind.Arms,

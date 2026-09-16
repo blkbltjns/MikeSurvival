@@ -24,7 +24,7 @@ public sealed class BenchRow
     public double EndEimdPct;
     public double EndLegsPct;
     public double EndArmsPct;
-    public double EndTrunkPct;
+    public double EndBackPct;
     public double EndStrengthPct;
     public int EndCappedCount;
     public double AvgSpeedKmh;
@@ -35,7 +35,7 @@ public sealed class BenchRow
 /// <summary>One per-tick history point, for the compare grid.</summary>
 public sealed record BenchHistoryPoint(
     double ElapsedHours, double GlycogenPct, double LegsPct, double ArmsPct,
-    double TrunkPct, double StrengthPct, double DistanceKm, double SpeedKmh,
+    double BackPct, double StrengthPct, double DistanceKm, double SpeedKmh,
     int CappedCount, double EimdPct);
 
 /// <summary>What an advance produced: the act-log lines and watch rows it
@@ -418,7 +418,7 @@ public sealed class BenchSession
             EndEimdPct = Body.EimdPct.Value,
             EndLegsPct = Body.ReserveLegsPct.Value,
             EndArmsPct = Body.ReserveArmsPct.Value,
-            EndTrunkPct = Body.ReserveBackPct.Value,
+            EndBackPct = Body.ReserveBackPct.Value,
             EndStrengthPct = Body.StrengthLevelLegsPct.Value,
             EndCappedCount = CappedCount(),
             AvgSpeedKmh = _rowSteps > 0.0

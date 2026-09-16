@@ -10,7 +10,7 @@ namespace MikeSurvival.Godot;
 /// <summary>The walk session's own timeline log: every fifteen billed
 /// world-clock minutes a row in the harness timeline's column format — time,
 /// doing, pace, fuel, ceiling, damage, each group's tank against its
-/// sustainable line, the legs' strength, capped groups — plus the world's own
+/// sustainable limit, the legs' strength, capped groups — plus the world's own
 /// columns: where the survivor is, how high the ground has taken them, what
 /// the surface is, and the grade the body was billed. Written to the engine's
 /// user logs directory, outside the repository by construction.
@@ -93,7 +93,7 @@ public sealed class SessionRecorder
         _writer = null;
     }
 
-    /// <summary>A group's load as its watts against its own sustainable line,
+    /// <summary>A group's load as its watts against its own sustainable limit,
     /// with the line marked when the group is drawing on its tank.</summary>
     private static string LoadCell(double watts, double limitWatts)
         => $"{watts.ToString("0", CultureInfo.InvariantCulture)}/" +

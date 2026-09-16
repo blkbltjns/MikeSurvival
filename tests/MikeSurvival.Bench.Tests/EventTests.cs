@@ -3,7 +3,7 @@ using MikeSurvival.BodyBench;
 namespace MikeSurvival.Bench.Tests;
 
 /// <summary>The act log's derivation: the 2% latch fires once, the 10%
-/// release fires, the cap clears on stopping, the bonk fires at the 20%
+/// release fires, the cap clears on stopping, the out of fuel fires at the 20%
 /// floor, the cross-group penalty arms, and a jump refuses with its reason —
 /// each from public reads, each exactly once.</summary>
 public class EventTests
@@ -85,12 +85,12 @@ public class EventTests
         Executor.Execute("tick 1min");
         Executor.Execute("ff 30m");
 
-        var Bonks = EventTexts(Executor)
+        var OutOfFuelEvents = EventTexts(Executor)
             .Where(T => T.Contains("out of fuel")).ToList();
-        Assert.Single(Bonks);
-        Assert.Contains("20% floor", Bonks[0]);
+        Assert.Single(OutOfFuelEvents);
+        Assert.Contains("20% floor", OutOfFuelEvents[0]);
         Assert.True(Executor.Session.Body.GlycogenStorePct.Value <= 20.0);
-        // And the credited pace is the shuffle, not the march asked for.
+        // And the credited pace is the slow walk, not the march asked for.
         Assert.True(Executor.Session.History[^1].SpeedKmh < 6.48 * 0.5,
             "running out of fuel must slow the pace.");
     }

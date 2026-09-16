@@ -11,7 +11,7 @@ public static class PlainWords
 {
     /// <summary>Graded capability self-report, rendered from state. The
     /// graded feel composes the legs' three felt components — the wind off
-    /// the supra-line drain (the effort above the group's own line, silent
+    /// the above-limit drain (the effort above the group's own line, silent
     /// at rest and sleep), the muscle off the strength, the sore off the
     /// descent damage — through the phrase bank's composition
     /// (<see cref="MikeSurvival.Model.FeltProse"/>); each speaks its own

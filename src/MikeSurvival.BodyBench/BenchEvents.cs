@@ -12,7 +12,7 @@ public sealed record BenchEvent(string TimeLabel, string Text)
 /// <summary>The act log's derivation: per tick, from public reads only — the
 /// state diff plus the model's own capability reads. Everything that crosses
 /// a visible threshold gets a line: the 2% exhaustion floor, the 10% release,
-/// the held pace cap clearing on stopping, the 20% bonk floor, the cross-group
+/// the held pace cap clearing on stopping, the 20% out-of-fuel floor, the cross-group
 /// penalty arming on a drained group with its 15-minute countdown, the pace
 /// held below the pace asked for, and muscle damage accruing on a descent.</summary>
 public static class BenchEvents
