@@ -51,7 +51,7 @@ public sealed class Executor
 
     private static readonly string[] MetaVerbs =
     {
-        "help", "hist", "again", "state", "can", "log", "snaps", "sessions",
+        "help", "hist", "again", "state", "could", "log", "snaps", "sessions",
         "compare", "quit", "exit",
     };
 
@@ -115,7 +115,7 @@ public sealed class Executor
         SimCommand.Reset => CmdReset(),
         SimCommand.Note N => CmdNote(N),
         SimCommand.State => new Report { Lines = { Session.StateDump() } },
-        SimCommand.Can C => CmdCan(C),
+        SimCommand.Could C => CmdCould(C),
         SimCommand.Watch W => CmdWatch(W),
         SimCommand.Log L => CmdLog(L),
         SimCommand.Export E => CmdExport(E),
@@ -127,7 +127,7 @@ public sealed class Executor
         SimCommand.Use U => CmdUse(U),
         SimCommand.Drop D => CmdDrop(D),
         SimCommand.Compare C => CmdCompare(C),
-        SimCommand.Ab A => CmdAb(A),
+        SimCommand.AbCompare A => CmdAb(A),
         SimCommand.Run R => CmdRun(R),
         SimCommand.Save S => CmdSave(S),
         SimCommand.Help H => CmdHelp(H),
@@ -159,7 +159,7 @@ public sealed class Executor
     {
         var Intent = Session.Intent;
         if (Intent.CarryOn)
-            return Err("the can is in hand — the march and the carry don't " +
+            return Err("the water can is in hand — the march and the carry don't " +
                 "go together. Put it down first: \"carry off\" (or walk).");
         if (Intent.PackKg <= 0.0)
             return Err("Nothing to march under — put a pack on first " +
@@ -193,7 +193,7 @@ public sealed class Executor
     {
         var Intent = Session.Intent;
         if (Pk.Kg > 0.0 && Intent.CarryOn)
-            return Err("the can is in hand — put it down first: \"carry off\".");
+            return Err("the water can is in hand — put it down first: \"carry off\".");
         Intent.PackKg = Pk.Kg;
         if (Pk.Kg <= 0.0)
         {
@@ -213,27 +213,27 @@ public sealed class Executor
         if (C.On)
         {
             if (Intent.CarryOn)
-                return new Report { Lines = { "the can is already in hand." } };
+                return new Report { Lines = { "the water can is already in hand." } };
             if (Intent.PackKg > 0.0)
-                return Err("the can goes in one hand — put the pack down " +
+                return Err("the water can goes in one hand — put the pack down " +
                     "first: \"pack 0\".");
             if (Session.Body.IsRefusedForForce(ActKind.OneHandCarry))
                 return Err(
-                    $"the 20 kg carry — grip at " +
+                    "the 20 kg water can — grip at " +
                     $"{Session.Body.StrengthPctOf(GroupKind.Arms).Value:0}, it " +
                     $"asks {Demand.Of(ActKind.OneHandCarry, GroupKind.Arms).Value:0} " +
-                    "— refused for force.");
+                    "— not strong enough yet.");
             Intent.CarryOn = true;
             return new Report
             {
-                Lines = { "the can is up — 20 kg in one hand, held for as " +
+                Lines = { "the water can is up — 20 kg in one hand, held for as " +
                     "long as it stays there." },
             };
         }
         if (!Intent.CarryOn)
-            return new Report { Lines = { "the can is already down." } };
+            return new Report { Lines = { "the water can is already down." } };
         Intent.CarryOn = false;
-        return new Report { Lines = { "the can is down." } };
+        return new Report { Lines = { "the water can is down." } };
     }
 
     private Report CmdGrade(SimCommand.Grade G)
@@ -258,7 +258,7 @@ public sealed class Executor
         {
             Lines = { 
                 $"terrain {T.Name} — cost ×{SurfaceTerrainFrac:0.00}, " +
-                $"pace capped at {MaxSpeedMps.Value * 3.6:0} km/h." },
+                $"the pace is held to {MaxSpeedMps.Value * 3.6:0} km/h." },
         };
     }
 
@@ -308,7 +308,7 @@ public sealed class Executor
             Lines = { !F.On
                 ? "starving — the glycogen store stops refuelling."
                 : F.Frac is { } Fed && Fed < 0.999
-                    ? $"fed at {Fed:0.##} availability — the glycogen store refuels at that share of the fed band."
+                    ? $"eating {Fed:0.##} of what you burn — the glycogen store refuels at that share."
                     : "fed — the glycogen store refuels." },
         };
     }
@@ -359,7 +359,7 @@ public sealed class Executor
         };
     }
 
-    // --- perturb
+    // --- set
 
     private Report CmdSetReserve(SimCommand.SetReserve S)
     {
@@ -430,7 +430,7 @@ public sealed class Executor
 
     // --- inspect
 
-    private Report CmdCan(SimCommand.Can C) => C.Query switch
+    private Report CmdCould(SimCommand.Could C) => C.Query switch
     {
         CouldQuery.MarchAtKmh M => new Report
         {
@@ -438,7 +438,7 @@ public sealed class Executor
         },
         CouldQuery.Carry => new Report { Lines = { Session.CanCarry() } },
         CouldQuery.Jump => new Report { Lines = { Session.CanJump() } },
-        _ => new Report { Lines = { "can what?" }, Error = true },
+        _ => new Report { Lines = { "could what?" }, Error = true },
     };
 
     private Report CmdWatch(SimCommand.Watch W)
@@ -459,7 +459,7 @@ public sealed class Executor
         var Events = Session.Events;
         if (Events.Count == 0)
             return new Report { Lines = { "the act log is empty — nothing " +
-                "has latched yet." } };
+                "is held back yet." } };
         int Count = L.Count ?? Events.Count;
         return new Report
         {
@@ -679,7 +679,7 @@ public sealed class Executor
         return Report;
     }
 
-    private Report CmdAb(SimCommand.Ab A)
+    private Report CmdAb(SimCommand.AbCompare A)
     {
         string? PathA = ResolveScript(A.ScriptA);
         string? PathB = ResolveScript(A.ScriptB);
@@ -698,8 +698,8 @@ public sealed class Executor
         var SessionB = new BenchSession();
         Snapshots.Restore(SessionA, Fields);
         Snapshots.Restore(SessionB, Fields);
-        _sessions["ab-a"] = SessionA;
-        _sessions["ab-b"] = SessionB;
+        _sessions["a-b-a"] = SessionA;
+        _sessions["a-b-b"] = SessionB;
         Report RunA = RunScriptFile(SessionA, PathA);
         Report RunB = RunScriptFile(SessionB, PathB);
         var Report = new Report();
@@ -825,19 +825,19 @@ public sealed class Executor
                     "starve | clock <hh:mm>",
                 "          ff <2h | 30m | 1h30m> | step [n] | play [mult] / " +
                     "stop | tick <1s|1min>",
-                "perturb   set legs|arms|trunk <pct> | set tanks <pct> | " +
+                "set       set legs|arms|back <pct> | set tanks <pct> | " +
                     "set glycogen <pct>",
                 "          set eimd <pct> | set strength <group> <pct> | " +
                     "reset | note <text>",
-                "inspect   state | can march <kmh> / carry / jump | " +
+                "inspect   state | could march <kmh> / carry / jump | " +
                     "watch [every 15m] / watch off",
                 "          log [n] | export timeline|diary <name>",
                 "sessions  snap <name> | load <name> | snaps | fork <name> " +
                     "[as <session>]",
                 "          sessions | use <a> | drop <a> | compare <a> <b>",
-                "          ab <scriptA> vs <scriptB> from <snap>",
+                "          a-b <scriptA> vs <scriptB> from <snap>",
                 "scripts   run <name> | save <name>",
-                "meta      help [verb] | hist | again | quit",
+                "tool      help [verb] | hist | again | quit",
             };
             return new Report { Lines = Lines };
         }
@@ -850,16 +850,16 @@ public sealed class Executor
     private static readonly Dictionary<string, string> HelpDetails = new()
     {
         ["march"] = "march <kmh> — the loaded march: the pack on your back " +
-            "bills the march on the legs and its carriage on the trunk. Needs " +
-            "a pack; refuses the can in hand.\nmarch 6.5",
+            "bills the march on the legs and its carriage on the back. Needs " +
+            "a pack; refuses the water can in hand.\nmarch 6.5",
         ["walk"] = "walk <kmh> — plain walking, the walk on the legs, the " +
-            "grade choosing the row. Walks with the can in hand too.\nwalk 4",
+            "grade choosing the row. Walks with the water can in hand too.\nwalk 4",
         ["ff"] = "ff <dur> — advance world time; 2h, 30m, 1h30m. Events " +
             "print as they fire, watch rows if watch is on.\nff 4h",
         ["sleep"] = "sleep [8h | until 06:00] — a night: the world clock " +
-            "runs 20x, the tanks snap to their ceilings on waking.\nsleep 8h",
-        ["can"] = "can march <kmh> / carry / jump — what the body can still " +
-            "do, from the model's own reads.\ncan march 6.5",
+            "runs 20x, the tanks refill to their caps on waking.\nsleep 8h",
+        ["could"] = "could march <kmh> / carry / jump — what the body can still " +
+            "do, from the model's own reads.\ncould march 6.5",
         ["watch"] = "watch [every 15m] / watch off — timeline-format rows " +
             "while time advances.\nwatch every 15m",
         ["set"] = "set writes the state by hand: set legs 50, set tanks 30, " +
@@ -870,9 +870,9 @@ public sealed class Executor
         ["fork"] = "fork <name> [as <session>] — clone a snapshot into a new " +
             "session; the clone becomes active, the past stays put.\n" +
             "fork before-lunch as b",
-        ["ab"] = "ab <scriptA> vs <scriptB> from <snap> — two scripts from " +
+        ["a-b"] = "a-b <scriptA> vs <scriptB> from <snap> — two scripts from " +
             "one snapshot, fresh sessions, one delta print.\n" +
-            "ab road.bench vs sand.bench from fresh",
+            "a-b road.bench vs sand.bench from fresh",
     };
 
     private Report CmdHist()
@@ -906,7 +906,7 @@ public sealed class Executor
         => Group switch
         {
             BenchGroup.Arms => "arms",
-            BenchGroup.Back => "trunk",
+            BenchGroup.Back => "back",
             _ => "legs",
         };
 

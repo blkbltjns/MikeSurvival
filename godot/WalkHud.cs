@@ -168,8 +168,8 @@ public partial class WalkHud : CanvasLayer
         _strengthLabel.Text = $"strength (legs) {readout.LegsStrengthPct:0.0}%";
         _eimdLabel.Text = $"EIMD (legs) {readout.EimdPct:0.0}%";
         _cappedLabel.Text = readout.CappedCount > 0
-            ? $"capped/latched groups: {readout.CappedCount}"
-            : "capped/latched groups: none";
+            ? $"groups held back: {readout.CappedCount}"
+            : "groups held back: none";
         _carryLabel.Text = readout.Carrying
             ? "carrying: the 20 kg one-hand can"
             : "carrying: nothing";

@@ -145,25 +145,25 @@ public class ExportTests
     [Fact]
     public void CanMarchReadsWhatTheBodyCanStillDo()
     {
-        var Executor = MarchingExecutor("can");
+        var Executor = MarchingExecutor("could");
         Executor.Execute("ff 4h");
         // The march asked for is beyond what the drained legs support —
-        // the answer says what the line holds and refuses the rest.
-        Report Can = Executor.Execute("can march 6.48");
+        // the answer says what the legs can hold and refuses the rest.
+        Report Can = Executor.Execute("could march 6.48");
         Assert.False(Can.Error);
         Assert.Contains("6.5 km/h", Can.Lines[0]);
-        Assert.Contains("the legs' line supports", Can.Lines[0]);
-        Assert.Contains("no, the pace caps", Can.Lines[0]);
+        Assert.Contains("is the most your legs can hold", Can.Lines[0]);
+        Assert.Contains("no —", Can.Lines[0]);
 
-        // A pace inside the line: yes, and the tank holds.
-        Report Easy = Executor.Execute("can march 2");
+        // A pace inside the limit: yes, and the tank holds.
+        Report Easy = Executor.Execute("could march 2");
         Assert.Contains("yes", Easy.Lines[0]);
         Assert.Contains("the tank holds", Easy.Lines[0]);
 
-        Report CanCarry = Executor.Execute("can carry");
-        Assert.Contains("kg one-handed", CanCarry.Lines[0]);
+        Report CanCarry = Executor.Execute("could carry");
+        Assert.Contains("kg in one hand", CanCarry.Lines[0]);
         Assert.Equal(44.0, double.Parse(
-            CanCarry.Lines[0].Split("hold ")[1].Split(' ')[0],
+            CanCarry.Lines[0].Split("carry ")[1].Split(' ')[0],
             CultureInfo.InvariantCulture), 6);
     }
 
@@ -176,15 +176,15 @@ public class ExportTests
         string[] Lines = Dump.Split('\n');
         Assert.StartsWith("08:00, day 1 — marching, 16 kg pack, road, flat",
             Lines[0]);
-        Assert.Contains("asked 6.5 km/h", Lines[0]);
+        Assert.Contains("you asked for 6.5 km/h", Lines[0]);
         Assert.Contains("pace    6.5 km/h (uncapped)", Lines[1]);
         Assert.Contains("walked so far 13.0 km", Lines[1]);
         Assert.Contains("glycogen 66.8% — fed", Lines[2]);
-        Assert.Contains("tank ceiling 66.8%", Lines[2]);
+        Assert.Contains("the legs can refill to 66.8%", Lines[2]);
         Assert.Contains("legs", Lines[6]);
         Assert.Contains("505 /   819 W", Lines[6]);
-        Assert.Contains("none — no group exhausted, no pace cap held",
+        Assert.Contains("none — nothing is limiting you",
             Lines[10]);
-        Assert.Contains("heaviest one-hand carry 44 kg", Lines[11]);
+        Assert.Contains("you can still carry 44 kg in one hand", Lines[11]);
     }
 }

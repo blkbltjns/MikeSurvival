@@ -444,8 +444,8 @@ public sealed class BodyState
     internal string CapabilityReport()
     {
         var Parts = new System.Collections.Generic.List<string>();
-        Parts.Add($"heaviest one-hand carry "
-            + $"{HeaviestOneHandCarryKg.Kg():0} kg");
+        Parts.Add($"you can still carry "
+            + $"{HeaviestOneHandCarryKg.Kg():0} kg in one hand");
 
         var Refused = new System.Collections.Generic.List<string>();
         foreach (var (Act, Name) in Energy.ReportedActs)

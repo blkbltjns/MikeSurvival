@@ -133,7 +133,7 @@ public abstract record SimCommand
     public sealed record State : SimCommand;
 
     /// <summary>Ask the model what the body can still do.</summary>
-    public sealed record Can(CouldQuery Query) : SimCommand;
+    public sealed record Could(CouldQuery Query) : SimCommand;
 
     /// <summary>Timeline-format rows while advancing (interval in world-clock
     /// minutes); off ends it.</summary>
@@ -172,7 +172,7 @@ public abstract record SimCommand
     public sealed record Compare(string A, string B) : SimCommand;
 
     /// <summary>Two scripts from one snapshot, fresh sessions, one delta print.</summary>
-    public sealed record Ab(string ScriptA, string ScriptB, string SnapName) : SimCommand;
+    public sealed record AbCompare(string ScriptA, string ScriptB, string SnapName) : SimCommand;
 
     // --- scenarios
 

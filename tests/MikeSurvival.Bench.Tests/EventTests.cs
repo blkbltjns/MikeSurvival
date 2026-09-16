@@ -27,29 +27,29 @@ public class EventTests
     }
 
     [Fact]
-    public void TheTwoPercentLatchFiresExactlyOnce()
+    public void TheTwoPercentEmptyMarkFiresExactlyOnce()
     {
         var Executor = DrainedExecutor("event-latch");
         var Latches = EventTexts(Executor)
-            .Where(T => T.Contains("crossed the 2% floor")).ToList();
+            .Where(T => T.Contains("crossed the 2%")).ToList();
         Assert.Single(Latches);
         Assert.Contains("legs'", Latches[0]);
-        Assert.Contains("exhausted", Latches[0]);
+        Assert.Contains("worn out", Latches[0]);
     }
 
     [Fact]
-    public void TheCrossGroupPenaltyArmsWithItsCountdown()
+    public void TiredLegsHoldTheOtherGroupsWithACountdown()
     {
         var Executor = DrainedExecutor("event-coupling");
         var Armed = EventTexts(Executor)
-            .Where(T => T.Contains("cross-group penalty armed")).ToList();
+            .Where(T => T.Contains("holding the other groups back")).ToList();
         Assert.Single(Armed);
         Assert.Contains("15 min", Armed[0]);
         Assert.Contains("arms", Armed[0]);
     }
 
     [Fact]
-    public void TheCapClearsOnStoppingAndTheFlagLiftsPastTen()
+    public void TheHeldPaceCapLiftsOnStoppingAndRecoveryPastTen()
     {
         var Executor = DrainedExecutor("event-release");
 
@@ -57,20 +57,20 @@ public class EventTests
         Executor.Execute("stand");
         Executor.Execute("ff 2m");
         var Clears = EventTexts(Executor)
-            .Where(T => T.Contains("the held pace cap clears")).ToList();
+            .Where(T => T.Contains("the held pace cap lifts")).ToList();
         Assert.Single(Clears);
 
         // Keep standing: the tank refills past 10% and the flag lifts.
         Executor.Execute("ff 28m");
         var Releases = EventTexts(Executor)
-            .Where(T => T.Contains("the exhaustion flag lifts")).ToList();
+            .Where(T => T.Contains("carry pace again")).ToList();
         Assert.Single(Releases);
-        Assert.Contains("back past 10%", Releases[0]);
+        Assert.Contains("recovered past 10%", Releases[0]);
         Assert.False(Executor.Session.Body.ExhaustedOf(MikeSurvival.Model.GroupKind.Legs));
     }
 
     [Fact]
-    public void TheBonkFiresAtTheTwentyPercentFloor()
+    public void RunningOutOfFuelFiresAtTheTwentyPercentFloor()
     {
         // Starving keeps the fall monotonic: fed, the refuel and the burn
         // wrestle at the floor and the crossing can repeat — a real boundary
@@ -88,7 +88,7 @@ public class EventTests
         var Bonks = EventTexts(Executor)
             .Where(T => T.Contains("out of fuel")).ToList();
         Assert.Single(Bonks);
-        Assert.Contains("20% bonk floor", Bonks[0]);
+        Assert.Contains("20% floor", Bonks[0]);
         Assert.True(Executor.Session.Body.GlycogenStorePct.Value <= 20.0);
         // And the credited pace is the shuffle, not the march asked for.
         Assert.True(Executor.Session.History[^1].SpeedKmh < 6.48 * 0.5,
@@ -124,7 +124,7 @@ public class EventTests
     }
 
     [Fact]
-    public void ADescentAccruesDamageAndSaysSo()
+    public void ADescentsDamageBuildsAndIsSaid()
     {
         var Executor = BenchTestBase.NewExecutor("event-descent");
         Executor.Execute("reset");
@@ -135,7 +135,7 @@ public class EventTests
         Executor.Execute("ff 2h");
 
         var Damage = EventTexts(Executor)
-            .Where(T => T.Contains("muscle damage accruing")).ToList();
+            .Where(T => T.Contains("muscle damage building")).ToList();
         Assert.NotEmpty(Damage);
         Assert.True(Executor.Session.Body.EimdPct.Value > 3.0,
             $"eimd at {Executor.Session.Body.EimdPct.Value:0.0} after two downhill " +

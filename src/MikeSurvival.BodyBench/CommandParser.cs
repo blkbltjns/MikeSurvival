@@ -15,8 +15,8 @@ public static class CommandParser
         "stand", "walk", "march", "pace", "pack", "carry", "grade", "up",
         "down", "terrain", "ladder", "fight", "jump", "sleep", "wake", "fed",
         "starve", "clock", "ff", "step", "play", "stop", "tick", "set",
-        "reset", "note", "state", "can", "watch", "log", "export", "snap",
-        "load", "snaps", "fork", "sessions", "use", "drop", "compare", "ab",
+        "reset", "note", "state", "could", "watch", "log", "export", "snap",
+        "load", "snaps", "fork", "sessions", "use", "drop", "compare", "a-b",
         "run", "save", "help", "hist", "again", "quit",
     };
 
@@ -161,12 +161,14 @@ public static class CommandParser
                         : (new SimCommand.Fed(false), null);
                 if (Rest.Length == 0)
                     return (new SimCommand.Fed(true), null);
+                if (Rest.Length == 3 && Rest[1] == "of" && Rest[2] == "demand")
+                    Rest = new[] { Rest[0] };
                 if (Rest.Length != 1 || !double.TryParse(Rest[0],
                         System.Globalization.NumberStyles.Float,
                         System.Globalization.CultureInfo.InvariantCulture,
                         out double FedFrac) || FedFrac is < 0.0 or > 1.0)
                     return Err(One(Verb,
-                        "a feeding fraction from 0 to 1, like fed 0.6 — plain fed means fully fed"));
+                        "a feeding fraction from 0 to 1, like fed 0.6 of demand — plain fed means fully fed"));
                 return (new SimCommand.Fed(true, FedFrac), null);
             }
 
@@ -265,22 +267,22 @@ public static class CommandParser
                 return NoArgs(Rest, Verb) is { } E7 ? Err(E7)
                     : (new SimCommand.State(), null);
 
-            case "can":
+            case "could":
             {
                 if (Rest.Length == 1 && Rest[0] == "carry")
-                    return (new SimCommand.Can(new CouldQuery.Carry()), null);
+                    return (new SimCommand.Could(new CouldQuery.Carry()), null);
                 if (Rest.Length == 1 && Rest[0] == "jump")
-                    return (new SimCommand.Can(new CouldQuery.Jump()), null);
+                    return (new SimCommand.Could(new CouldQuery.Jump()), null);
                 if (Rest.Length == 2 && Rest[0] == "march")
                 {
                     if (!TryKmh(Rest[1], out double Kmh, out string E))
                         return Err(E);
-                    return (new SimCommand.Can(new CouldQuery.MarchAtKmh(Kmh)),
+                    return (new SimCommand.Could(new CouldQuery.MarchAtKmh(Kmh)),
                         null);
                 }
                 return Err(List(
-                    "can asks about the march, the carry, or the jump:",
-                    "  can march 6.5    can carry    can jump"));
+                    "could asks about the march, the carry, or the jump:",
+                    "  could march 6.5    could carry    could jump"));
             }
 
             case "watch":
@@ -365,16 +367,16 @@ public static class CommandParser
                         "  compare <a> <b>"));
                 return (new SimCommand.Compare(Rest[0], Rest[1]), null);
 
-            case "ab":
+            case "a-b":
             {
                 int Vs = Array.IndexOf(Rest, "vs");
                 int From = Array.IndexOf(Rest, "from");
                 if (Vs > 0 && From == Vs + 2 && Rest.Length == From + 2)
-                    return (new SimCommand.Ab(Rest[0], Rest[Vs + 1],
+                    return (new SimCommand.AbCompare(Rest[0], Rest[Vs + 1],
                         Rest[From + 1]), null);
                 return Err(List(
                     "ab runs two scripts from one snapshot:",
-                    "  ab <scriptA> vs <scriptB> from <snap>"));
+                    "  a-b <scriptA> vs <scriptB> from <snap>"));
             }
 
             case "run":
@@ -449,7 +451,7 @@ public static class CommandParser
         }
         return Err(List(
             "set writes the state by hand:",
-            "  set legs|arms|trunk <pct>    set tanks <pct>",
+            "  set legs|arms|back <pct>    set tanks <pct>",
             "  set glycogen <pct>    set eimd <pct>    set strength <group> <pct>"));
     }
 
@@ -460,10 +462,10 @@ public static class CommandParser
         {
             case "legs": Group = BenchGroup.Legs; Error = ""; return true;
             case "arms": Group = BenchGroup.Arms; Error = ""; return true;
-            case "trunk": Group = BenchGroup.Back; Error = ""; return true;
+            case "back": Group = BenchGroup.Back; Error = ""; return true;
             default:
                 Group = BenchGroup.Legs;
-                Error = List("Groups are legs, arms, and trunk — like " +
+                Error = List("Groups are legs, arms, and back — like " +
                     "set legs 50.")[0];
                 return false;
         }
@@ -521,7 +523,10 @@ public static class CommandParser
     {
         Value = 0.0;
         Error = "";
-        if (!double.TryParse(Text, NumberStyles.Float,
+        string Bare = Text
+            .Replace("km/h", "").Replace("kg", "").Replace("h", "")
+            .Replace("min", "").TrimEnd();
+        if (!double.TryParse(Bare, NumberStyles.Float,
                 CultureInfo.InvariantCulture, out Value)
             || double.IsNaN(Value) || double.IsInfinity(Value))
         {

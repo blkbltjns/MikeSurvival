@@ -20,14 +20,14 @@ public static class BenchEvents
     private static string GroupWord(GroupKind Group) => Group switch
     {
         GroupKind.Arms => "arms",
-        GroupKind.Back => "trunk",
+        GroupKind.Back => "back",
         _ => "legs",
     };
 
     private static string GroupPossessive(GroupKind Group) => Group switch
     {
         GroupKind.Arms => "arms'",
-        GroupKind.Back => "trunk'",
+        GroupKind.Back => "back''",
         _ => "legs'",
     };
 
@@ -53,19 +53,19 @@ public static class BenchEvents
                 && IsReserve <= Energy.ExhaustionEntryPct.Value)
             {
                 string Text = $"{GroupPossessive(Group)} tank crossed the " +
-                    $"{Energy.ExhaustionEntryPct.Value:0}% floor — exhausted.";
+                    $"{Energy.ExhaustionEntryPct.Value:0}% empty mark — worn out.";
                 if (MovingInput)
-                    Text += " pace now capped at what the " +
-                        $"{GroupWord(Group)}' line supports.";
+                    Text += " the pace is now held to what the " +
+                        $"{GroupWord(Group)} can hold.";
                 Events.Add(new BenchEvent("", Text));
             }
             else if (WasExhausted && !IsExhausted
                 && IsReserve >= Energy.ExhaustionReleasePct.Value)
             {
                 Events.Add(new BenchEvent("",
-                    $"{GroupPossessive(Group)} tank back past " +
-                    $"{Energy.ExhaustionReleasePct.Value:0}% — the exhaustion flag " +
-                    "lifts."));
+                    $"{GroupPossessive(Group)} tank recovered past " +
+                    $"{Energy.ExhaustionReleasePct.Value:0}% — the group can " +
+                    "carry pace again."));
             }
 
             // The held pace cap clears the moment the body stops moving awake;
@@ -73,14 +73,14 @@ public static class BenchEvents
             if (Prev.PaceCapHeldOf(Group) && !Body.PaceCapHeldOf(Group)
                 && !MovingInput)
                 Events.Add(new BenchEvent("",
-                    "stopped moving — the held pace cap clears."));
+                    "stopped moving — the held pace cap lifts."));
         }
 
         if (!Prev.Glycogen.OutOfFuel && Body.Glycogen.OutOfFuel)
         {
             Events.Add(new BenchEvent("",
-                $"out of fuel — glycogen at the {Energy.OutOfFuelFloorPct.Value:0}% bonk " +
-                $"floor; the pace shuffles to {CreditedPaceKmh:0.0} km/h."));
+                $"out of fuel — glycogen at the {Energy.OutOfFuelFloorPct.Value:0}% floor; " +
+                    $"the pace drops to a slow {CreditedPaceKmh:0.0} km/h."));
         }
 
         // The cross-group penalty: a drained source arms it; report the
@@ -112,10 +112,10 @@ public static class BenchEvents
             }
             else
             {
-                OthersText = "every group is drained";
+                OthersText = "every other group is drained";
             }
             Events.Add(new BenchEvent("",
-                "cross-group penalty armed — " +
+                "tired legs are holding the other groups back — " +
                 $"{Drained} drained; {OthersText}."));
         }
 
@@ -132,11 +132,11 @@ public static class BenchEvents
         }
 
         // Descent damage, on the soreness thresholds the report names.
-        foreach (double Threshold in new[] { 3.0, 10.0, 30.0 })
+        foreach (double Threshold in new[] { 3.0, 8.0, 15.0 })
         {
             if (Prev.EimdPct.Value < Threshold && Body.EimdPct.Value >= Threshold)
                 Events.Add(new BenchEvent("",
-                    $"muscle damage accruing — eimd {Body.EimdPct.Value:0.0}% " +
+                    $"muscle damage building — {Body.EimdPct.Value:0.0}% " +
                     $"({PlainWords.Soreness(Body.EimdPct)})."));
         }
 

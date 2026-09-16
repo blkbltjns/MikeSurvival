@@ -93,17 +93,17 @@ public class ParserTests
         Assert.Equal(40.0, ((SimCommand.SetGlycogen)Parsed("set glycogen 40")).Pct, 9);
         Assert.Equal(0.0, ((SimCommand.SetEimd)Parsed("set eimd 0")).Pct, 9);
         Assert.Equal((BenchGroup.Back, 60.0),
-            (((SimCommand.SetStrength)Parsed("set strength trunk 60")).Group,
-             ((SimCommand.SetStrength)Parsed("set strength trunk 60")).Pct));
+            (((SimCommand.SetStrength)Parsed("set strength back 60")).Group,
+             ((SimCommand.SetStrength)Parsed("set strength back 60")).Pct));
     }
 
     [Fact]
     public void InspectAndSessionVerbsParse()
     {
         Assert.Equal(6.5, ((CouldQuery.MarchAtKmh)
-            ((SimCommand.Can)Parsed("can march 6.5")).Query).Kmh, 9);
-        Assert.IsType<CouldQuery.Carry>(((SimCommand.Can)Parsed("can carry")).Query);
-        Assert.IsType<CouldQuery.Jump>(((SimCommand.Can)Parsed("can jump")).Query);
+            ((SimCommand.Could)Parsed("could march 6.5")).Query).Kmh, 9);
+        Assert.IsType<CouldQuery.Carry>(((SimCommand.Could)Parsed("could carry")).Query);
+        Assert.IsType<CouldQuery.Jump>(((SimCommand.Could)Parsed("could jump")).Query);
         Assert.Equal(10, ((SimCommand.Log)Parsed("log 10")).Count);
         Assert.Null(((SimCommand.Log)Parsed("log")).Count);
         Assert.Equal((ExportKind.Timeline, "bench-smoke"),
@@ -118,9 +118,9 @@ public class ParserTests
             (((SimCommand.Compare)Parsed("compare a b")).A,
              ((SimCommand.Compare)Parsed("compare a b")).B));
         Assert.Equal(("road.bench", "sand.bench", "fresh"),
-            (((SimCommand.Ab)Parsed("ab road.bench vs sand.bench from fresh")).ScriptA,
-             ((SimCommand.Ab)Parsed("ab road.bench vs sand.bench from fresh")).ScriptB,
-             ((SimCommand.Ab)Parsed("ab road.bench vs sand.bench from fresh")).SnapName));
+            (((SimCommand.AbCompare)Parsed("a-b road.bench vs sand.bench from fresh")).ScriptA,
+             ((SimCommand.AbCompare)Parsed("a-b road.bench vs sand.bench from fresh")).ScriptB,
+             ((SimCommand.AbCompare)Parsed("a-b road.bench vs sand.bench from fresh")).SnapName));
         Assert.Equal("march-day", ((SimCommand.Run)Parsed("run march-day")).NameOrPath);
         Assert.Equal("descent-test", ((SimCommand.Save)Parsed("save descent-test")).Name);
         Assert.Null(((SimCommand.Help)Parsed("help")).Verb);
@@ -214,8 +214,8 @@ public class ParserTests
         {
             "walk", "march", "pack", "carry", "carry maybe", "sleep until",
             "ff", "step zero", "set", "set knee 50", "set legs abc",
-            "can", "can swim 6", "export", "export sideways x", "ab a b",
-            "ab a vs b", "fork", "compare", "help a b", "terrain",
+            "could", "could swim 6", "export", "export sideways x", "ab a b",
+            "a-b a vs b", "fork", "compare", "help a b", "terrain",
         })
         {
             (SimCommand? Command, List<string>? Error) = CommandParser.Parse(Line);

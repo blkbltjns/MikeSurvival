@@ -345,10 +345,10 @@ public sealed class BenchSession
     {
         ("time", 5, true), ("doing", 8, true), ("km/h", 6, false),
         ("gly%", 6, false), ("ceil%", 6, false), ("eimd", 5, false),
-        ("legs%", 7, false), ("legs W/line", 13, false),
-        ("arms%", 7, false), ("arms W/line", 13, false),
-        ("trunk%", 7, false), ("trunk W/line", 13, false),
-        ("str%", 6, false), ("capped", 6, false),
+        ("legs %", 7, false), ("legs W of limit", 15, false),
+            ("arms %", 7, false), ("arms W of limit", 15, false),
+            ("back %", 7, false), ("back W of limit", 15, false),
+            ("strength %", 9, false), ("held back", 9, false),
     };
 
     /// <summary>The console watch header, aligned to <see cref="WatchLine"/>.</summary>
@@ -374,13 +374,13 @@ public sealed class BenchSession
             Fmt(Body.CeilingPct(GroupKind.Legs).Value, "0.0"),
             Fmt(Body.EimdPct.Value, "0.0"),
             Fmt(Body.ReserveLegsPct.Value, "0.0"),
-            TimelineTable.WattsAgainstLine(_watchWattsSum[0] / Steps,
+            TimelineTable.WattsAgainstLimit(_watchWattsSum[0] / Steps,
                 GroupKind.Legs),
             Fmt(Body.ReserveArmsPct.Value, "0.0"),
-            TimelineTable.WattsAgainstLine(_watchWattsSum[1] / Steps,
+            TimelineTable.WattsAgainstLimit(_watchWattsSum[1] / Steps,
                 GroupKind.Arms),
             Fmt(Body.ReserveBackPct.Value, "0.0"),
-            TimelineTable.WattsAgainstLine(_watchWattsSum[2] / Steps,
+            TimelineTable.WattsAgainstLimit(_watchWattsSum[2] / Steps,
                 GroupKind.Back),
             Fmt(Body.StrengthLevelLegsPct.Value, "0.0"),
             CappedCount() > 0 ? CappedCount().ToString() : "—",
@@ -485,7 +485,7 @@ public sealed class BenchSession
                 : $"down {Fmt(Math.Abs(Intent.gradePct), "0")}%";
         string HeadDoing = Intent.Asleep ? "asleep" : Intent.DoingLabel;
         string AskedText = Intent.AskedPaceMps > 0.0 && !Intent.Asleep
-            ? $" — asked {Fmt(AskedKmh, "0.#")} km/h" : "";
+            ? $" — you asked for {Fmt(AskedKmh, "0.#")} km/h" : "";
         Out.AppendLine(
             $"{PlainWords.LabelHours(Clock.HourOfDay)}, {DayLabel} — " +
             $"{HeadDoing}, {LoadText}, {Intent.Surface}, {GradeText}{AskedText}");
@@ -498,7 +498,7 @@ public sealed class BenchSession
             double CreditedKmh = _prevCreditedPaceKmh;
             if (Body.Glycogen.OutOfFuel)
                 PaceText = $"{Fmt(CreditedKmh, "0.0")} km/h — out of fuel, " +
-                    "shuffling";
+                    "a slow walk";
             else if (Intent.CarryOn)
             {
                 double CarryCapKmh = Body.CarryPaceCapMps(
@@ -507,9 +507,8 @@ public sealed class BenchSession
                     Clock.HourOfDay).Value * 3.6;
                 PaceText = CreditedKmh < Intent.AskedPaceMps * 3.6 - 0.05
                     ? $"{Fmt(CreditedKmh, "0.0")} km/h — the carry act's own cap " +
-                      $"holds it here (the legs' walking share under load, the " +
-                      $"arms' grip line and the trunk's share support " +
-                      $"{Fmt(CarryCapKmh, "0.0")})"
+                      $"holds it here — {Fmt(CarryCapKmh, "0.0")} km/h is the most " +
+                      "the loaded carry can hold"
                     : $"{Fmt(CreditedKmh, "0.0")} km/h (uncapped)";
             }
             else if (CappedCount() > 0)
@@ -521,8 +520,8 @@ public sealed class BenchSession
                         GroupKind.Legs, Clock.HourOfDay),
                     GroupKind.Legs).Value * 3.6;
                 PaceText = $"{Fmt(CreditedKmh, "0.0")} km/h — the cap is " +
-                    $"holding it here (the legs' line supports " +
-                    $"{Fmt(SustainableKmh, "0.0")})";
+                    $"holding it here ({Fmt(SustainableKmh, "0.0")} km/h is the most " +
+                    "your legs can hold)";
             }
             else
             {
@@ -532,22 +531,22 @@ public sealed class BenchSession
         Out.AppendLine(LeftRight($"  pace    {PaceText}",
             $"walked so far {Fmt(DistanceKmTotal, "0.0")} km"));
         string FedText = !Intent.FedOn ? "starving"
-            : Intent.FedFraction < 0.999 ? $"fed at {Fmt(Intent.FedFraction, "0.##")} availability"
+            : Intent.FedFraction < 0.999 ? $"eating {Fmt(Intent.FedFraction, "0.##")} of what you burn"
             : "fed";
         Out.AppendLine(LeftRight(
             $"  fuel    glycogen {Fmt(Body.GlycogenStorePct.Value, "0.0")}% — {FedText}",
-            $"tank ceiling " +
-            $"{Fmt(Body.CeilingPct(GroupKind.Legs).Value, "0.0")}% " +
-            $"(bonk floor {Fmt(Energy.OutOfFuelFloorPct.Value, "0")}%)"));
+            $"the legs can refill to " +
+            $"{Fmt(Body.CeilingPct(GroupKind.Legs).Value, "0.0")}% at most " +
+            $"(out of fuel at {Fmt(Energy.OutOfFuelFloorPct.Value, "0")}%)"));
         string DamageText = Body.EimdPct.Value > 0.05
-            ? $"eimd {Fmt(Body.EimdPct.Value, "0.0")} — " +
+            ? $"muscle damage {Fmt(Body.EimdPct.Value, "0.0")}% — " +
               $"{PlainWords.Soreness(Body.EimdPct)}"
             : "none — eimd 0%";
         Out.AppendLine(LeftRight($"  damage  {DamageText}",
             Body.FeltLineOf(GroupKind.Legs)));
 
         Out.AppendLine();
-        Out.AppendLine("  group   tank    watts/line     usable   strength   note");
+        Out.AppendLine("  group   tank    W of limit     usable   strength   note");
         foreach (MuscleGroup Group in Body.Groups)
         {
             string Name = Group.Kind.ToString().ToLowerInvariant();
@@ -611,7 +610,7 @@ public sealed class BenchSession
             Parts.Add("cross-group penalty on — every group is drained");
         }
         if (Parts.Count == 0)
-            return "none — no group exhausted, no pace cap held, " +
+            return "none — nothing is limiting you, " +
                 "no cross-group penalty";
         return string.Join("; ", Parts);
     }
@@ -629,13 +628,13 @@ public sealed class BenchSession
         if (Intent.PackKg > 0.0
             && Body.IsRefusedForForce(ActKind.LoadedMarch))
             Out.AppendLine(
-                "the loaded march is refused for force — the legs cannot pay " +
-                "its demand.");
+                "the legs are not strong enough yet for the loaded march — " +
+                "they cannot pay its demand.");
         if (SpeedMps.Value <= SustainableMps.Value + 1e-9)
         {
             Out.Append(
-                $"march {Fmt(Kmh, "0.#")} km/h now: the legs' line supports " +
-                $"{Fmt(SustainableMps.Value * 3.6, "0.0")} km/h — yes.");
+                $"march {Fmt(Kmh, "0.#")} km/h now: yes — " +
+                $"{Fmt(SustainableMps.Value * 3.6, "0.0")} km/h is the most your legs can hold.");
             double SurplusWatts = BodyState.SplitWatts(
                 Gait.UsedW(Intent.LoadKg, SpeedMps,
                     GradePct.Pct(Intent.gradePct),
@@ -648,21 +647,21 @@ public sealed class BenchSession
                 double Minutes = TankJoules / SurplusWatts / 60.0;
                 Out.Append(
                     $" At that pace the legs' tank runs to the " +
-                    $"{Energy.ExhaustionEntryPct.Value:0}% floor in " +
+                    $"{Energy.ExhaustionEntryPct.Value:0}% empty mark in " +
                     $"{Fmt(Minutes, "0")} min.");
             }
             else
             {
-                Out.Append(" At that pace the legs sit under their line — " +
+                Out.Append(" At that pace the legs sit under their limit — " +
                     "the tank holds.");
             }
         }
         else
         {
             Out.Append(
-                $"march {Fmt(Kmh, "0.#")} km/h now: the legs' line supports " +
-                $"{Fmt(SustainableMps.Value * 3.6, "0.0")} km/h — no, the pace caps " +
-                "at that.");
+                $"march {Fmt(Kmh, "0.#")} km/h now: no — " +
+                $"{Fmt(SustainableMps.Value * 3.6, "0.0")} km/h is the most your " +
+                "legs can hold.");
         }
         return Out.ToString();
     }
@@ -672,9 +671,9 @@ public sealed class BenchSession
         LoadKg HeaviestKg = Body.HeaviestOneHandCarryKg;
         bool Refused = Body.IsRefusedForForce(ActKind.OneHandCarry);
         return Refused
-            ? $"the one-hand carry is refused for force; the arms can hold " +
-              $"about {Fmt(HeaviestKg.Value, "0")} kg."
-            : $"the arms can still hold {Fmt(HeaviestKg.Value, "0")} kg one-handed.";
+            ? $"the arms are not strong enough yet for the one-hand carry; " +
+              $"they can hold about {Fmt(HeaviestKg.Value, "0")} kg."
+            : $"you can still carry {Fmt(HeaviestKg.Value, "0")} kg in one hand.";
     }
 
     public string CanJump()

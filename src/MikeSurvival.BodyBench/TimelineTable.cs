@@ -37,18 +37,18 @@ public static class TimelineTable
                          $"{CeilingPct:0.0} | " +
                          $"{EimdPct:0.0} | " +
                          $"{LegsPct:0.0} | " +
-                         $"{WattsAgainstLine(LegsWatts, GroupKind.Legs)} | " +
+                         $"{WattsAgainstLimit(LegsWatts, GroupKind.Legs)} | " +
                          $"{ArmsPct:0.0} | " +
-                         $"{WattsAgainstLine(ArmsWatts, GroupKind.Arms)} | " +
+                         $"{WattsAgainstLimit(ArmsWatts, GroupKind.Arms)} | " +
                          $"{TrunkPct:0.0} | " +
-                         $"{WattsAgainstLine(TrunkWatts, GroupKind.Back)} | " +
+                         $"{WattsAgainstLimit(TrunkWatts, GroupKind.Back)} | " +
                          $"{StrengthPct:0.0} | " +
                          $"{(CappedCount > 0 ? CappedCount.ToString() : "—")} |");
     }
 
     /// <summary>A group's load as its watts against its own sustainable line, with
     /// the line marked when the group is drawing on its tank.</summary>
-    public static string WattsAgainstLine(double Watts, GroupKind Group)
+    public static string WattsAgainstLimit(double Watts, GroupKind Group)
     {
         double LineWatts = Energy.GroupLimitWatts[Group].Value;
         string Mark = Watts > LineWatts ? "!" : "";

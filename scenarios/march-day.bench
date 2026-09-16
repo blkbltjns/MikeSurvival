@@ -12,17 +12,17 @@
 # as the legs fail.
 tick 1s
 reset
-pack 16
-fed 0.6
+pack 16kg
+fed 0.6 of demand
 note breakfast 700 kcal
-march 6.48
+march 6.48km/h
 ff 4h
 stand
 note midday ration 800 kcal
 ff 1h
-pack 0
+pack 0kg
 carry on
-walk 3.96
+walk 3.96km/h
 ff 1h
 stand
 carry off
@@ -30,17 +30,17 @@ ff 6h
 note dinner 900 kcal
 ff 4h
 sleep 8h
-pack 16
-fed 0.6
+pack 16kg
+fed 0.6 of demand
 note breakfast 700 kcal
-march 6.48
+march 6.48km/h
 ff 4h
 stand
 note midday ration 800 kcal
 ff 1h
-pack 0
+pack 0kg
 carry on
-walk 3.96
+walk 3.96km/h
 ff 1h
 stand
 carry off
@@ -48,17 +48,17 @@ ff 6h
 note dinner 900 kcal
 ff 4h
 sleep 8h
-pack 16
-fed 0.6
+pack 16kg
+fed 0.6 of demand
 note breakfast 700 kcal
-march 6.48
+march 6.48km/h
 ff 4h
 stand
 note midday ration 800 kcal
 ff 1h
-pack 0
+pack 0kg
 carry on
-walk 3.96
+walk 3.96km/h
 ff 1h
 stand
 carry off
