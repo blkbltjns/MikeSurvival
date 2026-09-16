@@ -4,6 +4,7 @@
     <Project Path="harness/MikeSurvival.BenchCli/MikeSurvival.BenchCli.csproj" />
   </Folder>
   <Folder Name="/src/">
+    <Project Path="src/MikeSurvival.Units/MikeSurvival.Units.csproj" />
     <Project Path="src/MikeSurvival.Model/MikeSurvival.Model.csproj" />
     <Project Path="src/MikeSurvival.WalkSim/MikeSurvival.WalkSim.csproj" />
     <Project Path="src/MikeSurvival.BodyBench/MikeSurvival.BodyBench.csproj" />

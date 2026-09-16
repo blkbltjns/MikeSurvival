@@ -44,11 +44,15 @@ public sealed class JudgeClientTests
         Assert.Equal(0.0, root.GetProperty("temperature").GetDouble());
         Assert.Equal(JudgeClient.MaxTokens,
             root.GetProperty("max_tokens").GetInt32());
-        // The reasoning bound, not a switch: the endpoint mandates
-        // reasoning and rejects disabling it.
-        Assert.Equal(JudgeClient.ReasoningMaxTokens,
-            root.GetProperty("reasoning").GetProperty("max_tokens")
-                .GetInt32());
+        // The lowest effort tier above off: thinking on, on the smallest
+        // budget the tiers offer.
+        Assert.Equal(JudgeClient.ReasoningEffort,
+            root.GetProperty("reasoning").GetProperty("effort")
+                .GetString());
+        var provider = root.GetProperty("provider");
+        Assert.Equal(JudgeClient.ProviderSlug,
+            provider.GetProperty("order")[0].GetString());
+        Assert.False(provider.GetProperty("allow_fallbacks").GetBoolean());
         var messages = root.GetProperty("messages");
         Assert.Equal(2, messages.GetArrayLength());
         Assert.Equal("system", messages[0].GetProperty("role").GetString());
@@ -154,7 +158,24 @@ public sealed class JudgeClientTests
     }
 
     [Fact]
-    public async Task Reasoning_without_content_is_a_plain_error()
+    public async Task Empty_reply_retries_once_then_succeeds()
+    {
+        var handler = new StubHandler();
+        handler.Respond = attempt => attempt == 0
+            ? Ok(ReasoningNoContentReply)
+            : Ok(StubReply);
+        using var client = new JudgeClient(
+            new JudgeConfig("https://api.example.test/v1", "stub-key",
+                "stub-model"), handler);
+
+        var verdicts = await client.JudgeAsync("scenario", "artifact");
+
+        Assert.Equal(2, handler.Attempts);
+        Assert.True(Assert.Single(verdicts).Plausible);
+    }
+
+    [Fact]
+    public async Task Empty_reply_twice_fails_after_one_retry()
     {
         var handler = new StubHandler();
         handler.Respond = _ => Ok(ReasoningNoContentReply);
@@ -166,7 +187,7 @@ public sealed class JudgeClientTests
             () => client.JudgeAsync("scenario", "artifact"));
 
         Assert.Contains("reasoning but no content", error.Message);
-        Assert.Equal(1, handler.Attempts);
+        Assert.Equal(2, handler.Attempts);
     }
 
     private const string ReasoningNoContentReply = """

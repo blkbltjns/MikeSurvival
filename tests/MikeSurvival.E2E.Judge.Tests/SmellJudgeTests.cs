@@ -11,7 +11,7 @@ public sealed class SmellJudgeTests
     public async Task Regenerated_days_read_as_real_experience()
     {
         using var run = await HarnessRun.RunAsync("");
-        using var client = JudgeClient.FromEnvironment();
+        using var client = JudgeClient.FromKeysFile();
         var narrative = DiaryNarrative.FromDayLogs(run.ReadDiaries());
         var verdicts = await client.JudgeSmellAsync(
             JudgePrompt.SmellScenario, narrative);

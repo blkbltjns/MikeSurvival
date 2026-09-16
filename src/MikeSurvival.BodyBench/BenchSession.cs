@@ -39,11 +39,13 @@ public sealed record BenchHistoryPoint(
     int CappedCount, double EimdPct);
 
 /// <summary>What an advance produced: the act-log lines and watch rows it
-/// emitted, and the distance it covered.</summary>
+/// emitted, and the distance it covered. Refused when a tick's act was
+/// refused at initiation — the refusal advanced no world time.</summary>
 public sealed class AdvanceResult
 {
     public List<string> Lines = new();
     public double DistanceKm;
+    public bool Refused;
 }
 
 /// <summary>One bench session: a body, a world clock, the survivor's intent,
@@ -180,8 +182,9 @@ public sealed class BenchSession
         while (RemainingSec > 1e-9)
         {
             double WorldStepSec = Math.Min(RemainingSec, TickSec);
+            if (StepOnce(WorldStepSec, Asleep, Result))
+                break;   // the refusal advanced no world time; the advance stops
             RemainingSec -= WorldStepSec;
-            StepOnce(WorldStepSec, Asleep, Result);
         }
         if (CloseRow)
         {
@@ -200,15 +203,29 @@ public sealed class BenchSession
     }
 
     /// <summary>One tick: advance the clock by WorldStepSec of world time,
-    /// step the body, account the distance, derive events, record history.</summary>
-    private void StepOnce(double WorldStepSec, bool Asleep, AdvanceResult Result)
+    /// step the body, account the distance, derive events, record history.
+    /// The act the intent names is checked for refusal before the clock moves
+    /// — a refused attempt advances no world time and changes nothing — and
+    /// the return says the advance must stop.</summary>
+    private bool StepOnce(double WorldStepSec, bool Asleep, AdvanceResult Result)
     {
         Intent.Asleep = Asleep;
+        string Refusal = TickRefusal(Asleep);
+        if (Refusal.Length > 0)
+        {
+            BenchEvent Stamped = new(PlainWords.LabelHours(Clock.DayHours),
+                Refusal + " — the act does not start, and no world time passes.");
+            Events.Add(Stamped);
+            Result.Lines.Add(Stamped.ToString());
+            Result.Refused = true;
+            return true;
+        }
         Second RealSeconds = WorldClock.RealSecondsFor(
             WorldSeconds.Seconds(WorldStepSec), Asleep);
         WorldHours ElapsedWorldHours = Clock.Advance(RealSeconds, Asleep);
-        SimInputs Inputs = Intent.BuildInputs(Clock.DayHours);
-        MikeSurvival.Model.Snapshot Snap = _body.TakeStep(Inputs, ElapsedWorldHours);
+        PerformResult Tick = PerformTick(Asleep,
+            Intent.BuildContext(Clock.DayHours), ElapsedWorldHours);
+        MikeSurvival.Model.Snapshot Snap = Tick.Tick!;
 
         bool MovingInput = Asleep ? false : IsMoving;
         double DistanceStepKm = Snap.SpeedMps.Value * ElapsedWorldHours.Value * 3600.0
@@ -220,7 +237,7 @@ public sealed class BenchSession
         double CreditedKmh = Snap.SpeedMps.Value * 3.6;
         _rowSpeedSumMps += Snap.SpeedMps.Value;
         _watchSpeedSumMps += Snap.SpeedMps.Value;
-        PowerW[] GroupWatts = Energy.WattsPerGroup(Snap.EffortWatts,
+        PowerW[] GroupWatts = BodyState.SplitWatts(Snap.EffortWatts,
             Intent.FightOn ? ActClass.Combat : ActClass.Locomotion);
         for (int i = 0; i < 3; i++)
         {
@@ -264,6 +281,53 @@ public sealed class BenchSession
             _watchSteps = 0.0;
             _nextWatchElapsed += WatchIntervalHours;
         }
+        return false;
+    }
+
+    /// <summary>The refusal the intent's act would face at this tick's
+    /// initiation, or the empty string when it is available. Asleep, nothing
+    /// is attempted: the sleep ticks bill whatever the intent holds — a can
+    /// in hand keeps its hold — and face no gate.</summary>
+    private string TickRefusal(bool Asleep)
+    {
+        if (Asleep) return "";
+        if (Intent.FightOn) return _body.RefusalReason(Intent.FightAct());
+        if (Intent.LadderOn) return _body.RefusalReason(Intent.LadderAct());
+        if (Intent.TargetSpeedMps > 0.0)
+        {
+            return Intent.MarchingAct ? _body.RefusalReason(Intent.MarchAct())
+                : Intent.CarryOn ? _body.RefusalReason(Intent.CarryAct())
+                : _body.RefusalReason(Intent.WalkAct());
+        }
+        return Intent.CarryOn ? _body.RefusalReason(Intent.CarryAct()) : "";
+    }
+
+    /// <summary>The act the intent names, performed on the tick. Fight and
+    /// the ladder take precedence; asleep, the intent bills whatever it holds
+    /// and moves nothing; on foot, the march, walk or carry the pace and the
+    /// can name; otherwise standing.</summary>
+    private PerformResult PerformTick(bool Asleep, SimContext Ctx,
+        WorldHours ElapsedWorldHours)
+    {
+        if (Intent.FightOn)
+            return _body.Perform(Intent.FightAct(), Ctx, ElapsedWorldHours);
+        if (Intent.LadderOn && !Asleep)
+            return _body.Perform(Intent.LadderAct(), Ctx, ElapsedWorldHours);
+        if (Asleep)
+            return Intent.CarryOn
+                ? _body.Perform(Intent.CarryAct(), Ctx, ElapsedWorldHours)
+                : _body.Perform(Intent.StandAct(), Ctx, ElapsedWorldHours);
+        if (Intent.TargetSpeedMps > 0.0)
+        {
+            return Intent.MarchingAct
+                ? _body.Perform(Intent.MarchAct(), Ctx, ElapsedWorldHours)
+                : Intent.CarryOn
+                    ? _body.Perform(Intent.CarryAct(), Ctx, ElapsedWorldHours)
+                    : _body.Perform(Intent.WalkAct(), Ctx, ElapsedWorldHours);
+        }
+        return Intent.CarryOn
+            ? _body.Perform(Intent.CarryAct(), Ctx, ElapsedWorldHours)
+            : _body.Perform(Intent.StandAct(), Ctx, ElapsedWorldHours);
     }
 
     private int CappedCount()
@@ -388,8 +452,9 @@ public sealed class BenchSession
     /// refused.</summary>
     public string? Jump()
     {
-        bool Jumped = _body.Jump();
-        if (Jumped)
+        PerformResult Result = _body.Perform(new Jump(),
+            Intent.BuildContext(Clock.DayHours), WorldHours.FromRaw(0.0));
+        if (Result.Performed)
         {
             Events.Add(new BenchEvent(PlainWords.LabelHours(Clock.DayHours),
                 "jump — 5% off the legs' tank."));
@@ -438,7 +503,7 @@ public sealed class BenchSession
             {
                 double CarryCapKmh = Body.CarryPaceCapMps(
                     Intent.LoadKg, MikeSurvival.Model.GradePct.Pct(Intent.GradePct),
-                    MikeSurvival.Model.TerrainFrac.Frac(TerrainFrac()),
+                    TerrainFrac(),
                     Clock.DayHours).Value * 3.6;
                 PaceText = CreditedKmh < Intent.TargetSpeedMps * 3.6 - 0.05
                     ? $"{Fmt(CreditedKmh, "0.0")} km/h — the carry act's own cap " +
@@ -449,7 +514,7 @@ public sealed class BenchSession
             }
             else if (CappedCount() > 0)
             {
-                double SustainableKmh = Energy.SpeedSustainableMps(
+                double SustainableKmh = BodyState.SustainablePaceMps(
                     Intent.LoadKg, MikeSurvival.Model.GradePct.Pct(Intent.GradePct),
                     Body.EimdPct,
                     TerrainFrac(), Body.WattsAtReserve(
@@ -506,9 +571,9 @@ public sealed class BenchSession
     private static string LeftRight(string Left, string Right)
         => Left.PadRight(44) + Right;
 
-    private double TerrainFrac()
+    private TerrainFrac TerrainFrac()
         => Energy.Surfaces.TryGetValue(Intent.Surface, out var Surface)
-            ? Surface.TerrainFrac : 1.0;
+            ? Surface.TerrainFrac : MikeSurvival.Model.TerrainFrac.Frac(1.0);
 
     /// <summary>The flags line: which groups are exhausted, whether a pace cap
     /// is held, and whether the cross-group penalty is on, with what it leaves
@@ -558,7 +623,7 @@ public sealed class BenchSession
     public string CanMarchKmh(double Kmh)
     {
         SpeedMps SpeedMps = SpeedMps.Create(Meter.Create(Kmh / 3.6), Second.Create(1.0));
-        SpeedMps SustainableMps = Energy.SpeedSustainableMps(Intent.LoadKg,
+        SpeedMps SustainableMps = BodyState.SustainablePaceMps(Intent.LoadKg,
             MikeSurvival.Model.GradePct.Pct(Intent.GradePct), Body.EimdPct, TerrainFrac(),
             Body.WattsAtReserve(GroupKind.Legs, Clock.DayHours),
             GroupKind.Legs);
@@ -573,8 +638,8 @@ public sealed class BenchSession
             Out.Append(
                 $"march {Fmt(Kmh, "0.#")} km/h now: the legs' line supports " +
                 $"{Fmt(SustainableMps.Value * 3.6, "0.0")} km/h — yes.");
-            double SurplusWatts = Energy.WattsPerGroup(
-                Energy.UsedW(Intent.LoadKg, SpeedMps,
+            double SurplusWatts = BodyState.SplitWatts(
+                Gait.UsedW(Intent.LoadKg, SpeedMps,
                     MikeSurvival.Model.GradePct.Pct(Intent.GradePct),
                     Body.EimdPct, TerrainFrac()), ActClass.Locomotion)[0].Value
                 - Body.WattsAtReserve(GroupKind.Legs, Clock.DayHours).Value;

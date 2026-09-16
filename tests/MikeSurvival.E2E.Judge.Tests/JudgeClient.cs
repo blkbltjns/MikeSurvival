@@ -8,22 +8,37 @@ namespace MikeSurvival.E2E.Judge.Tests;
 
 /// <summary>The LLM judge: one OpenAI-compatible chat-completions call per
 /// scenario, temperature 0, bearer auth. Transport errors — connection
-/// failures, timeouts, a response stream breaking mid-read — retry once; a
-/// substantive verdict, including "not plausible", comes back as-is and is
-/// the test's result.</summary>
+/// failures, timeouts, a response stream breaking mid-read — and empty
+/// replies — reasoning but no content — retry once; a substantive verdict,
+/// including "not plausible", comes back as-is and is the test's
+/// result.</summary>
 public sealed class JudgeClient : IDisposable
 {
-    public const int TimeoutMs = 180_000;
+    /// <summary>The watchdog, not part of what any test asserts: a hung judge
+    /// call fails instead of hanging the suite. Generous enough for a real
+    /// slow-but-working call — the diaries verdict is several thousand
+    /// output tokens, and slow provider nights have run it past 180 s.</summary>
+    public const int TimeoutMs = 480_000;
 
-    /// <summary>The reply's completion budget: the verdict and the
-    /// reasoning the model may spend first. 4000 starved content entirely
-    /// on a reasoning model; 16384 covers both.</summary>
+    /// <summary>The reply's completion budget: the verdict plus headroom.
+    /// The verdict is small; the budget is never the binding limit.</summary>
     public const int MaxTokens = 16384;
 
-    /// <summary>The reasoning bound, not a switch: the endpoint mandates
-    /// reasoning and rejects disabling it, and unbounded reasoning runs a
-    /// judged call for minutes.</summary>
-    public const int ReasoningMaxTokens = 1024;
+    /// <summary>The reasoning parameter: the model's lowest effort tier above
+    /// off. deepseek-v4-flash-0731 thinks by default at high effort, big
+    /// enough to spend the whole completion budget before any content, and
+    /// its ladder has three real tiers — low, high, max. Effort low through
+    /// the unified reasoning parameter is the one shape the endpoint
+    /// honors; the reply then carries content with headroom.</summary>
+    public const string ReasoningEffort = "low";
+
+    /// <summary>The serving provider the judges pin the endpoint to, by
+    /// slug, with fallbacks off. OpenRouter load-balances the model across
+    /// providers by price, and only some of them bind the reasoning
+    /// effort — the others ignore it, the model runs at its default high
+    /// effort, and the whole completion budget goes to thinking before any
+    /// content.</summary>
+    public const string ProviderSlug = "together";
 
     private readonly HttpClient _http;
     private readonly JudgeConfig _config;
@@ -42,8 +57,8 @@ public sealed class JudgeClient : IDisposable
         };
     }
 
-    public static JudgeClient FromEnvironment() =>
-        new(JudgeConfig.FromEnvironment());
+    public static JudgeClient FromKeysFile() =>
+        new(JudgeConfig.FromKeysFile());
 
     public void Dispose() => _http.Dispose();
 
@@ -77,7 +92,7 @@ public sealed class JudgeClient : IDisposable
         {
             reply = await SendOnceAsync(systemPrompt, userContent);
         }
-        catch (Exception e) when (IsTransportError(e))
+        catch (Exception e) when (IsTransportError(e) || IsEmptyReply(e))
         {
             reply = await SendOnceAsync(systemPrompt, userContent);
         }
@@ -95,6 +110,12 @@ public sealed class JudgeClient : IDisposable
         || (e is TaskCanceledException canceled
             && canceled.InnerException is TimeoutException);
 
+    /// <summary>A reply that carried reasoning but no content — an empty
+    /// verdict, not a substantive one. Retries once with the transport
+    /// errors; a second one is the result.</summary>
+    internal static bool IsEmptyReply(Exception e) =>
+        e is JudgeProtocolException protocol && protocol.EmptyReply;
+
     internal string ChatCompletionsUrl() =>
         _config.BaseUrl.TrimEnd('/') + "/chat/completions";
 
@@ -106,7 +127,12 @@ public sealed class JudgeClient : IDisposable
             model = _config.Model,
             temperature = 0.0,
             max_tokens = MaxTokens,
-            reasoning = new { max_tokens = ReasoningMaxTokens },
+            reasoning = new { effort = ReasoningEffort },
+            provider = new
+            {
+                order = new[] { ProviderSlug },
+                allow_fallbacks = false,
+            },
             messages = new object[]
             {
                 new { role = "system", content = systemPrompt },
@@ -178,23 +204,50 @@ public sealed class JudgeClient : IDisposable
                     VerdictParser.Snippet(body));
             if (HoldsReasoningButNoContent(messageEl))
                 throw new JudgeProtocolException(
-                    "The judge model returned reasoning but no content.");
+                    "The judge model returned reasoning but no content" +
+                    FinishNote(doc.RootElement, choice) + ".",
+                    emptyReply: true);
             if (!messageEl.TryGetProperty("content", out var contentEl)
                 || contentEl.ValueKind != JsonValueKind.String
                 || contentEl.GetString() is not { Length: > 0 } content)
                 throw new JudgeProtocolException(
-                    "Judge reply holds no message content. Reply: " +
+                    "Judge reply holds no message content" +
+                    FinishNote(doc.RootElement, choice) + ". Reply: " +
                     VerdictParser.Snippet(body));
             return content;
         }
+    }
+
+    /// <summary>The finish reason and the token usage, for errors that
+    /// name a truncated, starved, or empty reply: whether the reply hit
+    /// the completion budget and how much of it went to reasoning.</summary>
+    private static string FinishNote(JsonElement root, JsonElement choice)
+    {
+        string finish = choice.TryGetProperty("finish_reason", out var f)
+            && f.ValueKind == JsonValueKind.String
+            ? f.GetString() ?? "unknown"
+            : "unknown";
+        string note = $" (finish_reason: {finish}";
+        if (root.TryGetProperty("usage", out var usage)
+            && usage.ValueKind == JsonValueKind.Object)
+        {
+            if (usage.TryGetProperty("completion_tokens", out var completion)
+                && completion.ValueKind == JsonValueKind.Number)
+                note += $", completion_tokens: {completion.GetInt32()}";
+            if (usage.TryGetProperty("completion_tokens_details", out var details)
+                && details.ValueKind == JsonValueKind.Object
+                && details.TryGetProperty("reasoning_tokens", out var reasoning)
+                && reasoning.ValueKind == JsonValueKind.Number)
+                note += $", reasoning_tokens: {reasoning.GetInt32()}";
+        }
+        return note + ")";
     }
 
     /// <summary>Content is missing or empty while the reply carries
     /// reasoning instead — whether as a string or as the details array some
     /// providers populate.</summary>
     private static bool HoldsReasoningButNoContent(JsonElement message)
-    {
-        if (message.TryGetProperty("content", out var content)
+    {        if (message.TryGetProperty("content", out var content)
             && content.ValueKind == JsonValueKind.String
             && content.GetString()!.Length > 0)
             return false;

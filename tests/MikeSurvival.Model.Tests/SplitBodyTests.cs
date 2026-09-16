@@ -50,22 +50,22 @@ public class SplitBodyTests
     {
         PowerW watts = PowerW.FromRaw(1000.0);
 
-        PowerW[] legs = Energy.WattsPerGroup(watts, ActClass.Locomotion);
+        PowerW[] legs = BodyState.SplitWatts(watts, ActClass.Locomotion);
         Assert.Equal(850.0, legs[(int)GroupKind.Legs].Value, 6);
         Assert.Equal(50.0, legs[(int)GroupKind.Arms].Value, 6);
         Assert.Equal(100.0, legs[(int)GroupKind.Trunk].Value, 6);
 
-        PowerW[] hauling = Energy.WattsPerGroup(watts, ActClass.Hauling);
+        PowerW[] hauling = BodyState.SplitWatts(watts, ActClass.Hauling);
         Assert.Equal(450.0, hauling[(int)GroupKind.Legs].Value, 6);
         Assert.Equal(300.0, hauling[(int)GroupKind.Arms].Value, 6);
         Assert.Equal(250.0, hauling[(int)GroupKind.Trunk].Value, 6);
 
-        PowerW[] carrying = Energy.WattsPerGroup(watts, ActClass.HandCarry);
+        PowerW[] carrying = BodyState.SplitWatts(watts, ActClass.HandCarry);
         Assert.Equal(550.0, carrying[(int)GroupKind.Legs].Value, 6);
         Assert.Equal(200.0, carrying[(int)GroupKind.Arms].Value, 6);
         Assert.Equal(250.0, carrying[(int)GroupKind.Trunk].Value, 6);
 
-        PowerW[] combat = Energy.WattsPerGroup(watts, ActClass.Combat);
+        PowerW[] combat = BodyState.SplitWatts(watts, ActClass.Combat);
         Assert.Equal(400.0, combat[(int)GroupKind.Legs].Value, 6);
         Assert.Equal(350.0, combat[(int)GroupKind.Arms].Value, 6);
         Assert.Equal(250.0, combat[(int)GroupKind.Trunk].Value, 6);
@@ -78,7 +78,7 @@ public class SplitBodyTests
         // them: the three always add back to the effort.
         foreach (ActClass ActClassValue in new[] { ActClass.Locomotion, ActClass.Hauling, ActClass.HandCarry, ActClass.Combat })
         {
-            PowerW[] legs = Energy.WattsPerGroup(PowerW.FromRaw(1416.0), ActClassValue);
+            PowerW[] legs = BodyState.SplitWatts(PowerW.FromRaw(1416.0), ActClassValue);
             double total = legs[(int)GroupKind.Legs].Value + legs[(int)GroupKind.Arms].Value
                 + legs[(int)GroupKind.Trunk].Value;
             Assert.Equal(1416.0, total, 6);
@@ -222,14 +222,14 @@ public class SplitBodyTests
         // The cap is the pace at which the legs' share of the effort reaches
         // their line. For locomotion that share is 85%, so the whole-body rate
         // at the cap is the line divided by 0.85.
-        SpeedMps capSpeed = Energy.SpeedSustainableMps(TestValues.Kg(0.0),
-            GradePct.Pct(0.0), EimdPct.Pct(0.0), 1.0,
+        SpeedMps capSpeed = BodyState.SustainablePaceMps(TestValues.Kg(0.0),
+            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFrac.Frac(1.0),
             Energy.CriticalPowerFreshWatts, GroupKind.Legs);
-        double wattsAtCap = Energy.UsedW(TestValues.Kg(0.0), capSpeed,
-            GradePct.Pct(0.0), EimdPct.Pct(0.0), 1.0).Value;
-        double wattsAboveCap = Energy.UsedW(TestValues.Kg(0.0),
+        double wattsAtCap = Gait.UsedW(TestValues.Kg(0.0), capSpeed,
+            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFrac.Frac(1.0)).Value;
+        double wattsAboveCap = Gait.UsedW(TestValues.Kg(0.0),
             TestValues.Mps(capSpeed.Value + 0.01), GradePct.Pct(0.0),
-            EimdPct.Pct(0.0), 1.0).Value;
+            EimdPct.Pct(0.0), TerrainFrac.Frac(1.0)).Value;
         double legsLineWatts = Energy.GroupLineWatts[GroupKind.Legs].Value;
         Assert.True(0.85 * wattsAtCap <= legsLineWatts + 1e-6);
         Assert.True(0.85 * wattsAboveCap > legsLineWatts);
@@ -407,13 +407,13 @@ public class SplitBodyTests
     {
         var bodyState = new BodyState { ReserveLegsPct = ReservePct.Pct(50.0) };
         var body = new Body(bodyState);
-        Assert.True(body.Jump());
+        Assert.True(TestValues.Jump(body).Performed);
         Assert.Equal(45.0, bodyState.ReserveLegsPct.Value, 3);
         Assert.Equal(100.0, bodyState.ReserveArmsPct.Value, 3);
 
         // Refused when the drop would cross the legs' exhaustion threshold.
         bodyState.ReserveLegsPct = ReservePct.Pct(5.0);
-        Assert.False(body.Jump());
+        Assert.False(TestValues.Jump(body).Performed);
     }
 
     // --- the coupling bites: the pace cap, the pace solver and the jump
@@ -439,13 +439,13 @@ public class SplitBodyTests
         double usablePct = 60.0 * (1.0 - penalty);
         Assert.InRange(usablePct, 44.04 - 0.01, 44.04 + 0.01);
 
-        SpeedMps capDrained = Energy.SpeedSustainableMps(TestValues.Kg(0.0),
-            GradePct.Pct(0.0), EimdPct.Pct(0.0), 1.0,
+        SpeedMps capDrained = BodyState.SustainablePaceMps(TestValues.Kg(0.0),
+            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFrac.Frac(1.0),
             drained.WattsAtReserve(GroupKind.Legs, TodHours.Hours(12.0)),
             GroupKind.Legs);
         var fresh = new BodyState { ReserveLegsPct = ReservePct.Pct(60.0) };
-        SpeedMps capFresh = Energy.SpeedSustainableMps(TestValues.Kg(0.0),
-            GradePct.Pct(0.0), EimdPct.Pct(0.0), 1.0,
+        SpeedMps capFresh = BodyState.SustainablePaceMps(TestValues.Kg(0.0),
+            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFrac.Frac(1.0),
             fresh.WattsAtReserve(GroupKind.Legs, TodHours.Hours(12.0)),
             GroupKind.Legs);
         Assert.True(capDrained.Value < capFresh.Value);
@@ -469,7 +469,7 @@ public class SplitBodyTests
     [Fact]
     public void CouplingLowersTheCapTheSolverReturns()
     {
-        // The tick's cap is SpeedSustainableMps solved against WattsAtReserve,
+        // The tick's cap is BodyState.SustainablePaceMps solved against WattsAtReserve,
         // so the two runs differ only in whether a partner group is drained.
         var alone = new BodyState { ReserveLegsPct = ReservePct.Pct(40.0) };
         alone.SetExhausted(GroupKind.Legs, true);
@@ -481,12 +481,12 @@ public class SplitBodyTests
         Assert.Equal(0.38 * 0.6,
             withPartner.CouplingPenaltyFrac(GroupKind.Legs).Value, 6);
 
-        SpeedMps capAlone = Energy.SpeedSustainableMps(TestValues.Kg(0.0),
-            GradePct.Pct(0.0), EimdPct.Pct(0.0), 1.0,
+        SpeedMps capAlone = BodyState.SustainablePaceMps(TestValues.Kg(0.0),
+            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFrac.Frac(1.0),
             alone.WattsAtReserve(GroupKind.Legs, TodHours.Hours(12.0)),
             GroupKind.Legs);
-        SpeedMps capWithPartner = Energy.SpeedSustainableMps(TestValues.Kg(0.0),
-            GradePct.Pct(0.0), EimdPct.Pct(0.0), 1.0,
+        SpeedMps capWithPartner = BodyState.SustainablePaceMps(TestValues.Kg(0.0),
+            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFrac.Frac(1.0),
             withPartner.WattsAtReserve(GroupKind.Legs, TodHours.Hours(12.0)),
             GroupKind.Legs);
 
@@ -540,7 +540,7 @@ public class SplitBodyTests
             > Energy.ExhaustionEntryPct.Value);
         Assert.InRange(coupled.UsableReservePct(GroupKind.Legs).Value,
             6.948 - 0.01, 6.948 + 0.01);
-        Assert.False(new Body(coupled).Jump());
+        Assert.False(TestValues.Jump(new Body(coupled)).Performed);
 
         // Three more points of tank and the same coupling allows it: usable
         // 9.264 less the 5% jump clears the entry.
@@ -549,7 +549,7 @@ public class SplitBodyTests
             ReserveLegsPct = ReservePct.Pct(12.0),
             ReserveTrunkPct = ReservePct.Pct(1.5),
         };
-        Assert.True(new Body(roomier).Jump());
+        Assert.True(TestValues.Jump(new Body(roomier)).Performed);
     }
 
     // --- persistence, one pair of refill pools per group

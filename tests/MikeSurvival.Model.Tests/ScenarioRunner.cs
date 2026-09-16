@@ -21,6 +21,11 @@ public static class TestValues
     /// <summary>World-clock hours for a direct Step call, exactly as written.</summary>
     public static WorldHours StepHours(double worldHours)
         => WorldHours.FromRaw(worldHours);
+
+    /// <summary>Performs the jump act — instantaneous, no world time — and
+    /// returns the result the Perform call gave.</summary>
+    public static PerformResult Jump(Body body)
+        => body.Perform(new Jump(), new SimContext(), StepHours(0.0));
 }
 
 /// <summary>Scenario runner: steps the body model through time with an
@@ -31,7 +36,7 @@ public static class TestValues
 /// sample later per dt, and the last recorded sample past the run's end.</summary>
 public static class ScenarioRunner
 {
-    public static List<Sample> Run(BodyState bodyState, WorldClock worldClock,
+    internal static List<Sample> Run(BodyState bodyState, WorldClock worldClock,
         Func<double, WorldClock, SimInputs> inputsFn, double secDuration,
         double dt = 0.1)
     {

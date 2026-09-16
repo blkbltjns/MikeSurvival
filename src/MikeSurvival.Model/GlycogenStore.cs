@@ -13,8 +13,9 @@ namespace MikeSurvival.Model;
 /// the body's own answers (the store percent on the state, the bonk on
 /// the body).
 ///
-/// Formula bodies keep their arithmetic sequences verbatim, so results are
-/// bit-identical to the inline form.</summary>
+/// Formula bodies compose through the types' operators and named doors and
+/// keep their arithmetic sequences verbatim, so results are bit-identical
+/// to the inline form.</summary>
 internal sealed class GlycogenStore
 {
     /// <summary>The store, as a percent of its full 200 g.</summary>
@@ -23,27 +24,62 @@ internal sealed class GlycogenStore
     /// <summary>Whether the store sits at or below the bonk floor: the
     /// whole-body out-of-fuel state that shuffles the pace and zeroes the
     /// tanks' surplus.</summary>
-    public bool Bonked => StorePct.Value <= Energy.BonkFloorPct.Value;
+    public bool Bonked => StorePct <= Energy.BonkFloorPct;
+
+    /// <summary>Clamped piecewise-linear lookup over (x0, y0, x1, y1, ...).</summary>
+    internal static Fraction Interpolate(double[] Table, Fraction X)
+    {
+        Fraction x0 = Fraction.Of(Table[0]), y0 = Fraction.Of(Table[1]);
+        Fraction xn = Fraction.Of(Table[Table.Length - 2]), yn = Fraction.Of(Table[Table.Length - 1]);
+        if (X <= x0) return y0;
+        if (X >= xn) return yn;
+        for (int i = 0; i <= Table.Length - 4; i += 2)
+        {
+            Fraction a = Fraction.Of(Table[i]), ya = Fraction.Of(Table[i + 1]);
+            Fraction b = Fraction.Of(Table[i + 2]), yb = Fraction.Of(Table[i + 3]);
+            if (X <= b) return ya + (yb - ya) * (X - a) / (b - a);
+        }
+        return yn;
+    }
 
     /// <summary>One tick's burn: watts → kcal/min → carbohydrate g/min
     /// (crossover at fraction of VO2max) → muscle-glycogen share → percent
     /// of store. Oxidation caps at VO2max; demand above it is reserve drain,
-    /// never a faster burn.</summary>
+    /// never a faster burn. The arithmetic is verbatim so the tick stays
+    /// bit-identical; <see cref="BurnPerHour"/> is the same law read as a
+    /// rate, for the event that inverts it.</summary>
     public void Burn(PowerW EffortWatts, WorldHours ElapsedWorldHours)
     {
-        double BurnWatts = EffortWatts.Value;
-        if (BurnWatts > Energy.Vo2maxWatts.Value) BurnWatts = Energy.Vo2maxWatts.Value;
-        double KcalMin = BurnWatts * 60.0 / 4184.0;
-        double IntensityFrac = EffortWatts.Value / Energy.Vo2maxWatts.Value;
-        double ChoG = KcalMin
-            * Energy.PiecewiseLinear(Energy.CrossoverFrac, IntensityFrac)
-            / Energy.ChoKcalPerG;
-        double MuscleChoG = ChoG
-            * Energy.PiecewiseLinear(Energy.MuscleShareFrac, IntensityFrac);
-        StorePct = GlycogenPct.FromRaw(StorePct.Value
-            - MuscleChoG / Energy.GlycogenStoreG
-            * 100.0 * ElapsedWorldHours.Value * 60.0);
-        if (StorePct.Value < 0) StorePct = GlycogenPct.Pct(0.0);
+        PowerW BurnWatts = EffortWatts;
+        if (BurnWatts > Energy.Vo2maxWatts) BurnWatts = Energy.Vo2maxWatts;
+        Fraction KcalMin = BurnWatts.W() * Fraction.Of(60.0) / Fraction.Of(4184.0);
+        Fraction IntensityFrac = EffortWatts.W() / Energy.Vo2maxWatts.W();
+        Fraction ChoG = KcalMin
+            * Interpolate(Energy.CrossoverFrac, IntensityFrac)
+            / Fraction.Of(Energy.ChoKcalPerG);
+        Fraction MuscleChoG = ChoG
+            * Interpolate(Energy.MuscleShareFrac, IntensityFrac);
+        StorePct = GlycogenPct.Computed(StorePct.Percent()
+            - MuscleChoG / Fraction.Of(Energy.GlycogenStoreG)
+            * Fraction.Of(100.0) * ElapsedWorldHours.Hours() * Fraction.Of(60.0));
+        if (StorePct < GlycogenPct.Zero) StorePct = GlycogenPct.Zero;
+    }
+
+    /// <summary>The store's burn rate in percent per world hour — the burn
+    /// above, read as a rate rather than applied over a tick.</summary>
+    internal PctPerHour BurnPerHour(PowerW EffortWatts)
+    {
+        PowerW BurnWatts = EffortWatts;
+        if (BurnWatts > Energy.Vo2maxWatts) BurnWatts = Energy.Vo2maxWatts;
+        Fraction KcalMin = BurnWatts.W() * Fraction.Of(60.0) / Fraction.Of(4184.0);
+        Fraction IntensityFrac = EffortWatts.W() / Energy.Vo2maxWatts.W();
+        Fraction ChoG = KcalMin
+            * Interpolate(Energy.CrossoverFrac, IntensityFrac)
+            / Fraction.Of(Energy.ChoKcalPerG);
+        Fraction MuscleChoG = ChoG
+            * Interpolate(Energy.MuscleShareFrac, IntensityFrac);
+        return PctPerHour.PerHour(MuscleChoG / Fraction.Of(Energy.GlycogenStoreG)
+            * Fraction.Of(100.0) * Fraction.Of(60.0));
     }
 
     /// <summary>One tick's refuel: the sleep rate asleep, the food rate awake
@@ -54,11 +90,12 @@ internal sealed class GlycogenStore
         WorldHours ElapsedWorldHours)
     {
         if (!Sleeping && !AtRest) return;
-        double RefillPctPerHour = Sleeping
-            ? Energy.SleepGlycogenPctPerHour : Energy.AwakeGlycogenPctPerHour;
-        StorePct = GlycogenPct.FromRaw(StorePct.Value
-            + RefillPctPerHour * FuelFrac.Value
-            * (1.0 - StorePct.Value / 100.0) * ElapsedWorldHours.Value);
-        if (StorePct.Value > 100.0) StorePct = GlycogenPct.Pct(100.0);
+        PctPerHour RefillPctPerHour = Sleeping
+            ? PctPerHour.PerHour(Fraction.Of(Energy.SleepGlycogenPctPerHour))
+            : PctPerHour.PerHour(Fraction.Of(Energy.AwakeGlycogenPctPerHour));
+        StorePct = GlycogenPct.Computed(StorePct.Percent()
+            + RefillPctPerHour.PerHour() * FuelFrac.Frac()
+            * (Fraction.One - StorePct.Frac()) * ElapsedWorldHours.Hours());
+        if (StorePct > GlycogenPct.Pct(100.0)) StorePct = GlycogenPct.Pct(100.0);
     }
 }

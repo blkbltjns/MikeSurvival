@@ -43,10 +43,16 @@ internal sealed class VerdictDto
 }
 
 /// <summary>The judge call or its reply broke the protocol: a bad HTTP
-/// status, an unparseable reply, or no verdicts in it. Never carries
-/// credentials.</summary>
-public sealed class JudgeProtocolException(string message)
-    : Exception(message);
+/// status, an unparseable reply, or no verdicts in it. An empty reply —
+/// reasoning but no content — is marked and gets the one retry that a
+/// substantive verdict never gets. Never carries credentials.</summary>
+public sealed class JudgeProtocolException(string message,
+    bool emptyReply = false) : Exception(message)
+{
+    /// <summary>True when the reply carried reasoning but no content —
+    /// nothing substantive came back and the call may retry.</summary>
+    public bool EmptyReply { get; } = emptyReply;
+}
 
 /// <summary>Parses the judge's reply into day verdicts. The reply may wrap
 /// the JSON in prose or markdown fences; the JSON value is carved out and

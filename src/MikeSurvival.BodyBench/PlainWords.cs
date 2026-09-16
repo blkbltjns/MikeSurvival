@@ -21,7 +21,7 @@ public static class PlainWords
     /// body's own felt query; the diary renders it. This is the tiredness
     /// half of the report; <see cref="Force"/> is the force half.</summary>
     public static string Legs(BodyState bodyState)
-        => new Body(bodyState).LegsFelt;
+        => new Body(bodyState).GetStatus().LegsFelt;
 
     /// <summary>The morning row's waking prose: the legs' felt components at
     /// the wake state, composed through the phrase bank's morning voice with
@@ -46,10 +46,12 @@ public static class PlainWords
     /// reserve tiredness are different states, and the diary has to show both.</summary>
     public static string Force(BodyState bodyState) => bodyState.CapabilityReport();
 
+    /// <summary>The damage band the diary names, cut where the body's own felt
+    /// bands cut it: one body is one severity in the diary and on the screen.</summary>
     public static string Soreness(EimdPct EimdPct) =>
-        EimdPct.Value > 30 ? "legs badly sore, stiff"
-        : EimdPct.Value > 10 ? "legs noticeably sore"
-        : EimdPct.Value > 3 ? "mild leg ache"
+        EimdPct >= MuscleGroup.SoreBands[0].MinPct ? "legs badly sore, stiff"
+        : EimdPct >= MuscleGroup.SoreBands[1].MinPct ? "legs noticeably sore"
+        : EimdPct >= MuscleGroup.SoreBands[2].MinPct ? "mild leg ache"
         : "legs fine";
 
     /// <summary>The timeline's clock label, hour and minute.</summary>

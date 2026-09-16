@@ -63,8 +63,8 @@ public class CarryCapTests
             HandCarryKg = TestValues.Kg(20.0),
             TodHours = clock.DayHours,
             DemandPerGroupPct = (
-                Energy.BilledDemandPct(ActKind.Walk, GroupKind.Legs),
-                Energy.BilledDemandPct(ActKind.OneHandCarry, GroupKind.Arms),
+                Demand.Billed(ActKind.Walk, GroupKind.Legs),
+                Demand.Billed(ActKind.OneHandCarry, GroupKind.Arms),
                 DemandPct.Zero),
         };
         WorldHours elapsedHours = clock.Advance(Second.Create(60.0));
@@ -107,9 +107,9 @@ public class CarryCapTests
             StrengthTrunkPct = StrengthPct.Pct(85.0),
             GlycogenStorePct = GlycogenPct.Pct(52.0),
         };
-        PowerW trunkShareWatts = Energy.WattsPerGroup(
-            Energy.UsedW(TestValues.Kg(20.0), TestValues.Mps(1.1), GradePct.Pct(0.0),
-                EimdPct.Pct(0.0), 1.0),
+        PowerW trunkShareWatts = BodyState.SplitWatts(
+            Gait.UsedW(TestValues.Kg(20.0), TestValues.Mps(1.1), GradePct.Pct(0.0),
+                EimdPct.Pct(0.0), TerrainFrac.Frac(1.0)),
             ActClass.HandCarry)[(int)GroupKind.Trunk];
         PowerW trunkLineWatts = bodyState.GroupLineWattsNow(
             GroupKind.Trunk, TodHours.Hours(11.0));

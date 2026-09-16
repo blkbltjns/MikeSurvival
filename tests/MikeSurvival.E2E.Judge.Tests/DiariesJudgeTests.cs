@@ -10,7 +10,7 @@ public sealed class DiariesJudgeTests
     public async Task Regenerated_diaries_are_judged_plausible()
     {
         using var run = await HarnessRun.RunAsync("");
-        using var client = JudgeClient.FromEnvironment();
+        using var client = JudgeClient.FromKeysFile();
         var verdicts = await client.JudgeAsync(
             JudgePrompt.DiariesScenario, run.ReadDiaries());
         JudgeAssertions.AssertAllDaysPlausible(verdicts,

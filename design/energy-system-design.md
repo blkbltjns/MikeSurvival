@@ -17,37 +17,56 @@ measure as a type. The type system has two layers:
   `TodHours`, `MassKg`, `LoadKg`, `SpeedMps`, `GradePct`, `GradeFrac`,
   `PowerW`, `StrengthPct`, `DosePct`, `ReservePct`, `GlycogenPct`, `EimdPct`,
   `DemandPct`, `RelativeDemandPct`, `EnergyFrac`,
-  `SlowShareFrac`, `RefuelScaleFrac`, `CapacityFrac`, `EnergyJ`. Built from
-  base units or other quantities, never from raw. Signatures, fields, and
-  persisted state carry these; `ReservePct` and `DemandPct` are different
-  types precisely because a percent of a tank's own full and a percent of
-  fresh max are different scales.
+  `SlowShareFrac`, `RefuelScaleFrac`, `CapacityFrac`, `EnergyJ`, `PctPerHour`,
+  `PctPoints`, `TerrainFrac`, `PixelsPerMetre`, and `Fraction`. Built from
+  other quantities, never from raw. Signatures, fields, and persisted state
+  carry these; `ReservePct` and `DemandPct` are different types precisely
+  because a percent of a tank's own full and a percent of fresh max are
+  different scales.
 
-Raw numbers appear in three places and nowhere else:
+Raw numbers appear in two places and nowhere else:
 
 - **Base-unit `Create`** at definition and parse sites — a scenario's pack
   mass is `Kilogram.Create(16.0)` at its named declaration; the command
   parser's text becomes raw doubles that enter through the factories.
-- **`FromRaw` internals** — the engine's computed results, wrapped at the
-  same points where the values are stored or returned.
 - **Derivation coefficients** — the published constants that have no
   quantity type (ml/kg/min, METs, kcal per gram, exponents, intensity and
   share fractions, interpolation tables). They stay raw on the constants
-  surface, each with its source tag.
+  surface, each with its source tag; a law states one as a dimensionless
+  figure (`Fraction.Of(0.70)`) where it uses it.
 
-Formula bodies read state through `.Value` and keep their arithmetic
-sequences verbatim — same order, same operands, same operations, deliberate
-multiply order included — so a typed result is bit-identical to the untyped
-one. The artifacts are the proof: regenerating the diaries and the timeline
-produces the same bytes.
+`Fraction` is the one raw entry the type system has: a plain number that
+cannot claim to be metres. A law's arithmetic composes through the types' own
+operators — a pace times a stretch of world time is a length, a difference of
+two tank readings is a tank difference, a rate times world hours is a run of
+points — and reads the dimensionless figure a fitted formula or a tau law
+needs through a named door on the type (`ReservePct.Frac()`, `SpeedMps.Mps()`,
+`PowerW.W()`), then builds its answer through the matching factory
+(`PowerW.W(figure)`, `ReservePct.Pct(figure)`), which names the unit once, at
+the point where the number becomes a quantity again.
+
+The raw number inside a quantity is internal to `MikeSurvival.Units`, and the
+model is not a friend of that assembly: the model composes quantities and
+cannot read one. Only the instrument tier — the model's suite, the harness,
+the body bench and its suite, the dev-walk bridge — is a friend, because
+printing a number is its whole job. The gate pins both halves of that: no
+friend grant back to the model, and no unit type publishing its raw value.
+
+Arithmetic sequences are kept verbatim — same order, same operands, same
+operations, deliberate multiply order included — so a typed result carries the
+same digits as the untyped one it replaced. Comparisons round before they
+decide, which is where the type system is allowed to differ: dust never
+settles a threshold. The persisted save carries the types' own figures rather
+than raw doubles, so the state that crosses a save boundary is typed too.
 
 The markers are attributes: `[Unit]` on every measurement type (base and
 quantity — attributes are tooling metadata about types, not capability
 declarations), and `[BaseUnit]` on the three base SI units. The contract
-gate in the model's test suite reflects over the assembly and fails the
+gate in the model's test suite reflects over both assemblies and fails the
 build if any public or internal member declares a bare `System.Double`
 outside the raw entries above; it also verifies that every unit type
-carries `[Unit]` and that base units carry `[BaseUnit]`.
+carries `[Unit]`, that base units carry `[BaseUnit]`, and that no unit type
+publishes its raw value.
 
 ## Terminology — scientific terms to our terms
 
@@ -119,43 +138,92 @@ the moment of display through the per-group reads on `BodyState` and the
 group objects' own typed properties (`ReservePctOf(group)`, the group's
 `ReservePct`, `StrengthPct`, `DescribeFelt`).
 
+## Where the laws live
+
+A system owns the laws that act on it, not only the state it holds. The
+strength yield, the accrual premium, the hourly loss and the endurance rule
+are `MuscleGroup`'s own laws — the group's business whether or not a
+particular group is asking. The gait laws — the published walk and run cost
+curves, the ladder rate, the terrain table, and the cost read the pace solve
+compares against — live in `Gait`. The crossover interpolation over the
+substrate tables is `GlycogenStore.Interpolate`; the act-to-demand tables and
+the act classes are `Demand`; the day's rhythm is `BodyRhythm`; the fuel gate
+that scales refuel and recovery by availability is `BodyState.FuelFactor`.
+
+`BodyState` owns the cross-group solves: the watt split across the groups by
+act class, the watts a group's share reaches its line at, the pace a group's
+line supports under a load and a grade, the effort an act asks for, and the
+demand routed to each group.
+
+`Energy` holds the constants surface and nothing else: every published
+coefficient with its source tag and citation, the tables those coefficients
+are read through, the reference body and the tank sizes, and the VO₂-to-watts
+conversion that turns the aerobic ceiling into the watts the laws work in. A
+law that moves between systems does not take its numbers with it — a group's
+loss law reads its exponents and anchors from `Energy`, the same place every
+other citation lives.
+
 ## The body's public API
 
 The model's public surface is `Body`: the shell's handle on one body. The
 state machinery — `BodyState`, the `MuscleGroup` objects, the
 `GlycogenStore` — is internal to the model assembly and reachable outside
 only through the instrument tier's InternalsVisibleTo; the shell never
-names a group, it asks the body. The public queries:
+names a group, it asks the body.
 
-- `TakeStep(SimInputs, WorldHours)` — one tick of the cross-group
-  orchestration.
-- `CanPerform(ActKind)` — the can-do check, a bare bool: the group that
-  carries the act can still produce the force it demands, and acts at or
-  below the strength floor stay available at any strength.
-- `RefusalReason(ActKind)` — the plain-words refusal ("refused for force:
-  strike"), or the empty string when the act is available. It is the
-  instrument tier's separate query: the harness and the diary name the
-  refusal, the public surface answers yes or no.
-- `LegsFelt`, `ArmsFelt`, `BackFelt` — the felt words per group: each
-  group's three felt components — the wind off the supra-line drain (the
-  effort above the group's own line, silent at rest and sleep), the
-  muscle off its strength, the sore off the legs' descent damage (zero
-  for the arms and trunk) — composed as the hiker's own words through the
-  phrase bank. The legs' figure is
-  the graded self-report, its acute now-states overriding the composed
-  line — out of fuel, empty past the exhaustion threshold, a held pace
-  cap; the grip and back figures are the body-part lines.
-- `Bonked` — the fuel store's whole-body out-of-fuel state.
-- `SustainablePaceMps(load, grade, terrain, hour)` — the fastest pace the
-  legs still support for walking under a load on a ground, their share of
-  the effort solved against their usable line.
-- `HeaviestOneHandCarryKg` — the heaviest one-hand carry the arms can
-  still hold.
-- `Jump()` — the impulse act on the legs' tank.
-- `State` — the state itself, for the instrument tier; its reads and
-  writes are internal. The persisted dictionary and its restore
-  (`ToDictionary`, `FromDictionary`) stay public: a save is data, and the
-  shell owns saving.
+The shell drives the body with one verb, `Perform`, overloaded per act
+record. Each act names itself by its record type — no shared act base
+class, no act enum: `Stand`, `Walk` (asked pace, grade, pack mass),
+`March` (asked pace, grade, pack mass), `HandCarry` (asked pace, grade,
+carried mass), `Ladder` (vertical rate, load), `Fight`, `Jump`. Every
+call passes the act, the `SimContext` — the world facts the body cannot
+know on its own: the surface underfoot, fuel availability, the sleeping
+flag, the time of day — and the world-clock hours the tick spans. The
+act-to-demand routing lives in exactly one place: inside the body. The
+caller never maps an act onto muscle-group demands.
+
+The march and the moving hand carry are composite bills inside the body:
+the loaded march charges the legs the loaded-march row and the trunk the
+loaded-carriage row; a moving hand carry charges the legs the walk row
+its grade selects and the arms the carry row, with the metabolic watts
+split by the hand-carry allocation; a standing hand carry charges the
+arms a sustained grip hold alone.
+
+`Perform` returns a `PerformResult`: whether the act performed, the
+refusal in plain words when it did not, the credited pace the body
+actually walked at, and the tick's `Snapshot` for a moving act. A
+refused attempt advances no world time and changes no state; refusal is
+an ordinary result value, never an exception. Refusal is the initiation
+force-gate — the act's billed demand above the carrying group's usable
+strength, grade-aware, so a walk that would bill the steep row asks the
+legs for the steep row — with the standing floor exemption: acts at or
+below the strength floor stay available at any strength. Sustained acts
+re-check every tick, so an advance stops the moment a leg runs out of
+force for the act it is doing.
+
+`GetStatus()` returns the body's composite self-report: the felt words
+per group, the bonk flag, the exhaustion and held-pace-cap flags in
+plain words, the heaviest one-hand carry the arms can still hold, and
+the capability line. The felt words per group compose each group's
+three felt components — the wind off the supra-line drain (the
+effort above the group's own line, silent at rest and sleep), the
+muscle off its strength, the sore off the legs' descent damage (zero
+for the arms and trunk) — through the phrase bank. The legs' figure is
+the graded self-report, its acute now-states overriding the composed
+line — out of fuel, empty past the exhaustion threshold, a held pace
+cap; the grip and back figures are the body-part lines. The credited
+pace in the `PerformResult` is what the caps left the tick walking at;
+the body publishes no separate sustainable-pace query.
+
+The jump rides the same verb: `Perform(Jump)` is instantaneous — no
+world time, no tick — and draws a 5% impulse on the legs' reserve,
+refused when the legs are exhausted, when the body is bonked, or when
+the jump would cross the legs' exhaustion threshold.
+
+`State` — the state itself, for the instrument tier; its reads and
+writes are internal. The persisted dictionary and its restore
+(`ToDictionary`, `FromDictionary`) stay public: a save is data, and the
+shell owns saving.
 
 What the hiker knows outside the body stays outside it, typed: the world
 clock, the distance walked, the food eaten are the session's own state.
@@ -671,18 +739,15 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
 
 ## Inputs the system consumes
 
-Signals the model needs from the shell:
+Signals the model needs from the shell, handed to `Perform` in the
+`SimContext` and the act records:
 
-- Fuel level — from the intake/matter system.
-- Carried mass — from an inventory system, in two parts: the pack or
-  held load the locomotion cost prices, and the mass carried in one hand
-  (`HandCarryKg`), which names the act — above zero the movement is a hand
-  carry, its watts split by the hand-carry allocation and its credited
-  pace capped by the carry's own solve.
 - Surface type underfoot — from the world system.
+- Fuel availability — from the intake/matter system, as the fuel
+  fraction the refuel rates scale by.
 - Sleep state — from the sleep system.
-- Movement: speed, grade, displacement — from the character controller.
-- Force demand of acts, mapped to their muscle group — swings, pulls, and
-  strikes to the arms; hauls and lifts to the arms and trunk; climbs to
-  the legs — from the combat and interaction systems.
 - Time of day — from the world clock.
+- The act itself — its asked pace, its grade, the mass on the pack or
+  in the hand, the ladder's vertical rate — is the act record's own
+  fields, named per act. The body lowers each act onto its force demands
+  and metabolic watts itself; the shell names the act, never the demand.

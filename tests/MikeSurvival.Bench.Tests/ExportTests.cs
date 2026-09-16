@@ -99,8 +99,14 @@ public class ExportTests
     [Fact]
     public void TheSleepRowRendersAsSlept()
     {
+        // The march stops for camp before the evening: sixteen straight
+        // marching hours would run the legs' strength under the march's
+        // demand, and the march refuses at initiation — the advance holds
+        // until the intent changes. Four marching hours, then camp to 22:00.
         var Executor = MarchingExecutor("export-sleep");
-        Executor.Execute("ff 16h");
+        Executor.Execute("ff 4h");
+        Executor.Execute("stand");
+        Executor.Execute("ff 12h");
         Executor.Execute("sleep 8h");
         Executor.Execute("export diary with-night");
         string[] Lines = ExportLines(ReadExport(Executor, "with-night"));

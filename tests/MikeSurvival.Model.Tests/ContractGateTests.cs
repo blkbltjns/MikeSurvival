@@ -14,21 +14,23 @@ namespace MikeSurvival.Model.Tests;
 /// a typed quantity.</summary>
 public class ContractGateTests
 {
-    /// <summary>The constants surface's raw-coefficient members, each a
-    /// published or chosen figure with no quantity type in the model's type
-    /// set: ml/kg/min, METs, kcal per gram, percent-per-hour rates,
-    /// interpolation tables, intensity and share fractions, loss-law scales
-    /// and exponents, terrain multipliers, watt-allocation shares, and the
-    /// sleep-dilation ratio.</summary>
+    /// <summary>The numbers the model keeps raw: every published or chosen
+    /// coefficient that has no quantity type in the model's type set, the
+    /// tables those coefficients are read through, and the one interpolation
+    /// helper whose parameter is such a table. Each is a figure with a source
+    /// tag on the constants surface — ml/kg/min, METs, kcal per gram, an
+    /// exponent, a share, a tau, an interpolation anchor. Nothing here is a
+    /// formula: a law takes and returns typed quantities and composes through
+    /// their operators.</summary>
     private static readonly HashSet<string> ConstantsSurfaceRaw = new()
     {
+        "WorldClock.FactorSleepDilation",
         "Energy.Vo2maxMlPerKgMin",
         "Energy.ShuffleFrac",
         "Energy.ReserveRefillFastShareFrac",
         "Energy.ReserveRefillSlowShareFrac",
         "Energy.GaitCycleFrac",
         "Energy.AllocationFrac",
-        "Energy.Surfaces",
         "Energy.CrossoverFrac",
         "Energy.MuscleShareFrac",
         "Energy.GlycogenStoreG",
@@ -53,28 +55,14 @@ public class ContractGateTests
         "Energy.StrengthYieldFloorPctPerHour",
         "Energy.StrengthPremiumScale",
         "Energy.StrengthDiscreteMultiplier",
-        "Energy.WattsFromVo2",
-        "Energy.PiecewiseLinear",
-        "Energy.PandolfW",
-        "Energy.MinettiCost",
-        "Energy.RunW",
-        "Energy.LocomotionWatts",
-        "Energy.UsedW",
-        "Energy.SpeedSustainableMps",
-        "Energy.EffortW",
-        "Energy.Circadian",
-        "Energy.StrengthYieldPctPerHour",
-        "Energy.StrengthAccrualFactor",
-        "Energy.StrengthLossPctPerHour",
-        "WorldClock.FactorSleepDilation",
+        "GlycogenStore.Interpolate",
     };
 
     [Fact]
     public void NoModelMemberDeclaresABareDouble()
     {
-        var assembly = typeof(Energy).Assembly;
         var failures = new List<string>();
-        foreach (Type type in assembly.GetTypes())
+        foreach (Type type in GatedTypes())
         {
             if (type.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute))
                 || type.Name.StartsWith("<", StringComparison.Ordinal))
@@ -104,8 +92,30 @@ public class ContractGateTests
     }
 
     [Fact]
-    public void TheGroupsAndTheFuelStoreAreNotPublic()
+    public void NoUnitTypeExposesItsRawValue()
     {
+        // The raw number is the model's own: a quantity's Value is internal to
+        // the assembly, and the only things that cross that line are the
+        // type's own factories, its operators, and the named doors a display
+        // needs. This pins the sealing so it cannot drift back into a public
+        // readout that every consumer can do arithmetic on.
+        var failures = new List<string>();
+        foreach (Type type in GatedTypes())
+        {
+            if (!type.IsDefined(typeof(UnitAttribute), inherit: false))
+                continue;
+            PropertyInfo? value = type.GetProperty("Value",
+                BindingFlags.Public | BindingFlags.Instance | BindingFlags.DeclaredOnly);
+            if (value is not null && value.GetMethod is { IsPublic: true })
+                failures.Add($"{type.FullName}.Value is public — a unit's raw " +
+                    "number must stay internal, behind factories and operators.");
+        }
+        Assert.True(failures.Count == 0,
+            "Unit types publishing their raw value:\n" + string.Join("\n", failures));
+    }
+
+    [Fact]
+    public void TheGroupsAndTheFuelStoreAreNotPublic()    {
         // The capability facade: the groups and the fuel store are the body's
         // machinery, unreachable outside the model assembly — the shell asks
         // Body. The gate pins the visibility so it cannot quietly regress.
@@ -114,11 +124,26 @@ public class ContractGateTests
     }
 
     [Fact]
+    public void TheModelIsNotAFriendOfTheUnits()
+    {
+        // The seal itself: a unit's raw number is internal to the units
+        // assembly, and the model is not a friend of it — the model composes
+        // quantities through the types' operators and named doors, and cannot
+        // read one. The instrument tier stays a friend because printing a
+        // number is its whole job. If this fails, the model has been granted
+        // a way back to raw numbers.
+        var Friends = typeof(Meter).Assembly
+            .GetCustomAttributes<System.Runtime.CompilerServices.InternalsVisibleToAttribute>()
+            .Select(Friend => Friend.AssemblyName.Split(',')[0])
+            .ToList();
+        Assert.DoesNotContain("MikeSurvival.Model", Friends);
+    }
+
+    [Fact]
     public void UnitTypesCarryTheMarker()
     {
-        var assembly = typeof(Energy).Assembly;
         var failures = new List<string>();
-        foreach (Type type in assembly.GetTypes())
+        foreach (Type type in GatedTypes())
         {
             if (type.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute))
                 || type.Name.StartsWith("<", StringComparison.Ordinal))
@@ -138,6 +163,17 @@ public class ContractGateTests
         }
         Assert.True(failures.Count == 0,
             "Unit-marker contract broken:\n" + string.Join("\n", failures));
+    }
+
+    /// <summary>Every type the gate governs: the model's own, and the unit
+    /// types' own assembly, which the same contract covers — a quantity's raw
+    /// number is sealed there, and its factories check their domain.</summary>
+    private static IEnumerable<Type> GatedTypes()
+    {
+        foreach (Type type in typeof(Energy).Assembly.GetTypes())
+            yield return type;
+        foreach (Type type in typeof(Meter).Assembly.GetTypes())
+            yield return type;
     }
 
     /// <summary>The members the gate scans: public and internal fields,

@@ -603,7 +603,7 @@ public class FeltTests
             GlycogenStorePct = GlycogenPct.Pct(15.0),
             StrengthLegsPct = StrengthPct.Pct(50.0),
         });
-        string bonkLine = bonk.LegsFelt;
+        string bonkLine = bonk.GetStatus().LegsFelt;
         Assert.Contains("shuffl", bonkLine);
 
         var bonkExhausted = new Body(new BodyState
@@ -612,7 +612,7 @@ public class FeltTests
             ExhaustedLegs = true,
         });
         Assert.Equal("finished — the legs empty, shuffling on will alone",
-            bonkExhausted.LegsFelt);
+            bonkExhausted.GetStatus().LegsFelt);
     }
 
     /// <summary>A felt answer for the composition pins: the components as

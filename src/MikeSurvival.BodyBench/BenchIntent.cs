@@ -3,26 +3,26 @@ using MikeSurvival.Model;
 namespace MikeSurvival.BodyBench;
 
 /// <summary>The survivor's intent: what the bench holds between commands, and
-/// the one place that turns it into the model's per-tick inputs. One mapping,
-/// one convention:
+/// the one place that turns it into the model's act and world context. One
+/// mapping, one convention:
 ///
-/// - marching (a pack on, a pace asked): the harness march-day mapping — the
-///   loaded march billed on the legs and the pack's carriage on the trunk,
-///   the demand pair the golden days bill;
-/// - walking: the walk on the legs (the grade choosing between the level and
-///   steep-ground rows), the walk playground's own mapping;
-/// - carrying the 20 kg one-hand can: the one-hand carry on the arms, billed
-///   while the can is in hand whether moving or standing — a sustained hold —
-///   the WalkSimulator mapping exactly. Marching and carrying are mutually
-///   exclusive: one load at a time, the pack on the back or the can in hand;
+/// - marching (a pack on, a pace asked) is the loaded march: the model
+///   composes the march's billing on the legs and the pack's carriage on the
+///   trunk, the demand pair the golden days bill;
+/// - walking is the walk, the grade choosing between the level and
+///   steep-ground rows inside the model;
+/// - carrying the 20 kg one-hand can is the one-hand carry, billed while the
+///   can is in hand whether moving or standing — a sustained hold. Marching
+///   and carrying are mutually exclusive: one load at a time, the pack on the
+///   back or the can in hand;
 /// - standing under a load bills nothing;
 /// - climbing the ladder and fighting bill their metabolic effort only;
 ///   their force demands have no v1 mapping (the model's gap list);
-/// - fed or starving is the fuel gate: <see cref="Energy.FuelFactor"/> turns
+/// - fed or starving is the fuel gate: <see cref="BodyState.FuelFactor"/> turns
 ///   the flag into glycogen refuel on or off.
 ///
-/// The act the intent maps to, not the pace the caps leave: a capped march
-/// is still a march, however slow the legs make it.</summary>
+/// The act the intent names, not the pace the caps leave: a capped march is
+/// still a march, however slow the legs make it.</summary>
 public sealed class BenchIntent
 {
     /// <summary>The one-hand water can, the timeline's carry act.</summary>
@@ -89,56 +89,47 @@ public sealed class BenchIntent
         : CarryOn ? "carrying"
         : "standing";
 
-    /// <summary>The model's inputs for one tick: the intent's pace, ground and
-    /// load, the act's force demands, and the fuel gate.</summary>
-    public SimInputs BuildInputs(TodHours TodHours)
+    /// <summary>The world facts the commands have set that are not the
+    /// survivor's choice: the surface, the fuel gate, sleep, and the hour the
+    /// clock has stamped.</summary>
+    public SimContext BuildContext(TodHours TodHours) => new SimContext
     {
-        bool MovingOnFoot = !Asleep && !LadderOn && !FightOn
-            && TargetSpeedMps > 0.0;
-        DemandPct LegDemandPct = DemandPct.Zero;
-        DemandPct ArmDemandPct = DemandPct.Zero;
-        DemandPct TrunkDemandPct = DemandPct.Zero;
-        if (MovingOnFoot)
-        {
-            if (MarchingAct)
-            {
-                // The harness march-day mapping: the loaded march on the legs,
-                // the pack's carriage on the trunk.
-                LegDemandPct = Energy.BilledDemandPct(
-                    ActKind.LoadedMarch, GroupKind.Legs);
-                TrunkDemandPct = Energy.BilledDemandPct(
-                    ActKind.LoadedCarriage, GroupKind.Trunk);
-            }
-            else
-            {
-                LegDemandPct = Energy.BilledDemandPct(
-                    ActKind.Walk, GroupKind.Legs,
-                    MikeSurvival.Model.GradePct.Pct(GradePct));
-            }
-        }
-        if (CarryOn)
-        {
-            // The can in the hand bills the one-hand carry whether moving or
-            // standing — a sustained hold.
-            ArmDemandPct = Energy.BilledDemandPct(
-                ActKind.OneHandCarry, GroupKind.Arms);
-        }
-        return new SimInputs
-        {
-            SpeedMps = SpeedMps.Create(Meter.Create(Asleep ? 0.0 : TargetSpeedMps),
-                Second.Create(1.0)),
-            GradePct = MikeSurvival.Model.GradePct.Pct(GradePct),
-            Surface = Surface,
-            LoadKg = LoadKg,
-            HandCarryKg = CarryOn ? CanLoadKg : MikeSurvival.Model.LoadKg.Zero,
-            EnergyFrac = FedOn ? EnergyFrac.Frac(FedFrac) : EnergyFrac.Frac(0.0),
-            Sleeping = Asleep,
-            Combat = FightOn,
-            SpeedVerticalMps = LadderOn && !Asleep
-                ? SpeedMps.Create(Meter.Create(LadderVerticalMps), Second.Create(1.0))
-                : SpeedMps.Zero,
-            TodHours = TodHours,
-            DemandPerGroupPct = (LegDemandPct, ArmDemandPct, TrunkDemandPct),
-        };
-    }
+        SurfaceName = Surface,
+        EnergyFrac = FedOn ? EnergyFrac.Frac(FedFrac) : EnergyFrac.Frac(0.0),
+        Sleeping = Asleep,
+        TodHours = TodHours,
+    };
+
+    /// <summary>Standing, awake.</summary>
+    public Stand StandAct() => new();
+
+    /// <summary>Walking: the asked pace and grade, the pack's mass in the
+    /// locomotion cost.</summary>
+    public Walk WalkAct() => new(
+        SpeedMps.Create(Meter.Create(TargetSpeedMps), Second.Create(1.0)),
+        MikeSurvival.Model.GradePct.Pct(GradePct),
+        MikeSurvival.Model.LoadKg.From(Kilogram.Create(PackKg)));
+
+    /// <summary>The loaded march: the asked pace and grade, the pack.</summary>
+    public March MarchAct() => new(
+        SpeedMps.Create(Meter.Create(TargetSpeedMps), Second.Create(1.0)),
+        MikeSurvival.Model.GradePct.Pct(GradePct),
+        MikeSurvival.Model.LoadKg.From(Kilogram.Create(PackKg)));
+
+    /// <summary>The one-hand carry: the asked pace and grade, the can — at or
+    /// under a zero pace, the standing hold.</summary>
+    public HandCarry CarryAct() => new(
+        SpeedMps.Create(Meter.Create(Asleep ? 0.0 : TargetSpeedMps),
+            Second.Create(1.0)),
+        MikeSurvival.Model.GradePct.Pct(GradePct),
+        CanLoadKg);
+
+    /// <summary>The ladder climb at the bench's 0.5 m/s vertical, under the
+    /// load in hand or on the back.</summary>
+    public Ladder LadderAct() => new(
+        SpeedMps.Create(Meter.Create(LadderVerticalMps), Second.Create(1.0)),
+        LoadKg);
+
+    /// <summary>Sustained fighting.</summary>
+    public Fight FightAct() => new();
 }

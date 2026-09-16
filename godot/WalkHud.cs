@@ -5,20 +5,24 @@ using MikeSurvival.WalkSim;
 
 namespace MikeSurvival.Godot;
 
-/// <summary>The HUD panel: the snapshot's meters as labelled bars and values,
-/// the dev time scale, and the controls footer. Built from code, updated
-/// once per rendered frame. The bars ease toward the sim's values instead of
-/// snapping to them: one billed world-clock minute can move a tank by most
-/// of its range at once, and at a high dev time scale those minutes arrive
-/// in bunches — the displayed bar glides through the change so the meter
-/// never teleports. The sim itself is untouched; only the display eases.
-/// The grade readout shows the ground under the survivor live, next to the
-/// grade the model was billed for the last minute.</summary>
+/// <summary>The HUD panel: the world readout's meters as labelled bars and
+/// values, the dev time scale, and the controls footer. Built from code,
+/// updated once per rendered frame from a fresh read of the world and the
+/// body — the panel never holds a projection of its own.
+///
+/// The bars ease toward the sim's values instead of snapping to them: one
+/// billed world-clock minute can move a tank by most of its range at once,
+/// and at a high dev time scale those minutes arrive in bunches — the
+/// displayed bar glides through the change so the meter never teleports. The
+/// sim itself is untouched; only the display eases. The grade row shows the
+/// ground underfoot live next to the grade the body was billed, and the world
+/// rows show where the survivor is, how high the ground has taken them, what
+/// the surface is, what is left of the route, and any refusal in force.</summary>
 public partial class WalkHud : CanvasLayer
 {
-    private const float PanelWidth = 360.0f;
+    private const float PanelWidth = 380.0f;
     private const float PanelPad = 16.0f;
-    private const float BarWidth = 328.0f;
+    private const float BarWidth = 348.0f;
     private const float BarHeight = 10.0f;
 
     /// <summary>Display-only easing tau, in real seconds: after one second the
@@ -33,6 +37,7 @@ public partial class WalkHud : CanvasLayer
     private static readonly Color TrunkColor = new Color(0.6f, 0.4f, 0.8f);
     private static readonly Color GlycogenColor = new Color(0.85f, 0.75f, 0.25f);
     private static readonly Color BonkColor = new Color(0.9f, 0.2f, 0.2f);
+    private static readonly Color WorldColor = new Color(0.75f, 0.85f, 0.95f);
 
     private Label _clockLabel = new Label();
     private Label _gradeLabel = new Label();
@@ -49,6 +54,9 @@ public partial class WalkHud : CanvasLayer
     private Label _eimdLabel = new Label();
     private Label _cappedLabel = new Label();
     private Label _carryLabel = new Label();
+    private Label _positionLabel = new Label();
+    private Label _surfaceLabel = new Label();
+    private Label _refusalLabel = new Label();
     private Label _bonkLabel = new Label();
 
     /// <summary>The bars as last painted, eased toward the sim's values.</summary>
@@ -89,82 +97,92 @@ public partial class WalkHud : CanvasLayer
         _eimdLabel = AddText(panel, "", 13, 296, 13);
         _cappedLabel = AddText(panel, "", 13, 314, 13);
         _carryLabel = AddText(panel, "", 13, 332, 13);
-        _bonkLabel = AddText(panel, "BONK FLOOR — the pace shuffles", 13, 352, 14,
+
+        // The world's own rows: where, how high, on what, and what is left.
+        _positionLabel = AddText(panel, "", 13, 358, 13, WorldColor);
+        _surfaceLabel = AddText(panel, "", 13, 376, 13, WorldColor);
+        _refusalLabel = AddText(panel, "", 13, 396, 13, BonkColor);
+        _refusalLabel.Visible = false;
+
+        _bonkLabel = AddText(panel, "BONK FLOOR — the pace shuffles", 13, 418, 14,
             BonkColor);
         _bonkLabel.Visible = false;
 
         AddText(panel,
             "A/D or ←/→ walk at the pace · 1-5 pace presets:",
-            11, y - 78, 12);
+            11, y - 94, 12);
         AddText(panel,
             "1 stand 0.0 · 2 shuffle 1.0 · 3 walk 1.4 · 4 brisk 1.8 · " +
             "5 fast-march 2.4 m/s",
-            11, y - 62, 12);
-        AddText(panel,
-            "C toggle the 20 kg one-hand can",
-            11, y - 56, 12);
-        AddText(panel,
-            "L write the current state to the session log",
-            11, y - 42, 12);
+            11, y - 78, 12);
+        AddText(panel, "C toggle the 20 kg one-hand can", 11, y - 62, 12);
+        AddText(panel, "Z sleep 8 h · R rest until the legs are at 60%",
+            11, y - 48, 12);
+        AddText(panel, "L write the current state to the session log",
+            11, y - 34, 12);
         AddText(panel,
             "+/- or scroll DEV time scale (1×-120×, 1 = real time)",
-            11, y - 28, 12);
-        AddText(panel, "Esc quit", 11, y - 14, 12);
+            11, y - 20, 12);
     }
 
-    /// <summary>Repaints every meter from the latest snapshot, the bars eased
-    /// toward the sim's values over this frame's real seconds. The live grade
-    /// is the ground under the survivor now; the billed grade is what the
-    /// model took for the last billed minute.</summary>
-    public void Update(SimSnapshot snap, double timeScale, string presetName,
-        bool carrying, double liveGradePct, double faceDir, double deltaSec)
+    /// <summary>Repaints every meter from a fresh readout, the bars eased
+    /// toward the sim's values over this frame's real seconds.</summary>
+    public void Update(WorldReadout readout, double timeScale, string presetName,
+        double deltaSec)
     {
         if (!_displayStarted)
         {
             _displayStarted = true;
-            _shownGlycogenPct = snap.GlycogenPct;
-            _shownLegsPct = snap.LegsPct;
-            _shownArmsPct = snap.ArmsPct;
-            _shownTrunkPct = snap.TrunkPct;
+            _shownGlycogenPct = readout.GlycogenPct;
+            _shownLegsPct = readout.LegsPct;
+            _shownArmsPct = readout.ArmsPct;
+            _shownTrunkPct = readout.TrunkPct;
         }
-        _clockLabel.Text = $"{snap.ClockTime} · {snap.Doing} · " +
-            $"{snap.SpeedKph:0.0} km/h (target {snap.TargetSpeedMps * 3.6:0.0})";
-        string liveGrade = faceDir == 0.0
-            ? "underfoot —"
-            : $"{liveGradePct * faceDir:+0.#;-0.#;0}%";
-        _gradeLabel.Text = $"grade {liveGrade} · billed " +
-            $"{snap.GradePct:+0.#;-0.#;0}% · pace preset {presetName} " +
-            $"({snap.TargetSpeedMps:0.0} m/s)";
+        _clockLabel.Text = $"{readout.ClockTime} · {readout.Doing} · " +
+            $"{readout.SpeedKph:0.0} km/h (asked " +
+            $"{readout.TargetSpeedMps * 3.6:0.0})";
+        _gradeLabel.Text = $"grade live {readout.LiveGradePct:+0.#;-0.#;0}% · " +
+            $"billed {readout.BilledGradePct:+0.#;-0.#;0}% · pace preset " +
+            $"{presetName} ({readout.TargetSpeedMps:0.0} m/s)";
         _scaleLabel.Text = $"DEV time scale ×{timeScale:0.##} (1 = real time)";
 
         double EaseOf(double shownPct, double simPct)
             => Ease(_displayStarted, shownPct, simPct, deltaSec);
-        _shownGlycogenPct = EaseOf(_shownGlycogenPct, snap.GlycogenPct);
-        _shownLegsPct = EaseOf(_shownLegsPct, snap.LegsPct);
-        _shownArmsPct = EaseOf(_shownArmsPct, snap.ArmsPct);
-        _shownTrunkPct = EaseOf(_shownTrunkPct, snap.TrunkPct);
+        _shownGlycogenPct = EaseOf(_shownGlycogenPct, readout.GlycogenPct);
+        _shownLegsPct = EaseOf(_shownLegsPct, readout.LegsPct);
+        _shownArmsPct = EaseOf(_shownArmsPct, readout.ArmsPct);
+        _shownTrunkPct = EaseOf(_shownTrunkPct, readout.TrunkPct);
 
-        _glycogenLabel.Text = $"glycogen {snap.GlycogenPct:0.0}% " +
-            $"(tank ceiling {snap.CeilingPct:0.0}%)";
+        _glycogenLabel.Text = $"glycogen {readout.GlycogenPct:0.0}% " +
+            $"(tank ceiling {readout.CeilingPct:0.0}%)";
         SetBar(_glycogenFill, _shownGlycogenPct);
-        _legsLabel.Text = TankText("Legs", _shownLegsPct, snap.LegsWatts,
-            snap.LegsLineWatts);
+        _legsLabel.Text = TankText("Legs", _shownLegsPct, readout.LegsWatts,
+            readout.LegsLineWatts);
         SetBar(_legsFill, _shownLegsPct);
-        _armsLabel.Text = TankText("Arms", _shownArmsPct, snap.ArmsWatts,
-            snap.ArmsLineWatts);
+        _armsLabel.Text = TankText("Arms", _shownArmsPct, readout.ArmsWatts,
+            readout.ArmsLineWatts);
         SetBar(_armsFill, _shownArmsPct);
-        _trunkLabel.Text = TankText("Trunk", _shownTrunkPct, snap.TrunkWatts,
-            snap.TrunkLineWatts);
+        _trunkLabel.Text = TankText("Trunk", _shownTrunkPct, readout.TrunkWatts,
+            readout.TrunkLineWatts);
         SetBar(_trunkFill, _shownTrunkPct);
-        _strengthLabel.Text = $"strength (legs) {snap.StrengthPct:0.0}%";
-        _eimdLabel.Text = $"EIMD (legs) {snap.EimdPct:0.0}%";
-        _cappedLabel.Text = snap.CappedCount > 0
-            ? $"capped/latched groups: {snap.CappedCount}"
+        _strengthLabel.Text = $"strength (legs) {readout.LegsStrengthPct:0.0}%";
+        _eimdLabel.Text = $"EIMD (legs) {readout.EimdPct:0.0}%";
+        _cappedLabel.Text = readout.CappedCount > 0
+            ? $"capped/latched groups: {readout.CappedCount}"
             : "capped/latched groups: none";
-        _carryLabel.Text = carrying
+        _carryLabel.Text = readout.Carrying
             ? "carrying: the 20 kg one-hand can"
             : "carrying: nothing";
-        _bonkLabel.Visible = snap.GlycogenPct <= Energy.BonkFloorPct.Value;
+
+        _positionLabel.Text = $"at {readout.PositionMeters:0} m · " +
+            $"{readout.ElevationMeters:0.#} m up · " +
+            $"{readout.DistanceToRouteEndMeters:0} m to the end";
+        _surfaceLabel.Text = $"ground {readout.SurfaceName} · walked " +
+            $"{readout.OdometerMeters:0} m";
+        _refusalLabel.Text = readout.RefusalReason;
+        _refusalLabel.Visible = readout.RefusalReason.Length > 0;
+
+        _bonkLabel.Visible = readout.Bonked;
     }
 
     /// <summary>Display-only easing: an exponential approach with

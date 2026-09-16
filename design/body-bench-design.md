@@ -13,29 +13,30 @@ parses one line of text into a typed command, runs it against a session, and
 returns plain-words lines. The console app `harness/MikeSurvival.BenchCli`
 (net10.0) is the only other piece: no arguments is the REPL, `run <file>` is
 a headless script run. The model has no act scheduler — each tick the caller
-builds `SimInputs` and steps the body — so the layer owns that building in
-one place: the intent, what the commands have set, maps to the tick's inputs
-under one convention.
+names the act and performs it — so the layer owns that naming in one place:
+the intent, what the commands have set, maps to the tick's act record under
+one convention.
 
 ### The act mapping
 
-- **Marching** — a pack on the back and a pace asked for: the loaded march
-  billed on the legs (20) and the pack's carriage on the trunk (16), the
-  march-day demand pair the golden days bill. Needs a pack; refuses the can
-  in hand.
-- **Walking** — the walk billed on the legs, the grade choosing between the
+- **Marching** — a pack on the back and a pace asked for: the `March` act,
+  whose composite bill is the loaded march on the legs (20) and the pack's
+  carriage on the trunk (16), the march-day demand pair the golden days
+  bill. Needs a pack; refuses the can in hand.
+- **Walking** — the `Walk` act on the legs, the grade choosing between the
   level and steep-ground rows. Walks with the can in hand too.
-- **The 20 kg one-hand can** — the one-hand carry billed on the arms while
-  the can is in hand, moving or standing: a sustained hold. One load at a
-  time — the pack on the back or the can in hand — so the march and the
-  carry refuse each other.
+- **The 20 kg one-hand can** — the `HandCarry` act while the can is in
+  hand, moving or standing: the arms bill the carry while it moves and the
+  sustained grip hold while it stands. One load at a time — the pack on
+  the back or the can in hand — so the march and the carry refuse each
+  other.
 - **Standing under a load bills nothing.** The pack costs no demand; only
   the can in hand keeps billing its hold.
-- **Ladder** (0.5 m/s vertical) **and fighting** bill their metabolic effort
-  only; their force demands have no mapping.
-- **The jump** takes 5% off the legs' tank, refused when the legs are
-  exhausted, the body is out of fuel, or the drop would take the legs'
-  usable reserve past the 2% floor.
+- **Ladder** (0.5 m/s vertical) **and fighting** — their own acts, billing
+  their metabolic effort only; their force demands have no mapping.
+- **The jump** — the `Jump` act: instantaneous, no world time, 5% off the
+  legs' tank, refused when the legs are exhausted, the body is out of
+  fuel, or the drop would take the legs' usable reserve past the 2% floor.
 - **Fed or starving** is the fuel gate: fed refuels the glycogen store,
   at the full fed band or the fraction given (`fed 0.6`); starving stops
   the refuel. There are no meals; notes carry diary text only.
@@ -162,7 +163,7 @@ day twice and requires identical digits.
 ```
 src/MikeSurvival.BodyBench/     the command layer (netstandard2.1, model only)
   BenchSession.cs               body + clock + intent + totals + rows + log
-  BenchIntent.cs                the act mapping: intent → SimInputs
+  BenchIntent.cs                the act mapping: intent → act record
   SimCommand.cs                 typed commands
   CommandParser.cs              text → commands, plain-words refusals
   Executor.cs                   dispatch, sessions, snapshots, exports

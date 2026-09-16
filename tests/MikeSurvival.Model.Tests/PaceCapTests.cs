@@ -113,7 +113,7 @@ public class PaceCapTests
         var worldClock = new WorldClock(TodHours.Hours(6.0));
         var days = new List<MarchDayResult>();
         var carryAfterWater = new double[3];
-        DemandPct waterDemand = Energy.BilledDemandPct(ActKind.OneHandCarry,
+        DemandPct waterDemand = Demand.Billed(ActKind.OneHandCarry,
             GroupKind.Arms);
         for (int day = 0; day < 3; day++)
         {
@@ -131,9 +131,9 @@ public class PaceCapTests
                     LoadKg = TestValues.Kg(16.0),
                     TodHours = worldClock.DayHours,
                     DemandPerGroupPct = (
-                        Energy.BilledDemandPct(ActKind.LoadedMarch, GroupKind.Legs),
+                        Demand.Billed(ActKind.LoadedMarch, GroupKind.Legs),
                         DemandPct.Zero,
-                        Energy.BilledDemandPct(ActKind.LoadedCarriage, GroupKind.Trunk)),
+                        Demand.Billed(ActKind.LoadedCarriage, GroupKind.Trunk)),
                 };
                 WorldHours elapsedHours = worldClock.Advance(Second.Create(60.0));
                 inp.TodHours = worldClock.DayHours;
@@ -171,7 +171,7 @@ public class PaceCapTests
                     HandCarryKg = TestValues.Kg(20.0),
                     TodHours = worldClock.DayHours,
                     DemandPerGroupPct = (
-                        Energy.BilledDemandPct(ActKind.Walk, GroupKind.Legs),
+                        Demand.Billed(ActKind.Walk, GroupKind.Legs),
                         waterDemand, DemandPct.Zero),
                 };
                 WorldHours elapsedHours = worldClock.Advance(Second.Create(1.0));

@@ -10,8 +10,9 @@ namespace MikeSurvival.Model;
 /// orchestration runs on <see cref="Body"/>,
 /// which steps one BodyState; the projections (the per-group ceilings,
 /// critical power, the groups' lines, the usable reserve, act refusal, the
-/// capability report) read the state at the moment of asking and store
-/// nothing.
+/// capability report) and the cross-group solves (the watt split, the pace
+/// and effort answers, the fuel gate) read the state at the moment of
+/// asking and store nothing.
 ///
 /// The state is the model's machinery: every read and write on it is
 /// internal, reachable by the instrument tier through InternalsVisibleTo.
@@ -128,8 +129,12 @@ public sealed class BodyState
     /// three, which is what a caller that thinks in one reserve wants.</summary>
     internal ReservePct ReservePct
     {
-        get => ReservePct.FromRaw((Legs.ReservePct.Value + Arms.ReservePct.Value
-            + Trunk.ReservePct.Value) / GroupCount);
+        get
+        {
+            Fraction SumPct = Legs.ReservePct.Percent() + Arms.ReservePct.Percent()
+                + Trunk.ReservePct.Percent();
+            return ReservePct.Pct(SumPct / Fraction.Of(GroupCount));
+        }
         set
         {
             for (int i = 0; i < GroupCount; i++) Groups[i].ReservePct = value;
@@ -239,23 +244,24 @@ public sealed class BodyState
     /// drain does not penalise itself.</summary>
     internal CapacityFrac CouplingPenaltyFrac(GroupKind Group)
     {
-        double PenaltyFrac = 0.0;
+        Fraction PenaltyFrac = Fraction.Zero;
         bool First = true;
         foreach (GroupKind Other in BodyState.AllGroups)
         {
             if (Other == Group) continue;
             bool Active = GroupFor(Other).IsDrained
                 || (GroupFor(Other).CouplingArmed
-                    && GroupFor(Other).CouplingTimerMin.Value > 0.0);
+                    && GroupFor(Other).CouplingTimerMin > WorldMinutes.Zero);
             if (!Active) continue;
-            double ThisPenaltyFrac = Energy.CouplingPenaltyFrac.Value
-                * Energy.CouplingMassFrac[Other];
+            Fraction ThisPenaltyFrac = Energy.CouplingPenaltyFrac.Frac()
+                * Fraction.Of(Energy.CouplingMassFrac[Other]);
             PenaltyFrac += First ? ThisPenaltyFrac
-                : Energy.CouplingAdditionalFrac * ThisPenaltyFrac;
+                : Fraction.Of(Energy.CouplingAdditionalFrac) * ThisPenaltyFrac;
             First = false;
         }
-        return CapacityFrac.FromRaw(PenaltyFrac > Energy.CouplingPenaltyMaxFrac.Value
-            ? Energy.CouplingPenaltyMaxFrac.Value : PenaltyFrac);
+        Fraction MaxPenaltyFrac = Energy.CouplingPenaltyMaxFrac.Frac();
+        return CapacityFrac.Frac(PenaltyFrac > MaxPenaltyFrac
+            ? MaxPenaltyFrac : PenaltyFrac);
     }
     /// <summary>Sets a group's coupling: whether its penalty is armed, and how
     /// much of the 15-min countdown is left.</summary>
@@ -265,8 +271,125 @@ public sealed class BodyState
     /// <summary>What the group's tank can actually be used for right now: the
     /// tank less the coupling penalty. The tank itself is not touched.</summary>
     internal ReservePct UsableReservePct(GroupKind Group)
-        => ReservePct.FromRaw(GroupFor(Group).ReservePct.Value
-            * (1.0 - CouplingPenaltyFrac(Group).Value));
+    {
+        Fraction CouplingDiscountFrac = Fraction.One
+            - CouplingPenaltyFrac(Group).Frac();
+        return ReservePct.Pct(GroupFor(Group).ReservePct.Percent()
+            * CouplingDiscountFrac);
+    }
+
+    // --- the body's cross-group solves
+
+    /// <summary>An act's metabolic watts split across the three groups by its
+    /// activity type. The shares always add back to the whole effort.</summary>
+    internal static PowerW[] SplitWatts(PowerW WattsTotal, ActClass ActClass)
+    {
+        var (LegsFrac, ArmsFrac, TrunkFrac) = Energy.AllocationFrac[ActClass];
+        return new[]
+        {
+            PowerW.W(WattsTotal.W() * Fraction.Of(LegsFrac)),
+            PowerW.W(WattsTotal.W() * Fraction.Of(ArmsFrac)),
+            PowerW.W(WattsTotal.W() * Fraction.Of(TrunkFrac)),
+        };
+    }
+
+    /// <summary>Watts the whole body can move at before the given group's own
+    /// sustainable line is reached, for an act of the named class. The group's
+    /// share of the effort is compared against its line, so the pace a drained
+    /// group supports is the pace at which its share stops rising. Locomotion
+    /// reads the locomotion allocation; a hand carry reads the hand-carry
+    /// allocation, where the legs' walking share under load is 55 and the
+    /// arms' grip share is 20.</summary>
+    internal static PowerW WattsAtGroupLine(GroupKind Group, PowerW TargetWatts,
+        ActClass ActClassUsed = ActClass.Locomotion)
+    {
+        var (LegsFrac, ArmsFrac, TrunkFrac) = Energy.AllocationFrac[ActClassUsed];
+        Fraction ShareFrac = Group switch
+        {
+            GroupKind.Legs => Fraction.Of(LegsFrac),
+            GroupKind.Arms => Fraction.Of(ArmsFrac),
+            _ => Fraction.Of(TrunkFrac),
+        };
+        return PowerW.W(TargetWatts.W() / ShareFrac);
+    }
+
+    /// <summary>Fastest speed whose used watts stay at or under the
+    /// critical power target — critical power applied as a movement cap
+    /// (exhaustion), solved against the named group's line through the named
+    /// act class's allocation. 40-iteration bisection.</summary>
+    internal static SpeedMps SustainablePaceMps(LoadKg LoadKg, GradePct GradePct,
+        EimdPct EimdPct, TerrainFrac TerrainFrac, PowerW LineWatts,
+        GroupKind Group = GroupKind.Legs,
+        ActClass ActClassUsed = ActClass.Locomotion)
+    {
+        PowerW WattsAtLine = WattsAtGroupLine(Group, LineWatts,
+            ActClassUsed);
+        SpeedMps HighMps = SpeedMps.Mps(Fraction.Of(6.0)); // above any pace a person runs (max sprint 4.5 m/s)
+        if (Gait.UsedW(LoadKg, HighMps, GradePct, EimdPct, TerrainFrac) <= WattsAtLine)
+            return HighMps;
+        SpeedMps LowMps = SpeedMps.Zero;
+        for (int i = 0; i < 40; i++)
+        {
+            SpeedMps MidMps = SpeedMps.Mps((LowMps.Mps() + HighMps.Mps()) / Fraction.Of(2.0));
+            if (Gait.UsedW(LoadKg, MidMps, GradePct, EimdPct, TerrainFrac) <= WattsAtLine)
+                LowMps = MidMps;
+            else
+                HighMps = MidMps;
+        }
+        return LowMps;
+    }
+
+    /// <summary>The metabolic rate IS the effort. Ladder climbing
+    /// uses the published ladder rate (terrain does not apply to a fixed
+    /// structure); no displacement uses the rest floor.</summary>
+    internal static PowerW EffortW(MassKg MassKg, LoadKg LoadKg, SpeedMps SpeedMps,
+        GradePct GradePct, TerrainFrac TerrainFrac, EimdPct EimdPct,
+        SpeedMps SpeedVerticalMps = default)
+    {
+        if (SpeedVerticalMps > SpeedMps.Mps(Fraction.Of(0.05)))
+        {
+            PowerW LadderWatts = Gait.LadderW(MassKg, LoadKg);
+            return LadderWatts < Energy.RestWatts ? Energy.RestWatts : LadderWatts;
+        }
+        if (SpeedMps <= SpeedMps.Mps(Fraction.Of(1e-6)))
+            return Energy.RestWatts;
+        PowerW UsedWatts = Gait.CostW(MassKg, LoadKg, SpeedMps, GradePct,
+            Fraction.One, EimdPct, TerrainFrac);
+        return UsedWatts < Energy.RestWatts ? Energy.RestWatts : UsedWatts;
+    }
+
+    /// <summary>The metabolic effort an act bills, from the inputs that drive
+    /// it: the two-curve locomotion model for anything moved on foot, the
+    /// published ladder rate for a climb, and the combat intensity for a
+    /// fight. Internal — the calibration pins reach it through the
+    /// instrument tier's InternalsVisibleTo.</summary>
+    internal static PowerW EffortWFor(ActKind Act, SimInputs Inp, BodyState State)
+    {
+        if (Act == ActKind.LadderClimb || Inp.SpeedVerticalMps > SpeedMps.Mps(Fraction.Of(0.05)))
+            return Gait.LadderW(Energy.MassKg, Inp.LoadKg);
+        if (Act == ActKind.Strike || Inp.Combat)
+            return Energy.Vo2maxWatts * Fraction.Of(Energy.CombatIntensityFrac);
+        (TerrainFrac TerrainFrac, SpeedMps MaxMps) =
+            Energy.Surfaces.TryGetValue(Inp.Surface, out var Surface)
+                ? Surface : (MikeSurvival.Model.TerrainFrac.Frac(Fraction.One), SpeedMps.Mps(Fraction.Of(6.0)));
+        SpeedMps SpeedNowMps = Inp.SpeedMps;
+        if (SpeedNowMps > MaxMps) SpeedNowMps = MaxMps;
+        PowerW Watts = Gait.CostW(Energy.MassKg, Inp.LoadKg, SpeedNowMps,
+            Inp.GradePct, Fraction.One, State.EimdPct, TerrainFrac);
+        return Watts < Energy.RestWatts ? Energy.RestWatts : Watts;
+    }
+
+    /// <summary>Fuel availability scales the refuel continuously: zero at or
+    /// below the starvation floor, rising linearly to the full fed band at
+    /// full availability. [D] The measured resynthesis rates are fed-state
+    /// band rates and they need eaten carbohydrate — a body in deep deficit
+    /// buys back only the share its intake covers, so partial feeding scales
+    /// the band down proportionally.</summary>
+    internal static RefuelScaleFrac FuelFactor(EnergyFrac FuelFrac)
+        => FuelFrac > Energy.FuelMinFrac
+            ? RefuelScaleFrac.Frac((FuelFrac.Frac() - Energy.FuelMinFrac.Frac())
+                / (Fraction.One - Energy.FuelMinFrac.Frac()))
+            : RefuelScaleFrac.Zero;
 
     // --- the projections, read at the moment of asking; the instrument
     // tier's reads, internal to the assembly — the shell asks Body instead.
@@ -278,12 +401,23 @@ public sealed class BodyState
     /// away that the acting group's own state would still allow.</summary>
     internal bool CanPerformAct(ActKind Act)
     {
-        GroupKind Group = Energy.LeadGroupFor(Act);
-        DemandPct Demand = Energy.DemandOf(Act, Group);
-        if (Demand.Value <= Energy.StrengthFloorPct.Value) return true;
-        double UsableStrengthPct = StrengthPctOf(Group).Value
-            * (1.0 - CouplingPenaltyFrac(Group).Value);
-        return Demand.Value <= UsableStrengthPct;
+        GroupKind Group = Demand.LeadGroupOf(Act);
+        return CanPerformDemandPct(Group, Demand.Of(Act, Group));
+    }
+
+    /// <summary>Whether a group can still pay a billed demand: the same gate
+    /// <see cref="CanPerformAct"/> runs, over the demand the caller's act
+    /// carries. The comparison reads usable strength, so a drained partner
+    /// can take an act away that the acting group's own state would still
+    /// allow.</summary>
+    internal bool CanPerformDemandPct(GroupKind Group, DemandPct DemandPct)
+    {
+        if (DemandPct <= Energy.StrengthFloorPct) return true;
+        Fraction CouplingDiscountFrac = Fraction.One
+            - CouplingPenaltyFrac(Group).Frac();
+        Fraction UsableStrengthPct = StrengthPctOf(Group).Percent()
+            * CouplingDiscountFrac;
+        return DemandPct.Percent() <= UsableStrengthPct;
     }
 
     /// <summary>The refusal read for the diary: an act is refused for force when
@@ -295,9 +429,9 @@ public sealed class BodyState
     /// reference carry costs 45% of fresh max at 20 kg, so the mass scales with
     /// what the arms have left.</summary>
     internal LoadKg HeaviestOneHandCarryKg =>
-        LoadKg.FromRaw(StrengthPctOf(GroupKind.Arms).Value * 20.0
-            / Energy.DemandPctFor(ActClass.HandCarry, DemandKind.OneHandCarry20Kg,
-                GroupKind.Arms).Value);
+        LoadKg.Kg(Fraction.Of(20.0) * StrengthPctOf(GroupKind.Arms).Percent()
+            / Demand.PercentFor(DemandKind.OneHandCarry20Kg,
+                GroupKind.Arms).Percent());
 
     /// <summary>The one-line capability report the diary carries: the heaviest
     /// thing the body can still carry, which named acts its strength refuses,
@@ -311,7 +445,7 @@ public sealed class BodyState
     {
         var Parts = new System.Collections.Generic.List<string>();
         Parts.Add($"heaviest one-hand carry "
-            + $"{HeaviestOneHandCarryKg.Value:0} kg");
+            + $"{HeaviestOneHandCarryKg.Kg():0} kg");
 
         var Refused = new System.Collections.Generic.List<string>();
         foreach (var (Act, Name) in Energy.ReportedActs)
@@ -394,13 +528,16 @@ public sealed class BodyState
     /// carry the damage multiplier — the damage is a legs condition.</summary>
     internal ReservePct CeilingPct(GroupKind Group)
     {
-        double DamageMultiplierFrac = Group == GroupKind.Legs
-            ? 1.0 - 0.5 * EimdPct.Value / 100.0
-            : 1.0;
-        double CeilingNowPct = GlycogenStorePct.Value * DamageMultiplierFrac;
-        if (CeilingNowPct > 100.0) CeilingNowPct = 100.0;
-        if (CeilingNowPct < Energy.BonkFloorPct.Value) CeilingNowPct = Energy.BonkFloorPct.Value;
-        return ReservePct.FromRaw(CeilingNowPct);
+        Fraction DamageMultiplierFrac = Group == GroupKind.Legs
+            ? Fraction.One - Fraction.Of(0.5) * EimdPct.Frac()
+            : Fraction.One;
+        Fraction CeilingNowPct = GlycogenStorePct.Percent()
+            * DamageMultiplierFrac;
+        if (CeilingNowPct > Fraction.Of(100.0))
+            CeilingNowPct = Fraction.Of(100.0);
+        if (CeilingNowPct < Energy.BonkFloorPct.Percent())
+            CeilingNowPct = Energy.BonkFloorPct.Percent();
+        return ReservePct.Pct(CeilingNowPct);
     }
 
     /// <summary>Effective critical power in watts for the whole body: the
@@ -410,11 +547,16 @@ public sealed class BodyState
     /// leg-dominant work.</summary>
     internal PowerW CriticalPowerWatts(TodHours TodHours)
     {
-        double ChoFrac = 1.0 - Energy.CpChoLossFrac
-            * (1.0 - GlycogenStorePct.Value / 100.0)
-            * (1.0 - GlycogenStorePct.Value / 100.0);
-        double EimdFrac = 1.0 - 0.4 * EimdPct.Value / 100.0;
-        return PowerW.FromRaw(Energy.CriticalPowerFreshWatts.Value * ChoFrac * EimdFrac * Energy.Circadian(TodHours));
+        Fraction GlycogenDeficitFrac = Fraction.One
+            - GlycogenStorePct.Percent() / Fraction.Of(100.0);
+        Fraction ChoFrac = Fraction.One
+            - Fraction.Of(Energy.CpChoLossFrac)
+            * GlycogenDeficitFrac
+            * GlycogenDeficitFrac;
+        Fraction EimdFrac = Fraction.One
+            - Fraction.Of(0.4) * EimdPct.Percent() / Fraction.Of(100.0);
+        return PowerW.W(Energy.CriticalPowerFreshWatts.W() * ChoFrac * EimdFrac
+            * BodyRhythm.Factor(TodHours));
     }
 
     /// <summary>The line one group drains against right now: its base
@@ -423,14 +565,17 @@ public sealed class BodyState
     internal PowerW GroupLineWattsNow(GroupKind Group,
         TodHours TodHours)
     {
-        double BaseWatts = Group == GroupKind.Legs
-            ? CriticalPowerWatts(TodHours).Value
-            : Energy.GroupLineWatts[Group].Value
-                * Energy.Circadian(TodHours)
-                * (1.0 - Energy.CpChoLossFrac
-                    * (1.0 - GlycogenStorePct.Value / 100.0)
-                    * (1.0 - GlycogenStorePct.Value / 100.0));
-        return PowerW.FromRaw(BaseWatts * StrengthPctOf(Group).Value / Energy.StrengthFreshPct.Value);
+        Fraction GlycogenDeficitFrac = Fraction.One
+            - GlycogenStorePct.Percent() / Fraction.Of(100.0);
+        PowerW BaseWatts = Group == GroupKind.Legs
+            ? CriticalPowerWatts(TodHours)
+            : Energy.GroupLineWatts[Group]
+                * BodyRhythm.Factor(TodHours)
+                * (Fraction.One - Fraction.Of(Energy.CpChoLossFrac)
+                    * GlycogenDeficitFrac
+                    * GlycogenDeficitFrac);
+        return PowerW.W(BaseWatts.W() * StrengthPctOf(Group).Percent()
+            / Energy.StrengthFreshPct.Percent());
     }
 
     /// <summary>The rate a group can still be asked for, given what its tank
@@ -440,8 +585,8 @@ public sealed class BodyState
     /// pace cap and act refusal are solved against.</summary>
     internal PowerW WattsAtReserve(GroupKind Group,
         TodHours TodHours)
-        => PowerW.FromRaw(GroupLineWattsNow(Group, TodHours).Value
-            * UsableReservePct(Group).Value / 100.0);
+        => PowerW.W(GroupLineWattsNow(Group, TodHours).W()
+            * UsableReservePct(Group).Percent() / Fraction.Of(100.0));
 
     /// <summary>The fastest pace a one-hand carry can be credited at, given
     /// the body's state: the minimum of the three solves the act's bearing
@@ -462,14 +607,19 @@ public sealed class BodyState
     internal SpeedMps CarryPaceCapMps(LoadKg LoadKg,
         GradePct GradePct, TerrainFrac TerrainFrac, TodHours TodHours)
     {
-        SpeedMps LegsCapMps = Energy.SpeedSustainableMps(LoadKg, GradePct, EimdPct,
-            TerrainFrac.Value, WattsAtReserve(GroupKind.Legs, TodHours),
+        // The terrain multiplier travels as the dimensionless number the
+        // locomotion cost multiplies its movement term by.
+        SpeedMps LegsCapMps = SustainablePaceMps(LoadKg, GradePct, EimdPct,
+            TerrainFrac,
+            WattsAtReserve(GroupKind.Legs, TodHours),
             GroupKind.Legs, ActClass.HandCarry);
-        SpeedMps GripCapMps = Energy.SpeedSustainableMps(LoadKg, GradePct, EimdPct,
-            TerrainFrac.Value, GroupLineWattsNow(GroupKind.Arms, TodHours),
+        SpeedMps GripCapMps = SustainablePaceMps(LoadKg, GradePct, EimdPct,
+            TerrainFrac,
+            GroupLineWattsNow(GroupKind.Arms, TodHours),
             GroupKind.Arms, ActClass.HandCarry);
-        SpeedMps TrunkCapMps = Energy.SpeedSustainableMps(LoadKg, GradePct, EimdPct,
-            TerrainFrac.Value, GroupLineWattsNow(GroupKind.Trunk, TodHours),
+        SpeedMps TrunkCapMps = SustainablePaceMps(LoadKg, GradePct, EimdPct,
+            TerrainFrac,
+            GroupLineWattsNow(GroupKind.Trunk, TodHours),
             GroupKind.Trunk, ActClass.HandCarry);
         SpeedMps CapMps = LegsCapMps < GripCapMps ? LegsCapMps : GripCapMps;
         return TrunkCapMps < CapMps ? TrunkCapMps : CapMps;
@@ -498,28 +648,34 @@ public sealed class BodyState
     }
     internal EimdPct EimdPct { get; set; } = EimdPct.Zero;
 
-    /// <summary>World-frozen persistence: the exact state values.</summary>
+    /// <summary>World-frozen persistence: the exact state values. A percent
+    /// is stored as its own figure and read back through its own factory;
+    /// a save written before the typed values carries that same figure as a
+    /// plain number and reads the same way.</summary>
     public System.Collections.Generic.Dictionary<string, object> ToDictionary()
     {
         var Saved = new System.Collections.Generic.Dictionary<string, object>
         {
-            ["GlycogenStorePct"] = GlycogenStorePct.Value,
-            ["EimdPct"] = EimdPct.Value,
+            ["GlycogenStorePct"] = GlycogenStorePct.Percent(),
+            ["EimdPct"] = EimdPct.Percent(),
         };
         foreach (MuscleGroup Group in Groups)
         {
-            Saved["Reserve" + Group.Kind + "Pct"] = Group.ReservePct.Value;
-            Saved["ReserveRefillFast" + Group.Kind + "Pct"] = Group.RefillFastPct.Value;
-            Saved["ReserveRefillSlow" + Group.Kind + "Pct"] = Group.RefillSlowPct.Value;
-            Saved["Strength" + Group.Kind + "Pct"] = Group.StrengthPct.Value;
+            Saved["Reserve" + Group.Kind + "Pct"] = Group.ReservePct.Percent();
+            Saved["ReserveRefillFast" + Group.Kind + "Pct"] =
+                Group.RefillFastPct.Percent();
+            Saved["ReserveRefillSlow" + Group.Kind + "Pct"] =
+                Group.RefillSlowPct.Percent();
+            Saved["Strength" + Group.Kind + "Pct"] = Group.StrengthPct.Percent();
             Saved["CouplingArmed" + Group.Kind] = Group.CouplingArmed;
-            Saved["CouplingTimer" + Group.Kind + "Min"] = Group.CouplingTimerMin.Value;
+            Saved["CouplingTimer" + Group.Kind + "Min"] =
+                Group.CouplingTimerMin.Minutes();
             foreach (StrengthPool Pool in new[]
             {
                 StrengthPool.Fast, StrengthPool.Mid, StrengthPool.Slow,
             })
                 Saved["Strength" + Group.Kind + Pool + "Pct"] =
-                    Group.StrengthPoolPct(Pool).Value;
+                    Group.StrengthPoolPct(Pool).Percent();
             Saved["Exhausted" + Group.Kind] = Group.Exhausted;
             Saved["PaceCapHeld" + Group.Kind] = Group.PaceCapHeld;
         }
@@ -532,29 +688,37 @@ public sealed class BodyState
     {
         var Restored = new BodyState
         {
-            GlycogenStorePct = GlycogenPct.Pct(System.Convert.ToDouble(d["GlycogenStorePct"])),
-            EimdPct = EimdPct.Pct(System.Convert.ToDouble(d["EimdPct"])),
+            GlycogenStorePct = GlycogenPct.Pct(FractionOf(d["GlycogenStorePct"])),
+            EimdPct = EimdPct.Pct(FractionOf(d["EimdPct"])),
         };
         foreach (MuscleGroup Group in Restored.Groups)
         {
-            Group.ReservePct =
-                ReservePct.Pct(System.Convert.ToDouble(d["Reserve" + Group.Kind + "Pct"]));
-            Group.RefillFastPct =
-                ReservePct.Pct(System.Convert.ToDouble(d["ReserveRefillFast" + Group.Kind + "Pct"]));
-            Group.RefillSlowPct =
-                ReservePct.Pct(System.Convert.ToDouble(d["ReserveRefillSlow" + Group.Kind + "Pct"]));
+            Group.ReservePct = ReservePct.Pct(
+                FractionOf(d["Reserve" + Group.Kind + "Pct"]));
+            Group.RefillFastPct = ReservePct.Pct(
+                FractionOf(d["ReserveRefillFast" + Group.Kind + "Pct"]));
+            Group.RefillSlowPct = ReservePct.Pct(
+                FractionOf(d["ReserveRefillSlow" + Group.Kind + "Pct"]));
             foreach (StrengthPool Pool in new[]
             {
                 StrengthPool.Fast, StrengthPool.Mid, StrengthPool.Slow,
             })
-                Group.WriteStrengthPoolPct(Pool,
-                    DosePct.Pct(System.Convert.ToDouble(d["Strength" + Group.Kind + Pool + "Pct"])));
+                Group.WriteStrengthPoolPct(Pool, DosePct.Pct(
+                    FractionOf(d["Strength" + Group.Kind + Pool + "Pct"])));
             Group.Exhausted = System.Convert.ToBoolean(d["Exhausted" + Group.Kind]);
             Group.PaceCapHeld = System.Convert.ToBoolean(d["PaceCapHeld" + Group.Kind]);
             Group.SetCoupling(
                 System.Convert.ToBoolean(d["CouplingArmed" + Group.Kind]),
-                WorldMinutes.FromRaw(System.Convert.ToDouble(d["CouplingTimer" + Group.Kind + "Min"])));
+                WorldMinutes.Minutes(FractionOf(
+                    d["CouplingTimer" + Group.Kind + "Min"])));
         }
         return Restored;
     }
+
+    /// <summary>The figure a saved numeric entry holds: a percent's or a
+    /// duration's own typed number in a save the typed model wrote, and that
+    /// same figure as a plain number in a save written before it.</summary>
+    private static Fraction FractionOf(object Saved) => Saved is Fraction Typed
+        ? Typed
+        : Fraction.Of(System.Convert.ToDouble(Saved));
 }

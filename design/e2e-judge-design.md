@@ -62,12 +62,17 @@ tool; the judged artifact is the diary.
 ## The judge call
 
 Each judged test makes one OpenAI-compatible chat-completions call,
-temperature 0, completion budget `max_tokens` 16384, and reasoning
-bounded at 1024 (`"reasoning": {"max_tokens": 1024}`) — the endpoint
-mandates reasoning and rejects the disable switch, and unbounded
-reasoning runs a judged call for minutes; the budget covers the reasoning
-and the verdict behind it, and a starved reply is caught by the
-reasoning-but-no-content error.
+temperature 0, completion budget `max_tokens` 16384, and reasoning pinned
+to the model's lowest effort tier through the endpoint's unified
+`"reasoning": {"effort": "low"}` parameter. `deepseek-v4-flash-0731`
+thinks by default at high effort — thinking big enough to spend the whole
+completion budget before any content — and its ladder has three real
+tiers, low, high, and max; at effort low the reply carries the verdict
+with headroom to spare. The request also pins the serving provider to
+`together` with fallbacks off: the endpoint load-balances the model
+across providers by price, and the providers that do not bind the
+reasoning tier run it at the default high effort, spending the whole
+completion budget on thinking before any content.
 
 - The physiology-plausibility judge's criteria and verdict schema are the
   plausibility panel's, per the diary header and the entries the panel
@@ -82,33 +87,36 @@ judge) or every day `feelsReal` (smell-test judge), every day heading
 judged, and a failing verdict prints that judge's reasons verbatim in the
 assertion message.
 Transport errors — connection failure, timeout, a response stream breaking
-mid-read — retry once; a reply that carries reasoning but no content is a
-plain error naming exactly that, and anything else is the test's result.
+mid-read — and empty replies, a reply carrying reasoning but no content,
+retry once; a substantive verdict, including "not plausible", comes back
+as-is and is the test's result.
 Both judges share the same client, the same call shape, and the same
 retry and gating machinery; only the prompts, the input rendering, and
 the verdict schema differ.
 
 ## Configuration
 
-Three environment variables, all required; the client sends bearer auth
-and never prints a value.
-
-- `MIKESURVIVAL_JUDGE_BASEURL` — an OpenAI-compatible root, e.g.
-  `https://openrouter.ai/api/v1` or `https://api.deepseek.com`.
-- `MIKESURVIVAL_JUDGE_APIKEY`
-- `MIKESURVIVAL_JUDGE_MODEL`
+The endpoint and the model are fixed in code: the judges call
+`https://openrouter.ai/api/v1` with `deepseek/deepseek-v4-flash-0731`,
+reasoning on the lowest effort tier through the endpoint's unified
+`reasoning: {effort: "low"}` parameter, and the serving provider pinned
+to `together` with fallbacks off. The API key lives in the
+gitignored keys file `secrets/api-keys.env`, read from the field
+`OPENROUTER_API_KEY`, required and never printed.
 
 ## Gating
 
 Both judged tests carry `[Trait("Category", "LlmJudge")]` and skip with a
-one-line message naming the missing variables when any of the three is
-unset, so the suite is green offline. The unit tests run without a
-network: the request shape against a stub handler (URL, bearer header,
-temperature 0, completion budget, reasoning bound, system/user roles),
-transport-retry behavior (connection failure, stream break mid-read, HTTP
-status not retried), the reasoning-but-no-content reply, verdict parsing
-over canned replies (clean array, JSON wrapped in prose, object wrapper,
-malformed) for both schemas, the skip gate itself, and the artifact cut.
+one-line message naming the keys file when it is missing or holds no
+usable `OPENROUTER_API_KEY`, so the suite is green offline. The unit
+tests run without a network: the request shape against a stub handler
+(URL, bearer header, temperature 0, completion budget, effort low,
+provider pin, system/user roles), retry behavior (connection failure,
+stream break mid-read, and empty replies retried once; HTTP status not
+retried), the
+reasoning-but-no-content reply, verdict parsing over canned replies (clean
+array, JSON wrapped in prose, object wrapper, malformed) for both schemas,
+the keys-file parsing and the skip gate itself, and the artifact cut.
 The smell tests add the narrative strip over a canned day log (meters
 gone, story and felt words intact) and the smell prompt's vocabulary
 check (no model meters in the naive reader's framing). The judged tests

@@ -51,10 +51,10 @@ public class ExecutorParityTests
                 LoadKg = LoadKg.From(Kilogram.Create(16.0)),
                 EnergyFrac = EnergyFrac.Full,
                 DemandPerGroupPct = (
-                    Energy.BilledDemandPct(ActKind.LoadedMarch,
+                    Demand.Billed(ActKind.LoadedMarch,
                         GroupKind.Legs),
                     DemandPct.Zero,
-                    Energy.BilledDemandPct(ActKind.LoadedCarriage,
+                    Demand.Billed(ActKind.LoadedCarriage,
                         GroupKind.Trunk)),
             };
             WorldHours ElapsedHours = DirectClock.Advance(Second.Create(60.0));

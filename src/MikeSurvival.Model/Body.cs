@@ -8,16 +8,21 @@ namespace MikeSurvival.Model;
 /// muscle groups, the glycogen store, the damage, the aggregates, the clone
 /// and the save — internal machinery, reachable outside the model assembly
 /// only through the instrument tier's InternalsVisibleTo. This class is what
-/// the shell sees: <see cref="TakeStep"/> is the tick's cross-group
-/// orchestration, <see cref="Jump"/> is the body's one impulse act, and the
-/// capability queries answer what the body can do and how it feels — the
-/// can-do check as a bare bool, the felt words per group, the bonk, the
-/// sustainable pace, and the heaviest one-hand carry. The plain-words
-/// refusal reason is the instrument tier's separate query: the harness and
-/// the diary name the refusal, the public surface answers yes or no.
+/// the shell sees: one <see cref="Perform"/> overload per act the survivor
+/// can attempt, each lowering to the internal tick core — <see cref="TakeStep"/>
+/// over its <see cref="SimInputs"/> — where the bit-identical arithmetic
+/// lives. The act's billing is composed here, once: the loaded march bills
+/// the march row on the legs and the loaded carriage on the trunk; the moving
+/// one-hand carry bills the walk row on the legs plus the carry row on the
+/// arms, its watts split by the hand-carry allocation; the standing carry is
+/// the sustained grip hold on the arms alone. <see cref="GetStatus"/> is the
+/// composite status read, assembled at the moment of asking.
 ///
-/// Formula bodies read state through .Value and keep their arithmetic
-/// sequences verbatim, so results are bit-identical to the untyped form.
+/// A refusal is an ordinary result value, not an exception: the initiation
+/// force gate checks the demand the act bills — grade-aware, so a walk at
+/// +15% grade consults the steep-ground row — against the carrying group's
+/// usable strength, with the standing floor exemption. A refused attempt
+/// advances no world time and changes no state.
 /// </summary>
 public sealed class Body
 {
@@ -38,49 +43,109 @@ public sealed class Body
     /// <summary>The state this body runs and mutates.</summary>
     public BodyState State => _state;
 
-    // --- the capability queries
+    /// <summary>The smallest pace that counts as moving: zero with the
+    /// floating-point dust of the world clock's arithmetic.</summary>
+    private static readonly SpeedMps MovingEpsilonMps =
+        SpeedMps.Mps(Fraction.Of(1e-6));
 
-    /// <summary>Whether the body can still perform an act: the group that
-    /// carries it can still produce the force it demands. Acts at or below
-    /// the strength floor stay available at any strength. The bare yes or no
-    /// is the public answer; the plain-words refusal is the instrument
-    /// tier's separate query.</summary>
-    public bool CanPerform(ActKind Act) => _state.CanPerformAct(Act);
+    /// <summary>The smallest vertical pace that counts as a climb.</summary>
+    private static readonly SpeedMps ClimbingEpsilonMps =
+        SpeedMps.Mps(Fraction.Of(0.05));
 
-    /// <summary>The plain-words refusal: "refused for force: &lt;name&gt;"
-    /// when the act's demand outruns the strength of the group that carries
-    /// it, or the empty string when the act is available. The instrument
-    /// tier's query — the harness and the diary name the refusal; the public
-    /// surface answers yes or no.</summary>
-    internal string RefusalReason(ActKind Act)
+    /// <summary>The smallest hand load that names the carry act.</summary>
+    private static readonly LoadKg CarryEpsilonKg =
+        LoadKg.Kg(Fraction.Of(1e-6));
+
+    // --- performing acts
+
+    /// <summary>Standing — idle at rest, awake or asleep. Bills nothing: the
+    /// fuel store refuels and the pools clear, and nothing else moves.</summary>
+    public PerformResult Perform(Stand Act, SimContext Ctx,
+        WorldHours ElapsedWorldHours)
+        => RunTick(BuildInputs(Act, Ctx), ElapsedWorldHours);
+
+    /// <summary>Walking: the asked pace, the grade of the ground — the grade
+    /// selects the level or steep-ground demand row the walk bills on the
+    /// legs — and the pack on the back, whose mass prices the locomotion
+    /// cost.</summary>
+    public PerformResult Perform(Walk Act, SimContext Ctx,
+        WorldHours ElapsedWorldHours)
+        => RefusalFor(Act) is { } Refusal ? Refusal
+            : RunTick(BuildInputs(Act, Ctx), ElapsedWorldHours);
+
+    /// <summary>The loaded march: a pack on the back and a pace asked for. The
+    /// composite act — the loaded-march demand on the legs and the pack's
+    /// loaded-carriage demand on the trunk, composed inside the act — and the
+    /// pack's mass in the locomotion cost.</summary>
+    public PerformResult Perform(March Act, SimContext Ctx,
+        WorldHours ElapsedWorldHours)
+        => RefusalFor(Act) is { } Refusal ? Refusal
+            : RunTick(BuildInputs(Act, Ctx), ElapsedWorldHours);
+
+    /// <summary>The one-hand carry: a mass in one hand. Moving, it is the
+    /// walk on the legs plus the carry on the arms, the watts split by the
+    /// hand-carry allocation; standing, it is the sustained grip hold on the
+    /// arms alone. A pace at or under zero is the standing hold.</summary>
+    public PerformResult Perform(HandCarry Act, SimContext Ctx,
+        WorldHours ElapsedWorldHours)
+        => RefusalFor(Act) is { } Refusal ? Refusal
+            : RunTick(BuildInputs(Act, Ctx), ElapsedWorldHours);
+
+    /// <summary>The ladder climb: vertical metres a second, and whatever mass
+    /// the hands and back carry up it. Bills the ladder's metabolic rate; its
+    /// force demand has no mapping.</summary>
+    public PerformResult Perform(Ladder Act, SimContext Ctx,
+        WorldHours ElapsedWorldHours)
+        => RunTick(BuildInputs(Act, Ctx), ElapsedWorldHours);
+
+    /// <summary>Sustained fighting. Bills the combat metabolic rate; its
+    /// force demand has no mapping.</summary>
+    public PerformResult Perform(Fight Act, SimContext Ctx,
+        WorldHours ElapsedWorldHours)
+        => RunTick(BuildInputs(Act, Ctx), ElapsedWorldHours);
+
+    /// <summary>The jump: an instantaneous supra-critical-power impulse on
+    /// the legs' tank. It advances no world time and changes nothing else;
+    /// refused when the legs are exhausted, the body is out of fuel, or the
+    /// drop would take the legs' usable reserve past the 2% floor — usable,
+    /// so a drained partner can take the jump away while the legs' own tank
+    /// still looks full enough.</summary>
+    public PerformResult Perform(Jump Act, SimContext Ctx,
+        WorldHours ElapsedWorldHours)
     {
-        if (_state.CanPerformAct(Act)) return "";
-        foreach (var (Candidate, Name) in Energy.ReportedActs)
-            if (Candidate == Act) return $"refused for force: {Name}";
-        return $"refused for force: {Act.ToString().ToLowerInvariant()}";
+        if (_state.ExhaustedOf(GroupKind.Legs))
+            return PerformResult.Refused("refused — the legs are exhausted");
+        if (_state.Glycogen.Bonked)
+            return PerformResult.Refused("refused — out of fuel");
+        if (_state.UsableReservePct(GroupKind.Legs) - Energy.JumpDrainPct
+            <= Energy.ExhaustionEntryPct)
+            return PerformResult.Refused("refused — the jump would take the " +
+                $"legs' usable reserve past the " +
+                $"{Energy.ExhaustionEntryPct.Percent():0}% floor");
+        _state.ReserveLegsPct =
+            _state.ReserveLegsPct - Energy.JumpDrainPct;
+        if (_state.ReserveLegsPct < ReservePct.Zero)
+            _state.ReserveLegsPct = ReservePct.Pct(0.0);
+        _state.ReserveRefillFastLegsPct = ReservePct.Zero;
+        _state.ReserveRefillSlowLegsPct = ReservePct.Zero;
+        return new PerformResult(true, "", SpeedMps.Zero, null);
     }
 
-    /// <summary>The heaviest one-hand carry the arms can still hold. The
-    /// reference carry costs 45% of fresh max at 20 kg, so the mass scales
-    /// with what the arms have left.</summary>
-    public LoadKg HeaviestOneHandCarryKg => _state.HeaviestOneHandCarryKg;
+    // --- the status
 
-    /// <summary>Whether the fuel store sits at or below the bonk floor: the
-    /// whole-body out-of-fuel state that shuffles the pace and holds the
-    /// tanks' surplus still.</summary>
-    public bool Bonked => _state.Glycogen.Bonked;
-
-    /// <summary>The fastest pace the legs still support for walking under the
-    /// given load and ground: their share of the effort solved against their
-    /// usable line, the figure the exhaustion cap and the march solve
-    /// against. The damage rides along — the legs' line carries it.</summary>
-    public SpeedMps SustainablePaceMps(LoadKg LoadKg, GradePct GradePct,
-        TerrainFrac TerrainFrac, TodHours TodHours)
-        => Energy.SpeedSustainableMps(LoadKg, GradePct, _state.EimdPct,
-            TerrainFrac.Value, _state.WattsAtReserve(GroupKind.Legs, TodHours),
-            GroupKind.Legs, ActClass.Locomotion);
-
-    // --- the felt words
+    /// <summary>The composite status read, assembled inside the body at the
+    /// moment of asking: the felt lines with the acute now-states folded in,
+    /// the bonk state, the exhaustion and held-pace-cap flags in plain words,
+    /// the heaviest one-hand carry the arms can still hold, and the
+    /// capability line — what the body's strength still refuses.</summary>
+    public BodyStatus GetStatus() => new BodyStatus(
+        LegsFelt: LegsFeltLine(),
+        ArmsFelt: _state.FeltLineOf(GroupKind.Arms),
+        BackFelt: _state.FeltLineOf(GroupKind.Trunk),
+        Bonked: _state.Glycogen.Bonked,
+        Flags: FlagsLine(),
+        HeaviestOneHandCarryKg: _state.HeaviestOneHandCarryKg,
+        Capability: _state.CapabilityReport());
 
     /// <summary>The legs' graded self-report: the legs' three felt
     /// components — the wind off their tank, the muscle off their strength,
@@ -89,35 +154,185 @@ public sealed class Body
     /// of fuel, empty past the exhaustion threshold, a held pace cap. This
     /// is the diary's Legs column and the hiker's own answer about the
     /// legs.</summary>
-    public string LegsFelt
+    private string LegsFeltLine()
     {
-        get
+        if (_state.Glycogen.Bonked)
         {
-            if (_state.Glycogen.Bonked)
-            {
-                MuscleGroup Legs = _state.Legs;
-                return FeltProse.ShuffleLine(_state.Exhausted,
-                    FeltProse.SeedOf(Legs.SupraLineDrainWatts,
-                        Legs.ReservePct, Legs.StrengthPct, _state.EimdPct));
-            }
-            if (_state.Exhausted)
-                return "legs empty — pace capped at what they can hold";
-            if (_state.Legs.PaceCapHeld)
-                return "capped — the pace cap holds while the legs refill; " +
-                       "it lifts when you stop";
-            return _state.FeltLineOf(GroupKind.Legs);
+            MuscleGroup Legs = _state.Legs;
+            return FeltProse.ShuffleLine(_state.Exhausted,
+                FeltProse.SeedOf(Legs.SupraLineDrainWatts,
+                    Legs.ReservePct, Legs.StrengthPct, _state.EimdPct));
         }
+        if (_state.Exhausted)
+            return "legs empty — pace capped at what they can hold";
+        if (_state.Legs.PaceCapHeld)
+            return "capped — the pace cap holds while the legs refill; " +
+                   "it lifts when you stop";
+        return _state.FeltLineOf(GroupKind.Legs);
     }
 
-    /// <summary>The arms' body-part line: the arms' three felt components —
-    /// the wind off their tank, the muscle off their strength, soreness
-    /// they cannot have — composed in the grip's own voice.</summary>
-    public string ArmsFelt => _state.FeltLineOf(GroupKind.Arms);
+    /// <summary>The exhaustion and held-pace-cap flags, in plain words.</summary>
+    private string FlagsLine()
+    {
+        var Parts = new System.Collections.Generic.List<string>();
+        foreach (GroupKind Group in BodyState.AllGroups)
+        {
+            if (_state.ExhaustedOf(Group))
+                Parts.Add($"{Group.ToString().ToLowerInvariant()} exhausted");
+            if (_state.PaceCapHeldOf(Group))
+                Parts.Add($"held pace cap on the " +
+                    $"{Group.ToString().ToLowerInvariant()}");
+        }
+        return Parts.Count == 0
+            ? "none — no group exhausted, no pace cap held"
+            : System.String.Join("; ", Parts);
+    }
 
-    /// <summary>The trunk's body-part line: the trunk's three felt
-    /// components — the wind off its tank, the muscle off its strength,
-    /// soreness it cannot have — composed in the back's own voice.</summary>
-    public string BackFelt => _state.FeltLineOf(GroupKind.Trunk);
+    // --- the initiation force gate
+
+    /// <summary>The refusal a walk faces at initiation: the demand its grade
+    /// bills on the legs — above a 10% grade, the steep-ground row — against
+    /// the legs' usable strength.</summary>
+    private PerformResult? RefusalFor(Walk Act)
+        => StrengthGate(GroupKind.Legs,
+            Demand.Of(ActKind.Walk, GroupKind.Legs, Act.GradePct),
+            ActKind.Walk);
+
+    private PerformResult? RefusalFor(March Act)
+        => StrengthGate(GroupKind.Legs,
+            Demand.Of(ActKind.LoadedMarch, GroupKind.Legs),
+            ActKind.LoadedMarch);
+
+    /// <summary>The carry's gate, moving or standing: the grip hold's demand
+    /// against the arms' usable strength.</summary>
+    private PerformResult? RefusalFor(HandCarry Act)
+        => StrengthGate(GroupKind.Arms,
+            Demand.Of(ActKind.OneHandCarry, GroupKind.Arms),
+            ActKind.OneHandCarry);
+
+    /// <summary>The gate itself: the demand against the carrying group's
+    /// usable strength, acts at or below the strength floor staying available
+    /// at any strength.</summary>
+    private PerformResult? StrengthGate(GroupKind Group, DemandPct DemandPct,
+        ActKind Kind)
+        => _state.CanPerformDemandPct(Group, DemandPct) ? null
+            : PerformResult.Refused($"refused for force: {NameOf(Kind)}");
+
+    /// <summary>The act's plain-words name, the demand table's own.</summary>
+    private static string NameOf(ActKind Kind)
+    {
+        foreach (var (Candidate, Name) in Energy.ReportedActs)
+            if (Candidate == Kind) return Name;
+        return Kind.ToString().ToLowerInvariant();
+    }
+
+    /// <summary>The plain-words refusal, over actions: the reason the act
+    /// would be refused at initiation, or the empty string when it is
+    /// available. The instrument tier's query — the harness and the diary
+    /// name the refusal; the public surface answers with the whole result.</summary>
+    internal string RefusalReason(Walk Act)
+        => RefusalFor(Act) is { } Refusal ? Refusal.RefusalReason : "";
+    internal string RefusalReason(March Act)
+        => RefusalFor(Act) is { } R ? R.RefusalReason : "";
+    internal string RefusalReason(HandCarry Act)
+        => RefusalFor(Act) is { } R ? R.RefusalReason : "";
+    internal string RefusalReason(Stand Act) => "";
+    internal string RefusalReason(Ladder Act) => "";
+    internal string RefusalReason(Fight Act) => "";
+
+    // --- the act lowering: the one place the actions name what they bill
+
+    private SimInputs BuildInputs(Stand Act, SimContext Ctx) => new()
+    {
+        SpeedMps = SpeedMps.Zero,
+        Surface = Ctx.SurfaceName,
+        EnergyFrac = Ctx.EnergyFrac,
+        Sleeping = Ctx.Sleeping,
+        TodHours = Ctx.TodHours,
+        DemandPerGroupPct = (DemandPct.Zero, DemandPct.Zero, DemandPct.Zero),
+    };
+
+    private SimInputs BuildInputs(Walk Act, SimContext Ctx) => new()
+    {
+        SpeedMps = Act.AskedPaceMps,
+        GradePct = Act.GradePct,
+        LoadKg = Act.PackKg,
+        Surface = Ctx.SurfaceName,
+        EnergyFrac = Ctx.EnergyFrac,
+        Sleeping = Ctx.Sleeping,
+        TodHours = Ctx.TodHours,
+        DemandPerGroupPct = (
+            Demand.Billed(ActKind.Walk, GroupKind.Legs, Act.GradePct),
+            DemandPct.Zero, DemandPct.Zero),
+    };
+
+    private SimInputs BuildInputs(March Act, SimContext Ctx) => new()
+    {
+        SpeedMps = Act.AskedPaceMps,
+        GradePct = Act.GradePct,
+        LoadKg = Act.PackKg,
+        Surface = Ctx.SurfaceName,
+        EnergyFrac = Ctx.EnergyFrac,
+        Sleeping = Ctx.Sleeping,
+        TodHours = Ctx.TodHours,
+        // The composite: the loaded march billed on the legs and the pack's
+        // loaded carriage on the trunk, in one act.
+        DemandPerGroupPct = (
+            Demand.Billed(ActKind.LoadedMarch, GroupKind.Legs),
+            DemandPct.Zero,
+            Demand.Billed(ActKind.LoadedCarriage, GroupKind.Trunk)),
+    };
+
+    private SimInputs BuildInputs(HandCarry Act, SimContext Ctx) => new()
+    {
+        SpeedMps = Act.AskedPaceMps,
+        GradePct = Act.GradePct,
+        LoadKg = Act.CarriedKg,
+        HandCarryKg = Act.CarriedKg,
+        Surface = Ctx.SurfaceName,
+        EnergyFrac = Ctx.EnergyFrac,
+        Sleeping = Ctx.Sleeping,
+        TodHours = Ctx.TodHours,
+        // Moving, the walk on the legs plus the carry on the arms, the watts
+        // split by the hand-carry allocation; standing, the sustained grip
+        // hold on the arms alone.
+        DemandPerGroupPct = (
+            Act.AskedPaceMps > MovingEpsilonMps
+                ? Demand.Billed(ActKind.Walk, GroupKind.Legs,
+                    Act.GradePct)
+                : DemandPct.Zero,
+            Demand.Billed(ActKind.OneHandCarry, GroupKind.Arms),
+            DemandPct.Zero),
+    };
+
+    private SimInputs BuildInputs(Ladder Act, SimContext Ctx) => new()
+    {
+        SpeedMps = SpeedMps.Zero,
+        SpeedVerticalMps = Act.VerticalMps,
+        LoadKg = Act.LoadKg,
+        Surface = Ctx.SurfaceName,
+        EnergyFrac = Ctx.EnergyFrac,
+        Sleeping = Ctx.Sleeping,
+        TodHours = Ctx.TodHours,
+        DemandPerGroupPct = (DemandPct.Zero, DemandPct.Zero, DemandPct.Zero),
+    };
+
+    private SimInputs BuildInputs(Fight Act, SimContext Ctx) => new()
+    {
+        SpeedMps = SpeedMps.Zero,
+        Combat = true,
+        Surface = Ctx.SurfaceName,
+        EnergyFrac = Ctx.EnergyFrac,
+        Sleeping = Ctx.Sleeping,
+        TodHours = Ctx.TodHours,
+        DemandPerGroupPct = (DemandPct.Zero, DemandPct.Zero, DemandPct.Zero),
+    };
+
+    private PerformResult RunTick(SimInputs Inp, WorldHours ElapsedWorldHours)
+    {
+        Snapshot Snap = TakeStep(Inp, ElapsedWorldHours);
+        return new PerformResult(true, "", Snap.SpeedMps, Snap);
+    }
 
     // --- the tick
 
@@ -127,7 +342,7 @@ public sealed class Body
     /// the world clock. The effort's watts are split across the three groups
     /// by the act's class, and each group's tank pays only for its own share.
     /// </summary>
-    public Snapshot TakeStep(SimInputs Inp,
+    internal Snapshot TakeStep(SimInputs Inp,
         WorldHours ElapsedWorldHours)
     {
         // The supra-line drain records start the tick at silence: a tick at
@@ -142,44 +357,49 @@ public sealed class Body
         // effort also arms the group's held pace cap — sticky pacing, cleared
         // the next tick the body is not moving. The gate is each group's own
         // transition over its own tank.
-        bool MovingInput = Inp.SpeedMps.Value > 1e-6
-            || Inp.SpeedVerticalMps.Value > 0.05 || Inp.Combat;
+        bool MovingInput = Inp.SpeedMps > MovingEpsilonMps
+            || Inp.SpeedVerticalMps > ClimbingEpsilonMps || Inp.Combat;
         foreach (MuscleGroup Group in _state.Groups)
             Group.StepExhaustion(MovingInput);
         if (!MovingInput && !Inp.Sleeping) _state.ClearPaceCapHeld();
 
-        RefuelScaleFrac FuelFrac = Energy.FuelFactor(Inp.EnergyFrac);
+        RefuelScaleFrac FuelFrac = BodyState.FuelFactor(Inp.EnergyFrac);
         DemandPct DemandAskedPct = Inp.DemandPct;
         PowerW EffortWatts = PowerW.Zero;
         PowerW CriticalPowerNowWatts = PowerW.Zero;
         SpeedMps CreditedSpeedMps = SpeedMps.Zero;
-        bool OnLadder = Inp.SpeedVerticalMps.Value > 0.05;
+        bool OnLadder = Inp.SpeedVerticalMps > ClimbingEpsilonMps;
         // Unknown surface: neutral terrain factor (1.0) and uncapped pace —
         // the fallback for a surface name the model has no index for.
-        (double TerrainFrac, SpeedMps MaxSpeedMps) =
+        (TerrainFrac TerrainFactor, SpeedMps MaxSpeedMps) =
             Energy.Surfaces.TryGetValue(Inp.Surface, out var Surface)
-                ? Surface : (1.0, SpeedMps.FromRaw(6.0));
+                ? Surface
+                : (TerrainFrac.Frac(Fraction.One),
+                    SpeedMps.Mps(Fraction.Of(6.0)));
 
         var DrainedBy = new bool[3];
-        bool OnHandCarry = Inp.HandCarryKg.Value > 1e-6;
+        bool OnHandCarry = Inp.HandCarryKg > CarryEpsilonKg;
         ActClass ActClassUsed = Inp.Combat ? ActClass.Combat
-            : OnHandCarry && !OnLadder && Inp.SpeedMps.Value > 1e-6
+            : OnHandCarry && !OnLadder && Inp.SpeedMps > MovingEpsilonMps
                 ? ActClass.HandCarry : ActClass.Locomotion;
 
-        if (!Inp.Sleeping && (Inp.SpeedMps.Value > 1e-6 || OnLadder || Inp.Combat))
+        if (!Inp.Sleeping && (Inp.SpeedMps > MovingEpsilonMps || OnLadder
+            || Inp.Combat))
         {
             // Pace caps: terrain speed cap; bonk shuffles; an exhausted group
             // — or one whose held cap the exhaustion latch armed — caps at the
             // fastest pace that group's own line supports.
-            double PaceMps = Inp.SpeedMps.Value;
-            double PaceVerticalMps = Inp.SpeedVerticalMps.Value;
-            if (PaceMps > MaxSpeedMps.Value) PaceMps = MaxSpeedMps.Value;
+            SpeedMps PaceMps = Inp.SpeedMps;
+            SpeedMps PaceVerticalMps = Inp.SpeedVerticalMps;
+            if (PaceMps > MaxSpeedMps) PaceMps = MaxSpeedMps;
             if (_state.Glycogen.Bonked)
             {
-                PaceMps *= Energy.ShuffleFrac;
-                PaceVerticalMps *= Energy.ShuffleFrac; // a bonked climb is slower [D]
+                PaceMps = PaceMps * Fraction.Of(Energy.ShuffleFrac);
+                PaceVerticalMps = PaceVerticalMps
+                    * Fraction.Of(Energy.ShuffleFrac);
+                    // a bonked climb is slower [D]
             }
-            else if (!OnLadder && PaceMps > 1e-6)
+            else if (!OnLadder && PaceMps > MovingEpsilonMps)
             {
                 MuscleGroup CapGroup = PaceCapGroup(_state);
                 if (CapGroup.Exhausted || CapGroup.PaceCapHeld)
@@ -192,13 +412,14 @@ public sealed class Body
                     // refill. The group's share of the effort is the act's own:
                     // a hand carry splits 55/20/25, so a drained group caps the
                     // carry through its carry share, not its locomotion one.
-                    SpeedMps SustainableMps = Energy.SpeedSustainableMps(
-                        Inp.LoadKg, Inp.GradePct, _state.EimdPct, TerrainFrac,
+                    SpeedMps SustainableMps = BodyState.SustainablePaceMps(
+                        Inp.LoadKg, Inp.GradePct, _state.EimdPct,
+                        TerrainFactor,
                         _state.WattsAtReserve(CapGroup.Kind,
                             Inp.TodHours ?? TodHours.Hours(11.0)),
                         CapGroup.Kind,
                         OnHandCarry ? ActClass.HandCarry : ActClass.Locomotion);
-                    if (PaceMps > SustainableMps.Value) PaceMps = SustainableMps.Value;
+                    if (PaceMps > SustainableMps) PaceMps = SustainableMps;
                 }
                 if (OnHandCarry)
                 {
@@ -211,29 +432,32 @@ public sealed class Body
                     // prescribed pace to protect, so its pace follows the
                     // body's state down and back.
                     SpeedMps CarryMps = _state.CarryPaceCapMps(Inp.LoadKg,
-                        Inp.GradePct, MikeSurvival.Model.TerrainFrac.Frac(TerrainFrac),
+                        Inp.GradePct,
+                        TerrainFactor,
                         Inp.TodHours ?? TodHours.Hours(11.0));
-                    if (PaceMps > CarryMps.Value) PaceMps = CarryMps.Value;
+                    if (PaceMps > CarryMps) PaceMps = CarryMps;
                 }
             }
-            if (PaceVerticalMps > 0.05)
-                PaceMps = 0.0; // climbing: the horizontal gait is not used
-            CreditedSpeedMps = SpeedMps.FromRaw(PaceMps);
+            if (PaceVerticalMps > ClimbingEpsilonMps)
+                PaceMps = SpeedMps.Zero; // climbing: the horizontal gait is not used
+            CreditedSpeedMps = PaceMps;
 
             // Effort in watts.
             if (Inp.Combat)
-                EffortWatts = PowerW.FromRaw(Energy.Vo2maxWatts.Value * Energy.CombatIntensityFrac);
+                EffortWatts = Energy.Vo2maxWatts
+                    * Fraction.Of(Energy.CombatIntensityFrac);
             else if (OnLadder)
-                EffortWatts = Energy.LadderW(Energy.MassKg, Inp.LoadKg);
+                EffortWatts = Gait.LadderW(Energy.MassKg, Inp.LoadKg);
             else
-                EffortWatts = Energy.LocomotionWatts(Energy.MassKg, Inp.LoadKg,
-                    SpeedMps.FromRaw(PaceMps), Inp.GradePct, 1.0, _state.EimdPct, TerrainFrac);
-            if (EffortWatts.Value < Energy.RestWatts.Value)
+                EffortWatts = Gait.CostW(Energy.MassKg, Inp.LoadKg,
+                    PaceMps, Inp.GradePct, Fraction.One, _state.EimdPct,
+                    TerrainFactor);
+            if (EffortWatts < Energy.RestWatts)
                 EffortWatts = Energy.RestWatts;
 
             CriticalPowerNowWatts = _state.CriticalPowerWatts(
                 Inp.TodHours ?? TodHours.Hours(11.0));
-            PowerW[] WattsPerGroup = Energy.WattsPerGroup(EffortWatts, ActClassUsed);
+            PowerW[] WattsPerGroup = BodyState.SplitWatts(EffortWatts, ActClassUsed);
 
             // Each tank pays for its own group's share of the effort, against
             // that group's own line. Nothing is moved for a group whose share
@@ -242,16 +466,15 @@ public sealed class Body
             // is the group's own transition over its own tank.
             foreach (MuscleGroup Group in _state.Groups)
             {
-                double GroupWatts = WattsPerGroup[(int)Group.Kind].Value;
-                double GroupLineWatts = _state.GroupLineWattsNow(Group.Kind,
-                    Inp.TodHours ?? TodHours.Hours(11.0)).Value;
+                PowerW GroupWatts = WattsPerGroup[(int)Group.Kind];
+                PowerW GroupLineWatts = _state.GroupLineWattsNow(Group.Kind,
+                    Inp.TodHours ?? TodHours.Hours(11.0));
                 // Bonked: no tank drains further.
-                double SurplusWatts = _state.Glycogen.Bonked
-                    ? 0.0
+                PowerW SurplusWatts = _state.Glycogen.Bonked
+                    ? PowerW.Zero
                     : GroupWatts - GroupLineWatts;
-                if (SurplusWatts <= 0.0) continue;
-                Group.ApplyReserveDrain(PowerW.FromRaw(SurplusWatts),
-                    ElapsedWorldHours);
+                if (SurplusWatts <= PowerW.Zero) continue;
+                Group.ApplyReserveDrain(SurplusWatts, ElapsedWorldHours);
                 DrainedBy[(int)Group.Kind] = true;
             }
 
@@ -261,14 +484,20 @@ public sealed class Body
 
             // Muscle damage: downhill-only accrual, load term [D],
             // repeated-bout damp (prior damage reduces further damage).
-            if (Inp.GradePct.Value < Energy.EimdAccrualGradePct.Value)
+            if (Inp.GradePct < Energy.EimdAccrualGradePct)
             {
-                double DeltaEimdPct = Energy.EccRateFrac
-                    * (1.0 + 0.5 * Inp.LoadKg.Value / Energy.MassKg.Value)
-                    * PaceMps * System.Math.Abs(Inp.GradePct.Value) * ElapsedWorldHours.Value
-                    * (1.0 - _state.EimdPct.Value / 200.0);
-                _state.EimdPct = EimdPct.FromRaw(_state.EimdPct.Value + DeltaEimdPct);
-                if (_state.EimdPct.Value > 100.0) _state.EimdPct = EimdPct.Pct(100.0);
+                Fraction LoadRatioFrac = Inp.LoadKg.Kg() / Energy.MassKg.Kg();
+                Fraction DamagedFrac = _state.EimdPct.Frac();
+                Fraction DeltaEimdPct = Fraction.Of(Energy.EccRateFrac)
+                    * (Fraction.One
+                        + Fraction.Of(0.5) * LoadRatioFrac)
+                    * PaceMps.Mps()
+                    * Inp.GradePct.Percent().Abs()
+                    * ElapsedWorldHours.Hours()
+                    * (Fraction.One - DamagedFrac / Fraction.Of(200.0));
+                _state.EimdPct = _state.EimdPct + PctPoints.Points(DeltaEimdPct);
+                if (_state.EimdPct > EimdPct.Pct(100.0))
+                    _state.EimdPct = EimdPct.Pct(100.0);
             }
         }
 
@@ -278,8 +507,9 @@ public sealed class Body
             ElapsedWorldHours);
 
         // Muscle damage decays on the world clock.
-        _state.EimdPct = EimdPct.FromRaw(_state.EimdPct.Value
-            * System.Math.Exp(-ElapsedWorldHours.Value / Energy.EimdTauHours.Value));
+        _state.EimdPct = _state.EimdPct
+            * (Fraction.Zero - ElapsedWorldHours.Hours()
+                / Energy.EimdTauHours.Hours()).Exp();
 
         // Strength: the demand each group's share of the work puts on it, billed
         // through the loss law, then the pools clearing. This runs whether or not
@@ -287,8 +517,8 @@ public sealed class Body
         // has no speed — standing under a load, for instance. With no watts to
         // split by, the demand lands on the class's leading group. Routing the
         // demand is the body's; the dose and the pool clearing are the group's.
-        PowerW[] WattsPerGroupNow = EffortWatts.Value > 0.0
-            ? Energy.WattsPerGroup(EffortWatts, ActClassUsed)
+        PowerW[] WattsPerGroupNow = EffortWatts > PowerW.Zero
+            ? BodyState.SplitWatts(EffortWatts, ActClassUsed)
             : new PowerW[3];
         GroupKind LeadGroup = ActClassUsed switch
         {
@@ -308,15 +538,14 @@ public sealed class Body
                     _ => PerGroup.Trunk,
                 };
             }
-            else if (DemandAskedPct.Value <= 0.0)
+            else if (DemandAskedPct <= DemandPct.Zero)
             {
                 GroupDemandPct = DemandPct.Zero;
             }
-            else if (EffortWatts.Value > 0.0)
+            else if (EffortWatts > PowerW.Zero)
             {
-                GroupDemandPct = MikeSurvival.Model.DemandPct.FromRaw(DemandAskedPct.Value
-                    * WattsPerGroupNow[(int)Group].Value
-                    / EffortWatts.Value);
+                GroupDemandPct = DemandAskedPct
+                    * (WattsPerGroupNow[(int)Group] / EffortWatts);
             }
             else
             {
@@ -345,9 +574,11 @@ public sealed class Body
             ReservePerGroupPct[(int)Group.Kind] = Group.ReservePct;
         }
 
-        ReservePct ReserveMeanPct = ReservePct.FromRaw((ReservePerGroupPct[0].Value
-            + ReservePerGroupPct[1].Value
-            + ReservePerGroupPct[2].Value) / 3.0);
+        Fraction ReserveSumPct = ReservePerGroupPct[0].Percent()
+            + ReservePerGroupPct[1].Percent()
+            + ReservePerGroupPct[2].Percent();
+        ReservePct ReserveMeanPct =
+            ReservePct.Pct(ReserveSumPct / Fraction.Of(3.0));
         bool AnyDrained = DrainedBy[0] || DrainedBy[1]
             || DrainedBy[2];
 
@@ -376,29 +607,37 @@ public sealed class Body
             : State.Arms.Exhausted || State.Arms.PaceCapHeld ? State.Arms
             : State.Trunk.Exhausted || State.Trunk.PaceCapHeld ? State.Trunk
             : State.Legs;
-
-    /// <summary>A jump is a supra-critical-power impulse on the legs'
-    /// tank. Refused when the legs are exhausted, bonked, or when the drop
-    /// would take the legs' usable reserve below the exhaustion threshold —
-    /// usable, so a drained partner can take the jump away while the legs' own
-    /// tank still looks full enough.</summary>
-    public bool Jump()
-    {
-        if (_state.ExhaustedOf(GroupKind.Legs)
-            || _state.Glycogen.Bonked
-            || _state.UsableReservePct(GroupKind.Legs).Value - Energy.JumpDrainPct.Value
-                <= Energy.ExhaustionEntryPct.Value)
-            return false;
-        _state.ReserveLegsPct = ReservePct.FromRaw(_state.ReserveLegsPct.Value - Energy.JumpDrainPct.Value);
-        if (_state.ReserveLegsPct.Value < 0.0) _state.ReserveLegsPct = ReservePct.Pct(0.0);
-        _state.ReserveRefillFastLegsPct = ReservePct.Zero;
-        _state.ReserveRefillSlowLegsPct = ReservePct.Zero;
-        return true;
-    }
 }
 
+/// <summary>What a Perform call produced. Performed or refused: a refused
+/// attempt advances no world time and changes no state, and carries the
+/// plain-words refusal reason; a performed act carries the credited pace —
+/// the pace the caps left, the shell's answer for what the body supported —
+/// and the tick's own read.</summary>
+public sealed record PerformResult(
+    bool Performed,
+    string RefusalReason,
+    SpeedMps CreditedPaceMps,
+    Snapshot? Tick)
+{
+    internal static PerformResult Refused(string Reason)
+        => new(false, Reason, SpeedMps.Zero, null);
+}
+
+/// <summary>The composite status read: the felt lines, the bonk state, the
+/// exhaustion and held-pace-cap flags in plain words, the heaviest one-hand
+/// carry figure, and the capability line.</summary>
+public sealed record BodyStatus(
+    string LegsFelt,
+    string ArmsFelt,
+    string BackFelt,
+    bool Bonked,
+    string Flags,
+    LoadKg HeaviestOneHandCarryKg,
+    string Capability);
+
 /// <summary>One tick's inputs to the energy system.</summary>
-public sealed class SimInputs
+internal sealed class SimInputs
 {
     public SpeedMps SpeedMps { get; set; } = SpeedMps.Zero;
     public GradePct GradePct { get; set; } = GradePct.Pct(0.0);

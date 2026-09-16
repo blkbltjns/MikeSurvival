@@ -77,6 +77,9 @@ public static class Snapshots
 
     private static string ValueText(object Value) => Value switch
     {
+        // The save carries the unit types' own numbers now; the bench prints
+        // them round-trip exact, exactly as it printed raw doubles before.
+        Fraction F => Dbl(F.Value),
         double D => Dbl(D),
         bool B => B ? "true" : "false",
         _ => Value.ToString() ?? "",

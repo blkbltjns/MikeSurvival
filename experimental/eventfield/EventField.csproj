@@ -1,0 +1,22 @@
+<Project Sdk="Microsoft.NET.Sdk">
+
+  <PropertyGroup>
+    <TargetFramework>netstandard2.1</TargetFramework>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <LangVersion>latest</LangVersion>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <Compile Remove="EventField.Units/**/*.cs" />
+    <Compile Remove="EventField.Tests/**/*.cs" />
+    <Compile Remove="EventField.Demo/**/*.cs" />
+    <Compile Remove="EventField.Visual/**/*.cs" />
+    <Compile Remove="godot/**/*.cs" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="EventField.Units\EventField.Units.csproj" />
+  </ItemGroup>
+
+</Project>

@@ -167,7 +167,7 @@ public sealed class Executor
         if (Session.Body.IsRefusedForForce(ActKind.LoadedMarch))
             return Err("the loaded march is refused for force — the legs " +
                 $"are at {Session.Body.StrengthPctOf(GroupKind.Legs).Value:0}%, " +
-                $"it asks {Energy.DemandOf(ActKind.LoadedMarch, GroupKind.Legs).Value:0}.");
+                $"it asks {Demand.Of(ActKind.LoadedMarch, GroupKind.Legs).Value:0}.");
         Intent.TargetSpeedMps = M.Kmh / 3.6;
         Intent.MarchingAct = true;
         return new Report
@@ -221,7 +221,7 @@ public sealed class Executor
                 return Err(Formatted(
                     $"the 20 kg carry — grip at " +
                     $"{Session.Body.StrengthPctOf(GroupKind.Arms).Value:0}, it " +
-                    $"asks {Energy.DemandOf(ActKind.OneHandCarry, GroupKind.Arms).Value:0} " +
+                    $"asks {Demand.Of(ActKind.OneHandCarry, GroupKind.Arms).Value:0} " +
                     "— refused for force."));
             Intent.CarryOn = true;
             return new Report
@@ -250,13 +250,14 @@ public sealed class Executor
     private Report CmdTerrain(SimCommand.Terrain T)
     {
         Session.Intent.Surface = T.Name;
-        (double TerrainFrac, SpeedMps MaxSpeedMps) =
+        (TerrainFrac SurfaceTerrainFrac, SpeedMps MaxSpeedMps) =
             Energy.Surfaces.TryGetValue(T.Name, out var Surface)
-                ? Surface : (1.0, SpeedMps.Create(Meter.Create(6.0), Second.Create(1.0)));
+                ? Surface : (MikeSurvival.Model.TerrainFrac.Frac(1.0),
+                    SpeedMps.Create(Meter.Create(6.0), Second.Create(1.0)));
         return new Report
         {
             Lines = { Formatted(
-                $"terrain {T.Name} — cost ×{TerrainFrac:0.00}, " +
+                $"terrain {T.Name} — cost ×{SurfaceTerrainFrac:0.00}, " +
                 $"pace capped at {MaxSpeedMps.Value * 3.6:0} km/h.") },
         };
     }

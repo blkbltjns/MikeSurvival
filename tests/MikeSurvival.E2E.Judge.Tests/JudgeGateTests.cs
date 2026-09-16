@@ -1,40 +1,92 @@
 namespace MikeSurvival.E2E.Judge.Tests;
 
-/// <summary>The skip gate: which judge env vars are missing decides whether
-/// the judged tests run. The decision is driven here with an injected
-/// lookup, so the process environment is untouched and no credential value
-/// is read out.</summary>
+/// <summary>The skip gate: the keys file's content decides whether the
+/// judged tests run. Parsing, the blank-field rule, and the skip messages
+/// are driven here with injected file text, so the real file system is
+/// untouched and no credential value is read out.</summary>
 public sealed class JudgeGateTests
 {
     [Fact]
-    public void All_three_vars_missing_when_nothing_is_set()
+    public void Key_field_missing_when_the_file_holds_no_entries()
     {
-        var missing = JudgeConfig.MissingEnvVars(_ => null);
-        Assert.Equal(JudgeConfig.EnvVars, missing);
+        var missing = JudgeConfig.MissingKeyFields(
+            JudgeConfig.ParseKeys("# notes\n\nOTHER=x\n"));
+        Assert.Equal([JudgeConfig.ApiKeyField], missing);
     }
 
     [Fact]
-    public void No_vars_missing_when_all_are_set()
+    public void No_fields_missing_when_the_key_is_set()
     {
-        var missing = JudgeConfig.MissingEnvVars(name => name + "-value");
+        var missing = JudgeConfig.MissingKeyFields(JudgeConfig.ParseKeys(
+            "OPENROUTER_API_KEY=sk-or-v1-test\n"));
         Assert.Empty(missing);
     }
 
     [Fact]
-    public void Blank_value_counts_as_missing()
+    public void Blank_key_counts_as_missing()
     {
-        var missing = JudgeConfig.MissingEnvVars(name =>
-            name == JudgeConfig.ApiKeyVar ? "  " : name + "-value");
-        Assert.Equal([JudgeConfig.ApiKeyVar], missing);
+        var missing = JudgeConfig.MissingKeyFields(
+            JudgeConfig.ParseKeys("OPENROUTER_API_KEY=  \n"));
+        Assert.Equal([JudgeConfig.ApiKeyField], missing);
     }
 
     [Fact]
-    public void Skip_message_names_the_vars_only()
+    public void Quoted_key_is_stripped()
     {
-        string message = JudgeConfig.SkipMessage(JudgeConfig.EnvVars);
-        Assert.Equal(
-            "LLM judge skipped — set MIKESURVIVAL_JUDGE_BASEURL, " +
-            "MIKESURVIVAL_JUDGE_APIKEY, MIKESURVIVAL_JUDGE_MODEL.", message);
+        var config = JudgeConfig.FromKeysText(
+            "OPENROUTER_API_KEY=\"sk-or-v1-test\"\n");
+        Assert.Equal("sk-or-v1-test", config.ApiKey);
+    }
+
+    [Fact]
+    public void Comments_blanks_and_other_fields_are_skipped()
+    {
+        var config = JudgeConfig.FromKeysText(
+            "# comment\n\nOTHER=x\nOPENROUTER_API_KEY = sk-or-v1-test\n");
+        Assert.Equal("sk-or-v1-test", config.ApiKey);
+    }
+
+    [Fact]
+    public void FromKeysText_builds_the_fixed_endpoint_and_model()
+    {
+        var config = JudgeConfig.FromKeysText(
+            "OPENROUTER_API_KEY=sk-or-v1-test\n");
+        Assert.Equal(JudgeConfig.DefaultBaseUrl, config.BaseUrl);
+        Assert.Equal(JudgeConfig.JudgeModel, config.Model);
+    }
+
+    [Fact]
+    public void Key_missing_throws_naming_field_and_file_not_value()
+    {
+        var error = Assert.Throws<InvalidOperationException>(
+            () => JudgeConfig.FromKeysText("OPENROUTER_API_KEY=\n"));
+        Assert.Contains(JudgeConfig.ApiKeyField, error.Message);
+        Assert.Contains(JudgeConfig.KeysFilePath, error.Message);
+        Assert.DoesNotContain("sk-or", error.Message);
+    }
+
+    [Fact]
+    public void File_absent_skips_naming_the_file()
+    {
+        string message = JudgeConfig.MissingReason(null)!;
+        Assert.Contains(JudgeConfig.KeysFilePath, message);
+        Assert.DoesNotContain("\n", message);
+    }
+
+    [Fact]
+    public void Usable_key_passes_the_gate()
+    {
+        Assert.Null(JudgeConfig.MissingReason(
+            "OPENROUTER_API_KEY=sk-or-v1-test\n"));
+    }
+
+    [Fact]
+    public void Blank_key_skips_naming_the_field_and_file()
+    {
+        string message =
+            JudgeConfig.MissingReason("OPENROUTER_API_KEY=  \n")!;
+        Assert.Contains(JudgeConfig.ApiKeyField, message);
+        Assert.Contains(JudgeConfig.KeysFilePath, message);
         Assert.DoesNotContain("\n", message);
     }
 }

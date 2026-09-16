@@ -32,6 +32,9 @@ packages/
 # Harness output: rendered diaries, judge verdicts, verdict log
 artifacts/
 
+# API keys — never commit
+secrets/
+
 # OS files
 .DS_Store
 Thumbs.db

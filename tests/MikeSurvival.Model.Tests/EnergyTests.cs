@@ -7,12 +7,16 @@ namespace MikeSurvival.Model.Tests;
 /// first-principles identities of the published equations and from the
 /// design's recorded reference results. The
 /// suite checks every change to the model.</summary>
-public static class Scenarios
+/// <summary>Tests for the energy system. Anchors come from
+/// first-principles identities of the published equations and from the
+/// design's recorded reference results. The
+/// suite checks every change to the model.</summary>
+internal static class Scenarios
 {
-    public static Func<double, WorldClock, SimInputs> Rest()
+    internal static Func<double, WorldClock, SimInputs> Rest()
         => (Secelapsed, worldClock) => new SimInputs();
 
-    public static Func<double, WorldClock, SimInputs> Walking(
+    internal static Func<double, WorldClock, SimInputs> Walking(
         double PaceMps, double Pctgrade = 0.0, double Kgload = 0.0,
         string surface = "grass")
         => (Secelapsed, worldClock) => new SimInputs
@@ -23,7 +27,7 @@ public static class Scenarios
             Surface = surface,
         };
 
-    public static Func<double, WorldClock, SimInputs> Sprinting()
+    internal static Func<double, WorldClock, SimInputs> Sprinting()
         => (Secelapsed, worldClock) => new SimInputs
         {
             SpeedMps = TestValues.Mps(4.5),
@@ -44,15 +48,15 @@ public class LocomotionTests
     [Fact]
     public void Circadian()
     {
-        Assert.InRange(Energy.Circadian(TodHours.Hours(17.0)), 1.05 - 0.001, 1.05 + 0.001);
-        Assert.InRange(Energy.Circadian(TodHours.Hours(5.0)), 0.95 - 0.001, 0.95 + 0.001);
+        Assert.InRange(BodyRhythm.Factor(TodHours.Hours(17.0)).Value, 1.05 - 0.001, 1.05 + 0.001);
+        Assert.InRange(BodyRhythm.Factor(TodHours.Hours(5.0)).Value, 0.95 - 0.001, 0.95 + 0.001);
     }
 
     [Fact]
     public void PandolfAnchor()
     {
         // Level walk, 1.3 m/s, 80 kg unloaded: ~323 W (Pandolf at this pace).
-        Assert.InRange(Energy.PandolfW(MassKg.From(Kilogram.Create(80.0)),
+        Assert.InRange(Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
                 TestValues.Kg(0.0), TestValues.Mps(1.3), GradePct.Pct(0.0)).Value,
             322.8 - 0.5, 322.8 + 0.5);
     }
@@ -65,24 +69,24 @@ public class LocomotionTests
         // envelope (paper data 0.2-1.0 m/s with 32-50 kg loads; commonly
         // quoted to ~1.67 m/s, 40 kg, grades 0-10%), so this pins the
         // crossover's shape, not a validated prediction.
-        double Wattswalk = Energy.PandolfW(MassKg.From(Kilogram.Create(80.0)),
+        double Wattswalk = Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(0.0), TestValues.Mps(2.4), GradePct.Pct(0.0)).Value;
-        double Wattsrun = Energy.RunW(MassKg.From(Kilogram.Create(80.0)),
+        double Wattsrun = Gait.RunW(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(0.0), TestValues.Mps(2.4), GradePct.Pct(0.0)).Value;
         Assert.InRange(Wattsrun, Wattswalk - 1.0, Wattswalk + 1.0);
         // At the envelope's edge — the 1.8 m/s march — the walk curve is
         // still the cheaper.
-        Assert.True(Energy.PandolfW(MassKg.From(Kilogram.Create(80.0)),
+        Assert.True(Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
                 TestValues.Kg(0.0), TestValues.Mps(1.8), GradePct.Pct(0.0)).Value
-            < Energy.RunW(MassKg.From(Kilogram.Create(80.0)),
+            < Gait.RunW(MassKg.From(Kilogram.Create(80.0)),
                 TestValues.Kg(0.0), TestValues.Mps(1.8), GradePct.Pct(0.0)).Value);
     }
 
     [Fact]
     public void RestFloor()
     {
-        double wattsRest = Energy.EffortW(MassKg.From(Kilogram.Create(80.0)),
-            TestValues.Kg(0.0), TestValues.Mps(0.0), GradePct.Pct(0.0), 1.0,
+        double wattsRest = BodyState.EffortW(MassKg.From(Kilogram.Create(80.0)),
+            TestValues.Kg(0.0), TestValues.Mps(0.0), GradePct.Pct(0.0), TerrainFrac.Frac(1.0),
             EimdPct.Pct(0.0)).Value;
         Assert.InRange(wattsRest, Energy.RestWatts.Value - 0.001,
             Energy.RestWatts.Value + 0.001);
@@ -97,7 +101,7 @@ public class LocomotionTests
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(5.0, surface: "forest"), 1.0);
         var (TerrainFrac, MpsmaxSpeed) = Energy.Surfaces["forest"];
-        PowerW wattsExpected = Energy.LocomotionWatts(MassKg.From(Kilogram.Create(80.0)),
+        PowerW wattsExpected = Gait.CostW(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(0.0), MpsmaxSpeed,
             GradePct.Pct(0.0), TerrainFrac: TerrainFrac);
         Assert.InRange(MpsmaxSpeed.Value, 4.5 - 0.001, 4.5 + 0.001);
@@ -114,20 +118,20 @@ public class LocomotionTests
         // term; the standing term and the load term are terrain-independent.
         // At 1.3 m/s unloaded the movement term is 1.5*80*1.3^2 = 202.8 W, so
         // doubling the terrain factor must add 202.8 W and nothing else.
-        double wattsFlat = Energy.PandolfW(MassKg.From(Kilogram.Create(80.0)),
+        double wattsFlat = Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(0.0), TestValues.Mps(1.3), GradePct.Pct(0.0)).Value;
-        double wattsRough = Energy.PandolfW(MassKg.From(Kilogram.Create(80.0)),
+        double wattsRough = Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(0.0), TestValues.Mps(1.3), GradePct.Pct(0.0),
-            TerrainFrac: 2.0).Value;
+            TerrainFrac: TerrainFrac.Frac(2.0)).Value;
         double wattsMovement = 80.0 * 1.5 * 1.3 * 1.3;
         Assert.InRange(wattsRough - wattsFlat,
             wattsMovement - 0.001, wattsMovement + 0.001);
 
         // With load, the load term counts once, not scaled: at speed 0
         // the whole cost is standing plus load, and terrain cannot touch it.
-        double wattsStill = Energy.PandolfW(MassKg.From(Kilogram.Create(80.0)),
+        double wattsStill = Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(20.0), TestValues.Mps(0.0), GradePct.Pct(0.0),
-            TerrainFrac: 2.5).Value;
+            TerrainFrac: TerrainFrac.Frac(2.5)).Value;
         double wattsStandingLoad = 1.5 * 80.0 + 2.0 * 100.0 * 0.0625;
         Assert.InRange(wattsStill,
             wattsStandingLoad - 0.001, wattsStandingLoad + 0.001);
@@ -138,7 +142,7 @@ public class LocomotionTests
     {
         // 8.0-MET ladder climb at reference body: ~780 W (8.0 METs x 3.5
         // ml/kg/min x 20.9 kJ/L through the watts conversion).
-        Assert.InRange(Energy.LadderW(MassKg.From(Kilogram.Create(80.0)),
+        Assert.InRange(Gait.LadderW(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(0.0)).Value, 780.3 - 1.0, 780.3 + 1.0);
     }
 
@@ -148,15 +152,15 @@ public class LocomotionTests
         // The cap is solved against the named group's line, so it brackets
         // that line divided by the group's share of the effort.
         double legsLineWatts = Energy.GroupLineWatts[GroupKind.Legs].Value;
-        SpeedMps SpeedMps = Energy.SpeedSustainableMps(TestValues.Kg(0.0),
-            GradePct.Pct(0.0), EimdPct.Pct(0.0), 1.0,
+        SpeedMps SpeedMps = BodyState.SustainablePaceMps(TestValues.Kg(0.0),
+            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFrac.Frac(1.0),
             Energy.GroupLineWatts[GroupKind.Legs], GroupKind.Legs);
-        Assert.True(0.85 * Energy.UsedW(TestValues.Kg(0.0), SpeedMps,
-                GradePct.Pct(0.0), EimdPct.Pct(0.0), 1.0).Value
+        Assert.True(0.85 * Gait.UsedW(TestValues.Kg(0.0), SpeedMps,
+                GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFrac.Frac(1.0)).Value
             <= legsLineWatts + 1e-6);
-        Assert.True(0.85 * Energy.UsedW(TestValues.Kg(0.0),
+        Assert.True(0.85 * Gait.UsedW(TestValues.Kg(0.0),
                 TestValues.Mps(SpeedMps.Value + 0.01), GradePct.Pct(0.0),
-                EimdPct.Pct(0.0), 1.0).Value
+                EimdPct.Pct(0.0), TerrainFrac.Frac(1.0)).Value
             > legsLineWatts);
     }
 }
@@ -305,7 +309,7 @@ public class ReserveTests
         var worldClock = new WorldClock(TodHours.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(3.0), 10.0);
-        PowerW wattsExpected = Energy.PandolfW(MassKg.From(Kilogram.Create(80.0)),
+        PowerW wattsExpected = Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(0.0),
             TestValues.Mps(3.0 * Energy.ShuffleFrac), GradePct.Pct(0.0));
         Assert.InRange(samples[0].Snap.EffortWatts.Value,
@@ -342,9 +346,9 @@ public class ReserveTests
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(1.3, surface: "tarmac"), 1.0);
         Assert.InRange(samples[0].Snap.EffortWatts.Value,
-            Energy.PandolfW(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(0.0),
+            Gait.WalkW(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(0.0),
                 TestValues.Mps(1.3), GradePct.Pct(0.0)).Value - 0.5,
-            Energy.PandolfW(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(0.0),
+            Gait.WalkW(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(0.0),
                 TestValues.Mps(1.3), GradePct.Pct(0.0)).Value + 0.5);
     }
 
@@ -354,7 +358,7 @@ public class ReserveTests
         // The default hour (11:00) has circadian factor exactly 1.0: an
         // unstamped tick reads critical power at the fresh anchor with no
         // bias.
-        Assert.InRange(Energy.Circadian(TodHours.Hours(11.0)), 1.0 - 1e-9, 1.0 + 1e-9);
+        Assert.InRange(BodyRhythm.Factor(TodHours.Hours(11.0)).Value, 1.0 - 1e-9, 1.0 + 1e-9);
         var bodyState = new BodyState();
         var inp = new SimInputs { SpeedMps = TestValues.Mps(1.3) }; // TodHours left unstamped
         var snap = new Body(bodyState).TakeStep(inp, TestValues.StepHours(0.1 / 3600.0));
@@ -372,20 +376,20 @@ public class ReserveTests
             ReserveArmsPct = ReservePct.Pct(50.0),
         };
         var body = new Body(bodyState);
-        Assert.True(body.Jump());
+        Assert.True(TestValues.Jump(body).Performed);
         Assert.InRange(bodyState.ReserveLegsPct.Value, 45.0 - 0.001, 45.0 + 0.001);
         // The jump draws on the legs only.
         Assert.InRange(bodyState.ReserveArmsPct.Value, 50.0 - 0.001, 50.0 + 0.001);
         // A jump that would cross the exhaustion threshold is refused.
         bodyState.ReserveLegsPct = ReservePct.Pct(5.0);
-        Assert.False(body.Jump());
+        Assert.False(TestValues.Jump(body).Performed);
         // Legs exhausted or bonked: refused.
         bodyState.ReserveLegsPct = ReservePct.Pct(50.0);
         bodyState.ExhaustedLegs = true;
-        Assert.False(body.Jump());
+        Assert.False(TestValues.Jump(body).Performed);
         bodyState.ExhaustedLegs = false;
         bodyState.GlycogenStorePct = GlycogenPct.Pct(10.0);
-        Assert.False(body.Jump());
+        Assert.False(TestValues.Jump(body).Performed);
     }
 }
 
@@ -575,7 +579,9 @@ public class PersistenceTests
         var saved = bodyState.ToDictionary();
         Assert.True(saved.ContainsKey("GlycogenStorePct"));
         Assert.True(saved.ContainsKey("EimdPct"));
-        Assert.Equal(72.3, System.Convert.ToDouble(saved["GlycogenStorePct"]), 6);
-        Assert.Equal(6.5, System.Convert.ToDouble(saved["EimdPct"]), 6);
+        // The save carries the types' own figures, so the reader takes the
+        // figure back off the type rather than a raw number.
+        Assert.Equal(72.3, ((Fraction)saved["GlycogenStorePct"]).Value, 6);
+        Assert.Equal(6.5, ((Fraction)saved["EimdPct"]).Value, 6);
     }
 }

@@ -31,8 +31,6 @@ namespace MikeSurvival.Model;
 /// exists (percents, masses, powers, energies, durations); the derivation
 /// coefficients with no quantity type — exponents, METs, kcal per gram,
 /// intensity fractions, the interpolation tables — stay raw, cited here.
-/// Formula bodies read state through .Value and keep their arithmetic
-/// sequences verbatim, so results are bit-identical to the untyped form.
 /// </summary>
 public static class Energy
 {
@@ -83,9 +81,9 @@ public static class Energy
     /// whatever its size in joules.</summary>
     public static readonly System.Collections.Generic.Dictionary<GroupKind, EnergyJ> TankJ = new()
     {
-        [GroupKind.Legs] = EnergyJ.FromRaw(13000.0),
-        [GroupKind.Arms] = EnergyJ.FromRaw(5000.0),
-        [GroupKind.Trunk] = EnergyJ.FromRaw(2000.0),
+        [GroupKind.Legs] = EnergyJ.J(Fraction.Of(13000.0)),
+        [GroupKind.Arms] = EnergyJ.J(Fraction.Of(5000.0)),
+        [GroupKind.Trunk] = EnergyJ.J(Fraction.Of(2000.0)),
     };
 
     /// <summary>[D] Each group's sustainable line: effort above it drains that
@@ -102,10 +100,10 @@ public static class Energy
     /// band. Trunk is a design constant for the postural stabilizers.</summary>
     public static readonly System.Collections.Generic.Dictionary<GroupKind, PowerW> GroupLineWatts = new()
     {
-        [GroupKind.Legs] = PowerW.FromRaw(0.70 * MassKg.Value * Vo2maxMlPerKgMin * 0.001 * 20.9
-            * (1000.0 / 60.0)),
-        [GroupKind.Arms] = PowerW.FromRaw(100.0),
-        [GroupKind.Trunk] = PowerW.FromRaw(210.0),
+        [GroupKind.Legs] = PowerW.W(Fraction.Of(0.70) * MassKg.Kg() * Fraction.Of(Vo2maxMlPerKgMin)
+            * Fraction.Of(0.001) * Fraction.Of(20.9) * Fraction.Of(1000.0 / 60.0)),
+        [GroupKind.Arms] = PowerW.W(Fraction.Of(100.0)),
+        [GroupKind.Trunk] = PowerW.W(Fraction.Of(210.0)),
     };
 
     /// <summary>[D] How an act's metabolic watts split across the groups, by
@@ -189,138 +187,11 @@ public static class Energy
     /// factor.</summary>
     public const double GaitCycleFrac = 0.40;
 
-    /// <summary>The force demand of a named act on one group, as a percent of
-    /// fresh max.</summary>
-    public static DemandPct DemandPctFor(ActClass ActType, DemandKind Kind,
-        GroupKind Group = GroupKind.Legs)
-    {
-        var (LegsPct, ArmsPct, TrunkPct) = DemandPct[Kind];
-        return Group switch
-        {
-            GroupKind.Legs => LegsPct,
-            GroupKind.Arms => ArmsPct,
-            _ => TrunkPct,
-        };
-    }
-
-    /// <summary>Whether an act's demand is a per-cycle peak, which bills at
-    /// <see cref="GaitCycleFrac"/> of itself, or a sustained load, which bills
-    /// its level outright. An act qualifies only when the table's figure is the
-    /// peak of one cycle the act repeats: a carry is a step under load, so the
-    /// step is what is billed. A march or a load carried on the back is the same
-    /// load held for hours, not one cycle of it, and bills in full — otherwise
-    /// four hours of marching with a pack would bill less than the floor and
-    /// cost the legs and the trunk nothing at all.</summary>
-    public static bool IsGaitClass(ActKind Act) => Act switch
-    {
-        ActKind.LoadedMarch => false,
-        ActKind.LoadedCarriage => false,
-        ActKind.Strike => false,
-        _ => true,
-    };
-
-    /// <summary>The demand the loss law actually bills for an act: the table's
-    /// value for a sustained hold, and the cycle fraction of it for a
-    /// gait-class cycle.</summary>
-    public static DemandPct BilledDemandPct(ActKind Act, GroupKind Group,
-        GradePct GradePct = default)
-        => MikeSurvival.Model.DemandPct.FromRaw(DemandOf(Act, Group, GradePct).Value
-            * (IsGaitClass(Act) ? GaitCycleFrac : 1.0));
-
     // --- the real acts, mapped
 
     /// <summary>[D] The gradient past which walking is billed as steep ground rather
     /// than flat. Below it a rise is the same work as the flat.</summary>
     public static readonly GradePct SteepGroundPct = GradePct.Pct(10.0);
-
-    /// <summary>Which act class an act's metabolic watts split by.</summary>
-    public static ActClass ActClassFor(ActKind Act) => Act switch
-    {
-        ActKind.Walk => ActClass.Locomotion,
-        ActKind.Run => ActClass.Locomotion,
-        ActKind.LoadedMarch => ActClass.Locomotion,
-        ActKind.LadderClimb => ActClass.Locomotion,
-        ActKind.PushCart => ActClass.Hauling,
-        ActKind.LoadedCarriage => ActClass.Hauling,
-        ActKind.OneHandCarry => ActClass.HandCarry,
-        ActKind.FarmersCarry => ActClass.HandCarry,
-        ActKind.Strike => ActClass.Combat,
-        _ => ActClass.Combat,
-    };
-
-    /// <summary>The design's demand kind behind an act, per group. The strike is
-    /// three rows in the design's table — legs 50, trunk 50, arms 60 — because a
-    /// strike recruits the whole kinetic chain, so it is answered per group
-    /// rather than by one row.</summary>
-    public static DemandKind DemandKindFor(ActKind Act, GroupKind Group,
-        bool SteepGround = false)
-        => Act switch
-        {
-            ActKind.Walk => SteepGround
-                ? DemandKind.SteepGrade15Pct : DemandKind.LevelWalk,
-            ActKind.Run => DemandKind.SteepGrade15Pct,
-            ActKind.LoadedMarch => DemandKind.LoadedMarch25Kg,
-            ActKind.LadderClimb => DemandKind.LadderUp,
-            ActKind.PushCart => DemandKind.PushCart23Kg,
-            ActKind.OneHandCarry => DemandKind.OneHandCarry20Kg,
-            ActKind.FarmersCarry => DemandKind.FarmersCarry25Kg,
-            ActKind.LoadedCarriage => DemandKind.LoadedCarriage,
-            ActKind.Strike => Group switch
-            {
-                GroupKind.Arms => DemandKind.CombatStrikeArms,
-                GroupKind.Trunk => DemandKind.CombatStrike,
-                _ => DemandKind.CombatStrike,
-            },
-            _ => Group switch
-            {
-                GroupKind.Arms => DemandKind.CombatStrikeArms,
-                _ => DemandKind.CombatStrike,
-            },
-        };
-
-    /// <summary>The force an act demands of one group. The gradient is an input
-    /// because walking is one act whatever the ground under it, and climbing is
-    /// not flat strolling: past <see cref="SteepGroundPct"/> a walk bills the
-    /// steep-ground row instead of the level one, uphill or down.</summary>
-    public static DemandPct DemandOf(ActKind Act, GroupKind Group,
-        GradePct GradePct = default)
-        => DemandPctFor(ActClassFor(Act),
-            DemandKindFor(Act, Group,
-                System.Math.Abs(GradePct.Value) >= SteepGroundPct.Value),
-            Group);
-
-    /// <summary>The group an act's demand is checked against: the one that
-    /// carries it. A strike is checked on the arms, a cart on the arms, a
-    /// carried load on the trunk, and everything moved on foot on the legs.</summary>
-    public static GroupKind LeadGroupFor(ActKind Act) => Act switch
-    {
-        ActKind.PushCart => GroupKind.Arms,
-        ActKind.OneHandCarry => GroupKind.Arms,
-        ActKind.FarmersCarry => GroupKind.Arms,
-        ActKind.LoadedCarriage => GroupKind.Trunk,
-        ActKind.Strike => GroupKind.Arms,
-        _ => GroupKind.Legs,
-    };
-
-    /// <summary>The metabolic effort an act bills, from the inputs that drive
-    /// it: the two-curve locomotion model for anything moved on foot, the
-    /// published ladder rate for a climb, and the combat intensity for a
-    /// fight.</summary>
-    public static PowerW EffortWFor(ActKind Act, SimInputs Inp, BodyState State)
-    {
-        if (Act == ActKind.LadderClimb || Inp.SpeedVerticalMps.Value > 0.05)
-            return LadderW(MassKg, Inp.LoadKg);
-        if (Act == ActKind.Strike || Inp.Combat)
-            return PowerW.FromRaw(Vo2maxWatts.Value * CombatIntensityFrac);
-        (double TerrainFrac, SpeedMps MaxSpeedMps) =
-            Surfaces.TryGetValue(Inp.Surface, out var Surface)
-                ? Surface : (1.0, SpeedMps.FromRaw(6.0));
-        double SpeedNowMps = Inp.SpeedMps.Value;
-        if (SpeedNowMps > MaxSpeedMps.Value) SpeedNowMps = MaxSpeedMps.Value;
-        PowerW Watts = LocomotionWatts(MassKg, Inp.LoadKg, SpeedMps.FromRaw(SpeedNowMps),
-            Inp.GradePct, 1.0, State.EimdPct, TerrainFrac);
-        return Watts.Value < RestWatts.Value ? RestWatts : Watts;
-    }
 
     /// <summary>The acts whose availability is worth reporting to the diary, in
     /// the order they are named.</summary>
@@ -333,71 +204,6 @@ public static class Energy
         (ActKind.LadderClimb, "ladder climb"),
         (ActKind.Strike, "strike"),
     };
-
-    /// <summary>The slow yield of the loss law. At and above the floor it is the
-    /// superlinear curve 1200 x ((demand - 12)/88)^2.12, which puts the march at
-    /// demand 20 on about 7.7 points an hour and maximal effort on 1200. Below the
-    /// floor that curve has nothing to say, because its own zero is at the floor,
-    /// so the yield carries on down from the floor at a modest straight-line rate.
-    /// Nothing is discarded anywhere: light work is cheap, never free, and a small
-    /// cost always accumulates.
-    ///
-    /// An earlier version charged nothing at or below 12, which made four hours of
-    /// marching with a pack cost the legs and the trunk nothing at all. The accrual
-    /// premium is applied separately.</summary>
-    public static double StrengthYieldPctPerHour(DemandPct DemandPct)
-    {
-        if (DemandPct.Value <= 0.0) return 0.0;
-        if (DemandPct.Value < StrengthFloorPct.Value)
-            return StrengthLightSlopePctPerHour * DemandPct.Value;
-        double Ratio = (DemandPct.Value - StrengthFloorPct.Value)
-            / (100.0 - StrengthFloorPct.Value);
-        // The small rate at the floor keeps the join with the straight line below
-        // it from stepping backwards, and is far too small to matter above it.
-        return StrengthYieldFloorPctPerHour
-            + StrengthYieldAtMax * System.Math.Pow(Ratio, StrengthYieldExponent);
-    }
-
-    /// <summary>The accrual premium: 1 + 2.5 x (demand/100)^2, which is 1.1 at
-    /// the march and 3.5 at maximal effort.</summary>
-    public static double StrengthAccrualFactor(DemandPct DemandPct)
-        => 1.0 + StrengthPremiumScale
-            * (DemandPct.Value / 100.0) * (DemandPct.Value / 100.0);
-
-    /// <summary>The loss an hour of this demand costs, premium included. The
-    /// design targets are stated in this figure: about 7.7 points an hour at
-    /// the march (8.5 with the premium) and 1200 at maximal effort. Both
-    /// targets are the model's, not measurements. A function of the demand
-    /// alone: the group that earns it applies it.</summary>
-    public static double StrengthLossPctPerHour(DemandPct DemandPct)
-    {
-        double Yield = StrengthYieldPctPerHour(DemandPct);
-        double Factor = StrengthAccrualFactor(DemandPct);
-        double Discrete = DemandPct.Value >= StrengthDiscreteDemandPct.Value
-            ? StrengthDiscreteMultiplier : 1.0;
-        return Yield * Factor * Discrete;
-    }
-
-    /// <summary>Seconds a held target lasts, from the endurance rule. The
-    /// demand is a percent of current capacity. Below the floor the rule does
-    /// not run and the hold has no limit.</summary>
-    public static WorldSeconds EnduranceSec(RelativeDemandPct DemandPctOfCapacity)
-    {
-        double X = DemandPctOfCapacity.Value / 100.0;
-        if (X <= EnduranceFloorFrac.Value) return WorldSeconds.FromRaw(double.PositiveInfinity);
-        return WorldSeconds.FromRaw(EnduranceScaleSec.Value * System.Math.Pow(
-            EnduranceSpan / (X - EnduranceFloorFrac.Value), EnduranceExponent));
-    }
-
-    /// <summary>The same rule read against what the group can do now: a demand
-    /// of 50 on a group at half strength is a maximal hold.</summary>
-    public static WorldSeconds EnduranceSecFor(BodyState State, GroupKind Group,
-        DemandPct DemandPct)
-    {
-        double CurrentPct = State.StrengthPctOf(Group).Value;
-        if (CurrentPct <= 0.0) return WorldSeconds.FromRaw(0.0);
-        return EnduranceSec(RelativeDemandPct.FromRaw(100.0 * DemandPct.Value / CurrentPct));
-    }
 
     /// <summary>[D] How much of the penalty one drained group applies to the
     /// others, before its mass scaling. 0.38 is the model's setting, not a
@@ -417,7 +223,7 @@ public static class Energy
     };
 
     /// <summary>[D] Countdown from the last trigger, in minutes.</summary>
-    public static readonly WorldMinutes CouplingDecayMin = WorldMinutes.FromRaw(15.0);
+    public static readonly WorldMinutes CouplingDecayMin = WorldMinutes.Minutes(Fraction.Of(15.0));
     /// <summary>[D] A further drained group adds half its own penalty.</summary>
     public const double CouplingAdditionalFrac = 0.5;
     /// <summary>[D] Ceiling on the total penalty.</summary>
@@ -538,7 +344,7 @@ public static class Energy
     /// without dietary carbohydrate about 0.5 mmol/kg/h, near 0.8%/h
     /// (Casey et al. 2000, PMID 10644538). All measured rates are awake and
     /// actively fed; sleep-state resynthesis is unmeasured, and the
-    /// substrate gate (FuelFactor) makes refueling conditional on food
+    /// substrate gate (BodyState.FuelFactor) makes refueling conditional on food
     /// availability.</summary>
     public const double SleepGlycogenPctPerHour = 7.0;
 
@@ -550,7 +356,7 @@ public static class Energy
     /// across 37 studies (Bontemps et al. 2020, Sports Med 50(12):2083-2110,
     /// PMC7674385). Reported recovery courses are multiphasic; the single
     /// tau is the model's simplification.</summary>
-    public static readonly WorldHours EimdTauHours = WorldHours.FromRaw(32.0);
+    public static readonly WorldHours EimdTauHours = WorldHours.Hours(Fraction.Of(32.0));
     /// <summary>[D] downhill accrual rate, chosen. Downhill-only accrual
     /// matches the measured markers: at matched 60% VO2max, creatine kinase
     /// is unchanged after uphill walking and +207% at 24 h after downhill
@@ -626,248 +432,40 @@ public static class Energy
     /// 2016) and needs coactivation above the minimum-energy level (Koo
     /// 2023) — so ice is a chosen 1.20 penalty, never cheaper than grass.
     /// Speed caps are chosen.</summary>
-    public static readonly System.Collections.Generic.Dictionary<string, (double TerrainFrac, SpeedMps MaxSpeedMps)>
+    public static readonly System.Collections.Generic.Dictionary<string, (TerrainFrac TerrainFrac, SpeedMps MaxMps)>
         Surfaces = new()
         {
-            ["grass"] = (1.00, SpeedMps.FromRaw(5.6)),
-            ["dirt"] = (1.00, SpeedMps.FromRaw(5.6)),
-            ["rock"] = (1.10, SpeedMps.FromRaw(5.8)),
-            ["stone"] = (1.10, SpeedMps.FromRaw(5.8)),
-            ["gravel"] = (1.06, SpeedMps.FromRaw(5.4)),
-            ["forest"] = (1.22, SpeedMps.FromRaw(4.5)),
-            ["snow"] = (2.50, SpeedMps.FromRaw(5.3)),
-            ["ice"] = (1.20, SpeedMps.FromRaw(5.8)),
-            ["sand"] = (1.91, SpeedMps.FromRaw(5.2)),
-            ["mud"] = (1.64, SpeedMps.FromRaw(4.8)),
+            // A road costs what neutral ground costs and caps nothing a person
+            // reaches; it is also the fallback an unknown name reads.
+            ["road"] = (TerrainFrac.Frac(1.00), SpeedMps.Mps(Fraction.Of(6.0))),
+            ["grass"] = (TerrainFrac.Frac(1.00), SpeedMps.Mps(Fraction.Of(5.6))),
+            ["dirt"] = (TerrainFrac.Frac(1.00), SpeedMps.Mps(Fraction.Of(5.6))),
+            ["rock"] = (TerrainFrac.Frac(1.10), SpeedMps.Mps(Fraction.Of(5.8))),
+            ["stone"] = (TerrainFrac.Frac(1.10), SpeedMps.Mps(Fraction.Of(5.8))),
+            ["gravel"] = (TerrainFrac.Frac(1.06), SpeedMps.Mps(Fraction.Of(5.4))),
+            ["forest"] = (TerrainFrac.Frac(1.22), SpeedMps.Mps(Fraction.Of(4.5))),
+            ["snow"] = (TerrainFrac.Frac(2.50), SpeedMps.Mps(Fraction.Of(5.3))),
+            ["ice"] = (TerrainFrac.Frac(1.20), SpeedMps.Mps(Fraction.Of(5.8))),
+            ["sand"] = (TerrainFrac.Frac(1.91), SpeedMps.Mps(Fraction.Of(5.2))),
+            ["mud"] = (TerrainFrac.Frac(1.64), SpeedMps.Mps(Fraction.Of(4.8))),
         };
 
     /// <summary>Gross watts from VO2: L/min O2 x 20.9 kJ/L, in watts.</summary>
-    public static double WattsFromVo2(double Vo2maxValue, double MassKgBody)
-        => MassKgBody * Vo2maxValue * 0.001 * 20.9 * (1000.0 / 60.0);
+    public static PowerW WattsFromVo2(Fraction Vo2maxValue, MassKg MassKgBody)
+        => PowerW.W(MassKgBody.Kg() * Vo2maxValue * Fraction.Of(0.001) * Fraction.Of(20.9)
+            * Fraction.Of(1000.0 / 60.0));
 
     // Multiplication order is deliberate; reordering shifts floating-point results.
     public static readonly PowerW Vo2maxWatts =
-        PowerW.FromRaw(WattsFromVo2(Vo2maxMlPerKgMin, MassKg.Value));
+        WattsFromVo2(Fraction.Of(Vo2maxMlPerKgMin), MassKg);
     /// <summary>[D] Critical power at full freshness, 0.70 of aerobic max —
     /// the model's estimate inside the published 60-80% band, not a
     /// fraction from a paper. The concept is verified: critical power is
     /// the heavy/severe boundary, with W' spent above it (Poole et al. 2016,
     /// Med Sci Sports Exerc 48(11):2320-34, PMID 27031742).</summary>
     public static readonly PowerW CriticalPowerFreshWatts =
-        PowerW.FromRaw(0.70 * MassKg.Value * Vo2maxMlPerKgMin * 0.001 * 20.9 * (1000.0 / 60.0));
-    public static readonly PowerW RestWatts = PowerW.FromRaw(RestIntensityFrac * Vo2maxWatts.Value);
+        PowerW.W(Fraction.Of(0.70) * MassKg.Kg() * Fraction.Of(Vo2maxMlPerKgMin)
+            * Fraction.Of(0.001) * Fraction.Of(20.9) * Fraction.Of(1000.0 / 60.0));
+    public static readonly PowerW RestWatts = PowerW.W(Fraction.Of(RestIntensityFrac) * Vo2maxWatts.W());
 
-    /// <summary>Clamped piecewise-linear lookup over (x0, y0, x1, y1, ...).</summary>
-    public static double PiecewiseLinear(double[] table, double xInput)
-    {
-        double x0 = table[0], y0 = table[1];
-        double xn = table[table.Length - 2], yn = table[table.Length - 1];
-        if (xInput <= x0) return y0;
-        if (xInput >= xn) return yn;
-        for (int i = 0; i <= table.Length - 4; i += 2)
-        {
-            double a = table[i], ya = table[i + 1];
-            double b = table[i + 2], yb = table[i + 3];
-            if (xInput <= b) return ya + (yb - ya) * (xInput - a) / (b - a);
-        }
-        return yn;
-    }
-
-    /// <summary>An act's metabolic watts split across the three groups by its
-    /// activity type. The shares always add back to the whole effort.</summary>
-    public static PowerW[] WattsPerGroup(PowerW WattsTotal, ActClass ActClass)
-    {
-        var (LegsFrac, ArmsFrac, TrunkFrac) = AllocationFrac[ActClass];
-        return new[]
-        {
-            PowerW.FromRaw(WattsTotal.Value * LegsFrac),
-            PowerW.FromRaw(WattsTotal.Value * ArmsFrac),
-            PowerW.FromRaw(WattsTotal.Value * TrunkFrac),
-        };
-    }
-
-    /// <summary>Pandolf, Givoni &amp; Goldman 1977 walking cost (W), floored
-    /// at standing metabolism: M = 1.5W + 2(W+L)(L/W)^2
-    /// + n(W+L)(1.5V^2 + 0.35 V G), with the terrain factor n on the
-    /// movement term only [V — J Appl Physiol 43(4):577-581, PMID 908672;
-    /// the coefficients 1.5/2.0/1.5/0.35 are the paper's]. The floor keeps
-    /// downhill grades from going negative. Validated envelope: the paper's
-    /// own data cover 0.2-1.0 m/s with 32-50 kg backpack loads; the
-    /// commonly quoted envelope is speeds to ~1.67 m/s, loads to 40 kg,
-    /// grades 0-10%. The model's 1.8 m/s loaded march sits at that edge —
-    /// an extrapolation — and its 2.4 m/s fast-walk crossover is beyond it.
-    /// Known critiques in both directions: the equation under-predicts
-    /// heavy modern loads by 12-33% (Drain et al. 2017, PMID 28919496) and
-    /// overestimates downhill cost 20-30% uncorrected (Santee et al. 2001);
-    /// the Santee downhill correction is the recommended pairing for
-    /// complex terrain (Looney et al. 2018, PMID 29860513). The grade term
-    /// comes from Givoni &amp; Goldman 1971 and is untested in the 1977
-    /// paper.</summary>
-    public static PowerW PandolfW(MassKg MassKg, LoadKg LoadKg, SpeedMps SpeedMps,
-        GradePct GradePct, double TerrainFrac = 1.0)
-    {
-        double LoadTermWatts = 2.0 * (MassKg.Value + LoadKg.Value)
-            * (LoadKg.Value / MassKg.Value) * (LoadKg.Value / MassKg.Value);
-        double MoveTermWatts = (MassKg.Value + LoadKg.Value)
-            * (1.5 * SpeedMps.Value * SpeedMps.Value + 0.35 * SpeedMps.Value * GradePct.Value);
-        double MetabolicWatts = 1.5 * MassKg.Value + LoadTermWatts
-            + TerrainFrac * MoveTermWatts;
-        double StandingWatts = 1.5 * MassKg.Value;
-        return PowerW.FromRaw(MetabolicWatts < StandingWatts ? StandingWatts : MetabolicWatts);
-    }
-
-    /// <summary>Minetti, Moia, Roi, Susta &amp; Ferretti 2002 cost of
-    /// running (J/kg/m) — the paper's 5th-order polynomial, whose constant
-    /// term bills 3.6 J/kg/m at level grade, clamped to the measured ±0.45
-    /// slope domain [V — J Appl Physiol 93(3):1039-1046, PMID 12183501;
-    /// coefficients consistent with the published fit].</summary>
-    public static double MinettiCost(GradeFrac GradeRatio)
-    {
-        double i = GradeRatio.Value;
-        if (i < -0.45) i = -0.45;
-        if (i > 0.45) i = 0.45;
-        return 155.4 * i * i * i * i * i
-             - 30.4 * i * i * i * i
-             - 43.3 * i * i * i
-             + 46.3 * i * i
-             + 19.5 * i
-             + 3.6;
-    }
-
-    /// <summary>Running gross watts: standing terms + Minetti cost per meter
-    /// x total mass x speed, with the terrain factor on the movement term
-    /// only. Running economy scales the Minetti term; muscle damage adds an
-    /// oxygen penalty on the run curve only, up to the published +7%
-    /// ceiling.</summary>
-    public static PowerW RunW(MassKg MassKg, LoadKg LoadKg, SpeedMps SpeedMps,
-        GradePct GradePct, double EconFrac = 1.0, EimdPct EimdPct = default,
-        double TerrainFrac = 1.0)
-    {
-        double PenaltyFrac = EimdCostFrac * EimdPct.Value / 100.0;
-        if (PenaltyFrac > EimdCostMaxFrac) PenaltyFrac = EimdCostMaxFrac;
-        double JPerKgPerMetre = MinettiCost(GradeFrac.FromRaw(GradePct.Value / 100.0)) * EconFrac
-                    * (1.0 + PenaltyFrac);
-        return PowerW.FromRaw(1.5 * MassKg.Value
-             + 2.0 * (MassKg.Value + LoadKg.Value) * (LoadKg.Value / MassKg.Value) * (LoadKg.Value / MassKg.Value)
-             + TerrainFrac * JPerKgPerMetre * (MassKg.Value + LoadKg.Value) * SpeedMps.Value);
-    }
-
-    /// <summary>Cheaper of the walk and run curves. The walk/run transition
-    /// is this minimum, chosen at each speed. Unloaded, the published
-    /// anchors are the energetic cost-curve crossing at 2.24 m/s and the
-    /// preferred transition at 2.06 m/s (Hreljac 1993, Med Sci Sports Exerc
-    /// 25(10):1158-62, PMID 8231761); the model's loaded crossing sits
-    /// above them — the right direction for load carriage.</summary>
-    public static PowerW LocomotionWatts(MassKg MassKg, LoadKg LoadKg,
-        SpeedMps SpeedMps, GradePct GradePct, double EconFrac = 1.0,
-        EimdPct EimdPct = default, double TerrainFrac = 1.0)
-    {
-        PowerW WalkWatts = PandolfW(MassKg, LoadKg, SpeedMps, GradePct,
-            TerrainFrac);
-        PowerW RunWatts = RunW(MassKg, LoadKg, SpeedMps, GradePct, EconFrac,
-            EimdPct, TerrainFrac);
-        return RunWatts.Value < WalkWatts.Value ? RunWatts : WalkWatts;
-    }
-
-    /// <summary>Vertical work at the published 8.0-MET ladder rate, applied
-    /// to body mass plus carried load. [V] The 8.0-MET rate is published for
-    /// body mass; applying the same rate per kilogram to the pack is the
-    /// model's choice, not a measurement.</summary>
-    public static PowerW LadderW(MassKg MassKg, LoadKg LoadKg)
-        => PowerW.FromRaw(LadderMets * 3.5 * MassKg.Value * 0.001 * 20.9 * (1000.0 / 60.0)
-           * ((MassKg.Value + LoadKg.Value) / MassKg.Value));
-
-    /// <summary>Locomotion watts used at a speed, floored at rest.</summary>
-    public static PowerW UsedW(LoadKg LoadKg, SpeedMps SpeedMps,
-        GradePct GradePct, EimdPct EimdPct, double TerrainFrac)
-    {
-        double MetabolicWatts = LocomotionWatts(Energy.MassKg, LoadKg, SpeedMps,
-            GradePct, 1.0, EimdPct, TerrainFrac).Value;
-        return MetabolicWatts < RestWatts.Value ? RestWatts : PowerW.FromRaw(MetabolicWatts);
-    }
-
-    /// <summary>Watts the whole body can move at before the given group's own
-    /// sustainable line is reached, for an act of the named class. The group's
-    /// share of the effort is compared against its line, so the pace a drained
-    /// group supports is the pace at which its share stops rising. Locomotion
-    /// reads the locomotion allocation; a hand carry reads the hand-carry
-    /// allocation, where the legs' walking share under load is 55 and the
-    /// arms' grip share is 20.</summary>
-    public static PowerW WattsForGroupAtLine(GroupKind Group, PowerW TargetWatts,
-        ActClass ActClassUsed = ActClass.Locomotion)
-    {
-        var (LegsFrac, ArmsFrac, TrunkFrac) = AllocationFrac[ActClassUsed];
-        double ShareFrac = Group switch
-        {
-            GroupKind.Legs => LegsFrac,
-            GroupKind.Arms => ArmsFrac,
-            _ => TrunkFrac,
-        };
-        return PowerW.FromRaw(TargetWatts.Value / ShareFrac);
-    }
-
-    /// <summary>Fastest speed whose used watts stay at or under the
-    /// critical power target — critical power applied as a movement cap
-    /// (exhaustion), solved against the named group's line through the named
-    /// act class's allocation. 40-iteration bisection.</summary>
-    public static SpeedMps SpeedSustainableMps(LoadKg LoadKg, GradePct GradePct,
-        EimdPct EimdPct, double TerrainFrac, PowerW TargetWatts,
-        GroupKind Group = GroupKind.Legs,
-        ActClass ActClassUsed = ActClass.Locomotion)
-    {
-        double WattsAtLine = WattsForGroupAtLine(Group, TargetWatts,
-            ActClassUsed).Value;
-        double HighMps = 6.0; // above any pace a person runs (max sprint 4.5 m/s)
-        if (UsedW(LoadKg, SpeedMps.FromRaw(HighMps), GradePct, EimdPct, TerrainFrac).Value <= WattsAtLine)
-            return SpeedMps.FromRaw(HighMps);
-        double LowMps = 0.0;
-        for (int i = 0; i < 40; i++)
-        {
-            double MidMps = (LowMps + HighMps) / 2.0;
-            if (UsedW(LoadKg, SpeedMps.FromRaw(MidMps), GradePct, EimdPct, TerrainFrac).Value <= WattsAtLine)
-                LowMps = MidMps;
-            else
-                HighMps = MidMps;
-        }
-        return SpeedMps.FromRaw(LowMps);
-    }
-
-    /// <summary>The metabolic rate IS the effort. Ladder climbing
-    /// uses the published ladder rate (terrain does not apply to a fixed
-    /// structure); no displacement uses the rest floor.</summary>
-    public static PowerW EffortW(MassKg MassKg, LoadKg LoadKg, SpeedMps SpeedMps,
-        GradePct GradePct, double TerrainFrac, EimdPct EimdPct,
-        SpeedMps SpeedVerticalMps = default)
-    {
-        if (SpeedVerticalMps.Value > 0.05)
-        {
-            double LadderWatts = LadderW(MassKg, LoadKg).Value;
-            return LadderWatts < RestWatts.Value ? RestWatts : PowerW.FromRaw(LadderWatts);
-        }
-        if (SpeedMps.Value <= 1e-6)
-            return RestWatts;
-        double UsedWatts = LocomotionWatts(MassKg, LoadKg, SpeedMps, GradePct,
-            1.0, EimdPct, TerrainFrac).Value;
-        return UsedWatts < RestWatts.Value ? RestWatts : PowerW.FromRaw(UsedWatts);
-    }
-
-    /// <summary>Performance rhythm: symmetric cosine about the 17:00 peak,
-    /// ±5%. [D]</summary>
-    public static double Circadian(TodHours DayHour)
-    {
-        double PhaseRadians = 2.0 * System.Math.PI
-            * ((DayHour.Value % 24.0) - CircadianPeakHours.Value) / 24.0;
-        return 1.0 + CircadianAmplitudeFrac * System.Math.Cos(PhaseRadians);
-    }
-
-    /// <summary>Fuel availability scales the refuel continuously: zero at or
-    /// below the starvation floor, rising linearly to the full fed band at
-    /// full availability. [D] The measured resynthesis rates are fed-state
-    /// band rates and they need eaten carbohydrate — a body in deep deficit
-    /// buys back only the share its intake covers, so partial feeding scales
-    /// the band down proportionally.</summary>
-    public static RefuelScaleFrac FuelFactor(EnergyFrac FuelFrac)
-        => FuelFrac.Value > FuelMinFrac.Value
-            ? RefuelScaleFrac.FromRaw((FuelFrac.Value - FuelMinFrac.Value) / (1.0 - FuelMinFrac.Value))
-            : RefuelScaleFrac.Zero;
 }

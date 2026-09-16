@@ -32,10 +32,11 @@ public sealed class WorldClock
     /// </summary>
     public WorldHours Advance(Second realSeconds, bool sleeping = false)
     {
-        double FactorDilation = sleeping ? FactorSleepDilation : 1.0;
-        double ElapsedHours = realSeconds.Value * FactorDilation / 3600.0;
-        DayHours = TodHours.FromRaw((DayHours.Value + ElapsedHours) % 24.0);
-        return WorldHours.FromRaw(ElapsedHours);
+        Fraction FactorDilation = Fraction.Of(sleeping ? FactorSleepDilation : 1.0);
+        WorldHours ElapsedHours = WorldHours.Hours(
+            realSeconds.Seconds() * FactorDilation / Fraction.Of(3600.0));
+        DayHours = DayHours.HoursLater(ElapsedHours);
+        return ElapsedHours;
     }
 
     /// <summary>The real seconds a stretch of world time runs on: the same
@@ -43,5 +44,6 @@ public sealed class WorldClock
     /// a world-clock minute is a real minute; asleep, it is three real
     /// seconds.</summary>
     public static Second RealSecondsFor(WorldSeconds worldSeconds, bool asleep)
-        => Second.Create(worldSeconds.Value / (asleep ? FactorSleepDilation : 1.0));
+        => Second.Seconds(worldSeconds.Seconds()
+            / Fraction.Of(asleep ? FactorSleepDilation : 1.0));
 }

@@ -379,13 +379,13 @@ public static class FeltProse
     /// numbers moved, draw different phrases.</summary>
     public static int SeedOf(PowerW WindInput, ReservePct TankInput,
         StrengthPct MuscleInput, EimdPct SoreInput)
-        => Seed(WindInput.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture)
+        => Seed(WindInput.W().RoundTripText()
             + "\u001f"
-            + TankInput.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture)
+            + TankInput.Percent().RoundTripText()
             + "\u001f"
-            + MuscleInput.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture)
+            + MuscleInput.Percent().RoundTripText()
             + "\u001f"
-            + SoreInput.Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture));
+            + SoreInput.Percent().RoundTripText());
 
     private static int Seed(string Words)
     {

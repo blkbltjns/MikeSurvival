@@ -10,6 +10,10 @@
   </PropertyGroup>
 
   <ItemGroup>
+    <ProjectReference Include="..\MikeSurvival.Units\MikeSurvival.Units.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
     <!-- The instrument tier: the model's own suite, the scenario harness,
          the body bench and its suite, and the dev-walk bridge read the
          state machinery directly. The shell-facing public API is Body. -->

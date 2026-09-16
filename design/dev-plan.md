@@ -14,38 +14,72 @@
   everything else. The model compiles unchanged in any other C# engine,
   Unity included — a port is a thin-shell rewrite, never a model change.
 
+`src/MikeSurvival.Units` — the typed quantities themselves, in their own
+assembly, so a quantity's raw number is sealed there: the model, the shell and
+every other consumer compose through the types' operators and named doors, and
+only the instrument tier — the model's suite, the harness, the body bench and
+its suite, the dev-walk bridge — is a friend of the unit assembly, because
+printing a number is its whole job.
+
 ## The model core
 
-`src/MikeSurvival.Model` — the body simulation and the world clock, plain
-C#, no rendering, no engine calls, fully scriptable and testable, with the
-xUnit suite in `tests/MikeSurvival.Model.Tests` gating every change. The
+`src/MikeSurvival.Model` — the body simulation, the world it moves through,
+and the world clock, plain C#, no rendering, no engine calls, fully scriptable
+and testable, with the xUnit suite in `tests/MikeSurvival.Model.Tests` gating
+every change. The
 model's API is typed end to end: quantities carry their unit of measure as
 a type (`ReservePct`, `PowerW`, `LoadKg`, `WorldHours`), built on base SI
 units (`Kilogram`, `Meter`, `Second`) whose `Create` factories are the only
 raw entry points, marked `[Unit]` and `[BaseUnit]` and enforced by a
 contract-gate test that fails on any bare `System.Double` in the model's
-public or internal surface. The body's state is its three muscle-group
+public or internal surface. The type system does the work, not the names: the
+raw number inside a quantity is internal, never a public readout, and a second
+gate test pins that sealing; arithmetic composes through the types' own
+operators, so a pace times a stretch of world time is a length with no raw
+double in sight; every comparison rounds before it decides, so arithmetic dust
+never settles a threshold; the factories check their domain and refuse a value
+outside it — a percent of max runs 0 to 100, a dose may overshoot it because
+the model pays the excess down and discards it, world time runs forward, an
+hour of day is within [0, 24]; and a display that genuinely needs a number
+reaches it through a named door (`Meter.Pixels` at a `PixelsPerMetre` scale),
+never through a quantity's internals. The body's state is its three muscle-group
 objects (`MuscleGroup`): a group owns its
 intra-group state and transitions — tank, refill pools, strength pools,
 exhaustion and pace-cap flags, coupling countdown, and the felt read off
 its own state (the wind off the supra-line drain, the muscle off the
 strength, the sore off the damage, each through its component table).
-The shared fuel store is a subsystem object the same
+Each system owns the laws that act on it, too: the strength and endurance
+laws sit on `MuscleGroup`, the cost of moving in `Gait`, the substrate
+crossover on `GlycogenStore`, the act-to-demand tables in `Demand`, the
+day's rhythm in `BodyRhythm`, and the cross-group solves — the watt split,
+the group line, the pace a line supports, the effort an act asks for — on
+`BodyState`. `Energy` is the constants surface: every published coefficient
+with its source tag, its tables, and the VO₂-to-watts conversion. The shared
+fuel store is a subsystem object the same
 way (`GlycogenStore`): the store percent plus the burn and refuel
 transitions and the bonk read. The body owns the cross-group orchestration:
 the watt split, the demand routing, the ceilings, the coupling penalty, the
-aggregates, and the save. The model's public API is `Body`: the shell steps
-the body (`TakeStep`), jumps it, and asks it what it can do and how it
-feels — the can-do check as a bare bool, the felt words per group, the
-bonk, the sustainable pace, the heaviest one-hand carry, and the
-plain-words refusal for the instrument tier. The state machinery
+aggregates, and the save. The model's public API is `Body`: the shell
+performs acts on it — standing, walking, the loaded march, the one-hand
+carry, the ladder, fighting, the jump — each act named by its own record
+type, the body lowering it onto its force demands and metabolic watts, and
+asks it how it feels (`GetStatus`). A refused act returns the refusal in
+plain words and no state moves. The state machinery
 (`BodyState`, `MuscleGroup`, `GlycogenStore`) is internal to the model
 assembly; the instrument tier — the model's suite, the harness, the body
 bench, the dev-walk bridge — reads it through InternalsVisibleTo, and the
 persisted save stays public. The body's structure and constants live in
 `body-design.md` and `energy-system-design.md`; the typed-value
-architecture, the subsystem-object composition, and the capability-facade
-query set are specified there.
+architecture, the subsystem-object composition, and the act vocabulary are
+specified there.
+
+The world the survivor moves through is the same assembly's other half: a
+route of stretches, each with its own grade and surface; the clock; the
+survivor's position and what they are doing; and the activities that say it.
+The world bills the body in fixed world-clock steps and shortens a step only
+to land exactly on an event — the ground changing underfoot, the route running
+out, the hour a sleep ends at, and the survivor's own decisions, which land
+when they are made. `world-design.md`.
 
 Consumers read the body at the moment of display: the shell through the
 body's own queries, the instrument tier through the groups' typed
@@ -57,14 +91,14 @@ and two readers holding different copies disagree about the same body.
 Correct — read the source at display time:
 
 ```csharp
-hud.Legs = body.LegsFelt;                 // the shell, through the body
+hud.Legs = body.GetStatus().LegsFelt;      // the shell, through the body
 hud.Legs = bodyState.FeltLineOf(GroupKind.Legs);   // the instrument tier, through the state
 ```
 
 Incorrect — store a projection and refer to it:
 
 ```csharp
-var felt = body.LegsFelt;   // a copy the body no longer updates
+var felt = body.GetStatus().LegsFelt;   // a copy the body no longer updates
 hud.Legs = felt;   // true when taken, wrong the next tick
 ```
 
@@ -95,7 +129,8 @@ model meter stripped, and rules on whether the days read like something a
 real person would live through. Both must pass; a substantive failing
 verdict fails the test with that judge's reasons printed verbatim. Each
 judge is one OpenAI-compatible call at temperature 0, and the suite is
-env-gated (`MIKESURVIVAL_JUDGE_*`), green when the variables are unset.
+keyed by the gitignored keys file `secrets/api-keys.env`, green when the
+file or its `OPENROUTER_API_KEY` field is missing.
 `e2e-judge-design.md`.
 
 Standing rules:
@@ -109,27 +144,31 @@ Standing rules:
 - **Two-judge panel:** independent judge runs over the same diaries;
   a day passes only if every judge rules it plausible; disagreement is
   itself an escalation.
-- **Verdict history:** every check run appends a timestamped, model-hash-
-  stamped entry to `verdicts-log.jsonl`, so drift is visible across
-  model changes.
+- **Verdict file:** every check run overwrites `verdicts-log.jsonl` with a
+  timestamped, model-hash-stamped entry for that run — the file holds the
+  latest run only.
 
 The judges report what seems implausible and why; they do not diagnose.
 
 ## The dev walk
 
 `godot/` — the Godot playground, the shell's first piece: a side-view
-strip where the survivor walks at a chosen pace and the body-model meters
-react. The camera is locked to the survivor; terrain cues and distance
-posts scroll past; the figure walks its cycle; the HUD shows the meters;
-a dev time-scale slider stretches the clock; and the session recorder
-writes the session's felt-state log outside the repository. The bridge
-`src/MikeSurvival.WalkSim` keeps the engine out of the model.
-`shell-design.md`.
+strip where the survivor walks the world's own route at a chosen pace and the
+body-model meters react. The shell drives the world, draws the route's own
+elevations, and reads a fresh readout every frame; the camera is locked to
+the survivor; terrain cues and distance posts scroll past; the figure walks
+its cycle; the HUD shows the meters and the world's rows; the DEV time scale
+stretches how fast real seconds reach the world; and the session recorder
+writes the session's log outside the repository. The bridge
+`src/MikeSurvival.WalkSim` keeps the engine out of the model and holds the
+read model. `shell-design.md`.
 
 ## Order of work
 
-In place: the model core, the harness, the body bench, the judged suite,
-and the dev walk. Next: grow the simulator body by body — intake, waste
-removal, physical limits, and regulation joining the energy system, each
-through the same tests and the same judges — and the real shell around
-it, begun with the dev walk.
+In place: the model core, the world and its activities, the harness, the
+body bench, the judged suite, and the dev walk over the world. Next: rebuild
+the body bench over the world, so its scripts drive activities along a route
+rather than raw acts against a state; then grow the simulator body by body —
+intake, waste removal, physical limits, and regulation joining the energy
+system, each through the same tests and the same judges — and the real shell
+around it, begun with the dev walk.
