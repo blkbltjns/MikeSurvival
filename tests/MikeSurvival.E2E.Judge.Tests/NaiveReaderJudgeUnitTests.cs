@@ -5,10 +5,10 @@ using System.Text.Json;
 namespace MikeSurvival.E2E.Judge.Tests;
 
 /// <summary>The narrative strip: the simulator's meters come out, the
-/// person's day and their own words stay. The smell prompt carries no
-/// model vocabulary. The smell verdict parses the way the plausibility
-/// verdicts do.</summary>
-public sealed class SmellJudgeUnitTests
+/// person's day and their own words stay. The naive-reader prompt carries
+/// no model vocabulary. The naive reader's verdict parses the way the
+/// plausibility verdicts do.</summary>
+public sealed class NaiveReaderJudgeUnitTests
 {
     private const string CannedDayLogs = """
         # Days 4–6 — Three Consecutive March Days
@@ -67,7 +67,7 @@ public sealed class SmellJudgeUnitTests
     {
         foreach (var prompt in new[]
                  {
-                     JudgePrompt.SmellSystemPrompt, JudgePrompt.SmellScenario,
+                     JudgePrompt.NaiveReaderSystemPrompt, JudgePrompt.NaiveReaderScenario,
                  })
         foreach (var word in new[]
                  {
@@ -98,7 +98,7 @@ public sealed class SmellJudgeUnitTests
     }
 
     [Fact]
-    public void Smell_reply_without_json_is_a_plain_error()
+    public void FeelReal_reply_without_json_is_a_plain_error()
     {
         var error = Assert.Throws<JudgeProtocolException>(
             () => VerdictParser.ParseFeelReal("It all seems fine to me."));
@@ -106,7 +106,7 @@ public sealed class SmellJudgeUnitTests
     }
 
     [Fact]
-    public async Task Smell_call_uses_the_smell_prompt_and_schema()
+    public async Task FeelReal_call_uses_the_naive_reader_prompt_and_schema()
     {
         var replies = new Queue<string>([
             """
@@ -120,8 +120,8 @@ public sealed class SmellJudgeUnitTests
             "https://api.example.test/v1", "stub-key", "stub-model");
         using var client = new JudgeClient(config, handler);
 
-        var verdicts = await client.JudgeSmellAsync(
-            JudgePrompt.SmellScenario, "narrative text");
+        var verdicts = await client.JudgeFeelRealAsync(
+            JudgePrompt.NaiveReaderScenario, "narrative text");
 
         var request = Assert.Single(handler.Requests);
         using var json = JsonDocument.Parse(request.Body);

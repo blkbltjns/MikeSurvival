@@ -68,7 +68,7 @@ public class CompareTests
     {
         (Executor A, Executor B) = TwoSessions("cmp-tick",
             TickA: "tick 1s", TickB: "tick 1min");
-        Assert.NotNull(Compare.TickMismatch(A.Session, B.Session));
+        Assert.NotNull(Compare.ExplainTickMismatch(A.Session, B.Session));
 
         // Through the command layer, the refusal is a plain error line.
         var Executor = BenchTestBase.NewExecutor("cmp-tick-cmd");

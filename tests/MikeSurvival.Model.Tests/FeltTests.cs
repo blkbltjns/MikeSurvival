@@ -124,19 +124,19 @@ public class FeltTests
 
     // --- the above-limit drain record
     [Fact]
-    public void TheDrainRecordReadsTheLastTicksSupraLine()
+    public void TheDrainRecordReadsTheLastTicksAboveLimitLine()
     {
         // The wind channel's input: the group's share of the last tick's
         // effort above its own limit, in watts, positive part.
         var body = new Body(new BodyState());
-        var Inp = new SimInputs
+        var inputs = new SimInputs
         {
             SpeedMps = SpeedMps.Create(Meter.Create(1.4), Second.Create(1.0)),
             GradePct = GradePct.Pct(15.0),
             LoadKg = LoadKg.From(Kilogram.Create(25.0)),
             HourOfDay = HourOfDay.Hours(11.0),
         };
-        body.TakeStep(Inp, WorldHours.FromRaw(1.0 / 60.0));
+        body.TakeStep(inputs, WorldHours.FromRaw(1.0 / 60.0));
         Assert.True(body.State.AboveLimitDrainWattsOf(GroupKind.Legs).Value > 0.0,
             "a steep loaded march draws above the legs' line");
 
@@ -144,8 +144,8 @@ public class FeltTests
             WorldHours.FromRaw(1.0 / 60.0));
         Assert.Equal(0.0, body.State.AboveLimitDrainWattsOf(GroupKind.Legs).Value);
 
-        var Sleeping = new SimInputs { Sleeping = true };
-        body.TakeStep(Sleeping, WorldHours.FromRaw(1.0 / 60.0));
+        var sleepingInputs = new SimInputs { Sleeping = true };
+        body.TakeStep(sleepingInputs, WorldHours.FromRaw(1.0 / 60.0));
         Assert.Equal(0.0, body.State.AboveLimitDrainWattsOf(GroupKind.Legs).Value);
     }
 
@@ -160,10 +160,10 @@ public class FeltTests
             StrengthLevelLegsPct = StrengthPct.Pct(90.0),
         });
         Assert.Equal(0.0, body.State.AboveLimitDrainWattsOf(GroupKind.Legs).Value);
-        FeltAnswer Felt = body.State.DescribeFeltOf(GroupKind.Legs);
-        Assert.Null(Felt.Breath.Word);                        // no draw, no breathlessness
-        Assert.Equal(0, Felt.Breath.Band);
-        Assert.Equal("heavy", Felt.Muscle.Word);            // the strength's own word
+        FeltAnswer feltAnswer = body.State.DescribeFeltOf(GroupKind.Legs);
+        Assert.Null(feltAnswer.Breath.Word);                        // no draw, no breathlessness
+        Assert.Equal(0, feltAnswer.Breath.Band);
+        Assert.Equal("heavy", feltAnswer.Muscle.Word);            // the strength's own word
 
         // The same tank drawn above the line breathes: the drain record set,
         // the wind word from the drain's band.
@@ -174,9 +174,9 @@ public class FeltTests
             LoadKg = LoadKg.From(Kilogram.Create(25.0)),
             HourOfDay = HourOfDay.Hours(11.0),
         }, WorldHours.FromRaw(1.0 / 60.0));
-        PowerW Drain = body.State.AboveLimitDrainWattsOf(GroupKind.Legs);
-        Assert.True(Drain.Value > 0.0);
-        Assert.Equal(MuscleGroup.BreathBandOf(Drain).Word,
+        PowerW drainWatts = body.State.AboveLimitDrainWattsOf(GroupKind.Legs);
+        Assert.True(drainWatts.Value > 0.0);
+        Assert.Equal(MuscleGroup.BreathBandOf(drainWatts).Word,
             body.State.DescribeFeltOf(GroupKind.Legs).Breath.Word);
     }
 
@@ -226,13 +226,13 @@ public class FeltTests
         // speaks as "fresh", the muscle's as "strong", and the soreness
         // under 3 stays silent.
         Assert.Equal("legs feel fresh and strong", FeltProse.Line(
-            Felt(null, 0, "strong", 0, null, 0), FeltPart.Legs, 0));
+            BuildFelt(null, 0, "strong", 0, null, 0), FeltPart.Legs, 0));
         Assert.Equal("the legs feel fresh and strong", FeltProse.Line(
-            Felt(null, 0, "strong", 0, null, 0), FeltPart.Legs, 1));
+            BuildFelt(null, 0, "strong", 0, null, 0), FeltPart.Legs, 1));
         Assert.Equal("the grip feels fresh and strong", FeltProse.Line(
-            Felt(null, 0, "strong", 0, null, 0), FeltPart.Grip, 7));
+            BuildFelt(null, 0, "strong", 0, null, 0), FeltPart.Grip, 7));
         Assert.Equal("the back feels fresh and strong", FeltProse.Line(
-            Felt(null, 0, "strong", 0, null, 0), FeltPart.Back, 7));
+            BuildFelt(null, 0, "strong", 0, null, 0), FeltPart.Back, 7));
     }
 
     [Fact]
@@ -241,30 +241,30 @@ public class FeltTests
         // Mild complaints phrase soft (feel), severe ones hard (are); the
         // worst component leads and equals keep the wind, muscle, sore order.
         Assert.Equal("legs feel heavy", FeltProse.Line(
-            Felt(null, 0, "heavy", 1, null, 0), FeltPart.Legs, 0));
+            BuildFelt(null, 0, "heavy", 1, null, 0), FeltPart.Legs, 0));
         Assert.Equal("legs like lead", FeltProse.Line(
-            Felt(null, 0, "legs like lead", 2, null, 0), FeltPart.Legs, 0));
+            BuildFelt(null, 0, "legs like lead", 2, null, 0), FeltPart.Legs, 0));
         Assert.Equal("breathing hard; legs feel heavy", FeltProse.Line(
-            Felt("breathing hard", 1, "heavy", 1, null, 0), FeltPart.Legs, 0));
+            BuildFelt("breathing hard", 1, "heavy", 1, null, 0), FeltPart.Legs, 0));
         Assert.Equal("gasping — can't get enough air; legs feel heavy",
             FeltProse.Line(
-                Felt("gasping — can't get enough air", 2, "heavy", 1, null, 0),
+                BuildFelt("gasping — can't get enough air", 2, "heavy", 1, null, 0),
                 FeltPart.Legs, 0));
         Assert.Equal("breathless — can't fill the lungs; " +
             "the legs are spent — nothing left in them", FeltProse.Line(
-                Felt("breathless — can't fill the lungs", 3,
+                BuildFelt("breathless — can't fill the lungs", 3,
                     "spent — nothing left in them", 3, null, 0),
                 FeltPart.Legs, 0));
         Assert.Equal("legs feel heavy; a dull ache in the legs", FeltProse.Line(
-            Felt(null, 0, "heavy", 1, "a dull ache", 1), FeltPart.Legs, 0));
+            BuildFelt(null, 0, "heavy", 1, "a dull ache", 1), FeltPart.Legs, 0));
         Assert.Equal("sore — aching with every step; breathing hard; " +
             "legs feel heavy", FeltProse.Line(
-                Felt("breathing hard", 1, "heavy", 1,
+                BuildFelt("breathing hard", 1, "heavy", 1,
                     "sore — aching with every step", 2),
                 FeltPart.Legs, 0));
         Assert.Equal("the legs are spent — nothing left in them; breathing hard",
             FeltProse.Line(
-                Felt("breathing hard", 1, "spent — nothing left in them", 3,
+                BuildFelt("breathing hard", 1, "spent — nothing left in them", 3,
                     null, 0), FeltPart.Legs, 0));
     }
 
@@ -273,28 +273,28 @@ public class FeltTests
     {
         // Within a band the bank holds variant phrasings, and the seed picks
         // among them: the same state always speaks the same words.
-        FeltAnswer Heavy = Felt(null, 0, "heavy", 1, null, 0);
-        Assert.Equal("legs feel heavy", FeltProse.Line(Heavy, FeltPart.Legs, 0));
-        Assert.Equal("the legs are heavy", FeltProse.Line(Heavy, FeltPart.Legs, 1));
-        Assert.Equal("legs heavy under me", FeltProse.Line(Heavy, FeltPart.Legs, 2));
-        Assert.Equal("legs feeling their day", FeltProse.Line(Heavy, FeltPart.Legs, 3));
-        Assert.Equal(FeltProse.Line(Heavy, FeltPart.Legs, 11),
-            FeltProse.Line(Heavy, FeltPart.Legs, 11));   // the same state, the same words
+        FeltAnswer heavyAnswer = BuildFelt(null, 0, "heavy", 1, null, 0);
+        Assert.Equal("legs feel heavy", FeltProse.Line(heavyAnswer, FeltPart.Legs, 0));
+        Assert.Equal("the legs are heavy", FeltProse.Line(heavyAnswer, FeltPart.Legs, 1));
+        Assert.Equal("legs heavy under me", FeltProse.Line(heavyAnswer, FeltPart.Legs, 2));
+        Assert.Equal("legs feeling their day", FeltProse.Line(heavyAnswer, FeltPart.Legs, 3));
+        Assert.Equal(FeltProse.Line(heavyAnswer, FeltPart.Legs, 11),
+            FeltProse.Line(heavyAnswer, FeltPart.Legs, 11));   // the same state, the same words
 
         // The wind's variants.
-        FeltAnswer Windy = Felt("breathing hard", 1, "heavy", 1, null, 0);
+        FeltAnswer windyAnswer = BuildFelt("breathing hard", 1, "heavy", 1, null, 0);
         Assert.Equal("the breath running hard; the legs are heavy",
-            FeltProse.Line(Windy, FeltPart.Legs, 1));
+            FeltProse.Line(windyAnswer, FeltPart.Legs, 1));
 
         // The lead band's variants.
-        FeltAnswer Lead = Felt(null, 0, "legs like lead", 2, null, 0);
-        Assert.Equal("the legs drag like lead", FeltProse.Line(Lead, FeltPart.Legs, 1));
-        Assert.Equal("lead all through the legs", FeltProse.Line(Lead, FeltPart.Legs, 2));
+        FeltAnswer leadAnswer = BuildFelt(null, 0, "legs like lead", 2, null, 0);
+        Assert.Equal("the legs drag like lead", FeltProse.Line(leadAnswer, FeltPart.Legs, 1));
+        Assert.Equal("lead all through the legs", FeltProse.Line(leadAnswer, FeltPart.Legs, 2));
 
         // The sore band's variants.
-        FeltAnswer Aching = Felt(null, 0, "strong", 0, "a dull ache", 1);
+        FeltAnswer achingAnswer = BuildFelt(null, 0, "strong", 0, "a dull ache", 1);
         Assert.Equal("a dull ache sitting in the legs",
-            FeltProse.Line(Aching, FeltPart.Legs, 1));
+            FeltProse.Line(achingAnswer, FeltPart.Legs, 1));
     }
 
     [Fact]
@@ -303,10 +303,10 @@ public class FeltTests
         // The grip and back speak the same tables at the same thresholds,
         // in their own part's words.
         Assert.Equal("the grip is like lead", FeltProse.Line(
-            Felt(null, 0, "legs like lead", 2, null, 0), FeltPart.Grip, 3));
+            BuildFelt(null, 0, "legs like lead", 2, null, 0), FeltPart.Grip, 3));
         Assert.Equal("the back is spent — nothing left in it; breathing hard",
             FeltProse.Line(
-                Felt("breathing hard", 1, "spent — nothing left in them", 3,
+                BuildFelt("breathing hard", 1, "spent — nothing left in them", 3,
                     null, 0), FeltPart.Back, 3));
     }
 
@@ -320,19 +320,19 @@ public class FeltTests
         // behind it when it complains too.
         Assert.Equal("wrecked — everything aches, though the legs still feel strong",
             FeltProse.Line(
-                Felt(null, 0, "strong", 0, "wrecked — everything aches", 3),
+                BuildFelt(null, 0, "strong", 0, "wrecked — everything aches", 3),
                 FeltPart.Legs, 0));
         Assert.Equal("wrecked — everything aches, the legs are heavy the whole way, " +
             "breathing hard", FeltProse.Line(
-                Felt("breathing hard", 1, "heavy", 1,
+                BuildFelt("breathing hard", 1, "heavy", 1,
                     "wrecked — everything aches", 3), FeltPart.Legs, 1));
         Assert.Equal("wrecked — everything aches, legs like lead on top of it",
             FeltProse.Line(
-                Felt(null, 0, "legs like lead", 2, "wrecked — everything aches", 3),
+                BuildFelt(null, 0, "legs like lead", 2, "wrecked — everything aches", 3),
                 FeltPart.Legs, 1));
         Assert.Equal("wrecked — everything aches, the legs emptied out besides, " +
             "gasping — can't get enough air", FeltProse.Line(
-                Felt("gasping — can't get enough air", 2,
+                BuildFelt("gasping — can't get enough air", 2,
                     "spent — nothing left in them", 3,
                     "wrecked — everything aches", 3), FeltPart.Legs, 1));
     }
@@ -344,23 +344,23 @@ public class FeltTests
     {
         // The out-of-fuel line speaks feeling, not gauge: no fuel figure,
         // no store percent, and the variants select by the state's numbers.
-        foreach (int Seed in new[] { 0, 1, 2, 3, 7, -4 })
+        foreach (int seed in new[] { 0, 1, 2, 3, 7, -4 })
         {
-            string Line = FeltProse.SlowLine(false, Seed);
-            Assert.Contains("slow walk", Line);
-            Assert.DoesNotContain("fuel", Line);
-            Assert.DoesNotContain("glycogen", Line);
-            Assert.DoesNotContain("tank", Line);
+            string lineText = FeltProse.OutOfFuelLine(false, seed);
+            Assert.Contains("slow walk", lineText);
+            Assert.DoesNotContain("fuel", lineText);
+            Assert.DoesNotContain("glycogen", lineText);
+            Assert.DoesNotContain("tank", lineText);
         }
         Assert.Equal("the legs have gone hollow — a slow walk",
-            FeltProse.SlowLine(false, 0));
+            FeltProse.OutOfFuelLine(false, 0));
         Assert.Equal("run down to nothing — a slow walk",
-            FeltProse.SlowLine(false, 1));
+            FeltProse.OutOfFuelLine(false, 1));
         Assert.Equal("nothing in the legs but a slow walk",
-            FeltProse.SlowLine(false, 2));
+            FeltProse.OutOfFuelLine(false, 2));
         Assert.Equal("finished — the legs worn out, dragging on will alone",
-            FeltProse.SlowLine(true, 0));
-        Assert.Equal("out of fuel and done — a slow walk", FeltProse.SlowLine(true, 1));
+            FeltProse.OutOfFuelLine(true, 0));
+        Assert.Equal("out of fuel and done — a slow walk", FeltProse.OutOfFuelLine(true, 1));
     }
 
     // --- the morning bank
@@ -373,59 +373,59 @@ public class FeltTests
         // rest, so the wind's channel is silent.
         Assert.Equal("one march in, and the legs woke heavy",
             FeltProse.MorningLine(
-                Felt(null, 0, "heavy", 1, null, 0),
+                BuildFelt(null, 0, "heavy", 1, null, 0),
                 new MorningContext(true, false, 1, false), 0));
         Assert.Equal("the first march is in the legs — they woke heavy",
             FeltProse.MorningLine(
-                Felt(null, 0, "heavy", 1, null, 0),
+                BuildFelt(null, 0, "heavy", 1, null, 0),
                 new MorningContext(true, false, 1, false), 1));
         Assert.Equal("two marches in, and the legs woke like lead",
             FeltProse.MorningLine(
-                Felt(null, 0, "legs like lead", 2, null, 0),
+                BuildFelt(null, 0, "legs like lead", 2, null, 0),
                 new MorningContext(true, false, 2, false), 0));
         Assert.Equal("two marches behind them, the legs woke like lead",
             FeltProse.MorningLine(
-                Felt(null, 0, "legs like lead", 2, null, 0),
+                BuildFelt(null, 0, "legs like lead", 2, null, 0),
                 new MorningContext(true, false, 2, false), 1));
         Assert.Equal("3 marches in, and the legs woke spent — nothing left in them",
             FeltProse.MorningLine(
-                Felt(null, 0, "spent — nothing left in them", 3, null, 0),
+                BuildFelt(null, 0, "spent — nothing left in them", 3, null, 0),
                 new MorningContext(true, false, 3, false), 0));
 
         // The descent's soreness names yesterday's descent; without one the
         // ache speaks alone.
         Assert.Equal("the legs woke with a dull ache from yesterday's descent",
             FeltProse.MorningLine(
-                Felt(null, 0, "strong", 0, "a dull ache", 1),
+                BuildFelt(null, 0, "strong", 0, "a dull ache", 1),
                 new MorningContext(true, true, 0, false), 0));
         Assert.Equal("the legs woke sore from yesterday's descent — " +
             "aching with every step; heavy",
             FeltProse.MorningLine(
-                Felt(null, 0, "heavy", 1,
+                BuildFelt(null, 0, "heavy", 1,
                     "sore — aching with every step", 2),
                 new MorningContext(true, true, 0, false), 0));
         Assert.Equal("the legs woke with a dull ache",
             FeltProse.MorningLine(
-                Felt(null, 0, "strong", 0, "a dull ache", 1),
+                BuildFelt(null, 0, "strong", 0, "a dull ache", 1),
                 new MorningContext(true, false, 0, false), 0));
 
         // The all-clear morning: fresh, and fed when the body woke fed.
         Assert.Equal("woke fresh and fed — legs feel fresh and strong",
             FeltProse.MorningLine(
-                Felt(null, 0, "strong", 0, null, 0),
+                BuildFelt(null, 0, "strong", 0, null, 0),
                 new MorningContext(false, false, 0, true), 0));
         Assert.Equal("woke fresh — legs feel fresh and strong",
             FeltProse.MorningLine(
-                Felt(null, 0, "strong", 0, null, 0),
+                BuildFelt(null, 0, "strong", 0, null, 0),
                 new MorningContext(false, false, 0, false), 0));
         Assert.Equal("morning found the legs fresh and strong, breakfast on",
             FeltProse.MorningLine(
-                Felt(null, 0, "strong", 0, null, 0),
+                BuildFelt(null, 0, "strong", 0, null, 0),
                 new MorningContext(false, false, 0, true), 1));
 
         // Nothing special to say: the plain line serves.
         Assert.Equal("legs feel heavy", FeltProse.MorningLine(
-            Felt(null, 0, "heavy", 1, null, 0),
+            BuildFelt(null, 0, "heavy", 1, null, 0),
             new MorningContext(false, false, 0, false), 0));
     }
 
@@ -436,11 +436,11 @@ public class FeltTests
         // context cannot draw the yesterday slots.
         Assert.Equal("the legs woke with a dull ache",
             FeltProse.MorningLine(
-                Felt(null, 0, "strong", 0, "a dull ache", 1),
+                BuildFelt(null, 0, "strong", 0, "a dull ache", 1),
                 new MorningContext(false, true, 0, false), 0));
         Assert.Equal("woke fresh — legs feel fresh and strong",
             FeltProse.MorningLine(
-                Felt(null, 0, "strong", 0, null, 0),
+                BuildFelt(null, 0, "strong", 0, null, 0),
                 new MorningContext(false, true, 1, false), 0));
     }
 
@@ -448,10 +448,10 @@ public class FeltTests
     public void TheMorningPickIsDeterministicInTheStateSeed()
     {
         // The pick is arithmetic on the state's own numbers.
-        FeltAnswer Answer = Felt(null, 0, "heavy", 1, null, 0);
-        var Context = new MorningContext(true, false, 1, false);
-        Assert.Equal(FeltProse.MorningLine(Answer, Context, 4),
-            FeltProse.MorningLine(Answer, Context, 4));
+        FeltAnswer answer = BuildFelt(null, 0, "heavy", 1, null, 0);
+        var context = new MorningContext(true, false, 1, false);
+        Assert.Equal(FeltProse.MorningLine(answer, context, 4),
+            FeltProse.MorningLine(answer, context, 4));
     }
 
     // --- the morning pins
@@ -575,9 +575,9 @@ public class FeltTests
 
     /// <summary>A felt answer for the composition pins: the components as
     /// the tables read them, constructed directly.</summary>
-    private static FeltAnswer Felt(string? Breath, int BreathBand, string Muscle,
-        int MuscleBand, string? Sore, int SoreBand)
-        => new(new FeltComponent(Breath, BreathBand),
-            new FeltComponent(Muscle, MuscleBand),
-            new FeltComponent(Sore, SoreBand));
+    private static FeltAnswer BuildFelt(string? breath, int breathBand, string muscle,
+        int muscleBand, string? sore, int soreBand)
+        => new(new FeltComponent(breath, breathBand),
+            new FeltComponent(muscle, muscleBand),
+            new FeltComponent(sore, soreBand));
 }

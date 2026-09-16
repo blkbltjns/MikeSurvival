@@ -12,7 +12,7 @@ public class TimelineTests
         AppContext.BaseDirectory, "..", "..", "..", "..", "..",
         "artifacts", "timeline", "march-days.md");
 
-    private sealed record Sample(string Time, string Doing, double SpeedKmh,
+    private sealed record TimelineSample(string Time, string Doing, double SpeedKmh,
         double GlycogenPct, double CeilingPct, string LegsLoad, string ArmsLoad)
     {
         /// <summary>Whether the legs were drawing on their tank: the load column
@@ -20,13 +20,13 @@ public class TimelineTests
         public bool LegsOverLine => LegsLoad.EndsWith("!", StringComparison.Ordinal);
     }
 
-    private static List<Sample> Samples()
+    private static List<TimelineSample> Samples()
         => File.ReadAllLines(TimelinePath)
             .Where(line => Regex.IsMatch(line, @"^\| \d\d:\d\d \|"))
             .Select(line =>
             {
                 string[] cells = line.Trim('|').Split('|');
-                return new Sample(
+                return new TimelineSample(
                     cells[0].Trim(),
                     cells[1].Trim(),
                     double.Parse(cells[2].Trim(), CultureInfo.InvariantCulture),
@@ -50,7 +50,7 @@ public class TimelineTests
     {
         var samples = Samples();
         Assert.Equal(294, samples.Count);
-        foreach (Sample sample in samples)
+        foreach (TimelineSample sample in samples)
         {
             int minute = int.Parse(sample.Time.Split(':')[1], CultureInfo.InvariantCulture);
             Assert.True(minute % 15 == 0,
@@ -71,7 +71,7 @@ public class TimelineTests
         Assert.Equal("marching", samples[16].Doing);
         Assert.Equal("10:15", samples[17].Time);
         Assert.Equal("camp", samples[17].Doing);
-        Sample night = samples.First(sample =>
+        TimelineSample night = samples.First(sample =>
             sample.Time == "22:00" && sample.Doing == "asleep");
         Assert.Equal("22:00", night.Time);
         // Three days, each with a night, and the file ends in the third night.
@@ -120,7 +120,7 @@ public class TimelineTests
         // reads as carrying, at the can's 4 km/h, with the arms' share of the
         // work in their own load column instead of a zero.
         var samples = Samples();
-        Sample carrying = samples[21];
+        TimelineSample carrying = samples[21];
         Assert.Equal("11:15", carrying.Time);
         Assert.Equal("carrying", carrying.Doing);
         Assert.InRange(carrying.SpeedKmh, 3.5, 4.1);
@@ -137,7 +137,7 @@ public class TimelineTests
         // pace fades below half the asked 6.5 and stays there, with no flicker.
         var samples = Samples();
         var day2 = samples.Skip(98).Take(20).ToList();   // day 2, 06:00–10:45
-        Sample lastMarchHour = day2.First(sample =>
+        TimelineSample lastMarchHour = day2.First(sample =>
             sample.Time == "09:00");
         Assert.InRange(lastMarchHour.SpeedKmh, 1.0, 4.0);
         double settledMin = day2.Where(sample =>

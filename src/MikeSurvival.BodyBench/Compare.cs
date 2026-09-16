@@ -13,7 +13,7 @@ public static class Compare
 
     /// <summary>Why the two sessions cannot be compared, or null when they
     /// can: they must have stepped at the same tick.</summary>
-    public static string? TickMismatch(BenchSession A, BenchSession B)
+    public static string? ExplainTickMismatch(BenchSession A, BenchSession B)
         => Math.Abs(A.TickSec - B.TickSec) > 1e-9
             ? $"these sessions stepped at different ticks ({TickText(A.TickSec)} " +
               $"against {TickText(B.TickSec)}) — the comparison would read " +
@@ -31,7 +31,7 @@ public static class Compare
         double EndHours = Math.Min(A.ElapsedHours, B.ElapsedHours);
         var Lines = new List<string>
         {
-            "time    km A      km B     Δkm    gly A   gly B    Δgly   " +
+            "time    km A      km B     Δkm    glycogen A glycogen B Δgly   " +
             "str A   str B    Δstr",
         };
         for (double T = GridHours; T <= EndHours + 1e-9; T += GridHours)
@@ -75,5 +75,5 @@ public static class Compare
     }
 
     private static string Label(double ElapsedHours)
-        => PlainWords.LabelHours(HourOfDay.Hours((6.0 + ElapsedHours) % 24.0));
+        => PlainWords.FormatClockTime(HourOfDay.Hours((6.0 + ElapsedHours) % 24.0));
 }

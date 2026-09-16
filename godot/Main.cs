@@ -35,7 +35,7 @@ public partial class Main : Node2D
     /// <summary>One full walk cycle per this many metres travelled.</summary>
     private const float WalkCycleMetres = 1.4f;
 
-    /// <summary>Walk-cycle radians per pixel of travel.</summary>
+    /// <summary>WalkMps-cycle radians per pixel of travel.</summary>
     private const float WalkPhasePerPx =
         (float)(2.0 * Math.PI / (WalkCycleMetres * PixelsPerMetrePx));
 

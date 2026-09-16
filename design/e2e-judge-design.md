@@ -12,7 +12,8 @@ when both pass.
   clock rule) and the day logs, and rules on physiological plausibility
   with the panel's criteria: could a human do this day — at these weights,
   on this food, at these paces, with this recovery?
-- **The smell-test judge** — the naive-reader gate. It receives only the
+- **The naive-reader judge** — reads like a reader, not like the
+  simulator's manual. It receives only the
   survivor's felt experience woven through what they did: the narrative
   strip renders the hour-by-hour story (what they did, what they ate,
   their own "How they felt" words) with all
@@ -20,14 +21,14 @@ when both pass.
   watts or limits, ceilings, damage figures, carry limits, act inventories,
   refusal bookkeeping, or pace-cap mechanics. The recovery-mechanism
   sentence in the march days' preamble ("recovery runs on what was eaten")
-  is stripped with them — the smell-test judge reads like a reader, not
-  like the simulator's manual. Its only question: does this read like
+  is stripped with them — the naive-reader judge takes the hour-by-hour
+  story at face value. Its only question: does this read like
   something a real person would actually experience? What it read in the
   survivor's own words stays: paces, distances, loads, food, the felt
   own words.
 
 Both judges read the regenerated diaries — the artifact the harness
-writes end to end. What one gate accepts, the other can still reject.
+writes end to end. What one judge accepts, the other can still reject.
 
 ## Scenarios
 
@@ -49,7 +50,7 @@ file's own header block stays out of what either judge sees.
   eight slept hours. The judge judges recovery rates as physiology —
   recovery during sleep follows real physiology for eight hours of sleep,
   and there is no design allowance.
-- **The smell-test judge** reads the narrative strip. Its prompt carries
+- **The naive-reader judge** reads the narrative strip. Its prompt carries
   no physiology vocabulary and no parameters beyond what the person
   themselves logged; it answers per day whether the log rings true, and
   its off-notes print verbatim when a day fails.
@@ -78,12 +79,12 @@ completion budget on thinking before any content.
   plausibility panel's, per the diary header and the entries the panel
   files in `artifacts/plausibility/verdicts-judge-*.json`: one entry per
   day — `day`, `plausible`, `implausibleElements`, `notes`.
-- The smell-test judge's schema is its own: one entry per day — `day`,
+- The naive-reader judge's schema is its own: one entry per day — `day`,
   `feelsReal`, `offNotes` — with the prompt carrying no physiology
   vocabulary and no parameters beyond the story.
 
-Each test asserts its gate: every day plausible (physiology-plausibility
-judge) or every day `feelsReal` (smell-test judge), every day heading
+Each test asserts its judge's verdict: every day plausible (physiology-plausibility
+judge) or every day `feelsReal` (naive-reader judge), every day heading
 judged, and a failing verdict prints that judge's reasons verbatim in the
 assertion message.
 Transport errors — connection failure, timeout, a response stream breaking
@@ -116,9 +117,9 @@ stream break mid-read, and empty replies retried once; HTTP status not
 retried), the
 reasoning-but-no-content reply, verdict parsing over canned replies (clean
 array, JSON wrapped in prose, object wrapper, malformed) for both schemas,
-the keys-file parsing and the skip gate itself, and the artifact cut.
-The smell tests add the narrative strip over a canned day log (meters
-gone, story and felt words intact) and the smell prompt's vocabulary
+the keys-file parsing and the skip behavior itself, and the artifact cut.
+The naive-reader tests add the narrative strip over a canned day log (meters
+gone, story and felt words intact) and the naive-reader prompt's vocabulary
 check (no model meters in the naive reader's framing). The judged tests
 never read a credential value beyond sending it; presence checks only.
 

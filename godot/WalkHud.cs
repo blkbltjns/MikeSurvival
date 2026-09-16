@@ -126,7 +126,7 @@ public partial class WalkHud : CanvasLayer
             _shownArmsPct = readout.ArmsPct;
             _shownBackPct = readout.BackPct;
         }
-        _clockLabel.Text = $"{readout.ClockTime} · {readout.Doing} · " +
+        _clockLabel.Text = $"{readout.ClockTime} · {readout.CurrentActivityText} · " +
             $"{readout.CreditedPaceKmh:0.0} km/h (you asked for " +
             $"{readout.AskedPaceMps * 3.6:0.0} km/h)";
         _gradeLabel.Text = $"grade live {readout.LiveGradePct:+0.#;-0.#;0}% · " +

@@ -38,6 +38,6 @@ public enum ActKind
     PullCart,
     OneHandCarry,
     FarmersCarry,
-    LoadedCarriage,
+    PackCarry,
     Fight,
 }

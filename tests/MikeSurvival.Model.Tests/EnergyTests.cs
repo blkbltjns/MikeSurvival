@@ -9,24 +9,24 @@ namespace MikeSurvival.Model.Tests;
 internal static class Scenarios
 {
     internal static Func<double, WorldClock, SimInputs> Rest()
-        => (Secelapsed, worldClock) => new SimInputs();
+        => (secElapsed, worldClock) => new SimInputs();
 
     internal static Func<double, WorldClock, SimInputs> Walking(
-        double PaceMps, double gradePct = 0.0, double loadKg = 0.0,
+        double paceMps, double gradePct = 0.0, double loadKg = 0.0,
         string surface = "grass")
-        => (Secelapsed, worldClock) => new SimInputs
+        => (secElapsed, worldClock) => new SimInputs
         {
-            SpeedMps = TestValues.Mps(PaceMps),
+            SpeedMps = TestValues.Mps(paceMps),
             GradePct = GradePct.Pct(gradePct),
             LoadKg = TestValues.Kg(loadKg),
-            Surface = surface,
+            SurfaceName = surface,
         };
 
     internal static Func<double, WorldClock, SimInputs> Sprinting()
-        => (Secelapsed, worldClock) => new SimInputs
+        => (secElapsed, worldClock) => new SimInputs
         {
             SpeedMps = TestValues.Mps(4.5),
-            Surface = "grass",
+            SurfaceName = "grass",
         };
 }
 
@@ -51,7 +51,7 @@ public class LocomotionTests
     public void PandolfRecordedFigure()
     {
         // Level walk, 1.3 m/s, 80 kg unloaded: ~323 W (Pandolf at this pace).
-        Assert.InRange(Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
+        Assert.InRange(Gait.WalkWatts(MassKg.From(Kilogram.Create(80.0)),
                 TestValues.Kg(0.0), TestValues.Mps(1.3), GradePct.Pct(0.0)).Value,
             322.8 - 0.5, 322.8 + 0.5);
     }
@@ -60,25 +60,25 @@ public class LocomotionTests
     public void CurveCrossover()
     {
         // The walk and run curves meet continuously near 2.4 m/s flat.
-        double Wattswalk = Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
+        double wattsWalk = Gait.WalkWatts(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(0.0), TestValues.Mps(2.4), GradePct.Pct(0.0)).Value;
-        double Wattsrun = Gait.RunW(MassKg.From(Kilogram.Create(80.0)),
+        double wattsRun = Gait.RunWatts(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(0.0), TestValues.Mps(2.4), GradePct.Pct(0.0)).Value;
-        Assert.InRange(Wattsrun, Wattswalk - 1.0, Wattswalk + 1.0);
+        Assert.InRange(wattsRun, wattsWalk - 1.0, wattsWalk + 1.0);
         // At the 1.8 m/s march pace the walk curve is still the cheaper.
-        Assert.True(Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
+        Assert.True(Gait.WalkWatts(MassKg.From(Kilogram.Create(80.0)),
                 TestValues.Kg(0.0), TestValues.Mps(1.8), GradePct.Pct(0.0)).Value
-            < Gait.RunW(MassKg.From(Kilogram.Create(80.0)),
+            < Gait.RunWatts(MassKg.From(Kilogram.Create(80.0)),
                 TestValues.Kg(0.0), TestValues.Mps(1.8), GradePct.Pct(0.0)).Value);
     }
 
     [Fact]
     public void RestFloor()
     {
-        double wattsRest = BodyState.EffortW(MassKg.From(Kilogram.Create(80.0)),
-            TestValues.Kg(0.0), TestValues.Mps(0.0), GradePct.Pct(0.0), TerrainFraction.Fraction(1.0),
+        double restWatts = BodyState.EffortWatts(MassKg.From(Kilogram.Create(80.0)),
+            TestValues.Kg(0.0), TestValues.Mps(0.0), GradePct.Pct(0.0), TerrainMultiplier.Fraction(1.0),
             EimdPct.Pct(0.0)).Value;
-        Assert.InRange(wattsRest, Energy.RestWatts.Value - 0.001,
+        Assert.InRange(restWatts, Energy.RestWatts.Value - 0.001,
             Energy.RestWatts.Value + 0.001);
     }
 
@@ -90,15 +90,15 @@ public class LocomotionTests
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(5.0, surface: "forest"), 1.0);
-        var (TerrainFrac, MpsmaxSpeed) = Energy.Surfaces["forest"];
-        PowerW wattsExpected = Gait.CostW(MassKg.From(Kilogram.Create(80.0)),
-            TestValues.Kg(0.0), MpsmaxSpeed,
-            GradePct.Pct(0.0), TerrainFrac: TerrainFrac);
-        Assert.InRange(MpsmaxSpeed.Value, 4.5 - 0.001, 4.5 + 0.001);
+        var (terrainFrac, maxSpeedMps) = Energy.Surfaces["forest"];
+        PowerW expectedWatts = Gait.CostWatts(MassKg.From(Kilogram.Create(80.0)),
+            TestValues.Kg(0.0), maxSpeedMps,
+            GradePct.Pct(0.0), TerrainFrac: terrainFrac);
+        Assert.InRange(maxSpeedMps.Value, 4.5 - 0.001, 4.5 + 0.001);
         Assert.InRange(samples[0].Snap.EffortWatts.Value,
-            wattsExpected.Value - 0.5, wattsExpected.Value + 0.5);
+            expectedWatts.Value - 0.5, expectedWatts.Value + 0.5);
         Assert.InRange(samples[0].Snap.SpeedMps.Value,
-            MpsmaxSpeed.Value - 0.001, MpsmaxSpeed.Value + 0.001);
+            maxSpeedMps.Value - 0.001, maxSpeedMps.Value + 0.001);
     }
 
     [Fact]
@@ -107,20 +107,20 @@ public class LocomotionTests
         // The terrain factor applies to the movement term only: at 1.3 m/s
         // unloaded that term is 202.8 W, so doubling the terrain factor adds
         // 202.8 W and nothing else.
-        double wattsFlat = Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
+        double wattsFlat = Gait.WalkWatts(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(0.0), TestValues.Mps(1.3), GradePct.Pct(0.0)).Value;
-        double wattsRough = Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
+        double wattsRough = Gait.WalkWatts(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(0.0), TestValues.Mps(1.3), GradePct.Pct(0.0),
-            TerrainFrac: TerrainFraction.Fraction(2.0)).Value;
+            TerrainFrac: TerrainMultiplier.Fraction(2.0)).Value;
         double wattsMovement = 80.0 * 1.5 * 1.3 * 1.3;
         Assert.InRange(wattsRough - wattsFlat,
             wattsMovement - 0.001, wattsMovement + 0.001);
 
         // With load at speed 0 the whole cost is standing plus load,
         // unscaled by terrain.
-        double wattsStill = Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
+        double wattsStill = Gait.WalkWatts(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(20.0), TestValues.Mps(0.0), GradePct.Pct(0.0),
-            TerrainFrac: TerrainFraction.Fraction(2.5)).Value;
+            TerrainFrac: TerrainMultiplier.Fraction(2.5)).Value;
         double wattsStandingLoad = 1.5 * 80.0 + 2.0 * 100.0 * 0.0625;
         Assert.InRange(wattsStill,
             wattsStandingLoad - 0.001, wattsStandingLoad + 0.001);
@@ -131,7 +131,7 @@ public class LocomotionTests
     {
         // 8.0-MET ladder climb at reference body: ~780 W (8.0 METs x 3.5
         // ml/kg/min x 20.9 kJ/L through the watts conversion).
-        Assert.InRange(Gait.LadderW(MassKg.From(Kilogram.Create(80.0)),
+        Assert.InRange(Gait.LadderWatts(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(0.0)).Value, 780.3 - 1.0, 780.3 + 1.0);
     }
 
@@ -141,15 +141,15 @@ public class LocomotionTests
         // The cap is solved against the named group's line, so it brackets
         // that line divided by the group's share of the effort.
         double legsLineWatts = Energy.GroupLimitWatts[GroupKind.Legs].Value;
-        SpeedMps SpeedMps = BodyState.SustainablePaceMps(TestValues.Kg(0.0),
-            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFraction.Fraction(1.0),
+        SpeedMps capSpeedMps = BodyState.SustainablePaceMps(TestValues.Kg(0.0),
+            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainMultiplier.Fraction(1.0),
             Energy.GroupLimitWatts[GroupKind.Legs], GroupKind.Legs);
-        Assert.True(0.85 * Gait.UsedW(TestValues.Kg(0.0), SpeedMps,
-                GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFraction.Fraction(1.0)).Value
+        Assert.True(0.85 * Gait.UsedWatts(TestValues.Kg(0.0), capSpeedMps,
+                GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainMultiplier.Fraction(1.0)).Value
             <= legsLineWatts + 1e-6);
-        Assert.True(0.85 * Gait.UsedW(TestValues.Kg(0.0),
-                TestValues.Mps(SpeedMps.Value + 0.01), GradePct.Pct(0.0),
-                EimdPct.Pct(0.0), TerrainFraction.Fraction(1.0)).Value
+        Assert.True(0.85 * Gait.UsedWatts(TestValues.Kg(0.0),
+                TestValues.Mps(capSpeedMps.Value + 0.01), GradePct.Pct(0.0),
+                EimdPct.Pct(0.0), TerrainMultiplier.Fraction(1.0)).Value
             > legsLineWatts);
     }
 }
@@ -271,8 +271,8 @@ public class ReserveTests
         var samples2 = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(2.0), 60.0);
         // Past the 2% entry threshold and still flagged.
-        double tankAtOneMinPct = samples2.At(1.0).Snap.ReservePct.Value;
-        Assert.True(tankAtOneMinPct > Energy.ExhaustionEntryPct.Value);
+        double tankPctAtOneMinute = samples2.At(1.0).Snap.ReservePct.Value;
+        Assert.True(tankPctAtOneMinute > Energy.ExhaustionEntryPct.Value);
         Assert.True(samples2.At(1.0).Snap.Exhausted);
         Assert.False(samples2[^1].Snap.Exhausted);
     }
@@ -291,11 +291,11 @@ public class ReserveTests
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(3.0), 10.0);
-        PowerW wattsExpected = Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
+        PowerW expectedWatts = Gait.WalkWatts(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(0.0),
-            TestValues.Mps((Fraction.Of(3.0) * Energy.SlowFrac).Value), GradePct.Pct(0.0));
+            TestValues.Mps((Fraction.Of(3.0) * Energy.OutOfFuelPaceFrac).Value), GradePct.Pct(0.0));
         Assert.InRange(samples[0].Snap.EffortWatts.Value,
-            wattsExpected.Value - 1.0, wattsExpected.Value + 1.0);
+            expectedWatts.Value - 1.0, expectedWatts.Value + 1.0);
         Assert.InRange(samples[0].Snap.CeilingPct.Value, 20.0 - 0.01, 20.0 + 0.01);
         Assert.All(samples, s => Assert.False(s.Snap.Drained));
         // Easing down at 0.1 %/world-clock second: 40 -> 39.0 after 10 s.
@@ -310,9 +310,9 @@ public class ReserveTests
         var bodyState = new BodyState { ReservePct = ReserveTankPct.Pct(0.0), Exhausted = true };
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock,
-            (Secelapsed, clock) => new SimInputs
+            (secElapsed, clock) => new SimInputs
             {
-                EnergyFrac = FoodFraction.Fraction(0.0),
+                FoodFrac = FoodFraction.Fraction(0.0),
             }, 600.0);
         Assert.InRange(bodyState.ReservePct.Value, 76.5 - 0.5, 76.5 + 0.5);
     }
@@ -327,23 +327,23 @@ public class ReserveTests
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(1.3, surface: "tarmac"), 1.0);
         Assert.InRange(samples[0].Snap.EffortWatts.Value,
-            Gait.WalkW(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(0.0),
+            Gait.WalkWatts(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(0.0),
                 TestValues.Mps(1.3), GradePct.Pct(0.0)).Value - 0.5,
-            Gait.WalkW(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(0.0),
+            Gait.WalkWatts(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(0.0),
                 TestValues.Mps(1.3), GradePct.Pct(0.0)).Value + 0.5);
     }
 
     [Fact]
-    public void UnstampedTodIsCircadianNeutral()
+    public void UnstampedHourOfDayIsCircadianNeutral()
     {
         // The default hour (11:00) has circadian factor exactly 1.0: an
         // unstamped tick reads critical power at the fresh anchor with no
         // bias.
         Assert.InRange(BodyRhythm.Factor(HourOfDay.Hours(11.0)).Value, 1.0 - 1e-9, 1.0 + 1e-9);
         var bodyState = new BodyState();
-        var inp = new SimInputs { SpeedMps = TestValues.Mps(1.3) }; // HourOfDay left unstamped
-        var snap = new Body(bodyState).TakeStep(inp, TestValues.StepHours(0.1 / 3600.0));
-        Assert.InRange(snap.CriticalPowerWatts.Value,
+        var inputs = new SimInputs { SpeedMps = TestValues.Mps(1.3) }; // HourOfDay left unstamped
+        var snapshot = new Body(bodyState).TakeStep(inputs, TestValues.StepHours(0.1 / 3600.0));
+        Assert.InRange(snapshot.CriticalPowerWatts.Value,
             Energy.CriticalPowerFreshWatts.Value - 0.01,
             Energy.CriticalPowerFreshWatts.Value + 0.01);
     }
@@ -377,7 +377,7 @@ public class ReserveTests
 public class GlycogenTests
 {
     [Fact]
-    public void SubcpWalkBurnsGlycogenNotReserve()
+    public void SubCriticalWalkBurnsGlycogenNotReserve()
     {
         // 1.3 m/s flat walking is sub-CP: reserve never drained, glycogen
         // burns at ~0.92 % per hour. A tank at 87 rides up to the falling
@@ -418,7 +418,7 @@ public class GlycogenTests
         var bodyState2 = new BodyState { GlycogenStorePct = GlycogenPct.Pct(50.0) };
         var worldClock2 = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState2, worldClock2,
-            (Secelapsed, clock) => new SimInputs { EnergyFrac = FoodFraction.Fraction(0.0) }, 60.0);
+            (secElapsed, clock) => new SimInputs { FoodFrac = FoodFraction.Fraction(0.0) }, 60.0);
         Assert.InRange(bodyState2.GlycogenStorePct.Value, 50.0 - 0.001, 50.0 + 0.001);
     }
 }
@@ -431,14 +431,14 @@ public class MuscleDamageTests
         var bodyState = new BodyState();
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock,
-            Scenarios.Walking(1.3, gradePct: -15.0), 4 * 3600.0, dt: 1.0);
+            Scenarios.Walking(1.3, gradePct: -15.0), 4 * 3600.0, tickSec: 1.0);
         Assert.True(bodyState.EimdPct.Value > 30.0 && bodyState.EimdPct.Value < 34.0);
 
         // Above the -6% threshold nothing accrues.
         var bodyState2 = new BodyState();
         var worldClock2 = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState2, worldClock2,
-            Scenarios.Walking(1.3, gradePct: -5.0), 3600.0, dt: 1.0);
+            Scenarios.Walking(1.3, gradePct: -5.0), 3600.0, tickSec: 1.0);
         Assert.Equal(0.0, bodyState2.EimdPct.Value, precision: 9);
     }
 
@@ -449,7 +449,7 @@ public class MuscleDamageTests
         var bodyState = new BodyState { EimdPct = EimdPct.Pct(40.0) };
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(),
-            4 * 24 * 3600.0, dt: 600.0);
+            4 * 24 * 3600.0, tickSec: 600.0);
         Assert.True(bodyState.EimdPct.Value < 2.5);
     }
 }
@@ -499,8 +499,8 @@ public class ClockTests
     public void OneToOneAwake()
     {
         var worldClock = new WorldClock(HourOfDay.Hours(6.0));
-        WorldHours ElapsedHours = worldClock.Advance(Second.Create(3600.0));
-        Assert.InRange(ElapsedHours.Value, 1.0 - 1e-9, 1.0 + 1e-9);
+        WorldHours elapsedHours = worldClock.Advance(Second.Create(3600.0));
+        Assert.InRange(elapsedHours.Value, 1.0 - 1e-9, 1.0 + 1e-9);
         Assert.InRange(worldClock.HourOfDay.Value, 7.0 - 1e-9, 7.0 + 1e-9);
     }
 
@@ -508,8 +508,8 @@ public class ClockTests
     public void SleepDilation()
     {
         var worldClock = new WorldClock(HourOfDay.Hours(6.0));
-        WorldHours ElapsedHours = worldClock.Advance(Second.Create(360.0), sleeping: true);
-        Assert.InRange(ElapsedHours.Value, 2.0 - 1e-9, 2.0 + 1e-9);
+        WorldHours elapsedHours = worldClock.Advance(Second.Create(360.0), sleeping: true);
+        Assert.InRange(elapsedHours.Value, 2.0 - 1e-9, 2.0 + 1e-9);
     }
 
     [Fact]
@@ -534,8 +534,8 @@ public class PersistenceTests
             EimdPct = EimdPct.Pct(6.5),
             Exhausted = true,
         };
-        bodyState.ReserveRefillFastPctOf(GroupKind.Legs, ReserveTankPct.Pct(2.0));
-        bodyState.ReserveRefillSlowPctOf(GroupKind.Legs, ReserveTankPct.Pct(9.1));
+        bodyState.SetReserveRefillFastPct(GroupKind.Legs, ReserveTankPct.Pct(2.0));
+        bodyState.SetReserveRefillSlowPct(GroupKind.Legs, ReserveTankPct.Pct(9.1));
         var restored = BodyState.FromDictionary(bodyState.ToDictionary());
         Assert.Equal(bodyState.ReservePct.Value, restored.ReservePct.Value);
         Assert.Equal(bodyState.GlycogenStorePct.Value, restored.GlycogenStorePct.Value);

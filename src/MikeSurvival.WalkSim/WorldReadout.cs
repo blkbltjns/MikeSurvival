@@ -18,7 +18,7 @@ public sealed class WorldReadout
     public string ClockTime { get; private set; } = "";
 
     /// <summary>What the survivor is doing, in the activity's own words.</summary>
-    public string Doing { get; private set; } = "";
+    public string CurrentActivityText { get; private set; } = "";
 
     /// <summary>The pace the body was credited, in km/h.</summary>
     public double CreditedPaceKmh { get; private set; }
@@ -90,8 +90,8 @@ public sealed class WorldReadout
     public static WorldReadout Read(World world, LoadKg HandCarryKg)
     {
         BodyState Body = world.Body.State;
-        Snapshot? Tick = world.LastTick;
-        PowerW EffortWatts = Tick?.EffortWatts ?? PowerW.Zero;
+        Snapshot? LastSnapshot = world.LastTick;
+        PowerW EffortWatts = LastSnapshot?.EffortWatts ?? PowerW.Zero;
         bool Moving = world.CurrentActivity.Moves
             && world.CreditedSpeedMps.Value > 1e-6;
         ActClass Class = HandCarryKg.Value > 1e-6 && Moving
@@ -108,8 +108,8 @@ public sealed class WorldReadout
 
         return new WorldReadout
         {
-            ClockTime = LabelHours(world.HourOfDay),
-            Doing = world.CurrentActivity.Describe(),
+            ClockTime = FormatHours(world.HourOfDay),
+            CurrentActivityText = world.CurrentActivity.Describe(),
             CreditedPaceKmh = world.CreditedSpeedMps.Value * 3.6,
             AskedPaceMps = world.CurrentActivity.AskedPaceMps.Value,
             BilledGradePct = world.Route.GradeFacing(
@@ -143,7 +143,7 @@ public sealed class WorldReadout
     }
 
     /// <summary>The timeline's clock label, hour and minute.</summary>
-    private static string LabelHours(HourOfDay hourOfDay)
+    private static string FormatHours(HourOfDay hourOfDay)
     {
         int Hour = (int)System.Math.Floor(hourOfDay.Value) % 24;
         int Minute = (int)System.Math.Round(

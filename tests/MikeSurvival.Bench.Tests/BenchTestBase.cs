@@ -17,7 +17,7 @@ public static class BenchTestBase
     public static string MarchDayScriptPath()
         => Path.Combine(RepoRoot(), "scenarios", "march-day.bench");
 
-    public static string TempArtifacts(string Tag)
+    public static string CreateTempArtifacts(string Tag)
     {
         string Dir = Path.Combine(Path.GetTempPath(),
             "bench-tests", Tag, Guid.NewGuid().ToString("N"));
@@ -29,8 +29,8 @@ public static class BenchTestBase
     {
         var Executor = new Executor
         {
-            ArtifactsDir = TempArtifacts(Tag),
-            ScenariosDir = ScenariosDir(),
+            ArtifactsDirectory = CreateTempArtifacts(Tag),
+            ScenariosDirectory = ScenariosDir(),
         };
         return Executor;
     }

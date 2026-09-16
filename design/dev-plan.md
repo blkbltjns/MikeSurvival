@@ -124,7 +124,7 @@ regenerates the diaries, and puts them before two independent LLM judges.
 The **physiology-plausibility judge** receives the scenario's parameters
 and criteria and rules on whether a human could do the day — at these
 weights, on this food, at these paces, with this recovery. The
-**smell-test judge** receives only the survivor's felt experience, every
+**naive-reader judge** receives only the survivor's felt experience, every
 model meter stripped, and rules on whether the days read like something a
 real person would live through. Both must pass; a substantive failing
 verdict fails the test with that judge's reasons printed verbatim. Each

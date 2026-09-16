@@ -16,7 +16,7 @@ public static class CommandParser
         "starve", "clock", "ff", "step", "play", "stop", "tick", "set",
         "reset", "note", "state", "could", "watch", "log", "export", "snap",
         "load", "snaps", "fork", "sessions", "use", "drop", "compare", "a-b",
-        "run", "save", "help", "hist", "again", "quit",
+        "run", "save", "help", "history", "again", "quit",
     };
 
     /// <summary>The terrain names, in the model's surface index.</summary>
@@ -371,7 +371,7 @@ public static class CommandParser
                 int Vs = Array.IndexOf(Rest, "vs");
                 int From = Array.IndexOf(Rest, "from");
                 if (Vs > 0 && From == Vs + 2 && Rest.Length == From + 2)
-                    return (new SimCommand.AbCompare(Rest[0], Rest[Vs + 1],
+                    return (new SimCommand.AToBCompare(Rest[0], Rest[Vs + 1],
                         Rest[From + 1]), null);
                 return Err(List(
                     "a-b runs two scripts from one snapshot:",
@@ -393,6 +393,7 @@ public static class CommandParser
                 if (Rest.Length == 1) return (new SimCommand.Help(Rest[0]), null);
                 return Err(List("help takes one verb — like help march"));
 
+            case "history":
             case "hist":
                 return NoArgs(Rest, Verb) is { } E10 ? Err(E10)
                     : (new SimCommand.Hist(), null);
@@ -429,7 +430,7 @@ public static class CommandParser
         }
         if (Rest.Length == 2 && Rest[0] == "eimd")
         {
-            if (!TryPct(Rest[1], "Damage", out double Pct, out string E))
+            if (!TryPct(Rest[1], "Muscle damage", out double Pct, out string E))
                 return Err(E);
             return (new SimCommand.SetEimd(Pct), null);
         }
@@ -451,7 +452,7 @@ public static class CommandParser
         return Err(List(
             "set writes the state by hand:",
             "  set legs|arms|back <pct>    set tanks <pct>",
-            "  set glycogen <pct>    set eimd <pct>    set strength <group> <pct>"));
+            "  set glycogen <pct>    set eimd <pct> (muscle damage)    set strength <group> <pct>"));
     }
 
     private static bool TryGroup(string Text, out BenchGroup Group,

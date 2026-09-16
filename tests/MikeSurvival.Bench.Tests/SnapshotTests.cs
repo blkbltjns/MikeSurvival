@@ -8,7 +8,7 @@ namespace MikeSurvival.Bench.Tests;
 /// the clone runs on.</summary>
 public class SnapshotTests
 {
-    private static Executor StatefulExecutor(string Tag)
+    private static Executor CreateStatefulExecutor(string Tag)
     {
         var Executor = BenchTestBase.NewExecutor(Tag);
         Executor.Execute("reset");
@@ -26,7 +26,7 @@ public class SnapshotTests
     [Fact]
     public void ASnapshotRestoresExactly()
     {
-        var Executor = StatefulExecutor("snap-rt");
+        var Executor = CreateStatefulExecutor("snap-rt");
         Report Snapped = Executor.Execute("snap before-lunch");
         Assert.False(Snapped.Error);
 
@@ -44,17 +44,17 @@ public class SnapshotTests
             Fresh.DistanceKmTotal, 9);
         Assert.Equal(Executor.Session.ElapsedHours, Fresh.ElapsedHours, 9);
         Assert.Equal(Executor.Session.Intent.PackKg, Fresh.Intent.PackKg, 9);
-        Assert.Equal(Executor.Session.Intent.MarchingAct,
-            Fresh.Intent.MarchingAct);
+        Assert.Equal(Executor.Session.Intent.UseMarchAct,
+            Fresh.Intent.UseMarchAct);
         Assert.Equal(Executor.Session.TickSec, Fresh.TickSec, 9);
     }
 
     [Fact]
     public void ASnapshotFileRoundTrips()
     {
-        var Executor = StatefulExecutor("snap-file");
+        var Executor = CreateStatefulExecutor("snap-file");
         Executor.Execute("snap on-file");
-        string File = Path.Combine(Executor.ArtifactsDir, "snaps",
+        string File = Path.Combine(Executor.ArtifactsDirectory, "snaps",
             "on-file.txt");
         Assert.True(System.IO.File.Exists(File));
 
@@ -76,14 +76,14 @@ public class SnapshotTests
     {
         // Restore and keep marching: the loaded session is the same run, not
         // a fresh start: the clock, the totals, and the intent all continue.
-        var Executor = StatefulExecutor("snap-load");
+        var Executor = CreateStatefulExecutor("snap-load");
         Executor.Execute("snap mid");
         Executor.Execute("reset");
 
         Report Loaded = Executor.Execute("load mid");
         Assert.False(Loaded.Error);
         Assert.Equal("08:00",
-            PlainWords.LabelHours(Executor.Session.Clock.HourOfDay));
+            PlainWords.FormatClockTime(Executor.Session.Clock.HourOfDay));
         Assert.Equal(2.0, Executor.Session.ElapsedHours, 6);
 
         Executor.Execute("ff 1h");
@@ -93,7 +93,7 @@ public class SnapshotTests
     [Fact]
     public void ForkIsolationMarchingInOneSessionLeavesTheOtherFrozen()
     {
-        var Executor = StatefulExecutor("fork-iso");
+        var Executor = CreateStatefulExecutor("fork-iso");
         Executor.Execute("snap pre-fork");
         double ForkGlycogen = Executor.Session.Body.GlycogenStorePct.Value;
         Executor.Execute("fork pre-fork as b");
@@ -121,9 +121,32 @@ public class SnapshotTests
     }
 
     [Fact]
+    public void ASnapshotWithTheOldIntentKeysStillRestores()
+    {
+        // Snapshots written before the bench. prefix carried intent. keys;
+        // those files must still load.
+        var Executor = CreateStatefulExecutor("snap-oldkeys");
+        var Fields = Snapshots.Capture(Executor.Session);
+        var Old = new SortedDictionary<string, string>();
+        foreach (var Pair in Fields)
+            Old[Pair.Key.StartsWith("bench.", StringComparison.Ordinal)
+                ? "intent." + Pair.Key["bench.".Length..] : Pair.Key] =
+                Pair.Value;
+        var Fresh = new BenchSession();
+        Snapshots.Restore(Fresh, Old);
+
+        Assert.Equal(Executor.Session.Intent.PackKg, Fresh.Intent.PackKg, 9);
+        Assert.Equal(Executor.Session.Intent.UseMarchAct,
+            Fresh.Intent.UseMarchAct);
+        Assert.Equal(Executor.Session.Clock.HourOfDay.Value,
+            Fresh.Clock.HourOfDay.Value, 9);
+        Assert.Equal(Executor.Session.ElapsedHours, Fresh.ElapsedHours, 9);
+    }
+
+    [Fact]
     public void ResetGivesAFreshBodyAndZeroedTotals()
     {
-        var Executor = StatefulExecutor("reset");
+        var Executor = CreateStatefulExecutor("reset");
         Executor.Execute("reset");
         Assert.Equal(100.0, Executor.Session.Body.GlycogenStorePct.Value, 9);
         Assert.Equal(0.0, Executor.Session.Body.EimdPct.Value, 9);

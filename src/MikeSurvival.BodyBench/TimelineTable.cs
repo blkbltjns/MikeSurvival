@@ -26,7 +26,7 @@ public static class TimelineTable
     /// <summary>One sample row: the clock label, the act, the pace, the fuel
     /// store and damage behind the tanks' refill caps, each group's tank and load,
     /// the legs' strength, and how many groups are capped.</summary>
-    public static void Row(StringBuilder lines, string timeLabel, string doing,
+    public static void WriteRow(StringBuilder lines, string timeLabel, string doing,
         double SpeedKmh, double GlycogenPct, double CeilingPct, double EimdPct,
         double LegsPct, double LegsWatts, double ArmsPct, double ArmsWatts,
         double BackPct, double BackWatts, double StrengthPct, int cappedGroupCount)

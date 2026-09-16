@@ -31,7 +31,7 @@ public static class BenchEvents
     /// crossed no visible threshold.</summary>
     public static List<BenchEvent> Derive(BodyState Prev, BodyState Body,
         double PrevCreditedKmh, double CreditedPaceKmh,
-        double AskedSpeedKmh, bool WasPaceHeld, bool MovingInput)
+        double AskedSpeedKmh, bool WasPaceHeld, bool MovingOnFoot)
     {
         var Events = new List<BenchEvent>();
 
@@ -48,7 +48,7 @@ public static class BenchEvents
             {
                 string Text = $"{GroupPossessive(Group)} tank crossed the " +
                     $"{Energy.ExhaustionEntryPct.Value:0}% empty mark — worn out.";
-                if (MovingInput)
+                if (MovingOnFoot)
                     Text += " the pace is now held to what the " +
                         $"{GroupWord(Group)} can hold.";
                 Events.Add(new BenchEvent("", Text));
@@ -63,7 +63,7 @@ public static class BenchEvents
             }
 
             if (Prev.PaceCapHeldOf(Group) && !Body.PaceCapHeldOf(Group)
-                && !MovingInput)
+                && !MovingOnFoot)
                 Events.Add(new BenchEvent("",
                     "stopped moving — the held pace cap lifts."));
         }
@@ -75,13 +75,13 @@ public static class BenchEvents
                     $"the pace drops to a slow {CreditedPaceKmh:0.0} km/h."));
         }
 
-        bool WasAnyDrained = BodyState.AllGroups.Any(Prev.IsDrainedSource);
-        bool IsAnyDrained = BodyState.AllGroups.Any(Body.IsDrainedSource);
+        bool WasAnyDrained = BodyState.AllGroups.Any(Prev.IsCouplingDrainedOf);
+        bool IsAnyDrained = BodyState.AllGroups.Any(Body.IsCouplingDrainedOf);
         if (!WasAnyDrained && IsAnyDrained)
         {
             string Drained = string.Join(", ",
-                BodyState.AllGroups.Where(Body.IsDrainedSource).Select(GroupWord));
-            var Others = BodyState.AllGroups.Where(g => !Body.IsDrainedSource(g))
+                BodyState.AllGroups.Where(Body.IsCouplingDrainedOf).Select(GroupWord));
+            var Others = BodyState.AllGroups.Where(g => !Body.IsCouplingDrainedOf(g))
                 .ToList();
             string OthersText;
             if (Others.Count > 0)
@@ -90,7 +90,7 @@ public static class BenchEvents
                 double UsableFrac = ReservePct > 0.0
                     ? Body.UsableReservePct(Others[0]).Value / ReservePct : 1.0;
                 double TimerMin = BodyState.AllGroups
-                    .Where(Body.IsDrainedSource)
+                    .Where(Body.IsCouplingDrainedOf)
                     .Max(Body.CouplingTimerMinOf).Value;
                 int MinutesLeft = (int)Math.Round(TimerMin);
                 string OthersNames = string.Join(" and ",
@@ -123,7 +123,7 @@ public static class BenchEvents
             if (Prev.EimdPct.Value < Threshold && Body.EimdPct.Value >= Threshold)
                 Events.Add(new BenchEvent("",
                     $"muscle damage building — {Body.EimdPct.Value:0.0}% " +
-                    $"({PlainWords.Soreness(Body.EimdPct)})."));
+                    $"({PlainWords.SorenessText(Body.EimdPct)})."));
         }
 
         return Events;

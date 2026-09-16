@@ -50,10 +50,10 @@ public class StrengthTests
         // tenth of a point an hour, the march's 20 about 8.
 
         var bodyState = new BodyState();
-        double AtFive = MuscleGroup.StrengthLossPctPerHour(DemandPct.Pct(5.0)).Value;
-        double AtTwenty = MuscleGroup.StrengthLossPctPerHour(DemandPct.Pct(20.0)).Value;
-        Assert.InRange(AtFive, 0.08, 0.12);
-        Assert.InRange(AtTwenty, 8.4, 8.5);
+        double lossAtFivePctPerHour = MuscleGroup.StrengthLossPctPerHour(DemandPct.Pct(5.0)).Value;
+        double lossAtTwentyPctPerHour = MuscleGroup.StrengthLossPctPerHour(DemandPct.Pct(20.0)).Value;
+        Assert.InRange(lossAtFivePctPerHour, 0.08, 0.12);
+        Assert.InRange(lossAtTwentyPctPerHour, 8.4, 8.5);
         // Monotonic: more demand never costs less.
         double previous = 0.0;
         for (double demand = 0.5; demand <= 100.0; demand += 1.0)
@@ -246,12 +246,12 @@ public class StrengthTests
             (secElapsed, clock) => new SimInputs
             {
                 SpeedMps = TestValues.Mps(1.8),
-                Surface = "road",
+                SurfaceName = "road",
                 LoadKg = TestValues.Kg(16.0),
                 DemandPerGroupPct = (
                     Demand.Billed(ActKind.LoadedMarch, GroupKind.Legs),
                     DemandPct.Zero,
-                    Demand.Billed(ActKind.LoadedCarriage, GroupKind.Back)),
+                    Demand.Billed(ActKind.PackCarry, GroupKind.Back)),
             }, 4 * 3600.0);
 
         double legsLost = 100.0 - bodyState.StrengthLevelLegsPct.Value;
@@ -341,7 +341,7 @@ public class StrengthTests
     }
 
     [Fact]
-    public void AMarchIntensityDoseIsMostlyStructural()
+    public void AMarchDoseLandsMostlyInTheSlowPool()
     {
         // At demand 20 the two-anchor interpolation sits at its light-demand
         // end: 0.91 of the dose lands in the slow pool.

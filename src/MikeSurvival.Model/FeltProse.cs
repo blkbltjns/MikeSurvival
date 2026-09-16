@@ -4,26 +4,26 @@ namespace MikeSurvival.Model;
     /// agreement, and the part's own wording for each shared
     /// component word.</summary>
 public sealed record FeltPart(string Noun, string SoreNoun, string SoftVerb,
-    string HardVerb, string Strong, string Heavy, string Lead, string Empty,
-    string LeadPhrase, string EmptyWeave)
+    string HardVerb, string Strong, string Heavy, string LeadClause, string Empty,
+    string LeadPhrase, string EmptyClause)
 {
     public static readonly FeltPart Legs = new(
         Noun: "legs", SoreNoun: "the legs", SoftVerb: "feel", HardVerb: "are",
         Strong: "strong", Heavy: "heavy",
-        Lead: "legs like lead", Empty: "spent — nothing left in them",
-        LeadPhrase: "legs like lead", EmptyWeave: "and there's nothing left in them");
+        LeadClause: "legs like lead", Empty: "spent — nothing left in them",
+        LeadPhrase: "legs like lead", EmptyClause: "and there's nothing left in them");
 
     public static readonly FeltPart Grip = new(
         Noun: "the grip", SoreNoun: "the grip", SoftVerb: "feels", HardVerb: "is",
         Strong: "strong", Heavy: "heavy",
-        Lead: "the grip is like lead", Empty: "spent — nothing left in it",
-        LeadPhrase: "the grip like lead", EmptyWeave: "and there's nothing left in it");
+        LeadClause: "the grip is like lead", Empty: "spent — nothing left in it",
+        LeadPhrase: "the grip like lead", EmptyClause: "and there's nothing left in it");
 
     public static readonly FeltPart Back = new(
         Noun: "the back", SoreNoun: "the back", SoftVerb: "feels", HardVerb: "is",
         Strong: "strong", Heavy: "heavy",
-        Lead: "the back is like lead", Empty: "spent — nothing left in it",
-        LeadPhrase: "the back like lead", EmptyWeave: "and there's nothing left in it");
+        LeadClause: "the back is like lead", Empty: "spent — nothing left in it",
+        LeadPhrase: "the back like lead", EmptyClause: "and there's nothing left in it");
 }
 
 /// <summary>What a morning row knows that the body's own state cannot say:
@@ -102,7 +102,7 @@ public static class FeltProse
         if (Part != FeltPart.Legs) return Band switch
         {
             1 => $"{Part.Noun} {Part.SoftVerb} {Part.Heavy}",
-            2 => Part.Lead,
+            2 => Part.LeadClause,
             _ => $"{Part.Noun} {Part.HardVerb} {Part.Empty}",
         };
         return Pick(Seed, MuscleVariants(Band));
@@ -180,7 +180,7 @@ public static class FeltProse
     /// <summary>The legs' line when the body is out of fuel: two voices,
     /// with and without the exhaustion flag's "finished" on top. The seed
     /// picks the variant.</summary>
-    public static string SlowLine(bool Exhausted, int Seed)
+    public static string OutOfFuelLine(bool Exhausted, int Seed)
     {
         string[] Lines = Exhausted
             ? new[]
@@ -329,7 +329,7 @@ public static class FeltProse
                 Part.LeadPhrase,
                 $"{Part.LeadPhrase} on top of it"),
             _ => Pick(Seed,
-                Part.EmptyWeave,
+                Part.EmptyClause,
                 $"{Part.SoreNoun} emptied out besides"),
         };
         string Breath = Felt.Breath.Word is null ? "" : $", {Felt.Breath.Word}";
@@ -361,10 +361,10 @@ public static class FeltProse
             + "\u001f"
             + SoreInput.Percent().RoundTripText());
 
-    private static int Seed(string Words)
+    private static int Seed(string text)
     {
         int Hash = unchecked((int)2166136261);
-        foreach (char C in Words) Hash = unchecked((Hash ^ C) * 16777619);
+        foreach (char C in text) Hash = unchecked((Hash ^ C) * 16777619);
         return Hash;
     }
 }

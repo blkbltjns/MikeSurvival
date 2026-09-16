@@ -4,7 +4,7 @@ using MikeSurvival.Model;
 namespace MikeSurvival.BodyBench;
 
 /// <summary>Named snapshots of a session as plain key=value pairs: the
-/// body's exact state, the clock, the intent, the tick, and the totals.
+/// body's exact state, the clock, the bench state, the tick, and the totals.
 /// A snapshot restores exactly; nothing recovers and nothing is re-derived.</summary>
 public static class Snapshots
 {
@@ -20,22 +20,22 @@ public static class Snapshots
         Fields["session.tickSec"] = Dbl(Session.TickSec);
         Fields["session.watchOn"] = Session.WatchOn ? "true" : "false";
         Fields["session.watchIntervalHours"] = Dbl(Session.WatchIntervalHours);
-        Fields["intent.paceMps"] = Dbl(Session.Intent.AskedPaceMps);
-        Fields["intent.gradePct"] = Dbl(Session.Intent.gradePct);
-        Fields["intent.packKg"] = Dbl(Session.Intent.PackKg);
-        Fields["intent.carryOn"] = Session.Intent.CarryOn ? "true" : "false";
-        Fields["intent.surface"] = Session.Intent.Surface;
-        Fields["intent.ladderOn"] = Session.Intent.LadderOn ? "true" : "false";
-        Fields["intent.fightOn"] = Session.Intent.FightOn ? "true" : "false";
-        Fields["intent.fedOn"] = Session.Intent.FedOn ? "true" : "false";
-        Fields["intent.fedFrac"] = Dbl(Session.Intent.FedFraction);
-        Fields["intent.marchingAct"] = Session.Intent.MarchingAct
+        Fields["bench.paceMps"] = Dbl(Session.Intent.AskedPaceMps);
+        Fields["bench.gradePct"] = Dbl(Session.Intent.GradePct);
+        Fields["bench.packKg"] = Dbl(Session.Intent.PackKg);
+        Fields["bench.carryOn"] = Session.Intent.CarryOn ? "true" : "false";
+        Fields["bench.surface"] = Session.Intent.Surface;
+        Fields["bench.ladderOn"] = Session.Intent.LadderOn ? "true" : "false";
+        Fields["bench.fightOn"] = Session.Intent.FightOn ? "true" : "false";
+        Fields["bench.fedOn"] = Session.Intent.FedOn ? "true" : "false";
+        Fields["bench.fedFrac"] = Dbl(Session.Intent.FedFraction);
+        Fields["bench.marchingAct"] = Session.Intent.UseMarchAct
             ? "true" : "false";
         return Fields;
     }
 
     /// <summary>Restores a captured snapshot into the session: the exact body
-    /// state, clock, intent, tick, and totals.</summary>
+    /// state, clock, bench state, tick, and totals.</summary>
     public static void Restore(BenchSession Session,
         SortedDictionary<string, string> Fields)
     {
@@ -52,19 +52,19 @@ public static class Snapshots
         }
         var Body = BodyState.FromDictionary(BodyFields);
         var Clock = new WorldClock(HourOfDay.Hours(Dbl(Fields["clock.hours"])));
-        var Intent = new BenchIntent
+        var Intent = new BenchState
         {
-            AskedPaceMps = Dbl(Fields["intent.paceMps"]),
-            gradePct = Dbl(Fields["intent.gradePct"]),
-            PackKg = Dbl(Fields["intent.packKg"]),
-            CarryOn = Fields["intent.carryOn"] == "true",
-            Surface = Fields["intent.surface"],
-            LadderOn = Fields["intent.ladderOn"] == "true",
-            FightOn = Fields["intent.fightOn"] == "true",
-            FedOn = Fields["intent.fedOn"] == "true",
-            FedFraction = Fields.TryGetValue("intent.fedFrac", out string? Frac)
-                ? Dbl(Frac) : 1.0,
-            MarchingAct = Fields["intent.marchingAct"] == "true",
+            AskedPaceMps = Dbl(StateField(Fields, "paceMps")),
+            GradePct = Dbl(StateField(Fields, "gradePct")),
+            PackKg = Dbl(StateField(Fields, "packKg")),
+            CarryOn = StateField(Fields, "carryOn") == "true",
+            Surface = StateField(Fields, "surface"),
+            LadderOn = StateField(Fields, "ladderOn") == "true",
+            FightOn = StateField(Fields, "fightOn") == "true",
+            FedOn = StateField(Fields, "fedOn") == "true",
+            FedFraction = Fields.TryGetValue(StateKey(Fields, "fedFrac"),
+                out string? Frac) ? Dbl(Frac) : 1.0,
+            UseMarchAct = StateField(Fields, "marchingAct") == "true",
         };
         Session.RestoreState(Body, Clock, Intent,
             Dbl(Fields["session.elapsedHours"]),
@@ -87,6 +87,17 @@ public static class Snapshots
 
     private static double Dbl(string Text)
         => double.Parse(Text, CultureInfo.InvariantCulture);
+
+    /// <summary>The bench-state key: reads the current "bench." prefix, with
+    /// a fallback to the old "intent." prefix so existing snapshot files
+    /// still load.</summary>
+    private static string StateKey(
+        SortedDictionary<string, string> Fields, string Name)
+        => Fields.ContainsKey($"bench.{Name}") ? $"bench.{Name}" : $"intent.{Name}";
+
+    private static string StateField(
+        SortedDictionary<string, string> Fields, string Name)
+        => Fields[StateKey(Fields, Name)];
 
     /// <summary>Writes the snapshot file: one key=value line, sorted.</summary>
     public static void SaveFile(string Path,

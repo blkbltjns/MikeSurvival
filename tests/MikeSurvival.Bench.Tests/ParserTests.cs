@@ -48,6 +48,7 @@ public class ParserTests
         Assert.IsType<SimCommand.State>(Parsed("state"));
         Assert.IsType<SimCommand.Snaps>(Parsed("snaps"));
         Assert.IsType<SimCommand.Sessions>(Parsed("sessions"));
+        Assert.IsType<SimCommand.Hist>(Parsed("history"));
         Assert.IsType<SimCommand.Hist>(Parsed("hist"));
         Assert.IsType<SimCommand.Again>(Parsed("again"));
         Assert.IsType<SimCommand.Quit>(Parsed("quit"));
@@ -118,9 +119,9 @@ public class ParserTests
             (((SimCommand.Compare)Parsed("compare a b")).A,
              ((SimCommand.Compare)Parsed("compare a b")).B));
         Assert.Equal(("road.bench", "sand.bench", "fresh"),
-            (((SimCommand.AbCompare)Parsed("a-b road.bench vs sand.bench from fresh")).ScriptA,
-             ((SimCommand.AbCompare)Parsed("a-b road.bench vs sand.bench from fresh")).ScriptB,
-             ((SimCommand.AbCompare)Parsed("a-b road.bench vs sand.bench from fresh")).SnapName));
+            (((SimCommand.AToBCompare)Parsed("a-b road.bench vs sand.bench from fresh")).ScriptA,
+             ((SimCommand.AToBCompare)Parsed("a-b road.bench vs sand.bench from fresh")).ScriptB,
+             ((SimCommand.AToBCompare)Parsed("a-b road.bench vs sand.bench from fresh")).SnapName));
         Assert.Equal("march-day", ((SimCommand.Run)Parsed("run march-day")).NameOrPath);
         Assert.Equal("descent-test", ((SimCommand.Save)Parsed("save descent-test")).Name);
         Assert.Null(((SimCommand.Help)Parsed("help")).Verb);

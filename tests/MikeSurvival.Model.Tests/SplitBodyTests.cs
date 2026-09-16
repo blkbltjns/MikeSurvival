@@ -72,9 +72,9 @@ public class SplitBodyTests
     {
         // A group's share is a share of the same watts: the three add back
         // to the effort.
-        foreach (ActClass ActClassValue in new[] { ActClass.Locomotion, ActClass.Pulling, ActClass.HandCarry, ActClass.Fight })
+        foreach (ActClass actClass in new[] { ActClass.Locomotion, ActClass.Pulling, ActClass.HandCarry, ActClass.Fight })
         {
-            PowerW[] legs = BodyState.SplitWatts(PowerW.FromRaw(1416.0), ActClassValue);
+            PowerW[] legs = BodyState.SplitWatts(PowerW.FromRaw(1416.0), actClass);
             double total = legs[(int)GroupKind.Legs].Value + legs[(int)GroupKind.Arms].Value
                 + legs[(int)GroupKind.Back].Value;
             Assert.Equal(1416.0, total, 6);
@@ -217,13 +217,13 @@ public class SplitBodyTests
         // their limit. For locomotion that share is 85%, so the whole-body rate
         // at the cap is the line divided by 0.85.
         SpeedMps capSpeed = BodyState.SustainablePaceMps(TestValues.Kg(0.0),
-            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFraction.Fraction(1.0),
+            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainMultiplier.Fraction(1.0),
             Energy.CriticalPowerFreshWatts, GroupKind.Legs);
-        double wattsAtCap = Gait.UsedW(TestValues.Kg(0.0), capSpeed,
-            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFraction.Fraction(1.0)).Value;
-        double wattsAboveCap = Gait.UsedW(TestValues.Kg(0.0),
+        double wattsAtCap = Gait.UsedWatts(TestValues.Kg(0.0), capSpeed,
+            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainMultiplier.Fraction(1.0)).Value;
+        double wattsAboveCap = Gait.UsedWatts(TestValues.Kg(0.0),
             TestValues.Mps(capSpeed.Value + 0.01), GradePct.Pct(0.0),
-            EimdPct.Pct(0.0), TerrainFraction.Fraction(1.0)).Value;
+            EimdPct.Pct(0.0), TerrainMultiplier.Fraction(1.0)).Value;
         double legsLineWatts = Energy.GroupLimitWatts[GroupKind.Legs].Value;
         Assert.True(0.85 * wattsAtCap <= legsLineWatts + 1e-6);
         Assert.True(0.85 * wattsAboveCap > legsLineWatts);
@@ -256,7 +256,7 @@ public class SplitBodyTests
     }
 
     [Fact]
-    public void HandgripScaleFatigueTransfersLittle()
+    public void GripScaleFatigueTransfersLittle()
     {
         // Arms are the lightest group at 0.4, so their fatigue costs the legs
         // 15.2% of usable reserve rather than the 38% a drained leg costs.
@@ -317,7 +317,7 @@ public class SplitBodyTests
         // The 0.60 cap is therefore unreachable at these weights, and only bites
         // if the mass fractions are ever raised.
         double heaviest = 0.0;
-        foreach (GroupKind Group in BodyState.AllGroups)
+        foreach (GroupKind group in BodyState.AllGroups)
         {
             var allDrained = new BodyState
             {
@@ -326,7 +326,7 @@ public class SplitBodyTests
                 ReserveBackPct = ReserveTankPct.Pct(1.5),
             };
             heaviest = System.Math.Max(heaviest,
-                allDrained.CouplingPenaltyFraction(Group).Value);
+                allDrained.CouplingPenaltyFraction(group).Value);
         }
         Assert.Equal(0.494, heaviest, 6);
         Assert.True(heaviest < Energy.CouplingPenaltyMaxFrac.Value);
@@ -432,12 +432,12 @@ public class SplitBodyTests
         Assert.InRange(usablePct, 44.04 - 0.01, 44.04 + 0.01);
 
         SpeedMps capDrained = BodyState.SustainablePaceMps(TestValues.Kg(0.0),
-            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFraction.Fraction(1.0),
+            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainMultiplier.Fraction(1.0),
             drained.WattsAtReserve(GroupKind.Legs, HourOfDay.Hours(12.0)),
             GroupKind.Legs);
         var fresh = new BodyState { ReserveLegsPct = ReserveTankPct.Pct(60.0) };
         SpeedMps capFresh = BodyState.SustainablePaceMps(TestValues.Kg(0.0),
-            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFraction.Fraction(1.0),
+            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainMultiplier.Fraction(1.0),
             fresh.WattsAtReserve(GroupKind.Legs, HourOfDay.Hours(12.0)),
             GroupKind.Legs);
         Assert.True(capDrained.Value < capFresh.Value);
@@ -474,11 +474,11 @@ public class SplitBodyTests
             withPartner.CouplingPenaltyFraction(GroupKind.Legs).Value, 6);
 
         SpeedMps capAlone = BodyState.SustainablePaceMps(TestValues.Kg(0.0),
-            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFraction.Fraction(1.0),
+            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainMultiplier.Fraction(1.0),
             alone.WattsAtReserve(GroupKind.Legs, HourOfDay.Hours(12.0)),
             GroupKind.Legs);
         SpeedMps capWithPartner = BodyState.SustainablePaceMps(TestValues.Kg(0.0),
-            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFraction.Fraction(1.0),
+            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainMultiplier.Fraction(1.0),
             withPartner.WattsAtReserve(GroupKind.Legs, HourOfDay.Hours(12.0)),
             GroupKind.Legs);
 
@@ -602,7 +602,7 @@ public class SplitBodyTests
         var bodyState = new BodyState();
         foreach (GroupKind group in BodyState.AllGroups)
         {
-            bodyState.ReservePctOf(group, ReserveTankPct.Pct(0.0));
+            bodyState.SetReservePct(group, ReserveTankPct.Pct(0.0));
             bodyState.SetExhausted(group, true);
         }
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));

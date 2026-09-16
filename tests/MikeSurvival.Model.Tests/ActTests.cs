@@ -10,15 +10,15 @@ public class ActTests
     [Fact]
     public void WalkingIsLocomotionAtLevelDemand()
     {
-        var inp = new SimInputs { SpeedMps = TestValues.Mps(1.3), Surface = "grass" };
+        var inputs = new SimInputs { SpeedMps = TestValues.Mps(1.3), SurfaceName = "grass" };
         Assert.Equal(ActClass.Locomotion, Demand.ClassOf(ActKind.Walk));
         Assert.Equal(5.0, Demand.Of(ActKind.Walk, GroupKind.Legs).Value, 6);
 
-        PowerW effort = BodyState.EffortWFor(ActKind.Walk, inp, new BodyState());
-        Assert.InRange(effort.Value,
-            Gait.WalkW(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(0.0),
+        PowerW effortWatts = BodyState.EffortWattsFor(ActKind.Walk, inputs, new BodyState());
+        Assert.InRange(effortWatts.Value,
+            Gait.WalkWatts(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(0.0),
                 TestValues.Mps(1.3), GradePct.Pct(0.0)).Value - 0.5,
-            Gait.WalkW(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(0.0),
+            Gait.WalkWatts(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(0.0),
                 TestValues.Mps(1.3), GradePct.Pct(0.0)).Value + 0.5);
     }
 
@@ -28,16 +28,16 @@ public class ActTests
         // The same speed with 25 kg bills more than without.
         var unloaded = new BodyState();
         var loaded = new BodyState();
-        PowerW bare = BodyState.EffortWFor(ActKind.Walk,
+        PowerW bare = BodyState.EffortWattsFor(ActKind.Walk,
             new SimInputs { SpeedMps = TestValues.Mps(1.4) }, unloaded);
-        PowerW withPack = BodyState.EffortWFor(ActKind.LoadedMarch,
+        PowerW withPack = BodyState.EffortWattsFor(ActKind.LoadedMarch,
             new SimInputs { SpeedMps = TestValues.Mps(1.4), LoadKg = TestValues.Kg(25.0) }, loaded);
         // 25 kg on the same walk adds 94 W at this speed.
         Assert.True(withPack.Value > bare.Value + 80.0);
         Assert.InRange(withPack.Value,
-            Gait.WalkW(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(25.0),
+            Gait.WalkWatts(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(25.0),
                 TestValues.Mps(1.4), GradePct.Pct(0.0)).Value - 0.5,
-            Gait.WalkW(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(25.0),
+            Gait.WalkWatts(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(25.0),
                 TestValues.Mps(1.4), GradePct.Pct(0.0)).Value + 0.5);
     }
 
@@ -45,11 +45,11 @@ public class ActTests
     public void LadderClimbingBillsTheLadderRate()
     {
         var bodyState = new BodyState();
-        PowerW effort = BodyState.EffortWFor(ActKind.LadderClimb,
+        PowerW effortWatts = BodyState.EffortWattsFor(ActKind.LadderClimb,
             new SimInputs { SpeedVerticalMps = TestValues.Mps(0.5), LoadKg = TestValues.Kg(10.0) }, bodyState);
-        Assert.InRange(effort.Value,
-            Gait.LadderW(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(10.0)).Value - 0.5,
-            Gait.LadderW(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(10.0)).Value + 0.5);
+        Assert.InRange(effortWatts.Value,
+            Gait.LadderWatts(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(10.0)).Value - 0.5,
+            Gait.LadderWatts(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(10.0)).Value + 0.5);
     }
 
     [Fact]
@@ -58,7 +58,7 @@ public class ActTests
         Assert.Equal(ActClass.Pulling, Demand.ClassOf(ActKind.PullCart));
         Assert.Equal(ActClass.HandCarry, Demand.ClassOf(ActKind.OneHandCarry));
         Assert.Equal(ActClass.HandCarry, Demand.ClassOf(ActKind.FarmersCarry));
-        Assert.Equal(ActClass.Pulling, Demand.ClassOf(ActKind.LoadedCarriage));
+        Assert.Equal(ActClass.Pulling, Demand.ClassOf(ActKind.PackCarry));
         Assert.Equal(ActClass.Fight, Demand.ClassOf(ActKind.Fight));
     }
 
@@ -69,7 +69,7 @@ public class ActTests
         // and walked on the legs; a strike uses all three.
         Assert.Equal(21.0, Demand.Of(ActKind.PullCart, GroupKind.Arms).Value, 6);
         Assert.Equal(0.0, Demand.Of(ActKind.PullCart, GroupKind.Legs).Value, 6);
-        Assert.Equal(16.0, Demand.Of(ActKind.LoadedCarriage,
+        Assert.Equal(16.0, Demand.Of(ActKind.PackCarry,
             GroupKind.Back).Value, 6);
         Assert.Equal(50.0, Demand.Of(ActKind.Fight, GroupKind.Legs).Value, 6);
         Assert.Equal(60.0, Demand.Of(ActKind.Fight, GroupKind.Arms).Value, 6);
@@ -84,7 +84,7 @@ public class ActTests
             GroupKind.Legs).Value, 6);
         Assert.Equal(20.0, Demand.Billed(ActKind.LoadedMarch,
             GroupKind.Legs).Value, 6);
-        Assert.Equal(16.0, Demand.Billed(ActKind.LoadedCarriage,
+        Assert.Equal(16.0, Demand.Billed(ActKind.PackCarry,
             GroupKind.Back).Value, 6);
         Assert.Equal(60.0, Demand.Billed(ActKind.Fight,
             GroupKind.Arms).Value, 6);

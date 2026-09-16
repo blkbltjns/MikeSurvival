@@ -8,7 +8,7 @@ namespace MikeSurvival.Model.Tests;
 /// march settles at a sustainable pace.</summary>
 public class PaceCapTests
 {
-    private static BodyState LatchedBodyState()
+    private static BodyState RunToLatch()
     {
         // Sprint to the 2% latch: the legs bottom out inside a minute at
         // 4.5 m/s.
@@ -23,25 +23,25 @@ public class PaceCapTests
     {
         // After the sprint the tank refills through the 10% release; the
         // exhaustion flag lets go there, but the cap the latch armed stays on.
-        var bodyState = LatchedBodyState();
+        var bodyState = RunToLatch();
         Assert.True(bodyState.PaceCapHeldOf(GroupKind.Legs),
             "The sprint never armed the held cap.");
         var worldClock = new WorldClock(HourOfDay.Hours(6.0));
         var body = new Body(bodyState);
-        var inp = new SimInputs { SpeedMps = TestValues.Mps(3.0), Surface = "grass" };
+        var inputs = new SimInputs { SpeedMps = TestValues.Mps(3.0), SurfaceName = "grass" };
         bool releasedAndCapped = false;
         for (int second = 0; second < 300 && !releasedAndCapped; second++)
         {
-            inp.HourOfDay = worldClock.HourOfDay;
+            inputs.HourOfDay = worldClock.HourOfDay;
             WorldHours elapsedHours = worldClock.Advance(Second.Create(1.0));
-            inp.HourOfDay = worldClock.HourOfDay;
-            var snap = body.TakeStep(inp, elapsedHours);
+            inputs.HourOfDay = worldClock.HourOfDay;
+            var snapshot = body.TakeStep(inputs, elapsedHours);
             if (!bodyState.ExhaustedOf(GroupKind.Legs)
                 && bodyState.PaceCapHeldOf(GroupKind.Legs)
                 && bodyState.ReserveLegsPct.Value > 10.0)
             {
-                Assert.True(snap.SpeedMps.Value < 3.0,
-                    $"The pace came back to {snap.SpeedMps.Value:0.00} m/s after the " +
+                Assert.True(snapshot.SpeedMps.Value < 3.0,
+                    $"The pace came back to {snapshot.SpeedMps.Value:0.00} m/s after the " +
                     "release; the held cap should still be binding.");
                 releasedAndCapped = true;
             }
@@ -55,7 +55,7 @@ public class PaceCapTests
     public void StoppingClearsTheHeldCap()
     {
         // The held cap clears the moment the body next stops.
-        var bodyState = LatchedBodyState();
+        var bodyState = RunToLatch();
         var worldClock = new WorldClock(HourOfDay.Hours(6.0));
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(), 2.0);
         Assert.False(bodyState.PaceCapHeldOf(GroupKind.Legs));
@@ -80,7 +80,7 @@ public class PaceCapTests
     [Fact]
     public void TheHeldCapPersistsThroughSaveAndLoad()
     {
-        var bodyState = LatchedBodyState();
+        var bodyState = RunToLatch();
         var restored = BodyState.FromDictionary(bodyState.ToDictionary());
         Assert.True(restored.PaceCapHeldOf(GroupKind.Legs));
         Assert.Equal(bodyState.ReserveLegsPct.Value, restored.ReserveLegsPct.Value, 6);
@@ -118,22 +118,22 @@ public class PaceCapTests
             double minTankAfterLatch = 100.0;
             for (int minute = 0; minute < 240; minute++)
             {
-                var inp = new SimInputs
+                var inputs = new SimInputs
                 {
                     SpeedMps = TestValues.Mps(1.8),
-                    Surface = "road",
+                    SurfaceName = "road",
                     LoadKg = TestValues.Kg(16.0),
                     HourOfDay = worldClock.HourOfDay,
                     DemandPerGroupPct = (
                         Demand.Billed(ActKind.LoadedMarch, GroupKind.Legs),
                         DemandPct.Zero,
-                        Demand.Billed(ActKind.LoadedCarriage, GroupKind.Back)),
+                        Demand.Billed(ActKind.PackCarry, GroupKind.Back)),
                 };
                 WorldHours elapsedHours = worldClock.Advance(Second.Create(60.0));
-                inp.HourOfDay = worldClock.HourOfDay;
-                var snap = body.TakeStep(inp, elapsedHours);
-                marchKm += snap.SpeedMps.Value * elapsedHours.Value * 3600.0 / 1000.0;
-                paces.Add(snap.SpeedMps.Value * 3.6);
+                inputs.HourOfDay = worldClock.HourOfDay;
+                var snapshot = body.TakeStep(inputs, elapsedHours);
+                marchKm += snapshot.SpeedMps.Value * elapsedHours.Value * 3600.0 / 1000.0;
+                paces.Add(snapshot.SpeedMps.Value * 3.6);
                 if (bodyState.ExhaustedOf(GroupKind.Legs)) latched = true;
                 if (latched && bodyState.ReserveLegsPct.Value > 10.0)
                     refilledPastLatch = true;
@@ -143,24 +143,24 @@ public class PaceCapTests
             }
             days.Add(new MarchDayResult(marchKm, paces, minTankAfterLatch, latched));
 
-            void Rest(int seconds, double kg)
+            void Rest(int seconds, double loadKg)
             {
                 for (int second = 0; second < seconds; second++)
                 {
-                    var inp = new SimInputs { SpeedMps = SpeedMps.Zero, LoadKg = TestValues.Kg(kg) };
+                    var inputs = new SimInputs { SpeedMps = SpeedMps.Zero, LoadKg = TestValues.Kg(loadKg) };
                     WorldHours elapsedHours = worldClock.Advance(Second.Create(1.0));
-                    inp.HourOfDay = worldClock.HourOfDay;
-                    body.TakeStep(inp, elapsedHours);
+                    inputs.HourOfDay = worldClock.HourOfDay;
+                    body.TakeStep(inputs, elapsedHours);
                 }
             }
 
             Rest(3600, 16.0);                        // midday ration 10:00–11:00
             for (int second = 0; second < 3600; second++)
             {
-                var inp = new SimInputs
+                var inputs = new SimInputs
                 {
                     SpeedMps = TestValues.Mps(1.1),
-                    Surface = "road",
+                    SurfaceName = "road",
                     LoadKg = TestValues.Kg(20.0),
                     HandCarryKg = TestValues.Kg(20.0),
                     HourOfDay = worldClock.HourOfDay,
@@ -169,20 +169,20 @@ public class PaceCapTests
                         waterDemand, DemandPct.Zero),
                 };
                 WorldHours elapsedHours = worldClock.Advance(Second.Create(1.0));
-                inp.HourOfDay = worldClock.HourOfDay;
-                body.TakeStep(inp, elapsedHours);
+                inputs.HourOfDay = worldClock.HourOfDay;
+                body.TakeStep(inputs, elapsedHours);
             }
             carryAfterWater[day] = bodyState.HeaviestOneHandCarryKg.Value;
             Rest(21600 + 14400, 20.0);               // camp 12:00–22:00
-            var sleepInp = new SimInputs { SpeedMps = SpeedMps.Zero, LoadKg = TestValues.Kg(20.0),
+            var sleepInputs = new SimInputs { SpeedMps = SpeedMps.Zero, LoadKg = TestValues.Kg(20.0),
                 Sleeping = true };
             double sleptHours = 0.0;
             while (sleptHours < 8.0 - 0.0001)
             {
-                sleepInp.HourOfDay = worldClock.HourOfDay;
+                sleepInputs.HourOfDay = worldClock.HourOfDay;
                 WorldHours elapsedHours = worldClock.Advance(Second.Create(60.0), sleeping: true);
-                sleepInp.HourOfDay = worldClock.HourOfDay;
-                body.TakeStep(sleepInp, elapsedHours);
+                sleepInputs.HourOfDay = worldClock.HourOfDay;
+                body.TakeStep(sleepInputs, elapsedHours);
                 sleptHours += elapsedHours.Value;
             }
         }

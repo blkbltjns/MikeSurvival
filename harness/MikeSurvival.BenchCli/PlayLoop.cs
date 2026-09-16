@@ -30,15 +30,15 @@ public static class PlayLoop
             AdvanceResult Advanced = Session.Advance(1.0 / 60.0, Asleep: false,
                 CloseRow: false);
             foreach (string Line in Advanced.Lines) Report.Lines.Add(Line);
-            double PacedSec = 1.0 / MinutesPerSecond;
-            while (Pace.Elapsed.TotalSeconds < PacedSec)
+            double StepWaitSec = 1.0 / MinutesPerSecond;
+            while (Pace.Elapsed.TotalSeconds < StepWaitSec)
             {
                 if (Console.KeyAvailable)
                 {
                     Console.ReadKey(true);
                     Session.CloseOpenRow();
                     Report.Lines.Add(
-                        $"stopped at {PlainWords.LabelHours(Session.Clock.HourOfDay)} " +
+                        $"stopped at {PlainWords.FormatClockTime(Session.Clock.HourOfDay)} " +
                         $"— {Session.DistanceKmTotal:0.0} km so far.");
                     return Report;
                 }

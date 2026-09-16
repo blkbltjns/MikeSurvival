@@ -73,7 +73,7 @@ sessions  snap <name> | load <name> | snaps | fork <name> [as <session>] |
           sessions | use <a> | drop <a> | compare <a> <b> |
           ab <scriptA> vs <scriptB> from <snap>
 scripts   run <name> | save <name>
-meta      help [verb] | hist | again | quit
+meta      help [verb] | history | again | quit
 ```
 
 Paces are typed in km/h and stored in m/s; loads in kg; grades in percent.
@@ -162,8 +162,8 @@ day twice and requires identical digits.
 
 ```
 src/MikeSurvival.BodyBench/     the command layer (netstandard2.1, model only)
-  BenchSession.cs               body + clock + intent + totals + rows + log
-  BenchIntent.cs                the act mapping: intent → act record
+  BenchSession.cs               body + clock + bench state + totals + rows + log
+  BenchState.cs                 the act mapping: bench state → act record
   SimCommand.cs                 typed commands
   CommandParser.cs              text → commands, plain-words refusals
   Executor.cs                   dispatch, sessions, snapshots, exports

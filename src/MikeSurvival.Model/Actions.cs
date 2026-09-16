@@ -39,7 +39,7 @@ public sealed record Jump;
 
 /// <summary>The world facts that are not the survivor's choice: the ground's
 /// surface name (an unknown name reads the model's neutral fallback), the
-/// fuel availability gating the refuel, whether the body is asleep, and the
+/// food availability scaling the refuel, whether the body is asleep, and the
 /// hour of day, null for the circadian-neutral hour.</summary>
 public sealed record SimContext
 {

@@ -142,8 +142,8 @@ public sealed class SleepingUntil : Activity
     internal override void Open(World World)
     {
         World.State.Direction = 0;
-        WorldHours Hours = WakeHour - World.AdvancePhase;
-        if (WakeHour <= World.AdvancePhase)
+        WorldHours Hours = WakeHour - World.BilledPhase;
+        if (WakeHour <= World.BilledPhase)
             Hours = Hours + WorldHours.Hours(24.0);
         _endsAt = World.State.ElapsedSeconds + Hours.ToWorldSeconds();
     }

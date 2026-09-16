@@ -17,9 +17,9 @@ namespace MikeSurvival.Model.Tests;
 /// </summary>
 public class WorldTests
 {
-    private static Route Flat(double Meters) => new(new List<Stretch>
+    private static Route flatRoute(double meters) => new(new List<Stretch>
     {
-        new(Meter.Create(Meters), GradePct.Pct(0.0), "road"),
+        new(Meter.Create(meters), GradePct.Pct(0.0), "road"),
     });
 
     /// <summary>100 m of flat road, then a long 8% rise.</summary>
@@ -29,12 +29,12 @@ public class WorldTests
         new(Meter.Create(160.0), GradePct.Pct(8.0), "gravel"),
     });
 
-    private static World Walking(Route Route, double PaceMps = 1.4, int Direction = 1)
+    private static World walkingWorld(Route route, double paceMps = 1.4, int direction = 1)
     {
-        var World = new World(Route);
-        World.SetIntent(new Locomotion(TestValues.Mps(PaceMps), Direction,
+        var world = new World(route);
+        world.SetIntent(new Locomotion(TestValues.Mps(paceMps), direction,
             LoadKg.Zero));
-        return World;
+        return world;
     }
 
     [Fact]
@@ -43,37 +43,37 @@ public class WorldTests
         // Three worlds, the same 600.25 world seconds, delivered in three
         // frame granularities. The step grid belongs to the world, so frames
         // cannot move it: the state must land the same in all three.
-        var Coarse = Walking(Flat(10_000.0));
-        Coarse.Advance(Second.Create(600.25));
+        var coarseWorld = walkingWorld(flatRoute(10_000.0));
+        coarseWorld.Advance(Second.Create(600.25));
 
-        var HalfSecond = Walking(Flat(10_000.0));
-        for (int i = 0; i < 1200; i++) HalfSecond.Advance(Second.Create(0.5));
-        HalfSecond.Advance(Second.Create(0.25));
+        var halfSecondWorld = walkingWorld(flatRoute(10_000.0));
+        for (int i = 0; i < 1200; i++) halfSecondWorld.Advance(Second.Create(0.5));
+        halfSecondWorld.Advance(Second.Create(0.25));
 
-        var QuarterSecond = Walking(Flat(10_000.0));
-        for (int i = 0; i < 2401; i++) QuarterSecond.Advance(Second.Create(0.25));
+        var quarterSecondWorld = walkingWorld(flatRoute(10_000.0));
+        for (int i = 0; i < 2401; i++) quarterSecondWorld.Advance(Second.Create(0.25));
 
-        foreach (World Other in new[] { HalfSecond, QuarterSecond })
+        foreach (World other in new[] { halfSecondWorld, quarterSecondWorld })
         {
-            Assert.Equal(Coarse.State.ElapsedSeconds.Value,
-                Other.State.ElapsedSeconds.Value, 9);
-            Assert.Equal(Coarse.State.PendingSeconds.Value,
-                Other.State.PendingSeconds.Value, 9);
-            Assert.Equal(Coarse.State.OdometerMeters.Value,
-                Other.State.OdometerMeters.Value, 6);
-            Assert.Equal(Coarse.Body.State.GlycogenStorePct.Value,
-                Other.Body.State.GlycogenStorePct.Value, 9);
-            Assert.Equal(Coarse.Body.State.ReserveLegsPct.Value,
-                Other.Body.State.ReserveLegsPct.Value, 9);
-            Assert.Equal(Coarse.Body.State.StrengthLevelLegsPct.Value,
-                Other.Body.State.StrengthLevelLegsPct.Value, 9);
+            Assert.Equal(coarseWorld.State.ElapsedSeconds.Value,
+                other.State.ElapsedSeconds.Value, 9);
+            Assert.Equal(coarseWorld.State.PendingSeconds.Value,
+                other.State.PendingSeconds.Value, 9);
+            Assert.Equal(coarseWorld.State.OdometerMeters.Value,
+                other.State.OdometerMeters.Value, 6);
+            Assert.Equal(coarseWorld.Body.State.GlycogenStorePct.Value,
+                other.Body.State.GlycogenStorePct.Value, 9);
+            Assert.Equal(coarseWorld.Body.State.ReserveLegsPct.Value,
+                other.Body.State.ReserveLegsPct.Value, 9);
+            Assert.Equal(coarseWorld.Body.State.StrengthLevelLegsPct.Value,
+                other.Body.State.StrengthLevelLegsPct.Value, 9);
         }
     }
 
     [Fact]
     public void TheGridIsSixtyWorldSecondsAndTheRestStaysPending()
     {
-        World world = Walking(Flat(10_000.0));
+        World world = walkingWorld(flatRoute(10_000.0));
         for (int i = 0; i < 90; i++) world.Advance(Second.Create(1.0));
 
         // One whole step billed, half a step left pending, and the body is
@@ -91,7 +91,7 @@ public class WorldTests
     [Fact]
     public void AnIntentLandsAtTheInstantItIsGiven()
     {
-        World world = Walking(Flat(10_000.0));
+        World world = walkingWorld(flatRoute(10_000.0));
         for (int i = 0; i < 30; i++) world.Advance(Second.Create(1.0));
         Assert.Equal(0.0, world.State.ElapsedSeconds.Value, 9);
 
@@ -108,35 +108,35 @@ public class WorldTests
     [Fact]
     public void AGradeBoundaryIsBilledAtItsExactInstant()
     {
-        World world = Walking(Rise());
+        World world = walkingWorld(Rise());
         world.Advance(Second.Create(100.0));
 
         // 100 m at 1.4 m/s is 71.4286 s: neither a whole minute nor a frame
         // multiple, so only a step shortened to land on the event can bill it.
-        WorldEvent Change = world.Events
+        WorldEvent changeEvent = world.Events
             .Single(e => e.What.StartsWith("the ground becomes"));
-        Assert.Equal(100.0 / 1.4, Change.At.Value, 6);
-        Assert.Equal("the ground becomes gravel at +8%", Change.What);
+        Assert.Equal(100.0 / 1.4, changeEvent.At.Value, 6);
+        Assert.Equal("the ground becomes gravel at +8%", changeEvent.What);
     }
 
     [Fact]
     public void ClimbingTheRiseCostsMoreThanTheSameWalkOnTheFlat()
     {
-        World Routed = Walking(Rise());
-        World FlatWorld = Walking(Flat(10_000.0));
-        Routed.Advance(Second.Create(100.0));
-        FlatWorld.Advance(Second.Create(100.0));
+        World routedWorld = walkingWorld(Rise());
+        World flatWorld = walkingWorld(flatRoute(10_000.0));
+        routedWorld.Advance(Second.Create(100.0));
+        flatWorld.Advance(Second.Create(100.0));
 
         // The same 100 s: 71.4 s of flat and 28.6 s climbing 100 m to 140 m.
-        Assert.True(Routed.Body.State.GlycogenStorePct.Value
-                < FlatWorld.Body.State.GlycogenStorePct.Value,
-            $"climbing burned {Routed.Body.State.GlycogenStorePct.Value:0.0000} " +
-            $"against flat {FlatWorld.Body.State.GlycogenStorePct.Value:0.0000}");
+        Assert.True(routedWorld.Body.State.GlycogenStorePct.Value
+                < flatWorld.Body.State.GlycogenStorePct.Value,
+            $"climbing burned {routedWorld.Body.State.GlycogenStorePct.Value:0.0000} " +
+            $"against flat {flatWorld.Body.State.GlycogenStorePct.Value:0.0000}");
         // The boundary is 100 m along: a metre short of it there is one metre
         // of flat left, and the rise's own length beyond it.
-        Assert.Equal(1.0, Routed.Route.DistanceToStretchEdge(
+        Assert.Equal(1.0, routedWorld.Route.DistanceToStretchEdge(
             Meter.Create(99.0), 1).Value, 6);
-        Assert.Equal(160.0, Routed.Route.DistanceToStretchEdge(
+        Assert.Equal(160.0, routedWorld.Route.DistanceToStretchEdge(
             Meter.Create(100.0), 1).Value, 6);
     }
 
@@ -146,11 +146,11 @@ public class WorldTests
         // 2.4 m/s asked up a 20% grade: the body cannot hold it, so the pace
         // it credits is what moves the survivor, and the odometer must fall
         // short of the pace that was asked for.
-        var Route = new Route(new List<Stretch>
+        var route = new Route(new List<Stretch>
         {
             new(Meter.Create(50_000.0), GradePct.Pct(20.0), "gravel"),
         });
-        World world = Walking(Route, 2.4);
+        World world = walkingWorld(route, 2.4);
         for (int i = 0; i < 600; i++) world.Advance(Second.Create(1.0));
 
         Assert.True(world.CreditedSpeedMps.Value < 2.4,
@@ -167,9 +167,9 @@ public class WorldTests
     [Fact]
     public void ReadsDoNotAdvanceAnything()
     {
-        World world = Walking(Rise());
+        World world = walkingWorld(Rise());
         world.Advance(Second.Create(95.0));
-        string Before = Fingerprint(world);
+        string before = Fingerprint(world);
         for (int i = 0; i < 200; i++)
         {
             _ = world.PositionMeters;
@@ -181,13 +181,13 @@ public class WorldTests
             _ = world.AtRouteEnd;
             _ = world.CreditedSpeedMps;
         }
-        Assert.Equal(Before, Fingerprint(world));
+        Assert.Equal(before, Fingerprint(world));
     }
 
     [Fact]
     public void AnArrivalEndsTheWalkAndTheWorldRestsOn()
     {
-        World world = Walking(Flat(100.0));
+        World world = walkingWorld(flatRoute(100.0));
         world.Advance(Second.Create(200.0));
 
         Assert.True(world.AtRouteEnd);
@@ -197,41 +197,41 @@ public class WorldTests
         Assert.Equal("standing", world.CurrentActivity.Describe());
 
         // Nothing queued: the world rests on, which bills time and nothing else.
-        double Odometer = world.State.OdometerMeters.Value;
-        double Elapsed = world.State.ElapsedSeconds.Value;
+        double odometerMeters = world.State.OdometerMeters.Value;
+        double elapsedSec = world.State.ElapsedSeconds.Value;
         world.Advance(Second.Create(600.0));
-        Assert.Equal(Odometer, world.State.OdometerMeters.Value, 6);
-        Assert.True(world.State.ElapsedSeconds.Value > Elapsed,
+        Assert.Equal(odometerMeters, world.State.OdometerMeters.Value, 6);
+        Assert.True(world.State.ElapsedSeconds.Value > elapsedSec,
             "standing still bills time");
     }
 
     [Fact]
     public void TheQueueOpensInOrder()
     {
-        World world = new(Flat(60.0));
+        World world = new(flatRoute(60.0));
         world.SetIntent(new Locomotion(TestValues.Mps(1.4), 1, LoadKg.Zero));
         world.Enqueue(new Idling(TestValues.Kg(20.0)));
         world.Advance(Second.Create(300.0));
 
-        int Arrival = IndexOf(world, "reaches the end of the route");
-        int Next = IndexOf(world, "begins: standing, holding 20 kg");
-        Assert.True(Arrival >= 0, "the walk must arrive");
-        Assert.True(Next > Arrival,
-            $"the queued activity opens after the arrival (arrival {Arrival}, next {Next})");
+        int arrivalIndex = IndexOf(world, "reaches the end of the route");
+        int nextIndex = IndexOf(world, "begins: standing, holding 20 kg");
+        Assert.True(arrivalIndex >= 0, "the walk must arrive");
+        Assert.True(nextIndex > arrivalIndex,
+            $"the queued activity opens after the arrival (arrival {arrivalIndex}, next {nextIndex})");
         Assert.Equal("standing, holding 20 kg", world.CurrentActivity.Describe());
     }
 
     [Fact]
     public void TheOdometerCountsBothDirections()
     {
-        World world = Walking(Flat(1_000.0));
+        World world = walkingWorld(flatRoute(1_000.0));
         world.Advance(Second.Create(60.0));
-        double On = world.State.OdometerMeters.Value;
-        Assert.Equal(1.4 * 60.0, On, 6);
+        double odometerMeters = world.State.OdometerMeters.Value;
+        Assert.Equal(1.4 * 60.0, odometerMeters, 6);
 
         world.SetIntent(new Locomotion(TestValues.Mps(1.4), -1, LoadKg.Zero));
         world.Advance(Second.Create(60.0));
-        Assert.Equal(2.0 * On, world.State.OdometerMeters.Value, 6);
+        Assert.Equal(2.0 * odometerMeters, world.State.OdometerMeters.Value, 6);
         Assert.Equal(0.0, world.State.PositionMeters.Value, 6);
         Assert.Contains(world.Events, e => e.What == "reaches the end of the route");
     }
@@ -239,8 +239,8 @@ public class WorldTests
     [Fact]
     public void SleepDilatesRealTimeAndWakesOnTheHourExactly()
     {
-        var State = new WorldState { HourOfDay = HourOfDay.Hours(23.0) };
-        var world = new World(Flat(1_000.0), new BodyState(), State,
+        var state = new WorldState { HourOfDay = HourOfDay.Hours(23.0) };
+        var world = new World(flatRoute(1_000.0), new BodyState(), state,
             new WorldClock(HourOfDay.Hours(23.0)));
         world.SetIntent(new SleepingUntil(HourOfDay.Hours(6.0), LoadKg.Zero));
 
@@ -265,9 +265,9 @@ public class WorldTests
     {
         // A rest that ends on the legs' tank, not on the clock: the world
         // must end it when the tank is back, and not before.
-        World walk = Walking(Flat(10_000.0), 2.4);
+        World walk = walkingWorld(flatRoute(10_000.0), 2.4);
         walk.Advance(Second.Create(600.0));
-        double Drained = walk.Body.State.ReserveLegsPct.Value;
+        double drainedPct = walk.Body.State.ReserveLegsPct.Value;
         walk.SetIntent(new RestingUntil(GroupKind.Legs, ReserveTankPct.Pct(60.0)));
 
         for (int i = 0; i < 600
@@ -277,7 +277,7 @@ public class WorldTests
         Assert.IsNotType<RestingUntil>(walk.CurrentActivity);
         Assert.True(walk.Body.State.ReserveLegsPct.Value >= 60.0,
             $"the rest ended at {walk.Body.State.ReserveLegsPct.Value:0.0}% " +
-            $"from {Drained:0.0}%");
+            $"from {drainedPct:0.0}%");
         Assert.Contains(walk.Events, e => e.What.Contains("is over"));
     }
 
@@ -289,19 +289,19 @@ public class WorldTests
         // step is cut there, not at the next grid line. The grade is not
         // flat on purpose: at 2.4 m/s on the flat the burn is 48%/h, which
         // puts the floor on a grid line and the cut would be the grid.
-        var Route = new Route(new List<Stretch>
+        var route = new Route(new List<Stretch>
         {
             new(Meter.Create(200_000.0), GradePct.Pct(4.0), "road"),
         });
-        World world = Walking(Route, 2.4);
+        World world = walkingWorld(route, 2.4);
         for (int i = 0; i < 20_000
             && !world.Events.Any(e => e.What.Contains("runs out")); i++)
             world.Advance(Second.Create(10.0));
 
-        WorldEvent OutOfFuel = world.Events
+        WorldEvent outOfFuelEvent = world.Events
             .First(e => e.What.Contains("runs out"));
-        Assert.True(OffGrid(OutOfFuel.At),
-            $"the event must land between grid lines, landed at {OutOfFuel.At.Value}s");
+        Assert.True(OffStepGrid(outOfFuelEvent.At),
+            $"the event must land between grid lines, landed at {outOfFuelEvent.At.Value}s");
         Assert.True(world.Body.State.GlycogenStorePct.Value
                 <= Energy.OutOfFuelFloorPct.Value + 0.05,
             $"the store must be at the floor, not past it: " +
@@ -321,19 +321,19 @@ public class WorldTests
         // A steep fast march drains the legs at a rate the piece holds still:
         // the tank's line is one division away, and the step is cut there so
         // the exhaustion latch and its pace cap turn over on the instant.
-        var Route = new Route(new List<Stretch>
+        var route = new Route(new List<Stretch>
         {
             new(Meter.Create(200_000.0), GradePct.Pct(15.0), "gravel"),
         });
-        World world = Walking(Route, 2.4);
+        World world = walkingWorld(route, 2.4);
         for (int i = 0; i < 20_000
             && !world.Events.Any(e => e.What.Contains("empty mark")); i++)
             world.Advance(Second.Create(10.0));
 
-        WorldEvent Line = world.Events
+        WorldEvent lineEvent = world.Events
             .First(e => e.What.Contains("empty mark"));
-        Assert.True(OffGrid(Line.At),
-            $"the event must land between grid lines, landed at {Line.At.Value}s " +
+        Assert.True(OffStepGrid(lineEvent.At),
+            $"the event must land between grid lines, landed at {lineEvent.At.Value}s " +
             $"(the legs are at {world.Body.State.ReserveLegsPct.Value:0.000} " +
             $"against a line of {Energy.ExhaustionEntryPct.Value:0.0})");
 
@@ -353,16 +353,16 @@ public class WorldTests
 
     /// <summary>Whether an instant fell between the step grid's lines: the
     /// evidence that an event, not the grid, decided it.</summary>
-    private static bool OffGrid(WorldSeconds At)
+    private static bool OffStepGrid(WorldSeconds at)
     {
-        double Into = At.Value % 60.0;
-        return Into > 1e-3 && Into < 60.0 - 1e-3;
+        double into = at.Value % 60.0;
+        return into > 1e-3 && into < 60.0 - 1e-3;
     }
 
-    private static int IndexOf(World world, string What)
+    private static int IndexOf(World world, string what)
     {
         for (int i = 0; i < world.Events.Count; i++)
-            if (world.Events[i].What == What) return i;
+            if (world.Events[i].What == what) return i;
         return -1;
     }
 

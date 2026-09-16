@@ -171,7 +171,7 @@ public abstract record SimCommand
     public sealed record Compare(string A, string B) : SimCommand;
 
     /// <summary>Two scripts from one snapshot, fresh sessions, one delta print.</summary>
-    public sealed record AbCompare(string ScriptA, string ScriptB, string SnapName) : SimCommand;
+    public sealed record AToBCompare(string ScriptA, string ScriptB, string SnapName) : SimCommand;
 
     // --- scenarios
 

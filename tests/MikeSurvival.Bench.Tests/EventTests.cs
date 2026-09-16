@@ -11,7 +11,7 @@ public class EventTests
     private static List<string> EventTexts(Executor Executor)
         => Executor.Session.Events.Select(E => E.Text).ToList();
 
-    private static Executor DrainedExecutor(string Tag)
+    private static Executor CreateDrainedExecutor(string Tag)
     {
         // A fast walk up an 8% rise: one world-clock minute spends most of
         // the legs' tank and crosses the 2% floor, the walk playground's
@@ -29,7 +29,7 @@ public class EventTests
     [Fact]
     public void TheTwoPercentEmptyMarkFiresExactlyOnce()
     {
-        var Executor = DrainedExecutor("event-latch");
+        var Executor = CreateDrainedExecutor("event-latch");
         var Latches = EventTexts(Executor)
             .Where(T => T.Contains("crossed the 2%")).ToList();
         Assert.Single(Latches);
@@ -40,7 +40,7 @@ public class EventTests
     [Fact]
     public void TiredLegsHoldTheOtherGroupsWithACountdown()
     {
-        var Executor = DrainedExecutor("event-coupling");
+        var Executor = CreateDrainedExecutor("event-coupling");
         var Armed = EventTexts(Executor)
             .Where(T => T.Contains("holding the other groups back")).ToList();
         Assert.Single(Armed);
@@ -51,7 +51,7 @@ public class EventTests
     [Fact]
     public void TheHeldPaceCapLiftsOnStoppingAndRecoveryPastTen()
     {
-        var Executor = DrainedExecutor("event-release");
+        var Executor = CreateDrainedExecutor("event-release");
 
         // Stop: the held pace cap clears on the first standing tick.
         Executor.Execute("stand");
@@ -136,14 +136,14 @@ public class EventTests
             .Where(T => T.Contains("muscle damage building")).ToList();
         Assert.NotEmpty(Damage);
         Assert.True(Executor.Session.Body.EimdPct.Value > 3.0,
-            $"eimd at {Executor.Session.Body.EimdPct.Value:0.0} after two downhill " +
+            $"muscle damage at {Executor.Session.Body.EimdPct.Value:0.0} after two downhill " +
             "hours — the accrual must show.");
     }
 
     [Fact]
     public void EventsStampTheirClockLabel()
     {
-        var Executor = DrainedExecutor("event-stamp");
+        var Executor = CreateDrainedExecutor("event-stamp");
         Assert.All(Executor.Session.Events, E =>
             Assert.Matches(@"^\d\d:\d\d$", E.TimeLabel));
     }

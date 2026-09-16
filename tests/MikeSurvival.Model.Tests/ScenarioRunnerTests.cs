@@ -8,7 +8,7 @@ namespace MikeSurvival.Model.Tests;
 /// past the run's length is the last recorded sample.</summary>
 public class ScenarioRunnerTests
 {
-    private static (List<Sample> Samples, BodyState BodyState) RunSixtySeconds()
+    private static (List<StepSample> Samples, BodyState BodyState) RunSixtySeconds()
     {
         var bodyState = new BodyState();
         var worldClock = new WorldClock(HourOfDay.Hours(6.0));
@@ -21,7 +21,7 @@ public class ScenarioRunnerTests
     public void AtZeroReturnsTheFirstSample()
     {
         var (samples, _) = RunSixtySeconds();
-        Sample first = samples.At(0.0);
+        StepSample first = samples.At(0.0);
         Assert.Equal(samples[0].ElapsedSec, first.ElapsedSec, 6);
         Assert.Equal(samples[0].HourOfDay, first.HourOfDay, 6);
         Assert.Equal(samples[0].Snap.ReservePerGroupPct[(int)GroupKind.Legs].Value,
@@ -40,7 +40,7 @@ public class ScenarioRunnerTests
     public void AtRunLengthAndBeyondReturnsTheLastSample()
     {
         var (samples, _) = RunSixtySeconds();
-        Sample last = samples[^1];
+        StepSample last = samples[^1];
         Assert.Equal(last.ElapsedSec, samples.At(60.0).ElapsedSec, 6);
         Assert.Equal(last.ElapsedSec, samples.At(120.0).ElapsedSec, 6);
         Assert.Equal(samples[0].ElapsedSec, samples.At(-5.0).ElapsedSec, 6);

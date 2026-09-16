@@ -7,7 +7,7 @@ namespace MikeSurvival.Bench.Tests;
 /// figures: four moving hours at the timeline's march pace leave the legs'
 /// strength at 70.4 and the fuel store at 33.6, and the bench's ticks land
 /// on the same numbers the model produces when driven by hand.</summary>
-public class ExecutorParityTests
+public class ExecutorMatchesModelTests
 {
     private const string MarchPaceKmh = "6.48"; // 1.8 m/s — the timeline's march pace
 
@@ -18,7 +18,7 @@ public class ExecutorParityTests
         // tick 1min, 4 h: the legs' strength 70.4 ± 0.3, glycogen 33.6 ± 0.3
         // the march row at 10:00 on day 1. No refuel runs during movement,
         // so the store lands below the fed band.
-        var Executor = BenchTestBase.NewExecutor("parity");
+        var Executor = BenchTestBase.NewExecutor("matches-model");
         Executor.Execute("reset");
         Executor.Execute("pack 16");
         Executor.Execute($"march {MarchPaceKmh}");
@@ -28,7 +28,7 @@ public class ExecutorParityTests
         Assert.InRange(Executor.Session.Body.StrengthLevelLegsPct.Value, 70.1, 70.7);
         Assert.InRange(Executor.Session.Body.GlycogenStorePct.Value, 33.3, 33.9);
         Assert.Equal("10:00",
-            PlainWords.LabelHours(Executor.Session.Clock.HourOfDay));
+            PlainWords.FormatClockTime(Executor.Session.Clock.HourOfDay));
         Assert.InRange(Executor.Session.DistanceKmTotal, 25.9, 25.95);
     }
 
@@ -47,14 +47,14 @@ public class ExecutorParityTests
             {
                 SpeedMps = SpeedMps.Create(Meter.Create(1.8), Second.Create(1.0)),
                 GradePct = GradePct.Pct(0.0),
-                Surface = "road",
+                SurfaceName = "road",
                 LoadKg = LoadKg.From(Kilogram.Create(16.0)),
-                EnergyFrac = FoodFraction.Full,
+                FoodFrac = FoodFraction.Full,
                 DemandPerGroupPct = (
                     Demand.Billed(ActKind.LoadedMarch,
                         GroupKind.Legs),
                     DemandPct.Zero,
-                    Demand.Billed(ActKind.LoadedCarriage,
+                    Demand.Billed(ActKind.PackCarry,
                         GroupKind.Back)),
             };
             WorldHours ElapsedHours = DirectClock.Advance(Second.Create(60.0));
@@ -62,7 +62,7 @@ public class ExecutorParityTests
             DirectRunner.TakeStep(Inputs, ElapsedHours);
         }
 
-        var Executor = BenchTestBase.NewExecutor("parity-direct");
+        var Executor = BenchTestBase.NewExecutor("matches-model-direct");
         Executor.Execute("reset");
         Executor.Execute("pack 16");
         Executor.Execute($"march {MarchPaceKmh}");
@@ -86,7 +86,7 @@ public class ExecutorParityTests
         // The 20 kg can in one hand at 3.96 km/h (1.1 m/s): the arms' share
         // of the work shows against their limit, and an hour of it costs arm
         // strength, the sustained hold of the walk playground's mapping.
-        var Executor = BenchTestBase.NewExecutor("parity-water");
+        var Executor = BenchTestBase.NewExecutor("matches-model-water");
         Executor.Execute("reset");
         Executor.Execute("carry on");
         Executor.Execute("walk 3.96");
@@ -105,7 +105,7 @@ public class ExecutorParityTests
         // Standing under the pack bills no demand: the pack on
         // its own costs no strength. The can in hand is a sustained hold and
         // keeps billing.
-        var Packed = BenchTestBase.NewExecutor("parity-stand-pack");
+        var Packed = BenchTestBase.NewExecutor("matches-model-stand-pack");
         Packed.Execute("reset");
         Packed.Execute("pack 25");
         Packed.Execute("tick 1min");
@@ -114,7 +114,7 @@ public class ExecutorParityTests
         Assert.Equal(100.0, Packed.Session.Body.StrengthLevelArmsPct.Value, 4);
         Assert.Equal(100.0, Packed.Session.Body.StrengthLevelBackPct.Value, 4);
 
-        var CanInHand = BenchTestBase.NewExecutor("parity-stand-can");
+        var CanInHand = BenchTestBase.NewExecutor("matches-model-stand-can");
         CanInHand.Execute("reset");
         CanInHand.Execute("carry on");
         CanInHand.Execute("tick 1min");
@@ -128,7 +128,7 @@ public class ExecutorParityTests
     [Fact]
     public void MarchAndCarryAreMutuallyExclusive()
     {
-        var Executor = BenchTestBase.NewExecutor("parity-exclusive");
+        var Executor = BenchTestBase.NewExecutor("matches-model-exclusive");
         Executor.Execute("reset");
         Executor.Execute("pack 16");
 
@@ -159,16 +159,16 @@ public class ExecutorParityTests
         // Same model, same commands, same numbers: the bench's determinism
         // rule, driven once through the parser and once by hand.
         string ScriptPath = Path.Combine(Path.GetTempPath(),
-            $"parity-script-{Guid.NewGuid():N}.bench");
+            $"matches-model-script-{Guid.NewGuid():N}.bench");
         File.WriteAllLines(ScriptPath, new[]
         {
             "reset", "pack 16", "march 6.48", "tick 1min", "ff 4h",
         });
 
-        var FromScript = BenchTestBase.NewExecutor("parity-script");
+        var FromScript = BenchTestBase.NewExecutor("matches-model-script");
         FromScript.Execute($"run {ScriptPath}");
 
-        var ByHand = BenchTestBase.NewExecutor("parity-hand");
+        var ByHand = BenchTestBase.NewExecutor("matches-model-hand");
         ByHand.Execute("reset");
         ByHand.Execute("pack 16");
         ByHand.Execute("march 6.48");

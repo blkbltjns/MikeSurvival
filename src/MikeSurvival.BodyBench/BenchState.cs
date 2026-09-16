@@ -5,7 +5,7 @@ namespace MikeSurvival.BodyBench;
 /// <summary>What the bench holds between commands, and the one place that
 /// turns it into the model's act and world context. Marching and carrying
 /// are mutually exclusive: one load at a time.</summary>
-public sealed class BenchIntent
+public sealed class BenchState
 {
     /// <summary>The one-hand water can, the timeline's carry act.</summary>
     public const double WaterCanKg = 20.0;
@@ -19,7 +19,7 @@ public sealed class BenchIntent
 
     /// <summary>The grade of the ground, in percent, positive uphill in the
     /// direction of travel.</summary>
-    public double gradePct { get; set; } = 0.0;
+    public double GradePct { get; set; } = 0.0;
 
     /// <summary>The pack, in kg; 0 means no pack.</summary>
     public double PackKg { get; set; } = 0.0;
@@ -49,7 +49,7 @@ public sealed class BenchIntent
 
     /// <summary>The moving act a pace maps to: the loaded march when a pack
     /// is on, the plain walk otherwise. Set by the march/walk commands.</summary>
-    public bool MarchingAct { get; set; } = false;
+    public bool UseMarchAct { get; set; } = false;
 
     /// <summary>The total mass the body carries: the pack on the back, or the
     /// can in the hand.</summary>
@@ -58,14 +58,14 @@ public sealed class BenchIntent
     /// <summary>The can's own load, the carry act's 20 kg.</summary>
     private static readonly LoadKg CanLoadKg = MikeSurvival.Model.LoadKg.From(Kilogram.Create(WaterCanKg));
 
-    /// <summary>The act the intent maps to, as the read models name it:
+    /// <summary>The act the bench state maps to, as the read models name it:
     /// asleep, fighting, climbing, and on foot the pace and the can.</summary>
     public string DoingLabel => Asleep ? "asleep"
         : FightOn ? "fighting"
         : LadderOn ? "climbing"
         : AskedPaceMps > 0.0
             ? CarryOn ? "carrying"
-            : MarchingAct ? "marching"
+            : UseMarchAct ? "marching"
             : "walking"
         : CarryOn ? "carrying"
         : "standing";
@@ -88,13 +88,13 @@ public sealed class BenchIntent
     /// locomotion cost.</summary>
     public Walk WalkAct() => new(
         SpeedMps.Create(Meter.Create(AskedPaceMps), Second.Create(1.0)),
-        GradePct.Pct(gradePct),
+        Model.GradePct.Pct(GradePct),
         MikeSurvival.Model.LoadKg.From(Kilogram.Create(PackKg)));
 
     /// <summary>The loaded march: the asked pace and grade, the pack.</summary>
     public March MarchAct() => new(
         SpeedMps.Create(Meter.Create(AskedPaceMps), Second.Create(1.0)),
-        GradePct.Pct(gradePct),
+        Model.GradePct.Pct(GradePct),
         MikeSurvival.Model.LoadKg.From(Kilogram.Create(PackKg)));
 
     /// <summary>The one-hand carry: the asked pace and grade, the can; a
@@ -102,7 +102,7 @@ public sealed class BenchIntent
     public HandCarry CarryAct() => new(
         SpeedMps.Create(Meter.Create(Asleep ? 0.0 : AskedPaceMps),
             Second.Create(1.0)),
-        GradePct.Pct(gradePct),
+        Model.GradePct.Pct(GradePct),
         CanLoadKg);
 
     /// <summary>The ladder climb at the bench's 0.5 m/s vertical, under the

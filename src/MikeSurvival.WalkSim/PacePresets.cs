@@ -5,19 +5,19 @@ namespace MikeSurvival.WalkSim;
 /// walk's own data: the world takes a pace, it does not know about keys.</summary>
 public static class PacePresets
 {
-    public const double Stand = 0.0;
-    public const double Slow = 1.0;
-    public const double Walk = 1.4;
-    public const double Brisk = 1.8;
-    public const double FastMarch = 2.4;
+    public const double StandMps = 0.0;
+    public const double SlowMps = 1.0;
+    public const double WalkMps = 1.4;
+    public const double BriskMps = 1.8;
+    public const double FastMarchMps = 2.4;
 
     /// <summary>The presets in HUD order, name and speed.</summary>
     public static readonly (string Name, double SpeedMps)[] Ordered =
     {
-        ("stand", Stand),
-        ("slow", Slow),
-        ("walk", Walk),
-        ("brisk", Brisk),
-        ("fast-march", FastMarch),
+        ("stand", StandMps),
+        ("slow", SlowMps),
+        ("walk", WalkMps),
+        ("brisk", BriskMps),
+        ("fast-march", FastMarchMps),
     };
 }

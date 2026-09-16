@@ -51,7 +51,7 @@ public sealed record JudgeConfig(string BaseUrl, string ApiKey, string Model)
     /// <summary>The keys-file fields that are absent or blank — empty when
     /// the file holds a usable key. Only presence is checked; no value is
     /// read out.</summary>
-    public static IReadOnlyList<string> MissingKeyFields(
+    public static IReadOnlyList<string> FindMissingKeyFields(
         IReadOnlyDictionary<string, string> fields) =>
         fields.TryGetValue(ApiKeyField, out string? key)
             && !string.IsNullOrWhiteSpace(key)
@@ -60,25 +60,25 @@ public sealed record JudgeConfig(string BaseUrl, string ApiKey, string Model)
 
     /// <summary>The one-line instruction the judged tests print when they
     /// skip: which field to set, where — the name only, never a value.</summary>
-    public static string SkipMessage(IReadOnlyList<string> missingFields) =>
+    public static string BuildSkipMessage(IReadOnlyList<string> missingFields) =>
         "LLM judge skipped — set " + string.Join(", ", missingFields)
         + $" in {KeysFilePath}.";
 
     /// <summary>The one-line instruction when the keys file itself is
     /// absent.</summary>
-    public static string FileMissingMessage =>
+    public static string BuildFileMissingMessage =>
         $"LLM judge skipped — create {KeysFilePath} with a line " +
         $"{ApiKeyField}=<your OpenRouter key>.";
 
     /// <summary>The reason the judge cannot run — null when the keys file
     /// exists and holds a usable key field.</summary>
-    public static string? MissingReason(string? keysFileText)
+    public static string? FindMissingReason(string? keysFileText)
     {
         if (keysFileText is null)
-            return FileMissingMessage;
+            return BuildFileMissingMessage;
         IReadOnlyList<string> missing =
-            MissingKeyFields(ParseKeys(keysFileText));
-        return missing.Count > 0 ? SkipMessage(missing) : null;
+            FindMissingKeyFields(ParseKeys(keysFileText));
+        return missing.Count > 0 ? BuildSkipMessage(missing) : null;
     }
 
     /// <summary>Builds the config from the keys file's text. Throws when
@@ -87,8 +87,8 @@ public sealed record JudgeConfig(string BaseUrl, string ApiKey, string Model)
     public static JudgeConfig FromKeysText(string keysFileText)
     {
         IReadOnlyDictionary<string, string> fields = ParseKeys(keysFileText);
-        if (MissingKeyFields(fields).Count > 0)
-            throw new InvalidOperationException(SkipMessage([ApiKeyField]));
+        if (FindMissingKeyFields(fields).Count > 0)
+            throw new InvalidOperationException(BuildSkipMessage([ApiKeyField]));
         return new JudgeConfig(
             DefaultBaseUrl, fields[ApiKeyField], JudgeModel);
     }
@@ -120,7 +120,7 @@ public sealed record JudgeConfig(string BaseUrl, string ApiKey, string Model)
     {
         string? text = FindKeysFileText();
         if (text is null)
-            throw new InvalidOperationException(FileMissingMessage);
+            throw new InvalidOperationException(BuildFileMissingMessage);
         return FromKeysText(text);
     }
 }

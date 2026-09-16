@@ -295,12 +295,12 @@ pools, and its own strength.
   the body is at rest or asleep — working muscle takes blood glucose for
   itself, so the store resynthesizes when the body stops, never while it
   moves — and only when the body has substrate to refuel from. The refuel
-  rate scales continuously with fuel availability (`EnergyFrac`): zero at or
+  rate scales continuously with food availability (`FoodFrac`): zero at or
   below the 5% starvation floor, rising linearly to the full fed band at
   full availability, so a body in energy deficit buys back only the share
   its intake covers. Nothing recovers offline.
-- **Strength-pool recovery** — the same fuel-availability scaling: the
-  pools' exponential clearance rates are throttled by `EnergyFrac`, so
+- **Strength-pool recovery** — the same food-availability scaling: the
+  pools' exponential clearance rates are throttled by `FoodFrac`, so
   rebuilding muscle in a deep deficit runs slower. [D]
 - **Muscle damage (`EimdPct`)** — a legs condition: eccentric damage from
   downhill braking. Accrues on grades below −6% at

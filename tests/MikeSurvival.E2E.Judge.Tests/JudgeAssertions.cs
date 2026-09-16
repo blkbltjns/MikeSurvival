@@ -30,15 +30,15 @@ public static class JudgeAssertions
             string.Join(", ", unjudged.Select(g => g[0])) + ".");
     }
 
-    /// <summary>The smell-test gate: every day must ring true, every
+    /// <summary>The naive-reader check: every day must ring true, every
     /// expected day judged, and whatever read wrong or artificial printed
     /// verbatim in the failure.</summary>
     public static void AssertAllDaysFeelReal(
-        IReadOnlyList<SmellVerdict> verdicts,
+        IReadOnlyList<FeelsRealVerdict> verdicts,
         params string[][] expectedDayPrefixGroups)
     {
         var failures = verdicts.Where(verdict => !verdict.FeelsReal).ToList();
-        Assert.True(failures.Count == 0, SmellFailureReport(failures));
+        Assert.True(failures.Count == 0, FeelsRealFailureReport(failures));
         var unjudged = expectedDayPrefixGroups
             .Where(group => !verdicts.Any(verdict =>
             {
@@ -50,13 +50,13 @@ public static class JudgeAssertions
             }))
             .ToList();
         Assert.True(unjudged.Count == 0,
-            "The smell judge returned no verdict covering: " +
+            "The naive reader returned no verdict covering: " +
             string.Join(", ", unjudged.Select(g => g[0])) + ".");
     }
 
-    private static string SmellFailureReport(
-        List<SmellVerdict> failures) =>
-        "Smell judge ruled the days not real:\n" +
+    private static string FeelsRealFailureReport(
+        List<FeelsRealVerdict> failures) =>
+        "The naive reader ruled the days not real:\n" +
         string.Join("\n---\n", failures.Select(verdict =>
             verdict.Day + "\nOff notes: " +
             (verdict.OffNotes.Count > 0

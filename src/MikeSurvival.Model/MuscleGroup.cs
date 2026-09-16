@@ -263,7 +263,7 @@ internal sealed class MuscleGroup
     /// same stretch of world time awake would. Pool recovery scales with
     /// fuel availability. [D]</summary>
     public void StepStrength(DemandPct DemandPct, WorldHours ElapsedWorldHours,
-        RefuelRateFraction FuelFrac)
+        RateScaleFraction FuelFrac)
     {
         PctPoints LossPct = PctPoints.Points((StrengthLossPctPerHour(DemandPct)
             * ElapsedWorldHours).Points());
@@ -335,7 +335,7 @@ internal sealed class MuscleGroup
         // The small rate at the floor keeps the join with the straight line below
         // it from stepping backwards, and is far too small to matter above it.
         return PctPerHour.PerHour(Fraction.Of(Energy.StrengthYieldFloorPctPerHour)
-            + Fraction.Of(Energy.StrengthYieldAtMax) * Ratio.Pow(Fraction.Of(Energy.StrengthYieldExponent)));
+            + Fraction.Of(Energy.StrengthYieldAtMaxPctPerHour) * Ratio.Pow(Fraction.Of(Energy.StrengthYieldExponent)));
     }
 
     /// <summary>The accrual premium: 1 + 2.5 x (demand/100)^2.</summary>

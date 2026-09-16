@@ -4,7 +4,7 @@ namespace MikeSurvival.E2E.Judge.Tests;
 
 /// <summary>The survivor's felt-experience rendering of the day logs: what
 /// they did and how they felt, with the simulator's internal meters kept
-/// out of what the smell-test judge reads. What the person did stays
+/// out of what the naive-reader judge reads. What the person did stays
 /// (paces, distances, loads, food); how the body felt stays in their own
 /// words. Carried-away: the heaviest-carry figure, the act inventory, the
 /// refusal bookkeeping, and the pace-cap mechanism sentence — the felt
@@ -30,7 +30,7 @@ public static partial class DiaryNarrative
         foreach (var line in lines)
         {
             if (line.StartsWith('|'))
-                rendered.Add(TableLine(line));
+                rendered.Add(RenderTableLine(line));
             else
                 rendered.Add(RecoveryMechanism.Replace(line, "."));
         }
@@ -40,7 +40,7 @@ public static partial class DiaryNarrative
     /// <summary>The felt column is the row's last content cell; the header
     /// row renames it to the plain-words column title. The divider row
     /// passes through untouched.</summary>
-    private static string TableLine(string line)
+    private static string RenderTableLine(string line)
     {
         var cells = line.Split('|');
         if (cells.Length > 1 && cells[1].Trim() == "---")
@@ -52,7 +52,7 @@ public static partial class DiaryNarrative
                 continue;
             cells[i] = cell == "Legs"
                 ? " How they felt "
-                : " " + FeltCell(cell) + " ";
+                : " " + RenderFeltCell(cell) + " ";
             break;
         }
         return string.Join("|", cells);
@@ -61,7 +61,7 @@ public static partial class DiaryNarrative
     /// <summary>One Legs cell, felt words only: the pace-cap mechanism
     /// sentence becomes the plain state it represents; the carry figure,
     /// the act inventory, and the refusal bookkeeping are dropped.</summary>
-    private static string FeltCell(string cell)
+    private static string RenderFeltCell(string cell)
     {
         var text = cell.Replace(CapMechanism, CapFelt);
         var felt = text.Split(';')

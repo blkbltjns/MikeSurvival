@@ -22,10 +22,10 @@ internal static class Gait
     /// modern loads by 12-33% (Drain et al. 2017, PMID 28919496) and
     /// overestimates downhill cost 20-30% uncorrected (Santee et al. 2001;
     /// see also Looney et al. 2018, PMID 29860513).</summary>
-    internal static PowerW WalkW(MassKg MassKg, LoadKg LoadKg, SpeedMps SpeedMps,
-        GradePct GradePct, TerrainFraction? TerrainFrac = null)
+    internal static PowerW WalkWatts(MassKg MassKg, LoadKg LoadKg, SpeedMps SpeedMps,
+        GradePct GradePct, TerrainMultiplier? TerrainFrac = null)
     {
-        Fraction Terrain = (TerrainFrac ?? TerrainFraction.Fraction(Fraction.One)).Fraction();
+        Fraction Terrain = (TerrainFrac ?? TerrainMultiplier.Fraction(Fraction.One)).Fraction();
         Fraction TotalKg = (MassKg + LoadKg).Kg();
         Fraction LoadShare = LoadKg / MassKg;
         Fraction LoadTermWatts = Fraction.Of(2.0) * TotalKg
@@ -44,7 +44,7 @@ internal static class Gait
     /// term bills 3.6 J/kg/m at level grade, clamped to the measured ±0.45
     /// slope domain [V — J Appl Physiol 93(3):1039-1046, PMID 12183501;
     /// coefficients consistent with the published fit].</summary>
-    internal static Fraction MinettiCost(GradePct gradePct)
+    internal static Fraction RunCostJPerKgPerMeter(GradePct gradePct)
     {
         Fraction i = gradePct.Fraction();
         if (i < Fraction.Of(-0.45)) i = Fraction.Of(-0.45);
@@ -62,53 +62,53 @@ internal static class Gait
     /// only. Running economy scales the Minetti term; muscle damage adds an
     /// oxygen penalty on the run curve only, up to the published +7%
     /// ceiling.</summary>
-    internal static PowerW RunW(MassKg MassKg, LoadKg LoadKg, SpeedMps SpeedMps,
-        GradePct GradePct, Fraction? EconFrac = null, EimdPct EimdPct = default,
-        TerrainFraction? TerrainFrac = null)
+    internal static PowerW RunWatts(MassKg MassKg, LoadKg LoadKg, SpeedMps SpeedMps,
+        GradePct GradePct, Fraction? EconomyFrac = null, EimdPct EimdPct = default,
+        TerrainMultiplier? TerrainFrac = null)
     {
-        Fraction Econ = EconFrac ?? Fraction.One;
-        Fraction Terrain = (TerrainFrac ?? TerrainFraction.Fraction(Fraction.One)).Fraction();
-        Fraction penaltyFraction = Fraction.Of(Energy.EimdCostFrac) * EimdPct.Percent() / Fraction.Of(100.0);
-        if (penaltyFraction > Fraction.Of(Energy.EimdCostMaxFrac)) penaltyFraction = Fraction.Of(Energy.EimdCostMaxFrac);
+        Fraction Econ = EconomyFrac ?? Fraction.One;
+        Fraction Terrain = (TerrainFrac ?? TerrainMultiplier.Fraction(Fraction.One)).Fraction();
+        Fraction PenaltyFrac = Fraction.Of(Energy.EimdCostFrac) * EimdPct.Percent() / Fraction.Of(100.0);
+        if (PenaltyFrac > Fraction.Of(Energy.EimdCostMaxFrac)) PenaltyFrac = Fraction.Of(Energy.EimdCostMaxFrac);
         Fraction TotalKg = (MassKg + LoadKg).Kg();
         Fraction LoadShare = LoadKg / MassKg;
-        Fraction JPerKgPerMetre = MinettiCost(GradePct) * Econ
-                    * (Fraction.One + penaltyFraction);
+        Fraction JPerKgPerMeter = RunCostJPerKgPerMeter(GradePct) * Econ
+                    * (Fraction.One + PenaltyFrac);
         return PowerW.W(Fraction.Of(1.5) * MassKg.Kg()
              + Fraction.Of(2.0) * TotalKg * LoadShare * LoadShare
-             + Terrain * JPerKgPerMetre * TotalKg * SpeedMps.Mps());
+             + Terrain * JPerKgPerMeter * TotalKg * SpeedMps.Mps());
     }
 
     /// <summary>Cheaper of the walk and run curves at each speed. Unloaded,
     /// the published anchors are the energetic cost-curve crossing at
     /// 2.24 m/s and the preferred transition at 2.06 m/s (Hreljac 1993,
     /// Med Sci Sports Exerc 25(10):1158-62, PMID 8231761).</summary>
-    internal static PowerW CostW(MassKg MassKg, LoadKg LoadKg,
+    internal static PowerW CostWatts(MassKg MassKg, LoadKg LoadKg,
         SpeedMps SpeedMps, GradePct GradePct, Fraction? EconFrac = null,
-        EimdPct EimdPct = default, TerrainFraction? TerrainFrac = null)
+        EimdPct EimdPct = default, TerrainMultiplier? TerrainFrac = null)
     {
         Fraction Econ = EconFrac ?? Fraction.One;
-        TerrainFraction Terrain = TerrainFrac ?? TerrainFraction.Fraction(Fraction.One);
-        PowerW WalkWatts = WalkW(MassKg, LoadKg, SpeedMps, GradePct,
+        TerrainMultiplier Terrain = TerrainFrac ?? TerrainMultiplier.Fraction(Fraction.One);
+        PowerW WalkPowerWatts = WalkWatts(MassKg, LoadKg, SpeedMps, GradePct,
             Terrain);
-        PowerW RunWatts = RunW(MassKg, LoadKg, SpeedMps, GradePct, Econ,
+        PowerW RunPowerWatts = RunWatts(MassKg, LoadKg, SpeedMps, GradePct, Econ,
             EimdPct, Terrain);
-        return RunWatts < WalkWatts ? RunWatts : WalkWatts;
+        return RunPowerWatts < WalkPowerWatts ? RunPowerWatts : WalkPowerWatts;
     }
 
     /// <summary>Vertical work at the published 8.0-MET ladder rate, applied
     /// to body mass plus carried load. [V] The 8.0-MET rate is published for
     /// body mass; applying the same rate per kilogram to the pack is the
     /// model's choice, not a measurement.</summary>
-    internal static PowerW LadderW(MassKg MassKg, LoadKg LoadKg)
+    internal static PowerW LadderWatts(MassKg MassKg, LoadKg LoadKg)
         => PowerW.W(Fraction.Of(Energy.LadderMets) * Fraction.Of(3.5) * MassKg.Kg() * Fraction.Of(0.001) * Fraction.Of(20.9) * Fraction.Of(1000.0 / 60.0)
            * ((MassKg + LoadKg).Kg() / MassKg.Kg()));
 
     /// <summary>Locomotion watts used at a speed, floored at rest.</summary>
-    internal static PowerW UsedW(LoadKg LoadKg, SpeedMps SpeedMps,
-        GradePct GradePct, EimdPct EimdPct, TerrainFraction TerrainFrac)
+    internal static PowerW UsedWatts(LoadKg LoadKg, SpeedMps SpeedMps,
+        GradePct GradePct, EimdPct EimdPct, TerrainMultiplier TerrainFrac)
     {
-        PowerW MetabolicWatts = CostW(Energy.MassKg, LoadKg, SpeedMps,
+        PowerW MetabolicWatts = CostWatts(Energy.MassKg, LoadKg, SpeedMps,
             GradePct, Fraction.One, EimdPct, TerrainFrac);
         return MetabolicWatts < Energy.RestWatts ? Energy.RestWatts : MetabolicWatts;
     }

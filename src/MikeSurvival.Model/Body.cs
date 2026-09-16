@@ -146,7 +146,7 @@ public sealed class Body
         if (_state.Glycogen.OutOfFuel)
         {
             MuscleGroup Legs = _state.Legs;
-            return FeltProse.SlowLine(_state.Exhausted,
+            return FeltProse.OutOfFuelLine(_state.Exhausted,
                 FeltProse.SeedOf(Legs.AboveLimitDrainWatts,
                     Legs.ReservePct, Legs.StrengthPct, _state.EimdPct));
         }
@@ -230,8 +230,8 @@ public sealed class Body
     private SimInputs BuildInputs(Stand Act, SimContext Ctx) => new()
     {
         SpeedMps = SpeedMps.Zero,
-        Surface = Ctx.SurfaceName,
-        EnergyFrac = Ctx.FoodFraction,
+        SurfaceName = Ctx.SurfaceName,
+        FoodFrac = Ctx.FoodFraction,
         Sleeping = Ctx.Sleeping,
         HourOfDay = Ctx.HourOfDay,
         DemandPerGroupPct = (DemandPct.Zero, DemandPct.Zero, DemandPct.Zero),
@@ -242,8 +242,8 @@ public sealed class Body
         SpeedMps = Act.AskedPaceMps,
         GradePct = Act.GradePct,
         LoadKg = Act.PackKg,
-        Surface = Ctx.SurfaceName,
-        EnergyFrac = Ctx.FoodFraction,
+        SurfaceName = Ctx.SurfaceName,
+        FoodFrac = Ctx.FoodFraction,
         Sleeping = Ctx.Sleeping,
         HourOfDay = Ctx.HourOfDay,
         DemandPerGroupPct = (
@@ -256,8 +256,8 @@ public sealed class Body
         SpeedMps = Act.AskedPaceMps,
         GradePct = Act.GradePct,
         LoadKg = Act.PackKg,
-        Surface = Ctx.SurfaceName,
-        EnergyFrac = Ctx.FoodFraction,
+        SurfaceName = Ctx.SurfaceName,
+        FoodFrac = Ctx.FoodFraction,
         Sleeping = Ctx.Sleeping,
         HourOfDay = Ctx.HourOfDay,
         // The composite: the loaded march billed on the legs and the pack's
@@ -265,7 +265,7 @@ public sealed class Body
         DemandPerGroupPct = (
             Demand.Billed(ActKind.LoadedMarch, GroupKind.Legs),
             DemandPct.Zero,
-            Demand.Billed(ActKind.LoadedCarriage, GroupKind.Back)),
+            Demand.Billed(ActKind.PackCarry, GroupKind.Back)),
     };
 
     private SimInputs BuildInputs(HandCarry Act, SimContext Ctx) => new()
@@ -274,8 +274,8 @@ public sealed class Body
         GradePct = Act.GradePct,
         LoadKg = Act.CarriedKg,
         HandCarryKg = Act.CarriedKg,
-        Surface = Ctx.SurfaceName,
-        EnergyFrac = Ctx.FoodFraction,
+        SurfaceName = Ctx.SurfaceName,
+        FoodFrac = Ctx.FoodFraction,
         Sleeping = Ctx.Sleeping,
         HourOfDay = Ctx.HourOfDay,
         // Moving, the walk on the legs plus the carry on the arms, the watts
@@ -295,8 +295,8 @@ public sealed class Body
         SpeedMps = SpeedMps.Zero,
         SpeedVerticalMps = Act.VerticalMps,
         LoadKg = Act.LoadKg,
-        Surface = Ctx.SurfaceName,
-        EnergyFrac = Ctx.FoodFraction,
+        SurfaceName = Ctx.SurfaceName,
+        FoodFrac = Ctx.FoodFraction,
         Sleeping = Ctx.Sleeping,
         HourOfDay = Ctx.HourOfDay,
         DemandPerGroupPct = (DemandPct.Zero, DemandPct.Zero, DemandPct.Zero),
@@ -306,16 +306,16 @@ public sealed class Body
     {
         SpeedMps = SpeedMps.Zero,
         Combat = true,
-        Surface = Ctx.SurfaceName,
-        EnergyFrac = Ctx.FoodFraction,
+        SurfaceName = Ctx.SurfaceName,
+        FoodFrac = Ctx.FoodFraction,
         Sleeping = Ctx.Sleeping,
         HourOfDay = Ctx.HourOfDay,
         DemandPerGroupPct = (DemandPct.Zero, DemandPct.Zero, DemandPct.Zero),
     };
 
-    private PerformResult RunTick(SimInputs Inp, WorldHours ElapsedWorldHours)
+    private PerformResult RunTick(SimInputs Inputs, WorldHours ElapsedWorldHours)
     {
-        Snapshot Snap = TakeStep(Inp, ElapsedWorldHours);
+        Snapshot Snap = TakeStep(Inputs, ElapsedWorldHours);
         return new PerformResult(true, "", Snap.SpeedMps, Snap);
     }
 
@@ -327,7 +327,7 @@ public sealed class Body
     /// the world clock. The effort's watts are split across the three groups
     /// by the act's class, and each group's tank pays only for its own share.
     /// </summary>
-    internal Snapshot TakeStep(SimInputs Inp,
+    internal Snapshot TakeStep(SimInputs Inputs,
         WorldHours ElapsedWorldHours)
     {
         // The above-limit drain records start the tick at silence: a tick at
@@ -341,44 +341,44 @@ public sealed class Body
         // threshold, released at the release threshold. Latching during
         // effort also arms the group's held pace cap, cleared the next tick
         // the body is not moving.
-        bool MovingInput = Inp.SpeedMps > MovingEpsilonMps
-            || Inp.SpeedVerticalMps > ClimbingEpsilonMps || Inp.Combat;
+        bool MovingInput = Inputs.SpeedMps > MovingEpsilonMps
+            || Inputs.SpeedVerticalMps > ClimbingEpsilonMps || Inputs.Combat;
         foreach (MuscleGroup Group in _state.Groups)
             Group.StepExhaustion(MovingInput);
-        if (!MovingInput && !Inp.Sleeping) _state.ClearPaceCapHeld();
+        if (!MovingInput && !Inputs.Sleeping) _state.ClearPaceCapHeld();
 
-        RefuelRateFraction fuelFraction = BodyState.FuelFactor(Inp.EnergyFrac);
-        DemandPct DemandAskedPct = Inp.DemandPct;
+        RateScaleFraction fuelFraction = BodyState.FuelFactor(Inputs.FoodFrac);
+        DemandPct DemandAskedPct = Inputs.DemandPct;
         PowerW EffortWatts = PowerW.Zero;
         PowerW CriticalPowerNowWatts = PowerW.Zero;
         SpeedMps CreditedSpeedMps = SpeedMps.Zero;
-        bool OnLadder = Inp.SpeedVerticalMps > ClimbingEpsilonMps;
-        (TerrainFraction TerrainFactor, SpeedMps MaxSpeedMps) =
-            Energy.Surfaces.TryGetValue(Inp.Surface, out var Surface)
+        bool OnLadder = Inputs.SpeedVerticalMps > ClimbingEpsilonMps;
+        (TerrainMultiplier TerrainFrac, SpeedMps MaxSpeedMps) =
+            Energy.Surfaces.TryGetValue(Inputs.SurfaceName, out var Surface)
                 ? Surface
-                : (TerrainFraction.Fraction(Fraction.One),
+                : (TerrainMultiplier.Fraction(Fraction.One),
                     SpeedMps.Mps(Fraction.Of(6.0)));
 
         var DrainedBy = new bool[3];
-        bool OnHandCarry = Inp.HandCarryKg > CarryEpsilonKg;
-        ActClass ActClassUsed = Inp.Combat ? ActClass.Fight
-            : OnHandCarry && !OnLadder && Inp.SpeedMps > MovingEpsilonMps
+        bool OnHandCarry = Inputs.HandCarryKg > CarryEpsilonKg;
+        ActClass ActClassUsed = Inputs.Combat ? ActClass.Fight
+            : OnHandCarry && !OnLadder && Inputs.SpeedMps > MovingEpsilonMps
                 ? ActClass.HandCarry : ActClass.Locomotion;
 
-        if (!Inp.Sleeping && (Inp.SpeedMps > MovingEpsilonMps || OnLadder
-            || Inp.Combat))
+        if (!Inputs.Sleeping && (Inputs.SpeedMps > MovingEpsilonMps || OnLadder
+            || Inputs.Combat))
         {
             // Pace caps: terrain speed cap; out of fuel shuffles; an exhausted group
             // — or one whose held cap the exhaustion latch armed — caps at the
             // fastest pace that group's own line supports.
-            SpeedMps PaceMps = Inp.SpeedMps;
-            SpeedMps PaceVerticalMps = Inp.SpeedVerticalMps;
+            SpeedMps PaceMps = Inputs.SpeedMps;
+            SpeedMps PaceVerticalMps = Inputs.SpeedVerticalMps;
             if (PaceMps > MaxSpeedMps) PaceMps = MaxSpeedMps;
             if (_state.Glycogen.OutOfFuel)
             {
-                PaceMps = PaceMps * Energy.SlowFrac;
+                PaceMps = PaceMps * Energy.OutOfFuelPaceFrac;
                 PaceVerticalMps = PaceVerticalMps
-                    * Energy.SlowFrac;
+                    * Energy.OutOfFuelPaceFrac;
                     // a out of fuel climb is slower [D]
             }
             else if (!OnLadder && PaceMps > MovingEpsilonMps)
@@ -393,10 +393,10 @@ public sealed class Body
                     // act's own, so a drained group caps the carry through
                     // its carry share, not its locomotion one.
                     SpeedMps SustainableMps = BodyState.SustainablePaceMps(
-                        Inp.LoadKg, Inp.GradePct, _state.EimdPct,
-                        TerrainFactor,
+                        Inputs.LoadKg, Inputs.GradePct, _state.EimdPct,
+                        TerrainFrac,
                         _state.WattsAtReserve(CapGroup.Kind,
-                            Inp.HourOfDay ?? HourOfDay.Hours(11.0)),
+                            Inputs.HourOfDay ?? HourOfDay.Hours(11.0)),
                         CapGroup.Kind,
                         OnHandCarry ? ActClass.HandCarry : ActClass.Locomotion);
                     if (PaceMps > SustainableMps) PaceMps = SustainableMps;
@@ -407,10 +407,10 @@ public sealed class Body
                     // sustainable pace for the act: the minimum over the
                     // bearing groups. The solve runs every tick, so the
                     // pace follows the body's state down and back.
-                    SpeedMps CarryMps = _state.CarryPaceCapMps(Inp.LoadKg,
-                        Inp.GradePct,
-                        TerrainFactor,
-                        Inp.HourOfDay ?? HourOfDay.Hours(11.0));
+                    SpeedMps CarryMps = _state.CarryPaceCapMps(Inputs.LoadKg,
+                        Inputs.GradePct,
+                        TerrainFrac,
+                        Inputs.HourOfDay ?? HourOfDay.Hours(11.0));
                     if (PaceMps > CarryMps) PaceMps = CarryMps;
                 }
             }
@@ -418,20 +418,20 @@ public sealed class Body
                 PaceMps = SpeedMps.Zero;
             CreditedSpeedMps = PaceMps;
 
-            if (Inp.Combat)
+            if (Inputs.Combat)
                 EffortWatts = Energy.Vo2maxWatts
                     * Fraction.Of(Energy.CombatIntensityFrac);
             else if (OnLadder)
-                EffortWatts = Gait.LadderW(Energy.MassKg, Inp.LoadKg);
+                EffortWatts = Gait.LadderWatts(Energy.MassKg, Inputs.LoadKg);
             else
-                EffortWatts = Gait.CostW(Energy.MassKg, Inp.LoadKg,
-                    PaceMps, Inp.GradePct, Fraction.One, _state.EimdPct,
-                    TerrainFactor);
+                EffortWatts = Gait.CostWatts(Energy.MassKg, Inputs.LoadKg,
+                    PaceMps, Inputs.GradePct, Fraction.One, _state.EimdPct,
+                    TerrainFrac);
             if (EffortWatts < Energy.RestWatts)
                 EffortWatts = Energy.RestWatts;
 
             CriticalPowerNowWatts = _state.CriticalPowerWatts(
-                Inp.HourOfDay ?? HourOfDay.Hours(11.0));
+                Inputs.HourOfDay ?? HourOfDay.Hours(11.0));
             PowerW[] WattsPerGroup = BodyState.SplitWatts(EffortWatts, ActClassUsed);
 
             // Each tank pays for its own group's share of the effort,
@@ -441,7 +441,7 @@ public sealed class Body
             {
                 PowerW GroupWatts = WattsPerGroup[(int)Group.Kind];
                 PowerW GroupLineWatts = _state.GroupLimitWattsNow(Group.Kind,
-                    Inp.HourOfDay ?? HourOfDay.Hours(11.0));
+                    Inputs.HourOfDay ?? HourOfDay.Hours(11.0));
                 // OutOfFuel: no tank drains further.
                 PowerW SurplusWatts = _state.Glycogen.OutOfFuel
                     ? PowerW.Zero
@@ -457,15 +457,15 @@ public sealed class Body
 
             // Muscle damage: downhill-only accrual, load term [D],
             // repeated-bout damp (prior damage reduces further damage).
-            if (Inp.GradePct < Energy.EimdAccrualGradePct)
+            if (Inputs.GradePct < Energy.EimdAccrualGradePct)
             {
-                Fraction LoadRatioFrac = Inp.LoadKg.Kg() / Energy.MassKg.Kg();
+                Fraction LoadRatioFrac = Inputs.LoadKg.Kg() / Energy.MassKg.Kg();
                 Fraction DamagedFrac = _state.EimdPct.Fraction();
                 Fraction DeltaEimdPct = Fraction.Of(Energy.EccRateFrac)
                     * (Fraction.One
                         + Fraction.Of(0.5) * LoadRatioFrac)
                     * PaceMps.Mps()
-                    * Inp.GradePct.Percent().Abs()
+                    * Inputs.GradePct.Percent().Abs()
                     * ElapsedWorldHours.Hours()
                     * (Fraction.One - DamagedFrac / Fraction.Of(200.0));
                 _state.EimdPct = _state.EimdPct + PctPoints.Points(DeltaEimdPct);
@@ -476,7 +476,7 @@ public sealed class Body
 
         // The fuel store refuels on its own gate: sleep rate asleep, food
         // rate awake at rest, never while the body moves.
-        _state.Glycogen.Refuel(Inp.Sleeping, !MovingInput, fuelFraction,
+        _state.Glycogen.Refuel(Inputs.Sleeping, !MovingInput, fuelFraction,
             ElapsedWorldHours);
 
         // Muscle damage decays on the world clock.
@@ -502,7 +502,7 @@ public sealed class Body
         foreach (GroupKind Group in BodyState.AllGroups)
         {
             DemandPct GroupDemandPct;
-            if (Inp.DemandPerGroupPct is { } PerGroup)
+            if (Inputs.DemandPerGroupPct is { } PerGroup)
             {
                 GroupDemandPct = Group switch
                 {
@@ -542,7 +542,7 @@ public sealed class Body
         foreach (MuscleGroup Group in _state.Groups)
         {
             ReserveTankPct CeilingNowPct = _state.CeilingPct(Group.Kind);
-            Group.StepReserve(CeilingNowPct, Inp.Sleeping,
+            Group.StepReserve(CeilingNowPct, Inputs.Sleeping,
                 DrainedBy[(int)Group.Kind], ElapsedWorldHours);
             ReservePerGroupPct[(int)Group.Kind] = Group.ReservePct;
         }
@@ -614,10 +614,10 @@ internal sealed class SimInputs
     public SpeedMps SpeedMps { get; set; } = SpeedMps.Zero;
     public GradePct GradePct { get; set; } = GradePct.Pct(0.0);
     public LoadKg LoadKg { get; set; } = LoadKg.Zero;
-    public FoodFraction EnergyFrac { get; set; } = FoodFraction.Full;
+    public FoodFraction FoodFrac { get; set; } = FoodFraction.Full;
     public bool Sleeping { get; set; } = false;
     public bool Combat { get; set; } = false;
-    public string Surface { get; set; } = "grass";
+    public string SurfaceName { get; set; } = "grass";
     public SpeedMps SpeedVerticalMps { get; set; } = SpeedMps.Zero;
     /// <summary>The mass carried in one hand. Above zero it names the act:
     /// the movement is a hand carry, whose watts split by the hand-carry

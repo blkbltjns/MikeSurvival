@@ -39,7 +39,7 @@ public class ContractGateTests
         "Energy.CouplingMassFrac",
         "Energy.EnduranceSpan",
         "Energy.EnduranceExponent",
-        "Energy.StrengthYieldAtMax",
+        "Energy.StrengthYieldAtMaxPctPerHour",
         "Energy.StrengthYieldExponent",
         "Energy.StrengthLightSlopePctPerHour",
         "Energy.StrengthYieldFloorPctPerHour",
@@ -108,11 +108,11 @@ public class ContractGateTests
     [Fact]
     public void TheModelIsNotAFriendOfTheUnits()
     {
-        var Friends = typeof(Meter).Assembly
+        var friends = typeof(Meter).Assembly
             .GetCustomAttributes<System.Runtime.CompilerServices.InternalsVisibleToAttribute>()
-            .Select(Friend => Friend.AssemblyName.Split(',')[0])
+            .Select(friend => friend.AssemblyName.Split(',')[0])
             .ToList();
-        Assert.DoesNotContain("MikeSurvival.Model", Friends);
+        Assert.DoesNotContain("MikeSurvival.Model", friends);
     }
 
     [Fact]

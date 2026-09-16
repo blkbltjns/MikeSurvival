@@ -41,7 +41,7 @@ public static class Energy
     /// <summary>[D] exhaustion release threshold.</summary>
     public static readonly ReserveTankPct ExhaustionReleasePct = ReserveTankPct.Pct(10.0);
     /// <summary>[D] out of fuel speed fraction.</summary>
-    public static readonly Fraction SlowFrac = Fraction.Of(0.35);
+    public static readonly Fraction OutOfFuelPaceFrac = Fraction.Of(0.35);
 
     // --- reserve refill
     // Two-exponential refill from a full deficit: shares 0.30/0.70, taus
@@ -218,7 +218,7 @@ public static class Energy
     /// is the model's choice, not a measured threshold.</summary>
     public static readonly DemandPct StrengthFloorPct = Pct(12.0);
     /// <summary>[D] Yield at maximal demand, the curve's own scale.</summary>
-    public const double StrengthYieldAtMax = 1200.0;
+    public const double StrengthYieldAtMaxPctPerHour = 1200.0;
     /// <summary>[D] Exponent on the slow yield, steeply superlinear.</summary>
     public const double StrengthYieldExponent = 2.12;
     /// <summary>[D] The rate light work costs, in points an hour per point of
@@ -338,7 +338,7 @@ public static class Energy
     public const double CircadianAmplitudeFrac = 0.05;
     /// <summary>[D] Performance peak hour: 17:00. Measured strength peaks
     /// between 16:00 and 20:00 (Douglas, Hesketh &amp; Esser 2020).</summary>
-    public static readonly HourOfDay CircadianPeakHours = HourOfDay.Hours(17.0);
+    public static readonly HourOfDay CircadianPeakHour = HourOfDay.Hours(17.0);
     /// <summary>[D] Sustained-continuous combat intensity, fraction of
     /// VO2max: 0.75. Bout-averaged boxing measures 0.75-0.80 %VO2max
     /// (Finlay et al. 2018, as reported in El-Ashker et al. 2018, Sports
@@ -386,26 +386,26 @@ public static class Energy
     /// friction raising knee and hip work for stabilisation (Whitmore
     /// 2016) and needing coactivation above the minimum-energy level (Koo
     /// 2023). Speed caps are chosen.</summary>
-    public static readonly System.Collections.Generic.Dictionary<string, (TerrainFraction TerrainFrac, SpeedMps MaxMps)>
+    public static readonly System.Collections.Generic.Dictionary<string, (TerrainMultiplier TerrainFrac, SpeedMps MaxMps)>
         Surfaces = new()
         {
             // The fallback an unknown surface name reads.
-            ["road"] = (TerrainFraction.Fraction(1.00), SpeedMps.Mps(Fraction.Of(6.0))),
-            ["grass"] = (TerrainFraction.Fraction(1.00), SpeedMps.Mps(Fraction.Of(5.6))),
-            ["dirt"] = (TerrainFraction.Fraction(1.00), SpeedMps.Mps(Fraction.Of(5.6))),
-            ["rock"] = (TerrainFraction.Fraction(1.10), SpeedMps.Mps(Fraction.Of(5.8))),
-            ["stone"] = (TerrainFraction.Fraction(1.10), SpeedMps.Mps(Fraction.Of(5.8))),
-            ["gravel"] = (TerrainFraction.Fraction(1.06), SpeedMps.Mps(Fraction.Of(5.4))),
-            ["forest"] = (TerrainFraction.Fraction(1.22), SpeedMps.Mps(Fraction.Of(4.5))),
-            ["snow"] = (TerrainFraction.Fraction(2.50), SpeedMps.Mps(Fraction.Of(5.3))),
-            ["ice"] = (TerrainFraction.Fraction(1.20), SpeedMps.Mps(Fraction.Of(5.8))),
-            ["sand"] = (TerrainFraction.Fraction(1.91), SpeedMps.Mps(Fraction.Of(5.2))),
-            ["mud"] = (TerrainFraction.Fraction(1.64), SpeedMps.Mps(Fraction.Of(4.8))),
+            ["road"] = (TerrainMultiplier.Fraction(1.00), SpeedMps.Mps(Fraction.Of(6.0))),
+            ["grass"] = (TerrainMultiplier.Fraction(1.00), SpeedMps.Mps(Fraction.Of(5.6))),
+            ["dirt"] = (TerrainMultiplier.Fraction(1.00), SpeedMps.Mps(Fraction.Of(5.6))),
+            ["rock"] = (TerrainMultiplier.Fraction(1.10), SpeedMps.Mps(Fraction.Of(5.8))),
+            ["stone"] = (TerrainMultiplier.Fraction(1.10), SpeedMps.Mps(Fraction.Of(5.8))),
+            ["gravel"] = (TerrainMultiplier.Fraction(1.06), SpeedMps.Mps(Fraction.Of(5.4))),
+            ["forest"] = (TerrainMultiplier.Fraction(1.22), SpeedMps.Mps(Fraction.Of(4.5))),
+            ["snow"] = (TerrainMultiplier.Fraction(2.50), SpeedMps.Mps(Fraction.Of(5.3))),
+            ["ice"] = (TerrainMultiplier.Fraction(1.20), SpeedMps.Mps(Fraction.Of(5.8))),
+            ["sand"] = (TerrainMultiplier.Fraction(1.91), SpeedMps.Mps(Fraction.Of(5.2))),
+            ["mud"] = (TerrainMultiplier.Fraction(1.64), SpeedMps.Mps(Fraction.Of(4.8))),
         };
 
     /// <summary>Gross watts from VO2: L/min O2 x 20.9 kJ/L, in watts.</summary>
-    public static PowerW WattsFromVo2(Fraction Vo2maxValue, MassKg MassKgBody)
-        => PowerW.W(MassKgBody.Kg() * Vo2maxValue * Fraction.Of(0.001) * Fraction.Of(20.9)
+    public static PowerW WattsFromVo2(Fraction Vo2maxMlPerKgMin, MassKg MassKgBody)
+        => PowerW.W(MassKgBody.Kg() * Vo2maxMlPerKgMin * Fraction.Of(0.001) * Fraction.Of(20.9)
             * Fraction.Of(1000.0 / 60.0));
 
     // Multiplication order is deliberate; reordering shifts floating-point results.

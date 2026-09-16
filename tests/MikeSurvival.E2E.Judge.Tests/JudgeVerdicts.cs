@@ -13,18 +13,18 @@ public sealed record DayVerdict(
         $"{Day}: {(Plausible ? "plausible" : "IMPLAUSIBLE")}";
 }
 
-/// <summary>One day's verdict from the smell-test judge: the day title,
+/// <summary>One day's verdict from the naive-reader judge: the day title,
 /// whether it rings true as felt human experience, and what read wrong or
 /// artificial.</summary>
-public sealed record SmellVerdict(
+public sealed record FeelsRealVerdict(
     string Day, bool FeelsReal, IReadOnlyList<string> OffNotes)
 {
     public override string ToString() =>
         $"{Day}: {(FeelsReal ? "feels real" : "OFF")}";
 }
 
-/// <summary>The smell judge's reply entry, decoded from its JSON.</summary>
-internal sealed class SmellVerdictDto
+/// <summary>The naive reader's reply entry, decoded from its JSON.</summary>
+internal sealed class FeelsRealVerdictDto
 {
     public string Day { get; set; } = "";
     public bool FeelsReal { get; set; }
@@ -34,7 +34,7 @@ internal sealed class SmellVerdictDto
 /// <summary>The JSON the judge's reply is decoded from — the same entry
 /// shape the panel files in artifacts/plausibility/verdicts-judge-*.json.
 /// Nullable so a judge that omits an empty list still maps.</summary>
-internal sealed class VerdictDto
+internal sealed class DayVerdictDto
 {
     public string Day { get; set; } = "";
     public bool Plausible { get; set; }
@@ -68,24 +68,24 @@ public static class VerdictParser
     public static IReadOnlyList<DayVerdict> Parse(string reply)
     {
         string json = ExtractJson(reply);
-        List<VerdictDto>? dtos;
+        List<DayVerdictDto>? dtos;
         try
         {
             using var doc = JsonDocument.Parse(json);
             JsonElement array = doc.RootElement.ValueKind == JsonValueKind.Array
                 ? doc.RootElement
-                : FirstArrayProperty(doc.RootElement, reply);
-            dtos = JsonSerializer.Deserialize<List<VerdictDto>>(array, Options);
+                : FindFirstArrayProperty(doc.RootElement, reply);
+            dtos = JsonSerializer.Deserialize<List<DayVerdictDto>>(array, Options);
         }
         catch (JsonException e)
         {
             throw new JudgeProtocolException(
                 "Judge reply holds no parseable JSON (" + e.Message +
-                "). Reply: " + Snippet(reply));
+                "). Reply: " + TruncateForError(reply));
         }
         if (dtos is null || dtos.Count == 0)
             throw new JudgeProtocolException(
-                "Judge returned no day verdicts. Reply: " + Snippet(reply));
+                "Judge returned no day verdicts. Reply: " + TruncateForError(reply));
         return dtos.Select(dto => new DayVerdict(
                 dto.Day, dto.Plausible,
                 dto.ImplausibleElements ?? new List<string>(),
@@ -93,33 +93,33 @@ public static class VerdictParser
             .ToList();
     }
 
-    /// <summary>Parses the smell judge's reply the same way: the JSON
+    /// <summary>Parses the naive reader's reply the same way: the JSON
     /// carved out of prose or fences, one {day, feelsReal, offNotes} entry
     /// per day, anything else a plain error.</summary>
-    public static IReadOnlyList<SmellVerdict> ParseFeelReal(string reply)
+    public static IReadOnlyList<FeelsRealVerdict> ParseFeelReal(string reply)
     {
         string json = ExtractJson(reply);
-        List<SmellVerdictDto>? dtos;
+        List<FeelsRealVerdictDto>? dtos;
         try
         {
             using var doc = JsonDocument.Parse(json);
             JsonElement array = doc.RootElement.ValueKind == JsonValueKind.Array
                 ? doc.RootElement
-                : FirstArrayProperty(doc.RootElement, reply);
-            dtos = JsonSerializer.Deserialize<List<SmellVerdictDto>>(
+                : FindFirstArrayProperty(doc.RootElement, reply);
+            dtos = JsonSerializer.Deserialize<List<FeelsRealVerdictDto>>(
                 array, Options);
         }
         catch (JsonException e)
         {
             throw new JudgeProtocolException(
-                "Smell judge reply holds no parseable JSON (" + e.Message +
-                "). Reply: " + Snippet(reply));
+                "The naive reader's reply holds no parseable JSON (" + e.Message +
+                "). Reply: " + TruncateForError(reply));
         }
         if (dtos is null || dtos.Count == 0)
             throw new JudgeProtocolException(
-                "Smell judge returned no day verdicts. Reply: " +
-                Snippet(reply));
-        return dtos.Select(dto => new SmellVerdict(
+                "The naive reader returned no day verdicts. Reply: " +
+                TruncateForError(reply));
+        return dtos.Select(dto => new FeelsRealVerdict(
                 dto.Day, dto.FeelsReal,
                 dto.OffNotes ?? new List<string>()))
             .ToList();
@@ -133,29 +133,29 @@ public static class VerdictParser
         int first = reply.IndexOfAny(['[', '{']);
         if (first < 0)
             throw new JudgeProtocolException(
-                "Judge reply holds no JSON. Reply: " + Snippet(reply));
+                "Judge reply holds no JSON. Reply: " + TruncateForError(reply));
         char open = reply[first];
         char close = open == '[' ? ']' : '}';
         int last = reply.LastIndexOf(close);
         if (last < first)
             throw new JudgeProtocolException(
                 $"Judge reply holds no closing '{close}'. Reply: " +
-                Snippet(reply));
+                TruncateForError(reply));
         return reply[first..(last + 1)];
     }
 
-    private static JsonElement FirstArrayProperty(JsonElement root, string reply)
+    private static JsonElement FindFirstArrayProperty(JsonElement root, string reply)
     {
         foreach (var property in root.EnumerateObject())
             if (property.Value.ValueKind == JsonValueKind.Array)
                 return property.Value;
         throw new JudgeProtocolException(
             "Judge reply holds an object with no verdict array. Reply: " +
-            Snippet(reply));
+            TruncateForError(reply));
     }
 
     /// <summary>A bounded excerpt for error messages.</summary>
-    public static string Snippet(string text) => text.Length <= 600
+    public static string TruncateForError(string text) => text.Length <= 600
         ? text
         : text[..600] + " …[truncated]";
 }

@@ -22,10 +22,10 @@ public sealed class Executor
 {
     /// <summary>Where exports, snapshots, and saved scripts land, relative to
     /// the working directory.</summary>
-    public string ArtifactsDir { get; set; } = "artifacts/bench";
+    public string ArtifactsDirectory { get; set; } = "artifacts/bench";
 
     /// <summary>Where curated scripts live.</summary>
-    public string ScenariosDir { get; set; } = "scenarios";
+    public string ScenariosDirectory { get; set; } = "scenarios";
 
     private readonly Dictionary<string, BenchSession> _sessions = new();
     private string _active = "main";
@@ -47,10 +47,10 @@ public sealed class Executor
     /// clock. Null (headless) refuses play.</summary>
     public Func<SimCommand.Play, Report>? PlayHandler { get; set; }
 
-    private static readonly string[] MetaVerbs =
+    private static readonly string[] UnrecordedVerbs =
     {
-        "help", "hist", "again", "state", "could", "log", "snaps", "sessions",
-        "compare", "quit", "exit",
+        "help", "hist", "history", "again", "state", "could", "log", "snaps",
+        "sessions", "compare", "quit", "exit",
     };
 
     /// <summary>Parses and runs one line. A blank line or a comment does
@@ -125,7 +125,7 @@ public sealed class Executor
         SimCommand.Use U => CmdUse(U),
         SimCommand.Drop D => CmdDrop(D),
         SimCommand.Compare C => CmdCompare(C),
-        SimCommand.AbCompare A => CmdAb(A),
+        SimCommand.AToBCompare A => CmdAb(A),
         SimCommand.Run R => CmdRun(R),
         SimCommand.Save S => CmdSave(S),
         SimCommand.Help H => CmdHelp(H),
@@ -146,7 +146,7 @@ public sealed class Executor
     private Report CmdWalk(SimCommand.Walk W)
     {
         Session.Intent.AskedPaceMps = W.Kmh / 3.6;
-        Session.Intent.MarchingAct = false;
+        Session.Intent.UseMarchAct = false;
         return new Report
         {
             Lines = { $"walking {W.Kmh:0.#} km/h." },
@@ -167,7 +167,7 @@ public sealed class Executor
                 $"are at {Session.Body.StrengthPctOf(GroupKind.Legs).Value:0}%, " +
                 $"it asks {Demand.Of(ActKind.LoadedMarch, GroupKind.Legs).Value:0}.");
         Intent.AskedPaceMps = M.Kmh / 3.6;
-        Intent.MarchingAct = true;
+        Intent.UseMarchAct = true;
         return new Report
         {
             Lines = { $"marching {M.Kmh:0.#} km/h under " +
@@ -178,8 +178,8 @@ public sealed class Executor
     private Report CmdPace(SimCommand.Pace P)
     {
         Session.Intent.AskedPaceMps = P.Kmh / 3.6;
-        if (Session.Intent.MarchingAct && Session.Intent.PackKg <= 0.0)
-            Session.Intent.MarchingAct = false;
+        if (Session.Intent.UseMarchAct && Session.Intent.PackKg <= 0.0)
+            Session.Intent.UseMarchAct = false;
         return new Report
         {
             Lines = { $"pace {P.Kmh:0.#} km/h — " +
@@ -195,8 +195,8 @@ public sealed class Executor
         Intent.PackKg = Pk.Kg;
         if (Pk.Kg <= 0.0)
         {
-            if (Intent.MarchingAct && Intent.AskedPaceMps > 0.0)
-                Intent.MarchingAct = false;
+            if (Intent.UseMarchAct && Intent.AskedPaceMps > 0.0)
+                Intent.UseMarchAct = false;
             return new Report { Lines = { "pack down." } };
         }
         return new Report
@@ -236,7 +236,7 @@ public sealed class Executor
 
     private Report CmdGrade(SimCommand.Grade G)
     {
-        Session.Intent.gradePct = G.Pct;
+        Session.Intent.GradePct = G.Pct;
         return new Report
         {
             Lines = { G.Pct == 0.0 ? "flat ground."
@@ -248,9 +248,9 @@ public sealed class Executor
     private Report CmdTerrain(SimCommand.Terrain T)
     {
         Session.Intent.Surface = T.Name;
-        (TerrainFraction SurfaceTerrainFrac, SpeedMps MaxSpeedMps) =
+        (TerrainMultiplier SurfaceTerrainFrac, SpeedMps MaxSpeedMps) =
             Energy.Surfaces.TryGetValue(T.Name, out var Surface)
-                ? Surface : (TerrainFraction.Fraction(1.0),
+                ? Surface : (TerrainMultiplier.Fraction(1.0),
                     SpeedMps.Create(Meter.Create(6.0), Second.Create(1.0)));
         return new Report
         {
@@ -286,14 +286,14 @@ public sealed class Executor
         };
         if (Hours < 1e-9)
             return Err(
-                $"it is {PlainWords.LabelHours(Session.Clock.HourOfDay)} — " +
+                $"it is {PlainWords.FormatClockTime(Session.Clock.HourOfDay)} — " +
                 "sleeping until then would sleep zero. Give a duration, " +
                 "like sleep 8h.");
         AdvanceResult Advanced = Session.Advance(Hours, Asleep: true);
         var Report = new Report { Lines = Advanced.Lines };
         Report.Lines.Add(
             $"slept {Hours:0.#} h to " +
-            $"{PlainWords.LabelHours(Session.Clock.HourOfDay)}.");
+            $"{PlainWords.FormatClockTime(Session.Clock.HourOfDay)}.");
         return Report;
     }
 
@@ -316,7 +316,7 @@ public sealed class Executor
         Session.Clock.HourOfDay = HourOfDay.Hours(C.HourOfDay);
         return new Report
         {
-            Lines = { $"Clock set to {PlainWords.LabelHours(HourOfDay.Hours(C.HourOfDay))}. The " +
+            Lines = { $"Clock set to {PlainWords.FormatClockTime(HourOfDay.Hours(C.HourOfDay))}. The " +
                 "body's state is whatever its history made it — moving the " +
                 "clock does not restore anything; it only changes the hour " +
                 "(and the circadian phase)." },
@@ -329,7 +329,7 @@ public sealed class Executor
         var Report = new Report { Lines = Advanced.Lines };
         Report.Lines.Add(
             $"advanced {SpanText(F.Hours)} to " +
-            $"{PlainWords.LabelHours(Session.Clock.HourOfDay)} — " +
+            $"{PlainWords.FormatClockTime(Session.Clock.HourOfDay)} — " +
             $"{Advanced.DistanceKm:0.00} km.");
         return Report;
     }
@@ -341,7 +341,7 @@ public sealed class Executor
         var Report = new Report { Lines = Advanced.Lines };
         Report.Lines.Add(
             $"{S.Count} tick{(S.Count == 1 ? "" : "s")} to " +
-            $"{PlainWords.LabelHours(Session.Clock.HourOfDay)} — " +
+            $"{PlainWords.FormatClockTime(Session.Clock.HourOfDay)} — " +
             $"{Advanced.DistanceKm:0.00} km.");
         return Report;
     }
@@ -363,7 +363,7 @@ public sealed class Executor
     {
         if (S.Group is { } Group)
         {
-            Session.Body.ReservePctOf(ToModelGroup(Group), ReserveTankPct.Pct(S.Pct));
+            Session.Body.SetReservePct(ToModelGroup(Group), ReserveTankPct.Pct(S.Pct));
             return new Report
             {
                 Lines = { $"{GroupName(Group)}' tank set to " +
@@ -392,8 +392,8 @@ public sealed class Executor
         return new Report
         {
             Lines = { E.Pct == 0.0
-                ? "damage healed — eimd 0%."
-                : $"eimd set to {E.Pct:0.#}%." },
+                ? "damage healed — muscle damage 0%."
+                : $"muscle damage set to {E.Pct:0.#}%." },
         };
     }
 
@@ -468,10 +468,10 @@ public sealed class Executor
 
     private Report CmdExport(SimCommand.Export E)
     {
-        if (!TrySanitizeName(E.Name, out string Error))
+        if (!TryValidName(E.Name, out string Error))
             return Err(Error);
-        Directory.CreateDirectory(ArtifactsDir);
-        string Path = System.IO.Path.Combine(ArtifactsDir, $"{E.Name}.md");
+        Directory.CreateDirectory(ArtifactsDirectory);
+        string Path = System.IO.Path.Combine(ArtifactsDirectory, $"{E.Name}.md");
         var Lines = new StringBuilder();
         if (E.Kind == ExportKind.Timeline)
             WriteTimelineExport(Lines, E.Name);
@@ -495,7 +495,7 @@ public sealed class Executor
         {
             string Time = Row.StartLabel == Row.EndLabel
                 ? Row.StartLabel : $"{Row.StartLabel}–{Row.EndLabel}";
-            TimelineTable.Row(Lines, Time, Row.Doing, Row.AvgSpeedKmh,
+            TimelineTable.WriteRow(Lines, Time, Row.Doing, Row.AvgSpeedKmh,
                 Row.EndGlycogenPct, Row.EndCeilingPct, Row.EndEimdPct,
                 Row.EndLegsPct, Row.AvgWatts[0],
                 Row.EndArmsPct, Row.AvgWatts[1],
@@ -515,13 +515,13 @@ public sealed class Executor
         {
             if (Row.Asleep)
             {
-                DiaryTable.SleepRow(Lines, Row.StartLabel, Row.EndLabel,
+                DiaryTable.WriteSleepRow(Lines, Row.StartLabel, Row.EndLabel,
                     Row.LegsText);
                 continue;
             }
             double MovingMinutes = Row.DistanceKm > 0.001
                 ? Row.SpanHours * 60.0 : 0.0;
-            DiaryTable.Hour(Lines,
+            DiaryTable.WriteHourRow(Lines,
                 Row.StartLabel == Row.EndLabel
                     ? Row.StartLabel : $"{Row.StartLabel}–{Row.EndLabel}",
                 Row.Terrain, Row.LoadKg, Row.DistanceKm, MovingMinutes,
@@ -533,20 +533,20 @@ public sealed class Executor
 
     private Report CmdSnap(SimCommand.Snap S)
     {
-        if (!TrySanitizeName(S.Name, out string Error))
+        if (!TryValidName(S.Name, out string Error))
             return Err(Error);
         var Fields = Snapshots.Capture(Session);
         _snaps[S.Name] = Fields;
-        Directory.CreateDirectory(System.IO.Path.Combine(ArtifactsDir,
+        Directory.CreateDirectory(System.IO.Path.Combine(ArtifactsDirectory,
             "snaps"));
-        string Path = System.IO.Path.Combine(ArtifactsDir, "snaps",
+        string Path = System.IO.Path.Combine(ArtifactsDirectory, "snaps",
             $"{S.Name}.txt");
         Snapshots.SaveFile(Path, Fields);
         return new Report
         {
             Lines = { 
                 $"snap {S.Name} taken — {Fields.Count} fields, at " +
-                $"{PlainWords.LabelHours(Session.Clock.HourOfDay)} {Session.DayLabel}. " +
+                $"{PlainWords.FormatClockTime(Session.Clock.HourOfDay)} {Session.DayLabel}. " +
                 $"Written to {Path}" },
             Path = Path,
         };
@@ -562,7 +562,7 @@ public sealed class Executor
         {
             Lines = { 
                 $"loaded {L.Name} — back at " +
-                $"{PlainWords.LabelHours(Session.Clock.HourOfDay)} " +
+                $"{PlainWords.FormatClockTime(Session.Clock.HourOfDay)} " +
                 $"{Session.DayLabel}." },
         };
     }
@@ -579,7 +579,7 @@ public sealed class Executor
 
     private IEnumerable<string> SnapFileNames()
     {
-        string Dir = System.IO.Path.Combine(ArtifactsDir, "snaps");
+        string Dir = System.IO.Path.Combine(ArtifactsDirectory, "snaps");
         if (!Directory.Exists(Dir)) yield break;
         foreach (string File in Directory.GetFiles(Dir, "*.txt"))
             yield return System.IO.Path.GetFileNameWithoutExtension(File);
@@ -588,7 +588,7 @@ public sealed class Executor
     private SortedDictionary<string, string>? FindSnap(string Name)
     {
         if (_snaps.TryGetValue(Name, out var Fields)) return Fields;
-        string Path = System.IO.Path.Combine(ArtifactsDir, "snaps",
+        string Path = System.IO.Path.Combine(ArtifactsDirectory, "snaps",
             $"{Name}.txt");
         return File.Exists(Path) ? Snapshots.LoadFile(Path) : null;
     }
@@ -664,7 +664,7 @@ public sealed class Executor
 
     private Report RunCompare(BenchSession A, BenchSession B)
     {
-        string? Mismatch = Compare.TickMismatch(A, B);
+        string? Mismatch = Compare.ExplainTickMismatch(A, B);
         if (Mismatch is not null) return Err(Mismatch);
         (List<string> Lines, string Summary) = Compare.Run(A, B);
         var Report = new Report { Lines = Lines };
@@ -672,16 +672,16 @@ public sealed class Executor
         return Report;
     }
 
-    private Report CmdAb(SimCommand.AbCompare A)
+    private Report CmdAb(SimCommand.AToBCompare A)
     {
         string? PathA = ResolveScript(A.ScriptA);
         string? PathB = ResolveScript(A.ScriptB);
         if (PathA is null)
             return Err($"no script called \"{A.ScriptA}\" — scenarios live " +
-                $"in {ScenariosDir}/, or give a path.");
+                $"in {ScenariosDirectory}/, or give a path.");
         if (PathB is null)
             return Err($"no script called \"{A.ScriptB}\" — scenarios live " +
-                $"in {ScenariosDir}/, or give a path.");
+                $"in {ScenariosDirectory}/, or give a path.");
         var Fields = FindSnap(A.SnapName);
         if (Fields is null)
             return Err($"no snapshot called \"{A.SnapName}\" — \"snaps\" " +
@@ -715,14 +715,14 @@ public sealed class Executor
         string? Path = ResolveScript(R.NameOrPath);
         if (Path is null)
             return Err($"no scenario called \"{R.NameOrPath}\" — scenarios " +
-                $"live in {ScenariosDir}/, or give a path.");
+                $"live in {ScenariosDirectory}/, or give a path.");
         return RunScriptFile(Session, Path);
     }
 
     private string? ResolveScript(string NameOrPath)
     {
         if (File.Exists(NameOrPath)) return NameOrPath;
-        string InScenarios = System.IO.Path.Combine(ScenariosDir,
+        string InScenarios = System.IO.Path.Combine(ScenariosDirectory,
             $"{NameOrPath}.bench");
         return File.Exists(InScenarios) ? InScenarios : null;
     }
@@ -778,7 +778,7 @@ public sealed class Executor
 
     private Report CmdSave(SimCommand.Save S)
     {
-        if (!TrySanitizeName(S.Name, out string Error))
+        if (!TryValidName(S.Name, out string Error))
             return Err(Error);
         var Commands = _history.Where(H =>
         {
@@ -786,11 +786,11 @@ public sealed class Executor
                 StringSplitOptions.RemoveEmptyEntries);
             string Verb = Tokens.Length > 0
                 ? Tokens[0].ToLowerInvariant() : "";
-            return !MetaVerbs.Contains(Verb);
+            return !UnrecordedVerbs.Contains(Verb);
         }).ToList();
-        Directory.CreateDirectory(System.IO.Path.Combine(ArtifactsDir,
+        Directory.CreateDirectory(System.IO.Path.Combine(ArtifactsDirectory,
             "scripts"));
-        string Path = System.IO.Path.Combine(ArtifactsDir, "scripts",
+        string Path = System.IO.Path.Combine(ArtifactsDirectory, "scripts",
             $"{S.Name}.bench");
         ScriptFile.Save(Path, $"bench script — {S.Name}", Commands);
         return new Report
@@ -819,7 +819,7 @@ public sealed class Executor
                     "stop | tick <1s|1min>",
                 "set       set legs|arms|back <pct> | set tanks <pct> | " +
                     "set glycogen <pct>",
-                "          set eimd <pct> | set strength <group> <pct> | " +
+                "          set eimd <pct> (muscle damage) | set strength <group> <pct> | " +
                     "reset | note <text>",
                 "inspect   state | could march <kmh> / carry / jump | " +
                     "watch [every 15m] / watch off",
@@ -829,7 +829,7 @@ public sealed class Executor
                 "          sessions | use <a> | drop <a> | compare <a> <b>",
                 "          a-b <scriptA> vs <scriptB> from <snap>",
                 "scripts   run <name> | save <name>",
-                "tool      help [verb] | hist | again | quit",
+                "tool      help [verb] | history | again | quit",
             };
             return new Report { Lines = Lines };
         }
@@ -855,7 +855,8 @@ public sealed class Executor
         ["watch"] = "watch [every 15m] / watch off — timeline-format rows " +
             "while time advances.\nwatch every 15m",
         ["set"] = "set writes the state by hand: set legs 50, set tanks 30, " +
-            "set glycogen 40, set eimd 0 (heals), set strength arms 60.\n" +
+            "set glycogen 40, set eimd 0 (muscle damage; heals), " +
+            "set strength arms 60.\n" +
             "set legs 2",
         ["snap"] = "snap <name> — the whole session to memory and to " +
             "artifacts/bench/snaps/<name>.txt, plain key=value.\nsnap before-lunch",
@@ -915,7 +916,7 @@ public sealed class Executor
             ? $"{Hours:0.#} h"
             : $"{Hours * 60.0:0} m";
 
-    private static bool TrySanitizeName(string Name, out string Error)
+    private static bool TryValidName(string Name, out string Error)
     {
         Error = "";
         if (Name.Length == 0)

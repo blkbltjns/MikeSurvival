@@ -10,7 +10,7 @@ public sealed class LlmJudgeFactAttribute : FactAttribute
 {
     public LlmJudgeFactAttribute()
     {
-        string? reason = JudgeConfig.MissingReason(
+        string? reason = JudgeConfig.FindMissingReason(
             JudgeConfig.FindKeysFileText());
         if (reason is not null)
             Skip = reason;

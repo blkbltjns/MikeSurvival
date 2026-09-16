@@ -86,15 +86,15 @@ public sealed class HarnessRun : IDisposable
         if (ExitCode != 0)
             throw new InvalidOperationException(
                 $"The harness exited {ExitCode}. Stderr: " +
-                VerdictParser.Snippet(StdError) + " Stdout: " +
-                VerdictParser.Snippet(StdOut));
+                VerdictParser.TruncateForError(StdError) + " Stdout: " +
+                VerdictParser.TruncateForError(StdOut));
         string path = Path.Combine(_tempDir, "artifacts", "plausibility",
             "diaries.md");
         if (!File.Exists(path))
             throw new InvalidOperationException(
                 "The harness wrote no diaries at " + path + ". Stdout: " +
-                VerdictParser.Snippet(StdOut));
-        return JudgePrompt.DiaryArtifact(File.ReadAllText(path));
+                VerdictParser.TruncateForError(StdOut));
+        return JudgePrompt.ExtractDiaryArtifact(File.ReadAllText(path));
     }
 
     public void Dispose() => TryDelete(_tempDir);
@@ -139,7 +139,7 @@ public sealed class HarnessRun : IDisposable
             TryKill(process);
             throw new TimeoutException(
                 $"The harness did not exit within {TimeoutMs / 1000} s. " +
-                "Stdout so far: " + VerdictParser.Snippet(await stdOut));
+                "Stdout so far: " + VerdictParser.TruncateForError(await stdOut));
         }
         return new HarnessRun(tempDir, process.ExitCode,
             await stdOut, await stdError);

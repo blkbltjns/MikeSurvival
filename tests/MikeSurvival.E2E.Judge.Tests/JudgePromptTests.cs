@@ -8,7 +8,7 @@ public sealed class JudgePromptTests
     [Fact]
     public void Diary_artifact_starts_at_the_first_day_heading()
     {
-        string artifact = JudgePrompt.DiaryArtifact("""
+        string artifact = JudgePrompt.ExtractDiaryArtifact("""
             # Field Logs — Plausibility Review
 
             Output contract — return ONLY a JSON array:
@@ -31,14 +31,14 @@ public sealed class JudgePromptTests
     public void Diary_artifact_without_day_headings_is_a_plain_error()
     {
         var error = Assert.Throws<InvalidOperationException>(
-            () => JudgePrompt.DiaryArtifact("nothing here"));
+            () => JudgePrompt.ExtractDiaryArtifact("nothing here"));
         Assert.Contains("no day headings", error.Message);
     }
 
     [Fact]
     public void Climb_artifact_starts_at_the_table_header()
     {
-        string artifact = JudgePrompt.ClimbArtifact("""
+        string artifact = JudgePrompt.ExtractClimbArtifact("""
             Diaries written to artifacts/plausibility/diaries.md
             hour  glycogen  legs  arms  back  refill cap  damage  exhausted  out of fuel  km
               7.0   57.4   57.4   57.4   57.4   57.4    0.0  False  False    3.24
@@ -52,7 +52,7 @@ public sealed class JudgePromptTests
     public void Climb_artifact_without_table_header_is_a_plain_error()
     {
         var error = Assert.Throws<InvalidOperationException>(
-            () => JudgePrompt.ClimbArtifact("no table here"));
+            () => JudgePrompt.ExtractClimbArtifact("no table here"));
         Assert.Contains("no table header line", error.Message);
     }
 

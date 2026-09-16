@@ -74,7 +74,7 @@ internal sealed class GlycogenStore
     /// <summary>One tick's refuel: the sleep rate asleep, the food rate awake
     /// at rest, and only at rest. Scales with fuel availability and
     /// saturates toward full.</summary>
-    public void Refuel(bool Sleeping, bool AtRest, RefuelRateFraction fuelFraction,
+    public void Refuel(bool Sleeping, bool AtRest, RateScaleFraction FuelFrac,
         WorldHours ElapsedWorldHours)
     {
         if (!Sleeping && !AtRest) return;
@@ -82,7 +82,7 @@ internal sealed class GlycogenStore
             ? PctPerHour.PerHour(Fraction.Of(Energy.SleepGlycogenPctPerHour))
             : PctPerHour.PerHour(Fraction.Of(Energy.AwakeGlycogenPctPerHour));
         StorePct = GlycogenPct.FromArithmetic(StorePct.Percent()
-            + RefillPctPerHour.PerHour() * fuelFraction.Fraction()
+            + RefillPctPerHour.PerHour() * FuelFrac.Fraction()
             * (Fraction.One - StorePct.Fraction()) * ElapsedWorldHours.Hours());
         if (StorePct > GlycogenPct.Pct(100.0)) StorePct = GlycogenPct.Pct(100.0);
     }

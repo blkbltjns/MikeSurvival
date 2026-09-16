@@ -1,15 +1,15 @@
 namespace MikeSurvival.E2E.Judge.Tests;
 
-/// <summary>The skip gate: the keys file's content decides whether the
-/// judged tests run. Parsing, the blank-field rule, and the skip messages
+/// <summary>The keys file's content decides whether the judged tests run.
+/// Parsing, the blank-field rule, and the skip messages
 /// are driven here with injected file text, so the real file system is
 /// untouched and no credential value is read out.</summary>
-public sealed class JudgeGateTests
+public sealed class JudgeSkipTests
 {
     [Fact]
     public void Key_field_missing_when_the_file_holds_no_entries()
     {
-        var missing = JudgeConfig.MissingKeyFields(
+        var missing = JudgeConfig.FindMissingKeyFields(
             JudgeConfig.ParseKeys("# notes\n\nOTHER=x\n"));
         Assert.Equal([JudgeConfig.ApiKeyField], missing);
     }
@@ -17,7 +17,7 @@ public sealed class JudgeGateTests
     [Fact]
     public void No_fields_missing_when_the_key_is_set()
     {
-        var missing = JudgeConfig.MissingKeyFields(JudgeConfig.ParseKeys(
+        var missing = JudgeConfig.FindMissingKeyFields(JudgeConfig.ParseKeys(
             "OPENROUTER_API_KEY=sk-or-v1-test\n"));
         Assert.Empty(missing);
     }
@@ -25,7 +25,7 @@ public sealed class JudgeGateTests
     [Fact]
     public void Blank_key_counts_as_missing()
     {
-        var missing = JudgeConfig.MissingKeyFields(
+        var missing = JudgeConfig.FindMissingKeyFields(
             JudgeConfig.ParseKeys("OPENROUTER_API_KEY=  \n"));
         Assert.Equal([JudgeConfig.ApiKeyField], missing);
     }
@@ -68,15 +68,15 @@ public sealed class JudgeGateTests
     [Fact]
     public void File_absent_skips_naming_the_file()
     {
-        string message = JudgeConfig.MissingReason(null)!;
+        string message = JudgeConfig.FindMissingReason(null)!;
         Assert.Contains(JudgeConfig.KeysFilePath, message);
         Assert.DoesNotContain("\n", message);
     }
 
     [Fact]
-    public void Usable_key_passes_the_gate()
+    public void Usable_key_lets_the_tests_run()
     {
-        Assert.Null(JudgeConfig.MissingReason(
+        Assert.Null(JudgeConfig.FindMissingReason(
             "OPENROUTER_API_KEY=sk-or-v1-test\n"));
     }
 
@@ -84,7 +84,7 @@ public sealed class JudgeGateTests
     public void Blank_key_skips_naming_the_field_and_file()
     {
         string message =
-            JudgeConfig.MissingReason("OPENROUTER_API_KEY=  \n")!;
+            JudgeConfig.FindMissingReason("OPENROUTER_API_KEY=  \n")!;
         Assert.Contains(JudgeConfig.ApiKeyField, message);
         Assert.Contains(JudgeConfig.KeysFilePath, message);
         Assert.DoesNotContain("\n", message);

@@ -122,14 +122,14 @@ public readonly struct Kilogram : IEquatable<Kilogram>, IFormattable
         ? throw new System.ArgumentOutOfRangeException(nameof(raw), "a mass is not negative.")
         : raw);
     internal static Kilogram FromRaw(double value) => new(value);
-    /// <summary>This mass as a number of kilograms.</summary>
+    /// <summary>This kilograms as a number of kilograms.</summary>
     public Fraction Kg() => Fraction.Of(Value);
 
     /// <summary>Builds one from a figure already stated in its own unit:
     /// the checked way in for numbers written by hand.</summary>
     public static Kilogram Kg(Fraction number) => new(number.Value);
 
-    /// <summary>A mass scaled by a dimensionless factor.</summary>
+    /// <summary>A kilograms scaled by a dimensionless factor.</summary>
     public static Kilogram operator *(Kilogram a, Fraction factor) => new(a.Value * factor.Value);
     public static Kilogram Zero => new(0.0);
 
@@ -161,7 +161,7 @@ public readonly struct Meter : IEquatable<Meter>, IFormattable
     internal double Value { get; }
     private Meter(double value) => Value = value;
     public static Meter Create(double raw) => System.Double.IsNaN(raw)
-        ? throw new System.ArgumentOutOfRangeException(nameof(raw), "a length is a number.")
+        ? throw new System.ArgumentOutOfRangeException(nameof(raw), "a length is not NaN.")
         : new Meter(raw);
 
     /// <summary>The engine's own construction of a length it computed.
@@ -458,8 +458,8 @@ public readonly struct HourOfDay : IEquatable<HourOfDay>, IFormattable
     /// midnight.</summary>
     public HourOfDay HoursLater(WorldHours later)
     {
-        double Moved = (Value + later.Value) % 24.0;
-        return new(Moved < 0.0 ? Moved + 24.0 : Moved);
+        double moved = (Value + later.Value) % 24.0;
+        return new(moved < 0.0 ? moved + 24.0 : moved);
     }
 
     private static double R(double v) => System.Math.Round(v, 9);
@@ -480,7 +480,7 @@ public readonly struct HourOfDay : IEquatable<HourOfDay>, IFormattable
     public override string ToString() => $"{Value:0.##} h";
 }
 
-// --- quantities: mass, load, speed, grade
+// --- quantities: kilograms, load, speed, grade
 
 /// <summary>The survivor's body mass.</summary>
 [Unit]
@@ -489,7 +489,7 @@ public readonly struct MassKg : IEquatable<MassKg>, IFormattable
     internal double Value { get; }
     private MassKg(double value) => Value = value;
     internal static MassKg FromRaw(double value) => new(value);
-    /// <summary>This mass as a number of kilograms.</summary>
+    /// <summary>This kilograms as a number of kilograms.</summary>
     public Fraction Kg() => Fraction.Of(Value);
 
     /// <summary>Builds one from a figure already stated in its own unit:
@@ -499,10 +499,10 @@ public readonly struct MassKg : IEquatable<MassKg>, IFormattable
     /// <summary>Body plus load.</summary>
     public static MassKg operator +(MassKg mass, LoadKg load) => new(mass.Value + load.Value);
 
-    /// <summary>A mass scaled by a dimensionless factor.</summary>
+    /// <summary>A kilograms scaled by a dimensionless factor.</summary>
     public static MassKg operator *(MassKg mass, Fraction factor) => new(mass.Value * factor.Value);
 
-    /// <summary>How many times the second mass fits in the first.</summary>
+    /// <summary>How many times the second kilograms fits in the first.</summary>
     public static Fraction operator /(MassKg a, MassKg b) => Fraction.Of(a.Value / b.Value);
     public static MassKg From(Kilogram mass) => new(mass.Value);
     /// <summary>Comparisons round before they decide, so arithmetic dust
@@ -545,9 +545,9 @@ public readonly struct LoadKg : IEquatable<LoadKg>, IFormattable
     /// <summary>A load scaled by a dimensionless factor.</summary>
     public static LoadKg operator *(LoadKg load, Fraction factor) => new(load.Value * factor.Value);
 
-    /// <summary>What share of the body's mass the load is.</summary>
+    /// <summary>What share of the body's kilograms the load is.</summary>
     public static Fraction operator /(LoadKg load, MassKg mass) => Fraction.Of(load.Value / mass.Value);
-    public static LoadKg From(Kilogram mass) => new(mass.Value);
+    public static LoadKg From(Kilogram kilograms) => new(kilograms.Value);
     public static LoadKg Zero { get; } = new(0.0);
     /// <summary>Comparisons round before they decide, so arithmetic dust
     /// never decides a threshold.</summary>
@@ -1210,7 +1210,7 @@ public readonly struct RelativeDemandPct : IEquatable<RelativeDemandPct>, IForma
 
 // --- dimensionless fractions with names
 
-/// <summary>Fuel availability: the fraction of full feeding the body has.</summary>
+/// <summary>Food availability: the fraction of full feeding the body has.</summary>
 [Unit]
 public readonly struct FoodFraction : IEquatable<FoodFraction>, IFormattable
 {
@@ -1232,7 +1232,7 @@ public readonly struct FoodFraction : IEquatable<FoodFraction>, IFormattable
     /// <summary>Scaled by a dimensionless factor.</summary>
     public static FoodFraction operator *(FoodFraction a, Fraction factor) => new(a.Value * factor.Value);
     public static FoodFraction Fraction(double frac) => new(System.Double.IsNaN(frac) || R(frac) < 0.0 || R(frac) > 1.0
-        ? throw new System.ArgumentOutOfRangeException(nameof(frac), "fuel availability is a fraction of full feeding: 0 to 1.")
+        ? throw new System.ArgumentOutOfRangeException(nameof(frac), "food availability is a fraction of full feeding: 0 to 1.")
         : frac);
     public static FoodFraction Full { get; } = new(1.0);
     /// <summary>Comparisons round before they decide, so arithmetic dust
@@ -1305,42 +1305,43 @@ public readonly struct SlowShareFraction : IEquatable<SlowShareFraction>, IForma
     public override string ToString() => $"{Value:0.###}";
 }
 
-/// <summary>The scale the fuel gate applies to refuel and recovery rates.</summary>
+/// <summary>The scale applied to refuel and recovery rates while food is
+/// short.</summary>
 [Unit]
-public readonly struct RefuelRateFraction : IEquatable<RefuelRateFraction>, IFormattable
+public readonly struct RateScaleFraction : IEquatable<RateScaleFraction>, IFormattable
 {
     internal double Value { get; }
-    private RefuelRateFraction(double value) => Value = value;
-    internal static RefuelRateFraction FromRaw(double value) => new(value);
-    /// <summary>This gate as a plain fraction of the full rate.</summary>
+    private RateScaleFraction(double value) => Value = value;
+    internal static RateScaleFraction FromRaw(double value) => new(value);
+    /// <summary>This scale as a plain fraction of the full rate.</summary>
     public Fraction Fraction() => Model.Fraction.Of(Value);
 
     /// <summary>This fraction built from a dimensionless figure.</summary>
-    public static RefuelRateFraction Fraction(Fraction number) => Fraction(number.Value);
+    public static RateScaleFraction Fraction(Fraction number) => Fraction(number.Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried
     /// before the step's clamp: the law that owns it clamps it in the next
     /// line. A stated figure from outside the model still goes through the
     /// checked factory.</summary>
-    public static RefuelRateFraction FromArithmetic(Fraction figure) => new(figure.Value);
+    public static RateScaleFraction FromArithmetic(Fraction figure) => new(figure.Value);
 
     /// <summary>Scaled by a dimensionless factor.</summary>
-    public static RefuelRateFraction operator *(RefuelRateFraction a, Fraction factor) => new(a.Value * factor.Value);
-    public static RefuelRateFraction Fraction(double frac) => new(System.Double.IsNaN(frac) || R(frac) < 0.0 || R(frac) > 1.0
-        ? throw new System.ArgumentOutOfRangeException(nameof(frac), "the gate scales a rate down: 0 to 1.")
+    public static RateScaleFraction operator *(RateScaleFraction a, Fraction factor) => new(a.Value * factor.Value);
+    public static RateScaleFraction Fraction(double frac) => new(System.Double.IsNaN(frac) || R(frac) < 0.0 || R(frac) > 1.0
+        ? throw new System.ArgumentOutOfRangeException(nameof(frac), "the scale takes a rate down: 0 to 1.")
         : frac);
-    public static RefuelRateFraction Zero { get; } = new(0.0);
+    public static RateScaleFraction Zero { get; } = new(0.0);
     /// <summary>Comparisons round before they decide, so arithmetic dust
     /// never decides a threshold.</summary>
     private static double R(double v) => System.Math.Round(v, 9);
-    public static bool operator ==(RefuelRateFraction a, RefuelRateFraction b) => R(a.Value) == R(b.Value);
-    public static bool operator !=(RefuelRateFraction a, RefuelRateFraction b) => R(a.Value) != R(b.Value);
-    public static bool operator <(RefuelRateFraction a, RefuelRateFraction b) => R(a.Value) < R(b.Value);
-    public static bool operator >(RefuelRateFraction a, RefuelRateFraction b) => R(a.Value) > R(b.Value);
-    public static bool operator <=(RefuelRateFraction a, RefuelRateFraction b) => R(a.Value) <= R(b.Value);
-    public static bool operator >=(RefuelRateFraction a, RefuelRateFraction b) => R(a.Value) >= R(b.Value);
-    public bool Equals(RefuelRateFraction other) => this == other;
-    public override bool Equals(object? o) => o is RefuelRateFraction r && this == r;
+    public static bool operator ==(RateScaleFraction a, RateScaleFraction b) => R(a.Value) == R(b.Value);
+    public static bool operator !=(RateScaleFraction a, RateScaleFraction b) => R(a.Value) != R(b.Value);
+    public static bool operator <(RateScaleFraction a, RateScaleFraction b) => R(a.Value) < R(b.Value);
+    public static bool operator >(RateScaleFraction a, RateScaleFraction b) => R(a.Value) > R(b.Value);
+    public static bool operator <=(RateScaleFraction a, RateScaleFraction b) => R(a.Value) <= R(b.Value);
+    public static bool operator >=(RateScaleFraction a, RateScaleFraction b) => R(a.Value) >= R(b.Value);
+    public bool Equals(RateScaleFraction other) => this == other;
+    public override bool Equals(object? o) => o is RateScaleFraction r && this == r;
     public override int GetHashCode() => R(Value).GetHashCode();
     /// <summary>The figure in the caller's own format, for displaying a
     /// quantity without reaching inside it.</summary>
@@ -1427,39 +1428,39 @@ public readonly struct PixelsPerMetre : IEquatable<PixelsPerMetre>, IFormattable
 /// <summary>A surface's terrain multiplier on the movement terms of the
 /// locomotion cost: neutral ground is 1.00, costlier ground above.</summary>
 [Unit]
-public readonly struct TerrainFraction : IEquatable<TerrainFraction>, IFormattable
+public readonly struct TerrainMultiplier : IEquatable<TerrainMultiplier>, IFormattable
 {
     internal double Value { get; }
-    private TerrainFraction(double value) => Value = value;
-    internal static TerrainFraction FromRaw(double value) => new(value);
+    private TerrainMultiplier(double value) => Value = value;
+    internal static TerrainMultiplier FromRaw(double value) => new(value);
     /// <summary>This ground as a plain multiple of neutral ground.</summary>
     public Fraction Fraction() => Model.Fraction.Of(Value);
 
     /// <summary>This fraction built from a dimensionless figure.</summary>
-    public static TerrainFraction Fraction(Fraction number) => Fraction(number.Value);
+    public static TerrainMultiplier Fraction(Fraction number) => Fraction(number.Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried
     /// before the step's clamp: the law that owns it clamps it in the next
     /// line. A stated figure from outside the model still goes through the
     /// checked factory.</summary>
-    public static TerrainFraction FromArithmetic(Fraction figure) => new(figure.Value);
+    public static TerrainMultiplier FromArithmetic(Fraction figure) => new(figure.Value);
 
     /// <summary>Scaled by a dimensionless factor.</summary>
-    public static TerrainFraction operator *(TerrainFraction a, Fraction factor) => new(a.Value * factor.Value);
-    public static TerrainFraction Fraction(double frac) => new(System.Double.IsNaN(frac) || R(frac) < 0.0
+    public static TerrainMultiplier operator *(TerrainMultiplier a, Fraction factor) => new(a.Value * factor.Value);
+    public static TerrainMultiplier Fraction(double frac) => new(System.Double.IsNaN(frac) || R(frac) < 0.0
         ? throw new System.ArgumentOutOfRangeException(nameof(frac), "terrain costs at least the neutral 0.")
         : frac);
     /// <summary>Comparisons round before they decide, so arithmetic dust
     /// never decides a threshold.</summary>
     private static double R(double v) => System.Math.Round(v, 9);
-    public static bool operator ==(TerrainFraction a, TerrainFraction b) => R(a.Value) == R(b.Value);
-    public static bool operator !=(TerrainFraction a, TerrainFraction b) => R(a.Value) != R(b.Value);
-    public static bool operator <(TerrainFraction a, TerrainFraction b) => R(a.Value) < R(b.Value);
-    public static bool operator >(TerrainFraction a, TerrainFraction b) => R(a.Value) > R(b.Value);
-    public static bool operator <=(TerrainFraction a, TerrainFraction b) => R(a.Value) <= R(b.Value);
-    public static bool operator >=(TerrainFraction a, TerrainFraction b) => R(a.Value) >= R(b.Value);
-    public bool Equals(TerrainFraction other) => this == other;
-    public override bool Equals(object? o) => o is TerrainFraction t && this == t;
+    public static bool operator ==(TerrainMultiplier a, TerrainMultiplier b) => R(a.Value) == R(b.Value);
+    public static bool operator !=(TerrainMultiplier a, TerrainMultiplier b) => R(a.Value) != R(b.Value);
+    public static bool operator <(TerrainMultiplier a, TerrainMultiplier b) => R(a.Value) < R(b.Value);
+    public static bool operator >(TerrainMultiplier a, TerrainMultiplier b) => R(a.Value) > R(b.Value);
+    public static bool operator <=(TerrainMultiplier a, TerrainMultiplier b) => R(a.Value) <= R(b.Value);
+    public static bool operator >=(TerrainMultiplier a, TerrainMultiplier b) => R(a.Value) >= R(b.Value);
+    public bool Equals(TerrainMultiplier other) => this == other;
+    public override bool Equals(object? o) => o is TerrainMultiplier t && this == t;
     public override int GetHashCode() => R(Value).GetHashCode();
     /// <summary>The figure in the caller's own format, for displaying a
     /// quantity without reaching inside it.</summary>

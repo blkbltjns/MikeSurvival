@@ -13,9 +13,9 @@ namespace MikeSurvival.Model.Tests;
 /// </summary>
 public class WorldReadoutTests
 {
-    private static Route Flat(double Meters) => new(new List<Stretch>
+    private static Route flatRoute(double meters) => new(new List<Stretch>
     {
-        new(Meter.Create(Meters), GradePct.Pct(0.0), "road"),
+        new(Meter.Create(meters), GradePct.Pct(0.0), "road"),
     });
 
     private static Route Rise() => new(new List<Stretch>
@@ -26,19 +26,19 @@ public class WorldReadoutTests
 
     private static LoadKg Can => LoadKg.From(Kilogram.Create(20.0));
 
-    private static World Walking(Route Route, double PaceMps = 1.4,
-        LoadKg? Carry = null)
+    private static World walkingWorld(Route route, double paceMps = 1.4,
+        LoadKg? carryKg = null)
     {
-        var World = new World(Route);
-        World.SetIntent(new Locomotion(TestValues.Mps(PaceMps), 1,
-            Carry ?? LoadKg.Zero));
-        return World;
+        var world = new World(route);
+        world.SetIntent(new Locomotion(TestValues.Mps(paceMps), 1,
+            carryKg ?? LoadKg.Zero));
+        return world;
     }
 
     [Fact]
     public void TheReadoutSaysWhatTheWorldAndTheBodySay()
     {
-        World world = Walking(Rise());
+        World world = walkingWorld(Rise());
         world.Advance(Second.Create(120.0));
         WorldReadout readout = WorldReadout.Read(world, LoadKg.Zero);
 
@@ -52,22 +52,22 @@ public class WorldReadoutTests
         Assert.Equal(world.Body.State.ReserveLegsPct.Value, readout.LegsPct, 6);
         Assert.Equal(world.Body.State.StrengthLevelLegsPct.Value,
             readout.LegsStrengthPct, 6);
-        Assert.Equal(world.CurrentActivity.Describe(), readout.Doing);
+        Assert.Equal(world.CurrentActivity.Describe(), readout.CurrentActivityText);
         Assert.Equal(world.RefusalReason, readout.RefusalReason);
     }
 
     [Fact]
     public void TheReadoutChangesNothing()
     {
-        World world = Walking(Rise());
+        World world = walkingWorld(Rise());
         world.Advance(Second.Create(90.0));
-        double Elapsed = world.State.ElapsedSeconds.Value;
-        double Position = world.State.PositionMeters.Value;
-        double Glycogen = world.Body.State.GlycogenStorePct.Value;
+        double elapsedSec = world.State.ElapsedSeconds.Value;
+        double positionMeters = world.State.PositionMeters.Value;
+        double glycogenPct = world.Body.State.GlycogenStorePct.Value;
         for (int i = 0; i < 50; i++) WorldReadout.Read(world, Can);
-        Assert.Equal(Elapsed, world.State.ElapsedSeconds.Value, 9);
-        Assert.Equal(Position, world.State.PositionMeters.Value, 9);
-        Assert.Equal(Glycogen, world.Body.State.GlycogenStorePct.Value, 9);
+        Assert.Equal(elapsedSec, world.State.ElapsedSeconds.Value, 9);
+        Assert.Equal(positionMeters, world.State.PositionMeters.Value, 9);
+        Assert.Equal(glycogenPct, world.Body.State.GlycogenStorePct.Value, 9);
     }
 
     [Fact]
@@ -76,8 +76,8 @@ public class WorldReadoutTests
         // The same walk, with and without the 20 kg one-hand can: carrying
         // bills the carry on the arms, so the arms' share of the effort must
         // be larger, and the legs still carry the walking.
-        World free = Walking(Flat(5_000.0));
-        World loaded = Walking(Flat(5_000.0), 1.4, Can);
+        World free = walkingWorld(flatRoute(5_000.0));
+        World loaded = walkingWorld(flatRoute(5_000.0), 1.4, Can);
         free.Advance(Second.Create(120.0));
         loaded.Advance(Second.Create(120.0));
         WorldReadout freeRead = WorldReadout.Read(free, LoadKg.Zero);
@@ -94,7 +94,7 @@ public class WorldReadoutTests
     [Fact]
     public void TheGroundUnderfootIsTheRouteS()
     {
-        World world = Walking(Rise());
+        World world = walkingWorld(Rise());
         // 100 m is the boundary, 130 m is 30 m up the 8% rise.
         world.Advance(Second.Create(100.0));
         WorldReadout onRise = WorldReadout.Read(world,
@@ -118,18 +118,18 @@ public class WorldReadoutTests
         // row at all: the act is refused at initiation, the world bills
         // standing, and the readout must carry the reason while the clock
         // keeps running.
-        var Steep = new Route(new List<Stretch>
+        var steepRoute = new Route(new List<Stretch>
         {
             new(Meter.Create(50_000.0), GradePct.Pct(20.0), "gravel"),
         });
-        var Body = new BodyState();
-        foreach (StrengthPool Pool in new[]
+        var bodyState = new BodyState();
+        foreach (StrengthPool pool in new[]
         {
             StrengthPool.Fast, StrengthPool.Middle, StrengthPool.Slow,
         })
-            Body.StrengthPoolPctOf(GroupKind.Legs, Pool, PctPoints.Zero);
-        Body.StrengthPctOf(GroupKind.Legs, StrengthPct.Pct(0.0));
-        var world = new World(Steep, Body, new WorldState(),
+            bodyState.SetStrengthPoolPct(GroupKind.Legs, pool, PctPoints.Zero);
+        bodyState.StrengthPctOf(GroupKind.Legs, StrengthPct.Pct(0.0));
+        var world = new World(steepRoute, bodyState, new WorldState(),
             new WorldClock(HourOfDay.Hours(6.0)));
         world.SetIntent(new Locomotion(TestValues.Mps(1.4), 1, LoadKg.Zero));
 

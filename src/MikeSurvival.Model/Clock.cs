@@ -22,23 +22,23 @@ public sealed class WorldClock
 
     /// <summary>
     /// Advance by real seconds. Returns world-clock hours elapsed: one world
-    /// hour per real hour awake, 20x that asleep. The clock never advances on
+    /// hour per real hour awake, 20x that Sleeping. The clock never advances on
     /// its own.
     /// </summary>
-    public WorldHours Advance(Second realSeconds, bool sleeping = false)
+    public WorldHours Advance(Second RealSeconds, bool sleeping = false)
     {
         Fraction FactorDilation = Fraction.Of(sleeping ? FactorSleepDilation : 1.0);
         WorldHours ElapsedHours = WorldHours.Hours(
-            realSeconds.Seconds() * FactorDilation / Fraction.Of(3600.0));
+            RealSeconds.Seconds() * FactorDilation / Fraction.Of(3600.0));
         HourOfDay = HourOfDay.HoursLater(ElapsedHours);
         return ElapsedHours;
     }
 
     /// <summary>The real seconds a stretch of world time runs on: the same
-    /// stretch undivided awake, divided by the sleep dilation asleep. Awake,
-    /// a world-clock minute is a real minute; asleep, it is three real
+    /// stretch undivided awake, divided by the sleep dilation Sleeping. Awake,
+    /// a world-clock minute is a real minute; Sleeping, it is three real
     /// seconds.</summary>
-    public static Second RealSecondsFor(WorldSeconds worldSeconds, bool asleep)
-        => Second.Seconds(worldSeconds.Seconds()
-            / Fraction.Of(asleep ? FactorSleepDilation : 1.0));
+    public static Second RealSecondsFor(WorldSeconds WorldSeconds, bool Sleeping)
+        => Second.Seconds(WorldSeconds.Seconds()
+            / Fraction.Of(Sleeping ? FactorSleepDilation : 1.0));
 }

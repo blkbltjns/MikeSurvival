@@ -14,9 +14,9 @@ public class MarchDayScriptTests
     // fresh morning, then 3.0 and 3.5). Tolerance 0.15 covers the
     // transcription rounding between the diaries' 1-world-clock-second tick
     // and the harness's mixed 1-second and 20-world-minute steps.
-    private static readonly double[] DayTotals = { 29.9, 16.4, 15.2 };
-    private static readonly double[] Marching = { 25.9, 13.4, 11.7 };
-    private static readonly double[] Water = { 3.96, 2.99, 3.51 };
+    private static readonly double[] DayTotalsKm = { 29.9, 16.4, 15.2 };
+    private static readonly double[] MarchingKm = { 25.9, 13.4, 11.7 };
+    private static readonly double[] WaterPaceKmh = { 3.96, 2.99, 3.51 };
     private const double Tolerance = 0.15;
 
     [Fact]
@@ -35,15 +35,15 @@ public class MarchDayScriptTests
             double WaterKm = DayRows.First(Row => Row.Doing == "carrying")
                 .DistanceKm;
 
-            Assert.True(Math.Abs(Total - DayTotals[Day]) <= Tolerance,
+            Assert.True(Math.Abs(Total - DayTotalsKm[Day]) <= Tolerance,
                 $"march day {Day + 1}: bench total {Total:0.00} km against " +
-                $"the harness's {DayTotals[Day]:0.0} km.");
-            Assert.True(Math.Abs(March - Marching[Day]) <= Tolerance,
+                $"the harness's {DayTotalsKm[Day]:0.0} km.");
+            Assert.True(Math.Abs(March - MarchingKm[Day]) <= Tolerance,
                 $"march day {Day + 1}: bench marching {March:0.00} km against " +
-                $"the harness's {Marching[Day]:0.0} km.");
-            Assert.True(Math.Abs(WaterKm - Water[Day]) <= 0.1,
+                $"the harness's {MarchingKm[Day]:0.0} km.");
+            Assert.True(Math.Abs(WaterKm - WaterPaceKmh[Day]) <= 0.1,
                 $"march day {Day + 1}: bench water run {WaterKm:0.00} km against " +
-                $"the harness's {Water[Day]:0.0} km.");
+                $"the harness's {WaterPaceKmh[Day]:0.0} km.");
         }
     }
 

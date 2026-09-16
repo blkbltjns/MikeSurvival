@@ -13,7 +13,7 @@ public class RouteTests
 {
     /// <summary>A small route with one of each interesting shape: flat, a
     /// rise, a descent, flat again.</summary>
-    private static Route DevRoute() => new(new List<Stretch>
+    private static Route TestRoute() => new(new List<Stretch>
     {
         new(Meter.Create(100.0), GradePct.Pct(0.0), "road"),
         new(Meter.Create(60.0), GradePct.Pct(8.0), "gravel"),
@@ -24,7 +24,7 @@ public class RouteTests
     [Fact]
     public void PositionsLocateInsideTheirStretch()
     {
-        Route route = DevRoute();
+        Route route = TestRoute();
         Assert.Equal(440.0, route.TotalMeters.Value, 9);
         Assert.Equal(0, route.Locate(Meter.Create(50.0)).StretchIndex);
         Assert.Equal(50.0, route.Locate(Meter.Create(50.0)).OffsetMeters.Value, 9);
@@ -37,7 +37,7 @@ public class RouteTests
     [Fact]
     public void PositionsPastEitherEndReadTheEnd()
     {
-        Route route = DevRoute();
+        Route route = TestRoute();
         Assert.Equal(0, route.Locate(Meter.Create(-25.0)).StretchIndex);
         Assert.Equal(0.0, route.Locate(Meter.Create(-25.0)).OffsetMeters.Value, 9);
         Assert.Equal(3, route.Locate(Meter.Create(9999.0)).StretchIndex);
@@ -47,7 +47,7 @@ public class RouteTests
     [Fact]
     public void TheEdgeAheadDependsOnTheDirectionOfTravel()
     {
-        Route route = DevRoute();
+        Route route = TestRoute();
         // 40 m into the descent: 40 m ahead to its far end going on, 40 m
         // back to its near end going back.
         Assert.Equal(40.0, route.DistanceToStretchEdge(Meter.Create(200.0), 1).Value, 9);
@@ -62,7 +62,7 @@ public class RouteTests
     [Fact]
     public void TheGradeIsSignedForTheDirectionOfTravel()
     {
-        Route route = DevRoute();
+        Route route = TestRoute();
         // 130 m is on the 8% rise: climbing going on, descending going back.
         Assert.Equal(8.0, route.GradeFacing(Meter.Create(130.0), 1).Value, 9);
         Assert.Equal(-8.0, route.GradeFacing(Meter.Create(130.0), -1).Value, 9);
@@ -74,7 +74,7 @@ public class RouteTests
     [Fact]
     public void TheSurfaceUnderfootIsTheStretchS()
     {
-        Route route = DevRoute();
+        Route route = TestRoute();
         Assert.Equal("road", route.SurfaceAt(Meter.Create(50.0)));
         Assert.Equal("gravel", route.SurfaceAt(Meter.Create(130.0)));
         Assert.Equal("road", route.SurfaceAt(Meter.Create(300.0)));
@@ -83,7 +83,7 @@ public class RouteTests
     [Fact]
     public void TheElevationAccumulatesTheGrades()
     {
-        Route route = DevRoute();
+        Route route = TestRoute();
         Assert.Equal(0.0, route.ElevationAt(Meter.Create(100.0)).Value, 9);
         // 60 m at 8% is 4.8 m up.
         Assert.Equal(4.8, route.ElevationAt(Meter.Create(160.0)).Value, 9);

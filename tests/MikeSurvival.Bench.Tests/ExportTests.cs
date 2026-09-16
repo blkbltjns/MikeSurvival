@@ -16,7 +16,7 @@ public class ExportTests
     private const string DiaryHeader =
         "| Time | Terrain | Load | Pace | Distance | Food | Legs |";
 
-    private static Executor MarchingExecutor(string Tag)
+    private static Executor CreateMarchingExecutor(string Tag)
     {
         var Executor = BenchTestBase.NewExecutor(Tag);
         Executor.Execute("reset");
@@ -27,15 +27,15 @@ public class ExportTests
     }
 
     private static string ReadExport(Executor Executor, string Name)
-        => File.ReadAllText(Path.Combine(Executor.ArtifactsDir, $"{Name}.md"));
+        => File.ReadAllText(Path.Combine(Executor.ArtifactsDirectory, $"{Name}.md"));
 
-    private static string[] ExportLines(string Text)
+    private static string[] SplitExportLines(string Text)
         => Text.Split(new[] { "\r\n", "\n" }, StringSplitOptions.None);
 
     [Fact]
     public void TheTimelineExportUsesTheExistingTableFormat()
     {
-        var Executor = MarchingExecutor("export-timeline");
+        var Executor = CreateMarchingExecutor("export-timeline");
         Executor.Execute("ff 4h");
         Report Exported = Executor.Execute("export timeline bench-smoke");
         Assert.False(Exported.Error);
@@ -43,7 +43,7 @@ public class ExportTests
         Assert.True(File.Exists(Exported.Path));
 
         string Text = ReadExport(Executor, "bench-smoke");
-        string[] Lines = ExportLines(Text);
+        string[] Lines = SplitExportLines(Text);
         Assert.Contains(TimelineHeader, Lines);
         // The 4-hour march row: the timeline's own 10:00 figures, 6.5 km/h
         // credited, the legs at 505 W against their 819 W limit, strength
@@ -60,12 +60,12 @@ public class ExportTests
     [Fact]
     public void TheDiaryExportUsesTheExistingTableFormat()
     {
-        var Executor = MarchingExecutor("export-diary");
+        var Executor = CreateMarchingExecutor("export-diary");
         Executor.Execute("note breakfast 700 kcal");
         Executor.Execute("ff 1h");
         Executor.Execute("export diary training-day");
         string Text = ReadExport(Executor, "training-day");
-        string[] Lines = ExportLines(Text);
+        string[] Lines = SplitExportLines(Text);
         Assert.Contains(DiaryHeader, Lines);
         string Row = Lines.First(L => L.StartsWith("| 06:00", StringComparison.Ordinal));
         Assert.Contains("breakfast 700 kcal", Row);
@@ -76,7 +76,7 @@ public class ExportTests
     [Fact]
     public void ANoteProducesDiaryTextAndProvablyNoModelChange()
     {
-        var Executor = MarchingExecutor("note-no-effect");
+        var Executor = CreateMarchingExecutor("note-no-effect");
         var Before = string.Join(";",
             Executor.Session.Body.ToDictionary()
                 .Select(P => $"{P.Key}={P.Value}"));
@@ -100,13 +100,13 @@ public class ExportTests
     public void TheSleepRowRendersAsSlept()
     {
         // Four marching hours, then camp to 22:00.
-        var Executor = MarchingExecutor("export-sleep");
+        var Executor = CreateMarchingExecutor("export-sleep");
         Executor.Execute("ff 4h");
         Executor.Execute("stand");
         Executor.Execute("ff 12h");
         Executor.Execute("sleep 8h");
         Executor.Execute("export diary with-night");
-        string[] Lines = ExportLines(ReadExport(Executor, "with-night"));
+        string[] Lines = SplitExportLines(ReadExport(Executor, "with-night"));
         Assert.Contains(Lines, L => L.StartsWith("| 22:00–06:00 | slept |",
             StringComparison.Ordinal));
     }
@@ -114,7 +114,7 @@ public class ExportTests
     [Fact]
     public void WatchRowsLandOnTheirGridAndMatchTheirHeader()
     {
-        var Executor = MarchingExecutor("watch");
+        var Executor = CreateMarchingExecutor("watch");
         Executor.Execute("watch every 15m");
         Report Advanced = Executor.Execute("ff 1h");
         var Rows = Advanced.Lines.Where(L =>
@@ -133,7 +133,7 @@ public class ExportTests
     [Fact]
     public void ExportsRefuseNamesThatCannotBeWritten()
     {
-        var Executor = MarchingExecutor("export-name");
+        var Executor = CreateMarchingExecutor("export-name");
         Report Bad = Executor.Execute("export timeline ../escape");
         Assert.True(Bad.Error);
         Assert.Contains("isn't a name", Bad.Lines[0]);
@@ -142,7 +142,7 @@ public class ExportTests
     [Fact]
     public void CanMarchReadsWhatTheBodyCanStillDo()
     {
-        var Executor = MarchingExecutor("could");
+        var Executor = CreateMarchingExecutor("could");
         Executor.Execute("ff 4h");
         // The march asked for is beyond what the drained legs support;
         // the answer says what the legs can hold and refuses the rest.
@@ -167,7 +167,7 @@ public class ExportTests
     [Fact]
     public void TheStateDumpSpeaksThePlainScreen()
     {
-        var Executor = MarchingExecutor("state");
+        var Executor = CreateMarchingExecutor("state");
         Executor.Execute("ff 2h");
         string Dump = Executor.Session.StateDump();
         string[] Lines = Dump.Split('\n');

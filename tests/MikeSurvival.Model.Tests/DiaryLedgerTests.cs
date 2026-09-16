@@ -14,14 +14,14 @@ public class DiaryLedgerTests
 
     /// <summary>One parsed diary row: the clock span, the pace if it has one,
     /// and the kilometres the row covers.</summary>
-    private sealed record Row(string Span, string Surface, double PaceKmh,
+    private sealed record DiaryRow(string Span, string Surface, double PaceKmh,
         double DistanceKm, bool Moves);
 
     /// <summary>One table: a day's rows plus any total that day states. One
     /// heading can hold several of these; the climb section holds two days.</summary>
     private sealed class Ledger
     {
-        public List<Row> Rows { get; } = new();
+        public List<DiaryRow> Rows { get; } = new();
         public double? StatedTotalKm { get; set; }
         public string ClosingLabel =>
             Rows.Count == 0 ? "?" : Rows[^1].Span;
@@ -69,16 +69,16 @@ public class DiaryLedgerTests
                 ? double.Parse(distanceCell.Replace(" km", ""),
                     System.Globalization.CultureInfo.InvariantCulture)
                 : 0.0;
-            ledger.Rows.Add(new Row(span, cells[1].Trim(), paceKmh, distanceKm, moves));
+            ledger.Rows.Add(new DiaryRow(span, cells[1].Trim(), paceKmh, distanceKm, moves));
 
             // A day's total is stated in the row that closes the day.
-            Match claim = Regex.Match(line, @"(\d+(?:\.\d+)?) km[^|]*total",
+            Match totalMatch = Regex.Match(line, @"(\d+(?:\.\d+)?) km[^|]*total",
                 RegexOptions.IgnoreCase);
-            if (!claim.Success)
-                claim = Regex.Match(line, @"complete\D*(\d+(?:\.\d+)?) km",
+            if (!totalMatch.Success)
+                totalMatch = Regex.Match(line, @"complete\D*(\d+(?:\.\d+)?) km",
                     RegexOptions.IgnoreCase);
-            if (claim.Success)
-                ledger.StatedTotalKm = double.Parse(claim.Groups[1].Value,
+            if (totalMatch.Success)
+                ledger.StatedTotalKm = double.Parse(totalMatch.Groups[1].Value,
                     System.Globalization.CultureInfo.InvariantCulture);
         }
         return sections.Where(section => section.Ledgers.Count > 0).ToList();
@@ -103,7 +103,7 @@ public class DiaryLedgerTests
     {
         foreach (Section section in Diary)
             foreach (Ledger ledger in section.Ledgers)
-                foreach (Row row in ledger.Rows)
+                foreach (DiaryRow row in ledger.Rows)
                 {
                     if (!row.Moves) continue;
                     double hours = HoursIn(row.Span);
@@ -126,7 +126,7 @@ public class DiaryLedgerTests
             foreach (Ledger ledger in section.Ledgers)
             {
                 var spans = new List<(int Start, int End)>();
-                foreach (Row row in ledger.Rows)
+                foreach (DiaryRow row in ledger.Rows)
                 {
                     Match match = Regex.Match(row.Span,
                         @"^(\d\d):(\d\d)[–-](\d\d):(\d\d)$");

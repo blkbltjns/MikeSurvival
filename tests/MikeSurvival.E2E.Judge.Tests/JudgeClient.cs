@@ -71,14 +71,14 @@ public sealed class JudgeClient : IDisposable
             JudgePrompt.UserContent(scenarioDescription, artifactText),
             VerdictParser.Parse);
 
-    /// <summary>One smell-test judge call over the scenario and the
+    /// <summary>One naive-reader judge call over the scenario and the
     /// felt-experience narrative — the same client, the same call shape,
     /// the naive reader's prompt and verdict schema.</summary>
-    public Task<IReadOnlyList<SmellVerdict>> JudgeSmellAsync(
+    public Task<IReadOnlyList<FeelsRealVerdict>> JudgeFeelRealAsync(
         string scenarioDescription, string narrative) =>
         JudgeCoreAsync(
-            JudgePrompt.SmellSystemPrompt,
-            JudgePrompt.SmellUserContent(scenarioDescription, narrative),
+            JudgePrompt.NaiveReaderSystemPrompt,
+            JudgePrompt.NaiveReaderUserContent(scenarioDescription, narrative),
             VerdictParser.ParseFeelReal);
 
     /// <summary>One call per scenario; one retry on transport errors
@@ -116,7 +116,7 @@ public sealed class JudgeClient : IDisposable
     internal static bool IsEmptyReply(Exception e) =>
         e is JudgeProtocolException protocol && protocol.EmptyReply;
 
-    internal string ChatCompletionsUrl() =>
+    internal string BuildChatCompletionsUrl() =>
         _config.BaseUrl.TrimEnd('/') + "/chat/completions";
 
     private async Task<string> SendOnceAsync(
@@ -140,7 +140,7 @@ public sealed class JudgeClient : IDisposable
             },
         };
         using var request = new HttpRequestMessage(
-            HttpMethod.Post, ChatCompletionsUrl());
+            HttpMethod.Post, BuildChatCompletionsUrl());
         request.Headers.Authorization =
             new AuthenticationHeaderValue("Bearer", _config.ApiKey);
         request.Content = new StringContent(
@@ -163,8 +163,8 @@ public sealed class JudgeClient : IDisposable
             if (!response.IsSuccessStatusCode)
                 throw new JudgeProtocolException(
                     $"Judge HTTP {(int)response.StatusCode}: " +
-                    VerdictParser.Snippet(body));
-            return ChatReplyContent(body);
+                    VerdictParser.TruncateForError(body));
+            return ExtractReplyContent(body);
         }
         finally
         {
@@ -176,7 +176,7 @@ public sealed class JudgeClient : IDisposable
     /// envelope. A reply that carries reasoning but no content — a reasoning
     /// model that spent its budget thinking — is a plain error naming
     /// exactly that.</summary>
-    private static string ChatReplyContent(string body)
+    private static string ExtractReplyContent(string body)
     {
         JsonDocument doc;
         try
@@ -187,7 +187,7 @@ public sealed class JudgeClient : IDisposable
         {
             throw new JudgeProtocolException(
                 "Judge HTTP reply is not JSON (" + e.Message + "). Reply: " +
-                VerdictParser.Snippet(body));
+                VerdictParser.TruncateForError(body));
         }
         using (doc)
         {
@@ -196,24 +196,24 @@ public sealed class JudgeClient : IDisposable
                 || choices.GetArrayLength() == 0)
                 throw new JudgeProtocolException(
                     "Judge reply holds no choices. Reply: " +
-                    VerdictParser.Snippet(body));
+                    VerdictParser.TruncateForError(body));
             JsonElement choice = choices[0];
             if (!choice.TryGetProperty("message", out var messageEl))
                 throw new JudgeProtocolException(
                     "Judge reply holds no message. Reply: " +
-                    VerdictParser.Snippet(body));
+                    VerdictParser.TruncateForError(body));
             if (HoldsReasoningButNoContent(messageEl))
                 throw new JudgeProtocolException(
                     "The judge model returned reasoning but no content" +
-                    FinishNote(doc.RootElement, choice) + ".",
+                    BuildFinishNote(doc.RootElement, choice) + ".",
                     emptyReply: true);
             if (!messageEl.TryGetProperty("content", out var contentEl)
                 || contentEl.ValueKind != JsonValueKind.String
                 || contentEl.GetString() is not { Length: > 0 } content)
                 throw new JudgeProtocolException(
                     "Judge reply holds no message content" +
-                    FinishNote(doc.RootElement, choice) + ". Reply: " +
-                    VerdictParser.Snippet(body));
+                    BuildFinishNote(doc.RootElement, choice) + ". Reply: " +
+                    VerdictParser.TruncateForError(body));
             return content;
         }
     }
@@ -221,7 +221,7 @@ public sealed class JudgeClient : IDisposable
     /// <summary>The finish reason and the token usage, for errors that
     /// name a truncated, starved, or empty reply: whether the reply hit
     /// the completion budget and how much of it went to reasoning.</summary>
-    private static string FinishNote(JsonElement root, JsonElement choice)
+    private static string BuildFinishNote(JsonElement root, JsonElement choice)
     {
         string finish = choice.TryGetProperty("finish_reason", out var f)
             && f.ValueKind == JsonValueKind.String

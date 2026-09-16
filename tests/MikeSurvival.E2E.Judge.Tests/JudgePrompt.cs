@@ -39,11 +39,11 @@ public static class JudgePrompt
         design allowance.
         """;
 
-    /// <summary>The smell-test judge: a naive reader given only the
+    /// <summary>The naive-reader judge: given only the
     /// survivor's felt experience — no parameters beyond what the person
     /// logged, no physiology framing, no criteria. Its only question is
     /// whether the days ring true as felt human experience.</summary>
-    public const string SmellSystemPrompt = """
+    public const string NaiveReaderSystemPrompt = """
         You read a person's day log from a survival trip — what they did
         and how they felt, hour by hour. Your only question: does this read
         like something a real person would actually experience — the
@@ -62,9 +62,9 @@ public static class JudgePrompt
         empty when the day rings true.
         """;
 
-    /// <summary>The smell-test scenario: what the log is, in the reader's
+    /// <summary>The naive-reader scenario: what the log is, in the reader's
     /// terms — no model vocabulary, no parameters beyond the story.</summary>
-    public const string SmellScenario = """
+    public const string NaiveReaderScenario = """
         A person's field log from a survival trip, hour by hour: the
         walking and climbing they did, the loads they carried, what they
         ate, how they felt at each hour in their own words, and their
@@ -72,9 +72,9 @@ public static class JudgePrompt
         that hour.
         """;
 
-    /// <summary>The smell-test user content: the scenario and the
+    /// <summary>The naive-reader user content: the scenario and the
     /// narrative, asked as reading, not judging physiology.</summary>
-    public static string SmellUserContent(
+    public static string NaiveReaderUserContent(
         string scenarioDescription, string narrative) =>
         $"{scenarioDescription}\n\n<log>\n{narrative}\n</log>\n\n" +
         "Read every day in the log and return the JSON array.";
@@ -99,7 +99,7 @@ public static class JudgePrompt
     /// <summary>The diaries file minus its own header block: the judge sees
     /// the day logs only, and the prompt carries the criteria and the
     /// output contract.</summary>
-    public static string DiaryArtifact(string diariesFile)
+    public static string ExtractDiaryArtifact(string diariesFile)
     {
         string[] lines = diariesFile.Replace("\r\n", "\n").Split('\n');
         for (int i = 0; i < lines.Length; i++)
@@ -107,13 +107,13 @@ public static class JudgePrompt
                 return string.Join("\n", lines[i..]);
         throw new InvalidOperationException(
             "The regenerated diaries hold no day headings.\n" +
-            VerdictParser.Snippet(diariesFile));
+            VerdictParser.TruncateForError(diariesFile));
     }
 
     /// <summary>The climb table out of the harness stdout: everything from
     /// the table's header line on, so the diaries-written notice before it
     /// does not ride along.</summary>
-    public static string ClimbArtifact(string harnessStdOut)
+    public static string ExtractClimbArtifact(string harnessStdOut)
     {
         string[] lines = harnessStdOut.Replace("\r\n", "\n").Split('\n');
         for (int i = 0; i < lines.Length; i++)
@@ -121,7 +121,7 @@ public static class JudgePrompt
                 return string.Join("\n", lines[i..]);
         throw new InvalidOperationException(
             "The debug-climb run printed no table header line.\n" +
-            VerdictParser.Snippet(harnessStdOut));
+            VerdictParser.TruncateForError(harnessStdOut));
     }
 
     public static string UserContent(

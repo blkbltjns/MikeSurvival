@@ -34,7 +34,7 @@ A frame hands the world the real seconds it took; the world adds them to
 `WorldState.PendingSeconds` and bills whole steps out of what it has. The step
 grid hangs on the world's own monotonic `ElapsedSeconds`, never on frames, so
 the same span of world time leaves the same state however it was delivered.
-Two clocks carry that: `DayHours` is the phase of the day, which wraps at
+Two clocks carry that: `HourOfDay` is the phase of the day, which wraps at
 midnight and is what the body's circadian term and a planned wake hour read,
 while `ElapsedSeconds` is the monotonic total, which never wraps.
 

@@ -53,7 +53,7 @@ public sealed class SessionRecorder
     {
         if (!Opened) return;
         _writer.WriteLine(
-            $"| {readout.ClockTime} | {readout.Doing} | " +
+            $"| {readout.ClockTime} | {readout.CurrentActivityText} | " +
             $"{Fmt(readout.CreditedPaceKmh, "0.0")} | " +
             $"{Fmt(readout.PositionMeters, "0")} | " +
             $"{Fmt(readout.ElevationMeters, "0.#")} | " +

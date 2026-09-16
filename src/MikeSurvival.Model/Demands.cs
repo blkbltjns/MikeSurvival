@@ -24,10 +24,10 @@ internal static class Demand
     /// <summary>Whether an act's demand is a per-cycle peak, billed at
     /// <see cref="Energy.GaitCycleFrac"/> of itself, or a sustained load
     /// billed at its full level.</summary>
-    internal static bool IsGait(ActKind Act) => Act switch
+    internal static bool IsBilledPerCycle(ActKind Act) => Act switch
     {
         ActKind.LoadedMarch => false,
-        ActKind.LoadedCarriage => false,
+        ActKind.PackCarry => false,
         ActKind.Fight => false,
         _ => true,
     };
@@ -38,7 +38,7 @@ internal static class Demand
     internal static DemandPct Billed(ActKind Act, GroupKind Group,
         GradePct GradePct = default)
         => MikeSurvival.Model.DemandPct.Pct(Of(Act, Group, GradePct).Percent()
-            * Fraction.Of(IsGait(Act) ? Energy.GaitCycleFrac : 1.0));
+            * Fraction.Of(IsBilledPerCycle(Act) ? Energy.GaitCycleFrac : 1.0));
 
     /// <summary>Which act class an act's metabolic watts split by.</summary>
     internal static ActClass ClassOf(ActKind Act) => Act switch
@@ -47,7 +47,7 @@ internal static class Demand
         ActKind.LoadedMarch => ActClass.Locomotion,
         ActKind.LadderClimb => ActClass.Locomotion,
         ActKind.PullCart => ActClass.Pulling,
-        ActKind.LoadedCarriage => ActClass.Pulling,
+        ActKind.PackCarry => ActClass.Pulling,
         ActKind.OneHandCarry => ActClass.HandCarry,
         ActKind.FarmersCarry => ActClass.HandCarry,
         ActKind.Fight => ActClass.Fight,
@@ -68,7 +68,7 @@ internal static class Demand
             ActKind.PullCart => DemandKind.PullCart23Kg,
             ActKind.OneHandCarry => DemandKind.OneHandCarry20Kg,
             ActKind.FarmersCarry => DemandKind.FarmersCarry25Kg,
-            ActKind.LoadedCarriage => DemandKind.LoadedCarriage,
+            ActKind.PackCarry => DemandKind.LoadedCarriage,
             ActKind.Fight => Group switch
             {
                 GroupKind.Arms => DemandKind.FightArms,
@@ -99,7 +99,7 @@ internal static class Demand
         ActKind.PullCart => GroupKind.Arms,
         ActKind.OneHandCarry => GroupKind.Arms,
         ActKind.FarmersCarry => GroupKind.Arms,
-        ActKind.LoadedCarriage => GroupKind.Back,
+        ActKind.PackCarry => GroupKind.Back,
         ActKind.Fight => GroupKind.Arms,
         _ => GroupKind.Legs,
     };

@@ -52,7 +52,7 @@ public sealed class WorldState
     public System.Collections.Generic.Dictionary<string, object> ToDictionary()
         => new()
         {
-            ["DayHours"] = HourOfDay.Hours(),
+            ["HourOfDay"] = HourOfDay.Hours(),
             ["ElapsedSeconds"] = ElapsedSeconds.Seconds(),
             ["PositionMeters"] = PositionMeters.Meters(),
             ["OdometerMeters"] = OdometerMeters.Meters(),
@@ -66,7 +66,10 @@ public sealed class WorldState
         System.Collections.Generic.Dictionary<string, object> d)
         => new()
         {
-            HourOfDay = HourOfDay.Hours(Number(d["DayHours"])),
+            // "DayHours" is the pre-rename key; old saves still carry it.
+            HourOfDay = HourOfDay.Hours(Number(
+                d.TryGetValue("HourOfDay", out object HourSaved)
+                    ? HourSaved : d["DayHours"])),
             ElapsedSeconds = WorldSeconds.Seconds(Number(d["ElapsedSeconds"])),
             PositionMeters = Meter.Meters(Number(d["PositionMeters"])),
             OdometerMeters = Meter.Meters(Number(d["OdometerMeters"])),
@@ -86,9 +89,9 @@ public sealed record WorldEvent(WorldSeconds At, string What);
 /// <summary>
 /// The rates in effect for the piece now running: the pace the body
 /// credits, the effort it bills, each tank's drain rate, and the store's
-/// burn rate. Held, not recomputed per read.
+/// burn rate. Stored once, not recomputed per read.
 /// </summary>
-internal sealed class SpanRates
+internal sealed class CurrentRates
 {
     public SpeedMps CreditedPaceMps { get; init; } = SpeedMps.Zero;
     public PowerW EffortWatts { get; init; } = PowerW.Zero;
@@ -138,7 +141,7 @@ public sealed class World
     private readonly System.Collections.Generic.List<WorldEvent> _events = new();
     private Activity _current;
     private SpeedMps _creditedSpeed = SpeedMps.Zero;
-    private SpanRates _rates = new();
+    private CurrentRates _rates = new();
     private bool _wasOutOfFuel;
     private readonly bool[] _wasExhausted = new bool[3];
     private string _refusalReason = "";
@@ -347,7 +350,7 @@ public sealed class World
 
     private SimContext Context(string Surface, HourOfDay Phase) => new()
     {
-        // Fuel availability is the intake system's to supply; until that
+        // Food availability is the intake system's to supply; until that
         // system exists the body is fed.
         FoodFraction = FoodFraction.Full,
         SurfaceName = Surface,
@@ -412,25 +415,22 @@ public sealed class World
         BodyState Body = _body.State;
         bool OutOfFuel = Body.Glycogen.OutOfFuel;
         if (OutOfFuel && !_wasOutOfFuel)
-            Note(At, "the fuel store runs out — the pace drops to a slow walk");
+            Record("the fuel store runs out — the pace drops to a slow walk",
+                At);
         _wasOutOfFuel = OutOfFuel;
         foreach (MuscleGroup Group in Body.Groups)
         {
             int Index = (int)Group.Kind;
             string Part = Group.Kind.ToString().ToLowerInvariant();
             if (Group.Exhausted && !_wasExhausted[Index])
-                Note(At, $"the {Part} tank reaches the empty mark — " +
-                    "the pace is held from here");
+                Record($"the {Part} tank reaches the empty mark — " +
+                    "the pace is held from here", At);
             else if (!Group.Exhausted && _wasExhausted[Index])
-                Note(At, $"the {Part} tank recovers past the release mark — " +
-                    "the held pace lifts");
+                Record($"the {Part} tank recovers past the release mark — " +
+                    "the held pace lifts", At);
             _wasExhausted[Index] = Group.Exhausted;
         }
     }
-
-    /// <summary>Files an event at a given instant, keeping the log bounded.</summary>
-    private void Note(WorldSeconds At, string What)
-        => _events.Add(new WorldEvent(At, What));
 
     /// <summary>Time to the next line of the step grid: the grid is hung on
     /// the world's own billed time, so frames cannot move it.</summary>
@@ -482,7 +482,7 @@ public sealed class World
                 ? Group.ReserveDrainPerHour(Surplus)
                 : PctPerHour.Zero;
         }
-        _rates = new SpanRates
+        _rates = new CurrentRates
         {
             CreditedPaceMps = PaceMps,
             EffortWatts = EffortWatts,
@@ -500,11 +500,11 @@ public sealed class World
     /// instead, exactly.</summary>
     private PowerW EffortFor(SpeedMps PaceMps)
     {
-        (TerrainFraction TerrainFrac, SpeedMps _) =
+        (TerrainMultiplier TerrainFrac, SpeedMps _) =
             Energy.Surfaces.TryGetValue(
                 Route.SurfaceAt(State.PositionMeters), out var Surface)
-                ? Surface : (TerrainFraction.Fraction(Fraction.One), SpeedMps.Zero);
-        PowerW Effort = Gait.CostW(Energy.MassKg, LoadKg.Zero,
+                ? Surface : (TerrainMultiplier.Fraction(Fraction.One), SpeedMps.Zero);
+        PowerW Effort = Gait.CostWatts(Energy.MassKg, LoadKg.Zero,
             PaceMps, GradeUnderfoot(), Fraction.One, _body.State.EimdPct, TerrainFrac);
         return Effort < Energy.RestWatts ? Energy.RestWatts : Effort;
     }
@@ -514,9 +514,12 @@ public sealed class World
     private GradePct GradeUnderfoot()
         => Route.GradeFacing(State.PositionMeters, State.Direction);
 
-    private void Record(string What)
+    /// <summary>Files an event in the log, keeping it bounded. The stamp is
+    /// the instant the step that produced the event began at, passed by the
+    /// callers that need it; the default is the billed instant.</summary>
+    private void Record(string What, WorldSeconds? At = null)
     {
-        _events.Add(new WorldEvent(State.ElapsedSeconds, What));
+        _events.Add(new WorldEvent(At ?? State.ElapsedSeconds, What));
         while (_events.Count > EventLogLimit)
             _events.RemoveAt(0);
     }
@@ -589,7 +592,7 @@ public sealed class World
     /// <summary>The phase of the day at the billed instant: the clock's phase
     /// now, less the time still pending. This is the phase an activity opens
     /// on, and the phase a step ends at.</summary>
-    internal HourOfDay AdvancePhase => PhaseAt(State.PendingSeconds);
+    internal HourOfDay BilledPhase => PhaseAt(State.PendingSeconds);
 
     /// <summary>The phase of the day at the billed instant: the clock's
     /// phase now, less the time still pending after that instant.</summary>
