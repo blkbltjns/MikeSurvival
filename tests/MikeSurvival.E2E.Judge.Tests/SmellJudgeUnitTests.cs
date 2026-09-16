@@ -71,7 +71,7 @@ public sealed class SmellJudgeUnitTests
                  })
         foreach (var word in new[]
                  {
-                     "glycogen", "tank", "watts", "eimd", "ceiling",
+                     "glycogen", "tank", "watts", "muscle damage", "refill cap",
                  })
             Assert.DoesNotContain(word, prompt,
                 StringComparison.OrdinalIgnoreCase);

@@ -273,7 +273,7 @@ public class StrengthTests
             }, 4 * 3600.0);
 
         double legsLost = 100.0 - bodyState.StrengthLevelLegsPct.Value;
-        double trunkLost = 100.0 - bodyState.StrengthTrunkPct.Value;
+        double trunkLost = 100.0 - bodyState.StrengthLevelBackPct.Value;
         Assert.True(legsLost > 20.0,
             $"Four hours of marching left the legs at {legsLost:0.0} points lost.");
         Assert.True(trunkLost > 4.0,

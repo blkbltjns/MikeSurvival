@@ -38,7 +38,7 @@ public class CarryCapTests
         {
             StrengthLevelLegsPct = StrengthPct.Pct(49.0),
             StrengthLevelArmsPct = StrengthPct.Pct(97.0),
-            StrengthTrunkPct = StrengthPct.Pct(85.0),
+            StrengthLevelBackPct = StrengthPct.Pct(85.0),
             GlycogenStorePct = GlycogenPct.Pct(34.0),
             ReserveLegsPct = ReserveTankPct.Pct(34.0),
         };
@@ -82,7 +82,7 @@ public class CarryCapTests
         {
             StrengthLevelLegsPct = StrengthPct.Pct(49.0),
             StrengthLevelArmsPct = StrengthPct.Pct(97.0),
-            StrengthTrunkPct = StrengthPct.Pct(85.0),
+            StrengthLevelBackPct = StrengthPct.Pct(85.0),
             GlycogenStorePct = GlycogenPct.Pct(34.0),
             ReserveLegsPct = ReserveTankPct.Pct(34.0),
         };
@@ -104,7 +104,7 @@ public class CarryCapTests
         // bearing group is honored and never the binding one.
         var bodyState = new BodyState
         {
-            StrengthTrunkPct = StrengthPct.Pct(85.0),
+            StrengthLevelBackPct = StrengthPct.Pct(85.0),
             GlycogenStorePct = GlycogenPct.Pct(52.0),
         };
         PowerW trunkShareWatts = BodyState.SplitWatts(
@@ -132,7 +132,7 @@ public class CarryCapTests
         {
             StrengthLevelLegsPct = StrengthPct.Pct(100.0),
             StrengthLevelArmsPct = StrengthPct.Pct(46.0),
-            StrengthTrunkPct = StrengthPct.Pct(100.0),
+            StrengthLevelBackPct = StrengthPct.Pct(100.0),
         };
         Assert.True(weakGrip.CanPerformAct(ActKind.OneHandCarry),
             "a 46% grip can still hold the 20 kg can; the cap paces, not refuses");

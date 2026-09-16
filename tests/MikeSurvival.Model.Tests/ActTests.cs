@@ -215,7 +215,7 @@ public class ActTests
         var bodyState = new BodyState
         {
             StrengthLevelArmsPct = StrengthPct.Pct(25.0),
-            StrengthTrunkPct = StrengthPct.Pct(30.0),
+            StrengthLevelBackPct = StrengthPct.Pct(30.0),
             StrengthLevelLegsPct = StrengthPct.Pct(90.0),
         };
         string arms = bodyState.FeltLineOf(GroupKind.Arms);
@@ -241,7 +241,7 @@ public class ActTests
         var weakened = new BodyState
         {
             StrengthLevelArmsPct = StrengthPct.Pct(30.0),
-            StrengthTrunkPct = StrengthPct.Pct(40.0),
+            StrengthLevelBackPct = StrengthPct.Pct(40.0),
             StrengthLevelLegsPct = StrengthPct.Pct(95.0),
         };
         string weakLine = weakened.CapabilityReport();

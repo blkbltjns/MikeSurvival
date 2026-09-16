@@ -224,7 +224,7 @@ public sealed class BodyState
         get => Arms.StrengthPct;
         set => Arms.SetStrengthPct(value);
     }
-    internal StrengthPct StrengthTrunkPct
+    internal StrengthPct StrengthLevelBackPct
     {
         get => Back.StrengthPct;
         set => Back.SetStrengthPct(value);

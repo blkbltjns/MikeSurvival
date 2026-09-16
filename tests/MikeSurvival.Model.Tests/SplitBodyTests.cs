@@ -475,7 +475,7 @@ public class SplitBodyTests
         alone.SetExhausted(GroupKind.Legs, true);
         var withPartner = new BodyState { ReserveLegsPct = ReserveTankPct.Pct(40.0) };
         withPartner.SetExhausted(GroupKind.Legs, true);
-        withPartner.StrengthTrunkPct = StrengthPct.Pct(5.0);
+        withPartner.StrengthLevelBackPct = StrengthPct.Pct(5.0);
 
         Assert.True(alone.CouplingPenaltyFraction(GroupKind.Legs).Value < 0.01);
         Assert.Equal(0.38 * 0.6,

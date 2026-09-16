@@ -112,7 +112,7 @@ public class ExecutorParityTests
         Packed.Execute("ff 2h");
         Assert.Equal(100.0, Packed.Session.Body.StrengthLevelLegsPct.Value, 4);
         Assert.Equal(100.0, Packed.Session.Body.StrengthLevelArmsPct.Value, 4);
-        Assert.Equal(100.0, Packed.Session.Body.StrengthTrunkPct.Value, 4);
+        Assert.Equal(100.0, Packed.Session.Body.StrengthLevelBackPct.Value, 4);
 
         var CanInHand = BenchTestBase.NewExecutor("parity-stand-can");
         CanInHand.Execute("reset");

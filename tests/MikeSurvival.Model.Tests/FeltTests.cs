@@ -524,7 +524,7 @@ public class FeltTests
         // unremarked, so a fresh body reads the all-clear; the lower
         // strengths speak their band.
         var arms = new BodyState { StrengthLevelArmsPct = StrengthPct.Pct(100.0) };
-        var trunk = new BodyState { StrengthTrunkPct = StrengthPct.Pct(80.0) };
+        var trunk = new BodyState { StrengthLevelBackPct = StrengthPct.Pct(80.0) };
         Assert.Equal("the grip feels fresh and strong",
             arms.FeltLineOf(GroupKind.Arms));
         Assert.Equal("the back feels heavy", trunk.FeltLineOf(GroupKind.Back));
@@ -535,7 +535,7 @@ public class FeltTests
         };
         trunk = new BodyState
         {
-            StrengthTrunkPct = StrengthPct.Pct(45.0),
+            StrengthLevelBackPct = StrengthPct.Pct(45.0),
             ReserveBackPct = ReserveTankPct.Pct(100.0),
         };
         Assert.Equal("the grip is like lead", arms.FeltLineOf(GroupKind.Arms));
@@ -573,7 +573,7 @@ public class FeltTests
         var muscleEmpty = new BodyState
         {
             StrengthLevelArmsPct = StrengthPct.Pct(30.0),
-            StrengthTrunkPct = StrengthPct.Pct(40.0),
+            StrengthLevelBackPct = StrengthPct.Pct(40.0),
             StrengthLevelLegsPct = StrengthPct.Pct(95.0),
         };
         string weakLine = muscleEmpty.CapabilityReport();

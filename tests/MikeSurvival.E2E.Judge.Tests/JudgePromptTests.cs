@@ -9,7 +9,7 @@ public sealed class JudgePromptTests
     public void Diary_artifact_starts_at_the_first_day_heading()
     {
         string artifact = JudgePrompt.DiaryArtifact("""
-            # Expedition Logs — Plausibility Review
+            # Field Logs — Plausibility Review
 
             Output contract — return ONLY a JSON array:
             []
@@ -40,7 +40,7 @@ public sealed class JudgePromptTests
     {
         string artifact = JudgePrompt.ClimbArtifact("""
             Diaries written to artifacts/plausibility/diaries.md
-            hour  glycogen  legs  arms  trunk  ceiling  eimd  exhausted  bonked  km
+            hour  glycogen  legs  arms  back  refill cap  damage  exhausted  out of fuel  km
               7.0   57.4   57.4   57.4   57.4   57.4    0.0  False  False    3.24
             """);
         Assert.StartsWith("hour", artifact);
