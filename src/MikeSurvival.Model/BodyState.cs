@@ -193,7 +193,6 @@ public sealed class BodyState
     internal PctPoints StrengthPoolPctOf(GroupKind Group, StrengthPool Pool)
         => GroupFor(Group).StrengthPoolPct(Pool);
 
-    /// <summary>The deficit in one pool, in points.</summary>
     internal void SetStrengthPoolPct(GroupKind Group, StrengthPool Pool,
         PctPoints ValuePct)
         => GroupFor(Group).WriteStrengthPoolPct(Pool, ValuePct);
@@ -347,7 +346,7 @@ public sealed class BodyState
         return UsedWatts < Energy.RestWatts ? Energy.RestWatts : UsedWatts;
     }
 
-    /// <summary>The metabolic effort an act bills, from the inputs that
+    /// <summary>The metabolic effort an act drains, from the inputs that
     /// drive it: the two-curve locomotion model for anything moved on foot,
     /// the published ladder rate for a climb, and the combat intensity for
     /// a fight.</summary>
@@ -391,7 +390,7 @@ public sealed class BodyState
         return CanPerformDemandPct(Group, Demand.Of(Act, Group));
     }
 
-    /// <summary>Whether a group can still pay a billed demand, judged
+    /// <summary>Whether a group can still meet a demanded drain, judged
     /// against its usable strength (the coupling penalty cut
     /// applied).</summary>
     internal bool CanPerformDemandPct(GroupKind Group, DemandPct DemandPct)

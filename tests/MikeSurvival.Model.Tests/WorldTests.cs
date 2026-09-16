@@ -7,13 +7,11 @@ using Xunit;
 namespace MikeSurvival.Model.Tests;
 
 /// <summary>
-/// The world: the route underfoot, the step the body is billed in, the events
+/// The world: the route underfoot, the step the body is advanced in, the events
 /// that land between steps, and the reads that never advance anything.
 ///
 /// These tests assert what the world must do: the same world time leaves the
-/// same state however a frame delivers it, a boundary is billed at its exact
-/// instant, position moves at the pace the body was credited, a refusal bills
-/// standing while the clock keeps running, not a captured set of numbers.
+/// same state however a frame delivers it, a boundary is advanced at its exact, position moves at the pace the body was credited, a refusal drains while the clock keeps running, not a captured set of numbers.
 /// </summary>
 public class WorldTests
 {
@@ -76,14 +74,14 @@ public class WorldTests
         World world = walkingWorld(flatRoute(10_000.0));
         for (int i = 0; i < 90; i++) world.Advance(Second.Create(1.0));
 
-        // One whole step billed, half a step left pending, and the body is
-        // credited 1.4 m/s on the flat, so the billed position is a minute of
+        // One whole step advanced, half a step left pending, and the body is
+        // credited 1.4 m/s on the flat, so the advanced position is a minute of
         // walking while the read projects the pending half minute.
         Assert.Equal(60.0, world.State.ElapsedSeconds.Value, 9);
         Assert.Equal(30.0, world.State.PendingSeconds.Value, 9);
         Assert.Equal(1.4 * 60.0, world.State.PositionMeters.Value, 6);
         Assert.Equal(1.4 * 90.0, world.PositionMeters.Value, 6);
-        // The odometer is the distance actually billed, so it stands at the
+        // The odometer is the distance actually advanced, so it stands at the
         // step while the read projects the pending half minute ahead of it.
         Assert.Equal(1.4 * 60.0, world.State.OdometerMeters.Value, 6);
     }
@@ -95,7 +93,7 @@ public class WorldTests
         for (int i = 0; i < 30; i++) world.Advance(Second.Create(1.0));
         Assert.Equal(0.0, world.State.ElapsedSeconds.Value, 9);
 
-        // The decision bills the frame's own half minute at the old activity
+        // The decision advances the frame's own half minute at the old activity
         // before the new one opens; it does not wait for the next step.
         world.SetIntent(new Idling(LoadKg.Zero));
         Assert.Equal(30.0, world.State.ElapsedSeconds.Value, 9);
@@ -106,13 +104,13 @@ public class WorldTests
     }
 
     [Fact]
-    public void AGradeBoundaryIsBilledAtItsExactInstant()
+    public void AGradeBoundaryIsAdvancedAtItsExactInstant()
     {
         World world = walkingWorld(Rise());
         world.Advance(Second.Create(100.0));
 
         // 100 m at 1.4 m/s is 71.4286 s: neither a whole minute nor a frame
-        // multiple, so only a step shortened to land on the event can bill it.
+        // multiple, so only a step shortened to land on the event can advance it.
         WorldEvent changeEvent = world.Events
             .Single(e => e.What.StartsWith("the ground becomes"));
         Assert.Equal(100.0 / 1.4, changeEvent.At.Value, 6);
@@ -196,13 +194,13 @@ public class WorldTests
         Assert.Contains(world.Events, e => e.What == "reaches the end of the route");
         Assert.Equal("standing", world.CurrentActivity.Describe());
 
-        // Nothing queued: the world rests on, which bills time and nothing else.
+        // Nothing queued: the world rests on, which advances time and nothing else.
         double odometerMeters = world.State.OdometerMeters.Value;
         double elapsedSec = world.State.ElapsedSeconds.Value;
         world.Advance(Second.Create(600.0));
         Assert.Equal(odometerMeters, world.State.OdometerMeters.Value, 6);
         Assert.True(world.State.ElapsedSeconds.Value > elapsedSec,
-            "standing still bills time");
+            "standing still advances time");
     }
 
     [Fact]

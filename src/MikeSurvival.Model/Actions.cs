@@ -1,12 +1,12 @@
 namespace MikeSurvival.Model;
 
-/// <summary>What the survivor does: one immutable record per act, each
-/// carrying the parameters that set its own cost. The body's
-/// <see cref="Body.Perform"/> overloads dispatch on these records at compile
-/// time; each act bills its demands inside the body's internal tick
-/// core.</summary>
+// What the survivor does: one immutable record per act, each
+// carrying the parameters that set its own cost. The body's
+// Perform overloads dispatch on these records at compile
+// time; each act drains its demands inside the body's internal tick
+// core.
 
-/// <summary>Standing at rest. Bills nothing.</summary>
+/// <summary>Standing at rest. Drains nothing.</summary>
 public sealed record Stand;
 
 /// <summary>Walking at an asked pace over a ground grade, with a pack whose
@@ -15,7 +15,7 @@ public sealed record Stand;
 public sealed record Walk(SpeedMps AskedPaceMps, GradePct GradePct, LoadKg PackKg);
 
 /// <summary>The loaded march: walking at an asked pace over a grade with a
-/// pack, billed on the legs and the back together.</summary>
+/// pack, draining the legs and the back together.</summary>
 public sealed record March(SpeedMps AskedPaceMps, GradePct GradePct,
     LoadKg PackKg);
 
@@ -24,13 +24,11 @@ public sealed record March(SpeedMps AskedPaceMps, GradePct GradePct,
 public sealed record HandCarry(SpeedMps AskedPaceMps, GradePct GradePct,
     LoadKg CarriedKg);
 
-/// <summary>The ladder climb at a vertical rate, carrying mass on the hands
-/// and back. Bills the ladder's metabolic rate; its force demand has no
-/// mapping.</summary>
+/// <summary>Drains the ladder's metabolic rate at a vertical rate, carrying mass on the hands
+/// and back.</summary>
 public sealed record Ladder(SpeedMps VerticalMps, LoadKg LoadKg);
 
-/// <summary>Sustained fighting. Bills the combat metabolic rate; its force
-/// demand has no mapping.</summary>
+/// <summary>Sustained fighting. Drains the combat metabolic rate.</summary>
 public sealed record Fight;
 
 /// <summary>The jump: an instantaneous impulse on the legs' tank. It advances

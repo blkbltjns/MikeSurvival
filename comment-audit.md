@@ -50,7 +50,7 @@
 - `src\MikeSurvival.Units\Units.cs` 7 — "the future analyzer" — a consumer that does not exist. → Say who needs the rounding guarantee today.
 - `src\MikeSurvival.BodyBench\Snapshots.cs` 80–81 — "now ... exactly as it printed raw doubles before" — before/after narrative. → State the current serialization only.
 - `tests\...\ExecutorParityTests.cs` 19–20 ("below the old fed-refill figure"), 105 ("Decision 7" — numbered decision lives in no file here). → Drop the reference.
-- `tests\...\GradeDemandTests.cs` 7–9 ("a climb used to be billed as a flat stroll"), 66–68 ("which it did not before") — change history. → State the current grading.
+- `tests\...\GradeDemandTests.cs` 7–9 ("a climb used to be drained as a flat stroll"), 66–68 ("which it did not before") — change history. → State the current grading.
 - `tests\...\CarryCapTests.cs` 31–36 — "under the old model, the conviction the carry cap answers" — history. → State the current cap rule.
 - `tests\...\DiaryLedgerTests.cs` 160–161 — "it is the one both judges caught" — references a past review incident.
 - `tests\...\FeltTests.cs` 177–178 ("The ruling's semantic fix:"), 491 ("the old single-band pins"), 496–499 ("what each now renders ... once graded") — ruling/old/new framing.

@@ -762,7 +762,7 @@ public sealed class Executor
         return new Report { Lines = Lines };
     }
 
-    // Aims a script run at a specific session without disturbing the active one.
+    // Points _active at the session the script targets; RunScriptFile restores the previous active in finally.
     private void SetActiveSessionObject(BenchSession Target)
     {
         foreach (var Pair in _sessions)
@@ -842,7 +842,7 @@ public sealed class Executor
     private static readonly Dictionary<string, string> HelpDetails = new()
     {
         ["march"] = "march <kmh> — the loaded march: the pack on your back " +
-            "bills the march on the legs and its carriage on the back. Needs " +
+            "drains the legs' march row and the back's carriage row. Needs " +
             "a pack; refuses the water can in hand.\nmarch 6.5",
         ["walk"] = "walk <kmh> — plain walking, the walk on the legs, the " +
             "grade choosing the row. Walks with the water can in hand too.\nwalk 4",

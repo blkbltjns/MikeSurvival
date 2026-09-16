@@ -69,7 +69,7 @@ public sealed class BenchSession
     public bool WatchOn { get; set; }
     public double WatchIntervalHours { get; set; } = 0.25;
 
-    /// <summary>The session's rows, one per advance, in order.</summary>
+    /// <summary>The session's rows, one per closed row, in order.</summary>
     public List<BenchRow> Rows { get; } = new();
 
     /// <summary>The act log, oldest first.</summary>
@@ -110,7 +110,6 @@ public sealed class BenchSession
     /// <summary>The session's day: whole world-clock days elapsed, from 1.</summary>
     public int Day => (int)Math.Floor(ElapsedHours / 24.0) + 1;
 
-    /// <summary>The day label.</summary>
     public string DayLabel => $"day {Day}";
 
     /// <summary>Fresh body, clock 06:00, totals zeroed, log and rows cleared.</summary>
@@ -135,7 +134,7 @@ public sealed class BenchSession
     }
 
     /// <summary>Whether the body is moving under the current bench state: a pace
-    /// asked for, awake, on foot.</summary>
+    /// asked for, awake, not on the ladder, not fighting.</summary>
     public bool IsMoving => !Intent.Asleep && !Intent.LadderOn
         && !Intent.FightOn && Intent.AskedPaceMps > 0.0;
 
@@ -295,7 +294,7 @@ public sealed class BenchSession
     }
 
     /// <summary>The act the bench state names, performed on the tick. Fight and
-    /// the ladder take precedence; asleep, the bench state bills whatever it
+    /// the ladder take precedence; asleep, the bench state drains whatever it
     /// holds
     /// and moves nothing; on foot, the march, walk or carry the pace and the
     /// can name; otherwise standing.</summary>

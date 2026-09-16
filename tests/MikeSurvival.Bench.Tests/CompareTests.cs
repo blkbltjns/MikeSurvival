@@ -29,8 +29,6 @@ public class CompareTests
     [Fact]
     public void SameScriptsTwiceGiveIdenticalDeltas()
     {
-        // Determinism: the same two runs compared twice must print the same
-        // table and the same closing delta, to the digit.
         (Executor A, Executor B) = TwoSessions("cmp-det");
         (List<string> Lines1, string Summary1) = Compare.Run(A.Session,
             B.Session);

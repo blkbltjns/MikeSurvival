@@ -4,10 +4,10 @@ namespace MikeSurvival.Model;
 /// What the survivor is doing, as an activity with its own end condition: it
 /// names the pace asked for, the hand load carried, whether the body moves,
 /// and, for activities that end on their own, the condition that ends it.
-/// The world maps an activity onto the body's act records and bills it step
+/// The world maps an activity onto the body's act records and drains it step
 /// by step. Activities sit in a queue, so they share this one type; the
 /// body's caps still decide what the asked pace becomes, and a refused act
-/// is billed as standing.
+/// is drained as standing.
 /// </summary>
 public abstract class Activity
 {
@@ -18,7 +18,7 @@ public abstract class Activity
     public abstract SpeedMps AskedPaceMps { get; }
 
     /// <summary>The mass carried in one hand — zero for free hands. Above
-    /// zero the world bills the one-hand carry rather than the free walk.</summary>
+    /// zero the world drains the one-hand carry rather than the free walk.</summary>
     public abstract LoadKg HandCarryKg { get; }
 
     /// <summary>Whether this activity moves the survivor along the route.
@@ -32,7 +32,7 @@ public abstract class Activity
     }
 
     /// <summary>Whether the activity has reached its own end. Read after
-    /// every billed step and at every event.</summary>
+    /// every advanced step and at every event.</summary>
     internal virtual bool Finished(World World) => false;
 
     /// <summary>The instant in world time this activity ends at, for
@@ -142,8 +142,8 @@ public sealed class SleepingUntil : Activity
     internal override void Open(World World)
     {
         World.State.Direction = 0;
-        WorldHours Hours = WakeHour - World.BilledPhase;
-        if (WakeHour <= World.BilledPhase)
+        WorldHours Hours = WakeHour - World.AdvancedPhase;
+        if (WakeHour <= World.AdvancedPhase)
             Hours = Hours + WorldHours.Hours(24.0);
         _endsAt = World.State.ElapsedSeconds + Hours.ToWorldSeconds();
     }

@@ -9,7 +9,7 @@ namespace MikeSurvival.Godot;
 /// <summary>The dev walk playground's root. The scene builds the strip from
 /// the world's own route, reads the controls into an activity, hands the
 /// world the frame's real seconds, and repaints the HUD from a read of the
-/// world and the body. The world owns time and position: it bills the body
+/// world and the body. The world owns time and position: it advances the body
 /// in fixed world steps and moves the survivor by the pace the body was
 /// credited; the dev time scale only multiplies how fast real seconds reach
 /// the world.</summary>
@@ -71,7 +71,7 @@ public partial class Main : Node2D
         (200f, 0f),
     };
 
-    /// <summary>The surface the dev strip is billed as: a listed surface
+    /// <summary>The surface the dev strip reports: a listed surface
     /// whose factor and cap match the neutral fallback.</summary>
     private const string SurfaceName = "road";
     private World _world = null!;
@@ -208,7 +208,7 @@ public partial class Main : Node2D
         LoadKg.From(Kilogram.Create(_carrying ? CarryKg : 0.0)));
 
     /// <summary>Hands the world the survivor's intent when there is a
-    /// decision to hand over. A held key is not a decision.</summary>
+    /// decision to hand over.</summary>
     private void RefreshIntent()
     {
         string wanted = IntentSignature();

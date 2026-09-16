@@ -76,7 +76,7 @@ specified there.
 The world the survivor moves through is the same assembly's other half: a
 route of stretches, each with its own grade and surface; the clock; the
 survivor's position and what they are doing; and the activities that say it.
-The world bills the body in fixed world-clock steps and shortens a step only
+The world advances the body in fixed world-clock steps and shortens a step only
 to land exactly on an event — the ground changing underfoot, the route running
 out, the hour a sleep ends at, and the survivor's own decisions, which land
 when they are made. `world-design.md`.

@@ -158,7 +158,7 @@ public class StrengthTests
     public void EnduranceMatchesTheDesignPoints()
     {
         // Exactly 3 min at 52% demand, and 22 min at 30% (1325 s against the
-        // doc's rounded "22 min".
+        // doc's rounded "22 min").
         Assert.InRange(MuscleGroup.EnduranceSec(RelativeDemandPct.Pct(52.0)).Value,
             180.0 - 0.01, 180.0 + 0.01);
         Assert.InRange(MuscleGroup.EnduranceSec(RelativeDemandPct.Pct(30.0)).Value,
@@ -249,9 +249,9 @@ public class StrengthTests
                 SurfaceName = "road",
                 LoadKg = TestValues.Kg(16.0),
                 DemandPerGroupPct = (
-                    Demand.Billed(ActKind.LoadedMarch, GroupKind.Legs),
+                    Demand.Drain(ActKind.LoadedMarch, GroupKind.Legs),
                     DemandPct.Zero,
-                    Demand.Billed(ActKind.PackCarry, GroupKind.Back)),
+                    Demand.Drain(ActKind.PackCarry, GroupKind.Back)),
             }, 4 * 3600.0);
 
         double legsLost = 100.0 - bodyState.StrengthLevelLegsPct.Value;

@@ -8,8 +8,8 @@ using MikeSurvival.WalkSim;
 namespace MikeSurvival.Godot;
 
 /// <summary>The walk session's timeline log: a row in the harness timeline's
-/// column format every fifteen billed world-clock minutes, plus the world's
-/// position, elevation, surface, and billed grade. Written to the engine's
+/// column format every fifteen advanced world-clock minutes, plus the world's
+/// position, elevation, surface, and actual grade. Written to the engine's
 /// user logs directory. The L key appends a row on demand; the recorder reads
 /// readouts only and never drives the world.</summary>
 public sealed class SessionRecorder
@@ -58,7 +58,7 @@ public sealed class SessionRecorder
             $"{Fmt(readout.PositionMeters, "0")} | " +
             $"{Fmt(readout.ElevationMeters, "0.#")} | " +
             $"{readout.SurfaceName} | " +
-            $"{readout.BilledGradePct.ToString("+0.#;-0.#;0", CultureInfo.InvariantCulture)} | " +
+            $"{readout.ActualGradePct.ToString("+0.#;-0.#;0", CultureInfo.InvariantCulture)} | " +
             $"{Fmt(readout.GlycogenPct, "0.0")} | {Fmt(readout.CeilingPct, "0.0")} | " +
             $"{Fmt(readout.EimdPct, "0.0")} | " +
             $"{Fmt(readout.LegsPct, "0.0")} | " +

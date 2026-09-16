@@ -83,7 +83,7 @@ publishes its raw value.
 | VO2max | `Vo2maxMlPerKgMin` | The body's maximum oxygen-powered output — the aerobic ceiling; ≈ 1170 W for the reference. The 42 ml/kg/min reference sits mid-band in untrained-male norms of 35-48 ml/kg/min at ages 18-30 (Shvartz & Reibold 1990). |
 | Crossover point (CHO) | (described in place) | The exercise intensity where fuel use shifts from mostly fat to mostly carbohydrate. |
 | Circadian rhythm | `circadian` | The daily internal performance rhythm: ±5%, peak ~17:00, low point ~05:00. The measured daily swing runs 2-10% and maximal strength peaks in the late afternoon, 16:00–20:00 (Douglas, Hesketh & Esser 2020); the ±5%/17:00 pairing is the model's single figure for all of it. |
-| Pandolf (1977) / Minetti (2002) | (described in place) | The published equations for the energy cost of walking and of running; the model takes whichever is cheaper at the current speed and grade. Pandolf's validated envelope is the paper's own data, 0.2-1.0 m/s with 32-50 kg backpack loads, commonly quoted as speeds to ~1.67 m/s, loads to 40 kg, grades 0-10% — the model's 1.8 m/s march is an edge extrapolation and its 2.4 m/s walk crossover is beyond it. Minetti's polynomial bills 3.6 J/kg/m at level grade, its coefficients consistent with the published fit, measured over slopes of ±0.45. |
+| Pandolf (1977) / Minetti (2002) | (described in place) | The published equations for the energy cost of walking and of running; the model takes whichever is cheaper at the current speed and grade. Pandolf's validated envelope is the paper's own data, 0.2-1.0 m/s with 32-50 kg backpack loads, commonly quoted as speeds to ~1.67 m/s, loads to 40 kg, grades 0-10% — the model's 1.8 m/s march is an edge extrapolation and its 2.4 m/s walk crossover is beyond it. Minetti's polynomial gives 3.6 J/kg/m at level grade, its coefficients consistent with the published fit, measured over slopes of ±0.45. |
 | Substrate | (described in place) | The raw materials the body builds and recovers from — here, dietary carbohydrate. |
 | Repeated-bout effect | (1 − E/200) | One bout of eccentric work protects against the next: the same downhill work does about half the damage three weeks later, 16.5% versus 8.4% (Khassetarash et al. 2022), and the protection holds for at least 3-6 weeks (McHugh 2003). |
 | Time constant (tau, τ) | (described in place) | The characteristic time of an exponential change: after one τ, ~63% of the change has happened. |
@@ -182,7 +182,7 @@ flag, the time of day — and the world-clock hours the tick spans. The
 act-to-demand routing lives in exactly one place: inside the body. The
 caller never maps an act onto muscle-group demands.
 
-The march and the moving hand carry are composite bills inside the body:
+The march and the moving hand carry are composite drains inside the body:
 the loaded march charges the legs the loaded-march row and the back the
 loaded-carriage row; a moving hand carry charges the legs the walk row
 its grade selects and the arms the carry row, with the metabolic watts
@@ -194,8 +194,8 @@ refusal in plain words when it did not, the credited pace the body
 actually walked at, and the tick's `Snapshot` for a moving act. A
 refused attempt advances no world time and changes no state; refusal is
 an ordinary result value, never an exception. Refusal is the initiation
-force-gate — the act's billed demand above the carrying group's usable
-strength, grade-aware, so a walk that would bill the steep row asks the
+force-gate — the act's demanded drain above the carrying group's usable
+strength, grade-aware, so a walk that would drain the steep row asks the
 legs for the steep row — with the standing floor exemption: acts at or
 below the strength floor stay available at any strength. Sustained acts
 re-check every tick, so an advance stops the moment a leg runs out of
@@ -446,7 +446,7 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   average — the 2.1-norm of the cycle profile. The table's value is the
   act's demand at its reference pace and load: the walking values sit at
   brisk-pace references of about 1.3–1.6 m/s, the run values at the
-  run-crossover speeds, and a walk on a grade of 10% or more bills the
+  run-crossover speeds, and a walk on a grade of 10% or more takes the
   steep-ground row instead of the level one, uphill or down.
   Sustained holds demand their level
   directly; gait-class cycles demand about 0.35-0.45 of the per-stride peak
@@ -455,8 +455,8 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   and above it at brisk pace — Grimmer 2023). The 0.40 sits above that
   measured band; it is a deliberate margin, not the measured average.
   The table's rows come in two kinds: the drivable acts, which an input
-  names and whose rows bill through the loss law, and the calibration
-  rows — literature recorded figures with no input mapping, billed directly by the
+  names and whose rows demand through the loss law, and the calibration
+  rows — literature recorded figures with no input mapping, demanded directly by the
   tests that pin their published protocols.
   Reference demands are listed with the per-cycle peak in parentheses.
   Level walking: 5 (5-15) — surface EMG of the hip and knee muscles peaks

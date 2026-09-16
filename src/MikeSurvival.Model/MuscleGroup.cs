@@ -143,7 +143,7 @@ internal sealed class MuscleGroup
         => PctPerHour.PerHour(Fraction.Of(100.0) * SurplusWatts.W()
             * Fraction.Of(3600.0) / Energy.TankJ[Kind].J());
 
-    /// <summary>The group's own share of the effort bills its own tank: the
+    /// <summary>The group's own share of the effort drains its own tank: the
     /// surplus over its line drains the reserve. The tank cannot be drawn
     /// below its exhaustion floor by movement. A paying tank starts its
     /// refill pools over.</summary>

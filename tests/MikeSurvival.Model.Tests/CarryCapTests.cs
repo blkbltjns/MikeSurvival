@@ -56,8 +56,8 @@ public class CarryCapTests
             HandCarryKg = TestValues.Kg(20.0),
             HourOfDay = clock.HourOfDay,
             DemandPerGroupPct = (
-                Demand.Billed(ActKind.Walk, GroupKind.Legs),
-                Demand.Billed(ActKind.OneHandCarry, GroupKind.Arms),
+                Demand.Drain(ActKind.Walk, GroupKind.Legs),
+                Demand.Drain(ActKind.OneHandCarry, GroupKind.Arms),
                 DemandPct.Zero),
         };
         WorldHours elapsedHours = clock.Advance(Second.Create(60.0));

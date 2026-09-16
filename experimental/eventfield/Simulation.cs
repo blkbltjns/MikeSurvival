@@ -53,9 +53,7 @@ public static class Simulation
             // below solves in hours, and every solved crossing time is exact.
             //
             // Stock: in this walk every event changes the rates (fuel, hunger,
-            // fatigue, position all flow), so every event re-solves each
-            // step. An event whose ancestors stayed clean would keep its
-            // cached crossing time instead — the trigger map decides which.
+            // fatigue, position all flow), so every event re-solves each step.
             (Func<DurationHours?> CrossingHours, WalkStopReason Effect)[] events =
             {
                 (

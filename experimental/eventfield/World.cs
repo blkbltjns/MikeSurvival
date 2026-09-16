@@ -15,7 +15,6 @@ public abstract class Act
     public abstract string Describe();
 }
 
-/// <summary>Walk this many more meters, then the act ends.</summary>
 /// <summary>Walk a distance along the road — toward town, or back along
 /// it. The body feels the same pace either way.</summary>
 public sealed class WalkAct(Meter distance, int direction = 1) : Act
@@ -131,9 +130,9 @@ public sealed class World
     public KcalPerHour PieceDrain = KcalPerHour.PerHour(0.0);
     public FuelPctPerHour PieceFuelRate = FuelPctPerHour.PerHour(0.0);
     public string? PieceHorizonWhat;
-    /// <summary>When the current act ends, on the absolute clock. events
-    /// offer horizons from this instant so intervening events cannot drift
-    /// them.</summary>
+    /// <summary>When the current act ends, on the absolute clock; events
+    /// offer their horizons from this instant so intervening events cannot
+    /// drift them.</summary>
     public Hour? HorizonAt;
 
     // --- the act's own end conditions

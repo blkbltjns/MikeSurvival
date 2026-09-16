@@ -254,7 +254,7 @@ public partial class Main : Node2D
     }
 
     /// <summary>Ground presets, so the shape of the laws can be felt by
-    /// walking three different roads.</summary>
+    /// walking four different roads.</summary>
     private static readonly (string Name, (double Length, double Slope, Surface Surface)[] Parts)[] Presets =
     {
         ("the day", new (double, double, Surface)[]

@@ -8,12 +8,12 @@ namespace MikeSurvival.Model;
 /// the model assembly and reachable outside only through the instrument
 /// tier's InternalsVisibleTo. This class is what the shell sees: one
 /// <see cref="Perform"/> overload per act, each lowering to the internal
-/// tick core <see cref="TakeStep"/>, where each act's billing is composed.
+/// tick core <see cref="TakeStep"/>, where each act's drain is composed.
 /// <see cref="GetStatus"/> is the composite status read, assembled at the
 /// moment of asking.
 ///
 /// A refusal is an ordinary result value, not an exception: the initiation
-/// force gate checks the demand the act bills against the carrying group's
+/// force gate checks the demand the act drains against the carrying group's
 /// usable strength. A refused attempt advances no world time and changes
 /// no state.
 /// </summary>
@@ -51,14 +51,14 @@ public sealed class Body
 
     // --- performing acts
 
-    /// <summary>Standing at rest, awake or asleep. Bills nothing: the fuel
+    /// <summary>Standing at rest, awake or asleep. Drains nothing: the fuel
     /// store refuels and the pools clear.</summary>
     public PerformResult Perform(Stand Act, SimContext Ctx,
         WorldHours ElapsedWorldHours)
         => RunTick(BuildInputs(Act, Ctx), ElapsedWorldHours);
 
     /// <summary>Walking: the asked pace, the grade of the ground — the grade
-    /// selects the level or steep-ground demand row the walk bills on the
+    /// selects the level or steep-ground demand row the walk drains on the
     /// legs — and the pack on the back, whose mass prices the locomotion
     /// cost.</summary>
     public PerformResult Perform(Walk Act, SimContext Ctx,
@@ -67,7 +67,7 @@ public sealed class Body
             : RunTick(BuildInputs(Act, Ctx), ElapsedWorldHours);
 
     /// <summary>The loaded march: a pack on the back and a pace asked for,
-    /// billed as the loaded-march demand on the legs and the pack's
+    /// drained as the loaded-march demand on the legs and the pack's
     /// loaded-carriage demand on the back.</summary>
     public PerformResult Perform(March Act, SimContext Ctx,
         WorldHours ElapsedWorldHours)
@@ -84,13 +84,13 @@ public sealed class Body
             : RunTick(BuildInputs(Act, Ctx), ElapsedWorldHours);
 
     /// <summary>The ladder climb: vertical metres a second, and whatever mass
-    /// the hands and back carry up it. Bills the ladder's metabolic rate; its
+    /// the hands and back carry up it. Drains the ladder's metabolic rate; its
     /// force demand has no mapping.</summary>
     public PerformResult Perform(Ladder Act, SimContext Ctx,
         WorldHours ElapsedWorldHours)
         => RunTick(BuildInputs(Act, Ctx), ElapsedWorldHours);
 
-    /// <summary>Sustained fighting. Bills the combat metabolic rate; its
+    /// <summary>Sustained fighting. Drains the combat metabolic rate; its
     /// force demand has no mapping.</summary>
     public PerformResult Perform(Fight Act, SimContext Ctx,
         WorldHours ElapsedWorldHours)
@@ -178,7 +178,7 @@ public sealed class Body
     // --- the initiation force gate
 
     /// <summary>The refusal a walk faces at initiation: the demand its grade
-    /// bills on the legs against the legs' usable strength.</summary>
+    /// drains on the legs against the legs' usable strength.</summary>
     private PerformResult? RefusalFor(Walk Act)
         => StrengthGate(GroupKind.Legs,
             Demand.Of(ActKind.Walk, GroupKind.Legs, Act.GradePct),
@@ -225,7 +225,7 @@ public sealed class Body
     internal string RefusalReason(Ladder Act) => "";
     internal string RefusalReason(Fight Act) => "";
 
-    // --- the act lowering: the one place the actions name what they bill
+    // --- the act lowering: the one place the actions name what they drain
 
     private SimInputs BuildInputs(Stand Act, SimContext Ctx) => new()
     {
@@ -247,7 +247,7 @@ public sealed class Body
         Sleeping = Ctx.Sleeping,
         HourOfDay = Ctx.HourOfDay,
         DemandPerGroupPct = (
-            Demand.Billed(ActKind.Walk, GroupKind.Legs, Act.GradePct),
+            Demand.Drain(ActKind.Walk, GroupKind.Legs, Act.GradePct),
             DemandPct.Zero, DemandPct.Zero),
     };
 
@@ -260,12 +260,12 @@ public sealed class Body
         FoodFrac = Ctx.FoodFraction,
         Sleeping = Ctx.Sleeping,
         HourOfDay = Ctx.HourOfDay,
-        // The composite: the loaded march billed on the legs and the pack's
+        // The composite: the loaded march drained on the legs and the pack's
         // loaded carriage on the back, in one act.
         DemandPerGroupPct = (
-            Demand.Billed(ActKind.LoadedMarch, GroupKind.Legs),
+            Demand.Drain(ActKind.LoadedMarch, GroupKind.Legs),
             DemandPct.Zero,
-            Demand.Billed(ActKind.PackCarry, GroupKind.Back)),
+            Demand.Drain(ActKind.PackCarry, GroupKind.Back)),
     };
 
     private SimInputs BuildInputs(HandCarry Act, SimContext Ctx) => new()
@@ -283,10 +283,10 @@ public sealed class Body
         // hold on the arms alone.
         DemandPerGroupPct = (
             Act.AskedPaceMps > MovingEpsilonMps
-                ? Demand.Billed(ActKind.Walk, GroupKind.Legs,
+                ? Demand.Drain(ActKind.Walk, GroupKind.Legs,
                     Act.GradePct)
                 : DemandPct.Zero,
-            Demand.Billed(ActKind.OneHandCarry, GroupKind.Arms),
+            Demand.Drain(ActKind.OneHandCarry, GroupKind.Arms),
             DemandPct.Zero),
     };
 
@@ -379,7 +379,6 @@ public sealed class Body
                 PaceMps = PaceMps * Energy.OutOfFuelPaceFrac;
                 PaceVerticalMps = PaceVerticalMps
                     * Energy.OutOfFuelPaceFrac;
-                    // a out of fuel climb is slower [D]
             }
             else if (!OnLadder && PaceMps > MovingEpsilonMps)
             {
@@ -387,7 +386,7 @@ public sealed class Body
                 if (CapGroup.Exhausted || CapGroup.PaceCapHeld)
                 {
                     // Solved against what the drained group can still be
-                    // asked for: its line cut by coupling, so a drained
+                    // asked for: its usable reserve cut by coupling, so a drained
                     // partner costs pace as well as the group's own
                     // emptiness. The group's share of the effort is the
                     // act's own, so a drained group caps the carry through
@@ -485,9 +484,9 @@ public sealed class Body
                 / Energy.EimdTauHours.Hours()).Exp();
 
         // Strength: the demand each group's share of the work puts on it,
-        // billed through the loss law, then the pools clearing. This runs
+        // drained through the loss law, then the pools clearing. This runs
         // whether or not the character is moving, because a demand can be
-        // billed for an act that has no speed — standing under a load, for
+        // drained for an act that has no speed — standing under a load, for
         // instance. With no watts to split by, the demand lands on the
         // class's carrying group.
         PowerW[] WattsPerGroupNow = EffortWatts > PowerW.Zero
@@ -630,11 +629,11 @@ internal sealed class SimInputs
     /// <summary>The force demand of the act being performed, as a percent
     /// of fresh max. With <see cref="DemandPerGroupPct"/> unset, one figure
     /// is spread across the groups by their share of the watts; with it
-    /// set, each group is billed its own act's demand.</summary>
+    /// set, each group drains its own act's demand.</summary>
     public DemandPct DemandPct { get; set; } = DemandPct.Zero;
 
-    /// <summary>Per-group force demands, for an act that bills more than one
-    /// group at once. Null bills <see cref="DemandPct"/> spread by watts.</summary>
+    /// <summary>Per-group force demands, for an act that drains more than one
+    /// group at once. Null leaves <see cref="DemandPct"/> spread by watts.</summary>
     public (DemandPct Legs, DemandPct Arms, DemandPct Back)? DemandPerGroupPct
     { get; set; } = null;
 }

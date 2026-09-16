@@ -19,7 +19,7 @@ public abstract record SleepSpec
     public sealed record UntilHour(double HourOfDay) : SleepSpec;
 }
 
-/// <summary>What a can command asks: the march, the carry, or the jump.</summary>
+/// <summary>What a could command asks: the march, the carry, or the jump.</summary>
 public abstract record CouldQuery
 {
     /// <summary>Whether the legs can still march at this pace.</summary>
@@ -135,7 +135,7 @@ public abstract record SimCommand
     public sealed record Could(CouldQuery Query) : SimCommand;
 
     /// <summary>Timeline-format rows while advancing (interval in world-clock
-    /// minutes); off ends it.</summary>
+    /// hours); off ends it.</summary>
     public sealed record Watch(bool On, double IntervalHours) : SimCommand;
 
     /// <summary>The last n events.</summary>

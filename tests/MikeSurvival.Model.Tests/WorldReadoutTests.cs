@@ -7,7 +7,7 @@ namespace MikeSurvival.Model.Tests;
 
 /// <summary>
 /// The dev walk's read model: it must say what the world and the body say,
-/// put the effort's watts where the act the world billed puts them, show the
+/// put the effort's watts where the act the world advanced puts them, show the
 /// ground the route has underfoot, and surface a refusal. It is a read, so it
 /// is rebuilt per frame and never advances the world.
 /// </summary>
@@ -71,10 +71,10 @@ public class WorldReadoutTests
     }
 
     [Fact]
-    public void TheLoadsSplitByTheActTheWorldBilled()
+    public void TheLoadsSplitByTheActTheWorldAdvanced()
     {
         // The same walk, with and without the 20 kg one-hand can: carrying
-        // bills the carry on the arms, so the arms' share of the effort must
+        // drains the carry on the arms, so the arms' share of the effort must
         // be larger, and the legs still carry the walking.
         World free = walkingWorld(flatRoute(5_000.0));
         World loaded = walkingWorld(flatRoute(5_000.0), 1.4, Can);
@@ -86,7 +86,7 @@ public class WorldReadoutTests
         Assert.True(loadedRead.ArmsWatts > freeRead.ArmsWatts,
             $"carrying put {loadedRead.ArmsWatts:0.#} W on the arms against " +
             $"{freeRead.ArmsWatts:0.#} W free");
-        Assert.True(loadedRead.LegsWatts > 0.0, "walking still bills the legs");
+        Assert.True(loadedRead.LegsWatts > 0.0, "walking still drains the legs");
         Assert.True(loadedRead.Carrying);
         Assert.False(freeRead.Carrying);
     }
@@ -104,7 +104,7 @@ public class WorldReadoutTests
         Assert.Equal("gravel", onRise.SurfaceName);
         Assert.Equal(8.0, onRise.LiveGradePct, 6);
 
-        // Walking back down the same ground bills the grade the other way.
+        // Walking back down the same ground drains the grade the other way.
         world.SetIntent(new Locomotion(TestValues.Mps(1.4), -1, LoadKg.Zero));
         world.Advance(Second.Create(30.0));
         WorldReadout back = WorldReadout.Read(world, LoadKg.Zero);
@@ -115,8 +115,7 @@ public class WorldReadoutTests
     public void ARefusalShowsUpInTheReadout()
     {
         // A body whose legs have no strength left cannot take the steep
-        // row at all: the act is refused at initiation, the world bills
-        // standing, and the readout must carry the reason while the clock
+        // row at all: the act is refused at initiation, the world drains, and the readout must carry the reason while the clock
         // keeps running.
         var steepRoute = new Route(new List<Stretch>
         {

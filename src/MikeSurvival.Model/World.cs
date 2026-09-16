@@ -9,12 +9,10 @@ namespace MikeSurvival.Model;
 ///
 /// Two clocks, deliberately: <see cref="HourOfDay"/> is the phase of the day
 /// (what the body's circadian term reads, and what a "wake at 06:00" means),
-/// and <see cref="ElapsedSeconds"/> is the monotonic time this world has
-/// billed. The phase wraps at midnight; the elapsed total never does, because
+/// and <see cref="ElapsedSeconds"/> is the monotonic time this world has The phase wraps at midnight; the elapsed total never does, because
 /// the world's step grid is hung on it — a wrap must not reset the grid.
 ///
-/// <see cref="PendingSeconds"/> is world time that has arrived but is not yet
-/// billed: a frame lands wherever it lands, and the world bills whole steps
+/// <see cref="PendingSeconds"/> is world time that has arrived but is not yet a frame lands wherever it lands, and the world advances whole steps
 /// out of the pending time, so frames can never move the grid.
 /// </summary>
 public sealed class WorldState
@@ -22,10 +20,10 @@ public sealed class WorldState
     /// <summary>The phase of the day, [0, 24).</summary>
     public HourOfDay HourOfDay { get; set; } = HourOfDay.Hours(6.0);
 
-    /// <summary>Monotonic world time billed. The step grid hangs on this.</summary>
+    /// <summary>Monotonic advanced world time. The step grid hangs on this.</summary>
     public WorldSeconds ElapsedSeconds { get; set; } = WorldSeconds.Seconds(0.0);
 
-    /// <summary>Metres from the route's near end, at the last billed instant.</summary>
+    /// <summary>Metres from the route's near end, at the last advanced instant.</summary>
     public Meter PositionMeters { get; set; } = Meter.Zero;
 
     /// <summary>Distance walked, either direction, since the world began.</summary>
@@ -34,7 +32,7 @@ public sealed class WorldState
     /// <summary>+1 toward the far end, −1 toward the near end, 0 standing.</summary>
     public int Direction { get; set; }
 
-    /// <summary>World time received and not yet billed; always under one step
+    /// <summary>World time received and not yet advanced; always under one step
     /// once the world has caught up.</summary>
     public WorldSeconds PendingSeconds { get; set; } = WorldSeconds.Seconds(0.0);
 
@@ -66,7 +64,7 @@ public sealed class WorldState
         System.Collections.Generic.Dictionary<string, object> d)
         => new()
         {
-            // "DayHours" is the pre-rename key; old saves still carry it.
+            // Old saves store this value under the key "DayHours".
             HourOfDay = HourOfDay.Hours(Number(
                 d.TryGetValue("HourOfDay", out object HourSaved)
                     ? HourSaved : d["DayHours"])),
@@ -88,7 +86,7 @@ public sealed record WorldEvent(WorldSeconds At, string What);
 
 /// <summary>
 /// The rates in effect for the piece now running: the pace the body
-/// credits, the effort it bills, each tank's drain rate, and the store's
+/// credits, the effort it drains, each tank's drain rate, and the store's
 /// burn rate. Stored once, not recomputed per read.
 /// </summary>
 internal sealed class CurrentRates
@@ -112,26 +110,26 @@ internal sealed class CurrentRates
 /// The world the survivor moves through: a route, a clock, the body, and
 /// what the survivor is doing.
 ///
-/// Time is billed in fixed steps of <see cref="StepLength"/>, never in
+/// Time is advanced in fixed steps of <see cref="StepLength"/>, never in
 /// frame deltas: <see cref="Advance"/> adds the time a frame brought to
-/// <see cref="WorldState.PendingSeconds"/> and then bills whole steps out
+/// <see cref="WorldState.PendingSeconds"/> and then advances whole steps out
 /// of it, so the same span of world time leaves the same state however it
 /// was delivered. A step is shortened only to land exactly on an event —
 /// the ground changing underfoot, the route's end, an hour an activity ends
-/// at — and <see cref="SetIntent"/> bills the pending time to the frame's
+/// at — and <see cref="SetIntent"/> advances the pending time to the frame's
 /// own instant before the new activity opens, so input lands when it was
 /// given rather than at the next step.
 ///
-/// Between billed steps the world is read, not advanced:
+/// Between advanced steps the world is read, not advanced:
 /// <see cref="PositionMeters"/> projects the pending time at the pace the
 /// last step was credited, clamped at the route and at the next event,
-/// while every body quantity stands at its last billed value.
+/// while every body quantity stands at its last advanced value.
 /// </summary>
 public sealed class World
 {
-    /// <summary>The step the body is billed in: one world-clock minute, the
+    /// <summary>The step the body is advanced in: one world-clock minute, the
     /// harness timeline's own step and the smallest that keeps the fast
-    /// refill pool honest. Nothing bills a larger step into the body.</summary>
+    /// refill pool honest. Nothing advances a larger step into the body.</summary>
     public static WorldSeconds StepLength => WorldSeconds.Seconds(60.0);
 
     private const int EventLogLimit = 400;
@@ -171,7 +169,7 @@ public sealed class World
 
     public WorldClock Clock { get; }
 
-    /// <summary>The body this world bills, over the state it was given.</summary>
+    /// <summary>The body this world advances, over the state it was given.</summary>
     public Body Body => _body;
 
     /// <summary>What the survivor is doing now.</summary>
@@ -179,24 +177,24 @@ public sealed class World
 
     /// <summary>The reason the current activity's act was refused at the
     /// last step, in plain words — empty when nothing was refused. A
-    /// refused act bills standing.</summary>
+    /// refused act drains standing.</summary>
     public string RefusalReason => _refusalReason;
 
     /// <summary>What has happened, oldest first.</summary>
     public System.Collections.Generic.IReadOnlyList<WorldEvent> Events => _events;
 
-    /// <summary>The last billed step's read of the body, null before the
-    /// world has billed anything.</summary>
+    /// <summary>The last advanced step's read of the body, null before the
+    /// world has advanced anything.</summary>
     public Snapshot? LastTick { get; private set; }
 
-    /// <summary>The pace the last billed step was credited, which is the pace
+    /// <summary>The pace the last advanced step was credited, which is the pace
     /// the position read projects at.</summary>
     public SpeedMps CreditedSpeedMps => _creditedSpeed;
 
     // --- intent
 
     /// <summary>What the survivor decides to do, landing at this instant:
-    /// the pending time is billed at the old activity, the queue is
+    /// the pending time is advanced at the old activity, the queue is
     /// cleared, and the new activity opens.</summary>
     public void SetIntent(Activity Activity)
     {
@@ -214,7 +212,7 @@ public sealed class World
 
     /// <summary>Hand the world the real seconds a frame took. The clock
     /// dilates while the current activity is sleep; the time becomes pending,
-    /// and the world bills whole steps out of it.</summary>
+    /// and the world advances whole steps out of it.</summary>
     public void Advance(Second RealSeconds)
     {
         WorldHours Elapsed = Clock.Advance(RealSeconds, _current.Sleeping);
@@ -230,13 +228,13 @@ public sealed class World
     private void AdvanceStep()
     {
         // A safety bound on the loop, not a count of anything: each pass
-        // bills a step or stops, so a run cannot spin here.
+        // advances a step or stops, so a run cannot spin here.
         for (int Pass = 0; Pass < 100000; Pass++)
         {
             WorldSeconds ToEvent = TimeToNextEvent();
             if (ToEvent <= WorldSeconds.Zero)
             {
-                // The event is due at the billed instant itself: settle it,
+                // The event is due at the advanced instant itself: settle it,
                 // and stop if settling changed nothing.
                 if (!LandOnEvent())
                     break;
@@ -248,28 +246,28 @@ public sealed class World
             if (State.PendingSeconds < Want)
                 break;
 
-            BillStep(Want);
+            AdvanceStep(Want);
             State.PendingSeconds -= Want;
             LandOnEvent();
         }
     }
 
-    /// <summary>Bill the pending time up to now, whatever it is: how player
+    /// <summary>Advance the pending time up to now, whatever it is: how player
     /// intent lands at the frame's instant rather than at the next
     /// step.</summary>
     private void AdvancePendingTime()
     {
         if (State.PendingSeconds <= WorldSeconds.Zero)
             return;
-        BillStep(State.PendingSeconds);
+        AdvanceStep(State.PendingSeconds);
         State.PendingSeconds = WorldSeconds.Zero;
         LandOnEvent();
     }
 
-    /// <summary>One step, billed at whatever the current activity asks for on
-    /// the ground underfoot. A refused act bills standing; the body's caps
+    /// <summary>One step, advanced at whatever the current activity asks for on
+    /// the ground underfoot. A refused act drains standing; the body's caps
     /// decide the pace actually credited, and the position moves by it.</summary>
-    private void BillStep(WorldSeconds Step)
+    private void AdvanceStep(WorldSeconds Step)
     {
         WorldSeconds StepStart = State.ElapsedSeconds;
         WorldSeconds PendingAfter = State.PendingSeconds - Step;
@@ -327,7 +325,7 @@ public sealed class World
         }
     }
 
-    /// <summary>The act the current activity bills, lowered onto the body's
+    /// <summary>The act the current activity drains, lowered onto the body's
     /// own act records: a walk or a one-hand carry moving, a stand or the
     /// sustained hold standing still.</summary>
     private PerformResult PerformAct(string Surface, HourOfDay Phase, GradePct Grade,
@@ -350,8 +348,8 @@ public sealed class World
 
     private SimContext Context(string Surface, HourOfDay Phase) => new()
     {
-        // Food availability is the intake system's to supply; until that
-        // system exists the body is fed.
+        // Food availability is the intake system's to supply; the world
+        // feeds the body fully.
         FoodFraction = FoodFraction.Full,
         SurfaceName = Surface,
         Sleeping = _current.Sleeping,
@@ -433,12 +431,12 @@ public sealed class World
     }
 
     /// <summary>Time to the next line of the step grid: the grid is hung on
-    /// the world's own billed time, so frames cannot move it.</summary>
+    /// the world's own advanced time, so frames cannot move it.</summary>
     private WorldSeconds TimeToNextStep()
         => StepLength - State.ElapsedSeconds.Remainder(StepLength);
 
     /// <summary>End an activity that has finished, and open the next.
-    /// Returns whether anything changed, so the billing loop cannot spin.</summary>
+    /// Returns whether anything changed, so the advance loop cannot spin.</summary>
     private bool LandOnEvent()
     {
         if (!_current.Finished(this))
@@ -494,7 +492,7 @@ public sealed class World
     }
 
     /// <summary>The effort an act asks for at a pace, before any cap: the
-    /// same locomotion law the tick bills, on the surface underfoot, so an
+    /// same locomotion law the tick drains, on the surface underfoot, so an
     /// event solved at an activity's open agrees with the step that
     /// follows. Past the first step the snapshot's own effort is used
     /// instead, exactly.</summary>
@@ -509,14 +507,14 @@ public sealed class World
         return Effort < Energy.RestWatts ? Energy.RestWatts : Effort;
     }
 
-    /// <summary>The grade underfoot at the billed position, facing the way
+    /// <summary>The grade underfoot at the advanced position, facing the way
     /// the survivor is travelling.</summary>
     private GradePct GradeUnderfoot()
         => Route.GradeFacing(State.PositionMeters, State.Direction);
 
     /// <summary>Files an event in the log, keeping it bounded. The stamp is
     /// the instant the step that produced the event began at, passed by the
-    /// callers that need it; the default is the billed instant.</summary>
+    /// callers that need it; the default is the advanced instant.</summary>
     private void Record(string What, WorldSeconds? At = null)
     {
         _events.Add(new WorldEvent(At ?? State.ElapsedSeconds, What));
@@ -526,7 +524,7 @@ public sealed class World
 
     // --- reads
 
-    /// <summary>Where the survivor is now: the billed position projected
+    /// <summary>Where the survivor is now: the advanced position projected
     /// through the pending time at the credited pace, clamped at the route
     /// and at the next event. A read never advances anything.</summary>
     public Meter PositionMeters
@@ -555,8 +553,8 @@ public sealed class World
     /// <summary>The height of the ground under the read position.</summary>
     public Meter ElevationMeters => Route.ElevationAt(PositionMeters);
 
-    /// <summary>The surface under the billed position — the ground the body
-    /// is being billed on.</summary>
+    /// <summary>The surface under the advanced position — the ground the body
+    /// is being drained on.</summary>
     public string SurfaceName => Route.SurfaceAt(State.PositionMeters);
 
     /// <summary>How much route is left in the direction of travel.</summary>
@@ -565,7 +563,7 @@ public sealed class World
         : Route.TotalMeters - PositionMeters;
 
     /// <summary>The phase of the day at the read instant: what the clock says
-    /// now, including time not yet billed.</summary>
+    /// now, including time not yet advanced.</summary>
     public HourOfDay HourOfDay => Clock.HourOfDay;
 
     /// <summary>How long until the next event, as the world solves it
@@ -589,13 +587,11 @@ public sealed class World
         }
     }
 
-    /// <summary>The phase of the day at the billed instant: the clock's phase
+    /// <summary>The phase of the day at the advanced instant: the clock's phase
     /// now, less the time still pending. This is the phase an activity opens
     /// on, and the phase a step ends at.</summary>
-    internal HourOfDay BilledPhase => PhaseAt(State.PendingSeconds);
+    internal HourOfDay AdvancedPhase => PhaseAt(State.PendingSeconds);
 
-    /// <summary>The phase of the day at the billed instant: the clock's
-    /// phase now, less the time still pending after that instant.</summary>
     private HourOfDay PhaseAt(WorldSeconds PendingAfter)
         => Clock.HourOfDay.HoursLater(-PendingAfter.ToHours());
 }

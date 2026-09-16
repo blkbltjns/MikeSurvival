@@ -18,7 +18,7 @@ route never advances time and never moves.
 
 Position is metres from the route's near end, clamped into the route — a
 position past either end reads the end. Walking back flips the sign of the
-grade the body is billed, so the same ground costs what it costs in the
+grade the body moves on, so the same ground costs what it costs in the
 direction it is crossed.
 
 ## Time: steps and events
@@ -26,12 +26,12 @@ direction it is crossed.
 The body is a stepped integrator whose state depends on the order of its ticks
 — exhaustion holds, held pace caps, coupling countdowns armed by drains, and
 fast and slow refill pools are all path-dependent. Nothing in the world may
-solve the body forward in closed form, so the world bills it in fixed steps of
+solve the body forward in closed form, so the world advances it in fixed steps of
 one world-clock minute: the step the harness timeline uses, and the smallest
 that keeps the fast refill pool honest.
 
 A frame hands the world the real seconds it took; the world adds them to
-`WorldState.PendingSeconds` and bills whole steps out of what it has. The step
+`WorldState.PendingSeconds` and advances whole steps out of what it has. The step
 grid hangs on the world's own monotonic `ElapsedSeconds`, never on frames, so
 the same span of world time leaves the same state however it was delivered.
 Two clocks carry that: `HourOfDay` is the phase of the day, which wraps at
@@ -49,13 +49,13 @@ A step is shortened only to land exactly on an event:
   opens, so an hour already past is sought in the day ahead rather than firing
   the moment it is reached.
 
-Player intent is an event too: giving the world a new activity bills the
+Player intent is an event too: giving the world a new activity advances the
 pending time to that instant at the old activity, then opens the new one. A
 decision lands when it is made rather than at the next step.
 
 Sleep dilates the clock — the world clock's own ×20 while the current activity
 is sleep — but it never changes the step. Asleep, a real second is twenty
-world seconds, so a frame bills twenty times as many steps; each is still one
+world seconds, so a frame advances twenty times as many steps; each is still one
 world minute of body.
 
 ## Reads
@@ -63,9 +63,9 @@ world minute of body.
 Between steps the world is read, not advanced. `PositionMeters` projects the
 pending time at the pace the last step was credited, clamped at the route and
 at the next event; the elevation, surface, and distance-left reads follow the
-projected position, while `SurfaceName` for the body's billing is the ground
-underfoot at the *billed* position. Every body quantity stands at its last
-billed value — the tanks do not interpolate — and a read never changes
+projected position, while `SurfaceName` for the body's step is the ground
+underfoot at the *settled* position. Every body quantity stands at its last
+advanced value — the tanks do not interpolate — and a read never changes
 anything, which the suite pins.
 
 ## Activities
@@ -93,7 +93,7 @@ seconds it happened at. The session log and the tests read that log.
 
 A refused act is not a stopped world. The body refuses an act at initiation
 when its demand is above the strength floor and the group cannot pay it; the
-world then bills the stand for that step, keeps the clock running, and reports
+world then advances the stand for that step, keeps the clock running, and reports
 the refusal in plain words. Time passes whether or not the survivor can do
 what they meant to.
 
@@ -110,7 +110,7 @@ world is not being run.
 
 The world does not know about keys, cameras, pixels, or engines: the shell
 maps its controls onto activities and draws the route's own elevations, so the
-ground the figure stands on is the ground the body is billed for. The world
+ground the figure stands on is the ground the body moves on. The world
 also does not solve the body: there is no closed form for a tank, a pace cap,
 or a hold, and the world never pretends otherwise. What it solves exactly is
 the world's own geometry and clock — where the ground changes, when the route

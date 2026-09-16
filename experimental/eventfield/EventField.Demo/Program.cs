@@ -26,7 +26,7 @@ world.Brain.Enqueue(new RestAct(FatiguePct.Pct(20), DurationHours.Hours(3)));
 world.Brain.Enqueue(new SleepAct(DurationHours.Hours(8), HungerRating.Rating(8)));
 world.Brain.Enqueue(new WalkAct(Meter.Create(4_000)));
 
-// A late act: scheduled for 08:30, lands 08:42 — the world does not wait.
+// A late act: due at 08:35, lands 08:42 — the world does not wait.
 world.LateArrivalAt = Hour.Create(8.7);
 world.LateArrivalWhat = "a wolf howls in the distance (the act landed 7 min late)";
 

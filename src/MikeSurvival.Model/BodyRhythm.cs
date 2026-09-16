@@ -5,8 +5,6 @@ namespace MikeSurvival.Model;
 /// constants surface.</summary>
 internal static class BodyRhythm
 {
-    /// <summary>Performance rhythm: symmetric cosine about the 17:00 peak,
-    /// ±5%. [D]</summary>
     internal static Fraction Factor(HourOfDay DayHour)
     {
         Fraction PhaseRadians = Fraction.Of(2.0 * System.Math.PI)

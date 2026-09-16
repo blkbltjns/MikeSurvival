@@ -35,12 +35,12 @@ frame: nothing is stored between frames, so a readout is never a projection
 the body has moved on from.
 
 It carries the world's rows — the clock label, what the survivor is doing, the
-pace the body credited against the pace asked for, the grade billed and the
+pace the body credited against the pace asked for, the actual grade and the
 grade underfoot, the surface, position, elevation, the route left, the
 odometer, and any refusal in force — and the body's rows: glycogen and the
 refill cap, the legs' damage, each group's tank with its share of the step's
 effort against that group's own sustainable limit, the watts split by the act
-the world billed, the legs' strength, and the capped or held group count.
+the world advanced, the legs' strength, and the capped or held group count.
 
 `PacePresetsMps` is the dev walk's own data: the five paces the keys choose,
 in metres per second. The world takes a pace; it does not know about keys.
@@ -51,7 +51,7 @@ The strip is a `Route` built at startup: 100 m of flat road, a 60 m hill at
 +8%, an 80 m descent at −6%, then 200 m of flat — every stretch on the
 model's neutral surface fallback, so the strip exercises grade and pace rather
 than terrain. The route is the only source of the ground: the drawn profile is
-the route's own elevations, and the grade and surface the body is billed for
+the route's own elevations, and the grade and surface the body moves on
 are read from the same route, so the ground under the figure is the ground in
 the meters. The profile reaches the screen through the model's own display
 door — `Meter.Pixels` at a `PixelsPerMetre` scale — so drawing never reaches
@@ -60,13 +60,13 @@ into a quantity for its raw number.
 The grid is the world's, not the frame's. The shell hands the world the real
 seconds of the frame — clamped so a stall (window drag, breakpoint) pauses the
 dev clock instead of dumping world time in — multiplied by the DEV time scale,
-and the world bills whole world-clock minutes out of it, shortening a step
+and the world advances whole world-clock minutes out of it, shortening a step
 only to land on an event. The dev time scale multiplies how fast real seconds
 reach the world; it never changes the step.
 
 The survivor is a view of the world's read: the figure stands where
 `PositionMeters` puts it on the drawn profile, walks a distance-driven cycle
-(one cycle per 1.4 m of billed travel) that eases to stillness when the
+(one cycle per 1.4 m of advanced travel) that eases to stillness when the
 walking stops, and carries or does not carry the 20 kg one-hand can in its
 arm. The camera is a `Camera2D` parented to the figure, with no smoothing and
 no edge limits, so the character sits at the centre of the view for the whole
@@ -109,7 +109,7 @@ scale.
 
 A right-side panel, updated once per rendered frame from a fresh readout:
 clock and activity, credited speed against the pace asked for, the live grade
-against the billed one, the pace preset, the DEV time scale, a glycogen bar
+against the actual one, the pace preset, the DEV time scale, a glycogen bar
 with the refill cap, the three tank bars with watts against line (a "!"
 marks a group over its line), legs strength, muscle damage, the capped or held group
 count, the carry state, and the world's own rows — where the survivor is, how
@@ -117,7 +117,7 @@ high the ground has taken them, what is left of the route, the surface, and
 any refusal in force, in red when there is one. The controls are printed in
 the panel footer.
 
-One billed world-clock minute can move a tank by most of its range, and at a
+One advanced world-clock minute can move a tank by most of its range, and at a
 high dev time scale such minutes arrive in bunches, so the displayed bars and
 percent figures ease toward the sim's values instead of snapping to them — an
 exponential approach with a one-second tau, display-only: the world's numbers
@@ -128,12 +128,12 @@ readout.
 
 The playground writes its own timeline file so a played session leaves numbers
 behind: `user://logs/walk-session-<timestamp>.md` in the engine's user
-directory, outside the repository. A row goes in every fifteen billed
+directory, outside the repository. A row goes in every fifteen advanced
 world-clock minutes and on the L key, in the harness timeline's column format —
 time, doing, km/h, glycogen, ceiling, muscle damage, each group's tank against its line
 with the line marked, strength, capped — plus the world's own columns: the
-position in metres, the elevation, the surface, and the grade the body was
-billed. The recorder reads readouts only; it never drives the world, and the
+position in metres, the elevation, the surface, and the grade the body moved on.
+The recorder reads readouts only; it never drives the world, and the
 file closes cleanly on quit.
 
 ## Not in v1

@@ -20,19 +20,19 @@ one convention.
 ### The act mapping
 
 - **Marching** — a pack on the back and a pace asked for: the `March` act,
-  whose composite bill is the loaded march on the legs (20) and the pack's
+  whose composite drain is the loaded march on the legs (20) and the pack's
   carriage on the back (16), the march-day demand pair the recorded days
-  bill. Needs a pack; refuses the can in hand.
+  show. Needs a pack; refuses the can in hand.
 - **Walking** — the `Walk` act on the legs, the grade choosing between the
   level and steep-ground rows. Walks with the can in hand too.
 - **The 20 kg one-hand can** — the `HandCarry` act while the can is in
-  hand, moving or standing: the arms bill the carry while it moves and the
+  hand, moving or standing: the arms drain the carry while it moves and the
   sustained grip hold while it stands. One load at a time — the pack on
   the back or the can in hand — so the march and the carry refuse each
   other.
-- **Standing under a load bills nothing.** The pack costs no demand; only
-  the can in hand keeps billing its hold.
-- **Ladder** (0.5 m/s vertical) **and fighting** — their own acts, billing
+- **Standing under a load drains nothing.** The pack costs no demand; only
+  the can in hand keeps draining its hold.
+- **Ladder** (0.5 m/s vertical) **and fighting** — their own acts, draining
   their metabolic effort only; their force demands have no mapping.
 - **The jump** — the `Jump` act: instantaneous, no world time, 5% off the
   legs' tank, refused when the legs are exhausted, the body is out of
@@ -41,7 +41,7 @@ one convention.
   at the full fed band or the fraction given (`fed 0.6`); starving stops
   the refuel. There are no meals; notes carry diary text only.
 
-The act the intent maps to is what bills, not the pace the caps leave: a
+The act the intent maps to is what drains, not the pace the caps leave: a
 capped march is still a march, however slow the legs make it.
 
 ### Time

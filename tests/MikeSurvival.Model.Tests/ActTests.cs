@@ -3,8 +3,7 @@ using Xunit;
 
 namespace MikeSurvival.Model.Tests;
 
-/// <summary>The real acts: the groups each demand, the metabolic effort each
-/// bills, and the refusal rule at the 12% floor.</summary>
+/// <summary>The real acts: the groups each demand, the metabolic effort each and the refusal rule at the 12% floor.</summary>
 public class ActTests
 {
     [Fact]
@@ -23,9 +22,9 @@ public class ActTests
     }
 
     [Fact]
-    public void CarryingLoadsBillsPandolfsLoadTerm()
+    public void CarryingLoadsDrainsPandolfsLoadTerm()
     {
-        // The same speed with 25 kg bills more than without.
+        // The same speed with 25 kg drains more than without.
         var unloaded = new BodyState();
         var loaded = new BodyState();
         PowerW bare = BodyState.EffortWattsFor(ActKind.Walk,
@@ -42,7 +41,7 @@ public class ActTests
     }
 
     [Fact]
-    public void LadderClimbingBillsTheLadderRate()
+    public void LadderClimbingDrainsTheLadderRate()
     {
         var bodyState = new BodyState();
         PowerW effortWatts = BodyState.EffortWattsFor(ActKind.LadderClimb,
@@ -77,18 +76,18 @@ public class ActTests
     }
 
     [Fact]
-    public void AGaitCycleBillsAFractionOfItsPeak()
+    public void AGaitCycleDrainsAFractionOfItsPeak()
     {
-        // A carry bills its cycle fraction of the table's value: 45 bills 18.
+        // A carry drains its cycle fraction of the table's value: 45 drains 18.
         Assert.Equal(20.0, Demand.Of(ActKind.LoadedMarch,
             GroupKind.Legs).Value, 6);
-        Assert.Equal(20.0, Demand.Billed(ActKind.LoadedMarch,
+        Assert.Equal(20.0, Demand.Drain(ActKind.LoadedMarch,
             GroupKind.Legs).Value, 6);
-        Assert.Equal(16.0, Demand.Billed(ActKind.PackCarry,
+        Assert.Equal(16.0, Demand.Drain(ActKind.PackCarry,
             GroupKind.Back).Value, 6);
-        Assert.Equal(60.0, Demand.Billed(ActKind.Fight,
+        Assert.Equal(60.0, Demand.Drain(ActKind.Fight,
             GroupKind.Arms).Value, 6);
-        Assert.Equal(18.0, Demand.Billed(ActKind.OneHandCarry,
+        Assert.Equal(18.0, Demand.Drain(ActKind.OneHandCarry,
             GroupKind.Arms).Value, 6);
     }
 
@@ -104,15 +103,13 @@ public class ActTests
             {
                 SpeedMps = TestValues.Mps(1.1),
                 DemandPerGroupPct = (DemandPct.Pct(0.0),
-                    Demand.Billed(ActKind.OneHandCarry, GroupKind.Arms),
+                    Demand.Drain(ActKind.OneHandCarry, GroupKind.Arms),
                     DemandPct.Pct(0.0)),
             }, 45 * 60.0);
         double lost = 100.0 - bodyState.StrengthLevelArmsPct.Value;
         Assert.InRange(lost, 3.0, 9.0);
         Assert.True(bodyState.CanPerformAct(ActKind.OneHandCarry));
     }
-
-    // --- refusal
 
     [Fact]
     public void AnActAboveTheFloorIsRefusedWhenStrengthIsGone()
@@ -173,8 +170,6 @@ public class ActTests
         Assert.False(coupled.CanPerformAct(ActKind.OneHandCarry));
     }
 
-    // --- diary readouts
-
     [Fact]
     public void TheHeaviestCarryFallsWithArmStrength()
     {
@@ -208,8 +203,6 @@ public class ActTests
         Assert.Contains("back", back);
         Assert.Equal("legs heavy under me", legs);
     }
-
-    // --- capability report
 
     [Fact]
     public void TheCapabilityReportNamesTheHeaviestCarryAndTheRefusals()

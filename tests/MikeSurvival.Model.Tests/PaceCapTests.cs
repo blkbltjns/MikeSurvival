@@ -107,7 +107,7 @@ public class PaceCapTests
         var worldClock = new WorldClock(HourOfDay.Hours(6.0));
         var days = new List<MarchDayResult>();
         var carryAfterWater = new double[3];
-        DemandPct waterDemand = Demand.Billed(ActKind.OneHandCarry,
+        DemandPct waterDemand = Demand.Drain(ActKind.OneHandCarry,
             GroupKind.Arms);
         for (int day = 0; day < 3; day++)
         {
@@ -125,9 +125,9 @@ public class PaceCapTests
                     LoadKg = TestValues.Kg(16.0),
                     HourOfDay = worldClock.HourOfDay,
                     DemandPerGroupPct = (
-                        Demand.Billed(ActKind.LoadedMarch, GroupKind.Legs),
+                        Demand.Drain(ActKind.LoadedMarch, GroupKind.Legs),
                         DemandPct.Zero,
-                        Demand.Billed(ActKind.PackCarry, GroupKind.Back)),
+                        Demand.Drain(ActKind.PackCarry, GroupKind.Back)),
                 };
                 WorldHours elapsedHours = worldClock.Advance(Second.Create(60.0));
                 inputs.HourOfDay = worldClock.HourOfDay;
@@ -165,7 +165,7 @@ public class PaceCapTests
                     HandCarryKg = TestValues.Kg(20.0),
                     HourOfDay = worldClock.HourOfDay,
                     DemandPerGroupPct = (
-                        Demand.Billed(ActKind.Walk, GroupKind.Legs),
+                        Demand.Drain(ActKind.Walk, GroupKind.Legs),
                         waterDemand, DemandPct.Zero),
                 };
                 WorldHours elapsedHours = worldClock.Advance(Second.Create(1.0));
@@ -245,7 +245,7 @@ public class PaceCapTests
     [Fact]
     public void CarryCapabilityStrictlyDecreasesAcrossMarchDays()
     {
-        // The water run bills the arms through the hand-carry act each day:
+        // The water run drains the arms through the hand-carry act each day:
         // 45% of max in one hand for an hour. The dose compounds faster than
         // a night of sleep clears it, so the heaviest carry falls day over day.
         var bodyState = new BodyState();

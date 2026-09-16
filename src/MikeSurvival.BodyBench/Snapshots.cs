@@ -88,9 +88,8 @@ public static class Snapshots
     private static double Dbl(string Text)
         => double.Parse(Text, CultureInfo.InvariantCulture);
 
-    /// <summary>The bench-state key: reads the current "bench." prefix, with
-    /// a fallback to the old "intent." prefix so existing snapshot files
-    /// still load.</summary>
+    /// <summary>The bench-state key: read under the "bench." prefix; "intent."
+    /// is accepted as an equivalent prefix.</summary>
     private static string StateKey(
         SortedDictionary<string, string> Fields, string Name)
         => Fields.ContainsKey($"bench.{Name}") ? $"bench.{Name}" : $"intent.{Name}";

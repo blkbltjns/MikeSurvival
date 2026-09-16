@@ -1,7 +1,7 @@
 namespace MikeSurvival.Model;
 
 /// <summary>What each act asks of each group: the act-to-class and
-/// act-to-demand-kind routing over the design table, the per-cycle billing,
+/// act-to-demand-kind routing over the design table, the per-cycle drain,
 /// and the group an act's demand is checked against. The table itself and
 /// the ground threshold it reads sit on the <see cref="Energy"/> constants
 /// surface.</summary>
@@ -21,10 +21,10 @@ internal static class Demand
         };
     }
 
-    /// <summary>Whether an act's demand is a per-cycle peak, billed at
+    /// <summary>Whether an act's demand is a per-cycle peak, drained at
     /// <see cref="Energy.GaitCycleFrac"/> of itself, or a sustained load
-    /// billed at its full level.</summary>
-    internal static bool IsBilledPerCycle(ActKind Act) => Act switch
+    /// drained at its full level.</summary>
+    internal static bool IsDrainedPerCycle(ActKind Act) => Act switch
     {
         ActKind.LoadedMarch => false,
         ActKind.PackCarry => false,
@@ -32,13 +32,13 @@ internal static class Demand
         _ => true,
     };
 
-    /// <summary>The demand the loss law actually bills for an act: the table's
+    /// <summary>The demand the loss law actually drains for an act: the table's
     /// value for a sustained hold, and the cycle fraction of it for a
     /// gait-class cycle.</summary>
-    internal static DemandPct Billed(ActKind Act, GroupKind Group,
+    internal static DemandPct Drain(ActKind Act, GroupKind Group,
         GradePct GradePct = default)
         => MikeSurvival.Model.DemandPct.Pct(Of(Act, Group, GradePct).Percent()
-            * Fraction.Of(IsBilledPerCycle(Act) ? Energy.GaitCycleFrac : 1.0));
+            * Fraction.Of(IsDrainedPerCycle(Act) ? Energy.GaitCycleFrac : 1.0));
 
     /// <summary>Which act class an act's metabolic watts split by.</summary>
     internal static ActClass ClassOf(ActKind Act) => Act switch
@@ -55,8 +55,8 @@ internal static class Demand
     };
 
     /// <summary>The demand kind an act maps to, per group. A strike answers
-    /// per group — legs 50, back 50, arms 60 percent — rather than by one
-    /// row.</summary>
+    /// per group — one row for legs and back, one for arms — rather than
+    /// by a single row.</summary>
     internal static DemandKind KindFor(ActKind Act, GroupKind Group,
         bool SteepGround = false)
         => Act switch

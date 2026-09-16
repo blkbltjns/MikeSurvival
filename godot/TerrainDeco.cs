@@ -25,7 +25,7 @@ public partial class GroundProps : Node2D
     /// <summary>Spacing of the distance posts, in metres.</summary>
     private const float PostSpacingM = 100.0f;
 
-    /// <summary>SurfaceName features keep this far from a post, in metres.</summary>
+    /// <summary>Surface features keep this far from a post, in metres.</summary>
     private const float MarkerClearanceM = 4.0f;
 
     private static readonly Color GrassColor = new Color(0.30f, 0.52f, 0.24f);

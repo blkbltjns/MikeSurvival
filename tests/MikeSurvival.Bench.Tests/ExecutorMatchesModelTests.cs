@@ -51,10 +51,10 @@ public class ExecutorMatchesModelTests
                 LoadKg = LoadKg.From(Kilogram.Create(16.0)),
                 FoodFrac = FoodFraction.Full,
                 DemandPerGroupPct = (
-                    Demand.Billed(ActKind.LoadedMarch,
+                    Demand.Drain(ActKind.LoadedMarch,
                         GroupKind.Legs),
                     DemandPct.Zero,
-                    Demand.Billed(ActKind.PackCarry,
+                    Demand.Drain(ActKind.PackCarry,
                         GroupKind.Back)),
             };
             WorldHours ElapsedHours = DirectClock.Advance(Second.Create(60.0));
@@ -81,7 +81,7 @@ public class ExecutorMatchesModelTests
     }
 
     [Fact]
-    public void TheWaterHourCarriesTheCanAndBillsTheArms()
+    public void TheWaterHourCarriesTheCanAndDrainsTheArms()
     {
         // The 20 kg can in one hand at 3.96 km/h (1.1 m/s): the arms' share
         // of the work shows against their limit, and an hour of it costs arm
@@ -95,16 +95,16 @@ public class ExecutorMatchesModelTests
 
         Assert.True(Executor.Session.Body.StrengthLevelArmsPct.Value < 99.0,
             $"arms strength at {Executor.Session.Body.StrengthLevelArmsPct.Value} after " +
-            "an hour with the can — the hold must bill the arms.");
+            "an hour with the can — the hold must drain the arms.");
         Assert.InRange(Executor.Session.DistanceKmTotal, 3.9, 4.0);
     }
 
     [Fact]
-    public void StandingUnderALoadBillsNothingButTheCan()
+    public void StandingUnderALoadDrainsNothingButTheCan()
     {
-        // Standing under the pack bills no demand: the pack on
+        // Standing under the pack drains nothing: the pack on
         // its own costs no strength. The can in hand is a sustained hold and
-        // keeps billing.
+        // keeps draining.
         var Packed = BenchTestBase.NewExecutor("matches-model-stand-pack");
         Packed.Execute("reset");
         Packed.Execute("pack 25");
@@ -120,7 +120,7 @@ public class ExecutorMatchesModelTests
         CanInHand.Execute("tick 1min");
         CanInHand.Execute("ff 2h");
         Assert.True(CanInHand.Session.Body.StrengthLevelArmsPct.Value < 99.5,
-            "standing with the can must keep billing the arms — the " +
+            "standing with the can must keep draining the arms — the " +
             "sustained hold.");
         Assert.Equal(100.0, CanInHand.Session.Body.StrengthLevelLegsPct.Value, 4);
     }

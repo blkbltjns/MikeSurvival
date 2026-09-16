@@ -301,9 +301,8 @@ public static class FeltProse
         };
     }
 
-    /// <summary>The muscle band's word as the morning lines speak it, the
-    /// same thresholds as the table, worded to sit in the bank's
-    /// sentences.</summary>
+    /// <summary>The muscle band's word as the morning lines speak it,
+    /// worded to sit in the bank's sentences.</summary>
     private static string MuscleWord(int Band) => Band switch
     {
         0 => "strong",

@@ -154,15 +154,15 @@ public static class Energy
         [DemandKind.FightArms] = (Pct(0.0), Pct(60.0), Pct(0.0)),
     };
 
-    /// <summary>[D] Fraction of the per-cycle peak a gait-class cycle bills:
+    /// <summary>[D] Fraction of the per-cycle peak a gait-class cycle drains:
     /// 0.40, above the 22-34% stride-average band measured at the reference
-    /// paper's speeds (Grimmer 2023). Sustained holds bill their level
+    /// paper's speeds (Grimmer 2023). Sustained holds drain their level
     /// directly and do not take this factor.</summary>
     public const double GaitCycleFrac = 0.40;
 
     // --- the real acts, mapped
 
-    /// <summary>[D] The gradient past which walking is billed as steep ground
+    /// <summary>[D] The gradient past which walking is drained as steep ground
     /// rather than flat: 10%.</summary>
     public static readonly GradePct SteepGroundPct = GradePct.Pct(10.0);
 
@@ -343,7 +343,7 @@ public static class Energy
     /// VO2max: 0.75. Bout-averaged boxing measures 0.75-0.80 %VO2max
     /// (Finlay et al. 2018, as reported in El-Ashker et al. 2018, Sports
     /// 6(4):119, PMC6315673); contest rounds reach 0.92-1.01 %VO2max, and
-    /// the model bills sustained continuous fighting, not all-out
+    /// the model drains sustained continuous fighting, not all-out
     /// rounds.</summary>
     public const double CombatIntensityFrac = 0.75;
     /// <summary>[D] Damaged-legs oxygen penalty slope on the run curve,

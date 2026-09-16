@@ -1,6 +1,6 @@
 namespace MikeSurvival.Model;
 
-/// <summary>What kind of act is being billed. The class decides how an act's
+/// <summary>What kind of act is being drained. The class decides how an act's
 /// metabolic watts are split across the three groups.</summary>
 public enum ActClass
 {
@@ -28,7 +28,7 @@ public enum DemandKind
 
 /// <summary>The real acts the body performs, each wired to what it costs: the class
 /// its metabolic watts split by, the force it demands from each group, and the
-/// metabolic effort it bills.</summary>
+/// metabolic effort it drains.</summary>
 public enum ActKind
 {
     Walk,

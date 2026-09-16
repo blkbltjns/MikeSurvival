@@ -41,7 +41,7 @@ internal static class Gait
 
     /// <summary>Minetti, Moia, Roi, Susta &amp; Ferretti 2002 cost of
     /// running (J/kg/m) — the paper's 5th-order polynomial, whose constant
-    /// term bills 3.6 J/kg/m at level grade, clamped to the measured ±0.45
+    /// term drains 3.6 J/kg/m at level grade, clamped to the measured ±0.45
     /// slope domain [V — J Appl Physiol 93(3):1039-1046, PMID 12183501;
     /// coefficients consistent with the published fit].</summary>
     internal static Fraction RunCostJPerKgPerMeter(GradePct gradePct)

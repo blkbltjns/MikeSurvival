@@ -39,9 +39,8 @@ public sealed class NaiveReaderJudgeUnitTests
         Assert.DoesNotContain("the body pays for it", narrative);
         Assert.DoesNotContain("overnight recovery runs on", narrative);
 
-        // The canned diary carries the composed felt prose only: the three
-        // component voices' words, and no body-part note naming the legs
-        // what the felt line already speaks for.
+        // The canned diary's felt lines carry the composed prose alone; no
+        // separate mechanical legs note rides alongside them.
         Assert.DoesNotContain("holding pace", narrative);
         Assert.DoesNotContain("failing legs", narrative);
 

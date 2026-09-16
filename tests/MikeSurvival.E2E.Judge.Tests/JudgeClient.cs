@@ -16,8 +16,8 @@ public sealed class JudgeClient : IDisposable
 {
     /// <summary>The watchdog, not part of what any test asserts: a hung judge
     /// call fails instead of hanging the suite. Generous enough for a real
-    /// slow-but-working call — the diaries verdict is several thousand
-    /// output tokens, and slow provider nights have run it past 180 s.</summary>
+    /// slow-but-working call: the diaries verdict is several thousand output
+    /// tokens.</summary>
     public const int TimeoutMs = 480_000;
 
     /// <summary>The reply's completion budget: the verdict plus headroom.

@@ -123,8 +123,8 @@ public class SnapshotTests
     [Fact]
     public void ASnapshotWithTheOldIntentKeysStillRestores()
     {
-        // Snapshots written before the bench. prefix carried intent. keys;
-        // those files must still load.
+        // Snapshot fields under the intent. keys restore the same as their
+        // bench. counterparts.
         var Executor = CreateStatefulExecutor("snap-oldkeys");
         var Fields = Snapshots.Capture(Executor.Session);
         var Old = new SortedDictionary<string, string>();

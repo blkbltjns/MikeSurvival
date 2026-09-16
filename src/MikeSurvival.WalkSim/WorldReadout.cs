@@ -26,9 +26,9 @@ public sealed class WorldReadout
     /// <summary>The pace the activity asked for, before the caps.</summary>
     public double AskedPaceMps { get; private set; }
 
-    /// <summary>The grade the body was billed, at the billed position and
-    /// signed for the direction of travel.</summary>
-    public double BilledGradePct { get; private set; }
+    /// <summary>The grade the body actually moved on, at the step's position
+    /// and signed for the direction of travel.</summary>
+    public double ActualGradePct { get; private set; }
 
     /// <summary>The grade underfoot right now, at the read position.</summary>
     public double LiveGradePct { get; private set; }
@@ -48,7 +48,7 @@ public sealed class WorldReadout
     /// <summary>The distance walked, either direction.</summary>
     public double OdometerMeters { get; private set; }
 
-    /// <summary>World seconds billed since the world began.</summary>
+    /// <summary>World seconds advanced since the world began.</summary>
     public double ElapsedWorldSeconds { get; private set; }
 
     /// <summary>The route's whole length, for drawing the strip.</summary>
@@ -112,7 +112,7 @@ public sealed class WorldReadout
             CurrentActivityText = world.CurrentActivity.Describe(),
             CreditedPaceKmh = world.CreditedSpeedMps.Value * 3.6,
             AskedPaceMps = world.CurrentActivity.AskedPaceMps.Value,
-            BilledGradePct = world.Route.GradeFacing(
+            ActualGradePct = world.Route.GradeFacing(
                 world.State.PositionMeters, Direction).Value,
             LiveGradePct = world.Route.GradeFacing(Position, Direction).Value,
             SurfaceName = world.Route.SurfaceAt(Position),

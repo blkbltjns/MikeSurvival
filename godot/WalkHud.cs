@@ -48,7 +48,8 @@ public partial class WalkHud : CanvasLayer
     private Label _refusalLabel = new Label();
     private Label _outOfFuelLabel = new Label();
 
-    /// <summary>The bars as last painted, eased toward the sim's values.</summary>
+    /// <summary>True once the first paint has happened; the shown values are
+    /// seeded from the sim's values then.</summary>
     private bool _displayStarted;
     private double _shownGlycogenPct;
     private double _shownLegsPct;
@@ -130,7 +131,7 @@ public partial class WalkHud : CanvasLayer
             $"{readout.CreditedPaceKmh:0.0} km/h (you asked for " +
             $"{readout.AskedPaceMps * 3.6:0.0} km/h)";
         _gradeLabel.Text = $"grade live {readout.LiveGradePct:+0.#;-0.#;0}% · " +
-            $"actual grade {readout.BilledGradePct:+0.#;-0.#;0}% · pace preset " +
+            $"actual grade {readout.ActualGradePct:+0.#;-0.#;0}% · pace preset " +
             $"{presetName} ({readout.AskedPaceMps:0.0} m/s)";
         _scaleLabel.Text = $"time speed ×{timeScale:0.##} (dev, 1 = real time)";
 

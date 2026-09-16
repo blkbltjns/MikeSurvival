@@ -9,7 +9,7 @@ public enum Surface
 }
 
 /// <summary>One uniform run of ground: a length, a slope, a surface. Every
-/// billed step of a walk lives inside exactly one stretch.</summary>
+/// advanced step of a walk lives inside exactly one stretch.</summary>
 public sealed record Stretch(Meter LengthMeters, SlopePct SlopePercent, Surface Surface);
 
 /// <summary>The route: an ordered list of stretches. Town is the end of the

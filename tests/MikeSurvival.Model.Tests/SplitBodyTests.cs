@@ -86,7 +86,7 @@ public class SplitBodyTests
     [Fact]
     public void SubCriticalWalkDrainsNoGroup()
     {
-        // A 1.3 m/s walk bills 323 W: legs get 274 W against an 819 W limit,
+        // A 1.3 m/s walk drains 323 W: legs get 274 W against an 819 W limit,
         // arms 16 W against 100 W, back 32 W against 210 W. Nothing is above
         // its own limit, so no tank moves.
         var bodyState = new BodyState();
@@ -104,7 +104,7 @@ public class SplitBodyTests
     [Fact]
     public void SprintDrainsOnlyTheLegs()
     {
-        // Max sprint bills 1416 W. The legs take 85% of that, 1203.6 W,
+        // Max sprint drains 1416 W. The legs take 85% of that, 1203.6 W,
         // against their noon line of 829.9 W, leaving a 373.7 W surplus over
         // the legs' 13 kJ tank, or 2.875 %/s of it. The exhaustion threshold
         // holds the floor: the tank bottoms at ~2%, never drained to zero
@@ -145,7 +145,7 @@ public class SplitBodyTests
     [Fact]
     public void CombatDrainsTheArms()
     {
-        // Fight bills 0.75 x VO2max = 878.4 W through a 40/35/25 split:
+        // Fight drains 0.75 x VO2max = 878.4 W through a 40/35/25 split:
         // arms 307.4 W against their 100 W line, a 207.4 W surplus over 5 kJ
         // = 4.149 %/s, so the arms empty in about 21 s.
         var bodyState = new BodyState();
