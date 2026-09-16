@@ -268,14 +268,14 @@ public static class CommandParser
             case "can":
             {
                 if (Rest.Length == 1 && Rest[0] == "carry")
-                    return (new SimCommand.Can(new CanQuery.Carry()), null);
+                    return (new SimCommand.Can(new CouldQuery.Carry()), null);
                 if (Rest.Length == 1 && Rest[0] == "jump")
-                    return (new SimCommand.Can(new CanQuery.Jump()), null);
+                    return (new SimCommand.Can(new CouldQuery.Jump()), null);
                 if (Rest.Length == 2 && Rest[0] == "march")
                 {
                     if (!TryKmh(Rest[1], out double Kmh, out string E))
                         return Err(E);
-                    return (new SimCommand.Can(new CanQuery.MarchAtKmh(Kmh)),
+                    return (new SimCommand.Can(new CouldQuery.MarchAtKmh(Kmh)),
                         null);
                 }
                 return Err(List(

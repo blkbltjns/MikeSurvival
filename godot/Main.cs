@@ -26,11 +26,11 @@ namespace MikeSurvival.Godot;
 public partial class Main : Node2D
 {
     /// <summary>World scale: 1 metre is 24 pixels.</summary>
-    private const float MetrePx = 24.0f;
+    private const float PixelsPerMetrePx = 24.0f;
 
     /// <summary>The draw scale, as the model's own display unit.</summary>
     private static readonly PixelsPerMetre DrawScale =
-        PixelsPerMetre.Create(MetrePx);
+        PixelsPerMetre.Create(PixelsPerMetrePx);
 
     private const float BaseGroundY = 400.0f;
 
@@ -48,10 +48,10 @@ public partial class Main : Node2D
 
     /// <summary>Walk-cycle radians per pixel of travel.</summary>
     private const float WalkPhasePerPx =
-        (float)(2.0 * Math.PI / (WalkCycleMetres * MetrePx));
+        (float)(2.0 * Math.PI / (WalkCycleMetres * PixelsPerMetrePx));
 
     /// <summary>How fast the walk cycle eases in and out, per second.</summary>
-    private const float WalkAmpPerSec = 6.0f;
+    private const float WalkSwingPerSec = 6.0f;
 
     /// <summary>The real seconds one frame may hand the world. A stall —
     /// window drag, breakpoint, GC pause — reports one huge delta; clamping it
@@ -77,7 +77,7 @@ public partial class Main : Node2D
     /// <summary>The test strip: flat road, a hill up, a descent, then a long
     /// flat — lengths in metres, grades in percent. The dev walk's own ground,
     /// built into the world's route at startup.</summary>
-    private static readonly (float LengthM, float GradePct)[] StripSegments =
+    private static readonly (float LengthM, float GradePct)[] RouteSegments =
     {
         (100f, 0f),
         (60f, 8f),
@@ -107,7 +107,7 @@ public partial class Main : Node2D
     /// <summary>Whether this frame made a decision the world should hear —
     /// a key pressed, a preset chosen, the can picked up. A held key is not a
     /// decision, and neither is the world finishing what it was told to do.</summary>
-    private bool _decisionMade;
+    private bool _intentChosen;
 
     /// <summary>The world time the last session-log row was written at.</summary>
     private double _lastRowWorldSeconds;
@@ -115,7 +115,7 @@ public partial class Main : Node2D
     private Vector2[] _groundPoints = Array.Empty<Vector2>();
     private Vector2[] _drawGroundPoints = Array.Empty<Vector2>();
     private readonly RidgeLayer _ridge = new RidgeLayer();
-    private readonly TerrainDeco _deco = new TerrainDeco();
+    private readonly GroundProps _groundProps = new GroundProps();
     private Node2D _player = new Node2D();
     private PlayerFigure _figure = new PlayerFigure();
     private WalkHud _hud = new WalkHud();
@@ -171,7 +171,7 @@ public partial class Main : Node2D
     private void BuildWorld()
     {
         var stretches = new List<Stretch>();
-        foreach ((float LengthM, float GradeValue) in StripSegments)
+        foreach ((float LengthM, float GradeValue) in RouteSegments)
             stretches.Add(new Stretch(Meter.Create(LengthM),
                 GradePct.Pct(GradeValue), SurfaceName));
         var route = new Route(stretches);
@@ -187,8 +187,8 @@ public partial class Main : Node2D
 
     public override void _Process(double delta)
     {
-        bool walkCommand = _args.ContainsKey("--autowalk");
-        if (!walkCommand) ReadControls();
+        bool autowalk = _args.ContainsKey("--autowalk");
+        if (!autowalk) ReadControls();
         else _faceDir = 1.0;
 
         RefreshIntent();
@@ -210,7 +210,7 @@ public partial class Main : Node2D
             _lastRowWorldSeconds = readout.ElapsedWorldSeconds;
             _recorder.Row(readout);
         }
-        if (_recorder.Opened && JustPressed(Key.L)) _recorder.DumpNow(readout);
+        if (_recorder.Opened && JustPressed(Key.L)) _recorder.WriteNow(readout);
 
         _hud.Update(readout, _timeScale, PresetName(), delta);
         _ridge.Position = RidgePosition();
@@ -238,10 +238,10 @@ public partial class Main : Node2D
     private void RefreshIntent()
     {
         string wanted = IntentSignature();
-        if (wanted == _intent && !_decisionMade)
+        if (wanted == _intent && !_intentChosen)
             return;
         _intent = wanted;
-        _decisionMade = false;
+        _intentChosen = false;
 
         LoadKg carry = LoadKg.From(Kilogram.Create(_carrying ? CarryKg : 0.0));
         if (_faceDir == 0.0)
@@ -275,13 +275,13 @@ public partial class Main : Node2D
         {
             _figure.WalkPhase = WrapPhase(
                 _figure.WalkPhase + travelledPx * WalkPhasePerPx);
-            _figure.WalkAmp = Mathf.MoveToward(_figure.WalkAmp, 1.0f,
-                WalkAmpPerSec * (float)GetProcessDeltaTime());
+            _figure.WalkSwingAmount = Mathf.MoveToward(_figure.WalkSwingAmount, 1.0f,
+                WalkSwingPerSec * (float)GetProcessDeltaTime());
         }
         else
         {
-            _figure.WalkAmp = Mathf.MoveToward(_figure.WalkAmp, 0.0f,
-                WalkAmpPerSec * (float)GetProcessDeltaTime());
+            _figure.WalkSwingAmount = Mathf.MoveToward(_figure.WalkSwingAmount, 0.0f,
+                WalkSwingPerSec * (float)GetProcessDeltaTime());
         }
         _prevPlayerX = x;
     }
@@ -297,7 +297,7 @@ public partial class Main : Node2D
         if (JustPressed(Key.C))
         {
             _carrying = !_carrying;
-            _decisionMade = true;
+            _intentChosen = true;
         }
 
         if (JustPressed(Key.Key1)) SetPreset(0);
@@ -323,7 +323,7 @@ public partial class Main : Node2D
         bool right = Input.IsKeyPressed(Key.D) || Input.IsKeyPressed(Key.Right);
         if (JustPressed(Key.A) || JustPressed(Key.D)
             || JustPressed(Key.Left) || JustPressed(Key.Right))
-            _decisionMade = true;
+            _intentChosen = true;
         if (left && !right) _faceDir = -1.0;
         else if (right && !left) _faceDir = 1.0;
         else _faceDir = 0.0;
@@ -337,14 +337,14 @@ public partial class Main : Node2D
         _faceDir = 0.0;
         _world.SetIntent(activity);
         _intent = IntentSignature();
-        _decisionMade = false;
+        _intentChosen = false;
     }
 
     private void SetPreset(int index)
     {
         if (index == _presetIndex) return;
         _presetIndex = index;
-        _decisionMade = true;
+        _intentChosen = true;
     }
 
     private bool JustPressed(Key key)
@@ -451,8 +451,8 @@ public partial class Main : Node2D
 
         // The surface's seeded features and the 100 m posts ride the drawn
         // profile, so the world's own scroll carries them past the camera.
-        _deco.Build(_drawGroundPoints, MetrePx);
-        AddChild(_deco);
+        _groundProps.Build(_drawGroundPoints, PixelsPerMetrePx);
+        AddChild(_groundProps);
     }
 
     private void BuildPlayer()

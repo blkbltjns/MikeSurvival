@@ -40,19 +40,19 @@ public static class Compare
         {
             BenchHistoryPoint Pa = Sample(A, T);
             BenchHistoryPoint Pb = Sample(B, T);
-            Lines.Add(Formatted(
+            Lines.Add(
                 $"{Label(T),-7} {Pa.DistanceKm,7:0.0} {Pb.DistanceKm,9:0.0} " +
                 $"{Pb.DistanceKm - Pa.DistanceKm,6:0.0}   " +
                 $"{Pa.GlycogenPct,6:0.0} {Pb.GlycogenPct,7:0.0} " +
                 $"{Pb.GlycogenPct - Pa.GlycogenPct,6:0.0}   " +
                 $"{Pa.StrengthPct,6:0.0} {Pb.StrengthPct,7:0.0} " +
-                $"{Pb.StrengthPct - Pa.StrengthPct,6:0.0}"));
+                $"{Pb.StrengthPct - Pa.StrengthPct,6:0.0}");
         }
         BenchHistoryPoint EndA = A.History.Count > 0
             ? A.History[^1] : new BenchHistoryPoint(0, 100, 87, 87, 87, 100, 0, 0, 0, 0);
         BenchHistoryPoint EndB = B.History.Count > 0
             ? B.History[^1] : new BenchHistoryPoint(0, 100, 87, 87, 87, 100, 0, 0, 0, 0);
-        string Summary = Formatted(
+        string Summary = 
             $"after {EndHours:0.0} h of world time: " +
             $"a covered {EndA.DistanceKm:0.0} km against b's " +
             $"{EndB.DistanceKm:0.0} km ({EndB.DistanceKm - EndA.DistanceKm:+0.0;-0.0;0} km); " +
@@ -60,7 +60,7 @@ public static class Compare
             $"({EndB.GlycogenPct - EndA.GlycogenPct:+0.0;-0.0;0} points); " +
             $"legs strength {EndA.StrengthPct:0.0}% against " +
             $"{EndB.StrengthPct:0.0}% " +
-            $"({EndB.StrengthPct - EndA.StrengthPct:+0.0;-0.0;0} points).");
+            $"({EndB.StrengthPct - EndA.StrengthPct:+0.0;-0.0;0} points).";
         return (Lines, Summary);
     }
 
@@ -78,6 +78,4 @@ public static class Compare
 
     private static string Label(double ElapsedHours)
         => PlainWords.LabelHours(HourOfDay.Hours((6.0 + ElapsedHours) % 24.0));
-
-    private static string Formatted(string Text) => Text;
 }

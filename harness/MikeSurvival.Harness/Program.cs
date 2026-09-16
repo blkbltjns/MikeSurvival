@@ -395,7 +395,7 @@ static double MoveWholeHours(Body body, WorldClock worldClock,
         // tiredness and force loss are different states.
         DiaryTable.Hour(diary, $"{PlainWords.LabelHours(HourOfDay.Hours(hour))}–{PlainWords.LabelHours(HourOfDay.Hours(hour + 1))}", surface,
             LoadKg, HourKm, 60.0, DiaryTable.FoodFor(food, HourOfBlock),
-            $"{PlainWords.Legs(body.State)}; {PlainWords.Force(body.State)}");
+            $"{PlainWords.Legs(body.State)}; {PlainWords.Capability(body.State)}");
     }
     return DistanceKm;
 }
@@ -816,7 +816,7 @@ static void SampleMarchHours(StringBuilder lines, Body body,
             body.State.ReserveLegsPct.Value, Watts[0],
             body.State.ReserveArmsPct.Value, Watts[1],
             body.State.ReserveBackPct.Value, Watts[2],
-            body.State.StrengthLegsPct.Value, flags);
+            body.State.StrengthLevelLegsPct.Value, flags);
     }
 }
 

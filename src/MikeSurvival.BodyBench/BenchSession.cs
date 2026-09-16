@@ -88,7 +88,7 @@ public sealed class BenchSession
     /// state instance is replaced.</summary>
     private Body _body;
     private BodyState _prevBody = new();
-    private double _prevCreditedKmh;
+    private double _prevCreditedPaceKmh;
     private bool _wasPaceHeld;
     private readonly double[] _lastTickWatts = new double[3];
 
@@ -130,7 +130,7 @@ public sealed class BenchSession
         History.Clear();
         PendingNotes.Clear();
         _prevBody = Body.Clone();
-        _prevCreditedKmh = 0.0;
+        _prevCreditedPaceKmh = 0.0;
         _wasPaceHeld = false;
         _lastTickWatts[0] = _lastTickWatts[1] = _lastTickWatts[2] = 0.0;
         _nextWatchElapsed = 0.0;
@@ -140,7 +140,7 @@ public sealed class BenchSession
     /// <summary>Whether the body is moving under the current intent: a pace
     /// asked for, awake, on foot.</summary>
     public bool IsMoving => !Intent.Asleep && !Intent.LadderOn
-        && !Intent.FightOn && Intent.TargetSpeedMps > 0.0;
+        && !Intent.FightOn && Intent.AskedPaceMps > 0.0;
 
     /// <summary>Restores a snapshot's pieces exactly: the body, the clock, the
     /// intent, the tick, and the totals. Nothing recovers, nothing is
@@ -162,7 +162,7 @@ public sealed class BenchSession
         Rows.Clear();
         PendingNotes.Clear();
         _prevBody = this.Body.Clone();
-        _prevCreditedKmh = 0.0;
+        _prevCreditedPaceKmh = 0.0;
         _wasPaceHeld = false;
         _lastTickWatts[0] = _lastTickWatts[1] = _lastTickWatts[2] = 0.0;
         _nextWatchElapsed = 0.0;
@@ -247,10 +247,10 @@ public sealed class BenchSession
         }
 
         // Events: the diff between the body before the tick and now.
-        bool PaceHeldNow = Intent.TargetSpeedMps > 0.0 && !Asleep
-            && CreditedKmh < Intent.TargetSpeedMps * 3.6 - 0.01;
+        bool PaceHeldNow = Intent.AskedPaceMps > 0.0 && !Asleep
+            && CreditedKmh < Intent.AskedPaceMps * 3.6 - 0.01;
         List<BenchEvent> TickEvents = BenchEvents.Derive(_prevBody, Body,
-            _prevCreditedKmh, CreditedKmh, Intent.TargetSpeedMps * 3.6,
+            _prevCreditedPaceKmh, CreditedKmh, Intent.AskedPaceMps * 3.6,
             _wasPaceHeld, MovingInput);
         foreach (BenchEvent TickEvent in TickEvents)
         {
@@ -262,12 +262,12 @@ public sealed class BenchSession
             Result.Lines.Add(Stamped.ToString());
         }
         _prevBody = Body.Clone();
-        _prevCreditedKmh = CreditedKmh;
+        _prevCreditedPaceKmh = CreditedKmh;
         _wasPaceHeld = PaceHeldNow;
 
         History.Add(new BenchHistoryPoint(ElapsedHours, Body.GlycogenStorePct.Value,
             Body.ReserveLegsPct.Value, Body.ReserveArmsPct.Value, Body.ReserveBackPct.Value,
-            Body.StrengthLegsPct.Value, DistanceKmTotal, CreditedKmh,
+            Body.StrengthLevelLegsPct.Value, DistanceKmTotal, CreditedKmh,
             CappedCount(), Body.EimdPct.Value));
 
         // Watch rows on the session's grid.
@@ -293,7 +293,7 @@ public sealed class BenchSession
         if (Asleep) return "";
         if (Intent.FightOn) return _body.RefusalReason(Intent.FightAct());
         if (Intent.LadderOn) return _body.RefusalReason(Intent.LadderAct());
-        if (Intent.TargetSpeedMps > 0.0)
+        if (Intent.AskedPaceMps > 0.0)
         {
             return Intent.MarchingAct ? _body.RefusalReason(Intent.MarchAct())
                 : Intent.CarryOn ? _body.RefusalReason(Intent.CarryAct())
@@ -317,7 +317,7 @@ public sealed class BenchSession
             return Intent.CarryOn
                 ? _body.Perform(Intent.CarryAct(), Ctx, ElapsedWorldHours)
                 : _body.Perform(Intent.StandAct(), Ctx, ElapsedWorldHours);
-        if (Intent.TargetSpeedMps > 0.0)
+        if (Intent.AskedPaceMps > 0.0)
         {
             return Intent.MarchingAct
                 ? _body.Perform(Intent.MarchAct(), Ctx, ElapsedWorldHours)
@@ -382,7 +382,7 @@ public sealed class BenchSession
             Fmt(Body.ReserveBackPct.Value, "0.0"),
             TimelineTable.WattsAgainstLine(_watchWattsSum[2] / Steps,
                 GroupKind.Back),
-            Fmt(Body.StrengthLegsPct.Value, "0.0"),
+            Fmt(Body.StrengthLevelLegsPct.Value, "0.0"),
             CappedCount() > 0 ? CappedCount().ToString() : "—",
         };
         var Out = new System.Text.StringBuilder();
@@ -419,7 +419,7 @@ public sealed class BenchSession
             EndLegsPct = Body.ReserveLegsPct.Value,
             EndArmsPct = Body.ReserveArmsPct.Value,
             EndTrunkPct = Body.ReserveBackPct.Value,
-            EndStrengthPct = Body.StrengthLegsPct.Value,
+            EndStrengthPct = Body.StrengthLevelLegsPct.Value,
             EndCappedCount = CappedCount(),
             AvgSpeedKmh = _rowSteps > 0.0
                 ? _rowSpeedSumMps / _rowSteps * 3.6 : 0.0,
@@ -431,7 +431,7 @@ public sealed class BenchSession
             },
             LegsText = !IsMoving
                 ? PlainWords.Legs(Body)
-                : $"{PlainWords.Legs(Body)}; {PlainWords.Force(Body)}",
+                : $"{PlainWords.Legs(Body)}; {PlainWords.Capability(Body)}",
         };
         PendingNotes.Clear();
         Rows.Add(Row);
@@ -474,9 +474,9 @@ public sealed class BenchSession
     public string StateDump()
     {
         var Out = new System.Text.StringBuilder();
-        double AskedKmh = Intent.TargetSpeedMps * 3.6;
+        double AskedKmh = Intent.AskedPaceMps * 3.6;
         string LoadText = Intent.CarryOn
-            ? $"{Fmt(BenchIntent.CanKg, "0")} kg can in one hand"
+            ? $"{Fmt(BenchIntent.WaterCanKg, "0")} kg can in one hand"
             : Intent.PackKg > 0.0 ? $"{Fmt(Intent.PackKg, "0")} kg pack"
             : "no load";
         string GradeText = Intent.gradePct == 0.0 ? "flat"
@@ -484,18 +484,18 @@ public sealed class BenchSession
                 ? $"up {Fmt(Intent.gradePct, "0")}%"
                 : $"down {Fmt(Math.Abs(Intent.gradePct), "0")}%";
         string HeadDoing = Intent.Asleep ? "asleep" : Intent.DoingLabel;
-        string AskedText = Intent.TargetSpeedMps > 0.0 && !Intent.Asleep
+        string AskedText = Intent.AskedPaceMps > 0.0 && !Intent.Asleep
             ? $" — asked {Fmt(AskedKmh, "0.#")} km/h" : "";
-        Out.AppendLine(Formatted(
+        Out.AppendLine(
             $"{PlainWords.LabelHours(Clock.HourOfDay)}, {DayLabel} — " +
-            $"{HeadDoing}, {LoadText}, {Intent.Surface}, {GradeText}{AskedText}"));
+            $"{HeadDoing}, {LoadText}, {Intent.Surface}, {GradeText}{AskedText}");
 
         string PaceText;
-        if (Intent.Asleep || Intent.TargetSpeedMps <= 0.0)
+        if (Intent.Asleep || Intent.AskedPaceMps <= 0.0)
             PaceText = "standing still";
         else
         {
-            double CreditedKmh = _prevCreditedKmh;
+            double CreditedKmh = _prevCreditedPaceKmh;
             if (Body.Glycogen.OutOfFuel)
                 PaceText = $"{Fmt(CreditedKmh, "0.0")} km/h — out of fuel, " +
                     "shuffling";
@@ -505,7 +505,7 @@ public sealed class BenchSession
                     Intent.LoadKg, GradePct.Pct(Intent.gradePct),
                     terrainFraction(),
                     Clock.HourOfDay).Value * 3.6;
-                PaceText = CreditedKmh < Intent.TargetSpeedMps * 3.6 - 0.05
+                PaceText = CreditedKmh < Intent.AskedPaceMps * 3.6 - 0.05
                     ? $"{Fmt(CreditedKmh, "0.0")} km/h — the carry act's own cap " +
                       $"holds it here (the legs' walking share under load, the " +
                       $"arms' grip line and the trunk's share support " +
@@ -551,22 +551,20 @@ public sealed class BenchSession
         foreach (MuscleGroup Group in Body.Groups)
         {
             string Name = Group.Kind.ToString().ToLowerInvariant();
-            Out.AppendLine(Formatted(
+            Out.AppendLine(
                 $"  {Name,-5}   {Group.ReservePct.Value,3:0}%    " +
                 $"{_lastTickWatts[(int)Group.Kind],5:0} / " +
                 $"{Energy.GroupLimitWatts[Group.Kind].Value,5:0} W   " +
                 $"{Body.UsableReservePct(Group.Kind).Value,3:0}%    " +
                 $"{Group.StrengthPct.Value,5:0}%    " +
-                Body.FeltLineOf(Group.Kind)));
+                Body.FeltLineOf(Group.Kind));
         }
 
         Out.AppendLine();
         Out.AppendLine($"  flags   {FlagsText()}");
-        Out.AppendLine($"  body    {PlainWords.Force(Body)}");
+        Out.AppendLine($"  body    {PlainWords.Capability(Body)}");
         return Out.ToString().TrimEnd();
     }
-
-    private static string Formatted(string Text) => Text;
 
     private static string LeftRight(string Left, string Right)
         => Left.PadRight(44) + Right;

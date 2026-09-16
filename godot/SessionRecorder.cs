@@ -59,7 +59,7 @@ public sealed class SessionRecorder
         if (!Opened) return;
         _writer.WriteLine(
             $"| {readout.ClockTime} | {readout.Doing} | " +
-            $"{Fmt(readout.SpeedKph, "0.0")} | " +
+            $"{Fmt(readout.CreditedPaceKmh, "0.0")} | " +
             $"{Fmt(readout.PositionMeters, "0")} | " +
             $"{Fmt(readout.ElevationMeters, "0.#")} | " +
             $"{readout.SurfaceName} | " +
@@ -77,7 +77,7 @@ public sealed class SessionRecorder
     }
 
     /// <summary>The L key's right-now capture, marked and flushed.</summary>
-    public void DumpNow(WorldReadout readout) => Row(readout);
+    public void WriteNow(WorldReadout readout) => Row(readout);
 
     /// <summary>Closes the file cleanly on quit.</summary>
     public void Close()

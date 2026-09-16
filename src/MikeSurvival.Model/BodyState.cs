@@ -214,12 +214,12 @@ public sealed class BodyState
     internal void StrengthPctOf(GroupKind Group, StrengthPct ValuePct)
         => GroupFor(Group).SetStrengthPct(ValuePct);
 
-    internal StrengthPct StrengthLegsPct
+    internal StrengthPct StrengthLevelLegsPct
     {
         get => Legs.StrengthPct;
         set => Legs.SetStrengthPct(value);
     }
-    internal StrengthPct StrengthArmsPct
+    internal StrengthPct StrengthLevelArmsPct
     {
         get => Arms.StrengthPct;
         set => Arms.SetStrengthPct(value);
@@ -666,7 +666,7 @@ public sealed class BodyState
                 Group.RefillFastPct.Percent();
             Saved["ReserveRefillSlow" + Group.Kind + "Pct"] =
                 Group.RefillSlowPct.Percent();
-            Saved["Strength" + Group.Kind + "Pct"] = Group.StrengthPct.Percent();
+            Saved["StrengthLevel" + Group.Kind + "Pct"] = Group.StrengthPct.Percent();
             Saved["CouplingArmed" + Group.Kind] = Group.CouplingArmed;
             Saved["CouplingTimer" + Group.Kind + "Min"] =
                 Group.CouplingTimerMin.Minutes();
@@ -674,7 +674,7 @@ public sealed class BodyState
             {
                 StrengthPool.Fast, StrengthPool.Middle, StrengthPool.Slow,
             })
-                Saved["Strength" + Group.Kind + Pool + "Pct"] =
+                Saved["StrengthDeficit" + Group.Kind + Pool + "Pct"] =
                     Group.StrengthPoolPct(Pool).Points();
             Saved["Exhausted" + Group.Kind] = Group.Exhausted;
             Saved["PaceCapHeld" + Group.Kind] = Group.PaceCapHeld;
@@ -704,7 +704,7 @@ public sealed class BodyState
                 StrengthPool.Fast, StrengthPool.Middle, StrengthPool.Slow,
             })
                 Group.WriteStrengthPoolPct(Pool, PctPoints.Points(
-                    FractionOf(d["Strength" + Group.Kind + Pool + "Pct"])));
+                    FractionOf(d["StrengthDeficit" + Group.Kind + Pool + "Pct"])));
             Group.Exhausted = System.Convert.ToBoolean(d["Exhausted" + Group.Kind]);
             Group.PaceCapHeld = System.Convert.ToBoolean(d["PaceCapHeld" + Group.Kind]);
             Group.SetCoupling(

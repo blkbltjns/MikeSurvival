@@ -21,16 +21,16 @@ public abstract record SleepSpec
 }
 
 /// <summary>What a can command asks: the march, the carry, or the jump.</summary>
-public abstract record CanQuery
+public abstract record CouldQuery
 {
     /// <summary>Whether the legs can still march at this pace.</summary>
-    public sealed record MarchAtKmh(double Kmh) : CanQuery;
+    public sealed record MarchAtKmh(double Kmh) : CouldQuery;
 
     /// <summary>The heaviest one-hand carry the arms can still hold.</summary>
-    public sealed record Carry : CanQuery;
+    public sealed record Carry : CouldQuery;
 
     /// <summary>Whether a jump is available, and what refuses it.</summary>
-    public sealed record Jump : CanQuery;
+    public sealed record Jump : CouldQuery;
 }
 
 /// <summary>What an export command writes.</summary>
@@ -133,7 +133,7 @@ public abstract record SimCommand
     public sealed record State : SimCommand;
 
     /// <summary>Ask the model what the body can still do.</summary>
-    public sealed record Can(CanQuery Query) : SimCommand;
+    public sealed record Can(CouldQuery Query) : SimCommand;
 
     /// <summary>Timeline-format rows while advancing (interval in world-clock
     /// minutes); off ends it.</summary>

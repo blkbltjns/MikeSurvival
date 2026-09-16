@@ -65,8 +65,8 @@ public class WorldTests
                 Other.Body.State.GlycogenStorePct.Value, 9);
             Assert.Equal(Coarse.Body.State.ReserveLegsPct.Value,
                 Other.Body.State.ReserveLegsPct.Value, 9);
-            Assert.Equal(Coarse.Body.State.StrengthLegsPct.Value,
-                Other.Body.State.StrengthLegsPct.Value, 9);
+            Assert.Equal(Coarse.Body.State.StrengthLevelLegsPct.Value,
+                Other.Body.State.StrengthLevelLegsPct.Value, 9);
         }
     }
 

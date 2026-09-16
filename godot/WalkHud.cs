@@ -139,11 +139,11 @@ public partial class WalkHud : CanvasLayer
             _shownTrunkPct = readout.TrunkPct;
         }
         _clockLabel.Text = $"{readout.ClockTime} · {readout.Doing} · " +
-            $"{readout.SpeedKph:0.0} km/h (asked " +
-            $"{readout.TargetSpeedMps * 3.6:0.0})";
+            $"{readout.CreditedPaceKmh:0.0} km/h (asked " +
+            $"{readout.AskedPaceMps * 3.6:0.0})";
         _gradeLabel.Text = $"grade live {readout.LiveGradePct:+0.#;-0.#;0}% · " +
             $"billed {readout.BilledGradePct:+0.#;-0.#;0}% · pace preset " +
-            $"{presetName} ({readout.TargetSpeedMps:0.0} m/s)";
+            $"{presetName} ({readout.AskedPaceMps:0.0} m/s)";
         _scaleLabel.Text = $"DEV time scale ×{timeScale:0.##} (1 = real time)";
 
         double EaseOf(double shownPct, double simPct)

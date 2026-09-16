@@ -21,7 +21,7 @@ public static class Snapshots
         Fields["session.tickSec"] = Dbl(Session.TickSec);
         Fields["session.watchOn"] = Session.WatchOn ? "true" : "false";
         Fields["session.watchIntervalHours"] = Dbl(Session.WatchIntervalHours);
-        Fields["intent.speedMps"] = Dbl(Session.Intent.TargetSpeedMps);
+        Fields["intent.speedMps"] = Dbl(Session.Intent.AskedPaceMps);
         Fields["intent.gradePct"] = Dbl(Session.Intent.gradePct);
         Fields["intent.packKg"] = Dbl(Session.Intent.PackKg);
         Fields["intent.carryOn"] = Session.Intent.CarryOn ? "true" : "false";
@@ -55,7 +55,7 @@ public static class Snapshots
         var Clock = new WorldClock(HourOfDay.Hours(Dbl(Fields["clock.hours"])));
         var Intent = new BenchIntent
         {
-            TargetSpeedMps = Dbl(Fields["intent.speedMps"]),
+            AskedPaceMps = Dbl(Fields["intent.speedMps"]),
             gradePct = Dbl(Fields["intent.gradePct"]),
             PackKg = Dbl(Fields["intent.packKg"]),
             CarryOn = Fields["intent.carryOn"] == "true",

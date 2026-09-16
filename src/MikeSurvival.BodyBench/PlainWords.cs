@@ -19,7 +19,7 @@ public static class PlainWords
     /// past the exhaustion threshold, a held pace cap) override the graded
     /// feel: they are now-states, not cumulative ones. The composition is the
     /// body's own felt query; the diary renders it. This is the tiredness
-    /// half of the report; <see cref="Force"/> is the force half.</summary>
+    /// half of the report; <see cref="Capability"/> is the force half.</summary>
     public static string Legs(BodyState bodyState)
         => new Body(bodyState).GetStatus().LegsFelt;
 
@@ -38,13 +38,13 @@ public static class PlainWords
                 bodyState.GlycogenStorePct.Value >= 95.0),
             FeltProse.SeedOf(
                 bodyState.AboveLimitDrainWattsOf(GroupKind.Legs),
-                bodyState.ReserveLegsPct, bodyState.StrengthLegsPct,
+                bodyState.ReserveLegsPct, bodyState.StrengthLevelLegsPct,
                 bodyState.EimdPct));
 
     /// <summary>The force half of the report: what the body can still lift, what
     /// its strength refuses, and which parts are failing. Strength loss and
     /// reserve tiredness are different states, and the diary has to show both.</summary>
-    public static string Force(BodyState bodyState) => bodyState.CapabilityReport();
+    public static string Capability(BodyState bodyState) => bodyState.CapabilityReport();
 
     /// <summary>The damage band the diary names, cut where the body's own felt
     /// bands cut it: one body is one severity in the diary and on the screen.</summary>

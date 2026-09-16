@@ -36,8 +36,8 @@ public class CarryCapTests
         // below the asked pace, without stopping it.
         var bodyState = new BodyState
         {
-            StrengthLegsPct = StrengthPct.Pct(49.0),
-            StrengthArmsPct = StrengthPct.Pct(97.0),
+            StrengthLevelLegsPct = StrengthPct.Pct(49.0),
+            StrengthLevelArmsPct = StrengthPct.Pct(97.0),
             StrengthTrunkPct = StrengthPct.Pct(85.0),
             GlycogenStorePct = GlycogenPct.Pct(34.0),
             ReserveLegsPct = ReserveTankPct.Pct(34.0),
@@ -80,8 +80,8 @@ public class CarryCapTests
         // on a fresh body credit the ask in full.
         var failing = new BodyState
         {
-            StrengthLegsPct = StrengthPct.Pct(49.0),
-            StrengthArmsPct = StrengthPct.Pct(97.0),
+            StrengthLevelLegsPct = StrengthPct.Pct(49.0),
+            StrengthLevelArmsPct = StrengthPct.Pct(97.0),
             StrengthTrunkPct = StrengthPct.Pct(85.0),
             GlycogenStorePct = GlycogenPct.Pct(34.0),
             ReserveLegsPct = ReserveTankPct.Pct(34.0),
@@ -130,8 +130,8 @@ public class CarryCapTests
             >= 1.1);
         var weakGrip = new BodyState
         {
-            StrengthLegsPct = StrengthPct.Pct(100.0),
-            StrengthArmsPct = StrengthPct.Pct(46.0),
+            StrengthLevelLegsPct = StrengthPct.Pct(100.0),
+            StrengthLevelArmsPct = StrengthPct.Pct(46.0),
             StrengthTrunkPct = StrengthPct.Pct(100.0),
         };
         Assert.True(weakGrip.CanPerformAct(ActKind.OneHandCarry),

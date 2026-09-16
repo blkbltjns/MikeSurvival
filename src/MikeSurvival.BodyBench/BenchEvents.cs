@@ -36,7 +36,7 @@ public static class BenchEvents
     /// state before the tick, the pace that tick credited, and whether the
     /// pace was held below the pace asked for.</summary>
     public static List<BenchEvent> Derive(BodyState Prev, BodyState Body,
-        double PrevCreditedKmh, double CreditedSpeedKmh,
+        double PrevCreditedKmh, double CreditedPaceKmh,
         double AskedSpeedKmh, bool WasPaceHeld, bool MovingInput)
     {
         var Events = new List<BenchEvent>();
@@ -80,7 +80,7 @@ public static class BenchEvents
         {
             Events.Add(new BenchEvent("",
                 $"out of fuel — glycogen at the {Energy.OutOfFuelFloorPct.Value:0}% bonk " +
-                $"floor; the pace shuffles to {CreditedSpeedKmh:0.0} km/h."));
+                $"floor; the pace shuffles to {CreditedPaceKmh:0.0} km/h."));
         }
 
         // The cross-group penalty: a drained source arms it; report the
@@ -122,12 +122,12 @@ public static class BenchEvents
         // The pace held below the pace asked for: on the tick the hold begins
         // and again each whole km/h it falls past.
         bool HeldNow = AskedSpeedKmh > 0.01
-            && CreditedSpeedKmh < AskedSpeedKmh - 0.01;
+            && CreditedPaceKmh < AskedSpeedKmh - 0.01;
         if (HeldNow && (!WasPaceHeld
-            || (int)CreditedSpeedKmh != (int)PrevCreditedKmh))
+            || (int)CreditedPaceKmh != (int)PrevCreditedKmh))
         {
             Events.Add(new BenchEvent("",
-                $"pace held to {CreditedSpeedKmh:0.0} km/h — the cap keeps it " +
+                $"pace held to {CreditedPaceKmh:0.0} km/h — the cap keeps it " +
                 "there."));
         }
 

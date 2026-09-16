@@ -257,7 +257,7 @@ public class SplitBodyTests
     public void WeakGroupTriggersTheSamePenalty()
     {
         // The trigger is a tank at 2% or a strength at 10.
-        var weak = new BodyState { StrengthLegsPct = StrengthPct.Pct(9.0) };
+        var weak = new BodyState { StrengthLevelLegsPct = StrengthPct.Pct(9.0) };
         Assert.Equal(0.38, weak.CouplingPenaltyFraction(GroupKind.Arms).Value, 6);
     }
 
@@ -397,7 +397,7 @@ public class SplitBodyTests
         Assert.InRange(usable, 60.0 * (1.0 - 0.38) - 0.01,
             60.0 * (1.0 - 0.38) + 0.01);
         Assert.Equal(60.0, bodyState.ReserveArmsPct.Value, 6);
-        Assert.Equal(100.0, bodyState.StrengthArmsPct.Value, 6);
+        Assert.Equal(100.0, bodyState.StrengthLevelArmsPct.Value, 6);
     }
 
     // --- the jump now draws on the legs' tank

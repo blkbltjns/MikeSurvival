@@ -100,10 +100,10 @@ public class ParserTests
     [Fact]
     public void InspectAndSessionVerbsParse()
     {
-        Assert.Equal(6.5, ((CanQuery.MarchAtKmh)
+        Assert.Equal(6.5, ((CouldQuery.MarchAtKmh)
             ((SimCommand.Can)Parsed("can march 6.5")).Query).Kmh, 9);
-        Assert.IsType<CanQuery.Carry>(((SimCommand.Can)Parsed("can carry")).Query);
-        Assert.IsType<CanQuery.Jump>(((SimCommand.Can)Parsed("can jump")).Query);
+        Assert.IsType<CouldQuery.Carry>(((SimCommand.Can)Parsed("can carry")).Query);
+        Assert.IsType<CouldQuery.Jump>(((SimCommand.Can)Parsed("can jump")).Query);
         Assert.Equal(10, ((SimCommand.Log)Parsed("log 10")).Count);
         Assert.Null(((SimCommand.Log)Parsed("log")).Count);
         Assert.Equal((ExportKind.Timeline, "bench-smoke"),

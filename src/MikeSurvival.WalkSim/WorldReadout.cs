@@ -26,10 +26,10 @@ public sealed class WorldReadout
     public string Doing { get; private set; } = "";
 
     /// <summary>The pace the body was credited, in km/h.</summary>
-    public double SpeedKph { get; private set; }
+    public double CreditedPaceKmh { get; private set; }
 
     /// <summary>The pace the activity asked for, before the caps.</summary>
-    public double TargetSpeedMps { get; private set; }
+    public double AskedPaceMps { get; private set; }
 
     /// <summary>The grade the body was billed — the ground at the billed
     /// position, signed for the direction of travel.</summary>
@@ -118,8 +118,8 @@ public sealed class WorldReadout
         {
             ClockTime = LabelHours(world.HourOfDay),
             Doing = world.CurrentActivity.Describe(),
-            SpeedKph = world.CreditedSpeedMps.Value * 3.6,
-            TargetSpeedMps = world.CurrentActivity.AskedPaceMps.Value,
+            CreditedPaceKmh = world.CreditedSpeedMps.Value * 3.6,
+            AskedPaceMps = world.CurrentActivity.AskedPaceMps.Value,
             BilledGradePct = world.Route.GradeFacing(
                 world.State.PositionMeters, Direction).Value,
             LiveGradePct = world.Route.GradeFacing(Position, Direction).Value,
@@ -144,7 +144,7 @@ public sealed class WorldReadout
             TrunkPct = Body.ReserveBackPct.Value,
             TrunkWatts = Watts[2].Value,
             TrunkLineWatts = Energy.GroupLimitWatts[GroupKind.Back].Value,
-            LegsStrengthPct = Body.StrengthLegsPct.Value,
+            LegsStrengthPct = Body.StrengthLevelLegsPct.Value,
             CappedCount = Capped,
             Carrying = HandCarryKg.Value > 1e-6,
         };

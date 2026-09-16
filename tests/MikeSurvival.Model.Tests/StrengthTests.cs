@@ -140,7 +140,7 @@ public class StrengthTests
         // the slow pool is what survives when the dose overshoots.
         var bodyState = new BodyState();
         bodyState.Legs.ApplyStrengthLoss(PctPoints.Points(400.0));
-        Assert.Equal(0.0, bodyState.StrengthLegsPct.Value, 6);
+        Assert.Equal(0.0, bodyState.StrengthLevelLegsPct.Value, 6);
 
         double fast = bodyState.StrengthPoolPctOf(GroupKind.Legs,
             StrengthPool.Fast).Value;
@@ -188,7 +188,7 @@ public class StrengthTests
     public void TheEnduranceClockComparesDemandWithCurrentCapacity()
     {
         // A demand of 50 on a group at 50% strength is a maximal hold.
-        var bodyState = new BodyState { StrengthLegsPct = StrengthPct.Pct(50.0) };
+        var bodyState = new BodyState { StrengthLevelLegsPct = StrengthPct.Pct(50.0) };
         double seconds = MuscleGroup.EnduranceSecFor(bodyState, GroupKind.Legs,
             DemandPct.Pct(50.0)).Value;
         Assert.True(seconds < 60.0);
@@ -225,14 +225,14 @@ public class StrengthTests
 
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(), 600.0);
-        Assert.InRange(100.0 - bodyState.StrengthArmsPct.Value, 39.3, 39.4);
+        Assert.InRange(100.0 - bodyState.StrengthLevelArmsPct.Value, 39.3, 39.4);
 
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(), 3000.0);
-        Assert.InRange(100.0 - bodyState.StrengthArmsPct.Value, 27.9, 28.1);
+        Assert.InRange(100.0 - bodyState.StrengthLevelArmsPct.Value, 27.9, 28.1);
 
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(),
             23 * 3600.0);
-        Assert.InRange(100.0 - bodyState.StrengthArmsPct.Value, 14.4, 14.6);
+        Assert.InRange(100.0 - bodyState.StrengthLevelArmsPct.Value, 14.4, 14.6);
     }
 
     [Fact]
@@ -272,14 +272,14 @@ public class StrengthTests
                     Demand.Billed(ActKind.LoadedCarriage, GroupKind.Back)),
             }, 4 * 3600.0);
 
-        double legsLost = 100.0 - bodyState.StrengthLegsPct.Value;
+        double legsLost = 100.0 - bodyState.StrengthLevelLegsPct.Value;
         double trunkLost = 100.0 - bodyState.StrengthTrunkPct.Value;
         Assert.True(legsLost > 20.0,
             $"Four hours of marching left the legs at {legsLost:0.0} points lost.");
         Assert.True(trunkLost > 4.0,
             $"Four hours of carrying a pack left the trunk at {trunkLost:0.0} lost.");
         // The arms carried nothing and should be untouched.
-        Assert.Equal(0.0, 100.0 - bodyState.StrengthArmsPct.Value, 3);
+        Assert.Equal(0.0, 100.0 - bodyState.StrengthLevelArmsPct.Value, 3);
     }
 
     [Fact]
@@ -294,21 +294,21 @@ public class StrengthTests
         ScenarioRunner.Run(bodyState, worldClock,
             (secElapsed, clock) => new SimInputs { DemandPct = DemandPct.Pct(20.0) },
             2 * 3600.0);
-        Assert.InRange(100.0 - bodyState.StrengthLegsPct.Value,
+        Assert.InRange(100.0 - bodyState.StrengthLevelLegsPct.Value,
             13.0 - 11.0, 13.0 + 10.0);
-        Assert.InRange(100.0 - bodyState.StrengthLegsPct.Value, 13.0, 16.0);
+        Assert.InRange(100.0 - bodyState.StrengthLevelLegsPct.Value, 13.0, 16.0);
 
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(), 22 * 3600.0);
-        Assert.InRange(100.0 - bodyState.StrengthLegsPct.Value,
+        Assert.InRange(100.0 - bodyState.StrengthLevelLegsPct.Value,
             10.0 - 11.0, 10.0 + 11.0);
-        Assert.InRange(100.0 - bodyState.StrengthLegsPct.Value, 8.0, 9.5);
+        Assert.InRange(100.0 - bodyState.StrengthLevelLegsPct.Value, 8.0, 9.5);
 
         // Two days on, a small residual is left — 2.7 points, against the doc's
         // "cleared by 48-72 h" — and it is still shrinking.
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(), 48 * 3600.0);
-        Assert.InRange(100.0 - bodyState.StrengthLegsPct.Value, 2.0, 3.0);
+        Assert.InRange(100.0 - bodyState.StrengthLevelLegsPct.Value, 2.0, 3.0);
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(), 24 * 3600.0);
-        Assert.InRange(100.0 - bodyState.StrengthLegsPct.Value, 0.0, 2.0);
+        Assert.InRange(100.0 - bodyState.StrengthLevelLegsPct.Value, 0.0, 2.0);
     }
 
     [Fact]
@@ -326,7 +326,7 @@ public class StrengthTests
             {
                 DemandPerGroupPct = (demand, DemandPct.Pct(0.0), DemandPct.Pct(0.0)),
             }, 21 * 3600.0);
-        Assert.InRange(100.0 - bodyState.StrengthLegsPct.Value, 9.0, 11.0);
+        Assert.InRange(100.0 - bodyState.StrengthLevelLegsPct.Value, 9.0, 11.0);
     }
 
     [Fact]
@@ -335,9 +335,9 @@ public class StrengthTests
         var bodyState = new BodyState();
         bodyState.Legs.ApplyStrengthLoss(PctPoints.Points(40.0),
             DemandPct: DemandPct.Pct(100.0));
-        double before = bodyState.StrengthLegsPct.Value;
+        double before = bodyState.StrengthLevelLegsPct.Value;
         var restored = BodyState.FromDictionary(bodyState.ToDictionary());
-        Assert.Equal(before, restored.StrengthLegsPct.Value, 6);
+        Assert.Equal(before, restored.StrengthLevelLegsPct.Value, 6);
     }
 
     [Fact]
@@ -392,13 +392,13 @@ public class StrengthTests
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(),
             48 * 3600.0);
-        Assert.InRange(100.0 - bodyState.StrengthLegsPct.Value, 1.5, 4.0);
+        Assert.InRange(100.0 - bodyState.StrengthLevelLegsPct.Value, 1.5, 4.0);
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(),
             24 * 3600.0);
-        Assert.InRange(100.0 - bodyState.StrengthLegsPct.Value, 0.0, 2.0);
+        Assert.InRange(100.0 - bodyState.StrengthLevelLegsPct.Value, 0.0, 2.0);
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(),
             72 * 3600.0);
-        Assert.InRange(100.0 - bodyState.StrengthLegsPct.Value, 0.0, 1.0);
+        Assert.InRange(100.0 - bodyState.StrengthLevelLegsPct.Value, 0.0, 1.0);
     }
 
     // --- strength feeds the line
@@ -407,7 +407,7 @@ public class StrengthTests
     public void TheLineScalesWithStrength()
     {
         var fresh = new BodyState();
-        var weak = new BodyState { StrengthLegsPct = StrengthPct.Pct(50.0) };
+        var weak = new BodyState { StrengthLevelLegsPct = StrengthPct.Pct(50.0) };
         double freshLine = fresh.GroupLimitWattsNow(GroupKind.Legs, HourOfDay.Hours(12.0)).Value;
         double weakLine = weak.GroupLimitWattsNow(GroupKind.Legs, HourOfDay.Hours(12.0)).Value;
         Assert.Equal(freshLine * 0.5, weakLine, 6);

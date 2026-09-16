@@ -120,7 +120,7 @@ public class ActTests
                     Demand.Billed(ActKind.OneHandCarry, GroupKind.Arms),
                     DemandPct.Pct(0.0)),
             }, 45 * 60.0);
-        double lost = 100.0 - bodyState.StrengthArmsPct.Value;
+        double lost = 100.0 - bodyState.StrengthLevelArmsPct.Value;
         Assert.InRange(lost, 3.0, 9.0);
         Assert.True(bodyState.CanPerformAct(ActKind.OneHandCarry));
     }
@@ -132,7 +132,7 @@ public class ActTests
     {
         // A one-hand carry of 20 kg demands 45% of the arms' fresh max. At 40%
         // strength that is above what the arms can produce, so it is refused.
-        var bodyState = new BodyState { StrengthArmsPct = StrengthPct.Pct(40.0) };
+        var bodyState = new BodyState { StrengthLevelArmsPct = StrengthPct.Pct(40.0) };
         Assert.False(bodyState.CanPerformAct(ActKind.OneHandCarry));
         Assert.True(bodyState.IsRefusedForForce(ActKind.OneHandCarry));
     }
@@ -150,7 +150,7 @@ public class ActTests
     {
         // Level walking demands 5%, below the 12% floor, so it never needs a
         // force check however weak the legs are: the metabolic cap paces it.
-        var exhausted = new BodyState { StrengthLegsPct = StrengthPct.Pct(1.0) };
+        var exhausted = new BodyState { StrengthLevelLegsPct = StrengthPct.Pct(1.0) };
         Assert.True(exhausted.CanPerformAct(ActKind.Walk));
         Assert.False(exhausted.IsRefusedForForce(ActKind.Walk));
     }
@@ -159,11 +159,11 @@ public class ActTests
     public void RefusalReadsTheGroupThatCarriesTheAct()
     {
         // Weak legs do not stop a cart push, and weak arms do not stop a march.
-        var weakLegs = new BodyState { StrengthLegsPct = StrengthPct.Pct(5.0) };
+        var weakLegs = new BodyState { StrengthLevelLegsPct = StrengthPct.Pct(5.0) };
         Assert.True(weakLegs.CanPerformAct(ActKind.PullCart));
         Assert.False(weakLegs.CanPerformAct(ActKind.LoadedMarch));
 
-        var weakArms = new BodyState { StrengthArmsPct = StrengthPct.Pct(5.0) };
+        var weakArms = new BodyState { StrengthLevelArmsPct = StrengthPct.Pct(5.0) };
         Assert.True(weakArms.CanPerformAct(ActKind.LoadedMarch));
         Assert.False(weakArms.CanPerformAct(ActKind.PullCart));
     }
@@ -175,12 +175,12 @@ public class ActTests
         // demands 45% of the arms' fresh max; at 55% strength the arms could pay
         // it, but with both other groups drained the coupling takes 49.4% of
         // what they have, leaving 27.8% — so the carry is refused.
-        var alone = new BodyState { StrengthArmsPct = StrengthPct.Pct(55.0) };
+        var alone = new BodyState { StrengthLevelArmsPct = StrengthPct.Pct(55.0) };
         Assert.True(alone.CanPerformAct(ActKind.OneHandCarry));
 
         var coupled = new BodyState
         {
-            StrengthArmsPct = StrengthPct.Pct(55.0),
+            StrengthLevelArmsPct = StrengthPct.Pct(55.0),
             ReserveLegsPct = ReserveTankPct.Pct(1.5),
             ReserveBackPct = ReserveTankPct.Pct(1.5),
         };
@@ -196,7 +196,7 @@ public class ActTests
         // A one-hand carry costs 45% of arm max at 20 kg, so the mass a group can
         // hold scales with what it has left.
         var fresh = new BodyState();
-        var half = new BodyState { StrengthArmsPct = StrengthPct.Pct(50.0) };
+        var half = new BodyState { StrengthLevelArmsPct = StrengthPct.Pct(50.0) };
         LoadKg freshKg = fresh.HeaviestOneHandCarryKg;
         LoadKg halfKg = half.HeaviestOneHandCarryKg;
         Assert.InRange(freshKg.Value, 20.0 * 100.0 / 45.0 - 0.1,
@@ -214,9 +214,9 @@ public class ActTests
         // and trunk, emptied here, read their worst band's words.
         var bodyState = new BodyState
         {
-            StrengthArmsPct = StrengthPct.Pct(25.0),
+            StrengthLevelArmsPct = StrengthPct.Pct(25.0),
             StrengthTrunkPct = StrengthPct.Pct(30.0),
-            StrengthLegsPct = StrengthPct.Pct(90.0),
+            StrengthLevelLegsPct = StrengthPct.Pct(90.0),
         };
         string arms = bodyState.FeltLineOf(GroupKind.Arms);
         string trunk = bodyState.FeltLineOf(GroupKind.Back);
@@ -240,9 +240,9 @@ public class ActTests
 
         var weakened = new BodyState
         {
-            StrengthArmsPct = StrengthPct.Pct(30.0),
+            StrengthLevelArmsPct = StrengthPct.Pct(30.0),
             StrengthTrunkPct = StrengthPct.Pct(40.0),
-            StrengthLegsPct = StrengthPct.Pct(95.0),
+            StrengthLevelLegsPct = StrengthPct.Pct(95.0),
         };
         string weakLine = weakened.CapabilityReport();
         Assert.Contains("refused", weakLine);
@@ -256,7 +256,7 @@ public class ActTests
         // With arms at 30%, a 20 kg one-hand carry (45% of fresh max) is refused
         // while level walking and a march stay available; the report should say
         // what is heaviest and what is out.
-        var bodyState = new BodyState { StrengthArmsPct = StrengthPct.Pct(30.0) };
+        var bodyState = new BodyState { StrengthLevelArmsPct = StrengthPct.Pct(30.0) };
         Assert.True(bodyState.CanPerformAct(ActKind.LoadedMarch));
         Assert.False(bodyState.CanPerformAct(ActKind.OneHandCarry));
         string line = bodyState.CapabilityReport();

@@ -7,7 +7,7 @@ namespace MikeSurvival.Godot;
 /// swinging half a cycle apart, the free arm swinging against them, and the
 /// 20 kg can at the hand while it is carried. Main drives the cycle from the
 /// distance the body actually moved: <see cref="WalkPhase"/> advances with
-/// travel and <see cref="WalkAmp"/> eases toward 1 while moving and 0 while
+/// travel and <see cref="WalkSwingAmount"/> eases toward 1 while moving and 0 while
 /// standing, so a standing survivor stands still.</summary>
 public partial class PlayerFigure : Node2D
 {
@@ -44,16 +44,16 @@ public partial class PlayerFigure : Node2D
 
     /// <summary>How much of the cycle shows: 1 while walking, easing to 0
     /// while standing.</summary>
-    public float WalkAmp { get; set; } = 0.0f;
+    public float WalkSwingAmount { get; set; } = 0.0f;
 
     public override void _Draw()
     {
         float face = Facing >= 0.0 ? 1.0f : -1.0f;
-        float legSwing = MaxLegSwingRad * WalkAmp;
-        float armSwing = MaxArmSwingRad * WalkAmp;
+        float legSwing = MaxLegSwingRad * WalkSwingAmount;
+        float armSwing = MaxArmSwingRad * WalkSwingAmount;
         // The body is highest at the stride's passing position, when the
         // swinging leg passes the planted one.
-        float bob = -BobPx * WalkAmp * MathF.Abs(MathF.Cos(WalkPhase));
+        float bob = -BobPx * WalkSwingAmount * MathF.Abs(MathF.Cos(WalkPhase));
 
         // Far side first, so the near side reads over it.
         DrawLeg(WalkPhase + MathF.PI, legSwing, bob, true);

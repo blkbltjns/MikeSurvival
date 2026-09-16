@@ -45,12 +45,12 @@ public class WorldReadoutTests
         Assert.Equal(world.PositionMeters.Value, readout.PositionMeters, 6);
         Assert.Equal(world.ElevationMeters.Value, readout.ElevationMeters, 6);
         Assert.Equal(world.SurfaceName, readout.SurfaceName);
-        Assert.Equal(world.CreditedSpeedMps.Value * 3.6, readout.SpeedKph, 6);
+        Assert.Equal(world.CreditedSpeedMps.Value * 3.6, readout.CreditedPaceKmh, 6);
         Assert.Equal(world.HourOfDay.Value, ParseClock(readout.ClockTime), 6);
         Assert.Equal(world.Body.State.GlycogenStorePct.Value,
             readout.GlycogenPct, 6);
         Assert.Equal(world.Body.State.ReserveLegsPct.Value, readout.LegsPct, 6);
-        Assert.Equal(world.Body.State.StrengthLegsPct.Value,
+        Assert.Equal(world.Body.State.StrengthLevelLegsPct.Value,
             readout.LegsStrengthPct, 6);
         Assert.Equal(world.CurrentActivity.Describe(), readout.Doing);
         Assert.Equal(world.RefusalReason, readout.RefusalReason);

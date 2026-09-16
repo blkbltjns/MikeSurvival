@@ -128,7 +128,7 @@ public class SnapshotTests
         Assert.Equal(100.0, Executor.Session.Body.GlycogenStorePct.Value, 9);
         Assert.Equal(0.0, Executor.Session.Body.EimdPct.Value, 9);
         Assert.Equal(100.0, Executor.Session.Body.ReserveLegsPct.Value, 9);
-        Assert.Equal(100.0, Executor.Session.Body.StrengthLegsPct.Value, 9);
+        Assert.Equal(100.0, Executor.Session.Body.StrengthLevelLegsPct.Value, 9);
         Assert.Equal(6.0, Executor.Session.Clock.HourOfDay.Value, 9);
         Assert.Equal(0.0, Executor.Session.DistanceKmTotal, 9);
         Assert.Equal(0.0, Executor.Session.ElapsedHours, 9);

@@ -141,17 +141,17 @@ public sealed class Executor
 
     private Report CmdStand()
     {
-        Session.Intent.TargetSpeedMps = 0.0;
+        Session.Intent.AskedPaceMps = 0.0;
         return new Report { Lines = { "standing." } };
     }
 
     private Report CmdWalk(SimCommand.Walk W)
     {
-        Session.Intent.TargetSpeedMps = W.Kmh / 3.6;
+        Session.Intent.AskedPaceMps = W.Kmh / 3.6;
         Session.Intent.MarchingAct = false;
         return new Report
         {
-            Lines = { Formatted($"walking {W.Kmh:0.#} km/h.") },
+            Lines = { $"walking {W.Kmh:0.#} km/h." },
         };
     }
 
@@ -168,24 +168,24 @@ public sealed class Executor
             return Err("the loaded march is refused for force — the legs " +
                 $"are at {Session.Body.StrengthPctOf(GroupKind.Legs).Value:0}%, " +
                 $"it asks {Demand.Of(ActKind.LoadedMarch, GroupKind.Legs).Value:0}.");
-        Intent.TargetSpeedMps = M.Kmh / 3.6;
+        Intent.AskedPaceMps = M.Kmh / 3.6;
         Intent.MarchingAct = true;
         return new Report
         {
-            Lines = { Formatted($"marching {M.Kmh:0.#} km/h under " +
-                $"{Intent.PackKg:0} kg.") },
+            Lines = { $"marching {M.Kmh:0.#} km/h under " +
+                $"{Intent.PackKg:0} kg." },
         };
     }
 
     private Report CmdPace(SimCommand.Pace P)
     {
-        Session.Intent.TargetSpeedMps = P.Kmh / 3.6;
+        Session.Intent.AskedPaceMps = P.Kmh / 3.6;
         if (Session.Intent.MarchingAct && Session.Intent.PackKg <= 0.0)
             Session.Intent.MarchingAct = false;
         return new Report
         {
-            Lines = { Formatted($"pace {P.Kmh:0.#} km/h — " +
-                $"{Session.Intent.DoingLabel}.") },
+            Lines = { $"pace {P.Kmh:0.#} km/h — " +
+                $"{Session.Intent.DoingLabel}." },
         };
     }
 
@@ -197,13 +197,13 @@ public sealed class Executor
         Intent.PackKg = Pk.Kg;
         if (Pk.Kg <= 0.0)
         {
-            if (Intent.MarchingAct && Intent.TargetSpeedMps > 0.0)
+            if (Intent.MarchingAct && Intent.AskedPaceMps > 0.0)
                 Intent.MarchingAct = false;
             return new Report { Lines = { "pack down." } };
         }
         return new Report
         {
-            Lines = { Formatted($"pack on — {Pk.Kg:0.#} kg.") },
+            Lines = { $"pack on — {Pk.Kg:0.#} kg." },
         };
     }
 
@@ -218,11 +218,11 @@ public sealed class Executor
                 return Err("the can goes in one hand — put the pack down " +
                     "first: \"pack 0\".");
             if (Session.Body.IsRefusedForForce(ActKind.OneHandCarry))
-                return Err(Formatted(
+                return Err(
                     $"the 20 kg carry — grip at " +
                     $"{Session.Body.StrengthPctOf(GroupKind.Arms).Value:0}, it " +
                     $"asks {Demand.Of(ActKind.OneHandCarry, GroupKind.Arms).Value:0} " +
-                    "— refused for force."));
+                    "— refused for force.");
             Intent.CarryOn = true;
             return new Report
             {
@@ -241,9 +241,9 @@ public sealed class Executor
         Session.Intent.gradePct = G.Pct;
         return new Report
         {
-            Lines = { Formatted(G.Pct == 0.0 ? "flat ground."
+            Lines = { G.Pct == 0.0 ? "flat ground."
                 : G.Pct > 0.0 ? $"grade up {G.Pct:0.#}%."
-                : $"grade down {Math.Abs(G.Pct):0.#}%.") },
+                : $"grade down {Math.Abs(G.Pct):0.#}%." },
         };
     }
 
@@ -256,9 +256,9 @@ public sealed class Executor
                     SpeedMps.Create(Meter.Create(6.0), Second.Create(1.0)));
         return new Report
         {
-            Lines = { Formatted(
+            Lines = { 
                 $"terrain {T.Name} — cost ×{SurfaceTerrainFrac:0.00}, " +
-                $"pace capped at {MaxSpeedMps.Value * 3.6:0} km/h.") },
+                $"pace capped at {MaxSpeedMps.Value * 3.6:0} km/h." },
         };
     }
 
@@ -287,15 +287,15 @@ public sealed class Executor
             _ => 0.0,
         };
         if (Hours < 1e-9)
-            return Err(Formatted(
+            return Err(
                 $"it is {PlainWords.LabelHours(Session.Clock.HourOfDay)} — " +
                 "sleeping until then would sleep zero. Give a duration, " +
-                "like sleep 8h."));
+                "like sleep 8h.");
         AdvanceResult Advanced = Session.Advance(Hours, Asleep: true);
         var Report = new Report { Lines = Advanced.Lines };
-        Report.Lines.Add(Formatted(
+        Report.Lines.Add(
             $"slept {Hours:0.#} h to " +
-            $"{PlainWords.LabelHours(Session.Clock.HourOfDay)}."));
+            $"{PlainWords.LabelHours(Session.Clock.HourOfDay)}.");
         return Report;
     }
 
@@ -318,11 +318,10 @@ public sealed class Executor
         Session.Clock.HourOfDay = HourOfDay.Hours(C.HourOfDay);
         return new Report
         {
-            Lines = { Formatted(
-                $"Clock set to {PlainWords.LabelHours(HourOfDay.Hours(C.HourOfDay))}. The " +
+            Lines = { $"Clock set to {PlainWords.LabelHours(HourOfDay.Hours(C.HourOfDay))}. The " +
                 "body's state is whatever its history made it — moving the " +
                 "clock does not restore anything; it only changes the hour " +
-                "(and the circadian phase).") },
+                "(and the circadian phase)." },
         };
     }
 
@@ -330,10 +329,10 @@ public sealed class Executor
     {
         AdvanceResult Advanced = Session.Advance(F.Hours, Asleep: false);
         var Report = new Report { Lines = Advanced.Lines };
-        Report.Lines.Add(Formatted(
+        Report.Lines.Add(
             $"advanced {SpanText(F.Hours)} to " +
             $"{PlainWords.LabelHours(Session.Clock.HourOfDay)} — " +
-            $"{Advanced.DistanceKm:0.00} km."));
+            $"{Advanced.DistanceKm:0.00} km.");
         return Report;
     }
 
@@ -342,10 +341,10 @@ public sealed class Executor
         double Hours = S.Count * Session.TickSec / 3600.0;
         AdvanceResult Advanced = Session.Advance(Hours, Asleep: false);
         var Report = new Report { Lines = Advanced.Lines };
-        Report.Lines.Add(Formatted(
+        Report.Lines.Add(
             $"{S.Count} tick{(S.Count == 1 ? "" : "s")} to " +
             $"{PlainWords.LabelHours(Session.Clock.HourOfDay)} — " +
-            $"{Advanced.DistanceKm:0.00} km."));
+            $"{Advanced.DistanceKm:0.00} km.");
         return Report;
     }
 
@@ -354,9 +353,9 @@ public sealed class Executor
         Session.TickSec = T.Seconds;
         return new Report
         {
-            Lines = { Formatted(T.Seconds == 1
+            Lines = { T.Seconds == 1
                 ? "tick set: one world-clock second per step — the diaries' convention."
-                : "tick set: one world-clock minute per step — the timeline's convention.") },
+                : "tick set: one world-clock minute per step — the timeline's convention." },
         };
     }
 
@@ -369,14 +368,14 @@ public sealed class Executor
             Session.Body.ReservePctOf(ToModelGroup(Group), ReserveTankPct.Pct(S.Pct));
             return new Report
             {
-                Lines = { Formatted($"{GroupName(Group)}' tank set to " +
-                    $"{S.Pct:0.#}%.") },
+                Lines = { $"{GroupName(Group)}' tank set to " +
+                    $"{S.Pct:0.#}%." },
             };
         }
         Session.Body.SetReserveAllPct(ReserveTankPct.Pct(S.Pct));
         return new Report
         {
-            Lines = { Formatted($"all three tanks set to {S.Pct:0.#}%.") },
+            Lines = { $"all three tanks set to {S.Pct:0.#}%." },
         };
     }
 
@@ -385,7 +384,7 @@ public sealed class Executor
         Session.Body.GlycogenStorePct = GlycogenPct.Pct(G.Pct);
         return new Report
         {
-            Lines = { Formatted($"glycogen set to {G.Pct:0.#}%.") },
+            Lines = { $"glycogen set to {G.Pct:0.#}%." },
         };
     }
 
@@ -394,9 +393,9 @@ public sealed class Executor
         Session.Body.EimdPct = EimdPct.Pct(E.Pct);
         return new Report
         {
-            Lines = { Formatted(E.Pct == 0.0
+            Lines = { E.Pct == 0.0
                 ? "damage healed — eimd 0%."
-                : $"eimd set to {E.Pct:0.#}%.") },
+                : $"eimd set to {E.Pct:0.#}%." },
         };
     }
 
@@ -405,8 +404,8 @@ public sealed class Executor
         Session.Body.StrengthPctOf(ToModelGroup(S.Group), StrengthPct.Pct(S.Pct));
         return new Report
         {
-            Lines = { Formatted($"{GroupName(S.Group)}' strength set to " +
-                $"{S.Pct:0.#}%.") },
+            Lines = { $"{GroupName(S.Group)}' strength set to " +
+                $"{S.Pct:0.#}%." },
         };
     }
 
@@ -433,12 +432,12 @@ public sealed class Executor
 
     private Report CmdCan(SimCommand.Can C) => C.Query switch
     {
-        CanQuery.MarchAtKmh M => new Report
+        CouldQuery.MarchAtKmh M => new Report
         {
             Lines = { Session.CanMarchKmh(M.Kmh) },
         },
-        CanQuery.Carry => new Report { Lines = { Session.CanCarry() } },
-        CanQuery.Jump => new Report { Lines = { Session.CanJump() } },
+        CouldQuery.Carry => new Report { Lines = { Session.CanCarry() } },
+        CouldQuery.Jump => new Report { Lines = { Session.CanJump() } },
         _ => new Report { Lines = { "can what?" }, Error = true },
     };
 
@@ -449,8 +448,8 @@ public sealed class Executor
         return new Report
         {
             Lines = { W.On
-                ? Formatted($"watch on — a row every {SpanText(W.IntervalHours)} " +
-                    "of world time.")
+                ? $"watch on — a row every {SpanText(W.IntervalHours)} " +
+                    "of world time."
                 : "watch off." },
         };
     }
@@ -483,9 +482,9 @@ public sealed class Executor
         File.WriteAllText(Path, Lines.ToString());
         return new Report
         {
-            Lines = { Formatted(
+            Lines = { 
                 $"wrote the {(E.Kind == ExportKind.Timeline ? "timeline" : "diary")} " +
-                $"export to {Path}") },
+                $"export to {Path}" },
             Path = Path,
         };
     }
@@ -552,10 +551,10 @@ public sealed class Executor
         Snapshots.SaveFile(Path, Fields);
         return new Report
         {
-            Lines = { Formatted(
+            Lines = { 
                 $"snap {S.Name} taken — {Fields.Count} fields, at " +
                 $"{PlainWords.LabelHours(Session.Clock.HourOfDay)} {Session.DayLabel}. " +
-                $"Written to {Path}") },
+                $"Written to {Path}" },
             Path = Path,
         };
     }
@@ -568,10 +567,10 @@ public sealed class Executor
         Snapshots.Restore(Session, Fields);
         return new Report
         {
-            Lines = { Formatted(
+            Lines = { 
                 $"loaded {L.Name} — back at " +
                 $"{PlainWords.LabelHours(Session.Clock.HourOfDay)} " +
-                $"{Session.DayLabel}.") },
+                $"{Session.DayLabel}." },
         };
     }
 
@@ -613,9 +612,9 @@ public sealed class Executor
         _active = Name;
         return new Report
         {
-            Lines = { Formatted(
+            Lines = { 
                 $"forked {F.SnapName} into session {Name} — the clone is " +
-                "active; the session you came from is frozen at the fork.") },
+                "active; the session you came from is frozen at the fork." },
         };
     }
 
@@ -804,8 +803,8 @@ public sealed class Executor
         ScriptFile.Save(Path, $"bench script — {S.Name}", Commands);
         return new Report
         {
-            Lines = { Formatted(
-                $"saved {Commands.Count} commands to {Path}") },
+            Lines = { 
+                $"saved {Commands.Count} commands to {Path}" },
             Path = Path,
         };
     }
@@ -946,6 +945,4 @@ public sealed class Executor
         }
         return true;
     }
-
-    private static string Formatted(string Text) => Text;
 }

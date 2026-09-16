@@ -26,14 +26,14 @@ namespace MikeSurvival.BodyBench;
 public sealed class BenchIntent
 {
     /// <summary>The one-hand water can, the timeline's carry act.</summary>
-    public const double CanKg = 20.0;
+    public const double WaterCanKg = 20.0;
 
     /// <summary>The bench ladder's climb rate, in metres a second of vertical
     /// travel — the model reads anything over 0.05 as a ladder.</summary>
     public const double LadderVerticalMps = 0.5;
 
     /// <summary>The asked pace, in m/s, before the caps.</summary>
-    public double TargetSpeedMps { get; set; } = 0.0;
+    public double AskedPaceMps { get; set; } = 0.0;
 
     /// <summary>The grade of the ground, in percent, positive uphill in the
     /// direction of travel.</summary>
@@ -75,14 +75,14 @@ public sealed class BenchIntent
     public LoadKg LoadKg => CarryOn ? CanLoadKg : MikeSurvival.Model.LoadKg.From(Kilogram.Create(PackKg));
 
     /// <summary>The can's own load, the carry act's 20 kg.</summary>
-    private static readonly LoadKg CanLoadKg = MikeSurvival.Model.LoadKg.From(Kilogram.Create(CanKg));
+    private static readonly LoadKg CanLoadKg = MikeSurvival.Model.LoadKg.From(Kilogram.Create(WaterCanKg));
 
     /// <summary>The act the intent maps to, as the read models name it:
     /// asleep, fighting, climbing, and on foot the pace and the can.</summary>
     public string DoingLabel => Asleep ? "asleep"
         : FightOn ? "fighting"
         : LadderOn ? "climbing"
-        : TargetSpeedMps > 0.0
+        : AskedPaceMps > 0.0
             ? CarryOn ? "carrying"
             : MarchingAct ? "marching"
             : "walking"
@@ -106,20 +106,20 @@ public sealed class BenchIntent
     /// <summary>Walking: the asked pace and grade, the pack's mass in the
     /// locomotion cost.</summary>
     public Walk WalkAct() => new(
-        SpeedMps.Create(Meter.Create(TargetSpeedMps), Second.Create(1.0)),
+        SpeedMps.Create(Meter.Create(AskedPaceMps), Second.Create(1.0)),
         GradePct.Pct(gradePct),
         MikeSurvival.Model.LoadKg.From(Kilogram.Create(PackKg)));
 
     /// <summary>The loaded march: the asked pace and grade, the pack.</summary>
     public March MarchAct() => new(
-        SpeedMps.Create(Meter.Create(TargetSpeedMps), Second.Create(1.0)),
+        SpeedMps.Create(Meter.Create(AskedPaceMps), Second.Create(1.0)),
         GradePct.Pct(gradePct),
         MikeSurvival.Model.LoadKg.From(Kilogram.Create(PackKg)));
 
     /// <summary>The one-hand carry: the asked pace and grade, the can — at or
     /// under a zero pace, the standing hold.</summary>
     public HandCarry CarryAct() => new(
-        SpeedMps.Create(Meter.Create(Asleep ? 0.0 : TargetSpeedMps),
+        SpeedMps.Create(Meter.Create(Asleep ? 0.0 : AskedPaceMps),
             Second.Create(1.0)),
         GradePct.Pct(gradePct),
         CanLoadKg);

@@ -9,7 +9,7 @@ namespace MikeSurvival.Godot;
 /// rock or surface tick, pebbles scattered in the soil, and a distance post
 /// with a label every 100 m. Everything is anchored to its world position and
 /// laid out once, so the world's own scroll carries it past the camera.</summary>
-public partial class TerrainDeco : Node2D
+public partial class GroundProps : Node2D
 {
     private const int Seed = 1732;
 
@@ -24,14 +24,14 @@ public partial class TerrainDeco : Node2D
     private const float PebbleSpacingM = 3.5f;
 
     /// <summary>Spacing of the distance posts, in metres.</summary>
-    private const float MarkerSpacingM = 100.0f;
+    private const float PostSpacingM = 100.0f;
 
     /// <summary>Surface features keep this far from a post, in metres.</summary>
     private const float MarkerClearanceM = 4.0f;
 
     private static readonly Color GrassColor = new Color(0.30f, 0.52f, 0.24f);
     private static readonly Color RockColor = new Color(0.52f, 0.49f, 0.44f);
-    private static readonly Color TickColor = new Color(0.30f, 0.23f, 0.15f);
+    private static readonly Color MarkColor = new Color(0.30f, 0.23f, 0.15f);
     private static readonly Color PebbleColor = new Color(0.30f, 0.23f, 0.16f);
     private static readonly Color PostColor = new Color(0.35f, 0.25f, 0.16f);
     private static readonly Color PostPlateColor = new Color(0.90f, 0.87f, 0.78f);
@@ -41,11 +41,11 @@ public partial class TerrainDeco : Node2D
         = new List<(Vector2 Pos, float Angle, float Height)>();
     private readonly List<(Vector2 Pos, float HalfWidth, float Height)> _rocks
         = new List<(Vector2 Pos, float HalfWidth, float Height)>();
-    private readonly List<(Vector2 Pos, float Angle)> _ticks
+    private readonly List<(Vector2 Pos, float Angle)> _marks
         = new List<(Vector2 Pos, float Angle)>();
     private readonly List<(Vector2 Pos, float Radius)> _pebbles
         = new List<(Vector2 Pos, float Radius)>();
-    private readonly List<(float X, float SurfaceY)> _markers
+    private readonly List<(float X, float SurfaceY)> _posts
         = new List<(float X, float SurfaceY)>();
 
     /// <summary>Lays out every feature once from the ground's drawn profile,
@@ -79,7 +79,7 @@ public partial class TerrainDeco : Node2D
             }
             else
             {
-                _ticks.Add((new Vector2(x, y), angle));
+                _marks.Add((new Vector2(x, y), angle));
             }
         }
 
@@ -92,15 +92,15 @@ public partial class TerrainDeco : Node2D
                 1.5f + 2f * (float)random.NextDouble()));
         }
 
-        int markerStepM = (int)MarkerSpacingM;
-        int firstMarkerM = (int)MathF.Ceiling(firstXM / MarkerSpacingM)
+        int markerStepM = (int)PostSpacingM;
+        int firstMarkerM = (int)MathF.Ceiling(firstXM / PostSpacingM)
             * markerStepM;
         for (int metres = firstMarkerM; metres <= lastXM;
             metres += markerStepM)
         {
             float x = metres * metrePx;
             float surfaceY = SurfaceYAt(x, groundPoints);
-            _markers.Add((x, surfaceY));
+            _posts.Add((x, surfaceY));
             AddChild(MarkerLabel($"{metres} m", x, surfaceY));
         }
     }
@@ -110,10 +110,10 @@ public partial class TerrainDeco : Node2D
         foreach (var (pos, radius) in _pebbles)
             DrawCircle(pos, radius, PebbleColor);
 
-        foreach (var (pos, angle) in _ticks)
+        foreach (var (pos, angle) in _marks)
         {
             var normal = new Vector2(MathF.Sin(angle), -MathF.Cos(angle));
-            DrawLine(pos - normal * 3f, pos + normal * 5f, TickColor, 2.5f,
+            DrawLine(pos - normal * 3f, pos + normal * 5f, MarkColor, 2.5f,
                 true);
         }
 
@@ -138,7 +138,7 @@ public partial class TerrainDeco : Node2D
             }
         }
 
-        foreach (var (x, surfaceY) in _markers)
+        foreach (var (x, surfaceY) in _posts)
         {
             DrawRect(new Rect2(x - 3f, surfaceY - 80f, 6f, 80f), PostColor);
             DrawRect(new Rect2(x - 31f, surfaceY - 104f, 62f, 24f), PostColor);
@@ -165,7 +165,7 @@ public partial class TerrainDeco : Node2D
     }
 
     private static bool NearMarker(float xM)
-        => MathF.Abs(xM - MathF.Round(xM / MarkerSpacingM) * MarkerSpacingM)
+        => MathF.Abs(xM - MathF.Round(xM / PostSpacingM) * PostSpacingM)
             < MarkerClearanceM;
 
     private static float Jitter(Random random, float rangeM)

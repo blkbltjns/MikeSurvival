@@ -182,7 +182,7 @@ public class FeltTests
         var body = new Body(new BodyState
         {
             ReserveLegsPct = ReserveTankPct.Pct(30.0),
-            StrengthLegsPct = StrengthPct.Pct(90.0),
+            StrengthLevelLegsPct = StrengthPct.Pct(90.0),
         });
         Assert.Equal(0.0, body.State.AboveLimitDrainWattsOf(GroupKind.Legs).Value);
         FeltAnswer Felt = body.State.DescribeFeltOf(GroupKind.Legs);
@@ -215,7 +215,7 @@ public class FeltTests
         // and trunk read sore at zero damage however damaged the legs are.
         var legs = new BodyState
         {
-            StrengthLegsPct = StrengthPct.Pct(80.0),
+            StrengthLevelLegsPct = StrengthPct.Pct(80.0),
             EimdPct = EimdPct.Pct(5.0),
         };
         legs.Legs.WriteAboveLimitDrainWatts(PowerW.FromRaw(0.6));
@@ -229,7 +229,7 @@ public class FeltTests
 
         var arms = new BodyState
         {
-            StrengthArmsPct = StrengthPct.Pct(50.0),
+            StrengthLevelArmsPct = StrengthPct.Pct(50.0),
             EimdPct = EimdPct.Pct(40.0),
         };
         arms.Arms.WriteAboveLimitDrainWatts(PowerW.FromRaw(2.0));
@@ -499,19 +499,19 @@ public class FeltTests
         // table once graded now compose from all three components.
         Assert.Equal("legs feel fresh and strong", new BodyState
         {
-            StrengthLegsPct = StrengthPct.Pct(100.0),   // day-1 morning, 100.0%
+            StrengthLevelLegsPct = StrengthPct.Pct(100.0),   // day-1 morning, 100.0%
         }.FeltLineOf(GroupKind.Legs));
         Assert.Equal("legs feeling their day", new BodyState
         {
-            StrengthLegsPct = StrengthPct.Pct(81.7),    // day-2 morning, 81.7%
+            StrengthLevelLegsPct = StrengthPct.Pct(81.7),    // day-2 morning, 81.7%
         }.FeltLineOf(GroupKind.Legs));
         Assert.Equal("the legs drag like lead", new BodyState
         {
-            StrengthLegsPct = StrengthPct.Pct(71.4),    // day-3 morning, 71.4%
+            StrengthLevelLegsPct = StrengthPct.Pct(71.4),    // day-3 morning, 71.4%
         }.FeltLineOf(GroupKind.Legs));
         Assert.Equal("lead all through the legs", new BodyState
         {
-            StrengthLegsPct = StrengthPct.Pct(65.6),    // the morning after day 3, 65.6%
+            StrengthLevelLegsPct = StrengthPct.Pct(65.6),    // the morning after day 3, 65.6%
         }.FeltLineOf(GroupKind.Legs));
     }
 
@@ -523,14 +523,14 @@ public class FeltTests
         // own tank and strength. With the tank full the wind is
         // unremarked, so a fresh body reads the all-clear; the lower
         // strengths speak their band.
-        var arms = new BodyState { StrengthArmsPct = StrengthPct.Pct(100.0) };
+        var arms = new BodyState { StrengthLevelArmsPct = StrengthPct.Pct(100.0) };
         var trunk = new BodyState { StrengthTrunkPct = StrengthPct.Pct(80.0) };
         Assert.Equal("the grip feels fresh and strong",
             arms.FeltLineOf(GroupKind.Arms));
         Assert.Equal("the back feels heavy", trunk.FeltLineOf(GroupKind.Back));
         arms = new BodyState
         {
-            StrengthArmsPct = StrengthPct.Pct(65.0),
+            StrengthLevelArmsPct = StrengthPct.Pct(65.0),
             ReserveArmsPct = ReserveTankPct.Pct(100.0),
         };
         trunk = new BodyState
@@ -549,7 +549,7 @@ public class FeltTests
         // The vocabulary rule: the words sound like feeling, not a gauge.
         // No band word says "weak" (lost force renders as the carry figure
         // and the refusals), and none names a meter.
-        var weak = new BodyState { StrengthLegsPct = StrengthPct.Pct(25.0) };
+        var weak = new BodyState { StrengthLevelLegsPct = StrengthPct.Pct(25.0) };
         string weakLine = weak.FeltLineOf(GroupKind.Legs);
         Assert.DoesNotContain("weak", weakLine);
         Assert.DoesNotContain("percent", weakLine);
@@ -572,9 +572,9 @@ public class FeltTests
         // a middle band does not.
         var muscleEmpty = new BodyState
         {
-            StrengthArmsPct = StrengthPct.Pct(30.0),
+            StrengthLevelArmsPct = StrengthPct.Pct(30.0),
             StrengthTrunkPct = StrengthPct.Pct(40.0),
-            StrengthLegsPct = StrengthPct.Pct(95.0),
+            StrengthLevelLegsPct = StrengthPct.Pct(95.0),
         };
         string weakLine = muscleEmpty.CapabilityReport();
         Assert.Contains("grip", weakLine);
@@ -585,7 +585,7 @@ public class FeltTests
         var windMiddle = new BodyState
         {
             ReserveArmsPct = ReserveTankPct.Pct(40.0),
-            StrengthArmsPct = StrengthPct.Pct(100.0),
+            StrengthLevelArmsPct = StrengthPct.Pct(100.0),
         };
         Assert.DoesNotContain("grip", windMiddle.CapabilityReport());
     }
@@ -601,7 +601,7 @@ public class FeltTests
         var bonk = new Body(new BodyState
         {
             GlycogenStorePct = GlycogenPct.Pct(15.0),
-            StrengthLegsPct = StrengthPct.Pct(50.0),
+            StrengthLevelLegsPct = StrengthPct.Pct(50.0),
         });
         string bonkLine = bonk.GetStatus().LegsFelt;
         Assert.Contains("shuffl", bonkLine);
