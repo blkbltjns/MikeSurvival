@@ -75,7 +75,7 @@ public class WorldReadoutTests
     {
         // The same walk, with and without the 20 kg one-hand can: carrying
         // bills the carry on the arms, so the arms' share of the effort must
-        // be larger — and the legs still carry the walking.
+        // be larger, and the legs still carry the walking.
         World free = Walking(Flat(5_000.0));
         World loaded = Walking(Flat(5_000.0), 1.4, Can);
         free.Advance(Second.Create(120.0));

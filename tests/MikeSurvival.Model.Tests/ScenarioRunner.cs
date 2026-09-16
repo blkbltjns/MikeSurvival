@@ -6,7 +6,7 @@ public sealed record Sample(double ElapsedSec, double HourOfDay, Snapshot Snap,
     bool Sleeping);
 
 /// <summary>Test-value constructors: the raw literals the scenarios name,
-/// wrapped at the model's own factories — paces as a distance over one
+/// wrapped at the model's own factories: paces as a distance over one
 /// second, loads through the kilogram, durations exactly as written.</summary>
 public static class TestValues
 {
@@ -22,7 +22,7 @@ public static class TestValues
     public static WorldHours StepHours(double worldHours)
         => WorldHours.FromRaw(worldHours);
 
-    /// <summary>Performs the jump act — instantaneous, no world time — and
+    /// <summary>Performs the jump act (instantaneous, no world time) and
     /// returns the result the Perform call gave.</summary>
     public static PerformResult Jump(Body body)
         => body.Perform(new Jump(), new SimContext(), StepHours(0.0));
@@ -32,7 +32,7 @@ public static class TestValues
 /// input script and records what happened. dt is the real-seconds tick
 /// (default 0.1). A sample records the step that begins at
 /// its ElapsedSec and holds the state after that step; At(secAt) returns the
-/// sample recorded for that step — the first sample of the run at 0, one
+/// sample recorded for that step: the first sample of the run at 0, one
 /// sample later per dt, and the last recorded sample past the run's end.</summary>
 public static class ScenarioRunner
 {

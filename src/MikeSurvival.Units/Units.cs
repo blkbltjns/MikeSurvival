@@ -18,43 +18,40 @@ public sealed class BaseUnitAttribute : Attribute { }
 /// The typed-value architecture, two layers:
 ///
 /// BASE SI UNITS — Kilogram, Meter, Second. The only types whose contract
-/// accepts a raw number at a definition site: their Create factory takes the
-/// raw literal, and Create calls appear ONLY at definition sites (scenario
-/// constants) and the parse boundary (command/JSON parsing).
+/// accepts a raw number: their Create factory takes the raw literal, and
+/// Create calls appear only at definition sites (scenario constants) and
+/// the parse boundary (command/JSON parsing).
 ///
 /// QUANTITY TYPES — built from other quantities through their own unit-named
 /// factories, never from raw. Signatures, fields, and stored state carry
-/// these; a law's arithmetic composes through the types' operators, and the
-/// dimensionless figures a fitted published formula or a tau law needs travel
-/// as <see cref="Fraction"/> through a type's own door.
+/// these; a law's arithmetic composes through the types' operators, and
+/// dimensionless figures a formula needs travel as <see cref="Fraction"/>
+/// through a type's own door.
 ///
-/// The raw number inside every type is internal to this assembly, and no
-/// other assembly is a friend of it: the model composes quantities and cannot
-/// read one. Two policies hold across the file:
+/// The raw number inside every type is internal to this assembly: the
+/// model composes quantities and cannot read one. Two policies hold across
+/// the file:
 ///
 /// - Comparisons round before they decide: lengths to the micrometre, times
 ///   and percents to nine decimals. Stored values keep full precision; only
 ///   the yes/no answers absorb arithmetic dust.
-/// - Dimensionless escapes are named, one per concept — <c>Fraction()</c> on a
-///   percent, a ratio from dividing one quantity by another — so a law that
-///   feeds an exponential states which dimensionless number it means.
+/// - Dimensionless escapes are named, one per concept, so a law that feeds
+///   an exponential states which dimensionless number it means.
 /// </summary>
 
 // --- dimensionless: the one raw entry every number comes through
 
-/// <summary>A plain number: a share, a ratio, a coefficient, an exponent. It
-/// is the one place a bare number becomes a value in the type system — every
+/// <summary>A plain number: a share, a ratio, a coefficient, an exponent.
+/// The one place a bare number becomes a value in the type system — every
 /// published coefficient enters through <see cref="Of"/> — and the
-/// transcendentals live here, where the raw number already is. Arithmetic on
-/// it stays dimensionless: a Fraction cannot claim to be metres, and only a
-/// quantity's own factory turns one back into a quantity.</summary>
+/// transcendentals live here.</summary>
 [Unit]
 public readonly struct Fraction : IEquatable<Fraction>, IFormattable
 {
     internal double Value { get; }
     private Fraction(double value) => Value = value;
 
-    /// <summary>A stated number: the sanctioned raw entry.</summary>
+    /// <summary>A stated number: the raw entry point.</summary>
     public static Fraction Of(double raw) => new(System.Double.IsNaN(raw)
         ? throw new System.ArgumentOutOfRangeException(nameof(raw), "a number is not NaN.")
         : raw);
@@ -68,16 +65,16 @@ public readonly struct Fraction : IEquatable<Fraction>, IFormattable
 
     public Fraction Abs() => new(System.Math.Abs(Value));
 
-    /// <summary>e raised to this number: the curve a tau law draws.</summary>
+    /// <summary>e raised to this number.</summary>
     public Fraction Exp() => new(System.Math.Exp(Value));
 
-    /// <summary>The natural logarithm: the inversion of a tau law.</summary>
+    /// <summary>The natural logarithm.</summary>
     public Fraction Log() => new(System.Math.Log(Value));
 
-    /// <summary>This number raised to another: the fitted loss exponents.</summary>
+    /// <summary>This number raised to another.</summary>
     public Fraction Pow(Fraction exponent) => new(System.Math.Pow(Value, exponent.Value));
 
-    /// <summary>The cosine of this number in radians: the day's own wave.</summary>
+    /// <summary>The cosine of this number in radians.</summary>
     public Fraction Cos() => new(System.Math.Cos(Value));
     public Fraction Sin() => new(System.Math.Sin(Value));
 
@@ -105,8 +102,8 @@ public readonly struct Fraction : IEquatable<Fraction>, IFormattable
     public bool Equals(Fraction other) => this == other;
     public override bool Equals(object? o) => o is Fraction f && this == f;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -128,8 +125,7 @@ public readonly struct Kilogram : IEquatable<Kilogram>, IFormattable
     /// <summary>This mass as a number of kilograms.</summary>
     public Fraction Kg() => Fraction.Of(Value);
 
-    /// <summary>Builds one of these from a figure already stated in
-    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// <summary>Builds one from a figure already stated in its own unit:
     /// the checked way in for numbers written by hand.</summary>
     public static Kilogram Kg(Fraction number) => new(number.Value);
 
@@ -150,8 +146,8 @@ public readonly struct Kilogram : IEquatable<Kilogram>, IFormattable
     public bool Equals(Kilogram other) => this == other;
     public override bool Equals(object? o) => o is Kilogram k && this == k;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -168,15 +164,14 @@ public readonly struct Meter : IEquatable<Meter>, IFormattable
         ? throw new System.ArgumentOutOfRangeException(nameof(raw), "a length is a number.")
         : new Meter(raw);
 
-    /// <summary>The engine's own construction of a length it computed: the
-    /// routes, positions and distances the world's arithmetic produces. Raw
-    /// entry stays <see cref="Create"/> at definition and parse sites.</summary>
+    /// <summary>The engine's own construction of a length it computed.
+    /// Raw entry stays <see cref="Create"/> at definition and parse
+    /// sites.</summary>
     internal static Meter FromRaw(double value) => new(value);
     /// <summary>This length as a number of metres.</summary>
     public Fraction Meters() => Fraction.Of(Value);
 
-    /// <summary>Builds one of these from a figure already stated in
-    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// <summary>Builds one from a figure already stated in its own unit:
     /// the checked way in for numbers written by hand.</summary>
     public static Meter Meters(Fraction number) => new(number.Value);
 
@@ -197,24 +192,25 @@ public readonly struct Meter : IEquatable<Meter>, IFormattable
     public static Meter operator +(Meter a, Meter b) => new(a.Value + b.Value);
     public static Meter operator -(Meter a, Meter b) => new(a.Value - b.Value);
 
-    /// <summary>The distance the other way — back along the route.</summary>
+    /// <summary>The length the other way — back along the route.</summary>
     public static Meter operator -(Meter a) => new(-a.Value);
 
-    /// <summary>A run of ground at a grade rises this much: run x grade.</summary>
+    /// <summary>A run of ground at a grade rises this much: run times
+    /// grade.</summary>
     public static Meter operator *(Meter run, GradePct grade)
         => new(run.Value * grade.Value / 100.0);
 
-    /// <summary>How long a distance takes at a pace — world seconds, because
-    /// the body's paces are per world second.</summary>
+    /// <summary>How long a distance takes at a pace, in world
+    /// seconds.</summary>
     public static WorldSeconds operator /(Meter distance, SpeedMps pace)
         => WorldSeconds.FromRaw(distance.Value / pace.Value);
 
-    /// <summary>The distance with its sign dropped: how far, not which way.</summary>
+    /// <summary>The distance with its sign dropped.</summary>
     public Meter Abs() => new(System.Math.Abs(Value));
 
-    /// <summary>A display door: where this length falls on a strip drawn at the
-    /// given scale. The renderer draws pixels; the model's own arithmetic
-    /// never sees this.</summary>
+    /// <summary>A display door: this length on a strip drawn at the given
+    /// scale. The renderer draws pixels; the model's arithmetic never sees
+    /// this.</summary>
     public float Pixels(PixelsPerMetre scale) => (float)(Value * scale.Value);
 
     private static double R(double v) => System.Math.Round(v, 6);   // micrometres
@@ -227,8 +223,8 @@ public readonly struct Meter : IEquatable<Meter>, IFormattable
     public bool Equals(Meter other) => this == other;
     public override bool Equals(object? o) => o is Meter m && this == m;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -248,8 +244,7 @@ public readonly struct Second : IEquatable<Second>, IFormattable
     /// <summary>This duration as a number of seconds.</summary>
     public Fraction Seconds() => Fraction.Of(Value);
 
-    /// <summary>Builds one of these from a figure already stated in
-    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// <summary>Builds one from a figure already stated in its own unit:
     /// the checked way in for numbers written by hand.</summary>
     public static Second Seconds(Fraction number) => Create(number.Value);
 
@@ -270,8 +265,8 @@ public readonly struct Second : IEquatable<Second>, IFormattable
     public bool Equals(Second other) => this == other;
     public override bool Equals(object? o) => o is Second s && this == s;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -290,8 +285,7 @@ public readonly struct WorldHours : IEquatable<WorldHours>, IFormattable
     /// <summary>This stretch of world time as a number of hours.</summary>
     public Fraction Hours() => Fraction.Of(Value);
 
-    /// <summary>Builds one of these from a figure already stated in
-    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// <summary>Builds one from a figure already stated in its own unit:
     /// the checked way in for numbers written by hand.</summary>
     public static WorldHours Hours(Fraction number) => Hours(number.Value);
 
@@ -327,8 +321,8 @@ public readonly struct WorldHours : IEquatable<WorldHours>, IFormattable
     public bool Equals(WorldHours other) => this == other;
     public override bool Equals(object? o) => o is WorldHours h && this == h;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -345,8 +339,7 @@ public readonly struct WorldSeconds : IEquatable<WorldSeconds>, IFormattable
     /// <summary>This stretch of world time as a number of seconds.</summary>
     public Fraction Seconds() => Fraction.Of(Value);
 
-    /// <summary>Builds one of these from a figure already stated in
-    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// <summary>Builds one from a figure already stated in its own unit:
     /// the checked way in for numbers written by hand.</summary>
     public static WorldSeconds Seconds(Fraction number) => Seconds(number.Value);
 
@@ -357,7 +350,7 @@ public readonly struct WorldSeconds : IEquatable<WorldSeconds>, IFormattable
     public static Fraction operator /(WorldSeconds a, WorldSeconds b) => Fraction.Of(a.Value / b.Value);
 
     /// <summary>What is left of this stretch once whole spans of the other
-    /// are taken out - where the step grid's phase comes from.</summary>
+    /// are taken out — where the step grid's phase comes from.</summary>
     public WorldSeconds Remainder(WorldSeconds span) => new(Value % span.Value);
 
     /// <summary>The shorter and the longer of two stretches of world time.</summary>
@@ -384,8 +377,8 @@ public readonly struct WorldSeconds : IEquatable<WorldSeconds>, IFormattable
     public bool Equals(WorldSeconds other) => this == other;
     public override bool Equals(object? o) => o is WorldSeconds s && this == s;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -402,8 +395,7 @@ public readonly struct WorldMinutes : IEquatable<WorldMinutes>, IFormattable
     /// <summary>This stretch of world time as a number of minutes.</summary>
     public Fraction Minutes() => Fraction.Of(Value);
 
-    /// <summary>Builds one of these from a figure already stated in
-    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// <summary>Builds one from a figure already stated in its own unit:
     /// the checked way in for numbers written by hand.</summary>
     public static WorldMinutes Minutes(Fraction number) => new(number.Value);
 
@@ -433,8 +425,8 @@ public readonly struct WorldMinutes : IEquatable<WorldMinutes>, IFormattable
     public bool Equals(WorldMinutes other) => this == other;
     public override bool Equals(object? o) => o is WorldMinutes m && this == m;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -451,20 +443,19 @@ public readonly struct HourOfDay : IEquatable<HourOfDay>, IFormattable
     /// <summary>This hour of day as a number of hours past midnight.</summary>
     public Fraction Hours() => Fraction.Of(Value);
 
-    /// <summary>Builds one of these from a figure already stated in
-    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// <summary>Builds one from a figure already stated in its own unit:
     /// the checked way in for numbers written by hand.</summary>
     public static HourOfDay Hours(Fraction number) => Hours(number.Value);
 
-    /// <summary>How far one hour of day is from another, along the day -
-    /// the clock's own difference, a stretch of world time.</summary>
+    /// <summary>How far one hour of day is from another, along the day —
+    /// a stretch of world time.</summary>
     public static WorldHours operator -(HourOfDay a, HourOfDay b) => WorldHours.FromRaw(a.Value - b.Value);
     public static HourOfDay Hours(double hours) => new(System.Double.IsNaN(hours) || R(hours) < 0.0 || R(hours) > 24.0
         ? throw new System.ArgumentOutOfRangeException(nameof(hours), "an hour of day is within [0, 24].")
         : hours);
 
     /// <summary>This hour moved on by a stretch of world time, wrapping at
-    /// midnight: the clock's own arithmetic, the phase never leaving [0, 24).</summary>
+    /// midnight.</summary>
     public HourOfDay HoursLater(WorldHours later)
     {
         double Moved = (Value + later.Value) % 24.0;
@@ -481,8 +472,8 @@ public readonly struct HourOfDay : IEquatable<HourOfDay>, IFormattable
     public bool Equals(HourOfDay other) => this == other;
     public override bool Equals(object? o) => o is HourOfDay t && this == t;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -501,12 +492,11 @@ public readonly struct MassKg : IEquatable<MassKg>, IFormattable
     /// <summary>This mass as a number of kilograms.</summary>
     public Fraction Kg() => Fraction.Of(Value);
 
-    /// <summary>Builds one of these from a figure already stated in
-    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// <summary>Builds one from a figure already stated in its own unit:
     /// the checked way in for numbers written by hand.</summary>
     public static MassKg Kg(Fraction number) => new(number.Value);
 
-    /// <summary>Body plus load: what the ground carries.</summary>
+    /// <summary>Body plus load.</summary>
     public static MassKg operator +(MassKg mass, LoadKg load) => new(mass.Value + load.Value);
 
     /// <summary>A mass scaled by a dimensionless factor.</summary>
@@ -515,9 +505,8 @@ public readonly struct MassKg : IEquatable<MassKg>, IFormattable
     /// <summary>How many times the second mass fits in the first.</summary>
     public static Fraction operator /(MassKg a, MassKg b) => Fraction.Of(a.Value / b.Value);
     public static MassKg From(Kilogram mass) => new(mass.Value);
-    /// <summary>Comparisons round before they decide: two figures a hair
-    /// apart are the same figure, so arithmetic dust never decides a
-    /// threshold.</summary>
+    /// <summary>Comparisons round before they decide, so arithmetic dust
+    /// never decides a threshold.</summary>
     private static double R(double v) => System.Math.Round(v, 9);
     public static bool operator ==(MassKg a, MassKg b) => R(a.Value) == R(b.Value);
     public static bool operator !=(MassKg a, MassKg b) => R(a.Value) != R(b.Value);
@@ -528,8 +517,8 @@ public readonly struct MassKg : IEquatable<MassKg>, IFormattable
     public bool Equals(MassKg other) => this == other;
     public override bool Equals(object? o) => o is MassKg m && this == m;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -546,12 +535,11 @@ public readonly struct LoadKg : IEquatable<LoadKg>, IFormattable
     /// <summary>This load as a number of kilograms.</summary>
     public Fraction Kg() => Fraction.Of(Value);
 
-    /// <summary>Builds one of these from a figure already stated in
-    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// <summary>Builds one from a figure already stated in its own unit:
     /// the checked way in for numbers written by hand.</summary>
     public static LoadKg Kg(Fraction number) => new(number.Value);
 
-    /// <summary>The load with its sign dropped: how much, not which way.</summary>
+    /// <summary>The load with its sign dropped.</summary>
     public LoadKg Abs() => new(System.Math.Abs(Value));
 
     /// <summary>A load scaled by a dimensionless factor.</summary>
@@ -561,9 +549,8 @@ public readonly struct LoadKg : IEquatable<LoadKg>, IFormattable
     public static Fraction operator /(LoadKg load, MassKg mass) => Fraction.Of(load.Value / mass.Value);
     public static LoadKg From(Kilogram mass) => new(mass.Value);
     public static LoadKg Zero { get; } = new(0.0);
-    /// <summary>Comparisons round before they decide: two figures a hair
-    /// apart are the same figure, so arithmetic dust never decides a
-    /// threshold.</summary>
+    /// <summary>Comparisons round before they decide, so arithmetic dust
+    /// never decides a threshold.</summary>
     private static double R(double v) => System.Math.Round(v, 9);
     public static bool operator ==(LoadKg a, LoadKg b) => R(a.Value) == R(b.Value);
     public static bool operator !=(LoadKg a, LoadKg b) => R(a.Value) != R(b.Value);
@@ -574,8 +561,8 @@ public readonly struct LoadKg : IEquatable<LoadKg>, IFormattable
     public bool Equals(LoadKg other) => this == other;
     public override bool Equals(object? o) => o is LoadKg l && this == l;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -591,13 +578,11 @@ public readonly struct SpeedMps : IEquatable<SpeedMps>, IFormattable
     /// <summary>This pace as a number of metres per second.</summary>
     public Fraction Mps() => Fraction.Of(Value);
 
-    /// <summary>Builds one of these from a figure already stated in
-    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// <summary>Builds one from a figure already stated in its own unit:
     /// the checked way in for numbers written by hand.</summary>
     public static SpeedMps Mps(Fraction number) => new(number.Value);
 
-    /// <summary>This pace in kilometres per hour - the shell's own way of
-    /// saying a speed, and what a published formula may be fitted in.</summary>
+    /// <summary>This pace in kilometres per hour.</summary>
     public Fraction Kmh() => Fraction.Of(Value * 3.6);
 
     /// <summary>A pace scaled by a dimensionless factor.</summary>
@@ -618,12 +603,12 @@ public readonly struct SpeedMps : IEquatable<SpeedMps>, IFormattable
     }
     public static SpeedMps Zero { get; } = new(0.0);
 
-    /// <summary>The ground covered at this pace over a stretch of world time.</summary>
+    /// <summary>The ground covered at this pace over a stretch of world
+    /// time.</summary>
     public static Meter operator *(SpeedMps pace, WorldSeconds time)
         => Meter.FromRaw(pace.Value * time.Value);
-    /// <summary>Comparisons round before they decide: two figures a hair
-    /// apart are the same figure, so arithmetic dust never decides a
-    /// threshold.</summary>
+    /// <summary>Comparisons round before they decide, so arithmetic dust
+    /// never decides a threshold.</summary>
     private static double R(double v) => System.Math.Round(v, 9);
     public static bool operator ==(SpeedMps a, SpeedMps b) => R(a.Value) == R(b.Value);
     public static bool operator !=(SpeedMps a, SpeedMps b) => R(a.Value) != R(b.Value);
@@ -634,8 +619,8 @@ public readonly struct SpeedMps : IEquatable<SpeedMps>, IFormattable
     public bool Equals(SpeedMps other) => this == other;
     public override bool Equals(object? o) => o is SpeedMps s && this == s;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -651,15 +636,14 @@ public readonly struct GradePct : IEquatable<GradePct>, IFormattable
     /// <summary>This grade as the number of percent it is.</summary>
     public Fraction Percent() => Model.Fraction.Of(Value);
 
-    /// <summary>Builds one of these from a figure already stated in
-    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// <summary>Builds one from a figure already stated in its own unit:
     /// the checked way in for numbers written by hand.</summary>
     public static GradePct Percent(Fraction number) => Pct(number.Value);
 
     /// <summary>The grade as a fraction of run: 12% is 0.12.</summary>
     public Fraction Fraction() => Model.Fraction.Of(Value / 100.0);
 
-    /// <summary>The grade with its sign dropped: how steep, not which way.</summary>
+    /// <summary>The grade with its sign dropped.</summary>
     public GradePct Abs() => new(System.Math.Abs(Value));
 
     /// <summary>A grade scaled by a dimensionless factor.</summary>
@@ -674,9 +658,8 @@ public readonly struct GradePct : IEquatable<GradePct>, IFormattable
             /// <summary>The grade the other way — crossing the same ground in the
     /// opposite direction of travel.</summary>
     public static GradePct operator -(GradePct grade) => new(-grade.Value);
-    /// <summary>Comparisons round before they decide: two figures a hair
-    /// apart are the same figure, so arithmetic dust never decides a
-    /// threshold.</summary>
+    /// <summary>Comparisons round before they decide, so arithmetic dust
+    /// never decides a threshold.</summary>
     private static double R(double v) => System.Math.Round(v, 9);
     public static bool operator ==(GradePct a, GradePct b) => R(a.Value) == R(b.Value);
     public static bool operator !=(GradePct a, GradePct b) => R(a.Value) != R(b.Value);
@@ -687,8 +670,8 @@ public readonly struct GradePct : IEquatable<GradePct>, IFormattable
     public bool Equals(GradePct other) => this == other;
     public override bool Equals(object? o) => o is GradePct g && this == g;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -707,25 +690,22 @@ public readonly struct PowerW : IEquatable<PowerW>, IFormattable
     /// <summary>This power as a number of watts.</summary>
     public Fraction W() => Fraction.Of(Value);
 
-    /// <summary>Builds one of these from a figure already stated in
-    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// <summary>Builds one from a figure already stated in its own unit:
     /// the checked way in for numbers written by hand.</summary>
     public static PowerW W(Fraction number) => new(number.Value);
 
-    /// <summary>Powers add and subtract as powers, and the two ends of a
-    /// surplus are read off each other.</summary>
+    /// <summary>Powers add and subtract as powers.</summary>
     public static PowerW operator +(PowerW a, PowerW b) => new(a.Value + b.Value);
     public static PowerW operator -(PowerW a, PowerW b) => new(a.Value - b.Value);
 
-    /// <summary>A power read against another: the share of a line, a
-    /// fraction of the refill cap.</summary>
+    /// <summary>One power as a share of another.</summary>
     public static Fraction operator /(PowerW a, PowerW b) => Fraction.Of(a.Value / b.Value);
 
     /// <summary>A power scaled by a dimensionless factor.</summary>
     public static PowerW operator *(PowerW a, Fraction factor) => new(a.Value * factor.Value);
     public static PowerW operator /(PowerW a, Fraction factor) => new(a.Value / factor.Value);
 
-    /// <summary>Work held at this power for a stretch of world time.</summary>
+    /// <summary>Work done at this power for a stretch of world time.</summary>
     public static EnergyJ operator *(PowerW power, WorldSeconds time)
         => EnergyJ.FromRaw(power.Value * time.Value);
 
@@ -733,9 +713,8 @@ public readonly struct PowerW : IEquatable<PowerW>, IFormattable
     public static PowerW Min(PowerW a, PowerW b) => a <= b ? a : b;
     public static PowerW Max(PowerW a, PowerW b) => a >= b ? a : b;
     public static PowerW Zero { get; } = new(0.0);
-    /// <summary>Comparisons round before they decide: two figures a hair
-    /// apart are the same figure, so arithmetic dust never decides a
-    /// threshold.</summary>
+    /// <summary>Comparisons round before they decide, so arithmetic dust
+    /// never decides a threshold.</summary>
     private static double R(double v) => System.Math.Round(v, 9);
     public static bool operator ==(PowerW a, PowerW b) => R(a.Value) == R(b.Value);
     public static bool operator !=(PowerW a, PowerW b) => R(a.Value) != R(b.Value);
@@ -746,8 +725,8 @@ public readonly struct PowerW : IEquatable<PowerW>, IFormattable
     public bool Equals(PowerW other) => this == other;
     public override bool Equals(object? o) => o is PowerW p && this == p;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -764,8 +743,7 @@ public readonly struct EnergyJ : IEquatable<EnergyJ>, IFormattable
     /// <summary>This energy as a number of joules.</summary>
     public Fraction J() => Fraction.Of(Value);
 
-    /// <summary>Builds one of these from a figure already stated in
-    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// <summary>Builds one from a figure already stated in its own unit:
     /// the checked way in for numbers written by hand.</summary>
     public static EnergyJ J(Fraction number) => new(number.Value);
 
@@ -785,9 +763,8 @@ public readonly struct EnergyJ : IEquatable<EnergyJ>, IFormattable
         => PowerW.FromRaw(energy.Value / time.Value);
     public static PowerW operator /(EnergyJ energy, WorldHours time)
         => PowerW.FromRaw(energy.Value / time.Value / 3600.0);
-    /// <summary>Comparisons round before they decide: two figures a hair
-    /// apart are the same figure, so arithmetic dust never decides a
-    /// threshold.</summary>
+    /// <summary>Comparisons round before they decide, so arithmetic dust
+    /// never decides a threshold.</summary>
     private static double R(double v) => System.Math.Round(v, 9);
     public static bool operator ==(EnergyJ a, EnergyJ b) => R(a.Value) == R(b.Value);
     public static bool operator !=(EnergyJ a, EnergyJ b) => R(a.Value) != R(b.Value);
@@ -798,8 +775,8 @@ public readonly struct EnergyJ : IEquatable<EnergyJ>, IFormattable
     public bool Equals(EnergyJ other) => this == other;
     public override bool Equals(object? o) => o is EnergyJ e && this == e;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -808,9 +785,8 @@ public readonly struct EnergyJ : IEquatable<EnergyJ>, IFormattable
 
 // --- quantities: the body's percents
 
-/// <summary>A percent of a tank or a store per world hour: the rate an event
-/// inverts to find when a threshold is reached. Rates are what a piece holds
-/// still — the reference the design's inversion table divides by.</summary>
+/// <summary>A percent of a tank or a store per world hour: the rate an
+/// event inverts to find when a threshold is reached.</summary>
 [Unit]
 public readonly struct PctPerHour : IEquatable<PctPerHour>, IFormattable
 {
@@ -823,16 +799,14 @@ public readonly struct PctPerHour : IEquatable<PctPerHour>, IFormattable
     /// <summary>This rate as the number of points per hour it is.</summary>
     public Fraction PerHour() => Fraction.Of(Value);
 
-    /// <summary>Builds one of these from a figure already stated in
-    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// <summary>Builds one from a figure already stated in its own unit:
     /// the checked way in for numbers written by hand.</summary>
     public static PctPerHour PerHour(Fraction number) => PerHour(number.Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried
-    /// before the step's clamp: the arithmetic transits outside the scale for
-    /// an instant - a tank drawn past empty, a store past full - and the law
-    /// that owns it clamps it in the next line. A stated figure from outside
-    /// the model still goes through the checked factory.</summary>
+    /// before the step's clamp: the law that owns it clamps it in the next
+    /// line. A stated figure from outside the model still goes through the
+    /// checked factory.</summary>
     public static PctPerHour FromArithmetic(Fraction figure) => new(figure.Value);
 
     /// <summary>A rate scaled by a dimensionless factor.</summary>
@@ -842,7 +816,7 @@ public readonly struct PctPerHour : IEquatable<PctPerHour>, IFormattable
     public static Fraction operator /(PctPerHour a, PctPerHour b) => Fraction.Of(a.Value / b.Value);
 
     /// <summary>The points a rate puts on a scale over a stretch of world
-    /// time - what a tank or a store is drawn down by.</summary>
+    /// time.</summary>
     public static PctPoints operator *(PctPerHour rate, WorldHours time)
         => PctPoints.FromRaw(rate.Value * time.Value);
 
@@ -859,8 +833,8 @@ public readonly struct PctPerHour : IEquatable<PctPerHour>, IFormattable
     public bool Equals(PctPerHour other) => this == other;
     public override bool Equals(object? o) => o is PctPerHour p && this == p;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -880,22 +854,20 @@ public readonly struct StrengthPct : IEquatable<StrengthPct>, IFormattable
     /// <summary>The same figure as a fraction of one: 62.5% is 0.625.</summary>
     public Fraction Fraction() => Model.Fraction.Of(Value / 100.0);
 
-    /// <summary>Builds one of these from a figure already stated in
-    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// <summary>Builds one from a figure already stated in its own unit:
     /// the checked way in for numbers written by hand.</summary>
     public static StrengthPct Pct(Fraction number) => Pct(number.Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried
-    /// before the step's clamp: the arithmetic transits outside the scale for
-    /// an instant - a tank drawn past empty, a store past full - and the law
-    /// that owns it clamps it in the next line. A stated figure from outside
-    /// the model still goes through the checked factory.</summary>
+    /// before the step's clamp: the law that owns it clamps it in the next
+    /// line. A stated figure from outside the model still goes through the
+    /// checked factory.</summary>
     public static StrengthPct FromArithmetic(Fraction figure) => new(figure.Value);
 
     /// <summary>Two readings of the same scale, added.</summary>
     public static StrengthPct operator +(StrengthPct a, StrengthPct b) => new(a.Value + b.Value);
 
-    /// <summary>A share of this reading: a rate gate, a damage discount.</summary>
+    /// <summary>A share of this reading.</summary>
     public static StrengthPct operator *(StrengthPct a, Fraction factor) => new(a.Value * factor.Value);
 
     /// <summary>How many of the second reading fit in the first.</summary>
@@ -903,9 +875,8 @@ public readonly struct StrengthPct : IEquatable<StrengthPct>, IFormattable
     public static StrengthPct Pct(double pct) => new(System.Double.IsNaN(pct) || R(pct) < 0.0 || R(pct) > 100.0
         ? throw new System.ArgumentOutOfRangeException(nameof(pct), "strength is a percent of the fresh max: 0 to 100.")
         : pct);
-    /// <summary>Comparisons round before they decide: two figures a hair
-    /// apart are the same figure, so arithmetic dust never decides a
-    /// threshold.</summary>
+    /// <summary>Comparisons round before they decide, so arithmetic dust
+    /// never decides a threshold.</summary>
     private static double R(double v) => System.Math.Round(v, 9);
     public static bool operator ==(StrengthPct a, StrengthPct b) => R(a.Value) == R(b.Value);
     public static bool operator !=(StrengthPct a, StrengthPct b) => R(a.Value) != R(b.Value);
@@ -916,8 +887,8 @@ public readonly struct StrengthPct : IEquatable<StrengthPct>, IFormattable
     public bool Equals(StrengthPct other) => this == other;
     public override bool Equals(object? o) => o is StrengthPct s && this == s;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -937,22 +908,20 @@ public readonly struct ReserveTankPct : IEquatable<ReserveTankPct>, IFormattable
     /// <summary>The same figure as a fraction of one: 62.5% is 0.625.</summary>
     public Fraction Fraction() => Model.Fraction.Of(Value / 100.0);
 
-    /// <summary>Builds one of these from a figure already stated in
-    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// <summary>Builds one from a figure already stated in its own unit:
     /// the checked way in for numbers written by hand.</summary>
     public static ReserveTankPct Pct(Fraction number) => Pct(number.Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried
-    /// before the step's clamp: the arithmetic transits outside the scale for
-    /// an instant - a tank drawn past empty, a store past full - and the law
-    /// that owns it clamps it in the next line. A stated figure from outside
-    /// the model still goes through the checked factory.</summary>
+    /// before the step's clamp: the law that owns it clamps it in the next
+    /// line. A stated figure from outside the model still goes through the
+    /// checked factory.</summary>
     public static ReserveTankPct FromArithmetic(Fraction figure) => new(figure.Value);
 
     /// <summary>Two readings of the same scale, added.</summary>
     public static ReserveTankPct operator +(ReserveTankPct a, ReserveTankPct b) => new(a.Value + b.Value);
 
-    /// <summary>A share of this reading: a rate gate, a damage discount.</summary>
+    /// <summary>A share of this reading.</summary>
     public static ReserveTankPct operator *(ReserveTankPct a, Fraction factor) => new(a.Value * factor.Value);
 
     /// <summary>How many of the second reading fit in the first.</summary>
@@ -966,17 +935,16 @@ public readonly struct ReserveTankPct : IEquatable<ReserveTankPct>, IFormattable
         : pct);
     public static ReserveTankPct Zero { get; } = new(0.0);
 
-    /// <summary>How far one tank sits above another reading — a difference on
-    /// the same scale, which is what an event measures to its threshold.</summary>
+    /// <summary>How far one tank sits above another reading, a difference
+    /// on the same scale.</summary>
     public static ReserveTankPct operator -(ReserveTankPct a, ReserveTankPct b) => new(a.Value - b.Value);
 
-    /// <summary>The world hours a tank takes to reach a threshold at a rate:
-    /// the design's first inversion, a division.</summary>
+    /// <summary>The world hours a tank takes to reach a threshold at a
+    /// rate.</summary>
     public static WorldHours operator /(ReserveTankPct gap, PctPerHour rate)
         => WorldHours.FromRaw(gap.Value / rate.Value);
-    /// <summary>Comparisons round before they decide: two figures a hair
-    /// apart are the same figure, so arithmetic dust never decides a
-    /// threshold.</summary>
+    /// <summary>Comparisons round before they decide, so arithmetic dust
+    /// never decides a threshold.</summary>
     private static double R(double v) => System.Math.Round(v, 9);
     public static bool operator ==(ReserveTankPct a, ReserveTankPct b) => R(a.Value) == R(b.Value);
     public static bool operator !=(ReserveTankPct a, ReserveTankPct b) => R(a.Value) != R(b.Value);
@@ -987,8 +955,8 @@ public readonly struct ReserveTankPct : IEquatable<ReserveTankPct>, IFormattable
     public bool Equals(ReserveTankPct other) => this == other;
     public override bool Equals(object? o) => o is ReserveTankPct r && this == r;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -1008,22 +976,20 @@ public readonly struct GlycogenPct : IEquatable<GlycogenPct>, IFormattable
     /// <summary>The same figure as a fraction of one: 62.5% is 0.625.</summary>
     public Fraction Fraction() => Model.Fraction.Of(Value / 100.0);
 
-    /// <summary>Builds one of these from a figure already stated in
-    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// <summary>Builds one from a figure already stated in its own unit:
     /// the checked way in for numbers written by hand.</summary>
     public static GlycogenPct Pct(Fraction number) => Pct(number.Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried
-    /// before the step's clamp: the arithmetic transits outside the scale for
-    /// an instant - a tank drawn past empty, a store past full - and the law
-    /// that owns it clamps it in the next line. A stated figure from outside
-    /// the model still goes through the checked factory.</summary>
+    /// before the step's clamp: the law that owns it clamps it in the next
+    /// line. A stated figure from outside the model still goes through the
+    /// checked factory.</summary>
     public static GlycogenPct FromArithmetic(Fraction figure) => new(figure.Value);
 
     /// <summary>Two readings of the same scale, added.</summary>
     public static GlycogenPct operator +(GlycogenPct a, GlycogenPct b) => new(a.Value + b.Value);
 
-    /// <summary>A share of this reading: a rate gate, a damage discount.</summary>
+    /// <summary>A share of this reading.</summary>
     public static GlycogenPct operator *(GlycogenPct a, Fraction factor) => new(a.Value * factor.Value);
 
     /// <summary>How many of the second reading fit in the first.</summary>
@@ -1039,17 +1005,15 @@ public readonly struct GlycogenPct : IEquatable<GlycogenPct>, IFormattable
     /// <summary>An empty store.</summary>
     public static GlycogenPct Zero { get; } = new(0.0);
 
-    /// <summary>How far the store sits above another reading — what an event
-    /// measures to the out-of-fuel floor.</summary>
+    /// <summary>How far the store sits above another reading.</summary>
     public static GlycogenPct operator -(GlycogenPct a, GlycogenPct b) => new(a.Value - b.Value);
 
     /// <summary>The world hours the store takes to reach a threshold at a
-    /// rate: the design's first inversion, a division.</summary>
+    /// rate.</summary>
     public static WorldHours operator /(GlycogenPct gap, PctPerHour rate)
         => WorldHours.FromRaw(gap.Value / rate.Value);
-    /// <summary>Comparisons round before they decide: two figures a hair
-    /// apart are the same figure, so arithmetic dust never decides a
-    /// threshold.</summary>
+    /// <summary>Comparisons round before they decide, so arithmetic dust
+    /// never decides a threshold.</summary>
     private static double R(double v) => System.Math.Round(v, 9);
     public static bool operator ==(GlycogenPct a, GlycogenPct b) => R(a.Value) == R(b.Value);
     public static bool operator !=(GlycogenPct a, GlycogenPct b) => R(a.Value) != R(b.Value);
@@ -1060,8 +1024,8 @@ public readonly struct GlycogenPct : IEquatable<GlycogenPct>, IFormattable
     public bool Equals(GlycogenPct other) => this == other;
     public override bool Equals(object? o) => o is GlycogenPct g && this == g;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -1081,22 +1045,20 @@ public readonly struct EimdPct : IEquatable<EimdPct>, IFormattable
     /// <summary>The same figure as a fraction of one: 62.5% is 0.625.</summary>
     public Fraction Fraction() => Model.Fraction.Of(Value / 100.0);
 
-    /// <summary>Builds one of these from a figure already stated in
-    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// <summary>Builds one from a figure already stated in its own unit:
     /// the checked way in for numbers written by hand.</summary>
     public static EimdPct Pct(Fraction number) => Pct(number.Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried
-    /// before the step's clamp: the arithmetic transits outside the scale for
-    /// an instant - a tank drawn past empty, a store past full - and the law
-    /// that owns it clamps it in the next line. A stated figure from outside
-    /// the model still goes through the checked factory.</summary>
+    /// before the step's clamp: the law that owns it clamps it in the next
+    /// line. A stated figure from outside the model still goes through the
+    /// checked factory.</summary>
     public static EimdPct FromArithmetic(Fraction figure) => new(figure.Value);
 
     /// <summary>Two readings of the same scale, added.</summary>
     public static EimdPct operator +(EimdPct a, EimdPct b) => new(a.Value + b.Value);
 
-    /// <summary>A share of this reading: a rate gate, a damage discount.</summary>
+    /// <summary>A share of this reading.</summary>
     public static EimdPct operator *(EimdPct a, Fraction factor) => new(a.Value * factor.Value);
 
     /// <summary>How many of the second reading fit in the first.</summary>
@@ -1109,9 +1071,8 @@ public readonly struct EimdPct : IEquatable<EimdPct>, IFormattable
         ? throw new System.ArgumentOutOfRangeException(nameof(pct), "damage is a percent: 0 to 100.")
         : pct);
     public static EimdPct Zero { get; } = new(0.0);
-    /// <summary>Comparisons round before they decide: two figures a hair
-    /// apart are the same figure, so arithmetic dust never decides a
-    /// threshold.</summary>
+    /// <summary>Comparisons round before they decide, so arithmetic dust
+    /// never decides a threshold.</summary>
     private static double R(double v) => System.Math.Round(v, 9);
     public static bool operator ==(EimdPct a, EimdPct b) => R(a.Value) == R(b.Value);
     public static bool operator !=(EimdPct a, EimdPct b) => R(a.Value) != R(b.Value);
@@ -1122,8 +1083,8 @@ public readonly struct EimdPct : IEquatable<EimdPct>, IFormattable
     public bool Equals(EimdPct other) => this == other;
     public override bool Equals(object? o) => o is EimdPct e && this == e;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -1143,29 +1104,27 @@ public readonly struct DemandPct : IEquatable<DemandPct>, IFormattable
     /// <summary>The same figure as a fraction of one: 62.5% is 0.625.</summary>
     public Fraction Fraction() => Model.Fraction.Of(Value / 100.0);
 
-    /// <summary>Builds one of these from a figure already stated in
-    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// <summary>Builds one from a figure already stated in its own unit:
     /// the checked way in for numbers written by hand.</summary>
     public static DemandPct Pct(Fraction number) => Pct(number.Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried
-    /// before the step's clamp: the arithmetic transits outside the scale for
-    /// an instant - a tank drawn past empty, a store past full - and the law
-    /// that owns it clamps it in the next line. A stated figure from outside
-    /// the model still goes through the checked factory.</summary>
+    /// before the step's clamp: the law that owns it clamps it in the next
+    /// line. A stated figure from outside the model still goes through the
+    /// checked factory.</summary>
     public static DemandPct FromArithmetic(Fraction figure) => new(figure.Value);
 
     /// <summary>Two readings of the same scale, added.</summary>
     public static DemandPct operator +(DemandPct a, DemandPct b) => new(a.Value + b.Value);
 
-    /// <summary>A share of this reading: a rate gate, a damage discount.</summary>
+    /// <summary>A share of this reading.</summary>
     public static DemandPct operator *(DemandPct a, Fraction factor) => new(a.Value * factor.Value);
 
     /// <summary>How many of the second reading fit in the first.</summary>
     public static Fraction operator /(DemandPct a, DemandPct b) => Model.Fraction.Of(a.Value / b.Value);
 
-    /// <summary>The same demand read against what the group can do now,
-    /// rather than against its fresh max - a different scale, and the
+    /// <summary>This demand read against what the group can do now,
+    /// rather than against its fresh max — a different scale, and the
     /// reason the two types do not mix.</summary>
     public RelativeDemandPct RelativeTo(StrengthPct current)
         => RelativeDemandPct.FromRaw(100.0 * Value / current.Value);
@@ -1173,9 +1132,8 @@ public readonly struct DemandPct : IEquatable<DemandPct>, IFormattable
         ? throw new System.ArgumentOutOfRangeException(nameof(pct), "a demand is a percent of the fresh max: 0 to 100.")
         : pct);
     public static DemandPct Zero { get; } = new(0.0);
-    /// <summary>Comparisons round before they decide: two figures a hair
-    /// apart are the same figure, so arithmetic dust never decides a
-    /// threshold.</summary>
+    /// <summary>Comparisons round before they decide, so arithmetic dust
+    /// never decides a threshold.</summary>
     private static double R(double v) => System.Math.Round(v, 9);
     public static bool operator ==(DemandPct a, DemandPct b) => R(a.Value) == R(b.Value);
     public static bool operator !=(DemandPct a, DemandPct b) => R(a.Value) != R(b.Value);
@@ -1186,17 +1144,17 @@ public readonly struct DemandPct : IEquatable<DemandPct>, IFormattable
     public bool Equals(DemandPct other) => this == other;
     public override bool Equals(object? o) => o is DemandPct d && this == d;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
     public override string ToString() => $"{Value:0.#}%";
 }
 
-/// <summary>A demand read against the group's CURRENT capacity, not its fresh
-/// max — a different scale from <see cref="DemandPct"/>; mixing them is the
-/// classic error this type prevents.</summary>
+/// <summary>A demand read against the group's current capacity, not its
+/// fresh max — a different scale from <see cref="DemandPct"/>; mixing them
+/// is the error this type prevents.</summary>
 [Unit]
 public readonly struct RelativeDemandPct : IEquatable<RelativeDemandPct>, IFormattable
 {
@@ -1209,22 +1167,20 @@ public readonly struct RelativeDemandPct : IEquatable<RelativeDemandPct>, IForma
     /// <summary>The same figure as a fraction of one: 62.5% is 0.625.</summary>
     public Fraction Fraction() => Model.Fraction.Of(Value / 100.0);
 
-    /// <summary>Builds one of these from a figure already stated in
-    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// <summary>Builds one from a figure already stated in its own unit:
     /// the checked way in for numbers written by hand.</summary>
     public static RelativeDemandPct Pct(Fraction number) => Pct(number.Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried
-    /// before the step's clamp: the arithmetic transits outside the scale for
-    /// an instant - a tank drawn past empty, a store past full - and the law
-    /// that owns it clamps it in the next line. A stated figure from outside
-    /// the model still goes through the checked factory.</summary>
+    /// before the step's clamp: the law that owns it clamps it in the next
+    /// line. A stated figure from outside the model still goes through the
+    /// checked factory.</summary>
     public static RelativeDemandPct FromArithmetic(Fraction figure) => new(figure.Value);
 
     /// <summary>Two readings of the same scale, added.</summary>
     public static RelativeDemandPct operator +(RelativeDemandPct a, RelativeDemandPct b) => new(a.Value + b.Value);
 
-    /// <summary>A share of this reading: a rate gate, a damage discount.</summary>
+    /// <summary>A share of this reading.</summary>
     public static RelativeDemandPct operator *(RelativeDemandPct a, Fraction factor) => new(a.Value * factor.Value);
 
     /// <summary>How many of the second reading fit in the first.</summary>
@@ -1232,9 +1188,8 @@ public readonly struct RelativeDemandPct : IEquatable<RelativeDemandPct>, IForma
     public static RelativeDemandPct Pct(double pct) => new(System.Double.IsNaN(pct) || R(pct) < 0.0
         ? throw new System.ArgumentOutOfRangeException(nameof(pct), "a demand read against current capacity cannot be negative.")
         : pct);
-    /// <summary>Comparisons round before they decide: two figures a hair
-    /// apart are the same figure, so arithmetic dust never decides a
-    /// threshold.</summary>
+    /// <summary>Comparisons round before they decide, so arithmetic dust
+    /// never decides a threshold.</summary>
     private static double R(double v) => System.Math.Round(v, 9);
     public static bool operator ==(RelativeDemandPct a, RelativeDemandPct b) => R(a.Value) == R(b.Value);
     public static bool operator !=(RelativeDemandPct a, RelativeDemandPct b) => R(a.Value) != R(b.Value);
@@ -1245,8 +1200,8 @@ public readonly struct RelativeDemandPct : IEquatable<RelativeDemandPct>, IForma
     public bool Equals(RelativeDemandPct other) => this == other;
     public override bool Equals(object? o) => o is RelativeDemandPct r && this == r;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -1269,21 +1224,19 @@ public readonly struct FoodFraction : IEquatable<FoodFraction>, IFormattable
     public static FoodFraction Fraction(Fraction number) => Fraction(number.Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried
-    /// before the step's clamp: the arithmetic transits outside the scale for
-    /// an instant - a tank drawn past empty, a store past full - and the law
-    /// that owns it clamps it in the next line. A stated figure from outside
-    /// the model still goes through the checked factory.</summary>
+    /// before the step's clamp: the law that owns it clamps it in the next
+    /// line. A stated figure from outside the model still goes through the
+    /// checked factory.</summary>
     public static FoodFraction FromArithmetic(Fraction figure) => new(figure.Value);
 
-    /// <summary>Scaled by another dimensionless figure.</summary>
+    /// <summary>Scaled by a dimensionless factor.</summary>
     public static FoodFraction operator *(FoodFraction a, Fraction factor) => new(a.Value * factor.Value);
     public static FoodFraction Fraction(double frac) => new(System.Double.IsNaN(frac) || R(frac) < 0.0 || R(frac) > 1.0
         ? throw new System.ArgumentOutOfRangeException(nameof(frac), "fuel availability is a fraction of full feeding: 0 to 1.")
         : frac);
     public static FoodFraction Full { get; } = new(1.0);
-    /// <summary>Comparisons round before they decide: two figures a hair
-    /// apart are the same figure, so arithmetic dust never decides a
-    /// threshold.</summary>
+    /// <summary>Comparisons round before they decide, so arithmetic dust
+    /// never decides a threshold.</summary>
     private static double R(double v) => System.Math.Round(v, 9);
     public static bool operator ==(FoodFraction a, FoodFraction b) => R(a.Value) == R(b.Value);
     public static bool operator !=(FoodFraction a, FoodFraction b) => R(a.Value) != R(b.Value);
@@ -1294,8 +1247,8 @@ public readonly struct FoodFraction : IEquatable<FoodFraction>, IFormattable
     public bool Equals(FoodFraction other) => this == other;
     public override bool Equals(object? o) => o is FoodFraction e && this == e;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -1317,25 +1270,23 @@ public readonly struct SlowShareFraction : IEquatable<SlowShareFraction>, IForma
     public static SlowShareFraction Fraction(Fraction number) => Fraction(number.Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried
-    /// before the step's clamp: the arithmetic transits outside the scale for
-    /// an instant - a tank drawn past empty, a store past full - and the law
-    /// that owns it clamps it in the next line. A stated figure from outside
-    /// the model still goes through the checked factory.</summary>
+    /// before the step's clamp: the law that owns it clamps it in the next
+    /// line. A stated figure from outside the model still goes through the
+    /// checked factory.</summary>
     public static SlowShareFraction FromArithmetic(Fraction figure) => new(figure.Value);
 
-    /// <summary>Scaled by another dimensionless figure.</summary>
+    /// <summary>Scaled by a dimensionless factor.</summary>
     public static SlowShareFraction operator *(SlowShareFraction a, Fraction factor) => new(a.Value * factor.Value);
 
-    /// <summary>Shares add: the fast, mid and slow pool take the whole of a
-    /// dose between them.</summary>
+    /// <summary>Shares add: the fast, mid and slow pools take the whole of
+    /// a dose between them.</summary>
     public static SlowShareFraction operator +(SlowShareFraction a, SlowShareFraction b) => new(a.Value + b.Value);
     public static SlowShareFraction operator -(SlowShareFraction a, SlowShareFraction b) => new(a.Value - b.Value);
     public static SlowShareFraction Fraction(double frac) => new(System.Double.IsNaN(frac) || R(frac) < 0.0 || R(frac) > 1.0
         ? throw new System.ArgumentOutOfRangeException(nameof(frac), "the slow pool takes a share: 0 to 1.")
         : frac);
-    /// <summary>Comparisons round before they decide: two figures a hair
-    /// apart are the same figure, so arithmetic dust never decides a
-    /// threshold.</summary>
+    /// <summary>Comparisons round before they decide, so arithmetic dust
+    /// never decides a threshold.</summary>
     private static double R(double v) => System.Math.Round(v, 9);
     public static bool operator ==(SlowShareFraction a, SlowShareFraction b) => R(a.Value) == R(b.Value);
     public static bool operator !=(SlowShareFraction a, SlowShareFraction b) => R(a.Value) != R(b.Value);
@@ -1346,8 +1297,8 @@ public readonly struct SlowShareFraction : IEquatable<SlowShareFraction>, IForma
     public bool Equals(SlowShareFraction other) => this == other;
     public override bool Equals(object? o) => o is SlowShareFraction s && this == s;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -1368,21 +1319,19 @@ public readonly struct RefuelRateFraction : IEquatable<RefuelRateFraction>, IFor
     public static RefuelRateFraction Fraction(Fraction number) => Fraction(number.Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried
-    /// before the step's clamp: the arithmetic transits outside the scale for
-    /// an instant - a tank drawn past empty, a store past full - and the law
-    /// that owns it clamps it in the next line. A stated figure from outside
-    /// the model still goes through the checked factory.</summary>
+    /// before the step's clamp: the law that owns it clamps it in the next
+    /// line. A stated figure from outside the model still goes through the
+    /// checked factory.</summary>
     public static RefuelRateFraction FromArithmetic(Fraction figure) => new(figure.Value);
 
-    /// <summary>Scaled by another dimensionless figure.</summary>
+    /// <summary>Scaled by a dimensionless factor.</summary>
     public static RefuelRateFraction operator *(RefuelRateFraction a, Fraction factor) => new(a.Value * factor.Value);
     public static RefuelRateFraction Fraction(double frac) => new(System.Double.IsNaN(frac) || R(frac) < 0.0 || R(frac) > 1.0
         ? throw new System.ArgumentOutOfRangeException(nameof(frac), "the gate scales a rate down: 0 to 1.")
         : frac);
     public static RefuelRateFraction Zero { get; } = new(0.0);
-    /// <summary>Comparisons round before they decide: two figures a hair
-    /// apart are the same figure, so arithmetic dust never decides a
-    /// threshold.</summary>
+    /// <summary>Comparisons round before they decide, so arithmetic dust
+    /// never decides a threshold.</summary>
     private static double R(double v) => System.Math.Round(v, 9);
     public static bool operator ==(RefuelRateFraction a, RefuelRateFraction b) => R(a.Value) == R(b.Value);
     public static bool operator !=(RefuelRateFraction a, RefuelRateFraction b) => R(a.Value) != R(b.Value);
@@ -1393,8 +1342,8 @@ public readonly struct RefuelRateFraction : IEquatable<RefuelRateFraction>, IFor
     public bool Equals(RefuelRateFraction other) => this == other;
     public override bool Equals(object? o) => o is RefuelRateFraction r && this == r;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -1416,20 +1365,18 @@ public readonly struct CapacityFraction : IEquatable<CapacityFraction>, IFormatt
     public static CapacityFraction Fraction(Fraction number) => Fraction(number.Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried
-    /// before the step's clamp: the arithmetic transits outside the scale for
-    /// an instant - a tank drawn past empty, a store past full - and the law
-    /// that owns it clamps it in the next line. A stated figure from outside
-    /// the model still goes through the checked factory.</summary>
+    /// before the step's clamp: the law that owns it clamps it in the next
+    /// line. A stated figure from outside the model still goes through the
+    /// checked factory.</summary>
     public static CapacityFraction FromArithmetic(Fraction figure) => new(figure.Value);
 
-    /// <summary>Scaled by another dimensionless figure.</summary>
+    /// <summary>Scaled by a dimensionless factor.</summary>
     public static CapacityFraction operator *(CapacityFraction a, Fraction factor) => new(a.Value * factor.Value);
     public static CapacityFraction Fraction(double frac) => new(System.Double.IsNaN(frac) || R(frac) < 0.0 || R(frac) > 1.0
         ? throw new System.ArgumentOutOfRangeException(nameof(frac), "a fraction of capacity: 0 to 1.")
         : frac);
-    /// <summary>Comparisons round before they decide: two figures a hair
-    /// apart are the same figure, so arithmetic dust never decides a
-    /// threshold.</summary>
+    /// <summary>Comparisons round before they decide, so arithmetic dust
+    /// never decides a threshold.</summary>
     private static double R(double v) => System.Math.Round(v, 9);
     public static bool operator ==(CapacityFraction a, CapacityFraction b) => R(a.Value) == R(b.Value);
     public static bool operator !=(CapacityFraction a, CapacityFraction b) => R(a.Value) != R(b.Value);
@@ -1440,8 +1387,8 @@ public readonly struct CapacityFraction : IEquatable<CapacityFraction>, IFormatt
     public bool Equals(CapacityFraction other) => this == other;
     public override bool Equals(object? o) => o is CapacityFraction c && this == c;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -1449,8 +1396,7 @@ public readonly struct CapacityFraction : IEquatable<CapacityFraction>, IFormatt
 }
 
 /// <summary>A display scale: how many pixels one metre is drawn at. The
-/// renderer's own unit, not a physical quantity — it is the only way a length
-/// becomes a screen coordinate, and no model arithmetic sees it.</summary>
+/// renderer's unit, not a physical quantity.</summary>
 [Unit]
 public readonly struct PixelsPerMetre : IEquatable<PixelsPerMetre>, IFormattable
 {
@@ -1470,8 +1416,8 @@ public readonly struct PixelsPerMetre : IEquatable<PixelsPerMetre>, IFormattable
     public bool Equals(PixelsPerMetre other) => this == other;
     public override bool Equals(object? o) => o is PixelsPerMetre p && this == p;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
@@ -1493,20 +1439,18 @@ public readonly struct TerrainFraction : IEquatable<TerrainFraction>, IFormattab
     public static TerrainFraction Fraction(Fraction number) => Fraction(number.Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried
-    /// before the step's clamp: the arithmetic transits outside the scale for
-    /// an instant - a tank drawn past empty, a store past full - and the law
-    /// that owns it clamps it in the next line. A stated figure from outside
-    /// the model still goes through the checked factory.</summary>
+    /// before the step's clamp: the law that owns it clamps it in the next
+    /// line. A stated figure from outside the model still goes through the
+    /// checked factory.</summary>
     public static TerrainFraction FromArithmetic(Fraction figure) => new(figure.Value);
 
-    /// <summary>Scaled by another dimensionless figure.</summary>
+    /// <summary>Scaled by a dimensionless factor.</summary>
     public static TerrainFraction operator *(TerrainFraction a, Fraction factor) => new(a.Value * factor.Value);
     public static TerrainFraction Fraction(double frac) => new(System.Double.IsNaN(frac) || R(frac) < 0.0
         ? throw new System.ArgumentOutOfRangeException(nameof(frac), "terrain costs at least the neutral 0.")
         : frac);
-    /// <summary>Comparisons round before they decide: two figures a hair
-    /// apart are the same figure, so arithmetic dust never decides a
-    /// threshold.</summary>
+    /// <summary>Comparisons round before they decide, so arithmetic dust
+    /// never decides a threshold.</summary>
     private static double R(double v) => System.Math.Round(v, 9);
     public static bool operator ==(TerrainFraction a, TerrainFraction b) => R(a.Value) == R(b.Value);
     public static bool operator !=(TerrainFraction a, TerrainFraction b) => R(a.Value) != R(b.Value);
@@ -1517,18 +1461,18 @@ public readonly struct TerrainFraction : IEquatable<TerrainFraction>, IFormattab
     public bool Equals(TerrainFraction other) => this == other;
     public override bool Equals(object? o) => o is TerrainFraction t && this == t;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
     public override string ToString() => $"{Value:0.00}";
 }
 
-/// <summary>Points on a percent scale: what a rate puts on a tank or a store
-/// over a stretch of world time, and the gap a threshold is measured across.
-/// The reading the points belong to is named by the quantity they are taken
-/// off, so the arithmetic that applies them decides the scale.</summary>
+/// <summary>Points on a percent scale: what a rate puts on a tank or a
+/// store over a stretch of world time, and the gap a threshold is measured
+/// across. The reading the points belong to is named by the quantity they
+/// are taken off.</summary>
 [Unit]
 public readonly struct PctPoints : IEquatable<PctPoints>, IFormattable
 {
@@ -1540,16 +1484,15 @@ public readonly struct PctPoints : IEquatable<PctPoints>, IFormattable
     public Fraction Points() => Fraction.Of(Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried
-    /// before the step's clamp: the arithmetic transits outside the scale for
-    /// an instant and the law that owns it clamps it in the next line. A
-    /// stated figure from outside the model goes through the checked factory.</summary>
+    /// before the step's clamp: the law that owns it clamps it in the next
+    /// line. A stated figure from outside the model goes through the
+    /// checked factory.</summary>
     public static PctPoints FromArithmetic(Fraction figure) => new(figure.Value);
 
     /// <summary>Points built from a fraction already in points.</summary>
     public static PctPoints Points(Fraction number) => new(number.Value);
 
-    /// <summary>Points built from a figure in points: a strength loss is
-    /// never negative; whatever is over the fresh max is lost, not carried.</summary>
+    /// <summary>Points built from a figure in points; never negative.</summary>
     public static PctPoints Points(double points) => new(System.Double.IsNaN(points) || R(points) < 0.0
         ? throw new System.ArgumentOutOfRangeException(nameof(points), "points are not negative.")
         : points);
@@ -1563,11 +1506,11 @@ public readonly struct PctPoints : IEquatable<PctPoints>, IFormattable
     /// <summary>Points scaled by a dimensionless factor.</summary>
     public static PctPoints operator *(PctPoints a, Fraction factor) => new(a.Value * factor.Value);
 
-    /// <summary>How many times the second run of points fits in the first.</summary>
+    /// <summary>How many of the second run of points fit in the first.</summary>
     public static Fraction operator /(PctPoints a, PctPoints b) => Fraction.Of(a.Value / b.Value);
 
-    /// <summary>The rate these points went on at over a stretch of world time:
-    /// the inversion a threshold crossing solves.</summary>
+    /// <summary>The rate these points went on at over a stretch of world
+    /// time.</summary>
     public static PctPerHour operator /(PctPoints points, WorldHours time)
         => PctPerHour.PerHour(points.Value / time.Value);
 
@@ -1581,8 +1524,8 @@ public readonly struct PctPoints : IEquatable<PctPoints>, IFormattable
     public bool Equals(PctPoints other) => this == other;
     public override bool Equals(object? o) => o is PctPoints p && this == p;
     public override int GetHashCode() => R(Value).GetHashCode();
-    /// <summary>The figure in the caller's own format, so a message can
-    /// print a quantity without reaching inside it.</summary>
+    /// <summary>The figure in the caller's own format, for displaying a
+    /// quantity without reaching inside it.</summary>
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 

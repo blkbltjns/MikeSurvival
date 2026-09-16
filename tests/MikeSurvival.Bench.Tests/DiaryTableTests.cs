@@ -3,10 +3,8 @@ using Xunit;
 
 namespace MikeSurvival.Bench.Tests;
 
-/// <summary>The diary's food cell: the meal shows on its hour — the first
-/// of the block it was packed into — and the hours after read as an
-/// em-dash. A repeated meal text on every row reads as a claim the
-/// character ate the same meal four times.</summary>
+/// <summary>The diary's food cell: the meal shows on its hour, the hours
+/// after read as an em-dash.</summary>
 public class DiaryTableTests
 {
     [Fact]

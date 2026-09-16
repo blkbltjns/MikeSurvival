@@ -8,14 +8,12 @@ public sealed record Stretch(Meter LengthMeters, GradePct GradePct,
 
 /// <summary>
 /// The route the survivor travels: an ordered list of stretches from the
-/// near end to the far end, with the ground's own geometry — where a position
-/// falls, how much stretch is left in a direction of travel, the grade facing
-/// that direction, the surface underfoot, and the height the grades put the
-/// ground at. The route is data: it never changes once built, and nothing on
-/// it advances time.
-///
-/// Position is metres from the near end, clamped into the route: a position
-/// past an end reads the end.
+/// near end to the far end, with the ground's geometry over them — where a
+/// position falls, how much stretch is left in a direction of travel, the
+/// grade facing that direction, the surface underfoot, and the height the
+/// grades put the ground at. The route is data: it never changes once
+/// built, and nothing on it advances time. Position is metres from the near
+/// end, clamped into the route: a position past an end reads the end.
 /// </summary>
 public sealed class Route
 {
@@ -67,8 +65,8 @@ public sealed class Route
         => _starts[StretchIndex];
 
     /// <summary>How much stretch is left ahead of a position travelling in a
-    /// direction: +1 toward the far end, −1 back toward the near end. A
-    /// standing direction has no edge ahead and reads zero.</summary>
+    /// direction: +1 toward the far end, −1 back toward the near end, zero
+    /// for a standing direction.</summary>
     public Meter DistanceToStretchEdge(Meter PositionMeters, int Direction)
     {
         if (Direction == 0)
@@ -98,8 +96,8 @@ public sealed class Route
         return _stretches[Index].SurfaceName;
     }
 
-    /// <summary>The height the grades put the ground at, measured from the
-    /// near end: the climb accumulated stretch by stretch.</summary>
+    /// <summary>The height of the ground above the near end, accumulated
+    /// stretch by stretch from the grades.</summary>
     public Meter ElevationAt(Meter PositionMeters)
     {
         (int Held, _) = Locate(PositionMeters);
@@ -115,8 +113,7 @@ public sealed class Route
         return Rise;
     }
 
-    /// <summary>The length of the stretch holding a position, for a caller
-    /// that wants the ground it is standing on rather than the route.</summary>
+    /// <summary>The length of the stretch holding a position.</summary>
     public Stretch StretchAt(Meter PositionMeters)
     {
         (int Index, _) = Locate(PositionMeters);

@@ -17,9 +17,7 @@ public sealed class Report
 
 /// <summary>The command layer's dispatcher: a typed command in, session
 /// mutations and a report out. The executor owns the session registry, the
-/// in-memory snapshots, the command history, and the artifact writers. The
-/// same executor runs the REPL's keystrokes and a script's lines, so a hand
-/// session and a script run are the same numbers.</summary>
+/// in-memory snapshots, the command history, and the artifact writers.</summary>
 public sealed class Executor
 {
     /// <summary>Where exports, snapshots, and saved scripts land, relative to
@@ -45,8 +43,8 @@ public sealed class Executor
     public string ActiveName => _active;
     public IReadOnlyDictionary<string, BenchSession> Sessions => _sessions;
 
-    /// <summary>The play hook: the console app paces play against the wall
-    /// clock — the engine itself has none. Null (headless) refuses play.</summary>
+    /// <summary>The play hook the host sets to pace play against the wall
+    /// clock. Null (headless) refuses play.</summary>
     public Func<SimCommand.Play, Report>? PlayHandler { get; set; }
 
     private static readonly string[] MetaVerbs =
@@ -517,11 +515,6 @@ public sealed class Executor
         {
             if (Row.Asleep)
             {
-                // The night's row renders the graded self-report the wake
-                // state carries — PlainWords.Legs at the row's close, the
-                // same band the next morning's row opens with, never an
-                // automatic "legs fine" — and nothing else: one felt
-                // statement, identical to the harness's sleep row.
                 DiaryTable.SleepRow(Lines, Row.StartLabel, Row.EndLabel,
                     Row.LegsText);
                 continue;
@@ -769,8 +762,7 @@ public sealed class Executor
         return new Report { Lines = Lines };
     }
 
-    // The script runner aims a run at a specific session without disturbing
-    // the active one; the session registry keeps the aiming honest.
+    // Aims a script run at a specific session without disturbing the active one.
     private void SetActiveSessionObject(BenchSession Target)
     {
         foreach (var Pair in _sessions)

@@ -1,7 +1,6 @@
 namespace MikeSurvival.BodyBench;
 
-/// <summary>The muscle group a set command names. Kept as the bench's own
-/// names — legs, arms, back — so the parser never has to spell the enum.</summary>
+/// <summary>The muscle group a set command names.</summary>
 public enum BenchGroup
 {
     Legs,
@@ -89,7 +88,7 @@ public abstract record SimCommand
     /// (0–1); no fraction means fully fed; the starve verb is Fed(false).</summary>
     public sealed record Fed(bool On, double? Frac = null) : SimCommand;
 
-    /// <summary>Move the clock's hour only — state untouched.</summary>
+    /// <summary>Move the clock's hour only; state untouched.</summary>
     public sealed record Clock(double HourOfDay) : SimCommand;
 
     /// <summary>Fast-forward a duration of world time.</summary>

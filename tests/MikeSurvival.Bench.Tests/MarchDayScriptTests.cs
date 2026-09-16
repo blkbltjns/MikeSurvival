@@ -3,20 +3,17 @@ using MikeSurvival.BodyBench;
 namespace MikeSurvival.Bench.Tests;
 
 /// <summary>The curated march-day script: the harness's three consecutive
-/// march days in bench commands. The day totals are the pinned assertion —
-/// a model change that moves a march day's numbers fails here with numbers
-/// in the message, not a diff nobody reads.</summary>
+/// march days in bench commands, with the day totals as the pinned
+/// assertion.</summary>
 public class MarchDayScriptTests
 {
     // The harness day's key numbers (artifacts/plausibility/diaries.md,
     // the "march day N complete" rows): day totals 29.9 / 16.4 / 15.2 km,
-    // marching 25.9 / 13.4 / 11.7 km — partial feeding (fed 0.6), so the
-    // block degrades progressively, and the carry hour rides the body's own
-    // sustainable carry pace (4.0 km on the fresh morning, then 3.0 and 3.5
-    // as the legs fail). The script reproduces them to within a
-    // tenth-and-a-half — the remainder is the transcription rounding at the
-    // diaries' own 1-world-clock-second tick against the harness's mixed
-    // 1-second and 20-world-minute steps.
+    // marching 25.9 / 13.4 / 11.7 km, partial feeding (fed 0.6), and the
+    // carry hour at the body's own sustainable carry pace (4.0 km on the
+    // fresh morning, then 3.0 and 3.5). Tolerance 0.15 covers the
+    // transcription rounding between the diaries' 1-world-clock-second tick
+    // and the harness's mixed 1-second and 20-world-minute steps.
     private static readonly double[] DayTotals = { 29.9, 16.4, 15.2 };
     private static readonly double[] Marching = { 25.9, 13.4, 11.7 };
     private static readonly double[] Water = { 3.96, 2.99, 3.51 };
@@ -75,10 +72,9 @@ public class MarchDayScriptTests
     [Fact]
     public void TheDaysDegradeTheWayTheRecordedDaysDo()
     {
-        // The reason the march bills its demand: on day 2 the legs' line
-        // falls under the march's 505 W, the tank drains, and the pace caps
-        // — the day's marching drops well below day 1's. A bench march that
-        // billed nothing would repeat day 1 every day.
+        // On day 2 the legs' line falls under the march's 505 W, the tank
+        // drains, and the pace caps, so the day's marching drops well below
+        // day 1's.
         Executor Executor = RunMarchDay();
         double Day1 = Executor.Session.Rows[0].DistanceKm;
         double Day2 = Executor.Session.Rows[6].DistanceKm;

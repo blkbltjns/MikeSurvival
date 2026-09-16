@@ -4,14 +4,8 @@ namespace MikeSurvival.WalkSim;
 
 /// <summary>
 /// The dev walk's read model: everything the HUD and the session log show,
-/// read off the world and the body at the moment of display. Nothing here is
-/// stored — the shell rebuilds it every frame, so a readout is never a
-/// projection the body has moved on from.
-///
-/// The world rows are the world's own reads (position, elevation, surface,
-/// how much route is left, what the ground is doing to the body); the body
-/// rows are the tanks and the group loads, the watts split by the act the
-/// current activity bills and read against each group's own sustainable limit.
+/// read off the world and the body at the moment of display and rebuilt
+/// every frame.
 /// </summary>
 public sealed class WorldReadout
 {
@@ -19,7 +13,8 @@ public sealed class WorldReadout
     {
     }
 
-    /// <summary>The in-world clock as the timeline prints it, "06:15".</summary>
+    /// <summary>The in-world clock as the timeline prints it, hour and
+    /// minute.</summary>
     public string ClockTime { get; private set; } = "";
 
     /// <summary>What the survivor is doing, in the activity's own words.</summary>
@@ -31,8 +26,8 @@ public sealed class WorldReadout
     /// <summary>The pace the activity asked for, before the caps.</summary>
     public double AskedPaceMps { get; private set; }
 
-    /// <summary>The grade the body was billed — the ground at the billed
-    /// position, signed for the direction of travel.</summary>
+    /// <summary>The grade the body was billed, at the billed position and
+    /// signed for the direction of travel.</summary>
     public double BilledGradePct { get; private set; }
 
     /// <summary>The grade underfoot right now, at the read position.</summary>
@@ -53,8 +48,7 @@ public sealed class WorldReadout
     /// <summary>The distance walked, either direction.</summary>
     public double OdometerMeters { get; private set; }
 
-    /// <summary>World seconds billed since the world began — the row cadence's
-    /// own clock.</summary>
+    /// <summary>World seconds billed since the world began.</summary>
     public double ElapsedWorldSeconds { get; private set; }
 
     /// <summary>The route's whole length, for drawing the strip.</summary>
@@ -100,8 +94,6 @@ public sealed class WorldReadout
         PowerW EffortWatts = Tick?.EffortWatts ?? PowerW.Zero;
         bool Moving = world.CurrentActivity.Moves
             && world.CreditedSpeedMps.Value > 1e-6;
-        // The act the world billed: a moving carry splits by the hand-carry
-        // allocation, everything else by locomotion.
         ActClass Class = HandCarryKg.Value > 1e-6 && Moving
             ? ActClass.HandCarry : ActClass.Locomotion;
         PowerW[] Watts = BodyState.SplitWatts(EffortWatts, Class);

@@ -5,10 +5,9 @@ using Godot;
 namespace MikeSurvival.Godot;
 
 /// <summary>The strip's surface decoration, drawn in world coordinates from a
-/// seeded layout: every ~7 m along the drawn ground a jittered grass tuft,
-/// rock or surface tick, pebbles scattered in the soil, and a distance post
-/// with a label every 100 m. Everything is anchored to its world position and
-/// laid out once, so the world's own scroll carries it past the camera.</summary>
+/// seeded layout: jittered grass tufts, rocks or surface ticks every ~7 m,
+/// pebbles in the soil, and a distance post with a label every 100 m. All
+/// features are anchored to their world position and laid out once.</summary>
 public partial class GroundProps : Node2D
 {
     private const int Seed = 1732;
@@ -48,9 +47,8 @@ public partial class GroundProps : Node2D
     private readonly List<(float X, float SurfaceY)> _posts
         = new List<(float X, float SurfaceY)>();
 
-    /// <summary>Lays out every feature once from the ground's drawn profile,
-    /// which may run past the strip's ends: features ride it everywhere,
-    /// posts mark only the whole hundreds of metres.</summary>
+    /// <summary>Lays out every feature once from the ground's drawn
+    /// profile.</summary>
     public void Build(Vector2[] groundPoints, float metrePx)
     {
         float firstXM = groundPoints[0].X / metrePx;

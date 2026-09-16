@@ -3,10 +3,9 @@ using MikeSurvival.Model;
 
 namespace MikeSurvival.BodyBench;
 
-/// <summary>Named snapshots of a session: the body's exact state, the clock,
-/// the intent, the tick, and the totals, as plain key=value pairs —
-/// human-readable, diffable, no format dependencies. A snapshot restores
-/// exactly: nothing recovers, nothing is re-derived.</summary>
+/// <summary>Named snapshots of a session as plain key=value pairs: the
+/// body's exact state, the clock, the intent, the tick, and the totals.
+/// A snapshot restores exactly; nothing recovers and nothing is re-derived.</summary>
 public static class Snapshots
 {
     /// <summary>Captures the session as key=value strings.</summary>
@@ -77,8 +76,6 @@ public static class Snapshots
 
     private static string ValueText(object Value) => Value switch
     {
-        // The save carries the unit types' own numbers; the bench prints
-        // them round-trip exact.
         Fraction F => Dbl(F.Value),
         double D => Dbl(D),
         bool B => B ? "true" : "false",

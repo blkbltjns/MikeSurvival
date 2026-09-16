@@ -5,12 +5,7 @@ namespace MikeSurvival.Model.Tests;
 
 /// <summary>Tests for the energy system. Anchors come from
 /// first-principles identities of the published equations and from the
-/// design's recorded reference results. The
-/// suite checks every change to the model.</summary>
-/// <summary>Tests for the energy system. Anchors come from
-/// first-principles identities of the published equations and from the
-/// design's recorded reference results. The
-/// suite checks every change to the model.</summary>
+/// design's recorded reference results.</summary>
 internal static class Scenarios
 {
     internal static Func<double, WorldClock, SimInputs> Rest()
@@ -65,17 +60,12 @@ public class LocomotionTests
     public void CurveCrossover()
     {
         // The walk and run curves meet continuously near 2.4 m/s flat.
-        // Extrapolation regime: 2.4 m/s sits beyond Pandolf's validated
-        // envelope (paper data 0.2-1.0 m/s with 32-50 kg loads; commonly
-        // quoted to ~1.67 m/s, 40 kg, grades 0-10%), so this pins the
-        // crossover's shape, not a validated prediction.
         double Wattswalk = Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(0.0), TestValues.Mps(2.4), GradePct.Pct(0.0)).Value;
         double Wattsrun = Gait.RunW(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(0.0), TestValues.Mps(2.4), GradePct.Pct(0.0)).Value;
         Assert.InRange(Wattsrun, Wattswalk - 1.0, Wattswalk + 1.0);
-        // At the envelope's edge — the 1.8 m/s march — the walk curve is
-        // still the cheaper.
+        // At the 1.8 m/s march pace the walk curve is still the cheaper.
         Assert.True(Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
                 TestValues.Kg(0.0), TestValues.Mps(1.8), GradePct.Pct(0.0)).Value
             < Gait.RunW(MassKg.From(Kilogram.Create(80.0)),
@@ -114,10 +104,9 @@ public class LocomotionTests
     [Fact]
     public void TerrainScalesOnlyTheMovementTerm()
     {
-        // The published equation puts the terrain factor on the movement
-        // term; the standing term and the load term are terrain-independent.
-        // At 1.3 m/s unloaded the movement term is 1.5*80*1.3^2 = 202.8 W, so
-        // doubling the terrain factor must add 202.8 W and nothing else.
+        // The terrain factor applies to the movement term only: at 1.3 m/s
+        // unloaded that term is 202.8 W, so doubling the terrain factor adds
+        // 202.8 W and nothing else.
         double wattsFlat = Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(0.0), TestValues.Mps(1.3), GradePct.Pct(0.0)).Value;
         double wattsRough = Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
@@ -127,8 +116,8 @@ public class LocomotionTests
         Assert.InRange(wattsRough - wattsFlat,
             wattsMovement - 0.001, wattsMovement + 0.001);
 
-        // With load, the load term counts once, not scaled: at speed 0
-        // the whole cost is standing plus load, and terrain cannot touch it.
+        // With load at speed 0 the whole cost is standing plus load,
+        // unscaled by terrain.
         double wattsStill = Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(20.0), TestValues.Mps(0.0), GradePct.Pct(0.0),
             TerrainFrac: TerrainFraction.Fraction(2.5)).Value;
@@ -170,10 +159,10 @@ public class ReserveTests
     [Fact]
     public void SprintDrain()
     {
-        // Max sprint, flat, 12:00: effort 1416 W, critical power ~829.9 W. The
-        // legs take 85% of the effort, 1203.6 W, against their own line —
-        // critical power at the current hour, 829.9 W at noon — leaving a
-        // 373.7 W surplus over the legs' 13 kJ tank, which is 2.875 %/s of it.
+        // Max sprint, flat, 12:00: effort 1416 W, critical power 829.9 W. The
+        // legs take 85% of the effort, 1203.6 W, against their noon line of
+        // 829.9 W, leaving a 373.7 W surplus over the legs' 13 kJ tank, which
+        // is 2.875 %/s of it.
         var bodyState = new BodyState();
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
@@ -195,8 +184,7 @@ public class ReserveTests
         Assert.False(bodyState.ExhaustedLegs);
 
         // The other two tanks never paid anything; they ride the store's
-        // falling ceiling down the fraction of a point the sprint's burn
-        // costs (≈99.6 at 15 s).
+        // falling ceiling down (≈99.6 at 15 s).
         Assert.InRange(bodyState.ReserveArmsPct.Value, 99.4, 100.0);
         Assert.InRange(bodyState.ReserveBackPct.Value, 99.4, 100.0);
 
@@ -210,11 +198,11 @@ public class ReserveTests
     [Fact]
     public void SprintBottomsTheLegsAndTheCapHolds()
     {
-        // Kept at a sprint, the legs reach the 2% floor at about half a minute.
-        // There the pace cap drops the demand to the fastest sub-line pace —
-        // 2.97 m/s instead of 4.5 — and the tank refills while moving, which
-        // releases the flag at 10% and lets the sprint start again. The tank
-        // therefore cycles between the floor and the release point.
+        // Kept at a sprint, the legs reach the 2% floor at about half a
+        // minute. There the pace cap drops the demand to the fastest sub-line
+        // pace and the tank refills while moving, which releases the flag at
+        // 10% and lets the sprint start again: the tank cycles between the
+        // floor and the release point.
         var bodyState = new BodyState();
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
@@ -241,12 +229,9 @@ public class ReserveTests
     [Fact]
     public void FergusonRefillFromEmpty()
     {
-        // From fully drained tanks, rest refill follows the published
-        // biphasic curve toward the full tank — the same measured fractions
-        // of the deficit the fit was pinned with, ≈29.3 / 54.6 / 76.5 at
-        // 1/4/10 min of a full tank. (Movement can never fully drain a tank
-        // — the exhaustion cap stops the drain at the threshold — so the
-        // empty state is constructed.)
+        // Rest refill from fully drained tanks: ≈29.3 / 54.6 / 76.5 of a full
+        // tank at 1/4/10 min. The empty state is constructed; movement stops
+        // the drain at the threshold.
         var bodyState = new BodyState { ReservePct = ReserveTankPct.Pct(0.0), Exhausted = true };
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
@@ -260,8 +245,7 @@ public class ReserveTests
     public void ExhaustionBeginsAndEnds()
     {
         // At the entry threshold the exhaustion flag caps pace at the fastest
-        // sub-CP speed (riding exactly that line is a steady state — no drain,
-        // no refill); below it, refill runs while moving and the flag
+        // sub-CP speed; below it, refill runs while moving and the flag
         // releases at 10%.
         var bodyState = new BodyState();
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
@@ -272,8 +256,7 @@ public class ReserveTests
         Assert.All(samples, s =>
         {
             // Capped at the pace the drained group's own line supports: the
-            // legs' 85% share of the effort sits at their limit, and the pace
-            // is under the 3.0 m/s that was asked for.
+            // pace is under the asked 3.0 m/s.
             double legsShareWatts = 0.85 * s.Snap.EffortWatts.Value;
             double legsLineWatts = bodyState.GroupLimitWattsNow(
                 GroupKind.Legs, HourOfDay.Hours(s.HourOfDay)).Value;
@@ -287,8 +270,7 @@ public class ReserveTests
         bodyState.Exhausted = true;
         var samples2 = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(2.0), 60.0);
-        // Past the 2% entry threshold and still flagged: that is the gap the
-        // release threshold exists to create.
+        // Past the 2% entry threshold and still flagged.
         double tankAtOneMinPct = samples2.At(1.0).Snap.ReservePct.Value;
         Assert.True(tankAtOneMinPct > Energy.ExhaustionEntryPct.Value);
         Assert.True(samples2.At(1.0).Snap.Exhausted);
@@ -299,7 +281,7 @@ public class ReserveTests
     public void RunningOutOfFuelSlowsAndSparesReserve()
     {
         // Glycogen at or below the out-of-fuel floor: pace shuffles to 35%, surplus
-        // is zeroed — the reserve is never drained further. The ceiling
+        // is zeroed: the reserve is never drained further. The ceiling
         // falls to the out-of-fuel floor and the reserve eases down toward it.
         var bodyState = new BodyState
         {
@@ -323,8 +305,7 @@ public class ReserveTests
     [Fact]
     public void StarvedRefillMatchesFedRate()
     {
-        // Refill is oxidative — starvation does not slow
-        // reserve rest recovery; the recorded anchor (~76.5 of the full
+        // Refill is oxidative: the recorded anchor (~76.5 of the full
         // tank at 10 min) holds starved exactly as fed.
         var bodyState = new BodyState { ReservePct = ReserveTankPct.Pct(0.0), Exhausted = true };
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
@@ -399,9 +380,8 @@ public class GlycogenTests
     public void SubcpWalkBurnsGlycogenNotReserve()
     {
         // 1.3 m/s flat walking is sub-CP: reserve never drained, glycogen
-        // burns at the crossover rate (~0.92 % per hour). A tank below its
-        // ceiling refills toward it while the store burns, so a tank at 87
-        // rides up to the falling ceiling and ends at ≈99.07.
+        // burns at ~0.92 % per hour. A tank at 87 rides up to the falling
+        // ceiling and ends at ≈99.07.
         var bodyState = new BodyState { ReservePct = ReserveTankPct.Pct(87.0) };
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
@@ -579,8 +559,7 @@ public class PersistenceTests
         var saved = bodyState.ToDictionary();
         Assert.True(saved.ContainsKey("GlycogenStorePct"));
         Assert.True(saved.ContainsKey("EimdPct"));
-        // The save carries the types' own figures, so the reader takes the
-        // figure back off the type rather than a raw number.
+        // The save carries the types' own figures, not raw numbers.
         Assert.Equal(72.3, ((Fraction)saved["GlycogenStorePct"]).Value, 6);
         Assert.Equal(6.5, ((Fraction)saved["EimdPct"]).Value, 6);
     }

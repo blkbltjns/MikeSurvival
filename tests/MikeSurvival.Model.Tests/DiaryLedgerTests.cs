@@ -3,11 +3,9 @@ using Xunit;
 
 namespace MikeSurvival.Model.Tests;
 
-/// <summary>The rendered diary is the artefact the plausibility panel reads, so
-/// its ledger has to hold together on its own: rows that tile the day without
-/// overlap, a distance each row can account for at its stated pace, and day
-/// totals that are the sum of the rows above them. A contradiction here reads
-/// to a judge as a model fault when it is a rendering fault.</summary>
+/// <summary>The rendered diary must hold together on its own: rows that tile
+/// the day without overlap, a distance each row can account for at its stated
+/// pace, and day totals that are the sum of the rows above them.</summary>
 public class DiaryLedgerTests
 {
     private static readonly string DiaryPath = Path.Combine(
@@ -20,7 +18,7 @@ public class DiaryLedgerTests
         double DistanceKm, bool Moves);
 
     /// <summary>One table: a day's rows plus any total that day states. One
-    /// heading can hold several of these — the climb section holds two days.</summary>
+    /// heading can hold several of these; the climb section holds two days.</summary>
     private sealed class Ledger
     {
         public List<Row> Rows { get; } = new();
@@ -73,9 +71,7 @@ public class DiaryLedgerTests
                 : 0.0;
             ledger.Rows.Add(new Row(span, cells[1].Trim(), paceKmh, distanceKm, moves));
 
-            // A day's total is stated in the row that closes the day, as
-            // "<n> km ... total" or "... complete — <n> km". The sleep row's
-            // 0.0 km is neither.
+            // A day's total is stated in the row that closes the day.
             Match claim = Regex.Match(line, @"(\d+(?:\.\d+)?) km[^|]*total",
                 RegexOptions.IgnoreCase);
             if (!claim.Success)
@@ -105,8 +101,6 @@ public class DiaryLedgerTests
     [Fact]
     public void EveryRowDistanceIsItsOwnPaceOverItsOwnSpan()
     {
-        // A judge reads pace against distance. If they disagree the day looks
-        // physically impossible when the simulation is fine.
         foreach (Section section in Diary)
             foreach (Ledger ledger in section.Ledgers)
                 foreach (Row row in ledger.Rows)
@@ -126,10 +120,8 @@ public class DiaryLedgerTests
     [Fact]
     public void HourlyRowsTileTheDayWithoutOverlapOrGap()
     {
-        // One activity per hour: an hour that starts before the last one ended
-        // claims the character was in two places at once. Checked per ledger,
-        // because a night's sleep legitimately crosses midnight into the next
-        // day's first row.
+        // Checked per ledger: a night's sleep legitimately crosses midnight
+        // into the next day's first row.
         foreach (Section section in Diary)
             foreach (Ledger ledger in section.Ledgers)
             {
@@ -157,8 +149,6 @@ public class DiaryLedgerTests
     [Fact]
     public void EveryDayStatesATotalAndTheRowsSumToIt()
     {
-        // A total that is not the sum of its rows is the plainest contradiction
-        // a diary can carry, and it is the one the judges caught.
         foreach (Section section in Diary)
             foreach (Ledger ledger in section.Ledgers)
             {

@@ -53,7 +53,7 @@ public class CompareTests
         (List<string> Lines, string Summary) = Compare.Run(A.Session,
             B.Session);
         // 2 h shared, 0.25 h grid: 8 grid rows plus the header. The grid runs
-        // 06:15 to 08:00 — the summary comes back separately.
+        // 06:15 to 08:00; the summary comes back separately.
         Assert.Equal(9, Lines.Count);
         Assert.Equal("07:45",
             Lines[^2].Split(' ', StringSplitOptions.RemoveEmptyEntries)[0]);

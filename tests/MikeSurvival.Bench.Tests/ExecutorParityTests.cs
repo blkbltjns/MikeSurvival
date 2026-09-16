@@ -5,7 +5,7 @@ namespace MikeSurvival.Bench.Tests;
 
 /// <summary>The executor against the model, pinned to the timeline's own
 /// figures: four moving hours at the timeline's march pace leave the legs'
-/// strength at 70.4 and the fuel store at 33.6 — and the bench's ticks land
+/// strength at 70.4 and the fuel store at 33.6, and the bench's ticks land
 /// on the same numbers the model produces when driven by hand.</summary>
 public class ExecutorParityTests
 {
@@ -16,7 +16,7 @@ public class ExecutorParityTests
     {
         // march 6.48 km/h (the timeline's 1.8 m/s, rendered 6.5), 16 kg,
         // tick 1min, 4 h: the legs' strength 70.4 ± 0.3, glycogen 33.6 ± 0.3
-        // — the march row at 10:00 on day 1. No refuel runs during movement,
+        // the march row at 10:00 on day 1. No refuel runs during movement,
         // so the store lands below the fed band.
         var Executor = BenchTestBase.NewExecutor("parity");
         Executor.Execute("reset");
@@ -85,7 +85,7 @@ public class ExecutorParityTests
     {
         // The 20 kg can in one hand at 3.96 km/h (1.1 m/s): the arms' share
         // of the work shows against their limit, and an hour of it costs arm
-        // strength — the sustained hold of the walk playground's mapping.
+        // strength, the sustained hold of the walk playground's mapping.
         var Executor = BenchTestBase.NewExecutor("parity-water");
         Executor.Execute("reset");
         Executor.Execute("carry on");
@@ -102,7 +102,7 @@ public class ExecutorParityTests
     [Fact]
     public void StandingUnderALoadBillsNothingButTheCan()
     {
-        // Standing under the pack bills no demand — the pack on
+        // Standing under the pack bills no demand: the pack on
         // its own costs no strength. The can in hand is a sustained hold and
         // keeps billing.
         var Packed = BenchTestBase.NewExecutor("parity-stand-pack");
@@ -156,7 +156,7 @@ public class ExecutorParityTests
     [Fact]
     public void AScriptRunAndTheSameCommandsByHandGiveTheSameNumbers()
     {
-        // Same model, same commands, same numbers — the bench's determinism
+        // Same model, same commands, same numbers: the bench's determinism
         // rule, driven once through the parser and once by hand.
         string ScriptPath = Path.Combine(Path.GetTempPath(),
             $"parity-script-{Guid.NewGuid():N}.bench");

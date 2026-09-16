@@ -2,34 +2,16 @@ using MikeSurvival.Model;
 
 namespace MikeSurvival.BodyBench;
 
-/// <summary>The survivor's intent: what the bench holds between commands, and
-/// the one place that turns it into the model's act and world context. One
-/// mapping, one convention:
-///
-/// - marching (a pack on, a pace asked) is the loaded march: the model
-///   composes the march's billing on the legs and the pack's carriage on the
-///   back, the demand pair the golden days bill;
-/// - walking is the walk, the grade choosing between the level and
-///   steep-ground rows inside the model;
-/// - carrying the 20 kg one-hand can is the one-hand carry, billed while the
-///   can is in hand whether moving or standing — a sustained hold. Marching
-///   and carrying are mutually exclusive: one load at a time, the pack on the
-///   back or the can in hand;
-/// - standing under a load bills nothing;
-/// - climbing the ladder and fighting bill their metabolic effort only;
-///   their force demands have no v1 mapping (the model's gap list);
-/// - fed or starving is the fuel gate: <see cref="BodyState.FuelFactor"/> turns
-///   the flag into glycogen refuel on or off.
-///
-/// The act the intent names, not the pace the caps leave: a capped march is
-/// still a march, however slow the legs make it.</summary>
+/// <summary>What the bench holds between commands, and the one place that
+/// turns it into the model's act and world context. Marching and carrying
+/// are mutually exclusive: one load at a time.</summary>
 public sealed class BenchIntent
 {
     /// <summary>The one-hand water can, the timeline's carry act.</summary>
     public const double WaterCanKg = 20.0;
 
-    /// <summary>The bench ladder's climb rate, in metres a second of vertical
-    /// travel — the model reads anything over 0.05 as a ladder.</summary>
+    /// <summary>The bench ladder's climb rate, in metres of vertical travel
+    /// per second; the model reads anything over 0.05 as a ladder.</summary>
     public const double LadderVerticalMps = 0.5;
 
     /// <summary>The asked pace, in m/s, before the caps.</summary>
@@ -45,8 +27,8 @@ public sealed class BenchIntent
     /// <summary>Whether the 20 kg one-hand can is in hand.</summary>
     public bool CarryOn { get; set; } = false;
 
-    /// <summary>The ground's surface name. The model reads an unknown name —
-    /// "road" among them — as its neutral fallback: factor 1.0, uncapped pace.</summary>
+    /// <summary>The ground's surface name. The model reads an unknown name as
+    /// its neutral fallback: factor 1.0, uncapped pace.</summary>
     public string Surface { get; set; } = "road";
 
     /// <summary>Whether the body is on the ladder.</summary>
@@ -62,8 +44,7 @@ public sealed class BenchIntent
     public bool FedOn { get; set; } = true;
 
     /// <summary>Continuous fuel availability while fed: 1.0 is the full fed
-    /// band, lower values scale the refuel and the pool recovery down. [D]
-    /// The starve verb zeroes the gate; the fed verb's fraction sets this.</summary>
+    /// band, lower values scale the refuel and the pool recovery down. [D]</summary>
     public double FedFraction { get; set; } = 1.0;
 
     /// <summary>The moving act a pace maps to: the loaded march when a pack
@@ -71,7 +52,7 @@ public sealed class BenchIntent
     public bool MarchingAct { get; set; } = false;
 
     /// <summary>The total mass the body carries: the pack on the back, or the
-    /// can in the hand — one load at a time.</summary>
+    /// can in the hand.</summary>
     public LoadKg LoadKg => CarryOn ? CanLoadKg : MikeSurvival.Model.LoadKg.From(Kilogram.Create(PackKg));
 
     /// <summary>The can's own load, the carry act's 20 kg.</summary>
@@ -116,8 +97,8 @@ public sealed class BenchIntent
         GradePct.Pct(gradePct),
         MikeSurvival.Model.LoadKg.From(Kilogram.Create(PackKg)));
 
-    /// <summary>The one-hand carry: the asked pace and grade, the can — at or
-    /// under a zero pace, the standing hold.</summary>
+    /// <summary>The one-hand carry: the asked pace and grade, the can; a
+    /// zero pace is the standing hold.</summary>
     public HandCarry CarryAct() => new(
         SpeedMps.Create(Meter.Create(Asleep ? 0.0 : AskedPaceMps),
             Second.Create(1.0)),

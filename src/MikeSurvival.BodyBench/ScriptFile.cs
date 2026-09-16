@@ -4,9 +4,9 @@ namespace MikeSurvival.BodyBench;
 /// # comments and an optional title.</summary>
 public sealed record BenchScript(string? Title, List<string> Commands);
 
-/// <summary>Reads and writes .bench files. A script is the REPL's own command
-/// text: what you type by hand is what the file holds, so a session's history
-/// saves as a script and a script runs as a session.</summary>
+/// <summary>Reads and writes .bench files. A script holds exactly the
+/// REPL's own command text, so a session's history saves as a script and a
+/// script runs as a session.</summary>
 public static class ScriptFile
 {
     /// <summary>Reads a script. Blank lines and # comments are skipped; the

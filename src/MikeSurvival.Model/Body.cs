@@ -1,28 +1,21 @@
 namespace MikeSurvival.Model;
 
 /// <summary>
-/// The body: the model's public API, and the behavior run over one
+/// The body: the model's public API, the behavior run over one
 /// <see cref="BodyState"/>.
 ///
-/// <see cref="BodyState"/> is the state and the persistence — the three
-/// muscle groups, the glycogen store, the damage, the aggregates, the clone
-/// and the save — internal machinery, reachable outside the model assembly
-/// only through the instrument tier's InternalsVisibleTo. This class is what
-/// the shell sees: one <see cref="Perform"/> overload per act the survivor
-/// can attempt, each lowering to the internal tick core — <see cref="TakeStep"/>
-/// over its <see cref="SimInputs"/> — where the bit-identical arithmetic
-/// lives. The act's billing is composed here, once: the loaded march bills
-/// the march row on the legs and the loaded carriage on the back; the moving
-/// one-hand carry bills the walk row on the legs plus the carry row on the
-/// arms, its watts split by the hand-carry allocation; the standing carry is
-/// the sustained grip hold on the arms alone. <see cref="GetStatus"/> is the
-/// composite status read, assembled at the moment of asking.
+/// <see cref="BodyState"/> is the state and the persistence, internal to
+/// the model assembly and reachable outside only through the instrument
+/// tier's InternalsVisibleTo. This class is what the shell sees: one
+/// <see cref="Perform"/> overload per act, each lowering to the internal
+/// tick core <see cref="TakeStep"/>, where each act's billing is composed.
+/// <see cref="GetStatus"/> is the composite status read, assembled at the
+/// moment of asking.
 ///
 /// A refusal is an ordinary result value, not an exception: the initiation
-/// force gate checks the demand the act bills — grade-aware, so a walk at
-/// +15% grade consults the steep-ground row — against the carrying group's
-/// usable strength, with the standing floor exemption. A refused attempt
-/// advances no world time and changes no state.
+/// force gate checks the demand the act bills against the carrying group's
+/// usable strength. A refused attempt advances no world time and changes
+/// no state.
 /// </summary>
 public sealed class Body
 {
@@ -58,8 +51,8 @@ public sealed class Body
 
     // --- performing acts
 
-    /// <summary>Standing — idle at rest, awake or asleep. Bills nothing: the
-    /// fuel store refuels and the pools clear, and nothing else moves.</summary>
+    /// <summary>Standing at rest, awake or asleep. Bills nothing: the fuel
+    /// store refuels and the pools clear.</summary>
     public PerformResult Perform(Stand Act, SimContext Ctx,
         WorldHours ElapsedWorldHours)
         => RunTick(BuildInputs(Act, Ctx), ElapsedWorldHours);
@@ -73,19 +66,18 @@ public sealed class Body
         => RefusalFor(Act) is { } Refusal ? Refusal
             : RunTick(BuildInputs(Act, Ctx), ElapsedWorldHours);
 
-    /// <summary>The loaded march: a pack on the back and a pace asked for. The
-    /// composite act — the loaded-march demand on the legs and the pack's
-    /// loaded-carriage demand on the back, composed inside the act — and the
-    /// pack's mass in the locomotion cost.</summary>
+    /// <summary>The loaded march: a pack on the back and a pace asked for,
+    /// billed as the loaded-march demand on the legs and the pack's
+    /// loaded-carriage demand on the back.</summary>
     public PerformResult Perform(March Act, SimContext Ctx,
         WorldHours ElapsedWorldHours)
         => RefusalFor(Act) is { } Refusal ? Refusal
             : RunTick(BuildInputs(Act, Ctx), ElapsedWorldHours);
 
     /// <summary>The one-hand carry: a mass in one hand. Moving, it is the
-    /// walk on the legs plus the carry on the arms, the watts split by the
-    /// hand-carry allocation; standing, it is the sustained grip hold on the
-    /// arms alone. A pace at or under zero is the standing hold.</summary>
+    /// walk on the legs plus the carry on the arms; standing, a sustained
+    /// grip hold on the arms. A pace at or under zero is the standing
+    /// hold.</summary>
     public PerformResult Perform(HandCarry Act, SimContext Ctx,
         WorldHours ElapsedWorldHours)
         => RefusalFor(Act) is { } Refusal ? Refusal
@@ -105,11 +97,9 @@ public sealed class Body
         => RunTick(BuildInputs(Act, Ctx), ElapsedWorldHours);
 
     /// <summary>The jump: an instantaneous supra-critical-power impulse on
-    /// the legs' tank. It advances no world time and changes nothing else;
-    /// refused when the legs are exhausted, the body is out of fuel, or the
-    /// drop would take the legs' usable reserve past the 2% floor — usable,
-    /// so a drained partner can take the jump away while the legs' own tank
-    /// still looks full enough.</summary>
+    /// the legs' tank. It advances no world time. Refused when the legs are
+    /// exhausted, the body is out of fuel, or the drop would take the legs'
+    /// usable reserve past the exhaustion floor.</summary>
     public PerformResult Perform(Jump Act, SimContext Ctx,
         WorldHours ElapsedWorldHours)
     {
@@ -147,13 +137,10 @@ public sealed class Body
         HeaviestOneHandCarryKg: _state.HeaviestOneHandCarryKg,
         Capability: _state.CapabilityReport());
 
-    /// <summary>The legs' graded self-report: the legs' three felt
-    /// components — the wind off their tank, the muscle off their strength,
-    /// the sore off the descent damage — composed as the hiker's own words
-    /// through the phrase bank, overridden by the acute now-states — out
-    /// of fuel, empty past the exhaustion threshold, a held pace cap. This
-    /// is the diary's Legs column and the hiker's own answer about the
-    /// legs.</summary>
+    /// <summary>The legs' felt line: the legs' three felt components
+    /// composed as the hiker's own words through the phrase bank,
+    /// overridden by the acute now-states — out of fuel, exhaustion, a held
+    /// pace cap.</summary>
     private string LegsFeltLine()
     {
         if (_state.Glycogen.OutOfFuel)
@@ -191,8 +178,7 @@ public sealed class Body
     // --- the initiation force gate
 
     /// <summary>The refusal a walk faces at initiation: the demand its grade
-    /// bills on the legs — above a 10% grade, the steep-ground row — against
-    /// the legs' usable strength.</summary>
+    /// bills on the legs against the legs' usable strength.</summary>
     private PerformResult? RefusalFor(Walk Act)
         => StrengthGate(GroupKind.Legs,
             Demand.Of(ActKind.Walk, GroupKind.Legs, Act.GradePct),
@@ -226,10 +212,9 @@ public sealed class Body
         return Kind.ToString().ToLowerInvariant();
     }
 
-    /// <summary>The plain-words refusal, over actions: the reason the act
-    /// would be refused at initiation, or the empty string when it is
-    /// available. The instrument tier's query — the harness and the diary
-    /// name the refusal; the public surface answers with the whole result.</summary>
+    /// <summary>The plain-words refusal reason per act: why the act would
+    /// be refused at initiation, or the empty string when it is
+    /// available.</summary>
     internal string RefusalReason(Walk Act)
         => RefusalFor(Act) is { } Refusal ? Refusal.RefusalReason : "";
     internal string RefusalReason(March Act)
@@ -351,12 +336,11 @@ public sealed class Body
         foreach (MuscleGroup Group in _state.Groups)
             Group.WriteAboveLimitDrainWatts(PowerW.Zero);
 
-        // Exhaustion, maintained unconditionally: engaged at the entry
-        // threshold, released at the release threshold, and surviving reload
-        // because they re-derive from the persisted reserves. Latching during
-        // effort also arms the group's held pace cap — sticky pacing, cleared
-        // the next tick the body is not moving. The gate is each group's own
-        // transition over its own tank.
+        // Exhaustion, maintained unconditionally, so it survives reload by
+        // re-deriving from the persisted reserves: engaged at the entry
+        // threshold, released at the release threshold. Latching during
+        // effort also arms the group's held pace cap, cleared the next tick
+        // the body is not moving.
         bool MovingInput = Inp.SpeedMps > MovingEpsilonMps
             || Inp.SpeedVerticalMps > ClimbingEpsilonMps || Inp.Combat;
         foreach (MuscleGroup Group in _state.Groups)
@@ -369,8 +353,6 @@ public sealed class Body
         PowerW CriticalPowerNowWatts = PowerW.Zero;
         SpeedMps CreditedSpeedMps = SpeedMps.Zero;
         bool OnLadder = Inp.SpeedVerticalMps > ClimbingEpsilonMps;
-        // Unknown surface: neutral terrain factor (1.0), capped only by the
-        // fallback 6.0 m/s surface cap — for a surface name with no index entry.
         (TerrainFraction TerrainFactor, SpeedMps MaxSpeedMps) =
             Energy.Surfaces.TryGetValue(Inp.Surface, out var Surface)
                 ? Surface
@@ -404,14 +386,12 @@ public sealed class Body
                 MuscleGroup CapGroup = PaceCapGroup(_state);
                 if (CapGroup.Exhausted || CapGroup.PaceCapHeld)
                 {
-                    // Solved against what the drained group can still be asked
-                    // for: its line cut by coupling, so a drained partner costs
-                    // pace as well as the group's own emptiness. While the cap
-                    // is held the solve runs on every tick, so the pace follows
-                    // the falling line down instead of surging back with the
-                    // refill. The group's share of the effort is the act's own:
-                    // a hand carry splits 55/20/25, so a drained group caps the
-                    // carry through its carry share, not its locomotion one.
+                    // Solved against what the drained group can still be
+                    // asked for: its line cut by coupling, so a drained
+                    // partner costs pace as well as the group's own
+                    // emptiness. The group's share of the effort is the
+                    // act's own, so a drained group caps the carry through
+                    // its carry share, not its locomotion one.
                     SpeedMps SustainableMps = BodyState.SustainablePaceMps(
                         Inp.LoadKg, Inp.GradePct, _state.EimdPct,
                         TerrainFactor,
@@ -423,14 +403,10 @@ public sealed class Body
                 }
                 if (OnHandCarry)
                 {
-                    // The carry act's credited pace is the body's own
+                    // The carry's credited pace is the body's own
                     // sustainable pace for the act: the minimum over the
-                    // bearing groups — the legs' walking share under load
-                    // against their usable line, the arms' grip line, and the
-                    // back's postural share. The solve runs every tick
-                    // whether or not any group is latched — the carry has no
-                    // prescribed pace to protect, so its pace follows the
-                    // body's state down and back.
+                    // bearing groups. The solve runs every tick, so the
+                    // pace follows the body's state down and back.
                     SpeedMps CarryMps = _state.CarryPaceCapMps(Inp.LoadKg,
                         Inp.GradePct,
                         TerrainFactor,
@@ -439,7 +415,7 @@ public sealed class Body
                 }
             }
             if (PaceVerticalMps > ClimbingEpsilonMps)
-                PaceMps = SpeedMps.Zero; // climbing: the horizontal gait is not used
+                PaceMps = SpeedMps.Zero;
             CreditedSpeedMps = PaceMps;
 
             if (Inp.Combat)
@@ -458,11 +434,9 @@ public sealed class Body
                 Inp.HourOfDay ?? HourOfDay.Hours(11.0));
             PowerW[] WattsPerGroup = BodyState.SplitWatts(EffortWatts, ActClassUsed);
 
-            // Each tank pays for its own group's share of the effort, against
-            // that group's own line. Nothing is moved for a group whose share
-            // is at or below its line. The surplus is the body's to compute —
-            // the split, the line and the out of fuel are cross-group — and the drain
-            // is the group's own transition over its own tank.
+            // Each tank pays for its own group's share of the effort,
+            // against that group's own line; a group whose share is at or
+            // below its line pays nothing.
             foreach (MuscleGroup Group in _state.Groups)
             {
                 PowerW GroupWatts = WattsPerGroup[(int)Group.Kind];
@@ -510,12 +484,12 @@ public sealed class Body
             * (Fraction.Zero - ElapsedWorldHours.Hours()
                 / Energy.EimdTauHours.Hours()).Exp();
 
-        // Strength: the demand each group's share of the work puts on it, billed
-        // through the loss law, then the pools clearing. This runs whether or not
-        // the character is moving, because a demand can be billed for an act that
-        // has no speed — standing under a load, for instance. With no watts to
-        // split by, the demand lands on the class's leading group. Routing the
-        // demand is the body's; the dose and the pool clearing are the group's.
+        // Strength: the demand each group's share of the work puts on it,
+        // billed through the loss law, then the pools clearing. This runs
+        // whether or not the character is moving, because a demand can be
+        // billed for an act that has no speed — standing under a load, for
+        // instance. With no watts to split by, the demand lands on the
+        // class's carrying group.
         PowerW[] WattsPerGroupNow = EffortWatts > PowerW.Zero
             ? BodyState.SplitWatts(EffortWatts, ActClassUsed)
             : new PowerW[3];
@@ -554,10 +528,10 @@ public sealed class Body
                 fuelFraction);
         }
 
-        // Coupling: a group at its trigger level penalises the others' usable
-        // reserve for fifteen minutes, re-triggered by further drain. The
-        // arming and the countdown are each group's own bookkeeping; the
-        // penalty itself is the body's cross-group computation.
+        // Coupling: a group at its trigger level penalises the others'
+        // usable reserve for the decay window, re-triggered by further
+        // drain. The arming and the countdown are each group's own
+        // bookkeeping; the penalty is cross-group.
         foreach (MuscleGroup Group in _state.Groups)
             Group.StepCoupling(ElapsedWorldHours);
 
@@ -608,11 +582,10 @@ public sealed class Body
             : State.Legs;
 }
 
-/// <summary>What a Perform call produced. Performed or refused: a refused
-/// attempt advances no world time and changes no state, and carries the
-/// plain-words refusal reason; a performed act carries the credited pace —
-/// the pace the caps left, the shell's answer for what the body supported —
-/// and the tick's own read.</summary>
+    /// <summary>What a Perform call produced: performed or refused. A
+    /// refused attempt carries the plain-words refusal reason; a performed
+    /// act carries the credited pace after the caps and the tick's own
+    /// read.</summary>
 public sealed record PerformResult(
     bool Performed,
     string RefusalReason,
@@ -646,20 +619,18 @@ internal sealed class SimInputs
     public bool Combat { get; set; } = false;
     public string Surface { get; set; } = "grass";
     public SpeedMps SpeedVerticalMps { get; set; } = SpeedMps.Zero;
-    /// <summary>The mass, in kg, carried in one hand — the can the water run
-    /// hauls. Above zero it names the act: the movement is a hand carry, whose
-    /// watts split by the hand-carry allocation and whose credited pace is
-    /// capped by the carry's own solve. Null-equivalent at 0: no hand load.</summary>
+    /// <summary>The mass carried in one hand. Above zero it names the act:
+    /// the movement is a hand carry, whose watts split by the hand-carry
+    /// allocation and whose credited pace is capped by the carry's own
+    /// solve. Zero means no hand load.</summary>
     public LoadKg HandCarryKg { get; set; } = LoadKg.Zero;
-    /// <summary>The in-world hour (circadian phase). The harness stamps the
-    /// world clock's hour after advancing; Null -> 11.0, the circadian-
-    /// neutral hour (factor exactly 1.0, no bias on critical power).</summary>
+    /// <summary>The in-world hour (circadian phase). Null means the
+    /// circadian-neutral hour, factor exactly 1.0.</summary>
     public HourOfDay? HourOfDay { get; set; } = null;
-    /// <summary>The force demand of the act being performed, as a percent of
-    /// fresh max. With <see cref="DemandPerGroupPct"/> unset, one figure is
-    /// spread across the groups by their share of the watts. With it set, each
-    /// group is billed its own act's demand — a march is 20 on the legs and 16
-    /// on the back, because it is two acts at once.</summary>
+    /// <summary>The force demand of the act being performed, as a percent
+    /// of fresh max. With <see cref="DemandPerGroupPct"/> unset, one figure
+    /// is spread across the groups by their share of the watts; with it
+    /// set, each group is billed its own act's demand.</summary>
     public DemandPct DemandPct { get; set; } = DemandPct.Zero;
 
     /// <summary>Per-group force demands, for an act that bills more than one

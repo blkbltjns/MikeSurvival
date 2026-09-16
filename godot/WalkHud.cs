@@ -6,18 +6,10 @@ using MikeSurvival.WalkSim;
 namespace MikeSurvival.Godot;
 
 /// <summary>The HUD panel: the world readout's meters as labelled bars and
-/// values, the dev time scale, and the controls footer. Built from code,
+/// values, the dev time scale, and the controls footer. Built from code and
 /// updated once per rendered frame from a fresh read of the world and the
-/// body — the panel never holds a projection of its own.
-///
-/// The bars ease toward the sim's values instead of snapping to them: one
-/// billed world-clock minute can move a tank by most of its range at once,
-/// and at a high dev time scale those minutes arrive in bunches — the
-/// displayed bar glides through the change so the meter never teleports. The
-/// sim itself is untouched; only the display eases. The grade row shows the
-/// ground underfoot live next to the grade the body was billed, and the world
-/// rows show where the survivor is, how high the ground has taken them, what
-/// the surface is, what is left of the route, and any refusal in force.</summary>
+/// body. The bars ease toward the sim's values instead of snapping to them;
+/// the sim itself is untouched, only the display eases.</summary>
 public partial class WalkHud : CanvasLayer
 {
     private const float PanelWidth = 380.0f;
@@ -25,10 +17,7 @@ public partial class WalkHud : CanvasLayer
     private const float BarWidth = 348.0f;
     private const float BarHeight = 10.0f;
 
-    /// <summary>Display-only easing tau, in real seconds: after one second the
-    /// shown bar has covered 63% of the gap to the sim's value. The ease runs
-    /// every frame, so a one-point tick and a 75-point billed minute both
-    /// arrive as continuous motion.</summary>
+    /// <summary>Display-only easing tau, in real seconds.</summary>
     private const double DisplayTauSec = 1.0;
 
     private static readonly Color TrackColor = new Color(0.13f, 0.13f, 0.13f);
@@ -98,7 +87,6 @@ public partial class WalkHud : CanvasLayer
         _cappedLabel = AddText(panel, "", 13, 314, 13);
         _carryLabel = AddText(panel, "", 13, 332, 13);
 
-        // The world's own rows: where, how high, on what, and what is left.
         _positionLabel = AddText(panel, "", 13, 358, 13, WorldColor);
         _surfaceLabel = AddText(panel, "", 13, 376, 13, WorldColor);
         _refusalLabel = AddText(panel, "", 13, 396, 13, OutOfFuelColor);
@@ -185,10 +173,9 @@ public partial class WalkHud : CanvasLayer
         _outOfFuelLabel.Visible = readout.OutOfFuel;
     }
 
-    /// <summary>Display-only easing: an exponential approach with
+    /// <summary>Display-only exponential easing with
     /// <see cref="DisplayTauSec"/>, snapping once the gap is under a tenth of
-    /// a point. The first paint starts at the sim's values, not at zeros. The
-    /// sim's value is never written over; the meter only reads.</summary>
+    /// a point. The first paint starts at the sim's values, not at zeros.</summary>
     private double Ease(bool started, double shownPct, double simPct,
         double deltaSec)
     {

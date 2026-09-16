@@ -5,23 +5,13 @@ using Xunit;
 namespace MikeSurvival.Model.Tests;
 
 /// <summary>The contract gate: no public or internal member of the model
-/// declares a bare System.Double — no parameter, return, field, or property.
-/// The raw numbers of the type system live at its own entries: the base
-/// units' Create factories (the whole surface of a [BaseUnit] type), the
-/// quantity types' parse factories and internal FromRaw, and the constants
-/// surface's derivation members, whose published coefficients have no
-/// quantity type and are named below. Everything else in the model's API is
-/// a typed quantity.</summary>
+/// declares a bare System.Double, outside the type system's own raw entries
+/// and the named constants-surface coefficients.</summary>
 public class ContractGateTests
 {
-    /// <summary>The numbers the model keeps raw: every published or chosen
-    /// coefficient that has no quantity type in the model's type set, the
-    /// tables those coefficients are read through, and the one interpolation
-    /// helper whose parameter is such a table. Each is a figure with a source
-    /// tag on the constants surface — ml/kg/min, METs, kcal per gram, an
-    /// exponent, a share, a tau, an interpolation anchor. Nothing here is a
-    /// formula: a law takes and returns typed quantities and composes through
-    /// their operators.</summary>
+    /// <summary>The model's raw numbers: published coefficients with no
+    /// quantity type, the tables they are read through, and the interpolation
+    /// helper whose parameter is such a table.</summary>
     private static readonly HashSet<string> ConstantsSurfaceRaw = new()
     {
         "WorldClock.FactorSleepDilation",
@@ -94,11 +84,6 @@ public class ContractGateTests
     [Fact]
     public void NoUnitTypeExposesItsRawValue()
     {
-        // The raw number is the model's own: a quantity's Value is internal to
-        // the assembly, and the only things that cross that line are the
-        // type's own factories, its operators, and the named doors a display
-        // needs. This pins the sealing so it cannot drift back into a public
-        // readout that every consumer can do arithmetic on.
         var failures = new List<string>();
         foreach (Type type in GatedTypes())
         {
@@ -116,9 +101,6 @@ public class ContractGateTests
 
     [Fact]
     public void TheGroupsAndTheFuelStoreAreNotPublic()    {
-        // The capability facade: the groups and the fuel store are the body's
-        // machinery, unreachable outside the model assembly — the shell asks
-        // Body. The gate pins the visibility so it cannot quietly regress.
         Assert.True(typeof(MuscleGroup).IsNotPublic);
         Assert.True(typeof(GlycogenStore).IsNotPublic);
     }
@@ -126,12 +108,6 @@ public class ContractGateTests
     [Fact]
     public void TheModelIsNotAFriendOfTheUnits()
     {
-        // The seal itself: a unit's raw number is internal to the units
-        // assembly, and the model is not a friend of it — the model composes
-        // quantities through the types' operators and named doors, and cannot
-        // read one. The instrument tier stays a friend because printing a
-        // number is its whole job. If this fails, the model has been granted
-        // a way back to raw numbers.
         var Friends = typeof(Meter).Assembly
             .GetCustomAttributes<System.Runtime.CompilerServices.InternalsVisibleToAttribute>()
             .Select(Friend => Friend.AssemblyName.Split(',')[0])
@@ -166,7 +142,7 @@ public class ContractGateTests
     }
 
     /// <summary>Every type the gate governs: the model's own, and the unit
-    /// types' own assembly, which the same contract covers — a quantity's raw
+    /// types' own assembly, which the same contract covers: a quantity's raw
     /// number is sealed there, and its factories check their domain.</summary>
     private static IEnumerable<Type> GatedTypes()
     {
@@ -201,7 +177,7 @@ public class ContractGateTests
     }
 
     /// <summary>The quantity types' own raw entries: the readout (Value) and
-    /// the factories that build the type itself from raw numbers — the parse
+    /// the factories that build the type itself from raw numbers: the parse
     /// factories and the internal FromRaw.</summary>
     private static bool UnitRawEntryAllows(Type type, MemberInfo member)
     {
@@ -237,7 +213,7 @@ public class ContractGateTests
         }
     }
 
-    /// <summary>Whether the type is double or embeds one — through arrays,
+    /// <summary>Whether the type is double or embeds one, through arrays,
     /// generic arguments, or tuple elements.</summary>
     private static bool ContainsDouble(Type type)
     {

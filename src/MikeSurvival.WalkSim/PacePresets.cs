@@ -1,10 +1,8 @@
 namespace MikeSurvival.WalkSim;
 
-/// <summary>The pace presets behind keys 1-5, in metres per second. Stand
-/// brackets the bottom; brisk is the timeline's 6.5 km/h march pace; fast-march
-/// sits beyond the Pandolf envelope, where the run curve starts winning. The
-/// presets are the dev walk's own data: the world takes a pace, it does not
-/// know about keys.</summary>
+/// <summary>The pace presets behind keys 1-5, in metres per second, with
+/// stand at the bottom and fast-march at the top. The presets are the dev
+/// walk's own data: the world takes a pace, it does not know about keys.</summary>
 public static class PacePresets
 {
     public const double Stand = 0.0;

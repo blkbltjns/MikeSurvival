@@ -12,19 +12,16 @@ internal static class Gait
     /// at standing metabolism: M = 1.5W + 2(W+L)(L/W)^2
     /// + n(W+L)(1.5V^2 + 0.35 V G), with the terrain factor n on the
     /// movement term only [V — J Appl Physiol 43(4):577-581, PMID 908672;
-    /// the coefficients 1.5/2.0/1.5/0.35 are the paper's]. The floor keeps
-    /// downhill grades from going negative. Validated envelope: the paper's
-    /// own data cover 0.2-1.0 m/s with 32-50 kg backpack loads; the
-    /// commonly quoted envelope is speeds to ~1.67 m/s, loads to 40 kg,
-    /// grades 0-10%. The model's 1.8 m/s loaded march sits at that edge —
-    /// an extrapolation — and its 2.4 m/s fast-walk crossover is beyond it.
-    /// Known critiques in both directions: the equation under-predicts
-    /// heavy modern loads by 12-33% (Drain et al. 2017, PMID 28919496) and
-    /// overestimates downhill cost 20-30% uncorrected (Santee et al. 2001);
-    /// the Santee downhill correction is the recommended pairing for
-    /// complex terrain (Looney et al. 2018, PMID 29860513). The grade term
-    /// comes from Givoni &amp; Goldman 1971 and is untested in the 1977
-    /// paper.</summary>
+    /// the coefficients 1.5/2.0/1.5/0.35 are the paper's; the grade term is
+    /// from Givoni &amp; Goldman 1971 and untested in the 1977 paper]. The
+    /// floor keeps downhill grades from going negative. Validated envelope:
+    /// the paper's own data cover 0.2-1.0 m/s with 32-50 kg loads (commonly
+    /// quoted: speeds to ~1.67 m/s, loads to 40 kg, grades 0-10%), so the
+    /// model's 1.8 m/s march and 2.4 m/s fast-walk crossover are
+    /// extrapolations. Known critiques: the equation under-predicts heavy
+    /// modern loads by 12-33% (Drain et al. 2017, PMID 28919496) and
+    /// overestimates downhill cost 20-30% uncorrected (Santee et al. 2001;
+    /// see also Looney et al. 2018, PMID 29860513).</summary>
     internal static PowerW WalkW(MassKg MassKg, LoadKg LoadKg, SpeedMps SpeedMps,
         GradePct GradePct, TerrainFraction? TerrainFrac = null)
     {
@@ -82,12 +79,10 @@ internal static class Gait
              + Terrain * JPerKgPerMetre * TotalKg * SpeedMps.Mps());
     }
 
-    /// <summary>Cheaper of the walk and run curves. The walk/run transition
-    /// is this minimum, chosen at each speed. Unloaded, the published
-    /// anchors are the energetic cost-curve crossing at 2.24 m/s and the
-    /// preferred transition at 2.06 m/s (Hreljac 1993, Med Sci Sports Exerc
-    /// 25(10):1158-62, PMID 8231761); the model's loaded crossing sits
-    /// above them — the right direction for load carriage.</summary>
+    /// <summary>Cheaper of the walk and run curves at each speed. Unloaded,
+    /// the published anchors are the energetic cost-curve crossing at
+    /// 2.24 m/s and the preferred transition at 2.06 m/s (Hreljac 1993,
+    /// Med Sci Sports Exerc 25(10):1158-62, PMID 8231761).</summary>
     internal static PowerW CostW(MassKg MassKg, LoadKg LoadKg,
         SpeedMps SpeedMps, GradePct GradePct, Fraction? EconFrac = null,
         EimdPct EimdPct = default, TerrainFraction? TerrainFrac = null)

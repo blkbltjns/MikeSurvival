@@ -5,8 +5,7 @@ namespace MikeSurvival.BodyBench;
 
 /// <summary>The command parser: one line of text in, one typed command out,
 /// or the plain-words error. Shared by the REPL and the script runner, so
-/// what you type by hand and what a script holds parse identically. Errors
-/// speak plainly, never stack traces.</summary>
+/// hand-typed lines and script lines parse identically.</summary>
 public static class CommandParser
 {
     /// <summary>The verbs, for help and for close-command suggestions.</summary>
@@ -27,7 +26,7 @@ public static class CommandParser
         "snow", "ice", "sand", "mud",
     };
 
-    /// <summary>Parses one line. Null line (blank) means nothing to do;
+    /// <summary>Parses one line. A null or blank line means nothing to do;
     /// Error holds the plain-words lines when the parse refused.</summary>
     public static (SimCommand? Command, List<string>? Error) Parse(
         string? Line)
@@ -471,8 +470,8 @@ public static class CommandParser
         }
     }
 
-    /// <summary>A percent 0 to 100, with the plain refusal outside it —
-    /// nothing changed.</summary>
+    /// <summary>A percent from 0 to 100; false with the plain refusal
+    /// outside it.</summary>
     private static bool TryPct(string Text, string What, out double Pct,
         out string Error)
     {

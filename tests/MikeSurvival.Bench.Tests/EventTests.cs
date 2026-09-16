@@ -4,7 +4,7 @@ namespace MikeSurvival.Bench.Tests;
 
 /// <summary>The act log's derivation: the 2% latch fires once, the 10%
 /// release fires, the cap clears on stopping, the out of fuel fires at the 20%
-/// floor, the cross-group penalty arms, and a jump refuses with its reason —
+/// floor, the cross-group penalty arms, and a jump refuses with its reason,
 /// each from public reads, each exactly once.</summary>
 public class EventTests
 {
@@ -14,7 +14,7 @@ public class EventTests
     private static Executor DrainedExecutor(string Tag)
     {
         // A fast walk up an 8% rise: one world-clock minute spends most of
-        // the legs' tank and crosses the 2% floor — the walk playground's
+        // the legs' tank and crosses the 2% floor, the walk playground's
         // own drain case.
         var Executor = BenchTestBase.NewExecutor(Tag);
         Executor.Execute("reset");
@@ -72,10 +72,8 @@ public class EventTests
     [Fact]
     public void RunningOutOfFuelFiresAtTheTwentyPercentFloor()
     {
-        // Starving keeps the fall monotonic: fed, the refuel and the burn
-        // wrestle at the floor and the crossing can repeat — a real boundary
-        // cycle the log would honestly report. One clean crossing is what
-        // this asserts.
+        // Starving keeps the fall monotonic, so the crossing fires exactly
+        // once.
         var Executor = BenchTestBase.NewExecutor("event-out-of-fuel");
         Executor.Execute("reset");
         Executor.Execute("pack 16");

@@ -1,18 +1,13 @@
 namespace MikeSurvival.Model;
 
 /// <summary>
-/// What the survivor is doing, as an activity with its own end condition. An
-/// activity is the world's unit of behaviour: it names the pace asked for, the
-/// hand load carried, whether the body is moving, and — for the activities
-/// that end on their own — the condition that ends it. The world maps an
-/// activity onto the body's own act records (the walk, the one-hand carry, the
-/// standing hold, the stand) and bills it step by step; the act vocabulary in
-/// <c>Actions.cs</c> is untouched.
-///
-/// Activities sit in a queue, so they need one shared type; the body's own acts
-/// stay immutable records with compile-time overload dispatch. An activity is
-/// the survivor's intent, not the body's answer: the body's caps still decide
-/// what the pace becomes, and a refused act is billed as standing.
+/// What the survivor is doing, as an activity with its own end condition: it
+/// names the pace asked for, the hand load carried, whether the body moves,
+/// and, for activities that end on their own, the condition that ends it.
+/// The world maps an activity onto the body's act records and bills it step
+/// by step. Activities sit in a queue, so they share this one type; the
+/// body's caps still decide what the asked pace becomes, and a refused act
+/// is billed as standing.
 /// </summary>
 public abstract class Activity
 {
@@ -40,16 +35,13 @@ public abstract class Activity
     /// every billed step and at every event.</summary>
     internal virtual bool Finished(World World) => false;
 
-    /// <summary>The instant in world time this activity ends at, for the
-    /// activities that end on the clock rather than on the body's state. The
-    /// world lands a step exactly on it. Fixed when the activity opens, so an
-    /// hour that has just gone by is sought in the day ahead rather than
-    /// firing the moment it is reached.</summary>
+    /// <summary>The instant in world time this activity ends at, for
+    /// activities that end on the clock rather than on the body's state.
+    /// Fixed when the activity opens, so an hour already gone by is sought
+    /// in the day ahead rather than firing the moment it is reached.</summary>
     internal virtual WorldSeconds? EndsAt => null;
 
-    /// <summary>Whether the body is asleep under this activity. Sleep is the
-    /// clock's own dilation plus the body's sleep refill; the activity only
-    /// names it.</summary>
+    /// <summary>Whether the body is asleep under this activity.</summary>
     internal virtual bool Sleeping => false;
 
     /// <summary>The plain words an idle activity shares: a bare stand, or a
@@ -61,8 +53,7 @@ public abstract class Activity
 }
 
 /// <summary>Travelling at a pace in a direction, with whatever the hands
-/// carry. It runs until the world is told otherwise or the route runs out —
-/// walking has no distance goal of its own.</summary>
+/// carry. It runs until the world is told otherwise or the route runs out.</summary>
 public sealed class Locomotion : Activity
 {
     public Locomotion(SpeedMps AskedPaceMps, int Direction, LoadKg HandCarryKg)
@@ -86,10 +77,9 @@ public sealed class Locomotion : Activity
 
     internal override bool Finished(World World)
     {
-        // The end this activity is heading for, read off its own direction:
-        // the world's direction is cleared by whatever activity opens next.
-        // The comparisons round inside the units, so a landing on the last
-        // micrometre counts as the end.
+        // Uses the activity's own direction: the world's is cleared by
+        // whatever activity opens next. The comparisons round inside the
+        // units, so a landing on the last micrometre counts as the end.
         if (Direction > 0)
             return World.State.PositionMeters >= World.Route.TotalMeters;
         if (Direction < 0)
@@ -106,9 +96,8 @@ public sealed class Locomotion : Activity
             : IdleWords(HandCarryKg);
 }
 
-/// <summary>Standing still — idle at rest, or holding a load in one hand.
-/// It has no end of its own, which is what makes it the activity the world
-/// rests on with an empty queue.</summary>
+/// <summary>Standing still, or holding a load in one hand. It has no end of
+/// its own, so it is the activity the world rests on with an empty queue.</summary>
 public sealed class Idling : Activity
 {
     public Idling(LoadKg HandCarryKg) => this.HandCarryKg = HandCarryKg;
@@ -124,10 +113,9 @@ public sealed class Idling : Activity
     public override string Describe() => IdleWords(HandCarryKg);
 }
 
-/// <summary>Asleep until an hour of day, waking on it exactly. The hours
-/// between are the body's sleep: the clock dilates and the tanks refill at
-/// the sleep rates. Waking across midnight is the same rule — the hour is
-/// sought in the day ahead.</summary>
+/// <summary>Asleep until an hour of day, waking on it exactly. In between,
+/// the clock dilates and the tanks refill at the sleep rates. An hour that
+/// has already passed this day means the same hour tomorrow.</summary>
 public sealed class SleepingUntil : Activity
 {
     public SleepingUntil(HourOfDay WakeHour, LoadKg HandCarryKg)
@@ -154,9 +142,6 @@ public sealed class SleepingUntil : Activity
     internal override void Open(World World)
     {
         World.State.Direction = 0;
-        // Waking is the next time that hour comes round: at the hour already
-        // means tomorrow's. The wrap is the clock's own policy; the
-        // comparison rounds, so dust never decides which day is meant.
         WorldHours Hours = WakeHour - World.AdvancePhase;
         if (WakeHour <= World.AdvancePhase)
             Hours = Hours + WorldHours.Hours(24.0);

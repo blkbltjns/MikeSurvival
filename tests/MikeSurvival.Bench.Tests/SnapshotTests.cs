@@ -75,7 +75,7 @@ public class SnapshotTests
     public void ALoadedSnapshotContinuesWhereItLeft()
     {
         // Restore and keep marching: the loaded session is the same run, not
-        // a fresh start — the clock, the totals, and the intent all continue.
+        // a fresh start: the clock, the totals, and the intent all continue.
         var Executor = StatefulExecutor("snap-load");
         Executor.Execute("snap mid");
         Executor.Execute("reset");

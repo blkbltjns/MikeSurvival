@@ -45,7 +45,7 @@ public class ExportTests
         string Text = ReadExport(Executor, "bench-smoke");
         string[] Lines = ExportLines(Text);
         Assert.Contains(TimelineHeader, Lines);
-        // The 4-hour march row: the timeline's own 10:00 figures — 6.5 km/h
+        // The 4-hour march row: the timeline's own 10:00 figures, 6.5 km/h
         // credited, the legs at 505 W against their 819 W limit, strength
         // 70.4 from the march's demand.
         string FirstRow = Lines.First(L =>
@@ -99,10 +99,7 @@ public class ExportTests
     [Fact]
     public void TheSleepRowRendersAsSlept()
     {
-        // The march stops for camp before the evening: sixteen straight
-        // marching hours would run the legs' strength under the march's
-        // demand, and the march refuses at initiation — the advance holds
-        // until the intent changes. Four marching hours, then camp to 22:00.
+        // Four marching hours, then camp to 22:00.
         var Executor = MarchingExecutor("export-sleep");
         Executor.Execute("ff 4h");
         Executor.Execute("stand");
@@ -147,7 +144,7 @@ public class ExportTests
     {
         var Executor = MarchingExecutor("could");
         Executor.Execute("ff 4h");
-        // The march asked for is beyond what the drained legs support —
+        // The march asked for is beyond what the drained legs support;
         // the answer says what the legs can hold and refuses the rest.
         Report Can = Executor.Execute("could march 6.48");
         Assert.False(Can.Error);

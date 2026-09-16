@@ -5,15 +5,11 @@ namespace MikeSurvival.Model.Tests;
 
 /// <summary>The split body: one reserve per muscle group, each draining from
 /// its own group's work against its own sustainable limit, with the
-/// cross-group coupling the design describes.
+/// cross-group coupling.
 ///
-/// Reference numbers used throughout, from design/energy-system-design.md:
-/// tanks legs 13 kJ, arms 5 kJ, back 2 kJ; lines legs 819 W, arms 100 W,
-/// back 210 W; locomotion splits 85/5/10, combat 40/35/25, hauling
-/// 45/30/25, hand carrying 55/20/25.
-///
-/// Watt allocation is taken at face value as the design gives it. That the
-/// fractions sum to 100% for every class is a test, not an assumption.</summary>
+/// Reference numbers used throughout: tanks legs 13 kJ, arms 5 kJ, back 2 kJ;
+/// lines legs 819 W, arms 100 W, back 210 W; locomotion splits 85/5/10,
+/// combat 40/35/25, hauling 45/30/25, hand carrying 55/20/25.</summary>
 public class SplitBodyTests
 {
     private const double LegsTankJ = 13000.0;
@@ -74,8 +70,8 @@ public class SplitBodyTests
     [Fact]
     public void EveryAllocationSumsBackToTheWhole()
     {
-        // A group's share is a share of the same watts, never a multiplier on
-        // them: the three always add back to the effort.
+        // A group's share is a share of the same watts: the three add back
+        // to the effort.
         foreach (ActClass ActClassValue in new[] { ActClass.Locomotion, ActClass.Pulling, ActClass.HandCarry, ActClass.Fight })
         {
             PowerW[] legs = BodyState.SplitWatts(PowerW.FromRaw(1416.0), ActClassValue);
@@ -108,12 +104,11 @@ public class SplitBodyTests
     [Fact]
     public void SprintDrainsOnlyTheLegs()
     {
-        // Max sprint bills 1416 W. The legs take 85% of that, 1203.6 W, against
-        // their own line — critical power at the current hour, which is
-        // 829.9 W at noon — leaving a 373.7 W surplus over the legs' 13 kJ
-        // tank, or 2.875 %/s of it. The exhaustion threshold holds the floor:
-        // the tank bottoms at ~2%, never drains to zero through movement —
-        // the pace cap engages first.
+        // Max sprint bills 1416 W. The legs take 85% of that, 1203.6 W,
+        // against their noon line of 829.9 W, leaving a 373.7 W surplus over
+        // the legs' 13 kJ tank, or 2.875 %/s of it. The exhaustion threshold
+        // holds the floor: the tank bottoms at ~2%, never drained to zero
+        // through movement.
         var bodyState = new BodyState();
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
@@ -139,7 +134,6 @@ public class SplitBodyTests
     [Fact]
     public void OneGroupDrainingDoesNotTouchAnother()
     {
-        // The measured basis: a fatigued group's metabolites stay in it.
         var bodyState = new BodyState();
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Sprinting(), 10.0);
@@ -153,7 +147,7 @@ public class SplitBodyTests
     {
         // Fight bills 0.75 x VO2max = 878.4 W through a 40/35/25 split:
         // arms 307.4 W against their 100 W line, a 207.4 W surplus over 5 kJ
-        // = 4.149 %/s, so the arms empty from the full tank in about 21 s.
+        // = 4.149 %/s, so the arms empty in about 21 s.
         var bodyState = new BodyState();
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
@@ -358,10 +352,8 @@ public class SplitBodyTests
     [Fact]
     public void ASavedCouplingCountdownSurvivesTheRoundTrip()
     {
-        // A drained group keeps penalising the others for fifteen minutes
-        // after it has recovered, so the penalty is state rather than a
-        // reading of the tanks. A save taken mid-countdown has to carry the
-        // countdown and the penalty, or reloading mid-penalty wipes it.
+        // A save taken mid-countdown has to carry the countdown and the
+        // penalty, so the penalty is state rather than a reading of the tanks.
         var bodyState = new BodyState { ReserveArmsPct = ReserveTankPct.Pct(60.0) };
         bodyState.SetCoupling(GroupKind.Legs, true, WorldMinutes.FromRaw(11.5));
         Assert.Equal(11.5, bodyState.CouplingTimerMinOf(GroupKind.Legs).Value, 6);
@@ -454,8 +446,8 @@ public class SplitBodyTests
     [Fact]
     public void CouplingDoesNotMoveTheLineItself()
     {
-        // The doc is explicit that the critical power is unchanged by coupling:
-        // what falls is the usable reserve, not the line it is measured against.
+        // The critical power is unchanged by coupling: what falls is the
+        // usable reserve, not the line it is measured against.
         var fresh = new BodyState { ReserveLegsPct = ReserveTankPct.Pct(60.0) };
         var drained = new BodyState
         {
@@ -497,11 +489,8 @@ public class SplitBodyTests
     [Fact]
     public void ExhaustedLegsBelowTheReleasePointStopMovement()
     {
-        // Past the point of failure the legs' line is a percent of a tank that
-        // is nearly empty, so the pace its own limit supports falls under the
-        // standing cost and the solver returns zero. The character stops rather
-        // than a slow walk: that is the hard limit, not a bug, and it is why the
-        // release at 10% matters.
+        // The legs' line over a nearly empty tank supports less than the
+        // standing cost, so the solver returns zero and the character stops.
         var spent = new BodyState { ReserveLegsPct = ReserveTankPct.Pct(5.0) };
         spent.SetExhausted(GroupKind.Legs, true);
         var samples = ScenarioRunner.Run(spent, new WorldClock(HourOfDay.Hours(12.0)),
@@ -593,7 +582,7 @@ public class SplitBodyTests
     [Fact]
     public void GroupKeysAreStable()
     {
-        // The saved names, so a save from before the split keeps loading.
+        // The saved key names.
         var dictionary = new BodyState { ReserveLegsPct = ReserveTankPct.Pct(12.0) }.ToDictionary();
         Assert.True(dictionary.ContainsKey("ReserveLegsPct"));
         Assert.True(dictionary.ContainsKey("ReserveArmsPct"));

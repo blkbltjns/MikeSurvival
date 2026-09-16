@@ -7,17 +7,11 @@ using MikeSurvival.WalkSim;
 
 namespace MikeSurvival.Godot;
 
-/// <summary>The walk session's own timeline log: every fifteen billed
-/// world-clock minutes a row in the harness timeline's column format — time,
-/// doing, pace, fuel, ceiling, damage, each group's tank against its
-/// sustainable limit, the legs' strength, capped groups — plus the world's own
-/// columns: where the survivor is, how high the ground has taken them, what
-/// the surface is, and the grade the body was billed. Written to the engine's
-/// user logs directory, outside the repository by construction.
-///
-/// The L key appends a row on demand for a right-now capture, and the file
-/// closes cleanly on quit. The recorder reads readouts only; it never drives
-/// the world.</summary>
+/// <summary>The walk session's timeline log: a row in the harness timeline's
+/// column format every fifteen billed world-clock minutes, plus the world's
+/// position, elevation, surface, and billed grade. Written to the engine's
+/// user logs directory. The L key appends a row on demand; the recorder reads
+/// readouts only and never drives the world.</summary>
 public sealed class SessionRecorder
 {
     public bool Opened { get; private set; }

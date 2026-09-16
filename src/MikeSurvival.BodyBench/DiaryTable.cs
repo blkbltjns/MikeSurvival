@@ -33,9 +33,7 @@ public static class DiaryTable
     }
 
     /// <summary>The night's row: slept, no load or pace figures, and the wake
-    /// strength band — one felt statement, the same band the next morning's
-    /// row opens with. Nothing follows it: a second quantity on the line
-    /// reads as a claim about the legs that can contradict the band.</summary>
+    /// strength band.</summary>
     public static void SleepRow(StringBuilder lines, string fromLabel,
         string toLabel, string legs)
     {
@@ -44,9 +42,7 @@ public static class DiaryTable
     }
 
     /// <summary>The food cell for one hour of a block the meal was packed
-    /// into: the meal shows on its hour, the first of the block, and the
-    /// hours after read as an em-dash — a repeated meal text on every row
-    /// reads as a claim the character ate it four times.</summary>
+    /// into: the meal shows on the block's first hour, an em-dash after.</summary>
     public static string FoodFor(string Meal, int HourOfBlock)
         => HourOfBlock == 0 ? Meal : "—";
 }

@@ -3,10 +3,8 @@ using MikeSurvival.BodyBench;
 
 namespace MikeSurvival.BenchCli;
 
-/// <summary>Real-time pacing for play: the wall clock paces the ticks and
-/// never integrates them — one world-clock minute per real second, times the
-/// multiplier. Any key stops. The engine has no wall clock; this loop is the
-/// console's, which is why it lives here and not in the library.</summary>
+/// <summary>Real-time pacing for play: one world-clock minute per real
+/// second, times the multiplier. Any key stops.</summary>
 public static class PlayLoop
 {
     public static Report Run(BenchSession Session, double Multiplier)

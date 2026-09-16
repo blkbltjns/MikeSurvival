@@ -4,17 +4,9 @@ using System.Text.Json;
 using MikeSurvival.BodyBench;
 using MikeSurvival.Model;
 
-// Plausibility review (design/dev-plan.md): renders golden-day diaries in
-// observable terms only — distance, pace, load, food in kcal, sleep, and
-// what the person said they could do — never formulas, constants, or model
-// vocabulary. A panel of formula-blind vision-enabled LLM judges reads the
-// diaries and rules on realism; verdicts land in
-// artifacts/plausibility/verdicts-judge-*.json. The check command merges the
-// panel: a day passes only if every judge ruled it plausible; disagreement
-// escalates. Every check run overwrites verdicts-log.jsonl with that run's
-// timestamped, model-hash-stamped entry — the file holds the latest run
-// only. Judges only report what seems implausible; the
-// implementing agent diagnoses.
+// Renders golden-day diaries in observable terms only and runs a panel of
+// formula-blind LLM judges over them; the check command merges the panel's
+// verdicts into one pass-or-fail result per day.
 
 const string ArtifactsDirPath = "artifacts/plausibility";
 
@@ -187,11 +179,9 @@ if (args.Length > 0 && args[0] == "check")
 }
 return 0;
 
-/// <summary>Locates the repository root — the nearest enclosing directory of
-/// the harness assembly's own location or of the working directory that holds
-/// the model's sources. The harness moves with its build output, so the
-/// assembly location is the primary anchor and the working directory the
-/// fallback; null when neither finds the sources.</summary>
+/// <summary>Locates the repository root: the nearest enclosing directory of
+/// the harness assembly's own location or of the working directory that
+/// holds the model's sources; null when neither finds them.</summary>
 static string? FindRepoRoot()
 {
     foreach (string Start in new[]
@@ -298,9 +288,8 @@ static double RunCarry(Body body, WorldClock worldClock, double SpeedMps,
 
 /// <summary>The move loop, one simulated second per step: the act named per
 /// step, the credited pace accumulating the distance. A refusal at
-/// initiation stops the move — a refused attempt advances no world time. The
-/// loop is per act type, because the model dispatches the act at compile
-/// time by its record type.</summary>
+/// initiation stops the move. One overload per act type, because the model
+/// dispatches the act at compile time by its record type.</summary>
 static double RunMoveTicks(Body body, WorldClock worldClock, Walk Act,
     string surface, FoodFraction foodFraction, int runSeconds)
 {
@@ -362,9 +351,8 @@ static double MoveWholeHours(Body body, WorldClock worldClock,
     double GradePct, string surface, double LoadKg, FoodFraction foodFraction,
     string food = "—", MoveAct Act = MoveAct.Walk)
 {
-    // Whole hours only: one simulated hour is one labelled hour, so the day's
-    // clock and its rows agree. A fractional block would bill a whole hour and
-    // print a shorter span, which reads back as two activities at once.
+    // Whole hours only: one simulated hour is one labelled hour, so the
+    // day's clock and its rows agree.
     if (Math.Abs(toHour - fromHour) < 0.001
         || Math.Abs((toHour - fromHour) - Math.Round(toHour - fromHour)) > 0.001)
         throw new ArgumentException(
@@ -373,12 +361,8 @@ static double MoveWholeHours(Body body, WorldClock worldClock,
     double DistanceKm = 0.0;
     for (double hour = fromHour; hour < toHour - 0.001; hour += 1.0)
     {
-        // The meal shows on its hour — the block's first — and the hours
-        // after read as an em-dash: a repeated meal text on every row reads
-        // as a claim the character ate it four times.
         int HourOfBlock = (int)(hour - fromHour);
-        // The hour's own distance, not a running total: the column says
-        // Distance and a judge reads pace against it.
+        // The hour's own distance, not a running total.
         double HourKm = Act switch
         {
             MoveAct.March => RunMarch(body, worldClock, SpeedMps, GradePct,
@@ -389,10 +373,6 @@ static double MoveWholeHours(Body body, WorldClock worldClock,
                 Kg(LoadKg), foodFraction, 3600),
         };
         DistanceKm += HourKm;
-        // Capability rendered from the end-of-hour state: what the character
-        // can do now, not what they could do an hour ago. The Legs column is
-        // the reserve reading and the force report follows it, because
-        // tiredness and force loss are different states.
         DiaryTable.Hour(diary, $"{PlainWords.LabelHours(HourOfDay.Hours(hour))}–{PlainWords.LabelHours(HourOfDay.Hours(hour + 1))}", surface,
             LoadKg, HourKm, 60.0, DiaryTable.FoodFor(food, HourOfBlock),
             $"{PlainWords.Legs(body.State)}; {PlainWords.Capability(body.State)}");
@@ -418,20 +398,13 @@ static void Sleep(StringBuilder diary, Body body,
         }, ElapsedHours);
         advanced += ElapsedHours.Value;
     }
-    // The night's row renders the wake state's own morning line — the same
-    // composed prose the next morning's 06:00 row opens with — and nothing
-    // else: one felt statement, so no second quantity reads against it. The
-    // morning voice knows what yesterday did to the legs (a descent, the
-    // marches already in them) and whether the body woke fed, and it guards
-    // a first morning: no yesterday, no descent or march named.
     DiaryTable.SleepRow(diary, PlainWords.LabelHours(HourOfDay.Hours(HoursFrom)),
         PlainWords.LabelHours(HourOfDay.Hours(HoursTo)),
         PlainWords.Morning(body.State, HasYesterday, DescentSoreness,
             MarchesCompleted));
 }
 
-// Golden days are modeled on published protocols so scenario realism is not
-// the renderer's invention. Sources live here, never in the judge's copy:
+// Golden-day sources, kept here and never in the judge's copy:
 // - Hill walk: Ainslie et al. 2002, J Appl Physiol 92:179-187 — measured
 //   12 km hill walk, mixed terrain. Pack load not extracted from the paper
 //   — 5 kg day pack is a design assumption [D]; meal kcal are declared
@@ -584,14 +557,11 @@ static void RenderLoadedClimb(Body body, WorldClock worldClock,
         HasYesterday: true, DescentSoreness: false, MarchesCompleted: 0);
 }
 
-/// <summary>Three consecutive loaded march days on adequate food — modeled on
-/// published repeated-day protocols: Vaananen et al. 1997 (Mil Med
-/// 162:118-122, 185 km over four days) for the shape of the block, with each
-/// day's marching following Blacker et al. 2013 (2 h at 6.5 km/h, 25 kg).
-/// Each day also hauls its water: the 20 kg can goes 11:00 to 12:00, the same
-/// one-hand carry the training day runs. The question this day set puts to
-/// the judge: does the character degrade across consecutive days the way real
-/// bodies do?</summary>
+/// <summary>Three consecutive loaded march days on adequate food. Sources:
+/// Vaananen et al. 1997 (Mil Med 162:118-122, 185 km over four days) for the
+/// shape of the block, with each day's marching following Blacker et al. 2013
+/// (2 h at 6.5 km/h, 25 kg). Each day also hauls its water: the 20 kg can
+/// goes 11:00 to 12:00 as a one-hand carry.</summary>
 static void RenderConsecutiveMarches(Body body, WorldClock worldClock,
     StringBuilder diary)
 {
@@ -643,10 +613,8 @@ static void MarchDay(Body body, WorldClock worldClock,
 
 /// <summary>Three march days at fifteen-minute resolution: what the body is
 /// doing and what state it is in. The model is stepped one world-clock minute
-/// at a time and sampled every fifteen, because the fast refill pool closes on a
-/// 45-second tau that a fifteen-minute step would walk straight past. The
-/// inputs are the march day's own, so the sampled days are the days the diaries
-/// hold.</summary>
+/// at a time and sampled every fifteen. The inputs are the march day's own,
+/// so the sampled days are the days the diaries hold.</summary>
 static void RenderMarchTimeline()
 {
     const string TimelineDirPath = "artifacts/timeline";
@@ -706,18 +674,9 @@ static void RenderMarchTimeline()
 }
 
 /// <summary>Samples one stretch of a march day every fifteen minutes, stepping
-/// the model one world-clock minute at a time. Time is counted from the start of the
-/// first day rather than read off the 24-hour clock, so a run that crosses
-/// midnight keeps its sample boundaries; the 24-hour clock labels a row and
-/// decides whether the four moving hours are on.
-///
-/// Each row carries what the body is being asked for as well as what state it
-/// is in. The load columns are the average watts the group's share of the work
-/// actually performed came to over the fifteen minutes, against that group's
-/// own sustainable limit, and the line is what decides whether the tank drains
-/// at all. The tanks alone cannot say this: every tank sits at the fuel
-/// ceiling while the work is under the group's line, so all three read the
-/// same figure as the fuel store.</summary>
+/// the model one world-clock minute at a time. Time is counted from the start
+/// of the first day rather than read off the 24-hour clock, so a run that
+/// crosses midnight keeps its sample boundaries.</summary>
 static void SampleMarchHours(StringBuilder lines, Body body,
     WorldClock worldClock, string title, double fromElapsed, double toElapsed,
     bool asleep, ref double ElapsedWorldHours)
@@ -738,19 +697,16 @@ static void SampleMarchHours(StringBuilder lines, Body body,
             double hourOfDay = worldClock.HourOfDay.Value;
             bool Marching = !asleep && hourOfDay >= 6.0 && hourOfDay < 10.0;
             bool Carrying = !asleep && hourOfDay >= 11.0 && hourOfDay < 12.0;
-            // A refusal at initiation stops the sampling: a refused attempt
-            // advances no world time. The march day's prescribed inputs never
-            // refuse — the legs' strength holds above the march's demand.
+            // A refusal at initiation stops the sampling; a refused attempt
+            // advances no world time.
             if (Marching && body.RefusalReason(new March(Mps(1.8),
                     GradePct.Pct(0.0), Kg(16.0))).Length > 0)
                 break;
             if (Carrying && body.RefusalReason(new HandCarry(Mps(1.1),
                     GradePct.Pct(0.0), Kg(20.0))).Length > 0)
                 break;
-            // Awake, a world-clock minute is a real minute; asleep, the world
-            // clock runs twenty times faster, so a world-clock minute is three
-            // real seconds. The step is always one world-clock minute, and the
-            // hour stamped into the context is the pre-step hour.
+            // Asleep, the world clock runs twenty times faster; the step is
+            // always one world-clock minute.
             Second RealSeconds = WorldClock.RealSecondsFor(
                 WorldSeconds.Seconds(StepMinutes * 60.0), asleep);
             worldClock.Advance(RealSeconds, asleep);
@@ -773,9 +729,6 @@ static void SampleMarchHours(StringBuilder lines, Body body,
                                 Kg(20.0)), Ctx, StepWorldHours)
                         : body.Perform(new Stand(), Ctx, StepWorldHours);
             var snap = Tick.Tick!;
-            // The load columns carry what the body actually did this step —
-            // the effort at the pace the caps left it — not the pace asked
-            // for, which a capped march never walks.
             if (Marching || Carrying)
             {
                 PowerW[] GroupWatts = BodyState.SplitWatts(snap.EffortWatts,
@@ -792,8 +745,8 @@ static void SampleMarchHours(StringBuilder lines, Body body,
             && worldClock.HourOfDay.Value >= 6.0 && worldClock.HourOfDay.Value < 10.0;
         bool IsCarrying = !asleep
             && worldClock.HourOfDay.Value >= 11.0 && worldClock.HourOfDay.Value < 12.0;
-        // The instant a block opens, no step has run yet, so the averages have
-        // no samples: report the demand the opening moment is under instead.
+        // At a block's opening no step has run yet; report the demand the
+        // opening moment is under instead.
         bool Sampled = Steps > 0.0;
         double[] Watts = Sampled
             ? new[] { WattsSum[0] / Steps, WattsSum[1] / Steps, WattsSum[2] / Steps }
@@ -820,10 +773,8 @@ static void SampleMarchHours(StringBuilder lines, Body body,
     }
 }
 
-/// <summary>The watts each group's share of the work came to over one step, in
-/// the same terms the drain test uses: the group's share of the effort that the
-/// metabolic cost of the movement implies, split by the act's own allocation —
-/// a carry splits by the hand-carry shares. Zero when the body is not moving.</summary>
+/// <summary>The watts each group's share of the work came to over one step,
+/// split by the act's own allocation; zero when the body is not moving.</summary>
 static double[] GroupWattsFor(BodyState bodyState, bool asleep, bool marching,
     bool carrying, double hourOfDay)
 {

@@ -1,10 +1,6 @@
 using MikeSurvival.BenchCli;
 using MikeSurvival.BodyBench;
 
-// The body bench: a manual testing interface over the body simulation.
-// No args — the REPL. `run <file>` — a headless script run. The command
-// layer itself lives in src/MikeSurvival.BodyBench.
-
 if (args.Length == 0)
 {
     var Executor = new Executor();

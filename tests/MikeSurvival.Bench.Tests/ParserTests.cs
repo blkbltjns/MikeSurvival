@@ -3,7 +3,7 @@ using MikeSurvival.BodyBench;
 namespace MikeSurvival.Bench.Tests;
 
 /// <summary>The parser table: every verb parses; typos, bad numbers, and
-/// out-of-range values produce the plain-words errors — never exceptions.</summary>
+/// out-of-range values produce the plain-words errors, never exceptions.</summary>
 public class ParserTests
 {
     private static SimCommand Parsed(string Line)

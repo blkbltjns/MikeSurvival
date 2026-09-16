@@ -3,11 +3,10 @@ using MikeSurvival.Model;
 
 namespace MikeSurvival.BodyBench;
 
-/// <summary>One session row: a stretch of world time under one intent, closed
-/// by the command that moved the clock. It carries the observable facts the
-/// diary and timeline formats render — the span, the act, the load, the
-/// distance, the notes — plus the end-of-span state and the span's average
-/// load in watts, captured when the row closed.</summary>
+/// <summary>One session row: a stretch of world time under one intent,
+/// closed by the command that moved the clock. It carries the observable
+/// facts the diary and timeline formats render, plus the end-of-span state
+/// and the span's average load in watts, captured when the row closed.</summary>
 public sealed class BenchRow
 {
     public string StartLabel = "";
@@ -39,8 +38,8 @@ public sealed record BenchHistoryPoint(
     int CappedCount, double EimdPct);
 
 /// <summary>What an advance produced: the act-log lines and watch rows it
-/// emitted, and the distance it covered. Refused when a tick's act was
-/// refused at initiation — the refusal advanced no world time.</summary>
+/// emitted, and the distance it covered. Refused ticks advanced no world
+/// time.</summary>
 public sealed class AdvanceResult
 {
     public List<string> Lines = new();
@@ -49,17 +48,15 @@ public sealed class AdvanceResult
 }
 
 /// <summary>One bench session: a body, a world clock, the survivor's intent,
-/// the tick, the totals, the rows and the act log. Everything the commands
-/// mutate lives here; two sessions never share state, which is what fork and
-/// compare stand on.</summary>
+/// the tick, the totals, the rows, and the act log. Sessions never share
+/// state.</summary>
 public sealed class BenchSession
 {
     public BodyState Body { get; private set; } = new();
     public WorldClock Clock { get; private set; } = new(HourOfDay.Hours(6.0));
     public BenchIntent Intent { get; private set; } = new();
 
-    /// <summary>The tick in world-clock seconds: 1 steps like the diaries,
-    /// 60 like the timeline.</summary>
+    /// <summary>The tick in world-clock seconds.</summary>
     public double TickSec { get; set; } = 1.0;
 
     /// <summary>World-clock hours since the session started.</summary>
@@ -92,7 +89,6 @@ public sealed class BenchSession
     private bool _wasPaceHeld;
     private readonly double[] _lastTickWatts = new double[3];
 
-    // The row under construction.
     private double _rowStartHours;
     private double _rowStartElapsed;
     private double _rowStartDistanceKm;
@@ -113,7 +109,7 @@ public sealed class BenchSession
     /// <summary>The session's day: whole world-clock days elapsed, from 1.</summary>
     public int Day => (int)Math.Floor(ElapsedHours / 24.0) + 1;
 
-    /// <summary>The day label: "day 1".</summary>
+    /// <summary>The day label.</summary>
     public string DayLabel => $"day {Day}";
 
     /// <summary>Fresh body, clock 06:00, totals zeroed, log and rows cleared.</summary>
@@ -170,10 +166,9 @@ public sealed class BenchSession
     }
 
     /// <summary>Advances world time by the given hours, asleep or awake,
-    /// stepping the model once per tick and returning what the ticks produced:
-    /// act-log lines, watch rows, and a closing summary. The advance closes
-    /// its session row unless closeRow is false — the play loop paces many
-    /// small advances and closes one row at the end.</summary>
+    /// stepping the model once per tick and returning what the ticks
+    /// produced. The advance closes its session row unless closeRow is
+    /// false.</summary>
     public AdvanceResult Advance(double HoursToAdvance, bool Asleep,
         bool CloseRow = true)
     {
@@ -202,11 +197,10 @@ public sealed class BenchSession
         Intent.Asleep = false;
     }
 
-    /// <summary>One tick: advance the clock by WorldStepSec of world time,
-    /// step the body, account the distance, derive events, record history.
-    /// The act the intent names is checked for refusal before the clock moves
-    /// — a refused attempt advances no world time and changes nothing — and
-    /// the return says the advance must stop.</summary>
+    /// <summary>One tick: advance the clock, step the body, account the
+    /// distance, derive events, record history. The act is checked for
+    /// refusal before the clock moves; the return says the advance must
+    /// stop.</summary>
     private bool StepOnce(double WorldStepSec, bool Asleep, AdvanceResult Result)
     {
         Intent.Asleep = Asleep;
@@ -246,7 +240,6 @@ public sealed class BenchSession
             _lastTickWatts[i] = GroupWatts[i].Value;
         }
 
-        // Events: the diff between the body before the tick and now.
         bool PaceHeldNow = Intent.AskedPaceMps > 0.0 && !Asleep
             && CreditedKmh < Intent.AskedPaceMps * 3.6 - 0.01;
         List<BenchEvent> TickEvents = BenchEvents.Derive(_prevBody, Body,
@@ -270,7 +263,6 @@ public sealed class BenchSession
             Body.StrengthLevelLegsPct.Value, DistanceKmTotal, CreditedKmh,
             CappedCount(), Body.EimdPct.Value));
 
-        // Watch rows on the session's grid.
         if (_nextWatchElapsed <= 0.0)
             _nextWatchElapsed = WatchIntervalHours;
         while (WatchOn && ElapsedHours >= _nextWatchElapsed - 1e-9)
@@ -286,8 +278,7 @@ public sealed class BenchSession
 
     /// <summary>The refusal the intent's act would face at this tick's
     /// initiation, or the empty string when it is available. Asleep, nothing
-    /// is attempted: the sleep ticks bill whatever the intent holds — a can
-    /// in hand keeps its hold — and face no gate.</summary>
+    /// is attempted and no refusal is raised.</summary>
     private string TickRefusal(bool Asleep)
     {
         if (Asleep) return "";
@@ -596,7 +587,6 @@ public sealed class BenchSession
                 ? Body.UsableReservePct(Others[0]).Value / ReservePct : 1.0;
             string OthersNames = string.Join(" and ",
                 Others.Select(g => g.ToString().ToLowerInvariant()));
-            // The countdown rides on the drained source's own timer.
             double TimerMin = BodyState.AllGroups
                 .Where(Body.IsDrainedSource)
                 .Max(Body.CouplingTimerMinOf).Value;

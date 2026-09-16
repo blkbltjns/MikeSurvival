@@ -5,9 +5,8 @@ using Godot;
 namespace MikeSurvival.Godot;
 
 /// <summary>The far background: a distant ridge silhouette, drawn once from a
-/// seeded skyline and positioned by Main at a fraction of the camera's speed,
-/// so the walk reads as motion through depth while the strip itself streams
-/// past at full speed.</summary>
+/// seeded skyline and positioned by Main at a fraction of the camera's
+/// speed.</summary>
 public partial class RidgeLayer : Node2D
 {
     /// <summary>Fraction of the camera's speed the ridge scrolls at.</summary>

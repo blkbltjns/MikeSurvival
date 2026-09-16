@@ -5,10 +5,10 @@ namespace MikeSurvival.Godot;
 
 /// <summary>The survivor's figure, drawn from code: head, torso, two legs
 /// swinging half a cycle apart, the free arm swinging against them, and the
-/// 20 kg can at the hand while it is carried. Main drives the cycle from the
-/// distance the body actually moved: <see cref="WalkPhase"/> advances with
-/// travel and <see cref="WalkSwingAmount"/> eases toward 1 while moving and 0 while
-/// standing, so a standing survivor stands still.</summary>
+/// 20 kg can at the hand while it is carried. Main drives the walk cycle from
+/// the distance travelled: <see cref="WalkPhase"/> advances with travel and
+/// <see cref="WalkSwingAmount"/> eases toward 1 while moving and 0 while
+/// standing.</summary>
 public partial class PlayerFigure : Node2D
 {
     private static readonly Color SkinColor = new Color(0.87f, 0.72f, 0.56f);

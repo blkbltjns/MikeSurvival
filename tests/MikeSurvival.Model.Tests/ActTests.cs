@@ -3,14 +3,8 @@ using Xunit;
 
 namespace MikeSurvival.Model.Tests;
 
-/// <summary>The real acts, mapped to what each one costs: which class its watts
-/// split by, what force it demands from each group, and the metabolic effort it
-/// bills. The demand values come from the design's table; the metabolic side is
-/// the two-curve locomotion model and the ladder rate.
-///
-/// Refusal is the design's rule: a demand above the acting group's current
-/// strength is refused at initiation, except for acts at or below the 12%
-/// floor, which stay available at any strength.</summary>
+/// <summary>The real acts: the groups each demand, the metabolic effort each
+/// bills, and the refusal rule at the 12% floor.</summary>
 public class ActTests
 {
     [Fact]
@@ -31,16 +25,14 @@ public class ActTests
     [Fact]
     public void CarryingLoadsBillsPandolfsLoadTerm()
     {
-        // A loaded march is walking with the load term live: the same speed with
-        // 25 kg bills more than without.
+        // The same speed with 25 kg bills more than without.
         var unloaded = new BodyState();
         var loaded = new BodyState();
         PowerW bare = BodyState.EffortWFor(ActKind.Walk,
             new SimInputs { SpeedMps = TestValues.Mps(1.4) }, unloaded);
         PowerW withPack = BodyState.EffortWFor(ActKind.LoadedMarch,
             new SimInputs { SpeedMps = TestValues.Mps(1.4), LoadKg = TestValues.Kg(25.0) }, loaded);
-        // 25 kg on the same walk adds 94 W at this speed, which is Pandolf's
-        // load term doing the work rather than a separate rule.
+        // 25 kg on the same walk adds 94 W at this speed.
         Assert.True(withPack.Value > bare.Value + 80.0);
         Assert.InRange(withPack.Value,
             Gait.WalkW(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(25.0),
@@ -87,11 +79,7 @@ public class ActTests
     [Fact]
     public void AGaitCycleBillsAFractionOfItsPeak()
     {
-        // The table's value is the per-cycle peak, and an act made of repeated
-        // cycles bills the cycle fraction of it: a carry is a step with a load,
-        // so 45 bills 18. A march is not a cycle — it is hours of the same load
-        // held — so it bills its value outright, and a strike is a discrete
-        // near-maximal effort, which does the same.
+        // A carry bills its cycle fraction of the table's value: 45 bills 18.
         Assert.Equal(20.0, Demand.Of(ActKind.LoadedMarch,
             GroupKind.Legs).Value, 6);
         Assert.Equal(20.0, Demand.Billed(ActKind.LoadedMarch,
@@ -107,9 +95,8 @@ public class ActTests
     [Fact]
     public void AShortCarryCostsTheGripWithoutDestroyingIt()
     {
-        // Three quarters of an hour carrying 20 kg in one hand should cost the
-        // grip a few points, not the whole arm. Billed at the cycle fraction the
-        // arms lose about 5 points; billed at the peak they would lose 30.
+        // 45 minutes carrying 20 kg in one hand costs the arms about 5 points
+        // at the cycle fraction; the peak would cost 30.
         var bodyState = new BodyState();
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock,
@@ -130,8 +117,8 @@ public class ActTests
     [Fact]
     public void AnActAboveTheFloorIsRefusedWhenStrengthIsGone()
     {
-        // A one-hand carry of 20 kg demands 45% of the arms' fresh max. At 40%
-        // strength that is above what the arms can produce, so it is refused.
+        // A 20 kg one-hand carry demands 45% of the arms' fresh max; at 40%
+        // strength it is refused.
         var bodyState = new BodyState { StrengthLevelArmsPct = StrengthPct.Pct(40.0) };
         Assert.False(bodyState.CanPerformAct(ActKind.OneHandCarry));
         Assert.True(bodyState.IsRefusedForForce(ActKind.OneHandCarry));
@@ -148,8 +135,7 @@ public class ActTests
     [Fact]
     public void ActsAtOrBelowTheFloorStayAvailableAtAnyStrength()
     {
-        // Level walking demands 5%, below the 12% floor, so it never needs a
-        // force check however weak the legs are: the metabolic cap paces it.
+        // Level walking demands 5%, below the 12% floor.
         var exhausted = new BodyState { StrengthLevelLegsPct = StrengthPct.Pct(1.0) };
         Assert.True(exhausted.CanPerformAct(ActKind.Walk));
         Assert.False(exhausted.IsRefusedForForce(ActKind.Walk));
@@ -171,10 +157,9 @@ public class ActTests
     [Fact]
     public void CouplingCanRefuseAnActTheGroupCouldOtherwiseDo()
     {
-        // The design says act refusal reads usable reserve. A one-hand carry
-        // demands 45% of the arms' fresh max; at 55% strength the arms could pay
-        // it, but with both other groups drained the coupling takes 49.4% of
-        // what they have, leaving 27.8% — so the carry is refused.
+        // A one-hand carry demands 45% of the arms' fresh max; at 55% strength
+        // with both other groups drained the coupling takes 49.4%, leaving
+        // 27.8%, so the carry is refused.
         var alone = new BodyState { StrengthLevelArmsPct = StrengthPct.Pct(55.0) };
         Assert.True(alone.CanPerformAct(ActKind.OneHandCarry));
 
@@ -188,13 +173,12 @@ public class ActTests
         Assert.False(coupled.CanPerformAct(ActKind.OneHandCarry));
     }
 
-    // --- the observable facts the doc asks the diary to render
+    // --- diary readouts
 
     [Fact]
     public void TheHeaviestCarryFallsWithArmStrength()
     {
-        // A one-hand carry costs 45% of arm max at 20 kg, so the mass a group can
-        // hold scales with what it has left.
+        // A one-hand carry costs 45% of arm max at 20 kg.
         var fresh = new BodyState();
         var half = new BodyState { StrengthLevelArmsPct = StrengthPct.Pct(50.0) };
         LoadKg freshKg = fresh.HeaviestOneHandCarryKg;
@@ -207,11 +191,9 @@ public class ActTests
     [Fact]
     public void TheBodyPartLinesNameTheirParts()
     {
-        // The doc's body-part lines: the grip's and the back's own words.
-        // Each is a composition of the group that owns it — its three felt
-        // components through the part's own voice. Legs at 90% strength
-        // with a full tank read heavy — the muscle's band — while the arms
-        // and back, emptied here, read their worst band's words.
+        // Each part line is a composition of the group that owns it: legs at
+        // 90% strength with a full tank read their muscle band, the emptied
+        // arms and back read their worst band.
         var bodyState = new BodyState
         {
             StrengthLevelArmsPct = StrengthPct.Pct(25.0),
@@ -227,13 +209,12 @@ public class ActTests
         Assert.Equal("legs heavy under me", legs);
     }
 
-    // --- the one-line capability report the diary carries
+    // --- capability report
 
     [Fact]
     public void TheCapabilityReportNamesTheHeaviestCarryAndTheRefusals()
     {
-        // What the doc asks the diary to render: the heaviest mass the character
-        // can carry, which acts are refused, and the body-part notes.
+        // The heaviest carryable mass, the refused acts, and the body-part notes.
         var fresh = new BodyState();
         string freshLine = fresh.CapabilityReport();
         Assert.Contains("carry", freshLine);
@@ -253,9 +234,8 @@ public class ActTests
     [Fact]
     public void TheReportNamesTheHeaviestActTheBodyCanStillDo()
     {
-        // With arms at 30%, a 20 kg one-hand carry (45% of fresh max) is refused
-        // while level walking and a march stay available; the report should say
-        // what is heaviest and what is out.
+        // Arms at 30%: the 20 kg one-hand carry (45% of fresh max) is refused
+        // while a march stays available.
         var bodyState = new BodyState { StrengthLevelArmsPct = StrengthPct.Pct(30.0) };
         Assert.True(bodyState.CanPerformAct(ActKind.LoadedMarch));
         Assert.False(bodyState.CanPerformAct(ActKind.OneHandCarry));

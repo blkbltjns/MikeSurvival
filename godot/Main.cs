@@ -6,23 +6,13 @@ using MikeSurvival.WalkSim;
 
 namespace MikeSurvival.Godot;
 
-/// <summary>The dev walk playground's root, over the world model. The scene
-/// builds the strip from the world's own route — the drawn profile is the
-/// route's elevations, so the ground the figure stands on and the ground the
-/// body is billed for are one thing — reads the controls into an activity,
-/// hands the world the frame's real seconds, and repaints the HUD from a read
-/// of the world and the body.
-///
-/// The world owns time and position: it bills the body in fixed world steps,
-/// lands steps exactly on the events between them (the ground changing
-/// underfoot, the route running out, the hour a sleep ends at), and moves the
-/// survivor by the pace the body was credited. The dev time scale multiplies
-/// how fast real seconds reach the world; it never changes the step. A stall
-/// (window drag, breakpoint) is clamped, so the world never leaps.
-///
-/// The figure is a view: it stands where the world's read puts it, walks a
-/// cycle driven by the distance the world billed, and eases to stillness when
-/// it stops. The camera is locked to it, so the world streams past.</summary>
+/// <summary>The dev walk playground's root. The scene builds the strip from
+/// the world's own route, reads the controls into an activity, hands the
+/// world the frame's real seconds, and repaints the HUD from a read of the
+/// world and the body. The world owns time and position: it bills the body
+/// in fixed world steps and moves the survivor by the pace the body was
+/// credited; the dev time scale only multiplies how fast real seconds reach
+/// the world.</summary>
 public partial class Main : Node2D
 {
     /// <summary>World scale: 1 metre is 24 pixels.</summary>
@@ -35,12 +25,11 @@ public partial class Main : Node2D
     private const float BaseGroundY = 400.0f;
 
     /// <summary>The drawn ground runs this many pixels flat past both ends of
-    /// the strip, so the camera locked to the survivor never shows a void at
-    /// the ends.</summary>
+    /// the strip.</summary>
     private const float GroundOverrunPx = 1200.0f;
 
     /// <summary>A darker soil band this many pixels deep just under the
-    /// surface line, so the grade reads at a glance.</summary>
+    /// surface line.</summary>
     private const float TopsoilPx = 14.0f;
 
     /// <summary>One full walk cycle per this many metres travelled.</summary>
@@ -53,10 +42,8 @@ public partial class Main : Node2D
     /// <summary>How fast the walk cycle eases in and out, per second.</summary>
     private const float WalkSwingPerSec = 6.0f;
 
-    /// <summary>The real seconds one frame may hand the world. A stall —
-    /// window drag, breakpoint, GC pause — reports one huge delta; clamping it
-    /// pauses the dev clock instead of dumping a pile of world time in at
-    /// once. Real hitches stay under the clamp, so they still catch up.</summary>
+    /// <summary>The real seconds one frame may hand the world; a larger frame
+    /// delta is clamped to this.</summary>
     private const double MaxFrameSec = 0.5;
 
     /// <summary>How much world time passes between session-log rows.</summary>
@@ -75,8 +62,7 @@ public partial class Main : Node2D
     private static readonly Color TopsoilColor = new Color(0.32f, 0.25f, 0.17f);
 
     /// <summary>The test strip: flat road, a hill up, a descent, then a long
-    /// flat — lengths in metres, grades in percent. The dev walk's own ground,
-    /// built into the world's route at startup.</summary>
+    /// flat, in metres and percent grades.</summary>
     private static readonly (float LengthM, float GradePct)[] RouteSegments =
     {
         (100f, 0f),
@@ -86,8 +72,7 @@ public partial class Main : Node2D
     };
 
     /// <summary>The surface the dev strip is billed as: a listed surface
-    /// whose factor and cap match the neutral fallback, so the strip tests
-    /// grade and pace rather than terrain.</summary>
+    /// whose factor and cap match the neutral fallback.</summary>
     private const string SurfaceName = "road";
     private World _world = null!;
     private readonly SessionRecorder _recorder = new SessionRecorder();
@@ -99,14 +84,12 @@ public partial class Main : Node2D
     private bool _carrying;
     private double _faceDir;
 
-    /// <summary>What the survivor has been asked to do, as a signature: the
-    /// world is only given a new intent when this changes or a fresh decision
-    /// is made, so a held key does not commit the pending time every frame.</summary>
+    /// <summary>What the survivor has been asked to do, as a comparable
+    /// signature; the world is only given a new intent when this changes.</summary>
     private string _intent = "";
 
-    /// <summary>Whether this frame made a decision the world should hear —
-    /// a key pressed, a preset chosen, the can picked up. A held key is not a
-    /// decision, and neither is the world finishing what it was told to do.</summary>
+    /// <summary>Whether this frame made a decision the world should hear. A
+    /// held key is not a decision.</summary>
     private bool _intentChosen;
 
     /// <summary>The world time the last session-log row was written at.</summary>
@@ -148,9 +131,9 @@ public partial class Main : Node2D
         _hud.Update(Readout(), _timeScale, PresetName(), 0.0);
     }
 
-    /// <summary>Reads the dev headless flags off the command line: OS.GetCmdlineUserArgs
-    /// carries them only after a "--" separator; the editor run supplies none.
-    /// Unknown flags are ignored.</summary>
+    /// <summary>Reads the dev headless flags off the command line;
+    /// OS.GetCmdlineUserArgs carries them only after a "--" separator, and
+    /// unknown flags are ignored.</summary>
     private void ParseArgs()
     {
         string[] raw = OS.GetCmdlineUserArgs();
@@ -166,8 +149,7 @@ public partial class Main : Node2D
     }
 
     /// <summary>Builds the world: the dev strip as a route, a fresh body, and
-    /// the clock at 06:00. The strip's grades are the route's, so the drawn
-    /// ground is the ground the body is billed for.</summary>
+    /// the clock at 06:00.</summary>
     private void BuildWorld()
     {
         var stretches = new List<Stretch>();
@@ -193,10 +175,6 @@ public partial class Main : Node2D
 
         RefreshIntent();
 
-        // The dev clock pauses on a stall: one frame hands the world at most
-        // MaxFrameSec of real seconds, scaled by the DEV time scale. The world
-        // bills whole steps out of what it is given, so the step never shrinks
-        // to a frame and frames cannot change the outcome.
         _world.Advance(Second.Create(Math.Min(delta, MaxFrameSec) * _timeScale));
 
         PlaceFigure();
@@ -218,8 +196,7 @@ public partial class Main : Node2D
 
     public override void _Notification(int what)
     {
-        // The quit paths that do not pass through ReadControls — the window's
-        // close button, the OS — still close the recorder cleanly.
+        // Quit paths that bypass ReadControls still close the recorder.
         if (what == NotificationWMCloseRequest)
         {
             _recorder.Close();
@@ -230,11 +207,8 @@ public partial class Main : Node2D
     private WorldReadout Readout() => WorldReadout.Read(_world,
         LoadKg.From(Kilogram.Create(_carrying ? CarryKg : 0.0)));
 
-    /// <summary>Hands the world the survivor's intent when there is a decision
-    /// to hand over: the world commits the pending time whenever it is given a
-    /// new intent, which is right for a decision and wrong for a held key.
-    /// An intent the world has finished — a walk that arrived — stays finished
-    /// until the survivor decides something new.</summary>
+    /// <summary>Hands the world the survivor's intent when there is a
+    /// decision to hand over. A held key is not a decision.</summary>
     private void RefreshIntent()
     {
         string wanted = IntentSignature();
@@ -266,8 +240,6 @@ public partial class Main : Node2D
         float y = SurfaceYAt(x);
         _player.Position = new Vector2(x, y - 22f);
 
-        // The walk cycle runs on the distance the world billed and eases to
-        // stillness when the walking stops.
         float travelledPx = x - _prevPlayerX;
         bool walking = _world.CurrentActivity.Moves
             && _world.CreditedSpeedMps > SpeedMps.Zero;
@@ -306,8 +278,6 @@ public partial class Main : Node2D
         if (JustPressed(Key.Key4)) SetPreset(3);
         if (JustPressed(Key.Key5)) SetPreset(4);
 
-        // Sleep and rest are activities like any other: the world ends them
-        // on their own condition, and a movement key takes them back.
         if (JustPressed(Key.Z))
         {
             GiveIntent(new SleepingUntil(_world.HourOfDay.HoursLater(WorldHours.Hours(8.0)),
@@ -318,7 +288,6 @@ public partial class Main : Node2D
 
         if (JustPressed(Key.Equal) || JustPressed(Key.KpAdd)) ScaleTime(1);
         if (JustPressed(Key.Minus) || JustPressed(Key.KpSubtract)) ScaleTime(-1);
-
         bool left = Input.IsKeyPressed(Key.A) || Input.IsKeyPressed(Key.Left);
         bool right = Input.IsKeyPressed(Key.D) || Input.IsKeyPressed(Key.Right);
         if (JustPressed(Key.A) || JustPressed(Key.D)
@@ -329,9 +298,10 @@ public partial class Main : Node2D
         else _faceDir = 0.0;
     }
 
-    /// <summary>An activity the survivor chose directly — sleep, rest — which
-    /// the movement keys take back over. The intent in force is set to match,
-    /// so the frame's own refresh does not immediately overrule it.</summary>
+    /// <summary>Gives an activity the survivor chose directly, such as sleep
+    /// or rest, which the movement keys take back over. The intent signature
+    /// is set to match so the frame's refresh does not immediately overrule
+    /// it.</summary>
     private void GiveIntent(Activity activity)
     {
         _faceDir = 0.0;
@@ -367,8 +337,7 @@ public partial class Main : Node2D
     private string PresetName() => PacePresets.Ordered[_presetIndex].Name;
 
     /// <summary>The ground surface's y at x, lerped inside its segment; the
-    /// strip's ends hold their edge value. The profile is the world's route,
-    /// so this only reads the same geometry the body is billed for.</summary>
+    /// strip's ends hold their edge value.</summary>
     private float SurfaceYAt(float x)
     {
         for (int i = 0; i + 1 < _groundPoints.Length; i++)
@@ -406,8 +375,6 @@ public partial class Main : Node2D
 
         var ground = new Node2D();
 
-        // The drawn ground runs flat past both ends of the strip so the
-        // camera, locked to the survivor, never shows a void at the ends.
         var drawn = new List<Vector2>
         {
             new Vector2(_groundPoints[0].X - GroundOverrunPx, BaseGroundY),
@@ -417,9 +384,6 @@ public partial class Main : Node2D
             + GroundOverrunPx, BaseGroundY));
         _drawGroundPoints = drawn.ToArray();
 
-        // Earth fills under the whole profile — the hill's bump included —
-        // so grade reads as slope, with a darker soil band hugging the
-        // surface line.
         float deepY = BaseGroundY + 600.0f;
         var fillPoints = new List<Vector2>(_drawGroundPoints);
         fillPoints.Add(new Vector2(
@@ -449,8 +413,6 @@ public partial class Main : Node2D
         });
         AddChild(ground);
 
-        // The surface's seeded features and the 100 m posts ride the drawn
-        // profile, so the world's own scroll carries them past the camera.
         _groundProps.Build(_drawGroundPoints, PixelsPerMetrePx);
         AddChild(_groundProps);
     }
@@ -460,9 +422,6 @@ public partial class Main : Node2D
         _figure = new PlayerFigure();
         _player.AddChild(_figure);
 
-        // Locked to the survivor: no smoothing and no edge limits, so the
-        // character sits at the centre of the view for the whole walk and the
-        // world streams past.
         var camera = new Camera2D { PositionSmoothingEnabled = false };
         _player.AddChild(camera);
 
@@ -470,8 +429,7 @@ public partial class Main : Node2D
             _world.PositionMeters.Pixels(DrawScale), BaseGroundY - 22f);
         _prevPlayerX = _player.Position.X;
         AddChild(_player);
-        // MakeCurrent requires the camera to be inside the tree; the player
-        // goes in first so the call never fires on a tree-less camera.
+        // MakeCurrent requires the camera to be inside the tree.
         camera.MakeCurrent();
         _ridge.Position = RidgePosition();
     }

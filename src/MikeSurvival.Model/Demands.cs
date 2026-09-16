@@ -1,10 +1,10 @@
 namespace MikeSurvival.Model;
 
-/// <summary>What each act asks of each group: the design table read per
-/// group, the act-to-class and act-to-demand-kind routing, the per-cycle
-/// billing, and the group an act's demand is checked against. The table
-/// itself and the ground threshold it reads stay on the <see cref="Energy"/>
-/// constants surface.</summary>
+/// <summary>What each act asks of each group: the act-to-class and
+/// act-to-demand-kind routing over the design table, the per-cycle billing,
+/// and the group an act's demand is checked against. The table itself and
+/// the ground threshold it reads sit on the <see cref="Energy"/> constants
+/// surface.</summary>
 internal static class Demand
 {
     /// <summary>The force demand of a named act on one group, as a percent of
@@ -21,14 +21,9 @@ internal static class Demand
         };
     }
 
-    /// <summary>Whether an act's demand is a per-cycle peak, which bills at
-    /// <see cref="Energy.GaitCycleFrac"/> of itself, or a sustained load, which bills
-    /// its level outright. An act qualifies only when the table's figure is the
-    /// peak of one cycle the act repeats: a carry is a step under load, so the
-    /// step is what is billed. A march or a load carried on the back is the same
-    /// load held for hours, not one cycle of it, and bills in full — otherwise
-    /// four hours of marching with a pack would bill less than the floor and
-    /// cost the legs and the back nothing at all.</summary>
+    /// <summary>Whether an act's demand is a per-cycle peak, billed at
+    /// <see cref="Energy.GaitCycleFrac"/> of itself, or a sustained load
+    /// billed at its full level.</summary>
     internal static bool IsGait(ActKind Act) => Act switch
     {
         ActKind.LoadedMarch => false,
@@ -59,10 +54,9 @@ internal static class Demand
         _ => ActClass.Fight,
     };
 
-    /// <summary>The design's demand kind behind an act, per group. The strike is
-    /// three rows in the design's table — legs 50, back 50, arms 60 — because a
-    /// strike recruits the whole kinetic chain, so it is answered per group
-    /// rather than by one row.</summary>
+    /// <summary>The demand kind an act maps to, per group. A strike answers
+    /// per group — legs 50, back 50, arms 60 percent — rather than by one
+    /// row.</summary>
     internal static DemandKind KindFor(ActKind Act, GroupKind Group,
         bool SteepGround = false)
         => Act switch
@@ -88,9 +82,8 @@ internal static class Demand
             },
         };
 
-    /// <summary>The force an act demands of one group. The gradient is an input
-    /// because walking is one act whatever the ground under it, and climbing is
-    /// not flat strolling: past <see cref="Energy.SteepGroundPct"/> a walk bills the
+    /// <summary>The force an act demands of one group, with the grade as an
+    /// input: past <see cref="Energy.SteepGroundPct"/> a walk reads the
     /// steep-ground row instead of the level one, uphill or down.</summary>
     internal static DemandPct Of(ActKind Act, GroupKind Group,
         GradePct GradePct = default)
@@ -100,8 +93,7 @@ internal static class Demand
             Group);
 
     /// <summary>The group an act's demand is checked against: the one that
-    /// carries it. A strike is checked on the arms, a cart on the arms, a
-    /// carried load on the back, and everything moved on foot on the legs.</summary>
+    /// carries it.</summary>
     internal static GroupKind CarryingGroupOf(ActKind Act) => Act switch
     {
         ActKind.PullCart => GroupKind.Arms,

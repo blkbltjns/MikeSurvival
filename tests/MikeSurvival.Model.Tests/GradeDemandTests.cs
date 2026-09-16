@@ -3,18 +3,14 @@ using Xunit;
 
 namespace MikeSurvival.Model.Tests;
 
-/// <summary>Walking is one act whatever the ground under it, so the demand it
-/// bills has to come from the ground as well as the act, through the
-/// demand table's grade rows.</summary>
+/// <summary>Walking bills its demand through the demand table's grade rows.</summary>
 public class GradeDemandTests
 {
     [Fact]
     public void SteepGroundIsNotBilledAsFlatGround()
     {
-        // Flat walking is the level-walk row; steep ground is the steep-grade
-        // row. The two must not be the same number, or climbing charges the legs
-        // for a stroll. Asserted on the demand itself, before the per-step
-        // fraction that walking takes for being made of steps.
+        // Flat walking is the level row; steep ground is the steep-grade row.
+        // Asserted on the demand itself, before the per-step cycle fraction.
         DemandPct flat = Demand.Of(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(0.0));
         DemandPct steep = Demand.Of(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(15.0));
         Assert.Equal(Demand.Of(ActKind.Walk, GroupKind.Legs).Value, flat.Value, 6);
@@ -25,8 +21,7 @@ public class GradeDemandTests
     [Fact]
     public void GentleGroundStaysOnTheLevelRow()
     {
-        // A stroll on the flat and a shallow rise are the same work; the steep
-        // row is for ground that actually costs something.
+        // A shallow rise stays on the level row.
         DemandPct flat = Demand.Billed(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(0.0));
         DemandPct gentle = Demand.Billed(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(3.0));
         Assert.Equal(flat.Value, gentle.Value, 6);
@@ -37,9 +32,7 @@ public class GradeDemandTests
     [Fact]
     public void DescendingIsChargedToo()
     {
-        // Going down is not free: the legs brake every step. It is billed on
-        // the legs, and the muscle damage on top of it is what the descent
-        // really costs.
+        // Going down is billed on the legs too.
         DemandPct downhill = Demand.Billed(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(-15.0));
         DemandPct flat = Demand.Billed(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(0.0));
         Assert.True(downhill.Value >= flat.Value,
@@ -49,8 +42,7 @@ public class GradeDemandTests
     [Fact]
     public void AnActWithNoGradeKeepsItsOwnDemand()
     {
-        // The grade only chooses between walking's rows. Every other act bills
-        // what it always billed, at any ground.
+        // The grade only chooses between walking's rows.
         Assert.Equal(20.0, Demand.Billed(ActKind.LoadedMarch, GroupKind.Legs).Value, 6);
         Assert.Equal(18.0, Demand.Billed(ActKind.OneHandCarry, GroupKind.Arms).Value, 6);
         Assert.Equal(20.0, Demand.Billed(ActKind.LoadedMarch,
@@ -60,10 +52,8 @@ public class GradeDemandTests
     [Fact]
     public void SteepGroundBillsMoreThanFlat()
     {
-        // The wiring, at the sizes the table carries today. Billable demand is
-        // what the loss law sees, and it is still 8% at a 25% climb — under the
-        // 12% floor, so climbing still charges the legs nothing. This pins
-        // that the grade reaches the demand lookup.
+        // Billable demand is 2% on the flat and 8% at a 25% climb, under the
+        // 12% floor; this pins the grade reaching the demand lookup.
         DemandPct flat = Demand.Billed(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(0.0));
         DemandPct steep = Demand.Billed(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(25.0));
         Assert.Equal(2.0, flat.Value, 6);

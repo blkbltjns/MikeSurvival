@@ -3,10 +3,9 @@ using Xunit;
 
 namespace MikeSurvival.Model.Tests;
 
-/// <summary>The exhaustion gate's pace cap. Once the gate latches a group
-/// during movement, the cap it holds stays armed past the 10% recovery until
-/// the body next stops, so a fatiguing march settles smoothly at a sustainable
-/// pace instead of cycling between the 2% latch and the 10% release.</summary>
+/// <summary>The exhaustion gate's held pace cap: once latched, the cap stays
+/// armed past the 10% recovery until the body next stops, so a fatiguing
+/// march settles at a sustainable pace.</summary>
 public class PaceCapTests
 {
     private static BodyState LatchedBodyState()
@@ -22,10 +21,8 @@ public class PaceCapTests
     [Fact]
     public void TheHeldCapKeepsThePaceCappedPastTheRelease()
     {
-        // After the sprint the tank refills through the 10% release point; the
-        // exhaustion flag lets go there, but the cap the latch armed stays on,
-        // so the walk stays capped at what the refilling tank can hold instead
-        // of jumping back to the asked pace.
+        // After the sprint the tank refills through the 10% release; the
+        // exhaustion flag lets go there, but the cap the latch armed stays on.
         var bodyState = LatchedBodyState();
         Assert.True(bodyState.PaceCapHeldOf(GroupKind.Legs),
             "The sprint never armed the held cap.");
@@ -57,9 +54,7 @@ public class PaceCapTests
     [Fact]
     public void StoppingClearsTheHeldCap()
     {
-        // The held cap is a pacing decision, not an injury: the moment the
-        // body next stops, it lets go, and a fresh ask starts from the gate's
-        // own thresholds again.
+        // The held cap clears the moment the body next stops.
         var bodyState = LatchedBodyState();
         var worldClock = new WorldClock(HourOfDay.Hours(6.0));
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(), 2.0);
@@ -70,9 +65,8 @@ public class PaceCapTests
     [Fact]
     public void ExhaustionWithoutTheHoldLeavesThePaceFree()
     {
-        // A group pushed under its release point without touching the 2% latch
-        // — the manual-exhaustion path — has no cap armed: the exhaustion flag
-        // alone still stops movement at zero, and the held flag stays clear.
+        // A group pushed under its release point without touching the 2%
+        // latch has no cap armed.
         var bodyState = new BodyState { ReserveLegsPct = ReserveTankPct.Pct(5.0) };
         bodyState.SetExhausted(GroupKind.Legs, true);
         var worldClock = new WorldClock(HourOfDay.Hours(6.0));
@@ -100,9 +94,9 @@ public class PaceCapTests
     private sealed record ThreeMarchDays(List<MarchDayResult> Days,
         double[] CarryKgAfterWater);
 
-    /// <summary>Runs the three prescribed march days — four loaded hours at
+    /// <summary>Runs the three prescribed march days: four loaded hours at
     /// 6.5 km/h from 06:00, the midday ration 10:00–11:00, an hour hauling the
-    /// 20 kg water can at 4 km/h from 11:00, camp to 22:00, sleep to 06:00 —
+    /// 20 kg water can at 4 km/h from 11:00, camp to 22:00, sleep to 06:00,
     /// at one world-clock minute a step, recording each day's march distance, its
     /// 15-minute pace samples, the legs' tank minimum after the first refill
     /// past the release point, and the one-hand carry right after each day's
@@ -211,11 +205,9 @@ public class PaceCapTests
     public void FatiguedMarchDaysSettleInsteadOfCycling()
     {
         // Days 2 and 3 each latch the gate once, early, and then settle: the
-        // pace fades smoothly to a low steady value and never surges back
-        // toward the asked 6.5, and the tank, once refilled past the 10%
-        // release, never drains back down to the latch. The old gate produced
-        // exactly that relatch every couple of minutes on these days, which is
-        // what sawtoothed the pace and the tank.
+        // pace fades smoothly and never surges back toward the asked 6.5, and
+        // the tank, once refilled past the 10% release, never drains back down
+        // to the latch.
         var run = RunThreeMarchDays(new BodyState());
         foreach (int day in new[] { 1, 2 })
         {
@@ -245,10 +237,7 @@ public class PaceCapTests
                 $"March day {day + 1} covered more ground than day {day}: " +
                 $"{result.MarchKm:0.0} vs {run.Days[day - 1].MarchKm:0.0} km.");
         }
-        // Day 3's settled pace rides the refilled tank, so it covers more than
-        // the limit-cycled 11.6 km it replaced: that figure came from the gate
-        // surging and relatching every couple of minutes, which held the tank
-        // near the floor. With the tank free to refill, day 3 lands between
+        // Day 3's settled pace rides the refilled tank: it lands between
         // day 2 and day 1.
         Assert.InRange(run.Days[2].MarchKm, 13.0, 19.5);
     }
@@ -257,9 +246,8 @@ public class PaceCapTests
     public void CarryCapabilityStrictlyDecreasesAcrossMarchDays()
     {
         // The water run bills the arms through the hand-carry act each day:
-        // 45% of max in one hand for an hour. The strength dose compounds
-        // faster than a night of sleep clears it, so the heaviest one-hand
-        // carry falls day over day — real degradation, and nowhere near zero.
+        // 45% of max in one hand for an hour. The dose compounds faster than
+        // a night of sleep clears it, so the heaviest carry falls day over day.
         var bodyState = new BodyState();
         Assert.InRange(bodyState.HeaviestOneHandCarryKg.Value, 44.0, 45.0);
         double[] carry = RunThreeMarchDays(bodyState).CarryKgAfterWater;

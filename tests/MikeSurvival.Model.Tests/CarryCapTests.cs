@@ -3,20 +3,16 @@ using Xunit;
 
 namespace MikeSurvival.Model.Tests;
 
-/// <summary>The carry act's own pace cap. A moving hand carry splits its
-/// effort by the hand-carry allocation 55/20/25 and is credited at the pace
-/// the body's state supports: the legs' walking share under load solved
-/// against their usable line, the arms' grip line and the back's share solved
-/// against theirs. A fresh morning's carry runs at the asked pace; a failing
-/// body's carry binds materially below it.</summary>
+/// <summary>The carry act's own pace cap: a moving hand carry is credited at
+/// the pace the body's state supports, at the asked pace when fresh and
+/// materially below it on a failing body.</summary>
 public class CarryCapTests
 {
     [Fact]
     public void AFreshMorningCarryIsNotCapped()
     {
-        // The 20 kg can at 4 km/h (1.1 m/s) on a fresh fed morning: every
-        // bearing group's solve leaves the asked pace untouched, so the
-        // water run covers its prescribed 3.96 km.
+        // The 20 kg can at 4 km/h (1.1 m/s) on a fresh morning: the water run
+        // covers its prescribed 3.96 km.
         var bodyState = new BodyState();
         SpeedMps capMps = bodyState.CarryPaceCapMps(TestValues.Kg(20.0),
             GradePct.Pct(0.0), TerrainFraction.Fraction(1.0), HourOfDay.Hours(11.0));
@@ -28,12 +24,9 @@ public class CarryCapTests
     [Fact]
     public void AFailingCarryHourBindsBelowTheAskedPace()
     {
-        // The march days' carry hour as the diary holds it at 11:00 on the
-        // second day — legs' strength 49%, legs' tank resting at the
-        // fuel-limited refill cap's 34%, glycogen 34%: the "failing, badly"
-        // state the carry cap answers.
-        // The cap must sit materially
-        // below the asked pace, without stopping it.
+        // The march days' carry hour at 11:00 on day 2: legs' strength 49%,
+        // legs' tank 34%, glycogen 34%. The cap must sit materially below the
+        // asked pace, without stopping it.
         var bodyState = new BodyState
         {
             StrengthLevelLegsPct = StrengthPct.Pct(49.0),
@@ -75,9 +68,8 @@ public class CarryCapTests
     [Fact]
     public void AStepWithTheCanCreditsTheSustainablePace()
     {
-        // Step-level: with the can in hand and the legs failing, the step
-        // credits a slower pace than the 1.1 m/s asked for; the same inputs
-        // on a fresh body credit the ask in full.
+        // With the can in hand on the failing body the step credits a slower
+        // pace than the asked 1.1 m/s; a fresh body credits the ask in full.
         var failing = new BodyState
         {
             StrengthLevelLegsPct = StrengthPct.Pct(49.0),
@@ -99,9 +91,8 @@ public class CarryCapTests
     [Fact]
     public void TheBackShareStaysUnderItsLimitAtCarryPaces()
     {
-        // The back's 25 share of the carry's watts at the 4 km/h ask sits
-        // far under the back's line even on a failing morning — the third
-        // bearing group is honored and never the binding one.
+        // The back's 25 share of the carry's watts sits far under the back's
+        // line even on a failing morning.
         var bodyState = new BodyState
         {
             StrengthLevelBackPct = StrengthPct.Pct(85.0),
@@ -121,9 +112,8 @@ public class CarryCapTests
     [Fact]
     public void TheGripLineBindsOnlyWithAWeakGrip()
     {
-        // The grip solve runs against the arms' line through their 20 share:
-        // at fresh strength it leaves the 1.1 m/s ask untouched; with the
-        // grip near refusal it holds the carry under the asked pace.
+        // The grip solve runs through the arms' 20 share: at fresh strength
+        // the 1.1 m/s ask stands; near refusal the carry is held under it.
         var fresh = new BodyState();
         Assert.True(fresh.CarryPaceCapMps(TestValues.Kg(20.0),
                 GradePct.Pct(0.0), TerrainFraction.Fraction(1.0), HourOfDay.Hours(11.0)).Value

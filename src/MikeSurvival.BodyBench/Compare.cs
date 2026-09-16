@@ -3,11 +3,9 @@ using MikeSurvival.Model;
 
 namespace MikeSurvival.BodyBench;
 
-/// <summary>The side-by-side: two sessions sampled on their shared 15-minute
-/// grid, one delta table, and a closing plain-words delta. The grid is world
-/// time from each session's start; the tick is world time too, so sessions
-/// that stepped at different ticks are refused — the same script twice must
-/// land on the same numbers, and a different tick would not.</summary>
+/// <summary>Compares two sessions side by side on their shared 15-minute
+/// grid: one delta table and a closing plain-words summary. Sessions that
+/// stepped at different ticks are refused.</summary>
 public static class Compare
 {
     /// <summary>The shared grid's step, in world-clock hours.</summary>

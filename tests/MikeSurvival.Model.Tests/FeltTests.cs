@@ -3,33 +3,20 @@ using Xunit;
 
 namespace MikeSurvival.Model.Tests;
 
-/// <summary>The three-component felt vocabulary. The tables ARE the design:
-/// the wind off the group's above-limit drain rate, the muscle off its
-/// strength, the sore off the legs' descent damage — each a pinned mapping
-/// to the words that sound like feeling, not a gauge. The wind keys on the
-/// draw above the group's own line, not on the tank: a low tank walking
-/// gently is weakness (the muscle channel's word), a low tank at rest is
-/// silence, and breathlessness is the effort above the line — easing to
-/// silence at rest and sleep, where the drain is zero. The composition
-/// renders a group's structured felt read (<see cref="FeltAnswer"/>) as
-/// the hiker's prose; the bank holds within-band variants picked per row
-/// by the state's own numbers, and the special voices — the morning rows,
-/// the out-of-fuel lines, the wrecked composite — select deterministically.
-/// These pins hold every band boundary and word, the composition matrix's
-/// representative outputs, and the morning strengths the graded prose must
-/// track.</summary>
+/// <summary>The three-component felt vocabulary: the wind, muscle, and sore
+/// band tables, the band-boundary lookups, and the composition of a group's
+/// felt read into prose with deterministic variant selection. The wind keys
+/// on the draw above the group's own line, not on the tank.</summary>
 public class FeltTests
 {
-    // --- the component tables: every band boundary and word
+    // --- the component tables
 
     [Fact]
     public void TheWindTablePinsEachBandFloorAndWord()
     {
-        // The above-limit drain rate's bands, a phrasing calibration [D]:
-        // silent at or under the limit, "breathing hard" from a 0.25 W draw
-        // (the steady loaded-march draw runs 0.6-0.8 W), "gasping" from
-        // 1.5 W (the climb's draw), "breathless" from 3 W, and "starved of air" from
-        // 5 W — the draw that empties a full legs tank inside the hour.
+        // The wind bands: silent at or under the limit, "breathing hard"
+        // from 0.25 W, "gasping" from 1.5 W, "breathless" from 3 W, and
+        // "starved of air" from 5 W.
         Assert.Equal(5, MuscleGroup.BreathBands.Length);
         Assert.Equal(0.0, MuscleGroup.BreathBands[0].MinDrainWatts.Value);
         Assert.Null(MuscleGroup.BreathBands[0].Word);
@@ -48,10 +35,9 @@ public class FeltTests
     [Fact]
     public void TheMuscleTablePinsEachBandFloorAndWord()
     {
-        // The strength's percent to the legs' words: strong near-full, heavy
-        // after a day's work, like lead in the middle, empty at the bottom.
-        // The low tank's weakness reads here too: the muscle channel is
-        // where weakness is spoken, the wind channel only breathes.
+        // The muscle bands: strong near-full, heavy, like lead, spent at the
+        // bottom. A low tank's weakness reads here too; the wind channel only
+        // breathes.
         Assert.Equal(4, MuscleGroup.MuscleBands.Length);
         Assert.Equal(93.0, MuscleGroup.MuscleBands[0].MinPct.Value);
         Assert.Equal("strong", MuscleGroup.MuscleBands[0].Word);
@@ -67,9 +53,8 @@ public class FeltTests
     [Fact]
     public void TheSoreTablePinsEachBandFloorAndWord()
     {
-        // The legs' damage to the ache's words: unremarked under 3, a dull
-        // ache, sore with every step, wrecked at the top. The arms and the
-        // back carry no damage; this table reads the legs' descent damage only.
+        // The legs' damage bands: unremarked under 3, a dull ache from 3,
+        // sore from 8, wrecked from 15. The arms and the back carry no damage.
         Assert.Equal(4, MuscleGroup.SoreBands.Length);
         Assert.Equal(15.0, MuscleGroup.SoreBands[0].MinPct.Value);
         Assert.Equal("wrecked — everything aches",
@@ -83,17 +68,15 @@ public class FeltTests
         Assert.Null(MuscleGroup.SoreBands[3].Word);
     }
 
-    // --- the bands read [floor, next floor)
+    // --- band boundaries
 
     [Fact]
     public void ABandReadsFloorInclusiveNextFloorExclusive()
     {
         // A drain rate reads the highest band whose floor it meets: 0.2 W
         // is unremarked and 0.3 is not; 1.4 is breathing hard and 1.6 is
-        // not; 5 is empty and 4.9 is not. Negative rates (effort at or
-        // under the limit) read the unremarked floor-0 band. Every renderer
-        // that maps state to words reads through these lookups, so these
-        // edges pin the mapping everywhere prose is generated.
+        // not; 5 is empty and 4.9 is not. Negative rates read the
+        // unremarked floor-0 band.
         Assert.Null(MuscleGroup.BreathBandOf(PowerW.FromRaw(-3.0)).Word);
         Assert.Null(MuscleGroup.BreathBandOf(PowerW.FromRaw(0.0)).Word);
         Assert.Null(MuscleGroup.BreathBandOf(PowerW.FromRaw(0.2)).Word);
@@ -140,15 +123,11 @@ public class FeltTests
     }
 
     // --- the above-limit drain record
-
     [Fact]
     public void TheDrainRecordReadsTheLastTicksSupraLine()
     {
         // The wind channel's input: the group's share of the last tick's
-        // effort above its own limit, in watts, positive part. A tick whose
-        // effort stays at or under the limit — rest, sleep, a gentle pace —
-        // leaves the record at zero and the wind silent; a steep loaded
-        // climb draws above it.
+        // effort above its own limit, in watts, positive part.
         var body = new Body(new BodyState());
         var Inp = new SimInputs
         {
@@ -173,10 +152,8 @@ public class FeltTests
     [Fact]
     public void TheWindKeyIsTheDrainRateNotTheTank()
     {
-        // A fuel-depleted tank is not breathlessness. A body with a low tank and no above-limit draw —
-        // walking gently, or resting — reads the wind silent; the low
-        // tank's weakness belongs to the muscle channel, and a low tank at
-        // rest is silence.
+        // A fuel-depleted tank is not breathlessness: a low tank with no
+        // above-limit draw reads the wind silent.
         var body = new Body(new BodyState
         {
             ReserveLegsPct = ReserveTankPct.Pct(30.0),
@@ -247,9 +224,7 @@ public class FeltTests
     {
         // Every component its word, positives included: the wind's top band
         // speaks as "fresh", the muscle's as "strong", and the soreness
-        // under 3 stays silent — the complete report reads whole. The legs'
-        // voice draws its variant from the bank; the part lines speak their
-        // fixed forms.
+        // under 3 stays silent.
         Assert.Equal("legs feel fresh and strong", FeltProse.Line(
             Felt(null, 0, "strong", 0, null, 0), FeltPart.Legs, 0));
         Assert.Equal("the legs feel fresh and strong", FeltProse.Line(
@@ -264,8 +239,7 @@ public class FeltTests
     public void TheCompositionGivesEachComplaintItsWordWithTheWorstLeading()
     {
         // Mild complaints phrase soft (feel), severe ones hard (are); the
-        // word stands alone at its lead band; the worst component leads and
-        // equals keep the vocabulary's own wind, muscle, sore order.
+        // worst component leads and equals keep the wind, muscle, sore order.
         Assert.Equal("legs feel heavy", FeltProse.Line(
             Felt(null, 0, "heavy", 1, null, 0), FeltPart.Legs, 0));
         Assert.Equal("legs like lead", FeltProse.Line(
@@ -297,10 +271,8 @@ public class FeltTests
     [Fact]
     public void TheSeedVariesPerRowSoConsecutiveRowsDrawDifferentPhrasings()
     {
-        // Within a band the bank holds variant phrasings, and the seed —
-        // the state's own numbers — picks among them: consecutive hours in
-        // one band, whose numbers moved, draw different words from the
-        // bank, while the same state always speaks the same words.
+        // Within a band the bank holds variant phrasings, and the seed picks
+        // among them: the same state always speaks the same words.
         FeltAnswer Heavy = Felt(null, 0, "heavy", 1, null, 0);
         Assert.Equal("legs feel heavy", FeltProse.Line(Heavy, FeltPart.Legs, 0));
         Assert.Equal("the legs are heavy", FeltProse.Line(Heavy, FeltPart.Legs, 1));
@@ -329,7 +301,7 @@ public class FeltTests
     public void ThePartLinesNameTheirOwnPartAtTheSharedThresholds()
     {
         // The grip and back speak the same tables at the same thresholds,
-        // in their own part's words where the table's word names the legs.
+        // in their own part's words.
         Assert.Equal("the grip is like lead", FeltProse.Line(
             Felt(null, 0, "legs like lead", 2, null, 0), FeltPart.Grip, 3));
         Assert.Equal("the back is spent — nothing left in it; breathing hard",
@@ -344,7 +316,7 @@ public class FeltTests
     public void TheWreckedCompositeWeavesTheComponentsIntoOneSentence()
     {
         // Soreness at its worst band composes the whole line as one
-        // sentence — the ache leading, the muscle woven in, the breath
+        // sentence: the ache leading, the muscle woven in, the breath
         // behind it when it complains too.
         Assert.Equal("wrecked — everything aches, though the legs still feel strong",
             FeltProse.Line(
@@ -370,9 +342,8 @@ public class FeltTests
     [Fact]
     public void TheTankOutLinesSpeakFeelingNotGauge()
     {
-        // The out of fuel's line: the slow walk in the legs' own words — no fuel
-        // figure, no store percent. The variants select by the state's own
-        // numbers, so a given state always shuffles the same words.
+        // The out-of-fuel line speaks feeling, not gauge: no fuel figure,
+        // no store percent, and the variants select by the state's numbers.
         foreach (int Seed in new[] { 0, 1, 2, 3, 7, -4 })
         {
             string Line = FeltProse.SlowLine(false, Seed);
@@ -399,7 +370,7 @@ public class FeltTests
     {
         // The marches in the legs, the descent's soreness, and the
         // fresh-and-fed all-clear each have their own voice; the wake is
-        // rest, so nothing trails — the wind's channel is silent.
+        // rest, so the wind's channel is silent.
         Assert.Equal("one march in, and the legs woke heavy",
             FeltProse.MorningLine(
                 Felt(null, 0, "heavy", 1, null, 0),
@@ -461,9 +432,8 @@ public class FeltTests
     [Fact]
     public void TheFirstMorningNamesNoYesterday()
     {
-        // Day 1 has no yesterday, and the bank guards it: a waking soreness
-        // or a march count in the context cannot draw the yesterday slots —
-        // no "yesterday's descent" without a yesterday.
+        // Day 1 has no yesterday: a waking soreness or a march count in the
+        // context cannot draw the yesterday slots.
         Assert.Equal("the legs woke with a dull ache",
             FeltProse.MorningLine(
                 Felt(null, 0, "strong", 0, "a dull ache", 1),
@@ -477,9 +447,7 @@ public class FeltTests
     [Fact]
     public void TheMorningPickIsDeterministicInTheStateSeed()
     {
-        // The same state always wakes to the same words; no wall clock, no
-        // language model — the seed is the state's own numbers and the pick
-        // is arithmetic.
+        // The pick is arithmetic on the state's own numbers.
         FeltAnswer Answer = Felt(null, 0, "heavy", 1, null, 0);
         var Context = new MorningContext(true, false, 1, false);
         Assert.Equal(FeltProse.MorningLine(Answer, Context, 4),
@@ -492,8 +460,7 @@ public class FeltTests
     public void TheRegeneratedMorningsReadTheirComposition()
     {
         // The three march days' measured morning strengths (the timeline's
-        // 06:00 strength column, day 1 through the morning after day 3) and
-        // and the words each renders, composed from all three components.
+        // 06:00 strength column, day 1 through the morning after day 3).
         Assert.Equal("legs feel fresh and strong", new BodyState
         {
             StrengthLevelLegsPct = StrengthPct.Pct(100.0),   // day-1 morning, 100.0%
@@ -516,10 +483,7 @@ public class FeltTests
     public void TheBodyPartLinesRideTheSameComponents()
     {
         // One vocabulary for every felt word: the grip and back lines read
-        // the same component tables, named for the part, off the group's
-        // own tank and strength. With the tank full the wind is
-        // unremarked, so a fresh body reads the all-clear; the lower
-        // strengths speak their band.
+        // the same component tables, named for the part.
         var arms = new BodyState { StrengthLevelArmsPct = StrengthPct.Pct(100.0) };
         var back = new BodyState { StrengthLevelBackPct = StrengthPct.Pct(80.0) };
         Assert.Equal("the grip feels fresh and strong",
@@ -543,9 +507,8 @@ public class FeltTests
     [Fact]
     public void AWeakGroupIsReportedAsWeakNotTiredAndNeverAsAGauge()
     {
-        // The vocabulary rule: the words sound like feeling, not a gauge.
-        // No band word says "weak" (lost force renders as the carry figure
-        // and the refusals), and none names a meter.
+        // The words sound like feeling, not a gauge: no band word says
+        // "weak", and none names a meter.
         var weak = new BodyState { StrengthLevelLegsPct = StrengthPct.Pct(25.0) };
         string weakLine = weak.FeltLineOf(GroupKind.Legs);
         Assert.DoesNotContain("weak", weakLine);
@@ -559,8 +522,7 @@ public class FeltTests
     public void TheCapabilityLineNamesPartsOnlyAtTheirWorstBand()
     {
         // The capability line names a body part only when one of its
-        // components bottoms out — the higher bands' part words belong to
-        // the bench's per-group lines — and never repeats the legs' line.
+        // components bottoms out.
         var fresh = new BodyState();
         Assert.DoesNotContain("grip", fresh.CapabilityReport());
         Assert.DoesNotContain("back", fresh.CapabilityReport());
@@ -593,8 +555,7 @@ public class FeltTests
     public void TheAcuteNowStatesOverrideTheComposedLine()
     {
         // Out of fuel, empty past the exhaustion threshold, and the held
-        // pace cap are now-states, not cumulative ones: they override the
-        // composed prose the way they always have.
+        // pace cap are now-states that override the composed prose.
         var outOfFuel = new Body(new BodyState
         {
             GlycogenStorePct = GlycogenPct.Pct(15.0),

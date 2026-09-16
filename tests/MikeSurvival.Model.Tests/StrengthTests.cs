@@ -4,11 +4,8 @@ using Xunit;
 namespace MikeSurvival.Model.Tests;
 
 /// <summary>Strength: the force a group can currently produce, as a percent of
-/// fresh max. Every anchor here is one the design doc records, so a failure
-/// means the law has drifted from the doc's figures, not from a
-/// preference.
+/// fresh max, pinned to the design doc's recorded anchors:
 ///
-/// The doc's anchors:
 ///   - a march at demand 20 costs about 7.7 points an hour
 ///   - a maximal hour costs 1200 points, so a maximal hold is ended by the
 ///     endurance rule long before that
@@ -49,9 +46,8 @@ public class StrengthTests
     [Fact]
     public void SmallCostsAccumulateInsteadOfBeingDiscarded()
     {
-        // Light work is cheap, never free. Holding 5% of max costs about a tenth
-        // of a point an hour; the march's 20 costs about 8. A small cost
-        // always accumulates.
+        // Light work is cheap, never free: holding 5% of max costs about a
+        // tenth of a point an hour, the march's 20 about 8.
 
         var bodyState = new BodyState();
         double AtFive = MuscleGroup.StrengthLossPctPerHour(DemandPct.Pct(5.0)).Value;
@@ -72,9 +68,8 @@ public class StrengthTests
     [Fact]
     public void LightWorkCostsSomethingBelowTheFloor()
     {
-        // The floor is where the endurance rule stops, not where cost stops. A
-        // demand under the floor is charged a trickle rather than nothing, and the
-        // cost never steps backwards on the way up through the floor.
+        // A demand under the floor is charged a trickle, and the cost never
+        // steps backwards on the way up through the floor.
         var bodyState = new BodyState();
         Assert.InRange(MuscleGroup.StrengthLossPctPerHour(DemandPct.Pct(5.0)).Value, 0.08, 0.12);
         Assert.True(MuscleGroup.StrengthLossPctPerHour(DemandPct.Pct(11.9)) < MuscleGroup.StrengthLossPctPerHour(DemandPct.Pct(12.1)));
@@ -85,10 +80,8 @@ public class StrengthTests
     [Fact]
     public void TheMarchDemandCostsAboutEightPointsAnHour()
     {
-        // The curve gives 7.68 in the slow yield at demand 20, and 8.45 once the
-        // 1.1 accrual premium is applied. The floor term adds a quarter of a point
-        // to the yield so that the join with the straight line below the floor does
-        // not step backwards; without it the march would be 7.44 and 8.18.
+        // Demand 20 gives 7.68 in the slow yield, 8.45 once the 1.1 accrual
+        // premium is applied.
         var bodyState = new BodyState();
         double deficit = MuscleGroup.StrengthLossPctPerHour(DemandPct.Pct(20.0)).Value;
         Assert.InRange(deficit, 8.4, 8.5);
@@ -108,10 +101,9 @@ public class StrengthTests
     [Fact]
     public void AMaximalHourCostsTwelveHundredPointsInTheYield()
     {
-        // The 1200 figure is the slow yield at maximal demand, before the
-        // accrual premium and the discrete multiplier. Both applied, the hour
-        // would cost 9240, which is why a maximal hold is always ended by the
-        // endurance rule long before that.
+        // The 1200 figure is the slow yield at maximal demand; with the
+        // accrual premium and the discrete multiplier applied the hour would
+        // cost 9240, so the endurance rule ends a maximal hold long before.
         var bodyState = new BodyState();
         Assert.InRange(MuscleGroup.StrengthYieldPctPerHour(DemandPct.Pct(100.0)).Value, 1195.0, 1205.0);
         double full = MuscleGroup.StrengthLossPctPerHour(DemandPct.Pct(100.0)).Value;
@@ -122,10 +114,9 @@ public class StrengthTests
     [Fact]
     public void TheSustainedMaximalProtocolsCostTheDosesTheDocPredicts()
     {
-        // The doc's anchors: the 30/60/120-s sustained-maximal protocols leave
-        // one-hour low-frequency deficits of 10/20/~60, and it says the law
-        // reproduces them as 10/20/40 slow-pool points. At 1200 points an hour,
-        // 30/60/120 s of maximal demand is 10/20/40 points.
+        // The doc's anchors: 30/60/120 s of maximal demand at 1200 points an
+        // hour is 10/20/40 slow-pool points, matching the one-hour deficits
+        // of 10/20/~60.
         double perHour = MuscleGroup.StrengthYieldPctPerHour(DemandPct.Pct(100.0)).Value;
         Assert.InRange(perHour / 3600.0 * 30.0, 9.9, 10.1);
         Assert.InRange(perHour / 3600.0 * 60.0, 19.9, 20.1);
@@ -135,9 +126,8 @@ public class StrengthTests
     [Fact]
     public void StrengthNeverFallsBelowZero()
     {
-        // A deficit larger than fresh max is lost, not carried. The clamp pays
-        // the excess out of the fast pool first, then the mid, then the slow, so
-        // the slow pool is what survives when the dose overshoots.
+        // A deficit larger than fresh max is lost, not carried: the clamp
+        // pays the fast pool first, then the mid, then the slow.
         var bodyState = new BodyState();
         bodyState.Legs.ApplyStrengthLoss(PctPoints.Points(400.0));
         Assert.Equal(0.0, bodyState.StrengthLevelLegsPct.Value, 6);
@@ -158,8 +148,8 @@ public class StrengthTests
     [Fact]
     public void MaximalHoldsFailInTensOfSeconds()
     {
-        // 25 s at a maximal demand is the rule's own scale — about 19 s at
-        // 110% of capacity — and the assertion holds it inside the 19-35 s band.
+        // 25 s at a maximal demand is the rule's own scale, about 19 s at
+        // 110% of capacity, held inside the 19-35 s band.
         double atFull = MuscleGroup.EnduranceSec(RelativeDemandPct.Pct(100.0)).Value;
         Assert.InRange(atFull, 19.0, 35.0);
     }
@@ -167,7 +157,7 @@ public class StrengthTests
     [Fact]
     public void EnduranceMatchesTheDesignPoints()
     {
-        // Exactly 3 min at 52% demand, and 22 min at 30% — 1325 s against the
+        // Exactly 3 min at 52% demand, and 22 min at 30% (1325 s against the
         // doc's rounded "22 min".
         Assert.InRange(MuscleGroup.EnduranceSec(RelativeDemandPct.Pct(52.0)).Value,
             180.0 - 0.01, 180.0 + 0.01);
@@ -211,14 +201,9 @@ public class StrengthTests
     [Fact]
     public void TheDeepIntermittentDeficitRecoversOnTheMeasuredTrajectory()
     {
-        // The doc's measured trajectory is 51.2 -> 32.4 at 10 min -> 18.1 at 1 h
-        // -> 7.1 at 24 h. The two-anchor split gives 39.4 / 28.0 / 14.5: at
-        // demand 100 it sends half the dose to the 42-hour pool (the
-        // Khassetarash anchor), which holds more at every checkpoint than the
-        // intermittent-protocol course allows. The assertions below record
-        // what the derived split actually does, so the gap is visible rather
-        // than hidden — the doc's intermittent protocol and the eccentric
-        // bout disagree, and the model sits with the bout.
+        // The doc's measured trajectory is 51.2 -> 32.4 at 10 min -> 18.1 at
+        // 1 h -> 7.1 at 24 h. The two-anchor split gives 39.4 / 28.0 / 14.5;
+        // the assertions record what the derived split actually does.
         var bodyState = new BodyState();
         bodyState.Arms.ApplyStrengthLoss(PctPoints.Points(51.2),
             DemandPct: DemandPct.Pct(100.0));
@@ -238,8 +223,7 @@ public class StrengthTests
     [Fact]
     public void ThePoolSplitIsTheDerivedFormula()
     {
-        // The two-anchor interpolation: 0.50 at demand 100 (Khassetarash's
-        // near-maximal bout), pinned so a change to it is deliberate.
+        // The two-anchor interpolation: 0.50 slow at demand 100.
         var bodyState = new BodyState();
         bodyState.Arms.ApplyStrengthLoss(PctPoints.Points(51.2),
             DemandPct: DemandPct.Pct(100.0));
@@ -254,10 +238,8 @@ public class StrengthTests
     [Fact]
     public void AMarchChargesTheLegsAndTheBack()
     {
-        // Four hours with a 16 kg pack: the legs and the back are carrying it
-        // and both should be worn down by the end. The legs' demand is 20 and
-        // the back's is 16; the back's own note in the demand table is that a
-        // full march day costs it roughly 14 points.
+        // Four hours with a 16 kg pack: the legs' demand is 20 and the
+        // back's 16, and both should be worn down by the end.
         var bodyState = new BodyState();
         var worldClock = new WorldClock(HourOfDay.Hours(6.0));
         ScenarioRunner.Run(bodyState, worldClock,
@@ -286,9 +268,9 @@ public class StrengthTests
     public void TheMarchesDeficitTracksItsPublishedBandAndClears()
     {
         // Blacker 2010 reports the march's knee-extensor deficit as -13% acute
-        // and -10% at 24 h, cleared by 48-72 h, with a spread of about +/-11. The
-        // model gives 14.8 acute and 8.6 at 24 h: both inside the published
-        // bands, and decaying to a fraction of a point over the days after.
+        // and -10% at 24 h, cleared by 48-72 h, with a spread of about +/-11.
+        // The model gives 14.8 acute and 8.6 at 24 h, decaying to a fraction
+        // of a point over the days after.
         var bodyState = new BodyState();
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock,
@@ -303,8 +285,7 @@ public class StrengthTests
             10.0 - 11.0, 10.0 + 11.0);
         Assert.InRange(100.0 - bodyState.StrengthLevelLegsPct.Value, 8.0, 9.5);
 
-        // Two days on, a small residual is left — 2.7 points, against the doc's
-        // "cleared by 48-72 h" — and it is still shrinking.
+        // Two days on, a residual of 2.7 points is left and still shrinking.
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(), 48 * 3600.0);
         Assert.InRange(100.0 - bodyState.StrengthLevelLegsPct.Value, 2.0, 3.0);
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(), 24 * 3600.0);
@@ -314,10 +295,9 @@ public class StrengthTests
     [Fact]
     public void AFieldWorkDayCostsTheGrenierAnchor()
     {
-        // Grenier 2012 measured -10% strength over a 21-h field mission. The
-        // multi-day field work row is set so 21 h at its demand costs about
-        // that: the table pins the demand itself, this pins the deficit the
-        // loss law produces from it over the published protocol.
+        // Grenier 2012 measured -10% strength over a 21-h field mission; the
+        // table pins the demand itself, this pins the deficit the loss law
+        // produces from it over the published protocol.
         var bodyState = new BodyState();
         var worldClock = new WorldClock(HourOfDay.Hours(6.0));
         DemandPct demand = Demand.PercentFor(DemandKind.MultiDayFieldWork);
@@ -353,8 +333,7 @@ public class StrengthTests
         double slow = bodyState.StrengthPoolPctOf(GroupKind.Legs,
             StrengthPool.Slow).Value;
 
-        // The split at maximal intensity: 0.50 slow (the Khassetarash anchor),
-        // and the rest 55/45.
+        // The split at maximal intensity: 0.50 slow, and the rest 55/45.
         Assert.Equal(51.2 * 0.50, slow, 3);
         Assert.Equal(0.55 * (51.2 - 51.2 * 0.50), fast, 3);
         Assert.Equal(0.45 * (51.2 - 51.2 * 0.50), mid, 3);
@@ -365,9 +344,7 @@ public class StrengthTests
     public void AMarchIntensityDoseIsMostlyStructural()
     {
         // At demand 20 the two-anchor interpolation sits at its light-demand
-        // end: 0.91 of the dose lands in the slow pool (the Blacker-anchored
-        // share — prolonged loaded work is the low-frequency structural-creep
-        // case).
+        // end: 0.91 of the dose lands in the slow pool.
         var bodyState = new BodyState();
         bodyState.Legs.ApplyStrengthLoss(PctPoints.Points(20.0),
             DemandPct: DemandPct.Pct(20.0));
@@ -381,11 +358,8 @@ public class StrengthTests
     {
         // Khassetarash et al. 2022: one hard bout leaves knee-extensor MVC
         // -16.5%, still significantly reduced at 48 h, resolved by 72 h.
-        // Bontemps et al. 2020: hard bouts recover fully by 4-5 days. The
-        // model must reproduce that course through the 42-hour pool — this
-        // test fails if the split is ever re-tuned away from the published
-        // anchors. Measured residuals at share 0.50: 2.63 at 48 h, 1.49 at
-        // 72 h, 0.47 at 5 days.
+        // Measured residuals at share 0.50: 2.63 at 48 h, 1.49 at 72 h,
+        // 0.47 at 5 days.
         var bodyState = new BodyState();
         bodyState.Legs.ApplyStrengthLoss(PctPoints.Points(16.5),
             DemandPct: DemandPct.Pct(100.0));

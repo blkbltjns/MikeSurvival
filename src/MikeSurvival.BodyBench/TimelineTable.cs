@@ -3,8 +3,8 @@ using MikeSurvival.Model;
 
 namespace MikeSurvival.BodyBench;
 
-/// <summary>The fifteen-minute timeline table format: what the body is doing
-/// and what state it is in, one row per sample. The load columns are each
+/// <summary>The fifteen-minute timeline table format: one row per sample of
+/// what the body is doing and what state it is in. The load columns are each
 /// group's share of the work actually performed in watts against its own
 /// fresh sustainable limit, averaged over the sample window; a line marked !
 /// means the group was drawing on its tank. Reserves are a percent of that

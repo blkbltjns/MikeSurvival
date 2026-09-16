@@ -1,29 +1,20 @@
 namespace MikeSurvival.Model;
 
 /// <summary>The body's shared fuel store: one whole-body stock of working-
-/// muscle glycogen, the liver and bloodstream making fuel a single supply.
-/// It owns the store percent and the transitions over it — the burn at
-/// effort and the gated refuel at rest — and the out of fuel read: at or below the
-/// out-of-fuel floor the store is empty enough that the pace shuffles and no tank
-/// drains further. The store is whole-body by nature, not per muscle group:
-/// the out of fuel is a blood-sugar event, not a quadriceps event. The body calls
-/// the transitions in the tick's fixed order; the cited constants the
-/// transitions read stay on the Energy surface. The store is the body's
-/// machinery: internal to the model assembly, read outside only through
-/// the body's own answers (the store percent on the state, the out of fuel on
-/// the body).
-///
-/// Formula bodies compose through the types' operators and named doors and
-/// keep their arithmetic sequences verbatim, so results are bit-identical
-/// to the inline form.</summary>
+/// muscle glycogen, liver and bloodstream making fuel a single supply. It
+/// owns the store percent, the burn at effort, the gated refuel at rest, and
+/// the out-of-fuel read at or below the out-of-fuel floor. The store is
+/// whole-body, not per muscle group. Internal to the model assembly; read
+/// outside only through the body's own answers. The cited constants the
+/// transitions read sit on the Energy surface.</summary>
 internal sealed class GlycogenStore
 {
     /// <summary>The store, as a percent of its full 200 g.</summary>
     public GlycogenPct StorePct { get; internal set; } = GlycogenPct.Pct(100.0);
 
-    /// <summary>Whether the store sits at or below the out-of-fuel floor: the
-    /// whole-body out-of-fuel state that shuffles the pace and zeroes the
-    /// tanks' surplus.</summary>
+    /// <summary>Whether the store sits at or below the out-of-fuel floor:
+    /// the whole-body state that shuffles the pace and stops the tanks
+    /// draining further.</summary>
     public bool OutOfFuel => StorePct <= Energy.OutOfFuelFloorPct;
 
     /// <summary>Clamped piecewise-linear lookup over (x0, y0, x1, y1, ...).</summary>
@@ -42,12 +33,11 @@ internal sealed class GlycogenStore
         return yn;
     }
 
-    /// <summary>One tick's burn: watts → kcal/min → carbohydrate g/min
-    /// (crossover at fraction of VO2max) → muscle-glycogen share → percent
-    /// of store. Oxidation caps at VO2max; demand above it is reserve drain,
-    /// never a faster burn. The arithmetic is verbatim so the tick stays
-    /// bit-identical; <see cref="BurnPerHour"/> is the same law read as a
-    /// rate, for the event that inverts it.</summary>
+    /// <summary>One tick's burn: watts to carbohydrate grams to a percent of
+    /// store, with the muscle share and crossover read from the intensity
+    /// tables. Oxidation caps at VO2max; demand above it is reserve drain,
+    /// never a faster burn. <see cref="BurnPerHour"/> is the same law read
+    /// as a rate.</summary>
     public void Burn(PowerW EffortWatts, WorldHours ElapsedWorldHours)
     {
         PowerW BurnWatts = EffortWatts;
@@ -65,8 +55,7 @@ internal sealed class GlycogenStore
         if (StorePct < GlycogenPct.Zero) StorePct = GlycogenPct.Zero;
     }
 
-    /// <summary>The store's burn rate in percent per world hour — the burn
-    /// above, read as a rate rather than applied over a tick.</summary>
+    /// <summary>The store's burn rate in percent per world hour.</summary>
     internal PctPerHour BurnPerHour(PowerW EffortWatts)
     {
         PowerW BurnWatts = EffortWatts;
@@ -83,9 +72,8 @@ internal sealed class GlycogenStore
     }
 
     /// <summary>One tick's refuel: the sleep rate asleep, the food rate awake
-    /// at rest — and only at rest. Working muscle takes blood glucose for
-    /// itself; the store resynthesizes when the body stops, not while it
-    /// moves. Scales with fuel availability and saturates toward full.</summary>
+    /// at rest, and only at rest. Scales with fuel availability and
+    /// saturates toward full.</summary>
     public void Refuel(bool Sleeping, bool AtRest, RefuelRateFraction fuelFraction,
         WorldHours ElapsedWorldHours)
     {

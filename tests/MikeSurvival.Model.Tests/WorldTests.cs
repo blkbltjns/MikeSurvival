@@ -10,10 +10,10 @@ namespace MikeSurvival.Model.Tests;
 /// The world: the route underfoot, the step the body is billed in, the events
 /// that land between steps, and the reads that never advance anything.
 ///
-/// These tests assert what the world must do — the same world time leaves the
+/// These tests assert what the world must do: the same world time leaves the
 /// same state however a frame delivers it, a boundary is billed at its exact
 /// instant, position moves at the pace the body was credited, a refusal bills
-/// standing while the clock keeps running — not a captured set of numbers.
+/// standing while the clock keeps running, not a captured set of numbers.
 /// </summary>
 public class WorldTests
 {
@@ -76,7 +76,7 @@ public class WorldTests
         World world = Walking(Flat(10_000.0));
         for (int i = 0; i < 90; i++) world.Advance(Second.Create(1.0));
 
-        // One whole step billed, half a step left pending — and the body is
+        // One whole step billed, half a step left pending, and the body is
         // credited 1.4 m/s on the flat, so the billed position is a minute of
         // walking while the read projects the pending half minute.
         Assert.Equal(60.0, world.State.ElapsedSeconds.Value, 9);
@@ -96,7 +96,7 @@ public class WorldTests
         Assert.Equal(0.0, world.State.ElapsedSeconds.Value, 9);
 
         // The decision bills the frame's own half minute at the old activity
-        // before the new one opens — it does not wait for the next step.
+        // before the new one opens; it does not wait for the next step.
         world.SetIntent(new Idling(LoadKg.Zero));
         Assert.Equal(30.0, world.State.ElapsedSeconds.Value, 9);
         Assert.Equal(0.0, world.State.PendingSeconds.Value, 9);
@@ -286,7 +286,7 @@ public class WorldTests
     {
         // A long fast march up a steady grade: the store burns at a rate the
         // piece holds still, so the out-of-fuel floor is one division away and the
-        // step is cut there — not at the next grid line. The grade is not
+        // step is cut there, not at the next grid line. The grade is not
         // flat on purpose: at 2.4 m/s on the flat the burn is 48%/h, which
         // puts the floor on a grid line and the cut would be the grid.
         var Route = new Route(new List<Stretch>
@@ -338,7 +338,7 @@ public class WorldTests
             $"against a line of {Energy.ExhaustionEntryPct.Value:0.0})");
 
         // The tank is floored at its line by its own law, so no amount of
-        // overshoot can draw it lower — and the cap is armed from then on.
+        // overshoot can draw it lower, and the cap is armed from then on.
         Assert.True(world.Body.State.ReserveLegsPct.Value
                 >= Energy.ExhaustionEntryPct.Value - 0.05,
             $"the tank cannot be drawn below its line: " +
@@ -351,7 +351,7 @@ public class WorldTests
             $"{world.CreditedSpeedMps.Value}");
     }
 
-    /// <summary>Whether an instant fell between the step grid's lines — the
+    /// <summary>Whether an instant fell between the step grid's lines: the
     /// evidence that an event, not the grid, decided it.</summary>
     private static bool OffGrid(WorldSeconds At)
     {

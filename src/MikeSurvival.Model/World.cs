@@ -80,16 +80,13 @@ public sealed class WorldState
         : Fraction.Of(System.Convert.ToDouble(saved));
 }
 
-/// <summary>One thing that happened: when, and what, in plain words — the
-/// session's own log, read by the recorder and by tests.</summary>
+/// <summary>One thing that happened: when, and what, in plain words.</summary>
 public sealed record WorldEvent(WorldSeconds At, string What);
 
 /// <summary>
-/// The rates in effect for the piece now running: the pace the body credits,
-/// the effort it bills, each tank's drain rate, and the store's burn rate.
-/// This is the piece's rule of motion — what an event inverts, and what the
-/// next event re-derives. It is held, not recomputed per read, exactly as the
-/// design's cache holds (value, rate) pairs at an event.
+/// The rates in effect for the piece now running: the pace the body
+/// credits, the effort it bills, each tank's drain rate, and the store's
+/// burn rate. Held, not recomputed per read.
 /// </summary>
 internal sealed class SpanRates
 {
@@ -109,24 +106,23 @@ internal sealed class SpanRates
 }
 
 /// <summary>
-/// The world the survivor moves through: a route, a clock, the body, and what
-/// the survivor is doing.
+/// The world the survivor moves through: a route, a clock, the body, and
+/// what the survivor is doing.
 ///
-/// Time is billed in fixed steps of <see cref="StepLength"/>, never in frame
-/// deltas: <see cref="Advance"/> adds the time a frame brought to
-/// <see cref="WorldState.PendingSeconds"/> and then bills whole steps out of
-/// it, so the same span of world time leaves the same state however it was
-/// delivered. A step is shortened only to land exactly on an event — the
-/// ground changing underfoot, the route's end, an hour an activity ends at —
-/// and player intent <see cref="SetIntent"/> bills the pending time to the
-/// frame's own instant before the new activity opens, so input lands when it
-/// was given rather than at the next step.
+/// Time is billed in fixed steps of <see cref="StepLength"/>, never in
+/// frame deltas: <see cref="Advance"/> adds the time a frame brought to
+/// <see cref="WorldState.PendingSeconds"/> and then bills whole steps out
+/// of it, so the same span of world time leaves the same state however it
+/// was delivered. A step is shortened only to land exactly on an event —
+/// the ground changing underfoot, the route's end, an hour an activity ends
+/// at — and <see cref="SetIntent"/> bills the pending time to the frame's
+/// own instant before the new activity opens, so input lands when it was
+/// given rather than at the next step.
 ///
 /// Between billed steps the world is read, not advanced:
-/// <see cref="PositionMeters"/> projects the pending time at the pace the last
-/// step was credited, clamped at the route and at the next event, while every
-/// body quantity stands at its last billed value — the body is stepped, never
-/// solved.
+/// <see cref="PositionMeters"/> projects the pending time at the pace the
+/// last step was credited, clamped at the route and at the next event,
+/// while every body quantity stands at its last billed value.
 /// </summary>
 public sealed class World
 {
@@ -178,9 +174,9 @@ public sealed class World
     /// <summary>What the survivor is doing now.</summary>
     public Activity CurrentActivity => _current;
 
-    /// <summary>The reason the current activity's act was refused at the last
-    /// step, in plain words — empty when nothing was refused. A refused act
-    /// bills standing; world time keeps moving.</summary>
+    /// <summary>The reason the current activity's act was refused at the
+    /// last step, in plain words — empty when nothing was refused. A
+    /// refused act bills standing.</summary>
     public string RefusalReason => _refusalReason;
 
     /// <summary>What has happened, oldest first.</summary>
@@ -197,8 +193,8 @@ public sealed class World
     // --- intent
 
     /// <summary>What the survivor decides to do, landing at this instant:
-    /// the pending time is billed at the old activity, the queue is cleared,
-    /// and the new activity opens.</summary>
+    /// the pending time is billed at the old activity, the queue is
+    /// cleared, and the new activity opens.</summary>
     public void SetIntent(Activity Activity)
     {
         AdvancePendingTime();
@@ -226,8 +222,8 @@ public sealed class World
         AdvanceStep();
     }
 
-    /// <summary>AdvanceStep every whole step the pending time covers, shortened only
-    /// to land on an event.</summary>
+    /// <summary>Advance by whole steps out of the pending time, shortened
+    /// only to land on an event.</summary>
     private void AdvanceStep()
     {
         // A safety bound on the loop, not a count of anything: each pass
@@ -255,8 +251,9 @@ public sealed class World
         }
     }
 
-    /// <summary>AdvanceStep the pending time up to now, whatever it is: how player
-    /// intent lands at the frame's instant rather than at the next step.</summary>
+    /// <summary>Bill the pending time up to now, whatever it is: how player
+    /// intent lands at the frame's instant rather than at the next
+    /// step.</summary>
     private void AdvancePendingTime()
     {
         if (State.PendingSeconds <= WorldSeconds.Zero)
@@ -307,14 +304,14 @@ public sealed class World
         LastTick = Snap;
 
         // The next piece's rates, derived at this event from the state it
-        // left behind — the body's own answer for the pace and the effort.
+        // left behind.
         RefreshRates(Snap.SpeedMps, Snap.EffortWatts,
             _current.HandCarryKg > LoadKg.Zero);
 
         // A threshold that turned over during this step turned over at its
-        // opening instant: the body's gate runs first in the tick, so the
-        // step that began on the line is the step that latched. Recording it
-        // at the step's end would file the event up to a minute late.
+        // opening instant: the body's gate runs first in the tick, so
+        // recording at the step's end would file the event up to a minute
+        // late.
         NoteThresholds(StepStart);
 
         (int Index, _) = Route.Locate(State.PositionMeters);
@@ -361,38 +358,27 @@ public sealed class World
     // --- events
 
     /// <summary>The time to the next event at the current pace: the stretch
-    /// edge ahead (which is the route's end when there is none left), or an
-    /// hour an activity ends at. The pace is the last step's credited pace —
-    /// the same pace the step about to be billed will start from.</summary>
+    /// edge ahead, or an hour an activity ends at, or a body threshold
+    /// turning over.</summary>
     private WorldSeconds TimeToNextEvent()
     {
         WorldSeconds Smallest = WorldSeconds.Seconds(double.PositiveInfinity);
         if (_current.Moves && _creditedSpeed > SpeedMps.Zero)
         {
-            // Distance over pace is a time; both are the model's own units.
             WorldSeconds ToEdge = Route.DistanceToStretchEdge(
                 State.PositionMeters, State.Direction) / _creditedSpeed;
             Smallest = ToEdge;
         }
         if (_current.EndsAt is { } EndsAt)
         {
-            // An activity that ends on a clock hour carries the instant it
-            // ends at, fixed when it opened: the world lands a step on it
-            // rather than recomputing an hour that may have just passed.
             WorldSeconds ToEnd = EndsAt - State.ElapsedSeconds;
             Smallest = WorldSeconds.Min(Smallest, ToEnd);
         }
 
-        // The body's own thresholds. Inside a piece every rate holds still,
-        // so each crossing is one division — the design's first inversion —
-        // and the step is cut there so the rates re-derive at the instant the
-        // body's own bookkeeping turns over: the pace shuffles at the out of fuel,
-        // and the tank's line arms the exhaustion latch and its pace cap.
-        //
-        // A threshold already reached is not an event: a zero-length crossing
-        // could never be an event, and the commit owns the tie. The body's
-        // next step is what turns the state over, so the event drops out and
-        // the grid step stands.
+        // The body's own thresholds: inside a piece every rate holds
+        // still, so each crossing is one division, and the step is cut
+        // there so the rates re-derive at the instant the body's own
+        // bookkeeping turns over.
         BodyState Body = _body.State;
         if (!_rates.OutOfFuel && _rates.StoreBurnPctPerHour > PctPerHour.Zero)
         {
@@ -464,9 +450,10 @@ public sealed class World
         return true;
     }
 
-    /// <summary>Open an activity: it becomes the piece's intent, and the
-    /// rates are derived for it — from the pace asked for, since no step has
-    /// yet told the body's answer. The first step re-derives them exactly.</summary>
+    /// <summary>Open an activity: it becomes the current piece, and the
+    /// rates are derived for it from the pace asked for, since no step has
+    /// yet told the body's answer. The first step re-derives them
+    /// exactly.</summary>
     private void Open(Activity Activity)
     {
         _current = Activity;
@@ -477,9 +464,8 @@ public sealed class World
         Record($"begins: {_current.Describe()}");
     }
 
-    /// <summary>Derives the piece's rates from the state as it stands and the
-    /// pace and effort in force, and holds them: an event inverts one by a
-    /// division, and the next event re-derives them.</summary>
+    /// <summary>Derives the piece's rates from the state as it stands and
+    /// the pace and effort in force, and holds them.</summary>
     private void RefreshRates(SpeedMps PaceMps, PowerW EffortWatts, bool Carrying)
     {
         BodyState State = _body.State;
@@ -507,13 +493,13 @@ public sealed class World
         };
     }
 
-    /// <summary>The effort an act asks for at a pace, before any cap: the same
-    /// locomotion law the tick bills, on the surface underfoot, so an event
-    /// solved at an activity's open agrees with the step that follows. Past
-    /// the first step the snapshot's own effort is used instead, exactly.</summary>
+    /// <summary>The effort an act asks for at a pace, before any cap: the
+    /// same locomotion law the tick bills, on the surface underfoot, so an
+    /// event solved at an activity's open agrees with the step that
+    /// follows. Past the first step the snapshot's own effort is used
+    /// instead, exactly.</summary>
     private PowerW EffortFor(SpeedMps PaceMps)
     {
-        // An unknown surface reads neutral ground, as it does in the tick.
         (TerrainFraction TerrainFrac, SpeedMps _) =
             Energy.Surfaces.TryGetValue(
                 Route.SurfaceAt(State.PositionMeters), out var Surface)
@@ -538,8 +524,8 @@ public sealed class World
     // --- reads
 
     /// <summary>Where the survivor is now: the billed position projected
-    /// through the pending time at the credited pace, clamped at the route and
-    /// at the next event. A read never advances anything.</summary>
+    /// through the pending time at the credited pace, clamped at the route
+    /// and at the next event. A read never advances anything.</summary>
     public Meter PositionMeters
     {
         get
@@ -547,9 +533,8 @@ public sealed class World
             if (State.PendingSeconds <= WorldSeconds.Zero
                 || _creditedSpeed <= SpeedMps.Zero || State.Direction == 0)
                 return State.PositionMeters;
-            // A read never projects past the piece's next event: the rule of
-            // motion holds only up to there, so the projection stops at the
-            // horizon and the camera waits for the loop to land on it.
+            // A read never projects past the piece's next event: the held
+            // rates describe motion only up to there.
             WorldSeconds ToEvent = TimeToNextEvent();
             WorldSeconds Bounded = ToEvent < State.PendingSeconds
                 ? ToEvent : State.PendingSeconds;
@@ -568,7 +553,7 @@ public sealed class World
     public Meter ElevationMeters => Route.ElevationAt(PositionMeters);
 
     /// <summary>The surface under the billed position — the ground the body
-    /// is being billed on, which is the ground that matters to the meters.</summary>
+    /// is being billed on.</summary>
     public string SurfaceName => Route.SurfaceAt(State.PositionMeters);
 
     /// <summary>How much route is left in the direction of travel.</summary>
@@ -580,13 +565,13 @@ public sealed class World
     /// now, including time not yet billed.</summary>
     public HourOfDay HourOfDay => Clock.HourOfDay;
 
-    /// <summary>How long until the next event, as the world solves it now:
-    /// what the HUD counts down and what a test reads to see the event set.</summary>
+    /// <summary>How long until the next event, as the world solves it
+    /// now.</summary>
     internal WorldSeconds NextEventInSeconds => TimeToNextEvent();
 
-    /// <summary>Whether the survivor is standing at an end of the route. A
-    /// travelling direction asks about the end it is heading for; a standing
-    /// direction asks about either.</summary>
+    /// <summary>Whether the survivor is standing at an end of the route: a
+    /// travelling direction asks about the end it is heading for, a
+    /// standing direction about either.</summary>
     public bool AtRouteEnd
     {
         get
@@ -606,9 +591,8 @@ public sealed class World
     /// on, and the phase a step ends at.</summary>
     internal HourOfDay AdvancePhase => PhaseAt(State.PendingSeconds);
 
-    /// <summary>The phase of the day at a billed instant: the clock's phase
-    /// now, less the time still pending after that instant. The phase wraps at
-    /// midnight; comparisons round, so dust never decides an event.</summary>
+    /// <summary>The phase of the day at the billed instant: the clock's
+    /// phase now, less the time still pending after that instant.</summary>
     private HourOfDay PhaseAt(WorldSeconds PendingAfter)
         => Clock.HourOfDay.HoursLater(-PendingAfter.ToHours());
 }

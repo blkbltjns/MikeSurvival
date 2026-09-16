@@ -1,25 +1,20 @@
 namespace MikeSurvival.Model;
 
 /// <summary>The body's state, persisted per character and integrating on the
-/// world clock. Holds the three muscle groups — each owning its own tank, its
-/// own refill pools, its own strength pools and its own flags — the shared
-/// fuel store (<see cref="GlycogenStore"/>, its own subsystem object) and the
-/// damage, the whole-body aggregates, the coupling
-/// penalty and the usable reserve it cuts, the clone, and the save. Restores
-/// exactly at load (world-frozen persistence). The tick's cross-group
-/// orchestration runs on <see cref="Body"/>,
-/// which steps one BodyState; the projections (the per-group refill caps,
+/// world clock. Holds the three muscle groups, the shared fuel store
+/// (<see cref="GlycogenStore"/>), the damage, the whole-body aggregates and
+/// the coupling penalty; the clone and the save restore exactly at load.
+/// The tick's cross-group orchestration runs on <see cref="Body"/>, which
+/// steps one BodyState; the projections (the per-group refill caps,
 /// critical power, the groups' lines, the usable reserve, act refusal, the
 /// capability report) and the cross-group solves (the watt split, the pace
 /// and effort answers, the fuel gate) read the state at the moment of
 /// asking and store nothing.
 ///
-/// The state is the model's machinery: every read and write on it is
-/// internal, reachable by the instrument tier through InternalsVisibleTo.
-/// The shell's public API is <see cref="Body"/> — the shell asks the body
-/// what it can do and how it feels; it never reads a tank. The persisted
-/// dictionary and its restore stay public: a save is data, and the shell
-/// owns saving.</summary>
+/// Every read and write on the state is internal, reachable by the
+/// instrument tier through InternalsVisibleTo. The shell's public API is
+/// <see cref="Body"/>. The persisted dictionary and its restore stay
+/// public: a save is data, and the shell owns saving.</summary>
 public sealed class BodyState
 {
     private const int GroupCount = 3;
@@ -30,9 +25,9 @@ public sealed class BodyState
     internal MuscleGroup Arms { get; }
     internal MuscleGroup Back { get; }
 
-    /// <summary>The shared fuel store: its own subsystem object, whole-body
-    /// by nature. It owns the store percent and the burn and refuel
-    /// transitions; the body calls them in the tick's fixed order.</summary>
+    /// <summary>The shared fuel store. It owns the store percent and the
+    /// burn and refuel transitions; the body calls them in the tick's
+    /// fixed order.</summary>
     internal GlycogenStore Glycogen { get; } = new();
 
     /// <summary>The three groups, for iteration.</summary>
@@ -56,7 +51,8 @@ public sealed class BodyState
     };
 
     /// <summary>The three groups, for iteration. Enum.GetValues has no
-    /// generic overload on the netstandard2.1 surface.</summary>
+    /// generic overload on the netstandard2.1 surface, so this list is
+    /// hard-coded.</summary>
     public static readonly GroupKind[] AllGroups =
     {
         GroupKind.Legs,
@@ -173,10 +169,9 @@ public sealed class BodyState
 
     // --- the held pace cap
 
-    /// <summary>Whether the group's pace cap is being held past the exhaustion
-    /// flag's release — sticky pacing: once the gate latches during effort, the
-    /// cap stays on until the body next stops moving, so a fatiguing march
-    /// settles at the capped pace instead of surging back with the refill.</summary>
+    /// <summary>Whether the group's pace cap is being held past the
+    /// exhaustion flag's release: once the gate latches during effort, the
+    /// cap stays on until the body next stops moving.</summary>
     internal bool PaceCapHeldOf(GroupKind Group) => GroupFor(Group).PaceCapHeld;
 
     /// <summary>Clears every group's held pace cap. The body's rest does that;
@@ -186,8 +181,8 @@ public sealed class BodyState
         foreach (MuscleGroup Group in Groups) Group.PaceCapHeld = false;
     }
 
-    /// <summary>Sets every tank to the same figure. One value for three tanks,
-    /// for callers that think in a single reserve.</summary>
+    /// <summary>Sets every tank to the same figure, for callers that think
+    /// in a single reserve.</summary>
     internal void SetReserveAllPct(ReserveTankPct ValuePct)
     {
         foreach (MuscleGroup Group in Groups) Group.ReservePct = ValuePct;
@@ -238,10 +233,9 @@ public sealed class BodyState
 
     internal bool IsDrainedSource(GroupKind Group) => GroupFor(Group).IsCouplingDrained;
 
-    /// <summary>How much this group's usable reserve is cut by the others being
-    /// drained: 38% for the first, scaled by the drained group's mass, half
-    /// again for each further drained group, capped at 60%. The group's own
-    /// drain does not penalise itself.</summary>
+    /// <summary>How much this group's usable reserve is cut by the others
+    /// being drained: 38% for the first, scaled by the drained group's
+    /// mass, half again for each further drained group, capped at 60%.</summary>
     internal CapacityFraction CouplingPenaltyFraction(GroupKind Group)
     {
         Fraction penaltyFraction = Fraction.Zero;
@@ -263,8 +257,8 @@ public sealed class BodyState
         return CapacityFraction.Fraction(penaltyFraction > maxPenaltyFraction
             ? maxPenaltyFraction : penaltyFraction);
     }
-    /// <summary>Sets a group's coupling: whether its penalty is armed, and how
-    /// much of the 15-min countdown is left.</summary>
+    /// <summary>Sets a group's coupling: whether its penalty is armed, and
+    /// how much of the 15-minute countdown is left.</summary>
     internal void SetCoupling(GroupKind Group, bool Armed, WorldMinutes RemainingMin)
         => GroupFor(Group).SetCoupling(Armed, RemainingMin);
 
@@ -293,13 +287,9 @@ public sealed class BodyState
         };
     }
 
-    /// <summary>Watts the whole body can move at before the given group's own
-    /// sustainable limit is reached, for an act of the named class. The group's
-    /// share of the effort is compared against its line, so the pace a drained
-    /// group supports is the pace at which its share stops rising. Locomotion
-    /// reads the locomotion allocation; a hand carry reads the hand-carry
-    /// allocation, where the legs' walking share under load is 55 and the
-    /// arms' grip share is 20.</summary>
+    /// <summary>Watts the whole body can move at before the given group's
+    /// own sustainable limit is reached, for an act of the named class: the
+    /// group's share of the effort is compared against its line.</summary>
     internal static PowerW WattsAtGroupLine(GroupKind Group, PowerW TargetWatts,
         ActClass ActClassUsed = ActClass.Locomotion)
     {
@@ -314,9 +304,8 @@ public sealed class BodyState
     }
 
     /// <summary>Fastest speed whose used watts stay at or under the
-    /// critical power target — critical power applied as a movement cap
-    /// (exhaustion), solved against the named group's line through the named
-    /// act class's allocation. 40-iteration bisection.</summary>
+    /// critical power target, solved against the named group's line through
+    /// the named act class's allocation, by bisection.</summary>
     internal static SpeedMps SustainablePaceMps(LoadKg LoadKg, GradePct GradePct,
         EimdPct EimdPct, TerrainFraction TerrainFrac, PowerW LineWatts,
         GroupKind Group = GroupKind.Legs,
@@ -339,9 +328,9 @@ public sealed class BodyState
         return LowMps;
     }
 
-    /// <summary>The metabolic rate IS the effort. Ladder climbing
-    /// uses the published ladder rate (terrain does not apply to a fixed
-    /// structure); no displacement uses the rest floor.</summary>
+    /// <summary>The metabolic rate IS the effort: locomotion reads the
+    /// two-curve model, ladder climbing the published ladder rate, and no
+    /// displacement the rest floor.</summary>
     internal static PowerW EffortW(MassKg MassKg, LoadKg LoadKg, SpeedMps SpeedMps,
         GradePct GradePct, TerrainFraction TerrainFrac, EimdPct EimdPct,
         SpeedMps SpeedVerticalMps = default)
@@ -358,11 +347,10 @@ public sealed class BodyState
         return UsedWatts < Energy.RestWatts ? Energy.RestWatts : UsedWatts;
     }
 
-    /// <summary>The metabolic effort an act bills, from the inputs that drive
-    /// it: the two-curve locomotion model for anything moved on foot, the
-    /// published ladder rate for a climb, and the combat intensity for a
-    /// fight. Internal — the calibration pins reach it through the
-    /// instrument tier's InternalsVisibleTo.</summary>
+    /// <summary>The metabolic effort an act bills, from the inputs that
+    /// drive it: the two-curve locomotion model for anything moved on foot,
+    /// the published ladder rate for a climb, and the combat intensity for
+    /// a fight.</summary>
     internal static PowerW EffortWFor(ActKind Act, SimInputs Inp, BodyState State)
     {
         if (Act == ActKind.LadderClimb || Inp.SpeedVerticalMps > SpeedMps.Mps(Fraction.Of(0.05)))
@@ -379,12 +367,11 @@ public sealed class BodyState
         return Watts < Energy.RestWatts ? Energy.RestWatts : Watts;
     }
 
-    /// <summary>Fuel availability scales the refuel continuously: zero at or
-    /// below the starvation floor, rising linearly to the full fed band at
-    /// full availability. [D] The measured resynthesis rates are fed-state
-    /// band rates and they need eaten carbohydrate — a body in deep deficit
-    /// buys back only the share its intake covers, so partial feeding scales
-    /// the band down proportionally.</summary>
+    /// <summary>Fuel availability scales the refuel continuously: zero at
+    /// or below the starvation floor, rising linearly to full at full
+    /// availability. [D] The measured resynthesis rates are fed-state band
+    /// rates and need eaten carbohydrate, so partial feeding scales the
+    /// band down proportionally.</summary>
     internal static RefuelRateFraction FuelFactor(FoodFraction foodFraction)
         => foodFraction > Energy.FuelMinFraction
             ? RefuelRateFraction.Fraction((foodFraction.Fraction() - Energy.FuelMinFraction.Fraction())
@@ -395,21 +382,18 @@ public sealed class BodyState
     // tier's reads, internal to the assembly — the shell asks Body instead.
 
     /// <summary>Whether the group that carries an act can still produce the
-    /// force it demands. A demand above current strength is refused, except for
-    /// acts at or below the floor, which stay available at any strength. The
-    /// comparison reads usable strength, so a drained partner can take an act
-    /// away that the acting group's own state would still allow.</summary>
+    /// force it demands. A demand above current strength is refused, except
+    /// for acts at or below the floor, which stay available at any
+    /// strength.</summary>
     internal bool CanPerformAct(ActKind Act)
     {
         GroupKind Group = Demand.CarryingGroupOf(Act);
         return CanPerformDemandPct(Group, Demand.Of(Act, Group));
     }
 
-    /// <summary>Whether a group can still pay a billed demand: the same gate
-    /// <see cref="CanPerformAct"/> runs, over the demand the caller's act
-    /// carries. The comparison reads usable strength, so a drained partner
-    /// can take an act away that the acting group's own state would still
-    /// allow.</summary>
+    /// <summary>Whether a group can still pay a billed demand, judged
+    /// against its usable strength (the coupling penalty cut
+    /// applied).</summary>
     internal bool CanPerformDemandPct(GroupKind Group, DemandPct DemandPct)
     {
         if (DemandPct <= Energy.StrengthFloorPct) return true;
@@ -463,9 +447,8 @@ public sealed class BodyState
         return string.Join("; ", Parts);
     }
 
-    /// <summary>Whether the group's felt read has a component sitting in its
-    /// table's worst band — the capability line's trigger for naming the
-    /// part: it is named when any of the three components bottoms out.</summary>
+    /// <summary>Whether the group's felt read has a component sitting in
+    /// its table's worst band.</summary>
     private bool AtWorstBand(GroupKind Group)
     {
         FeltAnswer Felt = DescribeFeltOf(Group);
@@ -478,26 +461,23 @@ public sealed class BodyState
     }
 
     /// <summary>The group's felt read, structured: its three components —
-    /// the wind off the group's tank, the muscle off its strength, the sore
-    /// off the body's damage for the legs and zero for the arms and back,
+    /// breath from the group's tank, muscle from its strength, and soreness
+    /// from the body's damage for the legs and zero for the arms and back,
     /// which have no damage condition.</summary>
     internal FeltAnswer DescribeFeltOf(GroupKind Group) => Group == GroupKind.Legs
         ? Legs.DescribeFelt(EimdPct)
         : GroupFor(Group).DescribeFelt(EimdPct.Zero);
 
-    /// <summary>The group's above-limit drain record, the wind channel's
-    /// input: the group's share of the last tick's effort above its own
-    /// line, in watts, positive part.</summary>
+    /// <summary>The group's above-limit drain record: the group's share of
+    /// the last tick's effort above its own line, in watts, positive
+    /// part.</summary>
     internal PowerW AboveLimitDrainWattsOf(GroupKind Group)
         => GroupFor(Group).AboveLimitDrainWatts;
 
     /// <summary>The group's composed felt line: its felt read rendered as
-    /// the hiker's words through the phrase bank's composition, in the
-    /// part's own voice. The seed is the state's own numbers — the drain
-    /// rate, the strength, the damage — so the same state always speaks
-    /// the same words and the same band on finer states draws a different
-    /// phrase. The legs' line is the diary's felt column; the grip's and
-    /// back's are the body-part lines.</summary>
+    /// the hiker's words through the phrase bank, in the part's own words.
+    /// The seed is the state's own numbers, so the same state always reads
+    /// the same.</summary>
     internal string FeltLineOf(GroupKind Group)
     {
         MuscleGroup G = GroupFor(Group);
@@ -515,14 +495,13 @@ public sealed class BodyState
     };
 
     /// <summary>How full one group's tank can be: the fuel store's own
-    /// percent, carried one-for-one into tank percent, with the legs' damage
-    /// multiplier cutting the legs' ceiling. A fully-fueled body reaches its
-    /// full tank: the W′ anchors — the 819 W limit, the 13 kJ tank — were
+    /// percent, carried one-for-one into tank percent, with the legs'
+    /// damage multiplier cutting the legs' ceiling. The W′ anchors were
     /// calibrated from exhaustion measurements of fully-fueled systems, so
     /// full fuel is the state the tank's own full was measured at, and the
-    /// mapping scales down one-for-one as the store depletes. The mapping is
-    /// a design choice in that shape [D]; depleted fuel capping the refill
-    /// is its real consequence, not a separate clamp. Arms and back do not
+    /// mapping scales down one-for-one as the store depletes. The mapping's
+    /// shape is a design choice [D]; depleted fuel capping the refill is
+    /// its real consequence, not a separate clamp. Arms and back do not
     /// carry the damage multiplier — the damage is a legs condition.</summary>
     internal ReserveTankPct CeilingPct(GroupKind Group)
     {
@@ -576,11 +555,11 @@ public sealed class BodyState
             / Energy.StrengthFreshPct.Percent());
     }
 
-    /// <summary>The rate a group can still be asked for, given what its tank
-    /// has in it. Coupling does not move the group's line — the critical power
-    /// is unchanged — but it does cut how much of that line the group can
-    /// reach, because the body withdraws drive earlier. This is the figure the
-    /// pace cap and act refusal are solved against.</summary>
+    /// <summary>The rate a group can still be asked for, given what its
+    /// tank has in it: the group's line scaled by its usable (coupling-cut)
+    /// reserve percent. Coupling cuts how much of the line the group can
+    /// reach, not the line itself. This is the figure the pace cap and act
+    /// refusal are solved against.</summary>
     internal PowerW WattsAtReserve(GroupKind Group,
         HourOfDay HourOfDay)
         => PowerW.W(GroupLimitWattsNow(Group, HourOfDay).W()
@@ -588,20 +567,10 @@ public sealed class BodyState
 
     /// <summary>The fastest pace a one-hand carry can be credited at, given
     /// the body's state: the minimum of the three solves the act's bearing
-    /// groups run on, each through the hand-carry allocation. The legs'
-    /// walking share under load — their 55 share of the carry's locomotion
-    /// watts — is solved against the legs' usable line, the same figure every
-    /// pace cap solves against, so the credited pace falls with the legs'
-    /// tank and strength together; this is the solve that binds a failing
-    /// body's carry. The arms' grip line — the can's hold, priced through
-    /// strength and not through the arms' watts tank — is solved against the
-    /// arms' own sustainable limit through their 20 share; it binds fast carry
-    /// paces with a tired grip and leaves a fresh body's carry uncapped. The
-    /// back's 25 share — the postural hold, priced the same way through
-    /// strength — is solved against the back's line; it sits far under that
-    /// line at walking paces and does not bind in practice, but it stays in
-    /// the minimum so the allocation's third bearing group is honored.
-    /// [D]</summary>
+    /// groups run on, each through the hand-carry allocation — the legs'
+    /// walking share against their usable line, the arms' grip against
+    /// their sustainable limit, and the back's postural share against its
+    /// line. [D]</summary>
     internal SpeedMps CarryPaceCapMps(LoadKg LoadKg,
         GradePct GradePct, TerrainFraction TerrainFrac, HourOfDay HourOfDay)
     {
@@ -637,8 +606,7 @@ public sealed class BodyState
     }
 
     /// <summary>The fuel store's percent, read and written through the
-    /// store object — the one figure a caller that thinks in the glycogen
-    /// percent wants. Persistence keeps the same key.</summary>
+    /// store object; persistence keeps the same key.</summary>
     internal GlycogenPct GlycogenStorePct
     {
         get => Glycogen.StorePct;
@@ -647,8 +615,8 @@ public sealed class BodyState
     internal EimdPct EimdPct { get; set; } = EimdPct.Zero;
 
     /// <summary>World-frozen persistence: the exact state values. A percent
-    /// is stored as its own figure and read back through its own factory;
-    /// a plain number in a save parses through the same factory.</summary>
+    /// is stored as its own figure and read back through its own
+    /// factory.</summary>
     public System.Collections.Generic.Dictionary<string, object> ToDictionary()
     {
         var Saved = new System.Collections.Generic.Dictionary<string, object>
@@ -712,9 +680,9 @@ public sealed class BodyState
         return Restored;
     }
 
-    /// <summary>The figure a saved numeric entry holds: a percent's or a
-    /// duration's own typed number in a save the typed model wrote, and that
-    /// same figure as a plain number in a save written before it.</summary>
+    /// <summary>The figure a saved numeric entry holds: a typed Fraction
+    /// from a save the typed model wrote, or the same number as a plain
+    /// value from an older save.</summary>
     private static Fraction FractionOf(object Saved) => Saved is Fraction Typed
         ? Typed
         : Fraction.Of(System.Convert.ToDouble(Saved));

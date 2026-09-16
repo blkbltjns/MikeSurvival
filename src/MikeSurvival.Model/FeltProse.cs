@@ -1,9 +1,8 @@
 namespace MikeSurvival.Model;
 
-/// <summary>The part a felt line speaks for: the noun phrase and its verb
-/// agreement, and the part's own word where the shared tables' word names
-/// the legs. The component thresholds are the design and are shared; the
-/// part wordings live here, in the phrase bank.</summary>
+    /// <summary>The part a felt line speaks for: the noun phrase, its verb
+    /// agreement, and the part's own wording for each shared
+    /// component word.</summary>
 public sealed record FeltPart(string Noun, string SoreNoun, string SoftVerb,
     string HardVerb, string Strong, string Heavy, string Lead, string Empty,
     string LeadPhrase, string EmptyWeave)
@@ -28,50 +27,34 @@ public sealed record FeltPart(string Noun, string SoreNoun, string SoftVerb,
 }
 
 /// <summary>What a morning row knows that the body's own state cannot say:
-/// whether there is a yesterday at all (a first morning has none, and no
-/// slot may name one), whether yesterday held a descent (the soreness the
-/// legs wake with), how many marches are already in the legs, and whether
-/// the body woke fed. The state's own seed picks among the bank's
-/// variants.</summary>
+/// whether there is a yesterday at all, whether yesterday held a descent,
+/// how many marches are already in the legs, and whether the body woke
+/// fed.</summary>
 public sealed record MorningContext(bool HasYesterday, bool DescentSoreness,
     int MarchesCompleted, bool Fed);
 
-/// <summary>The felt prose: the composition that renders a group's
-/// <see cref="FeltAnswer"/> as the hiker's own words, and the phrase bank
-/// for the special voices — the morning rows, the out-of-fuel lines, and
-/// the wrecked composite.
-///
-/// The composition's rules: the worst component leads; complaints phrase
-/// soft when mild ("legs feel heavy") and hard when severe ("the
-/// legs are spent — nothing left in it"); every component gets its
-/// word, positives included — the complete report of a body with
-/// nothing to complain of reads "legs feel fresh and strong" — the
-/// wind's word as "fresh", the muscle's as "strong" — and soreness
-/// under its first threshold is the only silence in the vocabularies.
-/// bank holds variant phrasings — plain rewordings of the same word — and
-/// the seed picks among them, so consecutive rows in one band do not read
-/// generated.
-///
-/// The bank's phrasings are UI copy, not model constants — rendering
-/// choices [D], plain and lived-in by design. Selection is deterministic:
-/// the seed is the felt state's own numbers (the percents and watts the
-/// components read), folded per row — the same state always speaks the
-/// same words, and no two rows share a seed unless they share a state. No
-/// language model, no wall clock.</summary>
+/// <summary>The felt prose: renders a group's <see cref="FeltAnswer"/> as
+/// the hiker's own words, with the phrase banks for the morning rows, the
+/// out-of-fuel lines and the wrecked composite. The worst component leads;
+/// every component gets its word, positives included; soreness under its
+/// first threshold is the only silence. Variant phrasings exist per band
+/// and the seed picks among them. Selection is deterministic: the seed is
+/// the felt state's own numbers, so the same state always speaks the same
+/// words. The bank's phrasings are UI copy, rendering choices [D], not
+/// model constants. No language model, no wall clock.</summary>
 public static class FeltProse
 {
     // --- the composition: the regular felt line for one group
 
     /// <summary>The composed felt line for one group's answer, in the
     /// part's own words. The worst component leads; the rest follow in the
-    /// vocabulary's own order (wind, muscle, sore) among equals; clauses
-    /// join as a diary line joins, with semicolons. The seed picks the
-    /// bank's variant per band, so the same band on consecutive rows draws
-    /// different phrasings.</summary>
+    /// vocabulary's own order among equals; clauses join with semicolons.
+    /// The seed picks the bank's variant per band. Soreness at its worst
+    /// band composes the whole line as one sentence instead.</summary>
     public static string Line(FeltAnswer Felt, FeltPart Part, int Seed)
     {
-        // The wrecked composite: soreness at its worst band composes the
-        // whole line as one sentence instead of joined clauses.
+        // Soreness at its worst band composes the whole line as one
+        // sentence instead of joined clauses.
         if (Felt.Sore.Word is not null
             && Felt.Sore.Band == MuscleGroup.SoreBands.Length - 1)
             return Wrecked(Felt, Part, Seed);
@@ -103,17 +86,17 @@ public static class FeltProse
         return string.Join("; ", Clauses.ConvertAll(c => c.Clause));
     }
 
-    /// <summary>The wind component's clause: the legs' voice draws its
-    /// variant from the bank, the part lines speak the word verbatim.</summary>
+    /// <summary>The wind component's clause: the legs draw their variant
+    /// from the bank, the other parts speak the word verbatim.</summary>
     private static string BreathClause(int Band, FeltPart Part, int Seed)
         => Part == FeltPart.Legs
             ? Pick(Seed, BreathVariants(Band))
             : MuscleGroup.BreathBands[Band].Word!;
 
     /// <summary>The muscle component's clause: soft-framed while mild, the
-    /// word standing alone at its lead band, hard-framed when severe — the
-    /// legs' voice drawing its variant from the bank, the part lines their
-    /// own part's fixed clause.</summary>
+    /// word standing alone at its lead band, hard-framed when severe. The
+    /// legs draw their variant from the bank; the other parts use fixed
+    /// clauses.</summary>
     private static string MuscleClause(int Band, FeltPart Part, int Seed)
     {
         if (Part != FeltPart.Legs) return Band switch
@@ -126,8 +109,7 @@ public static class FeltProse
     }
 
     /// <summary>The sore component's clause: the ache named where it sits,
-    /// the worse band speaking bare — the legs' voice drawing its variant
-    /// from the bank.</summary>
+    /// bare at the worse band.</summary>
     private static string SoreClause(int Band, FeltPart Part, int Seed)
     {
         if (Part != FeltPart.Legs)
@@ -193,12 +175,11 @@ public static class FeltProse
         },
     };
 
-    // --- the phrase bank: the special voices
+    // --- the special voices
 
-    /// <summary>The out-of-fuel lines: the legs' line when the body is
-    /// out of fuel — the out-of-fuel now-state in feeling's words. Two voices,
-    /// with and without the exhaustion flag's "finished" on top; the
-    /// state's own percents pick the variant.</summary>
+    /// <summary>The legs' line when the body is out of fuel: two voices,
+    /// with and without the exhaustion flag's "finished" on top. The seed
+    /// picks the variant.</summary>
     public static string SlowLine(bool Exhausted, int Seed)
     {
         string[] Lines = Exhausted
@@ -249,8 +230,6 @@ public static class FeltProse
                 : Pick(Seed,
                     "woke fresh — legs feel fresh and strong",
                     "morning found the legs fresh and strong");
-        // Nothing special to say about the morning: the plain line serves,
-        // the same words the day's rows will carry.
         return Line(Felt, FeltPart.Legs, Seed);
     }
 
@@ -322,8 +301,9 @@ public static class FeltProse
         };
     }
 
-    /// <summary>The muscle band's word as the morning slots speak it — the
-    /// same thresholds as the table, worded to sit in the bank's sentences.</summary>
+    /// <summary>The muscle band's word as the morning lines speak it, the
+    /// same thresholds as the table, worded to sit in the bank's
+    /// sentences.</summary>
     private static string MuscleWord(int Band) => Band switch
     {
         0 => "strong",
@@ -333,9 +313,8 @@ public static class FeltProse
     };
 
     /// <summary>The wrecked composite: soreness at its worst band weaves
-    /// the whole line into one sentence — the ache leading, the muscle and
-    /// the breath woven in behind it. The state's own percents pick the
-    /// variant.</summary>
+    /// the whole line into one sentence, the ache leading, the muscle and
+    /// the breath woven in behind it. The seed picks the variant.</summary>
     private static string Wrecked(FeltAnswer Felt, FeltPart Part, int Seed)
     {
         string phrase = Felt.Muscle.Band switch
@@ -357,8 +336,8 @@ public static class FeltProse
         return $"wrecked — everything aches, {phrase}{Breath}";
     }
 
-    /// <summary>The deterministic pick: the seed folded to a bank index.
-    /// The same seed always picks the same words.</summary>
+    /// <summary>The deterministic pick: the seed folded to a bank
+    /// index.</summary>
     private static int Pick(int Seed, int Count)
         => ((Seed % Count) + Count) % Count;
 
@@ -369,11 +348,9 @@ public static class FeltProse
         => Variants[((Seed % Variants.Length) + Variants.Length) % Variants.Length];
 
     /// <summary>The seed the state-read voices use: the felt state's own
-    /// numbers — the above-limit drain, the tank, the strength, the damage —
-    /// folded by FNV-1a over their round-trip-exact text — stable across
-    /// processes and runtimes, unlike HashCode, so a given state always
-    /// speaks the same variant, and consecutive rows in one band, whose
-    /// numbers moved, draw different phrases.</summary>
+    /// numbers folded by FNV-1a over their round-trip-exact text — stable
+    /// across processes and runtimes, unlike HashCode, so a given state
+    /// always speaks the same variant.</summary>
     public static int SeedOf(PowerW BreathInput, ReserveTankPct TankInput,
         StrengthPct MuscleInput, EimdPct SoreInput)
         => Seed(BreathInput.W().RoundTripText()
