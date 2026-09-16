@@ -181,7 +181,7 @@ public class FeltTests
         // rest is silence.
         var body = new Body(new BodyState
         {
-            ReserveLegsPct = ReservePct.Pct(30.0),
+            ReserveLegsPct = ReserveTankPct.Pct(30.0),
             StrengthLegsPct = StrengthPct.Pct(90.0),
         });
         Assert.Equal(0.0, body.State.AboveLimitDrainWattsOf(GroupKind.Legs).Value);
@@ -377,21 +377,21 @@ public class FeltTests
         // numbers, so a given state always shuffles the same words.
         foreach (int Seed in new[] { 0, 1, 2, 3, 7, -4 })
         {
-            string Line = FeltProse.ShuffleLine(false, Seed);
+            string Line = FeltProse.SlowLine(false, Seed);
             Assert.Contains("shuffl", Line);
             Assert.DoesNotContain("fuel", Line);
             Assert.DoesNotContain("glycogen", Line);
             Assert.DoesNotContain("tank", Line);
         }
         Assert.Equal("the legs have gone hollow — shuffling",
-            FeltProse.ShuffleLine(false, 0));
+            FeltProse.SlowLine(false, 0));
         Assert.Equal("run down to nothing — shuffling",
-            FeltProse.ShuffleLine(false, 1));
+            FeltProse.SlowLine(false, 1));
         Assert.Equal("nothing in the legs but the shuffle",
-            FeltProse.ShuffleLine(false, 2));
+            FeltProse.SlowLine(false, 2));
         Assert.Equal("finished — the legs empty, shuffling on will alone",
-            FeltProse.ShuffleLine(true, 0));
-        Assert.Equal("empty and done — shuffling", FeltProse.ShuffleLine(true, 1));
+            FeltProse.SlowLine(true, 0));
+        Assert.Equal("empty and done — shuffling", FeltProse.SlowLine(true, 1));
     }
 
     // --- the morning bank
@@ -531,12 +531,12 @@ public class FeltTests
         arms = new BodyState
         {
             StrengthArmsPct = StrengthPct.Pct(65.0),
-            ReserveArmsPct = ReservePct.Pct(100.0),
+            ReserveArmsPct = ReserveTankPct.Pct(100.0),
         };
         trunk = new BodyState
         {
             StrengthTrunkPct = StrengthPct.Pct(45.0),
-            ReserveBackPct = ReservePct.Pct(100.0),
+            ReserveBackPct = ReserveTankPct.Pct(100.0),
         };
         Assert.Equal("the grip is like lead", arms.FeltLineOf(GroupKind.Arms));
         Assert.Equal("the back is empty — nothing left in it",
@@ -584,7 +584,7 @@ public class FeltTests
 
         var windMiddle = new BodyState
         {
-            ReserveArmsPct = ReservePct.Pct(40.0),
+            ReserveArmsPct = ReserveTankPct.Pct(40.0),
             StrengthArmsPct = StrengthPct.Pct(100.0),
         };
         Assert.DoesNotContain("grip", windMiddle.CapabilityReport());

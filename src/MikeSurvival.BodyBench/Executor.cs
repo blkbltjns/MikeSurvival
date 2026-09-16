@@ -366,14 +366,14 @@ public sealed class Executor
     {
         if (S.Group is { } Group)
         {
-            Session.Body.ReservePctOf(ToModelGroup(Group), ReservePct.Pct(S.Pct));
+            Session.Body.ReservePctOf(ToModelGroup(Group), ReserveTankPct.Pct(S.Pct));
             return new Report
             {
                 Lines = { Formatted($"{GroupName(Group)}' tank set to " +
                     $"{S.Pct:0.#}%.") },
             };
         }
-        Session.Body.SetReserveAllPct(ReservePct.Pct(S.Pct));
+        Session.Body.SetReserveAllPct(ReserveTankPct.Pct(S.Pct));
         return new Report
         {
             Lines = { Formatted($"all three tanks set to {S.Pct:0.#}%.") },

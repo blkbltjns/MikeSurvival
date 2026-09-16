@@ -51,11 +51,11 @@ public static class Energy
     /// the 20% threshold is an unsourced modeling assumption.</summary>
     public static readonly GlycogenPct OutOfFuelFloorPct = GlycogenPct.Pct(20.0);
     /// <summary>[D] tank exhaustion threshold.</summary>
-    public static readonly ReservePct ExhaustionEntryPct = ReservePct.Pct(2.0);
+    public static readonly ReserveTankPct ExhaustionEntryPct = ReserveTankPct.Pct(2.0);
     /// <summary>[D] exhaustion release threshold.</summary>
-    public static readonly ReservePct ExhaustionReleasePct = ReservePct.Pct(10.0);
+    public static readonly ReserveTankPct ExhaustionReleasePct = ReserveTankPct.Pct(10.0);
     /// <summary>[D] bonk speed fraction.</summary>
-    public const double ShuffleFrac = 0.35;
+    public static readonly Fraction SlowFrac = Fraction.Of(0.35);
 
     // --- reserve refill
     // Two-exponential refill from a full deficit: shares 0.30/0.70, taus
@@ -114,9 +114,9 @@ public static class Energy
         ActClass, (double Legs, double Arms, double Back)> AllocationFrac = new()
     {
         [ActClass.Locomotion] = (0.85, 0.05, 0.10),
-        [ActClass.Hauling] = (0.45, 0.30, 0.25),
+        [ActClass.Pulling] = (0.45, 0.30, 0.25),
         [ActClass.HandCarry] = (0.55, 0.20, 0.25),
-        [ActClass.Combat] = (0.40, 0.35, 0.25),
+        [ActClass.Fight] = (0.40, 0.35, 0.25),
     };
 
     // The class's own DemandPct table field shares the quantity type's name,
@@ -156,7 +156,7 @@ public static class Energy
         // 63% of maximal voluntary EMG, pulling the harder direction of the
         // two (Kao 2015). The row sets 21 arms, the model's value anchored
         // to those readings, not scaled from them.
-        [DemandKind.PushCart23Kg] = (Pct(0.0), Pct(21.0), Pct(0.0)),
+        [DemandKind.PullCart23Kg] = (Pct(0.0), Pct(21.0), Pct(0.0)),
         // Minimum grip is the load over twice the friction coefficient, held at
         // roughly double the minimum (Seo 2009).
         [DemandKind.OneHandCarry20Kg] = (Pct(0.0), Pct(45.0), Pct(0.0)),
@@ -174,8 +174,8 @@ public static class Energy
         [DemandKind.MultiDayFieldWork] = (Pct(13.9), Pct(0.0), Pct(0.0)),
         // A strike is a discrete near-maximal effort, set against measured
         // impact forces of 2-4 bodyweights (Xu 2025).
-        [DemandKind.CombatStrike] = (Pct(50.0), Pct(0.0), Pct(50.0)),
-        [DemandKind.CombatStrikeArms] = (Pct(0.0), Pct(60.0), Pct(0.0)),
+        [DemandKind.Fight] = (Pct(50.0), Pct(0.0), Pct(50.0)),
+        [DemandKind.FightArms] = (Pct(0.0), Pct(60.0), Pct(0.0)),
     };
 
     /// <summary>[D] Gait-class cycles bill a fraction of their per-cycle peak,
@@ -200,9 +200,9 @@ public static class Energy
         (ActKind.LoadedMarch, "loaded march"),
         (ActKind.OneHandCarry, "20 kg one-hand carry"),
         (ActKind.FarmersCarry, "farmer's carry"),
-        (ActKind.PushCart, "cart push"),
+        (ActKind.PullCart, "cart push"),
         (ActKind.LadderClimb, "ladder climb"),
-        (ActKind.Strike, "strike"),
+        (ActKind.Fight, "strike"),
     };
 
     /// <summary>[D] How much of the penalty one drained group applies to the
@@ -229,7 +229,7 @@ public static class Energy
     /// <summary>[D] Ceiling on the total penalty.</summary>
     public static readonly CapacityFraction CouplingPenaltyMaxFrac = CapacityFraction.Fraction(0.60);
     /// <summary>[D] A group triggers the penalty at this tank level.</summary>
-    public static readonly ReservePct CouplingTriggerTankPct = ReservePct.Pct(2.0);
+    public static readonly ReserveTankPct CouplingTriggerTankPct = ReserveTankPct.Pct(2.0);
     /// <summary>[D] Or at this strength.</summary>
     public static readonly StrengthPct CouplingTriggerStrengthPct = StrengthPct.Pct(10.0);
     /// <summary>[D] Groups start fresh.</summary>
@@ -407,7 +407,7 @@ public static class Energy
     /// Physical Activities, 2011 listing).</summary>
     public const double LadderMets = 8.0;
     /// <summary>[D] the legs' tank cost of a jump (percent).</summary>
-    public static readonly ReservePct JumpDrainPct = ReservePct.Pct(5.0);
+    public static readonly ReserveTankPct JumpDrainPct = ReserveTankPct.Pct(5.0);
 
     /// <summary>Terrain: metabolic multiplier and speed cap (m/s) by surface
     /// name. Values: grass 1.00, dirt 1.00, rock and stone 1.10, gravel

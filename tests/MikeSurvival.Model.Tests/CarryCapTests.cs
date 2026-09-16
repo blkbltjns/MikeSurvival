@@ -40,7 +40,7 @@ public class CarryCapTests
             StrengthArmsPct = StrengthPct.Pct(97.0),
             StrengthTrunkPct = StrengthPct.Pct(85.0),
             GlycogenStorePct = GlycogenPct.Pct(34.0),
-            ReserveLegsPct = ReservePct.Pct(34.0),
+            ReserveLegsPct = ReserveTankPct.Pct(34.0),
         };
         SpeedMps capMps = bodyState.CarryPaceCapMps(TestValues.Kg(20.0),
             GradePct.Pct(0.0), TerrainFraction.Fraction(1.0), HourOfDay.Hours(11.0));
@@ -84,7 +84,7 @@ public class CarryCapTests
             StrengthArmsPct = StrengthPct.Pct(97.0),
             StrengthTrunkPct = StrengthPct.Pct(85.0),
             GlycogenStorePct = GlycogenPct.Pct(34.0),
-            ReserveLegsPct = ReservePct.Pct(34.0),
+            ReserveLegsPct = ReserveTankPct.Pct(34.0),
         };
         Snapshot snap = StepOneMinute(failing, new WorldClock(HourOfDay.Hours(11.0)));
         Assert.True(snap.SpeedMps.Value < 1.05,

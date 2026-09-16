@@ -5,10 +5,10 @@ namespace MikeSurvival.WalkSim;
 /// sits beyond the Pandolf envelope, where the run curve starts winning. The
 /// presets are the dev walk's own data: the world takes a pace, it does not
 /// know about keys.</summary>
-public static class PacePresetsMps
+public static class PacePresets
 {
     public const double Stand = 0.0;
-    public const double Shuffle = 1.0;
+    public const double Slow = 1.0;
     public const double Walk = 1.4;
     public const double Brisk = 1.8;
     public const double FastMarch = 2.4;
@@ -17,7 +17,7 @@ public static class PacePresetsMps
     public static readonly (string Name, double SpeedMps)[] Ordered =
     {
         ("stand", Stand),
-        ("shuffle", Shuffle),
+        ("slow", Slow),
         ("walk", Walk),
         ("brisk", Brisk),
         ("fast-march", FastMarch),

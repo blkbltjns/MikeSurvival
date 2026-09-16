@@ -247,7 +247,7 @@ public class ReserveTests
         // 1/4/10 min of a full tank. (Movement can never fully drain a tank
         // — the exhaustion cap stops the drain at the threshold — so the
         // empty state is constructed.)
-        var bodyState = new BodyState { ReservePct = ReservePct.Pct(0.0), Exhausted = true };
+        var bodyState = new BodyState { ReservePct = ReserveTankPct.Pct(0.0), Exhausted = true };
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Rest(), 600.0);
@@ -283,7 +283,7 @@ public class ReserveTests
         Assert.True(samples[0].Snap.Exhausted);
         // Ease to a genuinely sub-CP pace: refill runs while the flag stays
         // set, and the flag clears only at 10%.
-        bodyState.ReservePct = ReservePct.Pct(5.0);
+        bodyState.ReservePct = ReserveTankPct.Pct(5.0);
         bodyState.Exhausted = true;
         var samples2 = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(2.0), 60.0);
@@ -304,14 +304,14 @@ public class ReserveTests
         var bodyState = new BodyState
         {
             GlycogenStorePct = GlycogenPct.Pct(15.0),
-            ReservePct = ReservePct.Pct(40.0),
+            ReservePct = ReserveTankPct.Pct(40.0),
         };
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(3.0), 10.0);
         PowerW wattsExpected = Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(0.0),
-            TestValues.Mps(3.0 * Energy.ShuffleFrac), GradePct.Pct(0.0));
+            TestValues.Mps((Fraction.Of(3.0) * Energy.SlowFrac).Value), GradePct.Pct(0.0));
         Assert.InRange(samples[0].Snap.EffortWatts.Value,
             wattsExpected.Value - 1.0, wattsExpected.Value + 1.0);
         Assert.InRange(samples[0].Snap.CeilingPct.Value, 20.0 - 0.01, 20.0 + 0.01);
@@ -326,7 +326,7 @@ public class ReserveTests
         // Refill is oxidative — starvation does not slow
         // reserve rest recovery; the recorded anchor (~76.5 of the full
         // tank at 10 min) holds starved exactly as fed.
-        var bodyState = new BodyState { ReservePct = ReservePct.Pct(0.0), Exhausted = true };
+        var bodyState = new BodyState { ReservePct = ReserveTankPct.Pct(0.0), Exhausted = true };
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock,
             (Secelapsed, clock) => new SimInputs
@@ -341,7 +341,7 @@ public class ReserveTests
     {
         // An unmapped surface name falls back to the neutral terrain factor
         // (1.0) instead of throwing.
-        var bodyState = new BodyState { ReservePct = ReservePct.Pct(87.0) };
+        var bodyState = new BodyState { ReservePct = ReserveTankPct.Pct(87.0) };
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(1.3, surface: "tarmac"), 1.0);
@@ -372,8 +372,8 @@ public class ReserveTests
     {
         var bodyState = new BodyState
         {
-            ReserveLegsPct = ReservePct.Pct(50.0),
-            ReserveArmsPct = ReservePct.Pct(50.0),
+            ReserveLegsPct = ReserveTankPct.Pct(50.0),
+            ReserveArmsPct = ReserveTankPct.Pct(50.0),
         };
         var body = new Body(bodyState);
         Assert.True(TestValues.Jump(body).Performed);
@@ -381,10 +381,10 @@ public class ReserveTests
         // The jump draws on the legs only.
         Assert.InRange(bodyState.ReserveArmsPct.Value, 50.0 - 0.001, 50.0 + 0.001);
         // A jump that would cross the exhaustion threshold is refused.
-        bodyState.ReserveLegsPct = ReservePct.Pct(5.0);
+        bodyState.ReserveLegsPct = ReserveTankPct.Pct(5.0);
         Assert.False(TestValues.Jump(body).Performed);
         // Legs exhausted or bonked: refused.
-        bodyState.ReserveLegsPct = ReservePct.Pct(50.0);
+        bodyState.ReserveLegsPct = ReserveTankPct.Pct(50.0);
         bodyState.ExhaustedLegs = true;
         Assert.False(TestValues.Jump(body).Performed);
         bodyState.ExhaustedLegs = false;
@@ -402,7 +402,7 @@ public class GlycogenTests
         // burns at the crossover rate (~0.92 % per hour). A tank below its
         // ceiling refills toward it while the store burns, so a tank at 87
         // rides up to the falling ceiling and ends at ≈99.07.
-        var bodyState = new BodyState { ReservePct = ReservePct.Pct(87.0) };
+        var bodyState = new BodyState { ReservePct = ReserveTankPct.Pct(87.0) };
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,
             Scenarios.Walking(1.3), 3600.0);
@@ -549,13 +549,13 @@ public class PersistenceTests
         // Save restores the exact state: nothing recovers while logged out.
         var bodyState = new BodyState
         {
-            ReservePct = ReservePct.Pct(31.4159),
+            ReservePct = ReserveTankPct.Pct(31.4159),
             GlycogenStorePct = GlycogenPct.Pct(72.3),
             EimdPct = EimdPct.Pct(6.5),
             Exhausted = true,
         };
-        bodyState.ReserveRefillFastPctOf(GroupKind.Legs, ReservePct.Pct(2.0));
-        bodyState.ReserveRefillSlowPctOf(GroupKind.Legs, ReservePct.Pct(9.1));
+        bodyState.ReserveRefillFastPctOf(GroupKind.Legs, ReserveTankPct.Pct(2.0));
+        bodyState.ReserveRefillSlowPctOf(GroupKind.Legs, ReserveTankPct.Pct(9.1));
         var restored = BodyState.FromDictionary(bodyState.ToDictionary());
         Assert.Equal(bodyState.ReservePct.Value, restored.ReservePct.Value);
         Assert.Equal(bodyState.GlycogenStorePct.Value, restored.GlycogenStorePct.Value);

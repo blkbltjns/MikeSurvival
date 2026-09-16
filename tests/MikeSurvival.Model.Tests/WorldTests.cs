@@ -268,7 +268,7 @@ public class WorldTests
         World walk = Walking(Flat(10_000.0), 2.4);
         walk.Advance(Second.Create(600.0));
         double Drained = walk.Body.State.ReserveLegsPct.Value;
-        walk.SetIntent(new RestingUntil(GroupKind.Legs, ReservePct.Pct(60.0)));
+        walk.SetIntent(new RestingUntil(GroupKind.Legs, ReserveTankPct.Pct(60.0)));
 
         for (int i = 0; i < 600
             && walk.CurrentActivity is RestingUntil; i++)

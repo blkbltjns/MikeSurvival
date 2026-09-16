@@ -238,7 +238,7 @@ public sealed class BenchSession
         _rowSpeedSumMps += Snap.SpeedMps.Value;
         _watchSpeedSumMps += Snap.SpeedMps.Value;
         PowerW[] GroupWatts = BodyState.SplitWatts(Snap.EffortWatts,
-            Intent.FightOn ? ActClass.Combat : ActClass.Locomotion);
+            Intent.FightOn ? ActClass.Fight : ActClass.Locomotion);
         for (int i = 0; i < 3; i++)
         {
             _rowWattsSum[i] += GroupWatts[i].Value;

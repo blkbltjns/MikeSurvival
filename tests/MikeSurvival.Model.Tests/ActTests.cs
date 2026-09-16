@@ -29,18 +29,6 @@ public class ActTests
     }
 
     [Fact]
-    public void RunningCostsMoreThanWalking()
-    {
-        var walkState = new BodyState();
-        var runState = new BodyState();
-        PowerW walk = BodyState.EffortWFor(ActKind.Walk,
-            new SimInputs { SpeedMps = TestValues.Mps(1.3) }, walkState);
-        PowerW run = BodyState.EffortWFor(ActKind.Run,
-            new SimInputs { SpeedMps = TestValues.Mps(4.0) }, runState);
-        Assert.True(run.Value > walk.Value * 3.0);
-    }
-
-    [Fact]
     public void CarryingLoadsBillsPandolfsLoadTerm()
     {
         // A loaded march is walking with the load term live: the same speed with
@@ -75,11 +63,11 @@ public class ActTests
     [Fact]
     public void HaulingAndCarryingUseTheirOwnClasses()
     {
-        Assert.Equal(ActClass.Hauling, Demand.ClassOf(ActKind.PushCart));
+        Assert.Equal(ActClass.Pulling, Demand.ClassOf(ActKind.PullCart));
         Assert.Equal(ActClass.HandCarry, Demand.ClassOf(ActKind.OneHandCarry));
         Assert.Equal(ActClass.HandCarry, Demand.ClassOf(ActKind.FarmersCarry));
-        Assert.Equal(ActClass.Hauling, Demand.ClassOf(ActKind.LoadedCarriage));
-        Assert.Equal(ActClass.Combat, Demand.ClassOf(ActKind.Strike));
+        Assert.Equal(ActClass.Pulling, Demand.ClassOf(ActKind.LoadedCarriage));
+        Assert.Equal(ActClass.Fight, Demand.ClassOf(ActKind.Fight));
     }
 
     [Fact]
@@ -87,13 +75,13 @@ public class ActTests
     {
         // A cart is pulled by the arms; a loaded pack is carried by the trunk
         // and walked on the legs; a strike uses all three.
-        Assert.Equal(21.0, Demand.Of(ActKind.PushCart, GroupKind.Arms).Value, 6);
-        Assert.Equal(0.0, Demand.Of(ActKind.PushCart, GroupKind.Legs).Value, 6);
+        Assert.Equal(21.0, Demand.Of(ActKind.PullCart, GroupKind.Arms).Value, 6);
+        Assert.Equal(0.0, Demand.Of(ActKind.PullCart, GroupKind.Legs).Value, 6);
         Assert.Equal(16.0, Demand.Of(ActKind.LoadedCarriage,
             GroupKind.Back).Value, 6);
-        Assert.Equal(50.0, Demand.Of(ActKind.Strike, GroupKind.Legs).Value, 6);
-        Assert.Equal(60.0, Demand.Of(ActKind.Strike, GroupKind.Arms).Value, 6);
-        Assert.Equal(50.0, Demand.Of(ActKind.Strike, GroupKind.Back).Value, 6);
+        Assert.Equal(50.0, Demand.Of(ActKind.Fight, GroupKind.Legs).Value, 6);
+        Assert.Equal(60.0, Demand.Of(ActKind.Fight, GroupKind.Arms).Value, 6);
+        Assert.Equal(50.0, Demand.Of(ActKind.Fight, GroupKind.Back).Value, 6);
     }
 
     [Fact]
@@ -110,7 +98,7 @@ public class ActTests
             GroupKind.Legs).Value, 6);
         Assert.Equal(16.0, Demand.Billed(ActKind.LoadedCarriage,
             GroupKind.Back).Value, 6);
-        Assert.Equal(60.0, Demand.Billed(ActKind.Strike,
+        Assert.Equal(60.0, Demand.Billed(ActKind.Fight,
             GroupKind.Arms).Value, 6);
         Assert.Equal(18.0, Demand.Billed(ActKind.OneHandCarry,
             GroupKind.Arms).Value, 6);
@@ -172,12 +160,12 @@ public class ActTests
     {
         // Weak legs do not stop a cart push, and weak arms do not stop a march.
         var weakLegs = new BodyState { StrengthLegsPct = StrengthPct.Pct(5.0) };
-        Assert.True(weakLegs.CanPerformAct(ActKind.PushCart));
+        Assert.True(weakLegs.CanPerformAct(ActKind.PullCart));
         Assert.False(weakLegs.CanPerformAct(ActKind.LoadedMarch));
 
         var weakArms = new BodyState { StrengthArmsPct = StrengthPct.Pct(5.0) };
         Assert.True(weakArms.CanPerformAct(ActKind.LoadedMarch));
-        Assert.False(weakArms.CanPerformAct(ActKind.PushCart));
+        Assert.False(weakArms.CanPerformAct(ActKind.PullCart));
     }
 
     [Fact]
@@ -193,8 +181,8 @@ public class ActTests
         var coupled = new BodyState
         {
             StrengthArmsPct = StrengthPct.Pct(55.0),
-            ReserveLegsPct = ReservePct.Pct(1.5),
-            ReserveBackPct = ReservePct.Pct(1.5),
+            ReserveLegsPct = ReserveTankPct.Pct(1.5),
+            ReserveBackPct = ReserveTankPct.Pct(1.5),
         };
         Assert.Equal(0.494, coupled.CouplingPenaltyFraction(GroupKind.Arms).Value, 6);
         Assert.False(coupled.CanPerformAct(ActKind.OneHandCarry));

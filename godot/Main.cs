@@ -140,7 +140,7 @@ public partial class Main : Node2D
         if (_args.TryGetValue("--autowalk", out string presetText)
             && int.TryParse(presetText, out int presetIndex))
             _presetIndex = Math.Clamp(presetIndex, 0,
-                PacePresetsMps.Ordered.Length - 1);
+                PacePresets.Ordered.Length - 1);
         _lastRowWorldSeconds = WorldReadout.Read(_world, LoadKg.Zero)
             .ElapsedWorldSeconds;
         _recorder.Open();
@@ -314,7 +314,7 @@ public partial class Main : Node2D
                 LoadKg.From(Kilogram.Create(_carrying ? CarryKg : 0.0))));
         }
         if (JustPressed(Key.R))
-            GiveIntent(new RestingUntil(GroupKind.Legs, ReservePct.Pct(60.0)));
+            GiveIntent(new RestingUntil(GroupKind.Legs, ReserveTankPct.Pct(60.0)));
 
         if (JustPressed(Key.Equal) || JustPressed(Key.KpAdd)) ScaleTime(1);
         if (JustPressed(Key.Minus) || JustPressed(Key.KpSubtract)) ScaleTime(-1);
@@ -362,9 +362,9 @@ public partial class Main : Node2D
         _timeScale = TimeScales[_timeScaleIndex];
     }
 
-    private double PresetSpeedMps() => PacePresetsMps.Ordered[_presetIndex].SpeedMps;
+    private double PresetSpeedMps() => PacePresets.Ordered[_presetIndex].SpeedMps;
 
-    private string PresetName() => PacePresetsMps.Ordered[_presetIndex].Name;
+    private string PresetName() => PacePresets.Ordered[_presetIndex].Name;
 
     /// <summary>The ground surface's y at x, lerped inside its segment; the
     /// strip's ends hold their edge value. The profile is the world's route,

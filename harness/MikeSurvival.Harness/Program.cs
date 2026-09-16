@@ -239,9 +239,9 @@ static void Reset(Body body, WorldClock worldClock, double Hourstod)
 {
     foreach (GroupKind Group in BodyState.AllGroups)
     {
-        body.State.ReservePctOf(Group, ReservePct.Pct(100.0));
-        body.State.ReserveRefillFastPctOf(Group, ReservePct.Zero);
-        body.State.ReserveRefillSlowPctOf(Group, ReservePct.Zero);
+        body.State.ReservePctOf(Group, ReserveTankPct.Pct(100.0));
+        body.State.ReserveRefillFastPctOf(Group, ReserveTankPct.Zero);
+        body.State.ReserveRefillSlowPctOf(Group, ReserveTankPct.Zero);
         body.State.StrengthPctOf(Group, Energy.StrengthFreshPct);
         body.State.SetExhausted(Group, false);
         body.State.SetCoupling(Group, false, WorldMinutes.FromRaw(0.0));

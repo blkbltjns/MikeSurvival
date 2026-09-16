@@ -157,8 +157,8 @@ public sealed class SleepingUntil : Activity
         // Waking is the next time that hour comes round: at the hour already
         // means tomorrow's. The wrap is the clock's own policy; the
         // comparison rounds, so dust never decides which day is meant.
-        WorldHours Hours = WakeHour - World.BilledPhase;
-        if (WakeHour <= World.BilledPhase)
+        WorldHours Hours = WakeHour - World.AdvancePhase;
+        if (WakeHour <= World.AdvancePhase)
             Hours = Hours + WorldHours.Hours(24.0);
         _endsAt = World.State.ElapsedSeconds + Hours.ToWorldSeconds();
     }
@@ -173,7 +173,7 @@ public sealed class SleepingUntil : Activity
 /// end is the body's own state, read after every step, not a clock hour.</summary>
 public sealed class RestingUntil : Activity
 {
-    public RestingUntil(GroupKind Group, ReservePct Target)
+    public RestingUntil(GroupKind Group, ReserveTankPct Target)
     {
         this.Group = Group;
         this.Target = Target;
@@ -183,7 +183,7 @@ public sealed class RestingUntil : Activity
     public GroupKind Group { get; }
 
     /// <summary>The tank level that ends the rest.</summary>
-    public ReservePct Target { get; }
+    public ReserveTankPct Target { get; }
 
     public override SpeedMps AskedPaceMps => SpeedMps.Zero;
 

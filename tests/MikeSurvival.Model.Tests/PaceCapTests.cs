@@ -73,7 +73,7 @@ public class PaceCapTests
         // A group pushed under its release point without touching the 2% latch
         // — the manual-exhaustion path — has no cap armed: the exhaustion flag
         // alone still stops movement at zero, and the held flag stays clear.
-        var bodyState = new BodyState { ReserveLegsPct = ReservePct.Pct(5.0) };
+        var bodyState = new BodyState { ReserveLegsPct = ReserveTankPct.Pct(5.0) };
         bodyState.SetExhausted(GroupKind.Legs, true);
         var worldClock = new WorldClock(HourOfDay.Hours(6.0));
         var samples = ScenarioRunner.Run(bodyState, worldClock,

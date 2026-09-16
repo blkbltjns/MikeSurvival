@@ -6,25 +6,25 @@ namespace MikeSurvival.Model;
 /// part wordings live here, in the phrase bank.</summary>
 public sealed record FeltPart(string Noun, string SoreNoun, string SoftVerb,
     string HardVerb, string Strong, string Heavy, string Lead, string Empty,
-    string LeadWeave, string EmptyWeave)
+    string LeadPhrase, string EmptyWeave)
 {
     public static readonly FeltPart Legs = new(
         Noun: "legs", SoreNoun: "the legs", SoftVerb: "feel", HardVerb: "are",
         Strong: "strong", Heavy: "heavy",
         Lead: "legs like lead", Empty: "empty — nothing left in them",
-        LeadWeave: "legs like lead", EmptyWeave: "and there's nothing left in them");
+        LeadPhrase: "legs like lead", EmptyWeave: "and there's nothing left in them");
 
     public static readonly FeltPart Grip = new(
         Noun: "the grip", SoreNoun: "the grip", SoftVerb: "feels", HardVerb: "is",
         Strong: "strong", Heavy: "heavy",
         Lead: "the grip is like lead", Empty: "empty — nothing left in it",
-        LeadWeave: "the grip like lead", EmptyWeave: "and there's nothing left in it");
+        LeadPhrase: "the grip like lead", EmptyWeave: "and there's nothing left in it");
 
     public static readonly FeltPart Back = new(
         Noun: "the back", SoreNoun: "the back", SoftVerb: "feels", HardVerb: "is",
         Strong: "strong", Heavy: "heavy",
         Lead: "the back is like lead", Empty: "empty — nothing left in it",
-        LeadWeave: "the back like lead", EmptyWeave: "and there's nothing left in it");
+        LeadPhrase: "the back like lead", EmptyWeave: "and there's nothing left in it");
 }
 
 /// <summary>What a morning row knows that the body's own state cannot say:
@@ -199,7 +199,7 @@ public static class FeltProse
     /// bonked — the out-of-fuel now-state in feeling's words. Two voices,
     /// with and without the exhaustion flag's "finished" on top; the
     /// state's own percents pick the variant.</summary>
-    public static string ShuffleLine(bool Exhausted, int Seed)
+    public static string SlowLine(bool Exhausted, int Seed)
     {
         string[] Lines = Exhausted
             ? new[]
@@ -341,7 +341,7 @@ public static class FeltProse
     /// variant.</summary>
     private static string Wrecked(FeltAnswer Felt, FeltPart Part, int Seed)
     {
-        string Weave = Felt.Muscle.Band switch
+        string phrase = Felt.Muscle.Band switch
         {
             0 => Pick(Seed,
                 $"though {Part.SoreNoun} still {Part.SoftVerb} {Part.Strong}",
@@ -350,14 +350,14 @@ public static class FeltProse
                 $"and {Part.SoreNoun} {Part.HardVerb} {Part.Heavy} with it",
                 $"{Part.SoreNoun} {Part.HardVerb} {Part.Heavy} the whole way"),
             2 => Pick(Seed,
-                Part.LeadWeave,
-                $"{Part.LeadWeave} on top of it"),
+                Part.LeadPhrase,
+                $"{Part.LeadPhrase} on top of it"),
             _ => Pick(Seed,
                 Part.EmptyWeave,
                 $"{Part.SoreNoun} emptied out besides"),
         };
         string Breath = Felt.Breath.Word is null ? "" : $", {Felt.Breath.Word}";
-        return $"wrecked — everything aches, {Weave}{Breath}";
+        return $"wrecked — everything aches, {phrase}{Breath}";
     }
 
     /// <summary>The deterministic pick: the seed folded to a bank index.
@@ -377,7 +377,7 @@ public static class FeltProse
     /// processes and runtimes, unlike HashCode, so a given state always
     /// speaks the same variant, and consecutive rows in one band, whose
     /// numbers moved, draw different phrases.</summary>
-    public static int SeedOf(PowerW BreathInput, ReservePct TankInput,
+    public static int SeedOf(PowerW BreathInput, ReserveTankPct TankInput,
         StrengthPct MuscleInput, EimdPct SoreInput)
         => Seed(BreathInput.W().RoundTripText()
             + "\u001f"

@@ -5,9 +5,9 @@ namespace MikeSurvival.Model;
 public enum ActClass
 {
     Locomotion,
-    Hauling,
+    Pulling,
     HandCarry,
-    Combat,
+    Fight,
 }
 
 /// <summary>The named acts the design table gives force demands for.</summary>
@@ -17,13 +17,13 @@ public enum DemandKind
     LoadedMarch25Kg,
     SteepGrade15Pct,
     LadderUp,
-    PushCart23Kg,
+    PullCart23Kg,
     OneHandCarry20Kg,
     FarmersCarry25Kg,
     LoadedCarriage,
     MultiDayFieldWork,
-    CombatStrike,
-    CombatStrikeArms,
+    Fight,
+    FightArms,
 }
 
 /// <summary>The real acts the body performs, each wired to what it costs: the class
@@ -32,12 +32,12 @@ public enum DemandKind
 public enum ActKind
 {
     Walk,
-    Run,
+
     LoadedMarch,
     LadderClimb,
-    PushCart,
+    PullCart,
     OneHandCarry,
     FarmersCarry,
     LoadedCarriage,
-    Strike,
+    Fight,
 }

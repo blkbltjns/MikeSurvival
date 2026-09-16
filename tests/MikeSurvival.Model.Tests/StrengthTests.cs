@@ -29,7 +29,7 @@ public class StrengthTests
         Assert.Equal(5.0, Demand.PercentFor(DemandKind.LevelWalk).Value, 6);
         Assert.Equal(20.0, Demand.PercentFor(DemandKind.LoadedMarch25Kg).Value, 6);
         Assert.Equal(20.0, Demand.PercentFor(DemandKind.SteepGrade15Pct).Value, 6);
-        Assert.Equal(21.0, Demand.PercentFor(DemandKind.PushCart23Kg, GroupKind.Arms).Value, 6);
+        Assert.Equal(21.0, Demand.PercentFor(DemandKind.PullCart23Kg, GroupKind.Arms).Value, 6);
         Assert.Equal(45.0, Demand.PercentFor(DemandKind.OneHandCarry20Kg, GroupKind.Arms).Value, 6);
         Assert.Equal(55.0, Demand.PercentFor(DemandKind.FarmersCarry25Kg, GroupKind.Arms).Value, 6);
         Assert.Equal(15.0, Demand.PercentFor(DemandKind.FarmersCarry25Kg, GroupKind.Back).Value, 6);
@@ -40,8 +40,8 @@ public class StrengthTests
     [Fact]
     public void AStrikeDemandsFromAllThreeGroups()
     {
-        Assert.Equal(50.0, Demand.PercentFor(DemandKind.CombatStrike, GroupKind.Legs).Value, 6);
-        Assert.Equal(60.0, Demand.PercentFor(DemandKind.CombatStrikeArms, GroupKind.Arms).Value, 6);
+        Assert.Equal(50.0, Demand.PercentFor(DemandKind.Fight, GroupKind.Legs).Value, 6);
+        Assert.Equal(60.0, Demand.PercentFor(DemandKind.FightArms, GroupKind.Arms).Value, 6);
     }
 
     // --- the loss law
@@ -145,7 +145,7 @@ public class StrengthTests
         double fast = bodyState.StrengthPoolPctOf(GroupKind.Legs,
             StrengthPool.Fast).Value;
         double mid = bodyState.StrengthPoolPctOf(GroupKind.Legs,
-            StrengthPool.Mid).Value;
+            StrengthPool.Middle).Value;
         double slow = bodyState.StrengthPoolPctOf(GroupKind.Legs,
             StrengthPool.Slow).Value;
         Assert.Equal(0.0, fast, 6);
@@ -248,7 +248,7 @@ public class StrengthTests
         Assert.Equal(0.55 * (51.2 - 51.2 * 0.50),
             bodyState.StrengthPoolPctOf(GroupKind.Arms, StrengthPool.Fast).Value, 3);
         Assert.Equal(0.45 * (51.2 - 51.2 * 0.50),
-            bodyState.StrengthPoolPctOf(GroupKind.Arms, StrengthPool.Mid).Value, 3);
+            bodyState.StrengthPoolPctOf(GroupKind.Arms, StrengthPool.Middle).Value, 3);
     }
 
     [Fact]
@@ -349,7 +349,7 @@ public class StrengthTests
         double fast = bodyState.StrengthPoolPctOf(GroupKind.Legs,
             StrengthPool.Fast).Value;
         double mid = bodyState.StrengthPoolPctOf(GroupKind.Legs,
-            StrengthPool.Mid).Value;
+            StrengthPool.Middle).Value;
         double slow = bodyState.StrengthPoolPctOf(GroupKind.Legs,
             StrengthPool.Slow).Value;
 
@@ -429,7 +429,7 @@ public class StrengthTests
         {
             foreach (StrengthPool pool in new[]
             {
-                StrengthPool.Fast, StrengthPool.Mid, StrengthPool.Slow,
+                StrengthPool.Fast, StrengthPool.Middle, StrengthPool.Slow,
             })
             {
                 Assert.Equal(

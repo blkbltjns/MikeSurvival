@@ -91,7 +91,7 @@ public sealed record WorldEvent(WorldSeconds At, string What);
 /// next event re-derives. It is held, not recomputed per read, exactly as the
 /// design's cache holds (value, rate) pairs at an event.
 /// </summary>
-internal sealed class PieceRates
+internal sealed class SpanRates
 {
     public SpeedMps CreditedPaceMps { get; init; } = SpeedMps.Zero;
     public PowerW EffortWatts { get; init; } = PowerW.Zero;
@@ -112,7 +112,7 @@ internal sealed class PieceRates
 /// The world the survivor moves through: a route, a clock, the body, and what
 /// the survivor is doing.
 ///
-/// Time is billed in fixed steps of <see cref="Substep"/>, never in frame
+/// Time is billed in fixed steps of <see cref="StepLength"/>, never in frame
 /// deltas: <see cref="Advance"/> adds the time a frame brought to
 /// <see cref="WorldState.PendingSeconds"/> and then bills whole steps out of
 /// it, so the same span of world time leaves the same state however it was
@@ -133,7 +133,7 @@ public sealed class World
     /// <summary>The step the body is billed in: one world-clock minute, the
     /// harness timeline's own step and the smallest that keeps the fast
     /// refill pool honest. Nothing bills a larger step into the body.</summary>
-    public static WorldSeconds Substep => WorldSeconds.Seconds(60.0);
+    public static WorldSeconds StepLength => WorldSeconds.Seconds(60.0);
 
     private const int EventLogLimit = 400;
 
@@ -142,7 +142,7 @@ public sealed class World
     private readonly System.Collections.Generic.List<WorldEvent> _events = new();
     private Activity _current;
     private SpeedMps _creditedSpeed = SpeedMps.Zero;
-    private PieceRates _rates = new();
+    private SpanRates _rates = new();
     private bool _wasOutOfFuel;
     private readonly bool[] _wasExhausted = new bool[3];
     private string _refusalReason = "";
@@ -201,7 +201,7 @@ public sealed class World
     /// and the new activity opens.</summary>
     public void SetIntent(Activity Activity)
     {
-        CommitPending();
+        AdvancePendingTime();
         _queue.Clear();
         Open(Activity);
     }
@@ -223,12 +223,12 @@ public sealed class World
         // knows what time it is without its clock.
         State.HourOfDay = Clock.HourOfDay;
         State.PendingSeconds += Elapsed.ToWorldSeconds();
-        Bill();
+        AdvanceStep();
     }
 
-    /// <summary>Bill every whole step the pending time covers, shortened only
+    /// <summary>AdvanceStep every whole step the pending time covers, shortened only
     /// to land on an event.</summary>
-    private void Bill()
+    private void AdvanceStep()
     {
         // A safety bound on the loop, not a count of anything: each pass
         // bills a step or stops, so a run cannot spin here.
@@ -239,31 +239,31 @@ public sealed class World
             {
                 // The event is due at the billed instant itself: settle it,
                 // and stop if settling changed nothing.
-                if (!Settle())
+                if (!LandOnEvent())
                     break;
                 continue;
             }
 
-            WorldSeconds ToGrid = GridRemainder();
+            WorldSeconds ToGrid = TimeToNextStep();
             WorldSeconds Want = ToGrid < ToEvent ? ToGrid : ToEvent;
             if (State.PendingSeconds < Want)
                 break;
 
             BillStep(Want);
             State.PendingSeconds -= Want;
-            Settle();
+            LandOnEvent();
         }
     }
 
-    /// <summary>Bill the pending time up to now, whatever it is: how player
+    /// <summary>AdvanceStep the pending time up to now, whatever it is: how player
     /// intent lands at the frame's instant rather than at the next step.</summary>
-    private void CommitPending()
+    private void AdvancePendingTime()
     {
         if (State.PendingSeconds <= WorldSeconds.Zero)
             return;
         BillStep(State.PendingSeconds);
         State.PendingSeconds = WorldSeconds.Zero;
-        Settle();
+        LandOnEvent();
     }
 
     /// <summary>One step, billed at whatever the current activity asks for on
@@ -408,8 +408,8 @@ public sealed class World
             PctPerHour Rate = _rates.DrainPctPerHour[(int)Group.Kind];
             if (Rate <= PctPerHour.Zero || Group.Exhausted)
                 continue;
-            ReservePct Gap = Group.ReservePct - Energy.ExhaustionEntryPct;
-            if (Gap <= ReservePct.Zero)
+            ReserveTankPct Gap = Group.ReservePct - Energy.ExhaustionEntryPct;
+            if (Gap <= ReserveTankPct.Zero)
                 continue;
             WorldHours ToLine = Gap / Rate;
             Smallest = WorldSeconds.Min(Smallest, ToLine.ToWorldSeconds());
@@ -448,12 +448,12 @@ public sealed class World
 
     /// <summary>Time to the next line of the step grid: the grid is hung on
     /// the world's own billed time, so frames cannot move it.</summary>
-    private WorldSeconds GridRemainder()
-        => Substep - State.ElapsedSeconds.Remainder(Substep);
+    private WorldSeconds TimeToNextStep()
+        => StepLength - State.ElapsedSeconds.Remainder(StepLength);
 
     /// <summary>End an activity that has finished, and open the next.
     /// Returns whether anything changed, so the billing loop cannot spin.</summary>
-    private bool Settle()
+    private bool LandOnEvent()
     {
         if (!_current.Finished(this))
             return false;
@@ -496,7 +496,7 @@ public sealed class World
                 ? Group.ReserveDrainPerHour(Surplus)
                 : PctPerHour.Zero;
         }
-        _rates = new PieceRates
+        _rates = new SpanRates
         {
             CreditedPaceMps = PaceMps,
             EffortWatts = EffortWatts,
@@ -604,7 +604,7 @@ public sealed class World
     /// <summary>The phase of the day at the billed instant: the clock's phase
     /// now, less the time still pending. This is the phase an activity opens
     /// on, and the phase a step ends at.</summary>
-    internal HourOfDay BilledPhase => PhaseAt(State.PendingSeconds);
+    internal HourOfDay AdvancePhase => PhaseAt(State.PendingSeconds);
 
     /// <summary>The phase of the day at a billed instant: the clock's phase
     /// now, less the time still pending after that instant. The phase wraps at

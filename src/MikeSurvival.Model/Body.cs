@@ -124,10 +124,10 @@ public sealed class Body
                 $"{Energy.ExhaustionEntryPct.Percent():0}% floor");
         _state.ReserveLegsPct =
             _state.ReserveLegsPct - Energy.JumpDrainPct;
-        if (_state.ReserveLegsPct < ReservePct.Zero)
-            _state.ReserveLegsPct = ReservePct.Pct(0.0);
-        _state.ReserveRefillFastLegsPct = ReservePct.Zero;
-        _state.ReserveRefillSlowLegsPct = ReservePct.Zero;
+        if (_state.ReserveLegsPct < ReserveTankPct.Zero)
+            _state.ReserveLegsPct = ReserveTankPct.Pct(0.0);
+        _state.ReserveRefillFastLegsPct = ReserveTankPct.Zero;
+        _state.ReserveRefillSlowLegsPct = ReserveTankPct.Zero;
         return new PerformResult(true, "", SpeedMps.Zero, null);
     }
 
@@ -159,7 +159,7 @@ public sealed class Body
         if (_state.Glycogen.OutOfFuel)
         {
             MuscleGroup Legs = _state.Legs;
-            return FeltProse.ShuffleLine(_state.Exhausted,
+            return FeltProse.SlowLine(_state.Exhausted,
                 FeltProse.SeedOf(Legs.AboveLimitDrainWatts,
                     Legs.ReservePct, Legs.StrengthPct, _state.EimdPct));
         }
@@ -379,7 +379,7 @@ public sealed class Body
 
         var DrainedBy = new bool[3];
         bool OnHandCarry = Inp.HandCarryKg > CarryEpsilonKg;
-        ActClass ActClassUsed = Inp.Combat ? ActClass.Combat
+        ActClass ActClassUsed = Inp.Combat ? ActClass.Fight
             : OnHandCarry && !OnLadder && Inp.SpeedMps > MovingEpsilonMps
                 ? ActClass.HandCarry : ActClass.Locomotion;
 
@@ -394,9 +394,9 @@ public sealed class Body
             if (PaceMps > MaxSpeedMps) PaceMps = MaxSpeedMps;
             if (_state.Glycogen.OutOfFuel)
             {
-                PaceMps = PaceMps * Fraction.Of(Energy.ShuffleFrac);
+                PaceMps = PaceMps * Energy.SlowFrac;
                 PaceVerticalMps = PaceVerticalMps
-                    * Fraction.Of(Energy.ShuffleFrac);
+                    * Energy.SlowFrac;
                     // a bonked climb is slower [D]
             }
             else if (!OnLadder && PaceMps > MovingEpsilonMps)
@@ -523,7 +523,7 @@ public sealed class Body
         GroupKind CarryingGroup = ActClassUsed switch
         {
             ActClass.HandCarry => GroupKind.Arms,
-            ActClass.Combat => GroupKind.Arms,
+            ActClass.Fight => GroupKind.Arms,
             _ => GroupKind.Legs,
         };
         foreach (GroupKind Group in BodyState.AllGroups)
@@ -565,10 +565,10 @@ public sealed class Body
         // Each tank refills toward its own ceiling, or snaps to it in sleep.
         // The ceiling is the body's read — it hangs on the shared glycogen
         // store and the legs' damage — and the refill is the group's own.
-        var ReservePerGroupPct = new ReservePct[3];
+        var ReservePerGroupPct = new ReserveTankPct[3];
         foreach (MuscleGroup Group in _state.Groups)
         {
-            ReservePct CeilingNowPct = _state.CeilingPct(Group.Kind);
+            ReserveTankPct CeilingNowPct = _state.CeilingPct(Group.Kind);
             Group.StepReserve(CeilingNowPct, Inp.Sleeping,
                 DrainedBy[(int)Group.Kind], ElapsedWorldHours);
             ReservePerGroupPct[(int)Group.Kind] = Group.ReservePct;
@@ -577,8 +577,8 @@ public sealed class Body
         Fraction ReserveSumPct = ReservePerGroupPct[0].Percent()
             + ReservePerGroupPct[1].Percent()
             + ReservePerGroupPct[2].Percent();
-        ReservePct ReserveMeanPct =
-            ReservePct.Pct(ReserveSumPct / Fraction.Of(3.0));
+        ReserveTankPct ReserveMeanPct =
+            ReserveTankPct.Pct(ReserveSumPct / Fraction.Of(3.0));
         bool AnyDrained = DrainedBy[0] || DrainedBy[1]
             || DrainedBy[2];
 
@@ -673,10 +673,10 @@ internal sealed class SimInputs
 public sealed class Snapshot
 {
     /// <summary>The three tanks as one figure: their mean.</summary>
-    public ReservePct ReservePct { get; init; }
+    public ReserveTankPct ReservePct { get; init; }
     public GlycogenPct GlycogenStorePct { get; init; }
     public EimdPct EimdPct { get; init; }
-    public ReservePct CeilingPct { get; init; }
+    public ReserveTankPct CeilingPct { get; init; }
     public PowerW EffortWatts { get; init; }
     public PowerW CriticalPowerWatts { get; init; }
     /// <summary>The effective speed after pace caps (m/s); 0 at rest.</summary>
@@ -698,5 +698,5 @@ public sealed class Snapshot
         }
     }
     public bool Exhausted { get; init; }
-    public ReservePct[] ReservePerGroupPct { get; init; } = new ReservePct[3];
+    public ReserveTankPct[] ReservePerGroupPct { get; init; } = new ReserveTankPct[3];
 }

@@ -128,8 +128,9 @@ public readonly struct Kilogram : IEquatable<Kilogram>, IFormattable
     /// <summary>This mass as a number of kilograms.</summary>
     public Fraction Kg() => Fraction.Of(Value);
 
-    /// <summary>This type built from a figure in its own unit: what a
-    /// law builds its answer with.</summary>
+    /// <summary>Builds one of these from a figure already stated in
+    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// the checked way in for numbers written by hand.</summary>
     public static Kilogram Kg(Fraction number) => new(number.Value);
 
     /// <summary>A mass scaled by a dimensionless factor.</summary>
@@ -174,8 +175,9 @@ public readonly struct Meter : IEquatable<Meter>, IFormattable
     /// <summary>This length as a number of metres.</summary>
     public Fraction Meters() => Fraction.Of(Value);
 
-    /// <summary>This type built from a figure in its own unit: what a
-    /// law builds its answer with.</summary>
+    /// <summary>Builds one of these from a figure already stated in
+    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// the checked way in for numbers written by hand.</summary>
     public static Meter Meters(Fraction number) => new(number.Value);
 
     /// <summary>A length scaled by a dimensionless factor.</summary>
@@ -246,8 +248,9 @@ public readonly struct Second : IEquatable<Second>, IFormattable
     /// <summary>This duration as a number of seconds.</summary>
     public Fraction Seconds() => Fraction.Of(Value);
 
-    /// <summary>This type built from a figure in its own unit: what a
-    /// law builds its answer with.</summary>
+    /// <summary>Builds one of these from a figure already stated in
+    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// the checked way in for numbers written by hand.</summary>
     public static Second Seconds(Fraction number) => Create(number.Value);
 
     /// <summary>How many of the second duration fit in the first.</summary>
@@ -287,8 +290,9 @@ public readonly struct WorldHours : IEquatable<WorldHours>, IFormattable
     /// <summary>This stretch of world time as a number of hours.</summary>
     public Fraction Hours() => Fraction.Of(Value);
 
-    /// <summary>This type built from a figure in its own unit: what a
-    /// law builds its answer with.</summary>
+    /// <summary>Builds one of these from a figure already stated in
+    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// the checked way in for numbers written by hand.</summary>
     public static WorldHours Hours(Fraction number) => Hours(number.Value);
 
     /// <summary>A stretch of world time scaled by a dimensionless factor.</summary>
@@ -342,8 +346,9 @@ public readonly struct WorldSeconds : IEquatable<WorldSeconds>, IFormattable
     /// <summary>This stretch of world time as a number of seconds.</summary>
     public Fraction Seconds() => Fraction.Of(Value);
 
-    /// <summary>This type built from a figure in its own unit: what a
-    /// law builds its answer with.</summary>
+    /// <summary>Builds one of these from a figure already stated in
+    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// the checked way in for numbers written by hand.</summary>
     public static WorldSeconds Seconds(Fraction number) => Seconds(number.Value);
 
     /// <summary>A stretch of world time scaled by a dimensionless factor.</summary>
@@ -399,8 +404,9 @@ public readonly struct WorldMinutes : IEquatable<WorldMinutes>, IFormattable
     /// <summary>This stretch of world time as a number of minutes.</summary>
     public Fraction Minutes() => Fraction.Of(Value);
 
-    /// <summary>This type built from a figure in its own unit: what a
-    /// law builds its answer with.</summary>
+    /// <summary>Builds one of these from a figure already stated in
+    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// the checked way in for numbers written by hand.</summary>
     public static WorldMinutes Minutes(Fraction number) => new(number.Value);
 
     /// <summary>A stretch of world time scaled by a dimensionless factor.</summary>
@@ -447,8 +453,9 @@ public readonly struct HourOfDay : IEquatable<HourOfDay>, IFormattable
     /// <summary>This hour of day as a number of hours past midnight.</summary>
     public Fraction Hours() => Fraction.Of(Value);
 
-    /// <summary>This type built from a figure in its own unit: what a
-    /// law builds its answer with.</summary>
+    /// <summary>Builds one of these from a figure already stated in
+    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// the checked way in for numbers written by hand.</summary>
     public static HourOfDay Hours(Fraction number) => Hours(number.Value);
 
     /// <summary>How far one hour of day is from another, along the day -
@@ -496,8 +503,9 @@ public readonly struct MassKg : IEquatable<MassKg>, IFormattable
     /// <summary>This mass as a number of kilograms.</summary>
     public Fraction Kg() => Fraction.Of(Value);
 
-    /// <summary>This type built from a figure in its own unit: what a
-    /// law builds its answer with.</summary>
+    /// <summary>Builds one of these from a figure already stated in
+    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// the checked way in for numbers written by hand.</summary>
     public static MassKg Kg(Fraction number) => new(number.Value);
 
     /// <summary>Body plus load: what the ground carries.</summary>
@@ -540,8 +548,9 @@ public readonly struct LoadKg : IEquatable<LoadKg>, IFormattable
     /// <summary>This load as a number of kilograms.</summary>
     public Fraction Kg() => Fraction.Of(Value);
 
-    /// <summary>This type built from a figure in its own unit: what a
-    /// law builds its answer with.</summary>
+    /// <summary>Builds one of these from a figure already stated in
+    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// the checked way in for numbers written by hand.</summary>
     public static LoadKg Kg(Fraction number) => new(number.Value);
 
     /// <summary>The load with its sign dropped: how much, not which way.</summary>
@@ -584,8 +593,9 @@ public readonly struct SpeedMps : IEquatable<SpeedMps>, IFormattable
     /// <summary>This pace as a number of metres per second.</summary>
     public Fraction Mps() => Fraction.Of(Value);
 
-    /// <summary>This type built from a figure in its own unit: what a
-    /// law builds its answer with.</summary>
+    /// <summary>Builds one of these from a figure already stated in
+    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// the checked way in for numbers written by hand.</summary>
     public static SpeedMps Mps(Fraction number) => new(number.Value);
 
     /// <summary>This pace in kilometres per hour - the shell's own way of
@@ -643,8 +653,9 @@ public readonly struct GradePct : IEquatable<GradePct>, IFormattable
     /// <summary>This grade as the number of percent it is.</summary>
     public Fraction Percent() => Model.Fraction.Of(Value);
 
-    /// <summary>This type built from a figure in its own unit: what a
-    /// law builds its answer with.</summary>
+    /// <summary>Builds one of these from a figure already stated in
+    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// the checked way in for numbers written by hand.</summary>
     public static GradePct Percent(Fraction number) => Pct(number.Value);
 
     /// <summary>The grade as a fraction of run: 12% is 0.12.</summary>
@@ -698,8 +709,9 @@ public readonly struct PowerW : IEquatable<PowerW>, IFormattable
     /// <summary>This power as a number of watts.</summary>
     public Fraction W() => Fraction.Of(Value);
 
-    /// <summary>This type built from a figure in its own unit: what a
-    /// law builds its answer with.</summary>
+    /// <summary>Builds one of these from a figure already stated in
+    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// the checked way in for numbers written by hand.</summary>
     public static PowerW W(Fraction number) => new(number.Value);
 
     /// <summary>Powers add and subtract as powers, and the two ends of a
@@ -754,8 +766,9 @@ public readonly struct EnergyJ : IEquatable<EnergyJ>, IFormattable
     /// <summary>This energy as a number of joules.</summary>
     public Fraction J() => Fraction.Of(Value);
 
-    /// <summary>This type built from a figure in its own unit: what a
-    /// law builds its answer with.</summary>
+    /// <summary>Builds one of these from a figure already stated in
+    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// the checked way in for numbers written by hand.</summary>
     public static EnergyJ J(Fraction number) => new(number.Value);
 
     /// <summary>Energies add and subtract as energies.</summary>
@@ -812,8 +825,9 @@ public readonly struct PctPerHour : IEquatable<PctPerHour>, IFormattable
     /// <summary>This rate as the number of points per hour it is.</summary>
     public Fraction PerHour() => Fraction.Of(Value);
 
-    /// <summary>This type built from a figure in its own unit: what a
-    /// law builds its answer with.</summary>
+    /// <summary>Builds one of these from a figure already stated in
+    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// the checked way in for numbers written by hand.</summary>
     public static PctPerHour PerHour(Fraction number) => PerHour(number.Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried
@@ -868,8 +882,9 @@ public readonly struct StrengthPct : IEquatable<StrengthPct>, IFormattable
     /// <summary>The same figure as a fraction of one: 62.5% is 0.625.</summary>
     public Fraction Fraction() => Model.Fraction.Of(Value / 100.0);
 
-    /// <summary>This percent built from a figure in its own unit: what a
-    /// law builds its answer with.</summary>
+    /// <summary>Builds one of these from a figure already stated in
+    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// the checked way in for numbers written by hand.</summary>
     public static StrengthPct Pct(Fraction number) => Pct(number.Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried
@@ -915,65 +930,66 @@ public readonly struct StrengthPct : IEquatable<StrengthPct>, IFormattable
 
 /// <summary>A muscle group's reserve tank, as a percent of its own full.</summary>
 [Unit]
-public readonly struct ReservePct : IEquatable<ReservePct>, IFormattable
+public readonly struct ReserveTankPct : IEquatable<ReserveTankPct>, IFormattable
 {
     internal double Value { get; }
-    private ReservePct(double value) => Value = value;
-    internal static ReservePct FromRaw(double value) => new(value);
+    private ReserveTankPct(double value) => Value = value;
+    internal static ReserveTankPct FromRaw(double value) => new(value);
     /// <summary>This tank as the number of percent of its own full it is.</summary>
     public Fraction Percent() => Model.Fraction.Of(Value);
 
     /// <summary>The same figure as a fraction of one: 62.5% is 0.625.</summary>
     public Fraction Fraction() => Model.Fraction.Of(Value / 100.0);
 
-    /// <summary>This percent built from a figure in its own unit: what a
-    /// law builds its answer with.</summary>
-    public static ReservePct Pct(Fraction number) => Pct(number.Value);
+    /// <summary>Builds one of these from a figure already stated in
+    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// the checked way in for numbers written by hand.</summary>
+    public static ReserveTankPct Pct(Fraction number) => Pct(number.Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried
     /// before the step's clamp: the arithmetic transits outside the scale for
     /// an instant - a tank drawn past empty, a store past full - and the law
     /// that owns it clamps it in the next line. A stated figure from outside
     /// the model still goes through the checked factory.</summary>
-    public static ReservePct FromArithmetic(Fraction figure) => new(figure.Value);
+    public static ReserveTankPct FromArithmetic(Fraction figure) => new(figure.Value);
 
     /// <summary>Two readings of the same scale, added.</summary>
-    public static ReservePct operator +(ReservePct a, ReservePct b) => new(a.Value + b.Value);
+    public static ReserveTankPct operator +(ReserveTankPct a, ReserveTankPct b) => new(a.Value + b.Value);
 
     /// <summary>A share of this reading: a rate gate, a damage discount.</summary>
-    public static ReservePct operator *(ReservePct a, Fraction factor) => new(a.Value * factor.Value);
+    public static ReserveTankPct operator *(ReserveTankPct a, Fraction factor) => new(a.Value * factor.Value);
 
     /// <summary>How many of the second reading fit in the first.</summary>
-    public static Fraction operator /(ReservePct a, ReservePct b) => Model.Fraction.Of(a.Value / b.Value);
+    public static Fraction operator /(ReserveTankPct a, ReserveTankPct b) => Model.Fraction.Of(a.Value / b.Value);
 
     /// <summary>The tank drawn down by a rate's points.</summary>
-    public static ReservePct operator -(ReservePct tank, PctPoints points) => new(tank.Value - points.Value);
-    public static ReservePct operator +(ReservePct tank, PctPoints points) => new(tank.Value + points.Value);
-    public static ReservePct Pct(double pct) => new(System.Double.IsNaN(pct) || R(pct) < 0.0 || R(pct) > 100.0
+    public static ReserveTankPct operator -(ReserveTankPct tank, PctPoints points) => new(tank.Value - points.Value);
+    public static ReserveTankPct operator +(ReserveTankPct tank, PctPoints points) => new(tank.Value + points.Value);
+    public static ReserveTankPct Pct(double pct) => new(System.Double.IsNaN(pct) || R(pct) < 0.0 || R(pct) > 100.0
         ? throw new System.ArgumentOutOfRangeException(nameof(pct), "a tank is a percent of its own full: 0 to 100.")
         : pct);
-    public static ReservePct Zero { get; } = new(0.0);
+    public static ReserveTankPct Zero { get; } = new(0.0);
 
     /// <summary>How far one tank sits above another reading — a difference on
     /// the same scale, which is what an event measures to its threshold.</summary>
-    public static ReservePct operator -(ReservePct a, ReservePct b) => new(a.Value - b.Value);
+    public static ReserveTankPct operator -(ReserveTankPct a, ReserveTankPct b) => new(a.Value - b.Value);
 
     /// <summary>The world hours a tank takes to reach a threshold at a rate:
     /// the design's first inversion, a division.</summary>
-    public static WorldHours operator /(ReservePct gap, PctPerHour rate)
+    public static WorldHours operator /(ReserveTankPct gap, PctPerHour rate)
         => WorldHours.FromRaw(gap.Value / rate.Value);
     /// <summary>Comparisons round before they decide: two figures a hair
     /// apart are the same figure, so arithmetic dust never decides a
     /// threshold.</summary>
     private static double R(double v) => System.Math.Round(v, 9);
-    public static bool operator ==(ReservePct a, ReservePct b) => R(a.Value) == R(b.Value);
-    public static bool operator !=(ReservePct a, ReservePct b) => R(a.Value) != R(b.Value);
-    public static bool operator <(ReservePct a, ReservePct b) => R(a.Value) < R(b.Value);
-    public static bool operator >(ReservePct a, ReservePct b) => R(a.Value) > R(b.Value);
-    public static bool operator <=(ReservePct a, ReservePct b) => R(a.Value) <= R(b.Value);
-    public static bool operator >=(ReservePct a, ReservePct b) => R(a.Value) >= R(b.Value);
-    public bool Equals(ReservePct other) => this == other;
-    public override bool Equals(object? o) => o is ReservePct r && this == r;
+    public static bool operator ==(ReserveTankPct a, ReserveTankPct b) => R(a.Value) == R(b.Value);
+    public static bool operator !=(ReserveTankPct a, ReserveTankPct b) => R(a.Value) != R(b.Value);
+    public static bool operator <(ReserveTankPct a, ReserveTankPct b) => R(a.Value) < R(b.Value);
+    public static bool operator >(ReserveTankPct a, ReserveTankPct b) => R(a.Value) > R(b.Value);
+    public static bool operator <=(ReserveTankPct a, ReserveTankPct b) => R(a.Value) <= R(b.Value);
+    public static bool operator >=(ReserveTankPct a, ReserveTankPct b) => R(a.Value) >= R(b.Value);
+    public bool Equals(ReserveTankPct other) => this == other;
+    public override bool Equals(object? o) => o is ReserveTankPct r && this == r;
     public override int GetHashCode() => R(Value).GetHashCode();
     /// <summary>The figure in the caller's own format, so a message can
     /// print a quantity without reaching inside it.</summary>
@@ -996,8 +1012,9 @@ public readonly struct GlycogenPct : IEquatable<GlycogenPct>, IFormattable
     /// <summary>The same figure as a fraction of one: 62.5% is 0.625.</summary>
     public Fraction Fraction() => Model.Fraction.Of(Value / 100.0);
 
-    /// <summary>This percent built from a figure in its own unit: what a
-    /// law builds its answer with.</summary>
+    /// <summary>Builds one of these from a figure already stated in
+    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// the checked way in for numbers written by hand.</summary>
     public static GlycogenPct Pct(Fraction number) => Pct(number.Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried
@@ -1068,8 +1085,9 @@ public readonly struct EimdPct : IEquatable<EimdPct>, IFormattable
     /// <summary>The same figure as a fraction of one: 62.5% is 0.625.</summary>
     public Fraction Fraction() => Model.Fraction.Of(Value / 100.0);
 
-    /// <summary>This percent built from a figure in its own unit: what a
-    /// law builds its answer with.</summary>
+    /// <summary>Builds one of these from a figure already stated in
+    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// the checked way in for numbers written by hand.</summary>
     public static EimdPct Pct(Fraction number) => Pct(number.Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried
@@ -1129,8 +1147,9 @@ public readonly struct DemandPct : IEquatable<DemandPct>, IFormattable
     /// <summary>The same figure as a fraction of one: 62.5% is 0.625.</summary>
     public Fraction Fraction() => Model.Fraction.Of(Value / 100.0);
 
-    /// <summary>This percent built from a figure in its own unit: what a
-    /// law builds its answer with.</summary>
+    /// <summary>Builds one of these from a figure already stated in
+    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// the checked way in for numbers written by hand.</summary>
     public static DemandPct Pct(Fraction number) => Pct(number.Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried
@@ -1194,8 +1213,9 @@ public readonly struct RelativeDemandPct : IEquatable<RelativeDemandPct>, IForma
     /// <summary>The same figure as a fraction of one: 62.5% is 0.625.</summary>
     public Fraction Fraction() => Model.Fraction.Of(Value / 100.0);
 
-    /// <summary>This percent built from a figure in its own unit: what a
-    /// law builds its answer with.</summary>
+    /// <summary>Builds one of these from a figure already stated in
+    /// its own unit - a percent for a GradePct, hours for an HourOfDay:
+    /// the checked way in for numbers written by hand.</summary>
     public static RelativeDemandPct Pct(Fraction number) => Pct(number.Value);
 
     /// <summary>A reading the model's own arithmetic produced, carried

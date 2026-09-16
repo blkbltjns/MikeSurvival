@@ -66,60 +66,60 @@ public sealed class BodyState
 
     // --- per-group reads and construct-time writes, through the groups
 
-    internal ReservePct ReservePctOf(GroupKind Group) => GroupFor(Group).ReservePct;
-    internal void ReservePctOf(GroupKind Group, ReservePct ValuePct)
+    internal ReserveTankPct ReservePctOf(GroupKind Group) => GroupFor(Group).ReservePct;
+    internal void ReservePctOf(GroupKind Group, ReserveTankPct ValuePct)
         => GroupFor(Group).ReservePct = ValuePct;
-    internal ReservePct ReserveRefillFastPctOf(GroupKind Group)
+    internal ReserveTankPct ReserveRefillFastPctOf(GroupKind Group)
         => GroupFor(Group).RefillFastPct;
-    internal void ReserveRefillFastPctOf(GroupKind Group, ReservePct ValuePct)
+    internal void ReserveRefillFastPctOf(GroupKind Group, ReserveTankPct ValuePct)
         => GroupFor(Group).RefillFastPct = ValuePct;
-    internal ReservePct ReserveRefillSlowPctOf(GroupKind Group)
+    internal ReserveTankPct ReserveRefillSlowPctOf(GroupKind Group)
         => GroupFor(Group).RefillSlowPct;
-    internal void ReserveRefillSlowPctOf(GroupKind Group, ReservePct ValuePct)
+    internal void ReserveRefillSlowPctOf(GroupKind Group, ReserveTankPct ValuePct)
         => GroupFor(Group).RefillSlowPct = ValuePct;
 
-    internal ReservePct ReserveLegsPct
+    internal ReserveTankPct ReserveLegsPct
     {
         get => Legs.ReservePct;
         set => Legs.ReservePct = value;
     }
-    internal ReservePct ReserveArmsPct
+    internal ReserveTankPct ReserveArmsPct
     {
         get => Arms.ReservePct;
         set => Arms.ReservePct = value;
     }
-    internal ReservePct ReserveBackPct
+    internal ReserveTankPct ReserveBackPct
     {
         get => Back.ReservePct;
         set => Back.ReservePct = value;
     }
 
-    internal ReservePct ReserveRefillFastLegsPct
+    internal ReserveTankPct ReserveRefillFastLegsPct
     {
         get => Legs.RefillFastPct;
         set => Legs.RefillFastPct = value;
     }
-    internal ReservePct ReserveRefillSlowLegsPct
+    internal ReserveTankPct ReserveRefillSlowLegsPct
     {
         get => Legs.RefillSlowPct;
         set => Legs.RefillSlowPct = value;
     }
-    internal ReservePct ReserveRefillFastArmsPct
+    internal ReserveTankPct ReserveRefillFastArmsPct
     {
         get => Arms.RefillFastPct;
         set => Arms.RefillFastPct = value;
     }
-    internal ReservePct ReserveRefillSlowArmsPct
+    internal ReserveTankPct ReserveRefillSlowArmsPct
     {
         get => Arms.RefillSlowPct;
         set => Arms.RefillSlowPct = value;
     }
-    internal ReservePct ReserveRefillFastBackPct
+    internal ReserveTankPct ReserveRefillFastBackPct
     {
         get => Back.RefillFastPct;
         set => Back.RefillFastPct = value;
     }
-    internal ReservePct ReserveRefillSlowBackPct
+    internal ReserveTankPct ReserveRefillSlowBackPct
     {
         get => Back.RefillSlowPct;
         set => Back.RefillSlowPct = value;
@@ -127,13 +127,13 @@ public sealed class BodyState
 
     /// <summary>The three tanks as one figure: their mean. Writing it sets all
     /// three, which is what a caller that thinks in one reserve wants.</summary>
-    internal ReservePct ReservePct
+    internal ReserveTankPct ReservePct
     {
         get
         {
             Fraction SumPct = Legs.ReservePct.Percent() + Arms.ReservePct.Percent()
                 + Back.ReservePct.Percent();
-            return ReservePct.Pct(SumPct / Fraction.Of(GroupCount));
+            return ReserveTankPct.Pct(SumPct / Fraction.Of(GroupCount));
         }
         set
         {
@@ -188,7 +188,7 @@ public sealed class BodyState
 
     /// <summary>Sets every tank to the same figure. One value for three tanks,
     /// for callers that think in a single reserve.</summary>
-    internal void SetReserveAllPct(ReservePct ValuePct)
+    internal void SetReserveAllPct(ReserveTankPct ValuePct)
     {
         foreach (MuscleGroup Group in Groups) Group.ReservePct = ValuePct;
     }
@@ -236,7 +236,7 @@ public sealed class BodyState
     internal WorldMinutes CouplingTimerMinOf(GroupKind Group)
         => GroupFor(Group).CouplingTimerMin;
 
-    internal bool IsDrainedSource(GroupKind Group) => GroupFor(Group).IsDrained;
+    internal bool IsDrainedSource(GroupKind Group) => GroupFor(Group).IsCouplingDrained;
 
     /// <summary>How much this group's usable reserve is cut by the others being
     /// drained: 38% for the first, scaled by the drained group's mass, half
@@ -249,7 +249,7 @@ public sealed class BodyState
         foreach (GroupKind Other in BodyState.AllGroups)
         {
             if (Other == Group) continue;
-            bool Active = GroupFor(Other).IsDrained
+            bool Active = GroupFor(Other).IsCouplingDrained
                 || (GroupFor(Other).CouplingArmed
                     && GroupFor(Other).CouplingTimerMin > WorldMinutes.Zero);
             if (!Active) continue;
@@ -270,11 +270,11 @@ public sealed class BodyState
 
     /// <summary>What the group's tank can actually be used for right now: the
     /// tank less the coupling penalty. The tank itself is not touched.</summary>
-    internal ReservePct UsableReservePct(GroupKind Group)
+    internal ReserveTankPct UsableReservePct(GroupKind Group)
     {
         Fraction CouplingDiscountFrac = Fraction.One
             - CouplingPenaltyFraction(Group).Fraction();
-        return ReservePct.Pct(GroupFor(Group).ReservePct.Percent()
+        return ReserveTankPct.Pct(GroupFor(Group).ReservePct.Percent()
             * CouplingDiscountFrac);
     }
 
@@ -367,7 +367,7 @@ public sealed class BodyState
     {
         if (Act == ActKind.LadderClimb || Inp.SpeedVerticalMps > SpeedMps.Mps(Fraction.Of(0.05)))
             return Gait.LadderW(Energy.MassKg, Inp.LoadKg);
-        if (Act == ActKind.Strike || Inp.Combat)
+        if (Act == ActKind.Fight || Inp.Combat)
             return Energy.Vo2maxWatts * Fraction.Of(Energy.CombatIntensityFrac);
         (TerrainFraction TerrainFrac, SpeedMps MaxMps) =
             Energy.Surfaces.TryGetValue(Inp.Surface, out var Surface)
@@ -526,7 +526,7 @@ public sealed class BodyState
     /// a design choice in that shape [D]; depleted fuel capping the refill
     /// is its real consequence, not a separate clamp. Arms and trunk do not
     /// carry the damage multiplier — the damage is a legs condition.</summary>
-    internal ReservePct CeilingPct(GroupKind Group)
+    internal ReserveTankPct CeilingPct(GroupKind Group)
     {
         Fraction DamageMultiplierFrac = Group == GroupKind.Legs
             ? Fraction.One - Fraction.Of(0.5) * EimdPct.Fraction()
@@ -537,7 +537,7 @@ public sealed class BodyState
             CeilingNowPct = Fraction.Of(100.0);
         if (CeilingNowPct < Energy.OutOfFuelFloorPct.Percent())
             CeilingNowPct = Energy.OutOfFuelFloorPct.Percent();
-        return ReservePct.Pct(CeilingNowPct);
+        return ReserveTankPct.Pct(CeilingNowPct);
     }
 
     /// <summary>Effective critical power in watts for the whole body: the
@@ -672,7 +672,7 @@ public sealed class BodyState
                 Group.CouplingTimerMin.Minutes();
             foreach (StrengthPool Pool in new[]
             {
-                StrengthPool.Fast, StrengthPool.Mid, StrengthPool.Slow,
+                StrengthPool.Fast, StrengthPool.Middle, StrengthPool.Slow,
             })
                 Saved["Strength" + Group.Kind + Pool + "Pct"] =
                     Group.StrengthPoolPct(Pool).Points();
@@ -693,15 +693,15 @@ public sealed class BodyState
         };
         foreach (MuscleGroup Group in Restored.Groups)
         {
-            Group.ReservePct = ReservePct.Pct(
+            Group.ReservePct = ReserveTankPct.Pct(
                 FractionOf(d["Reserve" + Group.Kind + "Pct"]));
-            Group.RefillFastPct = ReservePct.Pct(
+            Group.RefillFastPct = ReserveTankPct.Pct(
                 FractionOf(d["ReserveRefillFast" + Group.Kind + "Pct"]));
-            Group.RefillSlowPct = ReservePct.Pct(
+            Group.RefillSlowPct = ReserveTankPct.Pct(
                 FractionOf(d["ReserveRefillSlow" + Group.Kind + "Pct"]));
             foreach (StrengthPool Pool in new[]
             {
-                StrengthPool.Fast, StrengthPool.Mid, StrengthPool.Slow,
+                StrengthPool.Fast, StrengthPool.Middle, StrengthPool.Slow,
             })
                 Group.WriteStrengthPoolPct(Pool, PctPoints.Points(
                     FractionOf(d["Strength" + Group.Kind + Pool + "Pct"])));

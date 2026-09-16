@@ -125,7 +125,7 @@ public class WorldReadoutTests
         var Body = new BodyState();
         foreach (StrengthPool Pool in new[]
         {
-            StrengthPool.Fast, StrengthPool.Mid, StrengthPool.Slow,
+            StrengthPool.Fast, StrengthPool.Middle, StrengthPool.Slow,
         })
             Body.StrengthPoolPctOf(GroupKind.Legs, Pool, PctPoints.Zero);
         Body.StrengthPctOf(GroupKind.Legs, StrengthPct.Pct(0.0));

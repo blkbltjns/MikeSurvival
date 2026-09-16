@@ -33,7 +33,7 @@ internal static class Demand
     {
         ActKind.LoadedMarch => false,
         ActKind.LoadedCarriage => false,
-        ActKind.Strike => false,
+        ActKind.Fight => false,
         _ => true,
     };
 
@@ -49,15 +49,14 @@ internal static class Demand
     internal static ActClass ClassOf(ActKind Act) => Act switch
     {
         ActKind.Walk => ActClass.Locomotion,
-        ActKind.Run => ActClass.Locomotion,
         ActKind.LoadedMarch => ActClass.Locomotion,
         ActKind.LadderClimb => ActClass.Locomotion,
-        ActKind.PushCart => ActClass.Hauling,
-        ActKind.LoadedCarriage => ActClass.Hauling,
+        ActKind.PullCart => ActClass.Pulling,
+        ActKind.LoadedCarriage => ActClass.Pulling,
         ActKind.OneHandCarry => ActClass.HandCarry,
         ActKind.FarmersCarry => ActClass.HandCarry,
-        ActKind.Strike => ActClass.Combat,
-        _ => ActClass.Combat,
+        ActKind.Fight => ActClass.Fight,
+        _ => ActClass.Fight,
     };
 
     /// <summary>The design's demand kind behind an act, per group. The strike is
@@ -70,23 +69,22 @@ internal static class Demand
         {
             ActKind.Walk => SteepGround
                 ? DemandKind.SteepGrade15Pct : DemandKind.LevelWalk,
-            ActKind.Run => DemandKind.SteepGrade15Pct,
             ActKind.LoadedMarch => DemandKind.LoadedMarch25Kg,
             ActKind.LadderClimb => DemandKind.LadderUp,
-            ActKind.PushCart => DemandKind.PushCart23Kg,
+            ActKind.PullCart => DemandKind.PullCart23Kg,
             ActKind.OneHandCarry => DemandKind.OneHandCarry20Kg,
             ActKind.FarmersCarry => DemandKind.FarmersCarry25Kg,
             ActKind.LoadedCarriage => DemandKind.LoadedCarriage,
-            ActKind.Strike => Group switch
+            ActKind.Fight => Group switch
             {
-                GroupKind.Arms => DemandKind.CombatStrikeArms,
-                GroupKind.Back => DemandKind.CombatStrike,
-                _ => DemandKind.CombatStrike,
+                GroupKind.Arms => DemandKind.FightArms,
+                GroupKind.Back => DemandKind.Fight,
+                _ => DemandKind.Fight,
             },
             _ => Group switch
             {
-                GroupKind.Arms => DemandKind.CombatStrikeArms,
-                _ => DemandKind.CombatStrike,
+                GroupKind.Arms => DemandKind.FightArms,
+                _ => DemandKind.Fight,
             },
         };
 
@@ -106,11 +104,11 @@ internal static class Demand
     /// carried load on the trunk, and everything moved on foot on the legs.</summary>
     internal static GroupKind CarryingGroupOf(ActKind Act) => Act switch
     {
-        ActKind.PushCart => GroupKind.Arms,
+        ActKind.PullCart => GroupKind.Arms,
         ActKind.OneHandCarry => GroupKind.Arms,
         ActKind.FarmersCarry => GroupKind.Arms,
         ActKind.LoadedCarriage => GroupKind.Back,
-        ActKind.Strike => GroupKind.Arms,
+        ActKind.Fight => GroupKind.Arms,
         _ => GroupKind.Legs,
     };
 }
