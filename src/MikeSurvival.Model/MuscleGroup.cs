@@ -75,7 +75,7 @@ public sealed record FeltAnswer(FeltComponent Breath, FeltComponent Muscle,
 /// to the untyped form.</summary>
 internal sealed class MuscleGroup
 {
-    private readonly DosePct[] _StrengthPoolPct = new DosePct[3];
+    private readonly PctPoints[] _StrengthPoolPct = new PctPoints[3];
 
     internal MuscleGroup(GroupKind Group)
     {
@@ -98,21 +98,21 @@ internal sealed class MuscleGroup
     public WorldMinutes CouplingTimerMin { get; internal set; }
 
     /// <summary>The deficit in one pool, in points.</summary>
-    public DosePct StrengthPoolPct(StrengthPool Pool)
+    public PctPoints StrengthPoolPct(StrengthPool Pool)
         => _StrengthPoolPct[(int)Pool];
 
     /// <summary>Writes one pool's deficit, in points. A construct-time
     /// write; integration runs through the transitions.</summary>
-    internal void WriteStrengthPoolPct(StrengthPool Pool, DosePct ValuePct)
+    internal void WriteStrengthPoolPct(StrengthPool Pool, PctPoints ValuePct)
         => _StrengthPoolPct[(int)Pool] = ValuePct;
 
     /// <summary>What the group can do right now: fresh max less the sum of
     /// its three pools.</summary>
     public StrengthPct StrengthPct
-        => StrengthPct.Computed(Energy.StrengthFreshPct.Percent()
-            - _StrengthPoolPct[(int)StrengthPool.Fast].Percent()
-            - _StrengthPoolPct[(int)StrengthPool.Mid].Percent()
-            - _StrengthPoolPct[(int)StrengthPool.Slow].Percent());
+        => StrengthPct.FromArithmetic(Energy.StrengthFreshPct.Percent()
+            - _StrengthPoolPct[(int)StrengthPool.Fast].Points()
+            - _StrengthPoolPct[(int)StrengthPool.Mid].Points()
+            - _StrengthPoolPct[(int)StrengthPool.Slow].Points());
 
     public bool IsDrained =>
         ReservePct <= Energy.CouplingTriggerTankPct
@@ -209,19 +209,19 @@ internal sealed class MuscleGroup
                 if (RefillFastPct == ReservePct.Zero
                     && RefillSlowPct == ReservePct.Zero)
                 {
-                    RefillFastPct = ReservePct.Computed(
+                    RefillFastPct = ReservePct.FromArithmetic(
                         Fraction.Of(Energy.ReserveRefillFastShareFrac) * DeficitPct);
-                    RefillSlowPct = ReservePct.Computed(
+                    RefillSlowPct = ReservePct.FromArithmetic(
                         Fraction.Of(Energy.ReserveRefillSlowShareFrac) * DeficitPct);
                 }
                 WorldSeconds ElapsedSec = ElapsedWorldHours.ToWorldSeconds();
-                RefillFastPct = ReservePct.Computed(RefillFastPct.Percent()
+                RefillFastPct = ReservePct.FromArithmetic(RefillFastPct.Percent()
                     * (-(ElapsedSec
                         / Energy.ReserveRefillFastTauSec)).Exp());
-                RefillSlowPct = ReservePct.Computed(RefillSlowPct.Percent()
+                RefillSlowPct = ReservePct.FromArithmetic(RefillSlowPct.Percent()
                     * (-(ElapsedSec
                         / Energy.ReserveRefillSlowTauSec)).Exp());
-                ReservePct = ReservePct.Computed(CeilingNowPct.Percent()
+                ReservePct = ReservePct.FromArithmetic(CeilingNowPct.Percent()
                     - RefillFastPct.Percent()
                     - RefillSlowPct.Percent());
             }
@@ -236,7 +236,7 @@ internal sealed class MuscleGroup
         {
             // Easing down: the tank follows a falling ceiling
             // (<= 0.1 %/world-clock second; hard floor at the ceiling).
-            ReservePct = ReservePct.Computed(ReservePct.Percent()
+            ReservePct = ReservePct.FromArithmetic(ReservePct.Percent()
                 - Fraction.Of(0.1) * ElapsedWorldHours.Hours() * Fraction.Of(3600.0));
             if (ReservePct < CeilingNowPct)
                 ReservePct = CeilingNowPct;
@@ -251,32 +251,32 @@ internal sealed class MuscleGroup
     /// (StrengthSlowShareAtLightDemand / StrengthSlowShareAtMaxDemand), fast
     /// and mid splitting the remainder 55/45 for the acute fatigue that rest
     /// and food clear.</summary>
-    public void ApplyStrengthDose(DosePct DeficitPct, DemandPct DemandPct)
+    public void ApplyStrengthLoss(PctPoints DeficitPct, DemandPct DemandPct)
     {
         Fraction T = ((DemandPct.Percent() - Fraction.Of(20.0))
             / Fraction.Of(80.0)).Clamp01();
-        Fraction SlowShare = Energy.StrengthSlowShareAtLightDemand.Frac()
-            + (Energy.StrengthSlowShareAtMaxDemand.Frac()
-                - Energy.StrengthSlowShareAtLightDemand.Frac()) * T;
+        Fraction SlowShare = Energy.StrengthSlowShareAtLightDemand.Fraction()
+            + (Energy.StrengthSlowShareAtMaxDemand.Fraction()
+                - Energy.StrengthSlowShareAtLightDemand.Fraction()) * T;
         Fraction FastShare = (Fraction.One - SlowShare) * Fraction.Of(0.55);
         Fraction MidShare = (Fraction.One - SlowShare) * Fraction.Of(0.45);
 
-        _StrengthPoolPct[(int)StrengthPool.Slow] = DosePct.Computed(
-            _StrengthPoolPct[(int)StrengthPool.Slow].Percent()
-            + DeficitPct.Percent() * SlowShare);
-        _StrengthPoolPct[(int)StrengthPool.Fast] = DosePct.Computed(
-            _StrengthPoolPct[(int)StrengthPool.Fast].Percent()
-            + DeficitPct.Percent() * FastShare);
-        _StrengthPoolPct[(int)StrengthPool.Mid] = DosePct.Computed(
-            _StrengthPoolPct[(int)StrengthPool.Mid].Percent()
-            + DeficitPct.Percent() * MidShare);
+        _StrengthPoolPct[(int)StrengthPool.Slow] = PctPoints.FromArithmetic(
+            _StrengthPoolPct[(int)StrengthPool.Slow].Points()
+            + DeficitPct.Points() * SlowShare);
+        _StrengthPoolPct[(int)StrengthPool.Fast] = PctPoints.FromArithmetic(
+            _StrengthPoolPct[(int)StrengthPool.Fast].Points()
+            + DeficitPct.Points() * FastShare);
+        _StrengthPoolPct[(int)StrengthPool.Mid] = PctPoints.FromArithmetic(
+            _StrengthPoolPct[(int)StrengthPool.Mid].Points()
+            + DeficitPct.Points() * MidShare);
         ClampStrengthPools();
     }
 
     /// <summary>The law's own route: an hour of this demand, applied over
     /// the time it was actually held.</summary>
-    public void ApplyStrengthLoss(DosePct DeficitPct)
-        => ApplyStrengthDose(DeficitPct,
+    public void ApplyStrengthLoss(PctPoints DeficitPct)
+        => ApplyStrengthLoss(DeficitPct,
             DemandPct: Energy.StrengthDiscreteDemandPct);
 
     /// <summary>One pass of strength over a tick: the loss the current demand
@@ -287,24 +287,24 @@ internal sealed class MuscleGroup
     /// with fuel availability: rebuilding muscle in a deep deficit runs slower
     /// — the same exponential rates, throttled by the body's fuel state. [D]</summary>
     public void StepStrength(DemandPct DemandPct, WorldHours ElapsedWorldHours,
-        RefuelScaleFrac FuelFrac)
+        RefuelRateFraction FuelFrac)
     {
-        DosePct LossPct = DosePct.Pct((StrengthLossPctPerHour(DemandPct)
+        PctPoints LossPct = PctPoints.Points((StrengthLossPctPerHour(DemandPct)
             * ElapsedWorldHours).Points());
-        ApplyStrengthDose(LossPct, DemandPct);
+        ApplyStrengthLoss(LossPct, DemandPct);
 
         WorldSeconds ElapsedSec = ElapsedWorldHours.ToWorldSeconds();
-        _StrengthPoolPct[(int)StrengthPool.Fast] = DosePct.Computed(
-            _StrengthPoolPct[(int)StrengthPool.Fast].Percent()
-            * (-(ElapsedSec * FuelFrac.Frac()
+        _StrengthPoolPct[(int)StrengthPool.Fast] = PctPoints.FromArithmetic(
+            _StrengthPoolPct[(int)StrengthPool.Fast].Points()
+            * (-(ElapsedSec * FuelFrac.Fraction()
                 / Energy.StrengthFastTauSec)).Exp());
-        _StrengthPoolPct[(int)StrengthPool.Mid] = DosePct.Computed(
-            _StrengthPoolPct[(int)StrengthPool.Mid].Percent()
-            * (-(ElapsedSec * FuelFrac.Frac()
+        _StrengthPoolPct[(int)StrengthPool.Mid] = PctPoints.FromArithmetic(
+            _StrengthPoolPct[(int)StrengthPool.Mid].Points()
+            * (-(ElapsedSec * FuelFrac.Fraction()
                 / Energy.StrengthMidTauSec)).Exp());
-        _StrengthPoolPct[(int)StrengthPool.Slow] = DosePct.Computed(
-            _StrengthPoolPct[(int)StrengthPool.Slow].Percent()
-            * (-(ElapsedSec * FuelFrac.Frac()
+        _StrengthPoolPct[(int)StrengthPool.Slow] = PctPoints.FromArithmetic(
+            _StrengthPoolPct[(int)StrengthPool.Slow].Points()
+            * (-(ElapsedSec * FuelFrac.Fraction()
                 / Energy.StrengthSlowTauSec)).Exp());
         ClampStrengthPools();
     }
@@ -318,15 +318,15 @@ internal sealed class MuscleGroup
             StrengthPool.Fast, StrengthPool.Mid, StrengthPool.Slow,
         })
         {
-            if (_StrengthPoolPct[(int)Pool] < DosePct.Zero)
-                _StrengthPoolPct[(int)Pool] = DosePct.Zero;
+            if (_StrengthPoolPct[(int)Pool] < PctPoints.Zero)
+                _StrengthPoolPct[(int)Pool] = PctPoints.Zero;
         }
         // Read the total straight from the pools rather than through the
         // strength accessor, so the clamp cannot be defeated by anything the
         // accessor does.
-        Fraction TotalDeficit = _StrengthPoolPct[(int)StrengthPool.Fast].Percent()
-            + _StrengthPoolPct[(int)StrengthPool.Mid].Percent()
-            + _StrengthPoolPct[(int)StrengthPool.Slow].Percent();
+        Fraction TotalDeficit = _StrengthPoolPct[(int)StrengthPool.Fast].Points()
+            + _StrengthPoolPct[(int)StrengthPool.Mid].Points()
+            + _StrengthPoolPct[(int)StrengthPool.Slow].Points();
         Fraction ExcessPct = TotalDeficit - Energy.StrengthFreshPct.Percent();
         if (ExcessPct <= Fraction.Zero) return;
         foreach (StrengthPool Pool in new[]
@@ -335,9 +335,9 @@ internal sealed class MuscleGroup
         })
         {
             Fraction Removed = ExcessPct.Min(
-                _StrengthPoolPct[(int)Pool].Percent());
-            _StrengthPoolPct[(int)Pool] = DosePct.Computed(
-                _StrengthPoolPct[(int)Pool].Percent() - Removed);
+                _StrengthPoolPct[(int)Pool].Points());
+            _StrengthPoolPct[(int)Pool] = PctPoints.FromArithmetic(
+                _StrengthPoolPct[(int)Pool].Points() - Removed);
             ExcessPct = ExcessPct - Removed;
         }
     }
@@ -373,7 +373,7 @@ internal sealed class MuscleGroup
     /// the march and 3.5 at maximal effort.</summary>
     internal static Fraction StrengthAccrualFactor(DemandPct DemandPct)
         => Fraction.One + Fraction.Of(Energy.StrengthPremiumScale)
-            * DemandPct.Frac() * DemandPct.Frac();
+            * DemandPct.Fraction() * DemandPct.Fraction();
 
     /// <summary>The loss an hour of this demand costs, premium included. The
     /// design targets are stated in this figure: about 7.7 points an hour at
@@ -394,10 +394,10 @@ internal sealed class MuscleGroup
     /// not run and the hold has no limit.</summary>
     internal static WorldSeconds EnduranceSec(RelativeDemandPct DemandPctOfCapacity)
     {
-        Fraction X = DemandPctOfCapacity.Frac();
-        if (X <= Energy.EnduranceFloorFrac.Frac()) return WorldSeconds.Seconds(double.PositiveInfinity);
+        Fraction X = DemandPctOfCapacity.Fraction();
+        if (X <= Energy.EnduranceFloorFraction.Fraction()) return WorldSeconds.Seconds(double.PositiveInfinity);
         return WorldSeconds.Seconds(Energy.EnduranceScaleSec.Seconds() * (
-            Fraction.Of(Energy.EnduranceSpan) / (X - Energy.EnduranceFloorFrac.Frac()))
+            Fraction.Of(Energy.EnduranceSpan) / (X - Energy.EnduranceFloorFraction.Fraction()))
             .Pow(Fraction.Of(Energy.EnduranceExponent)));
     }
 
@@ -444,12 +444,12 @@ internal sealed class MuscleGroup
     /// state, not to integrate one.</summary>
     internal void SetStrengthPct(StrengthPct ValuePct)
     {
-        _StrengthPoolPct[(int)StrengthPool.Fast] = DosePct.Zero;
-        _StrengthPoolPct[(int)StrengthPool.Slow] = DosePct.Zero;
+        _StrengthPoolPct[(int)StrengthPool.Fast] = PctPoints.Zero;
+        _StrengthPoolPct[(int)StrengthPool.Slow] = PctPoints.Zero;
         _StrengthPoolPct[(int)StrengthPool.Mid] =
-            DosePct.Computed(Energy.StrengthFreshPct.Percent() - ValuePct.Percent());
-        if (_StrengthPoolPct[(int)StrengthPool.Mid] < DosePct.Zero)
-            _StrengthPoolPct[(int)StrengthPool.Mid] = DosePct.Zero;
+            PctPoints.FromArithmetic(Energy.StrengthFreshPct.Percent() - ValuePct.Percent());
+        if (_StrengthPoolPct[(int)StrengthPool.Mid] < PctPoints.Zero)
+            _StrengthPoolPct[(int)StrengthPool.Mid] = PctPoints.Zero;
     }
 
     /// <summary>Copies another group's state over this one, value for

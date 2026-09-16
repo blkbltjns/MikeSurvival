@@ -173,7 +173,7 @@ public partial class Main : Node2D
         var stretches = new List<Stretch>();
         foreach ((float LengthM, float GradeValue) in StripSegments)
             stretches.Add(new Stretch(Meter.Create(LengthM),
-                MikeSurvival.Model.GradePct.Pct(GradeValue), SurfaceName));
+                GradePct.Pct(GradeValue), SurfaceName));
         var route = new Route(stretches);
         _world = new World(route);
         if (_args.TryGetValue("--start-m", out string startText)

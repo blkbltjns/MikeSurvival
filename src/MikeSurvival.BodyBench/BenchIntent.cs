@@ -37,7 +37,7 @@ public sealed class BenchIntent
 
     /// <summary>The grade of the ground, in percent, positive uphill in the
     /// direction of travel.</summary>
-    public double GradePct { get; set; } = 0.0;
+    public double gradePct { get; set; } = 0.0;
 
     /// <summary>The pack, in kg; 0 means no pack.</summary>
     public double PackKg { get; set; } = 0.0;
@@ -64,7 +64,7 @@ public sealed class BenchIntent
     /// <summary>Continuous fuel availability while fed: 1.0 is the full fed
     /// band, lower values scale the refuel and the pool recovery down. [D]
     /// The starve verb zeroes the gate; the fed verb's fraction sets this.</summary>
-    public double FedFrac { get; set; } = 1.0;
+    public double FedFraction { get; set; } = 1.0;
 
     /// <summary>The moving act a pace maps to: the loaded march when a pack
     /// is on, the plain walk otherwise. Set by the march/walk commands.</summary>
@@ -95,7 +95,7 @@ public sealed class BenchIntent
     public SimContext BuildContext(HourOfDay HourOfDay) => new SimContext
     {
         SurfaceName = Surface,
-        EnergyFrac = FedOn ? EnergyFrac.Frac(FedFrac) : EnergyFrac.Frac(0.0),
+        FoodFraction = FedOn ? FoodFraction.Fraction(FedFraction) : FoodFraction.Fraction(0.0),
         Sleeping = Asleep,
         HourOfDay = HourOfDay,
     };
@@ -107,13 +107,13 @@ public sealed class BenchIntent
     /// locomotion cost.</summary>
     public Walk WalkAct() => new(
         SpeedMps.Create(Meter.Create(TargetSpeedMps), Second.Create(1.0)),
-        MikeSurvival.Model.GradePct.Pct(GradePct),
+        GradePct.Pct(gradePct),
         MikeSurvival.Model.LoadKg.From(Kilogram.Create(PackKg)));
 
     /// <summary>The loaded march: the asked pace and grade, the pack.</summary>
     public March MarchAct() => new(
         SpeedMps.Create(Meter.Create(TargetSpeedMps), Second.Create(1.0)),
-        MikeSurvival.Model.GradePct.Pct(GradePct),
+        GradePct.Pct(gradePct),
         MikeSurvival.Model.LoadKg.From(Kilogram.Create(PackKg)));
 
     /// <summary>The one-hand carry: the asked pace and grade, the can — at or
@@ -121,7 +121,7 @@ public sealed class BenchIntent
     public HandCarry CarryAct() => new(
         SpeedMps.Create(Meter.Create(Asleep ? 0.0 : TargetSpeedMps),
             Second.Create(1.0)),
-        MikeSurvival.Model.GradePct.Pct(GradePct),
+        GradePct.Pct(gradePct),
         CanLoadKg);
 
     /// <summary>The ladder climb at the bench's 0.5 m/s vertical, under the

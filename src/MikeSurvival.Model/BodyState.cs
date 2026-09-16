@@ -195,12 +195,12 @@ public sealed class BodyState
     // --- strength, per group: three recovery pools each
 
     /// <summary>The deficit in one pool, in points.</summary>
-    internal DosePct StrengthPoolPctOf(GroupKind Group, StrengthPool Pool)
+    internal PctPoints StrengthPoolPctOf(GroupKind Group, StrengthPool Pool)
         => GroupFor(Group).StrengthPoolPct(Pool);
 
     /// <summary>The deficit in one pool, in points.</summary>
     internal void StrengthPoolPctOf(GroupKind Group, StrengthPool Pool,
-        DosePct ValuePct)
+        PctPoints ValuePct)
         => GroupFor(Group).WriteStrengthPoolPct(Pool, ValuePct);
 
     /// <summary>What the group can do right now: fresh max less the sum of its
@@ -242,9 +242,9 @@ public sealed class BodyState
     /// drained: 38% for the first, scaled by the drained group's mass, half
     /// again for each further drained group, capped at 60%. The group's own
     /// drain does not penalise itself.</summary>
-    internal CapacityFrac CouplingPenaltyFrac(GroupKind Group)
+    internal CapacityFraction CouplingPenaltyFraction(GroupKind Group)
     {
-        Fraction PenaltyFrac = Fraction.Zero;
+        Fraction penaltyFraction = Fraction.Zero;
         bool First = true;
         foreach (GroupKind Other in BodyState.AllGroups)
         {
@@ -253,15 +253,15 @@ public sealed class BodyState
                 || (GroupFor(Other).CouplingArmed
                     && GroupFor(Other).CouplingTimerMin > WorldMinutes.Zero);
             if (!Active) continue;
-            Fraction ThisPenaltyFrac = Energy.CouplingPenaltyFrac.Frac()
+            Fraction thisPenaltyFraction = Energy.CouplingPenaltyFraction.Fraction()
                 * Fraction.Of(Energy.CouplingMassFrac[Other]);
-            PenaltyFrac += First ? ThisPenaltyFrac
-                : Fraction.Of(Energy.CouplingAdditionalFrac) * ThisPenaltyFrac;
+            penaltyFraction += First ? thisPenaltyFraction
+                : Fraction.Of(Energy.CouplingAdditionalFrac) * thisPenaltyFraction;
             First = false;
         }
-        Fraction MaxPenaltyFrac = Energy.CouplingPenaltyMaxFrac.Frac();
-        return CapacityFrac.Frac(PenaltyFrac > MaxPenaltyFrac
-            ? MaxPenaltyFrac : PenaltyFrac);
+        Fraction maxPenaltyFraction = Energy.CouplingPenaltyMaxFrac.Fraction();
+        return CapacityFraction.Fraction(penaltyFraction > maxPenaltyFraction
+            ? maxPenaltyFraction : penaltyFraction);
     }
     /// <summary>Sets a group's coupling: whether its penalty is armed, and how
     /// much of the 15-min countdown is left.</summary>
@@ -273,7 +273,7 @@ public sealed class BodyState
     internal ReservePct UsableReservePct(GroupKind Group)
     {
         Fraction CouplingDiscountFrac = Fraction.One
-            - CouplingPenaltyFrac(Group).Frac();
+            - CouplingPenaltyFraction(Group).Fraction();
         return ReservePct.Pct(GroupFor(Group).ReservePct.Percent()
             * CouplingDiscountFrac);
     }
@@ -318,7 +318,7 @@ public sealed class BodyState
     /// (exhaustion), solved against the named group's line through the named
     /// act class's allocation. 40-iteration bisection.</summary>
     internal static SpeedMps SustainablePaceMps(LoadKg LoadKg, GradePct GradePct,
-        EimdPct EimdPct, TerrainFrac TerrainFrac, PowerW LineWatts,
+        EimdPct EimdPct, TerrainFraction TerrainFrac, PowerW LineWatts,
         GroupKind Group = GroupKind.Legs,
         ActClass ActClassUsed = ActClass.Locomotion)
     {
@@ -343,7 +343,7 @@ public sealed class BodyState
     /// uses the published ladder rate (terrain does not apply to a fixed
     /// structure); no displacement uses the rest floor.</summary>
     internal static PowerW EffortW(MassKg MassKg, LoadKg LoadKg, SpeedMps SpeedMps,
-        GradePct GradePct, TerrainFrac TerrainFrac, EimdPct EimdPct,
+        GradePct GradePct, TerrainFraction TerrainFrac, EimdPct EimdPct,
         SpeedMps SpeedVerticalMps = default)
     {
         if (SpeedVerticalMps > SpeedMps.Mps(Fraction.Of(0.05)))
@@ -369,9 +369,9 @@ public sealed class BodyState
             return Gait.LadderW(Energy.MassKg, Inp.LoadKg);
         if (Act == ActKind.Strike || Inp.Combat)
             return Energy.Vo2maxWatts * Fraction.Of(Energy.CombatIntensityFrac);
-        (TerrainFrac TerrainFrac, SpeedMps MaxMps) =
+        (TerrainFraction TerrainFrac, SpeedMps MaxMps) =
             Energy.Surfaces.TryGetValue(Inp.Surface, out var Surface)
-                ? Surface : (MikeSurvival.Model.TerrainFrac.Frac(Fraction.One), SpeedMps.Mps(Fraction.Of(6.0)));
+                ? Surface : (TerrainFraction.Fraction(Fraction.One), SpeedMps.Mps(Fraction.Of(6.0)));
         SpeedMps SpeedNowMps = Inp.SpeedMps;
         if (SpeedNowMps > MaxMps) SpeedNowMps = MaxMps;
         PowerW Watts = Gait.CostW(Energy.MassKg, Inp.LoadKg, SpeedNowMps,
@@ -385,11 +385,11 @@ public sealed class BodyState
     /// band rates and they need eaten carbohydrate — a body in deep deficit
     /// buys back only the share its intake covers, so partial feeding scales
     /// the band down proportionally.</summary>
-    internal static RefuelScaleFrac FuelFactor(EnergyFrac FuelFrac)
-        => FuelFrac > Energy.FuelMinFrac
-            ? RefuelScaleFrac.Frac((FuelFrac.Frac() - Energy.FuelMinFrac.Frac())
-                / (Fraction.One - Energy.FuelMinFrac.Frac()))
-            : RefuelScaleFrac.Zero;
+    internal static RefuelRateFraction FuelFactor(FoodFraction foodFraction)
+        => foodFraction > Energy.FuelMinFraction
+            ? RefuelRateFraction.Fraction((foodFraction.Fraction() - Energy.FuelMinFraction.Fraction())
+                / (Fraction.One - Energy.FuelMinFraction.Fraction()))
+            : RefuelRateFraction.Zero;
 
     // --- the projections, read at the moment of asking; the instrument
     // tier's reads, internal to the assembly — the shell asks Body instead.
@@ -414,7 +414,7 @@ public sealed class BodyState
     {
         if (DemandPct <= Energy.StrengthFloorPct) return true;
         Fraction CouplingDiscountFrac = Fraction.One
-            - CouplingPenaltyFrac(Group).Frac();
+            - CouplingPenaltyFraction(Group).Fraction();
         Fraction UsableStrengthPct = StrengthPctOf(Group).Percent()
             * CouplingDiscountFrac;
         return DemandPct.Percent() <= UsableStrengthPct;
@@ -529,7 +529,7 @@ public sealed class BodyState
     internal ReservePct CeilingPct(GroupKind Group)
     {
         Fraction DamageMultiplierFrac = Group == GroupKind.Legs
-            ? Fraction.One - Fraction.Of(0.5) * EimdPct.Frac()
+            ? Fraction.One - Fraction.Of(0.5) * EimdPct.Fraction()
             : Fraction.One;
         Fraction CeilingNowPct = GlycogenStorePct.Percent()
             * DamageMultiplierFrac;
@@ -605,7 +605,7 @@ public sealed class BodyState
     /// the minimum so the allocation's third bearing group is honored.
     /// [D]</summary>
     internal SpeedMps CarryPaceCapMps(LoadKg LoadKg,
-        GradePct GradePct, TerrainFrac TerrainFrac, HourOfDay HourOfDay)
+        GradePct GradePct, TerrainFraction TerrainFrac, HourOfDay HourOfDay)
     {
         // The terrain multiplier travels as the dimensionless number the
         // locomotion cost multiplies its movement term by.
@@ -675,7 +675,7 @@ public sealed class BodyState
                 StrengthPool.Fast, StrengthPool.Mid, StrengthPool.Slow,
             })
                 Saved["Strength" + Group.Kind + Pool + "Pct"] =
-                    Group.StrengthPoolPct(Pool).Percent();
+                    Group.StrengthPoolPct(Pool).Points();
             Saved["Exhausted" + Group.Kind] = Group.Exhausted;
             Saved["PaceCapHeld" + Group.Kind] = Group.PaceCapHeld;
         }
@@ -703,7 +703,7 @@ public sealed class BodyState
             {
                 StrengthPool.Fast, StrengthPool.Mid, StrengthPool.Slow,
             })
-                Group.WriteStrengthPoolPct(Pool, DosePct.Pct(
+                Group.WriteStrengthPoolPct(Pool, PctPoints.Points(
                     FractionOf(d["Strength" + Group.Kind + Pool + "Pct"])));
             Group.Exhausted = System.Convert.ToBoolean(d["Exhausted" + Group.Kind]);
             Group.PaceCapHeld = System.Convert.ToBoolean(d["PaceCapHeld" + Group.Kind]);

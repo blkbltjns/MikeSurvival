@@ -238,7 +238,7 @@ public sealed class Executor
 
     private Report CmdGrade(SimCommand.Grade G)
     {
-        Session.Intent.GradePct = G.Pct;
+        Session.Intent.gradePct = G.Pct;
         return new Report
         {
             Lines = { Formatted(G.Pct == 0.0 ? "flat ground."
@@ -250,9 +250,9 @@ public sealed class Executor
     private Report CmdTerrain(SimCommand.Terrain T)
     {
         Session.Intent.Surface = T.Name;
-        (TerrainFrac SurfaceTerrainFrac, SpeedMps MaxSpeedMps) =
+        (TerrainFraction SurfaceTerrainFrac, SpeedMps MaxSpeedMps) =
             Energy.Surfaces.TryGetValue(T.Name, out var Surface)
-                ? Surface : (MikeSurvival.Model.TerrainFrac.Frac(1.0),
+                ? Surface : (TerrainFraction.Fraction(1.0),
                     SpeedMps.Create(Meter.Create(6.0), Second.Create(1.0)));
         return new Report
         {
@@ -302,7 +302,7 @@ public sealed class Executor
     private Report CmdFed(SimCommand.Fed F)
     {
         Session.Intent.FedOn = F.On;
-        if (F.On && F.Frac is { } Frac) Session.Intent.FedFrac = Frac;
+        if (F.On && F.Frac is { } Frac) Session.Intent.FedFraction = Frac;
         return new Report
         {
             Lines = { !F.On

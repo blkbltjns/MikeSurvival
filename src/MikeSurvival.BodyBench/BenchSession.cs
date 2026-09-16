@@ -479,10 +479,10 @@ public sealed class BenchSession
             ? $"{Fmt(BenchIntent.CanKg, "0")} kg can in one hand"
             : Intent.PackKg > 0.0 ? $"{Fmt(Intent.PackKg, "0")} kg pack"
             : "no load";
-        string GradeText = Intent.GradePct == 0.0 ? "flat"
-            : Intent.GradePct > 0.0
-                ? $"up {Fmt(Intent.GradePct, "0")}%"
-                : $"down {Fmt(Math.Abs(Intent.GradePct), "0")}%";
+        string GradeText = Intent.gradePct == 0.0 ? "flat"
+            : Intent.gradePct > 0.0
+                ? $"up {Fmt(Intent.gradePct, "0")}%"
+                : $"down {Fmt(Math.Abs(Intent.gradePct), "0")}%";
         string HeadDoing = Intent.Asleep ? "asleep" : Intent.DoingLabel;
         string AskedText = Intent.TargetSpeedMps > 0.0 && !Intent.Asleep
             ? $" — asked {Fmt(AskedKmh, "0.#")} km/h" : "";
@@ -502,8 +502,8 @@ public sealed class BenchSession
             else if (Intent.CarryOn)
             {
                 double CarryCapKmh = Body.CarryPaceCapMps(
-                    Intent.LoadKg, MikeSurvival.Model.GradePct.Pct(Intent.GradePct),
-                    TerrainFrac(),
+                    Intent.LoadKg, GradePct.Pct(Intent.gradePct),
+                    terrainFraction(),
                     Clock.HourOfDay).Value * 3.6;
                 PaceText = CreditedKmh < Intent.TargetSpeedMps * 3.6 - 0.05
                     ? $"{Fmt(CreditedKmh, "0.0")} km/h — the carry act's own cap " +
@@ -515,9 +515,9 @@ public sealed class BenchSession
             else if (CappedCount() > 0)
             {
                 double SustainableKmh = BodyState.SustainablePaceMps(
-                    Intent.LoadKg, MikeSurvival.Model.GradePct.Pct(Intent.GradePct),
+                    Intent.LoadKg, GradePct.Pct(Intent.gradePct),
                     Body.EimdPct,
-                    TerrainFrac(), Body.WattsAtReserve(
+                    terrainFraction(), Body.WattsAtReserve(
                         GroupKind.Legs, Clock.HourOfDay),
                     GroupKind.Legs).Value * 3.6;
                 PaceText = $"{Fmt(CreditedKmh, "0.0")} km/h — the cap is " +
@@ -532,7 +532,7 @@ public sealed class BenchSession
         Out.AppendLine(LeftRight($"  pace    {PaceText}",
             $"walked so far {Fmt(DistanceKmTotal, "0.0")} km"));
         string FedText = !Intent.FedOn ? "starving"
-            : Intent.FedFrac < 0.999 ? $"fed at {Fmt(Intent.FedFrac, "0.##")} availability"
+            : Intent.FedFraction < 0.999 ? $"fed at {Fmt(Intent.FedFraction, "0.##")} availability"
             : "fed";
         Out.AppendLine(LeftRight(
             $"  fuel    glycogen {Fmt(Body.GlycogenStorePct.Value, "0.0")}% — {FedText}",
@@ -571,9 +571,9 @@ public sealed class BenchSession
     private static string LeftRight(string Left, string Right)
         => Left.PadRight(44) + Right;
 
-    private TerrainFrac TerrainFrac()
+    private TerrainFraction terrainFraction()
         => Energy.Surfaces.TryGetValue(Intent.Surface, out var Surface)
-            ? Surface.TerrainFrac : MikeSurvival.Model.TerrainFrac.Frac(1.0);
+            ? Surface.TerrainFrac : TerrainFraction.Fraction(1.0);
 
     /// <summary>The flags line: which groups are exhausted, whether a pace cap
     /// is held, and whether the cross-group penalty is on, with what it leaves
@@ -624,7 +624,7 @@ public sealed class BenchSession
     {
         SpeedMps SpeedMps = SpeedMps.Create(Meter.Create(Kmh / 3.6), Second.Create(1.0));
         SpeedMps SustainableMps = BodyState.SustainablePaceMps(Intent.LoadKg,
-            MikeSurvival.Model.GradePct.Pct(Intent.GradePct), Body.EimdPct, TerrainFrac(),
+            GradePct.Pct(Intent.gradePct), Body.EimdPct, terrainFraction(),
             Body.WattsAtReserve(GroupKind.Legs, Clock.HourOfDay),
             GroupKind.Legs);
         var Out = new System.Text.StringBuilder();
@@ -640,8 +640,8 @@ public sealed class BenchSession
                 $"{Fmt(SustainableMps.Value * 3.6, "0.0")} km/h — yes.");
             double SurplusWatts = BodyState.SplitWatts(
                 Gait.UsedW(Intent.LoadKg, SpeedMps,
-                    MikeSurvival.Model.GradePct.Pct(Intent.GradePct),
-                    Body.EimdPct, TerrainFrac()), ActClass.Locomotion)[0].Value
+                    GradePct.Pct(Intent.gradePct),
+                    Body.EimdPct, terrainFraction()), ActClass.Locomotion)[0].Value
                 - Body.WattsAtReserve(GroupKind.Legs, Clock.HourOfDay).Value;
             if (SurplusWatts > 0.0)
             {

@@ -196,7 +196,7 @@ public class ActTests
             ReserveLegsPct = ReservePct.Pct(1.5),
             ReserveBackPct = ReservePct.Pct(1.5),
         };
-        Assert.Equal(0.494, coupled.CouplingPenaltyFrac(GroupKind.Arms).Value, 6);
+        Assert.Equal(0.494, coupled.CouplingPenaltyFraction(GroupKind.Arms).Value, 6);
         Assert.False(coupled.CanPerformAct(ActKind.OneHandCarry));
     }
 

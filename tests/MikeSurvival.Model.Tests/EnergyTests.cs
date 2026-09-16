@@ -86,7 +86,7 @@ public class LocomotionTests
     public void RestFloor()
     {
         double wattsRest = BodyState.EffortW(MassKg.From(Kilogram.Create(80.0)),
-            TestValues.Kg(0.0), TestValues.Mps(0.0), GradePct.Pct(0.0), TerrainFrac.Frac(1.0),
+            TestValues.Kg(0.0), TestValues.Mps(0.0), GradePct.Pct(0.0), TerrainFraction.Fraction(1.0),
             EimdPct.Pct(0.0)).Value;
         Assert.InRange(wattsRest, Energy.RestWatts.Value - 0.001,
             Energy.RestWatts.Value + 0.001);
@@ -122,7 +122,7 @@ public class LocomotionTests
             TestValues.Kg(0.0), TestValues.Mps(1.3), GradePct.Pct(0.0)).Value;
         double wattsRough = Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(0.0), TestValues.Mps(1.3), GradePct.Pct(0.0),
-            TerrainFrac: TerrainFrac.Frac(2.0)).Value;
+            TerrainFrac: TerrainFraction.Fraction(2.0)).Value;
         double wattsMovement = 80.0 * 1.5 * 1.3 * 1.3;
         Assert.InRange(wattsRough - wattsFlat,
             wattsMovement - 0.001, wattsMovement + 0.001);
@@ -131,7 +131,7 @@ public class LocomotionTests
         // the whole cost is standing plus load, and terrain cannot touch it.
         double wattsStill = Gait.WalkW(MassKg.From(Kilogram.Create(80.0)),
             TestValues.Kg(20.0), TestValues.Mps(0.0), GradePct.Pct(0.0),
-            TerrainFrac: TerrainFrac.Frac(2.5)).Value;
+            TerrainFrac: TerrainFraction.Fraction(2.5)).Value;
         double wattsStandingLoad = 1.5 * 80.0 + 2.0 * 100.0 * 0.0625;
         Assert.InRange(wattsStill,
             wattsStandingLoad - 0.001, wattsStandingLoad + 0.001);
@@ -153,14 +153,14 @@ public class LocomotionTests
         // that line divided by the group's share of the effort.
         double legsLineWatts = Energy.GroupLimitWatts[GroupKind.Legs].Value;
         SpeedMps SpeedMps = BodyState.SustainablePaceMps(TestValues.Kg(0.0),
-            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFrac.Frac(1.0),
+            GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFraction.Fraction(1.0),
             Energy.GroupLimitWatts[GroupKind.Legs], GroupKind.Legs);
         Assert.True(0.85 * Gait.UsedW(TestValues.Kg(0.0), SpeedMps,
-                GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFrac.Frac(1.0)).Value
+                GradePct.Pct(0.0), EimdPct.Pct(0.0), TerrainFraction.Fraction(1.0)).Value
             <= legsLineWatts + 1e-6);
         Assert.True(0.85 * Gait.UsedW(TestValues.Kg(0.0),
                 TestValues.Mps(SpeedMps.Value + 0.01), GradePct.Pct(0.0),
-                EimdPct.Pct(0.0), TerrainFrac.Frac(1.0)).Value
+                EimdPct.Pct(0.0), TerrainFraction.Fraction(1.0)).Value
             > legsLineWatts);
     }
 }
@@ -331,7 +331,7 @@ public class ReserveTests
         ScenarioRunner.Run(bodyState, worldClock,
             (Secelapsed, clock) => new SimInputs
             {
-                EnergyFrac = EnergyFrac.Frac(0.0),
+                EnergyFrac = FoodFraction.Fraction(0.0),
             }, 600.0);
         Assert.InRange(bodyState.ReservePct.Value, 76.5 - 0.5, 76.5 + 0.5);
     }
@@ -438,7 +438,7 @@ public class GlycogenTests
         var bodyState2 = new BodyState { GlycogenStorePct = GlycogenPct.Pct(50.0) };
         var worldClock2 = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState2, worldClock2,
-            (Secelapsed, clock) => new SimInputs { EnergyFrac = EnergyFrac.Frac(0.0) }, 60.0);
+            (Secelapsed, clock) => new SimInputs { EnergyFrac = FoodFraction.Fraction(0.0) }, 60.0);
         Assert.InRange(bodyState2.GlycogenStorePct.Value, 50.0 - 0.001, 50.0 + 0.001);
     }
 }

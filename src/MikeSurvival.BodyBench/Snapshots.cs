@@ -22,14 +22,14 @@ public static class Snapshots
         Fields["session.watchOn"] = Session.WatchOn ? "true" : "false";
         Fields["session.watchIntervalHours"] = Dbl(Session.WatchIntervalHours);
         Fields["intent.speedMps"] = Dbl(Session.Intent.TargetSpeedMps);
-        Fields["intent.gradePct"] = Dbl(Session.Intent.GradePct);
+        Fields["intent.gradePct"] = Dbl(Session.Intent.gradePct);
         Fields["intent.packKg"] = Dbl(Session.Intent.PackKg);
         Fields["intent.carryOn"] = Session.Intent.CarryOn ? "true" : "false";
         Fields["intent.surface"] = Session.Intent.Surface;
         Fields["intent.ladderOn"] = Session.Intent.LadderOn ? "true" : "false";
         Fields["intent.fightOn"] = Session.Intent.FightOn ? "true" : "false";
         Fields["intent.fedOn"] = Session.Intent.FedOn ? "true" : "false";
-        Fields["intent.fedFrac"] = Dbl(Session.Intent.FedFrac);
+        Fields["intent.fedFrac"] = Dbl(Session.Intent.FedFraction);
         Fields["intent.marchingAct"] = Session.Intent.MarchingAct
             ? "true" : "false";
         return Fields;
@@ -56,14 +56,14 @@ public static class Snapshots
         var Intent = new BenchIntent
         {
             TargetSpeedMps = Dbl(Fields["intent.speedMps"]),
-            GradePct = Dbl(Fields["intent.gradePct"]),
+            gradePct = Dbl(Fields["intent.gradePct"]),
             PackKg = Dbl(Fields["intent.packKg"]),
             CarryOn = Fields["intent.carryOn"] == "true",
             Surface = Fields["intent.surface"],
             LadderOn = Fields["intent.ladderOn"] == "true",
             FightOn = Fields["intent.fightOn"] == "true",
             FedOn = Fields["intent.fedOn"] == "true",
-            FedFrac = Fields.TryGetValue("intent.fedFrac", out string? Frac)
+            FedFraction = Fields.TryGetValue("intent.fedFrac", out string? Frac)
                 ? Dbl(Frac) : 1.0,
             MarchingAct = Fields["intent.marchingAct"] == "true",
         };

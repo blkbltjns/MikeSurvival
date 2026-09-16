@@ -139,7 +139,7 @@ public class StrengthTests
         // the excess out of the fast pool first, then the mid, then the slow, so
         // the slow pool is what survives when the dose overshoots.
         var bodyState = new BodyState();
-        bodyState.Legs.ApplyStrengthLoss(DosePct.Pct(400.0));
+        bodyState.Legs.ApplyStrengthLoss(PctPoints.Points(400.0));
         Assert.Equal(0.0, bodyState.StrengthLegsPct.Value, 6);
 
         double fast = bodyState.StrengthPoolPctOf(GroupKind.Legs,
@@ -220,7 +220,7 @@ public class StrengthTests
         // than hidden — the doc's intermittent protocol and the eccentric
         // bout disagree, and the model sits with the bout.
         var bodyState = new BodyState();
-        bodyState.Arms.ApplyStrengthDose(DosePct.Pct(51.2),
+        bodyState.Arms.ApplyStrengthLoss(PctPoints.Points(51.2),
             DemandPct: DemandPct.Pct(100.0));
 
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
@@ -241,7 +241,7 @@ public class StrengthTests
         // The two-anchor interpolation: 0.50 at demand 100 (Khassetarash's
         // near-maximal bout), pinned so a change to it is deliberate.
         var bodyState = new BodyState();
-        bodyState.Arms.ApplyStrengthDose(DosePct.Pct(51.2),
+        bodyState.Arms.ApplyStrengthLoss(PctPoints.Points(51.2),
             DemandPct: DemandPct.Pct(100.0));
         Assert.Equal(51.2 * 0.50,
             bodyState.StrengthPoolPctOf(GroupKind.Arms, StrengthPool.Slow).Value, 3);
@@ -333,7 +333,7 @@ public class StrengthTests
     public void StrengthDoesNotRecoverWhileLoggedOut()
     {
         var bodyState = new BodyState();
-        bodyState.Legs.ApplyStrengthDose(DosePct.Pct(40.0),
+        bodyState.Legs.ApplyStrengthLoss(PctPoints.Points(40.0),
             DemandPct: DemandPct.Pct(100.0));
         double before = bodyState.StrengthLegsPct.Value;
         var restored = BodyState.FromDictionary(bodyState.ToDictionary());
@@ -344,7 +344,7 @@ public class StrengthTests
     public void TheThreePoolsClearOnTheirOwnTaus()
     {
         var bodyState = new BodyState();
-        bodyState.Legs.ApplyStrengthDose(DosePct.Pct(51.2),
+        bodyState.Legs.ApplyStrengthLoss(PctPoints.Points(51.2),
             DemandPct: DemandPct.Pct(100.0));
         double fast = bodyState.StrengthPoolPctOf(GroupKind.Legs,
             StrengthPool.Fast).Value;
@@ -369,7 +369,7 @@ public class StrengthTests
         // share — prolonged loaded work is the low-frequency structural-creep
         // case).
         var bodyState = new BodyState();
-        bodyState.Legs.ApplyStrengthDose(DosePct.Pct(20.0),
+        bodyState.Legs.ApplyStrengthLoss(PctPoints.Points(20.0),
             DemandPct: DemandPct.Pct(20.0));
         double slow = bodyState.StrengthPoolPctOf(GroupKind.Legs,
             StrengthPool.Slow).Value;
@@ -387,7 +387,7 @@ public class StrengthTests
         // anchors. Measured residuals at share 0.50: 2.63 at 48 h, 1.49 at
         // 72 h, 0.47 at 5 days.
         var bodyState = new BodyState();
-        bodyState.Legs.ApplyStrengthDose(DosePct.Pct(16.5),
+        bodyState.Legs.ApplyStrengthLoss(PctPoints.Points(16.5),
             DemandPct: DemandPct.Pct(100.0));
         var worldClock = new WorldClock(HourOfDay.Hours(12.0));
         ScenarioRunner.Run(bodyState, worldClock, Scenarios.Rest(),
@@ -419,9 +419,9 @@ public class StrengthTests
     public void EveryPoolPersistsPerGroup()
     {
         var bodyState = new BodyState();
-        bodyState.Legs.ApplyStrengthDose(DosePct.Pct(10.0),
+        bodyState.Legs.ApplyStrengthLoss(PctPoints.Points(10.0),
             DemandPct: DemandPct.Pct(100.0));
-        bodyState.Back.ApplyStrengthDose(DosePct.Pct(5.0),
+        bodyState.Back.ApplyStrengthLoss(PctPoints.Points(5.0),
             DemandPct: DemandPct.Pct(20.0));
         var restored = BodyState.FromDictionary(bodyState.ToDictionary());
 

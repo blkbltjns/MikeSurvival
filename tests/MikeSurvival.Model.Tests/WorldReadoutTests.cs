@@ -127,7 +127,7 @@ public class WorldReadoutTests
         {
             StrengthPool.Fast, StrengthPool.Mid, StrengthPool.Slow,
         })
-            Body.StrengthPoolPctOf(GroupKind.Legs, Pool, DosePct.Zero);
+            Body.StrengthPoolPctOf(GroupKind.Legs, Pool, PctPoints.Zero);
         Body.StrengthPctOf(GroupKind.Legs, StrengthPct.Pct(0.0));
         var world = new World(Steep, Body, new WorldState(),
             new WorldClock(HourOfDay.Hours(6.0)));

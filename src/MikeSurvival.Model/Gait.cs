@@ -26,9 +26,9 @@ internal static class Gait
     /// comes from Givoni &amp; Goldman 1971 and is untested in the 1977
     /// paper.</summary>
     internal static PowerW WalkW(MassKg MassKg, LoadKg LoadKg, SpeedMps SpeedMps,
-        GradePct GradePct, TerrainFrac? TerrainFrac = null)
+        GradePct GradePct, TerrainFraction? TerrainFrac = null)
     {
-        Fraction Terrain = (TerrainFrac ?? MikeSurvival.Model.TerrainFrac.Frac(Fraction.One)).Frac();
+        Fraction Terrain = (TerrainFrac ?? TerrainFraction.Fraction(Fraction.One)).Fraction();
         Fraction TotalKg = (MassKg + LoadKg).Kg();
         Fraction LoadShare = LoadKg / MassKg;
         Fraction LoadTermWatts = Fraction.Of(2.0) * TotalKg
@@ -47,9 +47,9 @@ internal static class Gait
     /// term bills 3.6 J/kg/m at level grade, clamped to the measured ±0.45
     /// slope domain [V — J Appl Physiol 93(3):1039-1046, PMID 12183501;
     /// coefficients consistent with the published fit].</summary>
-    internal static Fraction MinettiCost(GradeFrac GradeRatio)
+    internal static Fraction MinettiCost(GradePct gradePct)
     {
-        Fraction i = GradeRatio.Frac();
+        Fraction i = gradePct.Fraction();
         if (i < Fraction.Of(-0.45)) i = Fraction.Of(-0.45);
         if (i > Fraction.Of(0.45)) i = Fraction.Of(0.45);
         return Fraction.Of(155.4) * i * i * i * i * i
@@ -67,16 +67,16 @@ internal static class Gait
     /// ceiling.</summary>
     internal static PowerW RunW(MassKg MassKg, LoadKg LoadKg, SpeedMps SpeedMps,
         GradePct GradePct, Fraction? EconFrac = null, EimdPct EimdPct = default,
-        TerrainFrac? TerrainFrac = null)
+        TerrainFraction? TerrainFrac = null)
     {
         Fraction Econ = EconFrac ?? Fraction.One;
-        Fraction Terrain = (TerrainFrac ?? MikeSurvival.Model.TerrainFrac.Frac(Fraction.One)).Frac();
-        Fraction PenaltyFrac = Fraction.Of(Energy.EimdCostFrac) * EimdPct.Percent() / Fraction.Of(100.0);
-        if (PenaltyFrac > Fraction.Of(Energy.EimdCostMaxFrac)) PenaltyFrac = Fraction.Of(Energy.EimdCostMaxFrac);
+        Fraction Terrain = (TerrainFrac ?? TerrainFraction.Fraction(Fraction.One)).Fraction();
+        Fraction penaltyFraction = Fraction.Of(Energy.EimdCostFrac) * EimdPct.Percent() / Fraction.Of(100.0);
+        if (penaltyFraction > Fraction.Of(Energy.EimdCostMaxFrac)) penaltyFraction = Fraction.Of(Energy.EimdCostMaxFrac);
         Fraction TotalKg = (MassKg + LoadKg).Kg();
         Fraction LoadShare = LoadKg / MassKg;
-        Fraction JPerKgPerMetre = MinettiCost(GradePct.Frac()) * Econ
-                    * (Fraction.One + PenaltyFrac);
+        Fraction JPerKgPerMetre = MinettiCost(GradePct) * Econ
+                    * (Fraction.One + penaltyFraction);
         return PowerW.W(Fraction.Of(1.5) * MassKg.Kg()
              + Fraction.Of(2.0) * TotalKg * LoadShare * LoadShare
              + Terrain * JPerKgPerMetre * TotalKg * SpeedMps.Mps());
@@ -90,10 +90,10 @@ internal static class Gait
     /// above them — the right direction for load carriage.</summary>
     internal static PowerW CostW(MassKg MassKg, LoadKg LoadKg,
         SpeedMps SpeedMps, GradePct GradePct, Fraction? EconFrac = null,
-        EimdPct EimdPct = default, TerrainFrac? TerrainFrac = null)
+        EimdPct EimdPct = default, TerrainFraction? TerrainFrac = null)
     {
         Fraction Econ = EconFrac ?? Fraction.One;
-        TerrainFrac Terrain = TerrainFrac ?? MikeSurvival.Model.TerrainFrac.Frac(Fraction.One);
+        TerrainFraction Terrain = TerrainFrac ?? TerrainFraction.Fraction(Fraction.One);
         PowerW WalkWatts = WalkW(MassKg, LoadKg, SpeedMps, GradePct,
             Terrain);
         PowerW RunWatts = RunW(MassKg, LoadKg, SpeedMps, GradePct, Econ,
@@ -111,7 +111,7 @@ internal static class Gait
 
     /// <summary>Locomotion watts used at a speed, floored at rest.</summary>
     internal static PowerW UsedW(LoadKg LoadKg, SpeedMps SpeedMps,
-        GradePct GradePct, EimdPct EimdPct, TerrainFrac TerrainFrac)
+        GradePct GradePct, EimdPct EimdPct, TerrainFraction TerrainFrac)
     {
         PowerW MetabolicWatts = CostW(Energy.MassKg, LoadKg, SpeedMps,
             GradePct, Fraction.One, EimdPct, TerrainFrac);

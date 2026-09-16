@@ -211,7 +211,7 @@ public static class Energy
     /// found fatiguing one leg's quadriceps — no central drive involved —
     /// cut performance in the other leg by about this much (Laginestra
     /// 2021, unverified).</summary>
-    public static readonly CapacityFrac CouplingPenaltyFrac = CapacityFrac.Frac(0.38);
+    public static readonly CapacityFraction CouplingPenaltyFraction = CapacityFraction.Fraction(0.38);
 
     /// <summary>[D] The mass scaling on that penalty — legs 1.0, trunk 0.6,
     /// arms 0.4 — so handgrip-scale fatigue transfers almost nothing.</summary>
@@ -227,7 +227,7 @@ public static class Energy
     /// <summary>[D] A further drained group adds half its own penalty.</summary>
     public const double CouplingAdditionalFrac = 0.5;
     /// <summary>[D] Ceiling on the total penalty.</summary>
-    public static readonly CapacityFrac CouplingPenaltyMaxFrac = CapacityFrac.Frac(0.60);
+    public static readonly CapacityFraction CouplingPenaltyMaxFrac = CapacityFraction.Fraction(0.60);
     /// <summary>[D] A group triggers the penalty at this tank level.</summary>
     public static readonly ReservePct CouplingTriggerTankPct = ReservePct.Pct(2.0);
     /// <summary>[D] Or at this strength.</summary>
@@ -286,8 +286,8 @@ public static class Energy
     /// structural-creep case, and the moderate zone between them leans on
     /// the fast and mid pools that rest and food clear. The march at 62%
     /// demand derives 0.70.</summary>
-    public static readonly SlowShareFrac StrengthSlowShareAtLightDemand = SlowShareFrac.Frac(0.91);
-    public static readonly SlowShareFrac StrengthSlowShareAtMaxDemand = SlowShareFrac.Frac(0.50);
+    public static readonly SlowShareFraction StrengthSlowShareAtLightDemand = SlowShareFraction.Fraction(0.91);
+    public static readonly SlowShareFraction StrengthSlowShareAtMaxDemand = SlowShareFraction.Fraction(0.50);
     /// <summary>[D] Pool time constants in seconds: fast ~9 min, mid 45 min,
     /// slow 42 h. Multi-timescale recovery is qualitatively supported; the
     /// specific values are calibrated, not measured.</summary>
@@ -303,10 +303,10 @@ public static class Energy
     public const double EnduranceSpan = 0.88;
     public const double EnduranceExponent = 2.5;
     /// <summary>[D] Endurance is not clocked at or below the floor.</summary>
-    public static readonly CapacityFrac EnduranceFloorFrac = CapacityFrac.Frac(0.12);
+    public static readonly CapacityFraction EnduranceFloorFraction = CapacityFraction.Fraction(0.12);
 
     /// <summary>[D] fuel ratio below which glycogen refuel = 0.</summary>
-    public static readonly EnergyFrac FuelMinFrac = EnergyFrac.Frac(0.05);
+    public static readonly FoodFraction FuelMinFraction = FoodFraction.Fraction(0.05);
 
     // --- glycogen store
     /// <summary>[D] working-muscle glycogen store (g). Baseline
@@ -432,22 +432,22 @@ public static class Energy
     /// 2016) and needs coactivation above the minimum-energy level (Koo
     /// 2023) — so ice is a chosen 1.20 penalty, never cheaper than grass.
     /// Speed caps are chosen.</summary>
-    public static readonly System.Collections.Generic.Dictionary<string, (TerrainFrac TerrainFrac, SpeedMps MaxMps)>
+    public static readonly System.Collections.Generic.Dictionary<string, (TerrainFraction TerrainFrac, SpeedMps MaxMps)>
         Surfaces = new()
         {
             // A road costs what neutral ground costs and caps nothing a person
             // reaches; it is also the fallback an unknown name reads.
-            ["road"] = (TerrainFrac.Frac(1.00), SpeedMps.Mps(Fraction.Of(6.0))),
-            ["grass"] = (TerrainFrac.Frac(1.00), SpeedMps.Mps(Fraction.Of(5.6))),
-            ["dirt"] = (TerrainFrac.Frac(1.00), SpeedMps.Mps(Fraction.Of(5.6))),
-            ["rock"] = (TerrainFrac.Frac(1.10), SpeedMps.Mps(Fraction.Of(5.8))),
-            ["stone"] = (TerrainFrac.Frac(1.10), SpeedMps.Mps(Fraction.Of(5.8))),
-            ["gravel"] = (TerrainFrac.Frac(1.06), SpeedMps.Mps(Fraction.Of(5.4))),
-            ["forest"] = (TerrainFrac.Frac(1.22), SpeedMps.Mps(Fraction.Of(4.5))),
-            ["snow"] = (TerrainFrac.Frac(2.50), SpeedMps.Mps(Fraction.Of(5.3))),
-            ["ice"] = (TerrainFrac.Frac(1.20), SpeedMps.Mps(Fraction.Of(5.8))),
-            ["sand"] = (TerrainFrac.Frac(1.91), SpeedMps.Mps(Fraction.Of(5.2))),
-            ["mud"] = (TerrainFrac.Frac(1.64), SpeedMps.Mps(Fraction.Of(4.8))),
+            ["road"] = (TerrainFraction.Fraction(1.00), SpeedMps.Mps(Fraction.Of(6.0))),
+            ["grass"] = (TerrainFraction.Fraction(1.00), SpeedMps.Mps(Fraction.Of(5.6))),
+            ["dirt"] = (TerrainFraction.Fraction(1.00), SpeedMps.Mps(Fraction.Of(5.6))),
+            ["rock"] = (TerrainFraction.Fraction(1.10), SpeedMps.Mps(Fraction.Of(5.8))),
+            ["stone"] = (TerrainFraction.Fraction(1.10), SpeedMps.Mps(Fraction.Of(5.8))),
+            ["gravel"] = (TerrainFraction.Fraction(1.06), SpeedMps.Mps(Fraction.Of(5.4))),
+            ["forest"] = (TerrainFraction.Fraction(1.22), SpeedMps.Mps(Fraction.Of(4.5))),
+            ["snow"] = (TerrainFraction.Fraction(2.50), SpeedMps.Mps(Fraction.Of(5.3))),
+            ["ice"] = (TerrainFraction.Fraction(1.20), SpeedMps.Mps(Fraction.Of(5.8))),
+            ["sand"] = (TerrainFraction.Fraction(1.91), SpeedMps.Mps(Fraction.Of(5.2))),
+            ["mud"] = (TerrainFraction.Fraction(1.64), SpeedMps.Mps(Fraction.Of(4.8))),
         };
 
     /// <summary>Gross watts from VO2: L/min O2 x 20.9 kJ/L, in watts.</summary>

@@ -352,7 +352,7 @@ public sealed class World
     {
         // Fuel availability is the intake system's to supply; until it exists
         // the body is fed, which is what the dev walk has always assumed.
-        EnergyFrac = EnergyFrac.Full,
+        FoodFraction = FoodFraction.Full,
         SurfaceName = Surface,
         Sleeping = _current.Sleeping,
         HourOfDay = Phase,
@@ -514,10 +514,10 @@ public sealed class World
     private PowerW EffortFor(SpeedMps PaceMps)
     {
         // An unknown surface reads neutral ground, as it does in the tick.
-        (TerrainFrac TerrainFrac, SpeedMps _) =
+        (TerrainFraction TerrainFrac, SpeedMps _) =
             Energy.Surfaces.TryGetValue(
                 Route.SurfaceAt(State.PositionMeters), out var Surface)
-                ? Surface : (TerrainFrac.Frac(Fraction.One), SpeedMps.Zero);
+                ? Surface : (TerrainFraction.Fraction(Fraction.One), SpeedMps.Zero);
         PowerW Effort = Gait.CostW(Energy.MassKg, LoadKg.Zero,
             PaceMps, GradeUnderfoot(), Fraction.One, _body.State.EimdPct, TerrainFrac);
         return Effort < Energy.RestWatts ? Energy.RestWatts : Effort;

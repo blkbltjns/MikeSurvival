@@ -110,7 +110,7 @@ public sealed class Route
             Meter Run = i < Held ? _stretches[i].LengthMeters
                 : Into < _stretches[i].LengthMeters ? Into
                 : _stretches[i].LengthMeters;
-            Rise += Run * _stretches[i].GradePct.Frac();
+            Rise += Run * _stretches[i].GradePct.Fraction();
         }
         return Rise;
     }

@@ -19,7 +19,7 @@ public class CarryCapTests
         // water run covers its prescribed 3.96 km.
         var bodyState = new BodyState();
         SpeedMps capMps = bodyState.CarryPaceCapMps(TestValues.Kg(20.0),
-            GradePct.Pct(0.0), TerrainFrac.Frac(1.0), HourOfDay.Hours(11.0));
+            GradePct.Pct(0.0), TerrainFraction.Fraction(1.0), HourOfDay.Hours(11.0));
         Assert.True(capMps.Value >= 1.1,
             $"a fresh body's carry cap is {capMps.Value * 3.6:0.0} km/h — the asked " +
             "4 km/h must stand");
@@ -43,7 +43,7 @@ public class CarryCapTests
             ReserveLegsPct = ReservePct.Pct(34.0),
         };
         SpeedMps capMps = bodyState.CarryPaceCapMps(TestValues.Kg(20.0),
-            GradePct.Pct(0.0), TerrainFrac.Frac(1.0), HourOfDay.Hours(11.0));
+            GradePct.Pct(0.0), TerrainFraction.Fraction(1.0), HourOfDay.Hours(11.0));
         Assert.True(capMps.Value < 1.05,
             $"the failing legs' carry cap is {capMps.Value * 3.6:0.0} km/h — it must " +
             "bind materially below the asked 4 km/h");
@@ -109,7 +109,7 @@ public class CarryCapTests
         };
         PowerW trunkShareWatts = BodyState.SplitWatts(
             Gait.UsedW(TestValues.Kg(20.0), TestValues.Mps(1.1), GradePct.Pct(0.0),
-                EimdPct.Pct(0.0), TerrainFrac.Frac(1.0)),
+                EimdPct.Pct(0.0), TerrainFraction.Fraction(1.0)),
             ActClass.HandCarry)[(int)GroupKind.Back];
         PowerW trunkLineWatts = bodyState.GroupLimitWattsNow(
             GroupKind.Back, HourOfDay.Hours(11.0));
@@ -126,7 +126,7 @@ public class CarryCapTests
         // grip near refusal it holds the carry under the asked pace.
         var fresh = new BodyState();
         Assert.True(fresh.CarryPaceCapMps(TestValues.Kg(20.0),
-                GradePct.Pct(0.0), TerrainFrac.Frac(1.0), HourOfDay.Hours(11.0)).Value
+                GradePct.Pct(0.0), TerrainFraction.Fraction(1.0), HourOfDay.Hours(11.0)).Value
             >= 1.1);
         var weakGrip = new BodyState
         {
@@ -137,7 +137,7 @@ public class CarryCapTests
         Assert.True(weakGrip.CanPerformAct(ActKind.OneHandCarry),
             "a 46% grip can still hold the 20 kg can; the cap paces, not refuses");
         Assert.True(weakGrip.CarryPaceCapMps(TestValues.Kg(20.0),
-                GradePct.Pct(0.0), TerrainFrac.Frac(1.0), HourOfDay.Hours(11.0)).Value
+                GradePct.Pct(0.0), TerrainFraction.Fraction(1.0), HourOfDay.Hours(11.0)).Value
             < 1.1,
             "a 46% grip must hold the carry under the asked pace");
     }

@@ -49,7 +49,7 @@ public class ExecutorParityTests
                 GradePct = GradePct.Pct(0.0),
                 Surface = "road",
                 LoadKg = LoadKg.From(Kilogram.Create(16.0)),
-                EnergyFrac = EnergyFrac.Full,
+                EnergyFrac = FoodFraction.Full,
                 DemandPerGroupPct = (
                     Demand.Billed(ActKind.LoadedMarch,
                         GroupKind.Legs),

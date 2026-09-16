@@ -59,7 +59,7 @@ internal sealed class GlycogenStore
             / Fraction.Of(Energy.ChoKcalPerG);
         Fraction MuscleChoG = ChoG
             * Interpolate(Energy.MuscleShareFrac, IntensityFrac);
-        StorePct = GlycogenPct.Computed(StorePct.Percent()
+        StorePct = GlycogenPct.FromArithmetic(StorePct.Percent()
             - MuscleChoG / Fraction.Of(Energy.GlycogenStoreG)
             * Fraction.Of(100.0) * ElapsedWorldHours.Hours() * Fraction.Of(60.0));
         if (StorePct < GlycogenPct.Zero) StorePct = GlycogenPct.Zero;
@@ -86,16 +86,16 @@ internal sealed class GlycogenStore
     /// at rest — and only at rest. Working muscle takes blood glucose for
     /// itself; the store resynthesizes when the body stops, not while it
     /// moves. Scales with fuel availability and saturates toward full.</summary>
-    public void Refuel(bool Sleeping, bool AtRest, RefuelScaleFrac FuelFrac,
+    public void Refuel(bool Sleeping, bool AtRest, RefuelRateFraction fuelFraction,
         WorldHours ElapsedWorldHours)
     {
         if (!Sleeping && !AtRest) return;
         PctPerHour RefillPctPerHour = Sleeping
             ? PctPerHour.PerHour(Fraction.Of(Energy.SleepGlycogenPctPerHour))
             : PctPerHour.PerHour(Fraction.Of(Energy.AwakeGlycogenPctPerHour));
-        StorePct = GlycogenPct.Computed(StorePct.Percent()
-            + RefillPctPerHour.PerHour() * FuelFrac.Frac()
-            * (Fraction.One - StorePct.Frac()) * ElapsedWorldHours.Hours());
+        StorePct = GlycogenPct.FromArithmetic(StorePct.Percent()
+            + RefillPctPerHour.PerHour() * fuelFraction.Fraction()
+            * (Fraction.One - StorePct.Fraction()) * ElapsedWorldHours.Hours());
         if (StorePct > GlycogenPct.Pct(100.0)) StorePct = GlycogenPct.Pct(100.0);
     }
 }

@@ -246,7 +246,7 @@ public sealed class Body
     {
         SpeedMps = SpeedMps.Zero,
         Surface = Ctx.SurfaceName,
-        EnergyFrac = Ctx.EnergyFrac,
+        EnergyFrac = Ctx.FoodFraction,
         Sleeping = Ctx.Sleeping,
         HourOfDay = Ctx.HourOfDay,
         DemandPerGroupPct = (DemandPct.Zero, DemandPct.Zero, DemandPct.Zero),
@@ -258,7 +258,7 @@ public sealed class Body
         GradePct = Act.GradePct,
         LoadKg = Act.PackKg,
         Surface = Ctx.SurfaceName,
-        EnergyFrac = Ctx.EnergyFrac,
+        EnergyFrac = Ctx.FoodFraction,
         Sleeping = Ctx.Sleeping,
         HourOfDay = Ctx.HourOfDay,
         DemandPerGroupPct = (
@@ -272,7 +272,7 @@ public sealed class Body
         GradePct = Act.GradePct,
         LoadKg = Act.PackKg,
         Surface = Ctx.SurfaceName,
-        EnergyFrac = Ctx.EnergyFrac,
+        EnergyFrac = Ctx.FoodFraction,
         Sleeping = Ctx.Sleeping,
         HourOfDay = Ctx.HourOfDay,
         // The composite: the loaded march billed on the legs and the pack's
@@ -290,7 +290,7 @@ public sealed class Body
         LoadKg = Act.CarriedKg,
         HandCarryKg = Act.CarriedKg,
         Surface = Ctx.SurfaceName,
-        EnergyFrac = Ctx.EnergyFrac,
+        EnergyFrac = Ctx.FoodFraction,
         Sleeping = Ctx.Sleeping,
         HourOfDay = Ctx.HourOfDay,
         // Moving, the walk on the legs plus the carry on the arms, the watts
@@ -311,7 +311,7 @@ public sealed class Body
         SpeedVerticalMps = Act.VerticalMps,
         LoadKg = Act.LoadKg,
         Surface = Ctx.SurfaceName,
-        EnergyFrac = Ctx.EnergyFrac,
+        EnergyFrac = Ctx.FoodFraction,
         Sleeping = Ctx.Sleeping,
         HourOfDay = Ctx.HourOfDay,
         DemandPerGroupPct = (DemandPct.Zero, DemandPct.Zero, DemandPct.Zero),
@@ -322,7 +322,7 @@ public sealed class Body
         SpeedMps = SpeedMps.Zero,
         Combat = true,
         Surface = Ctx.SurfaceName,
-        EnergyFrac = Ctx.EnergyFrac,
+        EnergyFrac = Ctx.FoodFraction,
         Sleeping = Ctx.Sleeping,
         HourOfDay = Ctx.HourOfDay,
         DemandPerGroupPct = (DemandPct.Zero, DemandPct.Zero, DemandPct.Zero),
@@ -363,7 +363,7 @@ public sealed class Body
             Group.StepExhaustion(MovingInput);
         if (!MovingInput && !Inp.Sleeping) _state.ClearPaceCapHeld();
 
-        RefuelScaleFrac FuelFrac = BodyState.FuelFactor(Inp.EnergyFrac);
+        RefuelRateFraction fuelFraction = BodyState.FuelFactor(Inp.EnergyFrac);
         DemandPct DemandAskedPct = Inp.DemandPct;
         PowerW EffortWatts = PowerW.Zero;
         PowerW CriticalPowerNowWatts = PowerW.Zero;
@@ -371,10 +371,10 @@ public sealed class Body
         bool OnLadder = Inp.SpeedVerticalMps > ClimbingEpsilonMps;
         // Unknown surface: neutral terrain factor (1.0) and uncapped pace —
         // the fallback for a surface name the model has no index for.
-        (TerrainFrac TerrainFactor, SpeedMps MaxSpeedMps) =
+        (TerrainFraction TerrainFactor, SpeedMps MaxSpeedMps) =
             Energy.Surfaces.TryGetValue(Inp.Surface, out var Surface)
                 ? Surface
-                : (TerrainFrac.Frac(Fraction.One),
+                : (TerrainFraction.Fraction(Fraction.One),
                     SpeedMps.Mps(Fraction.Of(6.0)));
 
         var DrainedBy = new bool[3];
@@ -487,7 +487,7 @@ public sealed class Body
             if (Inp.GradePct < Energy.EimdAccrualGradePct)
             {
                 Fraction LoadRatioFrac = Inp.LoadKg.Kg() / Energy.MassKg.Kg();
-                Fraction DamagedFrac = _state.EimdPct.Frac();
+                Fraction DamagedFrac = _state.EimdPct.Fraction();
                 Fraction DeltaEimdPct = Fraction.Of(Energy.EccRateFrac)
                     * (Fraction.One
                         + Fraction.Of(0.5) * LoadRatioFrac)
@@ -503,7 +503,7 @@ public sealed class Body
 
         // The fuel store refuels on its own gate: sleep rate asleep, food
         // rate awake at rest, never while the body moves.
-        _state.Glycogen.Refuel(Inp.Sleeping, !MovingInput, FuelFrac,
+        _state.Glycogen.Refuel(Inp.Sleeping, !MovingInput, fuelFraction,
             ElapsedWorldHours);
 
         // Muscle damage decays on the world clock.
@@ -552,7 +552,7 @@ public sealed class Body
                 GroupDemandPct = Group == CarryingGroup ? DemandAskedPct : DemandPct.Zero;
             }
             _state.GroupFor(Group).StepStrength(GroupDemandPct, ElapsedWorldHours,
-                FuelFrac);
+                fuelFraction);
         }
 
         // Coupling: a group at its trigger level penalises the others' usable
@@ -642,7 +642,7 @@ internal sealed class SimInputs
     public SpeedMps SpeedMps { get; set; } = SpeedMps.Zero;
     public GradePct GradePct { get; set; } = GradePct.Pct(0.0);
     public LoadKg LoadKg { get; set; } = LoadKg.Zero;
-    public EnergyFrac EnergyFrac { get; set; } = EnergyFrac.Full;
+    public FoodFraction EnergyFrac { get; set; } = FoodFraction.Full;
     public bool Sleeping { get; set; } = false;
     public bool Combat { get; set; } = false;
     public string Surface { get; set; } = "grass";
