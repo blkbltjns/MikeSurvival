@@ -375,7 +375,7 @@ public static class CommandParser
                     return (new SimCommand.AbCompare(Rest[0], Rest[Vs + 1],
                         Rest[From + 1]), null);
                 return Err(List(
-                    "ab runs two scripts from one snapshot:",
+                    "a-b runs two scripts from one snapshot:",
                     "  a-b <scriptA> vs <scriptB> from <snap>"));
             }
 

@@ -50,9 +50,9 @@ public class StrengthTests
     public void SmallCostsAccumulateInsteadOfBeingDiscarded()
     {
         // Light work is cheap, never free. Holding 5% of max costs about a tenth
-        // of a point an hour; the march's 20 costs about 8. The old rule
-        // discarded everything at or below 12, which is what made four hours of
-        // marching with a pack cost the legs nothing at all.
+        // of a point an hour; the march's 20 costs about 8. Light work is
+        // cheap, never free: a small cost always accumulates.
+
         var bodyState = new BodyState();
         double AtFive = MuscleGroup.StrengthLossPctPerHour(DemandPct.Pct(5.0)).Value;
         double AtTwenty = MuscleGroup.StrengthLossPctPerHour(DemandPct.Pct(20.0)).Value;

@@ -615,8 +615,8 @@ public sealed class BenchSession
         return string.Join("; ", Parts);
     }
 
-    /// <summary>What the body can still do, asked in plain words: can march,
-    /// can carry, can jump.</summary>
+    /// <summary>The march could-query: what the body can still hold at an
+    /// asked march pace, in plain words.</summary>
     public string CanMarchKmh(double Kmh)
     {
         SpeedMps SpeedMps = SpeedMps.Create(Meter.Create(Kmh / 3.6), Second.Create(1.0));

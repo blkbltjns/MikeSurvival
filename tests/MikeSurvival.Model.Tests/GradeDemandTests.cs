@@ -4,9 +4,8 @@ using Xunit;
 namespace MikeSurvival.Model.Tests;
 
 /// <summary>Walking is one act whatever the ground under it, so the demand it
-/// bills has to come from the ground as well as the act. The table already
-/// carries a steep-grade entry that no walk could reach, which is why a climb
-/// used to be billed as a flat stroll.</summary>
+/// bills has to come from the ground as well as the act, through the
+/// demand table's grade rows.</summary>
 public class GradeDemandTests
 {
     [Fact]
@@ -63,9 +62,8 @@ public class GradeDemandTests
     {
         // The wiring, at the sizes the table carries today. Billable demand is
         // what the loss law sees, and it is still 8% at a 25% climb — under the
-        // 12% floor, so climbing still charges the legs nothing. What the steep
-        // row should actually be is a research question; this pins only that the
-        // grade now reaches the lookup at all, which it did not before.
+        // 12% floor, so climbing still charges the legs nothing. This pins
+        // that the grade reaches the demand lookup.
         DemandPct flat = Demand.Billed(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(0.0));
         DemandPct steep = Demand.Billed(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(25.0));
         Assert.Equal(2.0, flat.Value, 6);

@@ -146,7 +146,7 @@ public class TimelineTests
         // pace fades below half the asked 6.5 and stays there, and the capped
         // column stays on through the last march hour instead of flickering.
         // The pace samples also never fall below a walking crawl and then jump
-        // back up inside the settled phase — the old limit cycle's signature.
+        // back up inside the settled phase — a flicker.
         var samples = Samples();
         var day2 = samples.Skip(98).Take(20).ToList();   // day 2, 06:00–10:45
         Sample lastMarchHour = day2.First(sample =>

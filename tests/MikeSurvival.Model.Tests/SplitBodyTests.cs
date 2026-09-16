@@ -400,7 +400,7 @@ public class SplitBodyTests
         Assert.Equal(100.0, bodyState.StrengthLevelArmsPct.Value, 6);
     }
 
-    // --- the jump now draws on the legs' tank
+    // --- the jump draws on the legs' tank
 
     [Fact]
     public void JumpDrawsOnTheLegsTank()

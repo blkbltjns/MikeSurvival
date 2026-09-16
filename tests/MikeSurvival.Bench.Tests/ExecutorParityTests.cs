@@ -17,7 +17,7 @@ public class ExecutorParityTests
         // march 6.48 km/h (the timeline's 1.8 m/s, rendered 6.5), 16 kg,
         // tick 1min, 4 h: the legs' strength 70.4 ± 0.3, glycogen 33.6 ± 0.3
         // — the march row at 10:00 on day 1. No refuel runs during movement,
-        // so the store lands below the old fed-refill figure.
+        // so the store lands below the fed band.
         var Executor = BenchTestBase.NewExecutor("parity");
         Executor.Execute("reset");
         Executor.Execute("pack 16");
@@ -102,7 +102,7 @@ public class ExecutorParityTests
     [Fact]
     public void StandingUnderALoadBillsNothingButTheCan()
     {
-        // Decision 7: standing under the pack bills no demand — the pack on
+        // Standing under the pack bills no demand — the pack on
         // its own costs no strength. The can in hand is a sustained hold and
         // keeps billing.
         var Packed = BenchTestBase.NewExecutor("parity-stand-pack");

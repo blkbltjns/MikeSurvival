@@ -68,9 +68,8 @@ public class FeltTests
     public void TheSoreTablePinsEachBandFloorAndWord()
     {
         // The legs' damage to the ache's words: unremarked under 3, a dull
-        // ache, sore with every step, wrecked at the top. The arms and
-        // back have no damage condition and never read this table with a
-        // percent but zero.
+        // ache, sore with every step, wrecked at the top. The arms and the
+        // back carry no damage; this table reads the legs' descent damage only.
         Assert.Equal(4, MuscleGroup.SoreBands.Length);
         Assert.Equal(15.0, MuscleGroup.SoreBands[0].MinPct.Value);
         Assert.Equal("wrecked — everything aches",
@@ -174,8 +173,7 @@ public class FeltTests
     [Fact]
     public void TheWindKeyIsTheDrainRateNotTheTank()
     {
-        // The ruling's semantic fix: a fuel-depleted tank is not
-        // breathlessness. A body with a low tank and no above-limit draw —
+        // A fuel-depleted tank is not breathlessness. A body with a low tank and no above-limit draw —
         // walking gently, or resting — reads the wind silent; the low
         // tank's weakness belongs to the muscle channel, and a low tank at
         // rest is silence.
@@ -488,15 +486,14 @@ public class FeltTests
             FeltProse.MorningLine(Answer, Context, 4));
     }
 
-    // --- the single-band pins, re-derived
+    // --- the morning pins
 
     [Fact]
     public void TheRegeneratedMorningsReadTheirComposition()
     {
         // The three march days' measured morning strengths (the timeline's
         // 06:00 strength column, day 1 through the morning after day 3) and
-        // the words each now renders. The same numbers the single-band
-        // table once graded now compose from all three components.
+        // and the words each renders, composed from all three components.
         Assert.Equal("legs feel fresh and strong", new BodyState
         {
             StrengthLevelLegsPct = StrengthPct.Pct(100.0),   // day-1 morning, 100.0%

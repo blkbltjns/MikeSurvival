@@ -158,7 +158,7 @@ public class DiaryLedgerTests
     public void EveryDayStatesATotalAndTheRowsSumToIt()
     {
         // A total that is not the sum of its rows is the plainest contradiction
-        // a diary can carry, and it is the one both judges caught.
+        // a diary can carry, and it is the one the judges caught.
         foreach (Section section in Diary)
             foreach (Ledger ledger in section.Ledgers)
             {

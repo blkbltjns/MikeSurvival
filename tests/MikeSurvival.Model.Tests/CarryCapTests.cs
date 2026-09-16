@@ -31,8 +31,8 @@ public class CarryCapTests
         // The march days' carry hour as the diary holds it at 11:00 on the
         // second day — legs' strength 49%, legs' tank resting at the
         // fuel-limited refill cap's 34%, glycogen 34%: the "failing, badly"
-        // state that credited the full 4.0 km/h hour under the old model,
-        // the conviction the carry cap answers. The cap must sit materially
+        // state the carry cap answers.
+        // The cap must sit materially
         // below the asked pace, without stopping it.
         var bodyState = new BodyState
         {

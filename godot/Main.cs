@@ -85,9 +85,9 @@ public partial class Main : Node2D
         (200f, 0f),
     };
 
-    /// <summary>The surface the dev strip is billed as: the model's neutral
-    /// fallback, so the strip tests grade and pace rather than terrain.</summary>
-    private const string SurfaceName = "road";
+    /// <summary>The surface the dev strip is billed as: a listed surface
+    /// whose factor and cap match the neutral fallback, so the strip tests
+    /// grade and pace rather than terrain.</summary>
 
     private World _world = null!;
     private readonly SessionRecorder _recorder = new SessionRecorder();
