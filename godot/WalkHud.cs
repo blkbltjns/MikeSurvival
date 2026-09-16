@@ -34,7 +34,7 @@ public partial class WalkHud : CanvasLayer
     private static readonly Color TrackColor = new Color(0.13f, 0.13f, 0.13f);
     private static readonly Color LegsColor = new Color(0.35f, 0.72f, 0.35f);
     private static readonly Color ArmsColor = new Color(0.85f, 0.55f, 0.2f);
-    private static readonly Color TrunkColor = new Color(0.6f, 0.4f, 0.8f);
+    private static readonly Color BackColor = new Color(0.6f, 0.4f, 0.8f);
     private static readonly Color GlycogenColor = new Color(0.85f, 0.75f, 0.25f);
     private static readonly Color BonkColor = new Color(0.9f, 0.2f, 0.2f);
     private static readonly Color WorldColor = new Color(0.75f, 0.85f, 0.95f);
@@ -48,8 +48,8 @@ public partial class WalkHud : CanvasLayer
     private ColorRect _legsFill = new ColorRect();
     private Label _armsLabel = new Label();
     private ColorRect _armsFill = new ColorRect();
-    private Label _trunkLabel = new Label();
-    private ColorRect _trunkFill = new ColorRect();
+    private Label _backLabel = new Label();
+    private ColorRect _backFill = new ColorRect();
     private Label _strengthLabel = new Label();
     private Label _eimdLabel = new Label();
     private Label _cappedLabel = new Label();
@@ -64,7 +64,7 @@ public partial class WalkHud : CanvasLayer
     private double _shownGlycogenPct;
     private double _shownLegsPct;
     private double _shownArmsPct;
-    private double _shownTrunkPct;
+    private double _shownBackPct;
 
     /// <summary>Lays the panel out once, at the right edge of the view.</summary>
     public void Initialize(Vector2 viewSize)
@@ -90,8 +90,8 @@ public partial class WalkHud : CanvasLayer
         _legsFill = AddBar(panel, 166, LegsColor);
         _armsLabel = AddText(panel, "", 13, 186, 13);
         _armsFill = AddBar(panel, 210, ArmsColor);
-        _trunkLabel = AddText(panel, "", 13, 230, 13);
-        _trunkFill = AddBar(panel, 254, TrunkColor);
+        _backLabel = AddText(panel, "", 13, 230, 13);
+        _backFill = AddBar(panel, 254, BackColor);
 
         _strengthLabel = AddText(panel, "", 13, 278, 13);
         _eimdLabel = AddText(panel, "", 13, 296, 13);
@@ -104,7 +104,7 @@ public partial class WalkHud : CanvasLayer
         _refusalLabel = AddText(panel, "", 13, 396, 13, BonkColor);
         _refusalLabel.Visible = false;
 
-        _bonkLabel = AddText(panel, "BONK FLOOR — the pace shuffles", 13, 418, 14,
+        _bonkLabel = AddText(panel, "OUT OF FUEL — a slow walk", 13, 418, 14,
             BonkColor);
         _bonkLabel.Visible = false;
 
@@ -112,7 +112,7 @@ public partial class WalkHud : CanvasLayer
             "A/D or ←/→ walk at the pace · 1-5 pace presets:",
             11, y - 94, 12);
         AddText(panel,
-            "1 stand 0.0 · 2 shuffle 1.0 · 3 walk 1.4 · 4 brisk 1.8 · " +
+            "1 stand 0.0 · 2 slow 1.0 · 3 walk 1.4 · 4 brisk 1.8 · " +
             "5 fast-march 2.4 m/s",
             11, y - 78, 12);
         AddText(panel, "C toggle the 20 kg one-hand can", 11, y - 62, 12);
@@ -121,7 +121,7 @@ public partial class WalkHud : CanvasLayer
         AddText(panel, "L write the current state to the session log",
             11, y - 34, 12);
         AddText(panel,
-            "+/- or scroll DEV time scale (1×-120×, 1 = real time)",
+            "+/- or scroll time speed (dev, 1×-120×, 1 = real time)",
             11, y - 20, 12);
     }
 
@@ -136,37 +136,37 @@ public partial class WalkHud : CanvasLayer
             _shownGlycogenPct = readout.GlycogenPct;
             _shownLegsPct = readout.LegsPct;
             _shownArmsPct = readout.ArmsPct;
-            _shownTrunkPct = readout.TrunkPct;
+            _shownBackPct = readout.BackPct;
         }
         _clockLabel.Text = $"{readout.ClockTime} · {readout.Doing} · " +
-            $"{readout.CreditedPaceKmh:0.0} km/h (asked " +
-            $"{readout.AskedPaceMps * 3.6:0.0})";
+            $"{readout.CreditedPaceKmh:0.0} km/h (you asked for " +
+            $"{readout.AskedPaceMps * 3.6:0.0} km/h)";
         _gradeLabel.Text = $"grade live {readout.LiveGradePct:+0.#;-0.#;0}% · " +
-            $"billed {readout.BilledGradePct:+0.#;-0.#;0}% · pace preset " +
+            $"actual grade {readout.BilledGradePct:+0.#;-0.#;0}% · pace preset " +
             $"{presetName} ({readout.AskedPaceMps:0.0} m/s)";
-        _scaleLabel.Text = $"DEV time scale ×{timeScale:0.##} (1 = real time)";
+        _scaleLabel.Text = $"time speed ×{timeScale:0.##} (dev, 1 = real time)";
 
         double EaseOf(double shownPct, double simPct)
             => Ease(_displayStarted, shownPct, simPct, deltaSec);
         _shownGlycogenPct = EaseOf(_shownGlycogenPct, readout.GlycogenPct);
         _shownLegsPct = EaseOf(_shownLegsPct, readout.LegsPct);
         _shownArmsPct = EaseOf(_shownArmsPct, readout.ArmsPct);
-        _shownTrunkPct = EaseOf(_shownTrunkPct, readout.TrunkPct);
+        _shownBackPct = EaseOf(_shownBackPct, readout.BackPct);
 
         _glycogenLabel.Text = $"glycogen {readout.GlycogenPct:0.0}% " +
-            $"(tank ceiling {readout.CeilingPct:0.0}%)";
+            $"(can refill to {readout.CeilingPct:0.0}% at most)";
         SetBar(_glycogenFill, _shownGlycogenPct);
         _legsLabel.Text = TankText("Legs", _shownLegsPct, readout.LegsWatts,
-            readout.LegsLineWatts);
+            readout.LegsLimitWatts);
         SetBar(_legsFill, _shownLegsPct);
         _armsLabel.Text = TankText("Arms", _shownArmsPct, readout.ArmsWatts,
-            readout.ArmsLineWatts);
+            readout.ArmsLimitWatts);
         SetBar(_armsFill, _shownArmsPct);
-        _trunkLabel.Text = TankText("Trunk", _shownTrunkPct, readout.TrunkWatts,
-            readout.TrunkLineWatts);
-        SetBar(_trunkFill, _shownTrunkPct);
+        _backLabel.Text = TankText("Trunk", _shownBackPct, readout.BackWatts,
+            readout.BackLimitWatts);
+        SetBar(_backFill, _shownBackPct);
         _strengthLabel.Text = $"strength (legs) {readout.LegsStrengthPct:0.0}%";
-        _eimdLabel.Text = $"EIMD (legs) {readout.EimdPct:0.0}%";
+        _eimdLabel.Text = $"muscle damage (legs) {readout.EimdPct:0.0}%";
         _cappedLabel.Text = readout.CappedCount > 0
             ? $"groups held back: {readout.CappedCount}"
             : "groups held back: none";
@@ -177,7 +177,7 @@ public partial class WalkHud : CanvasLayer
         _positionLabel.Text = $"at {readout.PositionMeters:0} m · " +
             $"{readout.ElevationMeters:0.#} m up · " +
             $"{readout.DistanceToRouteEndMeters:0} m to the end";
-        _surfaceLabel.Text = $"ground {readout.SurfaceName} · walked " +
+        _surfaceLabel.Text = $"terrain {readout.SurfaceName} · walked " +
             $"{readout.OdometerMeters:0} m";
         _refusalLabel.Text = readout.RefusalReason;
         _refusalLabel.Visible = readout.RefusalReason.Length > 0;
@@ -203,8 +203,8 @@ public partial class WalkHud : CanvasLayer
     /// exceeded.</summary>
     private static string TankText(string name, double pct, double watts,
         double lineWatts)
-        => $"{name} {pct:0.0}% · {watts:0.#}/{lineWatts:0.#} W" +
-           (watts > lineWatts ? " !" : "");
+        => $"{name} {pct:0.0}% · {watts:0.#} W of a {lineWatts:0.#} W limit" +
+           (watts > lineWatts ? " — over" : "");
 
     private static void SetBar(ColorRect fill, double pct)
     {

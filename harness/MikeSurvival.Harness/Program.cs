@@ -6,7 +6,7 @@ using MikeSurvival.Model;
 
 // Plausibility review (design/dev-plan.md): renders golden-day diaries in
 // observable terms only — distance, pace, load, food in kcal, sleep, and
-// graded capability self-reports — never formulas, constants, or model
+// what the person said they could do — never formulas, constants, or model
 // vocabulary. A panel of formula-blind vision-enabled LLM judges reads the
 // diaries and rules on realism; verdicts land in
 // artifacts/plausibility/verdicts-judge-*.json. The check command merges the
@@ -32,7 +32,7 @@ RenderConsecutiveMarches(body, worldClock, diary);
 
 Directory.CreateDirectory(ArtifactsDirPath);
 const string header = """
-# Expedition Logs — Plausibility Review
+# Field Logs — Plausibility Review
 
 These are day logs from a survival-simulation character. For each day, judge
 as a physiologist: could a human do this day — at these weights, on this
@@ -40,12 +40,12 @@ food, at these paces, with this recovery? Point out anything implausible
 (too fast, too far, too strong, too recovered, too little food, impossible
 efforts) and say why it seems implausible.
 
-The "Legs" column is the character's own capability self-report at the
+The "Legs" column is what the person said they could do at the
 end of each hour.
 
 Output contract — return ONLY a JSON array, no prose before or after:
 [
-  {"day": "<day title>", "plausible": true, "implausibleElements": [],
+  {"day": "<day title>", "plausible": true, "problems": [],
    "notes": "<one paragraph; 'none' if nothing implausible>"}
 ]
 
@@ -59,7 +59,7 @@ if (args.Length > 0 && args[0] == "debug-climb")
     var climbBody = new Body();
     var climbClock = new WorldClock(HourOfDay.Hours(6.0));
     double DistanceKm = 0.0;
-    Console.WriteLine("hour  glycogen  legs  arms  trunk  ceiling  eimd  exhausted  bonked  km");
+    Console.WriteLine("hour  glycogen  legs  arms  back  refill cap  damage  exhausted  out of fuel  km");
     void Tick(double TickHours, bool sleeping, double speedMps, double gradePct,
         string surface, double LoadKg)
     {
@@ -235,7 +235,7 @@ static string ComputeModelHash(string RepoRoot)
     return Convert.ToHexString(hashSha.ComputeHash(hashBytes.ToArray()))[..12].ToLower();
 }
 
-static void Reset(Body body, WorldClock worldClock, double Hourstod)
+static void Reset(Body body, WorldClock worldClock, double hourOfDay)
 {
     foreach (GroupKind Group in BodyState.AllGroups)
     {
@@ -248,7 +248,7 @@ static void Reset(Body body, WorldClock worldClock, double Hourstod)
     }
     body.State.GlycogenStorePct = GlycogenPct.Pct(100.0);
     body.State.EimdPct = EimdPct.Zero;
-    worldClock.HourOfDay = HourOfDay.Hours(Hourstod);
+    worldClock.HourOfDay = HourOfDay.Hours(hourOfDay);
 }
 
 static SpeedMps Mps(double MetresPerSecond)
@@ -358,25 +358,25 @@ static void RunRest(Body body, WorldClock worldClock, int restSeconds,
 }
 
 static double MoveWholeHours(Body body, WorldClock worldClock,
-    StringBuilder diary, double Hoursstart, double Hoursend, double SpeedMps,
+    StringBuilder diary, double fromHour, double toHour, double SpeedMps,
     double GradePct, string surface, double LoadKg, FoodFraction foodFraction,
     string food = "—", MoveAct Act = MoveAct.Walk)
 {
     // Whole hours only: one simulated hour is one labelled hour, so the day's
     // clock and its rows agree. A fractional block would bill a whole hour and
     // print a shorter span, which reads back as two activities at once.
-    if (Math.Abs(Hoursend - Hoursstart) < 0.001
-        || Math.Abs((Hoursend - Hoursstart) - Math.Round(Hoursend - Hoursstart)) > 0.001)
+    if (Math.Abs(toHour - fromHour) < 0.001
+        || Math.Abs((toHour - fromHour) - Math.Round(toHour - fromHour)) > 0.001)
         throw new ArgumentException(
-            $"MoveWholeHours takes whole hours; got {Hoursstart}-{Hoursend}.");
+            $"MoveWholeHours takes whole hours; got {fromHour}-{toHour}.");
 
     double DistanceKm = 0.0;
-    for (double hour = Hoursstart; hour < Hoursend - 0.001; hour += 1.0)
+    for (double hour = fromHour; hour < toHour - 0.001; hour += 1.0)
     {
         // The meal shows on its hour — the block's first — and the hours
         // after read as an em-dash: a repeated meal text on every row reads
         // as a claim the character ate it four times.
-        int HourOfBlock = (int)(hour - Hoursstart);
+        int HourOfBlock = (int)(hour - fromHour);
         // The hour's own distance, not a running total: the column says
         // Distance and a judge reads pace against it.
         double HourKm = Act switch
@@ -802,10 +802,10 @@ static void SampleMarchHours(StringBuilder lines, Body body,
         double SpeedKmh = Sampled
             ? SpeedSumMps / Steps * 3.6
             : IsMarching ? 1.8 * 3.6 : IsCarrying ? 1.1 * 3.6 : 0.0;
-        int flags = 0;
+        int cappedGroupCount = 0;
         for (int i = 0; i < 3; i++)
             if (body.State.ExhaustedOf((GroupKind)i)
-                || body.State.PaceCapHeldOf((GroupKind)i)) flags++;
+                || body.State.PaceCapHeldOf((GroupKind)i)) cappedGroupCount++;
         string doing = asleep ? "asleep"
             : IsMarching ? "marching"
             : IsCarrying ? "carrying"
@@ -816,7 +816,7 @@ static void SampleMarchHours(StringBuilder lines, Body body,
             body.State.ReserveLegsPct.Value, Watts[0],
             body.State.ReserveArmsPct.Value, Watts[1],
             body.State.ReserveBackPct.Value, Watts[2],
-            body.State.StrengthLevelLegsPct.Value, flags);
+            body.State.StrengthLevelLegsPct.Value, cappedGroupCount);
     }
 }
 

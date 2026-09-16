@@ -44,10 +44,11 @@ public sealed class SessionRecorder
             $"# Walk session — started {_started:yyyy-MM-dd HH:mm:ss}");
         _writer.WriteLine();
         _writer.WriteLine(
-            "| Time | Doing | km/h | m | m up | Surface | Grade% | " +
-            "Glycogen% | Ceiling% | EIMD% | " +
-            "Legs% | Legs load W/line | Arms% | Arms load W/line | " +
-            "Trunk% | Trunk load W/line | Strength% | Capped |");
+            "| Time | Doing | km/h | km along | height m | Terrain | Grade% | " +
+            "Glycogen% | Refill cap % | Muscle damage % | " +
+            "Legs tank % | Legs effort W | Legs limit W | Arms tank % | " +
+            "Arms effort W | Arms limit W | Back tank % | Back effort W | " +
+            "Back limit W | Strength % | Held back |");
         _writer.WriteLine(
             "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
         Opened = true;
@@ -67,11 +68,11 @@ public sealed class SessionRecorder
             $"{Fmt(readout.GlycogenPct, "0.0")} | {Fmt(readout.CeilingPct, "0.0")} | " +
             $"{Fmt(readout.EimdPct, "0.0")} | " +
             $"{Fmt(readout.LegsPct, "0.0")} | " +
-            $"{LoadCell(readout.LegsWatts, readout.LegsLineWatts)} | " +
+            $"{LoadCell(readout.LegsWatts, readout.LegsLimitWatts)} | " +
             $"{Fmt(readout.ArmsPct, "0.0")} | " +
-            $"{LoadCell(readout.ArmsWatts, readout.ArmsLineWatts)} | " +
-            $"{Fmt(readout.TrunkPct, "0.0")} | " +
-            $"{LoadCell(readout.TrunkWatts, readout.TrunkLineWatts)} | " +
+            $"{LoadCell(readout.ArmsWatts, readout.ArmsLimitWatts)} | " +
+            $"{Fmt(readout.BackPct, "0.0")} | " +
+            $"{LoadCell(readout.BackWatts, readout.BackLimitWatts)} | " +
             $"{Fmt(readout.LegsStrengthPct, "0.0")} | " +
             $"{(readout.CappedCount > 0 ? readout.CappedCount.ToString(CultureInfo.InvariantCulture) : "—")} |");
     }
@@ -94,10 +95,10 @@ public sealed class SessionRecorder
 
     /// <summary>A group's load as its watts against its own sustainable line,
     /// with the line marked when the group is drawing on its tank.</summary>
-    private static string LoadCell(double watts, double lineWatts)
+    private static string LoadCell(double watts, double limitWatts)
         => $"{watts.ToString("0", CultureInfo.InvariantCulture)}/" +
-           $"{lineWatts.ToString("0", CultureInfo.InvariantCulture)}" +
-           (watts > lineWatts ? "!" : "");
+           $"{limitWatts.ToString("0", CultureInfo.InvariantCulture)}" +
+           (watts > limitWatts ? "!" : "");
 
     /// <summary>Invariant-culture number formatting, the log's own terms.</summary>
     private static string Fmt(double value, string format)

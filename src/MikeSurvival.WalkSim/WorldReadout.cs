@@ -73,15 +73,15 @@ public sealed class WorldReadout
 
     public double LegsPct { get; private set; }
     public double LegsWatts { get; private set; }
-    public double LegsLineWatts { get; private set; }
+    public double LegsLimitWatts { get; private set; }
 
     public double ArmsPct { get; private set; }
     public double ArmsWatts { get; private set; }
-    public double ArmsLineWatts { get; private set; }
+    public double ArmsLimitWatts { get; private set; }
 
-    public double TrunkPct { get; private set; }
-    public double TrunkWatts { get; private set; }
-    public double TrunkLineWatts { get; private set; }
+    public double BackPct { get; private set; }
+    public double BackWatts { get; private set; }
+    public double BackLimitWatts { get; private set; }
 
     public double LegsStrengthPct { get; private set; }
 
@@ -137,13 +137,13 @@ public sealed class WorldReadout
             EimdPct = Body.EimdPct.Value,
             LegsPct = Body.ReserveLegsPct.Value,
             LegsWatts = Watts[0].Value,
-            LegsLineWatts = Energy.GroupLimitWatts[GroupKind.Legs].Value,
+            LegsLimitWatts = Energy.GroupLimitWatts[GroupKind.Legs].Value,
             ArmsPct = Body.ReserveArmsPct.Value,
             ArmsWatts = Watts[1].Value,
-            ArmsLineWatts = Energy.GroupLimitWatts[GroupKind.Arms].Value,
-            TrunkPct = Body.ReserveBackPct.Value,
-            TrunkWatts = Watts[2].Value,
-            TrunkLineWatts = Energy.GroupLimitWatts[GroupKind.Back].Value,
+            ArmsLimitWatts = Energy.GroupLimitWatts[GroupKind.Arms].Value,
+            BackPct = Body.ReserveBackPct.Value,
+            BackWatts = Watts[2].Value,
+            BackLimitWatts = Energy.GroupLimitWatts[GroupKind.Back].Value,
             LegsStrengthPct = Body.StrengthLevelLegsPct.Value,
             CappedCount = Capped,
             Carrying = HandCarryKg.Value > 1e-6,
