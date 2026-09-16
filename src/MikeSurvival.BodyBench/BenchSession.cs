@@ -665,7 +665,7 @@ public sealed class BenchSession
         }
         return Out.ToString();
     }
-
+    /// <summary>The carry could-query: the heaviest one-hand mass the body can still hold, in plain words.</summary>
     public string CanCarry()
     {
         LoadKg HeaviestKg = Body.HeaviestOneHandCarryKg;
@@ -675,7 +675,7 @@ public sealed class BenchSession
               $"they can hold about {Fmt(HeaviestKg.Value, "0")} kg."
             : $"you can still carry {Fmt(HeaviestKg.Value, "0")} kg in one hand.";
     }
-
+    /// <summary>The jump could-query: whether the legs' tank can pay for a jump and keep going, in plain words.</summary>
     public string CanJump()
     {
         if (Body.ExhaustedOf(GroupKind.Legs))
