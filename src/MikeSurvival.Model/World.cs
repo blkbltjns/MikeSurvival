@@ -9,11 +9,14 @@ namespace MikeSurvival.Model;
 ///
 /// Two clocks, deliberately: <see cref="HourOfDay"/> is the phase of the day
 /// (what the body's circadian term reads, and what a "wake at 06:00" means),
-/// and <see cref="ElapsedSeconds"/> is the monotonic time this world has The phase wraps at midnight; the elapsed total never does, because
-/// the world's step grid is hung on it — a wrap must not reset the grid.
+/// and <see cref="ElapsedSeconds"/> is the monotonic time this world has
+/// advanced. The phase wraps at midnight; the elapsed total never does,
+/// because the world's step grid is hung on it — a wrap must not reset the
+/// grid.
 ///
-/// <see cref="PendingSeconds"/> is world time that has arrived but is not yet a frame lands wherever it lands, and the world advances whole steps
-/// out of the pending time, so frames can never move the grid.
+/// <see cref="PendingSeconds"/> is world time that has arrived but is not yet
+/// advanced: a frame lands wherever it lands, and the world advances whole
+/// steps out of the pending time, so frames can never move the grid.
 /// </summary>
 public sealed class WorldState
 {
@@ -85,28 +88,6 @@ public sealed class WorldState
 public sealed record WorldEvent(WorldSeconds At, string What);
 
 /// <summary>
-/// The rates in effect for the piece now running: the pace the body
-/// credits, the effort it drains, each tank's drain rate, and the store's
-/// burn rate. Stored once, not recomputed per read.
-/// </summary>
-internal sealed class CurrentRates
-{
-    public SpeedMps CreditedPaceMps { get; init; } = SpeedMps.Zero;
-    public PowerW EffortWatts { get; init; } = PowerW.Zero;
-
-    /// <summary>Per group: the percent of its tank the surplus drains in one
-    /// world hour — zero where the share sits under the group's own line.</summary>
-    public PctPerHour[] DrainPctPerHour { get; init; }
-        = { PctPerHour.Zero, PctPerHour.Zero, PctPerHour.Zero };
-
-    /// <summary>The store's burn, in percent of store per world hour.</summary>
-    public PctPerHour StoreBurnPctPerHour { get; init; } = PctPerHour.Zero;
-
-    /// <summary>Whether the store already sits at the out-of-fuel floor.</summary>
-    public bool OutOfFuel { get; init; }
-}
-
-/// <summary>
 /// The world the survivor moves through: a route, a clock, the body, and
 /// what the survivor is doing.
 ///
@@ -122,15 +103,19 @@ internal sealed class CurrentRates
 ///
 /// Between advanced steps the world is read, not advanced:
 /// <see cref="PositionMeters"/> projects the pending time at the pace the
-/// last step was credited, clamped at the route and at the next event,
+/// last step was credited, held at the route and at the next event,
 /// while every body quantity stands at its last advanced value.
 /// </summary>
 public sealed class World
 {
-    /// <summary>The step the body is advanced in: one world-clock minute, the
-    /// harness timeline's own step and the smallest that keeps the fast
-    /// refill pool honest. Nothing advances a larger step into the body.</summary>
-    public static WorldSeconds StepLength => WorldSeconds.Seconds(60.0);
+    /// <summary>The step the body is advanced in. A world minute is the
+    /// harness timeline's own step, the smallest that keeps the fast refill
+    /// pool honest, and what every recorded scenario runs on; the walk
+    /// playground takes a finer step, because a step is also how long a
+    /// decision waits before the body acts on it, and a minute of standing
+    /// still after a key press is not a walk. Nothing advances a larger step
+    /// into the body.</summary>
+    public WorldSeconds StepLength { get; }
 
     private const int EventLogLimit = 400;
 
@@ -139,20 +124,49 @@ public sealed class World
     private readonly System.Collections.Generic.List<WorldEvent> _events = new();
     private Activity _current;
     private SpeedMps _creditedSpeed = SpeedMps.Zero;
-    private CurrentRates _rates = new();
+    private SpeedMps _ratePace = SpeedMps.Zero;
+    private PowerW _rateEffort = PowerW.Zero;
+    private bool _rateCarrying;
     private bool _wasOutOfFuel;
     private readonly bool[] _wasExhausted = new bool[3];
+    private bool _wasHypothermic;
+    private bool _wasOverheated;
+    private bool _wasDehydrated;
+    private bool _wasHyponatremic;
+    private bool _wasHypernatremic;
     private string _refusalReason = "";
     private int _stretchUnderfoot;
 
     public World(Route Route, BodyState BodyState, WorldState State, WorldClock Clock)
+        : this(Route, BodyState, State, Clock,
+            WorldSeconds.Seconds(60.0))
     {
+    }
+
+    /// <summary>A world stepping at the given length: the body is advanced in
+    /// whole steps of it out of the pending time.</summary>
+    public World(Route Route, BodyState BodyState, WorldState State,
+        WorldClock Clock, WorldSeconds StepLength)
+    {
+        if (StepLength <= WorldSeconds.Zero)
+            throw new System.ArgumentOutOfRangeException(nameof(StepLength),
+                "World step length must be strictly positive.");
         this.Route = Route;
         this.State = State;
         this.Clock = Clock;
+        this.StepLength = StepLength;
         _body = new Body(BodyState);
         _current = new Idling(LoadKg.Zero);
-        _stretchUnderfoot = Route.Locate(State.PositionMeters).StretchIndex;
+        _stretchUnderfoot = Route.Locate(State.PositionMeters, State.Direction).StretchIndex;
+        // Initialize threshold edge flags from restored BodyState to avoid duplicate events on load.
+        _wasOutOfFuel = BodyState.IsOutOfFuel;
+        foreach (MuscleGroup Group in BodyState.Groups)
+            _wasExhausted[(int)Group.Kind] = Group.Exhausted;
+        _wasHypothermic = BodyState.Thermal.CoreTempC <= ThermalState.MildHypothermiaC;
+        _wasOverheated = BodyState.Thermal.CoreTempC >= TempC.C(38.5);
+        _wasDehydrated = BodyState.Hydration.DehydrationPct >= Fraction.Of(3.0);
+        _wasHyponatremic = BodyState.Hydration.PlasmaSodiumMmolL <= ConcentrationMmolL.MmolL(132.0);
+        _wasHypernatremic = BodyState.Hydration.PlasmaSodiumMmolL >= ConcentrationMmolL.MmolL(150.0);
     }
 
     /// <summary>A world with its own fresh body, empty state and a clock at
@@ -163,7 +177,15 @@ public sealed class World
     {
     }
 
-    public Route Route { get; }
+    /// <summary>The same, stepping at the given length: the walk playground
+    /// wants a step short enough that a key press walks.</summary>
+    public World(Route Route, WorldSeconds StepLength)
+        : this(Route, new BodyState(), new WorldState(),
+            new WorldClock(HourOfDay.Hours(6.0)), StepLength)
+    {
+    }
+
+    public Route Route { get; private set; }
 
     public WorldState State { get; }
 
@@ -179,6 +201,19 @@ public sealed class World
     /// last step, in plain words — empty when nothing was refused. A
     /// refused act drains standing.</summary>
     public string RefusalReason => _refusalReason;
+
+    /// <summary>The world's food availability, handed to the body every
+    /// tick: full in a world that feeds its survivor ambiently, zero in
+    /// one where eating is an act and the stomach is the only supply.</summary>
+    public FoodFraction FoodFraction { get; set; } = FoodFraction.Full;
+
+    /// <summary>Whether hydration is maintained ambiently (true for legacy
+    /// scenarios) or strictly from drinking, food moisture, and metabolic
+    /// water (false for survival mode).</summary>
+    public bool AmbientHydration { get; set; } = true;
+
+    /// <summary>Current ambient thermal conditions surrounding the survivor.</summary>
+    public EnvironmentState Environment { get; set; } = EnvironmentState.TemperateDefault;
 
     /// <summary>What has happened, oldest first.</summary>
     public System.Collections.Generic.IReadOnlyList<WorldEvent> Events => _events;
@@ -208,6 +243,32 @@ public sealed class World
     /// queue instead.</summary>
     public void Enqueue(Activity Activity) => _queue.Enqueue(Activity);
 
+    /// <summary>Replaces the route underfoot without disturbing body state or
+    /// clocks, advancing pending time first and clamping position to the new
+    /// route.</summary>
+    public void ReplaceRoute(Route newRoute)
+    {
+        AdvancePendingTime();
+        Route = newRoute;
+        if (State.PositionMeters > Route.TotalMeters)
+            State.PositionMeters = Route.TotalMeters;
+        else if (State.PositionMeters < Meter.Zero)
+            State.PositionMeters = Meter.Zero;
+        _stretchUnderfoot = Route.Locate(State.PositionMeters, State.Direction).StretchIndex;
+        LoadKg Pack = _current is Locomotion Locomoting ? Locomoting.PackKg : LoadKg.Zero;
+        string Surf = Route.SurfaceAt(State.PositionMeters, State.Direction);
+        GradePct Grade = GradeUnderfoot();
+        _refusalReason = CurrentRefusalReason(Surf, Grade);
+        var (EstPace, EstEffort) =
+            !_current.Sleeping && (_current.Moves || _current.HandCarryKg > LoadKg.Zero)
+            && string.IsNullOrEmpty(_refusalReason)
+                ? _body.EstimateLocomotion(_current.AskedPaceMps, Grade, Pack,
+                    _current.HandCarryKg, Surf, AdvancedPhase)
+                : (SpeedMps.Zero, PowerW.Zero);
+        _creditedSpeed = EstPace;
+        RefreshRates(EstPace, EstEffort, !_current.Sleeping && _current.HandCarryKg > LoadKg.Zero);
+    }
+
     // --- time
 
     /// <summary>Hand the world the real seconds a frame took. The clock
@@ -227,6 +288,7 @@ public sealed class World
     /// only to land on an event.</summary>
     private void AdvanceStep()
     {
+        WorldSeconds MinStep = WorldSeconds.Seconds(1e-4);
         // A safety bound on the loop, not a count of anything: each pass
         // advances a step or stops, so a run cannot spin here.
         for (int Pass = 0; Pass < 100000; Pass++)
@@ -234,34 +296,47 @@ public sealed class World
             WorldSeconds ToEvent = TimeToNextEvent();
             if (ToEvent <= WorldSeconds.Zero)
             {
-                // The event is due at the advanced instant itself: settle it,
-                // and stop if settling changed nothing.
-                if (!LandOnEvent())
-                    break;
-                continue;
+                // The event is due at the advanced instant itself: settle it if
+                // the activity has ended; otherwise advance MinStep so threshold
+                // floating-point dust never stalls the world loop.
+                if (LandOnEvent())
+                    continue;
+                ToEvent = MinStep;
             }
 
             WorldSeconds ToGrid = TimeToNextStep();
             WorldSeconds Want = ToGrid < ToEvent ? ToGrid : ToEvent;
-            if (State.PendingSeconds < Want)
+            if (Want < MinStep)
+                Want = State.PendingSeconds < MinStep ? State.PendingSeconds : MinStep;
+            if (Want <= WorldSeconds.Zero || State.PendingSeconds < Want)
                 break;
 
             AdvanceStep(Want);
-            State.PendingSeconds -= Want;
             LandOnEvent();
         }
     }
 
-    /// <summary>Advance the pending time up to now, whatever it is: how player
-    /// intent lands at the frame's instant rather than at the next
-    /// step.</summary>
+    /// <summary>Advance the pending time up to now, splitting at any
+    /// intermediate event (stretch boundary or activity end) before stepping
+    /// the final sub-grid remainder so player intent lands accurately.</summary>
     private void AdvancePendingTime()
     {
-        if (State.PendingSeconds <= WorldSeconds.Zero)
-            return;
-        AdvanceStep(State.PendingSeconds);
-        State.PendingSeconds = WorldSeconds.Zero;
-        LandOnEvent();
+        WorldSeconds MinStep = WorldSeconds.Seconds(1e-4);
+        for (int Pass = 0; Pass < 1000 && State.PendingSeconds > WorldSeconds.Zero; Pass++)
+        {
+            WorldSeconds ToEvent = TimeToNextEvent();
+            if (ToEvent <= WorldSeconds.Zero)
+            {
+                if (LandOnEvent())
+                    continue;
+                ToEvent = MinStep;
+            }
+            WorldSeconds Want = ToEvent < State.PendingSeconds ? ToEvent : State.PendingSeconds;
+            if (Want <= WorldSeconds.Zero)
+                break;
+            AdvanceStep(Want);
+            LandOnEvent();
+        }
     }
 
     /// <summary>One step, advanced at whatever the current activity asks for on
@@ -269,11 +344,10 @@ public sealed class World
     /// decide the pace actually credited, and the position moves by it.</summary>
     private void AdvanceStep(WorldSeconds Step)
     {
-        WorldSeconds StepStart = State.ElapsedSeconds;
         WorldSeconds PendingAfter = State.PendingSeconds - Step;
         HourOfDay Phase = PhaseAt(PendingAfter);
         WorldHours Hours = Step.ToHours();
-        string Surface = Route.SurfaceAt(State.PositionMeters);
+        string Surface = Route.SurfaceAt(State.PositionMeters, State.Direction);
         GradePct Grade = Route.GradeFacing(State.PositionMeters, State.Direction);
 
         PerformResult Result = PerformAct(Surface, Phase, Grade, Hours);
@@ -291,37 +365,53 @@ public sealed class World
         _creditedSpeed = Snap.SpeedMps;
 
         // How far the step carried the survivor, in the direction of travel.
+        Meter OldPosition = State.PositionMeters;
         Meter Travel = Snap.SpeedMps * Step;
         Meter Moved = State.Direction < 0 ? -Travel
             : State.Direction > 0 ? Travel : Meter.Zero;
-        Meter Position = State.PositionMeters + Moved;
+        Meter Position = OldPosition + Moved;
         if (Position < Meter.Zero)
             Position = Meter.Zero;
         if (Position > Route.TotalMeters)
             Position = Route.TotalMeters;
         State.PositionMeters = Position;
-        State.OdometerMeters += Moved.Abs();
+        State.OdometerMeters += (Position - OldPosition).Abs();
         State.ElapsedSeconds += Step;
+        // Deduct Step from PendingSeconds BEFORE NoteThresholds so any thermal wake-interrupt
+        // inside NoteThresholds undilates ONLY the truly unexecuted post-wake pending seconds.
+        State.PendingSeconds = PendingAfter > WorldSeconds.Zero
+            ? PendingAfter : WorldSeconds.Zero;
         LastTick = Snap;
 
         // The next piece's rates, derived at this event from the state it
         // left behind.
         RefreshRates(Snap.SpeedMps, Snap.EffortWatts,
-            _current.HandCarryKg > LoadKg.Zero);
+            !_current.Sleeping && _current.HandCarryKg > LoadKg.Zero);
 
-        // A threshold that turned over during this step turned over at its
-        // opening instant: the body's gate runs first in the tick, so
-        // recording at the step's end would file the event up to a minute
-        // late.
-        NoteThresholds(StepStart);
+        // Threshold crossings land at the advanced step's end instant (matching
+        // TimeToNextEvent's exact step cut and wake-interrupt timestamps).
+        NoteThresholds(State.ElapsedSeconds);
 
-        (int Index, _) = Route.Locate(State.PositionMeters);
+        (int Index, _) = Route.Locate(State.PositionMeters, State.Direction);
         if (Index != _stretchUnderfoot)
         {
             _stretchUnderfoot = Index;
-            Stretch Now = Route.StretchAt(State.PositionMeters);
+            Stretch Now = Route.StretchAt(State.PositionMeters, State.Direction);
+            GradePct Facing = State.Direction != 0
+                ? Route.GradeFacing(State.PositionMeters, State.Direction)
+                : Now.GradePct;
             Record($"the ground becomes {Now.SurfaceName} at " +
-                $"{Now.GradePct.Percent():+0.#;-0.#;0}%");
+                $"{Facing.Percent():+0.#;-0.#;0}%");
+            // Re-derive refusal, capped speed, and effort for the new stretch via the body's
+            // own cap solver so exhausted/refused survivors never rubber-band forward.
+            LoadKg Pack = _current is Locomotion Loc ? Loc.PackKg : LoadKg.Zero;
+            _refusalReason = CurrentRefusalReason(Now.SurfaceName, Facing);
+            var (CappedPace, CappedEffort) = _current.Moves && string.IsNullOrEmpty(_refusalReason)
+                ? _body.EstimateLocomotion(_current.AskedPaceMps, Facing, Pack,
+                    _current.HandCarryKg, Now.SurfaceName, Phase)
+                : (SpeedMps.Zero, PowerW.Zero);
+            _creditedSpeed = CappedPace;
+            RefreshRates(CappedPace, CappedEffort, !_current.Sleeping && _current.HandCarryKg > LoadKg.Zero);
         }
     }
 
@@ -332,25 +422,31 @@ public sealed class World
         WorldHours Hours)
     {
         SimContext Ctx = Context(Surface, Phase);
-        bool Carrying = _current.HandCarryKg > LoadKg.Zero;
-        bool Moving = _current.Moves && _current.AskedPaceMps > SpeedMps.Zero;
+        bool Carrying = !_current.Sleeping && _current.HandCarryKg > LoadKg.Zero;
+        bool Moving = !_current.Sleeping && _current.Moves && _current.AskedPaceMps > SpeedMps.Zero;
+        LoadKg PackKg = _current is Locomotion Locomoting
+            ? Locomoting.PackKg : LoadKg.Zero;
         if (Moving)
             return Carrying
                 ? _body.Perform(new HandCarry(_current.AskedPaceMps, Grade,
-                    _current.HandCarryKg), Ctx, Hours)
-                : _body.Perform(new Walk(_current.AskedPaceMps, Grade, LoadKg.Zero),
-                    Ctx, Hours);
+                    _current.HandCarryKg, PackKg), Ctx, Hours)
+                : PackKg >= Energy.LoadedMarchThresholdKg
+                    ? _body.Perform(new March(_current.AskedPaceMps, Grade, PackKg),
+                        Ctx, Hours)
+                    : _body.Perform(new Walk(_current.AskedPaceMps, Grade, PackKg),
+                        Ctx, Hours);
         return Carrying
-            ? _body.Perform(new HandCarry(SpeedMps.Zero, Grade, _current.HandCarryKg),
+            ? _body.Perform(new HandCarry(SpeedMps.Zero, Grade, _current.HandCarryKg, PackKg),
                 Ctx, Hours)
             : _body.Perform(new Stand(), Ctx, Hours);
     }
 
     private SimContext Context(string Surface, HourOfDay Phase) => new()
     {
-        // Food availability is the intake system's to supply; the world
-        // feeds the body fully.
-        FoodFraction = FoodFraction.Full,
+        // Food and water availability are the world's own choice.
+        FoodFraction = FoodFraction,
+        AmbientHydration = AmbientHydration,
+        Environment = Environment,
         SurfaceName = Surface,
         Sleeping = _current.Sleeping,
         HourOfDay = Phase,
@@ -364,10 +460,25 @@ public sealed class World
     private WorldSeconds TimeToNextEvent()
     {
         WorldSeconds Smallest = WorldSeconds.Seconds(double.PositiveInfinity);
-        if (_current.Moves && _creditedSpeed > SpeedMps.Zero)
+        SpeedMps EdgeSpeed = _creditedSpeed > _ratePace ? _creditedSpeed : _ratePace;
+        // If previously refused for force, check whether recovery cleared the refusal
+        // before predicting stretch edges — avoiding both spin-loop stalls while refused
+        // and stretch-boundary overshoots on the first recovered step.
+        if (EdgeSpeed <= SpeedMps.Zero && _current.Moves && !string.IsNullOrEmpty(_refusalReason))
+        {
+            string Surf = Route.SurfaceAt(State.PositionMeters, State.Direction);
+            GradePct Grade = GradeUnderfoot();
+            if (string.IsNullOrEmpty(CurrentRefusalReason(Surf, Grade)))
+            {
+                LoadKg Pack = _current is Locomotion Loc ? Loc.PackKg : LoadKg.Zero;
+                EdgeSpeed = _body.EstimateLocomotion(_current.AskedPaceMps, Grade, Pack,
+                    _current.HandCarryKg, Surf, AdvancedPhase).CappedPaceMps;
+            }
+        }
+        if (_current.Moves && State.Direction != 0 && EdgeSpeed > SpeedMps.Zero)
         {
             WorldSeconds ToEdge = Route.DistanceToStretchEdge(
-                State.PositionMeters, State.Direction) / _creditedSpeed;
+                State.PositionMeters, State.Direction) / EdgeSpeed;
             Smallest = ToEdge;
         }
         if (_current.EndsAt is { } EndsAt)
@@ -376,32 +487,29 @@ public sealed class World
             Smallest = WorldSeconds.Min(Smallest, ToEnd);
         }
 
-        // The body's own thresholds: inside a piece every rate holds
-        // still, so each crossing is one division, and the step is cut
-        // there so the rates re-derive at the instant the body's own
-        // bookkeeping turns over.
-        BodyState Body = _body.State;
-        if (!_rates.OutOfFuel && _rates.StoreBurnPctPerHour > PctPerHour.Zero)
-        {
-            GlycogenPct Gap = Body.GlycogenStorePct - Energy.OutOfFuelFloorPct;
-            if (Gap > GlycogenPct.Zero)
-            {
-                WorldHours ToFloor = Gap / _rates.StoreBurnPctPerHour;
-                Smallest = WorldSeconds.Min(Smallest, ToFloor.ToWorldSeconds());
-            }
-        }
-        foreach (MuscleGroup Group in Body.Groups)
-        {
-            PctPerHour Rate = _rates.DrainPctPerHour[(int)Group.Kind];
-            if (Rate <= PctPerHour.Zero || Group.Exhausted)
-                continue;
-            ReserveTankPct Gap = Group.ReservePct - Energy.ExhaustionEntryPct;
-            if (Gap <= ReserveTankPct.Zero)
-                continue;
-            WorldHours ToLine = Gap / Rate;
-            Smallest = WorldSeconds.Min(Smallest, ToLine.ToWorldSeconds());
-        }
-        return Smallest;
+        // Ask the body for its next internal threshold at the settled phase
+        // (independent of pending frame time) instead of duplicating organ
+        // rate math inside World.
+        WorldSeconds ToBody = _body.NextThresholdInSeconds(
+            _ratePace, _rateEffort, _rateCarrying, AdvancedPhase, _current.HandCarryKg);
+        return WorldSeconds.Min(Smallest, ToBody);
+    }
+
+    private string CurrentRefusalReason(string Surface, GradePct Grade)
+    {
+        if (_current.Sleeping) return "";
+        bool Carrying = _current.HandCarryKg > LoadKg.Zero;
+        bool Moving = _current.Moves && _current.AskedPaceMps > SpeedMps.Zero;
+        LoadKg PackKg = _current is Locomotion Locomoting ? Locomoting.PackKg : LoadKg.Zero;
+        if (Moving)
+            return Carrying
+                ? _body.RefusalReason(new HandCarry(_current.AskedPaceMps, Grade, _current.HandCarryKg, PackKg))
+                : PackKg >= Energy.LoadedMarchThresholdKg
+                    ? _body.RefusalReason(new March(_current.AskedPaceMps, Grade, PackKg))
+                    : _body.RefusalReason(new Walk(_current.AskedPaceMps, Grade, PackKg));
+        return Carrying
+            ? _body.RefusalReason(new HandCarry(SpeedMps.Zero, Grade, _current.HandCarryKg, PackKg))
+            : "";
     }
 
     /// <summary>Records the body's thresholds turning over — the store
@@ -411,7 +519,7 @@ public sealed class World
     private void NoteThresholds(WorldSeconds At)
     {
         BodyState Body = _body.State;
-        bool OutOfFuel = Body.Glycogen.OutOfFuel;
+        bool OutOfFuel = Body.IsOutOfFuel;
         if (OutOfFuel && !_wasOutOfFuel)
             Record("the fuel store runs out — the pace drops to a slow walk",
                 At);
@@ -422,11 +530,56 @@ public sealed class World
             string Part = Group.Kind.ToString().ToLowerInvariant();
             if (Group.Exhausted && !_wasExhausted[Index])
                 Record($"the {Part} tank reaches the empty mark — " +
-                    "the pace is held from here", At);
+                    "the pace is held to what the tank supports", At);
             else if (!Group.Exhausted && _wasExhausted[Index])
-                Record($"the {Part} tank recovers past the release mark — " +
-                    "the held pace lifts", At);
+                Record($"the {Part} tank climbs off the empty mark — " +
+                    "the pace lifts", At);
             _wasExhausted[Index] = Group.Exhausted;
+        }
+
+        bool Hypo = Body.Thermal.CoreTempC <= ThermalState.MildHypothermiaC;
+        if (Hypo && !_wasHypothermic)
+            Record("core temperature drops below 35.0 °C — hypothermia setting in", At);
+        _wasHypothermic = Hypo;
+
+        bool Hot = Body.Thermal.CoreTempC >= TempC.C(38.5);
+        if (Hot && !_wasOverheated)
+            Record("core temperature climbs past 38.5 °C — overheating", At);
+        _wasOverheated = Hot;
+
+        bool Dehy = Body.Hydration.DehydrationPct >= Fraction.Of(3.0);
+        if (Dehy && !_wasDehydrated)
+            Record("fluid deficit reaches 3% of body weight — dehydrated", At);
+        _wasDehydrated = Dehy;
+
+        bool LowNa = Body.Hydration.PlasmaSodiumMmolL <= ConcentrationMmolL.MmolL(132.0);
+        if (LowNa && !_wasHyponatremic)
+            Record("blood sodium drops below 132 mmol/L — low-salt imbalance", At);
+        _wasHyponatremic = LowNa;
+
+        bool HighNa = Body.Hydration.PlasmaSodiumMmolL >= ConcentrationMmolL.MmolL(150.0);
+        if (HighNa && !_wasHypernatremic)
+            Record("blood sodium climbs past 150 mmol/L — high-salt strain", At);
+        _wasHypernatremic = HighNa;
+
+        // Wake-interrupt rule: dangerous cold, vigorous shivering, or heat wakes a sleeping survivor.
+        if (_current.Sleeping)
+        {
+            if (Body.Thermal.LastShiveringWatts >= PowerW.W(Fraction.Of(80.0)))
+            {
+                Record("woke up shivering hard from the cold", State.ElapsedSeconds);
+                Open(new Idling(_current.HandCarryKg));
+            }
+            else if (Body.Thermal.CoreTempC <= ThermalState.WakeColdInterruptC)
+            {
+                Record("woke up dangerously cold", State.ElapsedSeconds);
+                Open(new Idling(_current.HandCarryKg));
+            }
+            else if (Body.Thermal.CoreTempC >= ThermalState.WakeHeatInterruptC)
+            {
+                Record("woke up overheated and drenched in sweat", State.ElapsedSeconds);
+                Open(new Idling(_current.HandCarryKg));
+            }
         }
     }
 
@@ -454,57 +607,51 @@ public sealed class World
     /// exactly.</summary>
     private void Open(Activity Activity)
     {
+        bool WasSleeping = _current.Sleeping;
         _current = Activity;
         _current.Open(this);
-        RefreshRates(Activity.AskedPaceMps,
-            EffortFor(Activity.AskedPaceMps),
-            Activity.HandCarryKg > LoadKg.Zero);
+        // Re-scale any leftover unexecuted pending time when sleep dilation flips mid-Advance.
+        if (WasSleeping && !_current.Sleeping && State.PendingSeconds > WorldSeconds.Zero)
+        {
+            WorldSeconds Undilated = WorldSeconds.Seconds(
+                State.PendingSeconds.Seconds() / Fraction.Of(WorldClock.FactorSleepDilation));
+            WorldSeconds Excess = State.PendingSeconds - Undilated;
+            Clock.HourOfDay = Clock.HourOfDay.HoursLater(-Excess.ToHours());
+            State.HourOfDay = Clock.HourOfDay;
+            State.PendingSeconds = Undilated;
+        }
+        else if (!WasSleeping && _current.Sleeping && State.PendingSeconds > WorldSeconds.Zero)
+        {
+            WorldSeconds Dilated = WorldSeconds.Seconds(
+                State.PendingSeconds.Seconds() * Fraction.Of(WorldClock.FactorSleepDilation));
+            WorldSeconds Added = Dilated - State.PendingSeconds;
+            Clock.HourOfDay = Clock.HourOfDay.HoursLater(Added.ToHours());
+            State.HourOfDay = Clock.HourOfDay;
+            State.PendingSeconds = Dilated;
+        }
+        _creditedSpeed = SpeedMps.Zero;
+        _stretchUnderfoot = Route.Locate(State.PositionMeters, State.Direction).StretchIndex;
+        LoadKg Pack = Activity is Locomotion Locomoting ? Locomoting.PackKg : LoadKg.Zero;
+        string OpenSurf = Route.SurfaceAt(State.PositionMeters, State.Direction);
+        GradePct OpenGrade = GradeUnderfoot();
+        _refusalReason = CurrentRefusalReason(OpenSurf, OpenGrade);
+        (SpeedMps OpenPace, PowerW OpenEffort) =
+            Activity.Sleeping || (!Activity.Moves && Activity.HandCarryKg <= LoadKg.Zero)
+            || !string.IsNullOrEmpty(_refusalReason)
+                ? (SpeedMps.Zero, PowerW.Zero)
+                : _body.EstimateLocomotion(Activity.AskedPaceMps, OpenGrade, Pack,
+                    Activity.HandCarryKg, OpenSurf, AdvancedPhase);
+        RefreshRates(OpenPace, OpenEffort, !Activity.Sleeping && Activity.HandCarryKg > LoadKg.Zero);
         Record($"begins: {_current.Describe()}");
     }
 
-    /// <summary>Derives the piece's rates from the state as it stands and
-    /// the pace and effort in force, and holds them.</summary>
+    /// <summary>Records the pace, effort, and carry state for the current piece
+    /// so the body can answer its own next-threshold query.</summary>
     private void RefreshRates(SpeedMps PaceMps, PowerW EffortWatts, bool Carrying)
     {
-        BodyState State = _body.State;
-        bool OutOfFuel = State.Glycogen.OutOfFuel;
-        ActClass Class = Carrying && PaceMps > SpeedMps.Zero
-            ? ActClass.HandCarry : ActClass.Locomotion;
-        PowerW[] Watts = BodyState.SplitWatts(EffortWatts, Class);
-        var Drain = new PctPerHour[3];
-        foreach (MuscleGroup Group in State.Groups)
-        {
-            PowerW Line = State.GroupLimitWattsNow(Group.Kind, Clock.HourOfDay);
-            PowerW Surplus = OutOfFuel ? PowerW.Zero : Watts[(int)Group.Kind] - Line;
-            Drain[(int)Group.Kind] = Surplus > PowerW.Zero
-                ? Group.ReserveDrainPerHour(Surplus)
-                : PctPerHour.Zero;
-        }
-        _rates = new CurrentRates
-        {
-            CreditedPaceMps = PaceMps,
-            EffortWatts = EffortWatts,
-            DrainPctPerHour = Drain,
-            StoreBurnPctPerHour = PaceMps > SpeedMps.Zero
-                ? State.Glycogen.BurnPerHour(EffortWatts) : PctPerHour.Zero,
-            OutOfFuel = OutOfFuel,
-        };
-    }
-
-    /// <summary>The effort an act asks for at a pace, before any cap: the
-    /// same locomotion law the tick drains, on the surface underfoot, so an
-    /// event solved at an activity's open agrees with the step that
-    /// follows. Past the first step the snapshot's own effort is used
-    /// instead, exactly.</summary>
-    private PowerW EffortFor(SpeedMps PaceMps)
-    {
-        (TerrainMultiplier TerrainFrac, SpeedMps _) =
-            Energy.Surfaces.TryGetValue(
-                Route.SurfaceAt(State.PositionMeters), out var Surface)
-                ? Surface : (TerrainMultiplier.Fraction(Fraction.One), SpeedMps.Zero);
-        PowerW Effort = Gait.CostWatts(Energy.MassKg, LoadKg.Zero,
-            PaceMps, GradeUnderfoot(), Fraction.One, _body.State.EimdPct, TerrainFrac);
-        return Effort < Energy.RestWatts ? Energy.RestWatts : Effort;
+        _ratePace = PaceMps;
+        _rateEffort = EffortWatts;
+        _rateCarrying = Carrying;
     }
 
     /// <summary>The grade underfoot at the advanced position, facing the way
@@ -525,7 +672,7 @@ public sealed class World
     // --- reads
 
     /// <summary>Where the survivor is now: the advanced position projected
-    /// through the pending time at the credited pace, clamped at the route
+    /// through the pending time at the credited pace, held at the route
     /// and at the next event. A read never advances anything.</summary>
     public Meter PositionMeters
     {
@@ -555,7 +702,7 @@ public sealed class World
 
     /// <summary>The surface under the advanced position — the ground the body
     /// is being drained on.</summary>
-    public string SurfaceName => Route.SurfaceAt(State.PositionMeters);
+    public string SurfaceName => Route.SurfaceAt(State.PositionMeters, State.Direction);
 
     /// <summary>How much route is left in the direction of travel.</summary>
     public Meter DistanceToRouteEndMeters => State.Direction < 0

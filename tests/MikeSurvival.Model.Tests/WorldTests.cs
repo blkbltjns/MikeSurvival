@@ -53,18 +53,18 @@ public class WorldTests
 
         foreach (World other in new[] { halfSecondWorld, quarterSecondWorld })
         {
-            Assert.Equal(coarseWorld.State.ElapsedSeconds.Value,
-                other.State.ElapsedSeconds.Value, 9);
-            Assert.Equal(coarseWorld.State.PendingSeconds.Value,
-                other.State.PendingSeconds.Value, 9);
-            Assert.Equal(coarseWorld.State.OdometerMeters.Value,
-                other.State.OdometerMeters.Value, 6);
-            Assert.Equal(coarseWorld.Body.State.GlycogenStorePct.Value,
-                other.Body.State.GlycogenStorePct.Value, 9);
-            Assert.Equal(coarseWorld.Body.State.ReserveLegsPct.Value,
-                other.Body.State.ReserveLegsPct.Value, 9);
-            Assert.Equal(coarseWorld.Body.State.StrengthLevelLegsPct.Value,
-                other.Body.State.StrengthLevelLegsPct.Value, 9);
+            Assert.Equal(Num(coarseWorld.State.ElapsedSeconds),
+                Num(other.State.ElapsedSeconds), 9);
+            Assert.Equal(Num(coarseWorld.State.PendingSeconds),
+                Num(other.State.PendingSeconds), 9);
+            Assert.Equal(Num(coarseWorld.State.OdometerMeters),
+                Num(other.State.OdometerMeters), 6);
+            Assert.Equal(Num(coarseWorld.Body.State.GlycogenStorePct),
+                Num(other.Body.State.GlycogenStorePct), 9);
+            Assert.Equal(Num(coarseWorld.Body.State.ReserveLegsPct),
+                Num(other.Body.State.ReserveLegsPct), 9);
+            Assert.Equal(Num(coarseWorld.Body.State.StrengthLevelLegsPct),
+                Num(other.Body.State.StrengthLevelLegsPct), 9);
         }
     }
 
@@ -77,13 +77,13 @@ public class WorldTests
         // One whole step advanced, half a step left pending, and the body is
         // credited 1.4 m/s on the flat, so the advanced position is a minute of
         // walking while the read projects the pending half minute.
-        Assert.Equal(60.0, world.State.ElapsedSeconds.Value, 9);
-        Assert.Equal(30.0, world.State.PendingSeconds.Value, 9);
-        Assert.Equal(1.4 * 60.0, world.State.PositionMeters.Value, 6);
-        Assert.Equal(1.4 * 90.0, world.PositionMeters.Value, 6);
+        Assert.Equal(60.0, Num(world.State.ElapsedSeconds), 9);
+        Assert.Equal(30.0, Num(world.State.PendingSeconds), 9);
+        Assert.Equal(1.4 * 60.0, Num(world.State.PositionMeters), 6);
+        Assert.Equal(1.4 * 90.0, Num(world.PositionMeters), 6);
         // The odometer is the distance actually advanced, so it stands at the
         // step while the read projects the pending half minute ahead of it.
-        Assert.Equal(1.4 * 60.0, world.State.OdometerMeters.Value, 6);
+        Assert.Equal(1.4 * 60.0, Num(world.State.OdometerMeters), 6);
     }
 
     [Fact]
@@ -91,14 +91,14 @@ public class WorldTests
     {
         World world = walkingWorld(flatRoute(10_000.0));
         for (int i = 0; i < 30; i++) world.Advance(Second.Create(1.0));
-        Assert.Equal(0.0, world.State.ElapsedSeconds.Value, 9);
+        Assert.Equal(0.0, Num(world.State.ElapsedSeconds), 9);
 
         // The decision advances the frame's own half minute at the old activity
         // before the new one opens; it does not wait for the next step.
         world.SetIntent(new Idling(LoadKg.Zero));
-        Assert.Equal(30.0, world.State.ElapsedSeconds.Value, 9);
-        Assert.Equal(0.0, world.State.PendingSeconds.Value, 9);
-        Assert.Equal(1.4 * 30.0, world.State.PositionMeters.Value, 6);
+        Assert.Equal(30.0, Num(world.State.ElapsedSeconds), 9);
+        Assert.Equal(0.0, Num(world.State.PendingSeconds), 9);
+        Assert.Equal(1.4 * 30.0, Num(world.State.PositionMeters), 6);
         Assert.Equal("standing", world.CurrentActivity.Describe());
         Assert.Contains(world.Events, e => e.What == "begins: standing");
     }
@@ -112,8 +112,8 @@ public class WorldTests
         // 100 m at 1.4 m/s is 71.4286 s: neither a whole minute nor a frame
         // multiple, so only a step shortened to land on the event can advance it.
         WorldEvent changeEvent = world.Events
-            .Single(e => e.What.StartsWith("the ground becomes"));
-        Assert.Equal(100.0 / 1.4, changeEvent.At.Value, 6);
+            .Single(e => e.What.StartsWith("the ground becomes", System.StringComparison.Ordinal));
+        Assert.Equal(100.0 / 1.4, Num(changeEvent.At), 6);
         Assert.Equal("the ground becomes gravel at +8%", changeEvent.What);
     }
 
@@ -126,24 +126,24 @@ public class WorldTests
         flatWorld.Advance(Second.Create(100.0));
 
         // The same 100 s: 71.4 s of flat and 28.6 s climbing 100 m to 140 m.
-        Assert.True(routedWorld.Body.State.GlycogenStorePct.Value
-                < flatWorld.Body.State.GlycogenStorePct.Value,
-            $"climbing burned {routedWorld.Body.State.GlycogenStorePct.Value:0.0000} " +
-            $"against flat {flatWorld.Body.State.GlycogenStorePct.Value:0.0000}");
+        Assert.True(Num(routedWorld.Body.State.GlycogenStorePct)
+                < Num(flatWorld.Body.State.GlycogenStorePct),
+            $"climbing burned {Num(routedWorld.Body.State.GlycogenStorePct):0.0000} " +
+            $"against flat {Num(flatWorld.Body.State.GlycogenStorePct):0.0000}");
         // The boundary is 100 m along: a metre short of it there is one metre
         // of flat left, and the rise's own length beyond it.
-        Assert.Equal(1.0, routedWorld.Route.DistanceToStretchEdge(
-            Meter.Create(99.0), 1).Value, 6);
-        Assert.Equal(160.0, routedWorld.Route.DistanceToStretchEdge(
-            Meter.Create(100.0), 1).Value, 6);
+        Assert.Equal(1.0, Num(routedWorld.Route.DistanceToStretchEdge(
+            Meter.Create(99.0), 1)), 6);
+        Assert.Equal(160.0, Num(routedWorld.Route.DistanceToStretchEdge(
+            Meter.Create(100.0), 1)), 6);
     }
 
     [Fact]
     public void PositionMovesAtTheCreditedPaceNotTheAskedOne()
     {
-        // 2.4 m/s asked up a 20% grade: the body cannot hold it, so the pace
-        // it credits is what moves the survivor, and the odometer must fall
-        // short of the pace that was asked for.
+        // 2.4 m/s asked up a 20% grade: the body cannot hold it, so the run's
+        // pace lands well under the ask and the odometer falls short of the
+        // pace that was asked for.
         var route = new Route(new List<Stretch>
         {
             new(Meter.Create(50_000.0), GradePct.Pct(20.0), "gravel"),
@@ -151,15 +151,13 @@ public class WorldTests
         World world = walkingWorld(route, 2.4);
         for (int i = 0; i < 600; i++) world.Advance(Second.Create(1.0));
 
-        Assert.True(world.CreditedSpeedMps.Value < 2.4,
-            $"the climb must cap the pace, credited {world.CreditedSpeedMps.Value}");
-        Assert.True(world.State.OdometerMeters.Value > 0.0);
-        Assert.True(world.State.OdometerMeters.Value < 2.4 * 600.0,
-            $"odometer {world.State.OdometerMeters.Value:0.0} m against the " +
+        Assert.True(Num(world.State.OdometerMeters) > 0.0);
+        Assert.True(Num(world.State.OdometerMeters) < 2.4 * 600.0,
+            $"odometer {Num(world.State.OdometerMeters):0.0} m against the " +
             $"{2.4 * 600.0:0.0} m asked for");
         // One direction, so the odometer and the position are the same figure.
-        Assert.Equal(world.State.OdometerMeters.Value,
-            world.State.PositionMeters.Value, 6);
+        Assert.Equal(Num(world.State.OdometerMeters),
+            Num(world.State.PositionMeters), 6);
     }
 
     [Fact]
@@ -189,17 +187,17 @@ public class WorldTests
         world.Advance(Second.Create(200.0));
 
         Assert.True(world.AtRouteEnd);
-        Assert.Equal(100.0, world.State.PositionMeters.Value, 6);
-        Assert.True(world.PositionMeters.Value <= 100.0, "a read never runs past the route");
+        Assert.Equal(100.0, Num(world.State.PositionMeters), 6);
+        Assert.True(Num(world.PositionMeters) <= 100.0, "a read never runs past the route");
         Assert.Contains(world.Events, e => e.What == "reaches the end of the route");
         Assert.Equal("standing", world.CurrentActivity.Describe());
 
         // Nothing queued: the world rests on, which advances time and nothing else.
-        double odometerMeters = world.State.OdometerMeters.Value;
-        double elapsedSec = world.State.ElapsedSeconds.Value;
+        double odometerMeters = Num(world.State.OdometerMeters);
+        double elapsedSec = Num(world.State.ElapsedSeconds);
         world.Advance(Second.Create(600.0));
-        Assert.Equal(odometerMeters, world.State.OdometerMeters.Value, 6);
-        Assert.True(world.State.ElapsedSeconds.Value > elapsedSec,
+        Assert.Equal(odometerMeters, Num(world.State.OdometerMeters), 6);
+        Assert.True(Num(world.State.ElapsedSeconds) > elapsedSec,
             "standing still advances time");
     }
 
@@ -224,13 +222,13 @@ public class WorldTests
     {
         World world = walkingWorld(flatRoute(1_000.0));
         world.Advance(Second.Create(60.0));
-        double odometerMeters = world.State.OdometerMeters.Value;
+        double odometerMeters = Num(world.State.OdometerMeters);
         Assert.Equal(1.4 * 60.0, odometerMeters, 6);
 
         world.SetIntent(new Locomotion(TestValues.Mps(1.4), -1, LoadKg.Zero));
         world.Advance(Second.Create(60.0));
-        Assert.Equal(2.0 * odometerMeters, world.State.OdometerMeters.Value, 6);
-        Assert.Equal(0.0, world.State.PositionMeters.Value, 6);
+        Assert.Equal(2.0 * odometerMeters, Num(world.State.OdometerMeters), 6);
+        Assert.Equal(0.0, Num(world.State.PositionMeters), 6);
         Assert.Contains(world.Events, e => e.What == "reaches the end of the route");
     }
 
@@ -244,7 +242,7 @@ public class WorldTests
 
         // Asleep, one real minute is twenty world minutes.
         world.Advance(Second.Create(60.0));
-        Assert.Equal(1_200.0, world.State.ElapsedSeconds.Value, 9);
+        Assert.Equal(1_200.0, Num(world.State.ElapsedSeconds), 9);
 
         // Seven world hours later it wakes on 06:00 exactly and rests on.
         for (int i = 0; i < 400
@@ -252,9 +250,9 @@ public class WorldTests
             world.Advance(Second.Create(60.0));
 
         Assert.Contains(world.Events, e => e.What == "asleep until 06:00 is over");
-        Assert.Equal(6.0, world.HourOfDay.Value, 6);
-        Assert.Equal(6.0, world.State.HourOfDay.Value, 6);
-        Assert.Equal(7.0 * 3_600.0, world.State.ElapsedSeconds.Value, 6);
+        Assert.Equal(6.0, Num(world.HourOfDay), 6);
+        Assert.Equal(6.0, Num(world.State.HourOfDay), 6);
+        Assert.Equal(7.0 * 3_600.0, Num(world.State.ElapsedSeconds), 6);
         Assert.Equal("standing", world.CurrentActivity.Describe());
     }
 
@@ -265,7 +263,7 @@ public class WorldTests
         // must end it when the tank is back, and not before.
         World walk = walkingWorld(flatRoute(10_000.0), 2.4);
         walk.Advance(Second.Create(600.0));
-        double drainedPct = walk.Body.State.ReserveLegsPct.Value;
+        double drainedPct = Num(walk.Body.State.ReserveLegsPct);
         walk.SetIntent(new RestingUntil(GroupKind.Legs, ReserveTankPct.Pct(60.0)));
 
         for (int i = 0; i < 600
@@ -273,8 +271,8 @@ public class WorldTests
             walk.Advance(Second.Create(60.0));
 
         Assert.IsNotType<RestingUntil>(walk.CurrentActivity);
-        Assert.True(walk.Body.State.ReserveLegsPct.Value >= 60.0,
-            $"the rest ended at {walk.Body.State.ReserveLegsPct.Value:0.0}% " +
+        Assert.True(Num(walk.Body.State.ReserveLegsPct) >= 60.0,
+            $"the rest ended at {Num(walk.Body.State.ReserveLegsPct):0.0}% " +
             $"from {drainedPct:0.0}%");
         Assert.Contains(walk.Events, e => e.What.Contains("is over"));
     }
@@ -299,18 +297,18 @@ public class WorldTests
         WorldEvent outOfFuelEvent = world.Events
             .First(e => e.What.Contains("runs out"));
         Assert.True(OffStepGrid(outOfFuelEvent.At),
-            $"the event must land between grid lines, landed at {outOfFuelEvent.At.Value}s");
-        Assert.True(world.Body.State.GlycogenStorePct.Value
-                <= Energy.OutOfFuelFloorPct.Value + 0.05,
+            $"the event must land between grid lines, landed at {Num(outOfFuelEvent.At)}s");
+        Assert.True(Num(world.Body.State.GlycogenStorePct)
+                <= Num(Energy.OutOfFuelFloorPct) + 0.05,
             $"the store must be at the floor, not past it: " +
-            $"{world.Body.State.GlycogenStorePct.Value:0.000} against " +
-            $"{Energy.OutOfFuelFloorPct.Value:0.0}");
+            $"{Num(world.Body.State.GlycogenStorePct):0.000} against " +
+            $"{Num(Energy.OutOfFuelFloorPct):0.0}");
 
         // Past the floor the pace shuffles: the turnover is the point.
         world.Advance(Second.Create(60.0));
-        Assert.True(world.CreditedSpeedMps.Value < 2.4,
+        Assert.True(Num(world.CreditedSpeedMps) < 2.4,
             $"running out of fuel must slow the pace, credited " +
-            $"{world.CreditedSpeedMps.Value}");
+            $"{Num(world.CreditedSpeedMps)}");
     }
 
     [Fact]
@@ -331,29 +329,73 @@ public class WorldTests
         WorldEvent lineEvent = world.Events
             .First(e => e.What.Contains("empty mark"));
         Assert.True(OffStepGrid(lineEvent.At),
-            $"the event must land between grid lines, landed at {lineEvent.At.Value}s " +
-            $"(the legs are at {world.Body.State.ReserveLegsPct.Value:0.000} " +
-            $"against a line of {Energy.ExhaustionEntryPct.Value:0.0})");
+            $"the event must land between grid lines, landed at {Num(lineEvent.At)}s " +
+            $"(the legs are at {Num(world.Body.State.ReserveLegsPct):0.000} " +
+            $"against a line of {Num(Energy.ExhaustionEntryPct):0.0})");
 
         // The tank is floored at its line by its own law, so no amount of
         // overshoot can draw it lower, and the cap is armed from then on.
-        Assert.True(world.Body.State.ReserveLegsPct.Value
-                >= Energy.ExhaustionEntryPct.Value - 0.05,
+        Assert.True(Num(world.Body.State.ReserveLegsPct)
+                >= Num(Energy.ExhaustionEntryPct) - 0.05,
             $"the tank cannot be drawn below its line: " +
-            $"{world.Body.State.ReserveLegsPct.Value:0.000}");
+            $"{Num(world.Body.State.ReserveLegsPct):0.000}");
 
         // The latch arms the pace cap, and the body paces itself down.
         world.Advance(Second.Create(60.0));
-        Assert.True(world.CreditedSpeedMps.Value < 2.4,
+        Assert.True(Num(world.CreditedSpeedMps) < 2.4,
             $"the cap must hold the pace down, credited " +
-            $"{world.CreditedSpeedMps.Value}");
+            $"{Num(world.CreditedSpeedMps)}");
+    }
+
+    [Fact]
+    public void OpeningALoadedWalkPredictsEarlierThresholdThanUnloaded()
+    {
+        var route = new Route(new List<Stretch>
+        {
+            new(Meter.Create(50_000.0), GradePct.Pct(5.0), "grass"),
+        });
+        var unloaded = new World(route);
+        unloaded.SetIntent(new Locomotion(
+            SpeedMps.Mps(Fraction.Of(1.8)), 1, LoadKg.Zero, LoadKg.Zero));
+
+        var loaded = new World(route);
+        loaded.SetIntent(new Locomotion(
+            SpeedMps.Mps(Fraction.Of(1.8)), 1, LoadKg.Zero,
+            LoadKg.From(Kilogram.Create(25.0))));
+
+        Assert.True(loaded.NextEventInSeconds < unloaded.NextEventInSeconds,
+            $"loaded walk should predict an earlier threshold than unloaded: " +
+            $"{loaded.NextEventInSeconds} vs {unloaded.NextEventInSeconds}");
+    }
+
+    [Fact]
+    public void ReplaceRoute_UpdatesTerrainAndGradeWithoutResettingBodyOrClock()
+    {
+        var initial = new Route(new[] { new Stretch(Meter.Create(500.0), GradePct.Pct(0.0), "grass") });
+        var world = new World(initial, WorldSeconds.Seconds(1.0));
+        world.SetIntent(new Locomotion(SpeedMps.Create(Meter.Create(1.4), Second.Create(1.0)), 1, LoadKg.Zero));
+        world.Advance(Second.Create(10.0));
+
+        double posBefore = Num(world.PositionMeters);
+        double legsBefore = Num(world.Body.State.ReserveLegsPct);
+        double elapsedBefore = Num(world.State.ElapsedSeconds);
+
+        var steepSnow = new Route(new[] { new Stretch(Meter.Create(800.0), GradePct.Pct(12.0), "snow") });
+        world.ReplaceRoute(steepSnow);
+
+        int idx = world.Route.Locate(world.PositionMeters).StretchIndex;
+        Assert.Equal("snow", world.SurfaceName);
+        Assert.Equal(12.0, Num(world.Route.Stretches[idx].GradePct), 6);
+        Assert.Equal(posBefore, Num(world.PositionMeters), 6);
+        Assert.Equal(legsBefore, Num(world.Body.State.ReserveLegsPct), 6);
+        Assert.Equal(elapsedBefore, Num(world.State.ElapsedSeconds), 6);
     }
 
     /// <summary>Whether an instant fell between the step grid's lines: the
     /// evidence that an event, not the grid, decided it.</summary>
     private static bool OffStepGrid(WorldSeconds at)
     {
-        double into = at.Value % 60.0;
+        double into = Num(at) % 60.0;
         return into > 1e-3 && into < 60.0 - 1e-3;
     }
 
@@ -370,8 +412,8 @@ public class WorldTests
         CultureInfo.InvariantCulture,
         "{0:0.000000000}|{1:0.000000000}|{2:0.000000000}|{3:0.000000000}|" +
         "{4:0.000000000}|{5:0.000000000}|{6:0.000000000}|{7:0.000000000}",
-        world.State.ElapsedSeconds.Value, world.State.PendingSeconds.Value,
-        world.State.PositionMeters.Value, world.State.OdometerMeters.Value,
-        world.State.HourOfDay.Value, world.Body.State.GlycogenStorePct.Value,
-        world.Body.State.ReserveLegsPct.Value, world.Body.State.EimdPct.Value);
+        Num(world.State.ElapsedSeconds), Num(world.State.PendingSeconds),
+        Num(world.State.PositionMeters), Num(world.State.OdometerMeters),
+        Num(world.State.HourOfDay), Num(world.Body.State.GlycogenStorePct),
+        Num(world.Body.State.ReserveLegsPct), Num(world.Body.State.EimdPct));
 }

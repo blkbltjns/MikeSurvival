@@ -16,7 +16,6 @@ public class ContractGateTests
     {
         "WorldClock.FactorSleepDilation",
         "Energy.Vo2maxMlPerKgMin",
-        "Energy.ShuffleFrac",
         "Energy.ReserveRefillFastShareFrac",
         "Energy.ReserveRefillSlowShareFrac",
         "Energy.GaitCycleFrac",
@@ -27,6 +26,7 @@ public class ContractGateTests
         "Energy.ChoKcalPerG",
         "Energy.AwakeGlycogenPctPerHour",
         "Energy.SleepGlycogenPctPerHour",
+        "Energy.DigestionClearanceKcalPerHour",
         "Energy.EccRateFrac",
         "Energy.CpChoLossFrac",
         "Energy.CircadianAmplitudeFrac",
@@ -43,9 +43,11 @@ public class ContractGateTests
         "Energy.StrengthYieldExponent",
         "Energy.StrengthLightSlopePctPerHour",
         "Energy.StrengthYieldFloorPctPerHour",
+        "Energy.DayStrengthLossPctPerHour",
         "Energy.StrengthPremiumScale",
         "Energy.StrengthDiscreteMultiplier",
         "GlycogenStore.Interpolate",
+        "Fraction.ToDisplayDouble",
     };
 
     [Fact]
@@ -55,7 +57,7 @@ public class ContractGateTests
         foreach (Type type in GatedTypes())
         {
             if (type.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute))
-                || type.Name.StartsWith("<", StringComparison.Ordinal))
+                || type.Name.StartsWith('<'))
                 continue;
             bool isBaseUnit = type.IsDefined(typeof(BaseUnitAttribute));
             bool isUnit = type.IsDefined(typeof(UnitAttribute));
@@ -122,7 +124,7 @@ public class ContractGateTests
         foreach (Type type in GatedTypes())
         {
             if (type.IsDefined(typeof(System.Runtime.CompilerServices.CompilerGeneratedAttribute))
-                || type.Name.StartsWith("<", StringComparison.Ordinal))
+                || type.Name.StartsWith('<'))
                 continue;
             bool marked = type.IsDefined(typeof(UnitAttribute));
             if (type.IsDefined(typeof(BaseUnitAttribute)) && !marked)
@@ -161,7 +163,7 @@ public class ContractGateTests
             | BindingFlags.Instance | BindingFlags.Static
             | BindingFlags.DeclaredOnly;
         foreach (FieldInfo field in type.GetFields(Scan))
-            if (!field.IsPrivate && !field.IsFamily && !field.Name.StartsWith("<"))
+            if (!field.IsPrivate && !field.IsFamily && !field.Name.StartsWith('<'))
                 yield return field;
         foreach (PropertyInfo property in type.GetProperties(Scan))
             if (property.GetMethod is { } getter && (getter.IsPublic || getter.IsAssembly)

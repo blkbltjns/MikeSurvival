@@ -13,24 +13,6 @@ public sealed record DayVerdict(
         $"{Day}: {(Plausible ? "plausible" : "IMPLAUSIBLE")}";
 }
 
-/// <summary>One day's verdict from the naive-reader judge: the day title,
-/// whether it rings true as felt human experience, and what read wrong or
-/// artificial.</summary>
-public sealed record FeelsRealVerdict(
-    string Day, bool FeelsReal, IReadOnlyList<string> OffNotes)
-{
-    public override string ToString() =>
-        $"{Day}: {(FeelsReal ? "feels real" : "OFF")}";
-}
-
-/// <summary>The naive reader's reply entry, decoded from its JSON.</summary>
-internal sealed class FeelsRealVerdictDto
-{
-    public string Day { get; set; } = "";
-    public bool FeelsReal { get; set; }
-    public List<string>? OffNotes { get; set; }
-}
-
 /// <summary>The JSON the judge's reply is decoded from — the same entry
 /// shape the panel files in artifacts/plausibility/verdicts-judge-*.json.
 /// Nullable so a judge that omits an empty list still maps.</summary>
@@ -90,38 +72,6 @@ public static class VerdictParser
                 dto.Day, dto.Plausible,
                 dto.ImplausibleElements ?? new List<string>(),
                 dto.Notes ?? ""))
-            .ToList();
-    }
-
-    /// <summary>Parses the naive reader's reply the same way: the JSON
-    /// carved out of prose or fences, one {day, feelsReal, offNotes} entry
-    /// per day, anything else a plain error.</summary>
-    public static IReadOnlyList<FeelsRealVerdict> ParseFeelReal(string reply)
-    {
-        string json = ExtractJson(reply);
-        List<FeelsRealVerdictDto>? dtos;
-        try
-        {
-            using var doc = JsonDocument.Parse(json);
-            JsonElement array = doc.RootElement.ValueKind == JsonValueKind.Array
-                ? doc.RootElement
-                : FindFirstArrayProperty(doc.RootElement, reply);
-            dtos = JsonSerializer.Deserialize<List<FeelsRealVerdictDto>>(
-                array, Options);
-        }
-        catch (JsonException e)
-        {
-            throw new JudgeProtocolException(
-                "The naive reader's reply holds no parseable JSON (" + e.Message +
-                "). Reply: " + TruncateForError(reply));
-        }
-        if (dtos is null || dtos.Count == 0)
-            throw new JudgeProtocolException(
-                "The naive reader returned no day verdicts. Reply: " +
-                TruncateForError(reply));
-        return dtos.Select(dto => new FeelsRealVerdict(
-                dto.Day, dto.FeelsReal,
-                dto.OffNotes ?? new List<string>()))
             .ToList();
     }
 

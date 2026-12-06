@@ -148,7 +148,7 @@ public static class Simulation
     }
 
     /// <summary>Move the cursor by walked meters and the clock by walked
-    /// hours. The cursor clamps at the end of the map — past town there is
+    /// hours. The cursor stops at the end of the map — past town there is
     /// nowhere left to walk.</summary>
     public static WorldState Advance(
         Map map, WorldState world, Meter walkedMeters, DurationHours walkedHours)

@@ -17,15 +17,21 @@ A body stays alive only while five needs are met. Every modeled subsystem
 serves at least one need.
 
 1. **Intake** — everything that crosses into the body from outside: air,
-   water, food.
+   water, food. Modeled by macro-aware digestion (`NutritionStore`) and
+   gastric-capped fluid and sodium intake (`HydrationState`) —
+   `vitals-systems-design.md`.
 2. **Energy conversion** — turning fuel and oxygen into usable cellular
    energy, continuously, at the rate demanded. Modeled by the energy
-   system — `energy-system-design.md`.
+   system (`energy-system-design.md`) and multi-day hepatic glycogen, fat,
+   and lean tissue balance (`vitals-systems-design.md`).
 3. **Waste removal** — clearing what the body cannot keep: carbon dioxide,
-   acid, urea, salts, excess heat.
+   acid, urea, salts, excess heat. Modeled by two-node thermoregulation
+   (`ThermalState`), sweating, respiratory loss, and renal fluid/sodium
+   excretion (`vitals-systems-design.md`).
 4. **Physical limits** — the narrow ranges the chemistry itself requires:
-   temperature, acidity, salt concentration. Nothing is consumed; the values
-   must stay in bounds.
+   core temperature, plasma sodium concentration, total body water, and
+   aerobic/cardiovascular ceiling (`ThermalState`, `HydrationState`,
+   `CardioState` — `vitals-systems-design.md`).
 5. **Regulation and defense** — hormones, nerve signals, immunity, clotting.
 
 ## The musculature

@@ -12,7 +12,7 @@ namespace MikeSurvival.Godot;
 /// position, elevation, surface, and actual grade. Written to the engine's
 /// user logs directory. The L key appends a row on demand; the recorder reads
 /// readouts only and never drives the world.</summary>
-public sealed class SessionRecorder
+public sealed class SessionRecorder : IDisposable
 {
     public bool Opened { get; private set; }
 
@@ -38,13 +38,13 @@ public sealed class SessionRecorder
             $"# Walk session — started {_started:yyyy-MM-dd HH:mm:ss}");
         _writer.WriteLine();
         _writer.WriteLine(
-            "| Time | Doing | km/h | km along | height m | Terrain | Grade% | " +
+            "| Time | Doing | km/h | pos m | height m | Terrain | Grade% | " +
+            "HR bpm | Breath /min | Core °C | Air °C | Dehy % | Na mmol/L | Mass kg | " +
             "Glycogen% | Refill cap % | Muscle damage % | " +
-            "Legs tank % | Legs effort W | Legs limit W | Arms tank % | " +
-            "Arms effort W | Arms limit W | Back tank % | Back effort W | " +
-            "Back limit W | Strength % | Held back |");
+            "Legs tank % | Legs W/limit | Arms tank % | Arms W/limit | " +
+            "Back tank % | Back W/limit | Strength % | Held back |");
         _writer.WriteLine(
-            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
         Opened = true;
     }
 
@@ -59,6 +59,10 @@ public sealed class SessionRecorder
             $"{Fmt(readout.ElevationMeters, "0.#")} | " +
             $"{readout.SurfaceName} | " +
             $"{readout.ActualGradePct.ToString("+0.#;-0.#;0", CultureInfo.InvariantCulture)} | " +
+            $"{Fmt(readout.HeartRateBpm, "0")} | {Fmt(readout.BreathingRateBpm, "0")} | " +
+            $"{Fmt(readout.CoreTempC, "0.0")} | {Fmt(readout.AmbientTempC, "0.0")} | " +
+            $"{Fmt(readout.DehydrationPct, "0.0")} | {Fmt(readout.PlasmaSodiumMmolL, "0.#")} | " +
+            $"{Fmt(readout.BodyMassKg, "0.0")} | " +
             $"{Fmt(readout.GlycogenPct, "0.0")} | {Fmt(readout.CeilingPct, "0.0")} | " +
             $"{Fmt(readout.EimdPct, "0.0")} | " +
             $"{Fmt(readout.LegsPct, "0.0")} | " +
@@ -86,6 +90,8 @@ public sealed class SessionRecorder
         _writer.Dispose();
         _writer = null;
     }
+
+    public void Dispose() => Close();
 
     /// <summary>A group's load as its watts against its own sustainable limit,
     /// with the line marked when the group is drawing on its tank.</summary>

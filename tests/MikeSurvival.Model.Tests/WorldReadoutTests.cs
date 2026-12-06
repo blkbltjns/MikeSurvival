@@ -42,15 +42,15 @@ public class WorldReadoutTests
         world.Advance(Second.Create(120.0));
         WorldReadout readout = WorldReadout.Read(world, LoadKg.Zero);
 
-        Assert.Equal(world.PositionMeters.Value, readout.PositionMeters, 6);
-        Assert.Equal(world.ElevationMeters.Value, readout.ElevationMeters, 6);
+        Assert.Equal(Num(world.PositionMeters), readout.PositionMeters, 6);
+        Assert.Equal(Num(world.ElevationMeters), readout.ElevationMeters, 6);
         Assert.Equal(world.SurfaceName, readout.SurfaceName);
-        Assert.Equal(world.CreditedSpeedMps.Value * 3.6, readout.CreditedPaceKmh, 6);
-        Assert.Equal(world.HourOfDay.Value, ParseClock(readout.ClockTime), 6);
-        Assert.Equal(world.Body.State.GlycogenStorePct.Value,
+        Assert.Equal(Num(world.CreditedSpeedMps) * 3.6, readout.CreditedPaceKmh, 6);
+        Assert.Equal(Num(world.HourOfDay), ParseClock(readout.ClockTime), 6);
+        Assert.Equal(Num(world.Body.State.GlycogenStorePct),
             readout.GlycogenPct, 6);
-        Assert.Equal(world.Body.State.ReserveLegsPct.Value, readout.LegsPct, 6);
-        Assert.Equal(world.Body.State.StrengthLevelLegsPct.Value,
+        Assert.Equal(Num(world.Body.State.ReserveLegsPct), readout.LegsPct, 6);
+        Assert.Equal(Num(world.Body.State.StrengthLevelLegsPct),
             readout.LegsStrengthPct, 6);
         Assert.Equal(world.CurrentActivity.Describe(), readout.CurrentActivityText);
         Assert.Equal(world.RefusalReason, readout.RefusalReason);
@@ -61,13 +61,13 @@ public class WorldReadoutTests
     {
         World world = walkingWorld(Rise());
         world.Advance(Second.Create(90.0));
-        double elapsedSec = world.State.ElapsedSeconds.Value;
-        double positionMeters = world.State.PositionMeters.Value;
-        double glycogenPct = world.Body.State.GlycogenStorePct.Value;
+        double elapsedSec = Num(world.State.ElapsedSeconds);
+        double positionMeters = Num(world.State.PositionMeters);
+        double glycogenPct = Num(world.Body.State.GlycogenStorePct);
         for (int i = 0; i < 50; i++) WorldReadout.Read(world, Can);
-        Assert.Equal(elapsedSec, world.State.ElapsedSeconds.Value, 9);
-        Assert.Equal(positionMeters, world.State.PositionMeters.Value, 9);
-        Assert.Equal(glycogenPct, world.Body.State.GlycogenStorePct.Value, 9);
+        Assert.Equal(elapsedSec, Num(world.State.ElapsedSeconds), 9);
+        Assert.Equal(positionMeters, Num(world.State.PositionMeters), 9);
+        Assert.Equal(glycogenPct, Num(world.Body.State.GlycogenStorePct), 9);
     }
 
     [Fact]
@@ -104,9 +104,9 @@ public class WorldReadoutTests
         Assert.Equal("gravel", onRise.SurfaceName);
         Assert.Equal(8.0, onRise.LiveGradePct, 6);
 
-        // Walking back down the same ground drains the grade the other way.
+        // Walking back down the same ground drains the grade the other way (20 s stays on gravel at ~112 m).
         world.SetIntent(new Locomotion(TestValues.Mps(1.4), -1, LoadKg.Zero));
-        world.Advance(Second.Create(30.0));
+        world.Advance(Second.Create(20.0));
         WorldReadout back = WorldReadout.Read(world, LoadKg.Zero);
         Assert.Equal(-8.0, back.LiveGradePct, 6);
     }
@@ -136,11 +136,38 @@ public class WorldReadoutTests
         Assert.True(world.RefusalReason.Length > 0,
             "a legless body cannot take the steep row");
         Assert.Contains("not strong enough yet", world.RefusalReason);
-        Assert.Equal(180.0, world.State.ElapsedSeconds.Value, 6);
-        Assert.Equal(0.0, world.State.OdometerMeters.Value, 6);
+        Assert.Equal(180.0, Num(world.State.ElapsedSeconds), 6);
+        Assert.Equal(0.0, Num(world.State.OdometerMeters), 6);
 
         WorldReadout readout = WorldReadout.Read(world, LoadKg.Zero);
         Assert.Equal(world.RefusalReason, readout.RefusalReason);
+    }
+
+    [Fact]
+    public void ReadoutReportsPackFoodFeltLinesLiveLimitsAndEvents()
+    {
+        var world = new World(Rise()) { FoodFraction = FoodFraction.Fraction(0.0) };
+        world.Body.Perform(new Eat(EnergyKcal.Kcal(Fraction.Of(500.0))));
+        world.SetIntent(new Locomotion(TestValues.Mps(1.4), 1, LoadKg.Zero,
+            LoadKg.From(Kilogram.Create(16.0))));
+        world.Advance(Second.Create(180.0));
+
+        WorldReadout readout = WorldReadout.Read(world, LoadKg.Zero);
+        Assert.Equal(16.0, readout.PackKg, 6);
+        Assert.False(readout.AmbientFed);
+        Assert.True(readout.FoodOnBoardKcal > 0.0);
+        Assert.True(readout.LegsFelt.Length > 0);
+        Assert.True(readout.ArmsFelt.Length > 0);
+        Assert.True(readout.BackFelt.Length > 0);
+        Assert.InRange(readout.ArmsStrengthPct, 99.0, 100.0);
+        Assert.True(readout.BackStrengthPct < 100.0);
+        Assert.NotEmpty(readout.RecentEvents);
+        Assert.True(readout.HeartRateBpm > 75.0);
+        Assert.True(readout.BreathingRateBpm > 16.0);
+        Assert.InRange(readout.CoreTempC, 36.5, 38.0);
+        Assert.InRange(readout.PlasmaSodiumMmolL, 136.0, 144.0);
+        Assert.InRange(readout.BodyMassKg, 78.0, 81.0);
+        Assert.InRange(readout.LiverGlycogenPct, 90.0, 100.0);
     }
 
     /// <summary>The "HH:MM" clock label as hours, for comparing with the

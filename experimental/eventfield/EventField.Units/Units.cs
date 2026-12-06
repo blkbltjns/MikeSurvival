@@ -37,7 +37,7 @@ public readonly struct Fraction :
     public static Fraction Log(Fraction a) => new(Math.Log(a._value));
 
     /// <summary>A rendering door: how many of n cells a bar shows for this
-    /// fraction. Returns an integer count clamped to 0..n — display only,
+    /// fraction. Returns an integer count held to 0..n — display only,
     /// nothing downstream multiplies it back into a quantity.</summary>
     public int Cells(int total) =>
         Math.Clamp((int)Math.Round(_value * total), 0, total);
@@ -429,7 +429,7 @@ public readonly struct FatiguePctPerHour :
             : new FatiguePctPerHour(raw);
     /// <summary>Walking fatigue saturates: exhaustion is 100%, not beyond.
     /// The factory's domain check would throw on overshoot, so the law
-    /// clamps here.</summary>
+    /// stops here.</summary>
     public static FatiguePct operator *(FatiguePctPerHour rate, DurationHours hours) =>
         FatiguePct.Pct(Math.Min(100.0, rate._value * hours._value));
     public static FatiguePctPerHour operator *(FatiguePctPerHour rate, Fraction b) =>

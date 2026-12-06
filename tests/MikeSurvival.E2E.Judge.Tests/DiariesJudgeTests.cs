@@ -6,6 +6,14 @@ namespace MikeSurvival.E2E.Judge.Tests;
 [Trait("Category", "LlmJudge")]
 public sealed class DiariesJudgeTests
 {
+    private static readonly string[][] ExpectedDays =
+    {
+        new[] { "Day 1" },
+        new[] { "Day 2" },
+        new[] { "Day 3", "climb" },
+        new[] { "Days 4", "Day 4", "Day 5", "Day 6", "march day" },
+    };
+
     [LlmJudgeFact]
     public async Task Regenerated_diaries_are_judged_plausible()
     {
@@ -13,10 +21,6 @@ public sealed class DiariesJudgeTests
         using var client = JudgeClient.FromKeysFile();
         var verdicts = await client.JudgeAsync(
             JudgePrompt.DiariesScenario, run.ReadDiaries());
-        JudgeAssertions.AssertAllDaysPlausible(verdicts,
-            new[] { "Day 1" },
-            new[] { "Day 2" },
-            new[] { "Day 3", "climb" },
-            new[] { "Days 4", "Day 4", "Day 5", "Day 6", "march day" });
+        JudgeAssertions.AssertAllDaysPlausible(verdicts, ExpectedDays);
     }
 }

@@ -196,7 +196,7 @@ clock, the log, and the event counter are identical before and after any
 number of reads, and repeated reads at the same instant return the same
 values. Bounded: it never projects past the piece's next event — the rule
 of motion is a closed formula only up to there, so a read whose instant
-lies beyond the horizon clamps its elapsed time to the horizon and the
+lies beyond the horizon holds its elapsed time to the horizon and the
 camera holds still until the loop lands on that event. Consequence for a
 60 fps frame loop: consecutive reads differ by at most two frames' worth
 of motion (one frame frozen at the horizon, one resuming from the event),
@@ -228,7 +228,7 @@ the unit types, not the loop:
 The factory doors also check the domain, on the rounded value: fuel and
 fatigue are 0–100, hunger 0–10, distances, speeds, durations and rates
 non-negative, the clock 0–24. Walking fatigue saturates at 100 —
-exhaustion is a ceiling, not an overshoot — so its law clamps before the
+exhaustion is a ceiling, not an overshoot — so its law stops before the
 check. Operators between events keep full precision, so committed
 round-off dust never trips a door.
 

@@ -16,7 +16,7 @@ direction of travel, the grade facing that direction, the surface underfoot,
 and the height the grades put the ground at. It is immutable and inert: a
 route never advances time and never moves.
 
-Position is metres from the route's near end, clamped into the route — a
+Position is metres from the route's near end, held inside the route — a
 position past either end reads the end. Walking back flips the sign of the
 grade the body moves on, so the same ground costs what it costs in the
 direction it is crossed.
@@ -24,11 +24,15 @@ direction it is crossed.
 ## Time: steps and events
 
 The body is a stepped integrator whose state depends on the order of its ticks
-— exhaustion holds, held pace caps, coupling countdowns armed by drains, and
+— coupling countdowns armed by drains, and
 fast and slow refill pools are all path-dependent. Nothing in the world may
-solve the body forward in closed form, so the world advances it in fixed steps of
-one world-clock minute: the step the harness timeline uses, and the smallest
-that keeps the fast refill pool honest.
+solve the body forward in closed form, so the world advances it in fixed steps
+of its own `StepLength`. The recorded scenarios run a world-clock minute: the
+harness timeline's step, and the coarsest that keeps the fast refill pool
+honest. The walk playground runs a quarter second, because a step is also how
+long a decision waits before the body acts on it — a survivor who holds a key
+should walk, not stand until the next world minute — and a finer step is
+strictly the more faithful integration of the same laws.
 
 A frame hands the world the real seconds it took; the world adds them to
 `WorldState.PendingSeconds` and advances whole steps out of what it has. The step
@@ -61,7 +65,7 @@ world minute of body.
 ## Reads
 
 Between steps the world is read, not advanced. `PositionMeters` projects the
-pending time at the pace the last step was credited, clamped at the route and
+pending time at the pace the last step was credited, held at the route and
 at the next event; the elevation, surface, and distance-left reads follow the
 projected position, while `SurfaceName` for the body's step is the ground
 underfoot at the *settled* position. Every body quantity stands at its last

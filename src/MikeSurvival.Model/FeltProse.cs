@@ -1,8 +1,8 @@
 namespace MikeSurvival.Model;
 
-    /// <summary>The part a felt line speaks for: the noun phrase, its verb
-    /// agreement, and the part's own wording for each shared
-    /// component word.</summary>
+/// <summary>The part a felt line speaks for: the noun phrase, its verb
+/// agreement, and the part's own wording for each shared
+/// component word.</summary>
 public sealed record FeltPart(string Noun, string SoreNoun, string SoftVerb,
     string HardVerb, string Strong, string Heavy, string LeadClause, string Empty,
     string LeadPhrase, string EmptyClause)
@@ -116,15 +116,25 @@ public static class FeltProse
             return Band == 1
                 ? $"a dull ache in {Part.SoreNoun}"
                 : "sore — aching with every step";
-        return Pick(Seed, Band == 1
-            ? new[] { "a dull ache in the legs", "a dull ache sitting in the legs" }
-            : new[] { "sore — aching with every step", "sore, and every step aches" });
+        return Pick(Seed, Band == 1 ? SoreBand1Variants : SoreBand2Variants);
     }
 
     // --- the legs' phrase bank: within-band variants, each a plain
     // rewording of the band's own word, variant 0 the canonical form
 
-    private static string[] AllClearVariants { get; } =
+    private static readonly string[] SoreBand1Variants =
+    {
+        "a dull ache in the legs",
+        "a dull ache sitting in the legs",
+    };
+
+    private static readonly string[] SoreBand2Variants =
+    {
+        "sore — aching with every step",
+        "sore, and every step aches",
+    };
+
+    private static readonly string[] AllClearVariants =
     {
         "legs feel fresh and strong",
         "the legs feel fresh and strong",
@@ -132,47 +142,114 @@ public static class FeltProse
         "legs feel fresh, strong, ready",
     };
 
+    private static readonly string[] BreathBand1Variants =
+    {
+        "breathing hard",
+        "the breath running hard",
+    };
+
+    private static readonly string[] BreathBand2Variants =
+    {
+        "gasping — can't get enough air",
+        "gasping, and the air won't come",
+    };
+
+    private static readonly string[] BreathBand3Variants =
+    {
+        "breathless — can't fill the lungs",
+        "breathless — the lungs won't fill",
+    };
+
+    private static readonly string[] BreathBand4Variants =
+    {
+        "starved of air — every breath burns",
+        "every breath scraping — no air in the lungs",
+    };
+
+    private static readonly string[] MuscleBand1Variants =
+    {
+        "legs feel heavy",
+        "the legs are heavy",
+        "legs heavy under me",
+        "legs tiring",
+    };
+
+    private static readonly string[] MuscleBand2Variants =
+    {
+        "legs like lead",
+        "the legs drag like lead",
+        "lead all through the legs",
+    };
+
+    private static readonly string[] MuscleBand3Variants =
+    {
+        "the legs are spent — nothing left in them",
+        "the legs are spent — nothing left",
+        "nothing left in the legs at all",
+    };
+
+    private static readonly string[] OutOfFuelExhaustedVariants =
+    {
+        "finished — the legs worn out, dragging on will alone",
+        "out of fuel and done — a slow walk",
+    };
+
+    private static readonly string[] OutOfFuelVariants =
+    {
+        "the legs have gone hollow — a slow walk",
+        "run down to nothing — a slow walk",
+        "nothing in the legs but a slow walk",
+    };
+
+    private static readonly string[] DescentSoreBand1Variants =
+    {
+        "the legs woke with a dull ache from the descent",
+        "the descent left a dull ache in the legs overnight",
+    };
+
+    private static readonly string[] DescentSoreBand2Variants =
+    {
+        "the legs woke sore from the descent — aching with every step",
+        "the descent caught up overnight; the legs are sore — aching with every step",
+    };
+
+    private static readonly string[] DescentSoreBand3Variants =
+    {
+        "the legs woke wrecked — everything aches",
+        "wrecked — everything aches this morning; the descent did it",
+    };
+
+    private static readonly string[] SoreWakeBand1Variants =
+    {
+        "the legs woke with a dull ache",
+        "a dull ache in the legs this morning",
+    };
+
+    private static readonly string[] SoreWakeBand2Variants =
+    {
+        "the legs woke sore — aching with every step",
+        "sore — aching with every step this morning",
+    };
+
+    private static readonly string[] SoreWakeBand3Variants =
+    {
+        "the legs woke wrecked — everything aches",
+        "wrecked — everything aches this morning",
+    };
+
     private static string[] BreathVariants(int Band) => Band switch
     {
-        1 => new[] { "breathing hard", "the breath running hard" },
-        2 => new[]
-        {
-            "gasping — can't get enough air",
-            "gasping, and the air won't come",
-        },
-        3 => new[]
-        {
-            "breathless — can't fill the lungs",
-            "breathless — the lungs won't fill",
-        },
-        _ => new[]
-        {
-            "starved of air — every breath burns",
-            "every breath scraping — no air in the lungs",
-        },
+        1 => BreathBand1Variants,
+        2 => BreathBand2Variants,
+        3 => BreathBand3Variants,
+        _ => BreathBand4Variants,
     };
 
     private static string[] MuscleVariants(int Band) => Band switch
     {
-        1 => new[]
-        {
-            "legs feel heavy",
-            "the legs are heavy",
-            "legs heavy under me",
-            "legs feeling their day",
-        },
-        2 => new[]
-        {
-            "legs like lead",
-            "the legs drag like lead",
-            "lead all through the legs",
-        },
-        _ => new[]
-        {
-            "the legs are spent — nothing left in them",
-            "the legs are spent — nothing left",
-            "nothing left in the legs at all",
-        },
+        1 => MuscleBand1Variants,
+        2 => MuscleBand2Variants,
+        _ => MuscleBand3Variants,
     };
 
     // --- the special voices
@@ -181,28 +258,13 @@ public static class FeltProse
     /// with and without the exhaustion flag's "finished" on top. The seed
     /// picks the variant.</summary>
     public static string OutOfFuelLine(bool Exhausted, int Seed)
-    {
-        string[] Lines = Exhausted
-            ? new[]
-              {
-                  "finished — the legs worn out, dragging on will alone",
-                  "out of fuel and done — a slow walk",
-              }
-            : new[]
-              {
-                  "the legs have gone hollow — a slow walk",
-                  "run down to nothing — a slow walk",
-                  "nothing in the legs but a slow walk",
-              };
-        return Lines[Pick(Seed, Lines.Length)];
-    }
+        => Pick(Seed, Exhausted ? OutOfFuelExhaustedVariants : OutOfFuelVariants);
 
     /// <summary>The morning row's waking line: the group's felt read
     /// composed with what yesterday did — soreness from a descent,
     /// marches already in the legs, or the fresh-and-fed all-clear. A
     /// first morning has no yesterday to name. The seed picks among
     /// synonymous variants, so the same morning always reads the same.</summary>
-
     public static string MorningLine(FeltAnswer Felt, MorningContext Context,
         int Seed)
     {
@@ -211,7 +273,7 @@ public static class FeltProse
             string[] Bank = Context.HasYesterday && Context.DescentSoreness
                 ? DescentSoreBank(Felt.Sore.Band)
                 : SoreWakeBank(Felt.Sore.Band);
-            string SoreLine = Bank[Pick(Seed, Bank.Length)];
+            string SoreLine = Pick(Seed, Bank);
             if (Felt.Muscle.Band > 0)
                 SoreLine += $"; {MuscleWord(Felt.Muscle.Band)}";
             return SoreLine;
@@ -220,7 +282,7 @@ public static class FeltProse
         {
             string[] Bank = MarchMorningBank(Context.MarchesCompleted,
                 Felt.Muscle.Band);
-            return Bank[Pick(Seed, Bank.Length)];
+            return Pick(Seed, Bank);
         }
         if (Felt.Muscle.Band == 0)
             return Context.Fed
@@ -236,44 +298,17 @@ public static class FeltProse
     /// <summary>Waking sore after a descent: yesterday's braking did this.</summary>
     private static string[] DescentSoreBank(int Band) => Band switch
     {
-        1 => new[]
-        {
-            "the legs woke with a dull ache from yesterday's descent",
-            "yesterday's descent left a dull ache in the legs overnight",
-        },
-        2 => new[]
-        {
-            "the legs woke sore from yesterday's descent — " +
-            "aching with every step",
-            "yesterday's descent caught up overnight; the legs are " +
-            "sore — aching with every step",
-        },
-        _ => new[]
-        {
-            "the legs woke wrecked — everything aches",
-            "wrecked — everything aches this morning; yesterday's " +
-            "descent did it",
-        },
+        1 => DescentSoreBand1Variants,
+        2 => DescentSoreBand2Variants,
+        _ => DescentSoreBand3Variants,
     };
 
     /// <summary>Waking sore with no descent to name it.</summary>
     private static string[] SoreWakeBank(int Band) => Band switch
     {
-        1 => new[]
-        {
-            "the legs woke with a dull ache",
-            "a dull ache in the legs this morning",
-        },
-        2 => new[]
-        {
-            "the legs woke sore — aching with every step",
-            "sore — aching with every step this morning",
-        },
-        _ => new[]
-        {
-            "the legs woke wrecked — everything aches",
-            "wrecked — everything aches this morning",
-        },
+        1 => SoreWakeBand1Variants,
+        2 => SoreWakeBand2Variants,
+        _ => SoreWakeBand3Variants,
     };
 
     /// <summary>The marches already in the legs, by count and by how the
@@ -344,7 +379,7 @@ public static class FeltProse
         => Pick(Seed, 2) == 0 ? A : B;
 
     private static string Pick(int Seed, string[] Variants)
-        => Variants[((Seed % Variants.Length) + Variants.Length) % Variants.Length];
+        => Variants[Pick(Seed, Variants.Length)];
 
     /// <summary>The seed the state-read voices use: the felt state's own
     /// numbers folded by FNV-1a over their round-trip-exact text — stable

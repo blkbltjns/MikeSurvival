@@ -8,72 +8,109 @@ namespace MikeSurvival.Model;
 /// here.</summary>
 internal static class Gait
 {
-    /// <summary>Pandolf, Givoni &amp; Goldman 1977 walking cost (W), floored
-    /// at standing metabolism: M = 1.5W + 2(W+L)(L/W)^2
-    /// + n(W+L)(1.5V^2 + 0.35 V G), with the terrain factor n on the
-    /// movement term only [V — J Appl Physiol 43(4):577-581, PMID 908672;
-    /// the coefficients 1.5/2.0/1.5/0.35 are the paper's; the grade term is
-    /// from Givoni &amp; Goldman 1971 and untested in the 1977 paper]. The
-    /// floor keeps downhill grades from going negative. Validated envelope:
-    /// the paper's own data cover 0.2-1.0 m/s with 32-50 kg loads (commonly
-    /// quoted: speeds to ~1.67 m/s, loads to 40 kg, grades 0-10%), so the
-    /// model's 1.8 m/s march and 2.4 m/s fast-walk crossover are
-    /// extrapolations. Known critiques: the equation under-predicts heavy
-    /// modern loads by 12-33% (Drain et al. 2017, PMID 28919496) and
-    /// overestimates downhill cost 20-30% uncorrected (Santee et al. 2001;
-    /// see also Looney et al. 2018, PMID 29860513).</summary>
-    internal static PowerW WalkWatts(MassKg MassKg, LoadKg LoadKg, SpeedMps SpeedMps,
-        GradePct GradePct, TerrainMultiplier? TerrainFrac = null)
+    /// <summary>Effective terrain multiplier accounting for deeper footprint
+    /// sinkage under external pack load on compressible soft surfaces (snow,
+    /// sand, mud; Pandolf, Haisman &amp; Goldman 1976).</summary>
+    internal static Fraction EffectiveTerrainFactor(Fraction BaseTerrain, Fraction LoadShare)
     {
-        Fraction Terrain = (TerrainFrac ?? TerrainMultiplier.Fraction(Fraction.One)).Fraction();
-        Fraction TotalKg = (MassKg + LoadKg).Kg();
-        Fraction LoadShare = LoadKg / MassKg;
-        Fraction LoadTermWatts = Fraction.Of(2.0) * TotalKg
-            * LoadShare * LoadShare;
-        Fraction MoveTermWatts = TotalKg
-            * (Fraction.Of(1.5) * SpeedMps.Mps() * SpeedMps.Mps()
-                + Fraction.Of(0.35) * SpeedMps.Mps() * GradePct.Percent());
-        Fraction MetabolicWatts = Fraction.Of(1.5) * MassKg.Kg() + LoadTermWatts
-            + Terrain * MoveTermWatts;
-        Fraction StandingWatts = Fraction.Of(1.5) * MassKg.Kg();
-        return PowerW.W(MetabolicWatts < StandingWatts ? StandingWatts : MetabolicWatts);
+        if (BaseTerrain <= Fraction.Of(1.5) || LoadShare <= Fraction.Zero)
+            return BaseTerrain;
+        return BaseTerrain * (Fraction.One + Fraction.Of(0.65) * LoadShare);
     }
 
-    /// <summary>Minetti, Moia, Roi, Susta &amp; Ferretti 2002 cost of
-    /// running (J/kg/m) — the paper's 5th-order polynomial, whose constant
-    /// term drains 3.6 J/kg/m at level grade, clamped to the measured ±0.45
-    /// slope domain [V — J Appl Physiol 93(3):1039-1046, PMID 12183501;
-    /// coefficients consistent with the published fit].</summary>
-    internal static Fraction RunCostJPerKgPerMeter(GradePct gradePct)
+    /// <summary>Minetti et al. (2002) walking energy cost polynomial (J/kg/m)
+    /// over gradients in [-0.45, +0.45] [V — J Appl Physiol 93(3):1039-1046,
+    /// PMID 12183501]. Strictly positive across all downhill grades (minimum
+    /// ~0.93 J/kg/m around -15%).</summary>
+    internal static Fraction WalkCostJPerKgPerMeter(GradePct gradePct)
     {
         Fraction i = gradePct.Fraction();
         if (i < Fraction.Of(-0.45)) i = Fraction.Of(-0.45);
         if (i > Fraction.Of(0.45)) i = Fraction.Of(0.45);
-        return Fraction.Of(155.4) * i * i * i * i * i
+        Fraction cost = Fraction.Of(280.5) * i * i * i * i * i
+                      - Fraction.Of(58.7) * i * i * i * i
+                      - Fraction.Of(76.8) * i * i * i
+                      + Fraction.Of(51.9) * i * i
+                      + Fraction.Of(19.6) * i
+                      + Fraction.Of(2.5);
+        return cost < Fraction.Of(0.90) ? Fraction.Of(0.90) : cost;
+    }
+
+    /// <summary>Pandolf, Givoni &amp; Goldman 1977 uphill/level walking cost (W)
+    /// paired continuously at 0% grade with Minetti et al. (2002) downhill cost
+    /// so downhill movement never goes negative, never undercuts loaded standing
+    /// metabolism, and never inverts soft-terrain cost. Soft surfaces (snow,
+    /// sand, mud) scale resistance with load-induced footprint sinkage.</summary>
+    internal static PowerW WalkWatts(MassKg MassKg, LoadKg LoadKg, SpeedMps SpeedMps,
+        GradePct GradePct, TerrainMultiplier? TerrainFrac = null)
+    {
+        Fraction BaseTerrain = (TerrainFrac ?? TerrainMultiplier.Fraction(Fraction.One)).Fraction();
+        Fraction TotalKg = (MassKg + LoadKg).Kg();
+        Fraction LoadShare = LoadKg / MassKg;
+        Fraction Terrain = EffectiveTerrainFactor(BaseTerrain, LoadShare);
+        Fraction LoadTermWatts = Fraction.Of(2.0) * TotalKg
+            * LoadShare * LoadShare;
+        Fraction V = SpeedMps.Mps();
+        Fraction G = GradePct.Percent();
+        Fraction MoveTermWatts;
+        if (G >= Fraction.Zero)
+        {
+            MoveTermWatts = TotalKg * (Fraction.Of(1.5) * V * V + Fraction.Of(0.35) * V * G);
+        }
+        else
+        {
+            // Strictly positive Minetti (2002) downhill curve normalized to match
+            // Pandolf's 1.5*V^2 continuously at G = 0%.
+            Fraction DownRatio = WalkCostJPerKgPerMeter(GradePct) / Fraction.Of(2.5);
+            MoveTermWatts = TotalKg * Fraction.Of(1.5) * V * V * DownRatio;
+        }
+        Fraction StandingLoadedWatts = Fraction.Of(1.5) * MassKg.Kg() + LoadTermWatts;
+        Fraction MetabolicWatts = StandingLoadedWatts + Terrain * MoveTermWatts;
+        return PowerW.W(MetabolicWatts < StandingLoadedWatts ? StandingLoadedWatts : MetabolicWatts);
+    }
+
+    /// <summary>Minetti, Moia, Roi, Susta &amp; Ferretti 2002 cost of
+    /// running (J/kg/m) — the paper's 5th-order polynomial, whose constant
+    /// term drains 3.6 J/kg/m at level grade, held to the measured ±0.45
+    /// slope domain [V — J Appl Physiol 93(3):1039-1046, PMID 12183501;
+    /// coefficients consistent with the published fit].</summary>
+    internal static Fraction RunCostJPerKgPerMeter(GradePct gradePct)
+    {
+        Fraction rawI = gradePct.Fraction();
+        Fraction i = rawI;
+        if (i < Fraction.Of(-0.45)) i = Fraction.Of(-0.45);
+        if (i > Fraction.Of(0.45)) i = Fraction.Of(0.45);
+        Fraction cost = Fraction.Of(155.4) * i * i * i * i * i
              - Fraction.Of(30.4) * i * i * i * i
              - Fraction.Of(43.3) * i * i * i
              + Fraction.Of(46.3) * i * i
              + Fraction.Of(19.5) * i
              + Fraction.Of(3.6);
+        // Linear gravitational extrapolation above +45% (~25% climbing efficiency: g/0.25 ≈ 39.2 J/kg/m)
+        // so running never undercuts walking on extreme steep walls.
+        if (rawI > Fraction.Of(0.45))
+            cost += Fraction.Of(40.0) * (rawI - Fraction.Of(0.45));
+        return cost;
     }
 
     /// <summary>Running gross watts: standing terms + Minetti cost per meter
-    /// x total mass x speed, with the terrain factor on the movement term
-    /// only. Running economy scales the Minetti term; muscle damage adds an
-    /// oxygen penalty on the run curve only, up to the published +7%
-    /// ceiling.</summary>
+    /// x total mass x speed, with soft-surface load sinkage and a vertical-impact
+    /// penalty when running with a pack. Running economy scales the Minetti term;
+    /// muscle damage adds an oxygen penalty on the run curve only, up to +7%.</summary>
     internal static PowerW RunWatts(MassKg MassKg, LoadKg LoadKg, SpeedMps SpeedMps,
         GradePct GradePct, Fraction? EconomyFrac = null, EimdPct EimdPct = default,
         TerrainMultiplier? TerrainFrac = null)
     {
         Fraction Econ = EconomyFrac ?? Fraction.One;
-        Fraction Terrain = (TerrainFrac ?? TerrainMultiplier.Fraction(Fraction.One)).Fraction();
+        Fraction BaseTerrain = (TerrainFrac ?? TerrainMultiplier.Fraction(Fraction.One)).Fraction();
         Fraction PenaltyFrac = Fraction.Of(Energy.EimdCostFrac) * EimdPct.Percent() / Fraction.Of(100.0);
         if (PenaltyFrac > Fraction.Of(Energy.EimdCostMaxFrac)) PenaltyFrac = Fraction.Of(Energy.EimdCostMaxFrac);
         Fraction TotalKg = (MassKg + LoadKg).Kg();
         Fraction LoadShare = LoadKg / MassKg;
+        Fraction Terrain = EffectiveTerrainFactor(BaseTerrain, LoadShare);
+        Fraction PackBouncePenalty = Fraction.One + Fraction.Of(0.60) * LoadShare;
         Fraction JPerKgPerMeter = RunCostJPerKgPerMeter(GradePct) * Econ
-                    * (Fraction.One + PenaltyFrac);
+                    * (Fraction.One + PenaltyFrac) * PackBouncePenalty;
         return PowerW.W(Fraction.Of(1.5) * MassKg.Kg()
              + Fraction.Of(2.0) * TotalKg * LoadShare * LoadShare
              + Terrain * JPerKgPerMeter * TotalKg * SpeedMps.Mps());
@@ -96,20 +133,53 @@ internal static class Gait
         return RunPowerWatts < WalkPowerWatts ? RunPowerWatts : WalkPowerWatts;
     }
 
-    /// <summary>Vertical work at the published 8.0-MET ladder rate, applied
-    /// to body mass plus carried load. [V] The 8.0-MET rate is published for
-    /// body mass; applying the same rate per kilogram to the pack is the
-    /// model's choice, not a measurement.</summary>
-    internal static PowerW LadderWatts(MassKg MassKg, LoadKg LoadKg)
-        => PowerW.W(Fraction.Of(Energy.LadderMets) * Fraction.Of(3.5) * MassKg.Kg() * Fraction.Of(0.001) * Fraction.Of(20.9) * Fraction.Of(1000.0 / 60.0)
-           * ((MassKg + LoadKg).Kg() / MassKg.Kg()));
+    /// <summary>Standing postural metabolic cost when holding an external load
+    /// in place (standing baseline + Pandolf static load cost + isometric grip
+    /// stabilization for any hand-carried mass).</summary>
+    internal static PowerW StandingCarryWatts(MassKg MassKg, LoadKg LoadKg,
+        LoadKg HandCarryKg = default)
+    {
+        Fraction TotalKg = (MassKg + LoadKg).Kg();
+        Fraction LoadShare = LoadKg / MassKg;
+        Fraction Watts = Fraction.Of(1.5) * MassKg.Kg()
+            + Fraction.Of(2.0) * TotalKg * LoadShare * LoadShare
+            + Fraction.Of(2.2) * HandCarryKg.Kg();
+        return PowerW.W(Watts);
+    }
 
-    /// <summary>Locomotion watts used at a speed, floored at rest.</summary>
-    internal static PowerW UsedWatts(LoadKg LoadKg, SpeedMps SpeedMps,
+    /// <summary>Isometric forearm/grip metabolic add-on for hand-carried loads (W),
+    /// applied consistently to both standing and moving hand carries.</summary>
+    internal static PowerW HandGripWatts(LoadKg HandCarryKg)
+        => PowerW.W(Fraction.Of(2.2) * HandCarryKg.Kg());
+
+    /// <summary>Default 8-MET ladder climb rate (0.1852 m/s vertical) when no
+    /// explicit vertical climb rate is supplied.</summary>
+    internal static PowerW LadderWatts(MassKg MassKg, LoadKg LoadKg)
+        => LadderWatts(MassKg, LoadKg, SpeedMps.Mps(Fraction.Of(0.1852)));
+
+    /// <summary>Vertical ladder work computed from actual vertical climb rate at
+    /// ~22% gross climbing efficiency plus standing posture, strictly continuous
+    /// down to 0.0 m/s (no cliff when pace-capped to zero).</summary>
+    internal static PowerW LadderWatts(MassKg MassKg, LoadKg LoadKg, SpeedMps VerticalMps)
+    {
+        Fraction V = VerticalMps > SpeedMps.Zero ? VerticalMps.Mps() : Fraction.Zero;
+        Fraction TotalKg = (MassKg + LoadKg).Kg();
+        Fraction MechanicalW = TotalKg * Fraction.Of(9.80665) * V;
+        Fraction MetabolicW = Fraction.Of(1.5) * MassKg.Kg() + MechanicalW / Fraction.Of(0.22);
+        return PowerW.W(MetabolicW);
+    }
+
+    /// <summary>Locomotion watts used at a speed for a given body mass, floored at rest.</summary>
+    internal static PowerW UsedWatts(MassKg MassKg, LoadKg LoadKg, SpeedMps SpeedMps,
         GradePct GradePct, EimdPct EimdPct, TerrainMultiplier TerrainFrac)
     {
-        PowerW MetabolicWatts = CostWatts(Energy.MassKg, LoadKg, SpeedMps,
+        PowerW MetabolicWatts = CostWatts(MassKg, LoadKg, SpeedMps,
             GradePct, Fraction.One, EimdPct, TerrainFrac);
         return MetabolicWatts < Energy.RestWatts ? Energy.RestWatts : MetabolicWatts;
     }
+
+    /// <summary>Locomotion watts used at reference 80 kg body mass, floored at rest.</summary>
+    internal static PowerW UsedWatts(LoadKg LoadKg, SpeedMps SpeedMps,
+        GradePct GradePct, EimdPct EimdPct, TerrainMultiplier TerrainFrac)
+        => UsedWatts(Energy.MassKg, LoadKg, SpeedMps, GradePct, EimdPct, TerrainFrac);
 }

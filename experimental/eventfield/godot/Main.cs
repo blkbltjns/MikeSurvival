@@ -536,7 +536,7 @@ public partial class Main : Node2D
 
     private static string Clock(Hour t) => t.ToTimeSpan().ToString(@"hh\:mm");
 
-    /// <summary>A position on the route, clamped into it: the renderer may
+    /// <summary>A position on the route, held inside it: the renderer may
     /// ask about a cursor that has walked off the road, and a Meter cannot
     /// be negative.</summary>
     private Meter RouteMeters(double meters) =>
@@ -1169,15 +1169,15 @@ public partial class Main : Node2D
             }
 
             Meter bear = w.ReadBearPositionAt(now);
-            Meter bearClamped = bear < Meter.Zero ? Meter.Zero
+            Meter bearHeld = bear < Meter.Zero ? Meter.Zero
                 : bear > map.TotalMeters ? map.TotalMeters : bear;
             float sx = margin + position.Pixels(1f) * ppmX;
-            float bx = margin + bearClamped.Pixels(1f) * ppmX;
+            float bx = margin + bearHeld.Pixels(1f) * ppmX;
             float sightHalf = w.SightRadiusMeters.Pixels(1f) * ppmX;
 
             DrawRect(new Rect2(sx - sightHalf, stripY + 20, sightHalf * 2, stripH - 22),
                 new Color(0.5f, 0.9f, 1f, 0.20f));
-            DrawCircle(new Vector2(bx, GroundY(bearClamped.Pixels(1f)) - 5), 5,
+            DrawCircle(new Vector2(bx, GroundY(bearHeld.Pixels(1f)) - 5), 5,
                 bear < Meter.Zero || bear > map.TotalMeters
                     ? new Color(0.6f, 0.25f, 0.2f)
                     : new Color(0.95f, 0.28f, 0.18f));

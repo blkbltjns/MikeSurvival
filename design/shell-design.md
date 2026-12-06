@@ -17,9 +17,18 @@ playground shows is the model, not a rehearsal of it.
 - `godot/` — the Godot project: `project.godot` (config_version=5,
   features "4.7" and ".NET", assembly name `MikeSurvival.Godot`), one
   hand-written scene `main.tscn` (format=3, a root Node2D with one script),
-  and the C# behind it — `Main.cs`, `PlayerFigure.cs`, `TerrainDeco.cs`,
-  `RidgeLayer.cs`, `WalkHud.cs`, `SessionRecorder.cs` — which build the
-  world and the HUD from code.
+  and the C# behind it — which build the world, the look, and the readout
+  from code. `Main.cs` holds the scene and the frame; `Palette.cs` holds the
+  day's light; `SkyLayer.cs`, `Backdrop.cs`, `GroundRenderer.cs`,
+  `TerrainDeco.cs`, and `Foreground.cs` draw the view; `PlayerFigure.cs`
+  draws the survivor; `Grade.cs` washes the frame; `WalkHud.cs` is the
+  readout with hover-over explanations on every row; `StatsInspector.cs`
+  is the toggleable 3-column All-Stats Inspector and hover tooltip catalog
+  covering all 41 modeled stats; `AudioController.cs` plays real field-recorded
+  audio from `godot/audio/` (terrain footsteps, exertion breathing, heartbeat,
+  weather loops, wildlife, and foley); `SessionRecorder.cs` writes the log. A fixed logical view
+  (1600x900, `canvas_items` stretch) is set in `project.godot`, so the
+  framing and the readout are the same on any window.
 - `tests/MikeSurvival.Model.Tests` — the model's suite: the body's laws, the
   world's own tests, and the bridge's read model.
 
@@ -47,18 +56,26 @@ in metres per second. The world takes a pace; it does not know about keys.
 
 ## The world in the dev walk
 
-The strip is a `Route` built at startup: 100 m of flat road, a 60 m hill at
-+8%, an 80 m descent at −6%, then 200 m of flat — every stretch on the
-model's neutral surface fallback, so the strip exercises grade and pace rather
-than terrain. The route is the only source of the ground: the drawn profile is
-the route's own elevations, and the grade and surface the body moves on
-are read from the same route, so the ground under the figure is the ground in
-the meters. The profile reaches the screen through the model's own display
-door — `Meter.Pixels` at a `PixelsPerMetre` scale — so drawing never reaches
-into a quantity for its raw number.
+The strip is a `Route` built at startup: 24 rolling stretches totaling 1,600 m
+that cycle frequently through all eight surfaces (`grass`, `dirt`, `rock`,
+`snow`, `gravel`, `sand`, `mud`, `road`) and steep climbs and descents
+(`+5%` to `+14%`, `-2%` to `-12%`). The first climb begins 20 m from spawn,
+and every surface appears within the first 500 m, while the full mile-long
+profile still supports sustained climbs, descents, and cruise runs. The route
+is the only source of the ground: the drawn profile is the route's own
+elevations, and the grade and surface the body moves on are read from the same
+route, so the ground under the figure is the ground in the meters. The profile
+reaches the screen through the model's own display door — `Meter.Pixels` at a
+`PixelsPerMetre` scale — so drawing never reaches into a quantity for its raw
+number.
+
+The world's step is a quarter second here, where the recorded scenarios run a
+world minute: a step is how long a decision waits before the body acts on it,
+and holding a key has to walk now. Everything below the step is the model's
+own.
 
 The grid is the world's, not the frame's. The shell hands the world the real
-seconds of the frame — clamped so a stall (window drag, breakpoint) pauses the
+seconds of the frame — limited so a stall (window drag, breakpoint) pauses the
 dev clock instead of dumping world time in — multiplied by the DEV time scale,
 and the world advances whole world-clock minutes out of it, shortening a step
 only to land on an event. The dev time scale multiplies how fast real seconds
@@ -69,28 +86,44 @@ The survivor is a view of the world's read: the figure stands where
 (one cycle per 1.4 m of advanced travel) that eases to stillness when the
 walking stops, and carries or does not carry the 20 kg one-hand can in its
 arm. The camera is a `Camera2D` parented to the figure, with no smoothing and
-no edge limits, so the character sits at the centre of the view for the whole
-walk and the world streams past.
-
-The drawn ground runs flat past both ends of the strip so the centred camera
-never shows a void at the ends. The earth fills under the whole profile with a
-darker soil band hugging the surface line, so grade reads as slope. The
-surface carries seeded, world-recorded figureed decoration: every ~7 m a jittered grass
-tuft, rock, or surface tick, with pebbles scattered in the soil, and a
-distance post with a label every 100 m so progress is readable. A distant
-ridge silhouette scrolls at 0.3× of the camera's speed behind the strip.
+no edge limits, so the world streams past at the survivor's own pace; it looks
+124 px above the feet, so the walk sits low in the frame and the country above
+it has room. The drawn ground reaches well past both ends of the strip, so
+the camera never shows a void at the ends.
 
 ## Controls
 
 - A/D or Left/Right — walk in that direction at the selected pace.
-- 1-5 — pace presets: 1 stand 0.0, 2 slow 1.0, 3 walk 1.4, 4 brisk
+- B — cycle biome/surface underfoot (`grass`, `dirt`, `rock`, `snow`, `gravel`,
+  `road`, `sand`, `mud`) immediately on a live 1.6 km test stretch without
+  resetting body state or clocks.
+- Up / Down — adjust live slope grade in 2% steps from `-16%` to `+16%`.
+- N (or `Shift+B`) — return to the mixed rolling 1.6 km route.
+- T — toggle cruise (auto-walk, reversing cleanly at either end of the route).
+- 1–5 — pace presets: 1 stand 0.0, 2 slow 1.0, 3 walk 1.4, 4 brisk
   1.8, 5 fast-march 2.4 m/s.
+- P — cycle backpack load (0, 5, 16, 25 kg).
 - C — toggle the 20 kg one-hand can.
-- Z — sleep eight hours: an activity the world ends on the hour itself.
+- E — eat a 600 kcal meal.
+- D — drink 0.5 L water (`Shift+D` drinks 0.5 L electrolyte water with 500 mg Na).
+- G — cycle clothing kit (light 0.55 clo, trail 0.95 clo, winter shell 2.2 clo,
+  arctic parka 3.4 clo).
+- F — toggle between real food/water survival mode and ambient fed/hydrated mode.
+- Space — jump (`Jump` act, 5% off the legs' tank or refusal).
+- Z — sleep eight hours: an activity the world ends on the hour itself (or
+  early on thermal wake-interrupt).
 - R — rest, awake, until the legs' tank is back at 60%: an activity the world
   ends on the body's own state.
+- W — cycle weather (clear, wind, rain, snow, storm), driving live ambient
+  temperature, wind speed, humidity, precipitation, and solar load.
+- [ / ] — nudge ambient air temperature down or up by 5 °C.
+- Tab / I (or click **All Stats** on the HUD) — toggle the live 3-column
+  All-Stats Inspector panel. Hovering any stat row on either the right HUD or
+  the inspector displays a floating plain-English explanation of what the stat
+  measures, what drives it, and its physiological thresholds.
+- V — mute or unmute audio.
 - L — append a row with the current state to the session log.
-- +/- or mouse wheel — dev time scale, 1× to 120×.
+- +/- or mouse wheel — dev time scale, 1× to 120×; 0 or Backspace pauses.
 - Esc — quit.
 
 The shell gives the world an activity when the survivor decides something —
@@ -100,22 +133,143 @@ whenever it is handed a new one. An intent the world has finished (a walk that
 arrived at the end of the strip) stays finished until the survivor decides
 something new.
 
-Headless verification drives the same scene with command-line user args
-after `--`: `--autowalk <preset index>` walks right at that preset, and
-`--start-m <metres>` and `--scale <index>` set the spawn and the dev time
-scale.
+## The look
+
+Every layer takes its colour from `Palette`, one table of keyframes through
+the day interpolated by the world clock: the sky's three-stop gradient, the
+sun's own colour and glow, the haze, the light that falls on the ground and
+the body, the clouds, and how many stars show. A layer never carries a colour
+of its own beyond its material, so the whole scene turns together and dawn,
+noon, golden hour, and night each read as themselves.
+
+The view behind the survivor is drawn in the order depth asks for: the sky in
+its own canvas layer, which does not scroll; three bands of country at 0.12×,
+0.30×, and 0.55× of the camera's speed — a snow-capped range, forested hills,
+and a treeline of firs — each tinted by the day's light and washed toward the
+haze by its distance, with the peaks faceted so the sun's side catches the
+light and the far land goes to silhouette at night; then the ground.
+
+The ground is drawn as material and depth. Each stretch of route takes its own
+surface's colours — its lit top, its soil, its deep tone — from a table
+covering every surface the model names, the soil falls from the lit body to
+the deep tone in bands with a wandering seam between them, broad tonal patches
+and stones keep a long surface from reading as one fill, and the boundary
+between two surfaces is carried a little way into the next so ground changes
+shade rather than cutting off. The surface itself carries a lit layer with an
+organic lower edge and its own scatter by material — grass blades, gravel,
+snow, sand, mud, rock — with the crest line the sun catches, and seeded props
+above it: grass tufts, rocks, surface ticks, and a distance post with a label
+every 100 m.
+
+The survivor is a body rather than a symbol: hips, a tapering trunk,
+shoulders, a neck and head, and two limbs apiece with knees and elbows, each
+segment tapered, shaded by the hour and rimmed on the sun's side. The walk
+cycle is distance-driven — the thighs swing, the swinging knee folds, the arms
+answer opposite, the body rises over the planted leg — and the pose answers
+the ground and the body's own state: a lean into a climb, a slouch as the legs
+tire or the store runs out.
+
+A dark bank of grass, reeds, and stones moves past in front at 1.45× of the
+camera's speed, framing the walk from below. Above everything, a wash of the
+hour's colour and a soft darkening at the frame's edges tie the layers into
+one image; the readout sits above that so its figures stay crisp.
+
+## Weather
+
+`WeatherState` is the kind — clear, windy, rain, snow, or storm — and how hard
+it is going, 0 to 1. It drives both the scene's look (overcast, wind sway,
+rain streaks, snow flakes) and `World.Environment` (ambient temperature with
+diurnal swing plus user `[` / `]` offset, wind speed, relative humidity,
+precipitation wetness, and daylight solar load).
+
+## Audio and biomechanical footstep cadence
+
+`AudioController` plays real field- and studio-recorded audio from
+`godot/audio/` (sources and licenses in `godot/audio/CREDITS.md`), driven
+directly by `WorldReadout` and `WeatherState`:
+
+- **Biomechanical footstep cadence** (research in
+  `docs/research/gait-cadence-foley-review.md`): stride spacing is never a
+  fixed metronome. Mean step length shortens on rougher and steeper terrain
+  (`0.73 m` on `road` down to `0.60 m` on `rock`), modulated by a slow
+  $1/f$-style pink-noise drift, terrain/slope/fatigue-scaled step-to-step
+  variability (`2.5%` CV on `road` up to `18.5%` on `rock`, elevated further on
+  steep descents and under leg fatigue), and paired foothold-adjustment steps
+  (short stutter-step or brief reach followed by a compensating plant) on
+  uneven ground. High dev time scales (`×5`–`×120`) cap audio cadence to a
+  natural walking rhythm and soften volume.
+- **Per-step acoustic diversity:** Each surface draws from a shuffle-bag of
+  6–10 studio-isolated recordings routed through alternating left/right audio
+  buses with subtle stereo pan, per-step low-pass tonal variation, left/right
+  asymmetry, pack-weight pitch/gain shifts, and staggered (`14–56 ms`)
+  probabilistic micro-detail layers (grit scuff, dry leaves, rain/mud
+  splashes, heavy-pack cloth shift).
+- **Vitals, weather, and diurnal/biome soundscape:** Live exertion breathing
+  synced to `BreathingRateBpm` (steady above 18/min, heavy panting above
+  30/min), faint heartbeat under extreme cardiac strain or tunnel vision, and
+  action foley for eating, drinking, jumping, and gear changes. Environmental
+  ambience responds to time of day, elevation, terrain, temperature, and wind:
+  pure breeze crossfades into exposed alpine ridge wind on high `rock`/`snow`
+  sections and howling storm wind above `5 m/s`, while a flowing valley creek
+  fades in along the lower sandy/muddy reach (silenced below `-3 °C`). A
+  four-phase diurnal cycle shifts from a lively dawn chorus (04:45–09:30) into
+  a quieter midday bed with warm-meadow insects (`>= 17 °C`), evening/night
+  valley chorus frogs (`>= 7 °C`) and crickets (`>= 6 °C`), and crisp cold-night
+  stillness (`< 6 °C`). Dedicated stereo-panned, distance-filtered buses
+  (`EnvOneShot`, `EnvCreak`) place non-bird and wildlife events off-center in
+  the landscape: straining timber creaks in strong wind (`>= 5.2 m/s`), flushed
+  wings when walking through woodland grass/dirt, pine red squirrels, ruffed
+  grouse drumming, dawn/dusk elk bugles, alpine/cold-weather ravens, Great
+  Horned Owls, distant coyotes, and wolf pack howls on cold nights.
+
+Rain and snow are drawn in screen space in their own layer in front of the
+world, so they pass the camera rather than sitting in the world: rain as
+slanted streaks — darker than the pale sky above the horizon and lighter than
+the soil below it, because rain reads by contrast and it falls across both —
+and snow as drifting flakes that sway on the gust. A hard rain also lays a
+grey veil over the far country. The gust itself is one clock in `Main`: a slow
+swell on the weather's own wind that every sway in the scene reads, so the
+grass, the reeds, and the slant of the rain move together.
+
+## Headless verification
+
+It drives the same scene with command-line user args after `--`:
+`--autowalk <preset index>` walks right at that preset; `--start-m <metres>`,
+`--scale <index>`, and `--hour <hour of day>` set the spawn, the dev time
+scale, and the clock; `--weather <clear|wind|rain|snow|storm>` with
+`--weather-intensity <0-1>` sets what the sky is doing; and `--shot <png
+path>` with `--shot-frames <count>` renders that many frames, saves a still,
+and quits, which is how the look is inspected without a person at the
+keyboard.
+
+## What a frame costs
+
+Only what the camera can see is drawn. The strip is 1,600 m long, and the detail
+laid along it — surface scatter, buried stones, tonal patches, grass tufts,
+rocks, pebbles, posts, the near bank's clumps, the backdrop's firs and peaks —
+is placed once and then culled each frame against the window the camera has on
+it, which differs per layer by that layer's scroll fraction. A ground run off
+the frame is skipped whole, and its surface layer is built only from the
+samples on screen. Drawing every feature of the whole strip each frame cost
+21,000 draw calls and left the walk at 2-3 frames a second; culled, it is
+about 800 draw calls at 60.
 
 ## HUD
 
-A right-side panel, updated once per rendered frame from a fresh readout:
-clock and activity, credited speed against the pace asked for, the live grade
-against the actual one, the pace preset, the DEV time scale, a glycogen bar
-with the refill cap, the three tank bars with watts against line (a "!"
-marks a group over its line), legs strength, muscle damage, the capped or held group
-count, the carry state, and the world's own rows — where the survivor is, how
-high the ground has taken them, what is left of the route, the surface, and
-any refusal in force, in red when there is one. The controls are printed in
-the panel footer.
+A translucent panel down the right edge, paired with a top-left route
+elevation minimap (`RouteMinimap`), a bottom-left recent-event feed, and a
+subtle dark edge overlay when tunnel vision rises, updated once per rendered
+frame from a fresh readout: the day and clock with time speed and cruise state;
+activity and actual pace (highlighted when capped) with air temperature;
+position, elevation, walked distance, grade, and surface; the body's felt words
+(legs, thermal, hydration, hunger, cardio, and taxed arms/back); cardio, heat,
+clothing, and hydration readouts (heart rate BPM, breathing rate, core/skin
+temp, shivering or sweat rate, clothing clo/wetness, dehydration bar, stomach
+fluid, and plasma sodium mmol/L); fuel and body mass (glycogen with refill-cap
+tick, liver glycogen, stomach kcal, live mass and fat mass); the three groups'
+tanks with strength percent and live watts against their current degraded
+sustainable limits; damage, cap count, max one-hand carry, and current load;
+any vital warning, refusal, or out-of-fuel alarm; and the keybinding footer.
 
 One advanced world-clock minute can move a tank by most of its range, and at a
 high dev time scale such minutes arrive in bunches, so the displayed bars and
@@ -138,6 +292,6 @@ file closes cleanly on quit.
 
 ## Not in v1
 
-No save or persistence in the playground, no enemies, no food, and no world
-beyond the test strip. The world's own save shape (`WorldState`) exists for the
-real shell to use.
+No save or persistence in the playground, no enemies, no inventory items
+beyond test meal/drink/clothing toggles, and no world beyond the test strip.
+The world's own save shape (`WorldState`) exists for the real shell to use.

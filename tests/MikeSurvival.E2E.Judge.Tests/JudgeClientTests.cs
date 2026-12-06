@@ -49,10 +49,9 @@ public sealed class JudgeClientTests
         Assert.Equal(JudgeClient.ReasoningEffort,
             root.GetProperty("reasoning").GetProperty("effort")
                 .GetString());
-        var provider = root.GetProperty("provider");
-        Assert.Equal(JudgeClient.ProviderSlug,
-            provider.GetProperty("order")[0].GetString());
-        Assert.False(provider.GetProperty("allow_fallbacks").GetBoolean());
+        Assert.Equal(JudgeClient.ReasoningEffort,
+            root.GetProperty("reasoning_effort").GetString());
+        Assert.False(root.TryGetProperty("provider", out _));
         var messages = root.GetProperty("messages");
         Assert.Equal(2, messages.GetArrayLength());
         Assert.Equal("system", messages[0].GetProperty("role").GetString());

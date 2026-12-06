@@ -1,4 +1,3 @@
-using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Sockets;
 using System.Text;
@@ -16,29 +15,16 @@ public sealed class JudgeClient : IDisposable
 {
     /// <summary>The watchdog, not part of what any test asserts: a hung judge
     /// call fails instead of hanging the suite. Generous enough for a real
-    /// slow-but-working call: the diaries verdict is several thousand output
-    /// tokens.</summary>
-    public const int TimeoutMs = 480_000;
+    /// slow-but-working call: the verdicts are several thousand output
+    /// tokens and the endpoint's slow calls run past two minutes.</summary>
+    public const int TimeoutMs = 240_000;
 
-    /// <summary>The reply's completion budget: the verdict plus headroom.
-    /// The verdict is small; the budget is never the binding limit.</summary>
-    public const int MaxTokens = 16384;
+    /// <summary>The reply's completion budget: reasoning tokens plus the JSON
+    /// verdict with headroom, matching AgentRun's budget.</summary>
+    public const int MaxTokens = 32768;
 
-    /// <summary>The reasoning parameter: the model's lowest effort tier above
-    /// off. deepseek-v4-flash-0731 thinks by default at high effort, big
-    /// enough to spend the whole completion budget before any content, and
-    /// its ladder has three real tiers — low, high, max. Effort low through
-    /// the unified reasoning parameter is the one shape the endpoint
-    /// honors; the reply then carries content with headroom.</summary>
-    public const string ReasoningEffort = "low";
-
-    /// <summary>The serving provider the judges pin the endpoint to, by
-    /// slug, with fallbacks off. OpenRouter load-balances the model across
-    /// providers by price, and only some of them bind the reasoning
-    /// effort — the others ignore it, the model runs at its default high
-    /// effort, and the whole completion budget goes to thinking before any
-    /// content.</summary>
-    public const string ProviderSlug = "together";
+    /// <summary>The reasoning effort tier sent to the judge model.</summary>
+    public const string ReasoningEffort = "medium";
 
     private readonly HttpClient _http;
     private readonly JudgeConfig _config;
@@ -70,16 +56,6 @@ public sealed class JudgeClient : IDisposable
             JudgePrompt.SystemPrompt,
             JudgePrompt.UserContent(scenarioDescription, artifactText),
             VerdictParser.Parse);
-
-    /// <summary>One naive-reader judge call over the scenario and the
-    /// felt-experience narrative — the same client, the same call shape,
-    /// the naive reader's prompt and verdict schema.</summary>
-    public Task<IReadOnlyList<FeelsRealVerdict>> JudgeFeelRealAsync(
-        string scenarioDescription, string narrative) =>
-        JudgeCoreAsync(
-            JudgePrompt.NaiveReaderSystemPrompt,
-            JudgePrompt.NaiveReaderUserContent(scenarioDescription, narrative),
-            VerdictParser.ParseFeelReal);
 
     /// <summary>One call per scenario; one retry on transport errors
     /// only; the parse turns the reply into the caller's verdicts.</summary>
@@ -128,11 +104,7 @@ public sealed class JudgeClient : IDisposable
             temperature = 0.0,
             max_tokens = MaxTokens,
             reasoning = new { effort = ReasoningEffort },
-            provider = new
-            {
-                order = new[] { ProviderSlug },
-                allow_fallbacks = false,
-            },
+            reasoning_effort = ReasoningEffort,
             messages = new object[]
             {
                 new { role = "system", content = systemPrompt },
@@ -247,7 +219,8 @@ public sealed class JudgeClient : IDisposable
     /// reasoning instead — whether as a string or as the details array some
     /// providers populate.</summary>
     private static bool HoldsReasoningButNoContent(JsonElement message)
-    {        if (message.TryGetProperty("content", out var content)
+    {
+        if (message.TryGetProperty("content", out var content)
             && content.ValueKind == JsonValueKind.String
             && content.GetString()!.Length > 0)
             return false;

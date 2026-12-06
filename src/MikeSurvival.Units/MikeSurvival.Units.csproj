@@ -6,17 +6,4 @@
     <LangVersion>10.0</LangVersion>
   </PropertyGroup>
 
-  <ItemGroup>
-    <!-- The instrument tier reads the raw numbers to print them: the model's
-         suite, the harness, the body bench and its suite, and the dev-walk
-         bridge. The shell never does — it goes through the bridge's readout
-         and the display doors. -->
-    <InternalsVisibleTo Include="MikeSurvival.Model.Tests" />
-    <InternalsVisibleTo Include="MikeSurvival.Harness" />
-    <InternalsVisibleTo Include="MikeSurvival.BodyBench" />
-    <InternalsVisibleTo Include="MikeSurvival.Bench.Tests" />
-    <InternalsVisibleTo Include="MikeSurvival.WalkSim" />
-
-  </ItemGroup>
-
 </Project>

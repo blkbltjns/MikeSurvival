@@ -13,6 +13,15 @@ config/features=PackedStringArray("4.7", ".NET")
 
 project/assembly_name="MikeSurvival.Godot"
 
+[display]
+
+; The walk is laid out on a fixed logical view: the window scales to it, so
+; the framing and the HUD are the same on any monitor.
+window/size/viewport_width=1600
+window/size/viewport_height=900
+window/stretch/mode="canvas_items"
+window/stretch/aspect="keep"
+
 [rendering]
 
 renderer/rendering_method="gl_compatibility"

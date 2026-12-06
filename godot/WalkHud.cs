@@ -1,183 +1,505 @@
 using System;
+using System.Collections.Generic;
 using Godot;
 using MikeSurvival.Model;
 using MikeSurvival.WalkSim;
 
 namespace MikeSurvival.Godot;
 
-/// <summary>The HUD panel: the world readout's meters as labelled bars and
-/// values, the dev time scale, and the controls footer. Built from code and
-/// updated once per rendered frame from a fresh read of the world and the
-/// body. The bars ease toward the sim's values instead of snapping to them;
-/// the sim itself is untouched, only the display eases.</summary>
+/// <summary>The live readout along the right edge plus the route elevation
+/// minimap (top-left), event feed (bottom-left), and subtle tunnel-vision edge
+/// darkening. Repainted every frame from a fresh WorldReadout.</summary>
 public partial class WalkHud : CanvasLayer
 {
-    private const float PanelWidth = 380.0f;
-    private const float PanelPad = 16.0f;
-    private const float BarWidth = 348.0f;
-    private const float BarHeight = 10.0f;
+    private const float PanelWidth = 396.0f;
+    private const float Pad = 16.0f;
+    private const float BarHeight = 5.0f;
+    private const double DisplayTauSec = 0.65;
 
-    /// <summary>Display-only easing tau, in real seconds.</summary>
-    private const double DisplayTauSec = 1.0;
+    private static readonly Color PanelColor = new Color(0.04f, 0.05f, 0.07f, 0.76f);
+    private static readonly Color EdgeColor = new Color(0.72f, 0.76f, 0.80f, 0.30f);
+    private static readonly Color TrackColor = new Color(1.0f, 1.0f, 1.0f, 0.11f);
+    private static readonly Color CeilingTickColor = new Color(0.96f, 0.96f, 0.96f, 0.85f);
+    private static readonly Color TextBright = new Color(0.95f, 0.96f, 0.97f);
+    private static readonly Color TextMuted = new Color(0.76f, 0.80f, 0.84f);
+    private static readonly Color TextDim = new Color(0.60f, 0.64f, 0.70f);
+    private static readonly Color GlycogenColor = new Color(0.92f, 0.78f, 0.28f);
+    private static readonly Color WaterColor = new Color(0.32f, 0.70f, 0.94f);
+    private static readonly Color LegsColor = new Color(0.38f, 0.78f, 0.44f);
+    private static readonly Color ArmsColor = new Color(0.90f, 0.58f, 0.24f);
+    private static readonly Color BackColor = new Color(0.66f, 0.48f, 0.86f);
+    private static readonly Color ColdColor = new Color(0.45f, 0.78f, 0.98f);
+    private static readonly Color WarnColor = new Color(0.96f, 0.72f, 0.24f);
+    private static readonly Color AlarmColor = new Color(0.96f, 0.36f, 0.32f);
 
-    private static readonly Color TrackColor = new Color(0.13f, 0.13f, 0.13f);
-    private static readonly Color LegsColor = new Color(0.35f, 0.72f, 0.35f);
-    private static readonly Color ArmsColor = new Color(0.85f, 0.55f, 0.2f);
-    private static readonly Color BackColor = new Color(0.6f, 0.4f, 0.8f);
-    private static readonly Color GlycogenColor = new Color(0.85f, 0.75f, 0.25f);
-    private static readonly Color OutOfFuelColor = new Color(0.9f, 0.2f, 0.2f);
-    private static readonly Color WorldColor = new Color(0.75f, 0.85f, 0.95f);
+    private Label _clockLabel = null!;
+    private Label _doingLabel = null!;
+    private Label _askedLabel = null!;
+    private Label _placeLabel = null!;
+    private Label _gradeLabel = null!;
 
-    private Label _clockLabel = new Label();
-    private Label _gradeLabel = new Label();
-    private Label _scaleLabel = new Label();
-    private Label _glycogenLabel = new Label();
-    private ColorRect _glycogenFill = new ColorRect();
-    private Label _legsLabel = new Label();
-    private ColorRect _legsFill = new ColorRect();
-    private Label _armsLabel = new Label();
-    private ColorRect _armsFill = new ColorRect();
-    private Label _backLabel = new Label();
-    private ColorRect _backFill = new ColorRect();
-    private Label _strengthLabel = new Label();
-    private Label _eimdLabel = new Label();
-    private Label _cappedLabel = new Label();
-    private Label _carryLabel = new Label();
-    private Label _positionLabel = new Label();
-    private Label _surfaceLabel = new Label();
-    private Label _refusalLabel = new Label();
-    private Label _outOfFuelLabel = new Label();
+    private Label _feltLabel = null!;
 
-    /// <summary>True once the first paint has happened; the shown values are
-    /// seeded from the sim's values then.</summary>
+    private Label _cardioLabel = null!;
+    private Label _thermalLabel = null!;
+    private Label _gearLabel = null!;
+    private Label _waterLabel = null!;
+    private Label _waterValueLabel = null!;
+    private ColorRect _waterFill = null!;
+
+    private Label _glycogenLabel = null!;
+    private Label _glycogenValueLabel = null!;
+    private ColorRect _glycogenFill = null!;
+    private ColorRect _ceilingTick = null!;
+    private Label _foodLabel = null!;
+
+    private Label _legsLabel = null!;
+    private Label _legsValueLabel = null!;
+    private ColorRect _legsFill = null!;
+    private Label _armsLabel = null!;
+    private Label _armsValueLabel = null!;
+    private ColorRect _armsFill = null!;
+    private Label _backLabel = null!;
+    private Label _backValueLabel = null!;
+    private ColorRect _backFill = null!;
+
+    private Label _strainLabel = null!;
+    private Label _loadLabel = null!;
+    private Label _alarmLabel = null!;
+    private Label _noticeLabel = null!;
+
+    private RouteMinimap _minimap = null!;
+    private Panel _eventPanel = null!;
+    private Label _eventLabel = null!;
+    private ColorRect _tunnelTop = null!;
+    private ColorRect _tunnelBottom = null!;
+    private ColorRect _tunnelLeft = null!;
+    private ColorRect _tunnelRight = null!;
+    private HoverTooltip _tooltip = null!;
+    private StatsInspector _inspector = null!;
+    private Button _statsButton = null!;
+    private readonly Dictionary<string, Func<WorldReadout, string>> _hudTooltipValues = new();
+
+    public bool InspectorOpen => _inspector.Visible;
+
+    public void ToggleInspector()
+    {
+        _inspector.Visible = !_inspector.Visible;
+        _statsButton.Text = _inspector.Visible ? "Hide Stats (Tab)" : "All Stats (Tab)";
+        if (!_inspector.Visible) _tooltip.Visible = false;
+    }
+
+    public void SetInspectorOpen(bool open)
+    {
+        if (_inspector.Visible != open) ToggleInspector();
+    }
+
+    public void SetRoute(Route route)
+    {
+        _minimap.Build(route);
+        _minimap.QueueRedraw();
+    }
+
     private bool _displayStarted;
     private double _shownGlycogenPct;
+    private double _shownWaterPct;
     private double _shownLegsPct;
     private double _shownArmsPct;
     private double _shownBackPct;
+    private float _y;
 
-    /// <summary>Lays the panel out once, at the right edge of the view.</summary>
-    public void Initialize(Vector2 viewSize)
+    public void Initialize(Vector2 viewSize, Route route)
     {
+        BuildTunnelOverlay(viewSize);
+
+        _minimap = new RouteMinimap();
+        _minimap.Build(route);
+        AddChild(_minimap);
+
+        BuildEventFeed(viewSize);
+
         float panelX = viewSize.X - PanelWidth;
-        float y = viewSize.Y;
         var panel = new Panel
         {
             Position = new Vector2(panelX, 0f),
-            Size = new Vector2(PanelWidth, y),
+            Size = new Vector2(PanelWidth, viewSize.Y),
         };
+        var style = new StyleBoxFlat
+        {
+            BgColor = PanelColor,
+            BorderColor = EdgeColor,
+            BorderWidthLeft = 1,
+        };
+        panel.AddThemeStyleboxOverride("panel", style);
         AddChild(panel);
 
-        AddText(panel, "MikeSurvival — dev walk", 20, 10, 15);
-        _clockLabel = AddText(panel, "", 13, 34, 13);
-        _gradeLabel = AddText(panel, "", 13, 52, 13);
-        _scaleLabel = AddText(panel, "", 13, 70, 13);
+        _y = 14f;
+        _clockLabel = Text(panel, "", 23, TextBright, 1f);
+        _doingLabel = Text(panel, "", 13, TextBright, 1f);
+        _askedLabel = Text(panel, "", 11, TextDim, 2f);
 
-        _glycogenLabel = AddText(panel, "", 13, 98, 13);
-        _glycogenFill = AddBar(panel, 122, GlycogenColor);
+        _statsButton = new Button
+        {
+            Text = "All Stats (Tab)",
+            Position = new Vector2(PanelWidth - Pad - 110f, 16f),
+            Size = new Vector2(110f, 22f),
+            FocusMode = Control.FocusModeEnum.None,
+        };
+        _statsButton.AddThemeFontSizeOverride("font_size", 11);
+        _statsButton.Pressed += ToggleInspector;
+        panel.AddChild(_statsButton);
 
-        _legsLabel = AddText(panel, "", 13, 142, 13);
-        _legsFill = AddBar(panel, 166, LegsColor);
-        _armsLabel = AddText(panel, "", 13, 186, 13);
-        _armsFill = AddBar(panel, 210, ArmsColor);
-        _backLabel = AddText(panel, "", 13, 230, 13);
-        _backFill = AddBar(panel, 254, BackColor);
+        Rule(panel);
+        _placeLabel = Text(panel, "", 11, TextMuted, 1f);
+        _gradeLabel = Text(panel, "", 11, TextMuted, 2f);
 
-        _strengthLabel = AddText(panel, "", 13, 278, 13);
-        _eimdLabel = AddText(panel, "", 13, 296, 13);
-        _cappedLabel = AddText(panel, "", 13, 314, 13);
-        _carryLabel = AddText(panel, "", 13, 332, 13);
+        Rule(panel);
+        Section(panel, "HOW IT FEELS");
+        _feltLabel = WrappedText(panel, "", 12, TextBright, 36f);
 
-        _positionLabel = AddText(panel, "", 13, 358, 13, WorldColor);
-        _surfaceLabel = AddText(panel, "", 13, 376, 13, WorldColor);
-        _refusalLabel = AddText(panel, "", 13, 396, 13, OutOfFuelColor);
-        _refusalLabel.Visible = false;
+        Rule(panel);
+        Section(panel, "CARDIO · HEAT · HYDRATION  (hover any row)");
+        float yCardio = _y;
+        _cardioLabel = Text(panel, "", 12, TextBright, 1f);
+        AddHudHover(panel, yCardio, _y - yCardio, "hr",
+            r => $"{r.HeartRateBpm:0} bpm · {r.BreathingRateBpm:0} /min");
 
-        _outOfFuelLabel = AddText(panel, "OUT OF FUEL — a slow walk", 13, 418, 14,
-            OutOfFuelColor);
-        _outOfFuelLabel.Visible = false;
+        float yTherm = _y;
+        _thermalLabel = Text(panel, "", 11, TextMuted, 1f);
+        AddHudHover(panel, yTherm, _y - yTherm, "core",
+            r => $"core {r.CoreTempC:0.0} °C · skin {r.SkinTempC:0.0} °C");
 
-        AddText(panel,
-            "A/D or ←/→ walk at the pace · 1-5 pace presets:",
-            11, y - 94, 12);
-        AddText(panel,
-            "1 stand 0.0 · 2 slow 1.0 · 3 walk 1.4 · 4 brisk 1.8 · " +
-            "5 fast-march 2.4 m/s",
-            11, y - 78, 12);
-        AddText(panel, "C toggle the 20 kg one-hand can", 11, y - 62, 12);
-        AddText(panel, "Z sleep 8 h · R rest until the legs are at 60%",
-            11, y - 48, 12);
-        AddText(panel, "L write the current state to the session log",
-            11, y - 34, 12);
-        AddText(panel,
-            "+/- or scroll time speed (dev, 1×-120×, 1 = real time)",
-            11, y - 20, 12);
+        float yGear = _y;
+        _gearLabel = Text(panel, "", 11, TextDim, 3f);
+        AddHudHover(panel, yGear, _y - yGear, "clo_eff",
+            r => $"{r.ClothingEffectiveClo:0.00} eff / {r.ClothingDryClo:0.00} dry clo · wet {r.ClothingWetnessPct:0}%");
+
+        float yWater = _y;
+        (_waterLabel, _waterValueLabel) = Pair(panel, "hydration");
+        _waterFill = Bar(panel, WaterColor);
+        AddHudHover(panel, yWater, _y - yWater, "dehy",
+            r => $"-{r.DehydrationPct:0.0}% wt · TBW {r.TotalBodyWaterL:0.0} L · Na {r.PlasmaSodiumMmolL:0.0} mmol/L");
+
+        Rule(panel);
+        Section(panel, "FUEL & BODY MASS");
+        float yGlyc = _y;
+        (_glycogenLabel, _glycogenValueLabel) = Pair(panel, "glycogen");
+        (_glycogenFill, _ceilingTick) = BarWithTick(panel, GlycogenColor);
+        AddHudHover(panel, yGlyc, _y - yGlyc, "glycogen",
+            r => $"muscle {r.GlycogenPct:0.0}% · liver {r.LiverGlycogenPct:0}% · cap {r.CeilingPct:0.0}%");
+
+        float yFood = _y;
+        _foodLabel = Text(panel, "", 11, TextMuted, 2f);
+        AddHudHover(panel, yFood, _y - yFood, "mass",
+            r => $"{r.BodyMassKg:0.0} kg (fat {r.BodyFatKg:0.0}, lean {r.LeanMassKg:0.0}) · gut {r.FoodOnBoardKcal:0} kcal");
+
+        Rule(panel);
+        Section(panel, "MUSCLES (TANK · STRENGTH · LIVE WATTS)");
+        float yLegs = _y;
+        (_legsLabel, _legsValueLabel) = Pair(panel, "legs");
+        _legsFill = Bar(panel, LegsColor);
+        AddHudHover(panel, yLegs, _y - yLegs, "legs",
+            r => $"tank {r.LegsPct:0.0}% · str {r.LegsStrengthPct:0}% · {r.LegsWatts:0}/{r.LegsLimitWatts:0} W");
+
+        float yArms = _y;
+        (_armsLabel, _armsValueLabel) = Pair(panel, "arms");
+        _armsFill = Bar(panel, ArmsColor);
+        AddHudHover(panel, yArms, _y - yArms, "arms",
+            r => $"tank {r.ArmsPct:0.0}% · str {r.ArmsStrengthPct:0}% · {r.ArmsWatts:0}/{r.ArmsLimitWatts:0} W");
+
+        float yBack = _y;
+        (_backLabel, _backValueLabel) = Pair(panel, "back");
+        _backFill = Bar(panel, BackColor);
+        AddHudHover(panel, yBack, _y - yBack, "back",
+            r => $"tank {r.BackPct:0.0}% · str {r.BackStrengthPct:0}% · {r.BackWatts:0}/{r.BackLimitWatts:0} W");
+
+        Rule(panel);
+        Section(panel, "STRAIN & LOAD");
+        float yStrain = _y;
+        _strainLabel = Text(panel, "", 11, TextMuted, 1f);
+        AddHudHover(panel, yStrain, _y - yStrain, "eimd",
+            r => $"damage {r.EimdPct:0.0}% · max 1-hand {r.HeaviestOneHandCarryKg:0.0} kg");
+
+        float yLoad = _y;
+        _loadLabel = Text(panel, "", 11, TextMuted, 2f);
+        AddHudHover(panel, yLoad, _y - yLoad, "load",
+            r => $"{r.PackKg:0} kg pack · {(r.Carrying ? "20 kg water can" : "free hands")}");
+
+        _alarmLabel = WrappedText(panel, "", 12, AlarmColor, 20f);
+        _alarmLabel.Visible = false;
+        _noticeLabel = Text(panel, "", 11, GlycogenColor, 1f);
+        _noticeLabel.Visible = false;
+
+        Footer(panel, viewSize);
+
+        _tooltip = new HoverTooltip();
+        _inspector = new StatsInspector(_tooltip, viewSize, PanelWidth);
+        AddChild(_inspector);
+        AddChild(_tooltip);
     }
 
-    /// <summary>Repaints every meter from a fresh readout, the bars eased
-    /// toward the sim's values over this frame's real seconds.</summary>
-    public void Update(WorldReadout readout, double timeScale, string presetName,
+    private void AddHudHover(Panel panel, float y, float height, string key,
+        Func<WorldReadout, string> liveValueFormatter)
+    {
+        _hudTooltipValues[key] = liveValueFormatter;
+        var hit = new ColorRect
+        {
+            Position = new Vector2(Pad - 6f, y - 1f),
+            Size = new Vector2(PanelWidth - Pad * 2f + 12f, height + 1f),
+            Color = new Color(0f, 0f, 0f, 0f),
+            MouseFilter = Control.MouseFilterEnum.Stop,
+        };
+        hit.MouseEntered += () =>
+        {
+            hit.Color = new Color(1f, 1f, 1f, 0.06f);
+            string val = _inspector.FormatCurrentValue(key);
+            _tooltip.ShowFor(key, val);
+        };
+        hit.MouseExited += () =>
+        {
+            hit.Color = new Color(0f, 0f, 0f, 0f);
+            _tooltip.Clear(key);
+        };
+        panel.AddChild(hit);
+    }
+
+    public void Update(WorldReadout readout, double timeScale, bool paused,
+        bool cruise, string presetName, string weatherName, string notice,
         double deltaSec)
     {
+        double waterPct = Math.Clamp(100.0 - readout.DehydrationPct * 10.0, 0.0, 100.0);
         if (!_displayStarted)
         {
             _displayStarted = true;
             _shownGlycogenPct = readout.GlycogenPct;
+            _shownWaterPct = waterPct;
             _shownLegsPct = readout.LegsPct;
             _shownArmsPct = readout.ArmsPct;
             _shownBackPct = readout.BackPct;
         }
-        _clockLabel.Text = $"{readout.ClockTime} · {readout.CurrentActivityText} · " +
-            $"{readout.CreditedPaceKmh:0.0} km/h (you asked for " +
-            $"{readout.AskedPaceMps * 3.6:0.0} km/h)";
-        _gradeLabel.Text = $"grade live {readout.LiveGradePct:+0.#;-0.#;0}% · " +
-            $"actual grade {readout.ActualGradePct:+0.#;-0.#;0}% · pace preset " +
-            $"{presetName} ({readout.AskedPaceMps:0.0} m/s)";
-        _scaleLabel.Text = $"time speed ×{timeScale:0.##} (dev, 1 = real time)";
+
+        _minimap.UpdatePosition(readout.PositionMeters, readout.ElevationMeters,
+            readout.SurfaceName);
+        UpdateTunnelOverlay(readout.TunnelVisionFrac);
+
+        string speedTag = paused ? "PAUSED" : $"×{timeScale:0.##}";
+        string cruiseTag = cruise ? " · CRUISE" : "";
+        _clockLabel.Text = $"Day {readout.DayNumber} · {readout.ClockTime}  [{speedTag}{cruiseTag}]";
+
+        double askedKmh = readout.AskedPaceMps * 3.6;
+        bool paceCapped = askedKmh > 0.2 && readout.CreditedPaceKmh < askedKmh - 0.15;
+        _doingLabel.Text = $"{readout.CurrentActivityText}  →  {readout.CreditedPaceKmh:0.0} km/h";
+        _doingLabel.AddThemeColorOverride("font_color",
+            paceCapped ? WarnColor : TextBright);
+        _askedLabel.Text = $"asked {askedKmh:0.0} km/h · {presetName} · {weatherName} · air {readout.AmbientTempC:+0;-0;0} °C";
+
+        _placeLabel.Text =
+            $"{readout.PositionMeters:0} m · {readout.ElevationMeters:0.#} m elev · " +
+            $"walked {readout.OdometerMeters / 1000.0:0.00} km";
+        _gradeLabel.Text =
+            $"grade {readout.LiveGradePct:+0.#;-0.#;0}% · {readout.SurfaceName} · " +
+            $"{readout.DistanceToRouteEndMeters:0} m left";
+
+        // Felt-prose summary: legs + any active thermal, hydration, hunger, cardio, or upper-body strain.
+        var feltParts = new List<string> { readout.LegsFelt };
+        if (readout.ThermalFelt.Length > 0) feltParts.Add(readout.ThermalFelt);
+        if (readout.HydrationFelt.Length > 0) feltParts.Add(readout.HydrationFelt);
+        if (readout.HungerText.Length > 0) feltParts.Add(readout.HungerText);
+        if (readout.CardioFelt.Length > 0) feltParts.Add(readout.CardioFelt);
+        if (!readout.ArmsFelt.Contains("fresh", StringComparison.Ordinal))
+            feltParts.Add(readout.ArmsFelt);
+        if (!readout.BackFelt.Contains("fresh", StringComparison.Ordinal))
+            feltParts.Add(readout.BackFelt);
+        _feltLabel.Text = string.Join("; ", feltParts);
+
+        // Cardio, thermoregulation, and hydration live meters.
+        string visionTag = readout.TunnelVisionFrac > 0.08
+            ? $" · tunnel {readout.TunnelVisionFrac * 100.0:0}%" : "";
+        _cardioLabel.Text =
+            $"pulse {readout.HeartRateBpm:0} bpm  ·  breath {readout.BreathingRateBpm:0} /min{visionTag}";
+        _cardioLabel.AddThemeColorOverride("font_color",
+            readout.HeartRateBpm >= 165.0 || readout.TunnelVisionFrac >= 0.35 ? AlarmColor
+            : readout.HeartRateBpm >= 135.0 ? WarnColor : TextBright);
+
+        string thermalRate = readout.ShiveringWatts > 10.0
+            ? $"shiver {readout.ShiveringWatts:0} W"
+            : readout.SweatRateLPerHour > 0.05
+                ? $"sweat {readout.SweatRateLPerHour:0.00} L/h"
+                : "steady";
+        _thermalLabel.Text =
+            $"core {readout.CoreTempC:0.0} °C · skin {readout.SkinTempC:0.0} °C · {thermalRate}";
+        _thermalLabel.AddThemeColorOverride("font_color",
+            readout.CoreTempC >= 38.5 ? AlarmColor
+            : readout.CoreTempC <= 35.5 ? ColdColor
+            : TextMuted);
+
+        string wetText = readout.ClothingWetnessPct > 2.0
+            ? $" · wet {readout.ClothingWetnessPct:0}%" : " · dry";
+        _gearLabel.Text =
+            $"gear {readout.ClothingDryClo:0.00} clo{wetText} · wind {readout.WindSpeedMps:0.#} m/s";
 
         double EaseOf(double shownPct, double simPct)
             => Ease(_displayStarted, shownPct, simPct, deltaSec);
+        _shownWaterPct = EaseOf(_shownWaterPct, waterPct);
         _shownGlycogenPct = EaseOf(_shownGlycogenPct, readout.GlycogenPct);
         _shownLegsPct = EaseOf(_shownLegsPct, readout.LegsPct);
         _shownArmsPct = EaseOf(_shownArmsPct, readout.ArmsPct);
         _shownBackPct = EaseOf(_shownBackPct, readout.BackPct);
 
-        _glycogenLabel.Text = $"glycogen {readout.GlycogenPct:0.0}% " +
-            $"(can refill to {readout.CeilingPct:0.0}% at most)";
+        string gutWater = readout.GutWaterL > 0.02 ? $" · gut {readout.GutWaterL:0.00} L" : "";
+        _waterLabel.Text = $"water -{readout.DehydrationPct:0.0}% wt{gutWater}";
+        _waterValueLabel.Text = $"Na {readout.PlasmaSodiumMmolL:0.#} mmol/L";
+        _waterValueLabel.AddThemeColorOverride("font_color",
+            readout.PlasmaSodiumMmolL <= 132.0 || readout.PlasmaSodiumMmolL >= 147.0
+                ? AlarmColor : TextDim);
+        _waterFill.Color = readout.DehydrationPct >= 5.0 ? AlarmColor
+            : readout.DehydrationPct >= 2.5 ? WarnColor : WaterColor;
+        SetBar(_waterFill, _shownWaterPct);
+
+        _glycogenLabel.Text = $"glycogen {readout.GlycogenPct:0.0}% · liver {readout.LiverGlycogenPct:0}%";
+        _glycogenValueLabel.Text = $"cap {readout.CeilingPct:0.0}%";
         SetBar(_glycogenFill, _shownGlycogenPct);
-        _legsLabel.Text = TankText("Legs", _shownLegsPct, readout.LegsWatts,
-            readout.LegsLimitWatts);
-        SetBar(_legsFill, _shownLegsPct);
-        _armsLabel.Text = TankText("Arms", _shownArmsPct, readout.ArmsWatts,
-            readout.ArmsLimitWatts);
-        SetBar(_armsFill, _shownArmsPct);
-        _backLabel.Text = TankText("Back", _shownBackPct, readout.BackWatts,
-            readout.BackLimitWatts);
-        SetBar(_backFill, _shownBackPct);
-        _strengthLabel.Text = $"strength (legs) {readout.LegsStrengthPct:0.0}%";
-        _eimdLabel.Text = $"muscle damage (legs) {readout.EimdPct:0.0}%";
-        _cappedLabel.Text = readout.CappedCount > 0
-            ? $"groups held back: {readout.CappedCount}"
-            : "groups held back: none";
-        _carryLabel.Text = readout.Carrying
-            ? "carrying: the 20 kg one-hand can"
-            : "carrying: nothing";
+        float trackW = PanelWidth - Pad * 2f;
+        _ceilingTick.Position = new Vector2(
+            trackW * (float)Math.Clamp(readout.CeilingPct, 0.0, 100.0) / 100f - 1f,
+            -2f);
 
-        _positionLabel.Text = $"at {readout.PositionMeters:0} m · " +
-            $"{readout.ElevationMeters:0.#} m up · " +
-            $"{readout.DistanceToRouteEndMeters:0} m to the end";
-        _surfaceLabel.Text = $"terrain {readout.SurfaceName} · walked " +
-            $"{readout.OdometerMeters:0} m";
-        _refusalLabel.Text = readout.RefusalReason;
-        _refusalLabel.Visible = readout.RefusalReason.Length > 0;
+        string modeTag = readout.AmbientFed ? "ambient" : "real";
+        string stomach = readout.FoodOnBoardKcal > 1.0
+            ? $"gut {readout.FoodOnBoardKcal:0} kcal" : "stomach empty";
+        _foodLabel.Text =
+            $"{modeTag} · {stomach} · {readout.BodyMassKg:0.0} kg (fat {readout.BodyFatKg:0.0})";
 
-        _outOfFuelLabel.Visible = readout.OutOfFuel;
+        SetTank(_legsLabel, "legs", _legsValueLabel, _legsFill, _shownLegsPct,
+            readout.LegsStrengthPct, readout.LegsWatts, readout.LegsLimitWatts);
+        SetTank(_armsLabel, "arms", _armsValueLabel, _armsFill, _shownArmsPct,
+            readout.ArmsStrengthPct, readout.ArmsWatts, readout.ArmsLimitWatts);
+        SetTank(_backLabel, "back", _backValueLabel, _backFill, _shownBackPct,
+            readout.BackStrengthPct, readout.BackWatts, readout.BackLimitWatts);
+
+        string held = readout.CappedCount > 0
+            ? $"held: {readout.CappedCount}" : "no cap";
+        _strainLabel.Text =
+            $"damage {readout.EimdPct:0.0}% · {held} · max 1-hand {readout.HeaviestOneHandCarryKg:0} kg";
+        string packText = readout.PackKg > 0.5 ? $"{readout.PackKg:0} kg pack" : "no pack";
+        string canText = readout.Carrying ? "20 kg water can" : "free hands";
+        _loadLabel.Text = $"load: {packText} · {canText}";
+
+        string alarm = readout.VitalWarning.Length > 0
+            ? readout.VitalWarning
+            : readout.RefusalReason.Length > 0
+                ? readout.RefusalReason
+                : readout.OutOfFuel ? "out of fuel — pace severely slowed" : "";
+        _alarmLabel.Text = alarm;
+        _alarmLabel.Visible = alarm.Length > 0;
+
+        _noticeLabel.Text = notice;
+        _noticeLabel.Visible = notice.Length > 0;
+
+        if (readout.RecentEvents.Count > 0)
+        {
+            _eventPanel.Visible = true;
+            _eventLabel.Text = string.Join("\n", readout.RecentEvents);
+        }
+        else
+        {
+            _eventPanel.Visible = false;
+        }
+
+        _inspector.UpdateStats(readout);
+        if (_tooltip.Visible && _hudTooltipValues.TryGetValue(_tooltip.ActiveKey, out var fmt))
+            _tooltip.UpdateValue(fmt(readout));
+        _tooltip.FollowMouse(GetViewport().GetMousePosition(), GetViewport().GetVisibleRect().Size);
     }
 
-    /// <summary>Display-only exponential easing with
-    /// <see cref="DisplayTauSec"/>, snapping once the gap is under a tenth of
-    /// a point. The first paint starts at the sim's values, not at zeros.</summary>
-    private double Ease(bool started, double shownPct, double simPct,
+    private void BuildTunnelOverlay(Vector2 viewSize)
+    {
+        float sceneW = viewSize.X - PanelWidth;
+        _tunnelTop = MakeTunnelEdge(new Vector2(0f, 0f), new Vector2(sceneW, 0f));
+        _tunnelBottom = MakeTunnelEdge(new Vector2(0f, viewSize.Y), new Vector2(sceneW, 0f));
+        _tunnelLeft = MakeTunnelEdge(new Vector2(0f, 0f), new Vector2(0f, viewSize.Y));
+        _tunnelRight = MakeTunnelEdge(new Vector2(sceneW, 0f), new Vector2(0f, viewSize.Y));
+    }
+
+    private ColorRect MakeTunnelEdge(Vector2 pos, Vector2 size)
+    {
+        var rect = new ColorRect
+        {
+            Position = pos,
+            Size = size,
+            Color = new Color(0.02f, 0.02f, 0.03f, 0f),
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        AddChild(rect);
+        return rect;
+    }
+
+    private void UpdateTunnelOverlay(double tunnelFrac)
+    {
+        float f = (float)Math.Clamp(tunnelFrac, 0.0, 1.0);
+        Vector2 viewSize = GetViewport().GetVisibleRect().Size;
+        float sceneW = viewSize.X - PanelWidth;
+        float edgeH = f * viewSize.Y * 0.24f;
+        float edgeW = f * sceneW * 0.20f;
+        var tint = new Color(0.02f, 0.02f, 0.03f, f * 0.72f);
+
+        _tunnelTop.Size = new Vector2(sceneW, edgeH);
+        _tunnelTop.Color = tint;
+        _tunnelBottom.Position = new Vector2(0f, viewSize.Y - edgeH);
+        _tunnelBottom.Size = new Vector2(sceneW, edgeH);
+        _tunnelBottom.Color = tint;
+        _tunnelLeft.Size = new Vector2(edgeW, viewSize.Y);
+        _tunnelLeft.Color = tint;
+        _tunnelRight.Position = new Vector2(sceneW - edgeW, 0f);
+        _tunnelRight.Size = new Vector2(edgeW, viewSize.Y);
+        _tunnelRight.Color = tint;
+    }
+
+    private void BuildEventFeed(Vector2 viewSize)
+    {
+        float w = 440f;
+        float h = 104f;
+        _eventPanel = new Panel
+        {
+            Position = new Vector2(20f, viewSize.Y - h - 20f),
+            Size = new Vector2(w, h),
+            Visible = false,
+        };
+        var style = new StyleBoxFlat
+        {
+            BgColor = new Color(0.04f, 0.05f, 0.07f, 0.56f),
+            BorderColor = EdgeColor,
+            BorderWidthLeft = 1,
+            BorderWidthTop = 1,
+            BorderWidthRight = 1,
+            BorderWidthBottom = 1,
+        };
+        _eventPanel.AddThemeStyleboxOverride("panel", style);
+        AddChild(_eventPanel);
+
+        _eventLabel = new Label
+        {
+            Position = new Vector2(10f, 8f),
+            Size = new Vector2(w - 20f, h - 16f),
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+        };
+        _eventLabel.AddThemeFontSizeOverride("font_size", 11);
+        _eventLabel.AddThemeColorOverride("font_color", TextMuted);
+        _eventPanel.AddChild(_eventLabel);
+    }
+
+    private static void SetTank(Label name, string group, Label value,
+        ColorRect fill, double pct, double strengthPct, double watts,
+        double limitWatts)
+    {
+        name.Text = $"{group} {pct:0.0}%  ·  str {strengthPct:0}%";
+        value.Text = $"{watts:0.#} / {limitWatts:0.#} W";
+        value.AddThemeColorOverride("font_color",
+            watts > limitWatts ? AlarmColor : TextDim);
+        SetBar(fill, pct);
+    }
+
+    private static double Ease(bool started, double shownPct, double simPct,
         double deltaSec)
     {
         if (!started || deltaSec <= 0.0) return simPct;
@@ -186,41 +508,84 @@ public partial class WalkHud : CanvasLayer
         return Math.Abs(simPct - movedPct) < 0.1 ? simPct : movedPct;
     }
 
-    /// <summary>A tank row: percent full and the group's watts against its
-    /// own sustainable limit, with the timeline's "!" when the line is
-    /// exceeded.</summary>
-    private static string TankText(string name, double pct, double watts,
-        double lineWatts)
-        => $"{name} {pct:0.0}% · {watts:0.#} W of a {lineWatts:0.#} W limit" +
-           (watts > lineWatts ? " — over" : "");
-
     private static void SetBar(ColorRect fill, double pct)
     {
-        float width = BarWidth * (float)Mathf.Clamp(pct, 0.0, 100.0) / 100.0f;
-        fill.Size = new Vector2(width, BarHeight);
+        fill.Size = new Vector2(
+            (PanelWidth - Pad * 2f) * (float)Math.Clamp(pct, 0.0, 100.0) / 100f,
+            BarHeight);
     }
 
-    private static Label AddText(Panel panel, string text, float x, float y,
-        int fontSize, Color? color = null)
+    private Label Text(Panel panel, string text, int size, Color color,
+        float gap = 0f)
     {
         var label = new Label
         {
             Text = text,
-            Position = new Vector2(x, y),
+            Position = new Vector2(Pad, _y),
+            Size = new Vector2(PanelWidth - Pad * 2f, size + 5f),
         };
-        label.AddThemeFontSizeOverride("font_size", fontSize);
-        if (color is { } fontColor)
-            label.AddThemeColorOverride("font_color", fontColor);
+        label.AddThemeFontSizeOverride("font_size", size);
+        label.AddThemeColorOverride("font_color", color);
         panel.AddChild(label);
+        _y += size + 5f + gap;
         return label;
     }
 
-    private static ColorRect AddBar(Panel panel, float y, Color color)
+    private Label WrappedText(Panel panel, string text, int size, Color color,
+        float height)
+    {
+        var label = new Label
+        {
+            Text = text,
+            Position = new Vector2(Pad, _y),
+            Size = new Vector2(PanelWidth - Pad * 2f, height),
+            AutowrapMode = TextServer.AutowrapMode.WordSmart,
+        };
+        label.AddThemeFontSizeOverride("font_size", size);
+        label.AddThemeColorOverride("font_color", color);
+        panel.AddChild(label);
+        _y += height + 3f;
+        return label;
+    }
+
+    private void Section(Panel panel, string title)
+    {
+        Text(panel, title, 10, TextDim, 2f);
+    }
+
+    private (Label Name, Label Value) Pair(Panel panel, string name)
+    {
+        float rowY = _y;
+        var label = new Label
+        {
+            Text = name,
+            Position = new Vector2(Pad, rowY),
+        };
+        label.AddThemeFontSizeOverride("font_size", 12);
+        label.AddThemeColorOverride("font_color", TextMuted);
+        panel.AddChild(label);
+
+        var value = new Label
+        {
+            Text = "",
+            Position = new Vector2(Pad, rowY),
+            Size = new Vector2(PanelWidth - Pad * 2f, 16f),
+            HorizontalAlignment = HorizontalAlignment.Right,
+        };
+        value.AddThemeFontSizeOverride("font_size", 11);
+        value.AddThemeColorOverride("font_color", TextDim);
+        panel.AddChild(value);
+
+        _y += 18f;
+        return (label, value);
+    }
+
+    private ColorRect Bar(Panel panel, Color color)
     {
         var track = new ColorRect
         {
-            Position = new Vector2(PanelPad, y),
-            Size = new Vector2(BarWidth, BarHeight),
+            Position = new Vector2(Pad, _y),
+            Size = new Vector2(PanelWidth - Pad * 2f, BarHeight),
             Color = TrackColor,
         };
         var fill = new ColorRect
@@ -231,6 +596,74 @@ public partial class WalkHud : CanvasLayer
         };
         track.AddChild(fill);
         panel.AddChild(track);
+        _y += BarHeight + 7f;
         return fill;
+    }
+
+    private (ColorRect Fill, ColorRect Tick) BarWithTick(Panel panel, Color color)
+    {
+        var track = new ColorRect
+        {
+            Position = new Vector2(Pad, _y),
+            Size = new Vector2(PanelWidth - Pad * 2f, BarHeight),
+            Color = TrackColor,
+        };
+        var fill = new ColorRect
+        {
+            Position = Vector2.Zero,
+            Size = new Vector2(0f, BarHeight),
+            Color = color,
+        };
+        var tick = new ColorRect
+        {
+            Position = new Vector2(PanelWidth - Pad * 2f, -2f),
+            Size = new Vector2(2f, BarHeight + 4f),
+            Color = CeilingTickColor,
+        };
+        track.AddChild(fill);
+        track.AddChild(tick);
+        panel.AddChild(track);
+        _y += BarHeight + 7f;
+        return (fill, tick);
+    }
+
+    private void Rule(Panel panel)
+    {
+        var line = new ColorRect
+        {
+            Position = new Vector2(Pad, _y),
+            Size = new Vector2(PanelWidth - Pad * 2f, 1f),
+            Color = TrackColor,
+        };
+        panel.AddChild(line);
+        _y += 6f;
+    }
+
+    private static readonly string[] FooterLines =
+    {
+        "A/D or ←/→  walk      T  cruise     1–5  pace",
+        "B  biome    ↑/↓  slope ±2%   N  mixed route",
+        "P  pack (0/5/16/25)   C  20 kg can  Space  jump",
+        "E  eat 600 kcal       D  drink 0.5L (+Shift salt)",
+        "G  gear (clo)         W  weather    [ / ]  air ±5 °C",
+        "Z  sleep 8 h          R  rest 60%   F  real/ambient",
+        "Tab/I  stats  V  mute  +/−/wheel  speed  0  pause",
+    };
+
+    private static void Footer(Panel panel, Vector2 viewSize)
+    {
+        float y = viewSize.Y - 10f - FooterLines.Length * 14f;
+        foreach (string line in FooterLines)
+        {
+            var label = new Label
+            {
+                Text = line,
+                Position = new Vector2(Pad, y),
+            };
+            label.AddThemeFontSizeOverride("font_size", 10);
+            label.AddThemeColorOverride("font_color", TextDim);
+            panel.AddChild(label);
+            y += 14f;
+        }
     }
 }

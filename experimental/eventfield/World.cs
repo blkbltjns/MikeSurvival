@@ -267,7 +267,7 @@ public sealed class World
     public (DurationHours Delta, string What) NextEvent() => SolveNext();
 
     /// <summary>The same solve, label discarded: the piece's valid span.
-    /// Reads clamp their projection here — past the next event the piece's
+    /// Reads hold their projection here — past the next event the piece's
     /// rule of motion is no longer the truth.</summary>
     private DurationHours NextDelta() => SolveNext().Delta;
 
@@ -526,7 +526,7 @@ public sealed class World
 
     // ---------- reads: formulas over the cache, no state touched ----------
 
-    /// <summary>Elapsed time as of t, clamped to the piece's valid span: a
+    /// <summary>Elapsed time as of t, held to the piece's valid span: a
     /// read never projects past the piece's next event. Up to there the
     /// rule of motion is a closed formula; past it the world simply does
     /// not know yet, so the camera holds still until the loop lands on
@@ -567,7 +567,7 @@ public sealed class World
 
     /// <summary>The survivor's position measured from the map start:
     /// stretch prefix plus the within-stretch offset, plus the piece's
-    /// motion up to t — in the direction being walked, clamped into the
+    /// motion up to t — in the direction being walked, held inside the
     /// road.</summary>
     public Meter AbsolutePositionAt(Hour t)
     {

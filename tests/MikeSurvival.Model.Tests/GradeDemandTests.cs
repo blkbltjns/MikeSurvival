@@ -13,20 +13,23 @@ public class GradeDemandTests
         // Asserted on the demand itself, before the per-step cycle fraction.
         DemandPct flat = Demand.Of(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(0.0));
         DemandPct steep = Demand.Of(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(15.0));
-        Assert.Equal(Demand.Of(ActKind.Walk, GroupKind.Legs).Value, flat.Value, 6);
-        Assert.True(steep.Value > flat.Value,
+        Assert.Equal(Num(Demand.Of(ActKind.Walk, GroupKind.Legs)), Num(flat), 6);
+        Assert.True(Num(steep) > Num(flat),
             $"A 15% climb demanded {steep} against flat ground's {flat}.");
     }
 
     [Fact]
     public void GentleGroundStaysOnTheLevelRow()
     {
-        // A shallow rise stays on the level row.
+        // Demand rises continuously with grade up to the +20% grade addition cap.
         DemandPct flat = Demand.Drain(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(0.0));
         DemandPct gentle = Demand.Drain(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(3.0));
-        Assert.Equal(flat.Value, gentle.Value, 6);
-        Assert.Equal(Demand.Drain(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(15.0)).Value,
-            Demand.Drain(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(25.0)).Value, 6);
+        DemandPct steep = Demand.Drain(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(15.0));
+        DemandPct verySteep = Demand.Drain(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(25.0));
+        Assert.True(Num(gentle) > Num(flat) && Num(gentle) < Num(steep));
+        Assert.True(Num(verySteep) > Num(steep));
+        Assert.Equal(Num(verySteep),
+            Num(Demand.Drain(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(35.0))), 6);
     }
 
     [Fact]
@@ -35,29 +38,28 @@ public class GradeDemandTests
         // Going down drains the legs too.
         DemandPct downhill = Demand.Drain(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(-15.0));
         DemandPct flat = Demand.Drain(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(0.0));
-        Assert.True(downhill.Value >= flat.Value,
+        Assert.True(Num(downhill) >= Num(flat),
             $"A 15% descent drains {downhill} against flat ground's {flat}.");
     }
 
     [Fact]
     public void AnActWithNoGradeKeepsItsOwnDemand()
     {
-        // The grade only chooses between walking's rows.
-        Assert.Equal(20.0, Demand.Drain(ActKind.LoadedMarch, GroupKind.Legs).Value, 6);
-        Assert.Equal(18.0, Demand.Drain(ActKind.OneHandCarry, GroupKind.Arms).Value, 6);
-        Assert.Equal(20.0, Demand.Drain(ActKind.LoadedMarch,
-            GroupKind.Legs, GradePct: GradePct.Pct(20.0)).Value, 6);
+        // Flat march anchors at 20%, one-hand carry at 18% (per-cycle), and steep march rises with grade.
+        Assert.Equal(20.0, Num(Demand.Drain(ActKind.LoadedMarch, GroupKind.Legs)), 6);
+        Assert.Equal(18.0, Num(Demand.Drain(ActKind.OneHandCarry, GroupKind.Arms)), 6);
+        Assert.True(Num(Demand.Drain(ActKind.LoadedMarch,
+            GroupKind.Legs, GradePct: GradePct.Pct(20.0))) > 24.0);
     }
 
     [Fact]
     public void SteepGroundDrainsMoreThanFlat()
     {
-        // Drained demand is 2% on the flat and 8% at a 25% climb, under the
-        // 12% floor; this pins the grade reaching the demand lookup.
+        // Drained walk demand rises continuously from 5% on the flat to 20% on a 25% climb.
         DemandPct flat = Demand.Drain(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(0.0));
         DemandPct steep = Demand.Drain(ActKind.Walk, GroupKind.Legs, GradePct: GradePct.Pct(25.0));
-        Assert.Equal(2.0, flat.Value, 6);
-        Assert.Equal(8.0, steep.Value, 6);
-        Assert.True(steep.Value > flat.Value);
+        Assert.Equal(5.0, Num(flat), 6);
+        Assert.Equal(20.0, Num(steep), 6);
+        Assert.True(Num(steep) > Num(flat));
     }
 }

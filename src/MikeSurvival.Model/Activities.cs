@@ -52,20 +52,30 @@ public abstract class Activity
             : "standing";
 }
 
-/// <summary>Travelling at a pace in a direction, with whatever the hands
-/// carry. It runs until the world is told otherwise or the route runs out.</summary>
+/// <summary>Travelling at a pace in a direction, with a pack on the back
+/// and whatever the hands carry. It runs until the world is told otherwise
+/// or the route runs out.</summary>
 public sealed class Locomotion : Activity
 {
     public Locomotion(SpeedMps AskedPaceMps, int Direction, LoadKg HandCarryKg)
+        : this(AskedPaceMps, Direction, HandCarryKg, LoadKg.Zero) { }
+
+    public Locomotion(SpeedMps AskedPaceMps, int Direction, LoadKg HandCarryKg,
+        LoadKg PackKg)
     {
         this.AskedPaceMps = AskedPaceMps;
         this.Direction = Direction;
         this.HandCarryKg = HandCarryKg;
+        this.PackKg = PackKg;
     }
 
     public override SpeedMps AskedPaceMps { get; }
 
     public override LoadKg HandCarryKg { get; }
+
+    /// <summary>The mass on the back: it raises the walk's metabolic cost
+    /// and rides the loaded-carriage strength demand.</summary>
+    public LoadKg PackKg { get; }
 
     public override bool Moves => true;
 
@@ -91,6 +101,7 @@ public sealed class Locomotion : Activity
         => AskedPaceMps > SpeedMps.Zero
             ? $"{(Direction < 0 ? "walking back" : "walking")} at " +
               $"{AskedPaceMps.Kmh():0.0} km/h" +
+              (PackKg > LoadKg.Zero ? $" with a {PackKg.Kg():0.#} kg pack" : "") +
               (HandCarryKg > LoadKg.Zero
                   ? $" carrying {HandCarryKg.Kg():0.#} kg" : "")
             : IdleWords(HandCarryKg);

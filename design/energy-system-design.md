@@ -46,11 +46,13 @@ needs through a named door on the type (`ReservePct.Fraction()`, `SpeedMps.Mps()
 the point where the number becomes a quantity again.
 
 The raw number inside a quantity is internal to `MikeSurvival.Units`, and the
-model is not a friend of that assembly: the model composes quantities and
-cannot read one. Only the instrument tier — the model's suite, the harness,
-the body bench and its suite, the dev-walk bridge — is a friend, because
-printing a number is its whole job. The gate pins both halves of that: no
-friend grant back to the model, and no unit type publishing its raw value.
+assembly has no friends: the model, the instrument tier, and the shell alike
+compose quantities, read one through the type's own doors — its accessors
+returning `Fraction`, its operators, its `ToString` — and cannot touch the raw
+number. The compiler enforces the seal: no friend grant exists to remove, and
+no unit type publishes its raw value. Where the instrument tier needs a figure
+for a table or a display, it reads the type's own formatting; where it needs a
+number for arithmetic, it works in `Fraction` through the named doors.
 
 Arithmetic sequences are kept verbatim — same order, same operands, same
 operations, deliberate multiply order included — so a typed result carries the
@@ -72,18 +74,18 @@ publishes its raw value.
 
 | Scientific term | Our term | Plain definition |
 |---|---|---|
-| W′ (W-prime), work capacity above critical power | `ReserveLegsPct`, `ReserveArmsPct`, `ReserveBackPct` | Each muscle group holds its own finite reserve behind all-out effort — legs 13 kJ, arms 5 kJ, back 2 kJ. W′ is measured per limb, not partitioned by muscle group; the tanks are a modelling split of the whole-body scale, which runs 10-30 kJ, measured 16.0 ± 4.8 kJ (Burnley, Davison & Baker 2011) — an absolute population value, not mass-scaled. Empties in under a minute of maximum effort; refills in minutes. Drains only from its own group's work. |
+| W′ (W-prime), work capacity above critical power | `ReserveLegsPct`, `ReserveArmsPct`, `ReserveBackPct` | Each muscle group holds its own finite metabolic reserve behind all-out effort — legs 44.2 kJ, arms 20 kJ, back 8 kJ (converted from mechanical ergometer W′ at human gross muscular efficiency $\eta \approx 0.25$; Burnley, Davison & Baker 2011 measured whole-body mechanical W′ = 16.0 ± 4.8 kJ $\rightarrow \sim 64$ kJ metabolic; legs hold their 0.85 locomotion share of 52 kJ so time-to-exhaustion at any supra-CP pace equals $52\text{ kJ}/(P - \text{CP})$). Empties in ~87 s at 121% VO₂max; refills in minutes below critical power. Drains only from its own group's work. |
 | Biphasic reconstitution (Ferguson 2010) | `ReserveRefillFastLegsPct`, `ReserveRefillSlowLegsPct` (and the arms and back pair) | Each group's deficit split 30/70 between a fast-closing share (τ ≈ 45 s) and a slow-closing share (τ ≈ 550 s) — fitted parameters reproducing the measured reconstitution points of Ferguson et al. 2010 (J Appl Physiol 108(4):866-874): 37% back at 2 min, 65% at 6 min, 86% at 15 min, a curvilinear recovery with t½ ≈ 234 s; the fit reproduces 41.6/63.6/86.4. |
 | Phosphocreatine (PCr) | (component of the fast refill) | The instant chemical reserve that rebuilds ATP without oxygen for the first seconds of all-out effort; rebuilt using oxygen within minutes. |
 | Muscle glycogen | `GlycogenStorePct` | 800 kcal of stored carbohydrate — 200 g of working-muscle glycogen — the fuel for all sustained work. The 200 g is the mid-range of a derived band: baseline concentration runs 75-102 mmol/kg wet weight (Solem, Clauss & Jensen 2025), and 12-15 kg of working muscle — an unsourced estimate — gives 156-240 g; whole-body muscle glycogen runs 300-500 g in reference reviews. Only food and sleep refill it, and only when the body has substrate. Whole-body by nature: the liver and bloodstream make fuel a shared supply, and the out of fuel is a whole-body, blood-sugar event. |
-| Exercise-induced muscle damage (EIMD) | `EimdPct` | Microtears and temporary force loss from eccentric (braking) work — downhill. A legs condition: the quadriceps take the braking — walking downhill raises rectus femoris activation to 310% of its level-walking value and vastus medialis to 246%, while the medial gastrocnemius falls at every downhill grade (Franz & Kram 2012) — and the damage literature measures knee-extensor loss: MVC loss runs −14% to −55% across 37 studies (Bontemps et al. 2020), with force decrements lasting up to 4-5 days before complete recovery; the model's 32 h monophasic decay is a coarse fit to that endpoint. Downhill-only build-up matches the measured markers: at matched 60% VO2max, creatine kinase is unchanged after uphill walking and +207% at 24 h after downhill (Pokora et al. 2014). Cuts the legs' refill cap and CP while present, and speaks in the legs' felt as the sore component's word at the damage's own percent. |
+| Exercise-induced muscle damage (EIMD) | `EimdPct` | Microtears and temporary force loss from eccentric (braking) work — downhill. A legs condition: the quadriceps take the braking — walking downhill raises rectus femoris activation to 310% of its level-walking value and vastus medialis to 246%, while the medial gastrocnemius falls at every downhill grade (Franz & Kram 2012) — and the damage literature measures knee-extensor loss: MVC loss runs −14% to −55% across 37 studies (Bontemps et al. 2020), with force decrements lasting up to 4-5 days before complete recovery; the model's 32 h monophasic decay is a coarse fit to that endpoint. Accrual on descents and none uphill matches the measured markers: at matched 60% VO2max, creatine kinase is unchanged after uphill walking and +207% at 24 h after downhill (Pokora et al. 2014). Cuts the legs' refill cap and CP while present, and speaks in the legs' felt as the sore component's word at the damage's own percent. |
 | Eccentric loading | (described in place) | Muscle working while lengthening — braking, lowering, walking downhill. Cheap in energy, hard on fibers. |
 | Critical power (CP) | `CriticalPowerWatts` | The highest effort the body can hold indefinitely without draining reserve; ≈ 819 W for the 80 kg reference — 0.70 of the estimated VO2max-power, the model's estimate inside the published 60-80% band, not a measured power. The concept is verified: critical power is the heavy/severe boundary, with W′ spent above it (Poole et al. 2016). Scales with the strength of the working group. |
 | Sub-CP / supra-CP | (described in place) | Below critical power: sustainable, burns glycogen only. Above it: also drains the working group's reserve. |
 | VO2max | `Vo2maxMlPerKgMin` | The body's maximum oxygen-powered output — the aerobic ceiling; ≈ 1170 W for the reference. The 42 ml/kg/min reference sits mid-band in untrained-male norms of 35-48 ml/kg/min at ages 18-30 (Shvartz & Reibold 1990). |
-| Crossover point (CHO) | (described in place) | The exercise intensity where fuel use shifts from mostly fat to mostly carbohydrate. |
+| Crossover point (CHO) | (described in place) | The exercise intensity where fuel use shifts from mostly fat to mostly carbohydrate. The model's carbohydrate-share and muscle-glycogen-share tables are anchored to the measured shares at 40, 55 and 75% Wmax (44, 57 and 72% VO2max): total carbohydrate 46, 51 and 76% of energy, muscle glycogen 35, 38 and 58% of energy and a near-flat 76, 75 and 76% of all carbohydrate oxidized (van Loon et al. 2001, J Physiol 536:295-304, Table 2). The walk's easy end (25% VO2max) and the ceiling are design choices following the same direction (Romijn et al. 1993). |
 | Circadian rhythm | `circadian` | The daily internal performance rhythm: ±5%, peak ~17:00, low point ~05:00. The measured daily swing runs 2-10% and maximal strength peaks in the late afternoon, 16:00–20:00 (Douglas, Hesketh & Esser 2020); the ±5%/17:00 pairing is the model's single figure for all of it. |
-| Pandolf (1977) / Minetti (2002) | (described in place) | The published equations for the energy cost of walking and of running; the model takes whichever is cheaper at the current speed and grade. Pandolf's validated envelope is the paper's own data, 0.2-1.0 m/s with 32-50 kg backpack loads, commonly quoted as speeds to ~1.67 m/s, loads to 40 kg, grades 0-10% — the model's 1.8 m/s march is an edge extrapolation and its 2.4 m/s walk crossover is beyond it. Minetti's polynomial gives 3.6 J/kg/m at level grade, its coefficients consistent with the published fit, measured over slopes of ±0.45. |
+| Pandolf (1977) / Minetti (2002) | (described in place) | The published equations for the energy cost of walking and of running; the model takes whichever is cheaper at the current speed and grade. On descents ($g < 0$), walking switches continuously at 0% grade to Minetti's (2002) walking polynomial so downhill cost never goes negative and soft terrain always stays costlier than hard ground. Soft surfaces ($\text{terrain} > 1.5$, such as snow and sand) add a load-sinkage penalty proportional to load share; loaded running adds a bounce penalty. |
 | Substrate | (described in place) | The raw materials the body builds and recovers from — here, dietary carbohydrate. |
 | Repeated-bout effect | (1 − E/200) | One bout of eccentric work protects against the next: the same downhill work does about half the damage three weeks later, 16.5% versus 8.4% (Khassetarash et al. 2022), and the protection holds for at least 3-6 weeks (McHugh 2003). |
 | Time constant (tau, τ) | (described in place) | The characteristic time of an exponential change: after one τ, ~63% of the change has happened. |
@@ -104,20 +106,23 @@ the cross-group orchestration, calling each subsystem's transitions in the
 tick's fixed order.
 
 Each group owns its reserve tank, its refill pools, its three strength pools,
-its exhaustion and held-pace flags, its coupling countdown, and its felt
-read — three components (`DescribeFelt`) taken off the group's own state:
+its coupling countdown, and its felt
+read — the felt components (`DescribeFelt`) taken off the group's own state:
 the wind off the supra-line drain the last tick left (the group's effort
 above its own limit, in watts, positive part — silent at rest, in sleep,
 and at or under the line), the muscle off its strength, the sore off the
-damage the body hands in. The arms and back carry no damage condition,
+damage the body hands in, and, for the legs, the reserve off the fuel
+store and the day off the walked hours. The arms and back carry no damage condition,
 and their sore component reads zero.
 Its
-transitions are the tick's intra-group steps: the exhaustion gate
-(`StepExhaustion`), the tank's drain against the group's own limit
+transitions are the tick's intra-group steps: the tank's drain against the
+group's own limit
 (`ApplyReserveDrain`), the paired-pool refill toward the ceiling
 (`StepReserve`), the strength dose and its pool clearing
 (`ApplyStrengthDose`, `StepStrength`), and the coupling arming and
-countdown (`StepCoupling`). The felt read is a projection over the state
+countdown (`StepCoupling`). Exhaustion is not a transition and keeps no
+state of its own: it is read off the tank each time it is asked (see the
+reserve bullet below). The felt read is a projection over the state
 at the moment of asking, like the body's other projections.
 
 The body (`BodyState`) holds the three groups and owns what crosses between
@@ -125,7 +130,7 @@ them: the metabolic watts split across the groups by act class, the demand
 routed to each group, the per-group ceilings (they hang on the shared
 glycogen store and the legs' damage), the cross-group coupling penalty and
 the usable reserve it cuts, the whole-body aggregates (the mean tank, the
-any-group-exhausted flag), the clone, and the save. A tick runs the body's
+any-group-exhausted read), the clone, and the save. A tick runs the body's
 cross-group computations and calls each group's transitions in a fixed
 order; no group reaches into another.
 
@@ -202,16 +207,17 @@ re-check every tick, so an advance stops the moment a leg runs out of
 force for the act it is doing.
 
 `GetStatus()` returns the body's composite own words: the felt words
-per group, the out of fuel flag, the exhaustion and held-pace-cap flags in
+per group, the hunger's word, the out of fuel flag, the exhaustion
+state in
 plain words, the heaviest one-hand carry the arms can still hold, and
 the capability line. The felt words per group compose each group's
-three felt components — the wind off the supra-line drain (the
+felt components — the wind off the supra-line drain (the
 effort above the group's own limit, silent at rest and sleep), the
 muscle off its strength, the sore off the legs' descent damage (zero
-for the arms and back) — through the phrase bank. The legs' figure is
+for the arms and back), and the legs' reserve and day components, the
+worst of them leading — through the phrase bank. The legs' figure is
 the graded own words, its acute now-states overriding the composed
-line — out of fuel, empty past the exhaustion threshold, a held pace
-cap; the grip and back figures are the body-part lines. The credited
+line — out of fuel and exhaustion; the grip and back figures are the body-part lines. The credited
 pace in the `PerformResult` is what the caps left the tick walking at;
 the body publishes no separate sustainable-pace query.
 
@@ -242,23 +248,17 @@ and **back**. Each group carries its own reserve tank, its own refill
 pools, and its own strength.
 
 - **Reserve (`ReserveLegsPct`, `ReserveArmsPct`, `ReserveBackPct`)** — the
-  group's own short-term reserve for effort above its sustainable limit
-  (physiology: W′). Tank fulls: legs 13 kJ, arms 5 kJ, back 2 kJ. The
-  split is the model's, not a published partition — W′ is measured per
-  limb, and the whole-body scale it divides runs 10-30 kJ, measured
-  16.0 ± 4.8 kJ (Burnley, Davison & Baker 2011), an absolute value, not
-  mass-scaled. The tanks start full — a fresh body is fully fueled, and a
-  fully-fueled body's tanks are full — and refills never rise past the
-  ceiling. Drains only from its own group's work — the basis is that
-  a fatigued group's metabolites stay in that group: a rested limb tested
-  seconds after the other leg's exhaustive work fails early, withdrawing
-  drive rather than emptying its own tank (Amann 2013). Drains above the
-  group's sustainable limit at `100·(effort − line)` joules per
-  second over the tank's joules — tanks are stored as a percent of the
-  group's own full. A jump is a 5% impulse on the legs' reserve, refused
-  when exhausted, out of fuel, or when it would cross the exhaustion threshold.
-  The reserve is a percent of its own group's full, so every group's scale
-  runs 0 to 100 whatever its tank size in joules.
+  group's own short-term metabolic reserve for effort above its sustainable limit
+  (physiology: W′). Tank fulls: legs 44.2 kJ, arms 20 kJ, back 8 kJ (whole-body
+  metabolic W′ = 52 kJ converted from 13 kJ mechanical ergometer W′ at
+  $\eta = 0.25$, Burnley, Davison & Baker 2011; legs carry their 0.85 locomotion
+  share). The tanks start full and refills never rise past the ceiling. Drains
+  only from its own group's work above its sustainable limit at
+  `100·(effort − line)` joules per second over the tank's joules. Refill scales
+  with sub-CP recovery margin `(CP − P) / CP` (Skiba et al. 2012 direction: full
+  resting rate at zero effort, zero refill when pinned at 100% CP). A jump is a
+  5% impulse on the legs' reserve, refused when exhausted, out of fuel, or when
+  it would cross the exhaustion threshold.
 - **Refill pools (`ReserveRefillFastLegsPct`, `ReserveRefillSlowLegsPct`,
   and the same pair for arms and back)** — each group's
   deficit split 30/70 between a fast-closing share (τ ≈ 45 s;
@@ -281,29 +281,28 @@ pools, and its own strength.
   an armed flag and the remaining 15-min countdown per drained source group,
   held through `SetCoupling` and carried with the rest of the body through a
   save.
-- **Exhaustion (`ExhaustedLegs`, `ExhaustedArms`, `ExhaustedBack`)** — one
-  flag per group:
-  engaged when the group's tank falls to 2%, released once it recovers
-  past 10%, persisted across save and load. A hold during movement also
-  arms a held pace cap per group (`PaceCapHeldLegs`, `PaceCapHeldArms`,
-  `PaceCapHeldBack`), likewise persisted: it keeps the pace capped past the
-  release and clears when the body next stops moving or sleeps.
+- **Exhaustion (`Exhausted`, computed per group)** — no flag, nothing
+  persisted: a group is exhausted exactly while its tank sits at the 2%
+  floor, and the read lifts the moment the tank climbs off it. While
+  exhausted, locomotion is capped at the fastest pace sustainable at 100% of
+  the group's current critical-power line (Poole 2016); easing below critical
+  power or resting opens sub-CP recovery margin and lifts the tank off the floor.
 - **Glycogen store (`GlycogenStorePct`, the `GlycogenStore` object)** —
-  whole-body, its own subsystem object. Drains on the world
-  clock from metabolic watts (the cheaper of the Pandolf and Minetti curves →
-  crossover CHO → muscle-glycogen share, capped at VO2max); refuels only while
-  the body is at rest or asleep — working muscle takes blood glucose for
-  itself, so the store resynthesizes when the body stops, never while it
-  moves — and only when the body has substrate to refuel from. The refuel
-  rate scales continuously with food availability (`FoodFrac`): zero at or
-  below the 5% starvation floor, rising linearly to the full fed band at
-  full availability, so a body in energy deficit buys back only the share
-  its intake covers. Nothing recovers offline.
-- **Strength-pool recovery** — the same food-availability scaling: the
-  pools' exponential clearance rates are throttled by `FoodFrac`, so
-  rebuilding muscle in a deep deficit runs slower. [D]
+  whole-body, its own subsystem object. Drains on the world clock from combined
+  metabolic watts (activity + shivering) scaled to `EffectiveVo2maxWatts`,
+  tapering smoothly below 20% toward a 5% structural floor; concurrent absorbed
+  exogenous carbohydrate spares up to 20% of muscle glycogen burn below 60%
+  store (Coyle et al. 1986). Refuels at rest or asleep strictly from available
+  dietary carbohydrate (plus gentle postprandial hepatic redistribution within
+  6 h of eating; fat and protein never convert into muscle glycogen) in real-food
+  mode, or at `AwakeGlycogenPctPerHour` (2.5%/h) / `SleepGlycogenPctPerHour`
+  (7.0%/h) in ambient-fed mode.
+- **Strength-pool recovery** — acute neuromuscular pools (fast 9 min and mid
+  45 min) recover continuously at rest regardless of stomach contents; structural
+  slow-pool (42 h) repair scales continuously with energy availability (floored
+  at 0.35 so an empty stomach overnight slows repair without freezing it). [D]
 - **Muscle damage (`EimdPct`)** — a legs condition: eccentric damage from
-  downhill braking. Accrues on grades below −6% at
+  downhill braking. Accrues on every descent, at any grade below zero, at
   `0.45·(1 + 0.5·load/mass)·v·|grade|` per world-clock hour of descent, damped by
   prior damage (×(1 − E/200), the repeated-bout effect); decays on a 32 h
   world-clock tau; cuts the legs' ceiling and CP while present, and adds a
@@ -331,15 +330,17 @@ step — and heavy lifts. Metabolic watts split separately, by activity type
   exceed the ceiling; when the ceiling drops, the reserve eases down to it.
 - **Sustainable line per group** — the drain boundary for that group's
   tank, compared against the watts the act allocates to that group. Legs:
-  819 W — the whole-body sustainable rate, which is leg-dominant work and
-  is therefore the legs' own line. Arms: 100 W — measured arm-crank
-  critical power runs 90-105 W in recreationally active men. back: 210 W —
-  a design constant for the postural stabilizers. Modulated by
-  substrate (quadratic, endpoint −15%) and circadian phase; scaled by the
-  working group's strength (proportional). The legs' line carries the muscle damage
-  factor (−0.4·E/100); damage never touches the arms' or back's line.
-  Effort above the line drains that group's tank; effort below it lets the
-  tank refill even while moving.
+  `0.85 × CriticalPowerWatts` (696.4 W fresh) so locomotion's 85% leg share
+  reaches critical power at exact 70% VO₂max (819.3 W whole-body). Arms: 130 W
+  gross metabolic (~30 W mechanical upper-body endurance at ~22% efficiency;
+  Dekerle et al. 2002 / Nakamura et al. 2008). Back: 160 W gross metabolic so
+  unloaded flat sprinting stays aerobic for the trunk while heavy pack climbs
+  (> 1,600 W) and fighting (220 W back share) drain postural back reserves.
+  Modulated by lean mass (`LeanMassKg / 68 kg`), substrate (quadratic, endpoint
+  −15%), thermal/hydration vitals, and circadian phase; scaled by the working
+  group's strength (proportional). The legs' line also carries muscle damage
+  (−0.4·E/100). Effort above the line drains that group's tank; effort below it
+  lets the tank refill proportionally to `(line − effort) / line`.
 - **Circadian** — symmetric cosine, peak ~17:00, ±5%.
 - **Cross-group coupling** — after a group's tank is severely drained, the
   other groups' usable reserve is temporarily reduced: the body withdraws
@@ -351,35 +352,28 @@ step — and heavy lifts. Metabolic watts split separately, by activity type
   2014). A group triggers the penalty when its tank falls to 2% or its
   strength falls to 10. The penalty is then 38% of the others' usable
   reserve, scaled by the drained group's mass — legs 1.0, back 0.6, arms
-  0.4; handgrip-scale fatigue transfers almost nothing — and each further drained
-  group adds half its penalty, capped at −60%. Usable reserve = tank ×
-  (1 − penalty). The exhaustion flag reads the actual tank; act refusal
-  reads usable strength, the pace cap reads usable reserve; the jump
-  refusal reads the legs' usable reserve. The decay is a 15-min countdown from the last trigger —
-  re-triggering resets it — persisted as an armed flag and remaining time
-  per drained group. The coupling never touches strength: the rested limb's
-  maximum force is unchanged, while its usable work-above-CP falls; the
-  underlying tanks drain and refill by their own rules.
-- **Hard limits** — exhaustion: when the working group's tank falls to 2%,
-  that activity is capped at the fastest sustainable pace — for locomotion
-  solved against the whole-body line, for arm- and back-dominant acts
-  stepped down to what the drained group's line supports. A hold that
-  happens during movement also arms a held cap, which keeps the pace capped
-  after the tank recovers past 10%, re-solving each tick against the tank so
-  the pace follows it up, until the body next stops moving (or sleeps), when
-  the held pace lifts; out of fuel: glycogen at or below 20 forces a slow. The two
-  never stack. A moving hand carry carries its own cap, run every tick
-  whether or not any group is held: the credited pace is the minimum of
-  the three bearing groups' solves through the hand-carry allocation — the
-  legs' walking share under load (their 55 share) against the legs' usable
-  line, the same figure the capped march solves against; the arms' grip line
-  through their 20 share; the back's postural share through its line. The
-  legs' solve is the one that binds a failing body — a fresh morning's carry
-  runs at the asked pace and a midday carry on legs the march has failed
-  walks materially under the ask — while the grip solve binds only a tired
-  grip at a fast carry pace and the back's share stays under its line at
-  walking paces. The harness's carry hour drives at a nominal pace and
-  credits the cap's pace, the same pattern as the capped march.
+  0.4; handgrip-scale fatigue transfers almost nothing — applied largest active
+  partner first, with each further drained group adding half its penalty, capped
+  at −60%. Usable reserve = tank × (1 − penalty). The exhaustion flag reads the
+  actual tank; act refusal reads the group's own current MVC strength directly
+  (never reduced by cross-limb coupling); the jump refusal reads the legs' usable
+  reserve. The decay is a 15-min countdown from the last trigger — re-triggering
+  resets it — persisted as an armed flag and remaining time per drained group.
+  The coupling never touches strength: the rested limb's maximum force is
+  unchanged, while its usable work-above-CP falls; the underlying tanks drain
+  and refill by their own rules.
+- **Hard limits** — all active pace limits intersect by taking the minimum
+  (never bypassing strength, exhaustion, or carry caps):
+  - Peak short-burst ceiling: `1.65 × EffectiveVo2maxWatts`.
+  - Low-glycogen taper below 35% toward `0.35 ×` asked pace; out-of-fuel
+    (glycogen $\le 20\%$ or liver $\le 5\text{ g}$ with glycogen $< 30\%$) also
+    caps whole-body power at fat-oxidation ceiling `0.42 × EffectiveVo2maxWatts`.
+  - Leg-strength taper below 75% down to a `0.45` floor.
+  - Exhaustion: when any group sits at the 2% floor, locomotion caps at the
+    fastest sustainable pace at 100% of that group's current sustainable line.
+  - Moving hand carry: capped by the minimum of the legs (55%), arms (20%), and
+    back (25%) sustainable lines through the hand-carry allocation, scaled by
+    the leg-strength taper.
 - **Two-curve locomotion** — Pandolf (walk) and Minetti 2002 (run); the
   cheaper curve is used at the current speed, which is where the walk/run
   transition falls. Unloaded, the published recorded figures are the energetic
@@ -418,16 +412,16 @@ step — and heavy lifts. Metabolic watts split separately, by activity type
   sustained continuous fighting, not all-out rounds: bout-averaged boxing
   measures 0.75-0.80 %VO2max and contest rounds 0.92-1.01 (Finlay et al.
   2018, as reported in El-Ashker et al. 2018). At the reference body the
-  arms take about 307 W against a 100 W limit, so sustained fighting
-  empties the arms' tank in about half a minute, while
-  the legs' share sits well below their 819 W limit. Pulling and hauling
+  arms take about 307 W against a 130 W limit (20 kJ metabolic tank), so
+  sustained fighting empties the arms' tank in about 111 s, while
+  the legs' share (351 W) sits well below their 696 W limit. Pulling and hauling
   cost about 3.5 METs sustained; carrying in
   the hands uses locomotion watts through Pandolf's load term plus the
   grip cost. Isometric
   holds and strikes cost almost no metabolic watt; their cost is the strength
   demand and the endurance clock.
 - **Tick order** — one pass per tick: advance the clock; update the
-  exhaustion flags and the coupling; compute each group's sustainable
+  coupling; compute each group's sustainable
   line, ceiling, and usable reserve; use each act's watts through the
   allocation and its demand through the strength law; apply glycogen burn,
   damage build-up and decay, and glycogen refuel; run strength and reserve
@@ -536,7 +530,15 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   sustained effort needs (12 × 5 s matches a 120 s maximal contraction —
   Skurvydas 2016), but at matched impulse that paper found the same
   prolonged force depression either way, so the 2.2× is this model's
-  figure and not one the paper supplies. A demand
+  figure and not one the paper supplies. The day's walked hours cost
+  measured force where the demand law charges less: walked leg strength loss
+  is floored at `1.4` points per hour (`max(LawRate, 1.4)` integrated in one
+  exponential pass), the force half of the occupational whole-day band — hours
+  of light movement still leave the legs measurably weaker by the day's end. The 1.4 keeps a two-hour walk under the
+  measurement noise (Blacker 2013) and a ten-hour walking day near the
+  measured −10% scale of a mission-length day's knee-extensor loss
+  (Grenier 2012, PLoS One 7(8):e43586), whose moving hours sit above the
+  floor and ride the demand law on top of it. A demand
   above current strength is refused at
   initiation — never for acts at or below the floor, which stay available
   at any strength, paced by the metabolic exhaustion cap instead; the
@@ -568,7 +570,7 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   24 h, because an intermittent-contraction protocol and an eccentric bout
   disagree at the same demand, and the model sits with the bout. The split
   runs `0.91 − 0.005125·(demand − 20)` to the slow pool, `0.55` of the rest
-  to the fast pool and `0.45` to the mid pool, clamped to the recorded figure range.
+  to the fast pool and `0.45` to the mid pool, held to the recorded figure range.
   Every pool runs on the world clock, like every other process in the body.
 
 - **Endurance.** A held target above the 12% floor fails on
@@ -597,11 +599,9 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   strength; a demand above it is refused at initiation, and sustained acts
   re-check every tick. Pace caps intersect as the minimum of terrain cap,
   out of fuel slow, exhaustion cap, and — on a moving hand carry — the carry
-  act's own cap (see Hard limits). The exhaustion cap held during
-  movement stays armed past the 10% recovery — re-solving each tick against
-  the refilling tank, so the pace settles smoothly at what the tank holds
-  instead of cycling between the 2% hold and the 10% release — until the
-  body next stops moving or sleeps. Jumping draws on the legs'
+  act's own cap (see Hard limits). The exhaustion cap re-solves each tick
+  against the tank, so the pace settles at what the tank holds and lifts
+  when the tank climbs off the floor. Jumping draws on the legs'
   reserve: measured jump height barely drops under fatigue — 92% at exhaustion
   after prolonged cycling, and the drop did not recover over 30 min of rest (McIntyre 2012)
   — and was unchanged after a maximal 20 km march carrying 46 kg, while that
@@ -638,33 +638,40 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   vocabulary says "weak"; lost force renders as the carry figure and the
   refusals, and the words render how the body feels.
 
-  The felt is three components, each a fixed at table mapping a reading of
+  The felt is five components, each a fixed at table mapping a reading of
   the group's own state to words that sound like feeling, not a gauge —
   a value reads its band as [floor, next floor), and the thresholds are
   rendering choices [D]:
 
   - **Wind** — the supra-line drain rate (the group's share of the last
     tick's effort above its own limit, in watts, positive part) to the
-    breath's words: unremarked at or under the line, "breathing hard"
-    from a 0.25 W draw (the steady loaded-march draw runs 0.6-0.8 W),
-    "gasping — can't get enough air" from 1.5 W (the climb's draw),
-    "breathless — nothing left in the lungs" from 3 W, and "empty — every
-    breath burns" from 5 W, the draw that empties a full legs tank inside
-    the hour. At rest, in sleep, and at or under the line the drain is
-    zero or negative and the wind is silent — breathlessness is the draw
-    above the line, not a fuel-depleted tank: a low tank walking gently
-    is weakness (the muscle channel's word), and a low tank at rest is
-    silence.
+    breath's words: unremarked at or under 20 W, "breathing hard" from 20 W,
+    "gasping — can't get enough air" from 80 W, "breathless — nothing left in
+    the lungs" from 180 W, and "empty — every breath burns" from 320 W. At rest,
+    in sleep, and at or under the line the drain is zero and the wind is silent.
   - **Muscle** — the group's strength (`StrengthPct`) to the legs'
     words: "strong" at 93-100, "heavy" at 75-93, "legs like lead" at
     60-75, "empty — nothing left in them" below 60.
+  - **Reserve** — the legs' fuel store (`GlycogenStorePct`) to the
+    tank's words: silent above 70, "the legs are tired — running low" at
+    40-70, "the legs are heavy and worn" at 20-40, "running on nothing"
+    below 20. [D]
+  - **Day** — the day's walked hours since sleep to the miles' own
+    words: silent under 6 h, "feeling the miles" at 6-8, "heavy from the
+    day's miles" at 8-10, "worn" at 10+. [D]
   - **Sore** — the legs' damage (`EimdPct`) to the ache's words:
     unremarked under 3, "a dull ache" at 3-8, "sore — aching with every
     step" at 8-15, "wrecked — everything aches" at 15+. The arms and
     back have no damage condition and read zero; the legs alone carry
     the descent in their felt.
+  - **Hunger** — the stomach, not the store: hunger tracks the meals
+    that stopped coming, well before the muscle glycogen runs low. Silent
+    while food is on board or the store is above 45, "hungry — it has
+    been hours since food" at 25-45 store, "starving — the stomach is
+    empty and has been for hours" below 25. [D] It speaks in the status,
+    not in the legs' felt.
 
-  `DescribeFelt` on the group reads the three components off its own
+  `DescribeFelt` on the group reads the five components off its own
   state into the structured `FeltAnswer` — word and band per component;
   the felt read itself, data, not prose. The composition (`FeltProse`)
   renders the answer as the hiker's words: the worst component leads;
@@ -726,16 +733,11 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
 
 ## Sleep
 
-- Sleep dilates the clock 20×, snaps the working reserves to their
-  ceilings on waking, and refuels the glycogen store at the sleep rate when
-  the body has substrate — the rate scaled by fuel availability, so a night
-  on short rations restores less than a night on full feeding. Every process
-  runs on the dilated clock while the character sleeps — the strength pools
-  clear (at their fuel-scaled rates) and muscle damage heals through the
-  night exactly as they would through the same stretch of world time awake.
-  A night is therefore the largest single block of recovery a character
-  gets, and what it restores depends on what was eaten. Rest restores
-  strength, and sleep is the longest rest a character takes.
+- Sleep dilates the clock 20× and integrates every physiological process —
+  reserves (at resting recovery margin), glycogen refuel, strength-pool
+  clearing, muscle damage healing, thermoregulation (with +1.15 clo curled
+  bedding insulation), hydration, and cardio — smoothly on the dilated world
+  clock. Nothing snaps instantaneously on waking.
 
 ## Inputs the system consumes
 

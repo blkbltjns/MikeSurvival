@@ -30,6 +30,21 @@ public sealed class BodyState
     /// fixed order.</summary>
     internal GlycogenStore Glycogen { get; } = new();
 
+    /// <summary>Macro-aware stomach digestion, liver glycogen, fat, and lean mass.</summary>
+    internal NutritionStore Nutrition { get; } = new();
+
+    /// <summary>Current clothing insulation, wind/water resistance, and wetness.</summary>
+    public ClothingState Clothing { get; } = new();
+
+    /// <summary>Two-node core and skin thermoregulation state.</summary>
+    internal ThermalState Thermal { get; } = new();
+
+    /// <summary>Total body water, exchangeable sodium, and gut fluid state.</summary>
+    internal HydrationState Hydration { get; } = new();
+
+    /// <summary>Heart rate, breathing rate, and tunnel vision state.</summary>
+    internal CardioState Cardio { get; } = new();
+
     /// <summary>The three groups, for iteration.</summary>
     internal System.Collections.Generic.IReadOnlyList<MuscleGroup> Groups { get; }
 
@@ -48,6 +63,12 @@ public sealed class BodyState
         GroupKind.Arms => Arms,
         GroupKind.Back => Back,
         _ => Legs,
+    };
+
+    private static readonly GroupKind[] UpperBodyGroups =
+    {
+        GroupKind.Arms,
+        GroupKind.Back,
     };
 
     /// <summary>The three groups, for iteration. Enum.GetValues has no
@@ -139,54 +160,15 @@ public sealed class BodyState
 
     // --- per-group exhaustion
 
+    /// <summary>Exhaustion is computed off each group's tank — see
+    /// <see cref="MuscleGroup.Exhausted"/>. There is no flag to set.</summary>
     internal bool ExhaustedOf(GroupKind Group) => GroupFor(Group).Exhausted;
-    internal void SetExhausted(GroupKind Group, bool Value)
-        => GroupFor(Group).Exhausted = Value;
 
-    internal bool ExhaustedLegs
-    {
-        get => Legs.Exhausted;
-        set => Legs.Exhausted = value;
-    }
-    internal bool ExhaustedArms
-    {
-        get => Arms.Exhausted;
-        set => Arms.Exhausted = value;
-    }
-    internal bool ExhaustedBack
-    {
-        get => Back.Exhausted;
-        set => Back.Exhausted = value;
-    }
     internal bool Exhausted
     {
         get => Legs.Exhausted || Arms.Exhausted || Back.Exhausted;
-        set
-        {
-            for (int i = 0; i < GroupCount; i++) Groups[i].Exhausted = value;
-        }
     }
 
-    // --- the held pace cap
-
-    /// <summary>Whether the group's pace cap is being held past the
-    /// exhaustion flag's release: once the gate latches during effort, the
-    /// cap stays on until the body next stops moving.</summary>
-    internal bool PaceCapHeldOf(GroupKind Group) => GroupFor(Group).PaceCapHeld;
-
-    /// <summary>Clears every group's held pace cap. The body's rest does that;
-    /// a caller that stops the effort does too.</summary>
-    internal void ClearPaceCapHeld()
-    {
-        foreach (MuscleGroup Group in Groups) Group.PaceCapHeld = false;
-    }
-
-    /// <summary>Sets every tank to the same figure, for callers that think
-    /// in a single reserve.</summary>
-    internal void SetReserveAllPct(ReserveTankPct ValuePct)
-    {
-        foreach (MuscleGroup Group in Groups) Group.ReservePct = ValuePct;
-    }
     // --- strength, per group: three recovery pools each
 
     /// <summary>The deficit in one pool, in points.</summary>
@@ -233,12 +215,13 @@ public sealed class BodyState
     internal bool IsCouplingDrainedOf(GroupKind Group) => GroupFor(Group).IsCouplingDrained;
 
     /// <summary>How much this group's usable reserve is cut by the others
-    /// being drained: 38% for the first, scaled by the drained group's
-    /// mass, half again for each further drained group, capped at 60%.</summary>
+    /// being drained: largest active penalty first, half again for each further
+    /// drained group (enum-order independent), capped at 60%.</summary>
     internal CapacityFraction CouplingPenaltyFraction(GroupKind Group)
     {
-        Fraction PenaltyFrac = Fraction.Zero;
-        bool First = true;
+        double first = 0.0;
+        double second = 0.0;
+        double basePen = Energy.CouplingPenaltyFraction.Fraction().ToDisplayDouble();
         foreach (GroupKind Other in BodyState.AllGroups)
         {
             if (Other == Group) continue;
@@ -246,15 +229,13 @@ public sealed class BodyState
                 || (GroupFor(Other).CouplingArmed
                     && GroupFor(Other).CouplingTimerMin > WorldMinutes.Zero);
             if (!Active) continue;
-            Fraction ThisPenaltyFrac = Energy.CouplingPenaltyFraction.Fraction()
-                * Fraction.Of(Energy.CouplingMassFrac[Other]);
-            PenaltyFrac += First ? ThisPenaltyFrac
-                : Fraction.Of(Energy.CouplingAdditionalFrac) * ThisPenaltyFrac;
-            First = false;
+            double pen = basePen * Energy.CouplingMassFrac[Other];
+            if (pen >= first) { second = first; first = pen; }
+            else if (pen > second) { second = pen; }
         }
-        Fraction MaxPenaltyFrac = Energy.CouplingPenaltyMaxFrac.Fraction();
-        return CapacityFraction.Fraction(PenaltyFrac > MaxPenaltyFrac
-            ? MaxPenaltyFrac : PenaltyFrac);
+        double total = first + Energy.CouplingAdditionalFrac * second;
+        double maxPen = Energy.CouplingPenaltyMaxFrac.Fraction().ToDisplayDouble();
+        return CapacityFraction.Fraction(Fraction.Of(total > maxPen ? maxPen : total));
     }
     /// <summary>Sets a group's coupling: whether its penalty is armed, and
     /// how much of the 15-minute countdown is left.</summary>
@@ -302,24 +283,79 @@ public sealed class BodyState
         return PowerW.W(TargetWatts.W() / ShareFrac);
     }
 
+    /// <summary>Smoothly blends metabolic watt allocation from pure Locomotion (85/5/10)
+    /// to full HandCarry (55/20/25) across HandCarryKg in [0, 5 kg], eliminating any
+    /// discontinuous sprint or Back-exhaustion jump at 1e-6 kg.</summary>
+    internal static (Fraction LegsFrac, Fraction ArmsFrac, Fraction BackFrac)
+        HandCarryAllocationFrac(LoadKg HandCarryKg)
+    {
+        double T = System.Math.Clamp(HandCarryKg.Kg().ToDisplayDouble() / 5.0, 0.0, 1.0);
+        var Loc = Energy.AllocationFrac[ActClass.Locomotion];
+        var Carry = Energy.AllocationFrac[ActClass.HandCarry];
+        return (
+            Fraction.Of(Loc.Legs + (Carry.Legs - Loc.Legs) * T),
+            Fraction.Of(Loc.Arms + (Carry.Arms - Loc.Arms) * T),
+            Fraction.Of(Loc.Back + (Carry.Back - Loc.Back) * T));
+    }
+
+    internal static PowerW[] SplitWatts(PowerW WattsTotal, ActClass ActClass, LoadKg HandCarryKg)
+    {
+        if (ActClass != ActClass.HandCarry || HandCarryKg >= LoadKg.From(Kilogram.Create(5.0)))
+            return SplitWatts(WattsTotal, ActClass);
+        var (L, A, B) = HandCarryAllocationFrac(HandCarryKg);
+        return new[]
+        {
+            PowerW.W(WattsTotal.W() * L),
+            PowerW.W(WattsTotal.W() * A),
+            PowerW.W(WattsTotal.W() * B),
+        };
+    }
+
+    internal static PowerW WattsAtGroupLimit(GroupKind Group, PowerW TargetWatts,
+        ActClass ActClassUsed, LoadKg HandCarryKg)
+    {
+        if (ActClassUsed != ActClass.HandCarry || HandCarryKg >= LoadKg.From(Kilogram.Create(5.0)))
+            return WattsAtGroupLimit(Group, TargetWatts, ActClassUsed);
+        var (L, A, B) = HandCarryAllocationFrac(HandCarryKg);
+        Fraction ShareFrac = Group switch
+        {
+            GroupKind.Legs => L,
+            GroupKind.Arms => A,
+            _ => B,
+        };
+        return PowerW.W(TargetWatts.W() / ShareFrac);
+    }
+
     /// <summary>Fastest speed whose used watts stay at or under the
     /// critical power target, solved against the named group's line through
     /// the named act class's allocation, by bisection.</summary>
-    internal static SpeedMps SustainablePaceMps(LoadKg LoadKg, GradePct GradePct,
+    internal static SpeedMps SustainablePaceMps(MassKg BodyMassKg, LoadKg LoadKg, GradePct GradePct,
         EimdPct EimdPct, TerrainMultiplier TerrainFrac, PowerW LimitWatts,
         GroupKind Group = GroupKind.Legs,
         ActClass ActClassUsed = ActClass.Locomotion)
     {
-        PowerW WattsAtLine = WattsAtGroupLimit(Group, LimitWatts,
-            ActClassUsed);
-        SpeedMps HighMps = SpeedMps.Mps(Fraction.Of(6.0)); // above any pace a person runs (max sprint 4.5 m/s)
-        if (Gait.UsedWatts(LoadKg, HighMps, GradePct, EimdPct, TerrainFrac) <= WattsAtLine)
+        PowerW WattsAtLine = WattsAtGroupLimit(Group, LimitWatts, ActClassUsed);
+        return PaceForWholeBodyWatts(BodyMassKg, LoadKg, GradePct, EimdPct, TerrainFrac, WattsAtLine);
+    }
+
+    internal static SpeedMps SustainablePaceMps(LoadKg LoadKg, GradePct GradePct,
+        EimdPct EimdPct, TerrainMultiplier TerrainFrac, PowerW LimitWatts,
+        GroupKind Group = GroupKind.Legs,
+        ActClass ActClassUsed = ActClass.Locomotion)
+        => SustainablePaceMps(Energy.MassKg, LoadKg, GradePct, EimdPct, TerrainFrac,
+            LimitWatts, Group, ActClassUsed);
+
+    internal static SpeedMps PaceForWholeBodyWatts(MassKg BodyMassKg, LoadKg LoadKg,
+        GradePct GradePct, EimdPct EimdPct, TerrainMultiplier TerrainFrac, PowerW WholeBodyLimitWatts)
+    {
+        SpeedMps HighMps = SpeedMps.Mps(Fraction.Of(6.0));
+        if (Gait.UsedWatts(BodyMassKg, LoadKg, HighMps, GradePct, EimdPct, TerrainFrac) <= WholeBodyLimitWatts)
             return HighMps;
         SpeedMps LowMps = SpeedMps.Zero;
-        for (int i = 0; i < 40; i++)
+        for (int i = 0; i < 58; i++)
         {
             SpeedMps MidMps = SpeedMps.Mps((LowMps.Mps() + HighMps.Mps()) / Fraction.Of(2.0));
-            if (Gait.UsedWatts(LoadKg, MidMps, GradePct, EimdPct, TerrainFrac) <= WattsAtLine)
+            if (Gait.UsedWatts(BodyMassKg, LoadKg, MidMps, GradePct, EimdPct, TerrainFrac) <= WholeBodyLimitWatts)
                 LowMps = MidMps;
             else
                 HighMps = MidMps;
@@ -336,7 +372,7 @@ public sealed class BodyState
     {
         if (SpeedVerticalMps > SpeedMps.Mps(Fraction.Of(0.05)))
         {
-            PowerW LadderWatts = Gait.LadderWatts(MassKg, LoadKg);
+            PowerW LadderWatts = Gait.LadderWatts(MassKg, LoadKg, SpeedVerticalMps);
             return LadderWatts < Energy.RestWatts ? Energy.RestWatts : LadderWatts;
         }
         if (SpeedMps <= SpeedMps.Mps(Fraction.Of(1e-6)))
@@ -353,16 +389,18 @@ public sealed class BodyState
     internal static PowerW EffortWattsFor(ActKind Act, SimInputs Inp, BodyState State)
     {
         if (Act == ActKind.LadderClimb || Inp.SpeedVerticalMps > SpeedMps.Mps(Fraction.Of(0.05)))
-            return Gait.LadderWatts(Energy.MassKg, Inp.LoadKg);
+            return Gait.LadderWatts(State.BodyMassKg, Inp.LoadKg, Inp.SpeedVerticalMps);
         if (Act == ActKind.Fight || Inp.Combat)
-            return Energy.Vo2maxWatts * Fraction.Of(Energy.CombatIntensityFrac);
+            return State.EffectiveVo2maxWatts * Fraction.Of(Energy.CombatIntensityFrac);
         (TerrainMultiplier TerrainFrac, SpeedMps MaxMps) =
             Energy.Surfaces.TryGetValue(Inp.SurfaceName, out var Surface)
                 ? Surface : (TerrainMultiplier.Fraction(Fraction.One), SpeedMps.Mps(Fraction.Of(6.0)));
         SpeedMps SpeedNowMps = Inp.SpeedMps;
         if (SpeedNowMps > MaxMps) SpeedNowMps = MaxMps;
-        PowerW Watts = Gait.CostWatts(Energy.MassKg, Inp.LoadKg, SpeedNowMps,
+        PowerW Watts = Gait.CostWatts(State.BodyMassKg, Inp.LoadKg, SpeedNowMps,
             Inp.GradePct, Fraction.One, State.EimdPct, TerrainFrac);
+        if (Inp.HandCarryKg > LoadKg.Zero)
+            Watts = Watts + Gait.HandGripWatts(Inp.HandCarryKg);
         return Watts < Energy.RestWatts ? Energy.RestWatts : Watts;
     }
 
@@ -380,41 +418,87 @@ public sealed class BodyState
     // --- the projections, read at the moment of asking; the instrument
     // tier's reads, internal to the assembly — the shell asks Body instead.
 
-    /// <summary>Whether the group that carries an act can still produce the
-    /// force it demands. A demand above current strength is refused, except
-    /// for acts at or below the floor, which stay available at any
-    /// strength.</summary>
+    /// <summary>Whether all bearing groups for a named act can meet its reference
+    /// force demand (consistent with <see cref="Body"/> initiation refusals,
+    /// including cold-hands dexterity on one-hand carries).</summary>
     internal bool CanPerformAct(ActKind Act)
     {
-        GroupKind Group = Demand.CarryingGroupOf(Act);
-        return CanPerformDemandPct(Group, Demand.Of(Act, Group));
+        return Act switch
+        {
+            ActKind.OneHandCarry => CanPerformRawDemandPct(
+                GroupKind.Arms, Demand.RawPercentFor(ActKind.OneHandCarry, GroupKind.Arms),
+                Thermal.ColdGripMultiplier()),
+            ActKind.LoadedMarch => CanPerformRawDemandPct(
+                    GroupKind.Legs, Demand.RawPercentFor(ActKind.LoadedMarch, GroupKind.Legs))
+                && CanPerformRawDemandPct(
+                    GroupKind.Back, Demand.RawPercentFor(ActKind.LoadedMarch, GroupKind.Back)),
+            ActKind.LadderClimb => CanPerformRawDemandPct(
+                    GroupKind.Arms, Demand.RawPercentFor(ActKind.LadderClimb, GroupKind.Arms),
+                    Thermal.ColdGripMultiplier())
+                && CanPerformRawDemandPct(
+                    GroupKind.Legs, Demand.RawPercentFor(ActKind.LadderClimb, GroupKind.Legs)),
+            ActKind.FarmersCarry => CanPerformRawDemandPct(
+                    GroupKind.Arms, Demand.RawPercentFor(ActKind.FarmersCarry, GroupKind.Arms),
+                    Thermal.ColdGripMultiplier())
+                && CanPerformRawDemandPct(
+                    GroupKind.Back, Demand.RawPercentFor(ActKind.FarmersCarry, GroupKind.Back)),
+            ActKind.Fight => CanPerformRawDemandPct(
+                    GroupKind.Arms, Demand.RawPercentFor(ActKind.Fight, GroupKind.Arms))
+                && CanPerformRawDemandPct(
+                    GroupKind.Legs, Demand.RawPercentFor(ActKind.Fight, GroupKind.Legs))
+                && CanPerformRawDemandPct(
+                    GroupKind.Back, Demand.RawPercentFor(ActKind.Fight, GroupKind.Back)),
+            ActKind.PullCart => CanPerformRawDemandPct(
+                    GroupKind.Arms, Demand.RawPercentFor(ActKind.PullCart, GroupKind.Arms),
+                    Thermal.ColdGripMultiplier()),
+            _ => CanPerformRawDemandPct(
+                Demand.CarryingGroupOf(Act),
+                Demand.RawPercentFor(Act, Demand.CarryingGroupOf(Act))),
+        };
     }
 
-    /// <summary>Whether a group can still meet a demanded drain, judged
-    /// against its usable strength (the coupling penalty cut
-    /// applied).</summary>
-    internal bool CanPerformDemandPct(GroupKind Group, DemandPct DemandPct)
+    /// <summary>Whether a group can meet an unclamped force demand percent (may
+    /// exceed 100% for impossible loads, never throwing), scaled by optional
+    /// effective strength factor (e.g., cold-hands dexterity).</summary>
+    internal bool CanPerformRawDemandPct(GroupKind Group, Fraction RawDemandPct,
+        Fraction? StrengthScale = null, bool BypassFloor = false)
     {
-        if (DemandPct <= Energy.StrengthFloorPct) return true;
-        Fraction CouplingDiscountFrac = Fraction.One
-            - CouplingPenaltyFraction(Group).Fraction();
-        Fraction UsableStrengthPct = StrengthPctOf(Group).Percent()
-            * CouplingDiscountFrac;
-        return DemandPct.Percent() <= UsableStrengthPct;
+        if (!BypassFloor && RawDemandPct <= Energy.StrengthFloorPct.Percent()) return true;
+        Fraction Scale = StrengthScale ?? Fraction.One;
+        return RawDemandPct <= StrengthPctOf(Group).Percent() * Scale;
     }
+
+    /// <summary>Whether a group can still meet a demanded force, judged against
+    /// its own current MVC strength (per Johnson 2014 &amp; design doc: cross-limb
+    /// coupling cuts usable W' reserve, never peak MVC force).</summary>
+    internal bool CanPerformDemandPct(GroupKind Group, DemandPct DemandPct)
+        => CanPerformRawDemandPct(Group, DemandPct.Percent());
 
     /// <summary>The refusal read for the diary: an act is refused for force when
     /// it is above the floor and the acting group cannot pay it.</summary>
     internal bool IsRefusedForForce(ActKind Act)
         => !CanPerformAct(Act);
 
-    /// <summary>The heaviest one-hand carry the arms can still hold: the
-    /// reference carry costs 45% of fresh max at 20 kg, so the mass scales with
-    /// what the arms have left.</summary>
-    internal LoadKg HeaviestOneHandCarryKg =>
-        LoadKg.Kg(Fraction.Of(20.0) * StrengthPctOf(GroupKind.Arms).Percent()
-            / Demand.PercentFor(DemandKind.OneHandCarry20Kg,
-                GroupKind.Arms).Percent());
+    /// <summary>The heaviest one-hand carry the arms can still hold: exact inverse
+    /// of <see cref="Demand.RawPercentFor"/> for <see cref="ActKind.OneHandCarry"/>
+    /// against effective arm strength (StrengthPct * ColdGripMultiplier), guaranteeing
+    /// zero discrepancy between CapabilityReport, CanPerformAct, and Perform refusal.</summary>
+    internal LoadKg HeaviestOneHandCarryKg
+    {
+        get
+        {
+            double EffPct = (StrengthPctOf(GroupKind.Arms).Percent()
+                * Thermal.ColdGripMultiplier()).ToDisplayDouble();
+            if (EffPct <= 0.0) return LoadKg.Zero;
+            double Ref20Pct = Demand.PercentFor(DemandKind.OneHandCarry20Kg, GroupKind.Arms)
+                .Percent().ToDisplayDouble();
+            double MaxKg = Energy.FreshOneHandCarryMaxKg.Kg().ToDisplayDouble();
+            double CarryKg = EffPct <= Ref20Pct
+                ? 20.0 * (EffPct / Ref20Pct)
+                : 20.0 + (MaxKg - 20.0) * ((EffPct - Ref20Pct) / (100.0 - Ref20Pct));
+            return LoadKg.Kg(Fraction.Of(System.Math.Max(0.0, CarryKg)));
+        }
+    }
 
     /// <summary>The one-line capability report the diary carries: the heaviest
     /// thing the body can still carry, which named acts its strength refuses,
@@ -439,18 +523,37 @@ public sealed class BodyState
             ? "you can still do everything on the list"
             : "not strong enough yet: " + string.Join(", ", Refused));
 
-        foreach (GroupKind Group in new[] { GroupKind.Arms, GroupKind.Back })
+        foreach (GroupKind Group in UpperBodyGroups)
         {
-            if (AtWorstBand(Group)) Parts.Add(FeltLineOf(Group));
+            if (AtWorstBand(Group)) Parts.Add(CappedFeltLineOf(Group));
         }
         return string.Join("; ", Parts);
     }
 
-    /// <summary>Whether the group's felt read has a component sitting in
+    /// <summary>Renders a group's felt line with breath intensity capped against
+    /// actual lagged respiratory rate so early seconds of exertion never report
+    /// "gasping" or "starved of air" while breathing is still ramping up.</summary>
+    internal string CappedFeltLineOf(GroupKind Group)
+    {
+        FeltAnswer Raw = DescribeCappedFeltOf(Group);
+        MuscleGroup Grp = GroupFor(Group);
+        FeltPart Part = Group switch
+        {
+            GroupKind.Legs => FeltPart.Legs,
+            GroupKind.Arms => FeltPart.Grip,
+            _ => FeltPart.Back,
+        };
+        return FeltProse.Line(Raw, Part,
+            FeltProse.SeedOf(Grp.AboveLimitDrainWatts,
+                Grp.ReservePct, Grp.StrengthPct,
+                Group == GroupKind.Legs ? EimdPct : EimdPct.Zero));
+    }
+
+    /// <summary>Whether the group's capped felt read has a component sitting in
     /// its table's worst band.</summary>
     private bool AtWorstBand(GroupKind Group)
     {
-        FeltAnswer Felt = DescribeFeltOf(Group);
+        FeltAnswer Felt = DescribeCappedFeltOf(Group);
         return WorstOf(Felt.Breath, MuscleGroup.BreathBands.Length - 1)
             || WorstOf(Felt.Muscle, MuscleGroup.MuscleBands.Length - 1)
             || WorstOf(Felt.Sore, MuscleGroup.SoreBands.Length - 1);
@@ -459,13 +562,38 @@ public sealed class BodyState
             => Component.Word is not null && Component.Band == LastBand;
     }
 
-    /// <summary>The group's felt read, structured: its three components —
-    /// breath from the group's tank, muscle from its strength, and soreness
-    /// from the body's damage for the legs and zero for the arms and back,
-    /// which have no damage condition.</summary>
-    internal FeltAnswer DescribeFeltOf(GroupKind Group) => Group == GroupKind.Legs
-        ? Legs.DescribeFelt(EimdPct)
-        : GroupFor(Group).DescribeFelt(EimdPct.Zero);
+    private FeltAnswer DescribeCappedFeltOf(GroupKind Group)
+    {
+        FeltAnswer Raw = DescribeFeltOf(Group);
+        double BreathBpm = Cardio.BreathingRateBpm.PerMin().ToDisplayDouble();
+        int MaxBreathBand = BreathBpm < 36.0 ? 1
+            : BreathBpm < 45.0 ? 2
+            : BreathBpm < 51.0 ? 3
+            : 4;
+        if (Raw.Breath.Band > MaxBreathBand)
+        {
+            BreathBand Capped = MuscleGroup.BreathBands[MaxBreathBand];
+            Raw = Raw with { Breath = new FeltComponent(Capped.Word, MaxBreathBand) };
+        }
+        return Raw;
+    }
+
+    /// <summary>The group's felt read, structured: its components —
+    /// breath from the group's tank, muscle from its strength, soreness
+    /// from the body's damage for the legs and zero for the arms and back
+    /// (which have no damage condition), and, for the legs, the reserve
+    /// band off the fuel store and the day band off the walked hours since
+    /// sleep. The arms and back pass a full store and no walked hours, so
+    /// their reserve and day components stay silent.</summary>
+    internal FeltAnswer DescribeFeltOf(GroupKind Group)
+    {
+        if (Group != GroupKind.Legs)
+            return GroupFor(Group).DescribeFelt(EimdPct.Zero, Fraction.One,
+                Fraction.Zero);
+        return Legs.DescribeFelt(EimdPct,
+            GlycogenStorePct.Percent() / Fraction.Of(100.0),
+            WalkedHoursSinceSleep.Hours());
+    }
 
     /// <summary>The group's above-limit drain record: the group's share of
     /// the last tick's effort above its own line, in watts, positive
@@ -500,7 +628,7 @@ public sealed class BodyState
     /// full fuel is the state the tank's own full was measured at, and the
     /// mapping scales down one-for-one as the store depletes. The mapping's
     /// shape is a design choice [D]; depleted fuel capping the refill is
-    /// its real consequence, not a separate clamp. Arms and back do not
+    /// its real consequence, not a separate limit. Arms and back do not
     /// carry the damage multiplier — the damage is a legs condition.</summary>
     internal ReserveTankPct CeilingPct(GroupKind Group)
     {
@@ -516,79 +644,181 @@ public sealed class BodyState
         return ReserveTankPct.Pct(CeilingNowPct);
     }
 
-    /// <summary>Effective critical power in watts for the whole body: the
-    /// fresh anchor modulated by glycogen (quadratic, endpoint -15% [V]),
-    /// muscle damage (-0.4 per point of eimd [D]), and the circadian rhythm
-    /// [D]. This is the legs' line, since the whole-body rate comes from
-    /// leg-dominant work.</summary>
-    internal PowerW CriticalPowerWatts(HourOfDay HourOfDay)
+    private Fraction VitalPerformanceMultiplier()
+        => Thermal.ThermalPerformanceMultiplier()
+            * Hydration.HydrationPerformanceMultiplier();
+
+    private Fraction GlycogenCpMultiplier()
     {
         Fraction GlycogenDeficitFrac = Fraction.One
             - GlycogenStorePct.Percent() / Fraction.Of(100.0);
-        Fraction ChoFrac = Fraction.One
+        return Fraction.One
             - Fraction.Of(Energy.CpChoLossFrac)
             * GlycogenDeficitFrac
             * GlycogenDeficitFrac;
+    }
+
+    private Fraction LeanAerobicScale()
+        => (Nutrition.LeanMassKg / NutritionStore.BaselineLeanMassKg)
+            .LimitTo(Fraction.Of(0.50), Fraction.Of(1.15));
+
+    /// <summary>Fresh aerobic ceiling scaled to current lean muscle mass
+    /// (prevents starving bodies from gaining power-to-weight).</summary>
+    internal PowerW FreshVo2maxWatts => Energy.Vo2maxWatts * LeanAerobicScale();
+
+    /// <summary>Effective aerobic ceiling (VO2max watts) modulated by lean mass,
+    /// thermal strain, and hydration.</summary>
+    internal PowerW EffectiveVo2maxWatts =>
+        FreshVo2maxWatts * VitalPerformanceMultiplier();
+
+    /// <summary>Effective critical power in watts for the whole body: the
+    /// fresh anchor modulated by lean mass, glycogen (quadratic, endpoint -15% [V]),
+    /// muscle damage (-0.4 per point of eimd [D]), thermal strain [V],
+    /// hydration [V], and the circadian rhythm [D].</summary>
+    internal PowerW CriticalPowerWatts(HourOfDay HourOfDay)
+    {
         Fraction EimdFrac = Fraction.One
             - Fraction.Of(0.4) * EimdPct.Percent() / Fraction.Of(100.0);
-        return PowerW.W(Energy.CriticalPowerFreshWatts.W() * ChoFrac * EimdFrac
+        return PowerW.W(Energy.CriticalPowerFreshWatts.W() * LeanAerobicScale()
+            * GlycogenCpMultiplier() * EimdFrac * VitalPerformanceMultiplier()
             * BodyRhythm.Factor(HourOfDay));
     }
 
-    /// <summary>The line one group drains against right now: its base
-    /// rate, modulated by glycogen and the circadian rhythm, and scaled by
-    /// the group's strength. Only the legs' line carries the damage factor.</summary>
+    /// <summary>The line one group drains against right now: its base rate
+    /// (0.85 * whole-body CP for Legs so locomotion reaches CP at exact 70% VO2max),
+    /// modulated by lean mass, glycogen, vitals, circadian rhythm, and group strength.</summary>
     internal PowerW GroupLimitWattsNow(GroupKind Group,
         HourOfDay HourOfDay)
     {
-        Fraction GlycogenDeficitFrac = Fraction.One
-            - GlycogenStorePct.Percent() / Fraction.Of(100.0);
         PowerW BaseWatts = Group == GroupKind.Legs
-            ? CriticalPowerWatts(HourOfDay)
+            ? PowerW.W(CriticalPowerWatts(HourOfDay).W()
+                * Fraction.Of(Energy.AllocationFrac[ActClass.Locomotion].Legs))
             : Energy.GroupLimitWatts[Group]
+                * LeanAerobicScale()
                 * BodyRhythm.Factor(HourOfDay)
-                * (Fraction.One - Fraction.Of(Energy.CpChoLossFrac)
-                    * GlycogenDeficitFrac
-                    * GlycogenDeficitFrac);
+                * VitalPerformanceMultiplier()
+                * GlycogenCpMultiplier();
         return PowerW.W(BaseWatts.W() * StrengthPctOf(Group).Percent()
             / Energy.StrengthFreshPct.Percent());
     }
 
+    /// <summary>Unified out-of-fuel / bonk predicate: muscle glycogen at or
+    /// below the 20% floor, or exhausted liver (&lt;= 5 g) with low muscle
+    /// glycogen (&lt;= 25%, matching the LiverFuelT aerobic ceiling floor).</summary>
+    internal bool IsOutOfFuel =>
+        Glycogen.OutOfFuel
+        || (Nutrition.LiverGlycogenG <= Fraction.Of(5.0)
+            && GlycogenStorePct <= GlycogenPct.Pct(25.0));
+
+    /// <summary>Recomputes dynamic body mass from fat, lean tissue, total body
+    /// water delta, dry glycogen mass delta, and gut fluid + exact dry stomach
+    /// macro mass (glycogen-bound water is already accounted inside TBW, so it
+    /// never creates phantom body mass).</summary>
+    internal void RecomputeDynamicMass()
+    {
+        Fraction WaterDeltaKg = Hydration.TotalBodyWaterL.Litres()
+            - HydrationState.BaselineWaterL.Litres();
+        Fraction MuscleGlycDeltaG = (GlycogenStorePct.Fraction() - Fraction.One)
+            * Fraction.Of(Energy.GlycogenStoreG);
+        Fraction LiverGlycDeltaG = Nutrition.LiverGlycogenG
+            - NutritionStore.LiverGlycogenMaxG;
+        Fraction GlycMassDeltaKg = (MuscleGlycDeltaG + LiverGlycDeltaG)
+            / Fraction.Of(1000.0);
+        Fraction StomachDryMassKg = Nutrition.StomachCarbKcal.Kcal() / Fraction.Of(4000.0)
+            + Nutrition.StomachFatKcal.Kcal() / Fraction.Of(9000.0)
+            + Nutrition.StomachProteinKcal.Kcal() / Fraction.Of(4000.0);
+        Fraction GutMassKg = Hydration.GutWaterL.Litres() + StomachDryMassKg;
+        Fraction TotalKg = (Nutrition.FatMassKg.Kg() + Nutrition.LeanMassKg.Kg()
+            + WaterDeltaKg + GlycMassDeltaKg + GutMassKg).Max(Fraction.Of(40.0));
+        BodyMassKg = MassKg.From(Kilogram.Kg(TotalKg));
+    }
+
+    /// <summary>Evaluates clinical threat status and plain-English warning.</summary>
+    internal (VitalStatus Status, string Warning) EvaluateVitals()
+    {
+        TempC Core = Thermal.CoreTempC;
+        Fraction Dehy = Hydration.DehydrationPct;
+        Fraction Na = Hydration.PlasmaSodiumMmolL.MmolPerL();
+        MassKg Lean = Nutrition.LeanMassKg;
+
+        if (Core <= ThermalState.SevereHypothermiaC)
+            return (VitalStatus.Collapsed, "severe hypothermia — core temperature critically low");
+        if (Core >= ThermalState.HeatStrokeC)
+            return (VitalStatus.Collapsed, "heatstroke — core temperature dangerously high");
+        if (Dehy >= Fraction.Of(10.0))
+            return (VitalStatus.Collapsed, "severe dehydration collapse");
+        if (Na <= Fraction.Of(124.0))
+            return (VitalStatus.Collapsed, "severe hyponatremia — dangerously low blood sodium");
+        if (Na >= Fraction.Of(162.0))
+            return (VitalStatus.Collapsed, "severe hypernatremia — dangerously high blood sodium");
+        if (Lean <= MassKg.From(Kilogram.Create(46.0)))
+            return (VitalStatus.Collapsed, "starvation collapse — critical lean tissue loss");
+
+        if (Core <= ThermalState.ModerateHypothermiaC)
+            return (VitalStatus.Critical, "moderate hypothermia");
+        if (Core >= TempC.C(39.4))
+            return (VitalStatus.Critical, "severe heat strain");
+        if (Dehy >= Fraction.Of(6.0))
+            return (VitalStatus.Critical, "severe dehydration");
+        if (Na <= Fraction.Of(129.0))
+            return (VitalStatus.Critical, "hyponatremia");
+        if (Na >= Fraction.Of(155.0))
+            return (VitalStatus.Critical, "hypernatremia");
+        if (Lean <= MassKg.From(Kilogram.Create(50.0)))
+            return (VitalStatus.Critical, "severe starvation — major muscle wasting");
+
+        if (Core <= ThermalState.MildHypothermiaC)
+            return (VitalStatus.Strained, "mild hypothermia");
+        if (Core >= TempC.C(38.5))
+            return (VitalStatus.Strained, "heat strain");
+        if (Dehy >= Fraction.Of(3.0))
+            return (VitalStatus.Strained, "dehydrated");
+        if (Na <= Fraction.Of(134.0))
+            return (VitalStatus.Strained, "low blood sodium");
+        if (Na >= Fraction.Of(148.0))
+            return (VitalStatus.Strained, "high blood sodium");
+        if (Lean <= MassKg.From(Kilogram.Create(56.0)))
+            return (VitalStatus.Strained, "malnourished — losing muscle mass");
+
+        return (VitalStatus.Normal, "");
+    }
+
     /// <summary>The rate a group can still be asked for, given what its
-    /// tank has in it: the group's line scaled by its usable (coupling-cut)
-    /// reserve percent. Coupling cuts how much of the line the group can
-    /// reach, not the line itself. This is the figure the pace cap and act
-    /// refusal are solved against.</summary>
+    /// tank has in it: retained for diagnostics.</summary>
     internal PowerW WattsAtReserve(GroupKind Group,
         HourOfDay HourOfDay)
         => PowerW.W(GroupLimitWattsNow(Group, HourOfDay).W()
             * UsableReservePct(Group).Percent() / Fraction.Of(100.0));
 
-    /// <summary>The fastest pace a one-hand carry can be credited at, given
-    /// the body's state: the minimum of the three solves the act's bearing
-    /// groups run on, each through the hand-carry allocation — the legs'
-    /// walking share against their usable line, the arms' grip against
-    /// their sustainable limit, and the back's postural share against its
-    /// line. [D]</summary>
+    /// <summary>Fastest sustainable pace during a one-hand carry: solved against
+    /// each bearing group's sustainable critical-power line minus isometric hand-grip
+    /// watts so total EffortWatts stays strictly at or below each group's CP.</summary>
     internal SpeedMps CarryPaceCapMps(LoadKg LoadKg,
-        GradePct GradePct, TerrainMultiplier TerrainFrac, HourOfDay HourOfDay)
+        GradePct GradePct, TerrainMultiplier TerrainFrac, HourOfDay HourOfDay,
+        LoadKg HandCarryKg = default)
     {
-        // The terrain multiplier travels as the dimensionless number the
-        // locomotion cost multiplies its movement term by.
-        SpeedMps LegsCapMps = SustainablePaceMps(LoadKg, GradePct, EimdPct,
-            TerrainFrac,
-            WattsAtReserve(GroupKind.Legs, HourOfDay),
-            GroupKind.Legs, ActClass.HandCarry);
-        SpeedMps ArmCapMps = SustainablePaceMps(LoadKg, GradePct, EimdPct,
-            TerrainFrac,
-            GroupLimitWattsNow(GroupKind.Arms, HourOfDay),
-            GroupKind.Arms, ActClass.HandCarry);
-        SpeedMps BackCapMps = SustainablePaceMps(LoadKg, GradePct, EimdPct,
-            TerrainFrac,
-            GroupLimitWattsNow(GroupKind.Back, HourOfDay),
-            GroupKind.Back, ActClass.HandCarry);
-        SpeedMps CapMps = LegsCapMps < ArmCapMps ? LegsCapMps : ArmCapMps;
-        return BackCapMps < CapMps ? BackCapMps : CapMps;
+        LoadKg GripKg = HandCarryKg > LoadKg.Zero ? HandCarryKg : LoadKg;
+        PowerW GripW = Gait.HandGripWatts(GripKg);
+        PowerW LegsWholeW = (WattsAtGroupLimit(GroupKind.Legs, GroupLimitWattsNow(GroupKind.Legs, HourOfDay), ActClass.HandCarry, GripKg) - GripW);
+        PowerW ArmsWholeW = (WattsAtGroupLimit(GroupKind.Arms, GroupLimitWattsNow(GroupKind.Arms, HourOfDay), ActClass.HandCarry, GripKg) - GripW);
+        PowerW BackWholeW = (WattsAtGroupLimit(GroupKind.Back, GroupLimitWattsNow(GroupKind.Back, HourOfDay), ActClass.HandCarry, GripKg) - GripW);
+
+        PowerW MinWholeW = LegsWholeW < ArmsWholeW ? LegsWholeW : ArmsWholeW;
+        if (BackWholeW < MinWholeW) MinWholeW = BackWholeW;
+        SpeedMps CapMps = MinWholeW > PowerW.Zero
+            ? PaceForWholeBodyWatts(BodyMassKg, LoadKg, GradePct, EimdPct, TerrainFrac, MinWholeW)
+            : SpeedMps.Zero;
+        if (StrengthLevelLegsPct < Energy.StrengthPaceTaperStartPct)
+        {
+            Fraction Deficit = (Energy.StrengthPaceTaperStartPct.Percent()
+                - StrengthLevelLegsPct.Percent())
+                / Energy.StrengthPaceTaperStartPct.Percent();
+            Fraction StrengthScale = (Fraction.One
+                - Fraction.Of(0.55) * Deficit.Pow(Fraction.Of(1.4)))
+                .LimitTo(Fraction.Of(0.45), Fraction.One);
+            CapMps = CapMps * StrengthScale;
+        }
+        return CapMps;
     }
 
     // --- persistence and copying
@@ -599,10 +829,22 @@ public sealed class BodyState
         Copy.Legs.CopyFrom(Legs);
         Copy.Arms.CopyFrom(Arms);
         Copy.Back.CopyFrom(Back);
+        Copy.BodyMassKg = BodyMassKg;
         Copy.GlycogenStorePct = GlycogenStorePct;
         Copy.EimdPct = EimdPct;
+        Copy.WalkedHoursSinceSleep = WalkedHoursSinceSleep;
+        Copy.Nutrition.CopyFrom(Nutrition);
+        Copy.Clothing.CopyFrom(Clothing);
+        Copy.Thermal.CopyFrom(Thermal);
+        Copy.Hydration.CopyFrom(Hydration);
+        Copy.Cardio.CopyFrom(Cardio);
         return Copy;
     }
+
+    /// <summary>Current body mass (defaults to the 80 kg reference). Dynamic
+    /// state so dehydration and multi-day mass loss scale locomotion and
+    /// metabolism without mutating static constants.</summary>
+    internal MassKg BodyMassKg { get; set; } = Energy.MassKg;
 
     /// <summary>The fuel store's percent, read and written through the
     /// store object; persistence keeps the same key.</summary>
@@ -613,6 +855,21 @@ public sealed class BodyState
     }
     internal EimdPct EimdPct { get; set; } = EimdPct.Zero;
 
+    /// <summary>The walked hours since the last sleep: the day's own miles
+    /// clock, zeroed by sleep and read by the legs' day-band felt.</summary>
+    internal WorldHours WalkedHoursSinceSleep { get; set; } = WorldHours.Zero;
+
+    /// <summary>The meals eaten and not yet digested, in kilocalories on board.
+    /// Backed by the macro-aware stomach compartments in <see cref="Nutrition"/>.</summary>
+    internal EnergyKcal FoodOnBoardKcal
+    {
+        get => Nutrition.FoodOnBoardKcal;
+        set => Nutrition.SetFoodOnBoardMixed(value);
+    }
+
+    /// <summary>Current save schema version for backward-compatible restores.</summary>
+    public const int CurrentSaveVersion = 2;
+
     /// <summary>World-frozen persistence: the exact state values. A percent
     /// is stored as its own figure and read back through its own
     /// factory.</summary>
@@ -620,8 +877,38 @@ public sealed class BodyState
     {
         var Saved = new System.Collections.Generic.Dictionary<string, object>
         {
+            ["SaveVersion"] = CurrentSaveVersion,
+            ["BodyMassKg"] = BodyMassKg.Kg(),
             ["GlycogenStorePct"] = GlycogenStorePct.Percent(),
             ["EimdPct"] = EimdPct.Percent(),
+            ["WalkedHoursSinceSleep"] = WalkedHoursSinceSleep.Hours(),
+            ["FoodOnBoardKcal"] = FoodOnBoardKcal.Kcal(),
+            ["StomachCarbKcal"] = Nutrition.StomachCarbKcal.Kcal(),
+            ["StomachFatKcal"] = Nutrition.StomachFatKcal.Kcal(),
+            ["StomachProteinKcal"] = Nutrition.StomachProteinKcal.Kcal(),
+            ["LiverGlycogenG"] = Nutrition.LiverGlycogenG,
+            ["FatMassKg"] = Nutrition.FatMassKg.Kg(),
+            ["LeanMassKg"] = Nutrition.LeanMassKg.Kg(),
+            ["CumulativeIntakeKcal"] = Nutrition.CumulativeIntakeKcal.Kcal(),
+            ["CumulativeBurnKcal"] = Nutrition.CumulativeBurnKcal.Kcal(),
+            ["HoursSinceMeal"] = Nutrition.HoursSinceMeal.Hours(),
+            ["ClothingDryClo"] = Clothing.DryInsulationClo,
+            ["ClothingWindproofFrac"] = Clothing.WindproofFrac,
+            ["ClothingWaterproofFrac"] = Clothing.WaterproofFrac,
+            ["ClothingWetnessFrac"] = Clothing.WetnessFrac,
+            ["CoreTempC"] = Thermal.CoreTempC.Celsius(),
+            ["SkinTempC"] = Thermal.SkinTempC.Celsius(),
+            ["ThermalShellAlphaFrac"] = Thermal.ShellAlphaFrac,
+            ["MuscleHeatBufferJ"] = Thermal.MuscleHeatBufferJ.J(),
+            ["TotalBodyWaterL"] = Hydration.TotalBodyWaterL.Litres(),
+            ["TotalSodiumMmol"] = Hydration.TotalSodiumMmol,
+            ["GutWaterL"] = Hydration.GutWaterL.Litres(),
+            ["GutSodiumMmol"] = Hydration.GutSodiumMmol,
+            ["ThirstReliefFrac"] = Hydration.ThirstReliefFrac,
+            ["HeartRateBpm"] = Cardio.HeartRateBpm.PerMin(),
+            ["SympatheticHrBpm"] = Cardio.SympatheticHrBpm.PerMin(),
+            ["BreathingRateBpm"] = Cardio.BreathingRateBpm.PerMin(),
+            ["TunnelVisionFrac"] = Cardio.TunnelVisionFrac,
         };
         foreach (MuscleGroup Group in Groups)
         {
@@ -634,27 +921,100 @@ public sealed class BodyState
             Saved["CouplingArmed" + Group.Kind] = Group.CouplingArmed;
             Saved["CouplingTimer" + Group.Kind + "Min"] =
                 Group.CouplingTimerMin.Minutes();
-            foreach (StrengthPool Pool in new[]
-            {
-                StrengthPool.Fast, StrengthPool.Middle, StrengthPool.Slow,
-            })
+            foreach (StrengthPool Pool in MuscleGroup.AllPools)
                 Saved["StrengthDeficit" + Group.Kind + Pool + "Pct"] =
                     Group.StrengthPoolPct(Pool).Points();
-            Saved["Exhausted" + Group.Kind] = Group.Exhausted;
-            Saved["PaceCapHeld" + Group.Kind] = Group.PaceCapHeld;
         }
         return Saved;
     }
 
-    /// <summary>Restore exactly what was saved — nothing recovers.</summary>
+    /// <summary>Restore exactly what was saved — nothing recovers. Older saves
+    /// missing newer optional fields fall back to their fresh defaults.</summary>
     public static BodyState FromDictionary(
         System.Collections.Generic.Dictionary<string, object> Saved)
     {
         var Restored = new BodyState
         {
+            BodyMassKg = Saved.TryGetValue("BodyMassKg", out object MassSaved)
+                ? MassKg.From(Kilogram.Kg(FractionOf(MassSaved)))
+                : Energy.MassKg,
             GlycogenStorePct = GlycogenPct.Pct(FractionOf(Saved["GlycogenStorePct"])),
             EimdPct = EimdPct.Pct(FractionOf(Saved["EimdPct"])),
+            WalkedHoursSinceSleep = Saved.TryGetValue("WalkedHoursSinceSleep",
+                out object WalkedSaved)
+                ? WorldHours.Hours(FractionOf(WalkedSaved))
+                : WorldHours.Zero,
         };
+
+        int SaveVersion = Saved.TryGetValue("SaveVersion", out object VersionSaved)
+            ? System.Convert.ToInt32(VersionSaved) : 0;
+
+        if (SaveVersion >= 2
+            && Saved.TryGetValue("StomachCarbKcal", out object CarbSaved)
+            && Saved.TryGetValue("StomachFatKcal", out object FatSaved)
+            && Saved.TryGetValue("StomachProteinKcal", out object ProtSaved))
+        {
+            Restored.Nutrition.StomachCarbKcal = EnergyKcal.Kcal(FractionOf(CarbSaved));
+            Restored.Nutrition.StomachFatKcal = EnergyKcal.Kcal(FractionOf(FatSaved));
+            Restored.Nutrition.StomachProteinKcal = EnergyKcal.Kcal(FractionOf(ProtSaved));
+        }
+        else if (Saved.TryGetValue("FoodOnBoardKcal", out object FoodSaved))
+        {
+            Restored.FoodOnBoardKcal = EnergyKcal.Kcal(FractionOf(FoodSaved));
+        }
+
+        if (Saved.TryGetValue("LiverGlycogenG", out object LiverSaved))
+            Restored.Nutrition.LiverGlycogenG = FractionOf(LiverSaved);
+        if (Saved.TryGetValue("FatMassKg", out object FatMassSaved))
+            Restored.Nutrition.FatMassKg = MassKg.From(Kilogram.Kg(FractionOf(FatMassSaved)));
+        if (Saved.TryGetValue("LeanMassKg", out object LeanMassSaved))
+            Restored.Nutrition.LeanMassKg = MassKg.From(Kilogram.Kg(FractionOf(LeanMassSaved)));
+        if (Saved.TryGetValue("CumulativeIntakeKcal", out object InSaved))
+            Restored.Nutrition.CumulativeIntakeKcal = EnergyKcal.Kcal(FractionOf(InSaved));
+        if (Saved.TryGetValue("CumulativeBurnKcal", out object BurnSaved))
+            Restored.Nutrition.CumulativeBurnKcal = EnergyKcal.Kcal(FractionOf(BurnSaved));
+        if (Saved.TryGetValue("HoursSinceMeal", out object MealHoursSaved))
+            Restored.Nutrition.HoursSinceMeal = WorldHours.Hours(FractionOf(MealHoursSaved));
+
+        if (Saved.TryGetValue("ClothingDryClo", out object CloSaved))
+            Restored.Clothing.DryInsulationClo = FractionOf(CloSaved);
+        if (Saved.TryGetValue("ClothingWindproofFrac", out object WindSaved))
+            Restored.Clothing.WindproofFrac = FractionOf(WindSaved);
+        if (Saved.TryGetValue("ClothingWaterproofFrac", out object RainSaved))
+            Restored.Clothing.WaterproofFrac = FractionOf(RainSaved);
+        if (Saved.TryGetValue("ClothingWetnessFrac", out object WetSaved))
+            Restored.Clothing.WetnessFrac = FractionOf(WetSaved);
+
+        if (Saved.TryGetValue("CoreTempC", out object CoreSaved))
+            Restored.Thermal.CoreTempC = TempC.C(FractionOf(CoreSaved));
+        if (Saved.TryGetValue("SkinTempC", out object SkinSaved))
+            Restored.Thermal.SkinTempC = TempC.C(FractionOf(SkinSaved));
+        if (Saved.TryGetValue("ThermalShellAlphaFrac", out object AlphaSaved))
+            Restored.Thermal.ShellAlphaFrac = FractionOf(AlphaSaved);
+        if (Saved.TryGetValue("MuscleHeatBufferJ", out object MuscleQSaved))
+            Restored.Thermal.MuscleHeatBufferJ = EnergyJ.J(FractionOf(MuscleQSaved));
+        Restored.Thermal.RestoreShiveringTelemetry(Restored.IsOutOfFuel, null);
+
+        if (Saved.TryGetValue("TotalBodyWaterL", out object WaterSaved))
+            Restored.Hydration.TotalBodyWaterL = VolumeL.L(FractionOf(WaterSaved));
+        if (Saved.TryGetValue("TotalSodiumMmol", out object NaSaved))
+            Restored.Hydration.TotalSodiumMmol = FractionOf(NaSaved);
+        if (Saved.TryGetValue("GutWaterL", out object GutWSaved))
+            Restored.Hydration.GutWaterL = VolumeL.L(FractionOf(GutWSaved));
+        if (Saved.TryGetValue("GutSodiumMmol", out object GutNaSaved))
+            Restored.Hydration.GutSodiumMmol = FractionOf(GutNaSaved);
+        if (Saved.TryGetValue("ThirstReliefFrac", out object ReliefSaved))
+            Restored.Hydration.ThirstReliefFrac = FractionOf(ReliefSaved);
+
+        if (Saved.TryGetValue("HeartRateBpm", out object HrSaved))
+            Restored.Cardio.HeartRateBpm = RateBpm.Bpm(FractionOf(HrSaved));
+        if (Saved.TryGetValue("SympatheticHrBpm", out object SympHrSaved))
+            Restored.Cardio.SympatheticHrBpm = RateBpm.Bpm(FractionOf(SympHrSaved));
+        if (Saved.TryGetValue("BreathingRateBpm", out object BrSaved))
+            Restored.Cardio.BreathingRateBpm = RateBpm.Bpm(FractionOf(BrSaved));
+        if (Saved.TryGetValue("TunnelVisionFrac", out object TvSaved))
+            Restored.Cardio.TunnelVisionFrac = FractionOf(TvSaved);
+
         foreach (MuscleGroup Group in Restored.Groups)
         {
             Group.ReservePct = ReserveTankPct.Pct(
@@ -663,14 +1023,9 @@ public sealed class BodyState
                 FractionOf(Saved["ReserveRefillFast" + Group.Kind + "Pct"]));
             Group.RefillSlowPct = ReserveTankPct.Pct(
                 FractionOf(Saved["ReserveRefillSlow" + Group.Kind + "Pct"]));
-            foreach (StrengthPool Pool in new[]
-            {
-                StrengthPool.Fast, StrengthPool.Middle, StrengthPool.Slow,
-            })
+            foreach (StrengthPool Pool in MuscleGroup.AllPools)
                 Group.WriteStrengthPoolPct(Pool, PctPoints.Points(
                     FractionOf(Saved["StrengthDeficit" + Group.Kind + Pool + "Pct"])));
-            Group.Exhausted = System.Convert.ToBoolean(Saved["Exhausted" + Group.Kind]);
-            Group.PaceCapHeld = System.Convert.ToBoolean(Saved["PaceCapHeld" + Group.Kind]);
             Group.SetCoupling(
                 System.Convert.ToBoolean(Saved["CouplingArmed" + Group.Kind]),
                 WorldMinutes.Minutes(FractionOf(

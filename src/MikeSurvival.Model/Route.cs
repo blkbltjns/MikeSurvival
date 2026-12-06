@@ -13,7 +13,7 @@ public sealed record Stretch(Meter LengthMeters, GradePct GradePct,
 /// grade facing that direction, the surface underfoot, and the height the
 /// grades put the ground at. The route is data: it never changes once
 /// built, and nothing on it advances time. Position is metres from the near
-/// end, clamped into the route: a position past an end reads the end.
+/// end, held inside the route: a position past an end reads the end.
 /// </summary>
 public sealed class Route
 {
@@ -47,11 +47,21 @@ public sealed class Route
     public Meter TotalMeters { get; }
 
     /// <summary>Where a position falls: which stretch, and how far into it.
-    /// Positions past either end read the end.</summary>
-    public (int StretchIndex, Meter OffsetMeters) Locate(Meter PositionMeters)
+    /// Direction-aware at stretch boundaries so walking backwards (-1) onto a
+    /// seam enters the preceding stretch rather than stalling at offset 0.</summary>
+    public (int StretchIndex, Meter OffsetMeters) Locate(Meter PositionMeters, int Direction = 1)
     {
         Meter Position = PositionMeters < Meter.Zero ? Meter.Zero
             : PositionMeters > TotalMeters ? TotalMeters : PositionMeters;
+        if (Direction < 0)
+        {
+            for (int i = _stretches.Length - 1; i >= 0; i--)
+            {
+                if (Position > _starts[i])
+                    return (i, Position - _starts[i]);
+            }
+            return (0, Meter.Zero);
+        }
         for (int i = _stretches.Length - 1; i >= 0; i--)
         {
             if (Position >= _starts[i])
@@ -71,7 +81,7 @@ public sealed class Route
     {
         if (Direction == 0)
             return Meter.Zero;
-        (int Index, Meter Offset) = Locate(PositionMeters);
+        (int Index, Meter Offset) = Locate(PositionMeters, Direction);
         Meter Left = Direction > 0
             ? _stretches[Index].LengthMeters - Offset
             : Offset;
@@ -84,15 +94,15 @@ public sealed class Route
     {
         if (Direction == 0)
             return GradePct.Pct(0.0);
-        (int Index, _) = Locate(PositionMeters);
+        (int Index, _) = Locate(PositionMeters, Direction);
         GradePct Grade = _stretches[Index].GradePct;
         return Direction > 0 ? Grade : -Grade;
     }
 
     /// <summary>The surface name underfoot, the body's terrain table's key.</summary>
-    public string SurfaceAt(Meter PositionMeters)
+    public string SurfaceAt(Meter PositionMeters, int Direction = 1)
     {
-        (int Index, _) = Locate(PositionMeters);
+        (int Index, _) = Locate(PositionMeters, Direction);
         return _stretches[Index].SurfaceName;
     }
 
@@ -100,11 +110,10 @@ public sealed class Route
     /// stretch by stretch from the grades.</summary>
     public Meter ElevationAt(Meter PositionMeters)
     {
-        (int Held, _) = Locate(PositionMeters);
+        (int Held, Meter Into) = Locate(PositionMeters);
         Meter Rise = Meter.Zero;
         for (int i = 0; i <= Held; i++)
         {
-            Meter Into = Locate(PositionMeters).OffsetMeters;
             Meter Run = i < Held ? _stretches[i].LengthMeters
                 : Into < _stretches[i].LengthMeters ? Into
                 : _stretches[i].LengthMeters;
@@ -113,10 +122,10 @@ public sealed class Route
         return Rise;
     }
 
-    /// <summary>The length of the stretch holding a position.</summary>
-    public Stretch StretchAt(Meter PositionMeters)
+    /// <summary>The stretch holding a position for the given direction of travel.</summary>
+    public Stretch StretchAt(Meter PositionMeters, int Direction = 1)
     {
-        (int Index, _) = Locate(PositionMeters);
+        (int Index, _) = Locate(PositionMeters, Direction);
         return _stretches[Index];
     }
 }

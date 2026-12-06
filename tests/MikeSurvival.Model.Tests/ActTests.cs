@@ -11,14 +11,14 @@ public class ActTests
     {
         var inputs = new SimInputs { SpeedMps = TestValues.Mps(1.3), SurfaceName = "grass" };
         Assert.Equal(ActClass.Locomotion, Demand.ClassOf(ActKind.Walk));
-        Assert.Equal(5.0, Demand.Of(ActKind.Walk, GroupKind.Legs).Value, 6);
+        Assert.Equal(5.0, Num(Demand.Of(ActKind.Walk, GroupKind.Legs)), 6);
 
         PowerW effortWatts = BodyState.EffortWattsFor(ActKind.Walk, inputs, new BodyState());
-        Assert.InRange(effortWatts.Value,
-            Gait.WalkWatts(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(0.0),
-                TestValues.Mps(1.3), GradePct.Pct(0.0)).Value - 0.5,
-            Gait.WalkWatts(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(0.0),
-                TestValues.Mps(1.3), GradePct.Pct(0.0)).Value + 0.5);
+        Assert.InRange(Num(effortWatts),
+            Num(Gait.WalkWatts(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(0.0),
+                TestValues.Mps(1.3), GradePct.Pct(0.0))) - 0.5,
+            Num(Gait.WalkWatts(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(0.0),
+                TestValues.Mps(1.3), GradePct.Pct(0.0))) + 0.5);
     }
 
     [Fact]
@@ -32,12 +32,12 @@ public class ActTests
         PowerW withPack = BodyState.EffortWattsFor(ActKind.LoadedMarch,
             new SimInputs { SpeedMps = TestValues.Mps(1.4), LoadKg = TestValues.Kg(25.0) }, loaded);
         // 25 kg on the same walk adds 94 W at this speed.
-        Assert.True(withPack.Value > bare.Value + 80.0);
-        Assert.InRange(withPack.Value,
-            Gait.WalkWatts(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(25.0),
-                TestValues.Mps(1.4), GradePct.Pct(0.0)).Value - 0.5,
-            Gait.WalkWatts(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(25.0),
-                TestValues.Mps(1.4), GradePct.Pct(0.0)).Value + 0.5);
+        Assert.True(Num(withPack) > Num(bare) + 80.0);
+        Assert.InRange(Num(withPack),
+            Num(Gait.WalkWatts(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(25.0),
+                TestValues.Mps(1.4), GradePct.Pct(0.0))) - 0.5,
+            Num(Gait.WalkWatts(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(25.0),
+                TestValues.Mps(1.4), GradePct.Pct(0.0))) + 0.5);
     }
 
     [Fact]
@@ -46,9 +46,9 @@ public class ActTests
         var bodyState = new BodyState();
         PowerW effortWatts = BodyState.EffortWattsFor(ActKind.LadderClimb,
             new SimInputs { SpeedVerticalMps = TestValues.Mps(0.5), LoadKg = TestValues.Kg(10.0) }, bodyState);
-        Assert.InRange(effortWatts.Value,
-            Gait.LadderWatts(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(10.0)).Value - 0.5,
-            Gait.LadderWatts(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(10.0)).Value + 0.5);
+        Assert.InRange(Num(effortWatts),
+            Num(Gait.LadderWatts(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(10.0), TestValues.Mps(0.5))) - 0.5,
+            Num(Gait.LadderWatts(MassKg.From(Kilogram.Create(80.0)), TestValues.Kg(10.0), TestValues.Mps(0.5))) + 0.5);
     }
 
     [Fact]
@@ -66,29 +66,29 @@ public class ActTests
     {
         // A cart is pulled by the arms; a loaded pack is carried by the back
         // and walked on the legs; a strike uses all three.
-        Assert.Equal(21.0, Demand.Of(ActKind.PullCart, GroupKind.Arms).Value, 6);
-        Assert.Equal(0.0, Demand.Of(ActKind.PullCart, GroupKind.Legs).Value, 6);
-        Assert.Equal(16.0, Demand.Of(ActKind.PackCarry,
-            GroupKind.Back).Value, 6);
-        Assert.Equal(50.0, Demand.Of(ActKind.Fight, GroupKind.Legs).Value, 6);
-        Assert.Equal(60.0, Demand.Of(ActKind.Fight, GroupKind.Arms).Value, 6);
-        Assert.Equal(50.0, Demand.Of(ActKind.Fight, GroupKind.Back).Value, 6);
+        Assert.Equal(21.0, Num(Demand.Of(ActKind.PullCart, GroupKind.Arms)), 6);
+        Assert.Equal(0.0, Num(Demand.Of(ActKind.PullCart, GroupKind.Legs)), 6);
+        Assert.Equal(16.0, Num(Demand.Of(ActKind.PackCarry,
+            GroupKind.Back)), 6);
+        Assert.Equal(50.0, Num(Demand.Of(ActKind.Fight, GroupKind.Legs)), 6);
+        Assert.Equal(60.0, Num(Demand.Of(ActKind.Fight, GroupKind.Arms)), 6);
+        Assert.Equal(50.0, Num(Demand.Of(ActKind.Fight, GroupKind.Back)), 6);
     }
 
     [Fact]
     public void AGaitCycleDrainsAFractionOfItsPeak()
     {
         // A carry drains its cycle fraction of the table's value: 45 drains 18.
-        Assert.Equal(20.0, Demand.Of(ActKind.LoadedMarch,
-            GroupKind.Legs).Value, 6);
-        Assert.Equal(20.0, Demand.Drain(ActKind.LoadedMarch,
-            GroupKind.Legs).Value, 6);
-        Assert.Equal(16.0, Demand.Drain(ActKind.PackCarry,
-            GroupKind.Back).Value, 6);
-        Assert.Equal(60.0, Demand.Drain(ActKind.Fight,
-            GroupKind.Arms).Value, 6);
-        Assert.Equal(18.0, Demand.Drain(ActKind.OneHandCarry,
-            GroupKind.Arms).Value, 6);
+        Assert.Equal(20.0, Num(Demand.Of(ActKind.LoadedMarch,
+            GroupKind.Legs)), 6);
+        Assert.Equal(20.0, Num(Demand.Drain(ActKind.LoadedMarch,
+            GroupKind.Legs)), 6);
+        Assert.Equal(16.0, Num(Demand.Drain(ActKind.PackCarry,
+            GroupKind.Back)), 6);
+        Assert.Equal(60.0, Num(Demand.Drain(ActKind.Fight,
+            GroupKind.Arms)), 6);
+        Assert.Equal(18.0, Num(Demand.Drain(ActKind.OneHandCarry,
+            GroupKind.Arms)), 6);
     }
 
     [Fact]
@@ -106,7 +106,7 @@ public class ActTests
                     Demand.Drain(ActKind.OneHandCarry, GroupKind.Arms),
                     DemandPct.Pct(0.0)),
             }, 45 * 60.0);
-        double lost = 100.0 - bodyState.StrengthLevelArmsPct.Value;
+        double lost = 100.0 - Num(bodyState.StrengthLevelArmsPct);
         Assert.InRange(lost, 3.0, 9.0);
         Assert.True(bodyState.CanPerformAct(ActKind.OneHandCarry));
     }
@@ -152,11 +152,9 @@ public class ActTests
     }
 
     [Fact]
-    public void CouplingCanRefuseAnActTheGroupCouldOtherwiseDo()
+    public void CouplingCutsUsableReserveWithoutAlteringPeakStrength()
     {
-        // A one-hand carry demands 45% of the arms' fresh max; at 55% strength
-        // with both other groups drained the coupling takes 49.4%, leaving
-        // 27.8%, so the carry is refused.
+        // Cross-limb coupling cuts usable W' reserve, never peak MVC strength (Johnson 2014).
         var alone = new BodyState { StrengthLevelArmsPct = StrengthPct.Pct(55.0) };
         Assert.True(alone.CanPerformAct(ActKind.OneHandCarry));
 
@@ -166,21 +164,26 @@ public class ActTests
             ReserveLegsPct = ReserveTankPct.Pct(1.5),
             ReserveBackPct = ReserveTankPct.Pct(1.5),
         };
-        Assert.Equal(0.494, coupled.CouplingPenaltyFraction(GroupKind.Arms).Value, 6);
-        Assert.False(coupled.CanPerformAct(ActKind.OneHandCarry));
+        Assert.Equal(0.494, Num(coupled.CouplingPenaltyFraction(GroupKind.Arms)), 6);
+        Assert.True(coupled.CanPerformAct(ActKind.OneHandCarry));
+        Assert.True(Num(coupled.UsableReservePct(GroupKind.Arms))
+            < Num(alone.UsableReservePct(GroupKind.Arms)));
     }
 
     [Fact]
     public void TheHeaviestCarryFallsWithArmStrength()
     {
-        // A one-hand carry costs 45% of arm max at 20 kg.
+        // Fresh one-hand carry max is Energy.FreshOneHandCarryMaxKg (26 kg),
+        // falling monotonically as the exact inverse of Demand.RawPercentFor(OneHandCarry).
         var fresh = new BodyState();
         var half = new BodyState { StrengthLevelArmsPct = StrengthPct.Pct(50.0) };
+        var quarter = new BodyState { StrengthLevelArmsPct = StrengthPct.Pct(22.5) };
         LoadKg freshKg = fresh.HeaviestOneHandCarryKg;
         LoadKg halfKg = half.HeaviestOneHandCarryKg;
-        Assert.InRange(freshKg.Value, 20.0 * 100.0 / 45.0 - 0.1,
-            20.0 * 100.0 / 45.0 + 0.1);
-        Assert.InRange(halfKg.Value, freshKg.Value * 0.5 - 0.1, freshKg.Value * 0.5 + 0.1);
+        LoadKg quarterKg = quarter.HeaviestOneHandCarryKg;
+        Assert.InRange(Num(freshKg), 26.0 - 0.1, 26.0 + 0.1);
+        Assert.InRange(Num(halfKg), 20.55 - 0.1, 20.55 + 0.1);
+        Assert.InRange(Num(quarterKg), 10.0 - 0.1, 10.0 + 0.1);
     }
 
     [Fact]
@@ -242,5 +245,43 @@ public class ActTests
         string line = new BodyState().CapabilityReport();
         Assert.DoesNotContain("refused", line);
         Assert.Contains("you can still do everything on the list", line);
+    }
+
+    [Fact]
+    public void ClonePreservesWalkedHoursAndFoodOnBoard()
+    {
+        var original = new BodyState
+        {
+            WalkedHoursSinceSleep = WorldHours.Hours(7.5),
+            FoodOnBoardKcal = EnergyKcal.Kcal(Fraction.Of(450.0)),
+        };
+        BodyState copy = original.Clone();
+        Assert.Equal(original.WalkedHoursSinceSleep, copy.WalkedHoursSinceSleep);
+        Assert.Equal(original.FoodOnBoardKcal, copy.FoodOnBoardKcal);
+    }
+
+    [Fact]
+    public void FoodOnBoardClearsWhenStoreIsFullAndWhileWalking()
+    {
+        // Eating when glycogen is already full clears food on board over time
+        // rather than leaving it stuck forever.
+        var fullBody = new Body();
+        fullBody.Perform(new Eat(EnergyKcal.Kcal(Fraction.Of(300.0))));
+        fullBody.Perform(new Stand(), new SimContext(), WorldHours.Hours(2.0));
+        Assert.Equal(EnergyKcal.Zero, fullBody.State.FoodOnBoardKcal);
+
+        // Eating and then walking also clears the stomach so hunger can return.
+        var walkingBody = new Body(new BodyState
+        {
+            GlycogenStorePct = GlycogenPct.Pct(30.0),
+        });
+        walkingBody.Perform(new Eat(EnergyKcal.Kcal(Fraction.Of(200.0))));
+        Assert.Null(walkingBody.GetStatus().Hunger);
+        walkingBody.Perform(
+            new Walk(SpeedMps.Mps(Fraction.Of(1.2)), GradePct.Pct(0.0), LoadKg.Zero),
+            new SimContext { FoodFraction = FoodFraction.Fraction(0.0) },
+            WorldHours.Hours(1.5));
+        Assert.Equal(EnergyKcal.Zero, walkingBody.State.FoodOnBoardKcal);
+        Assert.NotNull(walkingBody.GetStatus().Hunger);
     }
 }

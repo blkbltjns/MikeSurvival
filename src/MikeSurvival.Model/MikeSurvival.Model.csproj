@@ -15,12 +15,11 @@
 
   <ItemGroup>
     <!-- The instrument tier: the model's own suite, the scenario harness,
-         the body bench and its suite, and the dev-walk bridge read the
-         state machinery directly. The shell-facing public API is Body. -->
+         the agent run, and the dev-walk bridge read the state machinery
+         directly. The shell-facing public API is Body. -->
     <InternalsVisibleTo Include="MikeSurvival.Model.Tests" />
     <InternalsVisibleTo Include="MikeSurvival.Harness" />
-    <InternalsVisibleTo Include="MikeSurvival.BodyBench" />
-    <InternalsVisibleTo Include="MikeSurvival.Bench.Tests" />
+    <InternalsVisibleTo Include="MikeSurvival.AgentRun" />
     <InternalsVisibleTo Include="MikeSurvival.WalkSim" />
   </ItemGroup>
 

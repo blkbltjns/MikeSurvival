@@ -36,10 +36,17 @@ public static class Energy
     /// PMID 3525502); the threshold itself is an unsourced modeling
     /// assumption.</summary>
     public static readonly GlycogenPct OutOfFuelFloorPct = GlycogenPct.Pct(20.0);
-    /// <summary>[D] tank exhaustion threshold.</summary>
+    /// <summary>[D] glycogen store level below which sustainable pace begins
+    /// tapering smoothly toward <see cref="OutOfFuelPaceFrac"/> as fat
+    /// oxidation takes over: 35%.</summary>
+    public static readonly GlycogenPct LowGlycogenTaperStartPct = GlycogenPct.Pct(35.0);
+    /// <summary>[D] leg strength percent below which accumulated muscle
+    /// weakness scales down sustainable walking pace (nonlinearly down to a
+    /// 0.45 floor): 75%.</summary>
+    public static readonly StrengthPct StrengthPaceTaperStartPct = StrengthPct.Pct(75.0);
+    /// <summary>[D] tank exhaustion threshold. Exhaustion reads the tank
+    /// against it directly — there is no separate release threshold.</summary>
     public static readonly ReserveTankPct ExhaustionEntryPct = ReserveTankPct.Pct(2.0);
-    /// <summary>[D] exhaustion release threshold.</summary>
-    public static readonly ReserveTankPct ExhaustionReleasePct = ReserveTankPct.Pct(10.0);
     /// <summary>[D] out of fuel speed fraction.</summary>
     public static readonly Fraction OutOfFuelPaceFrac = Fraction.Of(0.35);
 
@@ -54,37 +61,38 @@ public static class Energy
     public const double ReserveRefillFastShareFrac = 0.30; // [F]
     public const double ReserveRefillSlowShareFrac = 0.70; // [F]
 
-    /// <summary>[D] Tank sizes: legs 13 kJ, arms 5 kJ, back 2 kJ. W' is
-    /// measured per limb, not partitioned by muscle group, so the split is
-    /// the model's. Whole-body W' clusters at 10-30 kJ, measured
-    /// 16.0 ± 4.8 kJ (Burnley, Davison &amp; Baker 2011, Med Sci Sports
-    /// Exerc 43(11):2171-9, PMID 21552161) — an absolute population value,
-    /// not mass-scaled; do not derive per-kg. A tank is stored as a percent
-    /// of its own full, so every group's scale runs 0 to 100 whatever its
-    /// size in joules.</summary>
+    /// <summary>[D] Metabolic W' tank sizes: legs 44.2 kJ, arms 20 kJ, back 8 kJ.
+    /// Whole-body metabolic W' is 52 kJ (13 kJ mechanical ergometer W' at gross
+    /// muscular efficiency η ≈ 0.25; Burnley, Davison &amp; Baker 2011 measured
+    /// 16.0 ± 4.8 kJ mechanical -> ~64 kJ metabolic, PMID 21552161); legs hold
+    /// their 0.85 locomotion share (0.85 × 52 = 44.2 kJ) matching their 0.85 × CP
+    /// sustainable line so time-to-exhaustion at any supra-CP pace equals
+    /// 52 kJ / (P - CP) (~87 s at 121% VO2max, matching Billat 1996 / Poole 2016).
+    /// A tank is stored as a percent of its own full, so every group's scale runs
+    /// 0 to 100 whatever its size in joules.</summary>
     public static readonly System.Collections.Generic.Dictionary<GroupKind, EnergyJ> TankJ = new()
     {
-        [GroupKind.Legs] = EnergyJ.J(Fraction.Of(13000.0)),
-        [GroupKind.Arms] = EnergyJ.J(Fraction.Of(5000.0)),
-        [GroupKind.Back] = EnergyJ.J(Fraction.Of(2000.0)),
+        [GroupKind.Legs] = EnergyJ.J(Fraction.Of(44200.0)),
+        [GroupKind.Arms] = EnergyJ.J(Fraction.Of(20000.0)),
+        [GroupKind.Back] = EnergyJ.J(Fraction.Of(8000.0)),
     };
 
-    /// <summary>[D] Each group's sustainable limit: effort above it drains
-    /// that group's tank, effort below it lets the tank refill even while
-    /// moving. Legs carry the whole-body sustainable rate, at 0.70 of
-    /// aerobic max — the model's estimate inside the published 60-80% band;
-    /// the verified concept behind the line is critical power, the
-    /// heavy/severe boundary above which W' is spent (Poole et al. 2016,
-    /// Med Sci Sports Exerc 48(11):2320-34, PMID 27031742). Arms sit at
-    /// 100 W — from memory, unverified, arm-crank critical power runs
-    /// 90-105 W in recreationally active men. Back is a design constant for
-    /// the postural stabilizers.</summary>
+    /// <summary>[D] Each group's sustainable metabolic limit: effort above it
+    /// drains that group's tank, effort below it lets the tank refill.
+    /// Legs sit at 0.85 × whole-body critical power (696.4 W) so locomotion's
+    /// 85% leg allocation reaches critical power at exact 70% VO2max (819.3 W
+    /// whole-body; Poole et al. 2016, PMID 27031742). Arms sit at 130 W gross
+    /// metabolic (~30 W mechanical upper-body endurance at ~22% efficiency;
+    /// Dekerle et al. 2002 / Nakamura et al. 2008); Back sits at 160 W gross
+    /// metabolic so unloaded flat sprinting stays aerobic for the trunk while
+    /// heavy pack climbs (&gt; 1,600 W) and fighting (220 W back share) tax
+    /// postural back reserves.</summary>
     public static readonly System.Collections.Generic.Dictionary<GroupKind, PowerW> GroupLimitWatts = new()
     {
-        [GroupKind.Legs] = PowerW.W(Fraction.Of(0.70) * MassKg.Kg() * Fraction.Of(Vo2maxMlPerKgMin)
+        [GroupKind.Legs] = PowerW.W(Fraction.Of(0.85 * 0.70) * MassKg.Kg() * Fraction.Of(Vo2maxMlPerKgMin)
             * Fraction.Of(0.001) * Fraction.Of(20.9) * Fraction.Of(1000.0 / 60.0)),
-        [GroupKind.Arms] = PowerW.W(Fraction.Of(100.0)),
-        [GroupKind.Back] = PowerW.W(Fraction.Of(210.0)),
+        [GroupKind.Arms] = PowerW.W(Fraction.Of(130.0)),
+        [GroupKind.Back] = PowerW.W(Fraction.Of(160.0)),
     };
 
     /// <summary>[D] How an act's metabolic watts split across the groups, by
@@ -165,6 +173,15 @@ public static class Energy
     /// <summary>[D] The gradient past which walking is drained as steep ground
     /// rather than flat: 10%.</summary>
     public static readonly GradePct SteepGroundPct = GradePct.Pct(10.0);
+    /// <summary>[D] Pack mass at or above which locomotion in World dispatches
+    /// as a loaded march (draining legs and back together) rather than a day
+    /// walk: 10 kg.</summary>
+    public static readonly LoadKg LoadedMarchThresholdKg = LoadKg.From(Kilogram.Create(10.0));
+    /// <summary>[D] Heaviest load a fresh 80 kg baseline survivor can carry in
+    /// one hand while walking: 26 kg (~57 lb, matching Liberty Mutual / NIOSH
+    /// short-distance one-hand carry limits rather than 0-second peak grip
+    /// MVC).</summary>
+    public static readonly LoadKg FreshOneHandCarryMaxKg = LoadKg.From(Kilogram.Create(26.0));
 
     /// <summary>The acts whose availability is worth reporting to the diary, in
     /// the order they are named.</summary>
@@ -285,21 +302,32 @@ public static class Energy
     /// (9.0 kcal/g) for fat (FAO Food and Nutrition Paper 77, 2003,
     /// chapter 3).</summary>
     public const double ChoKcalPerG = 4.0;
-    /// <summary>[D] Carbohydrate share of oxidation vs relative intensity,
-    /// clamped (the crossover) — a stylized curve. The direction is
-    /// verified, carbohydrate supply dominating as intensity rises (Romijn
-    /// et al. 1993, Am J Physiol 265:E380-91, PMID 8214047; van Loon et al.
-    /// 2001, J Physiol 536:295-304, PMID 11579177 — intensities %Wmax, not
-    /// %VO2max); the specific points are not extracted data.</summary>
+    /// <summary>[D at the ends, measured between] Carbohydrate share of
+    /// oxidation vs relative intensity. Anchored to the measured shares at
+    /// 40, 55 and 75% Wmax (44, 57 and 72% VO2max), where total
+    /// carbohydrate provided 46, 51 and 76% of energy (van Loon et al.
+    /// 2001, J Physiol 536:295-304, PMID 11579177, Table 2); the 25%
+    /// floor and the full-intensity ceiling are design choices following
+    /// the same direction, carbohydrate supply dominating as intensity
+    /// rises (Romijn et al. 1993, Am J Physiol 265:E380-91,
+    /// PMID 8214047).</summary>
     public static readonly double[] CrossoverFrac =
-        { 0.25, 0.15, 0.50, 0.50, 0.70, 0.80, 1.00, 0.95 };
-    /// <summary>[D] Muscle-glycogen share of carbohydrate oxidation vs
-    /// relative intensity — stylized on the same verified direction and
-    /// unextracted points as the crossover.</summary>
+        { 0.25, 0.34, 0.45, 0.46, 0.60, 0.52, 0.75, 0.76, 1.00, 1.00 };
+    /// <summary>[D at the ends, measured between] Muscle-glycogen share of
+    /// carbohydrate oxidation vs relative intensity. The measured
+    /// contribution is nearly flat across the working range — muscle
+    /// glycogen supplied 76, 75 and 76% of all carbohydrate oxidized at
+    /// 44, 57 and 72% VO2max (van Loon et al. 2001, Table 2; plasma
+    /// glucose the rest) — so the table holds near 0.75 across the middle,
+    /// lower at the walk's easy end where plasma glucose covers more, and
+    /// higher at the ceiling where glucose delivery lags demand.</summary>
     public static readonly double[] MuscleShareFrac =
-        { 0.25, 0.10, 0.50, 0.50, 0.70, 0.70, 1.00, 0.85 };
-    /// <summary>[D] %/h awake eating refuel.</summary>
-    public const double AwakeGlycogenPctPerHour = 1.8;
+        { 0.25, 0.65, 0.45, 0.76, 0.60, 0.74, 0.75, 0.76, 1.00, 0.80 };
+    /// <summary>[D] %/h sustained awake fed glycogen resynthesis rate: 2.5%/h
+    /// (sustained mixed-diet field restoration across a 10 h camp day; immediate
+    /// 0-4 h high-glycemic CHO loading runs 4.9-9.7%/h per Ivy et al. 1988 /
+    /// Blom et al. 1987, tapering sharply over 24 h per Burke et al. 2017).</summary>
+    public const double AwakeGlycogenPctPerHour = 2.5;
     /// <summary>[D] Sleep refuel rate, percent per hour: 7, a mid-band
     /// design choice. Measured fed-state post-exercise resynthesis runs
     /// 4.9-9.7%/h of a 200 g store (Ivy et al. 1988, PMID 3145274; Blom et
@@ -308,6 +336,11 @@ public static class Energy
     /// measured rates are awake and actively fed; sleep-state resynthesis
     /// is unmeasured.</summary>
     public const double SleepGlycogenPctPerHour = 7.0;
+    /// <summary>[D] Gastric clearance rate (kcal/h) when food on board is not
+    /// being banked into muscle glycogen (moving, or store already full): 200,
+    /// inside the human mixed-meal emptying range of 2-4 kcal/min (120-240
+    /// kcal/h; Hunt &amp; Stubbs 1975).</summary>
+    public const double DigestionClearanceKcalPerHour = 200.0;
 
     // --- muscle damage
     /// <summary>[D] Muscle-damage decay tau, world-clock hours: 32, a 95%
@@ -318,15 +351,30 @@ public static class Energy
     /// PMC7674385). Reported recovery courses are multiphasic; the single
     /// tau is the model's simplification.</summary>
     public static readonly WorldHours EimdTauHours = WorldHours.Hours(Fraction.Of(32.0));
-    /// <summary>[D] Downhill damage accrual rate: 0.45, chosen. Downhill-only
-    /// accrual matches the measured markers: at matched 60% VO2max,
-    /// creatine kinase is unchanged after uphill walking and +207% at 24 h
-    /// after downhill (Pokora et al. 2014, Biol Sport 31(3):173-178,
-    /// PMC4135060).</summary>
+    /// <summary>[D] Downhill damage accrual rate: 0.45, chosen. Accrual on
+    /// every descent, at any grade below zero, matches the measured
+    /// markers: the damage literature measures braking work, not a
+    /// threshold grade — 30 minutes of a -25% descent cost 25% of peak
+    /// plantar-flexor torque right after and still 18% two days on
+    /// (Girard et al. 2018, Front Physiol 9:1304) — and at matched 60%
+    /// VO2max, creatine kinase is unchanged after uphill walking and
+    /// +207% at 24 h after downhill (Pokora et al. 2014, Biol Sport
+    /// 31(3):173-178, PMC4135060). The rate scales with the braking
+    /// work's own levers: speed, grade, and the load carried.</summary>
     public const double EccRateFrac = 0.45;
-    /// <summary>[D] Downhill grade threshold (percent): no damage accrues at
-    /// or above -6%.</summary>
-    public static readonly GradePct EimdAccrualGradePct = GradePct.Pct(-6.0);
+    /// <summary>[D] The strength the day's miles cost per walked hour, in
+    /// points of the legs' fresh max an hour, on top of the demand law's
+    /// own charge — the force half of the occupational whole-day band.
+    /// 1.4 chosen: a two-hour walk costs under 3 points, below any
+    /// measurement's resolution (two hours of unloaded walking cost no
+    /// measurable force — Blacker 2013); a ten-hour walking day costs
+    /// about 12, the scale of fatigue the felt words describe and the
+    /// scale between Blacker's zero and the measured −10.2% knee strength
+    /// after a 21-h military mission whose moving hours sit above the
+    /// demand floor and ride that law instead (Grenier 2012, PLoS One
+    /// 7(8):e43586); a three-hour race's larger loss rides the demand
+    /// law's superlinear region (Millet).</summary>
+    public const double DayStrengthLossPctPerHour = 1.4;
 
     // --- intensity / critical power
     /// <summary>[V] critical-power loss at full glycogen depletion, endpoint

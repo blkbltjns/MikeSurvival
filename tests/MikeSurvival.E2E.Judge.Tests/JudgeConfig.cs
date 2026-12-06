@@ -19,7 +19,7 @@ public sealed record JudgeConfig(string BaseUrl, string ApiKey, string Model)
     public const string DefaultBaseUrl = "https://openrouter.ai/api/v1";
 
     /// <summary>The model behind both judges.</summary>
-    public const string JudgeModel = "deepseek/deepseek-v4-flash-0731";
+    public const string JudgeModel = "google/gemini-4-hydrogen";
 
     /// <summary>The keys file's repo-relative path, as the skip messages
     /// name it.</summary>

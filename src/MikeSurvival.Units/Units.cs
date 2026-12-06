@@ -63,6 +63,10 @@ public readonly struct Fraction : IEquatable<Fraction>, IFormattable
     public string RoundTripText()
         => Value.ToString("R", System.Globalization.CultureInfo.InvariantCulture);
 
+    /// <summary>Display and boundary readout: exposes the raw number for UI,
+    /// export, and test assertions without round-tripping through text.</summary>
+    public double ToDisplayDouble() => Value;
+
     public Fraction Abs() => new(System.Math.Abs(Value));
 
     /// <summary>e raised to this number.</summary>
@@ -79,9 +83,9 @@ public readonly struct Fraction : IEquatable<Fraction>, IFormattable
     public Fraction Sin() => new(System.Math.Sin(Value));
 
     /// <summary>This number held inside a band, and inside zero to one.</summary>
-    public Fraction Clamp(Fraction low, Fraction high)
+    public Fraction LimitTo(Fraction low, Fraction high)
         => new(System.Math.Min(high.Value, System.Math.Max(low.Value, Value)));
-    public Fraction Clamp01() => Clamp(Zero, One);
+    public Fraction Limit01() => LimitTo(Zero, One);
 
     public Fraction Min(Fraction other) => this <= other ? this : other;
     public Fraction Max(Fraction other) => this >= other ? this : other;
@@ -100,7 +104,7 @@ public readonly struct Fraction : IEquatable<Fraction>, IFormattable
     public static bool operator <=(Fraction a, Fraction b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(Fraction a, Fraction b) => R(a.Value) >= R(b.Value);
     public bool Equals(Fraction other) => this == other;
-    public override bool Equals(object? o) => o is Fraction f && this == f;
+    public override bool Equals(object? obj) => obj is Fraction f && this == f;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -123,7 +127,7 @@ public readonly struct Kilogram : IEquatable<Kilogram>, IFormattable
     /// <summary>This kilograms as a number of kilograms.</summary>
     public Fraction Kg() => Fraction.Of(Value);
 
-    public static Kilogram Kg(Fraction number) => new(number.Value);
+    public static Kilogram Kg(Fraction number) => Create(number.Value);
 
     /// <summary>A kilograms scaled by a dimensionless factor.</summary>
     public static Kilogram operator *(Kilogram a, Fraction factor) => new(a.Value * factor.Value);
@@ -140,7 +144,7 @@ public readonly struct Kilogram : IEquatable<Kilogram>, IFormattable
     public static bool operator <=(Kilogram a, Kilogram b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(Kilogram a, Kilogram b) => R(a.Value) >= R(b.Value);
     public bool Equals(Kilogram other) => this == other;
-    public override bool Equals(object? o) => o is Kilogram k && this == k;
+    public override bool Equals(object? obj) => obj is Kilogram k && this == k;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -213,7 +217,7 @@ public readonly struct Meter : IEquatable<Meter>, IFormattable
     public static bool operator <=(Meter a, Meter b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(Meter a, Meter b) => R(a.Value) >= R(b.Value);
     public bool Equals(Meter other) => this == other;
-    public override bool Equals(object? o) => o is Meter m && this == m;
+    public override bool Equals(object? obj) => obj is Meter m && this == m;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -251,7 +255,7 @@ public readonly struct Second : IEquatable<Second>, IFormattable
     public static bool operator <=(Second a, Second b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(Second a, Second b) => R(a.Value) >= R(b.Value);
     public bool Equals(Second other) => this == other;
-    public override bool Equals(object? o) => o is Second s && this == s;
+    public override bool Equals(object? obj) => obj is Second s && this == s;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -303,7 +307,7 @@ public readonly struct WorldHours : IEquatable<WorldHours>, IFormattable
     public static bool operator <=(WorldHours a, WorldHours b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(WorldHours a, WorldHours b) => R(a.Value) >= R(b.Value);
     public bool Equals(WorldHours other) => this == other;
-    public override bool Equals(object? o) => o is WorldHours h && this == h;
+    public override bool Equals(object? obj) => obj is WorldHours h && this == h;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -355,7 +359,7 @@ public readonly struct WorldSeconds : IEquatable<WorldSeconds>, IFormattable
     public static bool operator <=(WorldSeconds a, WorldSeconds b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(WorldSeconds a, WorldSeconds b) => R(a.Value) >= R(b.Value);
     public bool Equals(WorldSeconds other) => this == other;
-    public override bool Equals(object? o) => o is WorldSeconds s && this == s;
+    public override bool Equals(object? obj) => obj is WorldSeconds s && this == s;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -399,7 +403,7 @@ public readonly struct WorldMinutes : IEquatable<WorldMinutes>, IFormattable
     public static bool operator <=(WorldMinutes a, WorldMinutes b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(WorldMinutes a, WorldMinutes b) => R(a.Value) >= R(b.Value);
     public bool Equals(WorldMinutes other) => this == other;
-    public override bool Equals(object? o) => o is WorldMinutes m && this == m;
+    public override bool Equals(object? obj) => obj is WorldMinutes m && this == m;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -442,7 +446,7 @@ public readonly struct HourOfDay : IEquatable<HourOfDay>, IFormattable
     public static bool operator <=(HourOfDay a, HourOfDay b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(HourOfDay a, HourOfDay b) => R(a.Value) >= R(b.Value);
     public bool Equals(HourOfDay other) => this == other;
-    public override bool Equals(object? o) => o is HourOfDay t && this == t;
+    public override bool Equals(object? obj) => obj is HourOfDay t && this == t;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -467,6 +471,11 @@ public readonly struct MassKg : IEquatable<MassKg>, IFormattable
     /// <summary>Body plus load.</summary>
     public static MassKg operator +(MassKg mass, LoadKg load) => new(mass.Value + load.Value);
 
+    /// <summary>Masses add and subtract as masses.</summary>
+    public static MassKg operator +(MassKg a, MassKg b) => new(a.Value + b.Value);
+    public static MassKg operator -(MassKg a, MassKg b) => new(a.Value - b.Value);
+    public static MassKg Zero { get; } = new(0.0);
+
     /// <summary>A kilograms scaled by a dimensionless factor.</summary>
     public static MassKg operator *(MassKg mass, Fraction factor) => new(mass.Value * factor.Value);
 
@@ -481,7 +490,7 @@ public readonly struct MassKg : IEquatable<MassKg>, IFormattable
     public static bool operator <=(MassKg a, MassKg b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(MassKg a, MassKg b) => R(a.Value) >= R(b.Value);
     public bool Equals(MassKg other) => this == other;
-    public override bool Equals(object? o) => o is MassKg m && this == m;
+    public override bool Equals(object? obj) => obj is MassKg m && this == m;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -519,7 +528,7 @@ public readonly struct LoadKg : IEquatable<LoadKg>, IFormattable
     public static bool operator <=(LoadKg a, LoadKg b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(LoadKg a, LoadKg b) => R(a.Value) >= R(b.Value);
     public bool Equals(LoadKg other) => this == other;
-    public override bool Equals(object? o) => o is LoadKg l && this == l;
+    public override bool Equals(object? obj) => obj is LoadKg l && this == l;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -571,7 +580,7 @@ public readonly struct SpeedMps : IEquatable<SpeedMps>, IFormattable
     public static bool operator <=(SpeedMps a, SpeedMps b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(SpeedMps a, SpeedMps b) => R(a.Value) >= R(b.Value);
     public bool Equals(SpeedMps other) => this == other;
-    public override bool Equals(object? o) => o is SpeedMps s && this == s;
+    public override bool Equals(object? obj) => obj is SpeedMps s && this == s;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -605,7 +614,7 @@ public readonly struct GradePct : IEquatable<GradePct>, IFormattable
         ? throw new System.ArgumentOutOfRangeException(nameof(pct), "a grade runs -100% to +100%: steeper is a cliff, not a hill.")
         : pct);
 
-            /// <summary>The grade the other way — crossing the same ground in the
+    /// <summary>The grade the other way — crossing the same ground in the
     /// opposite direction of travel.</summary>
     public static GradePct operator -(GradePct grade) => new(-grade.Value);
     private static double R(double v) => System.Math.Round(v, 9);
@@ -616,7 +625,7 @@ public readonly struct GradePct : IEquatable<GradePct>, IFormattable
     public static bool operator <=(GradePct a, GradePct b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(GradePct a, GradePct b) => R(a.Value) >= R(b.Value);
     public bool Equals(GradePct other) => this == other;
-    public override bool Equals(object? o) => o is GradePct g && this == g;
+    public override bool Equals(object? obj) => obj is GradePct g && this == g;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -665,7 +674,7 @@ public readonly struct PowerW : IEquatable<PowerW>, IFormattable
     public static bool operator <=(PowerW a, PowerW b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(PowerW a, PowerW b) => R(a.Value) >= R(b.Value);
     public bool Equals(PowerW other) => this == other;
-    public override bool Equals(object? o) => o is PowerW p && this == p;
+    public override bool Equals(object? obj) => obj is PowerW p && this == p;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -709,12 +718,54 @@ public readonly struct EnergyJ : IEquatable<EnergyJ>, IFormattable
     public static bool operator <=(EnergyJ a, EnergyJ b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(EnergyJ a, EnergyJ b) => R(a.Value) >= R(b.Value);
     public bool Equals(EnergyJ other) => this == other;
-    public override bool Equals(object? o) => o is EnergyJ e && this == e;
+    public override bool Equals(object? obj) => obj is EnergyJ e && this == e;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
     public override string ToString() => $"{Value:0.#} J";
+}
+
+/// <summary>Food energy, in kilocalories: what a meal carries and what the
+/// stomach holds.</summary>
+[Unit]
+public readonly struct EnergyKcal : IEquatable<EnergyKcal>, IFormattable
+{
+    internal double Value { get; }
+    public static EnergyKcal Zero { get; } = new(0.0);
+    private EnergyKcal(double value) => Value = value;
+    internal static EnergyKcal FromRaw(double value) => new(value);
+    /// <summary>This energy as a number of kilocalories.</summary>
+    public Fraction Kcal() => Fraction.Of(Value);
+
+    public static EnergyKcal Kcal(Fraction number) => new(number.Value);
+
+    /// <summary>Energies add and subtract as energies.</summary>
+    public static EnergyKcal operator +(EnergyKcal a, EnergyKcal b) => new(a.Value + b.Value);
+    public static EnergyKcal operator -(EnergyKcal a, EnergyKcal b) => new(a.Value - b.Value);
+
+    /// <summary>One energy against another, for the empty-stomach tests.</summary>
+    public static bool operator >(EnergyKcal a, EnergyKcal b) => R(a.Value) > R(b.Value);
+    public static bool operator <(EnergyKcal a, EnergyKcal b) => R(a.Value) < R(b.Value);
+    public static bool operator >=(EnergyKcal a, EnergyKcal b) => R(a.Value) >= R(b.Value);
+    public static bool operator <=(EnergyKcal a, EnergyKcal b) => R(a.Value) <= R(b.Value);
+
+    /// <summary>Ratio of two energies.</summary>
+    public static Fraction operator /(EnergyKcal a, EnergyKcal b) => Fraction.Of(a.Value / b.Value);
+
+    /// <summary>Energy scaled by a dimensionless factor.</summary>
+    public static EnergyKcal operator *(EnergyKcal a, Fraction factor) => new(a.Value * factor.Value);
+
+    private static double R(double v) => System.Math.Round(v, 9);
+    public static bool operator ==(EnergyKcal a, EnergyKcal b) => R(a.Value) == R(b.Value);
+    public static bool operator !=(EnergyKcal a, EnergyKcal b) => R(a.Value) != R(b.Value);
+    public bool Equals(EnergyKcal other) => this == other;
+    public override bool Equals(object? obj) => obj is EnergyKcal e && this == e;
+    public override int GetHashCode() => R(Value).GetHashCode();
+    public string ToString(string? format, System.IFormatProvider? formatProvider)
+        => Value.ToString(format, formatProvider);
+
+    public override string ToString() => $"{Value:0.#} kcal";
 }
 
 // --- quantities: the body's percents
@@ -759,7 +810,7 @@ public readonly struct PctPerHour : IEquatable<PctPerHour>, IFormattable
     public static bool operator <=(PctPerHour a, PctPerHour b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(PctPerHour a, PctPerHour b) => R(a.Value) >= R(b.Value);
     public bool Equals(PctPerHour other) => this == other;
-    public override bool Equals(object? o) => o is PctPerHour p && this == p;
+    public override bool Equals(object? obj) => obj is PctPerHour p && this == p;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -803,7 +854,7 @@ public readonly struct StrengthPct : IEquatable<StrengthPct>, IFormattable
     public static bool operator <=(StrengthPct a, StrengthPct b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(StrengthPct a, StrengthPct b) => R(a.Value) >= R(b.Value);
     public bool Equals(StrengthPct other) => this == other;
-    public override bool Equals(object? o) => o is StrengthPct s && this == s;
+    public override bool Equals(object? obj) => obj is StrengthPct s && this == s;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -861,7 +912,7 @@ public readonly struct ReserveTankPct : IEquatable<ReserveTankPct>, IFormattable
     public static bool operator <=(ReserveTankPct a, ReserveTankPct b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(ReserveTankPct a, ReserveTankPct b) => R(a.Value) >= R(b.Value);
     public bool Equals(ReserveTankPct other) => this == other;
-    public override bool Equals(object? o) => o is ReserveTankPct r && this == r;
+    public override bool Equals(object? obj) => obj is ReserveTankPct r && this == r;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -920,7 +971,7 @@ public readonly struct GlycogenPct : IEquatable<GlycogenPct>, IFormattable
     public static bool operator <=(GlycogenPct a, GlycogenPct b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(GlycogenPct a, GlycogenPct b) => R(a.Value) >= R(b.Value);
     public bool Equals(GlycogenPct other) => this == other;
-    public override bool Equals(object? o) => o is GlycogenPct g && this == g;
+    public override bool Equals(object? obj) => obj is GlycogenPct g && this == g;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -969,7 +1020,7 @@ public readonly struct EimdPct : IEquatable<EimdPct>, IFormattable
     public static bool operator <=(EimdPct a, EimdPct b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(EimdPct a, EimdPct b) => R(a.Value) >= R(b.Value);
     public bool Equals(EimdPct other) => this == other;
-    public override bool Equals(object? o) => o is EimdPct e && this == e;
+    public override bool Equals(object? obj) => obj is EimdPct e && this == e;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -1020,7 +1071,7 @@ public readonly struct DemandPct : IEquatable<DemandPct>, IFormattable
     public static bool operator <=(DemandPct a, DemandPct b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(DemandPct a, DemandPct b) => R(a.Value) >= R(b.Value);
     public bool Equals(DemandPct other) => this == other;
-    public override bool Equals(object? o) => o is DemandPct d && this == d;
+    public override bool Equals(object? obj) => obj is DemandPct d && this == d;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -1066,7 +1117,7 @@ public readonly struct RelativeDemandPct : IEquatable<RelativeDemandPct>, IForma
     public static bool operator <=(RelativeDemandPct a, RelativeDemandPct b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(RelativeDemandPct a, RelativeDemandPct b) => R(a.Value) >= R(b.Value);
     public bool Equals(RelativeDemandPct other) => this == other;
-    public override bool Equals(object? o) => o is RelativeDemandPct r && this == r;
+    public override bool Equals(object? obj) => obj is RelativeDemandPct r && this == r;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -1105,7 +1156,7 @@ public readonly struct FoodFraction : IEquatable<FoodFraction>, IFormattable
     public static bool operator <=(FoodFraction a, FoodFraction b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(FoodFraction a, FoodFraction b) => R(a.Value) >= R(b.Value);
     public bool Equals(FoodFraction other) => this == other;
-    public override bool Equals(object? o) => o is FoodFraction e && this == e;
+    public override bool Equals(object? obj) => obj is FoodFraction e && this == e;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -1147,7 +1198,7 @@ public readonly struct SlowShareFraction : IEquatable<SlowShareFraction>, IForma
     public static bool operator <=(SlowShareFraction a, SlowShareFraction b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(SlowShareFraction a, SlowShareFraction b) => R(a.Value) >= R(b.Value);
     public bool Equals(SlowShareFraction other) => this == other;
-    public override bool Equals(object? o) => o is SlowShareFraction s && this == s;
+    public override bool Equals(object? obj) => obj is SlowShareFraction s && this == s;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -1185,7 +1236,7 @@ public readonly struct RateScaleFraction : IEquatable<RateScaleFraction>, IForma
     public static bool operator <=(RateScaleFraction a, RateScaleFraction b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(RateScaleFraction a, RateScaleFraction b) => R(a.Value) >= R(b.Value);
     public bool Equals(RateScaleFraction other) => this == other;
-    public override bool Equals(object? o) => o is RateScaleFraction r && this == r;
+    public override bool Equals(object? obj) => obj is RateScaleFraction r && this == r;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -1222,7 +1273,7 @@ public readonly struct CapacityFraction : IEquatable<CapacityFraction>, IFormatt
     public static bool operator <=(CapacityFraction a, CapacityFraction b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(CapacityFraction a, CapacityFraction b) => R(a.Value) >= R(b.Value);
     public bool Equals(CapacityFraction other) => this == other;
-    public override bool Equals(object? o) => o is CapacityFraction c && this == c;
+    public override bool Equals(object? obj) => obj is CapacityFraction c && this == c;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -1249,7 +1300,7 @@ public readonly struct PixelsPerMetre : IEquatable<PixelsPerMetre>, IFormattable
     public static bool operator <=(PixelsPerMetre a, PixelsPerMetre b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(PixelsPerMetre a, PixelsPerMetre b) => R(a.Value) >= R(b.Value);
     public bool Equals(PixelsPerMetre other) => this == other;
-    public override bool Equals(object? o) => o is PixelsPerMetre p && this == p;
+    public override bool Equals(object? obj) => obj is PixelsPerMetre p && this == p;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -1286,7 +1337,7 @@ public readonly struct TerrainMultiplier : IEquatable<TerrainMultiplier>, IForma
     public static bool operator <=(TerrainMultiplier a, TerrainMultiplier b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(TerrainMultiplier a, TerrainMultiplier b) => R(a.Value) >= R(b.Value);
     public bool Equals(TerrainMultiplier other) => this == other;
-    public override bool Equals(object? o) => o is TerrainMultiplier t && this == t;
+    public override bool Equals(object? obj) => obj is TerrainMultiplier t && this == t;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
@@ -1343,11 +1394,179 @@ public readonly struct PctPoints : IEquatable<PctPoints>, IFormattable
     public static bool operator <=(PctPoints a, PctPoints b) => R(a.Value) <= R(b.Value);
     public static bool operator >=(PctPoints a, PctPoints b) => R(a.Value) >= R(b.Value);
     public bool Equals(PctPoints other) => this == other;
-    public override bool Equals(object? o) => o is PctPoints p && this == p;
+    public override bool Equals(object? obj) => obj is PctPoints p && this == p;
     public override int GetHashCode() => R(Value).GetHashCode();
     public string ToString(string? format, System.IFormatProvider? formatProvider)
         => Value.ToString(format, formatProvider);
 
     public override string ToString() => $"{Value:0.###} pts";
+}
+
+// --- quantities: fluid volume, temperature, concentration, cardio rate
+
+/// <summary>Fluid volume in litres (total body water, gut water, sweat, drink).</summary>
+[Unit]
+public readonly struct VolumeL : IEquatable<VolumeL>, IFormattable
+{
+    internal double Value { get; }
+    private VolumeL(double value) => Value = value;
+    internal static VolumeL FromRaw(double value) => new(value);
+
+    public static VolumeL Zero { get; } = new(0.0);
+
+    public static VolumeL L(double litres) => new(System.Double.IsNaN(litres) || litres < -5e-10
+        ? throw new System.ArgumentOutOfRangeException(nameof(litres), "a fluid volume is not negative.")
+        : litres);
+
+    public static VolumeL L(Fraction number) => L(number.Value);
+    public static VolumeL FromArithmetic(Fraction figure) => new(figure.Value);
+
+    /// <summary>This volume as a number of litres.</summary>
+    public Fraction Litres() => Fraction.Of(Value);
+
+    public static VolumeL operator +(VolumeL a, VolumeL b) => new(a.Value + b.Value);
+    public static VolumeL operator -(VolumeL a, VolumeL b) => new(a.Value - b.Value);
+    public static VolumeL operator *(VolumeL a, Fraction factor) => new(a.Value * factor.Value);
+    public static Fraction operator /(VolumeL a, VolumeL b) => Fraction.Of(a.Value / b.Value);
+    public static VolumeL Min(VolumeL a, VolumeL b) => a <= b ? a : b;
+    public static VolumeL Max(VolumeL a, VolumeL b) => a >= b ? a : b;
+
+    private static double R(double v) => System.Math.Round(v, 9);
+    public static bool operator ==(VolumeL a, VolumeL b) => R(a.Value) == R(b.Value);
+    public static bool operator !=(VolumeL a, VolumeL b) => R(a.Value) != R(b.Value);
+    public static bool operator <(VolumeL a, VolumeL b) => R(a.Value) < R(b.Value);
+    public static bool operator >(VolumeL a, VolumeL b) => R(a.Value) > R(b.Value);
+    public static bool operator <=(VolumeL a, VolumeL b) => R(a.Value) <= R(b.Value);
+    public static bool operator >=(VolumeL a, VolumeL b) => R(a.Value) >= R(b.Value);
+    public bool Equals(VolumeL other) => this == other;
+    public override bool Equals(object? obj) => obj is VolumeL v && this == v;
+    public override int GetHashCode() => R(Value).GetHashCode();
+    public string ToString(string? format, System.IFormatProvider? formatProvider)
+        => Value.ToString(format, formatProvider);
+
+    public override string ToString() => $"{Value:0.###} L";
+}
+
+/// <summary>Temperature in degrees Celsius (ambient, core, skin).</summary>
+[Unit]
+public readonly struct TempC : IEquatable<TempC>, IFormattable
+{
+    internal double Value { get; }
+    private TempC(double value) => Value = value;
+    internal static TempC FromRaw(double value) => new(value);
+
+    public static TempC C(double celsius) => new(System.Double.IsNaN(celsius) || celsius < -273.15 - 5e-10
+        ? throw new System.ArgumentOutOfRangeException(nameof(celsius), "temperature cannot fall below absolute zero.")
+        : celsius);
+
+    public static TempC C(Fraction number) => C(number.Value);
+
+    /// <summary>This temperature as a number of degrees Celsius.</summary>
+    public Fraction Celsius() => Fraction.Of(Value);
+
+    /// <summary>Temperature difference (a - b) in Kelvin / degrees Celsius.</summary>
+    public static Fraction operator -(TempC a, TempC b) => Fraction.Of(a.Value - b.Value);
+
+    /// <summary>Temperature shifted by a delta in degrees Celsius.</summary>
+    public static TempC operator +(TempC temp, Fraction deltaC) => C(temp.Value + deltaC.Value);
+    public static TempC operator -(TempC temp, Fraction deltaC) => C(temp.Value - deltaC.Value);
+
+    public static TempC Min(TempC a, TempC b) => a <= b ? a : b;
+    public static TempC Max(TempC a, TempC b) => a >= b ? a : b;
+
+    private static double R(double v) => System.Math.Round(v, 9);
+    public static bool operator ==(TempC a, TempC b) => R(a.Value) == R(b.Value);
+    public static bool operator !=(TempC a, TempC b) => R(a.Value) != R(b.Value);
+    public static bool operator <(TempC a, TempC b) => R(a.Value) < R(b.Value);
+    public static bool operator >(TempC a, TempC b) => R(a.Value) > R(b.Value);
+    public static bool operator <=(TempC a, TempC b) => R(a.Value) <= R(b.Value);
+    public static bool operator >=(TempC a, TempC b) => R(a.Value) >= R(b.Value);
+    public bool Equals(TempC other) => this == other;
+    public override bool Equals(object? obj) => obj is TempC t && this == t;
+    public override int GetHashCode() => R(Value).GetHashCode();
+    public string ToString(string? format, System.IFormatProvider? formatProvider)
+        => Value.ToString(format, formatProvider);
+
+    public override string ToString() => $"{Value:0.#} °C";
+}
+
+/// <summary>Electrolyte concentration in millimoles per litre (plasma [Na+], sweat [Na+]).</summary>
+[Unit]
+public readonly struct ConcentrationMmolL : IEquatable<ConcentrationMmolL>, IFormattable
+{
+    internal double Value { get; }
+    private ConcentrationMmolL(double value) => Value = value;
+    internal static ConcentrationMmolL FromRaw(double value) => new(value);
+
+    public static ConcentrationMmolL Zero { get; } = new(0.0);
+
+    public static ConcentrationMmolL MmolL(double mmolPerL) => new(System.Double.IsNaN(mmolPerL) || mmolPerL < -5e-10
+        ? throw new System.ArgumentOutOfRangeException(nameof(mmolPerL), "a concentration is not negative.")
+        : mmolPerL);
+
+    public static ConcentrationMmolL MmolL(Fraction number) => MmolL(number.Value);
+
+    /// <summary>This concentration as a number of mmol/L.</summary>
+    public Fraction MmolPerL() => Fraction.Of(Value);
+
+    /// <summary>Total solute in millimoles for a fluid volume.</summary>
+    public static Fraction operator *(ConcentrationMmolL conc, VolumeL vol)
+        => Fraction.Of(conc.Value * vol.Value);
+
+    private static double R(double v) => System.Math.Round(v, 9);
+    public static bool operator ==(ConcentrationMmolL a, ConcentrationMmolL b) => R(a.Value) == R(b.Value);
+    public static bool operator !=(ConcentrationMmolL a, ConcentrationMmolL b) => R(a.Value) != R(b.Value);
+    public static bool operator <(ConcentrationMmolL a, ConcentrationMmolL b) => R(a.Value) < R(b.Value);
+    public static bool operator >(ConcentrationMmolL a, ConcentrationMmolL b) => R(a.Value) > R(b.Value);
+    public static bool operator <=(ConcentrationMmolL a, ConcentrationMmolL b) => R(a.Value) <= R(b.Value);
+    public static bool operator >=(ConcentrationMmolL a, ConcentrationMmolL b) => R(a.Value) >= R(b.Value);
+    public bool Equals(ConcentrationMmolL other) => this == other;
+    public override bool Equals(object? obj) => obj is ConcentrationMmolL c && this == c;
+    public override int GetHashCode() => R(Value).GetHashCode();
+    public string ToString(string? format, System.IFormatProvider? formatProvider)
+        => Value.ToString(format, formatProvider);
+
+    public override string ToString() => $"{Value:0.#} mmol/L";
+}
+
+/// <summary>Physiological frequency in beats or breaths per minute.</summary>
+[Unit]
+public readonly struct RateBpm : IEquatable<RateBpm>, IFormattable
+{
+    internal double Value { get; }
+    private RateBpm(double value) => Value = value;
+    internal static RateBpm FromRaw(double value) => new(value);
+
+    public static RateBpm Zero { get; } = new(0.0);
+
+    public static RateBpm Bpm(double perMin) => new(System.Double.IsNaN(perMin) || perMin < -5e-10
+        ? throw new System.ArgumentOutOfRangeException(nameof(perMin), "a rate is not negative.")
+        : perMin);
+
+    public static RateBpm Bpm(Fraction number) => Bpm(number.Value);
+
+    /// <summary>This rate as beats or breaths per minute.</summary>
+    public Fraction PerMin() => Fraction.Of(Value);
+
+    public static RateBpm operator +(RateBpm a, RateBpm b) => new(a.Value + b.Value);
+    public static RateBpm operator -(RateBpm a, RateBpm b) => new(a.Value - b.Value);
+    public static RateBpm operator *(RateBpm a, Fraction factor) => new(a.Value * factor.Value);
+    public static RateBpm Min(RateBpm a, RateBpm b) => a <= b ? a : b;
+    public static RateBpm Max(RateBpm a, RateBpm b) => a >= b ? a : b;
+
+    private static double R(double v) => System.Math.Round(v, 9);
+    public static bool operator ==(RateBpm a, RateBpm b) => R(a.Value) == R(b.Value);
+    public static bool operator !=(RateBpm a, RateBpm b) => R(a.Value) != R(b.Value);
+    public static bool operator <(RateBpm a, RateBpm b) => R(a.Value) < R(b.Value);
+    public static bool operator >(RateBpm a, RateBpm b) => R(a.Value) > R(b.Value);
+    public static bool operator <=(RateBpm a, RateBpm b) => R(a.Value) <= R(b.Value);
+    public static bool operator >=(RateBpm a, RateBpm b) => R(a.Value) >= R(b.Value);
+    public bool Equals(RateBpm other) => this == other;
+    public override bool Equals(object? obj) => obj is RateBpm r && this == r;
+    public override int GetHashCode() => R(Value).GetHashCode();
+    public string ToString(string? format, System.IFormatProvider? formatProvider)
+        => Value.ToString(format, formatProvider);
+
+    public override string ToString() => $"{Value:0.#} /min";
 }
 

@@ -20,7 +20,7 @@ public static class TestValues
 
     /// <summary>World-clock hours for a direct Step call, exactly as written.</summary>
     public static WorldHours StepHours(double worldHours)
-        => WorldHours.FromRaw(worldHours);
+        => WorldHours.Hours(worldHours);
 
     /// <summary>Performs the jump act (instantaneous, no world time) and
     /// returns the result the Perform call gave.</summary>
@@ -51,7 +51,8 @@ public static class ScenarioRunner
                 inputs.Sleeping);
             inputs.HourOfDay = worldClock.HourOfDay;
             Snapshot snapshot = body.TakeStep(inputs, elapsedHours);
-            samples.Add(new StepSample(elapsedSec, inputs.HourOfDay.Value.Value, snapshot,
+            samples.Add(new StepSample(elapsedSec,
+                Num((inputs.HourOfDay ?? HourOfDay.Hours(6.0)).Hours()), snapshot,
                 inputs.Sleeping));
             elapsedSec += tickSec;
         }

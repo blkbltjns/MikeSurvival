@@ -28,6 +28,8 @@ public partial class GroundProps : Node2D
     /// <summary>Surface features keep this far from a post, in metres.</summary>
     private const float MarkerClearanceM = 4.0f;
 
+    private static readonly float[] TuftLeans = { -0.35f, 0.0f, 0.35f };
+
     private static readonly Color GrassColor = new Color(0.30f, 0.52f, 0.24f);
     private static readonly Color RockColor = new Color(0.52f, 0.49f, 0.44f);
     private static readonly Color MarkColor = new Color(0.30f, 0.23f, 0.15f);
@@ -47,10 +49,43 @@ public partial class GroundProps : Node2D
     private readonly List<(float X, float SurfaceY)> _posts
         = new List<(float X, float SurfaceY)>();
 
+    private Palette.Key _look = Palette.At(6.0);
+    private float _windPhase;
+    private float _windStrength;
+
+    /// <summary>How much beyond the frame's edges a prop still draws, and the
+    /// window this frame's update set.</summary>
+    private const float CullMarginPx = 120.0f;
+    private float _viewLeft;
+    private float _viewRight;
+
+    /// <summary>This frame's light and wind, so the ground's detail turns
+    /// with the day and its blades bend with the gusts.</summary>
+    public void Update(Palette.Key look, float windPhase, float windStrength,
+        float viewCentreX, float viewWidthPx)
+    {
+        _look = look;
+        _windPhase = windPhase;
+        _windStrength = windStrength;
+        _viewLeft = viewCentreX - viewWidthPx * 0.5f - CullMarginPx;
+        _viewRight = viewCentreX + viewWidthPx * 0.5f + CullMarginPx;
+        QueueRedraw();
+    }
+
     /// <summary>Lays out every feature once from the ground's drawn
     /// profile.</summary>
     public void Build(Vector2[] groundPoints, float metrePx)
     {
+        _tufts.Clear();
+        _rocks.Clear();
+        _marks.Clear();
+        _pebbles.Clear();
+        _posts.Clear();
+        foreach (Node child in GetChildren())
+        {
+            RemoveChild(child);
+            child.QueueFree();
+        }
         float firstXM = groundPoints[0].X / metrePx;
         float lastXM = groundPoints[groundPoints.Length - 1].X / metrePx;
         var random = new Random(Seed);
@@ -105,43 +140,61 @@ public partial class GroundProps : Node2D
 
     public override void _Draw()
     {
+        Color Pebble = Palette.Lit(PebbleColor, _look);
+        Color Mark = Palette.Lit(MarkColor, _look);
+        Color Rock = Palette.Lit(RockColor, _look);
+        Color Grass = Palette.Lit(GrassColor, _look);
+        Color Post = Palette.Lit(PostColor, _look);
+        Color Plate = Palette.Lit(PostPlateColor, _look);
+
         foreach (var (pos, radius) in _pebbles)
-            DrawCircle(pos, radius, PebbleColor);
+        {
+            if (pos.X < _viewLeft || pos.X > _viewRight) continue;
+            DrawCircle(pos, radius, Pebble);
+        }
 
         foreach (var (pos, angle) in _marks)
         {
+            if (pos.X < _viewLeft || pos.X > _viewRight) continue;
             var normal = new Vector2(MathF.Sin(angle), -MathF.Cos(angle));
-            DrawLine(pos - normal * 3f, pos + normal * 5f, MarkColor, 2.5f,
+            DrawLine(pos - normal * 3f, pos + normal * 5f, Mark, 2.5f,
                 true);
         }
 
         foreach (var (pos, halfWidth, height) in _rocks)
         {
+            if (pos.X < _viewLeft || pos.X > _viewRight) continue;
             DrawColoredPolygon(new[]
             {
                 pos + new Vector2(-halfWidth, 0f),
                 pos + new Vector2(-halfWidth * 0.5f, -height),
                 pos + new Vector2(halfWidth * 0.6f, -height * 0.75f),
                 pos + new Vector2(halfWidth, 0f),
-            }, RockColor);
+            }, Rock);
         }
 
         foreach (var (pos, angle, height) in _tufts)
         {
-            foreach (float lean in new[] { -0.35f, 0.0f, 0.35f })
+            if (pos.X < _viewLeft || pos.X > _viewRight) continue;
+            // The gust leans the whole tuft, strongest at the tip.
+            float Bend = MathF.Sin(_windPhase * 1.3f + pos.X * 0.013f)
+                * _windStrength * height * 0.42f;
+            foreach (float lean in TuftLeans)
             {
                 var blade = new Vector2(MathF.Sin(angle + lean),
                     -MathF.Cos(angle + lean));
-                DrawLine(pos, pos + blade * height, GrassColor, 2f, true);
+                var Tip = pos + blade * height;
+                DrawLine(pos, Tip + new Vector2(Bend, 0f), Grass, 2f, true);
             }
         }
 
         foreach (var (x, surfaceY) in _posts)
         {
-            DrawRect(new Rect2(x - 3f, surfaceY - 80f, 6f, 80f), PostColor);
-            DrawRect(new Rect2(x - 31f, surfaceY - 104f, 62f, 24f), PostColor);
+            if (x < _viewLeft || x > _viewRight) continue;
+            DrawRect(new Rect2(x - 3f, surfaceY - 80f, 6f, 80f), Post);
+            DrawRect(new Rect2(x - 31f, surfaceY - 104f, 62f, 24f), Post);
             DrawRect(new Rect2(x - 29f, surfaceY - 102f, 58f, 20f),
-                PostPlateColor);
+                Plate);
         }
     }
 

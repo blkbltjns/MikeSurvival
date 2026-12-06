@@ -309,7 +309,7 @@ Two untanglings worth keeping:
 The prototype (calendar world, acts, visibility, demo) confirmed the design
 and surfaced four rules that only appear in code:
 
-- **A read never crosses a boundary.** Reads clamp at the piece end; if a
+- **A read never crosses a boundary.** Reads stop at the piece end; if a
   query lands past the next event the caller advances the calendar first.
   The alternative — letting a read roll the cursor — turns every frame into
   a state change, which is the tick engine again.

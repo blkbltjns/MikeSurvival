@@ -43,13 +43,11 @@ Survival simulator. The agent owns the model design and the code: the body simul
   the harness is plain dotnet; the shell is Godot 4 .NET, and the dev
   walk UI lives in `godot/`. The model and the WalkSim bridge stay on the
   netstandard2.1 API surface.
-- The harness exists: `src/MikeSurvival.Model` (ported energy system +
-  world clock), `tests/MikeSurvival.Model.Tests` (xUnit tests).
+- The harness exists: `src/MikeSurvival.Model` (energy system, world, and
+  clock), `tests/MikeSurvival.Model.Tests` (xUnit tests),
+  `harness/MikeSurvival.Harness`, and `harness/MikeSurvival.AgentRun`.
   Run: `dotnet test MikeSurvival.slnx`. The dev walk playground runs from
   `godot/project.godot` in Godot 4 (.NET).
-- The manual testing bench lives in `src/MikeSurvival.BodyBench` +
-  `harness/MikeSurvival.BenchCli`; run with no args for the REPL or
-  `run <file>` for scripts.
 - The LLM-judged end-to-end suite lives in
   `tests/MikeSurvival.E2E.Judge.Tests`; keyed by the gitignored keys file
   `secrets/api-keys.env`, skipped while it or its `OPENROUTER_API_KEY`

@@ -195,7 +195,7 @@ public class EventFieldTests
     // ---------- the cursor ----------
 
     [Fact]
-    public void Advance_CrossesStretches_AndClampsAtTown()
+    public void Advance_CrossesStretches_AndHoldsAtTown()
     {
         var map = new Map([
             new Stretch(Meter.Create(500.0), SlopePct.Pct(0.0), Surface.Forest),

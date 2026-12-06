@@ -15,11 +15,9 @@
   Unity included — a port is a thin-shell rewrite, never a model change.
 
 `src/MikeSurvival.Units` — the typed quantities themselves, in their own
-assembly, so a quantity's raw number is sealed there: the model, the shell and
-every other consumer compose through the types' operators and named doors, and
-only the instrument tier — the model's suite, the harness, the body bench and
-its suite, the dev-walk bridge — is a friend of the unit assembly, because
-printing a number is its whole job.
+assembly, so a quantity's raw number is sealed there. The assembly has no
+friends: the model, the instrument tier and the shell alike compose through the
+types' operators and named doors, and the compiler enforces the seal.
 
 ## The model core
 
@@ -33,8 +31,8 @@ units (`Kilogram`, `Meter`, `Second`) whose `Create` factories are the only
 raw entry points, marked `[Unit]` and `[BaseUnit]` and enforced by a
 contract-gate test that fails on any bare `System.Double` in the model's
 public or internal surface. The type system does the work, not the names: the
-raw number inside a quantity is internal, never a public readout, and a second
-gate test pins that sealing; arithmetic composes through the types' own
+raw number inside a quantity is internal, never a public readout, and the
+units assembly has no friends, so the compiler itself pins that sealing; arithmetic composes through the types' own
 operators, so a pace times a stretch of world time is a length with no raw
 double in sight; every comparison rounds before it decides, so arithmetic dust
 never settles a threshold; the factories check their domain and refuse a value
@@ -45,7 +43,7 @@ reaches it through a named door (`Meter.Pixels` at a `PixelsPerMetre` scale),
 never through a quantity's internals. The body's state is its three muscle-group
 objects (`MuscleGroup`): a group owns its
 intra-group state and transitions — tank, refill pools, strength pools,
-exhaustion and pace-cap flags, coupling countdown, and the felt read off
+coupling countdown, and the felt read off
 its own state (the wind off the supra-line drain, the muscle off the
 strength, the sore off the damage, each through its component table).
 Each system owns the laws that act on it, too: the strength and endurance
@@ -66,12 +64,11 @@ type, the body lowering it onto its force demands and metabolic watts, and
 asks it how it feels (`GetStatus`). A refused act returns the refusal in
 plain words and no state moves. The state machinery
 (`BodyState`, `MuscleGroup`, `GlycogenStore`) is internal to the model
-assembly; the instrument tier — the model's suite, the harness, the body
-bench, the dev-walk bridge — reads it through InternalsVisibleTo, and the
+assembly; the instrument tier — the model's suite, the harness, the agent
+run, and the dev-walk bridge — reads it through InternalsVisibleTo, and the
 persisted save stays public. The body's structure and constants live in
-`body-design.md` and `energy-system-design.md`; the typed-value
-architecture, the subsystem-object composition, and the act vocabulary are
-specified there.
+`body-design.md`, `energy-system-design.md`, and `vitals-systems-design.md`;
+the primary-source literature reviews live in `docs/research/`.
 
 The world the survivor moves through is the same assembly's other half: a
 route of stretches, each with its own grade and surface; the clock; the
@@ -83,7 +80,7 @@ when they are made. `world-design.md`.
 
 Consumers read the body at the moment of display: the shell through the
 body's own queries, the instrument tier through the groups' typed
-properties and felt words and the bench render functions. A consumer does
+properties and felt words. A consumer does
 not store a projection off to the
 side: a cached copy of felt state goes stale the tick after it is taken,
 and two readers holding different copies disagree about the same body.
@@ -109,29 +106,40 @@ scenarios and writes the artifacts: the day diaries and the verdict
 history in `artifacts/plausibility/`. It is the producer of everything
 the judges read.
 
-## The body bench
+## The agent run
 
-`src/MikeSurvival.BodyBench` — the netstandard2.1 command layer over the
-body — and `harness/MikeSurvival.BenchCli`, the console REPL and script
-runner. The manual testing interface: drive the body, set it, inspect
-it, compare two runs of it, in plain words. `body-bench-design.md`.
+`harness/MikeSurvival.AgentRun` — the survivor with a language model at
+the wheel: an LLM driver reads the survivor's own observation (the clock,
+the miles, the rations, the felt body, the ground ahead) and answers, every
+two world hours, with a plan of half-hour steps — walk, rest, eat, sleep —
+over the golden route. The world enforces its refusals; the driver's notes,
+the block's moving and stopped hours, the body's state, and the felt words
+write the diary in `artifacts/agent/`. The run has a loaded and an
+unloaded mode; the unloaded mode is the judged e2e target.
 
 ## The judged suite
 
 `tests/MikeSurvival.E2E.Judge.Tests` — the plausibility review, run end to
 end. The suite builds and runs the harness in fresh temp directories,
-regenerates the diaries, and puts them before two independent LLM judges.
-The **physiology-plausibility judge** receives the scenario's parameters
-and criteria and rules on whether a human could do the day — at these
-weights, on this food, at these paces, with this recovery. The
-**naive-reader judge** receives only the survivor's felt experience, every
-model meter stripped, and rules on whether the days read like something a
-real person would live through. Both must pass; a substantive failing
-verdict fails the test with that judge's reasons printed verbatim. Each
-judge is one OpenAI-compatible call at temperature 0, and the suite is
-keyed by the gitignored keys file `secrets/api-keys.env`, green when the
-file or its `OPENROUTER_API_KEY` field is missing.
-`e2e-judge-design.md`.
+regenerates the diaries, and puts them before an LLM physiology-plausibility
+judge. The judge receives each scenario's parameters and criteria and rules on
+whether a human could do the day — at these weights, on this food and water, at
+these paces and temperatures, with this recovery. A substantive failing verdict
+fails the test with the judge's reasons printed verbatim. Each judge call is
+one OpenAI-compatible request at temperature 0, keyed by the gitignored keys
+file `secrets/api-keys.env`, skipped cleanly when the file or its
+`OPENROUTER_API_KEY` field is missing. `e2e-judge-design.md`.
+
+- `DiariesJudgeTests` runs `MikeSurvival.Harness` (hill walk, loaded training
+  day, two-day climb, three consecutive march days).
+- `VitalsJudgeTests` runs `MikeSurvival.Harness vitals` (hot desert march &
+  dehydration, cold rain soaking & shivering rewarming, and a two-day fast on
+  water and salt).
+- `ShortTimescaleJudgeTests` runs `MikeSurvival.Harness short` (seconds-to-minutes
+  uphill snow pack climb, all-out flat sprint to W' exhaustion with HRR60 and
+  breathing EPOC recovery, and acute 0 °C wet gale shivering onset).
+- `AgentRunJudgeTests` lets the LLM driver take the survivor over the golden
+  route unloaded and puts the diary it wrote before the judge.
 
 Standing rules:
 
@@ -165,10 +173,27 @@ read model. `shell-design.md`.
 
 ## Order of work
 
-In place: the model core, the world and its activities, the harness, the
-body bench, the judged suite, and the dev walk over the world. Next: rebuild
-the body bench over the world, so its scripts drive activities along a route
-rather than raw acts against a state; then grow the simulator body by body —
-intake, waste removal, physical limits, and regulation joining the energy
-system, each through the same tests and the same judges — and the real shell
-around it, begun with the dev walk.
+In place:
+- The model core: musculature, glycogen, dynamic body mass, versioned
+  persistence (`SaveVersion = 2`), real food/digestion and Forbes–Hall
+  multi-day energy balance (`NutritionStore`), two-node core/skin
+  thermoregulation and clothing (`ThermalState`, `EnvironmentState`,
+  `ClothingState`), two-state fluid/sodium balance with gastric water cap
+  (`HydrationState`, `Drink`), and cardiovascular readouts (`CardioState`:
+  bi-exponential heart rate recovery, thermal and dehydration drift,
+  biphasic breathing rate, tunnel vision, and `VitalStatus`).
+- The world and its activities (including thermal wake-interrupts and vital
+  event logging), the harness (including the `vitals` and `short` scenarios), the agent
+  run, the judged suite (`DiariesJudgeTests`, `VitalsJudgeTests`,
+  `ShortTimescaleJudgeTests`, `AgentRunJudgeTests`), the physics-invariant test
+  suite (`PhysicsInvariantsTests`), and the Godot dev walk playground with live vitals,
+  drink, clothing, weather controls, hover-over stat explanations, the
+  toggleable 41-stat All-Stats Inspector (`Tab`/`I`), and real field-recorded
+  audio with biomechanical footstep cadence (`AudioController.cs`).
+- Typed quantities by physical dimension (`MassKg`, `VolumeL`, `TempC`,
+  `PowerW`, `EnergyKcal`, `ConcentrationMmolL`, `RateBpm`, `WorldHours`,
+  `WorldSeconds`, `Fraction`).
+
+Next:
+- Additional body and survival systems chosen and verified one pass at a time
+  through conservation tests, step-invariance tests, and the judged suite.
