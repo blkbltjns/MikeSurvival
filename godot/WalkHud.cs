@@ -37,6 +37,7 @@ public partial class WalkHud : CanvasLayer
     private Label _askedLabel = null!;
     private Label _placeLabel = null!;
     private Label _gradeLabel = null!;
+    private Label _llmLabel = null!;
 
     private Label _feltLabel = null!;
 
@@ -68,7 +69,6 @@ public partial class WalkHud : CanvasLayer
     private Label _alarmLabel = null!;
     private Label _noticeLabel = null!;
 
-    private RouteMinimap _minimap = null!;
     private Panel _eventPanel = null!;
     private Label _eventLabel = null!;
     private ColorRect _tunnelTop = null!;
@@ -80,7 +80,15 @@ public partial class WalkHud : CanvasLayer
     private Button _statsButton = null!;
     private readonly Dictionary<string, Func<WorldReadout, string>> _hudTooltipValues = new();
 
+    private CanvasLayer _noteLayer = null!;
+    private ColorRect _noteOverlay = null!;
+    private Label _noteContextLabel = null!;
+    private TextEdit _noteInput = null!;
+    private Action<string> _onNoteSave;
+    private Action _onNoteCancel;
+
     public bool InspectorOpen => _inspector.Visible;
+    public bool NoteDialogOpen => _noteOverlay != null && _noteOverlay.Visible;
 
     public void ToggleInspector()
     {
@@ -94,12 +102,6 @@ public partial class WalkHud : CanvasLayer
         if (_inspector.Visible != open) ToggleInspector();
     }
 
-    public void SetRoute(Route route)
-    {
-        _minimap.Build(route);
-        _minimap.QueueRedraw();
-    }
-
     private bool _displayStarted;
     private double _shownGlycogenPct;
     private double _shownWaterPct;
@@ -108,14 +110,9 @@ public partial class WalkHud : CanvasLayer
     private double _shownBackPct;
     private float _y;
 
-    public void Initialize(Vector2 viewSize, Route route)
+    public void Initialize(Vector2 viewSize, Route route = null)
     {
         BuildTunnelOverlay(viewSize);
-
-        _minimap = new RouteMinimap();
-        _minimap.Build(route);
-        AddChild(_minimap);
-
         BuildEventFeed(viewSize);
 
         float panelX = viewSize.X - PanelWidth;
@@ -151,7 +148,9 @@ public partial class WalkHud : CanvasLayer
 
         Rule(panel);
         _placeLabel = Text(panel, "", 11, TextMuted, 1f);
-        _gradeLabel = Text(panel, "", 11, TextMuted, 2f);
+        _gradeLabel = Text(panel, "", 11, TextMuted, 1f);
+        _llmLabel = Text(panel, "", 10, TextDim, 2f);
+        _llmLabel.TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis;
 
         Rule(panel);
         Section(panel, "HOW IT FEELS");
@@ -227,7 +226,7 @@ public partial class WalkHud : CanvasLayer
 
         _alarmLabel = WrappedText(panel, "", 12, AlarmColor, 20f);
         _alarmLabel.Visible = false;
-        _noticeLabel = Text(panel, "", 11, GlycogenColor, 1f);
+        _noticeLabel = WrappedText(panel, "", 11, GlycogenColor, 38f);
         _noticeLabel.Visible = false;
 
         Footer(panel, viewSize);
@@ -236,6 +235,25 @@ public partial class WalkHud : CanvasLayer
         _inspector = new StatsInspector(_tooltip, viewSize, PanelWidth);
         AddChild(_inspector);
         AddChild(_tooltip);
+        BuildNoteOverlay(viewSize);
+    }
+
+    public void OpenNoteDialog(string contextSummary, Action<string> onSave, Action onCancel)
+    {
+        _onNoteSave = onSave;
+        _onNoteCancel = onCancel;
+        _noteContextLabel.Text = contextSummary;
+        _noteInput.Text = "";
+        _noteOverlay.Visible = true;
+        _noteInput.GrabFocus();
+    }
+
+    public void CloseNoteDialog()
+    {
+        if (_noteOverlay != null) _noteOverlay.Visible = false;
+        if (_noteInput != null) _noteInput.Text = "";
+        _onNoteSave = null;
+        _onNoteCancel = null;
     }
 
     private void AddHudHover(Panel panel, float y, float height, string key,
@@ -265,7 +283,7 @@ public partial class WalkHud : CanvasLayer
 
     public void Update(WorldReadout readout, double timeScale, bool paused,
         bool cruise, string presetName, string weatherName, string notice,
-        double deltaSec)
+        double deltaSec, string llmStatus = "")
     {
         double waterPct = Math.Clamp(100.0 - readout.DehydrationPct * 10.0, 0.0, 100.0);
         if (!_displayStarted)
@@ -278,8 +296,6 @@ public partial class WalkHud : CanvasLayer
             _shownBackPct = readout.BackPct;
         }
 
-        _minimap.UpdatePosition(readout.PositionMeters, readout.ElevationMeters,
-            readout.SurfaceName);
         UpdateTunnelOverlay(readout.TunnelVisionFrac);
 
         string speedTag = paused ? "PAUSED" : $"×{timeScale:0.##}";
@@ -293,12 +309,14 @@ public partial class WalkHud : CanvasLayer
             paceCapped ? WarnColor : TextBright);
         _askedLabel.Text = $"asked {askedKmh:0.0} km/h · {presetName} · {weatherName} · air {readout.AmbientTempC:+0;-0;0} °C";
 
-        _placeLabel.Text =
-            $"{readout.PositionMeters:0} m · {readout.ElevationMeters:0.#} m elev · " +
-            $"walked {readout.OdometerMeters / 1000.0:0.00} km";
-        _gradeLabel.Text =
-            $"grade {readout.LiveGradePct:+0.#;-0.#;0}% · {readout.SurfaceName} · " +
-            $"{readout.DistanceToRouteEndMeters:0} m left";
+        _placeLabel.Text = readout.IsTerrainWorld
+            ? $"({readout.PositionXMeters:0}, {readout.PositionZMeters:0}) m · {readout.ElevationMeters:0.#} m elev · walked {readout.OdometerMeters / 1000.0:0.00} km"
+            : $"{readout.PositionMeters:0} m · {readout.ElevationMeters:0.#} m elev · walked {readout.OdometerMeters / 1000.0:0.00} km";
+        _gradeLabel.Text = readout.IsTerrainWorld
+            ? $"grade {readout.LiveGradePct:+0.#;-0.#;0}% · {readout.SurfaceName} · {readout.AspectText} · chunk {readout.ChunkLabel}"
+            : $"grade {readout.LiveGradePct:+0.#;-0.#;0}% · {readout.SurfaceName} · {readout.DistanceToRouteEndMeters:0} m left";
+        _llmLabel.Text = llmStatus;
+        _llmLabel.Visible = llmStatus.Length > 0;
 
         // Felt-prose summary: legs + any active thermal, hydration, hunger, cardio, or upper-body strain.
         var feltParts = new List<string> { readout.LegsFelt };
@@ -641,13 +659,14 @@ public partial class WalkHud : CanvasLayer
 
     private static readonly string[] FooterLines =
     {
-        "A/D or ←/→  walk      T  cruise     1–5  pace",
-        "B  biome    ↑/↓  slope ±2%   N  mixed route",
-        "P  pack (0/5/16/25)   C  20 kg can  Space  jump",
-        "E  eat 600 kcal       D  drink 0.5L (+Shift salt)",
-        "G  gear (clo)         W  weather    [ / ]  air ±5 °C",
-        "Z  sleep 8 h          R  rest 60%   F  real/ambient",
-        "Tab/I  stats  V  mute  +/−/wheel  speed  0  pause",
+        "WASD  move   Click/Drag/Arrows  look   1–5  pace",
+        "X  inspect nearby   O  LLM author   T  cruise   Space  jump",
+        "P  pack (0/5/16/25)  C  20 kg can  E  eat   Q  drink (+Shift Na)",
+        "G  gear (clo)        K  weather      [ / ]  air ±5 °C",
+        "Z  sleep 8 h         R  rest 60%     F  real/ambient",
+        "Tab/I  stats   V  mute   +/−/wheel  speed   0  pause",
+        "F9  screenshot + note",
+        "Esc  unlock cursor / quit",
     };
 
     private static void Footer(Panel panel, Vector2 viewSize)
@@ -665,5 +684,176 @@ public partial class WalkHud : CanvasLayer
             panel.AddChild(label);
             y += 14f;
         }
+    }
+
+    private void BuildNoteOverlay(Vector2 viewSize)
+    {
+        _noteLayer = new CanvasLayer { Layer = 20 };
+        AddChild(_noteLayer);
+
+        _noteOverlay = new ColorRect
+        {
+            Position = Vector2.Zero,
+            Size = viewSize,
+            Color = new Color(0.01f, 0.02f, 0.03f, 0.62f),
+            MouseFilter = Control.MouseFilterEnum.Stop,
+            Visible = false,
+        };
+        _noteOverlay.GuiInput += OnNoteOverlayGuiInput;
+        _noteLayer.AddChild(_noteOverlay);
+
+        float modalW = 620f;
+        float modalH = 300f;
+        var modal = new Panel
+        {
+            Position = new Vector2((viewSize.X - modalW) * 0.5f, (viewSize.Y - modalH) * 0.5f),
+            Size = new Vector2(modalW, modalH),
+        };
+        modal.AddThemeStyleboxOverride("panel", new StyleBoxFlat
+        {
+            BgColor = new Color(PanelColor.R, PanelColor.G, PanelColor.B, 0.96f),
+            BorderColor = EdgeColor,
+            BorderWidthLeft = 1,
+            BorderWidthTop = 1,
+            BorderWidthRight = 1,
+            BorderWidthBottom = 1,
+            CornerRadiusTopLeft = 4,
+            CornerRadiusTopRight = 4,
+            CornerRadiusBottomLeft = 4,
+            CornerRadiusBottomRight = 4,
+        });
+        _noteOverlay.AddChild(modal);
+
+        var header = new Label
+        {
+            Text = "Screenshot Note  (F9)",
+            Position = new Vector2(18f, 14f),
+            Size = new Vector2(modalW - 36f, 24f),
+        };
+        header.AddThemeFontSizeOverride("font_size", 16);
+        header.AddThemeColorOverride("font_color", TextBright);
+        modal.AddChild(header);
+
+        _noteContextLabel = new Label
+        {
+            Text = "",
+            Position = new Vector2(18f, 40f),
+            Size = new Vector2(modalW - 36f, 20f),
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
+        };
+        _noteContextLabel.AddThemeFontSizeOverride("font_size", 11);
+        _noteContextLabel.AddThemeColorOverride("font_color", TextMuted);
+        modal.AddChild(_noteContextLabel);
+
+        _noteInput = new TextEdit
+        {
+            Position = new Vector2(18f, 68f),
+            Size = new Vector2(modalW - 36f, modalH - 122f),
+            PlaceholderText = "Type your note for the agent... (Enter to save, Shift+Enter for newline, Esc to cancel)",
+            WrapMode = TextEdit.LineWrappingMode.Boundary,
+        };
+        _noteInput.AddThemeFontSizeOverride("font_size", 13);
+        _noteInput.AddThemeColorOverride("font_color", TextBright);
+        _noteInput.AddThemeColorOverride("font_placeholder_color", TextDim);
+        var inputNormal = new StyleBoxFlat
+        {
+            BgColor = new Color(0.02f, 0.03f, 0.04f, 0.95f),
+            BorderColor = EdgeColor,
+            BorderWidthLeft = 1,
+            BorderWidthTop = 1,
+            BorderWidthRight = 1,
+            BorderWidthBottom = 1,
+            ContentMarginLeft = 10f,
+            ContentMarginTop = 8f,
+            ContentMarginRight = 10f,
+            ContentMarginBottom = 8f,
+        };
+        var inputFocus = new StyleBoxFlat
+        {
+            BgColor = new Color(0.02f, 0.03f, 0.04f, 0.98f),
+            BorderColor = TextMuted,
+            BorderWidthLeft = 1,
+            BorderWidthTop = 1,
+            BorderWidthRight = 1,
+            BorderWidthBottom = 1,
+            ContentMarginLeft = 10f,
+            ContentMarginTop = 8f,
+            ContentMarginRight = 10f,
+            ContentMarginBottom = 8f,
+        };
+        _noteInput.AddThemeStyleboxOverride("normal", inputNormal);
+        _noteInput.AddThemeStyleboxOverride("focus", inputFocus);
+        _noteInput.GuiInput += OnNoteInputGuiInput;
+        modal.AddChild(_noteInput);
+
+        var cancelBtn = new Button
+        {
+            Text = "Cancel (Esc)",
+            Position = new Vector2(modalW - 18f - 120f - 10f - 116f, modalH - 42f),
+            Size = new Vector2(116f, 30f),
+            FocusMode = Control.FocusModeEnum.None,
+        };
+        cancelBtn.AddThemeFontSizeOverride("font_size", 12);
+        cancelBtn.Pressed += HandleNoteCancel;
+        modal.AddChild(cancelBtn);
+
+        var saveBtn = new Button
+        {
+            Text = "Save (Enter)",
+            Position = new Vector2(modalW - 18f - 120f, modalH - 42f),
+            Size = new Vector2(120f, 30f),
+            FocusMode = Control.FocusModeEnum.None,
+        };
+        saveBtn.AddThemeFontSizeOverride("font_size", 12);
+        saveBtn.Pressed += HandleNoteSave;
+        modal.AddChild(saveBtn);
+    }
+
+    private void OnNoteOverlayGuiInput(InputEvent @event)
+    {
+        if (@event is InputEventKey keyEvent && keyEvent.Pressed && !keyEvent.Echo
+            && keyEvent.Keycode == Key.Escape)
+        {
+            _noteOverlay.AcceptEvent();
+            HandleNoteCancel();
+        }
+    }
+
+    private void OnNoteInputGuiInput(InputEvent @event)
+    {
+        if (@event is not InputEventKey keyEvent || !keyEvent.Pressed || keyEvent.Echo)
+            return;
+
+        if (keyEvent.Keycode == Key.Escape)
+        {
+            _noteInput.AcceptEvent();
+            HandleNoteCancel();
+            return;
+        }
+        if (keyEvent.Keycode == Key.Enter || keyEvent.Keycode == Key.KpEnter)
+        {
+            if (!keyEvent.ShiftPressed || keyEvent.CtrlPressed)
+            {
+                _noteInput.AcceptEvent();
+                HandleNoteSave();
+            }
+        }
+    }
+
+    private void HandleNoteSave()
+    {
+        if (!NoteDialogOpen) return;
+        string text = _noteInput.Text.Trim();
+        Action<string> onSave = _onNoteSave;
+        CloseNoteDialog();
+        if (onSave != null) onSave(text);
+    }
+
+    private void HandleNoteCancel()
+    {
+        if (!NoteDialogOpen) return;
+        Action onCancel = _onNoteCancel;
+        CloseNoteDialog();
+        if (onCancel != null) onCancel();
     }
 }

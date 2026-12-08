@@ -27,7 +27,7 @@ public sealed class SessionRecorder : IDisposable
         string dirPath = Path.Combine(OS.GetUserDataDir(), "logs");
         Directory.CreateDirectory(dirPath);
         string filePath = Path.Combine(dirPath,
-            $"walk-session-{_started:yyyyMMdd-HHmmss}.md");
+            $"walk-session-{_started:yyyyMMdd-HHmmss}-{System.Environment.ProcessId}.md");
         _writer = new StreamWriter(filePath, append: false,
             new UTF8Encoding(false))
         {

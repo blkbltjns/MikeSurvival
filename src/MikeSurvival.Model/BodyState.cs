@@ -219,9 +219,9 @@ public sealed class BodyState
     /// drained group (enum-order independent), capped at 60%.</summary>
     internal CapacityFraction CouplingPenaltyFraction(GroupKind Group)
     {
-        double first = 0.0;
-        double second = 0.0;
-        double basePen = Energy.CouplingPenaltyFraction.Fraction().ToDisplayDouble();
+        Fraction first = Fraction.Zero;
+        Fraction second = Fraction.Zero;
+        Fraction basePen = Energy.CouplingPenaltyFraction.Fraction();
         foreach (GroupKind Other in BodyState.AllGroups)
         {
             if (Other == Group) continue;
@@ -229,13 +229,13 @@ public sealed class BodyState
                 || (GroupFor(Other).CouplingArmed
                     && GroupFor(Other).CouplingTimerMin > WorldMinutes.Zero);
             if (!Active) continue;
-            double pen = basePen * Energy.CouplingMassFrac[Other];
+            Fraction pen = basePen * Fraction.Of(Energy.CouplingMassFrac[Other]);
             if (pen >= first) { second = first; first = pen; }
             else if (pen > second) { second = pen; }
         }
-        double total = first + Energy.CouplingAdditionalFrac * second;
-        double maxPen = Energy.CouplingPenaltyMaxFrac.Fraction().ToDisplayDouble();
-        return CapacityFraction.Fraction(Fraction.Of(total > maxPen ? maxPen : total));
+        Fraction total = first + Fraction.Of(Energy.CouplingAdditionalFrac) * second;
+        Fraction maxPen = Energy.CouplingPenaltyMaxFrac.Fraction();
+        return CapacityFraction.Fraction(total.Min(maxPen));
     }
     /// <summary>Sets a group's coupling: whether its penalty is armed, and
     /// how much of the 15-minute countdown is left.</summary>
@@ -289,13 +289,13 @@ public sealed class BodyState
     internal static (Fraction LegsFrac, Fraction ArmsFrac, Fraction BackFrac)
         HandCarryAllocationFrac(LoadKg HandCarryKg)
     {
-        double T = System.Math.Clamp(HandCarryKg.Kg().ToDisplayDouble() / 5.0, 0.0, 1.0);
+        Fraction T = (HandCarryKg.Kg() / Fraction.Of(5.0)).Limit01();
         var Loc = Energy.AllocationFrac[ActClass.Locomotion];
         var Carry = Energy.AllocationFrac[ActClass.HandCarry];
         return (
-            Fraction.Of(Loc.Legs + (Carry.Legs - Loc.Legs) * T),
-            Fraction.Of(Loc.Arms + (Carry.Arms - Loc.Arms) * T),
-            Fraction.Of(Loc.Back + (Carry.Back - Loc.Back) * T));
+            Fraction.Of(Loc.Legs) + Fraction.Of(Carry.Legs - Loc.Legs) * T,
+            Fraction.Of(Loc.Arms) + Fraction.Of(Carry.Arms - Loc.Arms) * T,
+            Fraction.Of(Loc.Back) + Fraction.Of(Carry.Back - Loc.Back) * T);
     }
 
     internal static PowerW[] SplitWatts(PowerW WattsTotal, ActClass ActClass, LoadKg HandCarryKg)
@@ -487,16 +487,17 @@ public sealed class BodyState
     {
         get
         {
-            double EffPct = (StrengthPctOf(GroupKind.Arms).Percent()
-                * Thermal.ColdGripMultiplier()).ToDisplayDouble();
-            if (EffPct <= 0.0) return LoadKg.Zero;
-            double Ref20Pct = Demand.PercentFor(DemandKind.OneHandCarry20Kg, GroupKind.Arms)
-                .Percent().ToDisplayDouble();
-            double MaxKg = Energy.FreshOneHandCarryMaxKg.Kg().ToDisplayDouble();
-            double CarryKg = EffPct <= Ref20Pct
-                ? 20.0 * (EffPct / Ref20Pct)
-                : 20.0 + (MaxKg - 20.0) * ((EffPct - Ref20Pct) / (100.0 - Ref20Pct));
-            return LoadKg.Kg(Fraction.Of(System.Math.Max(0.0, CarryKg)));
+            Fraction EffPct = StrengthPctOf(GroupKind.Arms).Percent()
+                * Thermal.ColdGripMultiplier();
+            if (EffPct <= Fraction.Zero) return LoadKg.Zero;
+            Fraction Ref20Pct = Demand.PercentFor(DemandKind.OneHandCarry20Kg, GroupKind.Arms)
+                .Percent();
+            Fraction MaxKg = Energy.FreshOneHandCarryMaxKg.Kg();
+            Fraction CarryKg = EffPct <= Ref20Pct
+                ? Fraction.Of(20.0) * (EffPct / Ref20Pct)
+                : Fraction.Of(20.0) + (MaxKg - Fraction.Of(20.0))
+                    * ((EffPct - Ref20Pct) / (Fraction.Of(100.0) - Ref20Pct));
+            return LoadKg.Kg(CarryKg.Max(Fraction.Zero));
         }
     }
 
@@ -565,10 +566,10 @@ public sealed class BodyState
     private FeltAnswer DescribeCappedFeltOf(GroupKind Group)
     {
         FeltAnswer Raw = DescribeFeltOf(Group);
-        double BreathBpm = Cardio.BreathingRateBpm.PerMin().ToDisplayDouble();
-        int MaxBreathBand = BreathBpm < 36.0 ? 1
-            : BreathBpm < 45.0 ? 2
-            : BreathBpm < 51.0 ? 3
+        RateBpm BreathBpm = Cardio.BreathingRateBpm;
+        int MaxBreathBand = BreathBpm < RateBpm.Bpm(36.0) ? 1
+            : BreathBpm < RateBpm.Bpm(45.0) ? 2
+            : BreathBpm < RateBpm.Bpm(51.0) ? 3
             : 4;
         if (Raw.Breath.Band > MaxBreathBand)
         {
@@ -707,7 +708,7 @@ public sealed class BodyState
     /// glycogen (&lt;= 25%, matching the LiverFuelT aerobic ceiling floor).</summary>
     internal bool IsOutOfFuel =>
         Glycogen.OutOfFuel
-        || (Nutrition.LiverGlycogenG <= Fraction.Of(5.0)
+        || (Nutrition.LiverGlycogenMassG <= MassG.G(5.0)
             && GlycogenStorePct <= GlycogenPct.Pct(25.0));
 
     /// <summary>Recomputes dynamic body mass from fat, lean tissue, total body
@@ -720,8 +721,8 @@ public sealed class BodyState
             - HydrationState.BaselineWaterL.Litres();
         Fraction MuscleGlycDeltaG = (GlycogenStorePct.Fraction() - Fraction.One)
             * Fraction.Of(Energy.GlycogenStoreG);
-        Fraction LiverGlycDeltaG = Nutrition.LiverGlycogenG
-            - NutritionStore.LiverGlycogenMaxG;
+        Fraction LiverGlycDeltaG = Nutrition.LiverGlycogenMassG.Grams()
+            - NutritionStore.LiverGlycogenMaxMassG.Grams();
         Fraction GlycMassDeltaKg = (MuscleGlycDeltaG + LiverGlycDeltaG)
             / Fraction.Of(1000.0);
         Fraction StomachDryMassKg = Nutrition.StomachCarbKcal.Kcal() / Fraction.Of(4000.0)
@@ -738,7 +739,7 @@ public sealed class BodyState
     {
         TempC Core = Thermal.CoreTempC;
         Fraction Dehy = Hydration.DehydrationPct;
-        Fraction Na = Hydration.PlasmaSodiumMmolL.MmolPerL();
+        ConcentrationMmolL Na = Hydration.PlasmaSodiumMmolL;
         MassKg Lean = Nutrition.LeanMassKg;
 
         if (Core <= ThermalState.SevereHypothermiaC)
@@ -747,9 +748,9 @@ public sealed class BodyState
             return (VitalStatus.Collapsed, "heatstroke — core temperature dangerously high");
         if (Dehy >= Fraction.Of(10.0))
             return (VitalStatus.Collapsed, "severe dehydration collapse");
-        if (Na <= Fraction.Of(124.0))
+        if (Na <= ConcentrationMmolL.MmolL(124.0))
             return (VitalStatus.Collapsed, "severe hyponatremia — dangerously low blood sodium");
-        if (Na >= Fraction.Of(162.0))
+        if (Na >= ConcentrationMmolL.MmolL(162.0))
             return (VitalStatus.Collapsed, "severe hypernatremia — dangerously high blood sodium");
         if (Lean <= MassKg.From(Kilogram.Create(46.0)))
             return (VitalStatus.Collapsed, "starvation collapse — critical lean tissue loss");
@@ -760,9 +761,9 @@ public sealed class BodyState
             return (VitalStatus.Critical, "severe heat strain");
         if (Dehy >= Fraction.Of(6.0))
             return (VitalStatus.Critical, "severe dehydration");
-        if (Na <= Fraction.Of(129.0))
+        if (Na <= ConcentrationMmolL.MmolL(129.0))
             return (VitalStatus.Critical, "hyponatremia");
-        if (Na >= Fraction.Of(155.0))
+        if (Na >= ConcentrationMmolL.MmolL(155.0))
             return (VitalStatus.Critical, "hypernatremia");
         if (Lean <= MassKg.From(Kilogram.Create(50.0)))
             return (VitalStatus.Critical, "severe starvation — major muscle wasting");
@@ -773,9 +774,9 @@ public sealed class BodyState
             return (VitalStatus.Strained, "heat strain");
         if (Dehy >= Fraction.Of(3.0))
             return (VitalStatus.Strained, "dehydrated");
-        if (Na <= Fraction.Of(134.0))
+        if (Na <= ConcentrationMmolL.MmolL(134.0))
             return (VitalStatus.Strained, "low blood sodium");
-        if (Na >= Fraction.Of(148.0))
+        if (Na >= ConcentrationMmolL.MmolL(148.0))
             return (VitalStatus.Strained, "high blood sodium");
         if (Lean <= MassKg.From(Kilogram.Create(56.0)))
             return (VitalStatus.Strained, "malnourished — losing muscle mass");
@@ -886,13 +887,13 @@ public sealed class BodyState
             ["StomachCarbKcal"] = Nutrition.StomachCarbKcal.Kcal(),
             ["StomachFatKcal"] = Nutrition.StomachFatKcal.Kcal(),
             ["StomachProteinKcal"] = Nutrition.StomachProteinKcal.Kcal(),
-            ["LiverGlycogenG"] = Nutrition.LiverGlycogenG,
+            ["LiverGlycogenG"] = Nutrition.LiverGlycogenMassG.Grams(),
             ["FatMassKg"] = Nutrition.FatMassKg.Kg(),
             ["LeanMassKg"] = Nutrition.LeanMassKg.Kg(),
             ["CumulativeIntakeKcal"] = Nutrition.CumulativeIntakeKcal.Kcal(),
             ["CumulativeBurnKcal"] = Nutrition.CumulativeBurnKcal.Kcal(),
             ["HoursSinceMeal"] = Nutrition.HoursSinceMeal.Hours(),
-            ["ClothingDryClo"] = Clothing.DryInsulationClo,
+            ["ClothingDryClo"] = Clothing.DryInsulation.InsulationClo(),
             ["ClothingWindproofFrac"] = Clothing.WindproofFrac,
             ["ClothingWaterproofFrac"] = Clothing.WaterproofFrac,
             ["ClothingWetnessFrac"] = Clothing.WetnessFrac,
@@ -901,9 +902,9 @@ public sealed class BodyState
             ["ThermalShellAlphaFrac"] = Thermal.ShellAlphaFrac,
             ["MuscleHeatBufferJ"] = Thermal.MuscleHeatBufferJ.J(),
             ["TotalBodyWaterL"] = Hydration.TotalBodyWaterL.Litres(),
-            ["TotalSodiumMmol"] = Hydration.TotalSodiumMmol,
+            ["TotalSodiumMmol"] = Hydration.TotalSodium.Millimoles(),
             ["GutWaterL"] = Hydration.GutWaterL.Litres(),
-            ["GutSodiumMmol"] = Hydration.GutSodiumMmol,
+            ["GutSodiumMmol"] = Hydration.GutSodium.Millimoles(),
             ["ThirstReliefFrac"] = Hydration.ThirstReliefFrac,
             ["HeartRateBpm"] = Cardio.HeartRateBpm.PerMin(),
             ["SympatheticHrBpm"] = Cardio.SympatheticHrBpm.PerMin(),
@@ -964,7 +965,7 @@ public sealed class BodyState
         }
 
         if (Saved.TryGetValue("LiverGlycogenG", out object LiverSaved))
-            Restored.Nutrition.LiverGlycogenG = FractionOf(LiverSaved);
+            Restored.Nutrition.LiverGlycogenMassG = MassG.FromArithmetic(FractionOf(LiverSaved));
         if (Saved.TryGetValue("FatMassKg", out object FatMassSaved))
             Restored.Nutrition.FatMassKg = MassKg.From(Kilogram.Kg(FractionOf(FatMassSaved)));
         if (Saved.TryGetValue("LeanMassKg", out object LeanMassSaved))
@@ -977,7 +978,7 @@ public sealed class BodyState
             Restored.Nutrition.HoursSinceMeal = WorldHours.Hours(FractionOf(MealHoursSaved));
 
         if (Saved.TryGetValue("ClothingDryClo", out object CloSaved))
-            Restored.Clothing.DryInsulationClo = FractionOf(CloSaved);
+            Restored.Clothing.DryInsulation = ThermalInsulationClo.Clo(FractionOf(CloSaved));
         if (Saved.TryGetValue("ClothingWindproofFrac", out object WindSaved))
             Restored.Clothing.WindproofFrac = FractionOf(WindSaved);
         if (Saved.TryGetValue("ClothingWaterproofFrac", out object RainSaved))
@@ -998,11 +999,11 @@ public sealed class BodyState
         if (Saved.TryGetValue("TotalBodyWaterL", out object WaterSaved))
             Restored.Hydration.TotalBodyWaterL = VolumeL.L(FractionOf(WaterSaved));
         if (Saved.TryGetValue("TotalSodiumMmol", out object NaSaved))
-            Restored.Hydration.TotalSodiumMmol = FractionOf(NaSaved);
+            Restored.Hydration.TotalSodium = SoluteMmol.FromArithmetic(FractionOf(NaSaved));
         if (Saved.TryGetValue("GutWaterL", out object GutWSaved))
             Restored.Hydration.GutWaterL = VolumeL.L(FractionOf(GutWSaved));
         if (Saved.TryGetValue("GutSodiumMmol", out object GutNaSaved))
-            Restored.Hydration.GutSodiumMmol = FractionOf(GutNaSaved);
+            Restored.Hydration.GutSodium = SoluteMmol.FromArithmetic(FractionOf(GutNaSaved));
         if (Saved.TryGetValue("ThirstReliefFrac", out object ReliefSaved))
             Restored.Hydration.ThirstReliefFrac = FractionOf(ReliefSaved);
 

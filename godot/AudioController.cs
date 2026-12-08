@@ -140,14 +140,14 @@ public sealed partial class AudioController : Node
     public void PlayCloth() => PlayOneShot(_foleyPlayer, _clothClip, -11.0f, 0.92f, 1.08f);
 
     public void UpdateAudio(WorldReadout readout, WeatherState weather, float windPhase,
-        double timeScale, bool paused, double deltaSec)
+        double timeScale, bool paused, double deltaSec, float nearbyStreamGain = 0.0f)
     {
         if (deltaSec <= 0.0) return;
 
         if (!_initialized)
         {
             _initialized = true;
-            _lastPositionM = readout.PositionMeters;
+            _lastPositionM = readout.OdometerMeters;
             _nextStepTargetM = SampleNextStepMeters(readout, out _);
         }
 
@@ -199,12 +199,15 @@ public sealed partial class AudioController : Node
         SetLoopLevel(_windRidge, LinearToTargetDb(ridgeWindGain, -12.0f) + pauseCutDb, deltaSec);
         SetLoopLevel(_windStorm, LinearToTargetDb(stormWindGain, -9.5f) + pauseCutDb, deltaSec);
 
-        // Low-valley creek/stream in sandy/muddy flats and valley bottoms (silenced when frozen below -3 C)
-        float lowValleyWater = (float)Math.Clamp((3.5 - readout.ElevationMeters) / 2.5, 0.0, 1.0);
-        float surfWater = isValleyWetSurface ? 1.0f : lowValleyWater * 0.30f;
-        float unfrozen = (float)Math.Clamp((readout.AmbientTempC + 3.0) / 4.0, 0.0, 1.0);
-        float streamGain = surfWater * unfrozen;
-        SetLoopLevel(_streamValley, LinearToTargetDb(streamGain, -18.5f) + pauseCutDb, deltaSec);
+        // Flowing stream audio driven strictly by nearby real HydrologyField creek/river discharge & speed;
+        // still snowmelt seeps, alpine tarns, and dry mud flats stay silent (nearbyStreamGain == 0).
+        float lowValleyWater = MathF.Max(
+            (float)Math.Clamp((3.5 - readout.ElevationMeters) / 2.5, 0.0, 1.0),
+            Math.Clamp(nearbyStreamGain, 0.0f, 1.0f));
+        float streamDb = nearbyStreamGain > 0.01f
+            ? LinearToTargetDb(Math.Clamp(nearbyStreamGain, 0.0f, 1.0f), -10.5f) + pauseCutDb
+            : SilentDb;
+        SetLoopLevel(_streamValley, streamDb, deltaSec);
 
         // 4. Rain + distant storm thunder
         bool isRain = weather.Kind == WeatherKind.Rain;
@@ -232,8 +235,8 @@ public sealed partial class AudioController : Node
     private void UpdateFootsteps(WorldReadout readout, WeatherState weather, bool moving,
         double timeScale, double deltaSec)
     {
-        double movedM = Math.Abs(readout.PositionMeters - _lastPositionM);
-        _lastPositionM = readout.PositionMeters;
+        double movedM = Math.Abs(readout.OdometerMeters - _lastPositionM);
+        _lastPositionM = readout.OdometerMeters;
 
         if (!moving)
         {

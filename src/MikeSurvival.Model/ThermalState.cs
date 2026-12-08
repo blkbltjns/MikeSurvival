@@ -27,12 +27,12 @@ internal sealed class ThermalState
     public static readonly Fraction SublimationHeatJPerKg = Fraction.Of(2834000.0);
     /// <summary>[V] Water-holding capacity of a saturated multi-layer outdoor clothing
     /// ensemble (L): 1.8 (~1.5-2.0 kg absorbed moisture; Havenith et al. 1999 / ISO 9920).</summary>
-    public static readonly Fraction GarmentWaterCapacityL = Fraction.Of(1.8);
+    public static readonly VolumeL GarmentWaterCapacityL = VolumeL.L(1.8);
     /// <summary>[V] Lewis relation constant for air (°C/kPa): 16.5 (ISO 7933 / ASHRAE).</summary>
     public static readonly Fraction LewisKPerKpa = Fraction.Of(16.5);
     /// <summary>[V] Sustained maximum whole-body sweat rate (L/h): 1.5 (typical range
     /// 0.5-2.0 L/h; Baker 2017, Sawka et al. 2007).</summary>
-    public static readonly Fraction MaxSweatRateLPerHour = Fraction.Of(1.5);
+    public static readonly VolumeRateLPerHour MaxSweatRateLPerHour = VolumeRateLPerHour.LPerHour(1.5);
     /// <summary>[V] Peak shivering heat production (W): 430 (~4.9 x 88 W RMR;
     /// Eyolfson et al. 2001, Eur J Appl Physiol).</summary>
     public static readonly PowerW MaxShiveringWatts = PowerW.W(Fraction.Of(430.0));
@@ -69,7 +69,7 @@ internal sealed class ThermalState
     public static readonly TempC WakeHeatInterruptC = TempC.C(39.0);
     public static readonly TempC HeatStrokeC = TempC.C(40.2);
 
-    private static readonly Fraction MaxSubstepSec = Fraction.Of(30.0);
+    private static readonly WorldSeconds MaxSubstepSec = WorldSeconds.Seconds(30.0);
     private const int MaxSubstepsPerCall = 1440;
 
     // --- persisted state
@@ -80,10 +80,10 @@ internal sealed class ThermalState
     public EnergyJ MuscleHeatBufferJ { get; internal set; } = EnergyJ.J(Fraction.Zero);
 
     // --- cached environmental derivatives (pure optimization, never persisted)
-    private double _cachedAmbC = double.NaN;
-    private double _cachedAmbSatKpa;
-    private double _cachedRelAir = double.NaN;
-    private double _cachedHc;
+    private TempC? _cachedAmbC;
+    private Fraction _cachedAmbSatKpa;
+    private SpeedMps? _cachedRelAirMps;
+    private Fraction _cachedHc;
 
     /// <summary>[V] Gagge 1971 / ASHRAE Standard 55 shivering coefficient (W/(m²·K²)): 19.4.</summary>
     public static readonly Fraction GaggeCshiv = Fraction.Of(19.4);
@@ -97,7 +97,8 @@ internal sealed class ThermalState
 
     // --- last-step telemetry (derived each tick)
     public PowerW LastShiveringWatts { get; private set; } = PowerW.Zero;
-    public Fraction LastSweatRateLPerHour { get; private set; } = Fraction.Zero;
+    public VolumeRateLPerHour LastSweatRate { get; private set; } = VolumeRateLPerHour.Zero;
+    public Fraction LastSweatRateLPerHour => LastSweatRate.LitresPerHour();
     public PowerW LastMetabolicHeatWatts { get; private set; } = PowerW.Zero;
     public PowerW LastDryHeatLossWatts { get; private set; } = PowerW.Zero;
     public PowerW LastEvapHeatLossWatts { get; private set; } = PowerW.Zero;
@@ -108,9 +109,9 @@ internal sealed class ThermalState
     public static TempC CoreSetpointAt(HourOfDay? Phase)
     {
         if (Phase is null) return NeutralCoreTempC;
-        double Angle = 2.0 * System.Math.PI
-            * (Phase.Value.Hours().ToDisplayDouble() - 17.0) / 24.0;
-        return TempC.C(37.0 + 0.30 * System.Math.Cos(Angle));
+        Fraction Angle = Fraction.Of(2.0 * System.Math.PI)
+            * (Phase.Value.Hours() - Fraction.Of(17.0)) / Fraction.Of(24.0);
+        return TempC.C(Fraction.Of(37.0) + Fraction.Of(0.30) * Angle.Cos());
     }
 
     /// <summary>Computes shivering power using the Gagge (1971) / ASHRAE Standard 55
@@ -118,68 +119,64 @@ internal sealed class ThermalState
     /// BEFORE applying CNS cold failure (32.5 -> 30.5 °C), bonk fuel attenuation,
     /// and dynamic exercise inhibition (Hong &amp; Nadel 1979).</summary>
     public PowerW ShiveringWattsNow(bool OutOfFuel, HourOfDay? Phase = null, PowerW ExerciseWatts = default, bool Sleeping = false)
-    {
-        double Core = CoreTempC.Celsius().ToDisplayDouble();
-        double Skin = SkinTempC.Celsius().ToDisplayDouble();
-        double SetCore = CoreSetpointAt(Phase).Celsius().ToDisplayDouble();
-        return PowerW.W(Fraction.Of(ComputeShiveringWatts(
-            Core, Skin, SetCore, OutOfFuel, ExerciseWatts.W().ToDisplayDouble(), Sleeping)));
-    }
+        => ComputeShiveringWatts(CoreTempC, SkinTempC, CoreSetpointAt(Phase), OutOfFuel, ExerciseWatts, Sleeping);
 
     internal void RestoreShiveringTelemetry(bool OutOfFuel, HourOfDay? Phase)
         => LastShiveringWatts = ShiveringWattsNow(OutOfFuel, Phase);
 
-    private static double ComputeShiveringWatts(double Core, double Skin,
-        double SetCore, bool OutOfFuel, double ExerciseW, bool Sleeping = false)
+    private static PowerW ComputeShiveringWatts(TempC Core, TempC Skin,
+        TempC SetCore, bool OutOfFuel, PowerW ExerciseWatts, bool Sleeping = false)
     {
         // Peripheral cold thermoreceptors initiate shivering once skin falls below 28.8 °C
         // awake (27.8 °C asleep; Parmeggiani 2003, Tikuisis & Giesbrecht 1999), inhibited
         // by central core warmth above SetCore (Benzinger 1969), while core cooling below
         // SetCore - 0.55 °C drives the full Gagge core-skin response.
-        double PeriphThresholdC = Sleeping ? 27.8 : 28.8;
-        double PeriphCold = System.Math.Max(0.0, PeriphThresholdC - Skin);
-        double CoreWarmInhib = System.Math.Clamp((SetCore + 0.30 - Core) / 0.30, 0.0, 1.0);
-        double PeriphDriveW = PeripheralShiverMaxWatts.W().ToDisplayDouble()
-            * (1.0 - System.Math.Exp(-PeriphCold / 11.0)) * CoreWarmInhib;
+        TempC PeriphThresholdC = Sleeping ? TempC.C(27.8) : TempC.C(28.8);
+        Fraction PeriphCold = (PeriphThresholdC - Skin).Max(Fraction.Zero);
+        Fraction CoreWarmInhib = ((SetCore.Celsius() + Fraction.Of(0.30) - Core.Celsius()) / Fraction.Of(0.30))
+            .Limit01();
+        PowerW PeriphDriveW = PeripheralShiverMaxWatts
+            * ((Fraction.One - (-PeriphCold / Fraction.Of(11.0)).Exp()) * CoreWarmInhib);
 
-        double ShiverThresholdC = SetCore - 0.55;
-        double CoreCold = System.Math.Max(0.0, ShiverThresholdC - Core);
-        double SkinCold = System.Math.Max(0.0, 34.1 - Skin);
-        double CoreSkinDriveW = CoreCold > 0.0 && SkinCold > 0.0
-            ? BodySurfaceAreaM2.ToDisplayDouble() * GaggeCshiv.ToDisplayDouble() * CoreCold * SkinCold
-            : 0.0;
+        TempC ShiverThresholdC = SetCore - Fraction.Of(0.55);
+        Fraction CoreCold = (ShiverThresholdC - Core).Max(Fraction.Zero);
+        Fraction SkinCold = (TempC.C(34.1) - Skin).Max(Fraction.Zero);
+        PowerW CoreSkinDriveW = CoreCold > Fraction.Zero && SkinCold > Fraction.Zero
+            ? PowerW.W(BodySurfaceAreaM2 * GaggeCshiv * CoreCold * SkinCold)
+            : PowerW.Zero;
 
-        double DriveW = PeriphDriveW + CoreSkinDriveW;
-        if (DriveW <= 0.0) return 0.0;
+        PowerW DriveW = PeriphDriveW + CoreSkinDriveW;
+        if (DriveW <= PowerW.Zero) return PowerW.Zero;
 
         // Cap physiological drive FIRST, then apply CNS hypothermia failure, bonk cut,
         // and dynamic exercise shivering inhibition so none of them can be defeated by clamping.
-        double CappedDriveW = System.Math.Min(DriveW, MaxShiveringWatts.W().ToDisplayDouble());
+        PowerW CappedDriveW = PowerW.Min(DriveW, MaxShiveringWatts);
 
-        double ColdFailureScale = Core < 32.5
-            ? System.Math.Clamp((Core - 30.5) / 2.0, 0.0, 1.0)
-            : 1.0;
-        double FuelScale = OutOfFuel ? 0.55 : 1.0;
+        Fraction ColdFailureScale = Core < TempC.C(32.5)
+            ? ((Core - TempC.C(30.5)) / Fraction.Of(2.0)).Limit01()
+            : Fraction.One;
+        Fraction FuelScale = OutOfFuel ? Fraction.Of(0.55) : Fraction.One;
         // Vigorous dynamic exercise progressively suppresses shivering (Hong & Nadel 1979).
-        double ExerciseInhib = ExerciseW > 220.0
-            ? System.Math.Clamp(1.0 - (ExerciseW - 220.0) / 480.0, 0.0, 1.0)
-            : 1.0;
+        PowerW ExerciseThresholdW = PowerW.W(Fraction.Of(220.0));
+        Fraction ExerciseInhib = ExerciseWatts > ExerciseThresholdW
+            ? (Fraction.One - (ExerciseWatts - ExerciseThresholdW).W() / Fraction.Of(480.0)).Limit01()
+            : Fraction.One;
 
-        return CappedDriveW * ColdFailureScale * FuelScale * ExerciseInhib;
+        return CappedDriveW * (ColdFailureScale * FuelScale * ExerciseInhib);
     }
 
     /// <summary>Thermal multiplier on aerobic ceiling / sustainable pace:
     /// drops in hyperthermia (&gt; 38.2 °C; Nybo et al. 2014) and hypothermia (&lt; 35.5 °C).</summary>
     public Fraction ThermalPerformanceMultiplier()
     {
-        double Core = CoreTempC.Celsius().ToDisplayDouble();
-        double HeatStart = HeatStrainStartC.Celsius().ToDisplayDouble();
-        double Scale = 1.0;
-        if (Core > HeatStart)
-            Scale = System.Math.Clamp(1.0 - 0.22 * (Core - HeatStart), 0.30, 1.0);
-        else if (Core < 35.5)
-            Scale = System.Math.Clamp(1.0 - 0.20 * (35.5 - Core), 0.25, 1.0);
-        return Fraction.Of(Scale);
+        if (CoreTempC > HeatStrainStartC)
+            return (Fraction.One - Fraction.Of(0.22) * (CoreTempC - HeatStrainStartC))
+                .LimitTo(Fraction.Of(0.30), Fraction.One);
+        TempC HypoStartC = TempC.C(35.5);
+        if (CoreTempC < HypoStartC)
+            return (Fraction.One - Fraction.Of(0.20) * (HypoStartC - CoreTempC))
+                .LimitTo(Fraction.Of(0.25), Fraction.One);
+        return Fraction.One;
     }
 
     /// <summary>Cold hands/skin dexterity penalty on strength/carry when skin or core is cold.</summary>
@@ -197,58 +194,58 @@ internal sealed class ThermalState
     /// <summary>Plain-English felt description of thermal state, or null when comfortable.</summary>
     public string? ThermalFeltWord()
     {
-        double Core = CoreTempC.Celsius().ToDisplayDouble();
-        double Skin = SkinTempC.Celsius().ToDisplayDouble();
-        double ShiverW = LastShiveringWatts.W().ToDisplayDouble();
-        double SweatLPerH = LastSweatRateLPerHour.ToDisplayDouble();
+        TempC Core = CoreTempC;
+        TempC Skin = SkinTempC;
+        PowerW ShiverW = LastShiveringWatts;
+        VolumeRateLPerHour SweatRate = LastSweatRate;
 
-        if (Core >= 40.2)
+        if (Core >= TempC.C(40.2))
             return "heatstroke — dangerously overheated";
-        if (Core >= 39.2)
+        if (Core >= TempC.C(39.2))
             return "severely overheated — drenched in sweat";
-        if (Core >= 38.3)
+        if (Core >= TempC.C(38.3))
             return "overheated — sweating heavily";
-        if (Core <= 30.55)
+        if (Core <= TempC.C(30.55))
             return "severe hypothermia — shivering stopped, foggy";
-        if (Core <= 32.0)
-            return ShiverW >= 20.0
+        if (Core <= TempC.C(32.0))
+            return ShiverW >= PowerW.W(Fraction.Of(20.0))
                 ? "severe hypothermia — shivering failing, foggy"
                 : "severe hypothermia — deeply chilled, foggy";
-        if (Core <= 34.0)
-            return ShiverW >= 60.0
+        if (Core <= TempC.C(34.0))
+            return ShiverW >= PowerW.W(Fraction.Of(60.0))
                 ? "hypothermic — shivering violently, clumsy"
                 : "hypothermic — deeply chilled, clumsy";
-        if (Core <= 35.4 || ShiverW >= 180.0)
+        if (Core <= TempC.C(35.4) || ShiverW >= PowerW.W(Fraction.Of(180.0)))
         {
-            if (ShiverW < 35.0)
-                return Skin <= 24.5 ? "bitterly cold — hands numb" : "cold";
-            return Skin <= 24.5
+            if (ShiverW < PowerW.W(Fraction.Of(35.0)))
+                return Skin <= TempC.C(24.5) ? "bitterly cold — hands numb" : "cold";
+            return Skin <= TempC.C(24.5)
                 ? "bitterly cold, hands numb — shivering hard"
                 : "cold — shivering hard";
         }
-        if (Core <= 36.2 || ShiverW >= 50.0)
+        if (Core <= TempC.C(36.2) || ShiverW >= PowerW.W(Fraction.Of(50.0)))
         {
-            if (ShiverW < 25.0)
-                return Skin <= 24.5 ? "bitterly cold — hands numb" : "chilled";
-            return Skin <= 24.5
+            if (ShiverW < PowerW.W(Fraction.Of(25.0)))
+                return Skin <= TempC.C(24.5) ? "bitterly cold — hands numb" : "chilled";
+            return Skin <= TempC.C(24.5)
                 ? "bitterly cold, hands numb — shivering"
                 : "chilled — shivering";
         }
-        if (Skin <= 24.5)
-            return ShiverW >= 25.0
+        if (Skin <= TempC.C(24.5))
+            return ShiverW >= PowerW.W(Fraction.Of(25.0))
                 ? "bitterly cold, hands numb — shivering"
                 : "bitterly cold — hands numb";
-        if (Skin <= 28.5)
-            return ShiverW >= 20.0
+        if (Skin <= TempC.C(28.5))
+            return ShiverW >= PowerW.W(Fraction.Of(20.0))
                 ? "cold — light shivering"
                 : "cold";
-        if (Skin <= 31.0)
-            return ShiverW >= 15.0
+        if (Skin <= TempC.C(31.0))
+            return ShiverW >= PowerW.W(Fraction.Of(15.0))
                 ? "chilly — light shivering"
                 : "chilly";
-        if (Core >= 37.9 && SweatLPerH > 0.45)
+        if (Core >= TempC.C(37.9) && SweatRate > VolumeRateLPerHour.LPerHour(0.45))
             return "hot and sweating heavily";
-        if (Core >= 37.6 && SweatLPerH > 0.25)
+        if (Core >= TempC.C(37.6) && SweatRate > VolumeRateLPerHour.LPerHour(0.25))
             return "warm and sweating";
         return null;
     }
@@ -274,240 +271,265 @@ internal sealed class ThermalState
         HourOfDay? Phase,
         WorldHours ElapsedWorldHours)
     {
-        double TotalSec = ElapsedWorldHours.Hours().ToDisplayDouble() * 3600.0;
-        if (TotalSec <= 0.0)
+        WorldSeconds TotalSec = ElapsedWorldHours.ToWorldSeconds();
+        if (TotalSec <= WorldSeconds.Zero)
             return new ThermalStepResult(VolumeL.Zero, VolumeL.Zero, VolumeL.Zero, PowerW.Zero);
 
-        double MaxSub = MaxSubstepSec.ToDisplayDouble();
-        int Substeps = TotalSec > MaxSub
-            ? System.Math.Min(MaxSubstepsPerCall, (int)System.Math.Ceiling(TotalSec / MaxSub))
+        int Substeps = TotalSec > MaxSubstepSec
+            ? CeilingSubsteps(TotalSec / MaxSubstepSec, MaxSubstepsPerCall)
             : 1;
 
-        double DtSec = TotalSec / Substeps;
-        double DtHours = DtSec / 3600.0;
+        WorldSeconds DtSec = WorldSeconds.Seconds(TotalSec.Seconds() / Fraction.Of(Substeps));
+        WorldHours DtHours = DtSec.ToHours();
 
-        double Bsa = BodySurfaceAreaM2.ToDisplayDouble();
-        double EffectiveBsa = Sleeping ? Bsa * 0.85 : Bsa;
-        double Mass = BodyMassKg.Kg().ToDisplayDouble();
-        double SetCore = CoreSetpointAt(Phase).Celsius().ToDisplayDouble();
-        double NeutralSkin = NeutralSkinTempC.Celsius().ToDisplayDouble();
-        double AmbientC = Env.AmbientTempC.Celsius().ToDisplayDouble();
-        double Rh = System.Math.Clamp(Env.RelativeHumidityFrac.ToDisplayDouble(), 0.0, 1.0);
-        double Solar = Sleeping ? 0.0 : System.Math.Max(0.0, Env.SolarRadiationWPerM2.ToDisplayDouble());
-        double Precip = System.Math.Clamp(Env.PrecipitationFrac.ToDisplayDouble(), 0.0, 1.0);
+        Fraction Bsa = BodySurfaceAreaM2;
+        Fraction EffectiveBsa = Sleeping ? Bsa * Fraction.Of(0.85) : Bsa;
+        TempC SetCore = CoreSetpointAt(Phase);
+        Fraction AmbientC = Env.AmbientTempC.Celsius();
+        Fraction Rh = Env.RelativeHumidityFrac.Limit01();
+        Fraction Solar = Sleeping ? Fraction.Zero : Env.SolarRadiationWPerM2.Max(Fraction.Zero);
+        Fraction Precip = Env.PrecipitationFrac.Limit01();
 
-        if (AmbientC != _cachedAmbC)
+        if (_cachedAmbC != Env.AmbientTempC)
         {
-            _cachedAmbC = AmbientC;
-            _cachedAmbSatKpa = TetensKpa(AmbientC);
+            _cachedAmbC = Env.AmbientTempC;
+            _cachedAmbSatKpa = TetensKpa(Env.AmbientTempC);
         }
-        double AmbientVaporKpa = _cachedAmbSatKpa * Rh;
+        Fraction AmbientVaporKpa = _cachedAmbSatKpa * Rh;
 
-        double WindMps = System.Math.Max(0.0, Env.WindSpeedMps.Mps().ToDisplayDouble());
-        double WalkMps = System.Math.Max(0.0, WalkingSpeedMps.Mps().ToDisplayDouble());
-        double RelAirMps = WindMps + 0.75 * WalkMps;
-        if (RelAirMps != _cachedRelAir)
+        SpeedMps WindMps = SpeedMps.Max(SpeedMps.Zero, Env.WindSpeedMps);
+        SpeedMps WalkMps = SpeedMps.Max(SpeedMps.Zero, WalkingSpeedMps);
+        SpeedMps RelAirMps = SpeedMps.Mps(WindMps.Mps() + Fraction.Of(0.75) * WalkMps.Mps());
+        if (_cachedRelAirMps != RelAirMps)
         {
-            _cachedRelAir = RelAirMps;
-            _cachedHc = System.Math.Max(3.1, 8.3 * System.Math.Pow(RelAirMps, 0.60));
+            _cachedRelAirMps = RelAirMps;
+            _cachedHc = (Fraction.Of(8.3) * RelAirMps.Mps().Pow(Fraction.Of(0.60)))
+                .Max(Fraction.Of(3.1));
         }
-        double Hc = _cachedHc;
-        double HTotal = Hc + 4.7;
-        double Ia = 1.0 / HTotal;
+        Fraction Hc = _cachedHc;
+        Fraction HTotal = Hc + Fraction.Of(4.7);
+        Fraction Ia = Fraction.One / HTotal;
         // ISO 7933 upright human solar load: absorptance (~0.68) * projected area (~0.32) ≈ 0.22.
-        double OperativeC = AmbientC + Solar * 0.22 / HTotal;
+        Fraction OperativeC = AmbientC + Solar * Fraction.Of(0.22) / HTotal;
 
-        double DryClo = Clothing.DryInsulationClo.ToDisplayDouble();
-        double Windproof = System.Math.Clamp(Clothing.WindproofFrac.ToDisplayDouble(), 0.0, 1.0);
-        double Waterproof = System.Math.Clamp(Clothing.WaterproofFrac.ToDisplayDouble(), 0.0, 1.0);
-        double Wetness = System.Math.Clamp(Clothing.WetnessFrac.ToDisplayDouble(), 0.0, 1.0);
-        double WindCut = (1.0 - Windproof) * System.Math.Min(0.50, 0.05 * RelAirMps);
-        double PermeationIdx = System.Math.Clamp(0.52 - 0.30 * Waterproof, 0.20, 0.55);
+        ThermalInsulationClo DryClo = Clothing.DryInsulation;
+        Fraction Windproof = Clothing.WindproofFrac.Limit01();
+        Fraction Waterproof = Clothing.WaterproofFrac.Limit01();
+        Fraction Wetness = Clothing.WetnessFrac.Limit01();
+        Fraction WindCut = (Fraction.One - Windproof)
+            * (Fraction.Of(0.05) * RelAirMps.Mps()).Min(Fraction.Of(0.50));
+        Fraction PermeationIdx = (Fraction.Of(0.52) - Fraction.Of(0.30) * Waterproof)
+            .LimitTo(Fraction.Of(0.20), Fraction.Of(0.55));
 
-        double CoreC = CoreTempC.Celsius().ToDisplayDouble();
-        double SkinC = SkinTempC.Celsius().ToDisplayDouble();
-        double TotalMetW = TotalMetabolicWatts.W().ToDisplayDouble();
-        double SignedExtW = SignedExternalWorkWatts.ToDisplayDouble();
-        double ShiverW = ShiveringWatts.W().ToDisplayDouble();
-        double ExerciseW = ExerciseWatts.W().ToDisplayDouble();
-        double SweatHydr = SweatHydrationScale.ToDisplayDouble();
-        double Latent = LatentHeatJPerL.ToDisplayDouble();
-        double Lewis = LewisKPerKpa.ToDisplayDouble();
-        double CloScale = CloToM2KPerW.ToDisplayDouble();
-        double Cdil = GaggeCdil.ToDisplayDouble();
-        double Cstr = GaggeCstr.ToDisplayDouble();
-        double MaxSkbf = GaggeMaxSkbf.ToDisplayDouble();
-        double Csw = GaggeCsw.ToDisplayDouble();
-        double MaxSweat = MaxSweatRateLPerHour.ToDisplayDouble();
+        TempC Core = CoreTempC;
+        TempC Skin = SkinTempC;
 
-        double AccumSweatL = 0.0;
-        double AccumRespWaterL = 0.0;
-        double AccumInsensibleL = 0.0;
-        double AccumShiverW = 0.0;
-        double LastDryW = 0.0;
-        double LastEvapW = 0.0;
-        double LastRespW = 0.0;
-        double LastSweatRate = 0.0;
-        double LastSubShiverW = ShiverW;
+        VolumeL AccumSweatL = VolumeL.Zero;
+        VolumeL AccumRespWaterL = VolumeL.Zero;
+        VolumeL AccumInsensibleL = VolumeL.Zero;
+        PowerW AccumShiverW = PowerW.Zero;
+        Fraction LastDryW = Fraction.Zero;
+        Fraction LastEvapW = Fraction.Zero;
+        Fraction LastRespW = Fraction.Zero;
+        VolumeRateLPerHour LastSweat = VolumeRateLPerHour.Zero;
+        PowerW LastSubShiverW = ShiveringWatts;
 
         // Physical Lewis-relation clothing drying: mid-garment vapor pressure deficit
         // across outer garment + air-layer evaporative resistance divided by garment water
         // capacity (1.8 L; ISO 7933 / Havenith et al. 1999), with smooth freezing transition
         // across [-2, 0] °C toward ice sublimation (2,834 kJ/kg, 0.25x diffusivity).
-        double RainWetPerH = DryClo > 0.01 ? Precip * (1.0 - Waterproof) * 0.55 : 0.0;
-        double GarmentCapL = GarmentWaterCapacityL.ToDisplayDouble();
-        double AlphaShell = ShellMassFrac.ToDisplayDouble();
-        double TotalBodyHeatCap = Mass * TissueSpecificHeatJPerKgK.ToDisplayDouble();
-        double CcDt = TotalBodyHeatCap * (1.0 - AlphaShell) / DtSec;
-        double CsDt = TotalBodyHeatCap * AlphaShell / DtSec;
-        double MuscleTauSec = MuscleHeatTransportTauSec.Seconds().ToDisplayDouble();
-        double MuscleExp = System.Math.Exp(-DtSec / MuscleTauSec);
-        double MuscleQ = MuscleHeatBufferJ.J().ToDisplayDouble();
-        double BasalCoreW = Sleeping ? 75.0 : 105.0;
+        bool HasClothing = DryClo > ThermalInsulationClo.Clo(0.01);
+        Fraction RainWetPerH = HasClothing
+            ? Precip * (Fraction.One - Waterproof) * Fraction.Of(0.55)
+            : Fraction.Zero;
+        Fraction GarmentCapL = GarmentWaterCapacityL.Litres();
+        Fraction TotalBodyHeatCap = BodyMassKg.Kg() * TissueSpecificHeatJPerKgK;
+        Fraction CcDt = TotalBodyHeatCap * (Fraction.One - ShellMassFrac) / DtSec.Seconds();
+        Fraction CsDt = TotalBodyHeatCap * ShellMassFrac / DtSec.Seconds();
+        Fraction MuscleExp = (-(DtSec / MuscleHeatTransportTauSec)).Exp();
+        EnergyJ MuscleQ = MuscleHeatBufferJ;
+        PowerW BasalCoreW = Sleeping ? PowerW.W(Fraction.Of(75.0)) : PowerW.W(Fraction.Of(105.0));
         // Curled/sheltered sleeping posture with light bedding adds still-air boundary
         // insulation (+1.15 clo -> ~2.10 clo total; thermoneutral at 20 °C per Lin & Deng 2008).
-        double SleepCloBonus = Sleeping ? 1.15 : 0.0;
+        ThermalInsulationClo SleepCloBonus = Sleeping
+            ? ThermalInsulationClo.Clo(1.15)
+            : ThermalInsulationClo.Zero;
+        ThermalInsulationClo MinEffClo = ThermalInsulationClo.Clo(0.05);
 
         for (int StepIndex = 0; StepIndex < Substeps; StepIndex++)
         {
-            double EffClo = System.Math.Max(0.05,
-                (DryClo + SleepCloBonus) * (1.0 - WindCut) * (1.0 - 0.65 * Wetness));
-            double Icl = EffClo * CloScale;
-            double Fcl = 1.0 + 0.31 * EffClo;
-            double DryCond = EffectiveBsa / (Icl + Ia / Fcl);
+            ThermalInsulationClo EffClo = ThermalInsulationClo.Max(MinEffClo,
+                (DryClo + SleepCloBonus) * ((Fraction.One - WindCut) * (Fraction.One - Fraction.Of(0.65) * Wetness)));
+            Fraction EffCloVal = EffClo.InsulationClo();
+            Fraction Icl = EffCloVal * CloToM2KPerW;
+            Fraction Fcl = Fraction.One + Fraction.Of(0.31) * EffCloVal;
+            Fraction DryCond = EffectiveBsa / (Icl + Ia / Fcl);
 
             // Live shivering inside each substep with identical ColdFail, FuelScale, and ExerciseInhib.
-            double SubShiverW = ComputeShiveringWatts(CoreC, SkinC, SetCore, OutOfFuel, ExerciseW, Sleeping);
+            PowerW SubShiverW = ComputeShiveringWatts(Core, Skin, SetCore, OutOfFuel, ExerciseWatts, Sleeping);
             AccumShiverW += SubShiverW;
 
-            double WarmSignal = System.Math.Max(0.0, CoreC - SetCore);
-            double ColdSignal = System.Math.Max(0.0, NeutralSkin - SkinC);
-            double Skbf = (6.3 + Cdil * WarmSignal) / (1.0 + Cstr * ColdSignal);
-            Skbf = System.Math.Clamp(Skbf * (0.50 + 0.50 * SweatHydr), 0.5, MaxSkbf);
+            Fraction WarmSignal = (Core - SetCore).Max(Fraction.Zero);
+            Fraction ColdSignal = (NeutralSkinTempC - Skin).Max(Fraction.Zero);
+            Fraction Skbf = (Fraction.Of(6.3) + GaggeCdil * WarmSignal)
+                / (Fraction.One + GaggeCstr * ColdSignal);
+            Skbf = (Skbf * (Fraction.Of(0.50) + Fraction.Of(0.50) * SweatHydrationScale))
+                .LimitTo(Fraction.Of(0.5), GaggeMaxSkbf);
             // Gagge passive tissue conductance + active skin blood flow + shivering muscle
             // perfusion conductance (0.026 W/K per W shivering; Tikuisis & Giesbrecht 1999).
-            double CoreToSkin = Bsa * (5.28 + 1.163 * Skbf) + 0.026 * SubShiverW;
+            Fraction CoreToSkin = Bsa * (Fraction.Of(5.28) + Fraction.Of(1.163) * Skbf)
+                + Fraction.Of(0.026) * SubShiverW.W();
 
             // Gross metabolic power drives respiratory heat/water; thermal heat subtracts signed
             // external work (positive uphill leaves body; negative downhill adds eccentric heat).
-            double SubGrossMetW = System.Math.Max(0.0, TotalMetW - ShiverW + SubShiverW);
-            double SubThermalMetW = System.Math.Max(0.0, SubGrossMetW - SignedExtW);
-            double SubRespSensibleW = 0.0014 * SubGrossMetW * (34.0 - AmbientC);
-            double SubRespLatentW = System.Math.Max(0.0, 0.0173 * SubGrossMetW * (5.87 - AmbientVaporKpa));
-            double SubRespW = SubRespSensibleW + SubRespLatentW;
-            AccumRespWaterL += SubRespLatentW * DtSec / Latent;
+            PowerW SubGrossMetW = PowerW.Max(PowerW.Zero, TotalMetabolicWatts - ShiveringWatts + SubShiverW);
+            Fraction SubThermalMetW = (SubGrossMetW.W() - SignedExternalWorkWatts).Max(Fraction.Zero);
+            Fraction SubRespSensibleW = Fraction.Of(0.0014) * SubGrossMetW.W() * (Fraction.Of(34.0) - AmbientC);
+            Fraction SubRespLatentW = (Fraction.Of(0.0173) * SubGrossMetW.W()
+                * (Fraction.Of(5.87) - AmbientVaporKpa)).Max(Fraction.Zero);
+            Fraction SubRespW = SubRespSensibleW + SubRespLatentW;
+            AccumRespWaterL += VolumeL.L(SubRespLatentW * DtSec.Seconds() / LatentHeatJPerL);
 
             // Shivering heat is generated in deep skeletal muscle (core node) and reaches
             // skin through tissue conductance CoreToSkin without heating cold epidermis directly.
-            double ShellShiverW = 0.0;
-            double CoreMetW = SubThermalMetW;
+            Fraction CoreMetW = SubThermalMetW;
 
             // Buffer supra-basal exercise muscle heat through the working-muscle thermal
             // reservoir (tau = 180 s; Kenny et al. 2003), strictly conserving total body enthalpy
             // (CoreMetW * DtSec == DeliveredCoreMetW * DtSec + DeltaMuscleQ).
-            double SupraBasalExerciseW = System.Math.Max(0.0,
-                System.Math.Min(CoreMetW - BasalCoreW, System.Math.Max(0.0, ExerciseW - BasalCoreW)));
-            double NextMuscleQ = MuscleQ * MuscleExp + SupraBasalExerciseW * MuscleTauSec * (1.0 - MuscleExp);
-            double DeliveredExerciseW = (MuscleQ + SupraBasalExerciseW * DtSec - NextMuscleQ) / DtSec;
-            MuscleQ = System.Math.Max(0.0, NextMuscleQ);
-            double DeliveredCoreMetW = (CoreMetW - SupraBasalExerciseW) + DeliveredExerciseW;
+            Fraction SupraBasalExerciseW = (CoreMetW - BasalCoreW.W())
+                .Min((ExerciseWatts.W() - BasalCoreW.W()).Max(Fraction.Zero))
+                .Max(Fraction.Zero);
+            EnergyJ NextMuscleQ = EnergyJ.J(
+                MuscleQ.J() * MuscleExp
+                + SupraBasalExerciseW * MuscleHeatTransportTauSec.Seconds() * (Fraction.One - MuscleExp));
+            Fraction DeliveredExerciseW = (MuscleQ.J() + SupraBasalExerciseW * DtSec.Seconds() - NextMuscleQ.J())
+                / DtSec.Seconds();
+            MuscleQ = EnergyJ.J(NextMuscleQ.J().Max(Fraction.Zero));
+            Fraction DeliveredCoreMetW = (CoreMetW - SupraBasalExerciseW) + DeliveredExerciseW;
 
-            double VaporGradKpa = System.Math.Max(0.0, TetensKpa(SkinC) - AmbientVaporKpa);
-            double RTotalEvap = (Icl / (Lewis * PermeationIdx)) + (1.0 / (Lewis * Hc * Fcl));
-            double EMaxW = EffectiveBsa * VaporGradKpa / RTotalEvap;
+            Fraction VaporGradKpa = (TetensKpa(Skin) - AmbientVaporKpa).Max(Fraction.Zero);
+            Fraction RTotalEvap = (Icl / (LewisKPerKpa * PermeationIdx))
+                + (Fraction.One / (LewisKPerKpa * Hc * Fcl));
+            Fraction EMaxW = EffectiveBsa * VaporGradKpa / RTotalEvap;
 
-            double SkinWarm = System.Math.Max(0.0, SkinC - NeutralSkin);
-            double BodyWarm = System.Math.Max(0.0, 0.90 * WarmSignal + 0.10 * SkinWarm);
-            double SweatRate = 0.0;
-            if (BodyWarm > 0.0)
+            Fraction SkinWarm = (Skin - NeutralSkinTempC).Max(Fraction.Zero);
+            Fraction BodyWarm = (Fraction.Of(0.90) * WarmSignal + Fraction.Of(0.10) * SkinWarm).Max(Fraction.Zero);
+            VolumeRateLPerHour SweatRate = VolumeRateLPerHour.Zero;
+            if (BodyWarm > Fraction.Zero)
             {
-                double SkinExp = System.Math.Exp(System.Math.Clamp((SkinC - NeutralSkin) / 10.7, -2.0, 1.5));
-                SweatRate = System.Math.Clamp(
-                    Csw * BodyWarm * SkinExp * SweatHydr * Bsa / 1000.0, 0.0, MaxSweat);
+                Fraction SkinExp = (((Skin - NeutralSkinTempC) / Fraction.Of(10.7))
+                    .LimitTo(Fraction.Of(-2.0), Fraction.Of(1.5))).Exp();
+                Fraction RawSweatLPerH = (GaggeCsw * BodyWarm * SkinExp * SweatHydrationScale * Bsa
+                    / Fraction.Of(1000.0)).LimitTo(Fraction.Zero, MaxSweatRateLPerHour.LitresPerHour());
+                SweatRate = VolumeRateLPerHour.LPerHour(RawSweatLPerH);
             }
-            double SweatPotW = SweatRate * Latent / 3600.0;
+            Fraction SweatPotW = SweatRate.LitresPerHour() * LatentHeatJPerL / Fraction.Of(3600.0);
 
             // Exact Gagge partition: regulatory sweat evaporates first, insensible diffusion
             // acts only on the dry skin fraction (0 W when EMaxW == 0 at 100% RH).
-            double EvapSweatW = System.Math.Min(SweatPotW, EMaxW);
-            double InsensibleW = System.Math.Min(18.0, 0.06 * System.Math.Max(0.0, EMaxW - EvapSweatW));
-            double TotalEvapW = InsensibleW + EvapSweatW;
+            Fraction EvapSweatW = SweatPotW.Min(EMaxW);
+            Fraction InsensibleW = (Fraction.Of(0.06) * (EMaxW - EvapSweatW).Max(Fraction.Zero))
+                .Min(Fraction.Of(18.0));
+            Fraction TotalEvapW = InsensibleW + EvapSweatW;
 
             AccumSweatL += SweatRate * DtHours;
-            AccumInsensibleL += InsensibleW * DtSec / Latent;
+            AccumInsensibleL += VolumeL.L(InsensibleW * DtSec.Seconds() / LatentHeatJPerL);
 
             // Outer-garment psychrometric evaporation: includes solar warming (OperativeC) and
             // body heat warming scaled by (1 - Rh) so moisture re-condenses in 100% RH fog while
             // drying cleanly in cool unsaturated air or sun, with smooth [-2, 0] °C freezing blend
             // and falling-rate wetness taper applied consistently to mass loss and skin cooling.
-            double OuterGarmentC = OperativeC + 0.25 * (SkinC - OperativeC) * (1.0 - Rh);
-            double MidSatKpa = TetensKpa(OuterGarmentC);
-            double MidVpdKpa = System.Math.Max(0.0, MidSatKpa - AmbientVaporKpa);
-            double FrozenFrac = System.Math.Clamp((0.0 - OuterGarmentC) / 2.0, 0.0, 1.0);
-            double DryLatentJPerL = Latent + FrozenFrac * (SublimationHeatJPerKg.ToDisplayDouble() - Latent);
-            double FrozenDiffScale = 1.0 - 0.75 * FrozenFrac;
-            double GarmentEvapR = (0.5 * Icl / (Lewis * PermeationIdx)) + (1.0 / (Lewis * Hc * Fcl));
-            double RInDry = 0.5 * Icl;
-            double ROutDry = 0.5 * Icl + (1.0 / (HTotal * Fcl));
-            double ClampedMidC = System.Math.Max(-80.0, OuterGarmentC);
-            double SatSlopeKpaPerK = MidSatKpa * 4098.17
-                / ((ClampedMidC + 237.3) * (ClampedMidC + 237.3));
-            double PsychroScale = 1.0 / (1.0 + SatSlopeKpaPerK * ROutDry / GarmentEvapR);
-            double NetDryVpdKpa = System.Math.Max(0.0,
-                MidVpdKpa - (TotalEvapW / EffectiveBsa) * GarmentEvapR);
-            double WetTaper = Wetness > 0.0 ? System.Math.Min(Wetness * 1.5, 1.0) : 0.0;
-            double DryFluxW = WetTaper * (1.0 - Precip) * FrozenDiffScale * PsychroScale
+            Fraction OuterGarmentC = OperativeC
+                + Fraction.Of(0.25) * (Skin.Celsius() - OperativeC) * (Fraction.One - Rh);
+            Fraction MidSatKpa = TetensKpa(TempC.C(OuterGarmentC));
+            Fraction MidVpdKpa = (MidSatKpa - AmbientVaporKpa).Max(Fraction.Zero);
+            Fraction FrozenFrac = ((-OuterGarmentC) / Fraction.Of(2.0)).Limit01();
+            Fraction DryLatentJPerL = LatentHeatJPerL
+                + FrozenFrac * (SublimationHeatJPerKg - LatentHeatJPerL);
+            Fraction FrozenDiffScale = Fraction.One - Fraction.Of(0.75) * FrozenFrac;
+            Fraction GarmentEvapR = (Fraction.Of(0.5) * Icl / (LewisKPerKpa * PermeationIdx))
+                + (Fraction.One / (LewisKPerKpa * Hc * Fcl));
+            Fraction RInDry = Fraction.Of(0.5) * Icl;
+            Fraction ROutDry = Fraction.Of(0.5) * Icl + (Fraction.One / (HTotal * Fcl));
+            Fraction ClampedMidC = OuterGarmentC.Max(Fraction.Of(-80.0));
+            Fraction Denom = ClampedMidC + Fraction.Of(237.3);
+            Fraction SatSlopeKpaPerK = MidSatKpa * Fraction.Of(4098.17) / (Denom * Denom);
+            Fraction PsychroScale = Fraction.One / (Fraction.One + SatSlopeKpaPerK * ROutDry / GarmentEvapR);
+            Fraction NetDryVpdKpa = (MidVpdKpa - (TotalEvapW / EffectiveBsa) * GarmentEvapR).Max(Fraction.Zero);
+            Fraction WetTaper = Wetness > Fraction.Zero
+                ? (Wetness * Fraction.Of(1.5)).Min(Fraction.One)
+                : Fraction.Zero;
+            Fraction DryFluxW = WetTaper * (Fraction.One - Precip) * FrozenDiffScale * PsychroScale
                 * EffectiveBsa * NetDryVpdKpa / GarmentEvapR;
-            double SkinEvapShare = ROutDry / (RInDry + ROutDry);
-            double GarmentEvapCoolW = DryFluxW * SkinEvapShare;
+            Fraction SkinEvapShare = ROutDry / (RInDry + ROutDry);
+            Fraction GarmentEvapCoolW = DryFluxW * SkinEvapShare;
 
-            double A11 = CcDt + CoreToSkin;
-            double A22 = CsDt + CoreToSkin + DryCond;
-            double B1 = CcDt * CoreC + DeliveredCoreMetW - SubRespW;
-            double B2 = CsDt * SkinC + ShellShiverW + DryCond * OperativeC - TotalEvapW - GarmentEvapCoolW;
-            double Det = A11 * A22 - CoreToSkin * CoreToSkin;
+            Fraction A11 = CcDt + CoreToSkin;
+            Fraction A22 = CsDt + CoreToSkin + DryCond;
+            Fraction B1 = CcDt * Core.Celsius() + DeliveredCoreMetW - SubRespW;
+            Fraction B2 = CsDt * Skin.Celsius() + DryCond * OperativeC - TotalEvapW - GarmentEvapCoolW;
+            Fraction Det = A11 * A22 - CoreToSkin * CoreToSkin;
 
-            CoreC = System.Math.Clamp((B1 * A22 + CoreToSkin * B2) / Det, 24.0, 44.0);
-            SkinC = System.Math.Clamp((A11 * B2 + B1 * CoreToSkin) / Det, -2.0, 45.0);
+            Core = TempC.C(((B1 * A22 + CoreToSkin * B2) / Det)
+                .LimitTo(Fraction.Of(24.0), Fraction.Of(44.0)));
+            Skin = TempC.C(((A11 * B2 + B1 * CoreToSkin) / Det)
+                .LimitTo(Fraction.Of(-2.0), Fraction.Of(45.0)));
 
-            double ExcessSweatW = System.Math.Max(0.0, SweatPotW - EvapSweatW);
-            double SweatWetPerH = DryClo > 0.01 ? (ExcessSweatW * 3600.0 / Latent) / GarmentCapL : 0.0;
-            double DryRatePerH = (DryFluxW * 3600.0 / DryLatentJPerL) / GarmentCapL;
-            Wetness = System.Math.Clamp(
-                Wetness + (RainWetPerH + SweatWetPerH - DryRatePerH) * DtHours, 0.0, 1.0);
+            Fraction ExcessSweatW = (SweatPotW - EvapSweatW).Max(Fraction.Zero);
+            Fraction SweatWetPerH = HasClothing
+                ? (ExcessSweatW * Fraction.Of(3600.0) / LatentHeatJPerL) / GarmentCapL
+                : Fraction.Zero;
+            Fraction DryRatePerH = (DryFluxW * Fraction.Of(3600.0) / DryLatentJPerL) / GarmentCapL;
+            Wetness = (Wetness + (RainWetPerH + SweatWetPerH - DryRatePerH) * DtHours.Hours()).Limit01();
 
-            LastDryW = DryCond * (SkinC - OperativeC);
+            LastDryW = DryCond * (Skin.Celsius() - OperativeC);
             LastEvapW = TotalEvapW + GarmentEvapCoolW;
             LastRespW = SubRespW;
-            LastSweatRate = SweatRate;
+            LastSweat = SweatRate;
             LastSubShiverW = SubShiverW;
         }
 
-        double MeanShiverW = AccumShiverW / Substeps;
-        CoreTempC = TempC.C(CoreC);
-        SkinTempC = TempC.C(SkinC);
-        MuscleHeatBufferJ = EnergyJ.J(Fraction.Of(MuscleQ));
-        Clothing.WetnessFrac = Fraction.Of(Wetness);
+        PowerW MeanShiverW = AccumShiverW / Fraction.Of(Substeps);
+        CoreTempC = Core;
+        SkinTempC = Skin;
+        MuscleHeatBufferJ = MuscleQ;
+        Clothing.WetnessFrac = Wetness;
 
-        LastShiveringWatts = PowerW.W(Fraction.Of(LastSubShiverW));
-        LastMetabolicHeatWatts = PowerW.W(Fraction.Of(
-            System.Math.Max(0.0, TotalMetW - ShiverW + LastSubShiverW - SignedExtW)));
-        LastDryHeatLossWatts = PowerW.W(Fraction.Of(LastDryW));
-        LastEvapHeatLossWatts = PowerW.W(Fraction.Of(LastEvapW));
-        LastRespHeatLossWatts = PowerW.W(Fraction.Of(LastRespW));
-        LastSweatRateLPerHour = Fraction.Of(LastSweatRate);
+        LastShiveringWatts = LastSubShiverW;
+        LastMetabolicHeatWatts = PowerW.W(
+            ((TotalMetabolicWatts - ShiveringWatts + LastSubShiverW).W() - SignedExternalWorkWatts)
+                .Max(Fraction.Zero));
+        LastDryHeatLossWatts = PowerW.W(LastDryW);
+        LastEvapHeatLossWatts = PowerW.W(LastEvapW);
+        LastRespHeatLossWatts = PowerW.W(LastRespW);
+        LastSweatRate = LastSweat;
 
         return new ThermalStepResult(
-            VolumeL.L(AccumSweatL),
-            VolumeL.L(AccumRespWaterL),
-            VolumeL.L(AccumInsensibleL),
-            PowerW.W(Fraction.Of(MeanShiverW)));
+            AccumSweatL,
+            AccumRespWaterL,
+            AccumInsensibleL,
+            MeanShiverW);
     }
 
-    private static double TetensKpa(double TempCelsius)
+    private static Fraction TetensKpa(TempC Temp)
     {
-        double T = System.Math.Max(-80.0, TempCelsius);
-        return 0.61078 * System.Math.Exp(17.27 * T / (T + 237.3));
+        Fraction T = Temp.Celsius().Max(Fraction.Of(-80.0));
+        return Fraction.Of(0.61078) * (Fraction.Of(17.27) * T / (T + Fraction.Of(237.3))).Exp();
+    }
+
+    private static int CeilingSubsteps(Fraction ratio, int maxSubsteps)
+    {
+        if (ratio <= Fraction.One) return 1;
+        if (ratio >= Fraction.Of(maxSubsteps)) return maxSubsteps;
+        int lo = 1, hi = maxSubsteps;
+        while (lo < hi)
+        {
+            int mid = (lo + hi) >> 1;
+            if (Fraction.Of(mid) < ratio) lo = mid + 1;
+            else hi = mid;
+        }
+        return lo;
     }
 
     public void CopyFrom(ThermalState Other)
@@ -516,7 +538,7 @@ internal sealed class ThermalState
         SkinTempC = Other.SkinTempC;
         MuscleHeatBufferJ = Other.MuscleHeatBufferJ;
         LastShiveringWatts = Other.LastShiveringWatts;
-        LastSweatRateLPerHour = Other.LastSweatRateLPerHour;
+        LastSweatRate = Other.LastSweatRate;
         LastMetabolicHeatWatts = Other.LastMetabolicHeatWatts;
         LastDryHeatLossWatts = Other.LastDryHeatLossWatts;
         LastEvapHeatLossWatts = Other.LastEvapHeatLossWatts;

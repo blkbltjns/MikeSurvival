@@ -143,6 +143,59 @@ public class ContractGateTests
             "Unit-marker contract broken:\n" + string.Join("\n", failures));
     }
 
+    [Fact]
+    public void FractionAndMeterComparisonMatchesRoundingAcrossMagnitudes()
+    {
+        double[] bases = { 0.0, 1.0, 2.0, 10.0, 1e4, 1e6, 1e8, -1.0, -2.0, -1e4 };
+        foreach (double b in bases)
+        {
+            double fa = b - 5e-10;
+            double fb = b + 5e-10;
+            double rFa = Math.Round(fa, 9);
+            double rFb = Math.Round(fb, 9);
+            Fraction f1 = Fraction.Of(fa);
+            Fraction f2 = Fraction.Of(fb);
+            Assert.Equal(rFa == rFb, f1 == f2);
+            Assert.Equal(rFa != rFb, f1 != f2);
+            Assert.Equal(rFa < rFb, f1 < f2);
+            Assert.Equal(rFa <= rFb, f1 <= f2);
+            Assert.Equal(rFa > rFb, f1 > f2);
+            Assert.Equal(rFa >= rFb, f1 >= f2);
+            if (f1 == f2) Assert.Equal(f1.GetHashCode(), f2.GetHashCode());
+
+            double ma = b - 5e-7;
+            double mb = b + 5e-7;
+            double rMa = Math.Round(ma, 6);
+            double rMb = Math.Round(mb, 6);
+            Meter m1 = Meter.Create(ma);
+            Meter m2 = Meter.Create(mb);
+            Assert.Equal(rMa == rMb, m1 == m2);
+            Assert.Equal(rMa != rMb, m1 != m2);
+            Assert.Equal(rMa < rMb, m1 < m2);
+            Assert.Equal(rMa <= rMb, m1 <= m2);
+            Assert.Equal(rMa > rMb, m1 > m2);
+            Assert.Equal(rMa >= rMb, m1 >= m2);
+            if (m1 == m2) Assert.Equal(m1.GetHashCode(), m2.GetHashCode());
+        }
+    }
+
+    [Fact]
+    public void NewUnitTypesRejectNonFiniteAndNegativeValues()
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => MassG.G(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => MassG.G(double.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>(() => MassG.FromArithmetic(Fraction.Of(double.PositiveInfinity)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => MassRateGPerMin.GPerMin(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => VolumeRateLPerHour.LPerHour(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SoluteMmol.Mmol(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SoluteMmol.FromArithmetic(Fraction.Of(double.PositiveInfinity)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ThermalInsulationClo.Clo(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => DischargeM3PerSec.M3PerSec(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ChannelSlope.Ratio(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ManningRoughness.Of(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => FroudeNumber.Of(double.PositiveInfinity));
+    }
+
     /// <summary>Every type the gate governs: the model's own, and the unit
     /// types' own assembly, which the same contract covers: a quantity's raw
     /// number is sealed there, and its factories check their domain.</summary>

@@ -1,4 +1,5 @@
 using System;
+using System.Runtime.CompilerServices;
 
 namespace MikeSurvival.Model;
 
@@ -52,9 +53,12 @@ public readonly struct Fraction : IEquatable<Fraction>, IFormattable
     private Fraction(double value) => Value = value;
 
     /// <summary>A stated number: the raw entry point.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Fraction Of(double raw) => new(System.Double.IsNaN(raw)
         ? throw new System.ArgumentOutOfRangeException(nameof(raw), "a number is not NaN.")
         : raw);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Fraction Of(int raw) => new(raw);
     public static Fraction One { get; } = new(1.0);
     public static Fraction Zero { get; } = new(0.0);
 
@@ -65,44 +69,103 @@ public readonly struct Fraction : IEquatable<Fraction>, IFormattable
 
     /// <summary>Display and boundary readout: exposes the raw number for UI,
     /// export, and test assertions without round-tripping through text.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public double ToDisplayDouble() => Value;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Fraction Abs() => new(System.Math.Abs(Value));
 
     /// <summary>e raised to this number.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Fraction Exp() => new(System.Math.Exp(Value));
 
     /// <summary>The natural logarithm.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Fraction Log() => new(System.Math.Log(Value));
 
     /// <summary>This number raised to another.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Fraction Pow(Fraction exponent) => new(System.Math.Pow(Value, exponent.Value));
 
-    /// <summary>The cosine of this number in radians.</summary>
+    /// <summary>The non-negative square root of this number.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public Fraction Sqrt() => new(System.Double.IsNaN(Value) || Value < -5e-10
+        ? throw new System.ArgumentOutOfRangeException(nameof(Value), "square root requires a non-negative number.")
+        : System.Math.Sqrt(System.Math.Max(0.0, Value)));
+
+    /// <summary>The cosine and sine of this number in radians, plus two-argument arctangent.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Fraction Cos() => new(System.Math.Cos(Value));
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Fraction Sin() => new(System.Math.Sin(Value));
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Fraction Atan2(Fraction y, Fraction x) => new(System.Math.Atan2(y.Value, x.Value));
+
+    /// <summary>Integer rounding doors for grid/chunk indexing inside the unit system.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int FloorToInt() => (int)System.Math.Floor(Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public int CeilingToInt() => (int)System.Math.Ceiling(Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public long RoundToLong() => (long)System.Math.Round(Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public Fraction Floor() => new(System.Math.Floor(Value));
 
     /// <summary>This number held inside a band, and inside zero to one.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Fraction LimitTo(Fraction low, Fraction high)
         => new(System.Math.Min(high.Value, System.Math.Max(low.Value, Value)));
-    public Fraction Limit01() => LimitTo(Zero, One);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public Fraction Limit01() => new(System.Math.Min(1.0, System.Math.Max(0.0, Value)));
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Fraction Min(Fraction other) => this <= other ? this : other;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Fraction Max(Fraction other) => this >= other ? this : other;
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Fraction operator +(Fraction a, Fraction b) => new(a.Value + b.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Fraction operator -(Fraction a, Fraction b) => new(a.Value - b.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Fraction operator -(Fraction a) => new(-a.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Fraction operator *(Fraction a, Fraction b) => new(a.Value * b.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Fraction operator /(Fraction a, Fraction b) => new(a.Value / b.Value);
 
     private static double R(double v) => System.Math.Round(v, 9);
-    public static bool operator ==(Fraction a, Fraction b) => R(a.Value) == R(b.Value);
-    public static bool operator !=(Fraction a, Fraction b) => R(a.Value) != R(b.Value);
-    public static bool operator <(Fraction a, Fraction b) => R(a.Value) < R(b.Value);
-    public static bool operator >(Fraction a, Fraction b) => R(a.Value) > R(b.Value);
-    public static bool operator <=(Fraction a, Fraction b) => R(a.Value) <= R(b.Value);
-    public static bool operator >=(Fraction a, Fraction b) => R(a.Value) >= R(b.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool Eq(double a, double b)
+    {
+        if (a == b) return true;
+        double d = a - b;
+        return d <= 2e-9 && d >= -2e-9 && R(a) == R(b);
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool Lt(double a, double b)
+    {
+        double d = a - b;
+        return d < -2e-9 ? true : d > 2e-9 ? false : R(a) < R(b);
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool Le(double a, double b)
+    {
+        double d = a - b;
+        return d < -2e-9 ? true : d > 2e-9 ? false : R(a) <= R(b);
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool operator ==(Fraction a, Fraction b) => Eq(a.Value, b.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool operator !=(Fraction a, Fraction b) => !Eq(a.Value, b.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool operator <(Fraction a, Fraction b) => Lt(a.Value, b.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool operator >(Fraction a, Fraction b) => Lt(b.Value, a.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool operator <=(Fraction a, Fraction b) => Le(a.Value, b.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool operator >=(Fraction a, Fraction b) => Le(b.Value, a.Value);
     public bool Equals(Fraction other) => this == other;
     public override bool Equals(object? obj) => obj is Fraction f && this == f;
     public override int GetHashCode() => R(Value).GetHashCode();
@@ -158,6 +221,7 @@ public readonly struct Meter : IEquatable<Meter>, IFormattable
 {
     internal double Value { get; }
     private Meter(double value) => Value = value;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Meter Create(double raw) => System.Double.IsNaN(raw)
         ? throw new System.ArgumentOutOfRangeException(nameof(raw), "a length is not NaN.")
         : new Meter(raw);
@@ -165,43 +229,56 @@ public readonly struct Meter : IEquatable<Meter>, IFormattable
     /// <summary>The engine's own construction of a length it computed.
     /// Raw entry stays <see cref="Create"/> at definition and parse
     /// sites.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     internal static Meter FromRaw(double value) => new(value);
     /// <summary>This length as a number of metres.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Fraction Meters() => Fraction.Of(Value);
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Meter Meters(Fraction number) => new(number.Value);
 
     /// <summary>A length scaled by a dimensionless factor.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Meter operator *(Meter a, Fraction factor) => new(a.Value * factor.Value);
 
     /// <summary>How many of the second length fit in the first.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Fraction operator /(Meter a, Meter b) => Fraction.Of(a.Value / b.Value);
 
     /// <summary>The shorter and the longer of two lengths.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Meter Min(Meter a, Meter b) => a <= b ? a : b;
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Meter Max(Meter a, Meter b) => a >= b ? a : b;
 
     /// <summary>The origin of a route, and a standing position.</summary>
     public static Meter Zero => new(0.0);
 
     /// <summary>Lengths add and subtract as lengths.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Meter operator +(Meter a, Meter b) => new(a.Value + b.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Meter operator -(Meter a, Meter b) => new(a.Value - b.Value);
 
     /// <summary>The length the other way — back along the route.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Meter operator -(Meter a) => new(-a.Value);
 
     /// <summary>A run of ground at a grade rises this much: run times
     /// grade.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Meter operator *(Meter run, GradePct grade)
         => new(run.Value * grade.Value / 100.0);
 
     /// <summary>How long a distance takes at a pace, in world
     /// seconds.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static WorldSeconds operator /(Meter distance, SpeedMps pace)
         => WorldSeconds.FromRaw(distance.Value / pace.Value);
 
     /// <summary>The distance with its sign dropped.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Meter Abs() => new(System.Math.Abs(Value));
 
     /// <summary>A display door: this length on a strip drawn at the given
@@ -210,12 +287,37 @@ public readonly struct Meter : IEquatable<Meter>, IFormattable
     public float Pixels(PixelsPerMetre scale) => (float)(Value * scale.Value);
 
     private static double R(double v) => System.Math.Round(v, 6);   // micrometres
-    public static bool operator ==(Meter a, Meter b) => R(a.Value) == R(b.Value);
-    public static bool operator !=(Meter a, Meter b) => R(a.Value) != R(b.Value);
-    public static bool operator <(Meter a, Meter b) => R(a.Value) < R(b.Value);
-    public static bool operator >(Meter a, Meter b) => R(a.Value) > R(b.Value);
-    public static bool operator <=(Meter a, Meter b) => R(a.Value) <= R(b.Value);
-    public static bool operator >=(Meter a, Meter b) => R(a.Value) >= R(b.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool Eq(double a, double b)
+    {
+        if (a == b) return true;
+        double d = a - b;
+        return d <= 2e-6 && d >= -2e-6 && R(a) == R(b);
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool Lt(double a, double b)
+    {
+        double d = a - b;
+        return d < -2e-6 ? true : d > 2e-6 ? false : R(a) < R(b);
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static bool Le(double a, double b)
+    {
+        double d = a - b;
+        return d < -2e-6 ? true : d > 2e-6 ? false : R(a) <= R(b);
+    }
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool operator ==(Meter a, Meter b) => Eq(a.Value, b.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool operator !=(Meter a, Meter b) => !Eq(a.Value, b.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool operator <(Meter a, Meter b) => Lt(a.Value, b.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool operator >(Meter a, Meter b) => Lt(b.Value, a.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool operator <=(Meter a, Meter b) => Le(a.Value, b.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool operator >=(Meter a, Meter b) => Le(b.Value, a.Value);
     public bool Equals(Meter other) => this == other;
     public override bool Equals(object? obj) => obj is Meter m && this == m;
     public override int GetHashCode() => R(Value).GetHashCode();
@@ -1568,5 +1670,402 @@ public readonly struct RateBpm : IEquatable<RateBpm>, IFormattable
         => Value.ToString(format, formatProvider);
 
     public override string ToString() => $"{Value:0.#} /min";
+}
+
+// --- quantities: nutrition mass, fluid/mass rates, solute, thermal insulation
+
+/// <summary>Macro-nutrient or biochemical substrate mass in grams (glycogen, carbohydrate, protein, fat).</summary>
+[Unit]
+public readonly struct MassG : IEquatable<MassG>, IFormattable
+{
+    internal double Value { get; }
+    private MassG(double value) => Value = value;
+    internal static MassG FromRaw(double value) => new(value);
+
+    public static MassG Zero { get; } = new(0.0);
+
+    public static MassG G(double grams) => new(!System.Double.IsFinite(grams) || grams < -5e-10
+        ? throw new System.ArgumentOutOfRangeException(nameof(grams), "a mass in grams must be finite and not negative.")
+        : System.Math.Max(0.0, grams));
+
+    public static MassG G(Fraction number) => G(number.Value);
+    public static MassG FromArithmetic(Fraction figure) => new(!System.Double.IsFinite(figure.Value)
+        ? throw new System.ArgumentOutOfRangeException(nameof(figure), "a mass in grams must be finite.")
+        : System.Math.Max(0.0, figure.Value));
+    public static MassG From(Kilogram kg) => new(kg.Value * 1000.0);
+    public static MassG From(MassKg kg) => new(kg.Value * 1000.0);
+
+    /// <summary>This mass as a number of grams.</summary>
+    public Fraction Grams() => Fraction.Of(Value);
+    public Kilogram ToKilogram() => Kilogram.FromRaw(Value / 1000.0);
+
+    public static MassG operator +(MassG a, MassG b) => new(a.Value + b.Value);
+    public static MassG operator -(MassG a, MassG b) => new(a.Value - b.Value);
+    public static MassG operator *(MassG a, Fraction factor) => new(a.Value * factor.Value);
+    public static Fraction operator /(MassG a, MassG b) => Fraction.Of(a.Value / b.Value);
+    public static MassG Min(MassG a, MassG b) => a <= b ? a : b;
+    public static MassG Max(MassG a, MassG b) => a >= b ? a : b;
+    public MassG LimitTo(MassG low, MassG high) => Min(high, Max(low, this));
+
+    private static double R(double v) => System.Math.Round(v, 9);
+    public static bool operator ==(MassG a, MassG b) => R(a.Value) == R(b.Value);
+    public static bool operator !=(MassG a, MassG b) => R(a.Value) != R(b.Value);
+    public static bool operator <(MassG a, MassG b) => R(a.Value) < R(b.Value);
+    public static bool operator >(MassG a, MassG b) => R(a.Value) > R(b.Value);
+    public static bool operator <=(MassG a, MassG b) => R(a.Value) <= R(b.Value);
+    public static bool operator >=(MassG a, MassG b) => R(a.Value) >= R(b.Value);
+    public bool Equals(MassG other) => this == other;
+    public override bool Equals(object? obj) => obj is MassG m && this == m;
+    public override int GetHashCode() => R(Value).GetHashCode();
+    public string ToString(string? format, System.IFormatProvider? formatProvider)
+        => Value.ToString(format, formatProvider);
+
+    public override string ToString() => $"{Value:0.##} g";
+}
+
+/// <summary>Substrate flux rate in grams per minute.</summary>
+[Unit]
+public readonly struct MassRateGPerMin : IEquatable<MassRateGPerMin>, IFormattable
+{
+    internal double Value { get; }
+    private MassRateGPerMin(double value) => Value = value;
+
+    public static MassRateGPerMin Zero { get; } = new(0.0);
+
+    public static MassRateGPerMin GPerMin(double gramsPerMin) => new(!System.Double.IsFinite(gramsPerMin) || gramsPerMin < -5e-10
+        ? throw new System.ArgumentOutOfRangeException(nameof(gramsPerMin), "a mass rate must be finite and not negative.")
+        : System.Math.Max(0.0, gramsPerMin));
+
+    public static MassRateGPerMin GPerMin(Fraction number) => GPerMin(number.Value);
+
+    /// <summary>This rate as grams per minute.</summary>
+    public Fraction GramsPerMin() => Fraction.Of(Value);
+
+    public static MassRateGPerMin operator +(MassRateGPerMin a, MassRateGPerMin b) => new(a.Value + b.Value);
+    public static MassRateGPerMin operator -(MassRateGPerMin a, MassRateGPerMin b) => new(a.Value - b.Value);
+    public static MassRateGPerMin operator *(MassRateGPerMin a, Fraction factor) => new(a.Value * factor.Value);
+    public static MassG operator *(MassRateGPerMin rate, WorldMinutes minutes) => MassG.FromRaw(rate.Value * minutes.Value);
+    public static MassRateGPerMin Min(MassRateGPerMin a, MassRateGPerMin b) => a <= b ? a : b;
+    public static MassRateGPerMin Max(MassRateGPerMin a, MassRateGPerMin b) => a >= b ? a : b;
+
+    private static double R(double v) => System.Math.Round(v, 9);
+    public static bool operator ==(MassRateGPerMin a, MassRateGPerMin b) => R(a.Value) == R(b.Value);
+    public static bool operator !=(MassRateGPerMin a, MassRateGPerMin b) => R(a.Value) != R(b.Value);
+    public static bool operator <(MassRateGPerMin a, MassRateGPerMin b) => R(a.Value) < R(b.Value);
+    public static bool operator >(MassRateGPerMin a, MassRateGPerMin b) => R(a.Value) > R(b.Value);
+    public static bool operator <=(MassRateGPerMin a, MassRateGPerMin b) => R(a.Value) <= R(b.Value);
+    public static bool operator >=(MassRateGPerMin a, MassRateGPerMin b) => R(a.Value) >= R(b.Value);
+    public bool Equals(MassRateGPerMin other) => this == other;
+    public override bool Equals(object? obj) => obj is MassRateGPerMin r && this == r;
+    public override int GetHashCode() => R(Value).GetHashCode();
+    public string ToString(string? format, System.IFormatProvider? formatProvider)
+        => Value.ToString(format, formatProvider);
+
+    public override string ToString() => $"{Value:0.###} g/min";
+}
+
+/// <summary>Fluid flow rate in litres per hour (sweat, urine, gut absorption).</summary>
+[Unit]
+public readonly struct VolumeRateLPerHour : IEquatable<VolumeRateLPerHour>, IFormattable
+{
+    internal double Value { get; }
+    private VolumeRateLPerHour(double value) => Value = value;
+
+    public static VolumeRateLPerHour Zero { get; } = new(0.0);
+
+    public static VolumeRateLPerHour LPerHour(double litresPerHour) => new(!System.Double.IsFinite(litresPerHour) || litresPerHour < -5e-10
+        ? throw new System.ArgumentOutOfRangeException(nameof(litresPerHour), "a fluid rate must be finite and not negative.")
+        : System.Math.Max(0.0, litresPerHour));
+
+    public static VolumeRateLPerHour LPerHour(Fraction number) => LPerHour(number.Value);
+
+    /// <summary>This rate as litres per hour.</summary>
+    public Fraction LitresPerHour() => Fraction.Of(Value);
+
+    public static VolumeRateLPerHour operator +(VolumeRateLPerHour a, VolumeRateLPerHour b) => new(a.Value + b.Value);
+    public static VolumeRateLPerHour operator -(VolumeRateLPerHour a, VolumeRateLPerHour b) => new(a.Value - b.Value);
+    public static VolumeRateLPerHour operator *(VolumeRateLPerHour a, Fraction factor) => new(a.Value * factor.Value);
+    public static VolumeL operator *(VolumeRateLPerHour rate, WorldHours hours) => VolumeL.FromRaw(rate.Value * hours.Value);
+    public static VolumeRateLPerHour Min(VolumeRateLPerHour a, VolumeRateLPerHour b) => a <= b ? a : b;
+    public static VolumeRateLPerHour Max(VolumeRateLPerHour a, VolumeRateLPerHour b) => a >= b ? a : b;
+
+    private static double R(double v) => System.Math.Round(v, 9);
+    public static bool operator ==(VolumeRateLPerHour a, VolumeRateLPerHour b) => R(a.Value) == R(b.Value);
+    public static bool operator !=(VolumeRateLPerHour a, VolumeRateLPerHour b) => R(a.Value) != R(b.Value);
+    public static bool operator <(VolumeRateLPerHour a, VolumeRateLPerHour b) => R(a.Value) < R(b.Value);
+    public static bool operator >(VolumeRateLPerHour a, VolumeRateLPerHour b) => R(a.Value) > R(b.Value);
+    public static bool operator <=(VolumeRateLPerHour a, VolumeRateLPerHour b) => R(a.Value) <= R(b.Value);
+    public static bool operator >=(VolumeRateLPerHour a, VolumeRateLPerHour b) => R(a.Value) >= R(b.Value);
+    public bool Equals(VolumeRateLPerHour other) => this == other;
+    public override bool Equals(object? obj) => obj is VolumeRateLPerHour r && this == r;
+    public override int GetHashCode() => R(Value).GetHashCode();
+    public string ToString(string? format, System.IFormatProvider? formatProvider)
+        => Value.ToString(format, formatProvider);
+
+    public override string ToString() => $"{Value:0.###} L/h";
+}
+
+/// <summary>Electrolyte amount in millimoles (total exchangeable sodium pool, sweat/urine loss).</summary>
+[Unit]
+public readonly struct SoluteMmol : IEquatable<SoluteMmol>, IFormattable
+{
+    internal double Value { get; }
+    private SoluteMmol(double value) => Value = value;
+    internal static SoluteMmol FromRaw(double value) => new(value);
+
+    public static SoluteMmol Zero { get; } = new(0.0);
+
+    public static SoluteMmol Mmol(double millimoles) => new(!System.Double.IsFinite(millimoles) || millimoles < -5e-10
+        ? throw new System.ArgumentOutOfRangeException(nameof(millimoles), "a solute amount must be finite and not negative.")
+        : System.Math.Max(0.0, millimoles));
+
+    public static SoluteMmol Mmol(Fraction number) => Mmol(number.Value);
+    public static SoluteMmol FromArithmetic(Fraction figure) => new(!System.Double.IsFinite(figure.Value)
+        ? throw new System.ArgumentOutOfRangeException(nameof(figure), "a solute amount must be finite.")
+        : System.Math.Max(0.0, figure.Value));
+
+    /// <summary>This solute quantity as millimoles.</summary>
+    public Fraction Millimoles() => Fraction.Of(Value);
+
+    public static SoluteMmol operator +(SoluteMmol a, SoluteMmol b) => new(a.Value + b.Value);
+    public static SoluteMmol operator -(SoluteMmol a, SoluteMmol b) => new(a.Value - b.Value);
+    public static SoluteMmol operator *(SoluteMmol a, Fraction factor) => new(a.Value * factor.Value);
+    public static ConcentrationMmolL operator /(SoluteMmol amount, VolumeL vol) => ConcentrationMmolL.FromRaw(amount.Value / vol.Value);
+    public static SoluteMmol Min(SoluteMmol a, SoluteMmol b) => a <= b ? a : b;
+    public static SoluteMmol Max(SoluteMmol a, SoluteMmol b) => a >= b ? a : b;
+
+    private static double R(double v) => System.Math.Round(v, 9);
+    public static bool operator ==(SoluteMmol a, SoluteMmol b) => R(a.Value) == R(b.Value);
+    public static bool operator !=(SoluteMmol a, SoluteMmol b) => R(a.Value) != R(b.Value);
+    public static bool operator <(SoluteMmol a, SoluteMmol b) => R(a.Value) < R(b.Value);
+    public static bool operator >(SoluteMmol a, SoluteMmol b) => R(a.Value) > R(b.Value);
+    public static bool operator <=(SoluteMmol a, SoluteMmol b) => R(a.Value) <= R(b.Value);
+    public static bool operator >=(SoluteMmol a, SoluteMmol b) => R(a.Value) >= R(b.Value);
+    public bool Equals(SoluteMmol other) => this == other;
+    public override bool Equals(object? obj) => obj is SoluteMmol s && this == s;
+    public override int GetHashCode() => R(Value).GetHashCode();
+    public string ToString(string? format, System.IFormatProvider? formatProvider)
+        => Value.ToString(format, formatProvider);
+
+    public override string ToString() => $"{Value:0.#} mmol";
+}
+
+/// <summary>Clothing or boundary-layer thermal insulation in clo (1 clo = 0.155 m^2*K/W).</summary>
+[Unit]
+public readonly struct ThermalInsulationClo : IEquatable<ThermalInsulationClo>, IFormattable
+{
+    internal double Value { get; }
+    private ThermalInsulationClo(double value) => Value = value;
+
+    public static ThermalInsulationClo Zero { get; } = new(0.0);
+
+    public static ThermalInsulationClo Clo(double clo) => new(!System.Double.IsFinite(clo) || clo < -5e-10
+        ? throw new System.ArgumentOutOfRangeException(nameof(clo), "thermal insulation must be finite and not negative.")
+        : System.Math.Max(0.0, clo));
+
+    public static ThermalInsulationClo Clo(Fraction number) => Clo(number.Value);
+
+    /// <summary>This insulation as clo.</summary>
+    public Fraction InsulationClo() => Fraction.Of(Value);
+
+    public static ThermalInsulationClo operator +(ThermalInsulationClo a, ThermalInsulationClo b) => new(a.Value + b.Value);
+    public static ThermalInsulationClo operator -(ThermalInsulationClo a, ThermalInsulationClo b) => new(a.Value - b.Value);
+    public static ThermalInsulationClo operator *(ThermalInsulationClo a, Fraction factor) => new(a.Value * factor.Value);
+    public static ThermalInsulationClo Min(ThermalInsulationClo a, ThermalInsulationClo b) => a <= b ? a : b;
+    public static ThermalInsulationClo Max(ThermalInsulationClo a, ThermalInsulationClo b) => a >= b ? a : b;
+    public ThermalInsulationClo LimitTo(ThermalInsulationClo low, ThermalInsulationClo high) => Min(high, Max(low, this));
+
+    private static double R(double v) => System.Math.Round(v, 9);
+    public static bool operator ==(ThermalInsulationClo a, ThermalInsulationClo b) => R(a.Value) == R(b.Value);
+    public static bool operator !=(ThermalInsulationClo a, ThermalInsulationClo b) => R(a.Value) != R(b.Value);
+    public static bool operator <(ThermalInsulationClo a, ThermalInsulationClo b) => R(a.Value) < R(b.Value);
+    public static bool operator >(ThermalInsulationClo a, ThermalInsulationClo b) => R(a.Value) > R(b.Value);
+    public static bool operator <=(ThermalInsulationClo a, ThermalInsulationClo b) => R(a.Value) <= R(b.Value);
+    public static bool operator >=(ThermalInsulationClo a, ThermalInsulationClo b) => R(a.Value) >= R(b.Value);
+    public bool Equals(ThermalInsulationClo other) => this == other;
+    public override bool Equals(object? obj) => obj is ThermalInsulationClo c && this == c;
+    public override int GetHashCode() => R(Value).GetHashCode();
+    public string ToString(string? format, System.IFormatProvider? formatProvider)
+        => Value.ToString(format, formatProvider);
+
+    public override string ToString() => $"{Value:0.##} clo";
+}
+
+// --- quantities: open-channel hydrology and hydraulics
+
+/// <summary>Volumetric stream or river discharge in cubic metres per second (m^3/s).</summary>
+[Unit]
+public readonly struct DischargeM3PerSec : IEquatable<DischargeM3PerSec>, IFormattable
+{
+    internal double Value { get; }
+    private DischargeM3PerSec(double value) => Value = value;
+
+    public static DischargeM3PerSec Zero { get; } = new(0.0);
+
+    public static DischargeM3PerSec M3PerSec(double cubicMetersPerSec) => new(!System.Double.IsFinite(cubicMetersPerSec) || cubicMetersPerSec < -5e-10
+        ? throw new System.ArgumentOutOfRangeException(nameof(cubicMetersPerSec), "discharge must be finite and non-negative.")
+        : System.Math.Max(0.0, cubicMetersPerSec));
+
+    public static DischargeM3PerSec M3PerSec(Fraction number) => M3PerSec(number.Value);
+
+    /// <summary>Continuity product Q = W * D * V for mean depth D and cross-section width W.</summary>
+    public static DischargeM3PerSec FromContinuity(Meter widthMeters, Meter meanDepthMeters, SpeedMps velocityMps)
+    {
+        if (!System.Double.IsFinite(widthMeters.Value) || widthMeters.Value < -5e-10)
+            throw new System.ArgumentOutOfRangeException(nameof(widthMeters), "channel width must be finite and non-negative.");
+        if (!System.Double.IsFinite(meanDepthMeters.Value) || meanDepthMeters.Value < -5e-10)
+            throw new System.ArgumentOutOfRangeException(nameof(meanDepthMeters), "hydraulic depth must be finite and non-negative.");
+        if (!System.Double.IsFinite(velocityMps.Value) || velocityMps.Value < -5e-10)
+            throw new System.ArgumentOutOfRangeException(nameof(velocityMps), "velocity must be finite and non-negative.");
+        return M3PerSec(System.Math.Max(0.0, widthMeters.Value) * System.Math.Max(0.0, meanDepthMeters.Value) * System.Math.Max(0.0, velocityMps.Value));
+    }
+
+    /// <summary>This discharge as a number of cubic metres per second.</summary>
+    public Fraction CubicMetersPerSec() => Fraction.Of(Value);
+
+    public static DischargeM3PerSec operator +(DischargeM3PerSec a, DischargeM3PerSec b) => M3PerSec(a.Value + b.Value);
+    public static DischargeM3PerSec operator -(DischargeM3PerSec a, DischargeM3PerSec b) => M3PerSec(a.Value - b.Value);
+    public static DischargeM3PerSec operator *(DischargeM3PerSec a, Fraction factor) => M3PerSec(a.Value * factor.Value);
+    public static Fraction operator /(DischargeM3PerSec a, DischargeM3PerSec b) => b.Value <= 0.0
+        ? throw new System.DivideByZeroException("cannot divide by zero discharge.")
+        : Fraction.Of(a.Value / b.Value);
+    public static DischargeM3PerSec Min(DischargeM3PerSec a, DischargeM3PerSec b) => a <= b ? a : b;
+    public static DischargeM3PerSec Max(DischargeM3PerSec a, DischargeM3PerSec b) => a >= b ? a : b;
+
+    private static double R(double v) => System.Math.Round(v, 9);
+    public static bool operator ==(DischargeM3PerSec a, DischargeM3PerSec b) => R(a.Value) == R(b.Value);
+    public static bool operator !=(DischargeM3PerSec a, DischargeM3PerSec b) => R(a.Value) != R(b.Value);
+    public static bool operator <(DischargeM3PerSec a, DischargeM3PerSec b) => R(a.Value) < R(b.Value);
+    public static bool operator >(DischargeM3PerSec a, DischargeM3PerSec b) => R(a.Value) > R(b.Value);
+    public static bool operator <=(DischargeM3PerSec a, DischargeM3PerSec b) => R(a.Value) <= R(b.Value);
+    public static bool operator >=(DischargeM3PerSec a, DischargeM3PerSec b) => R(a.Value) >= R(b.Value);
+    public bool Equals(DischargeM3PerSec other) => this == other;
+    public override bool Equals(object? obj) => obj is DischargeM3PerSec d && this == d;
+    public override int GetHashCode() => R(Value).GetHashCode();
+    public string ToString(string? format, System.IFormatProvider? formatProvider)
+        => Value.ToString(format, formatProvider);
+
+    public override string ToString() => $"{Value:0.###} m^3/s";
+}
+
+/// <summary>Channel energy/bed slope as a non-negative dimensionless rise-over-run ratio (m/m).</summary>
+[Unit]
+public readonly struct ChannelSlope : IEquatable<ChannelSlope>, IFormattable
+{
+    internal double Value { get; }
+    private ChannelSlope(double value) => Value = value;
+
+    public static ChannelSlope Zero { get; } = new(0.0);
+
+    public static ChannelSlope Ratio(double riseOverRun) => new(!System.Double.IsFinite(riseOverRun) || riseOverRun < -5e-10
+        ? throw new System.ArgumentOutOfRangeException(nameof(riseOverRun), "channel slope must be finite and non-negative.")
+        : System.Math.Max(0.0, riseOverRun));
+
+    public static ChannelSlope Ratio(Fraction number) => Ratio(number.Value);
+
+    /// <summary>This slope as a dimensionless rise-over-run ratio.</summary>
+    public Fraction RiseOverRun() => Fraction.Of(Value);
+
+    public static ChannelSlope Min(ChannelSlope a, ChannelSlope b) => a <= b ? a : b;
+    public static ChannelSlope Max(ChannelSlope a, ChannelSlope b) => a >= b ? a : b;
+    public ChannelSlope LimitTo(ChannelSlope low, ChannelSlope high) => Min(high, Max(low, this));
+
+    private static double R(double v) => System.Math.Round(v, 9);
+    public static bool operator ==(ChannelSlope a, ChannelSlope b) => R(a.Value) == R(b.Value);
+    public static bool operator !=(ChannelSlope a, ChannelSlope b) => R(a.Value) != R(b.Value);
+    public static bool operator <(ChannelSlope a, ChannelSlope b) => R(a.Value) < R(b.Value);
+    public static bool operator >(ChannelSlope a, ChannelSlope b) => R(a.Value) > R(b.Value);
+    public static bool operator <=(ChannelSlope a, ChannelSlope b) => R(a.Value) <= R(b.Value);
+    public static bool operator >=(ChannelSlope a, ChannelSlope b) => R(a.Value) >= R(b.Value);
+    public bool Equals(ChannelSlope other) => this == other;
+    public override bool Equals(object? obj) => obj is ChannelSlope s && this == s;
+    public override int GetHashCode() => R(Value).GetHashCode();
+    public string ToString(string? format, System.IFormatProvider? formatProvider)
+        => Value.ToString(format, formatProvider);
+
+    public override string ToString() => $"{Value * 100.0:0.##}%";
+}
+
+/// <summary>Manning open-channel hydraulic roughness coefficient n (s/m^(1/3)).</summary>
+[Unit]
+public readonly struct ManningRoughness : IEquatable<ManningRoughness>, IFormattable
+{
+    internal double Value { get; }
+    private ManningRoughness(double value) => Value = value;
+
+    public static ManningRoughness Of(double n) => new(!System.Double.IsFinite(n) || n <= 0.0
+        ? throw new System.ArgumentOutOfRangeException(nameof(n), "Manning roughness n must be finite and positive.")
+        : n);
+
+    public static ManningRoughness Of(Fraction number) => Of(number.Value);
+
+    /// <summary>This roughness as a dimensionless numeric coefficient in SI units.</summary>
+    public Fraction N() => Fraction.Of(Value);
+
+    public static ManningRoughness Min(ManningRoughness a, ManningRoughness b) => a <= b ? a : b;
+    public static ManningRoughness Max(ManningRoughness a, ManningRoughness b) => a >= b ? a : b;
+    public ManningRoughness LimitTo(ManningRoughness low, ManningRoughness high) => Min(high, Max(low, this));
+
+    private static double R(double v) => System.Math.Round(v, 9);
+    public static bool operator ==(ManningRoughness a, ManningRoughness b) => R(a.Value) == R(b.Value);
+    public static bool operator !=(ManningRoughness a, ManningRoughness b) => R(a.Value) != R(b.Value);
+    public static bool operator <(ManningRoughness a, ManningRoughness b) => R(a.Value) < R(b.Value);
+    public static bool operator >(ManningRoughness a, ManningRoughness b) => R(a.Value) > R(b.Value);
+    public static bool operator <=(ManningRoughness a, ManningRoughness b) => R(a.Value) <= R(b.Value);
+    public static bool operator >=(ManningRoughness a, ManningRoughness b) => R(a.Value) >= R(b.Value);
+    public bool Equals(ManningRoughness other) => this == other;
+    public override bool Equals(object? obj) => obj is ManningRoughness n && this == n;
+    public override int GetHashCode() => R(Value).GetHashCode();
+    public string ToString(string? format, System.IFormatProvider? formatProvider)
+        => Value.ToString(format, formatProvider);
+
+    public override string ToString() => $"n={Value:0.###}";
+}
+
+/// <summary>Open-channel Froude number Fr = V / sqrt(g * D) governing subcritical vs supercritical whitewater flow.</summary>
+[Unit]
+public readonly struct FroudeNumber : IEquatable<FroudeNumber>, IFormattable
+{
+    private const double GravityMps2 = 9.80665;
+    internal double Value { get; }
+    private FroudeNumber(double value) => Value = value;
+
+    public static FroudeNumber Zero { get; } = new(0.0);
+
+    public static FroudeNumber Of(double fr) => new(!System.Double.IsFinite(fr) || fr < -5e-10
+        ? throw new System.ArgumentOutOfRangeException(nameof(fr), "Froude number must be finite and non-negative.")
+        : System.Math.Max(0.0, fr));
+
+    public static FroudeNumber Of(Fraction number) => Of(number.Value);
+
+    /// <summary>Computes Fr = V / sqrt(g * D) from flow velocity and hydraulic depth.</summary>
+    public static FroudeNumber From(SpeedMps velocityMps, Meter hydraulicDepthMeters)
+    {
+        if (!System.Double.IsFinite(hydraulicDepthMeters.Value) || hydraulicDepthMeters.Value <= 0.0)
+            throw new System.ArgumentOutOfRangeException(nameof(hydraulicDepthMeters), "hydraulic depth must be finite and positive.");
+        return Of(velocityMps.Value / System.Math.Sqrt(GravityMps2 * hydraulicDepthMeters.Value));
+    }
+
+    /// <summary>This Froude number as a dimensionless value.</summary>
+    public Fraction Number() => Fraction.Of(Value);
+
+    public static FroudeNumber Min(FroudeNumber a, FroudeNumber b) => a <= b ? a : b;
+    public static FroudeNumber Max(FroudeNumber a, FroudeNumber b) => a >= b ? a : b;
+    public FroudeNumber LimitTo(FroudeNumber low, FroudeNumber high) => Min(high, Max(low, this));
+
+    private static double R(double v) => System.Math.Round(v, 9);
+    public static bool operator ==(FroudeNumber a, FroudeNumber b) => R(a.Value) == R(b.Value);
+    public static bool operator !=(FroudeNumber a, FroudeNumber b) => R(a.Value) != R(b.Value);
+    public static bool operator <(FroudeNumber a, FroudeNumber b) => R(a.Value) < R(b.Value);
+    public static bool operator >(FroudeNumber a, FroudeNumber b) => R(a.Value) > R(b.Value);
+    public static bool operator <=(FroudeNumber a, FroudeNumber b) => R(a.Value) <= R(b.Value);
+    public static bool operator >=(FroudeNumber a, FroudeNumber b) => R(a.Value) >= R(b.Value);
+    public bool Equals(FroudeNumber other) => this == other;
+    public override bool Equals(object? obj) => obj is FroudeNumber f && this == f;
+    public override int GetHashCode() => R(Value).GetHashCode();
+    public string ToString(string? format, System.IFormatProvider? formatProvider)
+        => Value.ToString(format, formatProvider);
+
+    public override string ToString() => $"Fr={Value:0.##}";
 }
 

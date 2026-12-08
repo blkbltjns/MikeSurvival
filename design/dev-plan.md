@@ -71,12 +71,15 @@ persisted save stays public. The body's structure and constants live in
 the primary-source literature reviews live in `docs/research/`.
 
 The world the survivor moves through is the same assembly's other half: a
-route of stretches, each with its own grade and surface; the clock; the
-survivor's position and what they are doing; and the activities that say it.
-The world advances the body in fixed world-clock steps and shortens a step only
-to land exactly on an event — the ground changing underfoot, the route running
-out, the hour a sleep ends at, and the survivor's own decisions, which land
-when they are made. `world-design.md`.
+route of stretches, each with its own grade and surface; the unbounded 3D
+geology (`TerrainField`), coupled macro-tile hydrology and open-channel
+hydraulics (`HydrologyField`), and persistent chunk store (`WorldChunkStore`);
+the clock; the survivor's position and what they are doing; and the activities
+that say it. The world advances the body in fixed world-clock steps and
+shortens a step only to land exactly on an event — the ground changing
+underfoot, the route running out, the hour a sleep ends at, and the survivor's
+own decisions, which land when they are made. `world-design.md`,
+`hydrology-design.md`.
 
 Consumers read the body at the moment of display: the shell through the
 body's own queries, the instrument tier through the groups' typed
@@ -158,18 +161,37 @@ Standing rules:
 
 The judges report what seems implausible and why; they do not diagnose.
 
-## The dev walk
+## The 3D shell
 
-`godot/` — the Godot playground, the shell's first piece: a side-view
-strip where the survivor walks the world's own route at a chosen pace and the
-body-model meters react. The shell drives the world, draws the route's own
-elevations, and reads a fresh readout every frame; the camera is locked to
-the survivor; terrain cues and distance posts scroll past; the figure walks
-its cycle; the HUD shows the meters and the world's rows; the DEV time scale
-stretches how fast real seconds reach the world; and the session recorder
-writes the session's log outside the repository. The bridge
-`src/MikeSurvival.WalkSim` keeps the engine out of the model and holds the
-read model. `shell-design.md`.
+`godot/` — the Godot 4.7 (.NET) 3D playground: an unbounded 1:1 Colorado alpine
+wilderness (~340 m vertical relief, 3.8 km distant mountain horizon rings)
+streamed in 64 m chunks (1 m hero / 2 m near / 8 m canopy horizon LODs, with
+background thread preparation and per-frame GPU upload budgets) and
+floating-origin rebasing directly from `MikeSurvival.Model`'s `TerrainField`,
+`WorldChunkStore` (including `ForestStand`/`ForestClearing` Poisson-style conifer
+and clonal aspen canopy expansion across the loaded horizon), and `TerrainWorld`.
+Biomes render rooted 3D conifers, Colorado quaking aspens, dead snags, exposed
+root runners, fractured granite outcrops, giant boulder clusters, bunched
+wildflower drifts, carved mountain rills/creeks/rivers rendered as 5-across
+mitered spline water ribbons and perched alpine lakes/tarns driven by
+`HydrologyField` (Forward+ unshaded energy-conserving Fresnel, Beer–Lambert
+absorption, stream-space refraction and caustics, SSR, selective Froude
+whitewater foam, and zero-double-fog aerial perspective), recessed water seeps,
+stochastic-tiled forest-floor duff/meadow turf, and crustose-lichen granite
+shaders, layered with async LLM near/mid look-cone stand, clearing, and landmark
+authoring and close-up feature inspection (`LlmWorldAuthor.cs`, falling back
+cleanly to deterministic procedural chunks when offline). The survivor moves
+with WASD and mouse/trackpad look under an over-the-shoulder behind-the-back
+camera, while the HUD, 41-stat inspector, weather overlay, `F9` screenshot and
+feedback-note capture (`notes/feedback.md`), field-recorded audio (with exact
+`FindNearestStream` stream proximity), and session recorder read live
+`WorldReadout` frames from `src/MikeSurvival.WalkSim`.
+`tools/visual_qa_workflow.py` captures six fixed Forward+ biome renders and
+compares them against the Colorado reference photo library under
+`references/colorado/`, and `--live-bridge` opens a localhost dev bridge
+(`LiveDevBridge.cs`) for live teleporting, viewport capture, shader hot-reload,
+runtime asset/texture swapping, `PlacementTuning` adjustments, and prop
+staging. `shell-design.md`.
 
 ## Order of work
 
@@ -182,17 +204,23 @@ In place:
   (`HydrationState`, `Drink`), and cardiovascular readouts (`CardioState`:
   bi-exponential heart rate recovery, thermal and dehydration drift,
   biphasic breathing rate, tunnel vision, and `VitalStatus`).
-- The world and its activities (including thermal wake-interrupts and vital
-  event logging), the harness (including the `vitals` and `short` scenarios), the agent
-  run, the judged suite (`DiariesJudgeTests`, `VitalsJudgeTests`,
-  `ShortTimescaleJudgeTests`, `AgentRunJudgeTests`), the physics-invariant test
-  suite (`PhysicsInvariantsTests`), and the Godot dev walk playground with live vitals,
-  drink, clothing, weather controls, hover-over stat explanations, the
-  toggleable 41-stat All-Stats Inspector (`Tab`/`I`), and real field-recorded
-  audio with biomechanical footstep cadence (`AudioController.cs`).
-- Typed quantities by physical dimension (`MassKg`, `VolumeL`, `TempC`,
-  `PowerW`, `EnergyKcal`, `ConcentrationMmolL`, `RateBpm`, `WorldHours`,
-  `WorldSeconds`, `Fraction`).
+- The 1D `Route`/`World` and unbounded 3D `TerrainField`/`WorldChunkStore`/`TerrainWorld`
+  with activities (including thermal wake-interrupts and vital event logging),
+  the harness (including the `vitals` and `short` scenarios), the agent run, the
+  judged suite (`DiariesJudgeTests`, `VitalsJudgeTests`, `ShortTimescaleJudgeTests`,
+  `AgentRunJudgeTests`), the physics-invariant test suite (`PhysicsInvariantsTests`),
+  and the Godot 3D streaming terrain shell with floating-origin chunks, parametric
+  3D wilderness features, async LLM zone/inspection authoring, behind-the-back
+  over-the-shoulder camera, WASD + trackpad/mouse look, live vitals, drink,
+  clothing, weather controls, hover-over stat explanations, the toggleable
+  41-stat All-Stats Inspector (`Tab`/`I`), and real field-recorded audio with
+  biomechanical footstep cadence (`AudioController.cs`).
+- Typed quantities by physical dimension across the entire model (`MassKg`,
+  `MassG`, `MassRateGPerMin`, `VolumeL`, `VolumeRateLPerHour`, `SoluteMmol`,
+  `TempC`, `ThermalInsulationClo`, `PowerW`, `EnergyKcal`, `ConcentrationMmolL`,
+  `RateBpm`, `DischargeM3PerSec`, `ChannelSlope`, `ManningRoughness`,
+  `FroudeNumber`, `WorldHours`, `WorldSeconds`, `Fraction`), with zero
+  `.ToDisplayDouble()` readouts inside `src/MikeSurvival.Model`.
 
 Next:
 - Additional body and survival systems chosen and verified one pass at a time

@@ -201,12 +201,13 @@ public sealed class Body
     {
         if (_state.FoodOnBoardKcal > EnergyKcal.Kcal(Fraction.Of(50.0))) return null;
 
-        double FastHours = _state.Nutrition.HoursSinceMeal.Hours().ToDisplayDouble();
-        double StorePct = _state.GlycogenStorePct.Percent().ToDisplayDouble();
-        double LiverPct = _state.Nutrition.LiverGlycogenPct.ToDisplayDouble();
+        WorldHours FastHours = _state.Nutrition.HoursSinceMeal;
+        GlycogenPct StorePct = _state.GlycogenStorePct;
+        Fraction LiverPct = _state.Nutrition.LiverGlycogenPct;
 
         // Severe starvation/depletion still reads even under acute stress.
-        if (StorePct <= 25.0 || (LiverPct <= 10.0 && FastHours >= 24.0))
+        if (StorePct <= GlycogenPct.Pct(25.0)
+            || (LiverPct <= Fraction.Of(10.0) && FastHours >= WorldHours.Hours(24.0)))
             return "very hungry — weak and hollow";
 
         // Acute thermal or peak cardiovascular stress suppresses mild/moderate hunger.
@@ -216,9 +217,9 @@ public sealed class Body
             || _state.Cardio.HeartRateBpm >= RateBpm.Bpm(155.0))
             return null;
 
-        if (LiverPct <= 10.0 && FastHours >= 12.0)
+        if (LiverPct <= Fraction.Of(10.0) && FastHours >= WorldHours.Hours(12.0))
             return "gnawing hunger";
-        if (FastHours >= 6.0 || StorePct <= 45.0)
+        if (FastHours >= WorldHours.Hours(6.0) || StorePct <= GlycogenPct.Pct(45.0))
             return "hungry";
         return null;
     }
@@ -500,15 +501,12 @@ public sealed class Body
         // TEF and exogenous carbs are exact for the tick.
         StomachAbsorption Absorbed = _state.Nutrition.AbsorbStomach(
             EffortWatts, _state.EffectiveVo2maxWatts, ElapsedWorldHours);
-        double ElapsedHoursD = ElapsedWorldHours.Hours().ToDisplayDouble();
-        double AbsorbedTotalKcal = Absorbed.CarbKcal.Kcal().ToDisplayDouble()
-            + Absorbed.FatKcal.Kcal().ToDisplayDouble()
-            + Absorbed.ProteinKcal.Kcal().ToDisplayDouble();
-        PowerW TefEstimateWatts = ElapsedHoursD > 0.0
-            ? PowerW.W(Fraction.Of(AbsorbedTotalKcal
-                * NutritionStore.ThermicEffectFrac.ToDisplayDouble()
-                * NutritionStore.JoulesPerKcal.ToDisplayDouble()
-                / (ElapsedHoursD * 3600.0)))
+        EnergyKcal AbsorbedTotalKcal = Absorbed.CarbKcal + Absorbed.FatKcal + Absorbed.ProteinKcal;
+        PowerW TefEstimateWatts = ElapsedWorldHours > WorldHours.Zero
+            ? PowerW.W(AbsorbedTotalKcal.Kcal()
+                * NutritionStore.ThermicEffectFrac
+                * NutritionStore.JoulesPerKcal
+                / ElapsedWorldHours.ToWorldSeconds().Seconds())
             : PowerW.Zero;
 
         // Run thermoregulation BEFORE glycogen/nutrition billing so every subsystem
@@ -539,8 +537,8 @@ public sealed class Body
             ElapsedWorldHours);
 
         PowerW ActualShiveringWatts = ThermalResult.ShiveringWatts;
-        Fraction ExogenousCarbG = Fraction.Of(
-            Absorbed.CarbKcal.Kcal().ToDisplayDouble() / Energy.ChoKcalPerG);
+        MassG ExogenousCarbG = MassG.FromArithmetic(
+            Absorbed.CarbKcal.Kcal() / Fraction.Of(Energy.ChoKcalPerG));
 
         // Combined metabolic burn (activity + substep-averaged shivering), split at
         // stomach emptying EmptyH so exogenous CHO is never smeared past gut emptying.
@@ -551,29 +549,30 @@ public sealed class Body
             ? PowerW.W((EffortWatts.W() - BasalNowWatts.W()).Max(Fraction.Zero))
             : EffortWatts;
         PowerW ActiveBurnWatts = ActiveExerciseWatts + ActualShiveringWatts;
-        Fraction RawPlasmaFeedG = Fraction.Zero;
-        Fraction RawPlasmaPostG = Fraction.Zero;
-        Fraction ExoForPlasmaFeedG = Fraction.Zero;
-        Fraction ExogenousCarbUsedG = Fraction.Zero;
-        Fraction FeedBurnMuscleKcal = Fraction.Zero;
-        Fraction PostBurnMuscleKcal = Fraction.Zero;
-        if (ActiveBurnWatts > PowerW.Zero && ElapsedHoursD > 0.0)
+        MassG RawPlasmaFeedG = MassG.Zero;
+        MassG RawPlasmaPostG = MassG.Zero;
+        MassG ExoForPlasmaFeedG = MassG.Zero;
+        MassG ExogenousCarbUsedG = MassG.Zero;
+        EnergyKcal FeedBurnMuscleKcal = EnergyKcal.Zero;
+        EnergyKcal PostBurnMuscleKcal = EnergyKcal.Zero;
+        if (ActiveBurnWatts > PowerW.Zero && ElapsedWorldHours > WorldHours.Zero)
         {
-            double EmptyH = System.Math.Clamp(Absorbed.AbsorbedDurationHours.Hours().ToDisplayDouble(), 0.0, ElapsedHoursD);
-            double PostH = ElapsedHoursD - EmptyH;
-            if (EmptyH > 1e-9)
+            WorldHours EmptyH = WorldHours.Hours(
+                Absorbed.AbsorbedDurationHours.Hours().LimitTo(Fraction.Zero, ElapsedWorldHours.Hours()));
+            WorldHours PostH = WorldHours.Hours((ElapsedWorldHours.Hours() - EmptyH.Hours()).Max(Fraction.Zero));
+            if (EmptyH > WorldHours.Zero)
             {
-                var FeedBurn = _state.Glycogen.Burn(ActiveBurnWatts, _state.EffectiveVo2maxWatts,
-                    WorldHours.Hours(Fraction.Of(EmptyH)), ExogenousCarbG);
+                GlycogenBurnResult FeedBurn = _state.Glycogen.Burn(ActiveBurnWatts,
+                    _state.EffectiveVo2maxWatts, EmptyH, ExogenousCarbG);
                 RawPlasmaFeedG = FeedBurn.RawPlasmaDemandG;
                 ExoForPlasmaFeedG = FeedBurn.ExoForPlasmaG;
                 ExogenousCarbUsedG = FeedBurn.ExogenousCarbUsedG;
                 FeedBurnMuscleKcal = FeedBurn.MuscleBurnedKcal;
             }
-            if (PostH > 1e-9)
+            if (PostH > WorldHours.Zero)
             {
-                var PostBurn = _state.Glycogen.Burn(ActiveBurnWatts, _state.EffectiveVo2maxWatts,
-                    WorldHours.Hours(Fraction.Of(PostH)), Fraction.Zero);
+                GlycogenBurnResult PostBurn = _state.Glycogen.Burn(ActiveBurnWatts,
+                    _state.EffectiveVo2maxWatts, PostH, MassG.Zero);
                 RawPlasmaPostG = PostBurn.RawPlasmaDemandG;
                 PostBurnMuscleKcal = PostBurn.MuscleBurnedKcal;
             }
@@ -662,15 +661,14 @@ public sealed class Body
     private static Fraction SignedExternalMechanicalWatts(MassKg TotalMassKg, SpeedMps SpeedMps,
         GradePct GradePct, SpeedMps VerticalMps)
     {
-        double m = TotalMassKg.Kg().ToDisplayDouble();
-        double vVert = VerticalMps.Mps().ToDisplayDouble();
-        if (vVert <= 0.0 && SpeedMps > SpeedMps.Zero)
+        Fraction vVert = VerticalMps.Mps();
+        if (vVert <= Fraction.Zero && SpeedMps > SpeedMps.Zero)
         {
-            double gFrac = GradePct.Fraction().ToDisplayDouble();
-            double sinTheta = gFrac / System.Math.Sqrt(1.0 + gFrac * gFrac);
-            vVert = SpeedMps.Mps().ToDisplayDouble() * sinTheta;
+            Fraction gFrac = GradePct.Fraction();
+            Fraction sinTheta = gFrac / (Fraction.One + gFrac * gFrac).Sqrt();
+            vVert = SpeedMps.Mps() * sinTheta;
         }
-        return Fraction.Of(m * 9.80665 * vVert);
+        return TotalMassKg.Kg() * Fraction.Of(9.80665) * vVert;
     }
 
     private (SpeedMps CreditedSpeedMps, SpeedMps CreditedVerticalMps, PowerW EffortWatts,
@@ -720,8 +718,7 @@ public sealed class Body
                     SpeedMps.Mps(Fraction.Of(6.0)));
 
         CriticalPowerNowWatts = _state.CriticalPowerWatts(Phase);
-        double TotalHours = ElapsedWorldHours.Hours().ToDisplayDouble();
-        if (TotalHours <= 0.0 || Inputs.Combat)
+        if (ElapsedWorldHours <= WorldHours.Zero || Inputs.Combat)
         {
             var (SingleSpeed, SingleVert, SingleEffort, SingleGroups) = ResolveMovementPhase(
                 Inputs, TerrainFrac, MaxSpeedMps, Phase, OnLadder, OnHandCarry, ActClassUsed);
@@ -733,30 +730,30 @@ public sealed class Body
                 DrainedBy[(int)Group.Kind] = true;
             }
             if (SingleSpeed > MovingEpsilonMps && !OnLadder && !Inputs.Combat)
-                _state.WalkedHoursSinceSleep = WorldHours.Hours(
-                    _state.WalkedHoursSinceSleep.Hours() + ElapsedWorldHours.Hours());
+                _state.WalkedHoursSinceSleep += ElapsedWorldHours;
             return (SingleSpeed, SingleVert, SingleEffort, CriticalPowerNowWatts, DrainedBy, SingleGroups, false);
         }
 
         // Split the movement step at any mid-tick W' exhaustion instant so direct
         // Body.Perform calls conserve W', refill non-draining groups cleanly in
         // post-exhaustion phases, and match 1 s vs 600 s ticks.
-        double RemHours = TotalHours;
-        double WeightedSpeed = 0.0;
-        double WeightedVert = 0.0;
-        double WeightedEffort = 0.0;
-        double WalkedSubHours = 0.0;
-        double[] WeightedGroupW = new double[3];
-        double[] WeightedSurplusW = new double[3];
+        Fraction TotalHours = ElapsedWorldHours.Hours();
+        WorldHours RemHours = ElapsedWorldHours;
+        Fraction WeightedSpeed = Fraction.Zero;
+        Fraction WeightedVert = Fraction.Zero;
+        Fraction WeightedEffort = Fraction.Zero;
+        WorldHours WalkedSubHours = WorldHours.Zero;
+        Fraction[] WeightedGroupW = new Fraction[3];
+        Fraction[] WeightedSurplusW = new Fraction[3];
         int PhasesExecuted = 0;
 
-        for (int PhaseIdx = 0; PhaseIdx < 8 && RemHours > 1e-12; PhaseIdx++)
+        for (int PhaseIdx = 0; PhaseIdx < 8 && RemHours > WorldHours.Zero; PhaseIdx++)
         {
             PhasesExecuted++;
             var (PhaseSpeed, PhaseVert, PhaseEffort, PhaseGroups) = ResolveMovementPhase(
                 Inputs, TerrainFrac, MaxSpeedMps, Phase, OnLadder, OnHandCarry, ActClassUsed);
 
-            double DtH = RemHours;
+            WorldHours SubHours = RemHours;
             bool SplitForExhaustion = false;
             if (PhaseIdx < 7)
             {
@@ -765,21 +762,21 @@ public sealed class Body
                     if (Group.Exhausted) continue;
                     PowerW SurplusW = PhaseGroups[(int)Group.Kind] - _state.GroupLimitWattsNow(Group.Kind, Phase);
                     if (SurplusW <= PowerW.Zero) continue;
-                    double RatePctPerH = Group.ReserveDrainPerHour(SurplusW).PerHour().ToDisplayDouble();
-                    double GapPct = (Group.ReservePct.Percent() - Energy.ExhaustionEntryPct.Percent()).ToDisplayDouble();
-                    if (RatePctPerH > 1e-12 && GapPct > 0.0)
+                    PctPerHour RatePctPerH = Group.ReserveDrainPerHour(SurplusW);
+                    ReserveTankPct Gap = Group.ReservePct - Energy.ExhaustionEntryPct;
+                    if (RatePctPerH > PctPerHour.Zero && Gap > ReserveTankPct.Zero)
                     {
-                        double ExhH = GapPct / RatePctPerH;
-                        if (ExhH < DtH)
+                        WorldHours ExhH = Gap / RatePctPerH;
+                        if (ExhH < SubHours)
                         {
-                            DtH = ExhH;
+                            SubHours = ExhH;
                             SplitForExhaustion = true;
                         }
                     }
                 }
             }
 
-            WorldHours SubHours = WorldHours.Hours(Fraction.Of(DtH));
+            Fraction DtH = SubHours.Hours();
             bool[] PhaseDrained = new bool[3];
             foreach (MuscleGroup Group in _state.Groups)
             {
@@ -788,42 +785,41 @@ public sealed class Body
                 Group.ApplyReserveDrain(SurplusW, SubHours);
                 // Prevent 1-ULP IEEE-754 undershoot from stalling exhaustion across extra iterations.
                 if (SplitForExhaustion && !Group.Exhausted
-                    && (Group.ReservePct.Percent() - Energy.ExhaustionEntryPct.Percent()).ToDisplayDouble() <= 1e-7)
+                    && (Group.ReservePct.Percent() - Energy.ExhaustionEntryPct.Percent()) <= Fraction.Of(1e-7))
                     Group.ReservePct = Energy.ExhaustionEntryPct;
                 DrainedBy[(int)Group.Kind] = true;
                 PhaseDrained[(int)Group.Kind] = true;
-                WeightedSurplusW[(int)Group.Kind] += SurplusW.W().ToDisplayDouble() * DtH;
+                WeightedSurplusW[(int)Group.Kind] += SurplusW.W() * DtH;
             }
             // Refill non-draining groups within each sub-phase so secondary groups (e.g., Back)
             // recover properly after primary exhaustion instead of staying locked for the tick.
             StepReserveRefill(Inputs.Sleeping, PhaseDrained, PhaseGroups, Phase, SubHours);
 
             if (PhaseSpeed > MovingEpsilonMps && !OnLadder)
-                WalkedSubHours += DtH;
-            WeightedSpeed += PhaseSpeed.Mps().ToDisplayDouble() * DtH;
-            WeightedVert += PhaseVert.Mps().ToDisplayDouble() * DtH;
-            WeightedEffort += PhaseEffort.W().ToDisplayDouble() * DtH;
+                WalkedSubHours += SubHours;
+            WeightedSpeed += PhaseSpeed.Mps() * DtH;
+            WeightedVert += PhaseVert.Mps() * DtH;
+            WeightedEffort += PhaseEffort.W() * DtH;
             for (int g = 0; g < 3; g++)
-                WeightedGroupW[g] += PhaseGroups[g].W().ToDisplayDouble() * DtH;
-            RemHours -= DtH;
+                WeightedGroupW[g] += PhaseGroups[g].W() * DtH;
+            RemHours = WorldHours.Hours((RemHours.Hours() - DtH).Max(Fraction.Zero));
         }
 
         foreach (MuscleGroup Group in _state.Groups)
-            Group.WriteAboveLimitDrainWatts(PowerW.W(Fraction.Of(WeightedSurplusW[(int)Group.Kind] / TotalHours)));
+            Group.WriteAboveLimitDrainWatts(PowerW.W(WeightedSurplusW[(int)Group.Kind] / TotalHours));
 
-        CreditedSpeedMps = SpeedMps.Mps(Fraction.Of(WeightedSpeed / TotalHours));
-        CreditedVerticalMps = SpeedMps.Mps(Fraction.Of(WeightedVert / TotalHours));
-        EffortWatts = PowerW.W(Fraction.Of(WeightedEffort / TotalHours));
+        CreditedSpeedMps = SpeedMps.Mps(WeightedSpeed / TotalHours);
+        CreditedVerticalMps = SpeedMps.Mps(WeightedVert / TotalHours);
+        EffortWatts = PowerW.W(WeightedEffort / TotalHours);
         PowerW[] WattsPerGroup =
         {
-            PowerW.W(Fraction.Of(WeightedGroupW[0] / TotalHours)),
-            PowerW.W(Fraction.Of(WeightedGroupW[1] / TotalHours)),
-            PowerW.W(Fraction.Of(WeightedGroupW[2] / TotalHours)),
+            PowerW.W(WeightedGroupW[0] / TotalHours),
+            PowerW.W(WeightedGroupW[1] / TotalHours),
+            PowerW.W(WeightedGroupW[2] / TotalHours),
         };
 
-        if (WalkedSubHours > 0.0 && !OnLadder && !Inputs.Combat)
-            _state.WalkedHoursSinceSleep = WorldHours.Hours(
-                _state.WalkedHoursSinceSleep.Hours() + Fraction.Of(WalkedSubHours));
+        if (WalkedSubHours > WorldHours.Zero && !OnLadder && !Inputs.Combat)
+            _state.WalkedHoursSinceSleep += WalkedSubHours;
 
         return (CreditedSpeedMps, CreditedVerticalMps, EffortWatts, CriticalPowerNowWatts,
             DrainedBy, WattsPerGroup, PhasesExecuted > 0);
@@ -908,18 +904,18 @@ public sealed class Body
         // Smooth aerobic fuel-ceiling ramp across 35% -> 20% muscle glycogen and smoothly
         // across 40% -> 25% muscle glycogen when liver is depleted (10 g -> 5 g), eliminating
         // any step cliff at 30% or 20%.
-        double GlycPctD = _state.GlycogenStorePct.Percent().ToDisplayDouble();
-        double LiverG = _state.Nutrition.LiverGlycogenG.ToDisplayDouble();
-        double MuscleFuelT = System.Math.Clamp((GlycPctD - 20.0) / 15.0, 0.0, 1.0);
-        double LiverWeight = System.Math.Clamp((40.0 - GlycPctD) / 15.0, 0.0, 1.0);
-        double RawLiverT = System.Math.Clamp((LiverG - 5.0) / 5.0, 0.0, 1.0);
-        double LiverFuelT = 1.0 - LiverWeight * (1.0 - RawLiverT);
-        double FuelT = System.Math.Min(MuscleFuelT, LiverFuelT);
+        Fraction GlycPct = _state.GlycogenStorePct.Percent();
+        Fraction LiverG = _state.Nutrition.LiverGlycogenMassG.Grams();
+        Fraction MuscleFuelT = ((GlycPct - Fraction.Of(20.0)) / Fraction.Of(15.0)).Limit01();
+        Fraction LiverWeight = ((Fraction.Of(40.0) - GlycPct) / Fraction.Of(15.0)).Limit01();
+        Fraction RawLiverT = ((LiverG - Fraction.Of(5.0)) / Fraction.Of(5.0)).Limit01();
+        Fraction LiverFuelT = Fraction.One - LiverWeight * (Fraction.One - RawLiverT);
+        Fraction FuelT = MuscleFuelT.Min(LiverFuelT);
         PowerW PeakBurstW = _state.EffectiveVo2maxWatts * Fraction.Of(1.65);
-        PowerW FuelCapW = FuelT < 1.0
-            ? _state.EffectiveVo2maxWatts * Fraction.Of(0.42 + (1.65 - 0.42) * FuelT)
+        PowerW FuelCapW = FuelT < Fraction.One
+            ? _state.EffectiveVo2maxWatts * (Fraction.Of(0.42) + Fraction.Of(1.65 - 0.42) * FuelT)
             : PeakBurstW;
-        PowerW WholeBodyCapW = FuelCapW < PeakBurstW ? FuelCapW : PeakBurstW;
+        PowerW WholeBodyCapW = PowerW.Min(FuelCapW, PeakBurstW);
 
         if (!OnLadder && PaceMps > MovingEpsilonMps)
         {
@@ -953,10 +949,10 @@ public sealed class Body
                 // a 0.2 kg item does not abruptly clamp running speed to 2.07 m/s.
                 SpeedMps RawCarryMps = _state.CarryPaceCapMps(Inputs.LoadKg,
                     Inputs.GradePct, TerrainFrac, Phase, Inputs.HandCarryKg);
-                double CarryBlend = System.Math.Clamp(Inputs.HandCarryKg.Kg().ToDisplayDouble() / 3.0, 0.0, 1.0);
-                SpeedMps CarryMps = SpeedMps.Mps(Fraction.Of(
-                    MaxSpeedMps.Mps().ToDisplayDouble() * (1.0 - CarryBlend)
-                    + RawCarryMps.Mps().ToDisplayDouble() * CarryBlend));
+                Fraction CarryBlend = (Inputs.HandCarryKg.Kg() / Fraction.Of(3.0)).Limit01();
+                SpeedMps CarryMps = SpeedMps.Mps(
+                    MaxSpeedMps.Mps() * (Fraction.One - CarryBlend)
+                    + RawCarryMps.Mps() * CarryBlend);
                 if (PaceMps > CarryMps) PaceMps = CarryMps;
             }
         }
@@ -970,11 +966,12 @@ public sealed class Body
                     Group.Kind, _state.GroupLimitWattsNow(Group.Kind, Phase), ActClass.Locomotion);
                 if (GroupWholeW < LadderLimitW) LadderLimitW = GroupWholeW;
             }
-            double StandW = 1.5 * _state.BodyMassKg.Kg().ToDisplayDouble();
-            double TotalKg = (_state.BodyMassKg + Inputs.LoadKg).Kg().ToDisplayDouble();
-            double AvailClimbW = System.Math.Max(0.0, LadderLimitW.W().ToDisplayDouble() - StandW);
-            double MaxVertMps = (AvailClimbW * 0.22) / System.Math.Max(1.0, TotalKg * 9.80665);
-            SpeedMps LadderCapMps = SpeedMps.Mps(Fraction.Of(MaxVertMps));
+            PowerW StandW = PowerW.W(Fraction.Of(1.5) * _state.BodyMassKg.Kg());
+            MassKg TotalKg = _state.BodyMassKg + Inputs.LoadKg;
+            PowerW AvailClimbW = PowerW.Max(PowerW.Zero, LadderLimitW - StandW);
+            Fraction MaxVertMps = (AvailClimbW.W() * Fraction.Of(0.22))
+                / (TotalKg.Kg() * Fraction.Of(9.80665)).Max(Fraction.One);
+            SpeedMps LadderCapMps = SpeedMps.Mps(MaxVertMps);
             if (PaceVerticalMps > LadderCapMps) PaceVerticalMps = LadderCapMps;
         }
 
@@ -1010,23 +1007,22 @@ public sealed class Body
     private void StepMuscleDamage(SimInputs Inputs, SpeedMps PaceMps,
         WorldHours ElapsedWorldHours, bool ActiveMovement)
     {
-        double Hours = ElapsedWorldHours.Hours().ToDisplayDouble();
-        if (Hours <= 0.0) return;
-        double TauH = Energy.EimdTauHours.Hours().ToDisplayDouble();
-        double Decay = 1.0 / TauH;
-        double Cur = _state.EimdPct.Percent().ToDisplayDouble();
-        double R0 = 0.0;
+        if (ElapsedWorldHours <= WorldHours.Zero) return;
+        Fraction Decay = Fraction.One / Energy.EimdTauHours.Hours();
+        Fraction Cur = _state.EimdPct.Percent();
+        Fraction R0 = Fraction.Zero;
         if (ActiveMovement && Inputs.GradePct < GradePct.Pct(0.0))
         {
-            double LoadRatio = Inputs.LoadKg.Kg().ToDisplayDouble() / _state.BodyMassKg.Kg().ToDisplayDouble();
-            R0 = Energy.EccRateFrac * (1.0 + 0.5 * LoadRatio)
-                * PaceMps.Mps().ToDisplayDouble()
-                * System.Math.Abs(Inputs.GradePct.Percent().ToDisplayDouble());
+            Fraction LoadRatio = Inputs.LoadKg / _state.BodyMassKg;
+            R0 = Fraction.Of(Energy.EccRateFrac) * (Fraction.One + Fraction.Of(0.5) * LoadRatio)
+                * PaceMps.Mps()
+                * Inputs.GradePct.Abs().Percent();
         }
         // Exact analytical solution for dE/dt = R0*(1 - E/200) - Decay*E = R0 - (Decay + R0/200)*E.
-        double EffectiveDecay = Decay + R0 / 200.0;
-        double Exp = System.Math.Exp(-EffectiveDecay * Hours);
-        double Next = System.Math.Clamp(Cur * Exp + (R0 / EffectiveDecay) * (1.0 - Exp), 0.0, 100.0);
+        Fraction EffectiveDecay = Decay + R0 / Fraction.Of(200.0);
+        Fraction Exp = (-(EffectiveDecay * ElapsedWorldHours.Hours())).Exp();
+        Fraction Next = (Cur * Exp + (R0 / EffectiveDecay) * (Fraction.One - Exp))
+            .LimitTo(Fraction.Zero, Fraction.Of(100.0));
         _state.EimdPct = EimdPct.Pct(Next);
     }
 
@@ -1034,9 +1030,9 @@ public sealed class Body
         StepDigestionAndRefuel(SimInputs Inputs, StomachAbsorption Absorbed, PowerW ActiveExerciseWatts,
             PowerW EffortWatts, PowerW ActualShiveringWatts, WorldHours ElapsedWorldHours,
             bool AtRest, bool StandingOnlyCarry, bool AmbientFed,
-            RateScaleFraction AmbientFuelScale, PowerW BaseMetabolicWatts, Fraction ExogenousCarbUsedG,
-            Fraction ExoForPlasmaFeedG, Fraction RawPlasmaFeedG, Fraction RawPlasmaPostG,
-            Fraction FeedBurnMuscleKcal, Fraction PostBurnMuscleKcal)
+            RateScaleFraction AmbientFuelScale, PowerW BaseMetabolicWatts, MassG ExogenousCarbUsedG,
+            MassG ExoForPlasmaFeedG, MassG RawPlasmaFeedG, MassG RawPlasmaPostG,
+            EnergyKcal FeedBurnMuscleKcal, EnergyKcal PostBurnMuscleKcal)
     {
         if (Inputs.Sleeping)
         {
@@ -1050,7 +1046,7 @@ public sealed class Body
         EnergyKcal FeedRefillKcal = EnergyKcal.Zero;
         EnergyKcal PostRefillKcal = EnergyKcal.Zero;
         EnergyKcal CarbFundedMuscleRefillKcal = EnergyKcal.Zero;
-        Fraction MuscleProtGngUsedG = Fraction.Zero;
+        MassG MuscleProtGngUsedG = MassG.Zero;
         bool CanRefuelMuscle = (Inputs.Sleeping || AtRest)
             && ActualShiveringWatts < PowerW.W(Fraction.Of(30.0));
 
@@ -1061,10 +1057,12 @@ public sealed class Body
                 GlycogenPct BeforeRefuel = _state.GlycogenStorePct;
                 _state.Glycogen.Refuel(Inputs.Sleeping, AtRest,
                     AmbientFuelScale, ElapsedWorldHours);
-                double GainPct = System.Math.Max(0.0,
-                    (_state.GlycogenStorePct.Percent() - BeforeRefuel.Percent()).ToDisplayDouble());
-                CarbFundedMuscleRefillKcal = EnergyKcal.Kcal(Fraction.Of(
-                    GainPct / 100.0 * Energy.GlycogenStoreG * Energy.ChoKcalPerG));
+                Fraction GainPct = (_state.GlycogenStorePct.Percent() - BeforeRefuel.Percent())
+                    .Max(Fraction.Zero);
+                CarbFundedMuscleRefillKcal = EnergyKcal.Kcal(
+                    GainPct / Fraction.Of(100.0)
+                    * Fraction.Of(Energy.GlycogenStoreG)
+                    * Fraction.Of(Energy.ChoKcalPerG));
                 FeedRefillKcal = CarbFundedMuscleRefillKcal;
             }
         }
@@ -1073,12 +1071,12 @@ public sealed class Body
             // Real-food mode: dietary CHO refuels muscle glycogen over AbsorbedDurationHours,
             // dietary protein GNG restores up to 75%, and fasted Cori/GNG (~0.7%/h up to 35%;
             // Casey 2000) prevents permanent bonk lockout (step-size invariant, zero trace cliff).
-            double RemAbsCarbKcal = System.Math.Max(0.0,
-                Absorbed.CarbKcal.Kcal().ToDisplayDouble()
-                - ExogenousCarbUsedG.ToDisplayDouble() * Energy.ChoKcalPerG);
+            EnergyKcal RemAbsCarbKcal = EnergyKcal.Kcal(
+                (Absorbed.CarbKcal.Kcal() - ExogenousCarbUsedG.Grams() * Fraction.Of(Energy.ChoKcalPerG))
+                    .Max(Fraction.Zero));
             var (FeedK, PostK, CarbFundedKcal, ProtGngG) = _state.Glycogen.RefuelFromAvailableCarbs(
                 Inputs.Sleeping, AtRest,
-                EnergyKcal.Kcal(Fraction.Of(RemAbsCarbKcal)),
+                RemAbsCarbKcal,
                 FastedCoriAllowed: true,
                 Absorbed.AbsorbedDurationHours,
                 ElapsedWorldHours,
@@ -1089,8 +1087,8 @@ public sealed class Body
             MuscleProtGngUsedG = ProtGngG;
         }
 
-        EnergyKcal FeedMuscleNetKcal = EnergyKcal.Kcal(FeedRefillKcal.Kcal() - FeedBurnMuscleKcal);
-        EnergyKcal PostMuscleNetKcal = EnergyKcal.Kcal(PostRefillKcal.Kcal() - PostBurnMuscleKcal);
+        EnergyKcal FeedMuscleNetKcal = FeedRefillKcal - FeedBurnMuscleKcal;
+        EnergyKcal PostMuscleNetKcal = PostRefillKcal - PostBurnMuscleKcal;
 
         // Only moderate-to-hard exertion (> 35% VO2max) blocks net hepatic glycogen synthesis;
         // light walking (<= 35% VO2max) caps hepatic synthesis at 4.0 g/h vs 10.0 g/h at rest.
@@ -1120,18 +1118,16 @@ public sealed class Body
 
         // Continuous energy availability for structural slow-pool (42 h) repair:
         // never drops to 0.0 just because the stomach emptied overnight (floored at 0.35).
-        double AbsTot = Absorbed.CarbKcal.Kcal().ToDisplayDouble()
-            + Absorbed.ProteinKcal.Kcal().ToDisplayDouble()
-            + Absorbed.FatKcal.Kcal().ToDisplayDouble();
-        double SlowGate = AmbientFed
-            ? 0.35 + 0.65 * AmbientFuelScale.Fraction().ToDisplayDouble()
-            : (AbsTot > 0.0 || _state.Nutrition.FoodOnBoardKcal > EnergyKcal.Zero)
-                ? 1.0
-                : System.Math.Clamp(
-                    0.35 + 0.50 * (_state.GlycogenStorePct.Percent().ToDisplayDouble() / 100.0)
-                        + 0.15 * (_state.Nutrition.LiverGlycogenPct.ToDisplayDouble() / 100.0),
-                    0.35, 1.0);
-        return (RateScaleFraction.Fraction(Fraction.Of(SlowGate)), NutritionResult);
+        EnergyKcal AbsTot = Absorbed.CarbKcal + Absorbed.ProteinKcal + Absorbed.FatKcal;
+        Fraction SlowGate = AmbientFed
+            ? Fraction.Of(0.35) + Fraction.Of(0.65) * AmbientFuelScale.Fraction()
+            : (AbsTot > EnergyKcal.Zero || _state.Nutrition.FoodOnBoardKcal > EnergyKcal.Zero)
+                ? Fraction.One
+                : (Fraction.Of(0.35)
+                    + Fraction.Of(0.50) * _state.GlycogenStorePct.Fraction()
+                    + Fraction.Of(0.15) * (_state.Nutrition.LiverGlycogenPct / Fraction.Of(100.0)))
+                    .LimitTo(Fraction.Of(0.35), Fraction.One);
+        return (RateScaleFraction.Fraction(SlowGate), NutritionResult);
     }
 
     private void StepStrength(SimInputs Inputs, PowerW EffortWatts,
@@ -1151,9 +1147,9 @@ public sealed class Body
         };
         // Smooth transition between standing isometric hold (0 m/s) and walking carry (>= 0.20 m/s)
         // using ACTUAL credited speed — eliminating sharp cliffs and phantom leg drain when capped.
-        double CarryMoveBlend = OnHandCarry
-            ? System.Math.Clamp(CreditedSpeedMps.Mps().ToDisplayDouble() / 0.20, 0.0, 1.0)
-            : 1.0;
+        Fraction CarryMoveBlend = OnHandCarry
+            ? (CreditedSpeedMps.Mps() / Fraction.Of(0.20)).Limit01()
+            : Fraction.One;
 
         foreach (GroupKind Group in BodyState.AllGroups)
         {
@@ -1163,17 +1159,18 @@ public sealed class Body
             {
                 if (Group == GroupKind.Legs)
                 {
-                    GroupDemandPct = DemandPct.Pct(CarryPerGroup.Legs.Percent() * Fraction.Of(CarryMoveBlend));
+                    GroupDemandPct = DemandPct.Pct(CarryPerGroup.Legs.Percent() * CarryMoveBlend);
                 }
                 else if (Group == GroupKind.Arms)
                 {
-                    double IsoArm = Demand.Of(ActKind.OneHandCarry, GroupKind.Arms, Inputs.GradePct, Inputs.HandCarryKg)
-                        .Percent().ToDisplayDouble();
-                    double MoveArm = CarryPerGroup.Arms > DemandPct.Zero
-                        ? CarryPerGroup.Arms.Percent().ToDisplayDouble()
-                        : IsoArm * Energy.GaitCycleFrac;
-                    GroupDemandPct = DemandPct.Pct(IsoArm * (1.0 - CarryMoveBlend) + MoveArm * CarryMoveBlend);
-                    IsometricFrac = Fraction.Of(1.0 - CarryMoveBlend);
+                    Fraction IsoArm = Demand.Of(ActKind.OneHandCarry, GroupKind.Arms, Inputs.GradePct, Inputs.HandCarryKg)
+                        .Percent();
+                    Fraction MoveArm = CarryPerGroup.Arms > DemandPct.Zero
+                        ? CarryPerGroup.Arms.Percent()
+                        : IsoArm * Fraction.Of(Energy.GaitCycleFrac);
+                    GroupDemandPct = DemandPct.Pct(
+                        IsoArm * (Fraction.One - CarryMoveBlend) + MoveArm * CarryMoveBlend);
+                    IsometricFrac = Fraction.One - CarryMoveBlend;
                 }
                 else
                 {
@@ -1250,12 +1247,12 @@ public sealed class Body
         foreach (MuscleGroup Group in _state.Groups)
         {
             ReserveTankPct CeilingNowPct = _state.CeilingPct(Group.Kind);
-            double LineW = System.Math.Max(1.0, _state.GroupLimitWattsNow(Group.Kind, Phase).W().ToDisplayDouble());
-            double UsedW = WattsPerGroup[(int)Group.Kind].W().ToDisplayDouble();
+            PowerW LineW = PowerW.Max(PowerW.W(Fraction.One), _state.GroupLimitWattsNow(Group.Kind, Phase));
+            PowerW UsedW = WattsPerGroup[(int)Group.Kind];
             // Sub-CP recovery margin (Skiba 2012) with 1e-6 deadband at CP so finite-precision
             // pace bisection never nudges ReservePct above 2.0000000005% to cause bang-bang chatter.
-            double RawMargin = (LineW - UsedW) / LineW;
-            Fraction Margin = Fraction.Of(RawMargin <= 1e-6 ? 0.0 : System.Math.Clamp(RawMargin, 0.0, 1.0));
+            Fraction RawMargin = (LineW - UsedW) / LineW;
+            Fraction Margin = RawMargin <= Fraction.Of(1e-6) ? Fraction.Zero : RawMargin.Limit01();
             Group.StepReserve(CeilingNowPct, Sleeping,
                 DrainedBy[(int)Group.Kind], Margin, ElapsedWorldHours);
             ReservePerGroupPct[(int)Group.Kind] = Group.ReservePct;
@@ -1277,7 +1274,7 @@ public sealed class Body
             PctPerHour BurnRate = _state.Glycogen.BurnPerHour(EffortWatts, _state.EffectiveVo2maxWatts);
             if (BurnRate > PctPerHour.Zero)
             {
-                GlycogenPct FloorPct = _state.Nutrition.LiverGlycogenG <= Fraction.Of(5.0)
+                GlycogenPct FloorPct = _state.Nutrition.LiverGlycogenMassG <= MassG.G(5.0)
                     ? GlycogenPct.Pct(25.0) : Energy.OutOfFuelFloorPct;
                 GlycogenPct Gap = _state.GlycogenStorePct - FloorPct;
                 if (Gap > GlycogenPct.Zero)

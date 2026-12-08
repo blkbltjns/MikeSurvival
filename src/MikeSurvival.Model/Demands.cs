@@ -106,35 +106,37 @@ internal static class Demand
     {
         if (Act == ActKind.Walk || Act == ActKind.LoadedMarch)
         {
-            double kg = PackKg.HasValue
-                ? System.Math.Max(0.0, PackKg.Value.Kg().ToDisplayDouble())
-                : (Act == ActKind.LoadedMarch ? 25.0 : 0.0);
+            Fraction kg = PackKg.HasValue
+                ? PackKg.Value.Kg().Max(Fraction.Zero)
+                : (Act == ActKind.LoadedMarch ? Fraction.Of(25.0) : Fraction.Zero);
             if (Group == GroupKind.Back)
             {
-                if (kg <= 0.0) return Fraction.Zero;
-                double gradeAbs = System.Math.Abs(GradePct.Percent().ToDisplayDouble());
-                double slopeFactor = 1.0 + 0.015 * gradeAbs;
-                double backPct = PercentFor(DemandKind.LoadedCarriage, GroupKind.Back).Percent().ToDisplayDouble()
-                    * (kg / 25.0) * slopeFactor;
+                if (kg <= Fraction.Zero) return Fraction.Zero;
+                Fraction gradeAbs = GradePct.Abs().Percent();
+                Fraction slopeFactor = Fraction.One + Fraction.Of(0.015) * gradeAbs;
+                Fraction backPct = PercentFor(DemandKind.LoadedCarriage, GroupKind.Back).Percent()
+                    * (kg / Fraction.Of(25.0)) * slopeFactor;
                 // Nonlinear spinal/postural overload above 40 kg so impossible loads refuse around ~75 kg.
-                if (kg > 40.0)
-                    backPct += 55.0 * System.Math.Pow((kg - 40.0) / 35.0, 2.0);
-                return Fraction.Of(backPct);
+                if (kg > Fraction.Of(40.0))
+                    backPct += Fraction.Of(55.0)
+                        * ((kg - Fraction.Of(40.0)) / Fraction.Of(35.0)).Pow(Fraction.Of(2.0));
+                return backPct;
             }
             if (Group == GroupKind.Legs)
             {
-                double levelPct = PercentFor(DemandKind.LevelWalk, GroupKind.Legs).Percent().ToDisplayDouble();
-                double march25Pct = PercentFor(DemandKind.LoadedMarch25Kg, GroupKind.Legs).Percent().ToDisplayDouble();
-                double loadAdd = (kg / 25.0) * (march25Pct - levelPct);
-                if (kg > 40.0)
-                    loadAdd += 55.0 * System.Math.Pow((kg - 40.0) / 35.0, 2.0);
-                double gradeAbs = System.Math.Abs(GradePct.Percent().ToDisplayDouble());
-                double gradeAdd = System.Math.Min(15.0, (gradeAbs / 15.0) * 11.0);
+                Fraction levelPct = PercentFor(DemandKind.LevelWalk, GroupKind.Legs).Percent();
+                Fraction march25Pct = PercentFor(DemandKind.LoadedMarch25Kg, GroupKind.Legs).Percent();
+                Fraction loadAdd = (kg / Fraction.Of(25.0)) * (march25Pct - levelPct);
+                if (kg > Fraction.Of(40.0))
+                    loadAdd += Fraction.Of(55.0)
+                        * ((kg - Fraction.Of(40.0)) / Fraction.Of(35.0)).Pow(Fraction.Of(2.0));
+                Fraction gradeAbs = GradePct.Abs().Percent();
+                Fraction gradeAdd = ((gradeAbs / Fraction.Of(15.0)) * Fraction.Of(11.0))
+                    .Min(Fraction.Of(15.0));
                 // Combine load and grade in quadrature so each matches its published anchor
                 // (25 kg flat = 20%, Blacker 2010; 15% unloaded = 16%, Franz & Kram 2012)
                 // without triggering unphysical 50%/h superlinear explosions on steep loaded climbs.
-                double combined = levelPct + System.Math.Sqrt(loadAdd * loadAdd + gradeAdd * gradeAdd);
-                return Fraction.Of(combined);
+                return levelPct + (loadAdd * loadAdd + gradeAdd * gradeAdd).Sqrt();
             }
             return Fraction.Zero;
         }
@@ -142,48 +144,51 @@ internal static class Demand
         {
             if (!PackKg.HasValue)
                 return PercentFor(DemandKind.OneHandCarry20Kg, GroupKind.Arms).Percent();
-            double kg = System.Math.Max(0.0, PackKg.Value.Kg().ToDisplayDouble());
-            if (kg <= 0.0) return Fraction.Zero;
-            double ref20 = PercentFor(DemandKind.OneHandCarry20Kg, GroupKind.Arms).Percent().ToDisplayDouble();
-            if (kg <= 20.0)
-                return Fraction.Of(ref20 * (kg / 20.0));
+            Fraction kg = PackKg.Value.Kg().Max(Fraction.Zero);
+            if (kg <= Fraction.Zero) return Fraction.Zero;
+            Fraction ref20 = PercentFor(DemandKind.OneHandCarry20Kg, GroupKind.Arms).Percent();
+            if (kg <= Fraction.Of(20.0))
+                return ref20 * (kg / Fraction.Of(20.0));
             // Ramp steeply above 20 kg so fresh 100% MVC refusal matches FreshOneHandCarryMaxKg (26 kg).
-            double spanKg = System.Math.Max(1.0, Energy.FreshOneHandCarryMaxKg.Kg().ToDisplayDouble() - 20.0);
-            return Fraction.Of(ref20 + (100.0 - ref20) * ((kg - 20.0) / spanKg));
+            Fraction spanKg = (Energy.FreshOneHandCarryMaxKg.Kg() - Fraction.Of(20.0)).Max(Fraction.One);
+            return ref20 + (Fraction.Of(100.0) - ref20) * ((kg - Fraction.Of(20.0)) / spanKg);
         }
         if (Act == ActKind.PackCarry && Group == GroupKind.Back)
         {
-            double gradeAbs = System.Math.Abs(GradePct.Percent().ToDisplayDouble());
-            double slopeFactor = 1.0 + 0.015 * gradeAbs;
-            double kg = PackKg.HasValue
-                ? System.Math.Max(0.0, PackKg.Value.Kg().ToDisplayDouble())
-                : 25.0;
-            if (kg <= 0.0) return Fraction.Zero;
-            double pct = PercentFor(DemandKind.LoadedCarriage, GroupKind.Back).Percent().ToDisplayDouble()
-                * (kg / 25.0) * slopeFactor;
-            if (kg > 40.0)
-                pct += 55.0 * System.Math.Pow((kg - 40.0) / 35.0, 2.0);
-            return Fraction.Of(pct);
+            Fraction gradeAbs = GradePct.Abs().Percent();
+            Fraction slopeFactor = Fraction.One + Fraction.Of(0.015) * gradeAbs;
+            Fraction kg = PackKg.HasValue
+                ? PackKg.Value.Kg().Max(Fraction.Zero)
+                : Fraction.Of(25.0);
+            if (kg <= Fraction.Zero) return Fraction.Zero;
+            Fraction pct = PercentFor(DemandKind.LoadedCarriage, GroupKind.Back).Percent()
+                * (kg / Fraction.Of(25.0)) * slopeFactor;
+            if (kg > Fraction.Of(40.0))
+                pct += Fraction.Of(55.0)
+                    * ((kg - Fraction.Of(40.0)) / Fraction.Of(35.0)).Pow(Fraction.Of(2.0));
+            return pct;
         }
         if (Act == ActKind.LadderClimb)
         {
-            double kg = PackKg.HasValue
-                ? System.Math.Max(0.0, PackKg.Value.Kg().ToDisplayDouble())
-                : 0.0;
+            Fraction kg = PackKg.HasValue
+                ? PackKg.Value.Kg().Max(Fraction.Zero)
+                : Fraction.Zero;
             if (Group == GroupKind.Back)
             {
-                if (kg <= 0.0) return Fraction.Zero;
-                double backPct = PercentFor(DemandKind.LoadedCarriage, GroupKind.Back).Percent().ToDisplayDouble()
-                    * (kg / 25.0);
-                if (kg > 30.0)
-                    backPct += 60.0 * System.Math.Pow((kg - 30.0) / 25.0, 2.0);
-                return Fraction.Of(backPct);
+                if (kg <= Fraction.Zero) return Fraction.Zero;
+                Fraction backPct = PercentFor(DemandKind.LoadedCarriage, GroupKind.Back).Percent()
+                    * (kg / Fraction.Of(25.0));
+                if (kg > Fraction.Of(30.0))
+                    backPct += Fraction.Of(60.0)
+                        * ((kg - Fraction.Of(30.0)) / Fraction.Of(25.0)).Pow(Fraction.Of(2.0));
+                return backPct;
             }
-            double basePct = PercentFor(DemandKind.LadderUp, Group).Percent().ToDisplayDouble();
-            double climbPct = basePct * (1.0 + kg / 40.0);
-            if (kg > 30.0)
-                climbPct += 60.0 * System.Math.Pow((kg - 30.0) / 25.0, 2.0);
-            return Fraction.Of(climbPct);
+            Fraction basePct = PercentFor(DemandKind.LadderUp, Group).Percent();
+            Fraction climbPct = basePct * (Fraction.One + kg / Fraction.Of(40.0));
+            if (kg > Fraction.Of(30.0))
+                climbPct += Fraction.Of(60.0)
+                    * ((kg - Fraction.Of(30.0)) / Fraction.Of(25.0)).Pow(Fraction.Of(2.0));
+            return climbPct;
         }
         return PercentFor(KindFor(Act, Group), Group).Percent();
     }

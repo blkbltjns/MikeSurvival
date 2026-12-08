@@ -277,45 +277,45 @@ internal sealed class MuscleGroup
         RateScaleFraction FuelFrac, PctPerHour MinRatePerHour = default,
         Fraction IsometricFrac = default)
     {
-        double Hours = ElapsedWorldHours.Hours().ToDisplayDouble();
-        if (Hours <= 0.0) return;
+        if (ElapsedWorldHours <= WorldHours.Zero) return;
 
-        double Iso = System.Math.Clamp(IsometricFrac.ToDisplayDouble(), 0.0, 1.0);
-        double LawRate = StrengthLossPctPerHour(DemandPct).PerHour().ToDisplayDouble()
-            * (1.0 + 1.7 * Iso);
-        double FloorRate = MinRatePerHour.PerHour().ToDisplayDouble();
-        double RatePerHour = System.Math.Max(LawRate, FloorRate);
-        double T = System.Math.Clamp((DemandPct.Percent().ToDisplayDouble() - 20.0) / 80.0, 0.0, 1.0);
-        double DynamicSlowShare = Energy.StrengthSlowShareAtLightDemand.Fraction().ToDisplayDouble()
-            + (Energy.StrengthSlowShareAtMaxDemand.Fraction().ToDisplayDouble()
-                - Energy.StrengthSlowShareAtLightDemand.Fraction().ToDisplayDouble()) * T;
-        double SlowShare = DynamicSlowShare * (1.0 - Iso) + 0.15 * Iso;
-        double FastShare = (1.0 - SlowShare) * 0.55;
-        double MidShare = (1.0 - SlowShare) * 0.45;
+        Fraction Iso = IsometricFrac.Limit01();
+        PctPerHour LawRate = StrengthLossPctPerHour(DemandPct)
+            * (Fraction.One + Fraction.Of(1.7) * Iso);
+        PctPerHour RatePerHour = LawRate >= MinRatePerHour ? LawRate : MinRatePerHour;
+        Fraction T = ((DemandPct.Percent() - Fraction.Of(20.0)) / Fraction.Of(80.0)).Limit01();
+        Fraction DynamicSlowShare = Energy.StrengthSlowShareAtLightDemand.Fraction()
+            + (Energy.StrengthSlowShareAtMaxDemand.Fraction()
+                - Energy.StrengthSlowShareAtLightDemand.Fraction()) * T;
+        Fraction SlowShare = DynamicSlowShare * (Fraction.One - Iso) + Fraction.Of(0.15) * Iso;
+        Fraction FastShare = (Fraction.One - SlowShare) * Fraction.Of(0.55);
+        Fraction MidShare = (Fraction.One - SlowShare) * Fraction.Of(0.45);
 
-        double SlowFuel = System.Math.Clamp(FuelFrac.Fraction().ToDisplayDouble(), 0.0, 1.0);
-        double FastTauH = Energy.StrengthFastTauSec.Seconds().ToDisplayDouble() / 3600.0;
-        double MidTauH = Energy.StrengthMidTauSec.Seconds().ToDisplayDouble() / 3600.0;
-        double SlowTauH = Energy.StrengthSlowTauSec.Seconds().ToDisplayDouble() / 3600.0;
+        Fraction SlowFuel = FuelFrac.Fraction().Limit01();
+        WorldHours FastTauH = Energy.StrengthFastTauSec.ToHours();
+        WorldHours MidTauH = Energy.StrengthMidTauSec.ToHours();
+        WorldHours SlowTauH = Energy.StrengthSlowTauSec.ToHours();
 
-        _StrengthPoolPct[(int)StrengthPool.Fast] = PctPoints.FromArithmetic(Fraction.Of(
-            IntegratePool(_StrengthPoolPct[(int)StrengthPool.Fast].Points().ToDisplayDouble(),
-                RatePerHour * FastShare, 1.0 / FastTauH, Hours)));
-        _StrengthPoolPct[(int)StrengthPool.Middle] = PctPoints.FromArithmetic(Fraction.Of(
-            IntegratePool(_StrengthPoolPct[(int)StrengthPool.Middle].Points().ToDisplayDouble(),
-                RatePerHour * MidShare, 1.0 / MidTauH, Hours)));
-        _StrengthPoolPct[(int)StrengthPool.Slow] = PctPoints.FromArithmetic(Fraction.Of(
-            IntegratePool(_StrengthPoolPct[(int)StrengthPool.Slow].Points().ToDisplayDouble(),
-                RatePerHour * SlowShare, SlowFuel / SlowTauH, Hours)));
+        _StrengthPoolPct[(int)StrengthPool.Fast] = IntegratePool(
+            _StrengthPoolPct[(int)StrengthPool.Fast],
+            RatePerHour * FastShare, Fraction.One / FastTauH.Hours(), ElapsedWorldHours);
+        _StrengthPoolPct[(int)StrengthPool.Middle] = IntegratePool(
+            _StrengthPoolPct[(int)StrengthPool.Middle],
+            RatePerHour * MidShare, Fraction.One / MidTauH.Hours(), ElapsedWorldHours);
+        _StrengthPoolPct[(int)StrengthPool.Slow] = IntegratePool(
+            _StrengthPoolPct[(int)StrengthPool.Slow],
+            RatePerHour * SlowShare, SlowFuel / SlowTauH.Hours(), ElapsedWorldHours);
         LimitStrengthPools();
     }
 
-    private static double IntegratePool(double current, double ratePerH, double decayPerH, double hours)
+    private static PctPoints IntegratePool(PctPoints current, PctPerHour ratePerH,
+        Fraction decayPerH, WorldHours hours)
     {
-        if (decayPerH <= 1e-12)
+        if (decayPerH <= Fraction.Zero)
             return current + ratePerH * hours;
-        double exp = System.Math.Exp(-decayPerH * hours);
-        return current * exp + (ratePerH / decayPerH) * (1.0 - exp);
+        Fraction exp = (-(decayPerH * hours.Hours())).Exp();
+        return PctPoints.FromArithmetic(
+            current.Points() * exp + (ratePerH.PerHour() / decayPerH) * (Fraction.One - exp));
     }
 
     /// <summary>The pools never go negative, and the total deficit never

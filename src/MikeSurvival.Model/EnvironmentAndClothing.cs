@@ -27,11 +27,21 @@ public sealed class ClothingState
 {
     /// <summary>[V] Baseline outdoor trail kit (~0.95 clo: long shirt, hiking pants,
     /// light breathable layer, boots; ISO 9920).</summary>
-    public static readonly Fraction DefaultDryClo = Fraction.Of(0.95);
+    public static readonly ThermalInsulationClo DefaultDryInsulation = ThermalInsulationClo.Clo(0.95);
+
+    /// <summary>Baseline dry insulation as a plain clo figure.</summary>
+    public static readonly Fraction DefaultDryClo = DefaultDryInsulation.InsulationClo();
 
     /// <summary>Dry intrinsic insulation in clo (0 = naked, 0.55 = light summer,
     /// 0.95 = trail kit, 2.2 = insulated winter shell, 3.4 = arctic parka).</summary>
-    public Fraction DryInsulationClo { get; set; } = DefaultDryClo;
+    public ThermalInsulationClo DryInsulation { get; set; } = DefaultDryInsulation;
+
+    /// <summary>Dry intrinsic insulation as a plain clo figure.</summary>
+    public Fraction DryInsulationClo
+    {
+        get => DryInsulation.InsulationClo();
+        set => DryInsulation = ThermalInsulationClo.Clo(value.Max(Fraction.Zero));
+    }
 
     /// <summary>Wind resistance in [0, 1] (0 = open knit, 0.9 = hardshell).</summary>
     public Fraction WindproofFrac { get; set; } = Fraction.Of(0.30);
@@ -45,19 +55,23 @@ public sealed class ClothingState
     /// <summary>Effective insulation in clo after wind/walking bellows pumping
     /// and wetness loss (Havenith 1999 / ISO 7933: combined wind+movement cuts
     /// permeable clo up to 50-60%; soaking cuts up to 65%).</summary>
-    public Fraction EffectiveClo(SpeedMps RelativeAirSpeedMps)
+    public ThermalInsulationClo EffectiveInsulation(SpeedMps RelativeAirSpeedMps)
     {
         Fraction AirMps = RelativeAirSpeedMps.Mps().Max(Fraction.Zero);
         Fraction WindCut = (Fraction.One - WindproofFrac.Limit01())
             * (Fraction.Of(0.05) * AirMps).Min(Fraction.Of(0.50));
         Fraction WetCut = Fraction.Of(0.65) * WetnessFrac.Limit01();
-        Fraction Clo = DryInsulationClo * (Fraction.One - WindCut) * (Fraction.One - WetCut);
-        return Clo.Max(Fraction.Of(0.05));
+        ThermalInsulationClo Clo = DryInsulation * (Fraction.One - WindCut) * (Fraction.One - WetCut);
+        return ThermalInsulationClo.Max(Clo, ThermalInsulationClo.Clo(0.05));
     }
+
+    /// <summary>Effective insulation as a plain clo figure.</summary>
+    public Fraction EffectiveClo(SpeedMps RelativeAirSpeedMps)
+        => EffectiveInsulation(RelativeAirSpeedMps).InsulationClo();
 
     public ClothingState Clone() => new()
     {
-        DryInsulationClo = DryInsulationClo,
+        DryInsulation = DryInsulation,
         WindproofFrac = WindproofFrac,
         WaterproofFrac = WaterproofFrac,
         WetnessFrac = WetnessFrac,
@@ -65,7 +79,7 @@ public sealed class ClothingState
 
     public void CopyFrom(ClothingState Other)
     {
-        DryInsulationClo = Other.DryInsulationClo;
+        DryInsulation = Other.DryInsulation;
         WindproofFrac = Other.WindproofFrac;
         WaterproofFrac = Other.WaterproofFrac;
         WetnessFrac = Other.WetnessFrac;
