@@ -3029,6 +3029,66 @@ public sealed class DynamicWaterField
                 _rowMaxX[lz] = maxX;
             }
 
+            // When seasonal flow raises channel stage above 1x baseflow (depthScale > 1), project the raised
+            // water surface laterally onto immediately submerged eroded channel banks so t=0 starts in
+            // cross-section hydrostatic balance rather than as a narrow vertical wall of water.
+            if (depthScale > 1.001 && wetCount > 0)
+            {
+                Meter minBankCarve = Meter.Create(0.05);
+                var frontier = new List<int>(wetCount);
+                var nextFrontier = new List<int>(wetCount);
+                for (int i = 0; i < n * n; i++)
+                {
+                    if (_depthMeters[i] > 0.01)
+                        frontier.Add(i);
+                }
+
+                for (int pass = 0; pass < 3 && frontier.Count > 0; pass++)
+                {
+                    nextFrontier.Clear();
+                    for (int f = 0; f < frontier.Count; f++)
+                    {
+                        int c = frontier[f];
+                        double srcBed = _bedMeters[c];
+                        double srcH = _depthMeters[c];
+                        double srcWse = srcBed + srcH;
+                        int cx = c % n;
+                        int cz = c / n;
+                        double vFrac = 0.0;
+                        double srcQx = _qxM2PerSec[c];
+                        double srcQz = _qzM2PerSec[c];
+                        if (srcH > 0.01)
+                            vFrac = 0.5 / srcH;
+
+                        for (int dir = 0; dir < 4; dir++)
+                        {
+                            int nx = cx + (dir == 0 ? 1 : dir == 1 ? -1 : 0);
+                            int nz = cz + (dir == 2 ? 1 : dir == 3 ? -1 : 0);
+                            if ((uint)nx >= (uint)n || (uint)nz >= (uint)n) continue;
+                            int nb = nz * n + nx;
+                            if (_depthMeters[nb] > 0.001) continue;
+                            if (_baseCarveMeters[nb] <= minBankCarve) continue;
+                            double nbBed = _bedMeters[nb];
+                            // Only fill laterally onto higher bank slopes submerged by the raised stage.
+                            if (nbBed < srcBed - 0.05) continue;
+                            double nbH = srcWse - nbBed;
+                            if (nbH <= 0.012) continue;
+                            nbH = Math.Min(nbH, srcH * 0.85);
+                            _depthMeters[nb] = nbH;
+                            _qxM2PerSec[nb] = srcQx * vFrac * nbH;
+                            _qzM2PerSec[nb] = srcQz * vFrac * nbH;
+                            wetCount++;
+                            if (nx < _rowMinX[nz]) _rowMinX[nz] = nx;
+                            if (nx > _rowMaxX[nz]) _rowMaxX[nz] = nx;
+                            double wave = Math.Sqrt(GravityMps2 * nbH);
+                            if (wave > maxWave) maxWave = wave;
+                            nextFrontier.Add(nb);
+                        }
+                    }
+                    (frontier, nextFrontier) = (nextFrontier, frontier);
+                }
+            }
+
             _westBoundary = null;
             _eastBoundary = null;
             _northBoundary = null;

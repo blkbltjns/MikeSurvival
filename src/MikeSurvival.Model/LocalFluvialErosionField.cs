@@ -3220,8 +3220,13 @@ public sealed class LocalFluvialErosionField
                 int cx = corrGx[c];
                 int cz = corrGz[c];
                 Meter zc = filled[c];
-                Fraction bestS = Fraction.Zero;
-                int bRec = -1;
+                bool onFlat = (zc - zSurf[c]) > M0_01;
+                Meter flatEpsTol = PriorityFloodEpsMeters * Fraction.Of(4.0);
+                Fraction bestSteepS = Fraction.Zero;
+                int bSteepRec = -1;
+                Fraction bestFlatS = Fraction.Zero;
+                Meter bestFlatBed = Meter.Create(1e12);
+                int bFlatRec = -1;
                 for (int d = 0; d < 8; d++)
                 {
                     int nx = cx + Dx8[d];
@@ -3232,12 +3237,24 @@ public sealed class LocalFluvialErosionField
                     Meter drop = zc - filled[nb];
                     if (drop <= Meter.Zero) continue;
                     Fraction s = drop / dist8[d];
-                    if (s > bestS)
+                    if (onFlat && drop <= flatEpsTol)
                     {
-                        bestS = s;
-                        bRec = nb;
+                        Meter nbBed = zSurf[nb];
+                        if (bFlatRec < 0 || nbBed < bestFlatBed || (nbBed == bestFlatBed && s > bestFlatS))
+                        {
+                            bestFlatBed = nbBed;
+                            bestFlatS = s;
+                            bFlatRec = nb;
+                        }
+                    }
+                    else if (s > bestSteepS)
+                    {
+                        bestSteepS = s;
+                        bSteepRec = nb;
                     }
                 }
+                int bRec = bSteepRec >= 0 ? bSteepRec : bFlatRec;
+                Fraction bestS = bSteepRec >= 0 ? bestSteepS : bestFlatS;
                 d8Rec[c] = bRec;
                 d8Slope[c] = bestS;
                 if (bRec >= 0)
@@ -3430,7 +3447,9 @@ public sealed class LocalFluvialErosionField
                         }
                     }
                 }
-                if (enclosed && pondMembers.Count <= 64)
+                // HydrologyField resolves basins >= 24 m x 24 m (576 m^2 = 144 cells at 2 m) with full seepage/evap balance;
+                // local micro-tarns fill only sub-HydrologyField enclosed depressions (< 144 cells).
+                if (enclosed && pondMembers.Count < 144)
                 {
                     for (int m = 0; m < pondMembers.Count; m++)
                     {
@@ -3732,13 +3751,18 @@ public sealed class LocalFluvialErosionField
                 {
                     DischargeM3PerSec ntQ = isTh ? qEff[c] : qEff[nt];
                     bool ntCreekOrLarger = ntQ >= CreekBaseQM3PerSec;
-                    Meter reach = ntCreekOrLarger
-                        ? Meter.Max(M0_75, ntHalfW) + M1_5
-                        : Meter.Max(M0_55, ntHalfW + M0_25);
-                    bool submergedBelowCreek = ntCreekOrLarger && zs < thalwegWaterY[nt] && dThalweg <= ntHalfW + M4_0;
-                    if (isTh || dThalweg <= reach || submergedBelowCreek)
+                    bool inLake = isTh ? isLakeCell[c] : isLakeCell[nt];
+                    Meter maxOpenDepth = (isTh ? thalwegCenterDepth[c] : thalwegCenterDepth[nt]) + M0_05;
+                    Meter reach = Meter.Max(M0_75, ntHalfW) + M1_5;
+                    Meter rillTightReach = Meter.Max(M0_55, ntHalfW + M0_25);
+                    Meter candCellWy = isTh ? thalwegWaterY[c] : thalwegWaterY[nt];
+                    Meter rawD = candCellWy - zs;
+                    bool submergedBelowCreek = ntCreekOrLarger && rawD > Meter.Zero && dThalweg <= ntHalfW + M4_0;
+                    bool validRillTrough = !ntCreekOrLarger && dThalweg <= reach
+                        && (inLake || dThalweg <= rillTightReach || (rawD > Meter.Zero && rawD <= Meter.Min(maxOpenDepth, M0_30)));
+                    if (isTh || (ntCreekOrLarger && dThalweg <= reach) || submergedBelowCreek || validRillTrough)
                     {
-                        cellWy = isTh ? thalwegWaterY[c] : thalwegWaterY[nt];
+                        cellWy = candCellWy;
                         cellQ = ntQ;
                         cellHalfW = isTh ? thalwegWidth[c] * F0_5 : ntHalfW;
                         cellFx = isTh ? thalwegDirX[c] : thalwegDirX[nt];
@@ -3747,20 +3771,10 @@ public sealed class LocalFluvialErosionField
                         cellSlp = isTh ? thalwegSlope[c] : thalwegSlope[nt];
                         cellFr = isTh ? thalwegFroude[c] : thalwegFroude[nt];
 
-                        Meter d = cellWy - zs;
+                        Meter d = rawD;
                         if (isTh || d > Meter.Zero)
                         {
-                            bool inLake = isTh ? isLakeCell[c] : isLakeCell[nt];
-                            Meter rawDepth = Meter.Max(isTh ? M0_01 : Meter.Zero, d);
-                            if (inLake || ntCreekOrLarger)
-                            {
-                                cellDepth = rawDepth;
-                            }
-                            else
-                            {
-                                Meter maxOpenDepth = (isTh ? thalwegCenterDepth[c] : thalwegCenterDepth[nt]) + M0_05;
-                                cellDepth = Meter.Min(rawDepth, maxOpenDepth);
-                            }
+                            cellDepth = Meter.Max(isTh ? M0_01 : Meter.Zero, d);
                             cellWet = Fraction.One;
                         }
                         else
@@ -3826,7 +3840,8 @@ public sealed class LocalFluvialErosionField
             out int ca, out int cb, out int cc,
             out Fraction ba, out Fraction bb, out Fraction bc,
             out int c00, out int c10, out int c01, out int c11,
-            out Fraction tx, out Fraction tz)
+            out Fraction tx, out Fraction tz,
+            out bool hasDiagonalThalwegFlip)
         {
             Fraction fx = (wx - _originX) / _dx - F0_5;
             Fraction fz = (wz - _originZ) / _dx - F0_5;
@@ -3842,8 +3857,9 @@ public sealed class LocalFluvialErosionField
 
             bool th0011 = c00 >= 0 && c11 >= 0 && _isThalweg[c00] != 0 && _isThalweg[c11] != 0;
             bool th1001 = c10 >= 0 && c01 >= 0 && _isThalweg[c10] != 0 && _isThalweg[c01] != 0;
+            hasDiagonalThalwegFlip = th0011 != th1001;
             bool diag00To11;
-            if (th0011 != th1001)
+            if (hasDiagonalThalwegFlip)
             {
                 diag00To11 = th0011;
             }
@@ -3893,8 +3909,8 @@ public sealed class LocalFluvialErosionField
             GetThalwegAwareTriangle(owner, xMeters, zMeters,
                 out Meter zA, out Meter zB, out Meter zC,
                 out _, out _, out _, out Fraction ba, out Fraction bb, out Fraction bc,
-                out int c00, out int c10, out int c01, out int c11, out _, out _);
-            if (c00 < 0 && c10 < 0 && c01 < 0 && c11 < 0)
+                out _, out _, out _, out _, out _, out _, out bool hasDiagonalThalwegFlip);
+            if (!hasDiagonalThalwegFlip)
                 return owner.SampleStage1ErodedMeters(xMeters, zMeters);
             return Meter.Max(MinElevMeters, Meter.Meters(zA.Meters() * ba + zB.Meters() * bb + zC.Meters() * bc));
         }
@@ -3915,7 +3931,8 @@ public sealed class LocalFluvialErosionField
             GetThalwegAwareTriangle(owner, xMeters, zMeters,
                 out Meter zA, out Meter zB, out Meter zC,
                 out int ca, out int cb, out int cc, out Fraction ba, out Fraction bb, out Fraction bc,
-                out int c00, out int c10, out int c01, out int c11, out Fraction tx, out Fraction tz);
+                out int c00, out int c10, out int c01, out int c11, out Fraction tx, out Fraction tz,
+                out bool hasDiagonalThalwegFlip);
             if (c00 < 0 && c10 < 0 && c01 < 0 && c11 < 0)
             {
                 Meter surf = owner.SampleStage1ErodedMeters(xMeters, zMeters);
@@ -3927,7 +3944,9 @@ public sealed class LocalFluvialErosionField
                     MinD50Meters, Fraction.One, Fraction.Zero);
             }
 
-            Meter zSurf = Meter.Max(MinElevMeters, Meter.Meters(zA.Meters() * ba + zB.Meters() * bb + zC.Meters() * bc));
+            Meter zSurf = hasDiagonalThalwegFlip
+                ? Meter.Max(MinElevMeters, Meter.Meters(zA.Meters() * ba + zB.Meters() * bb + zC.Meters() * bc))
+                : owner.SampleStage1ErodedMeters(xMeters, zMeters);
             Fraction wet = ((ca >= 0 ? _wet[ca] : Fraction.Zero) * ba + (cb >= 0 ? _wet[cb] : Fraction.Zero) * bb + (cc >= 0 ? _wet[cc] : Fraction.Zero) * bc).Limit01();
             Meter carve = Meter.Max(Meter.Zero, Meter.Meters((ca >= 0 ? _carve[ca].Meters() : Fraction.Zero) * ba + (cb >= 0 ? _carve[cb].Meters() : Fraction.Zero) * bb + (cc >= 0 ? _carve[cc].Meters() : Fraction.Zero) * bc));
             Meter distW = Meter.Max(Meter.Zero, Meter.Meters((ca >= 0 ? _distW[ca].Meters() : M100_0.Meters()) * ba + (cb >= 0 ? _distW[cb].Meters() : M100_0.Meters()) * bb + (cc >= 0 ? _distW[cc].Meters() : M100_0.Meters()) * bc));
@@ -3959,7 +3978,8 @@ public sealed class LocalFluvialErosionField
             if (c11 >= 0 && _isThalweg[c11] != 0 && _depth[c11] > maxHydDepth) maxHydDepth = _depth[c11];
             if (sumW > F1e_6)
             {
-                Meter candWy = Meter.Meters(wySum / sumW);
+                Meter rawCandWy = Meter.Meters(wySum / sumW);
+                Meter candWy = rawCandWy;
                 Meter candHalfW = Meter.Meters(hwSum / sumW);
                 Fraction pondWeight = (c00 >= 0 && _isLocalTarn[c00] != 0 ? invTx * invTz : Fraction.Zero)
                     + (c10 >= 0 && _isLocalTarn[c10] != 0 ? tx * invTz : Fraction.Zero)
@@ -3969,11 +3989,25 @@ public sealed class LocalFluvialErosionField
                 if (!pondHere)
                     candWy = Meter.Min(candWy, zSurf + maxHydDepth);
                 DischargeM3PerSec candQ = DischargeM3PerSec.M3PerSec(qSum / sumW);
+                Meter rawCandDepth = rawCandWy - zSurf;
                 Meter candDepth = candWy - zSurf;
-                Meter lateralLimit = candQ >= CreekBaseQM3PerSec
-                    ? (candDepth > Meter.Zero ? candHalfW + M4_0 : Meter.Max(M0_75, candHalfW) + M0_85)
-                    : Meter.Max(M0_55, candHalfW + M0_35);
-                if (candDepth > Meter.Zero && (pondHere || distW <= lateralLimit))
+                bool withinLateral;
+                if (pondHere)
+                {
+                    withinLateral = true;
+                }
+                else if (candQ >= CreekBaseQM3PerSec)
+                {
+                    withinLateral = distW <= (candDepth > Meter.Zero ? candHalfW + M4_0 : Meter.Max(M0_75, candHalfW) + M0_85);
+                }
+                else
+                {
+                    Meter rillTight = Meter.Max(M0_55, candHalfW + M0_35);
+                    Meter rillWide = Meter.Max(M0_75, candHalfW) + M0_85;
+                    withinLateral = distW <= rillTight
+                        || (distW <= rillWide && rawCandDepth <= Meter.Min(maxHydDepth, M0_30));
+                }
+                if (candDepth > Meter.Zero && withinLateral)
                 {
                     waterY = candWy;
                     depth = candDepth;
@@ -3998,12 +4032,18 @@ public sealed class LocalFluvialErosionField
             else
             {
                 int cNear = ba >= bb ? (ba >= bc ? ca : cc) : (bb >= bc ? cb : cc);
-                if (cNear >= 0 && _q[cNear] > DischargeM3PerSec.Zero && _depth[cNear] > Meter.Zero
-                    && (_isLocalTarn[cNear] != 0 || distW <= Meter.Max(M0_75, _halfW[cNear]) + Meter.Create(0.40)))
+                if (cNear >= 0 && _q[cNear] > DischargeM3PerSec.Zero && _depth[cNear] > Meter.Zero)
                 {
                     Meter candWy = _waterY[cNear];
                     Meter candDepth = candWy - zSurf;
-                    if (candDepth > Meter.Zero)
+                    bool nearPond = _isLocalTarn[cNear] != 0;
+                    bool nearCreek = _q[cNear] >= CreekBaseQM3PerSec;
+                    Meter nearWide = Meter.Max(M0_75, _halfW[cNear]) + Meter.Create(0.40);
+                    Meter nearTight = Meter.Max(M0_55, _halfW[cNear] + M0_35);
+                    bool nearOk = nearPond
+                        || (nearCreek && distW <= nearWide)
+                        || (!nearCreek && (distW <= nearTight || (distW <= nearWide && candDepth <= M0_30)));
+                    if (candDepth > Meter.Zero && nearOk)
                     {
                         waterY = candWy;
                         depth = candDepth;
@@ -4015,7 +4055,7 @@ public sealed class LocalFluvialErosionField
                         fx = _dirX[cNear];
                         fz = _dirZ[cNear];
                         wet = Fraction.One;
-                        isPond = _isLocalTarn[cNear] != 0;
+                        isPond = nearPond;
                     }
                     else
                     {
