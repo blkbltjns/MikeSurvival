@@ -55,7 +55,6 @@ public partial class Main : Node3D
     private TerrainStreamer3D _streamer = null!;
     private DynamicWaterRenderer3D _dynamicWaterRenderer = null!;
     private TurbulenceParticles3D _turbulenceParticles = null!;
-    private LlmWorldAuthor _llmAuthor = null!;
     private Survivor3D _survivor = null!;
     private Node3D _cameraYawRig = null!;
     private Node3D _cameraPitchRig = null!;
@@ -361,8 +360,6 @@ public partial class Main : Node3D
                 && int.TryParse(framesText, out int frames))
                 _shotFrames = frames;
         }
-        if (_args.ContainsKey("--no-llm"))
-            _llmAuthor.Enabled = false;
         if (_args.ContainsKey("--stats"))
             _hud.SetInspectorOpen(true);
         if (_args.TryGetValue("--pack-kg", out string packKgText)
@@ -390,8 +387,7 @@ public partial class Main : Node3D
         {
             _world.Terrain.MacroWatershed.DiscoverAtWorld(initPx, initPz);
             UpdateWorldEnvironment();
-            _streamer.UpdateStreaming(_world, LookForward3D(), _llmAuthor, _timeScale,
-                _weather.Describe(), Readout().AmbientTempC, immediateBootstrap: true);
+            _streamer.UpdateStreaming(_world, LookForward3D(), _timeScale, immediateBootstrap: true);
             PlaceSurvivorAndCamera(0f, 0.0, moving: false);
             UpdateAtmosphere(Readout(), 0.0);
             InitializeDynamicWaterAt(initPx, initPz);
@@ -419,9 +415,6 @@ public partial class Main : Node3D
 
     private void InitializeDynamicWaterAt(Meter px, Meter pz)
     {
-        Meter initElevAsl = _world.Terrain.Geology.SampleEffectiveAslMeters(
-            _world.Terrain.ElevationAt(px, pz));
-        _world.Terrain.DynamicWater.SeasonalFlowScaleFrac = _world.Weather.SampleRunoffMultiplierFrac(initElevAsl);
         _world.Terrain.DynamicWater.UpdateFocus(px, pz);
         _world.Terrain.DynamicWater.Step(Second.Create(0.05));
         _dynamicWaterRenderer.Sync(
@@ -505,9 +498,8 @@ public partial class Main : Node3D
 
             case WorldLoadingStage.StartChunks:
             {
-                WorldReadout r = Readout();
-                _streamer.Stage3StartChunks(_world, LookForward3D(), _llmAuthor, _timeScale,
-                    _weather.Describe(), r.AmbientTempC, out int totalChunks, out _loadingChunksFromCache);
+                _streamer.Stage3StartChunks(_world, LookForward3D(), _timeScale,
+                    out int totalChunks, out _loadingChunksFromCache);
                 string startVerb = _loadingChunksFromCache ? "Loading cached chunks" : "Building terrain, forests & creeks";
                 _watershedOverlay.SetLoadingProgress(0.28f,
                     string.Create(CultureInfo.InvariantCulture, $"{startVerb} (0 / {totalChunks} chunks)..."));
@@ -792,12 +784,10 @@ public partial class Main : Node3D
             }
         }
 
-        _llmAuthor.DrainCompleted(_world.Terrain, _world.Chunks, ShowNotice, _world.NoteEvent, _streamer.IsChunkLoadedNear);
         WorldReadout readout = Readout();
 
         long tStreamer0 = Stopwatch.GetTimestamp();
-        _streamer.UpdateStreaming(_world, LookForward3D(), _llmAuthor, _timeScale,
-            _weather.Describe(), readout.AmbientTempC);
+        _streamer.UpdateStreaming(_world, LookForward3D(), _timeScale);
         double streamerMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tStreamer0);
 
         (Meter dynPx, Meter dynPz) = _world.ProjectedPositionMeters;
@@ -805,9 +795,7 @@ public partial class Main : Node3D
         double dynWz = dynPz.Meters().ToDisplayDouble();
         Meter dynElevM = _world.Terrain.ElevationAt(dynPx, dynPz);
         double dynWy = dynElevM.Meters().ToDisplayDouble();
-        Meter dynElevAsl = _world.Terrain.Geology.SampleEffectiveAslMeters(dynElevM);
         DynamicWaterField dynamicWater = _world.Terrain.DynamicWater;
-        dynamicWater.SeasonalFlowScaleFrac = _world.Weather.SampleRunoffMultiplierFrac(dynElevAsl);
 
         long tDynFocus0 = Stopwatch.GetTimestamp();
         dynamicWater.UpdateFocus(dynPx, dynPz);
@@ -942,7 +930,6 @@ public partial class Main : Node3D
             WaitForPendingDynamicWaterStep();
             SetMouseLocked(false);
             _liveBridge?.Dispose();
-            _llmAuthor?.Dispose();
             _recorder.Dispose();
             GetTree().Quit();
         }
@@ -1058,7 +1045,6 @@ public partial class Main : Node3D
 
     private void BuildTerrain3D()
     {
-        _llmAuthor = new LlmWorldAuthor();
         _streamer = new TerrainStreamer3D();
         AddChild(_streamer);
 
@@ -2081,7 +2067,6 @@ public partial class Main : Node3D
             _quitting = true;
             WaitForPendingDynamicWaterStep();
             _liveBridge?.Dispose();
-            _llmAuthor?.Dispose();
             _recorder.Dispose();
             GetTree().Quit();
             return;
@@ -2104,27 +2089,16 @@ public partial class Main : Node3D
             var near = _world.Chunks.FindNearestFeature(px, pz, Meter.Create(10.0));
             if (near is { } found)
             {
-                _llmAuthor.RequestInspection(_world.Terrain, _world.Chunks,
-                    found.Coord, found.Feature, _weather.Describe(),
-                    Readout().AmbientTempC, ShowNotice);
+                WorldFeature feat = found.Feature;
+                string detail = !string.IsNullOrWhiteSpace(feat.Summary)
+                    ? feat.Summary
+                    : string.Create(CultureInfo.InvariantCulture,
+                        $"{feat.EcoGuild?.ToString() ?? feat.Kind.ToString()} ({feat.HeightMeters.Meters().ToDisplayDouble():0.0} m)");
+                ShowNotice(detail);
             }
             else
             {
                 ShowNotice("nothing close enough to inspect (within 33 ft)");
-            }
-        }
-        if (JustPressed(Key.O))
-        {
-            if (!_llmAuthor.Available)
-            {
-                ShowNotice("LLM authoring unavailable (no OPENROUTER_API_KEY)");
-            }
-            else
-            {
-                _llmAuthor.Enabled = !_llmAuthor.Enabled;
-                ShowNotice(_llmAuthor.Enabled
-                    ? $"LLM world authoring on ({_llmAuthor.ModelName})"
-                    : "LLM world authoring off (procedural only)");
             }
         }
         if (JustPressed(Key.Tab) || JustPressed(Key.I))
@@ -2626,6 +2600,8 @@ public partial class Main : Node3D
                 dirty_bed_chunks = _lastDirtyBedChunkCount,
                 bed_revision = dynamicWater.BedRevision,
                 surface_revision = dynamicWater.SurfaceStateRevision,
+                water_stage_revision = _world.Terrain.WaterStageRevision,
+                cell_feature_revision = _world.Terrain.CellFeatureRevision,
             },
             shader_targets = new[] { "terrain", "snow_deform", "snow_chunks", "water", "hydrology_water", "hydrology_stream", "wet_river_rock", "ground_seam_back", "ground_seam_double" },
             asset_slots = new[]
@@ -2678,9 +2654,9 @@ public partial class Main : Node3D
             _pitchRad = Mathf.Clamp(Mathf.DegToRad(pitchDeg), Mathf.DegToRad(CameraMinPitchDeg), Mathf.DegToRad(CameraMaxPitchDeg));
 
         if (rebuildAll)
-            _streamer.RebuildLoadedChunks(_world, LookForward3D(), _llmAuthor, _timeScale, _weather.Describe(), _world.Environment.AmbientTempC.Celsius().ToDisplayDouble(), radiusChunks: 0, includeFar: true);
+            _streamer.RebuildLoadedChunks(_world, LookForward3D(), _timeScale, radiusChunks: 0, includeFar: true);
         else
-            _streamer.UpdateStreaming(_world, LookForward3D(), _llmAuthor, _timeScale, _weather.Describe(), _world.Environment.AmbientTempC.Celsius().ToDisplayDouble(), immediateBootstrap: true);
+            _streamer.UpdateStreaming(_world, LookForward3D(), _timeScale, immediateBootstrap: true);
         UpdateWorldEnvironment();
         WorldReadout r = Readout();
         PlaceSurvivorAndCamera(0f, 0.0, moving: false);
@@ -2762,9 +2738,7 @@ public partial class Main : Node3D
     {
         if (_isSnowBench) return 0;
         WaitForPendingDynamicWaterStep();
-        WorldReadout r = Readout();
-        return _streamer.RebuildLoadedChunks(_world, LookForward3D(), _llmAuthor, _timeScale,
-            _weather.Describe(), r.AmbientTempC, radiusChunks, includeFar);
+        return _streamer.RebuildLoadedChunks(_world, LookForward3D(), _timeScale, radiusChunks, includeFar);
     }
 
     internal async System.Threading.Tasks.Task<string> BridgeCaptureShotAsync(string path)
@@ -2786,7 +2760,6 @@ public partial class Main : Node3D
         _quitting = true;
         WaitForPendingDynamicWaterStep();
         _liveBridge?.Dispose();
-        _llmAuthor?.Dispose();
         _recorder.Dispose();
         GetTree().Quit();
     }

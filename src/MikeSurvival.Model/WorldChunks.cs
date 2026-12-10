@@ -48,8 +48,6 @@ public enum FeatureKind
 public enum ChunkDetailLevel
 {
     Procedural,
-    /// <summary>DEPRECATED (Phase D2): Retained solely until godot/LlmWorldAuthor.cs is deleted.</summary>
-    LlmAuthored,
 }
 
 /// <summary>One concrete physical object committed into 64 m cell state, grounded on <see cref="TerrainField"/>.</summary>
@@ -166,50 +164,6 @@ public sealed class ChunkState
         }
         return state;
     }
-}
-
-/// <summary>DEPRECATED (Phase D2): Retained solely until godot/LlmWorldAuthor.cs is removed; procedural stand scatter is retired.</summary>
-public sealed class ForestStand
-{
-    private int _stemsPerHectare = 900;
-    private Fraction _coniferFrac = Fraction.Of(0.75);
-    private Fraction _deadnessFrac = Fraction.Of(0.15);
-
-    public Meter OffsetXMeters { get; set; } = Meter.Create(32.0);
-    public Meter OffsetZMeters { get; set; } = Meter.Create(32.0);
-    public Meter RadiusMeters { get; set; } = Meter.Create(16.0);
-
-    public int StemsPerHectare
-    {
-        get => _stemsPerHectare;
-        set => _stemsPerHectare = Math.Clamp(value, 0, 1500);
-    }
-
-    public Fraction ConiferFrac
-    {
-        get => _coniferFrac;
-        set => _coniferFrac = value.Limit01();
-    }
-
-    public Meter MinHeightMeters { get; set; } = Meter.Create(7.5);
-    public Meter MaxHeightMeters { get; set; } = Meter.Create(14.5);
-
-    public Fraction DeadnessFrac
-    {
-        get => _deadnessFrac;
-        set => _deadnessFrac = value.Limit01();
-    }
-
-    public string Summary { get; set; } = "";
-}
-
-/// <summary>DEPRECATED (Phase D2): Retained solely until godot/LlmWorldAuthor.cs is removed; procedural clearings are retired.</summary>
-public sealed class ForestClearing
-{
-    public Meter OffsetXMeters { get; set; } = Meter.Create(32.0);
-    public Meter OffsetZMeters { get; set; } = Meter.Create(32.0);
-    public Meter RadiusMeters { get; set; } = Meter.Create(6.0);
-    public string Summary { get; set; } = "";
 }
 
 /// <summary>
@@ -440,21 +394,6 @@ public sealed class WorldChunkStore
         return store;
     }
 
-    /// <summary>DEPRECATED (Phase D2): Procedural stand expansion is retired; trees come from <see cref="TerrainField.GetCellFeatures"/>.</summary>
-    public static void ExpandForestStands(
-        TerrainField terrain,
-        ChunkState state,
-        IReadOnlyList<ForestStand> stands,
-        IReadOnlyList<ForestClearing> clearings)
-    {
-        if (terrain is null || state is null)
-            return;
-        EcoCellFeaturesView eco = terrain.GetCellFeatures(state.Coord.ChunkX, state.Coord.ChunkZ);
-        AppendEcoCellFeatures(state, in eco);
-        state.IsEcoBacked = true;
-        state.EcoFeatureRevision = eco.CellFeatureRevision;
-    }
-
     public static Meter EstimateRockLandmarkRadiusMeters(FeatureKind kind, Meter heightMeters, Fraction scaleFrac)
     {
         if (kind == FeatureKind.Boulder)
@@ -476,8 +415,6 @@ public sealed class WorldChunkStore
     public static Meter EstimateTreeTrunkClearanceRadiusMeters(Meter heightMeters)
         => Meter.Meters(Fraction.Max(Fraction.Of(0.45), Fraction.Of(0.146) * Fraction.Max(Fraction.One, heightMeters.Meters())));
 
-    public static Fraction ClonalAspenThreshold { get; } = Fraction.Of(0.35);
-
     public static bool IsWaterOrCarvedBedForWoody(TerrainField terrain, Meter xm, Meter zm)
         => !terrain.IsClearOfFluvialChannel(xm, zm, Meter.Create(1.0));
 
@@ -495,37 +432,6 @@ public sealed class WorldChunkStore
         if (terrain.SurfaceAt(xm, zm + probe) is "gravel" or "rock") return false;
         if (terrain.SurfaceAt(xm, zm - probe) is "gravel" or "rock") return false;
         return true;
-    }
-
-    /// <summary>
-    /// DEPRECATED (Phase D2): Retained until TerrainStreamer3D far-ring reads <see cref="EcoCellFeaturesView.AspenLai"/> directly.
-    /// Reads emergent aspen LAI share from <see cref="TerrainField.GetCellFeatures"/>.
-    /// </summary>
-    public static Fraction SampleClonalAspenAffinity(TerrainField terrain, Meter worldXMeters, Meter worldZMeters)
-    {
-        int subX = WatershedHistoryConstants.WorldToSubCoord(worldXMeters);
-        int subZ = WatershedHistoryConstants.WorldToSubCoord(worldZMeters);
-        EcoCellFeaturesView eco = terrain.GetCellFeatures(subX, subZ, materializeIfCompacted: false);
-        Fraction totalTreeLai = (eco.ConiferLai + eco.AspenLai).Index();
-        if (totalTreeLai <= Fraction.Of(0.05))
-            return Fraction.Zero;
-        return (eco.AspenLai.Index() / totalTreeLai).Limit01();
-    }
-
-    /// <summary>
-    /// DEPRECATED (Phase D2): Retained solely until godot/TerrainStreamer3D.cs far-ring impostors switch to
-    /// <see cref="EcoCellFeaturesView.AspenLai"/> directly.
-    /// </summary>
-    public static Fraction SampleClonalAspenAffinity(
-        int seed, Meter worldXMeters, Meter worldZMeters, GradePct slopePct, Fraction wetnessFrac)
-    {
-        Fraction clampedSlope = slopePct.Percent().LimitTo(Fraction.Of(3.0), Fraction.Of(24.0));
-        Fraction benchBias = (Fraction.Of(13.0) - clampedSlope) * Fraction.Of(0.008);
-        Fraction moistBias = (wetnessFrac > Fraction.Of(0.02) && wetnessFrac <= Fraction.Of(0.35))
-            ? Fraction.Of(0.18)
-            : Fraction.Zero;
-        ulong h = HashCoordSeed(unchecked((ulong)(uint)seed), (worldXMeters / Meter.Create(256.0)).FloorToInt(), (worldZMeters / Meter.Create(256.0)).FloorToInt());
-        return (HashUnit(h, 41UL) * Fraction.Of(0.55) + benchBias + moistBias).Limit01();
     }
 
     private static ChunkState BuildEcoCellChunk(TerrainField terrain, ChunkCoord coord)

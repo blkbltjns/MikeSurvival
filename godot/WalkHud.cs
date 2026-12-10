@@ -844,7 +844,7 @@ public partial class WalkHud : CanvasLayer
         "P pack · C 44 lb can · E eat · Q drink · Z sleep · R rest",
         "G gear · K weather · F4 season · [ / ] ±9 °F · M map",
         "Tab/I all stats · T cruise · +/−/wheel speed · 0 pause",
-        "F5 water · O LLM · V mute · F real/ambient",
+        "F5 water · V mute · F real/ambient",
         "Ctrl+S / F9 screenshot + note · Esc unlock / quit",
     };
 

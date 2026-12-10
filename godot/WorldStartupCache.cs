@@ -11,12 +11,13 @@ namespace MikeSurvival.Godot;
 /// Binary startup cache for the most recently generated world's far-ring horizon and
 /// initial startup chunk meshes/features under <c>res://.world_cache/recent/</c>.
 /// Invalidated only on format version, topography profile, seed, start chunk, load radius,
-/// or explicit <c>--fresh-world</c>/<c>--no-world-cache</c> CLI flags (never on DLL timestamp).
+/// initial calendar timestamp (day/hour), or explicit <c>--fresh-world</c>/<c>--no-world-cache</c>
+/// CLI flags (never on DLL timestamp).
 /// </summary>
 internal sealed class WorldStartupCache
 {
     private const uint CacheMagic = 0x4D535743u; // "MSWC"
-    private const int FormatVersion = 5;
+    private const int FormatVersion = 6;
     private const int MaxArrayElements = 16_000_000;
     private const int StreamBufferBytes = 65536;
 
@@ -29,6 +30,8 @@ internal sealed class WorldStartupCache
         public readonly int LoadRadiusChunks;
         public readonly double OriginXMeters;
         public readonly double OriginZMeters;
+        public readonly double StartDayOfYear;
+        public readonly double StartHour;
 
         public CacheKey(
             TerrainTopographyProfile topographyProfile,
@@ -37,7 +40,9 @@ internal sealed class WorldStartupCache
             int startChunkZ,
             int loadRadiusChunks,
             double originXMeters,
-            double originZMeters)
+            double originZMeters,
+            double startDayOfYear,
+            double startHour)
         {
             TopographyProfile = (int)topographyProfile;
             Seed = seed;
@@ -46,6 +51,8 @@ internal sealed class WorldStartupCache
             LoadRadiusChunks = loadRadiusChunks;
             OriginXMeters = originXMeters;
             OriginZMeters = originZMeters;
+            StartDayOfYear = startDayOfYear;
+            StartHour = startHour;
         }
 
         public bool Matches(in CacheKey other)
@@ -55,7 +62,9 @@ internal sealed class WorldStartupCache
             && StartChunkZ == other.StartChunkZ
             && LoadRadiusChunks == other.LoadRadiusChunks
             && Math.Abs(OriginXMeters - other.OriginXMeters) < 1e-3
-            && Math.Abs(OriginZMeters - other.OriginZMeters) < 1e-3;
+            && Math.Abs(OriginZMeters - other.OriginZMeters) < 1e-3
+            && Math.Abs(StartDayOfYear - other.StartDayOfYear) < 1e-3
+            && Math.Abs(StartHour - other.StartHour) < 1e-3;
     }
 
     internal sealed class AssetRegistry
@@ -345,8 +354,10 @@ internal sealed class WorldStartupCache
                 int lodStepM = br.ReadInt32();
                 byte outerMask = br.ReadByte();
                 int featVer = br.ReadInt32();
+                int cellFeatRev = br.ReadInt32();
                 int bedRev = br.ReadInt32();
                 int carveRev = br.ReadInt32();
+                int waterStageRev = br.ReadInt32();
                 ulong hashLo = br.ReadUInt64();
                 ulong hashHi = br.ReadUInt64();
                 float sumCarve = br.ReadSingle();
@@ -358,8 +369,10 @@ internal sealed class WorldStartupCache
                     LodStepM = lodStepM,
                     OuterLod2EdgeMask = outerMask,
                     FeatureVersion = featVer,
+                    CellFeatureRevision = cellFeatRev,
                     BedRevision = bedRev,
                     MacroCarveRevision = carveRev,
+                    WaterStageRevision = waterStageRev,
                     CarveSig = new TerrainStreamer3D.MacroCarveSignature(hashLo, hashHi, sumCarve, maxAbsCarve),
                     Failed = false,
                     Verts = ReadUnmanagedArray<Vector3>(br),
@@ -512,8 +525,10 @@ internal sealed class WorldStartupCache
                 bw.Write(c.LodStepM);
                 bw.Write(c.OuterLod2EdgeMask);
                 bw.Write(c.FeatureVersion);
+                bw.Write(c.CellFeatureRevision);
                 bw.Write(c.BedRevision);
                 bw.Write(c.MacroCarveRevision);
+                bw.Write(c.WaterStageRevision);
                 bw.Write(c.CarveSig.HashLo);
                 bw.Write(c.CarveSig.HashHi);
                 bw.Write(c.CarveSig.SumCarve);
@@ -657,12 +672,14 @@ internal sealed class WorldStartupCache
         bw.Write(key.LoadRadiusChunks);
         bw.Write(key.OriginXMeters);
         bw.Write(key.OriginZMeters);
+        bw.Write(key.StartDayOfYear);
+        bw.Write(key.StartHour);
     }
 
     private static bool TryReadHeader(BinaryReader br, out CacheKey key)
     {
         key = default;
-        if (br.BaseStream.Length < 44)
+        if (br.BaseStream.Length < 60)
             return false;
         uint magic = br.ReadUInt32();
         int version = br.ReadInt32();
@@ -675,7 +692,11 @@ internal sealed class WorldStartupCache
         int loadRadius = br.ReadInt32();
         double ox = br.ReadDouble();
         double oz = br.ReadDouble();
-        key = new CacheKey((TerrainTopographyProfile)profile, seed, startCx, startCz, loadRadius, ox, oz);
+        double startDoy = br.ReadDouble();
+        double startHour = br.ReadDouble();
+        key = new CacheKey(
+            (TerrainTopographyProfile)profile, seed, startCx, startCz, loadRadius,
+            ox, oz, startDoy, startHour);
         return true;
     }
 
