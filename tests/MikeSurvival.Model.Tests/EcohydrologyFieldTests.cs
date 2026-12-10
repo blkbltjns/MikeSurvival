@@ -236,6 +236,63 @@ public class EcohydrologyFieldTests
         Assert.False(rematerialized.IsCompacted);
         Assert.True(original.BitExactEquals(rematerialized),
             "Compacted cell must re-materialize bit-identically from worldSeed.");
+
+        // Deciduous aspen cell: SpinUpCell, RestoreToBaseline, and CompactCell -> EnsureMaterialized must all match bit-identically at wyStart
+        var aspenField = new EcohydrologyField(WorldSeed, (_, _) => EcoClimatePhysics.MixedAspenBench);
+        EcohydrologySubCellState aspenOriginal = aspenField.GetOrSpinUpCell(8, 0).DeepClone();
+        EcohydrologySubCellState aspenRestored = aspenOriginal.DeepClone();
+        EcohydrologyField.RestoreToBaseline(aspenRestored);
+        Assert.True(aspenOriginal.BitExactEquals(aspenRestored),
+            "Deciduous aspen SpinUpCell must match RestoreToBaseline bit-identically at Oct-1 wyStart.");
+        Assert.True(aspenField.CompactCell(8, 0));
+        EcohydrologySubCellState aspenRemat = aspenField.EnsureMaterialized(8, 0);
+        Assert.True(aspenOriginal.BitExactEquals(aspenRemat),
+            "Compacted deciduous aspen cell must re-materialize bit-identically at Oct-1 wyStart.");
+
+        // Concurrent Parallel.For GetOrSpinUpCell / GetCellFeatures safety on shared EcohydrologyField
+        var sharedField = new EcohydrologyField(WorldSeed, siteFn);
+        var views = new EcoCellFeaturesView[16];
+        Parallel.For(0, 16, idx =>
+        {
+            int sx = idx % 4;
+            int sz = idx / 4;
+            views[idx] = sharedField.GetCellFeatures(sx, sz);
+        });
+        for (int idx = 0; idx < 16; idx++)
+            Assert.True(parCells[idx].BitExactEquals(sharedField.GetOrSpinUpCell(idx % 4, idx / 4)));
+
+        // Heterogeneous forest-next-to-cliff seam invariance (dense NorthSubalpine for x < 64 m, bare AlpineRidge cliff for x >= 64 m)
+        Func<Meter, Meter, EcoSiteCondition> heteroSiteFn = (x, z) =>
+            x < Meter.Create(64.0) ? EcoClimatePhysics.NorthSubalpine : EcoClimatePhysics.AlpineRidge;
+        var wsH1 = new EcoSpinupWorkspace();
+        EcohydrologySubCellState forestLeft1 = EcohydrologySpinupEngine.SpinUpCell(WorldSeed, 0, 0, heteroSiteFn, wsH1);
+        EcohydrologySubCellState cliffRight1 = EcohydrologySpinupEngine.SpinUpCell(WorldSeed, 1, 0, heteroSiteFn, wsH1);
+
+        // Also test dense NorthSubalpine adjacent to SouthMontane across x = 64 m (both forested, starkly different LAI!)
+        Func<Meter, Meter, EcoSiteCondition> forestTransitionFn = (x, z) =>
+            x < Meter.Create(64.0) ? EcoClimatePhysics.NorthSubalpine : EcoClimatePhysics.SouthMontane;
+        EcohydrologySubCellState transLeft = EcohydrologySpinupEngine.SpinUpCell(WorldSeed, 0, 0, forestTransitionFn, wsH1);
+        EcohydrologySubCellState transRight = EcohydrologySpinupEngine.SpinUpCell(WorldSeed, 1, 0, forestTransitionFn, wsH1);
+        Assert.Empty(cliffRight1.Trees!);
+        Assert.True(forestLeft1.Trees!.Length >= 30);
+
+        // Zero cross-seam trunk overlap < 0.90 m across the heterogeneous NorthSubalpine | SouthMontane transition seam
+        foreach (EcoTree tl in transLeft.Trees!)
+        {
+            if (tl.IsDead) continue;
+            double xl = tl.XMeters.Meters().ToDisplayDouble();
+            if (64.0 - xl > 2.0) continue;
+            double zl = tl.ZMeters.Meters().ToDisplayDouble();
+            foreach (EcoTree tr in transRight.Trees!)
+            {
+                if (tr.IsDead) continue;
+                double xr = tr.XMeters.Meters().ToDisplayDouble();
+                if (xr - 64.0 > 2.0) continue;
+                double zr = tr.ZMeters.Meters().ToDisplayDouble();
+                double d = Math.Sqrt((xl - xr) * (xl - xr) + (zl - zr) * (zl - zr));
+                Assert.True(d >= minSep - 1e-4, $"Heterogeneous forest-seam trunk overlap: d={d:F3} m");
+            }
+        }
     }
 
     [Fact]
@@ -303,6 +360,22 @@ public class EcohydrologyFieldTests
             $"Clear-cut grass ({clearGrass}) should exceed dense understory ({denseGrass}) by >1.5x.");
         Assert.True(clearAudit.SaplingsRecruited > denseAudit.SaplingsRecruited,
             $"Clear-cut sapling recruitment ({clearAudit.SaplingsRecruited}) should exceed dense ({denseAudit.SaplingsRecruited}).");
+
+        // All recruited saplings respect the 0.90 m minimum trunk separation invariant
+        EcoTree[] finalClearTrees = clearCell.Trees!;
+        double minSep = EcohydrologySpinupEngine.MinTreeSpacingMeters.Meters().ToDisplayDouble();
+        for (int i = 0; i < finalClearTrees.Length; i++)
+        {
+            double xi = finalClearTrees[i].XMeters.Meters().ToDisplayDouble();
+            double zi = finalClearTrees[i].ZMeters.Meters().ToDisplayDouble();
+            for (int j = i + 1; j < finalClearTrees.Length; j++)
+            {
+                double xj = finalClearTrees[j].XMeters.Meters().ToDisplayDouble();
+                double zj = finalClearTrees[j].ZMeters.Meters().ToDisplayDouble();
+                double d = Math.Sqrt((xi - xj) * (xi - xj) + (zi - zj) * (zi - zj));
+                Assert.True(d >= minSep - 1e-4, $"Recruited sapling violated 0.90 m trunk spacing: d={d:F3} m");
+            }
+        }
     }
 
     [Fact]
@@ -382,24 +455,30 @@ public class EcohydrologyFieldTests
         Assert.True(dryGrassAugCure > ripGrassAugCure + Fraction.Of(0.25),
             $"Dry montane grass ({dryGrassAugCure}) should be substantially more cured than wet riparian ({ripGrassAugCure}).");
 
-        // Direct RockiesWeatherModel.SampleAt(..., WorldTimeSeconds) coupling mass-balance check
+        // Direct RockiesWeatherModel.SampleAt(..., WorldTimeSeconds) coupling mass-balance & Phase-D seam check
         var weather = new RockiesWeatherModel((int)(WorldSeed & 0x7FFFFFFFUL));
-        EcohydrologySubCellState coupledCell = EcohydrologySpinupEngine.SpinUpCell(WorldSeed, 0, 0, (_, _) => aspenSite, ws, waterYearStartWorldTime: wyStart);
-        EcohydrologyField.RestoreToBaseline(coupledCell);
-        EcoWaterEnergyAudit weatherAudit = default;
-        weatherAudit.InitialStorageMeters = coupledCell.TotalWaterStorageMeters;
-        WorldSeconds oneHour = WorldSeconds.Seconds(3600.0);
-
-        for (int h = 0; h < 72; h++)
-        {
-            WorldTimeSeconds wt = WorldTimeSeconds.FromDays(-10.0) + oneHour * Fraction.Of(h);
-            RockiesWeatherSample sample = weather.SampleAt(Meter.Create(32.0), Meter.Create(32.0), aspenSite.ElevationMeters, wt);
-            EcoMetTick tick = EcoMetTick.FromWeatherSample(in sample, dayOfYear: 111 + h / 24, dailyMinTempC: sample.AirTempC - Fraction.Of(4.0), aspenSite.ElevationMeters, oneHour);
-            EcohydrologyField.StepFastHydrology(coupledCell, in aspenSite, in tick, ref weatherAudit);
-        }
-        weatherAudit.FinalStorageMeters = coupledCell.TotalWaterStorageMeters;
+        EcoMetTickSampler rockiesSampler = EcohydrologyField.CreateRockiesWeatherSampler(
+            weather, Meter.Create(32.0), Meter.Create(32.0));
+        var coupledField = new EcohydrologyField(WorldSeed, (_, _) => aspenSite, metSampler: rockiesSampler);
+        EcoWaterEnergyAudit weatherAudit = coupledField.JumpCellToWorldTime(
+            0, 0, EcohydrologySpinupEngine.DefaultWaterYearStartWorldTime + WorldSeconds.Seconds(14.0 * 86400.0));
         Assert.True(weatherAudit.RelativeWaterMassError < Fraction.Of(1e-6),
             $"RockiesWeatherModel coupled water mass error {weatherAudit.RelativeWaterMassError} >= 1e-6");
+
+        // Phase-D WatershedHydrologyHistory SubCellVegetationCouplingProvider & SyncExternalHydrology seam
+        SubCellVegetationCouplingProvider provider = coupledField.GetVegetationCoupling;
+        SubCellVegetationCoupling wetCoupling = provider(0, 0, WorldTimeSeconds.Epoch, Fraction.Of(0.65));
+        SubCellVegetationCoupling dryCoupling = provider(0, 0, WorldTimeSeconds.Epoch, Fraction.Of(0.20));
+        Assert.True(wetCoupling.CanopyConductanceMps > dryCoupling.CanopyConductanceMps,
+            "Coupled canopy conductance must decline under soil drought.");
+        Assert.True(wetCoupling.OverstoryLai > LeafAreaIndex.Zero);
+
+        EcohydrologySubCellState syncedCell = coupledField.GetOrSpinUpCell(0, 0);
+        EcohydrologyField.SyncExternalHydrology(
+            syncedCell, Fraction.Of(0.42), Meter.Create(0.15), WorldSeconds.Seconds(5.0 * 86400.0));
+        Assert.Equal(Fraction.Of(0.42).ToDisplayDouble(), syncedCell.SoilSaturationFrac.ToDisplayDouble(), 6);
+        Assert.Equal(Meter.Create(0.15), syncedCell.GroundSweMeters);
+        Assert.Equal(WorldSeconds.Seconds(5.0 * 86400.0), syncedCell.DaysSinceRain);
     }
 
     [Fact]
@@ -463,6 +542,21 @@ public class EcohydrologyFieldTests
         Assert.Empty(beforeFelling.Stumps!);
         foreach (ulong treeId in chosenTreeIds)
             Assert.Contains(beforeFelling.Trees!, t => t.StableId == treeId && !t.IsDead);
+
+        // 5. Exact-midnight felling stamp at targetWorldTime == Day 10 00:00 (and at waterYearStart) must NOT be skipped
+        var midnightField = new EcohydrologyField(WorldSeed, (_, _) => site);
+        EcoTree targetTree = midnightField.GetOrSpinUpCell(0, 0).Trees!.First(t => !t.IsDead);
+        Assert.True(midnightField.ApplyPlayerFelling(0, 0, new PlayerFellingStamp(day10, targetTree.StableId, AngleRad.Radians(0.5))));
+        midnightField.JumpCellToWorldTime(0, 0, day10);
+        Assert.Single(midnightField.GetOrSpinUpCell(0, 0).Stumps!);
+
+        // Exact wyStart felling stamp replayed to targetWorldTime == wyStart
+        WorldTimeSeconds wyStart = midnightField.WaterYearStartWorldTime;
+        var wyStartField = new EcohydrologyField(WorldSeed, (_, _) => site);
+        EcoTree wyTree = wyStartField.GetOrSpinUpCell(0, 0).Trees!.First(t => !t.IsDead);
+        Assert.True(wyStartField.ApplyPlayerFelling(0, 0, new PlayerFellingStamp(wyStart, wyTree.StableId, AngleRad.Radians(0.5))));
+        wyStartField.JumpCellToWorldTime(0, 0, wyStart);
+        Assert.Single(wyStartField.GetOrSpinUpCell(0, 0).Stumps!);
     }
 
     [Fact]
@@ -481,6 +575,7 @@ public class EcohydrologyFieldTests
             typeof(EcoSpinupBaseline),
             typeof(EcoSiteCondition),
             typeof(EcoMetTick),
+            typeof(EcoMetTickSampler),
             typeof(EcoAnnualClimateSummary),
             typeof(EcoWaterEnergyAudit),
             typeof(EcoCellFeaturesView),

@@ -70,6 +70,7 @@ public sealed class EcoSpinupWorkspace
         public PlantGuild Guild;
         public byte LeanByte;
         public byte YawByte;
+        public byte TileIdx;
     }
 
     internal readonly LiveStem[] Trees = new LiveStem[MaxLiveTrees];
@@ -119,6 +120,7 @@ public sealed class EcoSpinupWorkspace
     internal readonly Fraction[] TileLeafScale = new Fraction[36];
 
     // Per-step precomputed (tile, guild) tables
+    internal readonly AreaM2[] TileWoodyLeafArea = new AreaM2[36];
     internal readonly Fraction[] StepGrowSite = new Fraction[36 * 5];
     internal readonly Fraction[] StepGermWeight = new Fraction[36 * 5];
     internal readonly Fraction[] StepSurvFast = new Fraction[36 * 5];
@@ -146,6 +148,7 @@ public static class EcohydrologySpinupEngine
     public static readonly Meter WindowSizeMeters = CoreSizeMeters + ApronSizeMeters * Fraction.Of(2.0); // 96 m
     public static readonly AreaM2 WindowAreaM2 = AreaM2.FromRect(WindowSizeMeters, WindowSizeMeters);   // 9,216 m^2
     public static readonly Meter MicroTileSizeMeters = Meter.Create(16.0);
+    public static readonly AreaM2 MicroTileAreaM2 = AreaM2.FromRect(MicroTileSizeMeters, MicroTileSizeMeters); // 256 m^2
     public static readonly Fraction NorthShadowSlope = Fraction.Of(0.42); // cot(67°) at 40°N midday sun
     public static readonly Meter MinTreeSpacingMeters = Meter.Create(0.90);
     public static readonly Meter MinShrubSpacingMeters = Meter.Create(0.65);
@@ -240,7 +243,7 @@ public static class EcohydrologySpinupEngine
 
         bool anyWoodyViable = InitSiteTiles(
             ws, tileX0, tileZ0, siteSampler,
-            out Meter coreMeanRegolith, out Fraction coreMeanSat, out DegreeDaysC coreMeanGdd, out Fraction coreMeanSlope);
+            out EcoSiteCondition coreSite, out DegreeDaysC coreMeanGdd);
 
         int treeCount = 0;
         int shrubCount = 0;
@@ -271,7 +274,7 @@ public static class EcohydrologySpinupEngine
         return CommitCoreCell(
             ws, subX, subZ, coreX0, coreZ0, coreX1, coreZ1,
             treeCount, shrubCount, snagCount, logCount,
-            coreMeanRegolith, coreMeanSat, coreMeanGdd, coreMeanSlope, wyStart);
+            in coreSite, coreMeanGdd, wyStart);
     }
 
     private static bool InitSiteTiles(
@@ -279,15 +282,21 @@ public static class EcohydrologySpinupEngine
         int tileX0,
         int tileZ0,
         Func<Meter, Meter, EcoSiteCondition> siteSampler,
-        out Meter coreMeanRegolith,
-        out Fraction coreMeanSat,
-        out DegreeDaysC coreMeanGdd,
-        out Fraction coreMeanSlope)
+        out EcoSiteCondition coreSite,
+        out DegreeDaysC coreMeanGdd)
     {
+        Fraction elevSum = Fraction.Zero;
+        Fraction slopeRadSum = Fraction.Zero;
+        Fraction aspectSum = Fraction.Zero;
+        Fraction horizonSum = Fraction.Zero;
         Fraction regSum = Fraction.Zero;
         Fraction satSum = Fraction.Zero;
+        Fraction windMeanSum = Fraction.Zero;
+        Fraction windGustSum = Fraction.Zero;
+        Fraction windSinSum = Fraction.Zero;
+        Fraction windCosSum = Fraction.Zero;
         Fraction gddSum = Fraction.Zero;
-        Fraction slopeSum = Fraction.Zero;
+        int coreChannelCount = 0;
         bool anyWoodyViable = false;
 
         Fraction invSixteen = Fraction.One / Fraction.Of(16.0);
@@ -366,18 +375,34 @@ public static class EcohydrologySpinupEngine
 
                 if (tx >= 1 && tx <= 4 && tz >= 1 && tz <= 4)
                 {
+                    elevSum = elevSum + sc.ElevationMeters.Meters();
+                    slopeRadSum = slopeRadSum + sc.SlopeRad.Radians();
+                    aspectSum = aspectSum + sc.AspectNorthCos;
+                    horizonSum = horizonSum + sc.HorizonShadeFrac;
                     regSum = regSum + sc.RegolithDepthMeters.Meters();
                     satSum = satSum + sc.EquilSoilSaturationFrac;
+                    windMeanSum = windMeanSum + sc.MeanWindSpeedMps.Mps();
+                    windGustSum = windGustSum + sc.GustWindSpeedMps.Mps();
+                    windSinSum = windSinSum + sc.PrevailingWindYawRad.Sin();
+                    windCosSum = windCosSum + sc.PrevailingWindYawRad.Cos();
                     gddSum = gddSum + cl.AnnualGdd5.DegreeDays();
-                    slopeSum = slopeSum + sc.SlopeFrac;
+                    if (sc.IsFluvialChannel) coreChannelCount++;
                 }
             }
         }
 
-        coreMeanRegolith = Meter.Meters(regSum * invSixteen);
-        coreMeanSat = satSum * invSixteen;
+        coreSite = new EcoSiteCondition(
+            elevationMeters: Meter.Meters(elevSum * invSixteen),
+            slopeRad: AngleRad.Radians(slopeRadSum * invSixteen),
+            aspectNorthCos: aspectSum * invSixteen,
+            horizonShadeFrac: horizonSum * invSixteen,
+            regolithDepthMeters: Meter.Meters(regSum * invSixteen),
+            equilSoilSaturationFrac: satSum * invSixteen,
+            meanWindSpeedMps: SpeedMps.Mps(windMeanSum * invSixteen),
+            gustWindSpeedMps: SpeedMps.Mps(windGustSum * invSixteen),
+            prevailingWindYawRad: AngleRad.Atan2(windSinSum, windCosSum),
+            isFluvialChannel: coreChannelCount == 16);
         coreMeanGdd = DegreeDaysC.DegreeDays(gddSum * invSixteen);
-        coreMeanSlope = slopeSum * invSixteen;
         return anyWoodyViable;
     }
 
@@ -397,9 +422,8 @@ public static class EcohydrologySpinupEngine
         ref int snagCount,
         ref int logCount)
     {
-        AreaM2 windowWoodyLeafArea = BuildSpatialFieldsAndSunShade(ws, winX0, winZ0, treeCount, shrubCount, out int spaceCount);
-        LeafAreaIndex windowWoodyLai = LeafAreaIndex.FromCanopyArea(windowWoodyLeafArea, WindowAreaM2);
-        UpdateStepTileTables(ws, windowWoodyLai, stepYears, baseSurvFast, baseSurvSlow);
+        BuildSpatialFieldsAndSunShade(ws, winX0, winZ0, treeCount, shrubCount, out int spaceCount);
+        UpdateStepTileTables(ws, stepYears, baseSurvFast, baseSurvSlow);
 
         int preGermTreeCount = treeCount;
         int preGermShrubCount = shrubCount;
@@ -408,7 +432,7 @@ public static class EcohydrologySpinupEngine
         RunShrubAndDeadwood(ws, worldSeed, year, stepYears, winX0, winZ0, preGermShrubCount, ref shrubCount, ref snagCount, ref logCount);
     }
 
-    private static AreaM2 BuildSpatialFieldsAndSunShade(
+    private static void BuildSpatialFieldsAndSunShade(
         EcoSpinupWorkspace ws,
         Meter winX0,
         Meter winZ0,
@@ -419,6 +443,7 @@ public static class EcohydrologySpinupEngine
         Fraction[] sunGrid = ws.SunLaiGrid;
         Meter[] crowdT = ws.CrowdTreeDbh;
         Meter[] crowdAll = ws.CrowdAllDbh;
+        AreaM2[] tileLeafArea = ws.TileWoodyLeafArea;
         int[] spHead = ws.SpaceHead;
         int[] spNext = ws.SpaceNext;
         Meter[] spX = ws.SpaceX;
@@ -429,10 +454,10 @@ public static class EcohydrologySpinupEngine
         Array.Clear(sunGrid, 0, sunGrid.Length);
         Array.Clear(crowdT, 0, crowdT.Length);
         if (shrubCount > 0) Array.Clear(crowdAll, 0, crowdAll.Length);
+        Array.Clear(tileLeafArea, 0, tileLeafArea.Length);
         Array.Fill(spHead, -1);
         Array.Clear(hBinCount, 0, EcoSpinupWorkspace.HeightBins);
 
-        AreaM2 windowWoodyLeafArea = AreaM2.Zero;
         spaceCount = 0;
 
         EcoSpinupWorkspace.LiveStem[] trees = ws.Trees;
@@ -441,7 +466,7 @@ public static class EcohydrologySpinupEngine
         for (int i = 0; i < treeCount; i++)
         {
             ref readonly EcoSpinupWorkspace.LiveStem t = ref trees[i];
-            windowWoodyLeafArea = windowWoodyLeafArea + t.LeafAreaM2;
+            tileLeafArea[t.TileIdx] = tileLeafArea[t.TileIdx] + t.LeafAreaM2;
 
             Meter rx = t.XMeters - winX0;
             Meter rz = t.ZMeters - winZ0;
@@ -469,7 +494,7 @@ public static class EcohydrologySpinupEngine
         for (int i = 0; i < shrubCount; i++)
         {
             ref readonly EcoSpinupWorkspace.LiveStem s = ref shrubs[i];
-            windowWoodyLeafArea = windowWoodyLeafArea + s.LeafAreaM2;
+            tileLeafArea[s.TileIdx] = tileLeafArea[s.TileIdx] + s.LeafAreaM2;
 
             Meter rx = s.XMeters - winX0;
             Meter rz = s.ZMeters - winZ0;
@@ -531,13 +556,10 @@ public static class EcohydrologySpinupEngine
                 }
             }
         }
-
-        return windowWoodyLeafArea;
     }
 
     private static void UpdateStepTileTables(
         EcoSpinupWorkspace ws,
-        LeafAreaIndex windowWoodyLai,
         WorldYears stepYears,
         ReadOnlySpan<Fraction> baseSurvFast,
         ReadOnlySpan<Fraction> baseSurvSlow)
@@ -554,10 +576,16 @@ public static class EcohydrologySpinupEngine
         Fraction droughtHazardCoeff = Fraction.Of(0.14);
         Fraction shrubDryThresh = Fraction.Of(0.12);
         Fraction shrubDryMul = (Fraction.Of(-0.15) * stepYrVal).Exp();
+        LeafAreaIndex maxLocalTileLai = LeafAreaIndex.Of(8.0);
 
         for (int idx = 0; idx < 36; idx++)
         {
-            Fraction sSatEff = (ws.TileEquilSat[idx] - ws.TileVpdDemandScale[idx] * windowWoodyLai.Index())
+            // Strictly local per-micro-tile woody LAI ensures shared 32 m overlap tiles compute
+            // identical sSatEff across heterogeneous terrain seams (forest next to cliff/meadow/channel).
+            LeafAreaIndex localTileLai = LeafAreaIndex.Min(
+                maxLocalTileLai,
+                LeafAreaIndex.FromCanopyArea(ws.TileWoodyLeafArea[idx], MicroTileAreaM2));
+            Fraction sSatEff = (ws.TileEquilSat[idx] - ws.TileVpdDemandScale[idx] * localTileLai.Index())
                 .LimitTo(minSat, maxSat);
             Meter hReg = ws.TileRegolith[idx];
             Meter zWt = ws.TileWaterTable[idx];
@@ -921,6 +949,7 @@ public static class EcohydrologySpinupEngine
                         Guild = t.Guild,
                         LeanByte = (byte)Math.Min(255, t.LeanByte + 25),
                         YawByte = t.YawByte,
+                        TileIdx = t.TileIdx,
                     };
                 }
                 continue;
@@ -994,7 +1023,6 @@ public static class EcohydrologySpinupEngine
         // Snag toppling
         EcoSpinupWorkspace.SnagEntry[] snags = ws.Snags;
         EcoFallenLog[] logs = ws.Logs;
-        AngleRad baseWindYaw = ws.TileSite[14].PrevailingWindYawRad;
         int writeSnag = 0;
         for (int i = 0; i < snagCount; i++)
         {
@@ -1006,6 +1034,7 @@ public static class EcohydrologySpinupEngine
                 {
                     ulong hFall = EcoDeterministicHash.FastMix(sn.StableId ^ shrubKey ^ 0xCAFE0003UL);
                     AngleRad jitter = AngleRad.Radians((EcoDeterministicHash.Slice16ToFraction(hFall, 0) - Half) * Fraction.Of(1.1));
+                    AngleRad snagWindYaw = ws.TileSite[sn.TileIdx].PrevailingWindYawRad;
                     logs[logCount++] = new EcoFallenLog
                     {
                         StableId = EcoDeterministicHash.FastMix(sn.StableId ^ 0xF00D0002UL),
@@ -1013,7 +1042,7 @@ public static class EcohydrologySpinupEngine
                         ZMeters = sn.ZMeters,
                         LengthMeters = sn.HeightMeters * Fraction.Of(0.80),
                         RadiusMeters = sn.DbhMeters * Fraction.Of(0.48),
-                        FallYawRad = baseWindYaw + jitter,
+                        FallYawRad = snagWindYaw + jitter,
                         DryFuelKg = sn.WoodyBiomassKg * Fraction.Of(0.65),
                         DampFuelKg = sn.WoodyBiomassKg * Fraction.Of(0.15),
                         Guild = sn.Guild,
@@ -1069,12 +1098,13 @@ public static class EcohydrologySpinupEngine
         int shrubCount,
         int snagCount,
         int logCount,
-        Meter coreMeanRegolith,
-        Fraction coreMeanSat,
+        in EcoSiteCondition coreSite,
         DegreeDaysC coreMeanGdd,
-        Fraction coreMeanSlope,
         WorldTimeSeconds wyStart)
     {
+        Meter coreMeanRegolith = coreSite.RegolithDepthMeters;
+        Fraction coreMeanSat = coreSite.EquilSoilSaturationFrac;
+        Fraction coreMeanSlope = coreSite.SlopeFrac;
         int coreTrees = 0;
         for (int i = 0; i < treeCount; i++)
             if (InCore(ws.Trees[i].XMeters, ws.Trees[i].ZMeters, cx0, cz0, cx1, cz1)) coreTrees++;
@@ -1179,6 +1209,7 @@ public static class EcohydrologySpinupEngine
             Stumps = Array.Empty<EcoStump>(),
             RegolithDepthMeters = coreMeanRegolith,
             SubsurfaceWaterMeters = coreMeanRegolith * (EcohydrologySubCellState.ThetaE * coreMeanSat),
+            CoreSiteCondition = coreSite,
         };
 
         for (int g = 0; g < EcohydrologySubCellState.GuildCount; g++)
@@ -1201,6 +1232,10 @@ public static class EcohydrologySpinupEngine
         cell.GrassCuredBiomass = eqGrassTotal * Fraction.Of(0.70);
         cell.GrassCuringFrac = eqGrassTotal > BiomassKgPerM2.KgPerM2(1e-6) ? Fraction.Of(0.70) : Fraction.Zero;
 
+        // Match Oct-1 water-year start deciduous phenology state identically with RestoreToBaseline
+        for (int g = 0; g < EcohydrologySubCellState.GuildCount; g++)
+            cell.GuildPhenology[g] = EcoGuildCatalog.Specs[g].IsEvergreen ? Fraction.One : Fraction.Of(0.25);
+
         EcohydrologyField.RecomputeAggregates(cell);
 
         cell.Baseline = new EcoSpinupBaseline(
@@ -1212,7 +1247,8 @@ public static class EcohydrologySpinupEngine
             grassCuringFrac: cell.GrassCuringFrac,
             initialSoilSaturationFrac: coreMeanSat,
             regolithDepthMeters: coreMeanRegolith,
-            waterYearStartWorldTime: wyStart);
+            waterYearStartWorldTime: wyStart,
+            coreSiteCondition: coreSite);
 
         return cell;
     }

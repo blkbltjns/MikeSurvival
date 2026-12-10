@@ -189,7 +189,7 @@ public sealed class OutflowHydrographRing
             _rollupSumSubsurfaceQ += slot.SubsurfaceDarcyQ;
             _rollupSumSedimentQs += slot.SedimentQs;
 
-            uint fullMask = slotsPerDay == 32 ? uint.MaxValue : ((1u << slotsPerDay) - 1u);
+            uint fullMask = (1u << slotsPerDay) - 1u;
             if (_rollupSlotMask == fullMask)
             {
                 Fraction countFrac = Fraction.Of(slotsPerDay);

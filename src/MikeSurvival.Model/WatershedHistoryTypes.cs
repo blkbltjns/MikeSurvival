@@ -314,9 +314,374 @@ public delegate WatershedWeatherForcing WatershedWeatherSampler(
     Fraction normalYFrac,
     Fraction normalZFrac);
 
+/// <summary>
+/// Hoisted per-instant synoptic weather snapshot built once per canonical tick from
+/// <see cref="RockiesWeatherModel"/> (2 probes total per instant instead of 256 per macro-cell).
+/// Evaluates exact temperature lapse, wind elevation scaling, humidity-dependent rain/snow
+/// phase partitioning, and 40°N slope-aspect irradiance per sub-cell with zero Propp-Wilson work.
+/// </summary>
+public readonly struct WatershedSynopticInstant
+{
+    private static readonly Fraction ScaleHeightMeters = Fraction.Of(8434.5);
+    private static readonly Fraction LatitudeRad = Fraction.Of(40.0 * Math.PI / 180.0);
+    private static readonly Fraction SinLat = LatitudeRad.Sin();
+    private static readonly Fraction CosLat = LatitudeRad.Cos();
+    private static readonly Fraction SolarConstantWPerM2 = Fraction.Of(1361.0);
+    private static readonly Fraction ClearSkyTransmittance = Fraction.Of(0.75);
+    private static readonly Fraction MmPerHourToMps = Fraction.Of(0.001 / 3600.0);
+    private static readonly Fraction ElevLowM = Fraction.Of(2820.0);
+    private static readonly Fraction ElevMidM = Fraction.Of(3022.0);
+    private static readonly Fraction ElevHighM = Fraction.Of(3820.0);
+    private static readonly Fraction MinSinSun = Fraction.Of(0.08);
+    private static readonly Fraction HalfFrac = Fraction.Of(0.5);
+
+    public Meter BaseElevAslMeters { get; }
+    public TempC BaseAirTempC { get; }
+    public Fraction LapseRateCPerKm { get; }
+    public Fraction RelativeHumidityFrac { get; }
+    public Fraction CloudCoverFrac { get; }
+    public SpeedMps BaseWindSpeedMps { get; }
+    public SpeedMps TotalPrecipRateMps { get; }
+    public Fraction RainT50LowC { get; }
+    public Fraction RainT50HighC { get; }
+
+    public bool SunIsUp { get; }
+    public Fraction SunDirX { get; }
+    public Fraction SunDirY { get; }
+    public Fraction SunDirZ { get; }
+    public Fraction SolarEccentricity { get; }
+    public Fraction CloudTransmittance { get; }
+    public Fraction DiffuseMultiplier { get; }
+
+    public WatershedSynopticInstant(
+        Meter baseElevAslMeters,
+        TempC baseAirTempC,
+        Fraction lapseRateCPerKm,
+        Fraction relativeHumidityFrac,
+        Fraction cloudCoverFrac,
+        SpeedMps baseWindSpeedMps,
+        SpeedMps totalPrecipRateMps,
+        bool sunIsUp,
+        Fraction sunDirX,
+        Fraction sunDirY,
+        Fraction sunDirZ,
+        Fraction solarEccentricity,
+        Fraction cloudTransmittance,
+        Fraction diffuseMultiplier)
+    {
+        BaseElevAslMeters = baseElevAslMeters;
+        BaseAirTempC = baseAirTempC;
+        LapseRateCPerKm = lapseRateCPerKm;
+        RelativeHumidityFrac = relativeHumidityFrac.Limit01();
+        CloudCoverFrac = cloudCoverFrac.Limit01();
+        BaseWindSpeedMps = baseWindSpeedMps;
+        TotalPrecipRateMps = totalPrecipRateMps;
+
+        // Jennings et al. (2018) continental humidity-dependent rain/snow phase transition.
+        Fraction t50 = (Fraction.Of(2.2) + (Fraction.Of(0.65) - RelativeHumidityFrac) * Fraction.Of(2.5))
+            .LimitTo(Fraction.Of(0.6), Fraction.Of(3.4));
+        RainT50LowC = t50 - Fraction.Of(1.2);
+        RainT50HighC = t50 + Fraction.Of(1.2);
+
+        SunIsUp = sunIsUp;
+        SunDirX = sunDirX;
+        SunDirY = sunDirY;
+        SunDirZ = sunDirZ;
+        SolarEccentricity = solarEccentricity;
+        CloudTransmittance = cloudTransmittance;
+        DiffuseMultiplier = diffuseMultiplier;
+    }
+
+    /// <summary>
+    /// Builds an exact synoptic instant frame from <paramref name="weatherModel"/> at <paramref name="worldTime"/>
+    /// using 2 stateless <see cref="RockiesWeatherModel.SampleAt(Meter, Meter, Meter, WorldTimeSeconds)"/> probes.
+    /// </summary>
+    public static WatershedSynopticInstant BuildFromRockiesModel(
+        RockiesWeatherModel weatherModel,
+        Fraction immutableStartTotalDays,
+        WorldTimeSeconds worldTime)
+    {
+        Meter elev0 = weatherModel.BaseElevAslMeters;
+        Meter elev1 = elev0 + Meter.Create(1000.0);
+
+        RockiesWeatherSample s0 = weatherModel.SampleAt(Meter.Zero, Meter.Zero, elev0, worldTime);
+        RockiesWeatherSample s1 = weatherModel.SampleAt(Meter.Zero, Meter.Zero, elev1, worldTime);
+
+        Fraction lapseCPerKm = s0.AirTempC - s1.AirTempC;
+        Fraction windScale0 = ComputeWindElevScale(elev0.Meters());
+        SpeedMps baseWind = SpeedMps.Mps(s0.WindSpeedMps.Mps() / windScale0);
+        SpeedMps totalPrecipMps = SpeedMps.Mps(Fraction.Max(Fraction.Zero, s0.PrecipRateMmPerHour) * MmPerHourToMps);
+
+        // Exact 40°N solar geometry matching RockiesWeatherModel.ComputeSlopeSolarFrac.
+        Fraction absDays = immutableStartTotalDays + worldTime.Seconds() / WatershedHistoryConstants.SecondsPerDayFrac;
+        long yearIdx = (absDays / WatershedHistoryConstants.DaysPerYearFrac).FloorToLong();
+        Fraction daysInYear = absDays - Fraction.Of(yearIdx) * WatershedHistoryConstants.DaysPerYearFrac;
+        Fraction doy = Fraction.One + daysInYear;
+        if (doy >= Fraction.Of(366.0))
+            doy = Fraction.One;
+        Fraction hour = (daysInYear - daysInYear.Floor()) * WatershedHistoryConstants.HoursPerDayFrac;
+        if (hour >= WatershedHistoryConstants.HoursPerDayFrac || hour < Fraction.Zero)
+            hour = Fraction.Zero;
+
+        Fraction degToRad = Fraction.Pi / Fraction.Of(180.0);
+        Fraction twoPi = Fraction.Of(2.0) * Fraction.Pi;
+        Fraction declDeg = Fraction.Of(23.44) * (twoPi * (Fraction.Of(284.0) + doy) / WatershedHistoryConstants.DaysPerYearFrac).Sin();
+        Fraction declRad = declDeg * degToRad;
+        Fraction haRad = (hour - Fraction.Of(12.0)) * Fraction.Of(15.0) * degToRad;
+
+        Fraction sinDec = declRad.Sin();
+        Fraction cosDec = declRad.Cos();
+        Fraction sinHa = haRad.Sin();
+        Fraction cosHa = haRad.Cos();
+
+        Fraction sx = -(cosDec * sinHa);
+        Fraction sy = SinLat * sinDec + CosLat * cosDec * cosHa;
+        Fraction sz = SinLat * cosDec * cosHa - CosLat * sinDec;
+
+        Fraction invLen = Fraction.One / (sx * sx + sy * sy + sz * sz).Sqrt();
+        Fraction sunX = sx * invLen;
+        Fraction sunY = sy * invLen;
+        Fraction sunZ = sz * invLen;
+        bool sunUp = sunY > Fraction.Zero;
+
+        Fraction cloud = s0.CloudCoverFrac.Limit01();
+        Fraction ecc = Fraction.Zero;
+        Fraction cloudTrans = Fraction.Zero;
+        Fraction diffMult = Fraction.Zero;
+        if (sunUp)
+        {
+            ecc = Fraction.One + Fraction.Of(0.033) * (twoPi * doy / WatershedHistoryConstants.DaysPerYearFrac).Cos();
+            cloudTrans = Fraction.One - Fraction.Of(0.74) * cloud.Pow(Fraction.Of(1.5));
+            diffMult = sunY * (Fraction.Of(0.14) * (Fraction.One - Fraction.Of(0.35) * cloud)
+                     + Fraction.Of(0.22) * cloud * cloudTrans);
+        }
+
+        return new WatershedSynopticInstant(
+            baseElevAslMeters: elev0,
+            baseAirTempC: s0.AirTempC,
+            lapseRateCPerKm: lapseCPerKm,
+            relativeHumidityFrac: s0.RelativeHumidityFrac,
+            cloudCoverFrac: cloud,
+            baseWindSpeedMps: baseWind,
+            totalPrecipRateMps: totalPrecipMps,
+            sunIsUp: sunUp,
+            sunDirX: sunX,
+            sunDirY: sunY,
+            sunDirZ: sunZ,
+            solarEccentricity: ecc,
+            cloudTransmittance: cloudTrans,
+            diffuseMultiplier: diffMult);
+    }
+
+    /// <summary>Evaluates exact local meteorological forcing at (<paramref name="elevAslMeters"/>, normal).</summary>
+    public WatershedWeatherForcing EvaluateAt(
+        Meter elevAslMeters,
+        Fraction normalXFrac,
+        Fraction normalYFrac,
+        Fraction normalZFrac)
+    {
+        Fraction elevM = elevAslMeters.Meters();
+        Fraction elevDiffKm = (elevM - BaseElevAslMeters.Meters()) * Fraction.Of(0.001);
+        TempC airTempC = TempC.C(BaseAirTempC.Celsius() - LapseRateCPerKm * elevDiffKm);
+
+        SpeedMps rainMps = SpeedMps.Zero;
+        SpeedMps snowMps = SpeedMps.Zero;
+        if (TotalPrecipRateMps.Mps() > Fraction.Zero)
+        {
+            Fraction rainFrac = ModelMath.SmoothStep(RainT50LowC, RainT50HighC, airTempC.Celsius());
+            rainMps = TotalPrecipRateMps * rainFrac;
+            snowMps = TotalPrecipRateMps * (Fraction.One - rainFrac);
+        }
+
+        IrradianceWPerM2 solar = IrradianceWPerM2.Zero;
+        if (SunIsUp)
+        {
+            Fraction nx = normalXFrac;
+            Fraction ny = normalYFrac;
+            Fraction nz = normalZFrac;
+            Fraction lenSq = nx * nx + ny * ny + nz * nz;
+            if (lenSq > Fraction.Of(1e-12))
+            {
+                if ((lenSq - Fraction.One).Abs() > Fraction.Of(1e-4))
+                {
+                    Fraction invLen = Fraction.One / lenSq.Sqrt();
+                    nx = nx * invLen;
+                    ny = ny * invLen;
+                    nz = nz * invLen;
+                }
+
+                Fraction pressureRatio = (-(elevM / ScaleHeightMeters)).Exp();
+                Fraction airMass = pressureRatio / Fraction.Max(MinSinSun, SunDirY);
+                Fraction clearDirect = SolarConstantWPerM2 * SolarEccentricity * ClearSkyTransmittance.Pow(airMass);
+                Fraction directNormal = clearDirect * CloudTransmittance;
+                Fraction cosInc = Fraction.Max(Fraction.Zero, nx * SunDirX + ny * SunDirY + nz * SunDirZ);
+                Fraction skyView = HalfFrac * (Fraction.One + ny.LimitTo(Fraction.Of(-1.0), Fraction.One));
+                Fraction totalW = directNormal * cosInc + clearDirect * DiffuseMultiplier * skyView;
+                solar = IrradianceWPerM2.WPerM2(Fraction.Max(Fraction.Zero, totalW));
+            }
+        }
+
+        SpeedMps windMps = BaseWindSpeedMps * ComputeWindElevScale(elevM);
+
+        return new WatershedWeatherForcing(
+            airTempC: airTempC,
+            relativeHumidityFrac: RelativeHumidityFrac,
+            solarIrradianceWPerM2: solar,
+            rainRateMps: rainMps,
+            snowSweRateMps: snowMps,
+            windSpeedMps: windMps,
+            cloudCoverFrac: CloudCoverFrac);
+    }
+
+    private static Fraction ComputeWindElevScale(Fraction elevM)
+        => Fraction.Of(0.90)
+        + Fraction.Of(0.10) * ModelMath.SmoothStep(ElevLowM, ElevMidM, elevM)
+        + Fraction.Of(0.55) * ModelMath.SmoothStep(ElevMidM, ElevHighM, elevM);
+}
+
+/// <summary>
+/// Per-tick immutable weather frame hoisted once per canonical tick outside all sub-cell loops.
+/// Either evaluates fast hoisted <see cref="WatershedSynopticInstant"/> frames (1 for sub-daily,
+/// 4 diurnal quadrature instants for daily) or delegates to a custom <see cref="WatershedWeatherSampler"/>.
+/// </summary>
+public readonly struct WatershedTickWeatherFrame
+{
+    private static readonly Fraction HalfFrac = Fraction.Of(0.5);
+    private static readonly Fraction QuarterFrac = Fraction.Of(0.25);
+
+    private readonly bool _useHoistedSynoptic;
+    private readonly bool _isDaily;
+    private readonly WatershedSynopticInstant _q0;
+    private readonly WatershedSynopticInstant _q1;
+    private readonly WatershedSynopticInstant _q2;
+    private readonly WatershedSynopticInstant _q3;
+    private readonly WatershedWeatherSampler? _customSampler;
+    private readonly WorldTimeSeconds _tickStartTime;
+    private readonly WorldSeconds _dt;
+
+    public static WatershedTickWeatherFrame FromHoistedSubDaily(in WatershedSynopticInstant instant)
+        => new(useHoisted: true, isDaily: false, in instant, default, default, default, null, WorldTimeSeconds.Zero, WorldSeconds.Zero);
+
+    public static WatershedTickWeatherFrame FromHoistedDaily(
+        in WatershedSynopticInstant q0,
+        in WatershedSynopticInstant q1,
+        in WatershedSynopticInstant q2,
+        in WatershedSynopticInstant q3)
+        => new(useHoisted: true, isDaily: true, in q0, in q1, in q2, in q3, null, WorldTimeSeconds.Zero, WorldSeconds.Zero);
+
+    public static WatershedTickWeatherFrame FromCustomSampler(
+        WatershedWeatherSampler sampler,
+        WorldTimeSeconds tickStartTime,
+        WorldSeconds dt,
+        bool isDaily)
+        => new(useHoisted: false, isDaily: isDaily, default, default, default, default, sampler, tickStartTime, dt);
+
+    private WatershedTickWeatherFrame(
+        bool useHoisted,
+        bool isDaily,
+        in WatershedSynopticInstant q0,
+        in WatershedSynopticInstant q1,
+        in WatershedSynopticInstant q2,
+        in WatershedSynopticInstant q3,
+        WatershedWeatherSampler? customSampler,
+        WorldTimeSeconds tickStartTime,
+        WorldSeconds dt)
+    {
+        _useHoistedSynoptic = useHoisted;
+        _isDaily = isDaily;
+        _q0 = q0;
+        _q1 = q1;
+        _q2 = q2;
+        _q3 = q3;
+        _customSampler = customSampler;
+        _tickStartTime = tickStartTime;
+        _dt = dt;
+    }
+
+    public WatershedWeatherForcing EvaluateAt(
+        Meter wx,
+        Meter wz,
+        Meter elevAslMeters,
+        Fraction nx,
+        Fraction ny,
+        Fraction nz)
+    {
+        if (_useHoistedSynoptic)
+        {
+            if (!_isDaily)
+                return _q0.EvaluateAt(elevAslMeters, nx, ny, nz);
+
+            WatershedWeatherForcing f0 = _q0.EvaluateAt(elevAslMeters, nx, ny, nz);
+            WatershedWeatherForcing f1 = _q1.EvaluateAt(elevAslMeters, nx, ny, nz);
+            WatershedWeatherForcing f2 = _q2.EvaluateAt(elevAslMeters, nx, ny, nz);
+            WatershedWeatherForcing f3 = _q3.EvaluateAt(elevAslMeters, nx, ny, nz);
+            return AverageFourQuarters(in f0, in f1, in f2, in f3);
+        }
+
+        WatershedWeatherSampler sampler = _customSampler!;
+        if (!_isDaily)
+            return sampler(wx, wz, elevAslMeters, _tickStartTime + _dt * HalfFrac, nx, ny, nz);
+
+        WorldSeconds qDt = _dt * QuarterFrac;
+        WatershedWeatherForcing q0 = sampler(wx, wz, elevAslMeters, _tickStartTime + qDt * HalfFrac, nx, ny, nz);
+        WatershedWeatherForcing q1 = sampler(wx, wz, elevAslMeters, _tickStartTime + qDt * Fraction.Of(1.5), nx, ny, nz);
+        WatershedWeatherForcing q2 = sampler(wx, wz, elevAslMeters, _tickStartTime + qDt * Fraction.Of(2.5), nx, ny, nz);
+        WatershedWeatherForcing q3 = sampler(wx, wz, elevAslMeters, _tickStartTime + qDt * Fraction.Of(3.5), nx, ny, nz);
+        return AverageFourQuarters(in q0, in q1, in q2, in q3);
+    }
+
+    private static WatershedWeatherForcing AverageFourQuarters(
+        in WatershedWeatherForcing q0,
+        in WatershedWeatherForcing q1,
+        in WatershedWeatherForcing q2,
+        in WatershedWeatherForcing q3)
+    {
+        TempC meanT = TempC.C(QuarterFrac * (q0.AirTempC.Celsius() + q1.AirTempC.Celsius() + q2.AirTempC.Celsius() + q3.AirTempC.Celsius()));
+        Fraction meanRh = QuarterFrac * (q0.RelativeHumidityFrac + q1.RelativeHumidityFrac + q2.RelativeHumidityFrac + q3.RelativeHumidityFrac);
+        IrradianceWPerM2 meanSol = IrradianceWPerM2.WPerM2(QuarterFrac * (q0.SolarIrradianceWPerM2.WPerM2() + q1.SolarIrradianceWPerM2.WPerM2() + q2.SolarIrradianceWPerM2.WPerM2() + q3.SolarIrradianceWPerM2.WPerM2()));
+        SpeedMps meanRain = SpeedMps.Mps(QuarterFrac * (q0.RainRateMps.Mps() + q1.RainRateMps.Mps() + q2.RainRateMps.Mps() + q3.RainRateMps.Mps()));
+        SpeedMps meanSnow = SpeedMps.Mps(QuarterFrac * (q0.SnowSweRateMps.Mps() + q1.SnowSweRateMps.Mps() + q2.SnowSweRateMps.Mps() + q3.SnowSweRateMps.Mps()));
+        SpeedMps meanWind = SpeedMps.Mps(QuarterFrac * (q0.WindSpeedMps.Mps() + q1.WindSpeedMps.Mps() + q2.WindSpeedMps.Mps() + q3.WindSpeedMps.Mps()));
+        Fraction meanCloud = QuarterFrac * (q0.CloudCoverFrac + q1.CloudCoverFrac + q2.CloudCoverFrac + q3.CloudCoverFrac);
+        return new WatershedWeatherForcing(meanT, meanRh, meanSol, meanRain, meanSnow, meanWind, meanCloud);
+    }
+}
+
+/// <summary>Per-tick weather frame builder hoisted outside sub-cell stepping loops.</summary>
+public delegate WatershedTickWeatherFrame WatershedTickWeatherFrameBuilder(
+    WorldTimeSeconds tickStartTime,
+    WorldSeconds dt,
+    bool isDailyTick);
+
 /// <summary>Standard pure deterministic weather sampler adapters.</summary>
 public static class WatershedWeatherSamplers
 {
+    private static readonly Fraction HalfFrac = Fraction.Of(0.5);
+    private static readonly Fraction QuarterFrac = Fraction.Of(0.25);
+
+    /// <summary>
+    /// Back-computes the immutable Day-0 epoch offset in days within [0, 365) from
+    /// <see cref="RockiesWeatherModel.DayOfYear"/> and <see cref="RockiesWeatherModel.SimTimeSeconds"/>,
+    /// eliminating drift when constructing watershed history after the weather model has already advanced.
+    /// </summary>
+    public static Fraction ComputeImmutableStartTotalDays(RockiesWeatherModel weatherModel)
+    {
+        if (weatherModel is null)
+            throw new ArgumentNullException(nameof(weatherModel));
+
+        int currentDayInt = Fraction.Of(weatherModel.DayOfYear).FloorToInt();
+        Fraction currentDaysInYear = Fraction.Of(currentDayInt - 1)
+            + weatherModel.HourOfDay.Hours() / WatershedHistoryConstants.HoursPerDayFrac;
+        Fraction elapsedDays = weatherModel.SimTimeSeconds.Seconds() / WatershedHistoryConstants.SecondsPerDayFrac;
+        Fraction rawStartDays = currentDaysInYear - elapsedDays;
+        long wrapYears = (rawStartDays / WatershedHistoryConstants.DaysPerYearFrac).FloorToLong();
+        return rawStartDays - Fraction.Of(wrapYears) * WatershedHistoryConstants.DaysPerYearFrac;
+    }
+
+    /// <summary>Immutable Day-0 day-of-year in [1, 366) recovered from <paramref name="weatherModel"/>.</summary>
+    public static Fraction ComputeImmutableStartDayOfYear(RockiesWeatherModel weatherModel)
+        => Fraction.One + ComputeImmutableStartTotalDays(weatherModel);
+
     /// <summary>
     /// Wraps <see cref="RockiesWeatherModel.SampleAt(Meter, Meter, Meter, WorldTimeSeconds, Fraction, Fraction, Fraction)"/>
     /// as a stateless, thread-safe <see cref="WatershedWeatherSampler"/> supporting unclamped negative pre-Day-0 timestamps.
@@ -330,6 +695,38 @@ public static class WatershedWeatherSamplers
         {
             RockiesWeatherSample sample = weatherModel.SampleAt(x, z, elev, worldTime, nx, ny, nz);
             return WatershedWeatherForcing.FromRockiesSample(in sample);
+        };
+    }
+
+    /// <summary>
+    /// Builds a per-tick hoisted synoptic weather frame builder backed by <paramref name="weatherModel"/>
+    /// (2 probes per instant across the entire watershed batch instead of 256 per macro-cell).
+    /// </summary>
+    public static WatershedTickWeatherFrameBuilder CreateRockiesTickFrameBuilder(RockiesWeatherModel weatherModel)
+    {
+        if (weatherModel is null)
+            throw new ArgumentNullException(nameof(weatherModel));
+
+        Fraction startTotalDays = ComputeImmutableStartTotalDays(weatherModel);
+        return (tickStartTime, dt, isDailyTick) =>
+        {
+            if (!isDailyTick)
+            {
+                WatershedSynopticInstant inst = WatershedSynopticInstant.BuildFromRockiesModel(
+                    weatherModel, startTotalDays, tickStartTime + dt * HalfFrac);
+                return WatershedTickWeatherFrame.FromHoistedSubDaily(in inst);
+            }
+
+            WorldSeconds qDt = dt * QuarterFrac;
+            WatershedSynopticInstant q0 = WatershedSynopticInstant.BuildFromRockiesModel(
+                weatherModel, startTotalDays, tickStartTime + qDt * HalfFrac);
+            WatershedSynopticInstant q1 = WatershedSynopticInstant.BuildFromRockiesModel(
+                weatherModel, startTotalDays, tickStartTime + qDt * Fraction.Of(1.5));
+            WatershedSynopticInstant q2 = WatershedSynopticInstant.BuildFromRockiesModel(
+                weatherModel, startTotalDays, tickStartTime + qDt * Fraction.Of(2.5));
+            WatershedSynopticInstant q3 = WatershedSynopticInstant.BuildFromRockiesModel(
+                weatherModel, startTotalDays, tickStartTime + qDt * Fraction.Of(3.5));
+            return WatershedTickWeatherFrame.FromHoistedDaily(in q0, in q1, in q2, in q3);
         };
     }
 }

@@ -89,6 +89,9 @@ public sealed class EcohydrologySubCellState
     public Fraction SubCanopyWindAttenFrac { get; set; } = Fraction.One;
     public int LastGaCoeffRevision { get; set; } = -1;
 
+    /// <summary>Cached 4×4 micro-tile core-averaged site physical condition from Regime 1b spin-up.</summary>
+    public EcoSiteCondition CoreSiteCondition { get; set; }
+
     /// <summary>Immutable baseline snapshot at <c>t_water_year_start</c> for backward day-jump replay.</summary>
     public EcoSpinupBaseline? Baseline { get; set; }
 
@@ -258,6 +261,7 @@ public sealed class EcohydrologySubCellState
             SnowCpFactor = SnowCpFactor,
             SubCanopyWindAttenFrac = SubCanopyWindAttenFrac,
             LastGaCoeffRevision = LastGaCoeffRevision,
+            CoreSiteCondition = CoreSiteCondition,
             Baseline = Baseline,
         };
         Array.Copy(GuildLai, dst.GuildLai, GuildCount);

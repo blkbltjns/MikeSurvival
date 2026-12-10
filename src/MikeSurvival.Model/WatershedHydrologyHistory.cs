@@ -21,10 +21,10 @@ public static class WatershedHydrologyPhysics
     public static readonly Fraction SublimWindCoeffPerMps = Fraction.Of(0.45);     // Hood et al. (1999)
     public static readonly Fraction SublimMaxMmPerDay = Fraction.Of(2.2);          // Hood et al. (1999)
 
-    // Sandy-loam alpine regolith parameters (Rawls et al. 1983)
+    // Sandy-loam alpine regolith parameters (Rawls et al. 1983: theta_e = 0.412, theta_fc = 0.207 -> S_fc = 0.502)
     public static readonly SpeedMps SoilKsMps = SpeedMps.Mps(Fraction.Of(0.0109 / 3600.0));
     public static readonly Fraction SoilEffectivePorosity = Fraction.Of(0.412);
-    public static readonly Fraction SoilFieldCapacityFrac = Fraction.Of(0.25);
+    public static readonly Fraction SoilFieldCapacityFrac = Fraction.Of(0.502);
     public static readonly Meter SoilSuctionHeadMeters = Meter.Create(0.1101);
     public static readonly SpeedMps SoilKLatMps = SpeedMps.Mps(Fraction.Of(1.0 / 3600.0));
     public static readonly WorldSeconds WettingFrontRedistTauSec = WorldSeconds.Seconds(12.0 * 3600.0);
@@ -328,6 +328,7 @@ public sealed class WatershedHydrologyHistory
 
     private readonly List<MacroCellHydrologyState> _allCells = new();
     private readonly Dictionary<MacroCellCoord, MacroCellHydrologyState> _cellLookup = new();
+    private readonly WatershedTickWeatherFrameBuilder _tickFrameBuilder;
 
     public WatershedWeatherSampler WeatherSampler { get; }
     public SubCellVegetationCouplingProvider? VegetationProvider { get; set; }
@@ -358,13 +359,14 @@ public sealed class WatershedHydrologyHistory
         SubCellVegetationCouplingProvider? vegetationProvider = null)
         : this(
             WatershedWeatherSamplers.FromRockiesModel(weatherModel ?? throw new ArgumentNullException(nameof(weatherModel))),
-            Fraction.Of(weatherModel.DayOfYear),
+            WatershedWeatherSamplers.ComputeImmutableStartDayOfYear(weatherModel),
             requireFullPriorWaterYear,
             subDailyStartDay,
             subDailyStepHours,
             hourlyRingCapacity,
             dailyRingCapacity,
-            vegetationProvider)
+            vegetationProvider,
+            WatershedWeatherSamplers.CreateRockiesTickFrameBuilder(weatherModel))
     {
     }
 
@@ -376,7 +378,8 @@ public sealed class WatershedHydrologyHistory
         int subDailyStepHours = 1,
         int hourlyRingCapacity = WatershedHistoryConstants.DefaultHourlyRingCapacity,
         int dailyRingCapacity = WatershedHistoryConstants.DefaultDailyRingCapacity,
-        SubCellVegetationCouplingProvider? vegetationProvider = null)
+        SubCellVegetationCouplingProvider? vegetationProvider = null,
+        WatershedTickWeatherFrameBuilder? tickFrameBuilder = null)
     {
         WeatherSampler = weatherSampler ?? throw new ArgumentNullException(nameof(weatherSampler));
         if (subDailyStepHours <= 0 || 24 % subDailyStepHours != 0)
@@ -387,16 +390,17 @@ public sealed class WatershedHydrologyHistory
         SubDailyStepHours = subDailyStepHours;
         RingPool = new OutflowHydrographRingPool(hourlyRingCapacity, dailyRingCapacity);
         VegetationProvider = vegetationProvider;
+        _tickFrameBuilder = tickFrameBuilder ?? ((t0, dt, isDaily) => WatershedTickWeatherFrame.FromCustomSampler(WeatherSampler, t0, dt, isDaily));
     }
 
-    public void RegisterCell(MacroCellHydrologyState cell)
+    public void RegisterCell(MacroCellHydrologyState cell, bool openWorldBorderExitsByDefault = false)
     {
         if (cell is null)
             throw new ArgumentNullException(nameof(cell));
         if (_cellLookup.ContainsKey(cell.Coord))
             throw new InvalidOperationException($"Macro-cell {cell.Coord} is already registered.");
 
-        cell.PrecomputePartitionsAndTopology();
+        cell.PrecomputePartitionsAndTopology(openWorldBorderExitsByDefault);
         _cellLookup.Add(cell.Coord, cell);
         _allCells.Add(cell);
         _allCells.Sort((a, b) => a.Coord.CompareTo(b.Coord));
@@ -470,12 +474,27 @@ public sealed class WatershedHydrologyHistory
 
         WorldSeconds subDt = SubDailyStepDuration;
         Fraction subDtSec = subDt.Seconds();
-        long targetSlot = (targetWorldTime.Seconds() / subDtSec).FloorToLong();
-        WorldTimeSeconds alignedTarget = WorldTimeSeconds.Seconds(Fraction.Of(targetSlot) * subDtSec);
-        if (alignedTarget < WaterYearStartTime)
+        WorldTimeSeconds alignedTarget;
+        long targetSlot;
+
+        if (targetWorldTime < SubDailyStartTime)
         {
-            alignedTarget = WaterYearStartTime;
+            // Pre-sub-daily regime steps strictly on canonical midnight daily boundaries.
+            long targetDaySnap = (targetWorldTime.Seconds() / WatershedHistoryConstants.SecondsPerDayFrac).FloorToLong();
+            alignedTarget = WorldTimeSeconds.FromDays(Fraction.Of(targetDaySnap));
+            if (alignedTarget < WaterYearStartTime)
+                alignedTarget = WaterYearStartTime;
             targetSlot = (alignedTarget.Seconds() / subDtSec).FloorToLong();
+        }
+        else
+        {
+            targetSlot = (targetWorldTime.Seconds() / subDtSec).FloorToLong();
+            alignedTarget = WorldTimeSeconds.Seconds(Fraction.Of(targetSlot) * subDtSec);
+            if (alignedTarget < WaterYearStartTime)
+            {
+                alignedTarget = WaterYearStartTime;
+                targetSlot = (alignedTarget.Seconds() / subDtSec).FloorToLong();
+            }
         }
 
         // 1. Collect strictly disjoint upstream sub-basin partitions in canonical topological order (ridge -> outlet).
@@ -539,6 +558,7 @@ public sealed class WatershedHydrologyHistory
         for (long d = startDay; d < dailyEndDay; d++)
         {
             WorldTimeSeconds t0 = WorldTimeSeconds.FromDays(Fraction.Of(d));
+            WatershedTickWeatherFrame dayFrame = _tickFrameBuilder(t0, WatershedHistoryConstants.SecondsPerDay, isDailyTick: true);
             for (int i = 0; i < upstreamPartitions.Count; i++)
             {
                 var node = upstreamPartitions[i];
@@ -551,7 +571,7 @@ public sealed class WatershedHydrologyHistory
                         isDailyTick: true,
                         canonicalSlotIndex: d,
                         SubDailySlotsPerDay,
-                        WeatherSampler,
+                        in dayFrame,
                         VegetationProvider);
                 }
             }
@@ -565,6 +585,7 @@ public sealed class WatershedHydrologyHistory
         for (long s = startSubSlot; s < targetSlot; s++)
         {
             WorldTimeSeconds t0 = WorldTimeSeconds.Seconds(Fraction.Of(s) * subDtSec);
+            WatershedTickWeatherFrame subFrame = _tickFrameBuilder(t0, subDt, isDailyTick: false);
             for (int i = 0; i < upstreamPartitions.Count; i++)
             {
                 var node = upstreamPartitions[i];
@@ -577,7 +598,7 @@ public sealed class WatershedHydrologyHistory
                         isDailyTick: false,
                         canonicalSlotIndex: s,
                         SubDailySlotsPerDay,
-                        WeatherSampler,
+                        in subFrame,
                         VegetationProvider);
                 }
             }

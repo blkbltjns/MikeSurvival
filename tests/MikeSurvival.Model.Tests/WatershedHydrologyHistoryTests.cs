@@ -361,6 +361,223 @@ public class WatershedHydrologyHistoryTests
     }
 
     // ------------------------------------------------------------------------
+    // INVARIANT 5B: Direct Pond Spill + Subsurface Exit, Pure Hillslope Darcy Exit & Flat Bench Kahn Order
+    // ------------------------------------------------------------------------
+    [Fact]
+    public void DirectPondExitWithSubsurfaceBorder_PureDarcyHillslope_AndFlatBenchOrder_ConserveMassAndPreserveSpill()
+    {
+        // Pure deterministic wet rainstorm forcing (12 mm/h for 24 h) so both pond spill & Darcy seepage fire.
+        SpeedMps steadyRain = SpeedMps.Mps(Fraction.Of(12.0 * 0.001 / 3600.0));
+        WatershedWeatherSampler wetSampler = (_, _, _, _, _, _, _) => new WatershedWeatherForcing(
+            airTempC: TempC.C(10.0),
+            relativeHumidityFrac: Fraction.Of(0.85),
+            solarIrradianceWPerM2: IrradianceWPerM2.WPerM2(150.0),
+            rainRateMps: steadyRain,
+            snowSweRateMps: SpeedMps.Zero,
+            windSpeedMps: SpeedMps.Mps(Fraction.Of(3.0)),
+            cloudCoverFrac: Fraction.Of(0.85));
+
+        var eng = new WatershedHydrologyHistory(
+            wetSampler, day0DayOfYear: Fraction.Of(180.0),
+            requireFullPriorWaterYear: false, subDailyStartDay: 0, subDailyStepHours: 1);
+
+        // Cell (0,0): Pure hillslope partition exporting ONLY lateral Darcy subsurface flow (no reaches, no ponds),
+        // with a flat equal-elevation bench where sub-cell idx=20 drains to idx=4 (ds < s) testing Kahn's sort!
+        var hillCell = new MacroCellHydrologyState(0, 0, "PureDarcyHillslope")
+        {
+            InitialSoilSaturationFrac = Fraction.Of(0.85),
+            InitialGroundwaterMeters = Meter.Zero,
+        };
+        for (int i = 0; i < MacroCellHydrologyState.SubCount; i++)
+        {
+            hillCell.BedElevMeters[i] = Meter.Create(3200.0); // Equal-elevation flat bench
+            hillCell.SoilThicknessMeters[i] = Meter.Create(1.0);
+            hillCell.FractureWeaknessFrac[i] = Fraction.Zero;
+            hillCell.SubToPartitionId[i] = 0;
+            hillCell.SubToReachId[i] = -1;
+            hillCell.SubToPondIndex[i] = -1;
+            hillCell.D8Slope[i] = ChannelSlope.Ratio(0.08);
+            hillCell.D8DownstreamLocalIdx[i] = -1;
+        }
+        // Flat reverse-index D8 edge (s=20 -> ds=4) into subsurface border exit at s=4.
+        hillCell.D8DownstreamLocalIdx[20] = 4;
+        hillCell.IsSubsurfaceBorderExit[4] = true;
+        // Every non-exit cell drains laterally to a reach on Cell (0,0)? Wait: to keep total closure on Cell(0,0)
+        // for all 256 sub-cells, route remaining cells to a local pond on Cell (0,0) OR put a direct-exit pond on Cell (1,0)!
+        // Better: make Cell(0,0) have a direct-exit pond (SpillTargetReachId = -1, ExitSubCellLocalIdx = 4) AND
+        // IsSubsurfaceBorderExit[4] = true — testing BOTH Bug 1A (shared pond+subsurface slot, zero overwrite!)
+        // AND Kahn's flat reverse-index D8 (20 -> 4)!
+        hillCell.Ponds = new[]
+        {
+            new BasinStageStorageState(
+                partitionId: 0,
+                bedElevMeters: Meter.Create(3198.0),
+                baseSillElevMeters: Meter.Create(3200.0),
+                sillWidthMeters: Meter.Create(5.0),
+                baseAreaM2: AreaM2.SquareMeters(10000.0),
+                rimAreaM2: AreaM2.SquareMeters(12000.0),
+                elevationAslMeters: Meter.Create(3200.0),
+                spillTargetReachId: -1,
+                exitSubCellLocalIdx: 4,
+                initialVolume: VolumeM3.CubicMeters(22000.0)) // Right at sill -> spills immediately!
+        };
+        for (int i = 0; i < MacroCellHydrologyState.SubCount; i++)
+            hillCell.SubToPondIndex[i] = 0;
+
+        // Cell (1,0): Receives BOTH pond spill SurfaceQ AND lateral Darcy SubsurfaceDarcyQ from Cell(0,0) exit slot 4,
+        // plus has a pure subsurface-only border exit partition (Partition 1, no reaches, no ponds -> testing Bug 1B!).
+        var recvCell = new MacroCellHydrologyState(1, 0, "ReceiverAndPureSubsurface")
+        {
+            InitialSoilSaturationFrac = Fraction.Of(0.80),
+            InitialGroundwaterMeters = Meter.Zero,
+        };
+        for (int i = 0; i < MacroCellHydrologyState.SubCount; i++)
+        {
+            int lx = i % 16;
+            bool pureSubPart = lx >= 8;
+            recvCell.BedElevMeters[i] = Meter.Create(3150.0);
+            recvCell.SoilThicknessMeters[i] = Meter.Create(1.0);
+            recvCell.FractureWeaknessFrac[i] = Fraction.Zero;
+            recvCell.SubToPartitionId[i] = pureSubPart ? 1 : 0;
+            recvCell.SubToReachId[i] = pureSubPart ? -1 : 0;
+            recvCell.SubToPondIndex[i] = -1;
+            recvCell.D8Slope[i] = ChannelSlope.Ratio(0.08);
+            recvCell.D8DownstreamLocalIdx[i] = -1;
+            if (pureSubPart)
+                recvCell.IsSubsurfaceBorderExit[i] = true;
+        }
+        recvCell.Reaches = new[]
+        {
+            new ChannelReachState(0, partitionId: 0, Meter.Create(600.0), ChannelSlope.Ratio(0.05),
+                downstreamReachId: -1, drainsToPond: false, pondIndex: -1, exitSubCellLocalIdx: 8 * 16 + 7)
+        };
+
+        eng.RegisterCell(hillCell);
+        eng.RegisterCell(recvCell);
+        eng.ConnectPartitions(new SubBasinPartitionLink(
+            hillCell, 0, 4,
+            recvCell, 0, targetReachId: 0, targetPondIndex: -1, targetReceiveSubLocalIdx: 0));
+
+        hillCell.ResetPartitionVolatileToWaterYearAnchor(0, WorldTimeSeconds.Zero, eng.RingPool);
+        recvCell.ResetPartitionVolatileToWaterYearAnchor(0, WorldTimeSeconds.Zero, eng.RingPool);
+        recvCell.ResetPartitionVolatileToWaterYearAnchor(1, WorldTimeSeconds.Zero, eng.RingPool);
+
+        // Step asynchronously first (hillCell ahead -> writes async ring), then catch recvCell up.
+        eng.AdvanceUpstreamWatershedTo(hillCell, 0, WorldTimeSeconds.FromHours(12.0));
+        Assert.Equal(1, eng.ActiveAsyncRingCount);
+        Assert.True(hillCell.Ponds[0].LastSpillQ > DischargeM3PerSec.Zero, "Pond must spill across sill.");
+
+        eng.AdvanceUpstreamWatershedTo(recvCell, 0, WorldTimeSeconds.FromHours(24.0));
+        eng.AdvanceUpstreamWatershedTo(recvCell, 1, WorldTimeSeconds.FromHours(24.0));
+
+        // Verify pond spill was NOT overwritten by subsurface Darcy exit on slot 4.
+        Assert.True(recvCell.GetPartitionPrimaryExitDischarge(0) > hillCell.Ponds[0].LastSpillQ * Fraction.Of(0.5),
+            $"Downstream receiver Q ({recvCell.GetPartitionPrimaryExitDischarge(0)}) must receive pond spill ({hillCell.Ponds[0].LastSpillQ}) without overwrite.");
+
+        // Verify pure subsurface-only Partition 1 exported non-zero subsurface outflow (no silent drop).
+        Assert.True(recvCell.GetPartitionLedger(1).TotalExitOutflow > VolumeM3.Zero,
+            "Pure subsurface hillslope partition must record lateral Darcy exit outflow.");
+
+        // Verify unified field-capacity water-table consistency: saturated soil (S > 0.502) has water table < hReg.
+        Assert.True(hillCell.SampleWaterTableDepthMeters(4, 0) < hillCell.SoilThicknessMeters[4]);
+
+        // Verify full domain mass conservation across pond spill + Darcy subsurface transfer + pure subsurface partition.
+        WatershedMassBalanceReport fullReport = eng.ComputeDomainMassBalance();
+        Assert.True(hillCell.GetPartitionLedger(0).TotalExitOutflow > VolumeM3.Zero);
+        Assert.True(recvCell.GetPartitionLedger(0).TotalUpstreamInflow > VolumeM3.Zero);
+        double transferDiff = Math.Abs(
+            hillCell.GetPartitionLedger(0).TotalExitOutflow.CubicMeters().ToDisplayDouble()
+            - recvCell.GetPartitionLedger(0).TotalUpstreamInflow.CubicMeters().ToDisplayDouble());
+        Assert.True(transferDiff < 1e-9, $"Pond+subsurface exit transfer mismatch {transferDiff:E3} m^3.");
+        Assert.True(fullReport.RelativeError < Fraction.Of(1e-6),
+            $"Full domain mass balance error {fullReport.RelativeError} exceeded 1e-6.");
+    }
+
+    // ------------------------------------------------------------------------
+    // INVARIANT 5C: Pre-SubDaily Non-Midnight Alignment, Immutable DOY Anchor,
+    //               Decoupled ElevationAslMeters, Snow-on-Ice & Hoisted Frame Accuracy
+    // ------------------------------------------------------------------------
+    [Fact]
+    public void PreSubDailyNonMidnightQuery_ImmutableWeatherAnchor_DecoupledAsl_AndHoistedSynopticFrame_MatchContract()
+    {
+        // 1. Immutable Day-0 DOY anchor: advancing RockiesWeatherModel before constructing WatershedHydrologyHistory
+        //    must produce the exact same WaterYearStartDay and hoisted weather forcing as a fresh model!
+        var freshModel = new RockiesWeatherModel(seed: 42, startDayOfYear: 121f, startHourOfDay: 7f);
+        var advancedModel = new RockiesWeatherModel(seed: 42, startDayOfYear: 121f, startHourOfDay: 7f);
+        advancedModel.Advance(Second.Create(17.35 * SecondsPerDay));
+
+        var engFresh = new WatershedHydrologyHistory(freshModel);
+        var engAdvanced = new WatershedHydrologyHistory(advancedModel);
+        Assert.Equal(engFresh.WaterYearStartDay, engAdvanced.WaterYearStartDay);
+
+        // 2. Hoisted WatershedSynopticInstant agrees with direct RockiesWeatherModel.SampleAt to < 1e-6 across
+        //    negative pre-Day-0 times, elevations, and steep north/south slopes!
+        Fraction startDays = WatershedWeatherSamplers.ComputeImmutableStartTotalDays(advancedModel);
+        WorldTimeSeconds[] probeTimes =
+        {
+            WorldTimeSeconds.FromDays(-150.0) + WorldSeconds.Seconds(13.5 * 3600.0),
+            WorldTimeSeconds.FromDays(-5.0) + WorldSeconds.Seconds(15.0 * 3600.0),
+            WorldTimeSeconds.FromDays(6.0) + WorldSeconds.Seconds(9.5 * 3600.0),
+        };
+        foreach (WorldTimeSeconds t in probeTimes)
+        {
+            WatershedSynopticInstant inst = WatershedSynopticInstant.BuildFromRockiesModel(advancedModel, startDays, t);
+            Meter elev = Meter.Create(3625.0);
+            Fraction nx = Fraction.Of(0.20), ny = Fraction.Of(0.90), nz = Fraction.Of(-0.38729833);
+
+            WatershedWeatherForcing hoisted = inst.EvaluateAt(elev, nx, ny, nz);
+            RockiesWeatherSample directSample = freshModel.SampleAt(Meter.Zero, Meter.Zero, elev, t, nx, ny, nz);
+            WatershedWeatherForcing direct = WatershedWeatherForcing.FromRockiesSample(in directSample);
+
+            Assert.True((hoisted.AirTempC - direct.AirTempC).Abs() < Fraction.Of(1e-6));
+            Assert.True((hoisted.RelativeHumidityFrac - direct.RelativeHumidityFrac).Abs() < Fraction.Of(1e-6));
+            Assert.True((hoisted.SolarIrradianceWPerM2.WPerM2() - direct.SolarIrradianceWPerM2.WPerM2()).Abs() < Fraction.Of(1e-4));
+            Assert.True((hoisted.RainRateMps.Mps() - direct.RainRateMps.Mps()).Abs() < Fraction.Of(1e-9));
+            Assert.True((hoisted.SnowSweRateMps.Mps() - direct.SnowSweRateMps.Mps()).Abs() < Fraction.Of(1e-9));
+            Assert.True((hoisted.WindSpeedMps.Mps() - direct.WindSpeedMps.Mps()).Abs() < Fraction.Of(1e-6));
+        }
+
+        // 3. Pre-SubDailyStartTime non-midnight query (Day -30.5 < Day -14) snaps cleanly to midnight Day -31,
+        //    and a repeat query is an exact no-op with 0 ring churn.
+        var engPre = BuildFiveCellMountainWatershed(worldSeed: 42, day0Doy: 121f);
+        WorldTimeSeconds nonMidnight = WorldTimeSeconds.FromDays(-30.5); // Floor -> Day -31
+        engPre.AdvanceUpstreamWatershedTo(engPre.GetCell(0, 0), 0, nonMidnight);
+        Assert.Equal(WorldTimeSeconds.FromDays(-31.0), engPre.GetCell(0, 0).GetPartitionLastUpdatedTime(0));
+        double[] snapAfterFirst = CaptureFullStateVector(engPre);
+
+        engPre.AdvanceUpstreamWatershedTo(engPre.GetCell(0, 0), 0, nonMidnight);
+        double[] snapAfterRepeat = CaptureFullStateVector(engPre);
+        Assert.Equal(snapAfterFirst, snapAfterRepeat);
+
+        // 4. Decoupled ElevationAslMeters vs local terrain relief BedElevMeters (10..120 m relief at 3,600 m ASL)
+        //    + snow-on-ice conservation on an alpine pond.
+        var alpineModel = new RockiesWeatherModel(seed: 42, startDayOfYear: 91f, startHourOfDay: 0f);
+        var engAsl = new WatershedHydrologyHistory(alpineModel, requireFullPriorWaterYear: false);
+        var reliefCell = new MacroCellHydrologyState(0, 0, "LocalReliefAtHighAsl");
+        PopulateGridCell(
+            reliefCell, baseElevM: 10.0, slopeX: -0.08, slopeZ: 0.02,
+            soilMinM: 0.40, soilMaxM: 0.90, fracWeak: 0.25,
+            aspectNx: 0.08, aspectNy: 0.99, aspectNz: 0.02,
+            overstoryLai: 1.5, understoryLai: 0.4,
+            pondMask: null, reachAssign: (_, _) => 0, pondAssign: (_, _) => -1);
+        for (int s = 0; s < MacroCellHydrologyState.SubCount; s++)
+            reliefCell.ElevationAslMeters[s] = reliefCell.BedElevMeters[s] + Meter.Create(3550.0);
+        reliefCell.Reaches = new[]
+        {
+            new ChannelReachState(0, partitionId: 0, Meter.Create(1050.0), ChannelSlope.Ratio(0.08),
+                downstreamReachId: -1, drainsToPond: false, pondIndex: -1, exitSubCellLocalIdx: 8 * 16 + 15)
+        };
+        engAsl.RegisterCell(reliefCell, openWorldBorderExitsByDefault: true);
+        Assert.Equal(0, engAsl.ActiveAsyncRingCount);
+
+        engAsl.AdvanceUpstreamWatershedTo(reliefCell, 0, WorldTimeSeconds.Zero);
+        Assert.Equal(1, engAsl.ActiveAsyncRingCount); // openWorldBorderExitsByDefault keeps frontier ring hot!
+        Assert.True(reliefCell.GetMeanSweMeters() > Meter.Create(0.25),
+            $"High-ASL cell (3,560..3,670 m ASL) with local relief BedElev (10..120 m) must build real alpine winter SWE (got {reliefCell.GetMeanSweMeters()}).");
+        Assert.True(engAsl.ComputeDomainMassBalance().RelativeError < Fraction.Of(1e-6));
+    }
+
+    // ------------------------------------------------------------------------
     // INVARIANT 6: Strict MikeSurvival.Units Compliance (0 ToDisplayDouble, 0 bare double/float)
     // ------------------------------------------------------------------------
     [Fact]
@@ -394,6 +611,9 @@ public class WatershedHydrologyHistoryTests
             typeof(SubCellVegetationCouplingProvider),
             typeof(WatershedWeatherForcing),
             typeof(WatershedWeatherSampler),
+            typeof(WatershedSynopticInstant),
+            typeof(WatershedTickWeatherFrame),
+            typeof(WatershedTickWeatherFrameBuilder),
             typeof(WatershedWeatherSamplers),
             typeof(MountainHydraulicsSample),
             typeof(ChannelReachState),
@@ -961,6 +1181,8 @@ public class WatershedHydrologyHistoryTests
             foreach (BasinStageStorageState pond in cell.Ponds)
             {
                 values.Add(pond.Volume.CubicMeters().ToDisplayDouble());
+                values.Add(pond.SnowOnIceVolume.CubicMeters().ToDisplayDouble());
+                values.Add(pond.SnowOnIceSweMeters.Meters().ToDisplayDouble());
                 values.Add(pond.StageMeters.Meters().ToDisplayDouble());
                 values.Add(pond.IceThicknessMeters.Meters().ToDisplayDouble());
                 values.Add(pond.LastSpillQ.CubicMetersPerSec().ToDisplayDouble());

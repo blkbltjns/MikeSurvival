@@ -373,6 +373,7 @@ public sealed class EcoSpinupBaseline
     public Fraction InitialSoilSaturationFrac { get; }
     public Meter RegolithDepthMeters { get; }
     public WorldTimeSeconds WaterYearStartWorldTime { get; }
+    public EcoSiteCondition CoreSiteCondition { get; }
 
     public EcoSpinupBaseline(
         EcoTree[] trees,
@@ -383,7 +384,8 @@ public sealed class EcoSpinupBaseline
         Fraction grassCuringFrac,
         Fraction initialSoilSaturationFrac,
         Meter regolithDepthMeters,
-        WorldTimeSeconds waterYearStartWorldTime)
+        WorldTimeSeconds waterYearStartWorldTime,
+        EcoSiteCondition coreSiteCondition)
     {
         Trees = trees ?? throw new ArgumentNullException(nameof(trees));
         Shrubs = shrubs ?? throw new ArgumentNullException(nameof(shrubs));
@@ -394,6 +396,7 @@ public sealed class EcoSpinupBaseline
         InitialSoilSaturationFrac = initialSoilSaturationFrac;
         RegolithDepthMeters = regolithDepthMeters;
         WaterYearStartWorldTime = waterYearStartWorldTime;
+        CoreSiteCondition = coreSiteCondition;
     }
 }
 
@@ -545,6 +548,18 @@ public readonly struct EcoMetTick
             durationSeconds);
     }
 }
+
+/// <summary>
+/// Delegate supplying deterministic meteorological forcing for an ecohydrology tick, allowing
+/// <see cref="EcohydrologyField"/> to run on either <see cref="EcoClimatePhysics.SampleDeterministicTick"/>
+/// or <see cref="RockiesWeatherModel.SampleAt(Meter, Meter, Meter, WorldTimeSeconds)"/>.
+/// </summary>
+public delegate EcoMetTick EcoMetTickSampler(
+    ulong worldSeed,
+    WorldTimeSeconds worldTime,
+    WorldSeconds durationSeconds,
+    in EcoSiteCondition site,
+    bool drySummerSpell);
 
 /// <summary>12-month climatological summary driving Regime 1b 5-year spin-up steps.</summary>
 public readonly struct EcoAnnualClimateSummary

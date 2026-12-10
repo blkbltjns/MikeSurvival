@@ -31,6 +31,12 @@ public sealed class BasinStageStorageState
     private static readonly Fraction IceSealThresholdM = Fraction.Of(0.005); // [D]
     private static readonly Fraction MinWaterDepthForIceM = Fraction.Of(0.002);
     private static readonly Fraction BilelloMeltMetersPerDayPerC = Fraction.Of(0.010);
+    private static readonly Fraction DdfSnowOnIceMmPerDayC = Fraction.Of(4.5);
+    private static readonly Fraction ASnowOnIceMeltMmPerDayCWPerM2 = Fraction.Of(0.008);
+    private static readonly Fraction SublimBaseMmPerDayKpa = Fraction.Of(0.95);
+    private static readonly Fraction SublimWindCoeffPerMps = Fraction.Of(0.45);
+    private static readonly Fraction SublimMaxMmPerDay = Fraction.Of(2.2);
+    private static readonly Fraction TinyRainRateMps = Fraction.Of(1e-9);
 
     private static readonly Fraction HalfFrac = Fraction.Of(0.5);
     private static readonly Fraction TwoFrac = Fraction.Of(2.0);
@@ -64,9 +70,14 @@ public sealed class BasinStageStorageState
 
     // Mutable volatile hydrological state.
     public VolumeM3 Volume { get; private set; }
+    public VolumeM3 SnowOnIceVolume { get; private set; }
+    public Meter SnowOnIceSweMeters { get; private set; }
     public Meter StageMeters { get; private set; }
     public Meter IceThicknessMeters { get; private set; }
     public DischargeM3PerSec LastSpillQ { get; private set; }
+
+    /// <summary>Total water equivalent stored in this basin (liquid water + snowpack resting on lake ice).</summary>
+    public VolumeM3 TotalStoredVolume => Volume + SnowOnIceVolume;
 
     public Meter RimDepthMeters => Meter.Max(Meter.Create(0.05), BaseSillElevMeters - BedElevMeters);
 
@@ -117,6 +128,8 @@ public sealed class BasinStageStorageState
     public void ResetVolatile()
     {
         Volume = InitialVolume;
+        SnowOnIceVolume = VolumeM3.Zero;
+        SnowOnIceSweMeters = Meter.Zero;
         StageMeters = StageAtVolume(Volume);
         IceThicknessMeters = Meter.Zero;
         LastSpillQ = DischargeM3PerSec.Zero;
@@ -225,10 +238,10 @@ public sealed class BasinStageStorageState
     }
 
     /// <summary>
-    /// Advances basin volume, stage, ice thickness, and spill outflow across <paramref name="dt"/>
+    /// Advances basin volume, snow-on-ice SWE, stage, ice thickness, and spill outflow across <paramref name="dt"/>
     /// using analytical-derivative bracketed Newton on the strictly monotone implicit mass balance
     /// F(h) = V(h) + (E_0 + S_bed(h))*A(h)*dt + (Q_weir(h) + Q_gap(h))*dt - V_rhs = 0.
-    /// Closes volume conservation to machine precision (~1e-15).
+    /// Closes liquid + snow-on-ice water volume conservation to machine precision (~1e-15).
     /// </summary>
     public void StepMassBalance(
         in WatershedWeatherForcing forcing,
@@ -240,6 +253,27 @@ public sealed class BasinStageStorageState
         out VolumeM3 seepageVol,
         out VolumeM3 spillVol)
     {
+        StepMassBalance(
+            in forcing, dt, qIn, qGw,
+            out directPrecipVol, out evapVol, out VolumeM3 snowSublimVol, out seepageVol, out spillVol);
+        evapVol += snowSublimVol;
+    }
+
+    /// <summary>
+    /// Advances basin volume, snow-on-ice SWE, stage, ice thickness, and spill outflow across <paramref name="dt"/>,
+    /// separating snow-on-ice aerodynamic sublimation (<paramref name="snowSublimVol"/>) from open-water evaporation.
+    /// </summary>
+    public void StepMassBalance(
+        in WatershedWeatherForcing forcing,
+        WorldSeconds dt,
+        DischargeM3PerSec qIn,
+        DischargeM3PerSec qGw,
+        out VolumeM3 directPrecipVol,
+        out VolumeM3 evapVol,
+        out VolumeM3 snowSublimVol,
+        out VolumeM3 seepageVol,
+        out VolumeM3 spillVol)
+    {
         Fraction dtSec = dt.Seconds();
         Fraction vol0M3 = Volume.CubicMeters();
         Fraction h0M = StageAtVolumeMetersFrac(vol0M3);
@@ -248,15 +282,78 @@ public sealed class BasinStageStorageState
             ? vol0M3 / Fraction.Max(Fraction.One, a0M2)
             : Fraction.Zero;
 
+        // 1. Update snowpack resting on lake ice (insulates Ashton ice growth & governs 0.78 vs 0.30 albedo).
+        Fraction snowVolM3 = SnowOnIceVolume.CubicMeters();
+        Fraction rainVolM3 = forcing.RainRateMps.Mps() * a0M2 * dtSec;
+        Fraction snowFallVolM3 = forcing.SnowSweRateMps.Mps() * a0M2 * dtSec;
+        directPrecipVol = VolumeM3.CubicMeters(rainVolM3 + snowFallVolM3);
+
+        Fraction liquidPrecipInM3 = rainVolM3;
+        Fraction snowSublimM3 = Fraction.Zero;
+        Fraction mmPerDayToMeters = (Fraction.Of(0.001) / WatershedHistoryConstants.SecondsPerDayFrac) * dtSec;
+        bool hasIceCover = IceThicknessMeters.Meters() > IceSealThresholdM;
+
+        if (hasIceCover)
+        {
+            snowVolM3 = snowVolM3 + snowFallVolM3;
+            Fraction tc = forcing.AirTempC.Celsius();
+            if (snowVolM3 > Fraction.Zero)
+            {
+                if (tc > Fraction.Zero)
+                {
+                    Fraction meltM = (DdfSnowOnIceMmPerDayC
+                        + ASnowOnIceMeltMmPerDayCWPerM2 * forcing.SolarIrradianceWPerM2.WPerM2())
+                        * tc * mmPerDayToMeters;
+                    Fraction meltVolM3 = Fraction.Min(snowVolM3, Fraction.Max(Fraction.Zero, meltM) * a0M2);
+                    snowVolM3 = snowVolM3 - meltVolM3;
+                    liquidPrecipInM3 = liquidPrecipInM3 + meltVolM3;
+                }
+                else if (forcing.RainRateMps.Mps() <= TinyRainRateMps)
+                {
+                    Fraction esW = WatershedHydrologyPhysics.ComputeSaturationVaporPressureWaterKpa(forcing.AirTempC).Kpa();
+                    Fraction esI = WatershedHydrologyPhysics.ComputeSaturationVaporPressureIceKpa(forcing.AirTempC).Kpa();
+                    Fraction vpdIce = esI - forcing.RelativeHumidityFrac * esW;
+                    if (vpdIce > Fraction.Zero)
+                    {
+                        Fraction subMmD = SublimBaseMmPerDayKpa
+                            * (Fraction.One + SublimWindCoeffPerMps * forcing.WindSpeedMps.Mps())
+                            * vpdIce;
+                        if (subMmD > SublimMaxMmPerDay)
+                            subMmD = SublimMaxMmPerDay;
+                        Fraction subVolM3 = Fraction.Min(snowVolM3, subMmD * mmPerDayToMeters * a0M2);
+                        snowVolM3 = snowVolM3 - subVolM3;
+                        snowSublimM3 = subVolM3;
+                    }
+                }
+            }
+        }
+        else
+        {
+            // Open water melts snowfall and any residual slush immediately into the liquid pond volume.
+            liquidPrecipInM3 = liquidPrecipInM3 + snowFallVolM3 + snowVolM3;
+            snowVolM3 = Fraction.Zero;
+        }
+
+        Meter snowSweForIce = a0M2 > Fraction.Zero ? Meter.Meters(snowVolM3 / a0M2) : Meter.Zero;
+
         Meter ice = IceThicknessMeters;
-        StepLakeIceThickness(in forcing, dt, Meter.Meters(meanDepth0M), Meter.Zero, ref ice);
+        StepLakeIceThickness(in forcing, dt, Meter.Meters(meanDepth0M), snowSweForIce, ref ice);
         IceThicknessMeters = ice;
 
-        Fraction e0Mps = ComputePenmanOpenWaterEvapMps(in forcing, ElevationAslMeters, ice).Mps();
-        Fraction directPrecipM3 = (forcing.RainRateMps.Mps() + forcing.SnowSweRateMps.Mps()) * a0M2 * dtSec;
-        directPrecipVol = VolumeM3.CubicMeters(directPrecipM3);
+        // If ice melted away during this step, release any remaining snow-on-ice cleanly into liquid volume.
+        if (ice.Meters() <= IceSealThresholdM && snowVolM3 > Fraction.Zero)
+        {
+            liquidPrecipInM3 = liquidPrecipInM3 + snowVolM3;
+            snowVolM3 = Fraction.Zero;
+        }
 
-        Fraction vRhsM3 = vol0M3 + (qIn.CubicMetersPerSec() + qGw.CubicMetersPerSec()) * dtSec + directPrecipM3;
+        SnowOnIceVolume = VolumeM3.CubicMeters(snowVolM3);
+        SnowOnIceSweMeters = a0M2 > Fraction.Zero ? Meter.Meters(snowVolM3 / a0M2) : Meter.Zero;
+        snowSublimVol = VolumeM3.CubicMeters(snowSublimM3);
+
+        Fraction e0Mps = ComputePenmanOpenWaterEvapMps(in forcing, ElevationAslMeters, ice).Mps();
+
+        Fraction vRhsM3 = vol0M3 + (qIn.CubicMetersPerSec() + qGw.CubicMetersPerSec()) * dtSec + liquidPrecipInM3;
         if (vRhsM3 <= Fraction.Zero)
         {
             Volume = VolumeM3.Zero;
