@@ -94,12 +94,12 @@ public static class RockiesWindField
             (xM, zM) => terrain.ElevationAt(Meter.Create(xM), Meter.Create(zM)).Meters().ToDisplayDouble(),
             localElevM => terrain.Geology.SampleEffectiveAslMeters(Meter.Create(localElevM)).Meters().ToDisplayDouble(),
             weather,
-            0.0,
-            0.0,
-            0.0,
+            SpeedMps.Zero,
+            Fraction.Zero,
+            Fraction.Zero,
             xMeters.Meters().ToDisplayDouble(),
             zMeters.Meters().ToDisplayDouble(),
-            canopyShadeFrac.ToDisplayDouble());
+            canopyShadeFrac);
     }
 
     /// <summary>
@@ -121,12 +121,12 @@ public static class RockiesWindField
             (xM, zM) => terrain.ElevationAt(Meter.Create(xM), Meter.Create(zM)).Meters().ToDisplayDouble(),
             localElevM => terrain.Geology.SampleEffectiveAslMeters(Meter.Create(localElevM)).Meters().ToDisplayDouble(),
             null,
-            synopticSpeedMps.Mps().ToDisplayDouble(),
-            synopticDirXFrac.ToDisplayDouble(),
-            synopticDirZFrac.ToDisplayDouble(),
+            synopticSpeedMps,
+            synopticDirXFrac,
+            synopticDirZFrac,
             xMeters.Meters().ToDisplayDouble(),
             zMeters.Meters().ToDisplayDouble(),
-            canopyShadeFrac.ToDisplayDouble());
+            canopyShadeFrac);
     }
 
     /// <summary>Samples local topographic, thermal, and canopy-attenuated wind on an arbitrary elevation field.</summary>
@@ -144,28 +144,29 @@ public static class RockiesWindField
             (xM, zM) => sampleElevationMeters(Meter.Create(xM), Meter.Create(zM)).Meters().ToDisplayDouble(),
             localElevM => RockiesGeologyField.MapLocalOrAslElevationMeters(Meter.Create(localElevM)).Meters().ToDisplayDouble(),
             weather,
-            0.0,
-            0.0,
-            0.0,
+            SpeedMps.Zero,
+            Fraction.Zero,
+            Fraction.Zero,
             xMeters.Meters().ToDisplayDouble(),
             zMeters.Meters().ToDisplayDouble(),
-            canopyShadeFrac.ToDisplayDouble());
+            canopyShadeFrac);
     }
 
     /// <summary>Returns the meteorological 16-point compass direction FROM which wind blows (e.g. "WNW", "ENE", "calm").</summary>
     public static string FormatCompassFrom(SpeedMps windXMps, SpeedMps windZMps)
     {
-        double wx = windXMps.Mps().ToDisplayDouble();
-        double wz = windZMps.Mps().ToDisplayDouble();
-        double speed = Math.Sqrt(wx * wx + wz * wz);
-        if (speed < 0.15)
+        Fraction wx = windXMps.Mps();
+        Fraction wz = windZMps.Mps();
+        Fraction speed = (wx * wx + wz * wz).Sqrt();
+        if (speed < Fraction.Of(0.15))
             return "calm";
 
         // Direction FROM which wind blows is (-wx, -wz); 0 = North (-Z), +pi/2 = East (+X).
-        double fromRad = Math.Atan2(-wx, wz);
-        double deg = fromRad * (180.0 / Math.PI);
-        if (deg < 0.0) deg += 360.0;
-        int idx = ((int)Math.Round(deg / 22.5)) & 15;
+        Fraction fromRad = Fraction.Atan2(-wx, wz);
+        Fraction deg = fromRad * Fraction.Of(180.0 / Math.PI);
+        if (deg < Fraction.Zero)
+            deg = deg + Fraction.Of(360.0);
+        int idx = (int)(deg / Fraction.Of(22.5)).RoundToLong() & 15;
         return CompassLabels16[idx];
     }
 
@@ -173,12 +174,12 @@ public static class RockiesWindField
         Func<double, double, double> sampleElevM,
         Func<double, double> toElevAslM,
         RockiesWeatherModel? weather,
-        double overrideSynSpeedMps,
-        double overrideSynDirX,
-        double overrideSynDirZ,
+        SpeedMps overrideSynSpeed,
+        Fraction overrideSynDirXFrac,
+        Fraction overrideSynDirZFrac,
         double xM,
         double zM,
-        double rawCanopyShadeFrac)
+        Fraction rawCanopyShadeFrac)
     {
         double zCenter = sampleElevM(xM, zM);
         double elevAslM = toElevAslM(zCenter);
@@ -200,9 +201,28 @@ public static class RockiesWindField
         float ny = (float)invNorm;
         float nz = (float)(-dhdz * invNorm);
 
-        // Synoptic wind vector toward which air flows.
-        double synDirX = weather is not null ? weather.SynopticWindDirX : overrideSynDirX;
-        double synDirZ = weather is not null ? weather.SynopticWindDirZ : overrideSynDirZ;
+        // Spatially resolved synoptic + frontal + convective radial outflow gust-front wind vector
+        // scaled to true 1:1 Front Range ASL elevation (2,600-4,400+ m).
+        SpeedMps synSpeedUnit;
+        Fraction synDirXUnit;
+        Fraction synDirZUnit;
+        if (weather is not null)
+        {
+            weather.SampleSynopticWindVectorAt(
+                Meter.Create(xM), Meter.Create(zM), elevAsl,
+                out synSpeedUnit, out synDirXUnit, out synDirZUnit);
+        }
+        else
+        {
+            Fraction elevScale = RockiesWeatherModel.ComputeAltitudeWindScale(elevAsl);
+            synSpeedUnit = SpeedMps.Mps(Fraction.Max(Fraction.Zero, overrideSynSpeed.Mps()) * elevScale);
+            synDirXUnit = overrideSynDirXFrac;
+            synDirZUnit = overrideSynDirZFrac;
+        }
+
+        double synSpeedMps = Math.Max(0.0, synSpeedUnit.Mps().ToDisplayDouble());
+        double synDirX = synDirXUnit.ToDisplayDouble();
+        double synDirZ = synDirZUnit.ToDisplayDouble();
         double synDirLen = Math.Sqrt(synDirX * synDirX + synDirZ * synDirZ);
         if (synDirLen > 1e-6)
         {
@@ -275,18 +295,6 @@ public static class RockiesWindField
         }
         double sxRad = sxSum / SxRayOffsetsRad.Length;
 
-        double synSpeedMps;
-        if (weather is not null)
-        {
-            synSpeedMps = Math.Max(0.0, weather.SampleSynopticWindSpeedAt(elevAsl).Mps().ToDisplayDouble());
-        }
-        else
-        {
-            double elevScale = 0.90
-                + 0.10 * SmoothStep(2820.0, 3022.0, elevAslM)
-                + 0.55 * SmoothStep(3022.0, 3820.0, elevAslM);
-            synSpeedMps = Math.Max(0.0, overrideSynSpeedMps) * elevScale;
-        }
         double sxFactor = sxRad > 0.0
             ? 1.0 / (1.0 + 2.6 * sxRad)
             : 1.0 + Math.Min(0.35, -1.2 * sxRad);
@@ -324,7 +332,7 @@ public static class RockiesWindField
         double windZMps = mechSpeedMps * mechDirZ + thermalSlopeSpeedMps * upSlopeZ;
 
         // 6. SnowModel / Cionco (1978) conifer canopy attenuation.
-        double shade = Math.Clamp(rawCanopyShadeFrac, 0.0, 1.0);
+        double shade = rawCanopyShadeFrac.Limit01().ToDisplayDouble();
         double laiEff = 3.5 * shade;
         double canopyFactor = Math.Exp(-0.9 * laiEff * (1.0 - 0.6));
         windXMps *= canopyFactor;

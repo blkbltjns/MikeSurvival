@@ -24,7 +24,10 @@ public readonly record struct PrecipitationDynamicsSample(
     Meter VisibilityMeters,
     ExtinctionPerMeter ExtinctionCoeffPerMeter,
     Fraction HenyeyGreensteinGFrac,
-    SpeedMps TurbulenceRmsSpeedMps);
+    SpeedMps TurbulenceRmsSpeedMps,
+    Fraction GraupelFractionFrac = default,
+    Meter GraupelDiameterMeters = default,
+    SpeedMps GraupelFallSpeedMps = default);
 
 /// <summary>
 /// Precipitation microphysics, aerodynamic crystal flutter, blowing-snow saltation/suspension,
@@ -162,6 +165,57 @@ public static class PrecipitationPhysics
     private static readonly Fraction WarmSnowAsymmetryG = Fraction.Of(0.74); // [D]
     private static readonly Fraction BlowingSnowAsymmetryG = Fraction.Of(0.72); // [D]
     private static readonly Fraction RaindropAsymmetryG = Fraction.Of(0.82); // [D]
+    private static readonly Fraction GraupelAsymmetryG = Fraction.Of(0.76); // [D]
+
+    // Graupel / small alpine hail microphysics (Knight & Knight 2001; Böhm 1989).
+    private static readonly Fraction GravityMps2 = Fraction.Of(9.80665);
+    private static readonly Fraction DryAirGasConstantJPerKgK = Fraction.Of(287.05);
+    private static readonly Fraction KelvinOffset = Fraction.Of(273.15);
+    private static readonly Fraction GraupelDragCoeffCd = Fraction.Of(0.60); // Böhm (1989)
+    private static readonly Meter GraupelMinDiameterMeters = Meter.Create(0.004); // 4 mm [D]
+    private static readonly Meter GraupelMaxDiameterMeters = Meter.Create(0.014); // 14 mm [D]
+    private static readonly DensityKgPerM3 GraupelMinDensityKgPerM3 = DensityKgPerM3.KgPerM3(Fraction.Of(400.0)); // Knight & Knight (2001)
+    private static readonly DensityKgPerM3 GraupelMaxDensityKgPerM3 = DensityKgPerM3.KgPerM3(Fraction.Of(850.0));
+    private static readonly PressureKpa DefaultC1StationPressureKpa = PressureKpa.Kpa(Fraction.Of(70.0));
+    private static readonly DensityKgPerM3 MinAirDensityKgPerM3 = DensityKgPerM3.KgPerM3(Fraction.Of(0.40));
+    private static readonly ExtinctionPerMeter GraupelOpticalExtinctionPerMeter = ExtinctionPerMeter.PerMeter(Fraction.Of(2.8e-4)); // [D]
+    private static readonly Fraction GraupelOpticalExtinctionExponent = Fraction.Of(0.60);
+
+    /// <summary>
+    /// Ideal-gas dry air density rho_air = P / (R_d * T_K) in kg/m^3.
+    /// </summary>
+    public static DensityKgPerM3 ComputeAirDensityKgPerM3(PressureKpa stationPressureKpa, TempC airTempC)
+    {
+        TempC sanitizedTemp = airTempC.IsFinite() ? airTempC : TempC.C(0.0);
+        PressureKpa sanitizedPressure = stationPressureKpa.IsFinite() && stationPressureKpa > PressureKpa.Zero
+            ? stationPressureKpa
+            : DefaultC1StationPressureKpa;
+        Fraction tempK = Fraction.Max(Fraction.Of(180.0), sanitizedTemp.Celsius() + KelvinOffset);
+        Fraction pressurePa = sanitizedPressure.Kpa() * Fraction.Of(1000.0);
+        return DensityKgPerM3.Max(MinAirDensityKgPerM3, DensityKgPerM3.KgPerM3(pressurePa / (DryAirGasConstantJPerKgK * tempK)));
+    }
+
+    /// <summary>
+    /// Böhm (1989) / Knight &amp; Knight (2001) spherical-equivalent terminal fall speed for graupel and small
+    /// alpine hail: v_t = sqrt(4 * g * rho_g * D_g / (3 * rho_air * C_D)), with C_D = 0.60 (~4-14 m/s).
+    /// </summary>
+    public static SpeedMps ComputeGraupelFallSpeedMps(
+        Meter diameterMeters,
+        DensityKgPerM3 graupelDensityKgPerM3,
+        DensityKgPerM3 airDensityKgPerM3)
+    {
+        if (!diameterMeters.IsFinite() || diameterMeters <= Meter.Zero)
+            return SpeedMps.Zero;
+        Fraction dM = diameterMeters.Meters();
+        Fraction rhoG = graupelDensityKgPerM3.KgPerM3();
+        Fraction rhoAir = Fraction.Max(MinAirDensityKgPerM3.KgPerM3(), airDensityKgPerM3.KgPerM3());
+        if (rhoG <= Fraction.Zero)
+            return SpeedMps.Zero;
+
+        Fraction vSq = (Fraction.Of(4.0) * GravityMps2 * rhoG * dM)
+            / (Fraction.Of(3.0) * rhoAir * GraupelDragCoeffCd);
+        return SpeedMps.Mps(vSq.Sqrt());
+    }
 
     /// <summary>
     /// Wind speed at which loose snow starts to move, used by both blowing-snow visibility and
@@ -191,7 +245,9 @@ public static class PrecipitationPhysics
         SpeedMps localWindSpeedMps,
         Fraction turbulenceIntensityFrac,
         Meter groundSnowDepthMeters,
-        Fraction canopyShelterFrac)
+        Fraction canopyShelterFrac,
+        Fraction? graupelFractionFrac = null,
+        PressureKpa? stationPressureKpa = null)
     {
         PrecipRateMmPerHour rate = PrecipRateMmPerHour.Min(precipRateMmPerHour, MaxPrecipRateMmPerHour);
         TempC sanitizedTemp = airTempC.IsFinite() ? airTempC : TempC.C(0.0);
@@ -199,12 +255,37 @@ public static class PrecipitationPhysics
         SpeedMps windSpeed = SanitizeBounded(localWindSpeedMps, MaxWindSpeedMps);
         Fraction turbulenceFrac = SanitizeBounded(turbulenceIntensityFrac, MaxTurbulenceIntensityFrac);
         Meter snowDepth = SanitizeBounded(groundSnowDepthMeters, MaxSnowDepthMeters);
+        Fraction graupelFrac = graupelFractionFrac.HasValue && graupelFractionFrac.Value.IsFinite()
+            ? graupelFractionFrac.Value.Limit01()
+            : Fraction.Zero;
 
-        // 1. Jennings et al. (2018) humidity-dependent continental rain/snow phase partitioning.
-        Fraction rainFrac = RockiesWeatherModel.ComputeRainFrac(sanitizedTemp, humidityFrac);
-        Fraction snowFrac = (Fraction.One - rainFrac).Limit01();
+        // 1. Jennings et al. (2018) humidity-dependent continental rain/snow phase partitioning
+        //    plus optional convective graupel / small alpine hail fraction (Knight & Knight 2001).
+        Fraction liquidSolidRemaining = (Fraction.One - graupelFrac).Limit01();
+        Fraction baseRainFrac = RockiesWeatherModel.ComputeRainFrac(sanitizedTemp, humidityFrac);
+        Fraction rainFrac = (baseRainFrac * liquidSolidRemaining).Limit01();
+        Fraction snowFrac = ((Fraction.One - baseRainFrac) * liquidSolidRemaining).Limit01();
         PrecipRateMmPerHour snowRate = rate * snowFrac;
         PrecipRateMmPerHour rainRate = rate * rainFrac;
+        PrecipRateMmPerHour graupelRate = rate * graupelFrac;
+
+        Meter graupelDiameter = Meter.Zero;
+        SpeedMps graupelFallSpeed = SpeedMps.Zero;
+        if (graupelRate > PrecipRateMmPerHour.MmPerHour(Fraction.Of(1e-6)))
+        {
+            Fraction intensityScale = ModelMath.SmoothStep(
+                PrecipRateMmPerHour.MmPerHour(Fraction.Of(2.0)),
+                PrecipRateMmPerHour.MmPerHour(Fraction.Of(22.0)),
+                graupelRate);
+            graupelDiameter = GraupelMinDiameterMeters
+                + (GraupelMaxDiameterMeters - GraupelMinDiameterMeters) * intensityScale;
+            DensityKgPerM3 graupelDensity = GraupelMinDensityKgPerM3
+                + (GraupelMaxDensityKgPerM3 - GraupelMinDensityKgPerM3) * intensityScale;
+            DensityKgPerM3 airDensity = ComputeAirDensityKgPerM3(
+                stationPressureKpa ?? DefaultC1StationPressureKpa,
+                sanitizedTemp);
+            graupelFallSpeed = ComputeGraupelFallSpeedMps(graupelDiameter, graupelDensity, airDensity);
+        }
 
         // Temperature-driven riming and wet aggregation factor: 0 = cold dry dendrites, 1 = wet rimed snow near 0 C [D].
         Fraction rimingFrac = ModelMath.SmoothStep(RimingColdTempC, RimingWarmTempC, sanitizedTemp);
@@ -311,6 +392,10 @@ public static class PrecipitationPhysics
             ? RainOpticalExtinctionPerMeter * rainRate.MmPerHour().Pow(RainOpticalExtinctionExponent)
             : ExtinctionPerMeter.Zero;
 
+        ExtinctionPerMeter graupelExtinction = graupelRate > PrecipRateMmPerHour.MmPerHour(Fraction.Of(1e-6))
+            ? GraupelOpticalExtinctionPerMeter * graupelRate.MmPerHour().Pow(GraupelOpticalExtinctionExponent)
+            : ExtinctionPerMeter.Zero;
+
         ExtinctionPerMeter blowingExtinction = ExtinctionPerMeter.Zero;
         if (blowingOnsetGate > Fraction.Zero)
         {
@@ -319,17 +404,18 @@ public static class PrecipitationPhysics
             blowingExtinction = (KoschmiederConstant / Meter.Max(blowingVisibility, MinBlowingVisMeters)) * blowingOnsetGate;
         }
 
-        ExtinctionPerMeter totalExtinction = backgroundExtinction + snowExtinction + rainExtinction + blowingExtinction;
+        ExtinctionPerMeter totalExtinction = backgroundExtinction + snowExtinction + rainExtinction + graupelExtinction + blowingExtinction;
         Meter visibility = KoschmiederConstant / totalExtinction;
 
         // 6. Extinction-weighted Henyey-Greenstein asymmetry parameter g [D].
         Fraction snowAsymmetryG = ModelMath.Lerp(ColdIceAsymmetryG, WarmSnowAsymmetryG, rimingFrac);
-        ExtinctionPerMeter particulateExtinction = snowExtinction + rainExtinction + blowingExtinction;
+        ExtinctionPerMeter particulateExtinction = snowExtinction + rainExtinction + graupelExtinction + blowingExtinction;
         Fraction henyeyGreensteinG = particulateExtinction > ExtinctionPerMeter.PerMeter(Fraction.Of(1e-9))
             ? (snowExtinction.PerMeter() * snowAsymmetryG
                 + blowingExtinction.PerMeter() * BlowingSnowAsymmetryG
+                + graupelExtinction.PerMeter() * GraupelAsymmetryG
                 + rainExtinction.PerMeter() * RaindropAsymmetryG) / particulateExtinction.PerMeter()
-            : snowFrac * snowAsymmetryG + (Fraction.One - snowFrac) * RaindropAsymmetryG;
+            : snowFrac * snowAsymmetryG + graupelFrac * GraupelAsymmetryG + rainFrac * RaindropAsymmetryG;
 
         // 7. Turbulent eddy RMS speed u'_rms = T_u * U_local.
         SpeedMps turbulenceRmsSpeed = windSpeed * turbulenceFrac;
@@ -349,7 +435,10 @@ public static class PrecipitationPhysics
             VisibilityMeters: visibility,
             ExtinctionCoeffPerMeter: totalExtinction,
             HenyeyGreensteinGFrac: henyeyGreensteinG,
-            TurbulenceRmsSpeedMps: turbulenceRmsSpeed);
+            TurbulenceRmsSpeedMps: turbulenceRmsSpeed,
+            GraupelFractionFrac: graupelFrac,
+            GraupelDiameterMeters: graupelDiameter,
+            GraupelFallSpeedMps: graupelFallSpeed);
     }
 
     private static SpeedMps ComputeSaltationThresholdSpeed(TempC airTempC)

@@ -2173,6 +2173,7 @@ public readonly struct PressureKpa : IEquatable<PressureKpa>, IFormattable
     public static PressureKpa Min(PressureKpa a, PressureKpa b) => a <= b ? a : b;
     public static PressureKpa Max(PressureKpa a, PressureKpa b) => a >= b ? a : b;
     public PressureKpa LimitTo(PressureKpa low, PressureKpa high) => Min(high, Max(low, this));
+    public bool IsFinite() => System.Double.IsFinite(Value);
 
     private static double R(double v) => System.Math.Round(v, 9);
     public static bool operator ==(PressureKpa a, PressureKpa b) => R(a.Value) == R(b.Value);
@@ -2188,6 +2189,87 @@ public readonly struct PressureKpa : IEquatable<PressureKpa>, IFormattable
         => Value.ToString(format, formatProvider);
 
     public override string ToString() => $"{Value:0.##} kPa";
+}
+
+/// <summary>Signed barometric pressure tendency in kilopascals per hour (kPa/h; 1 kPa/h = 10 hPa/h).</summary>
+[Unit]
+public readonly struct PressureTendencyKpaPerHour : IEquatable<PressureTendencyKpaPerHour>, IFormattable
+{
+    internal double Value { get; }
+    private PressureTendencyKpaPerHour(double value) => Value = value;
+
+    public static PressureTendencyKpaPerHour Zero { get; } = new(0.0);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static PressureTendencyKpaPerHour KpaPerHour(double kpaPerHour) => new(!System.Double.IsFinite(kpaPerHour)
+        ? throw new System.ArgumentOutOfRangeException(nameof(kpaPerHour), "pressure tendency must be finite.")
+        : kpaPerHour);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static PressureTendencyKpaPerHour KpaPerHour(Fraction number) => KpaPerHour(number.Value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static PressureTendencyKpaPerHour HpaPerHour(double hpaPerHour) => KpaPerHour(hpaPerHour * 0.1);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static PressureTendencyKpaPerHour HpaPerHour(Fraction hpaPerHour) => KpaPerHour(hpaPerHour.Value * 0.1);
+
+    /// <summary>Signed barometric tendency (later - earlier) / duration in kPa/h.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static PressureTendencyKpaPerHour FromDelta(PressureKpa later, PressureKpa earlier, WorldHours duration)
+    {
+        if (!System.Double.IsFinite(duration.Value) || duration.Value <= 0.0)
+            throw new System.ArgumentOutOfRangeException(nameof(duration), "duration must be finite and positive.");
+        return KpaPerHour((later.Value - earlier.Value) / duration.Value);
+    }
+
+    /// <summary>This tendency in kPa/h.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public Fraction KpaPerHour() => Fraction.Of(Value);
+
+    /// <summary>This tendency in hPa/h (millibars per hour).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public Fraction HpaPerHour() => Fraction.Of(Value * 10.0);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public bool IsFinite() => System.Double.IsFinite(Value);
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public PressureTendencyKpaPerHour Abs() => new(System.Math.Abs(Value));
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static PressureTendencyKpaPerHour operator +(PressureTendencyKpaPerHour a, PressureTendencyKpaPerHour b) => KpaPerHour(a.Value + b.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static PressureTendencyKpaPerHour operator -(PressureTendencyKpaPerHour a, PressureTendencyKpaPerHour b) => KpaPerHour(a.Value - b.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static PressureTendencyKpaPerHour operator -(PressureTendencyKpaPerHour a) => new(-a.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static PressureTendencyKpaPerHour operator *(PressureTendencyKpaPerHour a, Fraction factor) => KpaPerHour(a.Value * factor.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static PressureTendencyKpaPerHour operator *(Fraction factor, PressureTendencyKpaPerHour a) => KpaPerHour(a.Value * factor.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static PressureTendencyKpaPerHour operator /(PressureTendencyKpaPerHour a, Fraction divisor) => KpaPerHour(a.Value / divisor.Value);
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Fraction operator *(PressureTendencyKpaPerHour tendency, WorldHours hours) => Fraction.Of(tendency.Value * hours.Value);
+
+    public static PressureTendencyKpaPerHour Min(PressureTendencyKpaPerHour a, PressureTendencyKpaPerHour b) => a <= b ? a : b;
+    public static PressureTendencyKpaPerHour Max(PressureTendencyKpaPerHour a, PressureTendencyKpaPerHour b) => a >= b ? a : b;
+    public PressureTendencyKpaPerHour LimitTo(PressureTendencyKpaPerHour low, PressureTendencyKpaPerHour high) => Min(high, Max(low, this));
+
+    private static double R(double v) => System.Math.Round(v, 9);
+    public static bool operator ==(PressureTendencyKpaPerHour a, PressureTendencyKpaPerHour b) => R(a.Value) == R(b.Value);
+    public static bool operator !=(PressureTendencyKpaPerHour a, PressureTendencyKpaPerHour b) => R(a.Value) != R(b.Value);
+    public static bool operator <(PressureTendencyKpaPerHour a, PressureTendencyKpaPerHour b) => R(a.Value) < R(b.Value);
+    public static bool operator >(PressureTendencyKpaPerHour a, PressureTendencyKpaPerHour b) => R(a.Value) > R(b.Value);
+    public static bool operator <=(PressureTendencyKpaPerHour a, PressureTendencyKpaPerHour b) => R(a.Value) <= R(b.Value);
+    public static bool operator >=(PressureTendencyKpaPerHour a, PressureTendencyKpaPerHour b) => R(a.Value) >= R(b.Value);
+    public bool Equals(PressureTendencyKpaPerHour other) => this == other;
+    public override bool Equals(object? obj) => obj is PressureTendencyKpaPerHour p && this == p;
+    public override int GetHashCode() => R(Value).GetHashCode();
+    public string ToString(string? format, System.IFormatProvider? formatProvider)
+        => Value.ToString(format, formatProvider);
+
+    public override string ToString() => $"{Value:+0.##;-0.##;0} kPa/h";
 }
 
 /// <summary>Bulk or crystal mass density in kilograms per cubic metre (kg/m^3).</summary>

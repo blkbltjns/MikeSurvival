@@ -1,3 +1,6 @@
+using System;
+using System.Threading.Tasks;
+
 namespace MikeSurvival.Model.Tests;
 
 public sealed class RockiesWeatherModelTests
@@ -570,5 +573,578 @@ public sealed class RockiesWeatherModelTests
         Assert.Equal(liveSample.RelativeHumidityFrac.ToDisplayDouble(), statelessSample.RelativeHumidityFrac.ToDisplayDouble(), 9);
         Assert.Equal(liveSample.SolarRadiationWPerM2.ToDisplayDouble(), statelessSample.SolarRadiationWPerM2.ToDisplayDouble(), 9);
         Assert.Equal(liveSample.PrecipRateMmPerHour.ToDisplayDouble(), statelessSample.PrecipRateMmPerHour.ToDisplayDouble(), 9);
+    }
+
+    // -------------------------------------------------------------------------
+    // Real Science-Based Colorado Rockies Storms — Coupled System-Invariant Tests
+    // (design/weather-design.md §11)
+    // -------------------------------------------------------------------------
+
+    [Fact]
+    public void SynopticColdFrontPassage_ProducesPressureFallClockwiseWindVeerCoolingSquallAndRebound()
+    {
+        var weather = new RockiesWeatherModel(
+            seed: 42,
+            baseElevAslMeters: C1ElevMeters,
+            startDayOfYear: 45f,
+            startHourOfDay: 0f);
+
+        bool foundFront = weather.TryFindNextColdFrontPassageTime(
+            WorldTimeSeconds.FromDays(1.0),
+            WorldSeconds.Seconds(30.0 * 86400.0),
+            out WorldTimeSeconds frontTime);
+        Assert.True(foundFront, "Expected at least one synoptic cold front within 30 winter/spring days.");
+
+        double preMaxSlpKpa = double.MinValue;
+        double minPassageSlpKpa = double.MaxValue;
+        double postMaxSlpKpa = double.MinValue;
+        double minPreTendencyKpaPerHr = double.MaxValue;
+        double maxPostTendencyKpaPerHr = double.MinValue;
+        double maxPreWarmTempC = double.MinValue;
+        double minPostColdTempC = double.MaxValue;
+        double maxSquallPrecipMmH = 0.0;
+        bool sawPreFrontal = false;
+        bool sawPassage = false;
+        bool sawPostFrontal = false;
+
+        // Sample across [frontTime - 16h, frontTime + 14h] at 30-minute cadence.
+        for (int halfHr = -32; halfHr <= 28; halfHr++)
+        {
+            WorldTimeSeconds t = halfHr >= 0
+                ? frontTime + WorldSeconds.Seconds(halfHr * 1800.0)
+                : frontTime - WorldSeconds.Seconds(-halfHr * 1800.0);
+            RockiesWeatherSample s = weather.SampleAt(Meter.Zero, Meter.Zero, C1ElevMeters, t);
+            double slp = s.SeaLevelPressureKpa.Kpa().ToDisplayDouble();
+            double tend = s.PressureTendencyKpaPerHour.KpaPerHour().ToDisplayDouble();
+            double temp = s.AirTempC.Celsius().ToDisplayDouble();
+            double precip = s.PrecipRateMmPerHour.ToDisplayDouble();
+
+            if (s.FrontPhase == SynopticFrontPhase.PreFrontal) sawPreFrontal = true;
+            if (s.FrontPhase == SynopticFrontPhase.FrontalPassage) sawPassage = true;
+            if (s.FrontPhase == SynopticFrontPhase.PostFrontal) sawPostFrontal = true;
+
+            if (halfHr <= -2)
+            {
+                preMaxSlpKpa = Math.Max(preMaxSlpKpa, slp);
+                minPreTendencyKpaPerHr = Math.Min(minPreTendencyKpaPerHr, tend);
+                maxPreWarmTempC = Math.Max(maxPreWarmTempC, temp);
+            }
+
+            if (halfHr >= -2 && halfHr <= 3)
+            {
+                minPassageSlpKpa = Math.Min(minPassageSlpKpa, slp);
+                maxSquallPrecipMmH = Math.Max(maxSquallPrecipMmH, precip);
+            }
+
+            if (halfHr >= 4)
+            {
+                postMaxSlpKpa = Math.Max(postMaxSlpKpa, slp);
+                maxPostTendencyKpaPerHr = Math.Max(maxPostTendencyKpaPerHr, tend);
+                minPostColdTempC = Math.Min(minPostColdTempC, temp);
+            }
+        }
+
+        // Measure clockwise wind azimuth veer from 3 h pre-frontal (SW) to 3 h post-frontal (NW/N).
+        RockiesWeatherSample preWind = weather.SampleAt(Meter.Zero, Meter.Zero, C1ElevMeters, frontTime - WorldSeconds.Seconds(3.0 * 3600.0));
+        RockiesWeatherSample postWind = weather.SampleAt(Meter.Zero, Meter.Zero, C1ElevMeters, frontTime + WorldSeconds.Seconds(3.0 * 3600.0));
+        double preAzDeg = Math.Atan2(preWind.SynopticWindDirX.ToDisplayDouble(), -preWind.SynopticWindDirZ.ToDisplayDouble()) * (180.0 / Math.PI);
+        if (preAzDeg < 0.0) preAzDeg += 360.0;
+        double postAzDeg = Math.Atan2(postWind.SynopticWindDirX.ToDisplayDouble(), -postWind.SynopticWindDirZ.ToDisplayDouble()) * (180.0 / Math.PI);
+        if (postAzDeg < 0.0) postAzDeg += 360.0;
+        double clockwiseVeerDeg = ((postAzDeg - preAzDeg) % 360.0 + 360.0) % 360.0;
+
+        double preDropKpa = preMaxSlpKpa - minPassageSlpKpa;
+        double postReboundKpa = postMaxSlpKpa - minPassageSlpKpa;
+        double tempPlungeC = maxPreWarmTempC - minPostColdTempC;
+
+        Assert.True(sawPreFrontal && sawPassage && sawPostFrontal,
+            $"Expected full PreFrontal/FrontalPassage/PostFrontal sequence (got pre={sawPreFrontal}, pass={sawPassage}, post={sawPostFrontal}).");
+        Assert.True(preDropKpa >= 0.30, $"Expected pre-frontal pressure fall >= 0.30 kPa, got {preDropKpa:F3} kPa.");
+        Assert.True(minPreTendencyKpaPerHr < -0.02, $"Expected negative pre-frontal pressure tendency, got {minPreTendencyKpaPerHr:F4} kPa/h.");
+        Assert.InRange(clockwiseVeerDeg, 45.0, 150.0);
+        Assert.True(tempPlungeC >= 6.0, $"Expected post-frontal cooling >= 6.0 C, got {tempPlungeC:F2} C.");
+        Assert.True(maxSquallPrecipMmH >= 1.5, $"Expected frontal squall band >= 1.5 mm/h, got {maxSquallPrecipMmH:F2} mm/h.");
+        Assert.True(postReboundKpa >= 0.30, $"Expected post-frontal pressure rebound >= 0.30 kPa, got {postReboundKpa:F3} kPa.");
+        Assert.True(maxPostTendencyKpaPerHr > 0.02, $"Expected positive post-frontal pressure tendency, got {maxPostTendencyKpaPerHr:F4} kPa/h.");
+    }
+
+    [Fact]
+    public void ConvectiveStormLifecycle_EvolvesThroughCumulusMatureGraupelGustFrontAndPositiveCgAnvil()
+    {
+        var weather = new RockiesWeatherModel(
+            seed: 42,
+            baseElevAslMeters: C1ElevMeters,
+            startDayOfYear: 200f,
+            startHourOfDay: 14f);
+        weather.Override = RockiesWeatherOverride.SummerMonsoonStorm;
+
+        // 1. Stage 1 (Cumulus): t = -32 min, sample directly at the advected cell center.
+        WorldTimeSeconds tCumulus = WorldTimeSeconds.Seconds(-32.0 * 60.0);
+        Assert.True(weather.TryGetNearestConvectiveCellCenterAt(
+            Meter.Zero, Meter.Zero, tCumulus,
+            out Meter cumX, out Meter cumZ, out ConvectiveStage cumStageFound, out _));
+        RockiesWeatherSample cumulus = weather.SampleAt(cumX, cumZ, C1ElevMeters, tCumulus);
+        Assert.Equal(ConvectiveStage.Cumulus, cumStageFound);
+        Assert.Equal(ConvectiveStage.Cumulus, cumulus.ConvectiveStage);
+        Assert.True(cumulus.CloudCoverFrac.ToDisplayDouble() >= 0.70,
+            $"Expected Cumulus cloud thickening >= 0.70, got {cumulus.CloudCoverFrac}");
+        Assert.True(cumulus.SeaLevelPressureKpa.Kpa().ToDisplayDouble() < 101.325 - 0.06,
+            $"Expected Cumulus sub-cloud pressure dip, got {cumulus.SeaLevelPressureKpa}");
+        Assert.Equal(0.0, cumulus.PrecipRateMmPerHour.ToDisplayDouble(), 3);
+
+        // 2. Stage 2 (Mature): t = 0 at (0, 0) — heavy core, freezing-level graupel, cold pool,
+        //    Böhm (1989) graupel fall speed, leading radial gust front via RockiesWindField, and peak -CG lightning.
+        WorldTimeSeconds tMature = WorldTimeSeconds.Zero;
+        RockiesWeatherSample mature = weather.SampleAt(Meter.Zero, Meter.Zero, C1ElevMeters, tMature);
+        Assert.Equal(ConvectiveStage.Mature, mature.ConvectiveStage);
+        Assert.True(mature.PrecipRateMmPerHour.ToDisplayDouble() >= 25.0,
+            $"Expected Mature convective core >= 25 mm/h, got {mature.PrecipRateMmPerHour}");
+        Assert.InRange(mature.GraupelFrac.ToDisplayDouble(), 0.10, 0.45);
+        Assert.True(mature.GraupelRateMmPerHour.ToDisplayDouble() > 3.0);
+        Assert.InRange(mature.ColdPoolTempDeltaC.ToDisplayDouble(), -10.0, -4.0);
+        Assert.True(mature.ConvectiveFlashDensityPerKm2PerHour.ToDisplayDouble() >= 4.0);
+        Assert.InRange(mature.PositiveCgFrac.ToDisplayDouble(), 0.04, 0.15); // 85-96% -CG
+
+        // Coupled PrecipitationPhysics graupel evaluation (Böhm 1989: 4-14 mm, 4-14 m/s fall speed).
+        PrecipitationDynamicsSample micro = PrecipitationPhysics.Evaluate(
+            precipRateMmPerHour: PrecipRateMmPerHour.MmPerHour(mature.PrecipRateMmPerHour),
+            airTempC: mature.AirTempC,
+            relativeHumidityFrac: mature.RelativeHumidityFrac,
+            localWindSpeedMps: mature.WindSpeedMps,
+            turbulenceIntensityFrac: Fraction.Of(0.25),
+            groundSnowDepthMeters: Meter.Zero,
+            canopyShelterFrac: Fraction.Zero,
+            graupelFractionFrac: mature.GraupelFrac,
+            stationPressureKpa: mature.StationPressureKpa);
+        Assert.InRange(micro.GraupelDiameterMeters.Meters().ToDisplayDouble(), 0.004, 0.014);
+        Assert.InRange(micro.GraupelFallSpeedMps.Mps().ToDisplayDouble(), 4.0, 14.0);
+
+        // Leading radial outflow gust front 1-4 km ahead of the core (along steering vector ENE) coupled into RockiesWindField.
+        double steerX = 0.93969262;
+        double steerZ = -0.34202014;
+        Meter gustFrontX = Meter.Create(steerX * 3200.0);
+        Meter gustFrontZ = Meter.Create(steerZ * 3200.0);
+        RockiesWeatherSample gustFrontAtm = weather.SampleAt(gustFrontX, gustFrontZ, C1ElevMeters, tMature);
+        Assert.True(gustFrontAtm.OutflowGustFrontSpeedMps.Mps().ToDisplayDouble() >= 12.0,
+            $"Expected leading density-current gust front >= 12 m/s 3.2 km ahead of core, got {gustFrontAtm.OutflowGustFrontSpeedMps}");
+
+        Meter FlatC1Terrain(Meter xM, Meter zM) => Meter.Create(150.0);
+        LocalWindSample localGust = RockiesWindField.SampleAt(FlatC1Terrain, weather, gustFrontX, gustFrontZ, Fraction.Zero);
+        Assert.True(localGust.SpeedMps.Mps().ToDisplayDouble() >= 12.0,
+            $"Expected RockiesWindField to carry convective outflow gust front >= 12 m/s, got {localGust.SpeedMps}");
+        double radialDot = (localGust.WindXMps.Mps().ToDisplayDouble() * steerX
+                          + localGust.WindZMps.Mps().ToDisplayDouble() * steerZ)
+                          / localGust.SpeedMps.Mps().ToDisplayDouble();
+        Assert.True(radialDot > 0.70, $"Expected gust front to blow radially outward ahead of core (dot={radialDot:F2}).");
+
+        // 3. Stage 3 (DissipatingAnvil): t = +28 min at advected cell center — trailing rain & 25-45% +CG polarity.
+        WorldTimeSeconds tAnvil = WorldTimeSeconds.Seconds(28.0 * 60.0);
+        Assert.True(weather.TryGetNearestConvectiveCellCenterAt(
+            Meter.Create(steerX * 10000.0), Meter.Create(steerZ * 10000.0), tAnvil,
+            out Meter anvilX, out Meter anvilZ, out ConvectiveStage anvilStageFound, out _));
+        RockiesWeatherSample anvil = weather.SampleAt(anvilX, anvilZ, C1ElevMeters, tAnvil);
+        Assert.Equal(ConvectiveStage.DissipatingAnvil, anvilStageFound);
+        Assert.Equal(ConvectiveStage.DissipatingAnvil, anvil.ConvectiveStage);
+        Assert.InRange(anvil.PrecipRateMmPerHour.ToDisplayDouble(), 1.0, 6.0);
+        Assert.InRange(anvil.PositiveCgFrac.ToDisplayDouble(), 0.25, 0.45);
+        Assert.True(anvil.PositiveCgFrac > mature.PositiveCgFrac * Fraction.Of(2.5));
+
+        // Berger (1975) / Rakov & Uman (2003): +CG upper-tail currents (50-150 kA) exceed -CG median (~30 kA).
+        double posSum = 0.0;
+        double negSum = 0.0;
+        for (int i = 0; i < 64; i++)
+        {
+            double posKa = RockiesWeatherModel.SampleLightningPeakCurrentKiloAmps(42, 100 + i * 2, isPositiveCg: true).ToDisplayDouble();
+            double negKa = RockiesWeatherModel.SampleLightningPeakCurrentKiloAmps(42, 100 + i * 2, isPositiveCg: false).ToDisplayDouble();
+            Assert.InRange(posKa, 50.0, 150.0);
+            Assert.InRange(negKa, 5.0, 180.0);
+            posSum += posKa;
+            negSum += negKa;
+        }
+        Assert.True(posSum / 64.0 > negSum / 64.0 + 30.0,
+            $"Expected +CG mean current ({posSum / 64.0:F1} kA) >> -CG mean ({negSum / 64.0:F1} kA).");
+    }
+
+    [Fact]
+    public void ChinookWindstorm_ProducesAdiabaticWarmingDrynessRidgeGalesSublimationAndWindthrowHazard()
+    {
+        var calmBaseline = new RockiesWeatherModel(
+            seed: 42,
+            baseElevAslMeters: C1ElevMeters,
+            startDayOfYear: 20f,
+            startHourOfDay: 12f);
+        calmBaseline.Override = RockiesWeatherOverride.FreezingNight;
+
+        var chinook = new RockiesWeatherModel(
+            seed: 42,
+            baseElevAslMeters: C1ElevMeters,
+            startDayOfYear: 20f,
+            startHourOfDay: 12f);
+        chinook.Override = RockiesWeatherOverride.ChinookWindstorm;
+
+        RockiesWeatherSample calmC1 = calmBaseline.SampleAt(Meter.Zero, Meter.Zero, C1ElevMeters, WorldTimeSeconds.Zero);
+        RockiesWeatherSample chinookC1 = chinook.SampleAt(Meter.Zero, Meter.Zero, C1ElevMeters, WorldTimeSeconds.Zero);
+        RockiesWeatherSample chinookD1 = chinook.SampleAt(Meter.Zero, Meter.Zero, D1ElevMeters, WorldTimeSeconds.Zero);
+
+        double warmingC = (chinookC1.AirTempC - calmC1.AirTempC).ToDisplayDouble();
+        Assert.Equal(RockiesWeatherRegime.ChinookWindstorm, chinook.CurrentRegime);
+        Assert.True(warmingC >= 8.0, $"Expected Chinook dry-adiabatic warming >= +8 C, got +{warmingC:F2} C.");
+        Assert.True(chinookC1.RelativeHumidityFrac.ToDisplayDouble() <= 0.25,
+            $"Expected Chinook RH <= 0.25, got {chinookC1.RelativeHumidityFrac}");
+        Assert.Equal(0.0, chinookC1.PrecipRateMmPerHour.ToDisplayDouble(), 6);
+        Assert.True(chinookD1.WindSpeedMps.Mps().ToDisplayDouble() >= 24.0,
+            $"Expected Chinook alpine ridge wind >= 24 m/s at D1 (3,739 m), got {chinookD1.WindSpeedMps}");
+
+        // Exposed ridge gusts via RockiesWindField exceed 18 m/s (and 24+ m/s on alpine ridges).
+        Meter ExposedAlpineRidge(Meter xM, Meter zM)
+        {
+            double x = xM.Meters().ToDisplayDouble();
+            return Meter.Create(3620.0 + 120.0 * Math.Exp(-(x * x) / (70.0 * 70.0)));
+        }
+        LocalWindSample ridgeChinookWind = RockiesWindField.SampleAt(ExposedAlpineRidge, chinook, Meter.Zero, Meter.Zero, Fraction.Zero);
+        LocalWindSample ridgeCalmWind = RockiesWindField.SampleAt(ExposedAlpineRidge, calmBaseline, Meter.Zero, Meter.Zero, Fraction.Zero);
+        Assert.True(ridgeChinookWind.SpeedMps.Mps().ToDisplayDouble() >= 24.0,
+            $"Expected Chinook exposed ridge local wind >= 24 m/s, got {ridgeChinookWind.SpeedMps}");
+
+        // Coupled aerodynamic snowpack sublimation at high-alpine D1 (3,739 m, sub-freezing so pure sublimation, zero melt):
+        // Chinook wind + low RH accelerates SWE sublimation >= 3x over calm baseline.
+        double calmStartSwe = calmBaseline.SampleSnowSweMeters(D1ElevMeters, 0f, 1f, 0f, Fraction.Zero).Meters().ToDisplayDouble();
+        double chinookStartSwe = chinook.SampleSnowSweMeters(D1ElevMeters, 0f, 1f, 0f, Fraction.Zero).Meters().ToDisplayDouble();
+        for (int h = 0; h < 18; h++)
+        {
+            // Keep both strictly sub-freezing at D1 (-4 C offset on Chinook) to isolate pure Hood (1999) sublimation.
+            calmBaseline.Advance(Second.Create(3600.0), TempC.C(-6.0));
+            chinook.Advance(Second.Create(3600.0), TempC.C(-6.0));
+        }
+        double calmSublimM = calmStartSwe - calmBaseline.SampleSnowSweMeters(D1ElevMeters, 0f, 1f, 0f, Fraction.Zero).Meters().ToDisplayDouble();
+        double chinookSublimM = chinookStartSwe - chinook.SampleSnowSweMeters(D1ElevMeters, 0f, 1f, 0f, Fraction.Zero).Meters().ToDisplayDouble();
+        Assert.True(chinookSublimM > calmSublimM * 3.0 && chinookSublimM > 0.0005,
+            $"Expected Chinook snowpack sublimation ({chinookSublimM * 1000.0:F3} mm) >= 3x calm baseline ({calmSublimM * 1000.0:F3} mm).");
+
+        // Coupled Gardiner (2000) windthrow / snag-toppling hazard in EcohydrologyField:
+        // Chinook ridge gusts exceed critical overturning speed for weathered shallow-rooted ridge snags,
+        // whereas calm baseline ridge wind leaves them standing.
+        SpeedMps ridgeSnagCrit = EcohydrologyField.ComputeSnagCriticalWindSpeed(
+            dbhMeters: Meter.Create(0.24), heightMeters: Meter.Create(17.0),
+            guild: PlantGuild.SubalpineConifer,
+            yearsSinceDeath: WorldYears.Years(16.0), maxSnagLifeYears: WorldYears.Years(25.0),
+            rootAnchorage: Fraction.Of(0.35));
+        Assert.True(ridgeChinookWind.SpeedMps > ridgeSnagCrit,
+            $"Expected Chinook ridge wind ({ridgeChinookWind.SpeedMps}) to exceed Gardiner u_crit ({ridgeSnagCrit}).");
+        Assert.True(ridgeCalmWind.SpeedMps < ridgeSnagCrit * Fraction.Of(0.75),
+            $"Expected calm baseline ridge wind ({ridgeCalmWind.SpeedMps}) well below Gardiner u_crit ({ridgeSnagCrit}).");
+
+        int chinookToppled = 0;
+        int calmToppled = 0;
+        for (ulong i = 0; i < 64; i++)
+        {
+            if (EcohydrologyField.EvaluateSnagToppling(
+                    worldSeed: 42UL, snagStableId: 1000UL + i, periodKey: 7L,
+                    dbhMeters: Meter.Create(0.24), heightMeters: Meter.Create(17.0),
+                    guild: PlantGuild.SubalpineConifer,
+                    yearsSinceDeath: WorldYears.Years(16.0), maxSnagLifeYears: WorldYears.Years(25.0),
+                    rootAnchorage: Fraction.Of(0.35),
+                    gustSpeedMps: ridgeChinookWind.SpeedMps,
+                    dtYears: WorldYears.Years(1.0 / 365.0)))
+                chinookToppled++;
+
+            if (EcohydrologyField.EvaluateSnagToppling(
+                    worldSeed: 42UL, snagStableId: 1000UL + i, periodKey: 7L,
+                    dbhMeters: Meter.Create(0.24), heightMeters: Meter.Create(17.0),
+                    guild: PlantGuild.SubalpineConifer,
+                    yearsSinceDeath: WorldYears.Years(16.0), maxSnagLifeYears: WorldYears.Years(25.0),
+                    rootAnchorage: Fraction.Of(0.35),
+                    gustSpeedMps: ridgeCalmWind.SpeedMps,
+                    dtYears: WorldYears.Years(1.0 / 365.0)))
+                calmToppled++;
+        }
+        Assert.Equal(0, calmToppled);
+        Assert.True(chinookToppled >= 20,
+            $"Expected Chinook ridge gusts ({ridgeChinookWind.SpeedMps}) to trigger substantial Gardiner windthrow/snag-fall, got {chinookToppled}/64.");
+    }
+
+    [Fact]
+    public void SpatialStormAdvection_OrographicContrastThunderCountdownAndEmergentDownstreamFlashFlood()
+    {
+        var storm = new RockiesWeatherModel(
+            seed: 42,
+            baseElevAslMeters: C1ElevMeters,
+            startDayOfYear: 205f,
+            startHourOfDay: 15f);
+        storm.Override = RockiesWeatherOverride.SummerMonsoonStorm;
+
+        // 1. Spatial storm localization: upstream headwater at (0, 0) gets slammed (>= 30 mm/h)
+        //    while downstream valley 6 km south at (0, +6,144 m) stays dry (< 1 mm/h).
+        RockiesWeatherSample headwaterCore = storm.SampleAt(Meter.Zero, Meter.Zero, Meter.Create(3650.0), WorldTimeSeconds.Zero);
+        RockiesWeatherSample dryValley = storm.SampleAt(Meter.Zero, Meter.Create(6144.0), Meter.Create(2850.0), WorldTimeSeconds.Zero);
+        Assert.True(headwaterCore.PrecipRateMmPerHour.ToDisplayDouble() >= 30.0,
+            $"Expected localized upstream storm core >= 30 mm/h, got {headwaterCore.PrecipRateMmPerHour}");
+        Assert.True(dryValley.PrecipRateMmPerHour.ToDisplayDouble() < 1.0,
+            $"Expected downstream valley 6 km away to stay dry (< 1 mm/h), got {dryValley.PrecipRateMmPerHour}");
+        Assert.True(dryValley.CloudCoverFrac.ToDisplayDouble() < 0.45,
+            $"Expected downstream valley under partly sunny sky, got cloud={dryValley.CloudCoverFrac}");
+
+        // Production CreateRockiesTickFrameBuilder automatically switches to spatial sampling on active storm ticks:
+        // upstream headwater receives heavy storm rain while 6 km downstream valley stays dry on the same tick frame.
+        WatershedTickWeatherFrameBuilder prodFrameBuilder = WatershedWeatherSamplers.CreateRockiesTickFrameBuilder(storm);
+        WatershedTickWeatherFrame stormFrame = prodFrameBuilder(
+            WorldTimeSeconds.Seconds(-1800.0), WorldSeconds.Seconds(3600.0), isDailyTick: false);
+        WatershedWeatherForcing frameHeadwater = stormFrame.EvaluateAt(
+            Meter.Zero, Meter.Zero, Meter.Create(3650.0), Fraction.Zero, Fraction.One, Fraction.Zero);
+        WatershedWeatherForcing frameValley = stormFrame.EvaluateAt(
+            Meter.Zero, Meter.Create(6144.0), Meter.Create(2850.0), Fraction.Zero, Fraction.One, Fraction.Zero);
+        double frameHeadwaterMmH = (frameHeadwater.RainRateMps.Mps() + frameHeadwater.SnowSweRateMps.Mps()).ToDisplayDouble() * 3600.0 * 1000.0;
+        double frameValleyMmH = (frameValley.RainRateMps.Mps() + frameValley.SnowSweRateMps.Mps()).ToDisplayDouble() * 3600.0 * 1000.0;
+        Assert.True(frameHeadwaterMmH >= 25.0 && frameValleyMmH < 1.0,
+            $"Expected production tick frame builder to resolve spatial storm contrast (headwater={frameHeadwaterMmH:F1} mm/h vs valley={frameValleyMmH:F2} mm/h).");
+
+        // Spatial SampleEnvironmentAt reflects local storm core vs dry valley 6 km away.
+        EnvironmentState envCore = storm.SampleEnvironmentAt(
+            Meter.Zero, Meter.Zero, C1ElevMeters, Fraction.Zero, Fraction.One, Fraction.Zero, WorldTimeSeconds.Zero);
+        EnvironmentState envValley = storm.SampleEnvironmentAt(
+            Meter.Zero, Meter.Create(6144.0), C1ElevMeters, Fraction.Zero, Fraction.One, Fraction.Zero, WorldTimeSeconds.Zero);
+        Assert.True(envCore.PrecipitationFrac > Fraction.Of(0.50) && envValley.PrecipitationFrac < Fraction.Of(0.05));
+        Assert.True((envValley.AmbientTempC - envCore.AmbientTempC).ToDisplayDouble() >= 4.0,
+            $"Expected spatial SampleEnvironmentAt to capture downdraft cold pool (valley={envValley.AmbientTempC} vs core={envCore.AmbientTempC}).");
+
+        // 2. Smith & Barstad (2004) windward orographic enhancement (> 1.2) vs lee rain shadow (< 0.8).
+        Fraction windX = headwaterCore.SynopticWindDirX;
+        Fraction windZ = headwaterCore.SynopticWindDirZ;
+        RockiesWeatherSample windward = storm.SampleAt(
+            Meter.Zero, Meter.Zero, Meter.Create(3650.0), WorldTimeSeconds.Zero,
+            Fraction.Zero, Fraction.One, Fraction.Zero,
+            mesoSlopeDhDxFrac: windX * Fraction.Of(0.10),
+            mesoSlopeDhDzFrac: windZ * Fraction.Of(0.10));
+        RockiesWeatherSample leeward = storm.SampleAt(
+            Meter.Zero, Meter.Zero, Meter.Create(3650.0), WorldTimeSeconds.Zero,
+            Fraction.Zero, Fraction.One, Fraction.Zero,
+            mesoSlopeDhDxFrac: -windX * Fraction.Of(0.10),
+            mesoSlopeDhDzFrac: -windZ * Fraction.Of(0.10));
+        Assert.True(windward.OrographicMultiplierFrac.ToDisplayDouble() > 1.20,
+            $"Expected windward M_oro > 1.20, got {windward.OrographicMultiplierFrac}");
+        Assert.True(leeward.OrographicMultiplierFrac.ToDisplayDouble() < 0.80,
+            $"Expected lee rain-shadow M_oro < 0.80, got {leeward.OrographicMultiplierFrac}");
+        Assert.True(windward.PrecipRateMmPerHour > leeward.PrecipRateMmPerHour * Fraction.Of(1.6));
+
+        // 3. Ideal-gas acoustic thunder countdown (dt = d / c_s) shrinks monotonically as the advected cell approaches.
+        double speedOfSoundMps = RockiesWeatherModel.ComputeSpeedOfSoundMps(headwaterCore.AirTempC).Mps().ToDisplayDouble();
+        Assert.InRange(speedOfSoundMps, 325.0, 345.0);
+        double[] approachMinutes = { -18.0, -12.0, -6.0, -2.0 };
+        double prevDelaySec = double.MaxValue;
+        for (int i = 0; i < approachMinutes.Length; i++)
+        {
+            WorldTimeSeconds tApproach = WorldTimeSeconds.Seconds(approachMinutes[i] * 60.0);
+            Assert.True(storm.TryGetNearestConvectiveCellCenterAt(
+                Meter.Zero, Meter.Zero, tApproach,
+                out Meter cx, out Meter cz, out _, out _));
+            double distM = Math.Sqrt(cx.Meters().ToDisplayDouble() * cx.Meters().ToDisplayDouble()
+                                   + cz.Meters().ToDisplayDouble() * cz.Meters().ToDisplayDouble());
+            TempC localT = storm.SampleAt(Meter.Zero, Meter.Zero, C1ElevMeters, tApproach).AirTempC;
+            double delaySec = RockiesWeatherModel.ComputeThunderDelay(Meter.Create(distM), localT).Seconds().ToDisplayDouble();
+            Assert.True(delaySec < prevDelaySec - 2.0,
+                $"Expected monotonically shrinking thunder delay as storm approaches: step {i} delay={delaySec:F2}s vs prev={prevDelaySec:F2}s.");
+            prevDelaySec = delaySec;
+        }
+
+        // 4. Emergent downstream flash flood routed through WatershedHydrologyHistory.AdvanceUpstreamWatershedTo:
+        //    Build a 7-macro-cell (7.1 km) north-to-south alpine watershed where cell (0,0) lies directly under
+        //    the localized headwater storm core at t = 1.5 h (5,400 s = exact Mature core peak) while downstream
+        //    valley cell (0,6) at z = +6,144 m stays completely dry (< 1 mm/h) throughout.
+        WatershedWeatherSampler spatialSampler = (x, z, elev, t, nx, ny, nz) =>
+        {
+            // Calm dry antecedent weather before t = 1 h and after t = 2 h; localized storm strikes during [1 h, 2 h).
+            if (t < WorldTimeSeconds.FromHours(1.0) || t >= WorldTimeSeconds.FromHours(2.0))
+            {
+                return new WatershedWeatherForcing(
+                    airTempC: TempC.C(10.0),
+                    relativeHumidityFrac: Fraction.Of(0.45),
+                    solarIrradianceWPerM2: IrradianceWPerM2.WPerM2(550.0),
+                    rainRateMps: SpeedMps.Zero,
+                    snowSweRateMps: SpeedMps.Zero,
+                    windSpeedMps: SpeedMps.Mps(Fraction.Of(3.0)),
+                    cloudCoverFrac: Fraction.Of(0.15));
+            }
+
+            RockiesWeatherSample sample = storm.SampleAt(x, z, elev, t, nx, ny, nz);
+            return WatershedWeatherForcing.FromRockiesSample(in sample);
+        };
+
+        var engine = new WatershedHydrologyHistory(
+            spatialSampler,
+            day0DayOfYear: Fraction.Of(205.0),
+            requireFullPriorWaterYear: false,
+            subDailyStartDay: 0,
+            subDailyStepHours: 1);
+
+        MacroCellHydrologyState[] chain = new MacroCellHydrologyState[7];
+        for (int cz = 0; cz < chain.Length; cz++)
+        {
+            var cell = new MacroCellHydrologyState(0, cz, $"FlashFloodChain_{cz}")
+            {
+                InitialSoilSaturationFrac = Fraction.Of(0.75),
+                InitialGroundwaterMeters = Meter.Create(0.025),
+            };
+            double cellBaseAslM = 3550.0 - cz * 115.0;
+            for (int lz = 0; lz < MacroCellHydrologyState.SubAxis; lz++)
+            {
+                for (int lx = 0; lx < MacroCellHydrologyState.SubAxis; lx++)
+                {
+                    int idx = lz * MacroCellHydrologyState.SubAxis + lx;
+                    double bankDist = Math.Abs(lx - 7.5) * 64.0;
+                    double southDrop = (15 - lz) * 64.0 * 0.08;
+                    cell.BedElevMeters[idx] = Meter.Create(cellBaseAslM + southDrop + bankDist * 0.06);
+                    cell.SoilThicknessMeters[idx] = Meter.Create(0.22); // Shallow rocky alpine headwater soil -> rapid storm runoff
+                    cell.FractureWeaknessFrac[idx] = Fraction.Of(0.25);
+                    cell.NormalXFrac[idx] = Fraction.Zero;
+                    cell.NormalYFrac[idx] = Fraction.One;
+                    cell.NormalZFrac[idx] = Fraction.Zero;
+                    cell.SubToPartitionId[idx] = 0;
+                    cell.SubToReachId[idx] = 0;
+                    cell.SubToPondIndex[idx] = -1;
+                    cell.DefaultVegetation[idx] = SubCellVegetationCoupling.Bare;
+                    cell.D8DownstreamLocalIdx[idx] = lz < 15 ? (lz + 1) * 16 + lx : -1;
+                    cell.D8Slope[idx] = ChannelSlope.Ratio(0.08);
+                }
+            }
+
+            cell.Reaches = new[]
+            {
+                new ChannelReachState(
+                    reachId: 0,
+                    partitionId: 0,
+                    lengthMeters: Meter.Create(1024.0),
+                    bedSlope: ChannelSlope.Ratio(0.08),
+                    downstreamReachId: -1,
+                    drainsToPond: false,
+                    pondIndex: -1,
+                    exitSubCellLocalIdx: 15 * 16 + 7)
+            };
+            engine.RegisterCell(cell);
+            cell.ResetPartitionVolatileToWaterYearAnchor(0, WorldTimeSeconds.Zero, engine.RingPool);
+            chain[cz] = cell;
+        }
+
+        for (int cz = 0; cz < chain.Length - 1; cz++)
+        {
+            engine.ConnectPartitions(new SubBasinPartitionLink(
+                chain[cz], 0, 15 * 16 + 7,
+                chain[cz + 1], 0, targetReachId: 0));
+        }
+
+        // Advance to pre-storm baseline (t = 1 h) and record calm downstream valley creek discharge.
+        engine.AdvanceUpstreamWatershedTo(chain[6], 0, WorldTimeSeconds.FromHours(1.0));
+        double preStormValleyQ = chain[6].GetPartitionPrimaryExitDischarge(0).CubicMetersPerSec().ToDisplayDouble();
+
+        // Advance through the upstream storm (t = 2 h) and downstream flood-wave arrival (t = 2..8 h).
+        double peakValleyQ = preStormValleyQ;
+        for (int h = 2; h <= 8; h++)
+        {
+            engine.AdvanceUpstreamWatershedTo(chain[6], 0, WorldTimeSeconds.FromHours(h));
+            double qNow = chain[6].GetPartitionPrimaryExitDischarge(0).CubicMetersPerSec().ToDisplayDouble();
+            if (qNow > peakValleyQ)
+                peakValleyQ = qNow;
+        }
+
+        Assert.True(peakValleyQ > Math.Max(preStormValleyQ * 3.0, preStormValleyQ + 0.5),
+            $"Expected localized upstream alpine storm to route a downstream flash-flood surge under dry valley sky: preQ={preStormValleyQ:F3} -> peakQ={peakValleyQ:F3} m^3/s.");
+    }
+
+    [Fact]
+    public void SignedTimeParallelDeterminism_TrueAslElevationScalingAndUnitsDomainGuards()
+    {
+        var weather = new RockiesWeatherModel(
+            seed: 777,
+            baseElevAslMeters: C1ElevMeters,
+            startDayOfYear: 121f,
+            startHourOfDay: 6f);
+
+        // 1. Strict O(1) signed-time + spatial + Parallel.For bit-exact determinism across negative pre-Day-0 and positive times.
+        const int count = 64;
+        var xs = new Meter[count];
+        var zs = new Meter[count];
+        var elevs = new Meter[count];
+        var times = new WorldTimeSeconds[count];
+        var seqSamples = new RockiesWeatherSample[count];
+        var revSamples = new RockiesWeatherSample[count];
+        var parSamples = new RockiesWeatherSample[count];
+
+        for (int i = 0; i < count; i++)
+        {
+            xs[i] = Meter.Create((i - 32) * 350.0);
+            zs[i] = Meter.Create(((i * 7) % 41 - 20) * 420.0);
+            elevs[i] = Meter.Create(2650.0 + (i % 18) * 100.0);
+            times[i] = WorldTimeSeconds.FromDays(-365.0 + i * 7.625);
+        }
+
+        for (int i = 0; i < count; i++)
+            seqSamples[i] = weather.SampleAt(xs[i], zs[i], elevs[i], times[i]);
+
+        for (int i = count - 1; i >= 0; i--)
+            revSamples[i] = weather.SampleAt(xs[i], zs[i], elevs[i], times[i]);
+
+        Parallel.For(0, count, i =>
+        {
+            parSamples[i] = weather.SampleAt(xs[i], zs[i], elevs[i], times[i]);
+        });
+
+        for (int i = 0; i < count; i++)
+        {
+            Assert.Equal(seqSamples[i].AirTempC, revSamples[i].AirTempC);
+            Assert.Equal(seqSamples[i].AirTempC, parSamples[i].AirTempC);
+            Assert.Equal(seqSamples[i].StationPressureKpa, parSamples[i].StationPressureKpa);
+            Assert.Equal(seqSamples[i].SeaLevelPressureKpa, parSamples[i].SeaLevelPressureKpa);
+            Assert.Equal(seqSamples[i].PressureTendencyKpaPerHour, parSamples[i].PressureTendencyKpaPerHour);
+            Assert.Equal(seqSamples[i].WindSpeedMps, parSamples[i].WindSpeedMps);
+            Assert.Equal(seqSamples[i].PrecipRateMmPerHour, parSamples[i].PrecipRateMmPerHour);
+            Assert.Equal(seqSamples[i].GraupelFrac, parSamples[i].GraupelFrac);
+            Assert.Equal(seqSamples[i].FrontPhase, parSamples[i].FrontPhase);
+            Assert.Equal(seqSamples[i].ConvectiveStage, parSamples[i].ConvectiveStage);
+            Assert.Equal(seqSamples[i].OutflowGustFrontSpeedMps, parSamples[i].OutflowGustFrontSpeedMps);
+            Assert.Equal(seqSamples[i].ColdPoolTempDeltaC, parSamples[i].ColdPoolTempDeltaC);
+        }
+
+        // 2. True 1:1 Colorado Front Range ASL scale (2,600-4,400 m): wind speedup & hydrostatic pressure lapse.
+        Assert.Equal(2600.0, weather.SnowLutMinElevAslMeters.Meters().ToDisplayDouble(), 6);
+        Assert.Equal(4400.0, weather.SnowLutMaxElevAslMeters.Meters().ToDisplayDouble(), 6);
+
+        double wValley = RockiesWeatherModel.ComputeAltitudeWindScale(Meter.Create(2650.0)).ToDisplayDouble();
+        double wC1 = RockiesWeatherModel.ComputeAltitudeWindScale(C1ElevMeters).ToDisplayDouble();
+        double wD1 = RockiesWeatherModel.ComputeAltitudeWindScale(D1ElevMeters).ToDisplayDouble();
+        double w14er = RockiesWeatherModel.ComputeAltitudeWindScale(Meter.Create(4350.0)).ToDisplayDouble();
+        Assert.Equal(0.88, wValley, 6);
+        Assert.Equal(1.00, wC1, 6);
+        Assert.Equal(1.55, wD1, 6);
+        Assert.Equal(1.85, w14er, 6);
+
+        PressureKpa stdSlp = PressureKpa.Kpa(Fraction.Of(101.325));
+        double pValley = RockiesWeatherModel.ComputeStationPressureKpa(stdSlp, Meter.Create(2650.0), TempC.C(4.0)).Kpa().ToDisplayDouble();
+        double pC1 = RockiesWeatherModel.ComputeStationPressureKpa(stdSlp, C1ElevMeters, TempC.C(1.5)).Kpa().ToDisplayDouble();
+        double pD1 = RockiesWeatherModel.ComputeStationPressureKpa(stdSlp, D1ElevMeters, TempC.C(-3.2)).Kpa().ToDisplayDouble();
+        double p14er = RockiesWeatherModel.ComputeStationPressureKpa(stdSlp, Meter.Create(4350.0), TempC.C(-7.0)).Kpa().ToDisplayDouble();
+        Assert.InRange(pValley, 72.0, 76.0);
+        Assert.InRange(pC1, 69.0, 72.5);
+        Assert.InRange(pD1, 63.0, 66.5);
+        Assert.InRange(p14er, 58.0, 62.0);
+        Assert.True(pValley > pC1 && pC1 > pD1 && pD1 > p14er);
+
+        // 3. PressureTendencyKpaPerHour unit conversions and finite domain guards.
+        PressureTendencyKpaPerHour fall = PressureTendencyKpaPerHour.FromDelta(
+            PressureKpa.Kpa(Fraction.Of(100.1)),
+            PressureKpa.Kpa(Fraction.Of(100.7)),
+            WorldHours.Hours(3.0));
+        Assert.Equal(-0.2, fall.KpaPerHour().ToDisplayDouble(), 6);
+        Assert.Equal(-2.0, fall.HpaPerHour().ToDisplayDouble(), 6);
+        Assert.Equal(-0.6, (fall * WorldHours.Hours(3.0)).ToDisplayDouble(), 6);
+        Assert.Throws<ArgumentOutOfRangeException>(() => PressureTendencyKpaPerHour.KpaPerHour(double.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>(() => PressureTendencyKpaPerHour.KpaPerHour(double.PositiveInfinity));
+
+        // 4. 1-arg SampleCell(elev) scales wind by true ASL elevation, and TryFindNextColdFrontPassageTime returns false for overrides.
+        var overrideModel = new RockiesWeatherModel(seed: 42, baseElevAslMeters: C1ElevMeters, startDayOfYear: 20f, startHourOfDay: 12f);
+        overrideModel.Override = RockiesWeatherOverride.ChinookWindstorm;
+        RockiesWeatherSample c1Cell = overrideModel.SampleCell(C1ElevMeters, 0f, 1f, 0f);
+        RockiesWeatherSample d1Cell = overrideModel.SampleCell(D1ElevMeters, 0f, 1f, 0f);
+        Assert.Equal(1.55, (d1Cell.WindSpeedMps / c1Cell.WindSpeedMps).ToDisplayDouble(), 6);
+        Assert.False(overrideModel.TryFindNextColdFrontPassageTime(
+            WorldTimeSeconds.Zero, WorldSeconds.Seconds(30.0 * 86400.0), out _));
     }
 }

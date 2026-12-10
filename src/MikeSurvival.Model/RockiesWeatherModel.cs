@@ -20,6 +20,7 @@ public enum RockiesWeatherRegime
     WinterSnowstorm = 2,
     SpringUpslopeStorm = 3,
     SummerMonsoonStorm = 4,
+    ChinookWindstorm = 5,
 }
 
 /// <summary>Interactive override for testing and scenario forcing.</summary>
@@ -33,20 +34,55 @@ public enum RockiesWeatherOverride
     FreezingNight = 5,
     WindyRidge = 6,
     AlpineBlizzard = 7,
+    ChinookWindstorm = 8,
 }
 
-/// <summary>Instantaneous meteorological state sampled at a terrain point.</summary>
+/// <summary>Mid-latitude baroclinic cold-front passage phase (Holton &amp; Hakim 2013; Bluestein 1993).</summary>
+public enum SynopticFrontPhase
+{
+    None = 0,
+    PreFrontal = 1,
+    FrontalPassage = 2,
+    PostFrontal = 3,
+}
+
+/// <summary>Classical 3-stage convective thunderstorm lifecycle (Byers &amp; Braham 1949; Wakimoto 1982).</summary>
+public enum ConvectiveStage
+{
+    None = 0,
+    Cumulus = 1,
+    Mature = 2,
+    DissipatingAnvil = 3,
+}
+
+/// <summary>Instantaneous meteorological, barometric, storm-phase, and convective state sampled at a terrain point.</summary>
 public readonly struct RockiesWeatherSample
 {
+    private static readonly PressureKpa StandardSeaLevelPressureKpa = PressureKpa.Kpa(Fraction.Of(101.325));
+
     public TempC AirTempC { get; }
     public Fraction RelativeHumidityFrac { get; }
     public Fraction SolarRadiationWPerM2 { get; }
     public Fraction PrecipRateMmPerHour { get; }
     public Fraction RainRateMmPerHour { get; }
     public Fraction SnowSweRateMmPerHour { get; }
+    public Fraction GraupelRateMmPerHour { get; }
     public Fraction RainFrac { get; }
+    public Fraction GraupelFrac { get; }
     public SpeedMps WindSpeedMps { get; }
+    public Fraction SynopticWindDirX { get; }
+    public Fraction SynopticWindDirZ { get; }
     public Fraction CloudCoverFrac { get; }
+    public PressureKpa StationPressureKpa { get; }
+    public PressureKpa SeaLevelPressureKpa { get; }
+    public PressureTendencyKpaPerHour PressureTendencyKpaPerHour { get; }
+    public Fraction OrographicMultiplierFrac { get; }
+    public SynopticFrontPhase FrontPhase { get; }
+    public ConvectiveStage ConvectiveStage { get; }
+    public Fraction ConvectiveFlashDensityPerKm2PerHour { get; }
+    public Fraction PositiveCgFrac { get; }
+    public SpeedMps OutflowGustFrontSpeedMps { get; }
+    public Fraction ColdPoolTempDeltaC { get; }
 
     public RockiesWeatherSample(
         TempC airTempC,
@@ -58,6 +94,57 @@ public readonly struct RockiesWeatherSample
         Fraction rainFrac,
         SpeedMps windSpeedMps,
         Fraction cloudCoverFrac)
+        : this(
+            airTempC,
+            relativeHumidityFrac,
+            solarRadiationWPerM2,
+            precipRateMmPerHour,
+            rainRateMmPerHour,
+            snowSweRateMmPerHour,
+            Fraction.Zero,
+            rainFrac,
+            Fraction.Zero,
+            windSpeedMps,
+            Fraction.One,
+            Fraction.Zero,
+            cloudCoverFrac,
+            StandardSeaLevelPressureKpa,
+            StandardSeaLevelPressureKpa,
+            PressureTendencyKpaPerHour.Zero,
+            Fraction.One,
+            SynopticFrontPhase.None,
+            ConvectiveStage.None,
+            Fraction.Zero,
+            Fraction.Zero,
+            SpeedMps.Zero,
+            Fraction.Zero)
+    {
+    }
+
+    public RockiesWeatherSample(
+        TempC airTempC,
+        Fraction relativeHumidityFrac,
+        Fraction solarRadiationWPerM2,
+        Fraction precipRateMmPerHour,
+        Fraction rainRateMmPerHour,
+        Fraction snowSweRateMmPerHour,
+        Fraction graupelRateMmPerHour,
+        Fraction rainFrac,
+        Fraction graupelFrac,
+        SpeedMps windSpeedMps,
+        Fraction synopticWindDirX,
+        Fraction synopticWindDirZ,
+        Fraction cloudCoverFrac,
+        PressureKpa stationPressureKpa,
+        PressureKpa seaLevelPressureKpa,
+        PressureTendencyKpaPerHour pressureTendencyKpaPerHour,
+        Fraction orographicMultiplierFrac,
+        SynopticFrontPhase frontPhase,
+        ConvectiveStage convectiveStage,
+        Fraction convectiveFlashDensityPerKm2PerHour,
+        Fraction positiveCgFrac,
+        SpeedMps outflowGustFrontSpeedMps,
+        Fraction coldPoolTempDeltaC)
     {
         AirTempC = airTempC;
         RelativeHumidityFrac = relativeHumidityFrac;
@@ -65,9 +152,23 @@ public readonly struct RockiesWeatherSample
         PrecipRateMmPerHour = precipRateMmPerHour;
         RainRateMmPerHour = rainRateMmPerHour;
         SnowSweRateMmPerHour = snowSweRateMmPerHour;
+        GraupelRateMmPerHour = graupelRateMmPerHour;
         RainFrac = rainFrac;
+        GraupelFrac = graupelFrac;
         WindSpeedMps = windSpeedMps;
+        SynopticWindDirX = synopticWindDirX;
+        SynopticWindDirZ = synopticWindDirZ;
         CloudCoverFrac = cloudCoverFrac;
+        StationPressureKpa = stationPressureKpa;
+        SeaLevelPressureKpa = seaLevelPressureKpa;
+        PressureTendencyKpaPerHour = pressureTendencyKpaPerHour;
+        OrographicMultiplierFrac = orographicMultiplierFrac;
+        FrontPhase = frontPhase;
+        ConvectiveStage = convectiveStage;
+        ConvectiveFlashDensityPerKm2PerHour = convectiveFlashDensityPerKm2PerHour;
+        PositiveCgFrac = positiveCgFrac;
+        OutflowGustFrontSpeedMps = outflowGustFrontSpeedMps;
+        ColdPoolTempDeltaC = coldPoolTempDeltaC;
     }
 }
 
@@ -105,8 +206,8 @@ public sealed class RockiesWeatherModel
     private const double TransitionDurationSec = 2700.0;
     private const double ScaleHeightMeters = 8434.5;
 
-    private const double SnowLutMinElevM = 2800.0;
-    private const double SnowLutMaxElevM = 4000.0;
+    private const double SnowLutMinElevM = 2600.0;
+    private const double SnowLutMaxElevM = 4400.0;
     private const double MaxSnowIntegrationStepSec = 900.0;
     private const double DdfMmPerDayC = 4.5;
     private const double ASnowMeltMmPerDayCWPerM2 = 0.008;
@@ -151,23 +252,67 @@ public sealed class RockiesWeatherModel
     private double _simTimeSec;
     private double _dayOfYear;
     private double _hourOfDay;
-    private double _baseTempC;
-    private double _lapseRateCPerKm;
-    private double _eccentricityFactor;
-    private double _cloudCoverFrac;
-    private double _relativeHumidityFrac;
-    private double _meanWindSpeedMps;
-    private double _windSpeedMps;
-    private double _synopticWindDirX = 0.9702957;
-    private double _synopticWindDirZ = 0.2419219;
-    private double _synopticWindAzimuthRad = 1.8151424;
-    private double _precipRateMmPerHour;
-    private double _sunDirX;
-    private double _sunDirY;
-    private double _sunDirZ;
-    private double _clearSkyDirectWPerM2;
+    private Fraction _baseTempC;
+    private Fraction _lapseRateCPerKm;
+    private Fraction _eccentricityFactor;
+    private Fraction _cloudCoverFrac;
+    private Fraction _relativeHumidityFrac;
+    private Fraction _meanWindSpeedMps;
+    private Fraction _windSpeedMps;
+    private Fraction _synopticWindDirX = Fraction.Of(0.9702957);
+    private Fraction _synopticWindDirZ = Fraction.Of(0.2419219);
+    private Fraction _synopticWindAzimuthRad = Fraction.Of(1.8151424);
+    private Fraction _precipRateMmPerHour;
+    private Fraction _sunDirX;
+    private Fraction _sunDirY;
+    private Fraction _sunDirZ;
+    private Fraction _clearSkyDirectWPerM2;
     private double _lastTempOffsetC;
     private RockiesWeatherOverride _override = RockiesWeatherOverride.Auto;
+    private PressureKpa _seaLevelPressureKpa = PressureKpa.Kpa(Fraction.Of(101.325));
+    private PressureTendencyKpaPerHour _pressureTendencyKpaPerHour = PressureTendencyKpaPerHour.Zero;
+    private SynopticFrontPhase _frontPhase = SynopticFrontPhase.None;
+    private ConvectiveStage _convectiveStage = ConvectiveStage.None;
+    private Fraction _graupelFrac = Fraction.Zero;
+    private Fraction _convectiveFlashDensityPerKm2PerHour = Fraction.Zero;
+    private Fraction _positiveCgFrac = Fraction.Zero;
+    private SpeedMps _outflowGustFrontSpeedMps = SpeedMps.Zero;
+    private Fraction _coldPoolTempDeltaC = Fraction.Zero;
+
+    // Pure Units-strict physical constants for barometric pressure, fronts, convective lifecycles, Chinooks, orographics, and acoustics.
+    private static readonly PressureKpa StandardSeaLevelPressureKpa = PressureKpa.Kpa(Fraction.Of(101.325));
+    private static readonly Fraction GravityMps2 = Fraction.Of(9.80665);
+    private static readonly Fraction DryAirGasConstantJPerKgK = Fraction.Of(287.05);
+    private static readonly Fraction KelvinOffset = Fraction.Of(273.15);
+    private static readonly Fraction MeanLapseCPerMeter = Fraction.Of(0.0065);
+    private static readonly Fraction VirtualTempMoistureFactor = Fraction.Of(1.003);
+    private static readonly Fraction MinColumnTempK = Fraction.Of(200.0);
+    private static readonly Fraction AirGammaHeatRatio = Fraction.Of(1.40);
+    private static readonly Fraction UniversalGasConstantJPerMolK = Fraction.Of(8.3144626);
+    private static readonly Fraction DryAirMolarMassKgPerMol = Fraction.Of(0.0289647);
+    private static readonly Fraction OrographicAlpha = Fraction.Of(0.65); // Smith & Barstad (2004) [D]
+    private static readonly Fraction OrographicRefAscentMps = Fraction.Of(0.80); // [D]
+    private static readonly Fraction OrographicMinMult = Fraction.Of(0.35);
+    private static readonly Fraction OrographicMaxMult = Fraction.Of(2.15);
+    private static readonly Fraction WindElevValleyM = Fraction.Of(2650.0);
+    private static readonly Fraction WindElevC1M = Fraction.Of(3022.0);
+    private static readonly Fraction WindElevD1M = Fraction.Of(3739.0);
+    private static readonly Fraction WindElevSummitM = Fraction.Of(4350.0);
+    private static readonly Fraction FrontCycleDays = Fraction.Of(5.0);
+    private static readonly Fraction ChinookCycleDays = Fraction.Of(14.0);
+    private static readonly Fraction ConvectiveTileSpanMeters = Fraction.Of(8000.0);
+    private static readonly Fraction OverrideConvectiveTileSpanMeters = Fraction.Of(16000.0);
+    private static readonly Fraction ConvectiveSteerSpeedMps = Fraction.Of(6.0); // 5-18 m/s Front Range storm advection [D]
+    private static readonly Fraction ConvectiveSteerDirX = Fraction.Of(0.93969262); // blowing toward ENE (~70 deg)
+    private static readonly Fraction ConvectiveSteerDirZ = Fraction.Of(-0.34202014);
+    private static readonly Fraction ColdPoolDepthMeters = Fraction.Of(1400.0); // Wakimoto (1982) Fig. 12: 1.0-1.5 km [D]
+    private static readonly Fraction GustFrontFroudeK = Fraction.Of(0.90); // Wakimoto (1982): k ~ 0.7-1.0
+    private static readonly Fraction TwoPiFrac = Fraction.Of(2.0 * Math.PI);
+    private static readonly Fraction DegToRadFrac = Fraction.Of(Math.PI / 180.0);
+    private static readonly Fraction RadToDegFrac = Fraction.Of(180.0 / Math.PI);
+    private static readonly Fraction HalfFrac = Fraction.Of(0.5);
+    private static readonly Fraction QuarterHourDaysFrac = Fraction.Of(0.25 / 24.0);
+    private static readonly WorldHours TendencySpanHours = WorldHours.Hours(0.5);
 
     public Meter BaseElevAslMeters { get; }
     public Meter SnowLutMinElevAslMeters => Meter.Create(SnowLutMinElevM);
@@ -180,23 +325,32 @@ public sealed class RockiesWeatherModel
     public HourOfDay HourOfDay => HourOfDay.Hours(_hourOfDay);
     public RockiesSeason Season { get; private set; }
     public RockiesWeatherRegime CurrentRegime { get; private set; }
+    public PressureKpa SeaLevelPressureKpa => _seaLevelPressureKpa;
+    public PressureTendencyKpaPerHour PressureTendencyKpaPerHour => _pressureTendencyKpaPerHour;
+    public SynopticFrontPhase CurrentFrontPhase => _frontPhase;
+    public ConvectiveStage CurrentConvectiveStage => _convectiveStage;
+    public Fraction CurrentGraupelFrac => _graupelFrac;
+    public Fraction CurrentConvectiveFlashDensityPerKm2PerHour => _convectiveFlashDensityPerKm2PerHour;
+    public Fraction CurrentPositiveCgFrac => _positiveCgFrac;
+    public SpeedMps CurrentOutflowGustFrontSpeedMps => _outflowGustFrontSpeedMps;
+    public Fraction CurrentColdPoolTempDeltaC => _coldPoolTempDeltaC;
 
-    public Fraction CloudCoverFrac => Fraction.Of(_cloudCoverFrac);
-    public Fraction RelativeHumidityFrac => Fraction.Of(_relativeHumidityFrac);
-    public SpeedMps WindSpeedMps => SpeedMps.Mps(Fraction.Of(_windSpeedMps));
+    public Fraction CloudCoverFrac => _cloudCoverFrac;
+    public Fraction RelativeHumidityFrac => _relativeHumidityFrac;
+    public SpeedMps WindSpeedMps => SpeedMps.Mps(_windSpeedMps);
     /// <summary>Unit X (+East) component of direction toward which synoptic wind blows.</summary>
-    public float SynopticWindDirX => (float)_synopticWindDirX;
+    public float SynopticWindDirX => (float)_synopticWindDirX.ToDisplayDouble();
     /// <summary>Unit Z (+South, -North) component of direction toward which synoptic wind blows.</summary>
-    public float SynopticWindDirZ => (float)_synopticWindDirZ;
+    public float SynopticWindDirZ => (float)_synopticWindDirZ.ToDisplayDouble();
     /// <summary>Compass azimuth in radians [0, 2pi) toward which synoptic wind blows (0 = North -Z, pi/2 = East +X).</summary>
-    public float SynopticWindAzimuthRad => (float)_synopticWindAzimuthRad;
-    public Fraction PrecipRateMmPerHour => Fraction.Of(_precipRateMmPerHour);
+    public float SynopticWindAzimuthRad => (float)_synopticWindAzimuthRad.ToDisplayDouble();
+    public Fraction PrecipRateMmPerHour => _precipRateMmPerHour;
 
     /// <summary>Unit vector pointing toward the sun in world space (+X East, +Y Up, +Z South).</summary>
-    public float SunDirX => (float)_sunDirX;
-    public float SunDirY => (float)_sunDirY;
-    public float SunDirZ => (float)_sunDirZ;
-    public Fraction ClearSkyDirectWPerM2 => Fraction.Of(_clearSkyDirectWPerM2);
+    public float SunDirX => (float)_sunDirX.ToDisplayDouble();
+    public float SunDirY => (float)_sunDirY.ToDisplayDouble();
+    public float SunDirZ => (float)_sunDirZ.ToDisplayDouble();
+    public Fraction ClearSkyDirectWPerM2 => _clearSkyDirectWPerM2;
 
     public RockiesWeatherOverride Override
     {
@@ -425,8 +579,111 @@ public sealed class RockiesWeatherModel
     /// <summary>Elevation-adjusted air temperature in Celsius using current Niwot Ridge lapse rate.</summary>
     public TempC SampleAirTempC(Meter elevAslMeters)
     {
-        double elevDiffM = elevAslMeters.Meters().ToDisplayDouble() - _baseElevAslM;
-        return TempC.C(_baseTempC - _lapseRateCPerKm * elevDiffM * 0.001);
+        Fraction elevDiffM = elevAslMeters.Meters() - BaseElevAslMeters.Meters();
+        return TempC.C(_baseTempC - _lapseRateCPerKm * elevDiffM * Fraction.Of(0.001));
+    }
+
+    /// <summary>
+    /// True 1:1 Colorado Front Range free-atmosphere synoptic wind scaling with ASL elevation
+    /// (0.88x at 2,650 m valley floor, 1.00x at 3,022 m Niwot C1, 1.55x at 3,739 m D1, 1.85x at 4,350+ m 14ers) [D].
+    /// </summary>
+    public static Fraction ComputeAltitudeWindScale(Meter elevAslMeters)
+    {
+        Fraction z = elevAslMeters.Meters();
+        return Fraction.Of(0.88)
+            + Fraction.Of(0.12) * SmoothStepFrac(WindElevValleyM, WindElevC1M, z)
+            + Fraction.Of(0.55) * SmoothStepFrac(WindElevC1M, WindElevD1M, z)
+            + Fraction.Of(0.30) * SmoothStepFrac(WindElevD1M, WindElevSummitM, z);
+    }
+
+    /// <summary>
+    /// Hypsometric / hydrostatic barometric pressure at true ASL elevation:
+    /// P(z, t) = P_sl(t) * exp(-g * z / (R_d * T_v_bar)).
+    /// </summary>
+    public static PressureKpa ComputeStationPressureKpa(
+        PressureKpa seaLevelPressureKpa,
+        Meter elevAslMeters,
+        TempC airTempC)
+    {
+        Fraction z = elevAslMeters.Meters();
+        Fraction columnMeanTempK = Fraction.Max(
+            MinColumnTempK,
+            (airTempC.Celsius() + KelvinOffset + HalfFrac * MeanLapseCPerMeter * z) * VirtualTempMoistureFactor);
+        Fraction exponent = -(GravityMps2 * z) / (DryAirGasConstantJPerKgK * columnMeanTempK);
+        return PressureKpa.Kpa(Fraction.Max(Fraction.Of(10.0), seaLevelPressureKpa.Kpa() * exponent.Exp()));
+    }
+
+    /// <summary>
+    /// Smith &amp; Barstad (2004) linear orographic precipitation enhancement / lee rain-shadow multiplier:
+    /// M_oro = clamp(1 + 0.65 * (U . grad z_meso) / 0.80, 0.35, 2.15) [D].
+    /// </summary>
+    public static Fraction ComputeOrographicMultiplier(
+        SpeedMps windSpeedMps,
+        Fraction windDirXFrac,
+        Fraction windDirZFrac,
+        Fraction mesoSlopeDhDxFrac,
+        Fraction mesoSlopeDhDzFrac)
+    {
+        Fraction wOroMps = windSpeedMps.Mps() * (windDirXFrac * mesoSlopeDhDxFrac + windDirZFrac * mesoSlopeDhDzFrac);
+        return (Fraction.One + OrographicAlpha * (wOroMps / OrographicRefAscentMps))
+            .LimitTo(OrographicMinMult, OrographicMaxMult);
+    }
+
+    /// <summary>
+    /// Wakimoto (1982) thunderstorm outflow density-current gust-front speed:
+    /// g' = g * |DeltaT_cp| / T_amb_K, U_gf = k_gf * sqrt(g' * H_cp).
+    /// </summary>
+    public static SpeedMps ComputeOutflowGustFrontSpeedMps(
+        Fraction coldPoolTempDeltaC,
+        TempC ambientTempC,
+        Meter? coldPoolDepthMeters = null,
+        Fraction? froudeK = null)
+    {
+        Fraction deltaAbs = coldPoolTempDeltaC.Abs();
+        if (deltaAbs <= Fraction.Zero)
+            return SpeedMps.Zero;
+
+        Fraction ambientK = Fraction.Max(MinColumnTempK, ambientTempC.Celsius() + KelvinOffset);
+        Fraction gPrime = GravityMps2 * (deltaAbs / ambientK);
+        Fraction hCp = coldPoolDepthMeters.HasValue
+            ? Fraction.Max(Fraction.Zero, coldPoolDepthMeters.Value.Meters())
+            : ColdPoolDepthMeters;
+        Fraction k = froudeK ?? GustFrontFroudeK;
+        return SpeedMps.Mps(Fraction.Max(Fraction.Zero, k * (gPrime * hCp).Sqrt()));
+    }
+
+    /// <summary>Ideal-gas acoustic speed of sound in dry mountain air: c_s = sqrt(gamma * R * T_K / M).</summary>
+    public static SpeedMps ComputeSpeedOfSoundMps(TempC airTempC)
+    {
+        Fraction tempK = Fraction.Max(MinColumnTempK, airTempC.Celsius() + KelvinOffset);
+        return SpeedMps.Mps((AirGammaHeatRatio * UniversalGasConstantJPerMolK * tempK / DryAirMolarMassKgPerMol).Sqrt());
+    }
+
+    /// <summary>Acoustic flash-to-thunder propagation delay dt = d / c_s(T_air).</summary>
+    public static WorldSeconds ComputeThunderDelay(Meter distanceMeters, TempC airTempC)
+    {
+        Fraction distM = Fraction.Max(Fraction.Zero, distanceMeters.Meters());
+        Fraction cs = ComputeSpeedOfSoundMps(airTempC).Mps();
+        return WorldSeconds.Seconds(distM / cs);
+    }
+
+    /// <summary>
+    /// Deterministic log-normal CG lightning peak current (kA) grounded in Berger et al. (1975) &amp;
+    /// Rakov &amp; Uman (2003): -CG median 30 kA (sigma_ln = 0.61), +CG upper-tail 50-150 kA.
+    /// </summary>
+    public static Fraction SampleLightningPeakCurrentKiloAmps(int seed, int salt, bool isPositiveCg)
+    {
+        Fraction u1 = Fraction.Max(Fraction.Of(1e-6), ModelMath.HashUnit(seed, salt));
+        Fraction u2 = ModelMath.HashUnit(seed, unchecked(salt + 1));
+        Fraction z = (Fraction.Of(-2.0) * u1.Log()).Sqrt() * (TwoPiFrac * u2).Cos();
+        if (isPositiveCg)
+        {
+            Fraction current = (Fraction.Of(85.0).Log() + Fraction.Of(0.32) * z).Exp();
+            return current.LimitTo(Fraction.Of(50.0), Fraction.Of(150.0));
+        }
+
+        Fraction negCurrent = (Fraction.Of(30.0).Log() + Fraction.Of(0.61) * z).Exp();
+        return negCurrent.LimitTo(Fraction.Of(5.0), Fraction.Of(180.0));
     }
 
     /// <summary>
@@ -445,9 +702,10 @@ public sealed class RockiesWeatherModel
     /// <summary>Static Jennings et al. (2018) continental rain/snow phase partitioning helper.</summary>
     public static Fraction ComputeRainFrac(TempC airTempC, Fraction relativeHumidityFrac)
     {
-        double rh = Math.Clamp(relativeHumidityFrac.ToDisplayDouble(), 0.0, 1.0);
-        double t50C = Math.Clamp(2.2 + (0.65 - rh) * 2.5, 0.6, 3.4);
-        return Fraction.Of(SmoothStep(t50C - 1.2, t50C + 1.2, airTempC.Celsius().ToDisplayDouble()));
+        Fraction rh = relativeHumidityFrac.Limit01();
+        Fraction t50C = (Fraction.Of(2.2) + (Fraction.Of(0.65) - rh) * Fraction.Of(2.5))
+            .LimitTo(Fraction.Of(0.6), Fraction.Of(3.4));
+        return SmoothStepFrac(t50C - Fraction.Of(1.2), t50C + Fraction.Of(1.2), airTempC.Celsius());
     }
 
     /// <summary>
@@ -460,36 +718,38 @@ public sealed class RockiesWeatherModel
         float normalY,
         float normalZ,
         Meter elevAslMeters)
-        => Fraction.Of(SampleSlopeSolarDouble(
-            normalX, normalY, normalZ,
-            elevAslMeters.Meters().ToDisplayDouble(),
-            directTransmittance: 1.0,
-            diffuseTransmittance: 1.0));
+        => SampleSlopeSolarFrac(
+            Fraction.Of(normalX),
+            Fraction.Of(normalY),
+            Fraction.Of(normalZ),
+            elevAslMeters,
+            directTransmittance: Fraction.One,
+            diffuseTransmittance: Fraction.One);
 
     public IrradianceWPerM2 SampleSlopeSolarIrradiance(
         Fraction normalXFrac,
         Fraction normalYFrac,
         Fraction normalZFrac,
         Meter elevAslMeters)
-        => IrradianceWPerM2.WPerM2(SampleSlopeSolarDouble(
-            normalXFrac.ToDisplayDouble(),
-            normalYFrac.ToDisplayDouble(),
-            normalZFrac.ToDisplayDouble(),
-            elevAslMeters.Meters().ToDisplayDouble(),
-            directTransmittance: 1.0,
-            diffuseTransmittance: 1.0));
+        => IrradianceWPerM2.WPerM2(SampleSlopeSolarFrac(
+            normalXFrac,
+            normalYFrac,
+            normalZFrac,
+            elevAslMeters,
+            directTransmittance: Fraction.One,
+            diffuseTransmittance: Fraction.One));
 
-    private double SampleSlopeSolarDouble(
-        double normalX,
-        double normalY,
-        double normalZ,
-        double elevM,
-        double directTransmittance,
-        double diffuseTransmittance)
+    private Fraction SampleSlopeSolarFrac(
+        Fraction normalX,
+        Fraction normalY,
+        Fraction normalZ,
+        Meter elevAslMeters,
+        Fraction directTransmittance,
+        Fraction diffuseTransmittance)
     {
-        ComputeSlopeSolarComponents(
-            normalX, normalY, normalZ, elevM,
-            out double directSlope, out double diffuseSlope, out _);
+        ComputeSlopeSolarComponentsFrac(
+            normalX, normalY, normalZ, elevAslMeters,
+            out Fraction directSlope, out Fraction diffuseSlope, out _);
         return directSlope * directTransmittance + diffuseSlope * diffuseTransmittance;
     }
 
@@ -502,64 +762,61 @@ public sealed class RockiesWeatherModel
         out Fraction diffuseSlopeWPerM2,
         out Fraction globalHorizontalWPerM2)
     {
-        ComputeSlopeSolarComponents(
-            normalX, normalY, normalZ,
-            elevAslMeters.Meters().ToDisplayDouble(),
-            out double directSlope, out double diffuseSlope, out double globalHorizontal);
-        directSlopeWPerM2 = Fraction.Of(directSlope);
-        diffuseSlopeWPerM2 = Fraction.Of(diffuseSlope);
-        globalHorizontalWPerM2 = Fraction.Of(globalHorizontal);
+        ComputeSlopeSolarComponentsFrac(
+            Fraction.Of(normalX), Fraction.Of(normalY), Fraction.Of(normalZ),
+            elevAslMeters,
+            out directSlopeWPerM2, out diffuseSlopeWPerM2, out globalHorizontalWPerM2);
     }
 
-    private void ComputeSlopeSolarComponents(
-        double normalX,
-        double normalY,
-        double normalZ,
-        double elevM,
-        out double directSlopeWPerM2,
-        out double diffuseSlopeWPerM2,
-        out double globalHorizontalWPerM2)
+    private void ComputeSlopeSolarComponentsFrac(
+        Fraction normalX,
+        Fraction normalY,
+        Fraction normalZ,
+        Meter elevAslMeters,
+        out Fraction directSlopeWPerM2,
+        out Fraction diffuseSlopeWPerM2,
+        out Fraction globalHorizontalWPerM2)
     {
-        if (_sunDirY <= 0.0)
+        if (_sunDirY <= Fraction.Zero)
         {
-            directSlopeWPerM2 = 0.0;
-            diffuseSlopeWPerM2 = 0.0;
-            globalHorizontalWPerM2 = 0.0;
+            directSlopeWPerM2 = Fraction.Zero;
+            diffuseSlopeWPerM2 = Fraction.Zero;
+            globalHorizontalWPerM2 = Fraction.Zero;
             return;
         }
 
-        double nx = normalX;
-        double ny = normalY;
-        double nz = normalZ;
-        double lenSq = nx * nx + ny * ny + nz * nz;
-        if (lenSq <= 1e-12)
+        Fraction nx = normalX;
+        Fraction ny = normalY;
+        Fraction nz = normalZ;
+        Fraction lenSq = nx * nx + ny * ny + nz * nz;
+        if (lenSq <= Fraction.Of(1e-12))
         {
-            directSlopeWPerM2 = 0.0;
-            diffuseSlopeWPerM2 = 0.0;
-            globalHorizontalWPerM2 = 0.0;
+            directSlopeWPerM2 = Fraction.Zero;
+            diffuseSlopeWPerM2 = Fraction.Zero;
+            globalHorizontalWPerM2 = Fraction.Zero;
             return;
         }
 
-        if (Math.Abs(lenSq - 1.0) > 1e-4)
+        if ((lenSq - Fraction.One).Abs() > Fraction.Of(1e-4))
         {
-            double invLen = 1.0 / Math.Sqrt(lenSq);
-            nx *= invLen;
-            ny *= invLen;
-            nz *= invLen;
+            Fraction invLen = Fraction.One / lenSq.Sqrt();
+            nx = nx * invLen;
+            ny = ny * invLen;
+            nz = nz * invLen;
         }
 
-        double clearDirect = Math.Abs(elevM - _baseElevAslM) < 1e-3
-            ? _clearSkyDirectWPerM2
-            : ComputeClearSkyDirectWPerM2(elevM, _sunDirY, _eccentricityFactor);
+        TempC localTempC = SampleAirTempC(elevAslMeters);
+        PressureKpa stationP = ComputeStationPressureKpa(_seaLevelPressureKpa, elevAslMeters, localTempC);
+        Fraction clearDirect = ComputeClearSkyDirectFrac(stationP, _sunDirY, _eccentricityFactor);
 
-        double cloud = Math.Clamp(_cloudCoverFrac, 0.0, 1.0);
-        double cloudTrans = 1.0 - 0.74 * Math.Pow(cloud, 1.5);
-        double directNormal = clearDirect * cloudTrans;
-        double cosInc = Math.Max(0.0, nx * _sunDirX + ny * _sunDirY + nz * _sunDirZ);
+        Fraction cloud = _cloudCoverFrac.Limit01();
+        Fraction cloudTrans = Fraction.One - Fraction.Of(0.74) * cloud.Pow(Fraction.Of(1.5));
+        Fraction directNormal = clearDirect * cloudTrans;
+        Fraction cosInc = Fraction.Max(Fraction.Zero, nx * _sunDirX + ny * _sunDirY + nz * _sunDirZ);
 
-        double clearHorizontal = clearDirect * _sunDirY;
-        double diffuseHorizontal = clearHorizontal * (0.14 * (1.0 - 0.35 * cloud) + 0.22 * cloud * cloudTrans);
-        double skyViewFrac = 0.5 * (1.0 + Math.Clamp(ny, -1.0, 1.0));
+        Fraction clearHorizontal = clearDirect * _sunDirY;
+        Fraction diffuseHorizontal = clearHorizontal * (Fraction.Of(0.14) * (Fraction.One - Fraction.Of(0.35) * cloud) + Fraction.Of(0.22) * cloud * cloudTrans);
+        Fraction skyViewFrac = HalfFrac * (Fraction.One + ny.LimitTo(Fraction.Of(-1.0), Fraction.One));
 
         directSlopeWPerM2 = directNormal * cosInc;
         diffuseSlopeWPerM2 = diffuseHorizontal * skyViewFrac;
@@ -569,16 +826,125 @@ public sealed class RockiesWeatherModel
     public Fraction SamplePrecipRateMmPerHour() => PrecipRateMmPerHour;
 
     /// <summary>
-    /// Free-atmosphere synoptic wind speed scaled smoothly with elevation ASL
-    /// (1.0x at 3,022 m Niwot C1 up to ~1.55x on 3,800+ m exposed alpine ridges).
+    /// Free-atmosphere synoptic wind speed scaled smoothly with true ASL elevation
+    /// (0.88x at 2,650 m, 1.00x at 3,022 m Niwot C1, 1.55x at 3,739 m D1, 1.85x at 4,350+ m 14ers).
     /// </summary>
     public SpeedMps SampleSynopticWindSpeedAt(Meter elevAslMeters)
+        => SpeedMps.Mps(_windSpeedMps * ComputeAltitudeWindScale(elevAslMeters));
+
+    /// <summary>
+    /// Samples the spatially resolved synoptic + frontal + convective radial outflow gust-front wind vector
+    /// at (<paramref name="xMeters"/>, <paramref name="zMeters"/>, <paramref name="elevAslMeters"/>) at current live time,
+    /// including Kaimal surface-layer turbulent gusts and true-ASL altitude scaling.
+    /// </summary>
+    public void SampleSynopticWindVectorAt(
+        Meter xMeters,
+        Meter zMeters,
+        Meter elevAslMeters,
+        out SpeedMps windSpeedMps,
+        out Fraction dirXFrac,
+        out Fraction dirZFrac)
     {
-        double elevM = elevAslMeters.Meters().ToDisplayDouble();
-        double scale = 0.90
-            + 0.10 * SmoothStep(2820.0, 3022.0, elevM)
-            + 0.55 * SmoothStep(3022.0, 3820.0, elevM);
-        return SpeedMps.Mps(Fraction.Of(_windSpeedMps * scale));
+        WorldTimeSeconds now = WorldTimeSeconds.Seconds(_simTimeSec);
+        SampleSynopticWindVectorCore(
+            xMeters, zMeters, elevAslMeters, now, applyKaimalGusts: true,
+            out windSpeedMps, out dirXFrac, out dirZFrac);
+    }
+
+    /// <summary>
+    /// Stateless, thread-safe spatially resolved synoptic + frontal + convective outflow gust-front wind vector
+    /// at an arbitrary signed world timestamp (mean wind without Kaimal high-frequency gust aliasing).
+    /// </summary>
+    public void SampleSynopticWindVectorAt(
+        Meter xMeters,
+        Meter zMeters,
+        Meter elevAslMeters,
+        WorldTimeSeconds worldTime,
+        out SpeedMps windSpeedMps,
+        out Fraction dirXFrac,
+        out Fraction dirZFrac)
+    {
+        SampleSynopticWindVectorCore(
+            xMeters, zMeters, elevAslMeters, worldTime, applyKaimalGusts: false,
+            out windSpeedMps, out dirXFrac, out dirZFrac);
+    }
+
+    private void SampleSynopticWindVectorCore(
+        Meter xMeters,
+        Meter zMeters,
+        Meter elevAslMeters,
+        WorldTimeSeconds worldTime,
+        bool applyKaimalGusts,
+        out SpeedMps windSpeedMps,
+        out Fraction dirXFrac,
+        out Fraction dirZFrac)
+    {
+        AtmosphereEval eval = EvaluateAtmosphereCore(
+            xMeters, zMeters, elevAslMeters, worldTime,
+            mesoSlopeDhDxFrac: Fraction.Zero, mesoSlopeDhDzFrac: Fraction.Zero,
+            computeTendency: false);
+
+        Fraction speedMps = eval.MeanBaseWindMps;
+        Fraction dx = eval.WindDirX;
+        Fraction dz = eval.WindDirZ;
+        if (applyKaimalGusts)
+            ApplyKaimalTurbulentGustsFrac(worldTime.Seconds(), ref speedMps, ref dx, ref dz);
+
+        Fraction scaledSpeed = Fraction.Max(Fraction.Zero, speedMps) * ComputeAltitudeWindScale(elevAslMeters);
+        windSpeedMps = SpeedMps.Mps(scaledSpeed);
+        dirXFrac = dx;
+        dirZFrac = dz;
+    }
+
+    /// <summary>
+    /// Samples a spatially resolved <see cref="EnvironmentState"/> at (<paramref name="worldXMeters"/>,
+    /// <paramref name="worldZMeters"/>, <paramref name="elevAslMeters"/>) with local convective cold pool,
+    /// localized storm precipitation, radial outflow gust front, and optional Smith-Barstad mesoscale orographics.
+    /// Defaults to current live simulation time when <paramref name="worldTime"/> is omitted.
+    /// </summary>
+    public EnvironmentState SampleEnvironmentAt(
+        Meter worldXMeters,
+        Meter worldZMeters,
+        Meter elevAslMeters,
+        Fraction normalXFrac,
+        Fraction normalYFrac,
+        Fraction normalZFrac,
+        WorldTimeSeconds? worldTime = null,
+        Fraction? mesoSlopeDhDxFrac = null,
+        Fraction? mesoSlopeDhDzFrac = null)
+    {
+        WorldTimeSeconds t = worldTime ?? WorldTimeSeconds.Seconds(_simTimeSec);
+        RockiesWeatherSample sample = SampleAt(
+            worldXMeters,
+            worldZMeters,
+            elevAslMeters,
+            t,
+            normalXFrac,
+            normalYFrac,
+            normalZFrac,
+            mesoSlopeDhDxFrac ?? Fraction.Zero,
+            mesoSlopeDhDzFrac ?? Fraction.Zero);
+
+        SpeedMps windMps;
+        if (!worldTime.HasValue)
+            SampleSynopticWindVectorCore(worldXMeters, worldZMeters, elevAslMeters, t, applyKaimalGusts: true, out windMps, out _, out _);
+        else
+            windMps = sample.WindSpeedMps;
+
+        // Dry cold snow/graupel wets outer shell fabric far less than warm rain or wet sleet.
+        Fraction effectiveWetFrac = (Fraction.One - sample.GraupelFrac) * sample.RainFrac;
+        Fraction precipFrac = sample.PrecipRateMmPerHour <= Fraction.Zero
+            ? Fraction.Zero
+            : (sample.PrecipRateMmPerHour * (Fraction.Of(0.25) + Fraction.Of(0.75) * effectiveWetFrac) / Fraction.Of(10.0)).Limit01();
+
+        return new EnvironmentState
+        {
+            AmbientTempC = sample.AirTempC,
+            WindSpeedMps = windMps,
+            RelativeHumidityFrac = sample.RelativeHumidityFrac,
+            SolarRadiationWPerM2 = sample.SolarRadiationWPerM2,
+            PrecipitationFrac = precipFrac,
+        };
     }
 
     /// <summary>
@@ -593,12 +959,12 @@ public sealed class RockiesWeatherModel
     {
         TempC airTempC = SampleAirTempC(elevAslMeters);
         Fraction solar = SampleSlopeSolarWPerM2(normalX, normalY, normalZ, elevAslMeters);
-        double rainFrac = ComputeRainFrac(airTempC, RelativeHumidityFrac).ToDisplayDouble();
+        Fraction rainFrac = ComputeRainFrac(airTempC, RelativeHumidityFrac);
 
         // Dry cold snow wets outer shell fabric far less than warm rain or wet sleet.
-        double precipFrac = _precipRateMmPerHour <= 0.0
-            ? 0.0
-            : Math.Clamp(_precipRateMmPerHour * (0.25 + 0.75 * rainFrac) / 10.0, 0.0, 1.0);
+        Fraction precipFrac = _precipRateMmPerHour <= Fraction.Zero
+            ? Fraction.Zero
+            : (_precipRateMmPerHour * (Fraction.Of(0.25) + Fraction.Of(0.75) * rainFrac) / Fraction.Of(10.0)).Limit01();
 
         return new EnvironmentState
         {
@@ -606,11 +972,11 @@ public sealed class RockiesWeatherModel
             WindSpeedMps = SampleSynopticWindSpeedAt(elevAslMeters),
             RelativeHumidityFrac = RelativeHumidityFrac,
             SolarRadiationWPerM2 = solar,
-            PrecipitationFrac = Fraction.Of(precipFrac),
+            PrecipitationFrac = precipFrac,
         };
     }
 
-    /// <summary>Samples complete atmospheric and precipitation state at a terrain point.</summary>
+    /// <summary>Samples complete atmospheric and precipitation state at a terrain point at current live time.</summary>
     public RockiesWeatherSample SampleCell(
         Meter elevAslMeters,
         float normalX = 0f,
@@ -619,22 +985,66 @@ public sealed class RockiesWeatherModel
     {
         TempC airTempC = SampleAirTempC(elevAslMeters);
         Fraction solar = SampleSlopeSolarWPerM2(normalX, normalY, normalZ, elevAslMeters);
-        Fraction rainFrac = ComputeRainFrac(airTempC, RelativeHumidityFrac);
-        double rFrac = rainFrac.ToDisplayDouble();
-        double rainMmH = _precipRateMmPerHour * rFrac;
-        double snowMmH = _precipRateMmPerHour * (1.0 - rFrac);
+        Fraction clampedRh = RelativeHumidityFrac.Limit01();
+        Fraction rainFrac = ComputeRainFrac(airTempC, clampedRh);
+        Fraction graupelFrac = _graupelFrac.Limit01();
+        Fraction nonGraupel = Fraction.One - graupelFrac;
+        Fraction graupelMmH = _precipRateMmPerHour * graupelFrac;
+        Fraction rainMmH = _precipRateMmPerHour * nonGraupel * rainFrac;
+        Fraction snowMmH = _precipRateMmPerHour * nonGraupel * (Fraction.One - rainFrac);
+        PressureKpa stationP = ComputeStationPressureKpa(_seaLevelPressureKpa, elevAslMeters, airTempC);
 
         return new RockiesWeatherSample(
             airTempC: airTempC,
-            relativeHumidityFrac: RelativeHumidityFrac,
+            relativeHumidityFrac: clampedRh,
             solarRadiationWPerM2: solar,
-            precipRateMmPerHour: PrecipRateMmPerHour,
-            rainRateMmPerHour: Fraction.Of(rainMmH),
-            snowSweRateMmPerHour: Fraction.Of(snowMmH),
+            precipRateMmPerHour: _precipRateMmPerHour,
+            rainRateMmPerHour: rainMmH,
+            snowSweRateMmPerHour: snowMmH,
             rainFrac: rainFrac,
-            windSpeedMps: WindSpeedMps,
-            cloudCoverFrac: CloudCoverFrac);
+            windSpeedMps: SampleSynopticWindSpeedAt(elevAslMeters),
+            cloudCoverFrac: CloudCoverFrac,
+            stationPressureKpa: stationP,
+            seaLevelPressureKpa: _seaLevelPressureKpa,
+            pressureTendencyKpaPerHour: _pressureTendencyKpaPerHour,
+            graupelRateMmPerHour: graupelMmH,
+            graupelFrac: graupelFrac,
+            synopticWindDirX: _synopticWindDirX,
+            synopticWindDirZ: _synopticWindDirZ,
+            orographicMultiplierFrac: Fraction.One,
+            frontPhase: _frontPhase,
+            convectiveStage: _convectiveStage,
+            convectiveFlashDensityPerKm2PerHour: _convectiveFlashDensityPerKm2PerHour,
+            positiveCgFrac: _positiveCgFrac,
+            outflowGustFrontSpeedMps: _outflowGustFrontSpeedMps,
+            coldPoolTempDeltaC: _coldPoolTempDeltaC);
     }
+
+    /// <summary>
+    /// Spatially resolved atmospheric query at (<paramref name="worldXMeters"/>, <paramref name="worldZMeters"/>,
+    /// <paramref name="elevAslMeters"/>) with optional mesoscale slope gradient for Smith-Barstad orographic enhancement.
+    /// Defaults to current live simulation time when <paramref name="worldTime"/> is omitted.
+    /// </summary>
+    public RockiesWeatherSample SampleCell(
+        Meter worldXMeters,
+        Meter worldZMeters,
+        Meter elevAslMeters,
+        Fraction normalXFrac,
+        Fraction normalYFrac,
+        Fraction normalZFrac,
+        WorldTimeSeconds? worldTime = null,
+        Fraction? mesoSlopeDhDxFrac = null,
+        Fraction? mesoSlopeDhDzFrac = null)
+        => SampleAt(
+            worldXMeters,
+            worldZMeters,
+            elevAslMeters,
+            worldTime ?? WorldTimeSeconds.Seconds(_simTimeSec),
+            normalXFrac,
+            normalYFrac,
+            normalZFrac,
+            mesoSlopeDhDxFrac ?? Fraction.Zero,
+            mesoSlopeDhDzFrac ?? Fraction.Zero);
 
     /// <summary>
     /// Stateless, thread-safe meteorological query at an arbitrary signed world timestamp
@@ -646,7 +1056,10 @@ public sealed class RockiesWeatherModel
         Meter zMeters,
         Meter elevAslMeters,
         WorldTimeSeconds worldTime)
-        => SampleAt(xMeters, zMeters, elevAslMeters, worldTime, Fraction.Zero, Fraction.One, Fraction.Zero);
+        => SampleAt(
+            xMeters, zMeters, elevAslMeters, worldTime,
+            Fraction.Zero, Fraction.One, Fraction.Zero,
+            Fraction.Zero, Fraction.Zero);
 
     /// <summary>
     /// Stateless, thread-safe meteorological query at an arbitrary signed world timestamp
@@ -662,194 +1075,194 @@ public sealed class RockiesWeatherModel
         Fraction normalXFrac,
         Fraction normalYFrac,
         Fraction normalZFrac)
+        => SampleAt(
+            xMeters, zMeters, elevAslMeters, worldTime,
+            normalXFrac, normalYFrac, normalZFrac,
+            Fraction.Zero, Fraction.Zero);
+
+    /// <summary>
+    /// Full spatial, orographic, and signed-time stateless meteorological query grounded in
+    /// baroclinic cold fronts, 3-stage advected convective lifecycles, Front Range Chinooks,
+    /// hydrostatic pressure, and Smith-Barstad (2004) mesoscale orographic enhancement/rain shadow.
+    /// Does not mutate live simulation state.
+    /// </summary>
+    public RockiesWeatherSample SampleAt(
+        Meter xMeters,
+        Meter zMeters,
+        Meter elevAslMeters,
+        WorldTimeSeconds worldTime,
+        Fraction normalXFrac,
+        Fraction normalYFrac,
+        Fraction normalZFrac,
+        Fraction mesoSlopeDhDxFrac,
+        Fraction mesoSlopeDhDzFrac)
     {
-        _ = xMeters;
-        _ = zMeters;
+        AtmosphereEval eval = EvaluateAtmosphereCore(
+            xMeters, zMeters, elevAslMeters, worldTime,
+            mesoSlopeDhDxFrac, mesoSlopeDhDzFrac, computeTendency: true);
 
-        Fraction worldTimeSec = worldTime.Seconds();
-        Fraction absHours = Fraction.Of((_startDayOfYear - 1.0) * 24.0 + _startHourOfDay) + worldTimeSec / Fraction.Of(SecondsPerHour);
-        Fraction absDays = absHours / Fraction.Of(24.0);
-        long yearIdx = (absDays / Fraction.Of(DaysPerYear)).FloorToLong();
-        Fraction daysInYear = absDays - Fraction.Of((double)yearIdx * DaysPerYear);
-
-        Fraction doy = Fraction.One + daysInYear;
-        if (doy >= Fraction.Of(366.0))
-            doy = Fraction.One;
-
-        Fraction hour = (daysInYear - daysInYear.Floor()) * Fraction.Of(24.0);
-        if (hour >= Fraction.Of(24.0) || hour < Fraction.Zero)
-            hour = Fraction.Zero;
-
-        RockiesSeason season = GetSeasonForDayOfYear(doy);
-
-        Fraction absTimeSec = absHours * Fraction.Of(SecondsPerHour);
-        Fraction cloudCover;
-        Fraction rh;
-        Fraction baseWindMps;
-        Fraction precipMmPerHour;
-        Fraction synopticBiasC;
-
-        if (_override == RockiesWeatherOverride.Auto)
-        {
-            long slotIdx = (absTimeSec / Fraction.Of(SlotDurationSec)).FloorToLong();
-            ComputeSlotPair(slotIdx, out RegimeSlot prev, out RegimeSlot cur);
-
-            Fraction inSlotSec = absTimeSec - Fraction.Of((double)slotIdx * SlotDurationSec);
-            Fraction blend = SmoothStepFrac(Fraction.Zero, Fraction.Of(TransitionDurationSec), inSlotSec);
-
-            cloudCover = LerpFrac(Fraction.Of(prev.CloudFrac), Fraction.Of(cur.CloudFrac), blend);
-            rh = LerpFrac(Fraction.Of(prev.RhFrac), Fraction.Of(cur.RhFrac), blend);
-            baseWindMps = LerpFrac(Fraction.Of(prev.WindMps), Fraction.Of(cur.WindMps), blend);
-
-            Fraction curPrecip = ComputeSlotPrecipMmPerHourFrac(cur, inSlotSec);
-            Fraction prevPrecip = ComputeSlotPrecipMmPerHourFrac(prev, Fraction.Of(SlotDurationSec));
-            precipMmPerHour = LerpFrac(prevPrecip, curPrecip, blend);
-            synopticBiasC = LerpFrac(Fraction.Of(prev.TempBiasC), Fraction.Of(cur.TempBiasC), blend);
-
-            Fraction twoPi = Fraction.Of(Math.PI * 2.0);
-            Fraction phaseA = ModelMath.HashUnit(_seed, 901) * twoPi;
-            Fraction phaseB = ModelMath.HashUnit(_seed, 902) * twoPi;
-            synopticBiasC = synopticBiasC
-                + Fraction.Of(2.3) * (twoPi * absDays / Fraction.Of(5.4) + phaseA).Sin()
-                + Fraction.Of(1.2) * (twoPi * absDays / Fraction.Of(11.3) + phaseB).Sin();
-
-            if (season == RockiesSeason.Summer)
-            {
-                long absDayIdx = absDays.FloorToLong();
-                MonsoonEvent monsoon = GetSummerMonsoonEvent(absDayIdx);
-                if (monsoon.IsActive)
-                {
-                    Fraction startHr = Fraction.Of(monsoon.StartHour);
-                    Fraction durHr = Fraction.Of(monsoon.DurationHours);
-                    Fraction tEnd = startHr + durHr;
-                    Fraction buildup = SmoothStepFrac(startHr - Fraction.Of(0.5), startHr, hour)
-                                     * (Fraction.One - SmoothStepFrac(tEnd, tEnd + Fraction.Of(0.5), hour));
-                    if (buildup > Fraction.Zero)
-                    {
-                        cloudCover = Fraction.Max(cloudCover, LerpFrac(cloudCover, Fraction.Of(0.92), buildup));
-                        rh = Fraction.Max(rh, LerpFrac(rh, Fraction.Of(0.86), buildup));
-                        baseWindMps = Fraction.Max(baseWindMps, LerpFrac(baseWindMps, Fraction.Of(monsoon.PeakWindMps), buildup));
-                        synopticBiasC = synopticBiasC - Fraction.Of(1.8) * buildup;
-                    }
-
-                    if (hour >= startHr && hour <= tEnd)
-                    {
-                        Fraction u = (hour - startHr) / durHr;
-                        Fraction burstShape = (Fraction.Pi * u).Sin().Pow(Fraction.Of(1.4));
-                        Fraction burstRate = Fraction.Of(monsoon.PeakMmPerHour) * burstShape;
-                        if (burstRate > Fraction.Of(0.5))
-                            precipMmPerHour = Fraction.Max(precipMmPerHour, burstRate);
-                    }
-                }
-            }
-        }
-        else if (_override == RockiesWeatherOverride.ClearWarm)
-        {
-            cloudCover = Fraction.Of(0.08);
-            rh = Fraction.Of(0.40);
-            baseWindMps = Fraction.Of(3.5);
-            precipMmPerHour = Fraction.Zero;
-            synopticBiasC = Fraction.Of(2.5);
-        }
-        else if (_override == RockiesWeatherOverride.WinterSnowstorm)
-        {
-            cloudCover = Fraction.Of(0.94);
-            rh = Fraction.Of(0.91);
-            baseWindMps = Fraction.Zero;
-            Fraction pulse = Fraction.Of(0.5) + Fraction.Of(0.5) * (worldTimeSec / Fraction.Of(2400.0)).Sin();
-            precipMmPerHour = Fraction.Of(3.8) + Fraction.Of(1.2) * pulse;
-            synopticBiasC = Fraction.Of(-3.5);
-        }
-        else if (_override == RockiesWeatherOverride.SpringUpslopeStorm)
-        {
-            cloudCover = Fraction.Of(0.92);
-            rh = Fraction.Of(0.90);
-            baseWindMps = Fraction.Zero;
-            Fraction pulse = Fraction.Of(0.5) + Fraction.Of(0.5) * (worldTimeSec / Fraction.Of(2400.0)).Sin();
-            precipMmPerHour = Fraction.Of(5.5) + Fraction.Of(5.0) * pulse;
-            synopticBiasC = Fraction.Of(-2.2);
-        }
-        else if (_override == RockiesWeatherOverride.SummerMonsoonStorm)
-        {
-            cloudCover = Fraction.Of(0.93);
-            rh = Fraction.Of(0.86);
-            baseWindMps = Fraction.Of(13.0);
-            Fraction pulse = Fraction.Of(0.5) + Fraction.Of(0.5) * (worldTimeSec / Fraction.Of(900.0)).Sin();
-            precipMmPerHour = Fraction.Of(20.0) + Fraction.Of(16.0) * pulse;
-            synopticBiasC = Fraction.Of(-1.8);
-        }
-        else if (_override == RockiesWeatherOverride.WindyRidge)
-        {
-            cloudCover = Fraction.Of(0.16);
-            rh = Fraction.Of(0.46);
-            baseWindMps = Fraction.Of(12.5);
-            precipMmPerHour = Fraction.Zero;
-            synopticBiasC = Fraction.Of(-4.0);
-        }
-        else if (_override == RockiesWeatherOverride.AlpineBlizzard)
-        {
-            cloudCover = Fraction.Of(0.98);
-            rh = Fraction.Of(0.94);
-            baseWindMps = Fraction.Of(20.0);
-            Fraction pulse = Fraction.Of(0.5) + Fraction.Of(0.5) * (worldTimeSec / Fraction.Of(1800.0)).Sin();
-            precipMmPerHour = Fraction.Of(5.5) + Fraction.Of(3.0) * pulse;
-            synopticBiasC = Fraction.Of(-6.0);
-        }
-        else // RockiesWeatherOverride.FreezingNight
-        {
-            cloudCover = Fraction.Of(0.08);
-            rh = Fraction.Of(0.52);
-            baseWindMps = Fraction.Of(2.5);
-            precipMmPerHour = Fraction.Zero;
-            synopticBiasC = Fraction.Zero;
-        }
-
-        Fraction annualCos = (Fraction.Of(2.0 * Math.PI) * (doy - Fraction.Of(18.0)) / Fraction.Of(DaysPerYear)).Cos();
-        Fraction annualMeanC = Fraction.Of(1.5) - Fraction.Of(10.0) * annualCos;
-        Fraction clearDtrC = Fraction.Of(11.5) - Fraction.Of(2.5) * annualCos;
-        Fraction effectiveDtrC = clearDtrC * (Fraction.One - Fraction.Of(0.56) * cloudCover);
-        Fraction diurnalNorm = ComputeDiurnalWaveFrac(hour);
-
-        Fraction computedBaseTempC = annualMeanC + synopticBiasC + Fraction.Of(0.5) * effectiveDtrC * diurnalNorm;
-        Fraction baseTempC = _override switch
-        {
-            RockiesWeatherOverride.FreezingNight => Fraction.Of(-4.5) + Fraction.Of(0.8) * diurnalNorm,
-            RockiesWeatherOverride.WinterSnowstorm => Fraction.Min(computedBaseTempC, Fraction.Of(-4.5) + Fraction.Of(0.5) * diurnalNorm),
-            RockiesWeatherOverride.AlpineBlizzard => Fraction.Min(computedBaseTempC, Fraction.Of(-10.5) + Fraction.Of(0.5) * diurnalNorm),
-            RockiesWeatherOverride.WindyRidge => Fraction.Min(computedBaseTempC, Fraction.Of(-5.0) + Fraction.Of(0.8) * diurnalNorm),
-            RockiesWeatherOverride.SummerMonsoonStorm => Fraction.Max(computedBaseTempC, Fraction.Of(7.5) + Fraction.Of(0.5) * diurnalNorm),
-            _ => computedBaseTempC,
-        };
-
-        Fraction clearFactor = Fraction.One - Fraction.Of(0.60) * cloudCover;
-        Fraction dayPhase = Fraction.Of(0.5) * (diurnalNorm + Fraction.One);
-        Fraction lapseRateCPerKm = Fraction.Of(4.6) + Fraction.Of(3.3) * dayPhase * clearFactor + Fraction.Of(1.4) * (Fraction.One - clearFactor);
-
-        Fraction elevM = elevAslMeters.Meters();
-        Fraction elevDiffM = elevM - BaseElevAslMeters.Meters();
-        TempC airTempC = TempC.C(baseTempC - lapseRateCPerKm * elevDiffM * Fraction.Of(0.001));
-
-        Fraction solar = ComputeSlopeSolarFrac(doy, hour, elevM, cloudCover, normalXFrac, normalYFrac, normalZFrac);
-        Fraction clampedRh = rh.Limit01();
+        TempC airTempC = eval.LocalAirTempC;
+        PressureKpa stationP = ComputeStationPressureKpa(eval.SeaLevelPressureKpa, elevAslMeters, airTempC);
+        Fraction solar = ComputeSlopeSolarFrac(
+            eval.DayOfYear, eval.HourOfDay, stationP, eval.CloudCoverFrac,
+            normalXFrac, normalYFrac, normalZFrac);
+        Fraction clampedRh = eval.RelativeHumidityFrac.Limit01();
         Fraction rainFrac = ComputeRainFrac(airTempC, clampedRh);
-        Fraction rainMmH = precipMmPerHour * rainFrac;
-        Fraction snowMmH = precipMmPerHour * (Fraction.One - rainFrac);
+        Fraction graupelFrac = eval.GraupelFrac.Limit01();
+        Fraction nonGraupel = Fraction.One - graupelFrac;
+        Fraction precipMmH = eval.PrecipRateMmPerHour;
+        Fraction graupelMmH = precipMmH * graupelFrac;
+        Fraction rainMmH = precipMmH * nonGraupel * rainFrac;
+        Fraction snowMmH = precipMmH * nonGraupel * (Fraction.One - rainFrac);
 
-        Fraction windScale = Fraction.Of(0.90)
-            + Fraction.Of(0.10) * SmoothStepFrac(Fraction.Of(2820.0), Fraction.Of(3022.0), elevM)
-            + Fraction.Of(0.55) * SmoothStepFrac(Fraction.Of(3022.0), Fraction.Of(3820.0), elevM);
-        SpeedMps windMps = SpeedMps.Mps(Fraction.Max(Fraction.Zero, baseWindMps) * windScale);
+        SpeedMps windMps = SpeedMps.Mps(
+            Fraction.Max(Fraction.Zero, eval.MeanBaseWindMps) * ComputeAltitudeWindScale(elevAslMeters));
 
         return new RockiesWeatherSample(
             airTempC: airTempC,
             relativeHumidityFrac: clampedRh,
             solarRadiationWPerM2: solar,
-            precipRateMmPerHour: precipMmPerHour,
+            precipRateMmPerHour: precipMmH,
             rainRateMmPerHour: rainMmH,
             snowSweRateMmPerHour: snowMmH,
             rainFrac: rainFrac,
             windSpeedMps: windMps,
-            cloudCoverFrac: cloudCover.Limit01());
+            cloudCoverFrac: eval.CloudCoverFrac.Limit01(),
+            stationPressureKpa: stationP,
+            seaLevelPressureKpa: eval.SeaLevelPressureKpa,
+            pressureTendencyKpaPerHour: eval.PressureTendencyKpaPerHour,
+            graupelRateMmPerHour: graupelMmH,
+            graupelFrac: graupelFrac,
+            synopticWindDirX: eval.WindDirX,
+            synopticWindDirZ: eval.WindDirZ,
+            orographicMultiplierFrac: eval.OrographicMultiplierFrac,
+            frontPhase: eval.FrontPhase,
+            convectiveStage: eval.ConvectiveStage,
+            convectiveFlashDensityPerKm2PerHour: eval.ConvectiveFlashDensityPerKm2PerHour,
+            positiveCgFrac: eval.PositiveCgFrac,
+            outflowGustFrontSpeedMps: eval.OutflowGustFrontSpeedMps,
+            coldPoolTempDeltaC: eval.ColdPoolTempDeltaC);
+    }
+
+    /// <summary>
+    /// Returns true when precipitation, wind, or temperature varies spatially across the watershed
+    /// at <paramref name="worldTime"/> (advected convective storm cells or sweeping baroclinic cold fronts),
+    /// signaling watershed tick frames to resolve (x, z) spatially instead of broadcasting a single origin probe.
+    /// </summary>
+    public bool HasSpatialVariationAt(WorldTimeSeconds worldTime)
+    {
+        if (_override == RockiesWeatherOverride.SummerMonsoonStorm)
+            return true;
+        if (_override != RockiesWeatherOverride.Auto)
+            return false;
+
+        Fraction absDays = WorldTimeToAbsDays(worldTime);
+        DecomposeCalendar(absDays, out _, out _, out Fraction hour, out RockiesSeason season);
+
+        if (season == RockiesSeason.Summer && hour >= Fraction.Of(11.5) && hour <= Fraction.Of(19.2))
+            return true;
+
+        long cCenter = (absDays / FrontCycleDays).FloorToLong();
+        for (long c = cCenter - 1L; c <= cCenter + 1L; c++)
+        {
+            if (!TryGetFrontCycleParams(c, out FrontCycleParams p))
+                continue;
+
+            Fraction dtHr = (absDays - p.OriginPassageAbsDays) * Fraction.Of(24.0);
+            if (dtHr > -(p.PreHours + Fraction.Of(3.0)) && dtHr < p.PostHours + Fraction.Of(13.0))
+                return true;
+        }
+
+        return false;
+    }
+
+    /// <summary>
+    /// Scales a reference convective graupel fraction from <paramref name="baseTempC"/> to
+    /// <paramref name="localTempC"/> using Knight &amp; Knight (2001) freezing-level proximity.
+    /// </summary>
+    public static Fraction ScaleGraupelFracForTemperature(
+        Fraction baseGraupelFrac,
+        TempC baseTempC,
+        TempC localTempC)
+    {
+        if (baseGraupelFrac <= Fraction.Zero)
+            return Fraction.Zero;
+
+        Fraction baseProx = Fraction.Of(0.12) + Fraction.Of(0.32) * (Fraction.One - SmoothStepFrac(Fraction.Of(4.0), Fraction.Of(20.0), baseTempC.Celsius()));
+        Fraction localProx = Fraction.Of(0.12) + Fraction.Of(0.32) * (Fraction.One - SmoothStepFrac(Fraction.Of(4.0), Fraction.Of(20.0), localTempC.Celsius()));
+        return (baseGraupelFrac * (localProx / baseProx)).LimitTo(Fraction.Zero, Fraction.Of(0.45));
+    }
+
+    /// <summary>
+    /// Pure O(1) deterministic locator for the next synoptic cold-front passage time at
+    /// (<paramref name="xMeters"/>, <paramref name="zMeters"/>) within [<paramref name="searchStart"/>,
+    /// <paramref name="searchStart"/> + <paramref name="maxHorizon"/>].
+    /// Returns false when weather is locked to a non-Auto override.
+    /// </summary>
+    public bool TryFindNextColdFrontPassageTime(
+        WorldTimeSeconds searchStart,
+        WorldSeconds maxHorizon,
+        out WorldTimeSeconds passageTime,
+        Meter? xMeters = null,
+        Meter? zMeters = null)
+    {
+        if (_override != RockiesWeatherOverride.Auto)
+        {
+            passageTime = searchStart;
+            return false;
+        }
+
+        Meter xm = xMeters ?? Meter.Zero;
+        Meter zm = zMeters ?? Meter.Zero;
+        Fraction startAbsDays = WorldTimeToAbsDays(searchStart);
+        Fraction endAbsDays = WorldTimeToAbsDays(searchStart + maxHorizon);
+        long cStart = (startAbsDays / FrontCycleDays).FloorToLong() - 1L;
+        long cEnd = (endAbsDays / FrontCycleDays).FloorToLong() + 1L;
+
+        for (long c = cStart; c <= cEnd; c++)
+        {
+            if (!TryGetFrontCycleParams(c, out FrontCycleParams p))
+                continue;
+
+            Fraction spatialDelayDays = (xm.Meters() * p.NormalX + zm.Meters() * p.NormalZ)
+                / (p.SpeedMps * Fraction.Of(SecondsPerDay));
+            Fraction localPassageAbsDays = p.OriginPassageAbsDays + spatialDelayDays;
+            if (localPassageAbsDays >= startAbsDays && localPassageAbsDays <= endAbsDays)
+            {
+                passageTime = AbsDaysToWorldTime(localPassageAbsDays);
+                return true;
+            }
+        }
+
+        passageTime = searchStart;
+        return false;
+    }
+
+    /// <summary>
+    /// Pure O(1) locator for the nearest active advected convective thunderstorm cell center at
+    /// (<paramref name="xMeters"/>, <paramref name="zMeters"/>, <paramref name="worldTime"/>),
+    /// enabling physically grounded approaching-storm thunder countdowns (dt = d / c_s).
+    /// </summary>
+    public bool TryGetNearestConvectiveCellCenterAt(
+        Meter xMeters,
+        Meter zMeters,
+        WorldTimeSeconds worldTime,
+        out Meter cellCenterX,
+        out Meter cellCenterZ,
+        out ConvectiveStage stage,
+        out Meter coreRadiusMeters)
+    {
+        Fraction absDays = WorldTimeToAbsDays(worldTime);
+        DecomposeCalendar(absDays, out _, out Fraction doy, out Fraction hour, out RockiesSeason season);
+
+        bool found = TryFindNearestConvectiveCellCore(
+            absDays, doy, hour, season, worldTime, xMeters, zMeters,
+            out Fraction bestCx, out Fraction bestCz, out stage, out Fraction bestRadius);
+
+        cellCenterX = Meter.Meters(bestCx);
+        cellCenterZ = Meter.Meters(bestCz);
+        coreRadiusMeters = Meter.Meters(bestRadius);
+        return found;
     }
 
     /// <summary>
@@ -947,353 +1360,1587 @@ public sealed class RockiesWeatherModel
             minute);
     }
 
+    private readonly struct FrontCycleParams
+    {
+        internal readonly Fraction OriginPassageAbsDays;
+        internal readonly Fraction PreHours;
+        internal readonly Fraction PostHours;
+        internal readonly Fraction PressureDropKpa;
+        internal readonly Fraction WarmAdvC;
+        internal readonly Fraction ColdAdvC;
+        internal readonly Fraction PreWindMps;
+        internal readonly Fraction PostWindMps;
+        internal readonly Fraction PreTowardAzRad;
+        internal readonly Fraction PostTowardAzRad;
+        internal readonly Fraction NormalX;
+        internal readonly Fraction NormalZ;
+        internal readonly Fraction SpeedMps;
+        internal readonly Fraction SquallPeakMmPerHour;
+
+        internal FrontCycleParams(
+            Fraction originPassageAbsDays,
+            Fraction preHours,
+            Fraction postHours,
+            Fraction pressureDropKpa,
+            Fraction warmAdvC,
+            Fraction coldAdvC,
+            Fraction preWindMps,
+            Fraction postWindMps,
+            Fraction preTowardAzRad,
+            Fraction postTowardAzRad,
+            Fraction normalX,
+            Fraction normalZ,
+            Fraction speedMps,
+            Fraction squallPeakMmPerHour)
+        {
+            OriginPassageAbsDays = originPassageAbsDays;
+            PreHours = preHours;
+            PostHours = postHours;
+            PressureDropKpa = pressureDropKpa;
+            WarmAdvC = warmAdvC;
+            ColdAdvC = coldAdvC;
+            PreWindMps = preWindMps;
+            PostWindMps = postWindMps;
+            PreTowardAzRad = preTowardAzRad;
+            PostTowardAzRad = postTowardAzRad;
+            NormalX = normalX;
+            NormalZ = normalZ;
+            SpeedMps = speedMps;
+            SquallPeakMmPerHour = squallPeakMmPerHour;
+        }
+    }
+
+    private readonly struct ColdFrontContribution
+    {
+        internal readonly SynopticFrontPhase Phase;
+        internal readonly Fraction ActivityFrac;
+        internal readonly Fraction DeltaSlpKpa;
+        internal readonly Fraction DeltaTempC;
+        internal readonly Fraction CloudTargetFrac;
+        internal readonly Fraction CloudBlendFrac;
+        internal readonly Fraction RhTargetFrac;
+        internal readonly Fraction RhBlendFrac;
+        internal readonly Fraction WindMps;
+        internal readonly Fraction WindBlendFrac;
+        internal readonly Fraction WindDirX;
+        internal readonly Fraction WindDirZ;
+        internal readonly Fraction PrecipMmPerHour;
+
+        internal ColdFrontContribution(
+            SynopticFrontPhase phase,
+            Fraction activityFrac,
+            Fraction deltaSlpKpa,
+            Fraction deltaTempC,
+            Fraction cloudTargetFrac,
+            Fraction cloudBlendFrac,
+            Fraction rhTargetFrac,
+            Fraction rhBlendFrac,
+            Fraction windMps,
+            Fraction windBlendFrac,
+            Fraction windDirX,
+            Fraction windDirZ,
+            Fraction precipMmPerHour)
+        {
+            Phase = phase;
+            ActivityFrac = activityFrac;
+            DeltaSlpKpa = deltaSlpKpa;
+            DeltaTempC = deltaTempC;
+            CloudTargetFrac = cloudTargetFrac;
+            CloudBlendFrac = cloudBlendFrac;
+            RhTargetFrac = rhTargetFrac;
+            RhBlendFrac = rhBlendFrac;
+            WindMps = windMps;
+            WindBlendFrac = windBlendFrac;
+            WindDirX = windDirX;
+            WindDirZ = windDirZ;
+            PrecipMmPerHour = precipMmPerHour;
+        }
+    }
+
+    private readonly struct ChinookContribution
+    {
+        internal readonly Fraction WeightFrac;
+        internal readonly Fraction DeltaTempC;
+        internal readonly Fraction TargetRhFrac;
+        internal readonly Fraction TargetWindMps;
+        internal readonly Fraction DeltaSlpKpa;
+        internal readonly Fraction WindDirX;
+        internal readonly Fraction WindDirZ;
+
+        internal ChinookContribution(
+            Fraction weightFrac,
+            Fraction deltaTempC,
+            Fraction targetRhFrac,
+            Fraction targetWindMps,
+            Fraction deltaSlpKpa,
+            Fraction windDirX,
+            Fraction windDirZ)
+        {
+            WeightFrac = weightFrac;
+            DeltaTempC = deltaTempC;
+            TargetRhFrac = targetRhFrac;
+            TargetWindMps = targetWindMps;
+            DeltaSlpKpa = deltaSlpKpa;
+            WindDirX = windDirX;
+            WindDirZ = windDirZ;
+        }
+    }
+
+    private readonly struct ConvectiveContribution
+    {
+        internal readonly ConvectiveStage Stage;
+        internal readonly Fraction CloudTargetFrac;
+        internal readonly Fraction CloudBlendFrac;
+        internal readonly Fraction RhTargetFrac;
+        internal readonly Fraction RhBlendFrac;
+        internal readonly Fraction PrecipMmPerHour;
+        internal readonly Fraction GraupelFrac;
+        internal readonly Fraction ColdPoolDeltaC;
+        internal readonly Fraction DeltaSlpKpa;
+        internal readonly Fraction OutflowGustSpeedMps;
+        internal readonly Fraction OutflowDirX;
+        internal readonly Fraction OutflowDirZ;
+        internal readonly Fraction CoreWindMps;
+        internal readonly Fraction CoreWindBlendFrac;
+        internal readonly Fraction FlashDensityPerKm2PerHour;
+        internal readonly Fraction PositiveCgFrac;
+
+        internal ConvectiveContribution(
+            ConvectiveStage stage,
+            Fraction cloudTargetFrac,
+            Fraction cloudBlendFrac,
+            Fraction rhTargetFrac,
+            Fraction rhBlendFrac,
+            Fraction precipMmPerHour,
+            Fraction graupelFrac,
+            Fraction coldPoolDeltaC,
+            Fraction deltaSlpKpa,
+            Fraction outflowGustSpeedMps,
+            Fraction outflowDirX,
+            Fraction outflowDirZ,
+            Fraction coreWindMps,
+            Fraction coreWindBlendFrac,
+            Fraction flashDensityPerKm2PerHour,
+            Fraction positiveCgFrac)
+        {
+            Stage = stage;
+            CloudTargetFrac = cloudTargetFrac;
+            CloudBlendFrac = cloudBlendFrac;
+            RhTargetFrac = rhTargetFrac;
+            RhBlendFrac = rhBlendFrac;
+            PrecipMmPerHour = precipMmPerHour;
+            GraupelFrac = graupelFrac;
+            ColdPoolDeltaC = coldPoolDeltaC;
+            DeltaSlpKpa = deltaSlpKpa;
+            OutflowGustSpeedMps = outflowGustSpeedMps;
+            OutflowDirX = outflowDirX;
+            OutflowDirZ = outflowDirZ;
+            CoreWindMps = coreWindMps;
+            CoreWindBlendFrac = coreWindBlendFrac;
+            FlashDensityPerKm2PerHour = flashDensityPerKm2PerHour;
+            PositiveCgFrac = positiveCgFrac;
+        }
+    }
+
+    private readonly struct AtmosphereEval
+    {
+        internal readonly int YearNumber;
+        internal readonly Fraction DayOfYear;
+        internal readonly Fraction HourOfDay;
+        internal readonly RockiesSeason Season;
+        internal readonly RockiesWeatherRegime Regime;
+        internal readonly Fraction CloudCoverFrac;
+        internal readonly Fraction RelativeHumidityFrac;
+        internal readonly Fraction MeanBaseWindMps;
+        internal readonly Fraction WindDirX;
+        internal readonly Fraction WindDirZ;
+        internal readonly Fraction PrecipRateMmPerHour;
+        internal readonly Fraction GraupelFrac;
+        internal readonly Fraction OrographicMultiplierFrac;
+        internal readonly Fraction BaseTempC;
+        internal readonly Fraction LapseRateCPerKm;
+        internal readonly TempC LocalAirTempC;
+        internal readonly PressureKpa SeaLevelPressureKpa;
+        internal readonly PressureTendencyKpaPerHour PressureTendencyKpaPerHour;
+        internal readonly SynopticFrontPhase FrontPhase;
+        internal readonly ConvectiveStage ConvectiveStage;
+        internal readonly Fraction ConvectiveFlashDensityPerKm2PerHour;
+        internal readonly Fraction PositiveCgFrac;
+        internal readonly SpeedMps OutflowGustFrontSpeedMps;
+        internal readonly Fraction ColdPoolTempDeltaC;
+
+        internal AtmosphereEval(
+            int yearNumber,
+            Fraction dayOfYear,
+            Fraction hourOfDay,
+            RockiesSeason season,
+            RockiesWeatherRegime regime,
+            Fraction cloudCoverFrac,
+            Fraction relativeHumidityFrac,
+            Fraction meanBaseWindMps,
+            Fraction windDirX,
+            Fraction windDirZ,
+            Fraction precipRateMmPerHour,
+            Fraction graupelFrac,
+            Fraction orographicMultiplierFrac,
+            Fraction baseTempC,
+            Fraction lapseRateCPerKm,
+            TempC localAirTempC,
+            PressureKpa seaLevelPressureKpa,
+            PressureTendencyKpaPerHour pressureTendencyKpaPerHour,
+            SynopticFrontPhase frontPhase,
+            ConvectiveStage convectiveStage,
+            Fraction convectiveFlashDensityPerKm2PerHour,
+            Fraction positiveCgFrac,
+            SpeedMps outflowGustFrontSpeedMps,
+            Fraction coldPoolTempDeltaC)
+        {
+            YearNumber = yearNumber;
+            DayOfYear = dayOfYear;
+            HourOfDay = hourOfDay;
+            Season = season;
+            Regime = regime;
+            CloudCoverFrac = cloudCoverFrac;
+            RelativeHumidityFrac = relativeHumidityFrac;
+            MeanBaseWindMps = meanBaseWindMps;
+            WindDirX = windDirX;
+            WindDirZ = windDirZ;
+            PrecipRateMmPerHour = precipRateMmPerHour;
+            GraupelFrac = graupelFrac;
+            OrographicMultiplierFrac = orographicMultiplierFrac;
+            BaseTempC = baseTempC;
+            LapseRateCPerKm = lapseRateCPerKm;
+            LocalAirTempC = localAirTempC;
+            SeaLevelPressureKpa = seaLevelPressureKpa;
+            PressureTendencyKpaPerHour = pressureTendencyKpaPerHour;
+            FrontPhase = frontPhase;
+            ConvectiveStage = convectiveStage;
+            ConvectiveFlashDensityPerKm2PerHour = convectiveFlashDensityPerKm2PerHour;
+            PositiveCgFrac = positiveCgFrac;
+            OutflowGustFrontSpeedMps = outflowGustFrontSpeedMps;
+            ColdPoolTempDeltaC = coldPoolTempDeltaC;
+        }
+    }
+
+    private Fraction WorldTimeToAbsDays(WorldTimeSeconds worldTime)
+    {
+        Fraction absHours = Fraction.Of((_startDayOfYear - 1.0) * 24.0 + _startHourOfDay)
+            + worldTime.Seconds() / Fraction.Of(SecondsPerHour);
+        return absHours / Fraction.Of(24.0);
+    }
+
+    private WorldTimeSeconds AbsDaysToWorldTime(Fraction absDays)
+    {
+        Fraction startAbsDays = Fraction.Of((_startDayOfYear - 1.0) + _startHourOfDay / 24.0);
+        return WorldTimeSeconds.Seconds((absDays - startAbsDays) * Fraction.Of(SecondsPerDay));
+    }
+
+    private static void DecomposeCalendar(
+        Fraction absDays,
+        out int yearNumber,
+        out Fraction doy,
+        out Fraction hour,
+        out RockiesSeason season)
+    {
+        long yearIdx = (absDays / Fraction.Of(DaysPerYear)).FloorToLong();
+        Fraction daysInYear = absDays - Fraction.Of(yearIdx) * Fraction.Of(DaysPerYear);
+        yearNumber = (int)yearIdx + 1;
+
+        doy = Fraction.One + daysInYear;
+        if (doy >= Fraction.Of(366.0))
+            doy = Fraction.One;
+
+        hour = (daysInYear - daysInYear.Floor()) * Fraction.Of(24.0);
+        if (hour >= Fraction.Of(24.0) || hour < Fraction.Zero)
+            hour = Fraction.Zero;
+
+        season = GetSeasonForDayOfYear(doy);
+    }
+
+    private static Fraction HashLongUnit(int seed, long index, int channel)
+    {
+        int salt = unchecked((int)(index * 19L + channel) ^ (int)((index >> 32) * 16777619L));
+        return ModelMath.HashUnit(seed, salt);
+    }
+
+    private static Fraction HashTileUnit(int seed, long dayIdx, long tx, long tz, int channel)
+    {
+        long h = unchecked(dayIdx * 73856093L ^ tx * 19349663L ^ tz * 83492791L ^ (channel * 2654435761L));
+        int salt = unchecked((int)h ^ (int)(h >> 32));
+        return ModelMath.HashUnit(seed, salt);
+    }
+
+    private bool TryGetFrontCycleParams(long cycleIdx, out FrontCycleParams p)
+    {
+        Fraction midAbsDays = (Fraction.Of(cycleIdx) + HalfFrac) * FrontCycleDays;
+        DecomposeCalendar(midAbsDays, out _, out _, out _, out RockiesSeason season);
+
+        Fraction prob = season == RockiesSeason.Summer ? Fraction.Of(0.35) : Fraction.Of(0.68);
+        Fraction rActive = HashLongUnit(_seed, cycleIdx, 4101);
+        if (rActive >= prob)
+        {
+            p = default;
+            return false;
+        }
+
+        Fraction rTime = HashLongUnit(_seed, cycleIdx, 4102);
+        Fraction rPre = HashLongUnit(_seed, cycleIdx, 4103);
+        Fraction rPost = HashLongUnit(_seed, cycleIdx, 4104);
+        Fraction rDp = HashLongUnit(_seed, cycleIdx, 4105);
+        Fraction rTemp = HashLongUnit(_seed, cycleIdx, 4106);
+        Fraction rWind = HashLongUnit(_seed, cycleIdx, 4107);
+        Fraction rAz = HashLongUnit(_seed, cycleIdx, 4108);
+        Fraction rSquall = HashLongUnit(_seed, cycleIdx, 4109);
+
+        Fraction originPassageAbsDays = (Fraction.Of(cycleIdx) + Fraction.Of(0.24) + Fraction.Of(0.52) * rTime) * FrontCycleDays;
+        Fraction preHours = Fraction.Of(9.0) + Fraction.Of(7.0) * rPre; // 9-16 h pre-frontal fall
+        Fraction postHours = Fraction.Of(9.0) + Fraction.Of(5.0) * rPost; // 9-14 h post-frontal rebound
+        Fraction pressureDropKpa = Fraction.Of(0.55) + Fraction.Of(0.60) * rDp; // -5.5 to -11.5 hPa
+        Fraction warmAdvC = Fraction.Of(2.2) + Fraction.Of(1.6) * rTemp; // +2.2 to +3.8 C pre-frontal warm sector
+        Fraction coldAdvC = Fraction.Of(6.2) + Fraction.Of(3.6) * rTemp; // -6.2 to -9.8 C cold sector (total drop 8.4-13.6 C)
+        Fraction preWindMps = Fraction.Of(9.5) + Fraction.Of(4.0) * rWind;
+        Fraction postWindMps = Fraction.Of(12.0) + Fraction.Of(5.0) * rWind;
+
+        // Pre-frontal SW wind (FROM 215-235 -> TOWARD 35-55 deg) veering clockwise 85-105 deg to NW/N (FROM 310-335 -> TOWARD 130-155 deg).
+        Fraction preTowardDeg = Fraction.Of(38.0) + Fraction.Of(16.0) * rAz;
+        Fraction veerDeg = Fraction.Of(88.0) + Fraction.Of(16.0) * rAz;
+        Fraction preAzRad = preTowardDeg * DegToRadFrac;
+        Fraction postAzRad = (preTowardDeg + veerDeg) * DegToRadFrac;
+
+        // Frontal boundary sweeps from WNW toward ESE (~110 deg azimuth) at 10-15 m/s.
+        Fraction frontAzRad = (Fraction.Of(102.0) + Fraction.Of(20.0) * rAz) * DegToRadFrac;
+        Fraction normalX = frontAzRad.Sin();
+        Fraction normalZ = -frontAzRad.Cos();
+        Fraction speedMps = Fraction.Of(10.0) + Fraction.Of(5.0) * rWind;
+
+        // Keep summer frontal squall rates modest so afternoon monsoon remains dominant.
+        Fraction squallPeak = season == RockiesSeason.Summer
+            ? Fraction.Of(1.1) + Fraction.Of(1.0) * rSquall
+            : Fraction.Of(2.6) + Fraction.Of(3.8) * rSquall;
+
+        p = new FrontCycleParams(
+            originPassageAbsDays, preHours, postHours, pressureDropKpa,
+            warmAdvC, coldAdvC, preWindMps, postWindMps,
+            preAzRad, postAzRad, normalX, normalZ, speedMps, squallPeak);
+        return true;
+    }
+
+    private ColdFrontContribution EvaluateColdFrontAt(Fraction absDays, Meter xMeters, Meter zMeters)
+    {
+        if (_override != RockiesWeatherOverride.Auto)
+            return default;
+
+        long cCenter = (absDays / FrontCycleDays).FloorToLong();
+        Fraction bestActivity = Fraction.Zero;
+        ColdFrontContribution best = default;
+        Fraction totalDeltaSlp = Fraction.Zero;
+        Fraction totalDeltaTemp = Fraction.Zero;
+
+        for (long c = cCenter - 1L; c <= cCenter + 1L; c++)
+        {
+            if (!TryGetFrontCycleParams(c, out FrontCycleParams p))
+                continue;
+
+            Fraction spatialDelayDays = (xMeters.Meters() * p.NormalX + zMeters.Meters() * p.NormalZ)
+                / (p.SpeedMps * Fraction.Of(SecondsPerDay));
+            Fraction dtHr = (absDays - p.OriginPassageAbsDays - spatialDelayDays) * Fraction.Of(24.0);
+            if (dtHr <= -p.PreHours || dtHr >= p.PostHours + Fraction.Of(10.0))
+                continue;
+
+            // Smooth C1 pressure trough (-dp at dtHr=0) followed by post-frontal ridge rebound (+0.20*dp).
+            Fraction fallCurve = SmoothStepFrac(-p.PreHours, Fraction.Zero, dtHr);
+            Fraction reboundCurve = SmoothStepFrac(Fraction.Zero, p.PostHours, dtHr);
+            Fraction ridgeDecay = Fraction.One - SmoothStepFrac(p.PostHours + Fraction.Of(2.0), p.PostHours + Fraction.Of(10.0), dtHr);
+            Fraction deltaSlp = (-p.PressureDropKpa) * fallCurve * (Fraction.One - reboundCurve)
+                              + (p.PressureDropKpa * Fraction.Of(0.20)) * reboundCurve * ridgeDecay;
+            totalDeltaSlp = totalDeltaSlp + deltaSlp;
+
+            // Smooth C1 temperature transition: warm sector -> 2.5 h frontal plunge -> post-frontal cold pool decay.
+            Fraction warmIn = SmoothStepFrac(-p.PreHours, -p.PreHours * Fraction.Of(0.35), dtHr);
+            Fraction frontPlunge = SmoothStepFrac(Fraction.Of(-0.5), Fraction.Of(2.0), dtHr);
+            Fraction coldOut = Fraction.One - SmoothStepFrac(p.PostHours, p.PostHours + Fraction.Of(10.0), dtHr);
+            Fraction deltaTemp = p.WarmAdvC * warmIn * (Fraction.One - frontPlunge)
+                               - p.ColdAdvC * frontPlunge * coldOut;
+            totalDeltaTemp = totalDeltaTemp + deltaTemp;
+
+            Fraction activity = SmoothStepFrac(-p.PreHours, -p.PreHours + Fraction.Of(3.0), dtHr) * coldOut;
+            if (activity > bestActivity)
+            {
+                bestActivity = activity;
+                SynopticFrontPhase phase;
+                if (dtHr < Fraction.Of(-0.5))
+                    phase = dtHr >= -p.PreHours + Fraction.Of(1.0) ? SynopticFrontPhase.PreFrontal : SynopticFrontPhase.None;
+                else if (dtHr <= Fraction.Of(2.0))
+                    phase = SynopticFrontPhase.FrontalPassage;
+                else if (dtHr <= p.PostHours)
+                    phase = SynopticFrontPhase.PostFrontal;
+                else
+                    phase = SynopticFrontPhase.None;
+
+                // Clockwise wind veer (SW -> NW/N) smoothly across frontal passage.
+                Fraction azRad = LerpFrac(p.PreTowardAzRad, p.PostTowardAzRad, frontPlunge);
+                Fraction dirX = azRad.Sin();
+                Fraction dirZ = -azRad.Cos();
+                Fraction windMps = LerpFrac(p.PreWindMps, p.PostWindMps, frontPlunge);
+
+                // Cloud & RH thicken strongly ahead of and on the front, then clear in post-frontal subsidence.
+                Fraction preBand = SmoothStepFrac(-p.PreHours * Fraction.Of(0.65), Fraction.Of(-0.5), dtHr)
+                                 * (Fraction.One - SmoothStepFrac(Fraction.Of(1.4), Fraction.Of(4.5), dtHr));
+                Fraction postClear = SmoothStepFrac(Fraction.Of(2.0), Fraction.Of(6.0), dtHr) * coldOut;
+                Fraction cloudTarget = LerpFrac(Fraction.Of(0.92), Fraction.Of(0.20), postClear);
+                Fraction cloudBlend = Fraction.Max(preBand, postClear * Fraction.Of(0.75));
+                Fraction rhTarget = LerpFrac(Fraction.Of(0.88), Fraction.Of(0.46), postClear);
+                Fraction rhBlend = Fraction.Max(preBand, postClear * Fraction.Of(0.65));
+
+                // Narrow 30-90 min frontal squall band along dtHr in [-0.6, +1.4] h.
+                Fraction squallEnv = SmoothStepFrac(Fraction.Of(-0.6), Fraction.Zero, dtHr)
+                                   * (Fraction.One - SmoothStepFrac(Fraction.Of(0.25), Fraction.Of(1.4), dtHr));
+                Fraction precipMmH = p.SquallPeakMmPerHour * squallEnv;
+
+                best = new ColdFrontContribution(
+                    phase: phase,
+                    activityFrac: activity,
+                    deltaSlpKpa: totalDeltaSlp,
+                    deltaTempC: totalDeltaTemp,
+                    cloudTargetFrac: cloudTarget,
+                    cloudBlendFrac: cloudBlend,
+                    rhTargetFrac: rhTarget,
+                    rhBlendFrac: rhBlend,
+                    windMps: windMps,
+                    windBlendFrac: activity * Fraction.Of(0.92),
+                    windDirX: dirX,
+                    windDirZ: dirZ,
+                    precipMmPerHour: precipMmH);
+            }
+        }
+
+        if (bestActivity <= Fraction.Zero)
+            return default;
+
+        return new ColdFrontContribution(
+            best.Phase, best.ActivityFrac, totalDeltaSlp, totalDeltaTemp,
+            best.CloudTargetFrac, best.CloudBlendFrac, best.RhTargetFrac, best.RhBlendFrac,
+            best.WindMps, best.WindBlendFrac, best.WindDirX, best.WindDirZ, best.PrecipMmPerHour);
+    }
+
+    private ChinookContribution EvaluateChinookAt(Fraction absDays, Fraction doy, Fraction frontActivity)
+    {
+        // Westerly downslope flow FROM ~280 deg -> blowing TOWARD ~100 deg (+E, slight S).
+        Fraction azRad = Fraction.Of(100.0) * DegToRadFrac;
+        Fraction dirX = azRad.Sin();
+        Fraction dirZ = -azRad.Cos();
+
+        if (_override == RockiesWeatherOverride.ChinookWindstorm)
+        {
+            return new ChinookContribution(
+                weightFrac: Fraction.One,
+                deltaTempC: Fraction.Of(12.5), // Dry-adiabatic foehn warming (+8 to +16 C)
+                targetRhFrac: Fraction.Of(0.17), // RH crash into 12-25%
+                targetWindMps: Fraction.Of(19.0), // 19 m/s at C1 -> ~29.5 m/s on D1 ridge, ~35 m/s 14er summit
+                deltaSlpKpa: Fraction.Of(-0.48), // Lee-trough pressure dip
+                windDirX: dirX,
+                windDirZ: dirZ);
+        }
+
+        if (_override != RockiesWeatherOverride.Auto)
+            return default;
+
+        // Front Range Chinooks occur Nov-Apr (DOY >= 305 or DOY <= 120), 4-12 events per season.
+        bool isCoolSeason = doy >= Fraction.Of(305.0) || doy <= Fraction.Of(120.0);
+        if (!isCoolSeason)
+            return default;
+
+        long cCenter = (absDays / ChinookCycleDays).FloorToLong();
+        Fraction bestWeight = Fraction.Zero;
+        ChinookContribution best = default;
+
+        for (long c = cCenter - 1L; c <= cCenter + 1L; c++)
+        {
+            Fraction rActive = HashLongUnit(_seed, c, 5101);
+            if (rActive >= Fraction.Of(0.65))
+                continue;
+
+            Fraction rStart = HashLongUnit(_seed, c, 5102);
+            Fraction rDur = HashLongUnit(_seed, c, 5103);
+            Fraction rAmp = HashLongUnit(_seed, c, 5104);
+
+            Fraction startAbsDays = (Fraction.Of(c) + Fraction.Of(0.15) + Fraction.Of(0.60) * rStart) * ChinookCycleDays;
+            Fraction durHours = Fraction.Of(8.0) + Fraction.Of(12.0) * rDur; // 8-20 h (within 6-24 h)
+            Fraction elapsedHr = (absDays - startAbsDays) * Fraction.Of(24.0);
+            if (elapsedHr <= Fraction.Zero || elapsedHr >= durHours)
+                continue;
+
+            Fraction rampIn = SmoothStepFrac(Fraction.Zero, Fraction.Of(2.5), elapsedHr);
+            Fraction rampOut = Fraction.One - SmoothStepFrac(durHours - Fraction.Of(2.5), durHours, elapsedHr);
+            Fraction weight = rampIn * rampOut * (Fraction.One - frontActivity).Limit01();
+            if (weight > bestWeight)
+            {
+                bestWeight = weight;
+                best = new ChinookContribution(
+                    weightFrac: weight,
+                    deltaTempC: Fraction.Of(10.5) + Fraction.Of(4.0) * rAmp, // +10.5 to +14.5 C
+                    targetRhFrac: Fraction.Of(0.21) - Fraction.Of(0.07) * rAmp, // 14-21%
+                    targetWindMps: Fraction.Of(16.5) + Fraction.Of(5.5) * rAmp, // 16.5-22 m/s at C1
+                    deltaSlpKpa: -(Fraction.Of(0.35) + Fraction.Of(0.20) * rAmp),
+                    windDirX: dirX,
+                    windDirZ: dirZ);
+            }
+        }
+
+        return best;
+    }
+
+    private void AccumulateConvectiveCell(
+        Meter queryXMeters,
+        Meter queryZMeters,
+        Fraction cellCenterXMeters,
+        Fraction cellCenterZMeters,
+        Fraction coreRadiusMeters,
+        Fraction ageU,
+        Fraction peakMmPerHour,
+        Fraction peakColdPoolC,
+        Fraction anvilRateMmPerHour,
+        TempC ambientTempC,
+        ref ConvectiveStage bestStage,
+        ref Fraction bestStageWeight,
+        ref Fraction maxCloudTarget,
+        ref Fraction maxCloudBlend,
+        ref Fraction maxRhTarget,
+        ref Fraction maxRhBlend,
+        ref Fraction maxPrecipMmH,
+        ref Fraction maxGraupelFrac,
+        ref Fraction minColdPoolDeltaC,
+        ref Fraction totalDeltaSlpKpa,
+        ref Fraction bestOutflowSpeedMps,
+        ref Fraction bestOutflowDirX,
+        ref Fraction bestOutflowDirZ,
+        ref Fraction maxCoreWindMps,
+        ref Fraction maxCoreWindBlend,
+        ref Fraction totalFlashDensity,
+        ref Fraction weightedPosCgNumerator)
+    {
+        if (ageU <= Fraction.Zero || ageU >= Fraction.One)
+            return;
+
+        Fraction dx = queryXMeters.Meters() - cellCenterXMeters;
+        Fraction dz = queryZMeters.Meters() - cellCenterZMeters;
+        Fraction rSq = dx * dx + dz * dz;
+        Fraction maxRadius = coreRadiusMeters * Fraction.Of(3.2);
+        if (rSq >= maxRadius * maxRadius)
+            return;
+
+        Fraction r = rSq.Sqrt();
+        Fraction wCumulus = SmoothStepFrac(Fraction.Zero, Fraction.Of(0.08), ageU)
+                          * (Fraction.One - SmoothStepFrac(Fraction.Of(0.22), Fraction.Of(0.30), ageU));
+        Fraction wMature = SmoothStepFrac(Fraction.Of(0.22), Fraction.Of(0.32), ageU)
+                         * (Fraction.One - SmoothStepFrac(Fraction.Of(0.68), Fraction.Of(0.76), ageU));
+        Fraction wAnvil = SmoothStepFrac(Fraction.Of(0.68), Fraction.Of(0.78), ageU)
+                        * (Fraction.One - SmoothStepFrac(Fraction.Of(0.92), Fraction.One, ageU));
+
+        Fraction rOverCore = r / coreRadiusMeters;
+        Fraction gCore = (-(rOverCore * rOverCore)).Exp();
+        Fraction rOverCloud = r / (coreRadiusMeters * Fraction.Of(1.8));
+        Fraction gCloud = (-(rOverCloud * rOverCloud)).Exp();
+
+        // Trailing stratiform anvil displaced slightly down-shear along steering vector.
+        Fraction anvilShift = coreRadiusMeters * Fraction.Of(0.45);
+        Fraction adx = dx - ConvectiveSteerDirX * anvilShift;
+        Fraction adz = dz - ConvectiveSteerDirZ * anvilShift;
+        Fraction rAnvil = (adx * adx + adz * adz).Sqrt();
+        Fraction rOverAnvil = rAnvil / (coreRadiusMeters * Fraction.Of(1.7));
+        Fraction gAnvil = (-(rOverAnvil * rOverAnvil)).Exp();
+
+        // Cloud & RH thickening across all three lifecycle stages.
+        Fraction cellCloudBlend = Fraction.Max(
+            wCumulus * gCloud,
+            Fraction.Max(wMature * gCloud, wAnvil * gAnvil));
+        if (cellCloudBlend > maxCloudBlend)
+        {
+            maxCloudBlend = cellCloudBlend;
+            maxCloudTarget = Fraction.Of(0.84) + Fraction.Of(0.11) * wMature;
+        }
+
+        Fraction cellRhBlend = Fraction.Max(wCumulus * gCloud * Fraction.Of(0.5), Fraction.Max(wMature * gCloud, wAnvil * gAnvil * Fraction.Of(0.75)));
+        if (cellRhBlend > maxRhBlend)
+        {
+            maxRhBlend = cellRhBlend;
+            maxRhTarget = Fraction.Of(0.82) + Fraction.Of(0.08) * wMature;
+        }
+
+        // Sub-cloud Cumulus pressure dip (-0.14 kPa) and Mature cold-pool meso-high (+0.18 kPa).
+        totalDeltaSlpKpa = totalDeltaSlpKpa
+            - Fraction.Of(0.14) * wCumulus * gCloud
+            + Fraction.Of(0.18) * wMature * gCore;
+
+        // Stage 2 (Mature) core rain, graupel, cold pool, radial density-current outflow gust front, and -CG lightning.
+        Fraction maturePrecip = peakMmPerHour * wMature * gCore;
+        Fraction anvilPrecip = anvilRateMmPerHour * wAnvil * gAnvil;
+        Fraction cellPrecip = Fraction.Max(maturePrecip, anvilPrecip);
+        if (cellPrecip > maxPrecipMmH)
+            maxPrecipMmH = cellPrecip;
+
+        // Freezing-level graupel/hail (Knight & Knight 2001): C1 smooth onset across 4-8 mm/h, 0.10-0.45 in strong mature cores.
+        Fraction graupelOnset = SmoothStepFrac(Fraction.Of(4.0), Fraction.Of(8.0), maturePrecip);
+        if (graupelOnset > Fraction.Zero)
+        {
+            Fraction freezeProximity = Fraction.One - SmoothStepFrac(Fraction.Of(4.0), Fraction.Of(20.0), ambientTempC.Celsius());
+            Fraction intensityFactor = SmoothStepFrac(Fraction.Of(10.0), Fraction.Of(34.0), maturePrecip);
+            Fraction cellGraupel = ((Fraction.Of(0.12) + Fraction.Of(0.32) * freezeProximity * intensityFactor) * wMature * gCore * graupelOnset)
+                .LimitTo(Fraction.Zero, Fraction.Of(0.45));
+            if (cellGraupel > maxGraupelFrac)
+                maxGraupelFrac = cellGraupel;
+        }
+
+        // Rain-cooled downdraft cold pool (-4 to -10 C in mature core, decaying in anvil).
+        Fraction rOverCp = r / (coreRadiusMeters * Fraction.Of(1.35));
+        Fraction gColdPool = (-(rOverCp * rOverCp)).Exp();
+        Fraction cellColdPool = (-peakColdPoolC) * (wMature * gColdPool + Fraction.Of(0.28) * wAnvil * gAnvil);
+        if (cellColdPool < minColdPoolDeltaC)
+            minColdPoolDeltaC = cellColdPool;
+
+        // Wakimoto (1982) radial density-current outflow gust front ring 1-4 km ahead of core (biased down-shear).
+        if (wMature > Fraction.Of(0.05))
+        {
+            Fraction gfSpeed = ComputeOutflowGustFrontSpeedMps(peakColdPoolC, ambientTempC).Mps();
+            Fraction leadOffset = coreRadiusMeters * Fraction.Of(0.35);
+            Fraction ldx = dx - ConvectiveSteerDirX * leadOffset;
+            Fraction ldz = dz - ConvectiveSteerDirZ * leadOffset;
+            Fraction rLead = (ldx * ldx + ldz * ldz).Sqrt();
+
+            Fraction matureProgress = ((ageU - Fraction.Of(0.25)) / Fraction.Of(0.47)).Limit01();
+            Fraction gustRingRadius = LerpFrac(coreRadiusMeters * Fraction.Of(0.85), coreRadiusMeters * Fraction.Of(1.45), matureProgress);
+            Fraction ringSigma = coreRadiusMeters * Fraction.Of(0.42);
+            Fraction ringDist = (rLead - gustRingRadius) / ringSigma;
+            Fraction ringEnv = (-(ringDist * ringDist)).Exp();
+            Fraction localOutflowSpeed = gfSpeed * wMature * ringEnv;
+
+            if (localOutflowSpeed > bestOutflowSpeedMps)
+            {
+                bestOutflowSpeedMps = localOutflowSpeed;
+                if (rLead > Fraction.Of(1.0))
+                {
+                    bestOutflowDirX = ldx / rLead;
+                    bestOutflowDirZ = ldz / rLead;
+                }
+                else
+                {
+                    bestOutflowDirX = ConvectiveSteerDirX;
+                    bestOutflowDirZ = ConvectiveSteerDirZ;
+                }
+            }
+
+            Fraction coreWindBlend = wMature * gCore;
+            if (coreWindBlend > maxCoreWindBlend)
+            {
+                maxCoreWindBlend = coreWindBlend;
+                maxCoreWindMps = Fraction.Of(13.5);
+            }
+        }
+
+        // Stage-dependent CG lightning flash density & polarity (Mature: 90-95% -CG; DissipatingAnvil: 25-45% +CG).
+        Fraction matureFlashes = (Fraction.Of(2.5) + Fraction.Of(8.5) * SmoothStepFrac(Fraction.Of(10.0), Fraction.Of(36.0), maturePrecip))
+                               * wMature * gCloud;
+        Fraction anvilFlashes = Fraction.Of(1.8) * wAnvil * gAnvil;
+        Fraction cellFlashes = matureFlashes + anvilFlashes;
+        if (cellFlashes > Fraction.Zero)
+        {
+            totalFlashDensity = totalFlashDensity + cellFlashes;
+            weightedPosCgNumerator = weightedPosCgNumerator
+                + matureFlashes * Fraction.Of(0.08)
+                + anvilFlashes * Fraction.Of(0.35);
+        }
+
+        // Dominant stage classification at query point.
+        Fraction stageFootprint = ageU < Fraction.Of(0.26)
+            ? wCumulus * gCloud
+            : (ageU < Fraction.Of(0.72) ? wMature * Fraction.Max(gCloud, gCore) : wAnvil * gAnvil);
+        if (stageFootprint > bestStageWeight && stageFootprint > Fraction.Of(0.05))
+        {
+            bestStageWeight = stageFootprint;
+            bestStage = ageU < Fraction.Of(0.26)
+                ? ConvectiveStage.Cumulus
+                : (ageU < Fraction.Of(0.72) ? ConvectiveStage.Mature : ConvectiveStage.DissipatingAnvil);
+        }
+    }
+
+    private ConvectiveContribution EvaluateConvectiveAt(
+        Fraction absDays,
+        Fraction hour,
+        RockiesSeason season,
+        WorldTimeSeconds worldTime,
+        Meter xMeters,
+        Meter zMeters,
+        TempC ambientTempC)
+    {
+        bool isOverride = _override == RockiesWeatherOverride.SummerMonsoonStorm;
+        if (!isOverride)
+        {
+            if (_override != RockiesWeatherOverride.Auto || season != RockiesSeason.Summer)
+                return default;
+            if (hour < Fraction.Of(11.5) || hour > Fraction.Of(19.2))
+                return default;
+        }
+
+        ConvectiveStage bestStage = ConvectiveStage.None;
+        Fraction bestStageWeight = Fraction.Zero;
+        Fraction maxCloudTarget = Fraction.Zero;
+        Fraction maxCloudBlend = Fraction.Zero;
+        Fraction maxRhTarget = Fraction.Zero;
+        Fraction maxRhBlend = Fraction.Zero;
+        Fraction maxPrecipMmH = Fraction.Zero;
+        Fraction maxGraupelFrac = Fraction.Zero;
+        Fraction minColdPoolDeltaC = Fraction.Zero;
+        Fraction totalDeltaSlpKpa = Fraction.Zero;
+        Fraction bestOutflowSpeedMps = Fraction.Zero;
+        Fraction bestOutflowDirX = ConvectiveSteerDirX;
+        Fraction bestOutflowDirZ = ConvectiveSteerDirZ;
+        Fraction maxCoreWindMps = Fraction.Zero;
+        Fraction maxCoreWindBlend = Fraction.Zero;
+        Fraction totalFlashDensity = Fraction.Zero;
+        Fraction weightedPosCgNumerator = Fraction.Zero;
+
+        Fraction steerVx = ConvectiveSteerSpeedMps * ConvectiveSteerDirX;
+        Fraction steerVz = ConvectiveSteerSpeedMps * ConvectiveSteerDirZ;
+
+        if (isOverride)
+        {
+            // Repeating 90-minute (5,400 s) advected convective cell lattice spaced 16 km apart;
+            // at worldTime = 0, tile (0,0) places its Mature core (u = 0.48) directly at (0, 0).
+            Fraction cycleSec = Fraction.Of(5400.0);
+            Fraction peakOffsetSec = Fraction.Of(2592.0); // 0.48 * 5400 s
+            Fraction shiftedSec = worldTime.Seconds() + peakOffsetSec;
+            long cycleIdx = (shiftedSec / cycleSec).FloorToLong();
+            Fraction tInCycleSec = shiftedSec - Fraction.Of(cycleIdx) * cycleSec;
+            Fraction ageU = tInCycleSec / cycleSec;
+            Fraction dtFromPeakSec = tInCycleSec - peakOffsetSec;
+
+            Fraction advX = xMeters.Meters() - steerVx * dtFromPeakSec;
+            Fraction advZ = zMeters.Meters() - steerVz * dtFromPeakSec;
+            long baseTx = ((advX + OverrideConvectiveTileSpanMeters * HalfFrac) / OverrideConvectiveTileSpanMeters).FloorToLong();
+            long baseTz = ((advZ + OverrideConvectiveTileSpanMeters * HalfFrac) / OverrideConvectiveTileSpanMeters).FloorToLong();
+
+            for (long tz = baseTz - 1L; tz <= baseTz + 1L; tz++)
+            {
+                for (long tx = baseTx - 1L; tx <= baseTx + 1L; tx++)
+                {
+                    Fraction cx = Fraction.Of(tx) * OverrideConvectiveTileSpanMeters + steerVx * dtFromPeakSec;
+                    Fraction cz = Fraction.Of(tz) * OverrideConvectiveTileSpanMeters + steerVz * dtFromPeakSec;
+                    AccumulateConvectiveCell(
+                        xMeters, zMeters, cx, cz,
+                        coreRadiusMeters: Fraction.Of(2200.0),
+                        ageU: ageU,
+                        peakMmPerHour: Fraction.Of(36.0),
+                        peakColdPoolC: Fraction.Of(7.0),
+                        anvilRateMmPerHour: Fraction.Of(3.4),
+                        ambientTempC: ambientTempC,
+                        ref bestStage, ref bestStageWeight,
+                        ref maxCloudTarget, ref maxCloudBlend,
+                        ref maxRhTarget, ref maxRhBlend,
+                        ref maxPrecipMmH, ref maxGraupelFrac,
+                        ref minColdPoolDeltaC, ref totalDeltaSlpKpa,
+                        ref bestOutflowSpeedMps, ref bestOutflowDirX, ref bestOutflowDirZ,
+                        ref maxCoreWindMps, ref maxCoreWindBlend,
+                        ref totalFlashDensity, ref weightedPosCgNumerator);
+                }
+            }
+        }
+        else
+        {
+            long absDayIdx = absDays.FloorToLong();
+            Fraction tDaySec = (hour - Fraction.Of(12.0)) * Fraction.Of(SecondsPerHour);
+
+            // 1. Guaranteed primary summer monsoon storm cell on active monsoon days, passing through (0, 0) at peak maturity.
+            MonsoonEvent monsoon = GetSummerMonsoonEvent(absDayIdx);
+            if (monsoon.IsActive)
+            {
+                Fraction durHr = Fraction.Max(Fraction.Of(0.95), Fraction.Of(monsoon.DurationHours) * Fraction.Of(1.35));
+                Fraction midHr = Fraction.Of(monsoon.StartHour) + HalfFrac * Fraction.Of(monsoon.DurationHours);
+                Fraction startHr = Fraction.Max(Fraction.Of(12.1), midHr - durHr * Fraction.Of(0.48));
+                Fraction ageU = (hour - startHr) / durHr;
+                if (ageU > Fraction.Zero && ageU < Fraction.One)
+                {
+                    Fraction dtFromMidSec = (hour - midHr) * Fraction.Of(SecondsPerHour);
+                    Fraction cx = steerVx * dtFromMidSec;
+                    Fraction cz = steerVz * dtFromMidSec;
+                    Fraction peakCp = Fraction.Of(5.5) + Fraction.Of(3.5) * HashLongUnit(_seed, absDayIdx, 6101);
+                    AccumulateConvectiveCell(
+                        xMeters, zMeters, cx, cz,
+                        coreRadiusMeters: Fraction.Of(2400.0),
+                        ageU: ageU,
+                        peakMmPerHour: Fraction.Of(monsoon.PeakMmPerHour),
+                        peakColdPoolC: peakCp,
+                        anvilRateMmPerHour: Fraction.Of(2.8),
+                        ambientTempC: ambientTempC,
+                        ref bestStage, ref bestStageWeight,
+                        ref maxCloudTarget, ref maxCloudBlend,
+                        ref maxRhTarget, ref maxRhBlend,
+                        ref maxPrecipMmH, ref maxGraupelFrac,
+                        ref minColdPoolDeltaC, ref totalDeltaSlpKpa,
+                        ref bestOutflowSpeedMps, ref bestOutflowDirX, ref bestOutflowDirZ,
+                        ref maxCoreWindMps, ref maxCoreWindBlend,
+                        ref totalFlashDensity, ref weightedPosCgNumerator);
+                }
+            }
+
+            // 2. Distributed 8 km advected Lagrangian tile grid of independent localized Rockies thunderstorms (2-6 km wide).
+            Fraction advX = xMeters.Meters() - steerVx * tDaySec;
+            Fraction advZ = zMeters.Meters() - steerVz * tDaySec;
+            long baseTx = (advX / ConvectiveTileSpanMeters).FloorToLong();
+            long baseTz = (advZ / ConvectiveTileSpanMeters).FloorToLong();
+
+            for (long tz = baseTz - 1L; tz <= baseTz + 1L; tz++)
+            {
+                for (long tx = baseTx - 1L; tx <= baseTx + 1L; tx++)
+                {
+                    Fraction rProb = HashTileUnit(_seed, absDayIdx, tx, tz, 1);
+                    if (rProb >= Fraction.Of(0.26))
+                        continue;
+
+                    Fraction rx = HashTileUnit(_seed, absDayIdx, tx, tz, 2);
+                    Fraction rz = HashTileUnit(_seed, absDayIdx, tx, tz, 3);
+                    Fraction rStart = HashTileUnit(_seed, absDayIdx, tx, tz, 4);
+                    Fraction rDur = HashTileUnit(_seed, absDayIdx, tx, tz, 5);
+                    Fraction rPeak = HashTileUnit(_seed, absDayIdx, tx, tz, 6);
+                    Fraction rRad = HashTileUnit(_seed, absDayIdx, tx, tz, 7);
+
+                    Fraction durHr = Fraction.Of(0.85) + Fraction.Of(0.55) * rDur; // 51-84 min
+                    Fraction startHr = Fraction.Of(12.4) + (Fraction.Of(18.7) - durHr - Fraction.Of(12.4)) * rStart;
+                    Fraction ageU = (hour - startHr) / durHr;
+                    if (ageU <= Fraction.Zero || ageU >= Fraction.One)
+                        continue;
+
+                    Fraction cx = (Fraction.Of(tx) + Fraction.Of(0.2) + Fraction.Of(0.6) * rx) * ConvectiveTileSpanMeters + steerVx * tDaySec;
+                    Fraction cz = (Fraction.Of(tz) + Fraction.Of(0.2) + Fraction.Of(0.6) * rz) * ConvectiveTileSpanMeters + steerVz * tDaySec;
+                    Fraction radiusM = Fraction.Of(1500.0) + Fraction.Of(1300.0) * rRad; // 3.0-5.6 km diameter
+                    Fraction peakRate = Fraction.Of(16.0) + Fraction.Of(29.0) * (rPeak * rPeak); // 16-45 mm/h
+                    Fraction peakCp = Fraction.Of(4.5) + Fraction.Of(5.0) * rPeak; // -4.5 to -9.5 C cold pool
+                    Fraction anvilRate = Fraction.Of(1.6) + Fraction.Of(3.2) * rPeak;
+
+                    AccumulateConvectiveCell(
+                        xMeters, zMeters, cx, cz, radiusM, ageU, peakRate, peakCp, anvilRate, ambientTempC,
+                        ref bestStage, ref bestStageWeight,
+                        ref maxCloudTarget, ref maxCloudBlend,
+                        ref maxRhTarget, ref maxRhBlend,
+                        ref maxPrecipMmH, ref maxGraupelFrac,
+                        ref minColdPoolDeltaC, ref totalDeltaSlpKpa,
+                        ref bestOutflowSpeedMps, ref bestOutflowDirX, ref bestOutflowDirZ,
+                        ref maxCoreWindMps, ref maxCoreWindBlend,
+                        ref totalFlashDensity, ref weightedPosCgNumerator);
+                }
+            }
+        }
+
+        Fraction posCgFrac = totalFlashDensity > Fraction.Of(1e-6)
+            ? (weightedPosCgNumerator / totalFlashDensity).Limit01()
+            : Fraction.Zero;
+
+        return new ConvectiveContribution(
+            stage: bestStage,
+            cloudTargetFrac: maxCloudTarget,
+            cloudBlendFrac: maxCloudBlend,
+            rhTargetFrac: maxRhTarget,
+            rhBlendFrac: maxRhBlend,
+            precipMmPerHour: maxPrecipMmH,
+            graupelFrac: maxGraupelFrac,
+            coldPoolDeltaC: minColdPoolDeltaC,
+            deltaSlpKpa: totalDeltaSlpKpa,
+            outflowGustSpeedMps: bestOutflowSpeedMps,
+            outflowDirX: bestOutflowDirX,
+            outflowDirZ: bestOutflowDirZ,
+            coreWindMps: maxCoreWindMps,
+            coreWindBlendFrac: maxCoreWindBlend,
+            flashDensityPerKm2PerHour: totalFlashDensity,
+            positiveCgFrac: posCgFrac);
+    }
+
+    private bool TryFindNearestConvectiveCellCore(
+        Fraction absDays,
+        Fraction doy,
+        Fraction hour,
+        RockiesSeason season,
+        WorldTimeSeconds worldTime,
+        Meter xMeters,
+        Meter zMeters,
+        out Fraction bestCx,
+        out Fraction bestCz,
+        out ConvectiveStage bestStage,
+        out Fraction bestRadius)
+    {
+        _ = doy;
+        bestCx = Fraction.Zero;
+        bestCz = Fraction.Zero;
+        bestStage = ConvectiveStage.None;
+        bestRadius = Fraction.Zero;
+
+        bool isOverride = _override == RockiesWeatherOverride.SummerMonsoonStorm;
+        if (!isOverride && (_override != RockiesWeatherOverride.Auto || season != RockiesSeason.Summer))
+            return false;
+
+        Fraction steerVx = ConvectiveSteerSpeedMps * ConvectiveSteerDirX;
+        Fraction steerVz = ConvectiveSteerSpeedMps * ConvectiveSteerDirZ;
+        bool found = false;
+        Fraction bestDistSq = Fraction.Of(1e18);
+
+        if (isOverride)
+        {
+            Fraction cycleSec = Fraction.Of(5400.0);
+            Fraction peakOffsetSec = Fraction.Of(2592.0);
+            Fraction shiftedSec = worldTime.Seconds() + peakOffsetSec;
+            long cycleIdx = (shiftedSec / cycleSec).FloorToLong();
+            Fraction tInCycleSec = shiftedSec - Fraction.Of(cycleIdx) * cycleSec;
+            Fraction ageU = tInCycleSec / cycleSec;
+            Fraction dtFromPeakSec = tInCycleSec - peakOffsetSec;
+            ConvectiveStage st = ageU < Fraction.Of(0.26)
+                ? ConvectiveStage.Cumulus
+                : (ageU < Fraction.Of(0.72) ? ConvectiveStage.Mature : ConvectiveStage.DissipatingAnvil);
+
+            Fraction advX = xMeters.Meters() - steerVx * dtFromPeakSec;
+            Fraction advZ = zMeters.Meters() - steerVz * dtFromPeakSec;
+            long baseTx = ((advX + OverrideConvectiveTileSpanMeters * HalfFrac) / OverrideConvectiveTileSpanMeters).FloorToLong();
+            long baseTz = ((advZ + OverrideConvectiveTileSpanMeters * HalfFrac) / OverrideConvectiveTileSpanMeters).FloorToLong();
+
+            for (long tz = baseTz - 1L; tz <= baseTz + 1L; tz++)
+            {
+                for (long tx = baseTx - 1L; tx <= baseTx + 1L; tx++)
+                {
+                    Fraction cx = Fraction.Of(tx) * OverrideConvectiveTileSpanMeters + steerVx * dtFromPeakSec;
+                    Fraction cz = Fraction.Of(tz) * OverrideConvectiveTileSpanMeters + steerVz * dtFromPeakSec;
+                    Fraction dx = xMeters.Meters() - cx;
+                    Fraction dz = zMeters.Meters() - cz;
+                    Fraction dSq = dx * dx + dz * dz;
+                    if (dSq < bestDistSq)
+                    {
+                        bestDistSq = dSq;
+                        bestCx = cx;
+                        bestCz = cz;
+                        bestStage = st;
+                        bestRadius = Fraction.Of(2200.0);
+                        found = true;
+                    }
+                }
+            }
+            return found;
+        }
+
+        long absDayIdx = absDays.FloorToLong();
+        Fraction tDaySec = (hour - Fraction.Of(12.0)) * Fraction.Of(SecondsPerHour);
+        MonsoonEvent monsoon = GetSummerMonsoonEvent(absDayIdx);
+        if (monsoon.IsActive)
+        {
+            Fraction durHr = Fraction.Max(Fraction.Of(0.95), Fraction.Of(monsoon.DurationHours) * Fraction.Of(1.35));
+            Fraction midHr = Fraction.Of(monsoon.StartHour) + HalfFrac * Fraction.Of(monsoon.DurationHours);
+            Fraction startHr = Fraction.Max(Fraction.Of(12.1), midHr - durHr * Fraction.Of(0.48));
+            Fraction ageU = (hour - startHr) / durHr;
+            if (ageU > Fraction.Zero && ageU < Fraction.One)
+            {
+                Fraction dtFromMidSec = (hour - midHr) * Fraction.Of(SecondsPerHour);
+                Fraction cx = steerVx * dtFromMidSec;
+                Fraction cz = steerVz * dtFromMidSec;
+                Fraction dx = xMeters.Meters() - cx;
+                Fraction dz = zMeters.Meters() - cz;
+                bestDistSq = dx * dx + dz * dz;
+                bestCx = cx;
+                bestCz = cz;
+                bestStage = ageU < Fraction.Of(0.26)
+                    ? ConvectiveStage.Cumulus
+                    : (ageU < Fraction.Of(0.72) ? ConvectiveStage.Mature : ConvectiveStage.DissipatingAnvil);
+                bestRadius = Fraction.Of(2400.0);
+                found = true;
+            }
+        }
+
+        Fraction advXAuto = xMeters.Meters() - steerVx * tDaySec;
+        Fraction advZAuto = zMeters.Meters() - steerVz * tDaySec;
+        long bTx = (advXAuto / ConvectiveTileSpanMeters).FloorToLong();
+        long bTz = (advZAuto / ConvectiveTileSpanMeters).FloorToLong();
+        for (long tz = bTz - 1L; tz <= bTz + 1L; tz++)
+        {
+            for (long tx = bTx - 1L; tx <= bTx + 1L; tx++)
+            {
+                if (HashTileUnit(_seed, absDayIdx, tx, tz, 1) >= Fraction.Of(0.26))
+                    continue;
+
+                Fraction rx = HashTileUnit(_seed, absDayIdx, tx, tz, 2);
+                Fraction rz = HashTileUnit(_seed, absDayIdx, tx, tz, 3);
+                Fraction rStart = HashTileUnit(_seed, absDayIdx, tx, tz, 4);
+                Fraction rDur = HashTileUnit(_seed, absDayIdx, tx, tz, 5);
+                Fraction rRad = HashTileUnit(_seed, absDayIdx, tx, tz, 7);
+
+                Fraction durHr = Fraction.Of(0.85) + Fraction.Of(0.55) * rDur;
+                Fraction startHr = Fraction.Of(12.4) + (Fraction.Of(18.7) - durHr - Fraction.Of(12.4)) * rStart;
+                Fraction ageU = (hour - startHr) / durHr;
+                if (ageU <= Fraction.Zero || ageU >= Fraction.One)
+                    continue;
+
+                Fraction cx = (Fraction.Of(tx) + Fraction.Of(0.2) + Fraction.Of(0.6) * rx) * ConvectiveTileSpanMeters + steerVx * tDaySec;
+                Fraction cz = (Fraction.Of(tz) + Fraction.Of(0.2) + Fraction.Of(0.6) * rz) * ConvectiveTileSpanMeters + steerVz * tDaySec;
+                Fraction dx = xMeters.Meters() - cx;
+                Fraction dz = zMeters.Meters() - cz;
+                Fraction dSq = dx * dx + dz * dz;
+                if (dSq < bestDistSq)
+                {
+                    bestDistSq = dSq;
+                    bestCx = cx;
+                    bestCz = cz;
+                    bestStage = ageU < Fraction.Of(0.26)
+                        ? ConvectiveStage.Cumulus
+                        : (ageU < Fraction.Of(0.72) ? ConvectiveStage.Mature : ConvectiveStage.DissipatingAnvil);
+                    bestRadius = Fraction.Of(1500.0) + Fraction.Of(1300.0) * rRad;
+                    found = true;
+                }
+            }
+        }
+
+        return found;
+    }
+
+    private PressureKpa EvaluateSeaLevelPressureKpaAt(
+        Fraction absDays,
+        Meter xMeters,
+        Meter zMeters,
+        WorldTimeSeconds worldTime)
+    {
+        DecomposeCalendar(absDays, out _, out Fraction doy, out Fraction hour, out RockiesSeason season);
+
+        Fraction p1 = ModelMath.HashUnit(_seed, 951) * TwoPiFrac;
+        Fraction p2 = ModelMath.HashUnit(_seed, 952) * TwoPiFrac;
+        Fraction baseWaveKpa = _override == RockiesWeatherOverride.Auto
+            ? Fraction.Of(0.28) * (TwoPiFrac * absDays / Fraction.Of(6.7) + p1).Sin()
+              + Fraction.Of(0.16) * (TwoPiFrac * absDays / Fraction.Of(13.9) + p2).Sin()
+            : Fraction.Zero;
+
+        Fraction overrideDeltaKpa = _override switch
+        {
+            RockiesWeatherOverride.ClearWarm => Fraction.Of(0.65),
+            RockiesWeatherOverride.WinterSnowstorm => Fraction.Of(-0.85),
+            RockiesWeatherOverride.SpringUpslopeStorm => Fraction.Of(-1.05),
+            RockiesWeatherOverride.AlpineBlizzard => Fraction.Of(-1.35),
+            RockiesWeatherOverride.WindyRidge => Fraction.Of(-0.45),
+            RockiesWeatherOverride.FreezingNight => Fraction.Of(0.55),
+            _ => Fraction.Zero,
+        };
+
+        ColdFrontContribution cf = EvaluateColdFrontAt(absDays, xMeters, zMeters);
+        ChinookContribution ch = EvaluateChinookAt(absDays, doy, cf.ActivityFrac);
+        ConvectiveContribution cv = EvaluateConvectiveAt(absDays, hour, season, worldTime, xMeters, zMeters, TempC.C(10.0));
+
+        Fraction slpKpa = StandardSeaLevelPressureKpa.Kpa()
+            + baseWaveKpa
+            + overrideDeltaKpa
+            + cf.DeltaSlpKpa
+            + ch.DeltaSlpKpa * ch.WeightFrac
+            + cv.DeltaSlpKpa;
+
+        return PressureKpa.Kpa(slpKpa.LimitTo(Fraction.Of(94.0), Fraction.Of(106.0)));
+    }
+
+    private AtmosphereEval EvaluateAtmosphereCore(
+        Meter xMeters,
+        Meter zMeters,
+        Meter elevAslMeters,
+        WorldTimeSeconds worldTime,
+        Fraction mesoSlopeDhDxFrac,
+        Fraction mesoSlopeDhDzFrac,
+        bool computeTendency)
+    {
+        Fraction worldTimeSec = worldTime.Seconds();
+        Fraction absDays = WorldTimeToAbsDays(worldTime);
+        DecomposeCalendar(absDays, out int yearNumber, out Fraction doy, out Fraction hour, out RockiesSeason season);
+        Fraction absTimeSec = absDays * Fraction.Of(SecondsPerDay);
+
+        RockiesWeatherRegime regime;
+        Fraction cloudCover;
+        Fraction rh;
+        Fraction baseWindMps;
+        Fraction windDirX;
+        Fraction windDirZ;
+        Fraction precipMmPerHour;
+        Fraction synopticBiasC;
+
+        if (_override == RockiesWeatherOverride.Auto)
+        {
+            long slotIdx = (absTimeSec / Fraction.Of(SlotDurationSec)).FloorToLong();
+            ComputeSlotPair(slotIdx, out RegimeSlot prev, out RegimeSlot cur);
+
+            Fraction inSlotSec = absTimeSec - Fraction.Of(slotIdx) * Fraction.Of(SlotDurationSec);
+            Fraction blend = SmoothStepFrac(Fraction.Zero, Fraction.Of(TransitionDurationSec), inSlotSec);
+
+            regime = cur.Regime;
+            cloudCover = LerpFrac(Fraction.Of(prev.CloudFrac), Fraction.Of(cur.CloudFrac), blend);
+            rh = LerpFrac(Fraction.Of(prev.RhFrac), Fraction.Of(cur.RhFrac), blend);
+            baseWindMps = LerpFrac(Fraction.Of(prev.WindMps), Fraction.Of(cur.WindMps), blend);
+
+            ComputeRegimeWindDirectionFrac(prev.Regime, absDays, worldTimeSec, out Fraction prevDirX, out Fraction prevDirZ);
+            ComputeRegimeWindDirectionFrac(cur.Regime, absDays, worldTimeSec, out Fraction curDirX, out Fraction curDirZ);
+            windDirX = LerpFrac(prevDirX, curDirX, blend);
+            windDirZ = LerpFrac(prevDirZ, curDirZ, blend);
+
+            Fraction curPrecip = ComputeSlotPrecipMmPerHourFrac(cur, inSlotSec);
+            Fraction prevPrecip = ComputeSlotPrecipMmPerHourFrac(prev, Fraction.Of(SlotDurationSec));
+            precipMmPerHour = LerpFrac(prevPrecip, curPrecip, blend);
+            synopticBiasC = LerpFrac(Fraction.Of(prev.TempBiasC), Fraction.Of(cur.TempBiasC), blend);
+
+            Fraction phaseA = ModelMath.HashUnit(_seed, 901) * TwoPiFrac;
+            Fraction phaseB = ModelMath.HashUnit(_seed, 902) * TwoPiFrac;
+            synopticBiasC = synopticBiasC
+                + Fraction.Of(2.3) * (TwoPiFrac * absDays / Fraction.Of(5.4) + phaseA).Sin()
+                + Fraction.Of(1.2) * (TwoPiFrac * absDays / Fraction.Of(11.3) + phaseB).Sin();
+        }
+        else if (_override == RockiesWeatherOverride.ClearWarm)
+        {
+            regime = RockiesWeatherRegime.ClearHigh;
+            cloudCover = Fraction.Of(0.08);
+            rh = Fraction.Of(0.40);
+            baseWindMps = Fraction.Of(3.5);
+            precipMmPerHour = Fraction.Zero;
+            synopticBiasC = Fraction.Of(2.5);
+            ComputeRegimeWindDirectionFrac(regime, absDays, worldTimeSec, out windDirX, out windDirZ);
+        }
+        else if (_override == RockiesWeatherOverride.WinterSnowstorm)
+        {
+            regime = RockiesWeatherRegime.WinterSnowstorm;
+            cloudCover = Fraction.Of(0.94);
+            rh = Fraction.Of(0.91);
+            baseWindMps = Fraction.Zero;
+            Fraction pulse = HalfFrac + HalfFrac * (worldTimeSec / Fraction.Of(2400.0)).Sin();
+            precipMmPerHour = Fraction.Of(3.8) + Fraction.Of(1.2) * pulse;
+            synopticBiasC = Fraction.Of(-3.5);
+            ComputeRegimeWindDirectionFrac(regime, absDays, worldTimeSec, out windDirX, out windDirZ);
+        }
+        else if (_override == RockiesWeatherOverride.SpringUpslopeStorm)
+        {
+            regime = RockiesWeatherRegime.SpringUpslopeStorm;
+            cloudCover = Fraction.Of(0.92);
+            rh = Fraction.Of(0.90);
+            baseWindMps = Fraction.Zero;
+            Fraction pulse = HalfFrac + HalfFrac * (worldTimeSec / Fraction.Of(2400.0)).Sin();
+            precipMmPerHour = Fraction.Of(5.5) + Fraction.Of(5.0) * pulse;
+            synopticBiasC = Fraction.Of(-2.2);
+            ComputeRegimeWindDirectionFrac(regime, absDays, worldTimeSec, out windDirX, out windDirZ);
+        }
+        else if (_override == RockiesWeatherOverride.SummerMonsoonStorm)
+        {
+            regime = RockiesWeatherRegime.SummerMonsoonStorm;
+            cloudCover = Fraction.Of(0.28);
+            rh = Fraction.Of(0.48);
+            baseWindMps = Fraction.Of(6.0);
+            precipMmPerHour = Fraction.Zero;
+            synopticBiasC = Fraction.Zero;
+            ComputeRegimeWindDirectionFrac(regime, absDays, worldTimeSec, out windDirX, out windDirZ);
+        }
+        else if (_override == RockiesWeatherOverride.WindyRidge)
+        {
+            regime = RockiesWeatherRegime.ClearHigh;
+            cloudCover = Fraction.Of(0.16);
+            rh = Fraction.Of(0.46);
+            baseWindMps = Fraction.Of(12.5);
+            precipMmPerHour = Fraction.Zero;
+            synopticBiasC = Fraction.Of(-4.0);
+            ComputeRegimeWindDirectionFrac(regime, absDays, worldTimeSec, out windDirX, out windDirZ);
+        }
+        else if (_override == RockiesWeatherOverride.AlpineBlizzard)
+        {
+            regime = RockiesWeatherRegime.WinterSnowstorm;
+            cloudCover = Fraction.Of(0.98);
+            rh = Fraction.Of(0.94);
+            baseWindMps = Fraction.Of(20.0);
+            Fraction pulse = HalfFrac + HalfFrac * (worldTimeSec / Fraction.Of(1800.0)).Sin();
+            precipMmPerHour = Fraction.Of(5.5) + Fraction.Of(3.0) * pulse;
+            synopticBiasC = Fraction.Of(-6.0);
+            ComputeRegimeWindDirectionFrac(regime, absDays, worldTimeSec, out windDirX, out windDirZ);
+        }
+        else if (_override == RockiesWeatherOverride.ChinookWindstorm)
+        {
+            regime = RockiesWeatherRegime.ChinookWindstorm;
+            cloudCover = Fraction.Of(0.22); // Foehn arch lenticular cloud deck
+            rh = Fraction.Of(0.17);
+            baseWindMps = Fraction.Of(19.0);
+            precipMmPerHour = Fraction.Zero;
+            synopticBiasC = Fraction.Zero; // Chinook contribution adds +12.5 C dry-adiabatic warming below
+            ComputeRegimeWindDirectionFrac(regime, absDays, worldTimeSec, out windDirX, out windDirZ);
+        }
+        else // RockiesWeatherOverride.FreezingNight
+        {
+            regime = RockiesWeatherRegime.ClearHigh;
+            cloudCover = Fraction.Of(0.08);
+            rh = Fraction.Of(0.52);
+            baseWindMps = Fraction.Of(2.5);
+            precipMmPerHour = Fraction.Zero;
+            synopticBiasC = Fraction.Zero;
+            ComputeRegimeWindDirectionFrac(regime, absDays, worldTimeSec, out windDirX, out windDirZ);
+        }
+
+        // 1. Synoptic Baroclinic Cold Fronts (Auto mode).
+        ColdFrontContribution cf = EvaluateColdFrontAt(absDays, xMeters, zMeters);
+        if (cf.ActivityFrac > Fraction.Zero)
+        {
+            synopticBiasC = synopticBiasC + cf.DeltaTempC;
+            cloudCover = LerpFrac(cloudCover, cf.CloudTargetFrac, cf.CloudBlendFrac);
+            rh = LerpFrac(rh, cf.RhTargetFrac, cf.RhBlendFrac);
+            baseWindMps = LerpFrac(baseWindMps, cf.WindMps, cf.WindBlendFrac);
+            windDirX = LerpFrac(windDirX, cf.WindDirX, cf.WindBlendFrac);
+            windDirZ = LerpFrac(windDirZ, cf.WindDirZ, cf.WindBlendFrac);
+            precipMmPerHour = Fraction.Max(precipMmPerHour, cf.PrecipMmPerHour);
+        }
+
+        // 2. Front Range Chinook Downslope Windstorms (Auto cool season or ChinookWindstorm override).
+        ChinookContribution ch = EvaluateChinookAt(absDays, doy, cf.ActivityFrac);
+        if (ch.WeightFrac > Fraction.Zero)
+        {
+            synopticBiasC = synopticBiasC + ch.DeltaTempC * ch.WeightFrac;
+            rh = LerpFrac(rh, ch.TargetRhFrac, ch.WeightFrac);
+            cloudCover = LerpFrac(cloudCover, Fraction.Of(0.22), ch.WeightFrac * Fraction.Of(0.85));
+            baseWindMps = LerpFrac(baseWindMps, ch.TargetWindMps, ch.WeightFrac);
+            windDirX = LerpFrac(windDirX, ch.WindDirX, ch.WeightFrac);
+            windDirZ = LerpFrac(windDirZ, ch.WindDirZ, ch.WeightFrac);
+            precipMmPerHour = precipMmPerHour * (Fraction.One - ch.WeightFrac);
+            if (ch.WeightFrac >= HalfFrac)
+                regime = RockiesWeatherRegime.ChinookWindstorm;
+        }
+
+        // Pre-convective ambient temperature for convective cold-pool buoyancy & freezing-level graupel.
+        Fraction annualCos = (TwoPiFrac * (doy - Fraction.Of(18.0)) / Fraction.Of(DaysPerYear)).Cos();
+        Fraction annualMeanC = Fraction.Of(1.5) - Fraction.Of(10.0) * annualCos;
+        Fraction clearDtrC = Fraction.Of(11.5) - Fraction.Of(2.5) * annualCos;
+        Fraction diurnalNorm = ComputeDiurnalWaveFrac(hour);
+
+        Fraction preConvEffectiveDtr = clearDtrC * (Fraction.One - Fraction.Of(0.56) * cloudCover.Limit01());
+        Fraction preConvBaseTemp = annualMeanC + synopticBiasC + HalfFrac * preConvEffectiveDtr * diurnalNorm;
+        if (_override == RockiesWeatherOverride.SummerMonsoonStorm)
+            preConvBaseTemp = Fraction.Max(preConvBaseTemp, Fraction.Of(11.5) + HalfFrac * diurnalNorm);
+        Fraction preConvLapse = Fraction.Of(6.5);
+        TempC preConvLocalTempC = TempC.C(
+            preConvBaseTemp - preConvLapse * (elevAslMeters.Meters() - BaseElevAslMeters.Meters()) * Fraction.Of(0.001));
+
+        // 3. 3-Stage Spatial Advected Convective Cells (Cumulus -> Mature + Graupel + Cold Pool + Outflow Gust Front -> DissipatingAnvil +CG).
+        ConvectiveContribution cv = EvaluateConvectiveAt(absDays, hour, season, worldTime, xMeters, zMeters, preConvLocalTempC);
+        if (cv.CloudBlendFrac > Fraction.Zero)
+            cloudCover = Fraction.Max(cloudCover, LerpFrac(cloudCover, cv.CloudTargetFrac, cv.CloudBlendFrac));
+        if (cv.RhBlendFrac > Fraction.Zero)
+            rh = Fraction.Max(rh, LerpFrac(rh, cv.RhTargetFrac, cv.RhBlendFrac));
+        if (cv.PrecipMmPerHour > Fraction.Of(0.5))
+        {
+            precipMmPerHour = Fraction.Max(precipMmPerHour, cv.PrecipMmPerHour);
+            if (_override == RockiesWeatherOverride.SummerMonsoonStorm
+                || (hour >= Fraction.Of(12.0) && hour <= Fraction.Of(19.0)))
+                regime = RockiesWeatherRegime.SummerMonsoonStorm;
+        }
+        if (cv.CoreWindBlendFrac > Fraction.Zero)
+            baseWindMps = Fraction.Max(baseWindMps, LerpFrac(baseWindMps, cv.CoreWindMps, cv.CoreWindBlendFrac));
+
+        // Normalize synoptic wind direction before combining with convective radial outflow gust front.
+        Fraction synLenSq = windDirX * windDirX + windDirZ * windDirZ;
+        if (synLenSq > Fraction.Of(1e-12))
+        {
+            Fraction invLen = Fraction.One / synLenSq.Sqrt();
+            windDirX = windDirX * invLen;
+            windDirZ = windDirZ * invLen;
+        }
+        else
+        {
+            windDirX = Fraction.One;
+            windDirZ = Fraction.Zero;
+        }
+
+        // Combine radial outflow density-current gust front vectorially into local wind when active.
+        if (cv.OutflowGustSpeedMps > Fraction.Of(0.5))
+        {
+            Fraction gustWeight = SmoothStepFrac(Fraction.Of(2.0), Fraction.Of(10.0), cv.OutflowGustSpeedMps);
+            Fraction vx = windDirX * baseWindMps * (Fraction.One - HalfFrac * gustWeight) + cv.OutflowDirX * cv.OutflowGustSpeedMps;
+            Fraction vz = windDirZ * baseWindMps * (Fraction.One - HalfFrac * gustWeight) + cv.OutflowDirZ * cv.OutflowGustSpeedMps;
+            Fraction vMag = (vx * vx + vz * vz).Sqrt();
+            if (vMag > Fraction.Of(1e-6))
+            {
+                baseWindMps = Fraction.Max(baseWindMps, vMag);
+                windDirX = vx / vMag;
+                windDirZ = vz / vMag;
+            }
+        }
+
+        cloudCover = cloudCover.Limit01();
+        rh = rh.Limit01();
+        baseWindMps = Fraction.Max(Fraction.Zero, baseWindMps);
+
+        // 4. Smith & Barstad (2004) mesoscale orographic enhancement / lee rain shadow.
+        Fraction oroMult = (mesoSlopeDhDxFrac == Fraction.Zero && mesoSlopeDhDzFrac == Fraction.Zero)
+            ? Fraction.One
+            : ComputeOrographicMultiplier(
+                SpeedMps.Mps(baseWindMps * ComputeAltitudeWindScale(elevAslMeters)),
+                windDirX, windDirZ, mesoSlopeDhDxFrac, mesoSlopeDhDzFrac);
+        precipMmPerHour = Fraction.Max(Fraction.Zero, precipMmPerHour * oroMult);
+
+        // 5. Final temperature with diurnal range, override guards, and convective downdraft cold pool.
+        Fraction effectiveDtrC = clearDtrC * (Fraction.One - Fraction.Of(0.56) * cloudCover);
+        Fraction computedBaseTempC = annualMeanC + synopticBiasC + HalfFrac * effectiveDtrC * diurnalNorm;
+        Fraction baseTempC = _override switch
+        {
+            RockiesWeatherOverride.FreezingNight => Fraction.Of(-4.5) + Fraction.Of(0.8) * diurnalNorm,
+            RockiesWeatherOverride.WinterSnowstorm => Fraction.Min(computedBaseTempC, Fraction.Of(-4.5) + HalfFrac * diurnalNorm),
+            RockiesWeatherOverride.AlpineBlizzard => Fraction.Min(computedBaseTempC, Fraction.Of(-10.5) + HalfFrac * diurnalNorm),
+            RockiesWeatherOverride.WindyRidge => Fraction.Min(computedBaseTempC, Fraction.Of(-5.0) + Fraction.Of(0.8) * diurnalNorm),
+            RockiesWeatherOverride.SummerMonsoonStorm => Fraction.Max(computedBaseTempC, Fraction.Of(11.5) + HalfFrac * diurnalNorm),
+            _ => computedBaseTempC,
+        };
+        baseTempC = baseTempC + cv.ColdPoolDeltaC;
+
+        Fraction clearFactor = Fraction.One - Fraction.Of(0.60) * cloudCover;
+        Fraction dayPhase = HalfFrac * (diurnalNorm + Fraction.One);
+        Fraction lapseRateCPerKm = Fraction.Of(4.6) + Fraction.Of(3.3) * dayPhase * clearFactor + Fraction.Of(1.4) * (Fraction.One - clearFactor);
+
+        Fraction elevDiffM = elevAslMeters.Meters() - BaseElevAslMeters.Meters();
+        TempC localAirTempC = TempC.C(baseTempC - lapseRateCPerKm * elevDiffM * Fraction.Of(0.001));
+
+        // 6. Sea-level barometric pressure & central-difference tendency.
+        Fraction p1 = ModelMath.HashUnit(_seed, 951) * TwoPiFrac;
+        Fraction p2 = ModelMath.HashUnit(_seed, 952) * TwoPiFrac;
+        Fraction baseWaveKpa = _override == RockiesWeatherOverride.Auto
+            ? Fraction.Of(0.28) * (TwoPiFrac * absDays / Fraction.Of(6.7) + p1).Sin()
+              + Fraction.Of(0.16) * (TwoPiFrac * absDays / Fraction.Of(13.9) + p2).Sin()
+            : Fraction.Zero;
+        Fraction overrideDeltaKpa = _override switch
+        {
+            RockiesWeatherOverride.ClearWarm => Fraction.Of(0.65),
+            RockiesWeatherOverride.WinterSnowstorm => Fraction.Of(-0.85),
+            RockiesWeatherOverride.SpringUpslopeStorm => Fraction.Of(-1.05),
+            RockiesWeatherOverride.AlpineBlizzard => Fraction.Of(-1.35),
+            RockiesWeatherOverride.WindyRidge => Fraction.Of(-0.45),
+            RockiesWeatherOverride.FreezingNight => Fraction.Of(0.55),
+            _ => Fraction.Zero,
+        };
+        PressureKpa seaLevelPressureKpa = PressureKpa.Kpa(
+            (StandardSeaLevelPressureKpa.Kpa()
+             + baseWaveKpa
+             + overrideDeltaKpa
+             + cf.DeltaSlpKpa
+             + ch.DeltaSlpKpa * ch.WeightFrac
+             + cv.DeltaSlpKpa).LimitTo(Fraction.Of(94.0), Fraction.Of(106.0)));
+
+        PressureTendencyKpaPerHour tendency = PressureTendencyKpaPerHour.Zero;
+        if (computeTendency)
+        {
+            WorldSeconds quarterHour = WorldSeconds.Seconds(900.0);
+            PressureKpa slpMinus = EvaluateSeaLevelPressureKpaAt(absDays - QuarterHourDaysFrac, xMeters, zMeters, worldTime - quarterHour);
+            PressureKpa slpPlus = EvaluateSeaLevelPressureKpaAt(absDays + QuarterHourDaysFrac, xMeters, zMeters, worldTime + quarterHour);
+            tendency = PressureTendencyKpaPerHour.FromDelta(slpPlus, slpMinus, TendencySpanHours);
+        }
+
+        return new AtmosphereEval(
+            yearNumber: yearNumber,
+            dayOfYear: doy,
+            hourOfDay: hour,
+            season: season,
+            regime: regime,
+            cloudCoverFrac: cloudCover,
+            relativeHumidityFrac: rh,
+            meanBaseWindMps: baseWindMps,
+            windDirX: windDirX,
+            windDirZ: windDirZ,
+            precipRateMmPerHour: precipMmPerHour,
+            graupelFrac: cv.GraupelFrac,
+            orographicMultiplierFrac: oroMult,
+            baseTempC: baseTempC,
+            lapseRateCPerKm: lapseRateCPerKm,
+            localAirTempC: localAirTempC,
+            seaLevelPressureKpa: seaLevelPressureKpa,
+            pressureTendencyKpaPerHour: tendency,
+            frontPhase: cf.Phase,
+            convectiveStage: cv.Stage,
+            convectiveFlashDensityPerKm2PerHour: cv.FlashDensityPerKm2PerHour,
+            positiveCgFrac: cv.PositiveCgFrac,
+            outflowGustFrontSpeedMps: SpeedMps.Mps(cv.OutflowGustSpeedMps),
+            coldPoolTempDeltaC: cv.ColdPoolDeltaC);
+    }
+
     private void RecomputeCurrentState()
     {
+        WorldTimeSeconds now = WorldTimeSeconds.Seconds(_simTimeSec);
+        AtmosphereEval eval = EvaluateAtmosphereCore(
+            Meter.Zero, Meter.Zero, BaseElevAslMeters, now,
+            mesoSlopeDhDxFrac: Fraction.Zero, mesoSlopeDhDzFrac: Fraction.Zero,
+            computeTendency: true);
+
         double absHours = (_startDayOfYear - 1.0) * 24.0 + _startHourOfDay + _simTimeSec / SecondsPerHour;
         double absDays = absHours / 24.0;
         int yearIdx = (int)Math.Floor(absDays / DaysPerYear);
         double daysInYear = absDays - yearIdx * DaysPerYear;
-
-        YearNumber = yearIdx + 1;
         double doy = 1.0 + daysInYear;
-        if (doy >= 366.0)
-            doy = 1.0;
-        _dayOfYear = doy;
-
+        if (doy >= 366.0) doy = 1.0;
         double hour = (daysInYear - Math.Floor(daysInYear)) * 24.0;
-        if (hour >= 24.0 || hour < 0.0)
-            hour = 0.0;
+        if (hour >= 24.0 || hour < 0.0) hour = 0.0;
+
+        YearNumber = eval.YearNumber;
+        _dayOfYear = doy;
         _hourOfDay = hour;
-        Season = GetSeasonForDayOfYear(_dayOfYear);
+        Season = eval.Season;
+        CurrentRegime = eval.Regime;
 
-        UpdateSolarGeometry();
+        _cloudCoverFrac = eval.CloudCoverFrac;
+        _relativeHumidityFrac = eval.RelativeHumidityFrac;
+        _precipRateMmPerHour = eval.PrecipRateMmPerHour;
+        _baseTempC = eval.BaseTempC;
+        _lapseRateCPerKm = eval.LapseRateCPerKm;
+        _seaLevelPressureKpa = eval.SeaLevelPressureKpa;
+        _pressureTendencyKpaPerHour = eval.PressureTendencyKpaPerHour;
+        _frontPhase = eval.FrontPhase;
+        _convectiveStage = eval.ConvectiveStage;
+        _graupelFrac = eval.GraupelFrac;
+        _convectiveFlashDensityPerKm2PerHour = eval.ConvectiveFlashDensityPerKm2PerHour;
+        _positiveCgFrac = eval.PositiveCgFrac;
+        _outflowGustFrontSpeedMps = eval.OutflowGustFrontSpeedMps;
+        _coldPoolTempDeltaC = eval.ColdPoolTempDeltaC;
 
-        double absTimeSec = absHours * SecondsPerHour;
-        double synopticBiasC;
-        double precipMmPerHour;
-        double windDirX;
-        double windDirZ;
+        _meanWindSpeedMps = eval.MeanBaseWindMps;
+        Fraction gustWind = eval.MeanBaseWindMps;
+        Fraction gustDirX = eval.WindDirX;
+        Fraction gustDirZ = eval.WindDirZ;
+        ApplyKaimalTurbulentGustsFrac(Fraction.Of(_simTimeSec), ref gustWind, ref gustDirX, ref gustDirZ);
 
-        if (_override == RockiesWeatherOverride.Auto)
-        {
-            long slotIdx = (long)Math.Floor(absTimeSec / SlotDurationSec);
-            ComputeSlotPair(slotIdx, out RegimeSlot prev, out RegimeSlot cur);
+        _windSpeedMps = gustWind;
+        _synopticWindDirX = gustDirX;
+        _synopticWindDirZ = gustDirZ;
 
-            double inSlotSec = absTimeSec - slotIdx * SlotDurationSec;
-            double blend = SmoothStep(0.0, TransitionDurationSec, inSlotSec);
+        Fraction rawAz = Fraction.Atan2(_synopticWindDirX, -_synopticWindDirZ);
+        _synopticWindAzimuthRad = rawAz < Fraction.Zero ? rawAz + TwoPiFrac : rawAz;
 
-            CurrentRegime = cur.Regime;
-            _cloudCoverFrac = Lerp(prev.CloudFrac, cur.CloudFrac, blend);
-            _relativeHumidityFrac = Lerp(prev.RhFrac, cur.RhFrac, blend);
-            _windSpeedMps = Lerp(prev.WindMps, cur.WindMps, blend);
-
-            ComputeRegimeWindDirection(prev.Regime, absDays, _simTimeSec, out double prevDirX, out double prevDirZ);
-            ComputeRegimeWindDirection(cur.Regime, absDays, _simTimeSec, out double curDirX, out double curDirZ);
-            windDirX = Lerp(prevDirX, curDirX, blend);
-            windDirZ = Lerp(prevDirZ, curDirZ, blend);
-
-            double curPrecip = ComputeSlotPrecipMmPerHour(cur, inSlotSec);
-            double prevPrecip = ComputeSlotPrecipMmPerHour(prev, SlotDurationSec);
-            precipMmPerHour = Lerp(prevPrecip, curPrecip, blend);
-            synopticBiasC = Lerp(prev.TempBiasC, cur.TempBiasC, blend);
-
-            // Smooth multi-day synoptic anomaly wave (+/-3.5 C) from seeded incommensurate harmonics.
-            double phaseA = HashUnit(_seed, 901) * Math.PI * 2.0;
-            double phaseB = HashUnit(_seed, 902) * Math.PI * 2.0;
-            synopticBiasC += 2.3 * Math.Sin(2.0 * Math.PI * absDays / 5.4 + phaseA)
-                           + 1.2 * Math.Sin(2.0 * Math.PI * absDays / 11.3 + phaseB);
-
-            // Summer afternoon convective monsoon thunderstorms (13:00-18:00, 30-90 min, 15-40 mm/h).
-            if (Season == RockiesSeason.Summer)
-            {
-                long absDayIdx = (long)Math.Floor(absDays);
-                MonsoonEvent monsoon = GetSummerMonsoonEvent(absDayIdx);
-                if (monsoon.IsActive)
-                {
-                    double tEnd = monsoon.StartHour + monsoon.DurationHours;
-                    double buildup = SmoothStep(monsoon.StartHour - 0.5, monsoon.StartHour, _hourOfDay)
-                                   * (1.0 - SmoothStep(tEnd, tEnd + 0.5, _hourOfDay));
-                    if (buildup > 0.0)
-                    {
-                        _cloudCoverFrac = Math.Max(_cloudCoverFrac, Lerp(_cloudCoverFrac, 0.92, buildup));
-                        _relativeHumidityFrac = Math.Max(_relativeHumidityFrac, Lerp(_relativeHumidityFrac, 0.86, buildup));
-                        _windSpeedMps = Math.Max(_windSpeedMps, Lerp(_windSpeedMps, monsoon.PeakWindMps, buildup));
-                        synopticBiasC -= 1.8 * buildup;
-                        ComputeRegimeWindDirection(RockiesWeatherRegime.SummerMonsoonStorm, absDays, _simTimeSec, out double monDirX, out double monDirZ);
-                        windDirX = Lerp(windDirX, monDirX, buildup);
-                        windDirZ = Lerp(windDirZ, monDirZ, buildup);
-                    }
-
-                    if (_hourOfDay >= monsoon.StartHour && _hourOfDay <= tEnd)
-                    {
-                        double u = (_hourOfDay - monsoon.StartHour) / monsoon.DurationHours;
-                        double burstShape = Math.Pow(Math.Sin(Math.PI * u), 1.4);
-                        double burstRate = monsoon.PeakMmPerHour * burstShape;
-                        if (burstRate > 0.5)
-                        {
-                            CurrentRegime = RockiesWeatherRegime.SummerMonsoonStorm;
-                            precipMmPerHour = Math.Max(precipMmPerHour, burstRate);
-                        }
-                    }
-                }
-            }
-        }
-        else if (_override == RockiesWeatherOverride.ClearWarm)
-        {
-            CurrentRegime = RockiesWeatherRegime.ClearHigh;
-            _cloudCoverFrac = 0.08;
-            _relativeHumidityFrac = 0.40;
-            _windSpeedMps = 3.5;
-            precipMmPerHour = 0.0;
-            synopticBiasC = 2.5;
-            ComputeRegimeWindDirection(CurrentRegime, absDays, _simTimeSec, out windDirX, out windDirZ);
-        }
-        else if (_override == RockiesWeatherOverride.WinterSnowstorm)
-        {
-            CurrentRegime = RockiesWeatherRegime.WinterSnowstorm;
-            _cloudCoverFrac = 0.94;
-            _relativeHumidityFrac = 0.91;
-            _windSpeedMps = 0.0; // [D] completely calm heavy snowfall (Kajikawa flutter only)
-            double pulse = 0.5 + 0.5 * Math.Sin(_simTimeSec / 2400.0);
-            precipMmPerHour = 3.8 + 1.2 * pulse; // [D] 3.8-5.0 mm/h SWE
-            synopticBiasC = -3.5;
-            ComputeRegimeWindDirection(CurrentRegime, absDays, _simTimeSec, out windDirX, out windDirZ);
-        }
-        else if (_override == RockiesWeatherOverride.SpringUpslopeStorm)
-        {
-            CurrentRegime = RockiesWeatherRegime.SpringUpslopeStorm;
-            _cloudCoverFrac = 0.92;
-            _relativeHumidityFrac = 0.90;
-            _windSpeedMps = 0.0; // [D] completely calm non-blizzard upslope storm
-            double pulse = 0.5 + 0.5 * Math.Sin(_simTimeSec / 2400.0);
-            precipMmPerHour = 5.5 + 5.0 * pulse;
-            synopticBiasC = -2.2;
-            ComputeRegimeWindDirection(CurrentRegime, absDays, _simTimeSec, out windDirX, out windDirZ);
-        }
-        else if (_override == RockiesWeatherOverride.SummerMonsoonStorm)
-        {
-            CurrentRegime = RockiesWeatherRegime.SummerMonsoonStorm;
-            _cloudCoverFrac = 0.93;
-            _relativeHumidityFrac = 0.86;
-            _windSpeedMps = 13.0;
-            double pulse = 0.5 + 0.5 * Math.Sin(_simTimeSec / 900.0);
-            precipMmPerHour = 20.0 + 16.0 * pulse;
-            synopticBiasC = -1.8;
-            ComputeRegimeWindDirection(CurrentRegime, absDays, _simTimeSec, out windDirX, out windDirZ);
-        }
-        else if (_override == RockiesWeatherOverride.WindyRidge)
-        {
-            CurrentRegime = RockiesWeatherRegime.ClearHigh;
-            _cloudCoverFrac = 0.16;
-            _relativeHumidityFrac = 0.46;
-            _windSpeedMps = 12.5;
-            precipMmPerHour = 0.0;
-            synopticBiasC = -4.0;
-            ComputeRegimeWindDirection(CurrentRegime, absDays, _simTimeSec, out windDirX, out windDirZ);
-        }
-        else if (_override == RockiesWeatherOverride.AlpineBlizzard)
-        {
-            CurrentRegime = RockiesWeatherRegime.WinterSnowstorm;
-            _cloudCoverFrac = 0.98;
-            _relativeHumidityFrac = 0.94;
-            _windSpeedMps = 20.0; // [D] sustained heavy Rockies blizzard mean (~45 mph, gusting 26-30 m/s, lulls 14-16 m/s)
-            double pulse = 0.5 + 0.5 * Math.Sin(_simTimeSec / 1800.0);
-            precipMmPerHour = 5.5 + 3.0 * pulse; // [D] 5.5-8.5 mm/h SWE (NWS Heavy Snow / Front Range blizzard snowband)
-            synopticBiasC = -6.0;
-            ComputeRegimeWindDirection(CurrentRegime, absDays, _simTimeSec, out windDirX, out windDirZ);
-        }
-        else // RockiesWeatherOverride.FreezingNight
-        {
-            CurrentRegime = RockiesWeatherRegime.ClearHigh;
-            _cloudCoverFrac = 0.08;
-            _relativeHumidityFrac = 0.52;
-            _windSpeedMps = 2.5;
-            precipMmPerHour = 0.0;
-            synopticBiasC = 0.0;
-            ComputeRegimeWindDirection(CurrentRegime, absDays, _simTimeSec, out windDirX, out windDirZ);
-        }
-
-        double dirLen = Math.Sqrt(windDirX * windDirX + windDirZ * windDirZ);
-        if (dirLen > 1e-6)
-        {
-            _synopticWindDirX = windDirX / dirLen;
-            _synopticWindDirZ = windDirZ / dirLen;
-        }
-        else
-        {
-            _synopticWindDirX = 1.0;
-            _synopticWindDirZ = 0.0;
-        }
-
-        // Preserve synoptic mean wind for long-step snowpack integration, then apply real-time
-        // Kaimal (1972) / Wieringa (1973) surface-layer turbulent gusts and crosswind veering.
-        _meanWindSpeedMps = Math.Max(0.0, _windSpeedMps);
-        ApplyKaimalTurbulentGusts(_simTimeSec, ref _windSpeedMps, ref _synopticWindDirX, ref _synopticWindDirZ);
-
-        double rawAz = Math.Atan2(_synopticWindDirX, -_synopticWindDirZ);
-        _synopticWindAzimuthRad = rawAz < 0.0 ? rawAz + Math.PI * 2.0 : rawAz;
-
-        _precipRateMmPerHour = precipMmPerHour;
-
-        // Niwot Ridge C1 annual cosine: Jan mean ~ -8.5 C (coldest DOY ~ 18), Jul mean ~ +11.5 C (MAT +1.5 C).
-        double annualCos = Math.Cos(2.0 * Math.PI * (_dayOfYear - 18.0) / DaysPerYear);
-        double annualMeanC = 1.5 - 10.0 * annualCos;
-
-        // Diurnal temperature range: ~12.5 C clear subalpine (~11-14 C spring/summer, ~9 C deep winter), damped by cloud.
-        double clearDtrC = 11.5 - 2.5 * annualCos;
-        double effectiveDtrC = clearDtrC * (1.0 - 0.56 * _cloudCoverFrac);
-        double diurnalNorm = ComputeDiurnalWave(_hourOfDay);
-
-        double computedBaseTempC = annualMeanC + synopticBiasC + 0.5 * effectiveDtrC * diurnalNorm;
-        _baseTempC = _override switch
-        {
-            RockiesWeatherOverride.FreezingNight => -4.5 + 0.8 * diurnalNorm,
-            RockiesWeatherOverride.WinterSnowstorm => Math.Min(computedBaseTempC, -4.5 + 0.5 * diurnalNorm),
-            RockiesWeatherOverride.AlpineBlizzard => Math.Min(computedBaseTempC, -10.5 + 0.5 * diurnalNorm),
-            RockiesWeatherOverride.WindyRidge => Math.Min(computedBaseTempC, -5.0 + 0.8 * diurnalNorm),
-            RockiesWeatherOverride.SummerMonsoonStorm => Math.Max(computedBaseTempC, 7.5 + 0.5 * diurnalNorm),
-            _ => computedBaseTempC,
-        };
-
-        // Environmental lapse rate: ~6.5 C/km mean (C1 +1.5 C -> D1 -3.2 C), steeper clear day (~7.8 C/km), flatter night (~4.5 C/km).
-        double clearFactor = 1.0 - 0.60 * _cloudCoverFrac;
-        double dayPhase = 0.5 * (diurnalNorm + 1.0);
-        _lapseRateCPerKm = 4.6 + 3.3 * dayPhase * clearFactor + 1.4 * (1.0 - clearFactor);
+        UpdateSolarGeometry(eval.DayOfYear, eval.HourOfDay);
     }
 
-    private void ComputeRegimeWindDirection(
+    private void ComputeRegimeWindDirectionFrac(
         RockiesWeatherRegime regime,
-        double absDays,
-        double simTimeSec,
-        out double dirX,
-        out double dirZ)
+        Fraction absDays,
+        Fraction worldTimeSec,
+        out Fraction dirX,
+        out Fraction dirZ)
     {
-        double p1 = HashUnit(_seed, 911) * Math.PI * 2.0;
-        double p2 = HashUnit(_seed, 912) * Math.PI * 2.0;
-        double driftDeg = Math.Clamp(
-            25.0 * (0.65 * Math.Sin(2.0 * Math.PI * absDays / 6.2 + p1)
-                  + 0.35 * Math.Sin(2.0 * Math.PI * absDays / 13.7 + p2)),
-            -25.0,
-            25.0);
+        Fraction p1 = ModelMath.HashUnit(_seed, 911) * TwoPiFrac;
+        Fraction p2 = ModelMath.HashUnit(_seed, 912) * TwoPiFrac;
+        Fraction driftDeg = (Fraction.Of(25.0) * (
+            Fraction.Of(0.65) * (TwoPiFrac * absDays / Fraction.Of(6.2) + p1).Sin()
+          + Fraction.Of(0.35) * (TwoPiFrac * absDays / Fraction.Of(13.7) + p2).Sin()))
+            .LimitTo(Fraction.Of(-25.0), Fraction.Of(25.0));
 
-        double towardAzDeg;
+        Fraction towardAzDeg;
         if (regime == RockiesWeatherRegime.SpringUpslopeStorm)
         {
             // Front Range easterly / ENE upslope blowing from East (+X) toward West (-X).
-            towardAzDeg = 252.0 + 0.6 * driftDeg;
+            towardAzDeg = Fraction.Of(252.0) + Fraction.Of(0.6) * driftDeg;
+        }
+        else if (regime == RockiesWeatherRegime.ChinookWindstorm)
+        {
+            // Strong westerly Front Range downslope blowing from ~280 deg toward ~100 deg (+E).
+            towardAzDeg = Fraction.Of(100.0) + Fraction.Of(0.25) * driftDeg;
         }
         else if (regime == RockiesWeatherRegime.SummerMonsoonStorm)
         {
             // Gusty convective outflow shifting continuously with storm phase.
-            long absDayIdx = (long)Math.Floor(absDays);
+            long absDayIdx = absDays.FloorToLong();
             int outflowSalt = unchecked((int)(absDayIdx * 17L) ^ (int)((absDayIdx >> 32) * 16777619L) + 913);
-            double baseOutflowDeg = HashUnit(_seed, outflowSalt) * 360.0;
-            double swingPhase = HashUnit(_seed, 914) * Math.PI * 2.0;
-            towardAzDeg = baseOutflowDeg + 65.0 * Math.Sin(simTimeSec / 720.0 + swingPhase);
+            Fraction baseOutflowDeg = ModelMath.HashUnit(_seed, outflowSalt) * Fraction.Of(360.0);
+            Fraction swingPhase = ModelMath.HashUnit(_seed, 914) * TwoPiFrac;
+            towardAzDeg = baseOutflowDeg + Fraction.Of(65.0) * (worldTimeSec / Fraction.Of(720.0) + swingPhase).Sin();
         }
         else
         {
             // Prevailing Rockies Westerly / WNW blowing from West (-X) toward East (+X, ~ESE).
-            towardAzDeg = 104.0 + driftDeg;
+            towardAzDeg = Fraction.Of(104.0) + driftDeg;
         }
 
-        double azRad = towardAzDeg * (Math.PI / 180.0);
-        dirX = Math.Sin(azRad);
-        dirZ = -Math.Cos(azRad);
+        Fraction azRad = towardAzDeg * DegToRadFrac;
+        dirX = azRad.Sin();
+        dirZ = -azRad.Cos();
     }
 
-    private void ApplyKaimalTurbulentGusts(
-        double simTimeSec,
-        ref double windSpeedMps,
-        ref double dirX,
-        ref double dirZ)
+    private void ApplyKaimalTurbulentGustsFrac(
+        Fraction simTimeSec,
+        ref Fraction windSpeedMps,
+        ref Fraction dirX,
+        ref Fraction dirZ)
     {
-        // Smoothly scale gust turbulence intensity and crosswind veering with mean synoptic wind speed
-        // so slot transitions in Auto mode have zero discontinuities and calm snowfalls stay gentle [D].
-        double meanWindMps = Math.Max(0.0, windSpeedMps);
-        double moderateRamp = SmoothStep(3.0, 9.0, meanWindMps);
-        double severeRamp = SmoothStep(9.0, 12.5, meanWindMps);
-        double gustAmpFrac = Lerp(
-            Lerp(ClearHighGustAmpFrac, StormGustAmpFrac, moderateRamp),
-            SevereGustAmpFrac,
+        Fraction meanWindMps = Fraction.Max(Fraction.Zero, windSpeedMps);
+        Fraction moderateRamp = SmoothStepFrac(Fraction.Of(3.0), Fraction.Of(9.0), meanWindMps);
+        Fraction severeRamp = SmoothStepFrac(Fraction.Of(9.0), Fraction.Of(12.5), meanWindMps);
+        Fraction gustAmpFrac = LerpFrac(
+            LerpFrac(Fraction.Of(ClearHighGustAmpFrac), Fraction.Of(StormGustAmpFrac), moderateRamp),
+            Fraction.Of(SevereGustAmpFrac),
             severeRamp);
-        double veerDeg = Lerp(
-            Lerp(ClearHighVeerDeg, StormVeerDeg, moderateRamp),
-            SevereVeerDeg,
+        Fraction veerDeg = LerpFrac(
+            LerpFrac(Fraction.Of(ClearHighVeerDeg), Fraction.Of(StormVeerDeg), moderateRamp),
+            Fraction.Of(SevereVeerDeg),
             severeRamp);
 
-        double twoPi = Math.PI * 2.0;
-        double p1 = HashUnit(_seed, 921) * twoPi;
-        double p2 = HashUnit(_seed, 922) * twoPi;
-        double p3 = HashUnit(_seed, 923) * twoPi;
-        double p4 = HashUnit(_seed, 924) * twoPi;
+        Fraction p1 = ModelMath.HashUnit(_seed, 921) * TwoPiFrac;
+        Fraction p2 = ModelMath.HashUnit(_seed, 922) * TwoPiFrac;
+        Fraction p3 = ModelMath.HashUnit(_seed, 923) * TwoPiFrac;
+        Fraction p4 = ModelMath.HashUnit(_seed, 924) * TwoPiFrac;
 
-        double speedWave = 0.14 * Math.Sin(twoPi * simTimeSec / GustPeriod1Sec + p1)
-                         + 0.24 * Math.Sin(twoPi * simTimeSec / GustPeriod2Sec + p2)
-                         + 0.32 * Math.Sin(twoPi * simTimeSec / GustPeriod3Sec + p3)
-                         + 0.30 * Math.Sin(twoPi * simTimeSec / GustPeriod4Sec + p4);
-        double gustFactor = Math.Max(0.0, 1.0 + gustAmpFrac * GustWaveEnvelopeGain * speedWave);
-        windSpeedMps = Math.Max(0.0, windSpeedMps) * gustFactor;
+        Fraction speedWave = Fraction.Of(0.14) * (TwoPiFrac * simTimeSec / Fraction.Of(GustPeriod1Sec) + p1).Sin()
+                           + Fraction.Of(0.24) * (TwoPiFrac * simTimeSec / Fraction.Of(GustPeriod2Sec) + p2).Sin()
+                           + Fraction.Of(0.32) * (TwoPiFrac * simTimeSec / Fraction.Of(GustPeriod3Sec) + p3).Sin()
+                           + Fraction.Of(0.30) * (TwoPiFrac * simTimeSec / Fraction.Of(GustPeriod4Sec) + p4).Sin();
+        Fraction gustFactor = Fraction.Max(Fraction.Zero, Fraction.One + gustAmpFrac * Fraction.Of(GustWaveEnvelopeGain) * speedWave);
+        windSpeedMps = meanWindMps * gustFactor;
 
-        double v1 = HashUnit(_seed, 931) * twoPi;
-        double v2 = HashUnit(_seed, 932) * twoPi;
-        double v3 = HashUnit(_seed, 933) * twoPi;
-        double v4 = HashUnit(_seed, 934) * twoPi;
+        Fraction v1 = ModelMath.HashUnit(_seed, 931) * TwoPiFrac;
+        Fraction v2 = ModelMath.HashUnit(_seed, 932) * TwoPiFrac;
+        Fraction v3 = ModelMath.HashUnit(_seed, 933) * TwoPiFrac;
+        Fraction v4 = ModelMath.HashUnit(_seed, 934) * TwoPiFrac;
 
-        double veerWave = 0.16 * Math.Sin(twoPi * simTimeSec / GustPeriod1Sec + v1)
-                        + 0.26 * Math.Sin(twoPi * simTimeSec / GustPeriod2Sec + v2)
-                        + 0.30 * Math.Sin(twoPi * simTimeSec / GustPeriod3Sec + v3)
-                        + 0.28 * Math.Sin(twoPi * simTimeSec / GustPeriod4Sec + v4);
-        double veerRad = veerDeg * GustWaveEnvelopeGain * veerWave * (Math.PI / 180.0);
-        double cosV = Math.Cos(veerRad);
-        double sinV = Math.Sin(veerRad);
-        double rotX = dirX * cosV - dirZ * sinV;
-        double rotZ = dirX * sinV + dirZ * cosV;
+        Fraction veerWave = Fraction.Of(0.16) * (TwoPiFrac * simTimeSec / Fraction.Of(GustPeriod1Sec) + v1).Sin()
+                          + Fraction.Of(0.26) * (TwoPiFrac * simTimeSec / Fraction.Of(GustPeriod2Sec) + v2).Sin()
+                          + Fraction.Of(0.30) * (TwoPiFrac * simTimeSec / Fraction.Of(GustPeriod3Sec) + v3).Sin()
+                          + Fraction.Of(0.28) * (TwoPiFrac * simTimeSec / Fraction.Of(GustPeriod4Sec) + v4).Sin();
+        Fraction veerRad = veerDeg * Fraction.Of(GustWaveEnvelopeGain) * veerWave * DegToRadFrac;
+        Fraction cosV = veerRad.Cos();
+        Fraction sinV = veerRad.Sin();
+        Fraction rotX = dirX * cosV - dirZ * sinV;
+        Fraction rotZ = dirX * sinV + dirZ * cosV;
         dirX = rotX;
         dirZ = rotZ;
     }
 
-    private void UpdateSolarGeometry()
+    private void UpdateSolarGeometry(Fraction doy, Fraction hour)
     {
-        double latRad = LatitudeDeg * (Math.PI / 180.0);
-        double declDeg = 23.44 * Math.Sin(2.0 * Math.PI * (284.0 + _dayOfYear) / DaysPerYear);
-        double declRad = declDeg * (Math.PI / 180.0);
-        double hourAngleRad = (_hourOfDay - 12.0) * 15.0 * (Math.PI / 180.0);
+        Fraction latRad = Fraction.Of(LatitudeDeg) * DegToRadFrac;
+        Fraction declDeg = Fraction.Of(23.44) * (TwoPiFrac * (Fraction.Of(284.0) + doy) / Fraction.Of(DaysPerYear)).Sin();
+        Fraction declRad = declDeg * DegToRadFrac;
+        Fraction hourAngleRad = (hour - Fraction.Of(12.0)) * Fraction.Of(15.0) * DegToRadFrac;
 
-        double sinLat = Math.Sin(latRad);
-        double cosLat = Math.Cos(latRad);
-        double sinDec = Math.Sin(declRad);
-        double cosDec = Math.Cos(declRad);
-        double sinHa = Math.Sin(hourAngleRad);
-        double cosHa = Math.Cos(hourAngleRad);
+        Fraction sinLat = latRad.Sin();
+        Fraction cosLat = latRad.Cos();
+        Fraction sinDec = declRad.Sin();
+        Fraction cosDec = declRad.Cos();
+        Fraction sinHa = hourAngleRad.Sin();
+        Fraction cosHa = hourAngleRad.Cos();
 
         // +X = East, +Y = Up, +Z = South.
-        double x = -cosDec * sinHa;
-        double y = sinLat * sinDec + cosLat * cosDec * cosHa;
-        double z = sinLat * cosDec * cosHa - cosLat * sinDec;
+        Fraction x = -cosDec * sinHa;
+        Fraction y = sinLat * sinDec + cosLat * cosDec * cosHa;
+        Fraction z = sinLat * cosDec * cosHa - cosLat * sinDec;
 
-        double invLen = 1.0 / Math.Sqrt(x * x + y * y + z * z);
+        Fraction invLen = Fraction.One / (x * x + y * y + z * z).Sqrt();
         _sunDirX = x * invLen;
         _sunDirY = y * invLen;
         _sunDirZ = z * invLen;
 
-        _eccentricityFactor = 1.0 + 0.033 * Math.Cos(2.0 * Math.PI * _dayOfYear / DaysPerYear);
-        _clearSkyDirectWPerM2 = _sunDirY > 0.0
-            ? ComputeClearSkyDirectWPerM2(_baseElevAslM, _sunDirY, _eccentricityFactor)
-            : 0.0;
+        _eccentricityFactor = Fraction.One + Fraction.Of(0.033) * (TwoPiFrac * doy / Fraction.Of(DaysPerYear)).Cos();
+        PressureKpa baseStationP = ComputeStationPressureKpa(_seaLevelPressureKpa, BaseElevAslMeters, TempC.C(_baseTempC));
+        _clearSkyDirectWPerM2 = _sunDirY > Fraction.Zero
+            ? ComputeClearSkyDirectFrac(baseStationP, _sunDirY, _eccentricityFactor)
+            : Fraction.Zero;
     }
 
-    private static double ComputeClearSkyDirectWPerM2(
-        double elevAslMeters,
-        double sinSolarAltitude,
-        double eccentricityFactor)
+    private static Fraction ComputeClearSkyDirectFrac(
+        PressureKpa stationPressureKpa,
+        Fraction sinSolarAltitude,
+        Fraction eccentricityFactor)
     {
-        if (sinSolarAltitude <= 0.0)
-            return 0.0;
+        if (sinSolarAltitude <= Fraction.Zero)
+            return Fraction.Zero;
 
-        double pressureRatio = Math.Exp(-elevAslMeters / ScaleHeightMeters);
-        double airMassExp = pressureRatio / Math.Max(0.08, sinSolarAltitude);
-        return SolarConstantWPerM2 * eccentricityFactor * Math.Pow(0.75, airMassExp);
+        Fraction pressureRatio = (stationPressureKpa.Kpa() / StandardSeaLevelPressureKpa.Kpa())
+            .LimitTo(Fraction.Of(0.20), Fraction.Of(1.15));
+        Fraction airMassExp = pressureRatio / Fraction.Max(Fraction.Of(0.08), sinSolarAltitude);
+        return Fraction.Of(SolarConstantWPerM2) * eccentricityFactor * Fraction.Of(0.75).Pow(airMassExp);
     }
 
     private MonsoonEvent GetSummerMonsoonEvent(long absDayIdx)
@@ -1623,17 +3270,16 @@ public sealed class RockiesWeatherModel
     private static Fraction ComputeSlopeSolarFrac(
         Fraction doy,
         Fraction hour,
-        Fraction elevM,
+        PressureKpa stationPressureKpa,
         Fraction cloudCover,
         Fraction normalX,
         Fraction normalY,
         Fraction normalZ)
     {
-        Fraction degToRad = Fraction.Of(Math.PI / 180.0);
-        Fraction latRad = Fraction.Of(LatitudeDeg) * degToRad;
-        Fraction declDeg = Fraction.Of(23.44) * (Fraction.Of(2.0 * Math.PI) * (Fraction.Of(284.0) + doy) / Fraction.Of(DaysPerYear)).Sin();
-        Fraction declRad = declDeg * degToRad;
-        Fraction hourAngleRad = (hour - Fraction.Of(12.0)) * Fraction.Of(15.0) * degToRad;
+        Fraction latRad = Fraction.Of(LatitudeDeg) * DegToRadFrac;
+        Fraction declDeg = Fraction.Of(23.44) * (TwoPiFrac * (Fraction.Of(284.0) + doy) / Fraction.Of(DaysPerYear)).Sin();
+        Fraction declRad = declDeg * DegToRadFrac;
+        Fraction hourAngleRad = (hour - Fraction.Of(12.0)) * Fraction.Of(15.0) * DegToRadFrac;
 
         Fraction sinLat = latRad.Sin();
         Fraction cosLat = latRad.Cos();
@@ -1669,10 +3315,8 @@ public sealed class RockiesWeatherModel
             nz = nz * invLen;
         }
 
-        Fraction ecc = Fraction.One + Fraction.Of(0.033) * (Fraction.Of(2.0 * Math.PI) * doy / Fraction.Of(DaysPerYear)).Cos();
-        Fraction pressureRatio = (-elevM / Fraction.Of(ScaleHeightMeters)).Exp();
-        Fraction airMassExp = pressureRatio / Fraction.Max(Fraction.Of(0.08), sunY);
-        Fraction clearDirect = Fraction.Of(SolarConstantWPerM2) * ecc * Fraction.Of(0.75).Pow(airMassExp);
+        Fraction ecc = Fraction.One + Fraction.Of(0.033) * (TwoPiFrac * doy / Fraction.Of(DaysPerYear)).Cos();
+        Fraction clearDirect = ComputeClearSkyDirectFrac(stationPressureKpa, sunY, ecc);
 
         Fraction cloud = cloudCover.Limit01();
         Fraction cloudTrans = Fraction.One - Fraction.Of(0.74) * cloud.Pow(Fraction.Of(1.5));
@@ -1681,7 +3325,7 @@ public sealed class RockiesWeatherModel
 
         Fraction clearHorizontal = clearDirect * sunY;
         Fraction diffuseHorizontal = clearHorizontal * (Fraction.Of(0.14) * (Fraction.One - Fraction.Of(0.35) * cloud) + Fraction.Of(0.22) * cloud * cloudTrans);
-        Fraction skyViewFrac = Fraction.Of(0.5) * (Fraction.One + ny.LimitTo(Fraction.Of(-1.0), Fraction.One));
+        Fraction skyViewFrac = HalfFrac * (Fraction.One + ny.LimitTo(Fraction.Of(-1.0), Fraction.One));
 
         return directNormal * cosInc + diffuseHorizontal * skyViewFrac;
     }
@@ -1794,11 +3438,11 @@ public sealed class RockiesWeatherModel
             double elevM = BandElevMeters(b);
             double elevFrac = Math.Clamp((elevM - SnowLutMinElevM) / (SnowLutMaxElevM - SnowLutMinElevM), 0.0, 1.0);
 
-            // Niwot SNOTEL #663 (3,021 m): ~381 mm median peak SWE; alpine D1 (3,739 m): ~550-580+ mm.
-            double peakSweM = 0.29 + 0.35 * Math.Pow(elevFrac, 0.85);
-            double peakDoy = 96.0 + 32.0 * elevFrac;
-            double startAccumDoy = 305.0 - 20.0 * elevFrac;
-            double meltOutDoy = 152.0 + 64.0 * elevFrac;
+            // True 1:1 Rockies ASL 2,600-4,400 m: Niwot SNOTEL #663 (3,021 m) ~370 mm peak SWE; D1 (3,739 m) ~585 mm; 14ers ~780 mm.
+            double peakSweM = 0.22 + 0.56 * Math.Pow(elevFrac, 0.92);
+            double peakDoy = 88.0 + 54.0 * elevFrac;
+            double startAccumDoy = 310.0 - 30.0 * elevFrac;
+            double meltOutDoy = 142.0 + 84.0 * elevFrac;
 
             double flatSweM;
             double meltProgress;
@@ -1816,10 +3460,10 @@ public sealed class RockiesWeatherModel
                 flatSweM = peakSweM * (1.0 - SmoothStep(0.0, 1.0, u));
                 meltProgress = 0.25 + 0.75 * SmoothStep(0.0, 0.45, u);
             }
-            else if (elevFrac > 0.78 && doy >= 268.0 && doy < startAccumDoy)
+            else if (elevFrac > 0.65 && doy >= 268.0 && doy < startAccumDoy)
             {
-                // Trace early-autumn high-alpine ridge dustings above ~3,730 m.
-                flatSweM = 0.025 * ((elevFrac - 0.78) / 0.22) * SmoothStep(268.0, startAccumDoy, doy);
+                // Trace early-autumn high-alpine ridge dustings above ~3,770 m.
+                flatSweM = 0.025 * ((elevFrac - 0.65) / 0.35) * SmoothStep(268.0, startAccumDoy, doy);
                 meltProgress = 0.0;
             }
             else
@@ -1837,11 +3481,11 @@ public sealed class RockiesWeatherModel
             _snowLutSweMeters[b, 4] = flatSweM * Lerp(0.98, 0.82, meltProgress);
             _snowLutSweMeters[b, 5] = flatSweM * Lerp(0.85, 1.08, meltProgress);
 
-            // Preserve lingering high-alpine north-chute snow into mid-summer above ~3,650 m.
-            if (elevFrac > 0.70 && doy >= meltOutDoy && doy <= 228.0)
+            // Preserve lingering high-alpine north-chute snow into mid-summer above ~3,640 m.
+            if (elevFrac > 0.58 && doy >= meltOutDoy && doy <= 228.0)
             {
                 double chuteFade = 1.0 - SmoothStep(meltOutDoy, 228.0, doy);
-                double chuteBase = 0.095 * ((elevFrac - 0.70) / 0.30) * chuteFade;
+                double chuteBase = 0.095 * ((elevFrac - 0.58) / 0.42) * chuteFade;
                 _snowLutSweMeters[b, 2] = Math.Max(_snowLutSweMeters[b, 2], chuteBase);
                 _snowLutSweMeters[b, 5] = Math.Max(_snowLutSweMeters[b, 5], chuteBase * 0.45);
             }
@@ -1850,66 +3494,75 @@ public sealed class RockiesWeatherModel
 
     private void SeedRoutedRunoffFromCurrentState()
     {
-        double rh = Math.Clamp(_relativeHumidityFrac, 0.0, 1.0);
-        double precipMmH = _precipRateMmPerHour;
+        Fraction rh = _relativeHumidityFrac.Limit01();
+        Fraction precipMmH = _precipRateMmPerHour;
+        Fraction offsetC = Fraction.Of(_lastTempOffsetC);
 
         for (int b = 0; b < SnowLutElevBands; b++)
         {
-            double bandElevM = BandElevMeters(b);
-            double airTempC = _baseTempC - _lapseRateCPerKm * (bandElevM - _baseElevAslM) * 0.001 + _lastTempOffsetC;
-            double rainFrac = ComputeRainFrac(TempC.C(airTempC), Fraction.Of(rh)).ToDisplayDouble();
-            double bandMeltMmH = 0.0;
+            Meter bandElev = Meter.Create(BandElevMeters(b));
+            Fraction airTempC = _baseTempC - _lapseRateCPerKm * (bandElev.Meters() - BaseElevAslMeters.Meters()) * Fraction.Of(0.001) + offsetC;
+            Fraction rainFrac = ComputeRainFrac(TempC.C(airTempC), rh);
+            Fraction bandMeltMmH = Fraction.Zero;
 
             for (int c = 0; c < SnowLutChannels; c++)
             {
                 double swe = _snowLutSweMeters[b, c];
-                if (airTempC > 0.0 && swe > 1e-6)
+                if (airTempC > Fraction.Zero && swe > 1e-6)
                 {
                     GetChannelBasis(c, out double nx, out double ny, out double nz, out double directT, out double diffT, out _, out _);
-                    double iSlope = SampleSlopeSolarDouble(nx, ny, nz, bandElevM, directT, diffT);
-                    double potMeltMmH = (DdfMmPerDayC + ASnowMeltMmPerDayCWPerM2 * iSlope) * airTempC / 24.0;
-                    bandMeltMmH += potMeltMmH * ChannelWeights[c];
+                    Fraction iSlope = SampleSlopeSolarFrac(
+                        Fraction.Of(nx), Fraction.Of(ny), Fraction.Of(nz), bandElev,
+                        Fraction.Of(directT), Fraction.Of(diffT));
+                    Fraction potMeltMmH = (Fraction.Of(DdfMmPerDayC) + Fraction.Of(ASnowMeltMmPerDayCWPerM2) * iSlope)
+                        * airTempC / Fraction.Of(24.0);
+                    bandMeltMmH = bandMeltMmH + potMeltMmH * Fraction.Of(ChannelWeights[c]);
                 }
             }
 
-            _routedMeltMmPerHour[b] = bandMeltMmH;
-            _routedRainMmPerHour[b] = precipMmH * rainFrac;
+            _routedMeltMmPerHour[b] = bandMeltMmH.ToDisplayDouble();
+            Fraction nonGraupel = Fraction.One - _graupelFrac.Limit01();
+            _routedRainMmPerHour[b] = (precipMmH * nonGraupel * rainFrac).ToDisplayDouble();
         }
     }
 
     private bool StepSnowpackAndRunoff(double stepDt, double tempOffsetC)
     {
-        const double mmPerHourToMps = 0.001 / SecondsPerHour;
-        const double mmPerDayToMps = 0.001 / SecondsPerDay;
+        Fraction mmPerHourToMps = Fraction.Of(0.001 / SecondsPerHour);
+        Fraction mmPerDayToMps = Fraction.Of(0.001 / SecondsPerDay);
+        Fraction stepDtFrac = Fraction.Of(stepDt);
+        Fraction offsetCFrac = Fraction.Of(tempOffsetC);
 
-        double rh = Math.Clamp(_relativeHumidityFrac, 0.0, 1.0);
-        double windMps = Math.Max(0.0, _meanWindSpeedMps);
-        double precipMmH = _precipRateMmPerHour;
+        Fraction rh = _relativeHumidityFrac.Limit01();
+        Fraction windMps = Fraction.Max(Fraction.Zero, _meanWindSpeedMps);
+        Fraction precipMmH = _precipRateMmPerHour;
+        Fraction nonGraupel = Fraction.One - _graupelFrac.Limit01();
         double routeAlpha = 1.0 - Math.Exp(-stepDt / RoutingLagSec);
         bool anySnowChanged = false;
 
         for (int b = 0; b < SnowLutElevBands; b++)
         {
-            double bandElevM = BandElevMeters(b);
-            double airTempC = _baseTempC - _lapseRateCPerKm * (bandElevM - _baseElevAslM) * 0.001 + tempOffsetC;
-            double rainFrac = ComputeRainFrac(TempC.C(airTempC), Fraction.Of(rh)).ToDisplayDouble();
-            double rainMmH = precipMmH * rainFrac;
-            double snowRateMmH = precipMmH * (1.0 - rainFrac);
-            double snowFallBaseM = snowRateMmH * mmPerHourToMps * stepDt;
+            Meter bandElev = Meter.Create(BandElevMeters(b));
+            Fraction airTempC = _baseTempC - _lapseRateCPerKm * (bandElev.Meters() - BaseElevAslMeters.Meters()) * Fraction.Of(0.001) + offsetCFrac;
+            Fraction rainFrac = ComputeRainFrac(TempC.C(airTempC), rh);
+            Fraction rainMmH = precipMmH * nonGraupel * rainFrac;
+            Fraction snowRateMmH = precipMmH - rainMmH;
+            Fraction snowFallBaseM = snowRateMmH * mmPerHourToMps * stepDtFrac;
 
-            double clampedTetensTempC = Math.Max(-200.0, airTempC);
-            double esWaterKpa = 0.6108 * Math.Exp(17.27 * clampedTetensTempC / (clampedTetensTempC + 237.3));
-            double esIceKpa = clampedTetensTempC <= 0.0
-                ? 0.6108 * Math.Exp(21.875 * clampedTetensTempC / (clampedTetensTempC + 265.5))
+            Fraction clampedTetensTempC = Fraction.Max(Fraction.Of(-200.0), airTempC);
+            Fraction esWaterKpa = Fraction.Of(0.6108) * (Fraction.Of(17.27) * clampedTetensTempC / (clampedTetensTempC + Fraction.Of(237.3))).Exp();
+            Fraction esIceKpa = clampedTetensTempC <= Fraction.Zero
+                ? Fraction.Of(0.6108) * (Fraction.Of(21.875) * clampedTetensTempC / (clampedTetensTempC + Fraction.Of(265.5))).Exp()
                 : esWaterKpa;
-            double vpdIceKpa = Math.Max(0.0, esIceKpa - rh * esWaterKpa);
+            Fraction vpdIceKpa = Fraction.Max(Fraction.Zero, esIceKpa - rh * esWaterKpa);
 
-            double actualMeltMWeighted = 0.0;
+            Fraction actualMeltMWeighted = Fraction.Zero;
+            Fraction bandWindScale = ComputeAltitudeWindScale(bandElev);
 
             for (int c = 0; c < SnowLutChannels; c++)
             {
-                double sweOld = _snowLutSweMeters[b, c];
-                if (sweOld <= 0.0 && snowFallBaseM <= 0.0)
+                Fraction sweOld = Fraction.Of(_snowLutSweMeters[b, c]);
+                if (sweOld <= Fraction.Zero && snowFallBaseM <= Fraction.Zero)
                     continue;
 
                 GetChannelBasis(
@@ -1922,40 +3575,44 @@ public sealed class RockiesWeatherModel
                     out double windMult,
                     out double snowThroughfallMult);
 
-                double swe = sweOld + snowFallBaseM * snowThroughfallMult;
-                double meltedM = 0.0;
+                Fraction swe = sweOld + snowFallBaseM * Fraction.Of(snowThroughfallMult);
+                Fraction meltedM = Fraction.Zero;
 
-                if (airTempC > 0.0 && swe > 0.0)
+                if (airTempC > Fraction.Zero && swe > Fraction.Zero)
                 {
-                    double iSlope = SampleSlopeSolarDouble(nx, ny, nz, bandElevM, directTrans, diffuseTrans);
-                    double meltRateMps = (DdfMmPerDayC + ASnowMeltMmPerDayCWPerM2 * iSlope) * airTempC / (1000.0 * SecondsPerDay);
-                    meltedM = Math.Min(swe, meltRateMps * stepDt);
-                    swe -= meltedM;
+                    Fraction iSlope = SampleSlopeSolarFrac(
+                        Fraction.Of(nx), Fraction.Of(ny), Fraction.Of(nz), bandElev,
+                        Fraction.Of(directTrans), Fraction.Of(diffuseTrans));
+                    Fraction meltRateMps = (Fraction.Of(DdfMmPerDayC) + Fraction.Of(ASnowMeltMmPerDayCWPerM2) * iSlope)
+                        * airTempC / Fraction.Of(1000.0 * SecondsPerDay);
+                    meltedM = Fraction.Min(swe, meltRateMps * stepDtFrac);
+                    swe = swe - meltedM;
                 }
 
-                // Hood, Williams & Cline (1999) aerodynamic snowpack sublimation (wind attenuated under canopy).
-                if (swe > 1e-8 && rainMmH <= 1e-6 && vpdIceKpa > 0.0)
+                // Hood, Williams & Cline (1999) aerodynamic snowpack sublimation (wind scaled by ASL elevation & canopy).
+                if (swe > Fraction.Of(1e-8) && rainMmH <= Fraction.Of(1e-6) && vpdIceKpa > Fraction.Zero)
                 {
-                    double localWindMps = windMps * windMult;
-                    double sublimMmPerDay = Math.Clamp(
-                        SnowSublimationBaseMmPerDayKpa * (1.0 + SnowSublimationWindCoeffPerMps * localWindMps) * vpdIceKpa,
-                        0.0,
-                        SnowSublimationMaxMmPerDay);
-                    double sublimM = Math.Min(swe, sublimMmPerDay * mmPerDayToMps * stepDt);
-                    swe -= sublimM;
+                    Fraction localWindMps = windMps * bandWindScale * Fraction.Of(windMult);
+                    Fraction sublimMmPerDay = (Fraction.Of(SnowSublimationBaseMmPerDayKpa)
+                        * (Fraction.One + Fraction.Of(SnowSublimationWindCoeffPerMps) * localWindMps)
+                        * vpdIceKpa).LimitTo(Fraction.Zero, Fraction.Of(SnowSublimationMaxMmPerDay));
+                    Fraction sublimM = Fraction.Min(swe, sublimMmPerDay * mmPerDayToMps * stepDtFrac);
+                    swe = swe - sublimM;
                 }
 
-                if (swe < 1e-9) swe = 0.0;
-                _snowLutSweMeters[b, c] = swe;
-                if (Math.Abs(swe - sweOld) > 1e-10)
+                if (swe < Fraction.Of(1e-9)) swe = Fraction.Zero;
+                double sweOut = swe.ToDisplayDouble();
+                double sweOldDouble = _snowLutSweMeters[b, c];
+                _snowLutSweMeters[b, c] = sweOut;
+                if (Math.Abs(sweOut - sweOldDouble) > 1e-10)
                     anySnowChanged = true;
 
-                actualMeltMWeighted += meltedM * ChannelWeights[c];
+                actualMeltMWeighted = actualMeltMWeighted + meltedM * Fraction.Of(ChannelWeights[c]);
             }
 
-            double actualMeltMmH = stepDt > 1e-9 ? actualMeltMWeighted * (1000.0 * SecondsPerHour / stepDt) : 0.0;
-            _routedMeltMmPerHour[b] += routeAlpha * (actualMeltMmH - _routedMeltMmPerHour[b]);
-            _routedRainMmPerHour[b] += routeAlpha * (rainMmH - _routedRainMmPerHour[b]);
+            Fraction actualMeltMmH = stepDt > 1e-9 ? actualMeltMWeighted * Fraction.Of(1000.0 * SecondsPerHour / stepDt) : Fraction.Zero;
+            _routedMeltMmPerHour[b] += routeAlpha * (actualMeltMmH.ToDisplayDouble() - _routedMeltMmPerHour[b]);
+            _routedRainMmPerHour[b] += routeAlpha * (rainMmH.ToDisplayDouble() - _routedRainMmPerHour[b]);
         }
 
         return anySnowChanged;
