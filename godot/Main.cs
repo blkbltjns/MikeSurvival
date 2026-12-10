@@ -2474,7 +2474,7 @@ public partial class Main : Node3D
                 EcoCellFeaturesView eco = _world.Terrain.GetCellFeatures(subX, subZ, materializeIfCompacted: false);
                 WorldTimeSeconds worldNow = WorldTimeSeconds.Seconds(_world.Weather.SimTimeSeconds.Seconds());
                 if (eco.LastUpdatedWorldTime > _world.Terrain.Ecohydrology.WaterYearStartWorldTime
-                    && Math.Abs((worldNow - eco.LastUpdatedWorldTime).Seconds().ToDisplayDouble()) <= 3.0 * 86400.0)
+                    && worldNow.SignedDeltaSeconds(eco.LastUpdatedWorldTime).Abs().ToDisplayDouble() <= 3.0 * 86400.0)
                 {
                     float cellAspenPhen = (float)eco.GuildPhenology[PlantGuild.QuakingAspen].ToDisplayDouble();
                     float cellShrubPhen = (float)eco.GuildPhenology[PlantGuild.RiparianShrub].ToDisplayDouble();
