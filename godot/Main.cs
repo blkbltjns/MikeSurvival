@@ -55,6 +55,11 @@ public partial class Main : Node3D
     private TerrainStreamer3D _streamer = null!;
     private DynamicWaterRenderer3D _dynamicWaterRenderer = null!;
     private TurbulenceParticles3D _turbulenceParticles = null!;
+    private LightningVisuals3D _lightningVisuals = null!;
+    private bool _hasLastLightningPollTime;
+    private WorldTimeSeconds _lastLightningPollTime;
+    private readonly List<EcoLightningStrikeEvent> _liveLightningEvents = new List<EcoLightningStrikeEvent>(4);
+    private ulong _bridgeLightningCounter;
     private Survivor3D _survivor = null!;
     private Node3D _cameraYawRig = null!;
     private Node3D _cameraPitchRig = null!;
@@ -349,7 +354,6 @@ public partial class Main : Node3D
         _world.SetHeading(Fraction.Of(_yawRad));
         if (!_args.ContainsKey("--shot") && !_args.ContainsKey("--live-bridge"))
             _recorder.Open();
-        JumpToHour();
         _lastRowWorldSeconds = Readout().ElapsedWorldSeconds;
         _lastOdometerM = Readout().OdometerMeters;
 
@@ -816,7 +820,10 @@ public partial class Main : Node3D
                 (float)Math.Min(delta, 0.05),
                 _sampleSnowSurfaceYDelegate ??= SampleSolidSnowSurfaceYMetersFast);
             particlesMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tParticles0);
+
+            PollAndProcessLiveLightning(dynPx, dynPz);
         }
+        _lightningVisuals?.UpdateBolts(simPaused ? 0.0 : delta, _streamer.OriginXMeters, _streamer.OriginZMeters);
 
         dynamicWater.GetAndClearDirtyBedChunks(_dirtyBedChunks);
         _lastDirtyBedChunkCount = _dirtyBedChunks.Count;
@@ -948,7 +955,20 @@ public partial class Main : Node3D
                 ? TerrainTopographyProfile.RepeatingMassifs
                 : TerrainTopographyProfile.ContinentalDivideSpine;
         var field = new TerrainField(topographyProfile: profile);
-        _world = new TerrainWorld(field, WorldSeconds.Seconds(0.25))
+        double startHour = 7.5;
+        if (_args.TryGetValue("--hour", out string hourText)
+            && double.TryParse(hourText, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedHour)
+            && double.IsFinite(parsedHour))
+        {
+            startHour = ((parsedHour % 24.0) + 24.0) % 24.0;
+        }
+        var worldState = new TerrainWorldState { HourOfDay = HourOfDay.Hours(startHour) };
+        _world = new TerrainWorld(
+            field,
+            new BodyState(),
+            worldState,
+            new WorldClock(HourOfDay.Hours(startHour)),
+            WorldSeconds.Seconds(0.25))
         {
             FoodFraction = FoodFraction.Fraction(0.0),
             AmbientHydration = false,
@@ -1054,6 +1074,9 @@ public partial class Main : Node3D
 
         _turbulenceParticles = new TurbulenceParticles3D { Name = "TurbulenceParticles3D" };
         AddChild(_turbulenceParticles);
+
+        _lightningVisuals = new LightningVisuals3D { Name = "LightningVisuals3D" };
+        AddChild(_lightningVisuals);
     }
 
     private void BuildSurvivorAndCamera()
@@ -1837,6 +1860,14 @@ public partial class Main : Node3D
             ? dayEnergy * Mathf.Lerp(0.10f, 1.0f, directBeamFrac)
             : dayEnergy * (1.0f - overcast * 0.55f);
 
+        float flashBoost = _lightningVisuals != null ? _lightningVisuals.CurrentFlashBoost : 0.0f;
+        Color flashSkyTint = new Color(0.76f, 0.86f, 1.0f);
+        if (flashBoost > 0.005f)
+        {
+            _sunLight.LightColor = _sunLight.LightColor.Lerp(flashSkyTint, flashBoost * 0.75f);
+            _sunLight.LightEnergy += flashBoost * 2.15f;
+        }
+
         // Soften cast shadows smoothly into realistic mountain flat-light under thick overcast / whiteout.
         _sunLight.ShadowOpacity = sunElev > -0.05f
             ? Mathf.Lerp(0.05f, 1.0f, GodotMath.SmoothStep01(0.06f, 0.55f, directBeamFrac))
@@ -1863,13 +1894,13 @@ public partial class Main : Node3D
         // sky horizon, ground horizon, and mountain fog form one seamless overcast dome with zero horizon stripe.
         float whiteoutSkyT = GodotMath.SmoothStep01(0.55f, 0.96f, overcast) * (0.55f + 0.45f * stormSnowVeil);
         Color fogDome = env.FogLightColor;
-        _proceduralSkyMat.SkyTopColor = look.SkyTop.Lerp(fogDome, whiteoutSkyT);
-        _proceduralSkyMat.SkyHorizonColor = look.SkyHorizon.Lerp(fogDome, whiteoutSkyT);
-        _proceduralSkyMat.GroundHorizonColor = look.Haze.Lerp(fogDome, whiteoutSkyT);
+        _proceduralSkyMat.SkyTopColor = look.SkyTop.Lerp(fogDome, whiteoutSkyT).Lerp(flashSkyTint, flashBoost * 0.62f);
+        _proceduralSkyMat.SkyHorizonColor = look.SkyHorizon.Lerp(fogDome, whiteoutSkyT).Lerp(flashSkyTint, flashBoost * 0.55f);
+        _proceduralSkyMat.GroundHorizonColor = look.Haze.Lerp(fogDome, whiteoutSkyT).Lerp(flashSkyTint, flashBoost * 0.42f);
         _proceduralSkyMat.GroundBottomColor = look.Haze.Darkened(0.45f).Lerp(fogDome, whiteoutSkyT * 0.85f);
-        _proceduralSkyMat.SkyEnergyMultiplier = sunElev > -0.05f
+        _proceduralSkyMat.SkyEnergyMultiplier = (sunElev > -0.05f
             ? Mathf.Lerp(0.55f, 1.15f, Mathf.Clamp((sunElev + 0.05f) / 0.65f, 0f, 1f)) * (1.0f - overcast * 0.25f)
-            : 0.20f;
+            : 0.20f) + flashBoost * 1.45f;
         // Match lower-hemisphere energy to SkyEnergyMultiplier so FogAerialPerspective never hits a step at EYEDIR.y == 0.
         _proceduralSkyMat.GroundEnergyMultiplier = _proceduralSkyMat.SkyEnergyMultiplier;
         // Soften sun disc glare under heavy cloud cover / night while keeping exact alignment with _sunLight.
@@ -1882,10 +1913,10 @@ public partial class Main : Node3D
         // [D] 0.45 /m (about 8.7 m Koschmieder visibility) is the whiteout floor; Godot exponential fog is 1 - exp(-d * density).
         env.FogDensity = Math.Clamp(MathF.Max(overcastHazeSigmaPerM, sigmaExt), 0.00012f, 0.45f);
         env.FogAerialPerspective = Mathf.Lerp(0.80f, 0.98f, Math.Clamp(env.FogDensity / 0.025f, 0.0f, 1.0f));
-        env.AmbientLightColor = new Color(0.18f, 0.26f, 0.42f).Lerp(new Color(0.44f, 0.67f, 0.98f), dayBlend);
-        env.AmbientLightEnergy = sunElev > -0.05f
+        env.AmbientLightColor = new Color(0.18f, 0.26f, 0.42f).Lerp(new Color(0.44f, 0.67f, 0.98f), dayBlend).Lerp(flashSkyTint, flashBoost * 0.68f);
+        env.AmbientLightEnergy = (sunElev > -0.05f
             ? Mathf.Lerp(0.56f, 0.92f, overcast)
-            : 0.24f;
+            : 0.24f) + flashBoost * 1.10f;
 
         float snowCover = _weather.Kind == WeatherKind.Snow
             ? 0.78f
@@ -2198,6 +2229,7 @@ public partial class Main : Node3D
             }
             float curHour = (float)_world.Weather.HourOfDay.Hours().ToDisplayDouble();
             _world.Weather.Reset(seasonDays[nextSeasonIdx], curHour);
+            ResetLightningVisualAndAudioState();
             WaitForPendingDynamicWaterStep();
             _world.Terrain.DynamicWater.AttachWeather(_world.Weather);
             UpdateWorldEnvironment();
@@ -2502,21 +2534,12 @@ public partial class Main : Node3D
 
     private void AdvanceToHourOfDay(double targetHour)
     {
-        double nowHours = _world.HourOfDay.Hours().ToDisplayDouble();
-        double remainingSec = ((targetHour - nowHours) % 24.0 + 24.0) % 24.0 * 3600.0;
-        while (remainingSec > 0.5)
-        {
-            double chunkSec = Math.Min(remainingSec, 300.0);
-            _world.Advance(Second.Create(chunkSec));
-            remainingSec -= chunkSec;
-        }
-    }
-
-    private void JumpToHour()
-    {
-        if (!_args.TryGetValue("--hour", out string hourText)
-            || !double.TryParse(hourText, out double hour)) return;
-        AdvanceToHourOfDay(hour);
+        double wrapped = ((targetHour % 24.0) + 24.0) % 24.0;
+        WaitForPendingDynamicWaterStep();
+        _world.Weather.Reset(_world.Weather.DayOfYear, (float)wrapped);
+        _world.State.HourOfDay = HourOfDay.Hours(wrapped);
+        ResetLightningVisualAndAudioState();
+        _world.Terrain.DynamicWater.AttachWeather(_world.Weather);
     }
 
     private void ParseArgs()
@@ -2692,6 +2715,7 @@ public partial class Main : Node3D
         float hour = hasHour ? (float)Math.Clamp(targetHour, 0.0, 23.99) : (float)_world.Weather.HourOfDay.Hours().ToDisplayDouble();
         WaitForPendingDynamicWaterStep();
         _world.Weather.Reset(clampedDoy, hour);
+        ResetLightningVisualAndAudioState();
         _world.Terrain.DynamicWater.AttachWeather(_world.Weather);
         UpdateWorldEnvironment();
         SyncSnowpackLutToStreamer(forceImmediate: true);
@@ -2708,6 +2732,139 @@ public partial class Main : Node3D
         AdvanceToHourOfDay(targetHour);
         UpdateWorldEnvironment();
         UpdateAtmosphere(Readout(), 0.0);
+    }
+
+    private void ResetLightningVisualAndAudioState()
+    {
+        _hasLastLightningPollTime = false;
+        _lightningVisuals?.Clear();
+        _audio?.ClearPendingThunder();
+    }
+
+    private void PollAndProcessLiveLightning(Meter playerXMeters, Meter playerZMeters)
+    {
+        WorldTimeSeconds nowTime = WorldTimeSeconds.Seconds(_world.Weather.SimTimeSeconds.Seconds());
+        if (!_hasLastLightningPollTime || nowTime < _lastLightningPollTime)
+        {
+            _lastLightningPollTime = nowTime;
+            _hasLastLightningPollTime = true;
+            return;
+        }
+        if (nowTime <= _lastLightningPollTime)
+            return;
+
+        WorldTimeSeconds prevTime = _lastLightningPollTime;
+        _lastLightningPollTime = nowTime;
+
+        _liveLightningEvents.Clear();
+        int count = _world.Terrain.PollLiveThunderstormStrikes(
+            playerXMeters, playerZMeters, cellRadius: 8, prevTime, nowTime, _liveLightningEvents);
+        for (int i = 0; i < count; i++)
+            HandleLightningStrikeEvent(_liveLightningEvents[i], holdSec: 0.0f);
+    }
+
+    private (double DistanceM, double ThunderDelaySec, double AcousticGainFrac, bool ChunkRefreshed)
+        HandleLightningStrikeEvent(in EcoLightningStrikeEvent ev, float holdSec)
+    {
+        (Meter px, Meter pz) = _world.ProjectedPositionMeters;
+        double playerX = px.Meters().ToDisplayDouble();
+        double playerZ = pz.Meters().ToDisplayDouble();
+        double playerY = _world.Terrain.ElevationAt(px, pz).Meters().ToDisplayDouble();
+
+        double sx = ev.WorldXMeters.Meters().ToDisplayDouble();
+        double sz = ev.WorldZMeters.Meters().ToDisplayDouble();
+        double groundY = _world.Terrain.ElevationAt(ev.WorldXMeters, ev.WorldZMeters).Meters().ToDisplayDouble();
+        double strikeY = groundY + ev.StrikeHeightMeters.Meters().ToDisplayDouble();
+
+        _lightningVisuals?.SpawnBolt(ev, groundY, _streamer.OriginXMeters, _streamer.OriginZMeters, playerX, playerZ, holdSec);
+
+        double dx = sx - playerX;
+        double dy = strikeY - playerY;
+        double dz = sz - playerZ;
+        double distM = Math.Sqrt(dx * dx + dy * dy + dz * dz);
+
+        WorldSeconds delay = EcoLightningStrikeEvent.ComputeThunderDelay(Meter.Create(distM), _world.Environment.AmbientTempC);
+        Fraction atten = EcoLightningStrikeEvent.ComputeThunderAttenuationFrac(Meter.Create(distM));
+        double delaySec = delay.Seconds().ToDisplayDouble();
+        double gainFrac = atten.ToDisplayDouble();
+
+        Vector3 fwd = LookForward3D();
+        Vector2 right2 = new Vector2(-fwd.Z, fwd.X);
+        if (right2.LengthSquared() > 1e-6f) right2 = right2.Normalized();
+        double horizDist = Math.Sqrt(dx * dx + dz * dz);
+        float stereoPan = horizDist > 1.0
+            ? Math.Clamp((float)((dx * right2.X + dz * right2.Y) / horizDist) * 0.85f, -0.85f, 0.85f)
+            : 0.0f;
+
+        _audio?.ScheduleLightningThunder(
+            delaySec,
+            (float)gainFrac,
+            (float)distM,
+            stereoPan,
+            (float)ev.PeakCurrentKiloAmps.ToDisplayDouble());
+
+        bool refreshed = false;
+        if (ev.HitTreeStableId != 0UL)
+            refreshed = _streamer.RefreshLoadedChunkImmediately(_world, new ChunkCoord(ev.SubX, ev.SubZ));
+
+        return (distM, delaySec, gainFrac, refreshed);
+    }
+
+    internal object BridgeTriggerLightning(
+        bool hasX, double x, bool hasZ, double z,
+        bool hasPeakKa, double peakKa, float holdSec)
+    {
+        if (_isSnowBench)
+            return new { ok = false, error = "Lightning trigger unavailable in snow_bench mode." };
+
+        (Meter px, Meter pz) = _world.ProjectedPositionMeters;
+        double targetX = hasX ? x : px.Meters().ToDisplayDouble() + LookForward3D().X * 28.0;
+        double targetZ = hasZ ? z : pz.Meters().ToDisplayDouble() + LookForward3D().Z * 28.0;
+
+        int subX = WatershedHistoryConstants.WorldToSubCoord(Meter.Create(targetX));
+        int subZ = WatershedHistoryConstants.WorldToSubCoord(Meter.Create(targetZ));
+        EcohydrologySubCellState cell = _world.Terrain.Ecohydrology.EnsureMaterialized(subX, subZ);
+
+        WorldTimeSeconds nowTime = WorldTimeSeconds.Seconds(_world.Weather.SimTimeSeconds.Seconds());
+        ulong strikeHash = EcoDeterministicHash.Hash5(
+            _world.Terrain.WorldSeed ^ 0x42524944UL,
+            subX,
+            subZ,
+            (long)(++_bridgeLightningCounter),
+            (long)Math.Round(nowTime.Seconds().ToDisplayDouble()));
+        Fraction? peakOverride = hasPeakKa ? Fraction.Of(Math.Clamp(peakKa, 8.0, 180.0)) : null;
+
+        EcoLightningStrikeEvent ev;
+        lock (cell)
+        {
+            EcoSiteCondition site = cell.CoreSiteCondition;
+            ev = EcohydrologyField.ApplyLightningStrikeToCell(
+                cell, _world.Terrain.WorldSeed, nowTime, strikeHash, in site, peakOverride);
+        }
+
+        var (distM, delaySec, gainFrac, refreshed) = HandleLightningStrikeEvent(ev, holdSec);
+        UpdateAtmosphere(Readout(), 0.0);
+
+        return new
+        {
+            ok = true,
+            strike_id = ev.StrikeId,
+            sub_x = ev.SubX,
+            sub_z = ev.SubZ,
+            strike_x = ev.WorldXMeters.Meters().ToDisplayDouble(),
+            strike_z = ev.WorldZMeters.Meters().ToDisplayDouble(),
+            strike_height_m = ev.StrikeHeightMeters.Meters().ToDisplayDouble(),
+            hit_tree_id = ev.HitTreeStableId,
+            felled_tree = ev.FelledTree,
+            scarred_snag = ev.ScarredSnag,
+            peak_current_ka = ev.PeakCurrentKiloAmps.ToDisplayDouble(),
+            flash_intensity = ev.FlashIntensityFrac.ToDisplayDouble(),
+            distance_m = distM,
+            thunder_delay_s = delaySec,
+            acoustic_gain = gainFrac,
+            chunk_refreshed = refreshed,
+            active_bolts = _lightningVisuals != null ? _lightningVisuals.ActiveBoltCount : 0,
+        };
     }
 
     internal void BridgeTeleport(

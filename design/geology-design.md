@@ -1,6 +1,6 @@
 # Geology — Design
 
-The structural and glacial geology module (`RockiesGeologyField`) lives in `MikeSurvival.Model` (`netstandard2.1`) under the typed-unit contract gate. It supplies decoupled bedrock strength, fracture control, regolith/glacial-till thickness priors, grain-size priors, effective ASL elevation mapping, and buried boulder catalogs to `TerrainField`, `MacroWatershedGrid`, and `DynamicWaterField` (`watershed-carving-design.md`).
+The structural and glacial geology module (`RockiesGeologyField`) lives in `MikeSurvival.Model` (`netstandard2.1`) under the typed-unit contract gate. It supplies decoupled bedrock strength, fracture control, regolith/glacial-till thickness priors, grain-size priors, true 1:1 ASL elevation (`ElevationAslMeters = ValleyDatumAslMeters + LocalElevationMeters`, zero vertical compression), and buried boulder catalogs to `TerrainField`, `MacroWatershedGrid`, and `DynamicWaterField` (`watershed-carving-design.md`).
 
 ## 1. Bedrock lithology and tensile strength scaling
 
@@ -39,7 +39,7 @@ Immobile hillslope- and till-derived boulders regulate steep mountain channel in
 
 `RockiesGeologyField` exposes deterministic point queries and chunk-indexed buried-boulder catalogs independent of shallow-water grid state:
 
-- **`RockiesGeologySample` (`SampleAt(xMeters, zMeters)`):** Point record returning `BedrockElevMeters`, `RegolithSoilThicknessMeters` (`0.18–2.80 m`), `SurfaceElevMeters`, `RockTensileStrengthMpa` (`1.5–15.0 MPa`), `FractureWeaknessFrac` $\in [0, 1]$, `BedrockErodibilityFactor` (`(7.0 / sigma_T)^2 * (1 + 3.5 * FractureWeaknessFrac)`), `BaseGrainD50Meters` (`0.005–0.024 m`), and `EffectiveAslMeters` (`2,820–3,820 m` ASL across `3–280 m` local elevation).
+- **`RockiesGeologySample` (`SampleAt(xMeters, zMeters)`):** Point record returning `BedrockElevMeters`, `RegolithSoilThicknessMeters` (`0.18–2.80 m`), `SurfaceElevMeters`, `RockTensileStrengthMpa` (`1.5–15.0 MPa`), `FractureWeaknessFrac` $\in [0, 1]$, `BedrockErodibilityFactor` (`(7.0 / sigma_T)^2 * (1 + 3.5 * FractureWeaknessFrac)`), `BaseGrainD50Meters` (`0.005–0.024 m`), and true 1:1 `ElevationAslMeters = ValleyDatumAslMeters + LocalElevationMeters` (`2,600–4,400 m` ASL across `2,650–2,850 m` valley floors up to `4,000–4,350+ m` 13er/14er summits with zero vertical compression).
 - **`GeologyBuriedBoulder` catalog (`CollectBuriedBouldersInBounds`):** Deterministic spatial distribution across `64 m × 64 m` chunks (`targetBuriedCount = 12` where `RegolithSoilThicknessMeters >= 0.55 m`; radius `0.45–1.25 m`, height `0.38–0.95 m`, burial depth `0.06–0.85 m`) carrying `Id`, `XMeters`, `ZMeters`, `BaseElevMeters`, `RadiusMeters`, `HeightMeters`, and `TopElevMeters`. `RockiesGeologyField.ShouldExhume` triggers once surrounding erosion lowers local bed elevation below `TopElevMeters - 0.10 m` (`0.10 m` crown exposure), exhuming the boulder into `DynamicWaterField` as a solid bed obstacle (`DynamicWaterBoulderObstacle`).
 
 ## 6. Terrain and scenario design choices
@@ -49,6 +49,7 @@ Immobile hillslope- and till-derived boulders regulate steep mountain channel in
 | Bedrock $\sigma_T$ spatial bands | Granite `>= 10–15+ MPa`; sandstone `0.5–3.5 MPa`; shale `< 1–5 MPa` (Sklar & Dietrich 2001, 2004) | `12.8–14.8 MPa` granite dike ribs (`~72%` of `180 m` cells), `~8.6–9.8 MPa` host biotite gneiss, weakened across fault traces into `[1.5, 15.0] MPa` | Terrain / scenario design choice |
 | Fracture trace layout | Fault/joint control on cohesion & block size (Molnar et al. 2007; Scott & Wohl 2019) | Curved shear traces in `~65%` of `180 m` lithology cells elevating `FractureWeaknessFrac` and lowering $\sigma_T$ | Terrain design choice |
 | Ridge vs. valley till depth clamps | `0.44–1.10 m` hillslope (`0.3–0.5 m` S vs. `0.7–1.0+ m` N); Pinedale valley till (Madole 1976) | Aspect-, slope-, curvature-, elevation-, and fracture-weighted hillslope regolith (`0.18–1.25 m`) plus valley-floor Pinedale till (`up to ~1.72 m`), total clamped to `0.18–2.80 m` | Terrain design choice |
+| True 1:1 Rockies vertical & horizontal scale | Colorado Front Range / Indian Peaks / RMNP relief & basin spacing | `ElevationAslMeters = ValleyDatumAslMeters + LocalElevationMeters` (`2,600–4,400 m` ASL; `2,650–2,850 m` valley floors, `3,450–3,550 m` treeline, `3,500–3,950 m` cirques, `4,000–4,350+ m` 13er/14er summits; `6–10 km` trunk valleys, `2–3.5 km` glacial tributaries, `1–2 km` wide × `200–450 m` deep cirques; `15°–38°` valley walls rising to `45°–75°` granite headwalls & arêtes) | Published Front Range geomorphology + `[D]` datum |
 | Boulder exhumation threshold | Immobile till blocks retardation (Shobe et al. 2016) | Active once surrounding bed elevation drops below `TopElevMeters - 0.10 m` (`0.10 m` crown exposure) | Numerical / terrain design choice |
 
 ## Primary sources

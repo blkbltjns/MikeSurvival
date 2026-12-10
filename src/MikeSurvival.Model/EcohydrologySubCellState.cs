@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 
 namespace MikeSurvival.Model;
 
@@ -42,6 +43,7 @@ public sealed class EcohydrologySubCellState
     public EcoTree[]? Trees { get; set; } = Array.Empty<EcoTree>();
     public EcoShrubPatch[]? Shrubs { get; set; } = Array.Empty<EcoShrubPatch>();
     public EcoFallenLog[]? FallenLogs { get; set; } = Array.Empty<EcoFallenLog>();
+    public EcoStick[]? Sticks { get; set; } = Array.Empty<EcoStick>();
     public EcoStump[]? Stumps { get; set; } = Array.Empty<EcoStump>();
 
     // Continuous herbaceous pool (MeadowGrass)
@@ -97,6 +99,8 @@ public sealed class EcohydrologySubCellState
 
     /// <summary>Compacted summary retained when <see cref="IsCompacted"/> is true.</summary>
     public EcoCompactedCellSummary? CompactedSummary { get; private set; }
+    /// <summary>Per-cell set of live lightning strike hashes already applied to this materialized instance (prevents duplicate replay in SyncMidnightFromWatershed).</summary>
+    internal HashSet<ulong>? AppliedLightningStrikeHashes { get; set; }
 
     public Fraction SoilSaturationFrac =>
         RegolithDepthMeters > TinyRegolithMeters
@@ -165,8 +169,10 @@ public sealed class EcohydrologySubCellState
         Trees = null;
         Shrubs = null;
         FallenLogs = null;
+        Sticks = null;
         Stumps = null;
         Baseline = null;
+        AppliedLightningStrikeHashes = null;
         IsCompacted = true;
     }
 
@@ -175,13 +181,16 @@ public sealed class EcohydrologySubCellState
         EcoShrubPatch[] shrubs,
         EcoFallenLog[] fallenLogs,
         EcoStump[] stumps,
-        EcoSpinupBaseline baseline)
+        EcoSpinupBaseline baseline,
+        EcoStick[]? sticks = null)
     {
         Trees = trees;
         Shrubs = shrubs;
         FallenLogs = fallenLogs;
+        Sticks = sticks ?? Array.Empty<EcoStick>();
         Stumps = stumps;
         Baseline = baseline;
+        AppliedLightningStrikeHashes = null;
         CompactedSummary = null;
         IsCompacted = false;
     }
@@ -218,7 +227,8 @@ public sealed class EcohydrologySubCellState
             rootCohesionKpa: RootCohesionKpa,
             effectiveBankAngleRad: EffectiveBankAngleRad,
             effectiveRootDepthMeters: EffectiveRootDepthMeters,
-            daysSinceRain: DaysSinceRain);
+            daysSinceRain: DaysSinceRain,
+            sticks: Sticks is null ? ReadOnlyMemory<EcoStick>.Empty : new ReadOnlyMemory<EcoStick>(Sticks));
     }
 
     /// <summary>Creates an exact deep clone of this cell state (for verification snapshots).</summary>
@@ -235,6 +245,7 @@ public sealed class EcohydrologySubCellState
             Trees = Trees is null ? null : (EcoTree[])Trees.Clone(),
             Shrubs = Shrubs is null ? null : (EcoShrubPatch[])Shrubs.Clone(),
             FallenLogs = FallenLogs is null ? null : (EcoFallenLog[])FallenLogs.Clone(),
+            Sticks = Sticks is null ? null : (EcoStick[])Sticks.Clone(),
             Stumps = Stumps is null ? null : (EcoStump[])Stumps.Clone(),
             GrassLiveBiomass = GrassLiveBiomass,
             GrassCuredBiomass = GrassCuredBiomass,
@@ -289,6 +300,7 @@ public sealed class EcohydrologySubCellState
         if (!ArraysEqual(Trees, other.Trees)
             || !ArraysEqual(Shrubs, other.Shrubs)
             || !ArraysEqual(FallenLogs, other.FallenLogs)
+            || !ArraysEqual(Sticks, other.Sticks)
             || !ArraysEqual(Stumps, other.Stumps))
             return false;
 

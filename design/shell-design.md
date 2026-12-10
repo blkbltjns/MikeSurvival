@@ -19,7 +19,7 @@ weather react live.
 - `godot/` — the Godot 4.7 (.NET) project (`project.godot`, `main.tscn` rooted
   on `Node3D`), built from code:
   - `Main.cs` — builds `TerrainWorld`, drives WASD movement and mouse/trackpad
-    look, positions the behind-the-back perspective `Camera3D` (`Far = 6500 m`),
+    look, positions the behind-the-back perspective `Camera3D` (`Far = 28000 m`),
     coordinates streaming, deterministic feature inspection, `DirectionalLight3D`
     and `WorldEnvironment` (alpine aerial-perspective blue-grey haze and high
     sun/canopy shadow contrast) from `Palette`, HUD, audio, weather, and
@@ -38,10 +38,12 @@ weather react live.
     (`LoadRadiusChunks = 5`, ~350 m radius, keyed by `(CellFeatureRevision,
     BedRevision, CarveRevision, WaterStageRevision)`) in three LOD tiers (1 m
     hero / 2 m near / 8 m canopy horizon with vertical edge skirts), plus a
-    nested two-ring alpine horizon mesh (`300–1,408 m` at 64 m step and
-    `1,344–3,840 m` at 192 m step with 14 m inner skirts and far-ring canopy
-    impostors driven directly by each `64 m` cell's emergent `ConiferLAI` /
-    `AspenLAI`) rebuilt only on startup and 256 m floating-origin rebases,
+    nested multi-ring alpine horizon mesh (`300–1,408 m` at 64 m step,
+    `1,344–3,840 m` at 192 m step with 14 m inner skirts, and coarse outer
+    far-horizon rings extending out to `~20–25 km` so true 1:1 `4,000–4,350+ m`
+    13er/14er massifs tower on the skyline without inflating vertex counts, with
+    far-ring canopy impostors driven directly by each `64 m` cell's emergent
+    `ConiferLAI` / `AspenLAI`) rebuilt only on startup and 256 m floating-origin rebases,
     prioritizes the camera look cone, builds at most 4 meshes per frame,
     unloads distant meshes, and renders cell-owned 3D trees, saplings, standing
     snags, fallen logs, shrubs, and boulders via `MultiMeshInstance3D` batching

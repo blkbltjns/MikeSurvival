@@ -279,7 +279,8 @@ public sealed class WildernessAssets
             ApplySeasonalAspenLeafShader(tree);
         foreach (MeshAsset tree in DeciduousTreeLod2Variants)
             ApplySeasonalAspenLeafShader(tree);
-        ApplyGroundSeamBlend(DeadSnag, duffSoil, 0.38f, rootPlungeM: DeadSnag.RootPlungeM);
+        ClampMatteAsset(DeadSnag, minRoughness: 0.92f, maxSpecular: 0.06f, clearRoughnessMap: false);
+        ApplyGroundSeamBlend(DeadSnag, duffSoil, 0.48f, rootPlungeM: DeadSnag.RootPlungeM);
         BuildRootBarkMaterialFromTree(DeadSnag, duffSoil);
         if (ConiferSapling != null)
         {
@@ -293,9 +294,9 @@ public sealed class WildernessAssets
             ApplyGroundSeamBlend(stump, duffSoil, 0.38f);
         ApplyGroundSeamBlend(DeadTreeTrunk, duffSoil, 0.22f, isDeadwood: true);
         ApplyGroundSeamBlend(DeadTreeTrunk02, duffSoil, 0.22f, isDeadwood: true);
-        ApplyGroundSeamBlend(DryBranches, duffSoil, 0.22f, isDeadwood: true);
+        ApplyGroundSeamBlend(DryBranches, duffSoil, 0.22f, isDeadwood: true, isStick: true);
         foreach (MeshAsset branch in DryBranchVariants)
-            ApplyGroundSeamBlend(branch, duffSoil, 0.22f, isDeadwood: true);
+            ApplyGroundSeamBlend(branch, duffSoil, 0.22f, isDeadwood: true, isStick: true);
 
         ApplyGroundSeamBlend(Boulder01, rockSoil, 0.35f, isRock: true);
         ApplyGroundSeamBlend(RockMoss01, rockSoil, 0.35f, isRock: true);
@@ -1643,6 +1644,21 @@ void fragment() {
         return meshAsset;
     }
 
+    private static void AppendArrayMeshSurface(
+        ArrayMesh target,
+        int surfaceIndex,
+        Mesh.PrimitiveType primType,
+        global::Godot.Collections.Array arrays,
+        Material mat,
+        string surfName)
+    {
+        target.AddSurfaceFromArrays(primType, arrays, null, null, (Mesh.ArrayFormat)0L);
+        if (mat != null)
+            target.SurfaceSetMaterial(surfaceIndex, mat);
+        if (!string.IsNullOrEmpty(surfName))
+            target.SurfaceSetName(surfaceIndex, surfName);
+    }
+
     private static void StampAspenLeafClusters(List<(Mesh Mesh, Transform3D ToRoot)> parts)
     {
         if (parts == null || parts.Count == 0)
@@ -1675,7 +1691,7 @@ void fragment() {
             if (!hasLeafSurface)
                 continue;
 
-            var importer = new ImporterMesh();
+            var built = new ArrayMesh();
             bool rebuiltOk = true;
             for (int s = 0; s < surfaceCount; s++)
             {
@@ -1702,14 +1718,12 @@ void fragment() {
                         arrays[(int)Mesh.ArrayType.Color] = vertColors;
                     }
                 }
-                importer.AddSurface(primType, arrays, null, null, mat, surfName, 0uL);
+                AppendArrayMeshSurface(built, s, primType, arrays, mat, surfName);
             }
             if (!rebuiltOk)
                 continue;
 
-            importer.GenerateLods(Mathf.DegToRad(60f), Mathf.DegToRad(60f), new global::Godot.Collections.Array());
-            ArrayMesh built = importer.GetMesh();
-            if (built != null && built.GetSurfaceCount() == surfaceCount)
+            if (built.GetSurfaceCount() == surfaceCount)
             {
                 rebuiltCache[srcMesh] = built;
                 parts[p] = (built, xform);
@@ -1809,7 +1823,8 @@ void fragment() {
             }
             if (!flag)
             {
-                TintMeshMaterials(item, new Color(0.96f, 0.95f, 0.93f));
+                // Tone down chalky shaded-side brightness on weathered pine_tree_1_snag.glb so snags sit naturally in forest shadow.
+                TintMeshMaterials(item, new Color(0.74f, 0.72f, 0.69f));
                 list2.Add((item, item2));
             }
         }
@@ -2221,6 +2236,7 @@ void fragment() {
             return mesh;
 
         bool anyFoliageSurface = false;
+        bool anyColorAttr = false;
         for (int s = 0; s < surfaceCount; s++)
         {
             if (arrayMesh.SurfaceGetMaterial(s) is StandardMaterial3D sm
@@ -2228,14 +2244,26 @@ void fragment() {
                     || sm.Transparency == BaseMaterial3D.TransparencyEnum.Alpha))
             {
                 anyFoliageSurface = true;
-                break;
             }
+            if ((arrayMesh.SurfaceGetFormat(s) & Mesh.ArrayFormat.FormatColor) != 0)
+                anyColorAttr = true;
         }
         if (!anyFoliageSurface)
             return mesh;
 
         uint keepCutoff = (uint)Math.Clamp((int)MathF.Round(keepFraction * 256.0f), 1, 256);
-        var importer = new ImporterMesh();
+        // Color-stamped deciduous/aspen foliage cards use explicit LOD1/LOD2/Impostor tiers;
+        // bypass ImporterMesh.GenerateLods so it never stalls simplifying hundreds of Color-stamped sprigs.
+        ArrayMesh directBuilt = anyColorAttr ? new ArrayMesh() : null!;
+        ImporterMesh importer = anyColorAttr ? null! : new ImporterMesh();
+
+        void AddBuiltSurface(int sIdx, Mesh.PrimitiveType pType, global::Godot.Collections.Array surfArr, Material m, string sName)
+        {
+            if (directBuilt != null)
+                AppendArrayMeshSurface(directBuilt, sIdx, pType, surfArr, m, sName);
+            else
+                importer.AddSurface(pType, surfArr, null, null, m, sName, 0uL);
+        }
 
         for (int s = 0; s < surfaceCount; s++)
         {
@@ -2252,7 +2280,7 @@ void fragment() {
 
             if (!isFoliage)
             {
-                importer.AddSurface(primType, srcArrays, null, null, mat, surfName, 0uL);
+                AddBuiltSurface(s, primType, srcArrays, mat, surfName);
                 continue;
             }
 
@@ -2260,7 +2288,7 @@ void fragment() {
             int[] srcIdx = srcArrays[(int)Mesh.ArrayType.Index].AsInt32Array();
             if (srcVerts == null || srcVerts.Length == 0 || srcIdx == null || srcIdx.Length < 6)
             {
-                importer.AddSurface(primType, srcArrays, null, null, mat, surfName, 0uL);
+                AddBuiltSurface(s, primType, srcArrays, mat, surfName);
                 continue;
             }
 
@@ -2375,7 +2403,7 @@ void fragment() {
 
             if (outIdx.Count == 0)
             {
-                importer.AddSurface(primType, srcArrays, null, null, mat, surfName, 0uL);
+                AddBuiltSurface(s, primType, srcArrays, mat, surfName);
                 continue;
             }
 
@@ -2388,8 +2416,11 @@ void fragment() {
             if (outUv != null) dstArrays[(int)Mesh.ArrayType.TexUV] = outUv.ToArray();
             if (outUv2 != null) dstArrays[(int)Mesh.ArrayType.TexUV2] = outUv2.ToArray();
             dstArrays[(int)Mesh.ArrayType.Index] = outIdx.ToArray();
-            importer.AddSurface(primType, dstArrays, null, null, mat, surfName, 0uL);
+            AddBuiltSurface(s, primType, dstArrays, mat, surfName);
         }
+
+        if (directBuilt != null)
+            return directBuilt.GetSurfaceCount() == surfaceCount ? directBuilt : mesh;
 
         importer.GenerateLods(Mathf.DegToRad(60f), Mathf.DegToRad(60f), new global::Godot.Collections.Array());
         ArrayMesh built = importer.GetMesh();
@@ -4535,6 +4566,7 @@ uniform float u_is_rock = 0.0;
 uniform float u_rock_harm = 0.86;
 uniform float u_is_scree = 0.0;
 uniform float u_is_deadwood = 0.0;
+uniform float u_is_stick = 0.0;
 uniform float u_is_root = 0.0;
 uniform float u_wet_rock = 0.0;
 uniform float u_prop_snow_cover = 0.0;
@@ -4547,6 +4579,7 @@ uniform float u_snow_lut_enabled = 0.0;
 varying float v_height_m;
 varying vec3 v_world_pos;
 varying vec3 v_world_norm;
+varying vec4 v_inst_color;
 
 float hash31(vec3 p) {{
     p = fract(p * vec3(0.1031, 0.1030, 0.0973));
@@ -4732,6 +4765,31 @@ void vertex() {{
     v_height_m = (rebased_y - u_root_plunge) * up_scale;
     v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
     v_world_norm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
+    v_inst_color = COLOR;
+
+    // Snow burial for cell-owned fallen sticks (> 0.08 m snowpack hides sticks, melt uncovers them).
+    if (u_is_stick > 0.5 && COLOR.a < 0.75) {{
+        vec3 inst_world = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+        float snow_depth_m = 0.0;
+        if (u_snow_lut_enabled > 0.5) {{
+            float elev_asl = 2820.0 + clamp((inst_world.y - 3.0) / 277.0, 0.0, 1.4) * 1000.0;
+            float band_t = clamp((elev_asl - u_snow_lut_min_elev_m) / max(u_snow_lut_max_elev_m - u_snow_lut_min_elev_m, 1.0), 0.0, 1.0);
+            float v_band = (0.5 + band_t * 7.0) / 8.0;
+            float swe_flat = textureLod(u_snow_lut_tex, vec2(0.5 / 6.0, v_band), 0.0).r;
+            float swe_shade = textureLod(u_snow_lut_tex, vec2(5.5 / 6.0, v_band), 0.0).r;
+            float local_swe = mix(swe_flat, swe_shade, 0.35);
+            float snow_density = mix(385.0, 455.0, clamp(u_prop_snow_melt, 0.0, 1.0));
+            snow_depth_m = local_swe * (1000.0 / snow_density);
+        }} else {{
+            snow_depth_m = smoothstep(0.08, 0.85, u_prop_snow_cover) * 0.28;
+        }}
+        float stick_bury = smoothstep(0.055, 0.085, snow_depth_m);
+        if (stick_bury >= 0.99) {{
+            VERTEX = vec3(0.0);
+        }} else if (stick_bury > 0.001) {{
+            VERTEX.y -= stick_bury * 0.04;
+        }}
+    }}
 }}
 
 void fragment() {{
@@ -4808,10 +4866,10 @@ void fragment() {{
     float contact_ao = u_is_rock > 0.5
         ? mix(0.66, 1.0, smoothstep(0.0, 0.24, h_ao))
         : (u_is_deadwood > 0.5
-            ? mix(0.54, 1.0, smoothstep(0.0, 0.18, h_ao))
+            ? mix(0.50, 1.0, smoothstep(0.0, 0.18, h_ao))
             : (u_is_root > 0.5
-                ? mix(0.58, 1.0, smoothstep(0.0, 0.16, h_ao))
-                : mix(0.62, 1.0, smoothstep(0.0, 0.24, h_ao))));
+                ? mix(0.56, 1.0, smoothstep(0.0, 0.16, h_ao))
+                : mix(0.42, 1.0, smoothstep(0.0, 0.34, h_ao))));
 
     if (u_is_rock > 0.5) {{
         // 1. Complete bedrock color harmonization against medium weathered granite
@@ -4954,15 +5012,15 @@ void fragment() {{
             }}
             float seam_scale = mix(0.78, 0.36, is_aspen_bark);
             float tree_h_warp = max(h_above + (ground_moss_n - 0.5) * 0.10, 0.0);
-            float seam = 1.0 - smoothstep(0.0, u_blend_height * mix(0.88, 0.52, is_aspen_bark), tree_h_warp);
+            float seam = 1.0 - smoothstep(0.0, u_blend_height * mix(0.92, 0.64, is_aspen_bark), tree_h_warp);
             float up_root = smoothstep(0.05, 0.65, v_world_norm.y);
-            float moss_reach = u_blend_height * mix(1.15, 0.42, is_aspen_bark);
+            float moss_reach = u_blend_height * mix(1.15, 0.52, is_aspen_bark);
             float bark_moss = (1.0 - smoothstep(0.04, moss_reach, h_above))
                 * clamp(0.30 + 0.70 * up_root, 0.0, 1.0)
                 * smoothstep(0.42, 0.74, ground_moss_n + seam * 0.25)
-                * mix(0.46, 0.18, is_aspen_bark);
+                * mix(0.46, 0.22, is_aspen_bark);
             vec3 seam_col = mix(ground_col, moss_col, clamp(bark_moss + up_root * 0.35 * seam, 0.0, 1.0));
-            alb = mix(alb, seam_col, clamp(max(seam * mix(0.42, 0.22, is_aspen_bark), bark_moss), 0.0, 0.50));
+            alb = mix(alb, seam_col, clamp(max(seam * mix(0.46, 0.34, is_aspen_bark), bark_moss), 0.0, 0.56));
             rgh = mix(rgh, 0.94, clamp(max(seam, bark_moss) * 0.72, 0.0, 1.0));
         }} else if (u_is_deadwood > 0.5) {{
             float dw_edge = max(h_above + (ground_moss_n - 0.5) * 0.09, 0.0);
@@ -4972,6 +5030,14 @@ void fragment() {{
             rgh = mix(rgh, 0.96, dw_seam * 0.75);
         }}
         alb *= contact_ao;
+        alb *= v_inst_color.rgb;
+        if (v_inst_color.a < 0.35) {{
+            float char_mask = smoothstep(0.35, 0.20, v_inst_color.a);
+            float char_streak = smoothstep(0.32, 0.68, fbm4(v_world_pos * vec3(1.9, 0.48, 1.9) + vec3(3.7, 1.1, 8.3)));
+            vec3 charred = alb * vec3(0.14, 0.12, 0.11) + vec3(0.014, 0.013, 0.012);
+            alb = mix(alb, charred, char_mask * mix(0.45, 0.92, char_streak));
+            rgh = mix(rgh, 0.97, char_mask * 0.85);
+        }}
     }}
 
     if (u_is_rock > 0.5 || u_is_deadwood > 0.5 || u_is_root > 0.5) {{
@@ -5060,7 +5126,8 @@ void fragment() {{
     }}
     ALBEDO = alb;
     ROUGHNESS = clamp(rgh, 0.04, 1.0);
-    SPECULAR = u_is_rock > 0.5 ? mix(0.10, 0.58, clamp(u_wet_rock, 0.0, 1.0)) : u_specular;
+    float char_spec_atten = v_inst_color.a < 0.35 ? (1.0 - smoothstep(0.35, 0.20, v_inst_color.a) * 0.80) : 1.0;
+    SPECULAR = u_is_rock > 0.5 ? mix(0.10, 0.58, clamp(u_wet_rock, 0.0, 1.0)) : u_specular * char_spec_atten;
     METALLIC = u_metallic;
     NORMAL_MAP = nrm;
     NORMAL_MAP_DEPTH = nrm_depth;
@@ -5108,19 +5175,19 @@ void fragment() {{
     };
 
     public static void ApplyGroundSeamBlend(
-        MeshAsset asset, Color soilColor, float blendHeightM = 0.45f, bool isRock = false, float rootPlungeM = 0.0f, bool isScree = false, bool isDeadwood = false, bool isRoot = false)
+        MeshAsset asset, Color soilColor, float blendHeightM = 0.45f, bool isRock = false, float rootPlungeM = 0.0f, bool isScree = false, bool isDeadwood = false, bool isRoot = false, bool isStick = false)
     {
         if (asset == null) return;
         foreach ((Mesh mesh, Transform3D local) in asset.Parts)
-            ApplyGroundSeamBlend(mesh, local, soilColor, blendHeightM, isRock, rootPlungeM, isScree, isDeadwood, isRoot);
+            ApplyGroundSeamBlend(mesh, local, soilColor, blendHeightM, isRock, rootPlungeM, isScree, isDeadwood, isRoot, isStick);
     }
 
     public static void ApplyGroundSeamBlend(
-        Mesh mesh, Color soilColor, float blendHeightM = 0.45f, bool isRock = false, float rootPlungeM = 0.0f, bool isScree = false, bool isDeadwood = false, bool isRoot = false)
-        => ApplyGroundSeamBlend(mesh, Transform3D.Identity, soilColor, blendHeightM, isRock, rootPlungeM, isScree, isDeadwood, isRoot);
+        Mesh mesh, Color soilColor, float blendHeightM = 0.45f, bool isRock = false, float rootPlungeM = 0.0f, bool isScree = false, bool isDeadwood = false, bool isRoot = false, bool isStick = false)
+        => ApplyGroundSeamBlend(mesh, Transform3D.Identity, soilColor, blendHeightM, isRock, rootPlungeM, isScree, isDeadwood, isRoot, isStick);
 
     private static void ApplyGroundSeamBlend(
-        Mesh mesh, Transform3D local, Color soilColor, float blendHeightM, bool isRock, float rootPlungeM, bool isScree, bool isDeadwood, bool isRoot)
+        Mesh mesh, Transform3D local, Color soilColor, float blendHeightM, bool isRock, float rootPlungeM, bool isScree, bool isDeadwood, bool isRoot, bool isStick)
     {
         if (mesh == null) return;
 
@@ -5225,6 +5292,7 @@ void fragment() {{
             mat.SetShaderParameter("u_rock_harm", isScree ? 0.92f : 0.86f);
             mat.SetShaderParameter("u_is_scree", isScree ? 1.0f : 0.0f);
             mat.SetShaderParameter("u_is_deadwood", isDeadwood ? 1.0f : 0.0f);
+            mat.SetShaderParameter("u_is_stick", isStick ? 1.0f : 0.0f);
             mat.SetShaderParameter("u_is_root", isRoot ? 1.0f : 0.0f);
             mat.SetShaderParameter("u_prop_snow_cover", 0.0f);
             mat.SetShaderParameter("u_prop_snow_melt", 0.5f);

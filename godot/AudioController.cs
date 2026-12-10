@@ -58,6 +58,8 @@ public sealed partial class AudioController : Node
     private AudioStream _grouseCall;
     private AudioStream _wingsClip;
     private AudioStream _thunderClip;
+    private AudioStreamWav _proceduralCloseThunder;
+    private AudioStreamWav _proceduralDistantThunder;
     private AudioStream _drinkClip;
     private AudioStream _eatClip;
     private AudioStream _clothClip;
@@ -82,13 +84,28 @@ public sealed partial class AudioController : Node
     private AudioEffectPanner _envOneShotPan;
     private AudioEffectLowPassFilter _envCreakLpf;
     private AudioEffectPanner _envCreakPan;
+    private AudioEffectLowPassFilter _thunderLpf;
+    private AudioEffectPanner _thunderPan;
     private AudioStreamPlayer _detailPlayer = null!;
     private AudioStreamPlayer _gearPlayer = null!;
     private AudioStreamPlayer _breathPlayer = null!;
     private AudioStreamPlayer _wildlifeCallPlayer = null!;
     private AudioStreamPlayer _envCreakPlayer = null!;
     private AudioStreamPlayer _thunderPlayer = null!;
+    private AudioStreamPlayer _thunderPlayer2 = null!;
     private AudioStreamPlayer _foleyPlayer = null!;
+    private bool _thunderVoiceToggle;
+
+    private struct PendingThunderEvent
+    {
+        public double DelaySec;
+        public float GainFrac;
+        public float DistanceMeters;
+        public float StereoPan;
+        public float PeakCurrentKa;
+    }
+
+    private readonly List<PendingThunderEvent> _pendingThunder = new List<PendingThunderEvent>(8);
 
     // Biomechanical gait state
     private bool _initialized;
@@ -113,7 +130,6 @@ public sealed partial class AudioController : Node
     private double _wildlifeTimerSec = 7.0;
     private double _creakTimerSec = 11.0;
     private double _flushWingsTimerSec = 26.0;
-    private double _thunderTimerSec = 14.0;
 
     public bool Muted { get; private set; }
     public int LoadedAssetCount { get; private set; }
@@ -138,6 +154,31 @@ public sealed partial class AudioController : Node
     public void PlayDrink() => PlayOneShot(_foleyPlayer, _drinkClip, -9.0f, 0.96f, 1.04f);
     public void PlayEat() => PlayOneShot(_foleyPlayer, _eatClip, -10.0f, 0.94f, 1.08f);
     public void PlayCloth() => PlayOneShot(_foleyPlayer, _clothClip, -11.0f, 0.92f, 1.08f);
+
+    /// <summary>
+    /// Schedules physical acoustic thunder delayed by the Model's exact ideal-gas
+    /// speed-of-sound propagation time (<c>distance / c_s(T_K)</c>) and distance-attenuated gain.
+    /// </summary>
+    public void ScheduleLightningThunder(
+        double delaySeconds,
+        float gainFrac,
+        float distanceMeters,
+        float stereoPan,
+        float peakCurrentKa)
+    {
+        if (_pendingThunder.Count >= 12)
+            _pendingThunder.RemoveAt(0);
+        _pendingThunder.Add(new PendingThunderEvent
+        {
+            DelaySec = Math.Max(0.0, delaySeconds),
+            GainFrac = Math.Clamp(gainFrac, 0.01f, 1.0f),
+            DistanceMeters = MathF.Max(0.0f, distanceMeters),
+            StereoPan = Math.Clamp(stereoPan, -0.85f, 0.85f),
+            PeakCurrentKa = Math.Clamp(peakCurrentKa, 5.0f, 200.0f),
+        });
+    }
+
+    public void ClearPendingThunder() => _pendingThunder.Clear();
 
     public void UpdateAudio(WorldReadout readout, WeatherState weather, float windPhase,
         double timeScale, bool paused, double deltaSec, float nearbyStreamGain = 0.0f)
@@ -216,14 +257,21 @@ public sealed partial class AudioController : Node
             : 0.0f;
         SetLoopLevel(_rainOut, LinearToTargetDb(rainAmt, -12.0f) + pauseCutDb, deltaSec);
 
-        if (isStorm && !paused)
+        if (!paused && _pendingThunder.Count > 0)
         {
-            _thunderTimerSec -= deltaSec;
-            if (_thunderTimerSec <= 0.0)
+            for (int i = _pendingThunder.Count - 1; i >= 0; i--)
             {
-                _thunderTimerSec = 24.0 + _rng.NextDouble() * 34.0;
-                float tDb = -11.0f - (float)(_rng.NextDouble() * 5.0);
-                PlayOneShot(_thunderPlayer, _thunderClip, tDb, 0.88f, 1.05f);
+                PendingThunderEvent ev = _pendingThunder[i];
+                ev.DelaySec -= deltaSec;
+                if (ev.DelaySec <= 0.0)
+                {
+                    _pendingThunder.RemoveAt(i);
+                    PlayPhysicalThunder(ev);
+                }
+                else
+                {
+                    _pendingThunder[i] = ev;
+                }
             }
         }
 
@@ -708,6 +756,99 @@ public sealed partial class AudioController : Node
         (_lpfRight, _) = EnsureFxBus("FootstepR", 0.06f, 8500f);
         (_envOneShotLpf, _envOneShotPan) = EnsureFxBus("EnvOneShot", 0.0f, 9000f);
         (_envCreakLpf, _envCreakPan) = EnsureFxBus("EnvCreak", 0.0f, 7500f);
+        (_thunderLpf, _thunderPan) = EnsureFxBus("Thunder", 0.0f, 4500f);
+    }
+
+    private void PlayPhysicalThunder(in PendingThunderEvent ev)
+    {
+        // Bass et al. (1995) atmospheric absorption: close bolts carry sharp high-frequency N-wave crack,
+        // distant bolts roll off above ~380-1200 Hz into a deep valley rumble.
+        if (_thunderLpf is not null)
+        {
+            float cutoff = 340.0f + 9200.0f * MathF.Exp(-ev.DistanceMeters / 650.0f);
+            _thunderLpf.CutoffHz = Math.Clamp(cutoff, 340.0f, 9600.0f);
+        }
+        if (_thunderPan is not null)
+            _thunderPan.Pan = ev.StereoPan;
+
+        float currentScale = Math.Clamp(0.76f + 0.006f * ev.PeakCurrentKa, 0.78f, 1.30f);
+        float linearGain = Math.Clamp(ev.GainFrac * currentScale, 0.02f, 1.0f);
+        float tDb = LinearToTargetDb(linearGain, -1.5f);
+
+        bool isCloseCrack = ev.DistanceMeters < 480.0f;
+        AudioStream clip = isCloseCrack
+            ? (_proceduralCloseThunder ?? _thunderClip)
+            : (_thunderClip ?? _proceduralDistantThunder);
+        if (clip is null)
+            return;
+
+        AudioStreamPlayer voice = _thunderVoiceToggle ? _thunderPlayer2 : _thunderPlayer;
+        _thunderVoiceToggle = !_thunderVoiceToggle;
+        float pitchBase = isCloseCrack ? 0.96f : 0.86f;
+        PlayOneShot(voice, clip, tDb, pitchBase, pitchBase + 0.14f);
+    }
+
+    private static AudioStreamWav BuildProceduralThunderClip(bool closeCrack)
+    {
+        const int sampleRate = 22050;
+        float durationSec = closeCrack ? 3.8f : 4.8f;
+        int samples = (int)(sampleRate * durationSec);
+        byte[] pcm = new byte[samples * 2];
+
+        ulong rng = closeCrack ? 0x7468756E64657231UL : 0x7468756E64657232UL;
+        double lp1 = 0.0;
+        double lp2 = 0.0;
+        double lpSub = 0.0;
+        double dt = 1.0 / sampleRate;
+
+        for (int i = 0; i < samples; i++)
+        {
+            double t = i * dt;
+            rng += 0x9E3779B97F4A7C15UL;
+            ulong z = rng;
+            z = (z ^ (z >> 30)) * 0xBF58476D1CE4E5B9UL;
+            z = (z ^ (z >> 27)) * 0x94D049BB133111EBUL;
+            double white = ((z ^ (z >> 31)) >> 11) * (2.0 / (1UL << 53)) - 1.0;
+
+            // Low-pass filtered rumble layers (Bass et al. 1995 thunder spectrum ~40-180 Hz peak).
+            lp1 += 0.045 * (white - lp1);
+            lp2 += 0.014 * (lp1 - lp2);
+            lpSub += 0.0055 * (lp2 - lpSub);
+
+            // Canyon / mountain valley echo modulation swells.
+            double echo = 0.72
+                + 0.28 * Math.Sin(t * 2.9 + 0.4) * Math.Exp(-t * 0.45)
+                + 0.22 * Math.Sin(t * 6.3 + 1.7) * Math.Exp(-t * 0.75);
+
+            double sig;
+            if (closeCrack)
+            {
+                // Sharp shock-wave crack (0..140 ms) followed by booming roll.
+                double crackEnv = Math.Exp(-t * 19.0) * (1.0 - Math.Exp(-t * 420.0));
+                double rollEnv = (1.0 - Math.Exp(-t * 14.0)) * Math.Exp(-t * 0.85);
+                sig = white * crackEnv * 0.95 + (lp1 * 0.65 + lp2 * 1.45 + lpSub * 1.80) * rollEnv * echo;
+            }
+            else
+            {
+                double swellEnv = (1.0 - Math.Exp(-t * 2.6)) * Math.Exp(-t * 0.62);
+                sig = (lp1 * 0.30 + lp2 * 1.35 + lpSub * 2.15) * swellEnv * echo;
+            }
+
+            // Soft limiter + 16-bit signed PCM pack.
+            double clamped = Math.Tanh(sig * 1.35) * 0.92;
+            short s16 = (short)Math.Clamp((int)(clamped * 32767.0), -32767, 32767);
+            pcm[i * 2] = (byte)(s16 & 0xFF);
+            pcm[i * 2 + 1] = (byte)((s16 >> 8) & 0xFF);
+        }
+
+        return new AudioStreamWav
+        {
+            Data = pcm,
+            Format = AudioStreamWav.FormatEnum.Format16Bits,
+            MixRate = sampleRate,
+            Stereo = false,
+            LoopMode = AudioStreamWav.LoopModeEnum.Disabled,
+        };
     }
 
     private static (AudioEffectLowPassFilter Lpf, AudioEffectPanner Panner) EnsureFxBus(
@@ -773,6 +914,8 @@ public sealed partial class AudioController : Node
         _grouseCall = LoadOgg("wildlife/grouse.ogg", loop: false);
         _wingsClip = LoadOgg("wildlife/wings.ogg", loop: false);
         _thunderClip = LoadOgg("ambience/thunder.ogg", loop: false);
+        _proceduralCloseThunder = BuildProceduralThunderClip(closeCrack: true);
+        _proceduralDistantThunder = BuildProceduralThunderClip(closeCrack: false);
         _drinkClip = LoadOgg("foley/drink.ogg", loop: false);
         _eatClip = LoadOgg("foley/eat.ogg", loop: false);
         _clothClip = LoadOgg("foley/cloth.ogg", loop: false);
@@ -799,7 +942,8 @@ public sealed partial class AudioController : Node
         _breathPlayer = MakeOneShotPlayer("Master");
         _wildlifeCallPlayer = MakeOneShotPlayer("EnvOneShot");
         _envCreakPlayer = MakeOneShotPlayer("EnvCreak");
-        _thunderPlayer = MakeOneShotPlayer("Master");
+        _thunderPlayer = MakeOneShotPlayer("Thunder");
+        _thunderPlayer2 = MakeOneShotPlayer("Thunder");
         _foleyPlayer = MakeOneShotPlayer("Master");
     }
 

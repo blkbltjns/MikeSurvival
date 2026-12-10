@@ -123,6 +123,31 @@ public sealed class EcohydrologyField
     private static readonly BiomassKgPerM2 SpringGrassSeedBiomass = BiomassKgPerM2.KgPerM2(0.012);
     private static readonly BiomassKgPerM2 GrassCapBiomass = BiomassKgPerM2.KgPerM2(0.24);
     private static readonly BiomassKgPerM2 CureMinBiomass = BiomassKgPerM2.KgPerM2(0.001);
+    public const int MaxSticksPerCell = 128;
+    public static readonly Meter StickSnowBurialDepthMeters = Meter.Create(0.08);
+    public static readonly Fraction DeadwoodPruneDecayFrac = Fraction.Of(0.95);
+    public static readonly Fraction GreenWoodInitialMoistureFrac = Fraction.Of(0.58);
+    public static readonly Fraction SeasonedSnagMoistureFrac = Fraction.Of(0.20);
+    public static readonly Fraction LightningExplosiveCurrentKiloAmps = Fraction.Of(32.0); // Cambial steam-flash shattering threshold [D]
+    public static readonly WorldSeconds LightningSlotDuration = WorldSeconds.Seconds(10.0); // Canonical 10-s semigroup slot [D]
+
+    private static readonly Meter LogDecayRefDiameterMeters = Meter.Create(0.35);
+    private static readonly Fraction LogMinTauYears = Fraction.Of(16.0);
+    private static readonly Fraction LogBaseTauYears = Fraction.Of(48.0);
+    private static readonly Fraction LogRotStageSilverThreshold = Fraction.Of(0.25);
+    private static readonly Fraction LogRotStageNurseThreshold = Fraction.Of(0.65);
+    private static readonly Meter WindthrowRefDbhMeters = Meter.Create(0.30);
+    private static readonly Meter WindthrowRefHeightMeters = Meter.Create(18.0);
+    private static readonly AreaM2 WindthrowRefLeafAreaM2 = AreaM2.SquareMeters(160.0);
+    private static readonly SpeedMps WindthrowRefSpeedMps = SpeedMps.Mps(Fraction.Of(32.0));
+    private static readonly SpeedMps SnagMinCritSpeedMps = SpeedMps.Mps(Fraction.Of(4.0));
+    private static readonly Meter AnchorRefRegolithMeters = Meter.Create(0.80);
+    private static readonly Meter MinLogDbhMeters = Meter.Create(0.27);
+    private static readonly Meter StickRainSatDepthMeters = Meter.Create(0.012);
+    private static readonly Meter StickRefRadiusMeters = Meter.Create(0.025);
+    private static readonly Meter StickMinRadiusMeters = Meter.Create(0.015);
+    private static readonly Fraction WoodDryDensityKgPerM3 = Fraction.Of(420.0);
+
     private static readonly BiomassKgPerM2 TinyBiomass = BiomassKgPerM2.KgPerM2(1e-6);
 
     private readonly ulong _worldSeed;
@@ -133,6 +158,9 @@ public sealed class EcohydrologyField
     private EcoMetTickSampler _metSampler;
     private readonly ConcurrentDictionary<(int SubX, int SubZ), EcohydrologySubCellState> _cells = new();
     private readonly Dictionary<(int SubX, int SubZ), List<PlayerFellingStamp>> _fellingStamps = new();
+    private readonly Dictionary<(int SubX, int SubZ), List<PlayerStickPickupStamp>> _stickPickupStamps = new();
+    private readonly Dictionary<(int SubX, int SubZ), List<EcoLightningStrikeStamp>> _lightningStrikeStamps = new();
+    private readonly Dictionary<(int SubX, int SubZ), HashSet<long>> _liveLightningPolledDays = new();
     private readonly object _stampsLock = new();
     private readonly ThreadLocal<EcoSpinupWorkspace> _threadWorkspace = new(() => new EcoSpinupWorkspace());
     private readonly ThreadLocal<List<(int SubX, int SubZ)>> _batchSortScratch = new(() => new List<(int SubX, int SubZ)>(256));
@@ -253,9 +281,11 @@ public sealed class EcohydrologyField
         {
             EcoSiteCondition coreSite = rebuilt.CoreSiteCondition;
             PlayerFellingStamp[] stamps = GetFellingStampsForCell(subX, subZ);
+            PlayerStickPickupStamp[] stickStamps = GetStickPickupStampsForCell(subX, subZ);
+            EcoLightningStrikeStamp[] lightningStamps = GetLightningStrikeStampsForCell(subX, subZ);
             ReplayToWorldTime(
                 rebuilt, _worldSeed, in coreSite, wyStart, targetTime,
-                stamps, drySummerSpell, groundwaterBuffered, activeSampler);
+                stamps, drySummerSpell, groundwaterBuffered, activeSampler, stickStamps, lightningStamps);
         }
 
         _cells[(subX, subZ)] = rebuilt;
@@ -416,6 +446,39 @@ public sealed class EcohydrologyField
         return applied;
     }
 
+    /// <summary>Persists a player stick-pickup stamp and removes the <see cref="EcoStick"/> immediately.</summary>
+    public bool ApplyPlayerStickPickup(int subX, int subZ, PlayerStickPickupStamp stamp)
+    {
+        EcohydrologySubCellState cell = EnsureMaterialized(subX, subZ);
+        bool applied;
+        lock (cell)
+        {
+            applied = ApplyPlayerStickPickup(cell, stamp);
+        }
+        if (applied)
+        {
+            var key = (subX, subZ);
+            lock (_stampsLock)
+            {
+                if (!_stickPickupStamps.TryGetValue(key, out List<PlayerStickPickupStamp>? list))
+                {
+                    list = new List<PlayerStickPickupStamp>();
+                    _stickPickupStamps[key] = list;
+                }
+                list.Add(stamp);
+                list.Sort(static (a, b) =>
+                {
+                    int cmp = a.WorldTime.Seconds() == b.WorldTime.Seconds()
+                        ? 0
+                        : (a.WorldTime < b.WorldTime ? -1 : 1);
+                    return cmp != 0 ? cmp : a.StickStableId.CompareTo(b.StickStableId);
+                });
+            }
+            Interlocked.Increment(ref _globalCellFeatureRevision);
+        }
+        return applied;
+    }
+
     /// <summary>
     /// Restores a single materialized cell back to its immutable baseline when the coupled
     /// <see cref="WatershedHydrologyHistory"/> executes a backward calendar jump.
@@ -458,6 +521,8 @@ public sealed class EcohydrologyField
             return;
 
         PlayerFellingStamp[] stamps = GetFellingStampsForCell(subX, subZ);
+        PlayerStickPickupStamp[] stickStamps = GetStickPickupStampsForCell(subX, subZ);
+        EcoLightningStrikeStamp[] lightningStamps = GetLightningStrikeStampsForCell(subX, subZ);
         bool revChanged = false;
         lock (cell)
         {
@@ -474,8 +539,26 @@ public sealed class EcohydrologyField
                 if (st.WorldTime >= dayStart && st.WorldTime <= midnightWorldTime)
                     ApplyPlayerFelling(cell, st);
             }
+            for (int f = 0; f < stickStamps.Length; f++)
+            {
+                PlayerStickPickupStamp st = stickStamps[f];
+                if (st.WorldTime >= dayStart && st.WorldTime <= midnightWorldTime)
+                    ApplyPlayerStickPickup(cell, st);
+            }
 
             EcoSiteCondition site = cell.CoreSiteCondition;
+            bool hadLiveLightningStampOnDay = false;
+            for (int f = 0; f < lightningStamps.Length; f++)
+            {
+                EcoLightningStrikeStamp st = lightningStamps[f];
+                if (st.WorldTime >= dayStart && st.WorldTime <= midnightWorldTime)
+                {
+                    hadLiveLightningStampOnDay = true;
+                    if (cell.AppliedLightningStrikeHashes is null || !cell.AppliedLightningStrikeHashes.Contains(st.StrikeHash))
+                        ApplyLightningStrikeToCell(cell, _worldSeed, st.WorldTime, st.StrikeHash, in site, st.PeakCurrentKiloAmps);
+                }
+            }
+
             PressureKpa es = EcoClimatePhysics.SatVaporPressure(forcing.AirTempC);
             PressureKpa vpd = es * (Fraction.One - forcing.RelativeHumidityFrac.Limit01());
             PressureKpa pressure = EcoClimatePhysics.BarometricPressure(site.ElevationMeters);
@@ -496,7 +579,8 @@ public sealed class EcohydrologyField
 
             EcoWaterEnergyAudit audit = default;
             long dayIdx = dayStart.ToWorldDays().FloorToLong();
-            StepDailySlowEcology(cell, _worldSeed, dayIdx, in site, in dailyMet, ref audit);
+            bool skipDailyLightning = hadLiveLightningStampOnDay || HasLiveLightningPolledDay(subX, subZ, dayIdx);
+            StepDailySlowEcology(cell, _worldSeed, dayIdx, in site, in dailyMet, ref audit, skipDailyLightning);
             cell.LastUpdatedWorldTime = midnightWorldTime;
             revChanged = cell.CellFeatureRevision != prevRev;
         }
@@ -579,7 +663,9 @@ public sealed class EcohydrologyField
                     fallenLogs: b.FallenLogs,
                     grassLiveBiomass: b.GrassLiveBiomass,
                     grassCuredBiomass: b.GrassCuredBiomass,
-                    grassCuringFrac: b.GrassCuringFrac);
+                    grassCuringFrac: b.GrassCuringFrac,
+                    sticks: b.Sticks,
+                    stumps: b.Stumps);
             }
             RecomputeAggregates(cell);
         }
@@ -602,9 +688,11 @@ public sealed class EcohydrologyField
         EcohydrologySubCellState cell = EnsureMaterialized(subX, subZ, drySummerSpell, groundwaterBuffered, sampler);
         EcoSiteCondition site = cell.CoreSiteCondition;
         PlayerFellingStamp[] stamps = GetFellingStampsForCell(subX, subZ);
+        PlayerStickPickupStamp[] stickStamps = GetStickPickupStampsForCell(subX, subZ);
+        EcoLightningStrikeStamp[] lightningStamps = GetLightningStrikeStampsForCell(subX, subZ);
         return ReplayToWorldTime(
             cell, _worldSeed, in site, _waterYearStartWorldTime, targetWorldTime,
-            stamps, drySummerSpell, groundwaterBuffered, sampler);
+            stamps, drySummerSpell, groundwaterBuffered, sampler, stickStamps, lightningStamps);
     }
 
     /// <summary>
@@ -642,7 +730,7 @@ public sealed class EcohydrologyField
             EcoSiteCondition site = cell.CoreSiteCondition;
             StepFastHydrologyFrame(cell, in site, in frame, ref audit, groundwaterBuffered);
             if (isMidnight)
-                StepDailySlowEcology(cell, _worldSeed, dayIdx, in site, in frame.Met, ref audit);
+                StepDailySlowEcology(cell, _worldSeed, dayIdx, in site, in frame.Met, ref audit, HasLiveLightningPolledDay(sx, sz, dayIdx));
             cell.LastUpdatedWorldTime = tickEndWorldTime;
         }
     }
@@ -655,6 +743,972 @@ public sealed class EcohydrologyField
                 ? list.ToArray()
                 : Array.Empty<PlayerFellingStamp>();
         }
+    }
+
+    private PlayerStickPickupStamp[] GetStickPickupStampsForCell(int subX, int subZ)
+    {
+        lock (_stampsLock)
+        {
+            return _stickPickupStamps.TryGetValue((subX, subZ), out List<PlayerStickPickupStamp>? list)
+                ? list.ToArray()
+                : Array.Empty<PlayerStickPickupStamp>();
+        }
+    }
+
+    private EcoLightningStrikeStamp[] GetLightningStrikeStampsForCell(int subX, int subZ)
+    {
+        lock (_stampsLock)
+        {
+            return _lightningStrikeStamps.TryGetValue((subX, subZ), out List<EcoLightningStrikeStamp>? list)
+                ? list.ToArray()
+                : Array.Empty<EcoLightningStrikeStamp>();
+        }
+    }
+
+    private void RecordLiveLightningPolledDay(int subX, int subZ, long dayIdx)
+    {
+        lock (_stampsLock)
+        {
+            if (!_liveLightningPolledDays.TryGetValue((subX, subZ), out HashSet<long>? days))
+            {
+                days = new HashSet<long>();
+                _liveLightningPolledDays[(subX, subZ)] = days;
+            }
+            days.Add(dayIdx);
+        }
+    }
+
+    private bool HasLiveLightningPolledDay(int subX, int subZ, long dayIdx)
+    {
+        lock (_stampsLock)
+        {
+            if (_liveLightningPolledDays.TryGetValue((subX, subZ), out HashSet<long>? days) && days.Contains(dayIdx))
+                return true;
+            if (_lightningStrikeStamps.TryGetValue((subX, subZ), out List<EcoLightningStrikeStamp>? list))
+            {
+                for (int i = 0; i < list.Count; i++)
+                {
+                    if (list[i].WorldTime.ToWorldDays().FloorToLong() == dayIdx)
+                        return true;
+                }
+            }
+            return false;
+        }
+    }
+
+    private bool HasLightningStrikeStamp(int subX, int subZ, WorldTimeSeconds worldTime, ulong strikeHash)
+    {
+        lock (_stampsLock)
+        {
+            if (!_lightningStrikeStamps.TryGetValue((subX, subZ), out List<EcoLightningStrikeStamp>? list))
+                return false;
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].StrikeHash == strikeHash && list[i].WorldTime == worldTime)
+                    return true;
+            }
+            return false;
+        }
+    }
+
+    private void RecordLightningStrikeStamp(int subX, int subZ, EcoLightningStrikeStamp stamp)
+    {
+        lock (_stampsLock)
+        {
+            if (!_lightningStrikeStamps.TryGetValue((subX, subZ), out List<EcoLightningStrikeStamp>? list))
+            {
+                list = new List<EcoLightningStrikeStamp>(4);
+                _lightningStrikeStamps[(subX, subZ)] = list;
+            }
+            for (int i = 0; i < list.Count; i++)
+            {
+                if (list[i].StrikeHash == stamp.StrikeHash && list[i].WorldTime == stamp.WorldTime)
+                    return;
+            }
+            list.Add(stamp);
+            list.Sort(static (a, b) =>
+            {
+                int cmp = a.WorldTime.Seconds() == b.WorldTime.Seconds()
+                    ? 0
+                    : (a.WorldTime < b.WorldTime ? -1 : 1);
+                return cmp != 0 ? cmp : a.StrikeHash.CompareTo(b.StrikeHash);
+            });
+        }
+    }
+
+    // -------------------------------------------------------------------------
+    // Shared 1:1 History <-> Live Play Deadwood, Snag Toppling & EcoStick Laws
+    // -------------------------------------------------------------------------
+
+    /// <summary>Returns true when ground snow depth buries fine woody debris (&gt; 0.08 m).</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static bool IsStickBuriedBySnow(Meter snowDepthMeters) => snowDepthMeters > StickSnowBurialDepthMeters;
+
+    /// <summary>Deterministic per-snag maximum standing lifetime derived strictly from Guild and StableId.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static WorldYears ComputeSnagMaxLifeYears(PlantGuild guild, ulong stableId)
+    {
+        ref readonly EcoGuildSpec sp = ref EcoGuildCatalog.Specs[(int)guild];
+        Fraction uLife = EcoDeterministicHash.Slice16ToFraction(EcoDeterministicHash.FastMix(stableId ^ 0x5A610001UL), 16);
+        return sp.SnagLifeMinYears + (sp.SnagLifeMaxYears - sp.SnagLifeMinYears) * uLife;
+    }
+
+    /// <summary>
+    /// Shared Harmon et al. (1986) diameter-scaled exponential log decay (<c>tau = max(16, 48 * (D / 0.35 m)) yr</c>)
+    /// executed identically during 300 yr spin-up and live daily stepping. Returns <c>false</c> when
+    /// <c>DecayFrac &gt;= 0.95</c> and the log should be pruned.
+    /// </summary>
+    public static bool TryAdvanceLogDecay(ref EcoFallenLog log, WorldYears dtYears, out bool rotStageChanged)
+    {
+        Fraction dtYrVal = dtYears.Years();
+        if (dtYrVal <= Fraction.Zero)
+        {
+            rotStageChanged = false;
+            return log.DecayFrac < DeadwoodPruneDecayFrac;
+        }
+
+        Fraction tauYr = Fraction.Max(LogMinTauYears, LogBaseTauYears * ((log.RadiusMeters * Fraction.Of(2.0)) / LogDecayRefDiameterMeters));
+        Fraction decayStep = Fraction.One - (-dtYrVal / tauYr).Exp();
+        Fraction oldDecay = log.DecayFrac.Limit01();
+        Fraction nextDecay = oldDecay + (Fraction.One - oldDecay) * decayStep;
+        if (nextDecay >= DeadwoodPruneDecayFrac)
+        {
+            rotStageChanged = true;
+            return false;
+        }
+
+        int oldStage = oldDecay < LogRotStageSilverThreshold ? 0 : (oldDecay < LogRotStageNurseThreshold ? 1 : 2);
+        int nextStage = nextDecay < LogRotStageSilverThreshold ? 0 : (nextDecay < LogRotStageNurseThreshold ? 1 : 2);
+        rotStageChanged = oldStage != nextStage;
+
+        log.DecayFrac = nextDecay;
+        Fraction fuelRetain = Fraction.One - decayStep * Fraction.Of(0.7);
+        log.DryFuelKg = log.DryFuelKg * fuelRetain;
+        log.DampFuelKg = log.DampFuelKg * fuelRetain;
+
+        // Multi-year spin-up steps also season green logs toward equilibrium moisture (~0.24)
+        if (dtYrVal >= Fraction.Of(0.5))
+        {
+            Fraction eqMoist = Fraction.Of(0.24);
+            Fraction seasonStep = Fraction.One - (-dtYrVal / Fraction.Of(0.8)).Exp();
+            Fraction curM = log.WoodMoistureFrac <= Fraction.Zero ? eqMoist : log.WoodMoistureFrac;
+            log.WoodMoistureFrac = (curM + (eqMoist - curM) * seasonStep).LimitTo(Fraction.Of(0.08), Fraction.Of(0.90));
+            RebalanceLogFuelFromMoisture(ref log);
+        }
+        return true;
+    }
+
+    /// <summary>
+    /// Seasons/dries or wets an <see cref="EcoFallenLog"/> via diameter-scaled Fosberg (1970) /
+    /// Nelson (2000) 1000-h coarse-woody-debris moisture dynamics, conserving total remaining wood
+    /// mass while shifting damp greenwood into dry burnable fuel over dry months.
+    /// </summary>
+    public static void UpdateLogMoisture(
+        ref EcoFallenLog log,
+        in EcoMetTick dailyMet,
+        Fraction canopyTransmittance,
+        Fraction subCanopyWindAtten,
+        Fraction soilSatFrac,
+        Meter groundSweMeters)
+    {
+        Fraction dtDays = dailyMet.DurationSeconds / SecondsPerDay;
+        if (dtDays <= Fraction.Zero)
+            return;
+
+        Fraction emcTarget = ComputeDeadFuelEmc(dailyMet.AirTempC, dailyMet.RelativeHumidityFrac);
+        if (soilSatFrac > Fraction.Of(0.55))
+        {
+            Fraction wetExcess = ((soilSatFrac - Fraction.Of(0.55)) / Fraction.Of(0.45)).Limit01();
+            emcTarget = emcTarget + Fraction.Of(0.22) * wetExcess;
+        }
+        if (groundSweMeters > SnowCoverThresholdMeters)
+            emcTarget = Fraction.Max(emcTarget, Fraction.Of(0.42));
+
+        // Fickian radial moisture diffusion lag scales quadratically with trunk diameter/radius (tau ~ D^2; ~42 d at R = 0.15 m)
+        Fraction rRatio = log.RadiusMeters / Meter.Create(0.15);
+        Fraction rScaleSq = (rRatio * rRatio).LimitTo(Fraction.Of(0.25), Fraction.Of(4.0));
+        Fraction tauDays = Fraction.Of(42.0) * rScaleSq;
+
+        Fraction solarWindBoost = Fraction.One;
+        if (dailyMet.AirTempC > ZeroC && groundSweMeters <= SnowCoverThresholdMeters)
+        {
+            IrradianceWPerM2 iGround = dailyMet.SolarOpenWPerM2 * canopyTransmittance;
+            SpeedMps uSub = dailyMet.OpenWindSpeedMps * subCanopyWindAtten;
+            solarWindBoost = (Fraction.Of(0.75) + Fraction.Of(0.0022) * iGround.WPerM2() + Fraction.Of(0.12) * uSub.Mps())
+                .LimitTo(Fraction.Of(0.5), Fraction.Of(2.2));
+        }
+        else
+        {
+            solarWindBoost = Fraction.Of(0.20);
+        }
+
+        // Rain wets outer shell slowly compared to fine sticks
+        Fraction rainWet = (dailyMet.RainDepthMeters / Meter.Create(0.025)).Limit01() * Fraction.Of(0.05);
+        Fraction curMoist = log.WoodMoistureFrac <= Fraction.Zero ? SeasonedSnagMoistureFrac : log.WoodMoistureFrac;
+        Fraction mWetted = Fraction.Min(Fraction.Of(0.90), curMoist + rainWet);
+        Fraction mNext = (emcTarget + (mWetted - emcTarget) * (-(dtDays * solarWindBoost) / tauDays).Exp())
+            .LimitTo(Fraction.Of(0.06), Fraction.Of(0.90));
+        log.WoodMoistureFrac = mNext;
+        RebalanceLogFuelFromMoisture(ref log);
+    }
+
+    internal static void RebalanceLogFuelFromMoisture(ref EcoFallenLog log)
+    {
+        MassKg totalKg = log.DryFuelKg + log.DampFuelKg;
+        if (totalKg <= MassKg.Zero)
+            return;
+        Fraction dryShare = (Fraction.One - Fraction.Of(1.35) * log.WoodMoistureFrac.Limit01()).Limit01();
+        log.DryFuelKg = totalKg * dryShare;
+        log.DampFuelKg = MassKg.Max(MassKg.Zero, totalKg - log.DryFuelKg);
+        int dampByte = (log.WoodMoistureFrac * Fraction.Of(255.0) + Fraction.Of(0.5)).FloorToInt();
+        log.DampFracByte = (byte)Math.Clamp(dampByte, 0, 255);
+    }
+
+    /// <summary>
+    /// Colorado Front Range annual cloud-to-ground lightning flash density (flashes / km^2 / yr)
+    /// anchored to López &amp; Holle (1986; 2–6 flashes/km^2/yr) scaled by elevation &amp; ridge exposure.
+    /// </summary>
+    public static Fraction ComputeAnnualCgFlashesPerKm2(in EcoSiteCondition site)
+    {
+        Fraction elevBoost = Fraction.One
+            + Fraction.Of(0.35) * ((site.ElevationMeters.Meters() - Fraction.Of(2600.0)) / Fraction.Of(1000.0))
+                .LimitTo(Fraction.Zero, Fraction.Of(1.2));
+        Fraction ridgeBoost = Fraction.One
+            + Fraction.Of(0.45) * ((site.MeanWindSpeedMps.Mps() - Fraction.Of(3.0)) / Fraction.Of(7.0))
+                .Limit01();
+        return (Fraction.Of(3.2) * elevBoost * ridgeBoost).LimitTo(Fraction.Of(2.0), Fraction.Of(6.5));
+    }
+
+    /// <summary>
+    /// Live convective CG flash rate (flashes / km^2 / s) anchored to López &amp; Holle (1986) and
+    /// Price &amp; Rind (1992) convective intensity scaling with precipitation rate, temperature, and ridge exposure.
+    /// </summary>
+    public static Fraction ComputeLiveCgFlashRatePerKm2PerSec(
+        in EcoSiteCondition site,
+        RockiesWeatherRegime weatherRegime,
+        TempC airTempC,
+        PrecipRateMmPerHour precipRate)
+    {
+        if (airTempC < TwoC)
+            return Fraction.Zero;
+
+        Fraction regimeMult = weatherRegime switch
+        {
+            RockiesWeatherRegime.SummerMonsoonStorm => Fraction.One,
+            RockiesWeatherRegime.SpringUpslopeStorm => Fraction.Of(0.18),
+            _ => Fraction.Zero,
+        };
+        if (regimeMult <= Fraction.Zero)
+            return Fraction.Zero;
+
+        Fraction topoScale = ComputeAnnualCgFlashesPerKm2(in site) / Fraction.Of(3.2);
+        // Price & Rind (1992) nonlinear convective intensity scaling with rainfall rate & buoyancy
+        Fraction rainIntensityFactor = (Fraction.One + precipRate.MmPerHour() / Fraction.Of(4.0)).Pow(Fraction.Of(1.35));
+        Fraction thermalFactor = Fraction.One + ((airTempC.Celsius() - Fraction.Of(6.0)) / Fraction.Of(14.0)).Limit01();
+        // Baseline 0.0045 flashes/km^2/s during active Front Range monsoon storm (~1 flash / 45 s across 5x5 cells)
+        return Fraction.Of(0.0045) * regimeMult * topoScale * rainIntensityFactor * thermalFactor;
+    }
+
+    /// <summary>
+    /// Eriksson (1987) / IEC 62305-2 electrogeometric tree attractive collection weight proportional to
+    /// <c>h^2 * C_d</c>, favoring tall emergent canopy trees and ridge-top trees over short saplings.
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Fraction ComputeTreeAttractiveWeight(Meter heightMeters, Meter canopyMeanHeightMeters)
+    {
+        Fraction h = Fraction.Max(Fraction.Of(0.5), heightMeters.Meters());
+        Fraction refH = Fraction.Max(Fraction.Of(4.0), canopyMeanHeightMeters.Meters());
+        Fraction protrusion = Fraction.Max(Fraction.Zero, (h - refH) / refH);
+        Fraction exposureCd = Fraction.One + Fraction.Of(0.85) * protrusion;
+        return h * h * exposureCd;
+    }
+
+    /// <summary>
+    /// Berger et al. (1975) / Rakov &amp; Uman (2003) log-normal first-return-stroke peak current (kA;
+    /// median 30 kA, sigma_ln = 0.62) sampled deterministically via Box-Muller from a 64-bit hash.
+    /// </summary>
+    public static Fraction SampleLightningPeakCurrentKiloAmps(ulong hash)
+    {
+        Fraction u1 = Fraction.Max(Fraction.Of(1e-6), EcoDeterministicHash.ToUnitFraction(EcoDeterministicHash.Mix64(hash ^ 0x1A2B3C4DUL)));
+        Fraction u2 = EcoDeterministicHash.ToUnitFraction(EcoDeterministicHash.Mix64(hash ^ 0x5E6F7A8BUL));
+        Fraction z = (Fraction.Of(-2.0) * u1.Log()).Sqrt() * (Fraction.Of(2.0) * Fraction.Pi * u2).Cos();
+        return (Fraction.Of(30.0) * (Fraction.Of(0.62) * z).Exp()).LimitTo(Fraction.Of(6.0), Fraction.Of(180.0));
+    }
+
+    /// <summary>Constructs a charred <see cref="EcoFallenLogSource.LightningStrike"/> fallen log.</summary>
+    public static EcoFallenLog CreateLightningFallLog(
+        ulong treeStableId,
+        PlantGuild guild,
+        Meter xMeters,
+        Meter zMeters,
+        Meter dbhMeters,
+        Meter heightMeters,
+        MassKg woodyBiomassKg,
+        bool isLiveGreenWood,
+        AngleRad prevailingWindYawRad,
+        ulong strikeHash)
+    {
+        AngleRad jitter = AngleRad.Radians((EcoDeterministicHash.Slice16ToFraction(strikeHash, 16) - Fraction.Of(0.5)) * Fraction.Of(1.6));
+        Fraction initMoist = isLiveGreenWood ? GreenWoodInitialMoistureFrac : SeasonedSnagMoistureFrac;
+        MassKg totalFuel = woodyBiomassKg * (isLiveGreenWood ? Fraction.Of(0.82) : Fraction.Of(0.75));
+        var log = new EcoFallenLog
+        {
+            StableId = EcoDeterministicHash.FastMix(treeStableId ^ 0x11647F01UL),
+            XMeters = xMeters,
+            ZMeters = zMeters,
+            LengthMeters = heightMeters * Fraction.Of(0.88),
+            RadiusMeters = dbhMeters * Fraction.Of(0.50),
+            FallYawRad = prevailingWindYawRad + jitter,
+            DryFuelKg = totalFuel,
+            DampFuelKg = MassKg.Zero,
+            DecayFrac = isLiveGreenWood ? Fraction.Of(0.02) : Fraction.Of(0.18),
+            WoodMoistureFrac = initMoist,
+            Guild = guild,
+            DampFracByte = 0,
+            Source = EcoFallenLogSource.LightningStrike,
+            DamageFlags = 1,
+        };
+        RebalanceLogFuelFromMoisture(ref log);
+        return log;
+    }
+
+    /// <summary>
+    /// Applies a single deterministic convective CG lightning strike directly to <paramref name="cell"/>
+    /// using Eriksson (1987) <c>h^2</c> tree targeting and Berger et al. (1975) peak current cambial
+    /// steam-flash damage (1:1 parity with 300 yr spin-up).
+    /// </summary>
+    public static EcoLightningStrikeEvent ApplyLightningStrikeToCell(
+        EcohydrologySubCellState cell,
+        ulong worldSeed,
+        WorldTimeSeconds worldTime,
+        ulong strikeHash,
+        in EcoSiteCondition site,
+        Fraction? peakCurrentOverrideKiloAmps = null)
+    {
+        if (cell is null) throw new ArgumentNullException(nameof(cell));
+        if (cell.Trees is null || cell.FallenLogs is null || cell.Stumps is null || cell.Sticks is null)
+            throw new InvalidOperationException("Cannot apply lightning strike to a compacted cell; materialize first.");
+
+        Fraction peakKa = peakCurrentOverrideKiloAmps ?? SampleLightningPeakCurrentKiloAmps(strikeHash);
+        Fraction flashIntensity = (peakKa / Fraction.Of(80.0)).LimitTo(Fraction.Of(0.35), Fraction.One);
+        ulong strikeId = EcoDeterministicHash.FastMix(strikeHash ^ 0x11647E7EUL);
+
+        EcoTree[] trees = cell.Trees;
+        if (trees.Length == 0)
+        {
+            Meter gx = EcohydrologySubCellState.CellSizeMeters * (Fraction.Of(cell.SubX) + EcoDeterministicHash.Slice16ToFraction(strikeHash, 0));
+            Meter gz = EcohydrologySubCellState.CellSizeMeters * (Fraction.Of(cell.SubZ) + EcoDeterministicHash.Slice16ToFraction(strikeHash, 16));
+            return new EcoLightningStrikeEvent(
+                strikeId, worldTime, cell.SubX, cell.SubZ, gx, gz, Meter.Zero,
+                hitTreeStableId: 0, felledTree: false, scarredSnag: false, peakKa, flashIntensity);
+        }
+
+        // Compute mean canopy height & Eriksson h^2 attractive weights
+        Fraction hSum = Fraction.Zero;
+        for (int i = 0; i < trees.Length; i++)
+            hSum = hSum + trees[i].HeightMeters.Meters();
+        Meter canopyMeanH = Meter.Meters(hSum / Fraction.Of(trees.Length));
+
+        Fraction totalWeight = Fraction.Zero;
+        for (int i = 0; i < trees.Length; i++)
+            totalWeight = totalWeight + ComputeTreeAttractiveWeight(trees[i].HeightMeters, canopyMeanH);
+
+        Fraction uPick = EcoDeterministicHash.ToUnitFraction(EcoDeterministicHash.FastMix(strikeHash ^ 0x11647002UL)) * totalWeight;
+        int hitIdx = trees.Length - 1;
+        Fraction accum = Fraction.Zero;
+        for (int i = 0; i < trees.Length; i++)
+        {
+            accum = accum + ComputeTreeAttractiveWeight(trees[i].HeightMeters, canopyMeanH);
+            if (uPick <= accum)
+            {
+                hitIdx = i;
+                break;
+            }
+        }
+
+        EcoTree hitTree = trees[hitIdx];
+        long dayIdx = worldTime.ToWorldDays().FloorToLong();
+        Meter cellMinX = EcohydrologySubCellState.CellSizeMeters * Fraction.Of(cell.SubX);
+        Meter cellMinZ = EcohydrologySubCellState.CellSizeMeters * Fraction.Of(cell.SubZ);
+        Meter cellMaxX = cellMinX + EcohydrologySubCellState.CellSizeMeters;
+        Meter cellMaxZ = cellMinZ + EcohydrologySubCellState.CellSizeMeters;
+        Fraction sSat = cell.SoilSaturationFrac;
+
+        bool wasSnag = hitTree.IsSnag;
+        bool explosiveShatter = wasSnag || peakKa >= LightningExplosiveCurrentKiloAmps;
+
+        if (explosiveShatter)
+        {
+            // Remove tree/snag and spawn charred LightningStrike log + jagged split stump (for live trees) + shattered slash sticks
+            EcoTree[] nextTrees = trees.Length == 1 ? Array.Empty<EcoTree>() : new EcoTree[trees.Length - 1];
+            if (hitIdx > 0) Array.Copy(trees, 0, nextTrees, 0, hitIdx);
+            if (hitIdx < trees.Length - 1) Array.Copy(trees, hitIdx + 1, nextTrees, hitIdx, trees.Length - hitIdx - 1);
+            cell.Trees = nextTrees;
+
+            EcoFallenLog fallen = CreateLightningFallLog(
+                hitTree.StableId, hitTree.Guild, hitTree.XMeters, hitTree.ZMeters,
+                hitTree.DbhMeters, hitTree.HeightMeters, hitTree.WoodyBiomassKg,
+                isLiveGreenWood: !wasSnag, site.PrevailingWindYawRad, strikeHash);
+
+            EcoFallenLog[] nextLogs = new EcoFallenLog[cell.FallenLogs.Length + 1];
+            Array.Copy(cell.FallenLogs, nextLogs, cell.FallenLogs.Length);
+            nextLogs[nextLogs.Length - 1] = fallen;
+            Array.Sort(nextLogs, static (a, b) => a.StableId.CompareTo(b.StableId));
+            cell.FallenLogs = nextLogs;
+
+            if (!wasSnag)
+            {
+                EcoStump[] nextStumps = new EcoStump[cell.Stumps.Length + 1];
+                Array.Copy(cell.Stumps, nextStumps, cell.Stumps.Length);
+                nextStumps[nextStumps.Length - 1] = new EcoStump
+                {
+                    StableId = EcoDeterministicHash.Mix64(hitTree.StableId ^ 0x11647571UL),
+                    FelledAtWorldTime = worldTime,
+                    XMeters = hitTree.XMeters,
+                    ZMeters = hitTree.ZMeters,
+                    DbhMeters = hitTree.DbhMeters,
+                    Guild = hitTree.Guild,
+                    RootDecayByte = 0,
+                    StumpFlags = 1, // jagged lightning-split stump
+                };
+                Array.Sort(nextStumps, static (a, b) => a.StableId.CompareTo(b.StableId));
+                cell.Stumps = nextStumps;
+            }
+
+            if (cell.Sticks.Length < MaxSticksPerCell)
+            {
+                EcoStick[] slashBuf = new EcoStick[6];
+                int slashCount = 0;
+                AppendImpactSlashSticks(
+                    worldSeed, in fallen, dayIdx, sSat, slashBuf, ref slashCount, slashBuf.Length,
+                    stickCountOverride: 6,
+                    initialMoistureOverride: wasSnag ? SeasonedSnagMoistureFrac : GreenWoodInitialMoistureFrac);
+                int addCount = Math.Min(slashCount, MaxSticksPerCell - cell.Sticks.Length);
+                if (addCount > 0)
+                {
+                    EcoStick[] nextSticks = new EcoStick[cell.Sticks.Length + addCount];
+                    Array.Copy(cell.Sticks, nextSticks, cell.Sticks.Length);
+                    for (int k = 0; k < addCount; k++)
+                        nextSticks[cell.Sticks.Length + k] = ClampStickToCell(slashBuf[k], cellMinX, cellMinZ, cellMaxX, cellMaxZ);
+                    Array.Sort(nextSticks, static (a, b) => a.StableId.CompareTo(b.StableId));
+                    cell.Sticks = nextSticks;
+                }
+            }
+
+            cell.AppliedLightningStrikeHashes ??= new HashSet<ulong>();
+            cell.AppliedLightningStrikeHashes.Add(strikeHash);
+            cell.CellFeatureRevision++;
+            RecomputeAggregates(cell);
+            return new EcoLightningStrikeEvent(
+                strikeId, worldTime, cell.SubX, cell.SubZ,
+                hitTree.XMeters, hitTree.ZMeters, hitTree.HeightMeters,
+                hitTree.StableId, felledTree: true, scarredSnag: false, peakKa, flashIntensity);
+        }
+        else
+        {
+            // Moderate return stroke kills live tree standing as a spiral-scarred lightning snag + blasted sticks (1:1 parity with spin-up)
+            hitTree.DeadnessByte = 255;
+            hitTree.LeafAreaM2 = AreaM2.Zero;
+            hitTree.YearsSinceDeath = WorldYears.Zero;
+            hitTree.HeightMeters = Meter.Max(Meter.Create(2.0), hitTree.HeightMeters * Fraction.Of(0.95));
+            hitTree.CrownRadiusMeters = hitTree.CrownRadiusMeters * Fraction.Of(0.60);
+            hitTree.DamageFlags |= 1;
+            trees[hitIdx] = hitTree;
+
+            if (cell.Sticks.Length < MaxSticksPerCell)
+            {
+                var dummyLog = new EcoFallenLog
+                {
+                    StableId = hitTree.StableId ^ 0x116475C4UL,
+                    XMeters = hitTree.XMeters,
+                    ZMeters = hitTree.ZMeters,
+                    LengthMeters = Meter.Max(Meter.Create(3.0), hitTree.CrownRadiusMeters * Fraction.Of(2.0)),
+                    RadiusMeters = hitTree.DbhMeters * Fraction.Of(0.5),
+                    FallYawRad = site.PrevailingWindYawRad,
+                    DecayFrac = Fraction.Of(0.03),
+                    Guild = hitTree.Guild,
+                };
+                EcoStick[] blastBuf = new EcoStick[3];
+                int blastCount = 0;
+                AppendImpactSlashSticks(
+                    worldSeed, in dummyLog, dayIdx, sSat, blastBuf, ref blastCount, blastBuf.Length,
+                    stickCountOverride: 3, initialMoistureOverride: GreenWoodInitialMoistureFrac);
+                int addCount = Math.Min(blastCount, MaxSticksPerCell - cell.Sticks.Length);
+                if (addCount > 0)
+                {
+                    EcoStick[] nextSticks = new EcoStick[cell.Sticks.Length + addCount];
+                    Array.Copy(cell.Sticks, nextSticks, cell.Sticks.Length);
+                    for (int k = 0; k < addCount; k++)
+                        nextSticks[cell.Sticks.Length + k] = ClampStickToCell(blastBuf[k], cellMinX, cellMinZ, cellMaxX, cellMaxZ);
+                    Array.Sort(nextSticks, static (a, b) => a.StableId.CompareTo(b.StableId));
+                    cell.Sticks = nextSticks;
+                }
+            }
+
+            cell.AppliedLightningStrikeHashes ??= new HashSet<ulong>();
+            cell.AppliedLightningStrikeHashes.Add(strikeHash);
+            cell.CellFeatureRevision++;
+            RecomputeAggregates(cell);
+            return new EcoLightningStrikeEvent(
+                strikeId, worldTime, cell.SubX, cell.SubZ,
+                hitTree.XMeters, hitTree.ZMeters, hitTree.HeightMeters,
+                hitTree.StableId, felledTree: false, scarredSnag: true, peakKa, flashIntensity);
+        }
+    }
+
+    /// <summary>
+    /// Deterministically polls canonical 10-second live thunderstorm CG lightning slots in
+    /// <c>(windowStart, windowEnd]</c> across loaded cells within <paramref name="cellRadius"/> of
+    /// <c>(centerSubX, centerSubZ)</c>, mutating any struck cell immediately (bumping
+    /// <see cref="EcohydrologySubCellState.CellFeatureRevision"/>) and emitting
+    /// <see cref="EcoLightningStrikeEvent"/> records for 3D bolt &amp; speed-of-sound thunder playback.
+    /// </summary>
+    public int PollLiveThunderstormStrikes(
+        int centerSubX,
+        int centerSubZ,
+        int cellRadius,
+        WorldTimeSeconds windowStart,
+        WorldTimeSeconds windowEnd,
+        RockiesWeatherRegime weatherRegime,
+        TempC airTempC,
+        PrecipRateMmPerHour precipRate,
+        List<EcoLightningStrikeEvent> eventsOut)
+    {
+        if (eventsOut is null) throw new ArgumentNullException(nameof(eventsOut));
+        if (windowEnd <= windowStart || cellRadius < 0)
+            return 0;
+
+        Fraction slotSec = LightningSlotDuration.Seconds();
+        long firstSlot = (windowStart.Seconds() / slotSec).FloorToLong() + 1L;
+        long lastSlot = (windowEnd.Seconds() / slotSec).FloorToLong();
+        if (lastSlot < firstSlot)
+            return 0;
+
+        Fraction cellAreaKm2 = Fraction.Of(4096.0 / 1_000_000.0);
+        int emitted = 0;
+
+        for (long slot = firstSlot; slot <= lastSlot; slot++)
+        {
+            WorldTimeSeconds slotTime = WorldTimeSeconds.Seconds(Fraction.Of(slot) * slotSec);
+            for (int dz = -cellRadius; dz <= cellRadius; dz++)
+            {
+                int sz = centerSubZ + dz;
+                for (int dx = -cellRadius; dx <= cellRadius; dx++)
+                {
+                    int sx = centerSubX + dx;
+                    if (!_cells.TryGetValue((sx, sz), out EcohydrologySubCellState? cell))
+                        continue;
+
+                    EcoLightningStrikeEvent ev = default;
+                    bool struck = false;
+                    bool polledActiveStorm = false;
+                    ulong hSlot = 0;
+                    lock (cell)
+                    {
+                        if (cell.IsCompacted)
+                            continue;
+
+                        EcoSiteCondition site = cell.CoreSiteCondition;
+                        Fraction rateKm2Sec = ComputeLiveCgFlashRatePerKm2PerSec(in site, weatherRegime, airTempC, precipRate);
+                        if (rateKm2Sec <= Fraction.Zero)
+                            continue;
+                        polledActiveStorm = true;
+
+                        Fraction lambda = rateKm2Sec * cellAreaKm2 * slotSec;
+                        Fraction pStrike = Fraction.One - (-lambda).Exp();
+                        hSlot = EcoDeterministicHash.Hash5(_worldSeed ^ 0x11647100UL, sx, sz, slot, 0);
+                        if (EcoDeterministicHash.Low24ToFraction(hSlot) < pStrike
+                            && !HasLightningStrikeStamp(sx, sz, slotTime, hSlot))
+                        {
+                            ev = ApplyLightningStrikeToCell(cell, _worldSeed, slotTime, hSlot, in site);
+                            struck = true;
+                        }
+                    }
+
+                    if (polledActiveStorm)
+                        RecordLiveLightningPolledDay(sx, sz, slotTime.ToWorldDays().FloorToLong());
+
+                    if (struck)
+                    {
+                        if (ev.HitTreeStableId != 0)
+                        {
+                            RecordLightningStrikeStamp(sx, sz, new EcoLightningStrikeStamp(slotTime, hSlot, ev.PeakCurrentKiloAmps));
+                            Interlocked.Increment(ref _globalCellFeatureRevision);
+                        }
+                        eventsOut.Add(ev);
+                        emitted++;
+                    }
+                }
+            }
+        }
+
+        return emitted;
+    }
+
+    /// <summary>
+    /// Shared Gardiner (2000) 1st-power H overturning threshold for a standing dead snag with
+    /// progressive root-collar rot weakening (1:1 parity between 300 yr spin-up and live windstorms).
+    /// </summary>
+    public static SpeedMps ComputeSnagCriticalWindSpeed(
+        Meter dbhMeters,
+        Meter heightMeters,
+        PlantGuild guild,
+        WorldYears yearsSinceDeath,
+        WorldYears maxSnagLifeYears,
+        Fraction rootAnchorage)
+    {
+        ref readonly EcoGuildSpec sp = ref EcoGuildCatalog.Specs[(int)guild];
+        Fraction dVal = Fraction.Max(Fraction.Of(0.05), dbhMeters.Meters());
+        Fraction d075 = (dVal * dVal.Sqrt()).Sqrt();
+        AreaM2 refLiveLeafArea = AreaM2.SquareMeters(sp.LeafAlpha * dVal * d075);
+        AreaM2 effDragArea = AreaM2.Max(AreaM2.SquareMeters(8.0), refLiveLeafArea * Fraction.Of(0.18));
+
+        Fraction rotTauYr = Fraction.Max(Fraction.Of(4.0), maxSnagLifeYears.Years() * Fraction.Of(0.65));
+        Fraction rotFactor = (-yearsSinceDeath.Years() / rotTauYr).Exp();
+        Fraction snagAnch = Fraction.Max(Fraction.Of(0.01), rootAnchorage * rotFactor);
+
+        Fraction dRatio = dbhMeters / WindthrowRefDbhMeters;
+        Fraction hRatio = Meter.Max(Meter.Create(1.4), heightMeters) / WindthrowRefHeightMeters;
+        Fraction aRatio = Fraction.Max(Fraction.Of(0.05), effDragArea / WindthrowRefLeafAreaM2);
+        Fraction uCritRatioSq = (snagAnch * dRatio * dRatio * dRatio) / (hRatio * aRatio);
+        return SpeedMps.Max(SnagMinCritSpeedMps, WindthrowRefSpeedMps * uCritRatioSq.Sqrt());
+    }
+
+    /// <summary>
+    /// Shared deterministic Gardiner (2000) snag-toppling test used in both 300 yr spin-up and live
+    /// daily windstorm stepping.
+    /// </summary>
+    public static bool EvaluateSnagToppling(
+        ulong worldSeed,
+        ulong snagStableId,
+        long periodKey,
+        Meter dbhMeters,
+        Meter heightMeters,
+        PlantGuild guild,
+        WorldYears yearsSinceDeath,
+        WorldYears maxSnagLifeYears,
+        Fraction rootAnchorage,
+        SpeedMps gustSpeedMps,
+        WorldYears dtYears)
+    {
+        if (yearsSinceDeath >= maxSnagLifeYears)
+            return true;
+
+        SpeedMps uCrit = ComputeSnagCriticalWindSpeed(
+            dbhMeters, heightMeters, guild, yearsSinceDeath, maxSnagLifeYears, rootAnchorage);
+        Fraction windRatio = gustSpeedMps / uCrit;
+        if (windRatio <= Fraction.Of(0.78))
+            return false;
+        if (windRatio >= Fraction.Of(1.35))
+            return true;
+
+        Fraction exc = windRatio - Fraction.Of(0.78);
+        // Continuous physical gust-exceedance hazard rate [yr^-1] integrated identically across 5-yr spin-up and 1-day live steps
+        Fraction hazardPerYear = Fraction.Of(0.18) * exc * exc;
+        Fraction pTopple = Fraction.One - (-hazardPerYear * Fraction.Max(Fraction.Zero, dtYears.Years())).Exp();
+        ulong h = EcoDeterministicHash.FastMix(snagStableId ^ worldSeed ^ ((ulong)periodKey * 0x9E3779B97F4A7C15UL) ^ 0x5A6FA11UL);
+        return EcoDeterministicHash.Low24ToFraction(h) < pTopple;
+    }
+
+    /// <summary>Constructs a full-length bleached <see cref="EcoFallenLogSource.SnagFall"/> log from a toppled snag.</summary>
+    public static EcoFallenLog CreateSnagFallLog(
+        ulong snagStableId,
+        PlantGuild guild,
+        Meter xMeters,
+        Meter zMeters,
+        Meter dbhMeters,
+        Meter heightMeters,
+        MassKg woodyBiomassKg,
+        AngleRad prevailingWindYawRad,
+        ulong periodHashKey)
+    {
+        ulong hFall = EcoDeterministicHash.FastMix(snagStableId ^ periodHashKey ^ 0xCAFE0003UL);
+        AngleRad jitter = AngleRad.Radians((EcoDeterministicHash.Slice16ToFraction(hFall, 0) - Fraction.Of(0.5)) * Fraction.Of(1.1));
+        return new EcoFallenLog
+        {
+            StableId = EcoDeterministicHash.FastMix(snagStableId ^ 0xF00D0002UL),
+            XMeters = xMeters,
+            ZMeters = zMeters,
+            LengthMeters = heightMeters * Fraction.Of(0.92),
+            RadiusMeters = dbhMeters * Fraction.Of(0.48),
+            FallYawRad = prevailingWindYawRad + jitter,
+            DryFuelKg = woodyBiomassKg * Fraction.Of(0.65),
+            DampFuelKg = woodyBiomassKg * Fraction.Of(0.15),
+            DecayFrac = Fraction.Of(40.0 / 255.0),
+            WoodMoistureFrac = SeasonedSnagMoistureFrac,
+            Guild = guild,
+            DampFracByte = 51,
+            Source = EcoFallenLogSource.SnagFall,
+            DamageFlags = 0,
+        };
+    }
+
+    /// <summary>Computes dry and damp kindling fuel mass of a fallen stick from its geometry, decay, and moisture.</summary>
+    public static void ComputeStickFuelMass(
+        Meter lengthMeters,
+        Meter radiusMeters,
+        Fraction decayFrac,
+        Fraction woodMoistureFrac,
+        out MassKg dryFuelKg,
+        out MassKg dampFuelKg)
+    {
+        AreaM2 crossSec = AreaM2.FromRect(radiusMeters, radiusMeters) * Fraction.Pi;
+        VolumeM3 vol = crossSec * lengthMeters;
+        Fraction soundFrac = Fraction.Max(Fraction.Of(0.15), Fraction.One - Fraction.Of(0.65) * decayFrac.Limit01());
+        MassKg totalKg = MassKg.Max(
+            MassKg.Kg(Fraction.Of(0.08)),
+            MassKg.Kg(vol.CubicMeters() * WoodDryDensityKgPerM3 * soundFrac));
+        Fraction dryShare = (Fraction.One - Fraction.Of(1.5) * woodMoistureFrac.Limit01()).Limit01();
+        dryFuelKg = totalKg * dryShare;
+        dampFuelKg = MassKg.Max(MassKg.Zero, totalKg - dryFuelKg);
+    }
+
+    /// <summary>Creates a canonical <see cref="EcoStick"/> with fuel masses derived from its dimensions, decay, and moisture.</summary>
+    public static EcoStick CreateStickRecord(
+        ulong stableId,
+        PlantGuild guild,
+        Meter xMeters,
+        Meter zMeters,
+        AngleRad yawRad,
+        Meter lengthMeters,
+        Meter radiusMeters,
+        Fraction decayFrac,
+        Fraction woodMoistureFrac)
+    {
+        Fraction clampedDecay = decayFrac.Limit01();
+        Fraction clampedMoist = woodMoistureFrac.LimitTo(Fraction.Of(0.03), Fraction.Of(0.95));
+        ComputeStickFuelMass(lengthMeters, radiusMeters, clampedDecay, clampedMoist, out MassKg dryKg, out MassKg dampKg);
+        return new EcoStick
+        {
+            StableId = stableId,
+            XMeters = xMeters,
+            ZMeters = zMeters,
+            YawRad = yawRad,
+            LengthMeters = lengthMeters,
+            RadiusMeters = radiusMeters,
+            DecayFrac = clampedDecay,
+            WoodMoistureFrac = clampedMoist,
+            DryFuelKg = dryKg,
+            DampFuelKg = dampKg,
+            Guild = guild,
+        };
+    }
+
+    /// <summary>
+    /// Shared Harmon et al. (1986) radius-scaled stick rot (<c>tau = 6–12 yr</c>) used in both
+    /// 300 yr spin-up and live daily stepping. Returns <c>false</c> when pruned at <c>DecayFrac &gt;= 0.95</c>.
+    /// </summary>
+    public static bool TryAdvanceStickDecay(ref EcoStick stick, WorldYears dtYears)
+    {
+        Fraction dtYrVal = dtYears.Years();
+        if (dtYrVal <= Fraction.Zero)
+            return stick.DecayFrac < DeadwoodPruneDecayFrac;
+
+        Fraction rNorm = ((stick.RadiusMeters.Meters() - Fraction.Of(0.015)) / Fraction.Of(0.040)).Limit01();
+        Fraction tauYr = Fraction.Of(6.0) + Fraction.Of(6.0) * rNorm;
+        Fraction decayStep = Fraction.One - (-dtYrVal / tauYr).Exp();
+        Fraction oldDecay = stick.DecayFrac.Limit01();
+        Fraction nextDecay = oldDecay + (Fraction.One - oldDecay) * decayStep;
+        if (nextDecay >= DeadwoodPruneDecayFrac)
+            return false;
+
+        stick.DecayFrac = nextDecay;
+        ComputeStickFuelMass(stick.LengthMeters, stick.RadiusMeters, stick.DecayFrac, stick.WoodMoistureFrac, out stick.DryFuelKg, out stick.DampFuelKg);
+        return true;
+    }
+
+    /// <summary>USFS NFDRS dead-fuel equilibrium moisture content (Simard 1968; Fosberg 1970; Nelson 2000).</summary>
+    public static Fraction ComputeDeadFuelEmc(TempC airTempC, Fraction relativeHumidityFrac)
+    {
+        Fraction rhPct = relativeHumidityFrac.Limit01() * Fraction.Of(100.0);
+        Fraction tempF = airTempC.Celsius() * Fraction.Of(1.8) + Fraction.Of(32.0);
+        Fraction emcPct;
+        if (rhPct < Fraction.Of(10.0))
+        {
+            emcPct = Fraction.Of(0.03229) + Fraction.Of(0.281073) * rhPct - Fraction.Of(0.000578) * rhPct * tempF;
+        }
+        else if (rhPct < Fraction.Of(50.0))
+        {
+            emcPct = Fraction.Of(2.22749) + Fraction.Of(0.160107) * rhPct - Fraction.Of(0.01478) * tempF;
+        }
+        else
+        {
+            emcPct = Fraction.Of(21.0606)
+                + Fraction.Of(0.005565) * rhPct * rhPct
+                - Fraction.Of(0.00035) * rhPct * tempF
+                - Fraction.Of(0.483199) * rhPct;
+        }
+        return (emcPct / Fraction.Of(100.0)).LimitTo(Fraction.Of(0.03), Fraction.Of(0.35));
+    }
+
+    /// <summary>
+    /// Nelson (2000) / Fosberg (1970) 1–10 h dead-fuel stick moisture dynamics driven by rainfall,
+    /// ground snowpack, soil capillary wetness, relative humidity, solar irradiance, and sub-canopy wind.
+    /// </summary>
+    public static void UpdateStickMoisture(
+        ref EcoStick stick,
+        in EcoMetTick dailyMet,
+        Fraction canopyTransmittance,
+        Fraction subCanopyWindAtten,
+        Fraction soilSatFrac,
+        Meter groundSweMeters)
+    {
+        Fraction dtDays = dailyMet.DurationSeconds / SecondsPerDay;
+        if (dtDays <= Fraction.Zero)
+            return;
+
+        Fraction emcTarget = ComputeDeadFuelEmc(dailyMet.AirTempC, dailyMet.RelativeHumidityFrac);
+
+        // Ground-contact capillary wicking from wet soil & snowpack burial
+        if (soilSatFrac > Fraction.Of(0.55))
+        {
+            Fraction wetExcess = ((soilSatFrac - Fraction.Of(0.55)) / Fraction.Of(0.45)).Limit01();
+            emcTarget = emcTarget + Fraction.Of(0.35) * wetExcess;
+        }
+        if (groundSweMeters > SnowCoverThresholdMeters)
+            emcTarget = Fraction.Max(emcTarget, Fraction.Of(0.55));
+
+        // Direct wetting from rainfall
+        Fraction rainWet = (dailyMet.RainDepthMeters / StickRainSatDepthMeters).Limit01() * Fraction.Of(0.45);
+        Fraction mWetted = Fraction.Min(Fraction.Of(0.95), stick.WoodMoistureFrac + rainWet);
+
+        // Radiative + aerodynamic drying rate (1-h thin twigs dry faster than 10-h thick branches)
+        Fraction dryRatePerDay;
+        if (dailyMet.AirTempC > ZeroC && groundSweMeters <= SnowCoverThresholdMeters)
+        {
+            IrradianceWPerM2 iGround = dailyMet.SolarOpenWPerM2 * canopyTransmittance;
+            SpeedMps uSub = dailyMet.OpenWindSpeedMps * subCanopyWindAtten;
+            Fraction rScale = StickRefRadiusMeters / Meter.Max(StickMinRadiusMeters, stick.RadiusMeters);
+            dryRatePerDay = ((Fraction.Of(0.55) + Fraction.Of(0.0035) * iGround.WPerM2() + Fraction.Of(0.18) * uSub.Mps()) * rScale)
+                .LimitTo(Fraction.Of(0.15), Fraction.Of(3.2));
+        }
+        else
+        {
+            dryRatePerDay = Fraction.Of(0.08);
+        }
+
+        Fraction mNext = (emcTarget + (mWetted - emcTarget) * (-dryRatePerDay * dtDays).Exp())
+            .LimitTo(Fraction.Of(0.03), Fraction.Of(0.95));
+        stick.WoodMoistureFrac = mNext;
+        ComputeStickFuelMass(stick.LengthMeters, stick.RadiusMeters, stick.DecayFrac, stick.WoodMoistureFrac, out stick.DryFuelKg, out stick.DampFuelKg);
+    }
+
+    /// <summary>
+    /// Deterministically appends broken-branch impact slash <see cref="EcoStick"/> entries along a
+    /// freshly fallen trunk (shared across spin-up windthrow/snag-fall, live snag-fall, and player felling).
+    /// </summary>
+    public static void AppendImpactSlashSticks(
+        ulong worldSeed,
+        in EcoFallenLog log,
+        long periodKey,
+        Fraction soilSatFrac,
+        EcoStick[] targetBuffer,
+        ref int stickCount,
+        int maxCapacity,
+        int stickCountOverride = 4,
+        Fraction? initialMoistureOverride = null)
+    {
+        Fraction cosYaw = log.FallYawRad.Cos();
+        Fraction sinYaw = log.FallYawRad.Sin();
+        Fraction baseMoist = initialMoistureOverride
+            ?? (Fraction.Of(0.16) + Fraction.Of(0.28) * soilSatFrac.Limit01()).LimitTo(Fraction.Of(0.10), Fraction.Of(0.55));
+        int slashCount = Math.Max(1, stickCountOverride);
+
+        for (int s = 0; s < slashCount && stickCount < maxCapacity; s++)
+        {
+            ulong h = EcoDeterministicHash.Hash5(worldSeed ^ 0x571C0001UL, (long)log.StableId, periodKey, s, 0);
+            Fraction along = Fraction.Of(0.20) + Fraction.Of(0.72) * EcoDeterministicHash.Slice16ToFraction(h, 0);
+            Fraction lateral = (EcoDeterministicHash.Slice16ToFraction(h, 16) - Fraction.Of(0.5)) * Fraction.Of(2.4);
+            Meter distAlong = log.LengthMeters * along;
+            Meter latMeters = Meter.Meters(lateral);
+
+            Meter sx = log.XMeters + distAlong * cosYaw - latMeters * sinYaw;
+            Meter sz = log.ZMeters + distAlong * sinYaw + latMeters * cosYaw;
+            AngleRad yaw = AngleRad.TwoPi * EcoDeterministicHash.Slice16ToFraction(h, 32);
+            Meter len = Meter.Create(0.55) + Meter.Create(1.20) * EcoDeterministicHash.Slice16ToFraction(h, 48);
+            ulong h2 = EcoDeterministicHash.FastMix(h ^ 0xA1B2C3D4UL);
+            Meter rad = Meter.Create(0.018) + Meter.Create(0.034) * EcoDeterministicHash.Slice16ToFraction(h2, 0);
+
+            targetBuffer[stickCount++] = CreateStickRecord(
+                stableId: EcoDeterministicHash.FastMix(h2 ^ 0x571C9999UL),
+                guild: log.Guild,
+                xMeters: sx,
+                zMeters: sz,
+                yawRad: yaw,
+                lengthMeters: len,
+                radiusMeters: rad,
+                decayFrac: Fraction.Min(Fraction.Of(0.35), log.DecayFrac),
+                woodMoistureFrac: baseMoist);
+        }
+    }
+
+    /// <summary>
+    /// Shared deterministic canopy/snag branch shedding law driven by wind gusts, heavy wet canopy snow
+    /// load, and natural self-pruning (1:1 parity between spin-up and live daily/storm ticks).
+    /// </summary>
+    public static bool TryShedCanopyStick(
+        ulong worldSeed,
+        ulong parentStableId,
+        long periodKey,
+        bool isSnag,
+        PlantGuild guild,
+        Meter parentXMeters,
+        Meter parentZMeters,
+        Meter crownRadiusMeters,
+        SpeedMps gustWindMps,
+        AngleRad windYawRad,
+        Meter canopySnowSweMeters,
+        Fraction soilSatFrac,
+        WorldYears dtYears,
+        out EcoStick stick)
+    {
+        Fraction guildRatePerYear = isSnag
+            ? Fraction.Of(0.26)
+            : (guild == PlantGuild.QuakingAspen ? Fraction.Of(0.07) : Fraction.Of(0.11));
+
+        SpeedMps gustThresh = SpeedMps.Mps(Fraction.Of(8.0));
+        Fraction windBoost = Fraction.One;
+        if (gustWindMps > gustThresh)
+        {
+            Fraction excess = (gustWindMps - gustThresh).Mps() / Fraction.Of(6.0);
+            windBoost = Fraction.One + excess * excess;
+        }
+        Fraction snowBoost = Fraction.One + Fraction.Of(40.0) * canopySnowSweMeters.Meters();
+        Fraction hazard = guildRatePerYear * windBoost * snowBoost * dtYears.Years();
+        Fraction pShed = Fraction.One - (-hazard).Exp();
+
+        ulong h0 = EcoDeterministicHash.Hash5(worldSeed ^ 0x571C0002UL, (long)parentStableId, periodKey, isSnag ? 1L : 0L, 0L);
+        if (EcoDeterministicHash.Low24ToFraction(h0) >= pShed)
+        {
+            stick = default;
+            return false;
+        }
+
+        ulong h1 = EcoDeterministicHash.FastMix(h0 ^ 0x77AA55CCUL);
+        AngleRad theta = AngleRad.TwoPi * EcoDeterministicHash.Slice16ToFraction(h0, 24);
+        Meter radius = Meter.Max(Meter.Create(0.6), crownRadiusMeters)
+            * (Fraction.Of(0.35) + Fraction.Of(1.0) * EcoDeterministicHash.Slice16ToFraction(h0, 40));
+        Meter downwindDrift = Meter.Create(0.45) * EcoDeterministicHash.Slice16ToFraction(h1, 0);
+
+        Meter sx = parentXMeters + radius * theta.Cos() + downwindDrift * windYawRad.Cos();
+        Meter sz = parentZMeters + radius * theta.Sin() + downwindDrift * windYawRad.Sin();
+        AngleRad yaw = AngleRad.TwoPi * EcoDeterministicHash.Slice16ToFraction(h1, 16);
+        Meter len = Meter.Create(0.40) + Meter.Create(1.40) * EcoDeterministicHash.Slice16ToFraction(h1, 32);
+        Meter rad = Meter.Create(0.015) + Meter.Create(0.040) * EcoDeterministicHash.Slice16ToFraction(h1, 48);
+        Fraction initDecay = isSnag ? Fraction.Of(0.20) : Fraction.Of(0.04);
+        Fraction initMoist = (Fraction.Of(0.14) + Fraction.Of(0.30) * soilSatFrac.Limit01()).LimitTo(Fraction.Of(0.08), Fraction.Of(0.55));
+
+        stick = CreateStickRecord(
+            stableId: EcoDeterministicHash.FastMix(h1 ^ 0x571C7777UL),
+            guild: guild,
+            xMeters: sx,
+            zMeters: sz,
+            yawRad: yaw,
+            lengthMeters: len,
+            radiusMeters: rad,
+            decayFrac: initDecay,
+            woodMoistureFrac: initMoist);
+        return true;
     }
 
     // -------------------------------------------------------------------------
@@ -1160,7 +2214,8 @@ public sealed class EcohydrologyField
         long dayIdx,
         in EcoSiteCondition site,
         in EcoMetTick dailyMet,
-        ref EcoWaterEnergyAudit audit)
+        ref EcoWaterEnergyAudit audit,
+        bool skipDailyLightningRoll = false)
     {
         int doy = dailyMet.DayOfYear;
 
@@ -1266,8 +2321,16 @@ public sealed class EcohydrologyField
             ? (cell.GrassCuredBiomass / totalGrass).Limit01()
             : Fraction.Zero;
 
-        // 3. Stump root decay (4-yr exponential) & weekly cohort DBH growth
+        // 3. Stump root decay (4-yr exponential), live Harmon log decay, Gardiner snag toppling, EcoStick FWD & weekly DBH growth
         Fraction dtYr = Fraction.One / Fraction.Of(365.0);
+        WorldYears dtYears = WorldYears.Years(dtYr);
+        bool deadwoodTopologyChanged = false;
+        List<EcoStick>? newSticks = null;
+        Meter cellMinX = EcohydrologySubCellState.CellSizeMeters * Fraction.Of(cell.SubX);
+        Meter cellMinZ = EcohydrologySubCellState.CellSizeMeters * Fraction.Of(cell.SubZ);
+        Meter cellMaxX = cellMinX + EcohydrologySubCellState.CellSizeMeters;
+        Meter cellMaxZ = cellMinZ + EcohydrologySubCellState.CellSizeMeters;
+
         EcoStump[]? stumps = cell.Stumps;
         if (stumps is not null && stumps.Length > 0)
         {
@@ -1282,7 +2345,197 @@ public sealed class EcohydrologyField
             }
         }
 
+        // 3a. Live Harmon (1986) fallen-log rot, Nelson/Fosberg greenwood seasoning & pruning (1:1 parity with spin-up)
+        EcoFallenLog[]? logs = cell.FallenLogs;
+        if (logs is not null && logs.Length > 0)
+        {
+            int writeLog = 0;
+            bool logPruned = false;
+            for (int i = 0; i < logs.Length; i++)
+            {
+                EcoFallenLog lg = logs[i];
+                if (TryAdvanceLogDecay(ref lg, dtYears, out bool stageChanged))
+                {
+                    UpdateLogMoisture(ref lg, in dailyMet, cell.CanopyTransmittance, cell.SubCanopyWindAttenFrac, sSat, cell.GroundSweMeters);
+                    logs[writeLog++] = lg;
+                    if (stageChanged)
+                        deadwoodTopologyChanged = true;
+                }
+                else
+                {
+                    logPruned = true;
+                    deadwoodTopologyChanged = true;
+                }
+            }
+            if (logPruned)
+            {
+                EcoFallenLog[] shrunk = writeLog == 0 ? Array.Empty<EcoFallenLog>() : new EcoFallenLog[writeLog];
+                if (writeLog > 0) Array.Copy(logs, shrunk, writeLog);
+                cell.FallenLogs = shrunk;
+                logs = shrunk;
+            }
+        }
+
+        // 3a-ii. Summer convective storm daily lightning strike (López & Holle 1986; Eriksson 1987) — skipped when live polling/stamps already cover this day
+        if (!skipDailyLightningRoll
+            && cell.Trees is not null && cell.Trees.Length > 0
+            && doy >= 155 && doy <= 255
+            && dailyMet.AirTempC >= TempC.C(8.0)
+            && dailyMet.RainDepthMeters >= Meter.Create(0.004))
+        {
+            Fraction cellAreaKm2 = Fraction.Of(4096.0 / 1_000_000.0);
+            Fraction annualFlashes = ComputeAnnualCgFlashesPerKm2(in site) * cellAreaKm2;
+            // Distribute annual flashes across ~25 convective monsoon storm days/year
+            Fraction pDayLightning = Fraction.One - (-(annualFlashes / Fraction.Of(25.0))).Exp();
+            ulong hDayBolt = EcoDeterministicHash.Hash5(worldSeed ^ 0x11647D47UL, cell.SubX, cell.SubZ, dayIdx, 0);
+            if (EcoDeterministicHash.Low24ToFraction(hDayBolt) < pDayLightning)
+            {
+                WorldTimeSeconds boltTime = WorldTimeSeconds.FromDays(Fraction.Of(dayIdx)) + WorldHours.Hours(15.0);
+                ApplyLightningStrikeToCell(cell, worldSeed, boltTime, hDayBolt, in site);
+                logs = cell.FallenLogs;
+            }
+        }
+
+        // 3b. Live Gardiner (2000) windstorm snag toppling -> SnagFall EcoFallenLog + impact slash EcoSticks
         EcoTree[]? trees = cell.Trees;
+        SpeedMps dailyPeakGust = SpeedMps.Max(dailyMet.OpenWindSpeedMps * Fraction.Of(1.45), site.MeanWindSpeedMps);
+        if (trees is not null && trees.Length > 0)
+        {
+            Fraction rootAnch = (cell.RegolithDepthMeters / AnchorRefRegolithMeters).LimitTo(Fraction.Of(0.12), Fraction.Of(1.25));
+            if (sSat > Fraction.Of(0.85))
+                rootAnch = rootAnch * Fraction.Of(0.72);
+
+            List<EcoFallenLog>? newSnagLogs = null;
+            int liveWrite = 0;
+            bool anySnagToppled = false;
+            ulong dayHashKey = EcoDeterministicHash.FastMix(worldSeed ^ ((ulong)dayIdx * 0x9E3779B97F4A7C15UL) ^ 0xBEEF0002UL);
+
+            for (int i = 0; i < trees.Length; i++)
+            {
+                EcoTree t = trees[i];
+                if (t.IsSnag)
+                {
+                    t.YearsSinceDeath = t.YearsSinceDeath + dtYears;
+                    WorldYears maxSnagLife = ComputeSnagMaxLifeYears(t.Guild, t.StableId);
+                    if (EvaluateSnagToppling(
+                        worldSeed, t.StableId, dayIdx,
+                        t.DbhMeters, t.HeightMeters, t.Guild,
+                        t.YearsSinceDeath, maxSnagLife,
+                        rootAnch, dailyPeakGust, dtYears))
+                    {
+                        anySnagToppled = true;
+                        deadwoodTopologyChanged = true;
+                        if (t.DbhMeters >= MinLogDbhMeters)
+                        {
+                            EcoFallenLog fallen = CreateSnagFallLog(
+                                t.StableId, t.Guild, t.XMeters, t.ZMeters,
+                                t.DbhMeters, t.HeightMeters, t.WoodyBiomassKg,
+                                site.PrevailingWindYawRad, dayHashKey);
+                            newSnagLogs ??= new List<EcoFallenLog>(2);
+                            newSnagLogs.Add(fallen);
+
+                            EcoStick[] slashBuf = new EcoStick[4];
+                            int slashCount = 0;
+                            AppendImpactSlashSticks(worldSeed, in fallen, dayIdx, sSat, slashBuf, ref slashCount, slashBuf.Length);
+                            for (int s = 0; s < slashCount; s++)
+                            {
+                                EcoStick st = ClampStickToCell(slashBuf[s], cellMinX, cellMinZ, cellMaxX, cellMaxZ);
+                                newSticks ??= new List<EcoStick>(8);
+                                newSticks.Add(st);
+                            }
+                        }
+                        continue;
+                    }
+                    trees[liveWrite++] = t;
+                }
+                else
+                {
+                    trees[liveWrite++] = t;
+                }
+            }
+
+            if (anySnagToppled)
+            {
+                EcoTree[] nextTrees = liveWrite == 0 ? Array.Empty<EcoTree>() : new EcoTree[liveWrite];
+                if (liveWrite > 0) Array.Copy(trees, nextTrees, liveWrite);
+                cell.Trees = nextTrees;
+                trees = nextTrees;
+
+                if (newSnagLogs is not null && newSnagLogs.Count > 0)
+                {
+                    int existingCount = logs is null ? 0 : logs.Length;
+                    EcoFallenLog[] mergedLogs = new EcoFallenLog[existingCount + newSnagLogs.Count];
+                    if (existingCount > 0) Array.Copy(logs!, mergedLogs, existingCount);
+                    for (int k = 0; k < newSnagLogs.Count; k++)
+                        mergedLogs[existingCount + k] = newSnagLogs[k];
+                    Array.Sort(mergedLogs, static (a, b) => a.StableId.CompareTo(b.StableId));
+                    cell.FallenLogs = mergedLogs;
+                }
+            }
+        }
+
+        // 3c. Fine woody debris (EcoStick): Harmon decay, Nelson/Fosberg moisture, and live canopy/snag shedding
+        EcoStick[]? sticks = cell.Sticks;
+        if (sticks is not null)
+        {
+            int writeStick = 0;
+            bool stickPruned = false;
+            for (int i = 0; i < sticks.Length; i++)
+            {
+                EcoStick st = sticks[i];
+                if (TryAdvanceStickDecay(ref st, dtYears))
+                {
+                    UpdateStickMoisture(ref st, in dailyMet, cell.CanopyTransmittance, cell.SubCanopyWindAttenFrac, sSat, cell.GroundSweMeters);
+                    sticks[writeStick++] = st;
+                }
+                else
+                {
+                    stickPruned = true;
+                    deadwoodTopologyChanged = true;
+                }
+            }
+
+            int currentStickTotal = writeStick + (newSticks is null ? 0 : newSticks.Count);
+            if (trees is not null && trees.Length > 0 && currentStickTotal < MaxSticksPerCell)
+            {
+                for (int i = 0; i < trees.Length && currentStickTotal < MaxSticksPerCell; i++)
+                {
+                    ref readonly EcoTree t = ref trees[i];
+                    if (!t.IsSnag && t.HeightMeters < Meter.Create(3.0)) continue;
+                    Meter canopySweForTree = t.IsSnag ? Meter.Zero : cell.CanopySnowSweMeters;
+                    if (TryShedCanopyStick(
+                        worldSeed, t.StableId, dayIdx, t.IsSnag, t.Guild,
+                        t.XMeters, t.ZMeters, t.CrownRadiusMeters,
+                        dailyPeakGust, site.PrevailingWindYawRad,
+                        canopySweForTree, sSat, dtYears, out EcoStick shed))
+                    {
+                        UpdateStickMoisture(ref shed, in dailyMet, cell.CanopyTransmittance, cell.SubCanopyWindAttenFrac, sSat, cell.GroundSweMeters);
+                        shed = ClampStickToCell(shed, cellMinX, cellMinZ, cellMaxX, cellMaxZ);
+                        newSticks ??= new List<EcoStick>(4);
+                        newSticks.Add(shed);
+                        currentStickTotal++;
+                        deadwoodTopologyChanged = true;
+                    }
+                }
+            }
+
+            if (stickPruned || (newSticks is not null && newSticks.Count > 0))
+            {
+                int addCount = newSticks is null ? 0 : Math.Min(newSticks.Count, Math.Max(0, MaxSticksPerCell - writeStick));
+                int finalCount = writeStick + addCount;
+                EcoStick[] nextSticks = finalCount == 0 ? Array.Empty<EcoStick>() : new EcoStick[finalCount];
+                if (writeStick > 0) Array.Copy(sticks, nextSticks, writeStick);
+                for (int k = 0; k < addCount; k++)
+                    nextSticks[writeStick + k] = newSticks![k];
+                if (nextSticks.Length > 1)
+                    Array.Sort(nextSticks, static (a, b) => a.StableId.CompareTo(b.StableId));
+                cell.Sticks = nextSticks;
+            }
+        }
+
+        if (deadwoodTopologyChanged)
+            cell.CellFeatureRevision++;
+
         if (trees is not null && dailyMet.AirTempC > FourC && cell.GroundSweMeters < SnowCoverThresholdMeters
             && (((dayIdx % 7L) + 7L) % 7L == 0L))
         {
@@ -1516,26 +2769,79 @@ public sealed class EcohydrologyField
 
         EcoFallenLog[] nextLogs = new EcoFallenLog[cell.FallenLogs.Length + 1];
         Array.Copy(cell.FallenLogs, nextLogs, cell.FallenLogs.Length);
-        nextLogs[nextLogs.Length - 1] = new EcoFallenLog
+        var felledLog = new EcoFallenLog
         {
             StableId = EcoDeterministicHash.Mix64(t.StableId ^ 0x57000002UL),
             XMeters = t.XMeters,
             ZMeters = t.ZMeters,
-            LengthMeters = t.HeightMeters * Fraction.Of(0.85),
+            LengthMeters = t.HeightMeters * Fraction.Of(0.92),
             RadiusMeters = t.DbhMeters * Fraction.Of(0.5),
             FallYawRad = stamp.FallYawRad,
-            DryFuelKg = t.WoodyBiomassKg * Fraction.Of(0.55),
-            DampFuelKg = t.WoodyBiomassKg * Fraction.Of(0.35),
+            DryFuelKg = t.WoodyBiomassKg * Fraction.Of(0.25),
+            DampFuelKg = t.WoodyBiomassKg * Fraction.Of(0.65),
+            DecayFrac = Fraction.Zero,
+            WoodMoistureFrac = GreenWoodInitialMoistureFrac,
             Guild = t.Guild,
-            DecayByte = 0,
             DampFracByte = 150,
             Source = EcoFallenLogSource.PlayerFelled,
+            DamageFlags = 0,
         };
+        RebalanceLogFuelFromMoisture(ref felledLog);
+        nextLogs[nextLogs.Length - 1] = felledLog;
         Array.Sort(nextLogs, static (a, b) => a.StableId.CompareTo(b.StableId));
         cell.FallenLogs = nextLogs;
 
+        if (cell.Sticks is not null && cell.Sticks.Length < MaxSticksPerCell)
+        {
+            EcoStick[] slashBuf = new EcoStick[4];
+            int slashCount = 0;
+            AppendImpactSlashSticks(
+                t.StableId, in felledLog, stamp.WorldTime.ToWorldDays().FloorToLong(), cell.SoilSaturationFrac,
+                slashBuf, ref slashCount, slashBuf.Length);
+            int addCount = Math.Min(slashCount, MaxSticksPerCell - cell.Sticks.Length);
+            if (addCount > 0)
+            {
+                Meter cellMinX = EcohydrologySubCellState.CellSizeMeters * Fraction.Of(cell.SubX);
+                Meter cellMinZ = EcohydrologySubCellState.CellSizeMeters * Fraction.Of(cell.SubZ);
+                Meter cellMaxX = cellMinX + EcohydrologySubCellState.CellSizeMeters;
+                Meter cellMaxZ = cellMinZ + EcohydrologySubCellState.CellSizeMeters;
+                EcoStick[] nextSticks = new EcoStick[cell.Sticks.Length + addCount];
+                Array.Copy(cell.Sticks, nextSticks, cell.Sticks.Length);
+                for (int k = 0; k < addCount; k++)
+                    nextSticks[cell.Sticks.Length + k] = ClampStickToCell(slashBuf[k], cellMinX, cellMinZ, cellMaxX, cellMaxZ);
+                Array.Sort(nextSticks, static (a, b) => a.StableId.CompareTo(b.StableId));
+                cell.Sticks = nextSticks;
+            }
+        }
+
         cell.CellFeatureRevision++;
         RecomputeAggregates(cell);
+        return true;
+    }
+
+    /// <summary>Player picks up a fallen stick by <see cref="EcoStick.StableId"/>, removing it and bumping <see cref="EcohydrologySubCellState.CellFeatureRevision"/>.</summary>
+    public static bool ApplyPlayerStickPickup(EcohydrologySubCellState cell, PlayerStickPickupStamp stamp)
+    {
+        if (cell.Sticks is null)
+            throw new InvalidOperationException("Cannot pick up stick from a compacted cell; materialize first.");
+
+        EcoStick[] sticks = cell.Sticks;
+        int idx = -1;
+        for (int i = 0; i < sticks.Length; i++)
+        {
+            if (sticks[i].StableId == stamp.StickStableId)
+            {
+                idx = i;
+                break;
+            }
+        }
+        if (idx < 0) return false;
+
+        EcoStick[] nextSticks = sticks.Length == 1 ? Array.Empty<EcoStick>() : new EcoStick[sticks.Length - 1];
+        if (idx > 0) Array.Copy(sticks, 0, nextSticks, 0, idx);
+        if (idx < sticks.Length - 1) Array.Copy(sticks, idx + 1, nextSticks, idx, sticks.Length - idx - 1);
+        cell.Sticks = nextSticks;
+        cell.CellFeatureRevision++;
         return true;
     }
 
@@ -1547,8 +2853,9 @@ public sealed class EcohydrologyField
             (EcoTree[])b.Trees.Clone(),
             (EcoShrubPatch[])b.Shrubs.Clone(),
             (EcoFallenLog[])b.FallenLogs.Clone(),
-            Array.Empty<EcoStump>(),
-            b);
+            (EcoStump[])b.Stumps.Clone(),
+            b,
+            (EcoStick[])b.Sticks.Clone());
         cell.GrassLiveBiomass = b.GrassLiveBiomass;
         cell.GrassCuredBiomass = b.GrassCuredBiomass;
         cell.GrassCuringFrac = b.GrassCuringFrac;
@@ -1575,7 +2882,8 @@ public sealed class EcohydrologyField
     /// <summary>
     /// Restores <paramref name="cell"/> to its <see cref="EcoSpinupBaseline"/> at <paramref name="waterYearStart"/>
     /// and replays daily steps forward to <paramref name="targetWorldTime"/>, applying all persisted
-    /// <see cref="PlayerFellingStamp"/> events with <c>WorldTime &lt;= targetWorldTime</c> on their canonical day.
+    /// <see cref="PlayerFellingStamp"/> and <see cref="PlayerStickPickupStamp"/> events with
+    /// <c>WorldTime &lt;= targetWorldTime</c> on their canonical day.
     /// </summary>
     public static EcoWaterEnergyAudit ReplayToWorldTime(
         EcohydrologySubCellState cell,
@@ -1586,12 +2894,16 @@ public sealed class EcohydrologyField
         IReadOnlyList<PlayerFellingStamp> fellingStamps,
         bool drySummerSpell = false,
         bool groundwaterBuffered = false,
-        EcoMetTickSampler? metSampler = null)
+        EcoMetTickSampler? metSampler = null,
+        IReadOnlyList<PlayerStickPickupStamp>? stickPickupStamps = null,
+        IReadOnlyList<EcoLightningStrikeStamp>? lightningStrikeStamps = null)
     {
         if (targetWorldTime < waterYearStart)
             throw new ArgumentOutOfRangeException(nameof(targetWorldTime), "target world time cannot precede water-year start.");
 
         EcoMetTickSampler sampler = metSampler ?? EcoClimatePhysics.SampleDeterministicTick;
+        IReadOnlyList<PlayerStickPickupStamp> stickStamps = stickPickupStamps ?? Array.Empty<PlayerStickPickupStamp>();
+        IReadOnlyList<EcoLightningStrikeStamp> lightningStamps = lightningStrikeStamps ?? Array.Empty<EcoLightningStrikeStamp>();
 
         RestoreToBaseline(cell);
         EcoWaterEnergyAudit audit = default;
@@ -1611,15 +2923,31 @@ public sealed class EcohydrologyField
                 if (st.WorldTime >= dayStart && st.WorldTime < dayEnd && st.WorldTime <= targetWorldTime)
                     ApplyPlayerFelling(cell, st);
             }
+            for (int f = 0; f < stickStamps.Count; f++)
+            {
+                PlayerStickPickupStamp st = stickStamps[f];
+                if (st.WorldTime >= dayStart && st.WorldTime < dayEnd && st.WorldTime <= targetWorldTime)
+                    ApplyPlayerStickPickup(cell, st);
+            }
+            bool hadLiveLightningOnDay = false;
+            for (int f = 0; f < lightningStamps.Count; f++)
+            {
+                EcoLightningStrikeStamp st = lightningStamps[f];
+                if (st.WorldTime >= dayStart && st.WorldTime < dayEnd && st.WorldTime <= targetWorldTime)
+                {
+                    ApplyLightningStrikeToCell(cell, worldSeed, st.WorldTime, st.StrikeHash, in site, st.PeakCurrentKiloAmps);
+                    hadLiveLightningOnDay = true;
+                }
+            }
 
             EcoMetTick met = sampler(worldSeed, dayStart, SecondsPerDay, in site, drySummerSpell);
             long dayIdx = dayStart.ToWorldDays().FloorToLong();
             StepFastHydrology(cell, in site, in met, ref audit, groundwaterBuffered);
-            StepDailySlowEcology(cell, worldSeed, dayIdx, in site, in met, ref audit);
+            StepDailySlowEcology(cell, worldSeed, dayIdx, in site, in met, ref audit, hadLiveLightningOnDay);
             cell.LastUpdatedWorldTime = dayEnd;
         }
 
-        // Apply any sub-day remainder or exact midnight-boundary felling stamps at targetWorldTime
+        // Apply any sub-day remainder or exact midnight-boundary stamps at targetWorldTime
         WorldTimeSeconds afterWholeDays = waterYearStart + SecondsPerDay * Fraction.Of(wholeDays);
         if (targetWorldTime > afterWholeDays)
         {
@@ -1629,6 +2957,18 @@ public sealed class EcohydrologyField
                 PlayerFellingStamp st = fellingStamps[f];
                 if (st.WorldTime >= afterWholeDays && st.WorldTime <= targetWorldTime)
                     ApplyPlayerFelling(cell, st);
+            }
+            for (int f = 0; f < stickStamps.Count; f++)
+            {
+                PlayerStickPickupStamp st = stickStamps[f];
+                if (st.WorldTime >= afterWholeDays && st.WorldTime <= targetWorldTime)
+                    ApplyPlayerStickPickup(cell, st);
+            }
+            for (int f = 0; f < lightningStamps.Count; f++)
+            {
+                EcoLightningStrikeStamp st = lightningStamps[f];
+                if (st.WorldTime >= afterWholeDays && st.WorldTime <= targetWorldTime)
+                    ApplyLightningStrikeToCell(cell, worldSeed, st.WorldTime, st.StrikeHash, in site, st.PeakCurrentKiloAmps);
             }
 
             EcoMetTick remMet = sampler(worldSeed, afterWholeDays, remDt, in site, drySummerSpell);
@@ -1643,10 +2983,31 @@ public sealed class EcohydrologyField
                 if (st.WorldTime == targetWorldTime)
                     ApplyPlayerFelling(cell, st);
             }
+            for (int f = 0; f < stickStamps.Count; f++)
+            {
+                PlayerStickPickupStamp st = stickStamps[f];
+                if (st.WorldTime == targetWorldTime)
+                    ApplyPlayerStickPickup(cell, st);
+            }
+            for (int f = 0; f < lightningStamps.Count; f++)
+            {
+                EcoLightningStrikeStamp st = lightningStamps[f];
+                if (st.WorldTime == targetWorldTime)
+                    ApplyLightningStrikeToCell(cell, worldSeed, st.WorldTime, st.StrikeHash, in site, st.PeakCurrentKiloAmps);
+            }
         }
 
         audit.FinalStorageMeters = cell.TotalWaterStorageMeters;
         return audit;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static EcoStick ClampStickToCell(EcoStick stick, Meter minX, Meter minZ, Meter maxX, Meter maxZ)
+    {
+        Meter eps = Meter.Create(0.05);
+        stick.XMeters = stick.XMeters.LimitTo(minX + eps, maxX - eps);
+        stick.ZMeters = stick.ZMeters.LimitTo(minZ + eps, maxZ - eps);
+        return stick;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

@@ -489,6 +489,7 @@ public class EcohydrologyFieldTests
 
         EcohydrologySubCellState initial = field.GetOrSpinUpCell(0, 0);
         int initialRev = initial.CellFeatureRevision;
+        int baselineStumps = initial.Stumps!.Length;
         LeafAreaIndex initialConiferLai = initial.ConiferLai;
 
         // Pick 5 mature live trees to fell on Day 5 at 10:00 (positive game time relative to Day 0 = May 1)
@@ -513,7 +514,7 @@ public class EcohydrologyFieldTests
         EcoCellFeaturesView postFellView = field.GetCellFeatures(0, 0);
         Assert.Equal(initialRev + 5, postFellView.CellFeatureRevision);
         Assert.True(postFellView.ConiferLai < initialConiferLai);
-        Assert.Equal(5, postFellView.Stumps.Length);
+        Assert.Equal(baselineStumps + 5, postFellView.Stumps.Length);
 
         // 1. Replay forward to Day 10 and take bit-exact snapshot
         WorldTimeSeconds day10 = WorldTimeSeconds.FromDays(10.0);
@@ -522,7 +523,7 @@ public class EcohydrologyFieldTests
 
         field.JumpCellToWorldTime(0, 0, day10);
         EcohydrologySubCellState snapDay10 = field.GetOrSpinUpCell(0, 0).DeepClone();
-        Assert.Equal(5, snapDay10.Stumps!.Length);
+        Assert.Equal(baselineStumps + 5, snapDay10.Stumps!.Length);
 
         // 2. Advance further to Day 30 -> state diverges from Day 10
         field.JumpCellToWorldTime(0, 0, day30);
@@ -534,29 +535,451 @@ public class EcohydrologyFieldTests
         EcohydrologySubCellState jumpedBackDay10 = field.GetOrSpinUpCell(0, 0);
         Assert.True(jumpedBackDay10.BitExactEquals(snapDay10),
             "Backward jump from Day 30 to Day 10 must reproduce Day 10 bit-identically.");
-        Assert.Equal(5, jumpedBackDay10.Stumps!.Length);
+        Assert.Equal(baselineStumps + 5, jumpedBackDay10.Stumps!.Length);
 
-        // 4. Jump backward before Day 5 felling (to Day 2) -> zero stumps, all 5 trees restored intact
+        // 4. Jump backward before Day 5 felling (to Day 2) -> zero player-felled stumps, all 5 trees restored intact
         field.JumpCellToWorldTime(0, 0, day2);
         EcohydrologySubCellState beforeFelling = field.GetOrSpinUpCell(0, 0);
-        Assert.Empty(beforeFelling.Stumps!);
+        Assert.Equal(baselineStumps, beforeFelling.Stumps!.Length);
+        Assert.All(beforeFelling.Stumps!, st => Assert.True(st.IsLightningSplit));
         foreach (ulong treeId in chosenTreeIds)
             Assert.Contains(beforeFelling.Trees!, t => t.StableId == treeId && !t.IsDead);
 
         // 5. Exact-midnight felling stamp at targetWorldTime == Day 10 00:00 (and at waterYearStart) must NOT be skipped
         var midnightField = new EcohydrologyField(WorldSeed, (_, _) => site);
+        int midnightBaseStumps = midnightField.GetOrSpinUpCell(0, 0).Stumps!.Length;
         EcoTree targetTree = midnightField.GetOrSpinUpCell(0, 0).Trees!.First(t => !t.IsDead);
         Assert.True(midnightField.ApplyPlayerFelling(0, 0, new PlayerFellingStamp(day10, targetTree.StableId, AngleRad.Radians(0.5))));
         midnightField.JumpCellToWorldTime(0, 0, day10);
-        Assert.Single(midnightField.GetOrSpinUpCell(0, 0).Stumps!);
+        Assert.Equal(midnightBaseStumps + 1, midnightField.GetOrSpinUpCell(0, 0).Stumps!.Length);
 
         // Exact wyStart felling stamp replayed to targetWorldTime == wyStart
         WorldTimeSeconds wyStart = midnightField.WaterYearStartWorldTime;
         var wyStartField = new EcohydrologyField(WorldSeed, (_, _) => site);
+        int wyBaseStumps = wyStartField.GetOrSpinUpCell(0, 0).Stumps!.Length;
         EcoTree wyTree = wyStartField.GetOrSpinUpCell(0, 0).Trees!.First(t => !t.IsDead);
         Assert.True(wyStartField.ApplyPlayerFelling(0, 0, new PlayerFellingStamp(wyStart, wyTree.StableId, AngleRad.Radians(0.5))));
         wyStartField.JumpCellToWorldTime(0, 0, wyStart);
-        Assert.Single(wyStartField.GetOrSpinUpCell(0, 0).Stumps!);
+        Assert.Equal(wyBaseStumps + 1, wyStartField.GetOrSpinUpCell(0, 0).Stumps!.Length);
+    }
+
+    [Fact]
+    public void LiveLogDecayParityAndSnagWindstormToppling()
+    {
+        EcoSiteCondition site = EcoClimatePhysics.NorthSubalpine;
+        var ws = new EcoSpinupWorkspace();
+        EcohydrologySubCellState cell = EcohydrologySpinupEngine.SpinUpCell(WorldSeed, 0, 0, (_, _) => site, ws);
+        EcohydrologyField.RestoreToBaseline(cell);
+
+        // 1. Verify exact 1:1 Harmon (1986) semigroup parity: 5 years of daily ticks == one 5-yr spin-up step
+        Assert.NotEmpty(cell.FallenLogs!);
+        EcoFallenLog dailyLog = cell.FallenLogs![0];
+        EcoFallenLog spinupLog = dailyLog;
+        EcohydrologyField.TryAdvanceLogDecay(ref spinupLog, WorldYears.Years(5.0), out _);
+
+        WorldYears oneDayYr = WorldYears.Years(Fraction.One / Fraction.Of(365.0));
+        for (int d = 0; d < 365 * 5; d++)
+            Assert.True(EcohydrologyField.TryAdvanceLogDecay(ref dailyLog, oneDayYr, out _));
+
+        Assert.Equal(spinupLog.DecayFrac.ToDisplayDouble(), dailyLog.DecayFrac.ToDisplayDouble(), 8);
+        Assert.Equal(spinupLog.DecayByte, dailyLog.DecayByte);
+        Assert.True(dailyLog.DecayByte > cell.FallenLogs![0].DecayByte, "Multi-year daily decay must visibly advance DecayByte.");
+
+        // 2. Heavily decayed log prunes cleanly at DecayFrac >= 0.95 during live StepDailySlowEcology
+        EcohydrologySubCellState rotCell = cell.DeepClone();
+        EcoFallenLog nearPrune = rotCell.FallenLogs![0];
+        ulong nearPruneId = nearPrune.StableId;
+        nearPrune.DecayFrac = Fraction.Of(0.946);
+        nearPrune.RadiusMeters = Meter.Create(0.14); // fast tau ~ 19 yr
+        rotCell.FallenLogs = new EcoFallenLog[] { nearPrune };
+        int revBeforeRot = rotCell.CellFeatureRevision;
+
+        EcoWaterEnergyAudit rotAudit = default;
+        WorldSeconds oneDay = WorldSeconds.Seconds(86400.0);
+        for (int d = 0; d < 365 * 3 && rotCell.FallenLogs!.Any(lg => lg.StableId == nearPruneId); d++)
+        {
+            WorldTimeSeconds wt = rotCell.LastUpdatedWorldTime + oneDay * Fraction.Of(d);
+            EcoMetTick met = EcoClimatePhysics.SampleDeterministicTick(WorldSeed, wt, oneDay, in site);
+            EcohydrologyField.StepDailySlowEcology(rotCell, WorldSeed, wt.ToWorldDays().FloorToLong(), in site, in met, ref rotAudit);
+        }
+        Assert.DoesNotContain(rotCell.FallenLogs!, lg => lg.StableId == nearPruneId);
+        Assert.True(rotCell.CellFeatureRevision > revBeforeRot, "Pruning a rotted log must increment CellFeatureRevision.");
+
+        // 3. Live Gardiner (2000) windstorm topples decayed standing snags into SnagFall logs + impact slash sticks
+        EcohydrologySubCellState stormCell = cell.DeepClone();
+        // Age existing snags (or ensure a mature decayed snag is present) so a severe mountain gale topples them
+        int snagCountBefore = 0;
+        for (int i = 0; i < stormCell.Trees!.Length; i++)
+        {
+            if (stormCell.Trees[i].IsSnag)
+            {
+                EcoTree sn = stormCell.Trees[i];
+                sn.YearsSinceDeath = WorldYears.Years(20.0);
+                stormCell.Trees[i] = sn;
+                snagCountBefore++;
+            }
+        }
+        Assert.True(snagCountBefore >= 1, "Mature N-subalpine spin-up must contain at least one standing snag.");
+
+        int logsBeforeStorm = stormCell.FallenLogs!.Length;
+        int sticksBeforeStorm = stormCell.Sticks!.Length;
+        int revBeforeStorm = stormCell.CellFeatureRevision;
+        var galeMet = new EcoMetTick(
+            dayOfYear: 210,
+            airTempC: TempC.C(12.0),
+            dailyMinTempC: TempC.C(6.0),
+            solarOpenWPerM2: IrradianceWPerM2.WPerM2(200.0),
+            relativeHumidityFrac: Fraction.Of(0.55),
+            vpdKpa: PressureKpa.Kpa(0.6),
+            barometricPressureKpa: EcoClimatePhysics.BarometricPressure(site.ElevationMeters),
+            openWindSpeedMps: SpeedMps.Mps(Fraction.Of(28.0)), // severe gale (~40.6 m/s peak gust)
+            rainDepthMeters: Meter.Zero,
+            snowSweDepthMeters: Meter.Zero,
+            durationSeconds: oneDay);
+
+        EcoWaterEnergyAudit stormAudit = default;
+        EcohydrologyField.StepDailySlowEcology(stormCell, WorldSeed, 500L, in site, in galeMet, ref stormAudit);
+
+        int snagCountAfter = stormCell.Trees!.Count(t => t.IsSnag);
+        Assert.True(snagCountAfter < snagCountBefore, "Severe windstorm must topple decayed standing snags.");
+        Assert.True(stormCell.FallenLogs!.Length > logsBeforeStorm, "Toppled snags must spawn SnagFall fallen logs.");
+        Assert.Contains(stormCell.FallenLogs!, lg => lg.FallCause == EcoFallenLogSource.SnagFall && lg.LengthMeters >= Meter.Create(6.0));
+        Assert.True(stormCell.Sticks!.Length >= sticksBeforeStorm, "Toppled snags must shed impact slash sticks.");
+        Assert.True(stormCell.CellFeatureRevision > revBeforeStorm);
+    }
+
+    [Fact]
+    public void FallenSticksDistributionMoistureSnowBurialAndReversiblePickup()
+    {
+        var ws = new EcoSpinupWorkspace();
+        EcoSiteCondition forestSite = EcoClimatePhysics.NorthSubalpine;
+        EcoSiteCondition alpineSite = EcoClimatePhysics.AlpineRidge;
+
+        EcohydrologySubCellState forestCell = EcohydrologySpinupEngine.SpinUpCell(WorldSeed, 0, 0, (_, _) => forestSite, ws);
+        EcohydrologySubCellState alpineCell = EcohydrologySpinupEngine.SpinUpCell(WorldSeed, 4, 0, (_, _) => alpineSite, ws);
+
+        // 1. Forested cell accumulates realistic EcoSticks; treeless alpine ridge produces strictly zero sticks
+        Assert.True(forestCell.Sticks!.Length >= 10, $"Expected >= 10 sticks in forested cell, got {forestCell.Sticks!.Length}");
+        Assert.True(forestCell.Sticks!.Length <= EcohydrologyField.MaxSticksPerCell);
+        Assert.Empty(alpineCell.Sticks!);
+
+        foreach (EcoStick st in forestCell.Sticks!)
+        {
+            Assert.InRange(st.LengthMeters.Meters().ToDisplayDouble(), 0.39, 1.81);
+            Assert.InRange(st.RadiusMeters.Meters().ToDisplayDouble(), 0.014, 0.056);
+            Assert.True(st.DryFuelKg + st.DampFuelKg > MassKg.Zero);
+        }
+
+        // Snow burial helper contract (> 0.08 m hides sticks; <= 0.08 m exposes them)
+        Assert.True(EcohydrologyField.IsStickBuriedBySnow(Meter.Create(0.12)));
+        Assert.False(EcohydrologyField.IsStickBuriedBySnow(Meter.Create(0.05)));
+
+        // 2. Nelson (2000) / Fosberg (1970) moisture dynamics: rain wets sticks, sunny windy days dry them
+        EcohydrologySubCellState moistCell = forestCell.DeepClone();
+        EcohydrologyField.RestoreToBaseline(moistCell);
+        WorldSeconds oneDay = WorldSeconds.Seconds(86400.0);
+        EcoWaterEnergyAudit mAudit = default;
+
+        var rainyMet = new EcoMetTick(
+            dayOfYear: 195,
+            airTempC: TempC.C(11.0),
+            dailyMinTempC: TempC.C(6.0),
+            solarOpenWPerM2: IrradianceWPerM2.WPerM2(90.0),
+            relativeHumidityFrac: Fraction.Of(0.92),
+            vpdKpa: PressureKpa.Kpa(0.10),
+            barometricPressureKpa: EcoClimatePhysics.BarometricPressure(forestSite.ElevationMeters),
+            openWindSpeedMps: SpeedMps.Mps(Fraction.Of(2.0)),
+            rainDepthMeters: Meter.Create(0.018),
+            snowSweDepthMeters: Meter.Zero,
+            durationSeconds: oneDay);
+
+        for (int d = 0; d < 3; d++)
+            EcohydrologyField.StepDailySlowEcology(moistCell, WorldSeed, 100L + d, in forestSite, in rainyMet, ref mAudit);
+        double wetMeanMoisture = moistCell.Sticks!.Average(s => s.WoodMoistureFrac.ToDisplayDouble());
+        double wetMeanDryFuel = moistCell.Sticks!.Average(s => s.DryFuelKg.Kg().ToDisplayDouble());
+
+        var sunnyDryMet = new EcoMetTick(
+            dayOfYear: 205,
+            airTempC: TempC.C(21.0),
+            dailyMinTempC: TempC.C(10.0),
+            solarOpenWPerM2: IrradianceWPerM2.WPerM2(420.0),
+            relativeHumidityFrac: Fraction.Of(0.24),
+            vpdKpa: PressureKpa.Kpa(1.90),
+            barometricPressureKpa: EcoClimatePhysics.BarometricPressure(forestSite.ElevationMeters),
+            openWindSpeedMps: SpeedMps.Mps(Fraction.Of(6.5)),
+            rainDepthMeters: Meter.Zero,
+            snowSweDepthMeters: Meter.Zero,
+            durationSeconds: oneDay);
+
+        moistCell.SubsurfaceWaterMeters = moistCell.RegolithDepthMeters * (EcohydrologySubCellState.ThetaE * Fraction.Of(0.35));
+        for (int d = 0; d < 5; d++)
+            EcohydrologyField.StepDailySlowEcology(moistCell, WorldSeed, 110L + d, in forestSite, in sunnyDryMet, ref mAudit);
+        double dryMeanMoisture = moistCell.Sticks!.Average(s => s.WoodMoistureFrac.ToDisplayDouble());
+        double dryMeanDryFuel = moistCell.Sticks!.Average(s => s.DryFuelKg.Kg().ToDisplayDouble());
+
+        Assert.True(wetMeanMoisture > 0.45, $"Rainy weather should wet sticks (> 0.45), got {wetMeanMoisture:F3}");
+        Assert.True(dryMeanMoisture < wetMeanMoisture - 0.25,
+            $"Sunny windy days should dry sticks substantially (wet={wetMeanMoisture:F3}, dry={dryMeanMoisture:F3}).");
+        Assert.True(dryMeanDryFuel > wetMeanDryFuel, "Drying sticks must increase usable DryFuelKg.");
+
+        // 3. ApplyPlayerStickPickup + CellFeatureRevision + bit-exact backward time-jump reversibility
+        var field = new EcohydrologyField(WorldSeed, (_, _) => forestSite);
+        WorldTimeSeconds day5 = WorldTimeSeconds.FromDays(5.0);
+        WorldTimeSeconds day10 = WorldTimeSeconds.FromDays(10.0);
+        WorldTimeSeconds day20 = WorldTimeSeconds.FromDays(20.0);
+        WorldTimeSeconds day2 = WorldTimeSeconds.FromDays(2.0);
+
+        field.JumpCellToWorldTime(0, 0, day5);
+        EcoCellFeaturesView prePickupView = field.GetCellFeatures(0, 0);
+        Assert.True(prePickupView.Sticks.Length > 0);
+        ulong pickedStickId = prePickupView.Sticks.Span[0].StableId;
+        int preRev = prePickupView.CellFeatureRevision;
+
+        Assert.True(field.ApplyPlayerStickPickup(0, 0, new PlayerStickPickupStamp(day5 + WorldHours.Hours(6.0), pickedStickId)));
+        EcoCellFeaturesView postPickupView = field.GetCellFeatures(0, 0);
+        Assert.Equal(preRev + 1, postPickupView.CellFeatureRevision);
+        Assert.DoesNotContain(postPickupView.Sticks.ToArray(), s => s.StableId == pickedStickId);
+
+        field.JumpCellToWorldTime(0, 0, day10);
+        EcohydrologySubCellState snapDay10 = field.GetOrSpinUpCell(0, 0).DeepClone();
+        Assert.DoesNotContain(snapDay10.Sticks!, s => s.StableId == pickedStickId);
+
+        field.JumpCellToWorldTime(0, 0, day20);
+        field.JumpCellToWorldTime(0, 0, day10);
+        Assert.True(snapDay10.BitExactEquals(field.GetOrSpinUpCell(0, 0)),
+            "Backward jump Day 20 -> Day 10 with stick pickup must be bit-exact.");
+
+        field.JumpCellToWorldTime(0, 0, day2);
+        Assert.Contains(field.GetOrSpinUpCell(0, 0).Sticks!, s => s.StableId == pickedStickId);
+    }
+
+    [Fact]
+    public void ConvectiveLightningElectrogeometricTargetingGreenwoodSeasoningAndThunderAcoustics()
+    {
+        EcoSiteCondition subalpineSite = EcoClimatePhysics.NorthSubalpine;
+        EcoSiteCondition ridgeSite = EcoClimatePhysics.AlpineRidge;
+        var ws = new EcoSpinupWorkspace();
+
+        // 1. López & Holle (1986) ridge/elevation exposure increases CG flash density
+        Fraction subalpineCg = EcohydrologyField.ComputeAnnualCgFlashesPerKm2(in subalpineSite);
+        Fraction ridgeCg = EcohydrologyField.ComputeAnnualCgFlashesPerKm2(in ridgeSite);
+        Assert.InRange(subalpineCg.ToDisplayDouble(), 2.0, 6.5);
+        Assert.True(ridgeCg > subalpineCg, "Higher exposed ridge must have greater CG lightning flash density.");
+
+        // 2. Eriksson (1987) / IEC 62305 h^2 electrogeometric targeting favors tall emergent trees over short saplings
+        EcohydrologySubCellState baseCell = EcohydrologySpinupEngine.SpinUpCell(WorldSeed, 0, 0, (_, _) => subalpineSite, ws);
+        var syntheticTrees = new EcoTree[20];
+        for (int i = 0; i < 10; i++)
+        {
+            // 10 tall emergent conifers (22 m)
+            syntheticTrees[i] = new EcoTree
+            {
+                StableId = (ulong)(1000 + i),
+                XMeters = Meter.Create(10.0 + i * 4.0),
+                ZMeters = Meter.Create(20.0),
+                DbhMeters = Meter.Create(0.42),
+                HeightMeters = Meter.Create(22.0),
+                CrownRadiusMeters = Meter.Create(2.4),
+                LeafAreaM2 = AreaM2.SquareMeters(180.0),
+                WoodyBiomassKg = MassKg.Kg(Fraction.Of(650.0)),
+                AgeYears = WorldYears.Years(160.0),
+                Guild = PlantGuild.SubalpineConifer,
+            };
+            // 10 short understory saplings (5 m)
+            syntheticTrees[10 + i] = new EcoTree
+            {
+                StableId = (ulong)(2000 + i),
+                XMeters = Meter.Create(10.0 + i * 4.0),
+                ZMeters = Meter.Create(40.0),
+                DbhMeters = Meter.Create(0.08),
+                HeightMeters = Meter.Create(5.0),
+                CrownRadiusMeters = Meter.Create(0.9),
+                LeafAreaM2 = AreaM2.SquareMeters(12.0),
+                WoodyBiomassKg = MassKg.Kg(Fraction.Of(18.0)),
+                AgeYears = WorldYears.Years(18.0),
+                Guild = PlantGuild.SubalpineConifer,
+            };
+        }
+
+        int tallHits = 0;
+        int shortHits = 0;
+        for (int trial = 0; trial < 200; trial++)
+        {
+            EcohydrologySubCellState trialCell = baseCell.DeepClone();
+            trialCell.Trees = (EcoTree[])syntheticTrees.Clone();
+            trialCell.FallenLogs = Array.Empty<EcoFallenLog>();
+            trialCell.Stumps = Array.Empty<EcoStump>();
+            trialCell.Sticks = Array.Empty<EcoStick>();
+
+            ulong h = EcoDeterministicHash.Hash5(WorldSeed ^ 0xABCDEF01UL, trial, 0, 0, 0);
+            EcoLightningStrikeEvent ev = EcohydrologyField.ApplyLightningStrikeToCell(
+                trialCell, WorldSeed, WorldTimeSeconds.FromDays(60.0), h, in subalpineSite,
+                peakCurrentOverrideKiloAmps: Fraction.Of(45.0));
+            if (ev.HitTreeStableId >= 1000 && ev.HitTreeStableId < 1010) tallHits++;
+            else if (ev.HitTreeStableId >= 2000 && ev.HitTreeStableId < 2010) shortHits++;
+        }
+        Assert.True(tallHits > shortHits * 10,
+            $"Eriksson h^2 attraction must heavily favor 22 m emergent trees over 5 m saplings (tall={tallHits}, short={shortHits}).");
+
+        // 3. Explosive lightning strike (> 32 kA) produces green-wood charred LightningStrike log + split stump + slash sticks;
+        //    green-wood log starts much wetter than SnagFall and seasons downward over 90 dry summer days
+        EcohydrologySubCellState strikeCell = baseCell.DeepClone();
+        strikeCell.Trees = (EcoTree[])syntheticTrees.Clone();
+        strikeCell.FallenLogs = Array.Empty<EcoFallenLog>();
+        strikeCell.Stumps = Array.Empty<EcoStump>();
+        strikeCell.Sticks = Array.Empty<EcoStick>();
+        EcohydrologyField.RecomputeAggregates(strikeCell);
+
+        EcoLightningStrikeEvent explosiveEv = EcohydrologyField.ApplyLightningStrikeToCell(
+            strikeCell, WorldSeed, WorldTimeSeconds.FromDays(40.0), 0x123456789ABCDEF0UL, in subalpineSite,
+            peakCurrentOverrideKiloAmps: Fraction.Of(55.0));
+
+        Assert.True(explosiveEv.FelledTree);
+        Assert.False(explosiveEv.ScarredSnag);
+        Assert.Single(strikeCell.FallenLogs!);
+        EcoFallenLog lightningLog = strikeCell.FallenLogs![0];
+        Assert.Equal(EcoFallenLogSource.LightningStrike, lightningLog.FallCause);
+        Assert.True(lightningLog.IsLightningScarred && lightningLog.IsCharred);
+        Assert.True(lightningLog.WoodMoistureFrac >= Fraction.Of(0.50),
+            $"Fresh lightning-felled live tree must have green-wood moisture >= 0.50, got {lightningLog.WoodMoistureFrac}");
+        Assert.True(lightningLog.WoodMoistureFrac > EcohydrologyField.SeasonedSnagMoistureFrac + Fraction.Of(0.25));
+        Assert.Single(strikeCell.Stumps!);
+        Assert.True(strikeCell.Stumps![0].IsLightningSplit);
+        Assert.True(strikeCell.Sticks!.Length >= 6, "Explosive lightning strike must burst shattered slash sticks.");
+
+        // Season the green lightning log over 90 warm dry sunny days
+        Fraction initialGreenMoist = lightningLog.WoodMoistureFrac;
+        MassKg initialDryFuel = lightningLog.DryFuelKg;
+        WorldSeconds oneDay = WorldSeconds.Seconds(86400.0);
+        var drySeasonMet = new EcoMetTick(
+            dayOfYear: 200,
+            airTempC: TempC.C(22.0),
+            dailyMinTempC: TempC.C(11.0),
+            solarOpenWPerM2: IrradianceWPerM2.WPerM2(440.0),
+            relativeHumidityFrac: Fraction.Of(0.22),
+            vpdKpa: PressureKpa.Kpa(2.0),
+            barometricPressureKpa: EcoClimatePhysics.BarometricPressure(subalpineSite.ElevationMeters),
+            openWindSpeedMps: SpeedMps.Mps(Fraction.Of(5.5)),
+            rainDepthMeters: Meter.Zero,
+            snowSweDepthMeters: Meter.Zero,
+            durationSeconds: oneDay);
+        strikeCell.SubsurfaceWaterMeters = strikeCell.RegolithDepthMeters * (EcohydrologySubCellState.ThetaE * Fraction.Of(0.32));
+        EcoWaterEnergyAudit seasonAudit = default;
+        for (int d = 0; d < 90; d++)
+            EcohydrologyField.StepDailySlowEcology(strikeCell, WorldSeed, 200L + d, in subalpineSite, in drySeasonMet, ref seasonAudit);
+
+        EcoFallenLog seasonedLog = strikeCell.FallenLogs!.First(lg => lg.StableId == lightningLog.StableId);
+        Assert.True(seasonedLog.WoodMoistureFrac < initialGreenMoist - Fraction.Of(0.20),
+            $"90 dry days must season green lightning log (init={initialGreenMoist}, after={seasonedLog.WoodMoistureFrac}).");
+        Assert.True(seasonedLog.DryFuelKg > initialDryFuel,
+            "Seasoning greenwood must shift damp wood mass into dry burnable fuel.");
+
+        // Fickian quadratic radial diffusion (tau ~ D^2): thicker log seasons strictly slower than thin log
+        EcoFallenLog thinLog = lightningLog;
+        EcoFallenLog thickLog = lightningLog;
+        thinLog.RadiusMeters = Meter.Create(0.10);
+        thickLog.RadiusMeters = Meter.Create(0.24);
+        for (int d = 0; d < 30; d++)
+        {
+            EcohydrologyField.UpdateLogMoisture(ref thinLog, in drySeasonMet, Fraction.Of(0.5), Fraction.Of(0.5), Fraction.Of(0.32), Meter.Zero);
+            EcohydrologyField.UpdateLogMoisture(ref thickLog, in drySeasonMet, Fraction.Of(0.5), Fraction.Of(0.5), Fraction.Of(0.32), Meter.Zero);
+        }
+        Assert.True(thickLog.WoodMoistureFrac > thinLog.WoodMoistureFrac + Fraction.Of(0.08),
+            $"Quadratic D^2 diffusion must season thick logs slower than thin logs (thin={thinLog.WoodMoistureFrac}, thick={thickLog.WoodMoistureFrac}).");
+
+        // Moderate strike (< 32 kA) creates a lightning-scarred standing snag with spin-up parity geometry
+        EcohydrologySubCellState scarCell = baseCell.DeepClone();
+        scarCell.Trees = (EcoTree[])syntheticTrees.Clone();
+        scarCell.FallenLogs = Array.Empty<EcoFallenLog>();
+        scarCell.Sticks = Array.Empty<EcoStick>();
+        EcoLightningStrikeEvent scarEv = EcohydrologyField.ApplyLightningStrikeToCell(
+            scarCell, WorldSeed, WorldTimeSeconds.FromDays(40.0), 0x9876543210FEDCBAUL, in subalpineSite,
+            peakCurrentOverrideKiloAmps: Fraction.Of(18.0));
+        Assert.False(scarEv.FelledTree);
+        Assert.True(scarEv.ScarredSnag);
+        EcoTree origTree = syntheticTrees.First(t => t.StableId == scarEv.HitTreeStableId);
+        EcoTree scarredSnag = scarCell.Trees!.First(t => t.StableId == scarEv.HitTreeStableId);
+        Assert.True(scarredSnag.IsSnag && scarredSnag.IsLightningScarred);
+        Assert.True(scarredSnag.HeightMeters < origTree.HeightMeters && scarredSnag.CrownRadiusMeters < origTree.CrownRadiusMeters);
+
+        // 4. Live thunderstorm polling is cadence-invariant & emits zero strikes in ClearHigh
+        var fieldA = new EcohydrologyField(WorldSeed, (_, _) => subalpineSite);
+        var fieldB = new EcohydrologyField(WorldSeed, (_, _) => subalpineSite);
+        for (int dz = -2; dz <= 2; dz++)
+            for (int dx = -2; dx <= 2; dx++)
+            {
+                fieldA.GetOrSpinUpCell(dx, dz);
+                fieldB.GetOrSpinUpCell(dx, dz);
+            }
+
+        var clearEvents = new List<EcoLightningStrikeEvent>();
+        WorldTimeSeconds t0 = WorldTimeSeconds.FromDays(75.0) + WorldHours.Hours(15.0);
+        WorldTimeSeconds tEnd = t0 + WorldSeconds.Seconds(1800.0); // 30-minute storm window
+        fieldA.PollLiveThunderstormStrikes(0, 0, 2, t0, tEnd, RockiesWeatherRegime.ClearHigh, TempC.C(18.0), PrecipRateMmPerHour.Zero, clearEvents);
+        Assert.Empty(clearEvents);
+
+        var eventsBulk = new List<EcoLightningStrikeEvent>();
+        fieldA.PollLiveThunderstormStrikes(0, 0, 2, t0, tEnd, RockiesWeatherRegime.SummerMonsoonStorm, TempC.C(16.0), PrecipRateMmPerHour.MmPerHour(12.0), eventsBulk);
+
+        var eventsSliced = new List<EcoLightningStrikeEvent>();
+        WorldSeconds step60 = WorldSeconds.Seconds(60.0);
+        for (int m = 0; m < 30; m++)
+        {
+            WorldTimeSeconds s0 = t0 + step60 * Fraction.Of(m);
+            fieldB.PollLiveThunderstormStrikes(0, 0, 2, s0, s0 + step60, RockiesWeatherRegime.SummerMonsoonStorm, TempC.C(16.0), PrecipRateMmPerHour.MmPerHour(12.0), eventsSliced);
+        }
+
+        Assert.True(eventsBulk.Count > 0, "30-minute SummerMonsoonStorm across 5x5 cells must emit deterministic CG lightning strikes.");
+        Assert.Equal(eventsBulk.Count, eventsSliced.Count);
+        for (int i = 0; i < eventsBulk.Count; i++)
+            Assert.Equal(eventsBulk[i], eventsSliced[i]);
+
+        // 4b. Live lightning strike stamp survives compaction/re-materialization & is backward-jump reversible
+        EcoLightningStrikeEvent treeStrike = eventsBulk.First(e => e.HitTreeStableId != 0);
+        int hitSx = treeStrike.SubX;
+        int hitSz = treeStrike.SubZ;
+        fieldA.JumpCellToWorldTime(hitSx, hitSz, tEnd);
+        EcohydrologySubCellState postStrikeSnap = fieldA.GetOrSpinUpCell(hitSx, hitSz).DeepClone();
+        Assert.True(fieldA.CompactCell(hitSx, hitSz));
+        EcohydrologySubCellState rematAfterStrike = fieldA.EnsureMaterialized(hitSx, hitSz);
+        Assert.True(rematAfterStrike.BitExactEquals(postStrikeSnap),
+            "Live lightning strike must survive distant-cell compaction and re-materialization bit-identically.");
+
+        // Jump backward BEFORE the strike -> lightning tree damage is undone cleanly
+        WorldTimeSeconds beforeStrike = treeStrike.WorldTime - WorldHours.Hours(1.0);
+        fieldA.JumpCellToWorldTime(hitSx, hitSz, beforeStrike);
+        EcohydrologySubCellState preStrikeCell = fieldA.GetOrSpinUpCell(hitSx, hitSz);
+        int postLightningMarks = postStrikeSnap.FallenLogs!.Count(lg => lg.FallCause == EcoFallenLogSource.LightningStrike)
+            + postStrikeSnap.Trees!.Count(t => t.IsLightningScarred);
+        int preLightningMarks = preStrikeCell.FallenLogs!.Count(lg => lg.FallCause == EcoFallenLogSource.LightningStrike)
+            + preStrikeCell.Trees!.Count(t => t.IsLightningScarred);
+        Assert.True(postLightningMarks > preLightningMarks,
+            "Jumping backward before a persisted live lightning strike must undo the lightning tree damage.");
+        // Jump forward again past strike -> bit-exact match with postStrikeSnap
+        fieldA.JumpCellToWorldTime(hitSx, hitSz, tEnd);
+        Assert.True(fieldA.GetOrSpinUpCell(hitSx, hitSz).BitExactEquals(postStrikeSnap),
+            "Jumping forward past a persisted live lightning strike must reproduce post-strike state bit-identically.");
+
+        // 4c. Open-ground strikes on treeless alpine ridge must NOT bump GlobalCellFeatureRevision
+        var alpineField = new EcohydrologyField(WorldSeed, (_, _) => ridgeSite);
+        for (int dz = -2; dz <= 2; dz++)
+            for (int dx = -2; dx <= 2; dx++)
+                alpineField.GetOrSpinUpCell(dx, dz);
+        int alpineRevBefore = alpineField.GlobalCellFeatureRevision;
+        var alpineBolts = new List<EcoLightningStrikeEvent>();
+        alpineField.PollLiveThunderstormStrikes(0, 0, 2, t0, tEnd, RockiesWeatherRegime.SummerMonsoonStorm, TempC.C(12.0), PrecipRateMmPerHour.MmPerHour(12.0), alpineBolts);
+        Assert.True(alpineBolts.Count > 0 && alpineBolts.All(e => e.HitTreeStableId == 0));
+        Assert.Equal(alpineRevBefore, alpineField.GlobalCellFeatureRevision);
+
+        // 5. Exact ideal-gas speed of sound & acoustic thunder propagation
+        SpeedMps cs0 = EcoLightningStrikeEvent.SpeedOfSoundMps(TempC.C(0.0));
+        SpeedMps cs20 = EcoLightningStrikeEvent.SpeedOfSoundMps(TempC.C(20.0));
+        Assert.InRange(cs0.Mps().ToDisplayDouble(), 331.0, 331.6);
+        Assert.InRange(cs20.Mps().ToDisplayDouble(), 342.9, 343.6);
+        WorldSeconds delay1km = EcoLightningStrikeEvent.ComputeThunderDelay(Meter.Create(1000.0), TempC.C(20.0));
+        Assert.InRange(delay1km.Seconds().ToDisplayDouble(), 2.90, 2.93);
+        Assert.True(EcoLightningStrikeEvent.ComputeThunderAttenuationFrac(Meter.Create(100.0))
+            > EcoLightningStrikeEvent.ComputeThunderAttenuationFrac(Meter.Create(1500.0)));
     }
 
     [Fact]
@@ -569,9 +992,13 @@ public class EcohydrologyFieldTests
             typeof(EcoTree),
             typeof(EcoShrubPatch),
             typeof(EcoFallenLog),
+            typeof(EcoStick),
             typeof(EcoStump),
             typeof(EcoCompactedCellSummary),
             typeof(PlayerFellingStamp),
+            typeof(PlayerStickPickupStamp),
+            typeof(EcoLightningStrikeStamp),
+            typeof(EcoLightningStrikeEvent),
             typeof(EcoSpinupBaseline),
             typeof(EcoSiteCondition),
             typeof(EcoMetTick),

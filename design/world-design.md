@@ -10,15 +10,23 @@ double.
 ## The 3D terrain field and chunk store
 
 `TerrainField` is an unbounded deterministic procedural geology field keyed to a
-world seed: domain-warped open-valley mountain ranges built from connected
-meandering trunk canyons, two-level Voronoi/Worley major and tributary valleys,
-granite peaks up to ~340 m of vertical relief, high-alpine glacial cirques,
-stratified cliff ledges, winding valley-contour trails, and
-elevation/slope/aspect-driven surfaces covering all eight modeled ground types
-(`grass`, `dirt`, `rock`, `snow`, `gravel`, `road`, `sand`, `mud`), with shaded
-north-facing slopes holding snow lower (`~177 m`) than sunny south faces
-(`~233 m`), bedrock `rock` above `175 m` or `34%` slope, and `gravel` scree
-chutes pouring down above `125 m` or `23–34%` mid-slopes. It answers
+single shared `worldSeed` at **true 1:1 Colorado Rockies vertical and horizontal
+scale** (`ElevationAslMeters = ValleyDatumAslMeters + LocalElevationMeters`,
+zero vertical compression): Front Range / Indian Peaks / RMNP basin wavelengths
+(`~6–10 km` major trunk valleys, `~2–3.5 km` tributary glacial valleys,
+`~1–2 km` wide and `~200–450 m` deep glacial cirques), valley floors at
+`~2,650–2,850 m` ASL, `15°–38°` subalpine valley walls rising past real treeline
+(`~3,450–3,550 m` ASL) into alpine tundra (`3,500–3,950 m` ASL) and true
+Front Range **13er/14er granite summits at `4,000–4,350+ m` ASL** (`1,200–1,650 m`
+/ `4,000–5,400 ft` of real physical climb with `45°–75°` fractured granite
+headwalls, arêtes, and sawtooth couloirs on the Continental Divide spine),
+winding valley-contour trails, and true-ASL elevation/slope/aspect-driven
+surfaces covering all eight modeled ground types (`grass`, `dirt`, `rock`,
+`snow`, `gravel`, `road`, `sand`, `mud`), with shaded north-facing slopes
+holding snow lower (`~3,250–3,450 m` ASL) than sunny south faces
+(`~3,500–3,700 m` ASL), exposed bedrock `rock` on `>= 34%` headwalls and high
+alpine ridges (`>= 3,650 m` ASL), and `gravel` talus/scree chutes pouring down
+`23–34%` mid-to-upper slopes (`>= 3,300 m` ASL). It answers
 `ElevationAt(x, z)`, `RawElevationAt(x, z)`, `SurfaceAt(x, z)`,
 `IsTrailAt(x, z)` (which identifies the backcountry trail corridor from raw
 geology even where wet stream crossings override `SurfaceAt` to `gravel`),

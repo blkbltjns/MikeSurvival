@@ -34,7 +34,7 @@ public enum PlantGuild : byte
 /// <summary>Origin of a fallen log record.</summary>
 public enum EcoFallenLogSource : byte
 {
-    /// <summary>Standing dead snag toppled after exceeding its snag lifetime.</summary>
+    /// <summary>Standing dead snag toppled after exceeding its snag lifetime or Gardiner wind threshold.</summary>
     SnagFall = 0,
 
     /// <summary>Live tree uprooted by storm windthrow exceeding Gardiner (2000) critical speed.</summary>
@@ -42,6 +42,9 @@ public enum EcoFallenLogSource : byte
 
     /// <summary>Live tree felled directly by the player.</summary>
     PlayerFelled = 2,
+
+    /// <summary>Live tree or standing dead snag shattered/felled by a convective cloud-to-ground lightning strike.</summary>
+    LightningStrike = 3,
 }
 
 /// <summary>
@@ -131,8 +134,12 @@ public struct EcoTree : IEquatable<EcoTree>
     public byte DeadnessByte;
     public byte LeanByte;
     public byte YawByte;
+    /// <summary>Bit 0 = lightning-scarred spiral bark/char streak.</summary>
+    public byte DamageFlags;
 
     public readonly bool IsDead => DeadnessByte == 255;
+    public readonly bool IsSnag => IsDead;
+    public readonly bool IsLightningScarred => (DamageFlags & 1) != 0;
     public readonly Fraction DeadnessFrac => Fraction.Of(DeadnessByte) * Inv255;
     public readonly Fraction LeanFrac => Fraction.Of(LeanByte) * Inv255;
     public readonly AngleRad YawRad => YawStepRad * Fraction.Of(YawByte);
@@ -152,7 +159,8 @@ public struct EcoTree : IEquatable<EcoTree>
         Guild == other.Guild &&
         DeadnessByte == other.DeadnessByte &&
         LeanByte == other.LeanByte &&
-        YawByte == other.YawByte;
+        YawByte == other.YawByte &&
+        DamageFlags == other.DamageFlags;
 
     public override readonly bool Equals(object? obj) => obj is EcoTree other && Equals(other);
 
@@ -175,6 +183,7 @@ public struct EcoShrubPatch : IEquatable<EcoShrubPatch>
     public byte DeadnessByte;
 
     public readonly bool IsDead => DeadnessByte == 255;
+    public readonly bool IsSnag => IsDead;
     public readonly Fraction DeadnessFrac => Fraction.Of(DeadnessByte) * Inv255;
 
     public readonly bool Equals(EcoShrubPatch other) =>
@@ -193,10 +202,12 @@ public struct EcoShrubPatch : IEquatable<EcoShrubPatch>
     public override readonly int GetHashCode() => StableId.GetHashCode();
 }
 
-/// <summary>Individual fallen log record (toppled snag, windthrow, or player-felled), committed by the cell owning its trunk base.</summary>
+/// <summary>Individual full-length fallen tree/log record (toppled snag, windthrow, or player-felled), committed by the cell owning its trunk base.</summary>
 public struct EcoFallenLog : IEquatable<EcoFallenLog>
 {
     private static readonly Fraction Inv255 = Fraction.One / Fraction.Of(255);
+    private static readonly Fraction Scale255 = Fraction.Of(255.0);
+    private static readonly Fraction Half = Fraction.Of(0.5);
 
     public ulong StableId;
     public Meter XMeters;
@@ -206,13 +217,21 @@ public struct EcoFallenLog : IEquatable<EcoFallenLog>
     public AngleRad FallYawRad;
     public MassKg DryFuelKg;
     public MassKg DampFuelKg;
+    /// <summary>Continuous Harmon (1986) decay fraction in [0, 1] advancing identically across 5-yr spin-up and live daily ticks.</summary>
+    public Fraction DecayFrac;
+    /// <summary>Wood moisture fraction in [0, 1] (fresh green Windthrow/LightningStrike ~0.55-0.62 seasoning over months; SnagFall starts dry ~0.18-0.22).</summary>
+    public Fraction WoodMoistureFrac;
     public PlantGuild Guild;
-    public byte DecayByte;
     public byte DampFracByte;
     public EcoFallenLogSource Source;
+    /// <summary>Bit 0 = lightning-scarred / charred bark &amp; splintered heartwood.</summary>
+    public byte DamageFlags;
 
-    public readonly Fraction DecayFrac => Fraction.Of(DecayByte) * Inv255;
+    public readonly byte DecayByte => (byte)Math.Clamp((DecayFrac * Scale255 + Half).FloorToInt(), 0, 255);
     public readonly Fraction DampFrac => Fraction.Of(DampFracByte) * Inv255;
+    public readonly EcoFallenLogSource FallCause => Source;
+    public readonly bool IsLightningScarred => (DamageFlags & 1) != 0;
+    public readonly bool IsCharred => IsLightningScarred;
 
     public readonly bool Equals(EcoFallenLog other) =>
         StableId == other.StableId &&
@@ -223,12 +242,58 @@ public struct EcoFallenLog : IEquatable<EcoFallenLog>
         FallYawRad.Radians() == other.FallYawRad.Radians() &&
         DryFuelKg.Kg() == other.DryFuelKg.Kg() &&
         DampFuelKg.Kg() == other.DampFuelKg.Kg() &&
+        DecayFrac == other.DecayFrac &&
+        WoodMoistureFrac == other.WoodMoistureFrac &&
         Guild == other.Guild &&
-        DecayByte == other.DecayByte &&
         DampFracByte == other.DampFracByte &&
-        Source == other.Source;
+        Source == other.Source &&
+        DamageFlags == other.DamageFlags;
 
     public override readonly bool Equals(object? obj) => obj is EcoFallenLog other && Equals(other);
+
+    public override readonly int GetHashCode() => StableId.GetHashCode();
+}
+
+/// <summary>
+/// Cell-owned fallen stick or broken branch (fine woody debris; 0.4–1.8 m length, 0.015–0.055 m radius)
+/// shed deterministically during 300 yr spin-up and live daily/storm ticks, evolving moisture via
+/// Nelson (2000) / Fosberg (1970) 1–10 h dead-fuel dynamics and decaying via Harmon et al. (1986).
+/// </summary>
+public struct EcoStick : IEquatable<EcoStick>
+{
+    private static readonly Fraction Scale255 = Fraction.Of(255.0);
+    private static readonly Fraction Half = Fraction.Of(0.5);
+
+    public ulong StableId;
+    public Meter XMeters;
+    public Meter ZMeters;
+    public AngleRad YawRad;
+    public Meter LengthMeters;
+    public Meter RadiusMeters;
+    /// <summary>Continuous Harmon (1986) stick rot fraction in [0, 1].</summary>
+    public Fraction DecayFrac;
+    /// <summary>Dead-fuel moisture fraction in [0, 1] driven by rain, soil wetness, sun, RH, and wind.</summary>
+    public Fraction WoodMoistureFrac;
+    public MassKg DryFuelKg;
+    public MassKg DampFuelKg;
+    public PlantGuild Guild;
+
+    public readonly byte DecayByte => (byte)Math.Clamp((DecayFrac * Scale255 + Half).FloorToInt(), 0, 255);
+
+    public readonly bool Equals(EcoStick other) =>
+        StableId == other.StableId &&
+        XMeters.Meters() == other.XMeters.Meters() &&
+        ZMeters.Meters() == other.ZMeters.Meters() &&
+        YawRad.Radians() == other.YawRad.Radians() &&
+        LengthMeters.Meters() == other.LengthMeters.Meters() &&
+        RadiusMeters.Meters() == other.RadiusMeters.Meters() &&
+        DecayFrac == other.DecayFrac &&
+        WoodMoistureFrac == other.WoodMoistureFrac &&
+        DryFuelKg.Kg() == other.DryFuelKg.Kg() &&
+        DampFuelKg.Kg() == other.DampFuelKg.Kg() &&
+        Guild == other.Guild;
+
+    public override readonly bool Equals(object? obj) => obj is EcoStick other && Equals(other);
 
     public override readonly int GetHashCode() => StableId.GetHashCode();
 }
@@ -245,8 +310,11 @@ public struct EcoStump : IEquatable<EcoStump>
     public Meter DbhMeters;
     public PlantGuild Guild;
     public byte RootDecayByte;
+    /// <summary>Bit 0 = jagged lightning-split stump vs clean-cut player-felled stump.</summary>
+    public byte StumpFlags;
 
     public readonly Fraction RootDecayFrac => Fraction.Of(RootDecayByte) * Inv255;
+    public readonly bool IsLightningSplit => (StumpFlags & 1) != 0;
 
     public readonly bool Equals(EcoStump other) =>
         StableId == other.StableId &&
@@ -255,7 +323,8 @@ public struct EcoStump : IEquatable<EcoStump>
         ZMeters.Meters() == other.ZMeters.Meters() &&
         DbhMeters.Meters() == other.DbhMeters.Meters() &&
         Guild == other.Guild &&
-        RootDecayByte == other.RootDecayByte;
+        RootDecayByte == other.RootDecayByte &&
+        StumpFlags == other.StumpFlags;
 
     public override readonly bool Equals(object? obj) => obj is EcoStump other && Equals(other);
 
@@ -362,12 +431,126 @@ public readonly record struct PlayerFellingStamp(
     ulong TreeStableId,
     AngleRad FallYawRad);
 
+/// <summary>Persisted player stick-pickup stamp for bit-exact deterministic replay across backward day jumps.</summary>
+public readonly record struct PlayerStickPickupStamp(
+    WorldTimeSeconds WorldTime,
+    ulong StickStableId);
+
+/// <summary>Persisted live convective lightning strike stamp for bit-exact compaction/re-materialization and backward-jump reversibility.</summary>
+public readonly record struct EcoLightningStrikeStamp(
+    WorldTimeSeconds WorldTime,
+    ulong StrikeHash,
+    Fraction PeakCurrentKiloAmps);
+
+/// <summary>
+/// Deterministic convective cloud-to-ground lightning strike event emitted for live 3D bolt
+/// rendering, acoustic speed-of-sound thunder delay, and cell-owned ecohydrology mutation
+/// (López &amp; Holle 1986; Eriksson 1987; IEC 62305).
+/// </summary>
+public readonly struct EcoLightningStrikeEvent : IEquatable<EcoLightningStrikeEvent>
+{
+    // Exact ideal-gas dry-air acoustic constant: gamma * R / M = 1.40 * 8.3144626 / 0.0289647 = 401.874 m^2/(s^2*K)
+    private static readonly Fraction IdealGasGammaRDivM = Fraction.Of(401.874);
+    private static readonly Fraction KelvinOffset = Fraction.Of(273.15);
+    private static readonly SpeedMps MinSpeedOfSoundMps = SpeedMps.Mps(Fraction.Of(280.0));
+    private static readonly Meter ThunderRefDistanceMeters = Meter.Create(350.0);
+    private static readonly Meter ThunderAbsorbScaleMeters = Meter.Create(2800.0);
+
+    public readonly ulong StrikeId;
+    public readonly WorldTimeSeconds WorldTime;
+    public readonly int SubX;
+    public readonly int SubZ;
+    public readonly Meter WorldXMeters;
+    public readonly Meter WorldZMeters;
+    public readonly Meter StrikeHeightMeters;
+    /// <summary>StableId of the struck tree or snag, or 0 for an open-ground strike.</summary>
+    public readonly ulong HitTreeStableId;
+    public readonly bool FelledTree;
+    public readonly bool ScarredSnag;
+    /// <summary>Peak lightning return-stroke current in kiloamperes (Berger et al. 1975 / Rakov &amp; Uman 2003 log-normal median ~30 kA).</summary>
+    public readonly Fraction PeakCurrentKiloAmps;
+    /// <summary>Normalized visual bolt flash brightness in [0.3, 1.0].</summary>
+    public readonly Fraction FlashIntensityFrac;
+
+    public EcoLightningStrikeEvent(
+        ulong strikeId,
+        WorldTimeSeconds worldTime,
+        int subX,
+        int subZ,
+        Meter worldXMeters,
+        Meter worldZMeters,
+        Meter strikeHeightMeters,
+        ulong hitTreeStableId,
+        bool felledTree,
+        bool scarredSnag,
+        Fraction peakCurrentKiloAmps,
+        Fraction flashIntensityFrac)
+    {
+        StrikeId = strikeId;
+        WorldTime = worldTime;
+        SubX = subX;
+        SubZ = subZ;
+        WorldXMeters = worldXMeters;
+        WorldZMeters = worldZMeters;
+        StrikeHeightMeters = Meter.Max(Meter.Zero, strikeHeightMeters);
+        HitTreeStableId = hitTreeStableId;
+        FelledTree = felledTree;
+        ScarredSnag = scarredSnag;
+        PeakCurrentKiloAmps = Fraction.Max(Fraction.Of(5.0), peakCurrentKiloAmps);
+        FlashIntensityFrac = flashIntensityFrac.LimitTo(Fraction.Of(0.3), Fraction.One);
+    }
+
+    /// <summary>Exact ideal-gas speed of sound c_s = sqrt(gamma * R * T_K / M) in m/s.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static SpeedMps SpeedOfSoundMps(TempC airTempC)
+    {
+        Fraction tempK = Fraction.Max(Fraction.Of(180.0), airTempC.Celsius() + KelvinOffset);
+        return SpeedMps.Max(MinSpeedOfSoundMps, SpeedMps.Mps((IdealGasGammaRDivM * tempK).Sqrt()));
+    }
+
+    /// <summary>Exact acoustic thunder arrival delay (distance / c_s) in world seconds.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static WorldSeconds ComputeThunderDelay(Meter distanceMeters, TempC airTempC) =>
+        Meter.Max(Meter.Zero, distanceMeters) / SpeedOfSoundMps(airTempC);
+
+    /// <summary>Distance-attenuated thunder rumble amplitude in [0, 1] combining geometric spreading and atmospheric absorption.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Fraction ComputeThunderAttenuationFrac(Meter distanceMeters)
+    {
+        Meter d = Meter.Max(Meter.Zero, distanceMeters);
+        Fraction dNorm = d / ThunderRefDistanceMeters;
+        Fraction geom = Fraction.One / (Fraction.One + dNorm * dNorm);
+        Fraction absorb = (-(d / ThunderAbsorbScaleMeters)).Exp();
+        return (geom * absorb).Limit01();
+    }
+
+    public bool Equals(EcoLightningStrikeEvent other) =>
+        StrikeId == other.StrikeId &&
+        WorldTime.Seconds() == other.WorldTime.Seconds() &&
+        SubX == other.SubX &&
+        SubZ == other.SubZ &&
+        WorldXMeters.Meters() == other.WorldXMeters.Meters() &&
+        WorldZMeters.Meters() == other.WorldZMeters.Meters() &&
+        StrikeHeightMeters.Meters() == other.StrikeHeightMeters.Meters() &&
+        HitTreeStableId == other.HitTreeStableId &&
+        FelledTree == other.FelledTree &&
+        ScarredSnag == other.ScarredSnag &&
+        PeakCurrentKiloAmps == other.PeakCurrentKiloAmps &&
+        FlashIntensityFrac == other.FlashIntensityFrac;
+
+    public override bool Equals(object? obj) => obj is EcoLightningStrikeEvent other && Equals(other);
+
+    public override int GetHashCode() => StrikeId.GetHashCode();
+}
+
 /// <summary>Immutable baseline snapshot frozen at <c>t_water_year_start</c> (Oct 1) immediately after 300 yr spin-up.</summary>
 public sealed class EcoSpinupBaseline
 {
     public EcoTree[] Trees { get; }
     public EcoShrubPatch[] Shrubs { get; }
     public EcoFallenLog[] FallenLogs { get; }
+    public EcoStick[] Sticks { get; }
+    public EcoStump[] Stumps { get; }
     public BiomassKgPerM2 GrassLiveBiomass { get; }
     public BiomassKgPerM2 GrassCuredBiomass { get; }
     public Fraction GrassCuringFrac { get; }
@@ -386,11 +569,15 @@ public sealed class EcoSpinupBaseline
         Fraction initialSoilSaturationFrac,
         Meter regolithDepthMeters,
         WorldTimeSeconds waterYearStartWorldTime,
-        EcoSiteCondition coreSiteCondition)
+        EcoSiteCondition coreSiteCondition,
+        EcoStick[]? sticks = null,
+        EcoStump[]? stumps = null)
     {
         Trees = trees ?? throw new ArgumentNullException(nameof(trees));
         Shrubs = shrubs ?? throw new ArgumentNullException(nameof(shrubs));
         FallenLogs = fallenLogs ?? throw new ArgumentNullException(nameof(fallenLogs));
+        Sticks = sticks ?? Array.Empty<EcoStick>();
+        Stumps = stumps ?? Array.Empty<EcoStump>();
         GrassLiveBiomass = grassLiveBiomass;
         GrassCuredBiomass = grassCuredBiomass;
         GrassCuringFrac = grassCuringFrac;
@@ -649,6 +836,7 @@ public readonly struct EcoCellFeaturesView
     public readonly ReadOnlyMemory<EcoTree> Trees;
     public readonly ReadOnlyMemory<EcoShrubPatch> Shrubs;
     public readonly ReadOnlyMemory<EcoFallenLog> FallenLogs;
+    public readonly ReadOnlyMemory<EcoStick> Sticks;
     public readonly ReadOnlyMemory<EcoStump> Stumps;
     public readonly EcoGuildSlots<LeafAreaIndex> GuildLai;
     public readonly EcoGuildSlots<Fraction> GuildPhenology;
@@ -700,7 +888,8 @@ public readonly struct EcoCellFeaturesView
         PressureKpa rootCohesionKpa,
         AngleRad effectiveBankAngleRad,
         Meter effectiveRootDepthMeters,
-        WorldSeconds daysSinceRain)
+        WorldSeconds daysSinceRain,
+        ReadOnlyMemory<EcoStick> sticks = default)
     {
         SubX = subX;
         SubZ = subZ;
@@ -710,6 +899,7 @@ public readonly struct EcoCellFeaturesView
         Trees = trees;
         Shrubs = shrubs;
         FallenLogs = fallenLogs;
+        Sticks = sticks;
         Stumps = stumps;
         GuildLai = guildLai;
         GuildPhenology = guildPhenology;

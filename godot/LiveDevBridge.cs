@@ -372,6 +372,9 @@ public sealed class LiveDevBridge : IDisposable
             case "/rebuild_chunks":
                 HandleRebuildChunks(ctx, root);
                 break;
+            case "/lightning":
+                HandleLightning(ctx, root);
+                break;
             case "/quit":
                 SendJson(ctx, 200, new { ok = true, quitting = true });
                 _main.BridgeQuit();
@@ -410,6 +413,16 @@ public sealed class LiveDevBridge : IDisposable
             elapsed_ms = sw.ElapsedMilliseconds,
             status = _main.BridgeGetStatus(_stagedProps.Count),
         });
+    }
+
+    private void HandleLightning(TcpClient ctx, JsonElement root)
+    {
+        bool hasX = TryGetDouble(root, "x", out double x);
+        bool hasZ = TryGetDouble(root, "z", out double z);
+        bool hasPeakKa = TryGetDouble(root, "peak_ka", out double peakKa);
+        float holdSec = TryGetDouble(root, "hold_sec", out double hs) ? (float)Math.Clamp(hs, 0.0, 5.0) : 0.0f;
+        object result = _main.BridgeTriggerLightning(hasX, x, hasZ, z, hasPeakKa, peakKa, holdSec);
+        SendJson(ctx, 200, result);
     }
 
     private void HandleScreenshot(TcpClient ctx, JsonElement root)

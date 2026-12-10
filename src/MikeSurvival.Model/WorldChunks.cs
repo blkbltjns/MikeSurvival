@@ -44,6 +44,8 @@ public enum FeatureKind
     WaterSeep,
     TrailCairn,
     AnimalSign,
+    TreeStump,
+    FallenStick,
 }
 
 /// <summary>Provenance of a committed 64 m cell feature snapshot.</summary>
@@ -63,9 +65,18 @@ public sealed class WorldFeature
     public Meter ZMeters { get; set; } = Meter.Zero;
     public Fraction ScaleFrac { get; set; } = Fraction.One;
     public Meter HeightMeters { get; set; } = Meter.Create(2.0);
+    public Meter LengthMeters { get; set; } = Meter.Zero;
+    public Meter RadiusMeters { get; set; } = Meter.Zero;
     public Fraction YawRadians { get; set; } = Fraction.Zero;
     public Fraction LeanFrac { get; set; } = Fraction.Zero;
     public Fraction DeadnessFrac { get; set; } = Fraction.Zero;
+    public byte DecayByte { get; set; }
+    public Fraction WoodMoistureFrac { get; set; } = Fraction.Zero;
+    public EcoFallenLogSource? FallCause { get; set; }
+    public bool IsSnag { get; set; }
+    public bool IsLightningScarred { get; set; }
+    public bool IsLightningSplit { get; set; }
+    public bool IsCharred => IsLightningScarred || IsLightningSplit;
     public Fraction WindShelterFrac { get; set; } = Fraction.Zero;
     public Fraction RainShelterFrac { get; set; } = Fraction.Zero;
     public MassKg DryFuelKg { get; set; } = MassKg.Zero;
@@ -86,9 +97,16 @@ public sealed class WorldFeature
             ["ZMeters"] = ZMeters.Meters(),
             ["ScaleFrac"] = ScaleFrac,
             ["HeightMeters"] = HeightMeters.Meters(),
+            ["LengthMeters"] = LengthMeters.Meters(),
+            ["RadiusMeters"] = RadiusMeters.Meters(),
             ["YawRadians"] = YawRadians,
             ["LeanFrac"] = LeanFrac,
             ["DeadnessFrac"] = DeadnessFrac,
+            ["DecayByte"] = DecayByte,
+            ["WoodMoistureFrac"] = WoodMoistureFrac,
+            ["IsSnag"] = IsSnag,
+            ["IsLightningScarred"] = IsLightningScarred,
+            ["IsLightningSplit"] = IsLightningSplit,
             ["WindShelterFrac"] = WindShelterFrac,
             ["RainShelterFrac"] = RainShelterFrac,
             ["DryFuelKg"] = DryFuelKg.Kg(),
@@ -100,6 +118,8 @@ public sealed class WorldFeature
         };
         if (EcoGuild.HasValue)
             d["EcoGuild"] = EcoGuild.Value.ToString();
+        if (FallCause.HasValue)
+            d["FallCause"] = FallCause.Value.ToString();
         return d;
     }
 
@@ -112,6 +132,10 @@ public sealed class WorldFeature
             && Enum.TryParse(Convert.ToString(rawGuild), out PlantGuild parsedGuild)
             ? parsedGuild
             : null;
+        EcoFallenLogSource? fallCause = d.TryGetValue("FallCause", out object? rawCause)
+            && Enum.TryParse(Convert.ToString(rawCause), out EcoFallenLogSource parsedCause)
+            ? parsedCause
+            : null;
         return new()
         {
             Id = Convert.ToString(d["Id"]) ?? "",
@@ -122,9 +146,17 @@ public sealed class WorldFeature
             ZMeters = Meter.Meters(Num(d["ZMeters"])),
             ScaleFrac = Num(d["ScaleFrac"]),
             HeightMeters = Meter.Meters(Num(d["HeightMeters"])),
+            LengthMeters = d.TryGetValue("LengthMeters", out object? rawLen) && rawLen is not null ? Meter.Meters(Num(rawLen)) : Meter.Zero,
+            RadiusMeters = d.TryGetValue("RadiusMeters", out object? rawRad) && rawRad is not null ? Meter.Meters(Num(rawRad)) : Meter.Zero,
             YawRadians = Num(d["YawRadians"]),
             LeanFrac = Num(d["LeanFrac"]),
             DeadnessFrac = Num(d["DeadnessFrac"]),
+            DecayByte = d.TryGetValue("DecayByte", out object? rawDecay) && rawDecay is not null ? Convert.ToByte(rawDecay) : (byte)0,
+            WoodMoistureFrac = d.TryGetValue("WoodMoistureFrac", out object? rawMoist) && rawMoist is not null ? Num(rawMoist) : Fraction.Zero,
+            FallCause = fallCause,
+            IsSnag = d.TryGetValue("IsSnag", out object? rawSnag) && rawSnag is not null && Convert.ToBoolean(rawSnag),
+            IsLightningScarred = d.TryGetValue("IsLightningScarred", out object? rawScar) && rawScar is not null && Convert.ToBoolean(rawScar),
+            IsLightningSplit = d.TryGetValue("IsLightningSplit", out object? rawSplit) && rawSplit is not null && Convert.ToBoolean(rawSplit),
             WindShelterFrac = Num(d["WindShelterFrac"]),
             RainShelterFrac = Num(d["RainShelterFrac"]),
             DryFuelKg = MassKg.Kg(Num(d["DryFuelKg"])),
@@ -521,7 +553,7 @@ public sealed class WorldChunkStore
             EcoFeatureRevision = eco.CellFeatureRevision,
         };
 
-        // 1. Project real history-grown EcoTree, EcoShrubPatch, and EcoFallenLog records directly.
+        // 1. Project real history-grown EcoTree, EcoShrubPatch, EcoFallenLog, EcoStump, and EcoStick records directly.
         AppendEcoCellFeatures(coord, chunk.Features, in eco);
 
         // 2. Place deterministic geological landmarks (boulders, rock overhangs, trail cairns,
@@ -628,12 +660,16 @@ public sealed class WorldChunkStore
         return chunk;
     }
 
-    private static void AppendEcoCellFeatures(ChunkCoord coord, List<WorldFeature> destination, in EcoCellFeaturesView eco)
+    private static void AppendEcoCellFeatures(
+        ChunkCoord coord,
+        List<WorldFeature> destination,
+        in EcoCellFeaturesView eco)
     {
         ReadOnlySpan<EcoTree> trees = eco.Trees.Span;
         for (int i = 0; i < trees.Length; i++)
         {
             ref readonly EcoTree t = ref trees[i];
+
             bool isConifer = t.Guild is PlantGuild.SubalpineConifer or PlantGuild.MontanePine;
             Meter nominalCrown = t.HeightMeters * Fraction.Of(0.21);
             Fraction scale = nominalCrown > Meter.Create(0.05)
@@ -650,14 +686,18 @@ public sealed class WorldChunkStore
             MassKg dryFuel = MassKg.Kg((t.WoodyBiomassKg.Kg() * (Fraction.Of(0.12) + Fraction.Of(0.55) * deadness)).LimitTo(Fraction.Of(0.2), Fraction.Of(25.0)));
             MassKg dampFuel = MassKg.Kg((t.WoodyBiomassKg.Kg() * (Fraction.Of(0.45) - Fraction.Of(0.25) * deadness)).LimitTo(Fraction.Of(0.2), Fraction.Of(25.0)));
 
-            string summary = t.IsDead
-                ? (isConifer ? "Standing dead conifer snag with brittle branches." : "Standing dead aspen trunk with pale peeling bark.")
-                : t.Guild switch
-                {
-                    PlantGuild.SubalpineConifer => "Engelmann spruce / subalpine fir grown from cell history.",
-                    PlantGuild.MontanePine => "Colorado montane pine rooted in upland regolith.",
-                    _ => "Colorado quaking aspen stem with pale bark.",
-                };
+            string summary = t.IsLightningScarred && t.IsDead
+                ? "Lightning-struck dead snag with charred, split bark."
+                : t.IsLightningScarred
+                    ? "Lightning-scarred tree with a charred vertical bark seam."
+                    : t.IsDead
+                        ? (isConifer ? "Standing dead conifer snag with brittle branches." : "Standing dead aspen trunk with pale peeling bark.")
+                        : t.Guild switch
+                        {
+                            PlantGuild.SubalpineConifer => "Engelmann spruce / subalpine fir grown from cell history.",
+                            PlantGuild.MontanePine => "Colorado montane pine rooted in upland regolith.",
+                            _ => "Colorado quaking aspen stem with pale bark.",
+                        };
 
             destination.Add(new WorldFeature
             {
@@ -669,9 +709,12 @@ public sealed class WorldChunkStore
                 ZMeters = t.ZMeters,
                 ScaleFrac = scale,
                 HeightMeters = t.HeightMeters,
+                RadiusMeters = t.DbhMeters * Fraction.Of(0.5),
                 YawRadians = t.YawRad.Radians(),
                 LeanFrac = t.LeanFrac,
                 DeadnessFrac = deadness,
+                IsSnag = t.IsSnag,
+                IsLightningScarred = t.IsLightningScarred,
                 WindShelterFrac = windShelter,
                 RainShelterFrac = rainShelter,
                 DryFuelKg = dryFuel,
@@ -696,6 +739,7 @@ public sealed class WorldChunkStore
                 ZMeters = s.ZMeters,
                 ScaleFrac = scale,
                 HeightMeters = s.HeightMeters,
+                RadiusMeters = s.CrownRadiusMeters,
                 YawRadians = HashUnit(s.StableId, 7UL) * TwoPi,
                 DeadnessFrac = s.DeadnessFrac,
                 DryFuelKg = isRiparian ? MassKg.Kg(Fraction.Of(0.4)) : MassKg.Kg(Fraction.Of(1.2)),
@@ -712,6 +756,13 @@ public sealed class WorldChunkStore
             ref readonly EcoFallenLog lg = ref logs[i];
             Fraction scale = (lg.LengthMeters / Meter.Create(3.6)).LimitTo(Fraction.Of(0.6), Fraction.Of(2.2));
             Meter diam = Meter.Max(Meter.Create(0.20), lg.RadiusMeters * Fraction.Of(2.0));
+            string summary = lg.Source switch
+            {
+                EcoFallenLogSource.PlayerFelled => "Felled timber trunk resting beside its fresh stump.",
+                EcoFallenLogSource.LightningStrike => "Shattered lightning-felled timber trunk with charred splinters.",
+                EcoFallenLogSource.SnagFall => "Toppled dead snag trunk with weathered, decaying heartwood.",
+                _ => "Wind-thrown timber trunk with harvestable deadwood.",
+            };
             destination.Add(new WorldFeature
             {
                 Id = $"{coord.ChunkX}_{coord.ChunkZ}_eco_l_{lg.StableId:x}",
@@ -722,14 +773,76 @@ public sealed class WorldChunkStore
                 ZMeters = lg.ZMeters,
                 ScaleFrac = scale,
                 HeightMeters = diam,
+                LengthMeters = lg.LengthMeters,
+                RadiusMeters = lg.RadiusMeters,
                 YawRadians = lg.FallYawRad.Radians(),
                 DeadnessFrac = Fraction.One,
+                DecayByte = lg.DecayByte,
+                WoodMoistureFrac = lg.WoodMoistureFrac,
+                FallCause = lg.Source,
+                IsLightningScarred = lg.IsLightningScarred,
                 WindShelterFrac = Fraction.Of(0.25),
                 DryFuelKg = lg.DryFuelKg,
                 DampFuelKg = lg.DampFuelKg,
-                Summary = lg.Source == EcoFallenLogSource.PlayerFelled
-                    ? "Felled timber trunk resting beside its fresh stump."
-                    : "Wind-thrown or toppled snag trunk with harvestable timber.",
+                Summary = summary,
+            });
+        }
+
+        ReadOnlySpan<EcoStump> stumps = eco.Stumps.Span;
+        for (int i = 0; i < stumps.Length; i++)
+        {
+            ref readonly EcoStump st = ref stumps[i];
+            Meter radius = st.DbhMeters * Fraction.Of(0.5);
+            Fraction scale = (st.DbhMeters / Meter.Create(0.35)).LimitTo(Fraction.Of(0.5), Fraction.Of(2.2));
+            destination.Add(new WorldFeature
+            {
+                Id = $"{coord.ChunkX}_{coord.ChunkZ}_eco_stump_{st.StableId:x}",
+                Kind = FeatureKind.TreeStump,
+                EcoStableId = st.StableId,
+                EcoGuild = st.Guild,
+                XMeters = st.XMeters,
+                ZMeters = st.ZMeters,
+                ScaleFrac = scale,
+                HeightMeters = st.IsLightningSplit ? Meter.Create(1.15) : Meter.Create(0.55),
+                RadiusMeters = radius,
+                YawRadians = HashUnit(st.StableId, 19UL) * TwoPi,
+                DeadnessFrac = Fraction.One,
+                DecayByte = st.RootDecayByte,
+                IsLightningScarred = st.IsLightningSplit,
+                IsLightningSplit = st.IsLightningSplit,
+                Summary = st.IsLightningSplit
+                    ? "Jagged lightning-split tree stump with charred splinters."
+                    : "Cut timber stump left from tree felling.",
+            });
+        }
+
+        ReadOnlySpan<EcoStick> sticks = eco.Sticks.Span;
+        for (int i = 0; i < sticks.Length; i++)
+        {
+            ref readonly EcoStick sk = ref sticks[i];
+            Fraction scale = (sk.LengthMeters / Meter.Create(1.0)).LimitTo(Fraction.Of(0.4), Fraction.Of(1.8));
+            Meter diam = Meter.Max(Meter.Create(0.03), sk.RadiusMeters * Fraction.Of(2.0));
+            destination.Add(new WorldFeature
+            {
+                Id = $"{coord.ChunkX}_{coord.ChunkZ}_eco_stick_{sk.StableId:x}",
+                Kind = FeatureKind.FallenStick,
+                EcoStableId = sk.StableId,
+                EcoGuild = sk.Guild,
+                XMeters = sk.XMeters,
+                ZMeters = sk.ZMeters,
+                ScaleFrac = scale,
+                HeightMeters = diam,
+                LengthMeters = sk.LengthMeters,
+                RadiusMeters = sk.RadiusMeters,
+                YawRadians = sk.YawRad.Radians(),
+                DeadnessFrac = Fraction.One,
+                DecayByte = sk.DecayByte,
+                WoodMoistureFrac = sk.WoodMoistureFrac,
+                DryFuelKg = sk.DryFuelKg,
+                DampFuelKg = sk.DampFuelKg,
+                Summary = sk.WoodMoistureFrac <= Fraction.Of(0.22)
+                    ? "Dry fallen branch stick suitable for kindling."
+                    : "Damp fallen branch stick shed from the canopy.",
             });
         }
     }

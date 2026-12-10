@@ -15,6 +15,8 @@ public sealed class EcoSpinupWorkspace
     public const int MaxTotalLive = MaxLiveTrees + MaxLiveShrubs;
     public const int MaxSnags = 256;
     public const int MaxLogs = 256;
+    public const int MaxSticks = 512;
+    public const int MaxStumps = 64;
 
     // Padded 4.0 m 40°N sun-sheared Beer-Lambert canopy grid (28 x 31, zero inner bounds checks)
     public const int SunPad = 2;
@@ -53,6 +55,7 @@ public sealed class EcoSpinupWorkspace
         public byte LeanByte;
         public byte YawByte;
         public byte TileIdx;
+        public byte DamageFlags;
     }
 
     internal struct SnagEntry
@@ -71,12 +74,15 @@ public sealed class EcoSpinupWorkspace
         public byte LeanByte;
         public byte YawByte;
         public byte TileIdx;
+        public byte DamageFlags;
     }
 
     internal readonly LiveStem[] Trees = new LiveStem[MaxLiveTrees];
     internal readonly LiveStem[] Shrubs = new LiveStem[MaxLiveShrubs];
     internal readonly SnagEntry[] Snags = new SnagEntry[MaxSnags];
     internal readonly EcoFallenLog[] Logs = new EcoFallenLog[MaxLogs];
+    internal readonly EcoStick[] Sticks = new EcoStick[MaxSticks];
+    internal readonly EcoStump[] Stumps = new EcoStump[MaxStumps];
 
     // O(N) spatial competition fields
     internal readonly Fraction[] SunLaiGrid = new Fraction[SunStride * SunRows];
@@ -249,6 +255,8 @@ public static class EcohydrologySpinupEngine
         int shrubCount = 0;
         int snagCount = 0;
         int logCount = 0;
+        int stickCount = 0;
+        int stumpCount = 0;
 
         if (anyWoodyViable)
         {
@@ -265,15 +273,18 @@ public static class EcohydrologySpinupEngine
             for (int step = 0; step < spinupSteps; step++)
             {
                 int year = (Fraction.Of(step) * stepYrVal).FloorToInt();
+                bool trackSticks = year >= 270; // final 30 yr reaches full 6-12 yr Harmon stick equilibrium
+                bool trackRecentStumps = year >= 280; // final 20 yr retains visible jagged lightning-split stumps on Day 0
                 StepCohort(
-                    ws, worldSeed, year, stepYears, tileX0, tileZ0, winX0, winZ0,
-                    baseSurvFast, baseSurvSlow, ref treeCount, ref shrubCount, ref snagCount, ref logCount);
+                    ws, worldSeed, year, stepYears, wyStart, tileX0, tileZ0, winX0, winZ0,
+                    baseSurvFast, baseSurvSlow, trackSticks, trackRecentStumps,
+                    ref treeCount, ref shrubCount, ref snagCount, ref logCount, ref stickCount, ref stumpCount);
             }
         }
 
         return CommitCoreCell(
             ws, subX, subZ, coreX0, coreZ0, coreX1, coreZ1,
-            treeCount, shrubCount, snagCount, logCount,
+            treeCount, shrubCount, snagCount, logCount, stickCount, stumpCount,
             in coreSite, coreMeanGdd, wyStart);
     }
 
@@ -411,16 +422,21 @@ public static class EcohydrologySpinupEngine
         ulong worldSeed,
         int year,
         WorldYears stepYears,
+        WorldTimeSeconds wyStart,
         int tileX0,
         int tileZ0,
         Meter winX0,
         Meter winZ0,
         ReadOnlySpan<Fraction> baseSurvFast,
         ReadOnlySpan<Fraction> baseSurvSlow,
+        bool trackSticks,
+        bool trackRecentStumps,
         ref int treeCount,
         ref int shrubCount,
         ref int snagCount,
-        ref int logCount)
+        ref int logCount,
+        ref int stickCount,
+        ref int stumpCount)
     {
         BuildSpatialFieldsAndSunShade(ws, winX0, winZ0, treeCount, shrubCount, out int spaceCount);
         UpdateStepTileTables(ws, stepYears, baseSurvFast, baseSurvSlow);
@@ -428,8 +444,9 @@ public static class EcohydrologySpinupEngine
         int preGermTreeCount = treeCount;
         int preGermShrubCount = shrubCount;
         RunGermination(ws, worldSeed, year, tileX0, tileZ0, winX0, winZ0, ref spaceCount, ref treeCount, ref shrubCount);
-        RunTreeGrowthAndMortality(ws, worldSeed, year, stepYears, winX0, winZ0, preGermTreeCount, ref treeCount, ref snagCount, ref logCount);
-        RunShrubAndDeadwood(ws, worldSeed, year, stepYears, winX0, winZ0, preGermShrubCount, ref shrubCount, ref snagCount, ref logCount);
+        RunTreeGrowthAndMortality(ws, worldSeed, year, stepYears, winX0, winZ0, preGermTreeCount, trackSticks, ref treeCount, ref snagCount, ref logCount, ref stickCount);
+        RunTileLightningStrikes(ws, worldSeed, year, stepYears, wyStart, tileX0, tileZ0, trackSticks, trackRecentStumps, ref treeCount, ref snagCount, ref logCount, ref stickCount, ref stumpCount);
+        RunShrubAndDeadwood(ws, worldSeed, year, stepYears, winX0, winZ0, preGermShrubCount, trackSticks, treeCount, ref shrubCount, ref snagCount, ref logCount, ref stickCount);
     }
 
     private static void BuildSpatialFieldsAndSunShade(
@@ -827,9 +844,11 @@ public static class EcohydrologySpinupEngine
         Meter winX0,
         Meter winZ0,
         int preGermTreeCount,
+        bool trackSticks,
         ref int treeCount,
         ref int snagCount,
-        ref int logCount)
+        ref int logCount,
+        ref int stickCount)
     {
         EcoSpinupWorkspace.LiveStem[] trees = ws.Trees;
         Fraction[] treeLai = ws.TreeLaiAbove;
@@ -903,21 +922,32 @@ public static class EcohydrologySpinupEngine
                             ref readonly EcoGuildSpec sp = ref EcoGuildCatalog.Specs[g];
                             MassKg woodyKg = EcoGuildCatalog.ComputeJenkinsMassKg(in sp, t.DbhMeters);
                             AngleRad jitter = AngleRad.Radians((EcoDeterministicHash.Slice16ToFraction(hMort, 48) - Half) * Fraction.Of(0.65));
-                            ws.Logs[logCount++] = new EcoFallenLog
+                            var fallen = new EcoFallenLog
                             {
                                 StableId = EcoDeterministicHash.FastMix(t.StableId ^ 0xF00D0001UL),
                                 XMeters = t.XMeters,
                                 ZMeters = t.ZMeters,
-                                LengthMeters = t.HeightMeters * Fraction.Of(0.82),
+                                LengthMeters = t.HeightMeters * Fraction.Of(0.95),
                                 RadiusMeters = t.DbhMeters * Half,
                                 FallYawRad = ws.TileSite[tileIdx].PrevailingWindYawRad + jitter,
-                                DryFuelKg = woodyKg * Fraction.Of(0.45),
-                                DampFuelKg = woodyKg * Fraction.Of(0.35),
+                                DryFuelKg = woodyKg * Fraction.Of(0.80),
+                                DampFuelKg = MassKg.Zero,
+                                DecayFrac = Fraction.Of(15.0 / 255.0),
+                                WoodMoistureFrac = EcohydrologyField.GreenWoodInitialMoistureFrac,
                                 Guild = t.Guild,
-                                DecayByte = 15,
-                                DampFracByte = 110,
+                                DampFracByte = 0,
                                 Source = EcoFallenLogSource.Windthrow,
+                                DamageFlags = 0,
                             };
+                            EcohydrologyField.RebalanceLogFuelFromMoisture(ref fallen);
+                            ws.Logs[logCount++] = fallen;
+
+                            if (trackSticks)
+                            {
+                                EcohydrologyField.AppendImpactSlashSticks(
+                                    worldSeed, in fallen, year, ws.TileEquilSat[tileIdx],
+                                    ws.Sticks, ref stickCount, EcoSpinupWorkspace.MaxSticks);
+                            }
                         }
                         continue;
                     }
@@ -932,8 +962,7 @@ public static class EcohydrologySpinupEngine
                 if (snagCount < EcoSpinupWorkspace.MaxSnags && t.DbhMeters >= MinSnagDbhMeters)
                 {
                     ref readonly EcoGuildSpec sp = ref EcoGuildCatalog.Specs[g];
-                    Fraction uLife = EcoDeterministicHash.Slice16ToFraction(hMort, 48);
-                    WorldYears snagLife = sp.SnagLifeMinYears + (sp.SnagLifeMaxYears - sp.SnagLifeMinYears) * uLife;
+                    WorldYears snagLife = EcohydrologyField.ComputeSnagMaxLifeYears(t.Guild, t.StableId);
                     ws.Snags[snagCount++] = new EcoSpinupWorkspace.SnagEntry
                     {
                         StableId = t.StableId,
@@ -950,6 +979,7 @@ public static class EcohydrologySpinupEngine
                         LeanByte = (byte)Math.Min(255, t.LeanByte + 25),
                         YawByte = t.YawByte,
                         TileIdx = t.TileIdx,
+                        DamageFlags = 0,
                     };
                 }
                 continue;
@@ -971,6 +1001,207 @@ public static class EcohydrologySpinupEngine
         treeCount = writeTree;
     }
 
+    /// <summary>
+    /// Shared per-16 m-micro-tile convective CG lightning strike pass during 300 yr spin-up
+    /// (López &amp; Holle 1986; Eriksson 1987 / IEC 62305 h^2 electrogeometric attraction; Berger et al. 1975).
+    /// Keyed strictly by global micro-tile (mx, mz, year) for exact cross-seam invariance.
+    /// </summary>
+    private static void RunTileLightningStrikes(
+        EcoSpinupWorkspace ws,
+        ulong worldSeed,
+        int year,
+        WorldYears stepYears,
+        WorldTimeSeconds wyStart,
+        int tileX0,
+        int tileZ0,
+        bool trackSticks,
+        bool trackRecentStumps,
+        ref int treeCount,
+        ref int snagCount,
+        ref int logCount,
+        ref int stickCount,
+        ref int stumpCount)
+    {
+        if (treeCount == 0 && snagCount == 0)
+            return;
+
+        Fraction microTileAreaKm2 = Fraction.Of(256.0 / 1_000_000.0);
+        Fraction stepYrVal = stepYears.Years();
+        EcoSpinupWorkspace.LiveStem[] trees = ws.Trees;
+        EcoSpinupWorkspace.SnagEntry[] snags = ws.Snags;
+
+        for (int tz = 0; tz < 6; tz++)
+        {
+            int mz = tileZ0 + tz;
+            for (int tx = 0; tx < 6; tx++)
+            {
+                int mx = tileX0 + tx;
+                int tileIdx = tz * 6 + tx;
+                Fraction annualFlashesKm2 = EcohydrologyField.ComputeAnnualCgFlashesPerKm2(in ws.TileSite[tileIdx]);
+                Fraction lambda = annualFlashesKm2 * microTileAreaKm2 * stepYrVal;
+                Fraction pStrike = Fraction.One - (-lambda).Exp();
+
+                ulong hStrike = EcoDeterministicHash.Hash5(worldSeed ^ 0x11647001UL, mx, mz, year, 0);
+                if (EcoDeterministicHash.Low24ToFraction(hStrike) >= pStrike)
+                    continue;
+
+                // Compute mean canopy height on this micro-tile and Eriksson h^2 attractive weights
+                Fraction hSum = Fraction.Zero;
+                int hCount = 0;
+                for (int i = 0; i < treeCount; i++)
+                {
+                    if (trees[i].TileIdx == tileIdx)
+                    {
+                        hSum = hSum + trees[i].HeightMeters.Meters();
+                        hCount++;
+                    }
+                }
+                for (int i = 0; i < snagCount; i++)
+                {
+                    if (snags[i].TileIdx == tileIdx)
+                    {
+                        hSum = hSum + snags[i].HeightMeters.Meters();
+                        hCount++;
+                    }
+                }
+                if (hCount == 0)
+                    continue;
+
+                Meter canopyMeanH = Meter.Meters(hSum / Fraction.Of(hCount));
+                Fraction totalWeight = Fraction.Zero;
+                for (int i = 0; i < treeCount; i++)
+                {
+                    if (trees[i].TileIdx == tileIdx)
+                        totalWeight = totalWeight + EcohydrologyField.ComputeTreeAttractiveWeight(trees[i].HeightMeters, canopyMeanH);
+                }
+                for (int i = 0; i < snagCount; i++)
+                {
+                    if (snags[i].TileIdx == tileIdx)
+                        totalWeight = totalWeight + EcohydrologyField.ComputeTreeAttractiveWeight(snags[i].HeightMeters, canopyMeanH);
+                }
+                if (totalWeight <= Fraction.Zero)
+                    continue;
+
+                ulong hPick = EcoDeterministicHash.FastMix(hStrike ^ 0x11647002UL);
+                Fraction uPick = EcoDeterministicHash.ToUnitFraction(hPick) * totalWeight;
+                Fraction peakKa = EcohydrologyField.SampleLightningPeakCurrentKiloAmps(hPick);
+                bool explosiveShatter = peakKa >= EcohydrologyField.LightningExplosiveCurrentKiloAmps;
+
+                Fraction accum = Fraction.Zero;
+                bool matched = false;
+                for (int i = 0; i < treeCount; i++)
+                {
+                    if (trees[i].TileIdx != tileIdx) continue;
+                    accum = accum + EcohydrologyField.ComputeTreeAttractiveWeight(trees[i].HeightMeters, canopyMeanH);
+                    if (uPick <= accum)
+                    {
+                        EcoSpinupWorkspace.LiveStem t = trees[i];
+                        // Remove struck live tree (order preserved via shift)
+                        for (int k = i + 1; k < treeCount; k++)
+                            trees[k - 1] = trees[k];
+                        treeCount--;
+
+                        ref readonly EcoGuildSpec sp = ref EcoGuildCatalog.Specs[(int)t.Guild];
+                        MassKg woodyKg = EcoGuildCatalog.ComputeJenkinsMassKg(in sp, t.DbhMeters);
+
+                        if (explosiveShatter)
+                        {
+                            if (logCount < EcoSpinupWorkspace.MaxLogs && t.DbhMeters >= MinLogDbhMeters)
+                            {
+                                EcoFallenLog fallen = EcohydrologyField.CreateLightningFallLog(
+                                    t.StableId, t.Guild, t.XMeters, t.ZMeters,
+                                    t.DbhMeters, t.HeightMeters, woodyKg,
+                                    isLiveGreenWood: true, ws.TileSite[tileIdx].PrevailingWindYawRad, hPick);
+                                ws.Logs[logCount++] = fallen;
+                                if (trackRecentStumps && stumpCount < EcoSpinupWorkspace.MaxStumps)
+                                {
+                                    Fraction ageYr = Fraction.Max(Fraction.Of(0.5), Fraction.Of(300 - year));
+                                    WorldSeconds ageSec = WorldSeconds.Seconds(ageYr * Fraction.Of(365.0 * 86400.0));
+                                    Fraction rootDecay = (Fraction.One - (-ageYr / Fraction.Of(4.0)).Exp()).Limit01();
+                                    int rdByte = (rootDecay * Fraction.Of(255.0) + Half).FloorToInt();
+                                    ws.Stumps[stumpCount++] = new EcoStump
+                                    {
+                                        StableId = EcoDeterministicHash.Mix64(t.StableId ^ 0x11647571UL),
+                                        FelledAtWorldTime = wyStart - ageSec,
+                                        XMeters = t.XMeters,
+                                        ZMeters = t.ZMeters,
+                                        DbhMeters = t.DbhMeters,
+                                        Guild = t.Guild,
+                                        RootDecayByte = (byte)Math.Clamp(rdByte, 0, 255),
+                                        StumpFlags = 1, // jagged lightning-split stump
+                                    };
+                                }
+                                if (trackSticks)
+                                {
+                                    EcohydrologyField.AppendImpactSlashSticks(
+                                        worldSeed, in fallen, year, ws.TileEquilSat[tileIdx],
+                                        ws.Sticks, ref stickCount, EcoSpinupWorkspace.MaxSticks,
+                                        stickCountOverride: 6, initialMoistureOverride: EcohydrologyField.GreenWoodInitialMoistureFrac);
+                                }
+                            }
+                        }
+                        else if (snagCount < EcoSpinupWorkspace.MaxSnags && t.DbhMeters >= MinSnagDbhMeters)
+                        {
+                            ws.Snags[snagCount++] = new EcoSpinupWorkspace.SnagEntry
+                            {
+                                StableId = t.StableId,
+                                XMeters = t.XMeters,
+                                ZMeters = t.ZMeters,
+                                DbhMeters = t.DbhMeters,
+                                HeightMeters = t.HeightMeters * Fraction.Of(0.95),
+                                CrownRadiusMeters = t.CrownRadiusMeters * Fraction.Of(0.60),
+                                WoodyBiomassKg = woodyKg * Fraction.Of(0.85),
+                                AgeYears = t.AgeYears,
+                                YearsSinceDeath = WorldYears.Zero,
+                                MaxSnagLifeYears = EcohydrologyField.ComputeSnagMaxLifeYears(t.Guild, t.StableId),
+                                Guild = t.Guild,
+                                LeanByte = (byte)Math.Min(255, t.LeanByte + 20),
+                                YawByte = t.YawByte,
+                                TileIdx = t.TileIdx,
+                                DamageFlags = 1,
+                            };
+                        }
+                        matched = true;
+                        break;
+                    }
+                }
+
+                if (!matched)
+                {
+                    for (int i = 0; i < snagCount; i++)
+                    {
+                        if (snags[i].TileIdx != tileIdx) continue;
+                        accum = accum + EcohydrologyField.ComputeTreeAttractiveWeight(snags[i].HeightMeters, canopyMeanH);
+                        if (uPick <= accum)
+                        {
+                            EcoSpinupWorkspace.SnagEntry sn = snags[i];
+                            for (int k = i + 1; k < snagCount; k++)
+                                snags[k - 1] = snags[k];
+                            snagCount--;
+
+                            if (logCount < EcoSpinupWorkspace.MaxLogs && sn.DbhMeters >= MinLogDbhMeters)
+                            {
+                                EcoFallenLog fallen = EcohydrologyField.CreateLightningFallLog(
+                                    sn.StableId, sn.Guild, sn.XMeters, sn.ZMeters,
+                                    sn.DbhMeters, sn.HeightMeters, sn.WoodyBiomassKg,
+                                    isLiveGreenWood: false, ws.TileSite[tileIdx].PrevailingWindYawRad, hPick);
+                                ws.Logs[logCount++] = fallen;
+                                if (trackSticks)
+                                {
+                                    EcohydrologyField.AppendImpactSlashSticks(
+                                        worldSeed, in fallen, year, ws.TileEquilSat[tileIdx],
+                                        ws.Sticks, ref stickCount, EcoSpinupWorkspace.MaxSticks,
+                                        stickCountOverride: 6, initialMoistureOverride: EcohydrologyField.SeasonedSnagMoistureFrac);
+                                }
+                            }
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     private static void RunShrubAndDeadwood(
         EcoSpinupWorkspace ws,
         ulong worldSeed,
@@ -979,9 +1210,12 @@ public static class EcohydrologySpinupEngine
         Meter winX0,
         Meter winZ0,
         int preGermShrubCount,
+        bool trackSticks,
+        int liveTreeCount,
         ref int shrubCount,
         ref int snagCount,
-        ref int logCount)
+        ref int logCount,
+        ref int stickCount)
     {
         EcoSpinupWorkspace.LiveStem[] shrubs = ws.Shrubs;
         Fraction[] shrubLai = ws.ShrubLaiAbove;
@@ -1020,7 +1254,7 @@ public static class EcohydrologySpinupEngine
             shrubs[writeShrub++] = shrubs[i];
         shrubCount = writeShrub;
 
-        // Snag toppling
+        // Shared Gardiner (2000) rot-weakened snag toppling (1:1 parity with live windstorms)
         EcoSpinupWorkspace.SnagEntry[] snags = ws.Snags;
         EcoFallenLog[] logs = ws.Logs;
         int writeSnag = 0;
@@ -1028,28 +1262,28 @@ public static class EcohydrologySpinupEngine
         {
             ref EcoSpinupWorkspace.SnagEntry sn = ref snags[i];
             sn.YearsSinceDeath = sn.YearsSinceDeath + stepYears;
-            if (sn.YearsSinceDeath >= sn.MaxSnagLifeYears)
+            int tileIdx = sn.TileIdx;
+            bool toppled = EcohydrologyField.EvaluateSnagToppling(
+                worldSeed, sn.StableId, year,
+                sn.DbhMeters, sn.HeightMeters, sn.Guild,
+                sn.YearsSinceDeath, sn.MaxSnagLifeYears,
+                ws.StepRootAnch[tileIdx], ws.TileGustWind[tileIdx], stepYears);
+            if (toppled)
             {
                 if (logCount < EcoSpinupWorkspace.MaxLogs && sn.DbhMeters >= MinLogDbhMeters)
                 {
-                    ulong hFall = EcoDeterministicHash.FastMix(sn.StableId ^ shrubKey ^ 0xCAFE0003UL);
-                    AngleRad jitter = AngleRad.Radians((EcoDeterministicHash.Slice16ToFraction(hFall, 0) - Half) * Fraction.Of(1.1));
-                    AngleRad snagWindYaw = ws.TileSite[sn.TileIdx].PrevailingWindYawRad;
-                    logs[logCount++] = new EcoFallenLog
+                    EcoFallenLog fallen = EcohydrologyField.CreateSnagFallLog(
+                        sn.StableId, sn.Guild, sn.XMeters, sn.ZMeters,
+                        sn.DbhMeters, sn.HeightMeters, sn.WoodyBiomassKg,
+                        ws.TileSite[tileIdx].PrevailingWindYawRad, shrubKey);
+                    logs[logCount++] = fallen;
+
+                    if (trackSticks)
                     {
-                        StableId = EcoDeterministicHash.FastMix(sn.StableId ^ 0xF00D0002UL),
-                        XMeters = sn.XMeters,
-                        ZMeters = sn.ZMeters,
-                        LengthMeters = sn.HeightMeters * Fraction.Of(0.80),
-                        RadiusMeters = sn.DbhMeters * Fraction.Of(0.48),
-                        FallYawRad = snagWindYaw + jitter,
-                        DryFuelKg = sn.WoodyBiomassKg * Fraction.Of(0.65),
-                        DampFuelKg = sn.WoodyBiomassKg * Fraction.Of(0.15),
-                        Guild = sn.Guild,
-                        DecayByte = 40,
-                        DampFracByte = 60,
-                        Source = EcoFallenLogSource.SnagFall,
-                    };
+                        EcohydrologyField.AppendImpactSlashSticks(
+                            worldSeed, in fallen, year, ws.TileEquilSat[tileIdx],
+                            ws.Sticks, ref stickCount, EcoSpinupWorkspace.MaxSticks);
+                    }
                 }
             }
             else
@@ -1059,31 +1293,61 @@ public static class EcohydrologySpinupEngine
         }
         snagCount = writeSnag;
 
-        // Diameter-scaled exponential log decay: tau = max(16, 48 * (D / 0.35 m)) yr (Harmon et al. 1986)
-        Meter logRefDiameter = Meter.Create(0.35);
-        Fraction minTauYr = Fraction.Of(16.0);
-        Fraction baseTauYr = Fraction.Of(48.0);
-        Fraction inv255 = Fraction.One / Fraction.Of(255.0);
-        Fraction maxDecayRetain = Fraction.Of(0.78);
+        // Shared Harmon et al. (1986) diameter-scaled log decay (1:1 parity with live daily stepping)
         int writeLog = 0;
         for (int i = 0; i < logCount; i++)
         {
             ref EcoFallenLog lg = ref logs[i];
-            Fraction tauYr = Fraction.Max(minTauYr, baseTauYr * ((lg.RadiusMeters * Two) / logRefDiameter));
-            Fraction decayStep = Fraction.One - (-stepYrVal / tauYr).Exp();
-            Fraction dFrac = Fraction.Of(lg.DecayByte) * inv255;
-            dFrac = dFrac + (Fraction.One - dFrac) * decayStep;
-            if (dFrac < maxDecayRetain)
-            {
-                int decayInt = (dFrac * Fraction.Of(255.0) + Half).FloorToInt();
-                lg.DecayByte = (byte)Math.Clamp(decayInt, 0, 255);
-                Fraction fuelRetain = Fraction.One - decayStep * Fraction.Of(0.7);
-                lg.DryFuelKg = lg.DryFuelKg * fuelRetain;
-                lg.DampFuelKg = lg.DampFuelKg * fuelRetain;
+            if (EcohydrologyField.TryAdvanceLogDecay(ref lg, stepYears, out _))
                 logs[writeLog++] = lg;
-            }
         }
         logCount = writeLog;
+
+        // Fine woody debris (EcoStick) equilibrium shedding & Harmon decay over final 30 yr window
+        if (trackSticks)
+        {
+            EcoStick[] sticks = ws.Sticks;
+            int writeStick = 0;
+            for (int i = 0; i < stickCount; i++)
+            {
+                ref EcoStick st = ref sticks[i];
+                if (EcohydrologyField.TryAdvanceStickDecay(ref st, stepYears))
+                    sticks[writeStick++] = st;
+            }
+            stickCount = writeStick;
+
+            // Canopy & snag branch shedding (driven by gusts, winter snow load, & self-pruning)
+            EcoSpinupWorkspace.LiveStem[] trees = ws.Trees;
+            for (int i = 0; i < liveTreeCount && stickCount < EcoSpinupWorkspace.MaxSticks; i++)
+            {
+                ref readonly EcoSpinupWorkspace.LiveStem t = ref trees[i];
+                if (t.HeightMeters < Meter.Create(3.0)) continue;
+                int tileIdx = t.TileIdx;
+                Meter typicalWinterCanopySwe = t.Guild == PlantGuild.QuakingAspen ? Meter.Create(0.002) : Meter.Create(0.015);
+                if (EcohydrologyField.TryShedCanopyStick(
+                    worldSeed, t.StableId, year, isSnag: false, t.Guild,
+                    t.XMeters, t.ZMeters, t.CrownRadiusMeters,
+                    ws.TileGustWind[tileIdx], ws.TileSite[tileIdx].PrevailingWindYawRad,
+                    typicalWinterCanopySwe, ws.TileEquilSat[tileIdx], stepYears, out EcoStick shed))
+                {
+                    sticks[stickCount++] = shed;
+                }
+            }
+
+            for (int i = 0; i < snagCount && stickCount < EcoSpinupWorkspace.MaxSticks; i++)
+            {
+                ref readonly EcoSpinupWorkspace.SnagEntry sn = ref snags[i];
+                int tileIdx = sn.TileIdx;
+                if (EcohydrologyField.TryShedCanopyStick(
+                    worldSeed, sn.StableId, year, isSnag: true, sn.Guild,
+                    sn.XMeters, sn.ZMeters, sn.CrownRadiusMeters,
+                    ws.TileGustWind[tileIdx], ws.TileSite[tileIdx].PrevailingWindYawRad,
+                    Meter.Zero, ws.TileEquilSat[tileIdx], stepYears, out EcoStick shed))
+                {
+                    sticks[stickCount++] = shed;
+                }
+            }
+        }
     }
 
     private static EcohydrologySubCellState CommitCoreCell(
@@ -1098,6 +1362,8 @@ public static class EcohydrologySpinupEngine
         int shrubCount,
         int snagCount,
         int logCount,
+        int stickCount,
+        int stumpCount,
         in EcoSiteCondition coreSite,
         DegreeDaysC coreMeanGdd,
         WorldTimeSeconds wyStart)
@@ -1157,6 +1423,7 @@ public static class EcohydrologySpinupEngine
                 DeadnessByte = 255,
                 LeanByte = sn.LeanByte,
                 YawByte = sn.YawByte,
+                DamageFlags = sn.DamageFlags,
             };
         }
         Array.Sort(committedTrees, static (a, b) => a.StableId.CompareTo(b.StableId));
@@ -1197,6 +1464,38 @@ public static class EcohydrologySpinupEngine
         }
         Array.Sort(committedLogs, static (a, b) => a.StableId.CompareTo(b.StableId));
 
+        int coreSticks = 0;
+        for (int i = 0; i < stickCount; i++)
+            if (InCore(ws.Sticks[i].XMeters, ws.Sticks[i].ZMeters, cx0, cz0, cx1, cz1)) coreSticks++;
+        EcoStick[] committedSticks = coreSticks == 0 ? Array.Empty<EcoStick>() : new EcoStick[coreSticks];
+        outIdx = 0;
+        for (int i = 0; i < stickCount; i++)
+        {
+            if (!InCore(ws.Sticks[i].XMeters, ws.Sticks[i].ZMeters, cx0, cz0, cx1, cz1)) continue;
+            committedSticks[outIdx++] = ws.Sticks[i];
+        }
+        if (committedSticks.Length > 1)
+            Array.Sort(committedSticks, static (a, b) => a.StableId.CompareTo(b.StableId));
+        if (committedSticks.Length > EcohydrologyField.MaxSticksPerCell)
+        {
+            EcoStick[] trimmed = new EcoStick[EcohydrologyField.MaxSticksPerCell];
+            Array.Copy(committedSticks, trimmed, EcohydrologyField.MaxSticksPerCell);
+            committedSticks = trimmed;
+        }
+
+        int coreStumps = 0;
+        for (int i = 0; i < stumpCount; i++)
+            if (InCore(ws.Stumps[i].XMeters, ws.Stumps[i].ZMeters, cx0, cz0, cx1, cz1)) coreStumps++;
+        EcoStump[] committedStumps = coreStumps == 0 ? Array.Empty<EcoStump>() : new EcoStump[coreStumps];
+        outIdx = 0;
+        for (int i = 0; i < stumpCount; i++)
+        {
+            if (!InCore(ws.Stumps[i].XMeters, ws.Stumps[i].ZMeters, cx0, cz0, cx1, cz1)) continue;
+            committedStumps[outIdx++] = ws.Stumps[i];
+        }
+        if (committedStumps.Length > 1)
+            Array.Sort(committedStumps, static (a, b) => a.StableId.CompareTo(b.StableId));
+
         var cell = new EcohydrologySubCellState
         {
             SubX = subX,
@@ -1206,7 +1505,8 @@ public static class EcohydrologySpinupEngine
             Trees = committedTrees,
             Shrubs = committedShrubs,
             FallenLogs = committedLogs,
-            Stumps = Array.Empty<EcoStump>(),
+            Sticks = committedSticks,
+            Stumps = committedStumps,
             RegolithDepthMeters = coreMeanRegolith,
             SubsurfaceWaterMeters = coreMeanRegolith * (EcohydrologySubCellState.ThetaE * coreMeanSat),
             CoreSiteCondition = coreSite,
@@ -1248,7 +1548,9 @@ public static class EcohydrologySpinupEngine
             initialSoilSaturationFrac: coreMeanSat,
             regolithDepthMeters: coreMeanRegolith,
             waterYearStartWorldTime: wyStart,
-            coreSiteCondition: coreSite);
+            coreSiteCondition: coreSite,
+            sticks: (EcoStick[])committedSticks.Clone(),
+            stumps: (EcoStump[])committedStumps.Clone());
 
         return cell;
     }

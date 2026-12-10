@@ -1223,7 +1223,7 @@ public sealed class TerrainWorld
             || Terrain.CellFeatureRevision != _cachedSnowCellFeatureRevision
             || Terrain.DynamicWater.ObstacleRevision != _cachedSnowWaterObstacleRevision
             || Weather.Override != _cachedSnowOverride
-            || Weather.SnowpackRevision != _cachedSnowSnowpackRevision
+            || (simTimeSec == _cachedSnowSimTimeSec && Weather.SnowpackRevision != _cachedSnowSnowpackRevision)
             || Weather.ResetRevision != _cachedSnowResetRevision
             || Math.Abs(flatSweM - _cachedSnowFlatSweM) >= 0.005
             || Math.Abs(shadeD - _cachedSnowCanopyShade) >= 0.02

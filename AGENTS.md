@@ -14,6 +14,7 @@ C# survival simulator (`src/MikeSurvival.Model` on `netstandard2.1`, Godot 4 .NE
 
 ## Design Pillars (Binding)
 
+- **Simulation first, not a game:** Never dumb down, compress, or distort real scale, time, physics, or physiology for gameplay convenience unless there is no feasible alternative (and if forced, document why and mark `[D]`).
 - Stays hard after mastery: easier once learned, never easy.
 - Real physiology and real world physics win over shortcuts.
 - Real survival elements (shelter, water, food) in 1:1 real time.

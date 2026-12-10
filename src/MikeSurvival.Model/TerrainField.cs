@@ -757,6 +757,86 @@ public sealed class TerrainField
         return Ecohydrology.ApplyPlayerFelling(subX, subZ, new PlayerFellingStamp(worldTime, treeStableId, fallYawRad));
     }
 
+    /// <summary>Persists a player stick pickup stamp on 64 m sub-cell (<paramref name="subX"/>, <paramref name="subZ"/>).</summary>
+    public bool ApplyPlayerStickPickup(int subX, int subZ, PlayerStickPickupStamp stamp)
+        => Ecohydrology.ApplyPlayerStickPickup(subX, subZ, stamp);
+
+    /// <summary>Persists a player stick pickup stamp at world coordinates (<paramref name="xMeters"/>, <paramref name="zMeters"/>).</summary>
+    public bool ApplyPlayerStickPickup(
+        Meter xMeters,
+        Meter zMeters,
+        ulong stickStableId,
+        WorldTimeSeconds worldTime)
+    {
+        int subX = WatershedHistoryConstants.WorldToSubCoord(xMeters);
+        int subZ = WatershedHistoryConstants.WorldToSubCoord(zMeters);
+        return Ecohydrology.ApplyPlayerStickPickup(subX, subZ, new PlayerStickPickupStamp(worldTime, stickStableId));
+    }
+
+    /// <summary>
+    /// Deterministically polls canonical 10-second live thunderstorm cloud-to-ground lightning slots in
+    /// <c>(windowStart, windowEnd]</c> across loaded cells within <paramref name="cellRadius"/> of
+    /// 64 m sub-cell <c>(centerSubX, centerSubZ)</c>.
+    /// </summary>
+    public int PollLiveThunderstormStrikes(
+        int centerSubX,
+        int centerSubZ,
+        int cellRadius,
+        WorldTimeSeconds windowStart,
+        WorldTimeSeconds windowEnd,
+        RockiesWeatherRegime weatherRegime,
+        TempC airTempC,
+        PrecipRateMmPerHour precipRate,
+        List<EcoLightningStrikeEvent> eventsOut)
+        => Ecohydrology.PollLiveThunderstormStrikes(
+            centerSubX, centerSubZ, cellRadius, windowStart, windowEnd,
+            weatherRegime, airTempC, precipRate, eventsOut);
+
+    /// <summary>
+    /// Deterministically polls live thunderstorm cloud-to-ground lightning slots in
+    /// <c>(windowStart, windowEnd]</c> across loaded cells within <paramref name="cellRadius"/> of
+    /// world coordinates <c>(centerXMeters, centerZMeters)</c>.
+    /// </summary>
+    public int PollLiveThunderstormStrikes(
+        Meter centerXMeters,
+        Meter centerZMeters,
+        int cellRadius,
+        WorldTimeSeconds windowStart,
+        WorldTimeSeconds windowEnd,
+        RockiesWeatherRegime weatherRegime,
+        TempC airTempC,
+        PrecipRateMmPerHour precipRate,
+        List<EcoLightningStrikeEvent> eventsOut)
+    {
+        int centerSubX = WatershedHistoryConstants.WorldToSubCoord(centerXMeters);
+        int centerSubZ = WatershedHistoryConstants.WorldToSubCoord(centerZMeters);
+        return Ecohydrology.PollLiveThunderstormStrikes(
+            centerSubX, centerSubZ, cellRadius, windowStart, windowEnd,
+            weatherRegime, airTempC, precipRate, eventsOut);
+    }
+
+    /// <summary>
+    /// Deterministically polls live thunderstorm cloud-to-ground lightning slots in
+    /// <c>(windowStart, windowEnd]</c> across loaded cells within <paramref name="cellRadius"/> of
+    /// world coordinates <c>(centerXMeters, centerZMeters)</c> using the attached <see cref="Weather"/> state.
+    /// </summary>
+    public int PollLiveThunderstormStrikes(
+        Meter centerXMeters,
+        Meter centerZMeters,
+        int cellRadius,
+        WorldTimeSeconds windowStart,
+        WorldTimeSeconds windowEnd,
+        List<EcoLightningStrikeEvent> eventsOut)
+    {
+        RockiesWeatherModel weather = Weather;
+        Meter elevAsl = Geology.SampleEffectiveAslMeters(SampleMacroElevationMeters(centerXMeters, centerZMeters));
+        TempC airTempC = weather.SampleAirTempC(elevAsl);
+        PrecipRateMmPerHour precipRate = PrecipRateMmPerHour.MmPerHour(weather.PrecipRateMmPerHour);
+        return PollLiveThunderstormStrikes(
+            centerXMeters, centerZMeters, cellRadius, windowStart, windowEnd,
+            weather.CurrentRegime, airTempC, precipRate, eventsOut);
+    }
+
     /// <summary>
     /// First-class queryable soil saturation fraction [0, 1] at world coordinates (<paramref name="xMeters"/>, <paramref name="zMeters"/>),
     /// reading live caught-up <see cref="WatershedHistory"/> state when initialized and falling back cleanly to
@@ -1192,7 +1272,9 @@ public sealed class TerrainField
         if (hasLake || lakeShoreWetness > FFluvialClearanceMaxWetnessFrac)
             return false;
 
-        Fraction clearanceFrac = clearanceRadiusMeters.Meters().LimitTo(Fraction.Zero, FMaxElev);
+        // Enforce at least 2.0 m static fluvial channel clearance during spin-up/recruitment so tight
+        // creek bends stay clear of trunks without filtering live trees during snowmelt floods or dam backups.
+        Fraction clearanceFrac = Fraction.Max(Fraction.Of(2.0), clearanceRadiusMeters.Meters()).LimitTo(Fraction.Zero, FMaxElev);
         NearestStreamSample nearest = Hydrology.FindNearestStream(xMeters, zMeters, Meter.Meters(F16 + clearanceFrac));
         if (!nearest.Found)
             return true;

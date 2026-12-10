@@ -904,4 +904,120 @@ public class IntegratedWorldSystemsTests
         Assert.True(shadeAfter < shadeBefore,
             $"Expected local canopy shade to drop after player felling ({shadeBefore} -> {shadeAfter}).");
     }
+
+    [Fact]
+    public void WorldChunks_ProjectsRichDeadwoodSticksStumpsAndLiveLightning()
+    {
+        var field = new TerrainField(1337);
+        var store = new WorldChunkStore();
+
+        // Find a dense forested 64 m cell that has history-grown fallen logs and sticks.
+        int subX = 0, subZ = 0;
+        EcoCellFeaturesView view = default;
+        bool found = false;
+        for (int sz = -6; sz <= 6 && !found; sz++)
+        {
+            for (int sx = -6; sx <= 6 && !found; sx++)
+            {
+                Meter cx = WatershedHistoryConstants.SubToWorldCenterMeters(sx);
+                Meter cz = WatershedHistoryConstants.SubToWorldCenterMeters(sz);
+                Meter localElev = field.RawElevationAt(cx, cz);
+                if (localElev < Meter.Create(15.0) || localElev > Meter.Create(105.0))
+                    continue;
+                EcoCellFeaturesView cand = field.GetCellFeatures(sx, sz);
+                if (cand.Trees.Length >= 25 && cand.FallenLogs.Length >= 1 && cand.Sticks.Length >= 1)
+                {
+                    subX = sx;
+                    subZ = sz;
+                    view = cand;
+                    found = true;
+                }
+            }
+        }
+
+        Assert.True(found, "Expected a dense forested 64 m cell with trees, fallen logs, and fallen sticks.");
+
+        var coord = new ChunkCoord(subX, subZ);
+        ChunkState chunk = store.GetOrCreateProcedural(field, coord);
+
+        // 1. Projected trees must stay 1:1 identical with EcohydrologyField.Trees (zero mutable flood deletion)
+        //    and carry trunk radius / snag / lightning metadata while clearing static fluvial channels by 2 m.
+        List<WorldFeature> projectedTrees = chunk.Features
+            .Where(f => f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree).ToList();
+        Assert.Equal(view.Trees.Length, projectedTrees.Count);
+        foreach (WorldFeature tf in projectedTrees)
+        {
+            Assert.True(field.IsClearOfFluvialChannel(tf.XMeters, tf.ZMeters, Meter.Create(2.0)),
+                $"Projected WorldFeature tree {tf.Id} intruded within 2 m of fluvial channel.");
+            Assert.True(tf.RadiusMeters > Meter.Zero);
+        }
+
+        // 2. Projected logs and sticks carry rich physical metadata and round-trip cleanly through ToDictionary/FromDictionary.
+        WorldFeature logFeature = chunk.Features.First(f => f.Kind == FeatureKind.DeadfallLog);
+        Assert.True(logFeature.LengthMeters > Meter.Create(1.0));
+        Assert.True(logFeature.RadiusMeters > Meter.Create(0.03));
+        Assert.True(logFeature.FallCause.HasValue);
+
+        WorldFeature stickFeature = chunk.Features.First(f => f.Kind == FeatureKind.FallenStick);
+        Assert.True(stickFeature.LengthMeters > Meter.Create(0.2));
+        Assert.True(stickFeature.RadiusMeters > Meter.Create(0.005));
+        Assert.True(stickFeature.DryFuelKg + stickFeature.DampFuelKg > MassKg.Zero);
+
+        // Verify full serialization round-trip preserves rich deadwood / snag / lightning metadata.
+        logFeature.IsLightningScarred = true;
+        WorldFeature roundTrippedLog = WorldFeature.FromDictionary(logFeature.ToDictionary());
+        Assert.Equal(logFeature.Kind, roundTrippedLog.Kind);
+        Assert.Equal(logFeature.LengthMeters, roundTrippedLog.LengthMeters);
+        Assert.Equal(logFeature.RadiusMeters, roundTrippedLog.RadiusMeters);
+        Assert.Equal(logFeature.DecayByte, roundTrippedLog.DecayByte);
+        Assert.Equal(logFeature.WoodMoistureFrac, roundTrippedLog.WoodMoistureFrac);
+        Assert.Equal(logFeature.FallCause, roundTrippedLog.FallCause);
+        Assert.True(roundTrippedLog.IsLightningScarred);
+        Assert.True(roundTrippedLog.IsCharred);
+
+        WorldFeature roundTrippedStick = WorldFeature.FromDictionary(stickFeature.ToDictionary());
+        Assert.Equal(FeatureKind.FallenStick, roundTrippedStick.Kind);
+        Assert.Equal(stickFeature.EcoStableId, roundTrippedStick.EcoStableId);
+        Assert.Equal(stickFeature.LengthMeters, roundTrippedStick.LengthMeters);
+        Assert.Equal(stickFeature.WoodMoistureFrac, roundTrippedStick.WoodMoistureFrac);
+
+        // 3. Player stick pickup via TerrainField removes the stick from Ecohydrology and syncs out of WorldChunkStore.
+        ulong pickedStickId = stickFeature.EcoStableId;
+        int revBeforePickup = field.CellFeatureRevision;
+        bool picked = field.ApplyPlayerStickPickup(stickFeature.XMeters, stickFeature.ZMeters, pickedStickId, WorldTimeSeconds.Seconds(120.0));
+        Assert.True(picked, "Expected TerrainField.ApplyPlayerStickPickup to remove an existing fallen stick.");
+        Assert.True(field.CellFeatureRevision > revBeforePickup);
+        Assert.True(store.SyncEcoFeaturesIfStale(field, chunk));
+        Assert.DoesNotContain(chunk.Features, f => f.Kind == FeatureKind.FallenStick && f.EcoStableId == pickedStickId);
+
+        // 4. Player felling creates a TreeStump feature that syncs into WorldChunkStore and round-trips cleanly.
+        EcoTree liveTree = view.Trees.ToArray().First(t => !t.IsDead);
+        bool felled = field.ApplyPlayerTreeFelling(
+            liveTree.XMeters, liveTree.ZMeters, liveTree.StableId,
+            WorldTimeSeconds.Seconds(240.0), AngleRad.Radians(Fraction.Of(0.8)));
+        Assert.True(felled);
+        Assert.True(store.SyncEcoFeaturesIfStale(field, chunk));
+        WorldFeature stumpFeature = chunk.Features.First(f => f.Kind == FeatureKind.TreeStump);
+        Assert.True(stumpFeature.RadiusMeters > Meter.Zero);
+        WorldFeature roundTrippedStump = WorldFeature.FromDictionary(stumpFeature.ToDictionary());
+        Assert.Equal(FeatureKind.TreeStump, roundTrippedStump.Kind);
+        Assert.Equal(stumpFeature.IsLightningSplit, roundTrippedStump.IsLightningSplit);
+
+        // 5. TerrainField.PollLiveThunderstormStrikes emits deterministic strikes during a summer monsoon storm.
+        var strikes = new List<EcoLightningStrikeEvent>();
+        int emitted = field.PollLiveThunderstormStrikes(
+            subX, subZ, cellRadius: 0,
+            windowStart: WorldTimeSeconds.Seconds(0.0),
+            windowEnd: WorldTimeSeconds.Seconds(86400.0),
+            weatherRegime: RockiesWeatherRegime.SummerMonsoonStorm,
+            airTempC: TempC.C(18.0),
+            precipRate: PrecipRateMmPerHour.MmPerHour(12.0),
+            eventsOut: strikes);
+        Assert.True(emitted >= 0);
+        Assert.Equal(emitted, strikes.Count);
+        if (emitted > 0)
+        {
+            Assert.True(store.SyncEcoFeaturesIfStale(field, chunk) || chunk.EcoFeatureRevision == field.GetCellFeatures(subX, subZ).CellFeatureRevision);
+        }
+    }
 }

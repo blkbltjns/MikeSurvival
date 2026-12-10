@@ -21,6 +21,11 @@ types' operators and named doors, and the compiler enforces the seal.
 
 ## The model core
 
+MikeSurvival is a **1:1 physical and physiological simulation, not a game**:
+scale, time, physics, and physiology are never compressed, simplified, or
+distorted for gameplay convenience unless no feasible alternative exists (in
+which case the fallback is marked `[D]` and documented explicitly).
+
 Every physical system across the body and world models (physiology, hydrology,
 weather, wind, snowpack, ice, geology, micro-shelter, and terrain) is emergent
 from published physical laws, conservation equations, and primary-source
@@ -196,8 +201,10 @@ The judges report what seems implausible and why; they do not diagnose.
 
 ## The 3D shell
 
-`godot/` — the Godot 4.7 (.NET) 3D playground: an unbounded 1:1 Colorado alpine
-wilderness (~340 m vertical relief, 3.8 km distant mountain horizon rings)
+`godot/` — the Godot 4.7 (.NET) 3D playground: an unbounded true 1:1 Colorado
+Rockies wilderness (`2,650–2,850 m` valley floors rising `1,200–1,650 m` to
+`4,000–4,350+ m` 13er/14er summits with zero vertical compression, `6–10 km`
+trunk valleys, and nested far-horizon mountain rings extending `~20–25 km`)
 streamed in 64 m chunks (1 m hero / 2 m near / 8 m canopy horizon LODs, with
 background thread preparation and per-frame GPU upload budgets) and
 floating-origin rebasing directly from `MikeSurvival.Model`'s `TerrainField`,
