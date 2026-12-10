@@ -8,7 +8,7 @@ namespace MikeSurvival.Godot;
 /// Loads and prepares 3D wilderness assets at runtime: Poly Haven and CC-BY-4.0
 /// glTF/GLB 3D models, HDRI skies, and the 10-layer PBR terrain ShaderMaterial.
 /// </summary>
-public sealed class WildernessAssets
+public sealed partial class WildernessAssets
 {
     public sealed class MeshAsset
     {
@@ -94,7 +94,30 @@ public sealed class WildernessAssets
     public ImageTexture ClearSkyHdri { get; private set; } = null!;
     public ImageTexture OvercastSkyHdri { get; private set; } = null!;
 
+    public static bool DisablePlayAssets { get; set; }
+    public double LastLoadMs { get; private set; }
+    public bool LoadedFromPlayAssets { get; private set; }
+
     public void LoadAll()
+    {
+        var sw = System.Diagnostics.Stopwatch.StartNew();
+        if (!DisablePlayAssets && TryLoadFromPlayAssets(DefaultPlayAssetsDir))
+        {
+            sw.Stop();
+            LastLoadMs = sw.Elapsed.TotalMilliseconds;
+            LoadedFromPlayAssets = true;
+            GD.Print($"[WildernessAssets] LoadAll (play_assets) in {LastLoadMs:F0} ms");
+            return;
+        }
+
+        LoadAllRaw();
+        sw.Stop();
+        LastLoadMs = sw.Elapsed.TotalMilliseconds;
+        LoadedFromPlayAssets = false;
+        GD.Print($"[WildernessAssets] LoadAll (raw) in {LastLoadMs:F0} ms");
+    }
+
+    private void LoadAllRaw()
     {
         s_groundSeamMaterials.Clear();
         s_aspenLeafMaterials.Clear();
@@ -1905,11 +1928,21 @@ void fragment() {
                     float expectedTrunkR = Mathf.Lerp(0.36f, 0.14f, hFrac);
                     float trimLimitZ = -(expectedTrunkR + 0.16f);
                     float stubClampZ = -(expectedTrunkR + 0.03f);
+                    float maxBranchR = MathF.Max(0.85f, expectedTrunkR * 3.8f);
+                    float radialDist = MathF.Sqrt(p.X * p.X + p.Z * p.Z);
 
                     if (p.Z < trimLimitZ)
                     {
                         isTrimmed[i] = true;
                         p.Z = stubClampZ;
+                    }
+                    else if (radialDist > maxBranchR)
+                    {
+                        // Clip oversized 4-5 m arching canopy branches into natural snapped stubs along the fallen trunk.
+                        isTrimmed[i] = true;
+                        float clampScale = maxBranchR / MathF.Max(radialDist, 1e-4f);
+                        p.X *= clampScale;
+                        p.Z *= clampScale;
                     }
                     else if (p.Z < stubClampZ)
                     {

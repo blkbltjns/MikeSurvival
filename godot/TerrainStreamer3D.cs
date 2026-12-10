@@ -2367,6 +2367,8 @@ public partial class TerrainStreamer3D : Node3D
 
         // Populate ground cover & giant rockfall monoliths FIRST so we record all giant boulder
         // footprints and prevent any tree, snag, deadfall log, or brush patch from poking through solid rock!
+        WaterSample[] featureWaterSamples = prepared.GridWaterSamples;
+        bool featureChunkHasWater = prepared.ChunkHasAnyWater;
         if (lodStepM == 1)
         {
             bool hasStandingWater = prepared.LakeIndices != null && prepared.LakeIndices.Length > 0;
@@ -2375,9 +2377,8 @@ public partial class TerrainStreamer3D : Node3D
                 featuresSnapshot, borderTrees, minX, minZ,
                 prepared.FeatureBuckets, out int grassCount, monolithFootprints,
                 prepared.DynamicBoulders, treeFootprints, prepared.Custom1,
-                prepared.GridWaterSamples, prepared.ChunkHasAnyWater);
+                featureWaterSamples, featureChunkHasWater);
             prepared.GrassTuftCount = grassCount;
-            prepared.GridWaterSamples = null!;
         }
         else
         {
@@ -2899,6 +2900,11 @@ public partial class TerrainStreamer3D : Node3D
                     float rx = MathF.Cos(yaw);
                     float rz = MathF.Sin(yaw);
                     float halfL = lenM * 0.48f;
+                    // Gate fallen sticks strictly out of active river/creek water (center + both tips).
+                    if (!IsClearForHerbaceousGroundCover(terrain, minX, minZ, lx, lz, 0.45f, prepared.Custom1, featureWaterSamples, featureChunkHasWater)
+                        || !IsClearForHerbaceousGroundCover(terrain, minX, minZ, lx - rx * halfL, lz - rz * halfL, 0.30f, prepared.Custom1, featureWaterSamples, featureChunkHasWater)
+                        || !IsClearForHerbaceousGroundCover(terrain, minX, minZ, lx + rx * halfL, lz + rz * halfL, 0.30f, prepared.Custom1, featureWaterSamples, featureChunkHasWater))
+                        break;
 
                     float yA = SampleHeroWorldHeight(prepared.GridHeights, lodStepM, terrain, minX, minZ, wx - rx * halfL, wz - rz * halfL, prepared.Custom1);
                     float yB = SampleHeroWorldHeight(prepared.GridHeights, lodStepM, terrain, minX, minZ, wx + rx * halfL, wz + rz * halfL, prepared.Custom1);
@@ -3076,10 +3082,15 @@ public partial class TerrainStreamer3D : Node3D
                         float radius = (0.35f + ((subHash >> 16) & 0xFu) / 15.0f * 0.45f) * Math.Clamp(s, 0.7f, 1.3f);
                         float instYaw = ((subHash >> 20) & 0xFFu) / 255.0f * MathF.Tau;
                         float yOff = isBranch ? -0.065f : -0.03f;
-                        AddCellAssetToBuckets(nonShadowBuckets, lx, lz, brushAsset, rootXform * ScaledLocal(
+                        Transform3D subXform = rootXform * ScaledLocal(
                             new Vector3(MathF.Cos(ang) * radius, yOff, MathF.Sin(ang) * radius),
                             new Vector3(0f, instYaw, 0f),
-                            new Vector3(scaleX, scaleY, scaleX)), splitSubCells);
+                            new Vector3(scaleX, scaleY, scaleX));
+                        if (!IsClearForHerbaceousGroundCover(
+                                terrain, minX, minZ, subXform.Origin.X, subXform.Origin.Z,
+                                isBranch ? 0.50f : 0.60f, prepared.Custom1, featureWaterSamples, featureChunkHasWater))
+                            continue;
+                        AddCellAssetToBuckets(nonShadowBuckets, lx, lz, brushAsset, subXform, splitSubCells);
                     }
                     break;
                 }
@@ -3156,6 +3167,7 @@ public partial class TerrainStreamer3D : Node3D
                 }
             }
         }
+        prepared.GridWaterSamples = null!;
 
         bool castShadow = lodStepM == 1;
         float visibilityRangeEndM = lodStepM >= 8 ? 340.0f
@@ -3587,7 +3599,7 @@ public partial class TerrainStreamer3D : Node3D
                             if (!TryPickCollarPoint(surfaces, fx, fz, 0.65f, 2.40f, collarRng, out float lx2, out float lz2))
                                 continue;
                             float lyaw = (float)(collarRng.NextDouble() * MathF.Tau);
-                            AddDryBranchCover(twigBuckets, heights, lx2, lz2, lyaw, collarRng, 1.40f, 2.40f, custom1: custom1);
+                            AddDryBranchCover(twigBuckets, heights, lx2, lz2, lyaw, collarRng, 1.40f, 2.40f, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                         if (collarRng.NextDouble() < 0.45
                             && TryPickCollarPoint(surfaces, fx, fz, 0.85f, 1.65f, collarRng, out float bx, out float bz)
@@ -3809,7 +3821,7 @@ public partial class TerrainStreamer3D : Node3D
                             if (ls == SurfRoad || ls == SurfSnow || ls == SurfRock)
                                 continue;
                             float lyaw = (float)(collarRng.NextDouble() * MathF.Tau);
-                            AddDryBranchCover(twigBuckets, heights, lx2, lz2, lyaw, collarRng, 0.85f, 1.95f, custom1: custom1);
+                            AddDryBranchCover(twigBuckets, heights, lx2, lz2, lyaw, collarRng, 0.85f, 1.95f, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                         break;
                     }
@@ -4348,7 +4360,7 @@ public partial class TerrainStreamer3D : Node3D
                             if (!TryPickClusterPoint(surfaces, cx, cz, 0.10f, 1.10f, rng, out float px, out float pz))
                                 continue;
                             float yaw = (float)(rng.NextDouble() * MathF.Tau);
-                            AddDryBranchCover(twigBuckets, heights, px, pz, yaw, rng, 0.60f, 1.60f, custom1: custom1);
+                            AddDryBranchCover(twigBuckets, heights, px, pz, yaw, rng, 0.60f, 1.60f, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                     }
                     else if (roll < pShrub + pRockyPocket + pBranches + 0.16)
@@ -4424,7 +4436,7 @@ public partial class TerrainStreamer3D : Node3D
                             if (!TryPickClusterPoint(surfaces, cx, cz, 0.10f, 1.15f, rng, out float px, out float pz))
                                 continue;
                             float yaw = (float)(rng.NextDouble() * MathF.Tau);
-                            AddDryBranchCover(twigBuckets, heights, px, pz, yaw, rng, 0.60f, 1.60f, custom1: custom1);
+                            AddDryBranchCover(twigBuckets, heights, px, pz, yaw, rng, 0.60f, 1.60f, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                     }
                     else if (roll < pShrub + pRockyPocket + pTwigs + pGrass)
@@ -4674,7 +4686,7 @@ public partial class TerrainStreamer3D : Node3D
                     else if (roll < 0.16 + branchProb)
                     {
                         float yaw = (float)(rng.NextDouble() * MathF.Tau);
-                        AddDryBranchCover(twigBuckets, heights, cx, cz, yaw, rng, custom1: custom1);
+                        AddDryBranchCover(twigBuckets, heights, cx, cz, yaw, rng, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                     }
                     else if (roll < 0.16 + branchProb + 0.12)
                     {
@@ -4797,7 +4809,7 @@ public partial class TerrainStreamer3D : Node3D
                             && !terrain.WaterAt(Meter.Create(minX + px), Meter.Create(minZ + pz)).IsSubmerged)
                         {
                             float pyaw = (float)(ripRng.NextDouble() * MathF.Tau);
-                            AddDryBranchCover(twigBuckets, heights, px, pz, pyaw, ripRng, 0.70f, 1.80f, custom1: custom1);
+                            AddDryBranchCover(twigBuckets, heights, px, pz, pyaw, ripRng, 0.70f, 1.80f, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                     }
                     if (ripRng.NextDouble() < (nearWater ? 0.40 : 0.22))
@@ -4999,7 +5011,7 @@ public partial class TerrainStreamer3D : Node3D
                             && !terrain.WaterAt(Meter.Create(minX + px), Meter.Create(minZ + pz)).IsSubmerged)
                         {
                             float pyaw = MathF.Atan2(dirX, dirZ) + ((float)ripRng.NextDouble() - 0.5f) * 0.85f;
-                            AddDryBranchCover(twigBuckets, heights, px, pz, pyaw, ripRng, 0.70f, 1.80f, custom1: custom1);
+                            AddDryBranchCover(twigBuckets, heights, px, pz, pyaw, ripRng, 0.70f, 1.80f, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                     }
 
@@ -5774,7 +5786,7 @@ public partial class TerrainStreamer3D : Node3D
                     }
                     else if (woodBuckets != null || coverBuckets != null)
                     {
-                        AddDryBranchCover(woodBuckets ?? coverBuckets!, heights, bx, bz, byaw, siteRng, custom1: custom1);
+                        AddDryBranchCover(woodBuckets ?? coverBuckets!, heights, bx, bz, byaw, siteRng, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                     }
                 }
 
@@ -6082,7 +6094,7 @@ public partial class TerrainStreamer3D : Node3D
         }
         else if (!includeBark || roll < 0.955)
         {
-            AddDryBranchCover(woodBuckets, heights, px, pz, yaw, rng, custom1: custom1);
+            AddDryBranchCover(woodBuckets, heights, px, pz, yaw, rng, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
         }
         else
         {
@@ -6136,7 +6148,7 @@ public partial class TerrainStreamer3D : Node3D
         if (TryPickClusterPoint(surfaces, cx, cz, 0.10f, 1.00f, rng, out float tx, out float tz))
         {
             float yaw = (float)(rng.NextDouble() * MathF.Tau);
-            AddDryBranchCover(woodBuckets, heights, tx, tz, yaw, rng, custom1: custom1);
+            AddDryBranchCover(woodBuckets, heights, tx, tz, yaw, rng, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
         }
     }
 
@@ -6969,13 +6981,18 @@ public partial class TerrainStreamer3D : Node3D
     private void AddDryBranchCover(
         Dictionary<(int Cell, Mesh Mesh, Material Material), List<Transform3D>> buckets,
         float[] heights, float lx, float lz, float yaw, Random rng,
-        float minLenM = 0.60f, float maxLenM = 1.60f, float[] custom1 = null!)
+        float minLenM = 0.60f, float maxLenM = 1.60f, float[] custom1 = null!,
+        TerrainField terrain = null!, double minX = 0.0, double minZ = 0.0,
+        WaterSample[] waterSamples = null!, bool chunkHasAnyWater = false)
     {
         WildernessAssets.MeshAsset[] pool = _assets.DryBranchVariants;
         WildernessAssets.MeshAsset branch = (pool != null && pool.Length > 0)
             ? pool[rng.Next(pool.Length)]
             : _assets.DryBranches;
         if (branch == null) return;
+        float clearanceM = MathF.Max(0.45f, maxLenM * 0.38f);
+        if (terrain != null && !IsClearForHerbaceousGroundCover(terrain, minX, minZ, lx, lz, clearanceM, custom1, waterSamples, chunkHasAnyWater))
+            return;
 
         float y = SampleCachedHeight(heights, lx, lz, custom1: custom1);
         Vector3 normal = SampleCachedNormal(heights, lx, lz, custom1: custom1);

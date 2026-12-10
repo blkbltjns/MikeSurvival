@@ -321,6 +321,24 @@ public partial class Main : Node3D
     public override void _Ready()
     {
         ParseArgs();
+        WildernessAssets.DisablePlayAssets = _args.ContainsKey("--no-play-assets");
+        if (_args.TryGetValue("--bake-play-assets", out string bakeOutDirArg))
+        {
+            string outDir = string.IsNullOrWhiteSpace(bakeOutDirArg) || bakeOutDirArg == "1"
+                ? WildernessAssets.DefaultPlayAssetsDir
+                : bakeOutDirArg;
+            int exitCode = WildernessAssets.BakePlayAssets(outDir);
+            _quitting = true;
+            SetProcess(false);
+            SetPhysicsProcess(false);
+            SetProcessInput(false);
+            SetProcessUnhandledInput(false);
+            _hud.Free();
+            _watershedOverlay.Free();
+            _audio.Free();
+            GetTree().Quit(exitCode);
+            return;
+        }
         if (_args.ContainsKey("--snow-bench"))
         {
             _isSnowBench = true;
@@ -573,6 +591,9 @@ public partial class Main : Node3D
 
     public override void _Input(InputEvent @event)
     {
+        if (_quitting)
+            return;
+
         if (_isSnowBench)
         {
             _snowBench.HandleInput(@event);
@@ -714,6 +735,9 @@ public partial class Main : Node3D
 
     public override void _Process(double delta)
     {
+        if (_quitting)
+            return;
+
         if (_isSnowBench)
         {
             _snowBench.Tick(delta);
@@ -2721,6 +2745,8 @@ public partial class Main : Node3D
             hour = _world.HourOfDay.Hours().ToDisplayDouble(),
             fps = Engine.GetFramesPerSecond(),
             loaded_chunks = _streamer.LoadedChunkCount,
+            assets_load_ms = Math.Round(_streamer.Assets.LastLoadMs, 1),
+            assets_baked = _streamer.Assets.LoadedFromPlayAssets,
             staged_props = stagedPropCount,
             avatar_visible = _survivor.Visible,
             hud_visible = _hud.Visible,

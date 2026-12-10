@@ -225,11 +225,15 @@ water initialization with live progress feedback; map toggleable during gameplay
 via `M`).
 Biomes render rooted 3D conifers, Colorado quaking aspens, dead snags, exposed
 root runners, fractured granite outcrops, giant boulder clusters, bunched
-wildflower drifts, carved mountain rills/creeks/rivers rendered as 5-across
-mitered spline water ribbons and perched alpine lakes/tarns driven by
-`HydrologyField`, `LocalFluvialErosionField`, and `MacroWatershedGrid`, sparse
-active-block 2D shallow-water surfaces with interactive log/boulder/bed-edit
-hydraulics, seasonal river and lake ice cover (`DynamicWaterRenderer3D`, `dynamic_water.gdshader`), live
+wildflower drifts, and all surface water (rills, creeks, rivers, tarns, lakes,
+and player-diverted channels) rendered from one continuous physical
+water-surface heightfield $\eta(x, z, t)$ intersecting the `10,000`-year
+bankfull-carved terrain bed ($h = \max(0, \eta - z_{\text{bed}})$) via
+`HydrologyField`, `LocalFluvialErosionField`, and `MacroWatershedGrid` feeding
+sparse active-block 2D shallow-water surfaces (`DynamicWaterField`) initialized
+directly at exact watershed stage $\eta_{\text{watershed}}(t)$ and flux
+$Q_{\text{watershed}}(t)$ (zero painted stream ribbons, zero focus-dependent
+overbank spill), interactive log/boulder/bed-edit hydraulics, seasonal river and lake ice cover (`DynamicWaterRenderer3D`, `dynamic_water.gdshader`), live
 per-cell snowpack/seepage/armor/gravel-deposit terrain shading
 (`u_dyn_surface_tex`), 3D snowpack displacement (tree wells and canopy
 drip-line berms weighted by living conifer density, `32°` angle-of-repose
