@@ -1479,5 +1479,28 @@ public sealed class RockiesWeatherModelTests
             Assert.Equal(seq.PhaseAngleRad, parLunar[i].PhaseAngleRad);
             Assert.Equal(seq.LocalSiderealTimeRad, parLunar[i].LocalSiderealTimeRad);
         }
+
+        // 5. Fast intra-day SetHourOfDayWithinCurrentDay updates HourOfDay, SunDirY, and CurrentLunarState
+        //    on the same calendar day without bumping ResetRevision or SnowpackRevision.
+        int resetRevBefore = weather.ResetRevision;
+        int snowRevBefore = weather.SnowpackRevision;
+        int doyBefore = (int)Math.Floor(weather.DayOfYear);
+        weather.SetHourOfDayWithinCurrentDay(HourOfDay.Hours(12.5));
+        float noonSunY = weather.SunDirY;
+        LunarState noonLunar = weather.CurrentLunarState;
+        Assert.Equal(resetRevBefore, weather.ResetRevision);
+        Assert.Equal(snowRevBefore, weather.SnowpackRevision);
+        Assert.Equal(doyBefore, (int)Math.Floor(weather.DayOfYear));
+        Assert.InRange(weather.HourOfDay.Hours().ToDisplayDouble(), 12.49, 12.51);
+        Assert.True(noonSunY > 0.70f, $"Expected high summer midday sun, got SunDirY={noonSunY}.");
+
+        weather.SetHourOfDayWithinCurrentDay(HourOfDay.Hours(23.5));
+        Assert.Equal(resetRevBefore, weather.ResetRevision);
+        Assert.Equal(snowRevBefore, weather.SnowpackRevision);
+        Assert.Equal(doyBefore, (int)Math.Floor(weather.DayOfYear));
+        Assert.InRange(weather.HourOfDay.Hours().ToDisplayDouble(), 23.49, 23.51);
+        Assert.True(weather.SunDirY < -0.25f, $"Expected midnight sun below horizon, got SunDirY={weather.SunDirY}.");
+        Assert.NotEqual(noonLunar.LocalSiderealTimeRad, weather.CurrentLunarState.LocalSiderealTimeRad);
+        Assert.True(weather.SimTimeSeconds.Seconds().ToDisplayDouble() >= 0.0);
     }
 }

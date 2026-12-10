@@ -312,8 +312,15 @@ public partial class Main : Node3D
     private bool _envMonthPending;
     private float _envMonthPendingDoy;
     private double _envMonthDebounceSec;
-    private bool _envTimePendingAttach;
+    private bool _envMonthDragging;
     private bool _envTimeDragging;
+    private bool _envWeatherDragging;
+    private double _lastMonthJumpMs;
+    private Task _seasonJumpTask;
+    private Stopwatch _seasonJumpSw;
+    private bool _hasQueuedSeasonJump;
+    private float _queuedSeasonDoy;
+    private float _queuedSeasonHour;
 
     private static readonly (RockiesWeatherOverride Override, string Label)[] EnvWeatherPresets =
     {
@@ -651,15 +658,16 @@ public partial class Main : Node3D
 
         if (@event is InputEventMouseButton mb)
         {
-            if (IsOverEnvPanel(mb.Position))
+            if (!mb.Pressed)
             {
-                if (!mb.Pressed)
-                {
-                    _dragLooking = false;
-                    _waterBrushHeld = false;
-                }
-                return;
+                _dragLooking = false;
+                _waterBrushHeld = false;
+                ReleaseEnvSliderFocus();
+                if (IsAnyEnvSliderDragging())
+                    return;
             }
+            if (IsOverEnvPanel(mb.Position) || IsAnyEnvSliderDragging())
+                return;
             bool inScene = mb.Position.X < sceneRightEdge;
             if (mb.ButtonIndex == MouseButton.Left)
             {
@@ -728,7 +736,7 @@ public partial class Main : Node3D
                 }
             }
 
-            if (_mouseLocked || _dragLooking)
+            if ((_mouseLocked || _dragLooking) && !IsAnyEnvSliderDragging())
             {
                 Vector2 delta = _lastMousePos.HasValue
                     ? mm.Position - _lastMousePos.Value
@@ -800,6 +808,45 @@ public partial class Main : Node3D
         WaitForPendingDynamicWaterStep();
         double dynStepMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tDynWait0);
         double dynStepBgMs = _lastDynStepBgMs;
+
+        if (_seasonJumpTask != null)
+        {
+            if (_seasonJumpTask.IsCompleted)
+            {
+                _seasonJumpTask.GetAwaiter().GetResult();
+                _seasonJumpTask = null;
+                if (_seasonJumpSw != null)
+                {
+                    _seasonJumpSw.Stop();
+                    _lastMonthJumpMs = _seasonJumpSw.Elapsed.TotalMilliseconds;
+                }
+                ResetLightningVisualAndAudioState();
+                SyncSeasonalFoliageUniforms(useRawElevation: false);
+                SyncSnowpackLutToStreamer(forceImmediate: true);
+                UpdateAtmosphere(Readout(), 0.0);
+                SyncEnvSlidersFromState();
+                ShowNotice($"season: {_world.Weather.FormatDateTimeLabel()}");
+                if (_hasQueuedSeasonJump)
+                {
+                    _hasQueuedSeasonJump = false;
+                    StartBackgroundSeasonJump(_queuedSeasonDoy, _queuedSeasonHour);
+                }
+            }
+            if (_seasonJumpTask != null)
+            {
+                if (_noticeTimerSec > 0.0)
+                {
+                    _noticeTimerSec -= delta;
+                    if (_noticeTimerSec <= 0.0) _notice = "";
+                }
+                UpdateWaterToolBadge();
+                SyncEnvSlidersFromState();
+                _liveBridge?.DrainOnMainThread();
+                _prevProcessEndTicks = Stopwatch.GetTimestamp();
+                _hasPrevProcessEnd = true;
+                return;
+            }
+        }
 
         if (_watershedOverlay.IsIntroActive)
         {
@@ -1029,6 +1076,11 @@ public partial class Main : Node3D
         {
             SetMouseLocked(false);
             _dragLooking = false;
+            _waterBrushHeld = false;
+            _envMonthDragging = false;
+            _envTimeDragging = false;
+            _envWeatherDragging = false;
+            ReleaseEnvSliderFocus();
         }
         else if (what == NotificationWMCloseRequest)
         {
@@ -2298,6 +2350,8 @@ public partial class Main : Node3D
             if (_mouseLocked)
             {
                 SetMouseLocked(false);
+                _dragLooking = false;
+                _waterBrushHeld = false;
                 ShowNotice("cursor free (click view to look, Esc again to quit)");
                 return;
             }
@@ -2397,16 +2451,27 @@ public partial class Main : Node3D
             {
                 _envPanelUserVisible = true;
                 SetMouseLocked(false);
+                _dragLooking = false;
+                _waterBrushHeld = false;
                 ShowNotice("env controls open (F2 to hide & lock look)");
             }
             else if (_mouseLocked)
             {
                 SetMouseLocked(false);
+                _dragLooking = false;
+                _waterBrushHeld = false;
                 ShowNotice("cursor free for sliders (F2 to hide & lock look)");
             }
             else
             {
                 _envPanelUserVisible = false;
+                _envMonthDragging = false;
+                _envTimeDragging = false;
+                _envWeatherDragging = false;
+                _dragLooking = false;
+                _waterBrushHeld = false;
+                ReleaseEnvSliderFocus();
+                FlushPendingMonthJump();
                 SetMouseLocked(true);
                 ShowNotice("env controls hidden (F2 to open)");
             }
@@ -2442,12 +2507,7 @@ public partial class Main : Node3D
                 }
             }
             float curHour = (float)_world.Weather.HourOfDay.Hours().ToDisplayDouble();
-            _world.Weather.Reset(seasonDays[nextSeasonIdx], curHour);
-            ResetLightningVisualAndAudioState();
-            WaitForPendingDynamicWaterStep();
-            _world.Terrain.DynamicWater.AttachWeather(_world.Weather);
-            UpdateWorldEnvironment();
-            SyncSnowpackLutToStreamer(forceImmediate: true);
+            JumpToDayAndHour(seasonDays[nextSeasonIdx], curHour);
             ShowNotice($"season: {_world.Weather.FormatDateTimeLabel()} ({_world.Weather.Season})");
         }
         if (JustPressed(Key.Bracketleft))
@@ -2755,11 +2815,8 @@ public partial class Main : Node3D
     private void AdvanceToHourOfDay(double targetHour)
     {
         double wrapped = ((targetHour % 24.0) + 24.0) % 24.0;
-        WaitForPendingDynamicWaterStep();
-        _world.Weather.Reset(_world.Weather.DayOfYear, (float)wrapped);
+        _world.Weather.SetHourOfDayWithinCurrentDay(HourOfDay.Hours(wrapped));
         _world.State.HourOfDay = HourOfDay.Hours(wrapped);
-        ResetLightningVisualAndAudioState();
-        _world.Terrain.DynamicWater.AttachWeather(_world.Weather);
     }
 
     private void ParseArgs()
@@ -2993,6 +3050,7 @@ public partial class Main : Node3D
             "snow" or "snowstorm" => RockiesWeatherOverride.WinterSnowstorm,
             "thunderstorm" or "tstorm" or "monsoon" or "lightning" => RockiesWeatherOverride.SummerMonsoonStorm,
             "storm" or "blizzard" => RockiesWeatherOverride.AlpineBlizzard,
+            "freezing" or "freezing_night" => RockiesWeatherOverride.FreezingNight,
             _ => RockiesWeatherOverride.Auto,
         };
         float intensity = kind == WeatherKind.Clear ? 0f : (explicitThunderstorm ? 0.85f : 0.6f);
@@ -3008,14 +3066,53 @@ public partial class Main : Node3D
         if (_isSnowBench) return;
         float clampedDoy = (float)Math.Clamp(dayOfYear, 1.0, 365.0);
         float hour = hasHour ? (float)Math.Clamp(targetHour, 0.0, 23.99) : (float)_world.Weather.HourOfDay.Hours().ToDisplayDouble();
-        WaitForPendingDynamicWaterStep();
-        _world.Weather.Reset(clampedDoy, hour);
-        ResetLightningVisualAndAudioState();
-        _world.Terrain.DynamicWater.AttachWeather(_world.Weather);
-        UpdateWorldEnvironment();
-        SyncSnowpackLutToStreamer(forceImmediate: true);
-        UpdateAtmosphere(Readout(), 0.0);
-        SyncEnvSlidersFromState();
+        JumpToDayAndHour(clampedDoy, hour);
+    }
+
+    internal void BridgeSetMouseLocked(bool locked)
+    {
+        SetMouseLocked(locked);
+        if (!locked)
+        {
+            _dragLooking = false;
+            _waterBrushHeld = false;
+        }
+    }
+
+    internal object BridgeGetEnvSliders()
+    {
+        static object SliderRect(HSlider slider, Label label)
+        {
+            if (slider == null)
+                return new { x = 0f, y = 0f, w = 0f, h = 0f, value = 0.0, label = "" };
+            Rect2 r = slider.GetGlobalRect();
+            return new
+            {
+                x = r.Position.X,
+                y = r.Position.Y,
+                w = r.Size.X,
+                h = r.Size.Y,
+                value = slider.Value,
+                label = label != null ? label.Text : "",
+            };
+        }
+
+        return new
+        {
+            panel_visible = _envControlPanel != null && _envControlPanel.Visible,
+            mouse_locked = _mouseLocked,
+            drag_looking = _dragLooking,
+            paused = _paused,
+            any_dragging = IsAnyEnvSliderDragging(),
+            season_jump_busy = _seasonJumpTask != null,
+            last_month_jump_ms = _lastMonthJumpMs,
+            doy = _world != null ? _world.Weather.DayOfYear : 0f,
+            hour = _world != null ? _world.Weather.HourOfDay.Hours().ToDisplayDouble() : 0.0,
+            weather_override = _world != null ? _world.Weather.Override.ToString() : "",
+            month = SliderRect(_envMonthSlider, _envMonthLabel),
+            time = SliderRect(_envTimeSlider, _envTimeLabel),
+            weather = SliderRect(_envWeatherSlider, _envWeatherLabel),
+        };
     }
 
     internal void BridgeSetHour(double targetHour)
@@ -3841,13 +3938,13 @@ public partial class Main : Node3D
         {
             AnchorLeft = 0.0f,
             AnchorRight = 0.0f,
-            AnchorTop = 1.0f,
-            AnchorBottom = 1.0f,
-            GrowVertical = Control.GrowDirection.Begin,
+            AnchorTop = 0.0f,
+            AnchorBottom = 0.0f,
+            GrowVertical = Control.GrowDirection.End,
             OffsetLeft = 16.0f,
             OffsetRight = 288.0f,
-            OffsetTop = -16.0f,
-            OffsetBottom = -16.0f,
+            OffsetTop = 16.0f,
+            OffsetBottom = 16.0f,
             CustomMinimumSize = new Vector2(272.0f, 0.0f),
             MouseFilter = Control.MouseFilterEnum.Stop,
             Visible = false,
@@ -3898,6 +3995,7 @@ public partial class Main : Node3D
         root.AddChild(header);
 
         (_envMonthLabel, _envMonthSlider) = CreateEnvSliderRow(root, 1.0, 12.0, 1.0, rounded: true);
+        _envMonthSlider.DragStarted += () => _envMonthDragging = true;
         _envMonthSlider.ValueChanged += OnEnvMonthSliderChanged;
         _envMonthSlider.DragEnded += OnEnvMonthDragEnded;
 
@@ -3907,7 +4005,9 @@ public partial class Main : Node3D
         _envTimeSlider.DragEnded += OnEnvTimeDragEnded;
 
         (_envWeatherLabel, _envWeatherSlider) = CreateEnvSliderRow(root, 0.0, EnvWeatherPresets.Length - 1, 1.0, rounded: true);
+        _envWeatherSlider.DragStarted += () => _envWeatherDragging = true;
         _envWeatherSlider.ValueChanged += OnEnvWeatherSliderChanged;
+        _envWeatherSlider.DragEnded += OnEnvWeatherDragEnded;
     }
 
     private static (Label Label, HSlider Slider) CreateEnvSliderRow(
@@ -3931,12 +4031,22 @@ public partial class Main : Node3D
             MaxValue = maxVal,
             Step = step,
             Rounded = rounded,
-            FocusMode = Control.FocusModeEnum.None,
+            FocusMode = Control.FocusModeEnum.Click,
             MouseFilter = Control.MouseFilterEnum.Stop,
             CustomMinimumSize = new Vector2(248.0f, 16.0f),
         };
         parent.AddChild(slider);
         return (label, slider);
+    }
+
+    private bool IsAnyEnvSliderDragging()
+        => _envMonthDragging || _envTimeDragging || _envWeatherDragging;
+
+    private void ReleaseEnvSliderFocus()
+    {
+        _envMonthSlider?.ReleaseFocus();
+        _envTimeSlider?.ReleaseFocus();
+        _envWeatherSlider?.ReleaseFocus();
     }
 
     private bool IsOverEnvPanel(Vector2 screenPos)
@@ -4011,36 +4121,68 @@ public partial class Main : Node3D
         }
     }
 
-    private void OnEnvMonthSliderChanged(double val)
+    private void StartBackgroundSeasonJump(float targetDoy, float targetHour)
     {
-        if (_syncingEnvSliders || _envMonthLabel == null) return;
-        int monthIdx = Math.Clamp((int)Math.Round(val) - 1, 0, 11);
-        _envMonthLabel.Text = $"Month: {CalendarMonthNames[monthIdx]}";
-        _envMonthPendingDoy = GetMidMonthDoy(monthIdx);
-        _envMonthPending = true;
-        _envMonthDebounceSec = 0.12;
-    }
-
-    private void OnEnvMonthDragEnded(bool valueChanged)
-    {
-        if (_syncingEnvSliders) return;
-        FlushPendingMonthJump();
-    }
-
-    private void FlushPendingMonthJump()
-    {
-        if (!_envMonthPending) return;
-        _envMonthPending = false;
-        _envMonthDebounceSec = 0.0;
-        float curHour = (float)_world.Weather.HourOfDay.Hours().ToDisplayDouble();
+        if (_seasonJumpTask != null && !_seasonJumpTask.IsCompleted)
+        {
+            _hasQueuedSeasonJump = true;
+            _queuedSeasonDoy = targetDoy;
+            _queuedSeasonHour = targetHour;
+            return;
+        }
         WaitForPendingDynamicWaterStep();
-        _world.Weather.Reset(_envMonthPendingDoy, curHour);
+        _seasonJumpSw = Stopwatch.StartNew();
+        _seasonJumpTask = Task.Run(() =>
+        {
+            _world.Weather.Reset(targetDoy, targetHour);
+            _world.Terrain.DynamicWater.AttachWeather(_world.Weather);
+            _world.SyncDynamicEnvironment();
+        });
+    }
+
+    private void JumpToDayAndHour(float targetDoy, float targetHour)
+    {
+        long t0 = Stopwatch.GetTimestamp();
+        WaitForPendingDynamicWaterStep();
+        _world.Weather.Reset(targetDoy, targetHour);
         ResetLightningVisualAndAudioState();
         _world.Terrain.DynamicWater.AttachWeather(_world.Weather);
         UpdateWorldEnvironment();
         SyncSnowpackLutToStreamer(forceImmediate: true);
         UpdateAtmosphere(Readout(), 0.0);
         SyncEnvSlidersFromState();
+        _lastMonthJumpMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - t0);
+    }
+
+    private void OnEnvMonthSliderChanged(double val)
+    {
+        if (_syncingEnvSliders || _envMonthLabel == null) return;
+        int monthIdx = Math.Clamp((int)Math.Round(val) - 1, 0, 11);
+        _envMonthLabel.Text = _envMonthDragging
+            ? $"Month: {CalendarMonthNames[monthIdx]} (release)"
+            : $"Month: {CalendarMonthNames[monthIdx]}";
+        _envMonthPendingDoy = GetMidMonthDoy(monthIdx);
+        _envMonthPending = true;
+        _envMonthDebounceSec = _envMonthDragging ? 0.0 : 0.04;
+    }
+
+    private void OnEnvMonthDragEnded(bool valueChanged)
+    {
+        _envMonthDragging = false;
+        _envMonthSlider?.ReleaseFocus();
+        if (_syncingEnvSliders) return;
+        FlushPendingMonthJump();
+    }
+
+    private void FlushPendingMonthJump()
+    {
+        if (!_envMonthPending || _envMonthDragging) return;
+        _envMonthPending = false;
+        _envMonthDebounceSec = 0.0;
+        float curHour = (float)_world.Weather.HourOfDay.Hours().ToDisplayDouble();
+        int monthIdx = GetMonthIndexFromDoy(_envMonthPendingDoy);
+        ShowNotice($"updating season: {CalendarMonthNames[monthIdx]}...");
+        StartBackgroundSeasonJump(_envMonthPendingDoy, curHour);
     }
 
     private void OnEnvTimeSliderChanged(double val)
@@ -4048,11 +4190,8 @@ public partial class Main : Node3D
         if (_syncingEnvSliders || _envTimeLabel == null) return;
         double wrapped = Math.Clamp(val, 0.0, 23.99);
         _envTimeLabel.Text = $"Time: {Format12HourLabel(wrapped)}";
-        WaitForPendingDynamicWaterStep();
-        _world.Weather.Reset(_world.Weather.DayOfYear, (float)wrapped);
+        _world.Weather.SetHourOfDayWithinCurrentDay(HourOfDay.Hours(wrapped));
         _world.State.HourOfDay = HourOfDay.Hours(wrapped);
-        ResetLightningVisualAndAudioState();
-        _envTimePendingAttach = true;
         UpdateWorldEnvironment();
         UpdateAtmosphere(Readout(), 0.0);
     }
@@ -4060,11 +4199,7 @@ public partial class Main : Node3D
     private void OnEnvTimeDragEnded(bool valueChanged)
     {
         _envTimeDragging = false;
-        if (_syncingEnvSliders || !_envTimePendingAttach) return;
-        _envTimePendingAttach = false;
-        WaitForPendingDynamicWaterStep();
-        _world.Terrain.DynamicWater.AttachWeather(_world.Weather);
-        SyncSnowpackLutToStreamer(forceImmediate: true);
+        _envTimeSlider?.ReleaseFocus();
     }
 
     private void OnEnvWeatherSliderChanged(double val)
@@ -4074,9 +4209,15 @@ public partial class Main : Node3D
         ApplyEnvWeatherPreset(EnvWeatherPresets[idx].Override, showNotice: false);
     }
 
+    private void OnEnvWeatherDragEnded(bool valueChanged)
+    {
+        _envWeatherDragging = false;
+        _envWeatherSlider?.ReleaseFocus();
+    }
+
     private void TickEnvControls(double deltaSec)
     {
-        if (_envMonthPending)
+        if (_envMonthPending && !_envMonthDragging)
         {
             _envMonthDebounceSec -= Math.Min(deltaSec, 0.05);
             if (_envMonthDebounceSec <= 0.0)
@@ -4092,20 +4233,23 @@ public partial class Main : Node3D
         _syncingEnvSliders = true;
         try
         {
-            if (!_envMonthPending)
+            if (!_envMonthDragging && !_envMonthPending)
             {
                 int monthIdx = GetMonthIndexFromDoy(_world.Weather.DayOfYear);
-                _envMonthSlider.Value = monthIdx + 1;
+                double expectedMonth = monthIdx + 1;
+                if (Math.Abs(_envMonthSlider.Value - expectedMonth) >= 0.001)
+                    _envMonthSlider.Value = expectedMonth;
                 _envMonthLabel.Text = $"Month: {CalendarMonthNames[monthIdx]}";
             }
 
             double curHour = Math.Clamp(_world.Weather.HourOfDay.Hours().ToDisplayDouble(), 0.0, 23.9);
-            if (!_envTimeDragging && Math.Abs(_envTimeSlider.Value - curHour) >= 0.05)
+            if (!_envTimeDragging && Math.Abs(_envTimeSlider.Value - curHour) >= 0.001)
                 _envTimeSlider.Value = curHour;
             _envTimeLabel.Text = $"Time: {Format12HourLabel(curHour)}";
 
             int weatherIdx = FindEnvWeatherPresetIndex(_world.Weather.Override);
-            _envWeatherSlider.Value = weatherIdx;
+            if (!_envWeatherDragging && Math.Abs(_envWeatherSlider.Value - weatherIdx) >= 0.001)
+                _envWeatherSlider.Value = weatherIdx;
             _envWeatherLabel.Text = $"Weather: {EnvWeatherPresets[weatherIdx].Label}";
         }
         finally
@@ -4121,6 +4265,11 @@ public partial class Main : Node3D
         bool show = _waterTool != DynamicWaterTool.Off || _dynamicWaterRenderer.DebugOverlayVisible || morfac > 1.5f;
         _waterBadgePanel.Visible = show;
         if (!show) return;
+
+        float badgeY = (_envControlPanel != null && _envControlPanel.Visible)
+            ? (_envControlPanel.Position.Y + (_envControlPanel.Size.Y > 10.0f ? _envControlPanel.Size.Y : 156.0f) + 8.0f)
+            : 16.0f;
+        _waterBadgePanel.Position = new Vector2(16.0f, badgeY);
 
         string toolName = FormatWaterToolName(_waterTool);
         string debugTag = _dynamicWaterRenderer.DebugOverlayVisible

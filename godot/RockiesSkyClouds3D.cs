@@ -26,6 +26,10 @@ public sealed partial class RockiesSkyClouds3D : Node3D
     private const int CacheFormatVersion = 2;
     private const float WindAdvectWrapMeters = 32768.0f;
     private const double ShadowRefreshIntervalSec = 1.0 / 12.0;
+    // Steady upper-level geostrophic Rockies steering flow (~17 mph WSW -> ENE, matching RockiesWeatherModel.ConvectiveSteerDirXZ).
+    private const double GeostrophicSteerDirX = 0.9397;
+    private const double GeostrophicSteerDirZ = -0.3420;
+    private const double GeostrophicSteerSpeedMps = 7.5;
 
     private static ImageTexture3D s_shapeTex;
     private static ImageTexture3D s_detailTex;
@@ -48,6 +52,11 @@ public sealed partial class RockiesSkyClouds3D : Node3D
     private double _lastShadowOriginWorldX = double.NaN;
     private double _lastShadowOriginWorldZ = double.NaN;
     private Vector3 _lastShadowSunDir = Vector3.Zero;
+    private double _smoothVisualTimeSec;
+    private double _lastObservedSimTimeSec;
+    private double _realAccumSinceSimTick;
+    private double _estimatedTimeScale = 1.0;
+    private bool _hasSmoothVisualTime;
     private ulong _frameIndex;
     private bool _hasGlobalShadowTex;
     private bool _hasGlobalShadowOrigin;
@@ -153,10 +162,37 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         Meter pzM = Meter.Create(playerWorldZ);
         Meter elevAslM = Meter.Create(playerElevAslM);
 
-        // 100% deterministic simTimeSec-based synoptic wind advection (strictly reload & time-warp invariant).
-        double steerSpeed = Math.Clamp(weather.WindSpeedMps.Mps().ToDisplayDouble() * 1.15 + 3.0, 2.5, 24.0);
-        double windAdvectX = WrapModulo(simTimeSec * steerSpeed * weather.SynopticWindDirX, WindAdvectWrapMeters);
-        double windAdvectZ = WrapModulo(simTimeSec * steerSpeed * weather.SynopticWindDirZ, WindAdvectWrapMeters);
+        // Continuous 60 FPS visual clock synced cleanly to simTimeSec (zero 4 Hz stepping, zero gust-induced sloshing!).
+        if (!_hasSmoothVisualTime || Math.Abs(simTimeSec - _lastObservedSimTimeSec) > 2.0)
+        {
+            _smoothVisualTimeSec = simTimeSec;
+            _lastObservedSimTimeSec = simTimeSec;
+            _realAccumSinceSimTick = 0.0;
+            _estimatedTimeScale = 1.0;
+            _hasSmoothVisualTime = true;
+        }
+        else if (deltaSec > 0.0)
+        {
+            _realAccumSinceSimTick += deltaSec;
+            if (Math.Abs(simTimeSec - _lastObservedSimTimeSec) > 1e-6)
+            {
+                double instScale = Math.Clamp((simTimeSec - _lastObservedSimTimeSec) / Math.Max(_realAccumSinceSimTick, 1e-3), 0.0, 120.0);
+                _estimatedTimeScale = _estimatedTimeScale * 0.70 + instScale * 0.30;
+                _lastObservedSimTimeSec = simTimeSec;
+                _realAccumSinceSimTick = 0.0;
+            }
+            if (_realAccumSinceSimTick <= 0.60)
+            {
+                _smoothVisualTimeSec += deltaSec * _estimatedTimeScale;
+                double drift = simTimeSec - _smoothVisualTimeSec;
+                if (Math.Abs(drift) > 0.35)
+                    _smoothVisualTimeSec += drift * Math.Min(deltaSec * 1.5, 0.25);
+            }
+        }
+
+        // Steady upper-level geostrophic steering advection (never instantaneous gusting surface wind!).
+        double windAdvectX = WrapModulo(_smoothVisualTimeSec * GeostrophicSteerSpeedMps * GeostrophicSteerDirX, WindAdvectWrapMeters);
+        double windAdvectZ = WrapModulo(_smoothVisualTimeSec * GeostrophicSteerSpeedMps * GeostrophicSteerDirZ, WindAdvectWrapMeters);
 
         // Espy Lifting Condensation Level (LCL) cloud base ASL from RockiesWeatherModel.
         double lclAsl = weather.SampleLclCloudBaseAslMeters(pxM, pzM, elevAslM, worldTime).Meters().ToDisplayDouble();
@@ -164,21 +200,20 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         float lclClamped = (float)Math.Clamp(lclAsl, Math.Max(playerElevAslM + 380.0, 3250.0), 6400.0);
         float cloudCover = (float)Math.Clamp(weather.CloudCoverFrac.ToDisplayDouble(), 0.0, 1.0);
 
-        // 1. Query up to 6 active deterministic 3-stage convective Cumulonimbus cells first so we know if
-        // localized towering thunderheads are active (keeping background sky cellular instead of a flat 0.95 ceiling!).
+        // 1. Query up to 6 active deterministic 3-stage convective Cumulonimbus cells.
         int convCount = weather.FillActiveConvectiveCells(pxM, pzM, worldTime, _convCells);
 
         bool isHeavyStratus = weather.CurrentRegime is RockiesWeatherRegime.WinterSnowstorm or RockiesWeatherRegime.SpringUpslopeStorm
             || weather.Override is RockiesWeatherOverride.WinterSnowstorm or RockiesWeatherOverride.SpringUpslopeStorm or RockiesWeatherOverride.AlpineBlizzard;
-        // Keep ambient background sky broken & open (0.28-0.38, overcastStratus=0) during localized convective monsoon storms
-        // so deep cobalt-indigo sky peeks cleanly around towering sunlit-top / dark-base Cumulonimbus columns!
+        // Real continuous brooding dark storm-cloud canopy (0.78-0.84, overcastStratus=0.45) during active thunderstorms
+        // so storm skies never break into isolated bright-white stippled cotton patches floating in empty blue sky!
         float overcastStratus = isHeavyStratus
             ? Math.Clamp((cloudCover - 0.50f) / 0.45f, 0.25f, 1.0f)
             : (convCount > 0
-                ? 0.0f
+                ? 0.45f
                 : Math.Clamp((cloudCover - 0.72f) / 0.28f, 0.0f, 0.70f));
         float effectiveBaseCoverage = convCount > 0 && !isHeavyStratus
-            ? Math.Clamp(cloudCover * 0.36f, 0.28f, 0.38f)
+            ? Math.Clamp(0.78f + (cloudCover - 0.70f) * 0.24f, 0.78f, 0.84f)
             : cloudCover;
         float cloudTopAsl = lclClamped + Mathf.Lerp(2750.0f, 3550.0f, MathF.Max(effectiveBaseCoverage, overcastStratus));
 
@@ -300,7 +335,7 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         // Push sky shader uniforms.
         _skyMat.SetShaderParameter("u_cam_world_pos", camWorldPos);
         _skyMat.SetShaderParameter("u_wind_advect_xz", windAdvect);
-        _skyMat.SetShaderParameter("u_time", (float)(simTimeSec % 6283.1853));
+        _skyMat.SetShaderParameter("u_time", (float)(_smoothVisualTimeSec % 6283.1853));
         _skyMat.SetShaderParameter("u_frame_jitter", frameJitter);
         _skyMat.SetShaderParameter("u_half_res_size", halfSize);
         _skyMat.SetShaderParameter("u_sun_dir", sunDirWorld);

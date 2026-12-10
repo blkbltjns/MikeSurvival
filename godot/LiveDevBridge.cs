@@ -36,6 +36,17 @@ public sealed class LiveDevBridge : IDisposable
         public Stopwatch Timer = new Stopwatch();
     }
 
+    private sealed class PendingMouseDrag
+    {
+        public TcpClient Client = null!;
+        public Vector2 Start;
+        public Vector2 End;
+        public int TotalSteps;
+        public int CurrentStep;
+        public double MaxFrameMs;
+        public Stopwatch Timer = new Stopwatch();
+    }
+
     private sealed class StagedProp
     {
         public string Id = "";
@@ -54,6 +65,7 @@ public sealed class LiveDevBridge : IDisposable
     private readonly Thread _acceptThread;
     private readonly ConcurrentQueue<PendingRequest> _queue = new ConcurrentQueue<PendingRequest>();
     private readonly List<PendingShot> _pendingShots = new List<PendingShot>();
+    private readonly List<PendingMouseDrag> _pendingDrags = new List<PendingMouseDrag>();
     private readonly Dictionary<string, StagedProp> _stagedProps = new Dictionary<string, StagedProp>(StringComparer.Ordinal);
     private volatile bool _running;
     private bool _disposed;
@@ -221,6 +233,16 @@ public sealed class LiveDevBridge : IDisposable
             }
         }
 
+        if (_pendingDrags.Count > 0)
+        {
+            for (int i = _pendingDrags.Count - 1; i >= 0; i--)
+            {
+                PendingMouseDrag drag = _pendingDrags[i];
+                if (StepMouseDrag(drag))
+                    _pendingDrags.RemoveAt(i);
+            }
+        }
+
         if (_pendingShots.Count > 0)
         {
             for (int i = _pendingShots.Count - 1; i >= 0; i--)
@@ -306,6 +328,12 @@ public sealed class LiveDevBridge : IDisposable
             return;
         }
 
+        if (path == "/env/sliders")
+        {
+            SendJson(ctx, 200, new { ok = true, env = _main.BridgeGetEnvSliders() });
+            return;
+        }
+
         if (path == "/shader/code" && req.Method.Equals("GET", StringComparison.OrdinalIgnoreCase))
         {
             string target = ReadQueryParam(req.Query, "target");
@@ -374,6 +402,12 @@ public sealed class LiveDevBridge : IDisposable
                 break;
             case "/lightning":
                 HandleLightning(ctx, root);
+                break;
+            case "/input/mouse_drag":
+                HandleMouseDrag(ctx, root);
+                break;
+            case "/input/mouse_lock":
+                HandleMouseLock(ctx, root);
                 break;
             case "/quit":
                 SendJson(ctx, 200, new { ok = true, quitting = true });
@@ -1011,6 +1045,101 @@ public sealed class LiveDevBridge : IDisposable
             _stagedProps.Clear();
         }
         SendJson(ctx, 200, new { ok = true, removed });
+    }
+
+    private void HandleMouseLock(TcpClient ctx, JsonElement root)
+    {
+        bool locked = TryGetBool(root, "locked", out bool l) && l;
+        _main.BridgeSetMouseLocked(locked);
+        SendJson(ctx, 200, new { ok = true, env = _main.BridgeGetEnvSliders() });
+    }
+
+    private void HandleMouseDrag(TcpClient ctx, JsonElement root)
+    {
+        float x0 = (float)(TryGetDouble(root, "x0", out double dx0) ? dx0 : 0.0);
+        float y0 = (float)(TryGetDouble(root, "y0", out double dy0) ? dy0 : 0.0);
+        float x1 = (float)(TryGetDouble(root, "x1", out double dx1) ? dx1 : x0);
+        float y1 = (float)(TryGetDouble(root, "y1", out double dy1) ? dy1 : y0);
+        int steps = Math.Clamp(GetInt(root, "steps", 10), 1, 60);
+        if (TryGetBool(root, "unlock_mouse", out bool unlock) && unlock)
+            _main.BridgeSetMouseLocked(false);
+
+        var drag = new PendingMouseDrag
+        {
+            Client = ctx,
+            Start = new Vector2(x0, y0),
+            End = new Vector2(x1, y1),
+            TotalSteps = steps,
+            CurrentStep = 0,
+        };
+        drag.Timer.Start();
+        _pendingDrags.Add(drag);
+    }
+
+    private bool StepMouseDrag(PendingMouseDrag drag)
+    {
+        double dtMs = Math.Max(0.0, _main.GetProcessDeltaTime() * 1000.0);
+        if (dtMs > drag.MaxFrameMs)
+            drag.MaxFrameMs = dtMs;
+
+        if (drag.CurrentStep == 0)
+        {
+            Input.WarpMouse(drag.Start);
+            var press = new InputEventMouseButton
+            {
+                ButtonIndex = MouseButton.Left,
+                Pressed = true,
+                Position = drag.Start,
+                GlobalPosition = drag.Start,
+            };
+            Input.ParseInputEvent(press);
+            drag.CurrentStep++;
+            return false;
+        }
+
+        if (drag.CurrentStep <= drag.TotalSteps)
+        {
+            float prevT = (float)(drag.CurrentStep - 1) / drag.TotalSteps;
+            float t = (float)drag.CurrentStep / drag.TotalSteps;
+            Vector2 prevPos = drag.Start.Lerp(drag.End, prevT);
+            Vector2 pos = drag.Start.Lerp(drag.End, t);
+            Input.WarpMouse(pos);
+            var motion = new InputEventMouseMotion
+            {
+                Position = pos,
+                GlobalPosition = pos,
+                Relative = pos - prevPos,
+                ButtonMask = MouseButtonMask.Left,
+            };
+            Input.ParseInputEvent(motion);
+            drag.CurrentStep++;
+            return false;
+        }
+
+        if (drag.CurrentStep == drag.TotalSteps + 1)
+        {
+            Input.WarpMouse(drag.End);
+            var release = new InputEventMouseButton
+            {
+                ButtonIndex = MouseButton.Left,
+                Pressed = false,
+                Position = drag.End,
+                GlobalPosition = drag.End,
+            };
+            Input.ParseInputEvent(release);
+            drag.CurrentStep++;
+            return false;
+        }
+
+        drag.Timer.Stop();
+        SendJson(drag.Client, 200, new
+        {
+            ok = true,
+            elapsed_ms = drag.Timer.ElapsedMilliseconds,
+            max_frame_ms = drag.MaxFrameMs,
+            env = _main.BridgeGetEnvSliders(),
+        });
+        return true;
     }
 
     private void HandleRebuildCells(TcpClient ctx, JsonElement root)

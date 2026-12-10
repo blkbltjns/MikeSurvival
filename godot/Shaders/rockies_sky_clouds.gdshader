@@ -160,12 +160,11 @@ vec3 eval_alpine_sky(vec3 dir, bool include_sun_and_stars) {
     // Pressure scaling: AgX-calibrated high-chroma Colorado Rockies cobalt zenith & deep azure horizon.
     float p_scale = clamp(u_pressure_ratio, 0.55, 1.05);
     float clear_day = day_t * (1.0 - u_overcast_stratus * 0.85) * (1.0 - u_storm_dark_t * 0.92);
-    float conv_sky_t = (u_conv_count > 0 && u_overcast_stratus < 0.25) ? u_storm_dark_t : 0.0;
     vec3 rockies_cobalt = vec3(0.004, 0.048, 0.34);
     vec3 rockies_horiz = vec3(0.14, 0.34, 0.68);
-    // In scattered convective monsoon storms, keep rich stormy cobalt-indigo sky visible around towering thunderheads!
-    vec3 storm_zenith = mix(vec3(0.025, 0.034, 0.062), vec3(0.006, 0.028, 0.16), conv_sky_t);
-    vec3 storm_horiz = mix(vec3(0.042, 0.052, 0.080), vec3(0.055, 0.095, 0.185), conv_sky_t);
+    // Authentic brooding dark storm backdrop (zero bright cobalt gaps isolating white blotches during thunderstorms!).
+    vec3 storm_zenith = vec3(0.028, 0.036, 0.060);
+    vec3 storm_horiz = vec3(0.045, 0.056, 0.084);
     vec3 overcast_zenith = vec3(0.24, 0.28, 0.34);
     vec3 overcast_horiz = vec3(0.44, 0.48, 0.54);
 
@@ -355,8 +354,8 @@ void sample_cloud_density(
     float cum_env = smoothstep(0.0, 0.12, hf) * (1.0 - smoothstep(0.55, 1.0, hf));
     float stratus_env = smoothstep(0.0, 0.10, hf) * (1.0 - smoothstep(0.58, 1.0, hf));
     float cov = eff_base_cov * mix(cum_env, stratus_env, u_overcast_stratus);
-    float dens_scale = mix(0.0095, 0.0085, u_overcast_stratus);
-    float carve_strength = mix(0.48, 0.24, u_overcast_stratus);
+    float dens_scale = mix(0.0085, 0.0075, u_overcast_stratus);
+    float carve_strength = mix(0.46, 0.24, u_overcast_stratus);
     float use_advect = 1.0;
 
     // 2. Active cold-front deck: high wispy Cirrus -> mid Altostratus -> dense Nimbostratus squall wall.
@@ -383,7 +382,7 @@ void sample_cloud_density(
         float front_cov = max(max(cirrus_cov, alto_cov), squall_cov);
         if (front_cov > cov) {
             cov = front_cov;
-            dens_scale = mix(0.0032, 0.0115, clamp(squall_w + alto_zone * 0.40, 0.0, 1.0));
+            dens_scale = mix(0.0030, 0.0095, clamp(squall_w + alto_zone * 0.40, 0.0, 1.0));
             carve_strength = 0.28;
         }
         storm_darkness = max(storm_darkness, squall_w * 0.78);
@@ -462,8 +461,8 @@ void sample_cloud_density(
         if (cell_cov > cov) {
             cov = cell_cov;
             height_frac = chf;
-            dens_scale = max(dens_scale, mix(0.0150, 0.0120, anvil_t));
-            carve_strength = 0.56;
+            dens_scale = max(dens_scale, mix(0.0095, 0.0078, anvil_t));
+            carve_strength = 0.42;
         }
         // Concentrated darkness at the rain base (chf < 0.35), clearing sharply into sunlit cauliflower towers above!
         storm_darkness = max(storm_darkness, radial * clamp(peak_p / 22.0, 0.55, 1.0) * (1.0 - smoothstep(0.18, 0.56, chf)));
@@ -503,8 +502,8 @@ void sample_cloud_density(
         float detail_mod = mix(high_fbm, 1.0 - high_fbm, clamp(height_frac * 2.4, 0.0, 1.0));
         float erosion_amt = mix(0.52, 0.20, u_overcast_stratus) * (1.0 - clamp(detail_lod * 0.38, 0.0, 0.78));
         eroded = remap_clamped(shaped, detail_mod * erosion_amt, 1.0);
-        // Sharpen outer cauliflower silhouette on fair cumulus & turbulent thunderhead billows.
-        eroded = pow(eroded, mix(0.78, 0.96, u_overcast_stratus));
+        // Smooth outer cauliflower silhouette without harsh step cliffs that cause 2x2 half-res checkerboard edges.
+        eroded = pow(eroded, mix(0.88, 0.98, u_overcast_stratus));
         billow_fold = clamp(low_fbm * 0.60 + high_fbm * 0.55 - 0.08, 0.0, 1.0);
     }
 
@@ -571,8 +570,8 @@ void sky() {
                     COLOR = vec3(0.0);
                     ALPHA = 0.0;
                 } else {
-                    int steps = (dir.y < 0.22) ? 56 : 48;
-                    // Exact integer pixel coordinates for Jimenez IGN (prevents fractional aliasing into diagonal stripes!).
+                    int steps = (dir.y < 0.22) ? 64 : 56;
+                    // Exact integer pixel coordinates for Jimenez IGN (zero diagonal aliasing).
                     vec2 ipix = floor(SCREEN_UV * u_half_res_size);
                     float dither = fract(ign_dither(ipix) + u_frame_jitter);
                     float dither2 = fract(ign_dither(ipix + vec2(17.0, 31.0)) + u_frame_jitter * 0.618034);
@@ -594,9 +593,9 @@ void sky() {
                     vec3 fair_amb_bot = vec3(0.12, 0.19, 0.34);
                     vec3 overcast_amb_top = vec3(0.30, 0.35, 0.43);
                     vec3 overcast_amb_bot = vec3(0.08, 0.10, 0.15);
-                    // High-contrast brooding dark storm base pockets (0.008, 0.011, 0.022) vs sculpted charcoal-slate ridges (0.09, 0.115, 0.165).
-                    vec3 storm_amb_top = vec3(0.09, 0.115, 0.165);
-                    vec3 storm_amb_bot = vec3(0.008, 0.011, 0.022);
+                    // Continuous brooding dark charcoal-slate storm bases (0.03, 0.04, 0.065) to rolling silver-grey folds (0.20, 0.24, 0.30).
+                    vec3 storm_amb_top = vec3(0.20, 0.24, 0.30);
+                    vec3 storm_amb_bot = vec3(0.030, 0.040, 0.065);
                     vec3 amb_top = mix(fair_amb_top, overcast_amb_top, u_overcast_stratus * 0.65);
                     amb_top = mix(amb_top, storm_amb_top, u_storm_dark_t) * u_sky_energy_mult;
                     vec3 amb_bot = mix(fair_amb_bot, overcast_amb_bot, u_overcast_stratus * 0.65);
@@ -607,9 +606,9 @@ void sky() {
                     float weighted_dist = 0.0;
                     float weight_sum = 0.0;
 
-                    // Mild quadratic step distribution: tighter steps near cloud base, smoothly widening toward far horizon.
+                    // Mild quadratic step distribution with gentle 0.22*ds centered jitter (eliminates 2x2 checkerboard edge stippling!).
                     float inv_steps = 1.0 / float(steps);
-                    for (int i = 0; i < 56; i++) {
+                    for (int i = 0; i < 64; i++) {
                         if (i >= steps || trans < 0.015) {
                             break;
                         }
@@ -618,7 +617,7 @@ void sky() {
                         float f0 = mix(u0, u0 * u0, 0.32);
                         float f1 = mix(u1, u1 * u1, 0.32);
                         float ds = (f1 - f0) * span;
-                        float t = t0 + f0 * span + ds * dither;
+                        float t = t0 + f0 * span + ds * (0.39 + 0.22 * dither);
 
                         vec3 pos = u_cam_world_pos + dir * t;
                         float dist_lod = clamp(t / 12000.0, 0.0, 2.2);
@@ -638,22 +637,22 @@ void sky() {
                             float powder = 0.38 + 0.62 * (1.0 - exp(-step_od * 2.2 - sun_od * 1.1));
                             float atten_0 = exp(-sun_od * 0.95);
                             float atten_1 = exp(-sun_od * 0.24) * 0.48;
-                            // Dramatic vertical Colorado thunderhead contrast: menacing dark charcoal rain base (0.08)
-                            // transitioning sharply into blazing sunlit white cauliflower towers & anvils (3.40) above chf >= 0.35!
-                            float tower_sun_t = smoothstep(0.30, 0.64, hf);
-                            float storm_sun_mult = mix(0.08, 3.40, tower_sun_t);
+                            // Continuous brooding storm canopy (0.10 base -> 0.65 rolling upper folds, zero isolated white blotches)
+                            // while fair-weather cumulus & Chinook arch retain crisp 3.50 sunlit white tops!
+                            float tower_sun_t = smoothstep(0.32, 0.68, hf);
+                            float storm_sun_mult = mix(0.10, 0.65, tower_sun_t);
                             vec3 local_sun_rad = base_sun_rad * mix(3.50, storm_sun_mult, u_storm_dark_t);
-                            float local_sdark = sdark * (1.0 - tower_sun_t * 0.92);
+                            float local_sdark = sdark * (1.0 - tower_sun_t * 0.65);
                             vec3 direct_scatter = local_sun_rad * (atten_0 * phase_0 * powder + atten_1 * phase_1)
-                                * (1.0 - local_sdark * 0.88);
+                                * (1.0 - local_sdark * 0.85);
 
-                            // Height- and Worley-billow-graded ambient sky bounce: sunlit upper towers & brooding dark charcoal storm folds!
+                            // Height- and Worley-billow-graded ambient sky bounce: rolling charcoal-slate to silver-grey storm folds!
                             float height_light = smoothstep(0.04, 0.85, hf);
-                            float fold_relief = mix(height_light, clamp(height_light * 0.30 + smoothstep(0.16, 0.84, bfold) * 0.85, 0.0, 1.0), u_storm_dark_t);
-                            vec3 local_amb_top = mix(amb_top, vec3(0.55, 0.66, 0.84) * u_sky_energy_mult, u_storm_dark_t * tower_sun_t * 0.85);
+                            float fold_relief = mix(height_light, clamp(height_light * 0.32 + smoothstep(0.16, 0.84, bfold) * 0.82, 0.0, 1.0), u_storm_dark_t);
+                            vec3 local_amb_top = mix(amb_top, vec3(0.24, 0.28, 0.36) * u_sky_energy_mult, u_storm_dark_t * tower_sun_t * 0.55);
                             vec3 amb = mix(amb_bot, local_amb_top, fold_relief)
-                                * mix(1.0, 0.58, local_sdark * (1.0 - bfold * 0.65))
-                                * (0.38 + 0.62 * exp(-sun_od * 0.38));
+                                * mix(1.0, 0.62, local_sdark * (1.0 - bfold * 0.65))
+                                * (0.40 + 0.60 * exp(-sun_od * 0.38));
                             // Fiery amber/gold alpenglow on low-sun cloud undersides during golden hour!
                             amb += vec3(1.10, 0.44, 0.14) * golden_t * (1.0 - height_light * 0.75) * (0.35 + 0.65 * pow(max(cos_theta, 0.0), 2.0)) * 0.48;
 

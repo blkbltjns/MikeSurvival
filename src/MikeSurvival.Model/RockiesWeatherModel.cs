@@ -403,6 +403,9 @@ public sealed class RockiesWeatherModel
     private Fraction _coldPoolTempDeltaC = Fraction.Zero;
     private Fraction _chinookWeightFrac = Fraction.Zero;
     private LunarState _lunarState;
+    private Fraction _hourScrubOffsetHours = Fraction.Zero;
+    private Fraction _currentDayOfYear = Fraction.One;
+    private HourOfDay _currentHourOfDay = HourOfDay.Hours(0.0);
 
     // Pure Units-strict physical constants for barometric pressure, fronts, convective lifecycles, Chinooks, orographics, and acoustics.
     private static readonly PressureKpa StandardSeaLevelPressureKpa = PressureKpa.Kpa(Fraction.Of(101.325));
@@ -463,7 +466,7 @@ public sealed class RockiesWeatherModel
     public Second SimTimeSeconds => Second.Create(_simTimeSec);
     public int YearNumber { get; private set; }
     public float DayOfYear => (float)_dayOfYear;
-    public HourOfDay HourOfDay => HourOfDay.Hours(_hourOfDay);
+    public HourOfDay HourOfDay => _currentHourOfDay;
     public RockiesSeason Season { get; private set; }
     public RockiesWeatherRegime CurrentRegime { get; private set; }
     public PressureKpa SeaLevelPressureKpa => _seaLevelPressureKpa;
@@ -589,11 +592,36 @@ public sealed class RockiesWeatherModel
         _simTimeSec = 0.0;
         _snowLutIntegratedTimeSec = 0.0;
         _lastTempOffsetC = 0.0;
+        _hourScrubOffsetHours = Fraction.Zero;
         RecomputeCurrentState();
         SeedSnowpackLut();
         SeedRoutedRunoffFromCurrentState();
         SnowpackRevision++;
         ResetRevision++;
+    }
+
+    /// <summary>
+    /// Fast intra-day clock scrub (changes hour of day within the current calendar day without
+    /// re-seeding the annual snowpack LUT or incrementing ResetRevision, so 60 FPS time-of-day
+    /// scrubbing never wipes watershed history).
+    /// </summary>
+    public void SetHourOfDayWithinCurrentDay(HourOfDay targetHourOfDay)
+    {
+        Fraction rawHours = targetHourOfDay.Hours();
+        Fraction wrappedHours = rawHours - (rawHours / Fraction.Of(24.0)).Floor() * Fraction.Of(24.0);
+        if (wrappedHours >= Fraction.Of(24.0) || wrappedHours < Fraction.Zero)
+            wrappedHours = Fraction.Zero;
+
+        WorldTimeSeconds now = WorldTimeSeconds.Seconds(_simTimeSec);
+        Fraction currentAbsDays = WorldTimeToAbsDays(now);
+        Fraction currentDayFloor = currentAbsDays.Floor();
+        Fraction desiredAbsDays = currentDayFloor + wrappedHours / Fraction.Of(24.0);
+
+        Fraction baseAbsDays = Fraction.Of((_startDayOfYear - 1.0) + _startHourOfDay / 24.0)
+            + now.Seconds() / Fraction.Of(SecondsPerDay);
+        _hourScrubOffsetHours = (desiredAbsDays - baseAbsDays) * Fraction.Of(24.0);
+
+        RecomputeCurrentState();
     }
 
     /// <summary>
@@ -1971,7 +1999,7 @@ public sealed class RockiesWeatherModel
     /// <summary>Formats current simulation calendar timestamp, e.g. "Yr 1 May 04 14:30".</summary>
     public string FormatDateTimeLabel()
     {
-        int doyInt = Math.Clamp((int)Math.Floor(_dayOfYear), 1, 365);
+        int doyInt = Math.Clamp(_currentDayOfYear.FloorToInt(), 1, 365);
         int remaining = doyInt;
         int monthIndex = 0;
         while (monthIndex < 11 && remaining > MonthDays[monthIndex])
@@ -1980,7 +2008,7 @@ public sealed class RockiesWeatherModel
             monthIndex++;
         }
 
-        int totalMinutes = Math.Clamp((int)Math.Floor(_hourOfDay * 60.0 + 1e-6), 0, 1439);
+        int totalMinutes = Math.Clamp((_currentHourOfDay.Hours() * Fraction.Of(60.0) + Fraction.Of(1e-6)).FloorToInt(), 0, 1439);
         int hour = totalMinutes / 60;
         int minute = totalMinutes % 60;
 
@@ -2262,13 +2290,15 @@ public sealed class RockiesWeatherModel
     private Fraction WorldTimeToAbsDays(WorldTimeSeconds worldTime)
     {
         Fraction absHours = Fraction.Of((_startDayOfYear - 1.0) * 24.0 + _startHourOfDay)
+            + _hourScrubOffsetHours
             + worldTime.Seconds() / Fraction.Of(SecondsPerHour);
         return absHours / Fraction.Of(24.0);
     }
 
     private WorldTimeSeconds AbsDaysToWorldTime(Fraction absDays)
     {
-        Fraction startAbsDays = Fraction.Of((_startDayOfYear - 1.0) + _startHourOfDay / 24.0);
+        Fraction startAbsDays = Fraction.Of(_startDayOfYear - 1.0)
+            + (Fraction.Of(_startHourOfDay) + _hourScrubOffsetHours) / Fraction.Of(24.0);
         return WorldTimeSeconds.Seconds((absDays - startAbsDays) * Fraction.Of(SecondsPerDay));
     }
 
@@ -3397,18 +3427,14 @@ public sealed class RockiesWeatherModel
             mesoSlopeDhDxFrac: Fraction.Zero, mesoSlopeDhDzFrac: Fraction.Zero,
             computeTendency: true);
 
-        double absHours = (_startDayOfYear - 1.0) * 24.0 + _startHourOfDay + _simTimeSec / SecondsPerHour;
-        double absDays = absHours / 24.0;
-        int yearIdx = (int)Math.Floor(absDays / DaysPerYear);
-        double daysInYear = absDays - yearIdx * DaysPerYear;
-        double doy = 1.0 + daysInYear;
-        if (doy >= 366.0) doy = 1.0;
-        double hour = (daysInYear - Math.Floor(daysInYear)) * 24.0;
-        if (hour >= 24.0 || hour < 0.0) hour = 0.0;
+        int doyInt = Math.Clamp(eval.DayOfYear.FloorToInt(), 1, 365);
+        int secOfDay = Math.Clamp((int)(eval.HourOfDay * Fraction.Of(SecondsPerHour)).RoundToLong(), 0, 86399);
 
         YearNumber = eval.YearNumber;
-        _dayOfYear = doy;
-        _hourOfDay = hour;
+        _currentDayOfYear = eval.DayOfYear;
+        _currentHourOfDay = HourOfDay.Hours(eval.HourOfDay);
+        _dayOfYear = doyInt + secOfDay / SecondsPerDay;
+        _hourOfDay = secOfDay / SecondsPerHour;
         Season = eval.Season;
         CurrentRegime = eval.Regime;
 
