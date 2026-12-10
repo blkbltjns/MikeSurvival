@@ -95,11 +95,11 @@ public class TerrainWorldTests
     }
 
     [Fact]
-    public void ForestStandExpansionPacksDenseNonOverlappingTreesAndRespectsClearingsAndSurfaces()
+    public void EcohydrologyCellWoodlandPacksNonOverlappingTreesRespectingSurfacesAndChannels()
     {
         var field = new TerrainField();
 
-        // Locate a predominantly grass/dirt woodland chunk within a small search window.
+        // Locate a predominantly grass/dirt woodland 64 m cell within a small search window.
         ChunkCoord woodlandCoord = default;
         bool foundWoodland = false;
         for (int cz = -8; cz <= 8 && !foundWoodland; cz++)
@@ -131,54 +131,33 @@ public class TerrainWorldTests
                 }
             }
         }
-        Assert.True(foundWoodland, "Expected a dense woodland chunk near origin.");
+        Assert.True(foundWoodland, "Expected a dense woodland 64 m cell near origin.");
 
-        var state = new ChunkState(woodlandCoord, ChunkDetailLevel.LlmAuthored, "Dense woodland test");
-        var stands = new List<ForestStand>
+        EcoCellFeaturesView eco = field.GetCellFeatures(woodlandCoord.ChunkX, woodlandCoord.ChunkZ);
+        ReadOnlySpan<EcoTree> trees = eco.Trees.Span;
+        Assert.True(trees.Length >= 25, $"Expected >= 25 history-grown woodland trees in 64 m cell, got {trees.Length}.");
+        Assert.True(eco.ConiferLai + eco.AspenLai > LeafAreaIndex.Of(0.5),
+            $"Expected emergent woodland tree LAI > 0.5, got conifer={eco.ConiferLai}, aspen={eco.AspenLai}.");
+
+        for (int i = 0; i < trees.Length; i++)
         {
-            new ForestStand { OffsetXMeters = Meter.Create(18.0), OffsetZMeters = Meter.Create(18.0), RadiusMeters = Meter.Create(18.0), StemsPerHectare = 1200, ConiferFrac = Fraction.Of(0.75), MinHeightMeters = Meter.Create(7.5), MaxHeightMeters = Meter.Create(15.0), DeadnessFrac = Fraction.Of(0.15) },
-            new ForestStand { OffsetXMeters = Meter.Create(46.0), OffsetZMeters = Meter.Create(18.0), RadiusMeters = Meter.Create(18.0), StemsPerHectare = 1200, ConiferFrac = Fraction.Of(0.75), MinHeightMeters = Meter.Create(7.5), MaxHeightMeters = Meter.Create(15.0), DeadnessFrac = Fraction.Of(0.15) },
-            new ForestStand { OffsetXMeters = Meter.Create(18.0), OffsetZMeters = Meter.Create(46.0), RadiusMeters = Meter.Create(18.0), StemsPerHectare = 1200, ConiferFrac = Fraction.Of(0.75), MinHeightMeters = Meter.Create(7.5), MaxHeightMeters = Meter.Create(15.0), DeadnessFrac = Fraction.Of(0.15) },
-            new ForestStand { OffsetXMeters = Meter.Create(46.0), OffsetZMeters = Meter.Create(46.0), RadiusMeters = Meter.Create(18.0), StemsPerHectare = 1200, ConiferFrac = Fraction.Of(0.75), MinHeightMeters = Meter.Create(7.5), MaxHeightMeters = Meter.Create(15.0), DeadnessFrac = Fraction.Of(0.15) },
-        };
-        var clearing = new ForestClearing
-        {
-            OffsetXMeters = Meter.Create(32.0),
-            OffsetZMeters = Meter.Create(32.0),
-            RadiusMeters = Meter.Create(6.5),
-            Summary = "Central windthrow gap",
-        };
-
-        WorldChunkStore.ExpandForestStands(field, state, stands, new[] { clearing });
-
-        int treeCount = state.Features.Count(f => f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree);
-        Assert.True(treeCount > 150, $"Expected > 150 expanded woodland trees, got {treeCount}.");
-
-        (Meter ox0, Meter oz0) = woodlandCoord.OriginMeters();
-        double baseX = ox0.Meters().ToDisplayDouble();
-        double baseZ = oz0.Meters().ToDisplayDouble();
-
-        for (int i = 0; i < state.Features.Count; i++)
-        {
-            WorldFeature a = state.Features[i];
+            EcoTree a = trees[i];
             string surf = field.SurfaceAt(a.XMeters, a.ZMeters);
-            Assert.False(surf is "rock" or "snow" or "road" or "mud" or "sand",
+            Assert.False(surf is "rock" or "snow" or "road",
                 $"Tree placed on disallowed surface '{surf}'.");
+            Assert.True(field.IsClearOfFluvialChannel(a.XMeters, a.ZMeters, Meter.Create(0.5)),
+                $"Tree at ({a.XMeters},{a.ZMeters}) intruded into active fluvial channel.");
 
-            double ax = a.XMeters.Meters().ToDisplayDouble() - baseX;
-            double az = a.ZMeters.Meters().ToDisplayDouble() - baseZ;
-            double clearDist = Math.Sqrt((ax - 32.0) * (ax - 32.0) + (az - 32.0) * (az - 32.0));
-            Assert.True(clearDist >= 6.5 - 1.25,
-                $"Tree placed inside clearing core at dist={clearDist:0.2} m.");
-
-            for (int j = i + 1; j < state.Features.Count; j++)
+            double ax = a.XMeters.Meters().ToDisplayDouble();
+            double az = a.ZMeters.Meters().ToDisplayDouble();
+            for (int j = i + 1; j < trees.Length; j++)
             {
-                WorldFeature b = state.Features[j];
-                double bx = b.XMeters.Meters().ToDisplayDouble() - baseX;
-                double bz = b.ZMeters.Meters().ToDisplayDouble() - baseZ;
+                EcoTree b = trees[j];
+                double bx = b.XMeters.Meters().ToDisplayDouble();
+                double bz = b.ZMeters.Meters().ToDisplayDouble();
                 double distSq = (ax - bx) * (ax - bx) + (az - bz) * (az - bz);
-                Assert.True(distSq >= 2.1 * 2.1 - 1e-6,
-                    $"Trees overlap at distance {Math.Sqrt(distSq):0.2} m.");
+                Assert.True(distSq >= 0.90 * 0.90 - 1e-6,
+                    $"History-grown trees overlap at distance {Math.Sqrt(distSq):0.2} m.");
             }
         }
     }

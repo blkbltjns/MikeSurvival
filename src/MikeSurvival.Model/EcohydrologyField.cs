@@ -127,6 +127,7 @@ public sealed class EcohydrologyField
 
     private readonly ulong _worldSeed;
     private readonly Func<Meter, Meter, EcoSiteCondition> _siteSampler;
+    private readonly Func<Meter, Meter, Meter, bool>? _stemPlacementFilter;
     private readonly WorldTimeSeconds _waterYearStartWorldTime;
     private readonly int _spinupSteps;
     private readonly EcoMetTickSampler _metSampler;
@@ -135,25 +136,34 @@ public sealed class EcohydrologyField
     private readonly object _stampsLock = new();
     private readonly ThreadLocal<EcoSpinupWorkspace> _threadWorkspace = new(() => new EcoSpinupWorkspace());
     private readonly ThreadLocal<List<(int SubX, int SubZ)>> _batchSortScratch = new(() => new List<(int SubX, int SubZ)>(256));
+    private int _globalCellFeatureRevision;
 
     public ulong WorldSeed => _worldSeed;
     public WorldTimeSeconds WaterYearStartWorldTime => _waterYearStartWorldTime;
+    public int GlobalCellFeatureRevision => Volatile.Read(ref _globalCellFeatureRevision);
 
     public EcohydrologyField(
         ulong worldSeed,
         Func<Meter, Meter, EcoSiteCondition> siteSampler,
         WorldTimeSeconds? waterYearStartWorldTime = null,
         int spinupSteps = EcohydrologySpinupEngine.DefaultSpinupSteps,
-        EcoMetTickSampler? metSampler = null)
+        EcoMetTickSampler? metSampler = null,
+        Func<Meter, Meter, Meter, bool>? stemPlacementFilter = null)
     {
         _worldSeed = worldSeed;
         _siteSampler = siteSampler ?? throw new ArgumentNullException(nameof(siteSampler));
+        _stemPlacementFilter = stemPlacementFilter;
         _waterYearStartWorldTime = waterYearStartWorldTime ?? EcohydrologySpinupEngine.DefaultWaterYearStartWorldTime;
         _spinupSteps = spinupSteps > 0
             ? spinupSteps
             : throw new ArgumentOutOfRangeException(nameof(spinupSteps), "spin-up steps must be positive.");
         _metSampler = metSampler ?? EcoClimatePhysics.SampleDeterministicTick;
     }
+
+    public bool HasCell(int subX, int subZ) => _cells.ContainsKey((subX, subZ));
+
+    public bool TryGetCell(int subX, int subZ, out EcohydrologySubCellState? cell)
+        => _cells.TryGetValue((subX, subZ), out cell);
 
     /// <summary>
     /// Creates an <see cref="EcoMetTickSampler"/> adapter backed by <see cref="RockiesWeatherModel.SampleAt(Meter, Meter, Meter, WorldTimeSeconds)"/>
@@ -184,8 +194,12 @@ public sealed class EcohydrologyField
     public EcohydrologySubCellState GetOrSpinUpCell(int subX, int subZ)
     {
         return _cells.GetOrAdd((subX, subZ), key =>
-            EcohydrologySpinupEngine.SpinUpCell(
-                _worldSeed, key.SubX, key.SubZ, _siteSampler, _threadWorkspace.Value, _spinupSteps, _waterYearStartWorldTime));
+        {
+            EcohydrologySubCellState spun = EcohydrologySpinupEngine.SpinUpCell(
+                _worldSeed, key.SubX, key.SubZ, _siteSampler, _threadWorkspace.Value, _spinupSteps, _waterYearStartWorldTime);
+            ApplyStemPlacementFilter(spun);
+            return spun;
+        });
     }
 
     /// <summary>Compacts a distant cell outside the render horizon to its summary struct.</summary>
@@ -216,6 +230,7 @@ public sealed class EcohydrologyField
         WorldTimeSeconds targetTime = cell.LastUpdatedWorldTime;
         EcohydrologySubCellState rebuilt = EcohydrologySpinupEngine.SpinUpCell(
             _worldSeed, subX, subZ, _siteSampler, _threadWorkspace.Value, _spinupSteps, _waterYearStartWorldTime);
+        ApplyStemPlacementFilter(rebuilt);
 
         if (targetTime > _waterYearStartWorldTime)
         {
@@ -351,8 +366,156 @@ public sealed class EcohydrologyField
                     return cmp != 0 ? cmp : a.TreeStableId.CompareTo(b.TreeStableId);
                 });
             }
+            Interlocked.Increment(ref _globalCellFeatureRevision);
         }
         return applied;
+    }
+
+    /// <summary>
+    /// Restores a single materialized cell back to its immutable baseline when the coupled
+    /// <see cref="WatershedHydrologyHistory"/> executes a backward calendar jump.
+    /// </summary>
+    public void ResetCellToBaselineIfPresent(int subX, int subZ)
+    {
+        if (_cells.TryGetValue((subX, subZ), out EcohydrologySubCellState? cell) && !cell.IsCompacted && cell.Baseline is not null)
+        {
+            RestoreToBaseline(cell);
+            Interlocked.Increment(ref _globalCellFeatureRevision);
+        }
+    }
+
+    /// <summary>
+    /// Advances slow ecology (phenology, grass curing, stump decay, weekly cohort growth, gap
+    /// recruitment, and persisted player felling stamps) at a canonical midnight tick using the
+    /// authoritative soil saturation, ground SWE, and dry-crust duration from
+    /// <see cref="WatershedHydrologyHistory"/> — zero double-ET and zero split-brain soil moisture.
+    /// </summary>
+    public void SyncMidnightFromWatershed(
+        int subX,
+        int subZ,
+        WorldTimeSeconds midnightWorldTime,
+        Fraction soilSaturationFrac,
+        Meter groundSweMeters,
+        WorldSeconds daysSinceRain,
+        in WatershedWeatherForcing forcing,
+        int dayOfYear)
+    {
+        if (!_cells.TryGetValue((subX, subZ), out EcohydrologySubCellState? cell) || cell.IsCompacted)
+            return;
+
+        SyncExternalHydrology(cell, soilSaturationFrac, groundSweMeters, daysSinceRain);
+
+        WorldTimeSeconds dayStart = midnightWorldTime - SecondsPerDay;
+        PlayerFellingStamp[] stamps = GetFellingStampsForCell(subX, subZ);
+        int prevRev = cell.CellFeatureRevision;
+        for (int f = 0; f < stamps.Length; f++)
+        {
+            PlayerFellingStamp st = stamps[f];
+            if (st.WorldTime >= dayStart && st.WorldTime <= midnightWorldTime)
+                ApplyPlayerFelling(cell, st);
+        }
+
+        EcoSiteCondition site = cell.CoreSiteCondition;
+        PressureKpa es = EcoClimatePhysics.SatVaporPressure(forcing.AirTempC);
+        PressureKpa vpd = es * (Fraction.One - forcing.RelativeHumidityFrac.Limit01());
+        PressureKpa pressure = EcoClimatePhysics.BarometricPressure(site.ElevationMeters);
+        Meter rainM = forcing.RainRateMps * SecondsPerDay;
+        Meter snowM = forcing.SnowSweRateMps * SecondsPerDay;
+        var dailyMet = new EcoMetTick(
+            dayOfYear: dayOfYear,
+            airTempC: forcing.AirTempC,
+            dailyMinTempC: forcing.AirTempC - Fraction.Of(4.0),
+            solarOpenWPerM2: forcing.SolarIrradianceWPerM2,
+            relativeHumidityFrac: forcing.RelativeHumidityFrac,
+            vpdKpa: vpd,
+            barometricPressureKpa: pressure,
+            openWindSpeedMps: forcing.WindSpeedMps,
+            rainDepthMeters: rainM,
+            snowSweDepthMeters: snowM,
+            durationSeconds: SecondsPerDay);
+
+        EcoWaterEnergyAudit audit = default;
+        long dayIdx = dayStart.ToWorldDays().FloorToLong();
+        StepDailySlowEcology(cell, _worldSeed, dayIdx, in site, in dailyMet, ref audit);
+        cell.LastUpdatedWorldTime = midnightWorldTime;
+        if (cell.CellFeatureRevision != prevRev)
+            Interlocked.Increment(ref _globalCellFeatureRevision);
+    }
+
+    private void ApplyStemPlacementFilter(EcohydrologySubCellState cell)
+    {
+        Func<Meter, Meter, Meter, bool>? filter = _stemPlacementFilter;
+        if (filter is null || cell.IsCompacted)
+            return;
+
+        bool changed = false;
+        Meter treeClearance = Meter.Create(0.5);
+        Meter shrubClearance = Meter.Create(0.5);
+
+        EcoTree[]? trees = cell.Trees;
+        if (trees is not null && trees.Length > 0)
+        {
+            int keep = 0;
+            for (int i = 0; i < trees.Length; i++)
+            {
+                if (filter(trees[i].XMeters, trees[i].ZMeters, treeClearance))
+                    keep++;
+            }
+            if (keep < trees.Length)
+            {
+                EcoTree[] filtered = keep == 0 ? Array.Empty<EcoTree>() : new EcoTree[keep];
+                int w = 0;
+                for (int i = 0; i < trees.Length; i++)
+                {
+                    if (filter(trees[i].XMeters, trees[i].ZMeters, treeClearance))
+                        filtered[w++] = trees[i];
+                }
+                cell.Trees = filtered;
+                changed = true;
+            }
+        }
+
+        EcoShrubPatch[]? shrubs = cell.Shrubs;
+        if (shrubs is not null && shrubs.Length > 0)
+        {
+            int keep = 0;
+            for (int i = 0; i < shrubs.Length; i++)
+            {
+                if (filter(shrubs[i].XMeters, shrubs[i].ZMeters, shrubClearance))
+                    keep++;
+            }
+            if (keep < shrubs.Length)
+            {
+                EcoShrubPatch[] filtered = keep == 0 ? Array.Empty<EcoShrubPatch>() : new EcoShrubPatch[keep];
+                int w = 0;
+                for (int i = 0; i < shrubs.Length; i++)
+                {
+                    if (filter(shrubs[i].XMeters, shrubs[i].ZMeters, shrubClearance))
+                        filtered[w++] = shrubs[i];
+                }
+                cell.Shrubs = filtered;
+                changed = true;
+            }
+        }
+
+        if (changed)
+        {
+            if (cell.Baseline is EcoSpinupBaseline b)
+            {
+                cell.Baseline = new EcoSpinupBaseline(
+                    waterYearStartWorldTime: b.WaterYearStartWorldTime,
+                    regolithDepthMeters: b.RegolithDepthMeters,
+                    initialSoilSaturationFrac: b.InitialSoilSaturationFrac,
+                    coreSiteCondition: b.CoreSiteCondition,
+                    trees: cell.Trees is null ? Array.Empty<EcoTree>() : (EcoTree[])cell.Trees.Clone(),
+                    shrubs: cell.Shrubs is null ? Array.Empty<EcoShrubPatch>() : (EcoShrubPatch[])cell.Shrubs.Clone(),
+                    fallenLogs: b.FallenLogs,
+                    grassLiveBiomass: b.GrassLiveBiomass,
+                    grassCuredBiomass: b.GrassCuredBiomass,
+                    grassCuringFrac: b.GrassCuringFrac);
+            }
+            RecomputeAggregates(cell);
+        }
     }
 
     /// <summary>

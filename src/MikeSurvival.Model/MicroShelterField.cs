@@ -361,52 +361,208 @@ public static class MicroShelterField
         Meter searchRadiusMeters,
         List<MicroObstacle> destination)
     {
-        if (terrain is null) throw new ArgumentNullException(nameof(terrain));
         if (chunks is null) throw new ArgumentNullException(nameof(chunks));
+        CollectObstaclesCore(terrain, chunks, weather, centerXMeters, centerZMeters, searchRadiusMeters, destination, materializeEcoCells: false);
+    }
+
+    /// <summary>
+    /// Collects micro-shelter obstacles directly from <see cref="TerrainField.GetCellFeatures"/>
+    /// (history-grown trees, shrubs, and fallen logs), optional committed fixture chunks, and snowbanks.
+    /// </summary>
+    public static void CollectCellObstacles(
+        TerrainField terrain,
+        RockiesWeatherModel weather,
+        Meter centerXMeters,
+        Meter centerZMeters,
+        Meter searchRadiusMeters,
+        List<MicroObstacle> destination,
+        WorldChunkStore? extraChunks = null)
+        => CollectObstaclesCore(terrain, extraChunks, weather, centerXMeters, centerZMeters, searchRadiusMeters, destination, materializeEcoCells: true);
+
+    private static void CollectObstaclesCore(
+        TerrainField terrain,
+        WorldChunkStore? chunks,
+        RockiesWeatherModel weather,
+        Meter centerXMeters,
+        Meter centerZMeters,
+        Meter searchRadiusMeters,
+        List<MicroObstacle> destination,
+        bool materializeEcoCells)
+    {
+        if (terrain is null) throw new ArgumentNullException(nameof(terrain));
         if (weather is null) throw new ArgumentNullException(nameof(weather));
         if (destination is null) throw new ArgumentNullException(nameof(destination));
 
         destination.Clear();
+        if (searchRadiusMeters <= Meter.Zero)
+            return;
 
         double cx = centerXMeters.Meters().ToDisplayDouble();
         double cz = centerZMeters.Meters().ToDisplayDouble();
         double radius = Math.Max(0.0, searchRadiusMeters.Meters().ToDisplayDouble());
-        if (radius <= 0.0)
-            return;
-
-        double chunkSize = WorldChunkStore.ChunkSizeMeters.Meters().ToDisplayDouble();
-        int minChunkX = (int)Math.Floor((cx - radius - 4.0) / chunkSize);
-        int maxChunkX = (int)Math.Floor((cx + radius + 4.0) / chunkSize);
-        int minChunkZ = (int)Math.Floor((cz - radius - 4.0) / chunkSize);
-        int maxChunkZ = (int)Math.Floor((cz + radius + 4.0) / chunkSize);
-
         double radiusSq = radius * radius;
         double coarseSq = (radius + 6.0) * (radius + 6.0);
 
-        for (int czIdx = minChunkZ; czIdx <= maxChunkZ; czIdx++)
+        Meter pad = searchRadiusMeters + Meter.Create(4.0);
+        int minSubX = WatershedHistoryConstants.WorldToSubCoord(centerXMeters - pad);
+        int maxSubX = WatershedHistoryConstants.WorldToSubCoord(centerXMeters + pad);
+        int minSubZ = WatershedHistoryConstants.WorldToSubCoord(centerZMeters - pad);
+        int maxSubZ = WatershedHistoryConstants.WorldToSubCoord(centerZMeters + pad);
+
+        for (int subZ = minSubZ; subZ <= maxSubZ; subZ++)
         {
-            for (int cxIdx = minChunkX; cxIdx <= maxChunkX; cxIdx++)
+            for (int subX = minSubX; subX <= maxSubX; subX++)
             {
-                if (!chunks.TryGet(new ChunkCoord(cxIdx, czIdx), out ChunkState? chunk) || chunk is null)
-                    continue;
+                ChunkState? chunk = null;
+                bool hasChunk = chunks is not null
+                    && chunks.TryGet(new ChunkCoord(subX, subZ), out chunk)
+                    && chunk is not null;
 
-                List<WorldFeature> features = chunk.Features;
-                for (int i = 0; i < features.Count; i++)
+                if (materializeEcoCells)
                 {
-                    WorldFeature f = features[i];
-                    double fx = f.XMeters.Meters().ToDisplayDouble();
-                    double fz = f.ZMeters.Meters().ToDisplayDouble();
-                    double dx = fx - cx;
-                    double dz = fz - cz;
-                    if (dx * dx + dz * dz > coarseSq)
-                        continue;
-
-                    AppendFeatureObstacles(terrain, f, fx, fz, cx, cz, radiusSq, destination);
+                    EcoCellFeaturesView eco = terrain.GetCellFeatures(subX, subZ);
+                    AppendEcoCellObstacles(terrain, in eco, centerXMeters, centerZMeters, searchRadiusMeters, destination);
+                    if (hasChunk)
+                        AppendChunkFeatures(terrain, chunk!, cx, cz, radiusSq, coarseSq, skipEcoFeatures: true, destination);
+                }
+                else if (hasChunk)
+                {
+                    chunks!.SyncEcoFeaturesIfStale(terrain, chunk!);
+                    AppendChunkFeatures(terrain, chunk!, cx, cz, radiusSq, coarseSq, skipEcoFeatures: false, destination);
+                }
+                else if (terrain.HasEcohydrologyCell(subX, subZ))
+                {
+                    EcoCellFeaturesView eco = terrain.GetCellFeatures(subX, subZ);
+                    AppendEcoCellObstacles(terrain, in eco, centerXMeters, centerZMeters, searchRadiusMeters, destination);
                 }
             }
         }
 
         AppendSnowbankMoundObstacles(terrain, weather, centerXMeters, centerZMeters, cx, cz, radius, destination);
+    }
+
+    private static void AppendChunkFeatures(
+        TerrainField terrain,
+        ChunkState chunk,
+        double cx,
+        double cz,
+        double radiusSq,
+        double coarseSq,
+        bool skipEcoFeatures,
+        List<MicroObstacle> destination)
+    {
+        List<WorldFeature> features = chunk.Features;
+        for (int i = 0; i < features.Count; i++)
+        {
+            WorldFeature f = features[i];
+            if (skipEcoFeatures && f.EcoStableId != 0UL)
+                continue;
+            double fx = f.XMeters.Meters().ToDisplayDouble();
+            double fz = f.ZMeters.Meters().ToDisplayDouble();
+            double dx = fx - cx;
+            double dz = fz - cz;
+            if (dx * dx + dz * dz > coarseSq)
+                continue;
+            AppendFeatureObstacles(terrain, f, fx, fz, cx, cz, radiusSq, destination);
+        }
+    }
+
+    private static void AppendEcoCellObstacles(
+        TerrainField terrain,
+        in EcoCellFeaturesView eco,
+        Meter centerXMeters,
+        Meter centerZMeters,
+        Meter searchRadiusMeters,
+        List<MicroObstacle> destination)
+    {
+        Fraction rSq = searchRadiusMeters.Meters() * searchRadiusMeters.Meters();
+        ReadOnlySpan<EcoTree> trees = eco.Trees.Span;
+        for (int i = 0; i < trees.Length; i++)
+        {
+            ref readonly EcoTree t = ref trees[i];
+            Fraction dx = (t.XMeters - centerXMeters).Meters();
+            Fraction dz = (t.ZMeters - centerZMeters).Meters();
+            if (dx * dx + dz * dz > rSq)
+                continue;
+
+            Meter baseY = terrain.ElevationAt(t.XMeters, t.ZMeters);
+            Meter h = Meter.Max(Meter.Create(0.25), t.HeightMeters);
+            Meter trunkR = WorldChunkStore.EstimateTreeTrunkClearanceRadiusMeters(h);
+            bool isConifer = t.Guild is PlantGuild.SubalpineConifer or PlantGuild.MontanePine;
+            float yawRad = (float)(t.YawByte * (TwoPi / 256.0));
+
+            if (isConifer)
+            {
+                Meter trunkDiam = (trunkR * Fraction.Of(1.4)).LimitTo(Meter.Create(0.25), Meter.Create(0.95));
+                destination.Add(new MicroObstacle(
+                    t.XMeters, t.ZMeters, baseY,
+                    trunkDiam, trunkDiam, h * Fraction.Of(0.85),
+                    yawRad, Fraction.Zero, Fraction.Of(0.16)));
+
+                Fraction deadness = t.DeadnessFrac;
+                Fraction boughPorosity = (Fraction.Of(0.42) + Fraction.Of(0.24) * Fraction.Max(Fraction.Zero, deadness - Fraction.Of(0.50)))
+                    .LimitTo(Fraction.Of(0.42), Fraction.Of(0.66));
+                Meter canopyDiam = (t.CrownRadiusMeters * Fraction.Of(2.0)).LimitTo(Meter.Create(1.8), Meter.Create(5.2));
+                Meter canopyH = (h * Fraction.Of(0.72)).LimitTo(Meter.Create(1.6), Meter.Create(8.0));
+                destination.Add(new MicroObstacle(
+                    t.XMeters, t.ZMeters, baseY + Meter.Create(0.25),
+                    canopyDiam, canopyDiam, canopyH,
+                    yawRad, boughPorosity, Fraction.Of(0.14), isTreeCanopy: true));
+            }
+            else
+            {
+                Meter trunkDiam = (trunkR * Fraction.Of(1.2)).LimitTo(Meter.Create(0.20), Meter.Create(0.70));
+                destination.Add(new MicroObstacle(
+                    t.XMeters, t.ZMeters, baseY,
+                    trunkDiam, trunkDiam, h * Fraction.Of(0.85),
+                    yawRad, Fraction.Zero, Fraction.Of(0.24)));
+
+                Meter crownBaseOffset = Meter.Max(Meter.Create(1.8), h * Fraction.Of(0.36));
+                Meter crownDiam = (t.CrownRadiusMeters * Fraction.Of(2.0)).LimitTo(Meter.Create(1.6), Meter.Create(4.8));
+                Meter crownH = Meter.Max(Meter.Create(1.2), h - crownBaseOffset);
+                destination.Add(new MicroObstacle(
+                    t.XMeters, t.ZMeters, baseY + crownBaseOffset,
+                    crownDiam, crownDiam, crownH,
+                    yawRad, Fraction.Of(0.55), Fraction.Of(0.18), isTreeCanopy: true));
+            }
+        }
+
+        ReadOnlySpan<EcoShrubPatch> shrubs = eco.Shrubs.Span;
+        for (int i = 0; i < shrubs.Length; i++)
+        {
+            ref readonly EcoShrubPatch s = ref shrubs[i];
+            Fraction dx = (s.XMeters - centerXMeters).Meters();
+            Fraction dz = (s.ZMeters - centerZMeters).Meters();
+            if (dx * dx + dz * dz > rSq)
+                continue;
+
+            Meter baseY = terrain.ElevationAt(s.XMeters, s.ZMeters);
+            Meter diam = (s.CrownRadiusMeters * Fraction.Of(2.0)).LimitTo(Meter.Create(1.4), Meter.Create(3.6));
+            Meter obsH = (s.HeightMeters * Fraction.Of(0.75)).LimitTo(Meter.Create(0.55), Meter.Create(1.45));
+            destination.Add(new MicroObstacle(
+                s.XMeters, s.ZMeters, baseY,
+                diam, diam, obsH,
+                0.0f, Fraction.Of(0.45), Fraction.Of(0.16)));
+        }
+
+        ReadOnlySpan<EcoFallenLog> logs = eco.FallenLogs.Span;
+        for (int i = 0; i < logs.Length; i++)
+        {
+            ref readonly EcoFallenLog lg = ref logs[i];
+            Fraction dx = (lg.XMeters - centerXMeters).Meters();
+            Fraction dz = (lg.ZMeters - centerZMeters).Meters();
+            if (dx * dx + dz * dz > rSq)
+                continue;
+
+            Meter baseY = terrain.ElevationAt(lg.XMeters, lg.ZMeters);
+            Meter logDiam = (lg.RadiusMeters * Fraction.Of(2.0)).LimitTo(Meter.Create(0.30), Meter.Create(0.75));
+            Meter logLen = lg.LengthMeters.LimitTo(Meter.Create(2.0), Meter.Create(6.0));
+            float yawRad = (float)lg.FallYawRad.Radians().ToDisplayDouble();
+            destination.Add(new MicroObstacle(
+                lg.XMeters, lg.ZMeters, baseY,
+                logDiam, logLen, logDiam,
+                yawRad, Fraction.Zero, Fraction.Of(0.18)));
+        }
     }
 
     private static void EvaluateObstacleWind(

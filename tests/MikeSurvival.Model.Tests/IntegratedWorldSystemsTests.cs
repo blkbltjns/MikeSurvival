@@ -701,4 +701,207 @@ public class IntegratedWorldSystemsTests
         Assert.Equal(springScaleA, springScaleB, precision: 5);
         Assert.Equal(springSnowA, springSnowB, precision: 4);
     }
+
+    [Fact]
+    public void UnifiedWatershedHistory_LeaveForWeekOfSpringSnowmeltAndReturn_SwellsStreamFillsPondAndWetsSoil()
+    {
+        var field = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
+        (double cx, double cz, _) = FindActiveCreekSite(field);
+        Meter creekX = Meter.Create(cx);
+        Meter creekZ = Meter.Create(cz);
+
+        // Start in early spring (April 10, DOY 100) with deep winter snowpack still frozen on the slopes.
+        var weather = new RockiesWeatherModel(20260412, startDayOfYear: 100.0f, startHourOfDay: 12.0f);
+        field.DynamicWater.AttachWeather(weather);
+        field.DynamicWater.UpdateFocus(creekX, creekZ, Meter.Create(28.0), Meter.Create(64.0));
+
+        // Build a player log dam across the creek so a real BasinStageStorageState impoundment forms off-screen.
+        field.DynamicWater.AddLog(
+            Meter.Create(cx - 2.5), Meter.Create(cz),
+            Meter.Create(cx + 2.5), Meter.Create(cz),
+            Meter.Create(0.60), Fraction.Zero);
+
+        field.AdvanceWatershedAndEcohydrologyTo(creekX, creekZ, WorldTimeSeconds.Epoch);
+        int creekSubX = WatershedHistoryConstants.WorldToSubCoord(creekX);
+        int creekSubZ = WatershedHistoryConstants.WorldToSubCoord(creekZ);
+        SubCellHydrologySnapshot earlySpringSnap = field.WatershedHistory.SampleSubCell(creekSubX, creekSubZ);
+        double earlyFlowScale = field.SampleWatershedFlowScaleFrac(creekX, creekZ).ToDisplayDouble();
+        double earlyPondStageM = field.SampleWatershedPondStageMeters(creekX, creekZ).Meters().ToDisplayDouble();
+
+        // Pick a non-pond hillslope sub-cell in the same watershed partition to measure soil wetting (pond beds stay at 1.0).
+        var creekSubCoord = new SubCellCoord(creekSubX, creekSubZ);
+        MacroCellHydrologyState creekMacro = field.WatershedHistory.GetCell(creekSubCoord.MacroCell.CellX, creekSubCoord.MacroCell.CellZ);
+        int creekPartId = creekMacro.SubToPartitionId[creekSubCoord.LocalSubIndex];
+        Meter slopeX = creekX;
+        Meter slopeZ = creekZ;
+        double earlySat = field.SampleSoilSaturationFrac(creekX, creekZ).ToDisplayDouble();
+        for (int lz = 0; lz < MacroCellHydrologyState.SubAxis; lz++)
+        {
+            for (int lx = 0; lx < MacroCellHydrologyState.SubAxis; lx++)
+            {
+                int idx = lz * MacroCellHydrologyState.SubAxis + lx;
+                if (creekMacro.SubToPartitionId[idx] != creekPartId || creekMacro.IsPondSubCell[idx])
+                    continue;
+                double s = creekMacro.SampleSoilSaturationFracByLocalIdx(idx).ToDisplayDouble();
+                if (s > 0.05 && s < 0.90)
+                {
+                    slopeX = WatershedHistoryConstants.SubToWorldCenterMeters(creekMacro.Sub0WorldX + lx);
+                    slopeZ = WatershedHistoryConstants.SubToWorldCenterMeters(creekMacro.Sub0WorldZ + lz);
+                    earlySat = s;
+                    break;
+                }
+            }
+            if (earlySat < 0.90)
+                break;
+        }
+        int revBefore = field.WaterStageRevision;
+
+        // Player travels > 2 km away while a warm week of spring snowmelt melts the upstream snowpack.
+        Meter awayX = Meter.Create(cx + 2048.0);
+        Meter awayZ = Meter.Create(cz + 2048.0);
+        field.DynamicWater.UpdateFocus(awayX, awayZ, Meter.Create(28.0), Meter.Create(64.0));
+        weather.Override = RockiesWeatherOverride.ClearWarm;
+        weather.Advance(Second.Create(7.0 * 86400.0), TempC.C(6.0));
+        WorldTimeSeconds afterWeek = WorldTimeSeconds.Seconds(weather.SimTimeSeconds.Seconds());
+        field.AdvanceWatershedAndEcohydrologyTo(awayX, awayZ, afterWeek);
+
+        // Player returns to the creek 7 days later: upstream watershed catches up in lockstep.
+        field.DynamicWater.UpdateFocus(creekX, creekZ, Meter.Create(28.0), Meter.Create(64.0));
+        field.AdvanceWatershedAndEcohydrologyTo(creekX, creekZ, afterWeek);
+        field.DynamicWater.Step(Second.Create(0.05));
+
+        SubCellHydrologySnapshot postMeltSnap = field.WatershedHistory.SampleSubCell(creekSubX, creekSubZ);
+        double postFlowScale = field.SampleWatershedFlowScaleFrac(creekX, creekZ).ToDisplayDouble();
+        double postPondStageM = field.SampleWatershedPondStageMeters(creekX, creekZ).Meters().ToDisplayDouble();
+        double postSat = field.SampleSoilSaturationFrac(slopeX, slopeZ).ToDisplayDouble();
+        int revAfter = field.WaterStageRevision;
+
+        Assert.True(postMeltSnap.ReachDischargeM3PerSec > earlySpringSnap.ReachDischargeM3PerSec,
+            $"Expected stream discharge to swell after 7 days of spring melt ({earlySpringSnap.ReachDischargeM3PerSec} -> {postMeltSnap.ReachDischargeM3PerSec}).");
+        Assert.True(postFlowScale > earlyFlowScale,
+            $"Expected live watershed flow scale to rise after melt ({earlyFlowScale:0.000} -> {postFlowScale:0.000}).");
+        Assert.True(postPondStageM > earlyPondStageM + 0.02,
+            $"Expected off-screen dammed pond stage to rise after 7 days of melt ({earlyPondStageM:0.000} m -> {postPondStageM:0.000} m).");
+        Assert.True(postSat > earlySat,
+            $"Expected live hillslope soil saturation to rise under spring snowmelt ({earlySat:0.000} -> {postSat:0.000}).");
+        Assert.True(revAfter > revBefore,
+            $"Expected WaterStageRevision to increment across melt ({revBefore} -> {revAfter}).");
+    }
+
+    [Fact]
+    public void UnifiedEcohydrology_CellOwnedHistoryForest_RespondsToAspectHydrologyAndPlayerFelling()
+    {
+        var field = new TerrainField(20260412);
+        var world = new TerrainWorld(field, new BodyState(), new TerrainWorldState(),
+            new WorldClock(HourOfDay.Hours(11.0)), WorldSeconds.Seconds(0.25))
+        {
+            UseDynamicWeather = true,
+        };
+
+        // Locate a genuinely dense forested 64 m cell and an exposed high-alpine ridge cell.
+        int forestSubX = 0, forestSubZ = 0;
+        EcoCellFeaturesView forestView = default;
+        bool foundForest = false;
+        int alpineSubX = 0, alpineSubZ = 0;
+        bool foundAlpine = false;
+
+        for (int sz = -8; sz <= 8 && (!foundForest || !foundAlpine); sz++)
+        {
+            for (int sx = -8; sx <= 8 && (!foundForest || !foundAlpine); sx++)
+            {
+                Meter cx = WatershedHistoryConstants.SubToWorldCenterMeters(sx);
+                Meter cz = WatershedHistoryConstants.SubToWorldCenterMeters(sz);
+                Meter localElev = field.RawElevationAt(cx, cz);
+                Meter asl = field.Geology.SampleEffectiveAslMeters(localElev);
+
+                if (!foundAlpine && asl >= Meter.Create(3550.0))
+                {
+                    alpineSubX = sx;
+                    alpineSubZ = sz;
+                    foundAlpine = true;
+                }
+
+                if (!foundForest && localElev >= Meter.Create(15.0) && localElev <= Meter.Create(105.0))
+                {
+                    EcoCellFeaturesView cand = field.GetCellFeatures(sx, sz);
+                    int liveCount = 0;
+                    ReadOnlySpan<EcoTree> candTrees = cand.Trees.Span;
+                    for (int i = 0; i < candTrees.Length; i++)
+                    {
+                        if (!candTrees[i].IsDead)
+                            liveCount++;
+                    }
+                    if (liveCount >= 30 && cand.ConiferLai > LeafAreaIndex.Of(1.2))
+                    {
+                        forestSubX = sx;
+                        forestSubZ = sz;
+                        forestView = cand;
+                        foundForest = true;
+                    }
+                }
+            }
+        }
+
+        Assert.True(foundForest, "Expected a dense history-grown forested 64 m cell near origin.");
+        Assert.True(foundAlpine, "Expected a high-alpine cell (> 3,550 m ASL) near origin.");
+
+        EcoCellFeaturesView alpineView = field.GetCellFeatures(alpineSubX, alpineSubZ);
+        Assert.True(forestView.ConiferLai > alpineView.ConiferLai,
+            $"Expected forested cell ConiferLai ({forestView.ConiferLai}) > exposed alpine ridge ({alpineView.ConiferLai}).");
+
+        // Every history-grown tree in the forested cell must clear active fluvial channels.
+        EcoTree[] initialTrees = forestView.Trees.ToArray();
+        Assert.NotEmpty(initialTrees);
+        foreach (EcoTree t in initialTrees)
+        {
+            Assert.True(field.IsClearOfFluvialChannel(t.XMeters, t.ZMeters, Meter.Create(0.5)),
+                $"History-grown tree {t.StableId:x} intruded into fluvial channel at ({t.XMeters},{t.ZMeters}).");
+        }
+
+        // Pick a live tree with dense surrounding canopy to verify shade, MicroShelterField obstacles, and player felling.
+        EcoTree targetTree = initialTrees.First(t => !t.IsDead);
+        Meter probeX = targetTree.XMeters;
+        Meter probeZ = targetTree.ZMeters;
+
+        var obstacles = new List<MicroObstacle>(64);
+        MicroShelterField.CollectCellObstacles(field, world.Weather, probeX, probeZ, Meter.Create(16.0), obstacles);
+        Assert.True(obstacles.Any(o => o.IsTreeCanopy),
+            "Expected MicroShelterField.CollectCellObstacles to project live history-grown EcoTree canopies.");
+
+        Fraction shadeBefore = world.EstimateLocalCanopyShadeFracAt(probeX, probeZ);
+        Assert.True(shadeBefore > Fraction.Of(0.25),
+            $"Expected significant canopy shade beneath live history-grown tree, got {shadeBefore}.");
+
+        // Fell all live trees within 7 m of probe point and verify revision, stump/log creation, and shade reduction.
+        int revBefore = field.CellFeatureRevision;
+        int felledCount = 0;
+        foreach (EcoTree t in initialTrees)
+        {
+            if (t.IsDead) continue;
+            double dx = (t.XMeters - probeX).Meters().ToDisplayDouble();
+            double dz = (t.ZMeters - probeZ).Meters().ToDisplayDouble();
+            if (dx * dx + dz * dz <= 7.0 * 7.0)
+            {
+                bool ok = field.ApplyPlayerTreeFelling(
+                    forestSubX,
+                    forestSubZ,
+                    new PlayerFellingStamp(WorldTimeSeconds.Epoch, t.StableId, AngleRad.Radians(Fraction.Of(0.5))));
+                if (ok) felledCount++;
+            }
+        }
+
+        Assert.True(felledCount >= 1, "Expected at least one live tree felled near probe point.");
+        Assert.True(field.CellFeatureRevision >= revBefore + felledCount,
+            $"Expected CellFeatureRevision to increment by >= {felledCount} ({revBefore} -> {field.CellFeatureRevision}).");
+
+        EcoCellFeaturesView afterView = field.GetCellFeatures(forestSubX, forestSubZ);
+        Assert.True(afterView.Stumps.Length >= felledCount,
+            $"Expected >= {felledCount} EcoStump records after felling, got {afterView.Stumps.Length}.");
+        Assert.True(afterView.FallenLogs.Length >= forestView.FallenLogs.Length + felledCount,
+            "Expected player-felled trees to materialize into EcoFallenLog records.");
+
+        Fraction shadeAfter = world.EstimateLocalCanopyShadeFracAt(probeX, probeZ);
+        Assert.True(shadeAfter < shadeBefore,
+            $"Expected local canopy shade to drop after player felling ({shadeBefore} -> {shadeAfter}).");
+    }
 }

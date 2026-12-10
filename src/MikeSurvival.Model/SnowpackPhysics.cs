@@ -255,6 +255,38 @@ public static class SnowpackPhysics
 
     /// <summary>
     /// Computes mass-conserving conifer canopy snow interception deficit and drip-line unloading berm gain
+    /// directly from a history-grown <see cref="EcoTree"/> (zero bare double conversion).
+    /// Non-evergreen deciduous trees (<see cref="PlantGuild.QuakingAspen"/>) and dead snags return zero.
+    /// </summary>
+    public static void ComputeEcoTreeCanopySnowFactors(
+        in EcoTree tree,
+        Meter distFromTrunkMeters,
+        out Fraction interceptionDeficitFrac,
+        out Fraction dripBermGainFrac)
+    {
+        if (tree.IsDead || tree.Guild is not (PlantGuild.SubalpineConifer or PlantGuild.MontanePine)
+            || tree.HeightMeters <= MinObstacleDimensionMeters)
+        {
+            interceptionDeficitFrac = Fraction.Zero;
+            dripBermGainFrac = Fraction.Zero;
+            return;
+        }
+
+        Meter nominalCrown = tree.HeightMeters * Fraction.Of(0.21);
+        Fraction crownScale = nominalCrown > MinObstacleDimensionMeters
+            ? (tree.CrownRadiusMeters / nominalCrown).LimitTo(Fraction.Of(0.35), Fraction.Of(1.65))
+            : Fraction.One;
+        ComputeConiferCanopySnowFactors(
+            tree.HeightMeters,
+            crownScale,
+            tree.DeadnessFrac,
+            distFromTrunkMeters,
+            out interceptionDeficitFrac,
+            out dripBermGainFrac);
+    }
+
+    /// <summary>
+    /// Computes mass-conserving conifer canopy snow interception deficit and drip-line unloading berm gain
     /// (Hedstrom &amp; Pomeroy 1998; Pomeroy et al. 1998; Molotch et al. 2007; Sturm 1992; Musselman et al. 2008).
     /// Dead snags (<paramref name="deadnessFrac"/> = 1) have zero winter foliage LAI and return zero deficit and zero berm.
     /// </summary>

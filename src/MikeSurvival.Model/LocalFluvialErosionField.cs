@@ -200,6 +200,7 @@ public sealed class LocalFluvialErosionField
     private static readonly Meter M0_25 = Meter.Create(0.25);
     private static readonly Meter M0_30 = Meter.Create(0.30);
     private static readonly Meter M0_35 = Meter.Create(0.35);
+    private static readonly Meter M0_50 = Meter.Create(0.50);
     private static readonly Meter M0_55 = Meter.Create(0.55);
     private static readonly Meter M0_75 = Meter.Create(0.75);
     private static readonly Meter M0_85 = Meter.Create(0.85);
@@ -210,6 +211,7 @@ public sealed class LocalFluvialErosionField
     private static readonly Meter M4_0 = Meter.Create(4.0);
     private static readonly Meter M6_0 = Meter.Create(6.0);
     private static readonly Meter M8_0 = Meter.Create(8.0);
+    private static readonly Meter M9_5 = Meter.Create(9.5);
     private static readonly Meter M10_0 = Meter.Create(10.0);
     private static readonly Meter M16_0 = Meter.Create(16.0);
     private static readonly Meter M24_0 = Meter.Create(24.0);
@@ -3800,6 +3802,11 @@ public sealed class LocalFluvialErosionField
                         Meter.Min(M8_0 + M1_5, Meter.Max(M8_0, ntHalfW + M6_0)),
                         dThalweg)
                     : Fraction.Zero;
+                if (nt >= 0 && qEff[nt] >= CreekBaseQM3PerSec && rawCarve[c] >= M0_50 && dThalweg < M9_5 && zs <= thalwegWaterY[nt] + M0_55)
+                {
+                    Fraction benchMask = Fraction.One - ModelMath.SmoothStep(M8_0, M9_5, dThalweg);
+                    corridorMask = Fraction.Max(corridorMask, benchMask);
+                }
                 if (cellWet > Fraction.Of(0.05)) corridorMask = Fraction.Max(corridorMask, Fraction.One);
                 outCarve[c] = rawCarve[c] * corridorMask;
 

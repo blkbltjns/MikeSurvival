@@ -50,6 +50,9 @@ public sealed class MacroCellHydrologyState
     private static readonly Fraction TinyCumInfilMeters = Fraction.Of(1e-9);
     private static readonly Fraction TinyRainRateMps = Fraction.Of(1e-9);
     private static readonly Fraction TinyTimeTolSec = Fraction.Of(1e-6);
+    private static readonly Fraction RainResetDepthMetersFrac = Fraction.Of(0.001);
+    private static readonly Fraction StageDischargeDeltaThresholdM3s = Fraction.Of(0.002);
+    private static readonly WorldSeconds MaxDryCrustDuration = WorldSeconds.Seconds(60.0 * 86400.0);
 
     internal sealed class PartitionExitSlot
     {
@@ -119,6 +122,7 @@ public sealed class MacroCellHydrologyState
     public Meter[] SoilWaterMeters { get; } = new Meter[SubCount];
     public Meter[] CumulativeInfiltrationMeters { get; } = new Meter[SubCount];
     public Meter[] GroundwaterMeters { get; } = new Meter[SubCount];
+    public WorldSeconds[] DaysSinceRain { get; } = new WorldSeconds[SubCount];
 
     // Reaches, ponds, and partition-level structures.
     public ChannelReachState[] Reaches { get; set; } = Array.Empty<ChannelReachState>();
@@ -150,6 +154,7 @@ public sealed class MacroCellHydrologyState
     private VolumeM3[] _reachLateralVol = Array.Empty<VolumeM3>();
     private DischargeM3PerSec[] _reachOutMean = Array.Empty<DischargeM3PerSec>();
     private SedimentFluxM3PerSec[] _reachOutMeanQs = Array.Empty<SedimentFluxM3PerSec>();
+    private int[] _reachImpoundmentPondIdx = Array.Empty<int>();
     private VolumeM3[] _pondLocalRunoffVol = Array.Empty<VolumeM3>();
     private VolumeM3[] _pondLocalGwVol = Array.Empty<VolumeM3>();
     private DischargeM3PerSec[] _pondUpstreamInflow = Array.Empty<DischargeM3PerSec>();
@@ -330,6 +335,9 @@ public sealed class MacroCellHydrologyState
         _reachLateralVol = new VolumeM3[Reaches.Length];
         _reachOutMean = new DischargeM3PerSec[Reaches.Length];
         _reachOutMeanQs = new SedimentFluxM3PerSec[Reaches.Length];
+        _reachImpoundmentPondIdx = new int[Reaches.Length];
+        for (int r = 0; r < Reaches.Length; r++)
+            _reachImpoundmentPondIdx[r] = -1;
         _pondLocalRunoffVol = new VolumeM3[Ponds.Length];
         _pondLocalGwVol = new VolumeM3[Ponds.Length];
         _pondUpstreamInflow = new DischargeM3PerSec[Ponds.Length];
@@ -444,16 +452,20 @@ public sealed class MacroCellHydrologyState
 
         DischargeM3PerSec reachQ = (rId >= 0 && rId < Reaches.Length)
             ? Reaches[rId].LastStepMeanQ
-            : DischargeM3PerSec.Zero;
+            : GetPartitionPrimaryExitDischarge(partId);
 
         Meter pondStage = Meter.Zero;
         Meter pondIce = Meter.Zero;
         VolumeM3 pondVol = VolumeM3.Zero;
+        if (pondIdx < 0 && _isPrecomputed && (uint)partId < (uint)PartitionCount && _partitionPondIndices[partId].Length > 0)
+            pondIdx = _partitionPondIndices[partId][0];
         if (pondIdx >= 0 && pondIdx < Ponds.Length)
         {
             pondStage = Ponds[pondIdx].StageMeters;
             pondIce = Ponds[pondIdx].IceThicknessMeters;
             pondVol = Ponds[pondIdx].Volume;
+            if (Ponds[pondIdx].LastSpillQ > reachQ)
+                reachQ = Ponds[pondIdx].LastSpillQ;
         }
 
         return new SubCellHydrologySnapshot(
@@ -573,6 +585,138 @@ public sealed class MacroCellHydrologyState
         return sum;
     }
 
+    public int GetPartitionSubCellCount(int partitionId)
+    {
+        EnsurePrecomputed();
+        return _partitionTopoSubCells[partitionId].Length;
+    }
+
+    internal int[] GetPartitionSubCellIndices(int partitionId)
+    {
+        EnsurePrecomputed();
+        return _partitionTopoSubCells[partitionId];
+    }
+
+    public Meter GetPartitionPrimaryPondStageMeters(int partitionId)
+    {
+        EnsurePrecomputed();
+        int[] ponds = _partitionPondIndices[partitionId];
+        if (ponds.Length == 0)
+            return Meter.Zero;
+        return Ponds[ponds[0]].StageMeters;
+    }
+
+    public bool TryGetSubCellPondSpillQ(int localSubIdx, out DischargeM3PerSec spillQ)
+    {
+        EnsurePrecomputed();
+        if ((uint)localSubIdx >= SubCount)
+        {
+            spillQ = DischargeM3PerSec.Zero;
+            return false;
+        }
+        int pondIdx = SubToPondIndex[localSubIdx];
+        if (pondIdx < 0)
+        {
+            int[] partPonds = _partitionPondIndices[SubToPartitionId[localSubIdx]];
+            if (partPonds.Length > 0)
+                pondIdx = partPonds[0];
+        }
+        if (pondIdx >= 0 && pondIdx < Ponds.Length)
+        {
+            spillQ = Ponds[pondIdx].LastSpillQ;
+            return true;
+        }
+        spillQ = DischargeM3PerSec.Zero;
+        return false;
+    }
+
+    /// <summary>
+    /// Applies a player log/boulder dam sill height or trench cut delta to the partition owning
+    /// <paramref name="localSubIdx"/>, dynamically attaching an inline player-impoundment
+    /// <see cref="BasinStageStorageState"/> when damming a free-flowing stream reach so water backs
+    /// up genuinely off-screen while the player is kilometers away.
+    /// </summary>
+    public bool ApplyPlayerHydraulicEdit(int localSubIdx, Meter sillDeltaMeters, AreaM2 damGapAreaM2)
+    {
+        EnsurePrecomputed();
+        if ((uint)localSubIdx >= SubCount)
+            return false;
+
+        int partitionId = SubToPartitionId[localSubIdx];
+        int pondIdx = SubToPondIndex[localSubIdx];
+        if (pondIdx < 0)
+        {
+            int[] partPonds = _partitionPondIndices[partitionId];
+            if (partPonds.Length > 0)
+                pondIdx = partPonds[0];
+        }
+
+        if (pondIdx < 0)
+        {
+            if (sillDeltaMeters <= Meter.Zero)
+                return false;
+
+            int rId = SubToReachId[localSubIdx];
+            int exitSub = (rId >= 0 && rId < Reaches.Length && Reaches[rId].ExitSubCellLocalIdx >= 0)
+                ? Reaches[rId].ExitSubCellLocalIdx
+                : localSubIdx;
+            Meter bed = BedElevMeters[localSubIdx];
+            Meter baseSill = bed + Meter.Create(0.05);
+            var impoundment = new BasinStageStorageState(
+                partitionId: partitionId,
+                bedElevMeters: bed,
+                baseSillElevMeters: baseSill,
+                sillWidthMeters: Meter.Create(4.0),
+                baseAreaM2: AreaM2.SquareMeters(384.0),
+                rimAreaM2: AreaM2.SquareMeters(1536.0),
+                elevationAslMeters: ElevationAslMeters[localSubIdx],
+                spillTargetReachId: -1,
+                exitSubCellLocalIdx: exitSub,
+                initialVolume: VolumeM3.Zero);
+            impoundment.PlayerSillDeltaMeters = sillDeltaMeters;
+            impoundment.DamGapAreaM2 = AreaM2.Max(AreaM2.Zero, damGapAreaM2);
+
+            int newIdx = Ponds.Length;
+            var nextPonds = new BasinStageStorageState[newIdx + 1];
+            Array.Copy(Ponds, nextPonds, newIdx);
+            nextPonds[newIdx] = impoundment;
+            Ponds = nextPonds;
+
+            Array.Resize(ref _pondLocalRunoffVol, newIdx + 1);
+            Array.Resize(ref _pondLocalGwVol, newIdx + 1);
+            Array.Resize(ref _pondUpstreamInflow, newIdx + 1);
+            Array.Resize(ref _pondSampleWorldX, newIdx + 1);
+            Array.Resize(ref _pondSampleWorldZ, newIdx + 1);
+            _pondSampleWorldX[newIdx] = WatershedHistoryConstants.SubToWorldCenterMeters(Sub0WorldX + (localSubIdx % SubAxis));
+            _pondSampleWorldZ[newIdx] = WatershedHistoryConstants.SubToWorldCenterMeters(Sub0WorldZ + (localSubIdx / SubAxis));
+
+            int[] oldPartPonds = _partitionPondIndices[partitionId];
+            int[] nextPartPonds = new int[oldPartPonds.Length + 1];
+            Array.Copy(oldPartPonds, nextPartPonds, oldPartPonds.Length);
+            nextPartPonds[oldPartPonds.Length] = newIdx;
+            _partitionPondIndices[partitionId] = nextPartPonds;
+
+            SubToPondIndex[localSubIdx] = newIdx;
+            if (rId >= 0 && rId < _reachImpoundmentPondIdx.Length)
+                _reachImpoundmentPondIdx[rId] = newIdx;
+
+            WaterStageRevision++;
+            return true;
+        }
+
+        BasinStageStorageState pond = Ponds[pondIdx];
+        Meter minDelta = -(pond.BaseSillElevMeters - pond.BedElevMeters);
+        Meter nextSillDelta = Meter.Max(minDelta, pond.PlayerSillDeltaMeters + sillDeltaMeters);
+        AreaM2 nextGap = AreaM2.Max(AreaM2.Zero, pond.DamGapAreaM2 + damGapAreaM2);
+        if (nextSillDelta == pond.PlayerSillDeltaMeters && nextGap == pond.DamGapAreaM2)
+            return false;
+
+        pond.PlayerSillDeltaMeters = nextSillDelta;
+        pond.DamGapAreaM2 = nextGap;
+        WaterStageRevision++;
+        return true;
+    }
+
     public DischargeM3PerSec GetPartitionPrimaryExitDischarge(int partitionId)
     {
         EnsurePrecomputed();
@@ -592,6 +736,11 @@ public sealed class MacroCellHydrologyState
     {
         EnsurePrecomputed();
         var list = _partitionIncomingLinks[link.TargetPartitionId];
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (CompareLinksCanonically(list[i], link) == 0)
+                return;
+        }
         list.Add(link);
         list.Sort(CompareLinksCanonically);
     }
@@ -600,6 +749,11 @@ public sealed class MacroCellHydrologyState
     {
         EnsurePrecomputed();
         var list = _partitionOutgoingLinks[link.SourcePartitionId];
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (CompareLinksCanonically(list[i], link) == 0)
+                return;
+        }
         list.Add(link);
         list.Sort(CompareLinksCanonically);
     }
@@ -713,6 +867,7 @@ public sealed class MacroCellHydrologyState
             CanopyWaterMeters[s] = Meter.Zero;
             SnowSweMeters[s] = Meter.Zero;
             CumulativeInfiltrationMeters[s] = Meter.Zero;
+            DaysSinceRain[s] = WorldSeconds.Zero;
 
             if (IsPondSubCell[s])
             {
@@ -944,6 +1099,10 @@ public sealed class MacroCellHydrologyState
             Fraction rainFallM = w.RainRateMps.Mps() * dtSec;
             Fraction snowFallM = w.SnowSweRateMps.Mps() * dtSec;
             accPrecipDepthM = accPrecipDepthM + rainFallM + snowFallM;
+
+            DaysSinceRain[s] = rainFallM >= RainResetDepthMetersFrac
+                ? WorldSeconds.Zero
+                : WorldSeconds.Min(MaxDryCrustDuration, DaysSinceRain[s] + dt);
 
             Fraction cwM = CanopyWaterMeters[s].Meters();
             Fraction sweM = SnowSweMeters[s].Meters();
@@ -1240,12 +1399,19 @@ public sealed class MacroCellHydrologyState
             IsSubCellInitialized[s] = true;
         }
 
-        // 3. Route reaches draining into ponds first.
+        bool stageChanged = false;
+
+        // 3. Route reaches draining into ponds (natural or player-impounded) first.
         for (int i = 0; i < reaches.Length; i++)
         {
             int r = reaches[i];
-            if (Reaches[r].DrainsToPond)
+            if (Reaches[r].DrainsToPond || _reachImpoundmentPondIdx[r] >= 0)
+            {
+                DischargeM3PerSec prevQ = Reaches[r].LastStepMeanQ;
                 StepSingleReach(partitionId, r, dt, isDailyTick);
+                if ((Reaches[r].LastStepMeanQ.CubicMetersPerSec() - prevQ.CubicMetersPerSec()).Abs() > StageDischargeDeltaThresholdM3s)
+                    stageChanged = true;
+            }
         }
 
         // 4. Step ponds in this partition via analytical-Newton V(h) + Ashton/Bilello ice & snow-on-ice.
@@ -1253,7 +1419,6 @@ public sealed class MacroCellHydrologyState
         VolumeM3 stepPondEvapVol = VolumeM3.Zero;
         VolumeM3 stepPondSnowSublimVol = VolumeM3.Zero;
         VolumeM3 stepPondSeepVol = VolumeM3.Zero;
-        bool stageChanged = false;
 
         for (int i = 0; i < ponds.Length; i++)
         {
@@ -1269,7 +1434,8 @@ public sealed class MacroCellHydrologyState
             for (int ri = 0; ri < reaches.Length; ri++)
             {
                 int r = reaches[ri];
-                if (Reaches[r].DrainsToPond && Reaches[r].PondIndex == pi)
+                int targetPond = Reaches[r].DrainsToPond ? Reaches[r].PondIndex : _reachImpoundmentPondIdx[r];
+                if (targetPond == pi)
                     qInPond += _reachOutMean[r];
             }
             DischargeM3PerSec qGwPond = _pondLocalGwVol[pi] / dt;
@@ -1302,14 +1468,21 @@ public sealed class MacroCellHydrologyState
         for (int i = 0; i < reaches.Length; i++)
         {
             int r = reaches[i];
-            if (!Reaches[r].DrainsToPond)
+            if (!Reaches[r].DrainsToPond && _reachImpoundmentPondIdx[r] < 0)
+            {
+                DischargeM3PerSec prevQ = Reaches[r].LastStepMeanQ;
                 StepSingleReach(partitionId, r, dt, isDailyTick);
+                if ((Reaches[r].LastStepMeanQ.CubicMetersPerSec() - prevQ.CubicMetersPerSec()).Abs() > StageDischargeDeltaThresholdM3s)
+                    stageChanged = true;
+            }
         }
 
         // 6. Accumulate reach exit fluxes and publish EVERY exit slot of this partition EXACTLY ONCE.
         for (int i = 0; i < reaches.Length; i++)
         {
             int r = reaches[i];
+            if (_reachImpoundmentPondIdx[r] >= 0)
+                continue;
             int exitSub = Reaches[r].ExitSubCellLocalIdx;
             if (exitSub < 0) continue;
 

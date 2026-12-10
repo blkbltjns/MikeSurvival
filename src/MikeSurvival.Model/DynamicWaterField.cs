@@ -126,6 +126,8 @@ public sealed class DynamicWaterField
     private double _seasonalFlowScale = 1.0;
     private bool _hasExplicitSeasonalFlowScale;
     private int _lastWeatherResetRevision = -1;
+    private long _lastWatershedSyncHourSlot = long.MinValue;
+    private int _lastObservedWatershedStageRevision = -1;
     private double _simTimeSeconds;
     private double _lastStepMs;
     private int _lastSubsteps;
@@ -276,14 +278,16 @@ public sealed class DynamicWaterField
         set => _slowPhysicsIntervalSec = float.IsFinite(value) ? Math.Max(0.0f, value) : 0.0f;
     }
 
-    /// <summary>Attaches a live RockiesWeatherModel and seeds seasonal snowpack on existing allocated blocks.</summary>
+    /// <summary>Attaches a live RockiesWeatherModel and couples flow/moisture/snowpack to <see cref="WatershedHydrologyHistory"/>.</summary>
     public void AttachWeather(RockiesWeatherModel? weather)
     {
         _weather = weather;
         if (weather != null)
         {
+            _terrain.AttachWeather(weather);
             _lastWeatherResetRevision = weather.ResetRevision;
-            if (!_hasExplicitSeasonalFlowScale)
+            _lastWatershedSyncHourSlot = long.MinValue;
+            if (!_hasExplicitSeasonalFlowScale && _hasFocus)
                 SyncSeasonalFlowScaleFromWeather(weather);
 
             Second now = Second.Create(_simTimeSeconds);
@@ -299,6 +303,7 @@ public sealed class DynamicWaterField
         else
         {
             _lastWeatherResetRevision = -1;
+            _lastWatershedSyncHourSlot = long.MinValue;
         }
     }
 
@@ -335,13 +340,19 @@ public sealed class DynamicWaterField
     {
         double sx = _hasFocus ? _focusXMeters : 0.0;
         double sz = _hasFocus ? _focusZMeters : 0.0;
-        Meter rawSurface = _terrain.RawElevationAt(Meter.Create(sx), Meter.Create(sz));
-        Meter asl = _geology != null ? _geology.SampleEffectiveAslMeters(rawSurface) : rawSurface;
-        double next = Math.Clamp(weather.SampleRunoffMultiplierFrac(asl).ToDisplayDouble(), 0.20, 2.50);
+        Meter fx = Meter.Create(sx);
+        Meter fz = Meter.Create(sz);
+        WorldTimeSeconds targetTime = WorldTimeSeconds.Seconds(weather.SimTimeSeconds.Seconds());
+        _terrain.AdvanceWatershedAndEcohydrologyTo(fx, fz, targetTime, materializeTargetEcoCell: false);
+        _lastWatershedSyncHourSlot = (targetTime.Seconds() / WatershedHistoryConstants.SecondsPerHourFrac).FloorToLong();
+        _lastObservedWatershedStageRevision = _terrain.WatershedHistory.WaterStageRevision;
+
+        double next = Math.Clamp(_terrain.SampleWatershedFlowScaleFrac(fx, fz).ToDisplayDouble(), 0.20, 2.50);
         if (Math.Abs(next - _seasonalFlowScale) > 0.015)
         {
             _seasonalFlowScale = next;
             WakeAllBlocks();
+            Interlocked.Increment(ref _surfaceStateRevision);
         }
         else
         {
@@ -356,7 +367,9 @@ public sealed class DynamicWaterField
 
         if (weather.ResetRevision != _lastWeatherResetRevision)
         {
+            _terrain.AttachWeather(weather);
             _lastWeatherResetRevision = weather.ResetRevision;
+            _lastWatershedSyncHourSlot = long.MinValue;
             if (!_hasExplicitSeasonalFlowScale)
                 SyncSeasonalFlowScaleFromWeather(weather);
 
@@ -373,9 +386,13 @@ public sealed class DynamicWaterField
             }
             Interlocked.Increment(ref _surfaceStateRevision);
         }
-        else if (!_hasExplicitSeasonalFlowScale && _liveWatershedSourcesEnabled)
+        else if (!_hasExplicitSeasonalFlowScale)
         {
-            SyncSeasonalFlowScaleFromWeather(weather);
+            WorldTimeSeconds targetTime = WorldTimeSeconds.Seconds(weather.SimTimeSeconds.Seconds());
+            long hourSlot = (targetTime.Seconds() / WatershedHistoryConstants.SecondsPerHourFrac).FloorToLong();
+            int wsRev = _terrain.IsWatershedHistoryInitialized ? _terrain.WatershedHistory.WaterStageRevision : -1;
+            if (hourSlot != _lastWatershedSyncHourSlot || wsRev != _lastObservedWatershedStageRevision)
+                SyncSeasonalFlowScaleFromWeather(weather);
         }
     }
 
@@ -417,6 +434,9 @@ public sealed class DynamicWaterField
         _focusXMeters = px;
         _focusZMeters = pz;
         _activeRadiusMeters = activeR;
+
+        if (_weather != null && !_hasExplicitSeasonalFlowScale && _terrain.IsWatershedHistoryInitialized)
+            SyncSeasonalFlowScaleFromWeather(_weather);
 
         int bx0 = WorldToBlockCoord(px - activeR);
         int bx1 = WorldToBlockCoord(px + activeR);
@@ -609,6 +629,10 @@ public sealed class DynamicWaterField
         if (stampedRev == 0)
             Interlocked.Increment(ref _bedRevision);
         Interlocked.Increment(ref _surfaceStateRevision);
+
+        Meter sillDelta = Meter.Create(delta * 0.5);
+        AreaM2 gapDelta = delta < 0.0 ? AreaM2.SquareMeters(Math.Abs(delta) * r * 0.5) : AreaM2.Zero;
+        _terrain.ApplyPlayerHydraulicModification(centerXMeters, centerZMeters, sillDelta, gapDelta);
     }
 
     /// <summary>O(1) lookup of player bed elevation delta at (X, Z) without boulder lifts.</summary>
@@ -713,6 +737,15 @@ public sealed class DynamicWaterField
             RasterizeLogOntoAllocatedBlocks(log);
         }
         Interlocked.Increment(ref _obstacleRevision);
+        if (sourceTag == 0)
+        {
+            double lenM = Math.Sqrt((ex - sx) * (ex - sx) + (ez - sz) * (ez - sz));
+            _terrain.ApplyPlayerHydraulicModification(
+                Meter.Create(0.5 * (sx + ex)),
+                Meter.Create(0.5 * (sz + ez)),
+                Meter.Create(r * 1.4),
+                AreaM2.SquareMeters(gap * r * lenM));
+        }
         return log;
     }
 
@@ -759,6 +792,14 @@ public sealed class DynamicWaterField
             RebuildBoulderLiftsInBounds(cx - r - 1.0, cz - r - 1.0, cx + r + 1.0, cz + r + 1.0);
         }
         Interlocked.Increment(ref _obstacleRevision);
+        if (sourceTag == 0)
+        {
+            _terrain.ApplyPlayerHydraulicModification(
+                centerXMeters,
+                centerZMeters,
+                Meter.Create(h * 0.65),
+                AreaM2.Zero);
+        }
         return boulder;
     }
 
@@ -898,6 +939,11 @@ public sealed class DynamicWaterField
                     Math.Min(sx, ex) - pad, Math.Min(sz, ez) - pad,
                     Math.Max(sx, ex) + pad, Math.Max(sz, ez) + pad);
                 Interlocked.Increment(ref _obstacleRevision);
+                _terrain.ApplyPlayerHydraulicModification(
+                    Meter.Create(0.5 * (sx + ex)),
+                    Meter.Create(0.5 * (sz + ez)),
+                    -(log.RadiusMeters * Fraction.Of(1.4)),
+                    AreaM2.Zero);
                 return true;
             }
 
@@ -910,6 +956,11 @@ public sealed class DynamicWaterField
                 double cz = b.CenterZMeters.Meters().ToDisplayDouble();
                 RebuildBoulderLiftsInBounds(cx - pad, cz - pad, cx + pad, cz + pad);
                 Interlocked.Increment(ref _obstacleRevision);
+                _terrain.ApplyPlayerHydraulicModification(
+                    b.CenterXMeters,
+                    b.CenterZMeters,
+                    -(b.HeightMeters * Fraction.Of(0.65)),
+                    AreaM2.Zero);
                 return true;
             }
         }
@@ -4244,6 +4295,11 @@ public sealed class DynamicWaterField
                 bool hasSub = false;
                 bool hasUnarmored = false;
                 double half = CellSizeD * 0.5;
+                double blockSatBase = terrain != null
+                    ? terrain.SampleSoilSaturationFrac(
+                        Meter.Create(_originXD + BlockSpanD * 0.5),
+                        Meter.Create(_originZD + BlockSpanD * 0.5)).ToDisplayDouble()
+                    : 0.35;
                 for (int lz = 0; lz < n; lz++)
                 {
                     double tz = lz * CellSizeD + half;
@@ -4313,10 +4369,7 @@ public sealed class DynamicWaterField
                         _soilThicknessMeters[c] = soil;
 
                         double creekProx = anyWet ? (1.0 - SmoothStep(2.0, 16.0, wetDist[c])) : 0.0;
-                        double weatherSatBias = weather != null
-                            ? (Math.Clamp(weather.SampleRunoffMultiplierFrac(Meter.Create(effAsl)).ToDisplayDouble(), 0.20, 2.50) - 0.85) * 0.14
-                            : 0.0;
-                        double sat = Math.Clamp(0.35 + 0.20 * creekProx + weatherSatBias, 0.15, 0.85);
+                        double sat = Math.Clamp(blockSatBase + 0.20 * creekProx, 0.15, 0.92);
                         double sub = soil > 0.01 ? SoilEffectivePorosityFrac * soil * sat : 0.0;
                         _subsurfaceWaterMeters[c] = sub;
                         _cumulativeInfiltrationMeters[c] = sub;
@@ -4378,13 +4431,16 @@ public sealed class DynamicWaterField
                 }
 
                 bool hasSub = false;
+                double blockSatBase = terrain != null
+                    ? terrain.SampleSoilSaturationFrac(
+                        Meter.Create(_originXD + BlockSpanD * 0.5),
+                        Meter.Create(_originZD + BlockSpanD * 0.5)).ToDisplayDouble()
+                    : 0.35;
                 for (int c = 0; c < n * n; c++)
                 {
                     double soil = _soilThicknessMeters[c];
                     double creekProx = minWetDist == 0.0 ? (1.0 - SmoothStep(2.0, 16.0, wetDist[c])) : 0.0;
-                    double runoff = Math.Clamp(weather.SampleRunoffMultiplierFrac(Meter.Create(_effectiveAslMeters[c])).ToDisplayDouble(), 0.20, 2.50);
-                    double weatherSatBias = (runoff - 0.85) * 0.14;
-                    double sat = Math.Clamp(0.35 + 0.20 * creekProx + weatherSatBias, 0.15, 0.85);
+                    double sat = Math.Clamp(blockSatBase + 0.20 * creekProx, 0.15, 0.92);
                     double sub = soil > 0.01 ? SoilEffectivePorosityFrac * soil * sat : 0.0;
                     _subsurfaceWaterMeters[c] = sub;
                     _cumulativeInfiltrationMeters[c] = sub;

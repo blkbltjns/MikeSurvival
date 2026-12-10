@@ -328,13 +328,16 @@ public sealed class WatershedHydrologyHistory
 
     private readonly List<MacroCellHydrologyState> _allCells = new();
     private readonly Dictionary<MacroCellCoord, MacroCellHydrologyState> _cellLookup = new();
-    private readonly WatershedTickWeatherFrameBuilder _tickFrameBuilder;
+    private WatershedTickWeatherFrameBuilder _tickFrameBuilder;
+    private int _waterStageRevision;
 
-    public WatershedWeatherSampler WeatherSampler { get; }
+    public WatershedWeatherSampler WeatherSampler { get; private set; }
     public SubCellVegetationCouplingProvider? VegetationProvider { get; set; }
+    public Action<MacroCellHydrologyState, int, WorldTimeSeconds, WatershedTickWeatherFrame>? OnPartitionMidnightTick { get; set; }
+    public Action<MacroCellHydrologyState, int>? OnPartitionReset { get; set; }
     public OutflowHydrographRingPool RingPool { get; }
 
-    public long WaterYearStartDay { get; }
+    public long WaterYearStartDay { get; private set; }
     public long SubDailyStartDay { get; }
     public int SubDailyStepHours { get; }
     public int SubDailySlotsPerDay => 24 / SubDailyStepHours;
@@ -342,6 +345,7 @@ public sealed class WatershedHydrologyHistory
     public WorldTimeSeconds WaterYearStartTime => WorldTimeSeconds.FromDays(Fraction.Of(WaterYearStartDay));
     public WorldTimeSeconds SubDailyStartTime => WorldTimeSeconds.FromDays(Fraction.Of(SubDailyStartDay));
 
+    public int WaterStageRevision => _waterStageRevision;
     public int RingEvictionReplayCount { get; private set; }
     public int ActiveAsyncRingCount => RingPool.ActiveAllocatedCount;
     public int PooledRingCount => RingPool.PooledCount;
@@ -428,6 +432,68 @@ public sealed class WatershedHydrologyHistory
         return cell.SampleSoilSaturationFrac(coord.LocalSubX, coord.LocalSubZ);
     }
 
+    /// <summary>
+    /// Re-anchors this watershed history engine to an updated or calendar-reset
+    /// <see cref="RockiesWeatherModel"/>, resetting all volatile partition water state back to the
+    /// new USGS Oct-1 Water Year anchor while preserving all registered topology and persisted
+    /// player dam/trench modifications.
+    /// </summary>
+    public void ReanchorWeather(RockiesWeatherModel weatherModel, bool requireFullPriorWaterYear = false)
+    {
+        if (weatherModel is null)
+            throw new ArgumentNullException(nameof(weatherModel));
+
+        WeatherSampler = WatershedWeatherSamplers.FromRockiesModel(weatherModel);
+        _tickFrameBuilder = WatershedWeatherSamplers.CreateRockiesTickFrameBuilder(weatherModel);
+        WaterYearStartDay = WatershedHydrologyPhysics.ComputeWaterYearStartDay(
+            WatershedWeatherSamplers.ComputeImmutableStartDayOfYear(weatherModel),
+            requireFullPriorWaterYear);
+
+        for (int c = 0; c < _allCells.Count; c++)
+        {
+            MacroCellHydrologyState cell = _allCells[c];
+            for (int p = 0; p < cell.PartitionCount; p++)
+            {
+                if (cell.IsPartitionInitialized(p))
+                {
+                    cell.ResetPartitionVolatileToWaterYearAnchor(p, WaterYearStartTime, RingPool);
+                    OnPartitionReset?.Invoke(cell, p);
+                }
+            }
+        }
+        _waterStageRevision++;
+    }
+
+    /// <summary>Non-throwing O(1) hydrological snapshot lookup for global 64 m sub-cell coordinates.</summary>
+    public bool TryGetSubCellSnapshot(int worldSubX, int worldSubZ, out SubCellHydrologySnapshot snapshot)
+    {
+        var coord = new SubCellCoord(worldSubX, worldSubZ);
+        if (!_cellLookup.TryGetValue(coord.MacroCell, out MacroCellHydrologyState? cell) || cell is null)
+        {
+            snapshot = default;
+            return false;
+        }
+        snapshot = cell.GetSubCellSnapshot(coord.LocalSubX, coord.LocalSubZ);
+        return snapshot.IsInitialized;
+    }
+
+    /// <summary>
+    /// Propagates a player log/boulder dam or trench modification into the owning macro-cell
+    /// partition's <see cref="BasinStageStorageState"/> so water backs up or drains genuinely off-screen.
+    /// </summary>
+    public bool ApplyPlayerHydraulicEdit(int worldSubX, int worldSubZ, Meter sillDeltaMeters, AreaM2 damGapAreaM2)
+    {
+        var coord = new SubCellCoord(worldSubX, worldSubZ);
+        if (!_cellLookup.TryGetValue(coord.MacroCell, out MacroCellHydrologyState? cell) || cell is null)
+            return false;
+
+        if (!cell.ApplyPlayerHydraulicEdit(coord.LocalSubIndex, sillDeltaMeters, damGapAreaM2))
+            return false;
+
+        _waterStageRevision++;
+        return true;
+    }
+
     /// <summary>Reads a point-in-time hydrological snapshot for global 64 m sub-cell coordinates.</summary>
     public SubCellHydrologySnapshot SampleSubCell(int worldSubX, int worldSubZ)
     {
@@ -511,6 +577,7 @@ public sealed class WatershedHydrologyHistory
                 && (node.Cell.GetPartitionLastUpdatedTime(node.PartitionId) > alignedTarget || ancestorReset))
             {
                 node.Cell.ResetPartitionVolatileToWaterYearAnchor(node.PartitionId, WaterYearStartTime, RingPool);
+                OnPartitionReset?.Invoke(node.Cell, node.PartitionId);
                 resetNodes.Add(node);
             }
         }
@@ -558,12 +625,14 @@ public sealed class WatershedHydrologyHistory
         for (long d = startDay; d < dailyEndDay; d++)
         {
             WorldTimeSeconds t0 = WorldTimeSeconds.FromDays(Fraction.Of(d));
+            WorldTimeSeconds tEnd = t0 + WatershedHistoryConstants.SecondsPerDay;
             WatershedTickWeatherFrame dayFrame = _tickFrameBuilder(t0, WatershedHistoryConstants.SecondsPerDay, isDailyTick: true);
             for (int i = 0; i < upstreamPartitions.Count; i++)
             {
                 var node = upstreamPartitions[i];
                 if (node.Cell.GetPartitionLastUpdatedTime(node.PartitionId).Seconds() <= t0.Seconds() + TinyTimeTolSec)
                 {
+                    int prevRev = node.Cell.WaterStageRevision;
                     node.Cell.StepPartitionCanonicalTick(
                         node.PartitionId,
                         t0,
@@ -573,6 +642,9 @@ public sealed class WatershedHydrologyHistory
                         SubDailySlotsPerDay,
                         in dayFrame,
                         VegetationProvider);
+                    if (node.Cell.WaterStageRevision != prevRev)
+                        _waterStageRevision++;
+                    OnPartitionMidnightTick?.Invoke(node.Cell, node.PartitionId, tEnd, dayFrame);
                 }
             }
         }
@@ -581,25 +653,33 @@ public sealed class WatershedHydrologyHistory
         long subDailyAnchorSlot = SubDailyStartDay * SubDailySlotsPerDay;
         long minSubSlot = (minTime.Seconds() / subDtSec).FloorToLong();
         long startSubSlot = Math.Max(subDailyAnchorSlot, minSubSlot);
+        int slotsPerDay = SubDailySlotsPerDay;
 
         for (long s = startSubSlot; s < targetSlot; s++)
         {
             WorldTimeSeconds t0 = WorldTimeSeconds.Seconds(Fraction.Of(s) * subDtSec);
+            WorldTimeSeconds tEnd = t0 + subDt;
             WatershedTickWeatherFrame subFrame = _tickFrameBuilder(t0, subDt, isDailyTick: false);
+            bool landsOnMidnight = (((s + 1) % slotsPerDay) + slotsPerDay) % slotsPerDay == 0;
             for (int i = 0; i < upstreamPartitions.Count; i++)
             {
                 var node = upstreamPartitions[i];
                 if (node.Cell.GetPartitionLastUpdatedTime(node.PartitionId).Seconds() <= t0.Seconds() + TinyTimeTolSec)
                 {
+                    int prevRev = node.Cell.WaterStageRevision;
                     node.Cell.StepPartitionCanonicalTick(
                         node.PartitionId,
                         t0,
                         subDt,
                         isDailyTick: false,
                         canonicalSlotIndex: s,
-                        SubDailySlotsPerDay,
+                        slotsPerDay,
                         in subFrame,
                         VegetationProvider);
+                    if (node.Cell.WaterStageRevision != prevRev)
+                        _waterStageRevision++;
+                    if (landsOnMidnight)
+                        OnPartitionMidnightTick?.Invoke(node.Cell, node.PartitionId, tEnd, subFrame);
                 }
             }
         }

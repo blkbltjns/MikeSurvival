@@ -166,6 +166,7 @@ public sealed class TerrainWorld
     private long _snowStepCounter;
     private double _snowTrackStepAccumSec;
     private int _cachedWindChunksRevision = -1;
+    private int _cachedWindCellFeatureRevision = -1;
     private string _cachedWindSurface = "";
     private double _cachedWindCanopyShade;
     private RockiesWeatherOverride _cachedWindOverride;
@@ -183,6 +184,7 @@ public sealed class TerrainWorld
     private double _cachedObsX;
     private double _cachedObsZ;
     private int _cachedObsChunksRevision = -1;
+    private int _cachedObsCellFeatureRevision = -1;
     private int _cachedObsWaterObstacleRevision = -1;
     private RockiesWeatherOverride _cachedObsOverride;
     private double _cachedObsSimTimeSec;
@@ -194,6 +196,7 @@ public sealed class TerrainWorld
     private double _cachedSnowX;
     private double _cachedSnowZ;
     private int _cachedSnowChunksRevision = -1;
+    private int _cachedSnowCellFeatureRevision = -1;
     private int _cachedSnowWaterObstacleRevision = -1;
     private RockiesWeatherOverride _cachedSnowOverride;
     private int _cachedSnowSnowpackRevision = -1;
@@ -225,6 +228,12 @@ public sealed class TerrainWorld
     private Fraction _lastPrecipTurbulenceFrac;
     private Meter _lastPrecipSnowDepthMeters;
     private Fraction _lastPrecipCanopyShelterFrac;
+
+    private bool _hasWatershedSync;
+    private int _lastWatershedSubX;
+    private int _lastWatershedSubZ;
+    private long _lastWatershedHourSlot;
+    private int _lastWatershedResetRevision = -1;
 
     private bool _wasOutOfFuel;
     private readonly bool[] _wasExhausted = new bool[3];
@@ -259,6 +268,7 @@ public sealed class TerrainWorld
         Weather = new RockiesWeatherModel(
             Terrain.Seed,
             startHourOfDay: (float)Clock.HourOfDay.Hours().ToDisplayDouble());
+        Terrain.AttachWeather(Weather);
         _body = new Body(BodyState);
         _lastSurface = Terrain.SurfaceAt(State.PositionXMeters, State.PositionZMeters);
 
@@ -475,6 +485,7 @@ public sealed class TerrainWorld
             return;
 
         (Meter px, Meter pz) = ProjectedPositionMeters;
+        SyncWatershedHistoryIfNeeded(px, pz, allowInitialActivate: false);
         double pxD = px.Meters().ToDisplayDouble();
         double pzD = pz.Meters().ToDisplayDouble();
 
@@ -506,6 +517,7 @@ public sealed class TerrainWorld
         bool needWindRecompute = !_hasWindCache
             || (windDx * windDx + windDz * windDz) >= 0.25 * 0.25
             || Chunks.Revision != _cachedWindChunksRevision
+            || Terrain.CellFeatureRevision != _cachedWindCellFeatureRevision
             || !string.Equals(surface, _cachedWindSurface, StringComparison.Ordinal)
             || Math.Abs(shadeD - _cachedWindCanopyShade) > 0.02
             || Weather.Override != _cachedWindOverride
@@ -524,6 +536,7 @@ public sealed class TerrainWorld
             _cachedWindX = pxD;
             _cachedWindZ = pzD;
             _cachedWindChunksRevision = Chunks.Revision;
+            _cachedWindCellFeatureRevision = Terrain.CellFeatureRevision;
             _cachedWindSurface = surface;
             _cachedWindCanopyShade = shadeD;
             _cachedWindOverride = Weather.Override;
@@ -547,6 +560,7 @@ public sealed class TerrainWorld
         bool needObsRecompute = !_hasObsCache
             || (obsDx * obsDx + obsDz * obsDz) >= 0.25 * 0.25
             || Chunks.Revision != _cachedObsChunksRevision
+            || Terrain.CellFeatureRevision != _cachedObsCellFeatureRevision
             || Terrain.DynamicWater.ObstacleRevision != _cachedObsWaterObstacleRevision
             || Weather.Override != _cachedObsOverride
             || obsWeatherReset
@@ -562,6 +576,7 @@ public sealed class TerrainWorld
             _cachedObsX = pxD;
             _cachedObsZ = pzD;
             _cachedObsChunksRevision = Chunks.Revision;
+            _cachedObsCellFeatureRevision = Terrain.CellFeatureRevision;
             _cachedObsWaterObstacleRevision = Terrain.DynamicWater.ObstacleRevision;
             _cachedObsOverride = Weather.Override;
             _cachedObsSimTimeSec = simTimeSec;
@@ -815,46 +830,128 @@ public sealed class TerrainWorld
         }
     }
 
+    /// <summary>Estimates local canopy shade fraction [0, 1] at (<paramref name="xMeters"/>, <paramref name="zMeters"/>) from real cell-owned ecohydrology trees and committed chunk features.</summary>
+    public Fraction EstimateLocalCanopyShadeFracAt(Meter xMeters, Meter zMeters)
+    {
+        Terrain.SampleSite(xMeters, zMeters, out Meter localElev, out _, out _, out string surface);
+        return EstimateLocalCanopyShadeFrac(xMeters, zMeters, localElev, surface);
+    }
+
+    private void SyncWatershedHistoryIfNeeded(Meter px, Meter pz, bool allowInitialActivate)
+    {
+        if (!UseDynamicWeather)
+            return;
+
+        int subX = WatershedHistoryConstants.WorldToSubCoord(px);
+        int subZ = WatershedHistoryConstants.WorldToSubCoord(pz);
+        WorldTimeSeconds targetTime = WorldTimeSeconds.Seconds(Weather.SimTimeSeconds.Seconds());
+        long hourSlot = (targetTime.Seconds() / WatershedHistoryConstants.SecondsPerHourFrac).FloorToLong();
+
+        if (!_hasWatershedSync)
+        {
+            _hasWatershedSync = true;
+            _lastWatershedSubX = subX;
+            _lastWatershedSubZ = subZ;
+            _lastWatershedHourSlot = hourSlot;
+            _lastWatershedResetRevision = Weather.ResetRevision;
+
+            if (Terrain.IsWatershedHistoryInitialized || (allowInitialActivate && hourSlot >= 1))
+                Terrain.AdvanceWatershedAndEcohydrologyTo(px, pz, targetTime, materializeTargetEcoCell: false);
+            return;
+        }
+
+        bool resetChanged = Weather.ResetRevision != _lastWatershedResetRevision;
+        bool cellChanged = subX != _lastWatershedSubX || subZ != _lastWatershedSubZ;
+        bool hourChanged = hourSlot != _lastWatershedHourSlot;
+
+        if (resetChanged || cellChanged || hourChanged)
+        {
+            _lastWatershedSubX = subX;
+            _lastWatershedSubZ = subZ;
+            _lastWatershedHourSlot = hourSlot;
+            _lastWatershedResetRevision = Weather.ResetRevision;
+
+            if (Terrain.IsWatershedHistoryInitialized || allowInitialActivate || resetChanged)
+                Terrain.AdvanceWatershedAndEcohydrologyTo(px, pz, targetTime, materializeTargetEcoCell: false);
+        }
+    }
+
     private Fraction EstimateLocalCanopyShadeFrac(Meter xMeters, Meter zMeters, Meter localElevMeters, string surfaceName)
     {
-        double treeShade = 0.0;
+        Fraction treeShade = Fraction.Zero;
         ChunkCoord centerCoord = ChunkCoord.FromWorld(xMeters, zMeters);
-        double px = xMeters.Meters().ToDisplayDouble();
-        double pz = zMeters.Meters().ToDisplayDouble();
+        Fraction f5_2 = Fraction.Of(5.2);
+        Fraction f4_2 = Fraction.Of(4.2);
+        Fraction f2_5 = Fraction.Of(2.5);
+        Fraction f0_65 = Fraction.Of(0.65);
+        Fraction f0_35 = Fraction.Of(0.35);
+
         for (int cz = -1; cz <= 1; cz++)
         {
             for (int cx = -1; cx <= 1; cx++)
             {
-                if (!Chunks.TryGet(new ChunkCoord(centerCoord.ChunkX + cx, centerCoord.ChunkZ + cz), out ChunkState? chunk) || chunk is null)
-                    continue;
-                for (int i = 0; i < chunk.Features.Count; i++)
+                int subX = centerCoord.ChunkX + cx;
+                int subZ = centerCoord.ChunkZ + cz;
+                var coord = new ChunkCoord(subX, subZ);
+                if (Chunks.TryGet(coord, out ChunkState? chunk) && chunk is not null)
                 {
-                    WorldFeature f = chunk.Features[i];
-                    if (f.Kind != FeatureKind.ConiferTree && f.Kind != FeatureKind.DeciduousTree)
-                        continue;
-                    double dx = f.XMeters.Meters().ToDisplayDouble() - px;
-                    double dz = f.ZMeters.Meters().ToDisplayDouble() - pz;
-                    double dSq = dx * dx + dz * dz;
-                    double r = f.Kind == FeatureKind.ConiferTree ? 5.2 : 4.2;
-                    if (dSq < r * r * 2.5)
+                    Chunks.SyncEcoFeaturesIfStale(Terrain, chunk);
+                    for (int i = 0; i < chunk.Features.Count; i++)
                     {
-                        double w = f.Kind == FeatureKind.ConiferTree ? 0.65 : 0.35;
-                        treeShade += w * Math.Exp(-dSq / (r * r));
+                        WorldFeature f = chunk.Features[i];
+                        if (f.Kind != FeatureKind.ConiferTree && f.Kind != FeatureKind.DeciduousTree)
+                            continue;
+                        Fraction live = (Fraction.One - f.DeadnessFrac).Limit01();
+                        if (live <= Fraction.Of(0.05))
+                            continue;
+                        Fraction dx = (f.XMeters - xMeters).Meters();
+                        Fraction dz = (f.ZMeters - zMeters).Meters();
+                        Fraction dSq = dx * dx + dz * dz;
+                        Fraction r = f.Kind == FeatureKind.ConiferTree ? f5_2 : f4_2;
+                        Fraction rSq = r * r;
+                        if (dSq < rSq * f2_5)
+                        {
+                            Fraction w = f.Kind == FeatureKind.ConiferTree ? f0_65 : f0_35;
+                            treeShade = treeShade + w * live * (-(dSq / rSq)).Exp();
+                        }
+                    }
+                }
+                else if (Terrain.HasEcohydrologyCell(subX, subZ))
+                {
+                    EcoCellFeaturesView view = Terrain.GetCellFeatures(subX, subZ);
+                    ReadOnlySpan<EcoTree> ecoTrees = view.Trees.Span;
+                    for (int i = 0; i < ecoTrees.Length; i++)
+                    {
+                        ref readonly EcoTree t = ref ecoTrees[i];
+                        if (t.IsDead)
+                            continue;
+                        bool isConifer = t.Guild is PlantGuild.SubalpineConifer or PlantGuild.MontanePine;
+                        Fraction dx = (t.XMeters - xMeters).Meters();
+                        Fraction dz = (t.ZMeters - zMeters).Meters();
+                        Fraction dSq = dx * dx + dz * dz;
+                        Fraction r = isConifer ? f5_2 : f4_2;
+                        Fraction rSq = r * r;
+                        if (dSq < rSq * f2_5)
+                        {
+                            Fraction phen = isConifer ? Fraction.One : view.PhenologyFrac.Max(Fraction.Of(0.20));
+                            Fraction w = (isConifer ? f0_65 : f0_35) * phen;
+                            treeShade = treeShade + w * (-(dSq / rSq)).Exp();
+                        }
                     }
                 }
             }
         }
 
-        double elevM = localElevMeters.Meters().ToDisplayDouble();
-        double treelineGate = 1.0 - Math.Clamp((elevM - 115.0) / 35.0, 0.0, 1.0);
-        double surfaceBase = surfaceName switch
+        Fraction elevM = localElevMeters.Meters();
+        Fraction treelineGate = Fraction.One - ((elevM - Fraction.Of(115.0)) / Fraction.Of(35.0)).Limit01();
+        Fraction surfaceBase = surfaceName switch
         {
-            "duff" or "pine_duff" or "forest" => 0.55 * treelineGate,
-            "grass" => 0.08 * treelineGate,
-            _ => 0.0,
+            "duff" or "pine_duff" or "forest" => Fraction.Of(0.55) * treelineGate,
+            "grass" => Fraction.Of(0.08) * treelineGate,
+            _ => Fraction.Zero,
         };
 
-        return Fraction.Of(Math.Clamp(Math.Max(surfaceBase, treeShade), 0.0, 1.0));
+        return Fraction.Max(surfaceBase, treeShade).Limit01();
     }
 
     private void ExecuteStep(WorldSeconds step)
@@ -862,6 +959,7 @@ public sealed class TerrainWorld
         if (UseDynamicWeather)
         {
             Weather.Advance(Second.Seconds(step.Seconds()), WeatherTempOffsetC);
+            SyncWatershedHistoryIfNeeded(State.PositionXMeters, State.PositionZMeters, allowInitialActivate: true);
             SyncDynamicEnvironment();
         }
 
@@ -1122,6 +1220,7 @@ public sealed class TerrainWorld
         bool needSpatialRecompute = !_hasSnowSpatialCache
             || (snowDx * snowDx + snowDz * snowDz) >= 0.25 * 0.25
             || Chunks.Revision != _cachedSnowChunksRevision
+            || Terrain.CellFeatureRevision != _cachedSnowCellFeatureRevision
             || Terrain.DynamicWater.ObstacleRevision != _cachedSnowWaterObstacleRevision
             || Weather.Override != _cachedSnowOverride
             || Weather.SnowpackRevision != _cachedSnowSnowpackRevision
@@ -1160,6 +1259,7 @@ public sealed class TerrainWorld
             _cachedSnowX = pxD;
             _cachedSnowZ = pzD;
             _cachedSnowChunksRevision = Chunks.Revision;
+            _cachedSnowCellFeatureRevision = Terrain.CellFeatureRevision;
             _cachedSnowWaterObstacleRevision = Terrain.DynamicWater.ObstacleRevision;
             _cachedSnowOverride = Weather.Override;
             _cachedSnowSnowpackRevision = Weather.SnowpackRevision;
@@ -1258,71 +1358,132 @@ public sealed class TerrainWorld
         Fraction windDirZ = SnowpackPhysics.PrevailingWinterWindDirZFrac;
 
         ChunkCoord centerCoord = ChunkCoord.FromWorld(px, pz);
+        Fraction wellMultF = Fraction.One;
+        Fraction driftMultF = Fraction.One;
+        Fraction maxWeakF = Fraction.Zero;
+        Fraction maxDistSqF = Fraction.Of(17.5 * 17.5);
+        Fraction coniferDistF = Fraction.Of(5.5);
+        Fraction trunkDistF = Fraction.Of(2.2);
+
         for (int cz = -1; cz <= 1; cz++)
         {
             for (int cx = -1; cx <= 1; cx++)
             {
-                if (!Chunks.TryGet(new ChunkCoord(centerCoord.ChunkX + cx, centerCoord.ChunkZ + cz), out ChunkState? chunk) || chunk is null)
-                    continue;
-
-                List<WorldFeature> features = chunk.Features;
-                for (int i = 0; i < features.Count; i++)
+                int subX = centerCoord.ChunkX + cx;
+                int subZ = centerCoord.ChunkZ + cz;
+                var coord = new ChunkCoord(subX, subZ);
+                if (Chunks.TryGet(coord, out ChunkState? chunk) && chunk is not null)
                 {
-                    WorldFeature f = features[i];
-                    double fx = f.XMeters.Meters().ToDisplayDouble();
-                    double fz = f.ZMeters.Meters().ToDisplayDouble();
-                    double dx = pxD - fx;
-                    double dz = pzD - fz;
-                    double distSq = dx * dx + dz * dz;
-                    if (distSq > 17.5 * 17.5)
-                        continue;
-
-                    double distM = Math.Sqrt(distSq);
-                    AngleRad yaw = AngleRad.Radians(f.YawRadians);
-
-                    if (f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree)
+                    Chunks.SyncEcoFeaturesIfStale(Terrain, chunk);
+                    List<WorldFeature> features = chunk.Features;
+                    for (int i = 0; i < features.Count; i++)
                     {
-                        if (f.Kind == FeatureKind.ConiferTree && distM < 5.5)
+                        WorldFeature f = features[i];
+                        double fx = f.XMeters.Meters().ToDisplayDouble();
+                        double fz = f.ZMeters.Meters().ToDisplayDouble();
+                        double dx = pxD - fx;
+                        double dz = pzD - fz;
+                        double distSq = dx * dx + dz * dz;
+                        if (distSq > 17.5 * 17.5)
+                            continue;
+
+                        double distM = Math.Sqrt(distSq);
+                        AngleRad yaw = AngleRad.Radians(f.YawRadians);
+
+                        if (f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree)
                         {
-                            SnowpackPhysics.ComputeConiferCanopySnowFactors(
-                                f.HeightMeters,
-                                f.ScaleFrac,
-                                f.DeadnessFrac,
-                                Meter.Create(distM),
-                                out Fraction deficitFrac,
-                                out Fraction bermFrac);
-                            double wellFactor = Math.Clamp(1.0 - deficitFrac.ToDisplayDouble() + bermFrac.ToDisplayDouble(), 0.12, 1.45);
-                            canopyWellMult *= wellFactor;
+                            if (f.Kind == FeatureKind.ConiferTree && distM < 5.5)
+                            {
+                                SnowpackPhysics.ComputeConiferCanopySnowFactors(
+                                    f.HeightMeters,
+                                    f.ScaleFrac,
+                                    f.DeadnessFrac,
+                                    Meter.Create(distM),
+                                    out Fraction deficitFrac,
+                                    out Fraction bermFrac);
+                                wellMultF = wellMultF * (Fraction.One - deficitFrac + bermFrac).LimitTo(Fraction.Of(0.12), Fraction.Of(1.45));
+                            }
+                            if (distM < 2.2)
+                            {
+                                Meter trunkR = WorldChunkStore.EstimateTreeTrunkClearanceRadiusMeters(f.HeightMeters);
+                                Fraction trunkMelt = SnowpackPhysics.ComputeTrunkRadiativeMeltFrac(
+                                    trunkR, Meter.Create(distM), springMeltFrac);
+                                wellMultF = wellMultF * (Fraction.One - Fraction.Of(0.85) * trunkMelt);
+                                maxWeakF = Fraction.Max(maxWeakF, trunkMelt);
+                            }
                         }
-                        if (distM < 2.2)
+                        else if (MicroShelterField.TryGetFeatureObstacleBounds(f, out FeatureObstacleBounds bounds))
                         {
-                            Meter trunkR = WorldChunkStore.EstimateTreeTrunkClearanceRadiusMeters(f.HeightMeters);
-                            double trunkMelt = SnowpackPhysics.ComputeTrunkRadiativeMeltFrac(
-                                trunkR, Meter.Create(distM), springMeltFrac).ToDisplayDouble();
-                            canopyWellMult *= (1.0 - 0.85 * trunkMelt);
-                            maxObstacleWeakness = Math.Max(maxObstacleWeakness, trunkMelt);
-                        }
-                    }
-                    else if (MicroShelterField.TryGetFeatureObstacleBounds(f, out FeatureObstacleBounds bounds))
-                    {
-                        double drift = SnowpackPhysics.EvaluateObstacleSnowRedistributionFrac(
-                            px, pz, bounds.CenterXMeters, bounds.CenterZMeters,
-                            bounds.WidthMeters, bounds.LengthMeters, bounds.HeightMeters,
-                            yaw, bounds.PorosityFrac, windDirX, windDirZ, canopyShadeFrac).ToDisplayDouble();
-                        obstacleWindDriftMult = Math.Clamp(obstacleWindDriftMult * drift, 0.20, 2.20);
-                        if (distM < bounds.WeaknessCheckRadiusMeters.Meters().ToDisplayDouble()
-                            && (bounds.IsRockOrLog || springMeltFrac > Fraction.Zero))
-                        {
-                            double weak = SnowpackPhysics.EvaluateObstacleSnowWeaknessFrac(
+                            Fraction drift = SnowpackPhysics.EvaluateObstacleSnowRedistributionFrac(
                                 px, pz, bounds.CenterXMeters, bounds.CenterZMeters,
                                 bounds.WidthMeters, bounds.LengthMeters, bounds.HeightMeters,
-                                yaw, bounds.IsRockOrLog, springMeltFrac).ToDisplayDouble();
-                            maxObstacleWeakness = Math.Max(maxObstacleWeakness, weak);
+                                yaw, bounds.PorosityFrac, windDirX, windDirZ, canopyShadeFrac);
+                            driftMultF = (driftMultF * drift).LimitTo(Fraction.Of(0.20), Fraction.Of(2.20));
+                            if (Meter.Create(distM) < bounds.WeaknessCheckRadiusMeters
+                                && (bounds.IsRockOrLog || springMeltFrac > Fraction.Zero))
+                            {
+                                Fraction weak = SnowpackPhysics.EvaluateObstacleSnowWeaknessFrac(
+                                    px, pz, bounds.CenterXMeters, bounds.CenterZMeters,
+                                    bounds.WidthMeters, bounds.LengthMeters, bounds.HeightMeters,
+                                    yaw, bounds.IsRockOrLog, springMeltFrac);
+                                maxWeakF = Fraction.Max(maxWeakF, weak);
+                            }
                         }
+                    }
+                }
+                else if (Terrain.HasEcohydrologyCell(subX, subZ))
+                {
+                    EcoCellFeaturesView view = Terrain.GetCellFeatures(subX, subZ);
+                    ReadOnlySpan<EcoTree> ecoTrees = view.Trees.Span;
+                    for (int i = 0; i < ecoTrees.Length; i++)
+                    {
+                        ref readonly EcoTree t = ref ecoTrees[i];
+                        Fraction dx = (px - t.XMeters).Meters();
+                        Fraction dz = (pz - t.ZMeters).Meters();
+                        Fraction distSq = dx * dx + dz * dz;
+                        if (distSq > maxDistSqF)
+                            continue;
+                        Fraction distF = distSq.Sqrt();
+                        if (distF < coniferDistF && !t.IsDead && t.Guild is PlantGuild.SubalpineConifer or PlantGuild.MontanePine)
+                        {
+                            SnowpackPhysics.ComputeEcoTreeCanopySnowFactors(
+                                in t, Meter.Meters(distF), out Fraction deficitFrac, out Fraction bermFrac);
+                            wellMultF = wellMultF * (Fraction.One - deficitFrac + bermFrac).LimitTo(Fraction.Of(0.12), Fraction.Of(1.45));
+                        }
+                        if (distF < trunkDistF)
+                        {
+                            Meter trunkR = WorldChunkStore.EstimateTreeTrunkClearanceRadiusMeters(t.HeightMeters);
+                            Fraction trunkMelt = SnowpackPhysics.ComputeTrunkRadiativeMeltFrac(
+                                trunkR, Meter.Meters(distF), springMeltFrac);
+                            wellMultF = wellMultF * (Fraction.One - Fraction.Of(0.85) * trunkMelt);
+                            maxWeakF = Fraction.Max(maxWeakF, trunkMelt);
+                        }
+                    }
+
+                    ReadOnlySpan<EcoFallenLog> ecoLogs = view.FallenLogs.Span;
+                    for (int i = 0; i < ecoLogs.Length; i++)
+                    {
+                        ref readonly EcoFallenLog lg = ref ecoLogs[i];
+                        Fraction dx = (px - lg.XMeters).Meters();
+                        Fraction dz = (pz - lg.ZMeters).Meters();
+                        if (dx * dx + dz * dz > maxDistSqF)
+                            continue;
+                        Meter diam = Meter.Max(Meter.Create(0.18), lg.RadiusMeters * Fraction.Of(2.0));
+                        Fraction drift = SnowpackPhysics.EvaluateObstacleSnowRedistributionFrac(
+                            px, pz, lg.XMeters, lg.ZMeters, diam, lg.LengthMeters, diam,
+                            lg.FallYawRad, Fraction.Of(0.05), windDirX, windDirZ, canopyShadeFrac);
+                        driftMultF = (driftMultF * drift).LimitTo(Fraction.Of(0.20), Fraction.Of(2.20));
+                        Fraction weak = SnowpackPhysics.EvaluateObstacleSnowWeaknessFrac(
+                            px, pz, lg.XMeters, lg.ZMeters, diam, lg.LengthMeters, diam,
+                            lg.FallYawRad, isRockOrLog: true, springMeltFrac);
+                        maxWeakF = Fraction.Max(maxWeakF, weak);
                     }
                 }
             }
         }
+        canopyWellMult = wellMultF.ToDisplayDouble();
+        obstacleWindDriftMult = driftMultF.ToDisplayDouble();
+        maxObstacleWeakness = maxWeakF.ToDisplayDouble();
 
         IReadOnlyList<DynamicWaterLogObstacle> dynLogs = Terrain.DynamicWater.Logs;
         for (int i = 0; i < dynLogs.Count; i++)
