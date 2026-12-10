@@ -174,6 +174,7 @@ public partial class TerrainStreamer3D : Node3D
         public int LodStepM;
         public byte OuterLod2EdgeMask;
         public int FeatureVersion;
+        public int InFlightFeatureVersion;
         public int CellFeatureRevision;
         public int BedRevision;
         public int MacroCarveRevision;
@@ -290,9 +291,9 @@ public partial class TerrainStreamer3D : Node3D
     private bool _farRingInFlight;
     private int _lastMacroCarveRevision = -1;
     private int _lastWeatherResetRevision = -1;
-    private int _lastGlobalCellFeatureRevision = -1;
     private bool _hasWatershedPreDiscoverCenter;
     private ChunkCoord _lastWatershedPreDiscoverCenter;
+    private int _watershedPreDiscoverInFlight;
     private bool _hasPrevPlayerPos;
     private double _prevPlayerX;
     private double _prevPlayerZ;
@@ -855,7 +856,7 @@ public partial class TerrainStreamer3D : Node3D
         // 3. Drain ready builds, prioritizing near LOD1 upgrades ahead of distant or feature/stage refreshes.
         while (_readyQueue.TryDequeue(out PreparedChunk dequeued))
         {
-            _inFlight.Remove((dequeued.Coord, dequeued.LodStepM, dequeued.FeatureVersion, dequeued.InFlightCarveRevision, dequeued.InFlightWaterStageRevision));
+            _inFlight.Remove((dequeued.Coord, dequeued.LodStepM, dequeued.InFlightFeatureVersion, dequeued.InFlightCarveRevision, dequeued.InFlightWaterStageRevision));
             if (dequeued.Failed)
             {
                 GD.PrintErr($"[TerrainStreamer3D] Background chunk ({dequeued.Coord.ChunkX},{dequeued.Coord.ChunkZ}) failed: {dequeued.ErrorMessage}");
@@ -869,11 +870,12 @@ public partial class TerrainStreamer3D : Node3D
             PreparedChunk cand = _readyPending[i];
             bool candHasWater = (cand.LakeIndices != null && cand.LakeIndices.Length > 0)
                 || (cand.StreamIndices != null && cand.StreamIndices.Length > 0);
+            int candLocalStageRev = GetChunkWaterStageRevision(world.Terrain, cand.Coord);
             if (!_desiredChunks.TryGetValue(cand.Coord, out var desired)
                 || desired.TargetLod != cand.LodStepM
-                || desired.Version != cand.FeatureVersion
-                || (cand.LodStepM < 16 && desired.CellFeatureRev != cand.CellFeatureRevision)
-                || (candHasWater && cand.WaterStageRevision != currentWaterStageRev)
+                || (desired.Version > 0 && desired.Version != cand.FeatureVersion)
+                || (cand.LodStepM < 16 && desired.CellFeatureRev > 0 && desired.CellFeatureRev != cand.CellFeatureRevision)
+                || (candHasWater && cand.WaterStageRevision != candLocalStageRev)
                 || cand.BedRevision != GetChunkBedRevision(world.Terrain, cand.Coord, chunkSize)
                 || cand.OuterLod2EdgeMask != ComputeOuterLod2EdgeMask(cand.Coord, cand.LodStepM))
             {
@@ -956,11 +958,16 @@ public partial class TerrainStreamer3D : Node3D
         for (int i = 0; i < _buildScratch.Count; i++)
         {
             var b = _buildScratch[i];
-            if (b.IsNearLodUpgrade && b.TargetLod == 1
-                && !_inFlight.Contains((b.Coord, b.TargetLod, b.Version, currentCarveRev, currentWaterStageRev)))
+            if (b.IsNearLodUpgrade && b.TargetLod == 1)
             {
-                anyNearLod1Queued = true;
-                break;
+                int localStageRev = GetChunkWaterStageRevision(world.Terrain, b.Coord);
+                bool alreadyInFlight = _inFlight.Contains((b.Coord, b.TargetLod, b.Version, currentCarveRev, localStageRev))
+                    || (b.Version == 1 && _inFlight.Contains((b.Coord, b.TargetLod, 0, currentCarveRev, localStageRev)));
+                if (!alreadyInFlight)
+                {
+                    anyNearLod1Queued = true;
+                    break;
+                }
             }
         }
         int inFlightLod8 = 0;
@@ -984,24 +991,33 @@ public partial class TerrainStreamer3D : Node3D
                 continue;
 
             int launchedCarveRev = currentCarveRev;
-            int launchedWaterStageRev = currentWaterStageRev;
+            int launchedWaterStageRev = GetChunkWaterStageRevision(world.Terrain, coord);
             var key = (coord, targetLod, stateVersion, launchedCarveRev, launchedWaterStageRev);
-            if (_inFlight.Contains(key))
+            if (_inFlight.Contains(key)
+                || (stateVersion == 1 && _inFlight.Contains((coord, targetLod, 0, launchedCarveRev, launchedWaterStageRev))))
                 continue;
 
-            WorldFeature[] featuresSnapshot = Array.Empty<WorldFeature>();
-            if (targetLod < 16 && world.Chunks.TryGet(coord, out ChunkState state))
-                featuresSnapshot = state.Features.ToArray();
+            bool hasExistingState = world.Chunks.TryGet(coord, out ChunkState existingState);
+            WorldFeature[] featuresSnapshot = (targetLod < 16 && hasExistingState)
+                ? existingState.Features.ToArray()
+                : Array.Empty<WorldFeature>();
 
             byte outerMask = ComputeOuterLod2EdgeMask(coord, targetLod);
-            CollectBorderFeatures(
-                world.Terrain, world.Chunks, coord, targetLod,
-                out BorderTreeSample[] borderTrees, out BorderObstacleSample[] borderObstacles);
+            BorderTreeSample[] borderTrees = Array.Empty<BorderTreeSample>();
+            BorderObstacleSample[] borderObstacles = Array.Empty<BorderObstacleSample>();
+            if (hasExistingState)
+            {
+                CollectBorderFeatures(
+                    world.Terrain, world.Chunks, coord, targetLod,
+                    out borderTrees, out borderObstacles);
+            }
             _inFlight.Add(key);
             Interlocked.Increment(ref _inFlightCount);
             if (targetLod >= 8)
                 inFlightLod8++;
             TerrainField terrain = world.Terrain;
+            WorldChunkStore chunkStore = world.Chunks;
+            bool needBgChunkCreate = !hasExistingState;
 
             _ = Task.Run(() =>
             {
@@ -1009,8 +1025,27 @@ public partial class TerrainStreamer3D : Node3D
                 {
                     if (_disposed)
                         return;
+                    WorldFeature[] workerFeatures = featuresSnapshot;
+                    BorderTreeSample[] workerBorderTrees = borderTrees;
+                    BorderObstacleSample[] workerBorderObstacles = borderObstacles;
+                    int workerStateVersion = stateVersion;
+                    int workerCellFeatureRev = cellFeatureRev;
+                    if (needBgChunkCreate)
+                    {
+                        ChunkState created = chunkStore.GetOrCreateProcedural(terrain, coord);
+                        workerStateVersion = created.Version;
+                        if (targetLod < 16)
+                        {
+                            workerFeatures = created.Features.ToArray();
+                            workerCellFeatureRev = GetChunkCellFeatureRevision(terrain, coord);
+                        }
+                        CollectBorderFeatures(
+                            terrain, chunkStore, coord, targetLod,
+                            out workerBorderTrees, out workerBorderObstacles);
+                    }
                     PreparedChunk prepared = PrepareChunkData(
-                        terrain, coord, targetLod, outerMask, stateVersion, cellFeatureRev, featuresSnapshot, borderTrees, borderObstacles);
+                        terrain, coord, targetLod, outerMask, workerStateVersion, workerCellFeatureRev, workerFeatures, workerBorderTrees, workerBorderObstacles);
+                    prepared.InFlightFeatureVersion = stateVersion;
                     prepared.InFlightCarveRevision = launchedCarveRev;
                     prepared.InFlightWaterStageRevision = launchedWaterStageRev;
                     if (!_disposed)
@@ -1025,6 +1060,7 @@ public partial class TerrainStreamer3D : Node3D
                             Coord = coord,
                             LodStepM = targetLod,
                             FeatureVersion = stateVersion,
+                            InFlightFeatureVersion = stateVersion,
                             CellFeatureRevision = cellFeatureRev,
                             InFlightCarveRevision = launchedCarveRev,
                             InFlightWaterStageRevision = launchedWaterStageRev,
@@ -1065,10 +1101,15 @@ public partial class TerrainStreamer3D : Node3D
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int GetWatershedWaterStageRevision(TerrainField terrain)
-        // Track WatershedHistory.WaterStageRevision (stage/flow shifts from off-screen catch-up,
-        // snowmelt, season jumps, or player dams) rather than DynamicWater.SurfaceStateRevision
-        // so live 0.5 mm dynamic water ripples never trigger 64 m chunk rebuild storms.
         => terrain.IsWatershedHistoryInitialized ? terrain.WatershedHistory.WaterStageRevision : 0;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static int GetChunkWaterStageRevision(TerrainField terrain, ChunkCoord coord)
+        // Track the owning 1,024 m macro-cell's local WaterStageRevision (lock-free O(1))
+        // so distant macro-cell catch-ups never trigger 50-chunk rebuild storms around the player.
+        => terrain.IsWatershedHistoryInitialized
+            ? terrain.GetSubCellWaterStageRevision(coord.ChunkX, coord.ChunkZ)
+            : 0;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int GetChunkCellFeatureRevision(TerrainField terrain, ChunkCoord coord)
@@ -1119,7 +1160,7 @@ public partial class TerrainStreamer3D : Node3D
             cached.CellFeatureRevision = req.CellFeatureRev;
             cached.BedRevision = GetChunkBedRevision(world.Terrain, req.Coord, chunkSize);
             cached.MacroCarveRevision = currentCarveRev;
-            cached.WaterStageRevision = currentWaterStageRev;
+            cached.WaterStageRevision = GetChunkWaterStageRevision(world.Terrain, req.Coord);
             matched.Add(cached);
         }
 
@@ -1131,6 +1172,38 @@ public partial class TerrainStreamer3D : Node3D
     {
         if (!force && _hasWatershedPreDiscoverCenter && _lastWatershedPreDiscoverCenter.Equals(center))
             return;
+
+        if (!force)
+        {
+            if (Interlocked.CompareExchange(ref _watershedPreDiscoverInFlight, 1, 0) != 0)
+                return;
+            _hasWatershedPreDiscoverCenter = true;
+            _lastWatershedPreDiscoverCenter = center;
+            _ = Task.Run(() =>
+            {
+                try
+                {
+                    if (_disposed)
+                        return;
+                    for (int dz = -WatershedPreDiscoverRadiusChunks; dz <= WatershedPreDiscoverRadiusChunks; dz++)
+                    {
+                        for (int dx = -WatershedPreDiscoverRadiusChunks; dx <= WatershedPreDiscoverRadiusChunks; dx++)
+                        {
+                            if (MathF.Sqrt(dx * dx + dz * dz) > WatershedPreDiscoverMaxDistChunks)
+                                continue;
+                            double cCenterX = (center.ChunkX + dx + 0.5) * chunkSize;
+                            double cCenterZ = (center.ChunkZ + dz + 0.5) * chunkSize;
+                            terrain.EnsureMacroWatershedAt(Meter.Create(cCenterX), Meter.Create(cCenterZ));
+                        }
+                    }
+                }
+                finally
+                {
+                    Interlocked.Exchange(ref _watershedPreDiscoverInFlight, 0);
+                }
+            });
+            return;
+        }
 
         for (int dz = -WatershedPreDiscoverRadiusChunks; dz <= WatershedPreDiscoverRadiusChunks; dz++)
         {
@@ -1433,8 +1506,6 @@ public partial class TerrainStreamer3D : Node3D
     {
         _desiredChunks.Clear();
         _buildScratch.Clear();
-        int currentGlobalCellRev = world.Terrain.CellFeatureRevision;
-        bool globalCellRevChanged = _lastGlobalCellFeatureRevision >= 0 && currentGlobalCellRev != _lastGlobalCellFeatureRevision;
         Vector2 fwd2 = new Vector2(lookForward.X, lookForward.Z);
         if (fwd2.LengthSquared() > 1e-4f) fwd2 = fwd2.Normalized();
         bool isMoving = world.Moves && world.CreditedSpeedMps > SpeedMps.Zero;
@@ -1480,19 +1551,22 @@ public partial class TerrainStreamer3D : Node3D
                     : wantLod2 ? 2
                     : 8;
 
-                world.Chunks.GetOrCreateProcedural(world.Terrain, coord);
-
-                int stateVersion = 0;
-                if (targetLod < 16 && world.Chunks.TryGet(coord, out ChunkState state))
-                    stateVersion = state.Version;
-                int cellFeatureRev = (targetLod < 16 && (!hasLoaded || globalCellRevChanged || existing.FeatureVersion != stateVersion))
+                int cellFeatureRev = targetLod < 16
                     ? GetChunkCellFeatureRevision(world.Terrain, coord)
                     : (hasLoaded ? existing.CellFeatureRevision : 0);
+                int stateVersion = 0;
+                if (world.Chunks.TryGet(coord, out ChunkState state))
+                {
+                    if (targetLod < 16)
+                    {
+                        world.Chunks.SyncEcoFeaturesIfStale(world.Terrain, state);
+                        stateVersion = state.Version;
+                    }
+                }
 
                 _desiredChunks[coord] = (targetLod, stateVersion, cellFeatureRev);
             }
         }
-        _lastGlobalCellFeatureRevision = currentGlobalCellRev;
 
         foreach (var kv in _desiredChunks)
         {
@@ -1515,7 +1589,7 @@ public partial class TerrainStreamer3D : Node3D
                 && targetLod < 16
                 && (existing.FeatureVersion != stateVersion || existing.CellFeatureRevision != cellFeatureRev);
             bool isWaterStageStale = hasLoaded && existing.HasWaterMeshes
-                && existing.WaterStageRevision != currentWaterStageRev;
+                && existing.WaterStageRevision != GetChunkWaterStageRevision(world.Terrain, coord);
             bool isOuterEdgeStale = hasLoaded && existing.LodStepM == 2 && targetLod == 2
                 && existing.OuterLod2EdgeMask != outerMask;
             bool isMacroCarveStale = false;
@@ -2223,7 +2297,7 @@ public partial class TerrainStreamer3D : Node3D
             BedRevision = terrain.DynamicWater.GetMaxBedRevisionInBounds(
                 ox, Meter.Create(minX + size), oz, Meter.Create(minZ + size)),
             MacroCarveRevision = terrain.MacroWatershed.CarveRevision,
-            WaterStageRevision = GetWatershedWaterStageRevision(terrain),
+            WaterStageRevision = GetChunkWaterStageRevision(terrain, coord),
             CarveSig = MacroCarveSignature.Compute(terrain, minX, minZ, size),
         };
 

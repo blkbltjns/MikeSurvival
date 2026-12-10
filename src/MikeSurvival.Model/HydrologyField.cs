@@ -1097,9 +1097,13 @@ public sealed class HydrologyField
             : (dischargeM3PerSec >= FMinCreekQ ? WaterKind.Creek : WaterKind.Rill);
 
     private HydrologyTile GetOrBuildTile(int tx, int tz)
-        => _tiles.GetOrAdd(
+    {
+        if (_tiles.TryGetValue((tx, tz), out Lazy<HydrologyTile>? hit))
+            return hit.Value;
+        return _tiles.GetOrAdd(
             (tx, tz),
             key => new Lazy<HydrologyTile>(() => BuildTile(key.Tx, key.Tz), System.Threading.LazyThreadSafetyMode.ExecutionAndPublication)).Value;
+    }
 
     private static Fraction SegmentMaxOuterSpan(in StreamSegment seg)
     {

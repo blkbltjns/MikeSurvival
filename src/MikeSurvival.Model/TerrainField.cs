@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
 
@@ -340,6 +341,228 @@ public sealed class TerrainField
     private readonly Dictionary<MacroCellCoord, int> _registeredMacroCarvedCounts = new();
     private readonly List<CrossMacroExitRecord> _crossMacroExits = new();
     private readonly Dictionary<(int SubX, int SubZ), (Meter SillDeltaMeters, AreaM2 DamGapAreaM2)> _playerHydraulicStamps = new();
+    private readonly ConcurrentDictionary<MacroCellCoord, MacroCellHydrologyReadSnapshot> _macroHydroReadCache = new();
+
+    private sealed class MacroCellHydrologyReadSnapshot
+    {
+        public readonly int GlobalHistoryStageRevision;
+        public readonly int CellWaterStageRevision;
+        public readonly long StateStamp;
+        public readonly bool[] IsInitialized;
+        public readonly Fraction[] SoilSaturationFrac;
+        public readonly Meter[] SnowSweMeters;
+        public readonly Fraction[] FlowScaleFrac;
+        public readonly Meter[] PondStageMeters;
+        public readonly bool[] HasLocalPond;
+        public readonly Meter[] LocalPondStageMeters;
+        public readonly bool[] IsLocalPlayerImpoundment;
+
+        public MacroCellHydrologyReadSnapshot(
+            int globalHistoryStageRevision,
+            int cellWaterStageRevision,
+            long stateStamp,
+            bool[] isInitialized,
+            Fraction[] soilSaturationFrac,
+            Meter[] snowSweMeters,
+            Fraction[] flowScaleFrac,
+            Meter[] pondStageMeters,
+            bool[] hasLocalPond,
+            Meter[] localPondStageMeters,
+            bool[] isLocalPlayerImpoundment)
+        {
+            GlobalHistoryStageRevision = globalHistoryStageRevision;
+            CellWaterStageRevision = cellWaterStageRevision;
+            StateStamp = stateStamp;
+            IsInitialized = isInitialized;
+            SoilSaturationFrac = soilSaturationFrac;
+            SnowSweMeters = snowSweMeters;
+            FlowScaleFrac = flowScaleFrac;
+            PondStageMeters = pondStageMeters;
+            HasLocalPond = hasLocalPond;
+            LocalPondStageMeters = localPondStageMeters;
+            IsLocalPlayerImpoundment = isLocalPlayerImpoundment;
+        }
+    }
+
+    private static long ComputeMacroCellStateStampLocked(MacroCellHydrologyState cell)
+    {
+        long stamp = ((long)cell.WaterStageRevision << 20) ^ ((long)cell.PartitionCount << 12);
+        int partCount = cell.PartitionCount;
+        for (int p = 0; p < partCount; p++)
+        {
+            if (cell.IsPartitionInitialized(p))
+            {
+                long ticks = cell.GetPartitionLastUpdatedTime(p).Seconds().FloorToLong();
+                stamp = unchecked(stamp * 1099511628211L ^ (ticks + p * 31L + 1L));
+            }
+        }
+        return stamp;
+    }
+
+    private static MacroCellHydrologyReadSnapshot BuildMacroCellReadSnapshotLocked(
+        MacroCellHydrologyState cell,
+        int globalHistoryStageRevision,
+        long stateStamp)
+    {
+        const int count = MacroCellHydrologyState.SubCount;
+        var isInit = new bool[count];
+        var soilSat = new Fraction[count];
+        var snowSwe = new Meter[count];
+        var flowScale = new Fraction[count];
+        var pondStage = new Meter[count];
+        var hasLocalPond = new bool[count];
+        var localPondStage = new Meter[count];
+        var isLocalImpound = new bool[count];
+
+        int partCount = cell.PartitionCount;
+        var partUpstreamSubs = new int[partCount];
+        var partExitQ = new DischargeM3PerSec[partCount];
+        var partPrimaryPondStage = new Meter[partCount];
+        var partMeanSwe = new Meter[partCount];
+        for (int p = 0; p < partCount; p++)
+        {
+            partUpstreamSubs[p] = CountUpstreamPartitionSubCells(cell, p);
+            partExitQ[p] = cell.GetPartitionPrimaryExitDischarge(p);
+            partPrimaryPondStage[p] = cell.GetPartitionPrimaryPondStageMeters(p);
+            partMeanSwe[p] = cell.GetPartitionMeanSweMeters(p);
+        }
+
+        // Reference Colorado Front Range mean annual runoff yield (~426 mm/yr = 1.35e-8 m/s).
+        Fraction refMeanRunoffMps = Fraction.Of(1.35e-8);
+        Fraction minQRef = Fraction.Of(0.002);
+        Fraction minFlowScale = Fraction.Of(0.20);
+        Fraction maxFlowScale = Fraction.Of(2.50);
+        Fraction subAreaM2 = WatershedHistoryConstants.SubCellAreaM2.SquareMeters();
+
+        for (int localIdx = 0; localIdx < count; localIdx++)
+        {
+            int partId = cell.SubToPartitionId[localIdx];
+            int pondIdx = cell.SubToPondIndex[localIdx];
+            pondStage[localIdx] = (pondIdx >= 0 && pondIdx < cell.Ponds.Length)
+                ? cell.Ponds[pondIdx].StageMeters
+                : ((uint)partId < (uint)partCount ? partPrimaryPondStage[partId] : Meter.Zero);
+
+            bool subInit = cell.IsSubCellInitialized[localIdx];
+            isInit[localIdx] = subInit;
+            if (!subInit)
+            {
+                flowScale[localIdx] = Fraction.One;
+                continue;
+            }
+
+            soilSat[localIdx] = cell.SampleSoilSaturationFracByLocalIdx(localIdx);
+            snowSwe[localIdx] = cell.IsPondSubCell[localIdx]
+                ? ((uint)partId < (uint)partCount ? partMeanSwe[partId] : Meter.Zero)
+                : cell.SnowSweMeters[localIdx];
+
+            DischargeM3PerSec liveQ = (uint)partId < (uint)partCount ? partExitQ[partId] : DischargeM3PerSec.Zero;
+            if (cell.TryGetSubCellPondSpillQ(localIdx, out DischargeM3PerSec pondSpillQ) && pondSpillQ > liveQ)
+                liveQ = pondSpillQ;
+
+            int upstreamSubs = (uint)partId < (uint)partCount ? partUpstreamSubs[partId] : 1;
+            Fraction qRef = Fraction.Max(minQRef, Fraction.Of(upstreamSubs) * subAreaM2 * refMeanRunoffMps);
+            flowScale[localIdx] = (liveQ.CubicMetersPerSec() / qRef).LimitTo(minFlowScale, maxFlowScale);
+
+            if (cell.TryGetLocalPondStageMeters(localIdx, out Meter lpStage, out bool lpImpound))
+            {
+                hasLocalPond[localIdx] = true;
+                localPondStage[localIdx] = lpStage;
+                isLocalImpound[localIdx] = lpImpound;
+            }
+        }
+
+        return new MacroCellHydrologyReadSnapshot(
+            globalHistoryStageRevision,
+            cell.WaterStageRevision,
+            stateStamp,
+            isInit,
+            soilSat,
+            snowSwe,
+            flowScale,
+            pondStage,
+            hasLocalPond,
+            localPondStage,
+            isLocalImpound);
+    }
+
+    private void RefreshMacroReadSnapshotsLocked(WatershedHydrologyHistory history)
+    {
+        int globalRev = history.WaterStageRevision;
+        IReadOnlyList<MacroCellHydrologyState> cells = history.AllCells;
+        for (int i = 0; i < cells.Count; i++)
+        {
+            MacroCellHydrologyState cell = cells[i];
+            long stamp = ComputeMacroCellStateStampLocked(cell);
+            if (_macroHydroReadCache.TryGetValue(cell.Coord, out MacroCellHydrologyReadSnapshot? existing)
+                && existing.StateStamp == stamp
+                && existing.GlobalHistoryStageRevision == globalRev)
+                continue;
+            _macroHydroReadCache[cell.Coord] = BuildMacroCellReadSnapshotLocked(cell, globalRev, stamp);
+        }
+    }
+
+    private bool TryGetMacroReadSnapshot(
+        WatershedHydrologyHistory history,
+        MacroCellCoord macroCoord,
+        out MacroCellHydrologyReadSnapshot? snapshot)
+    {
+        int globalRev = history.WaterStageRevision;
+        if (_macroHydroReadCache.TryGetValue(macroCoord, out snapshot)
+            && snapshot.GlobalHistoryStageRevision == globalRev)
+            return true;
+
+        // Non-blocking try-lock: single-threaded callers & tests refresh immediately; live main/water
+        // threads never block behind a background chunk catch-up holding _couplingLock.
+        if (Monitor.TryEnter(_couplingLock))
+        {
+            try
+            {
+                if (history.TryGetCell(macroCoord, out MacroCellHydrologyState? cell) && cell is not null)
+                {
+                    long stamp = ComputeMacroCellStateStampLocked(cell);
+                    int curGlobalRev = history.WaterStageRevision;
+                    if (_macroHydroReadCache.TryGetValue(macroCoord, out MacroCellHydrologyReadSnapshot? cur)
+                        && cur.StateStamp == stamp
+                        && cur.GlobalHistoryStageRevision == curGlobalRev)
+                    {
+                        snapshot = cur;
+                        return true;
+                    }
+                    MacroCellHydrologyReadSnapshot built = BuildMacroCellReadSnapshotLocked(cell, curGlobalRev, stamp);
+                    _macroHydroReadCache[macroCoord] = built;
+                    snapshot = built;
+                    return true;
+                }
+                snapshot = null;
+                return false;
+            }
+            finally
+            {
+                Monitor.Exit(_couplingLock);
+            }
+        }
+
+        // Another thread is mid-update: serve the most recent valid cached snapshot without blocking.
+        return snapshot is not null;
+    }
+
+    /// <summary>
+    /// Returns the local owning macro-cell water stage revision for the 64 m sub-cell
+    /// (<paramref name="subX"/>, <paramref name="subZ"/>) lock-free in O(1), so streaming
+    /// chunks only rebuild when their own basin stage shifts rather than on distant updates.
+    /// </summary>
+    public int GetSubCellWaterStageRevision(int subX, int subZ)
+    {
+        WatershedHydrologyHistory? history = _watershedHistory;
+        if (history is null)
+            return 0;
+
+        var subCoord = new SubCellCoord(subX, subZ);
+        return TryGetMacroReadSnapshot(history, subCoord.MacroCell, out MacroCellHydrologyReadSnapshot? snap)
+            && snap is not null
+            ? snap.CellWaterStageRevision
+            : 0;
+    }
 
     private readonly struct CrossMacroExitRecord
     {
@@ -547,6 +770,7 @@ public sealed class TerrainField
                     _ecohydrology.ReanchorWeather(wyStart, metSampler);
                 }
                 _watershedWeatherResetRevision = weather.ResetRevision;
+                _macroHydroReadCache.Clear();
             }
         }
     }
@@ -850,10 +1074,13 @@ public sealed class TerrainField
         WatershedHydrologyHistory? history = _watershedHistory;
         if (history is not null)
         {
-            lock (_couplingLock)
+            var subCoord = new SubCellCoord(subX, subZ);
+            if (TryGetMacroReadSnapshot(history, subCoord.MacroCell, out MacroCellHydrologyReadSnapshot? snap)
+                && snap is not null)
             {
-                if (history.TryGetSubCellSnapshot(subX, subZ, out SubCellHydrologySnapshot snap))
-                    return snap.SoilSaturationFrac;
+                int localIdx = subCoord.LocalSubIndex;
+                if (snap.IsInitialized[localIdx])
+                    return snap.SoilSaturationFrac[localIdx];
             }
         }
 
@@ -880,28 +1107,19 @@ public sealed class TerrainField
         int subX = WatershedHistoryConstants.WorldToSubCoord(xMeters);
         int subZ = WatershedHistoryConstants.WorldToSubCoord(zMeters);
         var subCoord = new SubCellCoord(subX, subZ);
-        lock (_couplingLock)
+        if (TryGetMacroReadSnapshot(history, subCoord.MacroCell, out MacroCellHydrologyReadSnapshot? snap)
+            && snap is not null)
         {
-            if (!history.TryGetCell(subCoord.MacroCell, out MacroCellHydrologyState? cell) || cell is null)
-            {
-                snowSweMeters = Meter.Zero;
-                return false;
-            }
-
             int localIdx = subCoord.LocalSubIndex;
-            if (!cell.IsSubCellInitialized[localIdx])
+            if (snap.IsInitialized[localIdx])
             {
-                snowSweMeters = Meter.Zero;
-                return false;
+                snowSweMeters = snap.SnowSweMeters[localIdx];
+                return true;
             }
-
-            // Open-water pond sub-cells accumulate pond ice rather than terrestrial snowpack SWE;
-            // use the owning partition's mean terrestrial snowpack SWE for bank snow seeding.
-            snowSweMeters = cell.IsPondSubCell[localIdx]
-                ? cell.GetPartitionMeanSweMeters(cell.SubToPartitionId[localIdx])
-                : cell.SnowSweMeters[localIdx];
-            return true;
         }
+
+        snowSweMeters = Meter.Zero;
+        return false;
     }
 
     /// <summary>
@@ -919,29 +1137,15 @@ public sealed class TerrainField
         int subZ = WatershedHistoryConstants.WorldToSubCoord(zMeters);
         var subCoord = new SubCellCoord(subX, subZ);
 
-        lock (_couplingLock)
+        if (TryGetMacroReadSnapshot(history, subCoord.MacroCell, out MacroCellHydrologyReadSnapshot? snap)
+            && snap is not null)
         {
-            if (!history.TryGetCell(subCoord.MacroCell, out MacroCellHydrologyState? cell) || cell is null)
-                return Fraction.One;
-
             int localIdx = subCoord.LocalSubIndex;
-            if (!cell.IsSubCellInitialized[localIdx])
-                return Fraction.One;
-
-            int partId = cell.SubToPartitionId[localIdx];
-            DischargeM3PerSec liveQ = cell.GetPartitionPrimaryExitDischarge(partId);
-            if (cell.TryGetSubCellPondSpillQ(localIdx, out DischargeM3PerSec pondSpillQ) && pondSpillQ > liveQ)
-                liveQ = pondSpillQ;
-
-            int upstreamSubs = CountUpstreamPartitionSubCells(cell, partId);
-            // Reference Colorado Front Range mean annual runoff yield (~426 mm/yr = 1.35e-8 m/s).
-            Fraction refMeanRunoffMps = Fraction.Of(1.35e-8);
-            Fraction qRef = Fraction.Max(
-                Fraction.Of(0.002),
-                Fraction.Of(upstreamSubs) * WatershedHistoryConstants.SubCellAreaM2.SquareMeters() * refMeanRunoffMps);
-            Fraction ratio = liveQ.CubicMetersPerSec() / qRef;
-            return ratio.LimitTo(Fraction.Of(0.20), Fraction.Of(2.50));
+            if (snap.IsInitialized[localIdx])
+                return snap.FlowScaleFrac[localIdx];
         }
+
+        return Fraction.One;
     }
 
     /// <summary>Returns the live pond stage elevation (m) at (<paramref name="xMeters"/>, <paramref name="zMeters"/>), or 0 if no pond exists in the owning partition.</summary>
@@ -955,18 +1159,11 @@ public sealed class TerrainField
         int subZ = WatershedHistoryConstants.WorldToSubCoord(zMeters);
         var subCoord = new SubCellCoord(subX, subZ);
 
-        lock (_couplingLock)
-        {
-            if (!history.TryGetCell(subCoord.MacroCell, out MacroCellHydrologyState? cell) || cell is null)
-                return Meter.Zero;
+        if (TryGetMacroReadSnapshot(history, subCoord.MacroCell, out MacroCellHydrologyReadSnapshot? snap)
+            && snap is not null)
+            return snap.PondStageMeters[subCoord.LocalSubIndex];
 
-            int localIdx = subCoord.LocalSubIndex;
-            int pondIdx = cell.SubToPondIndex[localIdx];
-            if (pondIdx >= 0 && pondIdx < cell.Ponds.Length)
-                return cell.Ponds[pondIdx].StageMeters;
-
-            return cell.GetPartitionPrimaryPondStageMeters(cell.SubToPartitionId[localIdx]);
-        }
+        return Meter.Zero;
     }
 
     /// <summary>
@@ -991,25 +1188,21 @@ public sealed class TerrainField
         int subZ = WatershedHistoryConstants.WorldToSubCoord(zMeters);
         var subCoord = new SubCellCoord(subX, subZ);
 
-        lock (_couplingLock)
+        if (TryGetMacroReadSnapshot(history, subCoord.MacroCell, out MacroCellHydrologyReadSnapshot? snap)
+            && snap is not null)
         {
-            if (!history.TryGetCell(subCoord.MacroCell, out MacroCellHydrologyState? cell) || cell is null)
-            {
-                stageMeters = Meter.Zero;
-                isPlayerImpoundment = false;
-                return false;
-            }
-
             int localIdx = subCoord.LocalSubIndex;
-            if (!cell.IsSubCellInitialized[localIdx])
+            if (snap.IsInitialized[localIdx] && snap.HasLocalPond[localIdx])
             {
-                stageMeters = Meter.Zero;
-                isPlayerImpoundment = false;
-                return false;
+                stageMeters = snap.LocalPondStageMeters[localIdx];
+                isPlayerImpoundment = snap.IsLocalPlayerImpoundment[localIdx];
+                return true;
             }
-
-            return cell.TryGetLocalPondStageMeters(localIdx, out stageMeters, out isPlayerImpoundment);
         }
+
+        stageMeters = Meter.Zero;
+        isPlayerImpoundment = false;
+        return false;
     }
 
     /// <summary>
@@ -1047,11 +1240,13 @@ public sealed class TerrainField
                     _ecohydrology.ReanchorWeather(wyStart, metSampler);
                 }
                 _watershedWeatherResetRevision = weather.ResetRevision;
+                _macroHydroReadCache.Clear();
             }
 
             (int targetMacroX, int targetMacroZ) = MacroWatershedGrid.WorldToMacroCell(xMeters, zMeters);
             EnsureConnectedMacroCellsRegisteredLocked(history, targetMacroX, targetMacroZ);
             history.AdvanceUpstreamWatershedTo(targetSubX, targetSubZ, targetWorldTime);
+            RefreshMacroReadSnapshotsLocked(history);
 
             if (materializeTargetEcoCell
                 && _ecohydrology is not null
@@ -1126,7 +1321,10 @@ public sealed class TerrainField
             }
 
             if (_watershedHistory is not null)
+            {
                 _watershedHistory.ApplyPlayerHydraulicEdit(subX, subZ, sillDeltaMeters, damGapAreaM2);
+                RefreshMacroReadSnapshotsLocked(_watershedHistory);
+            }
         }
     }
 

@@ -1040,9 +1040,14 @@ public sealed class LocalFluvialErosionField
     private MesoDrainageTile GetOrBuildMesoTile(int mx, int mz)
     {
         int curRev = CurrentMacroCarveRevision;
-        Lazy<MesoDrainageTile> lazy = _mesoTiles.GetOrAdd(
-            (mx, mz),
-            key => new Lazy<MesoDrainageTile>(() => MesoDrainageTile.Build(_terrain, key.Mx, key.Mz, CurrentMacroCarveRevision), LazyThreadSafetyMode.ExecutionAndPublication));
+        bool added = false;
+        if (!_mesoTiles.TryGetValue((mx, mz), out Lazy<MesoDrainageTile>? lazy))
+        {
+            added = true;
+            lazy = _mesoTiles.GetOrAdd(
+                (mx, mz),
+                key => new Lazy<MesoDrainageTile>(() => MesoDrainageTile.Build(_terrain, key.Mx, key.Mz, CurrentMacroCarveRevision), LazyThreadSafetyMode.ExecutionAndPublication));
+        }
         MesoDrainageTile tile = lazy.Value;
         if (curRev != 0 && tile.BuiltCarveRev != curRev)
         {
@@ -1059,20 +1064,32 @@ public sealed class LocalFluvialErosionField
                 tile = _mesoTiles[(mx, mz)].Value;
             }
         }
-        long nowTick = Stopwatch.GetTimestamp();
-        if (nowTick - tile.LastAccessTick >= Stopwatch.Frequency)
-            tile.LastAccessTick = nowTick;
-        if (_mesoTiles.Count > MaxCachedMesoTiles)
-            TrimTileCache(_mesoTiles, _mesoTrimLock, MaxCachedMesoTiles, static t => t.LastAccessTick);
+        if (added)
+        {
+            tile.LastAccessTick = Stopwatch.GetTimestamp();
+            if (_mesoTiles.Count > MaxCachedMesoTiles)
+                TrimTileCache(_mesoTiles, _mesoTrimLock, MaxCachedMesoTiles, static t => t.LastAccessTick);
+        }
+        else
+        {
+            long nowTick = Stopwatch.GetTimestamp();
+            if (nowTick - tile.LastAccessTick >= Stopwatch.Frequency)
+                tile.LastAccessTick = nowTick;
+        }
         return tile;
     }
 
     private LocalErosionTile GetOrBuildErosionTile(int tx, int tz)
     {
         int curRev = CurrentMacroCarveRevision;
-        Lazy<LocalErosionTile> lazy = _erosionTiles.GetOrAdd(
-            (tx, tz),
-            key => new Lazy<LocalErosionTile>(() => BuildErosionTileForCoord(key.Tx, key.Tz), LazyThreadSafetyMode.ExecutionAndPublication));
+        bool added = false;
+        if (!_erosionTiles.TryGetValue((tx, tz), out Lazy<LocalErosionTile>? lazy))
+        {
+            added = true;
+            lazy = _erosionTiles.GetOrAdd(
+                (tx, tz),
+                key => new Lazy<LocalErosionTile>(() => BuildErosionTileForCoord(key.Tx, key.Tz), LazyThreadSafetyMode.ExecutionAndPublication));
+        }
         LocalErosionTile tile = lazy.Value;
         if (curRev != 0 && tile.BuiltCarveRev != curRev)
         {
@@ -1089,11 +1106,18 @@ public sealed class LocalFluvialErosionField
                 tile = _erosionTiles[(tx, tz)].Value;
             }
         }
-        long nowTick = Stopwatch.GetTimestamp();
-        if (nowTick - tile.LastAccessTick >= Stopwatch.Frequency)
-            tile.LastAccessTick = nowTick;
-        if (_erosionTiles.Count > MaxCachedLocalTiles)
-            TrimTileCache(_erosionTiles, _erosionTrimLock, MaxCachedLocalTiles, static t => t.LastAccessTick);
+        if (added)
+        {
+            tile.LastAccessTick = Stopwatch.GetTimestamp();
+            if (_erosionTiles.Count > MaxCachedLocalTiles)
+                TrimTileCache(_erosionTiles, _erosionTrimLock, MaxCachedLocalTiles, static t => t.LastAccessTick);
+        }
+        else
+        {
+            long nowTick = Stopwatch.GetTimestamp();
+            if (nowTick - tile.LastAccessTick >= Stopwatch.Frequency)
+                tile.LastAccessTick = nowTick;
+        }
         return tile;
     }
 
@@ -1110,9 +1134,14 @@ public sealed class LocalFluvialErosionField
     private MacroFlowTile GetOrBuildMacroFlowTile(int mx, int mz)
     {
         int curRev = CurrentMacroCarveRevision;
-        Lazy<MacroFlowTile> lazy = _macroFlowTiles.GetOrAdd(
-            (mx, mz),
-            key => new Lazy<MacroFlowTile>(() => BuildMacroFlowTileForCoord(key.Mx, key.Mz), LazyThreadSafetyMode.ExecutionAndPublication));
+        bool added = false;
+        if (!_macroFlowTiles.TryGetValue((mx, mz), out Lazy<MacroFlowTile>? lazy))
+        {
+            added = true;
+            lazy = _macroFlowTiles.GetOrAdd(
+                (mx, mz),
+                key => new Lazy<MacroFlowTile>(() => BuildMacroFlowTileForCoord(key.Mx, key.Mz), LazyThreadSafetyMode.ExecutionAndPublication));
+        }
         MacroFlowTile tile = lazy.Value;
         if (curRev != 0 && tile.BuiltCarveRev != curRev)
         {
@@ -1129,11 +1158,18 @@ public sealed class LocalFluvialErosionField
                 tile = _macroFlowTiles[(mx, mz)].Value;
             }
         }
-        long nowTick = Stopwatch.GetTimestamp();
-        if (nowTick - tile.LastAccessTick >= Stopwatch.Frequency)
-            tile.LastAccessTick = nowTick;
-        if (_macroFlowTiles.Count > MaxCachedMacroFlowTiles)
-            TrimTileCache(_macroFlowTiles, _flowTrimLock, MaxCachedMacroFlowTiles, static t => t.LastAccessTick);
+        if (added)
+        {
+            tile.LastAccessTick = Stopwatch.GetTimestamp();
+            if (_macroFlowTiles.Count > MaxCachedMacroFlowTiles)
+                TrimTileCache(_macroFlowTiles, _flowTrimLock, MaxCachedMacroFlowTiles, static t => t.LastAccessTick);
+        }
+        else
+        {
+            long nowTick = Stopwatch.GetTimestamp();
+            if (nowTick - tile.LastAccessTick >= Stopwatch.Frequency)
+                tile.LastAccessTick = nowTick;
+        }
         return tile;
     }
 

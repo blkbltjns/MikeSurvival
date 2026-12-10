@@ -147,13 +147,17 @@ public partial class Main : Node3D
         public double FrameMs;
         public double ProcessMs;
         public double RenderAndEngineMs;
+        public double EnvMs;
         public double WorldAdvanceMs;
+        public double ReadoutMs;
         public double StreamerMs;
         public double DynFocusMs;
         public double DynStepMs;
         public double DynStepBgMs;
         public double ParticlesMs;
+        public double LightningPollMs;
         public double DirtyBedMs;
+        public double CameraMs;
         public double DynRenderSyncMs;
         public double TerrainGridMs;
         public double MeshRebuildMs;
@@ -182,13 +186,17 @@ public partial class Main : Node3D
         _sumPerf.FrameMs += s.FrameMs;
         _sumPerf.ProcessMs += s.ProcessMs;
         _sumPerf.RenderAndEngineMs += s.RenderAndEngineMs;
+        _sumPerf.EnvMs += s.EnvMs;
         _sumPerf.WorldAdvanceMs += s.WorldAdvanceMs;
+        _sumPerf.ReadoutMs += s.ReadoutMs;
         _sumPerf.StreamerMs += s.StreamerMs;
         _sumPerf.DynFocusMs += s.DynFocusMs;
         _sumPerf.DynStepMs += s.DynStepMs;
         _sumPerf.DynStepBgMs += s.DynStepBgMs;
         _sumPerf.ParticlesMs += s.ParticlesMs;
+        _sumPerf.LightningPollMs += s.LightningPollMs;
         _sumPerf.DirtyBedMs += s.DirtyBedMs;
+        _sumPerf.CameraMs += s.CameraMs;
         _sumPerf.DynRenderSyncMs += s.DynRenderSyncMs;
         _sumPerf.TerrainGridMs += s.TerrainGridMs;
         _sumPerf.MeshRebuildMs += s.MeshRebuildMs;
@@ -205,13 +213,17 @@ public partial class Main : Node3D
         _peakPerf.FrameMs = Math.Max(_peakPerf.FrameMs, s.FrameMs);
         _peakPerf.ProcessMs = Math.Max(_peakPerf.ProcessMs, s.ProcessMs);
         _peakPerf.RenderAndEngineMs = Math.Max(_peakPerf.RenderAndEngineMs, s.RenderAndEngineMs);
+        _peakPerf.EnvMs = Math.Max(_peakPerf.EnvMs, s.EnvMs);
         _peakPerf.WorldAdvanceMs = Math.Max(_peakPerf.WorldAdvanceMs, s.WorldAdvanceMs);
+        _peakPerf.ReadoutMs = Math.Max(_peakPerf.ReadoutMs, s.ReadoutMs);
         _peakPerf.StreamerMs = Math.Max(_peakPerf.StreamerMs, s.StreamerMs);
         _peakPerf.DynFocusMs = Math.Max(_peakPerf.DynFocusMs, s.DynFocusMs);
         _peakPerf.DynStepMs = Math.Max(_peakPerf.DynStepMs, s.DynStepMs);
         _peakPerf.DynStepBgMs = Math.Max(_peakPerf.DynStepBgMs, s.DynStepBgMs);
         _peakPerf.ParticlesMs = Math.Max(_peakPerf.ParticlesMs, s.ParticlesMs);
+        _peakPerf.LightningPollMs = Math.Max(_peakPerf.LightningPollMs, s.LightningPollMs);
         _peakPerf.DirtyBedMs = Math.Max(_peakPerf.DirtyBedMs, s.DirtyBedMs);
+        _peakPerf.CameraMs = Math.Max(_peakPerf.CameraMs, s.CameraMs);
         _peakPerf.DynRenderSyncMs = Math.Max(_peakPerf.DynRenderSyncMs, s.DynRenderSyncMs);
         _peakPerf.TerrainGridMs = Math.Max(_peakPerf.TerrainGridMs, s.TerrainGridMs);
         _peakPerf.MeshRebuildMs = Math.Max(_peakPerf.MeshRebuildMs, s.MeshRebuildMs);
@@ -239,13 +251,17 @@ public partial class Main : Node3D
         dict["frame_ms"] = Math.Round(m.FrameMs * scale, 3);
         dict["process_ms"] = Math.Round(m.ProcessMs * scale, 3);
         dict["render_and_engine_ms"] = Math.Round(m.RenderAndEngineMs * scale, 3);
+        dict["env_ms"] = Math.Round(m.EnvMs * scale, 3);
         dict["world_advance_ms"] = Math.Round(m.WorldAdvanceMs * scale, 3);
+        dict["readout_ms"] = Math.Round(m.ReadoutMs * scale, 3);
         dict["streamer_ms"] = Math.Round(m.StreamerMs * scale, 3);
         dict["dyn_focus_ms"] = Math.Round(m.DynFocusMs * scale, 3);
         dict["dyn_step_ms"] = Math.Round(m.DynStepMs * scale, 3);
         dict["dyn_step_bg_ms"] = Math.Round(m.DynStepBgMs * scale, 3);
         dict["particles_ms"] = Math.Round(m.ParticlesMs * scale, 3);
+        dict["lightning_poll_ms"] = Math.Round(m.LightningPollMs * scale, 3);
         dict["dirty_bed_ms"] = Math.Round(m.DirtyBedMs * scale, 3);
+        dict["camera_ms"] = Math.Round(m.CameraMs * scale, 3);
         dict["dyn_render_sync_ms"] = Math.Round(m.DynRenderSyncMs * scale, 3);
         dict["terrain_grid_ms"] = Math.Round(m.TerrainGridMs * scale, 3);
         dict["mesh_rebuild_ms"] = Math.Round(m.MeshRebuildMs * scale, 3);
@@ -765,7 +781,9 @@ public partial class Main : Node3D
         }
 
         bool simPaused = _paused || noteBlocking;
+        long tEnv0 = Stopwatch.GetTimestamp();
         UpdateWorldEnvironment();
+        double envMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tEnv0);
 
         long tWorld0 = Stopwatch.GetTimestamp();
         if (!simPaused)
@@ -788,7 +806,9 @@ public partial class Main : Node3D
             }
         }
 
+        long tReadout0 = Stopwatch.GetTimestamp();
         WorldReadout readout = Readout();
+        double readoutMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tReadout0);
 
         long tStreamer0 = Stopwatch.GetTimestamp();
         _streamer.UpdateStreaming(_world, LookForward3D(), _timeScale);
@@ -806,6 +826,7 @@ public partial class Main : Node3D
         double dynFocusMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tDynFocus0);
 
         double particlesMs = 0.0;
+        double lightningPollMs = 0.0;
         if (!simPaused)
         {
             long tParticles0 = Stopwatch.GetTimestamp();
@@ -821,7 +842,9 @@ public partial class Main : Node3D
                 _sampleSnowSurfaceYDelegate ??= SampleSolidSnowSurfaceYMetersFast);
             particlesMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tParticles0);
 
+            long tLight0 = Stopwatch.GetTimestamp();
             PollAndProcessLiveLightning(dynPx, dynPz);
+            lightningPollMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tLight0);
         }
         _lightningVisuals?.UpdateBolts(simPaused ? 0.0 : delta, _streamer.OriginXMeters, _streamer.OriginZMeters);
 
@@ -836,7 +859,9 @@ public partial class Main : Node3D
         _lastOdometerM = readout.OdometerMeters;
         bool moving = _world.Moves && _world.CreditedSpeedMps > SpeedMps.Zero && !simPaused;
 
+        long tCam0 = Stopwatch.GetTimestamp();
         PlaceSurvivorAndCamera(movedM, delta, moving);
+        double cameraMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tCam0);
 
         long tAtmo0 = Stopwatch.GetTimestamp();
         UpdateAtmosphere(readout, simPaused ? 0.0 : delta);
@@ -882,13 +907,17 @@ public partial class Main : Node3D
             FrameMs = renderAndEngineMs + processMs,
             ProcessMs = processMs,
             RenderAndEngineMs = renderAndEngineMs,
+            EnvMs = envMs,
             WorldAdvanceMs = worldAdvanceMs,
+            ReadoutMs = readoutMs,
             StreamerMs = streamerMs,
             DynFocusMs = dynFocusMs,
             DynStepMs = dynStepMs,
             DynStepBgMs = dynStepBgMs,
             ParticlesMs = particlesMs,
+            LightningPollMs = lightningPollMs,
             DirtyBedMs = dirtyBedMs,
+            CameraMs = cameraMs,
             DynRenderSyncMs = dynRenderSyncMs,
             TerrainGridMs = _dynamicWaterRenderer.LastTerrainGridMs,
             MeshRebuildMs = _dynamicWaterRenderer.LastMeshRebuildMs,
@@ -1249,6 +1278,7 @@ public partial class Main : Node3D
     }
 
     private float _cachedSnowMeltForParticles = 0.2f;
+    private bool _wasLocalSnowActive;
     private Func<double, double, double> _sampleSnowSurfaceYDelegate;
     private Func<double, double, float> _sampleSnowCanopyShadeDelegate;
     private Func<double, double, Vector2> _samplePrecipSurfaceDelegate;
@@ -2021,43 +2051,62 @@ public partial class Main : Node3D
             collectObstacles: _collectPrecipObstaclesDelegate ??= CollectPrecipObstaclesFast,
             snowRevision: _world.Weather.SnowpackRevision);
 
-        (Meter trackPx, Meter trackPz) = _world.ProjectedPositionMeters;
-        _sampleTerrainElevationDelegate ??= (tx, tz) =>
-            _world.Terrain.ElevationAt(Meter.Create(tx), Meter.Create(tz)).Meters().ToDisplayDouble();
-        _snowTracks3D?.Update(
-            _world.SnowTracks,
-            trackPx.Meters().ToDisplayDouble(),
-            trackPz.Meters().ToDisplayDouble(),
-            _streamer.OriginXMeters,
-            _streamer.OriginZMeters,
-            _streamer.Assets.TerrainMaterial,
-            _sampleTerrainElevationDelegate);
-        if (_snowChunks3D != null)
+        bool hasAnyLocalSnow = snowCover > 0.001f
+            || _world.CurrentSnowSupport.SnowDepthMeters > Meter.Create(0.002)
+            || _world.SnowTracks.ActiveTrackCount > 0;
+        if (hasAnyLocalSnow || _wasLocalSnowActive)
         {
-            _snowChunks3D.SetSunDirection(sunDirWorld);
-            _snowChunks3D.Update(
+            (Meter trackPx, Meter trackPz) = _world.ProjectedPositionMeters;
+            _sampleTerrainElevationDelegate ??= (tx, tz) =>
+                _world.Terrain.ElevationAt(Meter.Create(tx), Meter.Create(tz)).Meters().ToDisplayDouble();
+            _snowTracks3D?.Update(
                 _world.SnowTracks,
                 trackPx.Meters().ToDisplayDouble(),
                 trackPz.Meters().ToDisplayDouble(),
                 _streamer.OriginXMeters,
                 _streamer.OriginZMeters,
-                _sampleSnowSurfaceYDelegate ??= SampleSolidSnowSurfaceYMetersFast,
-                snowFreshness,
-                _snowTracks3D,
-                _sampleSnowCanopyShadeDelegate ??= SampleSnowCanopyShadeFast);
-        }
-        if (_snowDeformMesh3D != null)
-        {
-            _snowDeformMesh3D.SetAtmosphere(sunDirWorld, sunDirectFrac, snowFreshness, snowMelt);
-            _snowDeformMesh3D.SetChunkShadowEnabled(_snowChunks3D != null && _snowChunks3D.Tuning.Enabled);
-            _snowDeformMesh3D.Update(
-                trackPx.Meters().ToDisplayDouble(),
-                trackPz.Meters().ToDisplayDouble(),
-                _streamer.OriginXMeters,
-                _streamer.OriginZMeters,
-                _snowTracks3D,
                 _streamer.Assets.TerrainMaterial,
-                _sampleSnowDeformSurfaceDelegate ??= SampleSnowDeformBaseSurfaceFast);
+                _sampleTerrainElevationDelegate);
+            if (_snowChunks3D != null)
+            {
+                _snowChunks3D.Visible = hasAnyLocalSnow;
+                _snowChunks3D.SetSunDirection(sunDirWorld);
+                _snowChunks3D.Update(
+                    _world.SnowTracks,
+                    trackPx.Meters().ToDisplayDouble(),
+                    trackPz.Meters().ToDisplayDouble(),
+                    _streamer.OriginXMeters,
+                    _streamer.OriginZMeters,
+                    _sampleSnowSurfaceYDelegate ??= SampleSolidSnowSurfaceYMetersFast,
+                    snowFreshness,
+                    _snowTracks3D,
+                    _sampleSnowCanopyShadeDelegate ??= SampleSnowCanopyShadeFast);
+            }
+            if (_snowDeformMesh3D != null)
+            {
+                _snowDeformMesh3D.Visible = hasAnyLocalSnow;
+                if (hasAnyLocalSnow)
+                {
+                    _snowDeformMesh3D.SetAtmosphere(sunDirWorld, sunDirectFrac, snowFreshness, snowMelt);
+                    _snowDeformMesh3D.SetChunkShadowEnabled(_snowChunks3D != null && _snowChunks3D.Tuning.Enabled);
+                    _snowDeformMesh3D.Update(
+                        trackPx.Meters().ToDisplayDouble(),
+                        trackPz.Meters().ToDisplayDouble(),
+                        _streamer.OriginXMeters,
+                        _streamer.OriginZMeters,
+                        _snowTracks3D,
+                        _streamer.Assets.TerrainMaterial,
+                        _sampleSnowDeformSurfaceDelegate ??= SampleSnowDeformBaseSurfaceFast);
+                }
+            }
+            _wasLocalSnowActive = hasAnyLocalSnow;
+        }
+        else
+        {
+            if (_snowDeformMesh3D != null && _snowDeformMesh3D.Visible)
+                _snowDeformMesh3D.Visible = false;
+            if (_snowChunks3D != null && _snowChunks3D.Visible)
+                _snowChunks3D.Visible = false;
         }
     }
 
@@ -3112,7 +3161,9 @@ public partial class Main : Node3D
         _pausedBeforeNote = _paused;
         _dragLooking = false;
 
+        long tReadout0 = Stopwatch.GetTimestamp();
         WorldReadout readout = Readout();
+        double readoutMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tReadout0);
         (Meter px, Meter pz) = _world.ProjectedPositionMeters;
         ChunkCoord chunk = ChunkCoord.FromWorld(px, pz);
         DateTime now = DateTime.Now;

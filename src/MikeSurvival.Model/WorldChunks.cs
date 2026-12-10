@@ -363,9 +363,11 @@ public sealed class WorldChunkStore
         if (!chunk.IsEcoBacked || !terrain.HasEcohydrologyCell(chunk.Coord.ChunkX, chunk.Coord.ChunkZ))
             return false;
 
-        EcoCellFeaturesView eco = terrain.GetCellFeatures(chunk.Coord.ChunkX, chunk.Coord.ChunkZ);
-        if (eco.CellFeatureRevision == chunk.EcoFeatureRevision)
+        EcoCellFeaturesView peek = terrain.GetCellFeatures(chunk.Coord.ChunkX, chunk.Coord.ChunkZ, materializeIfCompacted: false);
+        if (peek.CellFeatureRevision == chunk.EcoFeatureRevision)
             return false;
+
+        EcoCellFeaturesView eco = terrain.GetCellFeatures(chunk.Coord.ChunkX, chunk.Coord.ChunkZ, materializeIfCompacted: true);
 
         lock (chunk)
         {
