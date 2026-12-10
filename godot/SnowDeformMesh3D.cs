@@ -72,10 +72,10 @@ public sealed partial class SnowDeformMesh3D : Node3D
         blankTrack.Fill(new Color(0f, 0f, 0f, 0f));
         Material.SetShaderParameter("u_snow_track_tex", ImageTexture.CreateFromImage(blankTrack));
 
-        Image blankChunkShadow = Image.CreateEmpty(4, 4, false, Image.Format.R8);
-        blankChunkShadow.Fill(new Color(0f, 0f, 0f, 1f));
-        Material.SetShaderParameter("u_chunk_shadow_tex", ImageTexture.CreateFromImage(blankChunkShadow));
-        Material.SetShaderParameter("u_chunk_shadow_enabled", 0.0f);
+        Image blankClodShadow = Image.CreateEmpty(4, 4, false, Image.Format.R8);
+        blankClodShadow.Fill(new Color(0f, 0f, 0f, 1f));
+        Material.SetShaderParameter("u_clod_shadow_tex", ImageTexture.CreateFromImage(blankClodShadow));
+        Material.SetShaderParameter("u_clod_shadow_enabled", 0.0f);
 
         ArrayMesh gridMesh = BuildPatchGridMesh();
         _meshInstance = new MeshInstance3D
@@ -97,17 +97,17 @@ public sealed partial class SnowDeformMesh3D : Node3D
         _hasCenter = false;
     }
 
-    public void BindChunkShadowTexture(ImageTexture chunkShadowTex)
+    public void BindClodShadowTexture(ImageTexture clodShadowTex)
     {
-        if (chunkShadowTex == null)
+        if (clodShadowTex == null)
             return;
-        Material.SetShaderParameter("u_chunk_shadow_tex", chunkShadowTex);
-        Material.SetShaderParameter("u_chunk_shadow_enabled", 1.0f);
+        Material.SetShaderParameter("u_clod_shadow_tex", clodShadowTex);
+        Material.SetShaderParameter("u_clod_shadow_enabled", 1.0f);
     }
 
-    public void SetChunkShadowEnabled(bool enabled)
+    public void SetClodShadowEnabled(bool enabled)
     {
-        Material.SetShaderParameter("u_chunk_shadow_enabled", enabled ? 1.0f : 0.0f);
+        Material.SetShaderParameter("u_clod_shadow_enabled", enabled ? 1.0f : 0.0f);
     }
 
     public void SetAtmosphere(Vector3 sunDir, float sunDirectFrac, float snowFreshness, float snowMelt)
@@ -324,10 +324,12 @@ public sealed partial class SnowDeformMesh3D : Node3D
 shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_schlick_ggx;
 
+#include ""res://Shaders/rockies_lighting.gdshaderinc""
+
 uniform sampler2D u_base_surf_tex : filter_linear, repeat_disable;
 uniform sampler2D u_snow_track_tex : filter_linear, repeat_disable;
-uniform sampler2D u_chunk_shadow_tex : filter_linear, repeat_disable;
-uniform float u_chunk_shadow_enabled = 0.0;
+uniform sampler2D u_clod_shadow_tex : filter_linear, repeat_disable;
+uniform float u_clod_shadow_enabled = 0.0;
 uniform vec2 u_snow_track_origin_xz = vec2(0.0, 0.0);
 uniform float u_snow_track_span_m = 20.0;
 uniform float u_snow_track_enabled = 1.0;
@@ -782,48 +784,20 @@ void light() {
     // Apply analytical 3D snow-clod directional shadow strictly to direct directional sunlight ATTENUATION
     // (zero effect on ambient skylight, zero double-darkening inside monolith/tree cast shadows, seamless 18 m match to TerrainMaterial).
     float atten = ATTENUATION;
-    if (LIGHT_IS_DIRECTIONAL && u_chunk_shadow_enabled > 0.5) {
+    if (LIGHT_IS_DIRECTIONAL && u_clod_shadow_enabled > 0.5) {
         vec2 sh_uv = (v_world_pos.xz - u_snow_track_origin_xz) / max(u_snow_track_span_m, 1.0);
         if (sh_uv.x > 0.002 && sh_uv.x < 0.998 && sh_uv.y > 0.002 && sh_uv.y < 0.998) {
             float sh_edge = smoothstep(0.002, 0.03, min(min(sh_uv.x, 1.0 - sh_uv.x), min(sh_uv.y, 1.0 - sh_uv.y)));
-            float chunk_sh = texture(u_chunk_shadow_tex, sh_uv).r * sh_edge * smoothstep(0.0, 0.12, v_snow_meta.w);
-            atten *= (1.0 - clamp(chunk_sh * 1.15, 0.0, 0.96));
+            float clod_sh = texture(u_clod_shadow_tex, sh_uv).r * sh_edge * smoothstep(0.0, 0.12, v_snow_meta.w);
+            atten *= (1.0 - clamp(clod_sh * 1.15, 0.0, 0.96));
         }
     }
 
-    // Exact Godot 4 Burley diffuse + BACKLIGHT matching TerrainMaterial's void light() identically.
-    float ndl = max(dot(NORMAL, LIGHT), 0.0);
-    float ndv = max(dot(NORMAL, VIEW), 0.0);
-    vec3 vh = VIEW + LIGHT;
-    float vh_len = length(vh);
-    vec3 h = vh_len > 0.0001 ? (vh / vh_len) : NORMAL;
-    float ldh = max(dot(LIGHT, h), 0.0);
-    float fd90_m1 = 2.0 * ldh * ldh * ROUGHNESS - 0.5;
-    float omv = 1.0 - ndv;
-    float omv5 = omv * omv * omv * omv * omv;
-    float oml = 1.0 - ndl;
-    float oml5 = oml * oml * oml * oml * oml;
-    float fd_v = 1.0 + fd90_m1 * omv5;
-    float fd_l = 1.0 + fd90_m1 * oml5;
-    float diff_brdf = (1.0 / PI) * fd_v * fd_l * ndl;
-    float back_ndl = max(dot(NORMAL, -LIGHT), 0.0);
-    DIFFUSE_LIGHT += LIGHT_COLOR * atten * (diff_brdf + BACKLIGHT * (back_ndl / PI));
-
-    // Exact Godot 4 Schlick-GGX specular micro-facet sparkle strictly gated by atten.
-    if (ndl > 0.0) {
-        float ndh = max(dot(NORMAL, h), 0.0);
-        float a = max(ROUGHNESS * ROUGHNESS, 0.002);
-        float a2 = a * a;
-        float d_denom = (ndh * a2 - ndh) * ndh + 1.0;
-        float D = a2 / max(PI * d_denom * d_denom, 0.00001);
-        float lambda_v = ndl * sqrt((-ndv * a2 + ndv) * ndv + a2);
-        float lambda_l = ndv * sqrt((-ndl * a2 + ndl) * ndl + a2);
-        float V = 0.5 / max(lambda_v + lambda_l, 0.0001);
-        float f0 = 0.04 * SPECULAR_AMOUNT;
-        float omh = 1.0 - ldh;
-        float F = f0 + (1.0 - f0) * (omh * omh * omh * omh * omh);
-        SPECULAR_LIGHT += LIGHT_COLOR * atten * ndl * (D * V * F);
-    }
+    // Shared Burley diffuse + BACKLIGHT + Schlick-GGX specular + volumetric cloud shadow transmittance
+    // (exact 0.000% 18 m boundary handoff with TerrainMaterial).
+    eval_rockies_pbr_light(
+        NORMAL, VIEW, LIGHT, LIGHT_COLOR, atten, LIGHT_IS_DIRECTIONAL, v_world_pos,
+        ROUGHNESS, SPECULAR_AMOUNT, BACKLIGHT, DIFFUSE_LIGHT, SPECULAR_LIGHT);
 }
 ";
 }

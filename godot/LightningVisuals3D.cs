@@ -35,12 +35,15 @@ public sealed partial class LightningVisuals3D : Node3D
         public double WorldX;
         public double WorldZ;
         public float GroundY;
+        public float CloudSpanM;
+        public float LclEntryAglM;
         public float ImpactOffsetY;
         public float LowLightHeightY;
         public float ElapsedSec;
         public float DurationSec;
         public float HoldSec;
         public float PeakIntensity;
+        public float CurrentIntensity;
         public float DistanceAtten;
         public int SubStrokes;
         public float StrokePhaseSeed;
@@ -62,7 +65,8 @@ public sealed partial class LightningVisuals3D : Node3D
         double originZ,
         double playerX,
         double playerZ,
-        float holdSec = 0.0f)
+        float holdSec = 0.0f,
+        float lclCloudBaseAglMeters = 0.0f)
     {
         EnsureSharedResources();
 
@@ -78,9 +82,10 @@ public sealed partial class LightningVisuals3D : Node3D
         double dz = wz - playerZ;
         double distM = Math.Sqrt(dx * dx + dz * dz);
         float distF = (float)distM;
-        // High Rockies cumulonimbus cloud-base altitude: always tall enough to exit the top of the viewport cleanly
-        // (never starting as an abrupt floating cut-off point in mid-sky even at 0.7-1.4 mi distance).
-        float cloudSpanM = MathF.Max(720.0f, 560.0f + distF * 0.55f) + (float)(NextUnit(ref seed) * 90.0);
+        // Anchor bolt top deep into the live Espy LCL thunderhead interior (lcl + 680 m, scaling smoothly with
+        // valley distance so even 1.15 km bolts at 16+ deg pitch NEVER stop abruptly below the upper cloud deck!).
+        float effLclAgl = lclCloudBaseAglMeters > 250.0f ? lclCloudBaseAglMeters : 750.0f;
+        float cloudSpanM = MathF.Max(effLclAgl + 680.0f, 680.0f + distF * 0.72f) + (float)(NextUnit(ref seed) * 90.0);
         float peakKa = (float)ev.PeakCurrentKiloAmps.ToDisplayDouble();
         float intensity = Math.Clamp((float)ev.FlashIntensityFrac.ToDisplayDouble(), 0.50f, 1.0f);
         // Angular-size minimum core radius guarantees 30,000 K bolts & forks never sub-pixel alias into
@@ -140,22 +145,8 @@ public sealed partial class LightningVisuals3D : Node3D
         };
         mi.AddChild(groundGlow);
 
-        // For distant mountain/ridge strikes (> 220 m), illuminate the upper storm cloud deck around the bolt's azimuth.
-        if (distF > 220.0f)
-        {
-            float cloudGlowScale = Math.Clamp(distF / 12.0f, 22.0f, 115.0f);
-            var cloudGlow = new MeshInstance3D
-            {
-                Name = "CloudBellyGlow",
-                Mesh = s_groundQuad,
-                MaterialOverride = glowMat,
-                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-                Position = new Vector3(0f, cloudSpanM * 0.56f, 0f),
-                Scale = new Vector3(cloudGlowScale * 1.95f, cloudGlowScale * 0.95f, cloudGlowScale),
-            };
-            mi.AddChild(cloudGlow);
-        }
-
+        // Volumetric 3D cumulonimbus thunderheads handle upper in-cloud lightning glow directly via u_lightning_flashes
+        // (zero flat additive billboard blowout over dark storm cloud folds).
         AddChild(mi);
 
         // Dual-height electric blue-white (#C8E2FF) OmniLight3D rig illuminating nearby trunks, ground, and upper canopy
@@ -200,12 +191,15 @@ public sealed partial class LightningVisuals3D : Node3D
             WorldX = wx,
             WorldZ = wz,
             GroundY = groundY,
+            CloudSpanM = cloudSpanM,
+            LclEntryAglM = effLclAgl + 120.0f,
             ImpactOffsetY = impactOffsetY,
             LowLightHeightY = lowLightHeightY,
             ElapsedSec = 0f,
             DurationSec = duration,
             HoldSec = MathF.Max(0f, holdSec),
             PeakIntensity = intensity,
+            CurrentIntensity = intensity,
             DistanceAtten = distAtten,
             SubStrokes = subStrokes,
             StrokePhaseSeed = (float)NextUnit(ref seed),
@@ -256,6 +250,7 @@ public sealed partial class LightningVisuals3D : Node3D
                 b.SparkMaterial.SetShaderParameter("u_alpha", 1.0f);
                 b.FlashLight.LightEnergy = 104.0f * b.PeakIntensity;
                 b.UpperFlashLight.LightEnergy = 78.0f * b.PeakIntensity;
+                b.CurrentIntensity = b.PeakIntensity;
                 maxBoost = MathF.Max(maxBoost, Math.Clamp(b.PeakIntensity * b.DistanceAtten, 0f, 1f));
                 continue;
             }
@@ -284,10 +279,28 @@ public sealed partial class LightningVisuals3D : Node3D
             b.SparkMaterial.SetShaderParameter("u_alpha", alpha);
             b.FlashLight.LightEnergy = 104.0f * b.PeakIntensity * flicker;
             b.UpperFlashLight.LightEnergy = 78.0f * b.PeakIntensity * flicker;
+            b.CurrentIntensity = effIntensity * alpha;
             maxBoost = MathF.Max(maxBoost, Math.Clamp(b.PeakIntensity * b.DistanceAtten * flicker, 0f, 1f));
         }
 
         CurrentFlashBoost = maxBoost;
+    }
+
+    /// <summary>
+    /// Fills up to <paramref name="destination"/>.Length active flash points as
+    /// <c>(worldX, cloudBaseAslMeters, worldZ, intensity)</c> for volumetric in-cloud illumination.
+    /// </summary>
+    public int FillActiveCloudFlashes(Span<Vector4> destination, float valleyDatumAslMeters)
+    {
+        int count = Math.Min(_bolts.Count, destination.Length);
+        for (int i = 0; i < count; i++)
+        {
+            ActiveBolt b = _bolts[i];
+            // Position flash bloom right at the bolt's cloud-base entry (LCL + 350 m) inside the dark thunderhead!
+            float cloudAslY = valleyDatumAslMeters + b.GroundY + b.LclEntryAglM;
+            destination[i] = new Vector4((float)b.WorldX, cloudAslY, (float)b.WorldZ, Math.Clamp(b.CurrentIntensity, 0f, 1.25f));
+        }
+        return count;
     }
 
     public void Clear()

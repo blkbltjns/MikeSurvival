@@ -120,16 +120,16 @@ public class HydrologyFieldTests : IClassFixture<SharedHydrologyTerrainFixture>
     public void ProceduralForestStandsNeverPlaceTreesInsideSubmergedWater()
     {
         TerrainField field = SharedField;
-        var store = new WorldChunkStore();
-        int checkedChunks = 0;
+        var store = new WorldCellStore();
+        int checkedCells = 0;
 
-        for (int cx = -6; cx <= 6 && checkedChunks < 12; cx++)
+        for (int cx = -6; cx <= 6 && checkedCells < 12; cx++)
         {
-            for (int cz = -6; cz <= 6 && checkedChunks < 12; cz++)
+            for (int cz = -6; cz <= 6 && checkedCells < 12; cz++)
             {
-                var coord = new ChunkCoord(cx, cz);
+                var coord = new CellCoord(cx, cz);
                 (Meter ox, Meter oz) = coord.CenterMeters();
-                // Pick chunks that actually contain surface water.
+                // Pick cells that actually contain surface water.
                 bool hasWater = false;
                 for (int dx = -24; dx <= 24 && !hasWater; dx += 8)
                     for (int dz = -24; dz <= 24 && !hasWater; dz += 8)
@@ -137,9 +137,9 @@ public class HydrologyFieldTests : IClassFixture<SharedHydrologyTerrainFixture>
                             hasWater = true;
 
                 if (!hasWater) continue;
-                checkedChunks++;
-                ChunkState chunk = store.GetOrCreateProcedural(field, coord);
-                foreach (WorldFeature f in chunk.Features)
+                checkedCells++;
+                CellState cell = store.GetOrCreateProcedural(field, coord);
+                foreach (WorldFeature f in cell.Features)
                 {
                     if (f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree)
                     {
@@ -151,7 +151,7 @@ public class HydrologyFieldTests : IClassFixture<SharedHydrologyTerrainFixture>
             }
         }
 
-        Assert.True(checkedChunks > 0, "Expected at least one procedural chunk containing hydrology water.");
+        Assert.True(checkedCells > 0, "Expected at least one procedural cell containing hydrology water.");
     }
 
     [Fact]
@@ -220,7 +220,7 @@ public class HydrologyFieldTests : IClassFixture<SharedHydrologyTerrainFixture>
         double maxJumpM = 0.0;
         string worstDesc = "";
 
-        // Check x = -256 (z in [-180, -120]) and z = -128 (x in [-280, -220]) — exact 64 m bucket & chunk borders.
+        // Check x = -256 (z in [-180, -120]) and z = -128 (x in [-280, -220]) — exact 64 m bucket & cell borders.
         for (double z = -180.0; z <= -120.0; z += 0.5)
         {
             double eL = field.ElevationAt(Meter.Create(-256.05), Meter.Create(z)).Meters().ToDisplayDouble();

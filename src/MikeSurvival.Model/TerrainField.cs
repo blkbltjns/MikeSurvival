@@ -577,7 +577,7 @@ public sealed class TerrainField
             return true;
 
         // Non-blocking try-lock: single-threaded callers & tests refresh immediately; live main/water
-        // threads never block behind a background chunk catch-up holding _couplingLock.
+        // threads never block behind a background cell catch-up holding _couplingLock.
         if (Monitor.TryEnter(_couplingLock))
         {
             try
@@ -614,7 +614,7 @@ public sealed class TerrainField
     /// <summary>
     /// Returns the local owning macro-cell water stage revision for the 64 m sub-cell
     /// (<paramref name="subX"/>, <paramref name="subZ"/>) lock-free in O(1), so streaming
-    /// chunks only rebuild when their own basin stage shifts rather than on distant updates.
+    /// cells only rebuild when their own basin stage shifts rather than on distant updates.
     /// </summary>
     public int GetSubCellWaterStageRevision(int subX, int subZ)
     {
@@ -739,7 +739,7 @@ public sealed class TerrainField
 
     /// <summary>
     /// Single-pass effective elevation and water sample (including dynamic bed edits and active
-    /// <see cref="DynamicWater"/> overrides) for batch chunk mesh generation.
+    /// <see cref="DynamicWater"/> overrides) for batch cell mesh generation.
     /// </summary>
     public void SampleElevationAndWater(
         Meter xMeters,
@@ -754,7 +754,7 @@ public sealed class TerrainField
     /// <summary>
     /// Single-pass effective bed elevation (including persisted dynamic bed edits) and authoritative
     /// static/watershed water sample (excluding transient live 2D <see cref="DynamicWater"/> waves/eddies)
-    /// for deterministic chunk terrain and static water-surface meshes.
+    /// for deterministic cell terrain and static water-surface meshes.
     /// </summary>
     public void SampleElevationAndStaticWater(
         Meter xMeters,
@@ -771,7 +771,7 @@ public sealed class TerrainField
 
     /// <summary>
     /// Classifies ground surface from pre-sampled height, water sample, and precomputed height-grid slopes
-    /// (zero redundant <see cref="LocalFluvialErosion"/> gradient evaluations per chunk vertex).
+    /// (zero redundant <see cref="LocalFluvialErosion"/> gradient evaluations per cell vertex).
     /// </summary>
     public string ClassifySurfaceAtHeightAndSlopes(
         Meter xMeters,
@@ -2686,7 +2686,7 @@ public sealed class TerrainField
 
     /// <summary>
     /// Resolves the authoritative live watershed discharge ratio <c>Q(reach, t) / Q_ref</c>
-    /// shared identically by far chunks (<see cref="WaterAt"/> / <see cref="SampleStaticCell"/>)
+    /// shared identically by far cells (<see cref="WaterAt"/> / <see cref="SampleStaticCell"/>)
     /// and near 2D <see cref="DynamicWaterField"/> blocks.
     /// </summary>
     internal Fraction SampleAuthoritativeFlowScaleFrac(Meter xMeters, Meter zMeters)

@@ -15,7 +15,7 @@ namespace MikeSurvival.Godot;
 /// <summary>Localhost HTTP dev bridge enabled only via --live-bridge[=port].
 /// Allows interactive teleporting, fast viewport captures, live GLSL shader
 /// hot-reload and uniform tuning, runtime .glb/.gltf asset swapping, terrain
-/// texture reloads, PlacementTuning adjustments with fast local chunk rebuilds,
+/// texture reloads, PlacementTuning adjustments with fast local cell rebuilds,
 /// and live prop staging with exact terrain-relative transform readback.</summary>
 public sealed class LiveDevBridge : IDisposable
 {
@@ -369,8 +369,8 @@ public sealed class LiveDevBridge : IDisposable
             case "/prop/clear":
                 HandlePropClear(ctx, root);
                 break;
-            case "/rebuild_chunks":
-                HandleRebuildChunks(ctx, root);
+            case "/rebuild_cells":
+                HandleRebuildCells(ctx, root);
                 break;
             case "/lightning":
                 HandleLightning(ctx, root);
@@ -521,9 +521,9 @@ public sealed class LiveDevBridge : IDisposable
         string msg = _main.BridgeAssets.SwapSlotAssets(slot, paths.ToArray(), index);
         int rebuilt = 0;
         if (rebuildRadius >= 0)
-            rebuilt = _main.BridgeRebuildChunks(rebuildRadius, includeFar: false);
+            rebuilt = _main.BridgeRebuildCells(rebuildRadius, includeFar: false);
         sw.Stop();
-        SendJson(ctx, 200, new { ok = true, message = msg, chunks_rebuilt = rebuilt, elapsed_ms = sw.ElapsedMilliseconds });
+        SendJson(ctx, 200, new { ok = true, message = msg, cells_rebuilt = rebuilt, elapsed_ms = sw.ElapsedMilliseconds });
     }
 
     private void HandleAssetMaterial(TcpClient ctx, JsonElement root)
@@ -595,9 +595,9 @@ public sealed class LiveDevBridge : IDisposable
 
         int rebuildRadius = GetInt(root, "rebuild_radius", 2);
         bool includeFar = TryGetBool(root, "include_far", out bool inf) && inf;
-        int rebuilt = rebuildRadius >= 0 ? _main.BridgeRebuildChunks(rebuildRadius, includeFar) : 0;
+        int rebuilt = rebuildRadius >= 0 ? _main.BridgeRebuildCells(rebuildRadius, includeFar) : 0;
         sw.Stop();
-        SendJson(ctx, 200, new { ok = true, tuning = t, chunks_rebuilt = rebuilt, elapsed_ms = sw.ElapsedMilliseconds });
+        SendJson(ctx, 200, new { ok = true, tuning = t, cells_rebuilt = rebuilt, elapsed_ms = sw.ElapsedMilliseconds });
     }
 
     private void HandleSnowTracksTune(TcpClient ctx, JsonElement root)
@@ -645,16 +645,16 @@ public sealed class LiveDevBridge : IDisposable
         var sw = Stopwatch.StartNew();
         SnowBenchMode bench = _main.BridgeSnowBench;
         SnowTrackVisualTuning trk = bench.Tracks3D.Tuning;
-        SnowChunkTuning chk = bench.Chunks3D.Tuning;
+        SnowClodTuning chk = bench.Clods3D.Tuning;
         BenchTrailConfig cfg = bench.TrailConfig;
 
         ApplySnowTrackTuningJson(trk, root);
         if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("tracks", out JsonElement tracksObj) && tracksObj.ValueKind == JsonValueKind.Object)
             ApplySnowTrackTuningJson(trk, tracksObj);
 
-        ApplySnowChunkTuningJson(chk, bench.Chunks3D, root, allowBareNames: true);
-        if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("chunks", out JsonElement chunksObj) && chunksObj.ValueKind == JsonValueKind.Object)
-            ApplySnowChunkTuningJson(chk, bench.Chunks3D, chunksObj, allowBareNames: true);
+        ApplySnowClodTuningJson(chk, bench.Clods3D, root, allowBareNames: true);
+        if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("clods", out JsonElement clodsObj) && clodsObj.ValueKind == JsonValueKind.Object)
+            ApplySnowClodTuningJson(chk, bench.Clods3D, clodsObj, allowBareNames: true);
 
         if (TryGetDouble(root, "fluffy_stride", out double fStride)) cfg.FluffyStride = fStride;
         if (TryGetDouble(root, "fluffy_stance", out double fStance)) cfg.FluffyStance = fStance;
@@ -677,9 +677,9 @@ public sealed class LiveDevBridge : IDisposable
             ok = true,
             elapsed_ms = sw.ElapsedMilliseconds,
             active_tracks = bench.Tracks.ActiveTrackCount,
-            visible_chunks = bench.Chunks3D.VisibleChunkCount,
+            visible_clods = bench.Clods3D.VisibleClodCount,
             tracks_tuning = SerializeSnowTrackTuning(trk),
-            chunks_tuning = SerializeSnowChunkTuning(chk),
+            clods_tuning = SerializeSnowClodTuning(chk),
             trail_config = SerializeBenchTrailConfig(cfg),
         });
     }
@@ -718,24 +718,24 @@ public sealed class LiveDevBridge : IDisposable
         if (TryGetDouble(root, "snow_freshness", out double sf)) t.SnowFreshness = (float)sf;
     }
 
-    private static void ApplySnowChunkTuningJson(SnowChunkTuning c, SnowChunks3D chunks3D, JsonElement root, bool allowBareNames)
+    private static void ApplySnowClodTuningJson(SnowClodTuning c, SnowClods3D clods3D, JsonElement root, bool allowBareNames)
     {
-        if (TryGetBool(root, "chunks_enabled", out bool ce)) chunks3D.SetEnabled(ce);
-        if (allowBareNames && TryGetBool(root, "enabled", out bool en)) chunks3D.SetEnabled(en);
-        if (TryGetDouble(root, "chunk_count_scale", out double ccs)) c.CountScale = (float)ccs;
+        if (TryGetBool(root, "clods_enabled", out bool ce)) clods3D.SetEnabled(ce);
+        if (allowBareNames && TryGetBool(root, "enabled", out bool en)) clods3D.SetEnabled(en);
+        if (TryGetDouble(root, "clod_count_scale", out double ccs)) c.CountScale = (float)ccs;
         if (allowBareNames && TryGetDouble(root, "count_scale", out double cs)) c.CountScale = (float)cs;
-        if (TryGetDouble(root, "chunk_size_scale", out double css)) c.SizeScale = (float)css;
+        if (TryGetDouble(root, "clod_size_scale", out double css)) c.SizeScale = (float)css;
         if (allowBareNames && TryGetDouble(root, "size_scale", out double ss)) c.SizeScale = (float)ss;
-        if (TryGetDouble(root, "chunk_spread_scale", out double csps)) c.SpreadScale = (float)csps;
+        if (TryGetDouble(root, "clod_spread_scale", out double csps)) c.SpreadScale = (float)csps;
         if (allowBareNames && TryGetDouble(root, "spread_scale", out double sps)) c.SpreadScale = (float)sps;
-        if (TryGetDouble(root, "chunk_downslope_spread_scale", out double cdss)) c.DownslopeSpreadScale = (float)cdss;
+        if (TryGetDouble(root, "clod_downslope_spread_scale", out double cdss)) c.DownslopeSpreadScale = (float)cdss;
         if (allowBareNames && TryGetDouble(root, "downslope_spread_scale", out double dss)) c.DownslopeSpreadScale = (float)dss;
-        if (TryGetDouble(root, "chunk_slab_chance", out double csc)) c.SlabChance = (float)csc;
+        if (TryGetDouble(root, "clod_slab_chance", out double csc)) c.SlabChance = (float)csc;
         if (allowBareNames && TryGetDouble(root, "slab_chance", out double sc)) c.SlabChance = (float)sc;
-        if (TryGetDouble(root, "chunk_embed_frac", out double cef)) c.EmbedFrac = (float)cef;
+        if (TryGetDouble(root, "clod_embed_frac", out double cef)) c.EmbedFrac = (float)cef;
         if (allowBareNames && TryGetDouble(root, "embed_frac", out double ef)) c.EmbedFrac = (float)ef;
-        if (TryGetDouble(root, "fluffy_chunk_scale", out double fcs)) c.FluffyChunkScale = (float)fcs;
-        if (TryGetDouble(root, "chunk_fluffy_scale", out double cfs)) c.FluffyChunkScale = (float)cfs;
+        if (TryGetDouble(root, "fluffy_clod_scale", out double fcs)) c.FluffyClodScale = (float)fcs;
+        if (TryGetDouble(root, "clod_fluffy_scale", out double cfs)) c.FluffyClodScale = (float)cfs;
     }
 
     private static object SerializeSnowTrackTuning(SnowTrackVisualTuning t) => new
@@ -772,7 +772,7 @@ public sealed class LiveDevBridge : IDisposable
         snow_freshness = t.SnowFreshness,
     };
 
-    private static object SerializeSnowChunkTuning(SnowChunkTuning c) => new
+    private static object SerializeSnowClodTuning(SnowClodTuning c) => new
     {
         enabled = c.Enabled,
         count_scale = c.CountScale,
@@ -781,7 +781,7 @@ public sealed class LiveDevBridge : IDisposable
         downslope_spread_scale = c.DownslopeSpreadScale,
         slab_chance = c.SlabChance,
         embed_frac = c.EmbedFrac,
-        fluffy_chunk_scale = c.FluffyChunkScale,
+        fluffy_clod_scale = c.FluffyClodScale,
     };
 
     private static object SerializeBenchTrailConfig(BenchTrailConfig cfg) => new
@@ -1010,14 +1010,14 @@ public sealed class LiveDevBridge : IDisposable
         SendJson(ctx, 200, new { ok = true, removed });
     }
 
-    private void HandleRebuildChunks(TcpClient ctx, JsonElement root)
+    private void HandleRebuildCells(TcpClient ctx, JsonElement root)
     {
         var sw = Stopwatch.StartNew();
-        int radius = GetInt(root, "radius_chunks", 2);
+        int radius = GetInt(root, "radius_cells", 2);
         bool includeFar = TryGetBool(root, "include_far", out bool inf) && inf;
-        int rebuilt = _main.BridgeRebuildChunks(radius, includeFar);
+        int rebuilt = _main.BridgeRebuildCells(radius, includeFar);
         sw.Stop();
-        SendJson(ctx, 200, new { ok = true, chunks_rebuilt = rebuilt, elapsed_ms = sw.ElapsedMilliseconds });
+        SendJson(ctx, 200, new { ok = true, cells_rebuilt = rebuilt, elapsed_ms = sw.ElapsedMilliseconds });
     }
 
     private static Variant JsonToVariant(JsonElement el)

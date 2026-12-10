@@ -62,11 +62,11 @@ public sealed class WorldReadout
     /// <summary>Compass slope aspect at current position ("north-facing", "level", etc.).</summary>
     public string AspectText { get; private set; } = "";
 
-    /// <summary>Number of committed chunks in the world chunk store.</summary>
-    public int CommittedChunkCount { get; private set; }
+    /// <summary>Number of committed cells in the world cell store.</summary>
+    public int CommittedCellCount { get; private set; }
 
-    /// <summary>Current chunk coordinate label, e.g. "(0, -1)".</summary>
-    public string ChunkLabel { get; private set; } = "";
+    /// <summary>Current cell coordinate label, e.g. "(0, -1)".</summary>
+    public string CellLabel { get; private set; } = "";
 
     /// <summary>How high the grades have taken the ground, in metres.</summary>
     public double ElevationMeters { get; private set; }
@@ -260,7 +260,7 @@ public sealed class WorldReadout
             && world.CreditedSpeedMps.Mps() > Fraction.Of(1e-6);
         (Meter PosX, Meter PosZ) = world.ProjectedPositionMeters;
         double projectedOdom = Num(world.ProjectedOdometerMeters.Meters());
-        ChunkCoord chunkCoord = ChunkCoord.FromWorld(PosX, PosZ);
+        CellCoord cellCoord = CellCoord.FromWorld(PosX, PosZ);
         Meter elevLocal = world.Terrain.ElevationAt(PosX, PosZ);
         Meter elevAsl = world.Terrain.Geology.SampleEffectiveAslMeters(elevLocal);
         LocalWindSample localWind = world.CurrentLocalWind;
@@ -270,8 +270,8 @@ public sealed class WorldReadout
         {
             IsTerrainWorld = true,
             AspectText = world.Terrain.AspectAt(PosX, PosZ),
-            CommittedChunkCount = world.Chunks.CommittedCount,
-            ChunkLabel = $"({chunkCoord.ChunkX},{chunkCoord.ChunkZ})",
+            CommittedCellCount = world.Cells.CommittedCount,
+            CellLabel = $"({cellCoord.CellX},{cellCoord.CellZ})",
             CurrentActivityText = world.DescribeActivity(),
             AskedPaceMps = Num(world.AskedPaceMps.Mps()),
             ActualGradePct = Num(world.ActualGradePct.Percent()),

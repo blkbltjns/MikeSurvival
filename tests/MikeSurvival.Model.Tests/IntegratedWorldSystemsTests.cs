@@ -253,7 +253,7 @@ public class IntegratedWorldSystemsTests
         Assert.True(openSolarWPerM2 > Fraction.Zero);
         Assert.True(world.CurrentMicroShelter.EffectiveConvectiveWindMps > SpeedMps.Zero);
 
-        // Place a large solid boulder upwind and sunward of (0, 0) in chunk (0, 0).
+        // Place a large solid boulder upwind and sunward of (0, 0) in cell (0, 0).
         double wx = world.CurrentLocalWind.WindXMps.Mps().ToDisplayDouble();
         double wz = world.CurrentLocalWind.WindZMps.Mps().ToDisplayDouble();
         double windLen = Math.Sqrt(wx * wx + wz * wz);
@@ -268,8 +268,8 @@ public class IntegratedWorldSystemsTests
         sunHx /= sunHLen;
         sunHz /= sunHLen;
 
-        var chunk = new ChunkState(new ChunkCoord(0, 0), ChunkDetailLevel.Procedural);
-        chunk.Features.Add(new WorldFeature
+        var cell = new CellState(new CellCoord(0, 0), CellDetailLevel.Procedural);
+        cell.Features.Add(new WorldFeature
         {
             Id = "test-boulder-lee",
             Kind = FeatureKind.Boulder,
@@ -278,7 +278,7 @@ public class IntegratedWorldSystemsTests
             HeightMeters = Meter.Create(2.6),
             ScaleFrac = Fraction.Of(1.6),
         });
-        chunk.Features.Add(new WorldFeature
+        cell.Features.Add(new WorldFeature
         {
             Id = "test-boulder-shade",
             Kind = FeatureKind.Boulder,
@@ -287,7 +287,7 @@ public class IntegratedWorldSystemsTests
             HeightMeters = Meter.Create(3.5),
             ScaleFrac = Fraction.Of(1.8),
         });
-        world.Chunks.Commit(chunk);
+        world.Cells.Commit(cell);
 
         world.SyncDynamicEnvironment();
         MicroShelterSample sheltered = world.CurrentMicroShelter;
@@ -744,7 +744,7 @@ public class IntegratedWorldSystemsTests
     }
 
     [Fact]
-    public void FluvialErosion_CrossChunkSeamContinuityHasSubCentimeterStep()
+    public void FluvialErosion_CrossCellSeamContinuityHasSubCentimeterStep()
     {
         var field = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
         double[] seamCoords = { -64.0, 0.0, 64.0, 128.0 };
@@ -784,15 +784,15 @@ public class IntegratedWorldSystemsTests
         }
 
         Assert.True(maxStepM < 0.01,
-            $"Cross-chunk seam step was {maxStepM:0.0000} m >= 0.01 m at ({worstX:0.0},{worstZ:0.0}).");
+            $"Cross-cell seam step was {maxStepM:0.0000} m >= 0.01 m at ({worstX:0.0},{worstZ:0.0}).");
     }
 
     [Fact]
-    public void FluvialErosion_WorldChunksClearOfChannelTreesAndBouldersAndSteepRoads()
+    public void FluvialErosion_WorldCellsClearOfChannelTreesAndBouldersAndSteepRoads()
     {
         var field = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
-        var chunks = new WorldChunkStore();
-        var targetChunks = new ChunkCoord[]
+        var cells = new WorldCellStore();
+        var targetCells = new CellCoord[]
         {
             new(3, 0),   // (202.2, 47.1)
             new(0, 1),   // (28.8, 99.8)
@@ -801,10 +801,10 @@ public class IntegratedWorldSystemsTests
         };
 
         int checkedFeatures = 0;
-        foreach (ChunkCoord coord in targetChunks)
+        foreach (CellCoord coord in targetCells)
         {
-            ChunkState chunk = chunks.GetOrCreateProcedural(field, coord);
-            foreach (WorldFeature f in chunk.Features)
+            CellState cell = cells.GetOrCreateProcedural(field, coord);
+            foreach (WorldFeature f in cell.Features)
             {
                 if (f.Kind is not (FeatureKind.ConiferTree or FeatureKind.DeciduousTree or FeatureKind.Boulder))
                     continue;
@@ -813,7 +813,7 @@ public class IntegratedWorldSystemsTests
                 checkedFeatures++;
                 bool clear = field.IsClearOfFluvialChannel(f.XMeters, f.ZMeters, Meter.Create(0.5));
                 Assert.True(clear,
-                    $"Feature {f.Kind} at ({f.XMeters},{f.ZMeters}) in chunk {coord} spawned inside active fluvial channel.");
+                    $"Feature {f.Kind} at ({f.XMeters},{f.ZMeters}) in cell {coord} spawned inside active fluvial channel.");
             }
         }
         Assert.True(checkedFeatures >= 20);
@@ -1083,10 +1083,10 @@ public class IntegratedWorldSystemsTests
     }
 
     [Fact]
-    public void WorldChunks_ProjectsRichDeadwoodSticksStumpsAndLiveLightning()
+    public void WorldCells_ProjectsRichDeadwoodSticksStumpsAndLiveLightning()
     {
         var field = new TerrainField(1337);
-        var store = new WorldChunkStore();
+        var store = new WorldCellStore();
 
         // Find a dense forested 64 m cell that has history-grown fallen logs and sticks.
         int subX = 0, subZ = 0;
@@ -1114,12 +1114,12 @@ public class IntegratedWorldSystemsTests
 
         Assert.True(found, "Expected a dense forested 64 m cell with trees, fallen logs, and fallen sticks.");
 
-        var coord = new ChunkCoord(subX, subZ);
-        ChunkState chunk = store.GetOrCreateProcedural(field, coord);
+        var coord = new CellCoord(subX, subZ);
+        CellState cell = store.GetOrCreateProcedural(field, coord);
 
         // 1. Projected trees must stay 1:1 identical with EcohydrologyField.Trees (zero mutable flood deletion)
         //    and carry trunk radius / snag / lightning metadata while clearing static fluvial channels by 2 m.
-        List<WorldFeature> projectedTrees = chunk.Features
+        List<WorldFeature> projectedTrees = cell.Features
             .Where(f => f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree).ToList();
         Assert.Equal(view.Trees.Length, projectedTrees.Count);
         foreach (WorldFeature tf in projectedTrees)
@@ -1130,12 +1130,12 @@ public class IntegratedWorldSystemsTests
         }
 
         // 2. Projected logs and sticks carry rich physical metadata and round-trip cleanly through ToDictionary/FromDictionary.
-        WorldFeature logFeature = chunk.Features.First(f => f.Kind == FeatureKind.DeadfallLog);
+        WorldFeature logFeature = cell.Features.First(f => f.Kind == FeatureKind.DeadfallLog);
         Assert.True(logFeature.LengthMeters > Meter.Create(1.0));
         Assert.True(logFeature.RadiusMeters > Meter.Create(0.03));
         Assert.True(logFeature.FallCause.HasValue);
 
-        WorldFeature stickFeature = chunk.Features.First(f => f.Kind == FeatureKind.FallenStick);
+        WorldFeature stickFeature = cell.Features.First(f => f.Kind == FeatureKind.FallenStick);
         Assert.True(stickFeature.LengthMeters > Meter.Create(0.2));
         Assert.True(stickFeature.RadiusMeters > Meter.Create(0.005));
         Assert.True(stickFeature.DryFuelKg + stickFeature.DampFuelKg > MassKg.Zero);
@@ -1158,23 +1158,23 @@ public class IntegratedWorldSystemsTests
         Assert.Equal(stickFeature.LengthMeters, roundTrippedStick.LengthMeters);
         Assert.Equal(stickFeature.WoodMoistureFrac, roundTrippedStick.WoodMoistureFrac);
 
-        // 3. Player stick pickup via TerrainField removes the stick from Ecohydrology and syncs out of WorldChunkStore.
+        // 3. Player stick pickup via TerrainField removes the stick from Ecohydrology and syncs out of WorldCellStore.
         ulong pickedStickId = stickFeature.EcoStableId;
         int revBeforePickup = field.CellFeatureRevision;
         bool picked = field.ApplyPlayerStickPickup(stickFeature.XMeters, stickFeature.ZMeters, pickedStickId, WorldTimeSeconds.Seconds(120.0));
         Assert.True(picked, "Expected TerrainField.ApplyPlayerStickPickup to remove an existing fallen stick.");
         Assert.True(field.CellFeatureRevision > revBeforePickup);
-        Assert.True(store.SyncEcoFeaturesIfStale(field, chunk));
-        Assert.DoesNotContain(chunk.Features, f => f.Kind == FeatureKind.FallenStick && f.EcoStableId == pickedStickId);
+        Assert.True(store.SyncEcoFeaturesIfStale(field, cell));
+        Assert.DoesNotContain(cell.Features, f => f.Kind == FeatureKind.FallenStick && f.EcoStableId == pickedStickId);
 
-        // 4. Player felling creates a TreeStump feature that syncs into WorldChunkStore and round-trips cleanly.
+        // 4. Player felling creates a TreeStump feature that syncs into WorldCellStore and round-trips cleanly.
         EcoTree liveTree = view.Trees.ToArray().First(t => !t.IsDead);
         bool felled = field.ApplyPlayerTreeFelling(
             liveTree.XMeters, liveTree.ZMeters, liveTree.StableId,
             WorldTimeSeconds.Seconds(240.0), AngleRad.Radians(Fraction.Of(0.8)));
         Assert.True(felled);
-        Assert.True(store.SyncEcoFeaturesIfStale(field, chunk));
-        WorldFeature stumpFeature = chunk.Features.First(f => f.Kind == FeatureKind.TreeStump);
+        Assert.True(store.SyncEcoFeaturesIfStale(field, cell));
+        WorldFeature stumpFeature = cell.Features.First(f => f.Kind == FeatureKind.TreeStump);
         Assert.True(stumpFeature.RadiusMeters > Meter.Zero);
         WorldFeature roundTrippedStump = WorldFeature.FromDictionary(stumpFeature.ToDictionary());
         Assert.Equal(FeatureKind.TreeStump, roundTrippedStump.Kind);
@@ -1194,7 +1194,7 @@ public class IntegratedWorldSystemsTests
         Assert.Equal(emitted, strikes.Count);
         if (emitted > 0)
         {
-            Assert.True(store.SyncEcoFeaturesIfStale(field, chunk) || chunk.EcoFeatureRevision == field.GetCellFeatures(subX, subZ).CellFeatureRevision);
+            Assert.True(store.SyncEcoFeaturesIfStale(field, cell) || cell.EcoFeatureRevision == field.GetCellFeatures(subX, subZ).CellFeatureRevision);
         }
     }
 
@@ -1202,7 +1202,7 @@ public class IntegratedWorldSystemsTests
     public void Geology_SoilCobbleFractionAndStreamExhumedLagBoulders_MatchRockiesProfiles()
     {
         var field = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
-        var chunks = new WorldChunkStore();
+        var cells = new WorldCellStore();
 
         // 1. SoilCobbleFractionFrac: deterministic and cleanly separates alluvial valley meadows
         //    (~0.10-0.24), forested colluvial/till slopes (~0.35-0.65), and steep talus/alpine soils (>= 0.65).
@@ -1267,7 +1267,7 @@ public class IntegratedWorldSystemsTests
         Assert.True(alpineMean > colluvialMean + 0.12,
             $"Expected steep alpine/talus cobble fraction ({alpineMean:0.000}) > colluvial hillslope ({colluvialMean:0.000}).");
 
-        // 2. 10,000-year stream-exhumed lag boulders appear in incised stream chunks where ShouldExhume is true,
+        // 2. 10,000-year stream-exhumed lag boulders appear in incised stream cells where ShouldExhume is true,
         //    round-trip cleanly, while deeply buried un-incised hillside boulders stay hidden underground.
         int exhumedLagCount = 0;
         int smallCobbleCount = 0;
@@ -1281,9 +1281,9 @@ public class IntegratedWorldSystemsTests
         {
             for (int cx = -4; cx <= 4; cx++)
             {
-                var coord = new ChunkCoord(cx, cz);
-                ChunkState chunk = chunks.GetOrCreateProcedural(field, coord);
-                foreach (WorldFeature f in chunk.Features)
+                var coord = new CellCoord(cx, cz);
+                CellState cell = cells.GetOrCreateProcedural(field, coord);
+                foreach (WorldFeature f in cell.Features)
                 {
                     if (!f.IsExhumedLagBoulder)
                         continue;
@@ -1308,7 +1308,7 @@ public class IntegratedWorldSystemsTests
                     else
                         largeBoulderCount++;
 
-                    Meter preHolocene = WorldChunkStore.SamplePreHoloceneSurfaceMeters(field, f.XMeters, f.ZMeters);
+                    Meter preHolocene = WorldCellStore.SamplePreHoloceneSurfaceMeters(field, f.XMeters, f.ZMeters);
                     Meter carved = field.ElevationAt(f.XMeters, f.ZMeters);
                     Assert.True(preHolocene > carved + Meter.Create(0.02),
                         $"Expected exhumed stream clast {f.Id} to sit where 10,000-yr erosion lowered ground below pre-Holocene till ({preHolocene} -> {carved}).");
@@ -1322,13 +1322,13 @@ public class IntegratedWorldSystemsTests
                 (Meter minX, Meter minZ) = coord.OriginMeters();
                 var preCarve = new List<GeologyBuriedBoulder>();
                 field.Geology.CollectBuriedBouldersInBounds(
-                    minX, minZ, minX + WorldChunkStore.ChunkSizeMeters, minZ + WorldChunkStore.ChunkSizeMeters,
+                    minX, minZ, minX + WorldCellStore.CellSizeMeters, minZ + WorldCellStore.CellSizeMeters,
                     preCarve,
-                    (bx, bz) => WorldChunkStore.SamplePreHoloceneSurfaceMeters(field, bx, bz));
+                    (bx, bz) => WorldCellStore.SamplePreHoloceneSurfaceMeters(field, bx, bz));
                 foreach (GeologyBuriedBoulder b in preCarve)
                 {
-                    if (b.XMeters < minX || b.XMeters >= minX + WorldChunkStore.ChunkSizeMeters
-                        || b.ZMeters < minZ || b.ZMeters >= minZ + WorldChunkStore.ChunkSizeMeters)
+                    if (b.XMeters < minX || b.XMeters >= minX + WorldCellStore.CellSizeMeters
+                        || b.ZMeters < minZ || b.ZMeters >= minZ + WorldCellStore.CellSizeMeters)
                     {
                         continue;
                     }
@@ -1337,17 +1337,17 @@ public class IntegratedWorldSystemsTests
                     {
                         hiddenHillsideCount++;
                         string expectedLagId = $"{cx}_{cz}_lag_{b.Id:x}";
-                        Assert.DoesNotContain(chunk.Features, f => string.Equals(f.Id, expectedLagId, StringComparison.Ordinal));
+                        Assert.DoesNotContain(cell.Features, f => string.Equals(f.Id, expectedLagId, StringComparison.Ordinal));
                     }
                 }
             }
         }
 
-        Assert.True(exhumedLagCount >= 6, $"Expected >= 6 exhumed stream clasts across [-4..4]^2 chunks, got {exhumedLagCount}.");
+        Assert.True(exhumedLagCount >= 6, $"Expected >= 6 exhumed stream clasts across [-4..4]^2 cells, got {exhumedLagCount}.");
         Assert.True(smallCobbleCount >= 2, $"Expected >= 2 exhumed small cobbles (< 0.25 m radius), got {smallCobbleCount}.");
         Assert.True(mediumStoneCount >= 1, $"Expected >= 1 exhumed medium stones (0.25-0.55 m radius), got {mediumStoneCount}.");
         Assert.True(largeBoulderCount >= 1, $"Expected >= 1 exhumed large boulders (> 0.55 m radius), got {largeBoulderCount}.");
-        Assert.True(streamCorridorLagCount >= 2, $"Expected >= 2 stream-corridor exhumed clasts across [-4..4]^2 chunks, got {streamCorridorLagCount}.");
+        Assert.True(streamCorridorLagCount >= 2, $"Expected >= 2 stream-corridor exhumed clasts across [-4..4]^2 cells, got {streamCorridorLagCount}.");
         Assert.True(hiddenHillsideCount >= 100, $"Expected >= 100 un-incised hillside clasts to stay buried underground, got {hiddenHillsideCount}.");
 
         WorldFeature sampleLagFeature = exhumedLagFeatures[0];
@@ -1356,8 +1356,8 @@ public class IntegratedWorldSystemsTests
         Assert.Equal(sampleLagFeature.RadiusMeters, rtLag.RadiusMeters);
         Assert.Equal(sampleLagFeature.HeightMeters, rtLag.HeightMeters);
 
-        // 3. Verify DynamicWaterField tags static chunk lag boulders with IsStaticChunkLagBoulder = true
-        //    so Godot chunk rendering deduplicates them cleanly without an unsynchronized chunk->water read.
+        // 3. Verify DynamicWaterField tags static cell lag boulders with IsStaticCellLagBoulder = true
+        //    so Godot cell rendering deduplicates them cleanly without an unsynchronized cell->water read.
         int matchedDynamicLagCount = 0;
         for (int k = 0; k < exhumedLagFeatures.Count; k++)
         {
@@ -1371,14 +1371,14 @@ public class IntegratedWorldSystemsTests
                 double dz = (b.CenterZMeters - f.ZMeters).Meters().ToDisplayDouble();
                 if (dx * dx + dz * dz <= 0.15 * 0.15)
                 {
-                    Assert.True(b.IsStaticChunkLagBoulder,
-                        $"Expected DynamicWater geology boulder near {f.Id} to carry IsStaticChunkLagBoulder=true.");
+                    Assert.True(b.IsStaticCellLagBoulder,
+                        $"Expected DynamicWater geology boulder near {f.Id} to carry IsStaticCellLagBoulder=true.");
                     matchedDynamicLagCount++;
                 }
             }
         }
         Assert.True(matchedDynamicLagCount >= 1,
-            $"Expected >= 1 exhumed static lag boulder to overlap active DynamicWater blocks with IsStaticChunkLagBoulder=true (checked {exhumedLagFeatures.Count} chunk lag boulders).");
+            $"Expected >= 1 exhumed static lag boulder to overlap active DynamicWater blocks with IsStaticCellLagBoulder=true (checked {exhumedLagFeatures.Count} cell lag boulders).");
     }
 
     [Fact]

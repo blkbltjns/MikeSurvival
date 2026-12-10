@@ -122,7 +122,7 @@ public sealed class RockiesGeologyFieldTests
     }
 
     [Fact]
-    public void CollectBuriedBouldersInBounds_IsDeterministicAcrossSignedWorldChunks()
+    public void CollectBuriedBouldersInBounds_IsDeterministicAcrossSignedWorldCells()
     {
         var fieldA = new RockiesGeologyField(seed: 20260412);
         var fieldB = new RockiesGeologyField(seed: 20260412);
@@ -167,7 +167,7 @@ public sealed class RockiesGeologyFieldTests
         Assert.True(sawMedium, "Expected buried medium creek stones (0.22-0.45 m radius) in power-law till spectrum.");
         Assert.True(sawBoulder, "Expected buried lag boulders (>= 0.45 m radius) in power-law till spectrum.");
 
-        // Different chunk coordinates must produce distinct boulder IDs.
+        // Different cell coordinates must produce distinct boulder IDs.
         Assert.NotEqual(negA[0].Id, pos[0].Id);
     }
 

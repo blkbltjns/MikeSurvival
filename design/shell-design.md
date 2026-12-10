@@ -21,9 +21,10 @@ weather react live.
   - `Main.cs` — builds `TerrainWorld`, drives WASD movement and mouse/trackpad
     look, positions the behind-the-back perspective `Camera3D` (`Far = 28000 m`),
     coordinates streaming, deterministic feature inspection, `DirectionalLight3D`
-    and `WorldEnvironment` (alpine aerial-perspective blue-grey haze and high
-    sun/canopy shadow contrast) from `Palette`, HUD, audio, weather, and
-    session recording.
+    (sunlight by day, Krisciunas–Schaefer phased moonlight at `~0.25–0.32 lux`
+    down to `~0.001 lux` starlight at night) and `WorldEnvironment` (alpine
+    aerial-perspective blue-grey haze and high sun/canopy shadow contrast) from
+    `Palette`, HUD, audio, weather, and session recording.
   - `WildernessAssets.cs` — loads CC0 Poly Haven photogrammetry `.gltf`/`.glb`
     models and CC-BY-4.0 rooted `.glb` tree models (`RootPlungeM` ground-collar
     offset, attributed in `godot/assets/CREDITS.md`), compiles the 10-layer
@@ -58,16 +59,22 @@ weather react live.
     backpack/can load, and resting/sleeping posture.
   - `Palette.cs`, `WeatherLayer.cs`, `WalkHud.cs`, `StatsInspector.cs`,
     `AudioController.cs`, and `SessionRecorder.cs`.
-  - **Volumetric 3D Rockies sky, clouds, and ground shadows (`weather-design.md` §10):**
+  - **Volumetric 3D Rockies sky, lunar/sidereal astronomy, clouds, and ground shadows (`weather-design.md` §3.2–§3.3, §10):**
     Quarter-resolution `shader_type sky` + TAA renders pressure-scaled Rayleigh/Mie
-    alpine sky, a cloud-occluded sidereal starfield, and four deterministic cloud
-    regimes (`Cumulus` above Espy LCL $h_{\text{LCL}}$, 3-stage `Cumulonimbus`
-    thunderheads aligned with moving storm cells and lightning origins, sweeping
-    `Cirrus -> Altostratus -> Nimbostratus` cold-front decks, and standing
-    Chinook lenticular arch bands) driven directly by `RockiesWeatherModel`,
-    while a sun-projected `256 × 256` `R8` `CloudTransmittanceMap` modulates
-    directional sunlight `ATTENUATION` across terrain, snow, vegetation, and
-    water shaders (`~0.7–1.1 ms` GPU budget at 1080p `[D]`).
+    alpine sky, a cloud-occluded `0.52°` phased lunar disc (`CurrentLunarState`),
+    a real `~1,200–1,500`-star Yale/Hipparcos catalog + Milky Way rotated by
+    `40°N` `LocalSiderealTimeRad` (Polaris due North at `40°` elevation) and
+    filtered by Schaefer (1990) / Krisciunas & Schaefer (1991) limiting
+    magnitude (twilight, moonlight skyglow, horizon airmass, storm haze,
+    volumetric cloud transmittance, and local campfire adaptation luminance), and
+    four deterministic cloud regimes (`Cumulus` above Espy LCL $h_{\text{LCL}}$,
+    3-stage `Cumulonimbus` thunderheads aligned with moving storm cells and
+    lightning origins, sweeping `Cirrus -> Altostratus -> Nimbostratus`
+    cold-front decks, and standing Chinook lenticular arch bands) driven directly
+    by `RockiesWeatherModel`, while a sun-projected `256 × 256` `R8`
+    `CloudTransmittanceMap` modulates directional sunlight `ATTENUATION` across
+    terrain, snow, vegetation, and water shaders (`~0.7–1.1 ms` GPU budget at
+    1080p `[D]`).
 
 Run: open `godot/project.godot` in Godot 4.7 (.NET edition) and press F5.
 `dotnet build MikeSurvival.slnx` compiles everything, the Godot project

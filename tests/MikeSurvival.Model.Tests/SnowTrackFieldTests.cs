@@ -18,7 +18,7 @@ public sealed class SnowTrackFieldTests
             startHourOfDay: 14f);
         weather.Override = RockiesWeatherOverride.WinterSnowstorm; // calm 0 m/s wind, 3.8-5.0 mm/h snow SWE
 
-        var chunks = new WorldChunkStore();
+        var cells = new WorldCellStore();
         Meter treeX = Meter.Create(24.0);
         Meter treeZ = Meter.Create(24.0);
         Meter snagX = Meter.Create(40.0);
@@ -26,9 +26,9 @@ public sealed class SnowTrackFieldTests
         Meter openX = Meter.Create(8.0);
         Meter openZ = Meter.Create(8.0);
 
-        ChunkCoord treeChunkCoord = ChunkCoord.FromWorld(treeX, treeZ);
-        var chunk = new ChunkState(treeChunkCoord, ChunkDetailLevel.Procedural);
-        chunk.Features.Add(new WorldFeature
+        CellCoord treeCellCoord = CellCoord.FromWorld(treeX, treeZ);
+        var cell = new CellState(treeCellCoord, CellDetailLevel.Procedural);
+        cell.Features.Add(new WorldFeature
         {
             Id = "canopy-spruce",
             Kind = FeatureKind.ConiferTree,
@@ -38,7 +38,7 @@ public sealed class SnowTrackFieldTests
             ScaleFrac = Fraction.One,
             DeadnessFrac = Fraction.Zero,
         });
-        chunk.Features.Add(new WorldFeature
+        cell.Features.Add(new WorldFeature
         {
             Id = "dead-snag",
             Kind = FeatureKind.ConiferTree,
@@ -48,7 +48,7 @@ public sealed class SnowTrackFieldTests
             ScaleFrac = Fraction.One,
             DeadnessFrac = Fraction.One,
         });
-        chunks.Commit(chunk);
+        cells.Commit(cell);
 
         var field = new SnowTrackField();
         var support = new SnowSupportSample(
@@ -58,7 +58,7 @@ public sealed class SnowTrackFieldTests
         field.StampFootstep(snagX + Meter.Create(0.5), snagZ, AngleRad.Zero, true, support, DensityKgPerM3.KgPerM3(260.0), WorldSeconds.Zero);
 
         // 2 hours of calm heavy snowfall: living canopy preserves print vs both open clearing and leafless dead snag.
-        field.Step(Second.Create(2.0 * 3600.0), terrain, weather, chunks);
+        field.Step(Second.Create(2.0 * 3600.0), terrain, weather, cells);
 
         var openStamps = new List<SnowTrackStamp>();
         var canopyStamps = new List<SnowTrackStamp>();
@@ -95,7 +95,7 @@ public sealed class SnowTrackFieldTests
             Meter.Create(0.60), PressureKpa.Kpa(40.0), Meter.Create(0.15), TerrainMultiplier.Fraction(Fraction.Of(2.5)), Fraction.Zero);
         calmField.StampFootstep(Meter.Zero, Meter.Zero, AngleRad.Zero, false, support, DensityKgPerM3.KgPerM3(260.0), WorldSeconds.Zero);
 
-        calmField.Step(Second.Create(1800.0), terrain, weather, chunks: null);
+        calmField.Step(Second.Create(1800.0), terrain, weather, cells: null);
         var calmStamps = new List<SnowTrackStamp>();
         calmField.CopyNearby(Meter.Zero, Meter.Zero, Meter.Create(2.0), calmStamps);
         Assert.Single(calmStamps);
@@ -107,7 +107,7 @@ public sealed class SnowTrackFieldTests
         var blizzardField = new SnowTrackField();
         blizzardField.StampFootstep(Meter.Zero, Meter.Zero, AngleRad.Zero, false, support, DensityKgPerM3.KgPerM3(260.0), WorldSeconds.Zero);
 
-        blizzardField.Step(Second.Create(35.0 * 60.0), terrain, weather, chunks: null);
+        blizzardField.Step(Second.Create(35.0 * 60.0), terrain, weather, cells: null);
         var blizStamps = new List<SnowTrackStamp>();
         blizzardField.CopyNearby(Meter.Zero, Meter.Zero, Meter.Create(2.0), blizStamps);
         double remainingDepth = blizStamps.Count > 0 ? blizStamps[0].DepthMeters.Meters().ToDisplayDouble() : 0.0;
@@ -136,7 +136,7 @@ public sealed class SnowTrackFieldTests
         double rimBefore = before[0].WallRimHeightMeters.Meters().ToDisplayDouble();
         double depthBefore = before[0].DepthMeters.Meters().ToDisplayDouble();
 
-        field.Step(Second.Create(3600.0), terrain, weather, chunks: null);
+        field.Step(Second.Create(3600.0), terrain, weather, cells: null);
         var after = new List<SnowTrackStamp>();
         field.CopyNearby(Meter.Zero, Meter.Zero, Meter.Create(2.0), after);
         Assert.Single(after);
@@ -150,7 +150,7 @@ public sealed class SnowTrackFieldTests
         // Summer bare ground (0 m snowpack) erases the track immediately on Step.
         weather.Reset(startDayOfYear: 215f, startHourOfDay: 14f);
         weather.Override = RockiesWeatherOverride.ClearWarm;
-        field.Step(Second.Create(60.0), terrain, weather, chunks: null);
+        field.Step(Second.Create(60.0), terrain, weather, cells: null);
         Assert.Equal(0, field.ActiveTrackCount);
     }
 
@@ -183,8 +183,8 @@ public sealed class SnowTrackFieldTests
         Assert.True(warmerC < 0.0, $"Expected sub-freezing temp, got {warmerC:F2} C.");
         Assert.True(warmerC > colderC + 5.0, $"Expected > 5 C separation ({warmerC:F2} vs {colderC:F2} C).");
 
-        mildField.Step(Second.Create(12.0 * 3600.0), terrain, warmerFreezing, chunks: null);
-        coldField.Step(Second.Create(12.0 * 3600.0), terrain, colderFreezing, chunks: null);
+        mildField.Step(Second.Create(12.0 * 3600.0), terrain, warmerFreezing, cells: null);
+        coldField.Step(Second.Create(12.0 * 3600.0), terrain, colderFreezing, cells: null);
 
         var mildStamps = new List<SnowTrackStamp>();
         var coldStamps = new List<SnowTrackStamp>();
@@ -225,7 +225,7 @@ public sealed class SnowTrackFieldTests
         field.StampFootstep(Meter.Zero, Meter.Zero, AngleRad.Zero, false, driftSupport, DensityKgPerM3.KgPerM3(240.0), WorldSeconds.Zero);
 
         // First 2 s Step must preserve the lee-drift posthole depth rather than truncating to flatBaseDepthM.
-        field.Step(Second.Create(2.0), terrain, weather, chunks: null);
+        field.Step(Second.Create(2.0), terrain, weather, cells: null);
         var stamps = new List<SnowTrackStamp>();
         field.CopyNearby(Meter.Zero, Meter.Zero, Meter.Create(2.0), stamps);
         Assert.Single(stamps);
@@ -235,7 +235,7 @@ public sealed class SnowTrackFieldTests
         // Still erases cleanly when snowpack melts bare in summer.
         weather.Reset(startDayOfYear: 215f, startHourOfDay: 14f);
         weather.Override = RockiesWeatherOverride.ClearWarm;
-        field.Step(Second.Create(2.0), terrain, weather, chunks: null);
+        field.Step(Second.Create(2.0), terrain, weather, cells: null);
         Assert.Equal(0, field.ActiveTrackCount);
     }
 

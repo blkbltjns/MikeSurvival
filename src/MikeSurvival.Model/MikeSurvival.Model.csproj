@@ -47,7 +47,6 @@
             ["RockiesGeologyField.cs"] = 26,
             ["RockiesWindField.cs"] = 25,
             ["HydrologyField.cs"] = 18,
-            ["WorldChunks.cs"] = 6,
         };
         var rx = new Regex(@"\bToDisplayDouble\s*\(", RegexOptions.Compiled);
         bool ok = true;

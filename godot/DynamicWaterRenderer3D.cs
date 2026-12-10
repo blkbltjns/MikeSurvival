@@ -936,7 +936,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         for (int i = 0; i < geoBoulders.Count; i++)
         {
             DynamicWaterBoulderObstacle gb = geoBoulders[i];
-            if (gb.IsStaticChunkLagBoulder)
+            if (gb.IsStaticCellLagBoulder)
                 continue;
             bool castShadow = gb.HeightMeters.Meters().ToDisplayDouble() >= 0.25;
             AddBoulderObstacleMesh(gb, "GeoBoulder", castShadow: castShadow, originXMeters, originZMeters);

@@ -1,6 +1,8 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_never, cull_disabled, unshaded, fog_disabled;
 
+#include "res://Shaders/rockies_lighting.gdshaderinc"
+
 uniform sampler2D depth_tex : hint_depth_texture, repeat_disable, filter_nearest;
 uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap, repeat_disable;
 uniform sampler2D u_water_normal_a : filter_linear_mipmap_anisotropic, repeat_enable;
@@ -204,7 +206,8 @@ void fragment() {
 
     vec3 view_dir_w = normalize(v_world_pos - CAMERA_POSITION_WORLD);
     vec3 sun_dir = normalize(u_sun_dir);
-    float sun_vis = smoothstep(-0.02, 0.08, sun_dir.y);
+    float cloud_sh = sample_rockies_cloud_shadow(v_world_pos);
+    float sun_vis = smoothstep(-0.02, 0.08, sun_dir.y) * cloud_sh;
 
     // Projected underwater sunlight caustics anchored to riverbed cobbles.
     vec3 caustic_add = vec3(0.0);

@@ -9,15 +9,15 @@ namespace MikeSurvival.Godot;
 
 /// <summary>
 /// Binary startup cache for the most recently generated world's far-ring horizon and
-/// initial startup chunk meshes/features under <c>res://.world_cache/recent/</c>.
-/// Invalidated only on format version, topography profile, seed, start chunk, load radius,
+/// initial startup cell meshes/features under <c>res://.world_cache/recent/</c>.
+/// Invalidated only on format version, topography profile, seed, start cell, load radius,
 /// initial calendar timestamp (day/hour), or explicit <c>--fresh-world</c>/<c>--no-world-cache</c>
 /// CLI flags (never on DLL timestamp).
 /// </summary>
 internal sealed class WorldStartupCache
 {
     private const uint CacheMagic = 0x4D535743u; // "MSWC"
-    private const int FormatVersion = 10;
+    private const int FormatVersion = 11;
     private const int MaxArrayElements = 16_000_000;
     private const int StreamBufferBytes = 65536;
 
@@ -25,9 +25,9 @@ internal sealed class WorldStartupCache
     {
         public readonly int TopographyProfile;
         public readonly int Seed;
-        public readonly int StartChunkX;
-        public readonly int StartChunkZ;
-        public readonly int LoadRadiusChunks;
+        public readonly int StartCellX;
+        public readonly int StartCellZ;
+        public readonly int LoadRadiusCells;
         public readonly double OriginXMeters;
         public readonly double OriginZMeters;
         public readonly double StartDayOfYear;
@@ -36,9 +36,9 @@ internal sealed class WorldStartupCache
         public CacheKey(
             TerrainTopographyProfile topographyProfile,
             int seed,
-            int startChunkX,
-            int startChunkZ,
-            int loadRadiusChunks,
+            int startCellX,
+            int startCellZ,
+            int loadRadiusCells,
             double originXMeters,
             double originZMeters,
             double startDayOfYear,
@@ -46,9 +46,9 @@ internal sealed class WorldStartupCache
         {
             TopographyProfile = (int)topographyProfile;
             Seed = seed;
-            StartChunkX = startChunkX;
-            StartChunkZ = startChunkZ;
-            LoadRadiusChunks = loadRadiusChunks;
+            StartCellX = startCellX;
+            StartCellZ = startCellZ;
+            LoadRadiusCells = loadRadiusCells;
             OriginXMeters = originXMeters;
             OriginZMeters = originZMeters;
             StartDayOfYear = startDayOfYear;
@@ -58,9 +58,9 @@ internal sealed class WorldStartupCache
         public bool Matches(in CacheKey other)
             => TopographyProfile == other.TopographyProfile
             && Seed == other.Seed
-            && StartChunkX == other.StartChunkX
-            && StartChunkZ == other.StartChunkZ
-            && LoadRadiusChunks == other.LoadRadiusChunks
+            && StartCellX == other.StartCellX
+            && StartCellZ == other.StartCellZ
+            && LoadRadiusCells == other.LoadRadiusCells
             && Math.Abs(OriginXMeters - other.OriginXMeters) < 1e-3
             && Math.Abs(OriginZMeters - other.OriginZMeters) < 1e-3
             && Math.Abs(StartDayOfYear - other.StartDayOfYear) < 1e-3
@@ -209,13 +209,13 @@ internal sealed class WorldStartupCache
 
     private readonly string _cacheDir;
     private readonly string _farRingPath;
-    private readonly string _chunksPath;
+    private readonly string _cellsPath;
 
     public WorldStartupCache(string cacheDir)
     {
         _cacheDir = cacheDir;
         _farRingPath = Path.Combine(cacheDir, "far_ring.bin");
-        _chunksPath = Path.Combine(cacheDir, "chunks.bin");
+        _cellsPath = Path.Combine(cacheDir, "cells.bin");
     }
 
     public static string DefaultCacheDir()
@@ -325,18 +325,18 @@ internal sealed class WorldStartupCache
         });
     }
 
-    public bool TryLoadChunks(
+    public bool TryLoadCells(
         in CacheKey expected,
         AssetRegistry registry,
-        out List<TerrainStreamer3D.PreparedChunk> chunks)
+        out List<TerrainStreamer3D.PreparedCell> cells)
     {
-        chunks = null!;
+        cells = null!;
         try
         {
-            if (!File.Exists(_chunksPath))
+            if (!File.Exists(_cellsPath))
                 return false;
 
-            using var fs = new FileStream(_chunksPath, FileMode.Open, System.IO.FileAccess.Read, FileShare.Read, StreamBufferBytes);
+            using var fs = new FileStream(_cellsPath, FileMode.Open, System.IO.FileAccess.Read, FileShare.Read, StreamBufferBytes);
             using var bs = new BufferedStream(fs, StreamBufferBytes);
             using var br = new BinaryReader(bs);
 
@@ -347,7 +347,7 @@ internal sealed class WorldStartupCache
             if (count <= 0 || count > 2048)
                 return false;
 
-            var list = new List<TerrainStreamer3D.PreparedChunk>(count);
+            var list = new List<TerrainStreamer3D.PreparedCell>(count);
             for (int i = 0; i < count; i++)
             {
                 int cx = br.ReadInt32();
@@ -364,9 +364,9 @@ internal sealed class WorldStartupCache
                 float sumCarve = br.ReadSingle();
                 float maxAbsCarve = br.ReadSingle();
 
-                var chunk = new TerrainStreamer3D.PreparedChunk
+                var cell = new TerrainStreamer3D.PreparedCell
                 {
-                    Coord = new ChunkCoord(cx, cz),
+                    Coord = new CellCoord(cx, cz),
                     LodStepM = lodStepM,
                     OuterLod2EdgeMask = outerMask,
                     FeatureVersion = featVer,
@@ -401,41 +401,41 @@ internal sealed class WorldStartupCache
                 };
 
                 if (!AreMandatoryMeshArraysValid(
-                        chunk.Verts, chunk.Normals, chunk.Tangents, chunk.Colors,
-                        chunk.Custom0, chunk.Custom1, chunk.Custom2, chunk.Custom3,
-                        chunk.Uvs, chunk.Uvs2, chunk.Indices)
-                    || chunk.GridHeights == null
-                    || chunk.GridHeights.Length == 0)
+                        cell.Verts, cell.Normals, cell.Tangents, cell.Colors,
+                        cell.Custom0, cell.Custom1, cell.Custom2, cell.Custom3,
+                        cell.Uvs, cell.Uvs2, cell.Indices)
+                    || cell.GridHeights == null
+                    || cell.GridHeights.Length == 0)
                     return false;
 
-                if (chunk.WaterVerts != null && chunk.WaterVerts.Length > 0)
+                if (cell.WaterVerts != null && cell.WaterVerts.Length > 0)
                 {
-                    int wn = chunk.WaterVerts.Length;
-                    if (chunk.WaterNormals == null || chunk.WaterNormals.Length != wn
-                        || chunk.WaterCustom0 == null || chunk.WaterCustom0.Length != wn * 4
-                        || chunk.WaterUvs == null || chunk.WaterUvs.Length != wn
-                        || chunk.WaterUvs2 == null || chunk.WaterUvs2.Length != wn
-                        || chunk.WaterIndices == null)
+                    int wn = cell.WaterVerts.Length;
+                    if (cell.WaterNormals == null || cell.WaterNormals.Length != wn
+                        || cell.WaterCustom0 == null || cell.WaterCustom0.Length != wn * 4
+                        || cell.WaterUvs == null || cell.WaterUvs.Length != wn
+                        || cell.WaterUvs2 == null || cell.WaterUvs2.Length != wn
+                        || cell.WaterIndices == null)
                         return false;
                 }
 
                 int boulderCount = br.ReadInt32();
                 if (boulderCount < 0 || boulderCount > 100_000)
                     return false;
-                chunk.DynamicBoulders = new List<TerrainStreamer3D.DynamicBoulderSpec>(boulderCount);
+                cell.DynamicBoulders = new List<TerrainStreamer3D.DynamicBoulderSpec>(boulderCount);
                 for (int b = 0; b < boulderCount; b++)
                 {
-                    chunk.DynamicBoulders.Add(new TerrainStreamer3D.DynamicBoulderSpec(
+                    cell.DynamicBoulders.Add(new TerrainStreamer3D.DynamicBoulderSpec(
                         br.ReadDouble(), br.ReadDouble(), br.ReadDouble(), br.ReadDouble()));
                 }
 
                 int logCount = br.ReadInt32();
                 if (logCount < 0 || logCount > 100_000)
                     return false;
-                chunk.DynamicLogs = new List<TerrainStreamer3D.DynamicLogSpec>(logCount);
+                cell.DynamicLogs = new List<TerrainStreamer3D.DynamicLogSpec>(logCount);
                 for (int l = 0; l < logCount; l++)
                 {
-                    chunk.DynamicLogs.Add(new TerrainStreamer3D.DynamicLogSpec(
+                    cell.DynamicLogs.Add(new TerrainStreamer3D.DynamicLogSpec(
                         br.ReadDouble(), br.ReadDouble(), br.ReadDouble(), br.ReadDouble(),
                         br.ReadDouble(), br.ReadDouble()));
                 }
@@ -443,7 +443,7 @@ internal sealed class WorldStartupCache
                 int bucketCount = br.ReadInt32();
                 if (bucketCount < 0 || bucketCount > 100_000)
                     return false;
-                chunk.FeatureBuckets = new List<TerrainStreamer3D.PreparedBucket>(bucketCount);
+                cell.FeatureBuckets = new List<TerrainStreamer3D.PreparedBucket>(bucketCount);
                 for (int k = 0; k < bucketCount; k++)
                 {
                     string meshKey = br.ReadString();
@@ -460,7 +460,7 @@ internal sealed class WorldStartupCache
                     List<Transform3D> xforms = ReadTransformList(br);
                     bool hasColors = br.ReadBoolean();
                     List<Color> colors = hasColors ? ReadColorList(br) : null!;
-                    chunk.FeatureBuckets.Add(new TerrainStreamer3D.PreparedBucket
+                    cell.FeatureBuckets.Add(new TerrainStreamer3D.PreparedBucket
                     {
                         Mesh = mesh,
                         Material = mat,
@@ -473,42 +473,42 @@ internal sealed class WorldStartupCache
                     });
                 }
 
-                list.Add(chunk);
+                list.Add(cell);
             }
 
-            chunks = list;
+            cells = list;
             return true;
         }
         catch (Exception ex)
         {
-            GD.PrintErr($"[WorldStartupCache] Chunks cache load fallback: {ex.Message}");
-            chunks = null!;
+            GD.PrintErr($"[WorldStartupCache] Cells cache load fallback: {ex.Message}");
+            cells = null!;
             return false;
         }
     }
 
-    public void SaveChunksAtomic(
+    public void SaveCellsAtomic(
         in CacheKey key,
         AssetRegistry registry,
-        IReadOnlyList<TerrainStreamer3D.PreparedChunk> chunks)
+        IReadOnlyList<TerrainStreamer3D.PreparedCell> cells)
     {
-        if (chunks == null || chunks.Count == 0)
+        if (cells == null || cells.Count == 0)
             return;
 
         CacheKey keyCopy = key;
-        SaveAtomic(_chunksPath, "chunks", bw =>
+        SaveAtomic(_cellsPath, "cells", bw =>
         {
             WriteHeader(bw, keyCopy);
-            bw.Write(chunks.Count);
+            bw.Write(cells.Count);
 
-            for (int i = 0; i < chunks.Count; i++)
+            for (int i = 0; i < cells.Count; i++)
             {
-                TerrainStreamer3D.PreparedChunk c = chunks[i];
+                TerrainStreamer3D.PreparedCell c = cells[i];
                 if (c == null || c.Failed || c.Verts == null || c.Indices == null)
-                    throw new InvalidOperationException("Cannot cache failed or incomplete chunk.");
+                    throw new InvalidOperationException("Cannot cache failed or incomplete cell.");
 
-                bw.Write(c.Coord.ChunkX);
-                bw.Write(c.Coord.ChunkZ);
+                bw.Write(c.Coord.CellX);
+                bw.Write(c.Coord.CellZ);
                 bw.Write(c.LodStepM);
                 bw.Write(c.OuterLod2EdgeMask);
                 bw.Write(c.FeatureVersion);
@@ -651,9 +651,9 @@ internal sealed class WorldStartupCache
         bw.Write(FormatVersion);
         bw.Write(key.TopographyProfile);
         bw.Write(key.Seed);
-        bw.Write(key.StartChunkX);
-        bw.Write(key.StartChunkZ);
-        bw.Write(key.LoadRadiusChunks);
+        bw.Write(key.StartCellX);
+        bw.Write(key.StartCellZ);
+        bw.Write(key.LoadRadiusCells);
         bw.Write(key.OriginXMeters);
         bw.Write(key.OriginZMeters);
         bw.Write(key.StartDayOfYear);

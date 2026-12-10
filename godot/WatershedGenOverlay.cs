@@ -7,7 +7,7 @@ namespace MikeSurvival.Godot;
 
 /// <summary>
 /// High-level topographic watershed map overlay. Shows live startup world-loading progress
-/// (watershed topology discovery, horizon, terrain chunks, and dynamic creeks) and can be
+/// (watershed topology discovery, horizon, terrain cells, and dynamic creeks) and can be
 /// toggled at any time during gameplay with the <c>M</c> key.
 /// </summary>
 public partial class WatershedGenOverlay : CanvasLayer

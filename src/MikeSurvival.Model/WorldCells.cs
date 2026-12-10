@@ -7,28 +7,28 @@ using System.Threading.Tasks;
 
 namespace MikeSurvival.Model;
 
-/// <summary>Grid index of a 64 m × 64 m unified simulation cell / world chunk.</summary>
-public readonly record struct ChunkCoord(int ChunkX, int ChunkZ)
+/// <summary>Grid index of a 64 m × 64 m unified simulation cell / world cell.</summary>
+public readonly record struct CellCoord(int CellX, int CellZ)
 {
-    public static ChunkCoord FromWorld(Meter XMeters, Meter ZMeters)
+    public static CellCoord FromWorld(Meter XMeters, Meter ZMeters)
     {
-        Meter size = WorldChunkStore.ChunkSizeMeters;
+        Meter size = WorldCellStore.CellSizeMeters;
         int cx = (XMeters / size).FloorToInt();
         int cz = (ZMeters / size).FloorToInt();
-        return new ChunkCoord(cx, cz);
+        return new CellCoord(cx, cz);
     }
 
     public (Meter MinXMeters, Meter MinZMeters) OriginMeters()
     {
-        Meter size = WorldChunkStore.ChunkSizeMeters;
-        return (size * Fraction.Of(ChunkX), size * Fraction.Of(ChunkZ));
+        Meter size = WorldCellStore.CellSizeMeters;
+        return (size * Fraction.Of(CellX), size * Fraction.Of(CellZ));
     }
 
     public (Meter CenterXMeters, Meter CenterZMeters) CenterMeters()
     {
-        Meter size = WorldChunkStore.ChunkSizeMeters;
+        Meter size = WorldCellStore.CellSizeMeters;
         Fraction half = Fraction.Of(0.5);
-        return (size * (Fraction.Of(ChunkX) + half), size * (Fraction.Of(ChunkZ) + half));
+        return (size * (Fraction.Of(CellX) + half), size * (Fraction.Of(CellZ) + half));
     }
 }
 
@@ -49,7 +49,7 @@ public enum FeatureKind
 }
 
 /// <summary>Provenance of a committed 64 m cell feature snapshot.</summary>
-public enum ChunkDetailLevel
+public enum CellDetailLevel
 {
     Procedural,
 }
@@ -175,17 +175,17 @@ public sealed class WorldFeature
 }
 
 /// <summary>Persistent state of one 64 m × 64 m unified cell view backed by <see cref="EcohydrologyField"/> and geological landmarks.</summary>
-public sealed class ChunkState
+public sealed class CellState
 {
-    public ChunkCoord Coord { get; }
-    public ChunkDetailLevel DetailLevel { get; set; }
+    public CellCoord Coord { get; }
+    public CellDetailLevel DetailLevel { get; set; }
     public string ZoneSummary { get; set; } = "";
     public List<WorldFeature> Features { get; internal set; } = new();
     public int Version { get; internal set; } = 1;
     internal bool IsEcoBacked { get; set; }
     internal int EcoFeatureRevision { get; set; }
 
-    public ChunkState(ChunkCoord Coord, ChunkDetailLevel DetailLevel, string ZoneSummary = "")
+    public CellState(CellCoord Coord, CellDetailLevel DetailLevel, string ZoneSummary = "")
     {
         this.Coord = Coord;
         this.DetailLevel = DetailLevel;
@@ -200,8 +200,8 @@ public sealed class ChunkState
             list.Add(f.ToDictionary());
         return new()
         {
-            ["ChunkX"] = Coord.ChunkX,
-            ["ChunkZ"] = Coord.ChunkZ,
+            ["CellX"] = Coord.CellX,
+            ["CellZ"] = Coord.CellZ,
             ["DetailLevel"] = DetailLevel.ToString(),
             ["ZoneSummary"] = ZoneSummary,
             ["IsEcoBacked"] = IsEcoBacked,
@@ -210,12 +210,12 @@ public sealed class ChunkState
         };
     }
 
-    public static ChunkState FromDictionary(Dictionary<string, object> d)
+    public static CellState FromDictionary(Dictionary<string, object> d)
     {
-        var coord = new ChunkCoord(Convert.ToInt32(d["ChunkX"]), Convert.ToInt32(d["ChunkZ"]));
-        ChunkDetailLevel level = Enum.TryParse(Convert.ToString(d["DetailLevel"]), out ChunkDetailLevel parsed)
-            ? parsed : ChunkDetailLevel.Procedural;
-        var state = new ChunkState(coord, level, Convert.ToString(d["ZoneSummary"]) ?? "")
+        var coord = new CellCoord(Convert.ToInt32(d["CellX"]), Convert.ToInt32(d["CellZ"]));
+        CellDetailLevel level = Enum.TryParse(Convert.ToString(d["DetailLevel"]), out CellDetailLevel parsed)
+            ? parsed : CellDetailLevel.Procedural;
+        var state = new CellState(coord, level, Convert.ToString(d["ZoneSummary"]) ?? "")
         {
             IsEcoBacked = d.TryGetValue("IsEcoBacked", out object? rawEco) && rawEco is not null && Convert.ToBoolean(rawEco),
             EcoFeatureRevision = d.TryGetValue("EcoFeatureRevision", out object? rawRev) && rawRev is not null ? Convert.ToInt32(rawRev) : 0,
@@ -234,48 +234,48 @@ public sealed class ChunkState
 /// (history-grown trees, snags, fallen logs, and woody shrubs), deterministic geological boulders/overhangs,
 /// trail cairns, water seeps, and persisted player/test fixture features.
 /// </summary>
-public sealed class WorldChunkStore
+public sealed class WorldCellStore
 {
     /// <summary>Side length of one square 64 m unified cell in metres.</summary>
-    public static Meter ChunkSizeMeters { get; } = WatershedHistoryConstants.SubCellSizeMeters;
+    public static Meter CellSizeMeters { get; } = WatershedHistoryConstants.SubCellSizeMeters;
 
     private static readonly Fraction TwoPi = Fraction.Of(Math.PI * 2.0);
     private static readonly Fraction HashInvScale = Fraction.One / Fraction.Of((double)(1UL << 53));
     private static readonly Meter MaxAdjEcoTreeHeightMeters = Meter.Create(28.0);
 
-    private readonly ConcurrentDictionary<ChunkCoord, ChunkState> _chunks = new();
+    private readonly ConcurrentDictionary<CellCoord, CellState> _cells = new();
     private readonly object _commitLock = new();
     private int _revision;
 
-    public int CommittedCount => _chunks.Count;
+    public int CommittedCount => _cells.Count;
     public int Revision => Volatile.Read(ref _revision);
 
-    public bool TryGet(ChunkCoord coord, out ChunkState? state)
-        => _chunks.TryGetValue(coord, out state);
+    public bool TryGet(CellCoord coord, out CellState? state)
+        => _cells.TryGetValue(coord, out state);
 
-    /// <summary>Stores or updates a 64 m cell feature snapshot (including player or test fixture chunks).</summary>
-    public void Commit(ChunkState state)
+    /// <summary>Stores or updates a 64 m cell feature snapshot (including player or test fixture cells).</summary>
+    public void Commit(CellState state)
     {
         lock (_commitLock)
         {
-            if (_chunks.TryGetValue(state.Coord, out ChunkState? existing))
+            if (_cells.TryGetValue(state.Coord, out CellState? existing))
                 state.Version = existing.Version + 1;
             else
                 state.Version = 1;
-            _chunks[state.Coord] = state;
+            _cells[state.Coord] = state;
             Interlocked.Increment(ref _revision);
         }
     }
 
     /// <summary>Locks close-up inspection findings onto a committed feature permanently.</summary>
-    public void RecordInspection(ChunkCoord coord, string featureId, string detail,
+    public void RecordInspection(CellCoord coord, string featureId, string detail,
         MassKg dryFuelKg, MassKg dampFuelKg, Fraction windShelterFrac,
         Fraction rainShelterFrac, VolumeL waterYieldL)
     {
-        if (!_chunks.TryGetValue(coord, out ChunkState? chunk)) return;
-        lock (chunk)
+        if (!_cells.TryGetValue(coord, out CellState? cell)) return;
+        lock (cell)
         {
-            List<WorldFeature> snapshot = chunk.Features;
+            List<WorldFeature> snapshot = cell.Features;
             foreach (WorldFeature f in snapshot)
             {
                 if (!string.Equals(f.Id, featureId, StringComparison.Ordinal)) continue;
@@ -286,7 +286,7 @@ public sealed class WorldChunkStore
                 f.WindShelterFrac = windShelterFrac.Limit01();
                 f.RainShelterFrac = rainShelterFrac.Limit01();
                 f.WaterYieldL = waterYieldL;
-                chunk.Version++;
+                cell.Version++;
                 Interlocked.Increment(ref _revision);
                 return;
             }
@@ -297,39 +297,39 @@ public sealed class WorldChunkStore
     /// Returns an existing 64 m cell view (re-syncing ecohydrology features if felled/recruited)
     /// or builds one directly from <see cref="TerrainField.GetCellFeatures"/> + deterministic geological landmarks.
     /// </summary>
-    public ChunkState GetOrCreateProcedural(TerrainField terrain, ChunkCoord coord)
+    public CellState GetOrCreateProcedural(TerrainField terrain, CellCoord coord)
     {
-        if (_chunks.TryGetValue(coord, out ChunkState? existing))
+        if (_cells.TryGetValue(coord, out CellState? existing))
         {
             SyncEcoFeaturesIfStale(terrain, existing);
             return existing;
         }
-        ChunkState built = BuildEcoCellChunk(terrain, coord);
+        CellState built = BuildEcoCellState(terrain, coord);
         lock (_commitLock)
         {
-            if (_chunks.TryGetValue(coord, out ChunkState? raced))
+            if (_cells.TryGetValue(coord, out CellState? raced))
             {
                 SyncEcoFeaturesIfStale(terrain, raced);
                 return raced;
             }
             built.Version = 1;
-            _chunks[coord] = built;
+            _cells[coord] = built;
             Interlocked.Increment(ref _revision);
             return built;
         }
     }
 
     /// <summary>Pre-builds any missing 64 m cells in <paramref name="coords"/> in parallel and commits them deterministically.</summary>
-    public void EnsureProceduralBatch(TerrainField terrain, IReadOnlyList<ChunkCoord> coords)
+    public void EnsureProceduralBatch(TerrainField terrain, IReadOnlyList<CellCoord> coords)
     {
         if (coords == null || coords.Count == 0)
             return;
-        var missing = new List<ChunkCoord>(coords.Count);
-        var seen = new HashSet<ChunkCoord>();
+        var missing = new List<CellCoord>(coords.Count);
+        var seen = new HashSet<CellCoord>();
         for (int i = 0; i < coords.Count; i++)
         {
-            ChunkCoord c = coords[i];
-            if (!_chunks.ContainsKey(c) && seen.Add(c))
+            CellCoord c = coords[i];
+            if (!_cells.ContainsKey(c) && seen.Add(c))
                 missing.Add(c);
         }
         if (missing.Count == 0)
@@ -339,17 +339,17 @@ public sealed class WorldChunkStore
             GetOrCreateProcedural(terrain, missing[0]);
             return;
         }
-        var built = new ChunkState[missing.Count];
-        Parallel.For(0, missing.Count, i => built[i] = BuildEcoCellChunk(terrain, missing[i]));
+        var built = new CellState[missing.Count];
+        Parallel.For(0, missing.Count, i => built[i] = BuildEcoCellState(terrain, missing[i]));
         lock (_commitLock)
         {
             for (int i = 0; i < built.Length; i++)
             {
-                ChunkState item = built[i];
-                if (_chunks.ContainsKey(item.Coord))
+                CellState item = built[i];
+                if (_cells.ContainsKey(item.Coord))
                     continue;
                 item.Version = 1;
-                _chunks[item.Coord] = item;
+                _cells[item.Coord] = item;
                 Interlocked.Increment(ref _revision);
             }
         }
@@ -357,59 +357,59 @@ public sealed class WorldChunkStore
 
     /// <summary>
     /// Refreshes the ecohydrology-sourced trees, shrubs, and fallen logs inside an eco-backed
-    /// <see cref="ChunkState"/> whenever <see cref="EcoCellFeaturesView.CellFeatureRevision"/> advances
+    /// <see cref="CellState"/> whenever <see cref="EcoCellFeaturesView.CellFeatureRevision"/> advances
     /// (for example after player tree felling or gap recruitment), preserving geological rocks and fixtures
     /// via copy-on-write list swap so concurrent readers never observe partial mutations.
     /// </summary>
-    public bool SyncEcoFeaturesIfStale(TerrainField terrain, ChunkState chunk)
+    public bool SyncEcoFeaturesIfStale(TerrainField terrain, CellState cell)
     {
-        if (!chunk.IsEcoBacked || !terrain.HasEcohydrologyCell(chunk.Coord.ChunkX, chunk.Coord.ChunkZ))
+        if (!cell.IsEcoBacked || !terrain.HasEcohydrologyCell(cell.Coord.CellX, cell.Coord.CellZ))
             return false;
 
-        EcoCellFeaturesView peek = terrain.GetCellFeatures(chunk.Coord.ChunkX, chunk.Coord.ChunkZ, materializeIfCompacted: false);
-        if (peek.CellFeatureRevision == chunk.EcoFeatureRevision)
+        EcoCellFeaturesView peek = terrain.GetCellFeatures(cell.Coord.CellX, cell.Coord.CellZ, materializeIfCompacted: false);
+        if (peek.CellFeatureRevision == cell.EcoFeatureRevision)
             return false;
 
-        EcoCellFeaturesView eco = terrain.GetCellFeatures(chunk.Coord.ChunkX, chunk.Coord.ChunkZ, materializeIfCompacted: true);
+        EcoCellFeaturesView eco = terrain.GetCellFeatures(cell.Coord.CellX, cell.Coord.CellZ, materializeIfCompacted: true);
 
-        lock (chunk)
+        lock (cell)
         {
-            if (eco.CellFeatureRevision == chunk.EcoFeatureRevision)
+            if (eco.CellFeatureRevision == cell.EcoFeatureRevision)
                 return false;
 
-            List<WorldFeature> prev = chunk.Features;
+            List<WorldFeature> prev = cell.Features;
             var next = new List<WorldFeature>(prev.Count);
             for (int i = 0; i < prev.Count; i++)
             {
                 if (prev[i].EcoStableId == 0UL)
                     next.Add(prev[i]);
             }
-            AppendEcoCellFeatures(chunk.Coord, next, in eco);
-            chunk.Features = next;
-            chunk.EcoFeatureRevision = eco.CellFeatureRevision;
-            chunk.Version++;
+            AppendEcoCellFeatures(cell.Coord, next, in eco);
+            cell.Features = next;
+            cell.EcoFeatureRevision = eco.CellFeatureRevision;
+            cell.Version++;
             Interlocked.Increment(ref _revision);
             return true;
         }
     }
 
     /// <summary>Finds the nearest committed feature within MaxRangeMeters of (X, Z).</summary>
-    public (ChunkCoord Coord, WorldFeature Feature, Meter DistanceMeters)? FindNearestFeature(
+    public (CellCoord Coord, WorldFeature Feature, Meter DistanceMeters)? FindNearestFeature(
         Meter xMeters, Meter zMeters, Meter maxRangeMeters)
     {
         Fraction maxRange = maxRangeMeters.Meters();
         Fraction bestDistSq = maxRange * maxRange;
 
-        ChunkCoord center = ChunkCoord.FromWorld(xMeters, zMeters);
-        (ChunkCoord, WorldFeature, Meter)? best = null;
+        CellCoord center = CellCoord.FromWorld(xMeters, zMeters);
+        (CellCoord, WorldFeature, Meter)? best = null;
 
         for (int dz = -1; dz <= 1; dz++)
         {
             for (int dx = -1; dx <= 1; dx++)
             {
-                var c = new ChunkCoord(center.ChunkX + dx, center.ChunkZ + dz);
-                if (!_chunks.TryGetValue(c, out ChunkState? chunk)) continue;
-                foreach (WorldFeature f in chunk.Features)
+                var c = new CellCoord(center.CellX + dx, center.CellZ + dz);
+                if (!_cells.TryGetValue(c, out CellState? cell)) continue;
+                foreach (WorldFeature f in cell.Features)
                 {
                     Fraction fx = (f.XMeters - xMeters).Meters();
                     Fraction fz = (f.ZMeters - zMeters).Meters();
@@ -426,7 +426,7 @@ public sealed class WorldChunkStore
     }
 
     /// <summary>Builds a compact geological 4x4 grid summary of a 64 m cell.</summary>
-    public string DescribeChunkTelemetry(TerrainField terrain, ChunkCoord coord)
+    public string DescribeCellTelemetry(TerrainField terrain, CellCoord coord)
     {
         (Meter minX, Meter minZ) = coord.OriginMeters();
         Meter halfCell = Meter.Create(8.0);
@@ -466,8 +466,8 @@ public sealed class WorldChunkStore
         string aspect = terrain.AspectAt(cx, cz);
 
         var sb = new StringBuilder();
-        sb.Append($"Chunk ({coord.ChunkX},{coord.ChunkZ}), 64x64 m, aspect {aspect}, elev {minE:0.0}..{maxE:0.0} m.\n");
-        sb.Append("4x4 terrain grid (16x16 m cells, cols X=[0..16,16..32,32..48,48..64]):\n");
+        sb.Append($"Cell ({coord.CellX},{coord.CellZ}), 64x64 m, aspect {aspect}, elev {minE:0.0}..{maxE:0.0} m.\n");
+        sb.Append("4x4 terrain grid (16x16 m sub-cells, cols X=[0..16,16..32,32..48,48..64]):\n");
         string[] zLabels = { "Z 0..16:", "Z 16..32:", "Z 32..48:", "Z 48..64:" };
         for (int iz = 0; iz < 4; iz++)
         {
@@ -484,19 +484,19 @@ public sealed class WorldChunkStore
 
     public Dictionary<string, object> ToDictionary()
     {
-        var list = new List<Dictionary<string, object>>(_chunks.Count);
-        foreach (ChunkState chunk in _chunks.Values)
-            list.Add(chunk.ToDictionary());
-        return new() { ["Chunks"] = list };
+        var list = new List<Dictionary<string, object>>(_cells.Count);
+        foreach (CellState cell in _cells.Values)
+            list.Add(cell.ToDictionary());
+        return new() { ["Cells"] = list };
     }
 
-    public static WorldChunkStore FromDictionary(Dictionary<string, object> d)
+    public static WorldCellStore FromDictionary(Dictionary<string, object> d)
     {
-        var store = new WorldChunkStore();
-        if (d.TryGetValue("Chunks", out object? raw) && raw is IEnumerable<Dictionary<string, object>> list)
+        var store = new WorldCellStore();
+        if (d.TryGetValue("Cells", out object? raw) && raw is IEnumerable<Dictionary<string, object>> list)
         {
             foreach (var item in list)
-                store.Commit(ChunkState.FromDictionary(item));
+                store.Commit(CellState.FromDictionary(item));
         }
         return store;
     }
@@ -548,17 +548,17 @@ public sealed class WorldChunkStore
         return true;
     }
 
-    private static ChunkState BuildEcoCellChunk(TerrainField terrain, ChunkCoord coord)
+    private static CellState BuildEcoCellState(TerrainField terrain, CellCoord coord)
     {
         (Meter minX, Meter minZ) = coord.OriginMeters();
         (Meter cx, Meter cz) = coord.CenterMeters();
-        Meter size = ChunkSizeMeters;
+        Meter size = CellSizeMeters;
 
-        EcoCellFeaturesView eco = terrain.GetCellFeatures(coord.ChunkX, coord.ChunkZ);
+        EcoCellFeaturesView eco = terrain.GetCellFeatures(coord.CellX, coord.CellZ);
         string centerSurf = terrain.SurfaceAt(cx, cz);
         Meter centerElev = terrain.ElevationAt(cx, cz);
 
-        var chunk = new ChunkState(coord, ChunkDetailLevel.Procedural,
+        var cell = new CellState(coord, CellDetailLevel.Procedural,
             $"{centerSurf} slope around {centerElev:0} m elevation")
         {
             IsEcoBacked = true,
@@ -566,10 +566,10 @@ public sealed class WorldChunkStore
         };
 
         // 1. Project real history-grown EcoTree, EcoShrubPatch, EcoFallenLog, EcoStump, and EcoStick records directly.
-        AppendEcoCellFeatures(coord, chunk.Features, in eco);
+        AppendEcoCellFeatures(coord, cell.Features, in eco);
 
         // 2. Place deterministic geological landmarks (boulders, rock overhangs, trail cairns,
-        //    water seeps, animal sign) strictly clear of fluvial channels, chunk border tree halos,
+        //    water seeps, animal sign) strictly clear of fluvial channels, cell border tree halos,
         //    and all history-grown EcoTree trunks (zero System.Random, zero procedural woody scatter).
         ReadOnlySpan<EcoTree> ecoTrees = eco.Trees.Span;
         int maxLandmarks = centerSurf == "snow" ? 12 : (centerSurf == "rock" || centerElev >= Meter.Create(165.0)) ? 18 : 14;
@@ -579,13 +579,13 @@ public sealed class WorldChunkStore
         Meter landmarkSpan = size - Meter.Create(6.0);
         Fraction minLandmarkDistSq = Fraction.Of(9.0);
         Meter maxAdjTrunkRadius = EstimateTreeTrunkClearanceRadiusMeters(MaxAdjEcoTreeHeightMeters);
-        ulong baseHash = HashCoordSeed(terrain.WorldSeed, coord.ChunkX, coord.ChunkZ);
+        ulong baseHash = HashCoordSeed(terrain.WorldSeed, coord.CellX, coord.CellZ);
         var placedLandmarks = new List<(Meter X, Meter Z, Meter RockRadius)>(maxLandmarks + 12);
 
         // 2a. Project permanent glacial-till / colluvial lag boulders uncovered by 10,000-year Holocene
         //     stream incision (ShouldExhume against carved bed vs. original pre-carve till surface),
         //     deduplicated against live DynamicWater exhumations and cleared of tree trunks.
-        AppendStreamExhumedLagBoulders(terrain, coord, minX, minZ, size, maxAdjTrunkRadius, ecoTrees, chunk.Features, placedLandmarks);
+        AppendStreamExhumedLagBoulders(terrain, coord, minX, minZ, size, maxAdjTrunkRadius, ecoTrees, cell.Features, placedLandmarks);
 
         for (int i = 0; i < attempts && placed < maxLandmarks; i++)
         {
@@ -608,9 +608,9 @@ public sealed class WorldChunkStore
                     }
                     if (roadCrowded) continue;
 
-                    chunk.Features.Add(new WorldFeature
+                    cell.Features.Add(new WorldFeature
                     {
-                        Id = $"{coord.ChunkX}_{coord.ChunkZ}_geo_{placed}",
+                        Id = $"{coord.CellX}_{coord.CellZ}_geo_{placed}",
                         Kind = FeatureKind.TrailCairn,
                         XMeters = xm,
                         ZMeters = zm,
@@ -634,7 +634,7 @@ public sealed class WorldChunkStore
                 if (!terrain.IsClearOfFluvialChannel(xm, zm, candRockRadius))
                     continue;
 
-                // Keep rock landmarks inside chunk borders by (candRockRadius + maxAdjTrunkRadius) so
+                // Keep rock landmarks inside cell borders by (candRockRadius + maxAdjTrunkRadius) so
                 // no rock can ever overlap an EcoTree trunk in an adjacent 64 m cell.
                 Meter edgeClear = candRockRadius + maxAdjTrunkRadius + Meter.Create(0.10);
                 if (xm < minX + edgeClear || xm > minX + size - edgeClear
@@ -669,12 +669,12 @@ public sealed class WorldChunkStore
             }
             if (crowded) continue;
 
-            chunk.Features.Add(feature);
+            cell.Features.Add(feature);
             placedLandmarks.Add((xm, zm, candRockRadius));
             placed++;
         }
 
-        return chunk;
+        return cell;
     }
 
     internal static Meter SamplePreHoloceneSurfaceMeters(TerrainField terrain, Meter xMeters, Meter zMeters)
@@ -682,7 +682,7 @@ public sealed class WorldChunkStore
 
     private static void AppendStreamExhumedLagBoulders(
         TerrainField terrain,
-        ChunkCoord coord,
+        CellCoord coord,
         Meter minX,
         Meter minZ,
         Meter size,
@@ -746,7 +746,7 @@ public sealed class WorldChunkStore
 
             destination.Add(new WorldFeature
             {
-                Id = $"{coord.ChunkX}_{coord.ChunkZ}_lag_{b.Id:x}",
+                Id = $"{coord.CellX}_{coord.CellZ}_lag_{b.Id:x}",
                 Kind = FeatureKind.Boulder,
                 IsExhumedLagBoulder = true,
                 XMeters = b.XMeters,
@@ -788,7 +788,7 @@ public sealed class WorldChunkStore
 
     private static bool HitsAdjacentCellTrees(
         TerrainField terrain,
-        ChunkCoord coord,
+        CellCoord coord,
         Meter xm,
         Meter zm,
         Meter candRockRadius,
@@ -808,7 +808,7 @@ public sealed class WorldChunkStore
             {
                 if (dx == 0 && dz == 0)
                     continue;
-                EcoCellFeaturesView adj = terrain.GetCellFeatures(coord.ChunkX + dx, coord.ChunkZ + dz);
+                EcoCellFeaturesView adj = terrain.GetCellFeatures(coord.CellX + dx, coord.CellZ + dz);
                 if (HitsAnyEcoTree(xm, zm, candRockRadius, adj.Trees.Span))
                     return true;
             }
@@ -817,7 +817,7 @@ public sealed class WorldChunkStore
     }
 
     private static void AppendEcoCellFeatures(
-        ChunkCoord coord,
+        CellCoord coord,
         List<WorldFeature> destination,
         in EcoCellFeaturesView eco)
     {
@@ -857,7 +857,7 @@ public sealed class WorldChunkStore
 
             destination.Add(new WorldFeature
             {
-                Id = $"{coord.ChunkX}_{coord.ChunkZ}_eco_t_{t.StableId:x}",
+                Id = $"{coord.CellX}_{coord.CellZ}_eco_t_{t.StableId:x}",
                 Kind = isConifer ? FeatureKind.ConiferTree : FeatureKind.DeciduousTree,
                 EcoStableId = t.StableId,
                 EcoGuild = t.Guild,
@@ -887,7 +887,7 @@ public sealed class WorldChunkStore
             bool isRiparian = s.Guild == PlantGuild.RiparianShrub;
             destination.Add(new WorldFeature
             {
-                Id = $"{coord.ChunkX}_{coord.ChunkZ}_eco_s_{s.StableId:x}",
+                Id = $"{coord.CellX}_{coord.CellZ}_eco_s_{s.StableId:x}",
                 Kind = FeatureKind.BrushPatch,
                 EcoStableId = s.StableId,
                 EcoGuild = s.Guild,
@@ -921,7 +921,7 @@ public sealed class WorldChunkStore
             };
             destination.Add(new WorldFeature
             {
-                Id = $"{coord.ChunkX}_{coord.ChunkZ}_eco_l_{lg.StableId:x}",
+                Id = $"{coord.CellX}_{coord.CellZ}_eco_l_{lg.StableId:x}",
                 Kind = FeatureKind.DeadfallLog,
                 EcoStableId = lg.StableId,
                 EcoGuild = lg.Guild,
@@ -952,7 +952,7 @@ public sealed class WorldChunkStore
             Fraction scale = (st.DbhMeters / Meter.Create(0.35)).LimitTo(Fraction.Of(0.5), Fraction.Of(2.2));
             destination.Add(new WorldFeature
             {
-                Id = $"{coord.ChunkX}_{coord.ChunkZ}_eco_stump_{st.StableId:x}",
+                Id = $"{coord.CellX}_{coord.CellZ}_eco_stump_{st.StableId:x}",
                 Kind = FeatureKind.TreeStump,
                 EcoStableId = st.StableId,
                 EcoGuild = st.Guild,
@@ -980,7 +980,7 @@ public sealed class WorldChunkStore
             Meter diam = Meter.Max(Meter.Create(0.03), sk.RadiusMeters * Fraction.Of(2.0));
             destination.Add(new WorldFeature
             {
-                Id = $"{coord.ChunkX}_{coord.ChunkZ}_eco_stick_{sk.StableId:x}",
+                Id = $"{coord.CellX}_{coord.CellZ}_eco_stick_{sk.StableId:x}",
                 Kind = FeatureKind.FallenStick,
                 EcoStableId = sk.StableId,
                 EcoGuild = sk.Guild,
@@ -1004,10 +1004,10 @@ public sealed class WorldChunkStore
     }
 
     private static WorldFeature? PickGeologicalLandmarkForSite(
-        ChunkCoord coord, int index, Meter xm, Meter zm,
+        CellCoord coord, int index, Meter xm, Meter zm,
         string surf, GradePct slopePct, ulong h)
     {
-        string id = $"{coord.ChunkX}_{coord.ChunkZ}_geo_{index}";
+        string id = $"{coord.CellX}_{coord.CellZ}_geo_{index}";
         Fraction yaw = HashUnit(h, 11UL) * TwoPi;
         Fraction r = HashUnit(h, 12UL);
 
@@ -1131,13 +1131,13 @@ public sealed class WorldChunkStore
         return null;
     }
 
-    private static ulong HashCoordSeed(ulong worldSeed, int chunkX, int chunkZ)
+    private static ulong HashCoordSeed(ulong worldSeed, int cellX, int cellZ)
     {
         unchecked
         {
             ulong h = worldSeed * 0x9E3779B97F4A7C15UL;
-            h ^= (ulong)(uint)chunkX * 0xBF58476D1CE4E5B9UL;
-            h ^= (ulong)(uint)chunkZ * 0x94D049BB133111EBUL;
+            h ^= (ulong)(uint)cellX * 0xBF58476D1CE4E5B9UL;
+            h ^= (ulong)(uint)cellZ * 0x94D049BB133111EBUL;
             return ModelMath.SplitMix64(h);
         }
     }

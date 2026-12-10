@@ -148,7 +148,7 @@ public sealed class CoupledWorldSurvivalTests
             return (sinkM >= 0.09, windMps, sinkM);
         }
 
-        (bool Ok, double Penalty, string Info) EvaluateChunksCorridor(double x0, double z0)
+        (bool Ok, double Penalty, string Info) EvaluateCellsCorridor(double x0, double z0)
         {
             var probeWorld = new TerrainWorld(
                 field,
@@ -168,11 +168,11 @@ public sealed class CoupledWorldSurvivalTests
             probeWorld.Weather.Override = RockiesWeatherOverride.AlpineBlizzard;
             probeWorld.Body.State.Clothing.DryInsulationClo = Fraction.Of(1.1);
 
-            int minCx = ChunkCoord.FromWorld(Meter.Create(x0 - 32.0), Meter.Create(z0)).ChunkX;
-            int maxCx = ChunkCoord.FromWorld(Meter.Create(x0 + 250.0), Meter.Create(z0)).ChunkX;
-            int baseCz = ChunkCoord.FromWorld(Meter.Create(x0), Meter.Create(z0)).ChunkZ;
+            int minCx = CellCoord.FromWorld(Meter.Create(x0 - 32.0), Meter.Create(z0)).CellX;
+            int maxCx = CellCoord.FromWorld(Meter.Create(x0 + 250.0), Meter.Create(z0)).CellX;
+            int baseCz = CellCoord.FromWorld(Meter.Create(x0), Meter.Create(z0)).CellZ;
             for (int cx = minCx; cx <= maxCx; cx++)
-                probeWorld.Chunks.GetOrCreateProcedural(field, new ChunkCoord(cx, baseCz));
+                probeWorld.Cells.GetOrCreateProcedural(field, new CellCoord(cx, baseCz));
 
             int exposedSamples = 0;
             int startExposed = 0;
@@ -286,7 +286,7 @@ public sealed class CoupledWorldSurvivalTests
                 realFail++;
                 continue;
             }
-            (bool ok, double penalty, string info) = EvaluateChunksCorridor(cx, cz);
+            (bool ok, double penalty, string info) = EvaluateCellsCorridor(cx, cz);
             if (diagNotes.Count < 4)
                 diagNotes.Add(info);
             if (!ok)
@@ -334,12 +334,12 @@ public sealed class CoupledWorldSurvivalTests
             UseDynamicWeather = true,
         };
 
-        // Populate real procedural chunks along the 300 m east-west corridor.
-        int minCx = ChunkCoord.FromWorld(Meter.Create(startX - 32.0), Meter.Create(startZ)).ChunkX;
-        int maxCx = ChunkCoord.FromWorld(Meter.Create(startX + 350.0), Meter.Create(startZ)).ChunkX;
-        int baseCz = ChunkCoord.FromWorld(Meter.Create(startX), Meter.Create(startZ)).ChunkZ;
+        // Populate real procedural cells along the 300 m east-west corridor.
+        int minCx = CellCoord.FromWorld(Meter.Create(startX - 32.0), Meter.Create(startZ)).CellX;
+        int maxCx = CellCoord.FromWorld(Meter.Create(startX + 350.0), Meter.Create(startZ)).CellX;
+        int baseCz = CellCoord.FromWorld(Meter.Create(startX), Meter.Create(startZ)).CellZ;
         for (int cx = minCx; cx <= maxCx; cx++)
-            world.Chunks.GetOrCreateProcedural(terrain, new ChunkCoord(cx, baseCz));
+            world.Cells.GetOrCreateProcedural(terrain, new CellCoord(cx, baseCz));
 
         world.Weather.Reset(startDayOfYear: 20f, startHourOfDay: 11f);
         world.Weather.Override = RockiesWeatherOverride.AlpineBlizzard;
@@ -481,12 +481,12 @@ public sealed class CoupledWorldSurvivalTests
 
         Assert.True(bestNegSx < -0.05f, $"Expected exposed ridge crest with Sx < -0.05 rad, got {bestNegSx:F3}.");
 
-        var ridgeChunks = new WorldChunkStore();
-        ridgeChunks.GetOrCreateProcedural(terrain, ChunkCoord.FromWorld(ridgeX, ridgeZ));
+        var ridgeCells = new WorldCellStore();
+        ridgeCells.GetOrCreateProcedural(terrain, CellCoord.FromWorld(ridgeX, ridgeZ));
 
-        var shelterChunks = new WorldChunkStore();
-        ChunkCoord shelterCoord = ChunkCoord.FromWorld(shelterX, shelterZ);
-        ChunkState shelterChunk = shelterChunks.GetOrCreateProcedural(terrain, shelterCoord);
+        var shelterCells = new WorldCellStore();
+        CellCoord shelterCoord = CellCoord.FromWorld(shelterX, shelterZ);
+        CellState shelterCell = shelterCells.GetOrCreateProcedural(terrain, shelterCoord);
 
         // Place dense living conifers, a granite boulder, and a fallen log directly upwind of the sheltered site.
         LocalWindSample shelterAmbient = RockiesWindField.SampleAt(terrain, weather, shelterX, shelterZ, Fraction.Of(0.85));
@@ -502,7 +502,7 @@ public sealed class CoupledWorldSurvivalTests
         double sz = shelterZ.Meters().ToDisplayDouble();
         float logYaw = (float)Math.Atan2(-px, -pz);
 
-        shelterChunk.Features.Add(new WorldFeature
+        shelterCell.Features.Add(new WorldFeature
         {
             Id = "shelter-boulder",
             Kind = FeatureKind.Boulder,
@@ -511,7 +511,7 @@ public sealed class CoupledWorldSurvivalTests
             HeightMeters = Meter.Create(2.4),
             ScaleFrac = Fraction.Of(1.5),
         });
-        shelterChunk.Features.Add(new WorldFeature
+        shelterCell.Features.Add(new WorldFeature
         {
             Id = "shelter-log",
             Kind = FeatureKind.DeadfallLog,
@@ -523,7 +523,7 @@ public sealed class CoupledWorldSurvivalTests
         });
         for (int i = -2; i <= 2; i++)
         {
-            shelterChunk.Features.Add(new WorldFeature
+            shelterCell.Features.Add(new WorldFeature
             {
                 Id = $"shelter-conifer-{i}",
                 Kind = FeatureKind.ConiferTree,
@@ -534,7 +534,7 @@ public sealed class CoupledWorldSurvivalTests
                 DeadnessFrac = Fraction.Zero,
             });
         }
-        shelterChunks.Commit(shelterChunk);
+        shelterCells.Commit(shelterCell);
 
         var ridgeBody = new Body();
         ridgeBody.State.Clothing.DryInsulationClo = Fraction.Of(1.2);
@@ -550,7 +550,7 @@ public sealed class CoupledWorldSurvivalTests
         static (MicroShelterSample Micro, EnvironmentState Env) SampleSite(
             TerrainField t,
             RockiesWeatherModel w,
-            WorldChunkStore chunks,
+            WorldCellStore cells,
             Meter x,
             Meter z,
             Meter bodyH,
@@ -567,7 +567,7 @@ public sealed class CoupledWorldSurvivalTests
             float snx = nx * invLen, sny = ny * invLen, snz = nz * invLen;
 
             LocalWindSample localWind = RockiesWindField.SampleAt(t, w, x, z, canopyShade);
-            MicroShelterField.CollectWorldObstacles(t, chunks, w, x, z, Meter.Create(28.0), scratch);
+            MicroShelterField.CollectWorldObstacles(t, cells, w, x, z, Meter.Create(28.0), scratch);
             Meter snowDepth = MicroShelterField.ComputeSnowDepthFromSweMeters(w, elevAsl, snx, sny, snz, canopyShade);
             MicroShelterSample micro = MicroShelterField.Evaluate(
                 x, localElev + snowDepth, z, bodyH, localWind,
@@ -595,9 +595,9 @@ public sealed class CoupledWorldSurvivalTests
         for (int i = 0; i < steps; i++)
         {
             (MicroShelterSample rMicro, EnvironmentState rEnv) = SampleSite(
-                terrain, weather, ridgeChunks, ridgeX, ridgeZ, crouchHeight, Fraction.Zero, obstacleScratch);
+                terrain, weather, ridgeCells, ridgeX, ridgeZ, crouchHeight, Fraction.Zero, obstacleScratch);
             (MicroShelterSample sMicro, EnvironmentState sEnv) = SampleSite(
-                terrain, weather, shelterChunks, shelterX, shelterZ, crouchHeight, Fraction.Of(0.85), obstacleScratch);
+                terrain, weather, shelterCells, shelterX, shelterZ, crouchHeight, Fraction.Of(0.85), obstacleScratch);
 
             ridgeConvWindSum += rMicro.EffectiveConvectiveWindMps.Mps().ToDisplayDouble();
             shelterConvWindSum += sMicro.EffectiveConvectiveWindMps.Mps().ToDisplayDouble();

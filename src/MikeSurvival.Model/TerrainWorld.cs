@@ -92,7 +92,7 @@ public sealed class TerrainWorld
     public TerrainWorldState State { get; }
     public WorldClock Clock { get; }
     public WorldSeconds StepLength { get; }
-    public WorldChunkStore Chunks { get; } = new();
+    public WorldCellStore Cells { get; } = new();
     public Body Body => _body;
 
     public FoodFraction FoodFraction { get; set; } = FoodFraction.Fraction(0.0);
@@ -165,7 +165,7 @@ public sealed class TerrainWorld
     private bool _nextFootIsRight;
     private long _snowStepCounter;
     private double _snowTrackStepAccumSec;
-    private int _cachedWindChunksRevision = -1;
+    private int _cachedWindCellsRevision = -1;
     private string _cachedWindSurface = "";
     private double _cachedWindCanopyShade;
     private RockiesWeatherOverride _cachedWindOverride;
@@ -182,7 +182,7 @@ public sealed class TerrainWorld
     private bool _hasObsCache;
     private double _cachedObsX;
     private double _cachedObsZ;
-    private int _cachedObsChunksRevision = -1;
+    private int _cachedObsCellsRevision = -1;
     private int _cachedObsWaterObstacleRevision = -1;
     private RockiesWeatherOverride _cachedObsOverride;
     private double _cachedObsSimTimeSec;
@@ -193,7 +193,7 @@ public sealed class TerrainWorld
     private bool _hasSnowSpatialCache;
     private double _cachedSnowX;
     private double _cachedSnowZ;
-    private int _cachedSnowChunksRevision = -1;
+    private int _cachedSnowCellsRevision = -1;
     private int _cachedSnowWaterObstacleRevision = -1;
     private RockiesWeatherOverride _cachedSnowOverride;
     private int _cachedSnowSnowpackRevision = -1;
@@ -483,7 +483,7 @@ public sealed class TerrainWorld
 
         (Meter px, Meter pz) = ProjectedPositionMeters;
         SyncWatershedHistoryIfNeeded(px, pz, allowInitialActivate: false);
-        int local3x3Rev = ComputeLocal3x3ChunkRevision(px, pz);
+        int local3x3Rev = ComputeLocal3x3CellRevision(px, pz);
         double pxD = px.Meters().ToDisplayDouble();
         double pzD = pz.Meters().ToDisplayDouble();
 
@@ -514,7 +514,7 @@ public sealed class TerrainWorld
             || (simTimeSec == _cachedWindSimTimeSec && Weather.SnowpackRevision != _cachedWindSnowpackRevision);
         bool needWindRecompute = !_hasWindCache
             || (windDx * windDx + windDz * windDz) >= 1.50 * 1.50
-            || local3x3Rev != _cachedWindChunksRevision
+            || local3x3Rev != _cachedWindCellsRevision
             || !string.Equals(surface, _cachedWindSurface, StringComparison.Ordinal)
             || Math.Abs(shadeD - _cachedWindCanopyShade) > 0.02
             || Weather.Override != _cachedWindOverride
@@ -532,7 +532,7 @@ public sealed class TerrainWorld
             _hasWindCache = true;
             _cachedWindX = pxD;
             _cachedWindZ = pzD;
-            _cachedWindChunksRevision = local3x3Rev;
+            _cachedWindCellsRevision = local3x3Rev;
             _cachedWindSurface = surface;
             _cachedWindCanopyShade = shadeD;
             _cachedWindOverride = Weather.Override;
@@ -558,7 +558,7 @@ public sealed class TerrainWorld
             || (simTimeSec == _cachedObsSimTimeSec && Weather.SnowpackRevision != _cachedObsSnowpackRevision);
         bool needObsRecompute = !_hasObsCache
             || (obsDx * obsDx + obsDz * obsDz) >= 2.50 * 2.50
-            || local3x3Rev != _cachedObsChunksRevision
+            || local3x3Rev != _cachedObsCellsRevision
             || Terrain.DynamicWater.ObstacleRevision != _cachedObsWaterObstacleRevision
             || Weather.Override != _cachedObsOverride
             || obsWeatherReset
@@ -568,12 +568,12 @@ public sealed class TerrainWorld
         if (needObsRecompute)
         {
             MicroShelterField.CollectWorldObstacles(
-                Terrain, Chunks, Weather, px, pz, Meter.Create(30.5), _microObstacleScratch);
+                Terrain, Cells, Weather, px, pz, Meter.Create(30.5), _microObstacleScratch);
             AppendPlayerDynamicWaterObstacles(px, pz, 30.5, _microObstacleScratch);
             _hasObsCache = true;
             _cachedObsX = pxD;
             _cachedObsZ = pzD;
-            _cachedObsChunksRevision = local3x3Rev;
+            _cachedObsCellsRevision = local3x3Rev;
             _cachedObsWaterObstacleRevision = Terrain.DynamicWater.ObstacleRevision;
             _cachedObsOverride = Weather.Override;
             _cachedObsSimTimeSec = simTimeSec;
@@ -833,7 +833,7 @@ public sealed class TerrainWorld
         }
     }
 
-    /// <summary>Estimates local canopy shade fraction [0, 1] at (<paramref name="xMeters"/>, <paramref name="zMeters"/>) from real cell-owned ecohydrology trees and committed chunk features.</summary>
+    /// <summary>Estimates local canopy shade fraction [0, 1] at (<paramref name="xMeters"/>, <paramref name="zMeters"/>) from real cell-owned ecohydrology trees and committed cell features.</summary>
     public Fraction EstimateLocalCanopyShadeFracAt(Meter xMeters, Meter zMeters)
     {
         Terrain.SampleSite(xMeters, zMeters, out Meter localElev, out _, out _, out string surface);
@@ -888,20 +888,20 @@ public sealed class TerrainWorld
     private string _cachedCanopySurface = "";
     private Fraction _cachedCanopyShadeFrac;
 
-    private int ComputeLocal3x3ChunkRevision(Meter xMeters, Meter zMeters)
+    private int ComputeLocal3x3CellRevision(Meter xMeters, Meter zMeters)
     {
-        ChunkCoord center = ChunkCoord.FromWorld(xMeters, zMeters);
+        CellCoord center = CellCoord.FromWorld(xMeters, zMeters);
         int rev = 0;
         for (int cz = -1; cz <= 1; cz++)
         {
             for (int cx = -1; cx <= 1; cx++)
             {
-                int subX = center.ChunkX + cx;
-                int subZ = center.ChunkZ + cz;
-                var coord = new ChunkCoord(subX, subZ);
-                if (Chunks.TryGet(coord, out ChunkState? chunk) && chunk is not null)
+                int subX = center.CellX + cx;
+                int subZ = center.CellZ + cz;
+                var coord = new CellCoord(subX, subZ);
+                if (Cells.TryGet(coord, out CellState? cell) && cell is not null)
                 {
-                    rev = unchecked(rev * 31 + chunk.Version * 17 + chunk.EcoFeatureRevision);
+                    rev = unchecked(rev * 31 + cell.Version * 17 + cell.EcoFeatureRevision);
                 }
                 if (Terrain.HasEcohydrologyCell(subX, subZ))
                 {
@@ -937,7 +937,7 @@ public sealed class TerrainWorld
     private Fraction EstimateLocalCanopyShadeFrac(Meter xMeters, Meter zMeters, Meter localElevMeters, string surfaceName)
     {
         Fraction treeShade = Fraction.Zero;
-        ChunkCoord centerCoord = ChunkCoord.FromWorld(xMeters, zMeters);
+        CellCoord centerCoord = CellCoord.FromWorld(xMeters, zMeters);
         Fraction f5_2 = Fraction.Of(5.2);
         Fraction f4_2 = Fraction.Of(4.2);
         Fraction f2_5 = Fraction.Of(2.5);
@@ -948,15 +948,15 @@ public sealed class TerrainWorld
         {
             for (int cx = -1; cx <= 1; cx++)
             {
-                int subX = centerCoord.ChunkX + cx;
-                int subZ = centerCoord.ChunkZ + cz;
-                var coord = new ChunkCoord(subX, subZ);
-                if (Chunks.TryGet(coord, out ChunkState? chunk) && chunk is not null)
+                int subX = centerCoord.CellX + cx;
+                int subZ = centerCoord.CellZ + cz;
+                var coord = new CellCoord(subX, subZ);
+                if (Cells.TryGet(coord, out CellState? cell) && cell is not null)
                 {
-                    Chunks.SyncEcoFeaturesIfStale(Terrain, chunk);
-                    for (int i = 0; i < chunk.Features.Count; i++)
+                    Cells.SyncEcoFeaturesIfStale(Terrain, cell);
+                    for (int i = 0; i < cell.Features.Count; i++)
                     {
-                        WorldFeature f = chunk.Features[i];
+                        WorldFeature f = cell.Features[i];
                         if (f.Kind != FeatureKind.ConiferTree && f.Kind != FeatureKind.DeciduousTree)
                             continue;
                         Fraction live = (Fraction.One - f.DeadnessFrac).Limit01();
@@ -1078,7 +1078,7 @@ public sealed class TerrainWorld
             _snowTrackStepAccumSec += step.Seconds().ToDisplayDouble();
             if (_snowTrackStepAccumSec >= 2.0)
             {
-                SnowTracks.Step(Second.Create(_snowTrackStepAccumSec), Terrain, Weather, Chunks, WeatherTempOffsetC);
+                SnowTracks.Step(Second.Create(_snowTrackStepAccumSec), Terrain, Weather, Cells, WeatherTempOffsetC);
                 _snowTrackStepAccumSec = 0.0;
             }
         }
@@ -1316,7 +1316,7 @@ public sealed class TerrainWorld
 
         bool needSpatialRecompute = !_hasSnowSpatialCache
             || (snowDx * snowDx + snowDz * snowDz) >= 1.00 * 1.00
-            || local3x3Rev != _cachedSnowChunksRevision
+            || local3x3Rev != _cachedSnowCellsRevision
             || Terrain.DynamicWater.ObstacleRevision != _cachedSnowWaterObstacleRevision
             || Weather.Override != _cachedSnowOverride
             || (simTimeSec == _cachedSnowSimTimeSec && Weather.SnowpackRevision != _cachedSnowSnowpackRevision)
@@ -1387,7 +1387,7 @@ public sealed class TerrainWorld
             _hasSnowSpatialCache = true;
             _cachedSnowX = pxD;
             _cachedSnowZ = pzD;
-            _cachedSnowChunksRevision = local3x3Rev;
+            _cachedSnowCellsRevision = local3x3Rev;
             _cachedSnowWaterObstacleRevision = Terrain.DynamicWater.ObstacleRevision;
             _cachedSnowOverride = Weather.Override;
             _cachedSnowSnowpackRevision = Weather.SnowpackRevision;
@@ -1485,7 +1485,7 @@ public sealed class TerrainWorld
         Fraction windDirX = SnowpackPhysics.PrevailingWinterWindDirXFrac;
         Fraction windDirZ = SnowpackPhysics.PrevailingWinterWindDirZFrac;
 
-        ChunkCoord centerCoord = ChunkCoord.FromWorld(px, pz);
+        CellCoord centerCoord = CellCoord.FromWorld(px, pz);
         Fraction wellMultF = Fraction.One;
         Fraction driftMultF = Fraction.One;
         Fraction maxWeakF = Fraction.Zero;
@@ -1497,13 +1497,13 @@ public sealed class TerrainWorld
         {
             for (int cx = -1; cx <= 1; cx++)
             {
-                int subX = centerCoord.ChunkX + cx;
-                int subZ = centerCoord.ChunkZ + cz;
-                var coord = new ChunkCoord(subX, subZ);
-                if (Chunks.TryGet(coord, out ChunkState? chunk) && chunk is not null)
+                int subX = centerCoord.CellX + cx;
+                int subZ = centerCoord.CellZ + cz;
+                var coord = new CellCoord(subX, subZ);
+                if (Cells.TryGet(coord, out CellState? cell) && cell is not null)
                 {
-                    Chunks.SyncEcoFeaturesIfStale(Terrain, chunk);
-                    List<WorldFeature> features = chunk.Features;
+                    Cells.SyncEcoFeaturesIfStale(Terrain, cell);
+                    List<WorldFeature> features = cell.Features;
                     for (int i = 0; i < features.Count; i++)
                     {
                         WorldFeature f = features[i];
@@ -1533,7 +1533,7 @@ public sealed class TerrainWorld
                             }
                             if (distM < 2.2)
                             {
-                                Meter trunkR = WorldChunkStore.EstimateTreeTrunkClearanceRadiusMeters(f.HeightMeters);
+                                Meter trunkR = WorldCellStore.EstimateTreeTrunkClearanceRadiusMeters(f.HeightMeters);
                                 Fraction trunkMelt = SnowpackPhysics.ComputeTrunkRadiativeMeltFrac(
                                     trunkR, Meter.Create(distM), springMeltFrac);
                                 wellMultF = wellMultF * (Fraction.One - Fraction.Of(0.85) * trunkMelt);
@@ -1580,7 +1580,7 @@ public sealed class TerrainWorld
                         }
                         if (distF < trunkDistF)
                         {
-                            Meter trunkR = WorldChunkStore.EstimateTreeTrunkClearanceRadiusMeters(t.HeightMeters);
+                            Meter trunkR = WorldCellStore.EstimateTreeTrunkClearanceRadiusMeters(t.HeightMeters);
                             Fraction trunkMelt = SnowpackPhysics.ComputeTrunkRadiativeMeltFrac(
                                 trunkR, Meter.Meters(distF), springMeltFrac);
                             wellMultF = wellMultF * (Fraction.One - Fraction.Of(0.85) * trunkMelt);

@@ -109,7 +109,7 @@ public readonly struct Fraction : IEquatable<Fraction>, IFormattable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Fraction Atan2(Fraction y, Fraction x) => new(System.Math.Atan2(y.Value, x.Value));
 
-    /// <summary>Integer rounding doors for grid/chunk indexing inside the unit system.</summary>
+    /// <summary>Integer rounding doors for grid/cell indexing inside the unit system.</summary>
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public int FloorToInt() => (int)System.Math.Floor(Value);
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

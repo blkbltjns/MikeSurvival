@@ -7,9 +7,9 @@ using MikeSurvival.Model;
 namespace MikeSurvival.Godot;
 
 /// <summary>
-/// Live-tunable morphology and scatter knobs for <see cref="SnowChunks3D"/>.
+/// Live-tunable morphology and scatter knobs for <see cref="SnowClods3D"/>.
 /// </summary>
-public sealed class SnowChunkTuning
+public sealed class SnowClodTuning
 {
     public bool Enabled { get; set; } = true;
     public float CountScale { get; set; } = 1.10f;
@@ -18,22 +18,22 @@ public sealed class SnowChunkTuning
     public float DownslopeSpreadScale { get; set; } = 1.40f;
     public float SlabChance { get; set; } = 0.25f;
     public float EmbedFrac { get; set; } = 0.48f;
-    public float FluffyChunkScale { get; set; } = 0.0f;
+    public float FluffyClodScale { get; set; } = 0.0f;
 }
 
 /// <summary>
 /// Renders real 3D crumbly fractured-aggregate snow clods, snowballs, and snow debris ejected around
 /// footprints, postholes, and steep side-slope kick-step benches using a single instanced
 /// <see cref="MultiMeshInstance3D"/> (1 draw call), plus a lightweight 1024x1024 R8 analytical
-/// sun-ray projected ground shadow map (<see cref="ChunkShadowTexture"/>) aligned to Cascade 0.
+/// sun-ray projected ground shadow map (<see cref="ClodShadowTexture"/>) aligned to Cascade 0.
 /// </summary>
-public sealed partial class SnowChunks3D : Node3D
+public sealed partial class SnowClods3D : Node3D
 {
-    public const int MaxChunks = 8192;
-    public const int ChunkShadowTexSize = 1024;
-    private const float ChunkShadowSpanMeters = SnowTracks3D.NearSpanMeters;
-    private const float ChunkShadowStepMeters = ChunkShadowSpanMeters / ChunkShadowTexSize;
-    private const float ChunkShadowInvStepMeters = 1.0f / ChunkShadowStepMeters;
+    public const int MaxClods = 8192;
+    public const int ClodShadowTexSize = 1024;
+    private const float ClodShadowSpanMeters = SnowTracks3D.NearSpanMeters;
+    private const float ClodShadowStepMeters = ClodShadowSpanMeters / ClodShadowTexSize;
+    private const float ClodShadowInvStepMeters = 1.0f / ClodShadowStepMeters;
     private const double QueryRadiusMeters = 22.0;
     private const float DistanceTaperStartMeters = 7.0f;
     private const float DistanceTaperEndMeters = 13.5f;
@@ -56,13 +56,13 @@ public sealed partial class SnowChunks3D : Node3D
     private readonly List<SnowTrackStamp> _scratchStamps = new(512);
     private readonly Image _shadowImage;
     private readonly ImageTexture _shadowTexture;
-    private readonly byte[] _shadowBytes = new byte[ChunkShadowTexSize * ChunkShadowTexSize];
-    private readonly ShadowEmitter[] _shadowEmitters = new ShadowEmitter[MaxChunks];
+    private readonly byte[] _shadowBytes = new byte[ClodShadowTexSize * ClodShadowTexSize];
+    private readonly ShadowEmitter[] _shadowEmitters = new ShadowEmitter[MaxClods];
 
     public Shader Shader { get; }
     public ShaderMaterial Material { get; }
-    public SnowChunkTuning Tuning { get; } = new SnowChunkTuning();
-    public ImageTexture ChunkShadowTexture => _shadowTexture;
+    public SnowClodTuning Tuning { get; } = new SnowClodTuning();
+    public ImageTexture ClodShadowTexture => _shadowTexture;
 
     private bool _hasFocus;
     private double _lastFocusWorldXMeters;
@@ -71,7 +71,7 @@ public sealed partial class SnowChunks3D : Node3D
     private double _lastOriginXMeters;
     private double _lastOriginZMeters;
     private int _lastRevision = int.MinValue;
-    private int _visibleChunkCount;
+    private int _visibleClodCount;
     private int _shadowEmitterCount;
     private bool _wasEnabled = true;
     private Vector3 _sunDirToLight = new Vector3(0.45f, 0.72f, 0.53f).Normalized();
@@ -88,7 +88,7 @@ public sealed partial class SnowChunks3D : Node3D
     private double _lastShadowOriginXMeters;
     private double _lastShadowOriginZMeters;
 
-    public int VisibleChunkCount => _visibleChunkCount;
+    public int VisibleClodCount => _visibleClodCount;
 
     public void SetSunDirection(Vector3 dirToSun)
     {
@@ -103,10 +103,10 @@ public sealed partial class SnowChunks3D : Node3D
         _multiMeshInstance.Visible = enabled;
         if (!enabled)
         {
-            _visibleChunkCount = 0;
+            _visibleClodCount = 0;
             _shadowEmitterCount = 0;
             _multiMesh.VisibleInstanceCount = 0;
-            ClearChunkShadowMapIfNeeded();
+            ClearClodShadowMapIfNeeded();
         }
         else if (!_wasEnabled)
         {
@@ -115,9 +115,9 @@ public sealed partial class SnowChunks3D : Node3D
         _wasEnabled = enabled;
     }
 
-    public SnowChunks3D()
+    public SnowClods3D()
     {
-        ArrayMesh chunkMesh = BuildSnowChunkMesh();
+        ArrayMesh clodMesh = BuildSnowClodMesh();
         var shader = new Shader
         {
             Code = @"
@@ -134,7 +134,7 @@ vec3 hash13(float p) {
     return fract((p3.xxy + p3.yzz) * p3.zyx);
 }
 
-float hash31_chunk(vec3 p) {
+float hash31_clod(vec3 p) {
     p = fract(p * vec3(0.1031, 0.1030, 0.0973));
     p += dot(p, p.yxz + 33.33);
     return fract((p.x + p.y) * p.z);
@@ -145,14 +145,14 @@ vec4 qnoise3_grad(vec3 p) {
     vec3 f = fract(p);
     vec3 u = f * f * f * (f * (f * 6.0 - 15.0) + 10.0);
     vec3 du = 30.0 * f * f * (f * (f - 2.0) + 1.0);
-    float a  = hash31_chunk(i + vec3(0.0, 0.0, 0.0));
-    float b  = hash31_chunk(i + vec3(1.0, 0.0, 0.0));
-    float c  = hash31_chunk(i + vec3(0.0, 1.0, 0.0));
-    float d  = hash31_chunk(i + vec3(1.0, 1.0, 0.0));
-    float e  = hash31_chunk(i + vec3(0.0, 0.0, 1.0));
-    float f0 = hash31_chunk(i + vec3(1.0, 0.0, 1.0));
-    float g  = hash31_chunk(i + vec3(0.0, 1.0, 1.0));
-    float h  = hash31_chunk(i + vec3(1.0, 1.0, 1.0));
+    float a  = hash31_clod(i + vec3(0.0, 0.0, 0.0));
+    float b  = hash31_clod(i + vec3(1.0, 0.0, 0.0));
+    float c  = hash31_clod(i + vec3(0.0, 1.0, 0.0));
+    float d  = hash31_clod(i + vec3(1.0, 1.0, 0.0));
+    float e  = hash31_clod(i + vec3(0.0, 0.0, 1.0));
+    float f0 = hash31_clod(i + vec3(1.0, 0.0, 1.0));
+    float g  = hash31_clod(i + vec3(0.0, 1.0, 1.0));
+    float h  = hash31_clod(i + vec3(1.0, 1.0, 1.0));
     float k0 = a;
     float k1 = b - a;
     float k2 = c - a;
@@ -269,26 +269,26 @@ void light() {
         Shader = shader;
         var material = new ShaderMaterial { Shader = shader };
         Material = material;
-        chunkMesh.SurfaceSetMaterial(0, material);
+        clodMesh.SurfaceSetMaterial(0, material);
 
         _multiMesh = new MultiMesh
         {
             TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
             UseColors = true,
-            Mesh = chunkMesh,
-            InstanceCount = MaxChunks,
+            Mesh = clodMesh,
+            InstanceCount = MaxClods,
             VisibleInstanceCount = 0,
         };
 
-        _shadowImage = Image.CreateEmpty(ChunkShadowTexSize, ChunkShadowTexSize, false, Image.Format.R8);
+        _shadowImage = Image.CreateEmpty(ClodShadowTexSize, ClodShadowTexSize, false, Image.Format.R8);
         _shadowImage.Fill(new Color(0f, 0f, 0f, 1f));
         _shadowTexture = ImageTexture.CreateFromImage(_shadowImage);
 
         _multiMeshInstance = new MultiMeshInstance3D
         {
-            Name = "SnowChunksMultiMesh",
+            Name = "SnowClodsMultiMesh",
             Multimesh = _multiMesh,
-            // Analytical ChunkShadowTexture renders crisp bias-free grounded directional shadows in SnowDeformMesh3D.light();
+            // Analytical ClodShadowTexture renders crisp bias-free grounded directional shadows in SnowDeformMesh3D.light();
             // disabling hardware shadow-map casting on 1,500+ small MultiMesh clods eliminates redundant GPU shadow-pass cost.
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
             CustomAabb = new Aabb(new Vector3(-64f, -64f, -64f), new Vector3(128f, 128f, 128f)),
@@ -321,10 +321,10 @@ void light() {
         _multiMeshInstance.Visible = Tuning.Enabled;
         if (!Tuning.Enabled)
         {
-            _visibleChunkCount = 0;
+            _visibleClodCount = 0;
             _shadowEmitterCount = 0;
             _multiMesh.VisibleInstanceCount = 0;
-            ClearChunkShadowMapIfNeeded();
+            ClearClodShadowMapIfNeeded();
             _wasEnabled = false;
             return;
         }
@@ -352,7 +352,7 @@ void light() {
             if (tracks3D != null && (shadowOriginChanged || sunChanged)
                 && (_forceRebuildImmediate || (nowSec - _lastRebuildTimeSec) >= MinRebuildIntervalSec))
             {
-                RasterizeChunkShadows(tracks3D);
+                RasterizeClodShadows(tracks3D);
                 _lastRebuildTimeSec = nowSec;
                 _forceRebuildImmediate = false;
             }
@@ -385,10 +385,10 @@ void light() {
 
         if (field.ActiveTrackCount == 0)
         {
-            _visibleChunkCount = 0;
+            _visibleClodCount = 0;
             _shadowEmitterCount = 0;
             _multiMesh.VisibleInstanceCount = 0;
-            ClearChunkShadowMapIfNeeded();
+            ClearClodShadowMapIfNeeded();
             return;
         }
 
@@ -401,10 +401,10 @@ void light() {
 
         if (_scratchStamps.Count == 0)
         {
-            _visibleChunkCount = 0;
+            _visibleClodCount = 0;
             _shadowEmitterCount = 0;
             _multiMesh.VisibleInstanceCount = 0;
-            ClearChunkShadowMapIfNeeded();
+            ClearClodShadowMapIfNeeded();
             return;
         }
 
@@ -416,10 +416,10 @@ void light() {
         float slabChance = Math.Clamp(Tuning.SlabChance, 0.0f, 1.0f);
         bool defaultSlabMode = MathF.Abs(slabChance - 0.25f) < 1e-4f;
         float embedFrac = Math.Clamp(Tuning.EmbedFrac, 0.0f, 0.85f);
-        float fluffyChunkScale = MathF.Max(0.0f, Tuning.FluffyChunkScale);
-        int chunkIdx = 0;
+        float fluffyClodScale = MathF.Max(0.0f, Tuning.FluffyClodScale);
+        int clodIdx = 0;
 
-        for (int i = 0; i < _scratchStamps.Count && chunkIdx < MaxChunks; i++)
+        for (int i = 0; i < _scratchStamps.Count && clodIdx < MaxClods; i++)
         {
             SnowTrackStamp stamp = _scratchStamps[i];
             float depthMeters = Math.Clamp((float)stamp.DepthMeters.Meters().ToDisplayDouble(), 0.0f, 1.10f);
@@ -431,10 +431,10 @@ void light() {
             float densityKgPerM3 = Math.Clamp((float)stamp.SnowDensityKgPerM3.KgPerM3().ToDisplayDouble(), 50.0f, 650.0f);
             float fluffyT = 1.0f - SmoothStep01(160.0f, 300.0f, densityKgPerM3);
             bool isFluffyStamp = fluffyT > 0.55f;
-            if (isFluffyStamp && fluffyChunkScale <= 0.001f)
+            if (isFluffyStamp && fluffyClodScale <= 0.001f)
                 continue;
 
-            float cohesiveChunkT = SmoothStep01(190.0f, 290.0f, densityKgPerM3)
+            float cohesiveClodT = SmoothStep01(190.0f, 290.0f, densityKgPerM3)
                 * (1.0f - SmoothStep01(380.0f, 480.0f, densityKgPerM3));
             float denseCleanT = SmoothStep01(380.0f, 480.0f, densityKgPerM3);
             float sharpness = Math.Clamp((float)stamp.EdgeSharpnessFrac.ToDisplayDouble(), 0.0f, 1.0f);
@@ -459,18 +459,18 @@ void light() {
 
             uint stampHash = HashStampCoords(worldX, worldZ);
             float cohCount = 34.0f + (stampHash % 15u); // 34-48 multi-scale crumbs, clumps, and rim clods per step on cohesive snow
-            float denseCount = isSteepSlope ? (24.0f + (stampHash % 13u)) : (14.0f + (stampHash % 9u)); // 24-36 tumbled chunks on steep side-slopes
-            float regimeWeightSum = cohesiveChunkT + denseCleanT;
+            float denseCount = isSteepSlope ? (24.0f + (stampHash % 13u)) : (14.0f + (stampHash % 9u)); // 24-36 tumbled clods on steep side-slopes
+            float regimeWeightSum = cohesiveClodT + denseCleanT;
             float blendedCount;
             if (isFluffyStamp)
             {
-                // ~10-16 soft rounded powder clumps & crumbs at default fluffyChunkScale=0.45 along outer powder shoulders.
-                blendedCount = (22.0f + (stampHash % 14u)) * fluffyChunkScale;
+                // ~10-16 soft rounded powder clumps & crumbs at default fluffyClodScale=0.45 along outer powder shoulders.
+                blendedCount = (22.0f + (stampHash % 14u)) * fluffyClodScale;
             }
             else
             {
                 blendedCount = regimeWeightSum > 1e-4f
-                    ? (cohesiveChunkT * cohCount + denseCleanT * denseCount) / regimeWeightSum
+                    ? (cohesiveClodT * cohCount + denseCleanT * denseCount) / regimeWeightSum
                     : cohCount;
                 if (isSteepSlope)
                     blendedCount = denseCount;
@@ -512,7 +512,7 @@ void light() {
             Vector3 slopeBitangent = slopeTangent.Cross(slopeNormal).Normalized();
             Basis slopeAlign = new Basis(slopeTangent, slopeNormal, slopeBitangent);
 
-            for (int c = 0; c < targetCount && chunkIdx < MaxChunks; c++)
+            for (int c = 0; c < targetCount && clodIdx < MaxClods; c++)
             {
                 int clusterIdx = c / 3;
                 uint clusterHash = MixHash(stampHash ^ (uint)(clusterIdx * 0x9E3779B9u + 0x517CC1B7u));
@@ -533,8 +533,8 @@ void light() {
                 float uRotZ = HashUnit(MixHash(ch ^ 0xBB67AE85u));
                 float uCol = HashUnit(MixHash(ch ^ 0x6A09E667u));
 
-                double chunkWorldX;
-                double chunkWorldZ;
+                double clodWorldX;
+                double clodWorldZ;
                 float rawSizeX;
                 float rawSizeY;
                 float rawSizeZ;
@@ -556,8 +556,8 @@ void light() {
                         isBenchFloorCrumb = true;
                         float tangOff = (uAlong - 0.5f) * 0.34f;
                         float dEdge = Lerp(0.06f, 0.16f, uDist);
-                        chunkWorldX = worldX + downX * dEdge + tangX * tangOff;
-                        chunkWorldZ = worldZ + downZ * dEdge + tangZ * tangOff;
+                        clodWorldX = worldX + downX * dEdge + tangX * tangOff;
+                        clodWorldZ = worldZ + downZ * dEdge + tangZ * tangOff;
                         float baseXZ = Lerp(0.030f, 0.052f, uScaleMix);
                         rawSizeX = baseXZ * Lerp(0.84f, 1.16f, uSizeX);
                         rawSizeZ = baseXZ * Lerp(0.84f, 1.16f, uSizeZ);
@@ -586,8 +586,8 @@ void light() {
                             clusterDown + (uDist - 0.5f) * 0.26f * downslopeSpreadScale,
                             0.08f,
                             MathF.Min(1.75f, MathF.Max(0.56f, maxDownM)));
-                        chunkWorldX = worldX + downX * dDown + tangX * tangJitter;
-                        chunkWorldZ = worldZ + downZ * dDown + tangZ * tangJitter;
+                        clodWorldX = worldX + downX * dDown + tangX * tangJitter;
+                        clodWorldZ = worldZ + downZ * dDown + tangZ * tangJitter;
 
                         if (isBigBall)
                         {
@@ -621,8 +621,8 @@ void light() {
                     // spilled strictly along the OUTER collapsed powder shoulder of each leg lane.
                     float anchorFwd = (uClusterAlong - 0.5f) * 0.72f + (uAlong - 0.5f) * 0.24f;
                     float outerLat = (0.44f + Lerp(0.04f, 0.54f, uClusterDist * 0.60f + uDist * 0.40f) * spreadScale) * latSign;
-                    chunkWorldX = worldX + fwdX * anchorFwd + rightX * outerLat;
-                    chunkWorldZ = worldZ + fwdZ * anchorFwd + rightZ * outerLat;
+                    clodWorldX = worldX + fwdX * anchorFwd + rightX * outerLat;
+                    clodWorldZ = worldZ + fwdZ * anchorFwd + rightZ * outerLat;
 
                     bool isFineFluffy = uTier < 0.55f;
                     float baseXZ = isFineFluffy
@@ -637,12 +637,12 @@ void light() {
                     // Cohesive postholes (ref_04, ref_05): three realistic debris tiers:
                     // - 50% fine snow crumbs/granules (2.5-5.5 cm) across rims, bridges, exit zone & 0.05-0.75 m splatter apron,
                     // - 35% medium crumbly snow clumps (5.5-11.5 cm) piled in messy asymmetric clusters around rims & exit flanks,
-                    // - 15% chunky broken snow clods (11-18 cm) deeply embedded right into raised rim collars.
+                    // - 15% coarse broken snow clods (11-18 cm) deeply embedded right into raised rim collars.
                     float clodProb = defaultSlabMode ? 0.15f : Math.Clamp(slabChance * 0.75f, 0.05f, 0.30f);
                     bool isFineCrumble = uTier < 0.50f;
-                    bool isChunkyClod = !isFineCrumble && uTier >= (1.0f - clodProb);
-                    isRimClod = isChunkyClod;
-                    bool dragShoulder = !isChunkyClod && uClusterMode < 0.36f;
+                    bool isCoarseClod = !isFineCrumble && uTier >= (1.0f - clodProb);
+                    isRimClod = isCoarseClod;
+                    bool dragShoulder = !isCoarseClod && uClusterMode < 0.36f;
 
                     if (dragShoulder)
                     {
@@ -652,20 +652,20 @@ void light() {
                         float anchorLat = side * (halfW * 0.94f + Lerp(0.015f, maxLat, uClusterDist * uClusterDist * 0.55f + uDist * 0.45f) * spreadScale);
                         float cFwd = anchorFwd + (uAlong - 0.5f) * 0.14f * spreadScale;
                         float cLat = anchorLat + (uDist - 0.5f) * 0.09f * spreadScale;
-                        chunkWorldX = worldX + fwdX * cFwd + rightX * (cLat * latSign);
-                        chunkWorldZ = worldZ + fwdZ * cFwd + rightZ * (cLat * latSign);
+                        clodWorldX = worldX + fwdX * cFwd + rightX * (cLat * latSign);
+                        clodWorldZ = worldZ + fwdZ * cFwd + rightZ * (cLat * latSign);
                     }
                     else
                     {
                         float anchorAngle = (uClusterAng - 0.5f) * MathF.Tau;
-                        if (isChunkyClod)
+                        if (isCoarseClod)
                             anchorAngle *= 0.78f;
                         float rimAngle = anchorAngle + (uAng - 0.5f) * (isFineCrumble ? 0.44f : 0.30f);
                         float radialClearance = MathF.Sqrt(
                             MathF.Pow(MathF.Cos(rimAngle) * halfL * pitOuter, 2.0f)
                             + MathF.Pow(MathF.Sin(rimAngle) * halfW * pitOuter, 2.0f));
                         float rimDist;
-                        if (isChunkyClod)
+                        if (isCoarseClod)
                             rimDist = Lerp(0.008f, 0.09f, uClusterDist * 0.55f + uDist * 0.45f) * spreadScale;
                         else if (isFineCrumble)
                             rimDist = Lerp(0.015f, 0.42f, uClusterDist * uClusterDist * 0.55f + uDist * 0.45f) * spreadScale;
@@ -674,13 +674,13 @@ void light() {
                         float rTotal = Math.Clamp(radialClearance + rimDist, 0.12f, MathF.Max(0.42f, 0.76f * spreadScale));
                         float cFwd = MathF.Cos(rimAngle) * rTotal;
                         float cRight = MathF.Sin(rimAngle) * rTotal;
-                        chunkWorldX = worldX - downX * uphillShiftMeters + fwdX * cFwd + rightX * (cRight * latSign);
-                        chunkWorldZ = worldZ - downZ * uphillShiftMeters + fwdZ * cFwd + rightZ * (cRight * latSign);
+                        clodWorldX = worldX - downX * uphillShiftMeters + fwdX * cFwd + rightX * (cRight * latSign);
+                        clodWorldZ = worldZ - downZ * uphillShiftMeters + fwdZ * cFwd + rightZ * (cRight * latSign);
                     }
 
-                    if (isChunkyClod)
+                    if (isCoarseClod)
                     {
-                        // 11-18 cm chunky rounded snow clods deeply embedded into raised rim collars.
+                        // 11-18 cm coarse rounded snow clods deeply embedded into raised rim collars.
                         rawSizeX = Lerp(0.110f, 0.180f, uScaleMix);
                         rawSizeZ = Math.Clamp(rawSizeX * Lerp(0.72f, 0.96f, uSizeZ), 0.090f, 0.170f);
                         rawSizeY = Lerp(0.058f, 0.105f, uSizeY);
@@ -706,7 +706,7 @@ void light() {
                 float floorDepthMeters = 0.0f;
                 if (isBenchFloorCrumb)
                 {
-                    floorDepthMeters = tracks3D != null ? tracks3D.SampleNearDepthMeters(chunkWorldX, chunkWorldZ) : 0.0f;
+                    floorDepthMeters = tracks3D != null ? tracks3D.SampleNearDepthMeters(clodWorldX, clodWorldZ) : 0.0f;
                     if (floorDepthMeters <= 0.012f || floorDepthMeters >= 0.26f)
                         continue;
                 }
@@ -714,13 +714,13 @@ void light() {
                 {
                     // Relaxed pit drop-off exclusion (center > 0.025 m or +-0.035 m neighbor > 0.055 m) so clods sit right up
                     // along jagged broken rims and snow bridges without ever hovering inside an open deep pit.
-                    if (IsOverPitDropoff(tracks3D, chunkWorldX, chunkWorldZ))
+                    if (IsOverPitDropoff(tracks3D, clodWorldX, clodWorldZ))
                         continue;
 
                     // Enforce radial clearance outside open pit center and strictly downhill (dotDown > 0.04 m) on steep slopes.
-                    float relPitX = (float)(chunkWorldX - (worldX - downX * uphillShiftMeters));
-                    float relPitZ = (float)(chunkWorldZ - (worldZ - downZ * uphillShiftMeters));
-                    float dotDown = (float)(chunkWorldX - worldX) * downX + (float)(chunkWorldZ - worldZ) * downZ;
+                    float relPitX = (float)(clodWorldX - (worldX - downX * uphillShiftMeters));
+                    float relPitZ = (float)(clodWorldZ - (worldZ - downZ * uphillShiftMeters));
+                    float dotDown = (float)(clodWorldX - worldX) * downX + (float)(clodWorldZ - worldZ) * downZ;
                     if (isSteepSlope && dotDown <= 0.04f)
                         continue;
 
@@ -736,19 +736,19 @@ void light() {
                         float pushScale = (pitOuter * 1.05f) / rNorm;
                         float pushedRight = uRightPit * pushScale * latSign;
                         float pushedFwd = uFwdPit * pushScale;
-                        chunkWorldX = worldX - downX * uphillShiftMeters + fwdX * pushedFwd + rightX * pushedRight;
-                        chunkWorldZ = worldZ - downZ * uphillShiftMeters + fwdZ * pushedFwd + rightZ * pushedRight;
-                        if (isSteepSlope && ((float)(chunkWorldX - worldX) * downX + (float)(chunkWorldZ - worldZ) * downZ) <= 0.04f)
+                        clodWorldX = worldX - downX * uphillShiftMeters + fwdX * pushedFwd + rightX * pushedRight;
+                        clodWorldZ = worldZ - downZ * uphillShiftMeters + fwdZ * pushedFwd + rightZ * pushedRight;
+                        if (isSteepSlope && ((float)(clodWorldX - worldX) * downX + (float)(clodWorldZ - worldZ) * downZ) <= 0.04f)
                             continue;
-                        if (IsOverPitDropoff(tracks3D, chunkWorldX, chunkWorldZ))
+                        if (IsOverPitDropoff(tracks3D, clodWorldX, clodWorldZ))
                             continue;
                     }
                 }
 
                 // Smooth focus distance taper: full scale within 0-11 m of focus, smoothly shrink to 0 across 11-18 m (skip >=18 m)
                 // so far trails stay pure white-on-white recessed snow pockets with zero distant rubble strip.
-                double dFocusX = chunkWorldX - focusWorldXMeters;
-                double dFocusZ = chunkWorldZ - focusWorldZMeters;
+                double dFocusX = clodWorldX - focusWorldXMeters;
+                double dFocusZ = clodWorldZ - focusWorldZMeters;
                 float focusDistM = MathF.Sqrt((float)(dFocusX * dFocusX + dFocusZ * dFocusZ));
                 if (focusDistM >= DistanceTaperEndMeters)
                     continue;
@@ -756,7 +756,7 @@ void light() {
                 if (distTaper <= 0.02f)
                     continue;
 
-                float rimLiftMeters = tracks3D != null ? tracks3D.SampleNearRimMeters(chunkWorldX, chunkWorldZ) : 0.0f;
+                float rimLiftMeters = tracks3D != null ? tracks3D.SampleNearRimMeters(clodWorldX, clodWorldZ) : 0.0f;
 
                 float sizeScale = (isSteepSlope ? 1.0f : Lerp(1.0f, 0.92f, denseCleanT))
                     * MathF.Max(0.88f, weatherScale)
@@ -769,7 +769,7 @@ void light() {
                 if (sizeX < 0.012f || sizeY < 0.010f || sizeZ < 0.012f)
                     continue;
 
-                double surfY = sampleSurfaceYMeters(chunkWorldX, chunkWorldZ);
+                double surfY = sampleSurfaceYMeters(clodWorldX, clodWorldZ);
                 if (!double.IsFinite(surfY))
                     continue;
 
@@ -791,48 +791,48 @@ void light() {
                 Basis rot = slopeAlign * yawSpin * tinyTilt;
                 Basis basis = rot * Basis.FromScale(new Vector3(sizeX, sizeY, sizeZ));
                 Vector3 localPos = new Vector3(
-                    (float)(chunkWorldX - originXMeters),
+                    (float)(clodWorldX - originXMeters),
                     posY,
-                    (float)(chunkWorldZ - originZMeters));
+                    (float)(clodWorldZ - originZMeters));
 
-                _multiMesh.SetInstanceTransform(chunkIdx, new Transform3D(basis, localPos));
+                _multiMesh.SetInstanceTransform(clodIdx, new Transform3D(basis, localPos));
                 float colorTone = Lerp(0.97f, 1.00f, uCol);
                 float canopyShade = sampleCanopyShade != null
-                    ? Math.Clamp(sampleCanopyShade(chunkWorldX, chunkWorldZ), 0.0f, 1.0f)
+                    ? Math.Clamp(sampleCanopyShade(clodWorldX, clodWorldZ), 0.0f, 1.0f)
                     : 0.0f;
                 float shadeT = canopyShade * 0.72f;
                 _multiMesh.SetInstanceColor(
-                    chunkIdx,
+                    clodIdx,
                     new Color(
                         colorTone * Lerp(1.0f, 0.58f, shadeT),
                         colorTone * Lerp(1.0f, 0.65f, shadeT),
                         colorTone * Lerp(1.0f, 0.76f, shadeT)));
-                _shadowEmitters[chunkIdx] = new ShadowEmitter
+                _shadowEmitters[clodIdx] = new ShadowEmitter
                 {
-                    WorldX = chunkWorldX,
-                    WorldZ = chunkWorldZ,
+                    WorldX = clodWorldX,
+                    WorldZ = clodWorldZ,
                     RadiusMeters = 0.5f * MathF.Max(sizeX, sizeZ),
                     ExposedHeightMeters = MathF.Max(0.025f, sizeY * (1.0f - effectiveEmbedFrac * 0.55f)),
                     GxSlope = gxSlope,
                     GzSlope = gzSlope,
                 };
-                chunkIdx++;
+                clodIdx++;
             }
         }
 
-        _visibleChunkCount = chunkIdx;
-        _shadowEmitterCount = chunkIdx;
-        _multiMesh.VisibleInstanceCount = _visibleChunkCount;
+        _visibleClodCount = clodIdx;
+        _shadowEmitterCount = clodIdx;
+        _multiMesh.VisibleInstanceCount = _visibleClodCount;
         if (tracks3D != null)
-            RasterizeChunkShadows(tracks3D);
+            RasterizeClodShadows(tracks3D);
     }
 
-    private void ClearChunkShadowMapIfNeeded()
+    private void ClearClodShadowMapIfNeeded()
     {
         if (_shadowLastUploadedEmpty)
             return;
         ClearPreviousShadowDirtyRect();
-        _shadowImage.SetData(ChunkShadowTexSize, ChunkShadowTexSize, false, Image.Format.R8, _shadowBytes);
+        _shadowImage.SetData(ClodShadowTexSize, ClodShadowTexSize, false, Image.Format.R8, _shadowBytes);
         _shadowTexture.Update(_shadowImage);
         _shadowLastUploadedEmpty = true;
         _hasBakedShadow = true;
@@ -846,16 +846,16 @@ void light() {
         if (spanX > 0)
         {
             for (int gz = _prevShadowMinZ; gz <= _prevShadowMaxZ; gz++)
-                Array.Clear(_shadowBytes, gz * ChunkShadowTexSize + _prevShadowMinX, spanX);
+                Array.Clear(_shadowBytes, gz * ClodShadowTexSize + _prevShadowMinX, spanX);
         }
         _hasShadowDirtyRect = false;
     }
 
-    private void RasterizeChunkShadows(SnowTracks3D tracks3D)
+    private void RasterizeClodShadows(SnowTracks3D tracks3D)
     {
         if (tracks3D == null || _shadowEmitterCount <= 0)
         {
-            ClearChunkShadowMapIfNeeded();
+            ClearClodShadowMapIfNeeded();
             return;
         }
 
@@ -868,8 +868,8 @@ void light() {
 
         ClearPreviousShadowDirtyRect();
 
-        int dirtyMinX = ChunkShadowTexSize;
-        int dirtyMinZ = ChunkShadowTexSize;
+        int dirtyMinX = ClodShadowTexSize;
+        int dirtyMinZ = ClodShadowTexSize;
         int dirtyMaxX = -1;
         int dirtyMaxZ = -1;
 
@@ -878,8 +878,8 @@ void light() {
             ShadowEmitter em = _shadowEmitters[i];
             float relX = (float)(em.WorldX - originX);
             float relZ = (float)(em.WorldZ - originZ);
-            if (relX < -0.6f || relX > ChunkShadowSpanMeters + 0.6f
-                || relZ < -0.6f || relZ > ChunkShadowSpanMeters + 0.6f)
+            if (relX < -0.6f || relX > ClodShadowSpanMeters + 0.6f
+                || relZ < -0.6f || relZ > ClodShadowSpanMeters + 0.6f)
                 continue;
 
             float r = em.RadiusMeters;
@@ -901,10 +901,10 @@ void light() {
             float minZWorld = MathF.Min(relZ, endZ) - rOuter * 1.04f;
             float maxZWorld = MathF.Max(relZ, endZ) + rOuter * 1.04f;
 
-            int minX = Math.Clamp((int)MathF.Floor(minXWorld * ChunkShadowInvStepMeters), 0, ChunkShadowTexSize - 1);
-            int maxX = Math.Clamp((int)MathF.Ceiling(maxXWorld * ChunkShadowInvStepMeters), 0, ChunkShadowTexSize - 1);
-            int minZ = Math.Clamp((int)MathF.Floor(minZWorld * ChunkShadowInvStepMeters), 0, ChunkShadowTexSize - 1);
-            int maxZ = Math.Clamp((int)MathF.Ceiling(maxZWorld * ChunkShadowInvStepMeters), 0, ChunkShadowTexSize - 1);
+            int minX = Math.Clamp((int)MathF.Floor(minXWorld * ClodShadowInvStepMeters), 0, ClodShadowTexSize - 1);
+            int maxX = Math.Clamp((int)MathF.Ceiling(maxXWorld * ClodShadowInvStepMeters), 0, ClodShadowTexSize - 1);
+            int minZ = Math.Clamp((int)MathF.Floor(minZWorld * ClodShadowInvStepMeters), 0, ClodShadowTexSize - 1);
+            int maxZ = Math.Clamp((int)MathF.Ceiling(maxZWorld * ClodShadowInvStepMeters), 0, ClodShadowTexSize - 1);
             if (minX > maxX || minZ > maxZ)
                 continue;
 
@@ -915,12 +915,12 @@ void light() {
 
             for (int gz = minZ; gz <= maxZ; gz++)
             {
-                float pz = (gz + 0.5f) * ChunkShadowStepMeters;
+                float pz = (gz + 0.5f) * ClodShadowStepMeters;
                 float vz = pz - relZ;
-                int row = gz * ChunkShadowTexSize;
+                int row = gz * ClodShadowTexSize;
                 for (int gx = minX; gx <= maxX; gx++)
                 {
-                    float px = (gx + 0.5f) * ChunkShadowStepMeters;
+                    float px = (gx + 0.5f) * ClodShadowStepMeters;
                     float vx = px - relX;
 
                     float along = vx * dirX + vz * dirZ;
@@ -955,7 +955,7 @@ void light() {
             _hasShadowDirtyRect = true;
         }
 
-        _shadowImage.SetData(ChunkShadowTexSize, ChunkShadowTexSize, false, Image.Format.R8, _shadowBytes);
+        _shadowImage.SetData(ClodShadowTexSize, ClodShadowTexSize, false, Image.Format.R8, _shadowBytes);
         _shadowTexture.Update(_shadowImage);
         _lastBakedSunDir = dirToSun;
         _lastShadowOriginXMeters = originX;
@@ -978,7 +978,7 @@ void light() {
         return false;
     }
 
-    private static ArrayMesh BuildSnowChunkMesh()
+    private static ArrayMesh BuildSnowClodMesh()
     {
         // Compact organic coalesced snow-clump mesh (8 lat x 12 lon = 168 triangles, 100% smooth interpolated vertex normals,
         // ZERO cleavage planes or triangular polygonal wedges).

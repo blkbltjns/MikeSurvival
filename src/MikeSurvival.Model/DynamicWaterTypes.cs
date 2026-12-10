@@ -168,7 +168,7 @@ public readonly struct DynamicWaterBoulderObstacle
     public Meter RadiusMeters { get; }
     public Meter HeightMeters { get; }
     public Meter BaseBedMeters { get; }
-    public bool IsStaticChunkLagBoulder { get; }
+    public bool IsStaticCellLagBoulder { get; }
 
     public DynamicWaterBoulderObstacle(
         int id,
@@ -178,7 +178,7 @@ public readonly struct DynamicWaterBoulderObstacle
         Meter radiusMeters,
         Meter heightMeters,
         Meter baseBedMeters,
-        bool isStaticChunkLagBoulder = false)
+        bool isStaticCellLagBoulder = false)
     {
         Id = id;
         SourceTag = sourceTag;
@@ -187,7 +187,7 @@ public readonly struct DynamicWaterBoulderObstacle
         RadiusMeters = radiusMeters;
         HeightMeters = heightMeters;
         BaseBedMeters = baseBedMeters;
-        IsStaticChunkLagBoulder = isStaticChunkLagBoulder;
+        IsStaticCellLagBoulder = isStaticCellLagBoulder;
     }
 }
 

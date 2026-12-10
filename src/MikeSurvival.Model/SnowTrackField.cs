@@ -299,13 +299,13 @@ public sealed class SnowTrackField
     /// <summary>
     /// Advances all active snow tracks by <paramref name="dtSeconds"/> under fresh snowfall infill,
     /// wind-driven blowing-snow trapping, thermal/radiative melt ablation, and Kelvin-curvature
-    /// vapor-diffusion rounding, chunked into canonical &lt;= 900 s substeps for step-size stability.
+    /// vapor-diffusion rounding, sliced into canonical &lt;= 900 s substeps for step-size stability.
     /// </summary>
     public void Step(
         Second dtSeconds,
         TerrainField terrain,
         RockiesWeatherModel weather,
-        WorldChunkStore? chunks,
+        WorldCellStore? cells,
         TempC? tempOffsetC = null)
     {
         if (terrain is null || weather is null || _tracks.Count == 0)
@@ -318,7 +318,7 @@ public sealed class SnowTrackField
         while (remaining > Second.Zero && _tracks.Count > 0)
         {
             Second subDt = remaining > MaxTrackSubstepSeconds ? MaxTrackSubstepSeconds : remaining;
-            StepSingleSubstep(subDt, terrain, weather, chunks, tempOffsetC);
+            StepSingleSubstep(subDt, terrain, weather, cells, tempOffsetC);
             remaining -= subDt;
         }
     }
@@ -327,7 +327,7 @@ public sealed class SnowTrackField
         Second dtSeconds,
         TerrainField terrain,
         RockiesWeatherModel weather,
-        WorldChunkStore? chunks,
+        WorldCellStore? cells,
         TempC? tempOffsetC)
     {
 
@@ -369,7 +369,7 @@ public sealed class SnowTrackField
             Fraction sunNz = nz * invLen;
 
             EvaluateLocalCanopy(
-                t.XMeters, t.ZMeters, localElev, surface, chunks,
+                t.XMeters, t.ZMeters, localElev, surface, cells,
                 out Fraction canopyShadeFrac, out Fraction snowThroughfallFrac);
 
             TempC airTempC = weather.SampleAirTempC(elevAsl) + tempOffsetDelta;
@@ -662,26 +662,26 @@ public sealed class SnowTrackField
         Meter zMeters,
         Meter localElevMeters,
         string surfaceName,
-        WorldChunkStore? chunks,
+        WorldCellStore? cells,
         out Fraction canopyShadeFrac,
         out Fraction snowThroughfallFrac)
     {
         Fraction treeShade = Fraction.Zero;
         Fraction maxConiferInterception = Fraction.Zero;
 
-        if (chunks is not null)
+        if (cells is not null)
         {
-            ChunkCoord centerCoord = ChunkCoord.FromWorld(xMeters, zMeters);
+            CellCoord centerCoord = CellCoord.FromWorld(xMeters, zMeters);
             for (int cz = -1; cz <= 1; cz++)
             {
                 for (int cx = -1; cx <= 1; cx++)
                 {
-                    if (!chunks.TryGet(new ChunkCoord(centerCoord.ChunkX + cx, centerCoord.ChunkZ + cz), out ChunkState? chunk) || chunk is null)
+                    if (!cells.TryGet(new CellCoord(centerCoord.CellX + cx, centerCoord.CellZ + cz), out CellState? cell) || cell is null)
                         continue;
 
-                    for (int i = 0; i < chunk.Features.Count; i++)
+                    for (int i = 0; i < cell.Features.Count; i++)
                     {
-                        WorldFeature f = chunk.Features[i];
+                        WorldFeature f = cell.Features[i];
                         if (f.Kind != FeatureKind.ConiferTree && f.Kind != FeatureKind.DeciduousTree)
                             continue;
 

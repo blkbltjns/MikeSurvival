@@ -1147,4 +1147,337 @@ public sealed class RockiesWeatherModelTests
         Assert.False(overrideModel.TryFindNextColdFrontPassageTime(
             WorldTimeSeconds.Zero, WorldSeconds.Seconds(30.0 * 86400.0), out _));
     }
+
+    [Fact]
+    public void CloudPhysicsExposure_LclConvectiveCellsColdFrontPlaneAndChinookWeightAreDeterministicAndCoupled()
+    {
+        // 1. Magnus-Tetens dewpoint (Lawrence 2005) & Espy LCL cloud base monotonicity, bounds, and regime contrast.
+        TempC satDew = RockiesWeatherModel.ComputeDewpointC(TempC.C(20.0), Fraction.One);
+        Assert.InRange(satDew.Celsius().ToDisplayDouble(), 19.99, 20.01);
+        Meter satLcl = RockiesWeatherModel.ComputeLclCloudBaseAslMeters(TempC.C(20.0), Fraction.One, C1ElevMeters);
+        Assert.Equal((C1ElevMeters + Meter.Create(50.0)).Meters().ToDisplayDouble(), satLcl.Meters().ToDisplayDouble(), 6);
+
+        TempC midDew = RockiesWeatherModel.ComputeDewpointC(TempC.C(20.0), Fraction.Of(0.50));
+        Assert.InRange(midDew.Celsius().ToDisplayDouble(), 9.0, 9.5);
+        Meter midLcl = RockiesWeatherModel.ComputeLclCloudBaseAslMeters(TempC.C(20.0), Fraction.Of(0.50), C1ElevMeters);
+        Assert.InRange((midLcl - C1ElevMeters).Meters().ToDisplayDouble(), 1300.0, 1400.0);
+
+        Meter dryLcl = RockiesWeatherModel.ComputeLclCloudBaseAslMeters(TempC.C(20.0), Fraction.Of(0.01), C1ElevMeters);
+        Assert.Equal((C1ElevMeters + Meter.Create(5000.0)).Meters().ToDisplayDouble(), dryLcl.Meters().ToDisplayDouble(), 6);
+        Assert.True(satLcl < midLcl && midLcl < dryLcl, "Expected LCL to rise monotonically as RH falls.");
+
+        var clear = new RockiesWeatherModel(seed: 42, baseElevAslMeters: C1ElevMeters, startDayOfYear: 205f, startHourOfDay: 14f)
+            { Override = RockiesWeatherOverride.ClearWarm };
+        var chinook = new RockiesWeatherModel(seed: 42, baseElevAslMeters: C1ElevMeters, startDayOfYear: 20f, startHourOfDay: 14f)
+            { Override = RockiesWeatherOverride.ChinookWindstorm };
+        var upslope = new RockiesWeatherModel(seed: 42, baseElevAslMeters: C1ElevMeters, startDayOfYear: 105f, startHourOfDay: 14f)
+            { Override = RockiesWeatherOverride.SpringUpslopeStorm };
+        var monsoon = new RockiesWeatherModel(seed: 42, baseElevAslMeters: C1ElevMeters, startDayOfYear: 205f, startHourOfDay: 15f)
+            { Override = RockiesWeatherOverride.SummerMonsoonStorm };
+
+        double clearAgl = (clear.SampleLclCloudBaseAslMeters(Meter.Zero, Meter.Zero, C1ElevMeters) - C1ElevMeters).Meters().ToDisplayDouble();
+        double chinookAgl = (chinook.SampleLclCloudBaseAslMeters(Meter.Zero, Meter.Zero, C1ElevMeters) - C1ElevMeters).Meters().ToDisplayDouble();
+        double upslopeAgl = (upslope.SampleLclCloudBaseAslMeters(Meter.Zero, Meter.Zero, C1ElevMeters) - C1ElevMeters).Meters().ToDisplayDouble();
+        double monsoonCoreAgl = (monsoon.SampleLclCloudBaseAslMeters(Meter.Zero, Meter.Zero, C1ElevMeters, WorldTimeSeconds.Zero) - C1ElevMeters).Meters().ToDisplayDouble();
+
+        Assert.True(upslopeAgl < 450.0 && monsoonCoreAgl < 550.0,
+            $"Expected humid storm cloud bases low above terrain: upslope={upslopeAgl:F0} m, monsoon={monsoonCoreAgl:F0} m.");
+        Assert.True(clearAgl > 1400.0 && chinookAgl > 2200.0,
+            $"Expected dry ClearWarm/Chinook LCL cloud bases high: clear={clearAgl:F0} m, chinook={chinookAgl:F0} m.");
+        Assert.True(upslopeAgl < clearAgl * 0.35 && monsoonCoreAgl < chinookAgl * 0.30);
+
+        // 2. FillActiveConvectiveCells: SummerMonsoonStorm override overhead Mature core, distance ordering, anvil shift, and 1:1 SampleAt alignment.
+        ConvectiveCloudCellInfo[] overrideCells = new ConvectiveCloudCellInfo[6];
+        int overrideCount = monsoon.FillActiveConvectiveCells(Meter.Zero, Meter.Zero, WorldTimeSeconds.Zero, overrideCells);
+        Assert.Equal(6, overrideCount);
+        Assert.Equal(ConvectiveStage.Mature, overrideCells[0].Stage);
+        Assert.InRange(overrideCells[0].CenterXMeters.Meters().ToDisplayDouble(), -1.0, 1.0);
+        Assert.InRange(overrideCells[0].CenterZMeters.Meters().ToDisplayDouble(), -1.0, 1.0);
+        Assert.Equal(2200.0, overrideCells[0].CoreRadiusMeters.Meters().ToDisplayDouble(), 4);
+        Assert.Equal(36.0, overrideCells[0].PeakPrecipMmPerHour.MmPerHour().ToDisplayDouble(), 4);
+        Assert.True(overrideCells[0].AnvilShiftXMeters > Meter.Create(500.0),
+            $"Expected down-shear ENE anvil shift > 500 m, got dx={overrideCells[0].AnvilShiftXMeters}, dz={overrideCells[0].AnvilShiftZMeters}.");
+
+        double prevDist = -1.0;
+        for (int i = 0; i < overrideCount; i++)
+        {
+            double cx = overrideCells[i].CenterXMeters.Meters().ToDisplayDouble();
+            double cz = overrideCells[i].CenterZMeters.Meters().ToDisplayDouble();
+            double dist = Math.Sqrt(cx * cx + cz * cz);
+            Assert.True(dist <= 35000.0 + 1e-6, $"Cell {i} exceeded 35 km search radius: {dist:F1} m.");
+            Assert.True(dist >= prevDist - 1e-6, $"Cells not sorted ascending by distance at index {i}: {dist:F1} < {prevDist:F1}.");
+            prevDist = dist;
+        }
+
+        RockiesWeatherSample coreSample = monsoon.SampleAt(
+            overrideCells[0].CenterXMeters, overrideCells[0].CenterZMeters, C1ElevMeters, WorldTimeSeconds.Zero);
+        Assert.Equal(overrideCells[0].Stage, coreSample.ConvectiveStage);
+        Assert.True(coreSample.PrecipRateMmPerHour.ToDisplayDouble() >= 30.0,
+            $"Expected SampleAt at cell[0] core to match heavy convective rain >= 30 mm/h, got {coreSample.PrecipRateMmPerHour}.");
+
+        // Bit-exact determinism across parallel queries + zero cells in non-convective overrides.
+        ConvectiveCloudCellInfo[] parallelCells = new ConvectiveCloudCellInfo[6];
+        Parallel.For(0, 8, idx =>
+        {
+            if (idx == 0)
+                monsoon.FillActiveConvectiveCells(Meter.Zero, Meter.Zero, WorldTimeSeconds.Zero, parallelCells);
+            else
+            {
+                Span<ConvectiveCloudCellInfo> scratch = stackalloc ConvectiveCloudCellInfo[6];
+                monsoon.FillActiveConvectiveCells(Meter.Zero, Meter.Zero, WorldTimeSeconds.Zero, scratch);
+            }
+        });
+        for (int i = 0; i < overrideCount; i++)
+        {
+            Assert.Equal(overrideCells[i].CenterXMeters, parallelCells[i].CenterXMeters);
+            Assert.Equal(overrideCells[i].CenterZMeters, parallelCells[i].CenterZMeters);
+            Assert.Equal(overrideCells[i].AgeFrac, parallelCells[i].AgeFrac);
+            Assert.Equal(overrideCells[i].Stage, parallelCells[i].Stage);
+            Assert.Equal(overrideCells[i].PeakPrecipMmPerHour, parallelCells[i].PeakPrecipMmPerHour);
+        }
+        Assert.Equal(0, clear.FillActiveConvectiveCells(Meter.Zero, Meter.Zero, WorldTimeSeconds.Zero, overrideCells));
+        Assert.Equal(0, chinook.FillActiveConvectiveCells(Meter.Zero, Meter.Zero, WorldTimeSeconds.Zero, overrideCells));
+
+        // Natural Auto summer monsoon cells align 1:1 with SampleAt at their mature core.
+        var summerAuto = new RockiesWeatherModel(seed: 42, baseElevAslMeters: C1ElevMeters, startDayOfYear: 200f, startHourOfDay: 14.5f);
+        bool foundNaturalMatureCell = false;
+        ConvectiveCloudCellInfo[] autoCells = new ConvectiveCloudCellInfo[6];
+        for (int day = 0; day < 25 && !foundNaturalMatureCell; day++)
+        {
+            WorldTimeSeconds tProbe = WorldTimeSeconds.FromDays(day);
+            int n = summerAuto.FillActiveConvectiveCells(Meter.Zero, Meter.Zero, tProbe, autoCells);
+            for (int i = 0; i < n; i++)
+            {
+                if (autoCells[i].Stage == ConvectiveStage.Mature
+                    && autoCells[i].AgeFrac > Fraction.Of(0.35)
+                    && autoCells[i].AgeFrac < Fraction.Of(0.65))
+                {
+                    RockiesWeatherSample s = summerAuto.SampleAt(
+                        autoCells[i].CenterXMeters, autoCells[i].CenterZMeters, C1ElevMeters, tProbe);
+                    Assert.Equal(ConvectiveStage.Mature, s.ConvectiveStage);
+                    Assert.True(s.PrecipRateMmPerHour.ToDisplayDouble() >= autoCells[i].PeakPrecipMmPerHour.MmPerHour().ToDisplayDouble() * 0.85,
+                        $"Expected natural mature cell center precip ({s.PrecipRateMmPerHour}) close to PeakPrecip ({autoCells[i].PeakPrecipMmPerHour}).");
+                    foundNaturalMatureCell = true;
+                    break;
+                }
+            }
+        }
+        Assert.True(foundNaturalMatureCell, "Expected at least one active natural summer monsoon Mature cell within 25 July/Aug afternoons.");
+
+        // 3. TryGetActiveColdFrontGeometry: monotonic signed-distance progression at front speed, spatial plane identity, and override guard.
+        var frontModel = new RockiesWeatherModel(seed: 101, baseElevAslMeters: C1ElevMeters, startDayOfYear: 75f, startHourOfDay: 6f);
+        Assert.True(frontModel.TryFindNextColdFrontPassageTime(
+            WorldTimeSeconds.Zero, WorldSeconds.Seconds(30.0 * 86400.0), out WorldTimeSeconds passageTime));
+
+        Assert.True(frontModel.TryGetActiveColdFrontGeometry(Meter.Zero, Meter.Zero, passageTime - WorldSeconds.Seconds(14400.0), out ColdFrontCloudGeometry preFront));
+        Assert.True(frontModel.TryGetActiveColdFrontGeometry(Meter.Zero, Meter.Zero, passageTime, out ColdFrontCloudGeometry atFront));
+        Assert.True(frontModel.TryGetActiveColdFrontGeometry(Meter.Zero, Meter.Zero, passageTime + WorldSeconds.Seconds(14400.0), out ColdFrontCloudGeometry postFront));
+
+        double normalLen = Math.Sqrt(
+            atFront.NormalXFrac.ToDisplayDouble() * atFront.NormalXFrac.ToDisplayDouble()
+            + atFront.NormalZFrac.ToDisplayDouble() * atFront.NormalZFrac.ToDisplayDouble());
+        Assert.InRange(normalLen, 0.9999, 1.0001);
+        Assert.True(preFront.SignedDistMeters > Meter.Create(100000.0), $"Expected pre-frontal signed distance > 100 km ahead of front, got {preFront.SignedDistMeters}.");
+        Assert.InRange(atFront.SignedDistMeters.Meters().ToDisplayDouble(), -1.0, 1.0);
+        Assert.True(postFront.SignedDistMeters < Meter.Create(-100000.0), $"Expected post-frontal signed distance < -100 km behind front, got {postFront.SignedDistMeters}.");
+
+        // Constant front speed check: d(SignedDist)/dt == -FrontSpeedMps.
+        double observedSpeedMps = (preFront.SignedDistMeters - postFront.SignedDistMeters).Meters().ToDisplayDouble() / 28800.0;
+        Assert.Equal(atFront.FrontSpeedMps.Mps().ToDisplayDouble(), observedSpeedMps, 4);
+        Assert.InRange(atFront.FrontSpeedMps.Mps().ToDisplayDouble(), 10.0, 15.0);
+        Assert.InRange(atFront.PreDurationSeconds.Seconds().ToDisplayDouble(), 9.0 * 3600.0, 16.0 * 3600.0);
+        Assert.InRange(atFront.PostDurationSeconds.Seconds().ToDisplayDouble(), 9.0 * 3600.0, 14.0 * 3600.0);
+        Assert.True(atFront.ActivityFrac > Fraction.Of(0.95));
+        Assert.True(atFront.SquallPeakMmPerHour > PrecipRateMmPerHour.Zero);
+
+        // Affine plane identity: stepping +5 km along front normal adds exactly +5 km to SignedDistMeters.
+        Meter shiftedX = Meter.Meters(atFront.NormalXFrac * Fraction.Of(5000.0));
+        Meter shiftedZ = Meter.Meters(atFront.NormalZFrac * Fraction.Of(5000.0));
+        Assert.True(frontModel.TryGetActiveColdFrontGeometry(shiftedX, shiftedZ, passageTime, out ColdFrontCloudGeometry shiftedFront));
+        Assert.InRange((shiftedFront.SignedDistMeters - atFront.SignedDistMeters).Meters().ToDisplayDouble(), 4999.0, 5001.0);
+        Assert.False(clear.TryGetActiveColdFrontGeometry(Meter.Zero, Meter.Zero, WorldTimeSeconds.Zero, out _));
+
+        // 4. CurrentChinookWeightFrac & SampleChinookWeightAt: override == 1, natural cool-season Chinook peaks > 0.5, summer == 0.
+        Assert.Equal(Fraction.One, chinook.CurrentChinookWeightFrac);
+        Assert.Equal(Fraction.One, chinook.SampleChinookWeightAt(WorldTimeSeconds.Zero));
+        Assert.Equal(Fraction.Zero, clear.CurrentChinookWeightFrac);
+        Assert.Equal(Fraction.Zero, clear.SampleChinookWeightAt(WorldTimeSeconds.Zero));
+        Assert.Equal(Fraction.Zero, summerAuto.SampleChinookWeightAt(WorldTimeSeconds.Zero));
+
+        var winterAuto = new RockiesWeatherModel(seed: 42, baseElevAslMeters: C1ElevMeters, startDayOfYear: 15f, startHourOfDay: 0f);
+        Fraction peakNaturalChinook = Fraction.Zero;
+        WorldTimeSeconds peakChinookTime = WorldTimeSeconds.Zero;
+        for (int h = 0; h < 90 * 24; h += 2)
+        {
+            WorldTimeSeconds t = WorldTimeSeconds.FromHours(h);
+            Fraction w = winterAuto.SampleChinookWeightAt(t);
+            if (w > peakNaturalChinook)
+            {
+                peakNaturalChinook = w;
+                peakChinookTime = t;
+            }
+        }
+        Assert.True(peakNaturalChinook > Fraction.Of(0.50),
+            $"Expected natural cool-season Chinook event weight > 0.50 over 90 winter days, got {peakNaturalChinook}.");
+
+        // Live CurrentChinookWeightFrac matches stateless SampleChinookWeightAt at the exact same timestamp.
+        var liveAtPeak = new RockiesWeatherModel(seed: 42, baseElevAslMeters: C1ElevMeters, startDayOfYear: 15f, startHourOfDay: 0f);
+        liveAtPeak.Advance(Second.Seconds(peakChinookTime.Seconds()));
+        Assert.Equal(peakNaturalChinook.ToDisplayDouble(), liveAtPeak.CurrentChinookWeightFrac.ToDisplayDouble(), 6);
+    }
+
+    [Fact]
+    public void LunarEphemeris40N_SynodicPeriodOppositionSurgeTransitDelayUnitVectorAndSiderealRate()
+    {
+        // 1. Track full/new moon extrema across 13 lunations (~385 days from 2026 Jan 1) to verify
+        //    true ~29.53059-day synodic cycle, Krisciunas-Schaefer (1991) opposition surge (~10x quarter dimming),
+        //    and unit-length MoonDir everywhere.
+        const int totalHours = 385 * 24;
+        var fullMoonHours = new List<int>();
+        var newMoonHours = new List<int>();
+        double[] illum = new double[totalHours];
+        LunarState[] states = new LunarState[totalHours];
+
+        for (int h = 0; h < totalHours; h++)
+        {
+            LunarState st = RockiesWeatherModel.SampleLunarState(
+                WorldTimeSeconds.FromHours(h), startDayOfYear: 1, startHourOfDay: HourOfDay.Hours(0.0), year: 2026);
+            states[h] = st;
+            illum[h] = st.IlluminationFrac.ToDisplayDouble();
+
+            double mx = st.MoonDirXFrac.ToDisplayDouble();
+            double my = st.MoonDirYFrac.ToDisplayDouble();
+            double mz = st.MoonDirZFrac.ToDisplayDouble();
+            Assert.InRange(mx * mx + my * my + mz * mz, 0.99999999, 1.00000001);
+            Assert.InRange(st.PhaseAngleRad.ToDisplayDouble(), 0.0, Math.PI + 1e-9);
+            Assert.InRange(st.ElongationRad.ToDisplayDouble(), 0.0, 2.0 * Math.PI);
+            Assert.InRange(st.LocalSiderealTimeRad.ToDisplayDouble(), 0.0, 2.0 * Math.PI);
+        }
+
+        for (int h = 1; h < totalHours - 1; h++)
+        {
+            if (illum[h] > 0.99 && illum[h] >= illum[h - 1] && illum[h] > illum[h + 1])
+                fullMoonHours.Add(h);
+            if (illum[h] < 0.01 && illum[h] <= illum[h - 1] && illum[h] < illum[h + 1])
+                newMoonHours.Add(h);
+        }
+
+        Assert.True(fullMoonHours.Count >= 12, $"Expected >= 12 full moons in 385 days, found {fullMoonHours.Count}.");
+        Assert.True(newMoonHours.Count >= 12, $"Expected >= 12 new moons in 385 days, found {newMoonHours.Count}.");
+
+        for (int i = 1; i < fullMoonHours.Count; i++)
+        {
+            double synodicDays = (fullMoonHours[i] - fullMoonHours[i - 1]) / 24.0;
+            Assert.InRange(synodicDays, 29.1, 29.95);
+        }
+        double meanSynodicDays = (fullMoonHours[fullMoonHours.Count - 1] - fullMoonHours[0]) / (24.0 * (fullMoonHours.Count - 1));
+        Assert.InRange(meanSynodicDays, 29.45, 29.62); // True synodic month = 29.53059 d
+
+        // Full moon vs Quarter moon vs New moon Krisciunas-Schaefer (1991) opposition surge.
+        LunarState fullState = states[fullMoonHours[0]];
+        LunarState newState = states[newMoonHours[0]];
+        Assert.True(fullState.IlluminationFrac.ToDisplayDouble() > 0.995);
+        Assert.True(fullState.RelativeMoonlightFluxFrac.ToDisplayDouble() > 0.85,
+            $"Expected full moon relative flux > 0.85, got {fullState.RelativeMoonlightFluxFrac}.");
+        Assert.True(newState.IlluminationFrac.ToDisplayDouble() < 0.005);
+        Assert.True(newState.RelativeMoonlightFluxFrac.ToDisplayDouble() < 0.001,
+            $"Expected new moon relative flux < 0.001, got {newState.RelativeMoonlightFluxFrac}.");
+
+        // Locate exact quarter moon (~50% illuminated, phase angle ~pi/2) between first full & next new moon.
+        int quarterHour = -1;
+        double bestQuarterErr = double.MaxValue;
+        for (int h = fullMoonHours[0]; h < fullMoonHours[1]; h++)
+        {
+            double err = Math.Abs(illum[h] - 0.50);
+            if (err < bestQuarterErr)
+            {
+                bestQuarterErr = err;
+                quarterHour = h;
+            }
+        }
+        LunarState quarterState = states[quarterHour];
+        Assert.InRange(quarterState.IlluminationFrac.ToDisplayDouble(), 0.48, 0.52);
+        Assert.InRange(quarterState.RelativeMoonlightFluxFrac.ToDisplayDouble(), 0.08, 0.12); // ~10x dimmer than full moon!
+
+        // 2. Daily upper meridian transit occurs ~50 min later per solar day; rises East (+X), transits South (+Z), sets West (-X).
+        var transitHours = new List<double>();
+        double searchStartH = fullMoonHours[1] - 13.0;
+        for (int day = 0; day < 10; day++)
+        {
+            // Scan at 1-min resolution (26 h window on day 0, then [prev + 22 h, prev + 27 h] on subsequent days).
+            double bestH = searchStartH;
+            double bestY = double.MinValue;
+            double scanStart = day == 0 ? searchStartH : transitHours[day - 1] + 22.0;
+            int totalMin = day == 0 ? 26 * 60 : 5 * 60;
+            for (int m = 0; m <= totalMin; m++)
+            {
+                double h = scanStart + m / 60.0;
+                LunarState s = RockiesWeatherModel.SampleLunarState(
+                    WorldTimeSeconds.FromHours(h), 1, HourOfDay.Hours(0.0), 2026);
+                double y = s.MoonDirYFrac.ToDisplayDouble();
+                if (y > bestY)
+                {
+                    bestY = y;
+                    bestH = h;
+                }
+            }
+            transitHours.Add(bestH);
+        }
+
+        double totalDelayMin = 0.0;
+        for (int i = 1; i < transitHours.Count; i++)
+        {
+            double delayMin = (transitHours[i] - transitHours[i - 1] - 24.0) * 60.0;
+            Assert.InRange(delayMin, 38.0, 68.0);
+            totalDelayMin += delayMin;
+        }
+        double meanDelayMin = totalDelayMin / (transitHours.Count - 1);
+        Assert.InRange(meanDelayMin, 44.0, 58.0); // Mean lunar transit retardation ~50.4 min/day
+
+        // Verify East-rising (+X), South-transiting (+Z, +Y), West-setting (-X) geometry around full moon transit.
+        double fullTransitH = transitHours[0];
+        LunarState rising = RockiesWeatherModel.SampleLunarState(WorldTimeSeconds.FromHours(fullTransitH - 5.5), 1, HourOfDay.Hours(0.0), 2026);
+        LunarState transiting = RockiesWeatherModel.SampleLunarState(WorldTimeSeconds.FromHours(fullTransitH), 1, HourOfDay.Hours(0.0), 2026);
+        LunarState setting = RockiesWeatherModel.SampleLunarState(WorldTimeSeconds.FromHours(fullTransitH + 5.5), 1, HourOfDay.Hours(0.0), 2026);
+        Assert.True(rising.MoonDirXFrac.ToDisplayDouble() > 0.50, $"Expected Moon rising in East (+X), got {rising.MoonDirXFrac}.");
+        Assert.True(transiting.MoonDirYFrac.ToDisplayDouble() > 0.35 && transiting.MoonDirZFrac.ToDisplayDouble() > 0.10,
+            $"Expected Moon high in South (+Z) at 40N transit, got y={transiting.MoonDirYFrac}, z={transiting.MoonDirZFrac}.");
+        Assert.True(setting.MoonDirXFrac.ToDisplayDouble() < -0.50, $"Expected Moon setting in West (-X), got {setting.MoonDirXFrac}.");
+
+        // 3. Exact sidereal-day advance rate: 2*pi * (366.2422 / 365.2422) per mean solar day.
+        LunarState lst0 = RockiesWeatherModel.SampleLunarState(WorldTimeSeconds.Zero, 121, HourOfDay.Hours(0.0), 2026);
+        LunarState lst1 = RockiesWeatherModel.SampleLunarState(WorldTimeSeconds.FromDays(1.0), 121, HourOfDay.Hours(0.0), 2026);
+        double deltaLst = lst1.LocalSiderealTimeRad.ToDisplayDouble() - lst0.LocalSiderealTimeRad.ToDisplayDouble();
+        if (deltaLst < 0.0) deltaLst += 2.0 * Math.PI;
+        double expectedSolarDaySiderealAdvance = 2.0 * Math.PI * (366.2422 / 365.2422 - 1.0); // ~0.0172028 rad
+        Assert.InRange(Math.Abs(deltaLst - expectedSolarDaySiderealAdvance), 0.0, 1e-4);
+
+        // 4. Live CurrentLunarState matches stateless SampleLunarStateAt & SampleLunarState bit-for-bit across Parallel.For.
+        var weather = new RockiesWeatherModel(seed: 42, baseElevAslMeters: C1ElevMeters, startDayOfYear: 205f, startHourOfDay: 22f);
+        weather.Advance(Second.Create(18000.0)); // +5 hours
+        LunarState expectedLive = RockiesWeatherModel.SampleLunarState(
+            WorldTimeSeconds.Seconds(18000.0), startDayOfYear: 205, startHourOfDay: HourOfDay.Hours(22.0), year: 2026);
+        LunarState statelessInst = weather.SampleLunarStateAt(WorldTimeSeconds.Seconds(18000.0));
+        Assert.Equal(expectedLive.MoonDirXFrac, weather.CurrentLunarState.MoonDirXFrac);
+        Assert.Equal(expectedLive.MoonDirYFrac, weather.CurrentLunarState.MoonDirYFrac);
+        Assert.Equal(expectedLive.MoonDirZFrac, weather.CurrentLunarState.MoonDirZFrac);
+        Assert.Equal(expectedLive.PhaseAngleRad, weather.CurrentLunarState.PhaseAngleRad);
+        Assert.Equal(expectedLive.IlluminationFrac, weather.CurrentLunarState.IlluminationFrac);
+        Assert.Equal(expectedLive.RelativeMoonlightFluxFrac, weather.CurrentLunarState.RelativeMoonlightFluxFrac);
+        Assert.Equal(expectedLive.LocalSiderealTimeRad, weather.CurrentLunarState.LocalSiderealTimeRad);
+        Assert.Equal(expectedLive.LocalSiderealTimeRad, statelessInst.LocalSiderealTimeRad);
+
+        LunarState[] parLunar = new LunarState[16];
+        Parallel.For(0, 16, i =>
+        {
+            parLunar[i] = weather.SampleLunarStateAt(WorldTimeSeconds.FromDays(-120.0 + i * 17.3));
+        });
+        for (int i = 0; i < 16; i++)
+        {
+            LunarState seq = weather.SampleLunarStateAt(WorldTimeSeconds.FromDays(-120.0 + i * 17.3));
+            Assert.Equal(seq.MoonDirXFrac, parLunar[i].MoonDirXFrac);
+            Assert.Equal(seq.PhaseAngleRad, parLunar[i].PhaseAngleRad);
+            Assert.Equal(seq.LocalSiderealTimeRad, parLunar[i].LocalSiderealTimeRad);
+        }
+    }
 }

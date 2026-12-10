@@ -49,7 +49,7 @@ public sealed class DynamicWaterField
     private const double SedimentSpecificGravity = 2.65;
     private const double SedimentPorosityFrac = 0.35;
     private const double CriticalShieldsTauStar = 0.0495;
-    private const double GeologyBoulderChunkSpanMeters = 64.0;
+    private const double GeologyBoulderCellSpanMeters = 64.0;
     private static readonly double TanSoilRepose = Math.Tan(32.0 * Math.PI / 180.0);
 
     // Water sink parameters: Penman (1948) / Shuttleworth (1993); Hood et al. (1999);
@@ -103,7 +103,7 @@ public sealed class DynamicWaterField
     private readonly ConcurrentDictionary<(int Bx, int Bz), int> _persistedBlockBedRevisions = new();
     private readonly HashSet<(int Bx, int Bz)> _knownDryStaticBlocks = new();
     private readonly HashSet<(int Bx, int Bz)> _playerEditedBlocks = new();
-    private readonly HashSet<ChunkCoord> _dirtyBedChunks = new();
+    private readonly HashSet<CellCoord> _dirtyBedCells = new();
     private readonly List<WaterBlock> _awakeList = new();
     private readonly HashSet<WaterBlock> _awakeSet = new();
     private readonly List<WaterBlock> _watershedList = new();
@@ -111,14 +111,14 @@ public sealed class DynamicWaterField
     private readonly List<(int Bx, int Bz)> _pendingWakes = new();
     private readonly List<(int Bx, int Bz)> _evictQueue = new();
     private readonly List<StreamReachSegment> _probeSegments = new();
-    private readonly Dictionary<(int Cx, int Cz), List<GeologyBuriedBoulder>> _chunkBuriedBoulderCache = new();
+    private readonly Dictionary<(int Cx, int Cz), List<GeologyBuriedBoulder>> _cellBuriedBoulderCache = new();
     private readonly HashSet<long> _exhumedGeologyBoulderIds = new();
     private readonly Dictionary<int, List<long>> _exhumedIdsByTag = new();
     private readonly List<DynamicWaterLogObstacle> _logs = new();
     private readonly List<DynamicWaterBoulderObstacle> _boulders = new();
     private readonly List<DynamicWaterBoulderObstacle> _geologyBoulders = new();
     private readonly object _geologyLock = new();
-    private readonly object _dirtyBedChunksLock = new();
+    private readonly object _dirtyBedCellsLock = new();
     private readonly Action<int> _parallelStepBody;
 
     private RockiesWeatherModel? _weather;
@@ -324,7 +324,7 @@ public sealed class DynamicWaterField
     /// <summary>
     /// Authoritative seasonal runoff ratio Q(reach, t) / Q_ref clamped to [0.20, 2.50], driving
     /// unified watershed stage eta_watershed(t) and Manning open-channel equilibrium identically
-    /// across both far static chunks and near active 2D dynamic blocks.
+    /// across both far static cells and near active 2D dynamic blocks.
     /// </summary>
     public Fraction SeasonalFlowScaleFrac
     {
@@ -471,7 +471,7 @@ public sealed class DynamicWaterField
             {
                 if (_macroWatershed.CarveRevision != _lastMacroCarveRevision)
                 {
-                    _chunkBuriedBoulderCache.Clear();
+                    _cellBuriedBoulderCache.Clear();
                     _lastMacroCarveRevision = _macroWatershed.CarveRevision;
                 }
             }
@@ -690,7 +690,7 @@ public sealed class DynamicWaterField
                     blk.HasPlayerBedEdits = true;
                     blk.StampBedRevision(stampedRev);
                     _persistedBlockBedRevisions[(bx, bz)] = stampedRev;
-                    blk.UnreportedTerrainChunkDeltaMeters = 0.0f;
+                    blk.UnreportedTerrainCellDeltaMeters = 0.0f;
                     blk.Wake();
                     WakeNeighborBlocks(bx, bz);
                     if (_geology != null)
@@ -699,7 +699,7 @@ public sealed class DynamicWaterField
             }
         }
 
-        MarkDirtyBedChunksInBounds(cx - r, cz - r, cx + r, cz + r);
+        MarkDirtyBedCellsInBounds(cx - r, cz - r, cx + r, cz + r);
         if (stampedRev == 0)
             Interlocked.Increment(ref _bedRevision);
         Interlocked.Increment(ref _surfaceStateRevision);
@@ -727,17 +727,17 @@ public sealed class DynamicWaterField
         return Meter.Create(persisted[lz * BlockCells + lx]);
     }
 
-    /// <summary>Collects and clears the 64 m chunk coordinates whose terrain mesh needs rebuilding after bed edits.</summary>
-    public void GetAndClearDirtyBedChunks(List<ChunkCoord> destination)
+    /// <summary>Collects and clears the 64 m cell coordinates whose terrain mesh needs rebuilding after bed edits.</summary>
+    public void GetAndClearDirtyBedCells(List<CellCoord> destination)
     {
         if (destination == null) throw new ArgumentNullException(nameof(destination));
         destination.Clear();
-        lock (_dirtyBedChunksLock)
+        lock (_dirtyBedCellsLock)
         {
-            if (_dirtyBedChunks.Count == 0) return;
-            foreach (ChunkCoord coord in _dirtyBedChunks)
+            if (_dirtyBedCells.Count == 0) return;
+            foreach (CellCoord coord in _dirtyBedCells)
                 destination.Add(coord);
-            _dirtyBedChunks.Clear();
+            _dirtyBedCells.Clear();
         }
     }
 
@@ -1959,32 +1959,32 @@ public sealed class DynamicWaterField
             PopulateAndExhumeBlockBoulders(blk, allowInitialExhume: blk.WetCellCount > 0 || _liveDirtCarvingEnabled || blk.HasBedEdits);
     }
 
-    private List<GeologyBuriedBoulder> GetChunkBuriedBoulders(int cx, int cz)
+    private List<GeologyBuriedBoulder> GetCellBuriedBoulders(int cx, int cz)
     {
         if (_macroWatershed != null && _macroWatershed.CarveRevision != _lastMacroCarveRevision)
         {
-            _chunkBuriedBoulderCache.Clear();
+            _cellBuriedBoulderCache.Clear();
             _lastMacroCarveRevision = _macroWatershed.CarveRevision;
         }
-        if (_chunkBuriedBoulderCache.TryGetValue((cx, cz), out List<GeologyBuriedBoulder>? list))
+        if (_cellBuriedBoulderCache.TryGetValue((cx, cz), out List<GeologyBuriedBoulder>? list))
             return list;
 
         list = new List<GeologyBuriedBoulder>(16);
         if (_geology != null)
         {
-            double minX = cx * GeologyBoulderChunkSpanMeters;
-            double minZ = cz * GeologyBoulderChunkSpanMeters;
+            double minX = cx * GeologyBoulderCellSpanMeters;
+            double minZ = cz * GeologyBoulderCellSpanMeters;
             _geology.CollectBuriedBouldersInBounds(
                 Meter.Create(minX),
                 Meter.Create(minZ),
-                Meter.Create(minX + GeologyBoulderChunkSpanMeters),
-                Meter.Create(minZ + GeologyBoulderChunkSpanMeters),
+                Meter.Create(minX + GeologyBoulderCellSpanMeters),
+                Meter.Create(minZ + GeologyBoulderCellSpanMeters),
                 list,
                 (bx, bz) => _terrain.RawElevationAt(bx, bz) + _terrain.SampleMacroCarveOffsetMeters(bx, bz));
         }
-        _chunkBuriedBoulderCache[(cx, cz)] = list;
-        if (_chunkBuriedBoulderCache.Count > 256)
-            _chunkBuriedBoulderCache.Clear();
+        _cellBuriedBoulderCache[(cx, cz)] = list;
+        if (_cellBuriedBoulderCache.Count > 256)
+            _cellBuriedBoulderCache.Clear();
         return list;
     }
 
@@ -2001,25 +2001,25 @@ public sealed class DynamicWaterField
 
             double ox = blk.Bx * BlockSpanD;
             double oz = blk.Bz * BlockSpanD;
-            int cx = (int)Math.Floor(ox / GeologyBoulderChunkSpanMeters);
-            int cz = (int)Math.Floor(oz / GeologyBoulderChunkSpanMeters);
-            List<GeologyBuriedBoulder> chunkBoulders = GetChunkBuriedBoulders(cx, cz);
-            if (chunkBoulders.Count == 0)
+            int cx = (int)Math.Floor(ox / GeologyBoulderCellSpanMeters);
+            int cz = (int)Math.Floor(oz / GeologyBoulderCellSpanMeters);
+            List<GeologyBuriedBoulder> cellBoulders = GetCellBuriedBoulders(cx, cz);
+            if (cellBoulders.Count == 0)
                 return;
 
             int geoTag = GeologyBlockTag(blk.Bx, blk.Bz);
             double minGeoX = double.MaxValue, minGeoZ = double.MaxValue, maxGeoX = double.MinValue, maxGeoZ = double.MinValue;
             bool addedGeo = false;
 
-            for (int i = 0; i < chunkBoulders.Count; i++)
+            for (int i = 0; i < cellBoulders.Count; i++)
             {
-                GeologyBuriedBoulder gb = chunkBoulders[i];
+                GeologyBuriedBoulder gb = cellBoulders[i];
                 double gx = gb.XMeters.Meters().ToDisplayDouble();
                 double gz = gb.ZMeters.Meters().ToDisplayDouble();
                 if (gx < ox || gx >= ox + BlockSpanD || gz < oz || gz >= oz + BlockSpanD)
                     continue;
                 // Sub-boulder cobbles & medium stones (< 0.45 m radius or < 0.38 m height) are modeled
-                // hydraulically by Rickenmann & Recking (2011) bed roughness n_cell and rendered via WorldChunks;
+                // hydraulically by Rickenmann & Recking (2011) bed roughness n_cell and rendered via WorldCells;
                 // rasterizing them as solid full-column 2D shallow-water wall obstacles double-counts drag and dams reaches.
                 if (gb.RadiusMeters < HydraulicObstacleMinRadiusMeters || gb.HeightMeters < HydraulicObstacleMinHeightMeters)
                     continue;
@@ -2031,7 +2031,7 @@ public sealed class DynamicWaterField
                 {
                     if (_exhumedGeologyBoulderIds.Add(gb.Id))
                     {
-                        AddGeologyBoulderObstacle(gb, geoTag, localBed, isStaticChunkLagBoulder: true, out double bMinX, out double bMinZ, out double bMaxX, out double bMaxZ);
+                        AddGeologyBoulderObstacle(gb, geoTag, localBed, isStaticCellLagBoulder: true, out double bMinX, out double bMinZ, out double bMaxX, out double bMaxZ);
                         minGeoX = Math.Min(minGeoX, bMinX);
                         minGeoZ = Math.Min(minGeoZ, bMinZ);
                         maxGeoX = Math.Max(maxGeoX, bMaxX);
@@ -2082,7 +2082,7 @@ public sealed class DynamicWaterField
                 blk.RemoveUnexhumedBoulderAt(i);
                 if (_exhumedGeologyBoulderIds.Add(gb.Id))
                 {
-                    AddGeologyBoulderObstacle(gb, geoTag, localBed, isStaticChunkLagBoulder: false, out double bMinX, out double bMinZ, out double bMaxX, out double bMaxZ);
+                    AddGeologyBoulderObstacle(gb, geoTag, localBed, isStaticCellLagBoulder: false, out double bMinX, out double bMinZ, out double bMaxX, out double bMaxZ);
                     minGeoX = Math.Min(minGeoX, bMinX);
                     minGeoZ = Math.Min(minGeoZ, bMinZ);
                     maxGeoX = Math.Max(maxGeoX, bMaxX);
@@ -2123,7 +2123,7 @@ public sealed class DynamicWaterField
         GeologyBuriedBoulder gb,
         int geoTag,
         Meter localBed,
-        bool isStaticChunkLagBoulder,
+        bool isStaticCellLagBoulder,
         out double minX,
         out double minZ,
         out double maxX,
@@ -2144,7 +2144,7 @@ public sealed class DynamicWaterField
             Meter.Create(r),
             Meter.Create(protrudeH),
             localBed,
-            isStaticChunkLagBoulder));
+            isStaticCellLagBoulder));
 
         if (!_exhumedIdsByTag.TryGetValue(geoTag, out List<long>? idList))
         {
@@ -2570,7 +2570,7 @@ public sealed class DynamicWaterField
 
     private void SyncFluvialCarvingPostStep(List<WaterBlock> blocks)
     {
-        // Sync persisted bed deltas for TerrainField.ElevationAt, throttle dirty chunk rebuilds, and exhume boulders.
+        // Sync persisted bed deltas for TerrainField.ElevationAt, throttle dirty cell rebuilds, and exhume boulders.
         double frameMaxDelta = 0.0;
         for (int i = 0; i < blocks.Count; i++)
         {
@@ -2597,11 +2597,11 @@ public sealed class DynamicWaterField
                     _persistedBlockBedRevisions[(blk.Bx, blk.Bz)] = rev;
                 }
 
-                blk.UnreportedTerrainChunkDeltaMeters += (float)blkDelta;
-                if (blk.UnreportedTerrainChunkDeltaMeters >= 0.05f)
+                blk.UnreportedTerrainCellDeltaMeters += (float)blkDelta;
+                if (blk.UnreportedTerrainCellDeltaMeters >= 0.05f)
                 {
-                    blk.UnreportedTerrainChunkDeltaMeters = 0.0f;
-                    MarkDirtyBedChunksInBounds(
+                    blk.UnreportedTerrainCellDeltaMeters = 0.0f;
+                    MarkDirtyBedCellsInBounds(
                         blk.OriginXMeters, blk.OriginZMeters,
                         blk.OriginXMeters + BlockSpanD, blk.OriginZMeters + BlockSpanD);
                 }
@@ -2813,20 +2813,20 @@ public sealed class DynamicWaterField
         return staticBed;
     }
 
-    private void MarkDirtyBedChunksInBounds(double minX, double minZ, double maxX, double maxZ)
+    private void MarkDirtyBedCellsInBounds(double minX, double minZ, double maxX, double maxZ)
     {
-        double chunkSize = WorldChunkStore.ChunkSizeMeters.Meters().ToDisplayDouble();
-        int cx0 = (int)Math.Floor((minX - 2.0) / chunkSize);
-        int cx1 = (int)Math.Floor((maxX + 2.0) / chunkSize);
-        int cz0 = (int)Math.Floor((minZ - 2.0) / chunkSize);
-        int cz1 = (int)Math.Floor((maxZ + 2.0) / chunkSize);
+        double cellSize = WorldCellStore.CellSizeMeters.Meters().ToDisplayDouble();
+        int cx0 = (int)Math.Floor((minX - 2.0) / cellSize);
+        int cx1 = (int)Math.Floor((maxX + 2.0) / cellSize);
+        int cz0 = (int)Math.Floor((minZ - 2.0) / cellSize);
+        int cz1 = (int)Math.Floor((maxZ + 2.0) / cellSize);
 
-        lock (_dirtyBedChunksLock)
+        lock (_dirtyBedCellsLock)
         {
             for (int cz = cz0; cz <= cz1; cz++)
             {
                 for (int cx = cx0; cx <= cx1; cx++)
-                    _dirtyBedChunks.Add(new ChunkCoord(cx, cz));
+                    _dirtyBedCells.Add(new CellCoord(cx, cz));
             }
         }
     }
@@ -2920,10 +2920,10 @@ public sealed class DynamicWaterField
             get => (float)_unreportedBedRevisionCarveMeters;
             set => _unreportedBedRevisionCarveMeters = value;
         }
-        public float UnreportedTerrainChunkDeltaMeters
+        public float UnreportedTerrainCellDeltaMeters
         {
-            get => (float)_unreportedTerrainChunkDeltaMeters;
-            set => _unreportedTerrainChunkDeltaMeters = value;
+            get => (float)_unreportedTerrainCellDeltaMeters;
+            set => _unreportedTerrainCellDeltaMeters = value;
         }
         private void IncrementVersion() => Interlocked.Increment(ref _version);
         public void IncrementBlockBedRevision()
@@ -2982,7 +2982,7 @@ public sealed class DynamicWaterField
         private double _lastCarvingUpdateTimeSeconds;
         private double _lastMaxCarveDeltaMeters;
         private double _unreportedBedRevisionCarveMeters;
-        private double _unreportedTerrainChunkDeltaMeters;
+        private double _unreportedTerrainCellDeltaMeters;
         private double _lastSurfaceChangeMeters;
         private double _iceVersionAccumMeters;
         private byte[]? _disturbedMask;

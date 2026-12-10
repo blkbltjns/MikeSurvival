@@ -45,7 +45,7 @@ public sealed class SnowBenchMode
     public SnowTrackField Tracks { get; } = new();
     public SnowTracks3D Tracks3D { get; } = new();
     public SnowDeformMesh3D DeformMesh3D { get; } = new();
-    public SnowChunks3D Chunks3D { get; } = new();
+    public SnowClods3D Clods3D { get; } = new();
     public BenchTrailConfig TrailConfig { get; } = new();
 
     private Node3D _host = null!;
@@ -127,10 +127,10 @@ public sealed class SnowBenchMode
         DeformMesh3D.Name = "SnowDeformMesh3D";
         host.AddChild(DeformMesh3D);
         Assets.RegisterSnowDeformMaterial(DeformMesh3D.Material);
-        Chunks3D.Name = "SnowChunks3D";
-        host.AddChild(Chunks3D);
-        Assets.RegisterSnowChunksMaterial(Chunks3D.Material);
-        DeformMesh3D.BindChunkShadowTexture(Chunks3D.ChunkShadowTexture);
+        Clods3D.Name = "SnowClods3D";
+        host.AddChild(Clods3D);
+        Assets.RegisterSnowClodsMaterial(Clods3D.Material);
+        DeformMesh3D.BindClodShadowTexture(Clods3D.ClodShadowTexture);
         BuildCameraRig(host);
         StampBenchmarkTrails();
 
@@ -272,7 +272,7 @@ public sealed class SnowBenchMode
     {
         Tracks3D.ForceRebuildAll();
         DeformMesh3D.ForceRebuild();
-        Chunks3D.ForceRebuild();
+        Clods3D.ForceRebuild();
         ApplyCameraAndTracks();
     }
 
@@ -336,7 +336,7 @@ public sealed class SnowBenchMode
             shadow_normal_bias = _sunLight.ShadowNormalBias,
             shadow_max_dist = _sunLight.DirectionalShadowMaxDistance,
             use_taa = _host.GetViewport().UseTaa,
-            chunks_enabled = Chunks3D.Tuning.Enabled,
+            clods_enabled = Clods3D.Tuning.Enabled,
             deform_enabled = DeformMesh3D.Visible,
             shadow_block_enabled = _shadowBlock.Visible,
             snow_freshness = snowFreshness,
@@ -426,12 +426,12 @@ public sealed class SnowBenchMode
         if (TryGetBool(root, "use_taa", out bool useTaa))
             _host.GetViewport().UseTaa = useTaa;
 
-        bool needChunkRefresh = false;
-        if (TryGetBool(root, "chunks_enabled", out bool chunksEnabled))
+        bool needClodRefresh = false;
+        if (TryGetBool(root, "clods_enabled", out bool clodsEnabled))
         {
-            Chunks3D.SetEnabled(chunksEnabled);
-            if (chunksEnabled)
-                needChunkRefresh = true;
+            Clods3D.SetEnabled(clodsEnabled);
+            if (clodsEnabled)
+                needClodRefresh = true;
         }
         if (TryGetBool(root, "deform_enabled", out bool deformEnabled))
             DeformMesh3D.Visible = deformEnabled;
@@ -442,7 +442,7 @@ public sealed class SnowBenchMode
         {
             Tracks3D.Tuning.SnowFreshness = Math.Clamp((float)snowFresh, 0.0f, 1.0f);
             _terrainMat.SetShaderParameter("u_snow_freshness", Tracks3D.Tuning.SnowFreshness);
-            needChunkRefresh = true;
+            needClodRefresh = true;
         }
         if (TryGetDouble(root, "snow_melt", out double snowMelt))
         {
@@ -474,8 +474,8 @@ public sealed class SnowBenchMode
         }
         else
         {
-            if (needChunkRefresh)
-                Chunks3D.ForceRebuild();
+            if (needClodRefresh)
+                Clods3D.ForceRebuild();
             ApplyCameraAndTracks();
         }
 
@@ -548,10 +548,10 @@ public sealed class SnowBenchMode
         double focusX = _camXMeters - MathF.Sin(_yawRad) * 4.5;
         double focusZ = _camZMeters - MathF.Cos(_yawRad) * 4.5;
         Tracks3D.Update(Tracks, focusX, focusZ, 0.0, 0.0, _terrainMat, _sampleElevDelegate);
-        Chunks3D.SetSunDirection(_lastSunDir);
-        Chunks3D.Update(Tracks, focusX, focusZ, 0.0, 0.0, _sampleElevDelegate, snowFreshness, Tracks3D);
+        Clods3D.SetSunDirection(_lastSunDir);
+        Clods3D.Update(Tracks, focusX, focusZ, 0.0, 0.0, _sampleElevDelegate, snowFreshness, Tracks3D);
         DeformMesh3D.SetAtmosphere(_lastSunDir, _sunDirectFrac, snowFreshness, _snowMelt);
-        DeformMesh3D.SetChunkShadowEnabled(Chunks3D.Tuning.Enabled);
+        DeformMesh3D.SetClodShadowEnabled(Clods3D.Tuning.Enabled);
         DeformMesh3D.Update(focusX, focusZ, 0.0, 0.0, Tracks3D, _terrainMat, _sampleDeformSurfaceDelegate);
     }
 
@@ -581,7 +581,7 @@ public sealed class SnowBenchMode
             ? Math.Clamp(Tracks3D.Tuning.SnowFreshness, 0.0f, 1.0f)
             : 0.85f;
         DeformMesh3D.SetAtmosphere(dirToSun, _sunDirectFrac, snowFreshness, _snowMelt);
-        Chunks3D.SetSunDirection(dirToSun);
+        Clods3D.SetSunDirection(dirToSun);
     }
 
     private void BuildEnvironment(Node3D host)

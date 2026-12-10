@@ -100,13 +100,13 @@ public class TerrainWorldTests
         var field = new TerrainField();
 
         // Locate a predominantly grass/dirt woodland 64 m cell within a small search window.
-        ChunkCoord woodlandCoord = default;
+        CellCoord woodlandCoord = default;
         bool foundWoodland = false;
         for (int cz = -8; cz <= 8 && !foundWoodland; cz++)
         {
             for (int cx = -8; cx <= 8 && !foundWoodland; cx++)
             {
-                var c = new ChunkCoord(cx, cz);
+                var c = new CellCoord(cx, cz);
                 (Meter ox, Meter oz) = c.OriginMeters();
                 double minX = ox.Meters().ToDisplayDouble();
                 double minZ = oz.Meters().ToDisplayDouble();
@@ -133,7 +133,7 @@ public class TerrainWorldTests
         }
         Assert.True(foundWoodland, "Expected a dense woodland 64 m cell near origin.");
 
-        EcoCellFeaturesView eco = field.GetCellFeatures(woodlandCoord.ChunkX, woodlandCoord.ChunkZ);
+        EcoCellFeaturesView eco = field.GetCellFeatures(woodlandCoord.CellX, woodlandCoord.CellZ);
         ReadOnlySpan<EcoTree> trees = eco.Trees.Span;
         Assert.True(trees.Length >= 25, $"Expected >= 25 history-grown woodland trees in 64 m cell, got {trees.Length}.");
         Assert.True(eco.ConiferLai + eco.AspenLai > LeafAreaIndex.Of(0.5),
@@ -227,7 +227,7 @@ public class TerrainWorldTests
     }
 
     [Fact]
-    public void ProceduralChunks_MaintainClearanceBetweenTreesAndRockLandmarksAcrossChunks()
+    public void ProceduralCells_MaintainClearanceBetweenTreesAndRockLandmarksAcrossCells()
     {
         foreach (TerrainTopographyProfile profile in new[]
         {
@@ -236,7 +236,7 @@ public class TerrainWorldTests
         })
         {
             var field = new TerrainField(20260412, profile);
-            var store = new WorldChunkStore();
+            var store = new WorldCellStore();
             var trees = new List<WorldFeature>();
             var rocks = new List<WorldFeature>();
 
@@ -244,8 +244,8 @@ public class TerrainWorldTests
             {
                 for (int cx = -3; cx <= 3; cx++)
                 {
-                    ChunkState chunk = store.GetOrCreateProcedural(field, new ChunkCoord(cx, cz));
-                    foreach (WorldFeature f in chunk.Features)
+                    CellState cell = store.GetOrCreateProcedural(field, new CellCoord(cx, cz));
+                    foreach (WorldFeature f in cell.Features)
                     {
                         if (f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree)
                             trees.Add(f);
@@ -261,13 +261,13 @@ public class TerrainWorldTests
             foreach (WorldFeature tree in trees)
             {
                 double treeH = tree.HeightMeters.Meters().ToDisplayDouble();
-                double trunkR = WorldChunkStore.EstimateTreeTrunkClearanceRadiusMeters(tree.HeightMeters).Meters().ToDisplayDouble();
+                double trunkR = WorldCellStore.EstimateTreeTrunkClearanceRadiusMeters(tree.HeightMeters).Meters().ToDisplayDouble();
                 double tx = tree.XMeters.Meters().ToDisplayDouble();
                 double tz = tree.ZMeters.Meters().ToDisplayDouble();
 
                 foreach (WorldFeature rock in rocks)
                 {
-                    double rockR = WorldChunkStore.EstimateRockLandmarkRadiusMeters(
+                    double rockR = WorldCellStore.EstimateRockLandmarkRadiusMeters(
                         rock.Kind, rock.HeightMeters, rock.ScaleFrac).Meters().ToDisplayDouble();
                     double rx = rock.XMeters.Meters().ToDisplayDouble();
                     double rz = rock.ZMeters.Meters().ToDisplayDouble();
@@ -285,12 +285,12 @@ public class TerrainWorldTests
     }
 
     [Fact]
-    public void ProceduralForestChunks_PopulateTreesAcrossChunkBorderWithoutCorridor()
+    public void ProceduralForestCells_PopulateTreesAcrossCellBorderWithoutCorridor()
     {
         var field = new TerrainField(20260412);
-        var store = new WorldChunkStore();
+        var store = new WorldCellStore();
 
-        static bool IsWoodlandChunk(TerrainField f, ChunkCoord c)
+        static bool IsWoodlandCell(TerrainField f, CellCoord c)
         {
             (Meter ox, Meter oz) = c.OriginMeters();
             double minX = ox.Meters().ToDisplayDouble();
@@ -312,15 +312,15 @@ public class TerrainWorldTests
             return good >= 12;
         }
 
-        ChunkCoord? northCoord = null;
-        ChunkCoord? southCoord = null;
+        CellCoord? northCoord = null;
+        CellCoord? southCoord = null;
         for (int cz = -8; cz <= 7 && northCoord is null; cz++)
         {
             for (int cx = -8; cx <= 8 && northCoord is null; cx++)
             {
-                var a = new ChunkCoord(cx, cz);
-                var b = new ChunkCoord(cx, cz + 1);
-                if (IsWoodlandChunk(field, a) && IsWoodlandChunk(field, b))
+                var a = new CellCoord(cx, cz);
+                var b = new CellCoord(cx, cz + 1);
+                if (IsWoodlandCell(field, a) && IsWoodlandCell(field, b))
                 {
                     northCoord = a;
                     southCoord = b;
@@ -331,14 +331,14 @@ public class TerrainWorldTests
         Assert.NotNull(northCoord);
         Assert.NotNull(southCoord);
 
-        ChunkState northChunk = store.GetOrCreateProcedural(field, northCoord!.Value);
-        ChunkState southChunk = store.GetOrCreateProcedural(field, southCoord!.Value);
+        CellState northCell = store.GetOrCreateProcedural(field, northCoord!.Value);
+        CellState southCell = store.GetOrCreateProcedural(field, southCoord!.Value);
 
-        double borderZ = southCoord.Value.ChunkZ * WorldChunkStore.ChunkSizeMeters.Meters().ToDisplayDouble();
-        List<WorldFeature> northTrees = northChunk.Features
+        double borderZ = southCoord.Value.CellZ * WorldCellStore.CellSizeMeters.Meters().ToDisplayDouble();
+        List<WorldFeature> northTrees = northCell.Features
             .Where(f => f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree)
             .ToList();
-        List<WorldFeature> southTrees = southChunk.Features
+        List<WorldFeature> southTrees = southCell.Features
             .Where(f => f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree)
             .ToList();
 

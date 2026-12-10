@@ -10,7 +10,7 @@ namespace MikeSurvival.Godot;
 
 public sealed partial class WildernessAssets
 {
-    public const int PlayAssetsFormatVersion = 2;
+    public const int PlayAssetsFormatVersion = 4;
     public const string DefaultPlayAssetsDir = "res://.play_assets";
 
     private enum TextureBakeUsage
@@ -535,6 +535,10 @@ public sealed partial class WildernessAssets
                 SaveResourceExternal(finalMesh, path);
             }
             lodSw.Stop();
+
+            // 5b. Bake deterministic 3D volumetric cloud noise, blue-noise, and J2000 star catalog caches for zero-cost Play startup.
+            RockiesSkyClouds3D.BakeCloudNoiseCache(absOutDir);
+            BrightStarCatalog.BakeStarCatalogCache(absOutDir);
 
             // 6. Pass E: Build and write manifest.json.
             int GetTexId(Texture t) => t != null && texToId.TryGetValue(t, out int id) ? id : -1;

@@ -183,9 +183,9 @@ public class DynamicWaterFieldTests
         Assert.True(afterElev < beforeElev - 0.5,
             $"Expected TerrainField.ElevationAt to drop in dug trench (before={beforeElev:0.00}, after={afterElev:0.00}).");
 
-        var dirtyChunks = new List<ChunkCoord>();
-        field.DynamicWater.GetAndClearDirtyBedChunks(dirtyChunks);
-        Assert.NotEmpty(dirtyChunks);
+        var dirtyCells = new List<CellCoord>();
+        field.DynamicWater.GetAndClearDirtyBedCells(dirtyCells);
+        Assert.NotEmpty(dirtyCells);
 
         for (int i = 0; i < 80; i++)
             field.DynamicWater.Step(Second.Create(0.05));

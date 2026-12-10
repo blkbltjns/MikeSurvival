@@ -29,9 +29,9 @@ public sealed partial class WildernessAssets
 
     public ShaderMaterial TerrainMaterial { get; private set; } = null!;
     public ShaderMaterial SnowDeformMaterial { get; private set; } = null!;
-    public ShaderMaterial SnowChunksMaterial { get; private set; } = null!;
+    public ShaderMaterial SnowClodsMaterial { get; private set; } = null!;
     public void RegisterSnowDeformMaterial(ShaderMaterial mat) => SnowDeformMaterial = mat;
-    public void RegisterSnowChunksMaterial(ShaderMaterial mat) => SnowChunksMaterial = mat;
+    public void RegisterSnowClodsMaterial(ShaderMaterial mat) => SnowClodsMaterial = mat;
     public static Texture2DArray TerrainAlbedoArray { get; private set; } = null!;
     public static Texture2DArray TerrainNormalArray { get; private set; } = null!;
     public static Shader GroundSeamShaderBack => s_groundSeamShaderCullBack;
@@ -898,6 +898,8 @@ void fragment() {
 shader_type spatial;
 render_mode blend_mix, depth_draw_never, cull_disabled, unshaded, fog_disabled;
 
+#include ""res://Shaders/rockies_lighting.gdshaderinc""
+
 uniform sampler2D depth_tex : hint_depth_texture, repeat_disable, filter_nearest;
 uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap, repeat_disable;
 uniform sampler2D u_water_normal_a : filter_linear_mipmap_anisotropic, repeat_enable;
@@ -974,7 +976,7 @@ void vertex() {
 }
 
 void fragment() {
-    // Suppress chunk water strictly inside active wet DynamicWaterRenderer3D blocks (zero overlap/gap).
+    // Suppress cell water strictly inside active wet DynamicWaterRenderer3D blocks (zero overlap/gap).
     vec2 dyn_uv = (v_world_pos.xz - u_dyn_mask_origin_xz) / max(u_dyn_mask_span_m, 1.0);
     if (dyn_uv.x > 0.0 && dyn_uv.x < 1.0 && dyn_uv.y > 0.0 && dyn_uv.y < 1.0) {
         float dyn_mask = texture(u_dyn_mask_tex, dyn_uv).r;
@@ -1081,7 +1083,8 @@ void fragment() {
 
     vec3 view_dir_w = normalize(v_world_pos - CAMERA_POSITION_WORLD);
     vec3 sun_dir = normalize(u_sun_dir);
-    float sun_vis = smoothstep(-0.02, 0.08, sun_dir.y);
+    float cloud_sh = sample_rockies_cloud_shadow(v_world_pos);
+    float sun_vis = smoothstep(-0.02, 0.08, sun_dir.y) * cloud_sh;
 
     // Projected underwater sunlight caustics anchored to riverbed cobbles.
     vec3 caustic_add = vec3(0.0);
@@ -2990,6 +2993,8 @@ void fragment() {
 shader_type spatial;
 render_mode cull_back, diffuse_burley, specular_schlick_ggx;
 
+#include ""res://Shaders/rockies_lighting.gdshaderinc""
+
 uniform sampler2DArray albedo_arr : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2DArray normal_arr : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_dyn_surface_tex : filter_linear, repeat_disable;
@@ -4180,7 +4185,7 @@ void fragment() {
     // gravel/talus (w1.x), AND bare dirt/scree slopes (w0.y) on hillsides so NO mountain
     // face ever mipmaps into smooth flat beige clay or puffy golf-ball dimples!
     // Cover ALL mid-far mountain faces using world-space coordinates (v_world_pos)
-    // so FarRing & distant LOD chunks have crisp fractured granite matching 3D boulders!
+    // so FarRing & distant LOD cells have crisp fractured granite matching 3D boulders!
     float steep_hill_w = (w0.y + w0.x) * (1.0 - smoothstep(0.84, 0.97, v_world_norm.y)) * smoothstep(16.0, 48.0, v_world_pos.y);
     float alpine_w = clamp(w0.z + w0.w + w1.x + steep_hill_w, 0.0, 1.0);
     float mid_far_alpine = smoothstep(38.0, 115.0, v_cam_dist)
@@ -4563,38 +4568,11 @@ void fragment() {
 }
 
 void light() {
-    // Exact Godot 4 Burley diffuse + BACKLIGHT + Schlick-GGX matching SnowDeformMesh3D identically (0.000% 18 m patch seam).
-    float ndl = max(dot(NORMAL, LIGHT), 0.0);
-    float ndv = max(dot(NORMAL, VIEW), 0.0);
-    vec3 vh = VIEW + LIGHT;
-    float vh_len = length(vh);
-    vec3 h = vh_len > 0.0001 ? (vh / vh_len) : NORMAL;
-    float ldh = max(dot(LIGHT, h), 0.0);
-    float fd90_m1 = 2.0 * ldh * ldh * ROUGHNESS - 0.5;
-    float omv = 1.0 - ndv;
-    float omv5 = omv * omv * omv * omv * omv;
-    float oml = 1.0 - ndl;
-    float oml5 = oml * oml * oml * oml * oml;
-    float fd_v = 1.0 + fd90_m1 * omv5;
-    float fd_l = 1.0 + fd90_m1 * oml5;
-    float diff_brdf = (1.0 / PI) * fd_v * fd_l * ndl;
-    float back_ndl = max(dot(NORMAL, -LIGHT), 0.0);
-    DIFFUSE_LIGHT += LIGHT_COLOR * ATTENUATION * (diff_brdf + BACKLIGHT * (back_ndl / PI));
-
-    if (ndl > 0.0) {
-        float ndh = max(dot(NORMAL, h), 0.0);
-        float a = max(ROUGHNESS * ROUGHNESS, 0.002);
-        float a2 = a * a;
-        float d_denom = (ndh * a2 - ndh) * ndh + 1.0;
-        float D = a2 / max(PI * d_denom * d_denom, 0.00001);
-        float lambda_v = ndl * sqrt((-ndv * a2 + ndv) * ndv + a2);
-        float lambda_l = ndv * sqrt((-ndl * a2 + ndl) * ndl + a2);
-        float V = 0.5 / max(lambda_v + lambda_l, 0.0001);
-        float f0 = 0.04 * SPECULAR_AMOUNT;
-        float omh = 1.0 - ldh;
-        float F = f0 + (1.0 - f0) * (omh * omh * omh * omh * omh);
-        SPECULAR_LIGHT += LIGHT_COLOR * ATTENUATION * ndl * (D * V * F);
-    }
+    // Shared Burley diffuse + BACKLIGHT + Schlick-GGX + volumetric cloud shadow transmittance
+    // matching SnowDeformMesh3D identically (0.000% 18 m patch seam).
+    eval_rockies_pbr_light(
+        NORMAL, VIEW, LIGHT, LIGHT_COLOR, ATTENUATION, LIGHT_IS_DIRECTIONAL, v_world_pos,
+        ROUGHNESS, SPECULAR_AMOUNT, BACKLIGHT, DIFFUSE_LIGHT, SPECULAR_LIGHT);
 }
 ",
         };
@@ -4760,6 +4738,8 @@ void light() {
             Code = $@"
 shader_type spatial;
 render_mode {cullMode}, diffuse_burley, specular_schlick_ggx;
+
+#include ""res://Shaders/rockies_lighting.gdshaderinc""
 
 uniform sampler2D u_albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
@@ -5376,6 +5356,12 @@ void fragment() {{
         AO_LIGHT_AFFECT = u_ao_light_affect;
     }}
 }}
+
+void light() {{
+    eval_rockies_pbr_light(
+        NORMAL, VIEW, LIGHT, LIGHT_COLOR, ATTENUATION, LIGHT_IS_DIRECTIONAL, v_world_pos,
+        ROUGHNESS, SPECULAR_AMOUNT, BACKLIGHT, DIFFUSE_LIGHT, SPECULAR_LIGHT);
+}}
 ",
         };
 
@@ -5748,6 +5734,8 @@ void fragment() {{
 shader_type spatial;
 render_mode cull_disabled, depth_draw_opaque, diffuse_burley, specular_schlick_ggx;
 
+#include ""res://Shaders/rockies_lighting.gdshaderinc""
+
 uniform sampler2D u_albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_roughness_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
@@ -5779,6 +5767,7 @@ varying float v_clonal_gold;
 varying float v_sprig_var;
 varying float v_crown_y;
 varying float v_shed;
+varying vec3 v_world_pos;
 
 float hash21_al(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -5796,6 +5785,7 @@ float vnoise2_al(vec2 p) {
 
 void vertex() {
     vec3 tree_local = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
     vec2 tree_xz = tree_local.xz + u_world_origin_xz;
     float clone_n = vnoise2_al(tree_xz * 0.036);
     float tree_n = hash21_al(floor(tree_xz * 2.0));
@@ -5872,6 +5862,12 @@ void fragment() {
         BACKLIGHT = bl;
     }
 }
+
+void light() {
+    eval_rockies_pbr_light(
+        NORMAL, VIEW, LIGHT, LIGHT_COLOR, ATTENUATION, LIGHT_IS_DIRECTIONAL, v_world_pos,
+        ROUGHNESS, SPECULAR_AMOUNT, BACKLIGHT, DIFFUSE_LIGHT, SPECULAR_LIGHT);
+}
 ",
         };
         return s_aspenLeafShader;
@@ -5887,6 +5883,8 @@ void fragment() {
             Code = @"
 shader_type spatial;
 render_mode cull_disabled, depth_draw_opaque, diffuse_burley, specular_schlick_ggx;
+
+#include ""res://Shaders/rockies_lighting.gdshaderinc""
 
 uniform sampler2D u_albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
@@ -5920,6 +5918,7 @@ uniform float u_shrub_spring_frac = 0.0;
 varying float v_cam_dist;
 varying vec3 v_local_pos;
 varying vec2 v_inst_xz;
+varying vec3 v_world_pos;
 
 float hash21_ds(vec2 p) {
     vec3 p3 = fract(vec3(p.xyx) * 0.1031);
@@ -5973,6 +5972,7 @@ float bayer4x4_ds(ivec2 pos) {
 
 void vertex() {
     vec3 inst_world = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
     v_cam_dist = length(inst_world - CAMERA_POSITION_WORLD);
     v_local_pos = VERTEX;
     v_inst_xz = inst_world.xz + u_world_origin_xz;
@@ -6048,6 +6048,12 @@ void fragment() {
         BACKLIGHT = mix(u_backlight, vec3(0.56, 0.30, 0.06), aut_t * leaf_mask * 0.80);
     }
 }
+
+void light() {
+    eval_rockies_pbr_light(
+        NORMAL, VIEW, LIGHT, LIGHT_COLOR, ATTENUATION, LIGHT_IS_DIRECTIONAL, v_world_pos,
+        ROUGHNESS, SPECULAR_AMOUNT, BACKLIGHT, DIFFUSE_LIGHT, SPECULAR_LIGHT);
+}
 ",
         };
         return s_deciduousShrubShader;
@@ -6063,6 +6069,8 @@ void fragment() {
             Code = @"
 shader_type spatial;
 render_mode cull_disabled, depth_draw_opaque, diffuse_burley, specular_schlick_ggx;
+
+#include ""res://Shaders/rockies_lighting.gdshaderinc""
 
 uniform sampler2D u_albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
@@ -6097,9 +6105,11 @@ uniform float u_prop_snow_cover = 0.0;
 uniform float u_prop_snow_melt = 0.5;
 
 varying vec3 v_inst_data;
+varying vec3 v_world_pos;
 
 void vertex() {
     vec3 inst_world = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
     float has_inst = COLOR.a < 0.5 ? 1.0 : 0.0;
     float inst_dry = has_inst > 0.5 ? COLOR.r : 0.5;
     float inst_hue = has_inst > 0.5 ? COLOR.g : 0.5;
@@ -6173,6 +6183,12 @@ void fragment() {
         BACKLIGHT = u_backlight * mix(1.0, 0.32, eff_cure);
     }
 }
+
+void light() {
+    eval_rockies_pbr_light(
+        NORMAL, VIEW, LIGHT, LIGHT_COLOR, ATTENUATION, LIGHT_IS_DIRECTIONAL, v_world_pos,
+        ROUGHNESS, SPECULAR_AMOUNT, BACKLIGHT, DIFFUSE_LIGHT, SPECULAR_LIGHT);
+}
 ",
         };
         return s_grassSeasonalShader;
@@ -6188,6 +6204,8 @@ void fragment() {
             Code = @"
 shader_type spatial;
 render_mode cull_disabled, depth_draw_opaque, diffuse_burley, specular_schlick_ggx;
+
+#include ""res://Shaders/rockies_lighting.gdshaderinc""
 
 uniform sampler2D u_albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
@@ -6222,8 +6240,11 @@ uniform float u_snow_lut_enabled = 0.0;
 uniform float u_prop_snow_cover = 0.0;
 uniform float u_prop_snow_melt = 0.5;
 
+varying vec3 v_world_pos;
+
 void vertex() {
     vec3 inst_world = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
     float has_inst = COLOR.a < 0.5 ? 1.0 : 0.0;
     float inst_dry = has_inst > 0.5 ? COLOR.r : 0.5;
     float inst_shade = has_inst > 0.5 ? COLOR.b : 0.0;
@@ -6286,6 +6307,12 @@ void fragment() {
         BACKLIGHT = u_backlight * mix(0.25, 1.0, clamp(u_wildflower_bloom_frac, 0.0, 1.0));
     }
 }
+
+void light() {
+    eval_rockies_pbr_light(
+        NORMAL, VIEW, LIGHT, LIGHT_COLOR, ATTENUATION, LIGHT_IS_DIRECTIONAL, v_world_pos,
+        ROUGHNESS, SPECULAR_AMOUNT, BACKLIGHT, DIFFUSE_LIGHT, SPECULAR_LIGHT);
+}
 ",
         };
         return s_wildflowerSeasonalShader;
@@ -6305,6 +6332,8 @@ void fragment() {
             Code = @"
 shader_type spatial;
 render_mode cull_disabled, depth_draw_opaque, diffuse_burley, specular_schlick_ggx;
+
+#include ""res://Shaders/rockies_lighting.gdshaderinc""
 
 uniform sampler2D u_albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
@@ -6329,8 +6358,11 @@ uniform vec3 u_backlight = vec3(0.0);
 uniform float u_fade_start = 38.0;
 uniform float u_fade_end = 56.0;
 
+varying vec3 v_world_pos;
+
 void vertex() {
     vec3 inst_world = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
     float cam_dist = length(inst_world - CAMERA_POSITION_WORLD);
     if (cam_dist > u_fade_start) {
         float fade_scale = 1.0 - smoothstep(u_fade_start, u_fade_end, cam_dist);
@@ -6361,6 +6393,12 @@ void fragment() {
         BACKLIGHT = u_backlight;
     }
 }
+
+void light() {
+    eval_rockies_pbr_light(
+        NORMAL, VIEW, LIGHT, LIGHT_COLOR, ATTENUATION, LIGHT_IS_DIRECTIONAL, v_world_pos,
+        ROUGHNESS, SPECULAR_AMOUNT, BACKLIGHT, DIFFUSE_LIGHT, SPECULAR_LIGHT);
+}
 ",
         };
         return s_opaqueFoliageFadeShader;
@@ -6376,6 +6414,8 @@ void fragment() {
             Code = @"
 shader_type spatial;
 render_mode cull_disabled, depth_draw_opaque, diffuse_burley, specular_schlick_ggx;
+
+#include ""res://Shaders/rockies_lighting.gdshaderinc""
 
 uniform sampler2D u_albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
@@ -6410,6 +6450,7 @@ uniform float u_prop_snow_cover = 0.0;
 uniform float u_prop_snow_melt = 0.5;
 
 varying float v_cam_dist;
+varying vec3 v_world_pos;
 
 float bayer4x4(ivec2 pos) {
     int x = pos.x & 3;
@@ -6435,6 +6476,7 @@ float bayer4x4(ivec2 pos) {
 
 void vertex() {
     vec3 inst_world = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
     v_cam_dist = length(inst_world - CAMERA_POSITION_WORLD);
     if (v_cam_dist > u_fade_end + 0.5) {
         VERTEX = vec3(0.0);
@@ -6499,6 +6541,12 @@ void fragment() {
     if (u_has_backlight > 0.5) {
         BACKLIGHT = u_backlight;
     }
+}
+
+void light() {
+    eval_rockies_pbr_light(
+        NORMAL, VIEW, LIGHT, LIGHT_COLOR, ATTENUATION, LIGHT_IS_DIRECTIONAL, v_world_pos,
+        ROUGHNESS, SPECULAR_AMOUNT, BACKLIGHT, DIFFUSE_LIGHT, SPECULAR_LIGHT);
 }
 ",
         };
@@ -6776,13 +6824,24 @@ void fragment() {
     // Live dev-bridge asset, shader & texture hot-swap helpers
     // -------------------------------------------------------------------------
 
+    private Shader _skyCloudShader;
+    private Shader _cloudShadowShader;
+
+    public void RegisterSkyCloudShaders(Shader skyShader, Shader shadowShader)
+    {
+        _skyCloudShader = skyShader;
+        _cloudShadowShader = shadowShader;
+    }
+
     public Shader GetShaderByName(string name)
     {
         return (name ?? "").Trim().ToLowerInvariant() switch
         {
+            "sky" or "clouds" => _skyCloudShader,
+            "cloud_shadow" => _cloudShadowShader,
             "terrain" => TerrainMaterial?.Shader!,
             "snow_deform" => SnowDeformMaterial?.Shader!,
-            "snow_chunks" => SnowChunksMaterial?.Shader!,
+            "snow_clods" => SnowClodsMaterial?.Shader!,
             "water" or "water_seep" => WaterSeepMaterial?.Shader!,
             "hydrology_water" or "lake" or "hydrology_stream" or "stream" => HydrologyWaterMaterial?.Shader!,
             "wet_river_rock" => WetRiverRockMaterial?.Shader!,
@@ -6803,7 +6862,7 @@ void fragment() {
         {
             "terrain" => TerrainMaterial,
             "snow_deform" => SnowDeformMaterial,
-            "snow_chunks" => SnowChunksMaterial,
+            "snow_clods" => SnowClodsMaterial,
             "water" or "water_seep" => WaterSeepMaterial,
             "hydrology_water" or "lake" or "hydrology_stream" or "stream" => HydrologyWaterMaterial,
             "wet_river_rock" => WetRiverRockMaterial,
@@ -6977,9 +7036,9 @@ void fragment() {
             SnowDeformMaterial.SetShaderParameter(param, value);
             return 1;
         }
-        if (key == "snow_chunks" && SnowChunksMaterial != null)
+        if (key == "snow_clods" && SnowClodsMaterial != null)
         {
-            SnowChunksMaterial.SetShaderParameter(param, value);
+            SnowClodsMaterial.SetShaderParameter(param, value);
             return 1;
         }
         if (key is "water" or "water_seep")

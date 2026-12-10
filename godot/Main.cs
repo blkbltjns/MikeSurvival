@@ -59,7 +59,7 @@ public partial class Main : Node3D
     private bool _hasLastLightningPollTime;
     private WorldTimeSeconds _lastLightningPollTime;
     private readonly List<EcoLightningStrikeEvent> _liveLightningEvents = new List<EcoLightningStrikeEvent>(4);
-    private readonly List<(ChunkCoord Coord, double DelaySec)> _pendingLightningCellRefreshes = new List<(ChunkCoord, double)>(4);
+    private readonly List<(CellCoord Coord, double DelaySec)> _pendingLightningCellRefreshes = new List<(CellCoord, double)>(4);
     private ulong _bridgeLightningCounter;
     private Survivor3D _survivor = null!;
     private Node3D _cameraYawRig = null!;
@@ -68,11 +68,12 @@ public partial class Main : Node3D
     private DirectionalLight3D _sunLight = null!;
     private WorldEnvironment _worldEnv = null!;
     private Sky _sky = null!;
-    private ProceduralSkyMaterial _proceduralSkyMat = null!;
+    private RockiesSkyClouds3D _skyClouds = null!;
+    private readonly Vector4[] _activeCloudFlashes = new Vector4[4];
     private Precipitation3D _precipitation3D = null!;
     private SnowTracks3D _snowTracks3D = null!;
     private SnowDeformMesh3D _snowDeformMesh3D = null!;
-    private SnowChunks3D _snowChunks3D = null!;
+    private SnowClods3D _snowClods3D = null!;
     private SnowDeformMesh3D.SampleBaseSnowSurface _sampleSnowDeformSurfaceDelegate;
     private WalkHud _hud = new WalkHud();
     private WatershedGenOverlay _watershedOverlay = new WatershedGenOverlay();
@@ -127,7 +128,7 @@ public partial class Main : Node3D
         public double XMeters;
         public double ZMeters;
         public double ElevationMeters;
-        public string ChunkText = "";
+        public string CellText = "";
         public string SurfaceName = "";
         public double GradePct;
         public float YawDeg;
@@ -137,8 +138,8 @@ public partial class Main : Node3D
         public string WeatherDesc = "";
     }
 
-    private readonly List<ChunkCoord> _dirtyBedChunks = new();
-    private int _lastDirtyBedChunkCount;
+    private readonly List<CellCoord> _dirtyBedCells = new();
+    private int _lastDirtyBedCellCount;
     private Task _dynStepTask;
     private double _lastDynStepBgMs;
     private bool _quitting;
@@ -306,15 +307,15 @@ public partial class Main : Node3D
         None = 0,
         DiscoverWatershed = 1,
         BuildFarRing = 2,
-        StartChunks = 3,
-        BuildChunks = 4,
+        StartCells = 3,
+        BuildCells = 4,
         InitializeDynamicWater = 5,
         FinalizeAndEnter = 6,
     }
     private WorldLoadingStage _loadingStage = WorldLoadingStage.None;
     private double _loadingStageElapsedSec;
     private bool _loadingFarRingFromCache;
-    private bool _loadingChunksFromCache;
+    private bool _loadingCellsFromCache;
     private WeatherState _weather = WeatherState.Clear;
     private float _windPhase;
     private Dictionary<string, string> _args = new Dictionary<string, string>();
@@ -523,7 +524,7 @@ public partial class Main : Node3D
                 if (_streamer.TryCompleteStagedFarRing())
                 {
                     _watershedOverlay.SetLoadingProgress(0.28f, "Preparing terrain, forests & creeks...");
-                    _loadingStage = WorldLoadingStage.StartChunks;
+                    _loadingStage = WorldLoadingStage.StartCells;
                     _loadingStageElapsedSec = 0.0;
                 }
                 else
@@ -535,20 +536,20 @@ public partial class Main : Node3D
                 }
                 break;
 
-            case WorldLoadingStage.StartChunks:
+            case WorldLoadingStage.StartCells:
             {
-                _streamer.Stage3StartChunks(_world, LookForward3D(), _timeScale,
-                    out int totalChunks, out _loadingChunksFromCache);
-                string startVerb = _loadingChunksFromCache ? "Loading cached chunks" : "Building terrain, forests & creeks";
+                _streamer.Stage3StartCells(_world, LookForward3D(), _timeScale,
+                    out int totalCells, out _loadingCellsFromCache);
+                string startVerb = _loadingCellsFromCache ? "Loading cached cells" : "Building terrain, forests & creeks";
                 _watershedOverlay.SetLoadingProgress(0.28f,
-                    string.Create(CultureInfo.InvariantCulture, $"{startVerb} (0 / {totalChunks} chunks)..."));
-                _loadingStage = WorldLoadingStage.BuildChunks;
+                    string.Create(CultureInfo.InvariantCulture, $"{startVerb} (0 / {totalCells} cells)..."));
+                _loadingStage = WorldLoadingStage.BuildCells;
                 break;
             }
 
-            case WorldLoadingStage.BuildChunks:
+            case WorldLoadingStage.BuildCells:
             {
-                bool done = _streamer.Stage3StepChunks(_world, out int uploaded, out int total);
+                bool done = _streamer.Stage3StepCells(_world, out int uploaded, out int total);
                 float frac = total > 0 ? (float)uploaded / total : 1f;
                 float p = 0.28f + 0.60f * frac;
                 if (done)
@@ -558,9 +559,9 @@ public partial class Main : Node3D
                 }
                 else
                 {
-                    string stepVerb = _loadingChunksFromCache ? "Loading cached chunks" : "Building terrain, forests & creeks";
+                    string stepVerb = _loadingCellsFromCache ? "Loading cached cells" : "Building terrain, forests & creeks";
                     _watershedOverlay.SetLoadingProgress(p,
-                        string.Create(CultureInfo.InvariantCulture, $"{stepVerb} ({uploaded} / {total} chunks)..."));
+                        string.Create(CultureInfo.InvariantCulture, $"{stepVerb} ({uploaded} / {total} cells)..."));
                 }
                 break;
             }
@@ -874,11 +875,11 @@ public partial class Main : Node3D
         }
         _lightningVisuals?.UpdateBolts(simPaused ? 0.0 : delta, _streamer.OriginXMeters, _streamer.OriginZMeters);
 
-        dynamicWater.GetAndClearDirtyBedChunks(_dirtyBedChunks);
-        _lastDirtyBedChunkCount = _dirtyBedChunks.Count;
+        dynamicWater.GetAndClearDirtyBedCells(_dirtyBedCells);
+        _lastDirtyBedCellCount = _dirtyBedCells.Count;
         long tDirtyBed0 = Stopwatch.GetTimestamp();
-        if (_dirtyBedChunks.Count > 0 || _streamer.HasPendingDirtyBedChunks)
-            _streamer.RebuildDirtyBedChunks(_world, _dirtyBedChunks);
+        if (_dirtyBedCells.Count > 0 || _streamer.HasPendingDirtyBedCells)
+            _streamer.RebuildDirtyBedCells(_world, _dirtyBedCells);
         double dirtyBedMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tDirtyBed0);
 
         float movedM = (float)Math.Max(0.0, readout.OdometerMeters - _lastOdometerM);
@@ -1048,20 +1049,22 @@ public partial class Main : Node3D
 
     private void BuildEnvironment3D()
     {
-        // Use Godot's sun-locked ProceduralSkyMaterial so the visible sun disc always
-        // tracks the exact physical solar azimuth and elevation of _sunLight (RockiesWeatherModel)
-        // rather than a static HDRI skybox with a baked sun in the wrong sky direction.
-        _proceduralSkyMat = new ProceduralSkyMaterial
-        {
-            SkyCurve = 0.24f,
-            GroundCurve = 0.15f,
-            SunAngleMax = 14.0f,
-            SunCurve = 0.08f,
-            UseDebanding = true,
-        };
+        // Deterministic 3D volumetric Rockies clouds + pressure-scaled alpine Rayleigh/Mie sky + night starfield
+        // + 256x256 sun-projected ground CloudTransmittanceMap driven 1:1 by RockiesWeatherModel.
+        _skyClouds = new RockiesSkyClouds3D { Name = "RockiesSkyClouds3D" };
+        AddChild(_skyClouds);
+        string bakedDir = !WildernessAssets.DisablePlayAssets
+            ? ProjectSettings.GlobalizePath(WildernessAssets.DefaultPlayAssetsDir)
+            : null;
+        _skyClouds.Initialize(bakedDir);
+        _streamer?.Assets?.RegisterSkyCloudShaders(
+            _skyClouds.SkyMaterial?.Shader,
+            ResourceLoader.Load<Shader>("res://Shaders/cloud_shadow_map.gdshader"));
+
         _sky = new Sky
         {
-            SkyMaterial = _proceduralSkyMat,
+            SkyMaterial = _skyClouds.SkyMaterial,
+            ProcessMode = Sky.ProcessModeEnum.Incremental,
         };
 
         var env = new global::Godot.Environment
@@ -1169,10 +1172,10 @@ public partial class Main : Node3D
         _snowDeformMesh3D = new SnowDeformMesh3D { Name = "SnowDeformMesh3D" };
         AddChild(_snowDeformMesh3D);
         _streamer?.Assets?.RegisterSnowDeformMaterial(_snowDeformMesh3D.Material);
-        _snowChunks3D = new SnowChunks3D { Name = "SnowChunks3D" };
-        AddChild(_snowChunks3D);
-        _streamer?.Assets?.RegisterSnowChunksMaterial(_snowChunks3D.Material);
-        _snowDeformMesh3D.BindChunkShadowTexture(_snowChunks3D.ChunkShadowTexture);
+        _snowClods3D = new SnowClods3D { Name = "SnowClods3D" };
+        AddChild(_snowClods3D);
+        _streamer?.Assets?.RegisterSnowClodsMaterial(_snowClods3D.Material);
+        _snowDeformMesh3D.BindClodShadowTexture(_snowClods3D.ClodShadowTexture);
 
         WeatherKind kind = WeatherKind.Clear;
         bool explicitThunderstorm = false;
@@ -1190,7 +1193,9 @@ public partial class Main : Node3D
             };
             _world.Weather.Override = lower switch
             {
-                "wind" or "chinook" => RockiesWeatherOverride.WindyRidge,
+                "auto" => RockiesWeatherOverride.Auto,
+                "wind" => RockiesWeatherOverride.WindyRidge,
+                "chinook" => RockiesWeatherOverride.ChinookWindstorm,
                 "rain" or "upslope" => RockiesWeatherOverride.SpringUpslopeStorm,
                 "thunderstorm" or "tstorm" or "monsoon" or "lightning" => RockiesWeatherOverride.SummerMonsoonStorm,
                 "snow" or "snowstorm" => RockiesWeatherOverride.WinterSnowstorm,
@@ -1211,9 +1216,9 @@ public partial class Main : Node3D
         (Meter px, Meter pz) = _world.ProjectedPositionMeters;
         double wx = px.Meters().ToDisplayDouble();
         double wz = pz.Meters().ToDisplayDouble();
-        // Ground visual avatar directly on the rendered chunk triangle surface when loaded so retroactive
-        // macro-watershed carving can never sink the survivor underground while a chunk rebuilds.
-        double wy = _streamer.TrySampleChunkBareHeightMeters(wx, wz, out float renderedBareY)
+        // Ground visual avatar directly on the rendered cell triangle surface when loaded so retroactive
+        // macro-watershed carving can never sink the survivor underground while a cell rebuilds.
+        double wy = _streamer.TrySampleCellBareHeightMeters(wx, wz, out float renderedBareY)
             ? renderedBareY
             : _world.Terrain.ElevationAt(px, pz).Meters().ToDisplayDouble();
 
@@ -1269,7 +1274,7 @@ public partial class Main : Node3D
                 double sampleWorldZ = sampleTorso.Z + _streamer.OriginZMeters;
                 Meter sampleXm = Meter.Create(sampleWorldX);
                 Meter sampleZm = Meter.Create(sampleWorldZ);
-                double sampleGroundY = _streamer.TrySampleChunkBareHeightMeters(sampleWorldX, sampleWorldZ, out float sampleBareY)
+                double sampleGroundY = _streamer.TrySampleCellBareHeightMeters(sampleWorldX, sampleWorldZ, out float sampleBareY)
                     ? sampleBareY
                     : _world.Terrain.ElevationAt(sampleXm, sampleZm).Meters().ToDisplayDouble();
                 float sampleSnowM = SampleVisualSnowDepthMeters(sampleXm, sampleZm, sampleWorldX, sampleGroundY, sampleWorldZ, snowMelt, out _);
@@ -1296,7 +1301,7 @@ public partial class Main : Node3D
         double camWorldZ = camLocal.Z + _streamer.OriginZMeters;
         Meter camXm = Meter.Create(camWorldX);
         Meter camZm = Meter.Create(camWorldZ);
-        double camGroundY = _streamer.TrySampleChunkBareHeightMeters(camWorldX, camWorldZ, out float camRenderedBareY)
+        double camGroundY = _streamer.TrySampleCellBareHeightMeters(camWorldX, camWorldZ, out float camRenderedBareY)
             ? camRenderedBareY
             : _world.Terrain.ElevationAt(camXm, camZm).Meters().ToDisplayDouble();
         float camSnowM = SampleVisualSnowDepthMeters(camXm, camZm, camWorldX, camGroundY, camWorldZ, snowMelt, out _);
@@ -1314,7 +1319,7 @@ public partial class Main : Node3D
     private Func<double, double, Vector2> _samplePrecipSurfaceDelegate;
     private Action<double, double, double, List<Precipitation3D.PrecipObstacle>> _collectPrecipObstaclesDelegate;
 
-    // Collects tree trunks, boulders, overhangs, and deadfall logs from the 3x3 chunks around the precipitation volume
+    // Collects tree trunks, boulders, overhangs, and deadfall logs from the 3x3 cells around the precipitation volume
     // so Precipitation3D can splat a 128x128 (0.5 m/texel) solid-blocking & aerodynamic wake/deflection field.
     private void CollectPrecipObstaclesFast(
         double centerX,
@@ -1323,17 +1328,17 @@ public partial class Main : Node3D
         List<Precipitation3D.PrecipObstacle> dest)
     {
         double bound = halfSpanMeters + 14.0;
-        double chunkSize = WorldChunkStore.ChunkSizeMeters.Meters().ToDisplayDouble();
-        int minCx = (int)Math.Floor((centerX - bound) / chunkSize);
-        int maxCx = (int)Math.Floor((centerX + bound) / chunkSize);
-        int minCz = (int)Math.Floor((centerZ - bound) / chunkSize);
-        int maxCz = (int)Math.Floor((centerZ + bound) / chunkSize);
+        double cellSize = WorldCellStore.CellSizeMeters.Meters().ToDisplayDouble();
+        int minCx = (int)Math.Floor((centerX - bound) / cellSize);
+        int maxCx = (int)Math.Floor((centerX + bound) / cellSize);
+        int minCz = (int)Math.Floor((centerZ - bound) / cellSize);
+        int maxCz = (int)Math.Floor((centerZ + bound) / cellSize);
 
         for (int cz = minCz; cz <= maxCz; cz++)
         {
             for (int cx = minCx; cx <= maxCx; cx++)
             {
-                if (!_world.Chunks.TryGet(new ChunkCoord(cx, cz), out ChunkState state) || state == null)
+                if (!_world.Cells.TryGet(new CellCoord(cx, cz), out CellState state) || state == null)
                     continue;
 
                 List<WorldFeature> features = state.Features;
@@ -1364,7 +1369,7 @@ public partial class Main : Node3D
                         obsZ = fz - shiftDist * Math.Cos(yaw);
                     }
 
-                    float baseY = _streamer.TrySampleChunkBareHeightMeters(obsX, obsZ, out float bareY)
+                    float baseY = _streamer.TrySampleCellBareHeightMeters(obsX, obsZ, out float bareY)
                         ? bareY
                         : (float)_world.Terrain.ElevationAt(Meter.Create(obsX), Meter.Create(obsZ)).Meters().ToDisplayDouble();
 
@@ -1373,7 +1378,7 @@ public partial class Main : Node3D
                         case FeatureKind.ConiferTree:
                         {
                             float trunkR = Math.Clamp(
-                                (float)WorldChunkStore.EstimateTreeTrunkClearanceRadiusMeters(f.HeightMeters).Meters().ToDisplayDouble() * 0.70f,
+                                (float)WorldCellStore.EstimateTreeTrunkClearanceRadiusMeters(f.HeightMeters).Meters().ToDisplayDouble() * 0.70f,
                                 0.16f, 0.52f);
                             float deadness = Math.Clamp((float)f.DeadnessFrac.ToDisplayDouble(), 0.0f, 1.0f);
                             float liveFrac = 1.0f - deadness;
@@ -1393,7 +1398,7 @@ public partial class Main : Node3D
                         case FeatureKind.DeciduousTree:
                         {
                             float trunkR = Math.Clamp(
-                                (float)WorldChunkStore.EstimateTreeTrunkClearanceRadiusMeters(f.HeightMeters).Meters().ToDisplayDouble() * 0.65f,
+                                (float)WorldCellStore.EstimateTreeTrunkClearanceRadiusMeters(f.HeightMeters).Meters().ToDisplayDouble() * 0.65f,
                                 0.14f, 0.48f);
                             float deadness = Math.Clamp((float)f.DeadnessFrac.ToDisplayDouble(), 0.0f, 1.0f);
                             // Bare winter aspen branches intercept only ~8-12% of overhead snowfall.
@@ -1415,7 +1420,7 @@ public partial class Main : Node3D
                                 break;
                             float rockR = f.IsExhumedLagBoulder && f.RadiusMeters.Meters().ToDisplayDouble() > 0.01
                                 ? (float)f.RadiusMeters.Meters().ToDisplayDouble()
-                                : (float)WorldChunkStore.EstimateRockLandmarkRadiusMeters(
+                                : (float)WorldCellStore.EstimateRockLandmarkRadiusMeters(
                                     FeatureKind.Boulder, f.HeightMeters, f.ScaleFrac).Meters().ToDisplayDouble();
                             float solidR = MathF.Max(0.35f, rockR * 0.82f) + 0.10f;
                             float solidH = MathF.Max(0.35f, h * 0.85f);
@@ -1431,7 +1436,7 @@ public partial class Main : Node3D
                         }
                         case FeatureKind.RockOverhang:
                         {
-                            float rockR = (float)WorldChunkStore.EstimateRockLandmarkRadiusMeters(
+                            float rockR = (float)WorldCellStore.EstimateRockLandmarkRadiusMeters(
                                 FeatureKind.RockOverhang, f.HeightMeters, f.ScaleFrac).Meters().ToDisplayDouble();
                             float solidR = MathF.Max(1.1f, rockR * 0.78f) + 0.12f;
                             float solidH = MathF.Max(2.0f, h) * 0.92f;
@@ -1465,7 +1470,7 @@ public partial class Main : Node3D
         }
     }
 
-    // X = solid surface Y (open water surface over water), Y = local snow depth in meters; X = -10000 when no chunk is loaded.
+    // X = solid surface Y (open water surface over water), Y = local snow depth in meters; X = -10000 when no cell is loaded.
     private Vector2 SamplePrecipitationSurfaceFast(double wx, double wz)
     {
         if (!TrySampleSnowDepthFast(wx, wz, out float bareY, out float snowM, out float distToWaterM))
@@ -1490,7 +1495,7 @@ public partial class Main : Node3D
 
     private float SampleSnowCanopyShadeFast(double wx, double wz)
     {
-        if (_streamer != null && _streamer.TrySampleChunkSnowAndSurface(
+        if (_streamer != null && _streamer.TrySampleCellSnowAndSurface(
                 wx, wz,
                 out _, out _, out _, out _, out _, out _,
                 out float canopyShade))
@@ -1512,7 +1517,7 @@ public partial class Main : Node3D
         snowDepthMeters = 0.0f;
         canopyShade = 0.0f;
         slopeMask = 0.0f;
-        if (!_streamer.TrySampleChunkSnowAndSurface(
+        if (!_streamer.TrySampleCellSnowAndSurface(
                 wx, wz,
                 out float bareY,
                 out Vector3 bareNorm,
@@ -1520,12 +1525,12 @@ public partial class Main : Node3D
                 out float treeWellDeficit,
                 out float dripBermGain,
                 out float emergentDriftMult,
-                out float chunkCanopyShade))
+                out float cellCanopyShade))
         {
             return;
         }
 
-        canopyShade = Math.Clamp(chunkCanopyShade, 0.0f, 1.0f);
+        canopyShade = Math.Clamp(cellCanopyShade, 0.0f, 1.0f);
         float cliffOk = GodotMath.SmoothStep01(0.52f, 0.78f, bareNorm.Y);
         if (distToWaterM <= 0.05f)
         {
@@ -1542,7 +1547,7 @@ public partial class Main : Node3D
                 treeWellDeficit,
                 dripBermGain,
                 emergentDriftMult,
-                chunkCanopyShade,
+                cellCanopyShade,
                 _cachedSnowMeltForParticles);
         }
         surfaceYMeters = bareY + snowDepthMeters;
@@ -1552,7 +1557,7 @@ public partial class Main : Node3D
     private bool TrySampleSnowDepthFast(double wx, double wz, out float bareY, out float snowM, out float distToWaterM)
     {
         snowM = 0.0f;
-        if (!_streamer.TrySampleChunkSnowAndSurface(
+        if (!_streamer.TrySampleCellSnowAndSurface(
                 wx, wz,
                 out bareY,
                 out Vector3 bareNorm,
@@ -1593,7 +1598,7 @@ public partial class Main : Node3D
     private float SnowCoverFromModelSwe()
     {
         (Meter px, Meter pz) = _world.ProjectedPositionMeters;
-        if (!_streamer.TrySampleChunkBareHeightMeters(
+        if (!_streamer.TrySampleCellBareHeightMeters(
                 px.Meters().ToDisplayDouble(), pz.Meters().ToDisplayDouble(), out float bareY))
             return 0.0f;
         float elevAslM = BareYToApproxAslMeters(bareY);
@@ -1618,7 +1623,7 @@ public partial class Main : Node3D
         float canopyShade;
         Vector3 bareNorm;
 
-        if (_streamer.TrySampleChunkSnowAndSurface(
+        if (_streamer.TrySampleCellSnowAndSurface(
                 wx, wz,
                 out _,
                 out bareNorm,
@@ -1702,33 +1707,33 @@ public partial class Main : Node3D
             treeWellDeficit = 0.0f;
             dripBermGain = 0.0f;
 
-            double chunkSizeM = WorldChunkStore.ChunkSizeMeters.Meters().ToDisplayDouble();
-            ChunkCoord centerCoord = ChunkCoord.FromWorld(xm, zm);
+            double cellSizeM = WorldCellStore.CellSizeMeters.Meters().ToDisplayDouble();
+            CellCoord centerCoord = CellCoord.FromWorld(xm, zm);
             const float maxSearchRadiusM = 16.0f;
             const float maxSearchRadiusSq = maxSearchRadiusM * maxSearchRadiusM;
-            var nearbyChunks = new List<ChunkState>(4);
+            var nearbyCells = new List<CellState>(4);
             for (int cdz = -1; cdz <= 1; cdz++)
             {
                 for (int cdx = -1; cdx <= 1; cdx++)
                 {
-                    var cc = new ChunkCoord(centerCoord.ChunkX + cdx, centerCoord.ChunkZ + cdz);
-                    double cMinX = cc.ChunkX * chunkSizeM;
-                    double cMinZ = cc.ChunkZ * chunkSizeM;
-                    double nearX = Math.Clamp(wx, cMinX, cMinX + chunkSizeM);
-                    double nearZ = Math.Clamp(wz, cMinZ, cMinZ + chunkSizeM);
+                    var cc = new CellCoord(centerCoord.CellX + cdx, centerCoord.CellZ + cdz);
+                    double cMinX = cc.CellX * cellSizeM;
+                    double cMinZ = cc.CellZ * cellSizeM;
+                    double nearX = Math.Clamp(wx, cMinX, cMinX + cellSizeM);
+                    double nearZ = Math.Clamp(wz, cMinZ, cMinZ + cellSizeM);
                     double bdx = wx - nearX;
                     double bdz = wz - nearZ;
                     if (bdx * bdx + bdz * bdz > maxSearchRadiusSq)
                         continue;
-                    if (_world.Chunks.TryGet(cc, out ChunkState chunkState))
-                        nearbyChunks.Add(chunkState);
+                    if (_world.Cells.TryGet(cc, out CellState cellState))
+                        nearbyCells.Add(cellState);
                 }
             }
 
             // Pass 1: accumulate canopy shade & conifer interception tree-well parameters before obstacle evaluation.
-            for (int ci = 0; ci < nearbyChunks.Count; ci++)
+            for (int ci = 0; ci < nearbyCells.Count; ci++)
             {
-                foreach (WorldFeature f in nearbyChunks[ci].Features)
+                foreach (WorldFeature f in nearbyCells[ci].Features)
                 {
                     if (f.Kind is not (FeatureKind.ConiferTree or FeatureKind.DeciduousTree))
                         continue;
@@ -1747,10 +1752,10 @@ public partial class Main : Node3D
                     float treeReach = MathF.Max(4.6f, MathF.Min(8.0f, h * 0.35f * MathF.Max(0.8f, s)));
                     if (distSq >= treeReach * treeReach)
                         continue;
-                    if (WorldChunkStore.IsWaterOrCarvedBedForWoody(_world.Terrain, f.XMeters, f.ZMeters))
+                    if (WorldCellStore.IsWaterOrCarvedBedForWoody(_world.Terrain, f.XMeters, f.ZMeters))
                         continue;
                     if (f.Kind == FeatureKind.DeciduousTree
-                        && !WorldChunkStore.IsAspenSiteClearOfRockslide(_world.Terrain, f.XMeters, f.ZMeters))
+                        && !WorldCellStore.IsAspenSiteClearOfRockslide(_world.Terrain, f.XMeters, f.ZMeters))
                         continue;
 
                     float dist = MathF.Sqrt(distSq);
@@ -1781,14 +1786,14 @@ public partial class Main : Node3D
             float obsScourMult = 1.0f;
             float obsLeeMax = 0.0f;
             float obsLeeSum = 0.0f;
-            for (int ci = 0; ci < nearbyChunks.Count; ci++)
+            for (int ci = 0; ci < nearbyCells.Count; ci++)
             {
-                foreach (WorldFeature f in nearbyChunks[ci].Features)
+                foreach (WorldFeature f in nearbyCells[ci].Features)
                 {
                     if (f.Kind is not (FeatureKind.Boulder or FeatureKind.RockOverhang or FeatureKind.DeadfallLog or FeatureKind.BrushPatch))
                         continue;
                     if (f.Kind == FeatureKind.BrushPatch
-                        && WorldChunkStore.IsWaterOrCarvedBedForWoody(_world.Terrain, f.XMeters, f.ZMeters))
+                        && WorldCellStore.IsWaterOrCarvedBedForWoody(_world.Terrain, f.XMeters, f.ZMeters))
                         continue;
 
                     float fx = (float)f.XMeters.Meters().ToDisplayDouble();
@@ -1900,30 +1905,11 @@ public partial class Main : Node3D
         // Direct solar beam transmittance through cloud optical depth + falling precipitation (Kasten & Czeplak 1980; Warren 1982).
         float directBeamFrac = (1.0f - MathF.Pow(Math.Clamp(overcast, 0.0f, 1.0f), 1.8f))
             * MathF.Exp(-MathF.Max(0.0f, precipRate) * 0.35f);
-
-        float sunElev = _world.Weather.SunDirY;
-        float dayBlend = Mathf.Clamp((sunElev + 0.12f) / 0.20f, 0f, 1f);
-        dayBlend = dayBlend * dayBlend * (3f - 2f * dayBlend);
-        Vector3 dayDir = new Vector3(
-            _world.Weather.SunDirX,
-            MathF.Max(_world.Weather.SunDirY, 0.16f),
-            _world.Weather.SunDirZ).Normalized();
-        Vector3 nightDir = new Vector3(
-            -_world.Weather.SunDirX * 0.45f,
-            0.42f,
-            -_world.Weather.SunDirZ * 0.45f).Normalized();
-        Vector3 toLight = nightDir.Lerp(dayDir, dayBlend).Normalized();
-        if (MathF.Abs(toLight.Y) > 0.99f)
-            toLight = new Vector3(0.14f, 0.99f, 0.0f).Normalized();
-        _sunLight.Basis = Basis.LookingAt(-toLight, Vector3.Up);
-        Color moonlight = look.Light.Lerp(new Color(0.58f, 0.70f, 0.92f), 0.45f);
-        _sunLight.LightColor = moonlight.Lerp(look.Light, dayBlend);
-        float dayEnergy = sunElev > -0.05f
-            ? Mathf.Lerp(0.45f, 1.72f, Mathf.Clamp((sunElev + 0.05f) / 0.65f, 0f, 1f))
-            : 0.24f;
-        _sunLight.LightEnergy = sunElev > -0.05f
-            ? dayEnergy * Mathf.Lerp(0.10f, 1.0f, directBeamFrac)
-            : dayEnergy * (1.0f - overcast * 0.55f);
+        // Broken cumulus (overcast <= 0.65) keeps 100% blazing Colorado sunlight in clear gaps while per-pixel
+        // u_cloud_shadow_tex casts drifting cloud shadows — dim global sun ONLY under solid overcast or storm!
+        float solidOvercastDim = GodotMath.SmoothStep01(0.65f, 0.96f, overcast);
+        float precipDim = 1.0f - MathF.Exp(-MathF.Max(0.0f, precipRate) * 0.35f);
+        float globalSunBeamFrac = (1.0f - solidOvercastDim * 0.88f) * (1.0f - precipDim * 0.85f);
 
         float flashBoost = _lightningVisuals != null ? _lightningVisuals.CurrentFlashBoost : 0.0f;
         bool isThunderstorm = _world.Weather.Override == RockiesWeatherOverride.SummerMonsoonStorm
@@ -1933,9 +1919,44 @@ public partial class Main : Node3D
                 _world.Weather.Override == RockiesWeatherOverride.SummerMonsoonStorm ? 0.90f : 0.0f,
                 GodotMath.SmoothStep01(0.30f, 0.85f, overcast))
             : 0.0f;
+
+        LunarState lunar = _world.Weather.CurrentLunarState;
+        Vector3 trueSunDir = new Vector3(_world.Weather.SunDirX, _world.Weather.SunDirY, _world.Weather.SunDirZ);
+        trueSunDir = trueSunDir.LengthSquared() > 1e-6f ? trueSunDir.Normalized() : Vector3.Up;
+        Vector3 moonDir = new Vector3(
+            (float)lunar.MoonDirXFrac.ToDisplayDouble(),
+            (float)lunar.MoonDirYFrac.ToDisplayDouble(),
+            (float)lunar.MoonDirZFrac.ToDisplayDouble());
+        moonDir = moonDir.LengthSquared() > 1e-6f ? moonDir.Normalized() : Vector3.Down;
+        float moonFlux = (float)Math.Clamp(lunar.RelativeMoonlightFluxFrac.ToDisplayDouble(), 0.0, 1.0);
+        float moonVisElev = GodotMath.SmoothStep01(0.02f, 0.16f, moonDir.Y);
+        float nightCloudTrans = 1.0f - overcast * 0.85f;
+        float effMoonLight = moonFlux * moonVisElev * nightCloudTrans * (1.0f - stormDarkT * 0.80f);
+
+        float sunElev = _world.Weather.SunDirY;
+        float dayBlend = Mathf.Clamp((sunElev + 0.10f) / 0.18f, 0f, 1f);
+        dayBlend = dayBlend * dayBlend * (3f - 2f * dayBlend);
+        Vector3 dayDir = new Vector3(
+            _world.Weather.SunDirX,
+            MathF.Max(_world.Weather.SunDirY, 0.12f),
+            _world.Weather.SunDirZ).Normalized();
+        Vector3 nightDir = moonDir.Y > 0.02f
+            ? new Vector3(moonDir.X, MathF.Max(moonDir.Y, 0.14f), moonDir.Z).Normalized()
+            : new Vector3(0.14f, 0.99f, 0.0f).Normalized();
+        Vector3 toLight = nightDir.Lerp(dayDir, dayBlend).Normalized();
+        if (MathF.Abs(toLight.Y) > 0.99f)
+            toLight = new Vector3(0.14f, 0.99f, 0.0f).Normalized();
+        _sunLight.Basis = Basis.LookingAt(-toLight, Vector3.Up);
+        Color moonlight = new Color(0.66f, 0.76f, 0.96f);
+        _sunLight.LightColor = moonlight.Lerp(look.Light, dayBlend);
+
+        float dayEnergy = Mathf.Lerp(0.55f, 1.72f, Mathf.Clamp((sunElev + 0.04f) / 0.64f, 0f, 1f));
+        float daySunEnergy = dayEnergy * globalSunBeamFrac;
         // Towering cumulonimbus thunderheads block ~85-90% of direct sunlight (no crisp sunny shadows in a storm!).
         if (stormDarkT > 0.001f)
-            _sunLight.LightEnergy *= (1.0f - stormDarkT * 0.82f);
+            daySunEnergy *= (1.0f - stormDarkT * 0.82f);
+        float nightMoonEnergy = 0.38f * effMoonLight;
+        _sunLight.LightEnergy = Mathf.Lerp(nightMoonEnergy, daySunEnergy, dayBlend);
 
         Color flashSkyTint = new Color(0.54f, 0.68f, 0.92f);
         if (flashBoost > 0.005f)
@@ -1945,18 +1966,19 @@ public partial class Main : Node3D
             _sunLight.LightEnergy += flashBoost * (isThunderstorm ? 0.36f : 0.72f);
         }
 
-        // Soften cast shadows smoothly into diffused storm flat-light under thick cumulonimbus / overcast.
-        float baseShadowOpacity = sunElev > -0.05f
-            ? Mathf.Lerp(0.05f, 1.0f, GodotMath.SmoothStep01(0.06f, 0.55f, directBeamFrac)) * (1.0f - stormDarkT * 0.75f)
-            : 0.35f;
+        // Soften cast shadows smoothly into diffused storm flat-light under thick cumulonimbus / overcast,
+        // and cast crisp silver moonlight shadows on clear bright-moon nights (0 on new moon / moon below horizon).
+        float dayShadowOpacity = Mathf.Lerp(0.08f, 1.0f, GodotMath.SmoothStep01(0.08f, 0.55f, globalSunBeamFrac)) * (1.0f - stormDarkT * 0.75f);
+        float nightShadowOpacity = Mathf.Lerp(0.0f, 0.72f, effMoonLight);
+        float baseShadowOpacity = Mathf.Lerp(nightShadowOpacity, dayShadowOpacity, dayBlend);
         _sunLight.ShadowOpacity = flashBoost > 0.005f
             ? MathF.Max(baseShadowOpacity, Mathf.Lerp(0.18f, isThunderstorm ? 0.34f : 0.75f, flashBoost))
             : baseShadowOpacity;
 
-        // Pass exact world unit vector toward the sun and direct-beam fraction for snow cavity radiosity & bounce.
+        // Pass exact world unit vector toward the active directional light and direct-beam fraction for snow radiosity & bounce.
         Vector3 sunDirWorld = _sunLight.Basis.Z.Normalized();
         float sunDirectFrac = sunElev > -0.05f
-            ? directBeamFrac * GodotMath.SmoothStep01(-0.05f, 0.08f, sunElev) * (1.0f - stormDarkT * 0.85f)
+            ? globalSunBeamFrac * GodotMath.SmoothStep01(-0.05f, 0.08f, sunElev) * (1.0f - stormDarkT * 0.85f)
             : 0.0f;
         _streamer.Assets.TerrainMaterial.SetShaderParameter("u_sun_dir", sunDirWorld);
         _streamer.Assets.TerrainMaterial.SetShaderParameter("u_sun_direct_frac", sunDirectFrac);
@@ -1964,12 +1986,13 @@ public partial class Main : Node3D
         var env = _worldEnv.Environment;
         Color clearBlueGreyHaze = new Color(0.50f, 0.64f, 0.82f);
         float stormSnowVeil = Math.Clamp((precipRate / 4.0f) * snowFrac + blowingFrac * 0.85f, 0.0f, 1.0f);
-        float dayFogScale = sunElev > -0.05f ? 0.92f : 0.24f;
+        float nightFogScale = Mathf.Lerp(0.045f, 0.18f, effMoonLight);
+        float dayFogScale = Mathf.Lerp(nightFogScale, 0.92f, dayBlend);
         Color snowyHaze = new Color(0.80f, 0.85f, 0.91f) * dayFogScale;
         // Authentic dark brooding Rockies cumulonimbus slate-indigo tones (~0.11-0.22 RGB, zero pale grey washout).
         Color stormFogCol = new Color(0.13f, 0.16f, 0.22f) * dayFogScale;
         env.FogLightColor = look.Haze
-            .Lerp(clearBlueGreyHaze, (1.0f - overcast) * 0.62f)
+            .Lerp(clearBlueGreyHaze, (1.0f - overcast) * 0.62f * dayBlend)
             .Lerp(snowyHaze, stormSnowVeil * (1.0f - stormDarkT * 0.75f) * 0.72f)
             .Lerp(stormFogCol, stormDarkT * 0.92f);
 
@@ -1981,35 +2004,55 @@ public partial class Main : Node3D
         Color thunderheadHoriz = new Color(0.14f, 0.17f, 0.23f) * dayFogScale;
         Color baseSkyTop = look.SkyTop.Lerp(fogDome, whiteoutSkyT).Lerp(thunderheadTop, stormDarkT * 0.94f);
         Color baseSkyHoriz = look.SkyHorizon.Lerp(fogDome, whiteoutSkyT).Lerp(thunderheadHoriz, stormDarkT * 0.90f);
-        _proceduralSkyMat.SkyTopColor = baseSkyTop.Lerp(flashSkyTint, flashBoost * 0.24f);
-        _proceduralSkyMat.SkyHorizonColor = baseSkyHoriz.Lerp(flashSkyTint, flashBoost * 0.16f);
-        _proceduralSkyMat.GroundHorizonColor = look.Haze.Lerp(fogDome, whiteoutSkyT).Lerp(stormFogCol, stormDarkT * 0.92f);
-        _proceduralSkyMat.GroundBottomColor = look.Haze.Darkened(0.45f).Lerp(fogDome, whiteoutSkyT * 0.85f).Lerp(thunderheadTop, stormDarkT * 0.88f);
-        float baseSkyEnergy = sunElev > -0.05f
-            ? Mathf.Lerp(0.55f, 1.15f, Mathf.Clamp((sunElev + 0.05f) / 0.65f, 0f, 1f))
-                * (1.0f - overcast * 0.25f) * (1.0f - stormDarkT * 0.54f)
-            : 0.20f;
-        _proceduralSkyMat.SkyEnergyMultiplier = baseSkyEnergy + flashBoost * 0.22f;
-        // Match lower-hemisphere energy to SkyEnergyMultiplier so FogAerialPerspective never hits a step at EYEDIR.y == 0.
-        _proceduralSkyMat.GroundEnergyMultiplier = _proceduralSkyMat.SkyEnergyMultiplier;
-        // Soften sun disc glare under heavy cloud cover / thunderstorm / night.
-        float clearSunDisc = Mathf.Clamp((sunElev + 0.02f) / 0.10f, 0f, 1f) * (1.0f - overcast * 0.88f) * (1.0f - stormDarkT);
-        _proceduralSkyMat.SunAngleMax = Mathf.Lerp(1.5f, 14.0f, clearSunDisc);
-        _proceduralSkyMat.SunCurve = Mathf.Lerp(0.22f, 0.08f, clearSunDisc);
+        Color skyTopCol = baseSkyTop.Lerp(flashSkyTint, flashBoost * 0.24f);
+        Color skyHorizCol = baseSkyHoriz.Lerp(flashSkyTint, flashBoost * 0.16f);
+        Color groundHorizCol = look.Haze.Lerp(fogDome, whiteoutSkyT).Lerp(stormFogCol, stormDarkT * 0.92f);
+        Color groundBotCol = look.Haze.Darkened(0.45f).Lerp(fogDome, whiteoutSkyT * 0.85f).Lerp(thunderheadTop, stormDarkT * 0.88f);
+        float daySkyEnergy = Mathf.Lerp(0.62f, 1.15f, Mathf.Clamp((sunElev + 0.05f) / 0.65f, 0f, 1f))
+            * (1.0f - overcast * 0.22f) * (1.0f - stormDarkT * 0.54f);
+        float nightSkyEnergy = Mathf.Lerp(0.045f, 0.16f, effMoonLight) * (1.0f - stormDarkT * 0.45f);
+        float baseSkyEnergy = Mathf.Lerp(nightSkyEnergy, daySkyEnergy, dayBlend);
+        float skyEnergyMult = baseSkyEnergy + flashBoost * 0.22f;
 
-        // [D] overcast haze extinction floor (1/m); the model's total extinction already contains the clear-air background.
-        float overcastHazeSigmaPerM = Mathf.Lerp(0.00018f, 0.0018f, overcast);
+        // Crisp Colorado high-altitude clear/partly-cloudy visibility (~50-70 km, sigma <= 0.000070/m)
+        // ramping into heavy storm haze only above 0.68 overcast or active precipitation/blowing snow.
+        float overcastHazeSigmaPerM = Mathf.Lerp(0.000055f, 0.000072f, GodotMath.SmoothStep01(0.0f, 0.65f, overcast))
+            + 0.00165f * GodotMath.SmoothStep01(0.68f, 0.96f, overcast);
         // [D] 0.45 /m (about 8.7 m Koschmieder visibility) is the whiteout floor; Godot exponential fog is 1 - exp(-d * density).
-        env.FogDensity = Math.Clamp(MathF.Max(overcastHazeSigmaPerM, sigmaExt), 0.00012f, 0.45f);
+        env.FogDensity = Math.Clamp(MathF.Max(overcastHazeSigmaPerM, sigmaExt), 0.000055f, 0.45f);
         env.FogAerialPerspective = Mathf.Lerp(0.80f, 0.98f, Math.Clamp(env.FogDensity / 0.025f, 0.0f, 1.0f));
-        Color stormAmbient = new Color(0.14f, 0.18f, 0.27f);
-        env.AmbientLightColor = new Color(0.18f, 0.26f, 0.42f)
-            .Lerp(new Color(0.44f, 0.67f, 0.98f), dayBlend)
-            .Lerp(stormAmbient, stormDarkT * 0.82f)
-            .Lerp(flashSkyTint, flashBoost * 0.24f);
-        env.AmbientLightEnergy = (sunElev > -0.05f
-            ? Mathf.Lerp(0.56f, 0.92f, overcast) * (1.0f - stormDarkT * 0.44f)
-            : 0.24f) + flashBoost * 0.16f;
+
+        if (_skyClouds != null)
+        {
+            (Meter cPx, Meter cPz) = _world.ProjectedPositionMeters;
+            double cWx = cPx.Meters().ToDisplayDouble();
+            double cWz = cPz.Meters().ToDisplayDouble();
+            float valleyDatumAsl = (float)(readout.ElevationAslMeters - readout.ElevationMeters);
+            int flashCount = _lightningVisuals != null
+                ? _lightningVisuals.FillActiveCloudFlashes(_activeCloudFlashes, valleyDatumAsl)
+                : 0;
+            _skyClouds.UpdateFromWeather(
+                _world.Weather,
+                cWx,
+                cWz,
+                readout.ElevationAslMeters,
+                _streamer.OriginXMeters,
+                _streamer.OriginZMeters,
+                trueSunDir,
+                look.Light,
+                daySunEnergy,
+                skyTopCol,
+                skyHorizCol,
+                groundHorizCol,
+                groundBotCol,
+                env.FogLightColor,
+                env.FogDensity,
+                skyEnergyMult,
+                stormDarkT,
+                flashBoost,
+                deltaSec,
+                _activeCloudFlashes.AsSpan(0, flashCount));
+        }
 
         float snowCover = _weather.Kind == WeatherKind.Snow
             ? 0.78f
@@ -2026,6 +2069,17 @@ public partial class Main : Node3D
             float springSnow = MathF.Max(0.0f, 0.68f * (1.0f - springT * 0.94f));
             snowCover = MathF.Max(snowCover, springSnow);
         }
+
+        Color stormAmbient = new Color(0.22f, 0.25f, 0.32f);
+        Color nightAmbientCol = new Color(0.10f, 0.15f, 0.28f).Lerp(new Color(0.28f, 0.38f, 0.58f), effMoonLight);
+        env.AmbientLightColor = nightAmbientCol
+            .Lerp(new Color(0.44f, 0.67f, 0.98f), dayBlend)
+            .Lerp(stormAmbient, stormDarkT * 0.72f)
+            .Lerp(flashSkyTint, flashBoost * 0.22f);
+        float dayAmbientEnergy = Mathf.Lerp(0.56f, 0.92f, overcast) * (1.0f - stormDarkT * 0.18f);
+        // Starlight-only pitch dark (0.015) on new moon / below-horizon / heavy clouds up to 0.14 crisp silver moonlight + snow bounce!
+        float nightAmbientEnergy = Mathf.Lerp(0.015f, 0.14f, effMoonLight) + snowCover * 0.045f * effMoonLight;
+        env.AmbientLightEnergy = Mathf.Lerp(nightAmbientEnergy, dayAmbientEnergy, dayBlend) + flashBoost * 0.14f;
         float snowMelt = Math.Clamp(((float)readout.AmbientTempC + 2.0f) / 8.0f, 0.08f, 1.0f);
         float snowFreshness = Math.Clamp(1.0f - snowMelt * 0.85f, 0.15f, 0.95f);
         if (precipRate > 0.05f && snowFrac > 0.35f)
@@ -2121,11 +2175,11 @@ public partial class Main : Node3D
                 _streamer.OriginZMeters,
                 _streamer.Assets.TerrainMaterial,
                 _sampleTerrainElevationDelegate);
-            if (_snowChunks3D != null)
+            if (_snowClods3D != null)
             {
-                _snowChunks3D.Visible = hasAnyLocalSnow;
-                _snowChunks3D.SetSunDirection(sunDirWorld);
-                _snowChunks3D.Update(
+                _snowClods3D.Visible = hasAnyLocalSnow;
+                _snowClods3D.SetSunDirection(sunDirWorld);
+                _snowClods3D.Update(
                     _world.SnowTracks,
                     trackPx.Meters().ToDisplayDouble(),
                     trackPz.Meters().ToDisplayDouble(),
@@ -2142,7 +2196,7 @@ public partial class Main : Node3D
                 if (hasAnyLocalSnow)
                 {
                     _snowDeformMesh3D.SetAtmosphere(sunDirWorld, sunDirectFrac, snowFreshness, snowMelt);
-                    _snowDeformMesh3D.SetChunkShadowEnabled(_snowChunks3D != null && _snowChunks3D.Tuning.Enabled);
+                    _snowDeformMesh3D.SetClodShadowEnabled(_snowClods3D != null && _snowClods3D.Tuning.Enabled);
                     _snowDeformMesh3D.Update(
                         trackPx.Meters().ToDisplayDouble(),
                         trackPz.Meters().ToDisplayDouble(),
@@ -2159,8 +2213,8 @@ public partial class Main : Node3D
         {
             if (_snowDeformMesh3D != null && _snowDeformMesh3D.Visible)
                 _snowDeformMesh3D.Visible = false;
-            if (_snowChunks3D != null && _snowChunks3D.Visible)
-                _snowChunks3D.Visible = false;
+            if (_snowClods3D != null && _snowClods3D.Visible)
+                _snowClods3D.Visible = false;
         }
     }
 
@@ -2226,7 +2280,7 @@ public partial class Main : Node3D
         if (JustPressed(Key.X))
         {
             (Meter px, Meter pz) = _world.ProjectedPositionMeters;
-            var near = _world.Chunks.FindNearestFeature(px, pz, Meter.Create(10.0));
+            var near = _world.Cells.FindNearestFeature(px, pz, Meter.Create(10.0));
             if (near is { } found)
             {
                 WorldFeature feat = found.Feature;
@@ -2771,8 +2825,8 @@ public partial class Main : Node3D
                 hour = _snowBench.SunHour,
                 fps = Engine.GetFramesPerSecond(),
                 staged_props = stagedPropCount,
-                snow_chunks_visible = _snowBench.Chunks3D.VisibleChunkCount,
-                shader_targets = new[] { "terrain", "snow_deform", "snow_chunks" },
+                snow_clods_visible = _snowBench.Clods3D.VisibleClodCount,
+                shader_targets = new[] { "terrain", "snow_deform", "snow_clods" },
             };
         }
 
@@ -2780,6 +2834,10 @@ public partial class Main : Node3D
         (Meter px, Meter pz) = _world.ProjectedPositionMeters;
         DynamicWaterField dynamicWater = _world.Terrain.DynamicWater;
         double invCount = _perfFrameCount > 0 ? 1.0 / _perfFrameCount : 0.0;
+        LunarState bridgeLunar = _world.Weather.CurrentLunarState;
+        double mx = bridgeLunar.MoonDirXFrac.ToDisplayDouble();
+        double my = bridgeLunar.MoonDirYFrac.ToDisplayDouble();
+        double mz = bridgeLunar.MoonDirZFrac.ToDisplayDouble();
         return new
         {
             ok = true,
@@ -2791,8 +2849,16 @@ public partial class Main : Node3D
             yaw_deg = Mathf.RadToDeg(_yawRad),
             pitch_deg = Mathf.RadToDeg(_pitchRad),
             hour = _world.HourOfDay.Hours().ToDisplayDouble(),
+            weather_regime = _world.Weather.CurrentRegime.ToString(),
+            cloud_cover = Math.Round(_world.Weather.CloudCoverFrac.ToDisplayDouble(), 3),
+            chinook_weight = Math.Round(_world.Weather.CurrentChinookWeightFrac.ToDisplayDouble(), 3),
+            sun_elev_deg = Math.Round(Math.Asin(Math.Clamp(_world.Weather.SunDirY, -1.0, 1.0)) * (180.0 / Math.PI), 2),
+            moon_elev_deg = Math.Round(Math.Asin(Math.Clamp(my, -1.0, 1.0)) * (180.0 / Math.PI), 2),
+            moon_yaw_deg = Math.Round(Math.Atan2(-mx, -mz) * (180.0 / Math.PI), 2),
+            moon_illum = Math.Round(bridgeLunar.IlluminationFrac.ToDisplayDouble(), 3),
+            moon_flux = Math.Round(bridgeLunar.RelativeMoonlightFluxFrac.ToDisplayDouble(), 3),
             fps = Engine.GetFramesPerSecond(),
-            loaded_chunks = _streamer.LoadedChunkCount,
+            loaded_cells = _streamer.LoadedCellCount,
             assets_load_ms = Math.Round(_streamer.Assets.LastLoadMs, 1),
             assets_baked = _streamer.Assets.LoadedFromPlayAssets,
             staged_props = stagedPropCount,
@@ -2814,13 +2880,13 @@ public partial class Main : Node3D
                 rebuilt_blocks = _dynamicWaterRenderer.RebuiltBlocksLastFrame,
                 active_particles = _turbulenceParticles.ActiveParticleCount,
                 emitter_count = _turbulenceParticles.LastEmitterCount,
-                dirty_bed_chunks = _lastDirtyBedChunkCount,
+                dirty_bed_cells = _lastDirtyBedCellCount,
                 bed_revision = dynamicWater.BedRevision,
                 surface_revision = dynamicWater.SurfaceStateRevision,
                 water_stage_revision = _world.Terrain.WaterStageRevision,
                 cell_feature_revision = _world.Terrain.CellFeatureRevision,
             },
-            shader_targets = new[] { "terrain", "snow_deform", "snow_chunks", "water", "hydrology_water", "hydrology_stream", "wet_river_rock", "ground_seam_back", "ground_seam_double", "aspen_leaf", "deciduous_shrub", "grass_seasonal", "wildflower_seasonal" },
+            shader_targets = new[] { "sky", "cloud_shadow", "terrain", "snow_deform", "snow_clods", "water", "hydrology_water", "hydrology_stream", "wet_river_rock", "ground_seam_back", "ground_seam_double", "aspen_leaf", "deciduous_shrub", "grass_seasonal", "wildflower_seasonal" },
             asset_slots = new[]
             {
                 "boulder", "outcrop", "scree", "grass", "shrub", "fast_shrub",
@@ -2882,7 +2948,7 @@ public partial class Main : Node3D
             if (remaining <= 0.0)
             {
                 _pendingLightningCellRefreshes.RemoveAt(i);
-                _streamer.RefreshLoadedChunkImmediately(_world, entry.Coord);
+                _streamer.RefreshLoadedCellImmediately(_world, entry.Coord);
             }
             else
             {
@@ -2912,7 +2978,7 @@ public partial class Main : Node3D
         for (int i = 0; i < count; i++)
             HandleLightningStrikeEvent(_liveLightningEvents[i], holdSec: 0.0f);
 
-        // Visible storm-horizon distant strikes (~520 m .. 2,200 m, outside loaded eco chunks):
+        // Visible storm-horizon distant strikes (~520 m .. 2,200 m, outside loaded eco cells):
         // Driven strictly by real Colorado Rockies mature convective CG flash density (Lopez & Holle 1986;
         // Orville & Huffines 2001: ~18-32 flashes/km^2/h) over deterministic 256 m outer storm sectors
         // without materializing distant eco cells.
@@ -2963,7 +3029,7 @@ public partial class Main : Node3D
                     double cx = (mx + 0.5) * sectorSpanM;
                     double dcx = cx - px;
                     double distSq = dcx * dcx + dcz * dcz;
-                    // Strictly outside loaded eco chunk radius (~520 m) and inside visible mountain storm horizon (2.2 km).
+                    // Strictly outside loaded eco cell radius (~520 m) and inside visible mountain storm horizon (2.2 km).
                     if (distSq < 540.0 * 540.0 || distSq > 2200.0 * 2200.0)
                         continue;
 
@@ -3040,7 +3106,7 @@ public partial class Main : Node3D
         return x ^ (x >> 31);
     }
 
-    private (double DistanceM, double ThunderDelaySec, double AcousticGainFrac, bool ChunkRefreshed)
+    private (double DistanceM, double ThunderDelaySec, double AcousticGainFrac, bool CellRefreshed)
         HandleLightningStrikeEvent(in EcoLightningStrikeEvent ev, float holdSec)
     {
         (Meter px, Meter pz) = _world.ProjectedPositionMeters;
@@ -3056,7 +3122,12 @@ public partial class Main : Node3D
             : _world.Terrain.ElevationAt(ev.WorldXMeters, ev.WorldZMeters).Meters().ToDisplayDouble();
         double strikeY = groundY + ev.StrikeHeightMeters.Meters().ToDisplayDouble();
 
-        _lightningVisuals?.SpawnBolt(ev, groundY, _streamer.OriginXMeters, _streamer.OriginZMeters, playerX, playerZ, holdSec);
+        double strikeAslM = BareYToApproxAslMeters((float)groundY);
+        double lclAslM = _world.Weather.SampleLclCloudBaseAslMeters(
+            ev.WorldXMeters, ev.WorldZMeters, Meter.Create(strikeAslM),
+            WorldTimeSeconds.Seconds(_world.Weather.SimTimeSeconds.Seconds())).Meters().ToDisplayDouble();
+        float lclAglM = (float)Math.Clamp(lclAslM - strikeAslM, 380.0, 2200.0);
+        _lightningVisuals?.SpawnBolt(ev, groundY, _streamer.OriginXMeters, _streamer.OriginZMeters, playerX, playerZ, holdSec, lclAglM);
 
         double dx = sx - playerX;
         double dy = strikeY - playerY;
@@ -3090,7 +3161,7 @@ public partial class Main : Node3D
             // Defer cell mesh rebuild by 0.22 s (matching return-stroke flash duration, or holdSec + 0.22 s on held bridge shots)
             // so the bolt visibly strikes the standing conifer trunk during the flash before shattering into stump + fallen log.
             double deferSec = Math.Max(0.22, (double)holdSec + 0.22);
-            _pendingLightningCellRefreshes.Add((new ChunkCoord(ev.SubX, ev.SubZ), deferSec));
+            _pendingLightningCellRefreshes.Add((new CellCoord(ev.SubX, ev.SubZ), deferSec));
             refreshed = true;
         }
 
@@ -3250,7 +3321,7 @@ public partial class Main : Node3D
             distance_m = distM,
             thunder_delay_s = delaySec,
             acoustic_gain = gainFrac,
-            chunk_refreshed = refreshed,
+            cell_refreshed = refreshed,
             active_bolts = _lightningVisuals != null ? _lightningVisuals.ActiveBoltCount : 0,
         };
     }
@@ -3277,7 +3348,7 @@ public partial class Main : Node3D
             _pitchRad = Mathf.Clamp(Mathf.DegToRad(pitchDeg), Mathf.DegToRad(CameraMinPitchDeg), Mathf.DegToRad(CameraMaxPitchDeg));
 
         if (rebuildAll)
-            _streamer.RebuildLoadedChunks(_world, LookForward3D(), _timeScale, radiusChunks: 0, includeFar: true);
+            _streamer.RebuildLoadedCells(_world, LookForward3D(), _timeScale, radiusCells: 0, includeFar: true);
         else
             _streamer.UpdateStreaming(_world, LookForward3D(), _timeScale, immediateBootstrap: true);
         UpdateWorldEnvironment();
@@ -3290,8 +3361,8 @@ public partial class Main : Node3D
     internal SnowTrackVisualTuning BridgeGetSnowTrackTuning()
         => _isSnowBench ? _snowBench.Tracks3D.Tuning : _snowTracks3D.Tuning;
 
-    internal SnowChunkTuning BridgeGetSnowChunkTuning()
-        => _isSnowBench ? _snowBench.Chunks3D.Tuning : _snowChunks3D.Tuning;
+    internal SnowClodTuning BridgeGetSnowClodTuning()
+        => _isSnowBench ? _snowBench.Clods3D.Tuning : _snowClods3D.Tuning;
 
     internal bool BridgeIsSnowBench => _isSnowBench;
 
@@ -3338,13 +3409,13 @@ public partial class Main : Node3D
                 _streamer.Assets.TerrainMaterial,
                 _sampleSnowDeformSurfaceDelegate ??= SampleSnowDeformBaseSurfaceFast);
         }
-        if (_snowChunks3D != null)
+        if (_snowClods3D != null)
         {
-            _snowChunks3D.ForceRebuild();
+            _snowClods3D.ForceRebuild();
             float refreshFreshness = _snowTracks3D.Tuning.SnowFreshness >= 0.0f
                 ? Math.Clamp(_snowTracks3D.Tuning.SnowFreshness, 0.0f, 1.0f)
                 : 0.85f;
-            _snowChunks3D.Update(
+            _snowClods3D.Update(
                 _world.SnowTracks,
                 trackPx.Meters().ToDisplayDouble(),
                 trackPz.Meters().ToDisplayDouble(),
@@ -3357,11 +3428,11 @@ public partial class Main : Node3D
         }
     }
 
-    internal int BridgeRebuildChunks(int radiusChunks, bool includeFar)
+    internal int BridgeRebuildCells(int radiusCells, bool includeFar)
     {
         if (_isSnowBench) return 0;
         WaitForPendingDynamicWaterStep();
-        return _streamer.RebuildLoadedChunks(_world, LookForward3D(), _timeScale, radiusChunks, includeFar);
+        return _streamer.RebuildLoadedCells(_world, LookForward3D(), _timeScale, radiusCells, includeFar);
     }
 
     internal async System.Threading.Tasks.Task<string> BridgeCaptureShotAsync(string path)
@@ -3397,7 +3468,7 @@ public partial class Main : Node3D
         WorldReadout readout = Readout();
         double readoutMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tReadout0);
         (Meter px, Meter pz) = _world.ProjectedPositionMeters;
-        ChunkCoord chunk = ChunkCoord.FromWorld(px, pz);
+        CellCoord cell = CellCoord.FromWorld(px, pz);
         DateTime now = DateTime.Now;
         var snap = new NoteSnapshot
         {
@@ -3406,7 +3477,7 @@ public partial class Main : Node3D
             XMeters = readout.PositionXMeters,
             ZMeters = readout.PositionZMeters,
             ElevationMeters = readout.ElevationMeters,
-            ChunkText = $"({chunk.ChunkX}, {chunk.ChunkZ})",
+            CellText = $"({cell.CellX}, {cell.CellZ})",
             SurfaceName = readout.SurfaceName,
             GradePct = readout.LiveGradePct,
             YawDeg = Mathf.Wrap(Mathf.RadToDeg(_yawRad), -180f, 180f),
@@ -3466,7 +3537,7 @@ public partial class Main : Node3D
             sb.AppendLine($"## {snap.TimestampHeading}");
             sb.AppendLine($"- **Screenshot:** `notes/{snap.ShotName}`");
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
-                $"- **Location:** `({snap.XMeters:0.0}, {snap.ZMeters:0.0}) m`, `{snap.ElevationMeters:0.0} m` elev, chunk `{snap.ChunkText}`, surface `{snap.SurfaceName}`, grade `{snap.GradePct:+0.0;-0.0;0.0}%`"));
+                $"- **Location:** `({snap.XMeters:0.0}, {snap.ZMeters:0.0}) m`, `{snap.ElevationMeters:0.0} m` elev, cell `{snap.CellText}`, surface `{snap.SurfaceName}`, grade `{snap.GradePct:+0.0;-0.0;0.0}%`"));
             sb.AppendLine(string.Create(CultureInfo.InvariantCulture,
                 $"- **Camera:** yaw `{snap.YawDeg:0.0} deg`, pitch `{snap.PitchDeg:0.0} deg`, Day {snap.DayNumber} `{snap.ClockTime}`, weather `{snap.WeatherDesc}`"));
             sb.AppendLine("- **Note:**");

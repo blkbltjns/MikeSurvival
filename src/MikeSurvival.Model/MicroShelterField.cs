@@ -354,20 +354,20 @@ public static class MicroShelterField
     /// </summary>
     public static void CollectWorldObstacles(
         TerrainField terrain,
-        WorldChunkStore chunks,
+        WorldCellStore cells,
         RockiesWeatherModel weather,
         Meter centerXMeters,
         Meter centerZMeters,
         Meter searchRadiusMeters,
         List<MicroObstacle> destination)
     {
-        if (chunks is null) throw new ArgumentNullException(nameof(chunks));
-        CollectObstaclesCore(terrain, chunks, weather, centerXMeters, centerZMeters, searchRadiusMeters, destination, materializeEcoCells: false);
+        if (cells is null) throw new ArgumentNullException(nameof(cells));
+        CollectObstaclesCore(terrain, cells, weather, centerXMeters, centerZMeters, searchRadiusMeters, destination, materializeEcoCells: false);
     }
 
     /// <summary>
     /// Collects micro-shelter obstacles directly from <see cref="TerrainField.GetCellFeatures"/>
-    /// (history-grown trees, shrubs, and fallen logs), optional committed fixture chunks, and snowbanks.
+    /// (history-grown trees, shrubs, and fallen logs), optional committed fixture cells, and snowbanks.
     /// </summary>
     public static void CollectCellObstacles(
         TerrainField terrain,
@@ -376,12 +376,12 @@ public static class MicroShelterField
         Meter centerZMeters,
         Meter searchRadiusMeters,
         List<MicroObstacle> destination,
-        WorldChunkStore? extraChunks = null)
-        => CollectObstaclesCore(terrain, extraChunks, weather, centerXMeters, centerZMeters, searchRadiusMeters, destination, materializeEcoCells: true);
+        WorldCellStore? extraCells = null)
+        => CollectObstaclesCore(terrain, extraCells, weather, centerXMeters, centerZMeters, searchRadiusMeters, destination, materializeEcoCells: true);
 
     private static void CollectObstaclesCore(
         TerrainField terrain,
-        WorldChunkStore? chunks,
+        WorldCellStore? cells,
         RockiesWeatherModel weather,
         Meter centerXMeters,
         Meter centerZMeters,
@@ -413,22 +413,22 @@ public static class MicroShelterField
         {
             for (int subX = minSubX; subX <= maxSubX; subX++)
             {
-                ChunkState? chunk = null;
-                bool hasChunk = chunks is not null
-                    && chunks.TryGet(new ChunkCoord(subX, subZ), out chunk)
-                    && chunk is not null;
+                CellState? cell = null;
+                bool hasCell = cells is not null
+                    && cells.TryGet(new CellCoord(subX, subZ), out cell)
+                    && cell is not null;
 
                 if (materializeEcoCells)
                 {
                     EcoCellFeaturesView eco = terrain.GetCellFeatures(subX, subZ);
                     AppendEcoCellObstacles(terrain, in eco, centerXMeters, centerZMeters, searchRadiusMeters, destination);
-                    if (hasChunk)
-                        AppendChunkFeatures(terrain, chunk!, cx, cz, radiusSq, coarseSq, skipEcoFeatures: true, destination);
+                    if (hasCell)
+                        AppendCellFeatures(terrain, cell!, cx, cz, radiusSq, coarseSq, skipEcoFeatures: true, destination);
                 }
-                else if (hasChunk)
+                else if (hasCell)
                 {
-                    chunks!.SyncEcoFeaturesIfStale(terrain, chunk!);
-                    AppendChunkFeatures(terrain, chunk!, cx, cz, radiusSq, coarseSq, skipEcoFeatures: false, destination);
+                    cells!.SyncEcoFeaturesIfStale(terrain, cell!);
+                    AppendCellFeatures(terrain, cell!, cx, cz, radiusSq, coarseSq, skipEcoFeatures: false, destination);
                 }
                 else if (terrain.HasEcohydrologyCell(subX, subZ))
                 {
@@ -441,9 +441,9 @@ public static class MicroShelterField
         AppendSnowbankMoundObstacles(terrain, weather, centerXMeters, centerZMeters, cx, cz, radius, destination);
     }
 
-    private static void AppendChunkFeatures(
+    private static void AppendCellFeatures(
         TerrainField terrain,
-        ChunkState chunk,
+        CellState cell,
         double cx,
         double cz,
         double radiusSq,
@@ -451,7 +451,7 @@ public static class MicroShelterField
         bool skipEcoFeatures,
         List<MicroObstacle> destination)
     {
-        List<WorldFeature> features = chunk.Features;
+        List<WorldFeature> features = cell.Features;
         for (int i = 0; i < features.Count; i++)
         {
             WorldFeature f = features[i];
@@ -487,7 +487,7 @@ public static class MicroShelterField
 
             Meter baseY = terrain.ElevationAt(t.XMeters, t.ZMeters);
             Meter h = Meter.Max(Meter.Create(0.25), t.HeightMeters);
-            Meter trunkR = WorldChunkStore.EstimateTreeTrunkClearanceRadiusMeters(h);
+            Meter trunkR = WorldCellStore.EstimateTreeTrunkClearanceRadiusMeters(h);
             bool isConifer = t.Guild is PlantGuild.SubalpineConifer or PlantGuild.MontanePine;
             float yawRad = (float)(t.YawByte * (TwoPi / 256.0));
 
@@ -900,7 +900,7 @@ public static class MicroShelterField
             {
                 if (!IsWithinRadiusSq(fx, fz, cx, cz, radiusSq))
                     return;
-                double trunkR = WorldChunkStore.EstimateTreeTrunkClearanceRadiusMeters(f.HeightMeters).Meters().ToDisplayDouble();
+                double trunkR = WorldCellStore.EstimateTreeTrunkClearanceRadiusMeters(f.HeightMeters).Meters().ToDisplayDouble();
                 double trunkDiam = Math.Clamp(trunkR * 1.4, 0.25, 0.95);
                 destination.Add(new MicroObstacle(
                     f.XMeters, f.ZMeters, Meter.Create(baseY),
@@ -921,7 +921,7 @@ public static class MicroShelterField
             {
                 if (!IsWithinRadiusSq(fx, fz, cx, cz, radiusSq))
                     return;
-                double trunkR = WorldChunkStore.EstimateTreeTrunkClearanceRadiusMeters(f.HeightMeters).Meters().ToDisplayDouble();
+                double trunkR = WorldCellStore.EstimateTreeTrunkClearanceRadiusMeters(f.HeightMeters).Meters().ToDisplayDouble();
                 double trunkDiam = Math.Clamp(trunkR * 1.2, 0.20, 0.70);
                 destination.Add(new MicroObstacle(
                     f.XMeters, f.ZMeters, Meter.Create(baseY),
@@ -949,7 +949,7 @@ public static class MicroShelterField
         {
             case FeatureKind.Boulder:
             {
-                Meter rockR = WorldChunkStore.EstimateRockLandmarkRadiusMeters(
+                Meter rockR = WorldCellStore.EstimateRockLandmarkRadiusMeters(
                     FeatureKind.Boulder, feature.HeightMeters, feature.ScaleFrac);
                 Meter diam = Meter.Max(Meter.Create(1.0), rockR * Fraction.Of(1.65));
                 Meter obsH = Meter.Max(Meter.Create(0.55), h * Fraction.Of(0.85));
@@ -972,7 +972,7 @@ public static class MicroShelterField
                 AngleRad yaw = AngleRad.Radians(feature.YawRadians);
                 Meter obsX = feature.XMeters - shiftDist * yaw.Sin();
                 Meter obsZ = feature.ZMeters - shiftDist * yaw.Cos();
-                Meter rockR = WorldChunkStore.EstimateRockLandmarkRadiusMeters(
+                Meter rockR = WorldCellStore.EstimateRockLandmarkRadiusMeters(
                     FeatureKind.RockOverhang, feature.HeightMeters, feature.ScaleFrac);
                 Meter obsW = Meter.Max(Meter.Create(1.8), rockR * Fraction.Of(1.3));
                 Meter obsL = Meter.Max(Meter.Create(2.4), rockR * Fraction.Of(1.8));

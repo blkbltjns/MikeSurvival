@@ -43,7 +43,7 @@ Surface water, snowpack, and subsurface soil moisture leave the watershed throug
 
 ## 4. Two-layer regolith and bedrock erosion across multi-rate timescales
 
-All fluvial incision, sediment transport, deposition, and hillslope relaxation conserve two-layer bed mass — erodible regolith/alluvium thickness $H$ (`_soilThicknessMeters`) resting on lithology-controlled bedrock elevation $R$ (`_bedrockElevMeters`), with total surface elevation $\eta = R + H$ (+ exhumed `BoulderLiftMeters` inside live `0.25 m` blocks):
+All fluvial incision, sediment transport, deposition, hillslope relaxation, and player terrain edits evolve **one single authoritative topography** (`BaseGeology + FluvialCarve + PersistedTerrainEdits`) — erodible regolith/alluvium thickness $H$ (`_soilThicknessMeters`) resting on lithology-controlled bedrock elevation $R$ (`_bedrockElevMeters`), with total surface elevation $\eta = R + H$ (+ exhumed `BoulderLiftMeters` inside live `0.25 m` blocks). Whenever dug trenches, berms, rock/log dams, uproot pits, or post-diversion scour/fill alter `PersistedTerrainEdits`, the unified stream network (`LocalFluvialErosionField` + `WatershedHydrologyHistory`) re-solves directly over the modified topography so player diversions become genuine reaches in the exact same watershed network as natural creeks:
 
 ### A. Geological epoch ($\Delta t > 1\text{ yr}$): 3-tier Fastscape + SPACE cascade
 
@@ -60,7 +60,7 @@ All fluvial incision, sediment transport, deposition, and hillslope relaxation c
 
 ### B. Hydrological catch-up ($\Delta t \le 1\text{ yr}$) and live local fluvial carving (`0.25 m` `DynamicWaterField`)
 
-During storm/snowmelt catch-up and live gameplay inside active `0.25 m` blocks (`LiveDirtCarvingEnabled`, scaled by `LiveCarvingMorfac`), the same two-layer bed $(R, H)$ evolves via event-resolved Shields/Meyer-Peter–Müller bedload transport, Exner conservation, armoring, and boulder exhumation:
+During storm/snowmelt catch-up and live gameplay inside active `0.25 m` blocks (`LiveDirtCarvingEnabled`, scaled by `LiveCarvingMorfac`), the same two-layer bed $(R, H)$ evolves via event-resolved Shields/Meyer-Peter–Müller bedload transport, Exner conservation, armoring, and boulder exhumation — writing post-diversion scour/fill directly into `PersistedTerrainEdits` (`BaseGeology + FluvialCarve + PersistedTerrainEdits`) so storm peak stages along the unified stream network drive identical floodplain/campsite submergence and ditch scour whether observed live or during off-screen catch-up (while untouched natural blocks carry zero transient awake-only 2D rain or ice drift):
 
 - **Two-layer bed and entrained sediment state:** Each cell tracks `_bedrockElevMeters` ($R$), `_soilThicknessMeters` ($H$), surface coarse-armor coverage `_armorFrac` $\in [0, 1]$, and water-borne solid sediment column `_sedimentDepthMeters` (meters of solid sediment per cell), with total bed elevation $b = R + H + \text{BoulderLiftMeters}$.
 - **Shields incipient motion and Meyer-Peter–Müller / Wong–Parker bedload transport:** Local bed shear stress $\tau_b$ (from Manning velocity, depth $h$, and turbulence enhancement $1 + 0.6\,\text{turbulence}$ `[D]`) nondimensionalizes into Shields stress $\tau^* = \tau_b / ((\rho_s - \rho)\,g\,D_{50,\text{eff}})$ with quartz/granite specific gravity $s = \rho_s / \rho = 2.65$ and critical Shields threshold $\tau^*_c = 0.0495$ (Shields 1936; Meyer-Peter & Müller 1948; Buffington & Montgomery 1997; Wong & Parker 2006):

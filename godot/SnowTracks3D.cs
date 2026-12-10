@@ -91,7 +91,7 @@ public sealed class SnowTracks3D
         public float DepthM;
         public float RimM;
         public float FluffyT;
-        public float CohesiveChunkT;
+        public float CohesiveClodT;
         public float DenseCleanT;
         public float Sharpness;
         public float Posthole;
@@ -413,7 +413,7 @@ public sealed class SnowTracks3D
             float rimM = Math.Clamp((float)stamp.WallRimHeightMeters.Meters().ToDisplayDouble(), 0.0f, 0.16f);
             float densityKgPerM3 = Math.Clamp((float)stamp.SnowDensityKgPerM3.KgPerM3().ToDisplayDouble(), 50.0f, 650.0f);
             float fluffyT = 1.0f - SmoothStep01(160.0f, 300.0f, densityKgPerM3);
-            float cohesiveChunkT = SmoothStep01(190.0f, 290.0f, densityKgPerM3) * (1.0f - SmoothStep01(380.0f, 480.0f, densityKgPerM3));
+            float cohesiveClodT = SmoothStep01(190.0f, 290.0f, densityKgPerM3) * (1.0f - SmoothStep01(380.0f, 480.0f, densityKgPerM3));
             float denseCleanT = SmoothStep01(380.0f, 480.0f, densityKgPerM3);
             double worldX = stamp.XMeters.Meters().ToDisplayDouble();
             double worldZ = stamp.ZMeters.Meters().ToDisplayDouble();
@@ -452,7 +452,7 @@ public sealed class SnowTracks3D
                 DepthM = depthM,
                 RimM = rimM,
                 FluffyT = fluffyT,
-                CohesiveChunkT = cohesiveChunkT,
+                CohesiveClodT = cohesiveClodT,
                 DenseCleanT = denseCleanT,
                 Sharpness = sharpness,
                 Posthole = Math.Clamp((float)stamp.PostholeIntensityFrac.ToDisplayDouble(), 0.0f, 1.0f),
@@ -570,7 +570,7 @@ public sealed class SnowTracks3D
 
             SnowTrackStamp stamp = _nearScratchStamps[_nearOrderIndices[i]];
             float fluffyT = meta.FluffyT;
-            float cohesiveChunkT = meta.CohesiveChunkT;
+            float cohesiveClodT = meta.CohesiveClodT;
             float denseCleanT = meta.DenseCleanT;
             double worldX = meta.WorldX;
             double worldZ = meta.WorldZ;
@@ -662,7 +662,7 @@ public sealed class SnowTracks3D
             float h2 = HashUnit(stampHashU ^ 0x85EBCA6Bu) * MathF.Tau;
             float h3 = HashUnit(stampHashU ^ 0xC2B2AE35u) * MathF.Tau;
             float collarPatchStrength = SmoothStep01(0.15f, 0.50f, posthole) * (1.0f - fluffyT * 0.92f);
-            float dragSpillStrength = SmoothStep01(0.14f, 0.45f, depthM) * (1.00f * cohesiveChunkT + 0.20f * denseCleanT) * (1.0f - SmoothStep01(0.20f, 0.40f, fluffyT));
+            float dragSpillStrength = SmoothStep01(0.14f, 0.45f, depthM) * (1.00f * cohesiveClodT + 0.20f * denseCleanT) * (1.0f - SmoothStep01(0.20f, 0.40f, fluffyT));
             float regimeWarp = Lerp(MathF.Max(0.0f, Tuning.CohesiveEdgeNoise), 0.03f, steepnessT);
             float warpScale = regimeWarp * (Tuning.WarpAmp / 0.14f) * (0.35f + 0.65f * posthole);
             float kSmoothMax = 0.045f;
@@ -768,7 +768,7 @@ public sealed class SnowTracks3D
                             {
                                 float dragEdgeRidge = SmoothStep01(0.80f, 1.08f, dragAbsNx) * (1.0f - SmoothStep01(1.08f, 1.54f, dragAbsNx));
                                 float dragSpillNoise = 0.55f + 0.30f * MathF.Sin(dragT * 7.5f + h3) + 0.15f * MathF.Cos(dragT * 12.0f - h1);
-                                float spillAmp = Lerp(0.45f, 0.65f, cohesiveChunkT);
+                                float spillAmp = Lerp(0.45f, 0.65f, cohesiveClodT);
                                 dragLipM = rimM * spillAmp * dragEdgeRidge * SmoothStep01(0.30f, 0.72f, dragSpillNoise)
                                     * dragSpillStrength * (1.0f - SmoothStep01(0.74f, 1.0f, dragT));
                             }
@@ -2672,7 +2672,7 @@ public sealed class SnowTracks3D
             float rimM = Math.Clamp((float)stamp.WallRimHeightMeters.Meters().ToDisplayDouble(), 0.0f, 0.16f);
             float densityKgPerM3 = Math.Clamp((float)stamp.SnowDensityKgPerM3.KgPerM3().ToDisplayDouble(), 50.0f, 650.0f);
             float fluffyT = 1.0f - SmoothStep01(160.0f, 300.0f, densityKgPerM3);
-            float cohesiveChunkT = SmoothStep01(190.0f, 290.0f, densityKgPerM3) * (1.0f - SmoothStep01(380.0f, 480.0f, densityKgPerM3));
+            float cohesiveClodT = SmoothStep01(190.0f, 290.0f, densityKgPerM3) * (1.0f - SmoothStep01(380.0f, 480.0f, densityKgPerM3));
             float denseCleanT = SmoothStep01(380.0f, 480.0f, densityKgPerM3);
             double worldX = stamp.XMeters.Meters().ToDisplayDouble();
             double worldZ = stamp.ZMeters.Meters().ToDisplayDouble();
@@ -2711,7 +2711,7 @@ public sealed class SnowTracks3D
                 DepthM = depthM,
                 RimM = rimM,
                 FluffyT = fluffyT,
-                CohesiveChunkT = cohesiveChunkT,
+                CohesiveClodT = cohesiveClodT,
                 DenseCleanT = denseCleanT,
                 Sharpness = sharpness,
                 Posthole = Math.Clamp((float)stamp.PostholeIntensityFrac.ToDisplayDouble(), 0.0f, 1.0f),

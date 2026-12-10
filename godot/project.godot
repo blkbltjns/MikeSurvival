@@ -33,3 +33,14 @@ environment/ssao/quality=1
 environment/ssil/half_size=true
 lights_and_shadows/directional_shadow/size=2048
 lights_and_shadows/directional_shadow/soft_shadow_filter_quality=1
+
+[shader_globals]
+
+u_cloud_shadow_tex={
+"type": "sampler2D",
+"value": ""
+}
+u_cloud_shadow_origin_span={
+"type": "vec4",
+"value": Vector4(0, 0, 0.00024414063, 0)
+}

@@ -368,7 +368,6 @@ public class ContractGateTests
             "RockiesWeatherModel.cs",
             "RockiesWindField.cs",
             "TerrainWorld.cs",
-            "WorldChunks.cs",
         };
 
         var failures = new List<string>();

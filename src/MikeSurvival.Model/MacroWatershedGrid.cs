@@ -927,7 +927,7 @@ public sealed class MacroWatershedGrid
     private int PublishNewlyContributingCarvedCells()
     {
         // Ensure all CarvedBedDeltaMeters / discharge / routing writes are visible to concurrent
-        // lock-free chunk readers before publishing IsCarved = true and HydrologyCarved state.
+        // lock-free cell readers before publishing IsCarved = true and HydrologyCarved state.
         Thread.MemoryBarrier();
         int newlyCarvedCells = 0;
         for (int i = 0; i < _newlyContributingSubs.Count; i++)

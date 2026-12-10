@@ -56,7 +56,7 @@ public readonly struct RockiesGeologySample
     }
 }
 
-/// <summary>Deterministic glacial-till or colluvial lag boulder indexed by world chunk.</summary>
+/// <summary>Deterministic glacial-till or colluvial lag boulder indexed by 64 m world cell.</summary>
 public readonly struct GeologyBuriedBoulder
 {
     public long Id { get; }
@@ -91,12 +91,12 @@ public readonly struct GeologyBuriedBoulder
 /// - Sklar &amp; Dietrich (2001, 2004) sigma_T^-2 + Whipple et al. (2000) / Molnar et al. (2007)
 ///   fracture-plucking bedrock erodibility factor
 /// - Aspect- and curvature-aware Gordon Gulch CZO regolith + Pinedale valley till thickness
-/// - Chunk-indexed deterministic buried boulder catalog queryable across arbitrary bounds
+/// - Cell-indexed deterministic buried boulder catalog queryable across arbitrary bounds
 /// </summary>
 public sealed class RockiesGeologyField
 {
     private const double LithologyCellSpanMeters = 180.0;
-    private const double BoulderChunkSpanMeters = 64.0;
+    private const double BoulderCellSpanMeters = 64.0;
     private static readonly Meter AslPassThroughThresholdMeters = Meter.Create(1500.0);
     private static readonly Meter MinLocalElevForAslMeters = Meter.Create(3.0);
     private static readonly Meter MaxLocalElevForAslMeters = Meter.Create(280.0);
@@ -320,21 +320,21 @@ public sealed class RockiesGeologyField
             return;
 
         const double maxRadiusMargin = 2.4;
-        int minCx = (int)Math.Floor((minX - maxRadiusMargin) / BoulderChunkSpanMeters);
-        int maxCx = (int)Math.Floor((maxX + maxRadiusMargin) / BoulderChunkSpanMeters);
-        int minCz = (int)Math.Floor((minZ - maxRadiusMargin) / BoulderChunkSpanMeters);
-        int maxCz = (int)Math.Floor((maxZ + maxRadiusMargin) / BoulderChunkSpanMeters);
+        int minCx = (int)Math.Floor((minX - maxRadiusMargin) / BoulderCellSpanMeters);
+        int maxCx = (int)Math.Floor((maxX + maxRadiusMargin) / BoulderCellSpanMeters);
+        int minCz = (int)Math.Floor((minZ - maxRadiusMargin) / BoulderCellSpanMeters);
+        int maxCz = (int)Math.Floor((maxZ + maxRadiusMargin) / BoulderCellSpanMeters);
 
-        var chunkBoulders = new List<GeologyBuriedBoulder>(64);
+        var cellBoulders = new List<GeologyBuriedBoulder>(64);
         for (int cz = minCz; cz <= maxCz; cz++)
         {
             for (int cx = minCx; cx <= maxCx; cx++)
             {
-                chunkBoulders.Clear();
-                GenerateChunkBoulders(cx, cz, chunkBoulders, surfaceElevationSampler);
-                for (int i = 0; i < chunkBoulders.Count; i++)
+                cellBoulders.Clear();
+                GenerateCellBoulders(cx, cz, cellBoulders, surfaceElevationSampler);
+                for (int i = 0; i < cellBoulders.Count; i++)
                 {
-                    GeologyBuriedBoulder b = chunkBoulders[i];
+                    GeologyBuriedBoulder b = cellBoulders[i];
                     double bx = b.XMeters.Meters().ToDisplayDouble();
                     double bz = b.ZMeters.Meters().ToDisplayDouble();
                     double r = b.RadiusMeters.Meters().ToDisplayDouble();
@@ -345,25 +345,25 @@ public sealed class RockiesGeologyField
         }
     }
 
-    private void GenerateChunkBoulders(
+    private void GenerateCellBoulders(
         int cx,
         int cz,
-        List<GeologyBuriedBoulder> chunkBoulders,
+        List<GeologyBuriedBoulder> cellBoulders,
         Func<Meter, Meter, Meter>? surfaceElevationSampler)
     {
-        double originX = cx * BoulderChunkSpanMeters;
-        double originZ = cz * BoulderChunkSpanMeters;
+        double originX = cx * BoulderCellSpanMeters;
+        double originZ = cz * BoulderCellSpanMeters;
 
-        ulong rngState = SeedChunkState(Seed, cx, cz);
-        long baseId = EncodeChunkBaseId(cx, cz);
+        ulong rngState = SeedCellState(Seed, cx, cz);
+        long baseId = EncodeCellBaseId(cx, cz);
 
-        // Power-law Rockies glacial-till / colluvial clast size spectrum (~48-60 per 64x64 m chunk):
+        // Power-law Rockies glacial-till / colluvial clast size spectrum (~48-60 per 64x64 m cell):
         // ~4% rare huge glacial erratics (0-2), ~16% lag boulders, ~25% medium creek stones, ~55% cobbles.
         int targetBuriedCount = 48 + (int)Math.Floor(NextRange(ref rngState, 0.0, 1.0) * 13.0);
         int attempts = 0;
         int localIndex = 0;
 
-        while (chunkBoulders.Count < targetBuriedCount && attempts < 420)
+        while (cellBoulders.Count < targetBuriedCount && attempts < 420)
         {
             attempts++;
 
@@ -377,7 +377,7 @@ public sealed class RockiesGeologyField
 
             if (tierRoll < 0.04)
             {
-                // Rare huge glacial erratics (~4%, 0-2 per chunk)
+                // Rare huge glacial erratics (~4%, 0-2 per cell)
                 minRadiusM = 1.15;
                 maxRadiusM = 2.05;
                 minHeightM = 1.00;
@@ -420,8 +420,8 @@ public sealed class RockiesGeologyField
             double uSize = NextRange(ref rngState, 0.0, 1.0);
             double radiusM = minRadiusM + (maxRadiusM - minRadiusM) * (uSize * uSize);
             double insetM = Math.Max(0.4, radiusM + 0.35);
-            double bx = NextRange(ref rngState, originX + insetM, originX + BoulderChunkSpanMeters - insetM);
-            double bz = NextRange(ref rngState, originZ + insetM, originZ + BoulderChunkSpanMeters - insetM);
+            double bx = NextRange(ref rngState, originX + insetM, originX + BoulderCellSpanMeters - insetM);
+            double bz = NextRange(ref rngState, originZ + insetM, originZ + BoulderCellSpanMeters - insetM);
 
             RockiesGeologySample ground = surfaceElevationSampler != null
                 ? SampleAtRaw(Meter.Create(bx), Meter.Create(bz), surfaceElevationSampler)
@@ -430,7 +430,7 @@ public sealed class RockiesGeologyField
             if (soilM < minSoilM)
                 continue;
 
-            if (HasLocalOverlap(chunkBoulders, bx, bz, radiusM, overlapMarginM))
+            if (HasLocalOverlap(cellBoulders, bx, bz, radiusM, overlapMarginM))
                 continue;
 
             double maxHeight = Math.Min(maxHeightCapM, soilM - 0.06);
@@ -452,7 +452,7 @@ public sealed class RockiesGeologyField
                 continue;
 
             localIndex++;
-            chunkBoulders.Add(new GeologyBuriedBoulder(
+            cellBoulders.Add(new GeologyBuriedBoulder(
                 id: baseId + localIndex,
                 xMeters: Meter.Create(bx),
                 zMeters: Meter.Create(bz),
@@ -726,7 +726,7 @@ public sealed class RockiesGeologyField
         }
     }
 
-    private static ulong SeedChunkState(int seed, int cx, int cz)
+    private static ulong SeedCellState(int seed, int cx, int cz)
     {
         unchecked
         {
@@ -737,7 +737,7 @@ public sealed class RockiesGeologyField
         }
     }
 
-    private static long EncodeChunkBaseId(int cx, int cz)
+    private static long EncodeCellBaseId(int cx, int cz)
     {
         unchecked
         {

@@ -430,8 +430,8 @@ public sealed class SnowpackPhysicsTests
             UseDynamicWeather = true,
         };
         weakWorld.Weather.Override = RockiesWeatherOverride.WinterSnowstorm;
-        var chunk = new ChunkState(new ChunkCoord(0, 0), ChunkDetailLevel.Procedural);
-        chunk.Features.Add(new WorldFeature
+        var cell = new CellState(new CellCoord(0, 0), CellDetailLevel.Procedural);
+        cell.Features.Add(new WorldFeature
         {
             Id = "test-depth-hoar-boulder",
             Kind = FeatureKind.Boulder,
@@ -440,7 +440,7 @@ public sealed class SnowpackPhysicsTests
             HeightMeters = Meter.Create(2.0),
             ScaleFrac = Fraction.One,
         });
-        weakWorld.Chunks.Commit(chunk);
+        weakWorld.Cells.Commit(cell);
         weakWorld.SyncDynamicEnvironment();
 
         Assert.True(openWorld.CurrentSnowSupport.SnowDepthMeters >= Meter.Create(0.10));
@@ -575,8 +575,8 @@ public sealed class SnowpackPhysicsTests
         world.Weather.Override = RockiesWeatherOverride.WinterSnowstorm;
 
         // Place a conductive boulder right beside the start point to induce deep >= 0.40 m depth-hoar postholing.
-        var chunk = new ChunkState(new ChunkCoord(0, 0), ChunkDetailLevel.Procedural);
-        chunk.Features.Add(new WorldFeature
+        var cell = new CellState(new CellCoord(0, 0), CellDetailLevel.Procedural);
+        cell.Features.Add(new WorldFeature
         {
             Id = "deep-posthole-boulder",
             Kind = FeatureKind.Boulder,
@@ -585,7 +585,7 @@ public sealed class SnowpackPhysicsTests
             HeightMeters = Meter.Create(2.0),
             ScaleFrac = Fraction.One,
         });
-        world.Chunks.Commit(chunk);
+        world.Cells.Commit(cell);
         world.SyncDynamicEnvironment();
 
         Assert.True(world.CurrentSnowSupport.BootSinkageMeters >= Meter.Create(0.40),

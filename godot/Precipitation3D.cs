@@ -619,7 +619,7 @@ public sealed partial class Precipitation3D : Node3D
             || (dx * dx + dz * dz) >= SurfaceRebuildMoveThresholdM * SurfaceRebuildMoveThresholdM;
         bool snowChanged = snowRevision != _lastSnowRevision;
 
-        // Snow melt/accumulation and chunk streaming-in change the texture slowly; rebuild at most every 0.35 s.
+        // Snow melt/accumulation and cell streaming-in change the texture slowly; rebuild at most every 0.35 s.
         // Bypass the cooldown on snowChanged while paused so season toggles (F4) refresh immediately.
         bool fullRebuildDue = movedEnough
             || (paused && snowChanged)
