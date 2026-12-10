@@ -17,7 +17,7 @@ namespace MikeSurvival.Godot;
 internal sealed class WorldStartupCache
 {
     private const uint CacheMagic = 0x4D535743u; // "MSWC"
-    private const int FormatVersion = 6;
+    private const int FormatVersion = 7;
     private const int MaxArrayElements = 16_000_000;
     private const int StreamBufferBytes = 65536;
 
@@ -474,11 +474,14 @@ internal sealed class WorldStartupCache
                     float visMargin = br.ReadSingle();
                     float lodBias = br.ReadSingle();
                     List<Transform3D> xforms = ReadTransformList(br);
+                    bool hasColors = br.ReadBoolean();
+                    List<Color> colors = hasColors ? ReadColorList(br) : null!;
                     chunk.FeatureBuckets.Add(new TerrainStreamer3D.PreparedBucket
                     {
                         Mesh = mesh,
                         Material = mat,
                         Transforms = xforms,
+                        Colors = colors,
                         CastShadow = castShadow,
                         VisibilityRangeEndM = visEnd,
                         VisibilityRangeEndMarginM = visMargin,
@@ -607,6 +610,10 @@ internal sealed class WorldStartupCache
                     bw.Write(b.VisibilityRangeEndMarginM);
                     bw.Write(b.LodBias);
                     WriteTransformList(bw, b.Transforms);
+                    bool hasColors = b.Colors != null && b.Transforms != null && b.Colors.Count == b.Transforms.Count;
+                    bw.Write(hasColors);
+                    if (hasColors)
+                        WriteColorList(bw, b.Colors!);
                 }
             }
         });

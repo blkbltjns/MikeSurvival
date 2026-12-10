@@ -2393,6 +2393,7 @@ public partial class Main : Node3D
             SyncEnvironmentFromRawElevation();
         else
             _world.SyncDynamicEnvironment();
+        SyncSeasonalFoliageUniforms(useRawElevation);
         double precipMmH = _world.Weather.PrecipRateMmPerHour.ToDisplayDouble();
         double rainFrac = _world.Weather.SampleRainFrac(_world.Environment.AmbientTempC).ToDisplayDouble();
         double dynWindMps = _world.Environment.WindSpeedMps.Mps().ToDisplayDouble();
@@ -2433,6 +2434,70 @@ public partial class Main : Node3D
         {
             _weather = WeatherState.Clear;
         }
+    }
+
+    private void SyncSeasonalFoliageUniforms(bool useRawElevation)
+    {
+        if (_streamer == null || _streamer.Assets == null)
+            return;
+
+        float doy = Math.Clamp(_world.Weather.DayOfYear, 1.0f, 365.0f);
+
+        // Colorado Front Range (2,700-3,200 m) deciduous phenology anchored to EcoGuildCatalog & TerrainField:
+        // - Quaking aspen: spring bud-burst DOY ~106..162, full canopy Jun-Aug, Rockies gold DOY ~240..306, drop DOY ~258..300.
+        float aspenSpringRamp = GodotMath.SmoothStep01(106.0f, 162.0f, doy);
+        float aspenAutumnDrop = 1.0f - GodotMath.SmoothStep01(258.0f, 300.0f, doy);
+        float aspenLeafFrac = Math.Clamp(aspenSpringRamp * aspenAutumnDrop, 0.0f, 1.0f);
+        float aspenSpringFrac = GodotMath.SmoothStep01(104.0f, 122.0f, doy) * (1.0f - GodotMath.SmoothStep01(148.0f, 176.0f, doy));
+        float aspenAutumnFrac = GodotMath.SmoothStep01(240.0f, 270.0f, doy) * (1.0f - GodotMath.SmoothStep01(306.0f, 322.0f, doy));
+
+        // - Riparian shrub (Salix / Alnus): earlier flush (gddMin 220) & warm golden-ochre/russet autumn drop.
+        float shrubSpringRamp = GodotMath.SmoothStep01(100.0f, 154.0f, doy);
+        float shrubAutumnDrop = 1.0f - GodotMath.SmoothStep01(260.0f, 304.0f, doy);
+        float shrubLeafFrac = Math.Clamp(shrubSpringRamp * shrubAutumnDrop, 0.0f, 1.0f);
+        float shrubSpringFrac = GodotMath.SmoothStep01(98.0f, 118.0f, doy) * (1.0f - GodotMath.SmoothStep01(142.0f, 168.0f, doy));
+        float shrubAutumnFrac = GodotMath.SmoothStep01(242.0f, 272.0f, doy) * (1.0f - GodotMath.SmoothStep01(308.0f, 324.0f, doy));
+
+        // - Meadow grass curing & alpine wildflower bloom.
+        float springGreen = GodotMath.SmoothStep01(115.0f, 165.0f, doy);
+        float autumnCure = GodotMath.SmoothStep01(215.0f, 282.0f, doy);
+        float grassCuringFrac = Math.Clamp(0.90f - 0.76f * springGreen + 0.74f * autumnCure, 0.10f, 0.95f);
+        float wildflowerBloomFrac = GodotMath.SmoothStep01(124.0f, 162.0f, doy) * (1.0f - GodotMath.SmoothStep01(246.0f, 276.0f, doy));
+
+        if (!useRawElevation && _world.Terrain.IsWatershedHistoryInitialized)
+        {
+            (Meter px, Meter pz) = _world.ProjectedPositionMeters;
+            int subX = WatershedHistoryConstants.WorldToSubCoord(px);
+            int subZ = WatershedHistoryConstants.WorldToSubCoord(pz);
+            if (_world.Terrain.HasEcohydrologyCell(subX, subZ))
+            {
+                EcoCellFeaturesView eco = _world.Terrain.GetCellFeatures(subX, subZ, materializeIfCompacted: false);
+                WorldTimeSeconds worldNow = WorldTimeSeconds.Seconds(_world.Weather.SimTimeSeconds.Seconds());
+                if (eco.LastUpdatedWorldTime > _world.Terrain.Ecohydrology.WaterYearStartWorldTime
+                    && Math.Abs((worldNow - eco.LastUpdatedWorldTime).Seconds().ToDisplayDouble()) <= 3.0 * 86400.0)
+                {
+                    float cellAspenPhen = (float)eco.GuildPhenology[PlantGuild.QuakingAspen].ToDisplayDouble();
+                    float cellShrubPhen = (float)eco.GuildPhenology[PlantGuild.RiparianShrub].ToDisplayDouble();
+                    float cellGrassCure = (float)eco.GrassCuringFrac.ToDisplayDouble();
+                    if (MathF.Abs(cellAspenPhen - aspenLeafFrac) < 0.30f)
+                        aspenLeafFrac = Math.Clamp(aspenLeafFrac * 0.55f + cellAspenPhen * 0.45f, 0.0f, 1.0f);
+                    if (MathF.Abs(cellShrubPhen - shrubLeafFrac) < 0.30f)
+                        shrubLeafFrac = Math.Clamp(shrubLeafFrac * 0.55f + cellShrubPhen * 0.45f, 0.0f, 1.0f);
+                    if (MathF.Abs(cellGrassCure - grassCuringFrac) < 0.35f)
+                        grassCuringFrac = Math.Clamp(grassCuringFrac * 0.50f + cellGrassCure * 0.50f, 0.08f, 0.96f);
+                }
+            }
+        }
+
+        _streamer.SetSeasonalFoliageState(
+            aspenLeafFrac,
+            aspenAutumnFrac,
+            aspenSpringFrac,
+            shrubLeafFrac,
+            shrubAutumnFrac,
+            shrubSpringFrac,
+            grassCuringFrac,
+            wildflowerBloomFrac);
     }
 
     private void AdvanceToHourOfDay(double targetHour)
@@ -2603,7 +2668,7 @@ public partial class Main : Node3D
                 water_stage_revision = _world.Terrain.WaterStageRevision,
                 cell_feature_revision = _world.Terrain.CellFeatureRevision,
             },
-            shader_targets = new[] { "terrain", "snow_deform", "snow_chunks", "water", "hydrology_water", "hydrology_stream", "wet_river_rock", "ground_seam_back", "ground_seam_double" },
+            shader_targets = new[] { "terrain", "snow_deform", "snow_chunks", "water", "hydrology_water", "hydrology_stream", "wet_river_rock", "ground_seam_back", "ground_seam_double", "aspen_leaf", "deciduous_shrub", "grass_seasonal", "wildflower_seasonal" },
             asset_slots = new[]
             {
                 "boulder", "outcrop", "scree", "grass", "shrub", "fast_shrub",
@@ -2618,6 +2683,19 @@ public partial class Main : Node3D
         if (_isSnowBench) return;
         if (hasHideAvatar) _survivor.Visible = !hideAvatar;
         if (hasHideHud) _hud.Visible = !hideHud;
+    }
+
+    internal void BridgeSetDayOfYear(double dayOfYear, bool hasHour, double targetHour)
+    {
+        if (_isSnowBench) return;
+        float clampedDoy = (float)Math.Clamp(dayOfYear, 1.0, 365.0);
+        float hour = hasHour ? (float)Math.Clamp(targetHour, 0.0, 23.99) : (float)_world.Weather.HourOfDay.Hours().ToDisplayDouble();
+        WaitForPendingDynamicWaterStep();
+        _world.Weather.Reset(clampedDoy, hour);
+        _world.Terrain.DynamicWater.AttachWeather(_world.Weather);
+        UpdateWorldEnvironment();
+        SyncSnowpackLutToStreamer(forceImmediate: true);
+        UpdateAtmosphere(Readout(), 0.0);
     }
 
     internal void BridgeSetHour(double targetHour)

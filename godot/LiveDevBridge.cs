@@ -389,6 +389,7 @@ public sealed class LiveDevBridge : IDisposable
         bool hasZ = TryGetDouble(root, "z", out double z);
         bool hasYaw = TryGetDouble(root, "yaw", out double yawDeg);
         bool hasPitch = TryGetDouble(root, "pitch", out double pitchDeg);
+        bool hasDoy = TryGetDouble(root, "doy", out double doy);
         bool hasHour = TryGetDouble(root, "hour", out double hour);
         bool hasHideAvatar = TryGetBool(root, "hide_avatar", out bool hideAvatar);
         bool hasHideHud = TryGetBool(root, "hide_hud", out bool hideHud);
@@ -396,7 +397,9 @@ public sealed class LiveDevBridge : IDisposable
 
         if (hasHideAvatar || hasHideHud)
             _main.BridgeSetVisibility(hasHideAvatar, hideAvatar, hasHideHud, hideHud);
-        if (hasHour)
+        if (hasDoy)
+            _main.BridgeSetDayOfYear(doy, hasHour, hour);
+        else if (hasHour)
             _main.BridgeSetHour(hour);
         _main.BridgeTeleport(hasX, x, hasZ, z, hasYaw, (float)yawDeg, hasPitch, (float)pitchDeg, rebuildAll);
 

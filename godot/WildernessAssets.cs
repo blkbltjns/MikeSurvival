@@ -83,6 +83,7 @@ public sealed class WildernessAssets
     public MeshAsset[] ScreeVariants { get; private set; } = Array.Empty<MeshAsset>();
     public MeshAsset[] FastShrubVariants { get; private set; } = Array.Empty<MeshAsset>();
     public MeshAsset[] ShrubVariants { get; private set; } = Array.Empty<MeshAsset>();
+    public MeshAsset[] RiparianShrubVariants { get; private set; } = Array.Empty<MeshAsset>();
     public MeshAsset[] WeedVariants { get; private set; } = Array.Empty<MeshAsset>();
     public MeshAsset[] NettleVariants { get; private set; } = Array.Empty<MeshAsset>();
     public MeshAsset[] UnderstoryVariants { get; private set; } = Array.Empty<MeshAsset>();
@@ -95,13 +96,22 @@ public sealed class WildernessAssets
     public void LoadAll()
     {
         s_groundSeamMaterials.Clear();
+        s_aspenLeafMaterials.Clear();
+        s_deciduousShrubMaterials.Clear();
+        s_grassSeasonalMaterials.Clear();
+        s_wildflowerSeasonalMaterials.Clear();
+        s_foliageFadeHerbMaterials.Clear();
+        s_decidImpostorMaterials.Clear();
+        s_lastPropSnowCover = float.NaN;
+        s_lastPropSnowMelt = float.NaN;
+        s_lastSeasonAspenLeaf = float.NaN;
         TerrainMaterial = BuildTerrainMaterial();
         ClearSkyHdri = LoadHdriTexture("res://assets/hdri/clear_sky.hdr");
         OvercastSkyHdri = LoadHdriTexture("res://assets/hdri/overcast_sky.hdr");
-        ConiferImpostorMesh = BuildTreeImpostorMesh("res://assets/models/impostors/conifer_impostor.png", isFarRing: true);
-        DeciduousImpostorMesh = BuildTreeImpostorMesh("res://assets/models/impostors/decid_impostor.png", isFarRing: true);
-        NearConiferImpostorMesh = BuildTreeImpostorMesh("res://assets/models/impostors/conifer_impostor.png", isFarRing: false);
-        NearDeciduousImpostorMesh = BuildTreeImpostorMesh("res://assets/models/impostors/decid_impostor.png", isFarRing: false);
+        ConiferImpostorMesh = BuildTreeImpostorMesh("res://assets/models/impostors/conifer_impostor.png", isFarRing: true, isDeciduous: false);
+        DeciduousImpostorMesh = BuildTreeImpostorMesh("res://assets/models/impostors/decid_impostor.png", isFarRing: true, isDeciduous: true);
+        NearConiferImpostorMesh = BuildTreeImpostorMesh("res://assets/models/impostors/conifer_impostor.png", isFarRing: false, isDeciduous: false);
+        NearDeciduousImpostorMesh = BuildTreeImpostorMesh("res://assets/models/impostors/decid_impostor.png", isFarRing: false, isDeciduous: true);
         WaterSeepMaterial = BuildWaterSeepMaterial();
         WaterSeepMesh = BuildWaterSeepMesh(WaterSeepMaterial);
         BuildWaterProceduralMaps();
@@ -189,6 +199,7 @@ public sealed class WildernessAssets
             "res://assets/models/shrub_02/shrub_02.gltf",
             alphaScissor: 0.42f,
             forceAlphaScissor: true);
+        RiparianShrubVariants = shrub02;
         var shrubList = new List<MeshAsset>(FastShrubVariants.Length + shrub02.Length);
         shrubList.AddRange(FastShrubVariants);
         shrubList.AddRange(shrub02);
@@ -224,11 +235,11 @@ public sealed class WildernessAssets
         HarmonizeFoliageMaterials(shrub02, new Color(0.68f, 0.74f, 0.56f), 0.88f, 0.10f, harmonizedMats);
 
         var foliageFadeMats = new HashSet<Material>();
-        ApplyFoliageDistanceFade(GrassTuftVariants, fadeStartM: 38.0f, fadeEndM: 56.0f, foliageFadeMats);
-        ApplyFoliageDistanceFade(WildflowerVariants, fadeStartM: 38.0f, fadeEndM: 56.0f, foliageFadeMats);
-        ApplyFoliageDistanceFade(UnderstoryVariants, fadeStartM: 38.0f, fadeEndM: 56.0f, foliageFadeMats);
+        ApplyGrassSeasonalShader(GrassTuftVariants, fadeStartM: 38.0f, fadeEndM: 56.0f, foliageFadeMats);
+        ApplyWildflowerSeasonalShader(WildflowerVariants, fadeStartM: 38.0f, fadeEndM: 56.0f, foliageFadeMats);
+        ApplyFoliageDistanceFade(UnderstoryVariants, fadeStartM: 38.0f, fadeEndM: 56.0f, foliageFadeMats, isSeasonalHerb: true);
         ApplyFoliageDistanceFade(FastShrubVariants, fadeStartM: 58.0f, fadeEndM: 92.0f, foliageFadeMats);
-        ApplyFoliageDistanceFade(shrub02, fadeStartM: 58.0f, fadeEndM: 92.0f, foliageFadeMats);
+        ApplyDeciduousShrubShader(shrub02, fadeStartM: 58.0f, fadeEndM: 92.0f, foliageFadeMats);
 
         var duffSoil = new Color(0.14f, 0.13f, 0.09f);
         var rockSoil = new Color(0.16f, 0.15f, 0.13f);
@@ -263,6 +274,11 @@ public sealed class WildernessAssets
             ApplyGroundSeamBlend(DeciduousTree, duffSoil, 0.38f, rootPlungeM: DeciduousTree.RootPlungeM);
             BuildRootBarkMaterialFromTree(DeciduousTree, duffSoil, isAspen: true);
         }
+        ApplySeasonalAspenLeafShader(DeciduousTree);
+        foreach (MeshAsset tree in DeciduousTreeVariants)
+            ApplySeasonalAspenLeafShader(tree);
+        foreach (MeshAsset tree in DeciduousTreeLod2Variants)
+            ApplySeasonalAspenLeafShader(tree);
         ApplyGroundSeamBlend(DeadSnag, duffSoil, 0.38f, rootPlungeM: DeadSnag.RootPlungeM);
         BuildRootBarkMaterialFromTree(DeadSnag, duffSoil);
         if (ConiferSapling != null)
@@ -322,7 +338,7 @@ public sealed class WildernessAssets
         return raw[0].Mesh;
     }
 
-    private static ArrayMesh BuildTreeImpostorMesh(string resPath, bool isFarRing = true)
+    private static ArrayMesh BuildTreeImpostorMesh(string resPath, bool isFarRing = true, bool isDeciduous = false)
     {
         Image image = LoadImageFile(resPath);
         if (image == null)
@@ -336,17 +352,143 @@ public sealed class WildernessAssets
             image.GenerateMipmaps();
         }
         ImageTexture imageTexture = ImageTexture.CreateFromImage(image);
+        string code;
+        if (!isDeciduous)
+        {
+            code = isFarRing
+                ? "\nshader_type spatial;\nrender_mode cull_disabled, depth_draw_opaque, diffuse_burley, specular_schlick_ggx;\n\nuniform sampler2D u_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_disable;\n\nvarying float v_cam_dist;\nvarying float v_fade_wobble;\nvarying vec3 v_inst_color;\n\nvoid vertex() {\n    vec3 rel = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz - CAMERA_POSITION_WORLD;\n    v_cam_dist = length(rel);\n    float ang = atan(rel.z, rel.x + 0.00001);\n    v_fade_wobble = 28.0 * sin(ang * 5.0 + 1.1) + 18.0 * cos(ang * 9.0 - 0.7);\n    v_inst_color = COLOR.rgb;\n    NORMAL = normalize(mix(NORMAL, vec3(0.0, 1.0, 0.0), 0.55));\n}\n\nvoid fragment() {\n    float fade_in = smoothstep(312.0 + v_fade_wobble, 385.0 + v_fade_wobble, v_cam_dist);\n    float fade_out = 1.0 - smoothstep(1320.0, 1480.0, v_cam_dist);\n    float dither = fract(sin(dot(floor(FRAGCOORD.xy), vec2(12.9898, 78.233))) * 43758.5453);\n    if (fade_in * fade_out <= dither) {\n        discard;\n    }\n    vec4 tex = texture(u_albedo, UV);\n    ALBEDO = tex.rgb * v_inst_color * 0.78;\n    ALPHA = tex.a;\n    ALPHA_SCISSOR_THRESHOLD = 0.42;\n    ROUGHNESS = 0.92;\n    SPECULAR = 0.05;\n    METALLIC = 0.0;\n    vec3 view_up = normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);\n    NORMAL = normalize(mix(NORMAL, view_up, 0.55));\n}\n"
+                : "\nshader_type spatial;\nrender_mode cull_disabled, depth_draw_opaque, diffuse_burley, specular_schlick_ggx;\n\nuniform sampler2D u_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_disable;\n\nvoid vertex() {\n    NORMAL = normalize(mix(NORMAL, vec3(0.0, 1.0, 0.0), 0.55));\n}\n\nvoid fragment() {\n    vec4 tex = texture(u_albedo, UV);\n    ALBEDO = tex.rgb * vec3(0.58, 0.62, 0.52);\n    ALPHA = tex.a;\n    ALPHA_SCISSOR_THRESHOLD = 0.42;\n    ROUGHNESS = 0.92;\n    SPECULAR = 0.05;\n    METALLIC = 0.0;\n    vec3 view_up = normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);\n    NORMAL = normalize(mix(NORMAL, view_up, 0.55));\n}\n";
+        }
+        else
+        {
+            string farUniformsAndVert = isFarRing
+                ? @"
+varying float v_cam_dist;
+varying float v_fade_wobble;
+varying vec3 v_inst_color;
+varying vec2 v_tree_xz;
+
+void vertex() {
+    vec3 inst_world = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    vec3 rel = inst_world - CAMERA_POSITION_WORLD;
+    v_cam_dist = length(rel);
+    float ang = atan(rel.z, rel.x + 0.00001);
+    v_fade_wobble = 28.0 * sin(ang * 5.0 + 1.1) + 18.0 * cos(ang * 9.0 - 0.7);
+    v_inst_color = COLOR.rgb;
+    v_tree_xz = inst_world.xz + u_world_origin_xz;
+    NORMAL = normalize(mix(NORMAL, vec3(0.0, 1.0, 0.0), 0.55));
+}"
+                : @"
+varying vec2 v_tree_xz;
+
+void vertex() {
+    vec3 inst_world = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    v_tree_xz = inst_world.xz + u_world_origin_xz;
+    NORMAL = normalize(mix(NORMAL, vec3(0.0, 1.0, 0.0), 0.55));
+}";
+            string farCull = isFarRing
+                ? @"
+    float fade_in = smoothstep(312.0 + v_fade_wobble, 385.0 + v_fade_wobble, v_cam_dist);
+    float fade_out = 1.0 - smoothstep(1320.0, 1480.0, v_cam_dist);
+    float dither = fract(sin(dot(floor(FRAGCOORD.xy), vec2(12.9898, 78.233))) * 43758.5453);
+    if (fade_in * fade_out <= dither) {
+        discard;
+    }"
+                : "";
+            string baseColExpr = isFarRing
+                ? "tex.rgb * v_inst_color * 0.78"
+                : "tex.rgb * vec3(0.58, 0.62, 0.52)";
+
+            code = $@"
+shader_type spatial;
+render_mode cull_disabled, depth_draw_opaque, diffuse_burley, specular_schlick_ggx;
+
+uniform sampler2D u_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
+uniform vec2 u_world_origin_xz = vec2(0.0, 0.0);
+uniform float u_aspen_leaf_frac = 1.0;
+uniform float u_aspen_autumn_frac = 0.0;
+uniform float u_aspen_spring_frac = 0.0;
+
+{farUniformsAndVert}
+
+float hash21_imp(vec2 p) {{
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}}
+
+float vnoise2_imp(vec2 p) {{
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash21_imp(i), hash21_imp(i + vec2(1.0, 0.0)), u.x),
+               mix(hash21_imp(i + vec2(0.0, 1.0)), hash21_imp(i + vec2(1.0, 1.0)), u.x), u.y);
+}}
+
+void fragment() {{{farCull}
+    vec4 tex = texture(u_albedo, UV);
+    if (tex.a < 0.42) {{
+        discard;
+    }}
+
+    float leaf_sig = tex.g - max(tex.r * 1.02, tex.b * 1.08);
+    float leaf_mask = smoothstep(0.012, 0.048, leaf_sig);
+
+    float clone_n = vnoise2_imp(v_tree_xz * 0.036);
+    float tree_n = hash21_imp(floor(v_tree_xz * 2.0));
+    float tree_phase = (clone_n - 0.5) * 0.30 + (tree_n - 0.5) * 0.10;
+    float edge_fade = smoothstep(0.0, 0.12, u_aspen_leaf_frac) * smoothstep(1.0, 0.88, u_aspen_leaf_frac);
+    float eff_leaf = clamp(u_aspen_leaf_frac + tree_phase * edge_fade, 0.0, 1.0);
+
+    if (leaf_mask > 0.35) {{
+        if (u_aspen_leaf_frac <= 0.02) {{
+            discard;
+        }}
+        float cl_n = vnoise2_imp(UV * 16.0 + vec2(tree_n * 31.0, clone_n * 47.0));
+        if (cl_n > eff_leaf) {{
+            discard;
+        }}
+    }}
+
+    vec3 base_col = {baseColExpr};
+    float lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
+    float gold_offset = (clone_n - 0.5) * 0.34 + (tree_n - 0.5) * 0.10;
+    float gold_t = clamp(
+        u_aspen_autumn_frac + gold_offset * smoothstep(0.0, 0.18, u_aspen_autumn_frac) * smoothstep(1.0, 0.82, u_aspen_autumn_frac),
+        0.0, 1.0);
+
+    vec3 spring_leaf = tex.rgb * vec3(0.76, 0.92, 0.36);
+    vec3 chart_leaf = tex.rgb * vec3(1.12, 1.04, 0.24);
+    vec3 rockies_gold = vec3(lum * 1.56, lum * 1.08, lum * 0.08);
+    vec3 warm_amber = vec3(lum * 1.72, lum * 0.86, lum * 0.05);
+
+    vec3 leaf_col = mix(base_col, spring_leaf, u_aspen_spring_frac * 0.72);
+    vec3 aut_col = mix(chart_leaf, mix(rockies_gold, warm_amber, smoothstep(0.55, 0.95, clone_n) * 0.65), smoothstep(0.20, 0.75, gold_t));
+    leaf_col = mix(leaf_col, aut_col, smoothstep(0.05, 0.92, gold_t));
+
+    vec3 trunk_col = base_col * mix(1.0, 0.86, 1.0 - eff_leaf);
+    ALBEDO = mix(trunk_col, leaf_col, leaf_mask);
+    ALPHA = tex.a;
+    ALPHA_SCISSOR_THRESHOLD = 0.42;
+    ROUGHNESS = 0.92;
+    SPECULAR = 0.05;
+    METALLIC = 0.0;
+    vec3 view_up = normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);
+    NORMAL = normalize(mix(NORMAL, view_up, 0.55));
+}}
+";
+        }
         Shader shader = new Shader
         {
-            Code = isFarRing
-                ? "\nshader_type spatial;\nrender_mode cull_disabled, depth_draw_opaque, diffuse_burley, specular_schlick_ggx;\n\nuniform sampler2D u_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_disable;\n\nvarying float v_cam_dist;\nvarying float v_fade_wobble;\nvarying vec3 v_inst_color;\n\nvoid vertex() {\n    vec3 rel = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz - CAMERA_POSITION_WORLD;\n    v_cam_dist = length(rel);\n    float ang = atan(rel.z, rel.x + 0.00001);\n    v_fade_wobble = 28.0 * sin(ang * 5.0 + 1.1) + 18.0 * cos(ang * 9.0 - 0.7);\n    v_inst_color = COLOR.rgb;\n    NORMAL = normalize(mix(NORMAL, vec3(0.0, 1.0, 0.0), 0.55));\n}\n\nvoid fragment() {\n    float fade_in = smoothstep(312.0 + v_fade_wobble, 385.0 + v_fade_wobble, v_cam_dist);\n    float fade_out = 1.0 - smoothstep(1320.0, 1480.0, v_cam_dist);\n    float dither = fract(sin(dot(floor(FRAGCOORD.xy), vec2(12.9898, 78.233))) * 43758.5453);\n    if (fade_in * fade_out <= dither) {\n        discard;\n    }\n    vec4 tex = texture(u_albedo, UV);\n    ALBEDO = tex.rgb * v_inst_color * 0.78;\n    ALPHA = tex.a;\n    ALPHA_SCISSOR_THRESHOLD = 0.42;\n    ROUGHNESS = 0.92;\n    SPECULAR = 0.05;\n    METALLIC = 0.0;\n    vec3 view_up = normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);\n    NORMAL = normalize(mix(NORMAL, view_up, 0.55));\n}\n"
-                : "\nshader_type spatial;\nrender_mode cull_disabled, depth_draw_opaque, diffuse_burley, specular_schlick_ggx;\n\nuniform sampler2D u_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_disable;\n\nvoid vertex() {\n    NORMAL = normalize(mix(NORMAL, vec3(0.0, 1.0, 0.0), 0.55));\n}\n\nvoid fragment() {\n    vec4 tex = texture(u_albedo, UV);\n    ALBEDO = tex.rgb * vec3(0.58, 0.62, 0.52);\n    ALPHA = tex.a;\n    ALPHA_SCISSOR_THRESHOLD = 0.42;\n    ROUGHNESS = 0.92;\n    SPECULAR = 0.05;\n    METALLIC = 0.0;\n    vec3 view_up = normalize((VIEW_MATRIX * vec4(0.0, 1.0, 0.0, 0.0)).xyz);\n    NORMAL = normalize(mix(NORMAL, view_up, 0.55));\n}\n"
+            Code = code
         };
         ShaderMaterial shaderMaterial = new ShaderMaterial
         {
             Shader = shader
         };
         shaderMaterial.SetShaderParameter("u_albedo", imageTexture);
+        if (isDeciduous)
+            s_decidImpostorMaterials.Add(shaderMaterial);
         Vector3[] array = new Vector3[12];
         Vector3[] array2 = new Vector3[12];
         Vector2[] array3 = new Vector2[12];
@@ -1494,9 +1636,154 @@ void fragment() {
                 }
             }
         }
+        if (flag)
+            StampAspenLeafClusters(list);
         MeshAsset meshAsset = BakeRebasedAsset(list);
         meshAsset.RootPlungeM = rootPlungeM;
         return meshAsset;
+    }
+
+    private static void StampAspenLeafClusters(List<(Mesh Mesh, Transform3D ToRoot)> parts)
+    {
+        if (parts == null || parts.Count == 0)
+            return;
+
+        var rebuiltCache = new Dictionary<Mesh, Mesh>();
+        for (int p = 0; p < parts.Count; p++)
+        {
+            (Mesh srcMesh, Transform3D xform) = parts[p];
+            if (srcMesh is not ArrayMesh arrayMesh)
+                continue;
+            if (rebuiltCache.TryGetValue(srcMesh, out Mesh cached))
+            {
+                parts[p] = (cached, xform);
+                continue;
+            }
+
+            int surfaceCount = arrayMesh.GetSurfaceCount();
+            bool hasLeafSurface = false;
+            for (int s = 0; s < surfaceCount; s++)
+            {
+                if (arrayMesh.SurfaceGetMaterial(s) is StandardMaterial3D sm
+                    && (sm.Transparency == BaseMaterial3D.TransparencyEnum.AlphaScissor
+                        || sm.Transparency == BaseMaterial3D.TransparencyEnum.Alpha))
+                {
+                    hasLeafSurface = true;
+                    break;
+                }
+            }
+            if (!hasLeafSurface)
+                continue;
+
+            var importer = new ImporterMesh();
+            bool rebuiltOk = true;
+            for (int s = 0; s < surfaceCount; s++)
+            {
+                Mesh.PrimitiveType primType = arrayMesh.SurfaceGetPrimitiveType(s);
+                Material mat = arrayMesh.SurfaceGetMaterial(s);
+                string surfName = arrayMesh.SurfaceGetName(s);
+                global::Godot.Collections.Array arrays = arrayMesh.SurfaceGetArrays(s);
+                if (primType != Mesh.PrimitiveType.Triangles || arrays == null || arrays.Count == 0)
+                {
+                    rebuiltOk = false;
+                    break;
+                }
+
+                bool isLeaf = mat is StandardMaterial3D sm
+                    && (sm.Transparency == BaseMaterial3D.TransparencyEnum.AlphaScissor
+                        || sm.Transparency == BaseMaterial3D.TransparencyEnum.Alpha);
+                if (isLeaf)
+                {
+                    Vector3[] verts = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+                    int[] indices = arrays[(int)Mesh.ArrayType.Index].AsInt32Array();
+                    if (verts != null && verts.Length > 0 && indices != null && indices.Length >= 3)
+                    {
+                        Color[] vertColors = BuildConnectedSprigColors(verts, indices);
+                        arrays[(int)Mesh.ArrayType.Color] = vertColors;
+                    }
+                }
+                importer.AddSurface(primType, arrays, null, null, mat, surfName, 0uL);
+            }
+            if (!rebuiltOk)
+                continue;
+
+            importer.GenerateLods(Mathf.DegToRad(60f), Mathf.DegToRad(60f), new global::Godot.Collections.Array());
+            ArrayMesh built = importer.GetMesh();
+            if (built != null && built.GetSurfaceCount() == surfaceCount)
+            {
+                rebuiltCache[srcMesh] = built;
+                parts[p] = (built, xform);
+            }
+        }
+    }
+
+    private static Color[] BuildConnectedSprigColors(Vector3[] verts, int[] indices)
+    {
+        int n = verts.Length;
+        int[] parent = new int[n];
+        for (int i = 0; i < n; i++)
+            parent[i] = i;
+
+        int Find(int x)
+        {
+            while (parent[x] != x)
+            {
+                parent[x] = parent[parent[x]];
+                x = parent[x];
+            }
+            return x;
+        }
+
+        for (int t = 0; t + 2 < indices.Length; t += 3)
+        {
+            int a = Find(indices[t]);
+            int b = Find(indices[t + 1]);
+            int c = Find(indices[t + 2]);
+            if (a != b) parent[b] = a;
+            if (a != c) parent[c] = a;
+        }
+
+        float minCrownY = float.PositiveInfinity;
+        float maxCrownY = float.NegativeInfinity;
+        var compAccum = new Dictionary<int, (float SumX, float SumY, float SumZ, int Count)>();
+        for (int i = 0; i < n; i++)
+        {
+            int root = Find(i);
+            Vector3 v = verts[i];
+            if (v.Y < minCrownY) minCrownY = v.Y;
+            if (v.Y > maxCrownY) maxCrownY = v.Y;
+            if (compAccum.TryGetValue(root, out var acc))
+                compAccum[root] = (acc.SumX + v.X, acc.SumY + v.Y, acc.SumZ + v.Z, acc.Count + 1);
+            else
+                compAccum[root] = (v.X, v.Y, v.Z, 1);
+        }
+
+        float ySpan = MathF.Max(0.5f, maxCrownY - minCrownY);
+        var compColors = new Dictionary<int, Color>(compAccum.Count);
+        foreach (var kv in compAccum)
+        {
+            float cx = kv.Value.SumX / kv.Value.Count;
+            float cy = kv.Value.SumY / kv.Value.Count;
+            float cz = kv.Value.SumZ / kv.Value.Count;
+
+            uint qx = (uint)(int)MathF.Round(cx * 100.0f);
+            uint qy = (uint)(int)MathF.Round(cy * 100.0f);
+            uint qz = (uint)(int)MathF.Round(cz * 100.0f);
+            uint h = (qx * 73856093u) ^ (qy * 19349663u) ^ (qz * 83492791u) ^ (uint)kv.Key;
+            h = (h ^ (h >> 16)) * 0x7FEB352Du;
+            h = (h ^ (h >> 15)) * 0x846CA68Bu;
+            h ^= h >> 16;
+
+            float shedThresh = 0.02f + ((h & 0xFFFFu) / 65535.0f) * 0.96f;
+            float yNorm = Math.Clamp((cy - minCrownY) / ySpan, 0.0f, 1.0f);
+            float tintVar = ((h >> 16) & 0xFFFFu) / 65535.0f;
+            compColors[kv.Key] = new Color(shedThresh, yNorm, tintVar, 1.0f);
+        }
+
+        var result = new Color[n];
+        for (int i = 0; i < n; i++)
+            result[i] = compColors[Find(i)];
+        return result;
     }
 
     private static MeshAsset LoadDeadSnag()
@@ -2467,6 +2754,7 @@ uniform float u_deform_patch_span_m = 18.0;
 uniform float u_deform_patch_enabled = 0.0;
 uniform vec3 u_sun_dir = vec3(0.45, 0.72, 0.53);
 uniform float u_sun_direct_frac = 0.85;
+uniform float u_grass_curing_frac = 0.25;
 
 varying vec4 v_w0;
 varying vec4 v_w1;
@@ -3219,7 +3507,12 @@ void fragment() {
         vec3 ma, mn;
         sample_ground_layer(uv_base, duv_b_dx, duv_b_dy, uv_macro, duv_m_dx, duv_m_dy, macro_w, stoch_w, 8.0, ma, mn);
         float meadow_var = fbm4(v_tri_pos * 0.085 + vec3(3.7, 1.1, 6.2));
-        vec3 meadow_tint = mix(vec3(0.30, 0.44, 0.21), vec3(0.40, 0.50, 0.24), smoothstep(0.28, 0.72, meadow_var));
+        vec3 lush_meadow = mix(vec3(0.30, 0.44, 0.21), vec3(0.40, 0.50, 0.24), smoothstep(0.28, 0.72, meadow_var));
+        vec3 cured_meadow = mix(vec3(0.35, 0.31, 0.16), vec3(0.42, 0.35, 0.19), smoothstep(0.28, 0.72, meadow_var));
+        float site_south = clamp(v_world_norm.z, -1.0, 1.0);
+        float creek_damp = v_snow_info.z < 5.5 ? (1.0 - smoothstep(1.5, 5.5, v_snow_info.z)) : 0.0;
+        float terrain_cure = clamp(u_grass_curing_frac + site_south * 0.18 - creek_damp * 0.32, 0.0, 1.0);
+        vec3 meadow_tint = mix(lush_meadow, cured_meadow, smoothstep(0.12, 0.90, terrain_cure) * 0.82);
         a = mix(a, ma, 0.14) * meadow_tint;
         n = normalize(mix(n, mn, 0.18) * 2.0 - 1.0) * 0.5 + 0.5;
         // Under forest canopy shade, break continuous green lawn into dry Colorado pine-floor dirt/needles + grass patches!
@@ -3721,8 +4014,10 @@ void fragment() {
         float veg_slope = smoothstep(0.58, 0.84, v_world_norm.y);
         float grass_patch = fbm4(wp * 0.022 + w_m * 0.85) * 0.58 + fbm4(wp * 0.09) * 0.42;
         float grass_mask = veg_elev * veg_slope * smoothstep(0.38, 0.66, grass_patch) * (1.0 - steep_cliff * 0.78);
-        vec3 dry_buff_grass = mix(vec3(0.115, 0.132, 0.068), vec3(0.175, 0.165, 0.095), fine_scree * 0.5 + talus_streak * 0.5);
-        mountain_rock = mix(mountain_rock, dry_buff_grass, grass_mask * 0.72);
+        vec3 lush_alp_grass = mix(vec3(0.095, 0.145, 0.062), vec3(0.145, 0.175, 0.082), fine_scree * 0.5 + talus_streak * 0.5);
+        vec3 dry_buff_grass = mix(vec3(0.145, 0.135, 0.070), vec3(0.195, 0.170, 0.092), fine_scree * 0.5 + talus_streak * 0.5);
+        vec3 alp_grass_col = mix(lush_alp_grass, dry_buff_grass, smoothstep(0.15, 0.85, u_grass_curing_frac));
+        mountain_rock = mix(mountain_rock, alp_grass_col, grass_mask * 0.72);
 
         float far_pine_zone = smoothstep(145.0, 260.0, v_cam_dist) * (1.0 - smoothstep(115.0, 165.0, wp.y)) * smoothstep(0.48, 0.76, v_world_norm.y);
         if (far_pine_zone > 0.002) {
@@ -4076,6 +4371,7 @@ void light() {
         mat.SetShaderParameter("u_snow_freshness", 0.75f);
         mat.SetShaderParameter("u_wind_dir_xz", new Vector2(0.97f, 0.24f).Normalized());
         mat.SetShaderParameter("u_wind_speed_mps", 4.0f);
+        mat.SetShaderParameter("u_grass_curing_frac", 0.25f);
         return mat;
     }
 
@@ -4155,9 +4451,27 @@ void light() {
     private static Shader s_groundSeamShaderCullBack = null!;
     private static Shader s_groundSeamShaderCullDisabled = null!;
     private static Shader s_foliageFadeShader = null!;
+    private static Shader s_aspenLeafShader = null!;
+    private static Shader s_deciduousShrubShader = null!;
+    private static Shader s_grassSeasonalShader = null!;
+    private static Shader s_wildflowerSeasonalShader = null!;
     private static readonly List<ShaderMaterial> s_groundSeamMaterials = new();
+    private static readonly List<ShaderMaterial> s_aspenLeafMaterials = new();
+    private static readonly List<ShaderMaterial> s_deciduousShrubMaterials = new();
+    private static readonly List<ShaderMaterial> s_grassSeasonalMaterials = new();
+    private static readonly List<ShaderMaterial> s_wildflowerSeasonalMaterials = new();
+    private static readonly List<ShaderMaterial> s_foliageFadeHerbMaterials = new();
+    private static readonly List<ShaderMaterial> s_decidImpostorMaterials = new();
     private static float s_lastPropSnowCover = float.NaN;
     private static float s_lastPropSnowMelt = float.NaN;
+    private static float s_lastSeasonAspenLeaf = float.NaN;
+    private static float s_lastSeasonAspenAutumn = float.NaN;
+    private static float s_lastSeasonAspenSpring = float.NaN;
+    private static float s_lastSeasonShrubLeaf = float.NaN;
+    private static float s_lastSeasonShrubAutumn = float.NaN;
+    private static float s_lastSeasonShrubSpring = float.NaN;
+    private static float s_lastSeasonGrassCure = float.NaN;
+    private static float s_lastSeasonWildflowerBloom = float.NaN;
     private static ImageTexture s_whiteTex1x1 = null!;
     private static ImageTexture s_blackTex1x1 = null!;
     private static ImageTexture s_flatNormalTex1x1 = null!;
@@ -4940,9 +5254,17 @@ void fragment() {{
         }
         s_lastPropSnowCover = snowCover;
         s_lastPropSnowMelt = snowMelt;
-        for (int i = 0; i < s_groundSeamMaterials.Count; i++)
+        PushSnowCoverToList(s_groundSeamMaterials, snowCover, snowMelt);
+        PushSnowCoverToList(s_grassSeasonalMaterials, snowCover, snowMelt);
+        PushSnowCoverToList(s_wildflowerSeasonalMaterials, snowCover, snowMelt);
+        PushSnowCoverToList(s_foliageFadeHerbMaterials, snowCover, snowMelt);
+    }
+
+    private static void PushSnowCoverToList(List<ShaderMaterial> mats, float snowCover, float snowMelt)
+    {
+        for (int i = 0; i < mats.Count; i++)
         {
-            ShaderMaterial sm = s_groundSeamMaterials[i];
+            ShaderMaterial sm = mats[i];
             if (!GodotObject.IsInstanceValid(sm)) continue;
             sm.SetShaderParameter("u_prop_snow_cover", snowCover);
             sm.SetShaderParameter("u_prop_snow_melt", snowMelt);
@@ -4951,15 +5273,120 @@ void fragment() {{
 
     public static void SetPropSnowLut(Texture2D lutTex, float minElevM, float maxElevM, bool enabled)
     {
-        for (int i = 0; i < s_groundSeamMaterials.Count; i++)
+        PushSnowLutToList(s_groundSeamMaterials, lutTex, minElevM, maxElevM, enabled);
+        PushSnowLutToList(s_grassSeasonalMaterials, lutTex, minElevM, maxElevM, enabled);
+        PushSnowLutToList(s_wildflowerSeasonalMaterials, lutTex, minElevM, maxElevM, enabled);
+        PushSnowLutToList(s_foliageFadeHerbMaterials, lutTex, minElevM, maxElevM, enabled);
+    }
+
+    private static void PushSnowLutToList(List<ShaderMaterial> mats, Texture2D lutTex, float minElevM, float maxElevM, bool enabled)
+    {
+        for (int i = 0; i < mats.Count; i++)
         {
-            ShaderMaterial sm = s_groundSeamMaterials[i];
+            ShaderMaterial sm = mats[i];
             if (!GodotObject.IsInstanceValid(sm)) continue;
             if (lutTex != null)
                 sm.SetShaderParameter("u_snow_lut_tex", lutTex);
             sm.SetShaderParameter("u_snow_lut_min_elev_m", minElevM);
             sm.SetShaderParameter("u_snow_lut_max_elev_m", maxElevM);
             sm.SetShaderParameter("u_snow_lut_enabled", enabled ? 1.0f : 0.0f);
+        }
+    }
+
+    public static void SetFoliageWorldOrigin(float originX, float originZ)
+    {
+        var origin = new Vector2(originX, originZ);
+        void PushOrigin(List<ShaderMaterial> mats)
+        {
+            for (int i = 0; i < mats.Count; i++)
+            {
+                ShaderMaterial sm = mats[i];
+                if (GodotObject.IsInstanceValid(sm))
+                    sm.SetShaderParameter("u_world_origin_xz", origin);
+            }
+        }
+        PushOrigin(s_aspenLeafMaterials);
+        PushOrigin(s_deciduousShrubMaterials);
+        PushOrigin(s_decidImpostorMaterials);
+        PushOrigin(s_grassSeasonalMaterials);
+        PushOrigin(s_wildflowerSeasonalMaterials);
+    }
+
+    public static void SetSeasonalFoliageState(
+        float aspenLeafFrac,
+        float aspenAutumnFrac,
+        float aspenSpringFrac,
+        float shrubLeafFrac,
+        float shrubAutumnFrac,
+        float shrubSpringFrac,
+        float grassCuringFrac,
+        float wildflowerBloomFrac)
+    {
+        if (!float.IsNaN(s_lastSeasonAspenLeaf)
+            && MathF.Abs(aspenLeafFrac - s_lastSeasonAspenLeaf) < 0.002f
+            && MathF.Abs(aspenAutumnFrac - s_lastSeasonAspenAutumn) < 0.002f
+            && MathF.Abs(aspenSpringFrac - s_lastSeasonAspenSpring) < 0.002f
+            && MathF.Abs(shrubLeafFrac - s_lastSeasonShrubLeaf) < 0.002f
+            && MathF.Abs(shrubAutumnFrac - s_lastSeasonShrubAutumn) < 0.002f
+            && MathF.Abs(shrubSpringFrac - s_lastSeasonShrubSpring) < 0.002f
+            && MathF.Abs(grassCuringFrac - s_lastSeasonGrassCure) < 0.002f
+            && MathF.Abs(wildflowerBloomFrac - s_lastSeasonWildflowerBloom) < 0.002f)
+        {
+            return;
+        }
+
+        s_lastSeasonAspenLeaf = aspenLeafFrac;
+        s_lastSeasonAspenAutumn = aspenAutumnFrac;
+        s_lastSeasonAspenSpring = aspenSpringFrac;
+        s_lastSeasonShrubLeaf = shrubLeafFrac;
+        s_lastSeasonShrubAutumn = shrubAutumnFrac;
+        s_lastSeasonShrubSpring = shrubSpringFrac;
+        s_lastSeasonGrassCure = grassCuringFrac;
+        s_lastSeasonWildflowerBloom = wildflowerBloomFrac;
+
+        void PushAspen(List<ShaderMaterial> mats)
+        {
+            for (int i = 0; i < mats.Count; i++)
+            {
+                ShaderMaterial sm = mats[i];
+                if (!GodotObject.IsInstanceValid(sm)) continue;
+                sm.SetShaderParameter("u_aspen_leaf_frac", aspenLeafFrac);
+                sm.SetShaderParameter("u_aspen_autumn_frac", aspenAutumnFrac);
+                sm.SetShaderParameter("u_aspen_spring_frac", aspenSpringFrac);
+            }
+        }
+        PushAspen(s_aspenLeafMaterials);
+        PushAspen(s_decidImpostorMaterials);
+
+        for (int i = 0; i < s_deciduousShrubMaterials.Count; i++)
+        {
+            ShaderMaterial sm = s_deciduousShrubMaterials[i];
+            if (!GodotObject.IsInstanceValid(sm)) continue;
+            sm.SetShaderParameter("u_shrub_leaf_frac", shrubLeafFrac);
+            sm.SetShaderParameter("u_shrub_autumn_frac", shrubAutumnFrac);
+            sm.SetShaderParameter("u_shrub_spring_frac", shrubSpringFrac);
+        }
+
+        for (int i = 0; i < s_grassSeasonalMaterials.Count; i++)
+        {
+            ShaderMaterial sm = s_grassSeasonalMaterials[i];
+            if (!GodotObject.IsInstanceValid(sm)) continue;
+            sm.SetShaderParameter("u_grass_curing_frac", grassCuringFrac);
+        }
+
+        for (int i = 0; i < s_wildflowerSeasonalMaterials.Count; i++)
+        {
+            ShaderMaterial sm = s_wildflowerSeasonalMaterials[i];
+            if (!GodotObject.IsInstanceValid(sm)) continue;
+            sm.SetShaderParameter("u_wildflower_bloom_frac", wildflowerBloomFrac);
+            sm.SetShaderParameter("u_grass_curing_frac", grassCuringFrac);
+        }
+
+        for (int i = 0; i < s_foliageFadeHerbMaterials.Count; i++)
+        {
+            ShaderMaterial sm = s_foliageFadeHerbMaterials[i];
+            if (!GodotObject.IsInstanceValid(sm)) continue;
+            sm.SetShaderParameter("u_grass_curing_frac", grassCuringFrac);
         }
     }
 
@@ -5000,6 +5427,560 @@ void fragment() {{
         rootMat.SetShaderParameter("u_soil_color", new Vector3(soilColor.R, soilColor.G, soilColor.B));
         RegisterGroundSeamMaterial(rootMat);
         treeAsset.RootBarkMaterial = rootMat;
+    }
+
+    private static Shader GetAspenLeafShader()
+    {
+        if (s_aspenLeafShader != null)
+            return s_aspenLeafShader;
+
+        s_aspenLeafShader = new Shader
+        {
+            Code = @"
+shader_type spatial;
+render_mode cull_disabled, depth_draw_opaque, diffuse_burley, specular_schlick_ggx;
+
+uniform sampler2D u_albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D u_roughness_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D u_ao_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
+
+uniform vec4 u_albedo_color = vec4(1.0);
+uniform vec2 u_uv_scale = vec2(1.0, 1.0);
+uniform vec2 u_uv_offset = vec2(0.0, 0.0);
+uniform float u_has_normal = 0.0;
+uniform float u_normal_scale = 1.0;
+uniform float u_has_roughness = 0.0;
+uniform vec4 u_roughness_mask = vec4(0.0, 1.0, 0.0, 0.0);
+uniform float u_roughness = 0.88;
+uniform float u_metallic = 0.0;
+uniform float u_specular = 0.12;
+uniform float u_has_ao = 0.0;
+uniform vec4 u_ao_mask = vec4(1.0, 0.0, 0.0, 0.0);
+uniform float u_ao_light_affect = 0.0;
+uniform float u_alpha_scissor = 0.42;
+uniform float u_has_backlight = 1.0;
+uniform vec3 u_backlight = vec3(0.36, 0.40, 0.18);
+
+uniform vec2 u_world_origin_xz = vec2(0.0, 0.0);
+uniform float u_aspen_leaf_frac = 1.0;
+uniform float u_aspen_autumn_frac = 0.0;
+uniform float u_aspen_spring_frac = 0.0;
+
+varying float v_clonal_gold;
+varying float v_sprig_var;
+varying float v_crown_y;
+varying float v_shed;
+
+float hash21_al(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+float vnoise2_al(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(mix(hash21_al(i), hash21_al(i + vec2(1.0, 0.0)), u.x),
+               mix(hash21_al(i + vec2(0.0, 1.0)), hash21_al(i + vec2(1.0, 1.0)), u.x), u.y);
+}
+
+void vertex() {
+    vec3 tree_local = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    vec2 tree_xz = tree_local.xz + u_world_origin_xz;
+    float clone_n = vnoise2_al(tree_xz * 0.036);
+    float tree_n = hash21_al(floor(tree_xz * 2.0));
+
+    float tree_phase = (clone_n - 0.5) * 0.30 + (tree_n - 0.5) * 0.10;
+    float edge_fade = smoothstep(0.0, 0.12, u_aspen_leaf_frac) * smoothstep(1.0, 0.88, u_aspen_leaf_frac);
+    float eff_leaf = clamp(u_aspen_leaf_frac + tree_phase * edge_fade, 0.0, 1.0);
+
+    float crown_bias = (COLOR.g - 0.5) * 0.10;
+    float sprig_thresh = clamp(COLOR.r - crown_bias * (1.0 - u_aspen_spring_frac), 0.01, 0.99);
+    if (u_aspen_leaf_frac <= 0.02 || eff_leaf <= sprig_thresh) {
+        VERTEX = vec3(0.0);
+        v_shed = 1.0;
+    } else {
+        v_shed = 0.0;
+    }
+
+    float gold_offset = (clone_n - 0.5) * 0.34 + (tree_n - 0.5) * 0.10;
+    float gold_edge = smoothstep(0.0, 0.18, u_aspen_autumn_frac) * smoothstep(1.0, 0.82, u_aspen_autumn_frac);
+    v_clonal_gold = clamp(u_aspen_autumn_frac + gold_offset * gold_edge, 0.0, 1.0);
+    v_sprig_var = COLOR.b;
+    v_crown_y = COLOR.g;
+}
+
+void fragment() {
+    if (v_shed > 0.5) {
+        discard;
+    }
+
+    vec2 uv = UV * u_uv_scale + u_uv_offset;
+    vec4 alb = texture(u_albedo_tex, uv);
+    float alpha = alb.a * u_albedo_color.a;
+    if (alpha < u_alpha_scissor) {
+        discard;
+    }
+
+    vec3 summer_col = alb.rgb * u_albedo_color.rgb;
+    float lum = dot(alb.rgb, vec3(0.299, 0.587, 0.114));
+    vec3 tex_detail = alb.rgb / max(lum, 0.06);
+
+    vec3 spring_col = alb.rgb * vec3(1.08, 1.15, 0.42);
+    vec3 col = mix(summer_col, spring_col, clamp(u_aspen_spring_frac, 0.0, 1.0) * 0.72);
+
+    float local_gold = clamp(v_clonal_gold + (v_sprig_var - 0.5) * 0.16 + (v_crown_y - 0.5) * 0.10, 0.0, 1.0);
+    if (local_gold > 0.005) {
+        vec3 chartreuse = alb.rgb * vec3(1.22, 1.16, 0.30);
+        vec3 rockies_gold = vec3(lum * 2.02, lum * 1.40, lum * 0.09) * mix(vec3(1.0), tex_detail, 0.22);
+        vec3 warm_amber = vec3(lum * 2.24, lum * 1.08, lum * 0.06) * mix(vec3(1.0), tex_detail, 0.20);
+        float amber_mix = smoothstep(0.55, 0.96, v_sprig_var * 0.65 + v_crown_y * 0.35) * 0.70;
+        vec3 peak_gold = mix(rockies_gold, warm_amber, amber_mix);
+        vec3 aut_col = mix(chartreuse, peak_gold, smoothstep(0.18, 0.72, local_gold));
+        col = mix(col, aut_col, smoothstep(0.04, 0.90, local_gold));
+    }
+
+    ALBEDO = col;
+    float rgh = u_roughness;
+    if (u_has_roughness > 0.5) {
+        rgh *= dot(texture(u_roughness_tex, uv), u_roughness_mask);
+    }
+    ROUGHNESS = clamp(rgh, 0.04, 1.0);
+    METALLIC = u_metallic;
+    SPECULAR = u_specular;
+    if (u_has_normal > 0.5) {
+        NORMAL_MAP = texture(u_normal_tex, uv).rgb;
+        NORMAL_MAP_DEPTH = u_normal_scale;
+    }
+    if (u_has_ao > 0.5) {
+        AO = dot(texture(u_ao_tex, uv), u_ao_mask);
+        AO_LIGHT_AFFECT = u_ao_light_affect;
+    }
+    if (u_has_backlight > 0.5) {
+        vec3 bl = mix(u_backlight, vec3(0.45, 0.50, 0.16), clamp(u_aspen_spring_frac, 0.0, 1.0) * 0.70);
+        bl = mix(bl, vec3(0.76, 0.50, 0.08), local_gold * 0.88);
+        BACKLIGHT = bl;
+    }
+}
+",
+        };
+        return s_aspenLeafShader;
+    }
+
+    private static Shader GetDeciduousShrubShader()
+    {
+        if (s_deciduousShrubShader != null)
+            return s_deciduousShrubShader;
+
+        s_deciduousShrubShader = new Shader
+        {
+            Code = @"
+shader_type spatial;
+render_mode cull_disabled, depth_draw_opaque, diffuse_burley, specular_schlick_ggx;
+
+uniform sampler2D u_albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D u_roughness_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D u_ao_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
+
+uniform vec4 u_albedo_color = vec4(1.0);
+uniform vec2 u_uv_scale = vec2(1.0, 1.0);
+uniform vec2 u_uv_offset = vec2(0.0, 0.0);
+uniform float u_has_normal = 0.0;
+uniform float u_normal_scale = 1.0;
+uniform float u_has_roughness = 0.0;
+uniform vec4 u_roughness_mask = vec4(0.0, 1.0, 0.0, 0.0);
+uniform float u_roughness = 0.88;
+uniform float u_metallic = 0.0;
+uniform float u_specular = 0.10;
+uniform float u_has_ao = 0.0;
+uniform vec4 u_ao_mask = vec4(1.0, 0.0, 0.0, 0.0);
+uniform float u_ao_light_affect = 0.0;
+uniform float u_alpha_scissor = 0.42;
+uniform float u_has_backlight = 0.0;
+uniform vec3 u_backlight = vec3(0.0);
+uniform float u_fade_start = 58.0;
+uniform float u_fade_end = 92.0;
+
+uniform vec2 u_world_origin_xz = vec2(0.0, 0.0);
+uniform float u_shrub_leaf_frac = 1.0;
+uniform float u_shrub_autumn_frac = 0.0;
+uniform float u_shrub_spring_frac = 0.0;
+
+varying float v_cam_dist;
+varying vec3 v_local_pos;
+varying vec2 v_inst_xz;
+
+float hash21_ds(vec2 p) {
+    vec3 p3 = fract(vec3(p.xyx) * 0.1031);
+    p3 += dot(p3, p3.yzx + 33.33);
+    return fract((p3.x + p3.y) * p3.z);
+}
+
+float hash31_ds(vec3 p) {
+    p = fract(p * vec3(0.1031, 0.1030, 0.0973));
+    p += dot(p, p.yxz + 33.33);
+    return fract((p.x + p.y) * p.z);
+}
+
+float vnoise3_ds(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    vec3 u = f * f * (3.0 - 2.0 * f);
+    float n000 = hash31_ds(i + vec3(0.0, 0.0, 0.0));
+    float n100 = hash31_ds(i + vec3(1.0, 0.0, 0.0));
+    float n010 = hash31_ds(i + vec3(0.0, 1.0, 0.0));
+    float n110 = hash31_ds(i + vec3(1.0, 1.0, 0.0));
+    float n001 = hash31_ds(i + vec3(0.0, 0.0, 1.0));
+    float n101 = hash31_ds(i + vec3(1.0, 0.0, 1.0));
+    float n011 = hash31_ds(i + vec3(0.0, 1.0, 1.0));
+    float n111 = hash31_ds(i + vec3(1.0, 1.0, 1.0));
+    return mix(mix(mix(n000, n100, u.x), mix(n010, n110, u.x), u.y),
+               mix(mix(n001, n101, u.x), mix(n011, n111, u.x), u.y), u.z);
+}
+
+float bayer4x4_ds(ivec2 pos) {
+    int x = pos.x & 3;
+    int y = pos.y & 3;
+    int idx = x + y * 4;
+    if (idx == 0) return 0.5 / 16.0;
+    if (idx == 1) return 8.5 / 16.0;
+    if (idx == 2) return 2.5 / 16.0;
+    if (idx == 3) return 10.5 / 16.0;
+    if (idx == 4) return 12.5 / 16.0;
+    if (idx == 5) return 4.5 / 16.0;
+    if (idx == 6) return 14.5 / 16.0;
+    if (idx == 7) return 6.5 / 16.0;
+    if (idx == 8) return 3.5 / 16.0;
+    if (idx == 9) return 11.5 / 16.0;
+    if (idx == 10) return 1.5 / 16.0;
+    if (idx == 11) return 9.5 / 16.0;
+    if (idx == 12) return 15.5 / 16.0;
+    if (idx == 13) return 7.5 / 16.0;
+    if (idx == 14) return 13.5 / 16.0;
+    return 5.5 / 16.0;
+}
+
+void vertex() {
+    vec3 inst_world = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    v_cam_dist = length(inst_world - CAMERA_POSITION_WORLD);
+    v_local_pos = VERTEX;
+    v_inst_xz = inst_world.xz + u_world_origin_xz;
+    if (v_cam_dist > u_fade_end + 0.5) {
+        VERTEX = vec3(0.0);
+    }
+}
+
+void fragment() {
+    if (v_cam_dist > u_fade_start) {
+        float fade_vis = 1.0 - smoothstep(u_fade_start, u_fade_end, v_cam_dist);
+        if (fade_vis <= bayer4x4_ds(ivec2(FRAGCOORD.xy))) {
+            discard;
+        }
+    }
+
+    vec2 uv = UV * u_uv_scale + u_uv_offset;
+    vec4 alb = texture(u_albedo_tex, uv);
+    float alpha = alb.a * u_albedo_color.a;
+    if (u_alpha_scissor >= 0.0 && alpha < u_alpha_scissor) {
+        discard;
+    }
+
+    // Separate green deciduous leaves from brown woody stems & twigs cleanly in linear RGB.
+    float leaf_sig = alb.g - max(alb.r * 0.98, alb.b * 1.05);
+    float leaf_mask = smoothstep(-0.003, 0.015, leaf_sig);
+
+    float shrub_n = hash21_ds(floor(v_inst_xz * 2.0));
+    float patch_n = vnoise3_ds(vec3(v_inst_xz.x * 0.045, 0.0, v_inst_xz.y * 0.045));
+    float shrub_phase = (patch_n - 0.5) * 0.24 + (shrub_n - 0.5) * 0.12;
+    float edge_fade = smoothstep(0.0, 0.12, u_shrub_leaf_frac) * smoothstep(1.0, 0.88, u_shrub_leaf_frac);
+    float eff_leaf = clamp(u_shrub_leaf_frac + shrub_phase * edge_fade, 0.0, 1.0);
+
+    if (leaf_mask > 0.35) {
+        if (u_shrub_leaf_frac <= 0.02) {
+            discard;
+        }
+        float cl_n = vnoise3_ds(v_local_pos * 8.5 + vec3(shrub_n * 19.0, 3.1, patch_n * 13.0));
+        if (cl_n > eff_leaf) {
+            discard;
+        }
+    }
+
+    vec3 base_col = alb.rgb * u_albedo_color.rgb;
+    float lum = dot(alb.rgb, vec3(0.299, 0.587, 0.114));
+    vec3 spring_col = alb.rgb * vec3(0.76, 0.90, 0.44);
+    float aut_t = clamp(u_shrub_autumn_frac + shrub_phase * smoothstep(0.0, 0.18, u_shrub_autumn_frac) * smoothstep(1.0, 0.82, u_shrub_autumn_frac), 0.0, 1.0);
+    vec3 ochre = vec3(lum * 1.62, lum * 0.92, lum * 0.14);
+    vec3 russet = vec3(lum * 1.44, lum * 0.56, lum * 0.12);
+    float russet_mix = clamp(shrub_n * 0.78 + 0.22 * vnoise3_ds(v_local_pos * 2.6), 0.0, 1.0);
+    vec3 aut_col = mix(ochre, russet, russet_mix);
+
+    vec3 leaf_col = mix(base_col, spring_col, clamp(u_shrub_spring_frac, 0.0, 1.0) * 0.65);
+    leaf_col = mix(leaf_col, aut_col, smoothstep(0.08, 0.88, aut_t));
+    ALBEDO = mix(base_col, leaf_col, leaf_mask);
+
+    float rgh = u_roughness;
+    if (u_has_roughness > 0.5) {
+        rgh *= dot(texture(u_roughness_tex, uv), u_roughness_mask);
+    }
+    ROUGHNESS = clamp(rgh, 0.04, 1.0);
+    METALLIC = u_metallic;
+    SPECULAR = u_specular;
+    if (u_has_normal > 0.5) {
+        NORMAL_MAP = texture(u_normal_tex, uv).rgb;
+        NORMAL_MAP_DEPTH = u_normal_scale;
+    }
+    if (u_has_ao > 0.5) {
+        AO = dot(texture(u_ao_tex, uv), u_ao_mask);
+        AO_LIGHT_AFFECT = u_ao_light_affect;
+    }
+    if (u_has_backlight > 0.5) {
+        BACKLIGHT = mix(u_backlight, vec3(0.56, 0.30, 0.06), aut_t * leaf_mask * 0.80);
+    }
+}
+",
+        };
+        return s_deciduousShrubShader;
+    }
+
+    private static Shader GetGrassSeasonalShader()
+    {
+        if (s_grassSeasonalShader != null)
+            return s_grassSeasonalShader;
+
+        s_grassSeasonalShader = new Shader
+        {
+            Code = @"
+shader_type spatial;
+render_mode cull_disabled, depth_draw_opaque, diffuse_burley, specular_schlick_ggx;
+
+uniform sampler2D u_albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D u_roughness_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D u_ao_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
+
+uniform vec4 u_albedo_color = vec4(1.0);
+uniform vec2 u_uv_scale = vec2(1.0, 1.0);
+uniform vec2 u_uv_offset = vec2(0.0, 0.0);
+uniform float u_has_normal = 0.0;
+uniform float u_normal_scale = 1.0;
+uniform float u_has_roughness = 0.0;
+uniform vec4 u_roughness_mask = vec4(0.0, 1.0, 0.0, 0.0);
+uniform float u_roughness = 0.90;
+uniform float u_metallic = 0.0;
+uniform float u_specular = 0.05;
+uniform float u_has_ao = 0.0;
+uniform vec4 u_ao_mask = vec4(1.0, 0.0, 0.0, 0.0);
+uniform float u_ao_light_affect = 0.0;
+uniform float u_has_backlight = 1.0;
+uniform vec3 u_backlight = vec3(0.24, 0.28, 0.14);
+uniform float u_fade_start = 38.0;
+uniform float u_fade_end = 56.0;
+
+uniform vec2 u_world_origin_xz = vec2(0.0, 0.0);
+uniform float u_grass_curing_frac = 0.25;
+uniform sampler2D u_snow_lut_tex : filter_linear, repeat_disable;
+uniform float u_snow_lut_min_elev_m = 2800.0;
+uniform float u_snow_lut_max_elev_m = 4000.0;
+uniform float u_snow_lut_enabled = 0.0;
+uniform float u_prop_snow_cover = 0.0;
+uniform float u_prop_snow_melt = 0.5;
+
+varying vec3 v_inst_data;
+
+void vertex() {
+    vec3 inst_world = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    float has_inst = COLOR.a < 0.5 ? 1.0 : 0.0;
+    float inst_dry = has_inst > 0.5 ? COLOR.r : 0.5;
+    float inst_hue = has_inst > 0.5 ? COLOR.g : 0.5;
+    float inst_shade = has_inst > 0.5 ? COLOR.b : 0.0;
+    v_inst_data = vec3(inst_dry, inst_hue, inst_shade);
+
+    float cam_dist = length(inst_world - CAMERA_POSITION_WORLD);
+    if (cam_dist > u_fade_start) {
+        float fade_scale = 1.0 - smoothstep(u_fade_start, u_fade_end, cam_dist);
+        VERTEX *= fade_scale;
+    }
+
+    float snow_depth_m = 0.0;
+    if (u_snow_lut_enabled > 0.5) {
+        float elev_asl = 2820.0 + clamp((inst_world.y - 3.0) / 277.0, 0.0, 1.4) * 1000.0;
+        float band_t = clamp((elev_asl - u_snow_lut_min_elev_m) / max(u_snow_lut_max_elev_m - u_snow_lut_min_elev_m, 1.0), 0.0, 1.0);
+        float v_band = (0.5 + band_t * 7.0) / 8.0;
+        float swe_flat = textureLod(u_snow_lut_tex, vec2(0.5 / 6.0, v_band), 0.0).r;
+        float swe_south = textureLod(u_snow_lut_tex, vec2(1.5 / 6.0, v_band), 0.0).r;
+        float swe_north = textureLod(u_snow_lut_tex, vec2(2.5 / 6.0, v_band), 0.0).r;
+        float swe_shade = textureLod(u_snow_lut_tex, vec2(5.5 / 6.0, v_band), 0.0).r;
+        float swe_open = mix(swe_flat, mix(swe_north, swe_south, clamp(inst_dry, 0.0, 1.0)), 0.60);
+        float local_swe = mix(swe_open, swe_shade, inst_shade * 0.65);
+        float snow_density = mix(385.0, 455.0, clamp(u_prop_snow_melt, 0.0, 1.0));
+        snow_depth_m = local_swe * (1000.0 / snow_density);
+    } else {
+        snow_depth_m = smoothstep(0.08, 0.85, u_prop_snow_cover) * 0.28;
+    }
+
+    float bury = smoothstep(0.032, 0.13, snow_depth_m);
+    if (bury >= 0.99) {
+        VERTEX = vec3(0.0);
+    } else if (bury > 0.001) {
+        VERTEX.y *= (1.0 - bury * 0.72);
+        VERTEX.xz *= mix(1.0, 1.15, bury);
+    }
+}
+
+void fragment() {
+    vec2 uv = UV * u_uv_scale + u_uv_offset;
+    vec4 alb = texture(u_albedo_tex, uv);
+    vec3 base_alb = alb.rgb * u_albedo_color.rgb;
+    float gl = dot(base_alb, vec3(0.299, 0.587, 0.114));
+
+    float inst_bias = (v_inst_data.r - 0.5) * 0.72;
+    float eff_cure = clamp(u_grass_curing_frac + inst_bias, 0.0, 1.0);
+
+    vec3 lush_col = base_alb * mix(vec3(0.86, 1.04, 0.78), vec3(1.02, 1.00, 0.86), v_inst_data.g);
+    vec3 straw_col = mix(
+        vec3(gl * 1.46, gl * 1.16, gl * 0.54),
+        vec3(gl * 1.24, gl * 0.94, gl * 0.46),
+        v_inst_data.g);
+    ALBEDO = mix(lush_col, straw_col, smoothstep(0.06, 0.92, eff_cure));
+
+    float rgh = u_roughness;
+    if (u_has_roughness > 0.5) {
+        rgh *= dot(texture(u_roughness_tex, uv), u_roughness_mask);
+    }
+    ROUGHNESS = clamp(rgh, 0.04, 1.0);
+    METALLIC = u_metallic;
+    SPECULAR = u_specular;
+    if (u_has_normal > 0.5) {
+        NORMAL_MAP = texture(u_normal_tex, uv).rgb;
+        NORMAL_MAP_DEPTH = u_normal_scale;
+    }
+    if (u_has_ao > 0.5) {
+        AO = dot(texture(u_ao_tex, uv), u_ao_mask);
+        AO_LIGHT_AFFECT = u_ao_light_affect;
+    }
+    if (u_has_backlight > 0.5) {
+        BACKLIGHT = u_backlight * mix(1.0, 0.32, eff_cure);
+    }
+}
+",
+        };
+        return s_grassSeasonalShader;
+    }
+
+    private static Shader GetWildflowerSeasonalShader()
+    {
+        if (s_wildflowerSeasonalShader != null)
+            return s_wildflowerSeasonalShader;
+
+        s_wildflowerSeasonalShader = new Shader
+        {
+            Code = @"
+shader_type spatial;
+render_mode cull_disabled, depth_draw_opaque, diffuse_burley, specular_schlick_ggx;
+
+uniform sampler2D u_albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D u_roughness_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2D u_ao_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
+
+uniform vec4 u_albedo_color = vec4(1.0);
+uniform vec2 u_uv_scale = vec2(1.0, 1.0);
+uniform vec2 u_uv_offset = vec2(0.0, 0.0);
+uniform float u_has_normal = 0.0;
+uniform float u_normal_scale = 1.0;
+uniform float u_has_roughness = 0.0;
+uniform vec4 u_roughness_mask = vec4(0.0, 1.0, 0.0, 0.0);
+uniform float u_roughness = 0.86;
+uniform float u_metallic = 0.0;
+uniform float u_specular = 0.06;
+uniform float u_has_ao = 0.0;
+uniform vec4 u_ao_mask = vec4(1.0, 0.0, 0.0, 0.0);
+uniform float u_ao_light_affect = 0.0;
+uniform float u_has_backlight = 1.0;
+uniform vec3 u_backlight = vec3(0.24, 0.28, 0.14);
+uniform float u_fade_start = 38.0;
+uniform float u_fade_end = 56.0;
+
+uniform vec2 u_world_origin_xz = vec2(0.0, 0.0);
+uniform float u_wildflower_bloom_frac = 1.0;
+uniform float u_grass_curing_frac = 0.25;
+uniform sampler2D u_snow_lut_tex : filter_linear, repeat_disable;
+uniform float u_snow_lut_min_elev_m = 2800.0;
+uniform float u_snow_lut_max_elev_m = 4000.0;
+uniform float u_snow_lut_enabled = 0.0;
+uniform float u_prop_snow_cover = 0.0;
+uniform float u_prop_snow_melt = 0.5;
+
+void vertex() {
+    vec3 inst_world = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    float has_inst = COLOR.a < 0.5 ? 1.0 : 0.0;
+    float inst_dry = has_inst > 0.5 ? COLOR.r : 0.5;
+    float inst_shade = has_inst > 0.5 ? COLOR.b : 0.0;
+
+    float snow_depth_m = 0.0;
+    if (u_snow_lut_enabled > 0.5) {
+        float elev_asl = 2820.0 + clamp((inst_world.y - 3.0) / 277.0, 0.0, 1.4) * 1000.0;
+        float band_t = clamp((elev_asl - u_snow_lut_min_elev_m) / max(u_snow_lut_max_elev_m - u_snow_lut_min_elev_m, 1.0), 0.0, 1.0);
+        float v_band = (0.5 + band_t * 7.0) / 8.0;
+        float swe_flat = textureLod(u_snow_lut_tex, vec2(0.5 / 6.0, v_band), 0.0).r;
+        float swe_south = textureLod(u_snow_lut_tex, vec2(1.5 / 6.0, v_band), 0.0).r;
+        float swe_north = textureLod(u_snow_lut_tex, vec2(2.5 / 6.0, v_band), 0.0).r;
+        float swe_shade = textureLod(u_snow_lut_tex, vec2(5.5 / 6.0, v_band), 0.0).r;
+        float swe_open = mix(swe_flat, mix(swe_north, swe_south, clamp(inst_dry, 0.0, 1.0)), 0.60);
+        float local_swe = mix(swe_open, swe_shade, inst_shade * 0.65);
+        float snow_density = mix(385.0, 455.0, clamp(u_prop_snow_melt, 0.0, 1.0));
+        snow_depth_m = local_swe * (1000.0 / snow_density);
+    } else {
+        snow_depth_m = smoothstep(0.08, 0.85, u_prop_snow_cover) * 0.28;
+    }
+
+    float cam_dist = length(inst_world - CAMERA_POSITION_WORLD);
+    float fade_scale = cam_dist > u_fade_start ? (1.0 - smoothstep(u_fade_start, u_fade_end, cam_dist)) : 1.0;
+    if (snow_depth_m > 0.035 || u_wildflower_bloom_frac <= 0.02 || fade_scale <= 0.005) {
+        VERTEX = vec3(0.0);
+    } else {
+        float bloom_scale = mix(0.28, 1.0, clamp(u_wildflower_bloom_frac, 0.0, 1.0));
+        VERTEX *= vec3(mix(0.45, 1.0, u_wildflower_bloom_frac) * fade_scale, bloom_scale * fade_scale, mix(0.45, 1.0, u_wildflower_bloom_frac) * fade_scale);
+    }
+}
+
+void fragment() {
+    vec2 uv = UV * u_uv_scale + u_uv_offset;
+    vec4 alb = texture(u_albedo_tex, uv);
+    vec3 base_col = alb.rgb * u_albedo_color.rgb;
+    float lum = dot(base_col, vec3(0.299, 0.587, 0.114));
+    float is_petal = smoothstep(0.22, 0.28, UV.x);
+    vec3 dry_stem = vec3(lum * 1.28, lum * 0.96, lum * 0.46);
+    vec3 dry_petal = vec3(lum * 0.92, lum * 0.72, lum * 0.40);
+    float fade_t = 1.0 - smoothstep(0.15, 0.75, u_wildflower_bloom_frac);
+    vec3 col = mix(base_col, mix(dry_stem, dry_petal, is_petal), max(fade_t, u_grass_curing_frac * 0.75));
+    ALBEDO = col;
+
+    float rgh = u_roughness;
+    if (u_has_roughness > 0.5) {
+        rgh *= dot(texture(u_roughness_tex, uv), u_roughness_mask);
+    }
+    ROUGHNESS = clamp(rgh, 0.04, 1.0);
+    METALLIC = u_metallic;
+    SPECULAR = u_specular;
+    if (u_has_normal > 0.5) {
+        NORMAL_MAP = texture(u_normal_tex, uv).rgb;
+        NORMAL_MAP_DEPTH = u_normal_scale;
+    }
+    if (u_has_ao > 0.5) {
+        AO = dot(texture(u_ao_tex, uv), u_ao_mask);
+        AO_LIGHT_AFFECT = u_ao_light_affect;
+    }
+    if (u_has_backlight > 0.5) {
+        BACKLIGHT = u_backlight * mix(0.25, 1.0, clamp(u_wildflower_bloom_frac, 0.0, 1.0));
+    }
+}
+",
+        };
+        return s_wildflowerSeasonalShader;
     }
 
     private static Shader s_opaqueFoliageFadeShader;
@@ -5111,6 +6092,14 @@ uniform float u_has_backlight = 0.0;
 uniform vec3 u_backlight = vec3(0.0);
 uniform float u_fade_start = 38.0;
 uniform float u_fade_end = 56.0;
+uniform float u_is_seasonal_herb = 0.0;
+uniform float u_grass_curing_frac = 0.25;
+uniform sampler2D u_snow_lut_tex : filter_linear, repeat_disable;
+uniform float u_snow_lut_min_elev_m = 2800.0;
+uniform float u_snow_lut_max_elev_m = 4000.0;
+uniform float u_snow_lut_enabled = 0.0;
+uniform float u_prop_snow_cover = 0.0;
+uniform float u_prop_snow_melt = 0.5;
 
 varying float v_cam_dist;
 
@@ -5141,6 +6130,24 @@ void vertex() {
     v_cam_dist = length(inst_world - CAMERA_POSITION_WORLD);
     if (v_cam_dist > u_fade_end + 0.5) {
         VERTEX = vec3(0.0);
+    } else if (u_is_seasonal_herb > 0.5) {
+        float snow_depth_m = 0.0;
+        if (u_snow_lut_enabled > 0.5) {
+            float elev_asl = 2820.0 + clamp((inst_world.y - 3.0) / 277.0, 0.0, 1.4) * 1000.0;
+            float band_t = clamp((elev_asl - u_snow_lut_min_elev_m) / max(u_snow_lut_max_elev_m - u_snow_lut_min_elev_m, 1.0), 0.0, 1.0);
+            float v_band = (0.5 + band_t * 7.0) / 8.0;
+            float swe_flat = textureLod(u_snow_lut_tex, vec2(0.5 / 6.0, v_band), 0.0).r;
+            float snow_density = mix(385.0, 455.0, clamp(u_prop_snow_melt, 0.0, 1.0));
+            snow_depth_m = swe_flat * (1000.0 / snow_density);
+        } else {
+            snow_depth_m = smoothstep(0.08, 0.85, u_prop_snow_cover) * 0.28;
+        }
+        float bury = smoothstep(0.035, 0.12, snow_depth_m);
+        if (bury >= 0.99) {
+            VERTEX = vec3(0.0);
+        } else if (bury > 0.001) {
+            VERTEX.y *= (1.0 - bury * 0.72);
+        }
     }
 }
 
@@ -5159,7 +6166,13 @@ void fragment() {
         discard;
     }
 
-    ALBEDO = alb.rgb * u_albedo_color.rgb;
+    vec3 final_alb = alb.rgb * u_albedo_color.rgb;
+    if (u_is_seasonal_herb > 0.5) {
+        float hl = dot(final_alb, vec3(0.299, 0.587, 0.114));
+        vec3 dry_herb = vec3(hl * 1.24, hl * 0.86, hl * 0.40);
+        final_alb = mix(final_alb, dry_herb, smoothstep(0.22, 0.90, u_grass_curing_frac) * 0.78);
+    }
+    ALBEDO = final_alb;
     float rgh = u_roughness;
     if (u_has_roughness > 0.5) {
         rgh *= dot(texture(u_roughness_tex, uv), u_roughness_mask);
@@ -5184,16 +6197,223 @@ void fragment() {
         return s_foliageFadeShader;
     }
 
-    private static void ApplyFoliageDistanceFade(
+    private static void PopulatePbrMaterialUniforms(
+        ShaderMaterial mat,
+        StandardMaterial3D sm,
+        ImageTexture whiteTex,
+        ImageTexture flatNormTex,
+        bool includeAlphaScissor)
+    {
+        mat.SetShaderParameter("u_albedo_tex", sm.AlbedoTexture ?? (Texture2D)whiteTex);
+        mat.SetShaderParameter("u_albedo_color", sm.AlbedoColor);
+        mat.SetShaderParameter("u_uv_scale", new Vector2(sm.Uv1Scale.X, sm.Uv1Scale.Y));
+        mat.SetShaderParameter("u_uv_offset", new Vector2(sm.Uv1Offset.X, sm.Uv1Offset.Y));
+
+        bool hasNorm = sm.NormalEnabled && sm.NormalTexture != null;
+        mat.SetShaderParameter("u_normal_tex", hasNorm ? sm.NormalTexture : (Texture2D)flatNormTex);
+        mat.SetShaderParameter("u_has_normal", hasNorm ? 1.0f : 0.0f);
+        mat.SetShaderParameter("u_normal_scale", sm.NormalScale);
+
+        Texture2D rghTex = sm.RoughnessTexture ?? sm.OrmTexture;
+        bool hasRgh = rghTex != null;
+        Vector4 rghMask = sm.RoughnessTexture != null
+            ? TextureChannelMask(sm.RoughnessTextureChannel)
+            : new Vector4(0f, 1f, 0f, 0f);
+        mat.SetShaderParameter("u_roughness_tex", hasRgh ? rghTex : (Texture2D)whiteTex);
+        mat.SetShaderParameter("u_has_roughness", hasRgh ? 1.0f : 0.0f);
+        mat.SetShaderParameter("u_roughness_mask", rghMask);
+        mat.SetShaderParameter("u_roughness", sm.Roughness);
+        mat.SetShaderParameter("u_metallic", sm.Metallic);
+        mat.SetShaderParameter("u_specular", sm.MetallicSpecular);
+
+        Texture2D aoTex = sm.AOTexture ?? sm.OrmTexture;
+        bool hasAo = (sm.AOEnabled && sm.AOTexture != null) || sm.OrmTexture != null;
+        Vector4 aoMask = sm.AOTexture != null
+            ? TextureChannelMask(sm.AOTextureChannel)
+            : new Vector4(1f, 0f, 0f, 0f);
+        mat.SetShaderParameter("u_ao_tex", hasAo ? aoTex : (Texture2D)whiteTex);
+        mat.SetShaderParameter("u_has_ao", hasAo ? 1.0f : 0.0f);
+        mat.SetShaderParameter("u_ao_mask", aoMask);
+        mat.SetShaderParameter("u_ao_light_affect", sm.AOLightAffect);
+
+        if (includeAlphaScissor)
+            mat.SetShaderParameter("u_alpha_scissor", sm.AlphaScissorThreshold);
+        mat.SetShaderParameter("u_has_backlight", sm.BacklightEnabled ? 1.0f : 0.0f);
+        mat.SetShaderParameter("u_backlight", new Vector3(sm.Backlight.R, sm.Backlight.G, sm.Backlight.B));
+    }
+
+    private static void InitSnowUniformDefaults(ShaderMaterial mat)
+    {
+        mat.SetShaderParameter("u_snow_lut_tex", GetSolidTex1x1(ref s_blackTex1x1, Colors.Black));
+        mat.SetShaderParameter("u_snow_lut_min_elev_m", 2800.0f);
+        mat.SetShaderParameter("u_snow_lut_max_elev_m", 4000.0f);
+        mat.SetShaderParameter("u_snow_lut_enabled", 0.0f);
+        mat.SetShaderParameter("u_prop_snow_cover", 0.0f);
+        mat.SetShaderParameter("u_prop_snow_melt", 0.5f);
+    }
+
+    private static void ApplySeasonalAspenLeafShader(MeshAsset asset)
+    {
+        if (asset == null) return;
+        ImageTexture whiteTex = GetSolidTex1x1(ref s_whiteTex1x1, Colors.White);
+        ImageTexture flatNormTex = GetSolidTex1x1(ref s_flatNormalTex1x1, new Color(0.5f, 0.5f, 1.0f));
+        Shader shader = GetAspenLeafShader();
+        var remapped = new Dictionary<Material, ShaderMaterial>();
+
+        foreach ((Mesh mesh, Transform3D _) in asset.Parts)
+        {
+            if (mesh == null) continue;
+            int surfaceCount = mesh.GetSurfaceCount();
+            for (int s = 0; s < surfaceCount; s++)
+            {
+                Material rawMat = mesh.SurfaceGetMaterial(s);
+                if (rawMat is ShaderMaterial existing && existing.Shader == shader)
+                {
+                    if (!s_aspenLeafMaterials.Contains(existing))
+                        s_aspenLeafMaterials.Add(existing);
+                    continue;
+                }
+                if (rawMat is not StandardMaterial3D sm)
+                    continue;
+                if (sm.Transparency != BaseMaterial3D.TransparencyEnum.AlphaScissor
+                    && sm.Transparency != BaseMaterial3D.TransparencyEnum.Alpha)
+                    continue;
+
+                if (!remapped.TryGetValue(sm, out ShaderMaterial mat))
+                {
+                    mat = new ShaderMaterial { Shader = shader };
+                    PopulatePbrMaterialUniforms(mat, sm, whiteTex, flatNormTex, includeAlphaScissor: true);
+                    remapped[sm] = mat;
+                    s_aspenLeafMaterials.Add(mat);
+                }
+                mesh.SurfaceSetMaterial(s, mat);
+            }
+        }
+    }
+
+    private static void ApplyDeciduousShrubShader(
         MeshAsset[] assets, float fadeStartM, float fadeEndM, HashSet<Material> visited = null)
     {
         if (assets == null) return;
+        ImageTexture whiteTex = GetSolidTex1x1(ref s_whiteTex1x1, Colors.White);
+        ImageTexture flatNormTex = GetSolidTex1x1(ref s_flatNormalTex1x1, new Color(0.5f, 0.5f, 1.0f));
+        Shader shader = GetDeciduousShrubShader();
+        var remapped = new Dictionary<Material, ShaderMaterial>();
+
         foreach (MeshAsset asset in assets)
-            ApplyFoliageDistanceFade(asset, fadeStartM, fadeEndM, visited);
+        {
+            if (asset == null) continue;
+            foreach ((Mesh mesh, Transform3D _) in asset.Parts)
+            {
+                if (mesh == null) continue;
+                int surfaceCount = mesh.GetSurfaceCount();
+                for (int s = 0; s < surfaceCount; s++)
+                {
+                    Material rawMat = mesh.SurfaceGetMaterial(s);
+                    if (rawMat is ShaderMaterial existing && existing.Shader == shader)
+                    {
+                        if (visited == null || visited.Add(existing))
+                        {
+                            existing.SetShaderParameter("u_fade_start", fadeStartM);
+                            existing.SetShaderParameter("u_fade_end", fadeEndM);
+                        }
+                        if (!s_deciduousShrubMaterials.Contains(existing))
+                            s_deciduousShrubMaterials.Add(existing);
+                        continue;
+                    }
+                    if (rawMat is not StandardMaterial3D sm)
+                        continue;
+
+                    if (!remapped.TryGetValue(sm, out ShaderMaterial mat))
+                    {
+                        mat = new ShaderMaterial { Shader = shader };
+                        PopulatePbrMaterialUniforms(mat, sm, whiteTex, flatNormTex, includeAlphaScissor: true);
+                        mat.SetShaderParameter("u_fade_start", fadeStartM);
+                        mat.SetShaderParameter("u_fade_end", fadeEndM);
+                        remapped[sm] = mat;
+                        visited?.Add(mat);
+                        s_deciduousShrubMaterials.Add(mat);
+                    }
+                    mesh.SurfaceSetMaterial(s, mat);
+                }
+            }
+        }
+    }
+
+    private static void ApplyGrassSeasonalShader(
+        MeshAsset[] assets, float fadeStartM, float fadeEndM, HashSet<Material> visited = null)
+    {
+        if (assets == null) return;
+        ApplyOpaqueSeasonalShader(assets, GetGrassSeasonalShader(), s_grassSeasonalMaterials, fadeStartM, fadeEndM, visited);
+    }
+
+    private static void ApplyWildflowerSeasonalShader(
+        MeshAsset[] assets, float fadeStartM, float fadeEndM, HashSet<Material> visited = null)
+    {
+        if (assets == null) return;
+        ApplyOpaqueSeasonalShader(assets, GetWildflowerSeasonalShader(), s_wildflowerSeasonalMaterials, fadeStartM, fadeEndM, visited);
+    }
+
+    private static void ApplyOpaqueSeasonalShader(
+        MeshAsset[] assets, Shader shader, List<ShaderMaterial> registry,
+        float fadeStartM, float fadeEndM, HashSet<Material> visited = null)
+    {
+        if (assets == null) return;
+        ImageTexture whiteTex = GetSolidTex1x1(ref s_whiteTex1x1, Colors.White);
+        ImageTexture flatNormTex = GetSolidTex1x1(ref s_flatNormalTex1x1, new Color(0.5f, 0.5f, 1.0f));
+        var remapped = new Dictionary<Material, ShaderMaterial>();
+
+        foreach (MeshAsset asset in assets)
+        {
+            if (asset == null) continue;
+            foreach ((Mesh mesh, Transform3D _) in asset.Parts)
+            {
+                if (mesh == null) continue;
+                int surfaceCount = mesh.GetSurfaceCount();
+                for (int s = 0; s < surfaceCount; s++)
+                {
+                    Material rawMat = mesh.SurfaceGetMaterial(s);
+                    if (rawMat is ShaderMaterial existing && existing.Shader == shader)
+                    {
+                        if (visited == null || visited.Add(existing))
+                        {
+                            existing.SetShaderParameter("u_fade_start", fadeStartM);
+                            existing.SetShaderParameter("u_fade_end", fadeEndM);
+                        }
+                        if (!registry.Contains(existing))
+                            registry.Add(existing);
+                        continue;
+                    }
+                    if (rawMat is not StandardMaterial3D sm)
+                        continue;
+
+                    if (!remapped.TryGetValue(sm, out ShaderMaterial mat))
+                    {
+                        mat = new ShaderMaterial { Shader = shader };
+                        PopulatePbrMaterialUniforms(mat, sm, whiteTex, flatNormTex, includeAlphaScissor: false);
+                        mat.SetShaderParameter("u_fade_start", fadeStartM);
+                        mat.SetShaderParameter("u_fade_end", fadeEndM);
+                        InitSnowUniformDefaults(mat);
+                        remapped[sm] = mat;
+                        visited?.Add(mat);
+                        registry.Add(mat);
+                    }
+                    mesh.SurfaceSetMaterial(s, mat);
+                }
+            }
+        }
     }
 
     private static void ApplyFoliageDistanceFade(
-        MeshAsset asset, float fadeStartM, float fadeEndM, HashSet<Material> visited = null)
+        MeshAsset[] assets, float fadeStartM, float fadeEndM, HashSet<Material> visited = null, bool isSeasonalHerb = false)
+    {
+        if (assets == null) return;
+        foreach (MeshAsset asset in assets)
+            ApplyFoliageDistanceFade(asset, fadeStartM, fadeEndM, visited, isSeasonalHerb);
+    }
+
+    private static void ApplyFoliageDistanceFade(
+        MeshAsset asset, float fadeStartM, float fadeEndM, HashSet<Material> visited = null, bool isSeasonalHerb = false)
     {
         if (asset == null) return;
         ImageTexture whiteTex = GetSolidTex1x1(ref s_whiteTex1x1, Colors.White);
@@ -5226,44 +6446,15 @@ void fragment() {
                     bool usesAlpha = sm.Transparency == BaseMaterial3D.TransparencyEnum.AlphaScissor
                         || sm.Transparency == BaseMaterial3D.TransparencyEnum.Alpha;
                     mat = new ShaderMaterial { Shader = usesAlpha ? shader : opaqueShader };
-                    mat.SetShaderParameter("u_albedo_tex", sm.AlbedoTexture ?? (Texture2D)whiteTex);
-                    mat.SetShaderParameter("u_albedo_color", sm.AlbedoColor);
-                    mat.SetShaderParameter("u_uv_scale", new Vector2(sm.Uv1Scale.X, sm.Uv1Scale.Y));
-                    mat.SetShaderParameter("u_uv_offset", new Vector2(sm.Uv1Offset.X, sm.Uv1Offset.Y));
-
-                    bool hasNorm = sm.NormalEnabled && sm.NormalTexture != null;
-                    mat.SetShaderParameter("u_normal_tex", hasNorm ? sm.NormalTexture : (Texture2D)flatNormTex);
-                    mat.SetShaderParameter("u_has_normal", hasNorm ? 1.0f : 0.0f);
-                    mat.SetShaderParameter("u_normal_scale", sm.NormalScale);
-
-                    Texture2D rghTex = sm.RoughnessTexture ?? sm.OrmTexture;
-                    bool hasRgh = rghTex != null;
-                    Vector4 rghMask = sm.RoughnessTexture != null
-                        ? TextureChannelMask(sm.RoughnessTextureChannel)
-                        : new Vector4(0f, 1f, 0f, 0f);
-                    mat.SetShaderParameter("u_roughness_tex", hasRgh ? rghTex : (Texture2D)whiteTex);
-                    mat.SetShaderParameter("u_has_roughness", hasRgh ? 1.0f : 0.0f);
-                    mat.SetShaderParameter("u_roughness_mask", rghMask);
-                    mat.SetShaderParameter("u_roughness", sm.Roughness);
-                    mat.SetShaderParameter("u_metallic", sm.Metallic);
-                    mat.SetShaderParameter("u_specular", sm.MetallicSpecular);
-
-                    Texture2D aoTex = sm.AOTexture ?? sm.OrmTexture;
-                    bool hasAo = (sm.AOEnabled && sm.AOTexture != null) || sm.OrmTexture != null;
-                    Vector4 aoMask = sm.AOTexture != null
-                        ? TextureChannelMask(sm.AOTextureChannel)
-                        : new Vector4(1f, 0f, 0f, 0f);
-                    mat.SetShaderParameter("u_ao_tex", hasAo ? aoTex : (Texture2D)whiteTex);
-                    mat.SetShaderParameter("u_has_ao", hasAo ? 1.0f : 0.0f);
-                    mat.SetShaderParameter("u_ao_mask", aoMask);
-                    mat.SetShaderParameter("u_ao_light_affect", sm.AOLightAffect);
-
-                    if (usesAlpha)
-                        mat.SetShaderParameter("u_alpha_scissor", sm.AlphaScissorThreshold);
-                    mat.SetShaderParameter("u_has_backlight", sm.BacklightEnabled ? 1.0f : 0.0f);
-                    mat.SetShaderParameter("u_backlight", new Vector3(sm.Backlight.R, sm.Backlight.G, sm.Backlight.B));
+                    PopulatePbrMaterialUniforms(mat, sm, whiteTex, flatNormTex, includeAlphaScissor: usesAlpha);
                     mat.SetShaderParameter("u_fade_start", fadeStartM);
                     mat.SetShaderParameter("u_fade_end", fadeEndM);
+                    if (usesAlpha && isSeasonalHerb)
+                    {
+                        mat.SetShaderParameter("u_is_seasonal_herb", 1.0f);
+                        InitSnowUniformDefaults(mat);
+                        s_foliageFadeHerbMaterials.Add(mat);
+                    }
 
                     remapped[sm] = mat;
                     visited?.Add(mat);
@@ -5291,6 +6482,10 @@ void fragment() {
             "ground_seam" or "ground_seam_back" => s_groundSeamShaderCullBack,
             "ground_seam_double" => s_groundSeamShaderCullDisabled,
             "foliage_fade" => s_foliageFadeShader,
+            "aspen_leaf" => s_aspenLeafShader,
+            "deciduous_shrub" => s_deciduousShrubShader,
+            "grass_seasonal" => s_grassSeasonalShader,
+            "wildflower_seasonal" => s_wildflowerSeasonalShader,
             _ => null!,
         };
     }
@@ -5320,6 +6515,7 @@ void fragment() {
             "grass" => GrassTuftVariants,
             "wildflower" => WildflowerVariants,
             "shrub" => ShrubVariants,
+            "riparian_shrub" => RiparianShrubVariants,
             "fast_shrub" => FastShrubVariants,
             "understory" => UnderstoryVariants,
             "conifer" => ConiferTreeVariants,
@@ -5349,6 +6545,8 @@ void fragment() {
             forceAlphaScissor: isFoliage);
         if (raw.Count == 0)
             return null!;
+        if (key is "aspen" or "deciduous")
+            StampAspenLeafClusters(raw);
 
         MeshAsset asset = BakeRebasedAsset(raw);
         var duffSoil = new Color(0.14f, 0.13f, 0.09f);
@@ -5359,6 +6557,8 @@ void fragment() {
         {
             ApplyGroundSeamBlend(asset, duffSoil, 0.38f, rootPlungeM: asset.RootPlungeM);
             BuildRootBarkMaterialFromTree(asset, duffSoil, isAspen: key is "aspen" or "deciduous");
+            if (key is "aspen" or "deciduous")
+                ApplySeasonalAspenLeafShader(asset);
         }
         else if (isDeadwood)
             ApplyGroundSeamBlend(asset, duffSoil, 0.22f, isDeadwood: true);
@@ -5366,8 +6566,14 @@ void fragment() {
             ApplyGroundSeamBlend(asset, duffSoil, 0.22f, isRoot: true);
         else if (isFoliage)
         {
-            bool isShrub = key is "shrub" or "fast_shrub";
-            ApplyFoliageDistanceFade(asset, isShrub ? 65.0f : 38.0f, isShrub ? 105.0f : 56.0f);
+            if (key == "grass")
+                ApplyGrassSeasonalShader(new[] { asset }, 38.0f, 56.0f);
+            else if (key == "wildflower")
+                ApplyWildflowerSeasonalShader(new[] { asset }, 38.0f, 56.0f);
+            else if (key == "shrub")
+                ApplyDeciduousShrubShader(new[] { asset }, 65.0f, 105.0f);
+            else
+                ApplyFoliageDistanceFade(asset, key == "fast_shrub" ? 65.0f : 38.0f, key == "fast_shrub" ? 105.0f : 56.0f, isSeasonalHerb: key == "understory");
         }
         return asset;
     }
@@ -5564,7 +6770,7 @@ void fragment() {
                     if (hasAlbedo) sh.SetShaderParameter("u_albedo_color", albedo);
                     if (hasRough) sh.SetShaderParameter("u_roughness", roughness);
                     if (hasSpec) sh.SetShaderParameter("u_specular", specular);
-                    if (sh.Shader == s_foliageFadeShader)
+                    if (sh.Shader == s_foliageFadeShader || sh.Shader == s_aspenLeafShader || sh.Shader == s_deciduousShrubShader)
                     {
                         if (hasBacklight)
                         {
@@ -5573,6 +6779,14 @@ void fragment() {
                         }
                         if (hasAlphaScissor)
                             sh.SetShaderParameter("u_alpha_scissor", alphaScissor);
+                    }
+                    else if (sh.Shader == s_grassSeasonalShader || sh.Shader == s_wildflowerSeasonalShader)
+                    {
+                        if (hasBacklight)
+                        {
+                            sh.SetShaderParameter("u_has_backlight", 1.0f);
+                            sh.SetShaderParameter("u_backlight", new Vector3(backlight.R, backlight.G, backlight.B));
+                        }
                     }
                     if (shaderParams != null)
                     {
