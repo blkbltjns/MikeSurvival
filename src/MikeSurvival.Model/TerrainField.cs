@@ -310,10 +310,18 @@ public sealed class TerrainField
                 return eco;
             lock (_couplingLock)
             {
-                return _ecohydrology ??= new EcohydrologyField(
-                    WorldSeed,
-                    SampleEcoSiteCondition,
-                    stemPlacementFilter: IsEcoStemSiteClear);
+                if (_ecohydrology is null)
+                {
+                    RockiesWeatherModel weather = _attachedWeather ??= new RockiesWeatherModel(Seed);
+                    (WorldTimeSeconds wyStart, EcoMetTickSampler metSampler) = CreateEcoWeatherAnchor(weather);
+                    _ecohydrology = new EcohydrologyField(
+                        WorldSeed,
+                        SampleEcoSiteCondition,
+                        waterYearStartWorldTime: wyStart,
+                        metSampler: metSampler,
+                        stemPlacementFilter: IsEcoStemSiteClear);
+                }
+                return _ecohydrology;
             }
         }
     }
@@ -329,7 +337,7 @@ public sealed class TerrainField
     private WatershedHydrologyHistory? _watershedHistory;
     private EcohydrologyField? _ecohydrology;
     private int _watershedWeatherResetRevision = -1;
-    private readonly HashSet<MacroCellCoord> _registeredWatershedCells = new();
+    private readonly Dictionary<MacroCellCoord, int> _registeredMacroCarvedCounts = new();
     private readonly List<CrossMacroExitRecord> _crossMacroExits = new();
     private readonly Dictionary<(int SubX, int SubZ), (Meter SillDeltaMeters, AreaM2 DamGapAreaM2)> _playerHydraulicStamps = new();
 
@@ -436,9 +444,15 @@ public sealed class TerrainField
             bool changed = !ReferenceEquals(_attachedWeather, weather)
                 || _watershedWeatherResetRevision != weather.ResetRevision;
             _attachedWeather = weather;
-            if (changed && _watershedHistory is not null)
+            if (changed)
             {
-                _watershedHistory.ReanchorWeather(weather);
+                if (_watershedHistory is not null)
+                    _watershedHistory.ReanchorWeather(weather);
+                if (_ecohydrology is not null)
+                {
+                    (WorldTimeSeconds wyStart, EcoMetTickSampler metSampler) = CreateEcoWeatherAnchor(weather);
+                    _ecohydrology.ReanchorWeather(wyStart, metSampler);
+                }
                 _watershedWeatherResetRevision = weather.ResetRevision;
             }
         }
@@ -480,14 +494,60 @@ public sealed class TerrainField
         int subZ = WatershedHistoryConstants.WorldToSubCoord(zMeters);
 
         WatershedHydrologyHistory? history = _watershedHistory;
-        if (history is not null && history.TryGetSubCellSnapshot(subX, subZ, out SubCellHydrologySnapshot snap))
-            return snap.SoilSaturationFrac;
+        if (history is not null)
+        {
+            lock (_couplingLock)
+            {
+                if (history.TryGetSubCellSnapshot(subX, subZ, out SubCellHydrologySnapshot snap))
+                    return snap.SoilSaturationFrac;
+            }
+        }
 
         EcohydrologyField? eco = _ecohydrology;
         if (eco is not null && eco.TryGetCell(subX, subZ, out EcohydrologySubCellState? ecoCell) && ecoCell is not null)
             return ecoCell.SoilSaturationFrac;
 
         return SampleEcoSiteCondition(xMeters, zMeters).EquilSoilSaturationFrac;
+    }
+
+    /// <summary>
+    /// Samples caught-up snow water equivalent (m) from <see cref="WatershedHistory"/> at
+    /// (<paramref name="xMeters"/>, <paramref name="zMeters"/>) when the owning 64 m sub-cell is initialized.
+    /// </summary>
+    public bool TrySampleWatershedSnowSweMeters(Meter xMeters, Meter zMeters, out Meter snowSweMeters)
+    {
+        WatershedHydrologyHistory? history = _watershedHistory;
+        if (history is null)
+        {
+            snowSweMeters = Meter.Zero;
+            return false;
+        }
+
+        int subX = WatershedHistoryConstants.WorldToSubCoord(xMeters);
+        int subZ = WatershedHistoryConstants.WorldToSubCoord(zMeters);
+        var subCoord = new SubCellCoord(subX, subZ);
+        lock (_couplingLock)
+        {
+            if (!history.TryGetCell(subCoord.MacroCell, out MacroCellHydrologyState? cell) || cell is null)
+            {
+                snowSweMeters = Meter.Zero;
+                return false;
+            }
+
+            int localIdx = subCoord.LocalSubIndex;
+            if (!cell.IsSubCellInitialized[localIdx])
+            {
+                snowSweMeters = Meter.Zero;
+                return false;
+            }
+
+            // Open-water pond sub-cells accumulate pond ice rather than terrestrial snowpack SWE;
+            // use the owning partition's mean terrestrial snowpack SWE for bank snow seeding.
+            snowSweMeters = cell.IsPondSubCell[localIdx]
+                ? cell.GetPartitionMeanSweMeters(cell.SubToPartitionId[localIdx])
+                : cell.SnowSweMeters[localIdx];
+            return true;
+        }
     }
 
     /// <summary>
@@ -556,6 +616,49 @@ public sealed class TerrainField
     }
 
     /// <summary>
+    /// Samples the live caught-up pond or player-impoundment stage elevation strictly owned by the 64 m sub-cell
+    /// containing (<paramref name="xMeters"/>, <paramref name="zMeters"/>).
+    /// </summary>
+    internal bool TrySampleLocalWatershedPondStageMeters(
+        Meter xMeters,
+        Meter zMeters,
+        out Meter stageMeters,
+        out bool isPlayerImpoundment)
+    {
+        WatershedHydrologyHistory? history = _watershedHistory;
+        if (history is null)
+        {
+            stageMeters = Meter.Zero;
+            isPlayerImpoundment = false;
+            return false;
+        }
+
+        int subX = WatershedHistoryConstants.WorldToSubCoord(xMeters);
+        int subZ = WatershedHistoryConstants.WorldToSubCoord(zMeters);
+        var subCoord = new SubCellCoord(subX, subZ);
+
+        lock (_couplingLock)
+        {
+            if (!history.TryGetCell(subCoord.MacroCell, out MacroCellHydrologyState? cell) || cell is null)
+            {
+                stageMeters = Meter.Zero;
+                isPlayerImpoundment = false;
+                return false;
+            }
+
+            int localIdx = subCoord.LocalSubIndex;
+            if (!cell.IsSubCellInitialized[localIdx])
+            {
+                stageMeters = Meter.Zero;
+                isPlayerImpoundment = false;
+                return false;
+            }
+
+            return cell.TryGetLocalPondStageMeters(localIdx, out stageMeters, out isPlayerImpoundment);
+        }
+    }
+
+    /// <summary>
     /// Discovers upstream <see cref="MacroWatershedGrid"/> sub-cells feeding (<paramref name="xMeters"/>, <paramref name="zMeters"/>),
     /// registers and links them in <see cref="WatershedHistory"/>, and advances the traced upstream watershed batch
     /// and coupled <see cref="Ecohydrology"/> in lockstep per canonical tick to <paramref name="targetWorldTime"/>
@@ -584,12 +687,35 @@ public sealed class TerrainField
             if (weather.ResetRevision != _watershedWeatherResetRevision)
             {
                 history.ReanchorWeather(weather);
+                if (_ecohydrology is not null)
+                {
+                    (WorldTimeSeconds wyStart, EcoMetTickSampler metSampler) = CreateEcoWeatherAnchor(weather);
+                    _ecohydrology.ReanchorWeather(wyStart, metSampler);
+                }
                 _watershedWeatherResetRevision = weather.ResetRevision;
             }
 
             (int targetMacroX, int targetMacroZ) = MacroWatershedGrid.WorldToMacroCell(xMeters, zMeters);
             EnsureConnectedMacroCellsRegisteredLocked(history, targetMacroX, targetMacroZ);
             history.AdvanceUpstreamWatershedTo(targetSubX, targetSubZ, targetWorldTime);
+
+            if (materializeTargetEcoCell
+                && _ecohydrology is not null
+                && _ecohydrology.TryGetCell(targetSubX, targetSubZ, out EcohydrologySubCellState? ecoCell)
+                && ecoCell is not null)
+            {
+                var targetSubCoord = new SubCellCoord(targetSubX, targetSubZ);
+                if (history.TryGetCell(targetSubCoord.MacroCell, out MacroCellHydrologyState? targetCell) && targetCell is not null)
+                {
+                    int localIdx = targetSubCoord.LocalSubIndex;
+                    int partId = targetCell.SubToPartitionId[localIdx];
+                    if (targetCell.IsPartitionInitialized(partId))
+                    {
+                        WorldTimeSeconds partTime = targetCell.GetPartitionLastUpdatedTime(partId);
+                        CatchUpLateMaterializedEcoCellLocked(history, targetCell, localIdx, targetSubX, targetSubZ, ecoCell, partTime);
+                    }
+                }
+            }
         }
     }
 
@@ -610,15 +736,39 @@ public sealed class TerrainField
 
         lock (_couplingLock)
         {
-            if (_playerHydraulicStamps.TryGetValue(key, out var existing))
+            bool hasExisting = _playerHydraulicStamps.TryGetValue(key, out var existing);
+            bool hasWatershedPond = false;
+            if (_watershedHistory is not null)
             {
-                _playerHydraulicStamps[key] = (
-                    existing.SillDeltaMeters + sillDeltaMeters,
-                    AreaM2.Max(AreaM2.Zero, existing.DamGapAreaM2 + damGapAreaM2));
+                var subCoord = new SubCellCoord(subX, subZ);
+                if (_watershedHistory.TryGetCell(subCoord.MacroCell, out MacroCellHydrologyState? cell) && cell is not null)
+                    hasWatershedPond = cell.HasPondInSubCellPartition(subCoord.LocalSubIndex);
+            }
+
+            // Do not accumulate phantom negative sill or gap stamps on free-flowing reaches with no dam or pond.
+            if (sillDeltaMeters <= Meter.Zero && !hasExisting && !hasWatershedPond)
+                return;
+
+            Meter nextSill = (hasExisting ? existing.SillDeltaMeters : Meter.Zero) + sillDeltaMeters;
+            AreaM2 nextGap = AreaM2.Max(AreaM2.Zero, (hasExisting ? existing.DamGapAreaM2 : AreaM2.Zero) + damGapAreaM2);
+            if (nextSill <= Meter.Zero)
+            {
+                if (!hasWatershedPond)
+                {
+                    _playerHydraulicStamps.Remove(key);
+                }
+                else
+                {
+                    nextGap = AreaM2.Zero;
+                    if (nextSill == Meter.Zero)
+                        _playerHydraulicStamps.Remove(key);
+                    else
+                        _playerHydraulicStamps[key] = (nextSill, nextGap);
+                }
             }
             else
             {
-                _playerHydraulicStamps[key] = (sillDeltaMeters, AreaM2.Max(AreaM2.Zero, damGapAreaM2));
+                _playerHydraulicStamps[key] = (nextSill, nextGap);
             }
 
             if (_watershedHistory is not null)
@@ -703,16 +853,159 @@ public sealed class TerrainField
 
     private bool IsEcoStemSiteClear(Meter xMeters, Meter zMeters, Meter clearanceRadiusMeters)
     {
-        if (IsTrailAt(xMeters, zMeters))
+        Fraction x = xMeters.Meters();
+        Fraction z = zMeters.Meters();
+        Meter rawElev = RawElevationAt(xMeters, zMeters);
+        Meter macroDelta = SampleMacroCarveOffsetMeters(xMeters, zMeters);
+        Meter localElev = Meter.Max(Meter.Meters(MinElevationMeters), rawElev + macroDelta);
+        Fraction h = localElev.Meters();
+
+        // 1. Pure static raw-surface gradients (zero DynamicWater bed edits, zero 2 m SPACE tile builds).
+        (Fraction dhdx, Fraction dhdz) = SampleRawGradient(x, z, GradientCoarseStepMeters);
+        Fraction slope = (dhdx * dhdx + dhdz * dhdz).Sqrt();
+        Fraction slopePct = slope * F100;
+        (Fraction fineDhDx, Fraction fineDhDz) = SampleRawGradient(x, z, GradientFineStepMeters);
+        Fraction localSlopePct = (fineDhDx * fineDhDx + fineDhDz * fineDhDz).Sqrt() * F100;
+
+        // Backcountry trail exclusion evaluated purely on raw static terrain.
+        Fraction trailWave = (Fbm2(x * F0_0035 + F2_4, z * F0_0035 - F6_1, _seedTrail) - F0_5).Abs();
+        if (trailWave < F0_0024
+            && h > _waterLevelM + TrailMinAboveWaterMeters
+            && h < TrailMaxElevMeters
+            && slopePct < TrailMaxSlopePct
+            && localSlopePct < TrailMaxLocalSlopePct)
+        {
+            (Fraction step1DhDx, Fraction step1DhDz) = SampleRawGradient(x, z, GradeSampleStepMeters);
+            Fraction oneMeterSlopePct = (step1DhDx * step1DhDx + step1DhDz * step1DhDz).Sqrt() * F100;
+            if (oneMeterSlopePct < TrailMaxLocalSlopePct)
+                return false;
+        }
+
+        // Aspect-aware alpine snowline and exposed bedrock exclusion evaluated purely on static terrain.
+        Fraction northFacing = slope > F0_02 ? dhdz / slope : Fraction.Zero;
+        Fraction snowNoise = (ValueNoise(x * F0_010, z * F0_010, _seedMoisture + 19) - F0_5) * SnowLineNoiseAmpMeters;
+        Fraction snowLine = SnowLineBaseElevMeters - SnowLineNorthDropMeters * northFacing + snowNoise;
+        if (h >= snowLine && slopePct < SnowMaxSlopePct && localSlopePct < SnowMaxLocalSlopePct)
             return false;
 
-        SampleStaticCell(xMeters, zMeters, out Meter staticBedM, out WaterSample staticWater);
-        if (!IsClearOfFluvialChannelWithSample(xMeters, zMeters, in staticWater, clearanceRadiusMeters.Meters()))
+        Fraction alpineBlend = ModelMath.SmoothStep(CirqueMinElevMeters, F95, h);
+        Fraction rockSlopeThresholdPct = ModelMath.Lerp(F46, F34, alpineBlend);
+        Fraction rockLocalThresholdPct = ModelMath.Lerp(F50, F25, ModelMath.SmoothStep(F70, F95, h));
+        if (h >= BedrockMinElevMeters
+            || slopePct >= rockSlopeThresholdPct
+            || (h >= F90 && localSlopePct >= F25)
+            || (slopePct >= F36 && localSlopePct >= rockLocalThresholdPct))
             return false;
 
-        string surf = ClassifyAtSampled(
-            xMeters, zMeters, xMeters.Meters(), zMeters.Meters(), staticBedM.Meters(), in staticWater, out _);
-        return surf is not ("rock" or "snow" or "road");
+        // 2. Standing lakes & 24 m stream clearance (zero 2 m SPACE invocation on dry upland cells).
+        bool hasLake = Hydrology.TrySampleStandingLakeAt(
+            xMeters, zMeters, localElev, macroDelta, Meter.Zero,
+            out _, out Fraction lakeShoreWetness);
+        if (hasLake || lakeShoreWetness > FFluvialClearanceMaxWetnessFrac)
+            return false;
+
+        Fraction clearanceFrac = clearanceRadiusMeters.Meters().LimitTo(Fraction.Zero, FMaxElev);
+        NearestStreamSample nearest = Hydrology.FindNearestStream(xMeters, zMeters, Meter.Meters(F16 + clearanceFrac));
+        if (!nearest.Found)
+            return true;
+
+        Fraction halfW = (nearest.ChannelWidthMeters.Meters() * F0_5)
+            .Max(HydrologyField.MinResolvableBedHalfWidthFraction);
+        Fraction minClearance = halfW * FFluvialClearanceWidthMult + clearanceFrac;
+        if (nearest.DistanceMeters.Meters() < minClearance)
+            return false;
+
+        // Only within the immediate stream-corridor terrace zone (<= 11 m of a real stream) verify static carved bank clearance.
+        if (nearest.DistanceMeters <= Meter.Create(11.0))
+        {
+            SampleStaticCell(xMeters, zMeters, out _, out WaterSample staticWater);
+            if (staticWater.IsSubmerged
+                || staticWater.BedCarveMeters > FFluvialClearanceMaxCarveMeters
+                || staticWater.WetnessFrac > FFluvialClearanceMaxWetnessFrac)
+                return false;
+        }
+
+        return true;
+    }
+
+    private (Fraction DhDx, Fraction DhDz) SampleRawGradient(Fraction x, Fraction z, Fraction stepMeters)
+    {
+        Fraction hx1 = SampleRawHeight(x + stepMeters, z);
+        Fraction hx0 = SampleRawHeight(x - stepMeters, z);
+        Fraction hz1 = SampleRawHeight(x, z + stepMeters);
+        Fraction hz0 = SampleRawHeight(x, z - stepMeters);
+        Fraction twoStep = F2 * stepMeters;
+        return ((hx1 - hx0) / twoStep, (hz1 - hz0) / twoStep);
+    }
+
+    private static (WorldTimeSeconds WaterYearStart, EcoMetTickSampler MetSampler) CreateEcoWeatherAnchor(RockiesWeatherModel weather)
+    {
+        long wyStartDay = WatershedHydrologyPhysics.ComputeWaterYearStartDay(
+            WatershedWeatherSamplers.ComputeImmutableStartDayOfYear(weather));
+        WorldTimeSeconds wyStart = WorldTimeSeconds.FromDays(Fraction.Of(wyStartDay));
+        Fraction startTotalDays = WatershedWeatherSamplers.ComputeImmutableStartTotalDays(weather);
+        Fraction sixHoursSec = Fraction.Of(6.0) * WatershedHistoryConstants.SecondsPerHourFrac;
+
+        EcoMetTickSampler sampler = (ulong _, WorldTimeSeconds worldTime, WorldSeconds durationSeconds, in EcoSiteCondition site, bool _) =>
+        {
+            Fraction totalDays = startTotalDays + worldTime.ToWorldDays();
+            long dayFloor = totalDays.FloorToLong();
+            int doy = (int)(((dayFloor % 365L) + 365L) % 365L) + 1;
+            RockiesWeatherSample ws = weather.SampleAt(Meter.Zero, Meter.Zero, site.ElevationMeters, worldTime);
+            WorldTimeSeconds dawnTime = WorldTimeSeconds.Seconds(
+                Fraction.Of(worldTime.ToWorldDays().FloorToLong()) * WatershedHistoryConstants.SecondsPerDayFrac + sixHoursSec);
+            RockiesWeatherSample dawnSample = weather.SampleAt(Meter.Zero, Meter.Zero, site.ElevationMeters, dawnTime);
+            TempC dailyMin = TempC.Min(ws.AirTempC, dawnSample.AirTempC);
+            return EcoMetTick.FromWeatherSample(in ws, doy, dailyMin, site.ElevationMeters, durationSeconds);
+        };
+        return (wyStart, sampler);
+    }
+
+    private void CatchUpLateMaterializedEcoCellLocked(
+        WatershedHydrologyHistory history,
+        MacroCellHydrologyState cell,
+        int localIdx,
+        int worldSubX,
+        int worldSubZ,
+        EcohydrologySubCellState ecoCell,
+        WorldTimeSeconds partitionTime)
+    {
+        EcohydrologyField? eco = _ecohydrology;
+        if (eco is null || ecoCell.LastUpdatedWorldTime >= partitionTime)
+            return;
+
+        long startDay = ecoCell.LastUpdatedWorldTime.ToWorldDays().FloorToLong();
+        long endDay = partitionTime.ToWorldDays().FloorToLong();
+        if (endDay <= startDay)
+            return;
+        if (endDay - startDay > 400L)
+            startDay = endDay - 400L;
+
+        Meter wx = WatershedHistoryConstants.SubToWorldCenterMeters(worldSubX);
+        Meter wz = WatershedHistoryConstants.SubToWorldCenterMeters(worldSubZ);
+        Fraction soilSat = cell.SampleSoilSaturationFracByLocalIdx(localIdx);
+        Meter snowSwe = cell.SnowSweMeters[localIdx];
+        WorldSeconds daysSinceRain = cell.DaysSinceRain[localIdx];
+
+        for (long d = startDay; d < endDay; d++)
+        {
+            WorldTimeSeconds dayStart = WorldTimeSeconds.FromDays(Fraction.Of(d));
+            WorldTimeSeconds dayEnd = WorldTimeSeconds.FromDays(Fraction.Of(d + 1L));
+            WatershedTickWeatherFrame dayFrame = history.BuildDailyWeatherFrame(dayStart);
+            WatershedWeatherForcing forcing = dayFrame.EvaluateAt(
+                wx, wz, cell.ElevationAslMeters[localIdx],
+                cell.NormalXFrac[localIdx], cell.NormalYFrac[localIdx], cell.NormalZFrac[localIdx]);
+            int doy = ComputeDayOfYearForWorldTime(dayStart);
+            eco.SyncMidnightFromWatershed(
+                worldSubX,
+                worldSubZ,
+                dayEnd,
+                soilSat,
+                snowSwe,
+                daysSinceRain,
+                in forcing,
+                doy);
+        }
     }
 
     private SubCellVegetationCoupling SampleCoupledVegetationForWatershed(
@@ -798,13 +1091,67 @@ public sealed class TerrainField
         return (int)(((dayFloor % 365L) + 365L) % 365L) + 1;
     }
 
+    private int CountCarvedSubCellsInMacro(int cellX, int cellZ)
+    {
+        int sub0X = cellX * MacroCellHydrologyState.SubAxis;
+        int sub0Z = cellZ * MacroCellHydrologyState.SubAxis;
+        int carved = 0;
+        for (int lz = 0; lz < MacroCellHydrologyState.SubAxis; lz++)
+        {
+            int wsz = sub0Z + lz;
+            for (int lx = 0; lx < MacroCellHydrologyState.SubAxis; lx++)
+            {
+                if (MacroWatershed.IsSubCellCarved(sub0X + lx, wsz))
+                    carved++;
+            }
+        }
+        return carved;
+    }
+
+    private void ApplyPersistedHydraulicStampsForCellLocked(WatershedHydrologyHistory history, MacroCellHydrologyState state)
+    {
+        if (_playerHydraulicStamps.Count == 0)
+            return;
+
+        int sub0X = state.Sub0WorldX;
+        int sub0Z = state.Sub0WorldZ;
+        List<(int SubX, int SubZ, Meter SillDeltaMeters, AreaM2 DamGapAreaM2)>? matching = null;
+        foreach (var kv in _playerHydraulicStamps)
+        {
+            int lx = kv.Key.SubX - sub0X;
+            int lz = kv.Key.SubZ - sub0Z;
+            if ((uint)lx < MacroCellHydrologyState.SubAxis && (uint)lz < MacroCellHydrologyState.SubAxis)
+            {
+                matching ??= new List<(int, int, Meter, AreaM2)>(4);
+                matching.Add((kv.Key.SubX, kv.Key.SubZ, kv.Value.SillDeltaMeters, kv.Value.DamGapAreaM2));
+            }
+        }
+
+        if (matching is null)
+            return;
+
+        // Canonical (SubZ, SubX) order guarantees discovery-order-invariant hydraulic replay.
+        matching.Sort(static (a, b) =>
+        {
+            int c = a.SubZ.CompareTo(b.SubZ);
+            return c != 0 ? c : a.SubX.CompareTo(b.SubX);
+        });
+
+        for (int i = 0; i < matching.Count; i++)
+        {
+            var m = matching[i];
+            history.ApplyPlayerHydraulicEdit(m.SubX, m.SubZ, m.SillDeltaMeters, m.DamGapAreaM2);
+        }
+    }
+
     private void EnsureConnectedMacroCellsRegisteredLocked(
         WatershedHydrologyHistory history,
         int targetMacroX,
         int targetMacroZ)
     {
         var start = new MacroCellCoord(targetMacroX, targetMacroZ);
-        var discovered = new List<MacroCellCoord>();
+        var discovered = new List<(MacroCellCoord Coord, int CarvedCount)>();
+        var refreshCells = new List<(MacroCellCoord Coord, int CarvedCount)>();
         var visited = new HashSet<MacroCellCoord>();
         var queue = new Queue<MacroCellCoord>();
 
@@ -817,8 +1164,11 @@ public sealed class TerrainField
             if (cur != start && MacroWatershed.GetCellState(cur.CellX, cur.CellZ) != MacroCellState.HydrologyCarved)
                 continue;
 
-            if (!_registeredWatershedCells.Contains(cur))
-                discovered.Add(cur);
+            int carvedCount = CountCarvedSubCellsInMacro(cur.CellX, cur.CellZ);
+            if (!_registeredMacroCarvedCounts.TryGetValue(cur, out int prevCarved))
+                discovered.Add((cur, carvedCount));
+            else if (carvedCount > prevCarved)
+                refreshCells.Add((cur, carvedCount));
 
             for (int dz = -1; dz <= 1; dz++)
             {
@@ -836,41 +1186,78 @@ public sealed class TerrainField
             }
         }
 
-        if (discovered.Count == 0)
+        if (discovered.Count == 0 && refreshCells.Count == 0)
             return;
 
         // Canonical (CellZ, CellX) registration order guarantees discovery-order invariance.
-        discovered.Sort();
+        discovered.Sort(static (a, b) => a.Coord.CompareTo(b.Coord));
+        refreshCells.Sort(static (a, b) => a.Coord.CompareTo(b.Coord));
 
         for (int i = 0; i < discovered.Count; i++)
         {
-            MacroCellCoord coord = discovered[i];
-            MacroCellHydrologyState state = BuildMacroCellHydrologyStateLocked(coord.CellX, coord.CellZ);
-            history.RegisterCell(state, openWorldBorderExitsByDefault: true);
-            _registeredWatershedCells.Add(coord);
-
-            // Apply any persisted player hydraulic stamps targeting this newly registered macro-cell.
-            int sub0X = state.Sub0WorldX;
-            int sub0Z = state.Sub0WorldZ;
-            foreach (var kv in _playerHydraulicStamps)
-            {
-                int lx = kv.Key.SubX - sub0X;
-                int lz = kv.Key.SubZ - sub0Z;
-                if ((uint)lx < MacroCellHydrologyState.SubAxis && (uint)lz < MacroCellHydrologyState.SubAxis)
-                {
-                    history.ApplyPlayerHydraulicEdit(kv.Key.SubX, kv.Key.SubZ, kv.Value.SillDeltaMeters, kv.Value.DamGapAreaM2);
-                }
-            }
+            MacroCellCoord coord = discovered[i].Coord;
+            MacroCellHydrologyState state = BuildMacroCellHydrologyStateLocked(coord.CellX, coord.CellZ, _crossMacroExits);
+            history.RegisterCell(state, openWorldBorderExitsByDefault: false);
+            _registeredMacroCarvedCounts[coord] = discovered[i].CarvedCount;
+            ApplyPersistedHydraulicStampsForCellLocked(history, state);
         }
 
-        // Connect all cross-macro-cell partition links whose source and target cells are now registered.
+        List<CrossMacroExitRecord>? rebuiltExits = null;
+        for (int i = 0; i < refreshCells.Count; i++)
+        {
+            MacroCellCoord coord = refreshCells[i].Coord;
+            rebuiltExits ??= new List<CrossMacroExitRecord>(16);
+            rebuiltExits.Clear();
+            MacroCellHydrologyState rebuilt = BuildMacroCellHydrologyStateLocked(coord.CellX, coord.CellZ, rebuiltExits);
+            if (history.TryReplaceUninitializedCell(rebuilt, openWorldBorderExitsByDefault: false))
+            {
+                _crossMacroExits.RemoveAll(r => r.SourceMacro == coord);
+                _crossMacroExits.AddRange(rebuiltExits);
+                ApplyPersistedHydraulicStampsForCellLocked(history, rebuilt);
+            }
+            else if (history.TryGetCell(coord, out MacroCellHydrologyState? existing) && existing is not null)
+            {
+                for (int s = 0; s < MacroCellHydrologyState.SubCount; s++)
+                {
+                    existing.RefreshUninitializedSubCell(
+                        s,
+                        rebuilt.BedElevMeters[s],
+                        rebuilt.ElevationAslMeters[s],
+                        rebuilt.SoilThicknessMeters[s],
+                        rebuilt.FractureWeaknessFrac[s],
+                        rebuilt.D8Slope[s],
+                        in rebuilt.DefaultVegetation[s]);
+                }
+            }
+            _registeredMacroCarvedCounts[coord] = refreshCells[i].CarvedCount;
+        }
+
+        // Canonical sort & one-pass compaction of pending cross-macro-cell partition links (eliminates O(N^2) rescans).
+        if (_crossMacroExits.Count > 1)
+        {
+            _crossMacroExits.Sort(static (a, b) =>
+            {
+                int c = a.SourceMacro.CompareTo(b.SourceMacro);
+                if (c != 0) return c;
+                c = a.SourcePartitionId.CompareTo(b.SourcePartitionId);
+                if (c != 0) return c;
+                c = a.SourceExitSubLocalIdx.CompareTo(b.SourceExitSubLocalIdx);
+                if (c != 0) return c;
+                c = a.TargetMacro.CompareTo(b.TargetMacro);
+                return c != 0 ? c : a.TargetLocalIdx.CompareTo(b.TargetLocalIdx);
+            });
+        }
+
+        int writeIdx = 0;
         for (int i = 0; i < _crossMacroExits.Count; i++)
         {
             CrossMacroExitRecord rec = _crossMacroExits[i];
-            if (!history.TryGetCell(rec.SourceMacro, out MacroCellHydrologyState? src) || src is null)
+            if (!history.TryGetCell(rec.SourceMacro, out MacroCellHydrologyState? src) || src is null
+                || !history.TryGetCell(rec.TargetMacro, out MacroCellHydrologyState? dst) || dst is null)
+            {
+                _crossMacroExits[writeIdx++] = rec;
                 continue;
-            if (!history.TryGetCell(rec.TargetMacro, out MacroCellHydrologyState? dst) || dst is null)
-                continue;
+            }
 
             int dstPart = dst.SubToPartitionId[rec.TargetLocalIdx];
             if (WouldCreatePartitionCycle(src, rec.SourcePartitionId, dst, dstPart))
@@ -889,9 +1276,14 @@ public sealed class TerrainField
                 targetReceiveSubLocalIdx: rec.TargetLocalIdx);
             history.ConnectPartitions(in link);
         }
+        if (writeIdx < _crossMacroExits.Count)
+            _crossMacroExits.RemoveRange(writeIdx, _crossMacroExits.Count - writeIdx);
     }
 
-    private MacroCellHydrologyState BuildMacroCellHydrologyStateLocked(int cellX, int cellZ)
+    private MacroCellHydrologyState BuildMacroCellHydrologyStateLocked(
+        int cellX,
+        int cellZ,
+        List<CrossMacroExitRecord>? outCrossMacroExits = null)
     {
         var state = new MacroCellHydrologyState(cellX, cellZ);
         int sub0X = state.Sub0WorldX;
@@ -1014,21 +1406,20 @@ public sealed class TerrainField
                     int nlz = lz + dz8[d];
                     int nwsx = wsx + dx8[d];
                     int nwsz = wsz + dz8[d];
-                    Fraction nbElev;
+                    Fraction drop;
                     if ((uint)nlx < axis && (uint)nlz < axis)
                     {
-                        nbElev = filledElev[nlz * axis + nlx].Meters();
+                        drop = hereElev - filledElev[nlz * axis + nlx].Meters();
                     }
                     else
                     {
-                        nbElev = MacroWatershed.IsSubCellCarved(nwsx, nwsz)
-                            ? MacroWatershed.GetSubCellFilledSurfaceElevMeters(nwsx, nwsz).Meters()
-                            : RawElevationAt(
-                                WatershedHistoryConstants.SubToWorldCenterMeters(nwsx),
-                                WatershedHistoryConstants.SubToWorldCenterMeters(nwsz)).Meters();
+                        // Symmetric raw-terrain border comparison guarantees discovery-order-invariant macro links.
+                        Fraction nbRawElev = RawElevationAt(
+                            WatershedHistoryConstants.SubToWorldCenterMeters(nwsx),
+                            WatershedHistoryConstants.SubToWorldCenterMeters(nwsz)).Meters();
+                        drop = rawBedArr[s].Meters() - nbRawElev;
                     }
 
-                    Fraction drop = hereElev - nbElev;
                     if (drop <= Fraction.Zero)
                         continue;
 
@@ -1236,9 +1627,9 @@ public sealed class TerrainField
                 }
             }
 
-            if (hasCrossExit[term])
+            if (outCrossMacroExits is not null && hasCrossExit[term])
             {
-                _crossMacroExits.Add(new CrossMacroExitRecord(
+                outCrossMacroExits.Add(new CrossMacroExitRecord(
                     sourceMacro: state.Coord,
                     sourcePartitionId: p,
                     sourceExitSubLocalIdx: term,

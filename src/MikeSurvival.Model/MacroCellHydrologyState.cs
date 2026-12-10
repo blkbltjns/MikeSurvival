@@ -52,6 +52,7 @@ public sealed class MacroCellHydrologyState
     private static readonly Fraction TinyTimeTolSec = Fraction.Of(1e-6);
     private static readonly Fraction RainResetDepthMetersFrac = Fraction.Of(0.001);
     private static readonly Fraction StageDischargeDeltaThresholdM3s = Fraction.Of(0.002);
+    private static readonly VolumeM3 ImpoundmentDrainedVolumeM3 = VolumeM3.CubicMeters(0.01);
     private static readonly WorldSeconds MaxDryCrustDuration = WorldSeconds.Seconds(60.0 * 86400.0);
 
     internal sealed class PartitionExitSlot
@@ -160,6 +161,7 @@ public sealed class MacroCellHydrologyState
     private DischargeM3PerSec[] _pondUpstreamInflow = Array.Empty<DischargeM3PerSec>();
     private Meter[] _pondSampleWorldX = Array.Empty<Meter>();
     private Meter[] _pondSampleWorldZ = Array.Empty<Meter>();
+    private bool[] _pondIsPlayerImpoundment = Array.Empty<bool>();
     private DischargeM3PerSec[] _exitSlotSurfaceQ = Array.Empty<DischargeM3PerSec>();
     private VolumeM3[] _exitSlotSubsurfaceVol = Array.Empty<VolumeM3>();
     private SedimentFluxM3PerSec[] _exitSlotSedimentQs = Array.Empty<SedimentFluxM3PerSec>();
@@ -343,6 +345,7 @@ public sealed class MacroCellHydrologyState
         _pondUpstreamInflow = new DischargeM3PerSec[Ponds.Length];
         _pondSampleWorldX = new Meter[Ponds.Length];
         _pondSampleWorldZ = new Meter[Ponds.Length];
+        _pondIsPlayerImpoundment = new bool[Ponds.Length];
         _exitSlotSurfaceQ = new DischargeM3PerSec[_exitSlots.Length];
         _exitSlotSubsurfaceVol = new VolumeM3[_exitSlots.Length];
         _exitSlotSedimentQs = new SedimentFluxM3PerSec[_exitSlots.Length];
@@ -657,9 +660,12 @@ public sealed class MacroCellHydrologyState
                 return false;
 
             int rId = SubToReachId[localSubIdx];
-            int exitSub = (rId >= 0 && rId < Reaches.Length && Reaches[rId].ExitSubCellLocalIdx >= 0)
-                ? Reaches[rId].ExitSubCellLocalIdx
-                : localSubIdx;
+            int spillTargetReachId = (rId >= 0 && rId < Reaches.Length) ? Reaches[rId].DownstreamReachId : -1;
+            int exitSub = spillTargetReachId >= 0
+                ? -1
+                : ((rId >= 0 && rId < Reaches.Length && Reaches[rId].ExitSubCellLocalIdx >= 0)
+                    ? Reaches[rId].ExitSubCellLocalIdx
+                    : localSubIdx);
             Meter bed = BedElevMeters[localSubIdx];
             Meter baseSill = bed + Meter.Create(0.05);
             var impoundment = new BasinStageStorageState(
@@ -670,7 +676,7 @@ public sealed class MacroCellHydrologyState
                 baseAreaM2: AreaM2.SquareMeters(384.0),
                 rimAreaM2: AreaM2.SquareMeters(1536.0),
                 elevationAslMeters: ElevationAslMeters[localSubIdx],
-                spillTargetReachId: -1,
+                spillTargetReachId: spillTargetReachId,
                 exitSubCellLocalIdx: exitSub,
                 initialVolume: VolumeM3.Zero);
             impoundment.PlayerSillDeltaMeters = sillDeltaMeters;
@@ -687,8 +693,10 @@ public sealed class MacroCellHydrologyState
             Array.Resize(ref _pondUpstreamInflow, newIdx + 1);
             Array.Resize(ref _pondSampleWorldX, newIdx + 1);
             Array.Resize(ref _pondSampleWorldZ, newIdx + 1);
+            Array.Resize(ref _pondIsPlayerImpoundment, newIdx + 1);
             _pondSampleWorldX[newIdx] = WatershedHistoryConstants.SubToWorldCenterMeters(Sub0WorldX + (localSubIdx % SubAxis));
             _pondSampleWorldZ[newIdx] = WatershedHistoryConstants.SubToWorldCenterMeters(Sub0WorldZ + (localSubIdx / SubAxis));
+            _pondIsPlayerImpoundment[newIdx] = true;
 
             int[] oldPartPonds = _partitionPondIndices[partitionId];
             int[] nextPartPonds = new int[oldPartPonds.Length + 1];
@@ -707,14 +715,137 @@ public sealed class MacroCellHydrologyState
         BasinStageStorageState pond = Ponds[pondIdx];
         Meter minDelta = -(pond.BaseSillElevMeters - pond.BedElevMeters);
         Meter nextSillDelta = Meter.Max(minDelta, pond.PlayerSillDeltaMeters + sillDeltaMeters);
-        AreaM2 nextGap = AreaM2.Max(AreaM2.Zero, pond.DamGapAreaM2 + damGapAreaM2);
-        if (nextSillDelta == pond.PlayerSillDeltaMeters && nextGap == pond.DamGapAreaM2)
+        AreaM2 nextGap = nextSillDelta <= Meter.Zero
+            ? AreaM2.Zero
+            : AreaM2.Max(AreaM2.Zero, pond.DamGapAreaM2 + damGapAreaM2);
+        bool isSyntheticImpoundment = pondIdx < _pondIsPlayerImpoundment.Length && _pondIsPlayerImpoundment[pondIdx];
+
+        // If a player removes a previously built synthetic dam, re-attach on positive sill or detach once drained.
+        int localReachId = SubToReachId[localSubIdx];
+        bool reattached = false;
+        if (isSyntheticImpoundment && nextSillDelta > Meter.Zero
+            && localReachId >= 0 && localReachId < _reachImpoundmentPondIdx.Length
+            && _reachImpoundmentPondIdx[localReachId] < 0)
+        {
+            _reachImpoundmentPondIdx[localReachId] = pondIdx;
+            reattached = true;
+        }
+
+        if (nextSillDelta == pond.PlayerSillDeltaMeters && nextGap == pond.DamGapAreaM2 && !reattached)
             return false;
 
         pond.PlayerSillDeltaMeters = nextSillDelta;
         pond.DamGapAreaM2 = nextGap;
+
+        if (isSyntheticImpoundment && nextSillDelta <= Meter.Zero && pond.Volume <= ImpoundmentDrainedVolumeM3)
+            DetachPlayerImpoundmentReach(pondIdx);
+
         WaterStageRevision++;
         return true;
+    }
+
+    /// <summary>True if the partition owning <paramref name="localSubIdx"/> currently has any pond or active impoundment.</summary>
+    public bool HasPondInSubCellPartition(int localSubIdx)
+    {
+        EnsurePrecomputed();
+        if ((uint)localSubIdx >= SubCount)
+            return false;
+        if (SubToPondIndex[localSubIdx] >= 0)
+            return true;
+        int partId = SubToPartitionId[localSubIdx];
+        return _partitionPondIndices[partId].Length > 0;
+    }
+
+    /// <summary>
+    /// Samples the pond stage elevation strictly owned by <paramref name="localSubIdx"/> (either a natural
+    /// lake/tarn sub-cell or an active player impoundment on that sub-cell's reach), avoiding false stage
+    /// bleed from a pond at a different elevation elsewhere in the partition.
+    /// </summary>
+    internal bool TryGetLocalPondStageMeters(int localSubIdx, out Meter stageMeters, out bool isPlayerImpoundment)
+    {
+        EnsurePrecomputed();
+        if ((uint)localSubIdx >= SubCount)
+        {
+            stageMeters = Meter.Zero;
+            isPlayerImpoundment = false;
+            return false;
+        }
+
+        int pondIdx = SubToPondIndex[localSubIdx];
+        if (pondIdx >= 0 && pondIdx < Ponds.Length)
+        {
+            stageMeters = Ponds[pondIdx].StageMeters;
+            isPlayerImpoundment = pondIdx < _pondIsPlayerImpoundment.Length && _pondIsPlayerImpoundment[pondIdx];
+            return true;
+        }
+
+        int reachId = SubToReachId[localSubIdx];
+        if (reachId >= 0 && reachId < _reachImpoundmentPondIdx.Length)
+        {
+            int impIdx = _reachImpoundmentPondIdx[reachId];
+            if (impIdx >= 0 && impIdx < Ponds.Length)
+            {
+                stageMeters = Ponds[impIdx].StageMeters;
+                isPlayerImpoundment = true;
+                return true;
+            }
+        }
+
+        stageMeters = Meter.Zero;
+        isPlayerImpoundment = false;
+        return false;
+    }
+
+    /// <summary>
+    /// Refreshes elevation, geology, slope, and default vegetation for a sub-cell whose partition has
+    /// not yet been initialized (e.g. opposite side of a ridge-straddling macro-cell carved later).
+    /// </summary>
+    internal bool RefreshUninitializedSubCell(
+        int localIdx,
+        Meter bedElevMeters,
+        Meter elevAslMeters,
+        Meter soilThicknessMeters,
+        Fraction fractureWeaknessFrac,
+        ChannelSlope d8Slope,
+        in SubCellVegetationCoupling defaultVeg)
+    {
+        EnsurePrecomputed();
+        if ((uint)localIdx >= SubCount)
+            return false;
+        int partId = SubToPartitionId[localIdx];
+        if (IsPartitionInitialized(partId))
+            return false;
+
+        BedElevMeters[localIdx] = bedElevMeters;
+        ElevationAslMeters[localIdx] = elevAslMeters;
+        SoilThicknessMeters[localIdx] = soilThicknessMeters;
+        FractureWeaknessFrac[localIdx] = fractureWeaknessFrac;
+        D8Slope[localIdx] = d8Slope;
+        DefaultVegetation[localIdx] = defaultVeg;
+
+        Meter cap = soilThicknessMeters > MinSoilThicknessMeters
+            ? soilThicknessMeters * WatershedHydrologyPhysics.SoilEffectivePorosity
+            : Meter.Zero;
+        SoilCapacityMeters[localIdx] = cap;
+        _soilFieldCapMeters[localIdx] = cap * WatershedHydrologyPhysics.SoilFieldCapacityFrac;
+
+        Fraction pRatio = (-(elevAslMeters.Meters() / ScaleHeightMeters)).Exp();
+        _psychroGammaKpaPerC[localIdx] = PsychrometricCoeffPerC * SeaLevelPressureKpa * pRatio;
+        _deepPercRateMmPerDayAtSat[localIdx] = DeepPercBaseMmPerDay
+            * (Fraction.One + TwoFrac * fractureWeaknessFrac.Limit01());
+        _darcyBaseLambdaPerSec[localIdx] = (WatershedHydrologyPhysics.SoilKLatMps.Mps()
+            / WatershedHydrologyPhysics.SoilEffectivePorosity)
+            * (d8Slope.RiseOverRun() / WatershedHistoryConstants.SubCellSizeMeters.Meters());
+        return true;
+    }
+
+    private void DetachPlayerImpoundmentReach(int pondIdx)
+    {
+        for (int r = 0; r < _reachImpoundmentPondIdx.Length; r++)
+        {
+            if (_reachImpoundmentPondIdx[r] == pondIdx)
+                _reachImpoundmentPondIdx[r] = -1;
+        }
     }
 
     public DischargeM3PerSec GetPartitionPrimaryExitDischarge(int partitionId)
@@ -1462,6 +1593,13 @@ public sealed class MacroCellHydrologyState
                 if (pondExitIdx >= 0)
                     _exitSlotSurfaceQ[pondExitIdx] += pond.LastSpillQ;
             }
+
+            if (pi < _pondIsPlayerImpoundment.Length && _pondIsPlayerImpoundment[pi]
+                && pond.PlayerSillDeltaMeters <= Meter.Zero
+                && pond.Volume <= ImpoundmentDrainedVolumeM3)
+            {
+                DetachPlayerImpoundmentReach(pi);
+            }
         }
 
         // 5. Route remaining reaches in topological order (downstream of ponds & free-draining reaches).
@@ -1594,7 +1732,7 @@ public sealed class MacroCellHydrologyState
         _reachOutMean[reachIdx] = qOutMean;
         _reachOutMeanQs[reachIdx] = qsMean;
 
-        if (reach.DownstreamReachId >= 0)
+        if (reach.DownstreamReachId >= 0 && _reachImpoundmentPondIdx[reachIdx] < 0)
             _reachInflow[reach.DownstreamReachId] += qOutMean;
     }
 

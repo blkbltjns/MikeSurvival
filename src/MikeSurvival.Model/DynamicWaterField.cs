@@ -140,6 +140,9 @@ public sealed class DynamicWaterField
     private bool _hasFocus;
     private double _focusXMeters;
     private double _focusZMeters;
+    private bool _hasFocusSubCell;
+    private int _lastFocusSubX;
+    private int _lastFocusSubZ;
     private double _activeRadiusMeters = 44.0;
     private float _slowPhysicsIntervalSec;
     private double _slowPhysicsAccumSec;
@@ -373,15 +376,9 @@ public sealed class DynamicWaterField
             if (!_hasExplicitSeasonalFlowScale)
                 SyncSeasonalFlowScaleFromWeather(weather);
 
-            Second now = Second.Create(_simTimeSeconds);
-            Fraction flowScaleFrac = Fraction.Of(_seasonalFlowScale);
             foreach (WaterBlock blk in _blocks.Values)
             {
-                _persistedBedDeltas.TryGetValue((blk.Bx, blk.Bz), out double[]? persistedDelta);
-                blk.SeedFromTerrain(_terrain, persistedDelta, flowScaleFrac);
-                EnsureBlockWatershedInitialized(blk);
-                blk.ReapplyWeatherMoistureAndSnow(weather, _terrain);
-                blk.LastWatershedUpdateTimeSeconds = now;
+                ReseedExistingBlockPreservingObstacles(blk, weather);
                 blk.Wake();
             }
             Interlocked.Increment(ref _surfaceStateRevision);
@@ -435,7 +432,14 @@ public sealed class DynamicWaterField
         _focusZMeters = pz;
         _activeRadiusMeters = activeR;
 
-        if (_weather != null && !_hasExplicitSeasonalFlowScale && _terrain.IsWatershedHistoryInitialized)
+        int focusSubX = WatershedHistoryConstants.WorldToSubCoord(playerXMeters);
+        int focusSubZ = WatershedHistoryConstants.WorldToSubCoord(playerZMeters);
+        bool focusSubChanged = !_hasFocusSubCell || focusSubX != _lastFocusSubX || focusSubZ != _lastFocusSubZ;
+        _hasFocusSubCell = true;
+        _lastFocusSubX = focusSubX;
+        _lastFocusSubZ = focusSubZ;
+
+        if (_weather != null && !_hasExplicitSeasonalFlowScale && (!_terrain.IsWatershedHistoryInitialized || focusSubChanged))
             SyncSeasonalFlowScaleFromWeather(_weather);
 
         int bx0 = WorldToBlockCoord(px - activeR);
@@ -453,8 +457,21 @@ public sealed class DynamicWaterField
                 bool shouldWake = CenterDistToBlock(px, pz, bx, bz) <= activeR + 4.0;
                 if (_blocks.TryGetValue((bx, bz), out WaterBlock? existing))
                 {
-                    if (shouldWake && !existing.IsAwake && existing.SleptOutOfRange && existing.WetCellCount > 0)
-                        existing.Wake();
+                    if (shouldWake && !existing.IsAwake && existing.SleptOutOfRange)
+                    {
+                        bool stageStale = _weather != null
+                            && (existing.LastSeededWaterStageRevision != _terrain.WaterStageRevision
+                                || (existing.LastSeededFlowScale - Fraction.Of(_seasonalFlowScale)).Abs() > Fraction.Of(0.015));
+                        if (stageStale)
+                        {
+                            ReseedExistingBlockPreservingObstacles(existing, _weather!);
+                            existing.Wake();
+                        }
+                        else if (existing.WetCellCount > 0)
+                        {
+                            existing.Wake();
+                        }
+                    }
                     continue;
                 }
 
@@ -1531,49 +1548,49 @@ public sealed class DynamicWaterField
         int bx1 = WorldToBlockCoord(cx + r);
         int bz0 = WorldToBlockCoord(cz - r);
         int bz1 = WorldToBlockCoord(cz + r);
-        double sum = 0.0;
+        Fraction sum = Fraction.Zero;
         for (int bz = bz0; bz <= bz1; bz++)
         {
             for (int bx = bx0; bx <= bx1; bx++)
             {
                 if (_blocks.TryGetValue((bx, bz), out WaterBlock? blk))
-                    sum += blk.SumSnowSweMetersInCircle(Fraction.Of(cx), Fraction.Of(cz), Fraction.Of(rSq)).ToDisplayDouble();
+                    sum = sum + blk.SumSnowSweMetersInCircle(Fraction.Of(cx), Fraction.Of(cz), Fraction.Of(rSq));
             }
         }
-        return Fraction.Of(sum * CellSizeD * CellSizeD);
+        return sum * Fraction.Of(CellSizeD * CellSizeD);
     }
 
     internal Fraction ComputeTotalSnowSweVolumeM3()
     {
-        double sum = 0.0;
+        Fraction sum = Fraction.Zero;
         foreach (WaterBlock blk in _blocks.Values)
-            sum += blk.SumSnowSweMeters().ToDisplayDouble();
-        return Fraction.Of(sum * CellSizeD * CellSizeD);
+            sum = sum + blk.SumSnowSweMeters();
+        return sum * Fraction.Of(CellSizeD * CellSizeD);
     }
 
     internal Fraction ComputeTotalSubsurfaceVolumeM3()
     {
-        double sum = 0.0;
+        Fraction sum = Fraction.Zero;
         foreach (WaterBlock blk in _blocks.Values)
-            sum += blk.SumSubsurfaceWaterMeters().ToDisplayDouble();
-        return Fraction.Of(sum * CellSizeD * CellSizeD);
+            sum = sum + blk.SumSubsurfaceWaterMeters();
+        return sum * Fraction.Of(CellSizeD * CellSizeD);
     }
 
     internal Fraction ComputeTotalSoilVolumeM3()
     {
-        double sum = 0.0;
+        Fraction sum = Fraction.Zero;
         foreach (WaterBlock blk in _blocks.Values)
-            sum += blk.SumSoilThicknessMeters().ToDisplayDouble();
-        return Fraction.Of(sum * CellSizeD * CellSizeD);
+            sum = sum + blk.SumSoilThicknessMeters();
+        return sum * Fraction.Of(CellSizeD * CellSizeD);
     }
 
     /// <summary>Computes total water volume (m^3) across all currently allocated blocks.</summary>
     public Fraction ComputeTotalVolumeM3()
     {
-        double sum = 0.0;
+        Fraction sum = Fraction.Zero;
         foreach (WaterBlock blk in _blocks.Values)
-            sum += blk.SumDepthMeters().ToDisplayDouble();
-        return Fraction.Of(sum * CellSizeD * CellSizeD);
+            sum = sum + blk.SumDepthMeters();
+        return sum * Fraction.Of(CellSizeD * CellSizeD);
     }
 
     /// <summary>Computes aggregate diagnostic statistics across all currently allocated blocks.</summary>
@@ -1769,7 +1786,7 @@ public sealed class DynamicWaterField
             {
                 Meter wx = Meter.Create(ox + px * 2.0);
                 WaterSample ws = _terrain.Hydrology.SampleAt(wx, wz);
-                if (ws.WaterDepthMeters.Meters().ToDisplayDouble() > 0.001)
+                if (ws.WaterDepthMeters > Meter.Create(0.001))
                     return true;
             }
         }
@@ -1825,6 +1842,20 @@ public sealed class DynamicWaterField
         if (wakeNeighbors)
             WakeNeighborBlocks(bx, bz);
         return blk;
+    }
+
+    private void ReseedExistingBlockPreservingObstacles(WaterBlock blk, RockiesWeatherModel weather)
+    {
+        _persistedBedDeltas.TryGetValue((blk.Bx, blk.Bz), out double[]? persistedDelta);
+        blk.SeedFromTerrain(_terrain, persistedDelta, Fraction.Of(_seasonalFlowScale));
+        lock (_geologyLock)
+        {
+            if (_boulders.Count > 0 || _geologyBoulders.Count > 0)
+                blk.RebuildBoulders(_boulders, _geologyBoulders);
+        }
+        EnsureBlockWatershedInitialized(blk);
+        blk.ReapplyWeatherMoistureAndSnow(weather, _terrain);
+        blk.LastWatershedUpdateTimeSeconds = Second.Create(_simTimeSeconds);
     }
 
     private void InitializeExistingBlocksWatershed()
@@ -2997,6 +3028,8 @@ public sealed class DynamicWaterField
         }
 
         public bool SleptOutOfRange { get; private set; }
+        public int LastSeededWaterStageRevision { get; private set; } = -1;
+        public Fraction LastSeededFlowScale { get; private set; } = Fraction.One;
 
         public void Wake()
         {
@@ -3018,11 +3051,27 @@ public sealed class DynamicWaterField
             double depthScale = Math.Abs(clampedScale - 1.0) < 1e-6 ? 1.0 : Math.Pow(clampedScale, 0.4);
             double velScale = Math.Abs(clampedScale - 1.0) < 1e-6 ? 1.0 : Math.Pow(clampedScale, 0.35);
 
+            double livePondStageM = 0.0;
+            bool hasLocalPond = false;
+            bool isPlayerImpoundment = false;
+            if (terrain.IsWatershedHistoryInitialized
+                && terrain.TrySampleLocalWatershedPondStageMeters(
+                    Meter.Create(_originXD + BlockSpanD * 0.5),
+                    Meter.Create(_originZD + BlockSpanD * 0.5),
+                    out Meter pondStageM,
+                    out isPlayerImpoundment)
+                && pondStageM > Meter.Zero)
+            {
+                hasLocalPond = true;
+                livePondStageM = pondStageM.Meters().ToDisplayDouble();
+            }
+
             const int n = BlockCells;
             double half = CellSizeD * 0.5;
             int wetCount = 0;
             double maxWave = 0.25;
             double maxAbsDelta = 0.0;
+            Meter minImpoundCarve = Meter.Create(0.05);
 
             for (int lz = 0; lz < n; lz++)
             {
@@ -3040,29 +3089,64 @@ public sealed class DynamicWaterField
                     _baseBedMeters[idx] = baseBed;
                     _baseCarveMeters[idx] = hydro.BedCarveMeters;
                     _bedDeltaMeters[idx] = delta;
-                    _bedMeters[idx] = Math.Max(MinBedElevationMeters, baseBed + delta);
+                    double cellBed = Math.Max(MinBedElevationMeters, baseBed + delta);
+                    _bedMeters[idx] = cellBed;
                     double absDelta = Math.Abs(delta);
                     if (absDelta > maxAbsDelta) maxAbsDelta = absDelta;
 
                     double h = hydro.WaterDepthMeters.Meters().ToDisplayDouble();
-                    if (h > 0.001)
+                    bool applyImpoundment = hasLocalPond
+                        && isPlayerImpoundment
+                        && (hydro.IsSubmerged || hydro.BedCarveMeters > minImpoundCarve)
+                        && cellBed < livePondStageM
+                        && livePondStageM - cellBed <= 3.5;
+
+                    if (h > 0.001 || applyImpoundment)
                     {
-                        double spdRaw = hydro.CurrentSpeedMps.Mps().ToDisplayDouble();
-                        bool isQuiescentLake = spdRaw < 0.05 && h > 0.05;
+                        double spdRaw = h > 0.001 ? hydro.CurrentSpeedMps.Mps().ToDisplayDouble() : 0.0;
+                        bool isQuiescentLake = h > 0.05 && spdRaw < 0.05;
                         double hScaled = isQuiescentLake ? h : h * depthScale;
                         double spd = isQuiescentLake ? spdRaw : spdRaw * velScale;
-                        double vx = hydro.FlowDirX.ToDisplayDouble() * spd;
-                        double vz = hydro.FlowDirZ.ToDisplayDouble() * spd;
-                        _depthMeters[idx] = hScaled;
-                        _qxM2PerSec[idx] = hScaled * vx;
-                        _qzM2PerSec[idx] = hScaled * vz;
-                        _froude[idx] = hydro.FroudeNumber.Number().ToDisplayDouble();
-                        wetCount++;
-                        if (lx < minX) minX = lx;
-                        if (lx > maxX) maxX = lx;
 
-                        double wave = spd + Math.Sqrt(GravityMps2 * hScaled);
-                        if (wave > maxWave) maxWave = wave;
+                        if (hasLocalPond && !isPlayerImpoundment
+                            && hydro.Kind is WaterKind.Lake or WaterKind.Tarn
+                            && Math.Abs(livePondStageM - (baseBed + h)) <= 4.0)
+                        {
+                            hScaled = Math.Max(0.0, livePondStageM - cellBed);
+                            spd = 0.0;
+                        }
+                        else if (applyImpoundment)
+                        {
+                            double impDepth = livePondStageM - cellBed;
+                            if (impDepth > hScaled)
+                            {
+                                hScaled = impDepth;
+                                spd = 0.0;
+                            }
+                        }
+
+                        if (hScaled > 0.001)
+                        {
+                            double vx = spd > 0.0 ? hydro.FlowDirX.ToDisplayDouble() * spd : 0.0;
+                            double vz = spd > 0.0 ? hydro.FlowDirZ.ToDisplayDouble() * spd : 0.0;
+                            _depthMeters[idx] = hScaled;
+                            _qxM2PerSec[idx] = hScaled * vx;
+                            _qzM2PerSec[idx] = hScaled * vz;
+                            _froude[idx] = spd > 0.0 ? hydro.FroudeNumber.Number().ToDisplayDouble() : 0.0;
+                            wetCount++;
+                            if (lx < minX) minX = lx;
+                            if (lx > maxX) maxX = lx;
+
+                            double wave = spd + Math.Sqrt(GravityMps2 * hScaled);
+                            if (wave > maxWave) maxWave = wave;
+                        }
+                        else
+                        {
+                            _depthMeters[idx] = 0.0;
+                            _qxM2PerSec[idx] = 0.0;
+                            _qzM2PerSec[idx] = 0.0;
+                            _froude[idx] = 0.0;
+                        }
                     }
                     else
                     {
@@ -3147,6 +3231,8 @@ public sealed class DynamicWaterField
             _maxAbsBedDeltaMeters = maxAbsDelta;
             WetCellCount = wetCount;
             MaxWaveSpeedMps = (float)maxWave;
+            LastSeededWaterStageRevision = terrain.WaterStageRevision;
+            LastSeededFlowScale = Fraction.Of(clampedScale);
             _padBedInteriorDirty = true;
             IncrementVersion();
         }
@@ -4458,19 +4544,43 @@ public sealed class DynamicWaterField
             if (_snowSweMeters == null || _nextSnowSweMeters == null || _effectiveAslMeters == null)
                 return;
 
+            const int n = BlockCells;
             double blockDriftMult = 1.0;
+            bool hasWatershedSweAnchor = false;
+            double wsSweMeters = 0.0;
+            double wsSweScale = 1.0;
             if (terrain != null)
             {
+                Meter blockCenterX = Meter.Create(_originXD + BlockSpanD * 0.5);
+                Meter blockCenterZ = Meter.Create(_originZD + BlockSpanD * 0.5);
                 LocalWindSample blockWind = RockiesWindField.SampleAt(
                     terrain,
                     weather,
-                    Meter.Create(_originXD + BlockSpanD * 0.5),
-                    Meter.Create(_originZD + BlockSpanD * 0.5),
+                    blockCenterX,
+                    blockCenterZ,
                     Fraction.Zero);
                 blockDriftMult = blockWind.SnowDriftMultiplierFrac.ToDisplayDouble();
+
+                if (terrain.TrySampleWatershedSnowSweMeters(blockCenterX, blockCenterZ, out Meter wsSweM))
+                {
+                    hasWatershedSweAnchor = true;
+                    wsSweMeters = wsSweM.Meters().ToDisplayDouble();
+                    int centerIdx = (n / 2) * n + (n / 2);
+                    double refWeatherSwe = weather.SampleSnowSweMeters(
+                        Meter.Create(_effectiveAslMeters[centerIdx]),
+                        0f,
+                        1f,
+                        0f,
+                        Fraction.Zero).Meters().ToDisplayDouble();
+                    if (wsSweMeters <= 1e-6)
+                        wsSweScale = 0.0;
+                    else if (refWeatherSwe > 1e-6)
+                        wsSweScale = Math.Clamp(wsSweMeters / refWeatherSwe, 0.0, 2.5);
+                    else
+                        wsSweScale = -1.0; // Direct watershed SWE anchor when baseline weather snow is 0.
+                }
             }
 
-            const int n = BlockCells;
             double half = CellSizeD * 0.5;
             bool anySnow = false;
             double[] snowNext = _nextSnowSweMeters;
@@ -4511,12 +4621,26 @@ public sealed class DynamicWaterField
                     float ny = (float)invNorm;
                     float nz = (float)(-dHdZ * invNorm);
 
-                    double baseSwe = weather.SampleSnowSweMeters(
-                        Meter.Create(_effectiveAslMeters[c]),
-                        nx,
-                        ny,
-                        nz,
-                        Fraction.Zero).Meters().ToDisplayDouble();
+                    double baseSwe;
+                    if (hasWatershedSweAnchor && wsSweScale == 0.0)
+                    {
+                        baseSwe = 0.0;
+                    }
+                    else if (hasWatershedSweAnchor && wsSweScale < 0.0)
+                    {
+                        baseSwe = wsSweMeters;
+                    }
+                    else
+                    {
+                        baseSwe = weather.SampleSnowSweMeters(
+                            Meter.Create(_effectiveAslMeters[c]),
+                            nx,
+                            ny,
+                            nz,
+                            Fraction.Zero).Meters().ToDisplayDouble();
+                        if (hasWatershedSweAnchor)
+                            baseSwe *= wsSweScale;
+                    }
 
                     double swe;
                     if (baseSwe <= 1e-6)

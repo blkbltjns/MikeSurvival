@@ -413,6 +413,37 @@ public sealed class WatershedHydrologyHistory
     public bool TryGetCell(MacroCellCoord coord, out MacroCellHydrologyState? cell)
         => _cellLookup.TryGetValue(coord, out cell);
 
+    /// <summary>Builds a hoisted 24-hour diurnal weather frame for <paramref name="dayStartTime"/>.</summary>
+    internal WatershedTickWeatherFrame BuildDailyWeatherFrame(WorldTimeSeconds dayStartTime)
+        => _tickFrameBuilder(dayStartTime, WatershedHistoryConstants.SecondsPerDay, isDailyTick: true);
+
+    /// <summary>Replaces a registered macro-cell only if none of its partitions have been initialized yet.</summary>
+    internal bool TryReplaceUninitializedCell(MacroCellHydrologyState replacement, bool openWorldBorderExitsByDefault = false)
+    {
+        if (replacement is null)
+            throw new ArgumentNullException(nameof(replacement));
+        if (!_cellLookup.TryGetValue(replacement.Coord, out MacroCellHydrologyState? existing) || existing is null)
+            return false;
+
+        for (int p = 0; p < existing.PartitionCount; p++)
+        {
+            if (existing.IsPartitionInitialized(p))
+                return false;
+        }
+
+        replacement.PrecomputePartitionsAndTopology(openWorldBorderExitsByDefault);
+        _cellLookup[replacement.Coord] = replacement;
+        for (int i = 0; i < _allCells.Count; i++)
+        {
+            if (_allCells[i].Coord == replacement.Coord)
+            {
+                _allCells[i] = replacement;
+                break;
+            }
+        }
+        return true;
+    }
+
     public MacroCellHydrologyState GetCell(int cellX, int cellZ)
         => _cellLookup[new MacroCellCoord(cellX, cellZ)];
 
@@ -661,6 +692,17 @@ public sealed class WatershedHydrologyHistory
             WorldTimeSeconds tEnd = t0 + subDt;
             WatershedTickWeatherFrame subFrame = _tickFrameBuilder(t0, subDt, isDailyTick: false);
             bool landsOnMidnight = (((s + 1) % slotsPerDay) + slotsPerDay) % slotsPerDay == 0;
+            WatershedTickWeatherFrame midnightDayFrame = default;
+            bool hasMidnightDayFrame = false;
+            if (landsOnMidnight && OnPartitionMidnightTick is not null)
+            {
+                midnightDayFrame = _tickFrameBuilder(
+                    tEnd - WatershedHistoryConstants.SecondsPerDay,
+                    WatershedHistoryConstants.SecondsPerDay,
+                    isDailyTick: true);
+                hasMidnightDayFrame = true;
+            }
+
             for (int i = 0; i < upstreamPartitions.Count; i++)
             {
                 var node = upstreamPartitions[i];
@@ -678,8 +720,8 @@ public sealed class WatershedHydrologyHistory
                         VegetationProvider);
                     if (node.Cell.WaterStageRevision != prevRev)
                         _waterStageRevision++;
-                    if (landsOnMidnight)
-                        OnPartitionMidnightTick?.Invoke(node.Cell, node.PartitionId, tEnd, subFrame);
+                    if (hasMidnightDayFrame)
+                        OnPartitionMidnightTick!.Invoke(node.Cell, node.PartitionId, tEnd, midnightDayFrame);
                 }
             }
         }

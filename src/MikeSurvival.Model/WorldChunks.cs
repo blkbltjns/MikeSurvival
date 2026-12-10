@@ -1,6 +1,8 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Text;
+using System.Threading;
 using System.Threading.Tasks;
 
 namespace MikeSurvival.Model;
@@ -73,47 +75,66 @@ public sealed class WorldFeature
     public bool IsInspected { get; set; }
     public string InspectionDetail { get; set; } = "";
 
-    public Dictionary<string, object> ToDictionary() => new()
+    public Dictionary<string, object> ToDictionary()
     {
-        ["Id"] = Id,
-        ["Kind"] = Kind.ToString(),
-        ["XMeters"] = XMeters.Meters(),
-        ["ZMeters"] = ZMeters.Meters(),
-        ["ScaleFrac"] = ScaleFrac,
-        ["HeightMeters"] = HeightMeters.Meters(),
-        ["YawRadians"] = YawRadians,
-        ["LeanFrac"] = LeanFrac,
-        ["DeadnessFrac"] = DeadnessFrac,
-        ["WindShelterFrac"] = WindShelterFrac,
-        ["RainShelterFrac"] = RainShelterFrac,
-        ["DryFuelKg"] = DryFuelKg.Kg(),
-        ["DampFuelKg"] = DampFuelKg.Kg(),
-        ["WaterYieldL"] = WaterYieldL.Litres(),
-        ["Summary"] = Summary,
-        ["IsInspected"] = IsInspected,
-        ["InspectionDetail"] = InspectionDetail,
-    };
+        var d = new Dictionary<string, object>
+        {
+            ["Id"] = Id,
+            ["Kind"] = Kind.ToString(),
+            ["EcoStableId"] = EcoStableId,
+            ["XMeters"] = XMeters.Meters(),
+            ["ZMeters"] = ZMeters.Meters(),
+            ["ScaleFrac"] = ScaleFrac,
+            ["HeightMeters"] = HeightMeters.Meters(),
+            ["YawRadians"] = YawRadians,
+            ["LeanFrac"] = LeanFrac,
+            ["DeadnessFrac"] = DeadnessFrac,
+            ["WindShelterFrac"] = WindShelterFrac,
+            ["RainShelterFrac"] = RainShelterFrac,
+            ["DryFuelKg"] = DryFuelKg.Kg(),
+            ["DampFuelKg"] = DampFuelKg.Kg(),
+            ["WaterYieldL"] = WaterYieldL.Litres(),
+            ["Summary"] = Summary,
+            ["IsInspected"] = IsInspected,
+            ["InspectionDetail"] = InspectionDetail,
+        };
+        if (EcoGuild.HasValue)
+            d["EcoGuild"] = EcoGuild.Value.ToString();
+        return d;
+    }
 
-    public static WorldFeature FromDictionary(Dictionary<string, object> d) => new()
+    public static WorldFeature FromDictionary(Dictionary<string, object> d)
     {
-        Id = Convert.ToString(d["Id"]) ?? "",
-        Kind = Enum.TryParse(Convert.ToString(d["Kind"]), out FeatureKind k) ? k : FeatureKind.Boulder,
-        XMeters = Meter.Meters(Num(d["XMeters"])),
-        ZMeters = Meter.Meters(Num(d["ZMeters"])),
-        ScaleFrac = Num(d["ScaleFrac"]),
-        HeightMeters = Meter.Meters(Num(d["HeightMeters"])),
-        YawRadians = Num(d["YawRadians"]),
-        LeanFrac = Num(d["LeanFrac"]),
-        DeadnessFrac = Num(d["DeadnessFrac"]),
-        WindShelterFrac = Num(d["WindShelterFrac"]),
-        RainShelterFrac = Num(d["RainShelterFrac"]),
-        DryFuelKg = MassKg.Kg(Num(d["DryFuelKg"])),
-        DampFuelKg = MassKg.Kg(Num(d["DampFuelKg"])),
-        WaterYieldL = VolumeL.L(Num(d["WaterYieldL"])),
-        Summary = Convert.ToString(d["Summary"]) ?? "",
-        IsInspected = Convert.ToBoolean(d["IsInspected"]),
-        InspectionDetail = Convert.ToString(d["InspectionDetail"]) ?? "",
-    };
+        ulong stableId = d.TryGetValue("EcoStableId", out object? rawId) && rawId is not null
+            ? Convert.ToUInt64(rawId)
+            : 0UL;
+        PlantGuild? guild = d.TryGetValue("EcoGuild", out object? rawGuild)
+            && Enum.TryParse(Convert.ToString(rawGuild), out PlantGuild parsedGuild)
+            ? parsedGuild
+            : null;
+        return new()
+        {
+            Id = Convert.ToString(d["Id"]) ?? "",
+            Kind = Enum.TryParse(Convert.ToString(d["Kind"]), out FeatureKind k) ? k : FeatureKind.Boulder,
+            EcoStableId = stableId,
+            EcoGuild = guild,
+            XMeters = Meter.Meters(Num(d["XMeters"])),
+            ZMeters = Meter.Meters(Num(d["ZMeters"])),
+            ScaleFrac = Num(d["ScaleFrac"]),
+            HeightMeters = Meter.Meters(Num(d["HeightMeters"])),
+            YawRadians = Num(d["YawRadians"]),
+            LeanFrac = Num(d["LeanFrac"]),
+            DeadnessFrac = Num(d["DeadnessFrac"]),
+            WindShelterFrac = Num(d["WindShelterFrac"]),
+            RainShelterFrac = Num(d["RainShelterFrac"]),
+            DryFuelKg = MassKg.Kg(Num(d["DryFuelKg"])),
+            DampFuelKg = MassKg.Kg(Num(d["DampFuelKg"])),
+            WaterYieldL = VolumeL.L(Num(d["WaterYieldL"])),
+            Summary = Convert.ToString(d["Summary"]) ?? "",
+            IsInspected = Convert.ToBoolean(d["IsInspected"]),
+            InspectionDetail = Convert.ToString(d["InspectionDetail"]) ?? "",
+        };
+    }
 
     private static Fraction Num(object o) => o is Fraction f ? f : Fraction.Of(Convert.ToDouble(o));
 }
@@ -124,7 +145,7 @@ public sealed class ChunkState
     public ChunkCoord Coord { get; }
     public ChunkDetailLevel DetailLevel { get; set; }
     public string ZoneSummary { get; set; } = "";
-    public List<WorldFeature> Features { get; } = new();
+    public List<WorldFeature> Features { get; internal set; } = new();
     public int Version { get; internal set; } = 1;
     internal bool IsEcoBacked { get; set; }
     internal int EcoFeatureRevision { get; set; }
@@ -138,8 +159,9 @@ public sealed class ChunkState
 
     public Dictionary<string, object> ToDictionary()
     {
-        var list = new List<Dictionary<string, object>>(Features.Count);
-        foreach (WorldFeature f in Features)
+        List<WorldFeature> snapshot = Features;
+        var list = new List<Dictionary<string, object>>(snapshot.Count);
+        foreach (WorldFeature f in snapshot)
             list.Add(f.ToDictionary());
         return new()
         {
@@ -147,6 +169,8 @@ public sealed class ChunkState
             ["ChunkZ"] = Coord.ChunkZ,
             ["DetailLevel"] = DetailLevel.ToString(),
             ["ZoneSummary"] = ZoneSummary,
+            ["IsEcoBacked"] = IsEcoBacked,
+            ["EcoFeatureRevision"] = EcoFeatureRevision,
             ["Features"] = list,
         };
     }
@@ -156,7 +180,11 @@ public sealed class ChunkState
         var coord = new ChunkCoord(Convert.ToInt32(d["ChunkX"]), Convert.ToInt32(d["ChunkZ"]));
         ChunkDetailLevel level = Enum.TryParse(Convert.ToString(d["DetailLevel"]), out ChunkDetailLevel parsed)
             ? parsed : ChunkDetailLevel.Procedural;
-        var state = new ChunkState(coord, level, Convert.ToString(d["ZoneSummary"]) ?? "");
+        var state = new ChunkState(coord, level, Convert.ToString(d["ZoneSummary"]) ?? "")
+        {
+            IsEcoBacked = d.TryGetValue("IsEcoBacked", out object? rawEco) && rawEco is not null && Convert.ToBoolean(rawEco),
+            EcoFeatureRevision = d.TryGetValue("EcoFeatureRevision", out object? rawRev) && rawRev is not null ? Convert.ToInt32(rawRev) : 0,
+        };
         if (d.TryGetValue("Features", out object? raw) && raw is IEnumerable<Dictionary<string, object>> items)
         {
             foreach (var item in items)
@@ -180,11 +208,12 @@ public sealed class WorldChunkStore
     private static readonly Fraction HashInvScale = Fraction.One / Fraction.Of((double)(1UL << 53));
     private static readonly Meter MaxAdjEcoTreeHeightMeters = Meter.Create(28.0);
 
-    private readonly Dictionary<ChunkCoord, ChunkState> _chunks = new();
+    private readonly ConcurrentDictionary<ChunkCoord, ChunkState> _chunks = new();
+    private readonly object _commitLock = new();
     private int _revision;
 
     public int CommittedCount => _chunks.Count;
-    public int Revision => _revision;
+    public int Revision => Volatile.Read(ref _revision);
 
     public bool TryGet(ChunkCoord coord, out ChunkState? state)
         => _chunks.TryGetValue(coord, out state);
@@ -192,12 +221,15 @@ public sealed class WorldChunkStore
     /// <summary>Stores or updates a 64 m cell feature snapshot (including player or test fixture chunks).</summary>
     public void Commit(ChunkState state)
     {
-        if (_chunks.TryGetValue(state.Coord, out ChunkState? existing))
-            state.Version = existing.Version + 1;
-        else
-            state.Version = 1;
-        _chunks[state.Coord] = state;
-        _revision++;
+        lock (_commitLock)
+        {
+            if (_chunks.TryGetValue(state.Coord, out ChunkState? existing))
+                state.Version = existing.Version + 1;
+            else
+                state.Version = 1;
+            _chunks[state.Coord] = state;
+            Interlocked.Increment(ref _revision);
+        }
     }
 
     /// <summary>Locks close-up inspection findings onto a committed feature permanently.</summary>
@@ -206,19 +238,23 @@ public sealed class WorldChunkStore
         Fraction rainShelterFrac, VolumeL waterYieldL)
     {
         if (!_chunks.TryGetValue(coord, out ChunkState? chunk)) return;
-        foreach (WorldFeature f in chunk.Features)
+        lock (chunk)
         {
-            if (!string.Equals(f.Id, featureId, StringComparison.Ordinal)) continue;
-            f.IsInspected = true;
-            f.InspectionDetail = detail;
-            f.DryFuelKg = dryFuelKg;
-            f.DampFuelKg = dampFuelKg;
-            f.WindShelterFrac = windShelterFrac.Limit01();
-            f.RainShelterFrac = rainShelterFrac.Limit01();
-            f.WaterYieldL = waterYieldL;
-            chunk.Version++;
-            _revision++;
-            return;
+            List<WorldFeature> snapshot = chunk.Features;
+            foreach (WorldFeature f in snapshot)
+            {
+                if (!string.Equals(f.Id, featureId, StringComparison.Ordinal)) continue;
+                f.IsInspected = true;
+                f.InspectionDetail = detail;
+                f.DryFuelKg = dryFuelKg;
+                f.DampFuelKg = dampFuelKg;
+                f.WindShelterFrac = windShelterFrac.Limit01();
+                f.RainShelterFrac = rainShelterFrac.Limit01();
+                f.WaterYieldL = waterYieldL;
+                chunk.Version++;
+                Interlocked.Increment(ref _revision);
+                return;
+            }
         }
     }
 
@@ -234,8 +270,18 @@ public sealed class WorldChunkStore
             return existing;
         }
         ChunkState built = BuildEcoCellChunk(terrain, coord);
-        Commit(built);
-        return built;
+        lock (_commitLock)
+        {
+            if (_chunks.TryGetValue(coord, out ChunkState? raced))
+            {
+                SyncEcoFeaturesIfStale(terrain, raced);
+                return raced;
+            }
+            built.Version = 1;
+            _chunks[coord] = built;
+            Interlocked.Increment(ref _revision);
+            return built;
+        }
     }
 
     /// <summary>Pre-builds any missing 64 m cells in <paramref name="coords"/> in parallel and commits them deterministically.</summary>
@@ -255,19 +301,30 @@ public sealed class WorldChunkStore
             return;
         if (missing.Count == 1)
         {
-            Commit(BuildEcoCellChunk(terrain, missing[0]));
+            GetOrCreateProcedural(terrain, missing[0]);
             return;
         }
         var built = new ChunkState[missing.Count];
         Parallel.For(0, missing.Count, i => built[i] = BuildEcoCellChunk(terrain, missing[i]));
-        for (int i = 0; i < built.Length; i++)
-            Commit(built[i]);
+        lock (_commitLock)
+        {
+            for (int i = 0; i < built.Length; i++)
+            {
+                ChunkState item = built[i];
+                if (_chunks.ContainsKey(item.Coord))
+                    continue;
+                item.Version = 1;
+                _chunks[item.Coord] = item;
+                Interlocked.Increment(ref _revision);
+            }
+        }
     }
 
     /// <summary>
     /// Refreshes the ecohydrology-sourced trees, shrubs, and fallen logs inside an eco-backed
     /// <see cref="ChunkState"/> whenever <see cref="EcoCellFeaturesView.CellFeatureRevision"/> advances
-    /// (for example after player tree felling or gap recruitment), preserving geological rocks and fixtures.
+    /// (for example after player tree felling or gap recruitment), preserving geological rocks and fixtures
+    /// via copy-on-write list swap so concurrent readers never observe partial mutations.
     /// </summary>
     public bool SyncEcoFeaturesIfStale(TerrainField terrain, ChunkState chunk)
     {
@@ -278,12 +335,25 @@ public sealed class WorldChunkStore
         if (eco.CellFeatureRevision == chunk.EcoFeatureRevision)
             return false;
 
-        chunk.Features.RemoveAll(static f => f.EcoStableId != 0UL);
-        AppendEcoCellFeatures(chunk, in eco);
-        chunk.EcoFeatureRevision = eco.CellFeatureRevision;
-        chunk.Version++;
-        _revision++;
-        return true;
+        lock (chunk)
+        {
+            if (eco.CellFeatureRevision == chunk.EcoFeatureRevision)
+                return false;
+
+            List<WorldFeature> prev = chunk.Features;
+            var next = new List<WorldFeature>(prev.Count);
+            for (int i = 0; i < prev.Count; i++)
+            {
+                if (prev[i].EcoStableId == 0UL)
+                    next.Add(prev[i]);
+            }
+            AppendEcoCellFeatures(chunk.Coord, next, in eco);
+            chunk.Features = next;
+            chunk.EcoFeatureRevision = eco.CellFeatureRevision;
+            chunk.Version++;
+            Interlocked.Increment(ref _revision);
+            return true;
+        }
     }
 
     /// <summary>Finds the nearest committed feature within MaxRangeMeters of (X, Z).</summary>
@@ -452,7 +522,7 @@ public sealed class WorldChunkStore
         };
 
         // 1. Project real history-grown EcoTree, EcoShrubPatch, and EcoFallenLog records directly.
-        AppendEcoCellFeatures(chunk, in eco);
+        AppendEcoCellFeatures(coord, chunk.Features, in eco);
 
         // 2. Place deterministic geological landmarks (boulders, rock overhangs, trail cairns,
         //    water seeps, animal sign) strictly clear of fluvial channels, chunk border tree halos,
@@ -558,7 +628,7 @@ public sealed class WorldChunkStore
         return chunk;
     }
 
-    private static void AppendEcoCellFeatures(ChunkState chunk, in EcoCellFeaturesView eco)
+    private static void AppendEcoCellFeatures(ChunkCoord coord, List<WorldFeature> destination, in EcoCellFeaturesView eco)
     {
         ReadOnlySpan<EcoTree> trees = eco.Trees.Span;
         for (int i = 0; i < trees.Length; i++)
@@ -589,9 +659,9 @@ public sealed class WorldChunkStore
                     _ => "Colorado quaking aspen stem with pale bark.",
                 };
 
-            chunk.Features.Add(new WorldFeature
+            destination.Add(new WorldFeature
             {
-                Id = $"{chunk.Coord.ChunkX}_{chunk.Coord.ChunkZ}_eco_t_{t.StableId:x}",
+                Id = $"{coord.ChunkX}_{coord.ChunkZ}_eco_t_{t.StableId:x}",
                 Kind = isConifer ? FeatureKind.ConiferTree : FeatureKind.DeciduousTree,
                 EcoStableId = t.StableId,
                 EcoGuild = t.Guild,
@@ -616,9 +686,9 @@ public sealed class WorldChunkStore
             ref readonly EcoShrubPatch s = ref shrubs[i];
             Fraction scale = (s.CrownRadiusMeters / Meter.Create(1.1)).LimitTo(Fraction.Of(0.5), Fraction.Of(2.0));
             bool isRiparian = s.Guild == PlantGuild.RiparianShrub;
-            chunk.Features.Add(new WorldFeature
+            destination.Add(new WorldFeature
             {
-                Id = $"{chunk.Coord.ChunkX}_{chunk.Coord.ChunkZ}_eco_s_{s.StableId:x}",
+                Id = $"{coord.ChunkX}_{coord.ChunkZ}_eco_s_{s.StableId:x}",
                 Kind = FeatureKind.BrushPatch,
                 EcoStableId = s.StableId,
                 EcoGuild = s.Guild,
@@ -642,9 +712,9 @@ public sealed class WorldChunkStore
             ref readonly EcoFallenLog lg = ref logs[i];
             Fraction scale = (lg.LengthMeters / Meter.Create(3.6)).LimitTo(Fraction.Of(0.6), Fraction.Of(2.2));
             Meter diam = Meter.Max(Meter.Create(0.20), lg.RadiusMeters * Fraction.Of(2.0));
-            chunk.Features.Add(new WorldFeature
+            destination.Add(new WorldFeature
             {
-                Id = $"{chunk.Coord.ChunkX}_{chunk.Coord.ChunkZ}_eco_l_{lg.StableId:x}",
+                Id = $"{coord.ChunkX}_{coord.ChunkZ}_eco_l_{lg.StableId:x}",
                 Kind = FeatureKind.DeadfallLog,
                 EcoStableId = lg.StableId,
                 EcoGuild = lg.Guild,

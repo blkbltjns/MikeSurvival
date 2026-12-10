@@ -128,9 +128,9 @@ public sealed class EcohydrologyField
     private readonly ulong _worldSeed;
     private readonly Func<Meter, Meter, EcoSiteCondition> _siteSampler;
     private readonly Func<Meter, Meter, Meter, bool>? _stemPlacementFilter;
-    private readonly WorldTimeSeconds _waterYearStartWorldTime;
+    private WorldTimeSeconds _waterYearStartWorldTime;
     private readonly int _spinupSteps;
-    private readonly EcoMetTickSampler _metSampler;
+    private EcoMetTickSampler _metSampler;
     private readonly ConcurrentDictionary<(int SubX, int SubZ), EcohydrologySubCellState> _cells = new();
     private readonly Dictionary<(int SubX, int SubZ), List<PlayerFellingStamp>> _fellingStamps = new();
     private readonly object _stampsLock = new();
@@ -164,6 +164,14 @@ public sealed class EcohydrologyField
 
     public bool TryGetCell(int subX, int subZ, out EcohydrologySubCellState? cell)
         => _cells.TryGetValue((subX, subZ), out cell);
+
+    /// <summary>Aligns water-year anchor and meteorological sampler with an attached <see cref="RockiesWeatherModel"/>.</summary>
+    public void ReanchorWeather(WorldTimeSeconds waterYearStartWorldTime, EcoMetTickSampler? metSampler = null)
+    {
+        _waterYearStartWorldTime = waterYearStartWorldTime;
+        if (metSampler is not null)
+            _metSampler = metSampler;
+    }
 
     /// <summary>
     /// Creates an <see cref="EcoMetTickSampler"/> adapter backed by <see cref="RockiesWeatherModel.SampleAt(Meter, Meter, Meter, WorldTimeSeconds)"/>
@@ -207,7 +215,10 @@ public sealed class EcohydrologyField
     {
         if (!_cells.TryGetValue((subX, subZ), out EcohydrologySubCellState? cell))
             return false;
-        cell.CompactForDistantStorage();
+        lock (cell)
+        {
+            cell.CompactForDistantStorage();
+        }
         return true;
     }
 
@@ -224,21 +235,27 @@ public sealed class EcohydrologyField
         EcoMetTickSampler? metSampler = null)
     {
         EcohydrologySubCellState cell = GetOrSpinUpCell(subX, subZ);
-        if (!cell.IsCompacted)
-            return cell;
+        WorldTimeSeconds targetTime;
+        lock (cell)
+        {
+            if (!cell.IsCompacted)
+                return cell;
+            targetTime = cell.LastUpdatedWorldTime;
+        }
 
-        WorldTimeSeconds targetTime = cell.LastUpdatedWorldTime;
+        WorldTimeSeconds wyStart = _waterYearStartWorldTime;
+        EcoMetTickSampler activeSampler = metSampler ?? _metSampler;
         EcohydrologySubCellState rebuilt = EcohydrologySpinupEngine.SpinUpCell(
-            _worldSeed, subX, subZ, _siteSampler, _threadWorkspace.Value, _spinupSteps, _waterYearStartWorldTime);
+            _worldSeed, subX, subZ, _siteSampler, _threadWorkspace.Value, _spinupSteps, wyStart);
         ApplyStemPlacementFilter(rebuilt);
 
-        if (targetTime > _waterYearStartWorldTime)
+        if (targetTime > wyStart)
         {
             EcoSiteCondition coreSite = rebuilt.CoreSiteCondition;
             PlayerFellingStamp[] stamps = GetFellingStampsForCell(subX, subZ);
             ReplayToWorldTime(
-                rebuilt, _worldSeed, in coreSite, _waterYearStartWorldTime, targetTime,
-                stamps, drySummerSpell, groundwaterBuffered, metSampler ?? _metSampler);
+                rebuilt, _worldSeed, in coreSite, wyStart, targetTime,
+                stamps, drySummerSpell, groundwaterBuffered, activeSampler);
         }
 
         _cells[(subX, subZ)] = rebuilt;
@@ -254,7 +271,10 @@ public sealed class EcohydrologyField
         EcohydrologySubCellState cell = materializeIfCompacted
             ? EnsureMaterialized(subX, subZ)
             : GetOrSpinUpCell(subX, subZ);
-        return cell.CreateFeaturesView();
+        lock (cell)
+        {
+            return cell.CreateFeaturesView();
+        }
     }
 
     /// <summary>
@@ -269,7 +289,10 @@ public sealed class EcohydrologyField
         Fraction soilSaturationFrac)
     {
         EcohydrologySubCellState cell = GetOrSpinUpCell(worldSubX, worldSubZ);
-        return CreateVegetationCoupling(cell, soilSaturationFrac);
+        lock (cell)
+        {
+            return CreateVegetationCoupling(cell, soilSaturationFrac);
+        }
     }
 
     /// <summary>
@@ -346,7 +369,11 @@ public sealed class EcohydrologyField
     public bool ApplyPlayerFelling(int subX, int subZ, PlayerFellingStamp stamp)
     {
         EcohydrologySubCellState cell = EnsureMaterialized(subX, subZ);
-        bool applied = ApplyPlayerFelling(cell, stamp);
+        bool applied;
+        lock (cell)
+        {
+            applied = ApplyPlayerFelling(cell, stamp);
+        }
         if (applied)
         {
             var key = (subX, subZ);
@@ -377,11 +404,20 @@ public sealed class EcohydrologyField
     /// </summary>
     public void ResetCellToBaselineIfPresent(int subX, int subZ)
     {
-        if (_cells.TryGetValue((subX, subZ), out EcohydrologySubCellState? cell) && !cell.IsCompacted && cell.Baseline is not null)
+        if (!_cells.TryGetValue((subX, subZ), out EcohydrologySubCellState? cell))
+            return;
+
+        bool restored = false;
+        lock (cell)
         {
-            RestoreToBaseline(cell);
-            Interlocked.Increment(ref _globalCellFeatureRevision);
+            if (!cell.IsCompacted && cell.Baseline is not null)
+            {
+                RestoreToBaseline(cell);
+                restored = true;
+            }
         }
+        if (restored)
+            Interlocked.Increment(ref _globalCellFeatureRevision);
     }
 
     /// <summary>
@@ -400,45 +436,54 @@ public sealed class EcohydrologyField
         in WatershedWeatherForcing forcing,
         int dayOfYear)
     {
-        if (!_cells.TryGetValue((subX, subZ), out EcohydrologySubCellState? cell) || cell.IsCompacted)
+        if (!_cells.TryGetValue((subX, subZ), out EcohydrologySubCellState? cell))
             return;
 
-        SyncExternalHydrology(cell, soilSaturationFrac, groundSweMeters, daysSinceRain);
-
-        WorldTimeSeconds dayStart = midnightWorldTime - SecondsPerDay;
         PlayerFellingStamp[] stamps = GetFellingStampsForCell(subX, subZ);
-        int prevRev = cell.CellFeatureRevision;
-        for (int f = 0; f < stamps.Length; f++)
+        bool revChanged = false;
+        lock (cell)
         {
-            PlayerFellingStamp st = stamps[f];
-            if (st.WorldTime >= dayStart && st.WorldTime <= midnightWorldTime)
-                ApplyPlayerFelling(cell, st);
+            if (cell.IsCompacted)
+                return;
+
+            SyncExternalHydrology(cell, soilSaturationFrac, groundSweMeters, daysSinceRain);
+
+            WorldTimeSeconds dayStart = midnightWorldTime - SecondsPerDay;
+            int prevRev = cell.CellFeatureRevision;
+            for (int f = 0; f < stamps.Length; f++)
+            {
+                PlayerFellingStamp st = stamps[f];
+                if (st.WorldTime >= dayStart && st.WorldTime <= midnightWorldTime)
+                    ApplyPlayerFelling(cell, st);
+            }
+
+            EcoSiteCondition site = cell.CoreSiteCondition;
+            PressureKpa es = EcoClimatePhysics.SatVaporPressure(forcing.AirTempC);
+            PressureKpa vpd = es * (Fraction.One - forcing.RelativeHumidityFrac.Limit01());
+            PressureKpa pressure = EcoClimatePhysics.BarometricPressure(site.ElevationMeters);
+            Meter rainM = forcing.RainRateMps * SecondsPerDay;
+            Meter snowM = forcing.SnowSweRateMps * SecondsPerDay;
+            var dailyMet = new EcoMetTick(
+                dayOfYear: dayOfYear,
+                airTempC: forcing.AirTempC,
+                dailyMinTempC: forcing.AirTempC - Fraction.Of(4.0),
+                solarOpenWPerM2: forcing.SolarIrradianceWPerM2,
+                relativeHumidityFrac: forcing.RelativeHumidityFrac,
+                vpdKpa: vpd,
+                barometricPressureKpa: pressure,
+                openWindSpeedMps: forcing.WindSpeedMps,
+                rainDepthMeters: rainM,
+                snowSweDepthMeters: snowM,
+                durationSeconds: SecondsPerDay);
+
+            EcoWaterEnergyAudit audit = default;
+            long dayIdx = dayStart.ToWorldDays().FloorToLong();
+            StepDailySlowEcology(cell, _worldSeed, dayIdx, in site, in dailyMet, ref audit);
+            cell.LastUpdatedWorldTime = midnightWorldTime;
+            revChanged = cell.CellFeatureRevision != prevRev;
         }
 
-        EcoSiteCondition site = cell.CoreSiteCondition;
-        PressureKpa es = EcoClimatePhysics.SatVaporPressure(forcing.AirTempC);
-        PressureKpa vpd = es * (Fraction.One - forcing.RelativeHumidityFrac.Limit01());
-        PressureKpa pressure = EcoClimatePhysics.BarometricPressure(site.ElevationMeters);
-        Meter rainM = forcing.RainRateMps * SecondsPerDay;
-        Meter snowM = forcing.SnowSweRateMps * SecondsPerDay;
-        var dailyMet = new EcoMetTick(
-            dayOfYear: dayOfYear,
-            airTempC: forcing.AirTempC,
-            dailyMinTempC: forcing.AirTempC - Fraction.Of(4.0),
-            solarOpenWPerM2: forcing.SolarIrradianceWPerM2,
-            relativeHumidityFrac: forcing.RelativeHumidityFrac,
-            vpdKpa: vpd,
-            barometricPressureKpa: pressure,
-            openWindSpeedMps: forcing.WindSpeedMps,
-            rainDepthMeters: rainM,
-            snowSweDepthMeters: snowM,
-            durationSeconds: SecondsPerDay);
-
-        EcoWaterEnergyAudit audit = default;
-        long dayIdx = dayStart.ToWorldDays().FloorToLong();
-        StepDailySlowEcology(cell, _worldSeed, dayIdx, in site, in dailyMet, ref audit);
-        cell.LastUpdatedWorldTime = midnightWorldTime;
-        if (cell.CellFeatureRevision != prevRev)
+        if (revChanged)
             Interlocked.Increment(ref _globalCellFeatureRevision);
     }
 
