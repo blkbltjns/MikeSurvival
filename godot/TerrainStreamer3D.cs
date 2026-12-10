@@ -196,6 +196,8 @@ public partial class TerrainStreamer3D : Node3D
         public int[] Indices = null!;
         public float[] GridHeights = null!;
         public byte[] GridSurfaces = null!;
+        public WaterSample[] GridWaterSamples = null!;
+        public bool ChunkHasAnyWater;
         public List<PreparedBucket> FeatureBuckets = new();
         public Vector3[] LakeVerts = null!;
         public Vector3[] LakeNormals = null!;
@@ -2213,8 +2215,10 @@ public partial class TerrainStreamer3D : Node3D
                 terrain, coord, prepared.GridHeights, prepared.GridSurfaces, hasStandingWater,
                 featuresSnapshot, borderTrees, minX, minZ,
                 prepared.FeatureBuckets, out int grassCount, monolithFootprints,
-                prepared.DynamicBoulders, treeFootprints, prepared.Custom1);
+                prepared.DynamicBoulders, treeFootprints, prepared.Custom1,
+                prepared.GridWaterSamples, prepared.ChunkHasAnyWater);
             prepared.GrassTuftCount = grassCount;
+            prepared.GridWaterSamples = null!;
         }
         else
         {
@@ -2822,7 +2826,8 @@ public partial class TerrainStreamer3D : Node3D
         List<PreparedBucket> outputBuckets, out int grassCount,
         List<(float X, float Z, float Radius)> monolithFootprints = null!,
         List<DynamicBoulderSpec> dynamicBoulders = null!,
-        List<(float X, float Z, float Radius)> treeFootprints = null!, float[] custom1 = null!)
+        List<(float X, float Z, float Radius)> treeFootprints = null!, float[] custom1 = null!,
+        WaterSample[] waterSamples = null!, bool chunkHasAnyWater = false)
     {
         var coverBuckets = new Dictionary<(int Cell, Mesh Mesh, Material Material), List<Transform3D>>();
         var coverColorBuckets = new Dictionary<(int Cell, Mesh Mesh, Material Material), List<Color>>();
@@ -2949,7 +2954,8 @@ public partial class TerrainStreamer3D : Node3D
             coord, minX, minZ, isHero: true, rockFootprints: rockFootprints, monolithFootprints: monolithFootprints,
             grassBuckets: grassCoverBuckets, coniferShade: coniferShade, treeFootprints: treeFootprints, custom1: custom1,
             grassColorBuckets: grassColorBuckets, coverColorBuckets: coverColorBuckets,
-            cellGrassProd: cellGrassProd, ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring);
+            cellGrassProd: cellGrassProd, ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring,
+            waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
 
         if (featuresSnapshot != null)
             AppendFeatureRockFootprints(featuresSnapshot, minX, minZ, rockFootprints, treeFootprints);
@@ -3011,7 +3017,8 @@ public partial class TerrainStreamer3D : Node3D
                                     rockFootprints: rockFootprints, custom1: custom1,
                                     terrain: terrain, minX: minX, minZ: minZ, colorBuckets: grassColorBuckets,
                                     coniferShade: coniferShade, cellGrassProd: cellGrassProd,
-                                    ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring);
+                                    ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring,
+                                    waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                             }
                         }
                         if (fh < 4.5f) break;
@@ -3043,7 +3050,7 @@ public partial class TerrainStreamer3D : Node3D
                             {
                                 if (!TryPickCollarPoint(surfaces, fx, fz, 0.35f, 1.70f, collarRng, out float px, out float pz))
                                     continue;
-                                AddCollarPlant(coverBuckets, twigBuckets, heights, px, pz, collarRng, includeBark: true, rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, coverColorBuckets: coverColorBuckets, coniferShade: coniferShade, cellGrassProd: cellGrassProd, ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring);
+                                AddCollarPlant(coverBuckets, twigBuckets, heights, px, pz, collarRng, includeBark: true, rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, coverColorBuckets: coverColorBuckets, coniferShade: coniferShade, cellGrassProd: cellGrassProd, ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                             }
                         }
                         int limbs = (f.Kind == FeatureKind.ConiferTree ? 3 : 2) + collarRng.Next(3);
@@ -3061,7 +3068,7 @@ public partial class TerrainStreamer3D : Node3D
                             float yaw = (float)(collarRng.NextDouble() * MathF.Tau);
                             AddShrubCover(shrubCoverBuckets, heights, bx, bz, yaw, collarRng,
                                 minHeightM: 0.42f, maxHeightM: 0.88f, fastOnly: false, xzSpread: 1.20f, custom1: custom1,
-                                terrain: terrain, minX: minX, minZ: minZ);
+                                terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                         if (_assets.ConiferSapling != null
                             && collarRng.NextDouble() < 0.26
@@ -3116,7 +3123,7 @@ public partial class TerrainStreamer3D : Node3D
                             {
                                 if (!TryPickCollarPoint(surfaces, fx, fz, collarMin, collarMax, collarRng, out float px, out float pz))
                                     continue;
-                                AddCollarPlant(coverBuckets, twigBuckets, heights, px, pz, collarRng, includeBark: false, rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, coverColorBuckets: coverColorBuckets, coniferShade: coniferShade, cellGrassProd: cellGrassProd, ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring);
+                                AddCollarPlant(coverBuckets, twigBuckets, heights, px, pz, collarRng, includeBark: false, rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, coverColorBuckets: coverColorBuckets, coniferShade: coniferShade, cellGrassProd: cellGrassProd, ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                             }
                             if (collarRng.NextDouble() < 0.55
                                 && TryPickCollarPoint(surfaces, fx, fz, MathF.Max(0.75f, boulderRadius * 0.90f), MathF.Max(1.65f, boulderRadius * 1.45f), collarRng, out float bx, out float bz)
@@ -3125,7 +3132,7 @@ public partial class TerrainStreamer3D : Node3D
                                 float yaw = (float)(collarRng.NextDouble() * MathF.Tau);
                                 AddShrubCover(shrubCoverBuckets, heights, bx, bz, yaw, collarRng,
                                     minHeightM: 0.40f, maxHeightM: 0.85f, fastOnly: false, xzSpread: 1.20f, custom1: custom1,
-                                    terrain: terrain, minX: minX, minZ: minZ);
+                                    terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                             }
                         }
                         break;
@@ -3175,7 +3182,7 @@ public partial class TerrainStreamer3D : Node3D
                                 terrain: terrain, minX: minX, minZ: minZ, colorBuckets: grassColorBuckets,
                                 coniferShade: coniferShade, cellGrassProd: cellGrassProd,
                                 ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring,
-                                isRiparianBank: true, fluvialClearanceM: 0.25f);
+                                isRiparianBank: true, fluvialClearanceM: 0.25f, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
 
                         int rimHerbs = 8 + collarRng.Next(5);
@@ -3191,7 +3198,7 @@ public partial class TerrainStreamer3D : Node3D
                                 continue;
                             float pyaw = (float)(collarRng.NextDouble() * MathF.Tau);
                             AddUndergrowthCover(coverBuckets, heights, px, pz, pyaw, collarRng, 0.14f, 0.32f,
-                                rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ);
+                                rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
 
                         int wetShrubs = 2 + collarRng.Next(3);
@@ -3208,7 +3215,7 @@ public partial class TerrainStreamer3D : Node3D
                             float pyaw = (float)(collarRng.NextDouble() * MathF.Tau);
                             AddShrubCover(shrubCoverBuckets, heights, px, pz, pyaw, collarRng,
                                 minHeightM: 0.32f, maxHeightM: 0.68f, fastOnly: false, xzSpread: 1.25f, custom1: custom1,
-                                terrain: terrain, minX: minX, minZ: minZ);
+                                terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                         break;
                     }
@@ -3242,7 +3249,7 @@ public partial class TerrainStreamer3D : Node3D
                             byte ps = SampleCachedSurface(surfaces, px, pz);
                             if (ps == SurfRoad || ps == SurfSnow || ps == SurfRock)
                                 continue;
-                            AddCollarPlant(coverBuckets, twigBuckets, heights, px, pz, collarRng, includeBark: true, rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, coverColorBuckets: coverColorBuckets, coniferShade: coniferShade, cellGrassProd: cellGrassProd, ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring);
+                            AddCollarPlant(coverBuckets, twigBuckets, heights, px, pz, collarRng, includeBark: true, rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, coverColorBuckets: coverColorBuckets, coniferShade: coniferShade, cellGrassProd: cellGrassProd, ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                         int logBushes = 1 + collarRng.Next(2);
                         for (int i = 0; i < logBushes; i++)
@@ -3258,7 +3265,7 @@ public partial class TerrainStreamer3D : Node3D
                             float byaw = (float)(collarRng.NextDouble() * MathF.Tau);
                             AddShrubCover(shrubCoverBuckets, heights, bx, bz, byaw, collarRng,
                                 minHeightM: 0.42f, maxHeightM: 0.88f, fastOnly: false, xzSpread: 1.20f, custom1: custom1,
-                                terrain: terrain, minX: minX, minZ: minZ);
+                                terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                         int logLimbs = 2 + collarRng.Next(3);
                         for (int i = 0; i < logLimbs; i++)
@@ -3494,7 +3501,8 @@ public partial class TerrainStreamer3D : Node3D
                                 rockFootprints: rockFootprints, custom1: custom1,
                                 terrain: terrain, minX: minX, minZ: minZ, colorBuckets: grassColorBuckets,
                                 coniferShade: coniferShade, cellGrassProd: cellGrassProd,
-                                ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring);
+                                ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring,
+                                waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                     }
 
@@ -3508,7 +3516,7 @@ public partial class TerrainStreamer3D : Node3D
                             float yaw = (float)(rockBorderRng.NextDouble() * MathF.Tau);
                             AddShrubCover(shrubCoverBuckets, heights, px, pz, yaw, rockBorderRng,
                                 minHeightM: 0.38f, maxHeightM: 0.78f, fastOnly: false, xzSpread: 1.18f, custom1: custom1,
-                                terrain: terrain, minX: minX, minZ: minZ);
+                                terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                     }
                 }
@@ -3563,7 +3571,8 @@ public partial class TerrainStreamer3D : Node3D
                         rockFootprints: rockFootprints, custom1: custom1,
                         terrain: terrain, minX: minX, minZ: minZ, colorBuckets: grassColorBuckets,
                         coniferShade: coniferShade, cellGrassProd: cellGrassProd,
-                        ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring);
+                        ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring,
+                        waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                 }
 
                 int borderFerns = 1 + trailRng.Next(3);
@@ -3573,7 +3582,7 @@ public partial class TerrainStreamer3D : Node3D
                         continue;
                     float yaw = (float)(trailRng.NextDouble() * MathF.Tau);
                     AddUndergrowthCover(coverBuckets, heights, px, pz, yaw, trailRng, 0.14f, 0.32f,
-                        rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ);
+                        rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                 }
 
                 if (trailRng.NextDouble() < 0.38 && !IsInsideRockFootprint(rockFootprints, bx, bz, 0.68f))
@@ -3581,7 +3590,7 @@ public partial class TerrainStreamer3D : Node3D
                     float syaw = (float)(trailRng.NextDouble() * MathF.Tau);
                     AddShrubCover(shrubCoverBuckets, heights, bx, bz, syaw, trailRng,
                         minHeightM: 0.40f, maxHeightM: 0.90f, fastOnly: false, xzSpread: 1.24f, custom1: custom1,
-                        terrain: terrain, minX: minX, minZ: minZ);
+                        terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                 }
             }
         }
@@ -3674,7 +3683,8 @@ public partial class TerrainStreamer3D : Node3D
                         rockFootprints: rockFootprints, custom1: custom1,
                         terrain: terrain, minX: minX, minZ: minZ, colorBuckets: grassColorBuckets,
                         coniferShade: coniferShade, cellGrassProd: cellGrassProd,
-                        ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring);
+                        ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring,
+                        waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                     spawnedTufts++;
                 }
 
@@ -3686,7 +3696,7 @@ public partial class TerrainStreamer3D : Node3D
                     {
                         float hyaw = (float)(meadowRng.NextDouble() * MathF.Tau);
                         AddUndergrowthCover(coverBuckets, heights, hx, hz, hyaw, meadowRng, 0.14f, 0.28f,
-                            rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ);
+                            rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                     }
                 }
 
@@ -3700,7 +3710,7 @@ public partial class TerrainStreamer3D : Node3D
                         float syaw = (float)(meadowRng.NextDouble() * MathF.Tau);
                         AddShrubCover(shrubCoverBuckets, heights, sbx, sbz, syaw, meadowRng,
                             minHeightM: 0.35f, maxHeightM: 0.75f, fastOnly: false, xzSpread: 1.22f, custom1: custom1,
-                            terrain: terrain, minX: minX, minZ: minZ);
+                            terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                     }
                 }
                 else if (surf == SurfDirt && cShade < 0.65f && meadowRng.NextDouble() < 0.22)
@@ -3717,7 +3727,7 @@ public partial class TerrainStreamer3D : Node3D
                             float sSpread = 1.25f + (float)meadowRng.NextDouble() * 0.30f;
                             AddShrubCover(shrubCoverBuckets, heights, wsbx, wsbz, syaw, meadowRng,
                                 minHeightM: 0.34f, maxHeightM: 0.78f, fastOnly: false, xzSpread: sSpread, custom1: custom1,
-                                terrain: terrain, minX: minX, minZ: minZ);
+                                terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                     }
                 }
@@ -3774,7 +3784,7 @@ public partial class TerrainStreamer3D : Node3D
                     {
                         if (inThicket)
                         {
-                            AddThicketCluster(shrubCoverBuckets, coverBuckets, twigBuckets, surfaces, heights, cx, cz, rng, rockFootprints, treeFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ);
+                            AddThicketCluster(shrubCoverBuckets, coverBuckets, twigBuckets, surfaces, heights, cx, cz, rng, rockFootprints, treeFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                         else
                         {
@@ -3788,7 +3798,7 @@ public partial class TerrainStreamer3D : Node3D
                                 float yaw = (float)(rng.NextDouble() * MathF.Tau);
                                 AddShrubCover(shrubCoverBuckets, heights, px, pz, yaw, rng,
                                     minHeightM: 0.35f, maxHeightM: 0.75f, fastOnly: false, xzSpread: 1.20f, custom1: custom1,
-                                    terrain: terrain, minX: minX, minZ: minZ);
+                                    terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                             }
                         }
                     }
@@ -3797,7 +3807,8 @@ public partial class TerrainStreamer3D : Node3D
                         AddWoodlandRockyPocket(cragCoverBuckets, screeCoverBuckets, largeScreeCoverBuckets, coverBuckets,
                             surfaces, heights, cx, cz, rng, rockFootprints, treeFootprints, custom1: custom1,
                             terrain: terrain, minX: minX, minZ: minZ, coverColorBuckets: coverColorBuckets,
-                            coniferShade: coniferShade, cellGrassProd: cellGrassProd, ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring);
+                            coniferShade: coniferShade, cellGrassProd: cellGrassProd, ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring,
+                            waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                     }
                     else if (roll < pShrub + pRockyPocket + pBranches)
                     {
@@ -3819,7 +3830,7 @@ public partial class TerrainStreamer3D : Node3D
                                 continue;
                             float yaw = (float)(rng.NextDouble() * MathF.Tau);
                             AddUndergrowthCover(coverBuckets, heights, px, pz, yaw, rng, 0.14f, 0.32f,
-                                rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ);
+                                rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                     }
                     break;
@@ -3840,7 +3851,7 @@ public partial class TerrainStreamer3D : Node3D
                     {
                         if (inThicket && rng.NextDouble() < 0.72)
                         {
-                            AddThicketCluster(shrubCoverBuckets, coverBuckets, twigBuckets, surfaces, heights, cx, cz, rng, rockFootprints, treeFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ);
+                            AddThicketCluster(shrubCoverBuckets, coverBuckets, twigBuckets, surfaces, heights, cx, cz, rng, rockFootprints, treeFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                         else
                         {
@@ -3854,7 +3865,7 @@ public partial class TerrainStreamer3D : Node3D
                                 float yaw = (float)(rng.NextDouble() * MathF.Tau);
                                 AddShrubCover(shrubCoverBuckets, heights, px, pz, yaw, rng,
                                     minHeightM: 0.32f, maxHeightM: 0.85f, fastOnly: false, xzSpread: 1.20f, custom1: custom1,
-                                    terrain: terrain, minX: minX, minZ: minZ);
+                                    terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                             }
                             int anchoredHerbs = 1 + rng.Next(2);
                             for (int i = 0; i < anchoredHerbs; i++)
@@ -3863,7 +3874,7 @@ public partial class TerrainStreamer3D : Node3D
                                     continue;
                                 float yaw = (float)(rng.NextDouble() * MathF.Tau);
                                 AddUndergrowthCover(coverBuckets, heights, px, pz, yaw, rng, 0.14f, 0.30f,
-                                    rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ);
+                                    rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                             }
                         }
                     }
@@ -3872,7 +3883,8 @@ public partial class TerrainStreamer3D : Node3D
                         AddWoodlandRockyPocket(cragCoverBuckets, screeCoverBuckets, largeScreeCoverBuckets, coverBuckets,
                             surfaces, heights, cx, cz, rng, rockFootprints, treeFootprints, custom1: custom1,
                             terrain: terrain, minX: minX, minZ: minZ, coverColorBuckets: coverColorBuckets,
-                            coniferShade: coniferShade, cellGrassProd: cellGrassProd, ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring);
+                            coniferShade: coniferShade, cellGrassProd: cellGrassProd, ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring,
+                            waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                     }
                     else if (roll < pShrub + pRockyPocket + pTwigs)
                     {
@@ -3900,7 +3912,8 @@ public partial class TerrainStreamer3D : Node3D
                                 rockFootprints: rockFootprints, custom1: custom1,
                                 terrain: terrain, minX: minX, minZ: minZ, colorBuckets: grassColorBuckets,
                                 coniferShade: coniferShade, cellGrassProd: cellGrassProd,
-                                ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring);
+                                ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring,
+                                waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                             spawned++;
                         }
                         if (spawned >= 2 && rng.NextDouble() < 0.45)
@@ -3912,7 +3925,7 @@ public partial class TerrainStreamer3D : Node3D
                                     continue;
                                 float hyaw = (float)(rng.NextDouble() * MathF.Tau);
                                 AddUndergrowthCover(coverBuckets, heights, hx, hz, hyaw, rng, 0.14f, 0.30f,
-                                    rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ);
+                                    rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                             }
                         }
                     }
@@ -3948,7 +3961,7 @@ public partial class TerrainStreamer3D : Node3D
                         {
                             if (!TryPickCollarPoint(surfaces, cx, cz, 0.25f, 0.85f, rng, out float px, out float pz))
                                 continue;
-                            AddCollarPlant(coverBuckets, twigBuckets, heights, px, pz, rng, includeBark: false, rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, coverColorBuckets: coverColorBuckets, coniferShade: coniferShade, cellGrassProd: cellGrassProd, ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring);
+                            AddCollarPlant(coverBuckets, twigBuckets, heights, px, pz, rng, includeBark: false, rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, coverColorBuckets: coverColorBuckets, coniferShade: coniferShade, cellGrassProd: cellGrassProd, ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                     }
                     else if (roll < pShrub + pRockyPocket + pTwigs + pGrass + pBark + pRoot + pStump + pPebble)
@@ -4038,7 +4051,8 @@ public partial class TerrainStreamer3D : Node3D
                                 rockFootprints: rockFootprints, custom1: custom1,
                                 terrain: terrain, minX: minX, minZ: minZ, colorBuckets: grassColorBuckets,
                                 coniferShade: coniferShade, cellGrassProd: cellGrassProd,
-                                ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring);
+                                ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring,
+                                waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                     }
                     else if (roll < 0.022 + 0.19 + 0.44 + 0.16 + 0.07)
@@ -4048,7 +4062,7 @@ public partial class TerrainStreamer3D : Node3D
                             float yaw = (float)(rng.NextDouble() * MathF.Tau);
                             AddShrubCover(shrubCoverBuckets, heights, cx, cz, yaw, rng,
                                 minHeightM: 0.38f, maxHeightM: 0.74f, fastOnly: false, xzSpread: 1.18f, custom1: custom1,
-                                terrain: terrain, minX: minX, minZ: minZ);
+                                terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                     }
                     break;
@@ -4146,7 +4160,7 @@ public partial class TerrainStreamer3D : Node3D
                                 terrain: terrain, minX: minX, minZ: minZ, colorBuckets: grassColorBuckets,
                                 coniferShade: coniferShade, cellGrassProd: cellGrassProd,
                                 ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring,
-                                isRiparianBank: true);
+                                isRiparianBank: true, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                     }
                     break;
@@ -4267,7 +4281,7 @@ public partial class TerrainStreamer3D : Node3D
                             float pyaw = (float)(ripRng.NextDouble() * MathF.Tau);
                             AddShrubCover(shrubCoverBuckets, heights, px, pz, pyaw, ripRng,
                                 minHeightM: 0.60f, maxHeightM: 1.30f, fastOnly: false, xzSpread: 1.52f, custom1: custom1,
-                                terrain: terrain, minX: minX, minZ: minZ, riparianOnly: true);
+                                terrain: terrain, minX: minX, minZ: minZ, riparianOnly: true, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                     }
                     if (nearWater && ripRng.NextDouble() < 0.68)
@@ -4288,7 +4302,7 @@ public partial class TerrainStreamer3D : Node3D
                                 terrain: terrain, minX: minX, minZ: minZ, colorBuckets: grassColorBuckets,
                                 coniferShade: coniferShade, cellGrassProd: cellGrassProd,
                                 ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring,
-                                isRiparianBank: true, fluvialClearanceM: 0.25f);
+                                isRiparianBank: true, fluvialClearanceM: 0.25f, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                     }
                 }
@@ -4474,7 +4488,7 @@ public partial class TerrainStreamer3D : Node3D
                             float pyaw = (float)(ripRng.NextDouble() * MathF.Tau);
                             AddShrubCover(shrubCoverBuckets, heights, px, pz, pyaw, ripRng,
                                 minHeightM: 0.58f, maxHeightM: 1.32f, fastOnly: false, xzSpread: 1.50f, custom1: custom1,
-                                terrain: terrain, minX: minX, minZ: minZ, riparianOnly: true);
+                                terrain: terrain, minX: minX, minZ: minZ, riparianOnly: true, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                     }
 
@@ -4499,7 +4513,7 @@ public partial class TerrainStreamer3D : Node3D
                                 terrain: terrain, minX: minX, minZ: minZ, colorBuckets: grassColorBuckets,
                                 coniferShade: coniferShade, cellGrassProd: cellGrassProd,
                                 ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring,
-                                isRiparianBank: true, fluvialClearanceM: 0.25f);
+                                isRiparianBank: true, fluvialClearanceM: 0.25f, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
                     }
                 }
@@ -4556,7 +4570,7 @@ public partial class TerrainStreamer3D : Node3D
                         continue;
                     if (IsInsideRockFootprint(rockFootprints, px, pz, 0.55f))
                         continue;
-                    if (!IsClearForHerbaceousGroundCover(terrain, minX + px, minZ + pz, 0.45f))
+                    if (!IsClearForHerbaceousGroundCover(terrain, minX, minZ, px, pz, 0.45f, custom1, waterSamples, chunkHasAnyWater))
                         continue;
 
                     int spIdx = wfRng.NextDouble() < 0.80 ? primarySpecies : secondarySpecies;
@@ -5025,7 +5039,8 @@ public partial class TerrainStreamer3D : Node3D
         List<(float X, float Z, float Radius)> treeFootprints = null!, float[] custom1 = null!,
         Dictionary<(int Cell, Mesh Mesh, Material Material), List<Color>> grassColorBuckets = null!,
         Dictionary<(int Cell, Mesh Mesh, Material Material), List<Color>> coverColorBuckets = null!,
-        float cellGrassProd = 1.0f, float ecoCanopyTrans = 0.7f, float ecoGrassCuring = 0.25f)
+        float cellGrassProd = 1.0f, float ecoCanopyTrans = 0.7f, float ecoGrassCuring = 0.25f,
+        WaterSample[] waterSamples = null!, bool chunkHasAnyWater = false)
     {
         uint chunkSeed = StableHash($"woodland_rockfall_{coord.ChunkX}_{coord.ChunkZ}");
         var chunkRng = new Random((int)chunkSeed);
@@ -5220,12 +5235,12 @@ public partial class TerrainStreamer3D : Node3D
                     {
                         AddShrubCover(shrubBuckets, heights, bx, bz, byaw, siteRng,
                             minHeightM: 0.42f, maxHeightM: 0.88f, fastOnly: false, xzSpread: 1.22f, custom1: custom1,
-                            terrain: terrain, minX: minX, minZ: minZ);
+                            terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                     }
                     else if (coverBuckets != null && roll < 0.75)
                     {
                         AddUndergrowthCover(coverBuckets, heights, bx, bz, byaw, siteRng, 0.14f, 0.32f,
-                            rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ);
+                            rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                     }
                     else if (woodBuckets != null || coverBuckets != null)
                     {
@@ -5253,7 +5268,8 @@ public partial class TerrainStreamer3D : Node3D
                             minHeightM: 0.28f, maxHeightM: 0.58f, xzSpread: 1.65f, normalTilt: 0.45f, custom1: custom1,
                             terrain: terrain, minX: minX, minZ: minZ, colorBuckets: grassColorBuckets ?? coverColorBuckets,
                             coniferShade: coniferShade, cellGrassProd: cellGrassProd,
-                            ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring);
+                            ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring,
+                            waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                     }
                 }
             }
@@ -5457,7 +5473,8 @@ public partial class TerrainStreamer3D : Node3D
         List<(float X, float Z, float Radius)> treeFootprints = null!, float[] custom1 = null!,
         TerrainField terrain = null!, double minX = 0.0, double minZ = 0.0,
         Dictionary<(int Cell, Mesh Mesh, Material Material), List<Color>> coverColorBuckets = null!,
-        float[] coniferShade = null!, float cellGrassProd = 1.0f, float ecoCanopyTrans = 0.7f, float ecoGrassCuring = 0.25f)
+        float[] coniferShade = null!, float cellGrassProd = 1.0f, float ecoCanopyTrans = 0.7f, float ecoGrassCuring = 0.25f,
+        WaterSample[] waterSamples = null!, bool chunkHasAnyWater = false)
     {
         int rocks = 1 + rng.Next(2);
         for (int i = 0; i < rocks; i++)
@@ -5482,14 +5499,15 @@ public partial class TerrainStreamer3D : Node3D
             double plantRoll = rng.NextDouble();
             if (plantRoll < 0.58)
                 AddUndergrowthCover(coverBuckets, heights, px, pz, pyaw, rng, 0.14f, 0.32f,
-                    rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ);
+                    rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
             else
                 AddGrassTuftCover(coverBuckets, heights, px, pz, pyaw, rng,
                     minHeightM: 0.28f, maxHeightM: 0.65f, xzSpread: 1.15f, normalTilt: 0.50f,
                     rockFootprints: rockFootprints, custom1: custom1,
                     terrain: terrain, minX: minX, minZ: minZ, colorBuckets: coverColorBuckets,
                     coniferShade: coniferShade, cellGrassProd: cellGrassProd,
-                    ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring);
+                    ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring,
+                    waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
         }
     }
 
@@ -5512,14 +5530,15 @@ public partial class TerrainStreamer3D : Node3D
         List<(float X, float Z, float Radius)> rockFootprints = null!, float[] custom1 = null!,
         TerrainField terrain = null!, double minX = 0.0, double minZ = 0.0,
         Dictionary<(int Cell, Mesh Mesh, Material Material), List<Color>> coverColorBuckets = null!,
-        float[] coniferShade = null!, float cellGrassProd = 1.0f, float ecoCanopyTrans = 0.7f, float ecoGrassCuring = 0.25f)
+        float[] coniferShade = null!, float cellGrassProd = 1.0f, float ecoCanopyTrans = 0.7f, float ecoGrassCuring = 0.25f,
+        WaterSample[] waterSamples = null!, bool chunkHasAnyWater = false)
     {
         float yaw = (float)(rng.NextDouble() * MathF.Tau);
         double roll = rng.NextDouble();
         if (roll < 0.52)
         {
             AddUndergrowthCover(coverBuckets, heights, px, pz, yaw, rng, 0.14f, 0.32f,
-                rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ);
+                rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
         }
         else if (roll < 0.82)
         {
@@ -5528,7 +5547,8 @@ public partial class TerrainStreamer3D : Node3D
                 rockFootprints: rockFootprints, custom1: custom1,
                 terrain: terrain, minX: minX, minZ: minZ, colorBuckets: coverColorBuckets,
                 coniferShade: coniferShade, cellGrassProd: cellGrassProd,
-                ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring);
+                ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring,
+                waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
         }
         else if (!includeBark || roll < 0.955)
         {
@@ -5547,7 +5567,8 @@ public partial class TerrainStreamer3D : Node3D
         byte[] surfaces, float[] heights, float cx, float cz, Random rng,
         List<(float X, float Z, float Radius)> rockFootprints = null!,
         List<(float X, float Z, float Radius)> treeFootprints = null!, float[] custom1 = null!,
-        TerrainField terrain = null!, double minX = 0.0, double minZ = 0.0)
+        TerrainField terrain = null!, double minX = 0.0, double minZ = 0.0,
+        WaterSample[] waterSamples = null!, bool chunkHasAnyWater = false)
     {
         int bushes = 2 + rng.Next(2);
         for (int i = 0; i < bushes; i++)
@@ -5560,7 +5581,7 @@ public partial class TerrainStreamer3D : Node3D
             float xzSpread = 1.15f + 0.20f * (float)rng.NextDouble();
             AddShrubCover(shrubBuckets, heights, px, pz, yaw, rng,
                 minHeightM: 0.38f, maxHeightM: 0.85f, fastOnly: false, xzSpread: xzSpread, custom1: custom1,
-                terrain: terrain, minX: minX, minZ: minZ);
+                terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
         }
 
         int underPlants = 3 + rng.Next(3);
@@ -5570,7 +5591,7 @@ public partial class TerrainStreamer3D : Node3D
                 continue;
             float yaw = (float)(rng.NextDouble() * MathF.Tau);
             AddUndergrowthCover(coverBuckets, heights, px, pz, yaw, rng, 0.14f, 0.32f,
-                rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ);
+                rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
         }
 
         if (_assets.ConiferSapling != null && rng.NextDouble() < 0.30
@@ -5928,16 +5949,91 @@ public partial class TerrainStreamer3D : Node3D
     }
 
     private static bool IsClearForHerbaceousGroundCover(
-        TerrainField terrain, double wx, double wz, float fluvialClearanceM = 0.35f)
+        TerrainField terrain, double minX, double minZ, float lx, float lz,
+        float fluvialClearanceM = 0.35f, float[] custom1 = null!,
+        WaterSample[] waterSamples = null!, bool chunkHasAnyWater = false)
     {
+        if (waterSamples != null && !chunkHasAnyWater)
+            return true;
+
+        if (waterSamples != null && waterSamples.Length == 65 * 65)
+        {
+            int x0 = Math.Clamp((int)MathF.Floor(lx), 0, 64);
+            int z0 = Math.Clamp((int)MathF.Floor(lz), 0, 64);
+            int x1 = Math.Min(64, x0 + 1);
+            int z1 = Math.Min(64, z0 + 1);
+            int i00 = z0 * 65 + x0;
+            int i10 = z0 * 65 + x1;
+            int i01 = z1 * 65 + x0;
+            int i11 = z1 * 65 + x1;
+
+            ref readonly WaterSample w00 = ref waterSamples[i00];
+            ref readonly WaterSample w10 = ref waterSamples[i10];
+            ref readonly WaterSample w01 = ref waterSamples[i01];
+            ref readonly WaterSample w11 = ref waterSamples[i11];
+
+            bool sub00 = w00.IsSubmerged || w00.WaterDepthMeters > OpenWaterDepthThresholdMeters;
+            bool sub10 = w10.IsSubmerged || w10.WaterDepthMeters > OpenWaterDepthThresholdMeters;
+            bool sub01 = w01.IsSubmerged || w01.WaterDepthMeters > OpenWaterDepthThresholdMeters;
+            bool sub11 = w11.IsSubmerged || w11.WaterDepthMeters > OpenWaterDepthThresholdMeters;
+            if (sub00 && sub10 && sub01 && sub11)
+                return false;
+
+            bool anyWaterOrCarve = sub00 || sub10 || sub01 || sub11
+                || w00.WetnessFrac > OpenWaterWetnessThreshold || w10.WetnessFrac > OpenWaterWetnessThreshold
+                || w01.WetnessFrac > OpenWaterWetnessThreshold || w11.WetnessFrac > OpenWaterWetnessThreshold
+                || w00.BedCarveMeters > Meter.Create(0.02) || w10.BedCarveMeters > Meter.Create(0.02)
+                || w01.BedCarveMeters > Meter.Create(0.02) || w11.BedCarveMeters > Meter.Create(0.02);
+
+            if (!anyWaterOrCarve && custom1 != null && custom1.Length >= 65 * 65 * 4)
+            {
+                float d00 = custom1[i00 * 4];
+                float d10 = custom1[i10 * 4];
+                float d01 = custom1[i01 * 4];
+                float d11 = custom1[i11 * 4];
+                float minDistM = MathF.Min(MathF.Min(d00, d10), MathF.Min(d01, d11));
+                if (minDistM >= fluvialClearanceM + 2.5f)
+                    return true;
+            }
+        }
+
         if (terrain == null)
             return true;
-        Meter wxm = Meter.Create(wx);
-        Meter wzm = Meter.Create(wz);
-        WaterSample ws = terrain.WaterAt(wxm, wzm);
-        if (ws.IsSubmerged || ws.WaterDepthMeters > Meter.Create(0.01))
-            return false;
+        Meter wxm = Meter.Create(minX + lx);
+        Meter wzm = Meter.Create(minZ + lz);
         return terrain.IsClearOfFluvialChannel(wxm, wzm, Meter.Create(fluvialClearanceM));
+    }
+
+    private static float SampleCachedWaterWetnessFrac(
+        WaterSample[] waterSamples, bool chunkHasAnyWater, float lx, float lz,
+        TerrainField terrain, double minX, double minZ)
+    {
+        if (waterSamples != null)
+        {
+            if (!chunkHasAnyWater)
+                return 0.0f;
+            if (waterSamples.Length == 65 * 65)
+            {
+                float cx = Math.Clamp(lx, 0.0f, 64.0f);
+                float cz = Math.Clamp(lz, 0.0f, 64.0f);
+                int x0 = Math.Min(63, (int)MathF.Floor(cx));
+                int z0 = Math.Min(63, (int)MathF.Floor(cz));
+                int x1 = x0 + 1;
+                int z1 = z0 + 1;
+                float tx = cx - x0;
+                float tz = cz - z0;
+                float w00 = (float)waterSamples[z0 * 65 + x0].WetnessFrac.ToDisplayDouble();
+                float w10 = (float)waterSamples[z0 * 65 + x1].WetnessFrac.ToDisplayDouble();
+                float w01 = (float)waterSamples[z1 * 65 + x0].WetnessFrac.ToDisplayDouble();
+                float w11 = (float)waterSamples[z1 * 65 + x1].WetnessFrac.ToDisplayDouble();
+                float a = w00 + (w10 - w00) * tx;
+                float b = w01 + (w11 - w01) * tx;
+                return a + (b - a) * tz;
+            }
+        }
+        return terrain != null
+            ? (float)terrain.WaterAt(Meter.Create(minX + lx), Meter.Create(minZ + lz)).WetnessFrac.ToDisplayDouble()
+            : 0.0f;
     }
 
     private void AddGrassTuftCover(
@@ -5949,11 +6045,12 @@ public partial class TerrainStreamer3D : Node3D
         Dictionary<(int Cell, Mesh Mesh, Material Material), List<Color>> colorBuckets = null!,
         float[] coniferShade = null!,
         float cellGrassProd = 1.0f, float ecoCanopyTrans = 0.7f, float ecoGrassCuring = 0.25f,
-        bool isRiparianBank = false, float fluvialClearanceM = 0.35f)
+        bool isRiparianBank = false, float fluvialClearanceM = 0.35f,
+        WaterSample[] waterSamples = null!, bool chunkHasAnyWater = false)
     {
         if (_assets.GrassTuftVariants.Length == 0) return;
         if (IsInsideRockFootprint(rockFootprints, lx, lz, 0.72f)) return;
-        if (terrain != null && !IsClearForHerbaceousGroundCover(terrain, minX + lx, minZ + lz, fluvialClearanceM))
+        if (terrain != null && !IsClearForHerbaceousGroundCover(terrain, minX, minZ, lx, lz, fluvialClearanceM, custom1, waterSamples, chunkHasAnyWater))
             return;
 
         float y = SampleCachedHeight(heights, lx, lz, custom1: custom1);
@@ -5974,9 +6071,7 @@ public partial class TerrainStreamer3D : Node3D
         Basis basis = BasisAlignedToNormal(up, yaw, new Vector3(scaleXZ, scaleY, scaleXZ));
 
         float southness = Math.Clamp(normal.Z, -1.0f, 1.0f);
-        float wet = terrain != null
-            ? (float)terrain.WaterAt(Meter.Create(minX + lx), Meter.Create(minZ + lz)).WetnessFrac.ToDisplayDouble()
-            : 0.0f;
+        float wet = SampleCachedWaterWetnessFrac(waterSamples, chunkHasAnyWater, lx, lz, terrain, minX, minZ);
         float drynessBias = (isRiparianBank || wet > 0.08f)
             ? Math.Clamp(0.08f + (1.0f - Math.Clamp(wet * 4.0f, 0.0f, 1.0f)) * 0.12f, 0.06f, 0.22f)
             : Math.Clamp(0.48f + southness * 0.28f + (ecoGrassCuring - 0.35f) * 0.22f - cShade * 0.18f, 0.16f, 0.94f);
@@ -5991,14 +6086,15 @@ public partial class TerrainStreamer3D : Node3D
         Dictionary<(int Cell, Mesh Mesh, Material Material), List<Transform3D>> buckets,
         float[] heights, float lx, float lz, float yaw, Random rng, float minHeightM, float maxHeightM,
         List<(float X, float Z, float Radius)> rockFootprints = null!, float[] custom1 = null!,
-        TerrainField terrain = null!, double minX = 0.0, double minZ = 0.0)
+        TerrainField terrain = null!, double minX = 0.0, double minZ = 0.0,
+        WaterSample[] waterSamples = null!, bool chunkHasAnyWater = false)
     {
         WildernessAssets.MeshAsset[] pool = _assets.UnderstoryVariants.Length > 0
             ? _assets.UnderstoryVariants
             : _assets.NettleVariants;
         if (pool.Length == 0) return;
         if (IsInsideRockFootprint(rockFootprints, lx, lz, 0.68f)) return;
-        if (terrain != null && !IsClearForHerbaceousGroundCover(terrain, minX + lx, minZ + lz, 0.35f))
+        if (terrain != null && !IsClearForHerbaceousGroundCover(terrain, minX, minZ, lx, lz, 0.35f, custom1, waterSamples, chunkHasAnyWater))
             return;
 
         float y = SampleCachedHeight(heights, lx, lz, custom1: custom1);
@@ -6090,7 +6186,8 @@ public partial class TerrainStreamer3D : Node3D
         Dictionary<(int Cell, Mesh Mesh, Material Material), List<Transform3D>> buckets,
         float[] heights, float lx, float lz, float yaw, Random rng, float minHeightM, float maxHeightM,
         bool fastOnly = false, float xzSpread = 1.20f, float[] custom1 = null!,
-        TerrainField terrain = null!, double minX = 0.0, double minZ = 0.0, bool riparianOnly = false)
+        TerrainField terrain = null!, double minX = 0.0, double minZ = 0.0, bool riparianOnly = false,
+        WaterSample[] waterSamples = null!, bool chunkHasAnyWater = false)
     {
         WildernessAssets.MeshAsset[] pool = (riparianOnly && _assets.RiparianShrubVariants.Length > 0)
             ? _assets.RiparianShrubVariants
@@ -6098,13 +6195,8 @@ public partial class TerrainStreamer3D : Node3D
                 ? _assets.FastShrubVariants
                 : _assets.ShrubVariants;
         if (pool.Length == 0) return;
-        if (terrain != null)
-        {
-            WaterSample ws = terrain.WaterAt(Meter.Create(minX + lx), Meter.Create(minZ + lz));
-            if (ws.IsSubmerged || ws.WaterDepthMeters > Meter.Create(0.01)
-                || !terrain.IsClearOfFluvialChannel(Meter.Create(minX + lx), Meter.Create(minZ + lz), Meter.Create(0.6)))
-                return;
-        }
+        if (terrain != null && !IsClearForHerbaceousGroundCover(terrain, minX, minZ, lx, lz, 0.6f, custom1, waterSamples, chunkHasAnyWater))
+            return;
 
         float y = SampleCachedHeight(heights, lx, lz, custom1: custom1);
         Vector3 normal = SampleCachedNormal(heights, lx, lz, custom1: custom1);
@@ -6954,6 +7046,7 @@ public partial class TerrainStreamer3D : Node3D
             }
         }
 
+        bool anyVertexWater = false;
         for (int iz = 0; iz < vSide; iz++)
         {
             double lz = iz * stepM;
@@ -7017,6 +7110,13 @@ public partial class TerrainStreamer3D : Node3D
                     SurfaceWeightsFromByte(cSurf, out w0, out w1);
                 }
                 waterSamples[idx] = ws;
+                if (stepM == 1 && (ws.IsSubmerged
+                    || ws.WaterDepthMeters > OpenWaterDepthThresholdMeters
+                    || ws.WetnessFrac > OpenWaterWetnessThreshold
+                    || ws.BedCarveMeters > Meter.Create(0.02)))
+                {
+                    anyVertexWater = true;
+                }
                 float wetness = (float)ws.WetnessFrac.ToDisplayDouble();
                 if (wetness > 0.02f)
                 {
@@ -7079,6 +7179,7 @@ public partial class TerrainStreamer3D : Node3D
         int side05 = (chunkSizeM + edtPadM * 2) * 2 + 1;
         int edtPadSub = edtPadM * 2;
         float[] dist05Smooth = null!;
+        bool anyEdtWater = false;
         if (stepM < 8)
         {
             int detectSide = chunkSizeM + 1 + edtPadM * 2;
@@ -7161,6 +7262,7 @@ public partial class TerrainStreamer3D : Node3D
 
             if (anyNearWater)
             {
+                anyEdtWater = true;
                 const double infSq = 1e9;
                 var distSq05 = new double[side05 * side05];
 
@@ -7936,6 +8038,14 @@ public partial class TerrainStreamer3D : Node3D
         output.GridSurfaces = gridSurfaces;
         BuildChunkLakeMesh(field, vSide, cells, stepM, minX, minZ, gridHeights, waterSamples, output);
         BuildChunkStreamRibbonMesh(field, minX, minZ, chunkSizeM, stepM, output);
+        if (stepM == 1)
+        {
+            output.GridWaterSamples = waterSamples;
+            output.ChunkHasAnyWater = anyVertexWater
+                || anyEdtWater
+                || (output.LakeIndices != null && output.LakeIndices.Length > 0)
+                || (output.StreamIndices != null && output.StreamIndices.Length > 0);
+        }
     }
 
     private static bool IsStandingWater(WaterSample ws)
