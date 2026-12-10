@@ -70,8 +70,8 @@ const float HALF_PI_F = 1.57079632679;
 // 40 deg N Colorado Rockies latitude constants (matches RockiesWeatherModel.LatitudeDeg = 40.0).
 const float LAT_40_SIN = 0.64278761;
 const float LAT_40_COS = 0.76604444;
-// Real lunar angular radius = 0.26 deg (0.52 deg diameter).
-const float MOON_ANG_RAD = 0.00453786;
+// Perceptual Moon Illusion lunar angular radius = 0.659 deg (~1.32 deg diameter) [D] so maria & phases read crisply on wide-FOV monitors.
+const float MOON_ANG_RAD = 0.0115;
 // J2000 North Galactic Pole (RA 192.8595 deg, Dec +27.1283 deg) & Galactic Center (RA 266.405 deg, Dec -28.936 deg).
 const vec3 NGP_J2000 = vec3(-0.8676661, 0.4559838, -0.1980764);
 const vec3 GC_J2000 = vec3(-0.0548756, -0.4838350, -0.8734371);
@@ -84,6 +84,37 @@ float hash31(vec3 p) {
     p = fract(p * vec3(443.8975, 397.2973, 491.1871));
     p += dot(p, p.yxz + 19.19);
     return fract((p.x + p.y) * p.z);
+}
+
+// Smooth 3D value noise + FBM for fine filamentary Milky Way Great Rift dust lanes.
+float vnoise3(vec3 p) {
+    vec3 i = floor(p);
+    vec3 f = fract(p);
+    vec3 u = f * f * (3.0 - 2.0 * f);
+    float n000 = hash31(i + vec3(0.0, 0.0, 0.0));
+    float n100 = hash31(i + vec3(1.0, 0.0, 0.0));
+    float n010 = hash31(i + vec3(0.0, 1.0, 0.0));
+    float n110 = hash31(i + vec3(1.0, 1.0, 0.0));
+    float n001 = hash31(i + vec3(0.0, 0.0, 1.0));
+    float n101 = hash31(i + vec3(1.0, 0.0, 1.0));
+    float n011 = hash31(i + vec3(0.0, 1.0, 1.0));
+    float n111 = hash31(i + vec3(1.0, 1.0, 1.0));
+    float nx00 = mix(n000, n100, u.x);
+    float nx10 = mix(n010, n110, u.x);
+    float nx01 = mix(n001, n101, u.x);
+    float nx11 = mix(n011, n111, u.x);
+    return mix(mix(nx00, nx10, u.y), mix(nx01, nx11, u.y), u.z);
+}
+
+float fbm3_mw(vec3 p) {
+    float v = 0.0;
+    float a = 0.5;
+    for (int i = 0; i < 4; i++) {
+        v += a * vnoise3(p);
+        p = p * 2.13 + vec3(13.7, -7.3, 19.1);
+        a *= 0.5;
+    }
+    return v;
 }
 
 // Smooth Interleaved Gradient Noise (Jimenez 2014): zero low-frequency dot-grid clumps under TAA.
@@ -129,11 +160,12 @@ vec3 eval_alpine_sky(vec3 dir, bool include_sun_and_stars) {
     // Pressure scaling: AgX-calibrated high-chroma Colorado Rockies cobalt zenith & deep azure horizon.
     float p_scale = clamp(u_pressure_ratio, 0.55, 1.05);
     float clear_day = day_t * (1.0 - u_overcast_stratus * 0.85) * (1.0 - u_storm_dark_t * 0.92);
+    float conv_sky_t = (u_conv_count > 0 && u_overcast_stratus < 0.25) ? u_storm_dark_t : 0.0;
     vec3 rockies_cobalt = vec3(0.004, 0.048, 0.34);
     vec3 rockies_horiz = vec3(0.14, 0.34, 0.68);
-    vec3 storm_zenith = vec3(0.032, 0.042, 0.072);
-    // Match storm horizon tightly to brooding dark thunderhead base slate (zero bright/dark horizon step!).
-    vec3 storm_horiz = vec3(0.048, 0.058, 0.088);
+    // In scattered convective monsoon storms, keep rich stormy cobalt-indigo sky visible around towering thunderheads!
+    vec3 storm_zenith = mix(vec3(0.025, 0.034, 0.062), vec3(0.006, 0.028, 0.16), conv_sky_t);
+    vec3 storm_horiz = mix(vec3(0.042, 0.052, 0.080), vec3(0.055, 0.095, 0.185), conv_sky_t);
     vec3 overcast_zenith = vec3(0.24, 0.28, 0.34);
     vec3 overcast_horiz = vec3(0.44, 0.48, 0.54);
 
@@ -148,10 +180,10 @@ vec3 eval_alpine_sky(vec3 dir, bool include_sun_and_stars) {
     float zen_pow = mix(mix(0.40, 0.56, 1.0 - p_scale), 0.36, clear_day);
     float zen_t = pow(clamp(elev, 0.0, 1.0), zen_pow);
 
-    // Warm alpine sunset/sunrise Rayleigh-extinction alpenglow near solar azimuth at low sun elevation.
-    float anti_horiz = pow(1.0 - clamp(elev, 0.0, 1.0), 3.2);
-    float sun_az_glow = pow(max(mu, 0.0), 3.2);
-    vec3 sunset_band = vec3(1.45, 0.52, 0.16) * twilight_t * anti_horiz * (0.40 + 0.75 * sun_az_glow) * (1.0 - u_storm_dark_t * 0.85);
+    // Rich golden-amber alpine sunset/sunrise Rayleigh-extinction glow near solar azimuth at low sun elevation.
+    float anti_horiz = pow(1.0 - clamp(elev, 0.0, 1.0), 2.9);
+    float sun_az_glow = pow(max(mu, 0.0), 2.8);
+    vec3 sunset_band = vec3(1.85, 0.66, 0.16) * twilight_t * anti_horiz * (0.45 + 0.85 * sun_az_glow) * (1.0 - u_storm_dark_t * 0.85);
 
     // Subtle Mie aerosol aureole around sun disc (attenuated under overcast & thunderstorms).
     float clear_mie = (1.0 - u_overcast_stratus * 0.85) * (1.0 - u_storm_dark_t * 0.90) * day_t;
@@ -176,16 +208,17 @@ vec3 eval_alpine_sky(vec3 dir, bool include_sun_and_stars) {
             sky_col += u_sun_color * (sun_core * 12.0 + sun_corona * 1.8) * disc_vis * max(u_sun_energy, 0.45);
         }
 
-        // Real 40 deg N phased 0.52 deg lunar disc (with Lommel-Seeliger limb lighting, mare detail & aureole).
+        // Real 40 deg N phased ~1.32 deg lunar disc [D] (Lommel-Seeliger terminator, clear basalt maria & soft radial corona).
         vec3 moon_d = normalize(u_moon_dir);
         float moon_ang_rad = length(dir - moon_d);
         float moon_vis_mask = smoothstep(-0.02, 0.04, moon_d.y) * smoothstep(-0.02, 0.02, elev) * (1.0 - u_storm_dark_t * 0.94);
         if (moon_vis_mask > 0.005) {
-            // Soft atmospheric moonlight aureole around the lunar disc at night/twilight.
+            // Soft radial atmospheric moonlight corona halo around the lunar disc at night/twilight.
             float night_aureole_w = (1.0 - day_t * 0.94) * (1.0 - u_overcast_stratus * 0.60);
-            float moon_aureole = (exp(-moon_ang_rad * 14.0) * 0.14 + exp(-moon_ang_rad * 3.8) * 0.028)
+            float halo_d = max(moon_ang_rad - MOON_ANG_RAD * 0.85, 0.0);
+            float moon_aureole = (exp(-halo_d * 24.0) * 0.24 + exp(-halo_d * 5.2) * 0.042)
                 * u_moon_flux * night_aureole_w * moon_vis_mask;
-            sky_col += vec3(0.58, 0.70, 0.94) * moon_aureole;
+            sky_col += vec3(0.62, 0.74, 0.96) * moon_aureole;
 
             if (moon_ang_rad < MOON_ANG_RAD * 1.15) {
                 vec3 ref_up = (abs(moon_d.y) < 0.98) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
@@ -193,21 +226,29 @@ vec3 eval_alpine_sky(vec3 dir, bool include_sun_and_stars) {
                 vec3 m_up = cross(moon_d, m_right);
                 vec2 mp = vec2(dot(dir, m_right), dot(dir, m_up)) / MOON_ANG_RAD;
                 float r2 = dot(mp, mp);
-                float limb_mask = 1.0 - smoothstep(0.91, 1.04, sqrt(r2));
+                float limb_mask = 1.0 - smoothstep(0.93, 1.03, sqrt(r2));
                 if (limb_mask > 0.001) {
                     float nz = sqrt(max(1.0 - min(r2, 1.0), 0.0));
                     vec3 sphere_n = normalize(-moon_d * nz + m_right * mp.x + m_up * mp.y);
                     float ndl = dot(sphere_n, sun_d);
                     // Lunar opposition-backscatter (Lommel-Seeliger) keeps sunlit limb crisp & evenly bright.
-                    float sunlit = smoothstep(-0.04, 0.08, ndl) * (0.34 + 0.66 * pow(max(ndl, 0.0), 0.42));
-                    float earthshine = 0.014 * (1.0 - day_t) * (1.0 - smoothstep(0.0, 0.2, ndl));
-                    // Deterministic lunar maria pattern (Tranquillitatis / Serenitatis / Imbrium / Procellarum).
-                    float m1 = sin(mp.x * 3.1 + 0.75) * cos(mp.y * 2.6 - 0.45);
-                    float m2 = sin(mp.x * 5.8 - mp.y * 4.9 + 1.1) * 0.48;
-                    float m3 = cos(mp.x * 9.5 + mp.y * 7.2 - 0.6) * 0.22;
-                    float mare_albedo = 0.66 + 0.34 * smoothstep(-0.35, 0.55, m1 + m2 + m3);
-                    float moon_gain = mix(4.2, 0.62, day_t) * (1.0 - u_overcast_stratus * 0.80);
-                    vec3 lunar_col = vec3(0.95, 0.96, 1.00) * (sunlit * mare_albedo + earthshine) * moon_gain;
+                    float sunlit = smoothstep(-0.035, 0.075, ndl) * (0.36 + 0.64 * pow(max(ndl, 0.0), 0.40));
+                    float earthshine = 0.015 * (1.0 - day_t) * (1.0 - smoothstep(0.0, 0.2, ndl));
+                    // Realistic selenographic basalt maria (Imbrium, Serenitatis, Tranquillitatis, Procellarum, Crisium) vs bright cratered highlands.
+                    float mare_imbrium = exp(-dot(mp - vec2(-0.24, 0.28), mp - vec2(-0.24, 0.28)) * 7.5);
+                    float mare_procell = exp(-dot(mp - vec2(-0.46, -0.04), mp - vec2(-0.46, -0.04)) * 5.8);
+                    float mare_seren = exp(-dot(mp - vec2(0.16, 0.24), mp - vec2(0.16, 0.24)) * 11.0);
+                    float mare_tranq = exp(-dot(mp - vec2(0.28, -0.02), mp - vec2(0.28, -0.02)) * 9.5);
+                    float mare_fecund = exp(-dot(mp - vec2(0.46, -0.22), mp - vec2(0.46, -0.22)) * 13.0);
+                    float mare_crisium = exp(-dot(mp - vec2(0.60, 0.20), mp - vec2(0.60, 0.20)) * 28.0);
+                    float mare_nubium = exp(-dot(mp - vec2(-0.18, -0.34), mp - vec2(-0.18, -0.34)) * 11.0);
+                    float basin_sum = clamp(mare_imbrium + mare_procell * 0.85 + mare_seren * 0.90 + mare_tranq * 0.92 + mare_fecund * 0.72 + mare_crisium * 0.88 + mare_nubium * 0.65, 0.0, 1.0);
+                    float fine_detail = fbm3_mw(vec3(mp * 3.8, nz * 2.5));
+                    float mare_mask = smoothstep(0.24, 0.78, basin_sum + (fine_detail - 0.5) * 0.34);
+                    // High-contrast basalt seas (0.52) vs bright highlands (1.00) kept below AgX highlight clip so maria stay vivid!
+                    float mare_albedo = mix(0.98 + (fine_detail - 0.5) * 0.14, 0.50 + fine_detail * 0.12, mare_mask);
+                    float moon_gain = mix(2.55, 0.58, day_t) * (1.0 - u_overcast_stratus * 0.80);
+                    vec3 lunar_col = vec3(0.95, 0.96, 0.99) * (sunlit * mare_albedo + earthshine) * moon_gain;
                     // Blend cleanly onto clear sky (occludes stars behind the dark unlit limb!).
                     sky_col = mix(sky_col, sky_col * day_t + lunar_col, limb_mask * moon_vis_mask);
                 }
@@ -258,26 +299,27 @@ vec3 eval_alpine_sky(vec3 dir, bool include_sun_and_stars) {
                                 vec3 t_dir = vec3(cos_dt * cos(ra_t), sin_dt, cos_dt * sin(ra_t));
                                 float ang_deg = degrees(length(c_dir - t_dir));
                                 float bright_t = clamp((2.8 - mag) / 4.2, 0.0, 1.0);
-                                float r_deg = mix(0.068, 0.148, bright_t);
+                                float r_deg = mix(0.052, 0.105, bright_t);
                                 float psf = exp(-(ang_deg * ang_deg) / (r_deg * r_deg));
-                                float flux = pow(10.0, -0.28 * (mag - 0.5)) * 6.80;
+                                float flux = pow(10.0, -0.28 * (mag - 0.5)) * 7.20;
                                 star_col = max(star_col, s.rgb * flux * psf * vis_gate);
                             }
                         }
                     }
                 }
 
-                // Subtle real J2000 galactic-plane Milky Way band (62.87 deg inclination) on dark moonless nights.
+                // Subtle real J2000 galactic-plane Milky Way band (62.87 deg inclination) with fine filamentary Great Rift dust lanes.
                 float mw_vis = smoothstep(4.6, 6.1, m_lim) * smoothstep(0.03, 0.22, elev) * (1.0 - u_overcast_stratus * 0.90);
                 vec3 mw_col = vec3(0.0);
                 if (mw_vis > 0.005) {
                     float gal_lat = asin(clamp(dot(c_dir, NGP_J2000), -1.0, 1.0));
-                    float band = exp(-pow(gal_lat / 0.21, 2.0));
-                    float core_boost = 0.55 + 0.45 * clamp(dot(c_dir, GC_J2000) * 0.5 + 0.5, 0.0, 1.0);
-                    float rift_n = 0.5 + 0.5 * sin(c_dir.x * 11.0 + c_dir.y * 7.0) * cos(c_dir.z * 9.0 - c_dir.x * 5.0);
-                    float great_rift = 1.0 - 0.52 * exp(-pow(gal_lat / 0.055, 2.0)) * (0.45 + 0.55 * rift_n);
-                    float cloud_mottle = 0.72 + 0.28 * sin(c_dir.x * 23.0 - c_dir.z * 19.0 + c_dir.y * 17.0);
-                    mw_col = vec3(0.12, 0.15, 0.24) * band * core_boost * great_rift * cloud_mottle * 0.28 * mw_vis;
+                    float band = exp(-pow(gal_lat / 0.20, 2.0));
+                    float core_boost = 0.52 + 0.48 * clamp(dot(c_dir, GC_J2000) * 0.5 + 0.5, 0.0, 1.0);
+                    float dust_coarse = fbm3_mw(c_dir * 6.5);
+                    float dust_fine = fbm3_mw(c_dir * 18.0 + vec3(dust_coarse * 1.4));
+                    float great_rift = 1.0 - 0.72 * exp(-pow((gal_lat + (dust_coarse - 0.5) * 0.06) / 0.048, 2.0)) * smoothstep(0.32, 0.72, dust_fine);
+                    float star_clouds = 0.55 + 0.75 * smoothstep(0.28, 0.76, dust_fine);
+                    mw_col = vec3(0.12, 0.15, 0.24) * band * core_boost * great_rift * star_clouds * 0.30 * mw_vis;
                 }
 
                 float horizon_star_fade = smoothstep(0.005, 0.06, elev);
@@ -385,13 +427,14 @@ void sample_cloud_density(
         // Dark rain/virga curtain shaft beneath mature convective storm cores (between ground and cell_base).
         if (h_asl < cell_base && peak_p > 5.0 && stage >= 0.5) {
             float d_core = length(world_p.xz - pr.xy);
-            float shaft_r = core_r * 0.78;
+            float shaft_r = core_r * 0.72;
             if (d_core < shaft_r * 1.25) {
-                float shaft_mask = 1.0 - smoothstep(shaft_r * 0.25, shaft_r * 1.25, d_core);
-                float shaft_h = smoothstep(cell_base - 1500.0, cell_base - 80.0, h_asl);
-                float rain_str = clamp((peak_p - 5.0) / 35.0, 0.0, 1.0) * (stage > 1.5 ? 0.55 : 1.0);
-                virga_density = max(virga_density, shaft_mask * shaft_h * rain_str * 0.0012);
-                storm_darkness = max(storm_darkness, shaft_mask * rain_str * 0.90);
+                float shaft_mask = 1.0 - smoothstep(shaft_r * 0.22, shaft_r * 1.25, d_core);
+                float shaft_h = smoothstep(cell_base - 1700.0, cell_base - 40.0, h_asl);
+                float streak = 0.62 + 0.38 * sin(world_p.x * 0.011 + world_p.z * 0.009) * cos(world_p.x * 0.007 - world_p.z * 0.013);
+                float rain_str = clamp((peak_p - 5.0) / 32.0, 0.0, 1.0) * (stage > 1.5 ? 0.55 : 1.0);
+                virga_density = max(virga_density, shaft_mask * shaft_h * rain_str * streak * 0.0024);
+                storm_darkness = max(storm_darkness, shaft_mask * rain_str * 0.94);
             }
             continue;
         }
@@ -411,18 +454,19 @@ void sample_cloud_density(
             continue;
         }
 
-        float radial = 1.0 - smoothstep(eff_r * 0.26, eff_r * 1.48, d_cell);
-        float dome_profile = smoothstep(0.0, 0.10, chf) * (1.0 - smoothstep(0.76, 1.0, chf));
+        float radial = 1.0 - smoothstep(eff_r * 0.24, eff_r * 1.42, d_cell);
+        float dome_profile = smoothstep(0.0, 0.09, chf) * (1.0 - smoothstep(0.76, 1.0, chf));
         float core_keep = (stage > 1.5) ? mix(0.45, 1.0, anvil_t) : 1.0;
-        // Keep peak coverage <= 0.86 so 3D Worley billows sculpt bold churning thunderhead folds instead of saturating flat!
-        float cell_cov = radial * dome_profile * core_keep * 0.86;
+        // Keep peak coverage <= 0.88 so 3D Worley billows sculpt bold churning thunderhead towers & mammatus bases!
+        float cell_cov = radial * dome_profile * core_keep * 0.88;
         if (cell_cov > cov) {
             cov = cell_cov;
-            height_frac = max(height_frac, chf);
-            dens_scale = max(dens_scale, mix(0.0105, 0.0125, 1.0 - anvil_t * 0.40));
-            carve_strength = 0.52;
+            height_frac = chf;
+            dens_scale = max(dens_scale, mix(0.0150, 0.0120, anvil_t));
+            carve_strength = 0.56;
         }
-        storm_darkness = max(storm_darkness, radial * clamp(peak_p / 22.0, 0.45, 1.0) * (1.0 - chf * 0.58));
+        // Concentrated darkness at the rain base (chf < 0.35), clearing sharply into sunlit cauliflower towers above!
+        storm_darkness = max(storm_darkness, radial * clamp(peak_p / 22.0, 0.55, 1.0) * (1.0 - smoothstep(0.18, 0.56, chf)));
     }
 
     if (cov <= 0.015) {
@@ -541,15 +585,18 @@ void sky() {
                     float phase_0 = dual_hg_phase(cos_theta, 0.78, -0.28, 0.70);
                     float phase_1 = dual_hg_phase(cos_theta, 0.36, -0.14, 0.62);
 
-                    // Luminous cotton-white sunlit cumulus tops (3.50) vs genuinely brooding dark charcoal-slate thunderheads (0.20).
-                    vec3 sun_rad = u_sun_color * max(u_sun_energy, 0.35) * day_vis * mix(3.50, 0.20, u_storm_dark_t);
+                    // Enrich warm golden-amber sunlight on cumulus & cloud undersides during low-sun golden hour!
+                    float golden_t = smoothstep(-0.04, 0.03, sun_d.y) * (1.0 - smoothstep(0.06, 0.18, sun_d.y)) * (1.0 - u_storm_dark_t * 0.85);
+                    vec3 golden_sun_tint = mix(vec3(1.0), vec3(1.42, 0.72, 0.32), golden_t);
+                    vec3 base_sun_rad = u_sun_color * golden_sun_tint * max(u_sun_energy, 0.35) * day_vis;
+
                     vec3 fair_amb_top = vec3(0.68, 0.82, 1.02);
                     vec3 fair_amb_bot = vec3(0.12, 0.19, 0.34);
                     vec3 overcast_amb_top = vec3(0.30, 0.35, 0.43);
                     vec3 overcast_amb_bot = vec3(0.08, 0.10, 0.15);
-                    // Brooding dark charcoal-indigo thunderhead folds that blend seamlessly into dark storm horizon.
-                    vec3 storm_amb_top = vec3(0.14, 0.18, 0.26);
-                    vec3 storm_amb_bot = vec3(0.018, 0.024, 0.042);
+                    // High-contrast brooding dark storm base pockets (0.008, 0.011, 0.022) vs sculpted charcoal-slate ridges (0.09, 0.115, 0.165).
+                    vec3 storm_amb_top = vec3(0.09, 0.115, 0.165);
+                    vec3 storm_amb_bot = vec3(0.008, 0.011, 0.022);
                     vec3 amb_top = mix(fair_amb_top, overcast_amb_top, u_overcast_stratus * 0.65);
                     amb_top = mix(amb_top, storm_amb_top, u_storm_dark_t) * u_sky_energy_mult;
                     vec3 amb_bot = mix(fair_amb_bot, overcast_amb_bot, u_overcast_stratus * 0.65);
@@ -591,15 +638,24 @@ void sky() {
                             float powder = 0.38 + 0.62 * (1.0 - exp(-step_od * 2.2 - sun_od * 1.1));
                             float atten_0 = exp(-sun_od * 0.95);
                             float atten_1 = exp(-sun_od * 0.24) * 0.48;
-                            vec3 direct_scatter = sun_rad * (atten_0 * phase_0 * powder + atten_1 * phase_1)
-                                * (1.0 - sdark * 0.80);
+                            // Dramatic vertical Colorado thunderhead contrast: menacing dark charcoal rain base (0.08)
+                            // transitioning sharply into blazing sunlit white cauliflower towers & anvils (3.40) above chf >= 0.35!
+                            float tower_sun_t = smoothstep(0.30, 0.64, hf);
+                            float storm_sun_mult = mix(0.08, 3.40, tower_sun_t);
+                            vec3 local_sun_rad = base_sun_rad * mix(3.50, storm_sun_mult, u_storm_dark_t);
+                            float local_sdark = sdark * (1.0 - tower_sun_t * 0.92);
+                            vec3 direct_scatter = local_sun_rad * (atten_0 * phase_0 * powder + atten_1 * phase_1)
+                                * (1.0 - local_sdark * 0.88);
 
-                            // Height- and Worley-billow-graded ambient sky bounce: crisp sunlit tops & dramatic dark storm folds!
+                            // Height- and Worley-billow-graded ambient sky bounce: sunlit upper towers & brooding dark charcoal storm folds!
                             float height_light = smoothstep(0.04, 0.85, hf);
-                            float fold_relief = mix(height_light, clamp(height_light * 0.42 + smoothstep(0.18, 0.84, bfold) * 0.78, 0.0, 1.0), u_storm_dark_t);
-                            vec3 amb = mix(amb_bot, amb_top, fold_relief)
-                                * mix(1.0, 0.78, sdark * (1.0 - bfold * 0.7))
-                                * (0.42 + 0.58 * exp(-sun_od * 0.38));
+                            float fold_relief = mix(height_light, clamp(height_light * 0.30 + smoothstep(0.16, 0.84, bfold) * 0.85, 0.0, 1.0), u_storm_dark_t);
+                            vec3 local_amb_top = mix(amb_top, vec3(0.55, 0.66, 0.84) * u_sky_energy_mult, u_storm_dark_t * tower_sun_t * 0.85);
+                            vec3 amb = mix(amb_bot, local_amb_top, fold_relief)
+                                * mix(1.0, 0.58, local_sdark * (1.0 - bfold * 0.65))
+                                * (0.38 + 0.62 * exp(-sun_od * 0.38));
+                            // Fiery amber/gold alpenglow on low-sun cloud undersides during golden hour!
+                            amb += vec3(1.10, 0.44, 0.14) * golden_t * (1.0 - height_light * 0.75) * (0.35 + 0.65 * pow(max(cos_theta, 0.0), 2.0)) * 0.48;
 
                             // Electric blue-white in-cloud lightning bloom right around bolt entry into dark storm base
                             // (sculpted by Worley cloud folds so surrounding thunderheads stay brooding dark charcoal-slate!).

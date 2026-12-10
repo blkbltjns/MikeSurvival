@@ -397,9 +397,12 @@ public sealed class LiveDevBridge : IDisposable
         bool hasHideAvatar = TryGetBool(root, "hide_avatar", out bool hideAvatar);
         bool hasHideHud = TryGetBool(root, "hide_hud", out bool hideHud);
         bool rebuildAll = TryGetBool(root, "rebuild_all", out bool ra) && ra;
+        string weatherName = GetString(root, "weather", "");
 
         if (hasHideAvatar || hasHideHud)
             _main.BridgeSetVisibility(hasHideAvatar, hideAvatar, hasHideHud, hideHud);
+        if (!string.IsNullOrWhiteSpace(weatherName))
+            _main.BridgeSetWeather(weatherName);
         if (hasDoy)
             _main.BridgeSetDayOfYear(doy, hasHour, hour);
         else if (hasHour)

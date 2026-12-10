@@ -61,7 +61,8 @@ weather react live.
     `AudioController.cs`, and `SessionRecorder.cs`.
   - **Volumetric 3D Rockies sky, lunar/sidereal astronomy, clouds, and ground shadows (`weather-design.md` §3.2–§3.3, §10):**
     Quarter-resolution `shader_type sky` + TAA renders pressure-scaled Rayleigh/Mie
-    alpine sky, a cloud-occluded `0.52°` phased lunar disc (`CurrentLunarState`),
+    alpine sky, a cloud-occluded `~1.3°` `[D]` phased lunar disc (`CurrentLunarState`,
+    perceptual wide-FOV Moon Illusion scale over exact astronomical ephemeris),
     a real `~1,200–1,500`-star Yale/Hipparcos catalog + Milky Way rotated by
     `40°N` `LocalSiderealTimeRad` (Polaris due North at `40°` elevation) and
     filtered by Schaefer (1990) / Krisciunas & Schaefer (1991) limiting

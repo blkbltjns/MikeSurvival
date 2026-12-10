@@ -300,6 +300,33 @@ public partial class Main : Node3D
     private double _waterBrushCooldownSec;
     private PanelContainer _waterBadgePanel = null!;
     private Label _waterBadgeLabel = null!;
+    private PanelContainer _envControlPanel = null!;
+    private Label _envMonthLabel = null!;
+    private HSlider _envMonthSlider = null!;
+    private Label _envTimeLabel = null!;
+    private HSlider _envTimeSlider = null!;
+    private Label _envWeatherLabel = null!;
+    private HSlider _envWeatherSlider = null!;
+    private bool _envPanelUserVisible = true;
+    private bool _syncingEnvSliders;
+    private bool _envMonthPending;
+    private float _envMonthPendingDoy;
+    private double _envMonthDebounceSec;
+    private bool _envTimePendingAttach;
+    private bool _envTimeDragging;
+
+    private static readonly (RockiesWeatherOverride Override, string Label)[] EnvWeatherPresets =
+    {
+        (RockiesWeatherOverride.Auto, "Auto"),
+        (RockiesWeatherOverride.ClearWarm, "Clear Warm"),
+        (RockiesWeatherOverride.ChinookWindstorm, "Chinook Wind"),
+        (RockiesWeatherOverride.WindyRidge, "Windy Ridge"),
+        (RockiesWeatherOverride.SpringUpslopeStorm, "Upslope Rain"),
+        (RockiesWeatherOverride.SummerMonsoonStorm, "Thunderstorm"),
+        (RockiesWeatherOverride.WinterSnowstorm, "Snowstorm"),
+        (RockiesWeatherOverride.AlpineBlizzard, "Blizzard"),
+        (RockiesWeatherOverride.FreezingNight, "Freezing Night"),
+    };
     private double _lastRowWorldSeconds;
     private double _postIntroInputGuardSec;
     private enum WorldLoadingStage
@@ -369,6 +396,10 @@ public partial class Main : Node3D
         BuildSurvivorAndCamera();
         BuildWeatherOverlay();
         BuildWaterToolBadge();
+        BuildEnvControlPanel();
+        if (_args.ContainsKey("--shot"))
+            _envPanelUserVisible = false;
+        SyncEnvSlidersFromState();
 
         _hud.Layer = 10;
         AddChild(_hud);
@@ -620,6 +651,15 @@ public partial class Main : Node3D
 
         if (@event is InputEventMouseButton mb)
         {
+            if (IsOverEnvPanel(mb.Position))
+            {
+                if (!mb.Pressed)
+                {
+                    _dragLooking = false;
+                    _waterBrushHeld = false;
+                }
+                return;
+            }
             bool inScene = mb.Position.X < sceneRightEdge;
             if (mb.ButtonIndex == MouseButton.Left)
             {
@@ -763,6 +803,7 @@ public partial class Main : Node3D
 
         if (_watershedOverlay.IsIntroActive)
         {
+            UpdateEnvControlPanelVisibility();
             StepWatershedWorldLoad(delta);
             _liveBridge?.DrainOnMainThread();
             _prevProcessEndTicks = Stopwatch.GetTimestamp();
@@ -905,6 +946,8 @@ public partial class Main : Node3D
         double dynRenderSyncMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tDynRender0);
 
         UpdateWaterToolBadge();
+        TickEnvControls(delta);
+        SyncEnvSlidersFromState();
         if (_watershedOverlay.IsGameplayMapOpen)
             _watershedOverlay.UpdateGameplayMap(_world.Terrain, dynPx, dynPz);
 
@@ -2040,7 +2083,7 @@ public partial class Main : Node3D
                 _streamer.OriginZMeters,
                 trueSunDir,
                 look.Light,
-                daySunEnergy,
+                dayEnergy,
                 skyTopCol,
                 skyHorizCol,
                 groundHorizCol,
@@ -2348,36 +2391,32 @@ public partial class Main : Node3D
             var kit = ClothingPresets[_clothingIndex];
             ShowNotice($"gear: {kit.Name} ({kit.DryClo:0.00} clo)");
         }
+        if (JustPressed(Key.F2))
+        {
+            if (!_envPanelUserVisible)
+            {
+                _envPanelUserVisible = true;
+                SetMouseLocked(false);
+                ShowNotice("env controls open (F2 to hide & lock look)");
+            }
+            else if (_mouseLocked)
+            {
+                SetMouseLocked(false);
+                ShowNotice("cursor free for sliders (F2 to hide & lock look)");
+            }
+            else
+            {
+                _envPanelUserVisible = false;
+                SetMouseLocked(true);
+                ShowNotice("env controls hidden (F2 to open)");
+            }
+            UpdateEnvControlPanelVisibility();
+        }
         if (JustPressed(Key.K))
         {
-            RockiesWeatherOverride[] overrides =
-            {
-                RockiesWeatherOverride.Auto,
-                RockiesWeatherOverride.ClearWarm,
-                RockiesWeatherOverride.WindyRidge,
-                RockiesWeatherOverride.SpringUpslopeStorm,
-                RockiesWeatherOverride.SummerMonsoonStorm,
-                RockiesWeatherOverride.WinterSnowstorm,
-                RockiesWeatherOverride.AlpineBlizzard,
-                RockiesWeatherOverride.FreezingNight,
-            };
-            int idx = Array.IndexOf(overrides, _world.Weather.Override);
-            _world.Weather.Override = overrides[(idx + 1) % overrides.Length];
-            UpdateWorldEnvironment();
-            PrecipitationDynamicsSample precip = _world.CurrentPrecipitation;
-            string weatherLabel = _world.Weather.Override switch
-            {
-                RockiesWeatherOverride.Auto => "Auto",
-                RockiesWeatherOverride.ClearWarm => "Clear",
-                RockiesWeatherOverride.WindyRidge => "Chinook / Wind",
-                RockiesWeatherOverride.SpringUpslopeStorm => "Upslope Rain",
-                RockiesWeatherOverride.SummerMonsoonStorm => "Thunderstorm",
-                RockiesWeatherOverride.WinterSnowstorm => "Snowstorm",
-                RockiesWeatherOverride.AlpineBlizzard => "Blizzard",
-                RockiesWeatherOverride.FreezingNight => "Freezing Night",
-                _ => _world.Weather.Override.ToString(),
-            };
-            ShowNotice($"weather: {weatherLabel} ({precip.PrecipRateMmPerHour.MmPerHour().ToDisplayDouble():0.0} mm/h, vis {precip.VisibilityMeters.Meters().ToDisplayDouble():0} m)");
+            int idx = FindEnvWeatherPresetIndex(_world.Weather.Override);
+            int nextIdx = (idx + 1) % EnvWeatherPresets.Length;
+            ApplyEnvWeatherPreset(EnvWeatherPresets[nextIdx].Override, showNotice: true);
         }
         bool ctrlHeld = Input.IsKeyPressed(Key.Ctrl);
 
@@ -2838,11 +2877,33 @@ public partial class Main : Node3D
         double mx = bridgeLunar.MoonDirXFrac.ToDisplayDouble();
         double my = bridgeLunar.MoonDirYFrac.ToDisplayDouble();
         double mz = bridgeLunar.MoonDirZFrac.ToDisplayDouble();
+        var convBuf = new ConvectiveCloudCellInfo[6];
+        int convN = _world.Weather.FillActiveConvectiveCells(px, pz, WorldTimeSeconds.Seconds(_world.Weather.SimTimeSeconds.Seconds()), convBuf);
+        var convList = new object[convN];
+        double curWx = px.Meters().ToDisplayDouble();
+        double curWz = pz.Meters().ToDisplayDouble();
+        for (int ci = 0; ci < convN; ci++)
+        {
+            double cx = convBuf[ci].CenterXMeters.Meters().ToDisplayDouble();
+            double cz = convBuf[ci].CenterZMeters.Meters().ToDisplayDouble();
+            double cdx = cx - curWx;
+            double cdz = cz - curWz;
+            convList[ci] = new
+            {
+                center_x = Math.Round(cx, 1),
+                center_z = Math.Round(cz, 1),
+                dist_m = Math.Round(Math.Sqrt(cdx * cdx + cdz * cdz), 1),
+                yaw_deg = Math.Round(Math.Atan2(-cdx, -cdz) * (180.0 / Math.PI), 1),
+                core_r_m = Math.Round(convBuf[ci].CoreRadiusMeters.Meters().ToDisplayDouble(), 1),
+                stage = convBuf[ci].Stage.ToString(),
+                peak_mm_h = Math.Round(convBuf[ci].PeakPrecipMmPerHour.MmPerHour().ToDisplayDouble(), 1),
+            };
+        }
         return new
         {
             ok = true,
-            x = px.Meters().ToDisplayDouble(),
-            z = pz.Meters().ToDisplayDouble(),
+            x = curWx,
+            z = curWz,
             elevation_m = r.ElevationMeters,
             surface = r.SurfaceName,
             grade_pct = r.ActualGradePct,
@@ -2857,6 +2918,7 @@ public partial class Main : Node3D
             moon_yaw_deg = Math.Round(Math.Atan2(-mx, -mz) * (180.0 / Math.PI), 2),
             moon_illum = Math.Round(bridgeLunar.IlluminationFrac.ToDisplayDouble(), 3),
             moon_flux = Math.Round(bridgeLunar.RelativeMoonlightFluxFrac.ToDisplayDouble(), 3),
+            conv_cells = convList,
             fps = Engine.GetFramesPerSecond(),
             loaded_cells = _streamer.LoadedCellCount,
             assets_load_ms = Math.Round(_streamer.Assets.LastLoadMs, 1),
@@ -2900,7 +2962,45 @@ public partial class Main : Node3D
     {
         if (_isSnowBench) return;
         if (hasHideAvatar) _survivor.Visible = !hideAvatar;
-        if (hasHideHud) _hud.Visible = !hideHud;
+        if (hasHideHud)
+        {
+            _hud.Visible = !hideHud;
+            _envPanelUserVisible = !hideHud;
+            UpdateEnvControlPanelVisibility();
+        }
+    }
+
+    internal void BridgeSetWeather(string weatherName)
+    {
+        if (_isSnowBench || string.IsNullOrWhiteSpace(weatherName)) return;
+        string lower = weatherName.Trim().ToLowerInvariant();
+        bool explicitThunderstorm = lower is "thunderstorm" or "tstorm" or "monsoon" or "lightning";
+        WeatherKind kind = lower switch
+        {
+            "wind" or "chinook" => WeatherKind.Wind,
+            "rain" or "upslope" => WeatherKind.Rain,
+            "snow" or "snowstorm" => WeatherKind.Snow,
+            "storm" or "blizzard" or "thunderstorm" or "tstorm" or "monsoon" or "lightning" => WeatherKind.Storm,
+            _ => WeatherKind.Clear,
+        };
+        _world.Weather.Override = lower switch
+        {
+            "auto" => RockiesWeatherOverride.Auto,
+            "clear" => RockiesWeatherOverride.ClearWarm,
+            "wind" => RockiesWeatherOverride.WindyRidge,
+            "chinook" => RockiesWeatherOverride.ChinookWindstorm,
+            "rain" or "upslope" => RockiesWeatherOverride.SpringUpslopeStorm,
+            "snow" or "snowstorm" => RockiesWeatherOverride.WinterSnowstorm,
+            "thunderstorm" or "tstorm" or "monsoon" or "lightning" => RockiesWeatherOverride.SummerMonsoonStorm,
+            "storm" or "blizzard" => RockiesWeatherOverride.AlpineBlizzard,
+            _ => RockiesWeatherOverride.Auto,
+        };
+        float intensity = kind == WeatherKind.Clear ? 0f : (explicitThunderstorm ? 0.85f : 0.6f);
+        _weather = new WeatherState(kind, intensity);
+        ResetLightningVisualAndAudioState();
+        UpdateWorldEnvironment();
+        UpdateAtmosphere(Readout(), 0.0);
+        SyncEnvSlidersFromState();
     }
 
     internal void BridgeSetDayOfYear(double dayOfYear, bool hasHour, double targetHour)
@@ -2915,6 +3015,7 @@ public partial class Main : Node3D
         UpdateWorldEnvironment();
         SyncSnowpackLutToStreamer(forceImmediate: true);
         UpdateAtmosphere(Readout(), 0.0);
+        SyncEnvSlidersFromState();
     }
 
     internal void BridgeSetHour(double targetHour)
@@ -2927,6 +3028,7 @@ public partial class Main : Node3D
         AdvanceToHourOfDay(targetHour);
         UpdateWorldEnvironment();
         UpdateAtmosphere(Readout(), 0.0);
+        SyncEnvSlidersFromState();
     }
 
     private void ResetLightningVisualAndAudioState()
@@ -3664,7 +3766,7 @@ public partial class Main : Node3D
     private static readonly Key[] TrackedHotkeys =
     {
         Key.Escape, Key.M, Key.F9, Key.Space, Key.Enter, Key.KpEnter, Key.Tab,
-        Key.I, Key.K, Key.F3, Key.F4, Key.F5, Key.F6, Key.F7, Key.F8,
+        Key.I, Key.K, Key.F2, Key.F3, Key.F4, Key.F5, Key.F6, Key.F7, Key.F8,
         Key.X, Key.O, Key.V, Key.Key0, Key.Backspace, Key.P, Key.C, Key.E, Key.Q,
         Key.G, Key.F, Key.T, Key.Z, Key.R, Key.L, Key.S,
         Key.Key1, Key.Key2, Key.Key3, Key.Key4, Key.Key5,
@@ -3728,6 +3830,288 @@ public partial class Main : Node3D
         _waterBadgeLabel.AddThemeFontSizeOverride("font_size", 12);
         _waterBadgeLabel.AddThemeColorOverride("font_color", new Color(0.92f, 0.95f, 0.98f));
         _waterBadgePanel.AddChild(_waterBadgeLabel);
+    }
+
+    private void BuildEnvControlPanel()
+    {
+        var canvas = new CanvasLayer { Layer = 11 };
+        AddChild(canvas);
+
+        _envControlPanel = new PanelContainer
+        {
+            AnchorLeft = 0.0f,
+            AnchorRight = 0.0f,
+            AnchorTop = 1.0f,
+            AnchorBottom = 1.0f,
+            GrowVertical = Control.GrowDirection.Begin,
+            OffsetLeft = 16.0f,
+            OffsetRight = 288.0f,
+            OffsetTop = -16.0f,
+            OffsetBottom = -16.0f,
+            CustomMinimumSize = new Vector2(272.0f, 0.0f),
+            MouseFilter = Control.MouseFilterEnum.Stop,
+            Visible = false,
+        };
+        var style = new StyleBoxFlat
+        {
+            BgColor = new Color(0.04f, 0.05f, 0.07f, 0.78f),
+            BorderColor = new Color(0.72f, 0.76f, 0.80f, 0.35f),
+            BorderWidthLeft = 1,
+            BorderWidthTop = 1,
+            BorderWidthRight = 1,
+            BorderWidthBottom = 1,
+            CornerRadiusTopLeft = 5,
+            CornerRadiusTopRight = 5,
+            CornerRadiusBottomLeft = 5,
+            CornerRadiusBottomRight = 5,
+            ContentMarginLeft = 10.0f,
+            ContentMarginRight = 10.0f,
+            ContentMarginTop = 8.0f,
+            ContentMarginBottom = 8.0f,
+        };
+        _envControlPanel.AddThemeStyleboxOverride("panel", style);
+        canvas.AddChild(_envControlPanel);
+
+        var root = new VBoxContainer { MouseFilter = Control.MouseFilterEnum.Stop };
+        root.AddThemeConstantOverride("separation", 4);
+        _envControlPanel.AddChild(root);
+
+        var header = new HBoxContainer { MouseFilter = Control.MouseFilterEnum.Ignore };
+        var title = new Label
+        {
+            Text = "Environment Controls",
+            SizeFlagsHorizontal = Control.SizeFlags.ExpandFill,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        title.AddThemeFontSizeOverride("font_size", 12);
+        title.AddThemeColorOverride("font_color", new Color(0.92f, 0.95f, 0.98f));
+        header.AddChild(title);
+
+        var hint = new Label
+        {
+            Text = "F2 / Esc: mouse cursor",
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        hint.AddThemeFontSizeOverride("font_size", 10);
+        hint.AddThemeColorOverride("font_color", new Color(0.62f, 0.68f, 0.75f));
+        header.AddChild(hint);
+        root.AddChild(header);
+
+        (_envMonthLabel, _envMonthSlider) = CreateEnvSliderRow(root, 1.0, 12.0, 1.0, rounded: true);
+        _envMonthSlider.ValueChanged += OnEnvMonthSliderChanged;
+        _envMonthSlider.DragEnded += OnEnvMonthDragEnded;
+
+        (_envTimeLabel, _envTimeSlider) = CreateEnvSliderRow(root, 0.0, 23.9, 0.1, rounded: false);
+        _envTimeSlider.DragStarted += () => _envTimeDragging = true;
+        _envTimeSlider.ValueChanged += OnEnvTimeSliderChanged;
+        _envTimeSlider.DragEnded += OnEnvTimeDragEnded;
+
+        (_envWeatherLabel, _envWeatherSlider) = CreateEnvSliderRow(root, 0.0, EnvWeatherPresets.Length - 1, 1.0, rounded: true);
+        _envWeatherSlider.ValueChanged += OnEnvWeatherSliderChanged;
+    }
+
+    private static (Label Label, HSlider Slider) CreateEnvSliderRow(
+        VBoxContainer parent,
+        double minVal,
+        double maxVal,
+        double step,
+        bool rounded)
+    {
+        var label = new Label
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        label.AddThemeFontSizeOverride("font_size", 11);
+        label.AddThemeColorOverride("font_color", new Color(0.84f, 0.88f, 0.93f));
+        parent.AddChild(label);
+
+        var slider = new HSlider
+        {
+            MinValue = minVal,
+            MaxValue = maxVal,
+            Step = step,
+            Rounded = rounded,
+            FocusMode = Control.FocusModeEnum.None,
+            MouseFilter = Control.MouseFilterEnum.Stop,
+            CustomMinimumSize = new Vector2(248.0f, 16.0f),
+        };
+        parent.AddChild(slider);
+        return (label, slider);
+    }
+
+    private bool IsOverEnvPanel(Vector2 screenPos)
+        => _envControlPanel != null && _envControlPanel.Visible && _envControlPanel.GetGlobalRect().HasPoint(screenPos);
+
+    private void UpdateEnvControlPanelVisibility()
+    {
+        if (_envControlPanel == null) return;
+        _envControlPanel.Visible = _envPanelUserVisible
+            && !_watershedOverlay.IsIntroActive
+            && !_watershedOverlay.IsGameplayMapOpen
+            && !_noteDialogOpen
+            && !_hud.NoteDialogOpen;
+    }
+
+    private static int GetMonthIndexFromDoy(float dayOfYear)
+    {
+        int doy = Math.Clamp((int)Math.Floor(dayOfYear), 1, 365);
+        int dayOfMonth = doy;
+        int monthIndex = 0;
+        while (monthIndex < 11 && dayOfMonth > CalendarMonthDays[monthIndex])
+        {
+            dayOfMonth -= CalendarMonthDays[monthIndex];
+            monthIndex++;
+        }
+        return monthIndex;
+    }
+
+    private static float GetMidMonthDoy(int monthIndex)
+    {
+        int idx = Math.Clamp(monthIndex, 0, 11);
+        int doy = 15;
+        for (int i = 0; i < idx; i++)
+            doy += CalendarMonthDays[i];
+        return doy;
+    }
+
+    private static string Format12HourLabel(double hours24)
+    {
+        double wrapped = ((hours24 % 24.0) + 24.0) % 24.0;
+        int totalMinutes = Math.Clamp((int)Math.Round(wrapped * 60.0), 0, 1439);
+        int hour24 = totalMinutes / 60;
+        int minute = totalMinutes % 60;
+        string suffix = hour24 >= 12 ? "PM" : "AM";
+        int hour12 = hour24 % 12;
+        if (hour12 == 0) hour12 = 12;
+        return string.Create(CultureInfo.InvariantCulture, $"{hour12}:{minute:00} {suffix}");
+    }
+
+    private static int FindEnvWeatherPresetIndex(RockiesWeatherOverride ov)
+    {
+        for (int i = 0; i < EnvWeatherPresets.Length; i++)
+        {
+            if (EnvWeatherPresets[i].Override == ov)
+                return i;
+        }
+        return 0;
+    }
+
+    private void ApplyEnvWeatherPreset(RockiesWeatherOverride ov, bool showNotice)
+    {
+        _world.Weather.Override = ov;
+        ResetLightningVisualAndAudioState();
+        UpdateWorldEnvironment();
+        UpdateAtmosphere(Readout(), 0.0);
+        SyncEnvSlidersFromState();
+        if (showNotice)
+        {
+            int idx = FindEnvWeatherPresetIndex(ov);
+            PrecipitationDynamicsSample precip = _world.CurrentPrecipitation;
+            ShowNotice($"weather: {EnvWeatherPresets[idx].Label} ({precip.PrecipRateMmPerHour.MmPerHour().ToDisplayDouble():0.0} mm/h, vis {precip.VisibilityMeters.Meters().ToDisplayDouble():0} m)");
+        }
+    }
+
+    private void OnEnvMonthSliderChanged(double val)
+    {
+        if (_syncingEnvSliders || _envMonthLabel == null) return;
+        int monthIdx = Math.Clamp((int)Math.Round(val) - 1, 0, 11);
+        _envMonthLabel.Text = $"Month: {CalendarMonthNames[monthIdx]}";
+        _envMonthPendingDoy = GetMidMonthDoy(monthIdx);
+        _envMonthPending = true;
+        _envMonthDebounceSec = 0.12;
+    }
+
+    private void OnEnvMonthDragEnded(bool valueChanged)
+    {
+        if (_syncingEnvSliders) return;
+        FlushPendingMonthJump();
+    }
+
+    private void FlushPendingMonthJump()
+    {
+        if (!_envMonthPending) return;
+        _envMonthPending = false;
+        _envMonthDebounceSec = 0.0;
+        float curHour = (float)_world.Weather.HourOfDay.Hours().ToDisplayDouble();
+        WaitForPendingDynamicWaterStep();
+        _world.Weather.Reset(_envMonthPendingDoy, curHour);
+        ResetLightningVisualAndAudioState();
+        _world.Terrain.DynamicWater.AttachWeather(_world.Weather);
+        UpdateWorldEnvironment();
+        SyncSnowpackLutToStreamer(forceImmediate: true);
+        UpdateAtmosphere(Readout(), 0.0);
+        SyncEnvSlidersFromState();
+    }
+
+    private void OnEnvTimeSliderChanged(double val)
+    {
+        if (_syncingEnvSliders || _envTimeLabel == null) return;
+        double wrapped = Math.Clamp(val, 0.0, 23.99);
+        _envTimeLabel.Text = $"Time: {Format12HourLabel(wrapped)}";
+        WaitForPendingDynamicWaterStep();
+        _world.Weather.Reset(_world.Weather.DayOfYear, (float)wrapped);
+        _world.State.HourOfDay = HourOfDay.Hours(wrapped);
+        ResetLightningVisualAndAudioState();
+        _envTimePendingAttach = true;
+        UpdateWorldEnvironment();
+        UpdateAtmosphere(Readout(), 0.0);
+    }
+
+    private void OnEnvTimeDragEnded(bool valueChanged)
+    {
+        _envTimeDragging = false;
+        if (_syncingEnvSliders || !_envTimePendingAttach) return;
+        _envTimePendingAttach = false;
+        WaitForPendingDynamicWaterStep();
+        _world.Terrain.DynamicWater.AttachWeather(_world.Weather);
+        SyncSnowpackLutToStreamer(forceImmediate: true);
+    }
+
+    private void OnEnvWeatherSliderChanged(double val)
+    {
+        if (_syncingEnvSliders) return;
+        int idx = Math.Clamp((int)Math.Round(val), 0, EnvWeatherPresets.Length - 1);
+        ApplyEnvWeatherPreset(EnvWeatherPresets[idx].Override, showNotice: false);
+    }
+
+    private void TickEnvControls(double deltaSec)
+    {
+        if (_envMonthPending)
+        {
+            _envMonthDebounceSec -= Math.Min(deltaSec, 0.05);
+            if (_envMonthDebounceSec <= 0.0)
+                FlushPendingMonthJump();
+        }
+    }
+
+    private void SyncEnvSlidersFromState()
+    {
+        UpdateEnvControlPanelVisibility();
+        if (_envControlPanel == null || _world == null) return;
+
+        _syncingEnvSliders = true;
+        try
+        {
+            if (!_envMonthPending)
+            {
+                int monthIdx = GetMonthIndexFromDoy(_world.Weather.DayOfYear);
+                _envMonthSlider.Value = monthIdx + 1;
+                _envMonthLabel.Text = $"Month: {CalendarMonthNames[monthIdx]}";
+            }
+
+            double curHour = Math.Clamp(_world.Weather.HourOfDay.Hours().ToDisplayDouble(), 0.0, 23.9);
+            if (!_envTimeDragging && Math.Abs(_envTimeSlider.Value - curHour) >= 0.05)
+                _envTimeSlider.Value = curHour;
+            _envTimeLabel.Text = $"Time: {Format12HourLabel(curHour)}";
+
+            int weatherIdx = FindEnvWeatherPresetIndex(_world.Weather.Override);
+            _envWeatherSlider.Value = weatherIdx;
+            _envWeatherLabel.Text = $"Weather: {EnvWeatherPresets[weatherIdx].Label}";
+        }
+        finally
+        {
+            _syncingEnvSliders = false;
+        }
     }
 
     private void UpdateWaterToolBadge()

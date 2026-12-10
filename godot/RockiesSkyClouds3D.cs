@@ -170,13 +170,15 @@ public sealed partial class RockiesSkyClouds3D : Node3D
 
         bool isHeavyStratus = weather.CurrentRegime is RockiesWeatherRegime.WinterSnowstorm or RockiesWeatherRegime.SpringUpslopeStorm
             || weather.Override is RockiesWeatherOverride.WinterSnowstorm or RockiesWeatherOverride.SpringUpslopeStorm or RockiesWeatherOverride.AlpineBlizzard;
+        // Keep ambient background sky broken & open (0.28-0.38, overcastStratus=0) during localized convective monsoon storms
+        // so deep cobalt-indigo sky peeks cleanly around towering sunlit-top / dark-base Cumulonimbus columns!
         float overcastStratus = isHeavyStratus
             ? Math.Clamp((cloudCover - 0.50f) / 0.45f, 0.25f, 1.0f)
             : (convCount > 0
-                ? Math.Clamp((cloudCover - 0.72f) / 0.28f, 0.0f, 0.22f)
+                ? 0.0f
                 : Math.Clamp((cloudCover - 0.72f) / 0.28f, 0.0f, 0.70f));
         float effectiveBaseCoverage = convCount > 0 && !isHeavyStratus
-            ? Math.Clamp(cloudCover * 0.62f, 0.42f, 0.62f)
+            ? Math.Clamp(cloudCover * 0.36f, 0.28f, 0.38f)
             : cloudCover;
         float cloudTopAsl = lclClamped + Mathf.Lerp(2750.0f, 3550.0f, MathF.Max(effectiveBaseCoverage, overcastStratus));
 
