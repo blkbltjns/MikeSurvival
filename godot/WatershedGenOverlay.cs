@@ -728,8 +728,8 @@ public partial class WatershedGenOverlay : CanvasLayer
         }
 
         // Draw crisp amber/red crosshair pin at player/spawn position
-        double originWorldX = minCellX * MacroWatershedGrid.MacroCellSizeMeters.Meters().ToDisplayDouble();
-        double originWorldZ = minCellZ * MacroWatershedGrid.MacroCellSizeMeters.Meters().ToDisplayDouble();
+        double originWorldX = MacroWatershedGrid.MacroCellOriginMeters(minCellX).Meters().ToDisplayDouble();
+        double originWorldZ = MacroWatershedGrid.MacroCellOriginMeters(minCellZ).Meters().ToDisplayDouble();
         double windowSpanM = gridCellsAxis * MacroWatershedGrid.MacroCellSizeMeters.Meters().ToDisplayDouble();
         int pinPx = Math.Clamp((int)Math.Round(((pinWorldXMeters - originWorldX) / windowSpanM) * MapImageSize), 7, MapImageSize - 8);
         int pinPy = Math.Clamp((int)Math.Round(((pinWorldZMeters - originWorldZ) / windowSpanM) * MapImageSize), 7, MapImageSize - 8);

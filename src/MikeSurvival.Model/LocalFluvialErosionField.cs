@@ -1699,10 +1699,10 @@ public sealed class LocalFluvialErosionField
                 (int cMaxX, int cMaxZ) = MacroWatershedGrid.WorldToMacroCell(maxX + M64_0, maxZ + M64_0);
                 for (int cz = cMinZ; cz <= cMaxZ; cz++)
                 {
-                    Meter zm = M1000_0 * Fraction.Of(cz) + M500_0;
+                    Meter zm = MacroWatershedGrid.MacroCellSizeMeters * Fraction.Of(cz);
                     for (int cx = cMinX; cx <= cMaxX; cx++)
                     {
-                        Meter xm = M1000_0 * Fraction.Of(cx) + M500_0;
+                        Meter xm = MacroWatershedGrid.MacroCellSizeMeters * Fraction.Of(cx);
                         terrain.EnsureMacroWatershedAt(xm, zm);
                     }
                 }

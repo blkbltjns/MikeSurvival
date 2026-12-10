@@ -5,32 +5,34 @@ namespace MikeSurvival.Model.Tests;
 public sealed class MacroWatershedGridTests
 {
     /// <summary>
-    /// Synthetic 16 km x 12 km Rockies mountain range test topography (configurable world offset so it
-    /// verifies both [0..16 km] x [0..12 km] and negative-to-positive signed coordinates):
+    /// Synthetic 16 x 12 centered macro-cell Rockies mountain range test topography (configurable world
+    /// offset so it verifies both [0..15] x [0..11] and negative-to-positive signed coordinates):
     /// curved Continental Divide, two detached higher horn peaks, closed fill-and-spill alpine tarns,
-    /// and noisy 1 km macro-cell seam bumps.
+    /// and noisy macro-cell seam bumps.
     /// </summary>
     private sealed class SyntheticRockiesRange
     {
         private readonly double _originXMeters;
         private readonly double _originZMeters;
-        private readonly double _widthMeters = 16000.0;
-        private readonly double _lengthMeters = 12000.0;
+        private readonly double _macroCellSizeMeters = MacroWatershedGrid.MacroCellSizeMeters.Meters().ToDisplayDouble();
+        private readonly double _rangeScale = MacroWatershedGrid.MacroCellSizeMeters.Meters().ToDisplayDouble() / 1000.0;
+        private readonly double _widthMeters = 16.0 * MacroWatershedGrid.MacroCellSizeMeters.Meters().ToDisplayDouble();
+        private readonly double _lengthMeters = 12.0 * MacroWatershedGrid.MacroCellSizeMeters.Meters().ToDisplayDouble();
         private readonly double _phaseA;
         private readonly double _phaseB;
         private readonly double _phaseC;
 
-        public double EastDetachedPeakXMeters => _originXMeters + 11400.0;
-        public double EastDetachedPeakZMeters => _originZMeters + 3350.0;
-        public double WestDetachedPeakXMeters => _originXMeters + 3600.0;
-        public double WestDetachedPeakZMeters => _originZMeters + 7250.0;
-        public double EastTarnXMeters => _originXMeters + 9420.0;
-        public double EastTarnZMeters => _originZMeters + 8450.0;
+        public double EastDetachedPeakXMeters => _originXMeters + 11.40 * _macroCellSizeMeters;
+        public double EastDetachedPeakZMeters => _originZMeters + 3.35 * _macroCellSizeMeters;
+        public double WestDetachedPeakXMeters => _originXMeters + 3.60 * _macroCellSizeMeters;
+        public double WestDetachedPeakZMeters => _originZMeters + 7.25 * _macroCellSizeMeters;
+        public double EastTarnXMeters => _originXMeters + 9.42 * _macroCellSizeMeters;
+        public double EastTarnZMeters => _originZMeters + 8.45 * _macroCellSizeMeters;
 
-        public SyntheticRockiesRange(int seed = 20260418, double originXMeters = 0.0, double originZMeters = 0.0)
+        public SyntheticRockiesRange(int seed = 20260418, double? originXMeters = null, double? originZMeters = null)
         {
-            _originXMeters = originXMeters;
-            _originZMeters = originZMeters;
+            _originXMeters = originXMeters ?? MacroWatershedGrid.MacroCellOriginMeters(0).Meters().ToDisplayDouble();
+            _originZMeters = originZMeters ?? MacroWatershedGrid.MacroCellOriginMeters(0).Meters().ToDisplayDouble();
             _phaseA = HashUnit(seed, 11) * Math.PI * 2.0;
             _phaseB = HashUnit(seed, 23) * Math.PI * 2.0;
             _phaseC = HashUnit(seed, 37) * Math.PI * 2.0;
@@ -38,10 +40,14 @@ public sealed class MacroWatershedGridTests
 
         public Meter SampleRawElevMeters(Meter xMeters, Meter zMeters)
         {
-            double x = Math.Clamp(xMeters.Meters().ToDisplayDouble() - _originXMeters, 0.0, _widthMeters);
-            double z = Math.Clamp(zMeters.Meters().ToDisplayDouble() - _originZMeters, 0.0, _lengthMeters);
+            double xWorldLocal = Math.Clamp(xMeters.Meters().ToDisplayDouble() - _originXMeters, 0.0, _widthMeters);
+            double zWorldLocal = Math.Clamp(zMeters.Meters().ToDisplayDouble() - _originZMeters, 0.0, _lengthMeters);
+            // Map the 16 x 12 macro-cell box onto canonical [0..16000] x [0..12000] mountain-range coordinates
+            // so valleys, peaks, and fill-and-spill tarns remain centered in their exact macro-cells.
+            double x = xWorldLocal / _rangeScale;
+            double z = zWorldLocal / _rangeScale;
 
-            double v = Math.Clamp(z / _lengthMeters, 0.0, 1.0);
+            double v = Math.Clamp(z / 12000.0, 0.0, 1.0);
             double divideX = 8000.0
                 + 720.0 * Math.Sin(2.0 * Math.PI * v + _phaseA * 0.35)
                 + 260.0 * Math.Cos(4.0 * Math.PI * v + _phaseB * 0.25);
@@ -92,9 +98,9 @@ public sealed class MacroWatershedGridTests
             baseElevMeters += EvaluateAlpineTarnDeltaMeters(x, z, 9420.0, 8450.0, spillSignX: 1.0);
             baseElevMeters += EvaluateAlpineTarnDeltaMeters(x, z, 5580.0, 3550.0, spillSignX: -1.0);
 
-            // Deliberate noisy terrain bumps along 1 km macro-cell seams.
-            double distSeamX = Math.Abs(x - Math.Round(x / 1000.0) * 1000.0);
-            double distSeamZ = Math.Abs(z - Math.Round(z / 1000.0) * 1000.0);
+            // Deliberate noisy terrain bumps along centered 1,024 m macro-cell seams.
+            double distSeamX = Math.Abs(xWorldLocal - Math.Round(xWorldLocal / _macroCellSizeMeters) * _macroCellSizeMeters);
+            double distSeamZ = Math.Abs(zWorldLocal - Math.Round(zWorldLocal / _macroCellSizeMeters) * _macroCellSizeMeters);
             double seamMask = Math.Max(
                 Math.Exp(-(distSeamX * distSeamX) / (72.0 * 72.0)),
                 Math.Exp(-(distSeamZ * distSeamZ) / (72.0 * 72.0)));
@@ -180,8 +186,8 @@ public sealed class MacroWatershedGridTests
         // Discover downstream of East alpine tarn (12, 8) -> fill-and-spill tarn at (9, 8) routes cleanly across seam.
         var tarnGrid = new MacroWatershedGrid(range.SampleRawElevMeters, geology, bounds);
         tarnGrid.DiscoverCell(12, 8);
-        int tarnSubX = (int)(range.EastTarnXMeters / MacroWatershedGrid.SubCellSizeMeters.Meters().ToDisplayDouble());
-        int tarnSubZ = (int)(range.EastTarnZMeters / MacroWatershedGrid.SubCellSizeMeters.Meters().ToDisplayDouble());
+        int tarnSubX = (int)Math.Floor(range.EastTarnXMeters / MacroWatershedGrid.SubCellSizeMeters.Meters().ToDisplayDouble());
+        int tarnSubZ = (int)Math.Floor(range.EastTarnZMeters / MacroWatershedGrid.SubCellSizeMeters.Meters().ToDisplayDouble());
         Assert.True(tarnGrid.IsSubCellCarved(tarnSubX, tarnSubZ));
         Assert.True(tarnGrid.GetSubCellLakeDepthMeters(tarnSubX, tarnSubZ) > Meter.Create(5.0));
         Assert.True(tarnGrid.ComputeMaxRelativeDischargeErrorFrac(truth).ToDisplayDouble() < 1e-4);
@@ -224,8 +230,11 @@ public sealed class MacroWatershedGridTests
     [Fact]
     public void SignedNegativeAndPositiveCoordinates_MatchGroundTruthAndWorkUnbounded()
     {
-        // Shift the entire 16 km x 12 km range to [-8000, +8000] x [-6000, +6000] so cells span [-8..+7] x [-6..+5].
-        var shiftedRange = new SyntheticRockiesRange(seed: 20260418, originXMeters: -8000.0, originZMeters: -6000.0);
+        // Shift the entire 16 x 12 macro-cell range to cells [-8..+7] x [-6..+5].
+        var shiftedRange = new SyntheticRockiesRange(
+            seed: 20260418,
+            originXMeters: MacroWatershedGrid.MacroCellOriginMeters(-8).Meters().ToDisplayDouble(),
+            originZMeters: MacroWatershedGrid.MacroCellOriginMeters(-6).Meters().ToDisplayDouble());
         var geology = new RockiesGeologyField(seed: 20260412, sampleElevationMeters: shiftedRange.SampleRawElevMeters);
         var bounds = new MacroGridBounds(-8, -6, 7, 5);
         var grid = new MacroWatershedGrid(shiftedRange.SampleRawElevMeters, geology, bounds);
@@ -274,10 +283,10 @@ public sealed class MacroWatershedGridTests
         double trunkSumMeters = 0.0;
         int trunkCount = 0;
 
-        int minSubX = bounds.MinCellX * MacroWatershedGrid.SubCellsPerMacroAxis;
-        int maxSubX = (bounds.MaxCellX + 1) * MacroWatershedGrid.SubCellsPerMacroAxis - 1;
-        int minSubZ = bounds.MinCellZ * MacroWatershedGrid.SubCellsPerMacroAxis;
-        int maxSubZ = (bounds.MaxCellZ + 1) * MacroWatershedGrid.SubCellsPerMacroAxis - 1;
+        int minSubX = MacroWatershedGrid.MacroToSub0(bounds.MinCellX);
+        int maxSubX = MacroWatershedGrid.MacroToSub0(bounds.MaxCellX + 1) - 1;
+        int minSubZ = MacroWatershedGrid.MacroToSub0(bounds.MinCellZ);
+        int maxSubZ = MacroWatershedGrid.MacroToSub0(bounds.MaxCellZ + 1) - 1;
 
         for (int sz = minSubZ; sz <= maxSubZ; sz++)
         {
@@ -345,12 +354,17 @@ public sealed class MacroWatershedGridTests
         // 2) Controlled parallel-valley lithology test using RockiesGeologyField:
         //    8 geometrically identical inclined V-valleys differ ONLY in RockiesGeologyField lithology;
         //    valleys with softer fractured fault zones must incise strictly deeper than hard granite-dominated valleys.
-        static Meter SampleParallelVValleys(Meter xMeters, Meter zMeters)
+        double macroSize = MacroWatershedGrid.MacroCellSizeMeters.Meters().ToDisplayDouble();
+        double subSize = MacroWatershedGrid.SubCellSizeMeters.Meters().ToDisplayDouble();
+        double valleyOriginX = MacroWatershedGrid.MacroCellOriginMeters(0).Meters().ToDisplayDouble();
+        double valleyOriginZ = MacroWatershedGrid.MacroCellOriginMeters(0).Meters().ToDisplayDouble();
+
+        Meter SampleParallelVValleys(Meter xMeters, Meter zMeters)
         {
-            double x = Math.Clamp(xMeters.Meters().ToDisplayDouble(), 0.0, 5000.0);
-            double z = Math.Clamp(zMeters.Meters().ToDisplayDouble(), 0.0, 8000.0);
-            int valleyIdx = Math.Clamp((int)Math.Floor(z / 1000.0), 0, 7);
-            double valleyCenterZ = (valleyIdx + 0.5) * 1000.0;
+            double x = Math.Clamp(xMeters.Meters().ToDisplayDouble() - valleyOriginX, 0.0, 5.0 * macroSize);
+            double z = Math.Clamp(zMeters.Meters().ToDisplayDouble() - valleyOriginZ, 0.0, 8.0 * macroSize);
+            int valleyIdx = Math.Clamp((int)Math.Floor(z / macroSize), 0, 7);
+            double valleyCenterZ = (valleyIdx + 0.5) * macroSize;
             double distFromThalweg = Math.Abs(z - valleyCenterZ);
             double elev = 3500.0 - 0.12 * x + 0.35 * distFromThalweg;
             return Meter.Create(elev);
@@ -365,6 +379,8 @@ public sealed class MacroWatershedGridTests
         double hardestMeanIncision = double.PositiveInfinity;
         double hardestMeanErod = double.PositiveInfinity;
 
+        int sxStart = MacroWatershedGrid.MacroToSub0(1);
+        int sxEnd = MacroWatershedGrid.MacroToSub0(3) + 12;
         for (int vz = 0; vz < 8; vz++)
         {
             valleyGrid.DiscoverCell(3, vz);
@@ -372,14 +388,14 @@ public sealed class MacroWatershedGridTests
             double sumErod = 0.0;
             int count = 0;
 
-            int subZ = vz * MacroWatershedGrid.SubCellsPerMacroAxis + 8;
-            for (int sx = 16; sx <= 60; sx++)
+            int subZ = MacroWatershedGrid.MacroToSub0(vz) + 8;
+            for (int sx = sxStart; sx <= sxEnd; sx++)
             {
                 if (!valleyGrid.IsSubCellCarved(sx, subZ))
                     continue;
                 double inc = -valleyGrid.GetSubCellCarvedBedDeltaMeters(sx, subZ).Meters().ToDisplayDouble();
-                Meter xm = Meter.Create((sx + 0.5) * 62.5);
-                Meter zm = Meter.Create((subZ + 0.5) * 62.5);
+                Meter xm = Meter.Create((sx + 0.5) * subSize);
+                Meter zm = Meter.Create((subZ + 0.5) * subSize);
                 double erod = valleyGeo.SampleAt(xm, zm).BedrockErodibilityFactor;
                 sumIncision += inc;
                 sumErod += erod;
@@ -423,8 +439,8 @@ public sealed class MacroWatershedGridTests
         double leftDelta = 0.0;
         double rightDelta = 0.0;
 
-        int baseSx = 13 * MacroWatershedGrid.SubCellsPerMacroAxis;
-        int baseSz = 4 * MacroWatershedGrid.SubCellsPerMacroAxis;
+        int baseSx = MacroWatershedGrid.MacroToSub0(13);
+        int baseSz = MacroWatershedGrid.MacroToSub0(4);
         for (int lz = 1; lz < MacroWatershedGrid.SubCellsPerMacroAxis - 1 && targetSx < 0; lz++)
         {
             for (int lx = 1; lx < MacroWatershedGrid.SubCellsPerMacroAxis - 2; lx++)
@@ -454,7 +470,8 @@ public sealed class MacroWatershedGridTests
         double prev = grid.SampleCarvedBedDeltaMeters(Meter.Create(xStart), Meter.Create(zCenter)).Meters().ToDisplayDouble();
         Assert.Equal(leftDelta, prev, precision: 4);
 
-        for (int step = 1; step <= 125; step++)
+        int subSteps = (int)Math.Round(subSize / 0.5);
+        for (int step = 1; step <= subSteps; step++)
         {
             double x = xStart + step * 0.5;
             double cur = grid.SampleCarvedBedDeltaMeters(Meter.Create(x), Meter.Create(zCenter)).Meters().ToDisplayDouble();
@@ -493,7 +510,8 @@ public sealed class MacroWatershedGridTests
         Assert.Equal(edgeCenterDelta, prevEdge, precision: 4);
 
         // Walk toward the macro-cell east border (staying strictly inside cell 13 so cell 14 stays uncarved TopographyOnly).
-        for (double dx = 0.5; dx < 31.0; dx += 0.5)
+        double halfSubLimit = 0.5 * subSize - 0.5;
+        for (double dx = 0.5; dx < halfSubLimit; dx += 0.5)
         {
             double cur = grid.SampleCarvedBedDeltaMeters(Meter.Create(edgeX0 + dx), Meter.Create(edgeZ)).Meters().ToDisplayDouble();
             Assert.True(cur <= 0.0 && cur >= prevEdge - 1e-5,
@@ -537,10 +555,10 @@ public sealed class MacroWatershedGridTests
                     continue;
                 for (int lz = 0; lz < 16; lz++)
                 {
-                    int sz = cz * 16 + lz;
+                    int sz = MacroWatershedGrid.MacroToSub0(cz) + lz;
                     for (int lx = 0; lx < 16; lx++)
                     {
-                        int sx = cx * 16 + lx;
+                        int sx = MacroWatershedGrid.MacroToSub0(cx) + lx;
                         Assert.Equal(
                             atomicGrid.GetSubCellCarvedBedDeltaMeters(sx, sz).Meters().ToDisplayDouble(),
                             progGrid.GetSubCellCarvedBedDeltaMeters(sx, sz).Meters().ToDisplayDouble(),
@@ -573,9 +591,10 @@ public sealed class MacroWatershedGridTests
         var grid = new MacroWatershedGrid(range.SampleRawElevMeters, geology, bounds);
 
         // Sampling undiscovered cell (2, 2) must remain pure read-only.
-        Meter sampleDelta = grid.SampleCarvedBedDeltaMeters(Meter.Create(2500.0), Meter.Create(2500.0));
-        DischargeM3PerSec sampleQ = grid.SampleMacroDischarge(Meter.Create(2500.0), Meter.Create(2500.0));
-        Meter sampleLakeDepth = grid.SampleLakeDepthMeters(Meter.Create(2500.0), Meter.Create(2500.0));
+        Meter cell2Center = MacroWatershedGrid.MacroCellCenterMeters(2);
+        Meter sampleDelta = grid.SampleCarvedBedDeltaMeters(cell2Center, cell2Center);
+        DischargeM3PerSec sampleQ = grid.SampleMacroDischarge(cell2Center, cell2Center);
+        Meter sampleLakeDepth = grid.SampleLakeDepthMeters(cell2Center, cell2Center);
         Assert.Equal(Meter.Zero, sampleDelta);
         Assert.Equal(DischargeM3PerSec.Zero, sampleQ);
         Assert.Equal(Meter.Zero, sampleLakeDepth);
@@ -586,8 +605,10 @@ public sealed class MacroWatershedGridTests
         grid.BeginProgressiveDiscoveryCell(13, 4);
         Assert.True(grid.IsProgressiveCarveActive);
         int rev0 = grid.CarveRevision;
-        _ = grid.SampleCarvedBedDeltaMeters(Meter.Create(13_500.0), Meter.Create(4_500.0));
-        _ = grid.SampleLakeSurfaceElevMeters(Meter.Create(13_500.0), Meter.Create(4_500.0));
+        Meter cell13Center = MacroWatershedGrid.MacroCellCenterMeters(13);
+        Meter cell4Center = MacroWatershedGrid.MacroCellCenterMeters(4);
+        _ = grid.SampleCarvedBedDeltaMeters(cell13Center, cell4Center);
+        _ = grid.SampleLakeSurfaceElevMeters(cell13Center, cell4Center);
         Assert.True(grid.IsProgressiveCarveActive);
         Assert.Equal(0, grid.ProgressiveCarveStepIndex);
         Assert.Equal(rev0, grid.CarveRevision);
@@ -628,7 +649,9 @@ public sealed class MacroWatershedGridTests
 
         // DiscoverAtWorld within 32 m of the (5, 4) -> (6, 4) border must carve both sides.
         var borderGrid = new MacroWatershedGrid(range.SampleRawElevMeters, geology, bounds);
-        borderGrid.DiscoverAtWorld(Meter.Create(5990.0), Meter.Create(4500.0));
+        borderGrid.DiscoverAtWorld(
+            MacroWatershedGrid.MacroCellOriginMeters(6) - Meter.Create(10.0),
+            MacroWatershedGrid.MacroCellCenterMeters(4));
         Assert.True(borderGrid.AreAllSubCellsCarved(5, 4));
         Assert.True(borderGrid.AreAllSubCellsCarved(6, 4));
     }
@@ -643,12 +666,14 @@ public sealed class MacroWatershedGridTests
 
         grid.BeginProgressiveDiscoveryCell(13, 4);
         using var stop = new System.Threading.CancellationTokenSource();
+        Meter cell13Center = MacroWatershedGrid.MacroCellCenterMeters(13);
+        Meter cell4Center = MacroWatershedGrid.MacroCellCenterMeters(4);
         var readerTask = System.Threading.Tasks.Task.Run(() =>
         {
             while (!stop.IsCancellationRequested)
             {
-                Meter d = grid.SampleCarvedBedDeltaMeters(Meter.Create(13_500.0), Meter.Create(4_500.0));
-                DischargeM3PerSec q = grid.SampleMacroDischarge(Meter.Create(13_500.0), Meter.Create(4_500.0));
+                Meter d = grid.SampleCarvedBedDeltaMeters(cell13Center, cell4Center);
+                DischargeM3PerSec q = grid.SampleMacroDischarge(cell13Center, cell4Center);
                 Assert.True(double.IsFinite(d.Meters().ToDisplayDouble()));
                 Assert.True(q >= DischargeM3PerSec.Zero);
             }
@@ -656,7 +681,9 @@ public sealed class MacroWatershedGridTests
 
         for (int i = 0; i < 20; i++)
             grid.StepProgressiveCarve(1);
-        grid.DiscoverAtWorld(Meter.Create(1_500.0), Meter.Create(8_500.0));
+        grid.DiscoverAtWorld(
+            MacroWatershedGrid.MacroCellCenterMeters(1),
+            MacroWatershedGrid.MacroCellCenterMeters(8));
 
         stop.Cancel();
         await readerTask;
@@ -667,16 +694,18 @@ public sealed class MacroWatershedGridTests
     {
         // Construct a comb of 30 1-subcell-wide incised ditches draining into an E-W trunk into cell (0, 6).
         // With steep N-S ramp (10 m/subcell) and 2 m ditch depth, ridge columns drain straight south
-        // into the next cell rather than sideways into the ditch (10/62.5 > 12/(62.5*sqrt(2))).
+        // into the next cell rather than sideways into the ditch (10/64 > 12/(64*sqrt(2))).
         // That yields ~1530 active nodes (initial cap = 4096) and ~2880 distinct boundary neighbors
         // (totalNodes > 4096), forcing EnsureFastscapeBuffers to resize mid-boundary-discovery.
-        const double subSize = 62.5;
+        double subSize = MacroWatershedGrid.SubCellSizeMeters.Meters().ToDisplayDouble();
         var bounds = new MacroGridBounds(0, 0, 7, 7);
+        int minSubX = MacroWatershedGrid.MacroToSub0(bounds.MinCellX);
+        int minSubZ = MacroWatershedGrid.MacroToSub0(bounds.MinCellZ);
 
         Meter SampleCombElevMeters(Meter xM, Meter zM)
         {
-            int sx = (int)Math.Floor(xM.Meters().ToDisplayDouble() / subSize);
-            int sz = (int)Math.Floor(zM.Meters().ToDisplayDouble() / subSize);
+            int sx = (int)Math.Floor(xM.Meters().ToDisplayDouble() / subSize) - minSubX;
+            int sz = (int)Math.Floor(zM.Meters().ToDisplayDouble() / subSize) - minSubZ;
 
             if (sz == 96 && sx >= 0 && sx <= 92)
                 return Meter.Create(30.0 + 0.1 * sx);
@@ -703,9 +732,10 @@ public sealed class MacroWatershedGridTests
         int verifiedDitchCells = 0;
         for (int k = 1; k <= 30; k++)
         {
-            int sx = 3 * k;
-            for (int sz = 48; sz <= 95; sz++)
+            int sx = minSubX + 3 * k;
+            for (int lz = 48; lz <= 95; lz++)
             {
+                int sz = minSubZ + lz;
                 Assert.True(grid.IsSubCellCarved(sx, sz), $"Expected ditch cell ({sx}, {sz}) to be carved.");
                 double simDelta = grid.GetSubCellCarvedBedDeltaMeters(sx, sz).Meters().ToDisplayDouble();
                 double refDelta = truth.GetSubCellCarvedBedDeltaMeters(sx, sz).Meters().ToDisplayDouble();
@@ -713,11 +743,147 @@ public sealed class MacroWatershedGridTests
                 Assert.InRange(Math.Abs(simDelta - refDelta), 0.0, 0.50);
                 verifiedDitchCells++;
             }
-            Assert.True(grid.GetSubCellCarvedBedDeltaMeters(sx, 95).Meters().ToDisplayDouble() < -0.5,
-                $"Expected ditch outlet ({sx}, 95) to have >0.5 m fluvial incision.");
+            Assert.True(grid.GetSubCellCarvedBedDeltaMeters(sx, minSubZ + 95).Meters().ToDisplayDouble() < -0.5,
+                $"Expected ditch outlet ({sx}, {minSubZ + 95}) to have >0.5 m fluvial incision.");
         }
         Assert.Equal(30 * 48, verifiedDitchCells);
-        Assert.True(grid.GetSubCellCarvedBedDeltaMeters(15, 96).Meters().ToDisplayDouble() < -0.1,
-            "Expected trunk sub-cell (15, 96) to show non-zero fluvial incision after buffer resize.");
+        Assert.True(grid.GetSubCellCarvedBedDeltaMeters(minSubX + 15, minSubZ + 96).Meters().ToDisplayDouble() < -0.1,
+            "Expected trunk sub-cell to show non-zero fluvial incision after buffer resize.");
+    }
+
+    [Fact]
+    public void CenteredPowerOfTwoGrid_AlignsWithWatershedHistoryConstantsAndMesoNesting()
+    {
+        Assert.Equal(Meter.Create(1024.0), MacroWatershedGrid.MacroCellSizeMeters);
+        Assert.Equal(Meter.Create(64.0), MacroWatershedGrid.SubCellSizeMeters);
+        Assert.Equal(WatershedHistoryConstants.MacroCellSizeMeters, MacroWatershedGrid.MacroCellSizeMeters);
+        Assert.Equal(WatershedHistoryConstants.SubCellSizeMeters, MacroWatershedGrid.SubCellSizeMeters);
+
+        // 3 x 3 macro-cells (-1..+1) nest 100% cleanly inside MesoDrainageTile(0, 0) = [-1536, +1536).
+        Assert.Equal(Meter.Create(-1536.0), MacroWatershedGrid.MacroCellOriginMeters(-1));
+        Assert.Equal(Meter.Create(-512.0), MacroWatershedGrid.MacroCellOriginMeters(0));
+        Assert.Equal(Meter.Create(512.0), MacroWatershedGrid.MacroCellOriginMeters(1));
+        Assert.Equal(Meter.Create(1536.0), MacroWatershedGrid.MacroCellOriginMeters(2));
+        Assert.Equal(Meter.Create(0.0), MacroWatershedGrid.MacroCellCenterMeters(0));
+        Assert.Equal(Meter.Create(-1024.0), MacroWatershedGrid.MacroCellCenterMeters(-1));
+        Assert.Equal(Meter.Create(1024.0), MacroWatershedGrid.MacroCellCenterMeters(1));
+
+        // Exact boundary checks across negative, zero, and positive world coordinates.
+        double[] probes = { -1536.01, -1536.0, -512.01, -512.0, -64.0, -0.01, 0.0, 63.99, 511.99, 512.0, 1535.99, 1536.0 };
+        foreach (double x in probes)
+        {
+            Meter xm = Meter.Create(x);
+            int expectedSub = WatershedHistoryConstants.WorldToSubCoord(xm);
+            int expectedMacro = WatershedHistoryConstants.SubToMacroCoord(expectedSub);
+            (int cx, int cz) = MacroWatershedGrid.WorldToMacroCell(xm, xm);
+            Assert.Equal(expectedMacro, cx);
+            Assert.Equal(expectedMacro, cz);
+            Assert.Equal(WatershedHistoryConstants.MacroToSub0(expectedMacro), MacroWatershedGrid.MacroToSub0(expectedMacro));
+        }
+
+        Assert.Equal((-2, -2), MacroWatershedGrid.WorldToMacroCell(Meter.Create(-1536.01), Meter.Create(-1536.01)));
+        Assert.Equal((-1, -1), MacroWatershedGrid.WorldToMacroCell(Meter.Create(-1536.0), Meter.Create(-1536.0)));
+        Assert.Equal((-1, -1), MacroWatershedGrid.WorldToMacroCell(Meter.Create(-512.01), Meter.Create(-512.01)));
+        Assert.Equal((0, 0), MacroWatershedGrid.WorldToMacroCell(Meter.Create(-512.0), Meter.Create(-512.0)));
+        Assert.Equal((0, 0), MacroWatershedGrid.WorldToMacroCell(Meter.Create(0.0), Meter.Create(0.0)));
+        Assert.Equal((0, 0), MacroWatershedGrid.WorldToMacroCell(Meter.Create(511.99), Meter.Create(511.99)));
+        Assert.Equal((1, 1), MacroWatershedGrid.WorldToMacroCell(Meter.Create(512.0), Meter.Create(512.0)));
+        Assert.Equal((1, 1), MacroWatershedGrid.WorldToMacroCell(Meter.Create(1535.99), Meter.Create(1535.99)));
+        Assert.Equal((2, 2), MacroWatershedGrid.WorldToMacroCell(Meter.Create(1536.0), Meter.Create(1536.0)));
+    }
+
+    [Fact]
+    public void DiscoveryOrderInvariance_CanonicalTieBreaksProduceBitIdenticalResults()
+    {
+        // 1) Symmetric terraced flat-plateau + tied-saddle topography across negative & positive macro-cells
+        //    [-3..+3] x [-3..+3] that forces exact Priority-Flood elevation ties, D8 equal-slope ties,
+        //    and equal-elevation topological sort ties across macro-cell boundaries.
+        static Meter SampleSymmetricTiedPlateau(Meter xMeters, Meter zMeters)
+        {
+            double x = xMeters.Meters().ToDisplayDouble();
+            double z = zMeters.Meters().ToDisplayDouble();
+            double rInf = Math.Max(Math.Abs(x), Math.Abs(z));
+            // Flat 2,800 m central plateau (|x|,|z| <= 1,200 m) with a flat 2,780 m depression ring,
+            // outer flat 2,820 m rim, and symmetric cardinal spillways at 2,790 m so multiple neighbors tie identically.
+            if (rInf <= 640.0)
+                return Meter.Create(2780.0);
+            if (rInf <= 1280.0)
+                return Meter.Create(2800.0);
+            if (Math.Abs(x) <= 192.0 || Math.Abs(z) <= 192.0)
+                return Meter.Create(2790.0 - 0.01 * (rInf - 1280.0));
+            return Meter.Create(2820.0 - 0.02 * (rInf - 1280.0));
+        }
+
+        var plateauBounds = new MacroGridBounds(-3, -3, 3, 3);
+        var plateauTruth = new MacroWatershedGrid(SampleSymmetricTiedPlateau, geology: null, bounds: plateauBounds)
+            .SolveBoundedGroundTruth();
+
+        // Order A: discover target (0, 0) immediately (WaveCellIndex = 0).
+        var orderA = new MacroWatershedGrid(SampleSymmetricTiedPlateau, geology: null, bounds: plateauBounds);
+        orderA.DiscoverCell(0, 0);
+
+        // Order B: pre-load unrelated corner cells in reverse order so every WaveCellIndex & workIdx differs.
+        var orderB = new MacroWatershedGrid(SampleSymmetricTiedPlateau, geology: null, bounds: plateauBounds);
+        orderB.DiscoverCell(3, 3);
+        orderB.DiscoverCell(-3, 3);
+        orderB.DiscoverCell(3, -3);
+        orderB.DiscoverCell(-3, -3);
+        orderB.DiscoverCell(0, 0);
+
+        Assert.True(orderA.ComputeMaxRelativeDischargeErrorFrac(plateauTruth).ToDisplayDouble() < 1e-4);
+        Assert.True(orderB.ComputeMaxRelativeDischargeErrorFrac(plateauTruth).ToDisplayDouble() < 1e-4);
+
+        int pMinSub = MacroWatershedGrid.MacroToSub0(-2);
+        int pMaxSub = MacroWatershedGrid.MacroToSub0(3) - 1;
+        int checkedPlateauSubs = 0;
+        for (int sz = pMinSub; sz <= pMaxSub; sz++)
+        {
+            for (int sx = pMinSub; sx <= pMaxSub; sx++)
+            {
+                Assert.Equal(orderA.IsSubCellCarved(sx, sz), orderB.IsSubCellCarved(sx, sz));
+                if (!orderA.IsSubCellCarved(sx, sz))
+                    continue;
+                Assert.Equal(orderA.GetSubCellFilledSurfaceElevMeters(sx, sz), orderB.GetSubCellFilledSurfaceElevMeters(sx, sz));
+                Assert.Equal(orderA.GetSubCellLakeSurfaceElevMeters(sx, sz), orderB.GetSubCellLakeSurfaceElevMeters(sx, sz));
+                Assert.Equal(orderA.GetSubCellLakeDepthMeters(sx, sz), orderB.GetSubCellLakeDepthMeters(sx, sz));
+                Assert.Equal(orderA.GetSubCellDischarge(sx, sz), orderB.GetSubCellDischarge(sx, sz));
+                Assert.Equal(orderA.GetSubCellCarvedBedDeltaMeters(sx, sz), orderB.GetSubCellCarvedBedDeltaMeters(sx, sz));
+                checkedPlateauSubs++;
+            }
+        }
+        Assert.True(checkedPlateauSubs >= 256, $"Expected >= 256 carved plateau sub-cells verified, got {checkedPlateauSubs}.");
+
+        // 2) Full SyntheticRockiesRange with signed negative-to-positive coordinates + RockiesGeologyField:
+        //    discovering unrelated West basin first must produce bit-identical East basin hydrology & carving.
+        var range = new SyntheticRockiesRange(
+            seed: 20260418,
+            originXMeters: MacroWatershedGrid.MacroCellOriginMeters(-8).Meters().ToDisplayDouble(),
+            originZMeters: MacroWatershedGrid.MacroCellOriginMeters(-6).Meters().ToDisplayDouble());
+        var geology = new RockiesGeologyField(seed: 20260412, sampleElevationMeters: range.SampleRawElevMeters);
+        var bounds = new MacroGridBounds(-8, -6, 7, 5);
+
+        var eastFirst = new MacroWatershedGrid(range.SampleRawElevMeters, geology, bounds);
+        eastFirst.DiscoverCell(5, -2);
+
+        var westThenEast = new MacroWatershedGrid(range.SampleRawElevMeters, geology, bounds);
+        westThenEast.DiscoverCell(-7, 2);
+        westThenEast.DiscoverCell(-6, -5);
+        westThenEast.DiscoverCell(5, -2);
+
+        int eastSub0X = MacroWatershedGrid.MacroToSub0(5);
+        int eastSub0Z = MacroWatershedGrid.MacroToSub0(-2);
+        for (int lz = 0; lz < MacroWatershedGrid.SubCellsPerMacroAxis; lz++)
+        {
+            for (int lx = 0; lx < MacroWatershedGrid.SubCellsPerMacroAxis; lx++)
+            {
+                int sx = eastSub0X + lx;
+                int sz = eastSub0Z + lz;
+                Assert.Equal(eastFirst.GetSubCellFilledSurfaceElevMeters(sx, sz), westThenEast.GetSubCellFilledSurfaceElevMeters(sx, sz));
+                Assert.Equal(eastFirst.GetSubCellLakeSurfaceElevMeters(sx, sz), westThenEast.GetSubCellLakeSurfaceElevMeters(sx, sz));
+                Assert.Equal(eastFirst.GetSubCellLakeDepthMeters(sx, sz), westThenEast.GetSubCellLakeDepthMeters(sx, sz));
+                Assert.Equal(eastFirst.GetSubCellDischarge(sx, sz), westThenEast.GetSubCellDischarge(sx, sz));
+                Assert.Equal(eastFirst.GetSubCellCarvedBedDeltaMeters(sx, sz), westThenEast.GetSubCellCarvedBedDeltaMeters(sx, sz));
+            }
+        }
     }
 }

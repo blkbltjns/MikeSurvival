@@ -6,7 +6,7 @@ using System.Threading;
 
 namespace MikeSurvival.Model;
 
-/// <summary>Lazy streaming state for a 1 km x 1 km macro-cell.</summary>
+/// <summary>Lazy streaming state for a centered 1,024 m x 1,024 m macro-cell.</summary>
 public enum MacroCellState : byte
 {
     Undiscovered = 0,
@@ -168,8 +168,8 @@ public sealed class MacroGroundTruthResult
 
     private int ToLocalIndex(int worldSubX, int worldSubZ)
     {
-        int lx = worldSubX - Bounds.MinCellX * MacroWatershedGrid.SubCellsPerMacroAxis;
-        int lz = worldSubZ - Bounds.MinCellZ * MacroWatershedGrid.SubCellsPerMacroAxis;
+        int lx = worldSubX - MacroWatershedGrid.MacroToSub0(Bounds.MinCellX);
+        int lz = worldSubZ - MacroWatershedGrid.MacroToSub0(Bounds.MinCellZ);
         if ((uint)lx >= (uint)WorldSubCellsX || (uint)lz >= (uint)WorldSubCellsZ)
             throw new ArgumentOutOfRangeException(nameof(worldSubX));
         return lz * WorldSubCellsX + lx;
@@ -178,17 +178,19 @@ public sealed class MacroGroundTruthResult
 
 /// <summary>
 /// Infinite-world lazy Uphill Edge-Connected Sub-Basin Discovery macro watershed engine
-/// (1 km x 1 km macro-cells at 16 x 16 = 62.5 m sub-cells over arbitrary signed (CellX, CellZ)).
-/// Discovers exact upstream sub-basins on demand across macro-cell boundaries using Priority-Flood
-/// depression filling (Barnes 2014) and reverse-D8 tracing with interior sub-basin pruning.
+/// (1,024 m x 1,024 m centered macro-cells on [-512, +512) at 16 x 16 = 64 m sub-cells over
+/// arbitrary signed (CellX, CellZ)). Discovers exact upstream sub-basins on demand across
+/// macro-cell boundaries using Priority-Flood depression filling (Barnes 2014) and reverse-D8
+/// tracing with interior sub-basin pruning and canonical global (worldSubZ, worldSubX) tie-breaking.
 /// </summary>
 public sealed class MacroWatershedGrid
 {
-    public const int SubCellsPerMacroAxis = 16;
+    public const int SubCellsPerMacroAxis = WatershedHistoryConstants.SubCellsPerMacroAxis; // 16
+    public const int CenteredSubOffset = WatershedHistoryConstants.CenteredSubOffset; // 8 -> sub0 = cell * 16 - 8
     private const int SubCellsPerMacroCell = SubCellsPerMacroAxis * SubCellsPerMacroAxis; // 256
-    private const double MacroCellSizeD = 1000.0;
-    private const double SubCellSizeD = MacroCellSizeD / SubCellsPerMacroAxis; // 62.5 m
-    private const double SubCellAreaM2 = SubCellSizeD * SubCellSizeD; // 3906.25 m^2
+    private const double MacroCellSizeD = 1024.0;
+    private const double SubCellSizeD = MacroCellSizeD / SubCellsPerMacroAxis; // 64.0 m
+    private const double SubCellAreaM2 = SubCellSizeD * SubCellSizeD; // 4096.0 m^2
     private const double PriorityFloodEpsilonMeters = 1e-4;
     private const double LakeProbeMaxDepthMeters = 85.0;
     private const double BaseRunoffRateMps = 0.085e-6;
@@ -197,8 +199,8 @@ public sealed class MacroWatershedGrid
     private const double MaxCarvedIncisionMeters = 45.0;
     private const int MaxLoadedCellsSafetyCap = 4096;
 
-    public static readonly Meter MacroCellSizeMeters = Meter.Create(MacroCellSizeD);
-    public static readonly Meter SubCellSizeMeters = Meter.Create(SubCellSizeD);
+    public static readonly Meter MacroCellSizeMeters = WatershedHistoryConstants.MacroCellSizeMeters;
+    public static readonly Meter SubCellSizeMeters = WatershedHistoryConstants.SubCellSizeMeters;
 
     private static readonly int[] Dx8 = { 1, 1, 0, -1, -1, -1, 0, 1 };
     private static readonly int[] Dz8 = { 0, 1, 1, 1, 0, -1, -1, -1 };
@@ -260,6 +262,7 @@ public sealed class MacroWatershedGrid
     // Scratch buffers dynamically resized per discovery wave.
     private double[] _workFilledElevMeters = Array.Empty<double>();
     private double[] _workLakeSurfaceElevMeters = Array.Empty<double>();
+    private long[] _workCanonicalKey = Array.Empty<long>();
     private int[] _workDownstreamIdx = Array.Empty<int>();
     private bool[] _workVisited = Array.Empty<bool>();
     private bool[] _workContributing = Array.Empty<bool>();
@@ -267,6 +270,7 @@ public sealed class MacroWatershedGrid
     private int[] _workReverseNext = Array.Empty<int>();
     private int[] _heapIndices = new int[4096];
     private double[] _heapKeys = new double[4096];
+    private long[] _heapTies = new long[4096];
     private int _heapCount;
     private readonly Queue<int> _bfsQueue = new(8192);
     private readonly List<int> _newlyContributingSubs = new(16384);
@@ -275,6 +279,7 @@ public sealed class MacroWatershedGrid
     // Compact Fastscape + hillslope diffusion scratch buffers resized per wave.
     private int[] _workToFsIdx = Array.Empty<int>();
     private int[] _fsWorkIdx = Array.Empty<int>();
+    private long[] _fsCanonicalKey = Array.Empty<long>();
     private int[] _fsNeighborIdx = Array.Empty<int>();
     private double[] _fsZRaw = Array.Empty<double>();
     private double[] _fsZCarved = Array.Empty<double>();
@@ -396,12 +401,28 @@ public sealed class MacroWatershedGrid
         return _cells.TryGetValue((cellX, cellZ), out MacroCellData? cell) && cell.AllSubCellsCarved;
     }
 
-    /// <summary>Converts a world horizontal coordinate (metres) to signed macro-cell coordinates.</summary>
+    /// <summary>First 64 m global sub-cell index along an axis inside centered macro-cell <paramref name="cellCoord"/> (<c>cell * 16 - 8</c>).</summary>
+    public static int MacroToSub0(int cellCoord)
+        => WatershedHistoryConstants.MacroToSub0(cellCoord);
+
+    /// <summary>Maps a 64 m global sub-cell index to its centered [-512, +512) 1,024 m macro-cell index.</summary>
+    public static int SubToMacroCoord(int worldSubCoord)
+        => WatershedHistoryConstants.SubToMacroCoord(worldSubCoord);
+
+    /// <summary>Minimum world coordinate (metres) of centered macro-cell <paramref name="cellCoord"/> (<c>cell * 1024 - 512</c>).</summary>
+    public static Meter MacroCellOriginMeters(int cellCoord)
+        => SubCellSizeMeters * Fraction.Of(MacroToSub0(cellCoord));
+
+    /// <summary>World center coordinate (metres) of centered macro-cell <paramref name="cellCoord"/> (<c>cell * 1024</c>).</summary>
+    public static Meter MacroCellCenterMeters(int cellCoord)
+        => MacroCellSizeMeters * Fraction.Of(cellCoord);
+
+    /// <summary>Converts a world horizontal coordinate (metres) to signed centered macro-cell coordinates.</summary>
     public static (int CellX, int CellZ) WorldToMacroCell(Meter worldXMeters, Meter worldZMeters)
     {
-        int subX = (int)Math.Floor(worldXMeters.Meters().ToDisplayDouble() / SubCellSizeD);
-        int subZ = (int)Math.Floor(worldZMeters.Meters().ToDisplayDouble() / SubCellSizeD);
-        return (FloorDiv(subX, SubCellsPerMacroAxis), FloorDiv(subZ, SubCellsPerMacroAxis));
+        int subX = WatershedHistoryConstants.WorldToSubCoord(worldXMeters);
+        int subZ = WatershedHistoryConstants.WorldToSubCoord(worldZMeters);
+        return (SubToMacroCoord(subX), SubToMacroCoord(subZ));
     }
 
     /// <summary>
@@ -679,8 +700,8 @@ public sealed class MacroWatershedGrid
                 return false;
 
             var cell = new MacroCellData(cellX, cellZ);
-            int sub0X = cellX * SubCellsPerMacroAxis;
-            int sub0Z = cellZ * SubCellsPerMacroAxis;
+            int sub0X = MacroToSub0(cellX);
+            int sub0Z = MacroToSub0(cellZ);
 
             for (int lz = 0; lz < SubCellsPerMacroAxis; lz++)
             {
@@ -835,7 +856,7 @@ public sealed class MacroWatershedGrid
         _newlyContributingSubs.Sort((a, bIdx) =>
         {
             int cmp = _workFilledElevMeters[bIdx].CompareTo(_workFilledElevMeters[a]);
-            return cmp != 0 ? cmp : a.CompareTo(bIdx);
+            return cmp != 0 ? cmp : _workCanonicalKey[a].CompareTo(_workCanonicalKey[bIdx]);
         });
 
         // Cache routing & lake surface heights, then accumulate runoff high-to-low.
@@ -1030,8 +1051,8 @@ public sealed class MacroWatershedGrid
         var soilThicknessM = new float[subCount];
         var visited = new bool[subCount];
 
-        int sub0X = b.MinCellX * SubCellsPerMacroAxis;
-        int sub0Z = b.MinCellZ * SubCellsPerMacroAxis;
+        int sub0X = MacroToSub0(b.MinCellX);
+        int sub0Z = MacroToSub0(b.MinCellZ);
 
         for (int lz = 0; lz < worldSubZ; lz++)
         {
@@ -1065,6 +1086,7 @@ public sealed class MacroWatershedGrid
         _heapCount = 0;
         for (int lz = 0; lz < worldSubZ; lz++)
         {
+            int wz = sub0Z + lz;
             for (int lx = 0; lx < worldSubX; lx++)
             {
                 if (lx == 0 || lx == worldSubX - 1 || lz == 0 || lz == worldSubZ - 1)
@@ -1073,7 +1095,7 @@ public sealed class MacroWatershedGrid
                     visited[idx] = true;
                     filled[idx] = rawBed[idx];
                     lakeSurface[idx] = rawBed[idx];
-                    HeapPush(idx, filled[idx]);
+                    HeapPush(idx, filled[idx], PackCanonicalSubKey(sub0X + lx, wz));
                 }
             }
         }
@@ -1109,11 +1131,11 @@ public sealed class MacroWatershedGrid
                     lakeSurface[nIdx] = rawN;
                 }
                 lakeDepth[nIdx] = Math.Max(0.0, lakeSurface[nIdx] - rawN);
-                HeapPush(nIdx, filled[nIdx]);
+                HeapPush(nIdx, filled[nIdx], PackCanonicalSubKey(sub0X + nx, sub0Z + nz));
             }
         }
 
-        // Steepest-descent D8 downstream links.
+        // Steepest-descent D8 downstream links with canonical (worldSubZ, worldSubX) tie-breaking.
         for (int lz = 0; lz < worldSubZ; lz++)
         {
             int row = lz * worldSubX;
@@ -1140,7 +1162,7 @@ public sealed class MacroWatershedGrid
                     if (drop <= 0.0)
                         continue;
                     double slope = drop / Dist8Meters[d];
-                    if (slope > bestSlope)
+                    if (slope > bestSlope || (slope == bestSlope && bestIdx >= 0 && nIdx < bestIdx))
                     {
                         bestSlope = slope;
                         bestIdx = nIdx;
@@ -1178,6 +1200,7 @@ public sealed class MacroWatershedGrid
                 {
                     int idx = row + lx;
                     bool isBorder = lx == 0 || lx == worldSubX - 1 || lz == 0 || lz == worldSubZ - 1;
+                    _fsCanonicalKey[idx] = PackCanonicalSubKey(sub0X + lx, sub0Z + lz);
                     _fsZRaw[idx] = rawBed[idx];
                     _fsZCarved[idx] = rawBed[idx];
                     _fsIsFixed[idx] = isBorder;
@@ -1246,8 +1269,8 @@ public sealed class MacroWatershedGrid
                 if (!groundTruth.Bounds.ContainsCell(cell.CellX, cell.CellZ))
                     continue;
 
-                int sub0X = cell.CellX * SubCellsPerMacroAxis;
-                int sub0Z = cell.CellZ * SubCellsPerMacroAxis;
+                int sub0X = MacroToSub0(cell.CellX);
+                int sub0Z = MacroToSub0(cell.CellZ);
                 for (int lz = 0; lz < SubCellsPerMacroAxis; lz++)
                 {
                     int row = lz * SubCellsPerMacroAxis;
@@ -1372,6 +1395,7 @@ public sealed class MacroWatershedGrid
             int cap = Math.Max(needed, _workFilledElevMeters.Length * 2);
             _workFilledElevMeters = new double[cap];
             _workLakeSurfaceElevMeters = new double[cap];
+            _workCanonicalKey = new long[cap];
             _workDownstreamIdx = new int[cap];
             _workVisited = new bool[cap];
             _workContributing = new bool[cap];
@@ -1388,6 +1412,7 @@ public sealed class MacroWatershedGrid
 
         int cap = Math.Max(neededNodes, Math.Max(4096, _fsZRaw.Length * 2));
         Array.Resize(ref _fsWorkIdx, cap);
+        Array.Resize(ref _fsCanonicalKey, cap);
         Array.Resize(ref _fsNeighborIdx, cap * 8);
         Array.Resize(ref _fsZRaw, cap);
         Array.Resize(ref _fsZCarved, cap);
@@ -1463,6 +1488,7 @@ public sealed class MacroWatershedGrid
             int workIdx = _newlyContributingSubs[i];
             _workToFsIdx[workIdx] = i;
             _fsWorkIdx[i] = workIdx;
+            _fsCanonicalKey[i] = _workCanonicalKey[workIdx];
 
             MacroCellData cell = _loadedCells[workIdx >> 8];
             int localIdx = workIdx & 255;
@@ -1522,6 +1548,7 @@ public sealed class MacroWatershedGrid
 
                 _workToFsIdx[nWorkIdx] = bIdx;
                 _fsWorkIdx[bIdx] = nWorkIdx;
+                _fsCanonicalKey[bIdx] = _workCanonicalKey[nWorkIdx];
 
                 MacroCellData nCell = _loadedCells[nWorkIdx >> 8];
                 int nLocal = nWorkIdx & 255;
@@ -1606,7 +1633,7 @@ public sealed class MacroWatershedGrid
             _fsVisited[i] = fixedNode;
             _fsFilled[i] = _fsZCarved[i];
             if (fixedNode)
-                HeapPush(i, _fsFilled[i]);
+                HeapPush(i, _fsFilled[i], _fsCanonicalKey[i]);
         }
 
         if (_heapCount == 0 && totalNodes > 0)
@@ -1614,12 +1641,15 @@ public sealed class MacroWatershedGrid
             int minIdx = 0;
             for (int i = 1; i < totalNodes; i++)
             {
-                if (_fsZCarved[i] < _fsZCarved[minIdx])
+                if (_fsZCarved[i] < _fsZCarved[minIdx]
+                    || (_fsZCarved[i] == _fsZCarved[minIdx] && _fsCanonicalKey[i] < _fsCanonicalKey[minIdx]))
+                {
                     minIdx = i;
+                }
             }
             _fsVisited[minIdx] = true;
             _fsFilled[minIdx] = _fsZCarved[minIdx];
-            HeapPush(minIdx, _fsFilled[minIdx]);
+            HeapPush(minIdx, _fsFilled[minIdx], _fsCanonicalKey[minIdx]);
         }
 
         int popCount = 0;
@@ -1639,11 +1669,11 @@ public sealed class MacroWatershedGrid
                 double zNb = _fsZCarved[nb];
                 double minNext = curFilled + PriorityFloodEpsilonMeters;
                 _fsFilled[nb] = zNb <= minNext ? minNext : zNb;
-                HeapPush(nb, _fsFilled[nb]);
+                HeapPush(nb, _fsFilled[nb], _fsCanonicalKey[nb]);
             }
         }
 
-        // 3) Steepest-descent D8 receivers + drainage area initialization.
+        // 3) Steepest-descent D8 receivers (canonical (worldSubZ, worldSubX) tie-breaking) + drainage area init.
         for (int i = 0; i < totalNodes; i++)
         {
             _fsAreaM2[i] = _fsLocalAreaM2[i] + _fsPreCarvedInflowAreaM2[i];
@@ -1669,7 +1699,8 @@ public sealed class MacroWatershedGrid
                     continue;
                 double dist = Dist8Meters[d];
                 double slope = drop / dist;
-                if (slope > bestSlope)
+                if (slope > bestSlope
+                    || (slope == bestSlope && bestRec >= 0 && _fsCanonicalKey[nb] < _fsCanonicalKey[bestRec]))
                 {
                     bestSlope = slope;
                     bestRec = nb;
@@ -1743,15 +1774,27 @@ public sealed class MacroWatershedGrid
     private void RunLocalPriorityFloodOnLoaded()
     {
         _heapCount = 0;
-        int totalSubs = _loadedCells.Count * SubCellsPerMacroCell;
-        for (int workIdx = 0; workIdx < totalSubs; workIdx++)
+        for (int c = 0; c < _loadedCells.Count; c++)
         {
-            MacroCellData cell = _loadedCells[workIdx >> 8];
-            int localIdx = workIdx & 255;
-            double raw = cell.RawBedElevMeters[localIdx].ToDisplayDouble();
-            _workVisited[workIdx] = false;
-            _workFilledElevMeters[workIdx] = raw;
-            _workLakeSurfaceElevMeters[workIdx] = raw;
+            MacroCellData cell = _loadedCells[c];
+            int baseWork = c * SubCellsPerMacroCell;
+            int sub0X = MacroToSub0(cell.CellX);
+            int sub0Z = MacroToSub0(cell.CellZ);
+            for (int lz = 0; lz < SubCellsPerMacroAxis; lz++)
+            {
+                int wz = sub0Z + lz;
+                int row = lz << 4;
+                for (int lx = 0; lx < SubCellsPerMacroAxis; lx++)
+                {
+                    int localIdx = row + lx;
+                    int workIdx = baseWork + localIdx;
+                    double raw = cell.RawBedElevMeters[localIdx].ToDisplayDouble();
+                    _workVisited[workIdx] = false;
+                    _workFilledElevMeters[workIdx] = raw;
+                    _workLakeSurfaceElevMeters[workIdx] = raw;
+                    _workCanonicalKey[workIdx] = PackCanonicalSubKey(sub0X + lx, wz);
+                }
+            }
         }
 
         // Seed Priority-Flood on domain boundary edges and any loaded sub-cell touching an Undiscovered neighbor.
@@ -1782,7 +1825,7 @@ public sealed class MacroWatershedGrid
                     if (isBoundary)
                     {
                         _workVisited[workIdx] = true;
-                        HeapPush(workIdx, _workFilledElevMeters[workIdx]);
+                        HeapPush(workIdx, _workFilledElevMeters[workIdx], _workCanonicalKey[workIdx]);
                     }
                 }
             }
@@ -1818,7 +1861,7 @@ public sealed class MacroWatershedGrid
                     _workFilledElevMeters[nWorkIdx] = rawN;
                     _workLakeSurfaceElevMeters[nWorkIdx] = rawN;
                 }
-                HeapPush(nWorkIdx, _workFilledElevMeters[nWorkIdx]);
+                HeapPush(nWorkIdx, _workFilledElevMeters[nWorkIdx], _workCanonicalKey[nWorkIdx]);
             }
         }
     }
@@ -1857,7 +1900,8 @@ public sealed class MacroWatershedGrid
                         if (drop <= 0.0)
                             continue;
                         double slope = drop / Dist8Meters[d];
-                        if (slope > bestSlope)
+                        if (slope > bestSlope
+                            || (slope == bestSlope && bestDn >= 0 && _workCanonicalKey[nWorkIdx] < _workCanonicalKey[bestDn]))
                         {
                             bestSlope = slope;
                             bestDn = nWorkIdx;
@@ -1894,8 +1938,8 @@ public sealed class MacroWatershedGrid
             {
                 int nx = sx + Dx8[d];
                 int nz = sz + Dz8[d];
-                int nCellX = FloorDiv(nx, SubCellsPerMacroAxis);
-                int nCellZ = FloorDiv(nz, SubCellsPerMacroAxis);
+                int nCellX = SubToMacroCoord(nx);
+                int nCellZ = SubToMacroCoord(nz);
                 if (Bounds is { } b && !b.ContainsCell(nCellX, nCellZ))
                     continue;
 
@@ -1936,6 +1980,9 @@ public sealed class MacroWatershedGrid
             }
         }
 
+        if (cellsToLoad.Count > 1)
+            cellsToLoad.Sort(static (a, b) => a.CellZ != b.CellZ ? a.CellZ.CompareTo(b.CellZ) : a.CellX.CompareTo(b.CellX));
+
         return cellsToLoad;
     }
 
@@ -1960,8 +2007,8 @@ public sealed class MacroWatershedGrid
             {
                 int nx = sx + Dx8[d];
                 int nz = sz + Dz8[d];
-                int nCellX = FloorDiv(nx, SubCellsPerMacroAxis);
-                int nCellZ = FloorDiv(nz, SubCellsPerMacroAxis);
+                int nCellX = SubToMacroCoord(nx);
+                int nCellZ = SubToMacroCoord(nz);
                 if (Bounds is { } b && !b.ContainsCell(nCellX, nCellZ))
                     continue;
 
@@ -1990,12 +2037,12 @@ public sealed class MacroWatershedGrid
         if (Bounds is not { } b)
             return false;
 
-        int sx = cell.CellX * SubCellsPerMacroAxis + lx;
-        int sz = cell.CellZ * SubCellsPerMacroAxis + lz;
-        int minSubX = b.MinCellX * SubCellsPerMacroAxis;
-        int maxSubX = (b.MaxCellX + 1) * SubCellsPerMacroAxis - 1;
-        int minSubZ = b.MinCellZ * SubCellsPerMacroAxis;
-        int maxSubZ = (b.MaxCellZ + 1) * SubCellsPerMacroAxis - 1;
+        int sx = MacroToSub0(cell.CellX) + lx;
+        int sz = MacroToSub0(cell.CellZ) + lz;
+        int minSubX = MacroToSub0(b.MinCellX);
+        int maxSubX = MacroToSub0(b.MaxCellX + 1) - 1;
+        int minSubZ = MacroToSub0(b.MinCellZ);
+        int maxSubZ = MacroToSub0(b.MaxCellZ + 1) - 1;
         return sx == minSubX || sx == maxSubX || sz == minSubZ || sz == maxSubZ;
     }
 
@@ -2029,28 +2076,39 @@ public sealed class MacroWatershedGrid
         out MacroCellData? cell,
         out int localIdx)
     {
-        int cx = FloorDiv(worldSubX, SubCellsPerMacroAxis);
-        int cz = FloorDiv(worldSubZ, SubCellsPerMacroAxis);
+        int cx = SubToMacroCoord(worldSubX);
+        int cz = SubToMacroCoord(worldSubZ);
         if (!_cells.TryGetValue((cx, cz), out cell))
         {
             localIdx = -1;
             return false;
         }
 
-        int lx = PositiveMod(worldSubX, SubCellsPerMacroAxis);
-        int lz = PositiveMod(worldSubZ, SubCellsPerMacroAxis);
+        int lx = worldSubX - MacroToSub0(cx);
+        int lz = worldSubZ - MacroToSub0(cz);
         localIdx = (lz << 4) + lx;
         return true;
     }
 
     private static (int SubX, int SubZ) LocalIdxToWorldSub(MacroCellData cell, int localIdx)
-        => (cell.CellX * SubCellsPerMacroAxis + (localIdx & 15), cell.CellZ * SubCellsPerMacroAxis + (localIdx >> 4));
+        => (MacroToSub0(cell.CellX) + (localIdx & 15), MacroToSub0(cell.CellZ) + (localIdx >> 4));
 
     private (int SubX, int SubZ) WorkIdxToWorldSub(int workIdx)
     {
         MacroCellData cell = _loadedCells[workIdx >> 8];
         return LocalIdxToWorldSub(cell, workIdx & 255);
     }
+
+    /// <summary>
+    /// Bijective signed-lexicographical packing of global <c>(worldSubZ, worldSubX)</c> into a
+    /// signed <c>long</c> so Priority-Flood heaps, D8 ties, and topological sorts are strictly
+    /// discovery-order invariant across positive and negative coordinates.
+    /// </summary>
+    private static long PackCanonicalSubKey(int worldSubX, int worldSubZ)
+        => ((long)worldSubZ << 32) | (uint)(worldSubX ^ int.MinValue);
+
+    private static bool IsHeapBefore(double keyA, long tieA, double keyB, long tieB)
+        => keyA < keyB || (keyA == keyB && tieA < tieB);
 
     private float ResolveAppliedCarveYears()
     {
@@ -2094,27 +2152,30 @@ public sealed class MacroWatershedGrid
             geologicCarveYearsApplied);
     }
 
-    private void HeapPush(int index, double key)
+    private void HeapPush(int index, double key, long tieKey)
     {
         if (_heapCount == _heapIndices.Length)
         {
             int newCap = _heapIndices.Length * 2;
             Array.Resize(ref _heapIndices, newCap);
             Array.Resize(ref _heapKeys, newCap);
+            Array.Resize(ref _heapTies, newCap);
         }
 
         int pos = _heapCount++;
         while (pos > 0)
         {
             int parent = (pos - 1) >> 1;
-            if (_heapKeys[parent] <= key)
+            if (!IsHeapBefore(key, tieKey, _heapKeys[parent], _heapTies[parent]))
                 break;
             _heapIndices[pos] = _heapIndices[parent];
             _heapKeys[pos] = _heapKeys[parent];
+            _heapTies[pos] = _heapTies[parent];
             pos = parent;
         }
         _heapIndices[pos] = index;
         _heapKeys[pos] = key;
+        _heapTies[pos] = tieKey;
     }
 
     private void HeapPop(out int index, out double key)
@@ -2127,35 +2188,25 @@ public sealed class MacroWatershedGrid
 
         int lastIdx = _heapIndices[_heapCount];
         double lastKey = _heapKeys[_heapCount];
+        long lastTie = _heapTies[_heapCount];
         int pos = 0;
         int half = _heapCount >> 1;
         while (pos < half)
         {
             int left = (pos << 1) + 1;
             int right = left + 1;
-            int smallest = (right < _heapCount && _heapKeys[right] < _heapKeys[left]) ? right : left;
-            if (lastKey <= _heapKeys[smallest])
+            int smallest = (right < _heapCount && IsHeapBefore(_heapKeys[right], _heapTies[right], _heapKeys[left], _heapTies[left]))
+                ? right
+                : left;
+            if (!IsHeapBefore(_heapKeys[smallest], _heapTies[smallest], lastKey, lastTie))
                 break;
             _heapIndices[pos] = _heapIndices[smallest];
             _heapKeys[pos] = _heapKeys[smallest];
+            _heapTies[pos] = _heapTies[smallest];
             pos = smallest;
         }
         _heapIndices[pos] = lastIdx;
         _heapKeys[pos] = lastKey;
-    }
-
-    private static int FloorDiv(int a, int b)
-    {
-        int q = a / b;
-        int r = a % b;
-        if (r != 0 && ((r < 0) ^ (b < 0)))
-            q--;
-        return q;
-    }
-
-    private static int PositiveMod(int a, int b)
-    {
-        int r = a % b;
-        return r < 0 ? r + b : r;
+        _heapTies[pos] = lastTie;
     }
 }
