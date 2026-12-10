@@ -17,7 +17,7 @@ namespace MikeSurvival.Godot;
 internal sealed class WorldStartupCache
 {
     private const uint CacheMagic = 0x4D535743u; // "MSWC"
-    private const int FormatVersion = 8;
+    private const int FormatVersion = 9;
     private const int MaxArrayElements = 16_000_000;
     private const int StreamBufferBytes = 65536;
 
@@ -84,6 +84,7 @@ internal sealed class WorldStartupCache
             RegisterAssetArray("DeciduousTreeVariants", assets.DeciduousTreeVariants);
             RegisterAssetArray("DeciduousTreeLod2Variants", assets.DeciduousTreeLod2Variants);
             RegisterAsset("DeadSnag", assets.DeadSnag);
+            RegisterAsset("FallenDeadSnag", assets.FallenDeadSnag);
 
             RegisterAsset("Boulder01", assets.Boulder01);
             RegisterAsset("RockMoss01", assets.RockMoss01);

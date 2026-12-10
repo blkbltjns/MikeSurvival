@@ -59,6 +59,7 @@ public sealed class WildernessAssets
     public MeshAsset[] DeciduousTreeVariants { get; private set; } = Array.Empty<MeshAsset>();
     public MeshAsset[] DeciduousTreeLod2Variants { get; private set; } = Array.Empty<MeshAsset>();
     public MeshAsset DeadSnag { get; private set; } = null!;
+    public MeshAsset FallenDeadSnag { get; private set; } = null!;
 
     public MeshAsset Boulder01 { get; private set; } = null!;
     public MeshAsset RockMoss01 { get; private set; } = null!;
@@ -145,6 +146,7 @@ public sealed class WildernessAssets
             ("res://assets/models/colorado_aspen/aspen_1.glb", 0.0f));
 
         DeadSnag = LoadDeadSnag();
+        FallenDeadSnag = BuildFallenDeadSnag(DeadSnag);
 
         Boulder01 = LoadGltfAsset("res://assets/models/boulder_01/boulder_01.gltf");
         RockMoss01 = LoadGltfAsset("res://assets/models/rock_moss_set_01/rock_moss_set_01.gltf", largestOnly: true);
@@ -218,13 +220,14 @@ public sealed class WildernessAssets
         WildflowerVariants = LoadWildflowerVariants();
 
         var harmonizedMats = new HashSet<Material>();
-        var deadwoodTint = new Color(0.95f, 0.94f, 0.92f);
+        // Desaturated weathered Rockies grey-brown deadwood tint (removes overly bright/green cast on dry branches).
+        var deadwoodTint = new Color(0.86f, 0.82f, 0.76f);
         TintMeshAsset(DryBranches, deadwoodTint, harmonizedMats);
         foreach (MeshAsset branch in DryBranchVariants)
             TintMeshAsset(branch, deadwoodTint, harmonizedMats);
-        ClampMatteAsset(DryBranches, minRoughness: 0.90f, maxSpecular: 0.10f, clearRoughnessMap: false);
+        ClampMatteAsset(DryBranches, minRoughness: 0.94f, maxSpecular: 0.06f, clearRoughnessMap: false);
         foreach (MeshAsset branch in DryBranchVariants)
-            ClampMatteAsset(branch, minRoughness: 0.90f, maxSpecular: 0.10f, clearRoughnessMap: false);
+            ClampMatteAsset(branch, minRoughness: 0.94f, maxSpecular: 0.06f, clearRoughnessMap: false);
 
         var foliageHarmonyTint = new Color(0.75f, 0.78f, 0.64f);
         var grassHarmonyTint = new Color(0.92f, 0.94f, 0.86f);
@@ -282,6 +285,11 @@ public sealed class WildernessAssets
         ClampMatteAsset(DeadSnag, minRoughness: 0.92f, maxSpecular: 0.06f, clearRoughnessMap: false);
         ApplyGroundSeamBlend(DeadSnag, duffSoil, 0.48f, rootPlungeM: DeadSnag.RootPlungeM);
         BuildRootBarkMaterialFromTree(DeadSnag, duffSoil);
+        if (FallenDeadSnag != null)
+        {
+            ClampMatteAsset(FallenDeadSnag, minRoughness: 0.93f, maxSpecular: 0.05f, clearRoughnessMap: false);
+            ApplyGroundSeamBlend(FallenDeadSnag, duffSoil, 0.28f, isDeadwood: true);
+        }
         if (ConiferSapling != null)
         {
             ApplyGroundSeamBlend(ConiferSapling, duffSoil, 0.38f, rootPlungeM: ConiferSapling.RootPlungeM);
@@ -1835,6 +1843,290 @@ void fragment() {
         MeshAsset meshAsset = BakeRebasedAsset(list2);
         meshAsset.RootPlungeM = 0f;
         return meshAsset;
+    }
+
+    /// <summary>
+    /// Builds a fallen-log variant of <see cref="DeadSnag"/> that:
+    /// (1) trims/compresses downward-sticking (-Z) underside branches so a tipped trunk settles
+    ///     directly onto the forest floor without propping up on branch "stilts", and
+    /// (2) caps both open hollow cylinder ends (bottom butt + top snap) with solid matte heartwood disks.
+    /// </summary>
+    private static MeshAsset BuildFallenDeadSnag(MeshAsset standingSnag)
+    {
+        if (standingSnag == null || standingSnag.Parts == null || standingSnag.Parts.Count == 0)
+            return standingSnag;
+
+        float nativeH = MathF.Max(0.5f, standingSnag.NativeHeightM);
+        var outMesh = new ArrayMesh();
+        var botPts = new List<Vector3>(64);
+        var topPts = new List<Vector3>(64);
+        float minY = float.PositiveInfinity;
+        float maxY = float.NegativeInfinity;
+        float maxX = 0.05f;
+        float minX = -0.05f;
+        float maxZ = 0.05f;
+        float minZ = -0.05f;
+
+        foreach (var (partMesh, xform) in standingSnag.Parts)
+        {
+            if (partMesh == null) continue;
+            Basis nrmBasis = xform.Basis.Inverse().Transposed();
+            int surfCount = partMesh.GetSurfaceCount();
+            for (int s = 0; s < surfCount; s++)
+            {
+                global::Godot.Collections.Array arrays = partMesh.SurfaceGetArrays(s);
+                if (arrays == null || arrays.Count <= (int)Mesh.ArrayType.Vertex)
+                    continue;
+                Vector3[] srcVerts = arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+                if (srcVerts == null || srcVerts.Length == 0)
+                    continue;
+                Vector3[] srcNormals = arrays.Count > (int)Mesh.ArrayType.Normal
+                    ? arrays[(int)Mesh.ArrayType.Normal].AsVector3Array()
+                    : null;
+                Vector2[] srcUvs = arrays.Count > (int)Mesh.ArrayType.TexUV
+                    ? arrays[(int)Mesh.ArrayType.TexUV].AsVector2Array()
+                    : null;
+                int[] srcIndices = arrays.Count > (int)Mesh.ArrayType.Index
+                    ? arrays[(int)Mesh.ArrayType.Index].AsInt32Array()
+                    : null;
+
+                var dstVerts = new Vector3[srcVerts.Length];
+                var dstNormals = new Vector3[srcVerts.Length];
+                var isTrimmed = new bool[srcVerts.Length];
+
+                for (int i = 0; i < srcVerts.Length; i++)
+                {
+                    Vector3 p = xform * srcVerts[i];
+                    Vector3 n = (srcNormals != null && i < srcNormals.Length)
+                        ? (nrmBasis * srcNormals[i]).Normalized()
+                        : Vector3.Up;
+
+                    float hFrac = Math.Clamp(p.Y / nativeH, 0.0f, 1.0f);
+                    float expectedTrunkR = Mathf.Lerp(0.36f, 0.14f, hFrac);
+                    float trimLimitZ = -(expectedTrunkR + 0.16f);
+                    float stubClampZ = -(expectedTrunkR + 0.03f);
+
+                    if (p.Z < trimLimitZ)
+                    {
+                        isTrimmed[i] = true;
+                        p.Z = stubClampZ;
+                    }
+                    else if (p.Z < stubClampZ)
+                    {
+                        // Flatten short underside branch stubs flush with the trunk belly.
+                        p.Z = stubClampZ;
+                    }
+
+                    dstVerts[i] = p;
+                    dstNormals[i] = n;
+                    if (p.Y < minY) minY = p.Y;
+                    if (p.Y > maxY) maxY = p.Y;
+                    if (p.X < minX) minX = p.X;
+                    if (p.X > maxX) maxX = p.X;
+                    if (p.Z < minZ) minZ = p.Z;
+                    if (p.Z > maxZ) maxZ = p.Z;
+
+                    if (p.Y <= 0.12f)
+                        botPts.Add(p);
+                    if (p.Y >= nativeH - 0.14f)
+                        topPts.Add(p);
+                }
+
+                var keptIndices = new List<int>(srcIndices != null ? srcIndices.Length : srcVerts.Length);
+                if (srcIndices != null && srcIndices.Length >= 3)
+                {
+                    for (int t = 0; t + 2 < srcIndices.Length; t += 3)
+                    {
+                        int i0 = srcIndices[t];
+                        int i1 = srcIndices[t + 1];
+                        int i2 = srcIndices[t + 2];
+                        if (isTrimmed[i0] || isTrimmed[i1] || isTrimmed[i2])
+                            continue;
+                        keptIndices.Add(i0);
+                        keptIndices.Add(i1);
+                        keptIndices.Add(i2);
+                    }
+                }
+                else
+                {
+                    for (int t = 0; t + 2 < srcVerts.Length; t += 3)
+                    {
+                        if (isTrimmed[t] || isTrimmed[t + 1] || isTrimmed[t + 2])
+                            continue;
+                        keptIndices.Add(t);
+                        keptIndices.Add(t + 1);
+                        keptIndices.Add(t + 2);
+                    }
+                }
+
+                if (keptIndices.Count < 3)
+                    continue;
+
+                var newArrays = new global::Godot.Collections.Array();
+                newArrays.Resize((int)Mesh.ArrayType.Max);
+                newArrays[(int)Mesh.ArrayType.Vertex] = dstVerts;
+                newArrays[(int)Mesh.ArrayType.Normal] = dstNormals;
+                if (srcUvs != null && srcUvs.Length == srcVerts.Length)
+                    newArrays[(int)Mesh.ArrayType.TexUV] = srcUvs;
+                newArrays[(int)Mesh.ArrayType.Index] = keptIndices.ToArray();
+
+                int dstSurfIdx = outMesh.GetSurfaceCount();
+                outMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, newArrays);
+                Material origMat = partMesh.SurfaceGetMaterial(s);
+                if (origMat != null)
+                    outMesh.SurfaceSetMaterial(dstSurfIdx, (Material)origMat.Duplicate());
+            }
+        }
+
+        // Build solid snapped-heartwood end-caps closing both bottom and top hollow cylinder rings.
+        var capVerts = new List<Vector3>(128);
+        var capNormals = new List<Vector3>(128);
+        var capUvs = new List<Vector2>(128);
+        var capIndices = new List<int>(256);
+
+        float botMedianR = AppendSnagEndCap(botPts, isBottom: true, defaultY: MathF.Min(0.02f, minY + 0.015f), defaultR: 0.28f, capVerts, capNormals, capUvs, capIndices);
+        AppendSnagEndCap(topPts, isBottom: false, defaultY: MathF.Max(nativeH - 0.04f, maxY - 0.015f), defaultR: 0.14f, capVerts, capNormals, capUvs, capIndices);
+
+        if (capIndices.Count >= 3)
+        {
+            var capArrays = new global::Godot.Collections.Array();
+            capArrays.Resize((int)Mesh.ArrayType.Max);
+            capArrays[(int)Mesh.ArrayType.Vertex] = capVerts.ToArray();
+            capArrays[(int)Mesh.ArrayType.Normal] = capNormals.ToArray();
+            capArrays[(int)Mesh.ArrayType.TexUV] = capUvs.ToArray();
+            capArrays[(int)Mesh.ArrayType.Index] = capIndices.ToArray();
+            int capSurfIdx = outMesh.GetSurfaceCount();
+            outMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, capArrays);
+            var capMat = new StandardMaterial3D
+            {
+                ResourceName = "FallenSnagEndCapHeartwood",
+                AlbedoColor = new Color(0.46f, 0.37f, 0.26f),
+                Roughness = 0.94f,
+                Metallic = 0.0f,
+                MetallicSpecular = 0.05f,
+                CullMode = BaseMaterial3D.CullModeEnum.Disabled,
+            };
+            outMesh.SurfaceSetMaterial(capSurfIdx, capMat);
+        }
+
+        if (outMesh.GetSurfaceCount() == 0)
+            return standingSnag;
+
+        float sizeX = MathF.Max(0.10f, maxX - minX);
+        float sizeY = MathF.Max(0.25f, maxY - minY);
+        float sizeZ = MathF.Max(0.10f, maxZ - minZ);
+        return new MeshAsset
+        {
+            Parts = new List<(Mesh, Transform3D)> { (outMesh, Transform3D.Identity) },
+            NativeHeightM = sizeY,
+            NativeSpanM = MathF.Max(sizeX, sizeZ),
+            NativeMaxHorizRadiusM = 0.5f * MathF.Sqrt(sizeX * sizeX + sizeZ * sizeZ),
+            NativeTrunkBaseRadiusM = Math.Clamp(botMedianR, 0.16f, 0.42f),
+            NativeSizeM = new Vector3(sizeX, sizeY, sizeZ),
+            RootPlungeM = 0f,
+        };
+    }
+
+    private static float AppendSnagEndCap(
+        List<Vector3> ringPts,
+        bool isBottom,
+        float defaultY,
+        float defaultR,
+        List<Vector3> verts,
+        List<Vector3> normals,
+        List<Vector2> uvs,
+        List<int> indices)
+    {
+        const int Sectors = 24;
+        float cx = 0f;
+        float cz = 0f;
+        float capY = defaultY;
+        float[] sectorR = new float[Sectors];
+        float sumR = 0f;
+        int countR = 0;
+
+        if (ringPts.Count >= 6)
+        {
+            float sumX = 0f;
+            float sumY = 0f;
+            float sumZ = 0f;
+            for (int i = 0; i < ringPts.Count; i++)
+            {
+                sumX += ringPts[i].X;
+                sumY += ringPts[i].Y;
+                sumZ += ringPts[i].Z;
+            }
+            cx = sumX / ringPts.Count;
+            capY = isBottom ? (sumY / ringPts.Count) + 0.015f : (sumY / ringPts.Count) - 0.015f;
+            cz = sumZ / ringPts.Count;
+
+            for (int i = 0; i < ringPts.Count; i++)
+            {
+                float dx = ringPts[i].X - cx;
+                float dz = ringPts[i].Z - cz;
+                float r = MathF.Sqrt(dx * dx + dz * dz);
+                if (r < 0.03f) continue;
+                float ang = MathF.Atan2(dz, dx);
+                if (ang < 0f) ang += MathF.Tau;
+                int bin = Math.Clamp((int)(ang / MathF.Tau * Sectors), 0, Sectors - 1);
+                if (r > sectorR[bin]) sectorR[bin] = r;
+                sumR += r;
+                countR++;
+            }
+        }
+
+        float fallbackR = countR > 0 ? (sumR / countR) : defaultR;
+        for (int s = 0; s < Sectors; s++)
+        {
+            if (sectorR[s] < 0.04f)
+            {
+                float prev = sectorR[(s + Sectors - 1) % Sectors];
+                float next = sectorR[(s + 1) % Sectors];
+                sectorR[s] = (prev > 0.04f && next > 0.04f) ? 0.5f * (prev + next) : fallbackR;
+            }
+            // Tuck 4% inside outer bark shell so the solid heartwood disk sits cleanly inside the cylinder lip.
+            sectorR[s] *= 0.96f;
+        }
+
+        Vector3 capNorm = isBottom ? Vector3.Down : Vector3.Up;
+        int centerIdx = verts.Count;
+        // Slight organic recess/splinter offset at center so the snapped butt reads as solid wood.
+        float centerY = isBottom ? capY + 0.025f : capY - 0.020f;
+        verts.Add(new Vector3(cx, centerY, cz));
+        normals.Add(capNorm);
+        uvs.Add(new Vector2(0.5f, 0.5f));
+
+        int ringStart = verts.Count;
+        for (int s = 0; s < Sectors; s++)
+        {
+            float ang = (s / (float)Sectors) * MathF.Tau;
+            float r = sectorR[s];
+            float px = cx + MathF.Cos(ang) * r;
+            float pz = cz + MathF.Sin(ang) * r;
+            verts.Add(new Vector3(px, capY, pz));
+            normals.Add(capNorm);
+            uvs.Add(new Vector2(0.5f + 0.45f * MathF.Cos(ang), 0.5f + 0.45f * MathF.Sin(ang)));
+        }
+
+        for (int s = 0; s < Sectors; s++)
+        {
+            int a = ringStart + s;
+            int b = ringStart + ((s + 1) % Sectors);
+            if (isBottom)
+            {
+                indices.Add(centerIdx);
+                indices.Add(a);
+                indices.Add(b);
+            }
+            else
+            {
+                indices.Add(centerIdx);
+                indices.Add(b);
+                indices.Add(a);
+            }
+        }
+
+        return fallbackR;
     }
 
     private static MeshAsset[] LoadFlatGltfVariants(string resPath, Color albedoMultiplier)
@@ -4971,26 +5263,35 @@ void fragment() {{
     }} else {{
         if (u_is_deadwood > 0.5) {{
             float dl = dot(alb, vec3(0.299, 0.587, 0.114));
-            vec3 weathered = vec3(dl * 1.12, dl * 1.09, dl * 1.04) + vec3(0.08, 0.08, 0.075);
-            alb = mix(alb, weathered, 0.62);
-            float dw_crevice = smoothstep(0.46, 0.18, dl);
-            alb *= 1.0 - dw_crevice * 0.20;
+            if (u_is_stick < 0.5) {{
+                // Subtle weathered Colorado deadwood silvering without washing out bark/heartwood contrast.
+                vec3 weathered = vec3(dl * 1.06, dl * 1.03, dl * 0.99) + vec3(0.015, 0.014, 0.012);
+                alb = mix(alb, weathered, 0.22);
+                float dw_crevice = smoothstep(0.42, 0.14, dl);
+                alb *= 1.0 - dw_crevice * 0.18;
 
-            float dw_moss_n = fbm4(v_world_pos * 2.1 + vec3(7.3, 2.1, 4.9));
-            float up_dw = smoothstep(0.48, 0.78, v_world_norm.y);
-            float dw_moss = up_dw * smoothstep(0.38, 0.66, dw_moss_n) * 0.88;
-            float dw_tex_v = clamp(dot(texture(u_ground_moss, ground_uv).rgb, vec3(0.333)) * 1.45, 0.55, 1.35);
-            vec3 dw_moss_col = mix(vec3(0.12, 0.25, 0.04), vec3(0.22, 0.36, 0.08), fbm4(v_world_pos * 3.7)) * dw_tex_v;
-            alb = mix(alb, dw_moss_col, dw_moss);
-            rgh = mix(rgh, 0.94, dw_moss);
+                // Semi-arid Rockies nurse logs carry only sparse, muted dark-olive lichen/moss patches (never bright lime green).
+                float dw_moss_n = fbm4(v_world_pos * 2.1 + vec3(7.3, 2.1, 4.9));
+                float up_dw = smoothstep(0.58, 0.86, v_world_norm.y);
+                float dw_moss = up_dw * smoothstep(0.58, 0.82, dw_moss_n) * 0.22;
+                float dw_tex_v = clamp(dot(texture(u_ground_moss, ground_uv).rgb, vec3(0.333)) * 1.15, 0.55, 1.05);
+                vec3 dw_moss_col = mix(vec3(0.08, 0.10, 0.05), vec3(0.12, 0.14, 0.07), fbm4(v_world_pos * 3.7)) * dw_tex_v;
+                alb = mix(alb, dw_moss_col, dw_moss);
+                rgh = mix(rgh, 0.95, dw_moss);
+            }} else {{
+                // Dry fallen branches/sticks: natural weathered grey-brown Rockies deadwood, zero lime-green moss paint.
+                vec3 stick_wood = vec3(dl * 1.04, dl * 0.98, dl * 0.90);
+                alb = mix(alb, stick_wood, 0.35);
+                rgh = max(rgh, 0.93);
+            }}
         }}
 
         if (u_is_root > 0.5) {{
-            float root_moss = smoothstep(0.46, 0.76, v_world_norm.y)
-                            * smoothstep(0.40, 0.68, fbm4(v_world_pos * 2.6));
-            vec3 root_moss_col = mix(moss_col * vec3(0.85, 1.15, 0.55), vec3(0.14, 0.28, 0.05), 0.45);
-            alb = mix(alb, root_moss_col, root_moss * 0.85);
-            rgh = mix(rgh, 0.94, root_moss * 0.85);
+            float root_moss = smoothstep(0.52, 0.82, v_world_norm.y)
+                            * smoothstep(0.48, 0.78, fbm4(v_world_pos * 2.6));
+            vec3 root_moss_col = mix(ground_col * 0.92, vec3(0.10, 0.12, 0.06), 0.32);
+            alb = mix(alb, root_moss_col, root_moss * 0.30);
+            rgh = mix(rgh, 0.95, root_moss * 0.30);
         }}
 
         if (u_is_root < 0.5 && u_is_deadwood < 0.5) {{
@@ -5024,9 +5325,9 @@ void fragment() {{
             rgh = mix(rgh, 0.94, clamp(max(seam, bark_moss) * 0.72, 0.0, 1.0));
         }} else if (u_is_deadwood > 0.5) {{
             float dw_edge = max(h_above + (ground_moss_n - 0.5) * 0.09, 0.0);
-            float dw_seam = (1.0 - smoothstep(0.0, 0.20, dw_edge)) * (1.0 - smoothstep(0.40, 0.78, v_world_norm.y));
-            vec3 dw_bed = mix(ground_col, moss_col, smoothstep(0.35, 0.72, ground_moss_n) * 0.65);
-            alb = mix(alb, dw_bed, dw_seam * 0.72);
+            float dw_seam = (1.0 - smoothstep(0.0, 0.18, dw_edge)) * (1.0 - smoothstep(0.40, 0.78, v_world_norm.y));
+            vec3 dw_bed = mix(ground_col, moss_col * 0.70, smoothstep(0.55, 0.85, ground_moss_n) * 0.22);
+            alb = mix(alb, dw_bed, dw_seam * 0.62);
             rgh = mix(rgh, 0.96, dw_seam * 0.75);
         }}
         alb *= contact_ao;

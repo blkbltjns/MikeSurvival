@@ -310,7 +310,7 @@ public partial class TerrainStreamer3D : Node3D
     private double _farRingOriginX;
     private double _farRingOriginZ;
     private StandardMaterial3D _trackMat = null!;
-    private BoxMesh _trackMesh = null!;
+    private Mesh _trackMesh = null!;
     private TerrainField _terrainRef = null!;
     private Image _snowLutImage;
     private ImageTexture _snowLutTexture;
@@ -463,12 +463,64 @@ public partial class TerrainStreamer3D : Node3D
 
         _trackMat = new StandardMaterial3D
         {
-            AlbedoColor = new Color(0.24f, 0.19f, 0.14f),
-            Roughness = 0.96f,
+            AlbedoColor = new Color(0.17f, 0.14f, 0.11f),
+            Roughness = 0.98f,
             Metallic = 0.0f,
+            MetallicSpecular = 0.02f,
         };
 
-        _trackMesh = new BoxMesh { Size = new Vector3(0.14f, 0.05f, 0.22f) };
+        _trackMesh = BuildOrganicTrackMesh();
+    }
+
+    /// <summary>
+    /// Builds a low-profile rounded cloven hoof-scrape mesh (flush to terrain) replacing the old
+    /// flat rectangular BoxMesh that read as brown bricks on foreground grass/dirt.
+    /// </summary>
+    private static ArrayMesh BuildOrganicTrackMesh()
+    {
+        var verts = new List<Vector3>(64);
+        var normals = new List<Vector3>(64);
+        var indices = new List<int>(128);
+
+        void AddToeOval(float cx, float cz, float rx, float rz, float h)
+        {
+            const int segs = 10;
+            int centerIdx = verts.Count;
+            verts.Add(new Vector3(cx, h, cz));
+            normals.Add(Vector3.Up);
+            int ringStart = verts.Count;
+            for (int i = 0; i < segs; i++)
+            {
+                float a = (i / (float)segs) * MathF.Tau;
+                float ca = MathF.Cos(a);
+                float sa = MathF.Sin(a);
+                // Slightly pointed front hoof tip (+Z) and rounded heel (-Z).
+                float tipPinch = sa > 0f ? (1.0f - 0.28f * sa) : 1.0f;
+                verts.Add(new Vector3(cx + ca * rx * tipPinch, 0.0f, cz + sa * rz));
+                normals.Add(new Vector3(ca * 0.35f, 0.94f, sa * 0.35f).Normalized());
+            }
+            for (int i = 0; i < segs; i++)
+            {
+                int a = ringStart + i;
+                int b = ringStart + ((i + 1) % segs);
+                indices.Add(centerIdx);
+                indices.Add(b);
+                indices.Add(a);
+            }
+        }
+
+        // Cloven elk/deer hoof print pair: thin (0.006 m) rounded ovals that hug bare soil.
+        AddToeOval(-0.020f, 0.0f, 0.017f, 0.044f, 0.006f);
+        AddToeOval(0.020f, 0.0f, 0.017f, 0.044f, 0.006f);
+
+        var arrays = new global::Godot.Collections.Array();
+        arrays.Resize((int)Mesh.ArrayType.Max);
+        arrays[(int)Mesh.ArrayType.Vertex] = verts.ToArray();
+        arrays[(int)Mesh.ArrayType.Normal] = normals.ToArray();
+        arrays[(int)Mesh.ArrayType.Index] = indices.ToArray();
+        var mesh = new ArrayMesh();
+        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+        return mesh;
     }
 
     public override void _ExitTree()
@@ -2463,6 +2515,26 @@ public partial class TerrainStreamer3D : Node3D
                     float rx = MathF.Cos(yaw);
                     float rz = MathF.Sin(yaw);
 
+                    // Prevent fallen trunks from rigidly overhanging or bridging across open fluvial creeks / steep snowbanks:
+                    // probe along the trunk span and trim length cleanly before any incised channel edge.
+                    bool midInChannel = !terrain.IsClearOfFluvialChannel(Meter.Create(wx + rx * (lenM * 0.5f)), Meter.Create(wz + rz * (lenM * 0.5f)), Meter.Create(0.35));
+                    bool tipInChannel = !terrain.IsClearOfFluvialChannel(Meter.Create(wx + rx * lenM), Meter.Create(wz + rz * lenM), Meter.Create(0.35));
+                    if (midInChannel || tipInChannel)
+                    {
+                        float clearLenM = 0.0f;
+                        const int probeSteps = 8;
+                        for (int ps = 1; ps <= probeSteps; ps++)
+                        {
+                            float probeD = lenM * (ps / (float)probeSteps);
+                            if (!terrain.IsClearOfFluvialChannel(Meter.Create(wx + rx * probeD), Meter.Create(wz + rz * probeD), Meter.Create(0.35)))
+                                break;
+                            clearLenM = probeD;
+                        }
+                        if (clearLenM < 2.2f)
+                            break;
+                        lenM = clearLenM;
+                    }
+
                     double tipWx = wx + rx * lenM;
                     double tipWz = wz + rz * lenM;
                     double midWx = wx + rx * (lenM * 0.5f);
@@ -2477,7 +2549,11 @@ public partial class TerrainStreamer3D : Node3D
                         1.0f,
                         -(float)dhdz.ToDisplayDouble()).Normalized();
 
-                    Vector3 chord = new Vector3(rx * lenM, yTip - yBase, rz * lenM);
+                    // Clamp extreme vertical chord pitch so trunks lie naturally on slopes and never angle starkly into mid-air.
+                    float rawDeltaY = yTip - yBase;
+                    float maxDeltaY = lenM * 0.45f;
+                    float clampedDeltaY = Math.Clamp(rawDeltaY, -maxDeltaY, maxDeltaY);
+                    Vector3 chord = new Vector3(rx * lenM, clampedDeltaY, rz * lenM);
                     Vector3 dir = chord.LengthSquared() > 1e-6f
                         ? chord.Normalized()
                         : new Vector3(rx, 0f, rz).Normalized();
@@ -2487,34 +2563,45 @@ public partial class TerrainStreamer3D : Node3D
                     bool isCharred = f.IsCharred || cause == EcoFallenLogSource.LightningStrike;
                     byte decay = f.DecayByte;
                     float woodMoist = (float)f.WoodMoistureFrac.ToDisplayDouble();
-                    bool useFullTreeMesh = _assets.DeadSnag != null
+
+                    float chordMidY = yBase + 0.5f * clampedDeltaY;
+                    float crownGap = MathF.Max(0f, yMid - chordMidY);
+                    float concaveDip = MathF.Max(0f, chordMidY - yMid);
+                    float tipHover = MathF.Max(0f, (yBase + clampedDeltaY) - yTip);
+
+                    // Drop into slope-hugging segmented logs whenever a single rigid trunk would hover over a hollow/bank!
+                    bool terrainFitsRigidTrunk = concaveDip <= 0.34f && crownGap <= 0.45f && tipHover <= 0.32f;
+                    WildernessAssets.MeshAsset fallenAsset = _assets.FallenDeadSnag ?? _assets.DeadSnag;
+                    bool useFullTreeMesh = fallenAsset != null
+                        && terrainFitsRigidTrunk
                         && lenM >= 4.2f
                         && ((cause == EcoFallenLogSource.SnagFall || cause == EcoFallenLogSource.LightningStrike)
                             ? decay < 160
                             : decay < 130);
 
-                    float chordMidY = 0.5f * (yBase + yTip);
-                    float crownGap = MathF.Max(0f, yMid - chordMidY);
-
                     if (useFullTreeMesh)
                     {
-                        WildernessAssets.MeshAsset snagAsset = _assets.DeadSnag;
+                        WildernessAssets.MeshAsset snagAsset = fallenAsset;
                         Vector3 rightAxis = dir.Cross(up);
                         if (rightAxis.LengthSquared() < 1e-6f)
                             rightAxis = dir.Cross(Vector3.Right);
                         rightAxis = rightAxis.Normalized();
                         Vector3 orthoUp = rightAxis.Cross(dir).Normalized();
 
-                        float rollRad = (((hash >> 7) & 0xFFu) / 255.0f) * MathF.Tau;
+                        // Keep FallenDeadSnag's trimmed (-Z) underside facing DOWN (-orthoUp) with small natural roll jitter
+                        // so lateral/upper branches fan outward and upward while zero underside "stilts" prop the trunk up.
+                        float rollJitter = ((((hash >> 7) & 0xFFu) / 255.0f) - 0.5f) * 0.46f;
                         Basis tippedBasis = new Basis(rightAxis, dir, orthoUp)
-                            * Basis.FromEuler(new Vector3(0f, rollRad, 0f));
+                            * Basis.FromEuler(new Vector3(0f, rollJitter, 0f));
 
                         float scaleY = lenM / MathF.Max(0.25f, snagAsset.NativeHeightM);
-                        float nativeTrunkR = MathF.Max(0.08f, snagAsset.NativeTrunkBaseRadiusM);
-                        float scaleXZ = Math.Clamp(radM / nativeTrunkR, scaleY * 0.52f, scaleY * 1.48f);
+                        float nativeTrunkR = MathF.Max(0.12f, snagAsset.NativeTrunkBaseRadiusM);
+                        float scaleXZ = Math.Clamp(radM / nativeTrunkR, scaleY * 0.48f, scaleY * 1.42f);
 
-                        // Seat butt end naturally on forest floor and gently lift if mid-slope mound protrudes.
-                        float seatY = yBase + radM * 0.42f + crownGap * 0.32f;
+                        // Seat butt end firmly onto forest floor at terrainY + radius * 0.55, lowering gently across minor dips
+                        // so the trunk lies directly ON the ground and never hovers.
+                        float dipSink = MathF.Min(concaveDip * 0.65f, radM * 0.50f);
+                        float seatY = yBase + radM * 0.55f + crownGap * 0.25f - dipSink;
                         Vector3 basePos = new Vector3(lx, seatY, lz);
 
                         Color logTint;
@@ -2525,11 +2612,11 @@ public partial class TerrainStreamer3D : Node3D
                         else if (isAspen)
                         {
                             float dryLift = 1.0f - woodMoist * 0.12f;
-                            logTint = new Color(1.24f * dryLift, 1.20f * dryLift, 1.14f * dryLift, 1.0f);
+                            logTint = new Color(1.22f * dryLift, 1.18f * dryLift, 1.12f * dryLift, 1.0f);
                         }
                         else if (cause == EcoFallenLogSource.SnagFall)
                         {
-                            logTint = new Color(1.06f, 1.07f, 1.10f, 1.0f);
+                            logTint = new Color(1.02f, 1.03f, 1.05f, 1.0f);
                         }
                         else
                         {
@@ -2549,33 +2636,13 @@ public partial class TerrainStreamer3D : Node3D
                             colorBuckets: bucketColors,
                             instanceColor: logTint,
                             hasInstanceColor: true);
-
-                        // Windthrow pulls an upturned rootball/root-plate upright at the trunk base!
-                        if (cause == EcoFallenLogSource.Windthrow && _assets.PineRoots != null)
-                        {
-                            float plateSpanM = Math.Clamp(radM * 6.8f, 1.15f, 2.65f);
-                            float rootScale = plateSpanM / MathF.Max(0.25f, _assets.PineRoots.NativeSpanM);
-                            Vector3 rootFace = (-dir + up * 0.22f).Normalized();
-                            Vector3 rootRight = up.Cross(rootFace);
-                            if (rootRight.LengthSquared() < 1e-6f)
-                                rootRight = Vector3.Right;
-                            rootRight = rootRight.Normalized();
-                            Vector3 rootUp = rootFace.Cross(rootRight).Normalized();
-                            Basis rootBasis = new Basis(rootRight, rootFace, rootUp)
-                                * Basis.FromEuler(new Vector3(0f, (((hash >> 15) & 0xFFu) / 255.0f) * MathF.Tau, 0f));
-                            Vector3 rootPos = new Vector3(lx - rx * (radM * 0.55f), yBase + radM * 0.55f, lz - rz * (radM * 0.55f));
-                            AddCellAssetToBuckets(
-                                buckets, lx, lz, _assets.PineRoots,
-                                new Transform3D(rootBasis * Basis.Identity.Scaled(new Vector3(rootScale, rootScale * 0.85f, rootScale)), rootPos),
-                                splitSubCells);
-                        }
                     }
                     else
                     {
-                        // Mid-to-heavy decay nurse logs: segment long rotting trunks cleanly along the slope.
-                        int segCount = Math.Clamp((int)MathF.Round(lenM / 4.2f), 1, 4);
+                        // Mid-to-heavy decay nurse logs (or concave-slope windthrow): segment long trunks cleanly along the slope.
+                        int segCount = Math.Clamp((int)MathF.Round(lenM / 3.8f), 1, 5);
                         float segLenM = lenM / segCount;
-                        float decayT = Math.Clamp((decay - 115.0f) / 140.0f, 0.0f, 1.0f);
+                        float decayT = Math.Clamp((decay - 100.0f) / 155.0f, 0.0f, 1.0f);
                         Color nurseTint;
                         if (isCharred)
                         {
@@ -2584,17 +2651,17 @@ public partial class TerrainStreamer3D : Node3D
                         else if (isAspen)
                         {
                             nurseTint = new Color(
-                                Mathf.Lerp(1.06f, 0.72f, decayT),
+                                Mathf.Lerp(1.06f, 0.78f, decayT),
                                 Mathf.Lerp(1.04f, 0.79f, decayT),
-                                Mathf.Lerp(0.98f, 0.62f, decayT),
+                                Mathf.Lerp(0.98f, 0.68f, decayT),
                                 1.0f);
                         }
                         else
                         {
                             nurseTint = new Color(
-                                Mathf.Lerp(0.88f, 0.62f, decayT),
-                                Mathf.Lerp(0.84f, 0.76f, decayT),
-                                Mathf.Lerp(0.76f, 0.48f, decayT),
+                                Mathf.Lerp(0.88f, 0.68f, decayT),
+                                Mathf.Lerp(0.84f, 0.70f, decayT),
+                                Mathf.Lerp(0.76f, 0.56f, decayT),
                                 1.0f);
                         }
 
@@ -2605,7 +2672,7 @@ public partial class TerrainStreamer3D : Node3D
                                 : _assets.DeadTreeTrunk02;
 
                             float t0 = segIdx * segLenM;
-                            float t1 = t0 + segLenM * (segCount > 1 ? 0.94f : 1.0f);
+                            float t1 = t0 + segLenM * (segCount > 1 ? 0.96f : 1.0f);
                             float tMid = 0.5f * (t0 + t1);
                             float taper = MathF.Max(0.48f, 1.0f - (tMid / MathF.Max(1.0f, lenM)) * 0.45f);
                             double segAx = wx + rx * t0;
@@ -2630,7 +2697,7 @@ public partial class TerrainStreamer3D : Node3D
 
                             float segMidY = MathF.Min(segYM, 0.5f * (segYA + segYB));
                             float segGap = MathF.Max(0f, segYM - 0.5f * (segYA + segYB));
-                            float sinkFrac = Mathf.Lerp(0.28f, 0.44f, decayT);
+                            float sinkFrac = Mathf.Lerp(0.30f, 0.46f, decayT);
                             float logEmbed = sinkFrac * targetDiam;
                             float segLx = (float)(segMx - minX);
                             float segLz = (float)(segMz - minZ);
@@ -2643,6 +2710,37 @@ public partial class TerrainStreamer3D : Node3D
                                 instanceColor: nurseTint,
                                 hasInstanceColor: true);
                         }
+                    }
+
+                    // Windthrow pulls a large, clearly visible upturned rootball/root-plate directly over the butt end
+                    // (hiding the snapped butt completely behind tangled roots & earth).
+                    if (cause == EcoFallenLogSource.Windthrow && decay < 185 && _assets.PineRoots != null)
+                    {
+                        float plateSpanM = Math.Clamp(radM * 7.8f, 1.55f, 3.10f);
+                        float rootScale = plateSpanM / MathF.Max(0.25f, _assets.PineRoots.NativeSpanM);
+                        Vector3 rootFace = (-dir + up * 0.24f).Normalized();
+                        Vector3 rootRight = up.Cross(rootFace);
+                        if (rootRight.LengthSquared() < 1e-6f)
+                            rootRight = Vector3.Right;
+                        rootRight = rootRight.Normalized();
+                        Vector3 rootUp = rootFace.Cross(rootRight).Normalized();
+                        float spinA = (((hash >> 15) & 0xFFu) / 255.0f) * MathF.Tau;
+                        Basis rootBasisA = new Basis(rootRight, rootFace, rootUp)
+                            * Basis.FromEuler(new Vector3(0f, spinA, 0f));
+                        Basis rootBasisB = new Basis(rootRight, rootFace, rootUp)
+                            * Basis.FromEuler(new Vector3(0f, spinA + 1.48f, 0f));
+
+                        // Seat directly over the trunk base (sinking bottom rim into ground so zero gap shows underneath).
+                        Vector3 rootPosA = new Vector3(lx + rx * 0.08f, yBase + plateSpanM * 0.32f, lz + rz * 0.08f);
+                        Vector3 rootPosB = new Vector3(lx - rx * 0.08f, yBase + plateSpanM * 0.30f, lz - rz * 0.08f);
+                        AddCellAssetToBuckets(
+                            buckets, lx, lz, _assets.PineRoots,
+                            new Transform3D(rootBasisA * Basis.Identity.Scaled(new Vector3(rootScale, rootScale * 2.15f, rootScale * 1.15f)), rootPosA),
+                            splitSubCells);
+                        AddCellAssetToBuckets(
+                            buckets, lx, lz, _assets.PineRoots,
+                            new Transform3D(rootBasisB * Basis.Identity.Scaled(new Vector3(rootScale * 0.92f, rootScale * 1.85f, rootScale * 1.05f)), rootPosB),
+                            splitSubCells);
                     }
 
                     if (lodStepM == 1)
@@ -2673,17 +2771,19 @@ public partial class TerrainStreamer3D : Node3D
                     float gz = (float)dhdz.ToDisplayDouble();
                     float slope = MathF.Sqrt(gx * gx + gz * gz);
 
-                    float targetH = Math.Clamp(h, 0.35f, 1.55f);
+                    // tree_stump_01/02 include wide flared buttress roots (~2.6x trunk diameter in NativeSpanM),
+                    // so scale XZ to preserve true tree trunk diameter and stand prominently beside snapped/felled logs.
+                    float targetH = Math.Clamp(MathF.Max(h, 0.55f), 0.55f, 1.45f);
                     float radM = f.RadiusMeters.Meters().ToDisplayDouble() > 0.02
-                        ? Math.Clamp((float)f.RadiusMeters.Meters().ToDisplayDouble(), 0.10f, 0.55f)
-                        : 0.22f;
-                    float scaleY = targetH / MathF.Max(0.15f, stumpAsset.NativeHeightM);
-                    float scaleXZ = Math.Clamp((radM * 2.2f) / MathF.Max(0.15f, stumpAsset.NativeSpanM), scaleY * 0.55f, scaleY * 1.65f);
+                        ? Math.Clamp((float)f.RadiusMeters.Meters().ToDisplayDouble(), 0.14f, 0.58f)
+                        : 0.26f;
+                    float scaleY = targetH / MathF.Max(0.18f, stumpAsset.NativeHeightM);
+                    float scaleXZ = Math.Clamp((radM * 4.8f) / MathF.Max(0.25f, stumpAsset.NativeSpanM), 0.55f, 2.20f);
                     float yaw = (float)f.YawRadians.ToDisplayDouble();
                     float splitTilt = f.IsLightningSplit ? (0.10f + ((hash >> 8) & 0x3Fu) / 63.0f * 0.09f) : 0.0f;
                     Basis stumpBasis = Basis.FromEuler(new Vector3(splitTilt, yaw, splitTilt * 0.55f))
                         * Basis.Identity.Scaled(new Vector3(scaleXZ, scaleY, scaleXZ));
-                    float stumpEmbed = 0.22f * targetH + slope * radM * 0.55f;
+                    float stumpEmbed = 0.14f * targetH + slope * radM * 0.45f;
 
                     float decayT = f.DecayByte / 255.0f;
                     Color stumpTint;
@@ -2739,23 +2839,26 @@ public partial class TerrainStreamer3D : Node3D
                     float scaleR = Math.Clamp((radM * 2.4f) / MathF.Max(0.03f, nativeCross), scaleL * 0.55f, scaleL * 1.55f);
                     Vector3 stickScale = ScaleAlongLongestAxis(stickAsset.NativeSizeM, scaleL, scaleR);
 
-                    float midY = MathF.Min(y, 0.5f * (yA + yB));
-                    float sinkY = Math.Clamp(radM * 0.55f, 0.012f, 0.045f);
-                    Vector3 stickPos = new Vector3(lx, midY - sinkY, lz);
+                    // Flush 3-point terrain grounding so curved dry branches settle solidly into grass/duff with zero floating gap.
+                    float endAvgY = 0.5f * (yA + yB);
+                    float endLowY = MathF.Min(yA, yB);
+                    float baseY = MathF.Min(y, endLowY * 0.35f + endAvgY * 0.65f);
+                    float sinkY = Math.Clamp(radM * 0.95f + 0.018f, 0.025f, 0.065f);
+                    Vector3 stickPos = new Vector3(lx, baseY, lz) - up * sinkY;
 
-                    // Tint by Nelson/Fosberg wood moisture (darker damp vs lighter dry grey-brown) & decay;
+                    // Tint by Nelson/Fosberg wood moisture (darker damp vs lighter dry weathered grey-brown) & decay;
                     // alpha 0.60 (or 0.20 if charred) enables > 0.08 m snowpack burial in GroundSeamShader.
                     float moist = Math.Clamp((float)f.WoodMoistureFrac.ToDisplayDouble(), 0.0f, 1.0f);
                     float decayT = f.DecayByte / 255.0f;
-                    float wetDark = Mathf.Lerp(1.06f, 0.58f, moist);
-                    float r = wetDark * Mathf.Lerp(1.00f, 0.80f, decayT);
-                    float g = wetDark * Mathf.Lerp(0.97f, 0.82f, decayT);
-                    float b = wetDark * Mathf.Lerp(0.90f, 0.66f, decayT);
+                    float wetDark = Mathf.Lerp(1.02f, 0.58f, moist);
+                    float r = wetDark * Mathf.Lerp(0.96f, 0.80f, decayT);
+                    float g = wetDark * Mathf.Lerp(0.92f, 0.78f, decayT);
+                    float b = wetDark * Mathf.Lerp(0.84f, 0.68f, decayT);
                     if (f.EcoGuild == PlantGuild.QuakingAspen)
                     {
-                        r *= 1.12f;
-                        g *= 1.11f;
-                        b *= 1.08f;
+                        r *= 1.10f;
+                        g *= 1.08f;
+                        b *= 1.04f;
                     }
                     Color stickColor = f.IsCharred
                         ? new Color(0.42f, 0.39f, 0.37f, 0.20f)
@@ -2952,12 +3055,28 @@ public partial class TerrainStreamer3D : Node3D
                 }
                 case FeatureKind.AnimalSign:
                 {
+                    if (lodStepM != 1)
+                        break;
+                    float trackYaw = (float)f.YawRadians.ToDisplayDouble();
+                    float fwdX = MathF.Sin(trackYaw);
+                    float fwdZ = MathF.Cos(trackYaw);
+                    float sideX = fwdZ;
+                    float sideZ = -fwdX;
                     for (int i = 0; i < 4; i++)
                     {
-                        AddCellBucket(nonShadowBuckets, lx, lz, _trackMesh, _trackMat, rootXform * ScaledLocal(
-                            new Vector3(i % 2 == 0 ? -0.18f : 0.18f, 0.02f, i * 0.55f - 0.8f),
-                            Vector3.Zero,
-                            Vector3.One), splitSubCells);
+                        float lat = i % 2 == 0 ? -0.14f : 0.14f;
+                        float along = i * 0.52f - 0.78f;
+                        float tx = Math.Clamp(lx + fwdX * along + sideX * lat, 0.1f, 63.9f);
+                        float tz = Math.Clamp(lz + fwdZ * along + sideZ * lat, 0.1f, 63.9f);
+                        byte ts = SampleCachedSurface(prepared.GridSurfaces, tx, tz);
+                        if (ts == SurfRock || ts == SurfSnow || ts == SurfRoad
+                            || !terrain.IsClearOfFluvialChannel(Meter.Create(minX + tx), Meter.Create(minZ + tz), Meter.Create(0.35)))
+                            continue;
+                        float ty = SampleCachedHeight(prepared.GridHeights, tx, tz, custom1: prepared.Custom1);
+                        Vector3 tn = SampleCachedNormal(prepared.GridHeights, tx, tz, custom1: prepared.Custom1);
+                        Basis tBasis = BasisAlignedToNormal(tn, trackYaw, Vector3.One);
+                        AddCellBucket(nonShadowBuckets, tx, tz, _trackMesh, _trackMat,
+                            new Transform3D(tBasis, new Vector3(tx, ty + 0.002f, tz)), splitSubCells);
                     }
                     break;
                 }
@@ -3567,18 +3686,20 @@ public partial class TerrainStreamer3D : Node3D
                         if (groundSurf == SurfRock) break;
                         float yaw = (float)f.YawRadians.ToDisplayDouble();
                         float s = (float)f.ScaleFrac.ToDisplayDouble();
-                        float halfLen = Math.Clamp(3.6f * s, 3.0f, 4.5f) * 0.5f;
+                        float logLen = f.LengthMeters.Meters().ToDisplayDouble() > 0.5
+                            ? Math.Clamp((float)f.LengthMeters.Meters().ToDisplayDouble(), 2.5f, 18.0f)
+                            : Math.Clamp(3.6f * s, 3.0f, 9.0f);
                         float dx = MathF.Cos(yaw);
-                        float dz = -MathF.Sin(yaw);
+                        float dz = MathF.Sin(yaw);
                         float nx = -dz;
                         float nz = dx;
 
-                        int count = 7 + collarRng.Next(5);
+                        int count = 8 + collarRng.Next(6);
                         for (int i = 0; i < count; i++)
                         {
-                            float along = ((float)collarRng.NextDouble() * 2.0f - 1.0f) * halfLen;
+                            float along = (float)collarRng.NextDouble() * logLen;
                             float side = (i & 1) == 0 ? 1.0f : -1.0f;
-                            float off = side * (0.28f + (float)collarRng.NextDouble() * 0.65f);
+                            float off = side * (0.28f + (float)collarRng.NextDouble() * 0.85f);
                             float px = Math.Clamp(fx + dx * along + nx * off, 0.05f, 63.95f);
                             float pz = Math.Clamp(fz + dz * along + nz * off, 0.05f, 63.95f);
                             byte ps = SampleCachedSurface(surfaces, px, pz);
@@ -3589,9 +3710,9 @@ public partial class TerrainStreamer3D : Node3D
                         int logBushes = 1 + collarRng.Next(2);
                         for (int i = 0; i < logBushes; i++)
                         {
-                            float along = ((float)collarRng.NextDouble() * 2.0f - 1.0f) * (halfLen * 0.85f);
+                            float along = (float)collarRng.NextDouble() * (logLen * 0.90f);
                             float side = collarRng.NextDouble() < 0.5 ? 1.0f : -1.0f;
-                            float off = side * (0.45f + (float)collarRng.NextDouble() * 0.60f);
+                            float off = side * (0.45f + (float)collarRng.NextDouble() * 0.65f);
                             float bx = Math.Clamp(fx + dx * along + nx * off, 0.05f, 63.95f);
                             float bz = Math.Clamp(fz + dz * along + nz * off, 0.05f, 63.95f);
                             byte bs = SampleCachedSurface(surfaces, bx, bz);
@@ -3602,19 +3723,19 @@ public partial class TerrainStreamer3D : Node3D
                                 minHeightM: 0.42f, maxHeightM: 0.88f, fastOnly: false, xzSpread: 1.20f, custom1: custom1,
                                 terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, chunkHasAnyWater: chunkHasAnyWater);
                         }
-                        int logLimbs = 2 + collarRng.Next(3);
+                        int logLimbs = 4 + collarRng.Next(4);
                         for (int i = 0; i < logLimbs; i++)
                         {
-                            float along = ((float)collarRng.NextDouble() * 2.0f - 1.0f) * (halfLen * 1.10f);
+                            float along = ((float)collarRng.NextDouble() * 1.12f - 0.06f) * logLen;
                             float side = collarRng.NextDouble() < 0.5 ? 1.0f : -1.0f;
-                            float off = side * (0.40f + (float)collarRng.NextDouble() * 1.40f);
+                            float off = side * (0.35f + (float)collarRng.NextDouble() * 1.65f);
                             float lx2 = Math.Clamp(fx + dx * along + nx * off, 0.05f, 63.95f);
                             float lz2 = Math.Clamp(fz + dz * along + nz * off, 0.05f, 63.95f);
                             byte ls = SampleCachedSurface(surfaces, lx2, lz2);
                             if (ls == SurfRoad || ls == SurfSnow || ls == SurfRock)
                                 continue;
                             float lyaw = (float)(collarRng.NextDouble() * MathF.Tau);
-                            AddDryBranchCover(twigBuckets, heights, lx2, lz2, lyaw, collarRng, 1.40f, 2.40f, custom1: custom1);
+                            AddDryBranchCover(twigBuckets, heights, lx2, lz2, lyaw, collarRng, 0.85f, 1.95f, custom1: custom1);
                         }
                         break;
                     }

@@ -1864,14 +1864,19 @@ public partial class Main : Node3D
         Color flashSkyTint = new Color(0.76f, 0.86f, 1.0f);
         if (flashBoost > 0.005f)
         {
-            _sunLight.LightColor = _sunLight.LightColor.Lerp(flashSkyTint, flashBoost * 0.75f);
-            _sunLight.LightEnergy += flashBoost * 2.15f;
+            // Dramatic cool directional rim flash while keeping shadows crisp so the white-blue bolt pops cleanly.
+            _sunLight.LightColor = _sunLight.LightColor.Lerp(flashSkyTint, flashBoost * 0.45f);
+            _sunLight.LightEnergy += flashBoost * 0.85f;
         }
 
-        // Soften cast shadows smoothly into realistic mountain flat-light under thick overcast / whiteout.
-        _sunLight.ShadowOpacity = sunElev > -0.05f
+        // Soften cast shadows smoothly into realistic mountain flat-light under thick overcast / whiteout,
+        // but sharpen shadow contrast during a bright lightning return stroke so terrain never washes out flat.
+        float baseShadowOpacity = sunElev > -0.05f
             ? Mathf.Lerp(0.05f, 1.0f, GodotMath.SmoothStep01(0.06f, 0.55f, directBeamFrac))
             : 0.35f;
+        _sunLight.ShadowOpacity = flashBoost > 0.005f
+            ? MathF.Max(baseShadowOpacity, Mathf.Lerp(0.65f, 0.92f, flashBoost))
+            : baseShadowOpacity;
 
         // Pass exact world unit vector toward the sun and direct-beam fraction for snow cavity radiosity & bounce.
         Vector3 sunDirWorld = _sunLight.Basis.Z.Normalized();
@@ -1894,13 +1899,14 @@ public partial class Main : Node3D
         // sky horizon, ground horizon, and mountain fog form one seamless overcast dome with zero horizon stripe.
         float whiteoutSkyT = GodotMath.SmoothStep01(0.55f, 0.96f, overcast) * (0.55f + 0.45f * stormSnowVeil);
         Color fogDome = env.FogLightColor;
-        _proceduralSkyMat.SkyTopColor = look.SkyTop.Lerp(fogDome, whiteoutSkyT).Lerp(flashSkyTint, flashBoost * 0.62f);
-        _proceduralSkyMat.SkyHorizonColor = look.SkyHorizon.Lerp(fogDome, whiteoutSkyT).Lerp(flashSkyTint, flashBoost * 0.55f);
-        _proceduralSkyMat.GroundHorizonColor = look.Haze.Lerp(fogDome, whiteoutSkyT).Lerp(flashSkyTint, flashBoost * 0.42f);
+        // Keep lightning sky flash focused in the upper storm cloud canopy without washing GroundHorizonColor or fog into flat pale blue.
+        _proceduralSkyMat.SkyTopColor = look.SkyTop.Lerp(fogDome, whiteoutSkyT).Lerp(flashSkyTint, flashBoost * 0.28f);
+        _proceduralSkyMat.SkyHorizonColor = look.SkyHorizon.Lerp(fogDome, whiteoutSkyT).Lerp(flashSkyTint, flashBoost * 0.16f);
+        _proceduralSkyMat.GroundHorizonColor = look.Haze.Lerp(fogDome, whiteoutSkyT);
         _proceduralSkyMat.GroundBottomColor = look.Haze.Darkened(0.45f).Lerp(fogDome, whiteoutSkyT * 0.85f);
         _proceduralSkyMat.SkyEnergyMultiplier = (sunElev > -0.05f
             ? Mathf.Lerp(0.55f, 1.15f, Mathf.Clamp((sunElev + 0.05f) / 0.65f, 0f, 1f)) * (1.0f - overcast * 0.25f)
-            : 0.20f) + flashBoost * 1.45f;
+            : 0.20f) + flashBoost * 0.38f;
         // Match lower-hemisphere energy to SkyEnergyMultiplier so FogAerialPerspective never hits a step at EYEDIR.y == 0.
         _proceduralSkyMat.GroundEnergyMultiplier = _proceduralSkyMat.SkyEnergyMultiplier;
         // Soften sun disc glare under heavy cloud cover / night while keeping exact alignment with _sunLight.
@@ -1913,10 +1919,10 @@ public partial class Main : Node3D
         // [D] 0.45 /m (about 8.7 m Koschmieder visibility) is the whiteout floor; Godot exponential fog is 1 - exp(-d * density).
         env.FogDensity = Math.Clamp(MathF.Max(overcastHazeSigmaPerM, sigmaExt), 0.00012f, 0.45f);
         env.FogAerialPerspective = Mathf.Lerp(0.80f, 0.98f, Math.Clamp(env.FogDensity / 0.025f, 0.0f, 1.0f));
-        env.AmbientLightColor = new Color(0.18f, 0.26f, 0.42f).Lerp(new Color(0.44f, 0.67f, 0.98f), dayBlend).Lerp(flashSkyTint, flashBoost * 0.68f);
+        env.AmbientLightColor = new Color(0.18f, 0.26f, 0.42f).Lerp(new Color(0.44f, 0.67f, 0.98f), dayBlend).Lerp(flashSkyTint, flashBoost * 0.22f);
         env.AmbientLightEnergy = (sunElev > -0.05f
             ? Mathf.Lerp(0.56f, 0.92f, overcast)
-            : 0.24f) + flashBoost * 1.10f;
+            : 0.24f) + flashBoost * 0.14f;
 
         float snowCover = _weather.Kind == WeatherKind.Snow
             ? 0.78f
@@ -2821,22 +2827,123 @@ public partial class Main : Node3D
         double targetX = hasX ? x : px.Meters().ToDisplayDouble() + LookForward3D().X * 28.0;
         double targetZ = hasZ ? z : pz.Meters().ToDisplayDouble() + LookForward3D().Z * 28.0;
 
-        int subX = WatershedHistoryConstants.WorldToSubCoord(Meter.Create(targetX));
-        int subZ = WatershedHistoryConstants.WorldToSubCoord(Meter.Create(targetZ));
-        EcohydrologySubCellState cell = _world.Terrain.Ecohydrology.EnsureMaterialized(subX, subZ);
+        int centerSubX = WatershedHistoryConstants.WorldToSubCoord(Meter.Create(targetX));
+        int centerSubZ = WatershedHistoryConstants.WorldToSubCoord(Meter.Create(targetZ));
+
+        // Pick the standing tree closest to (targetX, targetZ) across the target cell and immediate neighbors
+        // (preferring tall visible trees >= 5 m within 22 m) so POST /lightning strikes right where requested!
+        EcohydrologySubCellState bestCell = null;
+        ulong bestTreeStableId = 0UL;
+        double bestTallDistSq = double.PositiveInfinity;
+        EcohydrologySubCellState bestAnyCell = null;
+        ulong bestAnyTreeStableId = 0UL;
+        double bestAnyDistSq = double.PositiveInfinity;
+
+        for (int dz = -1; dz <= 1; dz++)
+        {
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                EcohydrologySubCellState candCell = _world.Terrain.Ecohydrology.EnsureMaterialized(centerSubX + dx, centerSubZ + dz);
+                lock (candCell)
+                {
+                    EcoTree[] trees = candCell.Trees;
+                    if (trees == null || trees.Length == 0)
+                        continue;
+                    for (int ti = 0; ti < trees.Length; ti++)
+                    {
+                        double tx = trees[ti].XMeters.Meters().ToDisplayDouble();
+                        double tz = trees[ti].ZMeters.Meters().ToDisplayDouble();
+                        double ddx = tx - targetX;
+                        double ddz = tz - targetZ;
+                        double dSq = ddx * ddx + ddz * ddz;
+                        if (dSq < bestAnyDistSq)
+                        {
+                            bestAnyDistSq = dSq;
+                            bestAnyCell = candCell;
+                            bestAnyTreeStableId = trees[ti].StableId;
+                        }
+                        if (trees[ti].HeightMeters.Meters().ToDisplayDouble() >= 5.0 && dSq <= 22.0 * 22.0 && dSq < bestTallDistSq)
+                        {
+                            bestTallDistSq = dSq;
+                            bestCell = candCell;
+                            bestTreeStableId = trees[ti].StableId;
+                        }
+                    }
+                }
+            }
+        }
+
+        EcohydrologySubCellState cell = bestCell ?? bestAnyCell ?? _world.Terrain.Ecohydrology.EnsureMaterialized(centerSubX, centerSubZ);
+        ulong desiredTreeId = bestCell != null ? bestTreeStableId : bestAnyTreeStableId;
 
         WorldTimeSeconds nowTime = WorldTimeSeconds.Seconds(_world.Weather.SimTimeSeconds.Seconds());
+        long baseSeq = unchecked((long)(++_bridgeLightningCounter));
+        long timeRound = (long)Math.Round(nowTime.Seconds().ToDisplayDouble());
         ulong strikeHash = EcoDeterministicHash.Hash5(
             _world.Terrain.WorldSeed ^ 0x42524944UL,
-            subX,
-            subZ,
-            (long)(++_bridgeLightningCounter),
-            (long)Math.Round(nowTime.Seconds().ToDisplayDouble()));
+            cell.SubX,
+            cell.SubZ,
+            baseSeq,
+            timeRound);
         Fraction? peakOverride = hasPeakKa ? Fraction.Of(Math.Clamp(peakKa, 8.0, 180.0)) : null;
 
         EcoLightningStrikeEvent ev;
         lock (cell)
         {
+            // Find a deterministic strikeHash whose Eriksson h^2 cumulative draw selects the closest requested tree
+            // inside ApplyLightningStrikeToCell, preserving 100% real Model strike physics and mutations.
+            EcoTree[] trees = cell.Trees;
+            if (desiredTreeId != 0UL && trees != null && trees.Length > 1)
+            {
+                int targetIdx = -1;
+                double hSum = 0.0;
+                for (int i = 0; i < trees.Length; i++)
+                {
+                    if (trees[i].StableId == desiredTreeId)
+                        targetIdx = i;
+                    hSum += trees[i].HeightMeters.Meters().ToDisplayDouble();
+                }
+
+                if (targetIdx >= 0)
+                {
+                    Meter canopyMeanH = Meter.Create(hSum / trees.Length);
+                    double totalW = 0.0;
+                    double loW = 0.0;
+                    double hiW = 0.0;
+                    for (int i = 0; i < trees.Length; i++)
+                    {
+                        double w = EcohydrologyField.ComputeTreeAttractiveWeight(trees[i].HeightMeters, canopyMeanH).ToDisplayDouble();
+                        if (i == targetIdx)
+                            loW = totalW;
+                        totalW += w;
+                        if (i == targetIdx)
+                            hiW = totalW;
+                    }
+
+                    if (totalW > 1e-9 && hiW > loW)
+                    {
+                        double loFrac = loW / totalW;
+                        double hiFrac = hiW / totalW;
+                        for (int attempt = 0; attempt < 32768; attempt++)
+                        {
+                            ulong candHash = EcoDeterministicHash.Hash5(
+                                _world.Terrain.WorldSeed ^ 0x42524944UL,
+                                cell.SubX,
+                                cell.SubZ,
+                                baseSeq * 65536L + attempt,
+                                timeRound);
+                            double u = EcoDeterministicHash.ToUnitFraction(
+                                EcoDeterministicHash.FastMix(candHash ^ 0x11647002UL)).ToDisplayDouble();
+                            if (u > loFrac && u <= hiFrac)
+                            {
+                                strikeHash = candHash;
+                                break;
+                            }
+                        }
+                    }
+                }
+            }
+
             EcoSiteCondition site = cell.CoreSiteCondition;
             ev = EcohydrologyField.ApplyLightningStrikeToCell(
                 cell, _world.Terrain.WorldSeed, nowTime, strikeHash, in site, peakOverride);
