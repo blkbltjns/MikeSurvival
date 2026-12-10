@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -247,7 +248,6 @@ public sealed class LocalFluvialErosionField
     private readonly object _mesoTrimLock = new();
     private readonly object _erosionTrimLock = new();
     private readonly object _flowTrimLock = new();
-    private long _accessCounter;
 
     internal LocalFluvialErosionField(TerrainField terrain)
     {
@@ -294,10 +294,29 @@ public sealed class LocalFluvialErosionField
         return false;
     }
 
+    private bool HasChannelNear32m(Meter xMeters, Meter zMeters)
+    {
+        int mx = WorldToMesoTileCoord(xMeters);
+        int mz = WorldToMesoTileCoord(zMeters);
+        MesoDrainageTile m00 = GetOrBuildMesoTile(mx, mz);
+        if (m00.HasChannelNear32m(xMeters, zMeters))
+            return true;
+
+        ComputeAxisSeamBlend(mx, MesoCoreMinMeters(mx), MesoCoreSpanMeters, SeamBlendHalfWidthMeters, xMeters, out int nmx, out Fraction wx);
+        ComputeAxisSeamBlend(mz, MesoCoreMinMeters(mz), MesoCoreSpanMeters, SeamBlendHalfWidthMeters, zMeters, out int nmz, out Fraction wz);
+        if (wx > Fraction.Zero && GetOrBuildMesoTile(nmx, mz).HasChannelNear32m(xMeters, zMeters))
+            return true;
+        if (wz > Fraction.Zero && GetOrBuildMesoTile(mx, nmz).HasChannelNear32m(xMeters, zMeters))
+            return true;
+        if (wx > Fraction.Zero && wz > Fraction.Zero && GetOrBuildMesoTile(nmx, nmz).HasChannelNear32m(xMeters, zMeters))
+            return true;
+        return false;
+    }
+
     private LocalFluvialSample SampleAtCore(Meter xMeters, Meter zMeters, bool includeGeology)
     {
         LocalFluvialSample flow;
-        if (!HasChannelNearPoint(xMeters, zMeters, M32_0))
+        if (!HasChannelNear32m(xMeters, zMeters))
         {
             Meter surf = SampleStage1ErodedMeters(xMeters, zMeters);
             flow = new LocalFluvialSample(
@@ -363,7 +382,7 @@ public sealed class LocalFluvialErosionField
 
     public Meter SampleErodedElevationMeters(Meter xMeters, Meter zMeters)
     {
-        if (!HasChannelNearPoint(xMeters, zMeters, M32_0))
+        if (!HasChannelNear32m(xMeters, zMeters))
             return SampleStage1ErodedMeters(xMeters, zMeters);
 
         int mx = WorldToMesoTileCoord(xMeters);
@@ -1040,7 +1059,9 @@ public sealed class LocalFluvialErosionField
                 tile = _mesoTiles[(mx, mz)].Value;
             }
         }
-        tile.LastAccessTick = Interlocked.Increment(ref _accessCounter);
+        long nowTick = Stopwatch.GetTimestamp();
+        if (nowTick - tile.LastAccessTick >= Stopwatch.Frequency)
+            tile.LastAccessTick = nowTick;
         if (_mesoTiles.Count > MaxCachedMesoTiles)
             TrimTileCache(_mesoTiles, _mesoTrimLock, MaxCachedMesoTiles, static t => t.LastAccessTick);
         return tile;
@@ -1068,7 +1089,9 @@ public sealed class LocalFluvialErosionField
                 tile = _erosionTiles[(tx, tz)].Value;
             }
         }
-        tile.LastAccessTick = Interlocked.Increment(ref _accessCounter);
+        long nowTick = Stopwatch.GetTimestamp();
+        if (nowTick - tile.LastAccessTick >= Stopwatch.Frequency)
+            tile.LastAccessTick = nowTick;
         if (_erosionTiles.Count > MaxCachedLocalTiles)
             TrimTileCache(_erosionTiles, _erosionTrimLock, MaxCachedLocalTiles, static t => t.LastAccessTick);
         return tile;
@@ -1106,7 +1129,9 @@ public sealed class LocalFluvialErosionField
                 tile = _macroFlowTiles[(mx, mz)].Value;
             }
         }
-        tile.LastAccessTick = Interlocked.Increment(ref _accessCounter);
+        long nowTick = Stopwatch.GetTimestamp();
+        if (nowTick - tile.LastAccessTick >= Stopwatch.Frequency)
+            tile.LastAccessTick = nowTick;
         if (_macroFlowTiles.Count > MaxCachedMacroFlowTiles)
             TrimTileCache(_macroFlowTiles, _flowTrimLock, MaxCachedMacroFlowTiles, static t => t.LastAccessTick);
         return tile;
@@ -1651,6 +1676,7 @@ public sealed class LocalFluvialErosionField
         private readonly DischargeM3PerSec[] _dischargeQ;
         private readonly int[] _receiver;
         private readonly bool[] _isChannel;
+        private readonly bool[] _hasChannelWithin32m;
         private readonly bool[] _isChannelHead;
         private readonly Meter[] _valleyDelta;
         private readonly Meter[] _filled;
@@ -1679,6 +1705,35 @@ public sealed class LocalFluvialErosionField
             _chainDist = chainDist;
             _carveSig = carveSig;
             BuiltCarveRev = carveRev;
+
+            // Precompute exact 32 m (2 x 16 m cell) channel proximity mask so HasChannelNear32m is O(1).
+            var near32 = new bool[gridW * gridW];
+            for (int gz = 0; gz < gridW; gz++)
+            {
+                int row = gz * gridW;
+                for (int gx = 0; gx < gridW; gx++)
+                {
+                    if (!isChannel[row + gx]) continue;
+                    int z0 = Math.Max(0, gz - 2);
+                    int z1 = Math.Min(gridW - 1, gz + 2);
+                    int x0 = Math.Max(0, gx - 2);
+                    int x1 = Math.Min(gridW - 1, gx + 2);
+                    for (int nz = z0; nz <= z1; nz++)
+                    {
+                        int nRow = nz * gridW;
+                        for (int nx = x0; nx <= x1; nx++)
+                            near32[nRow + nx] = true;
+                    }
+                }
+            }
+            _hasChannelWithin32m = near32;
+        }
+
+        public bool HasChannelNear32m(Meter wx, Meter wz)
+        {
+            int gx = Math.Clamp(((wx - _minX) / _cellSize).FloorToInt(), 0, _gridW - 1);
+            int gz = Math.Clamp(((wz - _minZ) / _cellSize).FloorToInt(), 0, _gridW - 1);
+            return _hasChannelWithin32m[gz * _gridW + gx];
         }
 
         public bool CarveSigMatches(TerrainField terrain)

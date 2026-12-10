@@ -6674,36 +6674,79 @@ public partial class TerrainStreamer3D : Node3D
         Array.Fill(contactAo, 1.0f);
         Array.Fill(wetnessAo, 1.0f);
 
-        // Pre-sample padded height grid once per chunk (1-cell border on all 4 sides) so vertex normals
-        // use exact central differences without calling ElevationAt 5x per vertex (~4.7x fewer height evals).
-        int hSide = vSide + 2;
+        // Single-pass padded elevation + water grid so vertex heights, central-difference normals,
+        // padded surface classification (zero redundant 13x SurfaceAt gradient taps!), waterSamples,
+        // and EDT 1 m border lookups all reuse one LocalFluvialErosion lookup per grid point.
+        int surfPad = stepM == 1 ? 3 : (stepM == 2 ? 1 : 0);
+        int hwPad = stepM == 1 ? (surfPad + 2) : (stepM == 2 ? (surfPad + 1) : 1);
+        int hSide = vSide + hwPad * 2;
         var paddedHeights = new float[hSide * hSide];
+        var paddedWaters = new WaterSample[hSide * hSide];
         for (int hz = 0; hz < hSide; hz++)
         {
-            Meter zmH = Meter.Create(minZ + (hz - 1) * stepM);
+            Meter zmH = Meter.Create(minZ + (hz - hwPad) * stepM);
             int hRow = hz * hSide;
             for (int hx = 0; hx < hSide; hx++)
             {
-                Meter xmH = Meter.Create(minX + (hx - 1) * stepM);
-                paddedHeights[hRow + hx] = (float)field.ElevationAt(xmH, zmH).Meters().ToDisplayDouble();
+                Meter xmH = Meter.Create(minX + (hx - hwPad) * stepM);
+                field.SampleElevationAndWater(xmH, zmH, out Meter elevM, out WaterSample wsH);
+                paddedHeights[hRow + hx] = (float)elevM.Meters().ToDisplayDouble();
+                paddedWaters[hRow + hx] = wsH;
             }
         }
         float invTwoStepM = 1.0f / (2.0f * stepM);
 
-        // Pre-sample padded surface grid once for LOD1/LOD2 (surfPad=3 on LOD1 also covers border normal +/-1 m +/-2 m taps).
-        int surfPad = stepM == 1 ? 3 : (stepM == 2 ? 1 : 0);
+        // Pre-classify padded surface grid directly from paddedHeights & paddedWaters (zero extra ElevationAt/WaterAt).
         int surfSide = vSide + surfPad * 2;
         byte[] paddedSurfs = surfPad > 0 ? new byte[surfSide * surfSide] : null!;
         if (surfPad > 0)
         {
+            int padDelta = hwPad - surfPad;
             for (int sz = 0; sz < surfSide; sz++)
             {
+                int hz = sz + padDelta;
                 Meter zmS = Meter.Create(minZ + (sz - surfPad) * stepM);
                 int sRow = sz * surfSide;
+                int hRow = hz * hSide;
+                int hRowM1 = (hz - 1) * hSide;
+                int hRowP1 = (hz + 1) * hSide;
+                int hRowM2 = stepM == 1 ? (hz - 2) * hSide : hRowM1;
+                int hRowP2 = stepM == 1 ? (hz + 2) * hSide : hRowP1;
+
                 for (int sx = 0; sx < surfSide; sx++)
                 {
+                    int hx = sx + padDelta;
                     Meter xmS = Meter.Create(minX + (sx - surfPad) * stepM);
-                    paddedSurfs[sRow + sx] = EncodeSurface(field.SurfaceAt(xmS, zmS));
+                    int hIdx = hRow + hx;
+                    float hC = paddedHeights[hIdx];
+                    float dhdx1 = (paddedHeights[hRow + (hx + 1)] - paddedHeights[hRow + (hx - 1)]) * invTwoStepM;
+                    float dhdz1 = (paddedHeights[hRowP1 + hx] - paddedHeights[hRowM1 + hx]) * invTwoStepM;
+                    float coarseDhDx;
+                    float coarseDhDz;
+                    float fineSlopePct;
+                    float oneMeterSlopePct = MathF.Sqrt(dhdx1 * dhdx1 + dhdz1 * dhdz1) * 100.0f;
+                    if (stepM == 1)
+                    {
+                        float dhdx2 = (paddedHeights[hRow + (hx + 2)] - paddedHeights[hRow + (hx - 2)]) * 0.25f;
+                        float dhdz2 = (paddedHeights[hRowP2 + hx] - paddedHeights[hRowM2 + hx]) * 0.25f;
+                        coarseDhDx = 0.5f * (dhdx1 + dhdx2);
+                        coarseDhDz = 0.5f * (dhdz1 + dhdz2);
+                        float maxStepDx = MathF.Max(MathF.Abs(paddedHeights[hRow + (hx + 1)] - hC), MathF.Abs(hC - paddedHeights[hRow + (hx - 1)]));
+                        float maxStepDz = MathF.Max(MathF.Abs(paddedHeights[hRowP1 + hx] - hC), MathF.Abs(hC - paddedHeights[hRowM1 + hx]));
+                        float localMag = MathF.Sqrt(maxStepDx * maxStepDx + maxStepDz * maxStepDz) * 100.0f;
+                        fineSlopePct = 0.5f * (oneMeterSlopePct + localMag);
+                    }
+                    else
+                    {
+                        coarseDhDx = dhdx1;
+                        coarseDhDz = dhdz1;
+                        fineSlopePct = oneMeterSlopePct;
+                    }
+
+                    paddedSurfs[sRow + sx] = EncodeSurface(field.ClassifySurfaceAtHeightAndSlopes(
+                        xmS, zmS, Meter.Create(hC), in paddedWaters[hIdx],
+                        Fraction.Of(coarseDhDx), Fraction.Of(coarseDhDz),
+                        Fraction.Of(fineSlopePct), Fraction.Of(oneMeterSlopePct)));
                 }
             }
         }
@@ -6713,20 +6756,21 @@ public partial class TerrainStreamer3D : Node3D
             double lz = iz * stepM;
             double wz = minZ + lz;
             Meter zm = Meter.Create(wz);
-            int hRow = (iz + 1) * hSide;
-            int hRowUp = (iz + 2) * hSide;
-            int hRowDn = iz * hSide;
+            int hRow = (iz + hwPad) * hSide;
+            int hRowUp = (iz + hwPad + 1) * hSide;
+            int hRowDn = (iz + hwPad - 1) * hSide;
             for (int ix = 0; ix < vSide; ix++)
             {
                 double lx = ix * stepM;
                 double wx = minX + lx;
                 Meter xm = Meter.Create(wx);
-                int hx = ix + 1;
+                int hx = ix + hwPad;
                 float y = paddedHeights[hRow + hx];
                 float gx = (paddedHeights[hRow + hx + 1] - paddedHeights[hRow + hx - 1]) * invTwoStepM;
                 float gz = (paddedHeights[hRowUp + hx] - paddedHeights[hRowDn + hx]) * invTwoStepM;
 
                 int idx = iz * vSide + ix;
+                WaterSample ws = paddedWaters[hRow + hx];
                 Color w0;
                 Color w1;
                 if (surfPad > 0)
@@ -6761,11 +6805,14 @@ public partial class TerrainStreamer3D : Node3D
                 }
                 else
                 {
-                    byte cSurf = EncodeSurface(field.SurfaceAt(xm, zm));
+                    float slopePctLod8 = MathF.Sqrt(gx * gx + gz * gz) * 100.0f;
+                    byte cSurf = EncodeSurface(field.ClassifySurfaceAtHeightAndSlopes(
+                        xm, zm, Meter.Create(y), in ws,
+                        Fraction.Of(gx), Fraction.Of(gz),
+                        Fraction.Of(slopePctLod8), Fraction.Of(slopePctLod8)));
                     gridSurfaces[idx] = cSurf;
                     SurfaceWeightsFromByte(cSurf, out w0, out w1);
                 }
-                WaterSample ws = field.WaterAt(xm, zm);
                 waterSamples[idx] = ws;
                 float wetness = (float)ws.WetnessFrac.ToDisplayDouble();
                 if (wetness > 0.02f)
@@ -6873,10 +6920,12 @@ public partial class TerrainStreamer3D : Node3D
                 {
                     int gx = px - edtPadM;
                     WaterSample wsCell;
-                    if (gx >= 0 && gx <= chunkSizeM && gz >= 0 && gz <= chunkSizeM
-                        && (gx % stepM) == 0 && (gz % stepM) == 0)
+                    int hgx = gx / stepM + hwPad;
+                    int hgz = gz / stepM + hwPad;
+                    if ((gx % stepM) == 0 && (gz % stepM) == 0
+                        && (uint)hgx < (uint)hSide && (uint)hgz < (uint)hSide)
                     {
-                        wsCell = waterSamples[(gz / stepM) * vSide + (gx / stepM)];
+                        wsCell = paddedWaters[hgz * hSide + hgx];
                     }
                     else
                     {
@@ -8643,17 +8692,16 @@ public partial class TerrainStreamer3D : Node3D
                     if (slopePct >= 38.0f)
                         continue;
 
-                    float elevM = (float)terrain.ElevationAt(Meter.Create(wx), Meter.Create(wz)).Meters().ToDisplayDouble();
+                    float elevM = meshY;
                     if (elevM >= 154.0f)
                         continue;
 
-                    byte surf = EncodeSurface(terrain.SurfaceAt(Meter.Create(wx), Meter.Create(wz)));
+                    Meter impXm = Meter.Create(wx);
+                    Meter impZm = Meter.Create(wz);
+                    byte surf = EncodeSurface(terrain.SampleMacroSurfaceAt(impXm, impZm));
                     if (surf == SurfSnow || surf == SurfRock || surf == SurfSand || surf == SurfRoad || surf == SurfMud)
                         continue;
-                    WaterSample impWs = terrain.WaterAt(Meter.Create(wx), Meter.Create(wz));
-                    if (impWs.IsSubmerged
-                        || impWs.BedCarveMeters.Meters().ToDisplayDouble() > 0.15
-                        || impWs.WetnessFrac.ToDisplayDouble() > 0.35)
+                    if (terrain.IsFarMacroWater(impXm, impZm))
                         continue;
                     if (surf == SurfGravel && slopePct >= 20.0f)
                         continue;
@@ -8938,7 +8986,7 @@ public partial class TerrainStreamer3D : Node3D
             for (int hx = 0; hx < hSide; hx++)
             {
                 double wx = originX - outerHalfM + (hx - 1) * stepM;
-                paddedHeights[row + hx] = (float)field.ElevationAt(Meter.Create(wx), zm).Meters().ToDisplayDouble();
+                paddedHeights[row + hx] = (float)field.SampleMacroElevationMeters(Meter.Create(wx), zm).Meters().ToDisplayDouble();
             }
         });
 
@@ -8985,14 +9033,15 @@ public partial class TerrainStreamer3D : Node3D
                 ringUvs[idx] = new Vector2((float)(wx / 8.0), (float)(wz / 8.0));
                 ringUvs2[idx] = new Vector2(1.0f, 0.0f);
 
-                SampleBlendedSurfaceWeights(field, wx, wz, stepM, out Color w0, out Color w1);
+                Meter farXm = Meter.Create(wx);
+                Meter farZm = Meter.Create(wz);
+                SurfaceWeights(field.SampleMacroSurfaceAt(farXm, farZm), out Color w0, out Color w1);
                 ringColors[idx] = w0;
                 ringCustom0[idx4 + 0] = w1.R;
                 ringCustom0[idx4 + 1] = w1.G;
                 ringCustom0[idx4 + 2] = w1.B;
                 ringCustom0[idx4 + 3] = w1.A;
-                WaterSample ws = field.WaterAt(Meter.Create(wx), Meter.Create(wz));
-                ringCustom1[idx4 + 0] = IsOpenLiquidWater(ws) ? 0.0f : 6.0f;
+                ringCustom1[idx4 + 0] = field.IsFarMacroWater(farXm, farZm) ? 0.0f : 6.0f;
                 ringCustom1[idx4 + 3] = 1.0f;
             }
         });

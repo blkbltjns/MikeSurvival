@@ -407,6 +407,99 @@ public sealed class TerrainField
     public Meter RawElevationAt(Meter XMeters, Meter ZMeters)
         => Meter.Meters(SampleRawHeight(XMeters.Meters(), ZMeters.Meters()));
 
+    /// <summary>
+    /// Fast macro-carved elevation (RawElevationAt + MacroWatershed carve offset) without invoking
+    /// fine 2 m <see cref="LocalFluvialErosion"/> or 24 m <see cref="Hydrology"/> tiles; intended for
+    /// distant far-horizon meshes (0.3–3.8 km) and far impostor placement.
+    /// </summary>
+    public Meter SampleMacroElevationMeters(Meter xMeters, Meter zMeters)
+        => SampleMacroCarvedRawElevationMeters(xMeters, zMeters);
+
+    /// <summary>
+    /// Fast macro-horizon surface classification using raw elevation + macro carve offset and raw
+    /// gradients (zero <see cref="LocalFluvialErosion"/> or <see cref="Hydrology"/> tile builds).
+    /// </summary>
+    public string SampleMacroSurfaceAt(Meter xMeters, Meter zMeters)
+    {
+        Fraction x = xMeters.Meters();
+        Fraction z = zMeters.Meters();
+        Meter elevM = SampleMacroCarvedRawElevationMeters(xMeters, zMeters);
+        Fraction h = elevM.Meters();
+        (Fraction wx, Fraction wz) = DomainWarp(x, z);
+        Fraction distFromChannel = SampleChannelDistance(wx, wz);
+        (Fraction dhdx, Fraction dhdz) = SampleRawGradient(x, z, GradientCoarseStepMeters);
+        Fraction slope = (dhdx * dhdx + dhdz * dhdz).Sqrt();
+        Fraction slopePct = slope * F100;
+        Fraction northFacing = slope > F0_02 ? dhdz / slope : Fraction.Zero;
+        WaterSample dry = WaterSample.Dry(elevM);
+        return ClassifySurface(xMeters, zMeters, x, z, h, slopePct, slopePct, slopePct, northFacing, distFromChannel, in dry, allowRoad: false);
+    }
+
+    /// <summary>
+    /// Fast far-horizon open-water check using <see cref="MacroWatershed"/> lake depth and water table
+    /// elevation without triggering <see cref="LocalFluvialErosion"/> or <see cref="Hydrology"/> tiles.
+    /// </summary>
+    public bool IsFarMacroWater(Meter xMeters, Meter zMeters)
+    {
+        int subX = WatershedHistoryConstants.WorldToSubCoord(xMeters);
+        int subZ = WatershedHistoryConstants.WorldToSubCoord(zMeters);
+        if (MacroWatershed.IsSubCellCarved(subX, subZ)
+            && MacroWatershed.GetSubCellLakeDepthMeters(subX, subZ) > Meter.Create(0.05))
+            return true;
+        return SampleMacroCarvedRawElevationMeters(xMeters, zMeters) <= WaterLevelMeters;
+    }
+
+    /// <summary>
+    /// Single-pass effective elevation and water sample (including dynamic bed edits and active
+    /// <see cref="DynamicWater"/> overrides) for batch chunk mesh generation.
+    /// </summary>
+    public void SampleElevationAndWater(
+        Meter xMeters,
+        Meter zMeters,
+        out Meter elevationMeters,
+        out WaterSample water)
+    {
+        SampleEffectiveSiteState(xMeters, zMeters, xMeters.Meters(), zMeters.Meters(), out Fraction h, out water);
+        elevationMeters = Meter.Meters(h);
+    }
+
+    /// <summary>
+    /// Classifies ground surface from pre-sampled height, water sample, and precomputed height-grid slopes
+    /// (zero redundant <see cref="LocalFluvialErosion"/> gradient evaluations per chunk vertex).
+    /// </summary>
+    public string ClassifySurfaceAtHeightAndSlopes(
+        Meter xMeters,
+        Meter zMeters,
+        Meter heightMeters,
+        in WaterSample water,
+        Fraction coarseDhDx,
+        Fraction coarseDhDz,
+        Fraction fineSlopePct,
+        Fraction oneMeterSlopePct)
+    {
+        Fraction x = xMeters.Meters();
+        Fraction z = zMeters.Meters();
+        Fraction h = heightMeters.Meters();
+        Fraction slope = (coarseDhDx * coarseDhDx + coarseDhDz * coarseDhDz).Sqrt();
+        Fraction slopePct = slope * F100;
+
+        if (water.IsSubmerged || water.WetnessFrac > F0_32)
+        {
+            if (h >= F32 || water.Kind is WaterKind.Creek or WaterKind.Rill or WaterKind.River)
+                return "gravel";
+            if (slopePct >= F9)
+                return "gravel";
+            if (!water.IsSubmerged && water.WetnessFrac < F0_82 && slopePct < F14)
+                return "sand";
+            return "mud";
+        }
+
+        (Fraction wx, Fraction wz) = DomainWarp(x, z);
+        Fraction distFromChannel = SampleChannelDistance(wx, wz);
+        Fraction northFacing = slope > F0_02 ? coarseDhDz / slope : Fraction.Zero;
+        return ClassifySurface(xMeters, zMeters, x, z, h, slopePct, fineSlopePct, oneMeterSlopePct, northFacing, distFromChannel, in water);
+    }
+
     /// <summary>Hydrologic water sample (tarn, lake, rill, creek, river, depth, velocity, wetness) at (X, Z).</summary>
     public WaterSample WaterAt(Meter XMeters, Meter ZMeters)
     {
@@ -2004,7 +2097,7 @@ public sealed class TerrainField
         Fraction x = XMeters.Meters();
         Fraction z = ZMeters.Meters();
         SampleEffectiveSiteState(XMeters, ZMeters, x, z, out Fraction h, out WaterSample water);
-        return ClassifyAtSampled(XMeters, ZMeters, x, z, h, in water, out _);
+        return ClassifyAtSampled(XMeters, ZMeters, x, z, h, in water, needOneMeterSlope: false, out _);
     }
 
     /// <summary>Single-pass site evaluation returning carved elevation, water sample,
@@ -2022,7 +2115,7 @@ public sealed class TerrainField
         Fraction z = ZMeters.Meters();
         SampleEffectiveSiteState(XMeters, ZMeters, x, z, out Fraction h, out Water);
         ElevationMeters = Meter.Meters(h);
-        Surface = ClassifyAtSampled(XMeters, ZMeters, x, z, h, in Water, out Fraction oneMeterSlopePct);
+        Surface = ClassifyAtSampled(XMeters, ZMeters, x, z, h, in Water, needOneMeterSlope: true, out Fraction oneMeterSlopePct);
         if (oneMeterSlopePct < Fraction.Zero)
         {
             (Fraction dhdx, Fraction dhdz) = SampleGradient(x, z, GradeSampleStepMeters);
@@ -2056,6 +2149,7 @@ public sealed class TerrainField
         Fraction z,
         Fraction h,
         in WaterSample water,
+        bool needOneMeterSlope,
         out Fraction oneMeterSlopePct)
     {
         oneMeterSlopePct = Fraction.Of(-1.0);
@@ -2076,13 +2170,28 @@ public sealed class TerrainField
         (Fraction dhdx, Fraction dhdz) = SampleGradient(x, z, GradientCoarseStepMeters);
         Fraction slope = (dhdx * dhdx + dhdz * dhdz).Sqrt();
         Fraction slopePct = slope * F100;
-        (Fraction localDhDx, Fraction localDhDz) = SampleGradient(x, z, GradientFineStepMeters);
-        Fraction localSlopePct = (localDhDx * localDhDx + localDhDz * localDhDz).Sqrt() * F100;
-        (Fraction step1DhDx, Fraction step1DhDz) = SampleGradient(x, z, GradeSampleStepMeters);
-        oneMeterSlopePct = (step1DhDx * step1DhDx + step1DhDz * step1DhDz).Sqrt() * F100;
-        // -Z is North: positive dh/dz means slope faces North (shaded, colder).
         Fraction northFacing = slope > F0_02 ? dhdz / slope : Fraction.Zero;
-        return ClassifySurface(xMeters, zMeters, x, z, h, slopePct, localSlopePct, oneMeterSlopePct, northFacing, distFromChannel, in water);
+
+        Fraction trailWave = (Fbm2(x * F0_0035 + F2_4, z * F0_0035 - F6_1, _seedTrail) - F0_5).Abs();
+        bool onTrailCandidate = trailWave < F0_0024
+            && h > _waterLevelM + TrailMinAboveWaterMeters
+            && h < TrailMaxElevMeters
+            && slopePct < TrailMaxSlopePct;
+        bool needFineSlope = onTrailCandidate || h >= F70 || slopePct >= F25;
+
+        Fraction localSlopePct = slopePct;
+        if (needFineSlope)
+        {
+            (Fraction localDhDx, Fraction localDhDz) = SampleGradient(x, z, GradientFineStepMeters);
+            localSlopePct = (localDhDx * localDhDx + localDhDz * localDhDz).Sqrt() * F100;
+        }
+        if (needOneMeterSlope || onTrailCandidate)
+        {
+            (Fraction step1DhDx, Fraction step1DhDz) = SampleGradient(x, z, GradeSampleStepMeters);
+            oneMeterSlopePct = (step1DhDx * step1DhDx + step1DhDz * step1DhDz).Sqrt() * F100;
+        }
+        Fraction effective1mSlopePct = oneMeterSlopePct >= Fraction.Zero ? oneMeterSlopePct : slopePct;
+        return ClassifySurface(xMeters, zMeters, x, z, h, slopePct, localSlopePct, effective1mSlopePct, northFacing, distFromChannel, in water);
     }
 
     /// <summary>Signed ground grade facing a horizontal travel vector (DirX, DirZ):
@@ -2339,18 +2448,22 @@ public sealed class TerrainField
         Fraction oneMeterSlopePct,
         Fraction northFacing,
         Fraction distFromChannel,
-        in WaterSample water)
+        in WaterSample water,
+        bool allowRoad = true)
     {
         // Winding valley-contour backcountry trail (narrow packed granite-grit footpath, never cutting across steep banks or stream beds).
-        Fraction trailWave = (Fbm2(x * F0_0035 + F2_4, z * F0_0035 - F6_1, _seedTrail) - F0_5).Abs();
-        if (trailWave < F0_0024
-            && h > _waterLevelM + TrailMinAboveWaterMeters
-            && h < TrailMaxElevMeters
-            && slopePct < TrailMaxSlopePct
-            && localSlopePct < TrailMaxLocalSlopePct
-            && oneMeterSlopePct < TrailMaxLocalSlopePct
-            && IsClearOfFluvialChannelWithSample(xMeters, zMeters, in water, Fraction.Zero))
-            return "road";
+        if (allowRoad)
+        {
+            Fraction trailWave = (Fbm2(x * F0_0035 + F2_4, z * F0_0035 - F6_1, _seedTrail) - F0_5).Abs();
+            if (trailWave < F0_0024
+                && h > _waterLevelM + TrailMinAboveWaterMeters
+                && h < TrailMaxElevMeters
+                && slopePct < TrailMaxSlopePct
+                && localSlopePct < TrailMaxLocalSlopePct
+                && oneMeterSlopePct < TrailMaxLocalSlopePct
+                && IsClearOfFluvialChannelWithSample(xMeters, zMeters, in water, Fraction.Zero))
+                return "road";
+        }
 
         // Aspect-aware alpine snowline: shaded north-facing slopes hold snow lower than sunny south faces,
         // restricted to high alpine bowls and concave gullies so steep granite spires remain exposed rock.
