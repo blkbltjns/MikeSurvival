@@ -1,0 +1,346 @@
+shader_type spatial;
+render_mode blend_mix, depth_draw_never, cull_disabled, unshaded, fog_disabled;
+
+uniform vec3 u_box_size = vec3(18.0, 11.0, 18.0);
+uniform vec3 u_box_center = vec3(0.0);
+uniform vec2 u_aloft_range = vec2(0.0, 0.0);
+uniform vec2 u_near_fade_range = vec2(0.65, 1.55);
+uniform vec2 u_min_width_px = vec2(3.4, 2.7);
+uniform float u_min_coverage_alpha = 0.62;
+uniform float u_max_stretch = 6.0;
+uniform vec3 u_cam_world = vec3(0.0);
+uniform vec2 u_origin_xz = vec2(0.0);
+uniform float u_time = 0.0;
+// CPU-wrapped: local & synoptic wind offsets repeat after 128 * box size (slip k/32 * aloft m/4 = integer/128),
+// fall offsets repeat after 32 * box size, u_time repeats after 2*pi*100 s, flutter phases are mod 2*pi.
+uniform float u_flutter_phase_rad = 0.0;
+uniform float u_flutter_phase2_rad = 0.0;
+
+uniform vec2 u_wind_offset_xz = vec2(0.0);
+uniform vec2 u_synoptic_wind_offset_xz = vec2(0.0);
+uniform vec2 u_wind_vel_xz = vec2(0.0);
+uniform vec2 u_synoptic_wind_vel_xz = vec2(0.0);
+
+uniform float u_snow_fall_offset_y = 0.0;
+uniform float u_rain_fall_offset_y = 0.0;
+uniform float u_snow_fall_speed = 1.0;
+uniform float u_rain_fall_speed = 7.0;
+uniform float u_snow_frac = 1.0;
+
+uniform float u_flake_diameter_m = 0.004;
+uniform float u_flutter_speed_mps = 0.25;
+uniform float u_flutter_freq_hz = 1.0;
+uniform float u_turb_rms_mps = 0.4;
+
+uniform vec3 u_sun_dir = vec3(0.45, 0.72, 0.52);
+uniform vec3 u_sun_color = vec3(1.0);
+uniform vec3 u_sky_horizon = vec3(0.55, 0.65, 0.78);
+uniform vec3 u_sky_zenith = vec3(0.24, 0.42, 0.68);
+uniform float u_fog_density = 0.001;
+uniform float u_hg_g = 0.70;
+uniform float u_density_alpha = 1.0;
+
+uniform sampler2D u_surface_height_tex : filter_linear, repeat_disable;
+uniform sampler2D u_wind_field_tex : filter_linear, repeat_disable;
+uniform vec2 u_surface_origin_xz = vec2(0.0);
+uniform float u_surface_span_m = 64.0;
+
+uniform sampler2D depth_tex : hint_depth_texture, repeat_disable, filter_nearest;
+
+varying vec2 v_uv;
+varying vec3 v_world_pos;
+varying float v_view_z;
+varying float v_alpha;
+varying float v_is_snow;
+varying float v_phase;
+varying float v_size_q;
+varying float v_streak_t;
+
+float sample_scene_dist(vec2 suv, mat4 inv_proj) {
+    float raw_d = texture(depth_tex, suv).r;
+    #if CURRENT_RENDERER == RENDERER_COMPATIBILITY
+    float ndc_z = raw_d * 2.0 - 1.0;
+    #else
+    float ndc_z = raw_d;
+    #endif
+    vec4 scene_ndc = vec4(suv * 2.0 - 1.0, ndc_z, 1.0);
+    vec4 scene_view = inv_proj * scene_ndc;
+    float w_safe = abs(scene_view.w) > 1e-6 ? scene_view.w : 1e-6;
+    return -(scene_view.z / w_safe);
+}
+
+// Divergence-free 3D trigonometric curl-turbulence field evaluated in continuous world space.
+vec3 curl_turbulence(vec3 world_p, float t) {
+    const float k1 = 0.24;
+    const float k2 = 0.58;
+    vec3 p1 = world_p * k1 + vec3(t * 0.45, -t * 0.22, t * 0.37);
+    vec3 p2 = world_p * k2 + vec3(-t * 0.85, t * 0.41, t * 0.63) + vec3(1.7, 3.1, 2.3);
+
+    // Vector potential A = (sin(y)cos(z), sin(z)cos(x), sin(x)cos(y)) -> curl(A) is strictly div-free.
+    vec3 c1 = vec3(
+        -sin(p1.x) * sin(p1.y) - cos(p1.z) * cos(p1.x),
+        -sin(p1.y) * sin(p1.z) - cos(p1.x) * cos(p1.y),
+        -sin(p1.z) * sin(p1.x) - cos(p1.y) * cos(p1.z)
+    );
+    vec3 c2 = vec3(
+        -sin(p2.x) * sin(p2.y) - cos(p2.z) * cos(p2.x),
+        -sin(p2.y) * sin(p2.z) - cos(p2.x) * cos(p2.y),
+        -sin(p2.z) * sin(p2.x) - cos(p2.y) * cos(p2.z)
+    );
+    return (c1 + 0.5 * c2) * 0.42;
+}
+
+void vertex() {
+    v_uv = UV;
+
+    vec3 seed = MODEL_MATRIX[3].xyz;
+    float size_q = INSTANCE_CUSTOM.x;
+    float phase_rad = INSTANCE_CUSTOM.y;
+    float phase_split_rand = INSTANCE_CUSTOM.z;
+    float depth_band_alpha = INSTANCE_CUSTOM.w;
+
+    bool is_snow = phase_split_rand < u_snow_frac;
+    v_is_snow = is_snow ? 1.0 : 0.0;
+    v_phase = phase_rad;
+    v_size_q = size_q;
+
+    // Gunn-Marshall aggregate size & size-coupled fall speed scaling (fall multiplier quantized to k/32, [D]).
+    float size_mult = mix(0.62, 1.55, size_q * size_q);
+    float fall_mult = floor(mix(24.0, 41.0, size_q) + 0.5) / 32.0;
+
+    // Continuous world-space advection + Kajikawa (1982) spiral crystal flutter.
+    // Wind slip quantized to k/32 ([D]: snow 27/32..37/32, rain 21/32); aloft wind blend quantized to m/4
+    // from vertical seed.y (0 in lower half / 100% local wind in Near tier) for exact zero-pop 128 * box wraps.
+    float wind_slip = is_snow ? (floor(mix(27.0, 37.999, 1.0 - size_q)) / 32.0) : (21.0 / 32.0);
+    float aloft_t = smoothstep(0.45, 1.0, seed.y);
+    float aloft_w = floor(mix(u_aloft_range.x, u_aloft_range.y, aloft_t) * 4.0 + 0.5) / 4.0;
+    vec2 blended_wind_off = u_wind_offset_xz * (1.0 - aloft_w) + u_synoptic_wind_offset_xz * aloft_w;
+    vec2 adv_xz = seed.xz * u_box_size.xz + blended_wind_off * wind_slip - u_origin_xz;
+    float fall_off = is_snow ? u_snow_fall_offset_y : u_rain_fall_offset_y;
+    float adv_y = seed.y * u_box_size.y - fall_off * fall_mult;
+
+    float omega = 6.2831853 * max(u_flutter_freq_hz, 0.25);
+    float phi = phase_rad + u_flutter_phase_rad;
+    float phi2 = phase_rad * 2.37 + u_flutter_phase2_rad;
+    float flutter_amp = is_snow ? clamp((u_flutter_speed_mps / omega) * mix(1.25, 0.70, size_q), 0.0, 0.42) : 0.0;
+    vec3 flutter_disp = is_snow ? vec3(
+        cos(phi) * flutter_amp,
+        sin(phi2) * (flutter_amp * 0.24),
+        sin(phi) * flutter_amp
+    ) : vec3(0.0);
+    vec3 flutter_vel_w = is_snow ? vec3(
+        -sin(phi) * u_flutter_speed_mps,
+        cos(phi2) * (u_flutter_speed_mps * 0.34),
+        cos(phi) * u_flutter_speed_mps
+    ) : vec3(0.0);
+
+    // Wrap in world space around forward-shifted u_box_center (zero swimming on camera turn).
+    vec3 adv = vec3(adv_xz.x, adv_y, adv_xz.y) + flutter_disp;
+    vec3 box_min = u_box_center - 0.5 * u_box_size;
+    vec3 rel = mod(adv - box_min, u_box_size) - 0.5 * u_box_size;
+    vec3 world_center = u_box_center + rel;
+
+    // Coherent divergence-free 3D curl-turbulence eddies in world coordinates.
+    vec3 true_world = world_center + vec3(u_origin_xz.x, 0.0, u_origin_xz.y);
+    vec3 curl_dir = curl_turbulence(true_world, u_time);
+    float turb_scale = is_snow ? 1.0 : 0.22;
+    vec3 turb_vel_w = curl_dir * u_turb_rms_mps * turb_scale;
+    world_center += curl_dir * clamp(u_turb_rms_mps * 0.35, 0.0, 0.90) * turb_scale;
+
+    // Fade smoothly at box outer boundaries and near the camera lens.
+    vec3 norm_margin = 0.5 - abs(rel) / u_box_size;
+    float edge_margin = min(norm_margin.x, min(norm_margin.y, norm_margin.z));
+    float box_fade = smoothstep(0.0, 0.14, edge_margin);
+    float cam_dist = length(world_center - u_cam_world);
+    float near_fade = smoothstep(u_near_fade_range.x, u_near_fade_range.y, cam_dist);
+
+    // Reject particles beneath the snowpack / terrain surface or inside solid tree trunks & boulders.
+    // Also read the 128x128 spatial obstacle wind-disruption field (streamline deflection + lee wakes + eddies).
+    float surface_mask = 1.0;
+    float h_ground = 12.0;
+    float aloft_h = 0.65;
+    vec4 wind_field = vec4(u_wind_vel_xz, 0.0, 0.0);
+    vec2 surf_uv = (world_center.xz - u_surface_origin_xz) / max(u_surface_span_m, 1.0);
+    if (surf_uv.x >= 0.01 && surf_uv.x <= 0.99 && surf_uv.y >= 0.01 && surf_uv.y <= 0.99) {
+        vec4 surf_rgba = textureLod(u_surface_height_tex, surf_uv, 0.0);
+        float surface_y = surf_rgba.r;
+        float solid_mask = surf_rgba.a;
+        wind_field = textureLod(u_wind_field_tex, surf_uv, 0.0);
+        if (surface_y > -500.0) {
+            if (world_center.y < surface_y + 0.04) {
+                surface_mask = 0.0;
+            }
+            // Un-premultiply B = solidH * mask so linear filtering preserves full trunk/boulder height right to the bark edge.
+            float solid_top_y = surface_y + surf_rgba.b / max(solid_mask, 0.01);
+            if (solid_mask > 0.35 && world_center.y < solid_top_y) {
+                surface_mask = 0.0;
+            }
+            h_ground = max(0.0, world_center.y - surface_y);
+            aloft_h = smoothstep(0.0, 8.0, h_ground);
+        }
+    }
+
+    // Overhead Beer-Lambert branch/needle & rock-overhang interception (u_wind_field_tex.a) below canopy height.
+    // Deterministic seed.xz hash yields flicker-free density reduction under live conifers while clearings & treetops stay full.
+    float canopy_intercept = wind_field.a;
+    float wind_penetration = 1.0 - 0.35 * clamp(length(wind_field.rg) / 14.0, 0.0, 1.0);
+    float eff_intercept = canopy_intercept * wind_penetration * (1.0 - smoothstep(6.0, 12.0, h_ground));
+    float intercept_rand = fract(sin(dot(seed.xz, vec2(127.1, 311.7))) * 43758.5453);
+    if (intercept_rand < eff_intercept) {
+        surface_mask = 0.0;
+    }
+
+    // Coherent streamline deflection around trunks/boulders and lee-eddy swirling below canopy top.
+    float canopy_t = 1.0 - smoothstep(8.0, 16.0, h_ground);
+    float wake_turb = wind_field.b * canopy_t;
+    world_center.xz += clamp((wind_field.rg - u_wind_vel_xz) * 0.14, vec2(-0.85), vec2(0.85)) * canopy_t;
+    world_center += curl_dir * clamp(u_turb_rms_mps * 0.35, 0.0, 0.90) * turb_scale * (wake_turb * 1.4);
+
+    // 3D velocity-aligned motion stretching following Cionco (1978) vertical canopy wind profile:
+    // below 7 m inside timber, 100% real spatially disrupted local/wake wind; above 7..16 m treetops, blends to synoptic wind.
+    float base_fall = is_snow ? u_snow_fall_speed : u_rain_fall_speed;
+    float h_above_canopy = smoothstep(7.0, 16.0, h_ground);
+    vec2 local_spatial_wind_xz = mix(u_wind_vel_xz, wind_field.rg, 1.0 - smoothstep(6.0, 12.0, h_ground));
+    vec2 eff_wind_vel_xz = mix(local_spatial_wind_xz, u_synoptic_wind_vel_xz, h_above_canopy);
+    float eddy_boost = 1.0 + wake_turb * 2.2;
+    vec3 vel_w = vec3(eff_wind_vel_xz.x * wind_slip, -base_fall * fall_mult, eff_wind_vel_xz.y * wind_slip)
+        + flutter_vel_w + turb_vel_w * mix(0.85, 1.25, aloft_h) * eddy_boost;
+    vec3 vel_v = (VIEW_MATRIX * vec4(vel_w, 0.0)).xyz;
+    vec2 vel_2d = vel_v.xy;
+    float speed_2d = length(vel_2d);
+    vec2 dir_2d = speed_2d > 0.025 ? (vel_2d / speed_2d) : vec2(0.0, 1.0);
+
+    vec3 cam_right = normalize(INV_VIEW_MATRIX[0].xyz);
+    vec3 cam_up = normalize(INV_VIEW_MATRIX[1].xyz);
+    vec3 axis_y = normalize(cam_right * dir_2d.x + cam_up * dir_2d.y);
+    vec3 axis_x = normalize(cam_right * dir_2d.y - cam_up * dir_2d.x);
+
+    // Calm ~0 mph snow keeps stretch = 1.0 (pure fluttering flakes); strong blizzard wind stretches up to per-tier u_max_stretch.
+    float stretch = is_snow
+        ? clamp(1.0 + max(speed_2d - 1.8, 0.0) * 0.26, 1.0, u_max_stretch)
+        : clamp(3.2 + speed_2d * 0.55, 3.2, 14.0);
+    float energy_conserve = is_snow ? max(0.82, 1.0 / sqrt(stretch)) : (1.0 / sqrt(stretch));
+
+    // Meters covered by one screen pixel at this distance (uses the real projection and viewport height).
+    float m_per_px = cam_dist * 2.0 / (max(abs(PROJECTION_MATRIX[1][1]), 0.2) * max(VIEWPORT_SIZE.y, 1.0));
+
+    // Delicate physical crystal diameter ([D]); stretched blizzard crystals tighten slightly while keeping a crisp core.
+    float streak_t = is_snow ? clamp((stretch - 1.0) / 3.0, 0.0, 1.0) : 1.0;
+    v_streak_t = streak_t;
+    float phys_width_m = is_snow
+        ? clamp(max(u_flake_diameter_m * size_mult * 1.75, 0.008 * size_mult) + cam_dist * 0.00028, 0.0065, 0.036)
+            * mix(1.0, 0.72, streak_t)
+        : clamp(0.0055 * size_mult + cam_dist * 0.0003, 0.005, 0.018);
+
+    // Per-tier screen-space quad floor ([D] Near 3.4/2.7, Mid 3.0/2.4, Far 2.5/2.1 px) for delicate, readable crystals out to ~95 m.
+    float min_width_px = is_snow ? mix(u_min_width_px.x, u_min_width_px.y, streak_t) : 2.2;
+    float width_m = max(phys_width_m, min_width_px * m_per_px);
+    // Cap close-camera height so foreground streaks never bloat into flat lens-hugging smudges.
+    float max_near_h = is_snow ? mix(0.085, 0.34, streak_t) : 0.42;
+    float height_m = min(width_m * stretch, max_near_h + cam_dist * 0.032);
+
+    // Gentle coverage-conserving alpha with per-tier snow floor ([D] Near 0.62, Mid 0.50, Far 0.26).
+    float coverage = pow(clamp(phys_width_m / width_m, 0.0, 1.0), 0.35);
+    float coverage_alpha = is_snow ? max(u_min_coverage_alpha, min(1.0, coverage * 1.45)) : coverage;
+
+    float alpha_out = depth_band_alpha * u_density_alpha * box_fade * near_fade * surface_mask * energy_conserve * coverage_alpha;
+    v_alpha = alpha_out;
+
+    if (alpha_out <= 0.002) {
+        v_world_pos = world_center;
+        v_view_z = 0.0;
+        POSITION = vec4(2.0, 2.0, 2.0, 1.0);
+    } else {
+        vec2 centered = UV - vec2(0.5);
+        vec3 world_pos = world_center + axis_x * (centered.x * width_m) + axis_y * (centered.y * height_m);
+        vec4 view_pos = VIEW_MATRIX * vec4(world_pos, 1.0);
+
+        v_world_pos = world_pos;
+        v_view_z = -view_pos.z;
+        POSITION = PROJECTION_MATRIX * view_pos;
+    }
+}
+
+void fragment() {
+    if (v_alpha <= 0.002) {
+        discard;
+    }
+
+    vec2 p = (v_uv - vec2(0.5)) * 2.0;
+    float shape_alpha = 0.0;
+    float sparkle = 1.0;
+
+    if (v_is_snow > 0.5) {
+        if (abs(p.x) > 1.0 || abs(p.y) > 1.0) {
+            discard;
+        }
+        // Calm 6-lobed dendritic crystal silhouette (v_streak_t == 0).
+        float calm_alpha = 0.0;
+        if (v_streak_t < 0.99) {
+            float rot_rate = floor((0.8 + 0.6 * (1.0 - v_size_q)) * 100.0 + 0.5) / 100.0;
+            float rot = v_phase + u_time * rot_rate;
+            float cr = cos(rot);
+            float sr = sin(rot);
+            vec2 pr = vec2(p.x * cr - p.y * sr, p.x * sr + p.y * cr);
+            float r = length(pr);
+            if (r < 1.0) {
+                float theta = atan(pr.y, pr.x);
+                float hex_arms = 0.5 + 0.5 * cos(theta * 6.0);
+                float sub_lobes = 0.5 + 0.5 * cos(theta * 12.0 + 1.05);
+                float radial_env = smoothstep(1.0, 0.30, r);
+                float arm_weight = mix(0.24, 0.14, v_size_q);
+                float core_puff = exp(-r * r * 1.1);
+                float crystal_profile = core_puff * (0.76 + arm_weight * hex_arms * smoothstep(0.14, 0.72, r) + 0.08 * sub_lobes * smoothstep(0.32, 0.88, r));
+                calm_alpha = clamp(crystal_profile * radial_env * 1.55, 0.0, 1.0);
+            }
+        }
+        // Crisp tapered directional wind-streak along the velocity axis (v_streak_t -> 1), keeping a tight bright core.
+        float streak_alpha = 0.0;
+        if (v_streak_t > 0.01) {
+            float nx = p.x / 0.78;
+            float streak_cross = exp(-nx * nx * 1.9);
+            float streak_len = smoothstep(1.0, 0.16, abs(p.y));
+            streak_alpha = clamp(streak_cross * streak_len * 1.55, 0.0, 1.0);
+        }
+        shape_alpha = mix(calm_alpha, streak_alpha, v_streak_t);
+        sparkle = 0.90 + 0.24 * pow(max(0.0, sin(v_phase * 7.1 + u_time * 3.4)), 6.0);
+    } else {
+        // Sleek tapered specular raindrop streak.
+        float rx = abs(p.x);
+        float ry = p.y;
+        if (rx > 1.0 || abs(ry) > 1.0) {
+            discard;
+        }
+        float taper = mix(0.60, 1.0, clamp(0.5 - ry * 0.42, 0.0, 1.0));
+        float cross_prof = exp(-pow(rx / (0.45 * taper), 2.0) * 3.2);
+        float end_fade = smoothstep(1.0, 0.16, abs(ry));
+        shape_alpha = clamp(cross_prof * end_fade, 0.0, 1.0);
+    }
+
+    if (shape_alpha <= 0.004) {
+        discard;
+    }
+
+    // Kokhanovsky (2004) / Wiscombe & Warren (1980) Henyey-Greenstein Mie forward scattering.
+    vec3 view_dir = normalize(v_world_pos - CAMERA_POSITION_WORLD);
+    float cos_theta = dot(view_dir, normalize(u_sun_dir));
+    float g = clamp(u_hg_g, 0.0, 0.95);
+    float denom = max(1.0 + g * g - 2.0 * g * cos_theta, 0.05);
+    float hg = (1.0 - g * g) / (12.5663706 * pow(denom, 1.5));
+
+    vec3 sky_amb = u_sky_horizon * 0.62 + u_sky_zenith * 0.28;
+    vec3 sun_scatter = u_sun_color * (0.28 + 0.72 * min(hg * 1.45, 2.4));
+    vec3 lit_col = v_is_snow > 0.5
+        ? (sky_amb + sun_scatter) * vec3(0.96, 0.98, 1.0) * sparkle * 1.28
+        : (sky_amb * 0.82 + sun_scatter * 1.18) * vec3(0.84, 0.91, 0.98);
+
+    // Attenuate alpha by fog transmittance without blending ALBEDO so particles vanish cleanly under high FogAerialPerspective.
+    float cam_dist = length(v_world_pos - CAMERA_POSITION_WORLD);
+    float fog_t = exp(-cam_dist * u_fog_density);
+    ALBEDO = lit_col;
+
+    float scene_dist = sample_scene_dist(SCREEN_UV, INV_PROJECTION_MATRIX);
+    float depth_fade = smoothstep(0.0, 0.24, scene_dist - v_view_z);
+
+    ALPHA = clamp(v_alpha * shape_alpha * depth_fade * fog_t, 0.0, 0.94);
+}

@@ -72,4 +72,6 @@ public sealed record SimContext
     public bool Sleeping { get; init; } = false;
     public HourOfDay? HourOfDay { get; init; } = null;
     public EnvironmentState Environment { get; init; } = EnvironmentState.TemperateDefault;
+    public TerrainMultiplier? OverrideTerrainMultiplier { get; init; } = null;
+    public SpeedMps? OverrideMaxSpeedMps { get; init; } = null;
 }

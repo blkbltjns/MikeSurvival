@@ -212,8 +212,6 @@ public sealed class BodyState
     internal WorldMinutes CouplingTimerMinOf(GroupKind Group)
         => GroupFor(Group).CouplingTimerMin;
 
-    internal bool IsCouplingDrainedOf(GroupKind Group) => GroupFor(Group).IsCouplingDrained;
-
     /// <summary>How much this group's usable reserve is cut by the others
     /// being drained: largest active penalty first, half again for each further
     /// drained group (enum-order independent), capped at 60%.</summary>
@@ -346,21 +344,39 @@ public sealed class BodyState
             LimitWatts, Group, ActClassUsed);
 
     internal static SpeedMps PaceForWholeBodyWatts(MassKg BodyMassKg, LoadKg LoadKg,
-        GradePct GradePct, EimdPct EimdPct, TerrainMultiplier TerrainFrac, PowerW WholeBodyLimitWatts)
+        GradePct GradePct, EimdPct EimdPct, TerrainMultiplier TerrainFrac, PowerW WholeBodyLimitWatts,
+        bool TerrainIncludesLoadSinkage = false)
     {
         SpeedMps HighMps = SpeedMps.Mps(Fraction.Of(6.0));
-        if (Gait.UsedWatts(BodyMassKg, LoadKg, HighMps, GradePct, EimdPct, TerrainFrac) <= WholeBodyLimitWatts)
+        if (Gait.UsedWatts(BodyMassKg, LoadKg, HighMps, GradePct, EimdPct, TerrainFrac, TerrainIncludesLoadSinkage) <= WholeBodyLimitWatts)
             return HighMps;
         SpeedMps LowMps = SpeedMps.Zero;
         for (int i = 0; i < 58; i++)
         {
             SpeedMps MidMps = SpeedMps.Mps((LowMps.Mps() + HighMps.Mps()) / Fraction.Of(2.0));
-            if (Gait.UsedWatts(BodyMassKg, LoadKg, MidMps, GradePct, EimdPct, TerrainFrac) <= WholeBodyLimitWatts)
+            if (Gait.UsedWatts(BodyMassKg, LoadKg, MidMps, GradePct, EimdPct, TerrainFrac, TerrainIncludesLoadSinkage) <= WholeBodyLimitWatts)
                 LowMps = MidMps;
             else
                 HighMps = MidMps;
         }
         return LowMps;
+    }
+
+    internal static (TerrainMultiplier TerrainFrac, SpeedMps MaxMps) LookupSurface(string SurfaceName)
+        => Energy.Surfaces.TryGetValue(SurfaceName, out var Surface)
+            ? Surface
+            : (TerrainMultiplier.Fraction(Fraction.One), SpeedMps.Mps(Fraction.Of(6.0)));
+
+    internal Fraction StrengthPaceScale()
+    {
+        if (StrengthLevelLegsPct >= Energy.StrengthPaceTaperStartPct)
+            return Fraction.One;
+        Fraction Deficit = (Energy.StrengthPaceTaperStartPct.Percent()
+            - StrengthLevelLegsPct.Percent())
+            / Energy.StrengthPaceTaperStartPct.Percent();
+        return (Fraction.One
+            - Fraction.Of(0.55) * Deficit.Pow(Fraction.Of(1.4)))
+            .LimitTo(Fraction.Of(0.45), Fraction.One);
     }
 
     /// <summary>The metabolic rate IS the effort: locomotion reads the
@@ -392,9 +408,7 @@ public sealed class BodyState
             return Gait.LadderWatts(State.BodyMassKg, Inp.LoadKg, Inp.SpeedVerticalMps);
         if (Act == ActKind.Fight || Inp.Combat)
             return State.EffectiveVo2maxWatts * Fraction.Of(Energy.CombatIntensityFrac);
-        (TerrainMultiplier TerrainFrac, SpeedMps MaxMps) =
-            Energy.Surfaces.TryGetValue(Inp.SurfaceName, out var Surface)
-                ? Surface : (TerrainMultiplier.Fraction(Fraction.One), SpeedMps.Mps(Fraction.Of(6.0)));
+        (TerrainMultiplier TerrainFrac, SpeedMps MaxMps) = LookupSurface(Inp.SurfaceName);
         SpeedMps SpeedNowMps = Inp.SpeedMps;
         if (SpeedNowMps > MaxMps) SpeedNowMps = MaxMps;
         PowerW Watts = Gait.CostWatts(State.BodyMassKg, Inp.LoadKg, SpeedNowMps,
@@ -468,12 +482,6 @@ public sealed class BodyState
         return RawDemandPct <= StrengthPctOf(Group).Percent() * Scale;
     }
 
-    /// <summary>Whether a group can still meet a demanded force, judged against
-    /// its own current MVC strength (per Johnson 2014 &amp; design doc: cross-limb
-    /// coupling cuts usable W' reserve, never peak MVC force).</summary>
-    internal bool CanPerformDemandPct(GroupKind Group, DemandPct DemandPct)
-        => CanPerformRawDemandPct(Group, DemandPct.Percent());
-
     /// <summary>The refusal read for the diary: an act is refused for force when
     /// it is above the floor and the acting group cannot pay it.</summary>
     internal bool IsRefusedForForce(ActKind Act)
@@ -538,13 +546,7 @@ public sealed class BodyState
     {
         FeltAnswer Raw = DescribeCappedFeltOf(Group);
         MuscleGroup Grp = GroupFor(Group);
-        FeltPart Part = Group switch
-        {
-            GroupKind.Legs => FeltPart.Legs,
-            GroupKind.Arms => FeltPart.Grip,
-            _ => FeltPart.Back,
-        };
-        return FeltProse.Line(Raw, Part,
+        return FeltProse.Line(Raw, FeltPartOf(Group),
             FeltProse.SeedOf(Grp.AboveLimitDrainWatts,
                 Grp.ReservePct, Grp.StrengthPct,
                 Group == GroupKind.Legs ? EimdPct : EimdPct.Zero));
@@ -601,19 +603,6 @@ public sealed class BodyState
     /// part.</summary>
     internal PowerW AboveLimitDrainWattsOf(GroupKind Group)
         => GroupFor(Group).AboveLimitDrainWatts;
-
-    /// <summary>The group's composed felt line: its felt read rendered as
-    /// the hiker's words through the phrase bank, in the part's own words.
-    /// The seed is the state's own numbers, so the same state always reads
-    /// the same.</summary>
-    internal string FeltLineOf(GroupKind Group)
-    {
-        MuscleGroup G = GroupFor(Group);
-        EimdPct DamagePct = Group == GroupKind.Legs ? EimdPct : EimdPct.Zero;
-        int Seed = FeltProse.SeedOf(G.AboveLimitDrainWatts,
-            G.ReservePct, G.StrengthPct, DamagePct);
-        return FeltProse.Line(DescribeFeltOf(Group), FeltPartOf(Group), Seed);
-    }
 
     private static FeltPart FeltPartOf(GroupKind Group) => Group switch
     {
@@ -796,7 +785,7 @@ public sealed class BodyState
     /// watts so total EffortWatts stays strictly at or below each group's CP.</summary>
     internal SpeedMps CarryPaceCapMps(LoadKg LoadKg,
         GradePct GradePct, TerrainMultiplier TerrainFrac, HourOfDay HourOfDay,
-        LoadKg HandCarryKg = default)
+        LoadKg HandCarryKg = default, bool TerrainIncludesLoadSinkage = false)
     {
         LoadKg GripKg = HandCarryKg > LoadKg.Zero ? HandCarryKg : LoadKg;
         PowerW GripW = Gait.HandGripWatts(GripKg);
@@ -807,18 +796,11 @@ public sealed class BodyState
         PowerW MinWholeW = LegsWholeW < ArmsWholeW ? LegsWholeW : ArmsWholeW;
         if (BackWholeW < MinWholeW) MinWholeW = BackWholeW;
         SpeedMps CapMps = MinWholeW > PowerW.Zero
-            ? PaceForWholeBodyWatts(BodyMassKg, LoadKg, GradePct, EimdPct, TerrainFrac, MinWholeW)
+            ? PaceForWholeBodyWatts(BodyMassKg, LoadKg, GradePct, EimdPct, TerrainFrac, MinWholeW, TerrainIncludesLoadSinkage)
             : SpeedMps.Zero;
-        if (StrengthLevelLegsPct < Energy.StrengthPaceTaperStartPct)
-        {
-            Fraction Deficit = (Energy.StrengthPaceTaperStartPct.Percent()
-                - StrengthLevelLegsPct.Percent())
-                / Energy.StrengthPaceTaperStartPct.Percent();
-            Fraction StrengthScale = (Fraction.One
-                - Fraction.Of(0.55) * Deficit.Pow(Fraction.Of(1.4)))
-                .LimitTo(Fraction.Of(0.45), Fraction.One);
+        Fraction StrengthScale = StrengthPaceScale();
+        if (StrengthScale < Fraction.One)
             CapMps = CapMps * StrengthScale;
-        }
         return CapMps;
     }
 

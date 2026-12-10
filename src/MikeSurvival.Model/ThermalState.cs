@@ -107,12 +107,9 @@ internal sealed class ThermalState
     /// <summary>Core temperature setpoint with modest circadian rhythm (±0.3 °C;
     /// nadir ~04:00, peak ~17:00; Kräuchi &amp; Wirz-Justice).</summary>
     public static TempC CoreSetpointAt(HourOfDay? Phase)
-    {
-        if (Phase is null) return NeutralCoreTempC;
-        Fraction Angle = Fraction.Of(2.0 * System.Math.PI)
-            * (Phase.Value.Hours() - Fraction.Of(17.0)) / Fraction.Of(24.0);
-        return TempC.C(Fraction.Of(37.0) + Fraction.Of(0.30) * Angle.Cos());
-    }
+        => Phase is null
+            ? NeutralCoreTempC
+            : TempC.C(NeutralCoreTempC.Celsius() + Fraction.Of(0.30) * BodyRhythm.CosineAt(Phase.Value));
 
     /// <summary>Computes shivering power using the Gagge (1971) / ASHRAE Standard 55
     /// multiplicative core-skin cold signal, capping the drive to MaxShiveringWatts
@@ -276,7 +273,7 @@ internal sealed class ThermalState
             return new ThermalStepResult(VolumeL.Zero, VolumeL.Zero, VolumeL.Zero, PowerW.Zero);
 
         int Substeps = TotalSec > MaxSubstepSec
-            ? CeilingSubsteps(TotalSec / MaxSubstepSec, MaxSubstepsPerCall)
+            ? ModelMath.CeilingSubsteps(TotalSec / MaxSubstepSec, MaxSubstepsPerCall)
             : 1;
 
         WorldSeconds DtSec = WorldSeconds.Seconds(TotalSec.Seconds() / Fraction.Of(Substeps));
@@ -313,11 +310,9 @@ internal sealed class ThermalState
         Fraction OperativeC = AmbientC + Solar * Fraction.Of(0.22) / HTotal;
 
         ThermalInsulationClo DryClo = Clothing.DryInsulation;
-        Fraction Windproof = Clothing.WindproofFrac.Limit01();
         Fraction Waterproof = Clothing.WaterproofFrac.Limit01();
         Fraction Wetness = Clothing.WetnessFrac.Limit01();
-        Fraction WindCut = (Fraction.One - Windproof)
-            * (Fraction.Of(0.05) * RelAirMps.Mps()).Min(Fraction.Of(0.50));
+        Fraction WindCut = Clothing.WindCutFor(RelAirMps);
         Fraction PermeationIdx = (Fraction.Of(0.52) - Fraction.Of(0.30) * Waterproof)
             .LimitTo(Fraction.Of(0.20), Fraction.Of(0.55));
 
@@ -354,12 +349,11 @@ internal sealed class ThermalState
         ThermalInsulationClo SleepCloBonus = Sleeping
             ? ThermalInsulationClo.Clo(1.15)
             : ThermalInsulationClo.Zero;
-        ThermalInsulationClo MinEffClo = ThermalInsulationClo.Clo(0.05);
 
         for (int StepIndex = 0; StepIndex < Substeps; StepIndex++)
         {
-            ThermalInsulationClo EffClo = ThermalInsulationClo.Max(MinEffClo,
-                (DryClo + SleepCloBonus) * ((Fraction.One - WindCut) * (Fraction.One - Fraction.Of(0.65) * Wetness)));
+            ThermalInsulationClo EffClo = ClothingState.ApplyInsulationLosses(
+                DryClo + SleepCloBonus, WindCut, Wetness);
             Fraction EffCloVal = EffClo.InsulationClo();
             Fraction Icl = EffCloVal * CloToM2KPerW;
             Fraction Fcl = Fraction.One + Fraction.Of(0.31) * EffCloVal;
@@ -516,20 +510,6 @@ internal sealed class ThermalState
     {
         Fraction T = Temp.Celsius().Max(Fraction.Of(-80.0));
         return Fraction.Of(0.61078) * (Fraction.Of(17.27) * T / (T + Fraction.Of(237.3))).Exp();
-    }
-
-    private static int CeilingSubsteps(Fraction ratio, int maxSubsteps)
-    {
-        if (ratio <= Fraction.One) return 1;
-        if (ratio >= Fraction.Of(maxSubsteps)) return maxSubsteps;
-        int lo = 1, hi = maxSubsteps;
-        while (lo < hi)
-        {
-            int mid = (lo + hi) >> 1;
-            if (Fraction.Of(mid) < ratio) lo = mid + 1;
-            else hi = mid;
-        }
-        return lo;
     }
 
     public void CopyFrom(ThermalState Other)

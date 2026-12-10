@@ -31,14 +31,14 @@ public static class StatCatalog
             "Overall clinical danger level (Normal, Strained, Critical, Collapsed) evaluated from core temperature (<35 °C cold or >38.5 °C heat), dehydration (>3%), blood sodium (<134 mmol/L), and severe lean-mass starvation."),
 
         // --- Thermoregulation & Environment
-        ["core"] = new("Core Temperature (°C)",
-            "Deep torso/organ temperature (normal 37.0 °C ± 0.3 °C daily rhythm). Below 35.0 °C is mild hypothermia, <33.5 °C moderate, <32.0 °C severe (shivering fails). Above 38.2 °C heat strain cuts pace and aerobic power; >40.2 °C is heatstroke."),
-        ["skin"] = new("Skin Temperature (°C)",
-            "Outer shell temperature (normal ~33.5 °C). Responds rapidly to air temp, wind, sun, and wet clothing. Cold skin triggers vasoconstriction first, and together with a cooling core triggers shivering; cold skin below 24 °C stiffens hands and cuts grip carry."),
-        ["air"] = new("Ambient Air Temperature (°C)",
+        ["core"] = new("Core Temperature (°F)",
+            "Deep torso/organ temperature (normal 98.6 °F ± 0.5 °F daily rhythm). Below 95.0 °F is mild hypothermia, <92.3 °F moderate, <89.6 °F severe (shivering fails). Above 100.8 °F heat strain cuts pace and aerobic power; >104.4 °F is heatstroke."),
+        ["skin"] = new("Skin Temperature (°F)",
+            "Outer shell temperature (normal ~92.3 °F). Responds rapidly to air temp, wind, sun, and wet clothing. Cold skin triggers vasoconstriction first, and together with a cooling core triggers shivering; cold skin below 75 °F stiffens hands and cuts grip carry."),
+        ["air"] = new("Ambient Air Temperature (°F)",
             "Outside air temperature driven by weather, time-of-day swing, and your [ / ] offset. Sets dry convective/radiative heat loss and respiratory cooling."),
-        ["wind"] = new("Wind Speed (m/s)",
-            "Ambient wind speed. Combines with walking speed to strip away your warm boundary air layer and pump cold air through permeable clothing, speeding up both cooling and drying."),
+        ["wind"] = new("Wind Speed (mph)",
+            "Local topographic wind speed and direction (adjusted for ridge speedup, leeward shelter, thermal slope winds, and conifer canopy). Combines with walking speed to strip away your warm boundary air layer."),
         ["rh"] = new("Relative Humidity (%)",
             "Air moisture saturation. High humidity shrinks the skin-to-air vapor gradient and lowers your maximum evaporative sweat cooling, making hot humid weather far more dangerous than dry heat."),
         ["solar"] = new("Solar Radiation (W/m²)",
@@ -53,8 +53,8 @@ public static class StatCatalog
             "Heat lost warming and humidifying every breath (Fanger/Gagge equations). Scales with metabolic rate and grows steeper in cold, dry air — also drains pure body water."),
         ["shiver"] = new("Shivering Thermogenesis (W)",
             "Involuntary muscle heat triggered when both core (<36.6 °C) and skin (<34.1 °C) cool. Peaks around 430 W (~4.9× resting metabolism), burns real muscle glycogen, wakes you from sleep if strong (>80 W), and fails below ~31–32 °C core."),
-        ["sweat"] = new("Sweat Rate (L/h)",
-            "Regulatory sweat output driven by core and skin warmth (capped at 1.5 L/h). Removes both water and salt (~40 mmol/L sodium) and is suppressed when dehydration passes 3%."),
+        ["sweat"] = new("Sweat Rate (fl oz/h)",
+            "Regulatory sweat output driven by core and skin warmth (capped at 51 fl oz/h). Removes both water and salt (~40 mmol/L sodium) and is suppressed when dehydration passes 3%."),
 
         // --- Clothing & Gear
         ["clo_dry"] = new("Dry Clothing Insulation (clo)",
@@ -69,22 +69,22 @@ public static class StatCatalog
             "How well your outer layer sheds rain and wet snow. High waterproofing keeps rain out, but also traps more sweat vapor during hard climbs."),
 
         // --- Hydration & Sodium
-        ["tbw"] = new("Total Body Water (L)",
-            "Whole-body water volume (48.0 L baseline = 60% of an 80 kg adult). Drained by sweat, breathing, skin diffusion, and urine; replenished by drinking (up to 1.0 L/h absorption), food moisture, and metabolic water."),
+        ["tbw"] = new("Total Body Water (qt)",
+            "Whole-body water volume (50.7 qt baseline = 60% of a 176 lb adult). Drained by sweat, breathing, skin diffusion, and urine; replenished by drinking (up to 33.8 fl oz/h absorption), food moisture, and metabolic water."),
         ["dehy"] = new("Water Deficit (% Body Weight)",
-            "Fluid lost below your 48 L baseline as a percent of body weight. Above 1.5% brings thirst; ≥2% begins cutting aerobic power; >3% reduces sweat cooling; ≥10% causes collapse."),
+            "Fluid lost below baseline as a percent of body weight. Above 1.5% brings thirst; ≥2% begins cutting aerobic power; >3% reduces sweat cooling; ≥10% causes collapse."),
         ["sodium"] = new("Plasma Sodium (mmol/L)",
-            "Blood sodium concentration (normal 140 mmol/L, Edelman ratio). Rises (>144) when you sweat without drinking (hypernatremia/intense thirst). Drops (<134) if you replace heavy salty sweat with plain water alone (hyponatremia — press Shift+D for salted water)."),
-        ["gut_water"] = new("Stomach Fluid (L)",
-            "Liquid currently waiting in your stomach to absorb into the bloodstream. Intestinal absorption caps at 1.0 L/h, and drinking is refused if the stomach would exceed 1.2 L."),
+            "Blood sodium concentration (normal 140 mmol/L, Edelman ratio). Rises (>144) when you sweat without drinking (hypernatremia/intense thirst). Drops (<134) if you replace heavy salty sweat with plain water alone (hyponatremia — press Shift+Q for salted water)."),
+        ["gut_water"] = new("Stomach Fluid (fl oz)",
+            "Liquid currently waiting in your stomach to absorb into the bloodstream. Intestinal absorption caps at 33.8 fl oz/h, and drinking is refused if the stomach would exceed 40.6 fl oz."),
 
         // --- Nutrition & Body Mass
-        ["mass"] = new("Body Mass (kg)",
-            "Live total weight (starts 80.0 kg). Updates dynamically from body fat, lean mass, body water losses/gains, and glycogen-bound water (~3 g water per g glycogen), directly affecting walking energy cost."),
-        ["fat"] = new("Body Fat Mass (kg)",
-            "Stored adipose reserve (starts 12.0 kg = 15% body fat; 9,440 kcal/kg, essential floor 3.2 kg). Fat oxidation peaks near 60% VO₂max (~320 W / 7.8 mg/kg FFM/min, Venables 2005) and tapers at high intensity where muscle glycogen must supply the rest."),
-        ["lean"] = new("Lean Body Mass (kg)",
-            "Muscle, organs, bone, and baseline structural water (starts 68.0 kg; 1,815 kcal/kg when catabolized). Starvation draws a growing share from lean tissue as body fat falls (Forbes–Hall law); severe loss causes collapse."),
+        ["mass"] = new("Body Mass (lb)",
+            "Live total weight (starts 176.4 lb). Updates dynamically from body fat, lean mass, body water losses/gains, and glycogen-bound water (~3 g water per g glycogen), directly affecting walking energy cost."),
+        ["fat"] = new("Body Fat Mass (lb)",
+            "Stored adipose reserve (starts 26.5 lb = 15% body fat; essential floor 7.1 lb). Fat oxidation peaks near 60% VO₂max and tapers at high intensity where muscle glycogen must supply the rest."),
+        ["lean"] = new("Lean Body Mass (lb)",
+            "Muscle, organs, bone, and baseline structural water (starts 149.9 lb). Starvation draws a growing share from lean tissue as body fat falls (Forbes–Hall law); severe loss causes collapse."),
         ["glycogen"] = new("Working-Muscle Glycogen (%)",
             "200 g (800 kcal) of ready carbohydrate fuel in working muscles. Burns faster at higher intensity. Below 35% pace tapers; at 20% you bonk ('out of fuel') and pace drops sharply. Refills only at rest or sleep when food is available."),
         ["ceiling"] = new("Tank Refill Cap (%)",
@@ -105,12 +105,12 @@ public static class StatCatalog
             "Back postural stabilizers carry 10% of walking watts (25% in hand carries) against a 210 W fresh ceiling, and take sustained strength drain when marching with packs ≥10 kg."),
         ["eimd"] = new("Eccentric Muscle Damage (%)",
             "Microtears from downhill braking (accrues on descents, scaled by speed, grade, and pack load; heals slowly on a 32-hour time constant). Lowers your leg refill cap, sustainable power, and running economy."),
-        ["carry_max"] = new("Max One-Hand Carry (kg)",
-            "Heaviest load your arms can still haul in one hand while walking (26 kg fresh). Drops with arm strength fatigue and cold-stiffened hands (<24 °C skin or <35 °C core)."),
+        ["carry_max"] = new("Max One-Hand Carry (lb)",
+            "Heaviest load your arms can still haul in one hand while walking (57 lb fresh). Drops with arm strength fatigue and cold-stiffened hands (<75 °F skin or <95 °F core)."),
         ["walked_h"] = new("Walked Hours Since Sleep (h)",
             "Accumulated moving hours since your last full sleep. Drives end-of-day leg weariness and clears at 2 walked hours per hour of sleep."),
         ["load"] = new("Carried Load (Pack & Water Can)",
-            "Backpack weight (0 / 5 / 16 / 25 kg via P; packs ≥10 kg count as a loaded march draining back strength) and 20 kg one-hand water can (via C). Raises walking energy cost via Pandolf's equation."),
+            "Backpack weight (0 / 11 / 35 / 55 lb via P; packs ≥22 lb count as a loaded march draining back strength) and 44 lb one-hand water can (via C). Raises walking energy cost via Pandolf's equation."),
     };
 
     public static StatInfo Get(string key) =>
@@ -122,6 +122,13 @@ public static class StatCatalog
 /// <summary>Floating hover tooltip card clamped inside the viewport.</summary>
 public sealed partial class HoverTooltip : Panel
 {
+    public enum TooltipSource
+    {
+        None,
+        Hud,
+        Inspector,
+    }
+
     private const float CardWidth = 340f;
     private const float Pad = 12f;
 
@@ -130,6 +137,7 @@ public sealed partial class HoverTooltip : Panel
     private readonly Label _body;
 
     public string ActiveKey { get; private set; } = "";
+    public TooltipSource ActiveSource { get; private set; } = TooltipSource.None;
 
     public HoverTooltip()
     {
@@ -184,9 +192,10 @@ public sealed partial class HoverTooltip : Panel
         AddChild(_body);
     }
 
-    public void ShowFor(string key, string liveValue)
+    public void ShowFor(string key, string liveValue, TooltipSource source = TooltipSource.Inspector)
     {
         ActiveKey = key;
+        ActiveSource = source;
         StatInfo info = StatCatalog.Get(key);
         _title.Text = info.Title;
         _value.Text = liveValue;
@@ -205,10 +214,12 @@ public sealed partial class HoverTooltip : Panel
         if (Visible) _value.Text = liveValue;
     }
 
-    public void Clear(string key)
+    public void Clear(string key, TooltipSource source = TooltipSource.Inspector)
     {
-        if (ActiveKey != key) return;
+        if (ActiveKey != key || (source != TooltipSource.None && ActiveSource != source))
+            return;
         ActiveKey = "";
+        ActiveSource = TooltipSource.None;
         Visible = false;
     }
 
@@ -310,11 +321,11 @@ public sealed partial class StatsInspector : Panel
 
         y += 14f;
         y = AddSection(x0, y, colW, "HYDRATION & SODIUM");
-        y = AddRow(x0, y, colW, "tbw", "Total body water", r => $"{r.TotalBodyWaterL:0.00} L");
+        y = AddRow(x0, y, colW, "tbw", "Total body water", r => $"{r.TotalBodyWaterL * 1.05668821:0.00} qt");
         y = AddRow(x0, y, colW, "dehy", "Water deficit", r => $"{r.DehydrationPct:0.0}% wt");
         y = AddRow(x0, y, colW, "sodium", "Plasma sodium", r => $"{r.PlasmaSodiumMmolL:0.0} mmol/L");
-        y = AddRow(x0, y, colW, "gut_water", "Stomach fluid", r => $"{r.GutWaterL:0.00} L");
-        y = AddRow(x0, y, colW, "sweat", "Sweat rate", r => $"{r.SweatRateLPerHour:0.00} L/h");
+        y = AddRow(x0, y, colW, "gut_water", "Stomach fluid", r => $"{r.GutWaterL * 33.8140227:0.0} fl oz");
+        y = AddRow(x0, y, colW, "sweat", "Sweat rate", r => $"{r.SweatRateLPerHour * 33.8140227:0.0} fl oz/h");
 
         y += 14f;
         y = AddSection(x0, y, colW, "CLOTHING & GEAR");
@@ -327,8 +338,8 @@ public sealed partial class StatsInspector : Panel
         // Column 2: Thermoregulation & Environment
         y = 44f;
         y = AddSection(x1, y, colW, "THERMOREGULATION");
-        y = AddRow(x1, y, colW, "core", "Core temperature", r => $"{r.CoreTempC:0.0} °C");
-        y = AddRow(x1, y, colW, "skin", "Skin temperature", r => $"{r.SkinTempC:0.0} °C");
+        y = AddRow(x1, y, colW, "core", "Core temperature", r => $"{r.CoreTempC * 9.0 / 5.0 + 32.0:0.0} °F");
+        y = AddRow(x1, y, colW, "skin", "Skin temperature", r => $"{r.SkinTempC * 9.0 / 5.0 + 32.0:0.0} °F");
         y = AddRow(x1, y, colW, "qmet", "Metabolic heat", r => $"{r.MetabolicHeatWatts:0} W");
         y = AddRow(x1, y, colW, "qdry", "Dry heat loss", r => $"{r.DryHeatLossWatts:0} W");
         y = AddRow(x1, y, colW, "qevap", "Evaporative cooling", r => $"{r.EvapHeatLossWatts:0} W");
@@ -337,17 +348,20 @@ public sealed partial class StatsInspector : Panel
 
         y += 14f;
         y = AddSection(x1, y, colW, "ENVIRONMENT");
-        y = AddRow(x1, y, colW, "air", "Ambient air temp", r => $"{r.AmbientTempC:+0.0;-0.0;0.0} °C");
-        y = AddRow(x1, y, colW, "wind", "Wind speed", r => $"{r.WindSpeedMps:0.0} m/s");
+        y = AddRow(x1, y, colW, "air", "Ambient air temp", r => $"{r.AmbientTempC * 9.0 / 5.0 + 32.0:+0.0;-0.0;0.0} °F");
+        y = AddRow(x1, y, colW, "wind", "Wind speed",
+            r => r.IsTerrainWorld && r.LocalWindCompassFrom.Length > 0
+                ? $"{r.WindSpeedMps * 2.23693629:0.0} mph {r.LocalWindCompassFrom} · Tu {r.WindTurbulencePct:0}%"
+                : $"{r.WindSpeedMps * 2.23693629:0.0} mph");
         y = AddRow(x1, y, colW, "rh", "Relative humidity", r => $"{r.RelativeHumidityPct:0}%");
         AddRow(x1, y, colW, "solar", "Solar radiation", r => $"{r.SolarRadiationWPerM2:0} W/m²");
 
         // Column 3: Nutrition/Mass + Musculature/Strain
         y = 44f;
         y = AddSection(x2, y, colW, "NUTRITION & BODY MASS");
-        y = AddRow(x2, y, colW, "mass", "Live body mass", r => $"{r.BodyMassKg:0.0} kg");
-        y = AddRow(x2, y, colW, "fat", "Body fat mass", r => $"{r.BodyFatKg:0.00} kg");
-        y = AddRow(x2, y, colW, "lean", "Lean body mass", r => $"{r.LeanMassKg:0.00} kg");
+        y = AddRow(x2, y, colW, "mass", "Live body mass", r => $"{r.BodyMassKg * 2.20462262:0.0} lb");
+        y = AddRow(x2, y, colW, "fat", "Body fat mass", r => $"{r.BodyFatKg * 2.20462262:0.0} lb");
+        y = AddRow(x2, y, colW, "lean", "Lean body mass", r => $"{r.LeanMassKg * 2.20462262:0.0} lb");
         y = AddRow(x2, y, colW, "glycogen", "Muscle glycogen", r => $"{r.GlycogenPct:0.0}%");
         y = AddRow(x2, y, colW, "liver", "Liver glycogen", r => $"{r.LiverGlycogenPct:0}%");
         y = AddRow(x2, y, colW, "stomach", "Stomach (C/F/P)",
@@ -365,10 +379,10 @@ public sealed partial class StatsInspector : Panel
             r => $"{r.BackPct:0}% · {r.BackStrengthPct:0}% · {r.BackWatts:0}/{r.BackLimitWatts:0} W");
         y = AddRow(x2, y, colW, "ceiling", "Legs refill cap", r => $"{r.CeilingPct:0.0}%");
         y = AddRow(x2, y, colW, "eimd", "Downhill damage", r => $"{r.EimdPct:0.0}%");
-        y = AddRow(x2, y, colW, "carry_max", "Max 1-hand carry", r => $"{r.HeaviestOneHandCarryKg:0.0} kg");
+        y = AddRow(x2, y, colW, "carry_max", "Max 1-hand carry", r => $"{r.HeaviestOneHandCarryKg * 2.20462262:0.0} lb");
         y = AddRow(x2, y, colW, "walked_h", "Walked since sleep", r => $"{r.WalkedHoursSinceSleep:0.0} h");
         AddRow(x2, y, colW, "load", "Pack / hand load",
-            r => $"{r.PackKg:0} kg pack · {(r.Carrying ? "20 kg can" : "free")}");
+            r => $"{r.PackKg * 2.20462262:0} lb pack · {(r.Carrying ? "44 lb can" : "free")}");
     }
 
     public void UpdateStats(WorldReadout readout)
@@ -379,8 +393,12 @@ public sealed partial class StatsInspector : Panel
         {
             string formatted = entry.Formatter(readout);
             entry.ValueLabel.Text = formatted;
-            if (_tooltip.ActiveKey == key)
+            if (_tooltip.Visible
+                && _tooltip.ActiveSource == HoverTooltip.TooltipSource.Inspector
+                && _tooltip.ActiveKey == key)
+            {
                 _tooltip.UpdateValue(formatted);
+            }
         }
     }
 
@@ -431,7 +449,7 @@ public sealed partial class StatsInspector : Panel
         {
             Text = labelText,
             Position = new Vector2(4f, 2f),
-            Size = new Vector2(w * 0.48f, rowH),
+            Size = new Vector2(w * 0.42f, rowH),
             MouseFilter = MouseFilterEnum.Ignore,
         };
         name.AddThemeFontSizeOverride("font_size", 12);
@@ -441,9 +459,10 @@ public sealed partial class StatsInspector : Panel
         var val = new Label
         {
             Text = "—",
-            Position = new Vector2(4f, 2f),
-            Size = new Vector2(w, rowH),
+            Position = new Vector2(w * 0.42f + 4f, 2f),
+            Size = new Vector2(w * 0.58f - 4f, rowH),
             HorizontalAlignment = HorizontalAlignment.Right,
+            TextOverrunBehavior = TextServer.OverrunBehavior.TrimEllipsis,
             MouseFilter = MouseFilterEnum.Ignore,
         };
         val.AddThemeFontSizeOverride("font_size", 12);
@@ -453,12 +472,12 @@ public sealed partial class StatsInspector : Panel
         hit.MouseEntered += () =>
         {
             hit.Color = HoverTint;
-            _tooltip.ShowFor(key, val.Text);
+            _tooltip.ShowFor(key, val.Text, HoverTooltip.TooltipSource.Inspector);
         };
         hit.MouseExited += () =>
         {
             hit.Color = new Color(0f, 0f, 0f, 0f);
-            _tooltip.Clear(key);
+            _tooltip.Clear(key, HoverTooltip.TooltipSource.Inspector);
         };
 
         _rows[key] = (val, formatter);

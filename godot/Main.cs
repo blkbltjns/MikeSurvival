@@ -1,7 +1,9 @@
 using System;
 using System.Collections.Generic;
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
+using System.Threading.Tasks;
 using Godot;
 using MikeSurvival.Model;
 using MikeSurvival.WalkSim;
@@ -46,14 +48,13 @@ public partial class Main : Node3D
         ("arctic parka", 3.40, 0.90, 0.85),
     };
 
-    private static readonly WeatherKind[] WeatherCycle =
-        { WeatherKind.Clear, WeatherKind.Wind, WeatherKind.Rain, WeatherKind.Snow, WeatherKind.Storm };
-
     private TerrainWorld _world = null!;
     private readonly SessionRecorder _recorder = new SessionRecorder();
     private readonly Dictionary<Key, bool> _keyWasDown = new Dictionary<Key, bool>();
 
     private TerrainStreamer3D _streamer = null!;
+    private DynamicWaterRenderer3D _dynamicWaterRenderer = null!;
+    private TurbulenceParticles3D _turbulenceParticles = null!;
     private LlmWorldAuthor _llmAuthor = null!;
     private Survivor3D _survivor = null!;
     private Node3D _cameraYawRig = null!;
@@ -62,11 +63,14 @@ public partial class Main : Node3D
     private DirectionalLight3D _sunLight = null!;
     private WorldEnvironment _worldEnv = null!;
     private Sky _sky = null!;
-    private PanoramaSkyMaterial _panoramaSkyMat = null!;
     private ProceduralSkyMaterial _proceduralSkyMat = null!;
-    private bool _hasHdriSky;
-    private WeatherLayer _weatherScene = new WeatherLayer();
+    private Precipitation3D _precipitation3D = null!;
+    private SnowTracks3D _snowTracks3D = null!;
+    private SnowDeformMesh3D _snowDeformMesh3D = null!;
+    private SnowChunks3D _snowChunks3D = null!;
+    private SnowDeformMesh3D.SampleBaseSnowSurface _sampleSnowDeformSurfaceDelegate;
     private WalkHud _hud = new WalkHud();
+    private WatershedGenOverlay _watershedOverlay = new WatershedGenOverlay();
     private AudioController _audio = new AudioController();
 
     private float _yawRad;
@@ -85,11 +89,18 @@ public partial class Main : Node3D
     private bool _paused;
     private int _presetIndex = 2;
     private int _packIndex;
+    private double _customPackKg = -1.0;
     private int _clothingIndex = 1;
     private double _tempOffsetC;
+    private int _lastSnowpackRevision = -1;
+    private double _snowLutSyncCooldownSec;
+    private float _smoothedBootSinkM;
+    private bool _hasSmoothedBootSink;
+    private Func<double, double, double> _sampleTerrainElevationDelegate;
+    private bool _isSnowBench;
+    private SnowBenchMode _snowBench;
     private bool _carrying;
     private bool _cruise;
-    private int _weatherIndex;
     private string _notice = "";
     private double _noticeTimerSec;
 
@@ -121,7 +132,168 @@ public partial class Main : Node3D
         public string WeatherDesc = "";
     }
 
+    private readonly List<ChunkCoord> _dirtyBedChunks = new();
+    private int _lastDirtyBedChunkCount;
+    private Task _dynStepTask;
+    private double _lastDynStepBgMs;
+    private bool _quitting;
+
+    private struct FramePerfMetrics
+    {
+        public double FrameMs;
+        public double ProcessMs;
+        public double RenderAndEngineMs;
+        public double WorldAdvanceMs;
+        public double StreamerMs;
+        public double DynFocusMs;
+        public double DynStepMs;
+        public double DynStepBgMs;
+        public double ParticlesMs;
+        public double DirtyBedMs;
+        public double DynRenderSyncMs;
+        public double TerrainGridMs;
+        public double MeshRebuildMs;
+        public double SurfaceTexMs;
+        public double MaskTexMs;
+        public double ObstaclesMs;
+        public double AtmoMs;
+        public double HudMs;
+        public double AudioMs;
+        public double DrawCalls;
+        public double Primitives;
+        public double RenderObjects;
+    }
+
+    private int _perfFrameCount;
+    private FramePerfMetrics _lastPerf;
+    private FramePerfMetrics _sumPerf;
+    private FramePerfMetrics _peakPerf;
+    private bool _hasPrevProcessEnd;
+    private long _prevProcessEndTicks;
+
+    private void RecordPerfSample(in FramePerfMetrics s)
+    {
+        _lastPerf = s;
+        _perfFrameCount++;
+        _sumPerf.FrameMs += s.FrameMs;
+        _sumPerf.ProcessMs += s.ProcessMs;
+        _sumPerf.RenderAndEngineMs += s.RenderAndEngineMs;
+        _sumPerf.WorldAdvanceMs += s.WorldAdvanceMs;
+        _sumPerf.StreamerMs += s.StreamerMs;
+        _sumPerf.DynFocusMs += s.DynFocusMs;
+        _sumPerf.DynStepMs += s.DynStepMs;
+        _sumPerf.DynStepBgMs += s.DynStepBgMs;
+        _sumPerf.ParticlesMs += s.ParticlesMs;
+        _sumPerf.DirtyBedMs += s.DirtyBedMs;
+        _sumPerf.DynRenderSyncMs += s.DynRenderSyncMs;
+        _sumPerf.TerrainGridMs += s.TerrainGridMs;
+        _sumPerf.MeshRebuildMs += s.MeshRebuildMs;
+        _sumPerf.SurfaceTexMs += s.SurfaceTexMs;
+        _sumPerf.MaskTexMs += s.MaskTexMs;
+        _sumPerf.ObstaclesMs += s.ObstaclesMs;
+        _sumPerf.AtmoMs += s.AtmoMs;
+        _sumPerf.HudMs += s.HudMs;
+        _sumPerf.AudioMs += s.AudioMs;
+        _sumPerf.DrawCalls += s.DrawCalls;
+        _sumPerf.Primitives += s.Primitives;
+        _sumPerf.RenderObjects += s.RenderObjects;
+
+        _peakPerf.FrameMs = Math.Max(_peakPerf.FrameMs, s.FrameMs);
+        _peakPerf.ProcessMs = Math.Max(_peakPerf.ProcessMs, s.ProcessMs);
+        _peakPerf.RenderAndEngineMs = Math.Max(_peakPerf.RenderAndEngineMs, s.RenderAndEngineMs);
+        _peakPerf.WorldAdvanceMs = Math.Max(_peakPerf.WorldAdvanceMs, s.WorldAdvanceMs);
+        _peakPerf.StreamerMs = Math.Max(_peakPerf.StreamerMs, s.StreamerMs);
+        _peakPerf.DynFocusMs = Math.Max(_peakPerf.DynFocusMs, s.DynFocusMs);
+        _peakPerf.DynStepMs = Math.Max(_peakPerf.DynStepMs, s.DynStepMs);
+        _peakPerf.DynStepBgMs = Math.Max(_peakPerf.DynStepBgMs, s.DynStepBgMs);
+        _peakPerf.ParticlesMs = Math.Max(_peakPerf.ParticlesMs, s.ParticlesMs);
+        _peakPerf.DirtyBedMs = Math.Max(_peakPerf.DirtyBedMs, s.DirtyBedMs);
+        _peakPerf.DynRenderSyncMs = Math.Max(_peakPerf.DynRenderSyncMs, s.DynRenderSyncMs);
+        _peakPerf.TerrainGridMs = Math.Max(_peakPerf.TerrainGridMs, s.TerrainGridMs);
+        _peakPerf.MeshRebuildMs = Math.Max(_peakPerf.MeshRebuildMs, s.MeshRebuildMs);
+        _peakPerf.SurfaceTexMs = Math.Max(_peakPerf.SurfaceTexMs, s.SurfaceTexMs);
+        _peakPerf.MaskTexMs = Math.Max(_peakPerf.MaskTexMs, s.MaskTexMs);
+        _peakPerf.ObstaclesMs = Math.Max(_peakPerf.ObstaclesMs, s.ObstaclesMs);
+        _peakPerf.AtmoMs = Math.Max(_peakPerf.AtmoMs, s.AtmoMs);
+        _peakPerf.HudMs = Math.Max(_peakPerf.HudMs, s.HudMs);
+        _peakPerf.AudioMs = Math.Max(_peakPerf.AudioMs, s.AudioMs);
+        _peakPerf.DrawCalls = Math.Max(_peakPerf.DrawCalls, s.DrawCalls);
+        _peakPerf.Primitives = Math.Max(_peakPerf.Primitives, s.Primitives);
+        _peakPerf.RenderObjects = Math.Max(_peakPerf.RenderObjects, s.RenderObjects);
+    }
+
+    private static Dictionary<string, object> SerializePerfMetrics(
+        in FramePerfMetrics m,
+        double scale,
+        int frameCount = -1,
+        object avg = null,
+        object peak = null)
+    {
+        var dict = new Dictionary<string, object>(frameCount >= 0 ? 25 : 22);
+        if (frameCount >= 0)
+            dict["frame_count"] = frameCount;
+        dict["frame_ms"] = Math.Round(m.FrameMs * scale, 3);
+        dict["process_ms"] = Math.Round(m.ProcessMs * scale, 3);
+        dict["render_and_engine_ms"] = Math.Round(m.RenderAndEngineMs * scale, 3);
+        dict["world_advance_ms"] = Math.Round(m.WorldAdvanceMs * scale, 3);
+        dict["streamer_ms"] = Math.Round(m.StreamerMs * scale, 3);
+        dict["dyn_focus_ms"] = Math.Round(m.DynFocusMs * scale, 3);
+        dict["dyn_step_ms"] = Math.Round(m.DynStepMs * scale, 3);
+        dict["dyn_step_bg_ms"] = Math.Round(m.DynStepBgMs * scale, 3);
+        dict["particles_ms"] = Math.Round(m.ParticlesMs * scale, 3);
+        dict["dirty_bed_ms"] = Math.Round(m.DirtyBedMs * scale, 3);
+        dict["dyn_render_sync_ms"] = Math.Round(m.DynRenderSyncMs * scale, 3);
+        dict["terrain_grid_ms"] = Math.Round(m.TerrainGridMs * scale, 3);
+        dict["mesh_rebuild_ms"] = Math.Round(m.MeshRebuildMs * scale, 3);
+        dict["surface_tex_ms"] = Math.Round(m.SurfaceTexMs * scale, 3);
+        dict["mask_tex_ms"] = Math.Round(m.MaskTexMs * scale, 3);
+        dict["obstacles_ms"] = Math.Round(m.ObstaclesMs * scale, 3);
+        dict["atmo_ms"] = Math.Round(m.AtmoMs * scale, 3);
+        dict["hud_ms"] = Math.Round(m.HudMs * scale, 3);
+        dict["audio_ms"] = Math.Round(m.AudioMs * scale, 3);
+        dict["draw_calls"] = Math.Round(m.DrawCalls * scale, 1);
+        dict["primitives"] = Math.Round(m.Primitives * scale, 1);
+        dict["render_objects"] = Math.Round(m.RenderObjects * scale, 1);
+        if (avg != null)
+            dict["avg"] = avg;
+        if (peak != null)
+            dict["peak"] = peak;
+        return dict;
+    }
+
+    private enum DynamicWaterTool
+    {
+        Off = 0,
+        DropLog = 1,
+        DropBoulder = 2,
+        DigBed = 3,
+        RaiseBerm = 4,
+        RemoveObstacle = 5,
+    }
+
+    private DynamicWaterTool _waterTool = DynamicWaterTool.Off;
+    private float _waterLogAngleDeg;
+    private double _waterLogUnderGapFrac;
+    private bool _waterBrushHeld;
+    private double _waterBrushCooldownSec;
+    private PanelContainer _waterBadgePanel = null!;
+    private Label _waterBadgeLabel = null!;
     private double _lastRowWorldSeconds;
+    private double _postIntroInputGuardSec;
+    private enum WorldLoadingStage
+    {
+        None = 0,
+        DiscoverWatershed = 1,
+        BuildFarRing = 2,
+        StartChunks = 3,
+        BuildChunks = 4,
+        InitializeDynamicWater = 5,
+        FinalizeAndEnter = 6,
+    }
+    private WorldLoadingStage _loadingStage = WorldLoadingStage.None;
+    private double _loadingStageElapsedSec;
+    private bool _loadingFarRingFromCache;
+    private bool _loadingChunksFromCache;
     private WeatherState _weather = WeatherState.Clear;
     private float _windPhase;
     private Dictionary<string, string> _args = new Dictionary<string, string>();
@@ -129,15 +301,40 @@ public partial class Main : Node3D
     public override void _Ready()
     {
         ParseArgs();
+        if (_args.ContainsKey("--snow-bench"))
+        {
+            _isSnowBench = true;
+            _snowBench = new SnowBenchMode();
+            _snowBench.Initialize(this, _args);
+            if (_args.TryGetValue("--shot", out string benchShotPath))
+            {
+                _shotPath = benchShotPath;
+                if (_args.TryGetValue("--shot-frames", out string benchFramesText)
+                    && int.TryParse(benchFramesText, out int benchFrames))
+                    _shotFrames = benchFrames;
+            }
+            if (_args.TryGetValue("--live-bridge", out string benchBridgeVal))
+            {
+                int port = int.TryParse(benchBridgeVal, out int parsedPort) && parsedPort > 1024 ? parsedPort : 19876;
+                _liveBridge = new LiveDevBridge(this, port);
+            }
+            _prevProcessEndTicks = Stopwatch.GetTimestamp();
+            _hasPrevProcessEnd = true;
+            return;
+        }
+
         BuildWorld();
         BuildTerrain3D();
         BuildEnvironment3D();
         BuildSurvivorAndCamera();
         BuildWeatherOverlay();
+        BuildWaterToolBadge();
 
         _hud.Layer = 10;
         AddChild(_hud);
         _hud.Initialize(GetViewport().GetVisibleRect().Size, route: null);
+        AddChild(_watershedOverlay);
+        _watershedOverlay.Initialize(GetViewport().GetVisibleRect().Size);
         AddChild(_audio);
 
         if (_args.TryGetValue("--scale", out string scaleText)
@@ -168,24 +365,218 @@ public partial class Main : Node3D
             _llmAuthor.Enabled = false;
         if (_args.ContainsKey("--stats"))
             _hud.SetInspectorOpen(true);
+        if (_args.TryGetValue("--pack-kg", out string packKgText)
+            && double.TryParse(packKgText, NumberStyles.Float, CultureInfo.InvariantCulture, out double parsedPackKg)
+            && double.IsFinite(parsedPackKg))
+        {
+            _customPackKg = Math.Clamp(parsedPackKg, 0.0, 60.0);
+        }
+        // Recent-world startup cache is ON by default; --recent-world is accepted as explicit opt-in,
+        // --fresh-world regenerates cleanly and refreshes the cache, and --no-world-cache disables both reads and writes.
+        bool noWorldCache = _args.ContainsKey("--no-world-cache");
+        bool freshWorld = _args.ContainsKey("--fresh-world");
+        _streamer.UseWorldStartupCache = !noWorldCache;
+        _streamer.ForceFreshWorldStartup = freshWorld;
 
-        UpdateWorldEnvironment();
-        _streamer.UpdateStreaming(_world, LookForward3D(), _llmAuthor, _timeScale,
-            _weather.Describe(), Readout().AmbientTempC, immediateBootstrap: true);
-        PlaceSurvivorAndCamera(0f, 0.0, moving: false);
-        UpdateAtmosphere(Readout(), 0.0);
-        _hud.Update(Readout(), _timeScale, _paused, _cruise, PresetName(),
-            _weather.Describe(), ActiveNotice(), 0.0, CurrentLlmStatus());
+        _world.Terrain.DynamicWater.AttachWeather(_world.Weather);
+        _world.Terrain.DynamicWater.LiveWatershedSourcesEnabled = true;
+        _world.Terrain.DynamicWater.LiveDirtCarvingEnabled = true;
+        _world.Terrain.DynamicWater.LiveCarvingMorfac = 1.0f;
+        _world.Terrain.DynamicWater.SlowPhysicsIntervalSec = 0.20f;
+
+        (Meter initPx, Meter initPz) = _world.ProjectedPositionMeters;
+        bool skipIntro = _args.ContainsKey("--live-bridge") || _args.ContainsKey("--shot");
+        if (skipIntro)
+        {
+            _world.Terrain.MacroWatershed.DiscoverAtWorld(initPx, initPz);
+            UpdateWorldEnvironment();
+            _streamer.UpdateStreaming(_world, LookForward3D(), _llmAuthor, _timeScale,
+                _weather.Describe(), Readout().AmbientTempC, immediateBootstrap: true);
+            PlaceSurvivorAndCamera(0f, 0.0, moving: false);
+            UpdateAtmosphere(Readout(), 0.0);
+            InitializeDynamicWaterAt(initPx, initPz);
+            UpdateHud(Readout(), _paused, 0.0);
+        }
+        else
+        {
+            UpdateWorldEnvironment(useRawElevation: true);
+            SetMouseLocked(false);
+            _watershedOverlay.StartWorldLoading(_world.Terrain, initPx, initPz, "Generating watershed topology...", 0.04f);
+            BeginWatershedWorldLoad();
+            UpdateAtmosphere(Readout(), 0.0);
+            UpdateHud(Readout(), _paused, 0.0);
+        }
 
         if (_args.TryGetValue("--live-bridge", out string bridgeVal))
         {
             int port = int.TryParse(bridgeVal, out int parsedPort) && parsedPort > 1024 ? parsedPort : 19876;
             _liveBridge = new LiveDevBridge(this, port);
         }
+
+        _prevProcessEndTicks = Stopwatch.GetTimestamp();
+        _hasPrevProcessEnd = true;
+    }
+
+    private void InitializeDynamicWaterAt(Meter px, Meter pz)
+    {
+        Meter initElevAsl = _world.Terrain.Geology.SampleEffectiveAslMeters(
+            _world.Terrain.ElevationAt(px, pz));
+        _world.Terrain.DynamicWater.SeasonalFlowScaleFrac = _world.Weather.SampleRunoffMultiplierFrac(initElevAsl);
+        _world.Terrain.DynamicWater.UpdateFocus(px, pz);
+        _world.Terrain.DynamicWater.Step(Second.Create(0.05));
+        _dynamicWaterRenderer.Sync(
+            _world.Terrain.DynamicWater,
+            _streamer.OriginXMeters,
+            _streamer.OriginZMeters,
+            px.Meters().ToDisplayDouble(),
+            pz.Meters().ToDisplayDouble(),
+            _world.Terrain);
+        _turbulenceParticles.UpdateParticles(
+            _world.Terrain.DynamicWater,
+            _streamer.OriginXMeters,
+            _streamer.OriginZMeters,
+            px.Meters().ToDisplayDouble(),
+            _world.Terrain.ElevationAt(px, pz).Meters().ToDisplayDouble(),
+            pz.Meters().ToDisplayDouble(),
+            0.05f);
+    }
+
+    private void WaitForPendingDynamicWaterStep()
+    {
+        Task pending = _dynStepTask;
+        if (pending == null)
+            return;
+        _dynStepTask = null;
+        try
+        {
+            pending.GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"[Main] DynamicWater.Step async error: {ex}");
+        }
+    }
+
+    private void BeginWatershedWorldLoad()
+    {
+        WaitForPendingDynamicWaterStep();
+        MarkPressedHotkeysAsDown();
+        _postIntroInputGuardSec = 0.25;
+        SetMouseLocked(false);
+        _dragLooking = false;
+
+        _loadingStage = WorldLoadingStage.DiscoverWatershed;
+        _loadingStageElapsedSec = 0.0;
+        _watershedOverlay.SetLoadingProgress(0.04f, "Generating watershed topology...");
+    }
+
+    private void StepWatershedWorldLoad(double delta)
+    {
+        switch (_loadingStage)
+        {
+            case WorldLoadingStage.DiscoverWatershed:
+                UpdateWorldEnvironment();
+                _streamer.Stage1DiscoverWatershed(_world);
+                _watershedOverlay.RefreshCurrentMapSnapshot();
+                _streamer.Stage2StartFarRingAsync(_world.Terrain, out _loadingFarRingFromCache);
+                _loadingStage = WorldLoadingStage.BuildFarRing;
+                _loadingStageElapsedSec = 0.0;
+                _watershedOverlay.SetLoadingProgress(
+                    0.12f,
+                    _loadingFarRingFromCache ? "Loading cached horizon..." : "Generating distant mountain horizon...");
+                break;
+
+            case WorldLoadingStage.BuildFarRing:
+                _loadingStageElapsedSec += Math.Max(0.0, delta);
+                if (_streamer.TryCompleteStagedFarRing())
+                {
+                    _watershedOverlay.SetLoadingProgress(0.28f, "Preparing terrain, forests & creeks...");
+                    _loadingStage = WorldLoadingStage.StartChunks;
+                    _loadingStageElapsedSec = 0.0;
+                }
+                else
+                {
+                    float animP = 0.12f + 0.15f * (1f - MathF.Exp(-(float)_loadingStageElapsedSec * 0.85f));
+                    _watershedOverlay.SetLoadingProgress(
+                        animP,
+                        _loadingFarRingFromCache ? "Loading cached horizon..." : "Generating distant mountain horizon...");
+                }
+                break;
+
+            case WorldLoadingStage.StartChunks:
+            {
+                WorldReadout r = Readout();
+                _streamer.Stage3StartChunks(_world, LookForward3D(), _llmAuthor, _timeScale,
+                    _weather.Describe(), r.AmbientTempC, out int totalChunks, out _loadingChunksFromCache);
+                string startVerb = _loadingChunksFromCache ? "Loading cached chunks" : "Building terrain, forests & creeks";
+                _watershedOverlay.SetLoadingProgress(0.28f,
+                    string.Create(CultureInfo.InvariantCulture, $"{startVerb} (0 / {totalChunks} chunks)..."));
+                _loadingStage = WorldLoadingStage.BuildChunks;
+                break;
+            }
+
+            case WorldLoadingStage.BuildChunks:
+            {
+                bool done = _streamer.Stage3StepChunks(_world, out int uploaded, out int total);
+                float frac = total > 0 ? (float)uploaded / total : 1f;
+                float p = 0.28f + 0.60f * frac;
+                if (done)
+                {
+                    _watershedOverlay.SetLoadingProgress(0.88f, "Initializing dynamic creeks & snowpack...");
+                    _loadingStage = WorldLoadingStage.InitializeDynamicWater;
+                }
+                else
+                {
+                    string stepVerb = _loadingChunksFromCache ? "Loading cached chunks" : "Building terrain, forests & creeks";
+                    _watershedOverlay.SetLoadingProgress(p,
+                        string.Create(CultureInfo.InvariantCulture, $"{stepVerb} ({uploaded} / {total} chunks)..."));
+                }
+                break;
+            }
+
+            case WorldLoadingStage.InitializeDynamicWater:
+            {
+                (Meter px, Meter pz) = _world.ProjectedPositionMeters;
+                InitializeDynamicWaterAt(px, pz);
+                _watershedOverlay.SetLoadingProgress(0.96f, "Placing survivor & atmosphere...");
+                _loadingStage = WorldLoadingStage.FinalizeAndEnter;
+                break;
+            }
+
+            case WorldLoadingStage.FinalizeAndEnter:
+            {
+                PlaceSurvivorAndCamera(0f, 0.0, moving: false);
+                WorldReadout r = Readout();
+                UpdateAtmosphere(r, 0.0);
+                UpdateHud(r, _paused, 0.0);
+                MarkPressedHotkeysAsDown();
+                _postIntroInputGuardSec = 0.25;
+                _loadingStage = WorldLoadingStage.None;
+                _watershedOverlay.SetLoadingProgress(1.0f, "Placing survivor & atmosphere...");
+                _watershedOverlay.DismissIntro();
+                break;
+            }
+        }
     }
 
     public override void _Input(InputEvent @event)
     {
+        if (_isSnowBench)
+        {
+            _snowBench.HandleInput(@event);
+            return;
+        }
+
+        if (_watershedOverlay.IsIntroActive)
+            return;
+
+        if (_watershedOverlay.IsGameplayMapOpen)
+        {
+            if (@event is InputEventMouseButton || @event is InputEventMouseMotion)
+                GetViewport().SetInputAsHandled();
+            return;
+        }
+
         if (_noteDialogOpen || _hud.NoteDialogOpen || _noteCaptureInProgress)
             return;
 
@@ -197,6 +588,24 @@ public partial class Main : Node3D
             bool inScene = mb.Position.X < sceneRightEdge;
             if (mb.ButtonIndex == MouseButton.Left)
             {
+                if (_waterTool != DynamicWaterTool.Off)
+                {
+                    if (mb.Pressed && inScene && !_hud.InspectorOpen)
+                    {
+                        Vector2 aimPos = _mouseLocked
+                            ? new Vector2(sceneRightEdge * 0.5f, viewSize.Y * 0.5f)
+                            : mb.Position;
+                        _waterBrushHeld = true;
+                        _waterBrushCooldownSec = 0.07;
+                        ApplyWaterToolAtScreenPos(aimPos, singleClick: true);
+                    }
+                    else if (!mb.Pressed)
+                    {
+                        _waterBrushHeld = false;
+                    }
+                    return;
+                }
+
                 if (mb.Pressed && inScene && !_hud.InspectorOpen)
                 {
                     _dragLooking = true;
@@ -293,23 +702,63 @@ public partial class Main : Node3D
 
     public override void _Process(double delta)
     {
+        if (_isSnowBench)
+        {
+            _snowBench.Tick(delta);
+            _liveBridge?.DrainOnMainThread();
+            if (_shotPath.Length > 0 && ++_shotFrame >= _shotFrames)
+                SaveShotAndQuit();
+            _prevProcessEndTicks = Stopwatch.GetTimestamp();
+            _hasPrevProcessEnd = true;
+            return;
+        }
+
+        long processStartTicks = Stopwatch.GetTimestamp();
+        double renderAndEngineMs = _hasPrevProcessEnd
+            ? GodotMath.TicksToMs(processStartTicks - _prevProcessEndTicks)
+            : 0.0;
+
+        long tDynWait0 = Stopwatch.GetTimestamp();
+        WaitForPendingDynamicWaterStep();
+        double dynStepMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tDynWait0);
+        double dynStepBgMs = _lastDynStepBgMs;
+
+        if (_watershedOverlay.IsIntroActive)
+        {
+            StepWatershedWorldLoad(delta);
+            _liveBridge?.DrainOnMainThread();
+            _prevProcessEndTicks = Stopwatch.GetTimestamp();
+            _hasPrevProcessEnd = true;
+            return;
+        }
+
+        if (_postIntroInputGuardSec > 0.0)
+            _postIntroInputGuardSec = Math.Max(0.0, _postIntroInputGuardSec - Math.Min(delta, 0.05));
+
         if (_noticeTimerSec > 0.0)
         {
             _noticeTimerSec -= delta;
             if (_noticeTimerSec <= 0.0) _notice = "";
         }
 
+        bool ctrlHeld = Input.IsKeyPressed(Key.Ctrl);
+        bool mapOpen = _watershedOverlay.IsGameplayMapOpen;
         bool noteBlocking = _noteDialogOpen || _hud.NoteDialogOpen || _noteCaptureInProgress;
-        if (!noteBlocking && JustPressed(Key.F9))
+        if (!noteBlocking && !mapOpen)
         {
-            BeginCaptureNoteAsync();
-            noteBlocking = true;
+            bool f9Pressed = JustPressed(Key.F9);
+            bool sPressed = JustPressed(Key.S);
+            if (f9Pressed || (ctrlHeld && sPressed))
+            {
+                BeginCaptureNoteAsync();
+                noteBlocking = true;
+            }
         }
 
         bool autowalk = _args.ContainsKey("--autowalk");
         if (!noteBlocking)
         {
-            if (autowalk)
+            if (autowalk && !mapOpen)
             {
                 ApplyMovementVector(0f, 1f);
             }
@@ -322,41 +771,162 @@ public partial class Main : Node3D
         bool simPaused = _paused || noteBlocking;
         UpdateWorldEnvironment();
 
+        long tWorld0 = Stopwatch.GetTimestamp();
         if (!simPaused)
             _world.Advance(Second.Create(Math.Min(delta, MaxFrameSec) * _timeScale));
+        double worldAdvanceMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tWorld0);
 
-        _llmAuthor.DrainCompleted(_world.Terrain, _world.Chunks, ShowNotice, _world.NoteEvent);
+        if (!noteBlocking && !mapOpen && _waterBrushHeld
+            && (_waterTool == DynamicWaterTool.DigBed || _waterTool == DynamicWaterTool.RaiseBerm))
+        {
+            _waterBrushCooldownSec -= delta;
+            if (_waterBrushCooldownSec <= 0.0)
+            {
+                _waterBrushCooldownSec = 0.065;
+                Vector2 viewSize = GetViewport().GetVisibleRect().Size;
+                float sceneRightEdge = viewSize.X - HudPanelWidthPx;
+                Vector2 aimPos = _mouseLocked
+                    ? new Vector2(sceneRightEdge * 0.5f, viewSize.Y * 0.5f)
+                    : GetViewport().GetMousePosition();
+                ApplyWaterToolAtScreenPos(aimPos, singleClick: false);
+            }
+        }
+
+        _llmAuthor.DrainCompleted(_world.Terrain, _world.Chunks, ShowNotice, _world.NoteEvent, _streamer.IsChunkLoadedNear);
         WorldReadout readout = Readout();
+
+        long tStreamer0 = Stopwatch.GetTimestamp();
         _streamer.UpdateStreaming(_world, LookForward3D(), _llmAuthor, _timeScale,
             _weather.Describe(), readout.AmbientTempC);
+        double streamerMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tStreamer0);
+
+        (Meter dynPx, Meter dynPz) = _world.ProjectedPositionMeters;
+        double dynWx = dynPx.Meters().ToDisplayDouble();
+        double dynWz = dynPz.Meters().ToDisplayDouble();
+        Meter dynElevM = _world.Terrain.ElevationAt(dynPx, dynPz);
+        double dynWy = dynElevM.Meters().ToDisplayDouble();
+        Meter dynElevAsl = _world.Terrain.Geology.SampleEffectiveAslMeters(dynElevM);
+        DynamicWaterField dynamicWater = _world.Terrain.DynamicWater;
+        dynamicWater.SeasonalFlowScaleFrac = _world.Weather.SampleRunoffMultiplierFrac(dynElevAsl);
+
+        long tDynFocus0 = Stopwatch.GetTimestamp();
+        dynamicWater.UpdateFocus(dynPx, dynPz);
+        double dynFocusMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tDynFocus0);
+
+        double particlesMs = 0.0;
+        if (!simPaused)
+        {
+            long tParticles0 = Stopwatch.GetTimestamp();
+            _cachedSnowMeltForParticles = CurrentSnowMeltFrac();
+            _turbulenceParticles.UpdateParticles(
+                dynamicWater,
+                _streamer.OriginXMeters,
+                _streamer.OriginZMeters,
+                dynWx,
+                dynWy,
+                dynWz,
+                (float)Math.Min(delta, 0.05),
+                _sampleSnowSurfaceYDelegate ??= SampleSolidSnowSurfaceYMetersFast);
+            particlesMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tParticles0);
+        }
+
+        dynamicWater.GetAndClearDirtyBedChunks(_dirtyBedChunks);
+        _lastDirtyBedChunkCount = _dirtyBedChunks.Count;
+        long tDirtyBed0 = Stopwatch.GetTimestamp();
+        if (_dirtyBedChunks.Count > 0 || _streamer.HasPendingDirtyBedChunks)
+            _streamer.RebuildDirtyBedChunks(_world, _dirtyBedChunks);
+        double dirtyBedMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tDirtyBed0);
 
         float movedM = (float)Math.Max(0.0, readout.OdometerMeters - _lastOdometerM);
         _lastOdometerM = readout.OdometerMeters;
         bool moving = _world.Moves && _world.CreditedSpeedMps > SpeedMps.Zero && !simPaused;
 
         PlaceSurvivorAndCamera(movedM, delta, moving);
+
+        long tAtmo0 = Stopwatch.GetTimestamp();
         UpdateAtmosphere(readout, simPaused ? 0.0 : delta);
+        double atmoMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tAtmo0);
+
+        long tDynRender0 = Stopwatch.GetTimestamp();
+        _dynamicWaterRenderer.Sync(
+            dynamicWater,
+            _streamer.OriginXMeters,
+            _streamer.OriginZMeters,
+            dynWx,
+            dynWz,
+            _world.Terrain);
+        double dynRenderSyncMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tDynRender0);
+
+        UpdateWaterToolBadge();
+        if (_watershedOverlay.IsGameplayMapOpen)
+            _watershedOverlay.UpdateGameplayMap(_world.Terrain, dynPx, dynPz);
 
         if (readout.ElapsedWorldSeconds - _lastRowWorldSeconds >= RowWorldSeconds)
         {
             _lastRowWorldSeconds = readout.ElapsedWorldSeconds;
             _recorder.Row(readout);
         }
-        if (!noteBlocking && _recorder.Opened && JustPressed(Key.L))
+        if (!noteBlocking && !mapOpen && _recorder.Opened && JustPressed(Key.L))
         {
             _recorder.WriteNow(readout);
             ShowNotice("wrote session log row");
         }
 
         bool shownPaused = _noteCaptureInProgress ? _pausedBeforeNote : simPaused;
-        _hud.Update(readout, _timeScale, shownPaused, _cruise, PresetName(),
-            _weather.Describe(), ActiveNotice(), delta, CurrentLlmStatus());
+        long tHud0 = Stopwatch.GetTimestamp();
+        UpdateHud(readout, shownPaused, delta);
+        double hudMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tHud0);
+
+        long tAudio0 = Stopwatch.GetTimestamp();
         _audio.UpdateAudio(readout, _weather, _windPhase, _timeScale, simPaused, delta, SampleNearbyStreamAudioGain());
+        double audioMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tAudio0);
+
+        double processMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - processStartTicks);
+        var perfSample = new FramePerfMetrics
+        {
+            FrameMs = renderAndEngineMs + processMs,
+            ProcessMs = processMs,
+            RenderAndEngineMs = renderAndEngineMs,
+            WorldAdvanceMs = worldAdvanceMs,
+            StreamerMs = streamerMs,
+            DynFocusMs = dynFocusMs,
+            DynStepMs = dynStepMs,
+            DynStepBgMs = dynStepBgMs,
+            ParticlesMs = particlesMs,
+            DirtyBedMs = dirtyBedMs,
+            DynRenderSyncMs = dynRenderSyncMs,
+            TerrainGridMs = _dynamicWaterRenderer.LastTerrainGridMs,
+            MeshRebuildMs = _dynamicWaterRenderer.LastMeshRebuildMs,
+            SurfaceTexMs = _dynamicWaterRenderer.LastSurfaceTexMs,
+            MaskTexMs = _dynamicWaterRenderer.LastMaskTexMs,
+            ObstaclesMs = _dynamicWaterRenderer.LastObstaclesMs,
+            AtmoMs = atmoMs,
+            HudMs = hudMs,
+            AudioMs = audioMs,
+            DrawCalls = Performance.GetMonitor(Performance.Monitor.RenderTotalDrawCallsInFrame),
+            Primitives = Performance.GetMonitor(Performance.Monitor.RenderTotalPrimitivesInFrame),
+            RenderObjects = Performance.GetMonitor(Performance.Monitor.RenderTotalObjectsInFrame),
+        };
+        RecordPerfSample(perfSample);
 
         _liveBridge?.DrainOnMainThread();
 
+        if (!simPaused && !_quitting)
+        {
+            Second stepDt = Second.Create(Math.Min(delta, 0.033));
+            _dynStepTask = Task.Run(() =>
+            {
+                var sw = Stopwatch.StartNew();
+                dynamicWater.Step(stepDt);
+                _lastDynStepBgMs = sw.Elapsed.TotalMilliseconds;
+            });
+        }
+
         if (_shotPath.Length > 0 && ++_shotFrame >= _shotFrames)
             SaveShotAndQuit();
+
+        _prevProcessEndTicks = Stopwatch.GetTimestamp();
+        _hasPrevProcessEnd = true;
     }
 
     public override void _Notification(int what)
@@ -368,6 +938,8 @@ public partial class Main : Node3D
         }
         else if (what == NotificationWMCloseRequest)
         {
+            _quitting = true;
+            WaitForPendingDynamicWaterStep();
             SetMouseLocked(false);
             _liveBridge?.Dispose();
             _llmAuthor?.Dispose();
@@ -376,14 +948,26 @@ public partial class Main : Node3D
         }
     }
 
+    public override void _ExitTree()
+    {
+        _quitting = true;
+        WaitForPendingDynamicWaterStep();
+    }
+
     private void BuildWorld()
     {
-        var field = new TerrainField();
+        TerrainTopographyProfile profile = _args.TryGetValue("--profile", out string profileText)
+            && string.Equals(profileText, "repeating", StringComparison.OrdinalIgnoreCase)
+                ? TerrainTopographyProfile.RepeatingMassifs
+                : TerrainTopographyProfile.ContinentalDivideSpine;
+        var field = new TerrainField(topographyProfile: profile);
         _world = new TerrainWorld(field, WorldSeconds.Seconds(0.25))
         {
             FoodFraction = FoodFraction.Fraction(0.0),
             AmbientHydration = false,
+            UseDynamicWeather = true,
         };
+        SyncEnvironmentFromRawElevation();
         ApplyClothingPreset();
 
         if (_args.TryGetValue("--start-x", out string xText)
@@ -392,43 +976,47 @@ public partial class Main : Node3D
         if (_args.TryGetValue("--start-z", out string zText)
             && double.TryParse(zText, out double sz))
             _world.State.PositionZMeters = Meter.Create(sz);
+        SyncEnvironmentFromRawElevation();
+    }
+
+    private void SyncEnvironmentFromRawElevation()
+    {
+        _world.SyncDynamicEnvironmentFromRawElevation();
     }
 
     private void BuildEnvironment3D()
     {
-        ImageTexture clearHdri = _streamer.Assets.ClearSkyHdri;
-        _hasHdriSky = clearHdri != null;
-
+        // Use Godot's sun-locked ProceduralSkyMaterial so the visible sun disc always
+        // tracks the exact physical solar azimuth and elevation of _sunLight (RockiesWeatherModel)
+        // rather than a static HDRI skybox with a baked sun in the wrong sky direction.
         _proceduralSkyMat = new ProceduralSkyMaterial
         {
-            SkyCurve = 0.28f,
+            SkyCurve = 0.24f,
             GroundCurve = 0.15f,
-        };
-        _panoramaSkyMat = new PanoramaSkyMaterial
-        {
-            Panorama = clearHdri,
-            Filter = true,
+            SunAngleMax = 14.0f,
+            SunCurve = 0.08f,
+            UseDebanding = true,
         };
         _sky = new Sky
         {
-            SkyMaterial = _hasHdriSky ? (Material)_panoramaSkyMat : _proceduralSkyMat,
+            SkyMaterial = _proceduralSkyMat,
         };
 
         var env = new global::Godot.Environment
         {
             BackgroundMode = global::Godot.Environment.BGMode.Sky,
             Sky = _sky,
-            TonemapMode = global::Godot.Environment.ToneMapper.Aces,
-            TonemapExposure = 1.05f,
+            TonemapMode = global::Godot.Environment.ToneMapper.Agx,
+            TonemapExposure = 0.82f,
             TonemapWhite = 6.0f,
-            SsaoEnabled = true,
-            SsaoRadius = 1.15f,
-            SsaoIntensity = 2.6f,
+            SsaoEnabled = false,
+            SsaoRadius = 0.55f,
+            SsaoIntensity = 0.55f,
             SsaoPower = 1.6f,
             SsaoDetail = 0.75f,
             SsaoHorizon = 0.06f,
             SsaoSharpness = 0.85f,
-            SsilEnabled = true,
+            SsilEnabled = false,
             SsilRadius = 4.5f,
             SsilIntensity = 0.85f,
             SsilSharpness = 0.85f,
@@ -438,7 +1026,8 @@ public partial class Main : Node3D
             SsrFadeOut = 2.0f,
             SsrDepthTolerance = 0.25f,
             AmbientLightSource = global::Godot.Environment.AmbientSource.Sky,
-            AmbientLightSkyContribution = 0.45f,
+            AmbientLightSkyContribution = 0.50f,
+            AmbientLightColor = new Color(0.44f, 0.67f, 0.98f),
             FogEnabled = true,
             FogMode = global::Godot.Environment.FogModeEnum.Exponential,
             FogDensity = 0.00028f,
@@ -447,16 +1036,22 @@ public partial class Main : Node3D
         _worldEnv = new WorldEnvironment { Environment = env };
         AddChild(_worldEnv);
 
+        GetViewport().UseTaa = true;
+        GetViewport().MeshLodThreshold = 2.5f;
+        RenderingServer.DirectionalSoftShadowFilterSetQuality(RenderingServer.ShadowQuality.SoftLow);
+
         _sunLight = new DirectionalLight3D
         {
             ShadowEnabled = true,
             DirectionalShadowMode = DirectionalLight3D.ShadowMode.Parallel2Splits,
-            DirectionalShadowMaxDistance = 115.0f,
+            DirectionalShadowBlendSplits = false,
+            DirectionalShadowMaxDistance = 75.0f,
             DirectionalShadowSplit1 = 0.22f,
             DirectionalShadowFadeStart = 0.82f,
-            ShadowBias = 0.025f,
-            ShadowNormalBias = 1.1f,
-            ShadowBlur = 1.3f,
+            ShadowBias = 0.058f,
+            ShadowNormalBias = 1.18f,
+            DirectionalShadowPancakeSize = 20.0f,
+            ShadowBlur = 1.05f,
         };
         AddChild(_sunLight);
     }
@@ -466,6 +1061,13 @@ public partial class Main : Node3D
         _llmAuthor = new LlmWorldAuthor();
         _streamer = new TerrainStreamer3D();
         AddChild(_streamer);
+
+        _dynamicWaterRenderer = new DynamicWaterRenderer3D { Name = "DynamicWaterRenderer3D" };
+        AddChild(_dynamicWaterRenderer);
+        _dynamicWaterRenderer.InitializeMaterials(_streamer.Assets);
+
+        _turbulenceParticles = new TurbulenceParticles3D { Name = "TurbulenceParticles3D" };
+        AddChild(_turbulenceParticles);
     }
 
     private void BuildSurvivorAndCamera()
@@ -497,8 +1099,20 @@ public partial class Main : Node3D
 
     private void BuildWeatherOverlay()
     {
+        _precipitation3D = new Precipitation3D { Name = "Precipitation3D" };
+        AddChild(_precipitation3D);
+        _snowTracks3D = new SnowTracks3D();
+        _snowDeformMesh3D = new SnowDeformMesh3D { Name = "SnowDeformMesh3D" };
+        AddChild(_snowDeformMesh3D);
+        _streamer?.Assets?.RegisterSnowDeformMaterial(_snowDeformMesh3D.Material);
+        _snowChunks3D = new SnowChunks3D { Name = "SnowChunks3D" };
+        AddChild(_snowChunks3D);
+        _streamer?.Assets?.RegisterSnowChunksMaterial(_snowChunks3D.Material);
+        _snowDeformMesh3D.BindChunkShadowTexture(_snowChunks3D.ChunkShadowTexture);
+
         WeatherKind kind = WeatherKind.Clear;
         if (_args.TryGetValue("--weather", out string name))
+        {
             kind = name.ToLowerInvariant() switch
             {
                 "wind" => WeatherKind.Wind,
@@ -507,19 +1121,21 @@ public partial class Main : Node3D
                 "storm" => WeatherKind.Storm,
                 _ => WeatherKind.Clear,
             };
-        _weatherIndex = Array.IndexOf(WeatherCycle, kind);
-        if (_weatherIndex < 0) _weatherIndex = 0;
+            _world.Weather.Override = kind switch
+            {
+                WeatherKind.Wind => RockiesWeatherOverride.WindyRidge,
+                WeatherKind.Rain => RockiesWeatherOverride.SummerMonsoonStorm,
+                WeatherKind.Snow => RockiesWeatherOverride.WinterSnowstorm,
+                WeatherKind.Storm => RockiesWeatherOverride.AlpineBlizzard,
+                _ => RockiesWeatherOverride.ClearWarm,
+            };
+        }
 
         float intensity = kind == WeatherKind.Clear ? 0f : 0.6f;
         if (_args.TryGetValue("--weather-intensity", out string intensityText)
             && float.TryParse(intensityText, out float parsed))
             intensity = Mathf.Clamp(parsed, 0f, 1f);
         _weather = new WeatherState(kind, intensity);
-        _weatherScene.Build();
-
-        var canvas = new CanvasLayer { Layer = 4 };
-        canvas.AddChild(_weatherScene);
-        AddChild(canvas);
     }
 
     private void PlaceSurvivorAndCamera(float movedM, double deltaSec, bool moving)
@@ -527,9 +1143,31 @@ public partial class Main : Node3D
         (Meter px, Meter pz) = _world.ProjectedPositionMeters;
         double wx = px.Meters().ToDisplayDouble();
         double wz = pz.Meters().ToDisplayDouble();
-        double wy = _world.Terrain.ElevationAt(px, pz).Meters().ToDisplayDouble();
+        // Ground visual avatar directly on the rendered chunk triangle surface when loaded so retroactive
+        // macro-watershed carving can never sink the survivor underground while a chunk rebuilds.
+        double wy = _streamer.TrySampleChunkBareHeightMeters(wx, wz, out float renderedBareY)
+            ? renderedBareY
+            : _world.Terrain.ElevationAt(px, pz).Meters().ToDisplayDouble();
 
-        Vector3 pos = _streamer.WorldToLocal(wx, wy, wz);
+        float snowMelt = CurrentSnowMeltFrac();
+        float snowDepthM = SampleVisualSnowDepthMeters(px, pz, wx, wy, wz, snowMelt, out bool submerged);
+        float rawBootSinkM = (float)_world.CurrentSnowSupport.BootSinkageMeters.Meters().ToDisplayDouble();
+        float maxSinkM = MathF.Max(0.0f, snowDepthM - 0.01f);
+        float targetBootSinkM = submerged ? 0.0f : Math.Clamp(rawBootSinkM, 0.0f, maxSinkM);
+        if (!_hasSmoothedBootSink || deltaSec <= 0.0)
+        {
+            _smoothedBootSinkM = targetBootSinkM;
+            _hasSmoothedBootSink = true;
+        }
+        else
+        {
+            float alpha = 1.0f - MathF.Exp(-(float)deltaSec / 0.12f);
+            _smoothedBootSinkM = Mathf.Lerp(_smoothedBootSinkM, targetBootSinkM, Math.Clamp(alpha, 0.0f, 1.0f));
+        }
+        float bootSinkM = Math.Clamp(_smoothedBootSinkM, 0.0f, maxSinkM);
+        float snowStandOffsetM = submerged ? 0f : MathF.Max(0f, snowDepthM - bootSinkM);
+
+        Vector3 pos = _streamer.WorldToLocal(wx, wy + snowStandOffsetM, wz);
         _survivor.Position = pos;
         _survivor.Rotation = new Vector3(0f, _yawRad, 0f);
         _survivor.UpdatePose(movedM, moving, CurrentPackKg(), _carrying,
@@ -539,134 +1177,899 @@ public partial class Main : Node3D
         _cameraYawRig.Rotation = new Vector3(0f, _yawRad, 0f);
         _cameraPitchRig.Rotation = new Vector3(_pitchRad, 0f, 0f);
 
-        // Keep the behind-the-back camera above the terrain when looking up on slopes.
+        // Keep the behind-the-back camera above the rendered snow-displaced terrain and pull forward
+        // along the boom when an uphill convex ridge intrudes between the survivor's body and camera.
         _camera.Position = new Vector3(CameraShoulderRightM, 0.28f, CameraBackDistanceM);
-        Vector3 camLocal = _camera.GlobalPosition;
+        Vector3 desiredCamLocal = _camera.GlobalPosition;
+        Vector3 torsoLocal = pos + new Vector3(0f, 1.35f, 0f);
+        float waistY = MathF.Max(pos.Y + 0.55f, (float)wy + snowDepthM + 0.55f);
+        Vector3 waistLocal = new Vector3(pos.X, MathF.Min(waistY, torsoLocal.Y - 0.15f), pos.Z);
+        float boomLenM = torsoLocal.DistanceTo(desiredCamLocal);
+        float pullT = 1.0f;
+        if (boomLenM > 0.05f)
+        {
+            float minT = Math.Clamp(1.05f / boomLenM, 0.0f, 1.0f);
+            const int losSamples = 10;
+            float prevT = 0.0f;
+            float prevClearanceM = MathF.Max(0.05f, waistLocal.Y - ((float)wy + snowDepthM + 0.10f));
+            for (int i = 1; i <= losSamples; i++)
+            {
+                float t = (float)i / losSamples;
+                Vector3 sampleTorso = torsoLocal.Lerp(desiredCamLocal, t);
+                Vector3 sampleWaist = waistLocal.Lerp(desiredCamLocal, t);
+                double sampleWorldX = sampleTorso.X + _streamer.OriginXMeters;
+                double sampleWorldZ = sampleTorso.Z + _streamer.OriginZMeters;
+                Meter sampleXm = Meter.Create(sampleWorldX);
+                Meter sampleZm = Meter.Create(sampleWorldZ);
+                double sampleGroundY = _streamer.TrySampleChunkBareHeightMeters(sampleWorldX, sampleWorldZ, out float sampleBareY)
+                    ? sampleBareY
+                    : _world.Terrain.ElevationAt(sampleXm, sampleZm).Meters().ToDisplayDouble();
+                float sampleSnowM = SampleVisualSnowDepthMeters(sampleXm, sampleZm, sampleWorldX, sampleGroundY, sampleWorldZ, snowMelt, out _);
+                float surfY = (float)sampleGroundY + sampleSnowM;
+                float torsoClearanceM = sampleTorso.Y - (surfY + 0.35f);
+                float waistMarginM = Mathf.Lerp(0.10f, 0.32f, t);
+                float waistClearanceM = sampleWaist.Y - (surfY + waistMarginM);
+                float clearanceM = MathF.Min(torsoClearanceM, waistClearanceM);
+                if (clearanceM < 0.0f)
+                {
+                    float denom = prevClearanceM - clearanceM;
+                    float frac = denom > 1e-4f ? Math.Clamp(prevClearanceM / denom, 0.0f, 1.0f) : 0.0f;
+                    float hitT = prevT + (t - prevT) * frac;
+                    pullT = MathF.Max(minT, hitT * 0.95f);
+                    break;
+                }
+                prevT = t;
+                prevClearanceM = clearanceM;
+            }
+        }
+
+        Vector3 camLocal = pullT < 0.999f ? torsoLocal.Lerp(desiredCamLocal, pullT) : desiredCamLocal;
         double camWorldX = camLocal.X + _streamer.OriginXMeters;
         double camWorldZ = camLocal.Z + _streamer.OriginZMeters;
-        float minCamY = (float)_world.Terrain.ElevationAt(
-            Meter.Create(camWorldX), Meter.Create(camWorldZ)).Meters().ToDisplayDouble() + 0.45f;
+        Meter camXm = Meter.Create(camWorldX);
+        Meter camZm = Meter.Create(camWorldZ);
+        double camGroundY = _streamer.TrySampleChunkBareHeightMeters(camWorldX, camWorldZ, out float camRenderedBareY)
+            ? camRenderedBareY
+            : _world.Terrain.ElevationAt(camXm, camZm).Meters().ToDisplayDouble();
+        float camSnowM = SampleVisualSnowDepthMeters(camXm, camZm, camWorldX, camGroundY, camWorldZ, snowMelt, out _);
+        float minCamY = (float)camGroundY + camSnowM + 0.45f;
         if (camLocal.Y < minCamY)
-            _camera.GlobalPosition = new Vector3(camLocal.X, minCamY, camLocal.Z);
+            camLocal = new Vector3(camLocal.X, minCamY, camLocal.Z);
+        if (pullT < 0.999f || camLocal.Y > desiredCamLocal.Y + 1e-5f)
+            _camera.GlobalPosition = camLocal;
+    }
+
+    private float _cachedSnowMeltForParticles = 0.2f;
+    private Func<double, double, double> _sampleSnowSurfaceYDelegate;
+    private Func<double, double, float> _sampleSnowCanopyShadeDelegate;
+    private Func<double, double, Vector2> _samplePrecipSurfaceDelegate;
+    private Action<double, double, double, List<Precipitation3D.PrecipObstacle>> _collectPrecipObstaclesDelegate;
+
+    // Collects tree trunks, boulders, overhangs, and deadfall logs from the 3x3 chunks around the precipitation volume
+    // so Precipitation3D can splat a 128x128 (0.5 m/texel) solid-blocking & aerodynamic wake/deflection field.
+    private void CollectPrecipObstaclesFast(
+        double centerX,
+        double centerZ,
+        double halfSpanMeters,
+        List<Precipitation3D.PrecipObstacle> dest)
+    {
+        double bound = halfSpanMeters + 14.0;
+        double chunkSize = WorldChunkStore.ChunkSizeMeters.Meters().ToDisplayDouble();
+        int minCx = (int)Math.Floor((centerX - bound) / chunkSize);
+        int maxCx = (int)Math.Floor((centerX + bound) / chunkSize);
+        int minCz = (int)Math.Floor((centerZ - bound) / chunkSize);
+        int maxCz = (int)Math.Floor((centerZ + bound) / chunkSize);
+
+        for (int cz = minCz; cz <= maxCz; cz++)
+        {
+            for (int cx = minCx; cx <= maxCx; cx++)
+            {
+                if (!_world.Chunks.TryGet(new ChunkCoord(cx, cz), out ChunkState state) || state == null)
+                    continue;
+
+                List<WorldFeature> features = state.Features;
+                for (int i = 0; i < features.Count; i++)
+                {
+                    WorldFeature f = features[i];
+                    if (f.Kind is not (FeatureKind.ConiferTree
+                        or FeatureKind.DeciduousTree
+                        or FeatureKind.Boulder
+                        or FeatureKind.RockOverhang
+                        or FeatureKind.DeadfallLog))
+                        continue;
+
+                    double fx = f.XMeters.Meters().ToDisplayDouble();
+                    double fz = f.ZMeters.Meters().ToDisplayDouble();
+                    if (Math.Abs(fx - centerX) > bound || Math.Abs(fz - centerZ) > bound)
+                        continue;
+
+                    float h = MathF.Max(0.25f, (float)f.HeightMeters.Meters().ToDisplayDouble());
+                    float s = MathF.Max(0.25f, (float)f.ScaleFrac.ToDisplayDouble());
+                    double obsX = fx;
+                    double obsZ = fz;
+                    if (f.Kind == FeatureKind.RockOverhang)
+                    {
+                        float yaw = (float)f.YawRadians.ToDisplayDouble();
+                        double shiftDist = 0.35 * s + 0.12 * Math.Max(2.0, h);
+                        obsX = fx - shiftDist * Math.Sin(yaw);
+                        obsZ = fz - shiftDist * Math.Cos(yaw);
+                    }
+
+                    float baseY = _streamer.TrySampleChunkBareHeightMeters(obsX, obsZ, out float bareY)
+                        ? bareY
+                        : (float)_world.Terrain.ElevationAt(Meter.Create(obsX), Meter.Create(obsZ)).Meters().ToDisplayDouble();
+
+                    switch (f.Kind)
+                    {
+                        case FeatureKind.ConiferTree:
+                        {
+                            float trunkR = Math.Clamp(
+                                (float)WorldChunkStore.EstimateTreeTrunkClearanceRadiusMeters(f.HeightMeters).Meters().ToDisplayDouble() * 0.70f,
+                                0.16f, 0.52f);
+                            float deadness = Math.Clamp((float)f.DeadnessFrac.ToDisplayDouble(), 0.0f, 1.0f);
+                            float liveFrac = 1.0f - deadness;
+                            float porosity = Math.Clamp(0.42f + 0.24f * MathF.Max(0.0f, deadness - 0.50f), 0.42f, 0.66f);
+                            // Beer-Lambert single-crown spruce/fir peak LAI (Hedstrom & Pomeroy 1998): ~1.47-2.10 live -> 0.52-0.65 peak interception; 0 on dead snags.
+                            float laiPeak = (1.47f + 0.63f * Math.Clamp((h - 5.0f) / 10.0f, 0.0f, 1.0f)) * liveFrac;
+                            dest.Add(new Precipitation3D.PrecipObstacle(
+                                obsX, obsZ, baseY,
+                                solidRadiusMeters: trunkR + 0.12f,
+                                solidHeightMeters: h * 0.85f,
+                                canopyRadiusMeters: Math.Clamp(h * 0.18f, 1.2f, 3.4f),
+                                canopyHeightMeters: h,
+                                wakePorosityFrac: porosity,
+                                overheadLaiPeak: laiPeak));
+                            break;
+                        }
+                        case FeatureKind.DeciduousTree:
+                        {
+                            float trunkR = Math.Clamp(
+                                (float)WorldChunkStore.EstimateTreeTrunkClearanceRadiusMeters(f.HeightMeters).Meters().ToDisplayDouble() * 0.65f,
+                                0.14f, 0.48f);
+                            float deadness = Math.Clamp((float)f.DeadnessFrac.ToDisplayDouble(), 0.0f, 1.0f);
+                            // Bare winter aspen branches intercept only ~8-12% of overhead snowfall.
+                            float laiPeak = 0.22f * (1.0f - 0.5f * deadness);
+                            dest.Add(new Precipitation3D.PrecipObstacle(
+                                obsX, obsZ, baseY,
+                                solidRadiusMeters: trunkR + 0.12f,
+                                solidHeightMeters: h * 0.75f,
+                                canopyRadiusMeters: Math.Clamp(h * 0.22f, 1.2f, 3.2f),
+                                canopyHeightMeters: h,
+                                wakePorosityFrac: 0.62f,
+                                overheadLaiPeak: laiPeak));
+                            break;
+                        }
+                        case FeatureKind.Boulder:
+                        {
+                            float rockR = (float)WorldChunkStore.EstimateRockLandmarkRadiusMeters(
+                                FeatureKind.Boulder, f.HeightMeters, f.ScaleFrac).Meters().ToDisplayDouble();
+                            float solidR = MathF.Max(0.65f, rockR * 0.82f) + 0.12f;
+                            float solidH = MathF.Max(0.55f, h * 0.85f);
+                            dest.Add(new Precipitation3D.PrecipObstacle(
+                                obsX, obsZ, baseY,
+                                solidRadiusMeters: solidR,
+                                solidHeightMeters: solidH,
+                                canopyRadiusMeters: solidR,
+                                canopyHeightMeters: solidH,
+                                wakePorosityFrac: 0.0f,
+                                overheadLaiPeak: 0.0f));
+                            break;
+                        }
+                        case FeatureKind.RockOverhang:
+                        {
+                            float rockR = (float)WorldChunkStore.EstimateRockLandmarkRadiusMeters(
+                                FeatureKind.RockOverhang, f.HeightMeters, f.ScaleFrac).Meters().ToDisplayDouble();
+                            float solidR = MathF.Max(1.1f, rockR * 0.78f) + 0.12f;
+                            float solidH = MathF.Max(2.0f, h) * 0.92f;
+                            dest.Add(new Precipitation3D.PrecipObstacle(
+                                obsX, obsZ, baseY,
+                                solidRadiusMeters: solidR,
+                                solidHeightMeters: solidH,
+                                canopyRadiusMeters: solidR,
+                                canopyHeightMeters: solidH,
+                                wakePorosityFrac: 0.0f,
+                                overheadLaiPeak: 0.0f));
+                            break;
+                        }
+                        case FeatureKind.DeadfallLog:
+                        {
+                            float solidR = Math.Clamp(0.35f + 0.12f * s, 0.35f, 0.60f) + 0.12f;
+                            float solidH = Math.Clamp(0.45f + 0.16f * s, 0.45f, 0.75f);
+                            dest.Add(new Precipitation3D.PrecipObstacle(
+                                obsX, obsZ, baseY,
+                                solidRadiusMeters: solidR,
+                                solidHeightMeters: solidH,
+                                canopyRadiusMeters: Math.Clamp(1.5f * s, 1.2f, 2.2f),
+                                canopyHeightMeters: solidH,
+                                wakePorosityFrac: 0.15f,
+                                overheadLaiPeak: 0.0f));
+                            break;
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    // X = solid surface Y (open water surface over water), Y = local snow depth in meters; X = -10000 when no chunk is loaded.
+    private Vector2 SamplePrecipitationSurfaceFast(double wx, double wz)
+    {
+        if (!TrySampleSnowDepthFast(wx, wz, out float bareY, out float snowM, out float distToWaterM))
+            return new Vector2(-10000.0f, 0.0f);
+
+        if (distToWaterM <= 0.05f)
+        {
+            WaterSample ws = _world.Terrain.WaterAt(Meter.Create(wx), Meter.Create(wz));
+            float waterDepthM = MathF.Max(0.0f, (float)ws.WaterDepthMeters.Meters().ToDisplayDouble());
+            return new Vector2(bareY + waterDepthM, 0.0f);
+        }
+
+        return new Vector2(bareY + snowM, snowM);
+    }
+
+    private double SampleSolidSnowSurfaceYMetersFast(double wx, double wz)
+    {
+        if (!TrySampleSnowDepthFast(wx, wz, out float bareY, out float snowM, out _))
+            return double.NegativeInfinity;
+        return bareY + snowM;
+    }
+
+    private float SampleSnowCanopyShadeFast(double wx, double wz)
+    {
+        if (_streamer != null && _streamer.TrySampleChunkSnowAndSurface(
+                wx, wz,
+                out _, out _, out _, out _, out _, out _,
+                out float canopyShade))
+        {
+            return Math.Clamp(canopyShade, 0.0f, 1.0f);
+        }
+        return 0.0f;
+    }
+
+    private void SampleSnowDeformBaseSurfaceFast(
+        double wx,
+        double wz,
+        out float surfaceYMeters,
+        out float snowDepthMeters,
+        out float canopyShade,
+        out float slopeMask)
+    {
+        surfaceYMeters = float.NaN;
+        snowDepthMeters = 0.0f;
+        canopyShade = 0.0f;
+        slopeMask = 0.0f;
+        if (!_streamer.TrySampleChunkSnowAndSurface(
+                wx, wz,
+                out float bareY,
+                out Vector3 bareNorm,
+                out float distToWaterM,
+                out float treeWellDeficit,
+                out float dripBermGain,
+                out float emergentDriftMult,
+                out float chunkCanopyShade))
+        {
+            return;
+        }
+
+        canopyShade = Math.Clamp(chunkCanopyShade, 0.0f, 1.0f);
+        float cliffOk = GodotMath.SmoothStep01(0.52f, 0.78f, bareNorm.Y);
+        if (distToWaterM <= 0.05f)
+        {
+            surfaceYMeters = bareY;
+            return;
+        }
+
+        if (cliffOk > 0.001f)
+        {
+            snowDepthMeters = ComputeVisualSnowDepthMeters(
+                bareY,
+                bareNorm,
+                distToWaterM,
+                treeWellDeficit,
+                dripBermGain,
+                emergentDriftMult,
+                chunkCanopyShade,
+                _cachedSnowMeltForParticles);
+        }
+        surfaceYMeters = bareY + snowDepthMeters;
+        slopeMask = cliffOk * GodotMath.SmoothStep01(0.015f, 0.045f, snowDepthMeters);
+    }
+
+    private bool TrySampleSnowDepthFast(double wx, double wz, out float bareY, out float snowM, out float distToWaterM)
+    {
+        snowM = 0.0f;
+        if (!_streamer.TrySampleChunkSnowAndSurface(
+                wx, wz,
+                out bareY,
+                out Vector3 bareNorm,
+                out distToWaterM,
+                out float treeWellDeficit,
+                out float dripBermGain,
+                out float emergentDriftMult,
+                out float canopyShade))
+        {
+            return false;
+        }
+
+        if (distToWaterM <= 0.05f)
+            return true;
+
+        float elevAslM = BareYToApproxAslMeters(bareY);
+        double flatSweM = _world.Weather.SampleSnowSweMeters(
+            Meter.Create(elevAslM), 0f, 1f, 0f, Fraction.Zero).Meters().ToDisplayDouble();
+        if (flatSweM <= 0.001)
+            return true;
+
+        snowM = ComputeVisualSnowDepthMeters(
+            bareY,
+            bareNorm,
+            distToWaterM,
+            treeWellDeficit,
+            dripBermGain,
+            emergentDriftMult,
+            canopyShade,
+            _cachedSnowMeltForParticles);
+        return true;
+    }
+
+    private static float BareYToApproxAslMeters(float bareYMeters) =>
+        2820.0f + Math.Clamp((bareYMeters - 3.0f) / 277.0f, 0.0f, 1.4f) * 1000.0f;
+
+    // Inverse of the static-weather mapping (cover 0.85 <-> 0.24 m SWE, [D]) applied to the modelled SWE at the survivor.
+    private float SnowCoverFromModelSwe()
+    {
+        (Meter px, Meter pz) = _world.ProjectedPositionMeters;
+        if (!_streamer.TrySampleChunkBareHeightMeters(
+                px.Meters().ToDisplayDouble(), pz.Meters().ToDisplayDouble(), out float bareY))
+            return 0.0f;
+        float elevAslM = BareYToApproxAslMeters(bareY);
+        float sweM = (float)_world.Weather.SampleSnowSweMeters(
+            Meter.Create(elevAslM), 0f, 1f, 0f, Fraction.Zero).Meters().ToDisplayDouble();
+        return 0.85f * GodotMath.SmoothStep01(0.0f, 0.24f, sweM);
+    }
+
+    private float CurrentSnowMeltFrac()
+    {
+        double tempC = _world.Environment.AmbientTempC.Celsius().ToDisplayDouble();
+        return Math.Clamp(((float)tempC + 2.0f) / 8.0f, 0.08f, 1.0f);
+    }
+
+    private float SampleVisualSnowDepthMeters(
+        Meter xm, Meter zm, double wx, double bareY, double wz, float snowMelt, out bool submerged)
+    {
+        float distToWaterM;
+        float treeWellDeficit;
+        float dripBermGain;
+        float emergentDriftMult;
+        float canopyShade;
+        Vector3 bareNorm;
+
+        if (_streamer.TrySampleChunkSnowAndSurface(
+                wx, wz,
+                out _,
+                out bareNorm,
+                out distToWaterM,
+                out treeWellDeficit,
+                out dripBermGain,
+                out emergentDriftMult,
+                out canopyShade))
+        {
+            submerged = distToWaterM <= 0.001f;
+            if (submerged)
+                return 0.0f;
+        }
+        else
+        {
+            WaterSample ws = _world.Terrain.WaterAt(xm, zm);
+            submerged = ws.IsSubmerged;
+            float wetness = (float)ws.WetnessFrac.ToDisplayDouble();
+            bool isOpenWater = ws.IsSubmerged || ws.WaterDepthMeters.Meters().ToDisplayDouble() > 0.005;
+            if (isOpenWater)
+                return 0.0f;
+
+            distToWaterM = 6.0f;
+            bool nearWater = wetness > 0.005f || _world.Terrain.DynamicWater.HasActiveBlocks;
+            if (!nearWater)
+            {
+                for (int dz = -6; dz <= 6 && !nearWater; dz++)
+                {
+                    Meter zmCheck = Meter.Create(wz + dz);
+                    for (int dx = -6; dx <= 6; dx++)
+                    {
+                        if (dx == 0 && dz == 0)
+                            continue;
+                        WaterSample cws = _world.Terrain.WaterAt(Meter.Create(wx + dx), zmCheck);
+                        if (cws.IsSubmerged || cws.WaterDepthMeters.Meters().ToDisplayDouble() > 0.005
+                            || cws.WetnessFrac.ToDisplayDouble() > 0.005)
+                        {
+                            nearWater = true;
+                            break;
+                        }
+                    }
+                }
+            }
+
+            if (nearWater)
+            {
+                const float stepM = 0.5f;
+                const int ringRadiusSteps = 12; // 12 * 0.5 m = 6.0 m
+                const float maxRadiusSq = 6.0f * 6.0f;
+                float minDistSq = 6.0f * 6.0f;
+                for (int dz = -ringRadiusSteps; dz <= ringRadiusSteps; dz++)
+                {
+                    float distZ = dz * stepM;
+                    float distZSq = distZ * distZ;
+                    if (distZSq >= minDistSq)
+                        continue;
+                    Meter zmSample = Meter.Create(wz + distZ);
+                    for (int dx = -ringRadiusSteps; dx <= ringRadiusSteps; dx++)
+                    {
+                        if (dx == 0 && dz == 0)
+                            continue;
+                        float distX = dx * stepM;
+                        float distSq = distX * distX + distZSq;
+                        if (distSq > maxRadiusSq || distSq >= minDistSq)
+                            continue;
+                        WaterSample bws = _world.Terrain.WaterAt(Meter.Create(wx + distX), zmSample);
+                        if (bws.IsSubmerged || bws.WaterDepthMeters.Meters().ToDisplayDouble() > 0.005)
+                            minDistSq = distSq;
+                    }
+                }
+                if (minDistSq < 6.0f * 6.0f)
+                    distToWaterM = MathF.Sqrt(minDistSq);
+            }
+
+            (Fraction dhdx, Fraction dhdz) = _world.Terrain.GradientAt(xm, zm);
+            bareNorm = new Vector3(-(float)dhdx.ToDisplayDouble(), 1.0f, -(float)dhdz.ToDisplayDouble()).Normalized();
+            if (GodotMath.SmoothStep01(0.52f, 0.78f, bareNorm.Y) <= 0.001f)
+                return 0.0f;
+
+            canopyShade = 0.0f;
+            treeWellDeficit = 0.0f;
+            dripBermGain = 0.0f;
+
+            double chunkSizeM = WorldChunkStore.ChunkSizeMeters.Meters().ToDisplayDouble();
+            ChunkCoord centerCoord = ChunkCoord.FromWorld(xm, zm);
+            const float maxSearchRadiusM = 16.0f;
+            const float maxSearchRadiusSq = maxSearchRadiusM * maxSearchRadiusM;
+            var nearbyChunks = new List<ChunkState>(4);
+            for (int cdz = -1; cdz <= 1; cdz++)
+            {
+                for (int cdx = -1; cdx <= 1; cdx++)
+                {
+                    var cc = new ChunkCoord(centerCoord.ChunkX + cdx, centerCoord.ChunkZ + cdz);
+                    double cMinX = cc.ChunkX * chunkSizeM;
+                    double cMinZ = cc.ChunkZ * chunkSizeM;
+                    double nearX = Math.Clamp(wx, cMinX, cMinX + chunkSizeM);
+                    double nearZ = Math.Clamp(wz, cMinZ, cMinZ + chunkSizeM);
+                    double bdx = wx - nearX;
+                    double bdz = wz - nearZ;
+                    if (bdx * bdx + bdz * bdz > maxSearchRadiusSq)
+                        continue;
+                    if (_world.Chunks.TryGet(cc, out ChunkState chunkState))
+                        nearbyChunks.Add(chunkState);
+                }
+            }
+
+            // Pass 1: accumulate canopy shade & conifer interception tree-well parameters before obstacle evaluation.
+            for (int ci = 0; ci < nearbyChunks.Count; ci++)
+            {
+                foreach (WorldFeature f in nearbyChunks[ci].Features)
+                {
+                    if (f.Kind is not (FeatureKind.ConiferTree or FeatureKind.DeciduousTree))
+                        continue;
+                    float fx = (float)f.XMeters.Meters().ToDisplayDouble();
+                    float fz = (float)f.ZMeters.Meters().ToDisplayDouble();
+                    float dx = (float)wx - fx;
+                    float dz = (float)wz - fz;
+                    float distSq = dx * dx + dz * dz;
+                    if (distSq > 8.0f * 8.0f)
+                        continue;
+
+                    float h = (float)f.HeightMeters.Meters().ToDisplayDouble();
+                    if (h < 4.5f)
+                        continue;
+                    float s = (float)f.ScaleFrac.ToDisplayDouble();
+                    float treeReach = MathF.Max(4.6f, MathF.Min(8.0f, h * 0.35f * MathF.Max(0.8f, s)));
+                    if (distSq >= treeReach * treeReach)
+                        continue;
+                    if (WorldChunkStore.IsWaterOrCarvedBedForWoody(_world.Terrain, f.XMeters, f.ZMeters))
+                        continue;
+                    if (f.Kind == FeatureKind.DeciduousTree
+                        && !WorldChunkStore.IsAspenSiteClearOfRockslide(_world.Terrain, f.XMeters, f.ZMeters))
+                        continue;
+
+                    float dist = MathF.Sqrt(distSq);
+                    if (dist < 4.6f)
+                    {
+                        float canopyStrength = Math.Clamp(0.45f + h * 0.04f, 0.55f, 0.95f);
+                        canopyShade = MathF.Min(1.0f, canopyShade + GodotMath.SmoothFalloff(dist, 4.6f) * canopyStrength * 0.65f);
+                    }
+                    if (f.Kind == FeatureKind.ConiferTree)
+                    {
+                        SnowpackPhysics.ComputeConiferCanopySnowFactors(
+                            f.HeightMeters,
+                            Fraction.Of(Math.Clamp(s, 0.5f, 1.6f)),
+                            Fraction.Of(Math.Clamp((float)f.DeadnessFrac.ToDisplayDouble(), 0.0f, 1.0f)),
+                            Meter.Create(dist),
+                            out Fraction defFrac,
+                            out Fraction bermFrac);
+                        treeWellDeficit = MathF.Max(treeWellDeficit, (float)defFrac.ToDisplayDouble());
+                        dripBermGain = MathF.Max(dripBermGain, (float)bermFrac.ToDisplayDouble());
+                    }
+                }
+            }
+
+            // Pass 2: accumulate Tabler (1975/2003) windward scour & lee snowdrift tails for nearby obstacles.
+            Fraction winterWindDirX = SnowpackPhysics.PrevailingWinterWindDirXFrac;
+            Fraction winterWindDirZ = SnowpackPhysics.PrevailingWinterWindDirZFrac;
+            Fraction canopyShelterFracFallback = Fraction.Of(canopyShade);
+            float obsScourMult = 1.0f;
+            float obsLeeMax = 0.0f;
+            float obsLeeSum = 0.0f;
+            for (int ci = 0; ci < nearbyChunks.Count; ci++)
+            {
+                foreach (WorldFeature f in nearbyChunks[ci].Features)
+                {
+                    if (f.Kind is not (FeatureKind.Boulder or FeatureKind.RockOverhang or FeatureKind.DeadfallLog or FeatureKind.BrushPatch))
+                        continue;
+                    if (f.Kind == FeatureKind.BrushPatch
+                        && WorldChunkStore.IsWaterOrCarvedBedForWoody(_world.Terrain, f.XMeters, f.ZMeters))
+                        continue;
+
+                    float fx = (float)f.XMeters.Meters().ToDisplayDouble();
+                    float fz = (float)f.ZMeters.Meters().ToDisplayDouble();
+                    float dx = (float)wx - fx;
+                    float dz = (float)wz - fz;
+                    if (dx * dx + dz * dz > maxSearchRadiusSq)
+                        continue;
+
+                    float h = (float)f.HeightMeters.Meters().ToDisplayDouble();
+                    float s = (float)f.ScaleFrac.ToDisplayDouble();
+                    if (!TerrainStreamer3D.TryGetObstacleDriftSpec(f.Kind, h, s, out double obsW, out double obsL, out double obsH, out double porosity))
+                        continue;
+
+                    AngleRad yaw = f.Kind is FeatureKind.DeadfallLog or FeatureKind.RockOverhang
+                        ? AngleRad.Radians(f.YawRadians)
+                        : AngleRad.Zero;
+                    float mult = (float)SnowpackPhysics.EvaluateObstacleSnowRedistributionFrac(
+                        xm,
+                        zm,
+                        f.XMeters,
+                        f.ZMeters,
+                        Meter.Create(obsW),
+                        Meter.Create(obsL),
+                        Meter.Create(obsH),
+                        yaw,
+                        Fraction.Of(porosity),
+                        winterWindDirX,
+                        winterWindDirZ,
+                        canopyShelterFracFallback).ToDisplayDouble();
+                    if (mult < 1.0f)
+                    {
+                        obsScourMult = MathF.Max(0.25f, obsScourMult * mult);
+                    }
+                    else if (mult > 1.0f)
+                    {
+                        float delta = mult - 1.0f;
+                        obsLeeSum += delta;
+                        if (delta > obsLeeMax)
+                            obsLeeMax = delta;
+                    }
+                }
+            }
+
+            float topoDriftMult = (float)SnowpackPhysics.ComputeTopographicDriftMultiplierFrac(
+                _world.Terrain, _world.Weather, xm, zm, canopyShelterFracFallback).ToDisplayDouble();
+            float obsLeeAdd = obsLeeMax + 0.35f * (obsLeeSum - obsLeeMax);
+            float obsMult = Math.Clamp(obsScourMult + MathF.Min(1.15f, obsLeeAdd), 0.25f, 2.15f);
+            emergentDriftMult = Math.Clamp(topoDriftMult * obsMult, 0.15f, 2.15f);
+        }
+
+        return ComputeVisualSnowDepthMeters(
+            bareY,
+            bareNorm,
+            distToWaterM,
+            treeWellDeficit,
+            dripBermGain,
+            emergentDriftMult,
+            canopyShade,
+            snowMelt);
+    }
+
+    private float ComputeVisualSnowDepthMeters(
+        double bareY,
+        Vector3 bareNorm,
+        float distToWaterM,
+        float treeWellDeficit,
+        float dripBermGain,
+        float emergentDriftMult,
+        float canopyShade,
+        float snowMelt)
+    {
+        float cliffOk = GodotMath.SmoothStep01(0.52f, 0.78f, bareNorm.Y);
+        if (cliffOk <= 0.001f)
+            return 0.0f;
+
+        float elevAslM = BareYToApproxAslMeters((float)bareY);
+        float pixelSweM = (float)_world.Weather.SampleSnowSweMeters(
+            Meter.Create(elevAslM), bareNorm.X, bareNorm.Y, bareNorm.Z, Fraction.Of(canopyShade)).Meters().ToDisplayDouble();
+        if (pixelSweM <= 0.001f)
+            return 0.0f;
+
+        float treeWellFactor = MathF.Max(0.08f, 1.0f - treeWellDeficit + dripBermGain);
+        float localSweM = MathF.Max(0.0f, pixelSweM * emergentDriftMult * treeWellFactor);
+        float snowDensity = Mathf.Lerp(385.0f, 455.0f, Math.Clamp(snowMelt, 0.0f, 1.0f));
+        float dFull = localSweM * (1000.0f / snowDensity) * cliffOk;
+        if (distToWaterM >= 5.95f)
+            return dFull;
+        return (float)SnowpackPhysics.ComputeCreekReposeSnowDepthMeters(
+            Meter.Create(dFull), Meter.Create(distToWaterM)).Meters().ToDisplayDouble();
     }
 
     private Vector3 LookForward3D() => new Vector3(-MathF.Sin(_yawRad), 0f, -MathF.Cos(_yawRad));
 
-    private string ActiveNotice()
-    {
-        if (_notice.Length > 0) return _notice;
-        (Meter px, Meter pz) = _world.ProjectedPositionMeters;
-        var near = _world.Chunks.FindNearestFeature(px, pz, Meter.Create(10.0));
-        if (near is { } found)
-        {
-            string kindName = LlmWorldAuthor.PrettyKind(found.Feature.Kind);
-            double dist = found.DistanceMeters.Meters().ToDisplayDouble();
-            return found.Feature.IsInspected
-                ? $"{kindName} ({dist:0.#} m) — X to review"
-                : $"{kindName} ({dist:0.#} m) — press X to inspect";
-        }
-        return "";
-    }
-
-    private string CurrentLlmStatus()
-    {
-        (Meter px, Meter pz) = _world.ProjectedPositionMeters;
-        ChunkCoord coord = ChunkCoord.FromWorld(px, pz);
-        _world.Chunks.TryGet(coord, out ChunkState currentChunk);
-        return _llmAuthor.StatusText(currentChunk);
-    }
+    private string ActiveNotice() => _notice;
 
     private void UpdateAtmosphere(WorldReadout readout, double deltaSec)
     {
-        double hour = readout.HourOfDay;
-        Palette.Key look = Palette.At(hour, _weather.Overcast);
+        double hour = _world.Weather.HourOfDay.Hours().ToDisplayDouble();
+        float overcast = (float)Math.Clamp(_world.Weather.CloudCoverFrac.ToDisplayDouble(), 0.0, 1.0);
+        Palette.Key look = Palette.At(hour, overcast);
 
-        float sunElev = Palette.Elevation(hour);
-        float sunAz = Palette.Azimuth(hour);
-        float pitchDeg = Mathf.Clamp(sunElev * 65f, 12f, 75f);
-        float yawDeg = Mathf.Lerp(-75f, 75f, sunAz);
-        _sunLight.RotationDegrees = new Vector3(-pitchDeg, yawDeg, 0f);
-        _sunLight.LightColor = look.Light;
+        PrecipitationDynamicsSample precipSample = _world.CurrentPrecipitation;
+        float precipRate = (float)precipSample.PrecipRateMmPerHour.MmPerHour().ToDisplayDouble();
+        float snowFrac = (float)precipSample.SnowFractionFrac.ToDisplayDouble();
+        float blowingFrac = (float)precipSample.BlowingSnowIntensityFrac.ToDisplayDouble();
+        float sigmaExt = (float)precipSample.ExtinctionCoeffPerMeter.PerMeter().ToDisplayDouble();
+
+        // Direct solar beam transmittance through cloud optical depth + falling precipitation (Kasten & Czeplak 1980; Warren 1982).
+        float directBeamFrac = (1.0f - MathF.Pow(Math.Clamp(overcast, 0.0f, 1.0f), 1.8f))
+            * MathF.Exp(-MathF.Max(0.0f, precipRate) * 0.35f);
+
+        float sunElev = _world.Weather.SunDirY;
+        float dayBlend = Mathf.Clamp((sunElev + 0.12f) / 0.20f, 0f, 1f);
+        dayBlend = dayBlend * dayBlend * (3f - 2f * dayBlend);
+        Vector3 dayDir = new Vector3(
+            _world.Weather.SunDirX,
+            MathF.Max(_world.Weather.SunDirY, 0.16f),
+            _world.Weather.SunDirZ).Normalized();
+        Vector3 nightDir = new Vector3(
+            -_world.Weather.SunDirX * 0.45f,
+            0.42f,
+            -_world.Weather.SunDirZ * 0.45f).Normalized();
+        Vector3 toLight = nightDir.Lerp(dayDir, dayBlend).Normalized();
+        if (MathF.Abs(toLight.Y) > 0.99f)
+            toLight = new Vector3(0.14f, 0.99f, 0.0f).Normalized();
+        _sunLight.Basis = Basis.LookingAt(-toLight, Vector3.Up);
+        Color moonlight = look.Light.Lerp(new Color(0.58f, 0.70f, 0.92f), 0.45f);
+        _sunLight.LightColor = moonlight.Lerp(look.Light, dayBlend);
         float dayEnergy = sunElev > -0.05f
-            ? Mathf.Lerp(0.45f, 1.68f, Mathf.Clamp((sunElev + 0.05f) / 0.65f, 0f, 1f))
-            : 0.22f;
-        _sunLight.LightEnergy = dayEnergy * (1.0f - _weather.Overcast * 0.55f);
+            ? Mathf.Lerp(0.45f, 1.72f, Mathf.Clamp((sunElev + 0.05f) / 0.65f, 0f, 1f))
+            : 0.24f;
+        _sunLight.LightEnergy = sunElev > -0.05f
+            ? dayEnergy * Mathf.Lerp(0.10f, 1.0f, directBeamFrac)
+            : dayEnergy * (1.0f - overcast * 0.55f);
 
-        if (_hasHdriSky)
-        {
-            ImageTexture targetHdri = (_weather.Overcast > 0.45f && _streamer.Assets.OvercastSkyHdri != null)
-                ? _streamer.Assets.OvercastSkyHdri
-                : _streamer.Assets.ClearSkyHdri;
-            if (_panoramaSkyMat.Panorama != targetHdri)
-                _panoramaSkyMat.Panorama = targetHdri;
-            _panoramaSkyMat.EnergyMultiplier = sunElev > -0.05f
-                ? Mathf.Lerp(0.35f, 1.05f, Mathf.Clamp((sunElev + 0.05f) / 0.65f, 0f, 1f)) * (1.0f - _weather.Overcast * 0.35f)
-                : 0.14f;
-        }
-        else
-        {
-            _proceduralSkyMat.SkyTopColor = look.SkyTop;
-            _proceduralSkyMat.SkyHorizonColor = look.SkyHorizon;
-            _proceduralSkyMat.GroundHorizonColor = look.Haze;
-            _proceduralSkyMat.GroundBottomColor = look.Haze.Darkened(0.45f);
-        }
+        // Soften cast shadows smoothly into realistic mountain flat-light under thick overcast / whiteout.
+        _sunLight.ShadowOpacity = sunElev > -0.05f
+            ? Mathf.Lerp(0.05f, 1.0f, GodotMath.SmoothStep01(0.06f, 0.55f, directBeamFrac))
+            : 0.35f;
+
+        // Pass exact world unit vector toward the sun and direct-beam fraction for snow cavity radiosity & bounce.
+        Vector3 sunDirWorld = _sunLight.Basis.Z.Normalized();
+        float sunDirectFrac = sunElev > -0.05f
+            ? directBeamFrac * GodotMath.SmoothStep01(-0.05f, 0.08f, sunElev)
+            : 0.0f;
+        _streamer.Assets.TerrainMaterial.SetShaderParameter("u_sun_dir", sunDirWorld);
+        _streamer.Assets.TerrainMaterial.SetShaderParameter("u_sun_direct_frac", sunDirectFrac);
 
         var env = _worldEnv.Environment;
         Color clearBlueGreyHaze = new Color(0.50f, 0.64f, 0.82f);
-        env.FogLightColor = look.Haze.Lerp(clearBlueGreyHaze, (1.0f - _weather.Overcast) * 0.62f);
-        env.FogDensity = Mathf.Lerp(0.00028f, 0.0040f, _weather.Overcast);
+        float stormSnowVeil = Math.Clamp((precipRate / 4.0f) * snowFrac + blowingFrac * 0.85f, 0.0f, 1.0f);
+        float dayFogScale = sunElev > -0.05f ? 0.92f : 0.24f;
+        Color snowyHaze = new Color(0.80f, 0.85f, 0.91f) * dayFogScale;
+        env.FogLightColor = look.Haze
+            .Lerp(clearBlueGreyHaze, (1.0f - overcast) * 0.62f)
+            .Lerp(snowyHaze, stormSnowVeil * 0.72f);
+
+        // In heavy overcast/whiteout, blend all 4 sky dome colors smoothly into env.FogLightColor so zenith,
+        // sky horizon, ground horizon, and mountain fog form one seamless overcast dome with zero horizon stripe.
+        float whiteoutSkyT = GodotMath.SmoothStep01(0.55f, 0.96f, overcast) * (0.55f + 0.45f * stormSnowVeil);
+        Color fogDome = env.FogLightColor;
+        _proceduralSkyMat.SkyTopColor = look.SkyTop.Lerp(fogDome, whiteoutSkyT);
+        _proceduralSkyMat.SkyHorizonColor = look.SkyHorizon.Lerp(fogDome, whiteoutSkyT);
+        _proceduralSkyMat.GroundHorizonColor = look.Haze.Lerp(fogDome, whiteoutSkyT);
+        _proceduralSkyMat.GroundBottomColor = look.Haze.Darkened(0.45f).Lerp(fogDome, whiteoutSkyT * 0.85f);
+        _proceduralSkyMat.SkyEnergyMultiplier = sunElev > -0.05f
+            ? Mathf.Lerp(0.55f, 1.15f, Mathf.Clamp((sunElev + 0.05f) / 0.65f, 0f, 1f)) * (1.0f - overcast * 0.25f)
+            : 0.20f;
+        // Match lower-hemisphere energy to SkyEnergyMultiplier so FogAerialPerspective never hits a step at EYEDIR.y == 0.
+        _proceduralSkyMat.GroundEnergyMultiplier = _proceduralSkyMat.SkyEnergyMultiplier;
+        // Soften sun disc glare under heavy cloud cover / night while keeping exact alignment with _sunLight.
+        float clearSunDisc = Mathf.Clamp((sunElev + 0.02f) / 0.10f, 0f, 1f) * (1.0f - overcast * 0.88f);
+        _proceduralSkyMat.SunAngleMax = Mathf.Lerp(1.5f, 14.0f, clearSunDisc);
+        _proceduralSkyMat.SunCurve = Mathf.Lerp(0.22f, 0.08f, clearSunDisc);
+
+        // [D] overcast haze extinction floor (1/m); the model's total extinction already contains the clear-air background.
+        float overcastHazeSigmaPerM = Mathf.Lerp(0.00018f, 0.0018f, overcast);
+        // [D] 0.45 /m (about 8.7 m Koschmieder visibility) is the whiteout floor; Godot exponential fog is 1 - exp(-d * density).
+        env.FogDensity = Math.Clamp(MathF.Max(overcastHazeSigmaPerM, sigmaExt), 0.00012f, 0.45f);
+        env.FogAerialPerspective = Mathf.Lerp(0.80f, 0.98f, Math.Clamp(env.FogDensity / 0.025f, 0.0f, 1.0f));
+        env.AmbientLightColor = new Color(0.18f, 0.26f, 0.42f).Lerp(new Color(0.44f, 0.67f, 0.98f), dayBlend);
         env.AmbientLightEnergy = sunElev > -0.05f
-            ? Mathf.Lerp(0.52f, 0.72f, _weather.Overcast)
+            ? Mathf.Lerp(0.56f, 0.92f, overcast)
             : 0.24f;
 
         float snowCover = _weather.Kind == WeatherKind.Snow
-            ? 0.72f
-            : (_weather.Kind == WeatherKind.Storm && readout.AmbientTempC <= 1.0 ? 0.38f : 0.0f);
-        _streamer.SetSnowCover(snowCover);
+            ? 0.78f
+            : (_weather.Kind == WeatherKind.Storm && readout.AmbientTempC <= 1.0 ? 0.44f : 0.0f);
+        if (_world.Weather.Override == RockiesWeatherOverride.WindyRidge)
+            snowCover = MathF.Max(snowCover, SnowCoverFromModelSwe());
+        if (_world.Weather.Season == RockiesSeason.Winter)
+        {
+            snowCover = MathF.Max(snowCover, 0.82f);
+        }
+        else if (_world.Weather.Season == RockiesSeason.Spring)
+        {
+            float springT = Math.Clamp((_world.Weather.DayOfYear - 91f) / 90f, 0.0f, 1.0f);
+            float springSnow = MathF.Max(0.0f, 0.68f * (1.0f - springT * 0.94f));
+            snowCover = MathF.Max(snowCover, springSnow);
+        }
+        float snowMelt = Math.Clamp(((float)readout.AmbientTempC + 2.0f) / 8.0f, 0.08f, 1.0f);
+        float snowFreshness = Math.Clamp(1.0f - snowMelt * 0.85f, 0.15f, 0.95f);
+        if (precipRate > 0.05f && snowFrac > 0.35f)
+        {
+            float fallBoost = GodotMath.SmoothStep01(0.05f, 1.5f, precipRate) * snowFrac;
+            snowFreshness = Math.Clamp(snowFreshness + (0.95f - snowFreshness) * fallBoost, 0.15f, 0.95f);
+        }
+        if (_snowTracks3D != null && _snowTracks3D.Tuning.SnowFreshness >= 0.0f)
+        {
+            snowFreshness = Math.Clamp(_snowTracks3D.Tuning.SnowFreshness, 0.0f, 1.0f);
+        }
+        _streamer.SetSnowCover(snowCover, snowMelt, snowFreshness);
+        _streamer.SetWindState(
+            _world.Weather.SynopticWindDirX,
+            _world.Weather.SynopticWindDirZ,
+            (float)_world.Weather.WindSpeedMps.Mps().ToDisplayDouble());
+        SyncSnowpackLutToStreamer(forceImmediate: deltaSec <= 0.0);
 
         // Push live sun & sky lighting uniforms to unshaded energy-conserving water shaders.
-        static Vector3 ToLinearRgb(Color c) => new Vector3(
-            MathF.Pow(MathF.Max(c.R, 0f), 2.2f),
-            MathF.Pow(MathF.Max(c.G, 0f), 2.2f),
-            MathF.Pow(MathF.Max(c.B, 0f), 2.2f));
+        static Vector3 ToLinearVec3(Color c)
+        {
+            Color lin = GodotMath.ToLinearRgb(c);
+            return new Vector3(lin.R, lin.G, lin.B);
+        }
 
         Vector3 waterSunDir = _sunLight.Basis.Z.Normalized();
-        Vector3 waterSunColor = ToLinearRgb(_sunLight.LightColor) * (_sunLight.LightEnergy * 0.68f);
-        Vector3 skyTopLin = ToLinearRgb(look.SkyTop);
-        Vector3 skyMidLin = ToLinearRgb(look.SkyMid);
+        Vector3 waterSunColor = ToLinearVec3(_sunLight.LightColor) * (_sunLight.LightEnergy * 0.68f);
+        Vector3 skyTopLin = ToLinearVec3(look.SkyTop);
+        Vector3 skyMidLin = ToLinearVec3(look.SkyMid);
         Vector3 waterSkyZenith = skyTopLin * 0.72f + skyMidLin * 0.28f;
-        Vector3 waterSkyHorizon = ToLinearRgb(look.SkyHorizon) * 0.78f;
-        Vector3 waterFogColor = ToLinearRgb(env.FogLightColor);
+        Vector3 waterSkyHorizon = ToLinearVec3(look.SkyHorizon) * 0.78f;
+        Vector3 waterFogColor = ToLinearVec3(env.FogLightColor);
         float waterFogDensity = env.FogDensity;
 
-        ShaderMaterial lakeWaterMat = WildernessAssets.HydrologyWaterMaterial;
-        if (lakeWaterMat != null)
-        {
-            lakeWaterMat.SetShaderParameter("u_sun_dir", waterSunDir);
-            lakeWaterMat.SetShaderParameter("u_sun_color", waterSunColor);
-            lakeWaterMat.SetShaderParameter("u_sky_zenith", waterSkyZenith);
-            lakeWaterMat.SetShaderParameter("u_sky_horizon", waterSkyHorizon);
-            lakeWaterMat.SetShaderParameter("u_fog_color", waterFogColor);
-            lakeWaterMat.SetShaderParameter("u_fog_density", waterFogDensity);
-        }
-        ShaderMaterial streamWaterMat = WildernessAssets.HydrologyStreamMaterial;
-        if (streamWaterMat != null)
-        {
-            streamWaterMat.SetShaderParameter("u_sun_dir", waterSunDir);
-            streamWaterMat.SetShaderParameter("u_sun_color", waterSunColor);
-            streamWaterMat.SetShaderParameter("u_sky_zenith", waterSkyZenith);
-            streamWaterMat.SetShaderParameter("u_sky_horizon", waterSkyHorizon);
-            streamWaterMat.SetShaderParameter("u_fog_color", waterFogColor);
-            streamWaterMat.SetShaderParameter("u_fog_density", waterFogDensity);
-        }
+        PushHydrologyAtmosphereUniforms(
+            WildernessAssets.HydrologyWaterMaterial,
+            waterSunDir, waterSunColor, waterSkyZenith, waterSkyHorizon, waterFogColor, waterFogDensity);
+        PushHydrologyAtmosphereUniforms(
+            WildernessAssets.HydrologyStreamMaterial,
+            waterSunDir, waterSunColor, waterSkyZenith, waterSkyHorizon, waterFogColor, waterFogDensity);
+
+        _dynamicWaterRenderer?.SetAtmosphere(
+            waterSunDir, waterSunColor, waterSkyZenith, waterSkyHorizon, waterFogColor, waterFogDensity);
+        _turbulenceParticles?.SetAtmosphere(_sunLight.LightColor, look.SkyHorizon, _sunLight.LightEnergy);
 
         _windPhase += (float)deltaSec * (1.2f + _weather.Wind * 2.2f);
-        _weatherScene.Update(look, GetViewport().GetVisibleRect().Size,
-            deltaSec, _weather, _windPhase);
+        if (deltaSec > 0.0)
+            _snowLutSyncCooldownSec = Math.Max(0.0, _snowLutSyncCooldownSec - deltaSec);
+
+        // Use terrain+canopy scale wind (CurrentLocalWind) and aloft storm wind (SynopticWind) for 3D precipitation,
+        // never point CurrentMicroShelter wind, so ducking behind one trunk shelters the survivor without calming the storm.
+        double lwx = _world.CurrentLocalWind.WindXMps.Mps().ToDisplayDouble();
+        double lwz = _world.CurrentLocalWind.WindZMps.Mps().ToDisplayDouble();
+        double synSpeedMps = _world.Weather.WindSpeedMps.Mps().ToDisplayDouble();
+        double swx = _world.Weather.SynopticWindDirX * synSpeedMps;
+        double swz = _world.Weather.SynopticWindDirZ * synSpeedMps;
+
+        // Multiple-scattering cloud/snow diffuse sky boost keeps snowflakes bright in overcast flat-light.
+        float precipDiffuseGain = sunElev > -0.05f ? (1.0f + overcast * 0.45f) : 1.0f;
+        Vector3 camForward = -_camera.GlobalTransform.Basis.Z;
+        _cachedSnowMeltForParticles = snowMelt;
+        _precipitation3D?.UpdatePrecipitation(
+            precipSample,
+            _camera.GlobalPosition,
+            camForward,
+            _streamer.OriginXMeters,
+            _streamer.OriginZMeters,
+            (float)lwx,
+            (float)lwz,
+            (float)swx,
+            (float)swz,
+            waterSunDir,
+            waterSunColor,
+            waterSkyZenith * precipDiffuseGain,
+            waterSkyHorizon * precipDiffuseGain,
+            waterFogDensity,
+            deltaSec,
+            paused: deltaSec <= 0.0,
+            sampleSurfaceMeters: _samplePrecipSurfaceDelegate ??= SamplePrecipitationSurfaceFast,
+            collectObstacles: _collectPrecipObstaclesDelegate ??= CollectPrecipObstaclesFast,
+            snowRevision: _world.Weather.SnowpackRevision);
+
+        (Meter trackPx, Meter trackPz) = _world.ProjectedPositionMeters;
+        _sampleTerrainElevationDelegate ??= (tx, tz) =>
+            _world.Terrain.ElevationAt(Meter.Create(tx), Meter.Create(tz)).Meters().ToDisplayDouble();
+        _snowTracks3D?.Update(
+            _world.SnowTracks,
+            trackPx.Meters().ToDisplayDouble(),
+            trackPz.Meters().ToDisplayDouble(),
+            _streamer.OriginXMeters,
+            _streamer.OriginZMeters,
+            _streamer.Assets.TerrainMaterial,
+            _sampleTerrainElevationDelegate);
+        if (_snowChunks3D != null)
+        {
+            _snowChunks3D.SetSunDirection(sunDirWorld);
+            _snowChunks3D.Update(
+                _world.SnowTracks,
+                trackPx.Meters().ToDisplayDouble(),
+                trackPz.Meters().ToDisplayDouble(),
+                _streamer.OriginXMeters,
+                _streamer.OriginZMeters,
+                _sampleSnowSurfaceYDelegate ??= SampleSolidSnowSurfaceYMetersFast,
+                snowFreshness,
+                _snowTracks3D,
+                _sampleSnowCanopyShadeDelegate ??= SampleSnowCanopyShadeFast);
+        }
+        if (_snowDeformMesh3D != null)
+        {
+            _snowDeformMesh3D.SetAtmosphere(sunDirWorld, sunDirectFrac, snowFreshness, snowMelt);
+            _snowDeformMesh3D.SetChunkShadowEnabled(_snowChunks3D != null && _snowChunks3D.Tuning.Enabled);
+            _snowDeformMesh3D.Update(
+                trackPx.Meters().ToDisplayDouble(),
+                trackPz.Meters().ToDisplayDouble(),
+                _streamer.OriginXMeters,
+                _streamer.OriginZMeters,
+                _snowTracks3D,
+                _streamer.Assets.TerrainMaterial,
+                _sampleSnowDeformSurfaceDelegate ??= SampleSnowDeformBaseSurfaceFast);
+        }
+    }
+
+    private static void PushHydrologyAtmosphereUniforms(
+        ShaderMaterial mat,
+        Vector3 sunDir,
+        Vector3 sunColor,
+        Vector3 skyZenith,
+        Vector3 skyHorizon,
+        Vector3 fogColor,
+        float fogDensity)
+    {
+        if (mat == null) return;
+        mat.SetShaderParameter("u_sun_dir", sunDir);
+        mat.SetShaderParameter("u_sun_color", sunColor);
+        mat.SetShaderParameter("u_sky_zenith", skyZenith);
+        mat.SetShaderParameter("u_sky_horizon", skyHorizon);
+        mat.SetShaderParameter("u_fog_color", fogColor);
+        mat.SetShaderParameter("u_fog_density", fogDensity);
     }
 
     private void ReadControls(double deltaSec)
     {
+        if (_watershedOverlay.IsGameplayMapOpen)
+        {
+            if (JustPressed(Key.M) || JustPressed(Key.Escape))
+            {
+                _watershedOverlay.CloseGameplayMap();
+                _keyWasDown[Key.Escape] = Input.IsKeyPressed(Key.Escape);
+                _keyWasDown[Key.M] = Input.IsKeyPressed(Key.M);
+                ShowNotice("watershed map closed");
+            }
+            return;
+        }
+
         if (JustPressed(Key.Escape))
         {
             if (_mouseLocked)
@@ -675,11 +2078,25 @@ public partial class Main : Node3D
                 ShowNotice("cursor free (click view to look, Esc again to quit)");
                 return;
             }
+            _quitting = true;
+            WaitForPendingDynamicWaterStep();
             _liveBridge?.Dispose();
             _llmAuthor?.Dispose();
             _recorder.Dispose();
             GetTree().Quit();
             return;
+        }
+        if (JustPressed(Key.M))
+        {
+            (Meter mpx, Meter mpz) = _world.ProjectedPositionMeters;
+            bool open = _watershedOverlay.ToggleGameplayMap(_world.Terrain, mpx, mpz);
+            if (open)
+            {
+                SetMouseLocked(false);
+                _dragLooking = false;
+                _waterBrushHeld = false;
+            }
+            ShowNotice(open ? "watershed map open (M or Esc to close)" : "watershed map closed");
         }
         if (JustPressed(Key.X))
         {
@@ -693,7 +2110,7 @@ public partial class Main : Node3D
             }
             else
             {
-                ShowNotice("nothing close enough to inspect (within 10 m)");
+                ShowNotice("nothing close enough to inspect (within 33 ft)");
             }
         }
         if (JustPressed(Key.O))
@@ -727,14 +2144,15 @@ public partial class Main : Node3D
         }
         if (JustPressed(Key.P))
         {
+            _customPackKg = -1.0;
             _packIndex = (_packIndex + 1) % PackPresetsKg.Length;
             _audio.PlayCloth();
-            ShowNotice(CurrentPackKg() > 0.5 ? $"pack: {CurrentPackKg():0} kg" : "pack removed");
+            ShowNotice(CurrentPackKg() > 0.5 ? $"pack: {CurrentPackKg() * 2.20462262:0} lb" : "pack removed");
         }
         if (JustPressed(Key.C))
         {
             _carrying = !_carrying;
-            ShowNotice(_carrying ? "picked up 20 kg water can" : "set water can down");
+            ShowNotice(_carrying ? "picked up 44 lb water can" : "set water can down");
         }
         if (JustPressed(Key.E))
         {
@@ -749,8 +2167,9 @@ public partial class Main : Node3D
                 VolumeL.L(DrinkWaterL),
                 salted ? MassKg.From(Kilogram.Create(ElectrolyteSodiumKg)) : MassKg.Zero));
             if (drank.Performed) _audio.PlayDrink();
+            double flOz = DrinkWaterL * 33.8140227;
             ShowNotice(drank.Performed
-                ? (salted ? $"drank {DrinkWaterL:0.0} L electrolyte water (+500 mg Na)" : $"drank {DrinkWaterL:0.0} L water")
+                ? (salted ? $"drank {flOz:0} fl oz electrolyte water (+500 mg Na)" : $"drank {flOz:0} fl oz water")
                 : drank.RefusalReason);
         }
         if (JustPressed(Key.G))
@@ -763,22 +2182,71 @@ public partial class Main : Node3D
         }
         if (JustPressed(Key.K))
         {
-            _weatherIndex = (_weatherIndex + 1) % WeatherCycle.Length;
-            WeatherKind kind = WeatherCycle[_weatherIndex];
-            _weather = new WeatherState(kind, kind == WeatherKind.Clear ? 0f : 0.65f);
-            ShowNotice($"weather: {_weather.Describe()}");
+            RockiesWeatherOverride[] overrides =
+            {
+                RockiesWeatherOverride.Auto,
+                RockiesWeatherOverride.ClearWarm,
+                RockiesWeatherOverride.WindyRidge,
+                RockiesWeatherOverride.SummerMonsoonStorm,
+                RockiesWeatherOverride.WinterSnowstorm,
+                RockiesWeatherOverride.AlpineBlizzard,
+                RockiesWeatherOverride.SpringUpslopeStorm,
+                RockiesWeatherOverride.FreezingNight,
+            };
+            int idx = Array.IndexOf(overrides, _world.Weather.Override);
+            _world.Weather.Override = overrides[(idx + 1) % overrides.Length];
+            UpdateWorldEnvironment();
+            PrecipitationDynamicsSample precip = _world.CurrentPrecipitation;
+            ShowNotice($"weather: {_world.Weather.Override} ({precip.PrecipRateMmPerHour.MmPerHour().ToDisplayDouble():0.0} mm/h, vis {precip.VisibilityMeters.Meters().ToDisplayDouble():0} m)");
+        }
+        bool ctrlHeld = Input.IsKeyPressed(Key.Ctrl);
+
+        if (JustPressed(Key.F3))
+        {
+            DynamicWaterField dyn = _world.Terrain.DynamicWater;
+            float cur = dyn.LiveCarvingMorfac;
+            float next = cur < 10f ? 50f : (cur < 100f ? 250f : 1.0f);
+            dyn.LiveCarvingMorfac = next;
+            ShowNotice($"live dirt carving: {next:0}×");
+        }
+        if (JustPressed(Key.F4))
+        {
+            float[] seasonDays = { 15f, 121f, 201f, 274f }; // Jan 15, May 1, Jul 20, Oct 1
+            float curDoy = _world.Weather.DayOfYear;
+            int nextSeasonIdx = 0;
+            for (int i = 0; i < seasonDays.Length; i++)
+            {
+                if (curDoy < seasonDays[i] - 5f)
+                {
+                    nextSeasonIdx = i;
+                    break;
+                }
+            }
+            float curHour = (float)_world.Weather.HourOfDay.Hours().ToDisplayDouble();
+            _world.Weather.Reset(seasonDays[nextSeasonIdx], curHour);
+            WaitForPendingDynamicWaterStep();
+            _world.Terrain.DynamicWater.AttachWeather(_world.Weather);
+            UpdateWorldEnvironment();
+            SyncSnowpackLutToStreamer(forceImmediate: true);
+            ShowNotice($"season: {_world.Weather.FormatDateTimeLabel()} ({_world.Weather.Season})");
         }
         if (JustPressed(Key.Bracketleft))
         {
             _tempOffsetC = Math.Clamp(_tempOffsetC - 5.0, -35.0, 35.0);
+            _world.WeatherTempOffsetC = TempC.C(_tempOffsetC);
             UpdateWorldEnvironment();
-            ShowNotice($"air temp: {_world.Environment.AmbientTempC.Celsius().ToDisplayDouble():+0;-0;0} °C");
+            double airC = _world.Environment.AmbientTempC.Celsius().ToDisplayDouble();
+            double airF = airC * 9.0 / 5.0 + 32.0;
+            ShowNotice($"air temp: {airF:+0;-0;0} °F ({airC:+0;-0;0} °C)");
         }
         if (JustPressed(Key.Bracketright))
         {
             _tempOffsetC = Math.Clamp(_tempOffsetC + 5.0, -35.0, 35.0);
+            _world.WeatherTempOffsetC = TempC.C(_tempOffsetC);
             UpdateWorldEnvironment();
-            ShowNotice($"air temp: {_world.Environment.AmbientTempC.Celsius().ToDisplayDouble():+0;-0;0} °C");
+            double airC = _world.Environment.AmbientTempC.Celsius().ToDisplayDouble();
+            double airF = airC * 9.0 / 5.0 + 32.0;
+            ShowNotice($"air temp: {airF:+0;-0;0} °F ({airC:+0;-0;0} °C)");
         }
         if (JustPressed(Key.F))
         {
@@ -799,11 +2267,38 @@ public partial class Main : Node3D
             ShowNotice(jumped.Performed ? "jumped (-5% legs tank)" : jumped.RefusalReason);
         }
 
-        if (JustPressed(Key.Key1)) _presetIndex = 0;
-        if (JustPressed(Key.Key2)) _presetIndex = 1;
-        if (JustPressed(Key.Key3)) _presetIndex = 2;
-        if (JustPressed(Key.Key4)) _presetIndex = 3;
-        if (JustPressed(Key.Key5)) _presetIndex = 4;
+        if (JustPressed(Key.F5))
+        {
+            _waterTool = (DynamicWaterTool)(((int)_waterTool + 1) % 6);
+            _waterBrushHeld = false;
+            ShowNotice($"water tool: {FormatWaterToolName(_waterTool)}");
+        }
+        if (JustPressed(Key.F6))
+        {
+            _waterLogAngleDeg = (_waterLogAngleDeg + 15f) % 360f;
+            ShowNotice($"log angle: {_waterLogAngleDeg:0}°");
+        }
+        if (JustPressed(Key.F7))
+        {
+            _waterLogUnderGapFrac = _waterLogUnderGapFrac > 0.05 ? 0.0 : 0.25;
+            ShowNotice(_waterLogUnderGapFrac > 0.05 ? "log under-gap: 0.25 (leaky)" : "log under-gap: 0.0 (tight dam)");
+        }
+        if (JustPressed(Key.F8))
+        {
+            _dynamicWaterRenderer.DebugOverlayVisible = !_dynamicWaterRenderer.DebugOverlayVisible;
+            ShowNotice(_dynamicWaterRenderer.DebugOverlayVisible
+                ? "dynamic water debug overlay: on"
+                : "dynamic water debug overlay: off");
+        }
+
+        if (!ctrlHeld)
+        {
+            if (JustPressed(Key.Key1)) _presetIndex = 0;
+            if (JustPressed(Key.Key2)) _presetIndex = 1;
+            if (JustPressed(Key.Key3)) _presetIndex = 2;
+            if (JustPressed(Key.Key4)) _presetIndex = 3;
+            if (JustPressed(Key.Key5)) _presetIndex = 4;
+        }
 
         if (JustPressed(Key.T))
         {
@@ -847,9 +2342,9 @@ public partial class Main : Node3D
             _world.SetHeading(Fraction.Of(_yawRad));
         }
 
-        // WASD relative to facing yaw
-        float forward = (Input.IsKeyPressed(Key.W) ? 1f : 0f) - (Input.IsKeyPressed(Key.S) ? 1f : 0f);
-        float strafe = (Input.IsKeyPressed(Key.D) ? 1f : 0f) - (Input.IsKeyPressed(Key.A) ? 1f : 0f);
+        // WASD relative to facing yaw (skip while Ctrl is held so Ctrl+S etc. don't move the survivor).
+        float forward = ctrlHeld ? 0f : (Input.IsKeyPressed(Key.W) ? 1f : 0f) - (Input.IsKeyPressed(Key.S) ? 1f : 0f);
+        float strafe = ctrlHeld ? 0f : (Input.IsKeyPressed(Key.D) ? 1f : 0f) - (Input.IsKeyPressed(Key.A) ? 1f : 0f);
 
         if (forward != 0f || strafe != 0f)
         {
@@ -907,45 +2402,82 @@ public partial class Main : Node3D
         _world.Body.State.Clothing.WaterproofFrac = Fraction.Of(kit.Waterproof);
     }
 
-    private void UpdateWorldEnvironment()
+    private void SyncSnowpackLutToStreamer(bool forceImmediate)
     {
-        double hour = _world.HourOfDay.Hours().ToDisplayDouble();
-        double diurnalC = 4.0 * Math.Cos(2.0 * Math.PI * (hour - 15.0) / 24.0);
-        double sunElev = Math.Max(0.0, Math.Sin(Math.PI * (hour - 6.0) / 12.0));
-
-        (double baseTempC, double windMps, double rh, double precip, double cloudCut) =
-            _weather.Kind switch
-            {
-                WeatherKind.Wind => (12.0, 9.0, 0.45, 0.0, 0.35),
-                WeatherKind.Rain => (9.0, 5.0, 0.90, 0.70, 0.85),
-                WeatherKind.Snow => (-5.0, 6.0, 0.80, 0.50, 0.85),
-                WeatherKind.Storm => (-10.0, 14.0, 0.92, 0.90, 0.95),
-                _ => (18.0, 1.0, 0.48, 0.0, 0.0),
-            };
-
-        double solarW = 620.0 * sunElev * (1.0 - cloudCut);
-        _world.Environment = new EnvironmentState
+        int rev = _world.Weather.SnowpackRevision;
+        if (forceImmediate || (rev != _lastSnowpackRevision && _snowLutSyncCooldownSec <= 0.0))
         {
-            AmbientTempC = TempC.C(baseTempC + diurnalC + _tempOffsetC),
-            WindSpeedMps = SpeedMps.Mps(Fraction.Of(windMps)),
-            RelativeHumidityFrac = Fraction.Of(rh),
-            SolarRadiationWPerM2 = Fraction.Of(solarW),
-            PrecipitationFrac = Fraction.Of(precip),
-        };
+            _streamer.UpdateSnowpackLut(_world.Weather);
+            _lastSnowpackRevision = rev;
+            _snowLutSyncCooldownSec = 0.25;
+        }
     }
 
-    private void JumpToHour()
+    private void UpdateWorldEnvironment(bool useRawElevation = false)
     {
-        if (!_args.TryGetValue("--hour", out string hourText)
-            || !double.TryParse(hourText, out double hour)) return;
+        if (useRawElevation)
+            SyncEnvironmentFromRawElevation();
+        else
+            _world.SyncDynamicEnvironment();
+        double precipMmH = _world.Weather.PrecipRateMmPerHour.ToDisplayDouble();
+        double rainFrac = _world.Weather.SampleRainFrac(_world.Environment.AmbientTempC).ToDisplayDouble();
+        double dynWindMps = _world.Environment.WindSpeedMps.Mps().ToDisplayDouble();
+
+        if (_world.Weather.Override == RockiesWeatherOverride.AlpineBlizzard)
+        {
+            _weather = new WeatherState(WeatherKind.Snow, 1.0f);
+        }
+        else if (_world.Weather.Override == RockiesWeatherOverride.WindyRidge)
+        {
+            _weather = new WeatherState(WeatherKind.Wind, 0.95f);
+        }
+        else if (precipMmH > 0.1)
+        {
+            if (rainFrac < 0.35)
+            {
+                float intensity = (float)Math.Clamp(precipMmH / 6.0, 0.25, 1.0);
+                _weather = new WeatherState(WeatherKind.Snow, intensity);
+            }
+            else if (_world.Weather.CurrentRegime == RockiesWeatherRegime.SummerMonsoonStorm
+                || (dynWindMps >= 11.0 && precipMmH >= 8.0))
+            {
+                float intensity = (float)Math.Clamp(precipMmH / 24.0, 0.40, 1.0);
+                _weather = new WeatherState(WeatherKind.Storm, intensity);
+            }
+            else
+            {
+                float intensity = (float)Math.Clamp(precipMmH / 10.0, 0.25, 1.0);
+                _weather = new WeatherState(WeatherKind.Rain, intensity);
+            }
+        }
+        else if (dynWindMps >= 6.5)
+        {
+            float intensity = (float)Math.Clamp((dynWindMps - 4.0) / 10.0, 0.25, 1.0);
+            _weather = new WeatherState(WeatherKind.Wind, intensity);
+        }
+        else
+        {
+            _weather = WeatherState.Clear;
+        }
+    }
+
+    private void AdvanceToHourOfDay(double targetHour)
+    {
         double nowHours = _world.HourOfDay.Hours().ToDisplayDouble();
-        double remainingSec = ((hour - nowHours) % 24.0 + 24.0) % 24.0 * 3600.0;
+        double remainingSec = ((targetHour - nowHours) % 24.0 + 24.0) % 24.0 * 3600.0;
         while (remainingSec > 0.5)
         {
             double chunkSec = Math.Min(remainingSec, 300.0);
             _world.Advance(Second.Create(chunkSec));
             remainingSec -= chunkSec;
         }
+    }
+
+    private void JumpToHour()
+    {
+        if (!_args.TryGetValue("--hour", out string hourText)
+            || !double.TryParse(hourText, out double hour)) return;
+        AdvanceToHourOfDay(hour);
     }
 
     private void ParseArgs()
@@ -982,20 +2514,28 @@ public partial class Main : Node3D
     // Live dev-bridge hooks (used only when --live-bridge is active)
     // -------------------------------------------------------------------------
 
-    internal WildernessAssets BridgeAssets => _streamer.Assets;
-    internal TerrainStreamer3D.PlacementTuning BridgeGetTuning() => _streamer.Tuning;
-    internal Vector3 BridgeLookForward() => LookForward3D();
-    internal Vector3 BridgeWorldToLocal(double wx, double wy, double wz) => _streamer.WorldToLocal(wx, wy, wz);
+    internal WildernessAssets BridgeAssets => _isSnowBench ? _snowBench.Assets : _streamer.Assets;
+    internal DynamicWaterField BridgeDynamicWater => _world.Terrain.DynamicWater;
+    internal TerrainStreamer3D.PlacementTuning BridgeGetTuning() => _isSnowBench ? new TerrainStreamer3D.PlacementTuning() : _streamer.Tuning;
+    internal Vector3 BridgeLookForward() => _isSnowBench ? _snowBench.LookForward() : LookForward3D();
+    internal Vector3 BridgeWorldToLocal(double wx, double wy, double wz) => _isSnowBench ? new Vector3((float)wx, (float)wy, (float)wz) : _streamer.WorldToLocal(wx, wy, wz);
 
     internal float BridgeSampleTerrainY(double wx, double wz)
-        => (float)_world.Terrain.ElevationAt(Meter.Create(wx), Meter.Create(wz)).Meters().ToDisplayDouble();
+        => _isSnowBench
+            ? (float)_snowBench.SampleSurfaceYMeters(wx, wz)
+            : (float)_world.Terrain.ElevationAt(Meter.Create(wx), Meter.Create(wz)).Meters().ToDisplayDouble();
 
     private float SampleNearbyStreamAudioGain()
     {
         (Meter px, Meter pz) = _world.ProjectedPositionMeters;
+        float dynBoost = _turbulenceParticles != null
+            ? _turbulenceParticles.ComputeNearbyAudioBoost(
+                px.Meters().ToDisplayDouble(), pz.Meters().ToDisplayDouble())
+            : 0.0f;
+
         NearestStreamSample nearest = _world.Terrain.Hydrology.FindNearestStream(px, pz, Meter.Create(28.0));
         if (!nearest.Found)
-            return 0.0f;
+            return dynBoost;
 
         double distM = Math.Max(0.0, nearest.DistanceMeters.Meters().ToDisplayDouble());
         double halfWidthM = 0.5 * Math.Max(0.0, nearest.ChannelWidthMeters.Meters().ToDisplayDouble());
@@ -1008,11 +2548,18 @@ public partial class Main : Node3D
         float distAtten = (float)(1.0 / (1.0 + (bankDistM * bankDistM) / (reachM * reachM)));
         float edgeFade = (float)Math.Clamp(1.0 - Math.Max(0.0, (distM - 22.0) / 6.0), 0.0, 1.0);
         float power = (float)Math.Clamp(0.18 + 0.34 * Math.Sqrt(q) + 0.20 * speed + 0.30 * fr, 0.14, 1.0);
-        return Math.Clamp(power * distAtten * edgeFade, 0.0f, 1.0f);
+        float baseGain = Math.Clamp(power * distAtten * edgeFade, 0.0f, 1.0f);
+        return Math.Clamp(baseGain + dynBoost, 0.0f, 1.0f);
     }
 
     internal void BridgeGetPlayerWorldXZ(out double wx, out double wz)
     {
+        if (_isSnowBench)
+        {
+            wx = _snowBench.CameraXMeters;
+            wz = _snowBench.CameraZMeters;
+            return;
+        }
         (Meter px, Meter pz) = _world.ProjectedPositionMeters;
         wx = px.Meters().ToDisplayDouble();
         wz = pz.Meters().ToDisplayDouble();
@@ -1020,8 +2567,30 @@ public partial class Main : Node3D
 
     internal object BridgeGetStatus(int stagedPropCount)
     {
+        if (_isSnowBench)
+        {
+            return new
+            {
+                ok = true,
+                mode = "snow_bench",
+                x = _snowBench.CameraXMeters,
+                z = _snowBench.CameraZMeters,
+                elevation_m = _snowBench.SampleSurfaceYMeters(_snowBench.CameraXMeters, _snowBench.CameraZMeters),
+                surface = "snow",
+                yaw_deg = _snowBench.YawDeg,
+                pitch_deg = _snowBench.PitchDeg,
+                hour = _snowBench.SunHour,
+                fps = Engine.GetFramesPerSecond(),
+                staged_props = stagedPropCount,
+                snow_chunks_visible = _snowBench.Chunks3D.VisibleChunkCount,
+                shader_targets = new[] { "terrain", "snow_deform", "snow_chunks" },
+            };
+        }
+
         WorldReadout r = Readout();
         (Meter px, Meter pz) = _world.ProjectedPositionMeters;
+        DynamicWaterField dynamicWater = _world.Terrain.DynamicWater;
+        double invCount = _perfFrameCount > 0 ? 1.0 / _perfFrameCount : 0.0;
         return new
         {
             ok = true,
@@ -1041,7 +2610,24 @@ public partial class Main : Node3D
             water_kind = _world.Terrain.WaterAt(px, pz).Kind.ToString(),
             water_depth_m = _world.Terrain.WaterAt(px, pz).WaterDepthMeters.Meters().ToDisplayDouble(),
             water_discharge_m3s = _world.Terrain.WaterAt(px, pz).DischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble(),
-            shader_targets = new[] { "terrain", "water", "hydrology_water", "hydrology_stream", "wet_river_rock", "ground_seam_back", "ground_seam_double" },
+            perf = SerializePerfMetrics(
+                _lastPerf,
+                1.0,
+                frameCount: _perfFrameCount,
+                avg: SerializePerfMetrics(_sumPerf, invCount),
+                peak: SerializePerfMetrics(_peakPerf, 1.0)),
+            dyn_water = new
+            {
+                active_blocks = _dynamicWaterRenderer.ActiveBlockCount,
+                awake_blocks = _dynamicWaterRenderer.AwakeBlockCount,
+                rebuilt_blocks = _dynamicWaterRenderer.RebuiltBlocksLastFrame,
+                active_particles = _turbulenceParticles.ActiveParticleCount,
+                emitter_count = _turbulenceParticles.LastEmitterCount,
+                dirty_bed_chunks = _lastDirtyBedChunkCount,
+                bed_revision = dynamicWater.BedRevision,
+                surface_revision = dynamicWater.SurfaceStateRevision,
+            },
+            shader_targets = new[] { "terrain", "snow_deform", "snow_chunks", "water", "hydrology_water", "hydrology_stream", "wet_river_rock", "ground_seam_back", "ground_seam_double" },
             asset_slots = new[]
             {
                 "boulder", "outcrop", "scree", "grass", "shrub", "fast_shrub",
@@ -1053,20 +2639,19 @@ public partial class Main : Node3D
 
     internal void BridgeSetVisibility(bool hasHideAvatar, bool hideAvatar, bool hasHideHud, bool hideHud)
     {
+        if (_isSnowBench) return;
         if (hasHideAvatar) _survivor.Visible = !hideAvatar;
         if (hasHideHud) _hud.Visible = !hideHud;
     }
 
     internal void BridgeSetHour(double targetHour)
     {
-        double nowHours = _world.HourOfDay.Hours().ToDisplayDouble();
-        double remainingSec = ((targetHour - nowHours) % 24.0 + 24.0) % 24.0 * 3600.0;
-        while (remainingSec > 0.5)
+        if (_isSnowBench)
         {
-            double chunkSec = Math.Min(remainingSec, 300.0);
-            _world.Advance(Second.Create(chunkSec));
-            remainingSec -= chunkSec;
+            _snowBench.SetHour(targetHour);
+            return;
         }
+        AdvanceToHourOfDay(targetHour);
         UpdateWorldEnvironment();
         UpdateAtmosphere(Readout(), 0.0);
     }
@@ -1075,6 +2660,13 @@ public partial class Main : Node3D
         bool hasX, double x, bool hasZ, double z,
         bool hasYaw, float yawDeg, bool hasPitch, float pitchDeg, bool rebuildAll)
     {
+        if (_isSnowBench)
+        {
+            _snowBench.Teleport(hasX, x, hasZ, z, hasYaw, yawDeg, hasPitch, pitchDeg);
+            return;
+        }
+
+        WaitForPendingDynamicWaterStep();
         if (hasX) _world.State.PositionXMeters = Meter.Create(x);
         if (hasZ) _world.State.PositionZMeters = Meter.Create(z);
         if (hasYaw)
@@ -1085,18 +2677,91 @@ public partial class Main : Node3D
         if (hasPitch)
             _pitchRad = Mathf.Clamp(Mathf.DegToRad(pitchDeg), Mathf.DegToRad(CameraMinPitchDeg), Mathf.DegToRad(CameraMaxPitchDeg));
 
-        WorldReadout r = Readout();
         if (rebuildAll)
-            _streamer.RebuildLoadedChunks(_world, LookForward3D(), _llmAuthor, _timeScale, _weather.Describe(), r.AmbientTempC, radiusChunks: 0, includeFar: true);
+            _streamer.RebuildLoadedChunks(_world, LookForward3D(), _llmAuthor, _timeScale, _weather.Describe(), _world.Environment.AmbientTempC.Celsius().ToDisplayDouble(), radiusChunks: 0, includeFar: true);
         else
-            _streamer.UpdateStreaming(_world, LookForward3D(), _llmAuthor, _timeScale, _weather.Describe(), r.AmbientTempC, immediateBootstrap: true);
+            _streamer.UpdateStreaming(_world, LookForward3D(), _llmAuthor, _timeScale, _weather.Describe(), _world.Environment.AmbientTempC.Celsius().ToDisplayDouble(), immediateBootstrap: true);
+        UpdateWorldEnvironment();
+        WorldReadout r = Readout();
         PlaceSurvivorAndCamera(0f, 0.0, moving: false);
         UpdateAtmosphere(r, 0.0);
-        _hud.Update(r, _timeScale, _paused, _cruise, PresetName(), _weather.Describe(), ActiveNotice(), 0.0, CurrentLlmStatus());
+        UpdateHud(r, _paused, 0.0);
+    }
+
+    internal SnowTrackVisualTuning BridgeGetSnowTrackTuning()
+        => _isSnowBench ? _snowBench.Tracks3D.Tuning : _snowTracks3D.Tuning;
+
+    internal SnowChunkTuning BridgeGetSnowChunkTuning()
+        => _isSnowBench ? _snowBench.Chunks3D.Tuning : _snowChunks3D.Tuning;
+
+    internal bool BridgeIsSnowBench => _isSnowBench;
+
+    internal SnowBenchMode BridgeSnowBench => _snowBench;
+
+    internal void BridgeRefreshSnowTracks()
+    {
+        if (_isSnowBench)
+        {
+            _snowBench.RefreshTracksNow();
+            return;
+        }
+        if (_snowTracks3D == null)
+            return;
+
+        _snowTracks3D.ForceRebuildAll();
+        if (_snowTracks3D.Tuning.SnowFreshness >= 0.0f && _streamer?.Assets?.TerrainMaterial != null)
+        {
+            _streamer.Assets.TerrainMaterial.SetShaderParameter(
+                "u_snow_freshness",
+                Math.Clamp(_snowTracks3D.Tuning.SnowFreshness, 0.0f, 1.0f));
+        }
+
+        (Meter trackPx, Meter trackPz) = _world.ProjectedPositionMeters;
+        _sampleTerrainElevationDelegate ??= (tx, tz) =>
+            _world.Terrain.ElevationAt(Meter.Create(tx), Meter.Create(tz)).Meters().ToDisplayDouble();
+        _snowTracks3D.Update(
+            _world.SnowTracks,
+            trackPx.Meters().ToDisplayDouble(),
+            trackPz.Meters().ToDisplayDouble(),
+            _streamer.OriginXMeters,
+            _streamer.OriginZMeters,
+            _streamer.Assets.TerrainMaterial,
+            _sampleTerrainElevationDelegate);
+        if (_snowDeformMesh3D != null)
+        {
+            _snowDeformMesh3D.ForceRebuild();
+            _snowDeformMesh3D.Update(
+                trackPx.Meters().ToDisplayDouble(),
+                trackPz.Meters().ToDisplayDouble(),
+                _streamer.OriginXMeters,
+                _streamer.OriginZMeters,
+                _snowTracks3D,
+                _streamer.Assets.TerrainMaterial,
+                _sampleSnowDeformSurfaceDelegate ??= SampleSnowDeformBaseSurfaceFast);
+        }
+        if (_snowChunks3D != null)
+        {
+            _snowChunks3D.ForceRebuild();
+            float refreshFreshness = _snowTracks3D.Tuning.SnowFreshness >= 0.0f
+                ? Math.Clamp(_snowTracks3D.Tuning.SnowFreshness, 0.0f, 1.0f)
+                : 0.85f;
+            _snowChunks3D.Update(
+                _world.SnowTracks,
+                trackPx.Meters().ToDisplayDouble(),
+                trackPz.Meters().ToDisplayDouble(),
+                _streamer.OriginXMeters,
+                _streamer.OriginZMeters,
+                _sampleSnowSurfaceYDelegate ??= SampleSolidSnowSurfaceYMetersFast,
+                refreshFreshness,
+                _snowTracks3D,
+                _sampleSnowCanopyShadeDelegate ??= SampleSnowCanopyShadeFast);
+        }
     }
 
     internal int BridgeRebuildChunks(int radiusChunks, bool includeFar)
     {
+        if (_isSnowBench) return 0;
+        WaitForPendingDynamicWaterStep();
         WorldReadout r = Readout();
         return _streamer.RebuildLoadedChunks(_world, LookForward3D(), _llmAuthor, _timeScale,
             _weather.Describe(), r.AmbientTempC, radiusChunks, includeFar);
@@ -1118,6 +2783,8 @@ public partial class Main : Node3D
 
     internal void BridgeQuit()
     {
+        _quitting = true;
+        WaitForPendingDynamicWaterStep();
         _liveBridge?.Dispose();
         _llmAuthor?.Dispose();
         _recorder.Dispose();
@@ -1171,8 +2838,9 @@ public partial class Main : Node3D
         _paused = true;
         SetMouseLocked(false);
 
+        double elevAslFt = readout.ElevationAslMeters * 3.2808399;
         string contextSummary = string.Create(CultureInfo.InvariantCulture,
-            $"({snap.XMeters:0.0}, {snap.ZMeters:0.0}) m · {snap.ElevationMeters:0.0} m elev · {snap.SurfaceName} · yaw {snap.YawDeg:0.0}° · {snap.ShotName}");
+            $"({snap.XMeters * 3.2808399:0}, {snap.ZMeters * 3.2808399:0}) ft · {elevAslFt:N0} ft elev · {snap.SurfaceName} · yaw {snap.YawDeg:0.0}° · {snap.ShotName}");
         _hud.OpenNoteDialog(contextSummary, SavePendingNote, CancelPendingNote);
     }
 
@@ -1238,15 +2906,84 @@ public partial class Main : Node3D
         _keyWasDown.Clear();
         if (Input.IsKeyPressed(Key.Escape)) _keyWasDown[Key.Escape] = true;
         if (Input.IsKeyPressed(Key.F9)) _keyWasDown[Key.F9] = true;
+        if (Input.IsKeyPressed(Key.S)) _keyWasDown[Key.S] = true;
         _hud.CloseNoteDialog();
     }
 
-    private double CurrentPackKg() => PackPresetsKg[_packIndex];
+    private double CurrentPackKg() => _customPackKg >= 0.0 ? _customPackKg : PackPresetsKg[_packIndex];
     private LoadKg CurrentCarryKg() => LoadKg.From(Kilogram.Create(_carrying ? CarryKg : 0.0));
     private LoadKg CurrentPackLoad() => LoadKg.From(Kilogram.Create(CurrentPackKg()));
     private WorldReadout Readout() => WorldReadout.Read(_world, CurrentCarryKg(), CurrentPackLoad());
+    private static readonly int[] CalendarMonthDays = { 31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    private static readonly string[] CalendarMonthNames =
+    {
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
+    };
+
+    private string HudSurfaceName(WorldReadout readout)
+    {
+        SnowSupportSample snow = _world.CurrentSnowSupport;
+        double snowDepthM = snow.SnowDepthMeters.Meters().ToDisplayDouble();
+        if (snowDepthM < 0.045)
+            return readout.SurfaceName;
+        double sinkM = snow.BootSinkageMeters.Meters().ToDisplayDouble();
+        if (sinkM >= 0.25)
+            return "deep snow";
+        if (snowDepthM >= 0.20 && sinkM < 0.05)
+            return "crusted snow";
+        return "snow";
+    }
+
+    private void UpdateHud(WorldReadout readout, bool paused, double deltaSec)
+    {
+        _hud.Update(readout, _timeScale, paused, _cruise, HudWeatherText(),
+            ActiveNotice(), deltaSec, HudDateText(), HudSurfaceName(readout));
+    }
+
+    private string HudDateText()
+    {
+        int doy = Math.Clamp((int)Math.Floor(_world.Weather.DayOfYear), 1, 365);
+        int dayOfMonth = doy;
+        int monthIndex = 0;
+        while (monthIndex < 11 && dayOfMonth > CalendarMonthDays[monthIndex])
+        {
+            dayOfMonth -= CalendarMonthDays[monthIndex];
+            monthIndex++;
+        }
+        double hours = _world.Weather.HourOfDay.Hours().ToDisplayDouble();
+        int totalMinutes = Math.Clamp((int)Math.Floor(hours * 60.0 + 1e-6), 0, 1439);
+        int hour = totalMinutes / 60;
+        int minute = totalMinutes % 60;
+        return string.Create(CultureInfo.InvariantCulture,
+            $"{CalendarMonthNames[monthIndex]} {dayOfMonth} · {hour:00}:{minute:00}");
+    }
+
+    private string HudWeatherText()
+    {
+        string regime = _world.Weather.Override switch
+        {
+            RockiesWeatherOverride.AlpineBlizzard => "Blizzard",
+            RockiesWeatherOverride.WindyRidge => "Windy Ridge",
+            _ => _world.Weather.CurrentRegime switch
+            {
+                RockiesWeatherRegime.ClearHigh => _weather.Kind == WeatherKind.Wind ? "Windy" : "Clear",
+                RockiesWeatherRegime.PartlyCloudy => _weather.Kind switch
+                {
+                    WeatherKind.Rain => "Showers",
+                    WeatherKind.Snow => "Flurries",
+                    _ => "Partly Cloudy",
+                },
+                RockiesWeatherRegime.WinterSnowstorm => "Snowstorm",
+                RockiesWeatherRegime.SpringUpslopeStorm => _weather.Kind == WeatherKind.Snow
+                    ? "Spring Snowstorm" : "Upslope Storm",
+                RockiesWeatherRegime.SummerMonsoonStorm => "Monsoon Storm",
+                _ => _weather.Describe(),
+            },
+        };
+        return string.Create(CultureInfo.InvariantCulture, $"{regime} · {_world.Weather.Season}");
+    }
     private double PresetSpeedMps() => PacePresets.Ordered[_presetIndex].SpeedMps;
-    private string PresetName() => PacePresets.Ordered[_presetIndex].Name;
 
     private void ShowNotice(string text)
     {
@@ -1254,12 +2991,190 @@ public partial class Main : Node3D
         _noticeTimerSec = 2.6;
     }
 
+    private static readonly Key[] TrackedHotkeys =
+    {
+        Key.Escape, Key.M, Key.F9, Key.Space, Key.Enter, Key.KpEnter, Key.Tab,
+        Key.I, Key.K, Key.F3, Key.F4, Key.F5, Key.F6, Key.F7, Key.F8,
+        Key.X, Key.O, Key.V, Key.Key0, Key.Backspace, Key.P, Key.C, Key.E, Key.Q,
+        Key.G, Key.F, Key.T, Key.Z, Key.R, Key.L, Key.S,
+        Key.Key1, Key.Key2, Key.Key3, Key.Key4, Key.Key5,
+        Key.Equal, Key.KpAdd, Key.Minus, Key.KpSubtract, Key.Bracketleft, Key.Bracketright,
+    };
+
+    private void MarkPressedHotkeysAsDown()
+    {
+        foreach (Key k in TrackedHotkeys)
+        {
+            if (Input.IsKeyPressed(k))
+                _keyWasDown[k] = true;
+        }
+    }
+
     private bool JustPressed(Key key)
     {
         bool now = Input.IsKeyPressed(key);
         _keyWasDown.TryGetValue(key, out bool wasDown);
         _keyWasDown[key] = now;
+        if (_postIntroInputGuardSec > 0.0)
+            return false;
         return now && !wasDown;
+    }
+
+    private void BuildWaterToolBadge()
+    {
+        var canvas = new CanvasLayer { Layer = 9 };
+        AddChild(canvas);
+
+        _waterBadgePanel = new PanelContainer
+        {
+            Position = new Vector2(16f, 16f),
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+            Visible = false,
+        };
+        var style = new StyleBoxFlat
+        {
+            BgColor = new Color(0.04f, 0.05f, 0.07f, 0.78f),
+            BorderColor = new Color(0.72f, 0.76f, 0.80f, 0.35f),
+            BorderWidthLeft = 1,
+            BorderWidthTop = 1,
+            BorderWidthRight = 1,
+            BorderWidthBottom = 1,
+            CornerRadiusTopLeft = 4,
+            CornerRadiusTopRight = 4,
+            CornerRadiusBottomLeft = 4,
+            CornerRadiusBottomRight = 4,
+            ContentMarginLeft = 10f,
+            ContentMarginRight = 10f,
+            ContentMarginTop = 6f,
+            ContentMarginBottom = 6f,
+        };
+        _waterBadgePanel.AddThemeStyleboxOverride("panel", style);
+        canvas.AddChild(_waterBadgePanel);
+
+        _waterBadgeLabel = new Label
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        _waterBadgeLabel.AddThemeFontSizeOverride("font_size", 12);
+        _waterBadgeLabel.AddThemeColorOverride("font_color", new Color(0.92f, 0.95f, 0.98f));
+        _waterBadgePanel.AddChild(_waterBadgeLabel);
+    }
+
+    private void UpdateWaterToolBadge()
+    {
+        if (_waterBadgePanel == null) return;
+        float morfac = _world.Terrain.DynamicWater.LiveCarvingMorfac;
+        bool show = _waterTool != DynamicWaterTool.Off || _dynamicWaterRenderer.DebugOverlayVisible || morfac > 1.5f;
+        _waterBadgePanel.Visible = show;
+        if (!show) return;
+
+        string toolName = FormatWaterToolName(_waterTool);
+        string debugTag = _dynamicWaterRenderer.DebugOverlayVisible
+            ? $" · Debug {_dynamicWaterRenderer.AwakeBlockCount}/{_dynamicWaterRenderer.ActiveBlockCount} blk · {_turbulenceParticles.ActiveParticleCount} ptcl"
+            : "";
+        _waterBadgeLabel.Text = $"Water [F5]: {toolName} · Log {_waterLogAngleDeg:0}° [F6] · Gap {_waterLogUnderGapFrac:0.00} [F7] · Carve {morfac:0}× [F3] · Overlay [F8]{debugTag}";
+    }
+
+    private static string FormatWaterToolName(DynamicWaterTool tool) => tool switch
+    {
+        DynamicWaterTool.DropLog => "Drop Log",
+        DynamicWaterTool.DropBoulder => "Drop Boulder",
+        DynamicWaterTool.DigBed => "Dig Bed",
+        DynamicWaterTool.RaiseBerm => "Raise Berm",
+        DynamicWaterTool.RemoveObstacle => "Remove Obstacle",
+        _ => "Off",
+    };
+
+    private void ApplyWaterToolAtScreenPos(Vector2 screenPos, bool singleClick)
+    {
+        WaitForPendingDynamicWaterStep();
+        if (!TryRaycastGroundOrWater(screenPos, out double wx, out double wz))
+        {
+            if (singleClick)
+                ShowNotice("no terrain or water target in range");
+            return;
+        }
+
+        DynamicWaterField dyn = _world.Terrain.DynamicWater;
+        switch (_waterTool)
+        {
+            case DynamicWaterTool.DropLog when singleClick:
+            {
+                double halfLen = 1.45;
+                double rad = Mathf.DegToRad(_waterLogAngleDeg);
+                double dx = Math.Cos(rad) * halfLen;
+                double dz = Math.Sin(rad) * halfLen;
+                dyn.AddLog(
+                    Meter.Create(wx - dx),
+                    Meter.Create(wz - dz),
+                    Meter.Create(wx + dx),
+                    Meter.Create(wz + dz),
+                    Meter.Create(0.24),
+                    Fraction.Of(_waterLogUnderGapFrac));
+                ShowNotice($"placed log ({_waterLogAngleDeg:0}°, gap {_waterLogUnderGapFrac:0.00})");
+                break;
+            }
+            case DynamicWaterTool.DropBoulder when singleClick:
+                dyn.AddBoulder(Meter.Create(wx), Meter.Create(wz));
+                ShowNotice("placed river boulder");
+                break;
+            case DynamicWaterTool.DigBed:
+                dyn.ModifyBed(
+                    Meter.Create(wx),
+                    Meter.Create(wz),
+                    Meter.Create(1.25),
+                    Meter.Create(singleClick ? -0.22 : -0.10));
+                break;
+            case DynamicWaterTool.RaiseBerm:
+                dyn.ModifyBed(
+                    Meter.Create(wx),
+                    Meter.Create(wz),
+                    Meter.Create(1.25),
+                    Meter.Create(singleClick ? 0.22 : 0.10));
+                break;
+            case DynamicWaterTool.RemoveObstacle when singleClick:
+                bool removed = dyn.RemoveNearestPlayerObstacle(Meter.Create(wx), Meter.Create(wz));
+                ShowNotice(removed ? "removed player obstacle" : "no player obstacle within 8 ft");
+                break;
+        }
+    }
+
+    private bool TryRaycastGroundOrWater(Vector2 screenPos, out double worldX, out double worldZ)
+    {
+        Vector3 rayOrigin = _camera.ProjectRayOrigin(screenPos);
+        Vector3 rayDir = _camera.ProjectRayNormal(screenPos);
+        double ox = _streamer.OriginXMeters;
+        double oz = _streamer.OriginZMeters;
+
+        const float maxDistMeters = 85.0f;
+        const float stepMeters = 0.25f;
+        Vector3 prev = rayOrigin;
+        for (float t = 0.5f; t <= maxDistMeters; t += stepMeters)
+        {
+            Vector3 p = rayOrigin + rayDir * t;
+            double wx = p.X + ox;
+            double wz = p.Z + oz;
+            double groundY = _world.Terrain.ElevationAt(Meter.Create(wx), Meter.Create(wz)).Meters().ToDisplayDouble();
+            double targetY = groundY;
+            if (_world.Terrain.DynamicWater.TrySampleWater(Meter.Create(wx), Meter.Create(wz), out WaterSample dynWs)
+                && dynWs.IsSubmerged)
+            {
+                double surfY = groundY + dynWs.WaterDepthMeters.Meters().ToDisplayDouble();
+                if (surfY > targetY) targetY = surfY;
+            }
+            if (p.Y <= targetY)
+            {
+                Vector3 hit = (prev + p) * 0.5f;
+                worldX = hit.X + ox;
+                worldZ = hit.Z + oz;
+                return true;
+            }
+            prev = p;
+        }
+
+        worldX = 0.0;
+        worldZ = 0.0;
+        return false;
     }
 
     private void ScaleTime(int direction)

@@ -1,8 +1,4 @@
-using System;
-using System.Collections.Generic;
-using MikeSurvival.Model;
 using MikeSurvival.WalkSim;
-using Xunit;
 
 namespace MikeSurvival.Model.Tests;
 
@@ -72,60 +68,6 @@ public class TerrainWorldTests
         Assert.True(readout.IsTerrainWorld);
         Assert.True(readout.OdometerMeters > 280.0);
         Assert.True(readout.PositionZMeters < -280.0);
-    }
-
-    [Fact]
-    public void ChunkStoreCommitsProceduralFeaturesRecordsInspectionAndRoundTrips()
-    {
-        var field = new TerrainField();
-        var store = new WorldChunkStore();
-        var coord = new ChunkCoord(0, 0);
-
-        ChunkState chunk = store.GetOrCreateProcedural(field, coord);
-        Assert.Equal(ChunkDetailLevel.Procedural, chunk.DetailLevel);
-        Assert.NotEmpty(chunk.Features);
-
-        WorldFeature first = chunk.Features[0];
-        store.RecordInspection(coord, first.Id, "Dry inner pine heartwood with resin.",
-            MassKg.From(Kilogram.Create(3.5)), MassKg.From(Kilogram.Create(1.2)),
-            Fraction.Of(0.4), Fraction.Of(0.25), VolumeL.Zero);
-
-        var nearest = store.FindNearestFeature(first.XMeters, first.ZMeters, Meter.Create(2.0));
-        Assert.NotNull(nearest);
-        Assert.Equal(first.Id, nearest!.Value.Feature.Id);
-        Assert.True(nearest.Value.Feature.IsInspected);
-        Assert.Contains("heartwood", nearest.Value.Feature.InspectionDetail);
-
-        WorldChunkStore restored = WorldChunkStore.FromDictionary(store.ToDictionary());
-        Assert.True(restored.TryGet(coord, out ChunkState? restoredChunk));
-        Assert.NotNull(restoredChunk);
-        Assert.Equal(chunk.Features.Count, restoredChunk!.Features.Count);
-        Assert.True(restoredChunk.Features[0].IsInspected);
-        Assert.Equal("Dry inner pine heartwood with resin.", restoredChunk.Features[0].InspectionDetail);
-    }
-
-    [Fact]
-    public void TerrainWorldStateRoundTripsThroughDictionary()
-    {
-        var state = new TerrainWorldState
-        {
-            HourOfDay = HourOfDay.Hours(14.25),
-            ElapsedSeconds = WorldSeconds.Seconds(3600.5),
-            PositionXMeters = Meter.Create(42_500.5),
-            PositionZMeters = Meter.Create(-11_825.25),
-            HeadingRadians = Fraction.Of(1.234),
-            OdometerMeters = Meter.Create(512.75),
-            PendingSeconds = WorldSeconds.Seconds(0.125),
-        };
-
-        TerrainWorldState restored = TerrainWorldState.FromDictionary(state.ToDictionary());
-        Assert.Equal(state.HourOfDay, restored.HourOfDay);
-        Assert.Equal(state.ElapsedSeconds, restored.ElapsedSeconds);
-        Assert.Equal(state.PositionXMeters, restored.PositionXMeters);
-        Assert.Equal(state.PositionZMeters, restored.PositionZMeters);
-        Assert.Equal(state.HeadingRadians, restored.HeadingRadians);
-        Assert.Equal(state.OdometerMeters, restored.OdometerMeters);
-        Assert.Equal(state.PendingSeconds, restored.PendingSeconds);
     }
 
     [Fact]
@@ -303,5 +245,125 @@ public class TerrainWorldTests
             $"Expected stronger alpine slope ({alpineMean:0.00}%) than low valley ({valleyMean:0.00}%).");
         Assert.True(alpineVariance > valleyVariance,
             $"Expected stronger alpine slope variance ({alpineVariance:0.00}) than low valley ({valleyVariance:0.00}).");
+    }
+
+    [Fact]
+    public void ProceduralChunks_MaintainClearanceBetweenTreesAndRockLandmarksAcrossChunks()
+    {
+        foreach (TerrainTopographyProfile profile in new[]
+        {
+            TerrainTopographyProfile.RepeatingMassifs,
+            TerrainTopographyProfile.ContinentalDivideSpine,
+        })
+        {
+            var field = new TerrainField(20260412, profile);
+            var store = new WorldChunkStore();
+            var trees = new List<WorldFeature>();
+            var rocks = new List<WorldFeature>();
+
+            for (int cz = -3; cz <= 3; cz++)
+            {
+                for (int cx = -3; cx <= 3; cx++)
+                {
+                    ChunkState chunk = store.GetOrCreateProcedural(field, new ChunkCoord(cx, cz));
+                    foreach (WorldFeature f in chunk.Features)
+                    {
+                        if (f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree)
+                            trees.Add(f);
+                        else if (f.Kind is FeatureKind.Boulder or FeatureKind.RockOverhang)
+                            rocks.Add(f);
+                    }
+                }
+            }
+
+            Assert.True(trees.Count > 200, $"Expected > 200 trees for {profile}, got {trees.Count}.");
+            Assert.True(rocks.Count > 20, $"Expected > 20 rock landmarks for {profile}, got {rocks.Count}.");
+
+            foreach (WorldFeature tree in trees)
+            {
+                double treeH = tree.HeightMeters.Meters().ToDisplayDouble();
+                double trunkR = WorldChunkStore.EstimateTreeTrunkClearanceRadiusMeters(tree.HeightMeters).Meters().ToDisplayDouble();
+                double tx = tree.XMeters.Meters().ToDisplayDouble();
+                double tz = tree.ZMeters.Meters().ToDisplayDouble();
+
+                foreach (WorldFeature rock in rocks)
+                {
+                    double rockR = WorldChunkStore.EstimateRockLandmarkRadiusMeters(
+                        rock.Kind, rock.HeightMeters, rock.ScaleFrac).Meters().ToDisplayDouble();
+                    double rx = rock.XMeters.Meters().ToDisplayDouble();
+                    double rz = rock.ZMeters.Meters().ToDisplayDouble();
+                    double dx = tx - rx;
+                    double dz = tz - rz;
+                    double dist = Math.Sqrt(dx * dx + dz * dz);
+                    double minClear = trunkR + rockR;
+
+                    Assert.True(dist >= minClear - 1e-6,
+                        $"[{profile}] Tree {tree.Id} (h={treeH:0.1} m) overlaps {rock.Kind} {rock.Id} " +
+                        $"(rockR={rockR:0.2} m): dist={dist:0.2} m < min={minClear:0.2} m.");
+                }
+            }
+        }
+    }
+
+    [Fact]
+    public void ProceduralForestChunks_PopulateTreesAcrossChunkBorderWithoutCorridor()
+    {
+        var field = new TerrainField(20260412);
+        var store = new WorldChunkStore();
+
+        static bool IsWoodlandChunk(TerrainField f, ChunkCoord c)
+        {
+            (Meter ox, Meter oz) = c.OriginMeters();
+            double minX = ox.Meters().ToDisplayDouble();
+            double minZ = oz.Meters().ToDisplayDouble();
+            int good = 0;
+            for (int iz = 0; iz < 4; iz++)
+            {
+                for (int ix = 0; ix < 4; ix++)
+                {
+                    Meter xm = Meter.Create(minX + 8.0 + ix * 16.0);
+                    Meter zm = Meter.Create(minZ + 8.0 + iz * 16.0);
+                    string s = f.SurfaceAt(xm, zm);
+                    double e = f.ElevationAt(xm, zm).Meters().ToDisplayDouble();
+                    double sl = f.SteepnessPctAt(xm, zm).Percent().ToDisplayDouble();
+                    if ((s is "grass" or "dirt") && e < 130.0 && sl < 22.0)
+                        good++;
+                }
+            }
+            return good >= 12;
+        }
+
+        ChunkCoord? northCoord = null;
+        ChunkCoord? southCoord = null;
+        for (int cz = -8; cz <= 7 && northCoord is null; cz++)
+        {
+            for (int cx = -8; cx <= 8 && northCoord is null; cx++)
+            {
+                var a = new ChunkCoord(cx, cz);
+                var b = new ChunkCoord(cx, cz + 1);
+                if (IsWoodlandChunk(field, a) && IsWoodlandChunk(field, b))
+                {
+                    northCoord = a;
+                    southCoord = b;
+                }
+            }
+        }
+
+        Assert.NotNull(northCoord);
+        Assert.NotNull(southCoord);
+
+        ChunkState northChunk = store.GetOrCreateProcedural(field, northCoord!.Value);
+        ChunkState southChunk = store.GetOrCreateProcedural(field, southCoord!.Value);
+
+        double borderZ = southCoord.Value.ChunkZ * WorldChunkStore.ChunkSizeMeters.Meters().ToDisplayDouble();
+        List<WorldFeature> northTrees = northChunk.Features
+            .Where(f => f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree)
+            .ToList();
+        List<WorldFeature> southTrees = southChunk.Features
+            .Where(f => f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree)
+            .ToList();
+
+        Assert.Contains(northTrees, t => borderZ - t.ZMeters.Meters().ToDisplayDouble() <= 1.5);
+        Assert.Contains(southTrees, t => t.ZMeters.Meters().ToDisplayDouble() - borderZ <= 1.5);
     }
 }

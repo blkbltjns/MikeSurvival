@@ -2,7 +2,6 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
-using System.Globalization;
 using System.IO;
 using System.Net;
 using System.Net.Sockets;
@@ -206,9 +205,8 @@ public sealed class LiveDevBridge : IDisposable
         // Refresh staged prop positions in case the floating origin rebased.
         foreach (StagedProp prop in _stagedProps.Values)
         {
-            if (!GodotObject.IsInstanceValid(prop.Root)) continue;
-            float groundY = _main.BridgeSampleTerrainY(prop.WorldX, prop.WorldZ);
-            prop.Root.Position = _main.BridgeWorldToLocal(prop.WorldX, groundY + prop.YOffsetM, prop.WorldZ);
+            if (GodotObject.IsInstanceValid(prop.Root))
+                ApplyPropGroundTransform(prop, applyRotAndScale: false);
         }
 
         while (_queue.TryDequeue(out PendingRequest req))
@@ -279,24 +277,30 @@ public sealed class LiveDevBridge : IDisposable
             return;
         }
 
+        if (path == "/snow_tracks/tune" && req.Method.Equals("GET", StringComparison.OrdinalIgnoreCase))
+        {
+            SendJson(ctx, 200, new { ok = true, tuning = SerializeSnowTrackTuning(_main.BridgeGetSnowTrackTuning()) });
+            return;
+        }
+
+        if (path == "/bench/env" && req.Method.Equals("GET", StringComparison.OrdinalIgnoreCase))
+        {
+            if (!_main.BridgeIsSnowBench || _main.BridgeSnowBench == null)
+            {
+                SendJson(ctx, 400, new { ok = false, error = "/bench/env is only available in --snow-bench mode." });
+                return;
+            }
+            SendJson(ctx, 200, new { ok = true, env = _main.BridgeSnowBench.GetEnvState() });
+            return;
+        }
+
         if (path == "/prop/list")
         {
             var list = new List<object>(_stagedProps.Count);
             foreach (StagedProp p in _stagedProps.Values)
             {
                 float groundY = _main.BridgeSampleTerrainY(p.WorldX, p.WorldZ);
-                list.Add(new
-                {
-                    id = p.Id,
-                    source = p.Source,
-                    world_x = p.WorldX,
-                    world_z = p.WorldZ,
-                    terrain_y = groundY,
-                    y_offset_m = p.YOffsetM,
-                    world_y = groundY + p.YOffsetM,
-                    rotation_deg = new[] { p.RotationDeg.X, p.RotationDeg.Y, p.RotationDeg.Z },
-                    scale = new[] { p.Scale.X, p.Scale.Y, p.Scale.Z },
-                });
+                list.Add(SerializePropEntry(p, groundY));
             }
             SendJson(ctx, 200, new { ok = true, count = list.Count, props = list });
             return;
@@ -346,6 +350,15 @@ public sealed class LiveDevBridge : IDisposable
             case "/tuning":
             case "/tuning/set":
                 HandleTuningSet(ctx, root);
+                break;
+            case "/snow_tracks/tune":
+                HandleSnowTracksTune(ctx, root);
+                break;
+            case "/bench/env":
+                HandleBenchEnv(ctx, root);
+                break;
+            case "/bench/restamp":
+                HandleBenchRestamp(ctx, root);
                 break;
             case "/prop/spawn":
                 HandlePropSpawn(ctx, root);
@@ -571,6 +584,207 @@ public sealed class LiveDevBridge : IDisposable
         SendJson(ctx, 200, new { ok = true, tuning = t, chunks_rebuilt = rebuilt, elapsed_ms = sw.ElapsedMilliseconds });
     }
 
+    private void HandleSnowTracksTune(TcpClient ctx, JsonElement root)
+    {
+        var sw = Stopwatch.StartNew();
+        SnowTrackVisualTuning t = _main.BridgeGetSnowTrackTuning();
+        ApplySnowTrackTuningJson(t, root);
+
+        _main.BridgeRefreshSnowTracks();
+        sw.Stop();
+        SendJson(ctx, 200, new
+        {
+            ok = true,
+            elapsed_ms = sw.ElapsedMilliseconds,
+            tuning = SerializeSnowTrackTuning(t),
+        });
+    }
+
+    private void HandleBenchEnv(TcpClient ctx, JsonElement root)
+    {
+        if (!_main.BridgeIsSnowBench || _main.BridgeSnowBench == null)
+        {
+            SendJson(ctx, 400, new { ok = false, error = "/bench/env is only available in --snow-bench mode." });
+            return;
+        }
+        var sw = Stopwatch.StartNew();
+        object env = _main.BridgeSnowBench.ApplyEnvOverrides(root);
+        sw.Stop();
+        SendJson(ctx, 200, new
+        {
+            ok = true,
+            elapsed_ms = sw.ElapsedMilliseconds,
+            env,
+        });
+    }
+
+    private void HandleBenchRestamp(TcpClient ctx, JsonElement root)
+    {
+        if (!_main.BridgeIsSnowBench || _main.BridgeSnowBench == null)
+        {
+            SendJson(ctx, 400, new { ok = false, error = "/bench/restamp is only available in --snow-bench mode." });
+            return;
+        }
+
+        var sw = Stopwatch.StartNew();
+        SnowBenchMode bench = _main.BridgeSnowBench;
+        SnowTrackVisualTuning trk = bench.Tracks3D.Tuning;
+        SnowChunkTuning chk = bench.Chunks3D.Tuning;
+        BenchTrailConfig cfg = bench.TrailConfig;
+
+        ApplySnowTrackTuningJson(trk, root);
+        if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("tracks", out JsonElement tracksObj) && tracksObj.ValueKind == JsonValueKind.Object)
+            ApplySnowTrackTuningJson(trk, tracksObj);
+
+        ApplySnowChunkTuningJson(chk, bench.Chunks3D, root, allowBareNames: true);
+        if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty("chunks", out JsonElement chunksObj) && chunksObj.ValueKind == JsonValueKind.Object)
+            ApplySnowChunkTuningJson(chk, bench.Chunks3D, chunksObj, allowBareNames: true);
+
+        if (TryGetDouble(root, "fluffy_stride", out double fStride)) cfg.FluffyStride = fStride;
+        if (TryGetDouble(root, "fluffy_stance", out double fStance)) cfg.FluffyStance = fStance;
+        if (TryGetDouble(root, "fluffy_min_depth", out double fMinD)) cfg.FluffyMinDepth = fMinD;
+        if (TryGetDouble(root, "fluffy_max_depth", out double fMaxD)) cfg.FluffyMaxDepth = fMaxD;
+        if (TryGetDouble(root, "cohesive_stride", out double cStride)) cfg.CohesiveStride = cStride;
+        if (TryGetDouble(root, "cohesive_stance", out double cStance)) cfg.CohesiveStance = cStance;
+        if (TryGetDouble(root, "cohesive_min_depth", out double cMinD)) cfg.CohesiveMinDepth = cMinD;
+        if (TryGetDouble(root, "cohesive_max_depth", out double cMaxD)) cfg.CohesiveMaxDepth = cMaxD;
+        if (TryGetDouble(root, "bench_stride", out double bStride)) cfg.BenchStride = bStride;
+        if (TryGetDouble(root, "bench_min_depth", out double bMinD)) cfg.BenchMinDepth = bMinD;
+        if (TryGetDouble(root, "bench_max_depth", out double bMaxD)) cfg.BenchMaxDepth = bMaxD;
+        if (TryGetBool(root, "bench_double_stamp", out bool bDouble)) cfg.BenchDoubleStamp = bDouble;
+        if (TryGetDouble(root, "seed_offset", out double seedOff)) cfg.SeedOffset = seedOff;
+
+        bench.RestampTrails();
+        sw.Stop();
+        SendJson(ctx, 200, new
+        {
+            ok = true,
+            elapsed_ms = sw.ElapsedMilliseconds,
+            active_tracks = bench.Tracks.ActiveTrackCount,
+            visible_chunks = bench.Chunks3D.VisibleChunkCount,
+            tracks_tuning = SerializeSnowTrackTuning(trk),
+            chunks_tuning = SerializeSnowChunkTuning(chk),
+            trail_config = SerializeBenchTrailConfig(cfg),
+        });
+    }
+
+    private static void ApplySnowTrackTuningJson(SnowTrackVisualTuning t, JsonElement root)
+    {
+        if (TryGetDouble(root, "warp_amp", out double wa)) t.WarpAmp = (float)wa;
+        if (TryGetDouble(root, "drag_len_scale", out double dls)) t.DragLenScale = (float)dls;
+        if (TryGetDouble(root, "drag_depth_scale", out double dds)) t.DragDepthScale = (float)dds;
+        if (TryGetDouble(root, "clod_count_scale", out double ccs)) t.ClodCountScale = (float)ccs;
+        if (TryGetDouble(root, "clod_height_scale", out double chs)) t.ClodHeightScale = (float)chs;
+        if (TryGetDouble(root, "clod_radius_scale", out double crs)) t.ClodRadiusScale = (float)crs;
+        if (TryGetDouble(root, "fluffy_width_scale", out double fws)) t.FluffyWidthScale = (float)fws;
+        if (TryGetDouble(root, "fluffy_radius_m", out double frm)) t.FluffyRadiusM = (float)frm;
+        if (TryGetDouble(root, "fluffy_wall_inner", out double fwi)) t.FluffyWallInner = (float)fwi;
+        if (TryGetDouble(root, "fluffy_berm_height_m", out double fbhm)) t.FluffyBermHeightM = (float)fbhm;
+        if (TryGetDouble(root, "fluffy_berm_width_scale", out double fbws)) t.FluffyBermWidthScale = (float)fbws;
+        if (TryGetInt(root, "fluffy_blur_passes", out int fbp)) t.FluffyBlurPasses = fbp;
+        if (TryGetDouble(root, "fluffy_edge_warp_m", out double few)) t.FluffyEdgeWarpM = (float)few;
+        if (TryGetDouble(root, "fluffy_pocket_depth_m", out double fpd)) t.FluffyPocketDepthM = (float)fpd;
+        if (TryGetDouble(root, "cohesive_width_scale", out double cws)) t.CohesiveWidthScale = (float)cws;
+        if (TryGetDouble(root, "cohesive_length_scale", out double cls)) t.CohesiveLengthScale = (float)cls;
+        if (TryGetDouble(root, "cohesive_wall_inner", out double cwi)) t.CohesiveWallInner = (float)cwi;
+        if (TryGetDouble(root, "cohesive_rim_height_scale", out double crhs)) t.CohesiveRimHeightScale = (float)crhs;
+        if (TryGetInt(root, "cohesive_blur_passes", out int cbp)) t.CohesiveBlurPasses = cbp;
+        if (TryGetDouble(root, "cohesive_edge_noise", out double cen)) t.CohesiveEdgeNoise = (float)cen;
+        if (TryGetDouble(root, "cohesive_drag_scale", out double cds)) t.CohesiveDragScale = (float)cds;
+        if (TryGetDouble(root, "bench_wall_inner", out double bwi)) t.BenchWallInner = (float)bwi;
+        if (TryGetInt(root, "bench_blur_passes", out int bbp)) t.BenchBlurPasses = bbp;
+        if (TryGetDouble(root, "bench_pocket_depth_m", out double bpd)) t.BenchPocketDepthM = (float)bpd;
+        if (TryGetDouble(root, "bench_edge_warp_m", out double bew)) t.BenchEdgeWarpM = (float)bew;
+        if (TryGetDouble(root, "bench_lip_height_scale", out double blhs)) t.BenchLipHeightScale = (float)blhs;
+        if (TryGetDouble(root, "sideslope_cut_scale", out double scs)) t.SideSlopeCutScale = (float)scs;
+        if (TryGetDouble(root, "sideslope_open_scale", out double sos)) t.SideSlopeOpenScale = (float)sos;
+        if (TryGetDouble(root, "sideslope_spill_scale", out double sss)) t.SideSlopeSpillScale = (float)sss;
+        if (TryGetDouble(root, "snow_freshness", out double sf)) t.SnowFreshness = (float)sf;
+    }
+
+    private static void ApplySnowChunkTuningJson(SnowChunkTuning c, SnowChunks3D chunks3D, JsonElement root, bool allowBareNames)
+    {
+        if (TryGetBool(root, "chunks_enabled", out bool ce)) chunks3D.SetEnabled(ce);
+        if (allowBareNames && TryGetBool(root, "enabled", out bool en)) chunks3D.SetEnabled(en);
+        if (TryGetDouble(root, "chunk_count_scale", out double ccs)) c.CountScale = (float)ccs;
+        if (allowBareNames && TryGetDouble(root, "count_scale", out double cs)) c.CountScale = (float)cs;
+        if (TryGetDouble(root, "chunk_size_scale", out double css)) c.SizeScale = (float)css;
+        if (allowBareNames && TryGetDouble(root, "size_scale", out double ss)) c.SizeScale = (float)ss;
+        if (TryGetDouble(root, "chunk_spread_scale", out double csps)) c.SpreadScale = (float)csps;
+        if (allowBareNames && TryGetDouble(root, "spread_scale", out double sps)) c.SpreadScale = (float)sps;
+        if (TryGetDouble(root, "chunk_downslope_spread_scale", out double cdss)) c.DownslopeSpreadScale = (float)cdss;
+        if (allowBareNames && TryGetDouble(root, "downslope_spread_scale", out double dss)) c.DownslopeSpreadScale = (float)dss;
+        if (TryGetDouble(root, "chunk_slab_chance", out double csc)) c.SlabChance = (float)csc;
+        if (allowBareNames && TryGetDouble(root, "slab_chance", out double sc)) c.SlabChance = (float)sc;
+        if (TryGetDouble(root, "chunk_embed_frac", out double cef)) c.EmbedFrac = (float)cef;
+        if (allowBareNames && TryGetDouble(root, "embed_frac", out double ef)) c.EmbedFrac = (float)ef;
+        if (TryGetDouble(root, "fluffy_chunk_scale", out double fcs)) c.FluffyChunkScale = (float)fcs;
+        if (TryGetDouble(root, "chunk_fluffy_scale", out double cfs)) c.FluffyChunkScale = (float)cfs;
+    }
+
+    private static object SerializeSnowTrackTuning(SnowTrackVisualTuning t) => new
+    {
+        warp_amp = t.WarpAmp,
+        drag_len_scale = t.DragLenScale,
+        drag_depth_scale = t.DragDepthScale,
+        clod_count_scale = t.ClodCountScale,
+        clod_height_scale = t.ClodHeightScale,
+        clod_radius_scale = t.ClodRadiusScale,
+        fluffy_width_scale = t.FluffyWidthScale,
+        fluffy_radius_m = t.FluffyRadiusM,
+        fluffy_wall_inner = t.FluffyWallInner,
+        fluffy_berm_height_m = t.FluffyBermHeightM,
+        fluffy_berm_width_scale = t.FluffyBermWidthScale,
+        fluffy_blur_passes = t.FluffyBlurPasses,
+        fluffy_edge_warp_m = t.FluffyEdgeWarpM,
+        fluffy_pocket_depth_m = t.FluffyPocketDepthM,
+        cohesive_width_scale = t.CohesiveWidthScale,
+        cohesive_length_scale = t.CohesiveLengthScale,
+        cohesive_wall_inner = t.CohesiveWallInner,
+        cohesive_rim_height_scale = t.CohesiveRimHeightScale,
+        cohesive_blur_passes = t.CohesiveBlurPasses,
+        cohesive_edge_noise = t.CohesiveEdgeNoise,
+        cohesive_drag_scale = t.CohesiveDragScale,
+        bench_wall_inner = t.BenchWallInner,
+        bench_blur_passes = t.BenchBlurPasses,
+        bench_pocket_depth_m = t.BenchPocketDepthM,
+        bench_edge_warp_m = t.BenchEdgeWarpM,
+        bench_lip_height_scale = t.BenchLipHeightScale,
+        sideslope_cut_scale = t.SideSlopeCutScale,
+        sideslope_open_scale = t.SideSlopeOpenScale,
+        sideslope_spill_scale = t.SideSlopeSpillScale,
+        snow_freshness = t.SnowFreshness,
+    };
+
+    private static object SerializeSnowChunkTuning(SnowChunkTuning c) => new
+    {
+        enabled = c.Enabled,
+        count_scale = c.CountScale,
+        size_scale = c.SizeScale,
+        spread_scale = c.SpreadScale,
+        downslope_spread_scale = c.DownslopeSpreadScale,
+        slab_chance = c.SlabChance,
+        embed_frac = c.EmbedFrac,
+        fluffy_chunk_scale = c.FluffyChunkScale,
+    };
+
+    private static object SerializeBenchTrailConfig(BenchTrailConfig cfg) => new
+    {
+        fluffy_stride = cfg.FluffyStride,
+        fluffy_stance = cfg.FluffyStance,
+        fluffy_min_depth = cfg.FluffyMinDepth,
+        fluffy_max_depth = cfg.FluffyMaxDepth,
+        cohesive_stride = cfg.CohesiveStride,
+        cohesive_stance = cfg.CohesiveStance,
+        cohesive_min_depth = cfg.CohesiveMinDepth,
+        cohesive_max_depth = cfg.CohesiveMaxDepth,
+        bench_stride = cfg.BenchStride,
+        bench_min_depth = cfg.BenchMinDepth,
+        bench_max_depth = cfg.BenchMaxDepth,
+        bench_double_stamp = cfg.BenchDoubleStamp,
+        seed_offset = cfg.SeedOffset,
+    };
+
     private void HandlePropSpawn(TcpClient ctx, JsonElement root)
     {
         string id = GetString(root, "id", "");
@@ -587,8 +801,8 @@ public sealed class LiveDevBridge : IDisposable
         string path = GetString(root, "path", "");
         string slot = GetString(root, "slot", "");
         int variant = GetInt(root, "variant", 0);
-        WildernessAssets.MeshAsset asset = null!;
-        string source = "";
+        WildernessAssets.MeshAsset asset;
+        string source;
 
         if (path.Length > 0)
         {
@@ -644,11 +858,7 @@ public sealed class LiveDevBridge : IDisposable
         float yawDeg = TryGetDouble(root, "yaw_deg", out double yd) ? (float)yd : 0.0f;
         float pitchDeg = TryGetDouble(root, "pitch_deg", out double pd) ? (float)pd : 0.0f;
         float rollDeg = TryGetDouble(root, "roll_deg", out double rd) ? (float)rd : 0.0f;
-        Vector3 scale = Vector3.One;
-        if (TryGetVec3(root, "scale_xyz", out Vector3 sxyz))
-            scale = sxyz;
-        else if (TryGetDouble(root, "scale", out double su))
-            scale = new Vector3((float)su, (float)su, (float)su);
+        Vector3 scale = ParsePropScale(root, Vector3.One);
 
         var holder = new Node3D { Name = $"StagedProp_{id}" };
         foreach ((Mesh mesh, Transform3D local) in asset.Parts)
@@ -657,10 +867,6 @@ public sealed class LiveDevBridge : IDisposable
             holder.AddChild(mi);
         }
 
-        float groundY = _main.BridgeSampleTerrainY(wx, wz);
-        holder.Position = _main.BridgeWorldToLocal(wx, groundY + yOff, wz);
-        holder.RotationDegrees = new Vector3(pitchDeg, yawDeg, rollDeg);
-        holder.Scale = scale;
         _main.AddChild(holder);
 
         var staged = new StagedProp
@@ -674,6 +880,7 @@ public sealed class LiveDevBridge : IDisposable
             RotationDeg = new Vector3(pitchDeg, yawDeg, rollDeg),
             Scale = scale,
         };
+        float groundY = ApplyPropGroundTransform(staged, applyRotAndScale: true);
         _stagedProps[id] = staged;
 
         SendJson(ctx, 200, new
@@ -707,13 +914,9 @@ public sealed class LiveDevBridge : IDisposable
         if (TryGetDouble(root, "pitch_deg", out double pd)) p.RotationDeg.X = (float)pd;
         if (TryGetDouble(root, "yaw_deg", out double yd)) p.RotationDeg.Y = (float)yd;
         if (TryGetDouble(root, "roll_deg", out double rd)) p.RotationDeg.Z = (float)rd;
-        if (TryGetVec3(root, "scale_xyz", out Vector3 sxyz)) p.Scale = sxyz;
-        else if (TryGetDouble(root, "scale", out double su)) p.Scale = new Vector3((float)su, (float)su, (float)su);
+        p.Scale = ParsePropScale(root, p.Scale);
 
-        float groundY = _main.BridgeSampleTerrainY(p.WorldX, p.WorldZ);
-        p.Root.Position = _main.BridgeWorldToLocal(p.WorldX, groundY + p.YOffsetM, p.WorldZ);
-        p.Root.RotationDegrees = p.RotationDeg;
-        p.Root.Scale = p.Scale;
+        float groundY = ApplyPropGroundTransform(p, applyRotAndScale: true);
 
         SendJson(ctx, 200, new
         {
@@ -723,10 +926,46 @@ public sealed class LiveDevBridge : IDisposable
             world_z = p.WorldZ,
             terrain_y = groundY,
             y_offset_m = p.YOffsetM,
-            rotation_deg = new[] { p.RotationDeg.X, p.RotationDeg.Y, p.RotationDeg.Z },
-            scale = new[] { p.Scale.X, p.Scale.Y, p.Scale.Z },
+            rotation_deg = Vec3Array(p.RotationDeg),
+            scale = Vec3Array(p.Scale),
         });
     }
+
+    private float ApplyPropGroundTransform(StagedProp prop, bool applyRotAndScale)
+    {
+        float groundY = _main.BridgeSampleTerrainY(prop.WorldX, prop.WorldZ);
+        prop.Root.Position = _main.BridgeWorldToLocal(prop.WorldX, groundY + prop.YOffsetM, prop.WorldZ);
+        if (applyRotAndScale)
+        {
+            prop.Root.RotationDegrees = prop.RotationDeg;
+            prop.Root.Scale = prop.Scale;
+        }
+        return groundY;
+    }
+
+    private static Vector3 ParsePropScale(JsonElement root, Vector3 fallback)
+    {
+        if (TryGetVec3(root, "scale_xyz", out Vector3 sxyz))
+            return sxyz;
+        if (TryGetDouble(root, "scale", out double su))
+            return new Vector3((float)su, (float)su, (float)su);
+        return fallback;
+    }
+
+    private static float[] Vec3Array(Vector3 v) => new[] { v.X, v.Y, v.Z };
+
+    private static object SerializePropEntry(StagedProp p, float groundY) => new
+    {
+        id = p.Id,
+        source = p.Source,
+        world_x = p.WorldX,
+        world_z = p.WorldZ,
+        terrain_y = groundY,
+        y_offset_m = p.YOffsetM,
+        world_y = groundY + p.YOffsetM,
+        rotation_deg = Vec3Array(p.RotationDeg),
+        scale = Vec3Array(p.Scale),
+    };
 
     private void HandlePropClear(TcpClient ctx, JsonElement root)
     {
@@ -806,6 +1045,17 @@ public sealed class LiveDevBridge : IDisposable
         if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out JsonElement el) && el.ValueKind == JsonValueKind.Number)
             return el.GetInt32();
         return fallback;
+    }
+
+    private static bool TryGetInt(JsonElement root, string name, out int value)
+    {
+        value = 0;
+        if (root.ValueKind == JsonValueKind.Object && root.TryGetProperty(name, out JsonElement el) && el.ValueKind == JsonValueKind.Number)
+        {
+            value = el.TryGetInt32(out int iv) ? iv : (int)Math.Round(el.GetDouble());
+            return true;
+        }
+        return false;
     }
 
     private static bool TryGetDouble(JsonElement root, string name, out double value)

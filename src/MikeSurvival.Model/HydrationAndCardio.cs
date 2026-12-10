@@ -20,8 +20,6 @@ internal sealed class HydrationState
     /// <summary>[V] Baseline total body water for 80 kg adult male (~60% body mass;
     /// Watson et al. 1980, Sawka 2005): 48.0 L.</summary>
     public static readonly VolumeL BaselineWaterL = VolumeL.L(48.0);
-    /// <summary>[V] Normal plasma sodium concentration: 140.0 mmol/L.</summary>
-    public static readonly ConcentrationMmolL BaselineSodiumMmolL = ConcentrationMmolL.MmolL(140.0);
     /// <summary>[V] Effective osmotic exchangeable sodium pool (48.0 L x 140 mmol/L = 6,720 mmol).</summary>
     public static readonly SoluteMmol BaselineSodiumMmol = SoluteMmol.Mmol(6720.0);
     /// <summary>[V] Mid-band sweat sodium concentration: 40 mmol/L (35-50 mmol/L; Baker 2017).</summary>
@@ -180,15 +178,13 @@ internal sealed class HydrationState
                 GutSodium = SoluteMmol.FromArithmetic(
                     (GutSodium.Millimoles() - Fraction.Of(180.0) * ElapsedWorldHours.Hours())
                         .Max(Fraction.Zero));
-            if (ThirstReliefFrac > Fraction.Of(1e-6))
-                ThirstReliefFrac = ThirstReliefFrac
-                    * (-(ElapsedWorldHours.Hours() / Fraction.Of(1.25))).Exp();
+            DecayThirstRelief(ElapsedWorldHours, SnapTinyToZero: false);
             return;
         }
 
         WorldHours MaxStepHours = WorldHours.Hours(Fraction.Of(5.0 / 60.0));
         int Substeps = ElapsedWorldHours > MaxStepHours
-            ? CeilingSubsteps(ElapsedWorldHours / MaxStepHours, 288)
+            ? ModelMath.CeilingSubsteps(ElapsedWorldHours / MaxStepHours, 288)
             : 1;
         Fraction InvSubsteps = Fraction.One / Fraction.Of(Substeps);
         WorldHours SubHours = ElapsedWorldHours * InvSubsteps;
@@ -265,26 +261,17 @@ internal sealed class HydrationState
         GutWaterL = GutW;
         GutSodium = GutNa;
 
-        if (ThirstReliefFrac > Fraction.Of(1e-6))
-        {
-            Fraction NextRelief = ThirstReliefFrac
-                * (-(ElapsedWorldHours.Hours() / Fraction.Of(1.25))).Exp();
-            ThirstReliefFrac = NextRelief < Fraction.Of(1e-4) ? Fraction.Zero : NextRelief;
-        }
+        DecayThirstRelief(ElapsedWorldHours, SnapTinyToZero: true);
     }
 
-    private static int CeilingSubsteps(Fraction ratio, int maxSubsteps)
+    private void DecayThirstRelief(WorldHours ElapsedWorldHours, bool SnapTinyToZero)
     {
-        if (ratio <= Fraction.One) return 1;
-        if (ratio >= Fraction.Of(maxSubsteps)) return maxSubsteps;
-        int lo = 1, hi = maxSubsteps;
-        while (lo < hi)
-        {
-            int mid = (lo + hi) >> 1;
-            if (Fraction.Of(mid) < ratio) lo = mid + 1;
-            else hi = mid;
-        }
-        return lo;
+        if (ThirstReliefFrac <= Fraction.Of(1e-6)) return;
+        Fraction NextRelief = ThirstReliefFrac
+            * (-(ElapsedWorldHours.Hours() / Fraction.Of(1.25))).Exp();
+        ThirstReliefFrac = SnapTinyToZero && NextRelief < Fraction.Of(1e-4)
+            ? Fraction.Zero
+            : NextRelief;
     }
 
     /// <summary>Plain-English thirst / hydration / sodium readout, or null when fine.</summary>
@@ -455,7 +442,7 @@ internal sealed class CardioState
 
         WorldSeconds MaxSubSec = WorldSeconds.Seconds(5.0);
         int Substeps = TotalSec > MaxSubSec
-            ? CeilingSubsteps(TotalSec / MaxSubSec, 120)
+            ? ModelMath.CeilingSubsteps(TotalSec / MaxSubSec, 120)
             : 1;
         WorldSeconds DtSec = WorldSeconds.Seconds(TotalSec.Seconds() / Fraction.Of(Substeps));
 
@@ -494,31 +481,13 @@ internal sealed class CardioState
     }
 
     private static RateBpm RelaxBpm(RateBpm Current, RateBpm Target, WorldSeconds DtSec, WorldSeconds TauSec)
-    {
-        Fraction Diff = Target.PerMin() - Current.PerMin();
-        if (Diff.Abs() < Fraction.Of(1e-7)) return Target;
-        return RateBpm.Bpm(Current.PerMin() + Diff * (Fraction.One - (-(DtSec / TauSec)).Exp()));
-    }
+        => RateBpm.Bpm(RelaxFrac(Current.PerMin(), Target.PerMin(), DtSec, TauSec));
 
     private static Fraction RelaxFrac(Fraction Current, Fraction Target, WorldSeconds DtSec, WorldSeconds TauSec)
     {
         Fraction Diff = Target - Current;
         if (Diff.Abs() < Fraction.Of(1e-7)) return Target;
         return Current + Diff * (Fraction.One - (-(DtSec / TauSec)).Exp());
-    }
-
-    private static int CeilingSubsteps(Fraction ratio, int maxSubsteps)
-    {
-        if (ratio <= Fraction.One) return 1;
-        if (ratio >= Fraction.Of(maxSubsteps)) return maxSubsteps;
-        int lo = 1, hi = maxSubsteps;
-        while (lo < hi)
-        {
-            int mid = (lo + hi) >> 1;
-            if (Fraction.Of(mid) < ratio) lo = mid + 1;
-            else hi = mid;
-        }
-        return lo;
     }
 
     /// <summary>Plain-English cardiovascular / breathing readout when elevated, or null at ease.</summary>
@@ -528,13 +497,20 @@ internal sealed class CardioState
             return HeartRateBpm >= RateBpm.Bpm(150.0)
                 ? "tunnel vision — pulse hammering"
                 : "tunnel vision — lightheaded";
-        if (HeartRateBpm >= RateBpm.Bpm(172.0))
-            return "heart hammering";
-        if (HeartRateBpm >= RateBpm.Bpm(148.0))
-            return "pulse racing";
-        if (HeartRateBpm >= RateBpm.Bpm(122.0))
-            return "heart working hard";
-        return null;
+
+        string? hrCue = HeartRateBpm >= RateBpm.Bpm(172.0) ? "heart hammering"
+            : HeartRateBpm >= RateBpm.Bpm(148.0) ? "pulse racing"
+            : HeartRateBpm >= RateBpm.Bpm(122.0) ? "heart working hard"
+            : null;
+
+        string? breathCue = BreathingRateBpm >= RateBpm.Bpm(42.0) ? "gasping"
+            : BreathingRateBpm >= RateBpm.Bpm(30.0) ? "breathing hard"
+            : BreathingRateBpm >= RateBpm.Bpm(24.0) ? "breathing deeper"
+            : null;
+
+        if (hrCue is not null && breathCue is not null)
+            return $"{hrCue}, {breathCue}";
+        return hrCue ?? breathCue;
     }
 
     public void CopyFrom(CardioState Other)

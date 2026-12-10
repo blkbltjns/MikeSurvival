@@ -48,3 +48,6 @@ desktop.ini
 
 # Local tooling
 .dsh/
+
+# Local world startup cache
+.world_cache/

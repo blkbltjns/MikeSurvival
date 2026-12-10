@@ -239,13 +239,7 @@ internal sealed class MuscleGroup
     /// fast and mid splitting the remainder 55/45.</summary>
     public void ApplyStrengthLoss(PctPoints DeficitPct, DemandPct DemandPct)
     {
-        Fraction T = ((DemandPct.Percent() - Fraction.Of(20.0))
-            / Fraction.Of(80.0)).Limit01();
-        Fraction SlowShare = Energy.StrengthSlowShareAtLightDemand.Fraction()
-            + (Energy.StrengthSlowShareAtMaxDemand.Fraction()
-                - Energy.StrengthSlowShareAtLightDemand.Fraction()) * T;
-        Fraction FastShare = (Fraction.One - SlowShare) * Fraction.Of(0.55);
-        Fraction MidShare = (Fraction.One - SlowShare) * Fraction.Of(0.45);
+        var (FastShare, MidShare, SlowShare) = StrengthPoolShares(DemandPct);
 
         _StrengthPoolPct[(int)StrengthPool.Slow] = PctPoints.FromArithmetic(
             _StrengthPoolPct[(int)StrengthPool.Slow].Points()
@@ -283,13 +277,7 @@ internal sealed class MuscleGroup
         PctPerHour LawRate = StrengthLossPctPerHour(DemandPct)
             * (Fraction.One + Fraction.Of(1.7) * Iso);
         PctPerHour RatePerHour = LawRate >= MinRatePerHour ? LawRate : MinRatePerHour;
-        Fraction T = ((DemandPct.Percent() - Fraction.Of(20.0)) / Fraction.Of(80.0)).Limit01();
-        Fraction DynamicSlowShare = Energy.StrengthSlowShareAtLightDemand.Fraction()
-            + (Energy.StrengthSlowShareAtMaxDemand.Fraction()
-                - Energy.StrengthSlowShareAtLightDemand.Fraction()) * T;
-        Fraction SlowShare = DynamicSlowShare * (Fraction.One - Iso) + Fraction.Of(0.15) * Iso;
-        Fraction FastShare = (Fraction.One - SlowShare) * Fraction.Of(0.55);
-        Fraction MidShare = (Fraction.One - SlowShare) * Fraction.Of(0.45);
+        var (FastShare, MidShare, SlowShare) = StrengthPoolShares(DemandPct, Iso);
 
         Fraction SlowFuel = FuelFrac.Fraction().Limit01();
         WorldHours FastTauH = Energy.StrengthFastTauSec.ToHours();
@@ -306,6 +294,21 @@ internal sealed class MuscleGroup
             _StrengthPoolPct[(int)StrengthPool.Slow],
             RatePerHour * SlowShare, SlowFuel / SlowTauH.Hours(), ElapsedWorldHours);
         LimitStrengthPools();
+    }
+
+    private static (Fraction FastShare, Fraction MidShare, Fraction SlowShare) StrengthPoolShares(
+        DemandPct DemandPct, Fraction IsometricFrac = default)
+    {
+        Fraction T = ((DemandPct.Percent() - Fraction.Of(20.0)) / Fraction.Of(80.0)).Limit01();
+        Fraction DynamicSlowShare = Energy.StrengthSlowShareAtLightDemand.Fraction()
+            + (Energy.StrengthSlowShareAtMaxDemand.Fraction()
+                - Energy.StrengthSlowShareAtLightDemand.Fraction()) * T;
+        Fraction SlowShare = IsometricFrac > Fraction.Zero
+            ? DynamicSlowShare * (Fraction.One - IsometricFrac) + Fraction.Of(0.15) * IsometricFrac
+            : DynamicSlowShare;
+        Fraction FastShare = (Fraction.One - SlowShare) * Fraction.Of(0.55);
+        Fraction MidShare = (Fraction.One - SlowShare) * Fraction.Of(0.45);
+        return (FastShare, MidShare, SlowShare);
     }
 
     private static PctPoints IntegratePool(PctPoints current, PctPerHour ratePerH,
@@ -580,41 +583,32 @@ internal sealed class MuscleGroup
         return Match;
     }
 
+    private static T FirstMatchingBand<T>(T[] Bands, System.Func<T, bool> Matches)
+    {
+        foreach (T Band in Bands)
+            if (Matches(Band)) return Band;
+        return Bands[^1];
+    }
+
     /// <summary>The band a strength value renders as: the first band whose
     /// floor the value meets.</summary>
     public static MuscleBand MuscleBandOf(StrengthPct StrengthPct)
-    {
-        foreach (MuscleBand Band in MuscleBands)
-            if (StrengthPct >= Band.MinPct) return Band;
-        return MuscleBands[^1];
-    }
+        => FirstMatchingBand(MuscleBands, b => StrengthPct >= b.MinPct);
 
     /// <summary>The band a damage value renders as: the first band whose
     /// floor the value meets.</summary>
     public static SoreBand SoreBandOf(EimdPct EimdDamagePct)
-    {
-        foreach (SoreBand Band in SoreBands)
-            if (EimdDamagePct >= Band.MinPct) return Band;
-        return SoreBands[^1];
-    }
+        => FirstMatchingBand(SoreBands, b => EimdDamagePct >= b.MinPct);
 
     /// <summary>The reserve band a store fraction renders as: the highest
     /// band floor the fraction meets. A store at or above the top floor
     /// reads the unremarked band.</summary>
     public static ReserveBand ReserveBandOf(Fraction BodyStoreFrac)
-    {
-        foreach (ReserveBand Band in ReserveBands)
-            if (BodyStoreFrac >= Band.MinStoreFrac) return Band;
-        return ReserveBands[^1];
-    }
+        => FirstMatchingBand(ReserveBands, b => BodyStoreFrac >= b.MinStoreFrac);
 
     /// <summary>The day band a walked-hours value renders as: the highest
     /// band floor the hours meet. Hours under the first floor read the
     /// unremarked band.</summary>
     public static DayBand DayBandOf(Fraction DayMilesHours)
-    {
-        foreach (DayBand Band in DayBands)
-            if (DayMilesHours >= Band.MinHoursFrac) return Band;
-        return DayBands[^1];
-    }
+        => FirstMatchingBand(DayBands, b => DayMilesHours >= b.MinHoursFrac);
 }

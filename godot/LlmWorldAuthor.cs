@@ -40,7 +40,6 @@ public sealed class LlmWorldAuthor : IDisposable
     private readonly HashSet<string> _inspectingIds = new(StringComparer.Ordinal);
     private readonly ConcurrentQueue<CompletedChunk> _completedChunks = new();
     private readonly ConcurrentQueue<CompletedInspection> _completedInspections = new();
-    private readonly ConcurrentQueue<string> _notices = new();
     private int _inFlightZones;
     private int _failedChunkCount;
     private string _lastError = "";
@@ -183,39 +182,29 @@ public sealed class LlmWorldAuthor : IDisposable
         });
     }
 
-    /// <summary>Returns a compact one-line status summary for the HUD.</summary>
-    public string StatusText(ChunkState currentChunk)
-    {
-        if (!Available) return "LLM: unavailable (no key)";
-        if (!Enabled) return "LLM: off (procedural)";
-
-        int authored = AuthoredChunkCount;
-        int inFlight = InFlightZoneCalls;
-        int failed = FailedChunkCount;
-        string err = LastError;
-
-        var sb = new StringBuilder();
-        sb.Append($"LLM: {authored} authored");
-        if (inFlight > 0)
-            sb.Append($" · {inFlight} in flight");
-        if (failed > 0)
-        {
-            string shortErr = err.Length > 34 ? err[..31] + "..." : err;
-            sb.Append(shortErr.Length > 0 ? $" ({failed} failed: {shortErr})" : $" ({failed} failed)");
-        }
-        if (currentChunk != null)
-        {
-            string tag = currentChunk.DetailLevel == ChunkDetailLevel.LlmAuthored ? "LLM" : "procedural";
-            sb.Append($" [chunk: {tag}]");
-        }
-        return sb.ToString();
-    }
-
     /// <summary>Applies finished async LLM chunks and inspections on the Godot main thread.</summary>
-    public void DrainCompleted(TerrainField terrain, WorldChunkStore store, Action<string> onNotice, Action<string> onWorldEvent)
+    public void DrainCompleted(
+        TerrainField terrain,
+        WorldChunkStore store,
+        Action<string> onNotice,
+        Action<string> onWorldEvent,
+        Func<ChunkCoord, bool> isChunkLoadedNear = null!)
     {
         while (_completedChunks.TryDequeue(out CompletedChunk done))
         {
+            // Never swap features underneath an already-loaded near LOD1/LOD2 chunk the player can see.
+            if (isChunkLoadedNear != null && isChunkLoadedNear(done.Coord))
+                continue;
+
+            // Never replace a forested procedural chunk with an empty-tree state when the LLM returned no stands/trees.
+            if (store.TryGet(done.Coord, out ChunkState existing))
+            {
+                int existingTrees = CountTrees(existing.Features);
+                int authoredTrees = CountTrees(done.State.Features);
+                if (existingTrees > 0 && (done.StandCount == 0 || authoredTrees == 0))
+                    PreserveProceduralTrees(existing.Features, done.State.Features);
+            }
+
             store.Commit(done.State);
             AuthoredChunkCount++;
             LogCommittedChunk(terrain, done.State, done.StandCount);
@@ -243,9 +232,49 @@ public sealed class LlmWorldAuthor : IDisposable
                 }
             }
         }
+    }
 
-        while (_notices.TryDequeue(out string msg))
-            onNotice(msg);
+    private static int CountTrees(List<WorldFeature> features)
+    {
+        int count = 0;
+        for (int i = 0; i < features.Count; i++)
+        {
+            FeatureKind kind = features[i].Kind;
+            if (kind == FeatureKind.ConiferTree || kind == FeatureKind.DeciduousTree)
+                count++;
+        }
+        return count;
+    }
+
+    private static void PreserveProceduralTrees(List<WorldFeature> existingFeatures, List<WorldFeature> targetFeatures)
+    {
+        const double minSepSqM2 = 1.5 * 1.5;
+        int initialTargetCount = targetFeatures.Count;
+        for (int i = 0; i < existingFeatures.Count; i++)
+        {
+            WorldFeature candidate = existingFeatures[i];
+            if (candidate.Kind != FeatureKind.ConiferTree && candidate.Kind != FeatureKind.DeciduousTree)
+                continue;
+
+            double cx = candidate.XMeters.Meters().ToDisplayDouble();
+            double cz = candidate.ZMeters.Meters().ToDisplayDouble();
+            bool overlaps = false;
+            for (int j = 0; j < initialTargetCount; j++)
+            {
+                WorldFeature other = targetFeatures[j];
+                if (other.Kind != FeatureKind.ConiferTree && other.Kind != FeatureKind.DeciduousTree)
+                    continue;
+                double dx = cx - other.XMeters.Meters().ToDisplayDouble();
+                double dz = cz - other.ZMeters.Meters().ToDisplayDouble();
+                if (dx * dx + dz * dz < minSepSqM2)
+                {
+                    overlaps = true;
+                    break;
+                }
+            }
+            if (!overlaps)
+                targetFeatures.Add(candidate);
+        }
     }
 
     public static string PrettyKind(FeatureKind kind) => kind switch
@@ -404,10 +433,7 @@ public sealed class LlmWorldAuthor : IDisposable
         using JsonDocument doc = JsonDocument.Parse(json);
         JsonElement root = doc.RootElement;
 
-        string summary = root.TryGetProperty("zone_summary", out JsonElement sumEl)
-            && sumEl.ValueKind == JsonValueKind.String
-            ? sumEl.GetString()!.Trim()
-            : "";
+        string summary = ReadTrimmedString(root, "zone_summary", "");
 
         var state = new ChunkState(coord, ChunkDetailLevel.LlmAuthored, summary);
 
@@ -420,8 +446,6 @@ public sealed class LlmWorldAuthor : IDisposable
                 if (state.Features.Count >= 60) break;
 
                 FeatureKind kind;
-                double ox;
-                double oz;
                 double height;
                 double deadness;
                 bool isObject = item.ValueKind == JsonValueKind.Object;
@@ -431,8 +455,6 @@ public sealed class LlmWorldAuthor : IDisposable
                     if (item.GetArrayLength() < 3) continue;
                     string code = item[0].ValueKind == JsonValueKind.String ? item[0].GetString()! : "";
                     if (!TryParseFeatureCode(code, out kind)) continue;
-                    ox = Math.Clamp(ReadArrayDouble(item, 1, 32.0), 3.0, size - 3.0);
-                    oz = Math.Clamp(ReadArrayDouble(item, 2, 32.0), 3.0, size - 3.0);
                     height = Math.Clamp(ReadArrayDouble(item, 3, DefaultHeight(kind)), 0.12, 16.0);
                     deadness = Math.Clamp(ReadArrayDouble(item, 4, 0.15), 0.0, 1.0);
                 }
@@ -442,8 +464,6 @@ public sealed class LlmWorldAuthor : IDisposable
                         || kindEl.ValueKind != JsonValueKind.String
                         || !TryParseFeatureCode(kindEl.GetString()!, out kind))
                         continue;
-                    ox = Math.Clamp(ReadDouble(item, "offset_x", ReadDouble(item, "x", 32.0)), 3.0, size - 3.0);
-                    oz = Math.Clamp(ReadDouble(item, "offset_z", ReadDouble(item, "z", 32.0)), 3.0, size - 3.0);
                     height = Math.Clamp(ReadDouble(item, "height_m", DefaultHeight(kind)), 0.12, 16.0);
                     deadness = Math.Clamp(ReadDouble(item, "deadness", 0.15), 0.0, 1.0);
                 }
@@ -451,6 +471,9 @@ public sealed class LlmWorldAuthor : IDisposable
                 {
                     continue;
                 }
+
+                if (!TryReadOffsetXZ(item, 1, 3.0, size - 3.0, out double ox, out double oz))
+                    continue;
 
                 Meter xm = Meter.Create(minX + ox);
                 Meter zm = Meter.Create(minZ + oz);
@@ -530,12 +553,7 @@ public sealed class LlmWorldAuthor : IDisposable
                     dryFuel = Math.Clamp(ReadDouble(item, "dry_fuel_kg", dryFuel), 0.0, 15.0);
                     dampFuel = Math.Clamp(ReadDouble(item, "damp_fuel_kg", dampFuel), 0.0, 15.0);
                     waterL = Math.Clamp(ReadDouble(item, "water_l", waterL), 0.0, 10.0);
-                    if (item.TryGetProperty("summary", out JsonElement sEl)
-                        && sEl.ValueKind == JsonValueKind.String
-                        && !string.IsNullOrWhiteSpace(sEl.GetString()))
-                    {
-                        fSum = sEl.GetString()!.Trim();
-                    }
+                    fSum = ReadTrimmedString(item, "summary", fSum);
                 }
 
                 if (kind == FeatureKind.ConiferTree && surf == "gravel")
@@ -586,8 +604,11 @@ public sealed class LlmWorldAuthor : IDisposable
         foreach (JsonElement el in arr.EnumerateArray())
         {
             if (stands.Count >= 10) break;
-            double ox;
-            double oz;
+            if (el.ValueKind == JsonValueKind.Array && el.GetArrayLength() < 4)
+                continue;
+            if (!TryReadOffsetXZ(el, 0, 0.0, size, out double ox, out double oz))
+                continue;
+
             double radiusM;
             double stemsPerHa;
             double coniferFrac;
@@ -598,9 +619,6 @@ public sealed class LlmWorldAuthor : IDisposable
 
             if (el.ValueKind == JsonValueKind.Array)
             {
-                if (el.GetArrayLength() < 4) continue;
-                ox = Math.Clamp(ReadArrayDouble(el, 0, 32.0), 0.0, size);
-                oz = Math.Clamp(ReadArrayDouble(el, 1, 32.0), 0.0, size);
                 radiusM = Math.Clamp(ReadArrayDouble(el, 2, 16.0), 5.0, 28.0);
                 stemsPerHa = Math.Clamp(ReadArrayDouble(el, 3, 950.0), 0.0, 1450.0);
                 coniferFrac = Math.Clamp(ReadArrayDouble(el, 4, 0.75), 0.0, 1.0);
@@ -608,26 +626,15 @@ public sealed class LlmWorldAuthor : IDisposable
                 maxH = Math.Clamp(ReadArrayDouble(el, 6, Math.Max(minH + 4.0, 14.0)), minH + 1.0, 16.5);
                 deadFrac = Math.Clamp(ReadArrayDouble(el, 7, 0.15), 0.0, 0.6);
             }
-            else if (el.ValueKind == JsonValueKind.Object)
-            {
-                ox = Math.Clamp(ReadDouble(el, "offset_x", ReadDouble(el, "x", 32.0)), 0.0, size);
-                oz = Math.Clamp(ReadDouble(el, "offset_z", ReadDouble(el, "z", 32.0)), 0.0, size);
-                radiusM = Math.Clamp(ReadDouble(el, "radius_m", ReadDouble(el, "radius", 16.0)), 5.0, 28.0);
-                stemsPerHa = Math.Clamp(ReadDouble(el, "stems_per_ha", ReadDouble(el, "density", 950.0)), 0.0, 1450.0);
-                coniferFrac = Math.Clamp(ReadDouble(el, "conifer_frac", 0.75), 0.0, 1.0);
-                minH = Math.Clamp(ReadDouble(el, "min_h", ReadDouble(el, "min_height_m", 7.5)), 4.0, 12.0);
-                maxH = Math.Clamp(ReadDouble(el, "max_h", ReadDouble(el, "max_height_m", Math.Max(minH + 4.0, 14.0))), minH + 1.0, 16.5);
-                deadFrac = Math.Clamp(ReadDouble(el, "dead_frac", ReadDouble(el, "deadness", 0.15)), 0.0, 0.6);
-                if (el.TryGetProperty("summary", out JsonElement sEl)
-                    && sEl.ValueKind == JsonValueKind.String
-                    && !string.IsNullOrWhiteSpace(sEl.GetString()))
-                {
-                    sSummary = sEl.GetString()!.Trim();
-                }
-            }
             else
             {
-                continue;
+                radiusM = Math.Clamp(ReadDouble(el, "radius_m", "radius", 16.0), 5.0, 28.0);
+                stemsPerHa = Math.Clamp(ReadDouble(el, "stems_per_ha", "density", 950.0), 0.0, 1450.0);
+                coniferFrac = Math.Clamp(ReadDouble(el, "conifer_frac", 0.75), 0.0, 1.0);
+                minH = Math.Clamp(ReadDouble(el, "min_h", "min_height_m", 7.5), 4.0, 12.0);
+                maxH = Math.Clamp(ReadDouble(el, "max_h", "max_height_m", Math.Max(minH + 4.0, 14.0)), minH + 1.0, 16.5);
+                deadFrac = Math.Clamp(ReadDouble(el, "dead_frac", "deadness", 0.15), 0.0, 0.6);
+                sSummary = ReadTrimmedString(el, "summary", "");
             }
 
             if (stemsPerHa <= 0.0) continue;
@@ -673,33 +680,22 @@ public sealed class LlmWorldAuthor : IDisposable
         foreach (JsonElement el in arr.EnumerateArray())
         {
             if (clearings.Count >= 4) break;
-            double ox;
-            double oz;
+            if (el.ValueKind == JsonValueKind.Array && el.GetArrayLength() < 3)
+                continue;
+            if (!TryReadOffsetXZ(el, 0, 0.0, size, out double ox, out double oz))
+                continue;
+
             double radiusM;
             string cSummary = "";
 
             if (el.ValueKind == JsonValueKind.Array)
             {
-                if (el.GetArrayLength() < 3) continue;
-                ox = Math.Clamp(ReadArrayDouble(el, 0, 32.0), 0.0, size);
-                oz = Math.Clamp(ReadArrayDouble(el, 1, 32.0), 0.0, size);
                 radiusM = Math.Clamp(ReadArrayDouble(el, 2, 5.5), 3.5, 9.5);
-            }
-            else if (el.ValueKind == JsonValueKind.Object)
-            {
-                ox = Math.Clamp(ReadDouble(el, "offset_x", ReadDouble(el, "x", 32.0)), 0.0, size);
-                oz = Math.Clamp(ReadDouble(el, "offset_z", ReadDouble(el, "z", 32.0)), 0.0, size);
-                radiusM = Math.Clamp(ReadDouble(el, "radius_m", ReadDouble(el, "radius", 5.5)), 3.5, 9.5);
-                if (el.TryGetProperty("summary", out JsonElement sEl)
-                    && sEl.ValueKind == JsonValueKind.String
-                    && !string.IsNullOrWhiteSpace(sEl.GetString()))
-                {
-                    cSummary = sEl.GetString()!.Trim();
-                }
             }
             else
             {
-                continue;
+                radiusM = Math.Clamp(ReadDouble(el, "radius_m", "radius", 5.5), 3.5, 9.5);
+                cSummary = ReadTrimmedString(el, "summary", "");
             }
 
             clearings.Add(new ForestClearing
@@ -712,6 +708,40 @@ public sealed class LlmWorldAuthor : IDisposable
         }
         return clearings;
     }
+
+    private static bool TryReadOffsetXZ(
+        JsonElement el, int arrayStartIdx, double minCoord, double maxCoord, out double ox, out double oz)
+    {
+        if (el.ValueKind == JsonValueKind.Array)
+        {
+            ox = Math.Clamp(ReadArrayDouble(el, arrayStartIdx, 32.0), minCoord, maxCoord);
+            oz = Math.Clamp(ReadArrayDouble(el, arrayStartIdx + 1, 32.0), minCoord, maxCoord);
+            return true;
+        }
+        if (el.ValueKind == JsonValueKind.Object)
+        {
+            ox = Math.Clamp(ReadDouble(el, "offset_x", "x", 32.0), minCoord, maxCoord);
+            oz = Math.Clamp(ReadDouble(el, "offset_z", "z", 32.0), minCoord, maxCoord);
+            return true;
+        }
+        ox = 0.0;
+        oz = 0.0;
+        return false;
+    }
+
+    private static string ReadTrimmedString(JsonElement el, string name, string fallback)
+    {
+        if (el.TryGetProperty(name, out JsonElement sEl)
+            && sEl.ValueKind == JsonValueKind.String
+            && !string.IsNullOrWhiteSpace(sEl.GetString()))
+        {
+            return sEl.GetString()!.Trim();
+        }
+        return fallback;
+    }
+
+    private static double ReadDouble(JsonElement el, string primary, string secondary, double fallback)
+        => ReadDouble(el, primary, ReadDouble(el, secondary, fallback));
 
     private static bool TryGetArray(JsonElement root, string name, out JsonElement array)
     {
@@ -878,9 +908,7 @@ public sealed class LlmWorldAuthor : IDisposable
         using JsonDocument doc = JsonDocument.Parse(json);
         JsonElement root = doc.RootElement;
 
-        string detail = root.TryGetProperty("detail", out JsonElement dEl) && dEl.ValueKind == JsonValueKind.String
-            ? dEl.GetString()!.Trim()
-            : f.Summary;
+        string detail = ReadTrimmedString(root, "detail", f.Summary);
 
         double dry = Math.Clamp(ReadDouble(root, "dry_fuel_kg", f.DryFuelKg.Kg().ToDisplayDouble()), 0.0, 15.0);
         double damp = Math.Clamp(ReadDouble(root, "damp_fuel_kg", f.DampFuelKg.Kg().ToDisplayDouble()), 0.0, 15.0);

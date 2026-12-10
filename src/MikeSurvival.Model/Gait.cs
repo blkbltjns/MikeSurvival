@@ -42,12 +42,15 @@ internal static class Gait
     /// metabolism, and never inverts soft-terrain cost. Soft surfaces (snow,
     /// sand, mud) scale resistance with load-induced footprint sinkage.</summary>
     internal static PowerW WalkWatts(MassKg MassKg, LoadKg LoadKg, SpeedMps SpeedMps,
-        GradePct GradePct, TerrainMultiplier? TerrainFrac = null)
+        GradePct GradePct, TerrainMultiplier? TerrainFrac = null,
+        bool TerrainIncludesLoadSinkage = false)
     {
         Fraction BaseTerrain = (TerrainFrac ?? TerrainMultiplier.Fraction(Fraction.One)).Fraction();
         Fraction TotalKg = (MassKg + LoadKg).Kg();
         Fraction LoadShare = LoadKg / MassKg;
-        Fraction Terrain = EffectiveTerrainFactor(BaseTerrain, LoadShare);
+        Fraction Terrain = TerrainIncludesLoadSinkage
+            ? BaseTerrain
+            : EffectiveTerrainFactor(BaseTerrain, LoadShare);
         Fraction LoadTermWatts = Fraction.Of(2.0) * TotalKg
             * LoadShare * LoadShare;
         Fraction V = SpeedMps.Mps();
@@ -99,7 +102,8 @@ internal static class Gait
     /// muscle damage adds an oxygen penalty on the run curve only, up to +7%.</summary>
     internal static PowerW RunWatts(MassKg MassKg, LoadKg LoadKg, SpeedMps SpeedMps,
         GradePct GradePct, Fraction? EconomyFrac = null, EimdPct EimdPct = default,
-        TerrainMultiplier? TerrainFrac = null)
+        TerrainMultiplier? TerrainFrac = null,
+        bool TerrainIncludesLoadSinkage = false)
     {
         Fraction Econ = EconomyFrac ?? Fraction.One;
         Fraction BaseTerrain = (TerrainFrac ?? TerrainMultiplier.Fraction(Fraction.One)).Fraction();
@@ -107,7 +111,9 @@ internal static class Gait
         if (PenaltyFrac > Fraction.Of(Energy.EimdCostMaxFrac)) PenaltyFrac = Fraction.Of(Energy.EimdCostMaxFrac);
         Fraction TotalKg = (MassKg + LoadKg).Kg();
         Fraction LoadShare = LoadKg / MassKg;
-        Fraction Terrain = EffectiveTerrainFactor(BaseTerrain, LoadShare);
+        Fraction Terrain = TerrainIncludesLoadSinkage
+            ? BaseTerrain
+            : EffectiveTerrainFactor(BaseTerrain, LoadShare);
         Fraction PackBouncePenalty = Fraction.One + Fraction.Of(0.60) * LoadShare;
         Fraction JPerKgPerMeter = RunCostJPerKgPerMeter(GradePct) * Econ
                     * (Fraction.One + PenaltyFrac) * PackBouncePenalty;
@@ -122,14 +128,15 @@ internal static class Gait
     /// Med Sci Sports Exerc 25(10):1158-62, PMID 8231761).</summary>
     internal static PowerW CostWatts(MassKg MassKg, LoadKg LoadKg,
         SpeedMps SpeedMps, GradePct GradePct, Fraction? EconFrac = null,
-        EimdPct EimdPct = default, TerrainMultiplier? TerrainFrac = null)
+        EimdPct EimdPct = default, TerrainMultiplier? TerrainFrac = null,
+        bool TerrainIncludesLoadSinkage = false)
     {
         Fraction Econ = EconFrac ?? Fraction.One;
         TerrainMultiplier Terrain = TerrainFrac ?? TerrainMultiplier.Fraction(Fraction.One);
         PowerW WalkPowerWatts = WalkWatts(MassKg, LoadKg, SpeedMps, GradePct,
-            Terrain);
+            Terrain, TerrainIncludesLoadSinkage);
         PowerW RunPowerWatts = RunWatts(MassKg, LoadKg, SpeedMps, GradePct, Econ,
-            EimdPct, Terrain);
+            EimdPct, Terrain, TerrainIncludesLoadSinkage);
         return RunPowerWatts < WalkPowerWatts ? RunPowerWatts : WalkPowerWatts;
     }
 
@@ -171,10 +178,11 @@ internal static class Gait
 
     /// <summary>Locomotion watts used at a speed for a given body mass, floored at rest.</summary>
     internal static PowerW UsedWatts(MassKg MassKg, LoadKg LoadKg, SpeedMps SpeedMps,
-        GradePct GradePct, EimdPct EimdPct, TerrainMultiplier TerrainFrac)
+        GradePct GradePct, EimdPct EimdPct, TerrainMultiplier TerrainFrac,
+        bool TerrainIncludesLoadSinkage = false)
     {
         PowerW MetabolicWatts = CostWatts(MassKg, LoadKg, SpeedMps,
-            GradePct, Fraction.One, EimdPct, TerrainFrac);
+            GradePct, Fraction.One, EimdPct, TerrainFrac, TerrainIncludesLoadSinkage);
         return MetabolicWatts < Energy.RestWatts ? Energy.RestWatts : MetabolicWatts;
     }
 

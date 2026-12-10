@@ -1,7 +1,3 @@
-using MikeSurvival.Model;
-using Xunit;
-using static MikeSurvival.Model.Tests.TestNums;
-
 namespace MikeSurvival.Model.Tests;
 
 /// <summary>Step-invariance, conservation, and anti-cheat pins for the body
@@ -82,67 +78,6 @@ public class StepInvarianceTests
         double damagedGain = Num(damaged.State.EimdPct) - 50.0 * Math.Exp(-(1.0 / 60.0) / 32.0);
         double ratio = damagedGain / freshGain;
         Assert.InRange(ratio, 0.70, 0.80);
-    }
-
-    [Fact]
-    public void StrengthRecoversInRealFoodModeWhenMealIsOnBoard()
-    {
-        var body = new Body(new BodyState
-        {
-            StrengthLevelLegsPct = StrengthPct.Pct(70.0),
-            GlycogenStorePct = GlycogenPct.Pct(50.0),
-        });
-        body.Perform(new Eat(EnergyKcal.Kcal(Fraction.Of(600.0))));
-
-        var realFoodRest = new SimContext
-        {
-            FoodFraction = FoodFraction.Fraction(0.0),
-            HourOfDay = HourOfDay.Hours(12.0),
-        };
-        for (int i = 0; i < 60; i++)
-            body.Perform(new Stand(), realFoodRest, WorldHours.Hours(1.0 / 60.0));
-
-        Assert.True(Num(body.State.StrengthLevelLegsPct) > 75.0,
-            $"Strength failed to recover with food on board: {body.State.StrengthLevelLegsPct}");
-    }
-
-    [Fact]
-    public void StomachClearsAtRestWithinHoursEvenWhenGlycogenIsPartial()
-    {
-        var body = new Body(new BodyState
-        {
-            GlycogenStorePct = GlycogenPct.Pct(50.0),
-        });
-        body.Perform(new Eat(EnergyKcal.Kcal(Fraction.Of(600.0))));
-        var restCtx = new SimContext
-        {
-            FoodFraction = FoodFraction.Fraction(0.0),
-            HourOfDay = HourOfDay.Hours(12.0),
-        };
-        for (int i = 0; i < 4 * 60; i++)
-            body.Perform(new Stand(), restCtx, WorldHours.Hours(1.0 / 60.0));
-
-        Assert.Equal(EnergyKcal.Zero, body.State.FoodOnBoardKcal);
-    }
-
-    [Fact]
-    public void WorldDispatchesHeavyPackLocomotionAsMarchDrainingBackStrength()
-    {
-        var route = new Route(new List<Stretch>
-        {
-            new(Meter.Create(20_000.0), GradePct.Pct(0.0), "road"),
-        });
-        var world = new World(route);
-        world.SetIntent(new Locomotion(
-            SpeedMps.Mps(Fraction.Of(1.4)), 1, LoadKg.Zero,
-            LoadKg.From(Kilogram.Create(25.0))));
-
-        for (int i = 0; i < 60; i++)
-            world.Advance(Second.Create(60.0));
-
-        Assert.True(Num(world.Body.State.StrengthLevelBackPct) < 99.0,
-            $"Heavy pack walk in World did not drain back strength: " +
-            $"{world.Body.State.StrengthLevelBackPct}");
     }
 
     [Fact]

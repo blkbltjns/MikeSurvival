@@ -99,6 +99,30 @@ public sealed class TerrainWorld
     public bool AmbientHydration { get; set; } = false;
     public EnvironmentState Environment { get; set; } = EnvironmentState.TemperateDefault;
 
+    /// <summary>Colorado Front Range weather engine seeded from <see cref="TerrainField.Seed"/> (starts May 1, matching <see cref="Clock"/> hour).</summary>
+    public RockiesWeatherModel Weather { get; }
+
+    /// <summary>When true, each simulation step advances <see cref="Weather"/> and updates <see cref="Environment"/> at player elevation.</summary>
+    public bool UseDynamicWeather { get; set; }
+
+    /// <summary>Additive air-temperature offset applied on top of dynamic weather (for interactive testing).</summary>
+    public TempC WeatherTempOffsetC { get; set; } = TempC.C(0.0);
+
+    /// <summary>Latest local topographic, thermal, and canopy-adjusted mountain wind sample at player position.</summary>
+    public LocalWindSample CurrentLocalWind { get; private set; }
+
+    /// <summary>Latest obstacle-scale wind shelter, wake turbulence, and solar shading sample at player position.</summary>
+    public MicroShelterSample CurrentMicroShelter { get; private set; }
+
+    /// <summary>Latest physical snowpack compressive strength, boot sinkage, and Pandolf (1976) terrain factor at player position.</summary>
+    public SnowSupportSample CurrentSnowSupport { get; private set; }
+
+    /// <summary>Latest physical precipitation microphysics, snowflake flutter, blowing-snow transport, and optical visibility at player position.</summary>
+    public PrecipitationDynamicsSample CurrentPrecipitation { get; private set; }
+
+    /// <summary>Dynamic 3D snow footprints and postholes evolved by snowfall, wind drift, melt, and Kelvin rounding.</summary>
+    public SnowTrackField SnowTracks { get; } = new();
+
     public IReadOnlyList<WorldEvent> Events => _events;
     public Snapshot? LastTick { get; private set; }
     public SpeedMps CreditedSpeedMps => _creditedSpeed;
@@ -113,6 +137,7 @@ public sealed class TerrainWorld
 
     private readonly Body _body;
     private readonly List<WorldEvent> _events = new();
+    private readonly List<MicroObstacle> _microObstacleScratch = new(64);
 
     private TerrainActivityKind _activityKind = TerrainActivityKind.Idling;
     private SpeedMps _askedPaceMps = SpeedMps.Zero;
@@ -132,6 +157,74 @@ public sealed class TerrainWorld
     private string _refusalReason = "";
     private string _lastSurface = "";
     private GradePct _lastStepGrade = GradePct.Pct(0.0);
+
+    private bool _hasWindCache;
+    private double _cachedWindX;
+    private double _cachedWindZ;
+    private double _strideAccumMeters;
+    private bool _nextFootIsRight;
+    private long _snowStepCounter;
+    private double _snowTrackStepAccumSec;
+    private int _cachedWindChunksRevision = -1;
+    private string _cachedWindSurface = "";
+    private double _cachedWindCanopyShade;
+    private RockiesWeatherOverride _cachedWindOverride;
+    private RockiesWeatherRegime _cachedWindRegime;
+    private double _cachedWindSimTimeSec;
+    private int _cachedWindSnowpackRevision = -1;
+    private int _cachedWindResetRevision = -1;
+    private double _cachedWindSynSpeedMps;
+    private double _cachedWindSynDirX;
+    private double _cachedWindSynDirZ;
+    private double _cachedWindCloudFrac;
+    private double _cachedWindBaseTempC;
+
+    private bool _hasObsCache;
+    private double _cachedObsX;
+    private double _cachedObsZ;
+    private int _cachedObsChunksRevision = -1;
+    private int _cachedObsWaterObstacleRevision = -1;
+    private RockiesWeatherOverride _cachedObsOverride;
+    private double _cachedObsSimTimeSec;
+    private int _cachedObsSnowpackRevision = -1;
+    private int _cachedObsResetRevision = -1;
+    private double _cachedObsFlatSweM;
+
+    private bool _hasSnowSpatialCache;
+    private double _cachedSnowX;
+    private double _cachedSnowZ;
+    private int _cachedSnowChunksRevision = -1;
+    private int _cachedSnowWaterObstacleRevision = -1;
+    private RockiesWeatherOverride _cachedSnowOverride;
+    private int _cachedSnowSnowpackRevision = -1;
+    private int _cachedSnowResetRevision = -1;
+    private double _cachedSnowFlatSweM;
+    private double _cachedSnowCanopyShade;
+    private double _cachedSnowSpringMeltFrac;
+    private double _cachedSnowSimTimeSec;
+    private double _cachedSnowBaseM;
+    private double _cachedSnowTopoDrift;
+    private double _cachedSnowCanopyWellMult;
+    private double _cachedSnowObsDriftMult;
+    private double _cachedSnowMaxWeakness;
+
+    private bool _hasSnowSupportEval;
+    private TempC _lastSnowSupportAirTempC;
+    private Fraction _lastSnowSupportSpringMeltFrac;
+    private MassKg _lastSnowSupportBodyMassKg;
+    private LoadKg _lastSnowSupportPackKg;
+    private LoadKg _lastSnowSupportHandCarryKg;
+    private LoadKg _lastSnowSupportLoadKg;
+    private DensityKgPerM3 _lastSnowSupportBulkDensityKgPerM3 = DensityKgPerM3.KgPerM3(Fraction.Of(250.0));
+
+    private bool _hasPrecipitationEval;
+    private PrecipRateMmPerHour _lastPrecipRateMmPerHour;
+    private TempC _lastPrecipAirTempC;
+    private Fraction _lastPrecipRelativeHumidityFrac;
+    private SpeedMps _lastPrecipWindSpeedMps;
+    private Fraction _lastPrecipTurbulenceFrac;
+    private Meter _lastPrecipSnowDepthMeters;
+    private Fraction _lastPrecipCanopyShelterFrac;
 
     private bool _wasOutOfFuel;
     private readonly bool[] _wasExhausted = new bool[3];
@@ -163,6 +256,9 @@ public sealed class TerrainWorld
         this.State = State;
         this.Clock = Clock;
         this.StepLength = StepLength;
+        Weather = new RockiesWeatherModel(
+            Terrain.Seed,
+            startHourOfDay: (float)Clock.HourOfDay.Hours().ToDisplayDouble());
         _body = new Body(BodyState);
         _lastSurface = Terrain.SurfaceAt(State.PositionXMeters, State.PositionZMeters);
 
@@ -174,6 +270,14 @@ public sealed class TerrainWorld
         _wasDehydrated = BodyState.Hydration.DehydrationPct >= Fraction.Of(3.0);
         _wasHyponatremic = BodyState.Hydration.PlasmaSodiumMmolL <= ConcentrationMmolL.MmolL(132.0);
         _wasHypernatremic = BodyState.Hydration.PlasmaSodiumMmolL >= ConcentrationMmolL.MmolL(150.0);
+        CurrentPrecipitation = PrecipitationPhysics.Evaluate(
+            PrecipRateMmPerHour.Zero,
+            Environment.AmbientTempC,
+            Environment.RelativeHumidityFrac,
+            Environment.WindSpeedMps,
+            Fraction.Of(0.12),
+            Meter.Zero,
+            Fraction.Zero);
     }
 
     // --- intents
@@ -364,8 +468,403 @@ public sealed class TerrainWorld
         }
     }
 
+    /// <summary>Refreshes <see cref="Environment"/> immediately from <see cref="Weather"/> when <see cref="UseDynamicWeather"/> is enabled.</summary>
+    public void SyncDynamicEnvironment()
+    {
+        if (!UseDynamicWeather)
+            return;
+
+        (Meter px, Meter pz) = ProjectedPositionMeters;
+        double pxD = px.Meters().ToDisplayDouble();
+        double pzD = pz.Meters().ToDisplayDouble();
+
+        Terrain.SampleSite(px, pz, out Meter localElev, out _, out WaterSample water, out string surface);
+        Meter elevAsl = Terrain.Geology.SampleEffectiveAslMeters(localElev);
+        (Fraction dhdx, Fraction dhdz) = Terrain.GradientAt(px, pz);
+        float nx = (float)(-dhdx.ToDisplayDouble());
+        float ny = 1.0f;
+        float nz = (float)(-dhdz.ToDisplayDouble());
+        float invLen = 1.0f / MathF.Sqrt(nx * nx + ny * ny + nz * nz);
+        float sunNx = nx * invLen;
+        float sunNy = ny * invLen;
+        float sunNz = nz * invLen;
+        Fraction canopyShadeFrac = EstimateLocalCanopyShadeFrac(px, pz, localElev, surface);
+
+        double simTimeSec = Weather.SimTimeSeconds.Seconds().ToDisplayDouble();
+        double synSpeedMps = Weather.WindSpeedMps.Mps().ToDisplayDouble();
+        double synDirX = Weather.SynopticWindDirX;
+        double synDirZ = Weather.SynopticWindDirZ;
+        double cloudFrac = Weather.CloudCoverFrac.ToDisplayDouble();
+        double baseTempC = Weather.SampleAirTempC(Weather.BaseElevAslMeters).Celsius().ToDisplayDouble();
+        double shadeD = canopyShadeFrac.ToDisplayDouble();
+
+        double windDx = pxD - _cachedWindX;
+        double windDz = pzD - _cachedWindZ;
+        bool windWeatherReset = simTimeSec < _cachedWindSimTimeSec
+            || Weather.ResetRevision != _cachedWindResetRevision
+            || (simTimeSec == _cachedWindSimTimeSec && Weather.SnowpackRevision != _cachedWindSnowpackRevision);
+        bool needWindRecompute = !_hasWindCache
+            || (windDx * windDx + windDz * windDz) >= 0.25 * 0.25
+            || Chunks.Revision != _cachedWindChunksRevision
+            || !string.Equals(surface, _cachedWindSurface, StringComparison.Ordinal)
+            || Math.Abs(shadeD - _cachedWindCanopyShade) > 0.02
+            || Weather.Override != _cachedWindOverride
+            || Weather.CurrentRegime != _cachedWindRegime
+            || windWeatherReset
+            || Math.Abs(simTimeSec - _cachedWindSimTimeSec) >= 60.0
+            || Math.Abs(synSpeedMps - _cachedWindSynSpeedMps) >= 0.10
+            || (synDirX * _cachedWindSynDirX + synDirZ * _cachedWindSynDirZ) < 0.999
+            || Math.Abs(cloudFrac - _cachedWindCloudFrac) >= 0.03
+            || Math.Abs(baseTempC - _cachedWindBaseTempC) >= 0.5;
+
+        if (needWindRecompute)
+        {
+            CurrentLocalWind = RockiesWindField.SampleAt(Terrain, Weather, px, pz, canopyShadeFrac);
+            _hasWindCache = true;
+            _cachedWindX = pxD;
+            _cachedWindZ = pzD;
+            _cachedWindChunksRevision = Chunks.Revision;
+            _cachedWindSurface = surface;
+            _cachedWindCanopyShade = shadeD;
+            _cachedWindOverride = Weather.Override;
+            _cachedWindRegime = Weather.CurrentRegime;
+            _cachedWindSimTimeSec = simTimeSec;
+            _cachedWindSnowpackRevision = Weather.SnowpackRevision;
+            _cachedWindResetRevision = Weather.ResetRevision;
+            _cachedWindSynSpeedMps = synSpeedMps;
+            _cachedWindSynDirX = synDirX;
+            _cachedWindSynDirZ = synDirZ;
+            _cachedWindCloudFrac = cloudFrac;
+            _cachedWindBaseTempC = baseTempC;
+        }
+
+        double flatSweM = Weather.SampleSnowSweMeters(elevAsl, 0f, 1f, 0f, Fraction.Zero).Meters().ToDisplayDouble();
+        double obsDx = pxD - _cachedObsX;
+        double obsDz = pzD - _cachedObsZ;
+        bool obsWeatherReset = simTimeSec < _cachedObsSimTimeSec
+            || Weather.ResetRevision != _cachedObsResetRevision
+            || (simTimeSec == _cachedObsSimTimeSec && Weather.SnowpackRevision != _cachedObsSnowpackRevision);
+        bool needObsRecompute = !_hasObsCache
+            || (obsDx * obsDx + obsDz * obsDz) >= 0.25 * 0.25
+            || Chunks.Revision != _cachedObsChunksRevision
+            || Terrain.DynamicWater.ObstacleRevision != _cachedObsWaterObstacleRevision
+            || Weather.Override != _cachedObsOverride
+            || obsWeatherReset
+            || Math.Abs(flatSweM - _cachedObsFlatSweM) >= 0.005
+            || Math.Abs(simTimeSec - _cachedObsSimTimeSec) >= 300.0;
+
+        if (needObsRecompute)
+        {
+            MicroShelterField.CollectWorldObstacles(
+                Terrain, Chunks, Weather, px, pz, Meter.Create(28.0), _microObstacleScratch);
+            AppendPlayerDynamicWaterObstacles(px, pz, 28.0, _microObstacleScratch);
+            _hasObsCache = true;
+            _cachedObsX = pxD;
+            _cachedObsZ = pzD;
+            _cachedObsChunksRevision = Chunks.Revision;
+            _cachedObsWaterObstacleRevision = Terrain.DynamicWater.ObstacleRevision;
+            _cachedObsOverride = Weather.Override;
+            _cachedObsSimTimeSec = simTimeSec;
+            _cachedObsSnowpackRevision = Weather.SnowpackRevision;
+            _cachedObsResetRevision = Weather.ResetRevision;
+            _cachedObsFlatSweM = flatSweM;
+        }
+
+        Meter snowSurfaceDepthMeters = water.WaterDepthMeters > Meter.Create(0.015)
+            ? Meter.Zero
+            : MicroShelterField.ComputeSnowDepthFromSweMeters(Weather, elevAsl, sunNx, sunNy, sunNz, canopyShadeFrac);
+        Meter queryYMeters = localElev + snowSurfaceDepthMeters;
+
+        Meter bodyHeightMeters = (_activityKind == TerrainActivityKind.Sleeping || _activityKind == TerrainActivityKind.Resting)
+            ? Meter.Create(0.65)
+            : Meter.Create(1.55);
+        CurrentMicroShelter = MicroShelterField.Evaluate(
+            px, queryYMeters, pz,
+            bodyHeightMeters,
+            CurrentLocalWind,
+            Weather.SunDirX, Weather.SunDirY, Weather.SunDirZ,
+            _microObstacleScratch,
+            skipTreeCanopyWind: true);
+
+        Weather.SampleSlopeSolarComponents(
+            sunNx, sunNy, sunNz, elevAsl,
+            out Fraction directSlopeWPerM2,
+            out Fraction diffuseSlopeWPerM2,
+            out Fraction globalHorizontalWPerM2);
+        Fraction modulatedSolarWPerM2 =
+            directSlopeWPerM2 * CurrentMicroShelter.DirectSunTransmitFrac
+            + diffuseSlopeWPerM2 * CurrentMicroShelter.SkyViewFactorFrac
+            + globalHorizontalWPerM2 * CurrentMicroShelter.ReflectedSolarGainFrac;
+
+        ApplyDynamicEnvironment(
+            elevAsl, sunNx, sunNy, sunNz,
+            CurrentMicroShelter.EffectiveConvectiveWindMps,
+            modulatedSolarWPerM2);
+
+        UpdateCurrentSnowSupport(
+            px, pz, localElev, canopyShadeFrac,
+            Environment.AmbientTempC, modulatedSolarWPerM2,
+            flatSweM, simTimeSec);
+
+        UpdateCurrentPrecipitation(canopyShadeFrac);
+    }
+
+    /// <summary>Refreshes <see cref="Environment"/> from <see cref="Weather"/> using raw uncarved elevation
+    /// before macro watershed carving has run.</summary>
+    public void SyncDynamicEnvironmentFromRawElevation()
+    {
+        if (!UseDynamicWeather)
+            return;
+
+        (Meter px, Meter pz) = ProjectedPositionMeters;
+        Meter localElev = Terrain.RawElevationAt(px, pz);
+        Meter elevAsl = Terrain.Geology.SampleEffectiveAslMeters(localElev);
+        Meter oneMeter = Meter.Meters(Fraction.One);
+        double hx1 = Terrain.RawElevationAt(px + oneMeter, pz).Meters().ToDisplayDouble();
+        double hx0 = Terrain.RawElevationAt(px - oneMeter, pz).Meters().ToDisplayDouble();
+        double hz1 = Terrain.RawElevationAt(px, pz + oneMeter).Meters().ToDisplayDouble();
+        double hz0 = Terrain.RawElevationAt(px, pz - oneMeter).Meters().ToDisplayDouble();
+        float nx = (float)(-(hx1 - hx0) * 0.5);
+        float ny = 1.0f;
+        float nz = (float)(-(hz1 - hz0) * 0.5);
+        float invLen = 1.0f / MathF.Sqrt(nx * nx + ny * ny + nz * nz);
+        float sunNx = nx * invLen;
+        float sunNy = ny * invLen;
+        float sunNz = nz * invLen;
+        Fraction canopyShadeFrac = EstimateLocalCanopyShadeFrac(px, pz, localElev, _lastSurface);
+        CurrentLocalWind = RockiesWindField.SampleAt(Terrain.RawElevationAt, Weather, px, pz, canopyShadeFrac);
+        Meter bodyHeightMeters = (_activityKind == TerrainActivityKind.Sleeping || _activityKind == TerrainActivityKind.Resting)
+            ? Meter.Create(0.65)
+            : Meter.Create(1.55);
+        _microObstacleScratch.Clear();
+        _hasObsCache = false;
+        _hasWindCache = false;
+        _hasSnowSpatialCache = false;
+        CurrentMicroShelter = MicroShelterField.Evaluate(
+            px, localElev, pz,
+            bodyHeightMeters,
+            CurrentLocalWind,
+            Weather.SunDirX, Weather.SunDirY, Weather.SunDirZ,
+            _microObstacleScratch,
+            skipTreeCanopyWind: true);
+        ApplyDynamicEnvironment(elevAsl, sunNx, sunNy, sunNz, CurrentMicroShelter.EffectiveConvectiveWindMps, solarOverrideWPerM2: null);
+
+        Meter rawSnowDepthM = MicroShelterField.ComputeSnowDepthFromSweMeters(Weather, elevAsl, sunNx, sunNy, sunNz, canopyShadeFrac);
+        Fraction springMeltFrac = ComputeSpringMeltFrac(Environment.AmbientTempC, Environment.SolarRadiationWPerM2);
+        DensityKgPerM3 bulkDensity = DensityKgPerM3.KgPerM3(
+            Weather.ComputeSnowBulkDensityKgPerM3(rawSnowDepthM, Weather.DayOfYear, Environment.AmbientTempC));
+        LoadKg totalLoadKg = LoadKg.Kg(_packKg.Kg() + _handCarryKg.Kg());
+        CurrentSnowSupport = SnowpackPhysics.EvaluateSnowSupport(
+            rawSnowDepthM,
+            bulkDensity,
+            CurrentLocalWind.SnowDriftMultiplierFrac,
+            Fraction.Zero,
+            springMeltFrac,
+            _body.State.BodyMassKg,
+            totalLoadKg);
+        _hasSnowSupportEval = true;
+        _lastSnowSupportAirTempC = Environment.AmbientTempC;
+        _lastSnowSupportSpringMeltFrac = springMeltFrac;
+        _lastSnowSupportBodyMassKg = _body.State.BodyMassKg;
+        _lastSnowSupportPackKg = _packKg;
+        _lastSnowSupportHandCarryKg = _handCarryKg;
+        _lastSnowSupportLoadKg = totalLoadKg;
+        _lastSnowSupportBulkDensityKgPerM3 = bulkDensity;
+
+        UpdateCurrentPrecipitation(canopyShadeFrac);
+    }
+
+    private void UpdateCurrentPrecipitation(Fraction canopyShelterFrac)
+    {
+        PrecipRateMmPerHour precipRate = PrecipRateMmPerHour.MmPerHour(Weather.PrecipRateMmPerHour);
+        TempC airTempC = Environment.AmbientTempC;
+        Fraction rh = Environment.RelativeHumidityFrac;
+        // Path-scale wind drives blowing-snow visibility; a single obstacle's lee does not clear the air.
+        // Micro-shelter turbulence intensity still drives local eddies.
+        SpeedMps localWind = CurrentLocalWind.SpeedMps;
+        Fraction turbIntensity = CurrentMicroShelter.TurbulenceIntensityFrac;
+        Meter snowDepth = CurrentSnowSupport.SnowDepthMeters;
+
+        if (_hasPrecipitationEval
+            && precipRate == _lastPrecipRateMmPerHour
+            && airTempC == _lastPrecipAirTempC
+            && rh == _lastPrecipRelativeHumidityFrac
+            && localWind == _lastPrecipWindSpeedMps
+            && turbIntensity == _lastPrecipTurbulenceFrac
+            && snowDepth == _lastPrecipSnowDepthMeters
+            && canopyShelterFrac == _lastPrecipCanopyShelterFrac)
+            return;
+
+        CurrentPrecipitation = PrecipitationPhysics.Evaluate(
+            precipRateMmPerHour: precipRate,
+            airTempC: airTempC,
+            relativeHumidityFrac: rh,
+            localWindSpeedMps: localWind,
+            turbulenceIntensityFrac: turbIntensity,
+            groundSnowDepthMeters: snowDepth,
+            canopyShelterFrac: canopyShelterFrac);
+
+        _hasPrecipitationEval = true;
+        _lastPrecipRateMmPerHour = precipRate;
+        _lastPrecipAirTempC = airTempC;
+        _lastPrecipRelativeHumidityFrac = rh;
+        _lastPrecipWindSpeedMps = localWind;
+        _lastPrecipTurbulenceFrac = turbIntensity;
+        _lastPrecipSnowDepthMeters = snowDepth;
+        _lastPrecipCanopyShelterFrac = canopyShelterFrac;
+    }
+
+    private void ApplyDynamicEnvironment(
+        Meter elevAsl,
+        float nx,
+        float ny,
+        float nz,
+        SpeedMps localWindSpeedMps,
+        Fraction? solarOverrideWPerM2)
+    {
+        EnvironmentState env = Weather.SampleEnvironmentAt(elevAsl, nx, ny, nz);
+        env = env with
+        {
+            WindSpeedMps = localWindSpeedMps,
+            SolarRadiationWPerM2 = solarOverrideWPerM2 ?? env.SolarRadiationWPerM2,
+        };
+        if (WeatherTempOffsetC != TempC.C(0.0))
+            env = env with { AmbientTempC = env.AmbientTempC + WeatherTempOffsetC.Celsius() };
+        Environment = env;
+    }
+
+    private void AppendPlayerDynamicWaterObstacles(
+        Meter centerXMeters,
+        Meter centerZMeters,
+        double searchRadiusMeters,
+        List<MicroObstacle> destination)
+    {
+        double cx = centerXMeters.Meters().ToDisplayDouble();
+        double cz = centerZMeters.Meters().ToDisplayDouble();
+        double radiusSq = searchRadiusMeters * searchRadiusMeters;
+
+        IReadOnlyList<DynamicWaterLogObstacle> logs = Terrain.DynamicWater.Logs;
+        for (int i = 0; i < logs.Count; i++)
+        {
+            DynamicWaterLogObstacle log = logs[i];
+            if (log.SourceTag != 0)
+                continue;
+
+            double sx = log.StartXMeters.Meters().ToDisplayDouble();
+            double sz = log.StartZMeters.Meters().ToDisplayDouble();
+            double ex = log.EndXMeters.Meters().ToDisplayDouble();
+            double ez = log.EndZMeters.Meters().ToDisplayDouble();
+            double mx = 0.5 * (sx + ex);
+            double mz = 0.5 * (sz + ez);
+            double dx = mx - cx;
+            double dz = mz - cz;
+            if (dx * dx + dz * dz > radiusSq)
+                continue;
+
+            double segX = ex - sx;
+            double segZ = ez - sz;
+            double lengthM = Math.Max(0.25, Math.Sqrt(segX * segX + segZ * segZ));
+            double diamM = Math.Max(0.15, log.RadiusMeters.Meters().ToDisplayDouble() * 2.0);
+            double bareBaseY = log.CenterYMeters.Meters().ToDisplayDouble() - 0.5 * diamM;
+            double snowLiftM = MicroShelterField.ComputeSnowSurfaceDepthMeters(
+                Terrain, Weather, Meter.Create(mx), Meter.Create(mz), Meter.Create(bareBaseY))
+                .Meters().ToDisplayDouble();
+            double baseY = bareBaseY + snowLiftM;
+            float yawRad = MathF.Atan2((float)(-segZ), (float)segX);
+
+            destination.Add(new MicroObstacle(
+                Meter.Create(mx),
+                Meter.Create(mz),
+                Meter.Create(baseY),
+                Meter.Create(diamM),
+                Meter.Create(lengthM),
+                Meter.Create(diamM),
+                yawRad,
+                Fraction.Zero,
+                Fraction.Of(0.18)));
+        }
+
+        IReadOnlyList<DynamicWaterBoulderObstacle> boulders = Terrain.DynamicWater.Boulders;
+        for (int i = 0; i < boulders.Count; i++)
+        {
+            DynamicWaterBoulderObstacle boulder = boulders[i];
+            if (boulder.SourceTag != 0)
+                continue;
+
+            double bx = boulder.CenterXMeters.Meters().ToDisplayDouble();
+            double bz = boulder.CenterZMeters.Meters().ToDisplayDouble();
+            double dx = bx - cx;
+            double dz = bz - cz;
+            if (dx * dx + dz * dz > radiusSq)
+                continue;
+
+            double diamM = Math.Max(0.25, boulder.RadiusMeters.Meters().ToDisplayDouble() * 2.0);
+            double heightM = Math.Max(0.15, boulder.HeightMeters.Meters().ToDisplayDouble());
+            Meter snowLift = MicroShelterField.ComputeSnowSurfaceDepthMeters(
+                Terrain, Weather, boulder.CenterXMeters, boulder.CenterZMeters, boulder.BaseBedMeters);
+            destination.Add(new MicroObstacle(
+                boulder.CenterXMeters,
+                boulder.CenterZMeters,
+                boulder.BaseBedMeters + snowLift,
+                Meter.Create(diamM),
+                Meter.Create(diamM),
+                Meter.Create(heightM),
+                0.0f,
+                Fraction.Zero,
+                Fraction.Of(0.22)));
+        }
+    }
+
+    private Fraction EstimateLocalCanopyShadeFrac(Meter xMeters, Meter zMeters, Meter localElevMeters, string surfaceName)
+    {
+        double treeShade = 0.0;
+        ChunkCoord centerCoord = ChunkCoord.FromWorld(xMeters, zMeters);
+        double px = xMeters.Meters().ToDisplayDouble();
+        double pz = zMeters.Meters().ToDisplayDouble();
+        for (int cz = -1; cz <= 1; cz++)
+        {
+            for (int cx = -1; cx <= 1; cx++)
+            {
+                if (!Chunks.TryGet(new ChunkCoord(centerCoord.ChunkX + cx, centerCoord.ChunkZ + cz), out ChunkState? chunk) || chunk is null)
+                    continue;
+                for (int i = 0; i < chunk.Features.Count; i++)
+                {
+                    WorldFeature f = chunk.Features[i];
+                    if (f.Kind != FeatureKind.ConiferTree && f.Kind != FeatureKind.DeciduousTree)
+                        continue;
+                    double dx = f.XMeters.Meters().ToDisplayDouble() - px;
+                    double dz = f.ZMeters.Meters().ToDisplayDouble() - pz;
+                    double dSq = dx * dx + dz * dz;
+                    double r = f.Kind == FeatureKind.ConiferTree ? 5.2 : 4.2;
+                    if (dSq < r * r * 2.5)
+                    {
+                        double w = f.Kind == FeatureKind.ConiferTree ? 0.65 : 0.35;
+                        treeShade += w * Math.Exp(-dSq / (r * r));
+                    }
+                }
+            }
+        }
+
+        double elevM = localElevMeters.Meters().ToDisplayDouble();
+        double treelineGate = 1.0 - Math.Clamp((elevM - 115.0) / 35.0, 0.0, 1.0);
+        double surfaceBase = surfaceName switch
+        {
+            "duff" or "pine_duff" or "forest" => 0.55 * treelineGate,
+            "grass" => 0.08 * treelineGate,
+            _ => 0.0,
+        };
+
+        return Fraction.Of(Math.Clamp(Math.Max(surfaceBase, treeShade), 0.0, 1.0));
+    }
+
     private void ExecuteStep(WorldSeconds step)
     {
+        if (UseDynamicWeather)
+        {
+            Weather.Advance(Second.Seconds(step.Seconds()), WeatherTempOffsetC);
+            SyncDynamicEnvironment();
+        }
+
         WorldSeconds pendingAfter = State.PendingSeconds - step;
         HourOfDay phase = PhaseAt(pendingAfter);
         WorldHours hours = step.ToHours();
@@ -413,6 +912,19 @@ public sealed class TerrainWorld
             State.PositionXMeters = nextX;
             State.PositionZMeters = nextZ;
             State.OdometerMeters += moved3D;
+
+            if (UseDynamicWeather)
+                RecordSnowFootstepsAlongSegment(oldX, oldZ, nextX, nextZ, horizDist, State.ElapsedSeconds + step);
+        }
+
+        if (UseDynamicWeather && SnowTracks.ActiveTrackCount > 0)
+        {
+            _snowTrackStepAccumSec += step.Seconds().ToDisplayDouble();
+            if (_snowTrackStepAccumSec >= 2.0)
+            {
+                SnowTracks.Step(Second.Create(_snowTrackStepAccumSec), Terrain, Weather, Chunks, WeatherTempOffsetC);
+                _snowTrackStepAccumSec = 0.0;
+            }
         }
 
         State.ElapsedSeconds += step;
@@ -449,15 +961,427 @@ public sealed class TerrainWorld
             : _body.Perform(new Stand(), ctx, hours);
     }
 
-    private SimContext Context(string surface, HourOfDay phase) => new()
+    private SimContext Context(string surface, HourOfDay phase)
     {
-        FoodFraction = FoodFraction,
-        AmbientHydration = AmbientHydration,
-        Environment = Environment,
-        SurfaceName = surface,
-        Sleeping = IsSleeping,
-        HourOfDay = phase,
-    };
+        (TerrainMultiplier? terrainOverride, SpeedMps? maxSpeedOverride) = ActiveSnowLocomotionOverrides();
+        return new()
+        {
+            FoodFraction = FoodFraction,
+            AmbientHydration = AmbientHydration,
+            Environment = Environment,
+            SurfaceName = surface,
+            Sleeping = IsSleeping,
+            HourOfDay = phase,
+            OverrideTerrainMultiplier = terrainOverride,
+            OverrideMaxSpeedMps = maxSpeedOverride,
+        };
+    }
+
+    private (TerrainMultiplier? TerrainMult, SpeedMps? MaxSpeedMps) ActiveSnowLocomotionOverrides()
+    {
+        if (!UseDynamicWeather || CurrentSnowSupport.SnowDepthMeters < Meter.Create(0.02))
+            return (null, null);
+
+        // Probe half a stride ahead along travel heading so breaking virgin snow never self-relieves
+        // from the trailing footprint just stamped behind the survivor [D].
+        Meter probeOffset = Moves ? Meter.Create(0.35) : Meter.Zero; // [D]
+        Meter probeX = State.PositionXMeters + probeOffset * _moveDirX;
+        Meter probeZ = State.PositionZMeters + probeOffset * _moveDirZ;
+        Fraction packedTrailFrac = SnowTracks.SamplePackedTrailReliefFrac(probeX, probeZ);
+        Meter effSinkageMeters = Meter.Max(
+            Meter.Zero,
+            CurrentSnowSupport.BootSinkageMeters * (Fraction.One - Fraction.Of(0.65) * packedTrailFrac));
+
+        TerrainMultiplier terrainMult = packedTrailFrac > Fraction.Of(1e-6)
+            ? SnowpackPhysics.ComputeSnowTerrainMultiplier(effSinkageMeters)
+            : CurrentSnowSupport.PandolfTerrainMultiplier;
+        SpeedMps maxSpeedMps = SnowpackPhysics.ComputeSnowKinematicMaxSpeedMps(
+            effSinkageMeters, _lastSnowSupportBulkDensityKgPerM3);
+        return (terrainMult, maxSpeedMps);
+    }
+
+    private void RecordSnowFootstepsAlongSegment(
+        Meter oldX,
+        Meter oldZ,
+        Meter nextX,
+        Meter nextZ,
+        Meter horizDist,
+        WorldSeconds worldTimeAtEnd)
+    {
+        Meter snowDepth = CurrentSnowSupport.SnowDepthMeters;
+        Meter sinkage = CurrentSnowSupport.BootSinkageMeters;
+        if (snowDepth < Meter.Create(0.02) || sinkage < Meter.Create(0.005))
+        {
+            _strideAccumMeters = 0.0;
+            return;
+        }
+
+        double stepHorizM = horizDist.Meters().ToDisplayDouble();
+        if (stepHorizM <= 1e-6)
+            return;
+
+        // Stride length shortens in deep snow sinkage (Richmond et al. 2015, 2019) [D].
+        double sinkageM = sinkage.Meters().ToDisplayDouble();
+        double baseStrideLengthM = Math.Clamp(0.74 - 0.40 * sinkageM, 0.44, 0.78);
+        // Postholing breaks regular marching cadence above 0.12 m sinkage [D].
+        double instability = SmoothStep01(0.12, 0.45, sinkageM);
+        AngleRad yawRad = AngleRad.Atan2(-_moveDirX, -_moveDirZ);
+        Fraction rightX = -_moveDirZ;
+        Fraction rightZ = _moveDirX;
+        Meter dxMove = nextX - oldX;
+        Meter dzMove = nextZ - oldZ;
+
+        DensityKgPerM3 bulkDensity = DensityKgPerM3.KgPerM3(Weather.ComputeSnowBulkDensityKgPerM3(
+            CurrentSnowSupport.SnowDepthMeters, Weather.DayOfYear, Environment.AmbientTempC));
+
+        _strideAccumMeters += stepHorizM;
+        while (true)
+        {
+            double strideJitterFrac = instability > 0.0
+                ? 0.18 * instability * StepHashSigned(_snowStepCounter, Terrain.Seed, 0, 0x1A2B3C4Du)
+                : 0.0;
+            double strideLengthM = baseStrideLengthM * (1.0 + strideJitterFrac);
+            if (_strideAccumMeters < strideLengthM)
+                break;
+
+            _strideAccumMeters -= strideLengthM;
+            Fraction backFrac = Fraction.Of(Math.Clamp(_strideAccumMeters / stepHorizM, 0.0, 1.0));
+            Meter cx = nextX - dxMove * backFrac;
+            Meter cz = nextZ - dzMove * backFrac;
+
+            int cellX = (int)(cx.Meters() * Fraction.Of(10.0)).RoundToLong();
+            int cellZ = (int)(cz.Meters() * Fraction.Of(10.0)).RoundToLong();
+            double lateralWobbleM = instability > 0.0
+                ? 0.065 * instability * StepHashSigned(_snowStepCounter, cellX, cellZ, 0x2F4E6D8Bu)
+                : 0.0;
+            Meter lateralOffset = Meter.Create((_nextFootIsRight ? 0.11 : -0.11) + lateralWobbleM); // [D] half stance width + posthole balance wobble
+            Meter fx = cx + lateralOffset * rightX;
+            Meter fz = cz + lateralOffset * rightZ;
+
+            AngleRad yawSplay = instability > 0.0
+                ? AngleRad.Radians(0.26 * instability * StepHashSigned(_snowStepCounter, cellX, cellZ, 0x3A5C7E91u))
+                : AngleRad.Zero;
+            AngleRad stepYaw = yawRad + yawSplay;
+
+            SnowSupportSample stepSupport = CurrentSnowSupport;
+            if (instability > 0.0)
+            {
+                double depthHash = StepHashSigned(_snowStepCounter, cellX, cellZ, 0x4B6D8FA3u);
+                Fraction depthJitter = Fraction.Of(1.0 + 0.18 * instability * depthHash);
+                Meter modulatedSinkage = (sinkage * depthJitter).LimitTo(Meter.Create(0.005), snowDepth);
+                stepSupport = CurrentSnowSupport with { BootSinkageMeters = modulatedSinkage };
+            }
+
+            SnowTracks.StampFootstep(
+                fx,
+                fz,
+                stepYaw,
+                _nextFootIsRight,
+                stepSupport,
+                bulkDensity,
+                worldTimeAtEnd);
+            _nextFootIsRight = !_nextFootIsRight;
+            _snowStepCounter++;
+        }
+    }
+
+    private static double StepHashSigned(long stepIndex, int coordA, int coordB, uint channelSalt)
+    {
+        unchecked
+        {
+            ulong h = (ulong)stepIndex * 0x9E3779B97F4A7C15UL;
+            h ^= (ulong)(uint)coordA * 0xBF58476D1CE4E5B9UL;
+            h ^= (ulong)(uint)coordB * 0x94D049BB133111EBUL;
+            h ^= (ulong)channelSalt * 0xD6E8FEB86659FD93UL;
+            h = (h ^ (h >> 30)) * 0xBF58476D1CE4E5B9UL;
+            h = (h ^ (h >> 27)) * 0x94D049BB133111EBUL;
+            h ^= h >> 31;
+            double unit = (h >> 11) * (1.0 / (1UL << 53));
+            return unit * 2.0 - 1.0;
+        }
+    }
+
+    private void UpdateCurrentSnowSupport(
+        Meter px,
+        Meter pz,
+        Meter localElev,
+        Fraction canopyShadeFrac,
+        TempC localAirTempC,
+        Fraction localSolarWPerM2,
+        double flatSweM,
+        double simTimeSec)
+    {
+        Fraction springMeltFrac = ComputeSpringMeltFrac(localAirTempC, localSolarWPerM2);
+        double pxD = px.Meters().ToDisplayDouble();
+        double pzD = pz.Meters().ToDisplayDouble();
+        double shadeD = canopyShadeFrac.ToDisplayDouble();
+        double springMeltD = springMeltFrac.ToDisplayDouble();
+        double snowDx = pxD - _cachedSnowX;
+        double snowDz = pzD - _cachedSnowZ;
+
+        bool needSpatialRecompute = !_hasSnowSpatialCache
+            || (snowDx * snowDx + snowDz * snowDz) >= 0.25 * 0.25
+            || Chunks.Revision != _cachedSnowChunksRevision
+            || Terrain.DynamicWater.ObstacleRevision != _cachedSnowWaterObstacleRevision
+            || Weather.Override != _cachedSnowOverride
+            || Weather.SnowpackRevision != _cachedSnowSnowpackRevision
+            || Weather.ResetRevision != _cachedSnowResetRevision
+            || Math.Abs(flatSweM - _cachedSnowFlatSweM) >= 0.005
+            || Math.Abs(shadeD - _cachedSnowCanopyShade) >= 0.02
+            || Math.Abs(springMeltD - _cachedSnowSpringMeltFrac) >= 0.02
+            || simTimeSec < _cachedSnowSimTimeSec
+            || Math.Abs(simTimeSec - _cachedSnowSimTimeSec) >= 300.0;
+
+        if (needSpatialRecompute)
+        {
+            double baseSnowM = MicroShelterField.ComputeSnowSurfaceDepthMeters(
+                Terrain, Weather, px, pz, localElev).Meters().ToDisplayDouble();
+            double topoDrift = 1.0;
+            double canopyWellMult = 1.0;
+            double obstacleWindDriftMult = 1.0;
+            double maxObstacleWeakness = 0.0;
+
+            if (baseSnowM > 1e-6)
+            {
+                topoDrift = SnowpackPhysics.ComputeTopographicDriftMultiplierFrac(
+                    Terrain, Weather, px, pz, canopyShadeFrac).ToDisplayDouble();
+                EvaluateLocalSnowFeatureEffects(
+                    px, pz, canopyShadeFrac, springMeltFrac,
+                    out canopyWellMult,
+                    out obstacleWindDriftMult,
+                    out maxObstacleWeakness);
+            }
+            else
+            {
+                baseSnowM = 0.0;
+            }
+
+            _hasSnowSpatialCache = true;
+            _cachedSnowX = pxD;
+            _cachedSnowZ = pzD;
+            _cachedSnowChunksRevision = Chunks.Revision;
+            _cachedSnowWaterObstacleRevision = Terrain.DynamicWater.ObstacleRevision;
+            _cachedSnowOverride = Weather.Override;
+            _cachedSnowSnowpackRevision = Weather.SnowpackRevision;
+            _cachedSnowResetRevision = Weather.ResetRevision;
+            _cachedSnowFlatSweM = flatSweM;
+            _cachedSnowCanopyShade = shadeD;
+            _cachedSnowSpringMeltFrac = springMeltD;
+            _cachedSnowSimTimeSec = simTimeSec;
+
+            _cachedSnowBaseM = baseSnowM;
+            _cachedSnowTopoDrift = topoDrift;
+            _cachedSnowCanopyWellMult = canopyWellMult;
+            _cachedSnowObsDriftMult = obstacleWindDriftMult;
+            _cachedSnowMaxWeakness = maxObstacleWeakness;
+        }
+
+        LoadKg totalLoadKg = LoadKg.Kg(_packKg.Kg() + _handCarryKg.Kg());
+        bool needEvalRecompute = needSpatialRecompute
+            || !_hasSnowSupportEval
+            || localAirTempC != _lastSnowSupportAirTempC
+            || springMeltFrac != _lastSnowSupportSpringMeltFrac
+            || _body.State.BodyMassKg != _lastSnowSupportBodyMassKg
+            || _packKg != _lastSnowSupportPackKg
+            || _handCarryKg != _lastSnowSupportHandCarryKg;
+
+        if (needEvalRecompute)
+            EvaluateSnowSupportFromSpatialCache(localAirTempC, springMeltFrac, _body.State.BodyMassKg, totalLoadKg);
+    }
+
+    private void EvaluateSnowSupportFromSpatialCache(
+        TempC localAirTempC,
+        Fraction springMeltFrac,
+        MassKg bodyMassKg,
+        LoadKg totalLoadKg)
+    {
+        if (_cachedSnowBaseM <= 1e-6)
+        {
+            DensityKgPerM3 zeroDensity = DensityKgPerM3.KgPerM3(
+                Weather.ComputeSnowBulkDensityKgPerM3(Meter.Zero, Weather.DayOfYear, localAirTempC));
+            CurrentSnowSupport = SnowpackPhysics.EvaluateSnowSupport(
+                Meter.Zero,
+                zeroDensity,
+                Fraction.One,
+                Fraction.Zero,
+                springMeltFrac,
+                bodyMassKg,
+                totalLoadKg);
+            _lastSnowSupportBulkDensityKgPerM3 = zeroDensity;
+        }
+        else
+        {
+            double emergentDepthMult = Math.Clamp(
+                _cachedSnowTopoDrift * _cachedSnowObsDriftMult * _cachedSnowCanopyWellMult, 0.10, 2.20);
+            Meter localSnowDepthM = Meter.Create(_cachedSnowBaseM * emergentDepthMult);
+            // Wind-slab sintering comes from wind-packed topographic & obstacle drifts (not loose bough unloading).
+            Fraction windDriftMultFrac = Fraction.Of(Math.Clamp(_cachedSnowTopoDrift * _cachedSnowObsDriftMult, 0.25, 2.0));
+            DensityKgPerM3 bulkDensity = DensityKgPerM3.KgPerM3(
+                Weather.ComputeSnowBulkDensityKgPerM3(localSnowDepthM, Weather.DayOfYear, localAirTempC));
+
+            CurrentSnowSupport = SnowpackPhysics.EvaluateSnowSupport(
+                localSnowDepthM,
+                bulkDensity,
+                windDriftMultFrac,
+                Fraction.Of(_cachedSnowMaxWeakness),
+                springMeltFrac,
+                bodyMassKg,
+                totalLoadKg);
+            _lastSnowSupportBulkDensityKgPerM3 = bulkDensity;
+        }
+
+        _hasSnowSupportEval = true;
+        _lastSnowSupportAirTempC = localAirTempC;
+        _lastSnowSupportSpringMeltFrac = springMeltFrac;
+        _lastSnowSupportBodyMassKg = bodyMassKg;
+        _lastSnowSupportPackKg = _packKg;
+        _lastSnowSupportHandCarryKg = _handCarryKg;
+        _lastSnowSupportLoadKg = totalLoadKg;
+    }
+
+    private void EvaluateLocalSnowFeatureEffects(
+        Meter px,
+        Meter pz,
+        Fraction canopyShadeFrac,
+        Fraction springMeltFrac,
+        out double canopyWellMult,
+        out double obstacleWindDriftMult,
+        out double maxObstacleWeakness)
+    {
+        canopyWellMult = 1.0;
+        obstacleWindDriftMult = 1.0;
+        maxObstacleWeakness = 0.0;
+
+        double pxD = px.Meters().ToDisplayDouble();
+        double pzD = pz.Meters().ToDisplayDouble();
+        Fraction windDirX = SnowpackPhysics.PrevailingWinterWindDirXFrac;
+        Fraction windDirZ = SnowpackPhysics.PrevailingWinterWindDirZFrac;
+
+        ChunkCoord centerCoord = ChunkCoord.FromWorld(px, pz);
+        for (int cz = -1; cz <= 1; cz++)
+        {
+            for (int cx = -1; cx <= 1; cx++)
+            {
+                if (!Chunks.TryGet(new ChunkCoord(centerCoord.ChunkX + cx, centerCoord.ChunkZ + cz), out ChunkState? chunk) || chunk is null)
+                    continue;
+
+                List<WorldFeature> features = chunk.Features;
+                for (int i = 0; i < features.Count; i++)
+                {
+                    WorldFeature f = features[i];
+                    double fx = f.XMeters.Meters().ToDisplayDouble();
+                    double fz = f.ZMeters.Meters().ToDisplayDouble();
+                    double dx = pxD - fx;
+                    double dz = pzD - fz;
+                    double distSq = dx * dx + dz * dz;
+                    if (distSq > 17.5 * 17.5)
+                        continue;
+
+                    double distM = Math.Sqrt(distSq);
+                    AngleRad yaw = AngleRad.Radians(f.YawRadians);
+
+                    if (f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree)
+                    {
+                        if (f.Kind == FeatureKind.ConiferTree && distM < 5.5)
+                        {
+                            SnowpackPhysics.ComputeConiferCanopySnowFactors(
+                                f.HeightMeters,
+                                f.ScaleFrac,
+                                f.DeadnessFrac,
+                                Meter.Create(distM),
+                                out Fraction deficitFrac,
+                                out Fraction bermFrac);
+                            double wellFactor = Math.Clamp(1.0 - deficitFrac.ToDisplayDouble() + bermFrac.ToDisplayDouble(), 0.12, 1.45);
+                            canopyWellMult *= wellFactor;
+                        }
+                        if (distM < 2.2)
+                        {
+                            Meter trunkR = WorldChunkStore.EstimateTreeTrunkClearanceRadiusMeters(f.HeightMeters);
+                            double trunkMelt = SnowpackPhysics.ComputeTrunkRadiativeMeltFrac(
+                                trunkR, Meter.Create(distM), springMeltFrac).ToDisplayDouble();
+                            canopyWellMult *= (1.0 - 0.85 * trunkMelt);
+                            maxObstacleWeakness = Math.Max(maxObstacleWeakness, trunkMelt);
+                        }
+                    }
+                    else if (MicroShelterField.TryGetFeatureObstacleBounds(f, out FeatureObstacleBounds bounds))
+                    {
+                        double drift = SnowpackPhysics.EvaluateObstacleSnowRedistributionFrac(
+                            px, pz, bounds.CenterXMeters, bounds.CenterZMeters,
+                            bounds.WidthMeters, bounds.LengthMeters, bounds.HeightMeters,
+                            yaw, bounds.PorosityFrac, windDirX, windDirZ, canopyShadeFrac).ToDisplayDouble();
+                        obstacleWindDriftMult = Math.Clamp(obstacleWindDriftMult * drift, 0.20, 2.20);
+                        if (distM < bounds.WeaknessCheckRadiusMeters.Meters().ToDisplayDouble()
+                            && (bounds.IsRockOrLog || springMeltFrac > Fraction.Zero))
+                        {
+                            double weak = SnowpackPhysics.EvaluateObstacleSnowWeaknessFrac(
+                                px, pz, bounds.CenterXMeters, bounds.CenterZMeters,
+                                bounds.WidthMeters, bounds.LengthMeters, bounds.HeightMeters,
+                                yaw, bounds.IsRockOrLog, springMeltFrac).ToDisplayDouble();
+                            maxObstacleWeakness = Math.Max(maxObstacleWeakness, weak);
+                        }
+                    }
+                }
+            }
+        }
+
+        IReadOnlyList<DynamicWaterLogObstacle> dynLogs = Terrain.DynamicWater.Logs;
+        for (int i = 0; i < dynLogs.Count; i++)
+        {
+            DynamicWaterLogObstacle log = dynLogs[i];
+            if (log.SourceTag != 0) continue;
+            double sx = log.StartXMeters.Meters().ToDisplayDouble();
+            double sz = log.StartZMeters.Meters().ToDisplayDouble();
+            double ex = log.EndXMeters.Meters().ToDisplayDouble();
+            double ez = log.EndZMeters.Meters().ToDisplayDouble();
+            double mx = 0.5 * (sx + ex);
+            double mz = 0.5 * (sz + ez);
+            double dx = pxD - mx;
+            double dz = pzD - mz;
+            if (dx * dx + dz * dz > 17.5 * 17.5) continue;
+            double segX = ex - sx;
+            double segZ = ez - sz;
+            Meter lenM = Meter.Create(Math.Max(0.25, Math.Sqrt(segX * segX + segZ * segZ)));
+            Meter diamM = Meter.Create(Math.Max(0.15, log.RadiusMeters.Meters().ToDisplayDouble() * 2.0));
+            AngleRad yawRad = AngleRad.Atan2(Fraction.Of(-segZ), Fraction.Of(segX));
+            double weak = SnowpackPhysics.EvaluateObstacleSnowWeaknessFrac(
+                px, pz, Meter.Create(mx), Meter.Create(mz), diamM, lenM, diamM,
+                yawRad, isRockOrLog: true, springMeltFrac).ToDisplayDouble();
+            maxObstacleWeakness = Math.Max(maxObstacleWeakness, weak);
+        }
+
+        IReadOnlyList<DynamicWaterBoulderObstacle> dynBoulders = Terrain.DynamicWater.Boulders;
+        for (int i = 0; i < dynBoulders.Count; i++)
+        {
+            DynamicWaterBoulderObstacle boulder = dynBoulders[i];
+            if (boulder.SourceTag != 0) continue;
+            double bx = boulder.CenterXMeters.Meters().ToDisplayDouble();
+            double bz = boulder.CenterZMeters.Meters().ToDisplayDouble();
+            double dx = pxD - bx;
+            double dz = pzD - bz;
+            if (dx * dx + dz * dz > 17.5 * 17.5) continue;
+            Meter diamM = Meter.Create(Math.Max(0.25, boulder.RadiusMeters.Meters().ToDisplayDouble() * 2.0));
+            Meter heightM = Meter.Create(Math.Max(0.15, boulder.HeightMeters.Meters().ToDisplayDouble()));
+            double weak = SnowpackPhysics.EvaluateObstacleSnowWeaknessFrac(
+                px, pz, boulder.CenterXMeters, boulder.CenterZMeters, diamM, diamM, heightM,
+                AngleRad.Zero, isRockOrLog: true, springMeltFrac).ToDisplayDouble();
+            maxObstacleWeakness = Math.Max(maxObstacleWeakness, weak);
+        }
+    }
+
+    private static Fraction ComputeSpringMeltFrac(TempC airTempC, Fraction solarWPerM2)
+    {
+        double tempD = airTempC.Celsius().ToDisplayDouble();
+        double solarD = solarWPerM2.ToDisplayDouble();
+        double tempMelt = SmoothStep01(-0.5, 4.5, tempD);
+        double solarMelt = SmoothStep01(180.0, 620.0, solarD) * SmoothStep01(-4.0, 1.0, tempD);
+        return Fraction.Of(Math.Clamp(Math.Max(tempMelt, 0.70 * solarMelt), 0.0, 1.0));
+    }
+
+    private static double SmoothStep01(double e0, double e1, double x)
+    {
+        double u = Math.Clamp((x - e0) / (e1 - e0), 0.0, 1.0);
+        return u * u * (3.0 - 2.0 * u);
+    }
 
     private WorldSeconds TimeToNextEvent()
     {
@@ -538,19 +1462,16 @@ public sealed class TerrainWorld
 
         if (IsSleeping)
         {
-            if (body.Thermal.LastShiveringWatts >= PowerW.W(Fraction.Of(80.0)))
+            string? wakeReason = body.Thermal.LastShiveringWatts >= PowerW.W(Fraction.Of(80.0))
+                ? "woke up shivering hard from the cold"
+                : body.Thermal.CoreTempC <= ThermalState.WakeColdInterruptC
+                    ? "woke up dangerously cold"
+                    : body.Thermal.CoreTempC >= ThermalState.WakeHeatInterruptC
+                        ? "woke up overheated and drenched in sweat"
+                        : null;
+            if (wakeReason is not null)
             {
-                Record("woke up shivering hard from the cold", State.ElapsedSeconds);
-                WakeToIdle();
-            }
-            else if (body.Thermal.CoreTempC <= ThermalState.WakeColdInterruptC)
-            {
-                Record("woke up dangerously cold", State.ElapsedSeconds);
-                WakeToIdle();
-            }
-            else if (body.Thermal.CoreTempC >= ThermalState.WakeHeatInterruptC)
-            {
-                Record("woke up overheated and drenched in sweat", State.ElapsedSeconds);
+                Record(wakeReason, State.ElapsedSeconds);
                 WakeToIdle();
             }
         }
@@ -589,17 +1510,39 @@ public sealed class TerrainWorld
 
     private void RefreshOpenEstimate()
     {
+        if (UseDynamicWeather)
+        {
+            LoadKg totalLoadKg = LoadKg.Kg(_packKg.Kg() + _handCarryKg.Kg());
+            if (!_hasSnowSupportEval || totalLoadKg != _lastSnowSupportLoadKg)
+            {
+                if (_hasSnowSpatialCache)
+                {
+                    Fraction springMeltFrac = ComputeSpringMeltFrac(Environment.AmbientTempC, Environment.SolarRadiationWPerM2);
+                    EvaluateSnowSupportFromSpatialCache(
+                        Environment.AmbientTempC,
+                        springMeltFrac,
+                        _body.State.BodyMassKg,
+                        totalLoadKg);
+                }
+                else
+                {
+                    SyncDynamicEnvironment();
+                }
+            }
+        }
+
         string surf = Terrain.SurfaceAt(State.PositionXMeters, State.PositionZMeters);
         GradePct grade = Moves
             ? Terrain.GradeAlong(State.PositionXMeters, State.PositionZMeters, _moveDirX, _moveDirZ)
             : GradePct.Pct(0.0);
         _refusalReason = CurrentRefusalReason(grade);
+        (TerrainMultiplier? terrainOverride, SpeedMps? maxSpeedOverride) = ActiveSnowLocomotionOverrides();
         (SpeedMps pace, PowerW effort) =
             IsSleeping || (!Moves && _handCarryKg <= LoadKg.Zero)
             || !string.IsNullOrEmpty(_refusalReason)
                 ? (SpeedMps.Zero, PowerW.Zero)
                 : _body.EstimateLocomotion(_askedPaceMps, grade, _packKg,
-                    _handCarryKg, surf, AdvancedPhase);
+                    _handCarryKg, surf, AdvancedPhase, terrainOverride, maxSpeedOverride);
         _creditedSpeed = pace;
         RefreshRates(pace, effort, !IsSleeping && _handCarryKg > LoadKg.Zero);
     }

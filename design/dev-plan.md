@@ -21,6 +21,14 @@ types' operators and named doors, and the compiler enforces the seal.
 
 ## The model core
 
+Every physical system across the body and world models (physiology, hydrology,
+weather, wind, snowpack, ice, geology, micro-shelter, and terrain) is emergent
+from published physical laws, conservation equations, and primary-source
+constants. Procedural shortcuts, arbitrary wave/noise overlays, and invented
+clamps are not used unless real physics has been attempted and measured too
+expensive or infeasible, in which case the fallback is marked `[D]` and
+documented explicitly.
+
 `src/MikeSurvival.Model` — the body simulation, the world it moves through,
 and the world clock, plain C#, no rendering, no engine calls, fully scriptable
 and testable, with the xUnit suite in `tests/MikeSurvival.Model.Tests` gating
@@ -72,14 +80,39 @@ the primary-source literature reviews live in `docs/research/`.
 
 The world the survivor moves through is the same assembly's other half: a
 route of stretches, each with its own grade and surface; the unbounded 3D
-geology (`TerrainField`), coupled macro-tile hydrology and open-channel
-hydraulics (`HydrologyField`), and persistent chunk store (`WorldChunkStore`);
-the clock; the survivor's position and what they are doing; and the activities
-that say it. The world advances the body in fixed world-clock steps and
-shortens a step only to land exactly on an event — the ground changing
-underfoot, the route running out, the hour a sleep ends at, and the survivor's
-own decisions, which land when they are made. `world-design.md`,
-`hydrology-design.md`.
+geology (`TerrainField`, supporting repeating massifs and a central
+Continental Divide spine), the Unified Multi-Rate Watershed History Engine
+(`AdvanceUpstreamWatershedTo`) on a 100% power-of-two nested grid (`0.25 m`
+`DynamicWaterField` cell $\to$ `16 m` `WaterBlock` / `Meso` cell $\to$ **`64 m`
+Unified Simulation Cell** = 1 `MacroWatershedGrid` sub-cell = 1
+`LocalFluvialErosionField` tile = 1 Ecohydrology cell = 1 Godot
+`TerrainStreamer3D` render batch $\to$ **`1,024 m` macro-cell** centered on
+`[-512, +512)` $\to$ **`3,072 m` `MesoDrainageTile` / `HydrologyField`**
+centered on `[-1536, +1536)`) spanning lazy uphill edge-connected macro
+watershed discovery (`MacroWatershedGrid`), macro-aligned `16 m` mesoscale
+drainage (`MesoDrainageTile`), `2 m` two-stage SPACE erosion and unified C¹
+flow routing (`LocalFluvialErosionField`), closed-basin stage–storage–spill
+curves $V(h)$, 1D Muskingum–Cunge channel routing $Q(\text{reach}, t)$,
+boundary outflow hydrograph ring buffers `Q_out(t)`, and coupled open-channel
+mountain hydraulics (`HydrologyField`), sparse active-block 2D shallow-water
+solver (`DynamicWaterField`) fed directly by live watershed discharge and
+stages, deterministic $O(1)$ full-year Colorado Rockies weather
+(`RockiesWeatherModel`, `weather-design.md`), Front Range structural and
+glacial geology (`RockiesGeologyField`, `geology-design.md`), cell-owned
+history-grown vegetation and two-way ecohydrology (`ecohydrology-design.md`,
+`GetCellFeatures(subX, subZ)` + `CellFeatureRevision`, seam-free `96 m` window
+spin-up, 100% pure deterministic C# physics and ecology from the single shared
+`worldSeed` — zero LLM calls anywhere in world, watershed, or vegetation
+generation, placement, or evolution), and micro-scale obstacle wind shelter, wake turbulence, and solar
+shading (`MicroShelterField`, `micro-shelter-design.md`); the clock; the
+survivor's position and what they are doing; and the activities that say it.
+The world advances the body in fixed world-clock steps and shortens a step only
+to land exactly on an event — the ground changing underfoot, the route running
+out, the hour a sleep ends at, and the survivor's own decisions, which land
+when they are made. `world-design.md`, `hydrology-design.md`,
+`dynamic-water-design.md`, `weather-design.md`, `geology-design.md`,
+`ecohydrology-design.md`, `micro-shelter-design.md`,
+`watershed-carving-design.md`, `watershed-streaming-design.md`.
 
 Consumers read the body at the moment of display: the shell through the
 body's own queries, the instrument tier through the groups' typed
@@ -168,30 +201,68 @@ wilderness (~340 m vertical relief, 3.8 km distant mountain horizon rings)
 streamed in 64 m chunks (1 m hero / 2 m near / 8 m canopy horizon LODs, with
 background thread preparation and per-frame GPU upload budgets) and
 floating-origin rebasing directly from `MikeSurvival.Model`'s `TerrainField`,
-`WorldChunkStore` (including `ForestStand`/`ForestClearing` Poisson-style conifer
-and clonal aspen canopy expansion across the loaded horizon), and `TerrainWorld`.
+unified `64 m` watershed/ecohydrology cells (`GetCellFeatures(subX, subZ)` +
+`CellFeatureRevision`, projecting history-grown conifers, aspens, saplings,
+standing snags, fallen logs, shrubs, grass, and boulders evolved
+deterministically on the unified cell clock from the single shared `worldSeed`
+with exact outer horizontal bounding-radius tree-vs-rock and fluvial-channel
+clearance, and driving far-ring canopy impostors directly from emergent
+`ConiferLAI`/`AspenLAI`; zero LLM calls anywhere in world, watershed, or
+vegetation generation), and `TerrainWorld`. At startup, `WatershedGenOverlay` steps the 10,000-year Fastscape valley-carving and
+drainage-network evolution across a live topographic watershed map over 10
+seconds (followed by Oct-1 USGS Water Year $\to$ `Day 0` hydrological catch-up
+via `AdvanceUpstreamWatershedTo`, holding on Year 10,000 until a keypress, and
+staging world entry across `Stage1DiscoverWatershed`,
+`Stage2StartFarRingAsync`, `Stage3StartChunks`/`Stage3StepChunks`, and dynamic
+water initialization with live progress feedback; map toggleable during gameplay
+via `M`).
 Biomes render rooted 3D conifers, Colorado quaking aspens, dead snags, exposed
 root runners, fractured granite outcrops, giant boulder clusters, bunched
 wildflower drifts, carved mountain rills/creeks/rivers rendered as 5-across
 mitered spline water ribbons and perched alpine lakes/tarns driven by
-`HydrologyField` (Forward+ unshaded energy-conserving Fresnel, Beer–Lambert
+`HydrologyField`, `LocalFluvialErosionField`, and `MacroWatershedGrid`, sparse
+active-block 2D shallow-water surfaces with interactive log/boulder/bed-edit
+hydraulics, seasonal river and lake ice cover (`DynamicWaterRenderer3D`, `dynamic_water.gdshader`), live
+per-cell snowpack/seepage/armor/gravel-deposit terrain shading
+(`u_dyn_surface_tex`), 3D snowpack displacement (tree wells and canopy
+drip-line berms weighted by living conifer density, `32°` angle-of-repose
+open-water creek snowbanks with analytic surface normals, `0.8–4.5 cm`
+optical snow thickness transitions, two-cascade `1024×1024` snow-track clipmap
+in `SnowTracks3D` over `20×20 m` and `128×128 m` driving density/slope-branched
+cohesive postholes, fluffy powder bowls, and `> ~14°` side-slope benches,
+sliding `256×256` focus-warped `18×18 m` 3D displaced snow patch in
+`SnowDeformMesh3D` matched to `TerrainMaterial.light()`, and single-draw-call
+`8,192`-instance crumbly snow debris in `SnowChunks3D` with a `1024×1024` `R8`
+analytical `ChunkShadowTexture`), live exhumed geology boulders
+(`DynamicWaterRenderer3D`, with `F3` Morfac carving-speed cycling), and GPU 3D
+spray/splash turbulence particles (`TurbulenceParticles3D`) driven by
+`DynamicWaterField` (Forward+ unshaded energy-conserving Fresnel, Beer–Lambert
 absorption, stream-space refraction and caustics, SSR, selective Froude
 whitewater foam, and zero-double-fog aerial perspective), recessed water seeps,
 stochastic-tiled forest-floor duff/meadow turf, and crustose-lichen granite
-shaders, layered with async LLM near/mid look-cone stand, clearing, and landmark
-authoring and close-up feature inspection (`LlmWorldAuthor.cs`, falling back
-cleanly to deterministic procedural chunks when offline). The survivor moves
-with WASD and mouse/trackpad look under an over-the-shoulder behind-the-back
-camera, while the HUD, 41-stat inspector, weather overlay, `F9` screenshot and
-feedback-note capture (`notes/feedback.md`), field-recorded audio (with exact
-`FindNearestStream` stream proximity), and session recorder read live
-`WorldReadout` frames from `src/MikeSurvival.WalkSim`.
+shaders, driven 100% by pure deterministic C# physics and ecohydrology from the
+single shared `worldSeed` (zero LLM calls anywhere in world, watershed, or
+vegetation generation, placement, or evolution). The survivor
+moves with WASD and mouse/trackpad look under an over-the-shoulder
+behind-the-back camera, while the decluttered Imperial HUD (`WalkHud.cs`,
+showing °F, mph, ft/mi, fl oz/qt, and lb alongside physiological
+cardio/respiratory feel from `CardioState.CardioFeltWord`), 41-stat inspector,
+weather overlay, `F9` screenshot and feedback-note capture (`notes/feedback.md`),
+field-recorded audio (with exact `FindNearestStream` stream proximity), and
+session recorder read live `WorldReadout` frames from `src/MikeSurvival.WalkSim`.
 `tools/visual_qa_workflow.py` captures six fixed Forward+ biome renders and
 compares them against the Colorado reference photo library under
-`references/colorado/`, and `--live-bridge` opens a localhost dev bridge
-(`LiveDevBridge.cs`) for live teleporting, viewport capture, shader hot-reload,
-runtime asset/texture swapping, `PlacementTuning` adjustments, and prop
-staging. `shell-design.md`.
+`references/colorado/` (rendered screenshots are audited exclusively through
+fresh context-unaware blind visual inspection), and `--live-bridge` opens a
+localhost dev bridge (`LiveDevBridge.cs`) for live teleporting, viewport
+capture, shader hot-reload (including `"terrain"`, `"snow_deform"`, and
+`"snow_chunks"`), runtime asset/texture swapping, `PlacementTuning`
+adjustments, and prop staging, while `--snow-bench` (`SnowBenchMode.cs`)
+launches a fast-boot snow-deformation lookdev harness wired to `/bench/env`
+and `/bench/restamp`. Direct progress-bar startup initializes a
+`±7`-chunk pre-discovered watershed (`5×5` carve signature) and reuses the
+recent binary startup world cache (`WorldStartupCache`, on by default under
+`godot/.world_cache/recent/`, bypassed with `--fresh-world`). `shell-design.md`.
 
 ## Order of work
 
@@ -204,23 +275,110 @@ In place:
   (`HydrationState`, `Drink`), and cardiovascular readouts (`CardioState`:
   bi-exponential heart rate recovery, thermal and dehydration drift,
   biphasic breathing rate, tunnel vision, and `VitalStatus`).
-- The 1D `Route`/`World` and unbounded 3D `TerrainField`/`WorldChunkStore`/`TerrainWorld`
-  with activities (including thermal wake-interrupts and vital event logging),
+- The 1D `Route`/`World` and unbounded 3D `TerrainField`/`TerrainWorld`
+  (backed by unified `64 m` watershed/ecohydrology cells) with activities
+  (including thermal wake-interrupts and vital event logging),
   the harness (including the `vitals` and `short` scenarios), the agent run, the
   judged suite (`DiariesJudgeTests`, `VitalsJudgeTests`, `ShortTimescaleJudgeTests`,
   `AgentRunJudgeTests`), the physics-invariant test suite (`PhysicsInvariantsTests`),
-  and the Godot 3D streaming terrain shell with floating-origin chunks, parametric
-  3D wilderness features, async LLM zone/inspection authoring, behind-the-back
+  and the Godot 3D streaming terrain shell with floating-origin chunks,
+  pure deterministic cell-owned 3D wilderness features, behind-the-back
   over-the-shoulder camera, WASD + trackpad/mouse look, live vitals, drink,
   clothing, weather controls, hover-over stat explanations, the toggleable
   41-stat All-Stats Inspector (`Tab`/`I`), and real field-recorded audio with
   biomechanical footstep cadence (`AudioController.cs`).
 - Typed quantities by physical dimension across the entire model (`MassKg`,
-  `MassG`, `MassRateGPerMin`, `VolumeL`, `VolumeRateLPerHour`, `SoluteMmol`,
-  `TempC`, `ThermalInsulationClo`, `PowerW`, `EnergyKcal`, `ConcentrationMmolL`,
-  `RateBpm`, `DischargeM3PerSec`, `ChannelSlope`, `ManningRoughness`,
-  `FroudeNumber`, `WorldHours`, `WorldSeconds`, `Fraction`), with zero
-  `.ToDisplayDouble()` readouts inside `src/MikeSurvival.Model`.
+  `MassG`, `MassRateGPerMin`, `VolumeL`, `VolumeM3`, `VolumeRateLPerHour`,
+  `SoluteMmol`, `TempC`, `ThermalInsulationClo`, `PowerW`, `EnergyKcal`,
+  `ConcentrationMmolL`, `RateBpm`, `AreaM2`, `DischargeM3PerSec`,
+  `SedimentFluxM3PerSec`, `ChannelSlope`, `ManningRoughness`, `FroudeNumber`,
+  `PressureKpa`, `DensityKgPerM3`, `AngleRad`, `PrecipRateMmPerHour`,
+  `IrradianceWPerM2`, `FrequencyHz`, `NumberDensityPerM3`, `ExtinctionPerMeter`,
+  `WorldTimeSeconds` (signed epoch timestamp), non-negative durations
+  `WorldHours`, `WorldSeconds`, `WorldYears`, `DiffusivityM2PerYear`,
+  `ErodibilityPerYear`, `Fraction`), enforced by MSBuild compile-time units
+  analyzers (`MSU001`/`MSU002`) and contract-gate tests
+  (`NoModelMemberDeclaresABareDouble`,
+  `SnowAndPrecipitationTypesDeclareNoBareFloatOrDouble`,
+  `LocalFluvialTypesDeclareNoBareFloatOrDouble`,
+  `ModelPhysicsFilesDoNotCallToDisplayDoubleExceptLegacyAllowlist`) so no
+  `public` or `internal` member of `src/MikeSurvival.Model` declares a bare
+  `System.Double` or unwraps `.ToDisplayDouble()` inside model physics.
+
+- Integrated world systems: deterministic $O(1)$ full-year Colorado Rockies
+  weather (`RockiesWeatherModel` sharing `worldSeed` and Oct-1 USGS Water Year
+  snowpack spin-up), topographic mountain wind (`RockiesWindField`), Front
+  Range structural/glacial geology and lag boulders (`RockiesGeologyField`),
+  micro-scale obstacle wind shelter, wake turbulence, snow-surface datum, and
+  3D sun-ray shading (`MicroShelterField` with single-pass canopy wind
+  coupling), the **Unified Multi-Rate Watershed History Engine
+  (`AdvanceUpstreamWatershedTo`)** combining Tier-1 stateful `MacroWatershedGrid`
+  (centered `[-512, +512)` `1,024 m` macro-cell containers of `16 × 16` `64 m`
+  unified sub-cells nesting `3 × 3` inside `3,072 m` `Meso`/`Hydrology` tiles,
+  owning **per-`64 m`-sub-cell** `LastUpdatedWorldTime` — strictly disjoint
+  watershed partitions even across ridge-straddling macro-cells — snowpack SWE,
+  first-class persisted/queryable `SoilSaturationFrac` + subsurface water table,
+  basin $V(h)$, river/lake ice, Todini (2007) storage-consistent 1D
+  Muskingum–Cunge $Q_{\text{macro}}(\text{reach}, t)$, sparse active-exit
+  `Q_out(t)` ring buffers with canonical slot epochs, exact hourly-to-daily
+  rollup, sub-hour live accumulator, and deterministic replay guard, plus
+  cell-owned history-grown vegetation/rocks/structures via
+  `GetCellFeatures(subX, subZ)` and `CellFeatureRevision`) with stateless LRU
+  geomorphology caches (`MesoDrainageTile` `16 m` valley-guide Fastscape $\to$
+  `LocalFluvialErosionField` `2 m` 2-stage SPACE regolith+bedrock erosion and
+  unified C¹ flow projection), lockstep watershed-batch advancement per fixed
+  canonical world-clock tick (Oct-1 water-year daily spin-up `< Day -14`,
+  canonical `1 hr` ticks `>= Day -14`, direct per-tick Darcy/backwater/canopy/
+  dispersal exchange across shared internal borders, sparse `Q_out(t)` ring
+  buffers bridging rare async upstream boundaries, symmetric `worldSeed` ridge
+  divides), persisted off-screen pond/trench/dam evolution, strict
+  single-`worldSeed` determinism (discovery-order invariance including
+  basin-invariant Fastscape base-level and `96 m` window ecohydrology spin-up,
+  `Parallel.For` thread-order invariance with canonical global `(worldSubZ,
+  worldSubX)` tie-breaks, pure `(worldSeed, x, z, worldTime)` weather forcing,
+  and reversible backward day-jump reset), `CellFeatureRevision` /
+  `WaterStageRevision` / `CarveRevision` / `BedRevision` 1:1 Godot chunk-mesh
+  sync (with far-ring impostors driven by emergent `ConiferLAI`/`AspenLAI`),
+  direct progress-bar startup with an on-by-default binary startup world cache
+  (`WorldStartupCache`, keyed by `(worldSeed, initialStartTimestamp)` and
+  bypassed via `--fresh-world`), and sparse dynamic 2D shallow-water simulation (`DynamicWaterField`, `44 m` active /
+  `64 m` unload bubble) coupled directly to live watershed discharge and pond
+  stages with 8-way sliced vertical / cross-block conservative slow-physics
+  scheduling, per-cell Hock snowmelt, open-water snowfall, Green-Ampt
+  infiltration, Darcy subsurface seepage, seasonal river and lake ice cover
+  (Ashton modified Stefan growth, Sturm snow conductivity, Michel / Turcotte &
+  Morse velocity/Froude limits, Bilello spring decay, bedfast mass conservation,
+  and ice surface seal), Wong-Parker/Exner fluvial dirt carving, Parker
+  armoring, 32-degree bank slumping, geology boulder exhumation, live terrain
+  surface-state shading (`u_dyn_surface_tex`), 3D snowpack morphology
+  (living-density conifer tree wells/drip-line berms, `32°` angle-of-repose
+  creek snowbanks, `0.8–4.5 cm` optical snow thickness, isothermal rotten
+  spring snow 1.5–3+ ft postholing, Richmond et al. (2019) cubic snow terrain
+  locomotion resistance with kinematic leg-extraction speed ceilings and
+  ATP 3-90.97 broken-trail relief (`0.35 m` lookahead), deterministic
+  postholing gait irregularity, and dynamic 3D snow footprints via
+  `SnowTrackField` / `TerrainWorld.SnowTracks` rendered across a two-cascade
+  `1024×1024` clipmap (`SnowTracks3D`), a sliding `256×256` 3D displaced patch
+  (`SnowDeformMesh3D`), and instanced snow debris with analytical directional
+  cast shadows (`SnowChunks3D`), tuned in `--snow-bench` (`SnowBenchMode.cs`)
+  and evolved by snowfall infill, wind drift, melt ablation, and Kelvin
+  rounding), GPU 3D turbulence particles (`TurbulenceParticles3D`), 3-tier pure
+  3D discrete snowfall + `128×128` spatial tree/boulder wind, trunk-blocking,
+  and Beer–Lambert canopy interception (`Precipitation3D`), and 3D dynamic
+  water/ice rendering (`DynamicWaterRenderer3D`), wired into `TerrainField`,
+  `TerrainWorld`, and the Godot 3D shell.
+
+- Precipitation and visibility: `PrecipitationPhysics.Evaluate` turns the
+  weather rate, temperature, humidity, path-scale local wind, micro-shelter
+  turbulence, and snow depth into `TerrainWorld.CurrentPrecipitation`
+  (`PrecipitationDynamicsSample`): Gunn & Marshall snow size spectrum with
+  Brandes density, Locatelli & Hobbs / Brandes fall speeds, Kajikawa flutter,
+  Marshall-Palmer rain, one Li & Pomeroy saltation threshold shared with the
+  `RockiesWindField` snow-drift ramp (`ComputeSaltationThresholdMps`),
+  blowing-snow supply from the ground pack or active snowfall, and
+  Koschmieder visibility from background, snow, rain, and Tabler blowing-snow
+  extinction. The `WindyRidge` and `AlpineBlizzard` weather presets drive the
+  blowing-snow and blizzard cases (`design/weather-design.md` §8-§9).
 
 Next:
 - Additional body and survival systems chosen and verified one pass at a time

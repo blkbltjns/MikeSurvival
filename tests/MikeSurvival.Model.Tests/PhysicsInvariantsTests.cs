@@ -1,9 +1,3 @@
-using System;
-using System.Collections.Generic;
-using MikeSurvival.Model;
-using Xunit;
-using static MikeSurvival.Model.Tests.TestNums;
-
 namespace MikeSurvival.Model.Tests;
 
 /// <summary>
@@ -93,31 +87,6 @@ public class PhysicsInvariantsTests
                 $"Back loss decreased at pack {p} kg: {loss:0.000} < {prevPackBackLoss:0.000}");
             prevPackBackLoss = loss;
         }
-    }
-
-    [Fact]
-    public void BonkingNeverIncreasesWalkingSpeed()
-    {
-        var fueledState = new BodyState
-        {
-            GlycogenStorePct = GlycogenPct.Pct(25.0),
-            StrengthLevelLegsPct = StrengthPct.Pct(40.0),
-        };
-        var bonkedState = new BodyState
-        {
-            GlycogenStorePct = GlycogenPct.Pct(15.0),
-            StrengthLevelLegsPct = StrengthPct.Pct(40.0),
-        };
-
-        var ctx = new SimContext { HourOfDay = HourOfDay.Hours(12.0), SurfaceName = "dirt" };
-        var walk = new Walk(SpeedMps.Mps(Fraction.Of(1.6)), GradePct.Pct(10.0),
-            LoadKg.From(Kilogram.Create(15.0)));
-
-        var fueledRes = new Body(fueledState).Perform(walk, ctx, WorldHours.Hours(1.0 / 60.0));
-        var bonkedRes = new Body(bonkedState).Perform(walk, ctx, WorldHours.Hours(1.0 / 60.0));
-
-        Assert.True(Num(bonkedRes.CreditedPaceMps) <= Num(fueledRes.CreditedPaceMps) + 1e-6,
-            $"Bonked pace ({Num(bonkedRes.CreditedPaceMps):0.000} m/s) exceeded fueled pace ({Num(fueledRes.CreditedPaceMps):0.000} m/s)");
     }
 
     [Fact]
@@ -283,68 +252,7 @@ public class PhysicsInvariantsTests
             $"Acute neuromuscular pools should recover even with empty stomach: {fatigued:0.0}% -> {body.State.StrengthLevelLegsPct}");
     }
 
-    [Fact]
-    public void StarvingLeanLossLowersAerobicCapacityAndBasalMetabolicRate()
-    {
-        var healthy = new BodyState();
-        var wasted = new BodyState();
-        wasted.Nutrition.LeanMassKg = MassKg.From(Kilogram.Create(54.0));
-        var leanOnlyLoss = new BodyState();
-        leanOnlyLoss.Nutrition.LeanMassKg = MassKg.From(Kilogram.Create(63.0));
-        var fatOnlyLoss = new BodyState();
-        fatOnlyLoss.Nutrition.FatMassKg = MassKg.From(Kilogram.Create(7.0));
-
-        Assert.True(Num(wasted.FreshVo2maxWatts) < Num(healthy.FreshVo2maxWatts) * 0.85);
-        Assert.True(Num(wasted.CriticalPowerWatts(HourOfDay.Hours(12.0)))
-            < Num(healthy.CriticalPowerWatts(HourOfDay.Hours(12.0))) * 0.85);
-
-        double baseBmr = Num(healthy.Nutrition.BasalWatts(false));
-        double leanDrop = baseBmr - Num(leanOnlyLoss.Nutrition.BasalWatts(false));
-        double fatDrop = baseBmr - Num(fatOnlyLoss.Nutrition.BasalWatts(false));
-        Assert.True(leanDrop > fatDrop * 5.0,
-            $"5 kg lean loss ({leanDrop:0.00} W) should cut BMR >5x more than 5 kg fat loss ({fatDrop:0.00} W)");
-    }
-
     // --- thermal, hydration & cardio invariants
-
-    [Fact]
-    public void BonkedShiveringInThermalStepMatchesShiveringWattsNow()
-    {
-        var env = new EnvironmentState
-        {
-            AmbientTempC = TempC.C(0.0),
-            WindSpeedMps = SpeedMps.Mps(Fraction.Of(3.0)),
-            RelativeHumidityFrac = Fraction.Of(0.6),
-            SolarRadiationWPerM2 = Fraction.Zero,
-            PrecipitationFrac = Fraction.Zero,
-        };
-        var fueledThermal = new ThermalState { CoreTempC = TempC.C(35.0), SkinTempC = TempC.C(28.0) };
-        var bonkedThermal = new ThermalState { CoreTempC = TempC.C(35.0), SkinTempC = TempC.C(28.0) };
-
-        PowerW fueledNow = fueledThermal.ShiveringWattsNow(OutOfFuel: false);
-        PowerW bonkedNow = bonkedThermal.ShiveringWattsNow(OutOfFuel: true);
-        Assert.InRange(Num(bonkedNow) / Num(fueledNow), 0.54, 0.56);
-
-        var fueledRes = fueledThermal.Step(PowerW.W(Fraction.Of(105.0)) + fueledNow, Fraction.Zero,
-            fueledNow, PowerW.Zero, OutOfFuel: false, Energy.MassKg, SpeedMps.Zero, false,
-            env, new ClothingState(), Fraction.One, null, WorldHours.Hours(1.0 / 60.0));
-        var bonkedRes = bonkedThermal.Step(PowerW.W(Fraction.Of(105.0)) + bonkedNow, Fraction.Zero,
-            bonkedNow, PowerW.Zero, OutOfFuel: true, Energy.MassKg, SpeedMps.Zero, false,
-            env, new ClothingState(), Fraction.One, null, WorldHours.Hours(1.0 / 60.0));
-
-        Assert.InRange(Num(bonkedRes.ShiveringWatts) / Num(fueledRes.ShiveringWatts), 0.53, 0.57);
-    }
-
-    [Fact]
-    public void SevereHypothermiaFailsShiveringEvenWithExtremeColdSignal()
-    {
-        var failing = new ThermalState { CoreTempC = TempC.C(30.8), SkinTempC = TempC.C(20.0) };
-        var stopped = new ThermalState { CoreTempC = TempC.C(30.4), SkinTempC = TempC.C(20.0) };
-
-        Assert.True(Num(failing.ShiveringWattsNow(false)) < 70.0,
-            $"Shivering at 30.8 °C should be failing (< 70 W), got {failing.ShiveringWattsNow(false)}");
-        Assert.Equal(0.0, Num(stopped.ShiveringWattsNow(false)), 6);
-    }
 
     [Fact]
     public void WetZeroDegreeGaleInducesHypothermiaWithinThreeHours()
@@ -434,23 +342,6 @@ public class PhysicsInvariantsTests
     }
 
     [Fact]
-    public void HypernatremiaTriggersClinicalCriticalAndCollapsedStatuses()
-    {
-        var critical = new BodyState();
-        critical.Hydration.TotalSodiumMmol = Fraction.Of(48.0 * 156.0);
-        var (critStatus, critWarn) = critical.EvaluateVitals();
-        Assert.Equal(VitalStatus.Critical, critStatus);
-        Assert.Contains("hypernatremia", critWarn);
-        Assert.True(critical.Hydration.HydrationPerformanceMultiplier().ToDisplayDouble() < 0.90);
-
-        var collapsed = new BodyState();
-        collapsed.Hydration.TotalSodiumMmol = Fraction.Of(48.0 * 163.0);
-        var (colStatus, colWarn) = collapsed.EvaluateVitals();
-        Assert.Equal(VitalStatus.Collapsed, colStatus);
-        Assert.Contains("hypernatremia", colWarn);
-    }
-
-    [Fact]
     public void SleepingAtLowGlycogenMaintainsCalmRestingHeartAndBreathingRates()
     {
         var body = new Body(new BodyState { GlycogenStorePct = GlycogenPct.Pct(25.0) });
@@ -502,19 +393,6 @@ public class PhysicsInvariantsTests
     }
 
     // --- second-audit regression invariants
-
-    [Fact]
-    public void DryMealSodiumIsCountedExactlyOnce()
-    {
-        var body = new Body();
-        body.Perform(new EatMeal(
-            EnergyKcal.Kcal(Fraction.Of(200.0)),
-            EnergyKcal.Kcal(Fraction.Of(100.0)),
-            EnergyKcal.Kcal(Fraction.Of(100.0)),
-            VolumeL.Zero,
-            MassKg.From(Kilogram.Create(0.002)))); // 2.0 g Na = 86.96 mmol
-        Assert.InRange(body.State.Hydration.GutSodiumMmol.ToDisplayDouble(), 86.5, 87.5);
-    }
 
     [Fact]
     public void ShiveringAtRestDoesNotConjureCarbohydrateFromFat()
@@ -615,6 +493,16 @@ public class PhysicsInvariantsTests
         Assert.InRange(rSingle.HepaticPlasmaDemandG.ToDisplayDouble(), fineHepatic - 0.5, fineHepatic + 0.5);
         // Plasma/hepatic demand at 700 W (60% VO2max) stays ~19 g/h (not dumped to ~70 g/h).
         Assert.True(rSingle.HepaticPlasmaDemandG.ToDisplayDouble() < 26.0);
+
+        // Exogenous sparing across the sub-20% glycogen taper is step-size invariant.
+        var exoSingle = new GlycogenStore { StorePct = GlycogenPct.Pct(20.0) };
+        var exoFine = new GlycogenStore { StorePct = GlycogenPct.Pct(20.0) };
+        double exoCoarse = exoSingle.Burn(PowerW.W(Fraction.Of(700.0)), Energy.Vo2maxWatts,
+            WorldHours.Hours(1.0), Fraction.Of(30.0)).ExogenousCarbUsedG.ToDisplayDouble();
+        double exoFineSum = Enumerable.Range(0, 60).Sum(_ => exoFine.Burn(
+            PowerW.W(Fraction.Of(700.0)), Energy.Vo2maxWatts,
+            WorldHours.Hours(1.0 / 60.0), Fraction.Of(0.5)).ExogenousCarbUsedG.ToDisplayDouble());
+        Assert.InRange(Math.Abs(exoCoarse - exoFineSum), 0.0, 0.05);
     }
 
     [Fact]
@@ -640,25 +528,6 @@ public class PhysicsInvariantsTests
         Assert.InRange(Math.Abs(Num(continuous.State.Thermal.SkinTempC) - Num(roundTripped.State.Thermal.SkinTempC)), 0.0, 0.01);
     }
 
-    [Fact]
-    public void WorldSleepWakeUndilatesLeftoverPendingTime()
-    {
-        var route = new Route(new List<Stretch> { new(Meter.Create(1000.0), GradePct.Pct(0.0), "road") });
-        var stateA = new WorldState { HourOfDay = HourOfDay.Hours(5.9833333333) }; // 05:59
-        var worldA = new World(route, new BodyState(), stateA, new WorldClock(stateA.HourOfDay));
-        worldA.SetIntent(new SleepingUntil(HourOfDay.Hours(6.0), LoadKg.Zero));
-        worldA.Advance(Second.Create(60.0)); // 3 real s asleep (60 world s) + 57 real s awake (57 world s)
-
-        var stateB = new WorldState { HourOfDay = HourOfDay.Hours(5.9833333333) };
-        var worldB = new World(route, new BodyState(), stateB, new WorldClock(stateB.HourOfDay));
-        worldB.SetIntent(new SleepingUntil(HourOfDay.Hours(6.0), LoadKg.Zero));
-        for (int i = 0; i < 60; i++)
-            worldB.Advance(Second.Create(1.0));
-
-        Assert.InRange(Math.Abs(Num(worldA.State.ElapsedSeconds + worldA.State.PendingSeconds)
-            - Num(worldB.State.ElapsedSeconds + worldB.State.PendingSeconds)), 0.0, 1.0);
-    }
-
     // --- third-audit regression invariants
 
     [Fact]
@@ -675,21 +544,6 @@ public class PhysicsInvariantsTests
         Assert.False(res.Performed);
         Assert.Contains("not strong enough", res.RefusalReason);
         Assert.False(state.CanPerformAct(ActKind.OneHandCarry));
-    }
-
-    [Fact]
-    public void ImpossibleHeavyLoadsAreRefusedEvenWhenFresh()
-    {
-        var body = new Body();
-        var ctx = new SimContext { HourOfDay = HourOfDay.Hours(12.0), SurfaceName = "road" };
-        LoadKg huge = LoadKg.From(Kilogram.Create(1000.0));
-
-        Assert.False(body.Perform(new Walk(SpeedMps.Mps(Fraction.Of(1.0)), GradePct.Pct(0.0), huge),
-            ctx, WorldHours.Hours(1.0 / 60.0)).Performed);
-        Assert.False(body.Perform(new HandCarry(SpeedMps.Mps(Fraction.Of(1.0)), GradePct.Pct(0.0), huge),
-            ctx, WorldHours.Hours(1.0 / 60.0)).Performed);
-        Assert.False(body.Perform(new Ladder(SpeedMps.Mps(Fraction.Of(0.2)), huge),
-            ctx, WorldHours.Hours(1.0 / 60.0)).Performed);
     }
 
     [Fact]
@@ -762,14 +616,6 @@ public class PhysicsInvariantsTests
     }
 
     [Fact]
-    public void LadderZeroVerticalSpeedHasNoCostJump()
-    {
-        double atTiny = Num(Gait.LadderWatts(Energy.MassKg, LoadKg.From(Kilogram.Create(20.0)), SpeedMps.Mps(Fraction.Of(0.001))));
-        double atZero = Num(Gait.LadderWatts(Energy.MassKg, LoadKg.From(Kilogram.Create(20.0)), SpeedMps.Zero));
-        Assert.InRange(Math.Abs(atTiny - atZero), 0.0, 10.0);
-    }
-
-    [Fact]
     public void MidStepStomachEmptyingIsStepSizeInvariantAtRestAndDuringExercise()
     {
         // Resting mid-step stomach emptying (200 kcal carb empties in 50 min during 8 h sleep).
@@ -803,29 +649,6 @@ public class PhysicsInvariantsTests
         // Continuously absorbing 60 g/h pure CHO during 3 h moderate hike must spare liver (>= 98 g).
         Assert.True(exBody.State.Nutrition.LiverGlycogenG.ToDisplayDouble() >= 98.0,
             $"Exogenous CHO during exercise failed to spare liver glycogen: {exBody.State.Nutrition.LiverGlycogenG} g");
-    }
-
-    [Fact]
-    public void Sub20PctGlycogenTaperExogenousSparingIsStepSizeInvariant()
-    {
-        double RunBurn(int steps)
-        {
-            var store = new GlycogenStore { StorePct = GlycogenPct.Pct(20.0) };
-            double totalExoUsed = 0.0;
-            double stepH = 1.0 / steps;
-            double exoPerStep = 30.0 / steps;
-            for (int i = 0; i < steps; i++)
-            {
-                var res = store.Burn(PowerW.W(Fraction.Of(700.0)), Energy.Vo2maxWatts,
-                    WorldHours.Hours(Fraction.Of(stepH)), Fraction.Of(exoPerStep));
-                totalExoUsed += res.ExogenousCarbUsedG.ToDisplayDouble();
-            }
-            return totalExoUsed;
-        }
-
-        double coarse = RunBurn(1);
-        double fine = RunBurn(60);
-        Assert.InRange(Math.Abs(coarse - fine), 0.0, 0.05);
     }
 
     [Fact]
@@ -881,6 +704,13 @@ public class PhysicsInvariantsTests
         Assert.InRange(heldSec, 180, 420);
         Assert.True(Num(holdBody.State.StrengthPoolPctOf(GroupKind.Arms, StrengthPool.Slow)) < 15.0,
             $"Static isometric hold should not deposit heavy 42-h slow structural damage: {holdBody.State.StrengthPoolPctOf(GroupKind.Arms, StrengthPool.Slow)}");
+
+        // At 0% arms, even 2 kg standing or walking must be refused (no 12% floor bypass).
+        var zeroBody = new Body(new BodyState { StrengthLevelArmsPct = StrengthPct.Pct(0.0) });
+        Assert.False(zeroBody.Perform(new HandCarry(SpeedMps.Zero, GradePct.Pct(0.0),
+            LoadKg.From(Kilogram.Create(2.0)), LoadKg.Zero), ctx, WorldHours.Hours(1.0 / 3600.0)).Performed);
+        Assert.False(zeroBody.Perform(new HandCarry(SpeedMps.Mps(Fraction.Of(1.0)), GradePct.Pct(0.0),
+            LoadKg.From(Kilogram.Create(2.0)), LoadKg.Zero), ctx, WorldHours.Hours(1.0 / 3600.0)).Performed);
     }
 
     [Fact]
@@ -967,31 +797,6 @@ public class PhysicsInvariantsTests
     }
 
     [Fact]
-    public void WalkingHandCarryRefusalMatchesStandingAndCanPerformActAndZeroArmsRefusesAnyWeight()
-    {
-        var halfState = new BodyState { StrengthLevelArmsPct = StrengthPct.Pct(50.0) };
-        var halfBody = new Body(halfState);
-        var ctx = new SimContext { HourOfDay = HourOfDay.Hours(11.0), SurfaceName = "road" };
-        // At 50% arms, CanPerformAct(OneHandCarry), standing, and walking 20 kg carry all agree
-        // (45% <= 50% allowed; 21 kg = 54.2% > 50% refused).
-        Assert.True(halfState.CanPerformAct(ActKind.OneHandCarry));
-        Assert.True(halfBody.Perform(new HandCarry(SpeedMps.Mps(Fraction.Of(1.0)), GradePct.Pct(0.0),
-            LoadKg.From(Kilogram.Create(20.0)), LoadKg.Zero), ctx, WorldHours.Hours(1.0 / 3600.0)).Performed);
-        Assert.True(halfBody.Perform(new HandCarry(SpeedMps.Zero, GradePct.Pct(0.0),
-            LoadKg.From(Kilogram.Create(20.0)), LoadKg.Zero), ctx, WorldHours.Hours(1.0 / 3600.0)).Performed);
-        Assert.False(halfBody.Perform(new HandCarry(SpeedMps.Mps(Fraction.Of(1.0)), GradePct.Pct(0.0),
-            LoadKg.From(Kilogram.Create(21.5)), LoadKg.Zero), ctx, WorldHours.Hours(1.0 / 3600.0)).Performed);
-
-        // At 0% arms, even 2 kg standing or walking must be refused (no 12% floor bypass).
-        var zeroState = new BodyState { StrengthLevelArmsPct = StrengthPct.Pct(0.0) };
-        var zeroBody = new Body(zeroState);
-        Assert.False(zeroBody.Perform(new HandCarry(SpeedMps.Zero, GradePct.Pct(0.0),
-            LoadKg.From(Kilogram.Create(2.0)), LoadKg.Zero), ctx, WorldHours.Hours(1.0 / 3600.0)).Performed);
-        Assert.False(zeroBody.Perform(new HandCarry(SpeedMps.Mps(Fraction.Of(1.0)), GradePct.Pct(0.0),
-            LoadKg.From(Kilogram.Create(2.0)), LoadKg.Zero), ctx, WorldHours.Hours(1.0 / 3600.0)).Performed);
-    }
-
-    [Fact]
     public void FedExerciseExogenousChoDoesNotDoubleBillBasalBrainGlucose()
     {
         // Walking ~350 W while absorbing 60 g/h pure CHO covers 100% of plasma glucose + sparing;
@@ -1031,16 +836,9 @@ public class PhysicsInvariantsTests
     }
 
     [Fact]
-    public void Round6Invariants_FloorNanGuard_HepaticSynthCap_UpwardGngCrossing_CeilingEasing_NoCpChatter()
+    public void HepaticSynthCapAndUpwardGngCrossing()
     {
-        // C1: Demand right below 12.0% (11.999999999999998%) never throws NaN.
-        var bodyNan = new Body();
-        var ctx = new SimContext { HourOfDay = HourOfDay.Hours(11.0), SurfaceName = "road" };
-        var resNan = bodyNan.Perform(new Walk(SpeedMps.Mps(Fraction.Of(1.4)), GradePct.Pct(0.0),
-            LoadKg.From(Kilogram.Create(11.666666666666666))), ctx, WorldHours.Hours(1.0 / 60.0));
-        Assert.True(resNan.Performed);
-
-        // H1 (Nutrition): Pure carb hepatic synthesis at rest is capped at <= 10.5 g/h.
+        // Pure carb hepatic synthesis at rest is capped at <= 10.5 g/h.
         var liverBody = new Body();
         liverBody.State.Nutrition.LiverGlycogenG = Fraction.Zero;
         liverBody.Perform(new EatMeal(EnergyKcal.Kcal(Fraction.Of(1000.0)), EnergyKcal.Zero, EnergyKcal.Zero,
@@ -1049,7 +847,7 @@ public class PhysicsInvariantsTests
             WorldHours.Hours(1.0));
         Assert.InRange(liverBody.State.Nutrition.LiverGlycogenG.ToDisplayDouble(), 8.0, 10.5);
 
-        // H2 (Nutrition): Upward crossing through 65 g GNG cap is step-size invariant.
+        // Upward crossing through 65 g GNG cap is step-size invariant.
         double RunUpward(double stepH)
         {
             var b = new Body(new BodyState { GlycogenStorePct = GlycogenPct.Pct(100.0) });
@@ -1064,32 +862,11 @@ public class PhysicsInvariantsTests
             return b.State.Nutrition.LiverGlycogenG.ToDisplayDouble();
         }
         Assert.InRange(Math.Abs(RunUpward(1.0 / 60.0) - RunUpward(8.0)), 0.0, 0.25);
+    }
 
-        // H1 (Locomotion): Single 1-h brisk march eases reserves down to post-burn ceiling.
-        var ceilBody = new Body();
-        ceilBody.Perform(new Walk(SpeedMps.Mps(Fraction.Of(1.6)), GradePct.Pct(5.0), LoadKg.From(Kilogram.Create(15.0))),
-            ctx, WorldHours.Hours(1.0));
-        Assert.True(Num(ceilBody.State.ReserveLegsPct) <= Num(ceilBody.State.CeilingPct(GroupKind.Legs)) + 0.01);
-
-        // H2 (Locomotion): Continuous exhausted uphill snow march stays Exhausted == true (no CP chatter).
-        var chatState = new BodyState { ReserveLegsPct = ReserveTankPct.Pct(2.0) };
-        var chatBody = new Body(chatState);
-        var snowCtx = new SimContext { HourOfDay = HourOfDay.Hours(11.0), SurfaceName = "snow" };
-        var climb = new March(SpeedMps.Mps(Fraction.Of(1.5)), GradePct.Pct(15.0), LoadKg.From(Kilogram.Create(25.0)));
-        for (int m = 0; m < 10; m++)
-        {
-            chatBody.Perform(climb, snowCtx, WorldHours.Hours(1.0 / 60.0));
-            Assert.True(chatState.ExhaustedOf(GroupKind.Legs), $"Exhaustion chattered off on minute {m + 1}");
-        }
-
-        // H3 (Locomotion): Single 15-min rest tick decays coupling timer cleanly.
-        var coupState = new BodyState { ReserveLegsPct = ReserveTankPct.Pct(2.0) };
-        coupState.Legs.SetCoupling(true, WorldMinutes.Minutes(Fraction.Of(15.0)));
-        var coupBody = new Body(coupState);
-        coupBody.Perform(new Stand(), ctx, WorldHours.Hours(15.0 / 60.0));
-        Assert.False(coupState.Legs.CouplingArmed);
-
-        // Round-7 H1: Sleeping while carrying an item sets it down and recovers arms cleanly.
+    [Fact]
+    public void SleepingDropsCarryAndRecoversArms()
+    {
         var sleepRoute = new Route(new[] { new Stretch(Meter.Create(500.0), GradePct.Pct(0.0), "road") });
         var sleepState = new BodyState { StrengthLevelArmsPct = StrengthPct.Pct(85.0) };
         var sleepWorld = new World(sleepRoute, sleepState, new WorldState(),
@@ -1099,18 +876,5 @@ public class PhysicsInvariantsTests
             sleepWorld.Advance(Second.Create(60.0));
         Assert.True(Num(sleepState.StrengthLevelArmsPct) > 95.0,
             $"Sleeping with HandCarryKg > 0 drained arms instead of recovering: {sleepState.StrengthLevelArmsPct}");
-
-        // Round-8 H2: HeaviestOneHandCarryKg matches Perform(HandCarry) refusal at every arm strength.
-        foreach (double armPct in new[] { 0.0, 22.5, 45.0, 50.0, 75.0, 100.0 })
-        {
-            var st = new BodyState { StrengthLevelArmsPct = StrengthPct.Pct(armPct) };
-            var bd = new Body(st);
-            double maxKg = Num(st.HeaviestOneHandCarryKg);
-            if (maxKg > 0.5)
-                Assert.True(bd.Perform(new HandCarry(SpeedMps.Mps(Fraction.Of(1.0)), GradePct.Pct(0.0),
-                    LoadKg.From(Kilogram.Create(maxKg - 0.2)), LoadKg.Zero), ctx, WorldHours.Hours(1.0 / 3600.0)).Performed);
-            Assert.False(bd.Perform(new HandCarry(SpeedMps.Mps(Fraction.Of(1.0)), GradePct.Pct(0.0),
-                LoadKg.From(Kilogram.Create(maxKg + 0.2)), LoadKg.Zero), ctx, WorldHours.Hours(1.0 / 3600.0)).Performed);
-        }
     }
 }

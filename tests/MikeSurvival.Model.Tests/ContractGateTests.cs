@@ -1,6 +1,4 @@
 using System.Reflection;
-using MikeSurvival.Model;
-using Xunit;
 
 namespace MikeSurvival.Model.Tests;
 
@@ -144,23 +142,21 @@ public class ContractGateTests
     }
 
     [Fact]
-    public void FractionAndMeterComparisonMatchesRoundingAcrossMagnitudes()
+    public void FractionUsesExactComparisonAndMeterMatchesRoundingAcrossMagnitudes()
     {
         double[] bases = { 0.0, 1.0, 2.0, 10.0, 1e4, 1e6, 1e8, -1.0, -2.0, -1e4 };
         foreach (double b in bases)
         {
             double fa = b - 5e-10;
             double fb = b + 5e-10;
-            double rFa = Math.Round(fa, 9);
-            double rFb = Math.Round(fb, 9);
             Fraction f1 = Fraction.Of(fa);
             Fraction f2 = Fraction.Of(fb);
-            Assert.Equal(rFa == rFb, f1 == f2);
-            Assert.Equal(rFa != rFb, f1 != f2);
-            Assert.Equal(rFa < rFb, f1 < f2);
-            Assert.Equal(rFa <= rFb, f1 <= f2);
-            Assert.Equal(rFa > rFb, f1 > f2);
-            Assert.Equal(rFa >= rFb, f1 >= f2);
+            Assert.Equal(fa == fb, f1 == f2);
+            Assert.Equal(fa != fb, f1 != f2);
+            Assert.Equal(fa < fb, f1 < f2);
+            Assert.Equal(fa <= fb, f1 <= f2);
+            Assert.Equal(fa > fb, f1 > f2);
+            Assert.Equal(fa >= fb, f1 >= f2);
             if (f1 == f2) Assert.Equal(f1.GetHashCode(), f2.GetHashCode());
 
             double ma = b - 5e-7;
@@ -177,6 +173,11 @@ public class ContractGateTests
             Assert.Equal(rMa >= rMb, m1 >= m2);
             if (m1 == m2) Assert.Equal(m1.GetHashCode(), m2.GetHashCode());
         }
+
+        // Small scientific ratios must not underflow to zero in comparisons, and -0.0 == +0.0.
+        Assert.True(Fraction.Of(1e-12) > Fraction.Zero);
+        Assert.True(Fraction.Of(-0.0) == Fraction.Zero);
+        Assert.Equal(Fraction.Zero.GetHashCode(), Fraction.Of(-0.0).GetHashCode());
     }
 
     [Fact]
@@ -194,6 +195,229 @@ public class ContractGateTests
         Assert.Throws<ArgumentOutOfRangeException>(() => ChannelSlope.Ratio(double.PositiveInfinity));
         Assert.Throws<ArgumentOutOfRangeException>(() => ManningRoughness.Of(double.PositiveInfinity));
         Assert.Throws<ArgumentOutOfRangeException>(() => FroudeNumber.Of(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => PressureKpa.Kpa(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => PressureKpa.Kpa(-0.1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => DensityKgPerM3.KgPerM3(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => DensityKgPerM3.KgPerM3(-0.1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => AngleRad.Radians(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => AngleRad.Degrees(double.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>(() => PrecipRateMmPerHour.MmPerHour(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => PrecipRateMmPerHour.MmPerHour(-0.1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => IrradianceWPerM2.WPerM2(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => IrradianceWPerM2.WPerM2(-0.1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => FrequencyHz.Hz(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => FrequencyHz.Hz(-0.1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => NumberDensityPerM3.PerM3(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => NumberDensityPerM3.PerM3(-0.1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ExtinctionPerMeter.PerMeter(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ExtinctionPerMeter.PerMeter(-0.1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => AreaM2.SquareMeters(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => AreaM2.SquareMeters(-0.1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => WorldYears.Years(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => WorldYears.Years(-0.1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => DiffusivityM2PerYear.M2PerYear(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => DiffusivityM2PerYear.M2PerYear(-0.1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ErodibilityPerYear.PerYear(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ErodibilityPerYear.PerYear(-0.1));
+
+        // Watershed history & volume/sediment units
+        Assert.Throws<ArgumentOutOfRangeException>(() => WorldTimeSeconds.Seconds(double.NaN));
+        Assert.Throws<ArgumentOutOfRangeException>(() => WorldTimeSeconds.Seconds(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => WorldTimeSeconds.Seconds(double.NegativeInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => WorldTimeSeconds.FromDays(-10.0) - WorldTimeSeconds.FromDays(-5.0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => VolumeM3.CubicMeters(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => VolumeM3.CubicMeters(-0.1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SedimentFluxM3PerSec.M3PerSec(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SedimentFluxM3PerSec.M3PerSec(-0.1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SedimentFluxM3PerSec.FromVolumeRate(VolumeM3.CubicMeters(1.0), WorldSeconds.Zero));
+
+        // Ecohydrology units
+        Assert.Throws<ArgumentOutOfRangeException>(() => LeafAreaIndex.Of(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LeafAreaIndex.Of(-0.1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => LeafAreaIndex.FromCanopyArea(AreaM2.SquareMeters(10.0), AreaM2.Zero));
+        Assert.Throws<ArgumentOutOfRangeException>(() => BiomassKgPerM2.KgPerM2(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => BiomassKgPerM2.KgPerM2(-0.1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SpecificLeafAreaM2PerKg.M2PerKg(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SpecificLeafAreaM2PerKg.M2PerKg(0.0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => SpecificLeafAreaM2PerKg.M2PerKg(-0.1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ConductanceMps.Mps(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => ConductanceMps.Mps(-0.1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => VaporPressureSlopeKpaPerC.KpaPerC(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => VaporPressureSlopeKpaPerC.KpaPerC(0.0));
+        Assert.Throws<ArgumentOutOfRangeException>(() => VaporPressureSlopeKpaPerC.KpaPerC(-0.1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => StemsPerHectare.PerHectare(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => StemsPerHectare.PerHectare(-0.1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => StemsPerHectare.FromCountInArea(-1, AreaM2.SquareMeters(4096.0)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => DegreeDaysC.DegreeDays(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => DegreeDaysC.DegreeDays(-0.1));
+        Assert.Throws<ArgumentOutOfRangeException>(() => BiomassRateKgPerM2PerDay.KgPerM2PerDay(double.PositiveInfinity));
+        Assert.Throws<ArgumentOutOfRangeException>(() => BiomassRateKgPerM2PerDay.KgPerM2PerDay(-0.1));
+    }
+
+    [Fact]
+    public void WatershedAndEcohydrologyUnitsComposeDimensionally()
+    {
+        // Signed WorldTimeSeconds preserves negative pre-Day-0 epochs and exact elapsed WorldSeconds
+        WorldTimeSeconds geolStart = WorldTimeSeconds.FromYears(-3000.0);
+        WorldTimeSeconds oct1 = WorldTimeSeconds.FromDays(-212.0);
+        WorldTimeSeconds day0 = WorldTimeSeconds.Epoch;
+        Assert.True(geolStart < oct1 && oct1 < day0);
+        Assert.Equal(WorldSeconds.Seconds(212.0 * 86400.0), day0 - oct1);
+        Assert.Equal(day0, oct1 + WorldSeconds.Seconds(212.0 * 86400.0));
+        Assert.Equal(oct1, day0 - WorldSeconds.Seconds(212.0 * 86400.0));
+        Assert.Equal(-212.0, oct1.ToWorldDays().ToDisplayDouble(), 9);
+        Assert.Equal(-212.0 * 86400.0, WorldTimeSeconds.SignedDelta(oct1, day0).ToDisplayDouble(), 6);
+
+        // VolumeM3 & SedimentFluxM3PerSec conservation closure
+        AreaM2 cellArea = AreaM2.SquareMeters(4096.0);
+        Meter waterDepth = Meter.Create(0.25);
+        VolumeM3 cellVol = cellArea * waterDepth;
+        Assert.Equal(VolumeM3.CubicMeters(1024.0), cellVol);
+        Assert.Equal(cellVol, waterDepth * cellArea);
+        Assert.Equal(waterDepth, cellVol / cellArea);
+
+        WorldSeconds dtHour = WorldSeconds.Seconds(3600.0);
+        DischargeM3PerSec q = cellVol / dtHour;
+        Assert.Equal(cellVol, q * dtHour);
+
+        SedimentFluxM3PerSec qs = SedimentFluxM3PerSec.FromVolumeRate(VolumeM3.CubicMeters(18.0), dtHour);
+        Assert.Equal(VolumeM3.CubicMeters(18.0), qs * dtHour);
+
+        // Ecohydrology dimensional closure (AreaM2 / AreaM2 stays Fraction)
+        Fraction areaRatio = AreaM2.SquareMeters(12288.0) / cellArea;
+        Assert.Equal(3.0, areaRatio.ToDisplayDouble(), 9);
+        LeafAreaIndex canopyLai = LeafAreaIndex.FromCanopyArea(AreaM2.SquareMeters(12288.0), cellArea);
+        Assert.Equal(LeafAreaIndex.Of(3.0), canopyLai);
+
+        BiomassKgPerM2 grassBio = BiomassKgPerM2.KgPerM2(0.15);
+        SpecificLeafAreaM2PerKg grassSla = SpecificLeafAreaM2PerKg.FromRatio(AreaM2.SquareMeters(16.0), Kilogram.Create(1.0));
+        Assert.Equal(LeafAreaIndex.Of(2.4), grassBio * grassSla);
+        Assert.Equal(MassKg.From(Kilogram.Create(614.4)), grassBio * cellArea);
+
+        BiomassRateKgPerM2PerDay nppRate = BiomassRateKgPerM2PerDay.KgPerM2PerDay(0.024);
+        Assert.Equal(BiomassKgPerM2.KgPerM2(0.001), nppRate * dtHour);
+
+        // Penman-Monteith conductance & vapor-pressure slope closure
+        ConductanceMps ga = ConductanceMps.FromSpeed(SpeedMps.Mps(Fraction.Of(0.05)));
+        ConductanceMps gc = ConductanceMps.Mps(0.005);
+        Assert.Equal(10.0, (ga / gc).ToDisplayDouble(), 9);
+
+        VaporPressureSlopeKpaPerC delta = VaporPressureSlopeKpaPerC.KpaPerC(0.11);
+        VaporPressureSlopeKpaPerC gamma = VaporPressureSlopeKpaPerC.KpaPerC(0.046);
+        Fraction radWeight = delta / (delta + gamma * (Fraction.One + ga / gc));
+        Assert.InRange(radWeight.ToDisplayDouble(), 0.15, 0.25);
+
+        StemsPerHectare density = StemsPerHectare.FromCountInArea(80, cellArea);
+        Assert.Equal(80.0, (density * cellArea).ToDisplayDouble(), 6);
+
+        DegreeDaysC gdd = DegreeDaysC.FromDailyExcess(TempC.C(12.0), TempC.C(5.0), Fraction.One);
+        Assert.Equal(DegreeDaysC.DegreeDays(7.0), gdd);
+    }
+
+    [Fact]
+    public void SnowAndPrecipitationTypesDeclareNoBareFloatOrDouble()
+    {
+        Type[] snowAndPrecipTypes =
+        {
+            typeof(SnowpackPhysics),
+            typeof(SnowSupportSample),
+            typeof(SnowTrackField),
+            typeof(SnowTrackStamp),
+            typeof(PrecipitationPhysics),
+            typeof(PrecipitationDynamicsSample),
+        };
+
+        var failures = new List<string>();
+        foreach (Type type in snowAndPrecipTypes)
+        {
+            foreach (MemberInfo member in ScannedMembers(type))
+            {
+                foreach (Type declared in DeclaredTypes(member))
+                {
+                    if (ContainsFloatOrDouble(declared))
+                    {
+                        failures.Add($"{type.FullName}.{member.Name} declares " +
+                            $"{declared.Name} — bare float/double is forbidden on snow/precip signatures.");
+                    }
+                }
+            }
+        }
+
+        Assert.True(failures.Count == 0,
+            "Bare floats or doubles in snowpack/precipitation public or internal surface:\n"
+            + string.Join("\n", failures));
+    }
+
+    [Fact]
+    public void ModelPhysicsFilesDoNotCallToDisplayDoubleExceptLegacyAllowlist()
+    {
+        string repoRoot = FindRepoRoot();
+        string modelDir = Path.Combine(repoRoot, "src", "MikeSurvival.Model");
+        Assert.True(Directory.Exists(modelDir), $"Expected model directory at {modelDir}");
+
+        // Shrink-only allowlist of pre-existing legacy files not yet migrated onto pure Units arithmetic.
+        // LocalFluvialErosionField.cs, SnowpackPhysics.cs, SnowTrackField.cs, PrecipitationPhysics.cs,
+        // and all future files must have ZERO .ToDisplayDouble() calls.
+        var legacyAllowlist = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        {
+            "DynamicWaterField.cs",
+            "HydrologyField.cs",
+            "MacroWatershedGrid.cs",
+            "MicroShelterField.cs",
+            "RockiesGeologyField.cs",
+            "RockiesWeatherModel.cs",
+            "RockiesWindField.cs",
+            "TerrainWorld.cs",
+            "WorldChunks.cs",
+        };
+
+        var failures = new List<string>();
+        foreach (string path in Directory.EnumerateFiles(modelDir, "*.cs", SearchOption.AllDirectories))
+        {
+            string relPath = Path.GetRelativePath(modelDir, path);
+            if (legacyAllowlist.Contains(relPath))
+                continue;
+
+            string source = File.ReadAllText(path);
+            if (source.Contains("ToDisplayDouble", StringComparison.Ordinal))
+            {
+                failures.Add($"{relPath} calls ToDisplayDouble inside model physics code.");
+            }
+        }
+
+        Assert.True(failures.Count == 0,
+            "Model files must compose strictly through MikeSurvival.Units without ToDisplayDouble:\n"
+            + string.Join("\n", failures));
+    }
+
+    [Fact]
+    public void LocalFluvialTypesDeclareNoBareFloatOrDouble()
+    {
+        Type[] fluvialTypes =
+        {
+            typeof(LocalFluvialErosionField),
+            typeof(LocalFluvialSample),
+        };
+
+        var failures = new List<string>();
+        foreach (Type type in fluvialTypes)
+        {
+            foreach (MemberInfo member in ScannedMembers(type))
+            {
+                foreach (Type declared in DeclaredTypes(member))
+                {
+                    if (ContainsFloatOrDouble(declared))
+                    {
+                        failures.Add($"{type.FullName}.{member.Name} declares " +
+                            $"{declared.Name} — bare float/double is forbidden on LocalFluvialErosionField signatures.");
+                    }
+                }
+            }
+        }
+
+        Assert.True(failures.Count == 0,
+            "Bare floats or doubles in LocalFluvialErosionField/LocalFluvialSample surface:\n"
+            + string.Join("\n", failures));
     }
 
     /// <summary>Every type the gate governs: the model's own, and the unit
@@ -277,5 +501,26 @@ public class ContractGateTests
         if (type.IsGenericType)
             return type.GetGenericArguments().Any(ContainsDouble);
         return false;
+    }
+
+    private static bool ContainsFloatOrDouble(Type type)
+    {
+        if (type == typeof(double) || type == typeof(float)) return true;
+        if (type.IsArray) return ContainsFloatOrDouble(type.GetElementType()!);
+        if (type.IsGenericType)
+            return type.GetGenericArguments().Any(ContainsFloatOrDouble);
+        return false;
+    }
+
+    private static string FindRepoRoot()
+    {
+        string? dir = AppContext.BaseDirectory;
+        while (!string.IsNullOrEmpty(dir))
+        {
+            if (File.Exists(Path.Combine(dir, "MikeSurvival.slnx")))
+                return dir;
+            dir = Path.GetDirectoryName(dir);
+        }
+        throw new DirectoryNotFoundException($"Could not locate MikeSurvival.slnx above {AppContext.BaseDirectory}");
     }
 }

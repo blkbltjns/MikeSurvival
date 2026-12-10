@@ -307,42 +307,36 @@ public static class VitalsScenarios
             SpeedMps.Create(Meter.Create(speedMps), Second.Create(1.0)),
             GradePct.Pct(gradePct),
             LoadKg.From(Kilogram.Create(packKg)));
-        double km = 0.0;
-        for (int m = 0; m < 60; m++)
-        {
-            WorldHours dt = clock.Advance(Second.Create(60.0), sleeping: false);
-            PerformResult res = body.Perform(act, new SimContext
-            {
-                SurfaceName = surface,
-                FoodFraction = FoodFraction.Fraction(0.0),
-                AmbientHydration = false,
-                Environment = env,
-                Sleeping = false,
-                HourOfDay = clock.HourOfDay,
-            }, dt);
-            if (res.Performed && res.Tick is not null)
-                km += res.Tick.SpeedMps.Mps().ToDisplayDouble() * 60.0 / 1000.0;
-        }
-        return km;
+        return RunHour(body, clock, env, sleeping: false, surface: surface,
+            step: (ctx, dt) => body.Perform(act, ctx, dt));
     }
 
     private static void RunHourRest(Body body, WorldClock clock, EnvironmentState env,
         bool sleeping)
+        => RunHour(body, clock, env, sleeping: sleeping, surface: "grass",
+            step: (ctx, dt) => body.Perform(new Stand(), ctx, dt));
+
+    private static double RunHour(Body body, WorldClock clock, EnvironmentState env,
+        bool sleeping, string surface, Func<SimContext, WorldHours, PerformResult> step)
     {
         double realSecPerWorldMin = sleeping ? 60.0 / WorldClock.FactorSleepDilation : 60.0;
+        double km = 0.0;
         for (int m = 0; m < 60; m++)
         {
             WorldHours dt = clock.Advance(Second.Create(realSecPerWorldMin), sleeping: sleeping);
-            body.Perform(new Stand(), new SimContext
+            PerformResult res = step(new SimContext
             {
-                SurfaceName = "grass",
+                SurfaceName = surface,
                 FoodFraction = FoodFraction.Fraction(0.0),
                 AmbientHydration = false,
                 Environment = env,
                 Sleeping = sleeping,
                 HourOfDay = clock.HourOfDay,
             }, dt);
+            if (res.Performed && res.Tick is not null)
+                km += res.Tick.SpeedMps.Mps().ToDisplayDouble() * 60.0 / 1000.0;
         }
+        return km;
     }
 
     private static void OpenVitalsTable(StringBuilder sb)

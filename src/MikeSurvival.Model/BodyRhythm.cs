@@ -5,11 +5,15 @@ namespace MikeSurvival.Model;
 /// constants surface.</summary>
 internal static class BodyRhythm
 {
-    internal static Fraction Factor(HourOfDay DayHour)
+    internal static Fraction CosineAt(HourOfDay DayHour)
     {
         Fraction PhaseRadians = Fraction.Of(2.0 * System.Math.PI)
-            * (DayHour.HoursLater(WorldHours.Zero) - Energy.CircadianPeakHour).Hours()
+            * (DayHour.Hours() - Energy.CircadianPeakHour.Hours())
             / Fraction.Of(24.0);
-        return Fraction.One + Fraction.Of(Energy.CircadianAmplitudeFrac) * PhaseRadians.Cos();
+        return PhaseRadians.Cos();
     }
+
+    internal static Fraction Factor(HourOfDay DayHour)
+        => Fraction.One + Fraction.Of(Energy.CircadianAmplitudeFrac)
+            * CosineAt(DayHour.HoursLater(WorldHours.Zero));
 }

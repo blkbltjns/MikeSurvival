@@ -21,7 +21,6 @@ internal sealed class NutritionStore
     /// <summary>[V] Liver glycogen store capacity (g): 100 g = 400 kcal (80-110 g
     /// fed adult, depleted in ~24-48 h fasting; Rothman et al. 1991).</summary>
     public static readonly MassG LiverGlycogenMaxMassG = MassG.G(100.0);
-    public static readonly Fraction LiverGlycogenMaxG = LiverGlycogenMaxMassG.Grams();
     /// <summary>[V] Body fat mass energy density (kcal/kg): 9,440 (39.5 MJ/kg;
     /// Hall 2008, Int J Obes 32(3):573-576, PMID 17848938).</summary>
     public static readonly Fraction FatKcalPerKg = Fraction.Of(9440.0);
@@ -103,29 +102,20 @@ internal sealed class NutritionStore
     /// <summary>Sets total stomach calories as a balanced 50/30/20 mixed meal.</summary>
     public void SetFoodOnBoardMixed(EnergyKcal TotalKcal)
     {
-        if (TotalKcal <= EnergyKcal.Zero)
-        {
-            StomachCarbKcal = EnergyKcal.Zero;
-            StomachFatKcal = EnergyKcal.Zero;
-            StomachProteinKcal = EnergyKcal.Zero;
-            return;
-        }
-        StomachCarbKcal = TotalKcal * Fraction.Of(0.50);
-        StomachFatKcal = TotalKcal * Fraction.Of(0.30);
-        StomachProteinKcal = TotalKcal * Fraction.Of(0.20);
-        if (TotalKcal >= EnergyKcal.Kcal(Fraction.Of(100.0)))
-            HoursSinceMeal = WorldHours.Zero;
+        StomachCarbKcal = EnergyKcal.Zero;
+        StomachFatKcal = EnergyKcal.Zero;
+        StomachProteinKcal = EnergyKcal.Zero;
+        AddMixedMeal(TotalKcal);
     }
 
     /// <summary>Adds a balanced mixed meal (50% carb, 30% fat, 20% protein).</summary>
     public void AddMixedMeal(EnergyKcal TotalKcal)
     {
         if (TotalKcal <= EnergyKcal.Zero) return;
-        StomachCarbKcal += TotalKcal * Fraction.Of(0.50);
-        StomachFatKcal += TotalKcal * Fraction.Of(0.30);
-        StomachProteinKcal += TotalKcal * Fraction.Of(0.20);
-        if (FoodOnBoardKcal >= EnergyKcal.Kcal(Fraction.Of(100.0)))
-            HoursSinceMeal = WorldHours.Zero;
+        AddMacros(
+            TotalKcal * Fraction.Of(0.50),
+            TotalKcal * Fraction.Of(0.30),
+            TotalKcal * Fraction.Of(0.20));
     }
 
     /// <summary>Adds a macro-specified meal into the stomach.</summary>
@@ -333,46 +323,20 @@ internal sealed class NutritionStore
                         // Solve exact upward crossing time through 65 g so GNG turns off
                         // strictly above 65 g while dietary carb continues lifting above 65 g
                         // (invariant across 1-min, 1-h, and 10-h ticks).
-                        Fraction LoT = Fraction.Zero, HiT = EmptyH.Hours();
-                        for (int i = 0; i < 24; i++)
-                        {
-                            Fraction MidT = Fraction.Of(0.5) * (LoT + HiT);
-                            MassG Val = IntegrateLiverExact(NextLiver, CarbRateGPerH + GngRateGPerH,
-                                PlasmaFeedRateGPerH, BrainGlucoseKetoticGPerHour, BrainGlucoseFedGPerHour,
-                                KPerH, LiverGlycogenMaxMassG, WorldHours.Hours(MidT),
-                                AddBasalBrainToPlasma, MaxSynthGPerH);
-                            if (Val < GngLiverCapG) LoT = MidT;
-                            else HiT = MidT;
-                        }
-                        WorldHours PostCrossH = WorldHours.Hours((EmptyH.Hours() - HiT).Max(Fraction.Zero));
-                        MassG Above65 = IntegrateLiverExact(GngLiverCapG, CarbRateGPerH,
-                            PlasmaFeedRateGPerH, BrainGlucoseKetoticGPerHour, BrainGlucoseFedGPerHour,
-                            KPerH, LiverGlycogenMaxMassG, PostCrossH,
-                            AddBasalBrainToPlasma, MaxSynthGPerH);
-                        AfterFeed = MassG.Max(GngLiverCapG, Above65);
+                        AfterFeed = SolveCrossing65H(
+                            NextLiver, CarbRateGPerH + GngRateGPerH, CarbRateGPerH,
+                            PlasmaFeedRateGPerH, KPerH, GngLiverCapG, EmptyH,
+                            AddBasalBrainToPlasma, MaxSynthGPerH, upward: true);
                     }
                 }
                 else if (AfterCarb < GngLiverCapG)
                 {
                     // Solve exact downward crossing time through 65 g so GNG turns on
                     // strictly below 65 g (invariant across 1-min, 1-h, and 10-h ticks).
-                    Fraction LoT = Fraction.Zero, HiT = EmptyH.Hours();
-                    for (int i = 0; i < 24; i++)
-                    {
-                        Fraction MidT = Fraction.Of(0.5) * (LoT + HiT);
-                        MassG Val = IntegrateLiverExact(NextLiver, CarbRateGPerH, PlasmaFeedRateGPerH,
-                            BrainGlucoseKetoticGPerHour, BrainGlucoseFedGPerHour, KPerH,
-                            LiverGlycogenMaxMassG, WorldHours.Hours(MidT),
-                            AddBasalBrainToPlasma, MaxSynthGPerH);
-                        if (Val > GngLiverCapG) LoT = MidT;
-                        else HiT = MidT;
-                    }
-                    WorldHours PostCrossH = WorldHours.Hours((EmptyH.Hours() - HiT).Max(Fraction.Zero));
-                    MassG WithGng = IntegrateLiverExact(GngLiverCapG, CarbRateGPerH + GngRateGPerH,
-                        PlasmaFeedRateGPerH, BrainGlucoseKetoticGPerHour, BrainGlucoseFedGPerHour,
-                        KPerH, LiverGlycogenMaxMassG, PostCrossH,
-                        AddBasalBrainToPlasma, MaxSynthGPerH);
-                    AfterFeed = MassG.Min(WithGng, GngLiverCapG);
+                    AfterFeed = SolveCrossing65H(
+                        NextLiver, CarbRateGPerH, CarbRateGPerH + GngRateGPerH,
+                        PlasmaFeedRateGPerH, KPerH, GngLiverCapG, EmptyH,
+                        AddBasalBrainToPlasma, MaxSynthGPerH, upward: false);
                 }
             }
             NextLiver = ActivelyExercising ? MassG.Min(NextLiver, AfterFeed) : AfterFeed;
@@ -488,6 +452,28 @@ internal sealed class NutritionStore
         }
     }
 
+    private static MassG SolveCrossing65H(
+        MassG startL, Fraction preCrossRate, Fraction postCrossRate, Fraction plasmaFeedRate,
+        Fraction k, MassG capG, WorldHours emptyH, bool addBasalBrain, Fraction maxSynthRate,
+        bool upward)
+    {
+        Fraction loT = Fraction.Zero, hiT = emptyH.Hours();
+        for (int i = 0; i < 24; i++)
+        {
+            Fraction midT = Fraction.Of(0.5) * (loT + hiT);
+            MassG val = IntegrateLiverExact(startL, preCrossRate, plasmaFeedRate,
+                BrainGlucoseKetoticGPerHour, BrainGlucoseFedGPerHour, k,
+                LiverGlycogenMaxMassG, WorldHours.Hours(midT), addBasalBrain, maxSynthRate);
+            if (upward ? val < capG : val > capG) loT = midT;
+            else hiT = midT;
+        }
+        WorldHours postCrossH = WorldHours.Hours((emptyH.Hours() - hiT).Max(Fraction.Zero));
+        MassG post = IntegrateLiverExact(capG, postCrossRate, plasmaFeedRate,
+            BrainGlucoseKetoticGPerHour, BrainGlucoseFedGPerHour, k,
+            LiverGlycogenMaxMassG, postCrossH, addBasalBrain, maxSynthRate);
+        return upward ? MassG.Max(capG, post) : MassG.Min(post, capG);
+    }
+
     /// <summary>Exact analytical piecewise solution to dL/dt = min(maxSynthRate, netInput - drain(L)),
     /// where drain(L) is either max(brainKetotic + k*L, plasmaRate) during gross exercise or
     /// (brainKetotic + k*L) + plasmaRate during net resting shivering, invariant across tick sizes.</summary>
@@ -499,6 +485,15 @@ internal sealed class NutritionStore
         Fraction maxG = maxL.Grams();
         Fraction l = startL.Grams().LimitTo(Fraction.Zero, maxG);
         if (duration <= WorldHours.Zero) return MassG.FromArithmetic(l);
+
+        MassG ExpStep(Fraction startG, Fraction eqG, Fraction dtH)
+        {
+            Fraction exp = (-(k * dtH)).Exp();
+            return MassG.FromArithmetic((startG * exp + eqG * (Fraction.One - exp)).LimitTo(Fraction.Zero, maxG));
+        }
+
+        MassG LinStep(Fraction startG, Fraction slope, Fraction dtH)
+            => MassG.FromArithmetic((startG + slope * dtH).LimitTo(Fraction.Zero, maxG));
 
         Fraction rem = duration.Hours();
         // If starting in the synthesis-rate-capped regime (netInput - drain(l) > maxSynthRate),
@@ -518,7 +513,7 @@ internal sealed class NutritionStore
             Fraction targetCap = lCap.LimitTo(l, maxG);
             Fraction tCap = (targetCap - l) / maxSynthRate;
             if (rem <= tCap)
-                return MassG.FromArithmetic((l + maxSynthRate * rem).LimitTo(Fraction.Zero, maxG));
+                return LinStep(l, maxSynthRate, rem);
             l = targetCap;
             rem -= tCap;
             if (l >= maxG || rem <= Fraction.Zero)
@@ -526,25 +521,16 @@ internal sealed class NutritionStore
         }
 
         if (addBasalBrain)
-        {
-            Fraction a = netInput - plasmaRate - brainKetotic;
-            Fraction exp = (-(k * rem)).Exp();
-            return MassG.FromArithmetic((l * exp + (a / k) * (Fraction.One - exp)).LimitTo(Fraction.Zero, maxG));
-        }
+            return ExpStep(l, (netInput - plasmaRate - brainKetotic) / k, rem);
 
         if (plasmaRate >= brainFed)
-            return MassG.FromArithmetic((l + maxSynthRate.Min(netInput - plasmaRate) * rem).LimitTo(Fraction.Zero, maxG));
+            return LinStep(l, maxSynthRate.Min(netInput - plasmaRate), rem);
 
         if (plasmaRate <= brainKetotic)
-        {
-            Fraction a = netInput - brainKetotic;
-            Fraction exp = (-(k * rem)).Exp();
-            return MassG.FromArithmetic((l * exp + (a / k) * (Fraction.One - exp)).LimitTo(Fraction.Zero, maxG));
-        }
+            return ExpStep(l, (netInput - brainKetotic) / k, rem);
 
         Fraction lSwitch = ((plasmaRate - brainKetotic) / k).LimitTo(Fraction.Zero, maxG);
-        Fraction aExp = netInput - brainKetotic;
-        Fraction lEq = aExp / k;
+        Fraction lEq = (netInput - brainKetotic) / k;
 
         if (l > lSwitch)
         {
@@ -553,16 +539,10 @@ internal sealed class NutritionStore
             {
                 Fraction tCross = -((lSwitch - lEq) / (l - lEq)).Log() / k;
                 if (rem <= tCross)
-                {
-                    Fraction exp = (-(k * rem)).Exp();
-                    return MassG.FromArithmetic((l * exp + lEq * (Fraction.One - exp)).LimitTo(Fraction.Zero, maxG));
-                }
-                l = lSwitch;
-                rem -= tCross;
-                return MassG.FromArithmetic((l + (netInput - plasmaRate) * rem).LimitTo(Fraction.Zero, maxG));
+                    return ExpStep(l, lEq, rem);
+                return LinStep(lSwitch, netInput - plasmaRate, rem - tCross);
             }
-            Fraction expAll = (-(k * rem)).Exp();
-            return MassG.FromArithmetic((l * expAll + lEq * (Fraction.One - expAll)).LimitTo(Fraction.Zero, maxG));
+            return ExpStep(l, lEq, rem);
         }
 
         // Linear regime at or below lSwitch; check if netInput > plasmaRate lifts it above lSwitch.
@@ -571,13 +551,10 @@ internal sealed class NutritionStore
         {
             Fraction tCross = (lSwitch - l) / linSlope;
             if (rem <= tCross)
-                return MassG.FromArithmetic((l + linSlope * rem).LimitTo(Fraction.Zero, maxG));
-            l = lSwitch;
-            rem -= tCross;
-            Fraction exp = (-(k * rem)).Exp();
-            return MassG.FromArithmetic((l * exp + lEq * (Fraction.One - exp)).LimitTo(Fraction.Zero, maxG));
+                return LinStep(l, linSlope, rem);
+            return ExpStep(lSwitch, lEq, rem - tCross);
         }
-        return MassG.FromArithmetic((l + linSlope * rem).LimitTo(Fraction.Zero, maxG));
+        return LinStep(l, linSlope, rem);
     }
 
     /// <summary>Convenience combined step for callers that do not pre-absorb stomach macros.</summary>

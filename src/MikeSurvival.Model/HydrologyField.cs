@@ -178,14 +178,14 @@ public readonly struct NearestStreamSample
 }
 
 /// <summary>
-/// Geology-first lazy macro-tile hydrology solver over an unbounded <see cref="TerrainField"/>.
+/// Geology-first lazy macro-tile hydrology solver over an unbounded terrain heightfield.
 /// Solves 3,072 m × 3,072 m core tiles on a 24 m world-aligned lattice with a 768 m (32-cell) overlap
-/// apron on every side. Closed basins are solved locally from strict topographic minima within a
-/// bounded radius strictly smaller than half the apron width so lakes, tarns, and spill outlets are
-/// bit-for-bit identical across macro-tile boundaries; every rim is iteratively verified at 4–6 m
-/// spacing so no perched water sheet can overhang lower dry ground. Non-lake pits breach deterministically
-/// downhill without cycles, accumulating watershed snowmelt into continuous terrain-hugging spline
-/// reaches with coupled parabolic open-channel hydraulics and recessed bed carving.
+/// apron on every side using an exact depression hierarchy and steady-state Fill–Spill–Merge water balance
+/// (Barnes, Callaghan &amp; Wickert 2020, 2021; Winter 1999; Rosenberry et al. 2015; Farnsworth et al. 1982).
+/// Every depression fills strictly to its verified continuous spill saddle (or seepage-evaporation
+/// equilibrium) and spills cleanly downhill without artificial radius, depth, or climb caps. Active
+/// stream reaches initiate by slope-area threshold (Montgomery &amp; Dietrich 1988, 1992) and solve
+/// closed-form mountain open-channel hydraulics (Hey &amp; Thorne 1986; Rickenmann &amp; Recking 2011; Chow 1959).
 /// </summary>
 public sealed class HydrologyField
 {
@@ -196,32 +196,40 @@ public sealed class HydrologyField
     private const int BucketSizeInt = 64;
     private const int BucketCount = CoreCells * CellSizeInt / BucketSizeInt; // 48 × 48
 
-    // Bounded local basin & breach radii strictly inside ApronCells (11 + 13 + 2 = 26 < 32),
-    // guaranteeing identical basin classification and outlets across all macro-tile borders.
-    private const int MaxBasinRadiusCells = 11;              // 264 m radius (up to 528 m diameter)
-    private const int MaxSearchRadiusCells = 13;             // 312 m ascending spill/breach search
-    private const int SeedBorderMarginCells = 17;            // Covers core + 4-cell halo with full 13-cell search room
-    private const int MinQualifyingLakeCells = 2;
-
-    // Shared typed Fraction constants (zero runtime validation overhead, zero bare doubles in model math).
+    // Shared typed Fraction constants (zero bare doubles in model math).
     private static readonly Fraction FCellSize = Fraction.Of(24.0);
-    private static readonly Fraction FTileSpan = Fraction.Of(CoreCells * 24.0);       // 3,072 m
-    private static readonly Fraction FHalfTileSpan = Fraction.Of(CoreCells * 12.0);   // 1,536 m
-    private static readonly Fraction FApronSpan = Fraction.Of(ApronCells * 24.0);     // 768 m
+    private static readonly Fraction FCellAreaM2 = Fraction.Of(CellSizeInt * CellSizeInt); // 576 m^2
+    private static readonly Fraction FTileSpan = Fraction.Of(CoreCells * 24.0);            // 3,072 m
+    private static readonly Fraction FHalfTileSpan = Fraction.Of(CoreCells * 12.0);        // 1,536 m
     private static readonly Fraction FBucketSize = Fraction.Of(64.0);
 
-    // Colorado spring-snowmelt specific runoff yield: 521 L/s per km^2 baseline (0.00030 m^3/s per 576 m^2 cell),
-    // scaling up to 2.45x (~1,276 L/s per km^2) in high alpine snow basins above 85–215 m.
-    private static readonly Fraction FBaseCellRunoff = Fraction.Of(0.00030);
+    // Published Colorado Front Range snowmelt runoff yield (Caine 1996; Green Lakes Valley LTER):
+    // 450 L/s/km^2 (~38.9 mm/day) lower subalpine peak snowmelt scaling to 1,040 L/s/km^2 (90 mm/day)
+    // in high-alpine snowmelt catchments above 85–215 m.
+    private static readonly Fraction FBaseCellRunoff = Fraction.Of(450.0 * 1e-9 * CellSizeInt * CellSizeInt);
+    private static readonly Fraction FAlpineRunoffGain = Fraction.Of((1040.0 - 450.0) / 450.0);
+
+    // Published steady-state open-water lake loss (Rosenberry et al. 2015 median lakebed infiltration
+    // 0.006 m/day + Farnsworth et al. 1982 NOAA NWS 33 Rocky Mountain lake evaporation 0.005 m/day = 0.011 m/day).
+    private static readonly Fraction FLakeLossM3PerSecPerCell = Fraction.Of((0.011 / 86400.0) * CellSizeInt * CellSizeInt);
+
+    // Montgomery & Dietrich (1988, Nature 336, 232-234) channel-head initiation threshold A * S^2 >= 1,000 m^2,
+    // plus saturation-zone valley perennial flow threshold (0.022 m^3/s) and stream-order display thresholds.
+    private static readonly Fraction FChannelInitAS2 = Fraction.Of(1000.0);
     private static readonly Fraction FMinRillQ = Fraction.Of(0.022);
     private static readonly Fraction FMinCreekQ = Fraction.Of(0.10);
     private static readonly Fraction FMinRiverQ = Fraction.Of(0.65);
 
-    private static readonly Fraction FMinQualifyingLakeDepth = Fraction.Of(0.58);
-    private static readonly Fraction FMinSingleCellKettleDepth = Fraction.Of(1.20);
-    private static readonly Fraction FMaxClosedLakeDepth = Fraction.Of(12.0);
-    private static readonly Fraction FMaxTerminalValleyLakeDepth = Fraction.Of(4.2);
-    private static readonly Fraction FRimSafetyMargin = Fraction.Of(0.18);
+    private static readonly Fraction FRimContainmentMargin = Fraction.Of(0.18);
+    // Minimum resolvable incised alluvial bed half-width (1.30 m full channel trough) so 1 m terrain
+    // meshes resolve a continuous smooth channel without sub-Nyquist jagged ridges [D].
+    internal static readonly Fraction MinResolvableBedHalfWidthFraction = Fraction.Of(0.65);
+    // Alluvial bank containment slope tan(26 deg) ~= 0.4877 (<= tan(28 deg) = 0.5317) [D].
+    private static readonly Fraction FBankContainmentSlope = Fraction.Of(0.4877);
+    // Peak snowmelt depth expansion factor: 2.50^0.40 - 1 ~= 0.443 (RockiesWeatherModel.SampleRunoffMultiplierFrac max 2.50).
+    private static readonly Fraction FPeakRunoffDepthExcessFrac = Fraction.Of(0.443);
+    private static readonly Fraction FConvexBrowSubdivideMeters = Fraction.Of(0.18);
+    private static readonly Fraction FCliffBrowDropThreshold = Fraction.Of(0.95);
     private static readonly Fraction FSeamBlendHalfWidth = Fraction.Of(12.0);
     private static readonly Fraction FCollectTileSearchPad = Fraction.Of(16.0);
     private static readonly Fraction FMaxSubSegmentLength = Fraction.Of(8.0);
@@ -231,17 +239,21 @@ public sealed class HydrologyField
     private static readonly Fraction F0_005 = Fraction.Of(0.005);
     private static readonly Fraction F0_01 = Fraction.Of(0.01);
     private static readonly Fraction F0_010 = Fraction.Of(0.010);
+    private static readonly Fraction F0_015 = Fraction.Of(0.015);
     private static readonly Fraction F0_02 = Fraction.Of(0.02);
+    private static readonly Fraction F0_03 = Fraction.Of(0.03);
     private static readonly Fraction F0_04 = Fraction.Of(0.04);
     private static readonly Fraction F0_05 = Fraction.Of(0.05);
     private static readonly Fraction F0_06 = Fraction.Of(0.06);
     private static readonly Fraction F0_10 = Fraction.Of(0.10);
+    private static readonly Fraction F0_12 = Fraction.Of(0.12);
     private static readonly Fraction F0_14 = Fraction.Of(0.14);
     private static readonly Fraction F0_15 = Fraction.Of(0.15);
     private static readonly Fraction F0_16 = Fraction.Of(0.16);
     private static readonly Fraction F0_18 = Fraction.Of(0.18);
     private static readonly Fraction F0_22 = Fraction.Of(0.22);
     private static readonly Fraction F0_25 = Fraction.Of(0.25);
+    private static readonly Fraction F0_30 = Fraction.Of(0.30);
     private static readonly Fraction F0_35 = Fraction.Of(0.35);
     private static readonly Fraction F0_36 = Fraction.Of(0.36);
     private static readonly Fraction F0_38 = Fraction.Of(0.38);
@@ -252,15 +264,18 @@ public sealed class HydrologyField
     private static readonly Fraction F0_48 = Fraction.Of(0.48);
     private static readonly Fraction F0_5 = Fraction.Of(0.5);
     private static readonly Fraction F0_55 = Fraction.Of(0.55);
+    private static readonly Fraction F0_60 = Fraction.Of(0.60);
     private static readonly Fraction F0_65 = Fraction.Of(0.65);
+    private static readonly Fraction F0_70 = Fraction.Of(0.70);
     private static readonly Fraction F0_75 = Fraction.Of(0.75);
     private static readonly Fraction F0_85 = Fraction.Of(0.85);
     private static readonly Fraction F0_90 = Fraction.Of(0.90);
+    private static readonly Fraction F0_95 = Fraction.Of(0.95);
     private static readonly Fraction F1_05 = Fraction.Of(1.05);
     private static readonly Fraction F1_15 = Fraction.Of(1.15);
+    private static readonly Fraction F1_2 = Fraction.Of(1.2);
     private static readonly Fraction F1_45 = Fraction.Of(1.45);
     private static readonly Fraction F1_5 = Fraction.Of(1.5);
-    private static readonly Fraction F1_65 = Fraction.Of(1.65);
     private static readonly Fraction F1_85 = Fraction.Of(1.85);
     private static readonly Fraction F2 = Fraction.Of(2.0);
     private static readonly Fraction F2_25 = Fraction.Of(2.25);
@@ -268,53 +283,47 @@ public sealed class HydrologyField
     private static readonly Fraction F2_4 = Fraction.Of(2.4);
     private static readonly Fraction F3 = Fraction.Of(3.0);
     private static readonly Fraction F3_5 = Fraction.Of(3.5);
+    private static readonly Fraction F4 = Fraction.Of(4.0);
     private static readonly Fraction F4_5 = Fraction.Of(4.5);
-    private static readonly Fraction F5_5 = Fraction.Of(5.5);
-    private static readonly Fraction F6_2 = Fraction.Of(6.2);
+    private static readonly Fraction F4_84 = Fraction.Of(4.84);
+    private static readonly Fraction F5 = Fraction.Of(5.0);
+    private static readonly Fraction F6 = Fraction.Of(6.0);
     private static readonly Fraction F7_4 = Fraction.Of(7.4);
     private static readonly Fraction F8 = Fraction.Of(8.0);
     private static readonly Fraction F9 = Fraction.Of(9.0);
     private static readonly Fraction F16 = Fraction.Of(16.0);
-    private static readonly Fraction F20 = Fraction.Of(20.0);
     private static readonly Fraction F24 = Fraction.Of(24.0);
     private static readonly Fraction F45 = Fraction.Of(45.0);
     private static readonly Fraction F85 = Fraction.Of(85.0);
     private static readonly Fraction F215 = Fraction.Of(215.0);
-    private static readonly Fraction FOneSixth = Fraction.Of(1.0 / 6.0);
-    private static readonly Fraction FFiveSixths = Fraction.Of(5.0 / 6.0);
     private static readonly Fraction F1e_4 = Fraction.Of(1e-4);
     private static readonly Fraction F1e_6 = Fraction.Of(1e-6);
     private static readonly Fraction F1e_9 = Fraction.Of(1e-9);
     private static readonly Fraction F1e6 = Fraction.Of(1_000_000.0);
     private static readonly Fraction FMaxElev = Fraction.Of(1e9);
     private static readonly Fraction FNegInf = Fraction.Of(-1e12);
-    private const double HashScaleDouble = 1.0 / (1UL << 53);
-
-    private static readonly Fraction FHydWidthCoeff = Fraction.Of(2.75);
-    private static readonly Fraction FHydDepthCoeff = Fraction.Of(0.24);
-    private static readonly Fraction FHydSEffLo = Fraction.Of(0.002);
-    private static readonly Fraction FHydSEffHi = Fraction.Of(0.048);
-    private static readonly Fraction FHydCascadeCoeff = Fraction.Of(0.19);
-    private static readonly Fraction FHydRhMin = Fraction.Of(0.006);
-    private static readonly Fraction FHydNMin = Fraction.Of(0.032);
-    private static readonly Fraction FHydNJarrettMax = Fraction.Of(0.088);
-    private static readonly Fraction FHydNJarrettCoeff = Fraction.Of(0.32);
-    private static readonly Fraction FHydRhExp = Fraction.Of(-0.16);
-    private static readonly Fraction FHydTwoThirds = Fraction.Of(2.0 / 3.0);
-    private static readonly Fraction FHydFour = Fraction.Of(4.0);
-    private static readonly ChannelSlope HydMinSlope = ChannelSlope.Ratio(0.0005);
-    private static readonly ChannelSlope HydMaxSlope = ChannelSlope.Ratio(0.65);
-    private static readonly DischargeM3PerSec HydMinQ = DischargeM3PerSec.M3PerSec(0.005);
-    private static readonly Fraction F0_30 = Fraction.Of(0.30);
-    private static readonly Fraction F0_60 = Fraction.Of(0.60);
-    private static readonly Fraction F1_10 = Fraction.Of(1.10);
-    private static readonly Fraction F1_35 = Fraction.Of(1.35);
-    private static readonly Fraction F4_84 = Fraction.Of(4.84);
-    private static readonly Fraction F6 = Fraction.Of(6.0);
     private static readonly Fraction FNeg0_25 = Fraction.Of(-0.25);
 
-    // 8-connected neighbor distances in integer-scaled weights (10000 for cardinal, 14142 for diagonal)
-    // for fast exact D8 steepest-descent comparison on micrometer elevations.
+    // Published open-channel hydraulics constants:
+    // - Hey & Thorne (1986) Type III gravel-bed width (5–50% riparian trees/shrubs): W = 2.73 * Q^0.50
+    // - Rickenmann & Recking (2011, WRR 47 W07538, 2,890 field reaches):
+    //   U** = 1.443 * (q**)^0.6 * (1 + (q** / 43.78)^0.8214)^(-0.2435)
+    // - Colorado Front Range cobble-boulder D84 = 0.14 m (Jarrett 1984 Table 1: 0.09–0.40 m)
+    private static readonly Fraction FGravity = Fraction.Of(9.80665);
+    private static readonly Fraction FHeyThorneWidthCoeff = Fraction.Of(2.73);
+    private static readonly Fraction FRrD84Meters = Fraction.Of(0.14);
+    private static readonly Fraction FRrD84Cubed = Fraction.Of(0.14 * 0.14 * 0.14);
+    private static readonly Fraction FRrCoeff = Fraction.Of(1.443);
+    private static readonly Fraction FRrExpLow = Fraction.Of(0.6);
+    private static readonly Fraction FRrTransQ = Fraction.Of(43.78);
+    private static readonly Fraction FRrTransPow = Fraction.Of(0.8214);
+    private static readonly Fraction FRrTransExp = Fraction.Of(-0.2435);
+    private static readonly Fraction FHydTwoThirds = Fraction.Of(2.0 / 3.0);
+    private static readonly DischargeM3PerSec HydMinPosQ = DischargeM3PerSec.M3PerSec(1e-6);
+    private static readonly ChannelSlope HydMinPosSlope = ChannelSlope.Ratio(1e-5);
+
+    // 8-connected neighbor distances in integer-scaled weights (10000000 cardinal, 14142136 diagonal)
+    // for exact D8 steepest-descent comparison on micrometer elevations.
     private static readonly long[] Dist8Scale =
     {
         14142136L, 10000000L, 14142136L,
@@ -323,8 +332,16 @@ public sealed class HydrologyField
         10000000L,
     };
 
-    private static readonly Fraction[] TroughOffsets = { Fraction.Zero, Fraction.Of(-2.2), Fraction.Of(2.2) };
-    private static readonly Fraction[] WideTroughOffsets = { Fraction.Of(-4.2), Fraction.Of(4.2) };
+    private static readonly Fraction[] ValleyPolyOffsets =
+    {
+        Fraction.Zero,
+        Fraction.Of(-2.5), Fraction.Of(2.5),
+        Fraction.Of(-5.5), Fraction.Of(5.5),
+        Fraction.Of(-9.0), Fraction.Of(9.0),
+        Fraction.Of(-12.5), Fraction.Of(12.5),
+        Fraction.Of(-16.5), Fraction.Of(16.5),
+        Fraction.Of(-20.5), Fraction.Of(20.5),
+    };
 
     // 8-connected neighbor offsets in clockwise order around a cell (consecutive pairs share an outer quad edge).
     private static readonly int[] Dx8 = { -1, 0, 1, 1, 1, 0, -1, -1 };
@@ -341,7 +358,8 @@ public sealed class HydrologyField
     private static readonly DischargeM3PerSec LakeMinDischarge = DischargeM3PerSec.M3PerSec(F0_02);
     private static readonly Meter LakeNominalWidth = Meter.Meters(F24);
 
-    private readonly TerrainField _terrain;
+    private readonly TerrainField? _terrain;
+    private readonly Func<Meter, Meter, Meter>? _customRawElevation;
     private readonly int _seed;
     private readonly ConcurrentDictionary<(int Tx, int Tz), Lazy<HydrologyTile>> _tiles
         = new ConcurrentDictionary<(int Tx, int Tz), Lazy<HydrologyTile>>();
@@ -352,8 +370,22 @@ public sealed class HydrologyField
         _seed = terrain.Seed;
     }
 
+    /// <summary>Creates a standalone hydrology solver over any arbitrary continuous elevation field.</summary>
+    internal HydrologyField(Func<Meter, Meter, Meter> rawElevationSampler, int seed = 20260412)
+    {
+        _customRawElevation = rawElevationSampler ?? throw new ArgumentNullException(nameof(rawElevationSampler));
+        _seed = seed;
+    }
+
     private Fraction SampleRawElevation(Fraction x, Fraction z)
-        => _terrain.SampleRawHeightFraction(x, z);
+        => _terrain != null
+            ? _terrain.SampleRawHeightFraction(x, z)
+            : _customRawElevation!(Meter.Meters(x), Meter.Meters(z)).Meters();
+
+    private Fraction SampleRawAtGridMeters(int xMeters, int zMeters)
+        => _terrain != null
+            ? _terrain.SampleRawHeightAtGridMeters(xMeters, zMeters)
+            : _customRawElevation!(Meter.Create(xMeters), Meter.Create(zMeters)).Meters();
 
     /// <summary>Number of solved 3 km × 3 km macro-tiles currently cached.</summary>
     public int CachedTileCount => _tiles.Count;
@@ -361,6 +393,9 @@ public sealed class HydrologyField
     /// <summary>Evaluates complete hydrology (lakes, tarns, rills, creeks, rivers, bed carve, and shoreline wetness) at (X, Z).</summary>
     public WaterSample SampleAt(Meter XMeters, Meter ZMeters)
     {
+        if (_terrain != null)
+            return _terrain.SampleStaticWater(XMeters, ZMeters);
+
         Fraction x = XMeters.Meters();
         Fraction z = ZMeters.Meters();
         Fraction rawElev = SampleRawElevation(x, z);
@@ -368,15 +403,258 @@ public sealed class HydrologyField
     }
 
     internal WaterSample SampleAtRaw(Meter XMeters, Meter ZMeters, Meter RawElevationMeters)
-        => SampleInternal(XMeters.Meters(), ZMeters.Meters(), RawElevationMeters.Meters());
+    {
+        if (_terrain != null)
+            return _terrain.SampleStaticWater(XMeters, ZMeters);
+
+        return SampleInternal(XMeters.Meters(), ZMeters.Meters(), RawElevationMeters.Meters());
+    }
+
+    internal DischargeM3PerSec SampleMacroTileDischargeAt(
+        Meter xMeters,
+        Meter zMeters,
+        int inwardDirX,
+        int inwardDirZ)
+    {
+        double xd = xMeters.Meters().ToDisplayDouble();
+        double zd = zMeters.Meters().ToDisplayDouble();
+        Fraction x = Fraction.Of(xd);
+        Fraction z = Fraction.Of(zd);
+        int tx = WorldToTileCoord(x);
+        int tz = WorldToTileCoord(z);
+        HydrologyTile tile = GetOrBuildTile(tx, tz);
+        double coreMinX = tile.OriginX.ToDisplayDouble() + ApronCells * CellSizeInt;
+        double coreMinZ = tile.OriginZ.ToDisplayDouble() + ApronCells * CellSizeInt;
+        int bx = Math.Clamp((int)Math.Floor((xd - coreMinX) / BucketSizeInt), 0, BucketCount - 1);
+        int bz = Math.Clamp((int)Math.Floor((zd - coreMinZ) / BucketSizeInt), 0, BucketCount - 1);
+
+        double maxQ = 0.0;
+        for (int dbz = -1; dbz <= 1; dbz++)
+        {
+            int nbz = bz + dbz;
+            if ((uint)nbz >= BucketCount) continue;
+            for (int dbx = -1; dbx <= 1; dbx++)
+            {
+                int nbx = bx + dbx;
+                if ((uint)nbx >= BucketCount) continue;
+                StreamSegment[]? segs = tile.Buckets[nbz * BucketCount + nbx];
+                if (segs == null) continue;
+                for (int i = 0; i < segs.Length; i++)
+                {
+                    ref readonly StreamSegment seg = ref segs[i];
+                    double ax = seg.Ax.ToDisplayDouble();
+                    double az = seg.Az.ToDisplayDouble();
+                    double abx = seg.Bx.ToDisplayDouble() - ax;
+                    double abz = seg.Bz.ToDisplayDouble() - az;
+                    if (inwardDirX * abx + inwardDirZ * abz <= 0.0)
+                        continue;
+
+                    double abLenSq = abx * abx + abz * abz;
+                    double t = abLenSq > 1e-6
+                        ? Math.Clamp(((xd - ax) * abx + (zd - az) * abz) / abLenSq, 0.0, 1.0)
+                        : 0.0;
+                    double cx = ax + t * abx;
+                    double cz = az + t * abz;
+                    if (Math.Abs(cx - xd) <= 8.5 && Math.Abs(cz - zd) <= 8.5)
+                    {
+                        double aq = seg.AQ.ToDisplayDouble();
+                        double bq = seg.BQ.ToDisplayDouble();
+                        double q = aq + t * (bq - aq);
+                        if (q > maxQ) maxQ = q;
+                    }
+                }
+            }
+        }
+        return DischargeM3PerSec.M3PerSec(maxQ);
+    }
 
     internal Meter SampleBedCarveMeters(Meter XMeters, Meter ZMeters, Meter RawElevationMeters)
-        => Meter.Meters(SampleCarveOnly(XMeters.Meters(), ZMeters.Meters(), RawElevationMeters.Meters()));
+    {
+        if (_terrain != null)
+            return _terrain.LocalFluvialErosion.SampleAt(XMeters, ZMeters).BedCarveMeters;
+
+        return Meter.Meters(SampleCarveOnly(XMeters.Meters(), ZMeters.Meters(), RawElevationMeters.Meters()));
+    }
+
+    internal bool TryIsPointInStandingLake(Meter xMeters, Meter zMeters, Meter groundElevMeters, bool checkErodedRim = true)
+    {
+        Meter macroDelta = _terrain != null ? _terrain.SampleMacroCarveOffsetMeters(xMeters, zMeters) : Meter.Zero;
+        return TrySampleStandingLakeAt(
+            xMeters, zMeters, groundElevMeters, macroDelta, Meter.Zero,
+            out _, out _, checkErodedRim);
+    }
+
+    internal bool TrySampleStandingLakeAt(
+        Meter xMeters,
+        Meter zMeters,
+        Meter groundElevMeters,
+        Meter macroDeltaMeters,
+        Meter bedCarveMeters,
+        out WaterSample lakeSample,
+        out Fraction lakeShoreWetnessFrac,
+        bool checkErodedRim = true)
+    {
+        Fraction x = xMeters.Meters();
+        Fraction z = zMeters.Meters();
+        int tx = WorldToTileCoord(x);
+        int tz = WorldToTileCoord(z);
+        HydrologyTile tile = GetOrBuildTile(tx, tz);
+
+        if (!TryGetLakeSurfaceInQuad(tile, x, z, out Fraction lakeSurfaceY, out bool lakeIsTarn))
+        {
+            lakeSample = default;
+            lakeShoreWetnessFrac = Fraction.Zero;
+            return false;
+        }
+
+        Fraction rawElev = SampleRawElevation(x, z);
+        Fraction rawDepth = lakeSurfaceY - rawElev;
+        Fraction shiftedSurface = (lakeSurfaceY + macroDeltaMeters.Meters()).LimitTo(F0_5, FMaxElev);
+
+        // If 2 m fluvial erosion lowered any confining rim within ±6 m below lakeSurfaceY,
+        // fast-path skip when all ±2 m / ±4 m neighbors are submerged raw lakes, otherwise relax
+        // iteratively across a zero-alloc 7×7 (2 m) patch so breached tarns drain cleanly.
+        if (checkErodedRim && rawDepth > Fraction.Zero && _terrain != null)
+        {
+            double xd = x.ToDisplayDouble();
+            double zd = z.ToDisplayDouble();
+            double macroD = macroDeltaMeters.Meters().ToDisplayDouble();
+            double surfD = shiftedSurface.ToDisplayDouble();
+            bool nearDryEdge = false;
+
+            for (int idx = 0; idx < 16; idx++)
+            {
+                double ox = idx switch
+                {
+                    0 => 2.0, 1 => -2.0, 4 => 4.0, 5 => -4.0, 8 => 2.0, 9 => -2.0, 10 => 2.0, 11 => -2.0,
+                    12 => 6.0, 13 => -6.0, _ => 0.0
+                };
+                double oz = idx switch
+                {
+                    2 => 2.0, 3 => -2.0, 6 => 4.0, 7 => -4.0, 8 => 2.0, 9 => 2.0, 10 => -2.0, 11 => -2.0,
+                    14 => 6.0, 15 => -6.0, _ => 0.0
+                };
+                double sxD = xd + ox;
+                double szD = zd + oz;
+                Fraction sxF = Fraction.Of(sxD);
+                Fraction szF = Fraction.Of(szD);
+                HydrologyTile pt = GetOrBuildTile(WorldToTileCoord(sxF), WorldToTileCoord(szF));
+                if (!TryGetLakeSurfaceInQuad(pt, sxF, szF, out Fraction lyF, out _)
+                    || lyF <= SampleRawElevation(sxF, szF)
+                    || lyF.ToDisplayDouble() + macroD < surfD - 0.15)
+                {
+                    nearDryEdge = true;
+                    break;
+                }
+            }
+
+            if (nearDryEdge)
+            {
+                const int pSpan = 9;
+                const int pHalf = 4;
+                Span<double> pGround = stackalloc double[pSpan * pSpan];
+                Span<double> pSurf = stackalloc double[pSpan * pSpan];
+                Span<bool> pLake = stackalloc bool[pSpan * pSpan];
+
+                for (int dz = -pHalf; dz <= pHalf; dz++)
+                {
+                    double szD = zd + dz * 2.0;
+                    Fraction szF = Fraction.Of(szD);
+                    int row = (dz + pHalf) * pSpan;
+                    for (int dx = -pHalf; dx <= pHalf; dx++)
+                    {
+                        int ci = row + (dx + pHalf);
+                        double sxD = xd + dx * 2.0;
+                        Fraction sxF = Fraction.Of(sxD);
+                        double g = (dx == 0 && dz == 0)
+                            ? groundElevMeters.Meters().ToDisplayDouble()
+                            : _terrain.LocalFluvialErosion.SampleBedElevationForLakeRim(Meter.Create(sxD), Meter.Create(szD)).Meters().ToDisplayDouble();
+                        pGround[ci] = g;
+
+                        HydrologyTile pt = GetOrBuildTile(WorldToTileCoord(sxF), WorldToTileCoord(szF));
+                        if (TryGetLakeSurfaceInQuad(pt, sxF, szF, out Fraction lyF, out _)
+                            && lyF > SampleRawElevation(sxF, szF))
+                        {
+                            double lyD = Math.Clamp(lyF.ToDisplayDouble() + macroD, 0.5, 1e9);
+                            if (lyD > g)
+                            {
+                                pSurf[ci] = lyD;
+                                pLake[ci] = true;
+                                continue;
+                            }
+                        }
+                        pSurf[ci] = g;
+                        pLake[ci] = false;
+                    }
+                }
+
+                for (int pass = 0; pass < 5; pass++)
+                {
+                    for (int pz = 1; pz < pSpan - 1; pz++)
+                    {
+                        int row = pz * pSpan;
+                        for (int px = 1; px < pSpan - 1; px++)
+                        {
+                            int ci = row + px;
+                            if (!pLake[ci]) continue;
+
+                            double minDry = double.PositiveInfinity;
+                            if (!pLake[ci - 1] && pGround[ci - 1] < minDry) minDry = pGround[ci - 1];
+                            if (!pLake[ci + 1] && pGround[ci + 1] < minDry) minDry = pGround[ci + 1];
+                            if (!pLake[ci - pSpan] && pGround[ci - pSpan] < minDry) minDry = pGround[ci - pSpan];
+                            if (!pLake[ci + pSpan] && pGround[ci + pSpan] < minDry) minDry = pGround[ci + pSpan];
+
+                            if (minDry < pSurf[ci] - 0.30)
+                            {
+                                double clamped = Math.Min(pSurf[ci], minDry + 0.18);
+                                pSurf[ci] = clamped;
+                                if (clamped <= pGround[ci])
+                                    pLake[ci] = false;
+                            }
+                        }
+                    }
+                }
+
+                int centerIdx = pHalf * pSpan + pHalf;
+                shiftedSurface = pLake[centerIdx]
+                    ? Fraction.Of(pSurf[centerIdx]).LimitTo(F0_5, FMaxElev)
+                    : groundElevMeters.Meters();
+            }
+        }
+
+        Fraction groundM = groundElevMeters.Meters();
+        Fraction depth = shiftedSurface - groundM;
+
+        if (rawDepth > Fraction.Zero && depth > Fraction.Zero)
+        {
+            lakeShoreWetnessFrac = Fraction.One;
+            lakeSample = new WaterSample(
+                lakeIsTarn ? WaterKind.Tarn : WaterKind.Lake,
+                Meter.Meters(shiftedSurface),
+                Meter.Meters(depth),
+                LakeNominalWidth,
+                bedCarveMeters,
+                LakeDriftSpeed,
+                LakeMinDischarge,
+                Fraction.Zero,
+                Fraction.Zero,
+                Fraction.One,
+                ChannelSlope.Zero,
+                FroudeNumber.Zero);
+            return true;
+        }
+
+        lakeShoreWetnessFrac = rawDepth > Fraction.Of(-0.42)
+            ? (Fraction.One - ModelMath.SmoothStep(Fraction.Zero, F0_42, -rawDepth)) * F0_48
+            : Fraction.Zero;
+        lakeSample = default;
+        return false;
+    }
 
     /// <summary>
     /// Collects every unique stream sub-segment overlapping [minXMeters, maxXMeters] × [minZMeters, maxZMeters],
     /// enforcing single-tile ownership by segment midpoint, canonical undirected deduplication, and smooth
-    /// seam endpoint blending within ±12 m of macro-tile borders.
+    /// seam endpoint blending across tile borders.
     /// </summary>
     public void CollectStreamSegmentsInBounds(
         Meter minXMeters,
@@ -386,6 +664,11 @@ public sealed class HydrologyField
         List<StreamReachSegment> destination)
     {
         if (destination == null) throw new ArgumentNullException(nameof(destination));
+        if (_terrain != null)
+        {
+            _terrain.LocalFluvialErosion.CollectStreamSegmentsInBounds(minXMeters, minZMeters, maxXMeters, maxZMeters, destination);
+            return;
+        }
 
         Fraction minX = minXMeters.Meters();
         Fraction minZ = minZMeters.Meters();
@@ -396,10 +679,10 @@ public sealed class HydrologyField
 
         // Pad tile search bounds by 16 m so segments overlapping the query box whose midpoint belongs to
         // an adjacent macro-tile are still collected from their single owning tile.
-        int tx0 = ((minX - FCollectTileSearchPad + FHalfTileSpan) / FTileSpan).FloorToInt();
-        int tx1 = ((maxX + FCollectTileSearchPad + FHalfTileSpan) / FTileSpan).FloorToInt();
-        int tz0 = ((minZ - FCollectTileSearchPad + FHalfTileSpan) / FTileSpan).FloorToInt();
-        int tz1 = ((maxZ + FCollectTileSearchPad + FHalfTileSpan) / FTileSpan).FloorToInt();
+        int tx0 = WorldToTileCoord(minX - FCollectTileSearchPad);
+        int tx1 = WorldToTileCoord(maxX + FCollectTileSearchPad);
+        int tz0 = WorldToTileCoord(minZ - FCollectTileSearchPad);
+        int tz1 = WorldToTileCoord(maxZ + FCollectTileSearchPad);
 
         bool spansMultipleTiles = tx0 != tx1 || tz0 != tz1;
         var seenInTile = new HashSet<int>();
@@ -412,18 +695,18 @@ public sealed class HydrologyField
 
         for (int tz = tz0; tz <= tz1; tz++)
         {
-            Fraction coreMinZ = Fraction.Of(tz) * FTileSpan - FHalfTileSpan;
+            Fraction coreMinZ = TileCoreMin(tz);
             Fraction coreMaxZ = coreMinZ + FTileSpan;
-            int bz0 = Math.Clamp(((minZ - coreMinZ) / FBucketSize).FloorToInt(), 0, BucketCount - 1);
-            int bz1 = Math.Clamp(((maxZ - coreMinZ) / FBucketSize).FloorToInt(), 0, BucketCount - 1);
+            int bz0 = ClampedBucketAxis(minZ, coreMinZ);
+            int bz1 = ClampedBucketAxis(maxZ, coreMinZ);
 
             for (int tx = tx0; tx <= tx1; tx++)
             {
                 HydrologyTile tile = GetOrBuildTile(tx, tz);
-                Fraction coreMinX = Fraction.Of(tx) * FTileSpan - FHalfTileSpan;
+                Fraction coreMinX = TileCoreMin(tx);
                 Fraction coreMaxX = coreMinX + FTileSpan;
-                int bx0 = Math.Clamp(((minX - coreMinX) / FBucketSize).FloorToInt(), 0, BucketCount - 1);
-                int bx1 = Math.Clamp(((maxX - coreMinX) / FBucketSize).FloorToInt(), 0, BucketCount - 1);
+                int bx0 = ClampedBucketAxis(minX, coreMinX);
+                int bx1 = ClampedBucketAxis(maxX, coreMinX);
 
                 seenInTile.Clear();
                 for (int bz = bz0; bz <= bz1; bz++)
@@ -509,8 +792,8 @@ public sealed class HydrologyField
 
                             // Snap endpoints within ±12 m of a macro-tile border cleanly to the continuous
                             // seam-blended stream field so adjacent tile ribbons join with smooth Y and width.
-                            SnapEndpointNearMacroSeam(tx, tz, seg.Ax, seg.Az, ref aWaterY, ref aWidth, ref aDepth);
-                            SnapEndpointNearMacroSeam(tx, tz, seg.Bx, seg.Bz, ref bWaterY, ref bWidth, ref bDepth);
+                            SnapEndpointNearMacroSeam(seg.Ax, seg.Az, ref aWaterY, ref aWidth, ref aDepth);
+                            SnapEndpointNearMacroSeam(seg.Bx, seg.Bz, ref bWaterY, ref bWidth, ref bDepth);
                             if (bWaterY > aWaterY)
                                 bWaterY = aWaterY;
 
@@ -541,20 +824,17 @@ public sealed class HydrologyField
     }
 
     private void SnapEndpointNearMacroSeam(
-        int ownerTx, int ownerTz, Fraction px, Fraction pz,
+        Fraction px, Fraction pz,
         ref Fraction waterY, ref Fraction widthM, ref Fraction meanDepthM)
     {
-        int ptx = ((px + FHalfTileSpan) / FTileSpan).FloorToInt();
-        int ptz = ((pz + FHalfTileSpan) / FTileSpan).FloorToInt();
+        int ptx = WorldToTileCoord(px);
+        int ptz = WorldToTileCoord(pz);
         ComputeSeamBlend(ptx, ptz, px, pz, out int ntx, out Fraction wx, out int ntz, out Fraction wz);
         if (wx <= Fraction.Zero && wz <= Fraction.Zero)
             return;
 
         Fraction rawP = SampleRawElevation(px, pz);
-        Fraction w00 = (Fraction.One - wx) * (Fraction.One - wz);
-        Fraction w10 = wx * (Fraction.One - wz);
-        Fraction w01 = (Fraction.One - wx) * wz;
-        Fraction w11 = wx * wz;
+        ComputeSeamWeights(wx, wz, out Fraction w00, out Fraction w10, out Fraction w01, out Fraction w11);
 
         Fraction sumW = Fraction.Zero;
         Fraction sumY = Fraction.Zero;
@@ -575,16 +855,16 @@ public sealed class HydrologyField
         if (sumW > Fraction.Zero)
         {
             waterY = sumY / sumW;
-            if (!anyLake)
-            {
-                Fraction maxGround = rawP + F0_16;
-                if (waterY > maxGround)
-                    waterY = maxGround;
-            }
             Fraction blendedW = sumWidth / sumW;
             Fraction blendedD = sumDepth / sumW;
             if (blendedW > Fraction.Zero) widthM = blendedW;
             if (blendedD > Fraction.Zero) meanDepthM = blendedD;
+            if (!anyLake)
+            {
+                Fraction maxGround = rawP - BankFreeboardM(meanDepthM * F1_5);
+                if (waterY > maxGround)
+                    waterY = maxGround.LimitTo(F0_55, FMaxElev);
+            }
         }
     }
 
@@ -604,11 +884,7 @@ public sealed class HydrologyField
             return;
         }
 
-        Fraction coreMinX = Fraction.Of(tx) * FTileSpan - FHalfTileSpan;
-        Fraction coreMinZ = Fraction.Of(tz) * FTileSpan - FHalfTileSpan;
-        int bx = Math.Clamp(((x - coreMinX) / FBucketSize).FloorToInt(), 0, BucketCount - 1);
-        int bz = Math.Clamp(((z - coreMinZ) / FBucketSize).FloorToInt(), 0, BucketCount - 1);
-        StreamSegment[]? segs = tile.Buckets[bz * BucketCount + bx];
+        StreamSegment[]? segs = GetBucketSegments(tile, tx, tz, x, z);
         if (segs == null || segs.Length == 0)
             return;
 
@@ -620,25 +896,17 @@ public sealed class HydrologyField
         for (int i = 0; i < segs.Length; i++)
         {
             ref readonly StreamSegment seg = ref segs[i];
-            Fraction dx = seg.Bx - seg.Ax;
-            Fraction dz = seg.Bz - seg.Az;
-            Fraction lenSq = dx * dx + dz * dz;
-            Fraction t = lenSq > F1e_6
-                ? (((x - seg.Ax) * dx + (z - seg.Az) * dz) / lenSq).Limit01()
-                : Fraction.Zero;
-            Fraction cx = seg.Ax + dx * t;
-            Fraction cz = seg.Az + dz * t;
-            Fraction dSq = (x - cx) * (x - cx) + (z - cz) * (z - cz);
+            ProjectPointToSegment(in seg, x, z, out Fraction t, out Fraction dSq);
             Fraction reach = seg.MaxHalfWidthM + F0_60;
             if (dSq > reach * reach)
                 continue;
 
             Fraction w = Fraction.One / (dSq + F0_01);
-            Fraction wy = seg.AWaterY + (seg.BWaterY - seg.AWaterY) * t;
-            Fraction maxY = rawElev + F0_16;
-            if (wy > maxY) wy = maxY;
             Fraction width = seg.AWidthM + (seg.BWidthM - seg.AWidthM) * t;
             Fraction depth = seg.AMeanDepthM + (seg.BMeanDepthM - seg.AMeanDepthM) * t;
+            Fraction wy = seg.AWaterY + (seg.BWaterY - seg.AWaterY) * t;
+            Fraction maxY = (rawElev - BankFreeboardM(depth * F1_5)).LimitTo(F0_55, FMaxElev);
+            if (wy > maxY) wy = maxY;
 
             localWeight = localWeight + w;
             localY = localY + wy * w;
@@ -664,6 +932,9 @@ public sealed class HydrologyField
         Meter zMeters,
         Meter maxSearchRadiusMeters)
     {
+        if (_terrain != null)
+            return _terrain.LocalFluvialErosion.FindNearestStream(xMeters, zMeters, maxSearchRadiusMeters);
+
         Fraction x = xMeters.Meters();
         Fraction z = zMeters.Meters();
         Fraction maxR = maxSearchRadiusMeters.Meters();
@@ -676,10 +947,10 @@ public sealed class HydrologyField
         Fraction minZ = z - searchPad;
         Fraction maxZ = z + searchPad;
 
-        int tx0 = ((minX + FHalfTileSpan) / FTileSpan).FloorToInt();
-        int tx1 = ((maxX + FHalfTileSpan) / FTileSpan).FloorToInt();
-        int tz0 = ((minZ + FHalfTileSpan) / FTileSpan).FloorToInt();
-        int tz1 = ((maxZ + FHalfTileSpan) / FTileSpan).FloorToInt();
+        int tx0 = WorldToTileCoord(minX);
+        int tx1 = WorldToTileCoord(maxX);
+        int tz0 = WorldToTileCoord(minZ);
+        int tz1 = WorldToTileCoord(maxZ);
 
         Fraction bestDistSq = maxR * maxR;
         bool found = false;
@@ -690,16 +961,16 @@ public sealed class HydrologyField
 
         for (int tz = tz0; tz <= tz1; tz++)
         {
-            Fraction coreMinZ = Fraction.Of(tz) * FTileSpan - FHalfTileSpan;
-            int bz0 = Math.Clamp(((minZ - coreMinZ) / FBucketSize).FloorToInt(), 0, BucketCount - 1);
-            int bz1 = Math.Clamp(((maxZ - coreMinZ) / FBucketSize).FloorToInt(), 0, BucketCount - 1);
+            Fraction coreMinZ = TileCoreMin(tz);
+            int bz0 = ClampedBucketAxis(minZ, coreMinZ);
+            int bz1 = ClampedBucketAxis(maxZ, coreMinZ);
 
             for (int tx = tx0; tx <= tx1; tx++)
             {
                 HydrologyTile tile = GetOrBuildTile(tx, tz);
-                Fraction coreMinX = Fraction.Of(tx) * FTileSpan - FHalfTileSpan;
-                int bx0 = Math.Clamp(((minX - coreMinX) / FBucketSize).FloorToInt(), 0, BucketCount - 1);
-                int bx1 = Math.Clamp(((maxX - coreMinX) / FBucketSize).FloorToInt(), 0, BucketCount - 1);
+                Fraction coreMinX = TileCoreMin(tx);
+                int bx0 = ClampedBucketAxis(minX, coreMinX);
+                int bx1 = ClampedBucketAxis(maxX, coreMinX);
 
                 for (int bz = bz0; bz <= bz1; bz++)
                 {
@@ -711,15 +982,7 @@ public sealed class HydrologyField
                         for (int i = 0; i < segs.Length; i++)
                         {
                             ref readonly StreamSegment seg = ref segs[i];
-                            Fraction dx = seg.Bx - seg.Ax;
-                            Fraction dz = seg.Bz - seg.Az;
-                            Fraction lenSq = dx * dx + dz * dz;
-                            Fraction t = lenSq > F1e_6
-                                ? (((x - seg.Ax) * dx + (z - seg.Az) * dz) / lenSq).Limit01()
-                                : Fraction.Zero;
-                            Fraction cx = seg.Ax + dx * t;
-                            Fraction cz = seg.Az + dz * t;
-                            Fraction dSq = (x - cx) * (x - cx) + (z - cz) * (z - cz);
+                            ProjectPointToSegment(in seg, x, z, out Fraction t, out Fraction dSq);
                             if (dSq <= bestDistSq)
                             {
                                 bestDistSq = dSq;
@@ -750,6 +1013,9 @@ public sealed class HydrologyField
 
     internal IReadOnlyList<(Meter XMeters, Meter ZMeters)> SampleSegmentCenterlinesInTile(int tileX, int tileZ)
     {
+        if (_terrain != null)
+            return _terrain.LocalFluvialErosion.SampleSegmentCenterlinesInMacroTile(tileX, tileZ);
+
         HydrologyTile tile = GetOrBuildTile(tileX, tileZ);
         Fraction coreMinX = Fraction.Of(tileX) * FTileSpan - FHalfTileSpan + F16;
         Fraction coreMaxX = Fraction.Of(tileX) * FTileSpan + FHalfTileSpan - F16;
@@ -777,15 +1043,16 @@ public sealed class HydrologyField
     }
 
     /// <summary>
-    /// Coupled open-channel hydraulics solver operating strictly on typed units:
-    /// - Regime gravel-bed width W (Leopold &amp; Maddock 1953 / Hey &amp; Thorne 1986), narrowing modestly on steep chutes.
-    /// - Exact parabolic cross-section: centerline depth H = 1.5 * D (exact A = 2/3 * W * H = W * D),
-    ///   parabolic wetted perimeter P = W + 8 * H^2 / (3 * W), hydraulic radius Rh = A / P.
-    /// - Jarrett (1984) Colorado Front Range cobble/boulder Manning roughness n = 0.32 * S_eff^0.38 * Rh^-0.16
-    ///   combined smoothly with Grant (1997) steep boulder-cascade spill resistance above S = 0.04 up to n = 0.18.
-    /// - Manning's equation V = (1/n) * Rh^(2/3) * S^(1/2) coupled with continuity Q = W * D * V.
-    /// - Froude number Fr = V / sqrt(g * D).
-    /// Solves continuously down to Q = 0.005 m^3/s and S = 0.0005 without artificial clamping distortion.
+    /// Closed-form coupled open-channel mountain hydraulics solver operating strictly on typed units
+    /// with zero artificial velocity, depth, width, or roughness caps:
+    /// - Hey &amp; Thorne (1986) Type III gravel-bed channel width (5–50% riparian trees/shrubs): W = 2.73 * Q^0.50.
+    /// - Rickenmann &amp; Recking (2011, Water Resources Research 47, W07538, fitted to 2,890 gravel/boulder field reaches)
+    ///   with Colorado Front Range cobble-boulder D84 = 0.14 m (Jarrett 1984 Table 1):
+    ///   q** = q / sqrt(g * S * D84^3), U** = 1.443 * (q**)^0.6 * (1 + (q** / 43.78)^0.8214)^(-0.2435),
+    ///   V = U** * sqrt(g * S * D84), D = q / V (exact mass continuity Q = W * D * V).
+    /// - Chow (1959) Table 2-1 parabolic cross-section: centerline depth H = 1.5 * D, A = W * D,
+    ///   wetted perimeter P = W + 8 * H^2 / (3 * W), hydraulic radius Rh = A / P.
+    /// - Exact Manning equivalent roughness n = Rh^(2/3) * S^(1/2) / V and Froude number Fr = V / sqrt(g * D).
     /// </summary>
     public static void SolveOpenChannelHydraulics(
         DischargeM3PerSec discharge,
@@ -797,50 +1064,30 @@ public sealed class HydrologyField
         out ManningRoughness roughness,
         out FroudeNumber froude)
     {
-        DischargeM3PerSec qClamped = DischargeM3PerSec.Max(discharge, HydMinQ);
-        Fraction qFrac = qClamped.CubicMetersPerSec();
-        ChannelSlope sClamped = bedSlope.LimitTo(HydMinSlope, HydMaxSlope);
-        Fraction sFrac = sClamped.RiseOverRun();
-        Fraction sqrtS = sFrac.Sqrt();
+        DischargeM3PerSec qPos = DischargeM3PerSec.Max(discharge, HydMinPosQ);
+        ChannelSlope sPos = bedSlope > HydMinPosSlope ? bedSlope : HydMinPosSlope;
+        Fraction qFrac = qPos.CubicMetersPerSec();
+        Fraction sFrac = sPos.RiseOverRun();
 
-        Fraction widthFrac = (FHydWidthCoeff * qFrac.Sqrt()
-            / (Fraction.One + F2_4 * sFrac).Pow(F0_14))
-            .LimitTo(F0_35, F20);
+        Fraction widthFrac = FHeyThorneWidthCoeff * qFrac.Sqrt();
+        Fraction unitQ = qFrac / widthFrac;
+        Fraction gs = FGravity * sFrac;
+        Fraction qStarStar = unitQ / (gs * FRrD84Cubed).Sqrt();
+        Fraction transTerm = (Fraction.One + (qStarStar / FRrTransQ).Pow(FRrTransPow)).Pow(FRrTransExp);
+        Fraction uStarStar = FRrCoeff * qStarStar.Pow(FRrExpLow) * transTerm;
+
+        Fraction vFrac = uStarStar * (gs * FRrD84Meters).Sqrt();
+        Fraction dFrac = unitQ / vFrac;
+        Fraction hCenter = dFrac * F1_5;
+        Fraction wettedPerimeter = widthFrac + (F8 * hCenter * hCenter) / (F3 * widthFrac);
+        Fraction rh = (widthFrac * dFrac) / wettedPerimeter;
+        Fraction nEq = rh.Pow(FHydTwoThirds) * sFrac.Sqrt() / vFrac;
+
         widthMeters = Meter.Meters(widthFrac);
-
-        Fraction sEff = sFrac.LimitTo(FHydSEffLo, FHydSEffHi);
-        Fraction sEffPow = sEff.Pow(F0_38);
-        Fraction excessSlope = (sFrac - F0_04).LimitTo(Fraction.Zero, FMaxElev);
-        Fraction nCascade = FHydCascadeCoeff * excessSlope;
-
-        Fraction dFrac = (FHydDepthCoeff * qFrac.Pow(F0_38)
-            / (Fraction.One + FHydFour * sFrac).Pow(F0_18))
-            .LimitTo(F0_010, F3_5);
-
-        Fraction nFrac = F0_05;
-        Fraction threeW = F3 * widthFrac;
-        for (int iter = 0; iter < 10; iter++)
-        {
-            Fraction hCenter = dFrac * F1_5;
-            Fraction areaM2 = widthFrac * dFrac;
-            Fraction wettedPerimeterM = widthFrac + (F8 * hCenter * hCenter) / threeW;
-            Fraction rh = (areaM2 / wettedPerimeterM).LimitTo(FHydRhMin, FMaxElev);
-
-            Fraction nJarrett = (FHydNJarrettCoeff * sEffPow * rh.LimitTo(F0_04, FMaxElev).Pow(FHydRhExp))
-                .LimitTo(FHydNMin, FHydNJarrettMax);
-            nFrac = (nJarrett + nCascade).LimitTo(FHydNMin, F0_18);
-
-            Fraction vManning = (Fraction.One / nFrac) * rh.Pow(FHydTwoThirds) * sqrtS;
-            Fraction dTarget = qFrac / (widthFrac * vManning.LimitTo(F0_02, FMaxElev)).LimitTo(F1e_6, FMaxElev);
-            dFrac = (F0_5 * dFrac + F0_5 * dTarget).LimitTo(F0_010, F3_5);
-        }
-
         meanDepthMeters = Meter.Meters(dFrac);
-        centerDepthMeters = meanDepthMeters * F1_5;
-        Fraction vFinalFrac = (qFrac / (widthFrac * dFrac).LimitTo(F1e_6, FMaxElev))
-            .LimitTo(F0_02, F8);
-        velocityMps = SpeedMps.Mps(vFinalFrac);
-        roughness = ManningRoughness.Of(nFrac);
+        centerDepthMeters = Meter.Meters(hCenter);
+        velocityMps = SpeedMps.Mps(vFrac);
+        roughness = ManningRoughness.Of(nEq);
         froude = FroudeNumber.From(velocityMps, meanDepthMeters);
     }
 
@@ -854,12 +1101,14 @@ public sealed class HydrologyField
             (tx, tz),
             key => new Lazy<HydrologyTile>(() => BuildTile(key.Tx, key.Tz), System.Threading.LazyThreadSafetyMode.ExecutionAndPublication)).Value;
 
-    private static Fraction SoftCapCarve(Fraction rawCarve)
+    private static Fraction SegmentMaxOuterSpan(in StreamSegment seg)
     {
-        if (rawCarve <= F1_65)
-            return rawCarve;
-        Fraction excess = rawCarve - F1_65;
-        return F1_65 + F0_65 * (excess / (excess + F0_65)); // C1 smooth, strictly < 2.30 m everywhere.
+        Fraction maxWaterHalfW = seg.MaxHalfWidthM;
+        Fraction maxBedHalfW = maxWaterHalfW.Max(MinResolvableBedHalfWidthFraction);
+        Fraction maxCenterDepth = F1_5 * seg.AMeanDepthM.Max(seg.BMeanDepthM);
+        Fraction maxFreeboard = BankFreeboardM(maxCenterDepth);
+        Fraction maxBankCrest = maxBedHalfW + maxFreeboard / FBankContainmentSlope;
+        return maxBankCrest + F1_45 + maxWaterHalfW * F0_85;
     }
 
     private static Fraction ComputeSegmentCarve(
@@ -867,52 +1116,57 @@ public sealed class HydrologyField
         Fraction x, Fraction z, Fraction rawElev,
         bool hasLakeRimFloor, Fraction lakeRimFloorY)
     {
-        Fraction dx = seg.Bx - seg.Ax;
-        Fraction dz = seg.Bz - seg.Az;
-        Fraction lenSq = dx * dx + dz * dz;
-        Fraction t = lenSq > F1e_6
-            ? (((x - seg.Ax) * dx + (z - seg.Az) * dz) / lenSq).Limit01()
-            : Fraction.Zero;
-        Fraction cx = seg.Ax + dx * t;
-        Fraction cz = seg.Az + dz * t;
-        Fraction dSq = (x - cx) * (x - cx) + (z - cz) * (z - cz);
-        Fraction bankOuter = seg.MaxHalfWidthM * F2_25 + F1_85;
-        if (dSq >= bankOuter * bankOuter)
+        ProjectPointToSegment(in seg, x, z, out Fraction t, out Fraction dSq);
+        Fraction maxOuterSpan = SegmentMaxOuterSpan(in seg);
+        if (dSq >= maxOuterSpan * maxOuterSpan)
             return Fraction.Zero;
 
         Fraction d = dSq.Sqrt();
-        Fraction halfW = (seg.AWidthM + (seg.BWidthM - seg.AWidthM) * t) * F0_5;
+        Fraction waterHalfW = (seg.AWidthM + (seg.BWidthM - seg.AWidthM) * t) * F0_5;
+        Fraction bedHalfW = waterHalfW.Max(MinResolvableBedHalfWidthFraction);
         Fraction centerDepth = F1_5 * (seg.AMeanDepthM + (seg.BMeanDepthM - seg.AMeanDepthM) * t);
+        Fraction freeboard = BankFreeboardM(centerDepth);
+        Fraction bankCrest = bedHalfW + freeboard / FBankContainmentSlope;
+        Fraction outerSpan = bankCrest + F1_45 + waterHalfW * F0_85;
+        if (d >= outerSpan)
+            return Fraction.Zero;
+
         Fraction waterY = seg.AWaterY + (seg.BWaterY - seg.AWaterY) * t;
-        // Never carve from a chord floating above an abrupt alpine ledge.
-        Fraction maxWaterY = rawElev + F0_18;
-        if (waterY > maxWaterY)
-            waterY = maxWaterY;
 
         Fraction targetBedY;
         Fraction bankWeight;
-        if (d <= halfW)
+        if (d <= bedHalfW)
         {
-            Fraction u = d / halfW.LimitTo(F0_10, FMaxElev);
-            Fraction profile = Fraction.One - u * u;
+            // Smooth concave U/trapezoidal alluvial bed (flat cobble thalweg core + parabolic sidewalls).
+            Fraction u = d / bedHalfW;
+            Fraction profile;
+            if (u <= F0_30)
+            {
+                profile = Fraction.One;
+            }
+            else
+            {
+                Fraction s = (u - F0_30) / F0_70;
+                profile = (Fraction.One - s * s).Limit01();
+            }
             targetBedY = waterY - centerDepth * profile;
             bankWeight = Fraction.One;
         }
         else
         {
-            Fraction outerSpan = halfW * F2_25 + F1_85;
-            if (d >= outerSpan)
-                return Fraction.Zero;
-            bankWeight = Fraction.One - SmoothStep(halfW, outerSpan, d);
-            Fraction bankLip = F0_06 * SmoothStep(halfW, halfW + F0_45, d);
-            targetBedY = waterY + bankLip;
+            Fraction bankRise = (d - bedHalfW) * FBankContainmentSlope;
+            targetBedY = waterY + bankRise;
             // Prevent dry bank-halo carving from depressing a dry lake-adjacent rim below lake level.
             if (hasLakeRimFloor && targetBedY < lakeRimFloorY)
                 targetBedY = lakeRimFloorY;
+            bankWeight = d <= bankCrest
+                ? Fraction.One
+                : Fraction.One - ModelMath.SmoothStep(bankCrest, outerSpan, d);
         }
 
-        Fraction rawCarve = ((rawElev - targetBedY) * bankWeight).LimitTo(Fraction.Zero, FMaxElev);
-        return SoftCapCarve(rawCarve);
+        // Physical incised alluvial bed recession: zero raised aqueduct walls, and full micro-hummock cancellation
+        // inside the confining banks tapering smoothly to hillslope micro-relief across [bankCrest, outerSpan].
+        return ((rawElev - targetBedY) * bankWeight).LimitTo(Fraction.Zero, FMaxElev);
     }
 
     private static bool TryGetLakeSurfaceInQuad(
@@ -992,8 +1246,8 @@ public sealed class HydrologyField
 
     private Fraction SampleCarveOnly(Fraction x, Fraction z, Fraction rawElev)
     {
-        int tx = ((x + FHalfTileSpan) / FTileSpan).FloorToInt();
-        int tz = ((z + FHalfTileSpan) / FTileSpan).FloorToInt();
+        int tx = WorldToTileCoord(x);
+        int tz = WorldToTileCoord(z);
         Fraction c0 = SampleCarveInTile(tx, tz, x, z, rawElev);
 
         // Smooth C1 cross-fade within ±12 m of macro-tile seams so multi-kilometer upstream discharge
@@ -1002,66 +1256,114 @@ public sealed class HydrologyField
         if (wx <= Fraction.Zero && wz <= Fraction.Zero)
             return c0;
 
-        Fraction w00 = (Fraction.One - wx) * (Fraction.One - wz);
+        ComputeSeamWeights(wx, wz, out Fraction w00, out Fraction w10, out Fraction w01, out Fraction w11);
+        return BlendCarveAcrossSeam(tx, tz, ntx, ntz, w00, w10, w01, w11, x, z, rawElev, c0);
+    }
+
+    private static int WorldToTileCoord(Fraction coord)
+        => ((coord + FHalfTileSpan) / FTileSpan).FloorToInt();
+
+    private static Fraction TileCoreMin(int tileCoord)
+        => Fraction.Of(tileCoord) * FTileSpan - FHalfTileSpan;
+
+    private static int ClampedBucketAxis(Fraction coord, Fraction coreMin)
+        => Math.Clamp(((coord - coreMin) / FBucketSize).FloorToInt(), 0, BucketCount - 1);
+
+    private static StreamSegment[]? GetBucketSegments(HydrologyTile tile, int tx, int tz, Fraction x, Fraction z)
+    {
+        int bx = ClampedBucketAxis(x, TileCoreMin(tx));
+        int bz = ClampedBucketAxis(z, TileCoreMin(tz));
+        return tile.Buckets[bz * BucketCount + bx];
+    }
+
+    private static void ProjectPointToSegment(
+        in StreamSegment seg,
+        Fraction x,
+        Fraction z,
+        out Fraction t,
+        out Fraction distSq)
+        => ProjectPointToSegment(in seg, x, z, out t, out distSq, out _, out _, out _);
+
+    private static void ProjectPointToSegment(
+        in StreamSegment seg,
+        Fraction x,
+        Fraction z,
+        out Fraction t,
+        out Fraction distSq,
+        out Fraction segDx,
+        out Fraction segDz,
+        out Fraction lenSq)
+    {
+        segDx = seg.Bx - seg.Ax;
+        segDz = seg.Bz - seg.Az;
+        lenSq = segDx * segDx + segDz * segDz;
+        t = lenSq > F1e_6
+            ? (((x - seg.Ax) * segDx + (z - seg.Az) * segDz) / lenSq).Limit01()
+            : Fraction.Zero;
+        Fraction cx = seg.Ax + segDx * t;
+        Fraction cz = seg.Az + segDz * t;
+        distSq = (x - cx) * (x - cx) + (z - cz) * (z - cz);
+    }
+
+    private static void ComputeSeamWeights(
+        Fraction wx, Fraction wz,
+        out Fraction w00, out Fraction w10, out Fraction w01, out Fraction w11)
+    {
+        Fraction invWx = Fraction.One - wx;
+        Fraction invWz = Fraction.One - wz;
+        w00 = invWx * invWz;
+        w10 = wx * invWz;
+        w01 = invWx * wz;
+        w11 = wx * wz;
+    }
+
+    private Fraction BlendCarveAcrossSeam(
+        int tx, int tz, int ntx, int ntz,
+        Fraction w00, Fraction w10, Fraction w01, Fraction w11,
+        Fraction x, Fraction z, Fraction rawElev, Fraction c0)
+    {
         Fraction total = c0 * w00;
-        if (wx > Fraction.Zero)
-            total = total + SampleCarveInTile(ntx, tz, x, z, rawElev) * (wx * (Fraction.One - wz));
-        if (wz > Fraction.Zero)
-            total = total + SampleCarveInTile(tx, ntz, x, z, rawElev) * ((Fraction.One - wx) * wz);
-        if (wx > Fraction.Zero && wz > Fraction.Zero)
-            total = total + SampleCarveInTile(ntx, ntz, x, z, rawElev) * (wx * wz);
+        if (w10 > Fraction.Zero) total = total + SampleCarveInTile(ntx, tz, x, z, rawElev) * w10;
+        if (w01 > Fraction.Zero) total = total + SampleCarveInTile(tx, ntz, x, z, rawElev) * w01;
+        if (w11 > Fraction.Zero) total = total + SampleCarveInTile(ntx, ntz, x, z, rawElev) * w11;
         return total;
     }
 
-    private void ComputeSeamBlend(
+    private static void ComputeSeamBlend(
         int tx, int tz, Fraction x, Fraction z,
         out int neighborTx, out Fraction weightX,
         out int neighborTz, out Fraction weightZ)
     {
-        Fraction coreMinX = Fraction.Of(tx) * FTileSpan - FHalfTileSpan;
-        Fraction coreMaxX = coreMinX + FTileSpan;
-        Fraction coreMinZ = Fraction.Of(tz) * FTileSpan - FHalfTileSpan;
-        Fraction coreMaxZ = coreMinZ + FTileSpan;
+        ComputeAxisSeamBlend(tx, x, out neighborTx, out weightX);
+        ComputeAxisSeamBlend(tz, z, out neighborTz, out weightZ);
+    }
 
-        neighborTx = tx;
-        weightX = Fraction.Zero;
-        Fraction dxLow = x - coreMinX;
-        Fraction dxHigh = coreMaxX - x;
-        if (dxLow < FSeamBlendHalfWidth)
+    private static void ComputeAxisSeamBlend(
+        int tileCoord, Fraction coord,
+        out int neighborCoord, out Fraction weight)
+    {
+        Fraction coreMin = TileCoreMin(tileCoord);
+        Fraction coreMax = coreMin + FTileSpan;
+        neighborCoord = tileCoord;
+        weight = Fraction.Zero;
+        Fraction dLow = coord - coreMin;
+        Fraction dHigh = coreMax - coord;
+        if (dLow < FSeamBlendHalfWidth)
         {
-            neighborTx = tx - 1;
-            weightX = F0_5 * (Fraction.One - SmoothStep(Fraction.Zero, FSeamBlendHalfWidth, dxLow));
+            neighborCoord = tileCoord - 1;
+            weight = F0_5 * (Fraction.One - ModelMath.SmoothStep(Fraction.Zero, FSeamBlendHalfWidth, dLow));
         }
-        else if (dxHigh < FSeamBlendHalfWidth)
+        else if (dHigh < FSeamBlendHalfWidth)
         {
-            neighborTx = tx + 1;
-            weightX = F0_5 * (Fraction.One - SmoothStep(Fraction.Zero, FSeamBlendHalfWidth, dxHigh));
-        }
-
-        neighborTz = tz;
-        weightZ = Fraction.Zero;
-        Fraction dzLow = z - coreMinZ;
-        Fraction dzHigh = coreMaxZ - z;
-        if (dzLow < FSeamBlendHalfWidth)
-        {
-            neighborTz = tz - 1;
-            weightZ = F0_5 * (Fraction.One - SmoothStep(Fraction.Zero, FSeamBlendHalfWidth, dzLow));
-        }
-        else if (dzHigh < FSeamBlendHalfWidth)
-        {
-            neighborTz = tz + 1;
-            weightZ = F0_5 * (Fraction.One - SmoothStep(Fraction.Zero, FSeamBlendHalfWidth, dzHigh));
+            neighborCoord = tileCoord + 1;
+            weight = F0_5 * (Fraction.One - ModelMath.SmoothStep(Fraction.Zero, FSeamBlendHalfWidth, dHigh));
         }
     }
 
     private Fraction SampleCarveInTile(int tx, int tz, Fraction x, Fraction z, Fraction rawElev)
     {
         HydrologyTile tile = GetOrBuildTile(tx, tz);
-        Fraction coreMinX = Fraction.Of(tx) * FTileSpan - FHalfTileSpan;
-        Fraction coreMinZ = Fraction.Of(tz) * FTileSpan - FHalfTileSpan;
-        int bx = Math.Clamp(((x - coreMinX) / FBucketSize).FloorToInt(), 0, BucketCount - 1);
-        int bz = Math.Clamp(((z - coreMinZ) / FBucketSize).FloorToInt(), 0, BucketCount - 1);
-        StreamSegment[]? segs = tile.Buckets[bz * BucketCount + bx];
+        StreamSegment[]? segs = GetBucketSegments(tile, tx, tz, x, z);
         if (segs == null || segs.Length == 0)
             return Fraction.Zero;
 
@@ -1081,23 +1383,17 @@ public sealed class HydrologyField
 
     private WaterSample SampleInternal(Fraction x, Fraction z, Fraction rawElev)
     {
-        int tx = ((x + FHalfTileSpan) / FTileSpan).FloorToInt();
-        int tz = ((z + FHalfTileSpan) / FTileSpan).FloorToInt();
+        int tx = WorldToTileCoord(x);
+        int tz = WorldToTileCoord(z);
         ComputeSeamBlend(tx, tz, x, z, out int ntx, out Fraction wx, out int ntz, out Fraction wz);
         if (wx <= Fraction.Zero && wz <= Fraction.Zero)
             return SampleInSingleTile(tx, tz, x, z, rawElev, hasOverrideCarve: false, overrideCarve: Fraction.Zero);
 
         // Inside the ±12 m macro-tile seam blend band, compute the exact blended bed carve first
         // (matching SampleCarveOnly identically) and cross-fade stream/lake water state seamlessly.
-        Fraction w00 = (Fraction.One - wx) * (Fraction.One - wz);
-        Fraction w10 = wx * (Fraction.One - wz);
-        Fraction w01 = (Fraction.One - wx) * wz;
-        Fraction w11 = wx * wz;
-
-        Fraction blendedCarve = SampleCarveInTile(tx, tz, x, z, rawElev) * w00;
-        if (w10 > Fraction.Zero) blendedCarve = blendedCarve + SampleCarveInTile(ntx, tz, x, z, rawElev) * w10;
-        if (w01 > Fraction.Zero) blendedCarve = blendedCarve + SampleCarveInTile(tx, ntz, x, z, rawElev) * w01;
-        if (w11 > Fraction.Zero) blendedCarve = blendedCarve + SampleCarveInTile(ntx, ntz, x, z, rawElev) * w11;
+        ComputeSeamWeights(wx, wz, out Fraction w00, out Fraction w10, out Fraction w01, out Fraction w11);
+        Fraction c0 = SampleCarveInTile(tx, tz, x, z, rawElev);
+        Fraction blendedCarve = BlendCarveAcrossSeam(tx, tz, ntx, ntz, w00, w10, w01, w11, x, z, rawElev, c0);
 
         WaterSample s00 = SampleInSingleTile(tx, tz, x, z, rawElev, true, blendedCarve);
         WaterSample s10 = w10 > Fraction.Zero ? SampleInSingleTile(ntx, tz, x, z, rawElev, true, blendedCarve) : s00;
@@ -1236,14 +1532,10 @@ public sealed class HydrologyField
             ? Fraction.Zero
             : (lakeDepth > Fraction.Zero
                 ? Fraction.One
-                : (Fraction.One - SmoothStep(Fraction.Zero, F0_42, -lakeDepth)) * F0_85);
+                : (Fraction.One - ModelMath.SmoothStep(Fraction.Zero, F0_42, -lakeDepth)) * F0_85);
 
         // 2. Evaluate stream / creek / river segments in this 64 m spatial bucket.
-        Fraction coreMinX = Fraction.Of(tx) * FTileSpan - FHalfTileSpan;
-        Fraction coreMinZ = Fraction.Of(tz) * FTileSpan - FHalfTileSpan;
-        int bx = Math.Clamp(((x - coreMinX) / FBucketSize).FloorToInt(), 0, BucketCount - 1);
-        int bz = Math.Clamp(((z - coreMinZ) / FBucketSize).FloorToInt(), 0, BucketCount - 1);
-        StreamSegment[]? segs = tile.Buckets[bz * BucketCount + bx];
+        StreamSegment[]? segs = GetBucketSegments(tile, tx, tz, x, z);
 
         Fraction maxCarve = Fraction.Zero;
         Fraction streamWetness = Fraction.Zero;
@@ -1281,41 +1573,30 @@ public sealed class HydrologyField
             for (int i = 0; i < segs.Length; i++)
             {
                 ref readonly StreamSegment seg = ref segs[i];
-                Fraction sdx = seg.Bx - seg.Ax;
-                Fraction sdz = seg.Bz - seg.Az;
-                Fraction lenSq = sdx * sdx + sdz * sdz;
-                Fraction t = lenSq > F1e_6
-                    ? (((x - seg.Ax) * sdx + (z - seg.Az) * sdz) / lenSq).Limit01()
-                    : Fraction.Zero;
-                Fraction cx = seg.Ax + sdx * t;
-                Fraction cz = seg.Az + sdz * t;
-                Fraction dSq = (x - cx) * (x - cx) + (z - cz) * (z - cz);
-                Fraction bankOuter = seg.MaxHalfWidthM * F2_25 + F1_85;
+                ProjectPointToSegment(in seg, x, z, out Fraction t, out Fraction dSq, out Fraction sdx, out Fraction sdz, out Fraction lenSq);
+                Fraction bankOuter = SegmentMaxOuterSpan(in seg);
                 if (dSq >= bankOuter * bankOuter)
                     continue;
 
                 Fraction d = dSq.Sqrt();
                 Fraction widthM = seg.AWidthM + (seg.BWidthM - seg.AWidthM) * t;
                 Fraction halfW = widthM * F0_5;
+                Fraction bedHalfW = halfW.Max(MinResolvableBedHalfWidthFraction);
                 Fraction q = seg.AQ + (seg.BQ - seg.AQ) * t;
                 Fraction waterY = seg.AWaterY + (seg.BWaterY - seg.AWaterY) * t;
-                // Keep flowing water hugging steep rock ledges rather than floating in mid-air above concave cliff steps.
-                Fraction maxW = rawElev + F0_18;
-                if (waterY > maxW)
-                    waterY = maxW;
 
                 Fraction vertDist = (carvedElev - waterY).Abs();
                 if (vertDist < F0_85)
                 {
-                    Fraction vGate = Fraction.One - SmoothStep(F0_15, F0_85, vertDist);
-                    Fraction hGate = Fraction.One - SmoothStep(halfW * F0_90, halfW + F1_85, d);
+                    Fraction vGate = Fraction.One - ModelMath.SmoothStep(F0_15, F0_85, vertDist);
+                    Fraction hGate = Fraction.One - ModelMath.SmoothStep(bedHalfW * F0_90, bedHalfW + F1_45, d);
                     Fraction wEdge = F0_48 * hGate * vGate;
                     if (wEdge > streamWetness)
                         streamWetness = wEdge;
                 }
 
-                Fraction chanReach = halfW * F1_15;
-                bool carvedBelowWater = maxCarve > F0_25 && carvedElev < waterY - F0_01 && d <= halfW * F1_85 + Fraction.One;
+                Fraction chanReach = bedHalfW * F1_05;
+                bool carvedBelowWater = carvedElev < waterY - F0_005 && d <= bedHalfW + F0_45;
                 if (d <= chanReach || carvedBelowWater)
                 {
                     Fraction effReach = chanReach.Max(d + F0_15).LimitTo(F0_10, FMaxElev);
@@ -1428,21 +1709,44 @@ public sealed class HydrologyField
             FroudeNumber.Zero);
     }
 
-    private static bool MeetsBasinSizeAndDepth(int cellCount, Fraction depthM)
-        => (cellCount >= MinQualifyingLakeCells && depthM >= FMinQualifyingLakeDepth)
-            || (cellCount == 1 && depthM >= FMinSingleCellKettleDepth);
-
     private static Fraction BankFreeboardM(Fraction centerDepth)
-        => (F0_16 + centerDepth * F0_22).LimitTo(F0_18, F0_44);
+        => (centerDepth * FPeakRunoffDepthExcessFrac + F0_10).LimitTo(F0_16, F0_55);
+
+    private Fraction SampleConfiningRaw(
+        Fraction x,
+        Fraction z,
+        Fraction centerRaw,
+        Fraction perpX,
+        Fraction perpZ,
+        Fraction bedHalfW,
+        Fraction freeboard)
+    {
+        Fraction rim1 = bedHalfW + F0_15;
+        Fraction rim2 = bedHalfW + freeboard / FBankContainmentSlope;
+        Fraction minRim = centerRaw;
+        Fraction rL1 = SampleRawElevation(x - perpX * rim1, z - perpZ * rim1);
+        if (rL1 < minRim) minRim = rL1;
+        Fraction rR1 = SampleRawElevation(x + perpX * rim1, z + perpZ * rim1);
+        if (rR1 < minRim) minRim = rR1;
+        Fraction rL2 = SampleRawElevation(x - perpX * rim2, z - perpZ * rim2);
+        if (rL2 < minRim) minRim = rL2;
+        Fraction rR2 = SampleRawElevation(x + perpX * rim2, z + perpZ * rim2);
+        if (rR2 < minRim) minRim = rR2;
+        return minRim;
+    }
 
     private readonly struct CachedRimEdge
     {
         public readonly Fraction MinElev;
+        public readonly int MinXInt;
+        public readonly int MinZInt;
         public readonly bool Refined;
 
-        public CachedRimEdge(Fraction minElev, bool refined)
+        public CachedRimEdge(Fraction minElev, int minXInt, int minZInt, bool refined)
         {
             MinElev = minElev;
+            MinXInt = minXInt;
+            MinZInt = minZInt;
             Refined = refined;
         }
     }
@@ -1455,8 +1759,12 @@ public sealed class HydrologyField
         public readonly Fraction MinCorner;
         public readonly bool RefineOnly;
         public readonly Fraction ExistingMin;
+        public readonly int ExistingMinXInt;
+        public readonly int ExistingMinZInt;
 
-        public RimEdgeProbeJob(long edgeKey, int ni, int ni2, Fraction minCorner, bool refineOnly, Fraction existingMin)
+        public RimEdgeProbeJob(
+            long edgeKey, int ni, int ni2, Fraction minCorner,
+            bool refineOnly, Fraction existingMin, int existingMinXInt, int existingMinZInt)
         {
             EdgeKey = edgeKey;
             Ni = ni;
@@ -1464,6 +1772,8 @@ public sealed class HydrologyField
             MinCorner = minCorner;
             RefineOnly = refineOnly;
             ExistingMin = existingMin;
+            ExistingMinXInt = existingMinXInt;
+            ExistingMinZInt = existingMinZInt;
         }
     }
 
@@ -1471,7 +1781,8 @@ public sealed class HydrologyField
     /// Verifies the entire dry outer rim perimeter of a candidate basin at 4–6 m spacing along every
     /// unique outer dry-to-dry quad edge between consecutive clockwise 8-neighbors so no narrow alpine
     /// couloir can ever be dammed into a hanging pool. Reuses tile-wide cached edge minima across
-    /// iterations and evaluates uncached rim edges in parallel.
+    /// iterations, evaluates uncached rim edges in parallel, and reports the exact world coordinates
+    /// of the lowest continuous rim notch.
     /// </summary>
     private Fraction VerifyBasinRimSurfaceStrict(
         List<int> compCells, bool[] inComponent,
@@ -1479,11 +1790,14 @@ public sealed class HydrologyField
         Dictionary<long, CachedRimEdge> rimEdgeCache,
         List<RimEdgeProbeJob> probeJobs,
         Fraction[] raw, int originXInt, int originZInt,
-        Fraction surfaceElev, Fraction minAllowedRim)
+        Fraction surfaceElev, Fraction minAllowedRim,
+        out int rimMinXInt, out int rimMinZInt)
     {
         seenEdgesThisPass.Clear();
         probeJobs.Clear();
         Fraction verifiedSurface = surfaceElev;
+        rimMinXInt = int.MinValue;
+        rimMinZInt = int.MinValue;
         Fraction roughGate = surfaceElev + F9;
         Fraction fineGate = surfaceElev + F1_5;
 
@@ -1495,6 +1809,29 @@ public sealed class HydrologyField
             int cx = ci % GridSide;
             int cz = ci / GridSide;
 
+            bool IsDiagBehindWall(int dir)
+            {
+                if ((dir & 1) != 0)
+                    return false;
+                int nx = cx + Dx8[dir];
+                int nz = cz + Dz8[dir];
+                if ((uint)nx >= (uint)GridSide || (uint)nz >= (uint)GridSide)
+                    return false;
+                int niDiag = nz * GridSide + nx;
+                if (raw[niDiag] >= surfaceElev)
+                    return false;
+                int w1 = cz * GridSide + nx;
+                int w2 = nz * GridSide + cx;
+                if (inComponent[w1] || inComponent[w2])
+                    return false;
+                if (raw[w1] < surfaceElev || raw[w2] < surfaceElev)
+                    return false;
+                Fraction midE = SampleRawAtGridMeters(
+                    originXInt + cx * CellSizeInt + Dx8[dir] * (CellSizeInt / 2),
+                    originZInt + cz * CellSizeInt + Dz8[dir] * (CellSizeInt / 2));
+                return midE >= surfaceElev;
+            }
+
             for (int d = 0; d < 8; d++)
             {
                 int nx = cx + Dx8[d];
@@ -1503,10 +1840,13 @@ public sealed class HydrologyField
                 int ni = nz * GridSide + nx;
                 if (inComponent[ni]) continue;
 
+                bool niBlocked = IsDiagBehindWall(d);
                 Fraction r1 = raw[ni];
-                if (r1 < verifiedSurface)
+                if (!niBlocked && r1 < verifiedSurface)
                 {
                     verifiedSurface = r1;
+                    rimMinXInt = originXInt + nx * CellSizeInt;
+                    rimMinZInt = originZInt + nz * CellSizeInt;
                     if (verifiedSurface < minAllowedRim)
                         return verifiedSurface;
                 }
@@ -1518,14 +1858,65 @@ public sealed class HydrologyField
                 int ni2 = nz2 * GridSide + nx2;
                 if (inComponent[ni2]) continue;
 
-                int a = ni < ni2 ? ni : ni2;
-                int b = ni < ni2 ? ni2 : ni;
+                int eNi = ni;
+                int eNi2 = ni2;
+                int eNx = nx;
+                int eNz = nz;
+                int eNx2 = nx2;
+                int eNz2 = nz2;
+                if (niBlocked)
+                {
+                    // Diagonal corner ni sits behind dry walls (w1, w2); verify the cutoff diagonal w1 <-> w2 instead.
+                    int wOther = (nx2 == cx) ? (cz * GridSide + nx) : (nz * GridSide + cx);
+                    eNi = wOther;
+                    eNx = eNi % GridSide;
+                    eNz = eNi / GridSide;
+                    if (inComponent[eNi]) continue;
+                }
+                else if (IsDiagBehindWall(dNext))
+                {
+                    int wOther = (nx == cx) ? (cz * GridSide + nx2) : (nz2 * GridSide + cx);
+                    eNi2 = wOther;
+                    eNx2 = eNi2 % GridSide;
+                    eNz2 = eNi2 / GridSide;
+                    if (inComponent[eNi2]) continue;
+                }
+
+                int a = eNi < eNi2 ? eNi : eNi2;
+                int b = eNi < eNi2 ? eNi2 : eNi;
                 long edgeKey = ((long)a << 20) | (uint)b;
                 if (!seenEdgesThisPass.Add(edgeKey))
                     continue;
 
-                Fraction r2 = raw[ni2];
-                Fraction minCorner = r1 < r2 ? r1 : r2;
+                // If both 2x2 quads sharing this cardinal dry-to-dry edge already belong to this lake
+                // (an internal submerged narrows between two lobes of the same basin), TryGetLakeSurfaceInQuad
+                // reports identical lakeSurface on both sides, so this edge is interior, not an outer rim.
+                if (eNx == eNx2)
+                {
+                    int otherX = 2 * eNx - cx;
+                    if ((uint)otherX < (uint)GridSide)
+                    {
+                        int q1 = eNz * GridSide + otherX;
+                        int q2 = eNz2 * GridSide + otherX;
+                        if (inComponent[q1] || inComponent[q2])
+                            continue;
+                    }
+                }
+                else if (eNz == eNz2)
+                {
+                    int otherZ = 2 * eNz - cz;
+                    if ((uint)otherZ < (uint)GridSide)
+                    {
+                        int q1 = otherZ * GridSide + eNx;
+                        int q2 = otherZ * GridSide + eNx2;
+                        if (inComponent[q1] || inComponent[q2])
+                            continue;
+                    }
+                }
+
+                Fraction er1 = raw[eNi];
+                Fraction r2 = raw[eNi2];
+                Fraction minCorner = er1 < r2 ? er1 : r2;
                 if (minCorner < roughGate)
                 {
                     if (rimEdgeCache.TryGetValue(edgeKey, out CachedRimEdge cached))
@@ -1533,15 +1924,17 @@ public sealed class HydrologyField
                         if (cached.MinElev < verifiedSurface)
                         {
                             verifiedSurface = cached.MinElev;
+                            rimMinXInt = cached.MinXInt;
+                            rimMinZInt = cached.MinZInt;
                             if (verifiedSurface < minAllowedRim)
                                 return verifiedSurface;
                         }
                         if (!cached.Refined && (cached.MinElev < fineGate || minCorner < fineGate))
-                            probeJobs.Add(new RimEdgeProbeJob(edgeKey, ni, ni2, minCorner, true, cached.MinElev));
+                            probeJobs.Add(new RimEdgeProbeJob(edgeKey, eNi, eNi2, minCorner, true, cached.MinElev, cached.MinXInt, cached.MinZInt));
                     }
                     else
                     {
-                        probeJobs.Add(new RimEdgeProbeJob(edgeKey, ni, ni2, minCorner, false, FMaxElev));
+                        probeJobs.Add(new RimEdgeProbeJob(edgeKey, eNi, eNi2, minCorner, false, FMaxElev, originXInt, originZInt));
                     }
                 }
             }
@@ -1573,6 +1966,8 @@ public sealed class HydrologyField
             if (res.MinElev < verifiedSurface)
             {
                 verifiedSurface = res.MinElev;
+                rimMinXInt = res.MinXInt;
+                rimMinZInt = res.MinZInt;
                 if (verifiedSurface < minAllowedRim)
                     return verifiedSurface;
             }
@@ -1599,7 +1994,11 @@ public sealed class HydrologyField
             CachedRimEdge res = results[i];
             rimEdgeCache[probeJobs[preChecks + i].EdgeKey] = res;
             if (res.MinElev < verifiedSurface)
+            {
                 verifiedSurface = res.MinElev;
+                rimMinXInt = res.MinXInt;
+                rimMinZInt = res.MinZInt;
+            }
         }
         return verifiedSurface;
     }
@@ -1616,30 +2015,43 @@ public sealed class HydrologyField
         int dx = (nx2 - nx1) * CellSizeInt; // always -24, 0, or +24 -> /4 (±6) and /6 (±4) are exact ints!
         int dz = (nz2 - nz1) * CellSizeInt;
 
-        if (job.RefineOnly)
+        Fraction bestElev = job.RefineOnly ? job.ExistingMin : FMaxElev;
+        int bestX = job.RefineOnly ? job.ExistingMinXInt : x1;
+        int bestZ = job.RefineOnly ? job.ExistingMinZInt : z1;
+
+        void SamplePoint(int px, int pz)
         {
-            Fraction m16 = _terrain.SampleRawHeightAtGridMeters(x1 + dx / 6, z1 + dz / 6);
-            Fraction m83 = _terrain.SampleRawHeightAtGridMeters(x1 + (dx * 5) / 6, z1 + (dz * 5) / 6);
-            Fraction edgeMin = job.ExistingMin;
-            Fraction extraMin = m16 < m83 ? m16 : m83;
-            if (extraMin < edgeMin) edgeMin = extraMin;
-            return new CachedRimEdge(edgeMin, true);
+            Fraction v = SampleRawAtGridMeters(px, pz);
+            if (v < bestElev)
+            {
+                bestElev = v;
+                bestX = px;
+                bestZ = pz;
+            }
         }
 
-        Fraction m25 = _terrain.SampleRawHeightAtGridMeters(x1 + dx / 4, z1 + dz / 4);
-        Fraction m50 = _terrain.SampleRawHeightAtGridMeters(x1 + dx / 2, z1 + dz / 2);
-        Fraction m75 = _terrain.SampleRawHeightAtGridMeters(x1 + (dx * 3) / 4, z1 + (dz * 3) / 4);
-        Fraction min3 = m25.Min(m50).Min(m75);
-        bool refined = false;
-        if (min3 < fineGate || job.MinCorner < fineGate)
+        if (job.RefineOnly)
         {
-            Fraction m16 = _terrain.SampleRawHeightAtGridMeters(x1 + dx / 6, z1 + dz / 6);
-            Fraction m83 = _terrain.SampleRawHeightAtGridMeters(x1 + (dx * 5) / 6, z1 + (dz * 5) / 6);
-            Fraction extraMin = m16 < m83 ? m16 : m83;
-            if (extraMin < min3) min3 = extraMin;
+            SamplePoint(x1 + dx / 6, z1 + dz / 6);
+            SamplePoint(x1 + dx / 3, z1 + dz / 3);
+            SamplePoint(x1 + (dx * 2) / 3, z1 + (dz * 2) / 3);
+            SamplePoint(x1 + (dx * 5) / 6, z1 + (dz * 5) / 6);
+            return new CachedRimEdge(bestElev, bestX, bestZ, true);
+        }
+
+        SamplePoint(x1 + dx / 4, z1 + dz / 4);
+        SamplePoint(x1 + dx / 2, z1 + dz / 2);
+        SamplePoint(x1 + (dx * 3) / 4, z1 + (dz * 3) / 4);
+        bool refined = false;
+        if (bestElev < fineGate || job.MinCorner < fineGate)
+        {
+            SamplePoint(x1 + dx / 6, z1 + dz / 6);
+            SamplePoint(x1 + dx / 3, z1 + dz / 3);
+            SamplePoint(x1 + (dx * 2) / 3, z1 + (dz * 2) / 3);
+            SamplePoint(x1 + (dx * 5) / 6, z1 + (dz * 5) / 6);
             refined = true;
         }
-        return new CachedRimEdge(min3, refined);
+        return new CachedRimEdge(bestElev, bestX, bestZ, refined);
     }
 
     private static long GlobalCellKey(long baseGx, long baseGz, int ix, int iz)
@@ -1675,6 +2087,7 @@ public sealed class HydrologyField
         Array.Fill(flowTo, -1);
 
         // 1. Sample raw geological heightfield on the 24 m global lattice in parallel.
+        var order = new int[n];
         Parallel.For(0, GridSide, iz =>
         {
             int wz = originZInt + iz * CellSizeInt;
@@ -1682,65 +2095,103 @@ public sealed class HydrologyField
             for (int ix = 0; ix < GridSide; ix++)
             {
                 int wx = originXInt + ix * CellSizeInt;
-                Fraction elev = _terrain.SampleRawHeightAtGridMeters(wx, wz);
-                raw[row + ix] = elev;
-                rawUm[row + ix] = (elev * F1e6).RoundToLong();
+                int idx = row + ix;
+                Fraction elev = SampleRawAtGridMeters(wx, wz);
+                raw[idx] = elev;
+                rawUm[idx] = (elev * F1e6).RoundToLong();
+                order[idx] = idx;
             }
         });
 
-        // 2. Local steepest-descent D8 flow direction on rawUm[] + collect strict local minima in parallel.
-        var rowMinima = new List<int>?[GridSide];
+        // 2. Pure strictly-downhill D8 flow direction on rawUm[] (ZERO uphill links anywhere, and lazily
+        //    rejecting any chosen edge whose 12 m midpoint crosses a > 1.75 m topographic divide).
+        var d8 = new int[n];
+        Array.Fill(d8, -1);
         Parallel.For(1, GridSide - 1, iz =>
         {
+            int wzCell = originZInt + iz * CellSizeInt;
             int row = iz * GridSide;
-            bool inSeedZ = iz >= SeedBorderMarginCells && iz < GridSide - SeedBorderMarginCells;
-            List<int>? localRowMin = null;
             for (int ix = 1; ix < GridSide - 1; ix++)
             {
+                int wxCell = originXInt + ix * CellSizeInt;
                 int i = row + ix;
                 long ce = rawUm[i];
+                long midBarrierLimit = ce + 1_750_000L;
                 long keyI = GlobalCellKey(baseGx, baseGz, ix, iz);
-                int bestTarget = -1;
-                long bestDrop = 0;
-                long bestDist = 1;
-                for (int d = 0; d < 8; d++)
+                int blockedMask = 0;
+                int finalTarget = -1;
+                while (true)
                 {
-                    int nx = ix + Dx8[d];
-                    int nz = iz + Dz8[d];
-                    int ni = nz * GridSide + nx;
-                    long drop = ce - rawUm[ni];
-                    if (drop > 0L || (drop == 0L && GlobalCellKey(baseGx, baseGz, nx, nz) < keyI))
+                    int bestDir = -1;
+                    int bestTarget = -1;
+                    long bestDrop = 0;
+                    long bestDist = 1;
+                    for (int d = 0; d < 8; d++)
                     {
-                        long dist = Dist8Scale[d];
-                        // Compare drop / dist > bestDrop / bestDist via exact 64-bit cross-product (drop < 1e9, dist ~1.4e7 -> product < 2e16 << 9e18).
-                        if (bestTarget < 0 || drop * bestDist > bestDrop * dist)
+                        if ((blockedMask & (1 << d)) != 0)
+                            continue;
+                        int nx = ix + Dx8[d];
+                        int nz = iz + Dz8[d];
+                        int ni = nz * GridSide + nx;
+                        long drop = ce - rawUm[ni];
+                        if (drop > 0L || (drop == 0L && GlobalCellKey(baseGx, baseGz, nx, nz) < keyI))
                         {
-                            bestDrop = drop;
-                            bestDist = dist;
-                            bestTarget = ni;
+                            long dist = Dist8Scale[d];
+                            if (bestTarget < 0 || drop * bestDist > bestDrop * dist)
+                            {
+                                bestDrop = drop;
+                                bestDist = dist;
+                                bestTarget = ni;
+                                bestDir = d;
+                            }
                         }
                     }
+
+                    if (bestTarget < 0)
+                        break;
+
+                    int midX = wxCell + Dx8[bestDir] * (CellSizeInt / 2);
+                    int midZ = wzCell + Dz8[bestDir] * (CellSizeInt / 2);
+                    long midUm = (SampleRawAtGridMeters(midX, midZ) * F1e6).RoundToLong();
+                    if (midUm <= midBarrierLimit)
+                    {
+                        finalTarget = bestTarget;
+                        break;
+                    }
+                    blockedMask |= 1 << bestDir;
                 }
-                flowTo[i] = bestTarget;
-                if (bestTarget < 0 && inSeedZ
-                    && ix >= SeedBorderMarginCells && ix < GridSide - SeedBorderMarginCells)
-                {
-                    localRowMin ??= new List<int>(8);
-                    localRowMin.Add(i);
-                }
+                d8[i] = finalTarget;
             }
-            rowMinima[iz] = localRowMin;
         });
 
-        var localMinima = new List<int>(450);
-        for (int iz = 1; iz < GridSide - 1; iz++)
+        // Memoized D8 terminus (strict local minimum or tile-apron boundary cell) in O(N).
+        var terminus = new int[n];
+        Array.Fill(terminus, -1);
+        var traceBuf = new List<int>(64);
+        for (int i = 0; i < n; i++)
         {
-            if (rowMinima[iz] != null)
-                localMinima.AddRange(rowMinima[iz]!);
+            if (terminus[i] >= 0) continue;
+            traceBuf.Clear();
+            int cur = i;
+            while (cur >= 0 && terminus[cur] < 0)
+            {
+                traceBuf.Add(cur);
+                int nxt = d8[cur];
+                if (nxt < 0)
+                {
+                    terminus[cur] = cur;
+                    break;
+                }
+                cur = nxt;
+            }
+            int termCell = terminus[cur];
+            for (int k = 0; k < traceBuf.Count; k++)
+                terminus[traceBuf[k]] = termCell;
         }
 
-        // 3. Seamless bounded-radius closed-basin lake/tarn solver + cycle-free least-cost pit breaching.
-        localMinima.Sort((a, b) =>
+        // 3. Exact Depression Hierarchy via ascending Union-Find (Barnes, Callaghan & Wickert 2020, Part 2).
+        //    Zero artificial basin-radius, search-radius, depth, or climb caps.
+        Array.Sort(order, (a, b) =>
         {
             int cmp = rawUm[a].CompareTo(rawUm[b]);
             if (cmp != 0) return cmp;
@@ -1748,111 +2199,575 @@ public sealed class HydrologyField
                 .CompareTo(GlobalCellKey(baseGx, baseGz, b % GridSide, b / GridSide));
         });
 
-        var stamp = new int[n];
-        var pathStamp = new int[n];
-        var parent = new int[n];
-        var inComp = new bool[n];
-        var compCells = new List<int>(128);
-        var pathList = new List<int>(64);
-        var drainCandidates = new List<int>(128);
-        var bfsQueue = new Queue<int>(128);
-        var seenEdgesThisPass = new HashSet<long>(128);
-        var rimEdgeCache = new Dictionary<long, CachedRimEdge>(2048);
-        var probeJobs = new List<RimEdgeProbeJob>(128);
-        var localHeap = new MinHeap(512);
-        int stampId = 0;
-        int pathStampId = 0;
-
-        bool CreatesCycle(int target)
+        var dsuParent = new int[n];
+        var active = new bool[n];
+        var compNode = new int[n];
+        var cellDep = new int[n];
+        for (int i = 0; i < n; i++)
         {
-            if (hasLake[target] && flowTo[target] < 0)
-                return false;
-            pathStampId++;
-            int p = parent[target];
-            while (p >= 0)
-            {
-                pathStamp[p] = pathStampId;
-                p = parent[p];
-            }
-            int walk = target;
-            int guard = 0;
-            while (walk >= 0 && guard++ < n)
-            {
-                if (pathStamp[walk] == pathStampId)
-                    return true;
-                walk = flowTo[walk];
-            }
-            return false;
+            dsuParent[i] = i;
+            compNode[i] = -2;
+            cellDep[i] = -1;
         }
 
-        bool ExtractConnectedBasin(int seedCell, int sx, int sz, Fraction ceilingElev)
+        int FindRoot(int x)
         {
-            long ceilingUm = (ceilingElev * F1e6).RoundToLong();
-            compCells.Clear();
-            bfsQueue.Clear();
-            stampId++;
-            stamp[seedCell] = stampId;
-            bfsQueue.Enqueue(seedCell);
-            while (bfsQueue.Count > 0)
+            while (dsuParent[x] != x)
             {
-                int c = bfsQueue.Dequeue();
-                int cx = c % GridSide;
-                int cz = c / GridSide;
-                if (Math.Max(Math.Abs(cx - sx), Math.Abs(cz - sz)) > MaxBasinRadiusCells)
-                    return false;
-                compCells.Add(c);
-                for (int d = 0; d < 8; d++)
+                dsuParent[x] = dsuParent[dsuParent[x]];
+                x = dsuParent[x];
+            }
+            return x;
+        }
+
+        var depSpillElev = new List<Fraction>(1024);
+        var depSpillCell = new List<int>(1024);
+        var depSpillOutCell = new List<int>(1024);
+        var depParent = new List<int>(1024);
+        var depMinElev = new List<Fraction>(1024);
+        var depSeedCell = new List<int>(1024);
+        var depChildren = new List<List<int>>(1024);
+        var depOwnCells = new List<List<int>>(1024);
+        var depIsOcean = new List<bool>(1024);
+
+        int NewDep(int seedCell, Fraction minElev, bool isOcean)
+        {
+            int id = depSpillElev.Count;
+            depSpillElev.Add(FMaxElev);
+            depSpillCell.Add(-1);
+            depSpillOutCell.Add(-1);
+            depParent.Add(-1);
+            depMinElev.Add(minElev);
+            depSeedCell.Add(seedCell);
+            depChildren.Add(new List<int>(2));
+            depOwnCells.Add(new List<int>(8));
+            depIsOcean.Add(isOcean);
+            return id;
+        }
+
+        int oceanNode = NewDep(-1, FNegInf, true);
+        var distinctRoots = new List<(int Root, int NbrCell)>(8);
+
+        for (int k = 0; k < n; k++)
+        {
+            int u = order[k];
+            int ux = u % GridSide;
+            int uz = u / GridSide;
+            bool isBorder = ux == 0 || ux == GridSide - 1 || uz == 0 || uz == GridSide - 1;
+            active[u] = true;
+
+            distinctRoots.Clear();
+            for (int d = 0; d < 8; d++)
+            {
+                int vx = ux + Dx8[d];
+                int vz = uz + Dz8[d];
+                if ((uint)vx >= (uint)GridSide || (uint)vz >= (uint)GridSide) continue;
+                int v = vz * GridSide + vx;
+                if (!active[v]) continue;
+                int r = FindRoot(v);
+                bool seen = false;
+                for (int j = 0; j < distinctRoots.Count; j++)
                 {
-                    int nx = cx + Dx8[d];
-                    int nz = cz + Dz8[d];
-                    if ((uint)nx >= (uint)GridSide || (uint)nz >= (uint)GridSide) continue;
-                    int ni = nz * GridSide + nx;
-                    if (stamp[ni] == stampId) continue;
-                    // Exact < ceilingElev guarantees EVERY dry 8-neighbor outside compCells has raw >= ceilingElev.
-                    if (rawUm[ni] < ceilingUm)
+                    if (distinctRoots[j].Root == r)
                     {
-                        stamp[ni] = stampId;
-                        bfsQueue.Enqueue(ni);
+                        if (rawUm[v] < rawUm[distinctRoots[j].NbrCell])
+                            distinctRoots[j] = (r, v);
+                        seen = true;
+                        break;
+                    }
+                }
+                if (!seen)
+                    distinctRoots.Add((r, v));
+            }
+
+            if (isBorder)
+            {
+                compNode[u] = oceanNode;
+                for (int j = 0; j < distinctRoots.Count; j++)
+                {
+                    int r = distinctRoots[j].Root;
+                    int rn = compNode[r];
+                    if (rn != oceanNode)
+                    {
+                        depSpillElev[rn] = raw[u];
+                        depSpillCell[rn] = u;
+                        depSpillOutCell[rn] = u;
+                        depParent[rn] = oceanNode;
+                        depChildren[oceanNode].Add(rn);
+                    }
+                    dsuParent[r] = u;
+                }
+                compNode[u] = oceanNode;
+                cellDep[u] = oceanNode;
+            }
+            else if (distinctRoots.Count == 0)
+            {
+                int dn = NewDep(u, raw[u], false);
+                compNode[u] = dn;
+                depOwnCells[dn].Add(u);
+                cellDep[u] = dn;
+            }
+            else if (distinctRoots.Count == 1)
+            {
+                int r = distinctRoots[0].Root;
+                int rn = compNode[r];
+                dsuParent[u] = r;
+                if (rn != oceanNode)
+                    depOwnCells[rn].Add(u);
+                cellDep[u] = rn;
+            }
+            else
+            {
+                int oceanRoot = -1;
+                int oceanNbr = -1;
+                for (int j = 0; j < distinctRoots.Count; j++)
+                {
+                    if (compNode[distinctRoots[j].Root] == oceanNode)
+                    {
+                        oceanRoot = distinctRoots[j].Root;
+                        oceanNbr = distinctRoots[j].NbrCell;
+                        break;
+                    }
+                }
+
+                if (oceanRoot >= 0)
+                {
+                    for (int j = 0; j < distinctRoots.Count; j++)
+                    {
+                        int r = distinctRoots[j].Root;
+                        int rn = compNode[r];
+                        if (rn != oceanNode)
+                        {
+                            depSpillElev[rn] = raw[u];
+                            depSpillCell[rn] = u;
+                            depSpillOutCell[rn] = oceanNbr;
+                            depParent[rn] = oceanNode;
+                            depChildren[oceanNode].Add(rn);
+                        }
+                        if (r != oceanRoot)
+                            dsuParent[r] = oceanRoot;
+                    }
+                    dsuParent[u] = oceanRoot;
+                    cellDep[u] = oceanNode;
+                }
+                else
+                {
+                    Fraction minE = raw[u];
+                    int deepestIdx = 0;
+                    for (int j = 0; j < distinctRoots.Count; j++)
+                    {
+                        int rn = compNode[distinctRoots[j].Root];
+                        if (depMinElev[rn] < minE)
+                        {
+                            minE = depMinElev[rn];
+                            deepestIdx = j;
+                        }
+                    }
+                    int parentDep = NewDep(depSeedCell[compNode[distinctRoots[deepestIdx].Root]], minE, false);
+                    for (int j = 0; j < distinctRoots.Count; j++)
+                    {
+                        int r = distinctRoots[j].Root;
+                        int rn = compNode[r];
+                        depSpillElev[rn] = raw[u];
+                        depSpillCell[rn] = u;
+                        int otherIdx = j != deepestIdx ? deepestIdx : (deepestIdx == 0 ? 1 : 0);
+                        depSpillOutCell[rn] = distinctRoots[otherIdx].NbrCell;
+                        depParent[rn] = parentDep;
+                        depChildren[parentDep].Add(rn);
+                        dsuParent[r] = u;
+                    }
+                    compNode[u] = parentDep;
+                    depOwnCells[parentDep].Add(u);
+                    cellDep[u] = parentDep;
+                }
+            }
+        }
+
+        // 3b. Local snowmelt runoff (Caine 1996, Green Lakes Valley) and steady-state Fill-Spill-Merge
+        //     water balance (Barnes, Callaghan & Wickert 2021; Rosenberry et al. 2015; Farnsworth et al. 1982).
+        var localQ = new Fraction[n];
+        for (int i = 0; i < n; i++)
+        {
+            if (rawUm[i] <= 85_000_000L)
+            {
+                localQ[i] = FBaseCellRunoff;
+            }
+            else
+            {
+                Fraction alpineRunoff = Fraction.One + FAlpineRunoffGain * ModelMath.SmoothStep(F85, F215, raw[i]);
+                localQ[i] = FBaseCellRunoff * alpineRunoff;
+            }
+        }
+
+        int numDeps = depSpillElev.Count;
+        var depSubtreeCount = new int[numDeps];
+        var depLossAtSpill = new Fraction[numDeps];
+        var depInflowQ = new Fraction[numDeps];
+        for (int i = 0; i < n; i++)
+        {
+            int ld = cellDep[terminus[i]];
+            if (ld >= 0 && !depIsOcean[ld])
+                depInflowQ[ld] = depInflowQ[ld] + localQ[i];
+        }
+
+        var postOrder = new List<int>(numDeps);
+        var dfsStack = new Stack<(int Node, bool Expanded)>(numDeps);
+        dfsStack.Push((oceanNode, false));
+        while (dfsStack.Count > 0)
+        {
+            var (u, expanded) = dfsStack.Pop();
+            if (expanded)
+            {
+                postOrder.Add(u);
+                continue;
+            }
+            dfsStack.Push((u, true));
+            List<int> chList = depChildren[u];
+            for (int j = 0; j < chList.Count; j++)
+                dfsStack.Push((chList[j], false));
+        }
+
+        // Exact O(N) subtree cell counts: every cell assigned to depression d or its children
+        // entered the ascending Union-Find at or below depSpillElev[d] (Barnes, Callaghan & Wickert 2020).
+        for (int idx = 0; idx < postOrder.Count; idx++)
+        {
+            int d = postOrder[idx];
+            if (depIsOcean[d]) continue;
+            int cnt = depOwnCells[d].Count;
+            List<int> chList = depChildren[d];
+            for (int j = 0; j < chList.Count; j++)
+                cnt += depSubtreeCount[chList[j]];
+            depSubtreeCount[d] = cnt;
+            depLossAtSpill[d] = FLakeLossM3PerSecPerCell * Fraction.Of(cnt);
+        }
+
+        var depPendingQ = new Fraction[numDeps];
+        Array.Copy(depInflowQ, depPendingQ, numDeps);
+        var depRoutedQ = new Fraction[numDeps];
+        var depSpillQ = new Fraction[numDeps];
+        var depFull = new bool[numDeps];
+        var depMerged = new bool[numDeps];
+        var workQueue = new Queue<int>(numDeps);
+        var inWork = new bool[numDeps];
+        for (int d = 1; d < numDeps; d++)
+        {
+            if (depChildren[d].Count == 0 && depPendingQ[d] > Fraction.Zero)
+            {
+                workQueue.Enqueue(d);
+                inWork[d] = true;
+            }
+        }
+
+        while (workQueue.Count > 0)
+        {
+            int d = workQueue.Dequeue();
+            inWork[d] = false;
+            if (depIsOcean[d] || depMerged[d]) continue;
+
+            Fraction excess = depPendingQ[d] - depLossAtSpill[d];
+            if (excess <= F1e_9) continue;
+
+            depFull[d] = true;
+            int p = depParent[d];
+            if (depIsOcean[p])
+            {
+                depRoutedQ[d] = excess;
+                depSpillQ[d] = excess;
+                continue;
+            }
+
+            List<int> sibs = depChildren[p];
+            bool allSibsFull = true;
+            for (int j = 0; j < sibs.Count; j++)
+            {
+                if (!depFull[sibs[j]])
+                {
+                    allSibsFull = false;
+                    break;
+                }
+            }
+
+            if (allSibsFull)
+            {
+                Fraction totalP = depInflowQ[p];
+                for (int j = 0; j < sibs.Count; j++)
+                {
+                    int sib = sibs[j];
+                    totalP = totalP + (depPendingQ[sib] - depRoutedQ[sib]);
+                    depMerged[sib] = true;
+                    depSpillQ[sib] = Fraction.Zero;
+                }
+                depPendingQ[p] = totalP;
+                if (!inWork[p])
+                {
+                    workQueue.Enqueue(p);
+                    inWork[p] = true;
+                }
+            }
+            else
+            {
+                Fraction deltaQ = excess - depRoutedQ[d];
+                if (deltaQ > F1e_9)
+                {
+                    depRoutedQ[d] = excess;
+                    depSpillQ[d] = excess;
+                    int outC = depSpillOutCell[d];
+                    int recvDep = outC >= 0 ? cellDep[terminus[outC]] : -1;
+                    while (recvDep >= 0 && !depIsOcean[recvDep] && depMerged[recvDep])
+                        recvDep = depParent[recvDep];
+                    if (recvDep >= 0 && !depIsOcean[recvDep])
+                    {
+                        depPendingQ[recvDep] = depPendingQ[recvDep] + deltaQ;
+                        if (!inWork[recvDep])
+                        {
+                            workQueue.Enqueue(recvDep);
+                            inWork[recvDep] = true;
+                        }
                     }
                 }
             }
+        }
+
+        // 3c. Continuous 4–6 m rim verification of every standing lake/pond and exact downhill spillway hookup.
+        //     Ensures zero perched water sheets overhang narrower continuous saddles while routing every
+        //     overflowing basin's discharge cleanly out of its lowest shoreline notch.
+        var inComp = new bool[n];
+        var compCells = new List<int>(128);
+        var seenEdgesThisPass = new HashSet<long>(128);
+        var rimEdgeCache = new Dictionary<long, CachedRimEdge>(2048);
+        var probeJobs = new List<RimEdgeProbeJob>(128);
+        var lakeOutletInject = new List<(int ShoreCell, int OutCell, Fraction Q, (Fraction X, Fraction Z)[]? Waypoints)>(256);
+        var subGridPitLinks = new List<(int PitCell, int OutCell, (Fraction X, Fraction Z)[]? Waypoints)>(256);
+        var couloirWaypoints = new Dictionary<int, (Fraction X, Fraction Z)[]>();
+        var bfsStamp = new int[n];
+        int bfsStampId = 0;
+        var endorheicBuf = new List<int>(128);
+        var subtreeStack = new Stack<int>(64);
+        // Track per-lake component IDs so watershed chainage propagates cleanly through lakes/tarns
+        // to their spillway outlets (keeping continuous headwater-to-mouth stream distance).
+        var lakeCompId = new int[n];
+        Array.Fill(lakeCompId, -1);
+        int nextLakeCompId = 0;
+
+        bool TryTraceSubGridCouloir(
+            int startCell, int notchXInt, int notchZInt, Fraction ceilingElev,
+            Fraction competitorBarrierElev,
+            bool[]? excludedComp,
+            out int targetCell, out (Fraction X, Fraction Z)[]? waypoints, out Fraction barrierElev)
+        {
+            targetCell = -1;
+            waypoints = null;
+            barrierElev = FMaxElev;
+            if (notchXInt == int.MinValue || notchZInt == int.MinValue)
+                return false;
+            int startX = originXInt + (startCell % GridSide) * CellSizeInt;
+            int startZ = originZInt + (startCell / GridSide) * CellSizeInt;
+            if (Math.Abs(notchXInt - startX) > CellSizeInt * 2 || Math.Abs(notchZInt - startZ) > CellSizeInt * 2)
+                return false;
+            Fraction startNotchE = SampleRawAtGridMeters(notchXInt, notchZInt);
+            if (startNotchE > ceilingElev + F0_45 || startNotchE >= competitorBarrierElev)
+                return false;
+
+            // Lowest-barrier min-max search on a 6 m sub-grid around the rim notch with exact
+            // branch-and-bound pruning against the competing 24 m lattice barrier (zero invented caps).
+            var visited = new Dictionary<long, int>(96);
+            var nodeXs = new List<int>(96) { notchXInt };
+            var nodeZs = new List<int>(96) { notchZInt };
+            var nodeParent = new List<int>(96) { -1 };
+            var open = new List<(int Id, Fraction Barrier)>(96) { (0, startNotchE) };
+            visited[((long)notchXInt << 32) ^ (uint)notchZInt] = 0;
+
+            int goalId = -1;
+            int goalCell = -1;
+            int expansions = 0;
+            while (open.Count > 0 && expansions++ < 96)
+            {
+                int bestIdx = 0;
+                Fraction bestB = open[0].Barrier;
+                for (int i = 1; i < open.Count; i++)
+                {
+                    if (open[i].Barrier < bestB)
+                    {
+                        bestB = open[i].Barrier;
+                        bestIdx = i;
+                    }
+                }
+                int id = open[bestIdx].Id;
+                Fraction curB = bestB;
+                int last = open.Count - 1;
+                open[bestIdx] = open[last];
+                open.RemoveAt(last);
+                if (curB >= competitorBarrierElev)
+                    break;
+
+                int cx = nodeXs[id];
+                int cz = nodeZs[id];
+                if (id > 0)
+                {
+                    int cgx = Math.Clamp((cx - originXInt + CellSizeInt / 2) / CellSizeInt, 0, GridSide - 1);
+                    int cgz = Math.Clamp((cz - originZInt + CellSizeInt / 2) / CellSizeInt, 0, GridSide - 1);
+                    int cIdx = cgz * GridSide + cgx;
+                    bool isExcluded = cIdx == startCell || (excludedComp != null && excludedComp[cIdx]);
+                    if (!isExcluded)
+                    {
+                        bool atBorder = cgx <= 1 || cgx >= GridSide - 2 || cgz <= 1 || cgz >= GridSide - 2;
+                        if (atBorder || hasLake[cIdx] || raw[cIdx] <= ceilingElev + F0_45)
+                        {
+                            goalId = id;
+                            goalCell = cIdx;
+                            barrierElev = curB;
+                            break;
+                        }
+                    }
+                }
+
+                for (int dir = 0; dir < 8; dir++)
+                {
+                    int nx = cx + Dx8[dir] * 6;
+                    int nz = cz + Dz8[dir] * 6;
+                    if (Math.Abs(nx - notchXInt) > 72 || Math.Abs(nz - notchZInt) > 72)
+                        continue;
+                    int gx = (nx - originXInt + CellSizeInt / 2) / CellSizeInt;
+                    int gz = (nz - originZInt + CellSizeInt / 2) / CellSizeInt;
+                    if ((uint)gx >= (uint)GridSide || (uint)gz >= (uint)GridSide) continue;
+                    long key = ((long)nx << 32) ^ (uint)nz;
+                    if (visited.ContainsKey(key)) continue;
+                    Fraction ne = SampleRawAtGridMeters(nx, nz);
+                    Fraction nb = ne > curB ? ne : curB;
+                    if (nb >= competitorBarrierElev) continue;
+                    int nid = nodeXs.Count;
+                    visited[key] = nid;
+                    nodeXs.Add(nx);
+                    nodeZs.Add(nz);
+                    nodeParent.Add(id);
+                    open.Add((nid, nb));
+                }
+            }
+
+            if (goalId < 0 || goalCell < 0)
+                return false;
+
+            var rev = new List<(Fraction X, Fraction Z)>(16);
+            int p = nodeParent[goalId];
+            while (p >= 0)
+            {
+                rev.Add((Fraction.Of(nodeXs[p]), Fraction.Of(nodeZs[p])));
+                p = nodeParent[p];
+            }
+            if (rev.Count == 0)
+                rev.Add((Fraction.Of(notchXInt), Fraction.Of(notchZInt)));
+            rev.Reverse();
+            targetCell = goalCell;
+            waypoints = rev.ToArray();
             return true;
         }
 
-        bool VerifyAndTrimBasin(int seedCell, int sx, int sz, Fraction seedRaw, Fraction initialSurface, out Fraction finalSurface)
+        void ExtractBasinSubCells(int depId, long ceilingUm)
         {
-            finalSurface = initialSurface;
-            if (!ExtractConnectedBasin(seedCell, sx, sz, finalSurface))
-                return false;
-            if (!MeetsBasinSizeAndDepth(compCells.Count, finalSurface - seedRaw))
-                return false;
+            compCells.Clear();
+            subtreeStack.Clear();
+            subtreeStack.Push(depId);
+            while (subtreeStack.Count > 0)
+            {
+                int curD = subtreeStack.Pop();
+                List<int> own = depOwnCells[curD];
+                for (int j = 0; j < own.Count; j++)
+                {
+                    int c = own[j];
+                    if (rawUm[c] < ceilingUm)
+                        compCells.Add(c);
+                }
+                List<int> chList = depChildren[curD];
+                for (int j = 0; j < chList.Count; j++)
+                    subtreeStack.Push(chList[j]);
+            }
+        }
 
+        for (int d = 1; d < numDeps; d++)
+        {
+            if (depMerged[d]) continue;
+            bool overflows = depFull[d];
+            if (!overflows && depPendingQ[d] <= Fraction.Zero) continue;
+            if (depSubtreeCount[d] <= 0) continue;
+
+            Fraction targetSurf;
+            if (overflows)
+            {
+                targetSurf = depSpillElev[d];
+            }
+            else
+            {
+                // Seepage-evaporation equilibrium level where cumulative lake loss equals inflow Q.
+                endorheicBuf.Clear();
+                subtreeStack.Clear();
+                subtreeStack.Push(d);
+                while (subtreeStack.Count > 0)
+                {
+                    int curD = subtreeStack.Pop();
+                    endorheicBuf.AddRange(depOwnCells[curD]);
+                    List<int> chList = depChildren[curD];
+                    for (int j = 0; j < chList.Count; j++)
+                        subtreeStack.Push(chList[j]);
+                }
+                endorheicBuf.Sort((a, b) => rawUm[a].CompareTo(rawUm[b]));
+
+                Fraction qIn = depPendingQ[d];
+                Fraction cumLoss = Fraction.Zero;
+                targetSurf = depMinElev[d];
+                for (int i = 0; i < endorheicBuf.Count; i++)
+                {
+                    cumLoss = cumLoss + FLakeLossM3PerSecPerCell;
+                    targetSurf = raw[endorheicBuf[i]];
+                    if (cumLoss >= qIn)
+                    {
+                        if (i + 1 < endorheicBuf.Count)
+                        {
+                            Fraction mid = (raw[endorheicBuf[i]] + raw[endorheicBuf[i + 1]]) * F0_5;
+                            targetSurf = mid.Min(depSpillElev[d]);
+                        }
+                        break;
+                    }
+                }
+            }
+
+            int seedCell = depSeedCell[d];
+            Fraction seedRaw = depMinElev[d];
+            Fraction verifiedSurf = targetSurf;
+            int lastRimMinX = int.MinValue;
+            int lastRimMinZ = int.MinValue;
             bool rimVerified = false;
             for (int iter = 0; iter < 6; iter++)
             {
+                ExtractBasinSubCells(d, (verifiedSurf * F1e6).RoundToLong());
+                if (compCells.Count == 0)
+                    break;
+
                 for (int k = 0; k < compCells.Count; k++)
                     inComp[compCells[k]] = true;
-                Fraction minReqDepth = compCells.Count >= MinQualifyingLakeCells
-                    ? FMinQualifyingLakeDepth
-                    : FMinSingleCellKettleDepth;
-                Fraction minAllowedRim = seedRaw + minReqDepth + FRimSafetyMargin;
                 Fraction rimMin = VerifyBasinRimSurfaceStrict(
                     compCells, inComp, seenEdgesThisPass, rimEdgeCache, probeJobs,
-                    raw, originXInt, originZInt, finalSurface + FRimSafetyMargin, minAllowedRim);
+                    raw, originXInt, originZInt, verifiedSurf + FRimContainmentMargin, seedRaw + F0_05,
+                    out int rimX, out int rimZ);
                 for (int k = 0; k < compCells.Count; k++)
                     inComp[compCells[k]] = false;
+                if (rimX != int.MinValue)
+                {
+                    lastRimMinX = rimX;
+                    lastRimMinZ = rimZ;
+                }
 
-                Fraction nextSurface = finalSurface.Min(rimMin - FRimSafetyMargin);
-                if (!MeetsBasinSizeAndDepth(compCells.Count, nextSurface - seedRaw))
-                    return false;
-
-                bool lowered = nextSurface < finalSurface - F0_02;
-                finalSurface = nextSurface;
+                Fraction nextSurf = verifiedSurf.Min(rimMin - FRimContainmentMargin);
+                if (nextSurf <= seedRaw + F0_04)
+                {
+                    compCells.Clear();
+                    break;
+                }
+                bool lowered = nextSurf < verifiedSurf - F0_02;
                 int prevCount = compCells.Count;
-                if (!ExtractConnectedBasin(seedCell, sx, sz, finalSurface))
-                    return false;
-                if (!MeetsBasinSizeAndDepth(compCells.Count, finalSurface - seedRaw))
-                    return false;
+                verifiedSurf = nextSurf;
+                ExtractBasinSubCells(d, (verifiedSurf * F1e6).RoundToLong());
+                if (compCells.Count == 0)
+                    break;
                 if (!lowered && compCells.Count == prevCount)
                 {
                     rimVerified = true;
@@ -1860,289 +2775,340 @@ public sealed class HydrologyField
                 }
             }
 
-            return rimVerified && MeetsBasinSizeAndDepth(compCells.Count, finalSurface - seedRaw);
-        }
-
-        void ReverseBreachPath(int target)
-        {
-            int cur = target;
-            int prev = parent[cur];
-            while (prev >= 0)
+            if (rimVerified && compCells.Count > 0)
             {
-                flowTo[prev] = cur;
-                cur = prev;
-                prev = parent[cur];
-            }
-        }
-
-        for (int m = 0; m < localMinima.Count; m++)
-        {
-            int seed = localMinima[m];
-            if (hasLake[seed] || flowTo[seed] >= 0)
-                continue;
-
-            int sx = seed % GridSide;
-            int sz = seed / GridSide;
-            Fraction seedRaw = raw[seed];
-            long seedRawUm = rawUm[seed];
-            long seedKey = GlobalCellKey(baseGx, baseGz, sx, sz);
-
-            stampId++;
-            localHeap.Clear();
-            drainCandidates.Clear();
-            stamp[seed] = stampId;
-            parent[seed] = -1;
-            localHeap.Push(seed, seedRawUm);
-
-            Fraction waterLevel = seedRaw;
-            long waterLevelUm = seedRawUm;
-            bool escaped = false;
-            int escapeTarget = -1;
-            bool hasCapSurface = false;
-            Fraction capSurface = Fraction.Zero;
-            bool hitCap = false;
-
-            while (localHeap.Count > 0)
-            {
-                int u = localHeap.Pop();
-                long huUm = rawUm[u];
-                int ux = u % GridSide;
-                int uz = u / GridSide;
-
-                bool isLower = u != seed
-                    && (huUm < seedRawUm
-                        || (huUm == seedRawUm && GlobalCellKey(baseGx, baseGz, ux, uz) < seedKey)
-                        || (hasLake[u] && lakeSurface[u] < waterLevel));
-                if (isLower && !CreatesCycle(u))
+                bool isTarn = verifiedSurf >= F45 || compCells.Count < 12;
+                int thisLakeId = nextLakeCompId++;
+                for (int k = 0; k < compCells.Count; k++)
                 {
-                    escaped = true;
-                    escapeTarget = u;
-                    break;
+                    int ci = compCells[k];
+                    hasLake[ci] = true;
+                    lakeSurface[ci] = verifiedSurf;
+                    lakeIsTarn[ci] = isTarn;
+                    lakeCompId[ci] = thisLakeId;
+                    inComp[ci] = true;
                 }
 
-                int dist = Math.Max(Math.Abs(ux - sx), Math.Abs(uz - sz));
-                // Record candidate drain exits in ascending elevation order; defer CreatesCycle() lazily
-                // until the rare fallback breach branch instead of walking the downstream chain per cell.
-                if (u != seed && dist >= 2
-                    && (flowTo[u] >= 0 || hasLake[u] || dist >= MaxSearchRadiusCells))
+                if (overflows && depSpillQ[d] > F1e_9)
                 {
-                    drainCandidates.Add(u);
-                }
+                    // Find the lowest dry 8-neighbor on the verified rim perimeter so the outlet stream
+                    // emerges smoothly from the exact lowest saddle/notch without climbing any rim crest.
+                    int bestShore = -1;
+                    int bestOut = -1;
+                    long bestOutUm = long.MaxValue;
+                    int gridOut = depSpillOutCell[d];
 
-                if (ux <= 1 || ux >= GridSide - 2 || uz <= 1 || uz >= GridSide - 2 || dist > MaxSearchRadiusCells)
-                {
-                    if (huUm < waterLevelUm - 1L && !CreatesCycle(u))
-                    {
-                        escaped = true;
-                        escapeTarget = u;
-                        break;
-                    }
-                    hitCap = true;
-                    if (!hasCapSurface)
-                    {
-                        hasCapSurface = true;
-                        capSurface = raw[u];
-                    }
-                    break;
-                }
-
-                if (dist > MaxBasinRadiusCells && !hasCapSurface && huUm >= waterLevelUm - 1L)
-                {
-                    hasCapSurface = true;
-                    capSurface = raw[u];
-                }
-
-                if (huUm - seedRawUm > 12_000_000L)
-                {
-                    hitCap = true;
-                    if (!hasCapSurface)
-                    {
-                        hasCapSurface = true;
-                        capSurface = raw[u].Min(seedRaw + FMaxTerminalValleyLakeDepth);
-                    }
-                    break;
-                }
-
-                if (huUm > waterLevelUm)
-                {
-                    waterLevelUm = huUm;
-                    waterLevel = raw[u];
-                }
-
-                for (int d = 0; d < 8; d++)
-                {
-                    int vx = ux + Dx8[d];
-                    int vz = uz + Dz8[d];
-                    if ((uint)vx >= (uint)GridSide || (uint)vz >= (uint)GridSide) continue;
-                    int v = vz * GridSide + vx;
-                    if (stamp[v] == stampId) continue;
-                    stamp[v] = stampId;
-                    parent[v] = u;
-                    localHeap.Push(v, rawUm[v]);
-                }
-            }
-
-            if (escaped && escapeTarget >= 0)
-            {
-                Fraction spillElev = waterLevel;
-                Fraction depth = spillElev - seedRaw;
-                bool formedLake = false;
-
-                if (depth >= FMinQualifyingLakeDepth && depth <= FMaxClosedLakeDepth
-                    && VerifyAndTrimBasin(seed, sx, sz, seedRaw, spillElev, out Fraction verifiedSurface))
-                {
-                    for (int k = 0; k < compCells.Count; k++)
-                        inComp[compCells[k]] = true;
-
-                    pathList.Clear();
-                    for (int xCell = escapeTarget; xCell >= 0; xCell = parent[xCell])
-                        pathList.Add(xCell);
-
-                    int spillExitIdx = -1;
-                    for (int k = 0; k < pathList.Count; k++)
-                    {
-                        if (inComp[pathList[k]])
-                        {
-                            spillExitIdx = k;
-                            break;
-                        }
-                    }
-
-                    if (spillExitIdx > 0)
-                    {
-                        bool isTarn = verifiedSurface >= F45 || compCells.Count < 12;
-                        for (int k = 0; k < compCells.Count; k++)
-                        {
-                            int ci = compCells[k];
-                            hasLake[ci] = true;
-                            lakeSurface[ci] = verifiedSurface;
-                            lakeIsTarn[ci] = isTarn;
-                        }
-
-                        for (int k = spillExitIdx; k > 0; k--)
-                            flowTo[pathList[k]] = pathList[k - 1];
-
-                        int spillCell = pathList[spillExitIdx];
-                        int lakeBfsStamp = ++stampId;
-                        bfsQueue.Clear();
-                        stamp[spillCell] = lakeBfsStamp;
-                        bfsQueue.Enqueue(spillCell);
-                        while (bfsQueue.Count > 0)
-                        {
-                            int c = bfsQueue.Dequeue();
-                            int cx = c % GridSide;
-                            int cz = c / GridSide;
-                            for (int d = 0; d < 8; d++)
-                            {
-                                int nx = cx + Dx8[d];
-                                int nz = cz + Dz8[d];
-                                if ((uint)nx >= (uint)GridSide || (uint)nz >= (uint)GridSide) continue;
-                                int ni = nz * GridSide + nx;
-                                if (stamp[ni] == lakeBfsStamp || !inComp[ni]) continue;
-                                stamp[ni] = lakeBfsStamp;
-                                flowTo[ni] = c;
-                                bfsQueue.Enqueue(ni);
-                            }
-                        }
-
-                        formedLake = true;
-                    }
-
-                    for (int k = 0; k < compCells.Count; k++)
-                        inComp[compCells[k]] = false;
-                }
-
-                if (!formedLake)
-                    ReverseBreachPath(escapeTarget);
-                continue;
-            }
-
-            // Oversized enclosed valley basin: form a bounded, rim-verified terminal lake if deep enough,
-            // otherwise breach out through the lowest non-cycle drain candidate so NO stream ever dies on dry land.
-            bool formedTerminal = false;
-            if (hitCap && hasCapSurface)
-            {
-                Fraction targetSurf = capSurface.Min(seedRaw + FMaxTerminalValleyLakeDepth);
-                if (targetSurf - seedRaw >= FMinQualifyingLakeDepth
-                    && VerifyAndTrimBasin(seed, sx, sz, seedRaw, targetSurf, out Fraction verifiedSurface))
-                {
-                    bool isTarn = verifiedSurface >= F45 || compCells.Count < 12;
                     for (int k = 0; k < compCells.Count; k++)
                     {
                         int ci = compCells[k];
-                        hasLake[ci] = true;
-                        lakeSurface[ci] = verifiedSurface;
-                        lakeIsTarn[ci] = isTarn;
-                        flowTo[ci] = -1;
+                        int cx = ci % GridSide;
+                        int cz = ci / GridSide;
+                        for (int dir = 0; dir < 8; dir++)
+                        {
+                            int nx = cx + Dx8[dir];
+                            int nz = cz + Dz8[dir];
+                            if ((uint)nx >= (uint)GridSide || (uint)nz >= (uint)GridSide) continue;
+                            int ni = nz * GridSide + nx;
+                            if (inComp[ni]) continue;
+                            long rni = rawUm[ni];
+                            if (ni == gridOut && rni <= (verifiedSurf * F1e6).RoundToLong() + 250_000L)
+                            {
+                                bestShore = ci;
+                                bestOut = ni;
+                                bestOutUm = long.MinValue;
+                                break;
+                            }
+                            if (rni < bestOutUm)
+                            {
+                                bestOutUm = rni;
+                                bestShore = ci;
+                                bestOut = ni;
+                            }
+                        }
+                        if (bestOutUm == long.MinValue)
+                            break;
                     }
-                    formedTerminal = true;
-                }
-            }
 
-            if (!formedTerminal)
-            {
-                for (int k = 0; k < drainCandidates.Count; k++)
-                {
-                    int cand = drainCandidates[k];
-                    if (!CreatesCycle(cand))
+                    (Fraction X, Fraction Z)[]? outletWaypoints = null;
+                    if (bestOut >= 0 && raw[bestOut] > verifiedSurf + F0_60 && lastRimMinX != int.MinValue)
                     {
-                        ReverseBreachPath(cand);
-                        break;
+                        // Sub-grid rim notch lowered the lake below every 24 m dry grid neighbor:
+                        // trace continuous 6 m steepest descent out of the exact notch instead of tunneling over a ridge.
+                        int notchShore = bestShore;
+                        long bestShoreDistSq = long.MaxValue;
+                        for (int k = 0; k < compCells.Count; k++)
+                        {
+                            int ci = compCells[k];
+                            long ddx = (originXInt + (ci % GridSide) * CellSizeInt) - lastRimMinX;
+                            long ddz = (originZInt + (ci / GridSide) * CellSizeInt) - lastRimMinZ;
+                            long dSq = ddx * ddx + ddz * ddz;
+                            if (dSq < bestShoreDistSq)
+                            {
+                                bestShoreDistSq = dSq;
+                                notchShore = ci;
+                            }
+                        }
+                        if (TryTraceSubGridCouloir(notchShore, lastRimMinX, lastRimMinZ, verifiedSurf + F0_25, raw[bestOut], inComp, out int couloirOut, out var wps, out _))
+                        {
+                            bestShore = notchShore;
+                            bestOut = couloirOut;
+                            outletWaypoints = wps;
+                        }
                     }
+
+                    if (bestShore >= 0 && bestOut >= 0)
+                        lakeOutletInject.Add((bestShore, bestOut, depSpillQ[d], outletWaypoints));
+                }
+
+                for (int k = 0; k < compCells.Count; k++)
+                    inComp[compCells[k]] = false;
+            }
+            else if (overflows && depSpillQ[d] > F1e_9)
+            {
+                // Find the lowest 24 m dry neighbor first as the exact branch-and-bound competitor,
+                // then trace the 6 m continuous couloir through the verified rim notch if strictly lower.
+                int sx = seedCell % GridSide;
+                int sz = seedCell / GridSide;
+                int bestNbr = -1;
+                long bestNbrUm = long.MaxValue;
+                for (int dir = 0; dir < 8; dir++)
+                {
+                    int nx = sx + Dx8[dir];
+                    int nz = sz + Dz8[dir];
+                    if ((uint)nx >= (uint)GridSide || (uint)nz >= (uint)GridSide) continue;
+                    int ni = nz * GridSide + nx;
+                    if (rawUm[ni] < bestNbrUm)
+                    {
+                        bestNbrUm = rawUm[ni];
+                        bestNbr = ni;
+                    }
+                }
+                Fraction bestNbrElev = bestNbr >= 0 ? raw[bestNbr] : FMaxElev;
+                if (TryTraceSubGridCouloir(seedCell, lastRimMinX, lastRimMinZ, seedRaw + F0_25, bestNbrElev, null, out int couloirOut, out var wps, out _))
+                {
+                    subGridPitLinks.Add((seedCell, couloirOut, wps));
+                }
+                else if (bestNbr >= 0)
+                {
+                    subGridPitLinks.Add((seedCell, bestNbr, null));
                 }
             }
         }
 
-        // 3b. Guarantee zero remaining non-lake dry dead-end pits inside the core + 6-cell halo.
-        int pitMin = Math.Max(2, ApronCells - 6);
-        int pitMax = Math.Min(GridSide - 3, ApronCells + CoreCells + 6);
-        for (int iz = pitMin; iz <= pitMax; iz++)
+        // 4. Build final strictly-downhill flow graph & run O(N) Kahn topological flow accumulation
+        //    with exact mass conservation (dry slopes accumulate localQ + lake outlet spillQ; lake interiors
+        //    do not double-count incoming Q because FSM already solved their exact outflow).
+        for (int i = 0; i < n; i++)
+            flowTo[i] = hasLake[i] ? -1 : d8[i];
+
+        bool WouldCreateCycle(int src, int dst)
+        {
+            int cur = dst;
+            int guard = 0;
+            while (cur >= 0 && guard++ < n)
+            {
+                if (cur == src) return true;
+                cur = flowTo[cur];
+            }
+            return false;
+        }
+
+        // Wire any remaining interior dry pit (which survived rim-trimming only because a continuous
+        // sub-grid drainage notch existed below its 24 m lattice elevation) cleanly along the lowest-barrier
+        // strictly-acyclic exit path so zero active channels terminate abruptly on dry land.
+        var pathCheckStamp = new int[n];
+        int pathCheckId = 0;
+        bool WouldCreateCycleOnPath(int[] parentArr, int targetCell)
+        {
+            pathCheckId++;
+            int p = parentArr[targetCell];
+            while (p >= 0)
+            {
+                pathCheckStamp[p] = pathCheckId;
+                p = parentArr[p];
+            }
+            int cur = targetCell;
+            int guard = 0;
+            while (cur >= 0 && guard++ < n)
+            {
+                if (pathCheckStamp[cur] == pathCheckId)
+                    return true;
+                cur = flowTo[cur];
+            }
+            return false;
+        }
+
+        // Hook up verified sub-grid couloir pit links, then resolve any remaining dry interior pits.
+        for (int i = 0; i < subGridPitLinks.Count; i++)
+        {
+            var (pitCell, outCell, wps) = subGridPitLinks[i];
+            if (!hasLake[pitCell] && flowTo[pitCell] < 0 && !WouldCreateCycle(pitCell, outCell))
+            {
+                flowTo[pitCell] = outCell;
+                if (wps != null && wps.Length > 0)
+                    couloirWaypoints[pitCell] = wps;
+            }
+        }
+
+        var pitParent = new int[n];
+        var pitHeapCell = new int[256];
+        var pitHeapBarrier = new long[256];
+        for (int iz = 2; iz < GridSide - 2; iz++)
         {
             int row = iz * GridSide;
-            for (int ix = pitMin; ix <= pitMax; ix++)
+            for (int ix = 2; ix < GridSide - 2; ix++)
             {
-                int seed = row + ix;
-                if (flowTo[seed] >= 0 || hasLake[seed])
+                int pit = row + ix;
+                if (hasLake[pit] || flowTo[pit] >= 0)
                     continue;
 
-                stampId++;
-                localHeap.Clear();
-                stamp[seed] = stampId;
-                parent[seed] = -1;
-                localHeap.Push(seed, rawUm[seed]);
-                int foundExit = -1;
-                while (localHeap.Count > 0)
+                // If all eight 24 m neighbors sit > 1.0 m above this dry pit (e.g. a sibling pocket left dry
+                // after rim verification of a merged depression), resolve its true lowest continuous saddle
+                // on the 6 m sub-grid before falling back to the coarse 24 m lattice.
+                long minNbrUm = long.MaxValue;
+                for (int dir = 0; dir < 8; dir++)
                 {
-                    int u = localHeap.Pop();
-                    int ux = u % GridSide;
-                    int uz = u / GridSide;
-                    if (u != seed
-                        && (flowTo[u] >= 0 || hasLake[u] || ux <= 1 || ux >= GridSide - 2 || uz <= 1 || uz >= GridSide - 2)
-                        && !CreatesCycle(u))
+                    int ni = (iz + Dz8[dir]) * GridSide + (ix + Dx8[dir]);
+                    if (rawUm[ni] < minNbrUm)
+                        minNbrUm = rawUm[ni];
+                }
+                if (minNbrUm > rawUm[pit] + 1_000_000L)
+                {
+                    int pitXInt = originXInt + ix * CellSizeInt;
+                    int pitZInt = originZInt + iz * CellSizeInt;
+                    Fraction minNbrElev = Fraction.Of(minNbrUm) / F1e6;
+                    if (TryTraceSubGridCouloir(pit, pitXInt, pitZInt, raw[pit], minNbrElev, null, out int cOut, out var cWps, out _)
+                        && !WouldCreateCycle(pit, cOut))
                     {
-                        foundExit = u;
-                        break;
-                    }
-                    if (Math.Max(Math.Abs(ux - ix), Math.Abs(uz - iz)) > ApronCells - 3)
+                        flowTo[pit] = cOut;
+                        if (cWps != null && cWps.Length > 0)
+                            couloirWaypoints[pit] = cWps;
                         continue;
-                    for (int d = 0; d < 8; d++)
-                    {
-                        int vx = ux + Dx8[d];
-                        int vz = uz + Dz8[d];
-                        if ((uint)vx >= (uint)GridSide || (uint)vz >= (uint)GridSide) continue;
-                        int v = vz * GridSide + vx;
-                        if (stamp[v] == stampId) continue;
-                        stamp[v] = stampId;
-                        parent[v] = u;
-                        localHeap.Push(v, rawUm[v]);
                     }
                 }
-                if (foundExit >= 0)
-                    ReverseBreachPath(foundExit);
+
+                // Lowest-barrier min-max binary-heap search (O(K log K), always exits through the true
+                // lowest saddle/notch while verifying full-path acyclicity).
+                int heapCount = 0;
+                bfsStampId++;
+                bfsStamp[pit] = bfsStampId;
+                pitParent[pit] = -1;
+                pitHeapCell[0] = pit;
+                pitHeapBarrier[0] = rawUm[pit];
+                heapCount = 1;
+
+                int escapeCell = -1;
+                while (heapCount > 0)
+                {
+                    int u = pitHeapCell[0];
+                    long uB = pitHeapBarrier[0];
+                    heapCount--;
+                    if (heapCount > 0)
+                    {
+                        int lastC = pitHeapCell[heapCount];
+                        long lastB = pitHeapBarrier[heapCount];
+                        int idxH = 0;
+                        while (true)
+                        {
+                            int left = (idxH << 1) + 1;
+                            if (left >= heapCount) break;
+                            int right = left + 1;
+                            int smallest = (right < heapCount && pitHeapBarrier[right] < pitHeapBarrier[left]) ? right : left;
+                            if (lastB <= pitHeapBarrier[smallest]) break;
+                            pitHeapCell[idxH] = pitHeapCell[smallest];
+                            pitHeapBarrier[idxH] = pitHeapBarrier[smallest];
+                            idxH = smallest;
+                        }
+                        pitHeapCell[idxH] = lastC;
+                        pitHeapBarrier[idxH] = lastB;
+                    }
+
+                    int ux = u % GridSide;
+                    int uz = u / GridSide;
+                    if (u != pit && (hasLake[u] || ux <= 1 || ux >= GridSide - 2 || uz <= 1 || uz >= GridSide - 2 || flowTo[u] >= 0)
+                        && !WouldCreateCycleOnPath(pitParent, u))
+                    {
+                        escapeCell = u;
+                        break;
+                    }
+                    for (int dir = 0; dir < 8; dir++)
+                    {
+                        int nx = ux + Dx8[dir];
+                        int nz = uz + Dz8[dir];
+                        if ((uint)nx >= (uint)GridSide || (uint)nz >= (uint)GridSide) continue;
+                        int ni = nz * GridSide + nx;
+                        if (bfsStamp[ni] == bfsStampId) continue;
+                        bfsStamp[ni] = bfsStampId;
+                        pitParent[ni] = u;
+                        long vB = rawUm[ni] > uB ? rawUm[ni] : uB;
+                        if (heapCount == pitHeapCell.Length)
+                        {
+                            Array.Resize(ref pitHeapCell, pitHeapCell.Length * 2);
+                            Array.Resize(ref pitHeapBarrier, pitHeapBarrier.Length * 2);
+                        }
+                        int pos = heapCount++;
+                        while (pos > 0)
+                        {
+                            int par = (pos - 1) >> 1;
+                            if (pitHeapBarrier[par] <= vB) break;
+                            pitHeapCell[pos] = pitHeapCell[par];
+                            pitHeapBarrier[pos] = pitHeapBarrier[par];
+                            pos = par;
+                        }
+                        pitHeapCell[pos] = ni;
+                        pitHeapBarrier[pos] = vB;
+                    }
+                }
+                if (escapeCell >= 0)
+                {
+                    int cur = escapeCell;
+                    int prev = pitParent[cur];
+                    while (prev >= 0)
+                    {
+                        flowTo[prev] = cur;
+                        cur = prev;
+                        prev = pitParent[cur];
+                    }
+                }
             }
         }
 
-        // 4. O(N) Kahn topological flow accumulation over flowTo[].
+        var discharge = new Fraction[n];
+        var contribAreaM2 = new Fraction[n];
+        for (int i = 0; i < n; i++)
+        {
+            if (!hasLake[i])
+            {
+                discharge[i] = localQ[i];
+                contribAreaM2[i] = FCellAreaM2;
+            }
+        }
+
+        // Hook up verified lake shoreline outlet links (checking acyclicity before wiring).
+        var lakeOutletFallbackComp = new int[n];
+        Array.Fill(lakeOutletFallbackComp, -1);
+        for (int i = 0; i < lakeOutletInject.Count; i++)
+        {
+            var (shoreCell, outCell, spillQ, wps) = lakeOutletInject[i];
+            if (hasLake[outCell])
+                continue;
+            if (flowTo[shoreCell] < 0 && !WouldCreateCycle(shoreCell, outCell))
+            {
+                flowTo[shoreCell] = outCell;
+                if (wps != null && wps.Length > 0)
+                    couloirWaypoints[shoreCell] = wps;
+                discharge[shoreCell] = discharge[shoreCell] + spillQ;
+                contribAreaM2[shoreCell] = contribAreaM2[shoreCell] + (spillQ / FBaseCellRunoff) * FCellAreaM2;
+            }
+            else
+            {
+                discharge[outCell] = discharge[outCell] + spillQ;
+                contribAreaM2[outCell] = contribAreaM2[outCell] + (spillQ / FBaseCellRunoff) * FCellAreaM2;
+                if (lakeCompId[shoreCell] >= 0)
+                    lakeOutletFallbackComp[outCell] = lakeCompId[shoreCell];
+            }
+        }
+
         var inDegree = new int[n];
         for (int i = 0; i < n; i++)
         {
@@ -2160,27 +3126,40 @@ public sealed class HydrologyField
                 topoOrder[topoTail++] = i;
         }
 
-        var discharge = new Fraction[n];
-        for (int i = 0; i < n; i++)
-        {
-            if (rawUm[i] <= 85_000_000L)
-            {
-                discharge[i] = FBaseCellRunoff;
-            }
-            else
-            {
-                Fraction alpineRunoff = Fraction.One + F1_45 * SmoothStep(F85, F215, raw[i]);
-                discharge[i] = FBaseCellRunoff * alpineRunoff;
-            }
-        }
-
+        // Montgomery & Dietrich (1988, 1992) channel-head initiation: once A * S^2 >= 1,000 m^2
+        // (or valley saturation Q >= 0.022 m^3/s), the channel persists monotonically downstream.
+        var isChannelCell = new bool[n];
         while (topoHead < topoTail)
         {
             int c = topoOrder[topoHead++];
             int dst = flowTo[c];
             if (dst >= 0)
             {
-                discharge[dst] = discharge[dst] + discharge[c];
+                if (!hasLake[c])
+                {
+                    Fraction cellDrop = (raw[c] - raw[dst]).LimitTo(Fraction.Zero, FMaxElev);
+                    int ddx = (dst % GridSide) - (c % GridSide);
+                    int ddz = (dst / GridSide) - (c / GridSide);
+                    Fraction stepLen = (ddx != 0 && ddz != 0) ? Dist8[0] : FCellSize;
+                    Fraction slope = cellDrop / stepLen;
+                    if (discharge[c] >= FMinRillQ
+                        || (contribAreaM2[c] * slope * slope >= FChannelInitAS2 && discharge[c] >= FMinRillQ * F0_85))
+                    {
+                        isChannelCell[c] = true;
+                    }
+                }
+                else if (discharge[c] >= FMinRillQ)
+                {
+                    isChannelCell[c] = true;
+                }
+
+                if (!hasLake[dst])
+                {
+                    discharge[dst] = discharge[dst] + discharge[c];
+                    contribAreaM2[dst] = contribAreaM2[dst] + contribAreaM2[c];
+                    if (isChannelCell[c])
+                        isChannelCell[dst] = true;
+                }
                 if (--inDegree[dst] == 0)
                     topoOrder[topoTail++] = dst;
             }
@@ -2197,7 +3176,7 @@ public sealed class HydrologyField
             for (int ix = cMin; ix <= cMax; ix++)
             {
                 int c = row + ix;
-                if (discharge[c] < FMinRillQ) continue;
+                if (!isChannelCell[c] || discharge[c] < F0_010) continue;
                 int dst = flowTo[c];
                 if (dst < 0) continue;
                 isStreamNode[c] = true;
@@ -2208,13 +3187,19 @@ public sealed class HydrologyField
         var nodeX = new Fraction[n];
         var nodeZ = new Fraction[n];
         var nodeRaw = new Fraction[n];
+        var nodeConfiningRaw = new Fraction[n];
+        var nodeFreeboard = new Fraction[n];
         var nodeWaterY = new Fraction[n];
         var bestUpstream = new int[n];
         var bestUpstreamQ = new Fraction[n];
+        var chainUpstream = new int[n];
+        var chainUpstreamQ = new Fraction[n];
+        var streamInCount = new int[n];
         var geomUpstream = new int[n];
         var geomUpstreamElev = new Fraction[n];
         var nodeChainDist = new Fraction[n];
         Array.Fill(bestUpstream, -1);
+        Array.Fill(chainUpstream, -1);
         Array.Fill(geomUpstream, -1);
         Array.Fill(geomUpstreamElev, FNegInf);
 
@@ -2233,6 +3218,7 @@ public sealed class HydrologyField
                     nodeX[idx] = wx;
                     nodeZ[idx] = wz;
                     nodeRaw[idx] = raw[idx];
+                    nodeConfiningRaw[idx] = raw[idx];
                     nodeWaterY[idx] = lakeSurface[idx];
                 }
                 else
@@ -2243,13 +3229,53 @@ public sealed class HydrologyField
                     Fraction bestZ = wz;
                     Fraction bestRaw = raw[idx];
 
-                    Fraction jx = (Hash01(gix, giz, _seed ^ 0x51A3) - F0_5) * F5_5;
-                    Fraction jz = (Hash01(gix, giz, _seed ^ 0x2B97) - F0_5) * F5_5;
-                    Fraction jRaw = SampleRawElevation(wx + jx, wz + jz);
-                    if (jRaw <= bestRaw + F0_15)
+                    // Snap deterministically into the true local valley thalweg (8-dir coarse + fine step)
+                    // without ever climbing up onto steeper sidewalls or dropping below the downstream node's floor.
+                    int dstCell = flowTo[idx];
+                    Fraction floorBound = dstCell >= 0
+                        ? (hasLake[dstCell] ? lakeSurface[dstCell] : raw[dstCell] - F0_15)
+                        : FNegInf;
+                    Fraction cardStep = F4_5;
+                    Fraction diagStep = Fraction.Of(3.2);
+                    for (int d = 0; d < 8; d++)
                     {
-                        bestX = wx + jx;
-                        bestZ = wz + jz;
+                        Fraction step = (Dx8[d] != 0 && Dz8[d] != 0) ? diagStep : cardStep;
+                        Fraction cxCand = wx + Fraction.Of(Dx8[d]) * step;
+                        Fraction czCand = wz + Fraction.Of(Dz8[d]) * step;
+                        Fraction rCand = SampleRawElevation(cxCand, czCand);
+                        if (rCand < bestRaw && rCand >= floorBound)
+                        {
+                            bestRaw = rCand;
+                            bestX = cxCand;
+                            bestZ = czCand;
+                        }
+                    }
+
+                    Fraction fineCard = F2;
+                    Fraction fineDiag = Fraction.Of(1.4);
+                    Fraction baseX = bestX;
+                    Fraction baseZ = bestZ;
+                    for (int d = 0; d < 8; d++)
+                    {
+                        Fraction step = (Dx8[d] != 0 && Dz8[d] != 0) ? fineDiag : fineCard;
+                        Fraction cxCand = baseX + Fraction.Of(Dx8[d]) * step;
+                        Fraction czCand = baseZ + Fraction.Of(Dz8[d]) * step;
+                        Fraction rCand = SampleRawElevation(cxCand, czCand);
+                        if (rCand < bestRaw && rCand >= floorBound)
+                        {
+                            bestRaw = rCand;
+                            bestX = cxCand;
+                            bestZ = czCand;
+                        }
+                    }
+
+                    Fraction jx = (ModelMath.Hash01(gix, giz, _seed ^ 0x51A3) - F0_5) * F2_4;
+                    Fraction jz = (ModelMath.Hash01(gix, giz, _seed ^ 0x2B97) - F0_5) * F2_4;
+                    Fraction jRaw = SampleRawElevation(bestX + jx, bestZ + jz);
+                    if (jRaw <= bestRaw && jRaw >= floorBound)
+                    {
+                        bestX = bestX + jx;
+                        bestZ = bestZ + jz;
                         bestRaw = jRaw;
                     }
 
@@ -2257,10 +3283,31 @@ public sealed class HydrologyField
                     nodeZ[idx] = bestZ;
                     nodeRaw[idx] = bestRaw;
 
-                    // Deterministic freeboard from Q (clamped tightly to [0.18, 0.36] so minor seam Q variance < 0.04 m).
-                    Fraction estDepth = (F0_14 * discharge[idx].LimitTo(FMinRillQ, FMaxElev).Pow(F0_36)).LimitTo(F0_06, F0_90);
-                    Fraction freeboard = BankFreeboardM(estDepth);
-                    nodeWaterY[idx] = (bestRaw - freeboard).LimitTo(F0_55, FMaxElev);
+                    Fraction qPos = discharge[idx].LimitTo(FMinRillQ, FMaxElev);
+                    Fraction estMeanDepth = (F0_14 * qPos.Pow(F0_36)).LimitTo(F0_06, F0_90);
+                    Fraction estCenterDepth = estMeanDepth * F1_5;
+                    Fraction freeboard = BankFreeboardM(estCenterDepth);
+                    Fraction estBedHalfW = (FHeyThorneWidthCoeff * qPos.Pow(F0_5) * F0_5).Max(MinResolvableBedHalfWidthFraction);
+
+                    Fraction perpX = Fraction.Zero;
+                    Fraction perpZ = Fraction.One;
+                    if (dstCell >= 0)
+                    {
+                        Fraction dxFlow = (originX + Fraction.Of((dstCell % GridSide) * CellSizeInt)) - bestX;
+                        Fraction dzFlow = (originZ + Fraction.Of((dstCell / GridSide) * CellSizeInt)) - bestZ;
+                        Fraction lenFlow = (dxFlow * dxFlow + dzFlow * dzFlow).Sqrt();
+                        if (lenFlow > F1e_4)
+                        {
+                            perpX = -dzFlow / lenFlow;
+                            perpZ = dxFlow / lenFlow;
+                        }
+                    }
+
+                    Fraction confiningRaw = SampleConfiningRaw(
+                        bestX, bestZ, bestRaw, perpX, perpZ, estBedHalfW, freeboard);
+                    nodeConfiningRaw[idx] = confiningRaw;
+                    nodeFreeboard[idx] = freeboard;
+                    nodeWaterY[idx] = (confiningRaw - freeboard).LimitTo(F0_55, FMaxElev);
                 }
             }
         });
@@ -2276,8 +3323,15 @@ public sealed class HydrologyField
             bool aLake = hasLake[c];
             bool bLake = hasLake[dst];
 
+            if (discharge[c] > chainUpstreamQ[dst])
+            {
+                chainUpstreamQ[dst] = discharge[c];
+                chainUpstream[dst] = c;
+            }
             if (!aLake)
             {
+                if (discharge[c] >= FMinRillQ)
+                    streamInCount[dst]++;
                 if (discharge[c] > bestUpstreamQ[dst])
                 {
                     bestUpstreamQ[dst] = discharge[c];
@@ -2296,14 +3350,11 @@ public sealed class HydrologyField
             {
                 Fraction maxDown = nodeWaterY[c] - F0_02;
                 if (nodeWaterY[dst] > maxDown)
-                {
-                    Fraction floorBound = nodeRaw[dst] - F1_05;
-                    nodeWaterY[dst] = maxDown.Max(floorBound).LimitTo(F0_55, FMaxElev);
-                }
+                    nodeWaterY[dst] = maxDown.LimitTo(F0_55, FMaxElev);
             }
         }
 
-        // Reverse smoothing pass: ensure upstream nodes stay >= downstream without floating above raw terrain.
+        // Reverse smoothing pass: ensure upstream nodes stay >= downstream while remaining strictly below confining banks.
         for (int p = topoTail - 1; p >= 0; p--)
         {
             int c = topoOrder[p];
@@ -2313,30 +3364,49 @@ public sealed class HydrologyField
             if (nodeWaterY[c] < nodeWaterY[dst] + F0_01)
             {
                 Fraction lifted = nodeWaterY[dst] + F0_01;
-                nodeWaterY[c] = lifted.Min(nodeRaw[c] + F0_16);
+                Fraction maxBankY = (nodeConfiningRaw[c] - nodeFreeboard[c]).LimitTo(F0_55, FMaxElev);
+                nodeWaterY[c] = lifted.Min(maxBankY);
             }
         }
 
-        // Cumulative chain distance from headwaters / lake outlets along dominant stems.
-        for (int p = 0; p < topoTail; p++)
+        // Cumulative chain distance from headwaters along dominant stems, propagating inlet chainage
+        // across chained standing lakes/tarns to their spillway outlets.
+        var lakeMaxInChain = new Fraction[Math.Max(1, nextLakeCompId)];
+        for (int pass = 0; pass < 4; pass++)
         {
-            int c = topoOrder[p];
-            if (!isStreamNode[c]) continue;
-            if (hasLake[c])
+            for (int p = 0; p < topoTail; p++)
             {
-                nodeChainDist[c] = Fraction.Zero;
-                continue;
-            }
-            int up = bestUpstream[c];
-            if (up >= 0 && !hasLake[up])
-            {
-                Fraction ddx = nodeX[c] - nodeX[up];
-                Fraction ddz = nodeZ[c] - nodeZ[up];
-                nodeChainDist[c] = nodeChainDist[up] + (ddx * ddx + ddz * ddz).Sqrt();
-            }
-            else
-            {
-                nodeChainDist[c] = Fraction.Zero;
+                int c = topoOrder[p];
+                if (!isStreamNode[c]) continue;
+                if (hasLake[c])
+                {
+                    int lid = lakeCompId[c];
+                    nodeChainDist[c] = lid >= 0 ? lakeMaxInChain[lid] : Fraction.Zero;
+                    continue;
+                }
+                int up = chainUpstream[c];
+                if (up >= 0)
+                {
+                    Fraction ddx = nodeX[c] - nodeX[up];
+                    Fraction ddz = nodeZ[c] - nodeZ[up];
+                    nodeChainDist[c] = nodeChainDist[up] + (ddx * ddx + ddz * ddz).Sqrt();
+                }
+                else if (lakeOutletFallbackComp[c] >= 0)
+                {
+                    nodeChainDist[c] = lakeMaxInChain[lakeOutletFallbackComp[c]];
+                }
+                else
+                {
+                    nodeChainDist[c] = Fraction.Zero;
+                }
+
+                int dst = flowTo[c];
+                if (dst >= 0 && hasLake[dst])
+                {
+                    int lid = lakeCompId[dst];
+                    if (lid >= 0 && nodeChainDist[c] > lakeMaxInChain[lid])
+                        lakeMaxInChain[lid] = nodeChainDist[c];
+                }
             }
         }
 
@@ -2349,17 +3419,18 @@ public sealed class HydrologyField
         {
             int iz = cMin + rIdx;
             int row = iz * GridSide;
-            var ptX = new Fraction[13];
-            var ptZ = new Fraction[13];
-            var ptRaw = new Fraction[13];
-            var ptWaterY = new Fraction[13];
-            var ptInLake = new bool[13];
+            var ptX = new Fraction[20];
+            var ptZ = new Fraction[20];
+            var ptRaw = new Fraction[20];
+            var ptWaterY = new Fraction[20];
+            var ptArc = new Fraction[20];
+            var ptInLake = new bool[20];
 
             for (int ix = cMin; ix <= cMax; ix++)
             {
                 int c = row + ix;
                 Fraction qA = discharge[c];
-                if (qA < FMinRillQ)
+                if (!isChannelCell[c] || qA < F0_010)
                     continue;
                 int dst = flowTo[c];
                 if (dst < 0)
@@ -2368,6 +3439,10 @@ public sealed class HydrologyField
                 bool aLake = hasLake[c];
                 bool bLake = hasLake[dst];
                 if (aLake && bLake)
+                    continue;
+                // A single isolated shoreline cell with no upstream channel entering a lake/tarn is sheet runoff,
+                // not a multi-reach stream (avoids emitting 2 m shoreline stubs around alpine tarns).
+                if (!aLake && bLake && chainUpstream[c] < 0)
                     continue;
 
                 // Quick neighborhood lake check so the ~95% of links far from any lake skip quad checks completely.
@@ -2393,7 +3468,15 @@ public sealed class HydrologyField
                     }
                 }
 
-                Fraction qB = qA > discharge[dst] ? qA : discharge[dst];
+                // Confluence discharge physics: incoming tributaries hold their own upstream Q all the
+                // way into the confluence (never pre-inflating before they meet), and the outgoing stem
+                // widens smoothly downstream of the join from dominantIncomingQ to combined discharge[c].
+                bool startIsConfluence = !aLake && streamInCount[c] >= 2 && bestUpstreamQ[c] >= FMinRillQ;
+                bool endIsConfluence = !bLake && streamInCount[dst] >= 2;
+                Fraction qLinkStart = startIsConfluence ? bestUpstreamQ[c] : qA;
+                Fraction qLinkMid = qA;
+                Fraction qLinkEnd = endIsConfluence ? qA : (qA > discharge[dst] ? qA : discharge[dst]);
+                Fraction qB = qLinkEnd;
                 Fraction ax = nodeX[c];
                 Fraction az = nodeZ[c];
                 Fraction bx = nodeX[dst];
@@ -2408,111 +3491,310 @@ public sealed class HydrologyField
                 Fraction rawB = nodeRaw[dst];
                 Fraction aWater = nodeWaterY[c];
                 Fraction bWater = nodeWaterY[dst];
-                if (!aLake && aWater > rawA + F0_16)
-                    aWater = rawA + F0_16;
-                if (!bLake && bWater > rawB + F0_16)
-                    bWater = rawB + F0_16;
+                if (!aLake)
+                {
+                    Fraction maxA = (nodeConfiningRaw[c] - nodeFreeboard[c]).LimitTo(F0_55, FMaxElev);
+                    if (aWater > maxA) aWater = maxA;
+                }
+                if (!bLake)
+                {
+                    Fraction maxB = (nodeConfiningRaw[dst] - nodeFreeboard[dst]).LimitTo(F0_55, FMaxElev);
+                    if (bWater > maxB) bWater = maxB;
+                }
                 if (bWater > aWater)
                 {
                     if (!aLake)
-                        aWater = bWater.Min(rawA + F0_16);
+                    {
+                        Fraction maxA = (nodeConfiningRaw[c] - nodeFreeboard[c]).LimitTo(F0_55, FMaxElev);
+                        aWater = bWater.Min(maxA);
+                    }
                     if (bWater > aWater)
                         bWater = aWater;
                 }
 
-                // Pure-geometry Hermite tangents (identical across macro-tile seams!).
-                ComputeNodeTangent(c, dst, geomUpstream[c], flowTo[c], nodeX, nodeZ, segDx / segLen, segDz / segLen, out Fraction tax, out Fraction taz);
-                ComputeNodeTangent(dst, flowTo[dst], geomUpstream[dst], flowTo[dst], nodeX, nodeZ, segDx / segLen, segDz / segLen, out Fraction tbx, out Fraction tbz);
-                Fraction tangentScale = segLen * F0_40;
-
-                Fraction totalDrop = (aWater - bWater).Abs();
                 int subCount;
-                if (aLake ^ bLake)
+                Fraction invSub;
+                if (couloirWaypoints.TryGetValue(c, out (Fraction X, Fraction Z)[]? wps) && wps.Length > 0)
                 {
-                    // Fine ~3.0–3.8 m spacing on shoreline-crossing links so we trim cleanly at the shore
-                    // and keep at most one gentle ~2–4 m shoreline transition sub-segment.
-                    subCount = Math.Clamp((segLen / F3_5).CeilingToInt(), 6, 10);
+                    // Route directly through the traced continuous sub-grid couloir floor, skipping
+                    // any waypoint nearly coincident (< 2.0 m) with start/end nodes so links join with zero gap.
+                    ptX[0] = ax;
+                    ptZ[0] = az;
+                    ptRaw[0] = rawA;
+                    ptWaterY[0] = aWater;
+                    int kept = 0;
+                    for (int k = 0; k < wps.Length && kept < 16; k++)
+                    {
+                        Fraction wxp = wps[k].X;
+                        Fraction wzp = wps[k].Z;
+                        Fraction daSq = (wxp - ax) * (wxp - ax) + (wzp - az) * (wzp - az);
+                        Fraction dbSq = (wxp - bx) * (wxp - bx) + (wzp - bz) * (wzp - bz);
+                        if (daSq < F4 || dbSq < F4)
+                            continue;
+                        kept++;
+                        ptX[kept] = wxp;
+                        ptZ[kept] = wzp;
+                        ptRaw[kept] = SampleRawElevation(wxp, wzp);
+                    }
+                    subCount = kept + 1;
+                    invSub = Fraction.One / Fraction.Of(subCount);
+                    ptX[subCount] = bx;
+                    ptZ[subCount] = bz;
+                    ptRaw[subCount] = rawB;
+                    ptWaterY[subCount] = bWater;
                 }
                 else
                 {
-                    subCount = Math.Clamp((segLen / F7_4).CeilingToInt(), 3, 6);
-                    if (totalDrop > F4_5 && subCount < 6)
-                        subCount = 6;
-                }
+                    // Pure-geometry valley-guided polyline (identical across macro-tile seams!):
+                    // damped Hermite centerline refined by minimum-barrier cross-valley DP checking
+                    // both knot and chord-midpoint raw elevation so channels route naturally around rock spurs.
+                    ComputeNodeTangent(c, dst, geomUpstream[c], flowTo[c], nodeX, nodeZ, segDx / segLen, segDz / segLen, out Fraction tax, out Fraction taz);
+                    ComputeNodeTangent(dst, flowTo[dst], geomUpstream[dst], flowTo[dst], nodeX, nodeZ, segDx / segLen, segDz / segLen, out Fraction tbx, out Fraction tbz);
+                    Fraction tangentScale = segLen * F0_25;
 
-                ptX[0] = ax;
-                ptZ[0] = az;
-                ptRaw[0] = rawA;
-                ptWaterY[0] = aWater;
-                ptX[subCount] = bx;
-                ptZ[subCount] = bz;
-                ptRaw[subCount] = rawB;
-                ptWaterY[subCount] = bWater;
-
-                Fraction basePerpX = -segDz / segLen;
-                Fraction basePerpZ = segDx / segLen;
-                Fraction invSub = Fraction.One / Fraction.Of(subCount);
-                Fraction u = Fraction.Zero;
-
-                for (int k = 1; k < subCount; k++)
-                {
-                    u = u + invSub;
-                    Fraction u2 = u * u;
-                    Fraction u3 = u2 * u;
-                    Fraction h00 = F2 * u3 - F3 * u2 + Fraction.One;
-                    Fraction h10 = u3 - F2 * u2 + u;
-                    Fraction h01 = -F2 * u3 + F3 * u2;
-                    Fraction h11 = u3 - u2;
-
-                    Fraction hx = h00 * ax + h10 * (tax * tangentScale) + h01 * bx + h11 * (tbx * tangentScale);
-                    Fraction hz = h00 * az + h10 * (taz * tangentScale) + h01 * bz + h11 * (tbz * tangentScale);
-                    // Pure raw-terrain linear target so trough selection is 100% invariant to discharge across seams.
-                    Fraction rawLinear = rawA + (rawB - rawA) * u;
-
-                    Fraction bestPx = hx;
-                    Fraction bestPz = hz;
-                    Fraction bestPRaw = SampleRawElevation(hx, hz);
-                    Fraction bestScore = TroughFitScore(bestPRaw, rawLinear, Fraction.Zero);
-                    if (bestScore > F0_15)
+                    Fraction rawDrop = (rawA - rawB).Abs();
+                    if (aLake ^ bLake)
                     {
-                        for (int oi = 1; oi < TroughOffsets.Length; oi++)
+                        // Fine ~3.0–3.8 m spacing on shoreline-crossing links so we trim cleanly at the shore
+                        // and keep at most one gentle ~2–4 m shoreline transition sub-segment.
+                        subCount = Math.Clamp((segLen / F3_5).CeilingToInt(), 6, 10);
+                    }
+                    else
+                    {
+                        subCount = Math.Clamp((segLen / F6).CeilingToInt(), 4, 7);
+                        if (rawDrop > F4_5 && subCount < 6)
+                            subCount = 6;
+                    }
+
+                    ptX[0] = ax;
+                    ptZ[0] = az;
+                    ptRaw[0] = rawA;
+                    ptWaterY[0] = aWater;
+                    ptX[subCount] = bx;
+                    ptZ[subCount] = bz;
+                    ptRaw[subCount] = rawB;
+                    ptWaterY[subCount] = bWater;
+
+                    Fraction basePerpX = -segDz / segLen;
+                    Fraction basePerpZ = segDx / segLen;
+                    invSub = Fraction.One / Fraction.Of(subCount);
+
+                    if (aLake ^ bLake)
+                    {
+                        Fraction u = Fraction.Zero;
+                        for (int k = 1; k < subCount; k++)
                         {
-                            Fraction off = TroughOffsets[oi];
-                            Fraction cxCand = hx + basePerpX * off;
-                            Fraction czCand = hz + basePerpZ * off;
-                            Fraction rCand = SampleRawElevation(cxCand, czCand);
-                            Fraction score = TroughFitScore(rCand, rawLinear, off);
-                            if (score < bestScore)
+                            u = u + invSub;
+                            Fraction u2 = u * u;
+                            Fraction u3 = u2 * u;
+                            Fraction h00 = F2 * u3 - F3 * u2 + Fraction.One;
+                            Fraction h10 = u3 - F2 * u2 + u;
+                            Fraction h01 = -F2 * u3 + F3 * u2;
+                            Fraction h11 = u3 - u2;
+
+                            Fraction hx = h00 * ax + h10 * (tax * tangentScale) + h01 * bx + h11 * (tbx * tangentScale);
+                            Fraction hz = h00 * az + h10 * (taz * tangentScale) + h01 * bz + h11 * (tbz * tangentScale);
+                            Fraction rawLinear = rawA + (rawB - rawA) * u;
+
+                            Fraction bestPx = hx;
+                            Fraction bestPz = hz;
+                            Fraction bestPRaw = SampleRawElevation(hx, hz);
+                            Fraction bestScore = TroughFitScore(bestPRaw, rawLinear, Fraction.Zero);
+                            if (bestScore > F0_35)
                             {
-                                bestScore = score;
-                                bestPx = cxCand;
-                                bestPz = czCand;
-                                bestPRaw = rCand;
+                                for (int oi = 1; oi <= 4; oi++)
+                                {
+                                    Fraction off = ValleyPolyOffsets[oi];
+                                    Fraction cxCand = hx + basePerpX * off;
+                                    Fraction czCand = hz + basePerpZ * off;
+                                    Fraction rCand = SampleRawElevation(cxCand, czCand);
+                                    Fraction score = TroughFitScore(rCand, rawLinear, off);
+                                    if (score < bestScore)
+                                    {
+                                        bestScore = score;
+                                        bestPx = cxCand;
+                                        bestPz = czCand;
+                                        bestPRaw = rCand;
+                                    }
+                                }
+                            }
+
+                            ptX[k] = bestPx;
+                            ptZ[k] = bestPz;
+                            ptRaw[k] = bestPRaw;
+                        }
+                    }
+                    else
+                    {
+                        int numOff = ValleyPolyOffsets.Length;
+                        int interiorCount = subCount - 1;
+                        var candX = new Fraction[subCount + 1, numOff];
+                        var candZ = new Fraction[subCount + 1, numOff];
+                        var candRaw = new Fraction[subCount + 1, numOff];
+                        var sliceRefRaw = new Fraction[subCount + 1];
+                        sliceRefRaw[0] = rawA;
+                        sliceRefRaw[subCount] = rawB;
+                        candX[0, 0] = ax;
+                        candZ[0, 0] = az;
+                        candRaw[0, 0] = rawA;
+                        candX[subCount, 0] = bx;
+                        candZ[subCount, 0] = bz;
+                        candRaw[subCount, 0] = rawB;
+
+                        bool anySpur = false;
+                        Fraction u = Fraction.Zero;
+                        for (int k = 1; k < subCount; k++)
+                        {
+                            u = u + invSub;
+                            Fraction u2 = u * u;
+                            Fraction u3 = u2 * u;
+                            Fraction h00 = F2 * u3 - F3 * u2 + Fraction.One;
+                            Fraction h10 = u3 - F2 * u2 + u;
+                            Fraction h01 = -F2 * u3 + F3 * u2;
+                            Fraction h11 = u3 - u2;
+
+                            Fraction hx = h00 * ax + h10 * (tax * tangentScale) + h01 * bx + h11 * (tbx * tangentScale);
+                            Fraction hz = h00 * az + h10 * (taz * tangentScale) + h01 * bz + h11 * (tbz * tangentScale);
+                            Fraction rawLin = rawA + (rawB - rawA) * u;
+                            sliceRefRaw[k] = rawLin;
+
+                            Fraction centerRaw = SampleRawElevation(hx, hz);
+                            candX[k, 0] = hx;
+                            candZ[k, 0] = hz;
+                            candRaw[k, 0] = centerRaw;
+                            if (centerRaw - rawLin > F0_15 || centerRaw - rawA > F0_12)
+                                anySpur = true;
+                        }
+
+                        if (!anySpur)
+                        {
+                            for (int k = 1; k < subCount; k++)
+                            {
+                                ptX[k] = candX[k, 0];
+                                ptZ[k] = candZ[k, 0];
+                                ptRaw[k] = candRaw[k, 0];
                             }
                         }
-                        if (bestScore > F0_75)
+                        else
                         {
-                            for (int oi = 0; oi < WideTroughOffsets.Length; oi++)
+                            // Center cross-valley candidate slices along the straight chord when skirting a spur
+                            // so ±20.5 m offsets search symmetrically around the ridge without Hermite tangent overshoot.
+                            u = Fraction.Zero;
+                            for (int k = 1; k < subCount; k++)
                             {
-                                Fraction off = WideTroughOffsets[oi];
-                                Fraction cxCand = hx + basePerpX * off;
-                                Fraction czCand = hz + basePerpZ * off;
-                                Fraction rCand = SampleRawElevation(cxCand, czCand);
-                                Fraction score = TroughFitScore(rCand, rawLinear, off);
-                                if (score < bestScore)
+                                u = u + invSub;
+                                Fraction lx = ax + segDx * u;
+                                Fraction lz = az + segDz * u;
+                                candX[k, 0] = lx;
+                                candZ[k, 0] = lz;
+                                candRaw[k, 0] = SampleRawElevation(lx, lz);
+                                for (int oi = 1; oi < numOff; oi++)
                                 {
-                                    bestScore = score;
-                                    bestPx = cxCand;
-                                    bestPz = czCand;
-                                    bestPRaw = rCand;
+                                    Fraction off = ValleyPolyOffsets[oi];
+                                    Fraction cxCand = lx + basePerpX * off;
+                                    Fraction czCand = lz + basePerpZ * off;
+                                    candX[k, oi] = cxCand;
+                                    candZ[k, oi] = czCand;
+                                    candRaw[k, oi] = SampleRawElevation(cxCand, czCand);
                                 }
+                            }
+
+                            var dpCost = new Fraction[subCount, numOff];
+                            var dpPrev = new int[subCount, numOff];
+                            Fraction ridgeCeil = rawA + F0_12;
+                            Fraction maxLatStep = F9;
+                            Fraction linkUnitX = segDx / segLen;
+                            Fraction linkUnitZ = segDz / segLen;
+                            Fraction q1Frac = Fraction.Of(0.25);
+                            Fraction q3Frac = Fraction.Of(0.75);
+
+                            Fraction EdgeBarrierCost(
+                                Fraction x0, Fraction z0, Fraction r0, Fraction ref0, Fraction off0,
+                                Fraction x1, Fraction z1, Fraction r1, Fraction ref1, Fraction off1)
+                            {
+                                Fraction latJump = (off1 - off0).Abs();
+                                if (latJump > maxLatStep)
+                                    return FMaxElev;
+                                Fraction forwardProj = (x1 - x0) * linkUnitX + (z1 - z0) * linkUnitZ;
+                                if (forwardProj < F0_5)
+                                    return FMaxElev;
+
+                                Fraction dxE = x1 - x0;
+                                Fraction dzE = z1 - z0;
+                                Fraction rQ1 = SampleRawElevation(x0 + dxE * q1Frac, z0 + dzE * q1Frac);
+                                Fraction rMid = SampleRawElevation((x0 + x1) * F0_5, (z0 + z1) * F0_5);
+                                Fraction rQ3 = SampleRawElevation(x0 + dxE * q3Frac, z0 + dzE * q3Frac);
+
+                                Fraction dRef = ref1 - ref0;
+                                Fraction refMid = ref0 + dRef * F0_5;
+
+                                Fraction peakRaw = r1.Max(rQ1).Max(rMid).Max(rQ3);
+                                Fraction uphillClimb = (peakRaw - r0).LimitTo(Fraction.Zero, FMaxElev);
+                                Fraction aboveStart = (peakRaw - ridgeCeil).LimitTo(Fraction.Zero, FMaxElev);
+                                Fraction riseVsChord = ((r1 - ref1).Max(rMid - refMid)).LimitTo(Fraction.Zero, FMaxElev);
+                                return uphillClimb * F6
+                                    + aboveStart * F6
+                                    + riseVsChord * F0_40
+                                    + latJump * latJump * F0_015
+                                    + off1.Abs() * F0_01;
+                            }
+
+                            for (int i = 0; i < numOff; i++)
+                            {
+                                dpPrev[1, i] = 0;
+                                dpCost[1, i] = EdgeBarrierCost(
+                                    ax, az, rawA, sliceRefRaw[0], Fraction.Zero,
+                                    candX[1, i], candZ[1, i], candRaw[1, i], sliceRefRaw[1], ValleyPolyOffsets[i]);
+                            }
+
+                            for (int k = 2; k < subCount; k++)
+                            {
+                                for (int i = 0; i < numOff; i++)
+                                {
+                                    Fraction best = FMaxElev;
+                                    int bestPrev = 0;
+                                    for (int j = 0; j < numOff; j++)
+                                    {
+                                        Fraction edge = EdgeBarrierCost(
+                                            candX[k - 1, j], candZ[k - 1, j], candRaw[k - 1, j], sliceRefRaw[k - 1], ValleyPolyOffsets[j],
+                                            candX[k, i], candZ[k, i], candRaw[k, i], sliceRefRaw[k], ValleyPolyOffsets[i]);
+                                        Fraction total = dpCost[k - 1, j] + edge;
+                                        if (total < best)
+                                        {
+                                            best = total;
+                                            bestPrev = j;
+                                        }
+                                    }
+                                    dpCost[k, i] = best;
+                                    dpPrev[k, i] = bestPrev;
+                                }
+                            }
+
+                            int bestLast = 0;
+                            Fraction bestTotal = FMaxElev;
+                            for (int j = 0; j < numOff; j++)
+                            {
+                                Fraction tail = EdgeBarrierCost(
+                                    candX[interiorCount, j], candZ[interiorCount, j], candRaw[interiorCount, j], sliceRefRaw[interiorCount], ValleyPolyOffsets[j],
+                                    bx, bz, rawB, sliceRefRaw[subCount], Fraction.Zero);
+                                Fraction total = dpCost[interiorCount, j] + tail;
+                                if (total < bestTotal)
+                                {
+                                    bestTotal = total;
+                                    bestLast = j;
+                                }
+                            }
+
+                            int curOff = bestLast;
+                            for (int k = interiorCount; k >= 1; k--)
+                            {
+                                ptX[k] = candX[k, curOff];
+                                ptZ[k] = candZ[k, curOff];
+                                ptRaw[k] = candRaw[k, curOff];
+                                curOff = dpPrev[k, curOff];
                             }
                         }
                     }
-
-                    ptX[k] = bestPx;
-                    ptZ[k] = bestPz;
-                    ptRaw[k] = bestPRaw;
                 }
 
                 // Classify which knots sit inside a standing lake basin so lake interiors are trimmed cleanly
@@ -2521,6 +3803,16 @@ public sealed class HydrologyField
                 {
                     for (int k = 0; k <= subCount; k++)
                     {
+                        if (k == 0)
+                        {
+                            ptInLake[0] = aLake;
+                            continue;
+                        }
+                        if (k == subCount)
+                        {
+                            ptInLake[subCount] = bLake;
+                            continue;
+                        }
                         bool inStandingLake = TryGetLakeSurfaceInQuad(
                             raw, lakeSurface, hasLake, null, originX, originZ,
                             ptX[k], ptZ[k], out Fraction quadLakeY, out _)
@@ -2536,24 +3828,52 @@ public sealed class HydrologyField
                         ptInLake[k] = false;
                 }
 
-                Fraction estMidDepth = (F0_14 * ((qA + qB) * F0_5).Pow(F0_36)).LimitTo(F0_06, F0_90);
-                Fraction linkFreeboard = BankFreeboardM(estMidDepth);
+                Fraction estMidQ = ((qA + qB) * F0_5).LimitTo(FMinRillQ, FMaxElev);
+                Fraction estMidMeanDepth = (F0_14 * estMidQ.Pow(F0_36)).LimitTo(F0_06, F0_90);
+                Fraction estMidCenterDepth = estMidMeanDepth * F1_5;
+                Fraction linkFreeboard = BankFreeboardM(estMidCenterDepth);
+                Fraction estMidBedHalfW = (FHeyThorneWidthCoeff * estMidQ.Pow(F0_5) * F0_5).Max(MinResolvableBedHalfWidthFraction);
 
+                ptArc[0] = Fraction.Zero;
+                for (int k = 1; k <= subCount; k++)
+                {
+                    Fraction dkx = ptX[k] - ptX[k - 1];
+                    Fraction dkz = ptZ[k] - ptZ[k - 1];
+                    ptArc[k] = ptArc[k - 1] + (dkx * dkx + dkz * dkz).Sqrt();
+                }
+
+                // Longitudinal hydraulic grading: follow a continuous downhill grade between endpoints
+                // while never exceeding confining bank elevation minus seasonal bankfull freeboard.
                 for (int k = 1; k < subCount; k++)
                 {
                     if (ptInLake[k])
                         continue;
 
-                    Fraction maxGround = ptRaw[k] + F0_16;
-                    Fraction natWater = (ptRaw[k] - linkFreeboard).LimitTo(F0_55, FMaxElev);
-                    Fraction hi = (ptWaterY[k - 1] - F0_005).Min(maxGround);
+                    Fraction tdx = ptX[k + 1] - ptX[k - 1];
+                    Fraction tdz = ptZ[k + 1] - ptZ[k - 1];
+                    Fraction tLen = (tdx * tdx + tdz * tdz).Sqrt();
+                    Fraction pX = tLen > F1e_4 ? -tdz / tLen : Fraction.Zero;
+                    Fraction pZ = tLen > F1e_4 ? tdx / tLen : Fraction.One;
+
+                    Fraction confiningRaw = SampleConfiningRaw(
+                        ptX[k], ptZ[k], ptRaw[k], pX, pZ, estMidBedHalfW, linkFreeboard);
+                    Fraction natWater = (confiningRaw - linkFreeboard).LimitTo(F0_55, FMaxElev);
+                    Fraction hi = (ptWaterY[k - 1] - F0_005).Min(natWater);
+
+                    Fraction remTotal = ptArc[subCount] - ptArc[k - 1];
+                    Fraction remStep = ptArc[k] - ptArc[k - 1];
+                    Fraction tStep = remTotal > F1e_4 ? (remStep / remTotal).Limit01() : Fraction.Zero;
+                    Fraction gradedTarget = ptWaterY[k - 1] + (bWater - ptWaterY[k - 1]) * tStep;
+                    // Cut straight through local bumps <= 0.85 m while hugging steep convex mountain spurs/cliffs
+                    // without tunneling deep vertical slot chasms.
+                    Fraction profileTarget = gradedTarget.Max(natWater - F0_85);
                     Fraction lo = bWater + F0_005 * Fraction.Of(subCount - k);
-                    Fraction wy = hi >= lo ? natWater.LimitTo(lo, hi) : hi;
+                    Fraction wy = hi >= lo ? profileTarget.LimitTo(lo, hi) : hi;
                     ptWaterY[k] = wy.LimitTo(F0_55, FMaxElev);
                 }
 
                 // For lake inlets (!aLake && bLake), ensure the last dry bank knot meets the lake surface
-                // smoothly from above (within <= raw + 0.16) so the shoreline transition runs downhill into the lake.
+                // smoothly without rising above ground.
                 if (!aLake && bLake)
                 {
                     Fraction targetLakeY = lakeSurface[dst];
@@ -2562,7 +3882,7 @@ public sealed class HydrologyField
                         if (!ptInLake[k])
                         {
                             if (ptWaterY[k] < targetLakeY)
-                                ptWaterY[k] = targetLakeY.Min(ptRaw[k] + F0_16);
+                                ptWaterY[k] = targetLakeY.Min((ptRaw[k] - F0_02).LimitTo(F0_55, FMaxElev));
                             break;
                         }
                     }
@@ -2577,7 +3897,7 @@ public sealed class HydrologyField
                 }
 
                 var linkSegs = new List<StreamSegment>(subCount + 2);
-                Fraction chainCursor = aLake ? Fraction.Zero : nodeChainDist[c];
+                Fraction chainCursor = nodeChainDist[c];
                 Fraction fracK = Fraction.Zero;
                 for (int k = 0; k < subCount; k++)
                 {
@@ -2601,8 +3921,18 @@ public sealed class HydrologyField
                         continue;
                     }
 
-                    Fraction q0 = qA + (qB - qA) * fracK;
-                    Fraction q1 = qA + (qB - qA) * nextFracK;
+                    Fraction EvalLinkQ(Fraction f)
+                    {
+                        if (!startIsConfluence)
+                            return qLinkStart + (qLinkEnd - qLinkStart) * f;
+                        // Widen smoothly over the first 45% downstream of the confluence merge.
+                        if (f < F0_45)
+                            return qLinkStart + (qLinkMid - qLinkStart) * (f / F0_45);
+                        Fraction rem = (f - F0_45) / F0_55;
+                        return qLinkMid + (qLinkEnd - qLinkMid) * rem;
+                    }
+                    Fraction q0 = EvalLinkQ(fracK);
+                    Fraction q1 = EvalLinkQ(nextFracK);
                     Fraction nextChain = chainCursor + subLen;
 
                     // Skip sub-segments whose BOTH endpoints sit inside a standing lake basin (prevents z-fighting
@@ -2656,14 +3986,15 @@ public sealed class HydrologyField
                 continue;
 
             int dst = flowTo[c];
-            if (!hasLake[c] && resolvedNodeY[c] < linkSegs[0].AWaterY
-                && (linkSegs[0].AWaterY - resolvedNodeY[c]) <= F1_10)
+            if (!hasLake[c] && linkSegs[0].AWaterY < resolvedNodeY[c])
+                resolvedNodeY[c] = linkSegs[0].AWaterY;
+            if (!hasLake[c] && resolvedNodeY[c] < linkSegs[0].AWaterY)
             {
                 Fraction capY = resolvedNodeY[c];
                 for (int i = 0; i < linkSegs.Count; i++)
                 {
                     StreamSegment s = linkSegs[i];
-                    if (s.AWaterY <= capY || (s.AWaterY - capY) > F1_10)
+                    if (s.AWaterY <= capY)
                         break;
                     Fraction newA = capY;
                     Fraction newB = s.BWaterY < newA ? s.BWaterY : newA;
@@ -2676,16 +4007,12 @@ public sealed class HydrologyField
             {
                 Fraction endY = linkSegs[linkSegs.Count - 1].BWaterY;
                 if (endY < resolvedNodeY[dst])
-                {
-                    Fraction floorY = (nodeRaw[dst] - F1_35).LimitTo(F0_55, FMaxElev);
-                    Fraction clampedEnd = endY > floorY ? endY : floorY;
-                    if (clampedEnd < resolvedNodeY[dst])
-                        resolvedNodeY[dst] = clampedEnd;
-                }
+                    resolvedNodeY[dst] = endY;
             }
         }
 
-        // Align tributary terminal endpoints down to the resolved confluence water level (strictly downward only).
+        // Align all incoming tributary terminal endpoints smoothly down to resolvedNodeY[dst]
+        // so consecutive reaches and confluences meet with zero vertical water-surface step.
         for (int p = 0; p < topoTail; p++)
         {
             int c = topoOrder[p];
@@ -2696,10 +4023,25 @@ public sealed class HydrologyField
             if (dst < 0 || hasLake[dst])
                 continue;
             int lastIdx = linkSegs.Count - 1;
-            StreamSegment last = linkSegs[lastIdx];
             Fraction targetY = resolvedNodeY[dst];
-            if (last.BWaterY > targetY && last.AWaterY >= targetY && (last.BWaterY - targetY) <= F1_10)
-                linkSegs[lastIdx] = last.WithWaterY(last.AWaterY, targetY);
+            if (linkSegs[lastIdx].BWaterY > targetY)
+            {
+                // Ramp smoothly over the final up to 2 sub-segments into the confluence water level.
+                int startBlend = Math.Max(0, lastIdx - 1);
+                Fraction yTop = linkSegs[startBlend].AWaterY;
+                if (yTop < targetY)
+                    yTop = targetY;
+                int span = lastIdx - startBlend + 1;
+                for (int i = startBlend; i <= lastIdx; i++)
+                {
+                    Fraction f0 = Fraction.Of(i - startBlend) / Fraction.Of(span);
+                    Fraction f1 = Fraction.Of(i - startBlend + 1) / Fraction.Of(span);
+                    Fraction segA = i == startBlend ? linkSegs[i].AWaterY : (yTop + (targetY - yTop) * f0);
+                    Fraction segB = i == lastIdx ? targetY : (yTop + (targetY - yTop) * f1);
+                    if (segB > segA) segB = segA;
+                    linkSegs[i] = linkSegs[i].WithWaterY(segA, segB);
+                }
+            }
         }
 
         // Index all generated segments into 64 m spatial buckets with deterministic sequential SegIds.
@@ -2761,20 +4103,39 @@ public sealed class HydrologyField
                 && rawMid < midLakeY;
         }
 
-        bool tooLong = len > FMaxSubSegmentLength;
-        bool concaveSag = !inLakeMid && (myLinear - rawMid > FMaxChordSag);
+        Fraction midQ = ((q0 + q1) * F0_5).LimitTo(FMinRillQ, FMaxElev);
+        Fraction midMeanDepth = (F0_14 * midQ.Pow(F0_36)).LimitTo(F0_06, F0_90);
+        Fraction midFreeboard = BankFreeboardM(midMeanDepth * F1_5);
+        Fraction midBedHalfW = (FHeyThorneWidthCoeff * midQ.Pow(F0_5) * F0_5).Max(MinResolvableBedHalfWidthFraction);
+        Fraction perpX = -dz / len;
+        Fraction perpZ = dx / len;
+        Fraction confiningMid = inLakeMid
+            ? rawMid
+            : SampleConfiningRaw(mx, mz, rawMid, perpX, perpZ, midBedHalfW, midFreeboard);
+        Fraction maxMidWaterY = (confiningMid - midFreeboard).LimitTo(F0_55, FMaxElev);
 
-        if ((tooLong || concaveSag) && depth < 5 && len >= F0_60)
+        bool tooLong = len > FMaxSubSegmentLength;
+        bool concaveSag = !inLakeMid && (myLinear > maxMidWaterY + F0_04);
+        bool isCliffDrop = (y0 - y1) > FCliffBrowDropThreshold && (rawMid - myLinear) > F0_5;
+        bool convexBrow = !inLakeMid && (rawMid - myLinear > FConvexBrowSubdivideMeters) && (isCliffDrop || len >= F3_5);
+
+        if ((tooLong || concaveSag || convexBrow) && depth < 5 && len >= F0_60)
         {
             Fraction ym;
             if (inLakeMid)
             {
                 ym = midLakeY.Min(y0);
             }
+            else if (isCliffDrop)
+            {
+                // True steep canyon cliff brow / waterfall lip: hug the lower cliff shoulder without floating.
+                ym = maxMidWaterY.LimitTo(y1, y0);
+            }
             else
             {
-                Fraction maxMidGround = rawMid + F0_16;
-                ym = myLinear.Min(maxMidGround).Min(y0).LimitTo(F0_55, FMaxElev);
+                // Local dirt hummock / convex bump or graded reach: cut smoothly along the graded hydraulic
+                // line, lowering only where confining bank rims drop below the graded chord.
+                ym = myLinear.Min(maxMidWaterY).Max(maxMidWaterY - F0_95).LimitTo(y1, y0).Min(maxMidWaterY).LimitTo(F0_55, y0);
             }
 
             if (ym < y1)
@@ -2805,11 +4166,10 @@ public sealed class HydrologyField
         if (y1 > y0)
             y1 = y0;
 
-        // Final micro-cliff leaf guard: ensure midpoint never floats > 0.30 m above raw terrain even on vertical ledges.
-        if (!inLakeMid && ((y0 + y1) * F0_5 - rawMid) > F0_30)
+        // Final micro-cliff leaf guard: keep water surface strictly below confining bank rims without overshooting.
+        if (!inLakeMid && y0 > y1 && ((y0 + y1) * F0_5 > maxMidWaterY))
         {
-            Fraction targetSum = (rawMid + F0_25) * F2;
-            Fraction cappedY1 = (targetSum - y0).LimitTo(F0_55, y0);
+            Fraction cappedY1 = maxMidWaterY.LimitTo(F0_55, y0);
             if (cappedY1 < y1)
                 y1 = cappedY1;
         }
@@ -2819,12 +4179,11 @@ public sealed class HydrologyField
 
     private static Fraction TroughFitScore(Fraction rawElev, Fraction rawLinear, Fraction offsetMeters)
     {
-        Fraction dropBelow = (rawLinear - rawElev).LimitTo(Fraction.Zero, FMaxElev);
         Fraction riseAbove = (rawElev - rawLinear).LimitTo(Fraction.Zero, FMaxElev);
-        // Gently prefer natural valley troughs slightly below or at the chord while avoiding steep cliffs or high ridges.
-        Fraction excessDrop = (dropBelow - F0_65).LimitTo(Fraction.Zero, FMaxElev);
-        Fraction excessRise = (riseAbove - F0_45).LimitTo(Fraction.Zero, FMaxElev);
-        return excessDrop * F3_5 + excessRise * F3 + riseAbove * F0_40 + offsetMeters.Abs() * F0_04;
+        // Water follows the lowest natural gully trough: strongly avoid climbing over rock ribs/spires
+        // above the chord while only lightly favoring small lateral offsets so streams curve cleanly around outcrops.
+        Fraction excessRise = (riseAbove - F0_25).LimitTo(Fraction.Zero, FMaxElev);
+        return excessRise * F4_5 + riseAbove * F0_90 + offsetMeters.Abs() * F0_06;
     }
 
     private static void ComputeNodeTangent(
@@ -2889,10 +4248,10 @@ public sealed class HydrologyField
         Fraction dMid = midD.Meters();
         Fraction r0 = aQ.LimitTo(F0_005, FMaxElev) / midQ;
         Fraction r1 = bQ.LimitTo(F0_005, FMaxElev) / midQ;
-        Fraction aWidth = (wMid * r0.Sqrt()).LimitTo(F0_35, F20);
-        Fraction bWidth = (wMid * r1.Sqrt()).LimitTo(F0_35, F20);
-        Fraction aMeanDepth = (dMid * r0.Pow(F0_38)).LimitTo(F0_010, F3_5);
-        Fraction bMeanDepth = (dMid * r1.Pow(F0_38)).LimitTo(F0_010, F3_5);
+        Fraction aWidth = wMid * r0.Sqrt();
+        Fraction bWidth = wMid * r1.Sqrt();
+        Fraction aMeanDepth = dMid * r0.Pow(F0_38);
+        Fraction bMeanDepth = dMid * r1.Pow(F0_38);
         Fraction maxHalfW = aWidth.Max(bWidth) * F0_5;
 
         return new StreamSegment(
@@ -2908,7 +4267,7 @@ public sealed class HydrologyField
     private static void IndexSegmentIntoBuckets(
         List<StreamSegment>?[] buckets, Fraction coreMinX, Fraction coreMinZ, in StreamSegment seg)
     {
-        Fraction pad = seg.MaxHalfWidthM * F2_35 + F2_4;
+        Fraction pad = SegmentMaxOuterSpan(in seg) + F0_60;
         Fraction minX = seg.Ax.Min(seg.Bx) - pad;
         Fraction maxX = seg.Ax.Max(seg.Bx) + pad;
         Fraction minZ = seg.Az.Min(seg.Bz) - pad;
@@ -2933,28 +4292,6 @@ public sealed class HydrologyField
                 }
                 list.Add(seg);
             }
-        }
-    }
-
-    private static Fraction SmoothStep(Fraction edge0, Fraction edge1, Fraction x)
-    {
-        Fraction t = ((x - edge0) / (edge1 - edge0)).Limit01();
-        return t * t * (F3 - F2 * t);
-    }
-
-    private static Fraction Hash01(long x, long z, int seed)
-    {
-        unchecked
-        {
-            ulong h = (ulong)x * 0x9E3779B97F4A7C15UL
-                ^ (ulong)z * 0xBF58476D1CE4E5B9UL
-                ^ (ulong)(uint)seed * 0x94D049BB133111EBUL;
-            h ^= h >> 30;
-            h *= 0xBF58476D1CE4E5B9UL;
-            h ^= h >> 27;
-            h *= 0x94D049BB133111EBUL;
-            h ^= h >> 31;
-            return Fraction.Of((h >> 11) * HashScaleDouble);
         }
     }
 
@@ -3037,67 +4374,6 @@ public sealed class HydrologyField
             HasLake = hasLake;
             LakeIsTarn = lakeIsTarn;
             Buckets = buckets;
-        }
-    }
-
-    /// <summary>Zero-allocation binary min-heap for netstandard2.1 basin &amp; breach search.</summary>
-    private sealed class MinHeap
-    {
-        private int[] _cells;
-        private long[] _keys;
-        public int Count { get; private set; }
-
-        public MinHeap(int capacity)
-        {
-            _cells = new int[capacity];
-            _keys = new long[capacity];
-        }
-
-        public void Clear() => Count = 0;
-
-        public void Push(int cell, long key)
-        {
-            if (Count == _cells.Length)
-            {
-                int newCap = _cells.Length * 2;
-                Array.Resize(ref _cells, newCap);
-                Array.Resize(ref _keys, newCap);
-            }
-            int i = Count++;
-            _cells[i] = cell;
-            _keys[i] = key;
-            while (i > 0)
-            {
-                int parent = (i - 1) >> 1;
-                if (_keys[parent] <= _keys[i]) break;
-                (_cells[parent], _cells[i]) = (_cells[i], _cells[parent]);
-                (_keys[parent], _keys[i]) = (_keys[i], _keys[parent]);
-                i = parent;
-            }
-        }
-
-        public int Pop()
-        {
-            int top = _cells[0];
-            int last = --Count;
-            if (last > 0)
-            {
-                _cells[0] = _cells[last];
-                _keys[0] = _keys[last];
-                int i = 0;
-                while (true)
-                {
-                    int left = (i << 1) + 1;
-                    if (left >= last) break;
-                    int right = left + 1;
-                    int smallest = (right < last && _keys[right] < _keys[left]) ? right : left;
-                    if (_keys[i] <= _keys[smallest]) break;
-                    (_cells[i], _cells[smallest]) = (_cells[smallest], _cells[i]);
-                    (_keys[i], _keys[smallest]) = (_keys[smallest], _keys[i]);
-                    i = smallest;
-                }
-            }
-            return top;
         }
     }
 }

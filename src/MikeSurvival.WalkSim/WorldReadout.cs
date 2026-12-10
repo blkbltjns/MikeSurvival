@@ -71,6 +71,33 @@ public sealed class WorldReadout
     /// <summary>How high the grades have taken the ground, in metres.</summary>
     public double ElevationMeters { get; private set; }
 
+    /// <summary>Colorado Front Range effective elevation above sea level, in metres.</summary>
+    public double ElevationAslMeters { get; private set; }
+
+    /// <summary>Local topographic wind east component (+X), in m/s.</summary>
+    public double LocalWindXMps { get; private set; }
+
+    /// <summary>Local topographic wind south component (+Z), in m/s.</summary>
+    public double LocalWindZMps { get; private set; }
+
+    /// <summary>Compass azimuth toward which local wind blows, in radians [0, 2pi).</summary>
+    public double LocalWindAzimuthRad { get; private set; }
+
+    /// <summary>16-point meteorological compass direction FROM which local wind blows (e.g. "WNW").</summary>
+    public string LocalWindCompassFrom { get; private set; } = "";
+
+    /// <summary>Local wind character label ("ridge", "lee", "anabatic", "katabatic", "sheltered", "valley").</summary>
+    public string LocalWindCharacterText { get; private set; } = "";
+
+    /// <summary>Obstacle-perturbed effective convective wind speed, in m/s.</summary>
+    public double MicroWindSpeedMps { get; private set; }
+
+    /// <summary>Local wind turbulence intensity percentage (12% open baseline up to 58% in wakes).</summary>
+    public double WindTurbulencePct { get; private set; }
+
+    /// <summary>Concise micro-shelter state tag ("lee pocket", "wrap jet", "shaded", "open", or combined).</summary>
+    public string MicroShelterTag { get; private set; } = "";
+
     /// <summary>How much route is left in the direction of travel.</summary>
     public double DistanceToRouteEndMeters { get; private set; }
 
@@ -192,46 +219,14 @@ public sealed class WorldReadout
     /// explicit pack load (for standing/resting while wearing a pack).</summary>
     public static WorldReadout Read(World world, LoadKg HandCarryKg, LoadKg PackKg)
     {
-        BodyState Body = world.Body.State;
-        BodyStatus Status = world.Body.GetStatus();
-        Snapshot? LastSnapshot = world.LastTick;
-        PowerW EffortWatts = LastSnapshot?.EffortWatts ?? PowerW.Zero;
         bool Moving = world.CurrentActivity.Moves
             && world.CreditedSpeedMps.Mps() > Fraction.Of(1e-6);
-        ActClass Class = Num(HandCarryKg.Kg()) > 1e-6 && Moving
-            ? ActClass.HandCarry : ActClass.Locomotion;
-        PowerW[] Watts = BodyState.SplitWatts(EffortWatts, Class);
-
-        int Capped = 0;
-        foreach (MuscleGroup Group in Body.Groups)
-            if (Group.Exhausted)
-                Capped++;
-
         Meter Position = world.PositionMeters;
         int Direction = world.State.Direction;
-        HourOfDay Phase = world.HourOfDay;
-        double ElapsedSec = Num(world.State.ElapsedSeconds.Seconds());
 
-        var Recent = new List<string>();
-        int EventCount = world.Events.Count;
-        int StartIndex = EventCount > 5 ? EventCount - 5 : 0;
-        for (int i = StartIndex; i < EventCount; i++)
+        var readout = new WorldReadout
         {
-            WorldEvent Ev = world.Events[i];
-            double EvSec = Num(Ev.At.Seconds());
-            int Mins = (int)System.Math.Floor(EvSec / 60.0);
-            int Hrs = Mins / 60;
-            int RemMins = Mins % 60;
-            Recent.Add($"+{Hrs:00}:{RemMins:00}  {Ev.What}");
-        }
-
-        return new WorldReadout
-        {
-            ClockTime = FormatHours(Phase),
-            DayNumber = 1 + (int)System.Math.Floor(ElapsedSec / 86400.0),
-            HourOfDay = Num(Phase.Hours()),
             CurrentActivityText = world.CurrentActivity.Describe(),
-            CreditedPaceKmh = Num(world.CreditedSpeedMps.Kmh()),
             AskedPaceMps = Num(world.CurrentActivity.AskedPaceMps.Mps()),
             ActualGradePct = Num(world.Route.GradeFacing(
                 world.State.PositionMeters, Direction).Percent()),
@@ -240,137 +235,44 @@ public sealed class WorldReadout
             SurfaceName = world.Route.SurfaceAt(Position),
             PositionMeters = Num(Position.Meters()),
             ElevationMeters = Num(world.Route.ElevationAt(Position).Meters()),
+            ElevationAslMeters = Num(world.Route.ElevationAt(Position).Meters()),
             DistanceToRouteEndMeters = Num(
                 world.DistanceToRouteEndMeters.Meters()),
             OdometerMeters = Num(world.State.OdometerMeters.Meters()),
-            ElapsedWorldSeconds = ElapsedSec,
             TotalRouteMeters = Num(world.Route.TotalMeters.Meters()),
-            OutOfFuel = Status.OutOfFuel,
-            RefusalReason = world.RefusalReason,
-            GlycogenPct = Num(Body.GlycogenStorePct.Percent()),
-            CeilingPct = Num(Body.CeilingPct(GroupKind.Legs).Percent()),
-            EimdPct = Num(Body.EimdPct.Percent()),
-            FoodOnBoardKcal = Num(Body.FoodOnBoardKcal.Kcal()),
-            AmbientFed = BodyState.FuelFactor(world.FoodFraction) > RateScaleFraction.Zero,
-            AmbientHydration = world.AmbientHydration,
-            HungerText = Status.Hunger ?? "",
-            BodyMassKg = Num(Body.BodyMassKg.Kg()),
-            BodyFatKg = Num(Body.Nutrition.FatMassKg.Kg()),
-            LeanMassKg = Num(Body.Nutrition.LeanMassKg.Kg()),
-            LiverGlycogenPct = Num(Body.Nutrition.LiverGlycogenPct),
-            StomachCarbKcal = Num(Body.Nutrition.StomachCarbKcal.Kcal()),
-            StomachFatKcal = Num(Body.Nutrition.StomachFatKcal.Kcal()),
-            StomachProteinKcal = Num(Body.Nutrition.StomachProteinKcal.Kcal()),
-            CumulativeIntakeKcal = Num(Body.Nutrition.CumulativeIntakeKcal.Kcal()),
-            CumulativeBurnKcal = Num(Body.Nutrition.CumulativeBurnKcal.Kcal()),
-            WalkedHoursSinceSleep = Num(Body.WalkedHoursSinceSleep.Hours()),
-            HeartRateBpm = Num(Body.Cardio.HeartRateBpm.PerMin()),
-            BreathingRateBpm = Num(Body.Cardio.BreathingRateBpm.PerMin()),
-            TunnelVisionFrac = Num(Body.Cardio.TunnelVisionFrac),
-            EffectiveVo2maxWatts = Num(Body.EffectiveVo2maxWatts.W()),
-            PlasmaVolumePct = Num(Body.Hydration.PlasmaVolumeFrac) * 100.0,
-            VitalStatusName = Status.VitalStatus.ToString(),
-            CoreTempC = Num(Body.Thermal.CoreTempC.Celsius()),
-            SkinTempC = Num(Body.Thermal.SkinTempC.Celsius()),
-            AmbientTempC = Num(world.Environment.AmbientTempC.Celsius()),
-            WindSpeedMps = Num(world.Environment.WindSpeedMps.Mps()),
-            RelativeHumidityPct = Num(world.Environment.RelativeHumidityFrac) * 100.0,
-            SolarRadiationWPerM2 = Num(world.Environment.SolarRadiationWPerM2),
-            PrecipitationPct = Num(world.Environment.PrecipitationFrac) * 100.0,
-            ClothingDryClo = Num(Body.Clothing.DryInsulationClo),
-            ClothingEffectiveClo = Num(Body.Clothing.EffectiveClo(
-                SpeedMps.Mps(world.Environment.WindSpeedMps.Mps()
-                    + Fraction.Of(0.75) * world.CreditedSpeedMps.Mps()))),
-            ClothingWindproofPct = Num(Body.Clothing.WindproofFrac) * 100.0,
-            ClothingWaterproofPct = Num(Body.Clothing.WaterproofFrac) * 100.0,
-            ClothingWetnessPct = Num(Body.Clothing.WetnessFrac) * 100.0,
-            ShiveringWatts = Num(Body.Thermal.LastShiveringWatts.W()),
-            SweatRateLPerHour = Num(Body.Thermal.LastSweatRateLPerHour),
-            MetabolicHeatWatts = Num(Body.Thermal.LastMetabolicHeatWatts.W()),
-            DryHeatLossWatts = Num(Body.Thermal.LastDryHeatLossWatts.W()),
-            EvapHeatLossWatts = Num(Body.Thermal.LastEvapHeatLossWatts.W()),
-            RespHeatLossWatts = Num(Body.Thermal.LastRespHeatLossWatts.W()),
-            TotalBodyWaterL = Num(Body.Hydration.TotalBodyWaterL.Litres()),
-            DehydrationPct = Num(Body.Hydration.DehydrationPct),
-            PlasmaSodiumMmolL = Num(Body.Hydration.PlasmaSodiumMmolL.MmolPerL()),
-            GutWaterL = Num(Body.Hydration.GutWaterL.Litres()),
-            ThermalFelt = Status.ThermalFelt ?? "",
-            HydrationFelt = Status.HydrationFelt ?? "",
-            CardioFelt = Status.CardioFelt ?? "",
-            VitalWarning = Status.VitalWarning,
-            LegsPct = Num(Body.ReserveLegsPct.Percent()),
-            LegsWatts = Num(Watts[0].W()),
-            LegsLimitWatts = Num(Body.GroupLimitWattsNow(GroupKind.Legs, Phase).W()),
-            ArmsPct = Num(Body.ReserveArmsPct.Percent()),
-            ArmsWatts = Num(Watts[1].W()),
-            ArmsLimitWatts = Num(Body.GroupLimitWattsNow(GroupKind.Arms, Phase).W()),
-            BackPct = Num(Body.ReserveBackPct.Percent()),
-            BackWatts = Num(Watts[2].W()),
-            BackLimitWatts = Num(Body.GroupLimitWattsNow(GroupKind.Back, Phase).W()),
-            LegsStrengthPct = Num(Body.StrengthLevelLegsPct.Percent()),
-            ArmsStrengthPct = Num(Body.StrengthLevelArmsPct.Percent()),
-            BackStrengthPct = Num(Body.StrengthLevelBackPct.Percent()),
-            LegsFelt = Status.LegsFelt,
-            ArmsFelt = Status.ArmsFelt,
-            BackFelt = Status.BackFelt,
-            HeaviestOneHandCarryKg = Num(Status.HeaviestOneHandCarryKg.Kg()),
-            CappedCount = Capped,
-            Carrying = Num(HandCarryKg.Kg()) > 1e-6,
-            PackKg = Num(PackKg.Kg()),
-            IsSleeping = world.CurrentActivity is SleepingUntil,
-            IsResting = world.CurrentActivity is RestingUntil,
-            RecentEvents = Recent,
+            MicroWindSpeedMps = Num(world.Environment.WindSpeedMps.Mps()),
+            WindTurbulencePct = 12.0,
         };
+        readout.PopulateBodyAndEvents(
+            world.Body, HandCarryKg, PackKg, Moving, world.LastTick,
+            world.HourOfDay, world.State.ElapsedSeconds,
+            world.FoodFraction, world.AmbientHydration, world.Environment,
+            world.CreditedSpeedMps, world.RefusalReason, world.Events,
+            world.CurrentActivity is SleepingUntil,
+            world.CurrentActivity is RestingUntil);
+        return readout;
     }
 
     /// <summary>Reads a 3D terrain world and its body once, for this frame.</summary>
     public static WorldReadout Read(TerrainWorld world, LoadKg HandCarryKg, LoadKg PackKg)
     {
-        BodyState Body = world.Body.State;
-        BodyStatus Status = world.Body.GetStatus();
-        Snapshot? LastSnapshot = world.LastTick;
-        PowerW EffortWatts = LastSnapshot?.EffortWatts ?? PowerW.Zero;
         bool Moving = world.Moves
             && world.CreditedSpeedMps.Mps() > Fraction.Of(1e-6);
-        ActClass Class = Num(HandCarryKg.Kg()) > 1e-6 && Moving
-            ? ActClass.HandCarry : ActClass.Locomotion;
-        PowerW[] Watts = BodyState.SplitWatts(EffortWatts, Class);
-
-        int Capped = 0;
-        foreach (MuscleGroup Group in Body.Groups)
-            if (Group.Exhausted)
-                Capped++;
-
         (Meter PosX, Meter PosZ) = world.ProjectedPositionMeters;
-        HourOfDay Phase = world.HourOfDay;
-        double ElapsedSec = Num(world.State.ElapsedSeconds.Seconds());
-
-        var Recent = new List<string>();
-        int EventCount = world.Events.Count;
-        int StartIndex = EventCount > 5 ? EventCount - 5 : 0;
-        for (int i = StartIndex; i < EventCount; i++)
-        {
-            WorldEvent Ev = world.Events[i];
-            double EvSec = Num(Ev.At.Seconds());
-            int Mins = (int)System.Math.Floor(EvSec / 60.0);
-            int Hrs = Mins / 60;
-            int RemMins = Mins % 60;
-            Recent.Add($"+{Hrs:00}:{RemMins:00}  {Ev.What}");
-        }
-
         double projectedOdom = Num(world.ProjectedOdometerMeters.Meters());
         ChunkCoord chunkCoord = ChunkCoord.FromWorld(PosX, PosZ);
-        return new WorldReadout
+        Meter elevLocal = world.Terrain.ElevationAt(PosX, PosZ);
+        Meter elevAsl = world.Terrain.Geology.SampleEffectiveAslMeters(elevLocal);
+        LocalWindSample localWind = world.CurrentLocalWind;
+        MicroShelterSample microShelter = world.CurrentMicroShelter;
+
+        var readout = new WorldReadout
         {
             IsTerrainWorld = true,
             AspectText = world.Terrain.AspectAt(PosX, PosZ),
             CommittedChunkCount = world.Chunks.CommittedCount,
             ChunkLabel = $"({chunkCoord.ChunkX},{chunkCoord.ChunkZ})",
-            ClockTime = FormatHours(Phase),
-            DayNumber = 1 + (int)System.Math.Floor(ElapsedSec / 86400.0),
-            HourOfDay = Num(Phase.Hours()),
             CurrentActivityText = world.DescribeActivity(),
-            CreditedPaceKmh = Num(world.CreditedSpeedMps.Kmh()),
             AskedPaceMps = Num(world.AskedPaceMps.Mps()),
             ActualGradePct = Num(world.ActualGradePct.Percent()),
             LiveGradePct = Num(world.LiveGradePct.Percent()),
@@ -379,87 +281,174 @@ public sealed class WorldReadout
             PositionXMeters = Num(PosX.Meters()),
             PositionZMeters = Num(PosZ.Meters()),
             HeadingRadians = Num(world.State.HeadingRadians),
-            ElevationMeters = Num(world.Terrain.ElevationAt(PosX, PosZ).Meters()),
+            ElevationMeters = Num(elevLocal.Meters()),
+            ElevationAslMeters = Num(elevAsl.Meters()),
+            LocalWindXMps = Num(localWind.WindXMps.Mps()),
+            LocalWindZMps = Num(localWind.WindZMps.Mps()),
+            LocalWindAzimuthRad = localWind.WindAzimuthRad,
+            LocalWindCompassFrom = world.UseDynamicWeather
+                ? RockiesWindField.FormatCompassFrom(localWind.WindXMps, localWind.WindZMps)
+                : "",
+            LocalWindCharacterText = world.UseDynamicWeather
+                ? localWind.Character.ToString().ToLowerInvariant()
+                : "",
+            MicroWindSpeedMps = world.UseDynamicWeather
+                ? Num(microShelter.EffectiveConvectiveWindMps.Mps())
+                : Num(world.Environment.WindSpeedMps.Mps()),
+            WindTurbulencePct = world.UseDynamicWeather
+                ? Num(microShelter.TurbulenceIntensityFrac) * 100.0
+                : 12.0,
+            MicroShelterTag = world.UseDynamicWeather
+                ? FormatMicroShelterTag(microShelter)
+                : "",
             DistanceToRouteEndMeters = 0.0,
             OdometerMeters = projectedOdom,
-            ElapsedWorldSeconds = ElapsedSec,
             TotalRouteMeters = 0.0,
-            OutOfFuel = Status.OutOfFuel,
-            RefusalReason = world.RefusalReason,
-            GlycogenPct = Num(Body.GlycogenStorePct.Percent()),
-            CeilingPct = Num(Body.CeilingPct(GroupKind.Legs).Percent()),
-            EimdPct = Num(Body.EimdPct.Percent()),
-            FoodOnBoardKcal = Num(Body.FoodOnBoardKcal.Kcal()),
-            AmbientFed = BodyState.FuelFactor(world.FoodFraction) > RateScaleFraction.Zero,
-            AmbientHydration = world.AmbientHydration,
-            HungerText = Status.Hunger ?? "",
-            BodyMassKg = Num(Body.BodyMassKg.Kg()),
-            BodyFatKg = Num(Body.Nutrition.FatMassKg.Kg()),
-            LeanMassKg = Num(Body.Nutrition.LeanMassKg.Kg()),
-            LiverGlycogenPct = Num(Body.Nutrition.LiverGlycogenPct),
-            StomachCarbKcal = Num(Body.Nutrition.StomachCarbKcal.Kcal()),
-            StomachFatKcal = Num(Body.Nutrition.StomachFatKcal.Kcal()),
-            StomachProteinKcal = Num(Body.Nutrition.StomachProteinKcal.Kcal()),
-            CumulativeIntakeKcal = Num(Body.Nutrition.CumulativeIntakeKcal.Kcal()),
-            CumulativeBurnKcal = Num(Body.Nutrition.CumulativeBurnKcal.Kcal()),
-            WalkedHoursSinceSleep = Num(Body.WalkedHoursSinceSleep.Hours()),
-            HeartRateBpm = Num(Body.Cardio.HeartRateBpm.PerMin()),
-            BreathingRateBpm = Num(Body.Cardio.BreathingRateBpm.PerMin()),
-            TunnelVisionFrac = Num(Body.Cardio.TunnelVisionFrac),
-            EffectiveVo2maxWatts = Num(Body.EffectiveVo2maxWatts.W()),
-            PlasmaVolumePct = Num(Body.Hydration.PlasmaVolumeFrac) * 100.0,
-            VitalStatusName = Status.VitalStatus.ToString(),
-            CoreTempC = Num(Body.Thermal.CoreTempC.Celsius()),
-            SkinTempC = Num(Body.Thermal.SkinTempC.Celsius()),
-            AmbientTempC = Num(world.Environment.AmbientTempC.Celsius()),
-            WindSpeedMps = Num(world.Environment.WindSpeedMps.Mps()),
-            RelativeHumidityPct = Num(world.Environment.RelativeHumidityFrac) * 100.0,
-            SolarRadiationWPerM2 = Num(world.Environment.SolarRadiationWPerM2),
-            PrecipitationPct = Num(world.Environment.PrecipitationFrac) * 100.0,
-            ClothingDryClo = Num(Body.Clothing.DryInsulationClo),
-            ClothingEffectiveClo = Num(Body.Clothing.EffectiveClo(
-                SpeedMps.Mps(world.Environment.WindSpeedMps.Mps()
-                    + Fraction.Of(0.75) * world.CreditedSpeedMps.Mps()))),
-            ClothingWindproofPct = Num(Body.Clothing.WindproofFrac) * 100.0,
-            ClothingWaterproofPct = Num(Body.Clothing.WaterproofFrac) * 100.0,
-            ClothingWetnessPct = Num(Body.Clothing.WetnessFrac) * 100.0,
-            ShiveringWatts = Num(Body.Thermal.LastShiveringWatts.W()),
-            SweatRateLPerHour = Num(Body.Thermal.LastSweatRateLPerHour),
-            MetabolicHeatWatts = Num(Body.Thermal.LastMetabolicHeatWatts.W()),
-            DryHeatLossWatts = Num(Body.Thermal.LastDryHeatLossWatts.W()),
-            EvapHeatLossWatts = Num(Body.Thermal.LastEvapHeatLossWatts.W()),
-            RespHeatLossWatts = Num(Body.Thermal.LastRespHeatLossWatts.W()),
-            TotalBodyWaterL = Num(Body.Hydration.TotalBodyWaterL.Litres()),
-            DehydrationPct = Num(Body.Hydration.DehydrationPct),
-            PlasmaSodiumMmolL = Num(Body.Hydration.PlasmaSodiumMmolL.MmolPerL()),
-            GutWaterL = Num(Body.Hydration.GutWaterL.Litres()),
-            ThermalFelt = Status.ThermalFelt ?? "",
-            HydrationFelt = Status.HydrationFelt ?? "",
-            CardioFelt = Status.CardioFelt ?? "",
-            VitalWarning = Status.VitalWarning,
-            LegsPct = Num(Body.ReserveLegsPct.Percent()),
-            LegsWatts = Num(Watts[0].W()),
-            LegsLimitWatts = Num(Body.GroupLimitWattsNow(GroupKind.Legs, Phase).W()),
-            ArmsPct = Num(Body.ReserveArmsPct.Percent()),
-            ArmsWatts = Num(Watts[1].W()),
-            ArmsLimitWatts = Num(Body.GroupLimitWattsNow(GroupKind.Arms, Phase).W()),
-            BackPct = Num(Body.ReserveBackPct.Percent()),
-            BackWatts = Num(Watts[2].W()),
-            BackLimitWatts = Num(Body.GroupLimitWattsNow(GroupKind.Back, Phase).W()),
-            LegsStrengthPct = Num(Body.StrengthLevelLegsPct.Percent()),
-            ArmsStrengthPct = Num(Body.StrengthLevelArmsPct.Percent()),
-            BackStrengthPct = Num(Body.StrengthLevelBackPct.Percent()),
-            LegsFelt = Status.LegsFelt,
-            ArmsFelt = Status.ArmsFelt,
-            BackFelt = Status.BackFelt,
-            HeaviestOneHandCarryKg = Num(Status.HeaviestOneHandCarryKg.Kg()),
-            CappedCount = Capped,
-            Carrying = Num(HandCarryKg.Kg()) > 1e-6,
-            PackKg = Num(PackKg.Kg()),
-            IsSleeping = world.IsSleeping,
-            IsResting = world.IsResting,
-            RecentEvents = Recent,
         };
+        readout.PopulateBodyAndEvents(
+            world.Body, HandCarryKg, PackKg, Moving, world.LastTick,
+            world.HourOfDay, world.State.ElapsedSeconds,
+            world.FoodFraction, world.AmbientHydration, world.Environment,
+            world.CreditedSpeedMps, world.RefusalReason, world.Events,
+            world.IsSleeping, world.IsResting);
+        return readout;
+    }
+
+    private void PopulateBodyAndEvents(
+        Body bodyModel,
+        LoadKg handCarryKg,
+        LoadKg packKg,
+        bool moving,
+        Snapshot? lastSnapshot,
+        HourOfDay phase,
+        WorldSeconds elapsedSeconds,
+        FoodFraction foodFraction,
+        bool ambientHydration,
+        EnvironmentState environment,
+        SpeedMps creditedSpeedMps,
+        string refusalReason,
+        IReadOnlyList<WorldEvent> events,
+        bool isSleeping,
+        bool isResting)
+    {
+        BodyState Body = bodyModel.State;
+        BodyStatus Status = bodyModel.GetStatus();
+        PowerW EffortWatts = lastSnapshot?.EffortWatts ?? PowerW.Zero;
+        ActClass Class = Num(handCarryKg.Kg()) > 1e-6 && moving
+            ? ActClass.HandCarry : ActClass.Locomotion;
+        PowerW[] Watts = BodyState.SplitWatts(EffortWatts, Class);
+
+        int Capped = 0;
+        foreach (MuscleGroup Group in Body.Groups)
+            if (Group.Exhausted)
+                Capped++;
+
+        double ElapsedSec = Num(elapsedSeconds.Seconds());
+        var Recent = new List<string>();
+        int EventCount = events.Count;
+        int StartIndex = EventCount > 5 ? EventCount - 5 : 0;
+        for (int i = StartIndex; i < EventCount; i++)
+        {
+            WorldEvent Ev = events[i];
+            double EvSec = Num(Ev.At.Seconds());
+            int Mins = (int)System.Math.Floor(EvSec / 60.0);
+            int Hrs = Mins / 60;
+            int RemMins = Mins % 60;
+            Recent.Add($"+{Hrs:00}:{RemMins:00}  {Ev.What}");
+        }
+
+        ClockTime = FormatHours(phase);
+        DayNumber = 1 + (int)System.Math.Floor(ElapsedSec / 86400.0);
+        HourOfDay = Num(phase.Hours());
+        CreditedPaceKmh = Num(creditedSpeedMps.Kmh());
+        ElapsedWorldSeconds = ElapsedSec;
+        OutOfFuel = Status.OutOfFuel;
+        RefusalReason = refusalReason;
+        GlycogenPct = Num(Body.GlycogenStorePct.Percent());
+        CeilingPct = Num(Body.CeilingPct(GroupKind.Legs).Percent());
+        EimdPct = Num(Body.EimdPct.Percent());
+        FoodOnBoardKcal = Num(Body.FoodOnBoardKcal.Kcal());
+        AmbientFed = BodyState.FuelFactor(foodFraction) > RateScaleFraction.Zero;
+        AmbientHydration = ambientHydration;
+        HungerText = Status.Hunger ?? "";
+        BodyMassKg = Num(Body.BodyMassKg.Kg());
+        BodyFatKg = Num(Body.Nutrition.FatMassKg.Kg());
+        LeanMassKg = Num(Body.Nutrition.LeanMassKg.Kg());
+        LiverGlycogenPct = Num(Body.Nutrition.LiverGlycogenPct);
+        StomachCarbKcal = Num(Body.Nutrition.StomachCarbKcal.Kcal());
+        StomachFatKcal = Num(Body.Nutrition.StomachFatKcal.Kcal());
+        StomachProteinKcal = Num(Body.Nutrition.StomachProteinKcal.Kcal());
+        CumulativeIntakeKcal = Num(Body.Nutrition.CumulativeIntakeKcal.Kcal());
+        CumulativeBurnKcal = Num(Body.Nutrition.CumulativeBurnKcal.Kcal());
+        WalkedHoursSinceSleep = Num(Body.WalkedHoursSinceSleep.Hours());
+        HeartRateBpm = Num(Body.Cardio.HeartRateBpm.PerMin());
+        BreathingRateBpm = Num(Body.Cardio.BreathingRateBpm.PerMin());
+        TunnelVisionFrac = Num(Body.Cardio.TunnelVisionFrac);
+        EffectiveVo2maxWatts = Num(Body.EffectiveVo2maxWatts.W());
+        PlasmaVolumePct = Num(Body.Hydration.PlasmaVolumeFrac) * 100.0;
+        VitalStatusName = Status.VitalStatus.ToString();
+        CoreTempC = Num(Body.Thermal.CoreTempC.Celsius());
+        SkinTempC = Num(Body.Thermal.SkinTempC.Celsius());
+        AmbientTempC = Num(environment.AmbientTempC.Celsius());
+        WindSpeedMps = Num(environment.WindSpeedMps.Mps());
+        RelativeHumidityPct = Num(environment.RelativeHumidityFrac) * 100.0;
+        SolarRadiationWPerM2 = Num(environment.SolarRadiationWPerM2);
+        PrecipitationPct = Num(environment.PrecipitationFrac) * 100.0;
+        ClothingDryClo = Num(Body.Clothing.DryInsulationClo);
+        ClothingEffectiveClo = Num(Body.Clothing.EffectiveClo(
+            SpeedMps.Mps(environment.WindSpeedMps.Mps()
+                + Fraction.Of(0.75) * creditedSpeedMps.Mps())));
+        ClothingWindproofPct = Num(Body.Clothing.WindproofFrac) * 100.0;
+        ClothingWaterproofPct = Num(Body.Clothing.WaterproofFrac) * 100.0;
+        ClothingWetnessPct = Num(Body.Clothing.WetnessFrac) * 100.0;
+        ShiveringWatts = Num(Body.Thermal.LastShiveringWatts.W());
+        SweatRateLPerHour = Num(Body.Thermal.LastSweatRateLPerHour);
+        MetabolicHeatWatts = Num(Body.Thermal.LastMetabolicHeatWatts.W());
+        DryHeatLossWatts = Num(Body.Thermal.LastDryHeatLossWatts.W());
+        EvapHeatLossWatts = Num(Body.Thermal.LastEvapHeatLossWatts.W());
+        RespHeatLossWatts = Num(Body.Thermal.LastRespHeatLossWatts.W());
+        TotalBodyWaterL = Num(Body.Hydration.TotalBodyWaterL.Litres());
+        DehydrationPct = Num(Body.Hydration.DehydrationPct);
+        PlasmaSodiumMmolL = Num(Body.Hydration.PlasmaSodiumMmolL.MmolPerL());
+        GutWaterL = Num(Body.Hydration.GutWaterL.Litres());
+        ThermalFelt = Status.ThermalFelt ?? "";
+        HydrationFelt = Status.HydrationFelt ?? "";
+        CardioFelt = Status.CardioFelt ?? "";
+        VitalWarning = Status.VitalWarning;
+        LegsPct = Num(Body.ReserveLegsPct.Percent());
+        LegsWatts = Num(Watts[0].W());
+        LegsLimitWatts = Num(Body.GroupLimitWattsNow(GroupKind.Legs, phase).W());
+        ArmsPct = Num(Body.ReserveArmsPct.Percent());
+        ArmsWatts = Num(Watts[1].W());
+        ArmsLimitWatts = Num(Body.GroupLimitWattsNow(GroupKind.Arms, phase).W());
+        BackPct = Num(Body.ReserveBackPct.Percent());
+        BackWatts = Num(Watts[2].W());
+        BackLimitWatts = Num(Body.GroupLimitWattsNow(GroupKind.Back, phase).W());
+        LegsStrengthPct = Num(Body.StrengthLevelLegsPct.Percent());
+        ArmsStrengthPct = Num(Body.StrengthLevelArmsPct.Percent());
+        BackStrengthPct = Num(Body.StrengthLevelBackPct.Percent());
+        LegsFelt = Status.LegsFelt;
+        ArmsFelt = Status.ArmsFelt;
+        BackFelt = Status.BackFelt;
+        HeaviestOneHandCarryKg = Num(Status.HeaviestOneHandCarryKg.Kg());
+        CappedCount = Capped;
+        Carrying = Num(handCarryKg.Kg()) > 1e-6;
+        PackKg = Num(packKg.Kg());
+        IsSleeping = isSleeping;
+        IsResting = isResting;
+        RecentEvents = Recent;
+    }
+
+    private static string FormatMicroShelterTag(MicroShelterSample micro)
+    {
+        string windState = micro.IsInLeePocket
+            ? "lee pocket"
+            : micro.IsInWrapAroundJet ? "wrap jet" : "";
+
+        if (micro.IsShadedByObstacle)
+            return windState.Length > 0 ? $"{windState} · shaded" : "shaded";
+
+        return windState.Length > 0 ? windState : "open";
     }
 
     /// <summary>Extracts a fraction's number through its display readout door,

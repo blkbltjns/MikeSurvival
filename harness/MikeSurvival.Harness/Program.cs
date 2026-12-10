@@ -242,31 +242,18 @@ static string? FindRepoRoot()
     return null;
 }
 
-/// <summary>The model's design-bearing sources, stamped into every verdict
-/// log entry: the energy system (constants and laws), the act vocabulary,
-/// the body and its state, the muscle groups and their felt tables, the
-/// felt prose, the typed units, and the world clock. IsExternalInit.cs is a
-/// compiler shim and carries no design.</summary>
+/// <summary>Hashes the model's design-bearing sources into every verdict log entry.</summary>
 static string ComputeModelHash(string RepoRoot)
 {
-    var hashBytes = new List<byte>();
-    foreach (var file in new[]
+    using var sha = IncrementalHash.CreateHash(HashAlgorithmName.SHA256);
+    string modelDir = Path.Combine(RepoRoot, "src", "MikeSurvival.Model");
+    foreach (string file in Directory.EnumerateFiles(modelDir, "*.cs").OrderBy(p => p, StringComparer.Ordinal))
     {
-        Path.Combine(RepoRoot, "src", "MikeSurvival.Model", "Energy.cs"),
-        Path.Combine(RepoRoot, "src", "MikeSurvival.Model", "Acts.cs"),
-        Path.Combine(RepoRoot, "src", "MikeSurvival.Model", "Body.cs"),
-        Path.Combine(RepoRoot, "src", "MikeSurvival.Model", "BodyState.cs"),
-        Path.Combine(RepoRoot, "src", "MikeSurvival.Model", "MuscleGroup.cs"),
-        Path.Combine(RepoRoot, "src", "MikeSurvival.Model", "NutritionStore.cs"),
-        Path.Combine(RepoRoot, "src", "MikeSurvival.Model", "EnvironmentAndClothing.cs"),
-        Path.Combine(RepoRoot, "src", "MikeSurvival.Model", "ThermalState.cs"),
-        Path.Combine(RepoRoot, "src", "MikeSurvival.Model", "HydrationAndCardio.cs"),
-        Path.Combine(RepoRoot, "src", "MikeSurvival.Model", "FeltProse.cs"),
-        Path.Combine(RepoRoot, "src", "MikeSurvival.Units", "Units.cs"),
-        Path.Combine(RepoRoot, "src", "MikeSurvival.Model", "Clock.cs"),
-    })
-        hashBytes.AddRange(File.ReadAllBytes(file));
-    return Convert.ToHexString(SHA256.HashData(hashBytes.ToArray()))[..12].ToLowerInvariant();
+        if (Path.GetFileName(file) == "IsExternalInit.cs") continue;
+        sha.AppendData(File.ReadAllBytes(file));
+    }
+    sha.AppendData(File.ReadAllBytes(Path.Combine(RepoRoot, "src", "MikeSurvival.Units", "Units.cs")));
+    return Convert.ToHexString(sha.GetHashAndReset())[..12].ToLowerInvariant();
 }
 
 static void Reset(Body body, WorldClock worldClock, double hourOfDay)
@@ -302,40 +289,27 @@ static SimContext ActContext(string surface, FoodFraction foodFraction,
         HourOfDay = hourOfDay,
     };
 
-static double RunWalk(Body body, WorldClock worldClock, double speed,
-    double GradePct, string surface, LoadKg PackKg, FoodFraction foodFraction,
+static double RunMove(Body body, WorldClock worldClock, MoveAct actKind,
+    double speed, double gradePct, string surface, LoadKg loadKg, FoodFraction foodFraction,
     int runSeconds)
 {
-    Walk Act = new(MakeSpeedMps(speed), MikeSurvival.Model.GradePct.Pct(GradePct),
-        PackKg);
-    return RunActTicks(worldClock,
-        () => body.RefusalReason(Act).Length > 0,
-        (ctx, dt) => body.Perform(Act, ctx, dt),
-        surface, foodFraction, runSeconds);
-}
-
-static double RunMarch(Body body, WorldClock worldClock, double SpeedMps,
-    double GradePct, string surface, LoadKg PackKg, FoodFraction foodFraction,
-    int runSeconds)
-{
-    March Act = new(MakeSpeedMps(SpeedMps), MikeSurvival.Model.GradePct.Pct(GradePct),
-        PackKg);
-    return RunActTicks(worldClock,
-        () => body.RefusalReason(Act).Length > 0,
-        (ctx, dt) => body.Perform(Act, ctx, dt),
-        surface, foodFraction, runSeconds);
-}
-
-static double RunCarry(Body body, WorldClock worldClock, double SpeedMps,
-    double GradePct, string surface, LoadKg CarriedKg, FoodFraction foodFraction,
-    int runSeconds)
-{
-    HandCarry Act = new(MakeSpeedMps(SpeedMps), MikeSurvival.Model.GradePct.Pct(GradePct),
-        CarriedKg);
-    return RunActTicks(worldClock,
-        () => body.RefusalReason(Act).Length > 0,
-        (ctx, dt) => body.Perform(Act, ctx, dt),
-        surface, foodFraction, runSeconds);
+    SpeedMps pace = MakeSpeedMps(speed);
+    GradePct grade = MikeSurvival.Model.GradePct.Pct(gradePct);
+    return actKind switch
+    {
+        MoveAct.March => RunActTicks(worldClock,
+            () => body.RefusalReason(new March(pace, grade, loadKg)).Length > 0,
+            (ctx, dt) => body.Perform(new March(pace, grade, loadKg), ctx, dt),
+            surface, foodFraction, runSeconds),
+        MoveAct.Carry => RunActTicks(worldClock,
+            () => body.RefusalReason(new HandCarry(pace, grade, loadKg)).Length > 0,
+            (ctx, dt) => body.Perform(new HandCarry(pace, grade, loadKg), ctx, dt),
+            surface, foodFraction, runSeconds),
+        _ => RunActTicks(worldClock,
+            () => body.RefusalReason(new Walk(pace, grade, loadKg)).Length > 0,
+            (ctx, dt) => body.Perform(new Walk(pace, grade, loadKg), ctx, dt),
+            surface, foodFraction, runSeconds),
+    };
 }
 
 /// <summary>The move loop, one simulated second per step: the act named per
@@ -385,15 +359,8 @@ static double MoveWholeHours(Body body, WorldClock worldClock,
     {
         int HourOfBlock = (int)(hour - fromHour);
         // The hour's own distance, not a running total.
-        double HourKm = Act switch
-        {
-            MoveAct.March => RunMarch(body, worldClock, SpeedMps, GradePct,
-                surface, MakeLoadKg(load), foodFraction, 3600),
-            MoveAct.Carry => RunCarry(body, worldClock, SpeedMps, GradePct,
-                surface, MakeLoadKg(load), foodFraction, 3600),
-            _ => RunWalk(body, worldClock, SpeedMps, GradePct, surface,
-                MakeLoadKg(load), foodFraction, 3600),
-        };
+        double HourKm = RunMove(body, worldClock, Act, SpeedMps, GradePct,
+            surface, MakeLoadKg(load), foodFraction, 3600);
         DistanceKm += HourKm;
         string LegsText = PlainWords.LegsReport(body.State);
         if (!body.State.Glycogen.OutOfFuel && HourKm >= 3.0

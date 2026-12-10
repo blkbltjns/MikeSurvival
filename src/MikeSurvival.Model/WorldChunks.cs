@@ -456,10 +456,11 @@ public sealed class WorldChunkStore
 
         (Meter minX, Meter minZ) = state.Coord.OriginMeters();
         Meter size = ChunkSizeMeters;
-        Meter minCoord = Meter.Create(1.5);
-        Meter maxCoord = size - Meter.Create(1.5);
+        Meter minCoord = Meter.Create(0.35);
+        Meter maxCoord = size - Meter.Create(0.35);
 
         var grid = new Dictionary<(int Gx, int Gz), List<(Meter Ox, Meter Oz, byte Kind)>>();
+        var rockClearances = new List<(Meter Ox, Meter Oz, Meter RadiusMeters)>();
         int existingTrees = 0;
         foreach (WorldFeature f in state.Features)
         {
@@ -473,25 +474,30 @@ public sealed class WorldChunkStore
             };
             if (gridKind != gridLandmark) existingTrees++;
             AddToSpatialGrid(grid, cellSize, fx, fz, gridKind);
+
+            Meter rockR = EstimateRockLandmarkRadiusMeters(f.Kind, f.HeightMeters, f.ScaleFrac);
+            if (rockR > Meter.Zero)
+                rockClearances.Add((fx, fz, rockR));
         }
 
         int expandedTrees = 0;
         int standIdCounter = existingTrees;
         Fraction half = Fraction.Of(0.5);
 
-        for (int sIdx = 0; sIdx < stands.Count && expandedTrees < maxExpandedTreesPerChunk; sIdx++)
+        var cursors = new List<StandExpansionCursor>(stands.Count);
+        for (int sIdx = 0; sIdx < stands.Count; sIdx++)
         {
             ForestStand stand = stands[sIdx];
             Meter standOx = stand.OffsetXMeters;
             Meter standOz = stand.OffsetZMeters;
-            Meter radius = ClampMeters(stand.RadiusMeters, Meter.Create(1.0), Meter.Create(40.0));
+            Meter radius = stand.RadiusMeters.LimitTo(Meter.Create(1.0), Meter.Create(40.0));
             int stemsPerHa = Math.Clamp(stand.StemsPerHectare, 0, 1500);
             if (stemsPerHa <= 0) continue;
 
             Fraction coniferFrac = stand.ConiferFrac.Limit01();
             Fraction deadFrac = stand.DeadnessFrac.Limit01();
-            Meter minH = ClampMeters(stand.MinHeightMeters, Meter.Create(3.5), Meter.Create(14.0));
-            Meter maxH = ClampMeters(stand.MaxHeightMeters, minH + Meter.Create(0.5), Meter.Create(17.5));
+            Meter minH = stand.MinHeightMeters.LimitTo(Meter.Create(3.5), Meter.Create(14.0));
+            Meter maxH = stand.MaxHeightMeters.LimitTo(minH + Meter.Create(0.5), Meter.Create(17.5));
             bool isAspenGrove = coniferFrac < Fraction.Of(0.45);
             Fraction densityBoost = isAspenGrove ? Fraction.Of(1.45) : Fraction.One;
 
@@ -505,162 +511,321 @@ public sealed class WorldChunkStore
             if (inChunkTarget <= 0) continue;
 
             int maxAttempts = Math.Min(1400, Math.Max(diskTarget * 2, inChunkTarget * 2 + 16));
-            int acceptedInStand = 0;
-
-            for (int i = 0; i < maxAttempts && acceptedInStand < inChunkTarget && expandedTrees < maxExpandedTreesPerChunk; i++)
+            cursors.Add(new StandExpansionCursor
             {
-                Fraction hR = StandHash01(terrain.Seed ^ (sIdx * 7919 + i * 101), state.Coord.ChunkX, state.Coord.ChunkZ);
-                Fraction hAng = StandHash01(terrain.Seed ^ (sIdx * 6553 + i * 197), state.Coord.ChunkZ, state.Coord.ChunkX);
+                StandIndex = sIdx,
+                StandOx = standOx,
+                StandOz = standOz,
+                Radius = radius,
+                ConiferFrac = coniferFrac,
+                DeadFrac = deadFrac,
+                MinH = minH,
+                MaxH = maxH,
+                IsAspenGrove = isAspenGrove,
+                InChunkTarget = inChunkTarget,
+                MaxAttempts = maxAttempts,
+            });
+        }
 
-                // Vogel spiral + jitter produces well-distributed deterministic Poisson-like coverage.
-                Meter baseR = radius * ((Fraction.Of(i) + half) / Fraction.Of(maxAttempts)).Sqrt();
-                Meter r = ClampMeters(baseR + (radius * Fraction.Of(0.14)) * (hR - half), Meter.Zero, radius);
-                Fraction theta = Fraction.Of(i) * Fraction.Of(2.399963229728653) + (hAng - half) * Fraction.Of(0.45);
-                Meter ox = standOx + r * theta.Cos();
-                Meter oz = standOz + r * theta.Sin();
-
-                if (ox < minCoord || ox > maxCoord || oz < minCoord || oz > maxCoord)
+        const int attemptsPerRound = 16;
+        while (expandedTrees < maxExpandedTreesPerChunk)
+        {
+            bool anyActive = false;
+            for (int cIdx = 0; cIdx < cursors.Count && expandedTrees < maxExpandedTreesPerChunk; cIdx++)
+            {
+                StandExpansionCursor cursor = cursors[cIdx];
+                if (cursor.AttemptIdx >= cursor.MaxAttempts || cursor.AcceptedInStand >= cursor.InChunkTarget)
                     continue;
 
-                if (IsInsideClearing(clearings, ox, oz, terrain.Seed, i))
-                    continue;
+                anyActive = true;
+                int sIdx = cursor.StandIndex;
+                Meter standOx = cursor.StandOx;
+                Meter standOz = cursor.StandOz;
+                Meter radius = cursor.Radius;
+                int inChunkTarget = cursor.InChunkTarget;
+                int maxAttempts = cursor.MaxAttempts;
 
-                // Fast spatial-grid lower-bound rejection before expensive terrain/hydrology sampling:
-                // minAspenSpacingSq <= minConiferSpacingSq <= minLandmarkClearanceSq, so any site
-                // closer than minAspenSpacingSq to an existing stem/landmark is guaranteed crowded.
-                if (IsCrowdedInGrid(grid, cellSize, ox, oz, candidateIsConifer: false, isAspenGrove: true,
-                        minConiferSpacingSq, minAspenSpacingSq, minLandmarkClearanceSq))
-                    continue;
-
-                Meter xm = minX + ox;
-                Meter zm = minZ + oz;
-                terrain.SampleSite(xm, zm, out Meter elev, out GradePct slopePct, out WaterSample ws, out string surf);
-                if (surf is "rock" or "snow" or "road" or "mud" or "sand"
-                    || ws.IsSubmerged
-                    || ws.BedCarveMeters > Meter.Create(0.15)
-                    || ws.WetnessFrac > Fraction.Of(0.35))
-                    continue;
-
-                Fraction hProb = StandHash01(terrain.Seed ^ (sIdx * 1049 + i * 313),
-                    (int)(ox.Meters() * Fraction.Of(17.0)).RoundToLong(),
-                    (int)(oz.Meters() * Fraction.Of(17.0)).RoundToLong());
-                if (!PassesStandSiteThinning(surf, elev, slopePct, hProb))
-                    continue;
-
-                Fraction hAge = StandHash01(terrain.Seed ^ (i * 409 + sIdx * 97), 11, (int)(ox.Meters() * Fraction.Of(13.0)).RoundToLong());
-                Fraction hSpec = StandHash01(terrain.Seed ^ (i * 521 + sIdx * 131), 23, (int)(oz.Meters() * Fraction.Of(13.0)).RoundToLong());
-                bool isSapling = surf != "gravel" && hAge < Fraction.Of(0.32);
-                Fraction aspenAff = SampleClonalAspenAffinity(
-                    terrain.Seed, xm, zm, slopePct, ws.WetnessFrac);
-                Fraction thresh = ClonalAspenThreshold;
-                bool canBeAspenHere = surf != "gravel"
-                    && elev >= Meter.Create(8.0) && elev <= Meter.Create(102.0)
-                    && aspenAff >= thresh
-                    && IsAspenSiteClearOfRockslideCore(terrain, xm, zm, surf, slopePct);
-                bool siteInAspenGrove = isAspenGrove && canBeAspenHere;
-                Fraction effConiferFrac;
-                if (!canBeAspenHere)
+                int roundEnd = Math.Min(maxAttempts, cursor.AttemptIdx + attemptsPerRound);
+                for (int i = cursor.AttemptIdx;
+                    i < roundEnd && cursor.AcceptedInStand < inChunkTarget && expandedTrees < maxExpandedTreesPerChunk;
+                    i++)
                 {
-                    effConiferFrac = Fraction.One;
-                }
-                else
-                {
-                    Fraction groveT = ((aspenAff - thresh) / Fraction.Of(0.055)).Limit01();
-                    Fraction groveConifer = Fraction.One - Fraction.Of(0.88) * groveT;
-                    effConiferFrac = coniferFrac.Min(groveConifer);
-                }
-                bool isConifer = !canBeAspenHere
-                    ? true
-                    : isSapling
-                        ? hSpec < (siteInAspenGrove ? effConiferFrac : effConiferFrac.Max(Fraction.Of(0.78)))
-                        : hSpec < effConiferFrac;
+                    cursor.AttemptIdx = i + 1;
 
-                if (IsCrowdedInGrid(grid, cellSize, ox, oz, isConifer, siteInAspenGrove,
-                        minConiferSpacingSq, minAspenSpacingSq, minLandmarkClearanceSq))
-                    continue;
+                    Fraction hR = StandHash01(terrain.Seed ^ (sIdx * 7919 + i * 101), state.Coord.ChunkX, state.Coord.ChunkZ);
+                    Fraction hAng = StandHash01(terrain.Seed ^ (sIdx * 6553 + i * 197), state.Coord.ChunkZ, state.Coord.ChunkX);
 
-                Fraction hHeight = StandHash01(terrain.Seed ^ (i * 613 + sIdx * 173), 37, (int)((ox + oz).Meters() * Fraction.Of(11.0)).RoundToLong());
-                Fraction hDead = StandHash01(terrain.Seed ^ (i * 701 + sIdx * 211), 43, (int)((ox - oz).Meters() * Fraction.Of(11.0)).RoundToLong());
-                Fraction hDeadVal = StandHash01(terrain.Seed ^ (i * 809 + sIdx * 251), 59, i);
-                Fraction hYaw = StandHash01(terrain.Seed ^ (i * 907 + sIdx * 281), 67, sIdx);
-                Fraction hLean = StandHash01(terrain.Seed ^ (i * 991 + sIdx * 317), 73, i + sIdx);
+                    // Vogel spiral + jitter produces well-distributed deterministic Poisson-like coverage.
+                    Meter baseR = radius * ((Fraction.Of(i) + half) / Fraction.Of(maxAttempts)).Sqrt();
+                    Meter r = (baseR + (radius * Fraction.Of(0.14)) * (hR - half)).LimitTo(Meter.Zero, radius);
+                    Fraction theta = Fraction.Of(i) * Fraction.Of(2.399963229728653) + (hAng - half) * Fraction.Of(0.45);
+                    Meter ox = standOx + r * theta.Cos();
+                    Meter oz = standOz + r * theta.Sin();
 
-                AddStandTreeFeature(
-                    state, grid, cellSize, ox, oz, xm, zm, surf,
-                    isConifer, isSapling, minH, maxH, deadFrac,
-                    hHeight, hDead, hDeadVal, hYaw, hLean,
-                    ref standIdCounter);
-                acceptedInStand++;
-                expandedTrees++;
-
-                // Clonal quaking aspen groves send up companion sucker stems 1.25–1.90 m away.
-                if (siteInAspenGrove && !isConifer && surf != "gravel"
-                    && acceptedInStand < inChunkTarget && expandedTrees < maxExpandedTreesPerChunk)
-                {
-                    Fraction hCloneRoll = StandHash01(terrain.Seed ^ (sIdx * 4099 + i * 503), 83, acceptedInStand);
-                    if (hCloneRoll < Fraction.Of(0.35))
+                    if (!TryPlaceStandTree(
+                        terrain, state, clearings, grid, cellSize, rockClearances,
+                        minCoord, maxCoord, minX, minZ,
+                        minConiferSpacingSq, minAspenSpacingSq, minLandmarkClearanceSq,
+                        cursor, sIdx, i, ox, oz,
+                        isAspenSucker: false,
+                        ref standIdCounter, ref expandedTrees,
+                        out bool placedAsAspenInGrove))
                     {
-                        Fraction hCloneAng = StandHash01(terrain.Seed ^ (sIdx * 4327 + i * 607), 89, acceptedInStand);
-                        Fraction hCloneDist = StandHash01(terrain.Seed ^ (sIdx * 4591 + i * 709), 97, acceptedInStand);
-                        Fraction cloneAng = hCloneAng * TwoPi;
-                        Meter cloneDist = Meter.Create(1.25) + Meter.Create(0.65) * hCloneDist;
-                        Meter cox = ox + cloneDist * cloneAng.Cos();
-                        Meter coz = oz + cloneDist * cloneAng.Sin();
+                        continue;
+                    }
 
-                        if (cox >= minCoord && cox <= maxCoord && coz >= minCoord && coz <= maxCoord
-                            && !IsInsideClearing(clearings, cox, coz, terrain.Seed, i + 10000)
-                            && !IsCrowdedInGrid(grid, cellSize, cox, coz, candidateIsConifer: false, isAspenGrove: true,
-                                minConiferSpacingSq, minAspenSpacingSq, minLandmarkClearanceSq))
+                    // Clonal quaking aspen groves send up companion sucker stems 1.25–1.90 m away.
+                    if (placedAsAspenInGrove
+                        && cursor.AcceptedInStand < inChunkTarget && expandedTrees < maxExpandedTreesPerChunk)
+                    {
+                        Fraction hCloneRoll = StandHash01(terrain.Seed ^ (sIdx * 4099 + i * 503), 83, cursor.AcceptedInStand);
+                        if (hCloneRoll < Fraction.Of(0.35))
                         {
-                            Meter cxm = minX + cox;
-                            Meter czm = minZ + coz;
-                            terrain.SampleSite(cxm, czm, out Meter celev, out GradePct cslope, out WaterSample cws, out string csurf);
-                            if (csurf is not ("rock" or "snow" or "road" or "mud" or "sand" or "gravel")
-                                && !cws.IsSubmerged
-                                && cws.BedCarveMeters <= Meter.Create(0.15)
-                                && cws.WetnessFrac <= Fraction.Of(0.35)
-                                && IsAspenSiteClearOfRockslideCore(terrain, cxm, czm, csurf, cslope))
-                            {
-                                Fraction chProb = StandHash01(terrain.Seed ^ (sIdx * 1307 + i * 389),
-                                    (int)(cox.Meters() * Fraction.Of(17.0)).RoundToLong(),
-                                    (int)(coz.Meters() * Fraction.Of(17.0)).RoundToLong());
-                                if (celev >= Meter.Create(8.0) && celev <= Meter.Create(102.0)
-                                    && SampleClonalAspenAffinity(terrain.Seed, cxm, czm, cslope, cws.WetnessFrac) >= ClonalAspenThreshold
-                                    && PassesStandSiteThinning(csurf, celev, cslope, chProb))
-                                {
-                                    Fraction chAge = StandHash01(terrain.Seed ^ (i * 443 + sIdx * 107), 13, (int)(cox.Meters() * Fraction.Of(13.0)).RoundToLong());
-                                    Fraction chHeight = StandHash01(terrain.Seed ^ (i * 641 + sIdx * 181), 41, (int)((cox + coz).Meters() * Fraction.Of(11.0)).RoundToLong());
-                                    Fraction chDead = StandHash01(terrain.Seed ^ (i * 733 + sIdx * 223), 47, (int)((cox - coz).Meters() * Fraction.Of(11.0)).RoundToLong());
-                                    Fraction chDeadVal = StandHash01(terrain.Seed ^ (i * 829 + sIdx * 263), 61, i + 1);
-                                    Fraction chYaw = StandHash01(terrain.Seed ^ (i * 929 + sIdx * 293), 71, sIdx + 1);
-                                    Fraction chLean = StandHash01(terrain.Seed ^ (i * 997 + sIdx * 331), 79, i + sIdx + 1);
+                            Fraction hCloneAng = StandHash01(terrain.Seed ^ (sIdx * 4327 + i * 607), 89, cursor.AcceptedInStand);
+                            Fraction hCloneDist = StandHash01(terrain.Seed ^ (sIdx * 4591 + i * 709), 97, cursor.AcceptedInStand);
+                            Fraction cloneAng = hCloneAng * TwoPi;
+                            Meter cloneDist = Meter.Create(1.25) + Meter.Create(0.65) * hCloneDist;
+                            Meter cox = ox + cloneDist * cloneAng.Cos();
+                            Meter coz = oz + cloneDist * cloneAng.Sin();
 
-                                    AddStandTreeFeature(
-                                        state, grid, cellSize, cox, coz, cxm, czm, csurf,
-                                        isConifer: false, isSapling: chAge < Fraction.Of(0.36),
-                                        minH, maxH, deadFrac,
-                                        chHeight, chDead, chDeadVal, chYaw, chLean,
-                                        ref standIdCounter);
-                                    acceptedInStand++;
-                                    expandedTrees++;
-                                }
-                            }
+                            TryPlaceStandTree(
+                                terrain, state, clearings, grid, cellSize, rockClearances,
+                                minCoord, maxCoord, minX, minZ,
+                                minConiferSpacingSq, minAspenSpacingSq, minLandmarkClearanceSq,
+                                cursor, sIdx, i, cox, coz,
+                                isAspenSucker: true,
+                                ref standIdCounter, ref expandedTrees,
+                                out _);
                         }
                     }
                 }
             }
+            if (!anyActive)
+                break;
         }
+    }
+
+    private static bool TryPlaceStandTree(
+        TerrainField terrain,
+        ChunkState state,
+        IReadOnlyList<ForestClearing> clearings,
+        Dictionary<(int Gx, int Gz), List<(Meter Ox, Meter Oz, byte Kind)>> grid,
+        Meter cellSize,
+        List<(Meter Ox, Meter Oz, Meter RadiusMeters)> rockClearances,
+        Meter minCoord,
+        Meter maxCoord,
+        Meter minX,
+        Meter minZ,
+        Fraction minConiferSpacingSq,
+        Fraction minAspenSpacingSq,
+        Fraction minLandmarkClearanceSq,
+        StandExpansionCursor cursor,
+        int sIdx,
+        int sampleIdx,
+        Meter ox,
+        Meter oz,
+        bool isAspenSucker,
+        ref int standIdCounter,
+        ref int expandedTrees,
+        out bool placedAsAspenInGrove)
+    {
+        placedAsAspenInGrove = false;
+        if (ox < minCoord || ox > maxCoord || oz < minCoord || oz > maxCoord)
+            return false;
+
+        int clearingIdx = isAspenSucker ? sampleIdx + 10000 : sampleIdx;
+        if (IsInsideClearing(clearings, ox, oz, terrain.Seed, clearingIdx))
+            return false;
+
+        // Fast spatial-grid lower-bound rejection before expensive terrain/hydrology sampling:
+        // minAspenSpacingSq <= minConiferSpacingSq <= minLandmarkClearanceSq, so any site
+        // closer than minAspenSpacingSq to an existing stem/landmark is guaranteed crowded.
+        if (IsCrowdedInGrid(grid, cellSize, ox, oz, candidateIsConifer: false, isAspenGrove: true,
+                minConiferSpacingSq, minAspenSpacingSq, minLandmarkClearanceSq))
+            return false;
+
+        if (isAspenSucker && !IsClearOfRockLandmarks(rockClearances, ox, oz, cursor.MaxH))
+            return false;
+
+        Meter xm = minX + ox;
+        Meter zm = minZ + oz;
+        terrain.SampleSite(xm, zm, out Meter elev, out GradePct slopePct, out WaterSample ws, out string surf);
+        if (surf is "rock" or "snow" or "road" or "mud" or "sand"
+            || (isAspenSucker && surf == "gravel")
+            || IsWaterOrCarvedBed(ws))
+            return false;
+
+        bool isConifer;
+        bool isSapling;
+        if (isAspenSucker)
+        {
+            if (!IsAspenSiteClearOfRockslideCore(terrain, xm, zm, surf, slopePct))
+                return false;
+            if (!terrain.IsClearOfFluvialChannel(xm, zm, Meter.Create(1.0)))
+                return false;
+
+            Fraction hProb = StandHash01(terrain.Seed ^ (sIdx * 1307 + sampleIdx * 389),
+                (int)(ox.Meters() * Fraction.Of(17.0)).RoundToLong(),
+                (int)(oz.Meters() * Fraction.Of(17.0)).RoundToLong());
+            if (elev < Meter.Create(8.0) || elev > Meter.Create(102.0)
+                || SampleClonalAspenAffinity(terrain.Seed, xm, zm, slopePct, ws.WetnessFrac) < ClonalAspenThreshold
+                || !PassesStandSiteThinning(surf, elev, slopePct, hProb))
+                return false;
+
+            Fraction hAge = StandHash01(terrain.Seed ^ (sampleIdx * 443 + sIdx * 107), 13, (int)(ox.Meters() * Fraction.Of(13.0)).RoundToLong());
+            isConifer = false;
+            isSapling = hAge < Fraction.Of(0.36);
+        }
+        else
+        {
+            Fraction hProb = StandHash01(terrain.Seed ^ (sIdx * 1049 + sampleIdx * 313),
+                (int)(ox.Meters() * Fraction.Of(17.0)).RoundToLong(),
+                (int)(oz.Meters() * Fraction.Of(17.0)).RoundToLong());
+            if (!PassesStandSiteThinning(surf, elev, slopePct, hProb))
+                return false;
+
+            Fraction hAge = StandHash01(terrain.Seed ^ (sampleIdx * 409 + sIdx * 97), 11, (int)(ox.Meters() * Fraction.Of(13.0)).RoundToLong());
+            Fraction hSpec = StandHash01(terrain.Seed ^ (sampleIdx * 521 + sIdx * 131), 23, (int)(oz.Meters() * Fraction.Of(13.0)).RoundToLong());
+            isSapling = surf != "gravel" && hAge < Fraction.Of(0.32);
+            Fraction aspenAff = SampleClonalAspenAffinity(terrain.Seed, xm, zm, slopePct, ws.WetnessFrac);
+            Fraction thresh = ClonalAspenThreshold;
+            bool canBeAspenHere = surf != "gravel"
+                && elev >= Meter.Create(8.0) && elev <= Meter.Create(102.0)
+                && aspenAff >= thresh
+                && IsAspenSiteClearOfRockslideCore(terrain, xm, zm, surf, slopePct);
+            bool siteInAspenGrove = cursor.IsAspenGrove && canBeAspenHere;
+            Fraction effConiferFrac;
+            if (!canBeAspenHere)
+            {
+                effConiferFrac = Fraction.One;
+            }
+            else
+            {
+                Fraction groveT = ((aspenAff - thresh) / Fraction.Of(0.055)).Limit01();
+                Fraction groveConifer = Fraction.One - Fraction.Of(0.88) * groveT;
+                effConiferFrac = cursor.ConiferFrac.Min(groveConifer);
+            }
+            isConifer = !canBeAspenHere
+                ? true
+                : isSapling
+                    ? hSpec < (siteInAspenGrove ? effConiferFrac : effConiferFrac.Max(Fraction.Of(0.78)))
+                    : hSpec < effConiferFrac;
+
+            if (IsCrowdedInGrid(grid, cellSize, ox, oz, isConifer, siteInAspenGrove,
+                    minConiferSpacingSq, minAspenSpacingSq, minLandmarkClearanceSq))
+                return false;
+            if (!IsClearOfRockLandmarks(rockClearances, ox, oz, cursor.MaxH))
+                return false;
+
+            Meter rootClearance = isAspenSucker
+                ? Meter.Create(1.0)
+                : Meter.Create(1.0 + 0.025 * Math.Clamp(cursor.MaxH.Meters().ToDisplayDouble(), 0.0, 16.0));
+            if (!terrain.IsClearOfFluvialChannel(xm, zm, rootClearance))
+                return false;
+
+            placedAsAspenInGrove = siteInAspenGrove && !isConifer && surf != "gravel";
+        }
+
+        Fraction hHeight = StandHash01(
+            terrain.Seed ^ (sampleIdx * (isAspenSucker ? 641 : 613) + sIdx * (isAspenSucker ? 181 : 173)),
+            isAspenSucker ? 41 : 37,
+            (int)((ox + oz).Meters() * Fraction.Of(11.0)).RoundToLong());
+        Fraction hDead = StandHash01(
+            terrain.Seed ^ (sampleIdx * (isAspenSucker ? 733 : 701) + sIdx * (isAspenSucker ? 223 : 211)),
+            isAspenSucker ? 47 : 43,
+            (int)((ox - oz).Meters() * Fraction.Of(11.0)).RoundToLong());
+        Fraction hDeadVal = StandHash01(
+            terrain.Seed ^ (sampleIdx * (isAspenSucker ? 829 : 809) + sIdx * (isAspenSucker ? 263 : 251)),
+            isAspenSucker ? 61 : 59,
+            isAspenSucker ? sampleIdx + 1 : sampleIdx);
+        Fraction hYaw = StandHash01(
+            terrain.Seed ^ (sampleIdx * (isAspenSucker ? 929 : 907) + sIdx * (isAspenSucker ? 293 : 281)),
+            isAspenSucker ? 71 : 67,
+            isAspenSucker ? sIdx + 1 : sIdx);
+        Fraction hLean = StandHash01(
+            terrain.Seed ^ (sampleIdx * (isAspenSucker ? 997 : 991) + sIdx * (isAspenSucker ? 331 : 317)),
+            isAspenSucker ? 79 : 73,
+            isAspenSucker ? sampleIdx + sIdx + 1 : sampleIdx + sIdx);
+
+        AddStandTreeFeature(
+            state, grid, cellSize, ox, oz, xm, zm, surf,
+            isConifer, isSapling, cursor.MinH, cursor.MaxH, cursor.DeadFrac,
+            hHeight, hDead, hDeadVal, hYaw, hLean,
+            ref standIdCounter);
+        cursor.AcceptedInStand++;
+        expandedTrees++;
+        return true;
+    }
+
+    private sealed class StandExpansionCursor
+    {
+        public int StandIndex { get; init; }
+        public Meter StandOx { get; init; }
+        public Meter StandOz { get; init; }
+        public Meter Radius { get; init; }
+        public Fraction ConiferFrac { get; init; }
+        public Fraction DeadFrac { get; init; }
+        public Meter MinH { get; init; }
+        public Meter MaxH { get; init; }
+        public bool IsAspenGrove { get; init; }
+        public int InChunkTarget { get; init; }
+        public int MaxAttempts { get; init; }
+        public int AttemptIdx { get; set; }
+        public int AcceptedInStand { get; set; }
+    }
+
+    public static Meter EstimateRockLandmarkRadiusMeters(FeatureKind kind, Meter heightMeters, Fraction scaleFrac)
+    {
+        if (kind == FeatureKind.Boulder)
+        {
+            double h = Math.Max(0.55, heightMeters.Meters().ToDisplayDouble());
+            double s = Math.Max(0.5, scaleFrac.ToDisplayDouble());
+            double span = Math.Max(h * 2.4 * 1.15, s * 1.4);
+            return Meter.Create(Math.Max(0.75, span * 0.71));
+        }
+        if (kind == FeatureKind.RockOverhang)
+        {
+            double h = Math.Max(2.0, heightMeters.Meters().ToDisplayDouble());
+            double s = Math.Max(0.5, scaleFrac.ToDisplayDouble());
+            return Meter.Create(Math.Max(1.6, h * 1.65) + 0.35 * s);
+        }
+        return Meter.Zero;
+    }
+
+    public static Meter EstimateTreeTrunkClearanceRadiusMeters(Meter heightMeters)
+        => Meter.Create(Math.Max(0.45, 0.146 * Math.Max(1.0, heightMeters.Meters().ToDisplayDouble())));
+
+    private static bool IsClearOfRockLandmarks(
+        List<(Meter Ox, Meter Oz, Meter RadiusMeters)> rockClearances,
+        Meter ox,
+        Meter oz,
+        Meter treeHeightMeters)
+    {
+        if (rockClearances.Count == 0)
+            return true;
+
+        Meter trunkOuterRadius = EstimateTreeTrunkClearanceRadiusMeters(treeHeightMeters);
+        for (int i = 0; i < rockClearances.Count; i++)
+        {
+            var rock = rockClearances[i];
+            Fraction minDist = (rock.RadiusMeters + trunkOuterRadius).Meters();
+            Fraction dx = (ox - rock.Ox).Meters();
+            Fraction dz = (oz - rock.Oz).Meters();
+            if (dx * dx + dz * dz < minDist * minDist)
+                return false;
+        }
+        return true;
     }
 
     public static Fraction ClonalAspenThreshold { get; } = Fraction.Of(0.655);
 
     public static bool IsWaterOrCarvedBedForWoody(TerrainField terrain, Meter xm, Meter zm)
-    {
-        WaterSample ws = terrain.WaterAt(xm, zm);
-        return ws.IsSubmerged
-            || ws.BedCarveMeters > Meter.Create(0.15)
-            || ws.WetnessFrac > Fraction.Of(0.35);
-    }
+        => !terrain.IsClearOfFluvialChannel(xm, zm, Meter.Create(1.0));
+
+    private static bool IsWaterOrCarvedBed(WaterSample ws)
+        => ws.IsSubmerged
+            || ws.BedCarveMeters > Meter.Create(0.05)
+            || ws.WetnessFrac > Fraction.Of(0.25);
 
     public static bool IsAspenSiteClearOfRockslide(TerrainField terrain, Meter xm, Meter zm)
     {
@@ -713,9 +878,6 @@ public sealed class WorldChunkStore
         Fraction wetness = terrain.WaterAt(worldXMeters, worldZMeters).WetnessFrac;
         return SampleClonalAspenAffinity(terrain.Seed, worldXMeters, worldZMeters, slopePct, wetness);
     }
-
-    private static Meter ClampMeters(Meter value, Meter low, Meter high)
-        => Meter.Meters(value.Meters().LimitTo(low.Meters(), high.Meters()));
 
     private static Fraction NextFraction(Random rng) => Fraction.Of(rng.NextDouble());
 
@@ -812,8 +974,8 @@ public sealed class WorldChunkStore
                 }
                 else
                 {
-                    Meter aspenMinH = ClampMeters(minH, Meter.Create(8.5), Meter.Create(11.5));
-                    Meter aspenMaxH = ClampMeters(maxH, aspenMinH + Meter.Create(1.0), Meter.Create(14.5));
+                    Meter aspenMinH = minH.LimitTo(Meter.Create(8.5), Meter.Create(11.5));
+                    Meter aspenMaxH = maxH.LimitTo(aspenMinH + Meter.Create(1.0), Meter.Create(14.5));
                     height = aspenMinH + (aspenMaxH - aspenMinH) * hHeight;
                 }
                 lean = Fraction.Of(0.01) + hLean * Fraction.Of(0.05);
@@ -918,7 +1080,7 @@ public sealed class WorldChunkStore
             ForestClearing c = clearings[cIdx];
             Meter cx = c.OffsetXMeters;
             Meter cz = c.OffsetZMeters;
-            Meter rad = ClampMeters(c.RadiusMeters, Meter.Create(1.5), Meter.Create(20.0));
+            Meter rad = c.RadiusMeters.LimitTo(Meter.Create(1.5), Meter.Create(20.0));
             Fraction dx = (ox - cx).Meters();
             Fraction dz = (oz - cz).Meters();
             Fraction distSq = dx * dx + dz * dz;
@@ -1065,17 +1227,42 @@ public sealed class WorldChunkStore
 
             WorldFeature? feature = PickLandmarkForSite(coord, placed, xm, zm, surf, slopePct, rng);
             if (feature is null) continue;
-            if (feature.Kind is FeatureKind.BrushPatch or FeatureKind.ConiferTree or FeatureKind.DeciduousTree
-                && IsWaterOrCarvedBedForWoody(terrain, xm, zm))
-                continue;
 
-            // Keep >= 3.0 m spacing between placed landmarks.
+            Meter candRockRadius = EstimateRockLandmarkRadiusMeters(feature.Kind, feature.HeightMeters, feature.ScaleFrac);
+            if (feature.Kind is FeatureKind.Boulder or FeatureKind.RockOverhang)
+            {
+                if (!terrain.IsClearOfFluvialChannel(xm, zm, candRockRadius))
+                    continue;
+            }
+            else if (feature.Kind is FeatureKind.BrushPatch or FeatureKind.ConiferTree or FeatureKind.DeciduousTree)
+            {
+                Meter woodyClearance = feature.Kind == FeatureKind.BrushPatch
+                    ? Meter.Create(1.0)
+                    : Meter.Create(1.15);
+                if (!terrain.IsClearOfFluvialChannel(xm, zm, woodyClearance))
+                    continue;
+            }
+
+            if (candRockRadius > Meter.Zero)
+            {
+                // Keep rock landmarks far enough inside chunk borders so their outer radius
+                // cannot intersect trees placed at minCoord (0.35 m) inside adjacent chunks.
+                Meter maxAdjTrunkRadius = EstimateTreeTrunkClearanceRadiusMeters(Meter.Create(17.5));
+                Meter edgeClear = Meter.Meters((candRockRadius + maxAdjTrunkRadius - Meter.Create(0.35)).Meters().Max(candRockRadius.Meters()));
+                if (xm < minX + edgeClear || xm > minX + size - edgeClear
+                    || zm < minZ + edgeClear || zm > minZ + size - edgeClear)
+                    continue;
+            }
+
+            // Keep >= 3.0 m spacing between placed landmarks and non-intersecting outer rock radii.
             bool crowded = false;
             foreach (WorldFeature other in chunk.Features)
             {
                 Fraction dx = (other.XMeters - xm).Meters();
                 Fraction dz = (other.ZMeters - zm).Meters();
-                if (dx * dx + dz * dz < minLandmarkDistSq) { crowded = true; break; }
+                Meter otherRockRadius = EstimateRockLandmarkRadiusMeters(other.Kind, other.HeightMeters, other.ScaleFrac);
+                Fraction minSpacing = Fraction.Of(3.0).Max((candRockRadius + otherRockRadius).Meters());
+                if (dx * dx + dz * dz < minSpacing * minSpacing) { crowded = true; break; }
             }
             if (crowded) continue;
 
@@ -1083,36 +1270,50 @@ public sealed class WorldChunkStore
             placed++;
         }
 
-        // 2. Synthesize 4-6 terrain-driven forest stands + 1-2 natural clearings
-        //    and expand into dense multi-age pure conifer forest or localized clonal aspen groves.
+        // 2. Synthesize 6-7 terrain-driven forest stands spanning corners, chunk borders,
+        //    and interior + 1-2 natural clearings so forest canopy crosses 64 m chunk borders seamlessly.
         Fraction centerAspenAff = SampleClonalAspenAffinity(terrain, cx, cz);
         bool isAspenGroveChunk = centerElev >= Meter.Create(8.0)
             && centerElev <= Meter.Create(102.0)
             && centerAspenAff >= ClonalAspenThreshold;
 
-        int standCount = 4 + rng.Next(3); // 4..6
+        (Meter BaseX, Meter BaseZ)[] borderPool =
+        {
+            (Meter.Create(32.0), Meter.Create(2.0)),
+            (Meter.Create(32.0), Meter.Create(62.0)),
+            (Meter.Create(2.0), Meter.Create(32.0)),
+            (Meter.Create(62.0), Meter.Create(32.0)),
+        };
+        int borderPickA = rng.Next(borderPool.Length);
+        int borderPickB = (borderPickA + 1 + rng.Next(borderPool.Length - 1)) % borderPool.Length;
+
+        int standCount = 6 + rng.Next(2); // 6..7
         var stands = new List<ForestStand>(standCount);
         (Meter BaseX, Meter BaseZ)[] anchors =
         {
-            (Meter.Create(17.0), Meter.Create(17.0)),
-            (Meter.Create(47.0), Meter.Create(17.0)),
-            (Meter.Create(17.0), Meter.Create(47.0)),
-            (Meter.Create(47.0), Meter.Create(47.0)),
+            (Meter.Create(8.0), Meter.Create(8.0)),
+            (Meter.Create(56.0), Meter.Create(8.0)),
+            (Meter.Create(8.0), Meter.Create(56.0)),
+            (Meter.Create(56.0), Meter.Create(56.0)),
             (Meter.Create(32.0), Meter.Create(32.0)),
-            (Meter.Create(32.0), Meter.Create(14.0)),
+            borderPool[borderPickA],
+            borderPool[borderPickB],
         };
 
-        Meter edgePad = Meter.Create(8.0);
-        Meter maxAnchor = size - edgePad;
+        Meter minAnchor = Meter.Zero;
+        Meter maxAnchor = size;
         Fraction half = Fraction.Of(0.5);
         int woodlandStands = 0;
         for (int s = 0; s < standCount; s++)
         {
-            Meter sox = ClampMeters(anchors[s].BaseX + Meter.Create(14.0) * (NextFraction(rng) - half), edgePad, maxAnchor);
-            Meter soz = ClampMeters(anchors[s].BaseZ + Meter.Create(14.0) * (NextFraction(rng) - half), edgePad, maxAnchor);
-            Meter radius = Meter.Create(15.0) + Meter.Create(7.5) * NextFraction(rng);
+            Meter jitterSpan = s < 4 ? Meter.Create(24.0) : Meter.Create(28.0);
+            Meter sox = (anchors[s].BaseX + jitterSpan * (NextFraction(rng) - half)).LimitTo(minAnchor, maxAnchor);
+            Meter soz = (anchors[s].BaseZ + jitterSpan * (NextFraction(rng) - half)).LimitTo(minAnchor, maxAnchor);
+            Meter radius = s == 4
+                ? Meter.Create(22.0) + Meter.Create(10.0) * NextFraction(rng)
+                : Meter.Create(25.0) + Meter.Create(11.0) * NextFraction(rng);
 
-            if (!EvaluateStandSite(terrain, minX, minZ, sox, soz, out string domSurf, out Meter avgElev, out GradePct avgSlope, out bool isNorth, out bool isWarm))
+            if (!EvaluateStandSite(terrain, minX, minZ, sox, soz, out string domSurf, out Meter avgElev, out GradePct avgSlope, out bool isNorth))
                 continue;
 
             if (domSurf is "rock" or "snow" or "road" or "mud" or "sand")
@@ -1205,7 +1406,7 @@ public sealed class WorldChunkStore
     private static bool EvaluateStandSite(
         TerrainField terrain, Meter minX, Meter minZ, Meter ox, Meter oz,
         out string dominantSurface, out Meter avgElev, out GradePct avgSlope,
-        out bool isNorthAspect, out bool isWarmAspect)
+        out bool isNorthAspect)
     {
         (Meter dx, Meter dz)[] offsets =
         {
@@ -1225,8 +1426,8 @@ public sealed class WorldChunkStore
 
         foreach (var (dx, dz) in offsets)
         {
-            Meter xm = minX + ClampMeters(ox + dx, lo, hi);
-            Meter zm = minZ + ClampMeters(oz + dz, lo, hi);
+            Meter xm = minX + (ox + dx).LimitTo(lo, hi);
+            Meter zm = minZ + (oz + dz).LimitTo(lo, hi);
             terrain.SampleSite(xm, zm, out Meter elev, out GradePct slope, out _, out string surf);
             elevSum += elev;
             slopeSumPct += slope.Percent();
@@ -1240,9 +1441,6 @@ public sealed class WorldChunkStore
         avgSlope = valid > 0 ? GradePct.Percent(slopeSumPct / Fraction.Of(valid)) : GradePct.Pct(0.0);
         string aspect = terrain.AspectAt(minX + ox, minZ + oz);
         isNorthAspect = aspect.Contains("north", StringComparison.OrdinalIgnoreCase);
-        isWarmAspect = !isNorthAspect && (aspect.Contains("south", StringComparison.OrdinalIgnoreCase)
-            || aspect.Contains("west", StringComparison.OrdinalIgnoreCase)
-            || aspect.Contains("east", StringComparison.OrdinalIgnoreCase));
 
         if (woodlandHits >= 1)
         {

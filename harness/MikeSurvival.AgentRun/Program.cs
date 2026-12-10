@@ -141,13 +141,13 @@ public static class Program
     }
 
     /// <summary>The JSON object inside a reply that may carry prose around
-    /// it.</summary>
-    private static string ExtractJson(string Reply)
+    /// it; when <paramref name="Fallback"/> is null, throws if none is found.</summary>
+    internal static string ExtractJson(string Reply, string? Fallback = null)
     {
         int Start = Reply.IndexOf('{');
         int End = Reply.LastIndexOf('}');
         if (Start < 0 || End <= Start)
-            throw new InvalidOperationException(
+            return Fallback ?? throw new InvalidOperationException(
                 "The reply held no JSON object: " + Reply);
         return Reply.Substring(Start, End + 1 - Start);
     }
@@ -266,7 +266,7 @@ public sealed class SurvivorRun
         _blocks.AppendLine($"- rations: {_rationsKcal.Kcal():0} kcal");
         try
         {
-            using var Doc = JsonDocument.Parse(JsonText(PlanJson));
+            using var Doc = JsonDocument.Parse(Program.ExtractJson(PlanJson, "{}"));
             foreach (var Step in Doc.RootElement.GetProperty("steps")
                 .EnumerateArray())
             {
@@ -475,17 +475,6 @@ public sealed class SurvivorRun
         return $"Covered {CoveredMiles:0.0} of {RouteMiles:0} miles in " +
             $"{WorldHoursSpent:0.0} world hours; rations left " +
             $"{_rationsKcal.Kcal():0} kcal.";
-    }
-
-    /// <summary>The JSON object inside a driver reply that may carry prose
-    /// around it; a reply with none plans nothing.</summary>
-    private static string JsonText(string Reply)
-    {
-        int Start = Reply.IndexOf('{');
-        int End = Reply.LastIndexOf('}');
-        return Start < 0 || End <= Start
-            ? "{}"
-            : Reply.Substring(Start, End + 1 - Start);
     }
 }
 

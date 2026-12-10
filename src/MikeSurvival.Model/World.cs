@@ -250,15 +250,12 @@ public sealed class World
     {
         AdvancePendingTime();
         Route = newRoute;
-        if (State.PositionMeters > Route.TotalMeters)
-            State.PositionMeters = Route.TotalMeters;
-        else if (State.PositionMeters < Meter.Zero)
-            State.PositionMeters = Meter.Zero;
+        State.PositionMeters = State.PositionMeters.LimitTo(Meter.Zero, Route.TotalMeters);
         _stretchUnderfoot = Route.Locate(State.PositionMeters, State.Direction).StretchIndex;
         LoadKg Pack = _current is Locomotion Locomoting ? Locomoting.PackKg : LoadKg.Zero;
         string Surf = Route.SurfaceAt(State.PositionMeters, State.Direction);
         GradePct Grade = GradeUnderfoot();
-        _refusalReason = CurrentRefusalReason(Surf, Grade);
+        _refusalReason = CurrentRefusalReason(Grade);
         var (EstPace, EstEffort) =
             !_current.Sleeping && (_current.Moves || _current.HandCarryKg > LoadKg.Zero)
             && string.IsNullOrEmpty(_refusalReason)
@@ -369,11 +366,7 @@ public sealed class World
         Meter Travel = Snap.SpeedMps * Step;
         Meter Moved = State.Direction < 0 ? -Travel
             : State.Direction > 0 ? Travel : Meter.Zero;
-        Meter Position = OldPosition + Moved;
-        if (Position < Meter.Zero)
-            Position = Meter.Zero;
-        if (Position > Route.TotalMeters)
-            Position = Route.TotalMeters;
+        Meter Position = (OldPosition + Moved).LimitTo(Meter.Zero, Route.TotalMeters);
         State.PositionMeters = Position;
         State.OdometerMeters += (Position - OldPosition).Abs();
         State.ElapsedSeconds += Step;
@@ -405,7 +398,7 @@ public sealed class World
             // Re-derive refusal, capped speed, and effort for the new stretch via the body's
             // own cap solver so exhausted/refused survivors never rubber-band forward.
             LoadKg Pack = _current is Locomotion Loc ? Loc.PackKg : LoadKg.Zero;
-            _refusalReason = CurrentRefusalReason(Now.SurfaceName, Facing);
+            _refusalReason = CurrentRefusalReason(Facing);
             var (CappedPace, CappedEffort) = _current.Moves && string.IsNullOrEmpty(_refusalReason)
                 ? _body.EstimateLocomotion(_current.AskedPaceMps, Facing, Pack,
                     _current.HandCarryKg, Now.SurfaceName, Phase)
@@ -468,7 +461,7 @@ public sealed class World
         {
             string Surf = Route.SurfaceAt(State.PositionMeters, State.Direction);
             GradePct Grade = GradeUnderfoot();
-            if (string.IsNullOrEmpty(CurrentRefusalReason(Surf, Grade)))
+            if (string.IsNullOrEmpty(CurrentRefusalReason(Grade)))
             {
                 LoadKg Pack = _current is Locomotion Loc ? Loc.PackKg : LoadKg.Zero;
                 EdgeSpeed = _body.EstimateLocomotion(_current.AskedPaceMps, Grade, Pack,
@@ -495,7 +488,7 @@ public sealed class World
         return WorldSeconds.Min(Smallest, ToBody);
     }
 
-    private string CurrentRefusalReason(string Surface, GradePct Grade)
+    private string CurrentRefusalReason(GradePct Grade)
     {
         if (_current.Sleeping) return "";
         bool Carrying = _current.HandCarryKg > LoadKg.Zero;
@@ -565,19 +558,16 @@ public sealed class World
         // Wake-interrupt rule: dangerous cold, vigorous shivering, or heat wakes a sleeping survivor.
         if (_current.Sleeping)
         {
-            if (Body.Thermal.LastShiveringWatts >= PowerW.W(Fraction.Of(80.0)))
+            string? wakeReason = Body.Thermal.LastShiveringWatts >= PowerW.W(Fraction.Of(80.0))
+                ? "woke up shivering hard from the cold"
+                : Body.Thermal.CoreTempC <= ThermalState.WakeColdInterruptC
+                    ? "woke up dangerously cold"
+                    : Body.Thermal.CoreTempC >= ThermalState.WakeHeatInterruptC
+                        ? "woke up overheated and drenched in sweat"
+                        : null;
+            if (wakeReason is not null)
             {
-                Record("woke up shivering hard from the cold", State.ElapsedSeconds);
-                Open(new Idling(_current.HandCarryKg));
-            }
-            else if (Body.Thermal.CoreTempC <= ThermalState.WakeColdInterruptC)
-            {
-                Record("woke up dangerously cold", State.ElapsedSeconds);
-                Open(new Idling(_current.HandCarryKg));
-            }
-            else if (Body.Thermal.CoreTempC >= ThermalState.WakeHeatInterruptC)
-            {
-                Record("woke up overheated and drenched in sweat", State.ElapsedSeconds);
+                Record(wakeReason, State.ElapsedSeconds);
                 Open(new Idling(_current.HandCarryKg));
             }
         }
@@ -634,7 +624,7 @@ public sealed class World
         LoadKg Pack = Activity is Locomotion Locomoting ? Locomoting.PackKg : LoadKg.Zero;
         string OpenSurf = Route.SurfaceAt(State.PositionMeters, State.Direction);
         GradePct OpenGrade = GradeUnderfoot();
-        _refusalReason = CurrentRefusalReason(OpenSurf, OpenGrade);
+        _refusalReason = CurrentRefusalReason(OpenGrade);
         (SpeedMps OpenPace, PowerW OpenEffort) =
             Activity.Sleeping || (!Activity.Moves && Activity.HandCarryKg <= LoadKg.Zero)
             || !string.IsNullOrEmpty(_refusalReason)
@@ -687,13 +677,8 @@ public sealed class World
             WorldSeconds Bounded = ToEvent < State.PendingSeconds
                 ? ToEvent : State.PendingSeconds;
             Meter Travel = _creditedSpeed * Bounded;
-            Meter Position = State.PositionMeters
-                + (State.Direction < 0 ? -Travel : Travel);
-            if (Position < Meter.Zero)
-                Position = Meter.Zero;
-            if (Position > Route.TotalMeters)
-                Position = Route.TotalMeters;
-            return Position;
+            return (State.PositionMeters
+                + (State.Direction < 0 ? -Travel : Travel)).LimitTo(Meter.Zero, Route.TotalMeters);
         }
     }
 

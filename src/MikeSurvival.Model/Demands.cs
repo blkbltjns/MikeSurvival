@@ -56,24 +56,13 @@ internal static class Demand
     /// <summary>The demand kind an act maps to, per group. A strike answers
     /// per group — one row for legs and back, one for arms — rather than
     /// by a single row.</summary>
-    internal static DemandKind KindFor(ActKind Act, GroupKind Group,
-        bool SteepGround = false)
+    internal static DemandKind KindFor(ActKind Act, GroupKind Group)
         => Act switch
         {
-            ActKind.Walk => SteepGround
-                ? DemandKind.SteepGrade15Pct : DemandKind.LevelWalk,
-            ActKind.LoadedMarch => DemandKind.LoadedMarch25Kg,
-            ActKind.LadderClimb => DemandKind.LadderUp,
             ActKind.PullCart => DemandKind.PullCart23Kg,
             ActKind.OneHandCarry => DemandKind.OneHandCarry20Kg,
             ActKind.FarmersCarry => DemandKind.FarmersCarry25Kg,
             ActKind.PackCarry => DemandKind.LoadedCarriage,
-            ActKind.Fight => Group switch
-            {
-                GroupKind.Arms => DemandKind.FightArms,
-                GroupKind.Back => DemandKind.Fight,
-                _ => DemandKind.Fight,
-            },
             _ => Group switch
             {
                 GroupKind.Arms => DemandKind.FightArms,
@@ -110,18 +99,7 @@ internal static class Demand
                 ? PackKg.Value.Kg().Max(Fraction.Zero)
                 : (Act == ActKind.LoadedMarch ? Fraction.Of(25.0) : Fraction.Zero);
             if (Group == GroupKind.Back)
-            {
-                if (kg <= Fraction.Zero) return Fraction.Zero;
-                Fraction gradeAbs = GradePct.Abs().Percent();
-                Fraction slopeFactor = Fraction.One + Fraction.Of(0.015) * gradeAbs;
-                Fraction backPct = PercentFor(DemandKind.LoadedCarriage, GroupKind.Back).Percent()
-                    * (kg / Fraction.Of(25.0)) * slopeFactor;
-                // Nonlinear spinal/postural overload above 40 kg so impossible loads refuse around ~75 kg.
-                if (kg > Fraction.Of(40.0))
-                    backPct += Fraction.Of(55.0)
-                        * ((kg - Fraction.Of(40.0)) / Fraction.Of(35.0)).Pow(Fraction.Of(2.0));
-                return backPct;
-            }
+                return PackBackDemandPct(kg, GradePct);
             if (Group == GroupKind.Legs)
             {
                 Fraction levelPct = PercentFor(DemandKind.LevelWalk, GroupKind.Legs).Percent();
@@ -155,18 +133,10 @@ internal static class Demand
         }
         if (Act == ActKind.PackCarry && Group == GroupKind.Back)
         {
-            Fraction gradeAbs = GradePct.Abs().Percent();
-            Fraction slopeFactor = Fraction.One + Fraction.Of(0.015) * gradeAbs;
             Fraction kg = PackKg.HasValue
                 ? PackKg.Value.Kg().Max(Fraction.Zero)
                 : Fraction.Of(25.0);
-            if (kg <= Fraction.Zero) return Fraction.Zero;
-            Fraction pct = PercentFor(DemandKind.LoadedCarriage, GroupKind.Back).Percent()
-                * (kg / Fraction.Of(25.0)) * slopeFactor;
-            if (kg > Fraction.Of(40.0))
-                pct += Fraction.Of(55.0)
-                    * ((kg - Fraction.Of(40.0)) / Fraction.Of(35.0)).Pow(Fraction.Of(2.0));
-            return pct;
+            return PackBackDemandPct(kg, GradePct);
         }
         if (Act == ActKind.LadderClimb)
         {
@@ -191,6 +161,20 @@ internal static class Demand
             return climbPct;
         }
         return PercentFor(KindFor(Act, Group), Group).Percent();
+    }
+
+    private static Fraction PackBackDemandPct(Fraction kg, GradePct gradePct)
+    {
+        if (kg <= Fraction.Zero) return Fraction.Zero;
+        Fraction gradeAbs = gradePct.Abs().Percent();
+        Fraction slopeFactor = Fraction.One + Fraction.Of(0.015) * gradeAbs;
+        Fraction backPct = PercentFor(DemandKind.LoadedCarriage, GroupKind.Back).Percent()
+            * (kg / Fraction.Of(25.0)) * slopeFactor;
+        // Nonlinear spinal/postural overload above 40 kg so impossible loads refuse around ~75 kg.
+        if (kg > Fraction.Of(40.0))
+            backPct += Fraction.Of(55.0)
+                * ((kg - Fraction.Of(40.0)) / Fraction.Of(35.0)).Pow(Fraction.Of(2.0));
+        return backPct;
     }
 
     internal static DemandPct Of(ActKind Act, GroupKind Group,

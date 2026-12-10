@@ -144,11 +144,12 @@ public sealed partial class AudioController : Node
     {
         if (deltaSec <= 0.0) return;
 
+        string surface = NormalizeSurface(readout.SurfaceName);
         if (!_initialized)
         {
             _initialized = true;
             _lastPositionM = readout.OdometerMeters;
-            _nextStepTargetM = SampleNextStepMeters(readout, out _);
+            _nextStepTargetM = SampleNextStepMeters(readout, surface, out _);
         }
 
         // Flush staggered micro-detail foley (toe-roll / grit / splash / leaf)
@@ -172,15 +173,13 @@ public sealed partial class AudioController : Node
         bool moving = readout.CreditedPaceKmh > 0.15 && !paused;
 
         // 1. Biomechanical footsteps (1/f drift, terrain/slope/fatigue CV, foothold pairs, multi-layer foley)
-        UpdateFootsteps(readout, weather, moving, timeScale, deltaSec);
+        UpdateFootsteps(readout, weather, surface, moving, timeScale, deltaSec);
 
         // 2. Exertion breathing & extreme-effort heartbeat
         UpdateBreathingAndHeart(readout, paused, pauseCutDb, deltaSec);
 
         // 3. Elevation- and biome-aware wind, ridge swell, storm & valley stream
-        string surface = (readout.SurfaceName ?? "dirt").ToLowerInvariant();
         bool isAlpineSurface = surface == "rock" || surface == "snow";
-        bool isValleyWetSurface = surface == "sand" || surface == "mud";
         float elevAlpine = (float)Math.Clamp((readout.ElevationMeters - 6.0) / 14.0, 0.0, 1.0);
         float alpineFrac = Math.Clamp(elevAlpine + (isAlpineSurface ? 0.35f : 0.0f), 0.0f, 1.0f);
 
@@ -232,7 +231,7 @@ public sealed partial class AudioController : Node
         UpdateWildlife(readout, weather, surface, alpineFrac, lowValleyWater, moving, paused, pauseCutDb, deltaSec);
     }
 
-    private void UpdateFootsteps(WorldReadout readout, WeatherState weather, bool moving,
+    private void UpdateFootsteps(WorldReadout readout, WeatherState weather, string surface, bool moving,
         double timeScale, double deltaSec)
     {
         double movedM = Math.Abs(readout.OdometerMeters - _lastPositionM);
@@ -276,7 +275,6 @@ public sealed partial class AudioController : Node
 
         if (!fireStep) return;
 
-        string surface = (readout.SurfaceName ?? "dirt").ToLowerInvariant();
         if (!GaitProfiles.TryGetValue(surface, out SurfaceGaitProfile profile))
             profile = GaitProfiles["dirt"];
 
@@ -287,7 +285,7 @@ public sealed partial class AudioController : Node
         // Flip left/right foot and compute next step's biomechanical spacing + impact nuance.
         _leftFoot = !_leftFoot;
         float stepImpactDb = _pendingImpactBoostDb;
-        _nextStepTargetM = SampleNextStepMeters(readout, out _pendingImpactBoostDb);
+        _nextStepTargetM = SampleNextStepMeters(readout, surface, out _pendingImpactBoostDb);
 
         int idx = NextFromShuffleBag(surface, bank.Length);
 
@@ -337,10 +335,9 @@ public sealed partial class AudioController : Node
         }
     }
 
-    private double SampleNextStepMeters(WorldReadout readout, out float nextImpactBoostDb)
+    private double SampleNextStepMeters(WorldReadout readout, string surface, out float nextImpactBoostDb)
     {
         nextImpactBoostDb = 0.0f;
-        string surface = (readout.SurfaceName ?? "dirt").ToLowerInvariant();
         if (!GaitProfiles.TryGetValue(surface, out SurfaceGaitProfile profile))
             profile = GaitProfiles["dirt"];
 
@@ -528,7 +525,9 @@ public sealed partial class AudioController : Node
     {
         double hour = readout.HourOfDay;
         double tempC = readout.AmbientTempC;
-        bool calmWeather = weather.Kind == WeatherKind.Clear || weather.Kind == WeatherKind.Wind;
+        // Fauna go quiet in strong local wind even when the weather kind reads as clear or breezy (e.g. a windy ridge).
+        bool calmWeather = (weather.Kind == WeatherKind.Clear || weather.Kind == WeatherKind.Wind)
+            && readout.WindSpeedMps < 8.0;
         bool mildWeather = calmWeather || weather.Kind == WeatherKind.Snow;
         bool isWoodland = surface == "grass" || surface == "dirt";
         bool isValleyWet = surface == "sand" || surface == "mud";
@@ -602,61 +601,48 @@ public sealed partial class AudioController : Node
         // 1. High alpine rock/snow or frigid daytime: songbirds absent, distant ravens & occasional hawk
         if (dayWeight > 0.30f && (alpineFrac >= 0.55f || tempC < -2.0))
         {
-            _wildlifeTimerSec = 18.0 + _rng.NextDouble() * 22.0;
             AudioStream call = (_ravenCall is not null && (_rng.NextDouble() < 0.80 || !calmWeather))
                 ? _ravenCall
                 : (_dayBirdCalls.Length > 0 ? _dayBirdCalls[_dayBirdCalls.Length - 1] : _ravenCall);
-            float dist = 0.35f + (float)(_rng.NextDouble() * 0.60);
-            PlaySpatialOneShot(_wildlifeCallPlayer, _envOneShotLpf, _envOneShotPan,
-                call, Mathf.Lerp(-16.5f, -23.5f, dist), 0.93f, 1.06f, dist);
+            DispatchWildlifeCall(18.0, 22.0, call, 0.35f, 0.60f, -16.5f, -23.5f, 0.93f, 1.06f);
             return;
         }
 
         // 2. Dawn (05:00–09:00): liveliest mix — songbirds, distant elk bugle, grouse drumming, squirrel, raven
         if (dawnWeight > 0.35f && calmWeather)
         {
-            _wildlifeTimerSec = 10.0 + _rng.NextDouble() * 11.0;
             double r = _rng.NextDouble();
             AudioStream call = r < 0.46 ? PickAny(_dayBirdCalls)
                 : r < 0.64 ? _elkCall
                 : r < 0.78 && isWoodland ? _grouseCall
                 : r < 0.90 && isWoodland ? _squirrelCall
                 : _ravenCall;
-            float dist = (call == _elkCall || call == _ravenCall)
-                ? 0.45f + (float)(_rng.NextDouble() * 0.50)
-                : 0.20f + (float)(_rng.NextDouble() * 0.65);
-            PlaySpatialOneShot(_wildlifeCallPlayer, _envOneShotLpf, _envOneShotPan,
-                call, Mathf.Lerp(-16.5f, -23.5f, dist), 0.94f, 1.06f, dist);
+            bool farCall = call == _elkCall || call == _ravenCall;
+            DispatchWildlifeCall(10.0, 11.0, call, farCall ? 0.45f : 0.20f, farCall ? 0.50f : 0.65f, -16.5f, -23.5f, 0.94f, 1.06f);
             return;
         }
 
         // 3. Dusk (17:30–21:00): elk bugles, ravens settling, early coyotes, first owl
         if (duskWeight > 0.35f)
         {
-            _wildlifeTimerSec = 14.0 + _rng.NextDouble() * 14.0;
             double r = _rng.NextDouble();
             AudioStream call = r < 0.32 ? _elkCall
                 : r < 0.56 ? _ravenCall
                 : r < 0.78 ? _coyoteCall
                 : _owlCall;
-            float dist = 0.45f + (float)(_rng.NextDouble() * 0.50);
-            PlaySpatialOneShot(_wildlifeCallPlayer, _envOneShotLpf, _envOneShotPan,
-                call, Mathf.Lerp(-17.0f, -24.0f, dist), 0.93f, 1.05f, dist);
+            DispatchWildlifeCall(14.0, 14.0, call, 0.45f, 0.50f, -17.0f, -24.0f, 0.93f, 1.05f);
             return;
         }
 
         // 4. Midday woodland (09:00–17:30): sparser birds, pine red squirrels, occasional grouse/raven
         if (dayWeight > 0.35f && calmWeather)
         {
-            _wildlifeTimerSec = 16.0 + _rng.NextDouble() * 16.0;
             double r = _rng.NextDouble();
             AudioStream call = r < 0.45 ? PickAny(_dayBirdCalls)
                 : r < 0.72 && isWoodland ? _squirrelCall
                 : r < 0.85 && isWoodland ? _grouseCall
                 : _ravenCall;
-            float dist = 0.25f + (float)(_rng.NextDouble() * 0.65);
-            PlaySpatialOneShot(_wildlifeCallPlayer, _envOneShotLpf, _envOneShotPan,
-                call, Mathf.Lerp(-17.5f, -24.0f, dist), 0.94f, 1.06f, dist);
+            DispatchWildlifeCall(16.0, 16.0, call, 0.25f, 0.65f, -17.5f, -24.0f, 0.94f, 1.06f);
             return;
         }
 
@@ -664,20 +650,40 @@ public sealed partial class AudioController : Node
         if (nightWeight > 0.40f)
         {
             bool coldNight = tempC < 6.0;
-            _wildlifeTimerSec = (coldNight ? 24.0 : 19.0) + _rng.NextDouble() * (coldNight ? 24.0 : 20.0);
             double r = _rng.NextDouble();
             AudioStream call = coldNight
                 ? (r < 0.42 ? _wolfCall : r < 0.76 ? _owlCall : _coyoteCall)
                 : (r < 0.48 ? _owlCall : r < 0.82 ? _coyoteCall : _wolfCall);
-            float dist = (call == _wolfCall || call == _coyoteCall)
-                ? 0.55f + (float)(_rng.NextDouble() * 0.42)
-                : 0.30f + (float)(_rng.NextDouble() * 0.55);
-            PlaySpatialOneShot(_wildlifeCallPlayer, _envOneShotLpf, _envOneShotPan,
-                call, Mathf.Lerp(-17.0f, -24.5f, dist), 0.92f, 1.04f, dist);
+            bool farCall = call == _wolfCall || call == _coyoteCall;
+            DispatchWildlifeCall(
+                coldNight ? 24.0 : 19.0, coldNight ? 24.0 : 20.0,
+                call, farCall ? 0.55f : 0.30f, farCall ? 0.42f : 0.55f,
+                -17.0f, -24.5f, 0.92f, 1.04f);
             return;
         }
 
         _wildlifeTimerSec = 10.0;
+    }
+
+    private void DispatchWildlifeCall(
+        double baseDelaySec, double jitterDelaySec, AudioStream call,
+        float minDist, float distSpan, float nearDb, float farDb, float minPitch, float maxPitch)
+    {
+        _wildlifeTimerSec = baseDelaySec + _rng.NextDouble() * jitterDelaySec;
+        float dist = minDist + (float)(_rng.NextDouble() * distSpan);
+        PlaySpatialOneShot(_wildlifeCallPlayer, _envOneShotLpf, _envOneShotPan,
+            call, Mathf.Lerp(nearDb, farDb, dist), minPitch, maxPitch, dist);
+    }
+
+    private static string NormalizeSurface(string raw)
+    {
+        if (string.IsNullOrEmpty(raw)) return "dirt";
+        foreach (string candidate in StepSurfaces)
+        {
+            if (raw.Equals(candidate, StringComparison.OrdinalIgnoreCase))
+                return candidate;
+        }
+        return "dirt";
     }
 
     private void PlaySpatialOneShot(AudioStreamPlayer player, AudioEffectLowPassFilter lpf,
@@ -741,14 +747,14 @@ public sealed partial class AudioController : Node
     private void LoadAssets()
     {
         foreach (string surf in StepSurfaces)
-            _stepBanks[surf] = LoadSeriesAuto($"steps/{surf}", maxCount: 16);
+            _stepBanks[surf] = LoadSeries($"steps/{surf}", 16, stopOnMissing: true);
 
-        _jumpClips = LoadSeriesAuto("steps/jump", maxCount: 8);
-        _breathSteady = LoadSeries("breath/steady", 4);
-        _breathHeavy = LoadSeries("breath/heavy", 4);
-        _splashClips = LoadSeriesAuto("foley/splash", maxCount: 8);
-        _leafClips = LoadSeriesAuto("foley/leaf", maxCount: 4);
-        _treeCreakClips = LoadSeriesAuto("ambience/tree_creak", maxCount: 4);
+        _jumpClips = LoadSeries("steps/jump", 8, stopOnMissing: true);
+        _breathSteady = LoadSeries("breath/steady", 4, stopOnMissing: false);
+        _breathHeavy = LoadSeries("breath/heavy", 4, stopOnMissing: false);
+        _splashClips = LoadSeries("foley/splash", 8, stopOnMissing: true);
+        _leafClips = LoadSeries("foley/leaf", 4, stopOnMissing: true);
+        _treeCreakClips = LoadSeries("ambience/tree_creak", 4, stopOnMissing: true);
 
         var dayCalls = new List<AudioStream>();
         foreach (string name in DayBirdCallAssets)
@@ -814,26 +820,15 @@ public sealed partial class AudioController : Node
         return player;
     }
 
-    private AudioStream[] LoadSeriesAuto(string prefix, int maxCount)
-    {
-        var list = new List<AudioStream>(maxCount);
-        for (int i = 0; i < maxCount; i++)
-        {
-            string relPath = $"{prefix}_{i}.ogg";
-            string fullPath = ProjectSettings.GlobalizePath("res://audio/" + relPath);
-            if (!System.IO.File.Exists(fullPath)) break;
-            AudioStream s = LoadOgg(relPath, loop: false);
-            if (s is not null) list.Add(s);
-        }
-        return list.ToArray();
-    }
-
-    private AudioStream[] LoadSeries(string prefix, int count)
+    private AudioStream[] LoadSeries(string prefix, int count, bool stopOnMissing)
     {
         var list = new List<AudioStream>(count);
         for (int i = 0; i < count; i++)
         {
-            AudioStream s = LoadOgg($"{prefix}_{i}.ogg", loop: false);
+            string relPath = $"{prefix}_{i}.ogg";
+            if (stopOnMissing && !System.IO.File.Exists(ProjectSettings.GlobalizePath("res://audio/" + relPath)))
+                break;
+            AudioStream s = LoadOgg(relPath, loop: false);
             if (s is not null) list.Add(s);
         }
         return list.ToArray();

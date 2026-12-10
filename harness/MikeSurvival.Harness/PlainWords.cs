@@ -1,4 +1,3 @@
-using System;
 using MikeSurvival.Model;
 
 namespace MikeSurvival.Harness;

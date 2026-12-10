@@ -261,20 +261,16 @@ public sealed class Body
     /// <summary>The refusal a walk faces at initiation: unclamped demand for its
     /// grade and pack mass against current MVC strength (rejecting impossible loads).</summary>
     private PerformResult? RefusalFor(Walk Act)
-        => RawStrengthGate(GroupKind.Legs,
-            Demand.RawPercentFor(ActKind.Walk, GroupKind.Legs, Act.GradePct, Act.PackKg),
-            ActKind.Walk)
-        ?? RawStrengthGate(GroupKind.Back,
-            Demand.RawPercentFor(ActKind.Walk, GroupKind.Back, Act.GradePct, Act.PackKg),
-            ActKind.PackCarry);
+        => RefusalForLocomotion(ActKind.Walk, Act.GradePct, Act.PackKg);
 
     private PerformResult? RefusalFor(March Act)
+        => RefusalForLocomotion(ActKind.LoadedMarch, Act.GradePct, Act.PackKg);
+
+    private PerformResult? RefusalForLocomotion(ActKind Kind, GradePct GradePct, LoadKg PackKg)
         => RawStrengthGate(GroupKind.Legs,
-            Demand.RawPercentFor(ActKind.LoadedMarch, GroupKind.Legs, Act.GradePct, Act.PackKg),
-            ActKind.LoadedMarch)
+            Demand.RawPercentFor(Kind, GroupKind.Legs, GradePct, PackKg), Kind)
         ?? RawStrengthGate(GroupKind.Back,
-            Demand.RawPercentFor(ActKind.LoadedMarch, GroupKind.Back, Act.GradePct, Act.PackKg),
-            ActKind.PackCarry);
+            Demand.RawPercentFor(Kind, GroupKind.Back, GradePct, PackKg), ActKind.PackCarry);
 
     private PerformResult? RefusalFor(HandCarry Act)
     {
@@ -366,43 +362,32 @@ public sealed class Body
         Environment = Ctx.Environment,
         Sleeping = Ctx.Sleeping,
         HourOfDay = Ctx.HourOfDay,
+        OverrideTerrainMultiplier = Ctx.OverrideTerrainMultiplier,
+        OverrideMaxSpeedMps = Ctx.OverrideMaxSpeedMps,
         DemandPerGroupPct = (DemandPct.Zero, DemandPct.Zero, DemandPct.Zero),
     };
 
     private static SimInputs BuildInputs(Stand Act, SimContext Ctx) => FromContext(Ctx);
 
     private static SimInputs BuildInputs(Walk Act, SimContext Ctx)
-    {
-        SimInputs Inputs = FromContext(Ctx);
-        Inputs.SpeedMps = Act.AskedPaceMps;
-        Inputs.GradePct = Act.GradePct;
-        Inputs.LoadKg = Act.PackKg;
-        bool Moving = Act.AskedPaceMps > MovingEpsilonMps;
-        Inputs.DemandPerGroupPct = (
-            Moving
-                ? Demand.Drain(ActKind.Walk, GroupKind.Legs, Act.GradePct, Act.PackKg)
-                : DemandPct.Zero,
-            DemandPct.Zero,
-            Moving || Act.PackKg > LoadKg.Zero
-                ? Demand.Drain(ActKind.Walk, GroupKind.Back, Act.GradePct, Act.PackKg)
-                : DemandPct.Zero);
-        return Inputs;
-    }
+        => BuildLocomotionInputs(ActKind.Walk, Act.AskedPaceMps, Act.GradePct, Act.PackKg, Ctx);
 
     private static SimInputs BuildInputs(March Act, SimContext Ctx)
+        => BuildLocomotionInputs(ActKind.LoadedMarch, Act.AskedPaceMps, Act.GradePct, Act.PackKg, Ctx);
+
+    private static SimInputs BuildLocomotionInputs(ActKind Kind, SpeedMps AskedPaceMps,
+        GradePct GradePct, LoadKg PackKg, SimContext Ctx)
     {
         SimInputs Inputs = FromContext(Ctx);
-        Inputs.SpeedMps = Act.AskedPaceMps;
-        Inputs.GradePct = Act.GradePct;
-        Inputs.LoadKg = Act.PackKg;
-        bool Moving = Act.AskedPaceMps > MovingEpsilonMps;
+        Inputs.SpeedMps = AskedPaceMps;
+        Inputs.GradePct = GradePct;
+        Inputs.LoadKg = PackKg;
+        bool Moving = AskedPaceMps > MovingEpsilonMps;
         Inputs.DemandPerGroupPct = (
-            Moving
-                ? Demand.Drain(ActKind.LoadedMarch, GroupKind.Legs, Act.GradePct, Act.PackKg)
-                : DemandPct.Zero,
+            Moving ? Demand.Drain(Kind, GroupKind.Legs, GradePct, PackKg) : DemandPct.Zero,
             DemandPct.Zero,
-            Moving || Act.PackKg > LoadKg.Zero
-                ? Demand.Drain(ActKind.LoadedMarch, GroupKind.Back, Act.GradePct, Act.PackKg)
+            Moving || PackKg > LoadKg.Zero
+                ? Demand.Drain(Kind, GroupKind.Back, GradePct, PackKg)
                 : DemandPct.Zero);
         return Inputs;
     }
@@ -488,14 +473,13 @@ public sealed class Body
         // (scaling continuously via BodyState.FuelFactor); real-food mode sets FoodFrac = 0.
         RateScaleFraction AmbientFuelScale = BodyState.FuelFactor(Inputs.FoodFrac);
         bool AmbientFed = AmbientFuelScale > RateScaleFraction.Zero;
-        GlycogenPct MuscleGlycogenBeforePct = _state.GlycogenStorePct;
 
         ReserveTankPct[] StartReservesPct =
             { _state.ReserveLegsPct, _state.ReserveArmsPct, _state.ReserveBackPct };
         var (CreditedSpeedMps, CreditedVerticalMps, EffortWatts, CriticalPowerNowWatts,
             DrainedBy, WattsPerGroup, RefilledInSplit) =
             StepMovementAndEnergyDrain(Inputs, ElapsedWorldHours,
-                MovingInput, OnLadder, OnHandCarry, ActClassUsed);
+                OnLadder, OnHandCarry, ActClassUsed);
 
         // Pre-absorb stomach macros BEFORE thermoregulation and glycogen burn so
         // TEF and exogenous carbs are exact for the tick.
@@ -674,7 +658,7 @@ public sealed class Body
     private (SpeedMps CreditedSpeedMps, SpeedMps CreditedVerticalMps, PowerW EffortWatts,
         PowerW CriticalPowerNowWatts, bool[] DrainedBy, PowerW[] WattsPerGroup, bool RefilledInSplit)
         StepMovementAndEnergyDrain(SimInputs Inputs, WorldHours ElapsedWorldHours,
-            bool MovingInput, bool OnLadder, bool OnHandCarry,
+            bool OnLadder, bool OnHandCarry,
             ActClass ActClassUsed)
     {
         PowerW EffortWatts = PowerW.Zero;
@@ -712,10 +696,9 @@ public sealed class Body
         }
 
         (TerrainMultiplier TerrainFrac, SpeedMps MaxSpeedMps) =
-            Energy.Surfaces.TryGetValue(Inputs.SurfaceName, out var Surface)
-                ? Surface
-                : (TerrainMultiplier.Fraction(Fraction.One),
-                    SpeedMps.Mps(Fraction.Of(6.0)));
+            BodyState.LookupSurface(Inputs.SurfaceName);
+        if (Inputs.OverrideTerrainMultiplier is { } OverrideTerrain)
+            TerrainFrac = OverrideTerrain;
 
         CriticalPowerNowWatts = _state.CriticalPowerWatts(Phase);
         if (ElapsedWorldHours <= WorldHours.Zero || Inputs.Combat)
@@ -830,7 +813,9 @@ public sealed class Body
     /// position projection or rubber-banding.</summary>
     internal (SpeedMps CappedPaceMps, PowerW EffortWatts) EstimateLocomotion(
         SpeedMps AskedPaceMps, GradePct GradePct, LoadKg PackKg, LoadKg HandCarryKg,
-        string SurfaceName, HourOfDay Phase)
+        string SurfaceName, HourOfDay Phase,
+        TerrainMultiplier? OverrideTerrainMultiplier = null,
+        SpeedMps? OverrideMaxSpeedMps = null)
     {
         if (AskedPaceMps <= MovingEpsilonMps)
         {
@@ -842,9 +827,9 @@ public sealed class Body
             return (SpeedMps.Zero, StandW < MinAwakeW ? MinAwakeW : StandW);
         }
         (TerrainMultiplier TerrainFrac, SpeedMps MaxSpeedMps) =
-            Energy.Surfaces.TryGetValue(SurfaceName, out var Surface)
-                ? Surface
-                : (TerrainMultiplier.Fraction(Fraction.One), SpeedMps.Mps(Fraction.Of(6.0)));
+            BodyState.LookupSurface(SurfaceName);
+        if (OverrideTerrainMultiplier is { } OverrideTerrain)
+            TerrainFrac = OverrideTerrain;
         bool OnHandCarry = HandCarryKg > CarryEpsilonKg;
         var Probe = new SimInputs
         {
@@ -854,6 +839,8 @@ public sealed class Body
             HandCarryKg = HandCarryKg,
             SurfaceName = SurfaceName,
             HourOfDay = Phase,
+            OverrideTerrainMultiplier = OverrideTerrainMultiplier,
+            OverrideMaxSpeedMps = OverrideMaxSpeedMps,
         };
         var (Pace, _, Effort, _) = ResolveMovementPhase(Probe, TerrainFrac, MaxSpeedMps,
             Phase, false, OnHandCarry, OnHandCarry ? ActClass.HandCarry : ActClass.Locomotion);
@@ -866,6 +853,12 @@ public sealed class Body
     {
         SpeedMps PaceMps = Inputs.SpeedMps;
         SpeedMps PaceVerticalMps = Inputs.SpeedVerticalMps;
+        if (Inputs.OverrideMaxSpeedMps.HasValue)
+        {
+            SpeedMps overrideMaxMps = SpeedMps.Max(SpeedMps.Zero, Inputs.OverrideMaxSpeedMps.Value);
+            if (MaxSpeedMps > overrideMaxMps)
+                MaxSpeedMps = overrideMaxMps;
+        }
         if (PaceMps > MaxSpeedMps) PaceMps = MaxSpeedMps;
 
         // Apply all continuous speed scalers BEFORE intersecting with power caps so
@@ -882,14 +875,9 @@ public sealed class Body
             PaceMps = PaceMps * Scale;
             PaceVerticalMps = PaceVerticalMps * Scale;
         }
-        if (_state.StrengthLevelLegsPct < Energy.StrengthPaceTaperStartPct)
+        Fraction StrengthScale = _state.StrengthPaceScale();
+        if (StrengthScale < Fraction.One)
         {
-            Fraction Deficit = (Energy.StrengthPaceTaperStartPct.Percent()
-                - _state.StrengthLevelLegsPct.Percent())
-                / Energy.StrengthPaceTaperStartPct.Percent();
-            Fraction StrengthScale = (Fraction.One
-                - Fraction.Of(0.55) * Deficit.Pow(Fraction.Of(1.4)))
-                .LimitTo(Fraction.Of(0.45), Fraction.One);
             PaceMps = PaceMps * StrengthScale;
             PaceVerticalMps = PaceVerticalMps * StrengthScale;
         }
@@ -917,6 +905,7 @@ public sealed class Body
             : PeakBurstW;
         PowerW WholeBodyCapW = PowerW.Min(FuelCapW, PeakBurstW);
 
+        bool TerrainIncludesLoadSinkage = Inputs.OverrideTerrainMultiplier.HasValue;
         if (!OnLadder && PaceMps > MovingEpsilonMps)
         {
             PowerW GripW = OnHandCarry ? Gait.HandGripWatts(Inputs.HandCarryKg) : PowerW.Zero;
@@ -924,7 +913,7 @@ public sealed class Body
             SpeedMps CapMps = LocomotionBudgetW > PowerW.Zero
                 ? BodyState.PaceForWholeBodyWatts(
                     _state.BodyMassKg, Inputs.LoadKg, Inputs.GradePct, _state.EimdPct,
-                    TerrainFrac, LocomotionBudgetW)
+                    TerrainFrac, LocomotionBudgetW, TerrainIncludesLoadSinkage)
                 : SpeedMps.Zero;
             if (PaceMps > CapMps) PaceMps = CapMps;
 
@@ -939,7 +928,7 @@ public sealed class Body
                 SpeedMps SustainableMps = GroupWholeBudgetW > PowerW.Zero
                     ? BodyState.PaceForWholeBodyWatts(
                         _state.BodyMassKg, Inputs.LoadKg, Inputs.GradePct, _state.EimdPct,
-                        TerrainFrac, GroupWholeBudgetW)
+                        TerrainFrac, GroupWholeBudgetW, TerrainIncludesLoadSinkage)
                     : SpeedMps.Zero;
                 if (PaceMps > SustainableMps) PaceMps = SustainableMps;
             }
@@ -948,7 +937,7 @@ public sealed class Body
                 // Blend carry pace cap smoothly across tiny hand loads [0, 3 kg] so holding
                 // a 0.2 kg item does not abruptly clamp running speed to 2.07 m/s.
                 SpeedMps RawCarryMps = _state.CarryPaceCapMps(Inputs.LoadKg,
-                    Inputs.GradePct, TerrainFrac, Phase, Inputs.HandCarryKg);
+                    Inputs.GradePct, TerrainFrac, Phase, Inputs.HandCarryKg, TerrainIncludesLoadSinkage);
                 Fraction CarryBlend = (Inputs.HandCarryKg.Kg() / Fraction.Of(3.0)).Limit01();
                 SpeedMps CarryMps = SpeedMps.Mps(
                     MaxSpeedMps.Mps() * (Fraction.One - CarryBlend)
@@ -990,7 +979,8 @@ public sealed class Body
         else
         {
             EffortW = Gait.CostWatts(_state.BodyMassKg, Inputs.LoadKg,
-                PaceMps, Inputs.GradePct, Fraction.One, _state.EimdPct, TerrainFrac);
+                PaceMps, Inputs.GradePct, Fraction.One, _state.EimdPct, TerrainFrac,
+                TerrainIncludesLoadSinkage: TerrainIncludesLoadSinkage);
             if (OnHandCarry)
                 EffortW = EffortW + Gait.HandGripWatts(Inputs.HandCarryKg);
         }
@@ -1346,6 +1336,8 @@ internal sealed class SimInputs
     public FoodFraction FoodFrac { get; set; } = FoodFraction.Full;
     public bool AmbientHydration { get; set; } = true;
     public EnvironmentState Environment { get; set; } = EnvironmentState.TemperateDefault;
+    public TerrainMultiplier? OverrideTerrainMultiplier { get; set; } = null;
+    public SpeedMps? OverrideMaxSpeedMps { get; set; } = null;
     public bool Sleeping { get; set; } = false;
     public bool Combat { get; set; } = false;
     public string SurfaceName { get; set; } = "grass";

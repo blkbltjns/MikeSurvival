@@ -1,0 +1,779 @@
+using System;
+using System.Globalization;
+using Godot;
+using MikeSurvival.Model;
+
+namespace MikeSurvival.Godot;
+
+/// <summary>
+/// High-level topographic watershed map overlay. Shows live startup world-loading progress
+/// (watershed topology discovery, horizon, terrain chunks, and dynamic creeks) and can be
+/// toggled at any time during gameplay with the <c>M</c> key.
+/// </summary>
+public partial class WatershedGenOverlay : CanvasLayer
+{
+    private const int MinGridCellsAxis = 3;
+    private const int MaxGridCellsAxis = 9;
+    private const int SubCellsPerMacro = MacroWatershedGrid.SubCellsPerMacroAxis; // 16
+    private const int MaxSubCellsAxis = MaxGridCellsAxis * SubCellsPerMacro;      // 144
+    private const int MapImageSize = 576;
+
+    private readonly byte[] _cellStates = new byte[MaxGridCellsAxis * MaxGridCellsAxis];
+    private readonly float[] _elevMeters = new float[MaxSubCellsAxis * MaxSubCellsAxis];
+    private readonly float[] _carvedDeltaMeters = new float[MaxSubCellsAxis * MaxSubCellsAxis];
+    private readonly float[] _dischargeM3PerSec = new float[MaxSubCellsAxis * MaxSubCellsAxis];
+    private readonly float[] _lakeDepthMeters = new float[MaxSubCellsAxis * MaxSubCellsAxis];
+    private readonly float[] _subShade = new float[MaxSubCellsAxis * MaxSubCellsAxis];
+    private readonly bool[] _gridLineMask = new bool[MapImageSize];
+    private readonly byte[] _rgb = new byte[MapImageSize * MapImageSize * 3];
+
+    private Image _mapImage = null!;
+    private ImageTexture _mapTexture = null!;
+
+    private ColorRect _backdrop = null!;
+    private PanelContainer _panel = null!;
+    private Label _headerLabel = null!;
+    private TextureRect _mapRect = null!;
+    private ColorRect _scaleBg = null!;
+    private ColorRect _scaleBarLine = null!;
+    private ColorRect _scaleTickLeft = null!;
+    private ColorRect _scaleTickRight = null!;
+    private Label _scaleLabel = null!;
+    private Control _progressTrack = null!;
+    private ColorRect _progressFill = null!;
+    private Label _legendLabel = null!;
+    private Label _footerLabel = null!;
+
+    private TerrainField _terrain = null!;
+    private double _anchorWorldXMeters;
+    private double _anchorWorldZMeters;
+    private double _lastMapRenderX = double.NaN;
+    private double _lastMapRenderZ = double.NaN;
+    private int _lastMapCarvedCells = -1;
+    private int _lastMapLoadedCells = -1;
+    private float _mapDisplaySizePx = 560f;
+    private float _progressBarWidthPx = 560f;
+    private bool _built;
+
+    public bool IsIntroActive { get; private set; }
+    public bool IsLoadingWorld { get; private set; }
+    public bool IsGameplayMapOpen { get; private set; }
+    public bool IsBlockingGameplay => IsIntroActive;
+
+    public void Initialize(Vector2 viewSize)
+    {
+        if (_built)
+            return;
+        _built = true;
+
+        Layer = 20;
+        Visible = false;
+
+        _mapImage = Image.CreateEmpty(MapImageSize, MapImageSize, false, Image.Format.Rgb8);
+        _mapTexture = ImageTexture.CreateFromImage(_mapImage);
+
+        _backdrop = new ColorRect
+        {
+            Position = Vector2.Zero,
+            Size = viewSize,
+            Color = new Color(0.03f, 0.04f, 0.06f, 0.94f),
+            MouseFilter = Control.MouseFilterEnum.Stop,
+        };
+        AddChild(_backdrop);
+
+        var center = new CenterContainer
+        {
+            Position = Vector2.Zero,
+            Size = viewSize,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        AddChild(center);
+
+        float mapDisplaySize = Math.Min(
+            Math.Clamp(viewSize.Y - 150f, 440f, 720f),
+            Math.Max(360f, viewSize.X - 80f));
+        _mapDisplaySizePx = mapDisplaySize;
+        _progressBarWidthPx = mapDisplaySize;
+
+        _panel = new PanelContainer
+        {
+            MouseFilter = Control.MouseFilterEnum.Stop,
+        };
+        var panelStyle = new StyleBoxFlat
+        {
+            BgColor = new Color(0.06f, 0.08f, 0.11f, 0.96f),
+            BorderColor = new Color(0.45f, 0.56f, 0.68f, 0.55f),
+            BorderWidthLeft = 1,
+            BorderWidthTop = 1,
+            BorderWidthRight = 1,
+            BorderWidthBottom = 1,
+            CornerRadiusTopLeft = 6,
+            CornerRadiusTopRight = 6,
+            CornerRadiusBottomLeft = 6,
+            CornerRadiusBottomRight = 6,
+            ContentMarginLeft = 22f,
+            ContentMarginRight = 22f,
+            ContentMarginTop = 16f,
+            ContentMarginBottom = 16f,
+        };
+        _panel.AddThemeStyleboxOverride("panel", panelStyle);
+        center.AddChild(_panel);
+
+        var vbox = new VBoxContainer();
+        vbox.AddThemeConstantOverride("separation", 10);
+        _panel.AddChild(vbox);
+
+        _headerLabel = new Label
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            CustomMinimumSize = new Vector2(mapDisplaySize, 24f),
+        };
+        _headerLabel.AddThemeFontSizeOverride("font_size", 15);
+        _headerLabel.AddThemeColorOverride("font_color", new Color(0.92f, 0.95f, 0.98f));
+        vbox.AddChild(_headerLabel);
+
+        var mapFrame = new PanelContainer
+        {
+            CustomMinimumSize = new Vector2(mapDisplaySize, mapDisplaySize),
+        };
+        var mapFrameStyle = new StyleBoxFlat
+        {
+            BgColor = new Color(0.04f, 0.05f, 0.07f, 1.0f),
+            BorderColor = new Color(0.35f, 0.44f, 0.54f, 0.65f),
+            BorderWidthLeft = 1,
+            BorderWidthTop = 1,
+            BorderWidthRight = 1,
+            BorderWidthBottom = 1,
+        };
+        mapFrame.AddThemeStyleboxOverride("panel", mapFrameStyle);
+        vbox.AddChild(mapFrame);
+
+        _mapRect = new TextureRect
+        {
+            Texture = _mapTexture,
+            CustomMinimumSize = new Vector2(mapDisplaySize, mapDisplaySize),
+            ExpandMode = TextureRect.ExpandModeEnum.IgnoreSize,
+            StretchMode = TextureRect.StretchModeEnum.KeepAspectCentered,
+            TextureFilter = CanvasItem.TextureFilterEnum.Linear,
+        };
+        mapFrame.AddChild(_mapRect);
+
+        var overlayHolder = new Control
+        {
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        mapFrame.AddChild(overlayHolder);
+
+        var compassBg = new ColorRect
+        {
+            Position = new Vector2(mapDisplaySize * 0.5f - 14f, 6f),
+            Size = new Vector2(28f, 20f),
+            Color = new Color(0.04f, 0.06f, 0.09f, 0.80f),
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        overlayHolder.AddChild(compassBg);
+
+        var compassLabel = new Label
+        {
+            Text = "N",
+            Position = new Vector2(mapDisplaySize * 0.5f - 14f, 6f),
+            Size = new Vector2(28f, 20f),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        compassLabel.AddThemeFontSizeOverride("font_size", 12);
+        compassLabel.AddThemeColorOverride("font_color", new Color(0.95f, 0.78f, 0.34f));
+        overlayHolder.AddChild(compassLabel);
+
+        _scaleBg = new ColorRect
+        {
+            Position = new Vector2(10f, mapDisplaySize - 34f),
+            Size = new Vector2(120f, 24f),
+            Color = new Color(0.04f, 0.06f, 0.09f, 0.84f),
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        overlayHolder.AddChild(_scaleBg);
+
+        _scaleLabel = new Label
+        {
+            Text = "1 mi",
+            Position = new Vector2(10f, mapDisplaySize - 34f),
+            Size = new Vector2(120f, 16f),
+            HorizontalAlignment = HorizontalAlignment.Center,
+            VerticalAlignment = VerticalAlignment.Center,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        _scaleLabel.AddThemeFontSizeOverride("font_size", 11);
+        _scaleLabel.AddThemeColorOverride("font_color", new Color(0.92f, 0.95f, 0.98f));
+        overlayHolder.AddChild(_scaleLabel);
+
+        Color scaleBarColor = new Color(0.92f, 0.95f, 0.98f, 0.95f);
+        _scaleBarLine = new ColorRect
+        {
+            Position = new Vector2(18f, mapDisplaySize - 16f),
+            Size = new Vector2(104f, 2f),
+            Color = scaleBarColor,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        overlayHolder.AddChild(_scaleBarLine);
+
+        _scaleTickLeft = new ColorRect
+        {
+            Position = new Vector2(18f, mapDisplaySize - 20f),
+            Size = new Vector2(2f, 6f),
+            Color = scaleBarColor,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        overlayHolder.AddChild(_scaleTickLeft);
+
+        _scaleTickRight = new ColorRect
+        {
+            Position = new Vector2(120f, mapDisplaySize - 20f),
+            Size = new Vector2(2f, 6f),
+            Color = scaleBarColor,
+            MouseFilter = Control.MouseFilterEnum.Ignore,
+        };
+        overlayHolder.AddChild(_scaleTickRight);
+
+        _progressTrack = new Control
+        {
+            CustomMinimumSize = new Vector2(mapDisplaySize, 8f),
+        };
+        var trackBg = new ColorRect
+        {
+            Position = Vector2.Zero,
+            Size = new Vector2(mapDisplaySize, 8f),
+            Color = new Color(1f, 1f, 1f, 0.12f),
+        };
+        _progressTrack.AddChild(trackBg);
+        _progressFill = new ColorRect
+        {
+            Position = Vector2.Zero,
+            Size = new Vector2(0f, 8f),
+            Color = new Color(0.32f, 0.74f, 0.96f),
+        };
+        _progressTrack.AddChild(_progressFill);
+        vbox.AddChild(_progressTrack);
+
+        _legendLabel = new Label
+        {
+            Text = "Relief: Valley -> Ridge -> Peak   |   Blue: Rivers (Q)   |   Teal: Alpine Lakes   |   Grey-Blue: Boundary   |   + Position",
+            HorizontalAlignment = HorizontalAlignment.Center,
+            CustomMinimumSize = new Vector2(mapDisplaySize, 18f),
+        };
+        _legendLabel.AddThemeFontSizeOverride("font_size", 11);
+        _legendLabel.AddThemeColorOverride("font_color", new Color(0.68f, 0.74f, 0.82f));
+        vbox.AddChild(_legendLabel);
+
+        _footerLabel = new Label
+        {
+            HorizontalAlignment = HorizontalAlignment.Center,
+            CustomMinimumSize = new Vector2(mapDisplaySize, 24f),
+        };
+        _footerLabel.AddThemeFontSizeOverride("font_size", 14);
+        _footerLabel.AddThemeColorOverride("font_color", new Color(0.86f, 0.90f, 0.95f));
+        vbox.AddChild(_footerLabel);
+    }
+
+    public void StartWorldLoading(
+        TerrainField terrain,
+        Meter spawnXMeters,
+        Meter spawnZMeters,
+        string statusText,
+        float progress01)
+    {
+        _terrain = terrain;
+        _anchorWorldXMeters = spawnXMeters.Meters().ToDisplayDouble();
+        _anchorWorldZMeters = spawnZMeters.Meters().ToDisplayDouble();
+
+        IsIntroActive = true;
+        IsLoadingWorld = true;
+        IsGameplayMapOpen = false;
+        Visible = true;
+        _backdrop.Color = new Color(0.03f, 0.04f, 0.06f, 0.94f);
+        _progressTrack.Visible = true;
+
+        SetLoadingProgress(progress01, statusText);
+    }
+
+    public void SetLoadingProgress(float progress01, string statusText)
+    {
+        if (!IsIntroActive)
+            return;
+
+        float clamped = Math.Clamp(progress01, 0f, 1f);
+        _progressFill.Size = new Vector2(_progressBarWidthPx * clamped, 8f);
+        _progressFill.Color = new Color(0.32f, 0.78f, 0.98f);
+        _footerLabel.Text = statusText;
+        _footerLabel.AddThemeColorOverride("font_color", new Color(0.92f, 0.96f, 1.0f));
+
+        if (_terrain != null)
+        {
+            MacroWatershedStats stats = _terrain.MacroWatershed.GetStats();
+            double carvedSqMi = stats.HydrologyCarvedCells * 0.38610216;
+            double peakCfs = stats.LastTargetMaxDischarge.CubicMetersPerSec().ToDisplayDouble() * 35.3146667;
+            _headerLabel.Text = string.Create(CultureInfo.InvariantCulture,
+                $"ENTERING VALLEY  |  Loading {(int)Math.Round(clamped * 100f)}%  |  Watershed: {carvedSqMi:0.0} sq mi  |  Peak Q: {peakCfs:0.0} cfs");
+        }
+    }
+
+    public void RefreshCurrentMapSnapshot()
+    {
+        if (_terrain == null)
+            return;
+        RenderMapTexture(_terrain.MacroWatershed, _anchorWorldXMeters, _anchorWorldZMeters, riverIntensityFrac: 1.0f);
+    }
+
+    public void DismissIntro()
+    {
+        if (!IsIntroActive)
+            return;
+
+        if (_terrain != null && _terrain.MacroWatershed.IsProgressiveCarveActive)
+        {
+            int rem = _terrain.MacroWatershed.ProgressiveCarveTotalSteps - _terrain.MacroWatershed.ProgressiveCarveStepIndex;
+            if (rem > 0)
+                _terrain.MacroWatershed.StepProgressiveCarve(rem);
+        }
+
+        IsIntroActive = false;
+        IsLoadingWorld = false;
+        Visible = false;
+    }
+
+    public bool ToggleGameplayMap(TerrainField terrain, Meter playerXMeters, Meter playerZMeters)
+    {
+        if (IsIntroActive)
+            return false;
+
+        _terrain = terrain;
+        IsGameplayMapOpen = !IsGameplayMapOpen;
+        Visible = IsGameplayMapOpen;
+
+        if (IsGameplayMapOpen)
+        {
+            _backdrop.Color = new Color(0.02f, 0.03f, 0.05f, 0.78f);
+            _progressTrack.Visible = false;
+            _lastMapRenderX = double.NaN;
+            _lastMapCarvedCells = -1;
+            _lastMapLoadedCells = -1;
+            UpdateGameplayMap(terrain, playerXMeters, playerZMeters);
+        }
+
+        return IsGameplayMapOpen;
+    }
+
+    public void CloseGameplayMap()
+    {
+        if (!IsGameplayMapOpen)
+            return;
+        IsGameplayMapOpen = false;
+        _lastMapRenderX = double.NaN;
+        _lastMapCarvedCells = -1;
+        _lastMapLoadedCells = -1;
+        if (!IsIntroActive)
+            Visible = false;
+    }
+
+    public void UpdateGameplayMap(TerrainField terrain, Meter playerXMeters, Meter playerZMeters)
+    {
+        if (!IsGameplayMapOpen || IsIntroActive || terrain == null)
+            return;
+
+        _terrain = terrain;
+        double px = playerXMeters.Meters().ToDisplayDouble();
+        double pz = playerZMeters.Meters().ToDisplayDouble();
+        _anchorWorldXMeters = px;
+        _anchorWorldZMeters = pz;
+
+        MacroWatershedGrid macro = terrain.MacroWatershed;
+        MacroWatershedStats stats = macro.GetStats();
+        double carvedSqMi = stats.HydrologyCarvedCells * 0.38610216;
+        double loadedSqMi = stats.LoadedMacroCells * 0.38610216;
+        double peakCfs = stats.LastTargetMaxDischarge.CubicMetersPerSec().ToDisplayDouble() * 35.3146667;
+        double pxFt = px * 3.2808399;
+        double pzFt = pz * 3.2808399;
+
+        _headerLabel.Text = string.Create(CultureInfo.InvariantCulture,
+            $"WATERSHED MAP  |  Discovered: {carvedSqMi:0.0} sq mi ({loadedSqMi:0.0} sq mi loaded)  |  Peak Q: {peakCfs:0.0} cfs");
+        _footerLabel.Text = string.Create(CultureInfo.InvariantCulture,
+            $"Position: ({pxFt:0}, {pzFt:0}) ft  |  10,000-yr Geologic Carve Applied  |  Press [M] or [Esc] to close");
+        _footerLabel.AddThemeColorOverride("font_color", new Color(0.76f, 0.82f, 0.90f));
+
+        double dx = px - _lastMapRenderX;
+        double dz = pz - _lastMapRenderZ;
+        bool movedEnough = double.IsNaN(_lastMapRenderX) || (dx * dx + dz * dz >= 10.0 * 10.0);
+        bool countsChanged = stats.HydrologyCarvedCells != _lastMapCarvedCells
+            || stats.LoadedMacroCells != _lastMapLoadedCells;
+        if (!movedEnough && !countsChanged)
+            return;
+
+        _lastMapRenderX = px;
+        _lastMapRenderZ = pz;
+        _lastMapCarvedCells = stats.HydrologyCarvedCells;
+        _lastMapLoadedCells = stats.LoadedMacroCells;
+
+        RenderMapTexture(macro, px, pz, riverIntensityFrac: 1.0f);
+    }
+
+    private static void ComputeAutoFrameWindow(
+        MacroWatershedGrid macro,
+        double pinWorldXMeters,
+        double pinWorldZMeters,
+        out int minCellX,
+        out int minCellZ,
+        out int gridCellsAxis)
+    {
+        (int pinCellX, int pinCellZ) = MacroWatershedGrid.WorldToMacroCell(
+            Meter.Create(pinWorldXMeters), Meter.Create(pinWorldZMeters));
+
+        int dMinX = pinCellX;
+        int dMaxX = pinCellX;
+        int dMinZ = pinCellZ;
+        int dMaxZ = pinCellZ;
+
+        const int scanRadius = 10;
+        for (int dz = -scanRadius; dz <= scanRadius; dz++)
+        {
+            int cz = pinCellZ + dz;
+            for (int dx = -scanRadius; dx <= scanRadius; dx++)
+            {
+                int cx = pinCellX + dx;
+                if (macro.GetCellState(cx, cz) != MacroCellState.Undiscovered)
+                {
+                    if (cx < dMinX) dMinX = cx;
+                    if (cx > dMaxX) dMaxX = cx;
+                    if (cz < dMinZ) dMinZ = cz;
+                    if (cz > dMaxZ) dMaxZ = cz;
+                }
+            }
+        }
+
+        int spanX = (dMaxX - dMinX + 1) + 2; // +1 cell margin on each side
+        int spanZ = (dMaxZ - dMinZ + 1) + 2;
+        gridCellsAxis = Math.Clamp(Math.Max(spanX, spanZ), MinGridCellsAxis, MaxGridCellsAxis);
+
+        double centerX = 0.5 * (dMinX + dMaxX);
+        double centerZ = 0.5 * (dMinZ + dMaxZ);
+        minCellX = (int)Math.Round(centerX - (gridCellsAxis - 1) * 0.5);
+        minCellZ = (int)Math.Round(centerZ - (gridCellsAxis - 1) * 0.5);
+
+        // Keep the player/spawn pin comfortably inside the framed window even on wide watersheds.
+        minCellX = Math.Clamp(minCellX, pinCellX - (gridCellsAxis - 2), pinCellX - 1);
+        minCellZ = Math.Clamp(minCellZ, pinCellZ - (gridCellsAxis - 2), pinCellZ - 1);
+    }
+
+    private void UpdateScaleBar(int gridCellsAxis)
+    {
+        if (_scaleBg == null)
+            return;
+
+        double windowSpanM = gridCellsAxis * MacroWatershedGrid.MacroCellSizeMeters.Meters().ToDisplayDouble();
+        double barMiles = gridCellsAxis <= 3 ? 0.5 : (gridCellsAxis <= 7 ? 1.0 : 2.0);
+        float barPx = (float)((barMiles * 1609.344 / windowSpanM) * _mapDisplaySizePx);
+        float boxWidthPx = Math.Max(60f, barPx + 16f);
+        float boxX = 10f;
+        float boxY = _mapDisplaySizePx - 34f;
+
+        _scaleBg.Position = new Vector2(boxX, boxY);
+        _scaleBg.Size = new Vector2(boxWidthPx, 24f);
+
+        _scaleLabel.Text = barMiles < 0.99 ? "0.5 mi" : string.Create(CultureInfo.InvariantCulture, $"{barMiles:0} mi");
+        _scaleLabel.Position = new Vector2(boxX, boxY);
+        _scaleLabel.Size = new Vector2(boxWidthPx, 15f);
+
+        float lineX = boxX + (boxWidthPx - barPx) * 0.5f;
+        float lineY = boxY + 18f;
+        _scaleBarLine.Position = new Vector2(lineX, lineY);
+        _scaleBarLine.Size = new Vector2(barPx, 2f);
+        _scaleTickLeft.Position = new Vector2(lineX, lineY - 4f);
+        _scaleTickRight.Position = new Vector2(lineX + barPx - 2f, lineY - 4f);
+    }
+
+    private void RenderMapTexture(
+        MacroWatershedGrid macro,
+        double pinWorldXMeters,
+        double pinWorldZMeters,
+        float riverIntensityFrac)
+    {
+        ComputeAutoFrameWindow(macro, pinWorldXMeters, pinWorldZMeters, out int minCellX, out int minCellZ, out int gridCellsAxis);
+        UpdateScaleBar(gridCellsAxis);
+
+        macro.FillMapSnapshot(
+            minCellX,
+            minCellZ,
+            gridCellsAxis,
+            gridCellsAxis,
+            _cellStates,
+            _elevMeters,
+            _carvedDeltaMeters,
+            _dischargeM3PerSec,
+            _lakeDepthMeters);
+
+        int subCellsAxis = gridCellsAxis * SubCellsPerMacro;
+        float subCellSizeM = (float)MacroWatershedGrid.SubCellSizeMeters.Meters().ToDisplayDouble();
+
+        // Precompute smooth NW directional hillshade on the sub-cell grid.
+        for (int sz = 0; sz < subCellsAxis; sz++)
+        {
+            int czOff = sz / SubCellsPerMacro;
+            int rowBase = sz * subCellsAxis;
+            int szM = Math.Max(0, sz - 1);
+            int szP = Math.Min(subCellsAxis - 1, sz + 1);
+            for (int sx = 0; sx < subCellsAxis; sx++)
+            {
+                int cxOff = sx / SubCellsPerMacro;
+                byte state = _cellStates[czOff * gridCellsAxis + cxOff];
+                if (state == (byte)MacroCellState.Undiscovered)
+                {
+                    _subShade[rowBase + sx] = 1.0f;
+                    continue;
+                }
+
+                float e = _elevMeters[rowBase + sx];
+                int sxM = Math.Max(0, sx - 1);
+                int sxP = Math.Min(subCellsAxis - 1, sx + 1);
+                byte stL = _cellStates[czOff * gridCellsAxis + (sxM / SubCellsPerMacro)];
+                byte stR = _cellStates[czOff * gridCellsAxis + (sxP / SubCellsPerMacro)];
+                byte stU = _cellStates[(szM / SubCellsPerMacro) * gridCellsAxis + cxOff];
+                byte stD = _cellStates[(szP / SubCellsPerMacro) * gridCellsAxis + cxOff];
+                float eL = stL != 0 ? _elevMeters[rowBase + sxM] : e;
+                float eR = stR != 0 ? _elevMeters[rowBase + sxP] : e;
+                float eU = stU != 0 ? _elevMeters[szM * subCellsAxis + sx] : e;
+                float eD = stD != 0 ? _elevMeters[szP * subCellsAxis + sx] : e;
+                float gx = (eR - eL) / (2f * subCellSizeM);
+                float gz = (eD - eU) / (2f * subCellSizeM);
+                _subShade[rowBase + sx] = Math.Clamp(1.0f - (gx * 0.65f + gz * 0.65f) * 1.15f, 0.58f, 1.32f);
+            }
+        }
+
+        // Crisp 1 km grid lines at exact macro-cell boundaries.
+        Array.Clear(_gridLineMask, 0, _gridLineMask.Length);
+        for (int k = 1; k < gridCellsAxis; k++)
+        {
+            int linePx = Math.Clamp((int)Math.Round(k * (double)MapImageSize / gridCellsAxis), 0, MapImageSize - 1);
+            _gridLineMask[linePx] = true;
+        }
+
+        float invMapSize = 1.0f / MapImageSize;
+        for (int py = 0; py < MapImageSize; py++)
+        {
+            int czOff = Math.Min(gridCellsAxis - 1, (int)((py + 0.5) * invMapSize * gridCellsAxis));
+            float fz = ((py + 0.5f) * invMapSize) * subCellsAxis - 0.5f;
+            int sz0 = Math.Clamp((int)MathF.Floor(fz), 0, subCellsAxis - 1);
+            int sz1 = Math.Min(subCellsAxis - 1, sz0 + 1);
+            float tz = Math.Clamp(fz - sz0, 0f, 1f);
+            int szCenter = Math.Clamp((int)MathF.Round(fz), 0, subCellsAxis - 1);
+            int cz0 = sz0 / SubCellsPerMacro;
+            int cz1 = sz1 / SubCellsPerMacro;
+            bool gridY = _gridLineMask[py];
+            int dstRow = py * MapImageSize * 3;
+
+            for (int px = 0; px < MapImageSize; px++)
+            {
+                int cxOff = Math.Min(gridCellsAxis - 1, (int)((px + 0.5) * invMapSize * gridCellsAxis));
+                byte state = _cellStates[czOff * gridCellsAxis + cxOff];
+                int p = dstRow + px * 3;
+
+                byte r, g, b;
+                if (state == (byte)MacroCellState.Undiscovered)
+                {
+                    r = 18;
+                    g = 22;
+                    b = 28;
+                }
+                else
+                {
+                    float fx = ((px + 0.5f) * invMapSize) * subCellsAxis - 0.5f;
+                    int sx0 = Math.Clamp((int)MathF.Floor(fx), 0, subCellsAxis - 1);
+                    int sx1 = Math.Min(subCellsAxis - 1, sx0 + 1);
+                    float tx = Math.Clamp(fx - sx0, 0f, 1f);
+                    int sxCenter = Math.Clamp((int)MathF.Round(fx), 0, subCellsAxis - 1);
+                    int cx0 = sx0 / SubCellsPerMacro;
+                    int cx1 = sx1 / SubCellsPerMacro;
+
+                    int i00 = sz0 * subCellsAxis + sx0;
+                    int i10 = sz0 * subCellsAxis + sx1;
+                    int i01 = sz1 * subCellsAxis + sx0;
+                    int i11 = sz1 * subCellsAxis + sx1;
+
+                    float w00 = _cellStates[cz0 * gridCellsAxis + cx0] != 0 ? (1f - tx) * (1f - tz) : 0f;
+                    float w10 = _cellStates[cz0 * gridCellsAxis + cx1] != 0 ? tx * (1f - tz) : 0f;
+                    float w01 = _cellStates[cz1 * gridCellsAxis + cx0] != 0 ? (1f - tx) * tz : 0f;
+                    float w11 = _cellStates[cz1 * gridCellsAxis + cx1] != 0 ? tx * tz : 0f;
+                    float wSum = w00 + w10 + w01 + w11;
+
+                    float e, shade, carvedDelta, lakeDepth, q;
+                    if (wSum > 1e-5f)
+                    {
+                        float invW = 1f / wSum;
+                        e = (_elevMeters[i00] * w00 + _elevMeters[i10] * w10 + _elevMeters[i01] * w01 + _elevMeters[i11] * w11) * invW;
+                        shade = (_subShade[i00] * w00 + _subShade[i10] * w10 + _subShade[i01] * w01 + _subShade[i11] * w11) * invW;
+                        carvedDelta = (_carvedDeltaMeters[i00] * w00 + _carvedDeltaMeters[i10] * w10 + _carvedDeltaMeters[i01] * w01 + _carvedDeltaMeters[i11] * w11) * invW;
+                        lakeDepth = (_lakeDepthMeters[i00] * w00 + _lakeDepthMeters[i10] * w10 + _lakeDepthMeters[i01] * w01 + _lakeDepthMeters[i11] * w11) * invW;
+                        q = (_dischargeM3PerSec[i00] * w00 + _dischargeM3PerSec[i10] * w10 + _dischargeM3PerSec[i01] * w01 + _dischargeM3PerSec[i11] * w11) * invW;
+                    }
+                    else
+                    {
+                        int ic = szCenter * subCellsAxis + sxCenter;
+                        e = _elevMeters[ic];
+                        shade = _subShade[ic];
+                        carvedDelta = _carvedDeltaMeters[ic];
+                        lakeDepth = _lakeDepthMeters[ic];
+                        q = _dischargeM3PerSec[ic];
+                    }
+
+                    if (state == (byte)MacroCellState.TopographyOnly)
+                    {
+                        float t = NormalizeElev(e);
+                        float contour = MathF.Abs((e % 35f) - 17.5f) < 2.2f ? 0.88f : 1.0f;
+                        float topoShade = 0.85f + 0.15f * shade;
+                        r = GodotMath.ClampByte((34f + t * 44f) * contour * topoShade / 255f);
+                        g = GodotMath.ClampByte((46f + t * 54f) * contour * topoShade / 255f);
+                        b = GodotMath.ClampByte((64f + t * 68f) * contour * topoShade / 255f);
+                    }
+                    else
+                    {
+                        float t = NormalizeElev(e);
+
+                        // Hypsometric Rockies palette: valley green -> montane -> granite ridge -> alpine snow
+                        float rf, gf, bf;
+                        if (t < 0.24f)
+                        {
+                            float k = t / 0.24f;
+                            rf = Mathf.Lerp(42f, 70f, k);
+                            gf = Mathf.Lerp(80f, 102f, k);
+                            bf = Mathf.Lerp(48f, 58f, k);
+                        }
+                        else if (t < 0.56f)
+                        {
+                            float k = (t - 0.24f) / 0.32f;
+                            rf = Mathf.Lerp(70f, 114f, k);
+                            gf = Mathf.Lerp(102f, 106f, k);
+                            bf = Mathf.Lerp(58f, 92f, k);
+                        }
+                        else if (t < 0.80f)
+                        {
+                            float k = (t - 0.56f) / 0.24f;
+                            rf = Mathf.Lerp(114f, 152f, k);
+                            gf = Mathf.Lerp(106f, 154f, k);
+                            bf = Mathf.Lerp(92f, 160f, k);
+                        }
+                        else
+                        {
+                            float k = (t - 0.80f) / 0.20f;
+                            rf = Mathf.Lerp(152f, 226f, k);
+                            gf = Mathf.Lerp(154f, 234f, k);
+                            bf = Mathf.Lerp(160f, 244f, k);
+                        }
+
+                        rf *= shade;
+                        gf *= shade;
+                        bf *= shade;
+
+                        // Carved valley darkening so Fastscape gorges visibly deepen over 10,000 years
+                        float incision = Math.Max(0f, -carvedDelta);
+                        if (incision > 0.1f)
+                        {
+                            float incFrac = Math.Clamp(incision / 38.0f, 0f, 1f);
+                            rf *= 1.0f - incFrac * 0.42f;
+                            gf *= 1.0f - incFrac * 0.36f;
+                            bf *= 1.0f - incFrac * 0.22f;
+                        }
+
+                        // Teal alpine lakes
+                        if (lakeDepth > 0.05f)
+                        {
+                            float lakeK = Math.Clamp(lakeDepth / 18.0f, 0.25f, 1.0f);
+                            float lakeBlend = Math.Clamp((lakeDepth - 0.05f) / 0.20f, 0.35f, 1.0f);
+                            rf = Mathf.Lerp(rf, Mathf.Lerp(36f, 18f, lakeK), lakeBlend);
+                            gf = Mathf.Lerp(gf, Mathf.Lerp(164f, 120f, lakeK), lakeBlend);
+                            bf = Mathf.Lerp(bf, Mathf.Lerp(184f, 156f, lakeK), lakeBlend);
+                        }
+
+                        // Bold bright blue branching rivers from discharge Q
+                        if (q > 0.025f)
+                        {
+                            float qNorm = Math.Clamp(MathF.Log10(1f + q * 20f) / MathF.Log10(1f + 10f * 20f), 0f, 1f);
+                            float riverW = Math.Clamp(MathF.Pow(qNorm, 0.72f) * riverIntensityFrac, 0f, 1f);
+                            float tr = Mathf.Lerp(52f, 152f, qNorm);
+                            float tg = Mathf.Lerp(162f, 228f, qNorm);
+                            float tb = 255f;
+                            rf = Mathf.Lerp(rf, tr, riverW * 0.94f);
+                            gf = Mathf.Lerp(gf, tg, riverW * 0.94f);
+                            bf = Mathf.Lerp(bf, tb, riverW * 0.97f);
+                        }
+
+                        r = GodotMath.ClampByte(rf / 255f);
+                        g = GodotMath.ClampByte(gf / 255f);
+                        b = GodotMath.ClampByte(bf / 255f);
+                    }
+                }
+
+                bool grid = gridY || _gridLineMask[px];
+                if (grid)
+                {
+                    _rgb[p + 0] = GodotMath.ClampByte((r * 0.74f + 30f) / 255f);
+                    _rgb[p + 1] = GodotMath.ClampByte((g * 0.74f + 38f) / 255f);
+                    _rgb[p + 2] = GodotMath.ClampByte((b * 0.74f + 48f) / 255f);
+                }
+                else
+                {
+                    _rgb[p + 0] = r;
+                    _rgb[p + 1] = g;
+                    _rgb[p + 2] = b;
+                }
+            }
+        }
+
+        // Draw crisp amber/red crosshair pin at player/spawn position
+        double originWorldX = minCellX * MacroWatershedGrid.MacroCellSizeMeters.Meters().ToDisplayDouble();
+        double originWorldZ = minCellZ * MacroWatershedGrid.MacroCellSizeMeters.Meters().ToDisplayDouble();
+        double windowSpanM = gridCellsAxis * MacroWatershedGrid.MacroCellSizeMeters.Meters().ToDisplayDouble();
+        int pinPx = Math.Clamp((int)Math.Round(((pinWorldXMeters - originWorldX) / windowSpanM) * MapImageSize), 7, MapImageSize - 8);
+        int pinPy = Math.Clamp((int)Math.Round(((pinWorldZMeters - originWorldZ) / windowSpanM) * MapImageSize), 7, MapImageSize - 8);
+
+        DrawCrosshairPin(pinPx, pinPy);
+
+        _mapImage.SetData(MapImageSize, MapImageSize, false, Image.Format.Rgb8, _rgb);
+        _mapTexture.Update(_mapImage);
+    }
+
+    private void DrawCrosshairPin(int cx, int cy)
+    {
+        void SetPx(int x, int y, byte r, byte g, byte b)
+        {
+            if ((uint)x >= MapImageSize || (uint)y >= MapImageSize)
+                return;
+            int p = (y * MapImageSize + x) * 3;
+            _rgb[p + 0] = r;
+            _rgb[p + 1] = g;
+            _rgb[p + 2] = b;
+        }
+
+        for (int o = -7; o <= 7; o++)
+        {
+            SetPx(cx + o, cy - 1, 14, 14, 18);
+            SetPx(cx + o, cy + 1, 14, 14, 18);
+            SetPx(cx - 1, cy + o, 14, 14, 18);
+            SetPx(cx + 1, cy + o, 14, 14, 18);
+        }
+        for (int o = -6; o <= 6; o++)
+        {
+            SetPx(cx + o, cy, 255, 178, 44);
+            SetPx(cx, cy + o, 255, 178, 44);
+        }
+        SetPx(cx, cy, 255, 72, 48);
+        SetPx(cx + 1, cy, 255, 72, 48);
+        SetPx(cx, cy + 1, 255, 72, 48);
+        SetPx(cx + 1, cy + 1, 255, 72, 48);
+    }
+
+    private static float NormalizeElev(float elevM)
+    {
+        if (elevM > 1000f)
+            return Math.Clamp((elevM - 2550f) / 1450f, 0f, 1f);
+        return Math.Clamp(elevM / 260f, 0f, 1f);
+    }
+}

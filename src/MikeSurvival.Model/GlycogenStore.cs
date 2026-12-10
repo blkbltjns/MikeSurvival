@@ -115,7 +115,7 @@ internal sealed class GlycogenStore
             || IntegrateMuscleBurnPct(CurPct, BaseMuscleRatePctPerMin, ElapsedMin) < Fraction.Of(20.0);
         int Substeps = (CrossesOrInTaper && ExoLeftAfterPlasmaG > MassG.Zero
             && ElapsedMin > WorldMinutes.Minutes(Fraction.One))
-            ? CeilingSubsteps(ElapsedMin.Minutes(), 180)
+            ? ModelMath.CeilingSubsteps(ElapsedMin.Minutes(), 180)
             : 1;
         WorldMinutes SubMin = WorldMinutes.Minutes(ElapsedMin.Minutes() / Fraction.Of(Substeps));
         MassG SubExoLeftG = ExoLeftRateGPerMin * SubMin;
@@ -198,20 +198,6 @@ internal sealed class GlycogenStore
         // Exponential decay toward 5% structural floor: d(P - 5)/dt = -(rate/15)*(P - 5).
         return Fraction.Of(5.0)
             + (pct - Fraction.Of(5.0)) * (-(ratePctPerMin / Fraction.Of(15.0)) * remMin).Exp();
-    }
-
-    private static int CeilingSubsteps(Fraction ratio, int maxSubsteps)
-    {
-        if (ratio <= Fraction.One) return 1;
-        if (ratio >= Fraction.Of(maxSubsteps)) return maxSubsteps;
-        int lo = 1, hi = maxSubsteps;
-        while (lo < hi)
-        {
-            int mid = (lo + hi) >> 1;
-            if (Fraction.Of(mid) < ratio) lo = mid + 1;
-            else hi = mid;
-        }
-        return lo;
     }
 
     /// <summary>The store's burn rate in percent per world hour.</summary>

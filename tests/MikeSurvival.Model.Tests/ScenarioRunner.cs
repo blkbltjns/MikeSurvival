@@ -1,5 +1,3 @@
-using MikeSurvival.Model;
-
 namespace MikeSurvival.Model.Tests;
 
 public sealed record StepSample(double ElapsedSec, double HourOfDay, Snapshot Snap,

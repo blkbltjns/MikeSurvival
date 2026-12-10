@@ -10,106 +10,85 @@ double.
 ## The 3D terrain field and chunk store
 
 `TerrainField` is an unbounded deterministic procedural geology field keyed to a
-world seed: domain-warped ridged multifractal mountain chains with up to
-~340 m of vertical relief, carved V/U-shaped drainage valleys, winding
-valley-contour trails, and elevation/slope/aspect-driven surfaces covering all
-eight modeled ground types (`grass`, `dirt`, `rock`, `snow`, `gravel`, `road`,
-`sand`, `mud`), with shaded north-facing slopes holding snow lower (`~177 m`)
-than sunny south faces (`~233 m`), bedrock `rock` above `175 m` or `34%` slope,
-and `gravel` scree chutes pouring down above `125 m` or `23–34%` mid-slopes. It
-answers `ElevationAt(x, z)`, `RawElevationAt(x, z)`, `SurfaceAt(x, z)`,
+world seed: domain-warped open-valley mountain ranges built from connected
+meandering trunk canyons, two-level Voronoi/Worley major and tributary valleys,
+granite peaks up to ~340 m of vertical relief, high-alpine glacial cirques,
+stratified cliff ledges, winding valley-contour trails, and
+elevation/slope/aspect-driven surfaces covering all eight modeled ground types
+(`grass`, `dirt`, `rock`, `snow`, `gravel`, `road`, `sand`, `mud`), with shaded
+north-facing slopes holding snow lower (`~177 m`) than sunny south faces
+(`~233 m`), bedrock `rock` above `175 m` or `34%` slope, and `gravel` scree
+chutes pouring down above `125 m` or `23–34%` mid-slopes. It answers
+`ElevationAt(x, z)`, `RawElevationAt(x, z)`, `SurfaceAt(x, z)`,
 `IsTrailAt(x, z)` (which identifies the backcountry trail corridor from raw
 geology even where wet stream crossings override `SurfaceAt` to `gravel`),
 `WaterAt(x, z)`, `GradientAt(x, z)`, `AspectAt(x, z)`, and directional slope
 `GradeAlong(x, z, dirX, dirZ)` at any coordinate with zero pregeneration.
 
-`HydrologyField` provides geology-first drainage over `TerrainField` using lazy
-`3,072 m × 3,072 m` macro-tiles solved on demand on a `24 m` global lattice with
-a `768 m` (`32`-cell) overlap apron on every side and a `±12 m` C¹ cross-tile
-seam blend band for bed carve, water state, and stream ribbon endpoints
-(`hydrology-design.md`):
+`HydrologyField`, `MacroWatershedGrid`, and `LocalFluvialErosionField` provide
+coupled geology-first drainage, dynamic basin hydrology, and fluvial carving
+over `TerrainField` via the **Unified Multi-Rate Watershed History Engine
+(`AdvanceUpstreamWatershedTo`)** (`watershed-streaming-design.md`,
+`hydrology-design.md`, `watershed-carving-design.md`):
 
-- **Bounded closed-basin lakes and alpine tarns:** Strict topographic minima
-  solve closed depressions locally within a `264 m` (`11`-cell) basin radius and
-  `312 m` (`13`-cell) ascending spill search — strictly inside half the `768 m`
-  apron so lakes, tarns, rims, and spill outlets match identically across
-  macro-tile boundaries (`x = ±1,536 m`, `z = ±1,536 m`). Closed basins (`>= 2`
-  cells with `0.58–12.0 m` depth, or `>= 1.20 m` single-cell kettle tarns) fill
-  to their lowest verified spill rim; oversized enclosed mega-valleys form
-  bounded terminal valley lakes (`<= 4.2 m` depth) or breach downhill. Every
-  basin rim is iteratively verified at `4–6 m` spacing along all outer
-  dry-to-dry quad edges with a `0.18 m` safety margin (using cached parallel
-  edge probes). Point sampling restricts standing lake surfaces strictly to
-  `2×2` quads whose dry corners sit at or above the lake surface and only where
-  uncarved geological terrain sits below lake level (`lakeSurfaceY > rawElev`),
-  and dry bank-halo stream carving is floored against lake level so carved rim
-  lips never hang over lower dry ground.
-- **Cycle-free breaching, flow accumulation, and spline reaches:** Steepest-
-  descent D8 routing combines with deterministic cycle-free least-cost pit
-  breaching and Kahn topological accumulation driven by spring-snowmelt runoff
-  (`521 L/s per km²` baseline yield, scaling up to `2.45×` / `~1,276 L/s per km²`
-  in high alpine snow basins above `85–215 m`). Active links subdivide into
-  terrain-hugging cubic Hermite sub-segments capped at `<= 8.0 m` length with
-  recursive concave-chord refinement (`<= 0.22 m` sag) and topological downhill
-  water-surface propagation so no non-lake ribbon floats above terrain. Links
-  crossing a lake shoreline trim sub-segments whose both endpoints sit inside
-  the standing basin while preserving a single `~2–4 m` shoreline transition.
-  Cumulative `ChainDistMeters` runs along dominant stems from headwater rills
-  (`>= 0.022 m³/s`) through mountain creeks (`>= 0.10 m³/s`) into valley rivers
-  (`>= 0.65 m³/s`). `HydrologyField` indexes all sub-segments into `64 m`
-  spatial buckets and exports `StreamReachSegment` records via
-  `CollectStreamSegmentsInBounds` — enforcing single-tile midpoint ownership,
-  canonical undirected deduplication, opposite-flow seam conflict filtering,
-  and continuous `±12 m` seam endpoint blending — alongside exact
-  point-to-segment `NearestStreamSample` queries via `FindNearestStream`.
-- **Open-channel hydraulics and bed carving:** Every stream reach solves
-  coupled typed-unit open-channel hydraulics from `DischargeM3PerSec` ($Q$) and
-  `ChannelSlope` ($S$) continuously down to `Q = 0.005 m³/s` and `S = 0.0005`:
-  gravel-bed regime width ($W \propto Q^{0.5}$, down to `0.35 m` for headwater
-  rills and narrowing modestly on steep chutes), exact parabolic cross-section
-  geometry (centerline depth $H = 1.5 \, D$, area $A = \frac{2}{3} W H = W D$,
-  wetted perimeter $P = W + \frac{8 H^2}{3 W}$, hydraulic radius $R_h = A / P$),
-  Jarrett (1984) Colorado Front Range cobble/boulder `ManningRoughness`
-  $n = 0.32 \, S_{\text{eff}}^{0.38} \, R_h^{-0.16}$ ($S_{\text{eff}} \in [0.002, 0.048]$)
-  combined smoothly with Grant (1997) steep boulder-cascade spill resistance
-  above $S = 0.04$ up to $n_{\max} = 0.18$, Manning's equation
-  $V = \frac{1}{n} R_h^{2/3} S^{1/2}$ coupled with mass continuity
-  $Q = W \cdot D \cdot V$, and `FroudeNumber` $Fr = V / \sqrt{g D}$ governing
-  subcritical pools ($Fr < 0.45$), turbulent riffles ($0.45 \le Fr < 0.85$),
-  and supercritical whitewater rapids ($Fr \ge 0.85$). Stream sub-segments stay
-  monotonically downhill, anchor tightly to terrain, and carve C¹ soft-capped
-  parabolic beds (`< 2.30 m`) directly into `TerrainField.ElevationAt`
-  (synchronized with its `0.5 m` elevation floor), exposing `WaterSurfaceMeters`,
-  `WaterDepthMeters`, `ChannelWidthMeters`, `BedCarveMeters`,
-  `CurrentSpeedMps`, `DischargeM3PerSec`, `SlopeFrac`, `FroudeNumber`,
-  `FlowDirX`, `FlowDirZ`, and vertically-gated shoreline `WetnessFrac`.
+- **Single-seed unified watershed history:** Tier 1 (`MacroWatershedGrid`,
+  centered `[-512, +512)` `1,024 m` macro-cell containers of `16 × 16` `64 m`
+  unified sub-cells, nesting `3 × 3` inside `3,072 m` `Meso`/`Hydrology` tiles)
+  owns all mutable temporal hydrology and ecohydrology state **per `64 m`
+  sub-cell** (`LastUpdatedWorldTime` partitioning ridge-straddling macro-cells
+  into strictly disjoint watersheds, snowpack SWE, first-class
+  persisted/queryable `SoilSaturationFrac` + subsurface water table,
+  closed-basin stage–storage–spill curves $V(h)$, river/lake ice, Todini (2007)
+  storage-consistent 1D Muskingum–Cunge channel discharge
+  $Q_{\text{macro}}(\text{reach}, t)$, sparse active-exit outflow hydrograph
+  ring buffers `Q_out(t)`, and cell-owned history-grown vegetation/geology/player
+  features via `GetCellFeatures(subX, subZ)` + `CellFeatureRevision`),
+  advancing the traced upstream `64 m` sub-cell batch in lockstep per fixed
+  canonical world-clock tick from the Oct-1 USGS Water Year boundary with strict
+  discovery-order and thread-order invariance from the single shared `worldSeed`.
+- **Three-tier geomorphology and unified C¹ flow routing:** Tier 1 (`64 m`
+  Fastscape), Tier 2 (`MesoDrainageTile`, `16 m` macro-aligned `3,072 m` core
+  centered on `[-1536, +1536)` + `768 m` apron, `12`-step valley-guide Fastscape),
+  and Tier 3 (`LocalFluvialErosionField`, `2 m` 2-stage lazy DAG aligned 1:1 to
+  `64 m` unified cells: Stage 1 30-step two-layer SPACE regolith+bedrock erosion
+  + Roering diffusion; Stage 2 deterministic D8 thalweg routing and
+  thalweg-aligned triangulation) project live $Q_{\text{macro}}(t)$ and basin
+  stages $h(t)$ onto seamless `2 m` reaches (`CollectStreamSegmentsInBounds`,
+  `FindNearestStream`) with exact `ElevationAt == WaterAt.bed` and zero
+  floating diagonal chords.
+- **Closed-form open-channel mountain hydraulics:** Every active reach solves
+  uncapped coupled hydraulics directly from routed `DischargeM3PerSec` ($Q$)
+  and `ChannelSlope` ($S$): Leopold & Maddock (1953) / Hey & Thorne (1986) Type
+  III gravel-bed width $W = 2.73 \, Q^{0.50}$, Rickenmann & Recking (2011)
+  velocity with Colorado cobble-boulder $D_{84} = 0.14\text{ m}$ (Jarrett 1984),
+  exact mass continuity $D = Q / (W V)$, Chow (1959) parabolic cross-section
+  geometry ($H = 1.5 \, D$, $P = W + \frac{8 H^2}{3 W}$, $R_h = A / P$),
+  equivalent `ManningRoughness`, and `FroudeNumber` $Fr = V / \sqrt{g D}$.
 
-`WorldChunkStore` tracks persistent 64 m × 64 m `ChunkState` buckets keyed by
-`ChunkCoord`, holding committed parametric `WorldFeature` records
-(`ConiferTree`, `DeciduousTree`, `DeadfallLog`, `Boulder`, `RockOverhang`,
-`BrushPatch`, `WaterSeep`, `TrailCairn`, `AnimalSign`) with survival properties
-(dry/damp fuel kg, wind/rain shelter fractions, water yield, ecological summary,
-and close-up inspection detail), a deterministic procedural fallback authorer,
-chunk telemetry summarization, and `ToDictionary`/`FromDictionary` persistence.
+Each **`64 m × 64 m` unified simulation cell** (`(subX, subZ)`, matching
+`LocalFluvialErosionField` tiles and Godot `TerrainStreamer3D` render batches
+1:1 with zero separate chunk-spawning layer) directly owns its history-grown
+vegetation, geological rocks/overhangs, and player structures
+(`ecohydrology-design.md`, `geology-design.md`), exposed via
+`GetCellFeatures(subX, subZ)` and `CellFeatureRevision` as `WorldFeature`
+records (`ConiferTree`, `DeciduousTree`, `DeadfallLog`, `Boulder`,
+`RockOverhang`, `BrushPatch`, `WaterSeep`, `TrailCairn`, `AnimalSign`) with
+survival properties (dry/damp fuel kg, wind/rain shelter fractions, water
+yield, ecological state) and dictionary persistence. Every forest stand, tree,
+sapling, standing snag, fallen log, shrub, and grass patch emerges 100% from
+pure deterministic C# physics and ecology driven by the single shared
+`worldSeed` and unified cell clock (spun up seam-free across a `96 m × 96 m`
+window — `64 m` core + `16 m` overlap apron — committing only stems inside
+`[subX * 64, (subX + 1) * 64)`) — zero LLM calls anywhere in world, watershed,
+or vegetation generation, placement, or evolution. Player disturbances (felling
+trees, digging trenches, building log dams) mutate the owning `64 m` cell state
+directly so sunlight, snowpack, soil moisture (`SoilSaturationFrac`), and
+succession respond physically over time.
 
-`ForestStand` and `ForestClearing` describe continuous woodland patches and
-natural canopy gaps inside a chunk. `WorldChunkStore.ExpandForestStands` expands
-circular stands (center offset, radius, stems per hectare, conifer fraction,
-mature height band, deadness fraction) using a 2.2 m spatial hash grid seeded
-with existing landmarks and features to enforce 2.1 m minimum trunk-to-trunk
-spacing and 2.4 m landmark clearance, capped at 420 trees per chunk. Trees are
-suppressed inside organic-edged `ForestClearing` gaps and on `rock`, `snow`,
-`road`, `mud`, and `sand`; stunted conifers appear sparsely on subalpine
-`gravel` below 165 m and 27% slope; `grass` and `dirt` woodland slopes hold
-closed forest below 130 m and thin smoothly through 170 m and 24–34% steepness,
-splitting into ~32% sub-canopy saplings (3.6–6.8 m) and ~68% mature canopy trees. Procedural chunks place ecological
-landmarks first, then synthesize 4–6 terrain-driven stands and 1–2 small
-clearings through the same expander.
-
-`TerrainWorld` advances the same `Body` over unbounded `TerrainField` and owns
-its `WorldChunkStore` on a fixed monotonic `StepLength` grid with smooth
-between-step projection, sleep dilation, thermal wake-interrupts, vital event
-logging, and `TerrainWorldState` persistence.
+`TerrainWorld` advances the same `Body` over unbounded `TerrainField` and its
+unified `64 m` watershed/ecohydrology cells on a fixed monotonic `StepLength`
+grid with smooth between-step projection, sleep dilation, thermal
+wake-interrupts, vital event logging, and `TerrainWorldState` persistence.
 
 ## The route
 

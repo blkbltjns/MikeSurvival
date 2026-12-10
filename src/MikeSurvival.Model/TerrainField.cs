@@ -2,6 +2,13 @@ using System;
 
 namespace MikeSurvival.Model;
 
+/// <summary>Macro-scale mountain range layout used by <see cref="TerrainField"/>.</summary>
+public enum TerrainTopographyProfile
+{
+    RepeatingMassifs = 0,
+    ContinentalDivideSpine = 1,
+}
+
 /// <summary>
 /// Unbounded, deterministic procedural wilderness geology field: computes
 /// continuous elevation, slope, aspect, and surface classification for any
@@ -12,27 +19,89 @@ namespace MikeSurvival.Model;
 /// </summary>
 public sealed class TerrainField
 {
-    private static readonly Fraction F0_00055 = Fraction.Of(0.00055);
-    private static readonly Fraction F0_0011 = Fraction.Of(0.0011);
-    private static readonly Fraction F0_0014 = Fraction.Of(0.0014);
+    // Geological macro-relief scales (Colorado Front Range open-valley mountain ranges).
+    private static readonly Fraction WaterTableElevMeters = Fraction.Of(4.0);
+    private static readonly Fraction DomainWarpFreqPerMeter = Fraction.Of(0.00085);
+    private static readonly Fraction DomainWarpAmpMeters = Fraction.Of(260.0);
+    private static readonly Fraction TrunkCanyonPhaseOffsetMeters = Fraction.Of(340.0);
+    private static readonly Fraction TrunkCanyonWaveFreqRadPerMeter = Fraction.Of(Math.PI / 1400.0);
+    private static readonly Fraction TrunkAlongValleyFreqPerMeter = Fraction.Of(0.00115);
+    private static readonly Fraction TrunkFloorMinElevMeters = Fraction.Of(3.2);
+    private static readonly Fraction TrunkFloorWaveAmpMeters = Fraction.Of(4.8);
+    private static readonly Fraction TrunkValleyRiseMeters = Fraction.Of(36.0);
+    private static readonly Fraction MajorValleyCellMeters = Fraction.Of(1900.0);
+    private static readonly Fraction MajorValleyOffsetXMeters = Fraction.Of(420.0);
+    private static readonly Fraction MajorValleyOffsetZMeters = Fraction.Of(310.0);
+    private static readonly Fraction MajorValleyBenchMeters = Fraction.Of(24.0);
+    private static readonly Fraction TributaryValleyCellMeters = Fraction.Of(680.0);
+    private static readonly Fraction TributaryValleyOffsetXMeters = Fraction.Of(210.0);
+    private static readonly Fraction TributaryValleyOffsetZMeters = Fraction.Of(540.0);
+    private static readonly Fraction MassifReliefMeters = Fraction.Of(290.0);
+    private static readonly Fraction CirqueMinElevMeters = Fraction.Of(55.0);
+    private static readonly Fraction CirqueFullElevMeters = Fraction.Of(115.0);
+    private static readonly Fraction CirqueFadeStartElevMeters = Fraction.Of(165.0);
+    private static readonly Fraction CirqueMaxElevMeters = Fraction.Of(235.0);
+    private static readonly Fraction CirqueDepthMeters = Fraction.Of(15.0);
+
+    // Alpine strata, low granite outcrops, high-alpine spires/couloirs, and surface thresholds.
+    private static readonly Fraction AlpineCragMinElevMeters = Fraction.Of(68.0);
+    private static readonly Fraction AlpineCragFullElevMeters = Fraction.Of(132.0);
+    private static readonly Fraction LowOutcropMinElevMeters = Fraction.Of(8.5);
+    private static readonly Fraction LowOutcropFullElevMeters = Fraction.Of(16.0);
+    private static readonly Fraction LowOutcropMaxElevMeters = Fraction.Of(108.0);
+    private static readonly Fraction HighAlpineCragMinElevMeters = Fraction.Of(110.0);
+    private static readonly Fraction HighAlpineCragFullElevMeters = Fraction.Of(195.0);
+    private static readonly Fraction StrataWarpAmpMeters = Fraction.Of(18.0);
+    private static readonly Fraction MajorStrataSpacingMeters = Fraction.Of(16.0);
+    private static readonly Fraction MajorStrataAmpMeters = Fraction.Of(2.4);
+    private static readonly Fraction MinorStrataSpacingMeters = Fraction.Of(6.0);
+    private static readonly Fraction MinorStrataAmpMeters = Fraction.Of(1.1);
+    private static readonly Fraction LowLedgeSpacingMeters = Fraction.Of(5.8);
+    private static readonly Fraction LowLedgeAmpMeters = Fraction.Of(1.45);
+    private static readonly Fraction SpirePrimaryAmpMeters = Fraction.Of(24.0);
+    private static readonly Fraction SpireSecondaryAmpMeters = Fraction.Of(6.5);
+    private static readonly Fraction CouloirDepthMeters = Fraction.Of(8.0);
+    private static readonly Fraction HighCragOffsetMeters = Fraction.Of(4.0);
+    private static readonly Fraction TrailMinAboveWaterMeters = Fraction.Of(2.4);
+    private static readonly Fraction TrailMaxElevMeters = Fraction.Of(115.0);
+    private static readonly Fraction TrailMaxSlopePct = Fraction.Of(16.5);
+    private static readonly Fraction TrailMaxLocalSlopePct = Fraction.Of(18.0);
+    private static readonly Meter FFluvialClearanceMaxCarveMeters = Meter.Create(0.05);
+    private static readonly Fraction FFluvialClearanceMaxWetnessFrac = Fraction.Of(0.25);
+    private static readonly Fraction FFluvialClearanceWidthMult = Fraction.Of(1.45);
+    private static readonly Fraction SnowLineBaseElevMeters = Fraction.Of(205.0);
+    private static readonly Fraction SnowLineNorthDropMeters = Fraction.Of(28.0);
+    private static readonly Fraction SnowLineNoiseAmpMeters = Fraction.Of(14.0);
+    private static readonly Fraction SnowMaxSlopePct = Fraction.Of(24.0);
+    private static readonly Fraction SnowMaxLocalSlopePct = Fraction.Of(28.0);
+    private static readonly Fraction BedrockMinElevMeters = Fraction.Of(175.0);
+    private static readonly Fraction TalusMinElevMeters = Fraction.Of(125.0);
+    private static readonly Fraction MudMaxAboveWaterMeters = Fraction.Of(1.2);
+    private static readonly Fraction SandMaxAboveWaterMeters = Fraction.Of(1.5);
+    private static readonly Fraction MinElevationMeters = Fraction.Of(0.5);
+    private static readonly Fraction GradientCoarseStepMeters = Fraction.Of(4.0);
+    private static readonly Fraction GradientFineStepMeters = Fraction.Of(1.5);
+    private static readonly Fraction GradeSampleStepMeters = Fraction.One;
+    private static readonly Fraction MaxReportedGradePct = Fraction.Of(65.0);
+
+    private static readonly Fraction F0_00018 = Fraction.Of(0.00018);
     private static readonly Fraction F0_0024 = Fraction.Of(0.0024);
-    private static readonly Fraction F0_0031 = Fraction.Of(0.0031);
+    private static readonly Fraction F0_0026 = Fraction.Of(0.0026);
     private static readonly Fraction F0_0035 = Fraction.Of(0.0035);
-    private static readonly Fraction F0_0068 = Fraction.Of(0.0068);
+    private static readonly Fraction F0_0042 = Fraction.Of(0.0042);
+    private static readonly Fraction F0_0062 = Fraction.Of(0.0062);
     private static readonly Fraction F0_0075 = Fraction.Of(0.0075);
     private static readonly Fraction F0_008 = Fraction.Of(0.008);
     private static readonly Fraction F0_0085 = Fraction.Of(0.0085);
     private static readonly Fraction F0_010 = Fraction.Of(0.010);
     private static readonly Fraction F0_012 = Fraction.Of(0.012);
-    private static readonly Fraction F0_014 = Fraction.Of(0.014);
+    private static readonly Fraction F0_015 = Fraction.Of(0.015);
     private static readonly Fraction F0_016 = Fraction.Of(0.016);
     private static readonly Fraction F0_018 = Fraction.Of(0.018);
     private static readonly Fraction F0_0185 = Fraction.Of(0.0185);
     private static readonly Fraction F0_02 = Fraction.Of(0.02);
     private static readonly Fraction F0_022 = Fraction.Of(0.022);
     private static readonly Fraction F0_028 = Fraction.Of(0.028);
-    private static readonly Fraction F0_03 = Fraction.Of(0.03);
-    private static readonly Fraction F0_038 = Fraction.Of(0.038);
     private static readonly Fraction F0_046 = Fraction.Of(0.046);
     private static readonly Fraction F0_05 = Fraction.Of(0.05);
     private static readonly Fraction F0_052 = Fraction.Of(0.052);
@@ -44,118 +113,104 @@ public sealed class TerrainField
     private static readonly Fraction F0_125 = Fraction.Of(0.125);
     private static readonly Fraction F0_13 = Fraction.Of(0.13);
     private static readonly Fraction F0_14 = Fraction.Of(0.14);
-    private static readonly Fraction F0_165 = Fraction.Of(0.165);
+    private static readonly Fraction F0_15 = Fraction.Of(0.15);
     private static readonly Fraction F0_18 = Fraction.Of(0.18);
     private static readonly Fraction F0_20 = Fraction.Of(0.20);
     private static readonly Fraction F0_22 = Fraction.Of(0.22);
+    private static readonly Fraction F0_24 = Fraction.Of(0.24);
+    private static readonly Fraction F0_25 = Fraction.Of(0.25);
     private static readonly Fraction F0_28 = Fraction.Of(0.28);
     private static readonly Fraction F0_31 = Fraction.Of(0.31);
     private static readonly Fraction F0_32 = Fraction.Of(0.32);
     private static readonly Fraction F0_34 = Fraction.Of(0.34);
     private static readonly Fraction F0_35 = Fraction.Of(0.35);
+    private static readonly Fraction F0_38 = Fraction.Of(0.38);
     private static readonly Fraction F0_44 = Fraction.Of(0.44);
     private static readonly Fraction F0_45 = Fraction.Of(0.45);
+    private static readonly Fraction F0_46 = Fraction.Of(0.46);
     private static readonly Fraction F0_5 = Fraction.Of(0.5);
     private static readonly Fraction F0_52 = Fraction.Of(0.52);
     private static readonly Fraction F0_54 = Fraction.Of(0.54);
     private static readonly Fraction F0_55 = Fraction.Of(0.55);
     private static readonly Fraction F0_60 = Fraction.Of(0.60);
+    private static readonly Fraction F0_62 = Fraction.Of(0.62);
     private static readonly Fraction F0_65 = Fraction.Of(0.65);
+    private static readonly Fraction F0_66 = Fraction.Of(0.66);
     private static readonly Fraction F0_68 = Fraction.Of(0.68);
     private static readonly Fraction F0_72 = Fraction.Of(0.72);
+    private static readonly Fraction F0_78 = Fraction.Of(0.78);
     private static readonly Fraction F0_82 = Fraction.Of(0.82);
+    private static readonly Fraction F0_84 = Fraction.Of(0.84);
+    private static readonly Fraction F0_86 = Fraction.Of(0.86);
+    private static readonly Fraction F0_88 = Fraction.Of(0.88);
+    private static readonly Fraction F0_90 = Fraction.Of(0.90);
+    private static readonly Fraction F1_1 = Fraction.Of(1.1);
+    private static readonly Fraction F1_15 = Fraction.Of(1.15);
     private static readonly Fraction F1_2 = Fraction.Of(1.2);
-    private static readonly Fraction F1_24 = Fraction.Of(1.24);
-    private static readonly Fraction F1_4 = Fraction.Of(1.4);
-    private static readonly Fraction F1_45 = Fraction.Of(1.45);
+    private static readonly Fraction F1_25 = Fraction.Of(1.25);
     private static readonly Fraction F1_5 = Fraction.Of(1.5);
-    private static readonly Fraction F1_55 = Fraction.Of(1.55);
-    private static readonly Fraction F1_65 = Fraction.Of(1.65);
     private static readonly Fraction F1_7 = Fraction.Of(1.7);
     private static readonly Fraction F1_8 = Fraction.Of(1.8);
     private static readonly Fraction F1_9 = Fraction.Of(1.9);
     private static readonly Fraction F2 = Fraction.Of(2.0);
     private static readonly Fraction F2_03 = Fraction.Of(2.03);
-    private static readonly Fraction F2_03Sq = Fraction.Of(2.03 * 2.03);
-    private static readonly Fraction F2_2 = Fraction.Of(2.2);
     private static readonly Fraction F2_4 = Fraction.Of(2.4);
-    private static readonly Fraction F2_5 = Fraction.Of(2.5);
-    private static readonly Fraction F2_6 = Fraction.Of(2.6);
     private static readonly Fraction F2_8 = Fraction.Of(2.8);
     private static readonly Fraction F3 = Fraction.Of(3.0);
     private static readonly Fraction F3_1 = Fraction.Of(3.1);
     private static readonly Fraction F3_3 = Fraction.Of(3.3);
     private static readonly Fraction F3_4 = Fraction.Of(3.4);
-    private static readonly Fraction F3_8 = Fraction.Of(3.8);
-    private static readonly Fraction F4 = Fraction.Of(4.0);
     private static readonly Fraction F4_2 = Fraction.Of(4.2);
     private static readonly Fraction F4_3 = Fraction.Of(4.3);
     private static readonly Fraction F4_7 = Fraction.Of(4.7);
-    private static readonly Fraction F5_2 = Fraction.Of(5.2);
     private static readonly Fraction F5_7 = Fraction.Of(5.7);
-    private static readonly Fraction F5_8 = Fraction.Of(5.8);
     private static readonly Fraction F5_9 = Fraction.Of(5.9);
     private static readonly Fraction F6 = Fraction.Of(6.0);
     private static readonly Fraction F6_1 = Fraction.Of(6.1);
     private static readonly Fraction F6_3 = Fraction.Of(6.3);
-    private static readonly Fraction F6_5 = Fraction.Of(6.5);
+    private static readonly Fraction F6_7 = Fraction.Of(6.7);
     private static readonly Fraction F7_1 = Fraction.Of(7.1);
     private static readonly Fraction F8_2 = Fraction.Of(8.2);
-    private static readonly Fraction F8_5 = Fraction.Of(8.5);
-    private static readonly Fraction F8_6 = Fraction.Of(8.6);
     private static readonly Fraction F9 = Fraction.Of(9.0);
     private static readonly Fraction F9_1 = Fraction.Of(9.1);
-    private static readonly Fraction F9_5 = Fraction.Of(9.5);
     private static readonly Fraction F9_8 = Fraction.Of(9.8);
     private static readonly Fraction F10 = Fraction.Of(10.0);
-    private static readonly Fraction F11 = Fraction.Of(11.0);
+    private static readonly Fraction F11_2 = Fraction.Of(11.2);
     private static readonly Fraction F11_4 = Fraction.Of(11.4);
     private static readonly Fraction F11_7 = Fraction.Of(11.7);
     private static readonly Fraction F14 = Fraction.Of(14.0);
     private static readonly Fraction F15 = Fraction.Of(15.0);
     private static readonly Fraction F16 = Fraction.Of(16.0);
-    private static readonly Fraction F16_5 = Fraction.Of(16.5);
-    private static readonly Fraction F18 = Fraction.Of(18.0);
     private static readonly Fraction F19_3 = Fraction.Of(19.3);
-    private static readonly Fraction F20 = Fraction.Of(20.0);
     private static readonly Fraction F22_5 = Fraction.Of(22.5);
     private static readonly Fraction F23 = Fraction.Of(23.0);
-    private static readonly Fraction F24 = Fraction.Of(24.0);
     private static readonly Fraction F25 = Fraction.Of(25.0);
-    private static readonly Fraction F28 = Fraction.Of(28.0);
     private static readonly Fraction F29 = Fraction.Of(29.0);
     private static readonly Fraction F32 = Fraction.Of(32.0);
     private static readonly Fraction F34 = Fraction.Of(34.0);
-    private static readonly Fraction F35 = Fraction.Of(35.0);
     private static readonly Fraction F36 = Fraction.Of(36.0);
     private static readonly Fraction F46 = Fraction.Of(46.0);
     private static readonly Fraction F50 = Fraction.Of(50.0);
-    private static readonly Fraction F55 = Fraction.Of(55.0);
-    private static readonly Fraction F65 = Fraction.Of(65.0);
     private static readonly Fraction F67_5 = Fraction.Of(67.5);
-    private static readonly Fraction F68 = Fraction.Of(68.0);
     private static readonly Fraction F70 = Fraction.Of(70.0);
     private static readonly Fraction F75 = Fraction.Of(75.0);
     private static readonly Fraction F90 = Fraction.Of(90.0);
     private static readonly Fraction F95 = Fraction.Of(95.0);
     private static readonly Fraction F100 = Fraction.Of(100.0);
-    private static readonly Fraction F108 = Fraction.Of(108.0);
-    private static readonly Fraction F110 = Fraction.Of(110.0);
+    private static readonly Fraction F120 = Fraction.Of(120.0);
     private static readonly Fraction F112_5 = Fraction.Of(112.5);
-    private static readonly Fraction F115 = Fraction.Of(115.0);
-    private static readonly Fraction F125 = Fraction.Of(125.0);
-    private static readonly Fraction F132 = Fraction.Of(132.0);
     private static readonly Fraction F157_5 = Fraction.Of(157.5);
-    private static readonly Fraction F175 = Fraction.Of(175.0);
-    private static readonly Fraction F195 = Fraction.Of(195.0);
     private static readonly Fraction F202_5 = Fraction.Of(202.5);
-    private static readonly Fraction F205 = Fraction.Of(205.0);
-    private static readonly Fraction F210 = Fraction.Of(210.0);
     private static readonly Fraction F247_5 = Fraction.Of(247.5);
-    private static readonly Fraction F265 = Fraction.Of(265.0);
     private static readonly Fraction F292_5 = Fraction.Of(292.5);
     private static readonly Fraction F337_5 = Fraction.Of(337.5);
     private static readonly Fraction F360 = Fraction.Of(360.0);
+    private static readonly Fraction F500 = Fraction.Of(500.0);
+    private static readonly Fraction F1100 = Fraction.Of(1100.0);
+    private static readonly Fraction F1800 = Fraction.Of(1800.0);
+    private static readonly Fraction F3600 = Fraction.Of(3600.0);
+    private static readonly Fraction F5500 = Fraction.Of(5500.0);
+    private static readonly Fraction F9000 = Fraction.Of(9000.0);
     private static readonly Fraction FRadToDeg = Fraction.Of(180.0 / Math.PI);
     private static readonly Fraction F1e_6 = Fraction.Of(1e-6);
     private static readonly Fraction FMaxElev = Fraction.Of(1e9);
@@ -164,13 +219,7 @@ public sealed class TerrainField
     private static readonly Fraction FCrestInvDenom = Fraction.Of(1.0 / (1.0 - Math.Sqrt(0.015)));
     private static readonly Fraction FFbm2W0 = Fraction.Of(2.0 / 3.0);
     private static readonly Fraction FFbm2W1 = Fraction.Of(1.0 / 3.0);
-    private static readonly Fraction FFbm3W0 = Fraction.Of(4.0 / 7.0);
-    private static readonly Fraction FFbm3W1 = Fraction.Of(2.0 / 7.0);
-    private static readonly Fraction FFbm3W2 = Fraction.Of(1.0 / 7.0);
     private const double HashScaleDouble = 1.0 / (1UL << 53);
-
-    private static readonly Fraction GradeSampleStepM = Fraction.One;
-    private static readonly Fraction MaxReportedGradeFrac = F65;
 
     /// <summary>Elevation of valley drainage water tables, in metres.</summary>
     public Meter WaterLevelMeters { get; }
@@ -178,33 +227,57 @@ public sealed class TerrainField
     /// <summary>World seed governing all geological noise and surface patterns.</summary>
     public int Seed { get; }
 
+    /// <summary>Macro topography layout (repeating massifs or central Continental Divide spine).</summary>
+    public TerrainTopographyProfile TopographyProfile { get; }
+
+    /// <summary>Front Range structural geology, regolith thickness, and buried lag-boulder catalog.</summary>
+    public RockiesGeologyField Geology { get; }
+
+    /// <summary>Lazy uphill edge-connected 1 km macro watershed solver coupled to geology.</summary>
+    public MacroWatershedGrid MacroWatershed { get; }
+
     /// <summary>Lazy macro-tile hydrology solver coupled directly to this terrain's geology.</summary>
     public HydrologyField Hydrology { get; }
+
+    /// <summary>3-tier two-layer (regolith + bedrock) fluvial erosion-to-equilibrium solver.</summary>
+    public LocalFluvialErosionField LocalFluvialErosion { get; }
+
+    /// <summary>Sparse active-block 2D shallow-water solver coupled to <see cref="Hydrology"/> for local obstacles and bed edits.</summary>
+    public DynamicWaterField DynamicWater { get; }
 
     private readonly Fraction _waterLevelM;
     private readonly int _seedWarpX;
     private readonly int _seedWarpZ;
-    private readonly int _seedCont;
     private readonly int _seedRidge;
     private readonly int _seedValley;
     private readonly int _seedDetail;
     private readonly int _seedMoisture;
     private readonly int _seedTrail;
 
-    public TerrainField(int Seed = 20260412)
+    public TerrainField(
+        int Seed = 20260412,
+        TerrainTopographyProfile topographyProfile = TerrainTopographyProfile.RepeatingMassifs)
     {
         this.Seed = Seed;
-        _waterLevelM = F4;
+        TopographyProfile = topographyProfile;
+        _waterLevelM = WaterTableElevMeters;
         WaterLevelMeters = Meter.Meters(_waterLevelM);
         _seedWarpX = MixSeed(Seed, 11);
         _seedWarpZ = MixSeed(Seed, 29);
-        _seedCont = MixSeed(Seed, 47);
         _seedRidge = MixSeed(Seed, 71);
         _seedValley = MixSeed(Seed, 103);
         _seedDetail = MixSeed(Seed, 139);
         _seedMoisture = MixSeed(Seed, 173);
         _seedTrail = MixSeed(Seed, 211);
+        Geology = new RockiesGeologyField(Seed, SampleStaticElevationMeters);
+        MacroWatershed = new MacroWatershedGrid(
+            RawElevationAt,
+            Geology,
+            bounds: null,
+            sampleEffectiveAslMeters: (xM, zM) => Geology.SampleEffectiveAslMeters(RawElevationAt(xM, zM)));
         Hydrology = new HydrologyField(this);
+        LocalFluvialErosion = new LocalFluvialErosionField(this);
+        DynamicWater = new DynamicWaterField(this, Geology, MacroWatershed);
     }
 
     /// <summary>Ground height above datum at horizontal coordinates (X, Z), including carved stream channels.</summary>
@@ -218,8 +291,68 @@ public sealed class TerrainField
     /// <summary>Hydrologic water sample (tarn, lake, rill, creek, river, depth, velocity, wetness) at (X, Z).</summary>
     public WaterSample WaterAt(Meter XMeters, Meter ZMeters)
     {
-        Fraction raw = SampleRawHeight(XMeters.Meters(), ZMeters.Meters());
-        return Hydrology.SampleAtRaw(XMeters, ZMeters, Meter.Meters(raw));
+        if (DynamicWater.HasActiveBlocks && DynamicWater.TrySampleWater(XMeters, ZMeters, out WaterSample dynSample))
+            return dynSample;
+        return SampleStaticWater(XMeters, ZMeters);
+    }
+
+    /// <summary>Signed macro-valley Fastscape bed delta (metres, &lt;= 0) at (X, Z) for ContinentalDivideSpine, or 0 otherwise.</summary>
+    public Meter SampleMacroCarveOffsetMeters(Meter xMeters, Meter zMeters)
+        => TopographyProfile == TerrainTopographyProfile.ContinentalDivideSpine
+            ? MacroWatershed.SampleCarvedBedDeltaMeters(xMeters, zMeters)
+            : Meter.Zero;
+
+    /// <summary>Static carved elevation before dynamic bed edits (used by <see cref="DynamicWaterField"/>).</summary>
+    internal Meter SampleStaticElevationMeters(Meter XMeters, Meter ZMeters)
+        => Meter.Meters(SampleStaticHeight(XMeters.Meters(), ZMeters.Meters()));
+
+    /// <summary>Ensures macro watershed Fastscape carving is materialized around (X, Z).</summary>
+    public void EnsureMacroWatershedAt(Meter xMeters, Meter zMeters)
+        => MacroWatershed.DiscoverAtWorld(xMeters, zMeters);
+
+    internal WaterSample SampleStaticWater(Meter XMeters, Meter ZMeters)
+    {
+        SampleStaticCell(XMeters, ZMeters, out _, out WaterSample hydroSample);
+        return hydroSample;
+    }
+
+    /// <summary>Single-pass static terrain elevation and hydrology readout without dynamic overrides.</summary>
+    internal void SampleStaticCell(Meter XMeters, Meter ZMeters, out Meter staticBedMeters, out WaterSample hydroSample)
+    {
+        LocalFluvialSample fluvial = LocalFluvialErosion.SampleAtFastHydrology(XMeters, ZMeters);
+        staticBedMeters = fluvial.SurfaceElevMeters;
+        Meter macroDelta = SampleMacroCarveOffsetMeters(XMeters, ZMeters);
+
+        bool hasLake = Hydrology.TrySampleStandingLakeAt(
+            XMeters, ZMeters, staticBedMeters, macroDelta, fluvial.BedCarveMeters,
+            out WaterSample lakeSample, out Fraction lakeShoreWetness);
+
+        if (hasLake && (!fluvial.IsSubmerged || lakeSample.WaterSurfaceMeters >= fluvial.WaterSurfaceMeters - Meter.Create(0.25)))
+        {
+            hydroSample = lakeSample;
+            return;
+        }
+
+        WaterSample streamOrDry = LocalFluvialErosion.ToWaterSample(in fluvial, staticBedMeters);
+        if (!streamOrDry.IsSubmerged && lakeShoreWetness > streamOrDry.WetnessFrac)
+        {
+            hydroSample = new WaterSample(
+                WaterKind.None,
+                streamOrDry.WaterSurfaceMeters,
+                Meter.Zero,
+                Meter.Zero,
+                streamOrDry.BedCarveMeters,
+                SpeedMps.Zero,
+                DischargeM3PerSec.Zero,
+                Fraction.Zero,
+                Fraction.Zero,
+                lakeShoreWetness,
+                ChannelSlope.Zero,
+                FroudeNumber.Zero);
+            return;
+        }
+
+        hydroSample = streamOrDry;
     }
 
     /// <summary>True when (X, Z) lies on the backcountry trail corridor, even where wet banks override SurfaceAt to gravel.</summary>
@@ -230,12 +363,51 @@ public sealed class TerrainField
         Fraction trailWave = (Fbm2(x * F0_0035 + F2_4, z * F0_0035 - F6_1, _seedTrail) - F0_5).Abs();
         if (trailWave >= F0_0024)
             return false;
-        Fraction rawH = SampleRawHeight(x, z);
-        if (rawH <= _waterLevelM + F2_4 || rawH >= F115)
+        Fraction h = SampleHeight(x, z);
+        if (h <= _waterLevelM + TrailMinAboveWaterMeters || h >= TrailMaxElevMeters)
             return false;
-        (Fraction dhdx, Fraction dhdz) = SampleRawGradient(x, z, F4);
+        (Fraction dhdx, Fraction dhdz) = SampleGradient(x, z, GradientCoarseStepMeters);
         Fraction slopePct = (dhdx * dhdx + dhdz * dhdz).Sqrt() * F100;
-        return slopePct < F16_5;
+        if (slopePct >= TrailMaxSlopePct)
+            return false;
+        (Fraction localDhDx, Fraction localDhDz) = SampleGradient(x, z, GradeSampleStepMeters);
+        Fraction local1mSlopePct = (localDhDx * localDhDx + localDhDz * localDhDz).Sqrt() * F100;
+        if (local1mSlopePct >= TrailMaxLocalSlopePct)
+            return false;
+        (Fraction fineDhDx, Fraction fineDhDz) = SampleGradient(x, z, GradientFineStepMeters);
+        Fraction fineSlopePct = (fineDhDx * fineDhDx + fineDhDz * fineDhDz).Sqrt() * F100;
+        return fineSlopePct < TrailMaxLocalSlopePct;
+    }
+
+    /// <summary>
+    /// Returns true when a circular footprint at (X, Z) clears active flowing channels,
+    /// carved stream beds, and wet riparian margins.
+    /// </summary>
+    public bool IsClearOfFluvialChannel(Meter xMeters, Meter zMeters, Meter footprintRadiusMeters)
+    {
+        Fraction r = footprintRadiusMeters.Meters().LimitTo(Fraction.Zero, FMaxElev);
+        WaterSample ws = WaterAt(xMeters, zMeters);
+        return IsClearOfFluvialChannelWithSample(xMeters, zMeters, in ws, r);
+    }
+
+    private bool IsClearOfFluvialChannelWithSample(Meter xMeters, Meter zMeters, in WaterSample ws, Fraction footprintRadiusFrac)
+    {
+        if (ws.IsSubmerged
+            || ws.BedCarveMeters > FFluvialClearanceMaxCarveMeters
+            || ws.WetnessFrac > FFluvialClearanceMaxWetnessFrac)
+        {
+            return false;
+        }
+
+        Meter searchRadius = Meter.Meters(F16 + footprintRadiusFrac);
+        NearestStreamSample nearest = Hydrology.FindNearestStream(xMeters, zMeters, searchRadius);
+        if (!nearest.Found)
+            return true;
+
+        Fraction halfW = (nearest.ChannelWidthMeters.Meters() * F0_5)
+            .Max(HydrologyField.MinResolvableBedHalfWidthFraction);
+        Fraction minClearance = halfW * FFluvialClearanceWidthMult + footprintRadiusFrac;
+        return nearest.DistanceMeters.Meters() >= minClearance;
     }
 
     /// <summary>Ground surface name at (X, Z), keyed to the body's terrain table:
@@ -244,9 +416,8 @@ public sealed class TerrainField
     {
         Fraction x = XMeters.Meters();
         Fraction z = ZMeters.Meters();
-        Fraction rawH = SampleRawHeight(x, z);
-        WaterSample water = Hydrology.SampleAtRaw(XMeters, ZMeters, Meter.Meters(rawH));
-        return ClassifyAtSampled(x, z, rawH, water);
+        SampleEffectiveSiteState(XMeters, ZMeters, x, z, out Fraction h, out WaterSample water);
+        return ClassifyAtSampled(XMeters, ZMeters, x, z, h, in water, out _);
     }
 
     /// <summary>Single-pass site evaluation returning carved elevation, water sample,
@@ -262,24 +433,50 @@ public sealed class TerrainField
     {
         Fraction x = XMeters.Meters();
         Fraction z = ZMeters.Meters();
-        Fraction rawH = SampleRawHeight(x, z);
-        Water = Hydrology.SampleAtRaw(XMeters, ZMeters, Meter.Meters(rawH));
-        Fraction h = (rawH - Water.BedCarveMeters.Meters()).LimitTo(F0_5, FMaxElev);
+        SampleEffectiveSiteState(XMeters, ZMeters, x, z, out Fraction h, out Water);
         ElevationMeters = Meter.Meters(h);
-        Surface = ClassifyAtSampled(x, z, rawH, Water);
-        (Fraction dhdx, Fraction dhdz) = SampleGradient(x, z, GradeSampleStepM);
-        Fraction slopePct = ((dhdx * dhdx + dhdz * dhdz).Sqrt() * F100)
-            .LimitTo(Fraction.Zero, MaxReportedGradeFrac);
-        SteepnessPct = GradePct.Percent(slopePct);
+        Surface = ClassifyAtSampled(XMeters, ZMeters, x, z, h, in Water, out Fraction oneMeterSlopePct);
+        if (oneMeterSlopePct < Fraction.Zero)
+        {
+            (Fraction dhdx, Fraction dhdz) = SampleGradient(x, z, GradeSampleStepMeters);
+            oneMeterSlopePct = (dhdx * dhdx + dhdz * dhdz).Sqrt() * F100;
+        }
+        SteepnessPct = GradePct.Percent(oneMeterSlopePct.LimitTo(Fraction.Zero, MaxReportedGradePct));
     }
 
-    private string ClassifyAtSampled(Fraction x, Fraction z, Fraction rawH, WaterSample water)
+    private void SampleEffectiveSiteState(
+        Meter xMeters,
+        Meter zMeters,
+        Fraction x,
+        Fraction z,
+        out Fraction heightMeters,
+        out WaterSample water)
     {
+        SampleStaticCell(xMeters, zMeters, out Meter staticBedM, out WaterSample staticWater);
+        Fraction h = staticBedM.Meters();
+        if (DynamicWater.HasBedEdits)
+            h = (h + DynamicWater.SampleBedDeltaMeters(xMeters, zMeters).Meters()).LimitTo(MinElevationMeters, FMaxElev);
+        heightMeters = h;
+        water = (DynamicWater.HasActiveBlocks && DynamicWater.TrySampleWater(xMeters, zMeters, out WaterSample dynSample))
+            ? dynSample
+            : staticWater;
+    }
+
+    private string ClassifyAtSampled(
+        Meter xMeters,
+        Meter zMeters,
+        Fraction x,
+        Fraction z,
+        Fraction h,
+        in WaterSample water,
+        out Fraction oneMeterSlopePct)
+    {
+        oneMeterSlopePct = Fraction.Of(-1.0);
         if (water.IsSubmerged || water.WetnessFrac > F0_32)
         {
-            if (rawH >= F32 || water.Kind is WaterKind.Creek or WaterKind.Rill or WaterKind.River)
+            if (h >= F32 || water.Kind is WaterKind.Creek or WaterKind.Rill or WaterKind.River)
                 return "gravel";
-            (Fraction dhdxW, Fraction dhdzW) = SampleGradient(x, z, F4);
+            (Fraction dhdxW, Fraction dhdzW) = SampleGradient(x, z, GradientCoarseStepMeters);
             Fraction slopePctW = (dhdxW * dhdxW + dhdzW * dhdzW).Sqrt() * F100;
             if (slopePctW >= F9)
                 return "gravel";
@@ -287,17 +484,18 @@ public sealed class TerrainField
                 return "sand";
             return "mud";
         }
-        Fraction h = (rawH - water.BedCarveMeters.Meters()).LimitTo(F0_5, FMaxElev);
         (Fraction wx, Fraction wz) = DomainWarp(x, z);
         Fraction distFromChannel = SampleChannelDistance(wx, wz);
-        (Fraction dhdx, Fraction dhdz) = SampleGradient(x, z, F4);
+        (Fraction dhdx, Fraction dhdz) = SampleGradient(x, z, GradientCoarseStepMeters);
         Fraction slope = (dhdx * dhdx + dhdz * dhdz).Sqrt();
         Fraction slopePct = slope * F100;
-        (Fraction localDhDx, Fraction localDhDz) = SampleGradient(x, z, F1_5);
+        (Fraction localDhDx, Fraction localDhDz) = SampleGradient(x, z, GradientFineStepMeters);
         Fraction localSlopePct = (localDhDx * localDhDx + localDhDz * localDhDz).Sqrt() * F100;
+        (Fraction step1DhDx, Fraction step1DhDz) = SampleGradient(x, z, GradeSampleStepMeters);
+        oneMeterSlopePct = (step1DhDx * step1DhDx + step1DhDz * step1DhDz).Sqrt() * F100;
         // -Z is North: positive dh/dz means slope faces North (shaded, colder).
         Fraction northFacing = slope > F0_02 ? dhdz / slope : Fraction.Zero;
-        return ClassifySurface(x, z, h, slopePct, localSlopePct, northFacing, distFromChannel);
+        return ClassifySurface(xMeters, zMeters, x, z, h, slopePct, localSlopePct, oneMeterSlopePct, northFacing, distFromChannel, in water);
     }
 
     /// <summary>Signed ground grade facing a horizontal travel vector (DirX, DirZ):
@@ -312,30 +510,30 @@ public sealed class TerrainField
 
         Fraction x = XMeters.Meters();
         Fraction z = ZMeters.Meters();
-        Fraction hAhead = SampleHeight(x + dx * GradeSampleStepM, z + dz * GradeSampleStepM);
-        Fraction hBehind = SampleHeight(x - dx * GradeSampleStepM, z - dz * GradeSampleStepM);
-        Fraction gradePct = ((hAhead - hBehind) / (F2 * GradeSampleStepM) * F100)
-            .LimitTo(-MaxReportedGradeFrac, MaxReportedGradeFrac);
+        Fraction hAhead = SampleHeight(x + dx * GradeSampleStepMeters, z + dz * GradeSampleStepMeters);
+        Fraction hBehind = SampleHeight(x - dx * GradeSampleStepMeters, z - dz * GradeSampleStepMeters);
+        Fraction gradePct = ((hAhead - hBehind) / (F2 * GradeSampleStepMeters) * F100)
+            .LimitTo(-MaxReportedGradePct, MaxReportedGradePct);
         return GradePct.Percent(gradePct);
     }
 
     /// <summary>Steepest local slope magnitude at (X, Z), always non-negative.</summary>
     public GradePct SteepnessPctAt(Meter XMeters, Meter ZMeters)
     {
-        (Fraction dhdx, Fraction dhdz) = SampleGradient(XMeters.Meters(), ZMeters.Meters(), GradeSampleStepM);
+        (Fraction dhdx, Fraction dhdz) = SampleGradient(XMeters.Meters(), ZMeters.Meters(), GradeSampleStepMeters);
         Fraction slopePct = ((dhdx * dhdx + dhdz * dhdz).Sqrt() * F100)
-            .LimitTo(Fraction.Zero, MaxReportedGradeFrac);
+            .LimitTo(Fraction.Zero, MaxReportedGradePct);
         return GradePct.Percent(slopePct);
     }
 
     /// <summary>Local terrain partial derivatives (dY/dX, dY/dZ) for normals and posture.</summary>
     public (Fraction DhDx, Fraction DhDz) GradientAt(Meter XMeters, Meter ZMeters)
-        => SampleGradient(XMeters.Meters(), ZMeters.Meters(), GradeSampleStepM);
+        => SampleGradient(XMeters.Meters(), ZMeters.Meters(), GradeSampleStepMeters);
 
     /// <summary>Plain-English compass aspect of the slope at (X, Z) ("north-facing", "level", etc.).</summary>
     public string AspectAt(Meter XMeters, Meter ZMeters)
     {
-        (Fraction dhdx, Fraction dhdz) = SampleGradient(XMeters.Meters(), ZMeters.Meters(), GradeSampleStepM);
+        (Fraction dhdx, Fraction dhdz) = SampleGradient(XMeters.Meters(), ZMeters.Meters(), GradeSampleStepMeters);
         Fraction slope = (dhdx * dhdx + dhdz * dhdz).Sqrt();
         if (slope < F0_05) return "level";
         // Downhill direction is (-dhdx, -dhdz); -Z is North, +X is East.
@@ -357,139 +555,7 @@ public sealed class TerrainField
 
     /// <summary>Exact geological elevation at integer-metre lattice coordinates (used by macro-tile grid &amp; rim sweeps).</summary>
     internal Fraction SampleRawHeightAtGridMeters(int xMeters, int zMeters)
-        => Fraction.Of(SampleRawHeightDouble(xMeters, zMeters));
-
-    private double SampleRawHeightDouble(double x, double z)
-    {
-        double x0011 = x * 0.0011;
-        double z0011 = z * 0.0011;
-        double warpX = (Fbm2Double(x0011, z0011, _seedWarpX) - 0.5) * 210.0;
-        double warpZ = (Fbm2Double(x0011 + 19.3, z0011 - 11.7, _seedWarpZ) - 0.5) * 210.0;
-        double wx = x + warpX;
-        double wz = z + warpZ;
-
-        double continental = Fbm3Double(wx * 0.00055, wz * 0.00055, _seedCont);
-        double mountainMask = SmoothStepDouble(0.28, 0.68, continental);
-
-        double r0 = RidgeOctaveDouble(wx * 0.0014, wz * 0.0014, _seedRidge);
-        double r1 = RidgeOctaveDouble(wx * 0.0031 + 7.1, wz * 0.0031 - 3.4, _seedRidge + 17);
-        double r2 = RidgeOctaveDouble(wx * 0.0068 - 4.2, wz * 0.0068 + 9.8, _seedRidge + 31);
-        double ridgeField = r0 * 0.72 + (r1 * (0.35 + 0.65 * r0)) * 0.22 + (r2 * r0) * 0.06;
-
-        double hills = Fbm3Double(x * 0.0024, z * 0.0024, _seedDetail) * 35.0;
-        double micro = (ValueNoiseDouble(x * 0.038, z * 0.038, _seedDetail + 53) - 0.5) * 1.4;
-
-        double rawElevation = 6.0 + hills + Math.Pow(ridgeField, 1.45) * (75.0 + 265.0 * mountainMask) + micro;
-
-        double distFromChannel = Math.Abs(Fbm2Double(wx * 0.0011 - 5.2, wz * 0.0011 + 8.6, _seedValley) - 0.5);
-        double climb = SmoothStepDouble(0.014, 0.165, distFromChannel);
-        double uProfile = Math.Pow(climb, 1.65);
-        double floorBlend = 0.03 + 0.08 * mountainMask;
-        double valleyFloor = 2.5 + 6.5 * mountainMask + 20.0 * SmoothStepDouble(0.0, 0.165, distFromChannel);
-        double withValley = valleyFloor + (rawElevation - valleyFloor) * (floorBlend + (1.0 - floorBlend) * uProfile);
-
-        bool needAlpine = withValley > 68.0;
-        bool needLowOutcrop = withValley > 8.5 && withValley < 108.0 && distFromChannel > 0.022;
-        double alpineCrags = 0.0;
-        double lowOutcrops = 0.0;
-        if (needAlpine || needLowOutcrop)
-        {
-            double strataWarp = (Fbm2Double(x * 0.0075, z * 0.0075, _seedRidge + 73) - 0.5) * 18.0;
-            double dipCoord = withValley + 0.13 * x - 0.10 * z + strataWarp;
-            double rib0 = RidgeOctaveDouble(x * 0.046 + 3.1, z * 0.046 - 5.7, _seedDetail + 173);
-
-            if (needAlpine)
-            {
-                double alpineMask = SmoothStepDouble(68.0, 132.0, withValley);
-                double majorStrata = SawtoothLedgeDouble(dipCoord / 9.5, 0.20, 0.44) * 5.2;
-                double minorStrata = SawtoothLedgeDouble(dipCoord / 3.8, 0.18, 0.54) * 1.55;
-                double rib1 = RidgeOctaveDouble(x * 0.110 - 2.4, z * 0.110 + 4.3, _seedDetail + 197);
-                double rockRibs = Math.Pow(rib0, 1.7) * 5.2 + rib1 * rib1 * 2.2 - 1.5;
-                double joint = Math.Abs(Fbm2Double(x * 0.028 + 11.4, z * 0.028 - 8.2, _seedDetail + 223) - 0.5);
-                double cleft = (1.0 - SmoothStepDouble(0.0, 0.08, joint)) * -3.4;
-                alpineCrags = (majorStrata + minorStrata + rockRibs + cleft) * alpineMask;
-            }
-
-            if (needLowOutcrop)
-            {
-                double lowOutcropElevMask = SmoothStepDouble(8.5, 16.0, withValley) * (1.0 - SmoothStepDouble(68.0, 108.0, withValley));
-                double valleyWallMask = SmoothStepDouble(0.022, 0.095, distFromChannel);
-                double outcropPatch = 0.45 + 0.55 * SmoothStepDouble(0.28, 0.68, Fbm2Double(x * 0.018 + 4.7, z * 0.018 - 9.1, _seedRidge + 193));
-                double shoulderWeight = lowOutcropElevMask * valleyWallMask * outcropPatch;
-                double lowLedge = SawtoothLedgeDouble(dipCoord / 5.8, 0.34, 0.54) * 1.45;
-                double lowRib = (Math.Pow(rib0, 1.9) - 0.22) * 0.55;
-                lowOutcrops = (lowLedge + lowRib) * shoulderWeight;
-            }
-        }
-
-        double highCrags = 0.0;
-        if (withValley > 110.0)
-        {
-            double highAlpineMask = SmoothStepDouble(110.0, 195.0, withValley);
-            double spire0 = Math.Pow(RidgeOctaveDouble(wx * 0.0085 + 4.2, wz * 0.0085 - 7.1, _seedRidge + 109), 1.8) * 24.0;
-            double spire1Raw = RidgeOctaveDouble(wx * 0.0185 - 6.3, wz * 0.0185 + 2.8, _seedRidge + 137);
-            double spire1 = spire1Raw * spire1Raw * 11.0;
-            double couloir = (1.0 - SmoothStepDouble(0.0, 0.14, Math.Abs(Fbm2Double(wx * 0.012 - 3.3, wz * 0.012 + 5.9, _seedValley + 89) - 0.5))) * -14.0;
-            highCrags = (spire0 + spire1 + couloir - 6.0) * highAlpineMask;
-        }
-
-        double knolls = (Fbm2Double(x * 0.052, z * 0.052, _seedDetail + 67) - 0.5) * 2.6;
-        double hummocks = (ValueNoiseDouble(x * 0.125, z * 0.125, _seedDetail + 79) - 0.5) * 1.24;
-        double tussocks = (ValueNoiseDouble(x * 0.31, z * 0.31, _seedDetail + 113) - 0.5) * 0.52;
-        double ripples = (ValueNoiseDouble(x * 0.60, z * 0.60, _seedDetail + 149) - 0.5) * 0.18;
-
-        return Math.Max(1.0, withValley + alpineCrags + lowOutcrops + highCrags + knolls + hummocks + tussocks + ripples);
-    }
-
-    private static double SawtoothLedgeDouble(double u, double edge0, double edge1)
-    {
-        double p = u - Math.Floor(u);
-        return SmoothStepDouble(edge0, edge1, p) - p;
-    }
-
-    private static double RidgeOctaveDouble(double x, double z, int seed)
-    {
-        double n = ValueNoiseDouble(x, z, seed) * 2.0 - 1.0;
-        const double crestSmooth = 0.015;
-        double crestSqrt = Math.Sqrt(crestSmooth);
-        double absSmooth = Math.Sqrt(n * n + crestSmooth) - crestSqrt;
-        double r = Math.Max(0.0, 1.0 - absSmooth / (1.0 - crestSqrt));
-        return r * r;
-    }
-
-    private static double Fbm2Double(double x, double z, int seed)
-        => ValueNoiseDouble(x, z, seed) * (2.0 / 3.0)
-         + ValueNoiseDouble(x * 2.03, z * 2.03, seed + 37) * (1.0 / 3.0);
-
-    private static double Fbm3Double(double x, double z, int seed)
-        => ValueNoiseDouble(x, z, seed) * (4.0 / 7.0)
-         + ValueNoiseDouble(x * 2.03, z * 2.03, seed + 37) * (2.0 / 7.0)
-         + ValueNoiseDouble(x * (2.03 * 2.03), z * (2.03 * 2.03), seed + 74) * (1.0 / 7.0);
-
-    private static double ValueNoiseDouble(double x, double z, int seed)
-    {
-        long x0 = (long)Math.Floor(x);
-        long z0 = (long)Math.Floor(z);
-        double fx = x - x0;
-        double fz = z - z0;
-        double u = fx * fx * fx * (fx * (fx * 6.0 - 15.0) + 10.0);
-        double v = fz * fz * fz * (fz * (fz * 6.0 - 15.0) + 10.0);
-
-        double v00 = Hash01Raw(x0, z0, seed);
-        double v10 = Hash01Raw(x0 + 1, z0, seed);
-        double v01 = Hash01Raw(x0, z0 + 1, seed);
-        double v11 = Hash01Raw(x0 + 1, z0 + 1, seed);
-
-        double a = v00 + (v10 - v00) * u;
-        double b = v01 + (v11 - v01) * u;
-        return a + (b - a) * v;
-    }
-
-    private static double SmoothStepDouble(double edge0, double edge1, double x)
-    {
-        double t = Math.Clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
-        return t * t * (3.0 - 2.0 * t);
-    }
+        => SampleRawHeight(Fraction.Of(xMeters), Fraction.Of(zMeters));
 
     private (Fraction DhDx, Fraction DhDz) SampleGradient(Fraction x, Fraction z, Fraction stepMeters)
     {
@@ -501,158 +567,233 @@ public sealed class TerrainField
         return ((hx1 - hx0) / twoStep, (hz1 - hz0) / twoStep);
     }
 
-    private (Fraction DhDx, Fraction DhDz) SampleRawGradient(Fraction x, Fraction z, Fraction stepMeters)
-    {
-        Fraction hx1 = SampleRawHeight(x + stepMeters, z);
-        Fraction hx0 = SampleRawHeight(x - stepMeters, z);
-        Fraction hz1 = SampleRawHeight(x, z + stepMeters);
-        Fraction hz0 = SampleRawHeight(x, z - stepMeters);
-        Fraction twoStep = F2 * stepMeters;
-        return ((hx1 - hx0) / twoStep, (hz1 - hz0) / twoStep);
-    }
-
     private (Fraction Wx, Fraction Wz) DomainWarp(Fraction x, Fraction z)
     {
-        Fraction x0011 = x * F0_0011;
-        Fraction z0011 = z * F0_0011;
-        Fraction warpX = (Fbm2(x0011, z0011, _seedWarpX) - F0_5) * F210;
-        Fraction warpZ = (Fbm2(x0011 + F19_3, z0011 - F11_7, _seedWarpZ) - F0_5) * F210;
+        Fraction xWarp = x * DomainWarpFreqPerMeter;
+        Fraction zWarp = z * DomainWarpFreqPerMeter;
+        Fraction warpX = (Fbm2(xWarp, zWarp, _seedWarpX) - F0_5) * DomainWarpAmpMeters;
+        Fraction warpZ = (Fbm2(xWarp + F19_3, zWarp - F11_7, _seedWarpZ) - F0_5) * DomainWarpAmpMeters;
         return (x + warpX, z + warpZ);
     }
 
+    private Fraction WorleyEdgeDist(Fraction x, Fraction z, Fraction cellMeters, int seed, out Fraction peakHeightScale)
+    {
+        Fraction gx = x / cellMeters;
+        Fraction gz = z / cellMeters;
+        int ix = gx.FloorToInt();
+        int iz = gz.FloorToInt();
+        Fraction d1Sq = FMaxElev;
+        Fraction d2Sq = FMaxElev;
+        long bestCx = ix;
+        long bestCz = iz;
+        for (int dz = -1; dz <= 1; dz++)
+        {
+            long cz = (long)iz + dz;
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                long cx = (long)ix + dx;
+                Fraction px = Fraction.Of(cx) + F0_20 + F0_60 * Fraction.Of(Hash01Raw(cx, cz, seed));
+                Fraction pz = Fraction.Of(cz) + F0_20 + F0_60 * Fraction.Of(Hash01Raw(cx, cz, seed + 19));
+                Fraction ddx = gx - px;
+                Fraction ddz = gz - pz;
+                Fraction distSq = ddx * ddx + ddz * ddz;
+                if (distSq < d1Sq)
+                {
+                    d2Sq = d1Sq;
+                    d1Sq = distSq;
+                    bestCx = cx;
+                    bestCz = cz;
+                }
+                else if (distSq < d2Sq)
+                {
+                    d2Sq = distSq;
+                }
+            }
+        }
+        peakHeightScale = F0_62 + F0_38 * Fraction.Of(Hash01Raw(bestCx, bestCz, seed + 43));
+        return d2Sq.Sqrt() - d1Sq.Sqrt();
+    }
+
     private Fraction SampleChannelDistance(Fraction wx, Fraction wz)
-        => (Fbm2(wx * F0_0011 - F5_2, wz * F0_0011 + F8_6, _seedValley) - F0_5).Abs();
+    {
+        Fraction uCoord = wx * F0_62 + wz * F0_78 + TrunkCanyonPhaseOffsetMeters;
+        Fraction trunkFactor = F0_5 - F0_5 * (uCoord * TrunkCanyonWaveFreqRadPerMeter).Cos();
+        Fraction vMajor = WorleyEdgeDist(wx + MajorValleyOffsetXMeters, wz - MajorValleyOffsetZMeters, MajorValleyCellMeters, _seedValley, out _);
+        return (trunkFactor * F1_5).Min(vMajor);
+    }
+
+    private Fraction SampleStaticHeight(Fraction x, Fraction z)
+        => LocalFluvialErosion.SampleErodedElevationMeters(Meter.Meters(x), Meter.Meters(z)).Meters();
 
     private Fraction SampleHeight(Fraction x, Fraction z)
     {
-        Fraction raw = SampleRawHeight(x, z);
-        Fraction carve = Hydrology.SampleBedCarveMeters(Meter.Meters(x), Meter.Meters(z), Meter.Meters(raw)).Meters();
-        return (raw - carve).LimitTo(F0_5, FMaxElev);
+        Fraction h = SampleStaticHeight(x, z);
+        if (DynamicWater.HasBedEdits)
+        {
+            Fraction delta = DynamicWater.SampleBedDeltaMeters(Meter.Meters(x), Meter.Meters(z)).Meters();
+            h = (h + delta).LimitTo(MinElevationMeters, FMaxElev);
+        }
+        return h;
     }
 
     private Fraction SampleRawHeight(Fraction x, Fraction z)
     {
-        // Domain warp creates folded tectonic ridges and natural curving valleys.
         (Fraction wx, Fraction wz) = DomainWarp(x, z);
 
-        // Continental highland envelope (0 = broad valley basin, 1 = alpine massif).
-        Fraction continental = Fbm3(wx * F0_00055, wz * F0_00055, _seedCont);
-        Fraction mountainMask = SmoothStep(F0_28, F0_68, continental);
+        Fraction uCoord = wx * F0_62 + wz * F0_78 + TrunkCanyonPhaseOffsetMeters;
+        Fraction vCoord = wx * -F0_78 + wz * F0_62;
+        Fraction trunkFactor = F0_5 - F0_5 * (uCoord * TrunkCanyonWaveFreqRadPerMeter).Cos();
 
-        // Ridged multifractal spine (sharp ridges, towering 180-320 m alpine walls).
-        Fraction r0 = RidgeOctave(wx * F0_0014, wz * F0_0014, _seedRidge);
-        Fraction r1 = RidgeOctave(wx * F0_0031 + F7_1, wz * F0_0031 - F3_4, _seedRidge + 17);
-        Fraction r2 = RidgeOctave(wx * F0_0068 - F4_2, wz * F0_0068 + F9_8, _seedRidge + 31);
-        Fraction ridgeField = r0 * F0_72 + (r1 * (F0_35 + F0_65 * r0)) * F0_22 + (r2 * r0) * F0_06;
+        Fraction vMajor = WorleyEdgeDist(wx + MajorValleyOffsetXMeters, wz - MajorValleyOffsetZMeters, MajorValleyCellMeters, _seedValley, out Fraction peakScale);
+        Fraction vTrib = WorleyEdgeDist(wx - TributaryValleyOffsetXMeters, wz + TributaryValleyOffsetZMeters, TributaryValleyCellMeters, _seedValley + 77, out _);
 
-        // Rolling foothills & mid-valley benches (~35 m).
-        Fraction hills = Fbm3(x * F0_0024, z * F0_0024, _seedDetail) * F35;
-        Fraction micro = (ValueNoise(x * F0_038, z * F0_038, _seedDetail + 53) - F0_5) * F1_4;
+        Fraction uMajor = ModelMath.SmoothStep(Fraction.Zero, F0_72, vMajor);
+        Fraction uTrib = ModelMath.SmoothStep(Fraction.Zero, F0_55, vTrib);
+        Fraction canyonWall = ModelMath.SmoothStep(F0_012, F0_24, trunkFactor);
+        Fraction distFromChannel = (trunkFactor * F1_5).Min(vMajor);
 
-        Fraction rawElevation = F6 + hills + ridgeField.Pow(F1_45) * (F75 + F265 * mountainMask) + micro;
+        Fraction massif = uMajor.Pow(F1_25) * (F0_46 + F0_54 * uTrib.Pow(F1_15)) * canyonWall * peakScale;
 
-        // Dendritic V/U-shaped valley channel carving: broad forested valley bottoms (6-28 m)
-        // with U-shaped lower forested slopes transitioning into steep 140-280 m alpine walls.
-        Fraction distFromChannel = SampleChannelDistance(wx, wz);
-        Fraction climb = SmoothStep(F0_014, F0_165, distFromChannel);
-        Fraction uProfile = climb.Pow(F1_65);
-        Fraction floorBlend = F0_03 + F0_08 * mountainMask;
-        Fraction valleyFloor = F2_5 + F6_5 * mountainMask + F20 * SmoothStep(Fraction.Zero, F0_165, distFromChannel);
-        Fraction withValley = Lerp(valleyFloor, rawElevation, floorBlend + (Fraction.One - floorBlend) * uProfile);
+        Fraction r1 = RidgeOctave(wx * F0_0026 + F7_1, wz * F0_0026 - F3_4, _seedRidge + 17);
+        Fraction r2 = RidgeOctave(wx * F0_0062 - F4_2, wz * F0_0062 + F9_8, _seedRidge + 31);
+        Fraction ridgeDetail = F0_72 + F0_22 * r1 + F0_06 * r2;
+
+        Fraction alongWave = F0_5 + F0_5 * (vCoord * TrunkAlongValleyFreqPerMeter + F1_1).Sin();
+        Fraction trunkFloor = TrunkFloorMinElevMeters + TrunkFloorWaveAmpMeters * alongWave;
+        Fraction valleyBase = trunkFloor + TrunkValleyRiseMeters * trunkFactor.Pow(F0_88)
+            + MajorValleyBenchMeters * ModelMath.SmoothStep(Fraction.Zero, F0_45, vMajor) * (F0_35 + F0_65 * uTrib) * canyonWall;
+        Fraction massifScale = Fraction.One;
+        Fraction outerProminence = Fraction.Zero;
+        if (TopographyProfile == TerrainTopographyProfile.ContinentalDivideSpine)
+        {
+            SampleContinentalDivideEnvelope(x, z, out massifScale, out Fraction outerPeakWeight);
+            if (outerPeakWeight > Fraction.Zero)
+                outerProminence = outerPeakWeight * F120 * ModelMath.SmoothStep(F0_015, F0_08, distFromChannel) * canyonWall;
+        }
+        Fraction withValley = valleyBase + massif * MassifReliefMeters * ridgeDetail * massifScale + outerProminence;
+
+        if (withValley > CirqueMinElevMeters && withValley < CirqueMaxElevMeters)
+        {
+            Fraction cirqueMask = ModelMath.SmoothStep(CirqueMinElevMeters, CirqueFullElevMeters, withValley)
+                * (Fraction.One - ModelMath.SmoothStep(CirqueFadeStartElevMeters, CirqueMaxElevMeters, withValley));
+            Fraction cirque = -CirqueDepthMeters * ModelMath.SmoothStep(F0_66, F0_90, Fbm2(wx * F0_0042 + F11_2, wz * F0_0042 - F6_7, _seedDetail + 211)) * cirqueMask;
+            withValley = withValley + cirque;
+        }
 
         // Short-circuit alpine & outcrop strata whenever their elevation/valley masks are identically zero.
-        bool needAlpine = withValley > F68;
-        bool needLowOutcrop = withValley > F8_5 && withValley < F108 && distFromChannel > F0_022;
+        bool needAlpine = withValley > AlpineCragMinElevMeters;
+        bool needLowOutcrop = withValley > LowOutcropMinElevMeters && withValley < LowOutcropMaxElevMeters && distFromChannel > F0_022;
         Fraction alpineCrags = Fraction.Zero;
         Fraction lowOutcrops = Fraction.Zero;
         if (needAlpine || needLowOutcrop)
         {
-            Fraction strataWarp = (Fbm2(x * F0_0075, z * F0_0075, _seedRidge + 73) - F0_5) * F18;
+            Fraction strataWarp = (Fbm2(x * F0_0075, z * F0_0075, _seedRidge + 73) - F0_5) * StrataWarpAmpMeters;
             Fraction dipCoord = withValley + F0_13 * x - F0_10 * z + strataWarp;
             Fraction rib0 = RidgeOctave(x * F0_046 + F3_1, z * F0_046 - F5_7, _seedDetail + 173);
 
             if (needAlpine)
             {
-                Fraction alpineMask = SmoothStep(F68, F132, withValley);
-                Fraction majorStrata = SawtoothLedge(dipCoord / F9_5, F0_20, F0_44) * F5_2;
-                Fraction minorStrata = SawtoothLedge(dipCoord / F3_8, F0_18, F0_54) * F1_55;
+                Fraction alpineValleyClear = ModelMath.SmoothStep(F0_015, F0_06, distFromChannel) * ModelMath.SmoothStep(F0_02, F0_14, vTrib);
+                Fraction alpineMask = ModelMath.SmoothStep(AlpineCragMinElevMeters, AlpineCragFullElevMeters, withValley) * alpineValleyClear;
+                Fraction majorStrata = SawtoothLedge(dipCoord / MajorStrataSpacingMeters, F0_15, F0_55) * MajorStrataAmpMeters;
+                Fraction minorStrata = SawtoothLedge(dipCoord / MinorStrataSpacingMeters, F0_18, F0_54) * MinorStrataAmpMeters;
                 Fraction rib1 = RidgeOctave(x * F0_110 - F2_4, z * F0_110 + F4_3, _seedDetail + 197);
-                Fraction rockRibs = rib0.Pow(F1_7) * F5_2 + rib1 * rib1 * F2_2 - F1_5;
+                Fraction rockRibs = rib0.Pow(F1_7) * F3 + rib1 * rib1 * F1_2 - Fraction.One;
                 Fraction joint = (Fbm2(x * F0_028 + F11_4, z * F0_028 - F8_2, _seedDetail + 223) - F0_5).Abs();
-                Fraction cleft = (Fraction.One - SmoothStep(Fraction.Zero, F0_08, joint)) * -F3_4;
+                Fraction cleft = (Fraction.One - ModelMath.SmoothStep(Fraction.Zero, F0_10, joint)) * -F2;
                 alpineCrags = (majorStrata + minorStrata + rockRibs + cleft) * alpineMask;
             }
 
             if (needLowOutcrop)
             {
-                Fraction lowOutcropElevMask = SmoothStep(F8_5, F16, withValley) * (Fraction.One - SmoothStep(F68, F108, withValley));
-                Fraction valleyWallMask = SmoothStep(F0_022, F0_095, distFromChannel);
-                Fraction outcropPatch = F0_45 + F0_55 * SmoothStep(F0_28, F0_68, Fbm2(x * F0_018 + F4_7, z * F0_018 - F9_1, _seedRidge + 193));
+                Fraction lowOutcropElevMask = ModelMath.SmoothStep(LowOutcropMinElevMeters, LowOutcropFullElevMeters, withValley)
+                    * (Fraction.One - ModelMath.SmoothStep(AlpineCragMinElevMeters, LowOutcropMaxElevMeters, withValley));
+                Fraction valleyWallMask = ModelMath.SmoothStep(F0_022, F0_095, distFromChannel);
+                Fraction outcropPatch = F0_45 + F0_55 * ModelMath.SmoothStep(F0_28, F0_68, Fbm2(x * F0_018 + F4_7, z * F0_018 - F9_1, _seedRidge + 193));
                 Fraction shoulderWeight = lowOutcropElevMask * valleyWallMask * outcropPatch;
-                Fraction lowLedge = SawtoothLedge(dipCoord / F5_8, F0_34, F0_54) * F1_45;
+                Fraction lowLedge = SawtoothLedge(dipCoord / LowLedgeSpacingMeters, F0_34, F0_54) * LowLedgeAmpMeters;
                 Fraction lowRib = (rib0.Pow(F1_9) - F0_22) * F0_55;
                 lowOutcrops = (lowLedge + lowRib) * shoulderWeight;
             }
         }
 
-        // High-alpine sawtooth spires and deep vertical couloirs.
+        // High-alpine sawtooth spires and deep vertical couloirs (standing on peaks/ridges, scoured clear of valley floors).
         Fraction highCrags = Fraction.Zero;
-        if (withValley > F110)
+        if (withValley > HighAlpineCragMinElevMeters)
         {
-            Fraction highAlpineMask = SmoothStep(F110, F195, withValley);
-            Fraction spire0 = RidgeOctave(wx * F0_0085 + F4_2, wz * F0_0085 - F7_1, _seedRidge + 109).Pow(F1_8) * F24;
+            Fraction highValleyClear = ModelMath.SmoothStep(F0_015, F0_08, distFromChannel) * ModelMath.SmoothStep(F0_02, F0_14, vTrib);
+            Fraction highAlpineMask = ModelMath.SmoothStep(HighAlpineCragMinElevMeters, HighAlpineCragFullElevMeters, withValley) * highValleyClear;
+            Fraction spire0 = RidgeOctave(wx * F0_0085 + F4_2, wz * F0_0085 - F7_1, _seedRidge + 109).Pow(F1_8) * SpirePrimaryAmpMeters;
             Fraction spire1Raw = RidgeOctave(wx * F0_0185 - F6_3, wz * F0_0185 + F2_8, _seedRidge + 137);
-            Fraction spire1 = spire1Raw * spire1Raw * F11;
-            Fraction couloir = (Fraction.One - SmoothStep(Fraction.Zero, F0_14, (Fbm2(wx * F0_012 - F3_3, wz * F0_012 + F5_9, _seedValley + 89) - F0_5).Abs())) * -F14;
-            highCrags = (spire0 + spire1 + couloir - F6) * highAlpineMask;
+            Fraction spire1 = spire1Raw * spire1Raw * SpireSecondaryAmpMeters;
+            Fraction couloir = (Fraction.One - ModelMath.SmoothStep(Fraction.Zero, F0_22, (Fbm2(wx * F0_012 - F3_3, wz * F0_012 + F5_9, _seedValley + 89) - F0_5).Abs())) * -CouloirDepthMeters;
+            highCrags = (spire0 + spire1 + couloir - HighCragOffsetMeters) * highAlpineMask;
         }
 
         // Sub-30 m micro-relief: woodland hills & hollows, hummocks, tussocks, and fine bumpiness.
-        Fraction knolls = (Fbm2(x * F0_052, z * F0_052, _seedDetail + 67) - F0_5) * F2_6;
-        Fraction hummocks = (ValueNoise(x * F0_125, z * F0_125, _seedDetail + 79) - F0_5) * F1_24;
-        Fraction tussocks = (ValueNoise(x * F0_31, z * F0_31, _seedDetail + 113) - F0_5) * F0_52;
+        Fraction microMask = F0_14 + F0_86 * ModelMath.SmoothStep(F0_015, F0_14, distFromChannel);
+        Fraction knolls = (Fbm2(x * F0_052, z * F0_052, _seedDetail + 67) - F0_5) * F2_4 * microMask;
+        Fraction hummocks = (ValueNoise(x * F0_125, z * F0_125, _seedDetail + 79) - F0_5) * F1_1 * microMask;
+        Fraction tussocks = (ValueNoise(x * F0_31, z * F0_31, _seedDetail + 113) - F0_5) * F0_52 * microMask;
         Fraction ripples = (ValueNoise(x * F0_60, z * F0_60, _seedDetail + 149) - F0_5) * F0_18;
 
         return (withValley + alpineCrags + lowOutcrops + highCrags + knolls + hummocks + tussocks + ripples)
             .LimitTo(Fraction.One, FMaxElev);
     }
 
-    private string ClassifySurface(Fraction x, Fraction z, Fraction h, Fraction slopePct, Fraction localSlopePct, Fraction northFacing, Fraction distFromChannel)
+    private string ClassifySurface(
+        Meter xMeters,
+        Meter zMeters,
+        Fraction x,
+        Fraction z,
+        Fraction h,
+        Fraction slopePct,
+        Fraction localSlopePct,
+        Fraction oneMeterSlopePct,
+        Fraction northFacing,
+        Fraction distFromChannel,
+        in WaterSample water)
     {
-        // Winding valley-contour backcountry trail (narrow packed granite-grit footpath, never cutting across wet riverbanks).
+        // Winding valley-contour backcountry trail (narrow packed granite-grit footpath, never cutting across steep banks or stream beds).
         Fraction trailWave = (Fbm2(x * F0_0035 + F2_4, z * F0_0035 - F6_1, _seedTrail) - F0_5).Abs();
-        if (trailWave < F0_0024 && h > _waterLevelM + F2_4 && h < F115 && slopePct < F16_5)
+        if (trailWave < F0_0024
+            && h > _waterLevelM + TrailMinAboveWaterMeters
+            && h < TrailMaxElevMeters
+            && slopePct < TrailMaxSlopePct
+            && localSlopePct < TrailMaxLocalSlopePct
+            && oneMeterSlopePct < TrailMaxLocalSlopePct
+            && IsClearOfFluvialChannelWithSample(xMeters, zMeters, in water, Fraction.Zero))
             return "road";
 
         // Aspect-aware alpine snowline: shaded north-facing slopes hold snow lower than sunny south faces,
         // restricted to high alpine bowls and concave gullies so steep granite spires remain exposed rock.
-        Fraction snowNoise = (ValueNoise(x * F0_010, z * F0_010, _seedMoisture + 19) - F0_5) * F14;
-        Fraction snowLine = F205 - F28 * northFacing + snowNoise;
-        if (h >= snowLine && slopePct < F24 && localSlopePct < F28)
+        Fraction snowNoise = (ValueNoise(x * F0_010, z * F0_010, _seedMoisture + 19) - F0_5) * SnowLineNoiseAmpMeters;
+        Fraction snowLine = SnowLineBaseElevMeters - SnowLineNorthDropMeters * northFacing + snowNoise;
+        if (h >= snowLine && slopePct < SnowMaxSlopePct && localSlopePct < SnowMaxLocalSlopePct)
             return "snow";
 
         // Exposed bedrock on towering fractured alpine cliff faces, high ridges, and steep low/mid escarpments.
-        Fraction alpineBlend = SmoothStep(F55, F95, h);
-        Fraction rockSlopeThresholdPct = Lerp(F46, F34, alpineBlend);
-        Fraction rockLocalThresholdPct = Lerp(F50, F25, SmoothStep(F70, F95, h));
-        Fraction gravelSlopeThresholdPct = Lerp(F29, F23, alpineBlend);
+        Fraction alpineBlend = ModelMath.SmoothStep(CirqueMinElevMeters, F95, h);
+        Fraction rockSlopeThresholdPct = ModelMath.Lerp(F46, F34, alpineBlend);
+        Fraction rockLocalThresholdPct = ModelMath.Lerp(F50, F25, ModelMath.SmoothStep(F70, F95, h));
+        Fraction gravelSlopeThresholdPct = ModelMath.Lerp(F29, F23, alpineBlend);
 
-        if (h >= F175
+        if (h >= BedrockMinElevMeters
             || slopePct >= rockSlopeThresholdPct
             || (h >= F90 && localSlopePct >= F25)
             || (slopePct >= F36 && localSlopePct >= rockLocalThresholdPct))
             return "rock";
 
         // Talus / scree transition band below rocky slopes and subalpine aprons so rock never snaps straight to dirt.
-        if (h >= F125
+        if (h >= TalusMinElevMeters
             || slopePct >= gravelSlopeThresholdPct
             || (h < F75 && slopePct >= F25 && localSlopePct >= F32))
             return "gravel";
 
-        // Valley drainage floor: wet mud right at water table, narrow sandy creek bars only in the thalweg.
-        if (h <= _waterLevelM + F1_2)
+        // Valley drainage floor: wet mud in narrow low riparian floodplains, sandy creek bars in the thalweg.
+        if (h <= _waterLevelM + MudMaxAboveWaterMeters && distFromChannel < F0_028)
             return "mud";
-        if (h < _waterLevelM + F1_5 && distFromChannel < F0_008 && slopePct < F15)
+        if (h < _waterLevelM + SandMaxAboveWaterMeters && distFromChannel < F0_008 && slopePct < F15)
             return "sand";
 
         // Damp conifer forest floor vs woodland meadows/openings.
@@ -663,10 +804,61 @@ public sealed class TerrainField
         return "grass";
     }
 
+    private void SampleContinentalDivideEnvelope(
+        Fraction x,
+        Fraction z,
+        out Fraction massifScale,
+        out Fraction outerPeakWeight)
+    {
+        Fraction spineCenterX = (Fbm2(z * F0_00018 + F7_1, F3_4, _seedWarpX + 51) - F0_5) * F1800;
+        Fraction distFromSpine = (x - spineCenterX).Abs();
+        Fraction spineT = (distFromSpine / F9000).Limit01();
+        Fraction spineWeight = Fraction.One - ModelMath.SmoothStep(Fraction.Zero, Fraction.One, spineT);
+        Fraction baseScale = F0_22 + F0_90 * spineWeight;
+
+        outerPeakWeight = Fraction.Zero;
+        if (spineWeight < F0_84)
+        {
+            Fraction gx = x / F3600;
+            Fraction gz = z / F3600;
+            int ix = gx.FloorToInt();
+            int iz = gz.FloorToInt();
+            for (int dz = -1; dz <= 1; dz++)
+            {
+                long cz = (long)iz + dz;
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    long cx = (long)ix + dx;
+                    if (Hash01Raw(cx, cz, _seedRidge + 313) >= 0.24)
+                        continue;
+
+                    Fraction px = (Fraction.Of(cx) + F0_25 + F0_5 * Fraction.Of(Hash01Raw(cx, cz, _seedRidge + 317))) * F3600;
+                    if (px.Abs() < F5500)
+                        continue;
+
+                    Fraction pz = (Fraction.Of(cz) + F0_25 + F0_5 * Fraction.Of(Hash01Raw(cx, cz, _seedRidge + 331))) * F3600;
+                    Fraction radius = F1100 + F500 * Fraction.Of(Hash01Raw(cx, cz, _seedRidge + 347));
+                    Fraction ddx = x - px;
+                    Fraction ddz = z - pz;
+                    Fraction distSq = ddx * ddx + ddz * ddz;
+                    if (distSq >= radius * radius)
+                        continue;
+
+                    Fraction amp = F0_78 + F0_28 * Fraction.Of(Hash01Raw(cx, cz, _seedRidge + 359));
+                    Fraction w = (Fraction.One - ModelMath.SmoothStep(Fraction.Zero, radius, distSq.Sqrt())) * amp;
+                    if (w > outerPeakWeight)
+                        outerPeakWeight = w;
+                }
+            }
+        }
+
+        massifScale = baseScale.Max(F0_22 + F0_90 * outerPeakWeight);
+    }
+
     private static Fraction SawtoothLedge(Fraction u, Fraction edge0, Fraction edge1)
     {
         Fraction p = u - u.Floor();
-        return SmoothStep(edge0, edge1, p) - p;
+        return ModelMath.SmoothStep(edge0, edge1, p) - p;
     }
 
     private static Fraction RidgeOctave(Fraction x, Fraction z, int seed)
@@ -680,11 +872,6 @@ public sealed class TerrainField
     private static Fraction Fbm2(Fraction x, Fraction z, int seed)
         => ValueNoise(x, z, seed) * FFbm2W0
          + ValueNoise(x * F2_03, z * F2_03, seed + 37) * FFbm2W1;
-
-    private static Fraction Fbm3(Fraction x, Fraction z, int seed)
-        => ValueNoise(x, z, seed) * FFbm3W0
-         + ValueNoise(x * F2_03, z * F2_03, seed + 37) * FFbm3W1
-         + ValueNoise(x * F2_03Sq, z * F2_03Sq, seed + 74) * FFbm3W2;
 
     private static Fraction ValueNoise(Fraction x, Fraction z, int seed)
     {
@@ -707,14 +894,6 @@ public sealed class TerrainField
 
     private static Fraction Fade(Fraction t) => t * t * t * (t * (t * F6 - F15) + F10);
 
-    private static Fraction SmoothStep(Fraction edge0, Fraction edge1, Fraction x)
-    {
-        Fraction t = ((x - edge0) / (edge1 - edge0)).Limit01();
-        return t * t * (F3 - F2 * t);
-    }
-
-    private static Fraction Lerp(Fraction a, Fraction b, Fraction t) => a + (b - a) * t;
-
     private static double Hash01Raw(long x, long z, int seed)
     {
         unchecked
@@ -722,12 +901,7 @@ public sealed class TerrainField
             ulong h = (ulong)x * 0x9E3779B97F4A7C15UL
                 ^ (ulong)z * 0xBF58476D1CE4E5B9UL
                 ^ (ulong)(uint)seed * 0x94D049BB133111EBUL;
-            h ^= h >> 30;
-            h *= 0xBF58476D1CE4E5B9UL;
-            h ^= h >> 27;
-            h *= 0x94D049BB133111EBUL;
-            h ^= h >> 31;
-            return (h >> 11) * HashScaleDouble;
+            return (ModelMath.SplitMix64(h) >> 11) * HashScaleDouble;
         }
     }
 

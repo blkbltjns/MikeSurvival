@@ -56,12 +56,20 @@ public sealed class ClothingState
     /// and wetness loss (Havenith 1999 / ISO 7933: combined wind+movement cuts
     /// permeable clo up to 50-60%; soaking cuts up to 65%).</summary>
     public ThermalInsulationClo EffectiveInsulation(SpeedMps RelativeAirSpeedMps)
+        => ApplyInsulationLosses(DryInsulation, WindCutFor(RelativeAirSpeedMps), WetnessFrac);
+
+    internal Fraction WindCutFor(SpeedMps RelativeAirSpeedMps)
     {
         Fraction AirMps = RelativeAirSpeedMps.Mps().Max(Fraction.Zero);
-        Fraction WindCut = (Fraction.One - WindproofFrac.Limit01())
+        return (Fraction.One - WindproofFrac.Limit01())
             * (Fraction.Of(0.05) * AirMps).Min(Fraction.Of(0.50));
+    }
+
+    internal static ThermalInsulationClo ApplyInsulationLosses(
+        ThermalInsulationClo Dry, Fraction WindCut, Fraction WetnessFrac)
+    {
         Fraction WetCut = Fraction.Of(0.65) * WetnessFrac.Limit01();
-        ThermalInsulationClo Clo = DryInsulation * (Fraction.One - WindCut) * (Fraction.One - WetCut);
+        ThermalInsulationClo Clo = Dry * ((Fraction.One - WindCut) * (Fraction.One - WetCut));
         return ThermalInsulationClo.Max(Clo, ThermalInsulationClo.Clo(0.05));
     }
 

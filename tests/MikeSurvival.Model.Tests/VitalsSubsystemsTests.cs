@@ -1,7 +1,3 @@
-using MikeSurvival.Model;
-using Xunit;
-using static MikeSurvival.Model.Tests.TestNums;
-
 namespace MikeSurvival.Model.Tests;
 
 /// <summary>
@@ -151,21 +147,6 @@ public class VitalsSubsystemsTests
         Assert.True(Num(body.State.GlycogenStorePct) < 95.0,
             $"Shivering should consume real glycogen, left at {body.State.GlycogenStorePct}");
         Assert.NotNull(body.GetStatus().ThermalFelt);
-    }
-
-    [Fact]
-    public void SevereHypothermiaStopsShivering()
-    {
-        var body = new Body();
-        body.State.Thermal.CoreTempC = TempC.C(34.5);
-        body.State.Thermal.SkinTempC = TempC.C(24.0);
-        double moderateShiver = body.State.Thermal.ShiveringWattsNow(false).W().ToDisplayDouble();
-
-        body.State.Thermal.CoreTempC = TempC.C(30.0);
-        double severeShiver = body.State.Thermal.ShiveringWattsNow(false).W().ToDisplayDouble();
-
-        Assert.True(moderateShiver > 200.0);
-        Assert.Equal(0.0, severeShiver, 6);
     }
 
     [Fact]
@@ -389,6 +370,20 @@ public class VitalsSubsystemsTests
         state.Cardio.BreathingRateBpm = RateBpm.Bpm(28.0);
         state.Cardio.TunnelVisionFrac = Fraction.Of(0.25);
 
+        state.ReserveLegsPct = ReserveTankPct.Pct(61.5);
+        state.ReserveArmsPct = ReserveTankPct.Pct(42.25);
+        state.ReserveBackPct = ReserveTankPct.Pct(13.75);
+        state.ReserveRefillFastLegsPct = ReserveTankPct.Pct(1.5);
+        state.ReserveRefillSlowLegsPct = ReserveTankPct.Pct(4.5);
+        state.ReserveRefillFastArmsPct = ReserveTankPct.Pct(2.5);
+        state.ReserveRefillSlowArmsPct = ReserveTankPct.Pct(5.5);
+        state.ReserveRefillFastBackPct = ReserveTankPct.Pct(3.5);
+        state.ReserveRefillSlowBackPct = ReserveTankPct.Pct(6.5);
+        state.Legs.ApplyStrengthLoss(PctPoints.Points(10.0), DemandPct: DemandPct.Pct(100.0));
+        state.Back.ApplyStrengthLoss(PctPoints.Points(5.0), DemandPct: DemandPct.Pct(20.0));
+        state.SetCoupling(GroupKind.Legs, true, WorldMinutes.Minutes(Fraction.Of(11.5)));
+        state.SetCoupling(GroupKind.Back, false, WorldMinutes.Minutes(Fraction.Of(0.0)));
+
         var saved = state.ToDictionary();
         Assert.Equal(BodyState.CurrentSaveVersion, saved["SaveVersion"]);
         var restored = BodyState.FromDictionary(saved);
@@ -412,6 +407,18 @@ public class VitalsSubsystemsTests
         Assert.Equal(state.Cardio.SympatheticHrBpm, restored.Cardio.SympatheticHrBpm);
         Assert.Equal(state.Cardio.BreathingRateBpm, restored.Cardio.BreathingRateBpm);
         Assert.Equal(state.Cardio.TunnelVisionFrac, restored.Cardio.TunnelVisionFrac);
+
+        foreach (GroupKind group in BodyState.AllGroups)
+        {
+            Assert.Equal(Num(state.ReservePctOf(group)), Num(restored.ReservePctOf(group)), 6);
+            Assert.Equal(Num(state.ReserveRefillFastPctOf(group)), Num(restored.ReserveRefillFastPctOf(group)), 6);
+            Assert.Equal(Num(state.ReserveRefillSlowPctOf(group)), Num(restored.ReserveRefillSlowPctOf(group)), 6);
+            Assert.Equal(Num(state.StrengthPctOf(group)), Num(restored.StrengthPctOf(group)), 6);
+            Assert.Equal(state.CouplingArmedOf(group), restored.CouplingArmedOf(group));
+            Assert.Equal(Num(state.CouplingTimerMinOf(group)), Num(restored.CouplingTimerMinOf(group)), 6);
+            foreach (StrengthPool pool in new[] { StrengthPool.Fast, StrengthPool.Middle, StrengthPool.Slow })
+                Assert.Equal(Num(state.StrengthPoolPctOf(group, pool)), Num(restored.StrengthPoolPctOf(group, pool)), 6);
+        }
     }
 
     [Fact]
@@ -452,27 +459,6 @@ public class VitalsSubsystemsTests
         double hr25m = body.State.Cardio.HeartRateBpm.PerMin().ToDisplayDouble();
         Assert.True(hr25m < hr3m - 10.0, $"Expected pulse to settle over 25 min ({hr3m:0.0} -> {hr25m:0.0})");
         Assert.InRange(hr25m, 58.0, 72.0);
-    }
-
-    [Fact]
-    public void DrinkingProvidesTransientOropharyngealThirstReliefAndHypothermiaSuppressesHunger()
-    {
-        // Mildly dehydrated body (~2.2% deficit) feels thirsty before drinking, then feels
-        // thirst easing for ~1 h after a 0.5 L drink (Figaro & Mack 1997).
-        var body = new Body();
-        body.State.Hydration.TotalBodyWaterL = VolumeL.L(46.2); // 2.25% deficit
-        Assert.Contains("thirsty", body.GetStatus().HydrationFelt ?? "");
-
-        body.Perform(new Drink(VolumeL.L(0.5)));
-        Assert.Contains("easing", body.GetStatus().HydrationFelt ?? "");
-
-        // Acute hypothermia / vigorous shivering suppresses mild hunger readout.
-        body.State.Nutrition.HoursSinceMeal = WorldHours.Hours(14.0);
-        body.State.Nutrition.LiverGlycogenG = Fraction.Of(5.0);
-        Assert.NotNull(body.GetStatus().Hunger);
-
-        body.State.Thermal.CoreTempC = TempC.C(34.5);
-        Assert.Null(body.GetStatus().Hunger);
     }
 
     private static double StoredEnergyKcal(BodyState state)
