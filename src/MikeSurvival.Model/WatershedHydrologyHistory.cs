@@ -464,6 +464,19 @@ public sealed class WatershedHydrologyHistory
     }
 
     /// <summary>
+    /// Returns the local macro-cell water-stage revision owning global 64 m sub-cell
+    /// (<paramref name="worldSubX"/>, <paramref name="worldSubZ"/>), or 0 if that macro-cell is not yet loaded.
+    /// Allows near-field dynamic blocks to react strictly to their own watershed partition rather than global focus.
+    /// </summary>
+    public int GetSubCellWaterStageRevision(int worldSubX, int worldSubZ)
+    {
+        var coord = new SubCellCoord(worldSubX, worldSubZ);
+        if (!_cellLookup.TryGetValue(coord.MacroCell, out MacroCellHydrologyState? cell) || cell is null)
+            return 0;
+        return cell.WaterStageRevision;
+    }
+
+    /// <summary>
     /// Re-anchors this watershed history engine to an updated or calendar-reset
     /// <see cref="RockiesWeatherModel"/>, resetting all volatile partition water state back to the
     /// new USGS Oct-1 Water Year anchor while preserving all registered topology and persisted

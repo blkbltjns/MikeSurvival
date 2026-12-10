@@ -7,7 +7,7 @@ same netstandard2.1 surface and under the same contract gate — every quantity
 it shows or takes is a typed unit, and no member of its surface declares a raw
 double.
 
-## The 3D terrain field and chunk store
+## The 3D terrain field and cell store
 
 `TerrainField` is an unbounded deterministic procedural geology field keyed to a
 single shared `worldSeed` at **true 1:1 Colorado Rockies vertical and horizontal
@@ -75,8 +75,12 @@ over `TerrainField` via the **Unified Multi-Rate Watershed History Engine
 
 Each **`64 m × 64 m` unified simulation cell** (`(subX, subZ)`, matching
 `LocalFluvialErosionField` tiles and Godot `TerrainStreamer3D` render batches
-1:1 with zero separate chunk-spawning layer) directly owns its history-grown
-vegetation, geological rocks/overhangs, and player structures
+1:1 with zero separate cell-spawning layer) directly owns its history-grown
+vegetation, geological rocks/overhangs (including 10,000-year Holocene
+stream-exhumed `GeologyBuriedBoulder` lag boulders where `ShouldExhume(boulder,
+carvedBedElev)` holds, deduplicated cleanly with `DynamicWaterField` while
+un-incised hillside boulders remain hidden underground, plus volumetric soil
+stoniness `SoilCobbleFractionFrac`), and player structures
 (`ecohydrology-design.md`, `geology-design.md`), exposed via
 `GetCellFeatures(subX, subZ)` and `CellFeatureRevision` as `WorldFeature`
 records (`ConiferTree`, `DeciduousTree`, `DeadfallLog`, `Boulder`,

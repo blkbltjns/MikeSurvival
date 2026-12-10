@@ -647,25 +647,37 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
 
                 float renderedY;
                 float edgeAlpha;
-                if (depth > 0.002f)
+                if (depth > 0.004f)
                 {
                     if (hasTerrainGrid)
                     {
-                        float fade = GodotMath.SmoothStep01(0.004f, 0.020f, depth);
-                        float clearance = (0.016f + MathF.Min(depth, 0.08f) * 0.25f) * fade;
+                        float fade = GodotMath.SmoothStep01(0.012f, 0.055f, depth);
+                        float clearance = (0.006f + MathF.Min(depth, 0.06f) * 0.12f) * fade;
                         renderedY = MathF.Max(rawSurfY, terrainTriY + clearance);
                     }
                     else
                     {
                         renderedY = rawSurfY;
                     }
-                    edgeAlpha = 1.0f;
+                    edgeAlpha = GodotMath.SmoothStep01(0.004f, 0.045f, depth);
                     sumWetY += renderedY;
                     wetYCount++;
                 }
                 else
                 {
-                    renderedY = (hasTerrainGrid ? terrainTriY : rawSurfY) - 0.03f;
+                    // Tuck dry / near-dry shore vertices cleanly below local terrain and never uphill above
+                    // adjacent water surfaces so zero flat water triangle can pierce sloped dry banks.
+                    float bankTuckY = (hasTerrainGrid ? terrainTriY : rawSurfY) - 0.045f;
+                    float wetRefY = float.PositiveInfinity;
+                    if (vx > 0 && depthArr[idx - 1] > 0.004f)
+                        wetRefY = MathF.Min(wetRefY, surfYArr[idx - 1]);
+                    if (vx + 1 < GridVertsSide && depthArr[idx + 1] > 0.004f)
+                        wetRefY = MathF.Min(wetRefY, surfYArr[idx + 1]);
+                    if (vz > 0 && depthArr[idx - GridVertsSide] > 0.004f)
+                        wetRefY = MathF.Min(wetRefY, surfYArr[idx - GridVertsSide]);
+                    if (vz + 1 < GridVertsSide && depthArr[idx + GridVertsSide] > 0.004f)
+                        wetRefY = MathF.Min(wetRefY, surfYArr[idx + GridVertsSide]);
+                    renderedY = float.IsFinite(wetRefY) ? MathF.Min(bankTuckY, wetRefY) : bankTuckY;
                     edgeAlpha = 0.0f;
                 }
 
@@ -794,16 +806,19 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         }
         else
         {
-            // Check if allocated block membership changed even without allocations.
+            // Check if wet block membership changed even without allocations.
+            int wetCount = 0;
             foreach (var kv in _blocks)
             {
+                if (!kv.Value.HasWater) continue;
+                wetCount++;
                 if (!_previousMaskBlocks.Contains(kv.Key))
                 {
                     _maskDirty = true;
                     break;
                 }
             }
-            if (!_maskDirty && _blocks.Count != _previousMaskBlocks.Count)
+            if (!_maskDirty && wetCount != _previousMaskBlocks.Count)
                 _maskDirty = true;
         }
 
@@ -813,6 +828,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             _previousMaskBlocks.Clear();
             foreach (var kv in _blocks)
             {
+                if (!kv.Value.HasWater) continue;
                 _previousMaskBlocks.Add(kv.Key);
                 int mx = kv.Key.Bx - _maskBaseBx;
                 int mz = kv.Key.Bz - _maskBaseBz;
@@ -830,7 +846,6 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         const float maskSpanMeters = MaskGridSize * DynamicWaterField.BlockSpanMeters; // 512 m
 
         SetHydrologyMaskUniforms(WildernessAssets.HydrologyWaterMaterial, maskOrigin, maskSpanMeters);
-        SetHydrologyMaskUniforms(WildernessAssets.HydrologyStreamMaterial, maskOrigin, maskSpanMeters);
     }
 
     private void SetHydrologyMaskUniforms(ShaderMaterial mat, Vector2 maskOrigin, float maskSpanMeters)
@@ -919,7 +934,13 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
 
         IReadOnlyList<DynamicWaterBoulderObstacle> geoBoulders = dynamicWater.GeologyBoulders;
         for (int i = 0; i < geoBoulders.Count; i++)
-            AddBoulderObstacleMesh(geoBoulders[i], "GeoBoulder", castShadow: true, originXMeters, originZMeters);
+        {
+            DynamicWaterBoulderObstacle gb = geoBoulders[i];
+            if (gb.IsStaticChunkLagBoulder)
+                continue;
+            bool castShadow = gb.HeightMeters.Meters().ToDisplayDouble() >= 0.25;
+            AddBoulderObstacleMesh(gb, "GeoBoulder", castShadow: castShadow, originXMeters, originZMeters);
+        }
     }
 
     private void AddBoulderObstacleMesh(
@@ -1142,6 +1163,8 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         var st = new SurfaceTool();
         st.Begin(Mesh.PrimitiveType.Triangles);
 
+        float skirtDepth = -MathF.Max(0.08f, MathF.Min(0.45f, hMax * 0.55f));
+        float crownBump = MathF.Min(0.015f, hMax * 0.08f);
         var verts = new Vector3[(totalRings + 1) * (segs + 1)];
         for (int ir = 0; ir <= totalRings; ir++)
         {
@@ -1156,7 +1179,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                 float facet = 1.0f + 0.045f * MathF.Sin(ang * 3.0f + boulder.Id) * MathF.Sin(frac * MathF.PI);
                 float x = r * MathF.Cos(ang);
                 float z = r * MathF.Sin(ang);
-                float y = isSkirt ? -0.45f : baseH * facet + (1.0f - frac) * 0.015f;
+                float y = isSkirt ? skirtDepth : baseH * facet + (1.0f - frac) * crownBump;
                 verts[ir * (segs + 1) + iseg] = new Vector3(x, y, z);
             }
         }

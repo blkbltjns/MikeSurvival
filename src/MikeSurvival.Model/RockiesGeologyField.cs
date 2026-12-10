@@ -14,6 +14,7 @@ public readonly struct RockiesGeologySample
     public float BedrockErodibilityFactor { get; }
     public Meter BaseGrainD50Meters { get; }
     public Meter EffectiveAslMeters { get; }
+    public Fraction SoilCobbleFractionFrac { get; }
 
     public RockiesGeologySample(
         Meter bedrockElevMeters,
@@ -22,6 +23,25 @@ public readonly struct RockiesGeologySample
         Fraction fractureWeaknessFrac,
         Meter baseGrainD50Meters,
         Meter effectiveAslMeters)
+        : this(
+            bedrockElevMeters,
+            regolithSoilThicknessMeters,
+            rockTensileStrengthMpa,
+            fractureWeaknessFrac,
+            baseGrainD50Meters,
+            effectiveAslMeters,
+            Fraction.Of(0.42))
+    {
+    }
+
+    public RockiesGeologySample(
+        Meter bedrockElevMeters,
+        Meter regolithSoilThicknessMeters,
+        float rockTensileStrengthMpa,
+        Fraction fractureWeaknessFrac,
+        Meter baseGrainD50Meters,
+        Meter effectiveAslMeters,
+        Fraction soilCobbleFractionFrac)
     {
         BedrockElevMeters = bedrockElevMeters;
         RegolithSoilThicknessMeters = Meter.Max(Meter.Zero, regolithSoilThicknessMeters);
@@ -32,6 +52,7 @@ public readonly struct RockiesGeologySample
             FractureWeaknessFrac);
         BaseGrainD50Meters = Meter.Max(Meter.Create(0.001), baseGrainD50Meters);
         EffectiveAslMeters = effectiveAslMeters;
+        SoilCobbleFractionFrac = soilCobbleFractionFrac.LimitTo(Fraction.Of(0.08), Fraction.Of(0.92));
     }
 }
 
@@ -117,10 +138,15 @@ public sealed class RockiesGeologyField
     }
 
     /// <summary>
-    /// Returns true when surrounding bed erosion lowers the surface below TopElevMeters - 0.10 m.
+    /// Returns true when surrounding bed erosion lowers the surface below
+    /// <c>TopElevMeters - min(0.10 m, 0.35 * HeightMeters)</c> so small cobbles uncover
+    /// proportionally faster than large glacial erratics.
     /// </summary>
     public static bool ShouldExhume(GeologyBuriedBoulder boulder, Meter currentBedElevMeters)
-        => currentBedElevMeters < boulder.TopElevMeters - Meter.Create(0.10);
+    {
+        Meter thresh = Meter.Min(Meter.Create(0.10), boulder.HeightMeters * Fraction.Of(0.35));
+        return currentBedElevMeters < boulder.TopElevMeters - thresh;
+    }
 
     public RockiesGeologySample SampleAt(Meter xMeters, Meter zMeters)
         => SampleAtCore(xMeters, zMeters, _sampleElevMeters);
@@ -224,6 +250,16 @@ public sealed class RockiesGeologyField
             0.2,
             maxBedrockElev);
         Meter effectiveAsl = MapLocalOrAslElevationMeters(Meter.Create(centerSurface));
+        Fraction soilCobbleFrac = ComputeSoilCobbleFractionFrac(
+            Meter.Create(x),
+            Meter.Create(z),
+            Meter.Create(centerSurface),
+            Fraction.Of(slopeMag),
+            Fraction.Of(laplacian),
+            Fraction.Of(soilThicknessMeters),
+            Fraction.Of(ribStrengthBoostMpa),
+            Fraction.Of(fractureWeaknessFrac),
+            Fraction.Of(tillWeight));
 
         return new RockiesGeologySample(
             bedrockElevMeters: Meter.Create(bedrockElev),
@@ -231,7 +267,8 @@ public sealed class RockiesGeologyField
             rockTensileStrengthMpa: (float)rockTensileStrengthMpa,
             fractureWeaknessFrac: Fraction.Of(fractureWeaknessFrac),
             baseGrainD50Meters: Meter.Create(baseGrainD50Meters),
-            effectiveAslMeters: effectiveAsl);
+            effectiveAslMeters: effectiveAsl,
+            soilCobbleFractionFrac: soilCobbleFrac);
     }
 
     public Meter SampleEffectiveAslMeters(Meter localElevMeters)
@@ -257,6 +294,20 @@ public sealed class RockiesGeologyField
         Meter maxXMeters,
         Meter maxZMeters,
         List<GeologyBuriedBoulder> destination)
+        => CollectBuriedBouldersInBounds(minXMeters, minZMeters, maxXMeters, maxZMeters, destination, surfaceElevationSampler: null);
+
+    /// <summary>
+    /// Deterministically populates <paramref name="destination"/> with all buried glacial-till and
+    /// colluvial lag boulders whose circular footprint intersects [minXMeters, maxXMeters] x [minZMeters, maxZMeters],
+    /// optionally anchoring overburden depth to an explicit pre-carve <paramref name="surfaceElevationSampler"/>.
+    /// </summary>
+    public void CollectBuriedBouldersInBounds(
+        Meter minXMeters,
+        Meter minZMeters,
+        Meter maxXMeters,
+        Meter maxZMeters,
+        List<GeologyBuriedBoulder> destination,
+        Func<Meter, Meter, Meter>? surfaceElevationSampler)
     {
         if (destination is null)
             throw new ArgumentNullException(nameof(destination));
@@ -268,19 +319,19 @@ public sealed class RockiesGeologyField
         if (maxX < minX || maxZ < minZ)
             return;
 
-        const double maxRadiusMargin = 2.0;
+        const double maxRadiusMargin = 2.4;
         int minCx = (int)Math.Floor((minX - maxRadiusMargin) / BoulderChunkSpanMeters);
         int maxCx = (int)Math.Floor((maxX + maxRadiusMargin) / BoulderChunkSpanMeters);
         int minCz = (int)Math.Floor((minZ - maxRadiusMargin) / BoulderChunkSpanMeters);
         int maxCz = (int)Math.Floor((maxZ + maxRadiusMargin) / BoulderChunkSpanMeters);
 
-        var chunkBoulders = new List<GeologyBuriedBoulder>(16);
+        var chunkBoulders = new List<GeologyBuriedBoulder>(64);
         for (int cz = minCz; cz <= maxCz; cz++)
         {
             for (int cx = minCx; cx <= maxCx; cx++)
             {
                 chunkBoulders.Clear();
-                GenerateChunkBoulders(cx, cz, chunkBoulders);
+                GenerateChunkBoulders(cx, cz, chunkBoulders, surfaceElevationSampler);
                 for (int i = 0; i < chunkBoulders.Count; i++)
                 {
                     GeologyBuriedBoulder b = chunkBoulders[i];
@@ -294,48 +345,105 @@ public sealed class RockiesGeologyField
         }
     }
 
-    private void GenerateChunkBoulders(int cx, int cz, List<GeologyBuriedBoulder> chunkBoulders)
+    private void GenerateChunkBoulders(
+        int cx,
+        int cz,
+        List<GeologyBuriedBoulder> chunkBoulders,
+        Func<Meter, Meter, Meter>? surfaceElevationSampler)
     {
-        // Keep boulder centers inset by 1.6 m from chunk border so radii <= 1.25 m never overlap neighbor chunks.
         double originX = cx * BoulderChunkSpanMeters;
         double originZ = cz * BoulderChunkSpanMeters;
-        double innerMinX = originX + 1.6;
-        double innerMaxX = originX + BoulderChunkSpanMeters - 1.6;
-        double innerMinZ = originZ + 1.6;
-        double innerMaxZ = originZ + BoulderChunkSpanMeters - 1.6;
 
         ulong rngState = SeedChunkState(Seed, cx, cz);
         long baseId = EncodeChunkBaseId(cx, cz);
 
-        const int targetBuriedCount = 12;
+        // Power-law Rockies glacial-till / colluvial clast size spectrum (~48-60 per 64x64 m chunk):
+        // ~4% rare huge glacial erratics (0-2), ~16% lag boulders, ~25% medium creek stones, ~55% cobbles.
+        int targetBuriedCount = 48 + (int)Math.Floor(NextRange(ref rngState, 0.0, 1.0) * 13.0);
         int attempts = 0;
         int localIndex = 0;
 
-        while (chunkBoulders.Count < targetBuriedCount && attempts < 140)
+        while (chunkBoulders.Count < targetBuriedCount && attempts < 420)
         {
             attempts++;
-            double bx = NextRange(ref rngState, innerMinX, innerMaxX);
-            double bz = NextRange(ref rngState, innerMinZ, innerMaxZ);
 
-            RockiesGeologySample ground = SampleAt(Meter.Create(bx), Meter.Create(bz));
+            double tierRoll = NextRange(ref rngState, 0.0, 1.0);
+            double minRadiusM;
+            double maxRadiusM;
+            double minHeightM;
+            double maxHeightCapM;
+            double minSoilM;
+            double overlapMarginM;
+
+            if (tierRoll < 0.04)
+            {
+                // Rare huge glacial erratics (~4%, 0-2 per chunk)
+                minRadiusM = 1.15;
+                maxRadiusM = 2.05;
+                minHeightM = 1.00;
+                maxHeightCapM = 1.95;
+                minSoilM = 1.15;
+                overlapMarginM = 0.75;
+            }
+            else if (tierRoll < 0.20)
+            {
+                // Classic lag boulders (~16%)
+                minRadiusM = 0.45;
+                maxRadiusM = 1.15;
+                minHeightM = 0.38;
+                maxHeightCapM = 1.00;
+                minSoilM = 0.55;
+                overlapMarginM = 0.45;
+            }
+            else if (tierRoll < 0.45)
+            {
+                // Medium creek rocks / fieldstones (~25%)
+                minRadiusM = 0.22;
+                maxRadiusM = 0.45;
+                minHeightM = 0.20;
+                maxHeightCapM = 0.42;
+                minSoilM = 0.35;
+                overlapMarginM = 0.18;
+            }
+            else
+            {
+                // Cobbles & small stones (~55%)
+                minRadiusM = 0.08;
+                maxRadiusM = 0.22;
+                minHeightM = 0.06;
+                maxHeightCapM = 0.20;
+                minSoilM = 0.22;
+                overlapMarginM = 0.08;
+            }
+
+            // Right-skewed power-law draw inside the tier band so smaller clasts remain more frequent than larger ones.
+            double uSize = NextRange(ref rngState, 0.0, 1.0);
+            double radiusM = minRadiusM + (maxRadiusM - minRadiusM) * (uSize * uSize);
+            double insetM = Math.Max(0.4, radiusM + 0.35);
+            double bx = NextRange(ref rngState, originX + insetM, originX + BoulderChunkSpanMeters - insetM);
+            double bz = NextRange(ref rngState, originZ + insetM, originZ + BoulderChunkSpanMeters - insetM);
+
+            RockiesGeologySample ground = surfaceElevationSampler != null
+                ? SampleAtRaw(Meter.Create(bx), Meter.Create(bz), surfaceElevationSampler)
+                : SampleAt(Meter.Create(bx), Meter.Create(bz));
             double soilM = ground.RegolithSoilThicknessMeters.Meters().ToDisplayDouble();
-            if (soilM < 0.55)
+            if (soilM < minSoilM)
                 continue;
 
-            double radiusM = NextRange(ref rngState, 0.45, 1.25);
-            if (HasLocalOverlap(chunkBoulders, bx, bz, radiusM, marginMeters: 0.55))
+            if (HasLocalOverlap(chunkBoulders, bx, bz, radiusM, overlapMarginM))
                 continue;
 
-            double maxHeight = Math.Min(0.95, soilM - 0.12);
-            if (maxHeight < 0.38)
+            double maxHeight = Math.Min(maxHeightCapM, soilM - 0.06);
+            if (maxHeight < minHeightM)
                 continue;
 
-            double heightM = NextRange(ref rngState, 0.38, maxHeight);
-            double maxBurial = Math.Min(0.85, soilM - heightM - 0.02);
-            if (maxBurial < 0.06)
+            double heightM = NextRange(ref rngState, minHeightM, maxHeight);
+            double minBurial = Math.Min(0.06, Math.Max(0.02, heightM * 0.25));
+            double maxBurial = Math.Min(0.85, soilM - heightM - 0.01);
+            if (maxBurial < minBurial)
                 continue;
 
-            double burialDepth = NextRange(ref rngState, 0.06, maxBurial);
+            double burialDepth = NextRange(ref rngState, minBurial, maxBurial);
             double surfaceM = ground.SurfaceElevMeters.Meters().ToDisplayDouble();
             double bedrockM = ground.BedrockElevMeters.Meters().ToDisplayDouble();
             double topElev = surfaceM - burialDepth;
@@ -513,6 +621,54 @@ public sealed class RockiesGeologyField
         double rockySlopeWeight = Math.Clamp(slopeMag * 1.15 + Math.Clamp(ribStrengthBoostMpa / 5.0, 0.0, 1.0) * 0.45, 0.0, 1.0);
         double coarseMix = Math.Clamp(0.55 * rockySlopeWeight + 0.35 * (1.0 - alluvialFloorWeight) + 0.20 * tillWeight * (1.0 - alluvialFloorWeight), 0.0, 1.0);
         return 0.005 + 0.019 * coarseMix;
+    }
+
+    private Fraction ComputeSoilCobbleFractionFrac(
+        Meter xMeters,
+        Meter zMeters,
+        Meter elevMeters,
+        Fraction slopeMag,
+        Fraction laplacian,
+        Fraction soilThicknessM,
+        Fraction ribStrengthBoostMpa,
+        Fraction fractureWeaknessFrac,
+        Fraction tillWeight)
+    {
+        // Deep concave valley meadow alluvium (~0.10-0.22): low elevation, gentle slope, thick fine fill.
+        Fraction lowValley = Fraction.One - ModelMath.SmoothStep(Fraction.Of(8.0), Fraction.Of(32.0), elevMeters.Meters());
+        Fraction slopeRatioFlat = slopeMag / Fraction.Of(0.15);
+        Fraction flatSlope = (-(slopeRatioFlat * slopeRatioFlat)).Exp();
+        Fraction deepFill = ModelMath.SmoothStep(Fraction.Of(0.85), Fraction.Of(1.85), soilThicknessM);
+        Fraction concaveBias = Fraction.Of(0.75)
+            + Fraction.Of(0.25) * ModelMath.SmoothStep(Fraction.Of(0.02), Fraction.Of(-0.08), laplacian);
+        Fraction alluvialMeadowWeight = (lowValley * flatSlope * deepFill * concaveBias).Limit01();
+
+        // Forested colluvial hillslopes and Pinedale glacial till (~0.35-0.65).
+        Fraction colluvialSlope = ModelMath.SmoothStep(Fraction.Of(0.10), Fraction.Of(0.46), slopeMag);
+        Fraction moraineTillWeight = tillWeight * (Fraction.One - alluvialMeadowWeight);
+
+        // Talus aprons, granite dike exposures, and thin alpine ridge soils (~0.65-0.90).
+        Fraction talusSlope = ModelMath.SmoothStep(Fraction.Of(0.45), Fraction.Of(0.85), slopeMag);
+        Fraction thinRegolith = Fraction.One - ModelMath.SmoothStep(Fraction.Of(0.20), Fraction.Of(0.75), soilThicknessM);
+        Fraction alpineZone = ModelMath.SmoothStep(Fraction.Of(105.0), Fraction.Of(185.0), elevMeters.Meters());
+        Fraction ribExposure = (ribStrengthBoostMpa / Fraction.Of(5.0)).Limit01();
+
+        Fraction textureRipple = Fraction.Of(0.035)
+            * (xMeters.Meters() * Fraction.Of(0.052) + Fraction.Of(_phaseA)).Sin()
+            * (zMeters.Meters() * Fraction.Of(0.047) + Fraction.Of(_phaseB)).Cos();
+
+        Fraction rawCobble = Fraction.Of(0.32)
+            - Fraction.Of(0.21) * alluvialMeadowWeight
+            + Fraction.Of(0.21) * colluvialSlope
+            + Fraction.Of(0.17) * moraineTillWeight
+            + Fraction.Of(0.24) * talusSlope
+            + Fraction.Of(0.16) * thinRegolith
+            + Fraction.Of(0.10) * alpineZone
+            + Fraction.Of(0.08) * ribExposure
+            + Fraction.Of(0.04) * fractureWeaknessFrac
+            + textureRipple;
+
+        return rawCobble.LimitTo(Fraction.Of(0.08), Fraction.Of(0.92));
     }
 
     private static double DistanceToCurvedSegment(

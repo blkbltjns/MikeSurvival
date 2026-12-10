@@ -129,7 +129,14 @@ public sealed class EcohydrologyField
     public static readonly Fraction GreenWoodInitialMoistureFrac = Fraction.Of(0.58);
     public static readonly Fraction SeasonedSnagMoistureFrac = Fraction.Of(0.20);
     public static readonly Fraction LightningExplosiveCurrentKiloAmps = Fraction.Of(32.0); // Cambial steam-flash shattering threshold [D]
-    public static readonly WorldSeconds LightningSlotDuration = WorldSeconds.Seconds(10.0); // Canonical 10-s semigroup slot [D]
+    public static readonly WorldSeconds LightningSlotDuration = WorldSeconds.Seconds(10.0); // Canonical 10-s reference polling cadence [D]
+    public static readonly WorldSeconds LightningBlockDuration = WorldSeconds.Seconds(1800.0); // 30-min canonical convective storm block [D]
+    private const int LightningBlocksPerDay = 48;
+    private const int MaxStrikesPerBlock = 6;
+    private static readonly Fraction CanonicalDailyMinDropC = Fraction.Of(4.0);
+    private static readonly Fraction QuarterFrac = Fraction.Of(0.25);
+    private static readonly WorldSeconds QuarterDaySeconds = WorldSeconds.Seconds(21600.0);
+    private static readonly Fraction CellAreaKm2 = Fraction.Of(4096.0 / 1_000_000.0);
 
     private static readonly Meter LogDecayRefDiameterMeters = Meter.Create(0.35);
     private static readonly Fraction LogMinTauYears = Fraction.Of(16.0);
@@ -150,20 +157,34 @@ public sealed class EcohydrologyField
 
     private static readonly BiomassKgPerM2 TinyBiomass = BiomassKgPerM2.KgPerM2(1e-6);
 
+    /// <summary>
+    /// Optional authoritative daily watershed hydrology provider for compaction re-materialization
+    /// (<see cref="EnsureMaterialized"/>) so compacted cells replay the exact historical daily
+    /// <c>(SoilSaturationFrac, GroundSweMeters, DaysSinceRain)</c> synced via <see cref="SyncMidnightFromWatershed"/>.
+    /// </summary>
+    public delegate bool EcoDailyHydrologyProvider(
+        int subX,
+        int subZ,
+        long dayIdx,
+        out Fraction soilSaturationFrac,
+        out Meter groundSweMeters,
+        out WorldSeconds daysSinceRain);
+
     private readonly ulong _worldSeed;
     private readonly Func<Meter, Meter, EcoSiteCondition> _siteSampler;
     private readonly Func<Meter, Meter, Meter, bool>? _stemPlacementFilter;
     private WorldTimeSeconds _waterYearStartWorldTime;
     private readonly int _spinupSteps;
     private EcoMetTickSampler _metSampler;
+    private EcoDailyHydrologyProvider? _authoritativeDailyHydrologyProvider;
     private readonly ConcurrentDictionary<(int SubX, int SubZ), EcohydrologySubCellState> _cells = new();
     private readonly Dictionary<(int SubX, int SubZ), List<PlayerFellingStamp>> _fellingStamps = new();
     private readonly Dictionary<(int SubX, int SubZ), List<PlayerStickPickupStamp>> _stickPickupStamps = new();
     private readonly Dictionary<(int SubX, int SubZ), List<EcoLightningStrikeStamp>> _lightningStrikeStamps = new();
-    private readonly Dictionary<(int SubX, int SubZ), HashSet<long>> _liveLightningPolledDays = new();
     private readonly object _stampsLock = new();
     private readonly ThreadLocal<EcoSpinupWorkspace> _threadWorkspace = new(() => new EcoSpinupWorkspace());
     private readonly ThreadLocal<List<(int SubX, int SubZ)>> _batchSortScratch = new(() => new List<(int SubX, int SubZ)>(256));
+    private readonly ThreadLocal<List<EcoLightningStrikeStamp>> _lightningScheduleScratch = new(() => new List<EcoLightningStrikeStamp>(8));
     private int _globalCellFeatureRevision;
 
     public ulong WorldSeed => _worldSeed;
@@ -202,8 +223,107 @@ public sealed class EcohydrologyField
     }
 
     /// <summary>
+    /// Registers an optional authoritative daily watershed hydrology provider used during
+    /// <see cref="EnsureMaterialized"/> / <see cref="JumpCellToWorldTime"/> replay so compacted cells
+    /// match stay-present <see cref="SyncMidnightFromWatershed"/> cells bit-identically.
+    /// </summary>
+    public void SetAuthoritativeDailyHydrologyProvider(EcoDailyHydrologyProvider? provider)
+        => _authoritativeDailyHydrologyProvider = provider;
+
+    /// <summary>
+    /// Builds the canonical daily <see cref="EcoMetTick"/> from a 4-quarter averaged
+    /// <see cref="WatershedWeatherForcing"/> so stay-present midnight stepping, late materialization,
+    /// and compacted replay share identical thermodynamics and <c>DailyMinTempC = AirTempC - 4 °C</c>.
+    /// </summary>
+    public static EcoMetTick BuildDailyEcoMetTickFromForcing(
+        in EcoSiteCondition site,
+        in WatershedWeatherForcing forcing,
+        int dayOfYear)
+    {
+        PressureKpa es = EcoClimatePhysics.SatVaporPressure(forcing.AirTempC);
+        PressureKpa vpd = es * (Fraction.One - forcing.RelativeHumidityFrac.Limit01());
+        PressureKpa pressure = EcoClimatePhysics.BarometricPressure(site.ElevationMeters);
+        Meter rainM = forcing.RainRateMps * SecondsPerDay;
+        Meter snowM = forcing.SnowSweRateMps * SecondsPerDay;
+        return new EcoMetTick(
+            dayOfYear: dayOfYear,
+            airTempC: forcing.AirTempC,
+            dailyMinTempC: forcing.AirTempC - CanonicalDailyMinDropC,
+            solarOpenWPerM2: forcing.SolarIrradianceWPerM2,
+            relativeHumidityFrac: forcing.RelativeHumidityFrac,
+            vpdKpa: vpd,
+            barometricPressureKpa: pressure,
+            openWindSpeedMps: forcing.WindSpeedMps,
+            rainDepthMeters: rainM,
+            snowSweDepthMeters: snowM,
+            durationSeconds: SecondsPerDay);
+    }
+
+    /// <summary>
+    /// Samples the canonical 4-quarter diurnal-average daily <see cref="EcoMetTick"/> for
+    /// <paramref name="dayStart"/> so <see cref="ReplayToWorldTime"/>, <see cref="PollLiveThunderstormStrikes(int, int, int, WorldTimeSeconds, WorldTimeSeconds, List{EcoLightningStrikeEvent}, bool)"/>,
+    /// and <see cref="SyncMidnightFromWatershed"/> produce bit-identical daily forcing.
+    /// </summary>
+    public static EcoMetTick SampleCanonicalDailyMet(
+        EcoMetTickSampler sampler,
+        ulong worldSeed,
+        WorldTimeSeconds dayStart,
+        in EcoSiteCondition site,
+        bool drySummerSpell = false)
+    {
+        if (sampler is null) throw new ArgumentNullException(nameof(sampler));
+
+        // Default EcoClimatePhysics daily sampler is unified onto exact 4 diurnal quadrature quarters (3h, 9h, 15h, 21h).
+        if (sampler == (EcoMetTickSampler)EcoClimatePhysics.SampleDeterministicTick)
+        {
+            EcoMetTick q0 = sampler(worldSeed, dayStart, QuarterDaySeconds, in site, drySummerSpell);
+            EcoMetTick q1 = sampler(worldSeed, dayStart + QuarterDaySeconds, QuarterDaySeconds, in site, drySummerSpell);
+            EcoMetTick q2 = sampler(worldSeed, dayStart + QuarterDaySeconds * Fraction.Of(2.0), QuarterDaySeconds, in site, drySummerSpell);
+            EcoMetTick q3 = sampler(worldSeed, dayStart + QuarterDaySeconds * Fraction.Of(3.0), QuarterDaySeconds, in site, drySummerSpell);
+
+            TempC meanT = TempC.C(QuarterFrac * (q0.AirTempC.Celsius() + q1.AirTempC.Celsius() + q2.AirTempC.Celsius() + q3.AirTempC.Celsius()));
+            Fraction meanRh = (QuarterFrac * (q0.RelativeHumidityFrac + q1.RelativeHumidityFrac + q2.RelativeHumidityFrac + q3.RelativeHumidityFrac)).Limit01();
+            IrradianceWPerM2 meanSol = IrradianceWPerM2.WPerM2(QuarterFrac * (q0.SolarOpenWPerM2.WPerM2() + q1.SolarOpenWPerM2.WPerM2() + q2.SolarOpenWPerM2.WPerM2() + q3.SolarOpenWPerM2.WPerM2()));
+            SpeedMps meanWind = SpeedMps.Mps(QuarterFrac * (q0.OpenWindSpeedMps.Mps() + q1.OpenWindSpeedMps.Mps() + q2.OpenWindSpeedMps.Mps() + q3.OpenWindSpeedMps.Mps()));
+            Meter totalRain = q0.RainDepthMeters + q1.RainDepthMeters + q2.RainDepthMeters + q3.RainDepthMeters;
+            Meter totalSnow = q0.SnowSweDepthMeters + q1.SnowSweDepthMeters + q2.SnowSweDepthMeters + q3.SnowSweDepthMeters;
+            PressureKpa es = EcoClimatePhysics.SatVaporPressure(meanT);
+            PressureKpa vpd = es * (Fraction.One - meanRh);
+            PressureKpa pressure = EcoClimatePhysics.BarometricPressure(site.ElevationMeters);
+
+            return new EcoMetTick(
+                dayOfYear: q0.DayOfYear,
+                airTempC: meanT,
+                dailyMinTempC: meanT - CanonicalDailyMinDropC,
+                solarOpenWPerM2: meanSol,
+                relativeHumidityFrac: meanRh,
+                vpdKpa: vpd,
+                barometricPressureKpa: pressure,
+                openWindSpeedMps: meanWind,
+                rainDepthMeters: totalRain,
+                snowSweDepthMeters: totalSnow,
+                durationSeconds: SecondsPerDay);
+        }
+
+        EcoMetTick sampled = sampler(worldSeed, dayStart, SecondsPerDay, in site, drySummerSpell);
+        return new EcoMetTick(
+            dayOfYear: sampled.DayOfYear,
+            airTempC: sampled.AirTempC,
+            dailyMinTempC: sampled.AirTempC - CanonicalDailyMinDropC,
+            solarOpenWPerM2: sampled.SolarOpenWPerM2,
+            relativeHumidityFrac: sampled.RelativeHumidityFrac,
+            vpdKpa: sampled.VpdKpa,
+            barometricPressureKpa: sampled.BarometricPressureKpa,
+            openWindSpeedMps: sampled.OpenWindSpeedMps,
+            rainDepthMeters: sampled.RainDepthMeters,
+            snowSweDepthMeters: sampled.SnowSweDepthMeters,
+            durationSeconds: sampled.DurationSeconds);
+    }
+
+    /// <summary>
     /// Creates an <see cref="EcoMetTickSampler"/> adapter backed by <see cref="RockiesWeatherModel.SampleAt(Meter, Meter, Meter, WorldTimeSeconds)"/>
-    /// at the specified world coordinates (Phase-D weather coupling).
+    /// at the specified world coordinates using the exact canonical 4-quarter diurnal quadrature
+    /// (<c>+3h, +9h, +15h, +21h</c>) matching <see cref="WatershedTickWeatherFrame"/> on daily ticks.
     /// </summary>
     public static EcoMetTickSampler CreateRockiesWeatherSampler(
         RockiesWeatherModel weatherModel,
@@ -211,16 +331,44 @@ public sealed class EcohydrologyField
         Meter zMeters)
     {
         if (weatherModel is null) throw new ArgumentNullException(nameof(weatherModel));
-        Fraction diurnalMinDrop = Fraction.Of(4.0);
+        Fraction half = Fraction.Of(0.5);
+        Fraction onePointFive = Fraction.Of(1.5);
+        Fraction twoPointFive = Fraction.Of(2.5);
+        Fraction threePointFive = Fraction.Of(3.5);
         return (ulong _, WorldTimeSeconds worldTime, WorldSeconds dt, in EcoSiteCondition site, bool _) =>
         {
             long dayIdx = worldTime.ToWorldDays().FloorToLong();
             int doy = (int)(((120L + dayIdx) % 365L + 365L) % 365L) + 1;
-            RockiesWeatherSample sample = weatherModel.SampleAt(xMeters, zMeters, site.ElevationMeters, worldTime);
+            if (dt >= SecondsPerDay)
+            {
+                WorldSeconds qDt = dt * QuarterFrac;
+                RockiesWeatherSample s0 = weatherModel.SampleAt(xMeters, zMeters, site.ElevationMeters, worldTime + qDt * half);
+                RockiesWeatherSample s1 = weatherModel.SampleAt(xMeters, zMeters, site.ElevationMeters, worldTime + qDt * onePointFive);
+                RockiesWeatherSample s2 = weatherModel.SampleAt(xMeters, zMeters, site.ElevationMeters, worldTime + qDt * twoPointFive);
+                RockiesWeatherSample s3 = weatherModel.SampleAt(xMeters, zMeters, site.ElevationMeters, worldTime + qDt * threePointFive);
+
+                WatershedWeatherForcing f0 = WatershedWeatherForcing.FromRockiesSample(in s0);
+                WatershedWeatherForcing f1 = WatershedWeatherForcing.FromRockiesSample(in s1);
+                WatershedWeatherForcing f2 = WatershedWeatherForcing.FromRockiesSample(in s2);
+                WatershedWeatherForcing f3 = WatershedWeatherForcing.FromRockiesSample(in s3);
+
+                var avgForcing = new WatershedWeatherForcing(
+                    airTempC: TempC.C(QuarterFrac * (f0.AirTempC.Celsius() + f1.AirTempC.Celsius() + f2.AirTempC.Celsius() + f3.AirTempC.Celsius())),
+                    relativeHumidityFrac: QuarterFrac * (f0.RelativeHumidityFrac + f1.RelativeHumidityFrac + f2.RelativeHumidityFrac + f3.RelativeHumidityFrac),
+                    solarIrradianceWPerM2: IrradianceWPerM2.WPerM2(QuarterFrac * (f0.SolarIrradianceWPerM2.WPerM2() + f1.SolarIrradianceWPerM2.WPerM2() + f2.SolarIrradianceWPerM2.WPerM2() + f3.SolarIrradianceWPerM2.WPerM2())),
+                    rainRateMps: SpeedMps.Mps(QuarterFrac * (f0.RainRateMps.Mps() + f1.RainRateMps.Mps() + f2.RainRateMps.Mps() + f3.RainRateMps.Mps())),
+                    snowSweRateMps: SpeedMps.Mps(QuarterFrac * (f0.SnowSweRateMps.Mps() + f1.SnowSweRateMps.Mps() + f2.SnowSweRateMps.Mps() + f3.SnowSweRateMps.Mps())),
+                    windSpeedMps: SpeedMps.Mps(QuarterFrac * (f0.WindSpeedMps.Mps() + f1.WindSpeedMps.Mps() + f2.WindSpeedMps.Mps() + f3.WindSpeedMps.Mps())),
+                    cloudCoverFrac: QuarterFrac * (f0.CloudCoverFrac + f1.CloudCoverFrac + f2.CloudCoverFrac + f3.CloudCoverFrac));
+
+                return BuildDailyEcoMetTickFromForcing(in site, in avgForcing, doy);
+            }
+
+            RockiesWeatherSample sample = weatherModel.SampleAt(xMeters, zMeters, site.ElevationMeters, worldTime + dt * half);
             return EcoMetTick.FromWeatherSample(
                 in sample,
                 dayOfYear: doy,
-                dailyMinTempC: sample.AirTempC - diurnalMinDrop,
+                dailyMinTempC: sample.AirTempC - CanonicalDailyMinDropC,
                 elevationAslMeters: site.ElevationMeters,
                 durationSeconds: dt);
         };
@@ -285,7 +433,8 @@ public sealed class EcohydrologyField
             EcoLightningStrikeStamp[] lightningStamps = GetLightningStrikeStampsForCell(subX, subZ);
             ReplayToWorldTime(
                 rebuilt, _worldSeed, in coreSite, wyStart, targetTime,
-                stamps, drySummerSpell, groundwaterBuffered, activeSampler, stickStamps, lightningStamps);
+                stamps, drySummerSpell, groundwaterBuffered, activeSampler, stickStamps, lightningStamps,
+                _authoritativeDailyHydrologyProvider);
         }
 
         _cells[(subX, subZ)] = rebuilt;
@@ -559,28 +708,11 @@ public sealed class EcohydrologyField
                 }
             }
 
-            PressureKpa es = EcoClimatePhysics.SatVaporPressure(forcing.AirTempC);
-            PressureKpa vpd = es * (Fraction.One - forcing.RelativeHumidityFrac.Limit01());
-            PressureKpa pressure = EcoClimatePhysics.BarometricPressure(site.ElevationMeters);
-            Meter rainM = forcing.RainRateMps * SecondsPerDay;
-            Meter snowM = forcing.SnowSweRateMps * SecondsPerDay;
-            var dailyMet = new EcoMetTick(
-                dayOfYear: dayOfYear,
-                airTempC: forcing.AirTempC,
-                dailyMinTempC: forcing.AirTempC - Fraction.Of(4.0),
-                solarOpenWPerM2: forcing.SolarIrradianceWPerM2,
-                relativeHumidityFrac: forcing.RelativeHumidityFrac,
-                vpdKpa: vpd,
-                barometricPressureKpa: pressure,
-                openWindSpeedMps: forcing.WindSpeedMps,
-                rainDepthMeters: rainM,
-                snowSweDepthMeters: snowM,
-                durationSeconds: SecondsPerDay);
+            EcoMetTick dailyMet = BuildDailyEcoMetTickFromForcing(in site, in forcing, dayOfYear);
 
             EcoWaterEnergyAudit audit = default;
             long dayIdx = dayStart.ToWorldDays().FloorToLong();
-            bool skipDailyLightning = hadLiveLightningStampOnDay || HasLiveLightningPolledDay(subX, subZ, dayIdx);
-            StepDailySlowEcology(cell, _worldSeed, dayIdx, in site, in dailyMet, ref audit, skipDailyLightning);
+            StepDailySlowEcology(cell, _worldSeed, dayIdx, in site, in dailyMet, ref audit, skipDailyLightningRoll: hadLiveLightningStampOnDay);
             cell.LastUpdatedWorldTime = midnightWorldTime;
             revChanged = cell.CellFeatureRevision != prevRev;
         }
@@ -692,7 +824,8 @@ public sealed class EcohydrologyField
         EcoLightningStrikeStamp[] lightningStamps = GetLightningStrikeStampsForCell(subX, subZ);
         return ReplayToWorldTime(
             cell, _worldSeed, in site, _waterYearStartWorldTime, targetWorldTime,
-            stamps, drySummerSpell, groundwaterBuffered, sampler, stickStamps, lightningStamps);
+            stamps, drySummerSpell, groundwaterBuffered, sampler, stickStamps, lightningStamps,
+            _authoritativeDailyHydrologyProvider);
     }
 
     /// <summary>
@@ -730,7 +863,7 @@ public sealed class EcohydrologyField
             EcoSiteCondition site = cell.CoreSiteCondition;
             StepFastHydrologyFrame(cell, in site, in frame, ref audit, groundwaterBuffered);
             if (isMidnight)
-                StepDailySlowEcology(cell, _worldSeed, dayIdx, in site, in frame.Met, ref audit, HasLiveLightningPolledDay(sx, sz, dayIdx));
+                StepDailySlowEcology(cell, _worldSeed, dayIdx, in site, in frame.Met, ref audit);
             cell.LastUpdatedWorldTime = tickEndWorldTime;
         }
     }
@@ -762,37 +895,6 @@ public sealed class EcohydrologyField
             return _lightningStrikeStamps.TryGetValue((subX, subZ), out List<EcoLightningStrikeStamp>? list)
                 ? list.ToArray()
                 : Array.Empty<EcoLightningStrikeStamp>();
-        }
-    }
-
-    private void RecordLiveLightningPolledDay(int subX, int subZ, long dayIdx)
-    {
-        lock (_stampsLock)
-        {
-            if (!_liveLightningPolledDays.TryGetValue((subX, subZ), out HashSet<long>? days))
-            {
-                days = new HashSet<long>();
-                _liveLightningPolledDays[(subX, subZ)] = days;
-            }
-            days.Add(dayIdx);
-        }
-    }
-
-    private bool HasLiveLightningPolledDay(int subX, int subZ, long dayIdx)
-    {
-        lock (_stampsLock)
-        {
-            if (_liveLightningPolledDays.TryGetValue((subX, subZ), out HashSet<long>? days) && days.Contains(dayIdx))
-                return true;
-            if (_lightningStrikeStamps.TryGetValue((subX, subZ), out List<EcoLightningStrikeStamp>? list))
-            {
-                for (int i = 0; i < list.Count; i++)
-                {
-                    if (list[i].WorldTime.ToWorldDays().FloorToLong() == dayIdx)
-                        return true;
-                }
-            }
-            return false;
         }
     }
 
@@ -1257,10 +1359,285 @@ public sealed class EcohydrologyField
     }
 
     /// <summary>
-    /// Deterministically polls canonical 10-second live thunderstorm CG lightning slots in
+    /// Derives the canonical deterministic daily convective thunderstorm window and intensity
+    /// for <paramref name="dayIndex"/> from <paramref name="dailyMet"/> so live polling and
+    /// midnight/catch-up ecology evaluate the exact same storm window and flash rate.
+    /// </summary>
+    public static bool TryDeriveDailyConvectiveStorm(
+        ulong worldSeed,
+        long dayIndex,
+        in EcoSiteCondition site,
+        in EcoMetTick dailyMet,
+        out RockiesWeatherRegime weatherRegime,
+        out TempC stormAirTempC,
+        out PrecipRateMmPerHour stormPrecipRate,
+        out int firstStormBlock,
+        out int lastStormBlock)
+    {
+        int doy = dailyMet.DayOfYear;
+        if (doy < 155 || doy > 255
+            || dailyMet.AirTempC < TempC.C(8.0)
+            || dailyMet.RainDepthMeters < Meter.Create(0.004))
+        {
+            weatherRegime = RockiesWeatherRegime.ClearHigh;
+            stormAirTempC = dailyMet.AirTempC;
+            stormPrecipRate = PrecipRateMmPerHour.Zero;
+            firstStormBlock = 0;
+            lastStormBlock = -1;
+            return false;
+        }
+
+        weatherRegime = RockiesWeatherRegime.SummerMonsoonStorm;
+        stormAirTempC = dailyMet.AirTempC;
+
+        // Deterministic Colorado Front Range afternoon convective window (13:00–17:00, 3 x 30-min blocks = 1.5 h)
+        ulong hWin = EcoDeterministicHash.Hash5(worldSeed ^ 0x11647C01UL, 0, 0, dayIndex, 0);
+        firstStormBlock = 26 + (int)(hWin % 6UL);
+        const int StormBlocks = 3;
+        lastStormBlock = firstStormBlock + StormBlocks - 1;
+
+        Fraction stormHours = Fraction.Of(StormBlocks) * Fraction.Of(0.5);
+        Fraction rainMm = dailyMet.RainDepthMeters.Meters() * Fraction.Of(1000.0);
+        stormPrecipRate = PrecipRateMmPerHour.MmPerHour((rainMm / stormHours).LimitTo(Fraction.Of(1.5), Fraction.Of(45.0)));
+        return ComputeLiveCgFlashRatePerKm2PerSec(in site, weatherRegime, stormAirTempC, stormPrecipRate) > Fraction.Zero;
+    }
+
+    /// <summary>
+    /// Pure Poisson-thinning strike generator for one canonical 30-minute block
+    /// <paramref name="blockIndex"/> (<c>0..47</c>) of cell <c>(subX, subZ)</c> on <paramref name="dayIndex"/>.
+    /// Produces exact Poisson(<c>rateKm2Sec * cellAreaKm2 * 1800 s</c>) arrival timestamps in
+    /// <c>(blockStart, blockEnd)</c> with 100% cadence invariance and observer independence.
+    /// </summary>
+    public static int EvaluateDeterministicBlockStrikes(
+        ulong worldSeed,
+        int subX,
+        int subZ,
+        long dayIndex,
+        int blockIndex,
+        in EcoSiteCondition site,
+        RockiesWeatherRegime weatherRegime,
+        TempC airTempC,
+        PrecipRateMmPerHour precipRate,
+        List<EcoLightningStrikeStamp> scheduleOut)
+    {
+        if (scheduleOut is null) throw new ArgumentNullException(nameof(scheduleOut));
+        if ((uint)blockIndex >= LightningBlocksPerDay)
+            return 0;
+
+        Fraction rateKm2Sec = ComputeLiveCgFlashRatePerKm2PerSec(in site, weatherRegime, airTempC, precipRate);
+        if (rateKm2Sec <= Fraction.Zero)
+            return 0;
+
+        Fraction blockSec = LightningBlockDuration.Seconds();
+        Fraction lambdaBlock = rateKm2Sec * CellAreaKm2 * blockSec;
+        if (lambdaBlock <= Fraction.Zero)
+            return 0;
+
+        WorldTimeSeconds blockStart = WorldTimeSeconds.FromDays(Fraction.Of(dayIndex))
+            + WorldSeconds.Seconds(Fraction.Of(blockIndex) * blockSec);
+        Fraction accumExp = Fraction.Zero;
+        int added = 0;
+
+        for (int k = 0; k < MaxStrikesPerBlock; k++)
+        {
+            ulong hArr = EcoDeterministicHash.Hash5(worldSeed ^ 0x11647A11UL, subX, subZ, dayIndex, (blockIndex << 4) | k);
+            Fraction uArr = Fraction.Max(Fraction.Of(1e-9), EcoDeterministicHash.ToUnitFraction(hArr));
+            accumExp = accumExp - uArr.Log();
+            if (accumExp >= lambdaBlock)
+                break;
+
+            ulong strikeHash = EcoDeterministicHash.FastMix(hArr ^ 0x11647B22UL);
+            Fraction fracInBlock = EcoDeterministicHash.Slice16ToFraction(strikeHash, 32);
+            int offsetSec = 1 + (fracInBlock * Fraction.Of(1799.0)).FloorToInt();
+            WorldTimeSeconds strikeTime = blockStart + WorldSeconds.Seconds(Fraction.Of(offsetSec));
+            Fraction peakKa = SampleLightningPeakCurrentKiloAmps(strikeHash);
+            scheduleOut.Add(new EcoLightningStrikeStamp(strikeTime, strikeHash, peakKa));
+            added++;
+        }
+
+        return added;
+    }
+
+    /// <summary>
+    /// Evaluates the single canonical, strictly observer-independent per-cell, per-day convective CG
+    /// lightning strike schedule for cell <c>(subX, subZ)</c> on <paramref name="dayIndex"/>
+    /// driven by <paramref name="dailyMet"/>. Shared identically by live polling, midnight ecology,
+    /// watershed catch-up, and backward-jump replay.
+    /// </summary>
+    public static int EvaluateDeterministicCellDayStrikes(
+        ulong worldSeed,
+        int subX,
+        int subZ,
+        long dayIndex,
+        in EcoSiteCondition site,
+        in EcoMetTick dailyMet,
+        List<EcoLightningStrikeStamp> scheduleOut)
+    {
+        if (scheduleOut is null) throw new ArgumentNullException(nameof(scheduleOut));
+        if (!TryDeriveDailyConvectiveStorm(
+            worldSeed, dayIndex, in site, in dailyMet,
+            out RockiesWeatherRegime weatherRegime,
+            out TempC stormAirTempC,
+            out PrecipRateMmPerHour stormPrecipRate,
+            out int firstBlock,
+            out int lastBlock))
+        {
+            return 0;
+        }
+
+        return EvaluateDeterministicCellDayStrikes(
+            worldSeed, subX, subZ, dayIndex, in site,
+            weatherRegime, stormAirTempC, stormPrecipRate,
+            firstBlock, lastBlock, scheduleOut);
+    }
+
+    /// <summary>
+    /// Evaluates the canonical per-cell, per-day CG lightning strike schedule across
+    /// <c>[firstBlockInclusive, lastBlockInclusive]</c> for explicit weather forcing, sorted
+    /// strictly chronologically by <c>(WorldTime, StrikeHash)</c>.
+    /// </summary>
+    public static int EvaluateDeterministicCellDayStrikes(
+        ulong worldSeed,
+        int subX,
+        int subZ,
+        long dayIndex,
+        in EcoSiteCondition site,
+        RockiesWeatherRegime weatherRegime,
+        TempC airTempC,
+        PrecipRateMmPerHour precipRate,
+        int firstBlockInclusive,
+        int lastBlockInclusive,
+        List<EcoLightningStrikeStamp> scheduleOut)
+    {
+        if (scheduleOut is null) throw new ArgumentNullException(nameof(scheduleOut));
+        int b0 = Math.Max(0, firstBlockInclusive);
+        int b1 = Math.Min(LightningBlocksPerDay - 1, lastBlockInclusive);
+        if (b1 < b0)
+            return 0;
+
+        int startCount = scheduleOut.Count;
+        for (int b = b0; b <= b1; b++)
+        {
+            EvaluateDeterministicBlockStrikes(
+                worldSeed, subX, subZ, dayIndex, b, in site,
+                weatherRegime, airTempC, precipRate, scheduleOut);
+        }
+
+        int added = scheduleOut.Count - startCount;
+        if (added > 1)
+        {
+            scheduleOut.Sort(startCount, added, Comparer<EcoLightningStrikeStamp>.Create(static (a, b) =>
+            {
+                int cmp = a.WorldTime.Seconds() == b.WorldTime.Seconds()
+                    ? 0
+                    : (a.WorldTime < b.WorldTime ? -1 : 1);
+                return cmp != 0 ? cmp : a.StrikeHash.CompareTo(b.StrikeHash);
+            }));
+        }
+        return added;
+    }
+
+    /// <summary>
+    /// Deterministically polls the canonical per-cell, per-day convective CG lightning schedule in
     /// <c>(windowStart, windowEnd]</c> across loaded cells within <paramref name="cellRadius"/> of
-    /// <c>(centerSubX, centerSubZ)</c>, mutating any struck cell immediately (bumping
-    /// <see cref="EcohydrologySubCellState.CellFeatureRevision"/>) and emitting
+    /// <c>(centerSubX, centerSubZ)</c> using the attached meteorological sampler (100% observer-independent
+    /// with <see cref="StepDailySlowEcology"/> and <see cref="ReplayToWorldTime"/>).
+    /// </summary>
+    public int PollLiveThunderstormStrikes(
+        int centerSubX,
+        int centerSubZ,
+        int cellRadius,
+        WorldTimeSeconds windowStart,
+        WorldTimeSeconds windowEnd,
+        List<EcoLightningStrikeEvent> eventsOut,
+        bool drySummerSpell = false)
+    {
+        if (eventsOut is null) throw new ArgumentNullException(nameof(eventsOut));
+        if (windowEnd <= windowStart || cellRadius < 0)
+            return 0;
+
+        long firstDay = windowStart.ToWorldDays().FloorToLong();
+        long lastDay = windowEnd.ToWorldDays().FloorToLong();
+        if (windowEnd == WorldTimeSeconds.FromDays(Fraction.Of(lastDay)))
+            lastDay--;
+        if (lastDay < firstDay)
+            return 0;
+
+        EcoMetTickSampler activeSampler = _metSampler;
+        List<EcoLightningStrikeStamp> schedule = _lightningScheduleScratch.Value!;
+        int emitted = 0;
+
+        for (long dayIdx = firstDay; dayIdx <= lastDay; dayIdx++)
+        {
+            WorldTimeSeconds dayStart = WorldTimeSeconds.FromDays(Fraction.Of(dayIdx));
+            for (int dz = -cellRadius; dz <= cellRadius; dz++)
+            {
+                int sz = centerSubZ + dz;
+                for (int dx = -cellRadius; dx <= cellRadius; dx++)
+                {
+                    int sx = centerSubX + dx;
+                    if (!_cells.TryGetValue((sx, sz), out EcohydrologySubCellState? cell))
+                        continue;
+
+                    schedule.Clear();
+                    int cellTreeHits = 0;
+                    lock (cell)
+                    {
+                        if (cell.IsCompacted)
+                            continue;
+
+                        EcoSiteCondition site = cell.CoreSiteCondition;
+                        EcoMetTick dailyMet = SampleCanonicalDailyMet(activeSampler, _worldSeed, dayStart, in site, drySummerSpell);
+                        if (EvaluateDeterministicCellDayStrikes(_worldSeed, sx, sz, dayIdx, in site, in dailyMet, schedule) == 0)
+                            continue;
+
+                        for (int s = 0; s < schedule.Count; s++)
+                        {
+                            EcoLightningStrikeStamp st = schedule[s];
+                            if (st.WorldTime <= windowStart || st.WorldTime > windowEnd)
+                                continue;
+                            if (cell.AppliedLightningStrikeHashes is not null && cell.AppliedLightningStrikeHashes.Contains(st.StrikeHash))
+                                continue;
+
+                            EcoLightningStrikeEvent ev = ApplyLightningStrikeToCell(
+                                cell, _worldSeed, st.WorldTime, st.StrikeHash, in site, st.PeakCurrentKiloAmps);
+                            if (ev.HitTreeStableId != 0)
+                                cellTreeHits++;
+                            eventsOut.Add(ev);
+                            emitted++;
+                        }
+                    }
+
+                    if (cellTreeHits > 0)
+                        Interlocked.Increment(ref _globalCellFeatureRevision);
+                }
+            }
+        }
+
+        if (emitted > 1)
+        {
+            int startIdx = eventsOut.Count - emitted;
+            eventsOut.Sort(startIdx, emitted, Comparer<EcoLightningStrikeEvent>.Create(static (a, b) =>
+            {
+                int cmp = a.WorldTime.Seconds() == b.WorldTime.Seconds()
+                    ? 0
+                    : (a.WorldTime < b.WorldTime ? -1 : 1);
+                if (cmp != 0) return cmp;
+                int cmpZ = a.SubZ.CompareTo(b.SubZ);
+                if (cmpZ != 0) return cmpZ;
+                int cmpX = a.SubX.CompareTo(b.SubX);
+                return cmpX != 0 ? cmpX : a.StrikeId.CompareTo(b.StrikeId);
+            }));
+        }
+
+        return emitted;
+    }
+
+    /// <summary>
+    /// Deterministically polls the canonical convective CG lightning schedule in
+    /// <c>(windowStart, windowEnd]</c> across loaded cells within <paramref name="cellRadius"/> of
+    /// <c>(centerSubX, centerSubZ)</c> for explicit weather forcing, mutating any struck cell
+    /// immediately (bumping <see cref="EcohydrologySubCellState.CellFeatureRevision"/>) and emitting
     /// <see cref="EcoLightningStrikeEvent"/> records for 3D bolt &amp; speed-of-sound thunder playback.
     /// </summary>
     public int PollLiveThunderstormStrikes(
@@ -1278,18 +1655,31 @@ public sealed class EcohydrologyField
         if (windowEnd <= windowStart || cellRadius < 0)
             return 0;
 
-        Fraction slotSec = LightningSlotDuration.Seconds();
-        long firstSlot = (windowStart.Seconds() / slotSec).FloorToLong() + 1L;
-        long lastSlot = (windowEnd.Seconds() / slotSec).FloorToLong();
-        if (lastSlot < firstSlot)
+        long firstDay = windowStart.ToWorldDays().FloorToLong();
+        long lastDay = windowEnd.ToWorldDays().FloorToLong();
+        if (windowEnd == WorldTimeSeconds.FromDays(Fraction.Of(lastDay)))
+            lastDay--;
+        if (lastDay < firstDay)
             return 0;
 
-        Fraction cellAreaKm2 = Fraction.Of(4096.0 / 1_000_000.0);
+        Fraction blockSec = LightningBlockDuration.Seconds();
+        List<EcoLightningStrikeStamp> schedule = _lightningScheduleScratch.Value!;
         int emitted = 0;
 
-        for (long slot = firstSlot; slot <= lastSlot; slot++)
+        for (long dayIdx = firstDay; dayIdx <= lastDay; dayIdx++)
         {
-            WorldTimeSeconds slotTime = WorldTimeSeconds.Seconds(Fraction.Of(slot) * slotSec);
+            WorldTimeSeconds dayStart = WorldTimeSeconds.FromDays(Fraction.Of(dayIdx));
+            WorldTimeSeconds dayEnd = dayStart + SecondsPerDay;
+            WorldTimeSeconds segStart = windowStart > dayStart ? windowStart : dayStart;
+            WorldTimeSeconds segEnd = windowEnd < dayEnd ? windowEnd : dayEnd;
+            if (segEnd <= segStart)
+                continue;
+
+            int firstBlock = Math.Clamp(((segStart - dayStart).Seconds() / blockSec).FloorToInt(), 0, LightningBlocksPerDay - 1);
+            int lastBlock = Math.Clamp((((segEnd - dayStart).Seconds() - Fraction.Of(1e-6)) / blockSec).FloorToInt(), 0, LightningBlocksPerDay - 1);
+            if (lastBlock < firstBlock)
+                continue;
+
             for (int dz = -cellRadius; dz <= cellRadius; dz++)
             {
                 int sz = centerSubZ + dz;
@@ -1299,47 +1689,68 @@ public sealed class EcohydrologyField
                     if (!_cells.TryGetValue((sx, sz), out EcohydrologySubCellState? cell))
                         continue;
 
-                    EcoLightningStrikeEvent ev = default;
-                    bool struck = false;
-                    bool polledActiveStorm = false;
-                    ulong hSlot = 0;
+                    schedule.Clear();
+                    List<EcoLightningStrikeStamp>? treeStampsToRecord = null;
                     lock (cell)
                     {
                         if (cell.IsCompacted)
                             continue;
 
                         EcoSiteCondition site = cell.CoreSiteCondition;
-                        Fraction rateKm2Sec = ComputeLiveCgFlashRatePerKm2PerSec(in site, weatherRegime, airTempC, precipRate);
-                        if (rateKm2Sec <= Fraction.Zero)
-                            continue;
-                        polledActiveStorm = true;
-
-                        Fraction lambda = rateKm2Sec * cellAreaKm2 * slotSec;
-                        Fraction pStrike = Fraction.One - (-lambda).Exp();
-                        hSlot = EcoDeterministicHash.Hash5(_worldSeed ^ 0x11647100UL, sx, sz, slot, 0);
-                        if (EcoDeterministicHash.Low24ToFraction(hSlot) < pStrike
-                            && !HasLightningStrikeStamp(sx, sz, slotTime, hSlot))
+                        if (EvaluateDeterministicCellDayStrikes(
+                            _worldSeed, sx, sz, dayIdx, in site,
+                            weatherRegime, airTempC, precipRate,
+                            firstBlock, lastBlock, schedule) == 0)
                         {
-                            ev = ApplyLightningStrikeToCell(cell, _worldSeed, slotTime, hSlot, in site);
-                            struck = true;
+                            continue;
+                        }
+
+                        for (int s = 0; s < schedule.Count; s++)
+                        {
+                            EcoLightningStrikeStamp st = schedule[s];
+                            if (st.WorldTime <= windowStart || st.WorldTime > windowEnd)
+                                continue;
+                            if (cell.AppliedLightningStrikeHashes is not null && cell.AppliedLightningStrikeHashes.Contains(st.StrikeHash))
+                                continue;
+                            if (HasLightningStrikeStamp(sx, sz, st.WorldTime, st.StrikeHash))
+                                continue;
+
+                            EcoLightningStrikeEvent ev = ApplyLightningStrikeToCell(
+                                cell, _worldSeed, st.WorldTime, st.StrikeHash, in site, st.PeakCurrentKiloAmps);
+                            if (ev.HitTreeStableId != 0)
+                            {
+                                treeStampsToRecord ??= new List<EcoLightningStrikeStamp>(2);
+                                treeStampsToRecord.Add(st);
+                            }
+                            eventsOut.Add(ev);
+                            emitted++;
                         }
                     }
 
-                    if (polledActiveStorm)
-                        RecordLiveLightningPolledDay(sx, sz, slotTime.ToWorldDays().FloorToLong());
-
-                    if (struck)
+                    if (treeStampsToRecord is not null)
                     {
-                        if (ev.HitTreeStableId != 0)
-                        {
-                            RecordLightningStrikeStamp(sx, sz, new EcoLightningStrikeStamp(slotTime, hSlot, ev.PeakCurrentKiloAmps));
-                            Interlocked.Increment(ref _globalCellFeatureRevision);
-                        }
-                        eventsOut.Add(ev);
-                        emitted++;
+                        for (int k = 0; k < treeStampsToRecord.Count; k++)
+                            RecordLightningStrikeStamp(sx, sz, treeStampsToRecord[k]);
+                        Interlocked.Increment(ref _globalCellFeatureRevision);
                     }
                 }
             }
+        }
+
+        if (emitted > 1)
+        {
+            int startIdx = eventsOut.Count - emitted;
+            eventsOut.Sort(startIdx, emitted, Comparer<EcoLightningStrikeEvent>.Create(static (a, b) =>
+            {
+                int cmp = a.WorldTime.Seconds() == b.WorldTime.Seconds()
+                    ? 0
+                    : (a.WorldTime < b.WorldTime ? -1 : 1);
+                if (cmp != 0) return cmp;
+                int cmpZ = a.SubZ.CompareTo(b.SubZ);
+                if (cmpZ != 0) return cmpZ;
+                int cmpX = a.SubX.CompareTo(b.SubX);
+                return cmpX != 0 ? cmpX : a.StrikeId.CompareTo(b.StrikeId);
+            }));
         }
 
         return emitted;
@@ -2345,6 +2756,34 @@ public sealed class EcohydrologyField
             }
         }
 
+        // 3a-0. Unified observer-independent convective CG lightning schedule (López & Holle 1986; Eriksson 1987)
+        // Executed BEFORE log/stick decay & snag toppling so live daytime strikes and midnight catch-up are bit-identical.
+        if (!skipDailyLightningRoll
+            && cell.Trees is not null && cell.Trees.Length > 0
+            && TryDeriveDailyConvectiveStorm(
+                worldSeed, dayIdx, in site, in dailyMet,
+                out RockiesWeatherRegime stormRegime,
+                out TempC stormTempC,
+                out PrecipRateMmPerHour stormPrecipRate,
+                out int firstStormBlock,
+                out int lastStormBlock))
+        {
+            var dayStrikes = new List<EcoLightningStrikeStamp>(4);
+            if (EvaluateDeterministicCellDayStrikes(
+                worldSeed, cell.SubX, cell.SubZ, dayIdx, in site,
+                stormRegime, stormTempC, stormPrecipRate,
+                firstStormBlock, lastStormBlock, dayStrikes) > 0)
+            {
+                for (int s = 0; s < dayStrikes.Count; s++)
+                {
+                    EcoLightningStrikeStamp st = dayStrikes[s];
+                    if (cell.AppliedLightningStrikeHashes is not null && cell.AppliedLightningStrikeHashes.Contains(st.StrikeHash))
+                        continue;
+                    ApplyLightningStrikeToCell(cell, worldSeed, st.WorldTime, st.StrikeHash, in site, st.PeakCurrentKiloAmps);
+                }
+            }
+        }
+
         // 3a. Live Harmon (1986) fallen-log rot, Nelson/Fosberg greenwood seasoning & pruning (1:1 parity with spin-up)
         EcoFallenLog[]? logs = cell.FallenLogs;
         if (logs is not null && logs.Length > 0)
@@ -2373,26 +2812,6 @@ public sealed class EcohydrologyField
                 if (writeLog > 0) Array.Copy(logs, shrunk, writeLog);
                 cell.FallenLogs = shrunk;
                 logs = shrunk;
-            }
-        }
-
-        // 3a-ii. Summer convective storm daily lightning strike (López & Holle 1986; Eriksson 1987) — skipped when live polling/stamps already cover this day
-        if (!skipDailyLightningRoll
-            && cell.Trees is not null && cell.Trees.Length > 0
-            && doy >= 155 && doy <= 255
-            && dailyMet.AirTempC >= TempC.C(8.0)
-            && dailyMet.RainDepthMeters >= Meter.Create(0.004))
-        {
-            Fraction cellAreaKm2 = Fraction.Of(4096.0 / 1_000_000.0);
-            Fraction annualFlashes = ComputeAnnualCgFlashesPerKm2(in site) * cellAreaKm2;
-            // Distribute annual flashes across ~25 convective monsoon storm days/year
-            Fraction pDayLightning = Fraction.One - (-(annualFlashes / Fraction.Of(25.0))).Exp();
-            ulong hDayBolt = EcoDeterministicHash.Hash5(worldSeed ^ 0x11647D47UL, cell.SubX, cell.SubZ, dayIdx, 0);
-            if (EcoDeterministicHash.Low24ToFraction(hDayBolt) < pDayLightning)
-            {
-                WorldTimeSeconds boltTime = WorldTimeSeconds.FromDays(Fraction.Of(dayIdx)) + WorldHours.Hours(15.0);
-                ApplyLightningStrikeToCell(cell, worldSeed, boltTime, hDayBolt, in site);
-                logs = cell.FallenLogs;
             }
         }
 
@@ -2896,7 +3315,8 @@ public sealed class EcohydrologyField
         bool groundwaterBuffered = false,
         EcoMetTickSampler? metSampler = null,
         IReadOnlyList<PlayerStickPickupStamp>? stickPickupStamps = null,
-        IReadOnlyList<EcoLightningStrikeStamp>? lightningStrikeStamps = null)
+        IReadOnlyList<EcoLightningStrikeStamp>? lightningStrikeStamps = null,
+        EcoDailyHydrologyProvider? dailyHydrologyProvider = null)
     {
         if (targetWorldTime < waterYearStart)
             throw new ArgumentOutOfRangeException(nameof(targetWorldTime), "target world time cannot precede water-year start.");
@@ -2912,6 +3332,7 @@ public sealed class EcohydrologyField
         WorldSeconds totalSpan = targetWorldTime - waterYearStart;
         int wholeDays = (totalSpan / SecondsPerDay).FloorToInt();
 
+        List<EcoLightningStrikeStamp>? replayDayStrikes = null;
         for (int day = 0; day < wholeDays; day++)
         {
             WorldTimeSeconds dayStart = waterYearStart + SecondsPerDay * Fraction.Of(day);
@@ -2929,21 +3350,49 @@ public sealed class EcohydrologyField
                 if (st.WorldTime >= dayStart && st.WorldTime < dayEnd && st.WorldTime <= targetWorldTime)
                     ApplyPlayerStickPickup(cell, st);
             }
-            bool hadLiveLightningOnDay = false;
+            bool hadExplicitLightningOnDay = false;
             for (int f = 0; f < lightningStamps.Count; f++)
             {
                 EcoLightningStrikeStamp st = lightningStamps[f];
                 if (st.WorldTime >= dayStart && st.WorldTime < dayEnd && st.WorldTime <= targetWorldTime)
                 {
-                    ApplyLightningStrikeToCell(cell, worldSeed, st.WorldTime, st.StrikeHash, in site, st.PeakCurrentKiloAmps);
-                    hadLiveLightningOnDay = true;
+                    if (cell.AppliedLightningStrikeHashes is null || !cell.AppliedLightningStrikeHashes.Contains(st.StrikeHash))
+                        ApplyLightningStrikeToCell(cell, worldSeed, st.WorldTime, st.StrikeHash, in site, st.PeakCurrentKiloAmps);
+                    hadExplicitLightningOnDay = true;
                 }
             }
 
-            EcoMetTick met = sampler(worldSeed, dayStart, SecondsPerDay, in site, drySummerSpell);
+            EcoMetTick met = SampleCanonicalDailyMet(sampler, worldSeed, dayStart, in site, drySummerSpell);
             long dayIdx = dayStart.ToWorldDays().FloorToLong();
-            StepFastHydrology(cell, in site, in met, ref audit, groundwaterBuffered);
-            StepDailySlowEcology(cell, worldSeed, dayIdx, in site, in met, ref audit, hadLiveLightningOnDay);
+
+            // Apply the unified canonical day strike schedule BEFORE StepFastHydrology + StepDailySlowEcology so
+            // live daytime lightning + midnight hydrology/ecology matches fast-forward catch-up bit-identically.
+            if (!hadExplicitLightningOnDay && cell.Trees is not null && cell.Trees.Length > 0)
+            {
+                replayDayStrikes ??= new List<EcoLightningStrikeStamp>(4);
+                replayDayStrikes.Clear();
+                if (EvaluateDeterministicCellDayStrikes(worldSeed, cell.SubX, cell.SubZ, dayIdx, in site, in met, replayDayStrikes) > 0)
+                {
+                    for (int s = 0; s < replayDayStrikes.Count; s++)
+                    {
+                        EcoLightningStrikeStamp st = replayDayStrikes[s];
+                        if (cell.AppliedLightningStrikeHashes is not null && cell.AppliedLightningStrikeHashes.Contains(st.StrikeHash))
+                            continue;
+                        ApplyLightningStrikeToCell(cell, worldSeed, st.WorldTime, st.StrikeHash, in site, st.PeakCurrentKiloAmps);
+                    }
+                }
+            }
+
+            if (dailyHydrologyProvider is not null
+                && dailyHydrologyProvider(cell.SubX, cell.SubZ, dayIdx, out Fraction authSat, out Meter authSwe, out WorldSeconds authDry))
+            {
+                SyncExternalHydrology(cell, authSat, authSwe, authDry);
+            }
+            else
+            {
+                StepFastHydrology(cell, in site, in met, ref audit, groundwaterBuffered);
+            }
+            StepDailySlowEcology(cell, worldSeed, dayIdx, in site, in met, ref audit, hadExplicitLightningOnDay);
             cell.LastUpdatedWorldTime = dayEnd;
         }
 
@@ -2964,11 +3413,40 @@ public sealed class EcohydrologyField
                 if (st.WorldTime >= afterWholeDays && st.WorldTime <= targetWorldTime)
                     ApplyPlayerStickPickup(cell, st);
             }
+            WorldTimeSeconds partialDayEnd = afterWholeDays + SecondsPerDay;
+            bool anyExplicitOverrideOnPartialDay = false;
             for (int f = 0; f < lightningStamps.Count; f++)
             {
                 EcoLightningStrikeStamp st = lightningStamps[f];
-                if (st.WorldTime >= afterWholeDays && st.WorldTime <= targetWorldTime)
-                    ApplyLightningStrikeToCell(cell, worldSeed, st.WorldTime, st.StrikeHash, in site, st.PeakCurrentKiloAmps);
+                if (st.WorldTime >= afterWholeDays && st.WorldTime < partialDayEnd)
+                {
+                    anyExplicitOverrideOnPartialDay = true;
+                    if (st.WorldTime <= targetWorldTime
+                        && (cell.AppliedLightningStrikeHashes is null || !cell.AppliedLightningStrikeHashes.Contains(st.StrikeHash)))
+                    {
+                        ApplyLightningStrikeToCell(cell, worldSeed, st.WorldTime, st.StrikeHash, in site, st.PeakCurrentKiloAmps);
+                    }
+                }
+            }
+
+            if (!anyExplicitOverrideOnPartialDay && cell.Trees is not null && cell.Trees.Length > 0)
+            {
+                long partialDayIdx = afterWholeDays.ToWorldDays().FloorToLong();
+                EcoMetTick partialDayMet = SampleCanonicalDailyMet(sampler, worldSeed, afterWholeDays, in site, drySummerSpell);
+                replayDayStrikes ??= new List<EcoLightningStrikeStamp>(4);
+                replayDayStrikes.Clear();
+                if (EvaluateDeterministicCellDayStrikes(worldSeed, cell.SubX, cell.SubZ, partialDayIdx, in site, in partialDayMet, replayDayStrikes) > 0)
+                {
+                    for (int s = 0; s < replayDayStrikes.Count; s++)
+                    {
+                        EcoLightningStrikeStamp st = replayDayStrikes[s];
+                        if (st.WorldTime <= targetWorldTime
+                            && (cell.AppliedLightningStrikeHashes is null || !cell.AppliedLightningStrikeHashes.Contains(st.StrikeHash)))
+                        {
+                            ApplyLightningStrikeToCell(cell, worldSeed, st.WorldTime, st.StrikeHash, in site, st.PeakCurrentKiloAmps);
+                        }
+                    }
+                }
             }
 
             EcoMetTick remMet = sampler(worldSeed, afterWholeDays, remDt, in site, drySummerSpell);
@@ -2992,8 +3470,11 @@ public sealed class EcohydrologyField
             for (int f = 0; f < lightningStamps.Count; f++)
             {
                 EcoLightningStrikeStamp st = lightningStamps[f];
-                if (st.WorldTime == targetWorldTime)
+                if (st.WorldTime == targetWorldTime
+                    && (cell.AppliedLightningStrikeHashes is null || !cell.AppliedLightningStrikeHashes.Contains(st.StrikeHash)))
+                {
                     ApplyLightningStrikeToCell(cell, worldSeed, st.WorldTime, st.StrikeHash, in site, st.PeakCurrentKiloAmps);
+                }
             }
         }
 

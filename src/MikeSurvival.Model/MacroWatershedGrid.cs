@@ -193,6 +193,8 @@ public sealed class MacroWatershedGrid
     private const double SubCellAreaM2 = SubCellSizeD * SubCellSizeD; // 4096.0 m^2
     private const double PriorityFloodEpsilonMeters = 1e-4;
     private const double LakeProbeMaxDepthMeters = 85.0;
+    private const int LakeProbeMaxUnfloodedSteps = 32;
+    private const int LakeProbeMaxSteps = 128;
     private const double BaseRunoffRateMps = 0.085e-6;
     private const double BaseStreamPowerKPerYear = 2.4e-5;
     private const double BaseHillslopeKappaM2PerYr = 0.022;
@@ -984,6 +986,26 @@ public sealed class MacroWatershedGrid
 
     public bool IsSubCellCarved(int worldSubX, int worldSubZ)
         => TryGetLoadedSubCell(worldSubX, worldSubZ, out MacroCellData? cell, out int idx) && cell!.IsCarved[idx];
+
+    /// <summary>
+    /// Reads the cached Priority-Flood + D8 downstream sub-cell target for a carved sub-cell,
+    /// without computing or mutating grid state.
+    /// </summary>
+    public bool TryGetSubCellDownstream(int worldSubX, int worldSubZ, out int downstreamSubX, out int downstreamSubZ)
+    {
+        if (TryGetLoadedSubCell(worldSubX, worldSubZ, out MacroCellData? cell, out int idx)
+            && cell!.IsCarved[idx]
+            && cell.HasDownstream[idx])
+        {
+            downstreamSubX = cell.DownstreamSubX[idx];
+            downstreamSubZ = cell.DownstreamSubZ[idx];
+            return true;
+        }
+
+        downstreamSubX = 0;
+        downstreamSubZ = 0;
+        return false;
+    }
 
     public Meter GetSubCellRawBedElevMeters(int worldSubX, int worldSubZ)
         => TryGetLoadedSubCell(worldSubX, worldSubZ, out MacroCellData? cell, out int idx)
@@ -1994,7 +2016,8 @@ public sealed class MacroWatershedGrid
     {
         int curWork = startWorkIdx;
         int steps = 0;
-        while (steps++ < 32)
+        int unfloodedSteps = 0;
+        while (steps++ < LakeProbeMaxSteps)
         {
             MacroCellData cell = _loadedCells[curWork >> 8];
             int localIdx = curWork & 255;
@@ -2002,7 +2025,7 @@ public sealed class MacroWatershedGrid
             int lz = localIdx >> 4;
             (int sx, int sz) = LocalIdxToWorldSub(cell, localIdx);
             double curRaw = cell.RawBedElevMeters[localIdx].ToDisplayDouble();
-
+            bool hitUnloaded = false;
             for (int d = 0; d < 8; d++)
             {
                 int nx = sx + Dx8[d];
@@ -2014,11 +2037,18 @@ public sealed class MacroWatershedGrid
 
                 if (!_cells.ContainsKey((nCellX, nCellZ)))
                 {
+                    hitUnloaded = true;
                     if (spillwayElevMeters - curRaw <= LakeProbeMaxDepthMeters && seenCells.Add((nCellX, nCellZ)))
                         cellsToLoad.Add((nCellX, nCellZ));
-                    return;
                 }
             }
+            if (hitUnloaded)
+                return;
+
+            double curFilled = _workFilledElevMeters[curWork];
+            bool inFloodedDepression = curFilled - curRaw > 0.01;
+            if (!inFloodedDepression && ++unfloodedSteps > LakeProbeMaxUnfloodedSteps)
+                return;
 
             int dnWork = _workDownstreamIdx[curWork];
             if (dnWork < 0 || dnWork == curWork)

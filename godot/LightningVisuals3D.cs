@@ -21,7 +21,6 @@ public sealed partial class LightningVisuals3D : Node3D
     private static Shader s_coronaShader;
     private static Shader s_glowShader;
     private static Shader s_sparkShader;
-    private static QuadMesh s_impactQuad;
     private static QuadMesh s_groundQuad;
 
     private sealed class ActiveBolt
@@ -32,10 +31,12 @@ public sealed partial class LightningVisuals3D : Node3D
         public ShaderMaterial GlowMaterial = null!;
         public ShaderMaterial SparkMaterial = null!;
         public OmniLight3D FlashLight = null!;
+        public OmniLight3D UpperFlashLight = null!;
         public double WorldX;
         public double WorldZ;
         public float GroundY;
         public float ImpactOffsetY;
+        public float LowLightHeightY;
         public float ElapsedSec;
         public float DurationSec;
         public float HoldSec;
@@ -73,11 +74,27 @@ public sealed partial class LightningVisuals3D : Node3D
         float impactOffsetY = treeH > 1.5f ? Math.Clamp(treeH * 0.62f, 2.2f, 11.0f) : 0.5f;
         ulong seed = ev.StrikeId != 0UL ? ev.StrikeId : 0x51F15EEDUL;
 
-        float cloudSpanM = 270.0f + (float)(NextUnit(ref seed) * 70.0);
+        double dx = wx - playerX;
+        double dz = wz - playerZ;
+        double distM = Math.Sqrt(dx * dx + dz * dz);
+        float distF = (float)distM;
+        // High Rockies cumulonimbus cloud-base altitude: always tall enough to exit the top of the viewport cleanly
+        // (never starting as an abrupt floating cut-off point in mid-sky even at 0.7-1.4 mi distance).
+        float cloudSpanM = MathF.Max(720.0f, 560.0f + distF * 0.55f) + (float)(NextUnit(ref seed) * 90.0);
         float peakKa = (float)ev.PeakCurrentKiloAmps.ToDisplayDouble();
         float intensity = Math.Clamp((float)ev.FlashIntensityFrac.ToDisplayDouble(), 0.50f, 1.0f);
-        // Razor-sharp 6-sided plasma channel core radius (0.065..0.11 m trunk, thin 0.025..0.045 m forks).
-        float coreRadiusM = Math.Clamp(0.065f + 0.00075f * peakKa, 0.068f, 0.110f);
+        // Angular-size minimum core radius guarantees 30,000 K bolts & forks never sub-pixel alias into
+        // disconnected specks across 0.5-1.4 mi mountain valleys while close bolts stay razor-sharp.
+        float distCoreScale = 1.0f + Math.Clamp(distF / 380.0f, 0.0f, 3.4f);
+        float baseCloseR = Math.Clamp(0.105f + 0.00095f * peakKa, 0.110f, 0.168f);
+        float minAngularCoreR = MathF.Max(0.11f, distF * 0.0022f);
+        float coreRadiusM = MathF.Max(baseCloseR, minAngularCoreR);
+
+        // Unit horizontal vector from strike toward observer so wet-bark tree flashover travels visibly down the
+        // outer bark/crown exterior rather than hiding buried inside dense center pine needles.
+        bool hitTree = ev.HitTreeStableId != 0UL && treeH > 1.5f;
+        float toCamX = distF > 0.5f ? (float)(-dx / distM) : 0f;
+        float toCamZ = distF > 0.5f ? (float)(-dz / distM) : 1f;
 
         var coreMat = new ShaderMaterial { Shader = s_coreShader };
         coreMat.SetShaderParameter("u_intensity", intensity);
@@ -96,7 +113,7 @@ public sealed partial class LightningVisuals3D : Node3D
         glowMat.SetShaderParameter("u_alpha", 1.0f);
 
         ArrayMesh boltMesh = BuildForkedBoltMesh(
-            cloudSpanM, impactOffsetY, coreRadiusM, coreMat, coronaMat, sparkMat, ref seed);
+            cloudSpanM, treeH, hitTree, toCamX, toCamZ, coreRadiusM, distCoreScale, distF, coreMat, coronaMat, sparkMat, ref seed);
 
         float lx = (float)(wx - originX);
         float lz = (float)(wz - originZ);
@@ -109,51 +126,67 @@ public sealed partial class LightningVisuals3D : Node3D
             Position = new Vector3(lx, groundY, lz),
         };
 
-        // Smooth Gaussian radial-falloff additive impact flash billboards at trunk split and ground impact.
-        var impactGlow = new MeshInstance3D
+        // Crisp Gaussian ground/base impact flash strictly at ground/trunk base (scales angularly for distant ridge strikes).
+        float groundGlowScale = 1.0f + Math.Clamp(distF / 75.0f, 0.0f, 18.0f);
+        float baseBarkShift = hitTree ? 0.40f : 0.0f;
+        var groundGlow = new MeshInstance3D
         {
-            Name = "ImpactGlow",
-            Mesh = s_impactQuad,
+            Name = "GroundGlow",
+            Mesh = s_groundQuad,
             MaterialOverride = glowMat,
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-            Position = new Vector3(0f, impactOffsetY, 0f),
+            Position = new Vector3(toCamX * baseBarkShift, 0.55f * MathF.Min(groundGlowScale, 4.5f), toCamZ * baseBarkShift),
+            Scale = new Vector3(groundGlowScale, groundGlowScale, groundGlowScale),
         };
-        mi.AddChild(impactGlow);
+        mi.AddChild(groundGlow);
 
-        if (treeH > 1.5f)
+        // For distant mountain/ridge strikes (> 220 m), illuminate the upper storm cloud deck around the bolt's azimuth.
+        if (distF > 220.0f)
         {
-            var groundGlow = new MeshInstance3D
+            float cloudGlowScale = Math.Clamp(distF / 12.0f, 22.0f, 115.0f);
+            var cloudGlow = new MeshInstance3D
             {
-                Name = "GroundGlow",
+                Name = "CloudBellyGlow",
                 Mesh = s_groundQuad,
                 MaterialOverride = glowMat,
                 CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
-                Position = new Vector3(0f, 0.55f, 0f),
+                Position = new Vector3(0f, cloudSpanM * 0.56f, 0f),
+                Scale = new Vector3(cloudGlowScale * 1.95f, cloudGlowScale * 0.95f, cloudGlowScale),
             };
-            mi.AddChild(groundGlow);
+            mi.AddChild(cloudGlow);
         }
 
         AddChild(mi);
 
-        // Tight local high-contrast electric flash centered on the struck trunk so nearby trees catch
-        // crisp blue-white rim light without washing distant mountains into flat grey fog.
+        // Dual-height electric blue-white (#C8E2FF) OmniLight3D rig illuminating nearby trunks, ground, and upper canopy
+        // (and scaling range smoothly across valleys for distant ridge flash bounce).
+        float lowLightHeightY = Math.Clamp(impactOffsetY * 0.72f, 4.2f, 6.2f) + Math.Clamp(distF * 0.015f, 0f, 24.0f);
+        float lightRangeBoost = Math.Clamp(distF * 0.45f, 0.0f, 700.0f);
         var flashLight = new OmniLight3D
         {
-            LightColor = new Color(0.76f, 0.89f, 1.0f),
-            LightEnergy = 24.0f * intensity,
-            OmniRange = 85.0f,
-            OmniAttenuation = 2.0f,
+            LightColor = new Color(0.784f, 0.886f, 1.0f),
+            LightEnergy = 104.0f * intensity,
+            OmniRange = 165.0f + lightRangeBoost,
+            OmniAttenuation = 1.45f,
             ShadowEnabled = false,
-            Position = new Vector3(lx, groundY + impactOffsetY + 1.5f, lz),
+            Position = new Vector3(lx, groundY + lowLightHeightY, lz),
         };
         AddChild(flashLight);
 
-        double dx = wx - playerX;
-        double dz = wz - playerZ;
-        double distM = Math.Sqrt(dx * dx + dz * dz);
-        float distAtten = (float)(1.0 / (1.0 + (distM / 550.0) * (distM / 550.0)));
+        var upperFlashLight = new OmniLight3D
+        {
+            LightColor = new Color(0.76f, 0.87f, 1.0f),
+            LightEnergy = 78.0f * intensity,
+            OmniRange = 190.0f + lightRangeBoost,
+            OmniAttenuation = 1.35f,
+            ShadowEnabled = false,
+            Position = new Vector3(lx, groundY + 26.0f + Math.Clamp(distF * 0.08f, 0f, 120.0f), lz),
+        };
+        AddChild(upperFlashLight);
+
+        float distAtten = (float)(1.0 / (1.0 + (distM / 780.0) * (distM / 780.0)));
         int subStrokes = 2 + (int)(NextHash(ref seed) % 3UL); // 2-4 Berger/Rakov return strokes
-        float duration = 0.14f + 0.025f * subStrokes;
+        float duration = 0.16f + 0.025f * subStrokes;
 
         _bolts.Add(new ActiveBolt
         {
@@ -163,10 +196,12 @@ public sealed partial class LightningVisuals3D : Node3D
             GlowMaterial = glowMat,
             SparkMaterial = sparkMat,
             FlashLight = flashLight,
+            UpperFlashLight = upperFlashLight,
             WorldX = wx,
             WorldZ = wz,
             GroundY = groundY,
             ImpactOffsetY = impactOffsetY,
+            LowLightHeightY = lowLightHeightY,
             ElapsedSec = 0f,
             DurationSec = duration,
             HoldSec = MathF.Max(0f, holdSec),
@@ -204,7 +239,8 @@ public sealed partial class LightningVisuals3D : Node3D
                 float lx = (float)(b.WorldX - originX);
                 float lz = (float)(b.WorldZ - originZ);
                 b.MeshInst.Position = new Vector3(lx, b.GroundY, lz);
-                b.FlashLight.Position = new Vector3(lx, b.GroundY + b.ImpactOffsetY + 1.5f, lz);
+                b.FlashLight.Position = new Vector3(lx, b.GroundY + b.LowLightHeightY, lz);
+                b.UpperFlashLight.Position = new Vector3(lx, b.GroundY + 26.0f, lz);
             }
 
             if (b.HoldSec > 0f)
@@ -218,7 +254,8 @@ public sealed partial class LightningVisuals3D : Node3D
                 b.GlowMaterial.SetShaderParameter("u_alpha", 1.0f);
                 b.SparkMaterial.SetShaderParameter("u_intensity", b.PeakIntensity);
                 b.SparkMaterial.SetShaderParameter("u_alpha", 1.0f);
-                b.FlashLight.LightEnergy = 24.0f * b.PeakIntensity;
+                b.FlashLight.LightEnergy = 104.0f * b.PeakIntensity;
+                b.UpperFlashLight.LightEnergy = 78.0f * b.PeakIntensity;
                 maxBoost = MathF.Max(maxBoost, Math.Clamp(b.PeakIntensity * b.DistanceAtten, 0f, 1f));
                 continue;
             }
@@ -228,6 +265,7 @@ public sealed partial class LightningVisuals3D : Node3D
             {
                 b.MeshInst.QueueFree();
                 b.FlashLight.QueueFree();
+                b.UpperFlashLight.QueueFree();
                 _bolts.RemoveAt(i);
                 continue;
             }
@@ -244,7 +282,8 @@ public sealed partial class LightningVisuals3D : Node3D
             b.GlowMaterial.SetShaderParameter("u_alpha", alpha);
             b.SparkMaterial.SetShaderParameter("u_intensity", effIntensity);
             b.SparkMaterial.SetShaderParameter("u_alpha", alpha);
-            b.FlashLight.LightEnergy = 24.0f * b.PeakIntensity * flicker;
+            b.FlashLight.LightEnergy = 104.0f * b.PeakIntensity * flicker;
+            b.UpperFlashLight.LightEnergy = 78.0f * b.PeakIntensity * flicker;
             maxBoost = MathF.Max(maxBoost, Math.Clamp(b.PeakIntensity * b.DistanceAtten * flicker, 0f, 1f));
         }
 
@@ -257,6 +296,7 @@ public sealed partial class LightningVisuals3D : Node3D
         {
             _bolts[i].MeshInst.QueueFree();
             _bolts[i].FlashLight.QueueFree();
+            _bolts[i].UpperFlashLight.QueueFree();
         }
         _bolts.Clear();
         CurrentFlashBoost = 0f;
@@ -276,8 +316,8 @@ uniform float u_intensity = 1.0;
 uniform float u_alpha = 1.0;
 
 void fragment() {
-    // Pure blinding HDR white-blue lightning plasma core (zero fog/ambient washout).
-    ALBEDO = vec3(8.5, 9.6, 13.0) * max(0.35, u_intensity) * u_alpha;
+    // Pure blinding HDR 30,000 K white-blue lightning plasma core (fog_disabled: pierces rain & valley haze for miles).
+    ALBEDO = vec3(11.0, 12.4, 16.5) * max(0.45, u_intensity) * u_alpha;
     ALPHA = u_alpha;
 }
 "
@@ -332,11 +372,11 @@ void fragment() {
     vec2 p = UV * 2.0 - 1.0;
     float r2 = dot(p, p);
     float r = sqrt(r2);
-    float edge_fade = smoothstep(1.0, 0.58, r);
-    float g_core = exp(-r2 * 15.0);
-    float g_halo = exp(-r2 * 5.2) * 0.42;
+    float edge_fade = smoothstep(1.0, 0.50, r);
+    float g_core = exp(-r2 * 18.0);
+    float g_halo = exp(-r2 * 6.5) * 0.34;
     float glow = (g_core + g_halo) * edge_fade;
-    vec3 col = mix(vec3(0.35, 0.65, 1.55), vec3(5.8, 6.2, 7.2), g_core);
+    vec3 col = mix(vec3(0.45, 0.72, 1.65), vec3(6.8, 7.2, 8.4), g_core);
     ALBEDO = col * glow * u_intensity * u_alpha;
     ALPHA = clamp(glow * u_alpha, 0.0, 1.0);
 }
@@ -356,20 +396,18 @@ uniform float u_intensity = 1.0;
 uniform float u_alpha = 1.0;
 
 void fragment() {
-    // Hot orange-white splinter/arc sparks radiating from the trunk strike point.
+    // Hot explosive orange-white splinter/arc sparks radiating from the strike point.
     float tip_fade = 1.0 - clamp(UV.y, 0.0, 1.0);
-    vec3 col = mix(vec3(3.4, 1.4, 0.35), vec3(7.5, 6.4, 4.8), tip_fade * tip_fade);
-    ALBEDO = col * u_intensity * u_alpha * (0.35 + 0.65 * tip_fade);
+    vec3 col = mix(vec3(4.5, 1.85, 0.40), vec3(9.5, 8.2, 6.0), tip_fade * tip_fade);
+    ALBEDO = col * u_intensity * u_alpha * (0.42 + 0.58 * tip_fade);
     ALPHA = clamp(tip_fade * u_alpha, 0.0, 1.0);
 }
 "
             };
         }
 
-        if (s_impactQuad == null)
-            s_impactQuad = new QuadMesh { Size = new Vector2(4.6f, 4.6f) };
         if (s_groundQuad == null)
-            s_groundQuad = new QuadMesh { Size = new Vector2(2.8f, 2.8f) };
+            s_groundQuad = new QuadMesh { Size = new Vector2(3.2f, 3.2f) };
     }
 
     private static float EvaluateReturnStrokeEnvelope(float u, int subStrokes, float seed)
@@ -386,133 +424,152 @@ void fragment() {
 
     private static ArrayMesh BuildForkedBoltMesh(
         float cloudSpanM,
-        float impactOffsetY,
+        float treeHeightM,
+        bool hitTree,
+        float toCamX,
+        float toCamZ,
         float coreRadiusM,
+        float distCoreScale,
+        float distToCamM,
         ShaderMaterial coreMat,
         ShaderMaterial coronaMat,
         ShaderMaterial sparkMat,
         ref ulong seed)
     {
-        var coreVerts = new List<Vector3>(4096);
-        var coreNorms = new List<Vector3>(4096);
-        var coreUvs = new List<Vector2>(4096);
-        var coreIndices = new List<int>(12288);
+        var coreVerts = new List<Vector3>(8192);
+        var coreNorms = new List<Vector3>(8192);
+        var coreUvs = new List<Vector2>(8192);
+        var coreIndices = new List<int>(24576);
 
-        var coronaVerts = new List<Vector3>(4096);
-        var coronaNorms = new List<Vector3>(4096);
-        var coronaUvs = new List<Vector2>(4096);
-        var coronaIndices = new List<int>(12288);
+        var coronaVerts = new List<Vector3>(8192);
+        var coronaNorms = new List<Vector3>(8192);
+        var coronaUvs = new List<Vector2>(8192);
+        var coronaIndices = new List<int>(24576);
 
-        var sparkVerts = new List<Vector3>(1024);
-        var sparkNorms = new List<Vector3>(1024);
-        var sparkUvs = new List<Vector2>(1024);
-        var sparkIndices = new List<int>(3072);
+        var sparkVerts = new List<Vector3>(1536);
+        var sparkNorms = new List<Vector3>(1536);
+        var sparkUvs = new List<Vector2>(1536);
+        var sparkIndices = new List<int>(4608);
 
-        // Main jagged plasma channel extending all the way from ground impact (y = 0) up through
-        // the struck trunk (y = impactOffsetY) into the storm cloud base (y = cloudSpanM).
-        // Non-uniform vertical steps keep crisp ~1.5-2.8 m jagged kinks right inside the ground camera view.
-        const int mainSegs = 28;
-        var mainPts = new Vector3[mainSegs + 1];
-        float cloudDriftX = (float)((NextUnit(ref seed) - 0.5) * 32.0);
-        float cloudDriftZ = (float)((NextUnit(ref seed) - 0.5) * 32.0);
+        // Main return-stroke channel built by 7-octave recursive midpoint-displacement fractal subdivision
+        // (128 short segments, crisp multi-scale stepped-leader tortuosity all the way down to ground,
+        // pinned strictly over the final 4% into ground/trunk base).
+        float valleySpread = 1.0f + Math.Clamp(distToCamM / 800.0f, 0.0f, 1.8f);
+        float cloudDriftX = (float)((NextUnit(ref seed) - 0.5) * 48.0) * valleySpread;
+        float cloudDriftZ = (float)((NextUnit(ref seed) - 0.5) * 48.0) * valleySpread;
+        Vector3 groundAnchor = hitTree ? new Vector3(toCamX * 0.35f, 0f, toCamZ * 0.35f) : Vector3.Zero;
+        Vector3 cloudAnchor = new Vector3(cloudDriftX, cloudSpanM, cloudDriftZ);
+        Vector3[] mainPts = BuildFractalBoltPolyline(
+            start: groundAnchor,
+            end: cloudAnchor,
+            octaves: 7,
+            initialHorizDispM: 32.0f * valleySpread,
+            decay: 0.63f,
+            pinBottomFrac: 0.04f,
+            ref seed);
 
-        mainPts[0] = Vector3.Zero;
-        float curX = 0f;
-        float curZ = 0f;
-        for (int i = 1; i <= mainSegs; i++)
+        // On tree strikes, guide the lower plasma channel visibly down the wet exterior bark/crown profile
+        // (real bark flashover rather than hiding buried inside center conifer needles) while keeping crisp fractal bends.
+        if (hitTree && treeHeightM > 1.5f)
         {
-            float u = (float)i / mainSegs;
-            float hFrac = u * u * 0.78f + u * 0.22f;
-            float y = cloudSpanM * hFrac;
-
-            // Keep lower trunk segment (y <= impactOffsetY) tightly tracking the tree trunk with crisp 0.25-0.75 m kinks,
-            // then open to clean 1.0-3.2 m stepped-leader zigzags aloft (never huge folded kinks).
-            float kinkAmp = y <= impactOffsetY + 2.0f
-                ? 0.45f
-                : Mathf.Lerp(1.15f, 3.10f, u);
-            float jx = (float)((NextUnit(ref seed) - 0.5) * 2.0) * kinkAmp;
-            float jz = (float)((NextUnit(ref seed) - 0.5) * 2.0) * kinkAmp;
-            curX = curX * 0.58f + jx;
-            curZ = curZ * 0.58f + jz;
-
-            // Gently pin near (0, impactOffsetY, 0) so the bolt visibly enters the struck trunk cleanly.
-            float aboveImpact = MathF.Max(0f, y - impactOffsetY);
-            float driftT = aboveImpact / MathF.Max(1.0f, cloudSpanM - impactOffsetY);
-            float pinAtten = y < impactOffsetY ? (y / MathF.Max(0.5f, impactOffsetY)) * 0.35f : 1.0f;
-            mainPts[i] = new Vector3(
-                cloudDriftX * driftT + curX * pinAtten,
-                y,
-                cloudDriftZ * driftT + curZ * pinAtten);
+            float crownTopY = treeHeightM * 1.15f;
+            float sideX = -toCamZ;
+            float sideZ = toCamX;
+            for (int i = 1; i < mainPts.Length; i++)
+            {
+                float y = mainPts[i].Y;
+                if (y > crownTopY * 1.35f)
+                    continue;
+                // Smooth envelope peaking across the dense mid-crown (0.20..0.85 * treeH) and blending cleanly at base & apex.
+                float uTree = Math.Clamp(y / MathF.Max(treeHeightM, 4.0f), 0.0f, 1.35f);
+                float crownEnv = MathF.Sin(Math.Clamp(uTree / 1.35f, 0.0f, 1.0f) * MathF.PI);
+                // Conifer crown is widest near lower-mid trunk (~1.6..2.2 m radius on a 20 m spruce) and narrows toward leader tip.
+                float crownRadiusM = Math.Clamp(treeHeightM * 0.115f * (1.0f - 0.55f * Math.Clamp(uTree, 0f, 1f)), 0.55f, 2.35f);
+                float barkPush = (0.45f + crownRadiusM) * crownEnv;
+                // Preserve sharp side-to-side fractal kinks along the wet bark!
+                float lateralWiggle = ((i & 1) == 0 ? 1.0f : -1.0f) * 0.32f * crownEnv;
+                Vector3 p = mainPts[i];
+                // Compress backward drift behind the trunk so the channel stays in front of the conifer needles.
+                float depthBehind = p.X * toCamX + p.Z * toCamZ;
+                float pullForward = depthBehind < barkPush ? (barkPush - depthBehind) : 0.0f;
+                mainPts[i] = new Vector3(
+                    p.X + toCamX * pullForward + sideX * lateralWiggle,
+                    y,
+                    p.Z + toCamZ * pullForward + sideZ * lateralWiggle);
+            }
         }
 
         // 6-sided continuous 3D plasma core + smooth Fresnel corona tube along main return-stroke channel.
-        AppendTubePolyline(mainPts, coreRadiusM * 0.90f, coreRadiusM * 1.25f, 6, coreVerts, coreNorms, coreUvs, coreIndices);
-        AppendTubePolyline(mainPts, coreRadiusM * 3.10f, coreRadiusM * 3.90f, 6, coronaVerts, coronaNorms, coronaUvs, coronaIndices);
+        AppendTubePolyline(mainPts, coreRadiusM * 1.12f, coreRadiusM * 1.45f, 6, coreVerts, coreNorms, coreUvs, coreIndices);
+        AppendTubePolyline(mainPts, coreRadiusM * 3.30f, coreRadiusM * 4.30f, 6, coronaVerts, coronaNorms, coronaUvs, coronaIndices);
 
-        // 5 sharp downward-forking secondary leader branches (2 low-altitude forks visible inside the 10-42 m
-        // ground-level camera frame, 3 higher aloft) + crisp needle-thin tertiary sub-forks.
-        const int branchCount = 5;
+        // 7 natural downward-splitting leader forks (4 low/mid-altitude forks right inside ground camera view
+        // + 3 upper cloud-base forks) with clear visual hierarchy (~0.56x main trunk at root) and distance-scaled
+        // angular minimum tip radius so close tips taper to 0.015 m while distant ridge forks stay continuous tubes.
+        const int branchCount = 7;
         for (int b = 0; b < branchCount; b++)
         {
-            int anchorIdx = b < 2
-                ? 4 + b * 3 + (int)(NextHash(ref seed) % 2UL)
-                : 11 + (int)(NextHash(ref seed) % (ulong)(mainSegs - 14));
-            anchorIdx = Math.Clamp(anchorIdx, 3, mainSegs - 3);
+            bool lowFork = b < 4;
+            int anchorIdx = lowFork
+                ? 4 + b * 5 + (int)(NextHash(ref seed) % 3UL)
+                : 26 + (b - 4) * 18 + (int)(NextHash(ref seed) % 8UL);
+            anchorIdx = Math.Clamp(anchorIdx, 3, mainPts.Length - 8);
 
             Vector3 start = mainPts[anchorIdx];
-            float ang = (b * 1.32f) + (float)(NextUnit(ref seed) * 0.85);
-            bool lowFork = b < 2;
-            float horizSpan = lowFork
-                ? 5.5f + (float)(NextUnit(ref seed) * 7.5)
-                : 14.0f + (float)(NextUnit(ref seed) * 22.0);
-            float dropY = MathF.Min(start.Y * 0.62f, lowFork
-                ? 6.0f + (float)(NextUnit(ref seed) * 9.0)
-                : 24.0f + (float)(NextUnit(ref seed) * 55.0));
+            float ang = (b * 1.62f) + (float)(NextUnit(ref seed) * 0.72);
+            float horizSpan = (lowFork
+                ? 10.0f + (float)(NextUnit(ref seed) * 15.0)
+                : 26.0f + (float)(NextUnit(ref seed) * 38.0)) * valleySpread;
+            float dropY = MathF.Min(start.Y * 0.72f, (lowFork
+                ? 11.0f + (float)(NextUnit(ref seed) * 18.0)
+                : 42.0f + (float)(NextUnit(ref seed) * 78.0)) * valleySpread);
+            Vector3 forkEnd = new Vector3(
+                start.X + MathF.Cos(ang) * horizSpan,
+                MathF.Max(1.4f, start.Y - dropY),
+                start.Z + MathF.Sin(ang) * horizSpan);
 
-            const int bSegs = 6;
-            var bPts = new Vector3[bSegs + 1];
-            bPts[0] = start;
-            float bKink = lowFork ? 0.65f : 1.85f;
-            for (int k = 1; k <= bSegs; k++)
-            {
-                float bt = (float)k / bSegs;
-                float jx = (float)((NextUnit(ref seed) - 0.5) * 2.0) * bKink;
-                float jz = (float)((NextUnit(ref seed) - 0.5) * 2.0) * bKink;
-                bPts[k] = new Vector3(
-                    start.X + MathF.Cos(ang) * horizSpan * bt + jx,
-                    MathF.Max(1.2f, start.Y - dropY * bt),
-                    start.Z + MathF.Sin(ang) * horizSpan * bt + jz);
-            }
+            Vector3[] bPts = BuildFractalBoltPolyline(
+                start: start,
+                end: forkEnd,
+                octaves: 4,
+                initialHorizDispM: (lowFork ? 4.0f : 9.0f) * valleySpread,
+                decay: 0.60f,
+                pinBottomFrac: 0.0f,
+                ref seed);
 
-            float forkStartR = Math.Clamp(coreRadiusM * 0.44f, 0.028f, 0.046f);
-            float forkEndR = 0.008f;
+            float forkStartR = MathF.Max(coreRadiusM * 0.56f, distToCamM * 0.00145f);
+            float forkEndR = MathF.Max(0.015f, distToCamM * 0.00058f);
             AppendTubePolyline(bPts, forkStartR, forkEndR, 6, coreVerts, coreNorms, coreUvs, coreIndices);
-            AppendTubePolyline(bPts, forkStartR * 3.1f, forkEndR * 2.8f, 6, coronaVerts, coronaNorms, coronaUvs, coronaIndices);
+            AppendTubePolyline(bPts, forkStartR * 3.0f, forkEndR * 2.5f, 6, coronaVerts, coronaNorms, coronaUvs, coronaIndices);
 
-            if (b < 3)
+            if (b < 5)
             {
-                Vector3 subStart = bPts[3];
+                Vector3 subStart = bPts[bPts.Length / 2];
                 float subAng = ang + (b % 2 == 0 ? 0.72f : -0.72f);
-                var subPts = new Vector3[4];
-                subPts[0] = subStart;
-                for (int k = 1; k <= 3; k++)
-                {
-                    float st = k / 3.0f;
-                    subPts[k] = new Vector3(
-                        subStart.X + MathF.Cos(subAng) * (horizSpan * 0.48f) * st + (float)((NextUnit(ref seed) - 0.5) * 0.8),
-                        MathF.Max(1.0f, subStart.Y - dropY * 0.42f * st),
-                        subStart.Z + MathF.Sin(subAng) * (horizSpan * 0.48f) * st + (float)((NextUnit(ref seed) - 0.5) * 0.8));
-                }
-                AppendTubePolyline(subPts, forkStartR * 0.58f, 0.006f, 6, coreVerts, coreNorms, coreUvs, coreIndices);
-                AppendTubePolyline(subPts, forkStartR * 1.85f, 0.018f, 6, coronaVerts, coronaNorms, coronaUvs, coronaIndices);
+                Vector3 subEnd = new Vector3(
+                    subStart.X + MathF.Cos(subAng) * (horizSpan * 0.52f),
+                    MathF.Max(1.0f, subStart.Y - dropY * 0.46f),
+                    subStart.Z + MathF.Sin(subAng) * (horizSpan * 0.52f));
+                Vector3[] subPts = BuildFractalBoltPolyline(
+                    start: subStart,
+                    end: subEnd,
+                    octaves: 3,
+                    initialHorizDispM: (lowFork ? 2.2f : 4.8f) * valleySpread,
+                    decay: 0.60f,
+                    pinBottomFrac: 0.0f,
+                    ref seed);
+
+                float subStartR = MathF.Max(forkStartR * 0.64f, distToCamM * 0.00105f);
+                float subEndR = MathF.Max(0.012f, distToCamM * 0.00045f);
+                AppendTubePolyline(subPts, subStartR, subEndR, 6, coreVerts, coreNorms, coreUvs, coreIndices);
+                AppendTubePolyline(subPts, subStartR * 2.6f, subEndR * 2.2f, 6, coronaVerts, coronaNorms, coronaUvs, coronaIndices);
             }
         }
 
-        // Thin bright orange-white spark streaks radiating 1.5..4.0 m around the trunk split point.
-        Vector3 impactCenter = new Vector3(0f, impactOffsetY, 0f);
-        AppendImpactSparks(impactCenter, 12, 1.5f, 4.0f, sparkVerts, sparkNorms, sparkUvs, sparkIndices, ref seed);
-        if (impactOffsetY > 1.8f)
-            AppendImpactSparks(new Vector3(0f, 0.55f, 0f), 6, 1.0f, 2.4f, sparkVerts, sparkNorms, sparkUvs, sparkIndices, ref seed);
+        // Bright explosive orange-white spark streaks strictly anchored at ground/stump impact (y = 0.25..1.10 m;
+        // zero floating mid-air spark starbursts).
+        Vector3 sparkOrigin = new Vector3(groundAnchor.X, 0.50f, groundAnchor.Z);
+        AppendImpactSparks(sparkOrigin, 18, 1.5f, 4.6f, distCoreScale, sparkVerts, sparkNorms, sparkUvs, sparkIndices, ref seed);
 
         var mesh = new ArrayMesh();
         AddSurface(mesh, coreVerts, coreNorms, coreUvs, coreIndices, coreMat);
@@ -521,32 +578,97 @@ void fragment() {
         return mesh;
     }
 
+    /// <summary>
+    /// Generates an organic fractal lightning polyline via recursive midpoint displacement
+    /// (2^octaves segments, decreasing horizontal offset per octave) preserving sharp fractal
+    /// bends all the way down to ground with bottom-pinning strictly over the final <paramref name="pinBottomFrac"/>.
+    /// </summary>
+    private static Vector3[] BuildFractalBoltPolyline(
+        Vector3 start,
+        Vector3 end,
+        int octaves,
+        float initialHorizDispM,
+        float decay,
+        float pinBottomFrac,
+        ref ulong seed)
+    {
+        int segCount = 1 << octaves;
+        var pts = new Vector3[segCount + 1];
+        pts[0] = start;
+        pts[segCount] = end;
+
+        float disp = initialHorizDispM;
+        for (int level = 0; level < octaves; level++)
+        {
+            int step = segCount >> level;
+            int half = step >> 1;
+            for (int i = 0; i < segCount; i += step)
+            {
+                Vector3 a = pts[i];
+                Vector3 b = pts[i + step];
+                Vector3 mid = (a + b) * 0.5f;
+
+                // Sharp natural multi-scale stepped-leader displacement (zero mechanical sawtooth, crisp bends near ground).
+                float gx = (float)((NextUnit(ref seed) * 2.0 - 1.0) * 0.65 + (NextUnit(ref seed) * 2.0 - 1.0) * 0.35);
+                float gz = (float)((NextUnit(ref seed) * 2.0 - 1.0) * 0.65 + (NextUnit(ref seed) * 2.0 - 1.0) * 0.35);
+                float segH = MathF.Abs(b.Y - a.Y);
+                float gy = (float)((NextUnit(ref seed) - 0.5) * 0.24) * MathF.Min(disp, segH * 0.35f);
+
+                // Pin strictly over the final 4% at ground contact (t < 0.04) so lower-40% trunk keeps crisp fractal bends!
+                float pinScale = 1.0f;
+                if (pinBottomFrac > 1e-4f)
+                {
+                    float fracFromBottom = (float)(i + half) / segCount;
+                    if (fracFromBottom < pinBottomFrac)
+                        pinScale = fracFromBottom / pinBottomFrac;
+                }
+
+                pts[i + half] = new Vector3(
+                    mid.X + gx * disp * pinScale,
+                    MathF.Max(0.12f, mid.Y + gy),
+                    mid.Z + gz * disp * pinScale);
+            }
+            disp *= decay;
+        }
+        return pts;
+    }
+
     private static void AppendImpactSparks(
         Vector3 origin,
         int count,
         float minLenM,
         float maxLenM,
+        float distCoreScale,
         List<Vector3> verts,
         List<Vector3> norms,
         List<Vector2> uvs,
         List<int> indices,
         ref ulong seed)
     {
+        float rStart = 0.036f * distCoreScale;
+        float rEnd = 0.009f * distCoreScale;
         for (int s = 0; s < count; s++)
         {
             float az = (s / (float)count) * MathF.Tau + (float)(NextUnit(ref seed) * 0.45);
-            float elev = -0.35f + (float)(NextUnit(ref seed) * 1.05);
+            // Ground/stump ejection arcs strictly upward/outward (0.08..0.72 rad) so sparks burst from ground, never hover.
+            float elev = 0.08f + (float)(NextUnit(ref seed) * 0.64);
             float len = minLenM + (float)(NextUnit(ref seed) * (maxLenM - minLenM));
+            Vector3 startPt = origin + new Vector3(
+                (float)((NextUnit(ref seed) - 0.5) * 0.45),
+                (float)((NextUnit(ref seed) - 0.3) * 0.45),
+                (float)((NextUnit(ref seed) - 0.5) * 0.45));
+            startPt.Y = Math.Clamp(startPt.Y, 0.20f, 1.15f);
             Vector3 d = new Vector3(
                 MathF.Cos(az) * MathF.Cos(elev),
                 MathF.Sin(elev),
                 MathF.Sin(az) * MathF.Cos(elev)).Normalized();
-            Vector3 mid = origin + d * (len * 0.52f) + new Vector3(
-                (float)((NextUnit(ref seed) - 0.5) * 0.35),
-                (float)((NextUnit(ref seed) - 0.5) * 0.25) - 0.12f,
-                (float)((NextUnit(ref seed) - 0.5) * 0.35));
-            Vector3 end = origin + d * len + new Vector3(0f, -0.32f, 0f);
-            AppendTubePolyline(new[] { origin, mid, end }, 0.019f, 0.003f, 5, verts, norms, uvs, indices);
+            Vector3 mid = startPt + d * (len * 0.52f) + new Vector3(
+                (float)((NextUnit(ref seed) - 0.5) * 0.28),
+                (float)((NextUnit(ref seed) - 0.5) * 0.18) - 0.12f,
+                (float)((NextUnit(ref seed) - 0.5) * 0.28));
+            Vector3 end = startPt + d * len + new Vector3(0f, -0.45f, 0f);
+            end.Y = MathF.Max(0.08f, end.Y);
+            AppendTubePolyline(new[] { startPt, mid, end }, rStart, rEnd, 5, verts, norms, uvs, indices);
         }
     }
 

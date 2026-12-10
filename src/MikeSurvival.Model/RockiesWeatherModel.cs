@@ -250,6 +250,7 @@ public sealed class RockiesWeatherModel
     private double _startDayOfYear;
     private double _startHourOfDay;
     private double _simTimeSec;
+    private double _snowLutIntegratedTimeSec;
     private double _dayOfYear;
     private double _hourOfDay;
     private Fraction _baseTempC;
@@ -444,6 +445,7 @@ public sealed class RockiesWeatherModel
         _startDayOfYear = wrappedDoy;
         _startHourOfDay = wrappedHour;
         _simTimeSec = 0.0;
+        _snowLutIntegratedTimeSec = 0.0;
         _lastTempOffsetC = 0.0;
         RecomputeCurrentState();
         SeedSnowpackLut();
@@ -451,6 +453,13 @@ public sealed class RockiesWeatherModel
         SnowpackRevision++;
         ResetRevision++;
     }
+
+    /// <summary>
+    /// Creates an immutable-origin <see cref="RockiesWeatherOverride.Auto"/> baseline copy sharing this
+    /// model's seed, base elevation, and Day-0 calendar anchor for pre-Epoch historical climate spin-up.
+    /// </summary>
+    internal RockiesWeatherModel CreateAutoBaselineClone()
+        => new RockiesWeatherModel(_seed, BaseElevAslMeters, (float)_startDayOfYear, (float)_startHourOfDay);
 
     /// <summary>Advances weather simulation time by <paramref name="deltaSec"/>.</summary>
     public void Advance(Second deltaSec) => Advance(deltaSec, TempC.C(0.0));
@@ -471,16 +480,20 @@ public sealed class RockiesWeatherModel
             throw new ArgumentOutOfRangeException(nameof(tempOffsetC));
         _lastTempOffsetC = offsetC;
 
-        int steps = Math.Max(1, (int)Math.Ceiling(dt / MaxSnowIntegrationStepSec));
-        double stepDt = dt / steps;
+        // Fixed canonical 900 s slot integration so live play (dt = 0.016-1.0 s) and
+        // multi-hour sleep/fast-forward execute the exact same sequence of snowpack & runoff steps.
+        double targetTime = _simTimeSec + dt;
         bool anySnowChanged = false;
-        for (int i = 0; i < steps; i++)
+        while (_snowLutIntegratedTimeSec + MaxSnowIntegrationStepSec <= targetTime + 1e-9)
         {
-            _simTimeSec += stepDt;
+            _snowLutIntegratedTimeSec += MaxSnowIntegrationStepSec;
+            _simTimeSec = _snowLutIntegratedTimeSec;
             RecomputeCurrentState();
-            if (StepSnowpackAndRunoff(stepDt, offsetC))
+            if (StepSnowpackAndRunoff(MaxSnowIntegrationStepSec, offsetC))
                 anySnowChanged = true;
         }
+        _simTimeSec = targetTime;
+        RecomputeCurrentState();
 
         if (anySnowChanged)
             SnowpackRevision++;

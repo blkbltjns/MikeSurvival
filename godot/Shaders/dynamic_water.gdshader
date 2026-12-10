@@ -103,8 +103,9 @@ void fragment() {
     float frag_ice = max(fragB_ice.a, 0.0);
 
     float edge_n = vnoise2_w(wp * 2.8) * 0.65 + vnoise2_w(wp * 7.5) * 0.35 - 0.5;
-    float edge_jitter = edge_n * 0.012;
-    float shore_alpha = smoothstep(0.006, 0.042, frag_depth + edge_jitter) * smoothstep(0.05, 0.45, frag_edge);
+    float edge_jitter = edge_n * 0.008;
+    float depth_fade = smoothstep(0.004, 0.045, frag_depth + edge_jitter);
+    float shore_alpha = depth_fade * smoothstep(0.04, 0.45, frag_edge);
     if (shore_alpha < 0.005) {
         discard;
     }
@@ -233,7 +234,8 @@ void fragment() {
     refracted_col = mix(refracted_col, mix(aerated_subsurface, u_fog_color, fog_f), aeration_mask * 0.42);
 
     float ndv = clamp(dot(world_nrm, -view_dir_w), 0.0, 1.0);
-    float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+    float shore_refl_fade = depth_fade * smoothstep(0.003, 0.038, base_thickness);
+    float fresnel = (0.02 + 0.98 * pow(1.0 - ndv, 5.0)) * shore_refl_fade;
 
     // Lightweight SSR reflection march for calm pools and stream eddies.
     vec3 ssr_col = vec3(0.0);
@@ -303,7 +305,7 @@ void fragment() {
     float g_v = ndv / max(ndv * (1.0 - k_g) + k_g, 1e-4);
     float g_l = ndl / max(ndl * (1.0 - k_g) + k_g, 1e-4);
     float ggx_spec = (ggx_d * spec_f * g_v * g_l) / max(4.0 * ndv * ndl, 1e-4);
-    water_col += u_sun_color * min(ggx_spec * ndl, 5.0) * sun_vis * (1.0 - foam_mask * 0.85) * (1.0 - fog_f);
+    water_col += u_sun_color * min(ggx_spec * ndl, 5.0) * sun_vis * shore_refl_fade * (1.0 - foam_mask * 0.85) * (1.0 - fog_f);
 
     // Aerated whitewater foam shaded with sun + sky + fog.
     vec3 aerated_tint = vec3(0.44, 0.68, 0.74);
@@ -312,7 +314,9 @@ void fragment() {
     vec3 foam_lit = mix(foam_col * (u_sky_horizon * 0.48 + u_sun_color * (0.28 + 0.72 * ndl)), u_fog_color, fog_f);
 
     vec3 final_col = mix(water_col, foam_lit, foam_mask);
-    float final_alpha = clamp(shore_alpha * smoothstep(0.0, 0.030, max(base_thickness, frag_depth * 0.35)), 0.0, 1.0);
+    float deep_floor = smoothstep(0.055, 0.12, frag_depth) * frag_depth * 0.35;
+    float thick_alpha = smoothstep(0.002, 0.036, max(base_thickness, deep_floor));
+    float final_alpha = clamp(shore_alpha * thick_alpha, 0.0, 1.0);
 
     // River & lake ice cover: thin semi-transparent window ice -> thick frosted shelf/bridging ice.
     if (ice_glaze > 0.002) {

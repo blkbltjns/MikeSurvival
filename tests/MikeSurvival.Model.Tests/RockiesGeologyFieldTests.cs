@@ -141,17 +141,31 @@ public sealed class RockiesGeologyFieldTests
         fieldA.CollectBuriedBouldersInBounds(Meter.Create(128.0), Meter.Create(64.0), Meter.Create(256.0), Meter.Create(192.0), pos);
         Assert.True(pos.Count >= 4, $"Expected multiple deterministic boulders in [128..256]x[64..192], got {pos.Count}");
 
+        bool sawCobble = false;
+        bool sawMedium = false;
+        bool sawBoulder = false;
         foreach (GeologyBuriedBoulder boulder in negA)
         {
-            Assert.InRange(boulder.RadiusMeters.Meters().ToDisplayDouble(), 0.45, 1.25);
-            Assert.InRange(boulder.HeightMeters.Meters().ToDisplayDouble(), 0.38, 0.95);
+            double rM = boulder.RadiusMeters.Meters().ToDisplayDouble();
+            double hM = boulder.HeightMeters.Meters().ToDisplayDouble();
+            Assert.InRange(rM, 0.08, 2.05);
+            Assert.InRange(hM, 0.06, 1.95);
             Assert.Equal(boulder.BaseElevMeters + boulder.HeightMeters, boulder.TopElevMeters);
+
+            if (rM < 0.22) sawCobble = true;
+            else if (rM < 0.45) sawMedium = true;
+            else sawBoulder = true;
 
             RockiesGeologySample ground = fieldA.SampleAt(boulder.XMeters, boulder.ZMeters);
             Assert.True(boulder.BaseElevMeters >= ground.BedrockElevMeters);
-            Assert.False(RockiesGeologyField.ShouldExhume(boulder, boulder.TopElevMeters - Meter.Create(0.05)));
-            Assert.True(RockiesGeologyField.ShouldExhume(boulder, boulder.TopElevMeters - Meter.Create(0.15)));
+            Meter thresh = Meter.Min(Meter.Create(0.10), boulder.HeightMeters * Fraction.Of(0.35));
+            Assert.False(RockiesGeologyField.ShouldExhume(boulder, boulder.TopElevMeters - thresh * Fraction.Of(0.5)));
+            Assert.True(RockiesGeologyField.ShouldExhume(boulder, boulder.TopElevMeters - thresh - Meter.Create(0.02)));
         }
+
+        Assert.True(sawCobble, "Expected buried cobbles (< 0.22 m radius) in power-law till spectrum.");
+        Assert.True(sawMedium, "Expected buried medium creek stones (0.22-0.45 m radius) in power-law till spectrum.");
+        Assert.True(sawBoulder, "Expected buried lag boulders (>= 0.45 m radius) in power-law till spectrum.");
 
         // Different chunk coordinates must produce distinct boulder IDs.
         Assert.NotEqual(negA[0].Id, pos[0].Id);

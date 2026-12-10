@@ -983,6 +983,199 @@ public class EcohydrologyFieldTests
     }
 
     [Fact]
+    public void LivePlayVsFastForwardCatchUp_LightningAndEcology_AreBitIdentical()
+    {
+        // Strict Observer Independence (#337 + #346):
+        // World A: Survivor stands in the 3x3 subalpine forest polling live 10-second lightning slots + daily ticks across July.
+        // World B: Survivor is 10 miles away (zero live polling) and returns at end of month via fast-forward catch-up.
+        // Both worlds MUST strike the exact same trees at the exact same timestamps and end bit-identical across every organism.
+        EcoSiteCondition site = EcoClimatePhysics.NorthSubalpine;
+        var worldA = new EcohydrologyField(WorldSeed, (_, _) => site);
+        var worldB = new EcohydrologyField(WorldSeed, (_, _) => site);
+
+        const int StartDay = 60; // June 30 (peak Front Range summer monsoon window)
+        const int EndDay = 90;   // July 30 (30 stormy summer days)
+        WorldTimeSeconds startTime = WorldTimeSeconds.FromDays(StartDay);
+        WorldTimeSeconds endTime = WorldTimeSeconds.FromDays(EndDay);
+        WorldSeconds oneDay = WorldSeconds.Seconds(86400.0);
+        WorldSeconds tenSec = WorldSeconds.Seconds(10.0);
+
+        for (int dz = -1; dz <= 1; dz++)
+        {
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                worldA.JumpCellToWorldTime(dx, dz, startTime);
+                worldB.GetOrSpinUpCell(dx, dz);
+            }
+        }
+
+        // World A: live play — 10-second afternoon storm polling + midnight daily hydrology & slow ecology
+        var liveEvents = new List<EcoLightningStrikeEvent>();
+        for (int day = StartDay; day < EndDay; day++)
+        {
+            WorldTimeSeconds dayStart = WorldTimeSeconds.FromDays(day);
+            WorldTimeSeconds dayEnd = dayStart + oneDay;
+            EcoSiteCondition centerSite = worldA.GetOrSpinUpCell(0, 0).CoreSiteCondition;
+            EcoMetTick centerDayMet = EcohydrologyField.SampleCanonicalDailyMet(
+                EcoClimatePhysics.SampleDeterministicTick, WorldSeed, dayStart, in centerSite);
+
+            // Step 10-second live slots across the afternoon convective storm window on convective storm days
+            if (EcohydrologyField.TryDeriveDailyConvectiveStorm(
+                WorldSeed, day, in centerSite, in centerDayMet,
+                out _, out _, out _, out int firstBlock, out int lastBlock))
+            {
+                WorldTimeSeconds stormStart = dayStart + EcohydrologyField.LightningBlockDuration * Fraction.Of(firstBlock);
+                WorldTimeSeconds stormEnd = dayStart + EcohydrologyField.LightningBlockDuration * Fraction.Of(lastBlock + 1);
+                for (WorldTimeSeconds t = stormStart; t < stormEnd; t = t + tenSec)
+                {
+                    worldA.PollLiveThunderstormStrikes(0, 0, 1, t, t + tenSec, liveEvents);
+                }
+            }
+
+            EcoWaterEnergyAudit dayAudit = default;
+            for (int dz = -1; dz <= 1; dz++)
+            {
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    EcohydrologySubCellState cellA = worldA.GetOrSpinUpCell(dx, dz);
+                    EcoSiteCondition cellSite = cellA.CoreSiteCondition;
+                    EcoMetTick dayMet = EcohydrologyField.SampleCanonicalDailyMet(
+                        EcoClimatePhysics.SampleDeterministicTick, WorldSeed, dayStart, in cellSite);
+                    EcohydrologyField.StepFastHydrology(cellA, in cellSite, in dayMet, ref dayAudit);
+                    EcohydrologyField.StepDailySlowEcology(cellA, WorldSeed, day, in cellSite, in dayMet, ref dayAudit);
+                    cellA.LastUpdatedWorldTime = dayEnd;
+                }
+            }
+        }
+
+        // World B: observer away the entire month -> fast-forward catch-up on return at Day 90
+        for (int dz = -1; dz <= 1; dz++)
+            for (int dx = -1; dx <= 1; dx++)
+                worldB.JumpCellToWorldTime(dx, dz, endTime);
+
+        // Must have had real convective tree strikes (non-vacuous proof!)
+        Assert.True(liveEvents.Count > 0 && liveEvents.Any(e => e.HitTreeStableId != 0),
+            $"Expected real convective lightning tree strikes during 30-day July storm window across 3x3 forest, got {liveEvents.Count}.");
+
+        // Every single cell must be 100% bit-identical across live play vs fast-forward catch-up
+        for (int dz = -1; dz <= 1; dz++)
+        {
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                EcohydrologySubCellState cellA = worldA.GetOrSpinUpCell(dx, dz);
+                EcohydrologySubCellState cellB = worldB.GetOrSpinUpCell(dx, dz);
+
+                Assert.Equal(cellA.Trees!.Length, cellB.Trees!.Length);
+                for (int i = 0; i < cellA.Trees.Length; i++)
+                    Assert.Equal(cellA.Trees[i], cellB.Trees[i]);
+
+                Assert.Equal(cellA.FallenLogs!.Length, cellB.FallenLogs!.Length);
+                for (int i = 0; i < cellA.FallenLogs.Length; i++)
+                    Assert.Equal(cellA.FallenLogs[i], cellB.FallenLogs[i]);
+
+                Assert.Equal(cellA.Stumps!.Length, cellB.Stumps!.Length);
+                for (int i = 0; i < cellA.Stumps.Length; i++)
+                    Assert.Equal(cellA.Stumps[i], cellB.Stumps[i]);
+
+                Assert.Equal(cellA.Sticks!.Length, cellB.Sticks!.Length);
+                for (int i = 0; i < cellA.Sticks.Length; i++)
+                    Assert.Equal(cellA.Sticks[i], cellB.Sticks[i]);
+
+                Assert.True(cellA.BitExactEquals(cellB),
+                    $"Cell ({dx},{dz}) diverged between live 10s play and fast-forward catch-up!");
+            }
+        }
+
+        // Verify #346 canonical 4-quarter daily EcoMetTick parity between CreateRockiesWeatherSampler and WatershedTickWeatherFrame
+        var weather = new RockiesWeatherModel(unchecked((int)WorldSeed));
+        Meter wx = Meter.Create(256.0);
+        Meter wz = Meter.Create(-192.0);
+        EcoMetTickSampler rockiesSampler = EcohydrologyField.CreateRockiesWeatherSampler(weather, wx, wz);
+        WorldTimeSeconds probeDayStart = WorldTimeSeconds.FromDays(75);
+        EcoMetTick fromSampler = EcohydrologyField.SampleCanonicalDailyMet(rockiesSampler, WorldSeed, probeDayStart, in site);
+
+        WorldSeconds qDt = WorldSeconds.Seconds(21600.0);
+        WatershedWeatherForcing f0 = WatershedWeatherForcing.FromRockiesSample(weather.SampleAt(wx, wz, site.ElevationMeters, probeDayStart + qDt * Fraction.Of(0.5)));
+        WatershedWeatherForcing f1 = WatershedWeatherForcing.FromRockiesSample(weather.SampleAt(wx, wz, site.ElevationMeters, probeDayStart + qDt * Fraction.Of(1.5)));
+        WatershedWeatherForcing f2 = WatershedWeatherForcing.FromRockiesSample(weather.SampleAt(wx, wz, site.ElevationMeters, probeDayStart + qDt * Fraction.Of(2.5)));
+        WatershedWeatherForcing f3 = WatershedWeatherForcing.FromRockiesSample(weather.SampleAt(wx, wz, site.ElevationMeters, probeDayStart + qDt * Fraction.Of(3.5)));
+        Fraction q = Fraction.Of(0.25);
+        var avgForcing = new WatershedWeatherForcing(
+            TempC.C(q * (f0.AirTempC.Celsius() + f1.AirTempC.Celsius() + f2.AirTempC.Celsius() + f3.AirTempC.Celsius())),
+            q * (f0.RelativeHumidityFrac + f1.RelativeHumidityFrac + f2.RelativeHumidityFrac + f3.RelativeHumidityFrac),
+            IrradianceWPerM2.WPerM2(q * (f0.SolarIrradianceWPerM2.WPerM2() + f1.SolarIrradianceWPerM2.WPerM2() + f2.SolarIrradianceWPerM2.WPerM2() + f3.SolarIrradianceWPerM2.WPerM2())),
+            SpeedMps.Mps(q * (f0.RainRateMps.Mps() + f1.RainRateMps.Mps() + f2.RainRateMps.Mps() + f3.RainRateMps.Mps())),
+            SpeedMps.Mps(q * (f0.SnowSweRateMps.Mps() + f1.SnowSweRateMps.Mps() + f2.SnowSweRateMps.Mps() + f3.SnowSweRateMps.Mps())),
+            SpeedMps.Mps(q * (f0.WindSpeedMps.Mps() + f1.WindSpeedMps.Mps() + f2.WindSpeedMps.Mps() + f3.WindSpeedMps.Mps())),
+            q * (f0.CloudCoverFrac + f1.CloudCoverFrac + f2.CloudCoverFrac + f3.CloudCoverFrac));
+        EcoMetTick fromWatershed = EcohydrologyField.BuildDailyEcoMetTickFromForcing(in site, in avgForcing, fromSampler.DayOfYear);
+
+        Assert.Equal(fromWatershed.AirTempC.Celsius(), fromSampler.AirTempC.Celsius());
+        Assert.Equal(fromWatershed.DailyMinTempC.Celsius(), fromSampler.DailyMinTempC.Celsius());
+        Assert.Equal(fromWatershed.SolarOpenWPerM2.WPerM2(), fromSampler.SolarOpenWPerM2.WPerM2());
+        Assert.Equal(fromWatershed.RelativeHumidityFrac, fromSampler.RelativeHumidityFrac);
+        Assert.Equal(fromWatershed.OpenWindSpeedMps.Mps(), fromSampler.OpenWindSpeedMps.Mps());
+        Assert.Equal(fromWatershed.RainDepthMeters.Meters(), fromSampler.RainDepthMeters.Meters());
+        Assert.Equal(fromWatershed.SnowSweDepthMeters.Meters(), fromSampler.SnowSweDepthMeters.Meters());
+
+        // Verify #359 Finding #3: compaction EnsureMaterialized with registered authoritative daily hydrology provider
+        // reproduces a stay-present SyncMidnightFromWatershed cell bit-identically.
+        WorldTimeSeconds compactStart = WorldTimeSeconds.FromDays(60);
+        var stayField = new EcohydrologyField(WorldSeed, (_, _) => site, waterYearStartWorldTime: compactStart, metSampler: rockiesSampler);
+        var compactField = new EcohydrologyField(WorldSeed, (_, _) => site, waterYearStartWorldTime: compactStart, metSampler: rockiesSampler);
+        var hydroLog = new Dictionary<long, (Fraction Sat, Meter Swe, WorldSeconds Dry)>();
+        EcohydrologyField.EcoDailyHydrologyProvider hydroProvider = (int _, int _, long d, out Fraction s, out Meter sw, out WorldSeconds dr) =>
+        {
+            if (hydroLog.TryGetValue(d, out var entry))
+            {
+                s = entry.Sat;
+                sw = entry.Swe;
+                dr = entry.Dry;
+                return true;
+            }
+            s = Fraction.Zero;
+            sw = Meter.Zero;
+            dr = WorldSeconds.Zero;
+            return false;
+        };
+        stayField.SetAuthoritativeDailyHydrologyProvider(hydroProvider);
+        compactField.SetAuthoritativeDailyHydrologyProvider(hydroProvider);
+
+        Meter authElev = stayField.GetOrSpinUpCell(0, 0).CoreSiteCondition.ElevationMeters;
+        compactField.GetOrSpinUpCell(0, 0);
+        for (int day = 60; day < 75; day++)
+        {
+            WorldTimeSeconds dStart = WorldTimeSeconds.FromDays(day);
+            WorldTimeSeconds dEnd = dStart + oneDay;
+            Fraction sat = Fraction.Of(0.45 + 0.01 * (day % 7));
+            Meter swe = Meter.Zero;
+            WorldSeconds dry = WorldSeconds.Seconds(86400.0 * (day % 4));
+            hydroLog[day] = (sat, swe, dry);
+
+            WatershedWeatherForcing q0 = WatershedWeatherForcing.FromRockiesSample(weather.SampleAt(wx, wz, authElev, dStart + qDt * Fraction.Of(0.5)));
+            WatershedWeatherForcing q1 = WatershedWeatherForcing.FromRockiesSample(weather.SampleAt(wx, wz, authElev, dStart + qDt * Fraction.Of(1.5)));
+            WatershedWeatherForcing q2 = WatershedWeatherForcing.FromRockiesSample(weather.SampleAt(wx, wz, authElev, dStart + qDt * Fraction.Of(2.5)));
+            WatershedWeatherForcing q3 = WatershedWeatherForcing.FromRockiesSample(weather.SampleAt(wx, wz, authElev, dStart + qDt * Fraction.Of(3.5)));
+            var dayForcing = new WatershedWeatherForcing(
+                TempC.C(q * (q0.AirTempC.Celsius() + q1.AirTempC.Celsius() + q2.AirTempC.Celsius() + q3.AirTempC.Celsius())),
+                q * (q0.RelativeHumidityFrac + q1.RelativeHumidityFrac + q2.RelativeHumidityFrac + q3.RelativeHumidityFrac),
+                IrradianceWPerM2.WPerM2(q * (q0.SolarIrradianceWPerM2.WPerM2() + q1.SolarIrradianceWPerM2.WPerM2() + q2.SolarIrradianceWPerM2.WPerM2() + q3.SolarIrradianceWPerM2.WPerM2())),
+                SpeedMps.Mps(q * (q0.RainRateMps.Mps() + q1.RainRateMps.Mps() + q2.RainRateMps.Mps() + q3.RainRateMps.Mps())),
+                SpeedMps.Mps(q * (q0.SnowSweRateMps.Mps() + q1.SnowSweRateMps.Mps() + q2.SnowSweRateMps.Mps() + q3.SnowSweRateMps.Mps())),
+                SpeedMps.Mps(q * (q0.WindSpeedMps.Mps() + q1.WindSpeedMps.Mps() + q2.WindSpeedMps.Mps() + q3.WindSpeedMps.Mps())),
+                q * (q0.CloudCoverFrac + q1.CloudCoverFrac + q2.CloudCoverFrac + q3.CloudCoverFrac));
+            int doy = (int)(((120L + day) % 365L + 365L) % 365L) + 1;
+
+            stayField.SyncMidnightFromWatershed(0, 0, dEnd, sat, swe, dry, in dayForcing, doy);
+            compactField.SyncMidnightFromWatershed(0, 0, dEnd, sat, swe, dry, in dayForcing, doy);
+        }
+        Assert.True(compactField.CompactCell(0, 0));
+        EcohydrologySubCellState rematAuth = compactField.EnsureMaterialized(0, 0);
+        Assert.True(stayField.GetOrSpinUpCell(0, 0).BitExactEquals(rematAuth),
+            "Compacted cell re-materialized via authoritative daily hydrology provider must match stay-present SyncMidnightFromWatershed bit-identically.");
+    }
+
+    [Fact]
     public void EcohydrologyTypesEnforceStrictUnitsZeroBareDoubleFloatAndZeroRandom()
     {
         Type[] ecoTypes =
@@ -1015,6 +1208,7 @@ public class EcohydrologyFieldTests
             typeof(EcohydrologySpinupEngine),
             typeof(EcoTickMetFrame),
             typeof(EcohydrologyField),
+            typeof(EcohydrologyField.EcoDailyHydrologyProvider),
         };
 
         const BindingFlags AllDeclared = BindingFlags.Public | BindingFlags.NonPublic

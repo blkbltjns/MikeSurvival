@@ -59,6 +59,7 @@ public partial class Main : Node3D
     private bool _hasLastLightningPollTime;
     private WorldTimeSeconds _lastLightningPollTime;
     private readonly List<EcoLightningStrikeEvent> _liveLightningEvents = new List<EcoLightningStrikeEvent>(4);
+    private readonly List<(ChunkCoord Coord, double DelaySec)> _pendingLightningCellRefreshes = new List<(ChunkCoord, double)>(4);
     private ulong _bridgeLightningCounter;
     private Survivor3D _survivor = null!;
     private Node3D _cameraYawRig = null!;
@@ -868,6 +869,7 @@ public partial class Main : Node3D
 
             long tLight0 = Stopwatch.GetTimestamp();
             PollAndProcessLiveLightning(dynPx, dynPz);
+            TickPendingLightningCellRefreshes(delta);
             lightningPollMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tLight0);
         }
         _lightningVisuals?.UpdateBolts(simPaused ? 0.0 : delta, _streamer.OriginXMeters, _streamer.OriginZMeters);
@@ -1173,27 +1175,31 @@ public partial class Main : Node3D
         _snowDeformMesh3D.BindChunkShadowTexture(_snowChunks3D.ChunkShadowTexture);
 
         WeatherKind kind = WeatherKind.Clear;
+        bool explicitThunderstorm = false;
         if (_args.TryGetValue("--weather", out string name))
         {
-            kind = name.ToLowerInvariant() switch
+            string lower = name.ToLowerInvariant();
+            explicitThunderstorm = lower is "thunderstorm" or "tstorm" or "monsoon" or "lightning";
+            kind = lower switch
             {
-                "wind" => WeatherKind.Wind,
-                "rain" => WeatherKind.Rain,
-                "snow" => WeatherKind.Snow,
-                "storm" => WeatherKind.Storm,
+                "wind" or "chinook" => WeatherKind.Wind,
+                "rain" or "upslope" => WeatherKind.Rain,
+                "snow" or "snowstorm" => WeatherKind.Snow,
+                "storm" or "blizzard" or "thunderstorm" or "tstorm" or "monsoon" or "lightning" => WeatherKind.Storm,
                 _ => WeatherKind.Clear,
             };
-            _world.Weather.Override = kind switch
+            _world.Weather.Override = lower switch
             {
-                WeatherKind.Wind => RockiesWeatherOverride.WindyRidge,
-                WeatherKind.Rain => RockiesWeatherOverride.SummerMonsoonStorm,
-                WeatherKind.Snow => RockiesWeatherOverride.WinterSnowstorm,
-                WeatherKind.Storm => RockiesWeatherOverride.AlpineBlizzard,
+                "wind" or "chinook" => RockiesWeatherOverride.WindyRidge,
+                "rain" or "upslope" => RockiesWeatherOverride.SpringUpslopeStorm,
+                "thunderstorm" or "tstorm" or "monsoon" or "lightning" => RockiesWeatherOverride.SummerMonsoonStorm,
+                "snow" or "snowstorm" => RockiesWeatherOverride.WinterSnowstorm,
+                "storm" or "blizzard" => RockiesWeatherOverride.AlpineBlizzard,
                 _ => RockiesWeatherOverride.ClearWarm,
             };
         }
 
-        float intensity = kind == WeatherKind.Clear ? 0f : 0.6f;
+        float intensity = kind == WeatherKind.Clear ? 0f : (explicitThunderstorm ? 0.85f : 0.6f);
         if (_args.TryGetValue("--weather-intensity", out string intensityText)
             && float.TryParse(intensityText, out float parsed))
             intensity = Mathf.Clamp(parsed, 0f, 1f);
@@ -1404,10 +1410,15 @@ public partial class Main : Node3D
                         }
                         case FeatureKind.Boulder:
                         {
-                            float rockR = (float)WorldChunkStore.EstimateRockLandmarkRadiusMeters(
-                                FeatureKind.Boulder, f.HeightMeters, f.ScaleFrac).Meters().ToDisplayDouble();
-                            float solidR = MathF.Max(0.65f, rockR * 0.82f) + 0.12f;
-                            float solidH = MathF.Max(0.55f, h * 0.85f);
+                            // Skip tiny stream-exhumed cobbles (< 0.35 m) so they never stamp phantom 0.77 m wind/rain blockers.
+                            if (f.IsExhumedLagBoulder && f.HeightMeters.Meters().ToDisplayDouble() < 0.35)
+                                break;
+                            float rockR = f.IsExhumedLagBoulder && f.RadiusMeters.Meters().ToDisplayDouble() > 0.01
+                                ? (float)f.RadiusMeters.Meters().ToDisplayDouble()
+                                : (float)WorldChunkStore.EstimateRockLandmarkRadiusMeters(
+                                    FeatureKind.Boulder, f.HeightMeters, f.ScaleFrac).Meters().ToDisplayDouble();
+                            float solidR = MathF.Max(0.35f, rockR * 0.82f) + 0.10f;
+                            float solidH = MathF.Max(0.35f, h * 0.85f);
                             dest.Add(new Precipitation3D.PrecipObstacle(
                                 obsX, obsZ, baseY,
                                 solidRadiusMeters: solidR,
@@ -1915,27 +1926,37 @@ public partial class Main : Node3D
             : dayEnergy * (1.0f - overcast * 0.55f);
 
         float flashBoost = _lightningVisuals != null ? _lightningVisuals.CurrentFlashBoost : 0.0f;
-        Color flashSkyTint = new Color(0.76f, 0.86f, 1.0f);
+        bool isThunderstorm = _world.Weather.Override == RockiesWeatherOverride.SummerMonsoonStorm
+            || _world.Weather.CurrentRegime == RockiesWeatherRegime.SummerMonsoonStorm;
+        float stormDarkT = isThunderstorm
+            ? MathF.Max(
+                _world.Weather.Override == RockiesWeatherOverride.SummerMonsoonStorm ? 0.90f : 0.0f,
+                GodotMath.SmoothStep01(0.30f, 0.85f, overcast))
+            : 0.0f;
+        // Towering cumulonimbus thunderheads block ~85-90% of direct sunlight (no crisp sunny shadows in a storm!).
+        if (stormDarkT > 0.001f)
+            _sunLight.LightEnergy *= (1.0f - stormDarkT * 0.82f);
+
+        Color flashSkyTint = new Color(0.54f, 0.68f, 0.92f);
         if (flashBoost > 0.005f)
         {
-            // Dramatic cool directional rim flash while keeping shadows crisp so the white-blue bolt pops cleanly.
-            _sunLight.LightColor = _sunLight.LightColor.Lerp(flashSkyTint, flashBoost * 0.45f);
-            _sunLight.LightEnergy += flashBoost * 0.85f;
+            // Controlled cool electric rim flash without turning a dark storm back into bright midday sun.
+            _sunLight.LightColor = _sunLight.LightColor.Lerp(new Color(0.76f, 0.88f, 1.0f), flashBoost * 0.68f);
+            _sunLight.LightEnergy += flashBoost * (isThunderstorm ? 0.36f : 0.72f);
         }
 
-        // Soften cast shadows smoothly into realistic mountain flat-light under thick overcast / whiteout,
-        // but sharpen shadow contrast during a bright lightning return stroke so terrain never washes out flat.
+        // Soften cast shadows smoothly into diffused storm flat-light under thick cumulonimbus / overcast.
         float baseShadowOpacity = sunElev > -0.05f
-            ? Mathf.Lerp(0.05f, 1.0f, GodotMath.SmoothStep01(0.06f, 0.55f, directBeamFrac))
+            ? Mathf.Lerp(0.05f, 1.0f, GodotMath.SmoothStep01(0.06f, 0.55f, directBeamFrac)) * (1.0f - stormDarkT * 0.75f)
             : 0.35f;
         _sunLight.ShadowOpacity = flashBoost > 0.005f
-            ? MathF.Max(baseShadowOpacity, Mathf.Lerp(0.65f, 0.92f, flashBoost))
+            ? MathF.Max(baseShadowOpacity, Mathf.Lerp(0.18f, isThunderstorm ? 0.34f : 0.75f, flashBoost))
             : baseShadowOpacity;
 
         // Pass exact world unit vector toward the sun and direct-beam fraction for snow cavity radiosity & bounce.
         Vector3 sunDirWorld = _sunLight.Basis.Z.Normalized();
         float sunDirectFrac = sunElev > -0.05f
-            ? directBeamFrac * GodotMath.SmoothStep01(-0.05f, 0.08f, sunElev)
+            ? directBeamFrac * GodotMath.SmoothStep01(-0.05f, 0.08f, sunElev) * (1.0f - stormDarkT * 0.85f)
             : 0.0f;
         _streamer.Assets.TerrainMaterial.SetShaderParameter("u_sun_dir", sunDirWorld);
         _streamer.Assets.TerrainMaterial.SetShaderParameter("u_sun_direct_frac", sunDirectFrac);
@@ -1945,26 +1966,34 @@ public partial class Main : Node3D
         float stormSnowVeil = Math.Clamp((precipRate / 4.0f) * snowFrac + blowingFrac * 0.85f, 0.0f, 1.0f);
         float dayFogScale = sunElev > -0.05f ? 0.92f : 0.24f;
         Color snowyHaze = new Color(0.80f, 0.85f, 0.91f) * dayFogScale;
+        // Authentic dark brooding Rockies cumulonimbus slate-indigo tones (~0.11-0.22 RGB, zero pale grey washout).
+        Color stormFogCol = new Color(0.13f, 0.16f, 0.22f) * dayFogScale;
         env.FogLightColor = look.Haze
             .Lerp(clearBlueGreyHaze, (1.0f - overcast) * 0.62f)
-            .Lerp(snowyHaze, stormSnowVeil * 0.72f);
+            .Lerp(snowyHaze, stormSnowVeil * (1.0f - stormDarkT * 0.75f) * 0.72f)
+            .Lerp(stormFogCol, stormDarkT * 0.92f);
 
         // In heavy overcast/whiteout, blend all 4 sky dome colors smoothly into env.FogLightColor so zenith,
         // sky horizon, ground horizon, and mountain fog form one seamless overcast dome with zero horizon stripe.
-        float whiteoutSkyT = GodotMath.SmoothStep01(0.55f, 0.96f, overcast) * (0.55f + 0.45f * stormSnowVeil);
+        float whiteoutSkyT = GodotMath.SmoothStep01(0.55f, 0.96f, overcast) * (0.55f + 0.45f * stormSnowVeil) * (1.0f - stormDarkT * 0.85f);
         Color fogDome = env.FogLightColor;
-        // Keep lightning sky flash focused in the upper storm cloud canopy without washing GroundHorizonColor or fog into flat pale blue.
-        _proceduralSkyMat.SkyTopColor = look.SkyTop.Lerp(fogDome, whiteoutSkyT).Lerp(flashSkyTint, flashBoost * 0.28f);
-        _proceduralSkyMat.SkyHorizonColor = look.SkyHorizon.Lerp(fogDome, whiteoutSkyT).Lerp(flashSkyTint, flashBoost * 0.16f);
-        _proceduralSkyMat.GroundHorizonColor = look.Haze.Lerp(fogDome, whiteoutSkyT);
-        _proceduralSkyMat.GroundBottomColor = look.Haze.Darkened(0.45f).Lerp(fogDome, whiteoutSkyT * 0.85f);
-        _proceduralSkyMat.SkyEnergyMultiplier = (sunElev > -0.05f
-            ? Mathf.Lerp(0.55f, 1.15f, Mathf.Clamp((sunElev + 0.05f) / 0.65f, 0f, 1f)) * (1.0f - overcast * 0.25f)
-            : 0.20f) + flashBoost * 0.38f;
+        Color thunderheadTop = new Color(0.06f, 0.08f, 0.14f) * dayFogScale;
+        Color thunderheadHoriz = new Color(0.14f, 0.17f, 0.23f) * dayFogScale;
+        Color baseSkyTop = look.SkyTop.Lerp(fogDome, whiteoutSkyT).Lerp(thunderheadTop, stormDarkT * 0.94f);
+        Color baseSkyHoriz = look.SkyHorizon.Lerp(fogDome, whiteoutSkyT).Lerp(thunderheadHoriz, stormDarkT * 0.90f);
+        _proceduralSkyMat.SkyTopColor = baseSkyTop.Lerp(flashSkyTint, flashBoost * 0.24f);
+        _proceduralSkyMat.SkyHorizonColor = baseSkyHoriz.Lerp(flashSkyTint, flashBoost * 0.16f);
+        _proceduralSkyMat.GroundHorizonColor = look.Haze.Lerp(fogDome, whiteoutSkyT).Lerp(stormFogCol, stormDarkT * 0.92f);
+        _proceduralSkyMat.GroundBottomColor = look.Haze.Darkened(0.45f).Lerp(fogDome, whiteoutSkyT * 0.85f).Lerp(thunderheadTop, stormDarkT * 0.88f);
+        float baseSkyEnergy = sunElev > -0.05f
+            ? Mathf.Lerp(0.55f, 1.15f, Mathf.Clamp((sunElev + 0.05f) / 0.65f, 0f, 1f))
+                * (1.0f - overcast * 0.25f) * (1.0f - stormDarkT * 0.54f)
+            : 0.20f;
+        _proceduralSkyMat.SkyEnergyMultiplier = baseSkyEnergy + flashBoost * 0.22f;
         // Match lower-hemisphere energy to SkyEnergyMultiplier so FogAerialPerspective never hits a step at EYEDIR.y == 0.
         _proceduralSkyMat.GroundEnergyMultiplier = _proceduralSkyMat.SkyEnergyMultiplier;
-        // Soften sun disc glare under heavy cloud cover / night while keeping exact alignment with _sunLight.
-        float clearSunDisc = Mathf.Clamp((sunElev + 0.02f) / 0.10f, 0f, 1f) * (1.0f - overcast * 0.88f);
+        // Soften sun disc glare under heavy cloud cover / thunderstorm / night.
+        float clearSunDisc = Mathf.Clamp((sunElev + 0.02f) / 0.10f, 0f, 1f) * (1.0f - overcast * 0.88f) * (1.0f - stormDarkT);
         _proceduralSkyMat.SunAngleMax = Mathf.Lerp(1.5f, 14.0f, clearSunDisc);
         _proceduralSkyMat.SunCurve = Mathf.Lerp(0.22f, 0.08f, clearSunDisc);
 
@@ -1973,10 +2002,14 @@ public partial class Main : Node3D
         // [D] 0.45 /m (about 8.7 m Koschmieder visibility) is the whiteout floor; Godot exponential fog is 1 - exp(-d * density).
         env.FogDensity = Math.Clamp(MathF.Max(overcastHazeSigmaPerM, sigmaExt), 0.00012f, 0.45f);
         env.FogAerialPerspective = Mathf.Lerp(0.80f, 0.98f, Math.Clamp(env.FogDensity / 0.025f, 0.0f, 1.0f));
-        env.AmbientLightColor = new Color(0.18f, 0.26f, 0.42f).Lerp(new Color(0.44f, 0.67f, 0.98f), dayBlend).Lerp(flashSkyTint, flashBoost * 0.22f);
+        Color stormAmbient = new Color(0.14f, 0.18f, 0.27f);
+        env.AmbientLightColor = new Color(0.18f, 0.26f, 0.42f)
+            .Lerp(new Color(0.44f, 0.67f, 0.98f), dayBlend)
+            .Lerp(stormAmbient, stormDarkT * 0.82f)
+            .Lerp(flashSkyTint, flashBoost * 0.24f);
         env.AmbientLightEnergy = (sunElev > -0.05f
-            ? Mathf.Lerp(0.56f, 0.92f, overcast)
-            : 0.24f) + flashBoost * 0.14f;
+            ? Mathf.Lerp(0.56f, 0.92f, overcast) * (1.0f - stormDarkT * 0.44f)
+            : 0.24f) + flashBoost * 0.16f;
 
         float snowCover = _weather.Kind == WeatherKind.Snow
             ? 0.78f
@@ -2029,9 +2062,6 @@ public partial class Main : Node3D
 
         PushHydrologyAtmosphereUniforms(
             WildernessAssets.HydrologyWaterMaterial,
-            waterSunDir, waterSunColor, waterSkyZenith, waterSkyHorizon, waterFogColor, waterFogDensity);
-        PushHydrologyAtmosphereUniforms(
-            WildernessAssets.HydrologyStreamMaterial,
             waterSunDir, waterSunColor, waterSkyZenith, waterSkyHorizon, waterFogColor, waterFogDensity);
 
         _dynamicWaterRenderer?.SetAtmosphere(
@@ -2271,17 +2301,29 @@ public partial class Main : Node3D
                 RockiesWeatherOverride.Auto,
                 RockiesWeatherOverride.ClearWarm,
                 RockiesWeatherOverride.WindyRidge,
+                RockiesWeatherOverride.SpringUpslopeStorm,
                 RockiesWeatherOverride.SummerMonsoonStorm,
                 RockiesWeatherOverride.WinterSnowstorm,
                 RockiesWeatherOverride.AlpineBlizzard,
-                RockiesWeatherOverride.SpringUpslopeStorm,
                 RockiesWeatherOverride.FreezingNight,
             };
             int idx = Array.IndexOf(overrides, _world.Weather.Override);
             _world.Weather.Override = overrides[(idx + 1) % overrides.Length];
             UpdateWorldEnvironment();
             PrecipitationDynamicsSample precip = _world.CurrentPrecipitation;
-            ShowNotice($"weather: {_world.Weather.Override} ({precip.PrecipRateMmPerHour.MmPerHour().ToDisplayDouble():0.0} mm/h, vis {precip.VisibilityMeters.Meters().ToDisplayDouble():0} m)");
+            string weatherLabel = _world.Weather.Override switch
+            {
+                RockiesWeatherOverride.Auto => "Auto",
+                RockiesWeatherOverride.ClearWarm => "Clear",
+                RockiesWeatherOverride.WindyRidge => "Chinook / Wind",
+                RockiesWeatherOverride.SpringUpslopeStorm => "Upslope Rain",
+                RockiesWeatherOverride.SummerMonsoonStorm => "Thunderstorm",
+                RockiesWeatherOverride.WinterSnowstorm => "Snowstorm",
+                RockiesWeatherOverride.AlpineBlizzard => "Blizzard",
+                RockiesWeatherOverride.FreezingNight => "Freezing Night",
+                _ => _world.Weather.Override.ToString(),
+            };
+            ShowNotice($"weather: {weatherLabel} ({precip.PrecipRateMmPerHour.MmPerHour().ToDisplayDouble():0.0} mm/h, vis {precip.VisibilityMeters.Meters().ToDisplayDouble():0} m)");
         }
         bool ctrlHeld = Input.IsKeyPressed(Key.Ctrl);
 
@@ -2512,6 +2554,12 @@ public partial class Main : Node3D
         if (_world.Weather.Override == RockiesWeatherOverride.AlpineBlizzard)
         {
             _weather = new WeatherState(WeatherKind.Snow, 1.0f);
+        }
+        else if (_world.Weather.Override == RockiesWeatherOverride.SummerMonsoonStorm
+            || _world.Weather.CurrentRegime == RockiesWeatherRegime.SummerMonsoonStorm)
+        {
+            float intensity = (float)Math.Clamp(precipMmH / 18.0, 0.55, 1.0);
+            _weather = new WeatherState(WeatherKind.Storm, intensity);
         }
         else if (_world.Weather.Override == RockiesWeatherOverride.WindyRidge)
         {
@@ -2818,8 +2866,29 @@ public partial class Main : Node3D
     private void ResetLightningVisualAndAudioState()
     {
         _hasLastLightningPollTime = false;
+        _pendingLightningCellRefreshes.Clear();
         _lightningVisuals?.Clear();
         _audio?.ClearPendingThunder();
+    }
+
+    private void TickPendingLightningCellRefreshes(double deltaSec)
+    {
+        if (_pendingLightningCellRefreshes.Count == 0)
+            return;
+        for (int i = _pendingLightningCellRefreshes.Count - 1; i >= 0; i--)
+        {
+            var entry = _pendingLightningCellRefreshes[i];
+            double remaining = entry.DelaySec - deltaSec;
+            if (remaining <= 0.0)
+            {
+                _pendingLightningCellRefreshes.RemoveAt(i);
+                _streamer.RefreshLoadedChunkImmediately(_world, entry.Coord);
+            }
+            else
+            {
+                _pendingLightningCellRefreshes[i] = (entry.Coord, remaining);
+            }
+        }
     }
 
     private void PollAndProcessLiveLightning(Meter playerXMeters, Meter playerZMeters)
@@ -2839,9 +2908,136 @@ public partial class Main : Node3D
 
         _liveLightningEvents.Clear();
         int count = _world.Terrain.PollLiveThunderstormStrikes(
-            playerXMeters, playerZMeters, cellRadius: 8, prevTime, nowTime, _liveLightningEvents);
+            playerXMeters, playerZMeters, cellRadius: 10, prevTime, nowTime, _liveLightningEvents);
         for (int i = 0; i < count; i++)
             HandleLightningStrikeEvent(_liveLightningEvents[i], holdSec: 0.0f);
+
+        // Visible storm-horizon distant strikes (~520 m .. 2,200 m, outside loaded eco chunks):
+        // Driven strictly by real Colorado Rockies mature convective CG flash density (Lopez & Holle 1986;
+        // Orville & Huffines 2001: ~18-32 flashes/km^2/h) over deterministic 256 m outer storm sectors
+        // without materializing distant eco cells.
+        PollDistantHorizonThunderstormStrikes(playerXMeters, playerZMeters, prevTime, nowTime);
+    }
+
+    private void PollDistantHorizonThunderstormStrikes(
+        Meter playerXMeters, Meter playerZMeters, WorldTimeSeconds prevTime, WorldTimeSeconds nowTime)
+    {
+        bool isConvectiveStorm = _world.Weather.Override == RockiesWeatherOverride.SummerMonsoonStorm
+            || _world.Weather.CurrentRegime == RockiesWeatherRegime.SummerMonsoonStorm;
+        if (!isConvectiveStorm)
+            return;
+
+        const double slotSec = 2.0;
+        long firstSlot = (long)Math.Floor(prevTime.Seconds().ToDisplayDouble() / slotSec) + 1L;
+        long lastSlot = (long)Math.Floor(nowTime.Seconds().ToDisplayDouble() / slotSec);
+        if (lastSlot < firstSlot)
+            return;
+        // Cap catch-up burst on time-warp so at most 2 distant horizon bolts render simultaneously.
+        if (lastSlot - firstSlot > 8)
+            firstSlot = lastSlot - 8;
+
+        double precipMmH = _world.Weather.PrecipRateMmPerHour.ToDisplayDouble();
+        double flashDensityPerKm2Hr = Math.Clamp(16.0 + precipMmH * 1.15, 18.0, 34.0);
+        const double sectorSpanM = 256.0;
+        const double sectorAreaKm2 = (sectorSpanM * sectorSpanM) / 1_000_000.0;
+        double probPerSectorSlot = flashDensityPerKm2Hr * sectorAreaKm2 * (slotSec / 3600.0);
+
+        double px = playerXMeters.Meters().ToDisplayDouble();
+        double pz = playerZMeters.Meters().ToDisplayDouble();
+        int centerMx = (int)Math.Floor(px / sectorSpanM);
+        int centerMz = (int)Math.Floor(pz / sectorSpanM);
+        ulong worldSeed = (ulong)_world.Terrain.Seed;
+        int emitted = 0;
+
+        for (long slot = firstSlot; slot <= lastSlot && emitted < 2; slot++)
+        {
+            WorldTimeSeconds slotTime = WorldTimeSeconds.Seconds(Fraction.Of(slot * slotSec));
+            for (int dz = -9; dz <= 9 && emitted < 2; dz++)
+            {
+                int mz = centerMz + dz;
+                double cz = (mz + 0.5) * sectorSpanM;
+                double dcz = cz - pz;
+                for (int dx = -9; dx <= 9 && emitted < 2; dx++)
+                {
+                    int mx = centerMx + dx;
+                    double cx = (mx + 0.5) * sectorSpanM;
+                    double dcx = cx - px;
+                    double distSq = dcx * dcx + dcz * dcz;
+                    // Strictly outside loaded eco chunk radius (~520 m) and inside visible mountain storm horizon (2.2 km).
+                    if (distSq < 540.0 * 540.0 || distSq > 2200.0 * 2200.0)
+                        continue;
+
+                    ulong h = SplitMix64(
+                        worldSeed ^ ((ulong)(uint)mx * 0x9E3779B97F4A7C15UL)
+                        ^ ((ulong)(uint)mz * 0xBF58476D1CE4E5B9UL)
+                        ^ ((ulong)slot * 0x94D049BB133111EBUL) ^ 0x484F52495A4F4E53UL);
+                    double uRoll = (h >> 11) * (1.0 / (1UL << 53));
+                    if (uRoll >= probPerSectorSlot)
+                        continue;
+
+                    // Pick highest of 3 deterministic probes inside the 256 m sector (ridges attract Rockies CG bolts).
+                    double bestX = cx;
+                    double bestZ = cz;
+                    double bestElev = double.NegativeInfinity;
+                    ulong ph = h;
+                    for (int p = 0; p < 3; p++)
+                    {
+                        ph = SplitMix64(ph + 0x517CC1B727220A95UL);
+                        double fx = ((ph >> 11) & 0xFFFFFUL) / (double)0x100000;
+                        double fz = ((ph >> 32) & 0xFFFFFUL) / (double)0x100000;
+                        double candX = (mx + 0.08 + fx * 0.84) * sectorSpanM;
+                        double candZ = (mz + 0.08 + fz * 0.84) * sectorSpanM;
+                        double candElev = _world.Terrain.SampleMacroElevationMeters(Meter.Create(candX), Meter.Create(candZ)).Meters().ToDisplayDouble();
+                        if (candElev > bestElev)
+                        {
+                            bestElev = candElev;
+                            bestX = candX;
+                            bestZ = candZ;
+                        }
+                    }
+
+                    // Reject shifted ridge probes that land inside the 640 m loaded eco ring (avoids double-counting
+                    // flash density and guarantees SampleMacroElevationMeters stays above the 500 m non-materializing guard).
+                    double bestDx = bestX - px;
+                    double bestDz = bestZ - pz;
+                    double bestDistSq = bestDx * bestDx + bestDz * bestDz;
+                    if (bestDistSq < 680.0 * 680.0 || bestDistSq > 2200.0 * 2200.0)
+                        continue;
+
+                    // Berger (1975) log-normal peak CG current (~16..115 kA).
+                    ulong kh = SplitMix64(h ^ 0xA24BAED4963EE407UL);
+                    double uKa = (kh >> 11) * (1.0 / (1UL << 53));
+                    double peakKa = Math.Clamp(18.0 * Math.Exp(uKa * 1.85), 16.0, 120.0);
+                    double flashInt = Math.Clamp(0.55 + (peakKa / 120.0) * 0.45, 0.55, 1.0);
+                    int subX = WatershedHistoryConstants.WorldToSubCoord(Meter.Create(bestX));
+                    int subZ = WatershedHistoryConstants.WorldToSubCoord(Meter.Create(bestZ));
+
+                    var ev = new EcoLightningStrikeEvent(
+                        strikeId: h != 0UL ? h : 1UL,
+                        worldTime: slotTime,
+                        subX: subX,
+                        subZ: subZ,
+                        worldXMeters: Meter.Create(bestX),
+                        worldZMeters: Meter.Create(bestZ),
+                        strikeHeightMeters: Meter.Zero,
+                        hitTreeStableId: 0UL,
+                        felledTree: false,
+                        scarredSnag: false,
+                        peakCurrentKiloAmps: Fraction.Of(peakKa),
+                        flashIntensityFrac: Fraction.Of(flashInt));
+                    HandleLightningStrikeEvent(ev, holdSec: 0.0f);
+                    emitted++;
+                }
+            }
+        }
+    }
+
+    private static ulong SplitMix64(ulong x)
+    {
+        x += 0x9E3779B97F4A7C15UL;
+        x = (x ^ (x >> 30)) * 0xBF58476D1CE4E5B9UL;
+        x = (x ^ (x >> 27)) * 0x94D049BB133111EBUL;
+        return x ^ (x >> 31);
     }
 
     private (double DistanceM, double ThunderDelaySec, double AcousticGainFrac, bool ChunkRefreshed)
@@ -2854,7 +3050,10 @@ public partial class Main : Node3D
 
         double sx = ev.WorldXMeters.Meters().ToDisplayDouble();
         double sz = ev.WorldZMeters.Meters().ToDisplayDouble();
-        double groundY = _world.Terrain.ElevationAt(ev.WorldXMeters, ev.WorldZMeters).Meters().ToDisplayDouble();
+        double horizDistApproxSq = (sx - playerX) * (sx - playerX) + (sz - playerZ) * (sz - playerZ);
+        double groundY = (ev.HitTreeStableId == 0UL && horizDistApproxSq > 500.0 * 500.0)
+            ? _world.Terrain.SampleMacroElevationMeters(ev.WorldXMeters, ev.WorldZMeters).Meters().ToDisplayDouble()
+            : _world.Terrain.ElevationAt(ev.WorldXMeters, ev.WorldZMeters).Meters().ToDisplayDouble();
         double strikeY = groundY + ev.StrikeHeightMeters.Meters().ToDisplayDouble();
 
         _lightningVisuals?.SpawnBolt(ev, groundY, _streamer.OriginXMeters, _streamer.OriginZMeters, playerX, playerZ, holdSec);
@@ -2882,11 +3081,18 @@ public partial class Main : Node3D
             (float)gainFrac,
             (float)distM,
             stereoPan,
-            (float)ev.PeakCurrentKiloAmps.ToDisplayDouble());
+            (float)ev.PeakCurrentKiloAmps.ToDisplayDouble(),
+            hitTree: ev.HitTreeStableId != 0UL);
 
         bool refreshed = false;
         if (ev.HitTreeStableId != 0UL)
-            refreshed = _streamer.RefreshLoadedChunkImmediately(_world, new ChunkCoord(ev.SubX, ev.SubZ));
+        {
+            // Defer cell mesh rebuild by 0.22 s (matching return-stroke flash duration, or holdSec + 0.22 s on held bridge shots)
+            // so the bolt visibly strikes the standing conifer trunk during the flash before shattering into stump + fallen log.
+            double deferSec = Math.Max(0.22, (double)holdSec + 0.22);
+            _pendingLightningCellRefreshes.Add((new ChunkCoord(ev.SubX, ev.SubZ), deferSec));
+            refreshed = true;
+        }
 
         return (distM, delaySec, gainFrac, refreshed);
     }
@@ -3357,6 +3563,7 @@ public partial class Main : Node3D
         {
             RockiesWeatherOverride.AlpineBlizzard => "Blizzard",
             RockiesWeatherOverride.WindyRidge => "Windy Ridge",
+            RockiesWeatherOverride.SummerMonsoonStorm => "Thunderstorm",
             _ => _world.Weather.CurrentRegime switch
             {
                 RockiesWeatherRegime.ClearHigh => _weather.Kind == WeatherKind.Wind ? "Windy" : "Clear",
@@ -3368,8 +3575,8 @@ public partial class Main : Node3D
                 },
                 RockiesWeatherRegime.WinterSnowstorm => "Snowstorm",
                 RockiesWeatherRegime.SpringUpslopeStorm => _weather.Kind == WeatherKind.Snow
-                    ? "Spring Snowstorm" : "Upslope Storm",
-                RockiesWeatherRegime.SummerMonsoonStorm => "Monsoon Storm",
+                    ? "Spring Snowstorm" : "Upslope Rain",
+                RockiesWeatherRegime.SummerMonsoonStorm => "Thunderstorm",
                 _ => _weather.Describe(),
             },
         };

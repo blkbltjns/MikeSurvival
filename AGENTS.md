@@ -15,6 +15,7 @@ C# survival simulator (`src/MikeSurvival.Model` on `netstandard2.1`, Godot 4 .NE
 ## Design Pillars (Binding)
 
 - **Simulation first, not a game:** Never dumb down, compress, or distort real scale, time, physics, or physiology for gameplay convenience unless there is no feasible alternative (and if forced, document why and mark `[D]`).
+- **Strict observer independence:** Environmental processes (hydrology, floods, erosion, weather, lightning tree strikes, windthrow, snag toppling, log rot, stick shedding, snowpack) must produce the exact same physical result whether the player is standing there in live play, returning after a fast-forward catch-up, or observing a cell for the first time. Player presence never alters nature — only explicit player actions (felling, picking up, digging, damming) do.
 - Stays hard after mastery: easier once learned, never easy.
 - Real physiology and real world physics win over shortcuts.
 - Real survival elements (shelter, water, food) in 1:1 real time.

@@ -76,6 +76,7 @@ public sealed class WorldFeature
     public bool IsSnag { get; set; }
     public bool IsLightningScarred { get; set; }
     public bool IsLightningSplit { get; set; }
+    public bool IsExhumedLagBoulder { get; set; }
     public bool IsCharred => IsLightningScarred || IsLightningSplit;
     public Fraction WindShelterFrac { get; set; } = Fraction.Zero;
     public Fraction RainShelterFrac { get; set; } = Fraction.Zero;
@@ -107,6 +108,7 @@ public sealed class WorldFeature
             ["IsSnag"] = IsSnag,
             ["IsLightningScarred"] = IsLightningScarred,
             ["IsLightningSplit"] = IsLightningSplit,
+            ["IsExhumedLagBoulder"] = IsExhumedLagBoulder,
             ["WindShelterFrac"] = WindShelterFrac,
             ["RainShelterFrac"] = RainShelterFrac,
             ["DryFuelKg"] = DryFuelKg.Kg(),
@@ -157,6 +159,7 @@ public sealed class WorldFeature
             IsSnag = d.TryGetValue("IsSnag", out object? rawSnag) && rawSnag is not null && Convert.ToBoolean(rawSnag),
             IsLightningScarred = d.TryGetValue("IsLightningScarred", out object? rawScar) && rawScar is not null && Convert.ToBoolean(rawScar),
             IsLightningSplit = d.TryGetValue("IsLightningSplit", out object? rawSplit) && rawSplit is not null && Convert.ToBoolean(rawSplit),
+            IsExhumedLagBoulder = d.TryGetValue("IsExhumedLagBoulder", out object? rawLag) && rawLag is not null && Convert.ToBoolean(rawLag),
             WindShelterFrac = Num(d["WindShelterFrac"]),
             RainShelterFrac = Num(d["RainShelterFrac"]),
             DryFuelKg = MassKg.Kg(Num(d["DryFuelKg"])),
@@ -502,8 +505,15 @@ public sealed class WorldChunkStore
     {
         if (kind == FeatureKind.Boulder)
         {
-            Fraction h = Fraction.Max(Fraction.Of(0.55), heightMeters.Meters());
-            Fraction s = Fraction.Max(Fraction.Of(0.5), scaleFrac);
+            if (heightMeters < Meter.Create(0.55) || scaleFrac < Fraction.Of(0.55))
+            {
+                return Meter.Meters(Fraction.Max(
+                    scaleFrac * Fraction.Of(0.75),
+                    heightMeters.Meters() * Fraction.Of(0.85)));
+            }
+
+            Fraction h = heightMeters.Meters();
+            Fraction s = scaleFrac;
             Fraction span = Fraction.Max(h * Fraction.Of(2.4 * 1.15), s * Fraction.Of(1.4));
             return Meter.Meters(Fraction.Max(Fraction.Of(0.75), span * Fraction.Of(0.71)));
         }
@@ -570,7 +580,12 @@ public sealed class WorldChunkStore
         Fraction minLandmarkDistSq = Fraction.Of(9.0);
         Meter maxAdjTrunkRadius = EstimateTreeTrunkClearanceRadiusMeters(MaxAdjEcoTreeHeightMeters);
         ulong baseHash = HashCoordSeed(terrain.WorldSeed, coord.ChunkX, coord.ChunkZ);
-        var placedLandmarks = new List<(Meter X, Meter Z, Meter RockRadius)>(maxLandmarks);
+        var placedLandmarks = new List<(Meter X, Meter Z, Meter RockRadius)>(maxLandmarks + 12);
+
+        // 2a. Project permanent glacial-till / colluvial lag boulders uncovered by 10,000-year Holocene
+        //     stream incision (ShouldExhume against carved bed vs. original pre-carve till surface),
+        //     deduplicated against live DynamicWater exhumations and cleared of tree trunks.
+        AppendStreamExhumedLagBoulders(terrain, coord, minX, minZ, size, maxAdjTrunkRadius, ecoTrees, chunk.Features, placedLandmarks);
 
         for (int i = 0; i < attempts && placed < maxLandmarks; i++)
         {
@@ -660,6 +675,145 @@ public sealed class WorldChunkStore
         }
 
         return chunk;
+    }
+
+    internal static Meter SamplePreHoloceneSurfaceMeters(TerrainField terrain, Meter xMeters, Meter zMeters)
+        => terrain.RawElevationAt(xMeters, zMeters) + terrain.SampleMacroCarveOffsetMeters(xMeters, zMeters);
+
+    private static void AppendStreamExhumedLagBoulders(
+        TerrainField terrain,
+        ChunkCoord coord,
+        Meter minX,
+        Meter minZ,
+        Meter size,
+        Meter maxAdjTrunkRadius,
+        ReadOnlySpan<EcoTree> ecoTrees,
+        List<WorldFeature> destination,
+        List<(Meter X, Meter Z, Meter RockRadius)> placedLandmarks)
+    {
+        Meter maxX = minX + size;
+        Meter maxZ = minZ + size;
+        var buriedBoulders = new List<GeologyBuriedBoulder>(64);
+        terrain.Geology.CollectBuriedBouldersInBounds(
+            minX, minZ, maxX, maxZ, buriedBoulders,
+            (bx, bz) => SamplePreHoloceneSurfaceMeters(terrain, bx, bz));
+
+        for (int i = 0; i < buriedBoulders.Count; i++)
+        {
+            GeologyBuriedBoulder b = buriedBoulders[i];
+            if (b.XMeters < minX || b.XMeters >= maxX || b.ZMeters < minZ || b.ZMeters >= maxZ)
+                continue;
+
+            Meter carvedElev = terrain.ElevationAt(b.XMeters, b.ZMeters);
+            if (!RockiesGeologyField.ShouldExhume(b, carvedElev))
+                continue;
+
+            Fraction scaleFrac = (b.RadiusMeters / Meter.Create(0.75)).LimitTo(Fraction.Of(0.10), Fraction.Of(2.85));
+            Meter candRockRadius = b.RadiusMeters;
+            Meter treeClearRadius = Meter.Max(
+                candRockRadius,
+                EstimateRockLandmarkRadiusMeters(FeatureKind.Boulder, b.HeightMeters, scaleFrac));
+
+            if (HitsAnyEcoTree(b.XMeters, b.ZMeters, treeClearRadius, ecoTrees))
+                continue;
+
+            Meter edgeClear = treeClearRadius + maxAdjTrunkRadius + Meter.Create(0.10);
+            if (b.XMeters < minX + edgeClear || b.XMeters > maxX - edgeClear
+                || b.ZMeters < minZ + edgeClear || b.ZMeters > maxZ - edgeClear)
+            {
+                if (HitsAdjacentCellTrees(terrain, coord, b.XMeters, b.ZMeters, treeClearRadius, minX, minZ, maxX, maxZ, edgeClear))
+                    continue;
+            }
+
+            bool crowded = false;
+            for (int k = 0; k < placedLandmarks.Count; k++)
+            {
+                Fraction dx = (placedLandmarks[k].X - b.XMeters).Meters();
+                Fraction dz = (placedLandmarks[k].Z - b.ZMeters).Meters();
+                Fraction minSpacing = (candRockRadius + placedLandmarks[k].RockRadius).Meters();
+                if (dx * dx + dz * dz < minSpacing * minSpacing)
+                {
+                    crowded = true;
+                    break;
+                }
+            }
+            if (crowded)
+                continue;
+
+            Fraction shelterFrac = b.HeightMeters < Meter.Create(0.35)
+                ? Fraction.Zero
+                : ((b.HeightMeters - Meter.Create(0.35)) / Meter.Create(1.60)).Limit01() * Fraction.Of(0.55);
+
+            destination.Add(new WorldFeature
+            {
+                Id = $"{coord.ChunkX}_{coord.ChunkZ}_lag_{b.Id:x}",
+                Kind = FeatureKind.Boulder,
+                IsExhumedLagBoulder = true,
+                XMeters = b.XMeters,
+                ZMeters = b.ZMeters,
+                ScaleFrac = scaleFrac,
+                HeightMeters = b.HeightMeters,
+                RadiusMeters = b.RadiusMeters,
+                YawRadians = HashUnit((ulong)b.Id, 23UL) * TwoPi,
+                WindShelterFrac = shelterFrac,
+                Summary = b.RadiusMeters < Meter.Create(0.22)
+                    ? "Rounded glacial cobble uncovered by stream carving."
+                    : b.RadiusMeters < Meter.Create(0.45)
+                        ? "Stream-washed fieldstone uncovered by valley erosion."
+                        : "Glacial lag boulder uncovered by 10,000-year stream carving.",
+            });
+            if (b.RadiusMeters >= Meter.Create(0.35))
+                placedLandmarks.Add((b.XMeters, b.ZMeters, candRockRadius));
+        }
+    }
+
+    private static bool HitsAnyEcoTree(
+        Meter xm,
+        Meter zm,
+        Meter candRockRadius,
+        ReadOnlySpan<EcoTree> ecoTrees)
+    {
+        for (int tIdx = 0; tIdx < ecoTrees.Length; tIdx++)
+        {
+            ref readonly EcoTree t = ref ecoTrees[tIdx];
+            Meter trunkR = EstimateTreeTrunkClearanceRadiusMeters(t.HeightMeters);
+            Fraction minDist = (candRockRadius + trunkR).Meters();
+            Fraction dx = (t.XMeters - xm).Meters();
+            Fraction dz = (t.ZMeters - zm).Meters();
+            if (dx * dx + dz * dz < minDist * minDist)
+                return true;
+        }
+        return false;
+    }
+
+    private static bool HitsAdjacentCellTrees(
+        TerrainField terrain,
+        ChunkCoord coord,
+        Meter xm,
+        Meter zm,
+        Meter candRockRadius,
+        Meter minX,
+        Meter minZ,
+        Meter maxX,
+        Meter maxZ,
+        Meter edgeClear)
+    {
+        int dx0 = xm < minX + edgeClear ? -1 : 0;
+        int dx1 = xm > maxX - edgeClear ? 1 : 0;
+        int dz0 = zm < minZ + edgeClear ? -1 : 0;
+        int dz1 = zm > maxZ - edgeClear ? 1 : 0;
+        for (int dz = dz0; dz <= dz1; dz++)
+        {
+            for (int dx = dx0; dx <= dx1; dx++)
+            {
+                if (dx == 0 && dz == 0)
+                    continue;
+                EcoCellFeaturesView adj = terrain.GetCellFeatures(coord.ChunkX + dx, coord.ChunkZ + dz);
+                if (HitsAnyEcoTree(xm, zm, candRockRadius, adj.Trees.Span))
+                    return true;
+            }
+        }
+        return false;
     }
 
     private static void AppendEcoCellFeatures(

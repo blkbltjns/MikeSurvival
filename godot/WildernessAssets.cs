@@ -46,7 +46,6 @@ public sealed partial class WildernessAssets
     public static ImageTexture WaterNormalMapB { get; private set; } = null!;
     public static ImageTexture WaterFoamCausticsMap { get; private set; } = null!;
     public static ShaderMaterial HydrologyWaterMaterial { get; private set; } = null!;
-    public static ShaderMaterial HydrologyStreamMaterial { get; private set; } = null!;
     public static ShaderMaterial WetRiverRockMaterial { get; private set; } = null!;
     public static Mesh[] ExposedRootVariants { get; private set; } = Array.Empty<Mesh>();
     public static readonly float[] ExposedRootLengthsM = new float[] { 2.613f, 2.013f, 2.392f, 2.812f };
@@ -139,8 +138,7 @@ public sealed partial class WildernessAssets
         WaterSeepMaterial = BuildWaterSeepMaterial();
         WaterSeepMesh = BuildWaterSeepMesh(WaterSeepMaterial);
         BuildWaterProceduralMaps();
-        HydrologyWaterMaterial = BuildHydrologyWaterMaterial(isRibbon: false);
-        HydrologyStreamMaterial = BuildHydrologyWaterMaterial(isRibbon: true);
+        HydrologyWaterMaterial = BuildHydrologyWaterMaterial();
 
         ConiferTree = LoadPolyHavenTree("res://assets/models/colorado_conifer/conifer_1.glb", rootPlungeM: 0.0f)
             ?? LoadConiferTree();
@@ -892,7 +890,7 @@ void fragment() {
         WaterFoamCausticsMap = ImageTexture.CreateFromImage(foamImg);
     }
 
-    private static ShaderMaterial BuildHydrologyWaterMaterial(bool isRibbon)
+    private static ShaderMaterial BuildHydrologyWaterMaterial()
     {
         var shader = new Shader
         {
@@ -910,11 +908,10 @@ uniform sampler2D u_dyn_mask_tex : filter_nearest, repeat_disable;
 uniform vec2 u_world_origin_mod_xz = vec2(0.0, 0.0);
 uniform vec2 u_dyn_mask_origin_xz = vec2(0.0, 0.0);
 uniform float u_dyn_mask_span_m = 512.0;
-uniform bool u_is_ribbon = false;
-uniform float u_normal_scale = 0.22;
-uniform float u_refract_strength = 0.035;
+uniform float u_normal_scale = 0.24;
+uniform float u_refract_strength = 0.036;
 uniform float u_caustic_strength = 0.88;
-uniform float u_ssr_strength = 0.74;
+uniform float u_ssr_strength = 0.64;
 uniform vec3 u_sun_dir = vec3(0.452, 0.723, 0.522);
 uniform vec3 u_sun_color = vec3(1.15, 1.08, 0.96);
 uniform vec3 u_sky_zenith = vec3(0.16, 0.36, 0.68);
@@ -924,10 +921,24 @@ uniform float u_fog_density = 0.00028;
 
 varying vec3 v_world_pos;
 varying vec4 v_water_data;
-varying vec2 v_uv2;
+varying vec2 v_vel_xz;
 varying vec3 v_world_nrm;
-varying vec3 v_world_right;
-varying vec3 v_world_fwd;
+
+float hash21_w(vec2 p) {
+    p = fract(p * vec2(123.34, 456.21));
+    p += dot(p, p + 45.32);
+    return fract(p.x * p.y);
+}
+
+float vnoise2_w(vec2 p) {
+    vec2 i = floor(p);
+    vec2 f = fract(p);
+    vec2 u = f * f * (3.0 - 2.0 * f);
+    return mix(
+        mix(hash21_w(i), hash21_w(i + vec2(1.0, 0.0)), u.x),
+        mix(hash21_w(i + vec2(0.0, 1.0)), hash21_w(i + vec2(1.0, 1.0)), u.x),
+        u.y);
+}
 
 float sample_scene_dist(vec2 suv, mat4 inv_proj) {
     float raw_d = texture(depth_tex, suv).r;
@@ -945,34 +956,25 @@ float sample_scene_dist(vec2 suv, mat4 inv_proj) {
 void vertex() {
     vec3 wpos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
     float depth_m = max(CUSTOM0.r, 0.0);
-    float froude = max(CUSTOM0.b, 0.0);
+    float speed_mps = max(CUSTOM0.g, 0.0);
     float edge_a = clamp(CUSTOM0.a, 0.0, 1.0);
 
-    // Gentle wind-swell heave on open lakes and subtle rapid churn on fast streams (zero shore-edge lift).
-    float open_w = smoothstep(0.10, 0.65, depth_m) * edge_a;
-    float wave_amp = u_is_ribbon
-        ? (0.006 + 0.014 * clamp(froude - 0.40, 0.0, 1.2))
-        : 0.015;
+    // Gentle wind-swell heave strictly on calm open lakes (zero heave on flowing rivers so near/far stage matches 1:1).
+    float calm_w = smoothstep(0.32, 0.06, speed_mps);
+    float open_w = smoothstep(0.18, 0.85, depth_m) * edge_a * calm_w;
     float heave = (sin(wpos.x * 0.82 + wpos.z * 0.56 + TIME * 1.65)
                  + cos(wpos.x * -0.64 + wpos.z * 1.08 - TIME * 1.95))
-                 * wave_amp * open_w;
+                 * 0.012 * open_w;
     VERTEX.y += heave;
 
     v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
     v_water_data = CUSTOM0;
-    v_uv2 = UV2;
+    v_vel_xz = UV2;
     v_world_nrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
-    if (u_is_ribbon) {
-        vec3 wr = normalize((MODEL_MATRIX * vec4(TANGENT, 0.0)).xyz);
-        v_world_right = wr;
-        v_world_fwd = normalize(cross(wr, v_world_nrm));
-    } else {
-        v_world_right = vec3(1.0, 0.0, 0.0);
-        v_world_fwd = vec3(0.0, 0.0, 1.0);
-    }
 }
 
 void fragment() {
+    // Suppress chunk water strictly inside active wet DynamicWaterRenderer3D blocks (zero overlap/gap).
     vec2 dyn_uv = (v_world_pos.xz - u_dyn_mask_origin_xz) / max(u_dyn_mask_span_m, 1.0);
     if (dyn_uv.x > 0.0 && dyn_uv.x < 1.0 && dyn_uv.y > 0.0 && dyn_uv.y < 1.0) {
         float dyn_mask = texture(u_dyn_mask_tex, dyn_uv).r;
@@ -981,107 +983,59 @@ void fragment() {
         }
     }
 
-    float depth_m = max(v_water_data.r, 0.0);
+    vec2 wp = v_world_pos.xz + u_world_origin_mod_xz;
+    float frag_depth = max(v_water_data.r, 0.0);
     float speed_mps = max(v_water_data.g, 0.0);
     float froude = max(v_water_data.b, 0.0);
-    float edge_alpha = clamp(v_water_data.a, 0.0, 1.0);
+    float frag_edge = clamp(v_water_data.a, 0.0, 1.0);
+    vec2 vel = v_vel_xz;
 
+    float edge_n = vnoise2_w(wp * 2.8) * 0.65 + vnoise2_w(wp * 7.5) * 0.35 - 0.5;
+    float edge_jitter = edge_n * 0.008;
+    float depth_fade = smoothstep(0.004, 0.045, frag_depth + edge_jitter);
+    float shore_alpha = depth_fade * smoothstep(0.04, 0.45, frag_edge);
+    if (shore_alpha < 0.005) {
+        discard;
+    }
+
+    float depth_m = frag_depth;
     vec3 geom_world_nrm = normalize(v_world_nrm);
-    vec3 right_dir = normalize(v_world_right);
-    vec3 fwd_dir = normalize(v_world_fwd);
     float cam_d = length(v_world_pos - CAMERA_POSITION_WORLD);
     float dist_fade = mix(1.0, 0.42, smoothstep(32.0, 160.0, cam_d));
 
-    // Dual-layer seamless GPU normal & foam/caustics sampling (10x faster than procedural noise).
-    vec2 wave_nrm_xy;
-    float lace_web;
-    float micro_bubbles;
-    float cloud_breakup;
-    float stream_u_m = 0.0;
-    float stream_v_m = 0.0;
-    float stream_scroll_a = 0.0;
-    float stream_scroll_b = 0.0;
+    // Unified dual-phase velocity-advected normal & foam sampling (identical to dynamic_water.gdshader).
+    float cyc = 0.44;
+    float p0 = fract(TIME * cyc);
+    float p1 = fract(TIME * cyc + 0.5);
+    float b = abs(2.0 * p0 - 1.0);
+    float w0 = 1.0 - b;
+    float w1 = b;
+    float wnorm = inversesqrt(max(w0 * w0 + w1 * w1, 1e-4));
 
-    if (u_is_ribbon) {
-        // Native spline stream-space UVs: UV.x in [0..1] across channel, UV.y = continuous downstream meters.
-        float width_m = max(v_uv2.x, 0.55);
-        float center_bow = sin(clamp(UV.x, 0.0, 1.0) * 3.14159265);
-        float center_boost = 1.0 + 0.18 * center_bow;
-        float u_m = (UV.x - 0.5) * width_m;
-        float v_m = UV.y - 0.24 * center_bow;
+    vec2 adv_vel = vel * 0.85;
+    float calm_drift = smoothstep(0.08, 0.0, speed_mps);
+    vec2 drift_a = vec2(TIME * 0.028, TIME * 0.017) * calm_drift;
+    vec2 drift_b = vec2(-TIME * 0.036, TIME * 0.026) * calm_drift;
 
-        // Constant base stream scroll (zero TIME * varying shear!) + variance-normalized dual-phase rapid boost.
-        float base_scroll_a = TIME * 0.28;
-        float base_scroll_b = TIME * 0.42;
-        float extra_spd = max(speed_mps * center_boost - 0.22, 0.0);
-        stream_u_m = u_m;
-        stream_v_m = v_m;
-        stream_scroll_a = base_scroll_a;
-        stream_scroll_b = base_scroll_b;
-        float cyc = 0.44;
-        float p0 = fract(TIME * cyc);
-        float p1 = fract(TIME * cyc + 0.5);
-        float b = abs(2.0 * p0 - 1.0);
-        float w0 = 1.0 - b;
-        float w1 = b;
-        float wnorm = inversesqrt(max(w0 * w0 + w1 * w1, 1e-4));
-        float adv0 = extra_spd * (p0 / cyc);
-        float adv1 = extra_spd * (p1 / cyc);
+    vec2 uv_a0 = wp * 0.25 - adv_vel * (p0 / cyc * 0.25) + drift_a;
+    vec2 uv_a1 = wp * 0.25 - adv_vel * (p1 / cyc * 0.25) + drift_a + vec2(0.37, 0.19);
+    vec2 uv_b0 = wp * 0.55 - adv_vel * (p0 / cyc * 0.55 * 1.15) + drift_b + vec2(0.19, 0.41);
+    vec2 uv_b1 = wp * 0.55 - adv_vel * (p1 / cyc * 0.55 * 1.15) + drift_b + vec2(0.61, 0.23);
 
-        vec2 uv_a0 = vec2(u_m * 0.24, (v_m - base_scroll_a - adv0) * 0.24);
-        vec2 uv_a1 = vec2(u_m * 0.24 + 0.37, (v_m - base_scroll_a - adv1) * 0.24);
-        vec2 uv_b0 = vec2(u_m * 0.56 + 0.19, (v_m - base_scroll_b - adv0 * 1.15) * 0.56);
-        vec2 uv_b1 = vec2(u_m * 0.56 + 0.61, (v_m - base_scroll_b - adv1 * 1.15) * 0.56);
+    vec2 na0 = texture(u_water_normal_a, uv_a0).xy * 2.0 - 1.0;
+    vec2 na1 = texture(u_water_normal_a, uv_a1).xy * 2.0 - 1.0;
+    vec2 nb0 = texture(u_water_normal_b, uv_b0).xy * 2.0 - 1.0;
+    vec2 nb1 = texture(u_water_normal_b, uv_b1).xy * 2.0 - 1.0;
+    vec2 na = (na0 * w0 + na1 * w1) * wnorm;
+    vec2 nb = (nb0 * w0 + nb1 * w1) * wnorm;
 
-        vec2 na0 = texture(u_water_normal_a, uv_a0).xy * 2.0 - 1.0;
-        vec2 na1 = texture(u_water_normal_a, uv_a1).xy * 2.0 - 1.0;
-        vec2 nb0 = texture(u_water_normal_b, uv_b0).xy * 2.0 - 1.0;
-        vec2 nb1 = texture(u_water_normal_b, uv_b1).xy * 2.0 - 1.0;
-        vec2 na = (na0 * w0 + na1 * w1) * wnorm;
-        vec2 nb = (nb0 * w0 + nb1 * w1) * wnorm;
-
-        float rapid_gain = 1.0 + clamp(froude * 0.65, 0.0, 1.25);
-        wave_nrm_xy = (na * 0.64 + nb * 0.48) * rapid_gain;
-
-        // Stretch stream foam UVs along flow (v_m slower freq than u_m) so whitewater forms natural
-        // elongated downstream plumes and turbulent streaks rather than an isotropic cellular carpet.
-        vec2 f_uv0 = vec2(u_m * 0.62, (v_m - base_scroll_a * 1.05 - adv0) * 0.22);
-        vec2 f_uv1 = vec2(u_m * 0.62 + 0.43, (v_m - base_scroll_a * 1.05 - adv1) * 0.22);
-        vec4 fc0 = texture(u_foam_caustics, f_uv0);
-        vec4 fc1 = texture(u_foam_caustics, f_uv1);
-        vec4 fc_fine = texture(u_foam_caustics, vec2(u_m * 1.05 + 0.17, (v_m - base_scroll_b * 0.95) * 0.46));
-
-        vec4 fc_mean = vec4(0.32, 0.46, 0.18, 0.50);
-        vec4 fc = clamp(fc_mean + ((fc0 - fc_mean) * w0 + (fc1 - fc_mean) * w1) * wnorm, vec4(0.0), vec4(1.0));
-        lace_web = clamp(fc.r * 0.62 + fc_fine.r * 0.38, 0.0, 1.0);
-        micro_bubbles = clamp(fc.g * 0.52 + fc_fine.g * 0.48, 0.0, 1.0);
-        cloud_breakup = fc.a;
-    } else {
-        // World-space multi-directional scrolling + wind-gust patchiness for alpine lakes & tarns.
-        vec2 wp = v_world_pos.xz + u_world_origin_mod_xz;
-        float gust = 0.52 + 0.48 * texture(u_foam_caustics, wp * 0.025 + vec2(TIME * 0.012, -TIME * 0.009)).a;
-
-        vec2 uv_a = wp * 0.115 + vec2(TIME * 0.036, TIME * 0.021);
-        vec2 uv_b = mat2(vec2(0.80, -0.60), vec2(0.60, 0.80)) * (wp * 0.25) + vec2(-TIME * 0.048, TIME * 0.034);
-        vec2 uv_c = wp * 0.48 + vec2(TIME * 0.029, -TIME * 0.052);
-
-        vec2 na = texture(u_water_normal_a, uv_a).xy * 2.0 - 1.0;
-        vec2 nb = texture(u_water_normal_b, uv_b).xy * 2.0 - 1.0;
-        vec2 nc = texture(u_water_normal_b, uv_c).xy * 2.0 - 1.0;
-
-        float shore_lap = (1.0 - smoothstep(0.02, 0.32, depth_m))
-                        * sin(depth_m * 24.0 - TIME * 2.4 + texture(u_foam_caustics, wp * 0.18).a * 4.2) * 0.22;
-        wave_nrm_xy = (na * 0.58 + nb * 0.44 + nc * 0.22) * gust + vec2(shore_lap, shore_lap * 0.6);
-
-        vec4 fc = texture(u_foam_caustics, wp * 0.22 + vec2(TIME * 0.018, -TIME * 0.014));
-        lace_web = fc.r;
-        micro_bubbles = fc.g;
-        cloud_breakup = fc.a;
-    }
-
-    float nrm_strength = u_normal_scale * mix(0.68, 1.35, clamp(froude / 1.35, 0.0, 1.0)) * dist_fade;
-    vec3 nrm_perturb = (right_dir * wave_nrm_xy.x + fwd_dir * wave_nrm_xy.y) * nrm_strength;
+    float rapid_gain = 1.0 + clamp(froude * 0.55, 0.0, 1.35);
+    vec2 wave_nrm_xy = (na * 0.62 + nb * 0.46) * rapid_gain;
+    float nrm_strength = u_normal_scale * mix(0.65, 1.35, clamp(froude / 1.35, 0.0, 1.0)) * dist_fade;
+    vec3 nrm_perturb = vec3(wave_nrm_xy.x, 0.0, wave_nrm_xy.y) * nrm_strength;
     vec3 world_nrm = normalize(geom_world_nrm + nrm_perturb);
+    world_nrm.y = max(world_nrm.y, 0.28);
+    world_nrm = normalize(world_nrm);
     vec3 view_nrm = normalize((VIEW_MATRIX * vec4(world_nrm, 0.0)).xyz);
 
     // Hardware scene depth thickness (Forward+ Reverse-Z & Compatibility safe).
@@ -1089,69 +1043,39 @@ void fragment() {
     float base_scene_dist = sample_scene_dist(SCREEN_UV, INV_PROJECTION_MATRIX);
     float base_thickness = max(base_scene_dist - water_view_z, 0.0);
 
-    // Froude-driven frothy whitewater + soft emergent-rock collar & multi-tap turbulent downstream wake plume.
-    // Emergent rock collar fires ONLY where an obstacle protrudes into deeper channel water
-    // (depth_m - base_thickness > 0.07 m), never across the entire shallow bed of a narrow rill.
-    float obstacle_deficit = max(depth_m - base_thickness, 0.0);
-    float rock_collar = (1.0 - smoothstep(0.01, 0.18, base_thickness))
-                      * smoothstep(0.07, 0.24, obstacle_deficit)
-                      * smoothstep(0.38, 1.10, speed_mps);
-    float rock_wake = 0.0;
-    if (u_is_ribbon && speed_mps > 0.45 && cam_d < 75.0 && base_thickness > 0.03) {
-        // 4-tap decaying upstream wake integral with organic lateral jitter so emergent boulders trail
-        // soft turbulent whitewater plumes rather than a sharp rectangular stencil.
-        float w_jitter = (cloud_breakup - 0.5) * 0.28;
-        float wake_dists[4] = float[4](0.18, 0.48, 0.86, 1.32);
-        float wake_wts[4]   = float[4](0.85, 0.62, 0.38, 0.18);
-        float wake_lat[4]   = float[4](0.00, 0.11, -0.15, 0.08);
-        float wake_accum = 0.0;
-        for (int wi = 0; wi < 4; wi++) {
-            vec3 sample_p = v_world_pos - fwd_dir * wake_dists[wi] + right_dir * (wake_lat[wi] + w_jitter * wake_dists[wi]);
-            vec4 up_view = VIEW_MATRIX * vec4(sample_p, 1.0);
-            vec4 up_clip = PROJECTION_MATRIX * up_view;
-            if (up_clip.w > 0.05) {
-                vec2 up_uv = (up_clip.xy / up_clip.w) * 0.5 + 0.5;
-                if (up_uv.x > 0.004 && up_uv.x < 0.996 && up_uv.y > 0.004 && up_uv.y < 0.996) {
-                    float up_thick = sample_scene_dist(up_uv, INV_PROJECTION_MATRIX) - (-up_view.z);
-                    float hit = smoothstep(-0.95, -0.14, up_thick) * (1.0 - smoothstep(-0.04, 0.07, up_thick));
-                    wake_accum = max(wake_accum, hit * wake_wts[wi]);
-                }
-            }
-        }
-        rock_wake = wake_accum * smoothstep(0.45, 1.25, speed_mps);
-    }
+    // Flow-advected organic lacy whitewater foam driven by Froude number (identical to dynamic_water.gdshader).
+    vec2 f_uv0 = wp * 0.35 - adv_vel * (p0 / cyc * 0.35);
+    vec2 f_uv1 = wp * 0.35 - adv_vel * (p1 / cyc * 0.35) + vec2(0.43, 0.29);
+    vec4 fc0 = texture(u_foam_caustics, f_uv0);
+    vec4 fc1 = texture(u_foam_caustics, f_uv1);
+    vec4 fc_fine = texture(u_foam_caustics, wp * 0.85 - adv_vel * (p0 / cyc * 0.45) + vec2(0.17, 0.53));
+    vec4 fc_mean = vec4(0.32, 0.46, 0.18, 0.50);
+    vec4 fc = clamp(fc_mean + ((fc0 - fc_mean) * w0 + (fc1 - fc_mean) * w1) * wnorm, vec4(0.0), vec4(1.0));
+    float lace_web = clamp(fc.r * 0.62 + fc_fine.r * 0.38, 0.0, 1.0);
+    float micro_bubbles = clamp(fc.g * 0.52 + fc_fine.g * 0.48, 0.0, 1.0);
+    float cloud_breakup = fc.a;
     float froth_pat = lace_web * 0.56 + micro_bubbles * 0.24 + cloud_breakup * 0.32;
-    float rock_foam = max(rock_collar * 0.82, rock_wake * 0.88) * smoothstep(0.30, 0.78, froth_pat);
 
-    // Selective billowy whitewater plumes & aerated crests so clear dark-teal water stays dominant in rapids.
-    float riffle_foam = smoothstep(0.54, 1.00, froude)
-                      * smoothstep(0.52, 0.86, froth_pat) * 0.56;
-    float rapid_foam = smoothstep(0.88, 1.44, froude)
-                     * smoothstep(0.42, 0.80, froth_pat + 0.08 * lace_web) * 0.82;
-    float shore_lap_foam = (!u_is_ribbon)
-        ? (1.0 - smoothstep(0.008, 0.085, base_thickness)) * smoothstep(0.54, 0.84, froth_pat) * 0.28
-        : 0.0;
-    float bank_taper = u_is_ribbon
-        ? smoothstep(0.04, 0.22, UV.x) * (1.0 - smoothstep(0.78, 0.96, UV.x))
-        : 1.0;
-    float foam_raw = max(max(riffle_foam, rapid_foam), max(rock_foam, shore_lap_foam)) * bank_taper;
-    float foam_mask = clamp(foam_raw * smoothstep(0.012, 0.055, max(depth_m, base_thickness)), 0.0, 0.88);
-    // Subsurface entrained air bubbles turn water around rapids & boulder wakes luminous glacial turquoise.
+    float riffle_foam = smoothstep(0.58, 1.08, froude) * smoothstep(0.54, 0.88, froth_pat) * 0.42;
+    float rapid_foam = smoothstep(0.86, 1.44, froude) * smoothstep(0.40, 0.78, froth_pat + 0.08 * lace_web) * 0.84;
+    float foam_raw = max(riffle_foam, rapid_foam);
+    float foam_depth_gate = smoothstep(0.045, 0.12, frag_depth) * smoothstep(0.30, 0.75, frag_edge);
+    float foam_mask = clamp(foam_raw * foam_depth_gate, 0.0, 0.78);
     float aeration_mask = clamp(
-        (max(rock_wake * 0.78, rock_collar * 0.65) + smoothstep(0.58, 1.25, froude) * (0.45 + 0.55 * cloud_breakup) * 0.55)
-        * bank_taper * smoothstep(0.015, 0.08, max(depth_m, base_thickness)),
+        smoothstep(0.58, 1.25, froude) * (0.45 + 0.55 * cloud_breakup) * 0.55 * foam_depth_gate,
         0.0, 0.80);
 
-    // True screen-space refraction with strict foreground-bleed guard.
+    // Screen-space refraction with foreground-bleed guard.
     vec2 view_perturb = (VIEW_MATRIX * vec4(nrm_perturb, 0.0)).xy;
-    vec2 refract_offset = view_perturb * clamp(base_thickness * u_refract_strength, 0.002, 0.028) * (1.0 - foam_mask * 0.85);
+    float effective_thick = mix(depth_m, base_thickness, 0.65);
+    vec2 refract_offset = view_perturb * clamp(effective_thick * u_refract_strength, 0.002, 0.028) * (1.0 - foam_mask * 0.85);
     vec2 refracted_uv = clamp(SCREEN_UV + refract_offset, vec2(0.001), vec2(0.999));
     float refracted_thickness = sample_scene_dist(refracted_uv, INV_PROJECTION_MATRIX) - water_view_z;
     if (refracted_thickness <= 0.002) {
         refracted_uv = SCREEN_UV;
         refracted_thickness = base_thickness;
     }
-    float optical_depth = clamp(refracted_thickness, 0.0, 28.0);
+    float optical_depth = clamp(max(refracted_thickness, depth_m * 0.45), 0.0, 28.0);
     float silt_t = clamp(speed_mps * 0.16 + clamp(froude - 0.45, 0.0, 1.0) * 0.16, 0.0, 0.45);
     vec3 screen_col = textureLod(screen_tex, refracted_uv, clamp(optical_depth * 0.28 + silt_t * 1.1, 0.0, 2.0)).rgb;
 
@@ -1159,26 +1083,14 @@ void fragment() {
     vec3 sun_dir = normalize(u_sun_dir);
     float sun_vis = smoothstep(-0.02, 0.08, sun_dir.y);
 
-    // Projected underwater sunlight caustics anchored to refracted riverbed cobbles.
+    // Projected underwater sunlight caustics anchored to riverbed cobbles.
     vec3 caustic_add = vec3(0.0);
-    if (optical_depth > 0.02 && optical_depth < 2.2 && foam_mask < 0.85 && sun_vis > 0.01) {
+    if (optical_depth > 0.02 && optical_depth < 2.2 && foam_mask < 0.85 && sun_vis > 0.01 && cam_d < 120.0) {
         vec3 bed_off = view_dir_w * min(optical_depth, 2.5);
         float c_env = smoothstep(0.03, 0.16, optical_depth) * (1.0 - smoothstep(0.75, 2.05, optical_depth));
-        vec2 c_uv1;
-        vec2 c_uv2;
-        if (u_is_ribbon) {
-            // Stream-space caustics using constant base scroll (eliminates TIME * fwd_dir phase-shear).
-            float bu = stream_u_m + dot(bed_off, right_dir);
-            float bv = stream_v_m + dot(bed_off, fwd_dir);
-            c_uv1 = vec2(bu * 0.38 + TIME * 0.024, (bv - stream_scroll_a) * 0.38);
-            c_uv2 = mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80)) * vec2(bu * 0.54, (bv - stream_scroll_b * 0.72) * 0.54)
-                  + vec2(-TIME * 0.022, TIME * 0.031);
-        } else {
-            vec2 bed_xz = v_world_pos.xz + bed_off.xz + u_world_origin_mod_xz;
-            vec2 c_drift = vec2(TIME * 0.055, -TIME * 0.042);
-            c_uv1 = bed_xz * 0.40 - c_drift + vec2(TIME * 0.032, -TIME * 0.025);
-            c_uv2 = mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80)) * (bed_xz * 0.55) - c_drift * 1.25 + vec2(-TIME * 0.028, TIME * 0.041);
-        }
+        vec2 bed_xz = wp + bed_off.xz;
+        vec2 c_uv1 = bed_xz * 0.40 - adv_vel * (p0 / cyc * 0.40) + vec2(TIME * 0.024, -TIME * 0.018);
+        vec2 c_uv2 = mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80)) * (bed_xz * 0.55) - adv_vel * (p1 / cyc * 0.55) + vec2(-TIME * 0.022, TIME * 0.031);
         float c1 = texture(u_foam_caustics, c_uv1).b;
         float c2 = texture(u_foam_caustics, c_uv2).b;
         float c_web = clamp((c1 + c2) * 0.58 + min(c1, c2) * 1.35, 0.0, 1.35);
@@ -1186,7 +1098,7 @@ void fragment() {
         caustic_add = screen_col * caustic_tint * c_web * c_env * (1.0 - foam_mask) * u_caustic_strength;
     }
 
-    // True Beer-Lambert optical depth absorption, deep alpine scatter & subsurface aerated turquoise plumes.
+    // Beer-Lambert optical absorption, alpine teal scatter & subsurface aeration.
     float fog_f = clamp(1.0 - exp(-cam_d * u_fog_density), 0.0, 1.0);
     vec3 extinction = mix(vec3(0.62, 0.24, 0.18), vec3(0.75, 0.42, 0.34), silt_t);
     vec3 transmittance = exp(-optical_depth * extinction);
@@ -1194,15 +1106,15 @@ void fragment() {
     vec3 water_scatter = mix(vec3(0.014, 0.048, 0.058), vec3(0.026, 0.062, 0.066), silt_t) * day_scatter;
     vec3 aerated_subsurface = vec3(0.14, 0.34, 0.38) * day_scatter;
     water_scatter = mix(water_scatter, aerated_subsurface, aeration_mask * 0.75);
-    // Apply exponential atmospheric fog only to non-screen surface/volume terms (screen_col already carries scene fog).
     vec3 fogged_scatter = mix(water_scatter, u_fog_color, fog_f);
     vec3 refracted_col = (screen_col + caustic_add * (1.0 - fog_f)) * transmittance + fogged_scatter * (1.0 - transmittance);
     refracted_col = mix(refracted_col, mix(aerated_subsurface, u_fog_color, fog_f), aeration_mask * 0.42);
 
     float ndv = clamp(dot(world_nrm, -view_dir_w), 0.0, 1.0);
-    float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
+    float shore_refl_fade = depth_fade * smoothstep(0.003, 0.038, base_thickness);
+    float fresnel = (0.02 + 0.98 * pow(1.0 - ndv, 5.0)) * shore_refl_fade;
 
-    // Lightweight screen-space reflection march for alpine lakes & calm forest streams so surrounding peaks & pines mirror cleanly.
+    // Lightweight SSR reflection march for calm lakes and rivers.
     vec3 ssr_col = vec3(0.0);
     float ssr_hit = 0.0;
     float ssr_weight = u_ssr_strength * (1.0 - smoothstep(0.36, 0.95, froude)) * (1.0 - foam_mask);
@@ -1212,7 +1124,7 @@ void fragment() {
         if (v_refl.z < -0.02) {
             float march_t = 0.45;
             float prev_t = 0.0;
-            for (int step_i = 0; step_i < 16; step_i++) {
+            for (int step_i = 0; step_i < 14; step_i++) {
                 vec3 p_view = VERTEX + v_refl * march_t;
                 if (p_view.z > -0.15) break;
                 vec4 p_clip = PROJECTION_MATRIX * vec4(p_view, 1.0);
@@ -1224,7 +1136,6 @@ void fragment() {
                 float dz = r_dist - s_dist;
                 float step_span = march_t - prev_t;
                 if (dz > 0.03 && dz < min(max(0.65, step_span * 1.25), 5.0)) {
-                    // Two-step midpoint refinement
                     float lo = prev_t;
                     float hi = march_t;
                     vec2 hit_uv = p_uv;
@@ -1249,14 +1160,13 @@ void fragment() {
         }
     }
 
-    // Physical energy-conserving reflection: live sky gradient blended cleanly with custom SSR (zero double IBL).
     vec3 refl_w = reflect(view_dir_w, world_nrm);
     vec3 sky_refl = mix(u_sky_horizon, u_sky_zenith, pow(max(refl_w.y, 0.0), 0.55));
     sky_refl *= mix(0.68, 1.0, smoothstep(-0.22, 0.06, refl_w.y));
     vec3 refl_col = mix(mix(sky_refl, ssr_col, clamp(ssr_hit, 0.0, 1.0)), u_fog_color, fog_f);
     vec3 water_col = mix(refracted_col, refl_col, fresnel);
 
-    // Crisp analytical GGX sun specular sparkle across sunlit ripples.
+    // Analytical GGX sun specular sparkle (identical to dynamic_water.gdshader).
     float ndl = max(dot(world_nrm, sun_dir), 0.0);
     vec3 half_raw = sun_dir - view_dir_w;
     float half_len2 = dot(half_raw, half_raw);
@@ -1273,22 +1183,19 @@ void fragment() {
     float g_v = ndv / max(ndv * (1.0 - k_g) + k_g, 1e-4);
     float g_l = ndl / max(ndl * (1.0 - k_g) + k_g, 1e-4);
     float ggx_spec = (ggx_d * spec_f * g_v * g_l) / max(4.0 * ndv * ndl, 1e-4);
-    water_col += u_sun_color * min(ggx_spec * ndl, 5.0) * sun_vis * (1.0 - foam_mask * 0.85) * (1.0 - fog_f);
+    water_col += u_sun_color * min(ggx_spec * ndl, 5.0) * sun_vis * shore_refl_fade * (1.0 - foam_mask * 0.85) * (1.0 - fog_f);
 
-    // Crisp aerated whitewater crests shaded with diffuse sun wrap + sky ambient + aerial fog (zero double-fog via unshaded+fog_disabled).
+    // Aerated whitewater foam shaded with sun + sky + fog.
     vec3 aerated_tint = vec3(0.44, 0.68, 0.74);
     vec3 whitewater_col = vec3(0.94, 0.96, 0.98);
     vec3 foam_col = mix(aerated_tint, whitewater_col, smoothstep(0.16, 0.50, foam_mask));
     vec3 foam_lit = mix(foam_col * (u_sky_horizon * 0.48 + u_sun_color * (0.28 + 0.72 * ndl)), u_fog_color, fog_f);
 
     vec3 final_col = mix(water_col, foam_lit, foam_mask);
+    float deep_floor = smoothstep(0.055, 0.12, frag_depth) * frag_depth * 0.35;
+    float thick_alpha = smoothstep(0.002, 0.036, max(base_thickness, deep_floor));
     ALBEDO = final_col;
-
-    float bank_feather = u_is_ribbon
-        ? (smoothstep(0.0, 0.13, UV.x) * smoothstep(1.0, 0.87, UV.x))
-        : 1.0;
-    float shore_soft = smoothstep(0.0, u_is_ribbon ? 0.035 : 0.055, max(base_thickness, depth_m * 0.30));
-    ALPHA = clamp(edge_alpha * bank_feather * shore_soft, 0.0, 1.0);
+    ALPHA = clamp(shore_alpha * thick_alpha, 0.0, 1.0);
 }
 ",
         };
@@ -1299,11 +1206,10 @@ void fragment() {
         mat.SetShaderParameter("u_water_normal_a", WaterNormalMapA);
         mat.SetShaderParameter("u_water_normal_b", WaterNormalMapB);
         mat.SetShaderParameter("u_foam_caustics", WaterFoamCausticsMap);
-        mat.SetShaderParameter("u_is_ribbon", isRibbon);
-        mat.SetShaderParameter("u_normal_scale", isRibbon ? 0.24f : 0.17f);
-        mat.SetShaderParameter("u_refract_strength", isRibbon ? 0.038f : 0.032f);
-        mat.SetShaderParameter("u_caustic_strength", isRibbon ? 0.90f : 0.82f);
-        mat.SetShaderParameter("u_ssr_strength", isRibbon ? 0.55f : 0.76f);
+        mat.SetShaderParameter("u_normal_scale", 0.24f);
+        mat.SetShaderParameter("u_refract_strength", 0.036f);
+        mat.SetShaderParameter("u_caustic_strength", 0.88f);
+        mat.SetShaderParameter("u_ssr_strength", 0.64f);
         mat.SetShaderParameter("u_sun_dir", new Vector3(0.45f, 0.72f, 0.52f).Normalized());
         mat.SetShaderParameter("u_sun_color", new Vector3(1.15f, 1.08f, 0.96f));
         mat.SetShaderParameter("u_sky_zenith", new Vector3(0.16f, 0.36f, 0.68f));
@@ -6878,8 +6784,7 @@ void fragment() {
             "snow_deform" => SnowDeformMaterial?.Shader!,
             "snow_chunks" => SnowChunksMaterial?.Shader!,
             "water" or "water_seep" => WaterSeepMaterial?.Shader!,
-            "hydrology_water" or "lake" => HydrologyWaterMaterial?.Shader!,
-            "hydrology_stream" or "stream" => HydrologyStreamMaterial?.Shader!,
+            "hydrology_water" or "lake" or "hydrology_stream" or "stream" => HydrologyWaterMaterial?.Shader!,
             "wet_river_rock" => WetRiverRockMaterial?.Shader!,
             "ground_seam" or "ground_seam_back" => s_groundSeamShaderCullBack,
             "ground_seam_double" => s_groundSeamShaderCullDisabled,
@@ -6900,8 +6805,7 @@ void fragment() {
             "snow_deform" => SnowDeformMaterial,
             "snow_chunks" => SnowChunksMaterial,
             "water" or "water_seep" => WaterSeepMaterial,
-            "hydrology_water" or "lake" => HydrologyWaterMaterial,
-            "hydrology_stream" or "stream" => HydrologyStreamMaterial,
+            "hydrology_water" or "lake" or "hydrology_stream" or "stream" => HydrologyWaterMaterial,
             "wet_river_rock" => WetRiverRockMaterial,
             _ => null!,
         };
@@ -7083,14 +6987,9 @@ void fragment() {
             WaterSeepMaterial.SetShaderParameter(param, value);
             return 1;
         }
-        if (key is "hydrology_water" or "lake")
+        if (key is "hydrology_water" or "lake" or "hydrology_stream" or "stream")
         {
             HydrologyWaterMaterial.SetShaderParameter(param, value);
-            return 1;
-        }
-        if (key is "hydrology_stream" or "stream")
-        {
-            HydrologyStreamMaterial.SetShaderParameter(param, value);
             return 1;
         }
         if (key == "wet_river_rock" && WetRiverRockMaterial != null)

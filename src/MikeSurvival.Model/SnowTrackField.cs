@@ -294,10 +294,12 @@ public sealed class SnowTrackField
         return true;
     }
 
+    private static readonly Second MaxTrackSubstepSeconds = Second.Create(900.0);
+
     /// <summary>
     /// Advances all active snow tracks by <paramref name="dtSeconds"/> under fresh snowfall infill,
     /// wind-driven blowing-snow trapping, thermal/radiative melt ablation, and Kelvin-curvature
-    /// vapor-diffusion rounding.
+    /// vapor-diffusion rounding, chunked into canonical &lt;= 900 s substeps for step-size stability.
     /// </summary>
     public void Step(
         Second dtSeconds,
@@ -311,6 +313,23 @@ public sealed class SnowTrackField
 
         if (!dtSeconds.IsFinite() || dtSeconds <= Second.Zero)
             return;
+
+        Second remaining = dtSeconds;
+        while (remaining > Second.Zero && _tracks.Count > 0)
+        {
+            Second subDt = remaining > MaxTrackSubstepSeconds ? MaxTrackSubstepSeconds : remaining;
+            StepSingleSubstep(subDt, terrain, weather, chunks, tempOffsetC);
+            remaining -= subDt;
+        }
+    }
+
+    private void StepSingleSubstep(
+        Second dtSeconds,
+        TerrainField terrain,
+        RockiesWeatherModel weather,
+        WorldChunkStore? chunks,
+        TempC? tempOffsetC)
+    {
 
         PrecipRateMmPerHour precipRate = PrecipRateMmPerHour.MmPerHour(weather.PrecipRateMmPerHour);
         Fraction rhFrac = weather.RelativeHumidityFrac.Limit01();

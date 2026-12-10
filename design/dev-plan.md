@@ -26,6 +26,14 @@ scale, time, physics, and physiology are never compressed, simplified, or
 distorted for gameplay convenience unless no feasible alternative exists (in
 which case the fallback is marked `[D]` and documented explicitly).
 
+**Strict observer independence is a binding model invariant:** every
+environmental process (hydrology, floods, channel erosion, weather, lightning
+tree strikes, windthrow, snag toppling, log decay, stick shedding/moisture,
+snowpack, and river ice) must produce the exact same physical result whether
+the survivor is standing there in live play, returning after a fast-forward
+catch-up, or observing a cell for the first time. Presence never alters nature;
+only explicit survivor actions (felling, picking up, digging, damming) do.
+
 Every physical system across the body and world models (physiology, hydrology,
 weather, wind, snowpack, ice, geology, micro-shelter, and terrain) is emergent
 from published physical laws, conservation equations, and primary-source
@@ -205,7 +213,7 @@ The judges report what seems implausible and why; they do not diagnose.
 Rockies wilderness (`2,650–2,850 m` valley floors rising `1,200–1,650 m` to
 `4,000–4,350+ m` 13er/14er summits with zero vertical compression, `6–10 km`
 trunk valleys, and nested far-horizon mountain rings extending `~20–25 km`)
-streamed in 64 m chunks (1 m hero / 2 m near / 8 m canopy horizon LODs, with
+streamed in 64 m cells (1 m hero / 2 m near / 8 m canopy horizon LODs, with
 background thread preparation and per-frame GPU upload budgets) and
 floating-origin rebasing directly from `MikeSurvival.Model`'s `TerrainField`,
 unified `64 m` watershed/ecohydrology cells (`GetCellFeatures(subX, subZ)` +
@@ -220,7 +228,7 @@ drainage-network evolution across a live topographic watershed map over 10
 seconds (followed by Oct-1 USGS Water Year $\to$ `Day 0` hydrological catch-up
 via `AdvanceUpstreamWatershedTo`, holding on Year 10,000 until a keypress, and
 staging world entry across `Stage1DiscoverWatershed`,
-`Stage2StartFarRingAsync`, `Stage3StartChunks`/`Stage3StepChunks`, and dynamic
+`Stage2StartFarRingAsync`, `Stage3StartCells`/`Stage3StepCells`, and dynamic
 water initialization with live progress feedback; map toggleable during gameplay
 via `M`).
 Biomes render rooted 3D conifers, Colorado quaking aspens, dead snags, exposed
@@ -243,8 +251,8 @@ in `SnowTracks3D` over `20×20 m` and `128×128 m` driving density/slope-branche
 cohesive postholes, fluffy powder bowls, and `> ~14°` side-slope benches,
 sliding `256×256` focus-warped `18×18 m` 3D displaced snow patch in
 `SnowDeformMesh3D` matched to `TerrainMaterial.light()`, and single-draw-call
-`8,192`-instance crumbly snow debris in `SnowChunks3D` with a `1024×1024` `R8`
-analytical `ChunkShadowTexture`), live exhumed geology boulders
+`8,192`-instance crumbly snow debris in `SnowDebris3D` with a `1024×1024` `R8`
+analytical `DebrisShadowTexture`), live exhumed geology boulders
 (`DynamicWaterRenderer3D`, with `F3` Morfac carving-speed cycling), and GPU 3D
 spray/splash turbulence particles (`TurbulenceParticles3D`) driven by
 `DynamicWaterField` (Forward+ unshaded energy-conserving Fresnel, Beer–Lambert
@@ -267,11 +275,11 @@ compares them against the Colorado reference photo library under
 fresh context-unaware blind visual inspection), and `--live-bridge` opens a
 localhost dev bridge (`LiveDevBridge.cs`) for live teleporting, viewport
 capture, shader hot-reload (including `"terrain"`, `"snow_deform"`, and
-`"snow_chunks"`), runtime asset/texture swapping, `PlacementTuning`
+`"snow_debris"`), runtime asset/texture swapping, `PlacementTuning`
 adjustments, and prop staging, while `--snow-bench` (`SnowBenchMode.cs`)
 launches a fast-boot snow-deformation lookdev harness wired to `/bench/env`
 and `/bench/restamp`. Direct progress-bar startup initializes a
-`±7`-chunk pre-discovered watershed (`5×5` carve signature) and reuses the
+`±7`-cell pre-discovered watershed (`5×5` carve signature) and reuses the
 recent binary startup world cache (`WorldStartupCache`, on by default under
 `godot/.world_cache/recent/`, bypassed with `--fresh-world`). `shell-design.md`.
 
@@ -292,7 +300,7 @@ In place:
   the harness (including the `vitals` and `short` scenarios), the agent run, the
   judged suite (`DiariesJudgeTests`, `VitalsJudgeTests`, `ShortTimescaleJudgeTests`,
   `AgentRunJudgeTests`), the physics-invariant test suite (`PhysicsInvariantsTests`),
-  and the Godot 3D streaming terrain shell with floating-origin chunks,
+  and the Godot 3D streaming terrain shell with floating-origin cells,
   pure deterministic cell-owned 3D wilderness features, behind-the-back
   over-the-shoulder camera, WASD + trackpad/mouse look, live vitals, drink,
   clothing, weather controls, hover-over stat explanations, the toggleable
@@ -348,7 +356,7 @@ In place:
   `Parallel.For` thread-order invariance with canonical global `(worldSubZ,
   worldSubX)` tie-breaks, pure `(worldSeed, x, z, worldTime)` weather forcing,
   and reversible backward day-jump reset), `CellFeatureRevision` /
-  `WaterStageRevision` / `CarveRevision` / `BedRevision` 1:1 Godot chunk-mesh
+  `WaterStageRevision` / `CarveRevision` / `BedRevision` 1:1 Godot cell-mesh
   sync (with far-ring impostors driven by emergent `ConiferLAI`/`AspenLAI`),
   direct progress-bar startup with an on-by-default binary startup world cache
   (`WorldStartupCache`, keyed by `(worldSeed, initialStartTimestamp)` and
@@ -371,7 +379,7 @@ In place:
   `SnowTrackField` / `TerrainWorld.SnowTracks` rendered across a two-cascade
   `1024×1024` clipmap (`SnowTracks3D`), a sliding `256×256` 3D displaced patch
   (`SnowDeformMesh3D`), and instanced snow debris with analytical directional
-  cast shadows (`SnowChunks3D`), tuned in `--snow-bench` (`SnowBenchMode.cs`)
+  cast shadows (`SnowDebris3D`), tuned in `--snow-bench` (`SnowBenchMode.cs`)
   and evolved by snowfall infill, wind drift, melt ablation, and Kelvin
   rounding), GPU 3D turbulence particles (`TurbulenceParticles3D`), 3-tier pure
   3D discrete snowfall + `128×128` spatial tree/boulder wind, trunk-blocking,

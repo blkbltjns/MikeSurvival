@@ -609,6 +609,8 @@ public readonly struct EcoSiteCondition
     public readonly AngleRad PrevailingWindYawRad;
     public readonly bool IsFluvialChannel;
     public readonly Meter WaterTableDepthMeters;
+    public readonly Meter WorldXMeters;
+    public readonly Meter WorldZMeters;
 
     public Fraction SlopeFrac => SlopeRad.Tan();
 
@@ -622,7 +624,9 @@ public readonly struct EcoSiteCondition
         SpeedMps meanWindSpeedMps,
         SpeedMps gustWindSpeedMps,
         AngleRad prevailingWindYawRad,
-        bool isFluvialChannel = false)
+        bool isFluvialChannel = false,
+        Meter worldXMeters = default,
+        Meter worldZMeters = default)
     {
         ElevationMeters = elevationMeters;
         SlopeRad = slopeRad;
@@ -634,6 +638,8 @@ public readonly struct EcoSiteCondition
         GustWindSpeedMps = SpeedMps.Max(MeanWindSpeedMps, gustWindSpeedMps);
         PrevailingWindYawRad = prevailingWindYawRad;
         IsFluvialChannel = isFluvialChannel;
+        WorldXMeters = worldXMeters;
+        WorldZMeters = worldZMeters;
 
         Fraction satAboveFc = ((EquilSoilSaturationFrac - EcohydrologySubCellState.SFc)
             / (Fraction.One - EcohydrologySubCellState.SFc)).Limit01();

@@ -321,6 +321,7 @@ public sealed class TerrainField
                         waterYearStartWorldTime: wyStart,
                         metSampler: metSampler,
                         stemPlacementFilter: IsEcoStemSiteClear);
+                    _ecohydrology.SetAuthoritativeDailyHydrologyProvider(TrySampleAuthoritativeDailyHydrology);
                 }
                 return _ecohydrology;
             }
@@ -337,6 +338,70 @@ public sealed class TerrainField
     private RockiesWeatherModel? _attachedWeather;
     private WatershedHydrologyHistory? _watershedHistory;
     private EcohydrologyField? _ecohydrology;
+    private HydrologyField? _rawEcoStreamHydrology;
+    private WatershedTickWeatherFrameBuilder? _baselineAutoFrameBuilder;
+    private int _baselineAutoResetRevision = -1;
+    private readonly Dictionary<(MacroCellCoord Macro, int PartitionId), Dictionary<long, PartitionDailyHydroSnapshot>> _dailyPartitionHydroHistory = new();
+    private readonly object _dailyHydroHistoryLock = new();
+    private const int MaxRetainedDailyHydroDays = 3650;
+    private readonly ConcurrentDictionary<(int SubX, int SubZ), EquilibriumCanopyProfile> _equilibriumCanopyCache = new();
+    private readonly ConcurrentDictionary<(int SubX, int SubZ), byte> _playerFelledSubCells = new();
+
+    private readonly struct EquilibriumCanopyProfile
+    {
+        public readonly Meter RegolithDepthMeters;
+        public readonly Fraction EquilSoilSaturationFrac;
+        public readonly Fraction KrummholzFactor;
+        public readonly DegreeDaysC AnnualGdd5;
+        public readonly Fraction G0Base;
+        public readonly Fraction G1Base;
+        public readonly Fraction G2BaseFull;
+        public readonly Fraction SuitRiparianShrub;
+        public readonly Fraction SuitDryShrub;
+        public readonly Fraction SuitGrass;
+        public readonly bool IsViableWoody;
+
+        public EquilibriumCanopyProfile(
+            Meter regolithDepthMeters,
+            Fraction equilSoilSaturationFrac,
+            Fraction krummholzFactor,
+            DegreeDaysC annualGdd5,
+            Fraction g0Base,
+            Fraction g1Base,
+            Fraction g2BaseFull,
+            Fraction suitRiparianShrub,
+            Fraction suitDryShrub,
+            Fraction suitGrass,
+            bool isViableWoody)
+        {
+            RegolithDepthMeters = regolithDepthMeters;
+            EquilSoilSaturationFrac = equilSoilSaturationFrac;
+            KrummholzFactor = krummholzFactor;
+            AnnualGdd5 = annualGdd5;
+            G0Base = g0Base;
+            G1Base = g1Base;
+            G2BaseFull = g2BaseFull;
+            SuitRiparianShrub = suitRiparianShrub;
+            SuitDryShrub = suitDryShrub;
+            SuitGrass = suitGrass;
+            IsViableWoody = isViableWoody;
+        }
+    }
+
+    private readonly struct PartitionDailyHydroSnapshot
+    {
+        public readonly Fraction[] SoilSat;
+        public readonly Meter[] SnowSwe;
+        public readonly WorldSeconds[] DaysSinceRain;
+
+        public PartitionDailyHydroSnapshot(Fraction[] soilSat, Meter[] snowSwe, WorldSeconds[] daysSinceRain)
+        {
+            SoilSat = soilSat;
+            SnowSwe = snowSwe;
+            DaysSinceRain = daysSinceRain;
+        }
+    }
+
     private int _watershedWeatherResetRevision = -1;
     private readonly Dictionary<MacroCellCoord, int> _registeredMacroCarvedCounts = new();
     private readonly List<CrossMacroExitRecord> _crossMacroExits = new();
@@ -687,6 +752,24 @@ public sealed class TerrainField
     }
 
     /// <summary>
+    /// Single-pass effective bed elevation (including persisted dynamic bed edits) and authoritative
+    /// static/watershed water sample (excluding transient live 2D <see cref="DynamicWater"/> waves/eddies)
+    /// for deterministic chunk terrain and static water-surface meshes.
+    /// </summary>
+    public void SampleElevationAndStaticWater(
+        Meter xMeters,
+        Meter zMeters,
+        out Meter elevationMeters,
+        out WaterSample staticWater)
+    {
+        SampleStaticCell(xMeters, zMeters, out Meter staticBedM, out staticWater);
+        Fraction h = staticBedM.Meters();
+        if (DynamicWater.HasBedEdits)
+            h = (h + DynamicWater.SampleBedDeltaMeters(xMeters, zMeters).Meters()).LimitTo(MinElevationMeters, FMaxElev);
+        elevationMeters = Meter.Meters(h);
+    }
+
+    /// <summary>
     /// Classifies ground surface from pre-sampled height, water sample, and precomputed height-grid slopes
     /// (zero redundant <see cref="LocalFluvialErosion"/> gradient evaluations per chunk vertex).
     /// </summary>
@@ -771,6 +854,8 @@ public sealed class TerrainField
                 }
                 _watershedWeatherResetRevision = weather.ResetRevision;
                 _macroHydroReadCache.Clear();
+                lock (_dailyHydroHistoryLock)
+                    _dailyPartitionHydroHistory.Clear();
             }
         }
     }
@@ -795,6 +880,54 @@ public sealed class TerrainField
         if (eco is not null && eco.TryGetCellSummary(subX, subZ, out EcoCompactedCellSummary liveSummary))
             return liveSummary;
 
+        EquilibriumCanopyProfile prof = GetOrComputeEquilibriumCanopyProfile(subX, subZ);
+        Fraction doy = ComputeFractionalDayOfYearForAttachedWeather();
+        EvaluateSeasonalGuildLais(
+            in prof, doy,
+            out Fraction g0, out Fraction g1, out Fraction g2,
+            out Fraction g3, out Fraction g4, out Fraction g5,
+            out Fraction decidPhen, out Fraction grassCuring);
+
+        Fraction kf = prof.KrummholzFactor;
+        var laiSlots = new EcoGuildSlots<LeafAreaIndex>(
+            LeafAreaIndex.Of(g0), LeafAreaIndex.Of(g1), LeafAreaIndex.Of(g2),
+            LeafAreaIndex.Of(g3), LeafAreaIndex.Of(g4), LeafAreaIndex.Of(g5));
+        var heightSlots = new EcoGuildSlots<Meter>(
+            EcoGuildCatalog.Specs[0].HMaxMeters * kf * Fraction.Of(0.65),
+            EcoGuildCatalog.Specs[1].HMaxMeters * kf * Fraction.Of(0.65),
+            EcoGuildCatalog.Specs[2].HMaxMeters * kf * Fraction.Of(0.65),
+            EcoGuildCatalog.Specs[3].HMaxMeters * Fraction.Of(0.65),
+            EcoGuildCatalog.Specs[4].HMaxMeters * Fraction.Of(0.65),
+            EcoGuildCatalog.Specs[5].HMaxMeters);
+        var phenSlots = new EcoGuildSlots<Fraction>(
+            Fraction.One, Fraction.One, decidPhen, decidPhen, Fraction.One,
+            (Fraction.One - grassCuring).LimitTo(Fraction.Of(0.08), Fraction.One));
+
+        return new EcoCompactedCellSummary(
+            guildLai: laiSlots,
+            guildMeanHeight: heightSlots,
+            guildPhenology: phenSlots,
+            canopyLiquidWaterMeters: Meter.Zero,
+            canopySnowSweMeters: Meter.Zero,
+            grassLiveBiomass: BiomassKgPerM2.Zero,
+            grassCuredBiomass: BiomassKgPerM2.Zero,
+            grassCuringFrac: grassCuring,
+            rootCohesionKpa: PressureKpa.Zero,
+            effectiveRootDepthMeters: Meter.Zero,
+            growingDegreeDays: prof.AnnualGdd5,
+            chillDays: DegreeDaysC.Zero,
+            daysSinceRain: WorldSeconds.Zero,
+            coniferStemsPerHa: StemsPerHectare.Zero,
+            aspenStemsPerHa: StemsPerHectare.Zero,
+            cellFeatureRevision: 0,
+            lastUpdatedWorldTime: WorldTimeSeconds.Epoch);
+    }
+
+    private EquilibriumCanopyProfile GetOrComputeEquilibriumCanopyProfile(int subX, int subZ)
+        => _equilibriumCanopyCache.GetOrAdd((subX, subZ), key => ComputeEquilibriumCanopyProfile(key.SubX, key.SubZ));
+
+    private EquilibriumCanopyProfile ComputeEquilibriumCanopyProfile(int subX, int subZ)
+    {
         Meter wxM = WatershedHistoryConstants.SubToWorldCenterMeters(subX);
         Meter wzM = WatershedHistoryConstants.SubToWorldCenterMeters(subZ);
         Fraction x = wxM.Meters();
@@ -802,8 +935,7 @@ public sealed class TerrainField
 
         Fraction hC = SampleRawHeight(x, z);
         Meter rawElev = Meter.Meters(hC);
-        Meter macroDelta = SampleMacroCarveOffsetMeters(wxM, wzM);
-        Meter localElev = Meter.Max(Meter.Meters(MinElevationMeters), rawElev + macroDelta);
+        Meter localElev = Meter.Max(Meter.Meters(MinElevationMeters), rawElev);
         Meter aslM = Geology.SampleEffectiveAslMeters(localElev);
 
         Fraction stepM = GradientCoarseStepMeters;
@@ -830,10 +962,7 @@ public sealed class TerrainField
         if (rockFade > Fraction.Zero)
             regolithM = Meter.Meters(ModelMath.Lerp(regolithM.Meters(), Fraction.Of(0.06), rockFade));
 
-        // Pure raw valley-proximity moisture proxy (zero HydrologyField macro-tile builds over +-3.84 km).
-        (Fraction warpedX, Fraction warpedZ) = DomainWarp(x, z);
-        Fraction channelDist = SampleChannelDistance(warpedX, warpedZ);
-        Fraction valleyMoist = (Fraction.One - ModelMath.SmoothStep(Fraction.Of(0.008), Fraction.Of(0.065), channelDist)) * Fraction.Of(0.24);
+        Fraction valleyMoist = ComputeRawValleyMoistureFrac(x, z);
         Fraction aspectMoist = Fraction.Of(0.11) * aspectNorthCos;
         Fraction slopeDrain = Fraction.Of(0.18) * ModelMath.SmoothStep(Fraction.Of(0.12), Fraction.Of(0.55), slope);
         Fraction moistureNoise = (Fbm2(x * F0_016, z * F0_016, _seedMoisture) - F0_5) * Fraction.Of(0.14);
@@ -858,35 +987,14 @@ public sealed class TerrainField
             meanWindSpeedMps: meanWind,
             gustWindSpeedMps: gustWind,
             prevailingWindYawRad: AngleRad.Radians(Fraction.Of(0.35)),
-            isFluvialChannel: isAlpineRockOrSnow);
+            isFluvialChannel: isAlpineRockOrSnow,
+            worldXMeters: wxM,
+            worldZMeters: wzM);
 
         EcoAnnualClimateSummary cl = EcoClimatePhysics.ComputeAnnualSummary(in site);
         Fraction kf = cl.KrummholzHeightFactor;
-
-        // Seasonal deciduous leaf phenology and grass curing from attached weather DOY (or May 1 default).
-        RockiesWeatherModel? weather = _attachedWeather;
-        Fraction doy;
-        if (weather is not null)
-        {
-            Fraction totalDays = WatershedWeatherSamplers.ComputeImmutableStartTotalDays(weather)
-                + weather.SimTimeSeconds.Seconds() / WatershedHistoryConstants.SecondsPerDayFrac;
-            long dayFloor = totalDays.FloorToLong();
-            doy = Fraction.Of(((dayFloor % 365L) + 365L) % 365L + 1L);
-        }
-        else
-        {
-            doy = Fraction.Of(121.0);
-        }
-        Fraction springLeaf = ModelMath.SmoothStep(Fraction.Of(128.0), Fraction.Of(168.0), doy);
-        Fraction autumnDrop = Fraction.One - ModelMath.SmoothStep(Fraction.Of(255.0), Fraction.Of(296.0), doy);
-        Fraction decidPhen = (springLeaf * autumnDrop).LimitTo(Fraction.Of(0.08), Fraction.One);
-        Fraction springGreen = ModelMath.SmoothStep(Fraction.Of(115.0), Fraction.Of(165.0), doy);
-        Fraction autumnCure = ModelMath.SmoothStep(Fraction.Of(215.0), Fraction.Of(282.0), doy);
-        Fraction grassCuring = (Fraction.Of(0.90) - Fraction.Of(0.76) * springGreen + Fraction.Of(0.74) * autumnCure)
-            .LimitTo(Fraction.Of(0.10), Fraction.Of(0.95));
-
-        Fraction g0 = Fraction.Zero, g1 = Fraction.Zero, g2 = Fraction.Zero;
-        Fraction g3 = Fraction.Zero, g4 = Fraction.Zero, g5 = Fraction.Zero;
+        Fraction g0Base = Fraction.Zero, g1Base = Fraction.Zero, g2BaseFull = Fraction.Zero;
+        Fraction suit3 = Fraction.Zero, suit4 = Fraction.Zero, suit5 = Fraction.Zero;
 
         if (!isAlpineRockOrSnow)
         {
@@ -911,62 +1019,132 @@ public sealed class TerrainField
                 suit[g] = (fGdd * fTemp * fMoist * treeFactor).Limit01();
             }
 
-            // Partition equilibrium canopy LAI across tree guilds (0=Spruce/Fir, 1=Pine, 2=Aspen) matching Peet zonation.
             Fraction treeSuitSum = suit[0] + suit[1] + suit[2];
             if (treeSuitSum > Fraction.Of(1e-4))
             {
                 Fraction maxTreeSuit = Fraction.Max(suit[0], Fraction.Max(suit[1], suit[2]));
                 Fraction targetTreeLai = (Fraction.Of(0.6) + Fraction.Of(4.2) * maxTreeSuit) * kf.Sqrt();
                 Fraction invSum = Fraction.One / treeSuitSum;
-                g0 = (targetTreeLai * suit[0] * invSum).Min(EcoGuildCatalog.Specs[0].MaxLaiCap.Index());
-                g1 = (targetTreeLai * suit[1] * invSum).Min(EcoGuildCatalog.Specs[1].MaxLaiCap.Index());
-                g2 = (targetTreeLai * suit[2] * invSum).Min(EcoGuildCatalog.Specs[2].MaxLaiCap.Index()) * decidPhen;
+                g0Base = (targetTreeLai * suit[0] * invSum).Min(EcoGuildCatalog.Specs[0].MaxLaiCap.Index());
+                g1Base = (targetTreeLai * suit[1] * invSum).Min(EcoGuildCatalog.Specs[1].MaxLaiCap.Index());
+                g2BaseFull = (targetTreeLai * suit[2] * invSum).Min(EcoGuildCatalog.Specs[2].MaxLaiCap.Index());
             }
 
-            Fraction canopyShade = (-(Fraction.Of(0.45) * (g0 + g1 + g2))).Exp();
-            g3 = (suit[3] * Fraction.Of(2.2) * canopyShade * decidPhen).Min(EcoGuildCatalog.Specs[3].MaxLaiCap.Index());
-            g4 = (suit[4] * Fraction.Of(1.4) * canopyShade).Min(EcoGuildCatalog.Specs[4].MaxLaiCap.Index());
-            g5 = (suit[5] * Fraction.Of(2.4) * canopyShade * (Fraction.One - grassCuring * Fraction.Of(0.85)))
-                .Min(EcoGuildCatalog.Specs[5].MaxLaiCap.Index());
+            suit3 = suit[3];
+            suit4 = suit[4];
+            suit5 = suit[5];
         }
 
-        var laiSlots = new EcoGuildSlots<LeafAreaIndex>(
-            LeafAreaIndex.Of(g0), LeafAreaIndex.Of(g1), LeafAreaIndex.Of(g2),
-            LeafAreaIndex.Of(g3), LeafAreaIndex.Of(g4), LeafAreaIndex.Of(g5));
-        var heightSlots = new EcoGuildSlots<Meter>(
-            EcoGuildCatalog.Specs[0].HMaxMeters * kf * Fraction.Of(0.65),
-            EcoGuildCatalog.Specs[1].HMaxMeters * kf * Fraction.Of(0.65),
-            EcoGuildCatalog.Specs[2].HMaxMeters * kf * Fraction.Of(0.65),
-            EcoGuildCatalog.Specs[3].HMaxMeters * Fraction.Of(0.65),
-            EcoGuildCatalog.Specs[4].HMaxMeters * Fraction.Of(0.65),
-            EcoGuildCatalog.Specs[5].HMaxMeters);
-        var phenSlots = new EcoGuildSlots<Fraction>(
-            Fraction.One, Fraction.One, decidPhen, decidPhen, Fraction.One,
-            (Fraction.One - grassCuring).LimitTo(Fraction.Of(0.08), Fraction.One));
+        return new EquilibriumCanopyProfile(
+            regolithM, equilSat, kf, cl.AnnualGdd5,
+            g0Base, g1Base, g2BaseFull, suit3, suit4, suit5, !isAlpineRockOrSnow);
+    }
 
-        return new EcoCompactedCellSummary(
-            guildLai: laiSlots,
-            guildMeanHeight: heightSlots,
-            guildPhenology: phenSlots,
-            canopyLiquidWaterMeters: Meter.Zero,
-            canopySnowSweMeters: Meter.Zero,
-            grassLiveBiomass: BiomassKgPerM2.Zero,
-            grassCuredBiomass: BiomassKgPerM2.Zero,
-            grassCuringFrac: grassCuring,
-            rootCohesionKpa: PressureKpa.Zero,
-            effectiveRootDepthMeters: Meter.Zero,
-            growingDegreeDays: cl.AnnualGdd5,
-            chillDays: DegreeDaysC.Zero,
-            daysSinceRain: WorldSeconds.Zero,
-            coniferStemsPerHa: StemsPerHectare.Zero,
-            aspenStemsPerHa: StemsPerHectare.Zero,
-            cellFeatureRevision: 0,
-            lastUpdatedWorldTime: WorldTimeSeconds.Epoch);
+    private static void EvaluateSeasonalGuildLais(
+        in EquilibriumCanopyProfile prof,
+        Fraction doy,
+        out Fraction g0,
+        out Fraction g1,
+        out Fraction g2,
+        out Fraction g3,
+        out Fraction g4,
+        out Fraction g5,
+        out Fraction decidPhen,
+        out Fraction grassCuring)
+    {
+        Fraction springLeaf = ModelMath.SmoothStep(Fraction.Of(128.0), Fraction.Of(168.0), doy);
+        Fraction autumnDrop = Fraction.One - ModelMath.SmoothStep(Fraction.Of(255.0), Fraction.Of(296.0), doy);
+        decidPhen = (springLeaf * autumnDrop).LimitTo(Fraction.Of(0.08), Fraction.One);
+        Fraction springGreen = ModelMath.SmoothStep(Fraction.Of(115.0), Fraction.Of(165.0), doy);
+        Fraction autumnCure = ModelMath.SmoothStep(Fraction.Of(215.0), Fraction.Of(282.0), doy);
+        grassCuring = (Fraction.Of(0.90) - Fraction.Of(0.76) * springGreen + Fraction.Of(0.74) * autumnCure)
+            .LimitTo(Fraction.Of(0.10), Fraction.Of(0.95));
+
+        if (!prof.IsViableWoody)
+        {
+            g0 = g1 = g2 = g3 = g4 = g5 = Fraction.Zero;
+            return;
+        }
+
+        g0 = prof.G0Base;
+        g1 = prof.G1Base;
+        g2 = prof.G2BaseFull * decidPhen;
+        Fraction canopyShade = (-(Fraction.Of(0.45) * (g0 + g1 + g2))).Exp();
+        g3 = (prof.SuitRiparianShrub * Fraction.Of(2.2) * canopyShade * decidPhen).Min(EcoGuildCatalog.Specs[3].MaxLaiCap.Index());
+        g4 = (prof.SuitDryShrub * Fraction.Of(1.4) * canopyShade).Min(EcoGuildCatalog.Specs[4].MaxLaiCap.Index());
+        g5 = (prof.SuitGrass * Fraction.Of(2.4) * canopyShade * (Fraction.One - grassCuring * Fraction.Of(0.85)))
+            .Min(EcoGuildCatalog.Specs[5].MaxLaiCap.Index());
+    }
+
+    private static SubCellVegetationCoupling EvaluateCouplingFromProfile(
+        in EquilibriumCanopyProfile prof,
+        Fraction doy,
+        Fraction soilSaturationFrac)
+    {
+        EvaluateSeasonalGuildLais(
+            in prof, doy,
+            out Fraction g0, out Fraction g1, out Fraction g2,
+            out Fraction g3, out Fraction g4, out Fraction g5,
+            out Fraction decidPhen, out _);
+
+        Fraction overstory = g0 + g1 + g2;
+        Fraction understory = g3 + g4 + g5;
+        Fraction sSat = soilSaturationFrac.Limit01();
+        Fraction satAboveFc = ((sSat - EcohydrologySubCellState.SFc) / (Fraction.One - EcohydrologySubCellState.SFc)).Limit01();
+        Meter zWt = prof.RegolithDepthMeters * (Fraction.One - satAboveFc);
+
+        Span<Fraction> laiByGuild = stackalloc Fraction[6];
+        laiByGuild[0] = g0;
+        laiByGuild[1] = g1;
+        laiByGuild[2] = g2;
+        laiByGuild[3] = g3;
+        laiByGuild[4] = g4;
+        laiByGuild[5] = g5;
+
+        ConductanceMps canopyCond = ConductanceMps.Zero;
+        Fraction tinyLai = Fraction.Of(1e-4);
+        for (int g = 0; g < 6; g++)
+        {
+            Fraction laiAct = laiByGuild[g];
+            if (laiAct <= tinyLai)
+                continue;
+            ref readonly EcoGuildSpec sp = ref EcoGuildCatalog.Specs[g];
+            Fraction fTheta = EcoGuildCatalog.FeddesMoisture(in sp, sSat, prof.RegolithDepthMeters, zWt);
+            if (fTheta <= Fraction.Zero)
+                continue;
+            Fraction phen = g == (int)PlantGuild.MeadowGrass
+                ? Fraction.One
+                : (sp.IsEvergreen ? Fraction.One : decidPhen);
+            canopyCond = canopyCond + sp.GsMaxMps * (laiAct * fTheta * phen);
+        }
+
+        return SubCellVegetationCoupling.FromLai(
+            LeafAreaIndex.Of(overstory),
+            LeafAreaIndex.Of(understory),
+            activeTranspirationLai: LeafAreaIndex.Of(overstory + understory),
+            canopyConductanceMps: canopyCond);
+    }
+
+    private Fraction ComputeFractionalDayOfYearForAttachedWeather()
+    {
+        RockiesWeatherModel? weather = _attachedWeather;
+        if (weather is null)
+            return Fraction.Of(121.0);
+
+        Fraction totalDays = WatershedWeatherSamplers.ComputeImmutableStartTotalDays(weather)
+            + weather.SimTimeSeconds.Seconds() / WatershedHistoryConstants.SecondsPerDayFrac;
+        long dayFloor = totalDays.FloorToLong();
+        return Fraction.Of(((dayFloor % 365L) + 365L) % 365L + 1L);
     }
 
     /// <summary>Persists a player tree felling stamp on 64 m sub-cell (<paramref name="subX"/>, <paramref name="subZ"/>).</summary>
     public bool ApplyPlayerTreeFelling(int subX, int subZ, PlayerFellingStamp stamp)
-        => Ecohydrology.ApplyPlayerFelling(subX, subZ, stamp);
+    {
+        bool applied = Ecohydrology.ApplyPlayerFelling(subX, subZ, stamp);
+        if (applied)
+            _playerFelledSubCells[(subX, subZ)] = 1;
+        return applied;
+    }
 
     /// <summary>Persists a player tree felling stamp at world coordinates (<paramref name="xMeters"/>, <paramref name="zMeters"/>).</summary>
     public bool ApplyPlayerTreeFelling(
@@ -978,7 +1156,10 @@ public sealed class TerrainField
     {
         int subX = WatershedHistoryConstants.WorldToSubCoord(xMeters);
         int subZ = WatershedHistoryConstants.WorldToSubCoord(zMeters);
-        return Ecohydrology.ApplyPlayerFelling(subX, subZ, new PlayerFellingStamp(worldTime, treeStableId, fallYawRad));
+        bool applied = Ecohydrology.ApplyPlayerFelling(subX, subZ, new PlayerFellingStamp(worldTime, treeStableId, fallYawRad));
+        if (applied)
+            _playerFelledSubCells[(subX, subZ)] = 1;
+        return applied;
     }
 
     /// <summary>Persists a player stick pickup stamp on 64 m sub-cell (<paramref name="subX"/>, <paramref name="subZ"/>).</summary>
@@ -1053,12 +1234,20 @@ public sealed class TerrainField
         List<EcoLightningStrikeEvent> eventsOut)
     {
         RockiesWeatherModel weather = Weather;
+        if (weather.Override == RockiesWeatherOverride.Auto)
+        {
+            int centerSubX = WatershedHistoryConstants.WorldToSubCoord(centerXMeters);
+            int centerSubZ = WatershedHistoryConstants.WorldToSubCoord(centerZMeters);
+            return Ecohydrology.PollLiveThunderstormStrikes(
+                centerSubX, centerSubZ, cellRadius, windowStart, windowEnd, eventsOut);
+        }
+
         Meter elevAsl = Geology.SampleEffectiveAslMeters(SampleMacroElevationMeters(centerXMeters, centerZMeters));
-        TempC airTempC = weather.SampleAirTempC(elevAsl);
-        PrecipRateMmPerHour precipRate = PrecipRateMmPerHour.MmPerHour(weather.PrecipRateMmPerHour);
+        RockiesWeatherSample ws = weather.SampleAt(centerXMeters, centerZMeters, elevAsl, windowEnd);
+        PrecipRateMmPerHour precipRate = PrecipRateMmPerHour.MmPerHour(ws.PrecipRateMmPerHour);
         return PollLiveThunderstormStrikes(
             centerXMeters, centerZMeters, cellRadius, windowStart, windowEnd,
-            weather.CurrentRegime, airTempC, precipRate, eventsOut);
+            weather.CurrentRegime, ws.AirTempC, precipRate, eventsOut);
     }
 
     /// <summary>
@@ -1241,6 +1430,8 @@ public sealed class TerrainField
                 }
                 _watershedWeatherResetRevision = weather.ResetRevision;
                 _macroHydroReadCache.Clear();
+                lock (_dailyHydroHistoryLock)
+                    _dailyPartitionHydroHistory.Clear();
             }
 
             (int targetMacroX, int targetMacroZ) = MacroWatershedGrid.WorldToMacroCell(xMeters, zMeters);
@@ -1261,7 +1452,7 @@ public sealed class TerrainField
                     if (targetCell.IsPartitionInitialized(partId))
                     {
                         WorldTimeSeconds partTime = targetCell.GetPartitionLastUpdatedTime(partId);
-                        CatchUpLateMaterializedEcoCellLocked(history, targetCell, localIdx, targetSubX, targetSubZ, ecoCell, partTime);
+                        CatchUpLateMaterializedEcoCellLocked(history, targetCell, partId, localIdx, targetSubX, targetSubZ, ecoCell, partTime);
                     }
                 }
             }
@@ -1339,8 +1530,7 @@ public sealed class TerrainField
         Fraction z = zMeters.Meters();
         Fraction hC = SampleRawHeight(x, z);
         Meter rawElev = Meter.Meters(hC);
-        Meter macroDelta = SampleMacroCarveOffsetMeters(xMeters, zMeters);
-        Meter localElev = Meter.Max(Meter.Meters(MinElevationMeters), rawElev + macroDelta);
+        Meter localElev = Meter.Max(Meter.Meters(MinElevationMeters), rawElev);
         Meter aslM = Geology.SampleEffectiveAslMeters(localElev);
 
         Fraction stepM = GradientCoarseStepMeters;
@@ -1367,9 +1557,11 @@ public sealed class TerrainField
         if (rockFade > Fraction.Zero)
             regolithM = Meter.Meters(ModelMath.Lerp(regolithM.Meters(), Fraction.Of(0.06), rockFade));
 
-        NearestStreamSample nearest = Hydrology.FindNearestStream(xMeters, zMeters, Meter.Create(24.0));
-        bool hasLake = Hydrology.TrySampleStandingLakeAt(
-            xMeters, zMeters, localElev, macroDelta, Meter.Zero,
+        // Pure raw-terrain D8 stream graph avoids MacroWatershed carving-order drift during 300-yr site sampling.
+        HydrologyField rawHydro = Volatile.Read(ref _rawEcoStreamHydrology) ?? InitRawEcoStreamHydrology();
+        NearestStreamSample nearest = rawHydro.FindNearestStream(xMeters, zMeters, Meter.Create(24.0));
+        bool hasLake = rawHydro.TrySampleStandingLakeAt(
+            xMeters, zMeters, localElev, Meter.Zero, Meter.Zero,
             out _, out Fraction lakeShoreWetness);
 
         bool isFluvial = hasLake
@@ -1380,7 +1572,8 @@ public sealed class TerrainField
         Fraction riparianBoost = nearest.Found
             ? (Fraction.One - ModelMath.SmoothStep(Meter.Create(2.0), Meter.Create(22.0), nearest.DistanceMeters)) * Fraction.Of(0.32)
             : Fraction.Zero;
-        riparianBoost = Fraction.Max(riparianBoost, lakeShoreWetness * Fraction.Of(0.35));
+        if (hasLake)
+            riparianBoost = Fraction.Max(riparianBoost, lakeShoreWetness * Fraction.Of(0.35));
 
         Fraction aspectMoist = Fraction.Of(0.11) * aspectNorthCos;
         Fraction slopeDrain = Fraction.Of(0.18) * ModelMath.SmoothStep(Fraction.Of(0.12), Fraction.Of(0.55), slope);
@@ -1405,7 +1598,23 @@ public sealed class TerrainField
             meanWindSpeedMps: meanWind,
             gustWindSpeedMps: gustWind,
             prevailingWindYawRad: AngleRad.Radians(Fraction.Of(0.35)),
-            isFluvialChannel: isFluvial);
+            isFluvialChannel: isFluvial,
+            worldXMeters: xMeters,
+            worldZMeters: zMeters);
+    }
+
+    private HydrologyField InitRawEcoStreamHydrology()
+    {
+        var created = new HydrologyField(RawElevationAt, Seed);
+        return Interlocked.CompareExchange(ref _rawEcoStreamHydrology, created, null) ?? created;
+    }
+
+    private Fraction ComputeRawValleyMoistureFrac(Fraction xMeters, Fraction zMeters)
+    {
+        // Pure raw valley-proximity moisture proxy (zero HydrologyField/MacroWatershed mutation or carve-order drift).
+        (Fraction warpedX, Fraction warpedZ) = DomainWarp(xMeters, zMeters);
+        Fraction channelDist = SampleChannelDistance(warpedX, warpedZ);
+        return (Fraction.One - ModelMath.SmoothStep(Fraction.Of(0.008), Fraction.Of(0.065), channelDist)) * Fraction.Of(0.24);
     }
 
     private Meter SampleMacroCarvedRawElevationMeters(Meter xMeters, Meter zMeters)
@@ -1474,30 +1683,28 @@ public sealed class TerrainField
         // creek bends stay clear of trunks without filtering live trees during snowmelt floods or dam backups.
         Fraction clearanceFrac = Fraction.Max(Fraction.Of(2.0), clearanceRadiusMeters.Meters()).LimitTo(Fraction.Zero, FMaxElev);
         NearestStreamSample nearest = Hydrology.FindNearestStream(xMeters, zMeters, Meter.Meters(F16 + clearanceFrac));
-        if (!nearest.Found)
-            return true;
-
-        Fraction halfW = (nearest.ChannelWidthMeters.Meters() * F0_5)
-            .Max(HydrologyField.MinResolvableBedHalfWidthFraction);
-        Fraction minClearance = (halfW * FFluvialClearanceWidthMult).Max(halfW + Fraction.Of(2.5)) + clearanceFrac;
-        if (nearest.DistanceMeters.Meters() < minClearance)
-            return false;
-
-        // Within the immediate stream corridor (<= 10.5 m), check fast 24 m Hydrology bank carve/wetness and
-        // creek flood-terrace clearance (zero 2 m LocalFluvialErosion SPACE tile builds).
-        if (nearest.DistanceMeters <= Meter.Create(10.5))
+        if (nearest.Found)
         {
-            WaterSample hs = Hydrology.SampleAt(xMeters, zMeters);
-            if (hs.IsSubmerged
-                || hs.BedCarveMeters > FFluvialClearanceMaxCarveMeters
-                || hs.WetnessFrac > FFluvialClearanceMaxWetnessFrac)
-                return false;
-
-            if (nearest.DischargeM3PerSec >= DischargeM3PerSec.M3PerSec(Fraction.Of(0.10))
-                && nearest.DistanceMeters <= Meter.Create(9.6)
-                && localElev <= hs.WaterSurfaceMeters + Meter.Create(0.95))
+            Fraction halfW = (nearest.ChannelWidthMeters.Meters() * F0_5)
+                .Max(HydrologyField.MinResolvableBedHalfWidthFraction);
+            Fraction minClearance = (halfW * FFluvialClearanceWidthMult).Max(halfW + Fraction.Of(2.5)) + clearanceFrac;
+            if (nearest.DistanceMeters.Meters() < minClearance)
                 return false;
         }
+
+        // Check canonical baseline (1.0x flow) water/carve/wetness & creek flood-terrace clearance unconditionally
+        // so wide floodplains (> 10.5 m or beyond FindNearestStream) never admit trees that IsClearOfFluvialChannel rejects.
+        WaterSample hs = SampleBaselineStaticWater(xMeters, zMeters);
+        if (hs.IsSubmerged
+            || hs.BedCarveMeters > FFluvialClearanceMaxCarveMeters
+            || hs.WetnessFrac > FFluvialClearanceMaxWetnessFrac)
+            return false;
+
+        if (nearest.Found
+            && nearest.DischargeM3PerSec >= DischargeM3PerSec.M3PerSec(Fraction.Of(0.10))
+            && nearest.DistanceMeters <= Meter.Create(9.6)
+            && localElev <= hs.WaterSurfaceMeters + Meter.Create(0.95))
+            return false;
 
         return true;
     }
@@ -1512,32 +1719,135 @@ public sealed class TerrainField
         return ((hx1 - hx0) / twoStep, (hz1 - hz0) / twoStep);
     }
 
-    private static (WorldTimeSeconds WaterYearStart, EcoMetTickSampler MetSampler) CreateEcoWeatherAnchor(RockiesWeatherModel weather)
+    private WatershedTickWeatherFrameBuilder GetOrCreateBaselineAutoFrameBuilderLocked(RockiesWeatherModel weather)
+    {
+        if (weather.ResetRevision != _baselineAutoResetRevision || _baselineAutoFrameBuilder is null)
+        {
+            _baselineAutoFrameBuilder = WatershedWeatherSamplers.CreateRockiesTickFrameBuilder(
+                weather.CreateAutoBaselineClone());
+            _baselineAutoResetRevision = weather.ResetRevision;
+        }
+        return _baselineAutoFrameBuilder;
+    }
+
+    private (WorldTimeSeconds WaterYearStart, EcoMetTickSampler MetSampler) CreateEcoWeatherAnchor(RockiesWeatherModel weather)
     {
         long wyStartDay = WatershedHydrologyPhysics.ComputeWaterYearStartDay(
             WatershedWeatherSamplers.ComputeImmutableStartDayOfYear(weather));
         WorldTimeSeconds wyStart = WorldTimeSeconds.FromDays(Fraction.Of(wyStartDay));
         Fraction startTotalDays = WatershedWeatherSamplers.ComputeImmutableStartTotalDays(weather);
         Fraction sixHoursSec = Fraction.Of(6.0) * WatershedHistoryConstants.SecondsPerHourFrac;
+        Fraction half = Fraction.Of(0.5);
+        WatershedTickWeatherFrameBuilder baselineFrameBuilder = GetOrCreateBaselineAutoFrameBuilderLocked(weather);
+        RockiesWeatherModel baselineAutoWeather = weather.CreateAutoBaselineClone();
+        WatershedTickWeatherFrameBuilder frameBuilder = WatershedWeatherSamplers.CreateRockiesTickFrameBuilder(weather);
 
         EcoMetTickSampler sampler = (ulong _, WorldTimeSeconds worldTime, WorldSeconds durationSeconds, in EcoSiteCondition site, bool _) =>
         {
             Fraction totalDays = startTotalDays + worldTime.ToWorldDays();
             long dayFloor = totalDays.FloorToLong();
             int doy = (int)(((dayFloor % 365L) + 365L) % 365L) + 1;
-            RockiesWeatherSample ws = weather.SampleAt(Meter.Zero, Meter.Zero, site.ElevationMeters, worldTime);
+            if (durationSeconds >= WatershedHistoryConstants.SecondsPerDay)
+            {
+                WatershedTickWeatherFrame frame = (worldTime < WorldTimeSeconds.Epoch ? baselineFrameBuilder : frameBuilder)(
+                    worldTime, durationSeconds, true);
+                Fraction ny = site.SlopeRad.Radians().Cos();
+                Fraction nz = -site.AspectNorthCos * site.SlopeRad.Radians().Sin();
+                WatershedWeatherForcing forcing = frame.EvaluateAt(
+                    site.WorldXMeters,
+                    site.WorldZMeters,
+                    site.ElevationMeters,
+                    Fraction.Zero,
+                    ny,
+                    nz);
+                return EcohydrologyField.BuildDailyEcoMetTickFromForcing(in site, in forcing, doy);
+            }
+
+            RockiesWeatherModel activeWeather = worldTime < WorldTimeSeconds.Epoch ? baselineAutoWeather : weather;
+            RockiesWeatherSample ws = activeWeather.SampleAt(
+                site.WorldXMeters,
+                site.WorldZMeters,
+                site.ElevationMeters,
+                worldTime + durationSeconds * half);
             WorldTimeSeconds dawnTime = WorldTimeSeconds.Seconds(
                 Fraction.Of(worldTime.ToWorldDays().FloorToLong()) * WatershedHistoryConstants.SecondsPerDayFrac + sixHoursSec);
-            RockiesWeatherSample dawnSample = weather.SampleAt(Meter.Zero, Meter.Zero, site.ElevationMeters, dawnTime);
+            RockiesWeatherSample dawnSample = activeWeather.SampleAt(
+                site.WorldXMeters,
+                site.WorldZMeters,
+                site.ElevationMeters,
+                dawnTime);
             TempC dailyMin = TempC.Min(ws.AirTempC, dawnSample.AirTempC);
             return EcoMetTick.FromWeatherSample(in ws, doy, dailyMin, site.ElevationMeters, durationSeconds);
         };
         return (wyStart, sampler);
     }
 
+    private bool TrySampleAuthoritativeDailyHydrology(
+        int subX,
+        int subZ,
+        long dayIdx,
+        out Fraction soilSaturationFrac,
+        out Meter groundSweMeters,
+        out WorldSeconds daysSinceRain)
+    {
+        if (_watershedHistory is { } history)
+        {
+            var subCoord = new SubCellCoord(subX, subZ);
+            if (history.TryGetCell(subCoord.MacroCell, out MacroCellHydrologyState? cell) && cell is not null)
+            {
+                int localIdx = subCoord.LocalSubIndex;
+                int partitionId = cell.SubToPartitionId[localIdx];
+                int posInPartition = Array.IndexOf(cell.GetPartitionSubCellIndices(partitionId), localIdx);
+                if (TryGetDailyPartitionHydroSnapshot(
+                    cell.Coord, partitionId, posInPartition, dayIdx,
+                    out soilSaturationFrac, out groundSweMeters, out daysSinceRain))
+                {
+                    return true;
+                }
+            }
+        }
+
+        soilSaturationFrac = Fraction.Zero;
+        groundSweMeters = Meter.Zero;
+        daysSinceRain = WorldSeconds.Zero;
+        return false;
+    }
+
+    private bool TryGetDailyPartitionHydroSnapshot(
+        MacroCellCoord macroCoord,
+        int partitionId,
+        int posInPartition,
+        long dayIdx,
+        out Fraction soilSat,
+        out Meter snowSwe,
+        out WorldSeconds daysSinceRain)
+    {
+        if (posInPartition >= 0)
+        {
+            lock (_dailyHydroHistoryLock)
+            {
+                if (_dailyPartitionHydroHistory.TryGetValue((macroCoord, partitionId), out var dailyByDay)
+                    && dailyByDay.TryGetValue(dayIdx, out PartitionDailyHydroSnapshot snap)
+                    && posInPartition < snap.SoilSat.Length)
+                {
+                    soilSat = snap.SoilSat[posInPartition];
+                    snowSwe = snap.SnowSwe[posInPartition];
+                    daysSinceRain = snap.DaysSinceRain[posInPartition];
+                    return true;
+                }
+            }
+        }
+
+        soilSat = Fraction.Zero;
+        snowSwe = Meter.Zero;
+        daysSinceRain = WorldSeconds.Zero;
+        return false;
+    }
+
     private void CatchUpLateMaterializedEcoCellLocked(
         WatershedHydrologyHistory history,
         MacroCellHydrologyState cell,
+        int partitionId,
         int localIdx,
         int worldSubX,
         int worldSubZ,
@@ -1552,20 +1862,32 @@ public sealed class TerrainField
         long endDay = partitionTime.ToWorldDays().FloorToLong();
         if (endDay <= startDay)
             return;
-        if (endDay - startDay > 400L)
-            startDay = endDay - 400L;
 
         Meter wx = WatershedHistoryConstants.SubToWorldCenterMeters(worldSubX);
         Meter wz = WatershedHistoryConstants.SubToWorldCenterMeters(worldSubZ);
-        Fraction soilSat = cell.SampleSoilSaturationFracByLocalIdx(localIdx);
-        Meter snowSwe = cell.SnowSweMeters[localIdx];
-        WorldSeconds daysSinceRain = cell.DaysSinceRain[localIdx];
+        Fraction fallbackSoilSat = cell.SampleSoilSaturationFracByLocalIdx(localIdx);
+        Meter fallbackSnowSwe = cell.SnowSweMeters[localIdx];
+        WorldSeconds fallbackDaysSinceRain = cell.DaysSinceRain[localIdx];
+
+        int[] subIndices = cell.GetPartitionSubCellIndices(partitionId);
+        int posInPartition = Array.IndexOf(subIndices, localIdx);
 
         for (long d = startDay; d < endDay; d++)
         {
+            if (!TryGetDailyPartitionHydroSnapshot(
+                cell.Coord, partitionId, posInPartition, d,
+                out Fraction soilSat, out Meter snowSwe, out WorldSeconds daysSinceRain))
+            {
+                soilSat = fallbackSoilSat;
+                snowSwe = fallbackSnowSwe;
+                daysSinceRain = fallbackDaysSinceRain;
+            }
+
             WorldTimeSeconds dayStart = WorldTimeSeconds.FromDays(Fraction.Of(d));
             WorldTimeSeconds dayEnd = WorldTimeSeconds.FromDays(Fraction.Of(d + 1L));
-            WatershedTickWeatherFrame dayFrame = history.BuildDailyWeatherFrame(dayStart);
+            WatershedTickWeatherFrame dayFrame = dayStart < WorldTimeSeconds.Epoch
+                ? GetOrCreateBaselineAutoFrameBuilderLocked(Weather)(dayStart, WatershedHistoryConstants.SecondsPerDay, true)
+                : history.BuildDailyWeatherFrame(dayStart);
             WatershedWeatherForcing forcing = dayFrame.EvaluateAt(
                 wx, wz, cell.ElevationAslMeters[localIdx],
                 cell.NormalXFrac[localIdx], cell.NormalYFrac[localIdx], cell.NormalZFrac[localIdx]);
@@ -1588,19 +1910,20 @@ public sealed class TerrainField
         WorldTimeSeconds tickStartTime,
         Fraction soilSaturationFrac)
     {
-        EcohydrologyField? eco = _ecohydrology;
-        if (eco is not null && eco.TryGetCell(worldSubX, worldSubZ, out EcohydrologySubCellState? cell) && cell is not null)
-            return EcohydrologyField.CreateVegetationCoupling(cell, soilSaturationFrac);
-
-        WatershedHydrologyHistory? history = _watershedHistory;
-        if (history is not null)
+        // Strict visited/unvisited observer independence: unmodified cells (visited or unvisited) evaluate
+        // the exact same O(1) deterministic Peet/Feddes/phenology coupling without 300-yr spin-ups inside _couplingLock;
+        // only cells with explicit player tree felling read live mutated canopy coupling.
+        if (_playerFelledSubCells.ContainsKey((worldSubX, worldSubZ))
+            && _ecohydrology is not null
+            && _ecohydrology.TryGetCell(worldSubX, worldSubZ, out EcohydrologySubCellState? felledCell)
+            && felledCell is not null)
         {
-            var coord = new SubCellCoord(worldSubX, worldSubZ);
-            if (history.TryGetCell(coord.MacroCell, out MacroCellHydrologyState? macro) && macro is not null)
-                return macro.DefaultVegetation[coord.LocalSubIndex];
+            return EcohydrologyField.CreateVegetationCoupling(felledCell, soilSaturationFrac);
         }
 
-        return SubCellVegetationCoupling.Bare;
+        EquilibriumCanopyProfile prof = GetOrComputeEquilibriumCanopyProfile(worldSubX, worldSubZ);
+        Fraction doy = Fraction.Of(ComputeDayOfYearForWorldTime(tickStartTime));
+        return EvaluateCouplingFromProfile(in prof, doy, soilSaturationFrac);
     }
 
     private void OnWatershedPartitionMidnight(
@@ -1609,12 +1932,38 @@ public sealed class TerrainField
         WorldTimeSeconds midnightWorldTime,
         WatershedTickWeatherFrame dayFrame)
     {
+        int[] subIndices = cell.GetPartitionSubCellIndices(partitionId);
+        var soilSatSnap = new Fraction[subIndices.Length];
+        var snowSweSnap = new Meter[subIndices.Length];
+        var daysSinceRainSnap = new WorldSeconds[subIndices.Length];
+        for (int i = 0; i < subIndices.Length; i++)
+        {
+            int s = subIndices[i];
+            soilSatSnap[i] = cell.SampleSoilSaturationFracByLocalIdx(s);
+            snowSweSnap[i] = cell.SnowSweMeters[s];
+            daysSinceRainSnap[i] = cell.DaysSinceRain[s];
+        }
+
+        WorldTimeSeconds dayStart = midnightWorldTime - WatershedHistoryConstants.SecondsPerDay;
+        long dayIdx = dayStart.ToWorldDays().FloorToLong();
+        lock (_dailyHydroHistoryLock)
+        {
+            var partKey = (cell.Coord, partitionId);
+            if (!_dailyPartitionHydroHistory.TryGetValue(partKey, out var dailyByDay))
+            {
+                dailyByDay = new Dictionary<long, PartitionDailyHydroSnapshot>();
+                _dailyPartitionHydroHistory[partKey] = dailyByDay;
+            }
+            dailyByDay[dayIdx] = new PartitionDailyHydroSnapshot(soilSatSnap, snowSweSnap, daysSinceRainSnap);
+            if (dailyByDay.Count > MaxRetainedDailyHydroDays)
+                dailyByDay.Remove(dayIdx - MaxRetainedDailyHydroDays);
+        }
+
         EcohydrologyField? eco = _ecohydrology;
         if (eco is null)
             return;
 
-        int[] subIndices = cell.GetPartitionSubCellIndices(partitionId);
-        int dayOfYear = ComputeDayOfYearForWorldTime(midnightWorldTime - WatershedHistoryConstants.SecondsPerDay);
+        int dayOfYear = ComputeDayOfYearForWorldTime(dayStart);
         for (int i = 0; i < subIndices.Length; i++)
         {
             int s = subIndices[i];
@@ -1633,9 +1982,9 @@ public sealed class TerrainField
                 wsx,
                 wsz,
                 midnightWorldTime,
-                cell.SampleSoilSaturationFracByLocalIdx(s),
-                cell.SnowSweMeters[s],
-                cell.DaysSinceRain[s],
+                soilSatSnap[i],
+                snowSweSnap[i],
+                daysSinceRainSnap[i],
                 in forcing,
                 dayOfYear);
         }
@@ -1643,6 +1992,9 @@ public sealed class TerrainField
 
     private void OnWatershedPartitionReset(MacroCellHydrologyState cell, int partitionId)
     {
+        lock (_dailyHydroHistoryLock)
+            _dailyPartitionHydroHistory.Remove((cell.Coord, partitionId));
+
         EcohydrologyField? eco = _ecohydrology;
         if (eco is null)
             return;
@@ -1667,8 +2019,8 @@ public sealed class TerrainField
 
     private int CountCarvedSubCellsInMacro(int cellX, int cellZ)
     {
-        int sub0X = cellX * MacroCellHydrologyState.SubAxis;
-        int sub0Z = cellZ * MacroCellHydrologyState.SubAxis;
+        int sub0X = WatershedHistoryConstants.MacroToSub0(cellX);
+        int sub0Z = WatershedHistoryConstants.MacroToSub0(cellZ);
         int carved = 0;
         for (int lz = 0; lz < MacroCellHydrologyState.SubAxis; lz++)
         {
@@ -1723,18 +2075,58 @@ public sealed class TerrainField
         int targetMacroX,
         int targetMacroZ)
     {
+        // Trace strictly upstream sub-cell by sub-cell through MacroWatershedGrid's Priority-Flood + D8
+        // drainage graph starting from targetMacro so unrelated neighboring watersheds across ridge divides
+        // inside boundary macro cells are never swept into WatershedHistory (strict observer independence).
+        const int axis = MacroCellHydrologyState.SubAxis;
         var start = new MacroCellCoord(targetMacroX, targetMacroZ);
+        var macroVisited = new HashSet<MacroCellCoord> { start };
+        var subVisited = new HashSet<(int SubX, int SubZ)>();
+        var subQueue = new Queue<(int SubX, int SubZ)>();
+
+        int startSub0X = WatershedHistoryConstants.MacroToSub0(targetMacroX);
+        int startSub0Z = WatershedHistoryConstants.MacroToSub0(targetMacroZ);
+        for (int lz = 0; lz < axis; lz++)
+        {
+            int wsz = startSub0Z + lz;
+            for (int lx = 0; lx < axis; lx++)
+            {
+                int wsx = startSub0X + lx;
+                if (subVisited.Add((wsx, wsz)))
+                    subQueue.Enqueue((wsx, wsz));
+            }
+        }
+
+        while (subQueue.Count > 0)
+        {
+            (int sx, int sz) = subQueue.Dequeue();
+            for (int dz = -1; dz <= 1; dz++)
+            {
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    if (dx == 0 && dz == 0) continue;
+                    int nx = sx + dx;
+                    int nz = sz + dz;
+                    if (!MacroWatershed.TryGetSubCellDownstream(nx, nz, out int dnX, out int dnZ)
+                        || dnX != sx
+                        || dnZ != sz)
+                    {
+                        continue;
+                    }
+
+                    if (!subVisited.Add((nx, nz)))
+                        continue;
+
+                    macroVisited.Add(new SubCellCoord(nx, nz).MacroCell);
+                    subQueue.Enqueue((nx, nz));
+                }
+            }
+        }
+
         var discovered = new List<(MacroCellCoord Coord, int CarvedCount)>();
         var refreshCells = new List<(MacroCellCoord Coord, int CarvedCount)>();
-        var visited = new HashSet<MacroCellCoord>();
-        var queue = new Queue<MacroCellCoord>();
-
-        queue.Enqueue(start);
-        visited.Add(start);
-
-        while (queue.Count > 0)
+        foreach (MacroCellCoord cur in macroVisited)
         {
-            MacroCellCoord cur = queue.Dequeue();
             if (cur != start && MacroWatershed.GetCellState(cur.CellX, cur.CellZ) != MacroCellState.HydrologyCarved)
                 continue;
 
@@ -1743,21 +2135,6 @@ public sealed class TerrainField
                 discovered.Add((cur, carvedCount));
             else if (carvedCount > prevCarved)
                 refreshCells.Add((cur, carvedCount));
-
-            for (int dz = -1; dz <= 1; dz++)
-            {
-                for (int dx = -1; dx <= 1; dx++)
-                {
-                    if (dx == 0 && dz == 0) continue;
-                    var nb = new MacroCellCoord(cur.CellX + dx, cur.CellZ + dz);
-                    if (visited.Contains(nb)) continue;
-                    if (MacroWatershed.GetCellState(nb.CellX, nb.CellZ) == MacroCellState.HydrologyCarved)
-                    {
-                        visited.Add(nb);
-                        queue.Enqueue(nb);
-                    }
-                }
-            }
         }
 
         if (discovered.Count == 0 && refreshCells.Count == 0)
@@ -1885,18 +2262,16 @@ public sealed class TerrainField
 
                 bool carved = MacroWatershed.IsSubCellCarved(wsx, wsz);
                 Meter rawBed = carved ? MacroWatershed.GetSubCellRawBedElevMeters(wsx, wsz) : RawElevationAt(wx, wz);
-                Meter carveDelta = carved ? MacroWatershed.GetSubCellCarvedBedDeltaMeters(wsx, wsz) : Meter.Zero;
-                Meter bedElev = Meter.Max(Meter.Meters(MinElevationMeters), rawBed + carveDelta);
                 Meter filled = carved ? MacroWatershed.GetSubCellFilledSurfaceElevMeters(wsx, wsz) : rawBed;
-                if (filled < bedElev) filled = bedElev;
+                if (filled < rawBed) filled = rawBed;
 
                 rawBedArr[s] = rawBed;
                 filledElev[s] = filled;
                 lakeDepth[s] = carved ? MacroWatershed.GetSubCellLakeDepthMeters(wsx, wsz) : Meter.Zero;
                 lakeSurf[s] = carved ? MacroWatershed.GetSubCellLakeSurfaceElevMeters(wsx, wsz) : filled;
 
-                state.BedElevMeters[s] = bedElev;
-                state.ElevationAslMeters[s] = Geology.SampleEffectiveAslMeters(bedElev);
+                state.BedElevMeters[s] = rawBed;
+                state.ElevationAslMeters[s] = Geology.SampleEffectiveAslMeters(rawBed);
             }
         }
 
@@ -1943,15 +2318,9 @@ public sealed class TerrainField
                 state.NormalYFrac[s] = invLen;
                 state.NormalZFrac[s] = -dhdz * invLen;
 
-                // Deterministic Peet-zonation default canopy coupling for distant unmaterialized sub-cells.
-                Fraction aspectNorth = slopeMag > F0_02 ? (dhdz / slopeMag).LimitTo(-Fraction.One, Fraction.One) : Fraction.Zero;
-                Fraction treelineFade = Fraction.One - ModelMath.SmoothStep(Meter.Create(3320.0), Meter.Create(3550.0), state.ElevationAslMeters[s]);
-                Fraction rockMask = Fraction.One - ModelMath.SmoothStep(Fraction.Of(0.45), Fraction.Of(0.75), slopeMag);
-                Fraction overstoryLai = (Fraction.Of(2.4) + Fraction.Of(1.1) * aspectNorth) * treelineFade * rockMask;
-                Fraction understoryLai = Fraction.Of(0.7) * rockMask;
-                state.DefaultVegetation[s] = SubCellVegetationCoupling.FromLai(
-                    LeafAreaIndex.Of(Fraction.Max(Fraction.Zero, overstoryLai)),
-                    LeafAreaIndex.Of(Fraction.Max(Fraction.Zero, understoryLai)));
+                // Deterministic Peet-zonation default canopy coupling aligned 1:1 with EquilibriumCanopyProfile.
+                EquilibriumCanopyProfile prof = GetOrComputeEquilibriumCanopyProfile(wsx, wsz);
+                state.DefaultVegetation[s] = EvaluateCouplingFromProfile(in prof, Fraction.Of(121.0), prof.EquilSoilSaturationFrac);
             }
         }
 
@@ -1974,12 +2343,45 @@ public sealed class TerrainField
                 int bestNbX = 0;
                 int bestNbZ = 0;
 
+                if (MacroWatershed.TryGetSubCellDownstream(wsx, wsz, out int dnWsx, out int dnWsz))
+                {
+                    int dx = dnWsx - wsx;
+                    int dz = dnWsz - wsz;
+                    Fraction dist = (dx != 0 && dz != 0) ? diagDist : orthoDist;
+                    int nlx = lx + dx;
+                    int nlz = lz + dz;
+                    Fraction drop;
+                    if ((uint)nlx < axis && (uint)nlz < axis)
+                    {
+                        drop = hereElev - filledElev[nlz * axis + nlx].Meters();
+                        state.D8DownstreamLocalIdx[s] = nlz * axis + nlx;
+                    }
+                    else
+                    {
+                        Fraction nbRawElev = RawElevationAt(
+                            WatershedHistoryConstants.SubToWorldCenterMeters(dnWsx),
+                            WatershedHistoryConstants.SubToWorldCenterMeters(dnWsz)).Meters();
+                        drop = rawBedArr[s].Meters() - nbRawElev;
+                        state.D8DownstreamLocalIdx[s] = -1;
+                        state.IsSubsurfaceBorderExit[s] = true;
+                        var nbSub = new SubCellCoord(dnWsx, dnWsz);
+                        exitTargetMacro[s] = nbSub.MacroCell;
+                        exitTargetLocal[s] = nbSub.LocalSubIndex;
+                        hasCrossExit[s] = true;
+                    }
+
+                    state.D8Slope[s] = ChannelSlope.Ratio(Fraction.Max(Fraction.Of(0.001), drop / dist));
+                    continue;
+                }
+
                 for (int d = 0; d < 8; d++)
                 {
                     int nlx = lx + dx8[d];
                     int nlz = lz + dz8[d];
                     int nwsx = wsx + dx8[d];
                     int nwsz = wsz + dz8[d];
+                    if (!MacroWatershed.IsSubCellCarved(wsx, wsz) && MacroWatershed.IsSubCellCarved(nwsx, nwsz))
+                        continue;
                     Fraction drop;
                     if ((uint)nlx < axis && (uint)nlz < axis)
                     {
@@ -2270,16 +2672,45 @@ public sealed class TerrainField
         return Math.Max(1, total);
     }
 
-    internal WaterSample SampleStaticWater(Meter XMeters, Meter ZMeters)
+    public WaterSample SampleStaticWater(Meter XMeters, Meter ZMeters)
     {
         SampleStaticCell(XMeters, ZMeters, out _, out WaterSample hydroSample);
         return hydroSample;
     }
 
-    /// <summary>Single-pass static terrain elevation and hydrology readout without dynamic overrides.</summary>
-    internal void SampleStaticCell(Meter XMeters, Meter ZMeters, out Meter staticBedMeters, out WaterSample hydroSample)
+    private WaterSample SampleBaselineStaticWater(Meter xMeters, Meter zMeters)
     {
-        LocalFluvialSample fluvial = LocalFluvialErosion.SampleAtFastHydrology(XMeters, ZMeters);
+        SampleStaticCellCore(xMeters, zMeters, useLiveWatershedStage: false, out _, out WaterSample hydroSample);
+        return hydroSample;
+    }
+
+    /// <summary>
+    /// Resolves the authoritative live watershed discharge ratio <c>Q(reach, t) / Q_ref</c>
+    /// shared identically by far chunks (<see cref="WaterAt"/> / <see cref="SampleStaticCell"/>)
+    /// and near 2D <see cref="DynamicWaterField"/> blocks.
+    /// </summary>
+    internal Fraction SampleAuthoritativeFlowScaleFrac(Meter xMeters, Meter zMeters)
+    {
+        if (DynamicWater.HasExplicitSeasonalFlowScale)
+            return DynamicWater.SeasonalFlowScaleFrac;
+        if (_watershedHistory is not null)
+            return SampleWatershedFlowScaleFrac(xMeters, zMeters);
+        return Fraction.One;
+    }
+
+    /// <summary>Single-pass static terrain elevation and authoritative watershed hydrology readout without 2D dynamic overrides.</summary>
+    internal void SampleStaticCell(Meter XMeters, Meter ZMeters, out Meter staticBedMeters, out WaterSample hydroSample)
+        => SampleStaticCellCore(XMeters, ZMeters, useLiveWatershedStage: true, out staticBedMeters, out hydroSample);
+
+    private void SampleStaticCellCore(
+        Meter XMeters,
+        Meter ZMeters,
+        bool useLiveWatershedStage,
+        out Meter staticBedMeters,
+        out WaterSample hydroSample)
+    {
+        Fraction flowScale = useLiveWatershedStage ? SampleAuthoritativeFlowScaleFrac(XMeters, ZMeters) : Fraction.One;
+        LocalFluvialSample fluvial = LocalFluvialErosion.SampleAtFastHydrology(XMeters, ZMeters, flowScale);
         staticBedMeters = fluvial.SurfaceElevMeters;
         Meter macroDelta = SampleMacroCarveOffsetMeters(XMeters, ZMeters);
 
@@ -2287,13 +2718,75 @@ public sealed class TerrainField
             XMeters, ZMeters, staticBedMeters, macroDelta, fluvial.BedCarveMeters,
             out WaterSample lakeSample, out Fraction lakeShoreWetness);
 
+        bool hasLocalPond = false;
+        bool isPlayerImpoundment = false;
+        Meter livePondStageM = Meter.Zero;
+        if (useLiveWatershedStage
+            && _watershedHistory is not null
+            && TrySampleLocalWatershedPondStageMeters(XMeters, ZMeters, out livePondStageM, out isPlayerImpoundment)
+            && livePondStageM > Meter.Zero)
+        {
+            hasLocalPond = true;
+        }
+
         if (hasLake && (!fluvial.IsSubmerged || lakeSample.WaterSurfaceMeters >= fluvial.WaterSurfaceMeters - Meter.Create(0.25)))
         {
+            if (hasLocalPond && !isPlayerImpoundment
+                && lakeSample.Kind is WaterKind.Lake or WaterKind.Tarn
+                && (livePondStageM - lakeSample.WaterSurfaceMeters).Abs() <= Meter.Create(4.0))
+            {
+                Meter liveLakeDepth = Meter.Max(Meter.Zero, livePondStageM - staticBedMeters);
+                if (liveLakeDepth > Meter.Create(0.001))
+                {
+                    hydroSample = new WaterSample(
+                        lakeSample.Kind,
+                        livePondStageM,
+                        liveLakeDepth,
+                        lakeSample.ChannelWidthMeters,
+                        lakeSample.BedCarveMeters,
+                        SpeedMps.Zero,
+                        DischargeM3PerSec.Zero,
+                        Fraction.Zero,
+                        Fraction.Zero,
+                        Fraction.One,
+                        ChannelSlope.Zero,
+                        FroudeNumber.Zero);
+                    return;
+                }
+            }
+
             hydroSample = lakeSample;
             return;
         }
 
         WaterSample streamOrDry = LocalFluvialErosion.ToWaterSample(in fluvial, staticBedMeters);
+
+        if (hasLocalPond
+            && isPlayerImpoundment
+            && (streamOrDry.IsSubmerged || streamOrDry.BedCarveMeters > Meter.Create(0.05))
+            && staticBedMeters < livePondStageM
+            && livePondStageM - staticBedMeters <= Meter.Create(3.5))
+        {
+            Meter impDepth = livePondStageM - staticBedMeters;
+            if (impDepth > streamOrDry.WaterDepthMeters)
+            {
+                hydroSample = new WaterSample(
+                    WaterKind.Tarn,
+                    livePondStageM,
+                    impDepth,
+                    Meter.Max(streamOrDry.ChannelWidthMeters, Meter.Create(4.0)),
+                    streamOrDry.BedCarveMeters,
+                    SpeedMps.Zero,
+                    streamOrDry.DischargeM3PerSec,
+                    Fraction.Zero,
+                    Fraction.Zero,
+                    Fraction.One,
+                    ChannelSlope.Zero,
+                    FroudeNumber.Zero);
+                return;
+            }
+        }
+
         if (!streamOrDry.IsSubmerged && lakeShoreWetness > streamOrDry.WetnessFrac)
         {
             hydroSample = new WaterSample(

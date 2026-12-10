@@ -10,7 +10,7 @@ namespace MikeSurvival.Godot;
 
 public sealed partial class WildernessAssets
 {
-    public const int PlayAssetsFormatVersion = 1;
+    public const int PlayAssetsFormatVersion = 2;
     public const string DefaultPlayAssetsDir = "res://.play_assets";
 
     private enum TextureBakeUsage
@@ -52,7 +52,6 @@ public sealed partial class WildernessAssets
         public int MatTerrain { get; set; } = -1;
         public int MatWaterSeep { get; set; } = -1;
         public int MatHydrologyWater { get; set; } = -1;
-        public int MatHydrologyStream { get; set; } = -1;
         public int MatWetRiverRock { get; set; } = -1;
 
         public int MeshConiferImpostor { get; set; } = -1;
@@ -263,7 +262,6 @@ public sealed partial class WildernessAssets
             foreach (ShaderMaterial sm in s_decidImpostorMaterials) foliageMaterials.Add(sm);
             if (WaterSeepMaterial != null) foliageMaterials.Add(WaterSeepMaterial);
             if (HydrologyWaterMaterial != null) foliageMaterials.Add(HydrologyWaterMaterial);
-            if (HydrologyStreamMaterial != null) foliageMaterials.Add(HydrologyStreamMaterial);
 
             // Protect small/procedural/HDR textures from lossy compression.
             RegisterTexture(TerrainAlbedoArray, TextureBakeUsage.AlbedoSrgb);
@@ -291,7 +289,6 @@ public sealed partial class WildernessAssets
             RegisterMaterial(assets.TerrainMaterial);
             RegisterMaterial(WaterSeepMaterial);
             RegisterMaterial(HydrologyWaterMaterial);
-            RegisterMaterial(HydrologyStreamMaterial);
             RegisterMaterial(WetRiverRockMaterial);
             foreach (ShaderMaterial sm in s_groundSeamMaterials) RegisterMaterial(sm);
             foreach (ShaderMaterial sm in s_aspenLeafMaterials) RegisterMaterial(sm);
@@ -586,7 +583,6 @@ public sealed partial class WildernessAssets
                 MatTerrain = GetMatId(assets.TerrainMaterial),
                 MatWaterSeep = GetMatId(WaterSeepMaterial),
                 MatHydrologyWater = GetMatId(HydrologyWaterMaterial),
-                MatHydrologyStream = GetMatId(HydrologyStreamMaterial),
                 MatWetRiverRock = GetMatId(WetRiverRockMaterial),
 
                 MeshConiferImpostor = GetMeshId(ConiferImpostorMesh),
@@ -762,7 +758,6 @@ public sealed partial class WildernessAssets
             TerrainMaterial = GetMat(manifest.MatTerrain) as ShaderMaterial;
             WaterSeepMaterial = GetMat(manifest.MatWaterSeep) as ShaderMaterial;
             HydrologyWaterMaterial = GetMat(manifest.MatHydrologyWater) as ShaderMaterial;
-            HydrologyStreamMaterial = GetMat(manifest.MatHydrologyStream) as ShaderMaterial;
             WetRiverRockMaterial = GetMat(manifest.MatWetRiverRock) as ShaderMaterial;
 
             if (TerrainMaterial == null || TerrainAlbedoArray == null || TerrainNormalArray == null)

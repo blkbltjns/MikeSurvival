@@ -2,7 +2,7 @@
 
 An unbounded 3D wilderness playground in Godot 4 .NET: the survivor walks freely
 across an infinite deterministic landscape viewed from an over-the-shoulder
-behind-the-back camera, while chunks stream with floating-origin rebasing from
+behind-the-back camera, while `64 m` terrain cells stream with floating-origin rebasing from
 pure deterministic C# physics and cell-owned ecohydrology driven by one shared
 `worldSeed` (zero LLM calls anywhere in world, watershed, or vegetation
 generation, placement, or evolution), and the body-model meters, audio, and
@@ -35,7 +35,7 @@ weather react live.
     photographed `lichen_rock` onto boulders and outcrops.
   - `TerrainStreamer3D.cs` — projects `64 m × 64 m` unified simulation cells
     1:1 into GPU LOD/`MultiMesh` render batches around the survivor
-    (`LoadRadiusChunks = 5`, ~350 m radius, keyed by `(CellFeatureRevision,
+    (`LoadRadiusCells = 5`, ~350 m radius, keyed by `(CellFeatureRevision,
     BedRevision, CarveRevision, WaterStageRevision)`) in three LOD tiers (1 m
     hero / 2 m near / 8 m canopy horizon with vertical edge skirts), plus a
     nested multi-ring alpine horizon mesh (`300–1,408 m` at 64 m step,
@@ -49,8 +49,8 @@ weather react live.
     snags, fallen logs, shrubs, and boulders via `MultiMeshInstance3D` batching
     grounded on `TerrainField`. Rooted trees sink by `RootPlungeM` so
     buttress roots seat into root mounds with asymmetric protruding
-    `SingleRoot` / `PineRoots` bases; hero chunks (`1 m`) pack 2,800
-    clusters/chunk of continuous biome ground cover and lush trail-edge
+    `SingleRoot` / `PineRoots` bases; hero cells (`1 m`) pack 2,800
+    clusters/cell of continuous biome ground cover and lush trail-edge
     vegetation (grass tufts, ferns, nettles, shrubs, bark debris, twigs,
     stumps, roots, and moss) alongside multi-scale angular scree blocks
     (0.35–1.35 m visible to 110 m, 0.14–0.50 m visible to 65 m).
@@ -58,6 +58,16 @@ weather react live.
     backpack/can load, and resting/sleeping posture.
   - `Palette.cs`, `WeatherLayer.cs`, `WalkHud.cs`, `StatsInspector.cs`,
     `AudioController.cs`, and `SessionRecorder.cs`.
+  - **Volumetric 3D Rockies sky, clouds, and ground shadows (`weather-design.md` §10):**
+    Quarter-resolution `shader_type sky` + TAA renders pressure-scaled Rayleigh/Mie
+    alpine sky, a cloud-occluded sidereal starfield, and four deterministic cloud
+    regimes (`Cumulus` above Espy LCL $h_{\text{LCL}}$, 3-stage `Cumulonimbus`
+    thunderheads aligned with moving storm cells and lightning origins, sweeping
+    `Cirrus -> Altostratus -> Nimbostratus` cold-front decks, and standing
+    Chinook lenticular arch bands) driven directly by `RockiesWeatherModel`,
+    while a sun-projected `256 × 256` `R8` `CloudTransmittanceMap` modulates
+    directional sunlight `ATTENUATION` across terrain, snow, vegetation, and
+    water shaders (`~0.7–1.1 ms` GPU budget at 1080p `[D]`).
 
 Run: open `godot/project.godot` in Godot 4.7 (.NET edition) and press F5.
 `dotnet build MikeSurvival.slnx` compiles everything, the Godot project

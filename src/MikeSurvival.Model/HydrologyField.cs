@@ -511,37 +511,44 @@ public sealed class HydrologyField
         Fraction rawDepth = lakeSurfaceY - rawElev;
         Fraction shiftedSurface = (lakeSurfaceY + macroDeltaMeters.Meters()).LimitTo(F0_5, FMaxElev);
 
-        // If 2 m fluvial erosion lowered any confining rim within ±6 m below lakeSurfaceY,
-        // fast-path skip when all ±2 m / ±4 m neighbors are submerged raw lakes, otherwise relax
-        // iteratively across a zero-alloc 7×7 (2 m) patch so breached tarns drain cleanly.
+        // If 2 m fluvial erosion or Fastscape valley carving lowered/tilted any confining rim within ±6 m,
+        // fast-path skip when all ±2 m / ±4 m / ±6 m neighbors are level submerged raw lakes, otherwise relax
+        // across a zero-alloc 9×9 (2 m) patch so breached or canyon-captured tarns drain cleanly.
         if (checkErodedRim && rawDepth > Fraction.Zero && _terrain != null)
         {
-            double xd = x.ToDisplayDouble();
-            double zd = z.ToDisplayDouble();
-            double macroD = macroDeltaMeters.Meters().ToDisplayDouble();
-            double surfD = shiftedSurface.ToDisplayDouble();
+            Meter minElevM = Meter.Meters(F0_5);
+            Meter maxElevM = Meter.Meters(FMaxElev);
+            Meter shiftedSurfM = Meter.Meters(shiftedSurface);
+            Meter m0_15 = Meter.Create(0.15);
+            Meter m0_20 = Meter.Create(0.20);
+            Meter m0_30 = Meter.Create(0.30);
+            Meter m2 = Meter.Create(2.0);
+            Meter m4 = Meter.Create(4.0);
+            Meter m6 = Meter.Create(6.0);
+            bool hasMacroCarve = macroDeltaMeters != Meter.Zero;
             bool nearDryEdge = false;
 
             for (int idx = 0; idx < 16; idx++)
             {
-                double ox = idx switch
+                Meter ox = idx switch
                 {
-                    0 => 2.0, 1 => -2.0, 4 => 4.0, 5 => -4.0, 8 => 2.0, 9 => -2.0, 10 => 2.0, 11 => -2.0,
-                    12 => 6.0, 13 => -6.0, _ => 0.0
+                    0 => m2, 1 => -m2, 4 => m4, 5 => -m4, 8 => m2, 9 => -m2, 10 => m2, 11 => -m2,
+                    12 => m6, 13 => -m6, _ => Meter.Zero
                 };
-                double oz = idx switch
+                Meter oz = idx switch
                 {
-                    2 => 2.0, 3 => -2.0, 6 => 4.0, 7 => -4.0, 8 => 2.0, 9 => 2.0, 10 => -2.0, 11 => -2.0,
-                    14 => 6.0, 15 => -6.0, _ => 0.0
+                    2 => m2, 3 => -m2, 6 => m4, 7 => -m4, 8 => m2, 9 => m2, 10 => -m2, 11 => -m2,
+                    14 => m6, 15 => -m6, _ => Meter.Zero
                 };
-                double sxD = xd + ox;
-                double szD = zd + oz;
-                Fraction sxF = Fraction.Of(sxD);
-                Fraction szF = Fraction.Of(szD);
+                Meter sxM = xMeters + ox;
+                Meter szM = zMeters + oz;
+                Meter nbMacro = hasMacroCarve ? _terrain.SampleMacroCarveOffsetMeters(sxM, szM) : Meter.Zero;
+                Fraction sxF = sxM.Meters();
+                Fraction szF = szM.Meters();
                 HydrologyTile pt = GetOrBuildTile(WorldToTileCoord(sxF), WorldToTileCoord(szF));
                 if (!TryGetLakeSurfaceInQuad(pt, sxF, szF, out Fraction lyF, out _)
                     || lyF <= SampleRawElevation(sxF, szF)
-                    || lyF.ToDisplayDouble() + macroD < surfD - 0.15)
+                    || (Meter.Meters(lyF) + nbMacro) < shiftedSurfM - m0_15)
                 {
                     nearDryEdge = true;
                     break;
@@ -552,33 +559,34 @@ public sealed class HydrologyField
             {
                 const int pSpan = 9;
                 const int pHalf = 4;
-                Span<double> pGround = stackalloc double[pSpan * pSpan];
-                Span<double> pSurf = stackalloc double[pSpan * pSpan];
+                Span<Meter> pGround = stackalloc Meter[pSpan * pSpan];
+                Span<Meter> pSurf = stackalloc Meter[pSpan * pSpan];
                 Span<bool> pLake = stackalloc bool[pSpan * pSpan];
 
                 for (int dz = -pHalf; dz <= pHalf; dz++)
                 {
-                    double szD = zd + dz * 2.0;
-                    Fraction szF = Fraction.Of(szD);
+                    Meter szM = zMeters + m2 * Fraction.Of(dz);
+                    Fraction szF = szM.Meters();
                     int row = (dz + pHalf) * pSpan;
                     for (int dx = -pHalf; dx <= pHalf; dx++)
                     {
                         int ci = row + (dx + pHalf);
-                        double sxD = xd + dx * 2.0;
-                        Fraction sxF = Fraction.Of(sxD);
-                        double g = (dx == 0 && dz == 0)
-                            ? groundElevMeters.Meters().ToDisplayDouble()
-                            : _terrain.LocalFluvialErosion.SampleBedElevationForLakeRim(Meter.Create(sxD), Meter.Create(szD)).Meters().ToDisplayDouble();
+                        Meter sxM = xMeters + m2 * Fraction.Of(dx);
+                        Fraction sxF = sxM.Meters();
+                        Meter g = (dx == 0 && dz == 0)
+                            ? groundElevMeters
+                            : _terrain.LocalFluvialErosion.SampleBedElevationForLakeRim(sxM, szM);
                         pGround[ci] = g;
 
                         HydrologyTile pt = GetOrBuildTile(WorldToTileCoord(sxF), WorldToTileCoord(szF));
                         if (TryGetLakeSurfaceInQuad(pt, sxF, szF, out Fraction lyF, out _)
                             && lyF > SampleRawElevation(sxF, szF))
                         {
-                            double lyD = Math.Clamp(lyF.ToDisplayDouble() + macroD, 0.5, 1e9);
-                            if (lyD > g)
+                            Meter nbMacro = hasMacroCarve ? _terrain.SampleMacroCarveOffsetMeters(sxM, szM) : Meter.Zero;
+                            Meter lyM = (Meter.Meters(lyF) + nbMacro).LimitTo(minElevM, maxElevM);
+                            if (lyM > g)
                             {
-                                pSurf[ci] = lyD;
+                                pSurf[ci] = lyM;
                                 pLake[ci] = true;
                                 continue;
                             }
@@ -588,7 +596,9 @@ public sealed class HydrologyField
                     }
                 }
 
-                for (int pass = 0; pass < 5; pass++)
+                // Propagate breached-rim drainage across both dry rim cells and lowered lake neighbors
+                // so a carved canyon breach drains the full connected pocket rather than stalling at cell 1.
+                for (int pass = 0; pass < 8; pass++)
                 {
                     for (int pz = 1; pz < pSpan - 1; pz++)
                     {
@@ -598,17 +608,33 @@ public sealed class HydrologyField
                             int ci = row + px;
                             if (!pLake[ci]) continue;
 
-                            double minDry = double.PositiveInfinity;
-                            if (!pLake[ci - 1] && pGround[ci - 1] < minDry) minDry = pGround[ci - 1];
-                            if (!pLake[ci + 1] && pGround[ci + 1] < minDry) minDry = pGround[ci + 1];
-                            if (!pLake[ci - pSpan] && pGround[ci - pSpan] < minDry) minDry = pGround[ci - pSpan];
-                            if (!pLake[ci + pSpan] && pGround[ci + pSpan] < minDry) minDry = pGround[ci + pSpan];
+                            Meter curSurf = pSurf[ci];
+                            Meter minDry = maxElevM;
+                            Meter minLakeSurf = curSurf;
 
-                            if (minDry < pSurf[ci] - 0.30)
+                            int n0 = ci - 1, n1 = ci + 1, n2 = ci - pSpan, n3 = ci + pSpan;
+                            if (!pLake[n0]) { if (pGround[n0] < minDry) minDry = pGround[n0]; }
+                            else if (pSurf[n0] < minLakeSurf) minLakeSurf = pSurf[n0];
+
+                            if (!pLake[n1]) { if (pGround[n1] < minDry) minDry = pGround[n1]; }
+                            else if (pSurf[n1] < minLakeSurf) minLakeSurf = pSurf[n1];
+
+                            if (!pLake[n2]) { if (pGround[n2] < minDry) minDry = pGround[n2]; }
+                            else if (pSurf[n2] < minLakeSurf) minLakeSurf = pSurf[n2];
+
+                            if (!pLake[n3]) { if (pGround[n3] < minDry) minDry = pGround[n3]; }
+                            else if (pSurf[n3] < minLakeSurf) minLakeSurf = pSurf[n3];
+
+                            Meter nextSurf = minLakeSurf;
+                            if (minDry < curSurf - m0_30)
                             {
-                                double clamped = Math.Min(pSurf[ci], minDry + 0.18);
-                                pSurf[ci] = clamped;
-                                if (clamped <= pGround[ci])
+                                if (minDry < nextSurf) nextSurf = minDry;
+                            }
+
+                            if (nextSurf < curSurf)
+                            {
+                                pSurf[ci] = nextSurf;
+                                if (nextSurf <= pGround[ci])
                                     pLake[ci] = false;
                             }
                         }
@@ -616,8 +642,11 @@ public sealed class HydrologyField
                 }
 
                 int centerIdx = pHalf * pSpan + pHalf;
-                shiftedSurface = pLake[centerIdx]
-                    ? Fraction.Of(pSurf[centerIdx]).LimitTo(F0_5, FMaxElev)
+                bool breachedDrained = hasMacroCarve
+                    && pSurf[centerIdx] < shiftedSurfM - m0_30
+                    && (pSurf[centerIdx] - groundElevMeters) < m0_20;
+                shiftedSurface = (pLake[centerIdx] && !breachedDrained)
+                    ? pSurf[centerIdx].LimitTo(minElevM, maxElevM).Meters()
                     : groundElevMeters.Meters();
             }
         }

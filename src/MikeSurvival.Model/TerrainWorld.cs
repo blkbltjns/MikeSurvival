@@ -547,7 +547,10 @@ public sealed class TerrainWorld
             _cachedWindBaseTempC = baseTempC;
         }
 
-        double flatSweM = Weather.SampleSnowSweMeters(elevAsl, 0f, 1f, 0f, Fraction.Zero).Meters().ToDisplayDouble();
+        Meter flatSweSample = Terrain.TrySampleWatershedSnowSweMeters(px, pz, out Meter wsFlatSwe)
+            ? wsFlatSwe
+            : Weather.SampleSnowSweMeters(elevAsl, 0f, 1f, 0f, Fraction.Zero);
+        double flatSweM = flatSweSample.Meters().ToDisplayDouble();
         double obsDx = pxD - _cachedObsX;
         double obsDz = pzD - _cachedObsZ;
         bool obsWeatherReset = simTimeSec < _cachedObsSimTimeSec
@@ -579,9 +582,9 @@ public sealed class TerrainWorld
             _cachedObsFlatSweM = flatSweM;
         }
 
-        Meter snowSurfaceDepthMeters = water.WaterDepthMeters > Meter.Create(0.015)
+        Meter snowSurfaceDepthMeters = water.WaterDepthMeters > SnowpackPhysics.OpenWaterSnowMeltDepthMeters
             ? Meter.Zero
-            : MicroShelterField.ComputeSnowDepthFromSweMeters(Weather, elevAsl, sunNx, sunNy, sunNz, canopyShadeFrac);
+            : SampleAuthoritativeSnowDepthMeters(px, pz, elevAsl, Fraction.Of(sunNx), Fraction.Of(sunNy), Fraction.Of(sunNz), canopyShadeFrac);
         Meter queryYMeters = localElev + snowSurfaceDepthMeters;
 
         Meter bodyHeightMeters = (_activityKind == TerrainActivityKind.Sleeping || _activityKind == TerrainActivityKind.Resting)
@@ -606,16 +609,16 @@ public sealed class TerrainWorld
             + globalHorizontalWPerM2 * CurrentMicroShelter.ReflectedSolarGainFrac;
 
         ApplyDynamicEnvironment(
-            elevAsl, sunNx, sunNy, sunNz,
+            px, pz, elevAsl, sunNx, sunNy, sunNz,
             CurrentMicroShelter.EffectiveConvectiveWindMps,
             modulatedSolarWPerM2);
 
         UpdateCurrentSnowSupport(
-            px, pz, localElev, canopyShadeFrac,
+            px, pz, localElev, elevAsl, water, canopyShadeFrac,
             Environment.AmbientTempC, modulatedSolarWPerM2,
             flatSweM, simTimeSec, local3x3Rev);
 
-        UpdateCurrentPrecipitation(canopyShadeFrac);
+        UpdateCurrentPrecipitation(px, pz, elevAsl, canopyShadeFrac);
     }
 
     /// <summary>Refreshes <see cref="Environment"/> from <see cref="Weather"/> using raw uncarved elevation
@@ -656,9 +659,10 @@ public sealed class TerrainWorld
             Weather.SunDirX, Weather.SunDirY, Weather.SunDirZ,
             _microObstacleScratch,
             skipTreeCanopyWind: true);
-        ApplyDynamicEnvironment(elevAsl, sunNx, sunNy, sunNz, CurrentMicroShelter.EffectiveConvectiveWindMps, solarOverrideWPerM2: null);
+        ApplyDynamicEnvironment(px, pz, elevAsl, sunNx, sunNy, sunNz, CurrentMicroShelter.EffectiveConvectiveWindMps, solarOverrideWPerM2: null);
 
-        Meter rawSnowDepthM = MicroShelterField.ComputeSnowDepthFromSweMeters(Weather, elevAsl, sunNx, sunNy, sunNz, canopyShadeFrac);
+        Meter rawSnowDepthM = SampleAuthoritativeSnowDepthMeters(
+            px, pz, elevAsl, Fraction.Of(sunNx), Fraction.Of(sunNy), Fraction.Of(sunNz), canopyShadeFrac);
         Fraction springMeltFrac = ComputeSpringMeltFrac(Environment.AmbientTempC, Environment.SolarRadiationWPerM2);
         DensityKgPerM3 bulkDensity = DensityKgPerM3.KgPerM3(
             Weather.ComputeSnowBulkDensityKgPerM3(rawSnowDepthM, Weather.DayOfYear, Environment.AmbientTempC));
@@ -680,12 +684,13 @@ public sealed class TerrainWorld
         _lastSnowSupportLoadKg = totalLoadKg;
         _lastSnowSupportBulkDensityKgPerM3 = bulkDensity;
 
-        UpdateCurrentPrecipitation(canopyShadeFrac);
+        UpdateCurrentPrecipitation(px, pz, elevAsl, canopyShadeFrac);
     }
 
-    private void UpdateCurrentPrecipitation(Fraction canopyShelterFrac)
+    private void UpdateCurrentPrecipitation(Meter px, Meter pz, Meter elevAsl, Fraction canopyShelterFrac)
     {
-        PrecipRateMmPerHour precipRate = PrecipRateMmPerHour.MmPerHour(Weather.PrecipRateMmPerHour);
+        PrecipRateMmPerHour precipRate = PrecipRateMmPerHour.MmPerHour(
+            Weather.SampleAt(px, pz, elevAsl, WorldTimeSeconds.Seconds(Weather.SimTimeSeconds.Seconds())).PrecipRateMmPerHour);
         TempC airTempC = Environment.AmbientTempC;
         Fraction rh = Environment.RelativeHumidityFrac;
         // Path-scale wind drives blowing-snow visibility; a single obstacle's lee does not clear the air.
@@ -724,6 +729,8 @@ public sealed class TerrainWorld
     }
 
     private void ApplyDynamicEnvironment(
+        Meter px,
+        Meter pz,
         Meter elevAsl,
         float nx,
         float ny,
@@ -731,7 +738,9 @@ public sealed class TerrainWorld
         SpeedMps localWindSpeedMps,
         Fraction? solarOverrideWPerM2)
     {
-        EnvironmentState env = Weather.SampleEnvironmentAt(elevAsl, nx, ny, nz);
+        EnvironmentState env = Weather.SampleEnvironmentAt(
+            px, pz, elevAsl,
+            Fraction.Of(nx), Fraction.Of(ny), Fraction.Of(nz));
         env = env with
         {
             WindSpeedMps = localWindSpeedMps,
@@ -849,7 +858,8 @@ public sealed class TerrainWorld
             _lastWatershedHourSlot = hourSlot;
             _lastWatershedResetRevision = Weather.ResetRevision;
 
-            if (Terrain.IsWatershedHistoryInitialized || (allowInitialActivate && hourSlot >= 1))
+            bool canAutoActivate = Terrain.TopographyProfile == TerrainTopographyProfile.ContinentalDivideSpine;
+            if (Terrain.IsWatershedHistoryInitialized || (canAutoActivate && allowInitialActivate && hourSlot >= 1))
                 Terrain.AdvanceWatershedAndEcohydrologyTo(px, pz, targetTime, materializeTargetEcoCell: false);
             return;
         }
@@ -865,7 +875,8 @@ public sealed class TerrainWorld
             _lastWatershedHourSlot = hourSlot;
             _lastWatershedResetRevision = Weather.ResetRevision;
 
-            if (Terrain.IsWatershedHistoryInitialized || allowInitialActivate || resetChanged)
+            bool canAutoActivate = Terrain.TopographyProfile == TerrainTopographyProfile.ContinentalDivideSpine;
+            if (Terrain.IsWatershedHistoryInitialized || (canAutoActivate && (allowInitialActivate || resetChanged)))
                 Terrain.AdvanceWatershedAndEcohydrologyTo(px, pz, targetTime, materializeTargetEcoCell: false);
         }
     }
@@ -1246,10 +1257,48 @@ public sealed class TerrainWorld
         }
     }
 
+    private Meter SampleAuthoritativeSnowDepthMeters(
+        Meter px,
+        Meter pz,
+        Meter elevAsl,
+        Fraction normalXFrac,
+        Fraction normalYFrac,
+        Fraction normalZFrac,
+        Fraction canopyShadeFrac)
+    {
+        if (Terrain.TrySampleWatershedSnowSweMeters(px, pz, out Meter wsSwe))
+        {
+            if (wsSwe <= Meter.Create(1e-5))
+                return Meter.Zero;
+
+            TempC airTemp = Weather.SampleAt(
+                px, pz, elevAsl,
+                WorldTimeSeconds.Seconds(Weather.SimTimeSeconds.Seconds()),
+                normalXFrac, normalYFrac, normalZFrac).AirTempC;
+            Meter flatLutSwe = Weather.SampleSnowSweMeters(elevAsl, Fraction.Zero, Fraction.One, Fraction.Zero, Fraction.Zero);
+            Meter aspectLutSwe = Weather.SampleSnowSweMeters(
+                elevAsl, normalXFrac, normalYFrac, normalZFrac, canopyShadeFrac);
+            Fraction aspectCanopyMod = flatLutSwe > Meter.Create(1e-5)
+                ? (aspectLutSwe.Meters() / flatLutSwe.Meters()).LimitTo(Fraction.Of(0.15), Fraction.Of(1.65))
+                : Fraction.One;
+            Meter modulatedSwe = wsSwe * aspectCanopyMod;
+            Meter estDepth = modulatedSwe * Fraction.Of(3.5);
+            Fraction bulkDensityFrac = Fraction.Max(
+                Fraction.Of(85.0),
+                Weather.ComputeSnowBulkDensityKgPerM3(estDepth, Weather.DayOfYear, airTemp));
+            return Meter.Meters(modulatedSwe.Meters() * (Fraction.Of(1000.0) / bulkDensityFrac));
+        }
+
+        return MicroShelterField.ComputeSnowDepthFromSweMeters(
+            Weather, elevAsl, normalXFrac, normalYFrac, normalZFrac, canopyShadeFrac);
+    }
+
     private void UpdateCurrentSnowSupport(
         Meter px,
         Meter pz,
         Meter localElev,
+        Meter elevAsl,
+        in WaterSample water,
         Fraction canopyShadeFrac,
         TempC localAirTempC,
         Fraction localSolarWPerM2,
@@ -1280,8 +1329,41 @@ public sealed class TerrainWorld
 
         if (needSpatialRecompute)
         {
-            double baseSnowM = MicroShelterField.ComputeSnowSurfaceDepthMeters(
-                Terrain, Weather, px, pz, localElev).Meters().ToDisplayDouble();
+            Meter baseSnowMeters;
+            if (Terrain.TrySampleWatershedSnowSweMeters(px, pz, out Meter wsSwe))
+            {
+                if (water.WaterDepthMeters > SnowpackPhysics.OpenWaterSnowMeltDepthMeters || wsSwe <= Meter.Create(1e-5))
+                {
+                    baseSnowMeters = Meter.Zero;
+                }
+                else
+                {
+                    (Fraction dhdxFrac, Fraction dhdzFrac) = Terrain.GradientAt(px, pz);
+                    Fraction slopeLenSq = dhdxFrac * dhdxFrac + Fraction.One + dhdzFrac * dhdzFrac;
+                    Fraction invSlopeLen = Fraction.One / slopeLenSq.Sqrt();
+                    Fraction slopeNx = -dhdxFrac * invSlopeLen;
+                    Fraction slopeNy = invSlopeLen;
+                    Fraction slopeNz = -dhdzFrac * invSlopeLen;
+                    baseSnowMeters = SampleAuthoritativeSnowDepthMeters(px, pz, elevAsl, slopeNx, slopeNy, slopeNz, canopyShadeFrac);
+                    if (water.WetnessFrac > Fraction.Zero || Terrain.Hydrology.FindNearestStream(px, pz, Meter.Create(4.5)).Found)
+                    {
+                        Meter lutFull = MicroShelterField.ComputeSnowDepthFromSweMeters(
+                            Weather, elevAsl, slopeNx, slopeNy, slopeNz, Fraction.Zero);
+                        if (lutFull > Meter.Create(1e-5))
+                        {
+                            Meter lutShore = MicroShelterField.ComputeSnowSurfaceDepthMeters(
+                                Terrain, Weather, px, pz, localElev);
+                            baseSnowMeters = baseSnowMeters * (lutShore.Meters() / lutFull.Meters()).Limit01();
+                        }
+                    }
+                }
+            }
+            else
+            {
+                baseSnowMeters = MicroShelterField.ComputeSnowSurfaceDepthMeters(
+                    Terrain, Weather, px, pz, localElev);
+            }
+            double baseSnowM = baseSnowMeters.Meters().ToDisplayDouble();
             double topoDrift = 1.0;
             double canopyWellMult = 1.0;
             double obstacleWindDriftMult = 1.0;

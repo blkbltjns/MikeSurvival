@@ -412,7 +412,9 @@ public static class EcohydrologySpinupEngine
             meanWindSpeedMps: SpeedMps.Mps(windMeanSum * invSixteen),
             gustWindSpeedMps: SpeedMps.Mps(windGustSum * invSixteen),
             prevailingWindYawRad: AngleRad.Atan2(windSinSum, windCosSum),
-            isFluvialChannel: coreChannelCount == 16);
+            isFluvialChannel: coreChannelCount == 16,
+            worldXMeters: MicroTileSizeMeters * Fraction.Of(tileX0 + 3),
+            worldZMeters: MicroTileSizeMeters * Fraction.Of(tileZ0 + 3));
         coreMeanGdd = DegreeDaysC.DegreeDays(gddSum * invSixteen);
         return anyWoodyViable;
     }

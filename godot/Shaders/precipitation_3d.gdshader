@@ -219,7 +219,7 @@ void vertex() {
     float stretch = is_snow
         ? clamp(1.0 + max(speed_2d - 1.8, 0.0) * 0.26, 1.0, u_max_stretch)
         : clamp(3.2 + speed_2d * 0.55, 3.2, 14.0);
-    float energy_conserve = is_snow ? max(0.82, 1.0 / sqrt(stretch)) : (1.0 / sqrt(stretch));
+    float energy_conserve = is_snow ? max(0.82, 1.0 / sqrt(stretch)) : max(0.34, 1.0 / sqrt(stretch));
 
     // Meters covered by one screen pixel at this distance (uses the real projection and viewport height).
     float m_per_px = cam_dist * 2.0 / (max(abs(PROJECTION_MATRIX[1][1]), 0.2) * max(VIEWPORT_SIZE.y, 1.0));
@@ -230,18 +230,20 @@ void vertex() {
     float phys_width_m = is_snow
         ? clamp(max(u_flake_diameter_m * size_mult * 1.75, 0.008 * size_mult) + cam_dist * 0.00028, 0.0065, 0.036)
             * mix(1.0, 0.72, streak_t)
-        : clamp(0.0055 * size_mult + cam_dist * 0.0003, 0.005, 0.018);
+        : clamp(0.0044 * size_mult + cam_dist * 0.00022, 0.0040, 0.015);
 
     // Per-tier screen-space quad floor ([D] Near 3.4/2.7, Mid 3.0/2.4, Far 2.5/2.1 px) for delicate, readable crystals out to ~95 m.
-    float min_width_px = is_snow ? mix(u_min_width_px.x, u_min_width_px.y, streak_t) : 2.2;
+    float min_width_px = is_snow ? mix(u_min_width_px.x, u_min_width_px.y, streak_t) : 1.6;
     float width_m = max(phys_width_m, min_width_px * m_per_px);
     // Cap close-camera height so foreground streaks never bloat into flat lens-hugging smudges.
     float max_near_h = is_snow ? mix(0.085, 0.34, streak_t) : 0.42;
     float height_m = min(width_m * stretch, max_near_h + cam_dist * 0.032);
 
-    // Gentle coverage-conserving alpha with per-tier snow floor ([D] Near 0.62, Mid 0.50, Far 0.26).
+    // Gentle coverage-conserving alpha with clean rain floors (crisp streaks without an opaque grey curtain over storm skies).
     float coverage = pow(clamp(phys_width_m / width_m, 0.0, 1.0), 0.35);
-    float coverage_alpha = is_snow ? max(u_min_coverage_alpha, min(1.0, coverage * 1.45)) : coverage;
+    float coverage_alpha = is_snow
+        ? max(u_min_coverage_alpha, min(1.0, coverage * 1.45))
+        : max(0.16, min(1.0, coverage * 1.20));
 
     float alpha_out = depth_band_alpha * u_density_alpha * box_fade * near_fade * surface_mask * energy_conserve * coverage_alpha;
     v_alpha = alpha_out;
@@ -311,10 +313,10 @@ void fragment() {
         if (rx > 1.0 || abs(ry) > 1.0) {
             discard;
         }
-        float taper = mix(0.60, 1.0, clamp(0.5 - ry * 0.42, 0.0, 1.0));
-        float cross_prof = exp(-pow(rx / (0.45 * taper), 2.0) * 3.2);
-        float end_fade = smoothstep(1.0, 0.16, abs(ry));
-        shape_alpha = clamp(cross_prof * end_fade, 0.0, 1.0);
+        float taper = mix(0.62, 1.0, clamp(0.5 - ry * 0.42, 0.0, 1.0));
+        float cross_prof = exp(-pow(rx / (0.58 * taper), 2.0) * 2.4);
+        float end_fade = smoothstep(1.0, 0.14, abs(ry));
+        shape_alpha = clamp(cross_prof * end_fade * 1.18, 0.0, 1.0);
     }
 
     if (shape_alpha <= 0.004) {
@@ -332,7 +334,7 @@ void fragment() {
     vec3 sun_scatter = u_sun_color * (0.28 + 0.72 * min(hg * 1.45, 2.4));
     vec3 lit_col = v_is_snow > 0.5
         ? (sky_amb + sun_scatter) * vec3(0.96, 0.98, 1.0) * sparkle * 1.28
-        : (sky_amb * 0.82 + sun_scatter * 1.18) * vec3(0.84, 0.91, 0.98);
+        : (sky_amb * 0.85 + sun_scatter * 0.85 + vec3(0.04, 0.05, 0.08)) * vec3(0.84, 0.90, 1.0);
 
     // Attenuate alpha by fog transmittance without blending ALBEDO so particles vanish cleanly under high FogAerialPerspective.
     float cam_dist = length(v_world_pos - CAMERA_POSITION_WORLD);

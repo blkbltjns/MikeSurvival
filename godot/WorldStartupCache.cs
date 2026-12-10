@@ -17,7 +17,7 @@ namespace MikeSurvival.Godot;
 internal sealed class WorldStartupCache
 {
     private const uint CacheMagic = 0x4D535743u; // "MSWC"
-    private const int FormatVersion = 9;
+    private const int FormatVersion = 10;
     private const int MaxArrayElements = 16_000_000;
     private const int StreamBufferBytes = 65536;
 
@@ -389,19 +389,13 @@ internal sealed class WorldStartupCache
                     Indices = ReadUnmanagedArray<int>(br),
                     GridHeights = ReadUnmanagedArray<float>(br),
                     GridSurfaces = ReadUnmanagedArray<byte>(br),
-                    LakeVerts = ReadUnmanagedArray<Vector3>(br),
-                    LakeNormals = ReadUnmanagedArray<Vector3>(br),
-                    LakeCustom0 = ReadUnmanagedArray<float>(br),
-                    LakeUvs = ReadUnmanagedArray<Vector2>(br),
-                    LakeUvs2 = ReadUnmanagedArray<Vector2>(br),
-                    LakeIndices = ReadUnmanagedArray<int>(br),
-                    StreamVerts = ReadUnmanagedArray<Vector3>(br),
-                    StreamNormals = ReadUnmanagedArray<Vector3>(br),
-                    StreamTangents = ReadUnmanagedArray<float>(br),
-                    StreamCustom0 = ReadUnmanagedArray<float>(br),
-                    StreamUvs = ReadUnmanagedArray<Vector2>(br),
-                    StreamUvs2 = ReadUnmanagedArray<Vector2>(br),
-                    StreamIndices = ReadUnmanagedArray<int>(br),
+                    HasStandingWater = br.ReadBoolean(),
+                    WaterVerts = ReadUnmanagedArray<Vector3>(br),
+                    WaterNormals = ReadUnmanagedArray<Vector3>(br),
+                    WaterCustom0 = ReadUnmanagedArray<float>(br),
+                    WaterUvs = ReadUnmanagedArray<Vector2>(br),
+                    WaterUvs2 = ReadUnmanagedArray<Vector2>(br),
+                    WaterIndices = ReadUnmanagedArray<int>(br),
                     ExposedRootCount = br.ReadInt32(),
                     GrassTuftCount = br.ReadInt32(),
                 };
@@ -414,25 +408,14 @@ internal sealed class WorldStartupCache
                     || chunk.GridHeights.Length == 0)
                     return false;
 
-                if (chunk.LakeVerts != null && chunk.LakeVerts.Length > 0)
+                if (chunk.WaterVerts != null && chunk.WaterVerts.Length > 0)
                 {
-                    int ln = chunk.LakeVerts.Length;
-                    if (chunk.LakeNormals == null || chunk.LakeNormals.Length != ln
-                        || chunk.LakeCustom0 == null || chunk.LakeCustom0.Length != ln * 4
-                        || chunk.LakeUvs == null || chunk.LakeUvs.Length != ln
-                        || chunk.LakeUvs2 == null || chunk.LakeUvs2.Length != ln
-                        || chunk.LakeIndices == null)
-                        return false;
-                }
-                if (chunk.StreamVerts != null && chunk.StreamVerts.Length > 0)
-                {
-                    int sn = chunk.StreamVerts.Length;
-                    if (chunk.StreamNormals == null || chunk.StreamNormals.Length != sn
-                        || chunk.StreamTangents == null || chunk.StreamTangents.Length != sn * 4
-                        || chunk.StreamCustom0 == null || chunk.StreamCustom0.Length != sn * 4
-                        || chunk.StreamUvs == null || chunk.StreamUvs.Length != sn
-                        || chunk.StreamUvs2 == null || chunk.StreamUvs2.Length != sn
-                        || chunk.StreamIndices == null)
+                    int wn = chunk.WaterVerts.Length;
+                    if (chunk.WaterNormals == null || chunk.WaterNormals.Length != wn
+                        || chunk.WaterCustom0 == null || chunk.WaterCustom0.Length != wn * 4
+                        || chunk.WaterUvs == null || chunk.WaterUvs.Length != wn
+                        || chunk.WaterUvs2 == null || chunk.WaterUvs2.Length != wn
+                        || chunk.WaterIndices == null)
                         return false;
                 }
 
@@ -552,20 +535,13 @@ internal sealed class WorldStartupCache
                 WriteUnmanagedArray(bw, c.GridHeights);
                 WriteUnmanagedArray(bw, c.GridSurfaces);
 
-                WriteUnmanagedArray(bw, c.LakeVerts);
-                WriteUnmanagedArray(bw, c.LakeNormals);
-                WriteUnmanagedArray(bw, c.LakeCustom0);
-                WriteUnmanagedArray(bw, c.LakeUvs);
-                WriteUnmanagedArray(bw, c.LakeUvs2);
-                WriteUnmanagedArray(bw, c.LakeIndices);
-
-                WriteUnmanagedArray(bw, c.StreamVerts);
-                WriteUnmanagedArray(bw, c.StreamNormals);
-                WriteUnmanagedArray(bw, c.StreamTangents);
-                WriteUnmanagedArray(bw, c.StreamCustom0);
-                WriteUnmanagedArray(bw, c.StreamUvs);
-                WriteUnmanagedArray(bw, c.StreamUvs2);
-                WriteUnmanagedArray(bw, c.StreamIndices);
+                bw.Write(c.HasStandingWater);
+                WriteUnmanagedArray(bw, c.WaterVerts);
+                WriteUnmanagedArray(bw, c.WaterNormals);
+                WriteUnmanagedArray(bw, c.WaterCustom0);
+                WriteUnmanagedArray(bw, c.WaterUvs);
+                WriteUnmanagedArray(bw, c.WaterUvs2);
+                WriteUnmanagedArray(bw, c.WaterIndices);
 
                 bw.Write(c.ExposedRootCount);
                 bw.Write(c.GrassTuftCount);
