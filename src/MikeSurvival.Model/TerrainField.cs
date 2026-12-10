@@ -466,6 +466,187 @@ public sealed class TerrainField
     public EcoCellFeaturesView GetCellFeatures(int subX, int subZ, bool materializeIfCompacted = true)
         => Ecohydrology.GetCellFeatures(subX, subZ, materializeIfCompacted);
 
+    /// <summary>
+    /// Fast O(1) far-ring canopy summary for distant unvisited 64 m cells (0.5–3.8 km billboard rings).
+    /// Returns the exact live/compacted cell summary when the cell already exists in <see cref="Ecohydrology"/>;
+    /// otherwise evaluates equilibrium Peet (1981) guild LAI and seasonal phenology/curing from a single
+    /// center-point site stencil without triggering 300-yr spin-up, hydrology macro-tile builds, or persistent allocations.
+    /// </summary>
+    public EcoCompactedCellSummary SampleFarCanopySummary(int subX, int subZ)
+    {
+        EcohydrologyField? eco = _ecohydrology;
+        if (eco is not null && eco.TryGetCellSummary(subX, subZ, out EcoCompactedCellSummary liveSummary))
+            return liveSummary;
+
+        Meter wxM = WatershedHistoryConstants.SubToWorldCenterMeters(subX);
+        Meter wzM = WatershedHistoryConstants.SubToWorldCenterMeters(subZ);
+        Fraction x = wxM.Meters();
+        Fraction z = wzM.Meters();
+
+        Fraction hC = SampleRawHeight(x, z);
+        Meter rawElev = Meter.Meters(hC);
+        Meter macroDelta = SampleMacroCarveOffsetMeters(wxM, wzM);
+        Meter localElev = Meter.Max(Meter.Meters(MinElevationMeters), rawElev + macroDelta);
+        Meter aslM = Geology.SampleEffectiveAslMeters(localElev);
+
+        Fraction stepM = GradientCoarseStepMeters;
+        Fraction twoStep = F2 * stepM;
+        Fraction hXp = SampleRawHeight(x + stepM, z);
+        Fraction hXm = SampleRawHeight(x - stepM, z);
+        Fraction hZp = SampleRawHeight(x, z + stepM);
+        Fraction hZm = SampleRawHeight(x, z - stepM);
+        Fraction dhdx = (hXp - hXm) / twoStep;
+        Fraction dhdz = (hZp - hZm) / twoStep;
+        Fraction slopeSq = dhdx * dhdx + dhdz * dhdz;
+        Fraction slope = slopeSq.Sqrt();
+        AngleRad slopeRad = AngleRad.Atan2(slope, Fraction.One);
+        Fraction aspectNorthCos = slope > F0_02
+            ? (dhdz / slope).LimitTo(-Fraction.One, Fraction.One)
+            : Fraction.Zero;
+        Fraction laplacian = (hXp + hXm + hZp + hZm - Fraction.Of(4.0) * hC) / (stepM * stepM);
+        Fraction northness = dhdz / (slopeSq + Fraction.Of(0.04)).Sqrt();
+
+        RockiesGeologySample geo = Geology.SampleAtPrecomputedSurface(wxM, wzM, rawElev, slope, laplacian, northness);
+        Meter regolithM = geo.RegolithSoilThicknessMeters;
+        Fraction rockFade = ModelMath.SmoothStep(Fraction.Of(0.45), Fraction.Of(0.75), slope)
+            .Max(ModelMath.SmoothStep(BedrockMinElevMeters, BedrockMinElevMeters + F36, localElev.Meters()));
+        if (rockFade > Fraction.Zero)
+            regolithM = Meter.Meters(ModelMath.Lerp(regolithM.Meters(), Fraction.Of(0.06), rockFade));
+
+        // Pure raw valley-proximity moisture proxy (zero HydrologyField macro-tile builds over +-3.84 km).
+        (Fraction warpedX, Fraction warpedZ) = DomainWarp(x, z);
+        Fraction channelDist = SampleChannelDistance(warpedX, warpedZ);
+        Fraction valleyMoist = (Fraction.One - ModelMath.SmoothStep(Fraction.Of(0.008), Fraction.Of(0.065), channelDist)) * Fraction.Of(0.24);
+        Fraction aspectMoist = Fraction.Of(0.11) * aspectNorthCos;
+        Fraction slopeDrain = Fraction.Of(0.18) * ModelMath.SmoothStep(Fraction.Of(0.12), Fraction.Of(0.55), slope);
+        Fraction moistureNoise = (Fbm2(x * F0_016, z * F0_016, _seedMoisture) - F0_5) * Fraction.Of(0.14);
+        Fraction equilSat = (Fraction.Of(0.46) + aspectMoist + valleyMoist + moistureNoise - slopeDrain)
+            .LimitTo(Fraction.Of(0.20), Fraction.Of(0.92));
+
+        Fraction elevWindT = ModelMath.SmoothStep(Meter.Create(2900.0), Meter.Create(3600.0), aslM);
+        SpeedMps meanWind = SpeedMps.Mps(ModelMath.Lerp(Fraction.Of(3.0), Fraction.Of(10.8), elevWindT));
+        SpeedMps gustWind = SpeedMps.Mps(ModelMath.Lerp(Fraction.Of(15.5), Fraction.Of(34.0), elevWindT));
+        Fraction horizonShade = (Fraction.Of(0.96)
+            - Fraction.Of(0.08) * ModelMath.SmoothStep(Fraction.Zero, Fraction.Of(0.60), slope) * Fraction.Max(Fraction.Zero, aspectNorthCos))
+            .LimitTo(Fraction.Of(0.65), Fraction.One);
+
+        bool isAlpineRockOrSnow = localElev.Meters() >= BedrockMinElevMeters || slope >= Fraction.Of(0.72);
+        var site = new EcoSiteCondition(
+            elevationMeters: aslM,
+            slopeRad: slopeRad,
+            aspectNorthCos: aspectNorthCos,
+            horizonShadeFrac: horizonShade,
+            regolithDepthMeters: regolithM,
+            equilSoilSaturationFrac: equilSat,
+            meanWindSpeedMps: meanWind,
+            gustWindSpeedMps: gustWind,
+            prevailingWindYawRad: AngleRad.Radians(Fraction.Of(0.35)),
+            isFluvialChannel: isAlpineRockOrSnow);
+
+        EcoAnnualClimateSummary cl = EcoClimatePhysics.ComputeAnnualSummary(in site);
+        Fraction kf = cl.KrummholzHeightFactor;
+
+        // Seasonal deciduous leaf phenology and grass curing from attached weather DOY (or May 1 default).
+        RockiesWeatherModel? weather = _attachedWeather;
+        Fraction doy;
+        if (weather is not null)
+        {
+            Fraction totalDays = WatershedWeatherSamplers.ComputeImmutableStartTotalDays(weather)
+                + weather.SimTimeSeconds.Seconds() / WatershedHistoryConstants.SecondsPerDayFrac;
+            long dayFloor = totalDays.FloorToLong();
+            doy = Fraction.Of(((dayFloor % 365L) + 365L) % 365L + 1L);
+        }
+        else
+        {
+            doy = Fraction.Of(121.0);
+        }
+        Fraction springLeaf = ModelMath.SmoothStep(Fraction.Of(128.0), Fraction.Of(168.0), doy);
+        Fraction autumnDrop = Fraction.One - ModelMath.SmoothStep(Fraction.Of(255.0), Fraction.Of(296.0), doy);
+        Fraction decidPhen = (springLeaf * autumnDrop).LimitTo(Fraction.Of(0.08), Fraction.One);
+        Fraction springGreen = ModelMath.SmoothStep(Fraction.Of(115.0), Fraction.Of(165.0), doy);
+        Fraction autumnCure = ModelMath.SmoothStep(Fraction.Of(215.0), Fraction.Of(282.0), doy);
+        Fraction grassCuring = (Fraction.Of(0.90) - Fraction.Of(0.76) * springGreen + Fraction.Of(0.74) * autumnCure)
+            .LimitTo(Fraction.Of(0.10), Fraction.Of(0.95));
+
+        Fraction g0 = Fraction.Zero, g1 = Fraction.Zero, g2 = Fraction.Zero;
+        Fraction g3 = Fraction.Zero, g4 = Fraction.Zero, g5 = Fraction.Zero;
+
+        if (!isAlpineRockOrSnow)
+        {
+            Span<Fraction> suit = stackalloc Fraction[6];
+            for (int g = 0; g < 6; g++)
+            {
+                ref readonly EcoGuildSpec sp = ref EcoGuildCatalog.Specs[g];
+                if (site.RegolithDepthMeters < sp.MinSoilDepthMeters
+                    || site.SlopeFrac > sp.MaxSlopeFrac
+                    || cl.AnnualGdd5 < sp.GddMin
+                    || (sp.IsTree && kf <= Fraction.Of(0.02)))
+                {
+                    suit[g] = Fraction.Zero;
+                    continue;
+                }
+
+                Fraction fGdd = ((cl.AnnualGdd5.DegreeDays() - sp.GddMin.DegreeDays())
+                    / Fraction.Max(Fraction.One, (sp.GddOpt - sp.GddMin).DegreeDays())).Limit01();
+                Fraction fTemp = EcoGuildCatalog.BetaThermal(in sp, cl.GrowingMeanTempC);
+                Fraction fMoist = EcoGuildCatalog.FeddesMoisture(in sp, site.EquilSoilSaturationFrac, site.RegolithDepthMeters, site.WaterTableDepthMeters);
+                Fraction treeFactor = sp.IsTree ? kf.Sqrt() : Fraction.One;
+                suit[g] = (fGdd * fTemp * fMoist * treeFactor).Limit01();
+            }
+
+            // Partition equilibrium canopy LAI across tree guilds (0=Spruce/Fir, 1=Pine, 2=Aspen) matching Peet zonation.
+            Fraction treeSuitSum = suit[0] + suit[1] + suit[2];
+            if (treeSuitSum > Fraction.Of(1e-4))
+            {
+                Fraction maxTreeSuit = Fraction.Max(suit[0], Fraction.Max(suit[1], suit[2]));
+                Fraction targetTreeLai = (Fraction.Of(0.6) + Fraction.Of(4.2) * maxTreeSuit) * kf.Sqrt();
+                Fraction invSum = Fraction.One / treeSuitSum;
+                g0 = (targetTreeLai * suit[0] * invSum).Min(EcoGuildCatalog.Specs[0].MaxLaiCap.Index());
+                g1 = (targetTreeLai * suit[1] * invSum).Min(EcoGuildCatalog.Specs[1].MaxLaiCap.Index());
+                g2 = (targetTreeLai * suit[2] * invSum).Min(EcoGuildCatalog.Specs[2].MaxLaiCap.Index()) * decidPhen;
+            }
+
+            Fraction canopyShade = (-(Fraction.Of(0.45) * (g0 + g1 + g2))).Exp();
+            g3 = (suit[3] * Fraction.Of(2.2) * canopyShade * decidPhen).Min(EcoGuildCatalog.Specs[3].MaxLaiCap.Index());
+            g4 = (suit[4] * Fraction.Of(1.4) * canopyShade).Min(EcoGuildCatalog.Specs[4].MaxLaiCap.Index());
+            g5 = (suit[5] * Fraction.Of(2.4) * canopyShade * (Fraction.One - grassCuring * Fraction.Of(0.85)))
+                .Min(EcoGuildCatalog.Specs[5].MaxLaiCap.Index());
+        }
+
+        var laiSlots = new EcoGuildSlots<LeafAreaIndex>(
+            LeafAreaIndex.Of(g0), LeafAreaIndex.Of(g1), LeafAreaIndex.Of(g2),
+            LeafAreaIndex.Of(g3), LeafAreaIndex.Of(g4), LeafAreaIndex.Of(g5));
+        var heightSlots = new EcoGuildSlots<Meter>(
+            EcoGuildCatalog.Specs[0].HMaxMeters * kf * Fraction.Of(0.65),
+            EcoGuildCatalog.Specs[1].HMaxMeters * kf * Fraction.Of(0.65),
+            EcoGuildCatalog.Specs[2].HMaxMeters * kf * Fraction.Of(0.65),
+            EcoGuildCatalog.Specs[3].HMaxMeters * Fraction.Of(0.65),
+            EcoGuildCatalog.Specs[4].HMaxMeters * Fraction.Of(0.65),
+            EcoGuildCatalog.Specs[5].HMaxMeters);
+        var phenSlots = new EcoGuildSlots<Fraction>(
+            Fraction.One, Fraction.One, decidPhen, decidPhen, Fraction.One,
+            (Fraction.One - grassCuring).LimitTo(Fraction.Of(0.08), Fraction.One));
+
+        return new EcoCompactedCellSummary(
+            guildLai: laiSlots,
+            guildMeanHeight: heightSlots,
+            guildPhenology: phenSlots,
+            canopyLiquidWaterMeters: Meter.Zero,
+            canopySnowSweMeters: Meter.Zero,
+            grassLiveBiomass: BiomassKgPerM2.Zero,
+            grassCuredBiomass: BiomassKgPerM2.Zero,
+            grassCuringFrac: grassCuring,
+            rootCohesionKpa: PressureKpa.Zero,
+            effectiveRootDepthMeters: Meter.Zero,
+            growingDegreeDays: cl.AnnualGdd5,
+            chillDays: DegreeDaysC.Zero,
+            daysSinceRain: WorldSeconds.Zero,
+            coniferStemsPerHa: StemsPerHectare.Zero,
+            aspenStemsPerHa: StemsPerHectare.Zero,
+            cellFeatureRevision: 0,
+            lastUpdatedWorldTime: WorldTimeSeconds.Epoch);
+    }
+
     /// <summary>Persists a player tree felling stamp on 64 m sub-cell (<paramref name="subX"/>, <paramref name="subZ"/>).</summary>
     public bool ApplyPlayerTreeFelling(int subX, int subZ, PlayerFellingStamp stamp)
         => Ecohydrology.ApplyPlayerFelling(subX, subZ, stamp);
@@ -785,22 +966,30 @@ public sealed class TerrainField
     {
         Fraction x = xMeters.Meters();
         Fraction z = zMeters.Meters();
-        Meter rawElev = RawElevationAt(xMeters, zMeters);
+        Fraction hC = SampleRawHeight(x, z);
+        Meter rawElev = Meter.Meters(hC);
         Meter macroDelta = SampleMacroCarveOffsetMeters(xMeters, zMeters);
         Meter localElev = Meter.Max(Meter.Meters(MinElevationMeters), rawElev + macroDelta);
         Meter aslM = Geology.SampleEffectiveAslMeters(localElev);
 
         Fraction stepM = GradientCoarseStepMeters;
         Fraction twoStep = F2 * stepM;
-        Fraction dhdx = (SampleRawHeight(x + stepM, z) - SampleRawHeight(x - stepM, z)) / twoStep;
-        Fraction dhdz = (SampleRawHeight(x, z + stepM) - SampleRawHeight(x, z - stepM)) / twoStep;
-        Fraction slope = (dhdx * dhdx + dhdz * dhdz).Sqrt();
+        Fraction hXp = SampleRawHeight(x + stepM, z);
+        Fraction hXm = SampleRawHeight(x - stepM, z);
+        Fraction hZp = SampleRawHeight(x, z + stepM);
+        Fraction hZm = SampleRawHeight(x, z - stepM);
+        Fraction dhdx = (hXp - hXm) / twoStep;
+        Fraction dhdz = (hZp - hZm) / twoStep;
+        Fraction slopeSq = dhdx * dhdx + dhdz * dhdz;
+        Fraction slope = slopeSq.Sqrt();
         AngleRad slopeRad = AngleRad.Atan2(slope, Fraction.One);
         Fraction aspectNorthCos = slope > F0_02
             ? (dhdz / slope).LimitTo(-Fraction.One, Fraction.One)
             : Fraction.Zero;
+        Fraction laplacian = (hXp + hXm + hZp + hZm - Fraction.Of(4.0) * hC) / (stepM * stepM);
+        Fraction northness = dhdz / (slopeSq + Fraction.Of(0.04)).Sqrt();
 
-        RockiesGeologySample geo = Geology.SampleAtRaw(xMeters, zMeters, SampleMacroCarvedRawElevationMeters);
+        RockiesGeologySample geo = Geology.SampleAtPrecomputedSurface(xMeters, zMeters, rawElev, slope, laplacian, northness);
         Meter regolithM = geo.RegolithSoilThicknessMeters;
         Fraction rockFade = ModelMath.SmoothStep(Fraction.Of(0.45), Fraction.Of(0.75), slope)
             .Max(ModelMath.SmoothStep(BedrockMinElevMeters, BedrockMinElevMeters + F36, localElev.Meters()));
@@ -864,40 +1053,46 @@ public sealed class TerrainField
         (Fraction dhdx, Fraction dhdz) = SampleRawGradient(x, z, GradientCoarseStepMeters);
         Fraction slope = (dhdx * dhdx + dhdz * dhdz).Sqrt();
         Fraction slopePct = slope * F100;
-        (Fraction fineDhDx, Fraction fineDhDz) = SampleRawGradient(x, z, GradientFineStepMeters);
-        Fraction localSlopePct = (fineDhDx * fineDhDx + fineDhDz * fineDhDz).Sqrt() * F100;
-
-        // Backcountry trail exclusion evaluated purely on raw static terrain.
-        Fraction trailWave = (Fbm2(x * F0_0035 + F2_4, z * F0_0035 - F6_1, _seedTrail) - F0_5).Abs();
-        if (trailWave < F0_0024
-            && h > _waterLevelM + TrailMinAboveWaterMeters
-            && h < TrailMaxElevMeters
-            && slopePct < TrailMaxSlopePct
-            && localSlopePct < TrailMaxLocalSlopePct)
-        {
-            (Fraction step1DhDx, Fraction step1DhDz) = SampleRawGradient(x, z, GradeSampleStepMeters);
-            Fraction oneMeterSlopePct = (step1DhDx * step1DhDx + step1DhDz * step1DhDz).Sqrt() * F100;
-            if (oneMeterSlopePct < TrailMaxLocalSlopePct)
-                return false;
-        }
-
-        // Aspect-aware alpine snowline and exposed bedrock exclusion evaluated purely on static terrain.
-        Fraction northFacing = slope > F0_02 ? dhdz / slope : Fraction.Zero;
-        Fraction snowNoise = (ValueNoise(x * F0_010, z * F0_010, _seedMoisture + 19) - F0_5) * SnowLineNoiseAmpMeters;
-        Fraction snowLine = SnowLineBaseElevMeters - SnowLineNorthDropMeters * northFacing + snowNoise;
-        if (h >= snowLine && slopePct < SnowMaxSlopePct && localSlopePct < SnowMaxLocalSlopePct)
-            return false;
 
         Fraction alpineBlend = ModelMath.SmoothStep(CirqueMinElevMeters, F95, h);
         Fraction rockSlopeThresholdPct = ModelMath.Lerp(F46, F34, alpineBlend);
-        Fraction rockLocalThresholdPct = ModelMath.Lerp(F50, F25, ModelMath.SmoothStep(F70, F95, h));
-        if (h >= BedrockMinElevMeters
-            || slopePct >= rockSlopeThresholdPct
-            || (h >= F90 && localSlopePct >= F25)
-            || (slopePct >= F36 && localSlopePct >= rockLocalThresholdPct))
+        if (h >= BedrockMinElevMeters || slopePct >= rockSlopeThresholdPct)
             return false;
 
-        // 2. Standing lakes & 24 m stream clearance (zero 2 m SPACE invocation on dry upland cells).
+        Fraction trailWave = (Fbm2(x * F0_0035 + F2_4, z * F0_0035 - F6_1, _seedTrail) - F0_5).Abs();
+        bool onTrailBand = trailWave < F0_0024
+            && h > _waterLevelM + TrailMinAboveWaterMeters
+            && h < TrailMaxElevMeters
+            && slopePct < TrailMaxSlopePct;
+
+        Fraction northFacing = slope > F0_02 ? dhdz / slope : Fraction.Zero;
+        Fraction snowNoise = (ValueNoise(x * F0_010, z * F0_010, _seedMoisture + 19) - F0_5) * SnowLineNoiseAmpMeters;
+        Fraction snowLine = SnowLineBaseElevMeters - SnowLineNorthDropMeters * northFacing + snowNoise;
+        bool needFineGrad = onTrailBand || (h >= snowLine && slopePct < SnowMaxSlopePct) || h >= F90 || slopePct >= F36;
+
+        if (needFineGrad)
+        {
+            (Fraction fineDhDx, Fraction fineDhDz) = SampleRawGradient(x, z, GradientFineStepMeters);
+            Fraction localSlopePct = (fineDhDx * fineDhDx + fineDhDz * fineDhDz).Sqrt() * F100;
+
+            if (onTrailBand && localSlopePct < TrailMaxLocalSlopePct)
+            {
+                (Fraction step1DhDx, Fraction step1DhDz) = SampleRawGradient(x, z, GradeSampleStepMeters);
+                Fraction oneMeterSlopePct = (step1DhDx * step1DhDx + step1DhDz * step1DhDz).Sqrt() * F100;
+                if (oneMeterSlopePct < TrailMaxLocalSlopePct)
+                    return false;
+            }
+
+            if (h >= snowLine && slopePct < SnowMaxSlopePct && localSlopePct < SnowMaxLocalSlopePct)
+                return false;
+
+            Fraction rockLocalThresholdPct = ModelMath.Lerp(F50, F25, ModelMath.SmoothStep(F70, F95, h));
+            if ((h >= F90 && localSlopePct >= F25)
+                || (slopePct >= F36 && localSlopePct >= rockLocalThresholdPct))
+                return false;
+        }
+
+        // 2. Standing lakes & 24 m stream clearance (zero 2 m SPACE invocation during ecohydrology spin-up).
         bool hasLake = Hydrology.TrySampleStandingLakeAt(
             xMeters, zMeters, localElev, macroDelta, Meter.Zero,
             out _, out Fraction lakeShoreWetness);
@@ -911,17 +1106,23 @@ public sealed class TerrainField
 
         Fraction halfW = (nearest.ChannelWidthMeters.Meters() * F0_5)
             .Max(HydrologyField.MinResolvableBedHalfWidthFraction);
-        Fraction minClearance = halfW * FFluvialClearanceWidthMult + clearanceFrac;
+        Fraction minClearance = (halfW * FFluvialClearanceWidthMult).Max(halfW + Fraction.Of(2.5)) + clearanceFrac;
         if (nearest.DistanceMeters.Meters() < minClearance)
             return false;
 
-        // Only within the immediate stream-corridor terrace zone (<= 11 m of a real stream) verify static carved bank clearance.
-        if (nearest.DistanceMeters <= Meter.Create(11.0))
+        // Within the immediate stream corridor (<= 10.5 m), check fast 24 m Hydrology bank carve/wetness and
+        // creek flood-terrace clearance (zero 2 m LocalFluvialErosion SPACE tile builds).
+        if (nearest.DistanceMeters <= Meter.Create(10.5))
         {
-            SampleStaticCell(xMeters, zMeters, out _, out WaterSample staticWater);
-            if (staticWater.IsSubmerged
-                || staticWater.BedCarveMeters > FFluvialClearanceMaxCarveMeters
-                || staticWater.WetnessFrac > FFluvialClearanceMaxWetnessFrac)
+            WaterSample hs = Hydrology.SampleAt(xMeters, zMeters);
+            if (hs.IsSubmerged
+                || hs.BedCarveMeters > FFluvialClearanceMaxCarveMeters
+                || hs.WetnessFrac > FFluvialClearanceMaxWetnessFrac)
+                return false;
+
+            if (nearest.DischargeM3PerSec >= DischargeM3PerSec.M3PerSec(Fraction.Of(0.10))
+                && nearest.DistanceMeters <= Meter.Create(9.6)
+                && localElev <= hs.WaterSurfaceMeters + Meter.Create(0.95))
                 return false;
         }
 

@@ -328,6 +328,7 @@ public readonly struct EcoCompactedCellSummary : IEquatable<EcoCompactedCellSumm
     public LeafAreaIndex ConiferLai => GuildLai[PlantGuild.SubalpineConifer] + GuildLai[PlantGuild.MontanePine];
     public LeafAreaIndex AspenLai => GuildLai[PlantGuild.QuakingAspen];
     public LeafAreaIndex GrassLai => GuildLai[PlantGuild.MeadowGrass];
+    public Fraction PhenologyFrac => GuildPhenology[PlantGuild.QuakingAspen];
     public LeafAreaIndex TotalLiveLai =>
         GuildLai.G0 + GuildLai.G1 + GuildLai.G2 + GuildLai.G3 + GuildLai.G4 + GuildLai.G5;
 

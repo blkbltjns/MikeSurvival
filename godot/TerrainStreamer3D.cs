@@ -8517,7 +8517,7 @@ public partial class TerrainStreamer3D : Node3D
         FarEcoCellSummary SampleFarEco(int subX, int subZ)
             => ecoCache.GetOrAdd((subX, subZ), key =>
             {
-                EcoCellFeaturesView eco = terrain.GetCellFeatures(key.SubX, key.SubZ, materializeIfCompacted: false);
+                EcoCompactedCellSummary eco = terrain.SampleFarCanopySummary(key.SubX, key.SubZ);
                 return new FarEcoCellSummary(
                     (float)eco.ConiferLai.Index().ToDisplayDouble(),
                     (float)eco.AspenLai.Index().ToDisplayDouble(),

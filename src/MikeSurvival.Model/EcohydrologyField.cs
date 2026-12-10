@@ -278,6 +278,24 @@ public sealed class EcohydrologyField
     }
 
     /// <summary>
+    /// Returns the compacted/live canopy summary for an already-instantiated 64 m cell without
+    /// spinning up or re-materializing distant cells (O(1), zero allocations).
+    /// </summary>
+    public bool TryGetCellSummary(int subX, int subZ, out EcoCompactedCellSummary summary)
+    {
+        if (!_cells.TryGetValue((subX, subZ), out EcohydrologySubCellState? cell))
+        {
+            summary = default;
+            return false;
+        }
+        lock (cell)
+        {
+            summary = cell.CompactedSummary ?? cell.ToCompactedSummary();
+            return true;
+        }
+    }
+
+    /// <summary>
     /// Adapter matching <see cref="SubCellVegetationCouplingProvider"/> so <see cref="WatershedHydrologyHistory"/>
     /// reads live LAI, transmittance, wind attenuation, canopy conductance, and <see cref="EcohydrologySubCellState.DaysSinceRain"/>
     /// without double-interception or split-brain soil water (Phase-D coupling seam).
@@ -500,11 +518,13 @@ public sealed class EcohydrologyField
         EcoTree[]? trees = cell.Trees;
         if (trees is not null && trees.Length > 0)
         {
+            Span<bool> keepMask = trees.Length <= 512 ? stackalloc bool[trees.Length] : new bool[trees.Length];
             int keep = 0;
             for (int i = 0; i < trees.Length; i++)
             {
-                if (filter(trees[i].XMeters, trees[i].ZMeters, treeClearance))
-                    keep++;
+                bool ok = filter(trees[i].XMeters, trees[i].ZMeters, treeClearance);
+                keepMask[i] = ok;
+                if (ok) keep++;
             }
             if (keep < trees.Length)
             {
@@ -512,7 +532,7 @@ public sealed class EcohydrologyField
                 int w = 0;
                 for (int i = 0; i < trees.Length; i++)
                 {
-                    if (filter(trees[i].XMeters, trees[i].ZMeters, treeClearance))
+                    if (keepMask[i])
                         filtered[w++] = trees[i];
                 }
                 cell.Trees = filtered;
@@ -523,11 +543,13 @@ public sealed class EcohydrologyField
         EcoShrubPatch[]? shrubs = cell.Shrubs;
         if (shrubs is not null && shrubs.Length > 0)
         {
+            Span<bool> keepMask = shrubs.Length <= 512 ? stackalloc bool[shrubs.Length] : new bool[shrubs.Length];
             int keep = 0;
             for (int i = 0; i < shrubs.Length; i++)
             {
-                if (filter(shrubs[i].XMeters, shrubs[i].ZMeters, shrubClearance))
-                    keep++;
+                bool ok = filter(shrubs[i].XMeters, shrubs[i].ZMeters, shrubClearance);
+                keepMask[i] = ok;
+                if (ok) keep++;
             }
             if (keep < shrubs.Length)
             {
@@ -535,7 +557,7 @@ public sealed class EcohydrologyField
                 int w = 0;
                 for (int i = 0; i < shrubs.Length; i++)
                 {
-                    if (filter(shrubs[i].XMeters, shrubs[i].ZMeters, shrubClearance))
+                    if (keepMask[i])
                         filtered[w++] = shrubs[i];
                 }
                 cell.Shrubs = filtered;
