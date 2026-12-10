@@ -1,0 +1,1512 @@
+using System;
+using System.Collections.Generic;
+
+namespace MikeSurvival.Model;
+
+/// <summary>
+/// Tier-1 temporal hydrological state container for a centered 1,024 m x 1,024 m macro-cell
+/// ([-512, +512) origin, sub0 = cell * 16 - 8; 16 x 16 = 256 unified 64 m sub-cells).
+/// Stores <see cref="LastUpdatedWorldTime"/> strictly per 64 m sub-cell and partitions sub-cells
+/// into strictly disjoint D8 watershed sub-basins so two watersheds straddling a ridge crest
+/// never overlap, double-advance, or couple across the divide.
+/// </summary>
+public sealed class MacroCellHydrologyState
+{
+    public const int SubAxis = WatershedHistoryConstants.SubCellsPerMacroAxis;
+    public const int SubCount = WatershedHistoryConstants.SubCellsPerMacroCell;
+
+    private static readonly Meter MinSoilThicknessMeters = Meter.Create(0.01);
+    private static readonly Meter SnowGroundEtThresholdMeters = Meter.Create(0.02);
+    private static readonly Fraction ScaleHeightMeters = Fraction.Of(8434.5);
+    private static readonly Fraction SeaLevelPressureKpa = Fraction.Of(101.325);
+    private static readonly Fraction PsychrometricCoeffPerC = Fraction.Of(0.000665);
+    private static readonly Fraction DeepPercBaseMmPerDay = Fraction.Of(0.40); // Kahn et al. (2008)
+    private static readonly Fraction TwoFrac = Fraction.Of(2.0);
+    private static readonly Fraction QuarterFrac = Fraction.Of(0.25);
+    private static readonly Fraction HalfFrac = Fraction.Of(0.5);
+    private static readonly Fraction SoilFieldCapacitySatFrac = Fraction.Of(0.502); // Rawls et al. (1983) sandy loam
+    private static readonly Fraction DefaultInitialSoilSatFrac = Fraction.Of(0.35);
+    private static readonly Meter DefaultInitialGwMeters = Meter.Create(0.035);
+    private static readonly Fraction SedimentFluxCoeff = Fraction.Of(1e-5);
+    private static readonly Fraction CanopyWetEvapRadCoeff = Fraction.Of(0.68 * 0.0864);
+    private static readonly Fraction SoilEtRadCoeff = Fraction.Of(0.65 * 0.0864);
+    private static readonly Fraction PtAlphaOverLambda = Fraction.Of(1.26 / 2.45);
+    private static readonly Fraction LatentHeatMjPerKg = Fraction.Of(2.45);
+    private static readonly Fraction PenmanWindConst = Fraction.Of(6.43);
+    private static readonly Fraction PenmanWindSlope = Fraction.Of(0.536);
+    private static readonly Fraction CanopySublimMultiplier = Fraction.Of(1.4);
+    private static readonly Fraction CanopySublimMaxMmPerDay = Fraction.Of(3.3);
+    private static readonly Fraction BareEvapEfficiency = Fraction.Of(0.45);
+    private static readonly Fraction TranspEfficiency = Fraction.Of(0.72);
+    private static readonly Fraction InvDormancyTempC = Fraction.Of(1.0 / 6.0);
+    private static readonly Fraction VpdSlopePerKpa = Fraction.Of(0.18);
+    private static readonly Fraction MinVpdFactor = Fraction.Of(0.25);
+    private static readonly Fraction WiltingPointOffset = Fraction.Of(0.10);
+    private static readonly Fraction MinDryCanopyFactor = Fraction.Of(0.15);
+    private static readonly Fraction TranspBeerK = Fraction.Of(0.50);
+    private static readonly Fraction RefCanopyConductanceMps = Fraction.Of(0.006);
+    private static readonly Fraction MaxConductanceScale = Fraction.Of(1.35);
+    private static readonly Fraction MinConductanceScale = Fraction.Of(0.20);
+    private static readonly Fraction TinyCumInfilMeters = Fraction.Of(1e-9);
+    private static readonly Fraction TinyRainRateMps = Fraction.Of(1e-9);
+    private static readonly Fraction TinyTimeTolSec = Fraction.Of(1e-6);
+
+    internal sealed class PartitionExitSlot
+    {
+        public readonly int PartitionId;
+        public readonly int ExitSubLocalIdx;
+        public readonly bool IsOpenWorldBorder;
+
+        public RingFluxSlot LastStepFlux;
+        public WorldTimeSeconds LastStepEndTime;
+        public bool HasLastStepFlux;
+        public OutflowHydrographRing? AsyncRing;
+
+        public PartitionExitSlot(int partitionId, int exitSubLocalIdx, bool isOpenWorldBorder)
+        {
+            PartitionId = partitionId;
+            ExitSubLocalIdx = exitSubLocalIdx;
+            IsOpenWorldBorder = isOpenWorldBorder;
+            LastStepFlux = RingFluxSlot.Zero;
+            LastStepEndTime = WorldTimeSeconds.Zero;
+        }
+    }
+
+    public MacroCellCoord Coord { get; }
+    public int CellX => Coord.CellX;
+    public int CellZ => Coord.CellZ;
+    public int Sub0WorldX => WatershedHistoryConstants.MacroToSub0(CellX);
+    public int Sub0WorldZ => WatershedHistoryConstants.MacroToSub0(CellZ);
+    public string Name { get; }
+
+    // Static 64 m sub-cell topography, geology, D8 topology, and default vegetation (spatial index lz * 16 + lx).
+    public Meter[] BedElevMeters { get; } = new Meter[SubCount];
+    public Meter[] SoilThicknessMeters { get; } = new Meter[SubCount];
+    public Fraction[] FractureWeaknessFrac { get; } = new Fraction[SubCount];
+    public Fraction[] NormalXFrac { get; } = new Fraction[SubCount];
+    public Fraction[] NormalYFrac { get; } = new Fraction[SubCount];
+    public Fraction[] NormalZFrac { get; } = new Fraction[SubCount];
+    public int[] D8DownstreamLocalIdx { get; } = new int[SubCount];
+    public ChannelSlope[] D8Slope { get; } = new ChannelSlope[SubCount];
+    public int[] SubToPartitionId { get; } = new int[SubCount];
+    public int[] SubToReachId { get; } = new int[SubCount];
+    public int[] SubToPondIndex { get; } = new int[SubCount];
+    public bool[] IsPondSubCell { get; } = new bool[SubCount];
+    public bool[] IsSubsurfaceBorderExit { get; } = new bool[SubCount];
+    public SubCellVegetationCoupling[] DefaultVegetation { get; } = new SubCellVegetationCoupling[SubCount];
+
+    // Precomputed static hydrological coefficients (spatial index lz * 16 + lx).
+    public Meter[] SoilCapacityMeters { get; } = new Meter[SubCount];
+    private readonly Meter[] _soilFieldCapMeters = new Meter[SubCount];
+    private readonly Fraction[] _psychroGammaKpaPerC = new Fraction[SubCount];
+    private readonly Fraction[] _deepPercRateMmPerDayAtSat = new Fraction[SubCount];
+    private readonly Fraction[] _darcyBaseLambdaPerSec = new Fraction[SubCount];
+
+    // Mutable per-64 m sub-cell temporal state (spatial index lz * 16 + lx).
+    public WorldTimeSeconds[] LastUpdatedWorldTime { get; } = new WorldTimeSeconds[SubCount];
+    public bool[] IsSubCellInitialized { get; } = new bool[SubCount];
+    public Meter[] CanopyWaterMeters { get; } = new Meter[SubCount];
+    public Meter[] SnowSweMeters { get; } = new Meter[SubCount];
+    public Meter[] SoilWaterMeters { get; } = new Meter[SubCount];
+    public Meter[] CumulativeInfiltrationMeters { get; } = new Meter[SubCount];
+    public Meter[] GroundwaterMeters { get; } = new Meter[SubCount];
+
+    // Reaches, ponds, and partition-level structures.
+    public ChannelReachState[] Reaches { get; set; } = Array.Empty<ChannelReachState>();
+    public BasinStageStorageState[] Ponds { get; set; } = Array.Empty<BasinStageStorageState>();
+
+    public Fraction InitialSoilSaturationFrac { get; set; } = DefaultInitialSoilSatFrac;
+    public Meter InitialGroundwaterMeters { get; set; } = DefaultInitialGwMeters;
+
+    public int PartitionCount { get; private set; }
+    public int WaterStageRevision { get; private set; }
+
+    // Per-partition metadata and topological execution lists.
+    private int[][] _partitionTopoSubCells = Array.Empty<int[]>();
+    private int[][] _partitionReachIndices = Array.Empty<int[]>();
+    private int[][] _partitionPondIndices = Array.Empty<int[]>();
+    private WorldTimeSeconds[] _partitionLastUpdated = Array.Empty<WorldTimeSeconds>();
+    private bool[] _partitionInitialized = Array.Empty<bool>();
+    private WatershedMassLedger[] _partitionLedgers = Array.Empty<WatershedMassLedger>();
+    private Fraction[] _partitionMinMuskingumWeight = Array.Empty<Fraction>();
+    private DischargeM3PerSec[] _partitionMinDischarge = Array.Empty<DischargeM3PerSec>();
+    private bool[] _partitionHasObservedDischarge = Array.Empty<bool>();
+    private int[] _partitionTotalMuskingumSubSteps = Array.Empty<int>();
+    private List<SubBasinPartitionLink>[] _partitionIncomingLinks = Array.Empty<List<SubBasinPartitionLink>>();
+    private List<SubBasinPartitionLink>[] _partitionOutgoingLinks = Array.Empty<List<SubBasinPartitionLink>>();
+    private PartitionExitSlot[] _exitSlots = Array.Empty<PartitionExitSlot>();
+
+    // Reusable per-step reach buffers (disjoint per macro-cell, single-partition step at a time).
+    private DischargeM3PerSec[] _reachInflow = Array.Empty<DischargeM3PerSec>();
+    private VolumeM3[] _reachLateralVol = Array.Empty<VolumeM3>();
+    private DischargeM3PerSec[] _reachOutMean = Array.Empty<DischargeM3PerSec>();
+    private SedimentFluxM3PerSec[] _reachOutMeanQs = Array.Empty<SedimentFluxM3PerSec>();
+    private VolumeM3[] _pondLocalRunoffVol = Array.Empty<VolumeM3>();
+    private VolumeM3[] _pondLocalGwVol = Array.Empty<VolumeM3>();
+    private DischargeM3PerSec[] _pondUpstreamInflow = Array.Empty<DischargeM3PerSec>();
+
+    private bool _isPrecomputed;
+
+    public MacroCellHydrologyState(int cellX, int cellZ, string? name = null)
+    {
+        Coord = new MacroCellCoord(cellX, cellZ);
+        Name = name ?? $"Macro({cellX},{cellZ})";
+
+        for (int i = 0; i < SubCount; i++)
+        {
+            NormalYFrac[i] = Fraction.One;
+            D8DownstreamLocalIdx[i] = -1;
+            D8Slope[i] = ChannelSlope.Zero;
+            SubToPartitionId[i] = 0;
+            SubToReachId[i] = -1;
+            SubToPondIndex[i] = -1;
+            DefaultVegetation[i] = SubCellVegetationCoupling.Bare;
+        }
+    }
+
+    public static int ToLocalIndex(int localSubX, int localSubZ)
+    {
+        if ((uint)localSubX >= SubAxis)
+            throw new ArgumentOutOfRangeException(nameof(localSubX));
+        if ((uint)localSubZ >= SubAxis)
+            throw new ArgumentOutOfRangeException(nameof(localSubZ));
+        return localSubZ * SubAxis + localSubX;
+    }
+
+    /// <summary>
+    /// Validates disjoint D8 partitions, sorts every partition's 64 m sub-cells in canonical
+    /// high-to-low topological order with global (worldSubZ, worldSubX) tie-breaking, and
+    /// precomputes static physical coefficients. Must be called after populating terrain/topology.
+    /// </summary>
+    public void PrecomputePartitionsAndTopology(bool openWorldBorderExitsByDefault = false)
+    {
+        int maxPart = 0;
+        for (int i = 0; i < SubCount; i++)
+        {
+            if (SubToPartitionId[i] < 0)
+                throw new InvalidOperationException($"Sub-cell {i} in {Name} has negative PartitionId.");
+            if (SubToPartitionId[i] > maxPart)
+                maxPart = SubToPartitionId[i];
+        }
+        for (int r = 0; r < Reaches.Length; r++)
+        {
+            if (Reaches[r].PartitionId > maxPart)
+                maxPart = Reaches[r].PartitionId;
+        }
+        for (int p = 0; p < Ponds.Length; p++)
+        {
+            if (Ponds[p].PartitionId > maxPart)
+                maxPart = Ponds[p].PartitionId;
+        }
+
+        PartitionCount = maxPart + 1;
+
+        // Precompute static per-sub-cell hydrological coefficients.
+        for (int s = 0; s < SubCount; s++)
+        {
+            Meter thick = SoilThicknessMeters[s];
+            Meter cap = thick > MinSoilThicknessMeters
+                ? thick * WatershedHydrologyPhysics.SoilEffectivePorosity
+                : Meter.Zero;
+            SoilCapacityMeters[s] = cap;
+            _soilFieldCapMeters[s] = cap * WatershedHydrologyPhysics.SoilFieldCapacityFrac;
+
+            Fraction pRatio = (-(BedElevMeters[s].Meters() / ScaleHeightMeters)).Exp();
+            _psychroGammaKpaPerC[s] = PsychrometricCoeffPerC * SeaLevelPressureKpa * pRatio;
+            _deepPercRateMmPerDayAtSat[s] = DeepPercBaseMmPerDay
+                * (Fraction.One + TwoFrac * FractureWeaknessFrac[s].Limit01());
+
+            Fraction slopeRatio = D8Slope[s].RiseOverRun();
+            _darcyBaseLambdaPerSec[s] = (WatershedHydrologyPhysics.SoilKLatMps.Mps()
+                / WatershedHydrologyPhysics.SoilEffectivePorosity)
+                * (slopeRatio / WatershedHistoryConstants.SubCellSizeMeters.Meters());
+        }
+
+        // Partition sub-cells and sort each partition high-to-low with canonical (worldSubZ, worldSubX) tie-breaks.
+        var partSubLists = new List<int>[PartitionCount];
+        for (int p = 0; p < PartitionCount; p++)
+            partSubLists[p] = new List<int>();
+
+        for (int s = 0; s < SubCount; s++)
+            partSubLists[SubToPartitionId[s]].Add(s);
+
+        _partitionTopoSubCells = new int[PartitionCount][];
+        for (int p = 0; p < PartitionCount; p++)
+        {
+            partSubLists[p].Sort((a, b) =>
+            {
+                // Compare exact meters via Fraction (exact IEEE-754) so near-flat slopes never tie arbitrarily.
+                Fraction ea = BedElevMeters[a].Meters();
+                Fraction eb = BedElevMeters[b].Meters();
+                if (eb > ea) return 1;
+                if (eb < ea) return -1;
+                // Canonical global (worldSubZ, worldSubX) tie-break (matches local lz * 16 + lx within one macro-cell).
+                return a.CompareTo(b);
+            });
+            _partitionTopoSubCells[p] = partSubLists[p].ToArray();
+        }
+
+        // Group reaches per partition in topological upstream -> downstream order.
+        _partitionReachIndices = new int[PartitionCount][];
+        for (int p = 0; p < PartitionCount; p++)
+        {
+            var rList = new List<int>();
+            for (int r = 0; r < Reaches.Length; r++)
+            {
+                if (Reaches[r].PartitionId == p)
+                    rList.Add(r);
+            }
+            _partitionReachIndices[p] = OrderReachesTopologically(rList);
+        }
+
+        // Group ponds per partition.
+        _partitionPondIndices = new int[PartitionCount][];
+        for (int p = 0; p < PartitionCount; p++)
+        {
+            var pondList = new List<int>();
+            for (int pi = 0; pi < Ponds.Length; pi++)
+            {
+                if (Ponds[pi].PartitionId == p)
+                    pondList.Add(pi);
+            }
+            _partitionPondIndices[p] = pondList.ToArray();
+        }
+
+        // Build deterministic exit slots sorted by (PartitionId, ExitSubLocalIdx).
+        var exitList = new List<PartitionExitSlot>();
+        for (int r = 0; r < Reaches.Length; r++)
+        {
+            if (Reaches[r].ExitSubCellLocalIdx >= 0)
+            {
+                AddUniqueExitSlot(exitList, Reaches[r].PartitionId, Reaches[r].ExitSubCellLocalIdx, openWorldBorderExitsByDefault);
+            }
+        }
+        for (int pi = 0; pi < Ponds.Length; pi++)
+        {
+            if (Ponds[pi].ExitSubCellLocalIdx >= 0 && Ponds[pi].SpillTargetReachId < 0)
+            {
+                AddUniqueExitSlot(exitList, Ponds[pi].PartitionId, Ponds[pi].ExitSubCellLocalIdx, openWorldBorderExitsByDefault);
+            }
+        }
+        exitList.Sort((a, b) =>
+        {
+            int cp = a.PartitionId.CompareTo(b.PartitionId);
+            return cp != 0 ? cp : a.ExitSubLocalIdx.CompareTo(b.ExitSubLocalIdx);
+        });
+        _exitSlots = exitList.ToArray();
+
+        _partitionLastUpdated = new WorldTimeSeconds[PartitionCount];
+        _partitionInitialized = new bool[PartitionCount];
+        _partitionLedgers = new WatershedMassLedger[PartitionCount];
+        _partitionMinMuskingumWeight = new Fraction[PartitionCount];
+        _partitionMinDischarge = new DischargeM3PerSec[PartitionCount];
+        _partitionHasObservedDischarge = new bool[PartitionCount];
+        _partitionTotalMuskingumSubSteps = new int[PartitionCount];
+        _partitionIncomingLinks = new List<SubBasinPartitionLink>[PartitionCount];
+        _partitionOutgoingLinks = new List<SubBasinPartitionLink>[PartitionCount];
+
+        for (int p = 0; p < PartitionCount; p++)
+        {
+            _partitionMinMuskingumWeight[p] = Fraction.One;
+            _partitionIncomingLinks[p] = new List<SubBasinPartitionLink>();
+            _partitionOutgoingLinks[p] = new List<SubBasinPartitionLink>();
+        }
+
+        _reachInflow = new DischargeM3PerSec[Reaches.Length];
+        _reachLateralVol = new VolumeM3[Reaches.Length];
+        _reachOutMean = new DischargeM3PerSec[Reaches.Length];
+        _reachOutMeanQs = new SedimentFluxM3PerSec[Reaches.Length];
+        _pondLocalRunoffVol = new VolumeM3[Ponds.Length];
+        _pondLocalGwVol = new VolumeM3[Ponds.Length];
+        _pondUpstreamInflow = new DischargeM3PerSec[Ponds.Length];
+
+        _isPrecomputed = true;
+    }
+
+    /// <summary>First-class queryable soil saturation fraction [0, 1] for a 64 m sub-cell.</summary>
+    public Fraction SampleSoilSaturationFrac(int localSubX, int localSubZ)
+        => SampleSoilSaturationFracByLocalIdx(ToLocalIndex(localSubX, localSubZ));
+
+    public Fraction SampleSoilSaturationFracByLocalIdx(int localIdx)
+    {
+        if (IsPondSubCell[localIdx])
+            return Fraction.One;
+        Meter cap = SoilCapacityMeters[localIdx];
+        if (cap.Meters() <= Fraction.Zero)
+            return Fraction.Zero;
+        return (SoilWaterMeters[localIdx].Meters() / cap.Meters()).Limit01();
+    }
+
+    /// <summary>Water-table depth below ground z_wt (m) consistent with ecohydrology-design.md §3A.3.</summary>
+    public Meter SampleWaterTableDepthMeters(int localSubX, int localSubZ)
+        => SampleWaterTableDepthByLocalIdx(ToLocalIndex(localSubX, localSubZ));
+
+    public Meter SampleWaterTableDepthByLocalIdx(int localIdx)
+    {
+        if (IsPondSubCell[localIdx])
+            return Meter.Zero;
+        Meter hReg = SoilThicknessMeters[localIdx];
+        if (hReg.Meters() <= Fraction.Zero)
+            return Meter.Zero;
+        Fraction sat = SampleSoilSaturationFracByLocalIdx(localIdx);
+        Fraction excess = ((sat - SoilFieldCapacitySatFrac) / (Fraction.One - SoilFieldCapacitySatFrac)).Limit01();
+        return hReg * (Fraction.One - excess);
+    }
+
+    public Meter SampleSnowSweMeters(int localSubX, int localSubZ)
+        => SnowSweMeters[ToLocalIndex(localSubX, localSubZ)];
+
+    public WorldTimeSeconds GetSubCellLastUpdatedTime(int localSubX, int localSubZ)
+        => LastUpdatedWorldTime[ToLocalIndex(localSubX, localSubZ)];
+
+    public bool IsSubCellInitializedAt(int localSubX, int localSubZ)
+        => IsSubCellInitialized[ToLocalIndex(localSubX, localSubZ)];
+
+    public bool IsPartitionInitialized(int partitionId)
+        => _isPrecomputed && (uint)partitionId < (uint)PartitionCount && _partitionInitialized[partitionId];
+
+    public WorldTimeSeconds GetPartitionLastUpdatedTime(int partitionId)
+        => _partitionLastUpdated[partitionId];
+
+    public WatershedMassLedger GetPartitionLedger(int partitionId)
+        => _partitionLedgers[partitionId];
+
+    public Fraction GetPartitionMinMuskingumWeight(int partitionId)
+        => _partitionMinMuskingumWeight[partitionId];
+
+    public DischargeM3PerSec GetPartitionMinObservedDischarge(int partitionId)
+        => _partitionHasObservedDischarge[partitionId] ? _partitionMinDischarge[partitionId] : DischargeM3PerSec.Zero;
+
+    public int GetPartitionMuskingumSubSteps(int partitionId)
+        => _partitionTotalMuskingumSubSteps[partitionId];
+
+    public SubCellHydrologySnapshot GetSubCellSnapshot(int localSubX, int localSubZ)
+    {
+        int idx = ToLocalIndex(localSubX, localSubZ);
+        int partId = SubToPartitionId[idx];
+        int rId = SubToReachId[idx];
+        int pondIdx = SubToPondIndex[idx];
+
+        DischargeM3PerSec reachQ = (rId >= 0 && rId < Reaches.Length)
+            ? Reaches[rId].LastStepMeanQ
+            : DischargeM3PerSec.Zero;
+
+        Meter pondStage = Meter.Zero;
+        Meter pondIce = Meter.Zero;
+        VolumeM3 pondVol = VolumeM3.Zero;
+        if (pondIdx >= 0 && pondIdx < Ponds.Length)
+        {
+            pondStage = Ponds[pondIdx].StageMeters;
+            pondIce = Ponds[pondIdx].IceThicknessMeters;
+            pondVol = Ponds[pondIdx].Volume;
+        }
+
+        return new SubCellHydrologySnapshot(
+            coord: new SubCellCoord(Sub0WorldX + localSubX, Sub0WorldZ + localSubZ),
+            partitionId: partId,
+            isInitialized: IsSubCellInitialized[idx],
+            lastUpdatedWorldTime: LastUpdatedWorldTime[idx],
+            canopyWaterMeters: CanopyWaterMeters[idx],
+            snowSweMeters: SnowSweMeters[idx],
+            soilWaterMeters: SoilWaterMeters[idx],
+            cumulativeInfiltrationMeters: CumulativeInfiltrationMeters[idx],
+            groundwaterMeters: GroundwaterMeters[idx],
+            soilSaturationFrac: SampleSoilSaturationFracByLocalIdx(idx),
+            waterTableDepthMeters: SampleWaterTableDepthByLocalIdx(idx),
+            reachDischargeM3PerSec: reachQ,
+            pondStageMeters: pondStage,
+            pondIceThicknessMeters: pondIce,
+            pondVolumeM3: pondVol);
+    }
+
+    public Meter GetPartitionMeanSweMeters(int partitionId)
+    {
+        EnsurePrecomputed();
+        int[] subs = _partitionTopoSubCells[partitionId];
+        Fraction sumM = Fraction.Zero;
+        int landCount = 0;
+        for (int i = 0; i < subs.Length; i++)
+        {
+            int s = subs[i];
+            if (IsPondSubCell[s]) continue;
+            sumM = sumM + SnowSweMeters[s].Meters();
+            landCount++;
+        }
+        return landCount > 0 ? Meter.Meters(sumM / Fraction.Of(landCount)) : Meter.Zero;
+    }
+
+    public Meter GetMeanSweMeters()
+    {
+        Fraction sumM = Fraction.Zero;
+        int landCount = 0;
+        for (int s = 0; s < SubCount; s++)
+        {
+            if (IsPondSubCell[s]) continue;
+            sumM = sumM + SnowSweMeters[s].Meters();
+            landCount++;
+        }
+        return landCount > 0 ? Meter.Meters(sumM / Fraction.Of(landCount)) : Meter.Zero;
+    }
+
+    public Fraction GetPartitionMeanSoilSaturationFrac(int partitionId)
+    {
+        EnsurePrecomputed();
+        int[] subs = _partitionTopoSubCells[partitionId];
+        Fraction sum = Fraction.Zero;
+        int count = 0;
+        for (int i = 0; i < subs.Length; i++)
+        {
+            int s = subs[i];
+            if (IsPondSubCell[s] || SoilCapacityMeters[s].Meters() <= Fraction.Zero) continue;
+            sum = sum + SampleSoilSaturationFracByLocalIdx(s);
+            count++;
+        }
+        return count > 0 ? sum / Fraction.Of(count) : Fraction.Zero;
+    }
+
+    public Fraction GetMeanSoilSaturationFrac()
+    {
+        Fraction sum = Fraction.Zero;
+        int count = 0;
+        for (int s = 0; s < SubCount; s++)
+        {
+            if (IsPondSubCell[s] || SoilCapacityMeters[s].Meters() <= Fraction.Zero) continue;
+            sum = sum + SampleSoilSaturationFracByLocalIdx(s);
+            count++;
+        }
+        return count > 0 ? sum / Fraction.Of(count) : Fraction.Zero;
+    }
+
+    public VolumeM3 GetPartitionStoredWaterVolume(int partitionId)
+    {
+        EnsurePrecomputed();
+        int[] subs = _partitionTopoSubCells[partitionId];
+        Fraction depthSumM = Fraction.Zero;
+        for (int i = 0; i < subs.Length; i++)
+        {
+            int s = subs[i];
+            if (IsPondSubCell[s]) continue;
+            depthSumM = depthSumM
+                + CanopyWaterMeters[s].Meters()
+                + SnowSweMeters[s].Meters()
+                + SoilWaterMeters[s].Meters()
+                + GroundwaterMeters[s].Meters();
+        }
+
+        VolumeM3 total = WatershedHistoryConstants.SubCellAreaM2 * Meter.Meters(depthSumM);
+
+        int[] ponds = _partitionPondIndices[partitionId];
+        for (int i = 0; i < ponds.Length; i++)
+            total += Ponds[ponds[i]].Volume;
+
+        int[] reaches = _partitionReachIndices[partitionId];
+        for (int i = 0; i < reaches.Length; i++)
+            total += Reaches[reaches[i]].ChannelStorage;
+
+        return total;
+    }
+
+    public VolumeM3 GetTotalStoredWaterVolume()
+    {
+        EnsurePrecomputed();
+        VolumeM3 sum = VolumeM3.Zero;
+        for (int p = 0; p < PartitionCount; p++)
+        {
+            if (_partitionInitialized[p])
+                sum += GetPartitionStoredWaterVolume(p);
+        }
+        return sum;
+    }
+
+    public DischargeM3PerSec GetPartitionPrimaryExitDischarge(int partitionId)
+    {
+        EnsurePrecomputed();
+        int[] reaches = _partitionReachIndices[partitionId];
+        if (reaches.Length == 0)
+            return DischargeM3PerSec.Zero;
+        return Reaches[reaches[reaches.Length - 1]].LastStepMeanQ;
+    }
+
+    internal IReadOnlyList<SubBasinPartitionLink> GetPartitionIncomingLinks(int partitionId)
+        => _partitionIncomingLinks[partitionId];
+
+    internal IReadOnlyList<SubBasinPartitionLink> GetPartitionOutgoingLinks(int partitionId)
+        => _partitionOutgoingLinks[partitionId];
+
+    internal void RegisterIncomingLink(in SubBasinPartitionLink link)
+    {
+        EnsurePrecomputed();
+        var list = _partitionIncomingLinks[link.TargetPartitionId];
+        list.Add(link);
+        list.Sort(CompareLinksCanonically);
+    }
+
+    internal void RegisterOutgoingLink(in SubBasinPartitionLink link)
+    {
+        EnsurePrecomputed();
+        var list = _partitionOutgoingLinks[link.SourcePartitionId];
+        list.Add(link);
+        list.Sort(CompareLinksCanonically);
+    }
+
+    internal PartitionExitSlot? FindExitSlot(int partitionId, int exitSubLocalIdx)
+    {
+        for (int i = 0; i < _exitSlots.Length; i++)
+        {
+            if (_exitSlots[i].PartitionId == partitionId && _exitSlots[i].ExitSubLocalIdx == exitSubLocalIdx)
+                return _exitSlots[i];
+        }
+        return null;
+    }
+
+    internal void EnsurePartitionAsyncRings(
+        int partitionId,
+        WorldTimeSeconds targetEndTime,
+        HashSet<(MacroCellHydrologyState Cell, int PartitionId)> activeBatch,
+        OutflowHydrographRingPool ringPool)
+    {
+        var outgoing = _partitionOutgoingLinks[partitionId];
+        for (int i = 0; i < _exitSlots.Length; i++)
+        {
+            PartitionExitSlot slot = _exitSlots[i];
+            if (slot.PartitionId != partitionId) continue;
+
+            bool needsRing = false;
+            int linkedReceiverCount = 0;
+            for (int k = 0; k < outgoing.Count; k++)
+            {
+                SubBasinPartitionLink link = outgoing[k];
+                if (link.SourceExitSubLocalIdx != slot.ExitSubLocalIdx) continue;
+                linkedReceiverCount++;
+
+                bool receiverInBatch = activeBatch.Contains((link.TargetCell, link.TargetPartitionId));
+                if (!receiverInBatch)
+                {
+                    bool receiverCaughtUp = link.TargetCell.IsPartitionInitialized(link.TargetPartitionId)
+                        && link.TargetCell.GetPartitionLastUpdatedTime(link.TargetPartitionId) >= targetEndTime;
+                    if (!receiverCaughtUp)
+                    {
+                        needsRing = true;
+                        break;
+                    }
+                }
+            }
+
+            if (linkedReceiverCount == 0 && slot.IsOpenWorldBorder)
+                needsRing = true;
+
+            if (needsRing && slot.AsyncRing is null)
+                slot.AsyncRing = ringPool.Rent();
+        }
+    }
+
+    internal void ReleaseCaughtUpRings(int partitionId, OutflowHydrographRingPool ringPool)
+    {
+        if (!_partitionInitialized[partitionId])
+            return;
+
+        WorldTimeSeconds srcTime = _partitionLastUpdated[partitionId];
+        var outgoing = _partitionOutgoingLinks[partitionId];
+
+        for (int i = 0; i < _exitSlots.Length; i++)
+        {
+            PartitionExitSlot slot = _exitSlots[i];
+            if (slot.PartitionId != partitionId || slot.AsyncRing is null) continue;
+
+            int linkedCount = 0;
+            bool allCaughtUp = true;
+            for (int k = 0; k < outgoing.Count; k++)
+            {
+                SubBasinPartitionLink link = outgoing[k];
+                if (link.SourceExitSubLocalIdx != slot.ExitSubLocalIdx) continue;
+                linkedCount++;
+
+                if (!link.TargetCell.IsPartitionInitialized(link.TargetPartitionId)
+                    || link.TargetCell.GetPartitionLastUpdatedTime(link.TargetPartitionId) < srcTime)
+                {
+                    allCaughtUp = false;
+                    break;
+                }
+            }
+
+            if ((linkedCount > 0 && allCaughtUp) || (linkedCount == 0 && !slot.IsOpenWorldBorder))
+            {
+                ringPool.Return(slot.AsyncRing);
+                slot.AsyncRing = null;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Resets volatile hydrological state strictly on <paramref name="partitionId"/> back to
+    /// <paramref name="waterYearStartTime"/> while preserving opposite-divide partitions and all
+    /// persisted player dam/trench edits on <see cref="Ponds"/>.
+    /// </summary>
+    public void ResetPartitionVolatileToWaterYearAnchor(
+        int partitionId,
+        WorldTimeSeconds waterYearStartTime,
+        OutflowHydrographRingPool? ringPool = null)
+    {
+        EnsurePrecomputed();
+
+        int[] subs = _partitionTopoSubCells[partitionId];
+        for (int i = 0; i < subs.Length; i++)
+        {
+            int s = subs[i];
+            LastUpdatedWorldTime[s] = waterYearStartTime;
+            IsSubCellInitialized[s] = true;
+            CanopyWaterMeters[s] = Meter.Zero;
+            SnowSweMeters[s] = Meter.Zero;
+            CumulativeInfiltrationMeters[s] = Meter.Zero;
+
+            if (IsPondSubCell[s])
+            {
+                SoilWaterMeters[s] = Meter.Zero;
+                GroundwaterMeters[s] = Meter.Zero;
+            }
+            else
+            {
+                SoilWaterMeters[s] = SoilCapacityMeters[s] * InitialSoilSaturationFrac;
+                GroundwaterMeters[s] = InitialGroundwaterMeters;
+            }
+        }
+
+        int[] ponds = _partitionPondIndices[partitionId];
+        for (int i = 0; i < ponds.Length; i++)
+            Ponds[ponds[i]].ResetVolatile();
+
+        int[] reaches = _partitionReachIndices[partitionId];
+        for (int i = 0; i < reaches.Length; i++)
+            Reaches[reaches[i]].ResetVolatile();
+
+        for (int i = 0; i < _exitSlots.Length; i++)
+        {
+            PartitionExitSlot slot = _exitSlots[i];
+            if (slot.PartitionId != partitionId) continue;
+            slot.LastStepFlux = RingFluxSlot.Zero;
+            slot.HasLastStepFlux = false;
+            slot.LastStepEndTime = waterYearStartTime;
+            if (slot.AsyncRing is not null)
+            {
+                if (ringPool is not null)
+                {
+                    ringPool.Return(slot.AsyncRing);
+                    slot.AsyncRing = null;
+                }
+                else
+                {
+                    slot.AsyncRing.Reset();
+                }
+            }
+        }
+
+        _partitionInitialized[partitionId] = true;
+        _partitionLastUpdated[partitionId] = waterYearStartTime;
+        _partitionMinMuskingumWeight[partitionId] = Fraction.One;
+        _partitionMinDischarge[partitionId] = DischargeM3PerSec.Zero;
+        _partitionHasObservedDischarge[partitionId] = false;
+        _partitionTotalMuskingumSubSteps[partitionId] = 0;
+
+        _partitionLedgers[partitionId].Reset();
+        _partitionLedgers[partitionId].InitialStorage = GetPartitionStoredWaterVolume(partitionId);
+    }
+
+    /// <summary>
+    /// Advances strictly <paramref name="partitionId"/> across one canonical tick [tStart, tStart + dt]
+    /// using pure deterministic weather, coupled vegetation, Green-Ampt infiltration, separated 3-component ET,
+    /// Darcy lateral seepage, analytical-Newton basin V(h), and Todini (2007) Muskingum-Cunge routing.
+    /// </summary>
+    internal void StepPartitionCanonicalTick(
+        int partitionId,
+        WorldTimeSeconds tickStartTime,
+        WorldSeconds dt,
+        bool isDailyTick,
+        long canonicalSlotIndex,
+        int subDailySlotsPerDay,
+        WatershedWeatherSampler weatherSampler,
+        SubCellVegetationCouplingProvider? vegetationProvider)
+    {
+        EnsurePrecomputed();
+
+        WorldTimeSeconds tickEndTime = tickStartTime + dt;
+        Fraction dtSec = dt.Seconds();
+        Fraction mmPerDayToMeters = (Fraction.Of(0.001) / WatershedHistoryConstants.SecondsPerDayFrac) * dtSec;
+        Meter ksDtMeters = WatershedHydrologyPhysics.SoilKsMps * dt;
+        Fraction wfDecayFrac = (-(dtSec / WatershedHydrologyPhysics.WettingFrontRedistTauSec.Seconds())).Exp();
+        Fraction gwReleaseFrac = Fraction.One - (-(dtSec / WatershedHydrologyPhysics.GwBaseflowRecessionTauSec.Seconds())).Exp();
+
+        int[] reaches = _partitionReachIndices[partitionId];
+        for (int i = 0; i < reaches.Length; i++)
+        {
+            int r = reaches[i];
+            _reachInflow[r] = DischargeM3PerSec.Zero;
+            _reachLateralVol[r] = VolumeM3.Zero;
+            _reachOutMean[r] = DischargeM3PerSec.Zero;
+            _reachOutMeanQs[r] = SedimentFluxM3PerSec.Zero;
+        }
+
+        int[] ponds = _partitionPondIndices[partitionId];
+        for (int i = 0; i < ponds.Length; i++)
+        {
+            int pi = ponds[i];
+            _pondLocalRunoffVol[pi] = VolumeM3.Zero;
+            _pondLocalGwVol[pi] = VolumeM3.Zero;
+            _pondUpstreamInflow[pi] = DischargeM3PerSec.Zero;
+        }
+
+        // 1. Read upstream inflows from incoming links in canonical order (direct lockstep OR async ring).
+        var incoming = _partitionIncomingLinks[partitionId];
+        VolumeM3 stepUpstreamInflowVol = VolumeM3.Zero;
+
+        for (int u = 0; u < incoming.Count; u++)
+        {
+            SubBasinPartitionLink link = incoming[u];
+            PartitionExitSlot srcSlot = link.SourceCell.FindExitSlot(link.SourcePartitionId, link.SourceExitSubLocalIdx)
+                ?? throw new InvalidOperationException(
+                    $"Missing exit slot (partition {link.SourcePartitionId}, sub {link.SourceExitSubLocalIdx}) on {link.SourceCell.Name}.");
+
+            RingFluxSlot flux;
+            if (srcSlot.HasLastStepFlux && (srcSlot.LastStepEndTime.Seconds() - tickEndTime.Seconds()).Abs() <= TinyTimeTolSec)
+            {
+                // Lockstep direct handoff (0 B ring overhead!).
+                flux = srcSlot.LastStepFlux;
+            }
+            else if (srcSlot.AsyncRing is not null)
+            {
+                bool ok = isDailyTick
+                    ? srcSlot.AsyncRing.TryReadDay(canonicalSlotIndex, out flux)
+                    : srcSlot.AsyncRing.TryReadSubDaily(canonicalSlotIndex, out flux);
+                if (!ok)
+                {
+                    throw new InvalidOperationException(
+                        $"Missing upstream async ring slot {(isDailyTick ? "day" : "sub-daily")} {canonicalSlotIndex} from {link.SourceCell.Name} -> {Name}.");
+                }
+            }
+            else
+            {
+                throw new InvalidOperationException(
+                    $"Upstream partition ({link.SourceCell.Name}, p={link.SourcePartitionId}) is neither in lockstep nor backed by an async ring at slot {canonicalSlotIndex}.");
+            }
+
+            stepUpstreamInflowVol += (flux.SurfaceQ + flux.SubsurfaceDarcyQ) * dt;
+
+            if (flux.SurfaceQ.CubicMetersPerSec() > Fraction.Zero)
+            {
+                if (link.IntoPondDirectly)
+                    _pondUpstreamInflow[link.TargetPondIndex] += flux.SurfaceQ;
+                else if (link.TargetReachId >= 0)
+                    _reachInflow[link.TargetReachId] += flux.SurfaceQ;
+            }
+
+            // Lateral Darcy subsurface seepage entering a receiving 64 m sub-cell (or pond/reach if unmapped).
+            if (flux.SubsurfaceDarcyQ.CubicMetersPerSec() > Fraction.Zero)
+            {
+                VolumeM3 subInVol = flux.SubsurfaceDarcyQ * dt;
+                int recSub = link.TargetReceiveSubLocalIdx;
+                if (recSub >= 0 && !IsPondSubCell[recSub] && SoilCapacityMeters[recSub].Meters() > Fraction.Zero)
+                {
+                    Meter subInDepth = subInVol / WatershedHistoryConstants.SubCellAreaM2;
+                    Meter cap = SoilCapacityMeters[recSub];
+                    Meter updated = SoilWaterMeters[recSub] + subInDepth;
+                    if (updated.Meters() > cap.Meters())
+                    {
+                        Meter dunneExcess = Meter.Meters(updated.Meters() - cap.Meters());
+                        SoilWaterMeters[recSub] = cap;
+                        VolumeM3 dunneVol = WatershedHistoryConstants.SubCellAreaM2 * dunneExcess;
+                        RouteSubCellWaterToSink(recSub, dunneVol, VolumeM3.Zero);
+                    }
+                    else
+                    {
+                        SoilWaterMeters[recSub] = updated;
+                    }
+                }
+                else if (link.IntoPondDirectly)
+                {
+                    _pondLocalGwVol[link.TargetPondIndex] += subInVol;
+                }
+                else if (link.TargetReachId >= 0)
+                {
+                    _reachLateralVol[link.TargetReachId] += subInVol;
+                }
+            }
+        }
+
+        // 2. Step all 64 m sub-cells in this partition in canonical topological (high-to-low) order.
+        Fraction accPrecipDepthM = Fraction.Zero;
+        Fraction accCanopyEvapDepthM = Fraction.Zero;
+        Fraction accBareEvapDepthM = Fraction.Zero;
+        Fraction accTranspDepthM = Fraction.Zero;
+        Fraction accSnowSublimDepthM = Fraction.Zero;
+        VolumeM3 partitionBorderSubsurfaceOutVol = VolumeM3.Zero;
+
+        int[] topoSubs = _partitionTopoSubCells[partitionId];
+        for (int idx = 0; idx < topoSubs.Length; idx++)
+        {
+            int s = topoSubs[idx];
+            if (IsPondSubCell[s])
+            {
+                LastUpdatedWorldTime[s] = tickEndTime;
+                IsSubCellInitialized[s] = true;
+                continue;
+            }
+
+            int lx = s % SubAxis;
+            int lz = s / SubAxis;
+            int worldSubX = Sub0WorldX + lx;
+            int worldSubZ = Sub0WorldZ + lz;
+            Meter wx = WatershedHistoryConstants.SubToWorldCenterMeters(worldSubX);
+            Meter wz = WatershedHistoryConstants.SubToWorldCenterMeters(worldSubZ);
+
+            WatershedWeatherForcing w = SampleForcingForTick(
+                weatherSampler, wx, wz, BedElevMeters[s],
+                NormalXFrac[s], NormalYFrac[s], NormalZFrac[s],
+                tickStartTime, dt, isDailyTick);
+
+            Fraction currentSat = SampleSoilSaturationFracByLocalIdx(s);
+            SubCellVegetationCoupling veg = vegetationProvider is not null
+                ? vegetationProvider(worldSubX, worldSubZ, tickStartTime, currentSat)
+                : DefaultVegetation[s];
+
+            Fraction airTC = w.AirTempC.Celsius();
+            Fraction rh = w.RelativeHumidityFrac;
+            Fraction oneMinusRh = Fraction.Max(Fraction.Zero, Fraction.One - rh);
+            Fraction solarW = w.SolarIrradianceWPerM2.WPerM2();
+            Fraction windMps = w.WindSpeedMps.Mps();
+
+            Fraction rainFallM = w.RainRateMps.Mps() * dtSec;
+            Fraction snowFallM = w.SnowSweRateMps.Mps() * dtSec;
+            accPrecipDepthM = accPrecipDepthM + rainFallM + snowFallM;
+
+            Fraction cwM = CanopyWaterMeters[s].Meters();
+            Fraction sweM = SnowSweMeters[s].Meters();
+            Fraction swM = SoilWaterMeters[s].Meters();
+            Fraction soilCapM = SoilCapacityMeters[s].Meters();
+
+            // 2a. Canopy rain & snow interception.
+            Fraction vegCover = veg.CanopyInterceptionFrac;
+            Fraction rainCapM = veg.RainInterceptionCapacityMeters.Meters();
+            Fraction snowCapM = veg.SnowInterceptionCapacityMeters.Meters();
+            if (vegCover > Fraction.Zero)
+            {
+                if (rainFallM > Fraction.Zero && rainCapM > Fraction.Zero)
+                {
+                    Fraction rem = rainCapM - cwM;
+                    if (rem > Fraction.Zero)
+                    {
+                        Fraction intercepted = Fraction.Min(rainFallM * vegCover, rem);
+                        cwM = cwM + intercepted;
+                        rainFallM = rainFallM - intercepted;
+                    }
+                }
+
+                if (snowFallM > Fraction.Zero && snowCapM > Fraction.Zero)
+                {
+                    Fraction maxCap = Fraction.Max(snowCapM, rainCapM);
+                    Fraction rem = maxCap - cwM;
+                    if (rem > Fraction.Zero)
+                    {
+                        Fraction intercepted = Fraction.Min(snowFallM * veg.OverstoryCoverFrac, rem);
+                        cwM = cwM + intercepted;
+                        snowFallM = snowFallM - intercepted;
+                    }
+                }
+            }
+
+            sweM = sweM + snowFallM;
+
+            // Vapor pressure terms (only when canopy is wet, snow is present, or daytime soil ET active).
+            bool noRain = w.RainRateMps.Mps() <= TinyRainRateMps;
+            bool needVapor = (cwM > Fraction.Zero)
+                || (sweM > Fraction.Zero && noRain)
+                || (airTC > Fraction.Zero && solarW > Fraction.Zero && soilCapM > Fraction.Zero && swM > Fraction.Zero && sweM < SnowGroundEtThresholdMeters.Meters());
+
+            Fraction esW = Fraction.Zero;
+            Fraction deltaW = Fraction.Zero;
+            Fraction esI = Fraction.Zero;
+            if (needVapor)
+            {
+                PressureKpa esWaterKpa = WatershedHydrologyPhysics.ComputeSaturationVaporPressureWaterKpa(w.AirTempC);
+                VaporPressureSlopeKpaPerC slopeKpaPerC = WatershedHydrologyPhysics.ComputeVaporPressureSlopeKpaPerC(w.AirTempC, esWaterKpa);
+                esW = esWaterKpa.Kpa();
+                deltaW = slopeKpaPerC.KpaPerC();
+                esI = airTC <= Fraction.Zero
+                    ? WatershedHydrologyPhysics.ComputeSaturationVaporPressureIceKpa(w.AirTempC).Kpa()
+                    : esW;
+            }
+
+            // 2b. Canopy evaporation / sublimation & warm snow unloading.
+            if (cwM > Fraction.Zero)
+            {
+                if (airTC > Fraction.Zero)
+                {
+                    Fraction gamma = _psychroGammaKpaPerC[s];
+                    Fraction rnCan = CanopyWetEvapRadCoeff * solarW * vegCover;
+                    Fraction eCanMmD = (deltaW * rnCan + gamma * PenmanWindConst * (Fraction.One + PenmanWindSlope * windMps) * (esW * oneMinusRh))
+                                     / (LatentHeatMjPerKg * (deltaW + gamma));
+                    Fraction eCanM = Fraction.Max(Fraction.Zero, eCanMmD) * mmPerDayToMeters;
+                    Fraction ev = Fraction.Min(eCanM, cwM);
+                    cwM = cwM - ev;
+                    accCanopyEvapDepthM = accCanopyEvapDepthM + ev;
+
+                    if (cwM > rainCapM)
+                    {
+                        rainFallM = rainFallM + (cwM - rainCapM);
+                        cwM = rainCapM;
+                    }
+                }
+                else if (noRain)
+                {
+                    Fraction vpdIce = esI - rh * esW;
+                    if (vpdIce > Fraction.Zero)
+                    {
+                        Fraction subMmD = CanopySublimMultiplier
+                            * WatershedHydrologyPhysics.SublimBaseMmPerDayKpa
+                            * (Fraction.One + WatershedHydrologyPhysics.SublimWindCoeffPerMps * windMps)
+                            * vpdIce;
+                        if (subMmD > CanopySublimMaxMmPerDay)
+                            subMmD = CanopySublimMaxMmPerDay;
+                        Fraction subM = Fraction.Min(subMmD * mmPerDayToMeters, cwM);
+                        cwM = cwM - subM;
+                        accCanopyEvapDepthM = accCanopyEvapDepthM + subM;
+                    }
+                }
+            }
+            CanopyWaterMeters[s] = Meter.Meters(cwM);
+
+            // 2c. Ground snowpack melt (Beer-Lambert shaded Hock) & Hood sublimation.
+            Fraction meltM = Fraction.Zero;
+            if (sweM > Fraction.Zero)
+            {
+                if (airTC > Fraction.Zero)
+                {
+                    Fraction groundSolarW = solarW * veg.CanopyTransmittance;
+                    Fraction m = (WatershedHydrologyPhysics.DdfMmPerDayC
+                        + WatershedHydrologyPhysics.ASnowMeltMmPerDayCWPerM2 * groundSolarW)
+                        * airTC * mmPerDayToMeters;
+                    meltM = Fraction.Min(Fraction.Max(Fraction.Zero, m), sweM);
+                    sweM = sweM - meltM;
+                }
+
+                if (sweM > Fraction.Zero && noRain)
+                {
+                    Fraction vpdIce = esI - rh * esW;
+                    if (vpdIce > Fraction.Zero)
+                    {
+                        Fraction groundWind = windMps * veg.GroundWindMultiplier;
+                        Fraction subMmD = WatershedHydrologyPhysics.SublimBaseMmPerDayKpa
+                            * (Fraction.One + WatershedHydrologyPhysics.SublimWindCoeffPerMps * groundWind)
+                            * vpdIce;
+                        if (subMmD > WatershedHydrologyPhysics.SublimMaxMmPerDay)
+                            subMmD = WatershedHydrologyPhysics.SublimMaxMmPerDay;
+                        Fraction subM = Fraction.Min(subMmD * mmPerDayToMeters, sweM);
+                        sweM = sweM - subM;
+                        accSnowSublimDepthM = accSnowSublimDepthM + subM;
+                    }
+                }
+            }
+            SnowSweMeters[s] = Meter.Meters(sweM);
+
+            // 2d. Integrated Green-Ampt infiltration with exact Ks*dt short-circuit.
+            Fraction supplyM = rainFallM + meltM;
+            Fraction infilM = Fraction.Zero;
+            if (soilCapM > Fraction.Zero)
+            {
+                Fraction ciM = CumulativeInfiltrationMeters[s].Meters();
+                Fraction ksDtM = ksDtMeters.Meters();
+
+                if (supplyM > Fraction.Zero)
+                {
+                    Fraction availPoreM = soilCapM - swM;
+                    if (availPoreM > Fraction.Zero)
+                    {
+                        if (supplyM <= ksDtM)
+                        {
+                            infilM = Fraction.Min(supplyM, availPoreM);
+                        }
+                        else
+                        {
+                            Fraction sat = (swM / soilCapM).Limit01();
+                            Fraction deltaTheta = Fraction.Max(
+                                Fraction.Of(1e-4),
+                                WatershedHydrologyPhysics.SoilEffectivePorosity * (Fraction.One - sat));
+                            Meter psiDelta = WatershedHydrologyPhysics.SoilSuctionHeadMeters * deltaTheta;
+                            Meter potInfil = WatershedHydrologyPhysics.SolveIntegratedGreenAmptStep(
+                                Meter.Meters(ciM), psiDelta, ksDtMeters);
+                            Fraction capLim = Fraction.Min(potInfil.Meters(), availPoreM);
+                            infilM = Fraction.Min(supplyM, capLim);
+                        }
+                        swM = swM + infilM;
+                        ciM = ciM + infilM;
+                    }
+                }
+
+                if (supplyM < ksDtM && ciM > Fraction.Zero)
+                {
+                    ciM = ciM * wfDecayFrac;
+                    if (ciM < TinyCumInfilMeters)
+                        ciM = Fraction.Zero;
+                }
+                CumulativeInfiltrationMeters[s] = Meter.Meters(ciM);
+            }
+            Fraction surfRunoffM = Fraction.Max(Fraction.Zero, supplyM - infilM);
+
+            // 2e. Separated Bare-Soil Evaporation + LAI-Driven Root-Zone Transpiration (#140).
+            if (soilCapM > Fraction.Zero
+                && swM > Fraction.Zero
+                && sweM < SnowGroundEtThresholdMeters.Meters()
+                && airTC > Fraction.Zero
+                && solarW > Fraction.Zero)
+            {
+                Fraction sat = (swM / soilCapM).Limit01();
+                Fraction gamma = _psychroGammaKpaPerC[s];
+                Fraction ptRn = PtAlphaOverLambda * (deltaW / (deltaW + gamma)) * (SoilEtRadCoeff * solarW);
+
+                Fraction bareFrac = veg.BareGroundFrac;
+                if (bareFrac > Fraction.Zero)
+                {
+                    Fraction bareMoist = Fraction.Min(Fraction.One, sat * TwoFrac);
+                    Fraction ritchieAtten = Fraction.One / (Fraction.One + veg.DaysSinceRain).Sqrt();
+                    Fraction eBareM = ptRn * bareFrac * BareEvapEfficiency * bareMoist * ritchieAtten * mmPerDayToMeters;
+                    Fraction eb = Fraction.Min(Fraction.Max(Fraction.Zero, eBareM), swM);
+                    swM = swM - eb;
+                    accBareEvapDepthM = accBareEvapDepthM + eb;
+                }
+
+                Fraction activeLai = veg.ActiveTranspirationLai.Index();
+                if (activeLai > Fraction.Zero && swM > Fraction.Zero)
+                {
+                    Fraction activeCover = Fraction.One - (-(TranspBeerK * activeLai)).Exp();
+                    if (vegCover > Fraction.Zero && activeCover > vegCover)
+                        activeCover = vegCover;
+
+                    Fraction dormancy = Fraction.Min(Fraction.One, airTC * InvDormancyTempC);
+                    Fraction fVpd = Fraction.Max(MinVpdFactor, Fraction.One - VpdSlopePerKpa * (esW * oneMinusRh));
+                    Fraction fSoil = ((sat - WiltingPointOffset) * TwoFrac).Limit01();
+
+                    if (fSoil > Fraction.Zero && activeCover > Fraction.Zero)
+                    {
+                        Fraction dryCan = rainCapM > Fraction.Zero
+                            ? (Fraction.One - cwM / rainCapM).LimitTo(MinDryCanopyFactor, Fraction.One)
+                            : Fraction.One;
+
+                        Fraction condScale = veg.CanopyConductanceMps.Mps() > Fraction.Zero
+                            ? (veg.CanopyConductanceMps.Mps() / RefCanopyConductanceMps).LimitTo(MinConductanceScale, MaxConductanceScale)
+                            : Fraction.One;
+
+                        Fraction eTrM = ptRn * activeCover * TranspEfficiency * dormancy * fVpd * fSoil * dryCan * condScale * mmPerDayToMeters;
+                        Fraction tr = Fraction.Min(Fraction.Max(Fraction.Zero, eTrM), swM);
+                        swM = swM - tr;
+                        accTranspDepthM = accTranspDepthM + tr;
+                    }
+                }
+            }
+
+            // 2f. Deep fractured-bedrock percolation -> crystalline GW storage & baseflow release.
+            Fraction gwM = GroundwaterMeters[s].Meters();
+            if (soilCapM > Fraction.Zero && swM > Fraction.Zero)
+            {
+                Fraction sat = (swM / soilCapM).Limit01();
+                Fraction percM = Fraction.Min(_deepPercRateMmPerDayAtSat[s] * sat * mmPerDayToMeters, swM);
+                swM = swM - percM;
+                gwM = gwM + percM;
+            }
+
+            Fraction gwBaseM = gwM > Fraction.Zero ? gwM * gwReleaseFrac : Fraction.Zero;
+            GroundwaterMeters[s] = Meter.Meters(Fraction.Max(Fraction.Zero, gwM - gwBaseM));
+
+            // 2g. Dupuit-Forchheimer Darcy lateral drainage (Padé [2/2] for x <= 0.5).
+            Fraction dunneReturnM = Fraction.Zero;
+            if (soilCapM > Fraction.Zero)
+            {
+                Meter darcyOut = WatershedHydrologyPhysics.ComputeDarcyLateralOutflow(
+                    Meter.Meters(swM),
+                    SoilCapacityMeters[s],
+                    _soilFieldCapMeters[s],
+                    _darcyBaseLambdaPerSec[s],
+                    dt);
+                Fraction darcyOutM = darcyOut.Meters();
+                if (darcyOutM > Fraction.Zero)
+                {
+                    swM = Fraction.Max(Fraction.Zero, swM - darcyOutM);
+                    int ds = D8DownstreamLocalIdx[s];
+
+                    if (IsSubsurfaceBorderExit[s])
+                    {
+                        partitionBorderSubsurfaceOutVol += WatershedHistoryConstants.SubCellAreaM2 * darcyOut;
+                    }
+                    else if (ds >= 0
+                        && SubToPartitionId[ds] == partitionId
+                        && !IsPondSubCell[ds]
+                        && SoilCapacityMeters[ds].Meters() > Fraction.Zero)
+                    {
+                        Fraction dsCapM = SoilCapacityMeters[ds].Meters();
+                        Fraction dsNewM = SoilWaterMeters[ds].Meters() + darcyOutM;
+                        if (dsNewM > dsCapM)
+                        {
+                            dunneReturnM = dsNewM - dsCapM;
+                            SoilWaterMeters[ds] = SoilCapacityMeters[ds];
+                        }
+                        else
+                        {
+                            SoilWaterMeters[ds] = Meter.Meters(dsNewM);
+                        }
+                    }
+                    else
+                    {
+                        dunneReturnM = darcyOutM;
+                    }
+                }
+            }
+            SoilWaterMeters[s] = Meter.Meters(swM);
+
+            // 2h. Route local surface runoff, Dunne return flow, and GW baseflow into this partition's sink.
+            VolumeM3 surfAndDunneVol = WatershedHistoryConstants.SubCellAreaM2 * Meter.Meters(surfRunoffM + dunneReturnM);
+            VolumeM3 gwVol = WatershedHistoryConstants.SubCellAreaM2 * Meter.Meters(gwBaseM);
+            RouteSubCellWaterToSink(s, surfAndDunneVol, gwVol);
+
+            LastUpdatedWorldTime[s] = tickEndTime;
+            IsSubCellInitialized[s] = true;
+        }
+
+        // 3. Route reaches draining into ponds first.
+        for (int i = 0; i < reaches.Length; i++)
+        {
+            int r = reaches[i];
+            if (Reaches[r].DrainsToPond)
+                StepSingleReach(partitionId, r, dt, isDailyTick);
+        }
+
+        // 4. Step ponds in this partition via analytical-Newton V(h) + Ashton/Bilello ice.
+        VolumeM3 stepPondPrecipVol = VolumeM3.Zero;
+        VolumeM3 stepPondEvapVol = VolumeM3.Zero;
+        VolumeM3 stepPondSeepVol = VolumeM3.Zero;
+        bool stageChanged = false;
+
+        for (int i = 0; i < ponds.Length; i++)
+        {
+            int pi = ponds[i];
+            BasinStageStorageState pond = Ponds[pi];
+            Meter prevStage = pond.StageMeters;
+
+            Meter pondCenterX = WatershedHistoryConstants.SubToWorldCenterMeters(Sub0WorldX + SubAxis / 2);
+            Meter pondCenterZ = WatershedHistoryConstants.SubToWorldCenterMeters(Sub0WorldZ + SubAxis / 2);
+            WatershedWeatherForcing wPond = SampleForcingForTick(
+                weatherSampler, pondCenterX, pondCenterZ, pond.ElevationAslMeters,
+                Fraction.Zero, Fraction.One, Fraction.Zero,
+                tickStartTime, dt, isDailyTick);
+
+            DischargeM3PerSec qInPond = _pondUpstreamInflow[pi] + (_pondLocalRunoffVol[pi] / dt);
+            for (int ri = 0; ri < reaches.Length; ri++)
+            {
+                int r = reaches[ri];
+                if (Reaches[r].DrainsToPond && Reaches[r].PondIndex == pi)
+                    qInPond += _reachOutMean[r];
+            }
+            DischargeM3PerSec qGwPond = _pondLocalGwVol[pi] / dt;
+
+            pond.StepMassBalance(
+                in wPond, dt, qInPond, qGwPond,
+                out VolumeM3 directPrecip, out VolumeM3 evapV, out VolumeM3 seepV, out VolumeM3 spillV);
+
+            stepPondPrecipVol += directPrecip;
+            stepPondEvapVol += evapV;
+            stepPondSeepVol += seepV;
+
+            if (pond.StageMeters != prevStage)
+                stageChanged = true;
+
+            if (pond.SpillTargetReachId >= 0)
+            {
+                _reachInflow[pond.SpillTargetReachId] += pond.LastSpillQ;
+            }
+            else if (pond.ExitSubCellLocalIdx >= 0)
+            {
+                RecordPartitionExit(
+                    partitionId, pond.ExitSubCellLocalIdx, tickEndTime, dt,
+                    isDailyTick, canonicalSlotIndex, subDailySlotsPerDay,
+                    pond.LastSpillQ, DischargeM3PerSec.Zero, SedimentFluxM3PerSec.Zero,
+                    ref _partitionLedgers[partitionId]);
+            }
+        }
+
+        // 5. Route remaining reaches in topological order (downstream of ponds & free-draining reaches).
+        for (int i = 0; i < reaches.Length; i++)
+        {
+            int r = reaches[i];
+            if (!Reaches[r].DrainsToPond)
+                StepSingleReach(partitionId, r, dt, isDailyTick);
+        }
+
+        // 6. Publish exit fluxes into direct lockstep handoff AND lazy async rings (if allocated).
+        DischargeM3PerSec borderSubsurfaceQ = partitionBorderSubsurfaceOutVol / dt;
+        bool subsurfaceAssigned = false;
+
+        for (int i = 0; i < reaches.Length; i++)
+        {
+            int r = reaches[i];
+            int exitSub = Reaches[r].ExitSubCellLocalIdx;
+            if (exitSub < 0) continue;
+
+            DischargeM3PerSec subQ = !subsurfaceAssigned ? borderSubsurfaceQ : DischargeM3PerSec.Zero;
+            subsurfaceAssigned = true;
+
+            RecordPartitionExit(
+                partitionId, exitSub, tickEndTime, dt,
+                isDailyTick, canonicalSlotIndex, subDailySlotsPerDay,
+                _reachOutMean[r], subQ, _reachOutMeanQs[r],
+                ref _partitionLedgers[partitionId]);
+        }
+
+        if (!subsurfaceAssigned && partitionBorderSubsurfaceOutVol.CubicMeters() > Fraction.Zero)
+        {
+            // Partition had no surface reach exit but exported subsurface Darcy flow: attach to first exit slot if present.
+            for (int i = 0; i < _exitSlots.Length; i++)
+            {
+                if (_exitSlots[i].PartitionId == partitionId)
+                {
+                    RecordPartitionExit(
+                        partitionId, _exitSlots[i].ExitSubLocalIdx, tickEndTime, dt,
+                        isDailyTick, canonicalSlotIndex, subDailySlotsPerDay,
+                        DischargeM3PerSec.Zero, borderSubsurfaceQ, SedimentFluxM3PerSec.Zero,
+                        ref _partitionLedgers[partitionId]);
+                    break;
+                }
+            }
+        }
+
+        // 7. Update partition mass conservation ledger and clock.
+        ref WatershedMassLedger ledger = ref _partitionLedgers[partitionId];
+        ledger.TotalUpstreamInflow += stepUpstreamInflowVol;
+        ledger.TotalPrecip += WatershedHistoryConstants.SubCellAreaM2 * Meter.Meters(accPrecipDepthM) + stepPondPrecipVol;
+        ledger.TotalCanopyEvapSublim += WatershedHistoryConstants.SubCellAreaM2 * Meter.Meters(accCanopyEvapDepthM);
+        ledger.TotalBareSoilEvap += WatershedHistoryConstants.SubCellAreaM2 * Meter.Meters(accBareEvapDepthM);
+        ledger.TotalTranspiration += WatershedHistoryConstants.SubCellAreaM2 * Meter.Meters(accTranspDepthM);
+        ledger.TotalPondEvap += stepPondEvapVol;
+        ledger.TotalSnowSublim += WatershedHistoryConstants.SubCellAreaM2 * Meter.Meters(accSnowSublimDepthM);
+        ledger.TotalBedSeepage += stepPondSeepVol;
+
+        _partitionLastUpdated[partitionId] = tickEndTime;
+        _partitionInitialized[partitionId] = true;
+        if (stageChanged)
+            WaterStageRevision++;
+    }
+
+    private void RouteSubCellWaterToSink(int localSubIdx, VolumeM3 surfAndDunneVol, VolumeM3 gwVol)
+    {
+        int rId = SubToReachId[localSubIdx];
+        if (rId >= 0)
+        {
+            _reachLateralVol[rId] += surfAndDunneVol + gwVol;
+            return;
+        }
+
+        int pondIdx = SubToPondIndex[localSubIdx];
+        if (pondIdx >= 0)
+        {
+            _pondLocalRunoffVol[pondIdx] += surfAndDunneVol;
+            _pondLocalGwVol[pondIdx] += gwVol;
+        }
+    }
+
+    private void StepSingleReach(int partitionId, int reachIdx, WorldSeconds dt, bool isDailyTick)
+    {
+        ChannelReachState reach = Reaches[reachIdx];
+        DischargeM3PerSec qIn = _reachInflow[reachIdx];
+        DischargeM3PerSec qLat = _reachLateralVol[reachIdx] / dt;
+
+        DischargeM3PerSec qInst = reach.QOutInst;
+        VolumeM3 storage = reach.ChannelStorage;
+
+        WatershedHydrologyPhysics.StepMuskingumCungeExact(
+            reach.LengthMeters,
+            reach.BedSlope,
+            dt,
+            isDailyTick,
+            qIn,
+            qLat,
+            ref qInst,
+            ref storage,
+            out DischargeM3PerSec qOutMean,
+            out int subStepsUsed,
+            out Fraction minWeight);
+
+        reach.QOutInst = qInst;
+        reach.ChannelStorage = storage;
+        reach.LastStepMeanQ = qOutMean;
+        reach.LastSubStepsUsed = subStepsUsed;
+        reach.LastStepMinMuskingumWeight = minWeight;
+
+        Fraction qMeanFrac = qOutMean.CubicMetersPerSec();
+        SedimentFluxM3PerSec qsMean = SedimentFluxM3PerSec.M3PerSec(
+            SedimentFluxCoeff * qMeanFrac * Fraction.Max(Fraction.Zero, qMeanFrac).Sqrt());
+        reach.LastStepMeanQs = qsMean;
+
+        _partitionTotalMuskingumSubSteps[partitionId] += subStepsUsed;
+        if (minWeight < _partitionMinMuskingumWeight[partitionId])
+            _partitionMinMuskingumWeight[partitionId] = minWeight;
+
+        DischargeM3PerSec stepMinQ = DischargeM3PerSec.Min(qOutMean, qInst);
+        if (!_partitionHasObservedDischarge[partitionId] || stepMinQ < _partitionMinDischarge[partitionId])
+        {
+            _partitionMinDischarge[partitionId] = stepMinQ;
+            _partitionHasObservedDischarge[partitionId] = true;
+        }
+
+        _reachOutMean[reachIdx] = qOutMean;
+        _reachOutMeanQs[reachIdx] = qsMean;
+
+        if (reach.DownstreamReachId >= 0)
+            _reachInflow[reach.DownstreamReachId] += qOutMean;
+    }
+
+    private void RecordPartitionExit(
+        int partitionId,
+        int exitSubLocalIdx,
+        WorldTimeSeconds tickEndTime,
+        WorldSeconds dt,
+        bool isDailyTick,
+        long canonicalSlotIndex,
+        int subDailySlotsPerDay,
+        DischargeM3PerSec surfaceQ,
+        DischargeM3PerSec subsurfaceDarcyQ,
+        SedimentFluxM3PerSec sedimentQs,
+        ref WatershedMassLedger ledger)
+    {
+        ledger.TotalExitOutflow += (surfaceQ + subsurfaceDarcyQ) * dt;
+
+        PartitionExitSlot? slot = FindExitSlot(partitionId, exitSubLocalIdx);
+        if (slot is null) return;
+
+        var flux = new RingFluxSlot(surfaceQ, subsurfaceDarcyQ, sedimentQs);
+        slot.LastStepFlux = flux;
+        slot.LastStepEndTime = tickEndTime;
+        slot.HasLastStepFlux = true;
+
+        if (slot.AsyncRing is not null)
+        {
+            if (isDailyTick)
+                slot.AsyncRing.WriteDay(canonicalSlotIndex, in flux);
+            else
+                slot.AsyncRing.WriteSubDaily(canonicalSlotIndex, subDailySlotsPerDay, in flux);
+        }
+    }
+
+    private static WatershedWeatherForcing SampleForcingForTick(
+        WatershedWeatherSampler sampler,
+        Meter wx,
+        Meter wz,
+        Meter elevAslMeters,
+        Fraction nx,
+        Fraction ny,
+        Fraction nz,
+        WorldTimeSeconds tickStartTime,
+        WorldSeconds dt,
+        bool isDailyTick)
+    {
+        if (!isDailyTick)
+        {
+            WorldTimeSeconds tMid = tickStartTime + dt * HalfFrac;
+            return sampler(wx, wz, elevAslMeters, tMid, nx, ny, nz);
+        }
+
+        // Exact 4-point diurnal quadrature (03:00, 09:00, 15:00, 21:00) for daily spin-up ticks.
+        WorldSeconds qDt = dt * QuarterFrac;
+        WatershedWeatherForcing q0 = sampler(wx, wz, elevAslMeters, tickStartTime + qDt * HalfFrac, nx, ny, nz);
+        WatershedWeatherForcing q1 = sampler(wx, wz, elevAslMeters, tickStartTime + qDt * Fraction.Of(1.5), nx, ny, nz);
+        WatershedWeatherForcing q2 = sampler(wx, wz, elevAslMeters, tickStartTime + qDt * Fraction.Of(2.5), nx, ny, nz);
+        WatershedWeatherForcing q3 = sampler(wx, wz, elevAslMeters, tickStartTime + qDt * Fraction.Of(3.5), nx, ny, nz);
+
+        TempC meanT = TempC.C(QuarterFrac * (q0.AirTempC.Celsius() + q1.AirTempC.Celsius() + q2.AirTempC.Celsius() + q3.AirTempC.Celsius()));
+        Fraction meanRh = QuarterFrac * (q0.RelativeHumidityFrac + q1.RelativeHumidityFrac + q2.RelativeHumidityFrac + q3.RelativeHumidityFrac);
+        IrradianceWPerM2 meanSol = IrradianceWPerM2.WPerM2(QuarterFrac * (q0.SolarIrradianceWPerM2.WPerM2() + q1.SolarIrradianceWPerM2.WPerM2() + q2.SolarIrradianceWPerM2.WPerM2() + q3.SolarIrradianceWPerM2.WPerM2()));
+        SpeedMps meanRain = SpeedMps.Mps(QuarterFrac * (q0.RainRateMps.Mps() + q1.RainRateMps.Mps() + q2.RainRateMps.Mps() + q3.RainRateMps.Mps()));
+        SpeedMps meanSnow = SpeedMps.Mps(QuarterFrac * (q0.SnowSweRateMps.Mps() + q1.SnowSweRateMps.Mps() + q2.SnowSweRateMps.Mps() + q3.SnowSweRateMps.Mps()));
+        SpeedMps meanWind = SpeedMps.Mps(QuarterFrac * (q0.WindSpeedMps.Mps() + q1.WindSpeedMps.Mps() + q2.WindSpeedMps.Mps() + q3.WindSpeedMps.Mps()));
+        Fraction meanCloud = QuarterFrac * (q0.CloudCoverFrac + q1.CloudCoverFrac + q2.CloudCoverFrac + q3.CloudCoverFrac);
+
+        return new WatershedWeatherForcing(meanT, meanRh, meanSol, meanRain, meanSnow, meanWind, meanCloud);
+    }
+
+    private int[] OrderReachesTopologically(List<int> reachIndices)
+    {
+        if (reachIndices.Count <= 1)
+            return reachIndices.ToArray();
+
+        reachIndices.Sort();
+        var inDeg = new int[Reaches.Length];
+        var inSet = new bool[Reaches.Length];
+        for (int i = 0; i < reachIndices.Count; i++)
+            inSet[reachIndices[i]] = true;
+
+        for (int i = 0; i < reachIndices.Count; i++)
+        {
+            int ds = Reaches[reachIndices[i]].DownstreamReachId;
+            if (ds >= 0 && ds < Reaches.Length && inSet[ds])
+                inDeg[ds]++;
+        }
+
+        var ordered = new List<int>(reachIndices.Count);
+        var ready = new List<int>();
+        for (int i = 0; i < reachIndices.Count; i++)
+        {
+            int r = reachIndices[i];
+            if (inDeg[r] == 0)
+                ready.Add(r);
+        }
+
+        while (ready.Count > 0)
+        {
+            ready.Sort();
+            int cur = ready[0];
+            ready.RemoveAt(0);
+            ordered.Add(cur);
+
+            int ds = Reaches[cur].DownstreamReachId;
+            if (ds >= 0 && ds < Reaches.Length && inSet[ds])
+            {
+                inDeg[ds]--;
+                if (inDeg[ds] == 0)
+                    ready.Add(ds);
+            }
+        }
+
+        if (ordered.Count != reachIndices.Count)
+            throw new InvalidOperationException($"Cycle detected in channel reaches of {Name}.");
+
+        return ordered.ToArray();
+    }
+
+    private static void AddUniqueExitSlot(
+        List<PartitionExitSlot> list,
+        int partitionId,
+        int exitSubLocalIdx,
+        bool isOpenWorldBorder)
+    {
+        for (int i = 0; i < list.Count; i++)
+        {
+            if (list[i].PartitionId == partitionId && list[i].ExitSubLocalIdx == exitSubLocalIdx)
+                return;
+        }
+        list.Add(new PartitionExitSlot(partitionId, exitSubLocalIdx, isOpenWorldBorder));
+    }
+
+    private static int CompareLinksCanonically(SubBasinPartitionLink a, SubBasinPartitionLink b)
+    {
+        int c = a.SourceCell.Coord.CompareTo(b.SourceCell.Coord);
+        if (c != 0) return c;
+        c = a.SourcePartitionId.CompareTo(b.SourcePartitionId);
+        if (c != 0) return c;
+        c = a.SourceExitSubLocalIdx.CompareTo(b.SourceExitSubLocalIdx);
+        if (c != 0) return c;
+        c = a.TargetCell.Coord.CompareTo(b.TargetCell.Coord);
+        if (c != 0) return c;
+        c = a.TargetPartitionId.CompareTo(b.TargetPartitionId);
+        return c != 0 ? c : a.TargetReachId.CompareTo(b.TargetReachId);
+    }
+
+    private void EnsurePrecomputed()
+    {
+        if (!_isPrecomputed)
+            PrecomputePartitionsAndTopology();
+    }
+}
