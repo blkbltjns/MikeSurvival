@@ -12,10 +12,11 @@ and the body-model meters, audio, and weather react live.
 ## Projects
 
 - `src/MikeSurvival.Model` — the body model, unbounded `TerrainField`,
-  `2 m` physical ground tiles (`LocalErosionTile`, `LocalSurfaceHydrologyTile`)
-  inside `64 m` streaming/ecohydrology macrocell containers (`GetCellFeatures(subX, subZ)`,
-  `WorldFeature`), `TerrainWorld`, and the 1D `Route`/`World` used by headless
-  scenarios, all on netstandard2.1.
+  `2 m` physical ground tiles (`LocalErosionTile`) and natural sub-basin
+  `2 m` watershed solver (`UnifiedWatershedPartition`, `UnifiedWatershedSolver`,
+  `IUnified2mHydrologySource`) inside `64 m` streaming/ecohydrology macrocell
+  containers (`GetCellFeatures(subX, subZ)`, `WorldFeature`), `TerrainWorld`,
+  and the 1D `Route`/`World` used by headless scenarios, all on netstandard2.1.
 - `src/MikeSurvival.WalkSim` — the bridge on netstandard2.1, holding the frame
   read model (`WorldReadout`) and `PacePresets`.
 - `godot/` — the Godot 4.7 (.NET) project (`project.godot`, `main.tscn` rooted
@@ -28,6 +29,17 @@ and the body-model meters, audio, and weather react live.
     aerial-perspective blue-grey haze and high sun/canopy shadow contrast) from
     `Palette`, centered `Esc` Pause Menu (`Month`/`Time`/`Weather` sliders with
     `Apply`/`Resume`/`Exit Sim`), HUD, audio, weather, and session recording.
+  - `GpuWatershedCompute.cs` (`godot/Shaders/watershed_2m_vertical.glsl`,
+    `watershed_2m_build_tiles.glsl`, `watershed_2m_surface_swe.glsl`,
+    `watershed_2m_pack_clipmap.glsl`) — Godot 4.7 Vulkan `RenderingDevice` GLSL
+    compute implementation of `IUnified2mHydrologySource` (`16 B`
+    `UnifiedCell2mStatic` + `32 B` ping-pong `UnifiedCell2mDynamic` SSBOs across
+    natural `1.8–8.5 sq mi` / `<= 12M`-cell sub-basins, `< 1.4 GB` VRAM,
+    Stage-1 Oct-1 spin-up `drainSurfaceExcess = 1` + Stage-2 final `6 h` = `360`
+    canonical 1-min ticks, Day 1+ `1-min` vertical + sparse `Tile16x16`
+    `DispatchIndirect` `0.25 s` SWE with `20×20` LDS 2-substep fusion, live `2 m`
+    `ApplyTerrainDelta2m`, `20 KB` GPU-gathered `25×25` local CPU readback window
+    `ReadLocalWindow`, and `gpu_watershed_v1.bin` warm disk cache).
   - `WildernessAssets.cs` — loads CC0 Poly Haven photogrammetry `.gltf`/`.glb`
     models and CC-BY-4.0 rooted `.glb` tree models (`RootPlungeM` ground-collar
     offset, attributed in `godot/assets/CREDITS.md`), compiles the 10-layer
@@ -38,10 +50,11 @@ and the body-model meters, audio, and weather react live.
     ground-seam shaders wrapping mossy humus onto tree buttress roots and
     photographed `lichen_rock` onto boulders and outcrops. Binds the world-locked,
     texel-snapped `256 × 256` (`512 × 512 m` at exact `2.0 m/texel`) `RGBA16F`
-    `u_surf_hydro_tex` clipmap (`R`: `2 m` snow depth, `G`: `2 m` soil
-    saturation mud/wetness darkening, `B`: `2 m` ponded puddle sheen, `A`:
-    `2 m` regolith presence) smoothly feathered into `u_snow_lut_tex` beyond
-    `~220–256 m` across terrain and `SnowDeformMesh3D`.
+    `u_surf_hydro_tex` clipmap packed directly on GPU by
+    `watershed_2m_pack_clipmap.glsl` (`R`: snow depth, `G`: soil saturation mud
+    darkening, `B`: surface water depth puddles/trickles/creeks, `A`: flow
+    speed/wetness) feathered over `220..254 m` into `u_snow_lut_tex` across
+    terrain and `SnowDeformMesh3D`.
   - `TerrainStreamer3D.cs` — projects `64 m × 64 m` macrocell containers (`32 × 32`
     `2 m` ground cells) 1:1 into GPU LOD/`MultiMesh` render batches around the
     survivor (`LoadRadiusCells = 5`, ~350 m radius, keyed by `(CellFeatureRevision,

@@ -354,11 +354,26 @@ public partial class Main : Node3D
         StartCells = 3,
         BuildCells = 4,
         InitializeDynamicWater = 5,
-        FinalizeAndEnter = 6,
+        InitializeGpuWatershed = 6,
+        FinalizeAndEnter = 7,
     }
     private WorldLoadingStage _loadingStage = WorldLoadingStage.None;
     private double _loadingStageElapsedSec;
     private bool _loadingFarRingFromCache;
+
+    // Unified 2 m Full-Watershed Vulkan GPU Compute state
+    private GpuWatershedCompute _gpuWatershed;
+    private UnifiedWatershedPartitionResult _watershedPartition;
+    private UnifiedSubBasinDescriptor _activeSubBasin;
+    private readonly Dictionary<UnifiedSubBasinId, SubBasinMouthHydrograph> _subBasinHydrographs = new();
+    private long _lastGpuCanonicalMinute = long.MinValue;
+    private double _lastGpuWindowX = double.NaN;
+    private double _lastGpuWindowZ = double.NaN;
+    private float _lastGpuInterpAlpha = -1.0f;
+    private double _lastGpuClipOriginX = double.NaN;
+    private double _lastGpuClipOriginZ = double.NaN;
+    private Task _gpuInitTask;
+    private bool _gpuWatershedFailed;
     private bool _loadingCellsFromCache;
     private WeatherState _weather = WeatherState.Clear;
     private float _windPhase;
@@ -374,6 +389,20 @@ public partial class Main : Node3D
                 ? WildernessAssets.DefaultPlayAssetsDir
                 : bakeOutDirArg;
             int exitCode = WildernessAssets.BakePlayAssets(outDir);
+            _quitting = true;
+            SetProcess(false);
+            SetPhysicsProcess(false);
+            SetProcessInput(false);
+            SetProcessUnhandledInput(false);
+            _hud.Free();
+            _watershedOverlay.Free();
+            _audio.Free();
+            GetTree().Quit(exitCode);
+            return;
+        }
+        if (_args.ContainsKey("--verify-gpu-watershed"))
+        {
+            int exitCode = RunVerifyGpuWatershedCli();
             _quitting = true;
             SetProcess(false);
             SetPhysicsProcess(false);
@@ -477,6 +506,8 @@ public partial class Main : Node3D
             PlaceSurvivorAndCamera(0f, 0.0, moving: false);
             UpdateAtmosphere(Readout(), 0.0);
             InitializeDynamicWaterAt(initPx, initPz);
+            InitializeGpuWatershedAt(initPx, initPz);
+            PushGpuWatershedClipmapToStreamer(initPx.Meters().ToDisplayDouble(), initPz.Meters().ToDisplayDouble(), 1.0f, force: true);
             UpdateHud(Readout(), _paused, 0.0);
         }
         else
@@ -616,8 +647,34 @@ public partial class Main : Node3D
             {
                 (Meter px, Meter pz) = _world.ProjectedPositionMeters;
                 InitializeDynamicWaterAt(px, pz);
-                _watershedOverlay.SetLoadingProgress(0.96f, "Placing survivor & atmosphere...");
-                _loadingStage = WorldLoadingStage.FinalizeAndEnter;
+                _watershedOverlay.SetLoadingProgress(0.90f, "Spinning up 2 m GPU watershed hydrology...");
+                _loadingStage = WorldLoadingStage.InitializeGpuWatershed;
+                _loadingStageElapsedSec = 0.0;
+                _gpuInitTask = Task.Run(() => InitializeGpuWatershedAt(px, pz));
+                break;
+            }
+
+            case WorldLoadingStage.InitializeGpuWatershed:
+            {
+                _loadingStageElapsedSec += Math.Max(0.0, delta);
+                if (_gpuInitTask == null || _gpuInitTask.IsCompleted)
+                {
+                    if (_gpuInitTask != null)
+                    {
+                        try { _gpuInitTask.GetAwaiter().GetResult(); }
+                        catch (Exception ex) { GD.PrintErr($"[Main] GPU watershed init warning: {ex.Message}"); }
+                        _gpuInitTask = null;
+                    }
+                    (Meter gpx, Meter gpz) = _world.ProjectedPositionMeters;
+                    PushGpuWatershedClipmapToStreamer(gpx.Meters().ToDisplayDouble(), gpz.Meters().ToDisplayDouble(), 1.0f, force: true);
+                    _watershedOverlay.SetLoadingProgress(0.96f, "Placing survivor & atmosphere...");
+                    _loadingStage = WorldLoadingStage.FinalizeAndEnter;
+                }
+                else
+                {
+                    float animP = 0.90f + 0.05f * (1f - MathF.Exp(-(float)_loadingStageElapsedSec * 0.75f));
+                    _watershedOverlay.SetLoadingProgress(animP, "Spinning up 2 m GPU watershed hydrology...");
+                }
                 break;
             }
 
@@ -851,6 +908,7 @@ public partial class Main : Node3D
                     syncPx.Meters().ToDisplayDouble(),
                     syncPz.Meters().ToDisplayDouble(),
                     _world.Terrain);
+                PushGpuWatershedClipmapToStreamer(syncPx.Meters().ToDisplayDouble(), syncPz.Meters().ToDisplayDouble(), 1.0f, force: true);
                 WorldReadout syncReadout = Readout();
                 UpdateAtmosphere(syncReadout, 0.0);
                 _streamer.UpdateStreaming(_world, LookForward3D(), _timeScale);
@@ -1037,6 +1095,8 @@ public partial class Main : Node3D
             _world.Terrain);
         double dynRenderSyncMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tDynRender0);
 
+        TickGpuWatershed(dynPx, dynPz, simPaused);
+
         UpdateWaterToolBadge();
         UpdateEnvControlPanelVisibility();
         UpdatePauseMenuStatusText();
@@ -1133,12 +1193,7 @@ public partial class Main : Node3D
         }
         else if (what == NotificationWMCloseRequest)
         {
-            _quitting = true;
-            WaitForPendingDynamicWaterStep();
-            SetMouseLocked(false);
-            _liveBridge?.Dispose();
-            _recorder.Dispose();
-            GetTree().Quit();
+            QuitSim();
         }
     }
 
@@ -1146,6 +1201,7 @@ public partial class Main : Node3D
     {
         _quitting = true;
         WaitForPendingDynamicWaterStep();
+        DisposeGpuWatershed();
     }
 
     private void BuildWorld()
@@ -1692,6 +1748,8 @@ public partial class Main : Node3D
         if (cliffOk > 0.001f)
         {
             snowDepthMeters = ComputeVisualSnowDepthMeters(
+                wx,
+                wz,
                 bareY,
                 bareNorm,
                 distToWaterM,
@@ -1724,13 +1782,23 @@ public partial class Main : Node3D
         if (distToWaterM <= 0.05f)
             return true;
 
-        float elevAslM = BareYToApproxAslMeters(bareY);
-        double flatSweM = _world.Weather.SampleSnowSweMeters(
-            Meter.Create(elevAslM), 0f, 1f, 0f, Fraction.Zero).Meters().ToDisplayDouble();
-        if (flatSweM <= 0.001)
+        bool hasGpuSwe = _world.Terrain.TrySampleWatershedSnowSweMeters(Meter.Create(wx), Meter.Create(wz), out Meter authSwe);
+        if (!hasGpuSwe)
+        {
+            float elevAslM = BareYToApproxAslMeters(bareY);
+            double flatSweM = _world.Weather.SampleSnowSweMeters(
+                Meter.Create(elevAslM), 0f, 1f, 0f, Fraction.Zero).Meters().ToDisplayDouble();
+            if (flatSweM <= 0.001)
+                return true;
+        }
+        else if (authSwe.Meters().ToDisplayDouble() <= 0.0005)
+        {
             return true;
+        }
 
         snowM = ComputeVisualSnowDepthMeters(
+            wx,
+            wz,
             bareY,
             bareNorm,
             distToWaterM,
@@ -2001,6 +2069,8 @@ public partial class Main : Node3D
         }
 
         return ComputeVisualSnowDepthMeters(
+            wx,
+            wz,
             bareY,
             bareNorm,
             distToWaterM,
@@ -2012,6 +2082,8 @@ public partial class Main : Node3D
     }
 
     private float ComputeVisualSnowDepthMeters(
+        double wx,
+        double wz,
         double bareY,
         Vector3 bareNorm,
         float distToWaterM,
@@ -2025,16 +2097,28 @@ public partial class Main : Node3D
         if (cliffOk <= 0.001f)
             return 0.0f;
 
-        float elevAslM = BareYToApproxAslMeters((float)bareY);
-        float pixelSweM = (float)_world.Weather.SampleSnowSweMeters(
-            Meter.Create(elevAslM), bareNorm.X, bareNorm.Y, bareNorm.Z, Fraction.Of(canopyShade)).Meters().ToDisplayDouble();
-        if (pixelSweM <= 0.001f)
-            return 0.0f;
-
         float treeWellFactor = MathF.Max(0.08f, 1.0f - treeWellDeficit + dripBermGain);
-        float localSweM = MathF.Max(0.0f, pixelSweM * emergentDriftMult * treeWellFactor);
-        float snowDensity = Mathf.Lerp(385.0f, 455.0f, Math.Clamp(snowMelt, 0.0f, 1.0f));
-        float dFull = localSweM * (1000.0f / snowDensity) * cliffOk;
+        float dFull;
+        if (_world != null && _world.Terrain.TrySampleWatershedSnowSweMeters(Meter.Create(wx), Meter.Create(wz), out Meter gpuSwe))
+        {
+            // Authoritative 2 m GPU snow depth (already includes 2 m slope/aspect Hock melt & Winstral drift).
+            float gpuSweM = (float)gpuSwe.Meters().ToDisplayDouble();
+            if (gpuSweM <= 0.0005f)
+                return 0.0f;
+            float invSnowDensity = (float)(1000.0 / UnifiedWatershedConstants.SnowDensityKgM3.KgPerM3().ToDisplayDouble());
+            dFull = MathF.Max(0.0f, gpuSweM * invSnowDensity * treeWellFactor) * cliffOk;
+        }
+        else
+        {
+            float elevAslM = BareYToApproxAslMeters((float)bareY);
+            float pixelSweM = (float)_world.Weather.SampleSnowSweMeters(
+                Meter.Create(elevAslM), bareNorm.X, bareNorm.Y, bareNorm.Z, Fraction.Of(canopyShade)).Meters().ToDisplayDouble();
+            if (pixelSweM <= 0.001f)
+                return 0.0f;
+            float localSweM = MathF.Max(0.0f, pixelSweM * emergentDriftMult * treeWellFactor);
+            float snowDensity = Mathf.Lerp(385.0f, 455.0f, Math.Clamp(snowMelt, 0.0f, 1.0f));
+            dFull = localSweM * (1000.0f / snowDensity) * cliffOk;
+        }
         if (distToWaterM >= 5.95f)
             return dFull;
         return (float)SnowpackPhysics.ComputeCreekReposeSnowDepthMeters(
@@ -4218,10 +4302,343 @@ public partial class Main : Node3D
     {
         _quitting = true;
         WaitForPendingDynamicWaterStep();
+        DisposeGpuWatershed();
         SetMouseLocked(false);
         _liveBridge?.Dispose();
         _recorder.Dispose();
         GetTree().Quit();
+    }
+
+    private int RunVerifyGpuWatershedCli()
+    {
+        try
+        {
+            using var gpu = new GpuWatershedCompute();
+            GD.Print($"[VERIFY-GPU-WATERSHED] Device: {gpu.DeviceName}");
+            GpuWatershedCompute.ParityVerificationResult parity = gpu.VerifyGpuCpuParity();
+            GD.Print($"[VERIFY-GPU-WATERSHED] {parity.Summary}");
+            if (!parity.Passed)
+                return 1;
+
+            var sw = Stopwatch.StartNew();
+            var terrain = new TerrainField(Seed: 20260412, topographyProfile: TerrainTopographyProfile.ContinentalDivideSpine);
+            var weather = new RockiesWeatherModel(seed: 20260412);
+            weather.Reset(121.0f, 8.0f);
+            double tFieldMs = sw.Elapsed.TotalMilliseconds;
+            sw.Restart();
+            UnifiedWatershedPartitionResult partition = UnifiedWatershedPartition.PartitionAroundSpawn(terrain.VoronoiTerrain);
+            UnifiedSubBasinDescriptor target = partition.TargetSubBasin;
+            double partMs = sw.Elapsed.TotalMilliseconds;
+            double areaSqMi = (double)target.GridWidth * target.GridHeight * 4.0 / 2589988.110336;
+            GD.Print($"[VERIFY-GPU-WATERSHED] TerrainField={tFieldMs:F0}ms Partition={partMs:F0}ms Target={target.Id} ({target.GridWidth}x{target.GridHeight}, {areaSqMi:F2} sq mi)");
+            sw.Restart();
+            UnifiedBasinStaticGrid staticGrid = UnifiedWatershedPartition.BuildStatic2mBasinGrid(terrain, target);
+            double buildMs = sw.Elapsed.TotalMilliseconds;
+            GD.Print($"[VERIFY-GPU-WATERSHED] BuildStatic2mBasinGrid={buildMs:F0}ms");
+
+            sw.Restart();
+            gpu.LoadSubBasin(staticGrid);
+            double loadMs = sw.Elapsed.TotalMilliseconds;
+            GD.Print($"[VERIFY-GPU-WATERSHED] LoadSubBasin={loadMs:F0}ms VRAM={gpu.AllocatedVramBytes / (1024.0 * 1024.0):F1}MB");
+            sw.Restart();
+            gpu.RunWinterSpinupGpu(weather, startDayOfYear: 274, targetDayOfYear: 121, targetHourOfDay: 8.0);
+            double spinMs = sw.Elapsed.TotalMilliseconds;
+            GD.Print($"[VERIFY-GPU-WATERSHED] RunWinterSpinupGpu={spinMs:F0}ms");
+
+            // Warm 1st tick then time steady-state 1minTick + 20 KB localWin + clipPack (SimTime 0 = May 1 08:00 AM!)
+            double simStartSec = 0.0;
+            gpu.AdvanceCanonicalMinutes(1, weather, WorldTimeSeconds.Seconds(simStartSec));
+            sw.Restart();
+            gpu.AdvanceCanonicalMinutes(1, weather, WorldTimeSeconds.Seconds(simStartSec + 60.0));
+            double tick1MinMs = sw.Elapsed.TotalMilliseconds;
+            uint wetTiles = gpu.ReadActiveTileCount();
+            string prof = gpu.ProfileOneCanonicalMinute(weather, WorldTimeSeconds.Seconds(simStartSec + 120.0));
+            GD.Print($"[VERIFY-GPU-WATERSHED] Breakdown: {prof}");
+
+            gpu.RefreshLocalWindowCache(0.0, 0.0, radiusCells: 12); // warm JIT
+            sw.Restart();
+            gpu.RefreshLocalWindowCache(0.0, 0.0, radiusCells: 12);
+            double localWinMs = sw.Elapsed.TotalMilliseconds;
+
+            sw.Restart();
+            ImageTexture clipTex = gpu.PackClipmap256(0.0, 0.0, 0.5f, out Vector2 clipOrigin, out float clipSpan);
+            double clipMs = sw.Elapsed.TotalMilliseconds;
+            GD.Print($"[VERIFY-GPU-WATERSHED] 1minTick={tick1MinMs:F2}ms (wetTiles={wetTiles}/{gpu.TotalTileCount}) localWin={localWinMs:F3}ms clipPack={clipMs:F2}ms");
+            double gpuMs = loadMs + spinMs + tick1MinMs + localWinMs + clipMs;
+
+            terrain.AttachUnified2mHydrology(gpu);
+            bool sampled = terrain.TrySampleUnified2mSurfaceWater(Meter.Zero, Meter.Zero, out Meter surfD, out SpeedMps spd, out _, out _);
+            bool sweOk = terrain.TrySampleWatershedSnowSweMeters(Meter.Zero, Meter.Zero, out Meter sweM);
+            Fraction sat = terrain.SampleAuthoritative2mSoilSaturationFrac(Meter.Zero, Meter.Zero);
+            terrain.AttachUnified2mHydrology(null);
+
+            // Fast disk cache save + reload round-trip (< 1.5 s reload!)
+            string cachePath = GetGpuWatershedCachePath();
+            sw.Restart();
+            bool saved = gpu.SaveToDiskCache(cachePath, seed: 20260412, TerrainTopographyProfile.ContinentalDivideSpine, targetDayOfYear: 121);
+            double cacheSaveMs = sw.Elapsed.TotalMilliseconds;
+            sw.Restart();
+            UnifiedSubBasinDescriptor cachedDesc = null;
+            bool loadedCache = saved && gpu.TryLoadFromDiskCache(
+                cachePath, seed: 20260412, TerrainTopographyProfile.ContinentalDivideSpine,
+                targetDayOfYear: 121, Meter.Zero, Meter.Zero, out cachedDesc);
+            double cacheLoadMs = sw.Elapsed.TotalMilliseconds;
+            bool cacheMatch = false;
+            if (loadedCache && cachedDesc != null)
+            {
+                gpu.RefreshLocalWindowCache(0.0, 0.0, radiusCells: 12);
+                terrain.AttachUnified2mHydrology(gpu);
+                bool cSweOk = terrain.TrySampleWatershedSnowSweMeters(Meter.Zero, Meter.Zero, out Meter cSweM);
+                bool cSurfOk = terrain.TrySampleUnified2mSurfaceWater(Meter.Zero, Meter.Zero, out Meter cSurfD, out _, out _, out _);
+                terrain.AttachUnified2mHydrology(null);
+                cacheMatch = cSweOk && cSurfOk
+                    && Math.Abs(cSweM.Meters().ToDisplayDouble() - sweM.Meters().ToDisplayDouble()) < 1e-4
+                    && Math.Abs(cSurfD.Meters().ToDisplayDouble() - surfD.Meters().ToDisplayDouble()) < 1e-4;
+            }
+            GD.Print($"[VERIFY-GPU-WATERSHED] DiskCache save={cacheSaveMs:F0}ms load={cacheLoadMs:F0}ms match={cacheMatch} path={cachePath}");
+
+            // Verify Jul 15 (DOY 196, 14:00) seasonal re-spin melts 9,242 ft valley spawn completely bare (swe < 0.002 m)!
+            sw.Restart();
+            weather.Reset(196.0f, 14.0f);
+            gpu.ResetDynamicStateToZero();
+            gpu.RunWinterSpinupGpu(weather, startDayOfYear: 274, targetDayOfYear: 196, targetHourOfDay: 14.0);
+            double julSpinMs = sw.Elapsed.TotalMilliseconds;
+            sw.Restart();
+            gpu.AdvanceCanonicalMinutes(1, weather, WorldTimeSeconds.Zero);
+            double julTick1MinMs = sw.Elapsed.TotalMilliseconds;
+            uint julWetTiles = gpu.ReadActiveTileCount();
+            gpu.RefreshLocalWindowCache(0.0, 0.0, radiusCells: 12);
+            terrain.AttachUnified2mHydrology(gpu);
+            bool julSweOk = terrain.TrySampleWatershedSnowSweMeters(Meter.Zero, Meter.Zero, out Meter julSweM);
+            bool julSurfOk = terrain.TrySampleUnified2mSurfaceWater(Meter.Zero, Meter.Zero, out Meter julSurfD, out _, out _, out _);
+            Fraction julSat = terrain.SampleAuthoritative2mSoilSaturationFrac(Meter.Zero, Meter.Zero);
+            terrain.AttachUnified2mHydrology(null);
+            double julSweMeters = julSweM.Meters().ToDisplayDouble();
+            double julSurfMeters = julSurfD.Meters().ToDisplayDouble();
+            bool julBareOk = julSweOk && julSurfOk && julSweMeters < 0.002 && julSurfMeters < 0.05;
+            GD.Print($"[VERIFY-GPU-WATERSHED] Jul15(DOY196 14:00) respin={julSpinMs:F0}ms 1minTick={julTick1MinMs:F2}ms(wetTiles={julWetTiles}/{gpu.TotalTileCount}) spawn(swe={julSweMeters:F4}m, sat={julSat.ToDisplayDouble():F2}, surf={julSurfMeters:F4}m) bareOk={julBareOk}");
+
+            double surfMeters = surfD.Meters().ToDisplayDouble();
+            bool drySpawnOk = surfMeters < 0.05;
+            bool spinBudgetOk = spinMs < 6000.0;
+            bool tickBudgetOk = tick1MinMs < 4.0;
+            bool localWinOk = localWinMs < 2.0;
+            bool cacheOk = loadedCache && cacheMatch && cacheLoadMs < 1500.0;
+
+            bool ok = parity.Passed && sampled && sweOk
+                && clipTex != null && clipTex.GetWidth() == GpuWatershedCompute.ClipmapSizePx
+                && drySpawnOk && spinBudgetOk && tickBudgetOk && localWinOk && cacheOk && julBareOk;
+            GD.Print($"[VERIFY-GPU-WATERSHED] SubBasin={target.Id} ({target.GridWidth}x{target.GridHeight}, VRAM={gpu.AllocatedVramBytes / (1024.0 * 1024.0):F1}MB) staticBuild={buildMs:F1}ms gpuSpinup+Clip={gpuMs:F1}ms spawn(swe={sweM.Meters().ToDisplayDouble():F3}m, sat={sat.ToDisplayDouble():F2}, surf={surfMeters:F4}m, spd={spd.Mps().ToDisplayDouble():F2}m/s) clip={clipOrigin}/{clipSpan}m");
+            GD.Print($"[VERIFY-GPU-WATERSHED] Checks: parity={parity.Passed} drySpawn(<0.05m)={drySpawnOk} spin(<6s)={spinBudgetOk} 1minTick(<4ms)={tickBudgetOk} localWin(<2ms)={localWinOk} cache(<1.5s)={cacheOk} jul15Bare(<0.002m)={julBareOk}");
+            GD.Print(ok ? "[VERIFY-GPU-WATERSHED] PASS" : "[VERIFY-GPU-WATERSHED] FAIL");
+            return ok ? 0 : 1;
+        }
+        catch (Exception ex)
+        {
+            GD.PrintErr($"[VERIFY-GPU-WATERSHED] FAIL: {ex}");
+            return 1;
+        }
+    }
+
+    private static string GetGpuWatershedCachePath()
+        => ProjectSettings.GlobalizePath("res://.world_cache/gpu_watershed_v1.bin");
+
+    private void InitializeGpuWatershedAt(Meter px, Meter pz)
+    {
+        if (_gpuWatershedFailed || _world == null || !_world.Terrain.IsTrueScaleRockies || _world.Terrain.VoronoiTerrain == null)
+            return;
+        try
+        {
+            _gpuWatershed ??= new GpuWatershedCompute();
+            int targetDoy = Math.Clamp((int)Math.Floor(_world.Weather.DayOfYear), 1, 365);
+            bool bypassCache = _args.ContainsKey("--fresh-world") || _args.ContainsKey("--no-world-cache");
+            string cachePath = GetGpuWatershedCachePath();
+
+            if (!bypassCache && _gpuWatershed.TryLoadFromDiskCache(
+                cachePath, _world.Terrain.Seed, _world.Terrain.TopographyProfile, targetDoy, px, pz,
+                out UnifiedSubBasinDescriptor cachedBasin))
+            {
+                _activeSubBasin = cachedBasin;
+                if (!_subBasinHydrographs.ContainsKey(cachedBasin.Id))
+                    _subBasinHydrographs[cachedBasin.Id] = new SubBasinMouthHydrograph(cachedBasin.Id);
+                _lastGpuCanonicalMinute = (long)Math.Floor(_world.Weather.SimTimeSeconds.Seconds().ToDisplayDouble() / 60.0);
+                double fx = px.Meters().ToDisplayDouble();
+                double fz = pz.Meters().ToDisplayDouble();
+                _gpuWatershed.RefreshLocalWindowCache(fx, fz, radiusCells: 12);
+                _lastGpuWindowX = fx;
+                _lastGpuWindowZ = fz;
+                _lastGpuInterpAlpha = -1.0f;
+                _world.Terrain.AttachUnified2mHydrology(_gpuWatershed);
+                GD.Print($"[Main] Unified 2m GPU Watershed loaded from disk cache on {_gpuWatershed.DeviceName}: SubBasin {_activeSubBasin.Id} ({_activeSubBasin.GridWidth}x{_activeSubBasin.GridHeight}, {_gpuWatershed.AllocatedVramBytes / (1024.0 * 1024.0):F1} MB VRAM)");
+                return;
+            }
+
+            _watershedPartition = UnifiedWatershedPartition.PartitionAroundPoint(_world.Terrain.VoronoiTerrain, px, pz);
+            LoadSubBasinWithUpstreamDag(_watershedPartition.TargetSubBasin, px, pz);
+            _world.Terrain.AttachUnified2mHydrology(_gpuWatershed);
+            if (!bypassCache)
+                _gpuWatershed.SaveToDiskCache(cachePath, _world.Terrain.Seed, _world.Terrain.TopographyProfile, targetDoy);
+            GD.Print($"[Main] Unified 2m GPU Watershed active on {_gpuWatershed.DeviceName}: SubBasin {_activeSubBasin.Id} ({_activeSubBasin.GridWidth}x{_activeSubBasin.GridHeight}, {_gpuWatershed.AllocatedVramBytes / (1024.0 * 1024.0):F1} MB VRAM)");
+        }
+        catch (Exception ex)
+        {
+            _gpuWatershedFailed = true;
+            GD.PrintErr($"[Main] Unified 2m GPU Watershed unavailable, falling back to CPU: {ex.Message}");
+            DisposeGpuWatershed();
+        }
+    }
+
+    private void LoadSubBasinWithUpstreamDag(UnifiedSubBasinDescriptor target, Meter focusX, Meter focusZ)
+    {
+        if (_gpuWatershed == null || _watershedPartition == null || target == null)
+            return;
+
+        int targetDoy = Math.Clamp((int)Math.Floor(_world.Weather.DayOfYear), 1, 365);
+        int spinupStartDoy = 274; // Oct 1 water-year start
+        IReadOnlyList<UnifiedSubBasinDescriptor> dagOrder = _watershedPartition.GetUpstreamExecutionOrder(target.Id);
+        WorldTimeSeconds curWorldTime = WorldTimeSeconds.Seconds(_world.Weather.SimTimeSeconds.Seconds());
+
+        for (int i = 0; i < dagOrder.Count; i++)
+        {
+            UnifiedSubBasinDescriptor basin = dagOrder[i];
+            bool isTarget = basin.Id == target.Id;
+            if (!isTarget && _subBasinHydrographs.ContainsKey(basin.Id))
+                continue;
+
+            UnifiedBasinStaticGrid staticGrid = UnifiedWatershedPartition.BuildStatic2mBasinGrid(_world.Terrain, basin);
+            _gpuWatershed.LoadSubBasin(staticGrid);
+            double curHour = Math.Clamp(_world.Weather.HourOfDay.Hours().ToDisplayDouble(), 0.0, 23.99);
+            _gpuWatershed.RunWinterSpinupGpu(_world.Weather, spinupStartDoy, targetDoy, targetHourOfDay: curHour);
+
+            if (!isTarget)
+            {
+                var mouthHydro = new SubBasinMouthHydrograph(basin.Id);
+                SubBasinMouthHydrograph[] upstreams = GatherUpstreamHydrographs(basin);
+                _gpuWatershed.AdvanceCanonicalMinutes(
+                    minuteCount: 15,
+                    weather: _world.Weather,
+                    startWorldTimeSec: WorldTimeSeconds.Seconds(Math.Max(0.0, curWorldTime.Seconds().ToDisplayDouble() - 900.0)),
+                    upstreamHydrographs: upstreams,
+                    mouthOutflowRecorder: mouthHydro);
+                _subBasinHydrographs[basin.Id] = mouthHydro;
+            }
+        }
+
+        _activeSubBasin = target;
+        if (!_subBasinHydrographs.ContainsKey(target.Id))
+            _subBasinHydrographs[target.Id] = new SubBasinMouthHydrograph(target.Id);
+        _lastGpuCanonicalMinute = (long)Math.Floor(_world.Weather.SimTimeSeconds.Seconds().ToDisplayDouble() / 60.0);
+        double fx = focusX.Meters().ToDisplayDouble();
+        double fz = focusZ.Meters().ToDisplayDouble();
+        _gpuWatershed.RefreshLocalWindowCache(fx, fz, radiusCells: 12);
+        _lastGpuWindowX = fx;
+        _lastGpuWindowZ = fz;
+        _lastGpuInterpAlpha = -1.0f;
+    }
+
+    private SubBasinMouthHydrograph[] GatherUpstreamHydrographs(UnifiedSubBasinDescriptor basin)
+    {
+        if (basin.UpstreamSubBasinIds.Length == 0)
+            return null;
+        var list = new List<SubBasinMouthHydrograph>(basin.UpstreamSubBasinIds.Length);
+        for (int i = 0; i < basin.UpstreamSubBasinIds.Length; i++)
+        {
+            if (_subBasinHydrographs.TryGetValue(basin.UpstreamSubBasinIds[i], out SubBasinMouthHydrograph h))
+                list.Add(h);
+        }
+        return list.Count > 0 ? list.ToArray() : null;
+    }
+
+    private void TickGpuWatershed(Meter px, Meter pz, bool simPaused)
+    {
+        if (_gpuWatershed == null || !_gpuWatershed.HasLoadedBasin || _activeSubBasin == null)
+            return;
+
+        double wx = px.Meters().ToDisplayDouble();
+        double wz = pz.Meters().ToDisplayDouble();
+
+        // Sub-basin transition check when player crosses into a neighboring sub-basin
+        if (!_activeSubBasin.TryWorldToCell(px, pz, out _, out _))
+        {
+            try
+            {
+                if (_world.Terrain.VoronoiTerrain == null)
+                    return;
+                _watershedPartition = UnifiedWatershedPartition.PartitionAroundPoint(_world.Terrain.VoronoiTerrain, px, pz);
+                LoadSubBasinWithUpstreamDag(_watershedPartition.TargetSubBasin, px, pz);
+                PushGpuWatershedClipmapToStreamer(wx, wz, 1.0f, force: true);
+            }
+            catch (Exception ex)
+            {
+                GD.PrintErr($"[Main] Sub-basin transition error: {ex.Message}");
+            }
+            return;
+        }
+
+        double simSec = _world.Weather.SimTimeSeconds.Seconds().ToDisplayDouble();
+        long curMin = (long)Math.Floor(simSec / 60.0);
+        bool tickedMinute = false;
+        if (!simPaused && curMin > _lastGpuCanonicalMinute)
+        {
+            long deltaMin = Math.Min(curMin - _lastGpuCanonicalMinute, 60L);
+            WorldTimeSeconds startWt = WorldTimeSeconds.Seconds(_lastGpuCanonicalMinute * 60.0);
+            SubBasinMouthHydrograph[] upstreams = GatherUpstreamHydrographs(_activeSubBasin);
+            _subBasinHydrographs.TryGetValue(_activeSubBasin.Id, out SubBasinMouthHydrograph activeMouth);
+            _gpuWatershed.AdvanceCanonicalMinutes(
+                (int)deltaMin,
+                _world.Weather,
+                startWt,
+                UnifiedWatershedConstants.CanonicalSweSubStepsPerMinute,
+                upstreams,
+                activeMouth);
+            _lastGpuCanonicalMinute += deltaMin;
+            tickedMinute = true;
+        }
+
+        bool movedWindow = double.IsNaN(_lastGpuWindowX)
+            || Math.Abs(wx - _lastGpuWindowX) > 6.0
+            || Math.Abs(wz - _lastGpuWindowZ) > 6.0;
+        if (tickedMinute || movedWindow)
+        {
+            _gpuWatershed.RefreshLocalWindowCache(wx, wz, radiusCells: 12);
+            _lastGpuWindowX = wx;
+            _lastGpuWindowZ = wz;
+        }
+
+        float interpAlpha = (float)Math.Clamp((simSec - Math.Floor(simSec / 60.0) * 60.0) / 60.0, 0.0, 1.0);
+        PushGpuWatershedClipmapToStreamer(wx, wz, interpAlpha, force: tickedMinute);
+    }
+
+    private void PushGpuWatershedClipmapToStreamer(double wx, double wz, float interpAlpha, bool force)
+    {
+        if (_gpuWatershed == null || !_gpuWatershed.HasLoadedBasin || _streamer?.Assets == null)
+            return;
+
+        bool movedClip = double.IsNaN(_lastGpuClipOriginX)
+            || Math.Abs(wx - _lastGpuClipOriginX) >= 2.0
+            || Math.Abs(wz - _lastGpuClipOriginZ) >= 2.0;
+        bool alphaChanged = MathF.Abs(interpAlpha - _lastGpuInterpAlpha) >= 0.04f;
+        if (!force && !movedClip && !alphaChanged)
+            return;
+
+        ImageTexture tex = _gpuWatershed.PackClipmap256(wx, wz, interpAlpha, out Vector2 originWorldXZ, out float spanM);
+        float relOriginX = (float)(originWorldXZ.X - _streamer.OriginXMeters);
+        float relOriginZ = (float)(originWorldXZ.Y - _streamer.OriginZMeters);
+        _streamer.Assets.SetTerrainSurfaceHydroClipmap(tex, relOriginX, relOriginZ, spanM, enabled: true);
+        _lastGpuClipOriginX = wx;
+        _lastGpuClipOriginZ = wz;
+        _lastGpuInterpAlpha = interpAlpha;
+    }
+
+    private void DisposeGpuWatershed()
+    {
+        if (_world != null)
+            _world.Terrain.AttachUnified2mHydrology(null);
+        if (_gpuWatershed != null)
+        {
+            _gpuWatershed.Dispose();
+            _gpuWatershed = null;
+        }
     }
 
     private void UpdateEnvControlPanelVisibility()
@@ -4331,7 +4748,26 @@ public partial class Main : Node3D
             _world.Weather.Reset(targetDoy, targetHour);
             _world.Terrain.DynamicWater.AttachWeather(_world.Weather);
             _world.SyncDynamicEnvironment();
+            RespinGpuWatershedToCurrentWeather();
         });
+    }
+
+    private void RespinGpuWatershedToCurrentWeather()
+    {
+        if (_gpuWatershed == null || !_gpuWatershed.HasLoadedBasin || _activeSubBasin == null || _world == null)
+            return;
+        int newDoy = Math.Clamp((int)Math.Floor(_world.Weather.DayOfYear), 1, 365);
+        double curHour = Math.Clamp(_world.Weather.HourOfDay.Hours().ToDisplayDouble(), 0.0, 23.99);
+        _gpuWatershed.ResetDynamicStateToZero();
+        _gpuWatershed.RunWinterSpinupGpu(_world.Weather, startDayOfYear: 274, targetDayOfYear: newDoy, targetHourOfDay: curHour);
+        (Meter gpx, Meter gpz) = _world.ProjectedPositionMeters;
+        double fx = gpx.Meters().ToDisplayDouble();
+        double fz = gpz.Meters().ToDisplayDouble();
+        _gpuWatershed.RefreshLocalWindowCache(fx, fz, radiusCells: 12);
+        _lastGpuWindowX = fx;
+        _lastGpuWindowZ = fz;
+        _lastGpuCanonicalMinute = (long)Math.Floor(_world.Weather.SimTimeSeconds.Seconds().ToDisplayDouble() / 60.0);
+        _lastGpuInterpAlpha = -1.0f;
     }
 
     private void JumpToDayAndHour(float targetDoy, float targetHour)
@@ -4341,9 +4777,23 @@ public partial class Main : Node3D
         _world.Weather.Reset(targetDoy, targetHour);
         ResetLightningVisualAndAudioState();
         _world.Terrain.DynamicWater.AttachWeather(_world.Weather);
+        _world.SyncDynamicEnvironment();
+        RespinGpuWatershedToCurrentWeather();
         UpdateWorldEnvironment();
+        SyncSeasonalFoliageUniforms(useRawElevation: false);
         SyncSnowpackLutToStreamer(forceImmediate: true);
+        (Meter syncPx, Meter syncPz) = _world.ProjectedPositionMeters;
+        _world.Terrain.DynamicWater.UpdateFocus(syncPx, syncPz);
+        _dynamicWaterRenderer.Sync(
+            _world.Terrain.DynamicWater,
+            _streamer.OriginXMeters,
+            _streamer.OriginZMeters,
+            syncPx.Meters().ToDisplayDouble(),
+            syncPz.Meters().ToDisplayDouble(),
+            _world.Terrain);
+        PushGpuWatershedClipmapToStreamer(syncPx.Meters().ToDisplayDouble(), syncPz.Meters().ToDisplayDouble(), 1.0f, force: true);
         UpdateAtmosphere(Readout(), 0.0);
+        _streamer.UpdateStreaming(_world, LookForward3D(), _timeScale);
         SyncEnvSlidersFromState();
         _lastMonthJumpMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - t0);
     }

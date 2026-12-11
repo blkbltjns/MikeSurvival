@@ -352,14 +352,56 @@ public sealed class TerrainField
                         metSampler: metSampler,
                         stemPlacementFilter: IsEcoStemSiteClear);
                     _ecohydrology.SetAuthoritativeDailyHydrologyProvider(TrySampleAuthoritativeDailyHydrology);
+                    if (_unified2mHydrology is { } unified)
+                        BindUnified2mProvidersToEcohydrology(_ecohydrology, unified);
                 }
                 return _ecohydrology;
             }
         }
     }
 
-    /// <summary>Monotonic revision incremented whenever watershed reach/pond stages or dynamic water surface state changes.</summary>
-    public int WaterStageRevision => (_watershedHistory?.WaterStageRevision ?? 0) + DynamicWater.SurfaceStateRevision;
+    /// <summary>
+    /// Optional authoritative 2 m full-watershed hydrology source (C# <see cref="UnifiedWatershedSolver"/>
+    /// or Godot GPU readback) overriding coarse 64 m hydrology queries wherever covered.
+    /// </summary>
+    public IUnified2mHydrologySource? Unified2mHydrology => Volatile.Read(ref _unified2mHydrology);
+
+    /// <summary>
+    /// Attaches or detaches the authoritative 2 m unified full-watershed hydrology source,
+    /// automatically wiring/clearing <see cref="EcohydrologyField.SetLocal2mSoilSaturationProvider"/>
+    /// and <see cref="EcohydrologyField.SetClimateSummary2mProvider"/>.
+    /// Passing <c>null</c> restores full fallback to <see cref="WatershedHistory"/> and <see cref="Ecohydrology"/>.
+    /// </summary>
+    public void AttachUnified2mHydrology(IUnified2mHydrologySource? source)
+    {
+        lock (_couplingLock)
+        {
+            Volatile.Write(ref _unified2mHydrology, source);
+            if (_ecohydrology is { } eco)
+                BindUnified2mProvidersToEcohydrology(eco, source);
+        }
+        Interlocked.Increment(ref _unified2mHydrologyRevision);
+    }
+
+    private void BindUnified2mProvidersToEcohydrology(EcohydrologyField eco, IUnified2mHydrologySource? source)
+    {
+        if (source is not null)
+        {
+            eco.SetLocal2mSoilSaturationProvider(SampleAuthoritative2mSoilSaturationFrac);
+            eco.SetClimateSummary2mProvider(SampleUnified2mClimateSummaryOrDefault);
+        }
+        else
+        {
+            eco.SetLocal2mSoilSaturationProvider(null);
+            eco.SetClimateSummary2mProvider(null);
+        }
+    }
+
+    private UnifiedCell2mClimateSummary SampleUnified2mClimateSummaryOrDefault(Meter xMeters, Meter zMeters)
+        => TrySampleUnified2mClimateSummary(xMeters, zMeters, out UnifiedCell2mClimateSummary s) ? s : default;
+
+    /// <summary>Monotonic revision incremented whenever watershed reach/pond stages, 2 m hydrology attachments/deltas, or dynamic water surface state changes.</summary>
+    public int WaterStageRevision => (_watershedHistory?.WaterStageRevision ?? 0) + DynamicWater.SurfaceStateRevision + Volatile.Read(ref _unified2mHydrologyRevision);
 
     /// <summary>Monotonic revision incremented whenever any 64 m ecohydrology cell adds, recruits, or fells features.</summary>
     public int CellFeatureRevision => _ecohydrology?.GlobalCellFeatureRevision ?? 0;
@@ -368,6 +410,8 @@ public sealed class TerrainField
     private RockiesWeatherModel? _attachedWeather;
     private WatershedHydrologyHistory? _watershedHistory;
     private EcohydrologyField? _ecohydrology;
+    private IUnified2mHydrologySource? _unified2mHydrology;
+    private int _unified2mHydrologyRevision;
     private HydrologyField? _rawEcoStreamHydrology;
     private WatershedTickWeatherFrameBuilder? _baselineAutoFrameBuilder;
     private int _baselineAutoResetRevision = -1;
@@ -1331,11 +1375,19 @@ public sealed class TerrainField
 
     /// <summary>
     /// First-class queryable soil saturation fraction [0, 1] at world coordinates (<paramref name="xMeters"/>, <paramref name="zMeters"/>),
-    /// reading live caught-up <see cref="WatershedHistory"/> state when initialized and falling back cleanly to
+    /// reading live 2 m <see cref="Unified2mHydrology"/> when attached and covered, then caught-up
+    /// <see cref="WatershedHistory"/> state when initialized, and falling back cleanly to
     /// <see cref="Ecohydrology"/> or deterministic terrain equilibrium saturation when uninitialized.
     /// </summary>
     public Fraction SampleSoilSaturationFrac(Meter xMeters, Meter zMeters)
     {
+        IUnified2mHydrologySource? unified = Volatile.Read(ref _unified2mHydrology);
+        if (unified is not null
+            && unified.TrySampleAt(xMeters, zMeters, out _, out Fraction sat2m, out _, out _, out _, out _))
+        {
+            return sat2m.Limit01();
+        }
+
         int subX = WatershedHistoryConstants.WorldToSubCoord(xMeters);
         int subZ = WatershedHistoryConstants.WorldToSubCoord(zMeters);
 
@@ -1360,11 +1412,52 @@ public sealed class TerrainField
     }
 
     /// <summary>
-    /// Samples caught-up snow water equivalent (m) from <see cref="WatershedHistory"/> at
-    /// (<paramref name="xMeters"/>, <paramref name="zMeters"/>) when the owning 64 m sub-cell is initialized.
+    /// Re-entrancy-safe authoritative soil saturation fraction [0, 1] at (<paramref name="xMeters"/>, <paramref name="zMeters"/>)
+    /// intended for direct binding into <see cref="EcohydrologyField"/> per-tree/per-log/per-stick moisture queries:
+    /// prefers 2 m <see cref="Unified2mHydrology"/>, then <see cref="WatershedHistory"/>, then equilibrium site moisture
+    /// without recursing back into <see cref="Ecohydrology"/>.
+    /// </summary>
+    public Fraction SampleAuthoritative2mSoilSaturationFrac(Meter xMeters, Meter zMeters)
+    {
+        IUnified2mHydrologySource? unified = Volatile.Read(ref _unified2mHydrology);
+        if (unified is not null
+            && unified.TrySampleAt(xMeters, zMeters, out _, out Fraction sat2m, out _, out _, out _, out _))
+        {
+            return sat2m.Limit01();
+        }
+
+        WatershedHydrologyHistory? history = _watershedHistory;
+        if (history is not null)
+        {
+            int subX = WatershedHistoryConstants.WorldToSubCoord(xMeters);
+            int subZ = WatershedHistoryConstants.WorldToSubCoord(zMeters);
+            var subCoord = new SubCellCoord(subX, subZ);
+            if (TryGetMacroReadSnapshot(history, subCoord.MacroCell, out MacroCellHydrologyReadSnapshot? snap)
+                && snap is not null)
+            {
+                int localIdx = subCoord.LocalSubIndex;
+                if (snap.IsInitialized[localIdx])
+                    return snap.SoilSaturationFrac[localIdx];
+            }
+        }
+
+        return SampleEcoSiteCondition(xMeters, zMeters).EquilSoilSaturationFrac;
+    }
+
+    /// <summary>
+    /// Samples caught-up snow water equivalent (m) at (<paramref name="xMeters"/>, <paramref name="zMeters"/>),
+    /// preferring 2 m <see cref="Unified2mHydrology"/> when attached and covered, then <see cref="WatershedHistory"/>.
     /// </summary>
     public bool TrySampleWatershedSnowSweMeters(Meter xMeters, Meter zMeters, out Meter snowSweMeters)
     {
+        IUnified2mHydrologySource? unified = Volatile.Read(ref _unified2mHydrology);
+        if (unified is not null
+            && unified.TrySampleAt(xMeters, zMeters, out Meter swe2m, out _, out _, out _, out _, out _))
+        {
+            snowSweMeters = swe2m;
+            return true;
+        }
+
         WatershedHydrologyHistory? history = _watershedHistory;
         if (history is null)
         {
@@ -1388,6 +1481,66 @@ public sealed class TerrainField
 
         snowSweMeters = Meter.Zero;
         return false;
+    }
+
+    /// <summary>
+    /// Samples authoritative 2 m surface water depth, flow speed, and flow direction directly from
+    /// <see cref="Unified2mHydrology"/> when attached and covering (<paramref name="xMeters"/>, <paramref name="zMeters"/>).
+    /// </summary>
+    public bool TrySampleUnified2mSurfaceWater(
+        Meter xMeters,
+        Meter zMeters,
+        out Meter surfaceDepthMeters,
+        out SpeedMps flowSpeedMps,
+        out Fraction flowDirXFrac,
+        out Fraction flowDirZFrac)
+    {
+        IUnified2mHydrologySource? unified = Volatile.Read(ref _unified2mHydrology);
+        if (unified is not null
+            && unified.TrySampleAt(
+                xMeters, zMeters,
+                out _, out _,
+                out surfaceDepthMeters, out flowSpeedMps, out flowDirXFrac, out flowDirZFrac))
+        {
+            return true;
+        }
+
+        surfaceDepthMeters = Meter.Zero;
+        flowSpeedMps = SpeedMps.Zero;
+        flowDirXFrac = Fraction.Zero;
+        flowDirZFrac = Fraction.Zero;
+        return false;
+    }
+
+    /// <summary>
+    /// Samples the pre-Day-1 2 m climate-year moisture/snow/standing-water summary from
+    /// <see cref="Unified2mHydrology"/> when attached and covering (<paramref name="xMeters"/>, <paramref name="zMeters"/>).
+    /// </summary>
+    public bool TrySampleUnified2mClimateSummary(
+        Meter xMeters,
+        Meter zMeters,
+        out UnifiedCell2mClimateSummary summary)
+    {
+        IUnified2mHydrologySource? unified = Volatile.Read(ref _unified2mHydrology);
+        if (unified is not null && unified.TrySampleClimateSummary(xMeters, zMeters, out summary))
+            return true;
+
+        summary = default;
+        return false;
+    }
+
+    /// <summary>
+    /// Forwards a player-dug trench, berm, or log-dam 2 m terrain elevation edit into the attached
+    /// <see cref="Unified2mHydrology"/> solver and increments <see cref="WaterStageRevision"/>.
+    /// </summary>
+    public void ApplyUnifiedTerrainDelta2m(Meter xMeters, Meter zMeters, Meter deltaElevMeters)
+    {
+        IUnified2mHydrologySource? unified = Volatile.Read(ref _unified2mHydrology);
+        if (unified is null)
+            return;
+
+        unified.ApplyTerrainDelta2m(xMeters, zMeters, deltaElevMeters);
+        Interlocked.Increment(ref _unified2mHydrologyRevision);
     }
 
     /// <summary>

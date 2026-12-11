@@ -3149,6 +3149,8 @@ uniform sampler2DArray normal_arr : hint_normal, filter_linear_mipmap_anisotropi
 uniform sampler2D u_dyn_surface_tex : filter_linear, repeat_disable;
 uniform vec2 u_dyn_surface_origin_xz = vec2(0.0, 0.0);
 uniform float u_dyn_surface_span_m = 128.0;
+uniform sampler2D u_surf_hydro_tex : filter_linear, repeat_disable;
+uniform vec4 u_surf_hydro_origin_span = vec4(0.0, 0.0, 0.001953125, 0.0);
 uniform float u_asl_datum_m = 2400.0;
 uniform float u_asl_scale = 1.0;
 uniform float u_asl_y_offset_m = 0.0;
@@ -3596,6 +3598,20 @@ void vertex() {
     float total_snow_mult = emergent_drift_mult * tree_well_factor;
     float local_swe_m = max(0.0, pixel_swe_m * total_snow_mult);
     float base_depth_m = local_swe_m * (1000.0 / snow_density);
+    // Authoritative 2 m GPU watershed clipmap snow depth (0..220 m, feathered smoothly into u_snow_lut_tex over 220..254 m).
+    if (u_surf_hydro_origin_span.w > 0.5) {
+        vec3 bare_wp = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+        vec2 sh_uv = (bare_wp.xz - u_surf_hydro_origin_span.xy) * u_surf_hydro_origin_span.z;
+        if (sh_uv.x > 0.004 && sh_uv.x < 0.996 && sh_uv.y > 0.004 && sh_uv.y < 0.996) {
+            float sh_edge = smoothstep(0.004, 0.045, min(min(sh_uv.x, 1.0 - sh_uv.x), min(sh_uv.y, 1.0 - sh_uv.y)));
+            float sh_rad = 1.0 - smoothstep(220.0, 254.0, length(bare_wp.xz - CAMERA_POSITION_WORLD.xz));
+            float sh_w = sh_edge * sh_rad;
+            if (sh_w > 0.001) {
+                float gpu_snow_m = max(textureLod(u_surf_hydro_tex, sh_uv, 0.0).r, 0.0) * tree_well_factor;
+                base_depth_m = mix(base_depth_m, gpu_snow_m, sh_w);
+            }
+        }
+    }
     float d_full = base_depth_m * cliff_ok;
 
     // Settled snow angle of repose along open water (phi = 32 deg, Perla 1978 / McClung & Schaerer 2006).
@@ -4523,6 +4539,28 @@ void fragment() {
         dyn_wet_melt = wet_seep * 0.08 * u_snow_melt;
     }
 
+    // Unified 2 m GPU watershed clipmap (R=snowDepthM, G=soilSat[0..1], B=surfaceWaterDepthM, A=flowSpeed/regMask).
+    float sh_weight = 0.0;
+    float sh_snow_depth_m = 0.0;
+    float sh_soil_sat = 0.0;
+    float sh_surf_depth_m = 0.0;
+    float sh_alpha_ch = 0.0;
+    if (u_surf_hydro_origin_span.w > 0.5) {
+        vec2 sh_uv = (v_world_pos.xz - u_surf_hydro_origin_span.xy) * u_surf_hydro_origin_span.z;
+        if (sh_uv.x > 0.004 && sh_uv.x < 0.996 && sh_uv.y > 0.004 && sh_uv.y < 0.996) {
+            float sh_edge = smoothstep(0.004, 0.045, min(min(sh_uv.x, 1.0 - sh_uv.x), min(sh_uv.y, 1.0 - sh_uv.y)));
+            float sh_rad = 1.0 - smoothstep(220.0, 254.0, length(v_world_pos.xz - CAMERA_POSITION_WORLD.xz));
+            sh_weight = sh_edge * sh_rad;
+            if (sh_weight > 0.001) {
+                vec4 sh = texture(u_surf_hydro_tex, sh_uv);
+                sh_snow_depth_m = max(sh.r, 0.0);
+                sh_soil_sat = clamp(sh.g, 0.0, 1.0);
+                sh_surf_depth_m = max(sh.b, 0.0);
+                sh_alpha_ch = clamp(sh.a, 0.0, 1.0);
+            }
+        }
+    }
+
     // Continuous world-space snow field + conifer tree-well pits/berms + northern-shadow ice & damp melt-rims.
     float env_snow = 0.0;
     float bare_melt_rim = 0.0;
@@ -4549,6 +4587,11 @@ void fragment() {
         float local_swe_m = max(0.0, pixel_swe_m * emergent_drift * frag_tree_well + dyn_snow_mod * 0.06 - dyn_wet_melt * 0.04 - rock_shed - trunk_melt_clear);
         float env_gate = smoothstep(0.0015, 0.012, pixel_swe_m + dyn_snow_mod * 0.02);
         float local_depth_m = local_swe_m * (1000.0 / frag_snow_density);
+        if (sh_weight > 0.001) {
+            float gpu_depth_m = max(0.0, sh_snow_depth_m * frag_tree_well - rock_shed * 2.0 - trunk_melt_clear * 2.2);
+            local_depth_m = mix(local_depth_m, gpu_depth_m, sh_weight);
+            env_gate = mix(env_gate, smoothstep(0.004, 0.025, gpu_depth_m), sh_weight);
+        }
         float local_toe_perturb = (snow_fine - 0.5) * 0.014 * smoothstep(0.004, 0.025, local_depth_m);
         float opt_from_swe = smoothstep(0.008, 0.045, local_depth_m + local_toe_perturb);
         env_snow = opt_from_swe * env_gate * slope_snow_ok * creek_snow_keep;
@@ -4581,6 +4624,31 @@ void fragment() {
         float rim_w = bare_melt_rim * rim_noise;
         alb *= mix(1.0, 0.48, rim_w * 0.85);
         rgh = mix(rgh, 0.38, rim_w * 0.72);
+    }
+
+    // Authoritative 2 m soil saturation mud darkening & visible meltwater trickle / rain puddle / ponded water sheen.
+    float sh_puddle_spec = 0.0;
+    if (sh_weight > 0.002 && combined_snow < 0.92) {
+        float bare_ground_w = 1.0 - combined_snow;
+        float reg_wet_w = (sh_surf_depth_m > 0.004) ? 1.0 : mix(0.35, 1.0, sh_alpha_ch);
+        float soil_mud_w = smoothstep(0.54, 0.94, sh_soil_sat) * sh_weight * bare_ground_w * reg_wet_w;
+        if (soil_mud_w > 0.002) {
+            alb *= mix(1.0, 0.44, soil_mud_w * 0.86);
+            rgh = mix(rgh, 0.28, soil_mud_w * 0.80);
+        }
+        // Visible shallow 2 m meltwater trickles, rain puddles, wet hollows & spring exfiltration sheen (depth > 8 mm).
+        float puddle_w = smoothstep(0.008, 0.045, sh_surf_depth_m) * sh_weight * bare_ground_w * smoothstep(0.55, 0.82, v_world_norm.y);
+        if (puddle_w > 0.002) {
+            float ripple_t = TIME * (0.85 + 2.4 * sh_alpha_ch);
+            float rip1 = vnoise3(vec3(snow_wp.x * 4.5 + ripple_t * 0.35, 0.0, snow_wp.z * 4.5 - ripple_t * 0.28));
+            float rip2 = vnoise3(vec3(snow_wp.x * 9.2 - ripple_t * 0.52, 1.7, snow_wp.z * 9.2 + ripple_t * 0.41));
+            float rip_mod = 0.5 + 0.5 * (rip1 * 0.55 + rip2 * 0.45);
+            vec3 wet_bed_tint = mix(alb * vec3(0.46, 0.50, 0.54), vec3(0.055, 0.088, 0.115), smoothstep(0.02, 0.22, sh_surf_depth_m) * 0.55);
+            alb = mix(alb, wet_bed_tint, puddle_w * 0.78);
+            nrm = mix(nrm, normalize(vec3((rip1 - 0.5) * 0.08, (rip2 - 0.5) * 0.08, 1.0)) * 0.5 + 0.5, puddle_w * 0.85);
+            rgh = mix(rgh, mix(0.06, 0.18, rip_mod * sh_alpha_ch), puddle_w * 0.90);
+            sh_puddle_spec = puddle_w * 0.58;
+        }
     }
 
     float snow_spec = 0.11;
@@ -4724,7 +4792,7 @@ void fragment() {
     NORMAL_MAP = nrm;
     NORMAL_MAP_DEPTH = mix(mix(1.65, 2.35, close_floor), 0.0, combined_snow) * track_nrm_damp;
     ROUGHNESS = rgh;
-    float ground_spec = clamp(mix(0.10, 0.20, w1.w) + bare_melt_rim * 0.12, 0.0, 0.65);
+    float ground_spec = clamp(mix(0.10, 0.20, w1.w) + bare_melt_rim * 0.12 + sh_puddle_spec, 0.0, 0.78);
     SPECULAR = mix(ground_spec, snow_spec, combined_snow);
     BACKLIGHT = snow_backlight;
 }
@@ -4747,6 +4815,10 @@ void light() {
         mat.SetShaderParameter("u_dyn_surface_tex", ImageTexture.CreateFromImage(blankSurfImg));
         mat.SetShaderParameter("u_dyn_surface_origin_xz", Vector2.Zero);
         mat.SetShaderParameter("u_dyn_surface_span_m", 128.0f);
+        Image blankHydroImg = Image.CreateEmpty(4, 4, false, Image.Format.Rgbah);
+        blankHydroImg.Fill(new Color(0f, 0f, 0f, 0f));
+        mat.SetShaderParameter("u_surf_hydro_tex", ImageTexture.CreateFromImage(blankHydroImg));
+        mat.SetShaderParameter("u_surf_hydro_origin_span", new Vector4(0f, 0f, 1.0f / 512.0f, 0f));
         Image blankTrackImg = Image.CreateEmpty(4, 4, false, Image.Format.Rgbaf);
         blankTrackImg.Fill(new Color(0f, 0f, 0f, 0f));
         Texture2D blankTrackTex = ImageTexture.CreateFromImage(blankTrackImg);
@@ -5755,6 +5827,16 @@ void light() {{
         TerrainMaterial.SetShaderParameter("u_asl_datum_m", datumMeters);
         TerrainMaterial.SetShaderParameter("u_asl_scale", scale);
         TerrainMaterial.SetShaderParameter("u_asl_y_offset_m", yOffsetMeters);
+    }
+
+    public void SetTerrainSurfaceHydroClipmap(Texture2D tex, float originRelXMeters, float originRelZMeters, float spanMeters, bool enabled)
+    {
+        if (TerrainMaterial == null || !GodotObject.IsInstanceValid(TerrainMaterial)) return;
+        if (tex != null)
+            TerrainMaterial.SetShaderParameter("u_surf_hydro_tex", tex);
+        float invSpan = spanMeters > 1.0f ? (1.0f / spanMeters) : (1.0f / 512.0f);
+        TerrainMaterial.SetShaderParameter("u_surf_hydro_origin_span",
+            new Vector4(originRelXMeters, originRelZMeters, invSpan, enabled ? 1.0f : 0.0f));
     }
 
     public static void SetPropAslMapping(float datumMeters, float scale, float yOffsetMeters)

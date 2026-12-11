@@ -46,6 +46,9 @@ public sealed class EcohydrologySubCellState
     public EcoStick[]? Sticks { get; set; } = Array.Empty<EcoStick>();
     public EcoStump[]? Stumps { get; set; } = Array.Empty<EcoStump>();
 
+    /// <summary>Per-tree Feddes drought stress in [0, 1] aligned with <see cref="Trees"/> when coupled to exact 2 m soil moisture.</summary>
+    public Fraction[]? TreeDroughtStress { get; set; }
+
     // Continuous herbaceous pool (MeadowGrass)
     public BiomassKgPerM2 GrassLiveBiomass { get; set; } = BiomassKgPerM2.Zero;
     public BiomassKgPerM2 GrassCuredBiomass { get; set; } = BiomassKgPerM2.Zero;
@@ -171,6 +174,7 @@ public sealed class EcohydrologySubCellState
         FallenLogs = null;
         Sticks = null;
         Stumps = null;
+        TreeDroughtStress = null;
         Baseline = null;
         AppliedLightningStrikeHashes = null;
         IsCompacted = true;
@@ -189,6 +193,7 @@ public sealed class EcohydrologySubCellState
         FallenLogs = fallenLogs;
         Sticks = sticks ?? Array.Empty<EcoStick>();
         Stumps = stumps;
+        TreeDroughtStress = null;
         Baseline = baseline;
         AppliedLightningStrikeHashes = null;
         CompactedSummary = null;
@@ -247,6 +252,7 @@ public sealed class EcohydrologySubCellState
             FallenLogs = FallenLogs is null ? null : (EcoFallenLog[])FallenLogs.Clone(),
             Sticks = Sticks is null ? null : (EcoStick[])Sticks.Clone(),
             Stumps = Stumps is null ? null : (EcoStump[])Stumps.Clone(),
+            TreeDroughtStress = TreeDroughtStress is null ? null : (Fraction[])TreeDroughtStress.Clone(),
             GrassLiveBiomass = GrassLiveBiomass,
             GrassCuredBiomass = GrassCuredBiomass,
             GrassCuringFrac = GrassCuringFrac,
@@ -301,7 +307,8 @@ public sealed class EcohydrologySubCellState
             || !ArraysEqual(Shrubs, other.Shrubs)
             || !ArraysEqual(FallenLogs, other.FallenLogs)
             || !ArraysEqual(Sticks, other.Sticks)
-            || !ArraysEqual(Stumps, other.Stumps))
+            || !ArraysEqual(Stumps, other.Stumps)
+            || !ArraysEqual(TreeDroughtStress, other.TreeDroughtStress))
             return false;
 
         if (GrassLiveBiomass.KgPerM2() != other.GrassLiveBiomass.KgPerM2()

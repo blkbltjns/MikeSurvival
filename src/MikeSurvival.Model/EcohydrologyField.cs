@@ -177,6 +177,8 @@ public sealed class EcohydrologyField
     private readonly int _spinupSteps;
     private EcoMetTickSampler _metSampler;
     private EcoDailyHydrologyProvider? _authoritativeDailyHydrologyProvider;
+    private Func<Meter, Meter, Fraction>? _local2mSoilSaturationProvider;
+    private Func<Meter, Meter, UnifiedCell2mClimateSummary>? _climateSummary2mProvider;
     private readonly ConcurrentDictionary<(int SubX, int SubZ), EcohydrologySubCellState> _cells = new();
     private readonly Dictionary<(int SubX, int SubZ), List<PlayerFellingStamp>> _fellingStamps = new();
     private readonly Dictionary<(int SubX, int SubZ), List<PlayerStickPickupStamp>> _stickPickupStamps = new();
@@ -190,6 +192,8 @@ public sealed class EcohydrologyField
     public ulong WorldSeed => _worldSeed;
     public WorldTimeSeconds WaterYearStartWorldTime => _waterYearStartWorldTime;
     public int GlobalCellFeatureRevision => Volatile.Read(ref _globalCellFeatureRevision);
+    public Func<Meter, Meter, Fraction>? Local2mSoilSaturationProvider => _local2mSoilSaturationProvider;
+    public Func<Meter, Meter, UnifiedCell2mClimateSummary>? ClimateSummary2mProvider => _climateSummary2mProvider;
 
     public EcohydrologyField(
         ulong worldSeed,
@@ -197,11 +201,15 @@ public sealed class EcohydrologyField
         WorldTimeSeconds? waterYearStartWorldTime = null,
         int spinupSteps = EcohydrologySpinupEngine.DefaultSpinupSteps,
         EcoMetTickSampler? metSampler = null,
-        Func<Meter, Meter, Meter, bool>? stemPlacementFilter = null)
+        Func<Meter, Meter, Meter, bool>? stemPlacementFilter = null,
+        Func<Meter, Meter, Fraction>? local2mSoilSaturationProvider = null,
+        Func<Meter, Meter, UnifiedCell2mClimateSummary>? climateSummary2mProvider = null)
     {
         _worldSeed = worldSeed;
         _siteSampler = siteSampler ?? throw new ArgumentNullException(nameof(siteSampler));
         _stemPlacementFilter = stemPlacementFilter;
+        _local2mSoilSaturationProvider = local2mSoilSaturationProvider;
+        _climateSummary2mProvider = climateSummary2mProvider;
         _waterYearStartWorldTime = waterYearStartWorldTime ?? EcohydrologySpinupEngine.DefaultWaterYearStartWorldTime;
         _spinupSteps = spinupSteps > 0
             ? spinupSteps
@@ -229,6 +237,75 @@ public sealed class EcohydrologyField
     /// </summary>
     public void SetAuthoritativeDailyHydrologyProvider(EcoDailyHydrologyProvider? provider)
         => _authoritativeDailyHydrologyProvider = provider;
+
+    /// <summary>
+    /// Registers an optional exact 2 m soil saturation provider so every individual <see cref="EcoTree"/>,
+    /// <see cref="EcoFallenLog"/>, <see cref="EcoStick"/>, and herbaceous patch samples its exact 2 m
+    /// world coordinate moisture rather than the shared 64 m macrocell average.
+    /// </summary>
+    public void SetLocal2mSoilSaturationProvider(Func<Meter, Meter, Fraction>? provider)
+        => _local2mSoilSaturationProvider = provider;
+
+    /// <summary>
+    /// Registers an optional 1-climate-year 2 m climate summary provider driving 300-year
+    /// <see cref="EcohydrologySpinupEngine"/> site moisture, snow-free length, and standing-water exclusion.
+    /// </summary>
+    public void SetClimateSummary2mProvider(Func<Meter, Meter, UnifiedCell2mClimateSummary>? provider)
+        => _climateSummary2mProvider = provider;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Fraction SampleLocalSoilSat(
+        Meter xMeters,
+        Meter zMeters,
+        Func<Meter, Meter, Fraction>? local2mProvider,
+        Fraction fallbackCellSat)
+        => local2mProvider is not null ? local2mProvider(xMeters, zMeters).Limit01() : fallbackCellSat;
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Meter ComputeWaterTableDepth(Meter regolithMeters, Fraction soilSatFrac)
+    {
+        Fraction satAboveFc = ((soilSatFrac - EcohydrologySubCellState.SFc) / (Fraction.One - EcohydrologySubCellState.SFc)).Limit01();
+        return regolithMeters * (Fraction.One - satAboveFc);
+    }
+
+    /// <summary>
+    /// Evaluates exact instantaneous Feddes hydraulic drought stress in [0, 1] for an individual
+    /// <see cref="EcoTree"/> using its exact 2 m soil saturation when <paramref name="local2mSoilSaturationProvider"/>
+    /// is supplied (or falling back to the owning 64 m macrocell saturation).
+    /// </summary>
+    public static Fraction EvaluateTreeDroughtStress(
+        EcohydrologySubCellState cell,
+        in EcoTree tree,
+        Func<Meter, Meter, Fraction>? local2mSoilSaturationProvider = null)
+    {
+        if (cell is null) throw new ArgumentNullException(nameof(cell));
+        if (tree.IsDead) return Fraction.One;
+        Fraction localSat = SampleLocalSoilSat(tree.XMeters, tree.ZMeters, local2mSoilSaturationProvider, cell.SoilSaturationFrac);
+        Meter localZWt = ComputeWaterTableDepth(cell.RegolithDepthMeters, localSat);
+        ref readonly EcoGuildSpec sp = ref EcoGuildCatalog.Specs[(int)tree.Guild];
+        Fraction fTheta = EcoGuildCatalog.FeddesMoisture(in sp, localSat, cell.RegolithDepthMeters, localZWt);
+        return (Fraction.One - fTheta).Limit01();
+    }
+
+    /// <summary>
+    /// Samples exact 2 m local herbaceous/grass soil moisture, Feddes drought stress, and effective
+    /// local curing fraction at <c>(xMeters, zMeters)</c> within <paramref name="cell"/>.
+    /// </summary>
+    public Fraction SampleLocalGrassMoistureAndCuringFrac(
+        EcohydrologySubCellState cell,
+        Meter xMeters,
+        Meter zMeters,
+        out Fraction localSoilSatFrac,
+        out Fraction localGrassDroughtStressFrac)
+    {
+        if (cell is null) throw new ArgumentNullException(nameof(cell));
+        localSoilSatFrac = SampleLocalSoilSat(xMeters, zMeters, _local2mSoilSaturationProvider, cell.SoilSaturationFrac);
+        Meter localZWt = ComputeWaterTableDepth(cell.RegolithDepthMeters, localSoilSatFrac);
+        ref readonly EcoGuildSpec grassSpec = ref EcoGuildCatalog.Specs[(int)PlantGuild.MeadowGrass];
+        Fraction fTheta = EcoGuildCatalog.FeddesMoisture(in grassSpec, localSoilSatFrac, cell.RegolithDepthMeters, localZWt);
+        localGrassDroughtStressFrac = (Fraction.One - fTheta).Limit01();
+        return Fraction.Max(cell.GrassCuringFrac, localGrassDroughtStressFrac * Fraction.Of(0.85)).Limit01();
+    }
 
     /// <summary>
     /// Builds the canonical daily <see cref="EcoMetTick"/> from a 4-quarter averaged
@@ -380,7 +457,8 @@ public sealed class EcohydrologyField
         return _cells.GetOrAdd((subX, subZ), key =>
         {
             EcohydrologySubCellState spun = EcohydrologySpinupEngine.SpinUpCell(
-                _worldSeed, key.SubX, key.SubZ, _siteSampler, _threadWorkspace.Value, _spinupSteps, _waterYearStartWorldTime);
+                _worldSeed, key.SubX, key.SubZ, _siteSampler, _threadWorkspace.Value, _spinupSteps, _waterYearStartWorldTime,
+                _climateSummary2mProvider);
             ApplyStemPlacementFilter(spun);
             return spun;
         });
@@ -422,7 +500,8 @@ public sealed class EcohydrologyField
         WorldTimeSeconds wyStart = _waterYearStartWorldTime;
         EcoMetTickSampler activeSampler = metSampler ?? _metSampler;
         EcohydrologySubCellState rebuilt = EcohydrologySpinupEngine.SpinUpCell(
-            _worldSeed, subX, subZ, _siteSampler, _threadWorkspace.Value, _spinupSteps, wyStart);
+            _worldSeed, subX, subZ, _siteSampler, _threadWorkspace.Value, _spinupSteps, wyStart,
+            _climateSummary2mProvider);
         ApplyStemPlacementFilter(rebuilt);
 
         if (targetTime > wyStart)
@@ -434,7 +513,7 @@ public sealed class EcohydrologyField
             ReplayToWorldTime(
                 rebuilt, _worldSeed, in coreSite, wyStart, targetTime,
                 stamps, drySummerSpell, groundwaterBuffered, activeSampler, stickStamps, lightningStamps,
-                _authoritativeDailyHydrologyProvider);
+                _authoritativeDailyHydrologyProvider, _local2mSoilSaturationProvider);
         }
 
         _cells[(subX, subZ)] = rebuilt;
@@ -712,7 +791,9 @@ public sealed class EcohydrologyField
 
             EcoWaterEnergyAudit audit = default;
             long dayIdx = dayStart.ToWorldDays().FloorToLong();
-            StepDailySlowEcology(cell, _worldSeed, dayIdx, in site, in dailyMet, ref audit, skipDailyLightningRoll: hadLiveLightningStampOnDay);
+            StepDailySlowEcology(cell, _worldSeed, dayIdx, in site, in dailyMet, ref audit,
+                skipDailyLightningRoll: hadLiveLightningStampOnDay,
+                local2mSoilSaturationProvider: _local2mSoilSaturationProvider);
             cell.LastUpdatedWorldTime = midnightWorldTime;
             revChanged = cell.CellFeatureRevision != prevRev;
         }
@@ -825,7 +906,7 @@ public sealed class EcohydrologyField
         return ReplayToWorldTime(
             cell, _worldSeed, in site, _waterYearStartWorldTime, targetWorldTime,
             stamps, drySummerSpell, groundwaterBuffered, sampler, stickStamps, lightningStamps,
-            _authoritativeDailyHydrologyProvider);
+            _authoritativeDailyHydrologyProvider, _local2mSoilSaturationProvider);
     }
 
     /// <summary>
@@ -863,7 +944,8 @@ public sealed class EcohydrologyField
             EcoSiteCondition site = cell.CoreSiteCondition;
             StepFastHydrologyFrame(cell, in site, in frame, ref audit, groundwaterBuffered);
             if (isMidnight)
-                StepDailySlowEcology(cell, _worldSeed, dayIdx, in site, in frame.Met, ref audit);
+                StepDailySlowEcology(cell, _worldSeed, dayIdx, in site, in frame.Met, ref audit,
+                    local2mSoilSaturationProvider: _local2mSoilSaturationProvider);
             cell.LastUpdatedWorldTime = tickEndWorldTime;
         }
     }
@@ -2626,7 +2708,8 @@ public sealed class EcohydrologyField
         in EcoSiteCondition site,
         in EcoMetTick dailyMet,
         ref EcoWaterEnergyAudit audit,
-        bool skipDailyLightningRoll = false)
+        bool skipDailyLightningRoll = false,
+        Func<Meter, Meter, Fraction>? local2mSoilSaturationProvider = null)
     {
         int doy = dailyMet.DayOfYear;
 
@@ -2672,8 +2755,30 @@ public sealed class EcohydrologyField
         // 2. Herbaceous BIOME-BGC carbon balance & summer drought curing (Running & Coughlan 1988)
         ref readonly EcoGuildSpec grassSpec = ref EcoGuildCatalog.Specs[(int)PlantGuild.MeadowGrass];
         Fraction sSat = cell.SoilSaturationFrac;
+        Fraction sSatGrass = sSat;
+        Meter zWtGrass = cell.WaterTableDepthMeters;
+        if (local2mSoilSaturationProvider is not null)
+        {
+            // Sample a canonical 4x4 lattice across the 64 m macrocell from exact 2 m soil moisture
+            Meter baseX = EcohydrologySubCellState.CellSizeMeters * Fraction.Of(cell.SubX);
+            Meter baseZ = EcohydrologySubCellState.CellSizeMeters * Fraction.Of(cell.SubZ);
+            Meter step16 = Meter.Create(16.0);
+            Meter halfStep = Meter.Create(8.0);
+            Fraction satSum = Fraction.Zero;
+            for (int gz = 0; gz < 4; gz++)
+            {
+                Meter sz = baseZ + step16 * Fraction.Of(gz) + halfStep;
+                for (int gx = 0; gx < 4; gx++)
+                {
+                    Meter sx = baseX + step16 * Fraction.Of(gx) + halfStep;
+                    satSum = satSum + local2mSoilSaturationProvider(sx, sz).Limit01();
+                }
+            }
+            sSatGrass = satSum / Fraction.Of(16.0);
+            zWtGrass = ComputeWaterTableDepth(cell.RegolithDepthMeters, sSatGrass);
+        }
         Fraction fGrassT = EcoGuildCatalog.BetaThermal(in grassSpec, dailyMet.AirTempC);
-        Fraction fGrassTheta = EcoGuildCatalog.FeddesMoisture(in grassSpec, sSat, cell.RegolithDepthMeters, cell.WaterTableDepthMeters);
+        Fraction fGrassTheta = EcoGuildCatalog.FeddesMoisture(in grassSpec, sSatGrass, cell.RegolithDepthMeters, zWtGrass);
         Fraction grassDrought = (Fraction.One - fGrassTheta).Limit01();
 
         if (cell.GroundSweMeters < SnowCoverThresholdMeters && cell.GrowingDegreeDays >= DegreeDaysC.DegreeDays(15.0) && doy < 275)
@@ -2724,7 +2829,7 @@ public sealed class EcohydrologyField
         }
 
         Fraction litterDecay = dailyMet.AirTempC > TwoC
-            ? Fraction.Of(0.004) + Fraction.Of(0.022) * (sSat / Fraction.Of(0.65)).Limit01()
+            ? Fraction.Of(0.004) + Fraction.Of(0.022) * (sSatGrass / Fraction.Of(0.65)).Limit01()
             : Fraction.Of(0.0015);
         cell.GrassCuredBiomass = cell.GrassCuredBiomass * (Fraction.One - litterDecay);
         BiomassKgPerM2 totalGrass = cell.GrassLiveBiomass + cell.GrassCuredBiomass;
@@ -2795,7 +2900,8 @@ public sealed class EcohydrologyField
                 EcoFallenLog lg = logs[i];
                 if (TryAdvanceLogDecay(ref lg, dtYears, out bool stageChanged))
                 {
-                    UpdateLogMoisture(ref lg, in dailyMet, cell.CanopyTransmittance, cell.SubCanopyWindAttenFrac, sSat, cell.GroundSweMeters);
+                    Fraction logSat = SampleLocalSoilSat(lg.XMeters, lg.ZMeters, local2mSoilSaturationProvider, sSat);
+                    UpdateLogMoisture(ref lg, in dailyMet, cell.CanopyTransmittance, cell.SubCanopyWindAttenFrac, logSat, cell.GroundSweMeters);
                     logs[writeLog++] = lg;
                     if (stageChanged)
                         deadwoodTopologyChanged = true;
@@ -2820,9 +2926,10 @@ public sealed class EcohydrologyField
         SpeedMps dailyPeakGust = SpeedMps.Max(dailyMet.OpenWindSpeedMps * Fraction.Of(1.45), site.MeanWindSpeedMps);
         if (trees is not null && trees.Length > 0)
         {
-            Fraction rootAnch = (cell.RegolithDepthMeters / AnchorRefRegolithMeters).LimitTo(Fraction.Of(0.12), Fraction.Of(1.25));
-            if (sSat > Fraction.Of(0.85))
-                rootAnch = rootAnch * Fraction.Of(0.72);
+            Fraction baseRootAnch = (cell.RegolithDepthMeters / AnchorRefRegolithMeters).LimitTo(Fraction.Of(0.12), Fraction.Of(1.25));
+            Fraction cellRootAnch = sSat > Fraction.Of(0.85)
+                ? baseRootAnch * Fraction.Of(0.72)
+                : baseRootAnch;
 
             List<EcoFallenLog>? newSnagLogs = null;
             int liveWrite = 0;
@@ -2836,11 +2943,15 @@ public sealed class EcohydrologyField
                 {
                     t.YearsSinceDeath = t.YearsSinceDeath + dtYears;
                     WorldYears maxSnagLife = ComputeSnagMaxLifeYears(t.Guild, t.StableId);
+                    Fraction treeSat = SampleLocalSoilSat(t.XMeters, t.ZMeters, local2mSoilSaturationProvider, sSat);
+                    Fraction treeRootAnch = local2mSoilSaturationProvider is not null
+                        ? (treeSat > Fraction.Of(0.85) ? baseRootAnch * Fraction.Of(0.72) : baseRootAnch)
+                        : cellRootAnch;
                     if (EvaluateSnagToppling(
                         worldSeed, t.StableId, dayIdx,
                         t.DbhMeters, t.HeightMeters, t.Guild,
                         t.YearsSinceDeath, maxSnagLife,
-                        rootAnch, dailyPeakGust, dtYears))
+                        treeRootAnch, dailyPeakGust, dtYears))
                     {
                         anySnagToppled = true;
                         deadwoodTopologyChanged = true;
@@ -2855,7 +2966,7 @@ public sealed class EcohydrologyField
 
                             EcoStick[] slashBuf = new EcoStick[4];
                             int slashCount = 0;
-                            AppendImpactSlashSticks(worldSeed, in fallen, dayIdx, sSat, slashBuf, ref slashCount, slashBuf.Length);
+                            AppendImpactSlashSticks(worldSeed, in fallen, dayIdx, treeSat, slashBuf, ref slashCount, slashBuf.Length);
                             for (int s = 0; s < slashCount; s++)
                             {
                                 EcoStick st = ClampStickToCell(slashBuf[s], cellMinX, cellMinZ, cellMaxX, cellMaxZ);
@@ -2904,7 +3015,8 @@ public sealed class EcohydrologyField
                 EcoStick st = sticks[i];
                 if (TryAdvanceStickDecay(ref st, dtYears))
                 {
-                    UpdateStickMoisture(ref st, in dailyMet, cell.CanopyTransmittance, cell.SubCanopyWindAttenFrac, sSat, cell.GroundSweMeters);
+                    Fraction stickSat = SampleLocalSoilSat(st.XMeters, st.ZMeters, local2mSoilSaturationProvider, sSat);
+                    UpdateStickMoisture(ref st, in dailyMet, cell.CanopyTransmittance, cell.SubCanopyWindAttenFrac, stickSat, cell.GroundSweMeters);
                     sticks[writeStick++] = st;
                 }
                 else
@@ -2922,13 +3034,15 @@ public sealed class EcohydrologyField
                     ref readonly EcoTree t = ref trees[i];
                     if (!t.IsSnag && t.HeightMeters < Meter.Create(3.0)) continue;
                     Meter canopySweForTree = t.IsSnag ? Meter.Zero : cell.CanopySnowSweMeters;
+                    Fraction treeSat = SampleLocalSoilSat(t.XMeters, t.ZMeters, local2mSoilSaturationProvider, sSat);
                     if (TryShedCanopyStick(
                         worldSeed, t.StableId, dayIdx, t.IsSnag, t.Guild,
                         t.XMeters, t.ZMeters, t.CrownRadiusMeters,
                         dailyPeakGust, site.PrevailingWindYawRad,
-                        canopySweForTree, sSat, dtYears, out EcoStick shed))
+                        canopySweForTree, treeSat, dtYears, out EcoStick shed))
                     {
-                        UpdateStickMoisture(ref shed, in dailyMet, cell.CanopyTransmittance, cell.SubCanopyWindAttenFrac, sSat, cell.GroundSweMeters);
+                        Fraction shedSat = SampleLocalSoilSat(shed.XMeters, shed.ZMeters, local2mSoilSaturationProvider, sSat);
+                        UpdateStickMoisture(ref shed, in dailyMet, cell.CanopyTransmittance, cell.SubCanopyWindAttenFrac, shedSat, cell.GroundSweMeters);
                         shed = ClampStickToCell(shed, cellMinX, cellMinZ, cellMaxX, cellMaxZ);
                         newSticks ??= new List<EcoStick>(4);
                         newSticks.Add(shed);
@@ -2952,6 +3066,85 @@ public sealed class EcohydrologyField
             }
         }
 
+        // 3d. Per-tree exact 2 m drought stress, live crown dieback & drought mortality
+        if (local2mSoilSaturationProvider is not null && trees is not null && trees.Length > 0)
+        {
+            if (cell.TreeDroughtStress is null || cell.TreeDroughtStress.Length != trees.Length)
+                cell.TreeDroughtStress = new Fraction[trees.Length];
+
+            bool growingDay = dailyMet.AirTempC > FourC && cell.GroundSweMeters < SnowCoverThresholdMeters;
+            Fraction inv255 = Fraction.One / Fraction.Of(255.0);
+            Fraction scale255 = Fraction.Of(255.0);
+            Fraction stressDiebackThresh = Fraction.Of(0.55);
+            Fraction stressDiebackSpan = Fraction.Of(0.45);
+            Fraction stressRecoverThresh = Fraction.Of(0.30);
+            Fraction maxDailyDieback = Fraction.Of(0.035);
+            Fraction dailyRecovery = Fraction.Of(0.015);
+            Fraction droughtMortThresh = Fraction.Of(0.75);
+            Fraction droughtMortDailyRate = Fraction.Of(0.0012);
+            bool anyTreeDied = false;
+
+            for (int i = 0; i < trees.Length; i++)
+            {
+                ref EcoTree t = ref trees[i];
+                if (t.IsDead)
+                {
+                    cell.TreeDroughtStress[i] = Fraction.One;
+                    continue;
+                }
+
+                Fraction treeSat = local2mSoilSaturationProvider(t.XMeters, t.ZMeters).Limit01();
+                Meter treeZWt = ComputeWaterTableDepth(cell.RegolithDepthMeters, treeSat);
+                ref readonly EcoGuildSpec sp = ref EcoGuildCatalog.Specs[(int)t.Guild];
+                Fraction fTheta = EcoGuildCatalog.FeddesMoisture(in sp, treeSat, cell.RegolithDepthMeters, treeZWt);
+                Fraction drought = (Fraction.One - fTheta).Limit01();
+                cell.TreeDroughtStress[i] = drought;
+
+                if (growingDay)
+                {
+                    Fraction deadFrac = Fraction.Of(t.DeadnessByte) * inv255;
+                    if (drought > stressDiebackThresh)
+                    {
+                        Fraction excess = ((drought - stressDiebackThresh) / stressDiebackSpan).Limit01();
+                        deadFrac = Fraction.Min(Fraction.One, deadFrac + maxDailyDieback * excess);
+
+                        bool hydraulicFailure = deadFrac >= Fraction.Of(0.995);
+                        if (!hydraulicFailure && drought > droughtMortThresh)
+                        {
+                            Fraction mortProb = droughtMortDailyRate * ((drought - droughtMortThresh) / Fraction.Of(0.25)).Limit01();
+                            ulong hMort = EcoDeterministicHash.Hash5(worldSeed ^ 0xD2006471UL, (long)t.StableId, dayIdx, cell.SubX, cell.SubZ);
+                            if (EcoDeterministicHash.ToUnitFraction(hMort) < mortProb)
+                                hydraulicFailure = true;
+                        }
+
+                        if (hydraulicFailure)
+                        {
+                            t.DeadnessByte = 255;
+                            t.LeafAreaM2 = AreaM2.Zero;
+                            t.YearsSinceDeath = WorldYears.Zero;
+                            cell.TreeDroughtStress[i] = Fraction.One;
+                            anyTreeDied = true;
+                            deadwoodTopologyChanged = true;
+                        }
+                        else
+                        {
+                            int db = (deadFrac * scale255 + Fraction.Of(0.5)).FloorToInt();
+                            t.DeadnessByte = (byte)Math.Clamp(db, 1, 254);
+                        }
+                    }
+                    else if (drought < stressRecoverThresh && t.DeadnessByte > 0)
+                    {
+                        deadFrac = Fraction.Max(Fraction.Zero, deadFrac - dailyRecovery);
+                        int db = (deadFrac * scale255 + Fraction.Of(0.5)).FloorToInt();
+                        t.DeadnessByte = (byte)Math.Clamp(db, 0, 254);
+                    }
+                }
+            }
+
+            if (anyTreeDied)
+                RecomputeAggregates(cell);
+        }
+
         if (deadwoodTopologyChanged)
             cell.CellFeatureRevision++;
 
@@ -2961,13 +3154,16 @@ public sealed class EcohydrologyField
             WorldYears stepYr = WorldYears.Years(Fraction.Of(7.0) / Fraction.Of(365.0));
             Fraction woodyTauGrow = Fraction.Max(Fraction.Of(0.35), cell.WoodyTransmittance);
             Meter zWt = cell.WaterTableDepthMeters;
+            Fraction timeScale = woodyTauGrow * (stepYr.Years() * Fraction.Of(2.5));
+            Span<Fraction> betaTGuild = stackalloc Fraction[3];
             Span<Fraction> fSiteGuild = stackalloc Fraction[3];
             for (int g = 0; g < 3; g++)
             {
                 ref readonly EcoGuildSpec sp = ref EcoGuildCatalog.Specs[g];
-                fSiteGuild[g] = EcoGuildCatalog.BetaThermal(in sp, dailyMet.AirTempC)
+                betaTGuild[g] = EcoGuildCatalog.BetaThermal(in sp, dailyMet.AirTempC);
+                fSiteGuild[g] = betaTGuild[g]
                     * EcoGuildCatalog.FeddesMoisture(in sp, sSat, cell.RegolithDepthMeters, zWt)
-                    * woodyTauGrow * (stepYr.Years() * Fraction.Of(2.5));
+                    * timeScale;
             }
 
             Span<Fraction> deltaLeafAreaM2 = stackalloc Fraction[3];
@@ -2977,7 +3173,20 @@ public sealed class EcohydrologyField
                 ref EcoTree t = ref trees[i];
                 if (t.IsDead) continue;
                 int g = (int)t.Guild;
-                Fraction fSite = fSiteGuild[g];
+                Fraction fSite;
+                if (local2mSoilSaturationProvider is not null)
+                {
+                    Fraction treeSat = local2mSoilSaturationProvider(t.XMeters, t.ZMeters).Limit01();
+                    Meter treeZWt = ComputeWaterTableDepth(cell.RegolithDepthMeters, treeSat);
+                    ref readonly EcoGuildSpec spLocal = ref EcoGuildCatalog.Specs[g];
+                    fSite = betaTGuild[g]
+                        * EcoGuildCatalog.FeddesMoisture(in spLocal, treeSat, cell.RegolithDepthMeters, treeZWt)
+                        * timeScale;
+                }
+                else
+                {
+                    fSite = fSiteGuild[g];
+                }
                 if (fSite > Fraction.Zero)
                 {
                     ref readonly EcoGuildSpec sp = ref EcoGuildCatalog.Specs[g];
@@ -3054,7 +3263,8 @@ public sealed class EcohydrologyField
 
                 if (trunkClear)
                 {
-                    PlantGuild g = (sSat >= Fraction.Of(0.48)
+                    Fraction recSat = SampleLocalSoilSat(x, z, local2mSoilSaturationProvider, sSat);
+                    PlantGuild g = (recSat >= Fraction.Of(0.48)
                         && site.SlopeFrac < Fraction.Of(0.35)
                         && EcoDeterministicHash.ToUnitFraction(EcoDeterministicHash.Mix64(hRec ^ 0x33UL)) < Fraction.Of(0.55))
                         ? PlantGuild.QuakingAspen
@@ -3316,7 +3526,8 @@ public sealed class EcohydrologyField
         EcoMetTickSampler? metSampler = null,
         IReadOnlyList<PlayerStickPickupStamp>? stickPickupStamps = null,
         IReadOnlyList<EcoLightningStrikeStamp>? lightningStrikeStamps = null,
-        EcoDailyHydrologyProvider? dailyHydrologyProvider = null)
+        EcoDailyHydrologyProvider? dailyHydrologyProvider = null,
+        Func<Meter, Meter, Fraction>? local2mSoilSaturationProvider = null)
     {
         if (targetWorldTime < waterYearStart)
             throw new ArgumentOutOfRangeException(nameof(targetWorldTime), "target world time cannot precede water-year start.");
@@ -3392,7 +3603,7 @@ public sealed class EcohydrologyField
             {
                 StepFastHydrology(cell, in site, in met, ref audit, groundwaterBuffered);
             }
-            StepDailySlowEcology(cell, worldSeed, dayIdx, in site, in met, ref audit, hadExplicitLightningOnDay);
+            StepDailySlowEcology(cell, worldSeed, dayIdx, in site, in met, ref audit, hadExplicitLightningOnDay, local2mSoilSaturationProvider);
             cell.LastUpdatedWorldTime = dayEnd;
         }
 
