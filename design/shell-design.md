@@ -2,16 +2,18 @@
 
 An unbounded 3D wilderness playground in Godot 4 .NET: the survivor walks freely
 across an infinite deterministic landscape viewed from an over-the-shoulder
-behind-the-back camera, while `64 m` terrain cells stream with floating-origin rebasing from
-pure deterministic C# physics and cell-owned ecohydrology driven by one shared
-`worldSeed` (zero LLM calls anywhere in world, watershed, or vegetation
-generation, placement, or evolution), and the body-model meters, audio, and
-weather react live.
+behind-the-back camera, while **`64 m × 64 m` (`210 × 210 ft`) macrocell**
+containers (packing `32 × 32 = 1,024` **`2 × 2 m` (`6.5 × 6.5 ft`) physical
+ground cells**) stream with floating-origin rebasing from pure deterministic C#
+physics and ecohydrology driven by one shared `worldSeed` (zero LLM calls
+anywhere in world, watershed, or vegetation generation, placement, or evolution),
+and the body-model meters, audio, and weather react live.
 
 ## Projects
 
 - `src/MikeSurvival.Model` — the body model, unbounded `TerrainField`,
-  unified `64 m` watershed/ecohydrology cells (`GetCellFeatures(subX, subZ)`,
+  `2 m` physical ground tiles (`LocalErosionTile`, `LocalSurfaceHydrologyTile`)
+  inside `64 m` streaming/ecohydrology macrocell containers (`GetCellFeatures(subX, subZ)`,
   `WorldFeature`), `TerrainWorld`, and the 1D `Route`/`World` used by headless
   scenarios, all on netstandard2.1.
 - `src/MikeSurvival.WalkSim` — the bridge on netstandard2.1, holding the frame
@@ -24,7 +26,8 @@ weather react live.
     (sunlight by day, Krisciunas–Schaefer phased moonlight at `~0.25–0.32 lux`
     down to `~0.001 lux` starlight at night) and `WorldEnvironment` (alpine
     aerial-perspective blue-grey haze and high sun/canopy shadow contrast) from
-    `Palette`, HUD, audio, weather, and session recording.
+    `Palette`, centered `Esc` Pause Menu (`Month`/`Time`/`Weather` sliders with
+    `Apply`/`Resume`/`Exit Sim`), HUD, audio, weather, and session recording.
   - `WildernessAssets.cs` — loads CC0 Poly Haven photogrammetry `.gltf`/`.glb`
     models and CC-BY-4.0 rooted `.glb` tree models (`RootPlungeM` ground-collar
     offset, attributed in `godot/assets/CREDITS.md`), compiles the 10-layer
@@ -33,10 +36,15 @@ weather react live.
     velvety moss carpet on woodland humus, triplanar scree/cliff mapping, and
     distant evergreen forest-canopy blending past 300 m, and applies
     ground-seam shaders wrapping mossy humus onto tree buttress roots and
-    photographed `lichen_rock` onto boulders and outcrops.
-  - `TerrainStreamer3D.cs` — projects `64 m × 64 m` unified simulation cells
-    1:1 into GPU LOD/`MultiMesh` render batches around the survivor
-    (`LoadRadiusCells = 5`, ~350 m radius, keyed by `(CellFeatureRevision,
+    photographed `lichen_rock` onto boulders and outcrops. Binds the world-locked,
+    texel-snapped `256 × 256` (`512 × 512 m` at exact `2.0 m/texel`) `RGBA16F`
+    `u_surf_hydro_tex` clipmap (`R`: `2 m` snow depth, `G`: `2 m` soil
+    saturation mud/wetness darkening, `B`: `2 m` ponded puddle sheen, `A`:
+    `2 m` regolith presence) smoothly feathered into `u_snow_lut_tex` beyond
+    `~220–256 m` across terrain and `SnowDeformMesh3D`.
+  - `TerrainStreamer3D.cs` — projects `64 m × 64 m` macrocell containers (`32 × 32`
+    `2 m` ground cells) 1:1 into GPU LOD/`MultiMesh` render batches around the
+    survivor (`LoadRadiusCells = 5`, ~350 m radius, keyed by `(CellFeatureRevision,
     BedRevision, CarveRevision, WaterStageRevision)`) in three LOD tiers (1 m
     hero / 2 m near / 8 m canopy horizon with vertical edge skirts), plus a
     3-tier nested `FarRing` alpine horizon mesh (`300–1,408 m` at `32 m` step
@@ -91,11 +99,11 @@ The camera is a third-person perspective `Camera3D` positioned behind and
 slightly over the survivor's right shoulder, turning and pitching with mouse
 look while staying above local terrain height.
 
-- **Mouse/trackpad look:** click the 3D view to lock look (`ConfinedHidden` +
-  center recentering for Windows Precision Touchpads), or click-and-drag with
-  left/right mouse button, or use arrow keys. `Esc` frees the cursor first; a
-  second `Esc` quits. Opening the All-Stats Inspector (`Tab`/`I`) or losing
-  window focus frees the cursor automatically.
+  - **Mouse/trackpad look:** click the 3D view to lock look (`ConfinedHidden` +
+    center recentering for Windows Precision Touchpads), or click-and-drag with
+    left/right mouse button, or use arrow keys. Opening the `Esc` Pause Menu or
+    All-Stats Inspector (`Tab`/`I`) or losing window focus frees the cursor
+    automatically; closing resumes mouse look.
 - **Movement:** `W`/`A`/`S`/`D` walk forward, backward, and strafe relative to
   facing at the selected pace preset (`1`–`5`), stepping `TerrainWorld` on a
   quarter-second fixed step grid.
@@ -122,7 +130,7 @@ look while staying above local terrain height.
 - `V` — mute or unmute audio.
 - `L` — append a row to the session log.
 - `+` / `-` or mouse wheel — dev time scale, 1× to 120×; `0` or `Backspace` pauses.
-- `Esc` — release cursor lock, or quit when cursor is free.
+- `Esc` — open/close the centered Pause Menu (Month `1..12`, Time of Day `0..24 h`, and Weather `Auto`/preset sliders, `Apply`, `Resume`, `Exit Sim`).
 
 ## Headless verification
 

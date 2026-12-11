@@ -97,6 +97,20 @@ public sealed class RockiesGeologyField
 {
     private const double LithologyCellSpanMeters = 180.0;
     private const double BoulderCellSpanMeters = 64.0;
+    private static readonly Fraction LithologyCellSpanFrac = Fraction.Of(180.0);
+    private static readonly Fraction TwoPiFrac = Fraction.Of(2.0 * Math.PI);
+    private static readonly Fraction PiFrac = Fraction.Of(Math.PI);
+    private static readonly Fraction LithologyReachMultFrac = Fraction.Of(3.5);
+    private static readonly Fraction HostStrengthBaseMpaFrac = Fraction.Of(9.1);
+    private static readonly Fraction HostStrengthAmpMpaFrac = Fraction.Of(0.55);
+    private static readonly Fraction BaselineTensileMpaFrac = Fraction.Of(7.0);
+    private static readonly Fraction MinTensileMpaFrac = Fraction.Of(1.5);
+    private static readonly Fraction MaxTensileMpaFrac = Fraction.Of(15.0);
+    private static readonly Fraction MinErodTensileMpaFrac = Fraction.Of(0.5);
+    private static readonly Fraction FaultStrengthDropFrac = Fraction.Of(0.78);
+    private static readonly Fraction FracturePluckCoeffFrac = Fraction.Of(3.5);
+    private static readonly Fraction RibBenchFaultDampFrac = Fraction.Of(0.55);
+    private static readonly Fraction BedrockDipCoeffMetersFrac = Fraction.Of(0.24);
     private static readonly Meter AslPassThroughThresholdMeters = Meter.Create(1500.0);
     private static readonly Meter MinLocalElevForAslMeters = Meter.Create(3.0);
     private static readonly Meter MaxLocalElevForAslMeters = Meter.Create(280.0);
@@ -115,6 +129,9 @@ public sealed class RockiesGeologyField
     private readonly double _phaseA;
     private readonly double _phaseB;
     private readonly double _phaseC;
+    private readonly Fraction _phaseAFrac;
+    private readonly Fraction _phaseBFrac;
+    private readonly Fraction _phaseCFrac;
 
     public int Seed { get; }
     public Meter? ValleyDatumAslMeters => _valleyDatumAslMeters;
@@ -127,6 +144,9 @@ public sealed class RockiesGeologyField
         Seed = seed;
         _sampleElevMeters = sampleElevationMeters;
         _valleyDatumAslMeters = valleyDatumAslMeters;
+        _phaseAFrac = ModelMath.HashUnit(seed, 101) * TwoPiFrac;
+        _phaseBFrac = ModelMath.HashUnit(seed, 203) * TwoPiFrac;
+        _phaseCFrac = ModelMath.HashUnit(seed, 307) * TwoPiFrac;
         _phaseA = ModelMath.HashUnit(seed, 101).ToDisplayDouble() * 2.0 * Math.PI;
         _phaseB = ModelMath.HashUnit(seed, 203).ToDisplayDouble() * 2.0 * Math.PI;
         _phaseC = ModelMath.HashUnit(seed, 307).ToDisplayDouble() * 2.0 * Math.PI;
@@ -166,6 +186,321 @@ public sealed class RockiesGeologyField
         Meter zMeters,
         Func<Meter, Meter, Meter> elevSampler)
         => SampleAtCore(xMeters, zMeters, elevSampler);
+
+    internal readonly struct LithologyRibSegment
+    {
+        public readonly Fraction Ax;
+        public readonly Fraction Az;
+        public readonly Fraction Abx;
+        public readonly Fraction Abz;
+        public readonly Fraction InvAbLenSq;
+        public readonly Fraction Nx;
+        public readonly Fraction Nz;
+        public readonly Fraction InvHalfW;
+        public readonly Fraction PeakBoostMpa;
+        public readonly Fraction BenchMeters;
+        public readonly Fraction CurveAmp;
+        public readonly Fraction CurvePhase;
+        public readonly Fraction MinX;
+        public readonly Fraction MaxX;
+        public readonly Fraction MinZ;
+        public readonly Fraction MaxZ;
+
+        public LithologyRibSegment(
+            Fraction ax, Fraction az, Fraction bx, Fraction bz,
+            Fraction halfW, Fraction peakBoostMpa, Fraction benchMeters,
+            Fraction curveAmp, Fraction curvePhase)
+        {
+            Ax = ax;
+            Az = az;
+            Abx = bx - ax;
+            Abz = bz - az;
+            Fraction abLenSq = Abx * Abx + Abz * Abz;
+            if (abLenSq > Fraction.Of(1e-12))
+            {
+                InvAbLenSq = Fraction.One / abLenSq;
+                Fraction invLen = Fraction.One / abLenSq.Sqrt();
+                Nx = -Abz * invLen;
+                Nz = Abx * invLen;
+            }
+            else
+            {
+                InvAbLenSq = Fraction.Zero;
+                Nx = Fraction.Zero;
+                Nz = Fraction.Zero;
+            }
+            InvHalfW = Fraction.One / halfW;
+            PeakBoostMpa = peakBoostMpa;
+            BenchMeters = benchMeters;
+            CurveAmp = curveAmp;
+            CurvePhase = curvePhase;
+            Fraction pad = halfW * LithologyReachMultFrac + curveAmp.Abs();
+            MinX = Fraction.Min(ax, bx) - pad;
+            MaxX = Fraction.Max(ax, bx) + pad;
+            MinZ = Fraction.Min(az, bz) - pad;
+            MaxZ = Fraction.Max(az, bz) + pad;
+        }
+    }
+
+    internal readonly struct LithologyFaultSegment
+    {
+        public readonly Fraction Ax;
+        public readonly Fraction Az;
+        public readonly Fraction Abx;
+        public readonly Fraction Abz;
+        public readonly Fraction InvAbLenSq;
+        public readonly Fraction Nx;
+        public readonly Fraction Nz;
+        public readonly Fraction InvHalfW;
+        public readonly Fraction PeakWeak;
+        public readonly Fraction WanderAmp;
+        public readonly Fraction WanderPhase;
+        public readonly Fraction MinX;
+        public readonly Fraction MaxX;
+        public readonly Fraction MinZ;
+        public readonly Fraction MaxZ;
+
+        public LithologyFaultSegment(
+            Fraction ax, Fraction az, Fraction bx, Fraction bz,
+            Fraction halfW, Fraction peakWeak, Fraction wanderAmp, Fraction wanderPhase)
+        {
+            Ax = ax;
+            Az = az;
+            Abx = bx - ax;
+            Abz = bz - az;
+            Fraction abLenSq = Abx * Abx + Abz * Abz;
+            if (abLenSq > Fraction.Of(1e-12))
+            {
+                InvAbLenSq = Fraction.One / abLenSq;
+                Fraction invLen = Fraction.One / abLenSq.Sqrt();
+                Nx = -Abz * invLen;
+                Nz = Abx * invLen;
+            }
+            else
+            {
+                InvAbLenSq = Fraction.Zero;
+                Nx = Fraction.Zero;
+                Nz = Fraction.Zero;
+            }
+            InvHalfW = Fraction.One / halfW;
+            PeakWeak = peakWeak;
+            WanderAmp = wanderAmp;
+            WanderPhase = wanderPhase;
+            Fraction pad = halfW * LithologyReachMultFrac + wanderAmp.Abs();
+            MinX = Fraction.Min(ax, bx) - pad;
+            MaxX = Fraction.Max(ax, bx) + pad;
+            MinZ = Fraction.Min(az, bz) - pad;
+            MaxZ = Fraction.Max(az, bz) + pad;
+        }
+    }
+
+    internal sealed class TileLithologyContext
+    {
+        public readonly LithologyRibSegment[] Ribs;
+        public readonly LithologyFaultSegment[] Faults;
+
+        public TileLithologyContext(LithologyRibSegment[] ribs, LithologyFaultSegment[] faults)
+        {
+            Ribs = ribs;
+            Faults = faults;
+        }
+    }
+
+    internal TileLithologyContext CreateTileLithologyContext(
+        Meter minXMeters,
+        Meter minZMeters,
+        Meter maxXMeters,
+        Meter maxZMeters)
+    {
+        Fraction minX = minXMeters.Meters();
+        Fraction minZ = minZMeters.Meters();
+        Fraction maxX = maxXMeters.Meters();
+        Fraction maxZ = maxZMeters.Meters();
+
+        int minCx = (minX / LithologyCellSpanFrac).FloorToInt() - 1;
+        int maxCx = (maxX / LithologyCellSpanFrac).FloorToInt() + 1;
+        int minCz = (minZ / LithologyCellSpanFrac).FloorToInt() - 1;
+        int maxCz = (maxZ / LithologyCellSpanFrac).FloorToInt() + 1;
+
+        var ribs = new List<LithologyRibSegment>(8);
+        var faults = new List<LithologyFaultSegment>(8);
+
+        for (int cz = minCz; cz <= maxCz; cz++)
+        {
+            Fraction oz = LithologyCellSpanFrac * Fraction.Of(cz);
+            for (int cx = minCx; cx <= maxCx; cx++)
+            {
+                Fraction ox = LithologyCellSpanFrac * Fraction.Of(cx);
+
+                if (HashCellUnitFrac(Seed, cx, cz, 11) < Fraction.Of(0.72))
+                {
+                    Fraction ax = ox + LithologyCellSpanFrac * HashCellUnitFrac(Seed, cx, cz, 12);
+                    Fraction az = oz + LithologyCellSpanFrac * (Fraction.Of(0.05) + Fraction.Of(0.25) * HashCellUnitFrac(Seed, cx, cz, 13));
+                    Fraction bx = ox + LithologyCellSpanFrac * HashCellUnitFrac(Seed, cx, cz, 14);
+                    Fraction bz = oz + LithologyCellSpanFrac * (Fraction.Of(0.70) + Fraction.Of(0.25) * HashCellUnitFrac(Seed, cx, cz, 15));
+                    Fraction halfW = Fraction.Of(10.0) + Fraction.Of(6.0) * HashCellUnitFrac(Seed, cx, cz, 16);
+                    Fraction peakMpa = Fraction.Of(12.8) + Fraction.Of(2.0) * HashCellUnitFrac(Seed, cx, cz, 17);
+                    Fraction benchM = Fraction.Of(0.45) + Fraction.Of(0.35) * HashCellUnitFrac(Seed, cx, cz, 18);
+                    Fraction curveAmp = Fraction.Of(8.0) * (HashCellUnitFrac(Seed, cx, cz, 19) - Fraction.Of(0.5));
+                    Fraction curvePhase = PiFrac * HashCellUnitFrac(Seed, cx, cz, 20);
+
+                    var seg = new LithologyRibSegment(
+                        ax, az, bx, bz, halfW, peakMpa - HostStrengthBaseMpaFrac, benchM, curveAmp, curvePhase);
+                    if (seg.MaxX >= minX && seg.MinX <= maxX && seg.MaxZ >= minZ && seg.MinZ <= maxZ)
+                        ribs.Add(seg);
+                }
+
+                if (HashCellUnitFrac(Seed, cx, cz, 31) < Fraction.Of(0.65))
+                {
+                    Fraction ax = ox + LithologyCellSpanFrac * (Fraction.Of(0.05) + Fraction.Of(0.25) * HashCellUnitFrac(Seed, cx, cz, 32));
+                    Fraction az = oz + LithologyCellSpanFrac * HashCellUnitFrac(Seed, cx, cz, 33);
+                    Fraction bx = ox + LithologyCellSpanFrac * (Fraction.Of(0.70) + Fraction.Of(0.25) * HashCellUnitFrac(Seed, cx, cz, 34));
+                    Fraction bz = oz + LithologyCellSpanFrac * HashCellUnitFrac(Seed, cx, cz, 35);
+                    Fraction halfW = Fraction.Of(8.5) + Fraction.Of(5.5) * HashCellUnitFrac(Seed, cx, cz, 36);
+                    Fraction peakWeak = Fraction.Of(0.87) + Fraction.Of(0.08) * HashCellUnitFrac(Seed, cx, cz, 37);
+                    Fraction wanderAmp = Fraction.Of(7.0) * (HashCellUnitFrac(Seed, cx, cz, 38) - Fraction.Of(0.5));
+                    Fraction wanderPhase = TwoPiFrac * HashCellUnitFrac(Seed, cx, cz, 39);
+
+                    var seg = new LithologyFaultSegment(
+                        ax, az, bx, bz, halfW, peakWeak, wanderAmp, wanderPhase);
+                    if (seg.MaxX >= minX && seg.MinX <= maxX && seg.MaxZ >= minZ && seg.MinZ <= maxZ)
+                        faults.Add(seg);
+                }
+            }
+        }
+
+        return new TileLithologyContext(
+            ribs.Count == 0 ? Array.Empty<LithologyRibSegment>() : ribs.ToArray(),
+            faults.Count == 0 ? Array.Empty<LithologyFaultSegment>() : faults.ToArray());
+    }
+
+    internal void SampleTileGeologyFast(
+        TileLithologyContext ctx,
+        Meter xMeters,
+        Meter zMeters,
+        Meter centerSurfaceMeters,
+        Fraction slopeMagFrac,
+        Fraction laplacianPerMeterFrac,
+        Fraction northnessFrac,
+        out Meter effectiveAslMeters,
+        out Meter regolithSoilThicknessMeters,
+        out Meter ribBenchMeters,
+        out Meter bedrockDipMeters,
+        out Meter baseGrainD50Meters,
+        out Fraction bedrockErodibilityFactorFrac,
+        out Fraction fractureWeaknessFrac,
+        out Fraction tillWeightFrac)
+    {
+        Fraction x = xMeters.Meters();
+        Fraction z = zMeters.Meters();
+
+        Fraction maxRibMask = Fraction.Zero;
+        Fraction peakRibBoost = Fraction.Zero;
+        Fraction totalBench = Fraction.Zero;
+        LithologyRibSegment[] ribs = ctx.Ribs;
+        for (int i = 0; i < ribs.Length; i++)
+        {
+            ref readonly LithologyRibSegment seg = ref ribs[i];
+            if (x < seg.MinX || x > seg.MaxX || z < seg.MinZ || z > seg.MaxZ)
+                continue;
+            Fraction dist = DistanceToCurvedSegmentFrac(
+                x, z, seg.Ax, seg.Az, seg.Abx, seg.Abz, seg.InvAbLenSq, seg.Nx, seg.Nz, seg.CurveAmp, seg.CurvePhase);
+            Fraction ratio = dist * seg.InvHalfW;
+            Fraction mask = (-(ratio * ratio)).Exp();
+            if (mask > maxRibMask)
+            {
+                maxRibMask = mask;
+                peakRibBoost = seg.PeakBoostMpa * mask;
+            }
+            totalBench = totalBench + seg.BenchMeters * mask;
+        }
+
+        Fraction maxFracture = Fraction.Zero;
+        Fraction combinedFracture = Fraction.Zero;
+        LithologyFaultSegment[] faults = ctx.Faults;
+        for (int i = 0; i < faults.Length; i++)
+        {
+            ref readonly LithologyFaultSegment seg = ref faults[i];
+            if (x < seg.MinX || x > seg.MaxX || z < seg.MinZ || z > seg.MaxZ)
+                continue;
+            Fraction dist = DistanceToCurvedSegmentFrac(
+                x, z, seg.Ax, seg.Az, seg.Abx, seg.Abz, seg.InvAbLenSq, seg.Nx, seg.Nz, seg.WanderAmp, seg.WanderPhase);
+            Fraction ratio = dist * seg.InvHalfW;
+            Fraction intensity = seg.PeakWeak * (-(ratio * ratio)).Exp();
+            if (intensity > maxFracture)
+                maxFracture = intensity;
+            combinedFracture = combinedFracture + intensity * (Fraction.One - combinedFracture);
+        }
+
+        Fraction fractureIntensity = Fraction.Max(maxFracture, combinedFracture).Limit01();
+        ribBenchMeters = Meter.Meters(totalBench * (Fraction.One - RibBenchFaultDampFrac * maxFracture));
+        bedrockDipMeters = Meter.Meters(BedrockDipCoeffMetersFrac * fractureIntensity);
+
+        Fraction hostStrengthMpa = HostStrengthBaseMpaFrac
+            + HostStrengthAmpMpaFrac * (Fraction.Of(0.018) * x + _phaseAFrac).Sin() * (Fraction.Of(0.016) * z + _phaseBFrac).Cos();
+        Fraction intactStrengthMpa = hostStrengthMpa + peakRibBoost;
+        Fraction tensileMpa = (intactStrengthMpa * (Fraction.One - FaultStrengthDropFrac * fractureIntensity))
+            .LimitTo(MinTensileMpaFrac, MaxTensileMpaFrac);
+
+        Fraction baseJointing = Fraction.Of(0.04)
+            + Fraction.Of(0.05) * (Fraction.Of(0.5) + Fraction.Of(0.5) * (Fraction.Of(0.025) * x + Fraction.Of(0.021) * z + _phaseCFrac).Sin());
+        fractureWeaknessFrac = (baseJointing + fractureIntensity * (Fraction.One - baseJointing)).Limit01();
+
+        Fraction erodRatio = BaselineTensileMpaFrac / Fraction.Max(MinErodTensileMpaFrac, tensileMpa);
+        bedrockErodibilityFactorFrac = erodRatio * erodRatio * (Fraction.One + FracturePluckCoeffFrac * fractureWeaknessFrac);
+
+        effectiveAslMeters = SampleEffectiveAslMeters(centerSurfaceMeters);
+        regolithSoilThicknessMeters = ComputeRegolithThicknessMeters(
+            x, z, centerSurfaceMeters, effectiveAslMeters,
+            slopeMagFrac, laplacianPerMeterFrac, northnessFrac, fractureWeaknessFrac,
+            out tillWeightFrac);
+        baseGrainD50Meters = ComputeBaseGrainD50Meters(
+            centerSurfaceMeters, effectiveAslMeters, slopeMagFrac, peakRibBoost, tillWeightFrac);
+    }
+
+    private static Fraction DistanceToCurvedSegmentFrac(
+        Fraction px,
+        Fraction pz,
+        Fraction ax,
+        Fraction az,
+        Fraction abx,
+        Fraction abz,
+        Fraction invAbLenSq,
+        Fraction nx,
+        Fraction nz,
+        Fraction curveAmp,
+        Fraction curvePhase)
+    {
+        if (invAbLenSq <= Fraction.Zero)
+        {
+            Fraction dx0 = px - ax;
+            Fraction dz0 = pz - az;
+            return (dx0 * dx0 + dz0 * dz0).Sqrt();
+        }
+
+        Fraction apx = px - ax;
+        Fraction apz = pz - az;
+        Fraction t = ((apx * abx + apz * abz) * invAbLenSq).Limit01();
+        Fraction piT = PiFrac * t;
+        Fraction offset = curveAmp * (piT + curvePhase).Sin() * piT.Sin();
+        Fraction cx = ax + t * abx + offset * nx;
+        Fraction cz = az + t * abz + offset * nz;
+        Fraction dx = px - cx;
+        Fraction dz = pz - cz;
+        return (dx * dx + dz * dz).Sqrt();
+    }
+
+    private static Fraction HashCellUnitFrac(int seed, int cx, int cz, int salt)
+    {
+        unchecked
+        {
+            ulong z = (ulong)(uint)seed * 0x9E3779B97F4A7C15UL
+                    ^ (ulong)(uint)cx * 0xBF58476D1CE4E5B9UL
+                    ^ (ulong)(uint)cz * 0x94D049BB133111EBUL
+                    ^ (ulong)(uint)salt * 0xD1B54A32D192ED03UL;
+            return Fraction.Of(ModelMath.SplitMix64(z) >> 11) * Fraction.Of(1.0 / (1UL << 53));
+        }
+    }
 
     internal RockiesGeologySample SampleAtPrecomputedSurface(
         Meter xMeters,

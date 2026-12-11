@@ -7,11 +7,16 @@ same netstandard2.1 surface and under the same contract gate — every quantity
 it shows or takes is a typed unit, and no member of its surface declares a raw
 double.
 
-## The 3D terrain field and cell store
+## The 3D terrain field and macrocell store
 
 `TerrainField` is an unbounded deterministic procedural geology field keyed to a
-single shared `worldSeed` at **true 1:1 Colorado Rockies vertical and horizontal
-scale** (`ContinentalDivideSpine` backed by `VoronoiRockiesTerrain` with
+single shared `worldSeed` using canonical spatial naming across every module:
+each **`2 × 2 m` (`6.5 × 6.5 ft`) cell** is the ground-truth physical square
+(bedrock/soil layers, differential weathering, soil creep, rain, snowpack,
+snowmelt, soil moisture, overland runoff, local grass curing), packed `32 × 32`
+(`1,024` cells) inside **`64 × 64 m` (`210 × 210 ft`) macrocell**
+streaming/memory containers and distant upstream basin units. `TerrainField`
+runs at **true 1:1 Colorado Rockies vertical and horizontal scale** (`ContinentalDivideSpine` backed by `VoronoiRockiesTerrain` with
 `ValleyDatumAslMeters = 2,400 m` `[D]`, `ElevationAslMeters =
 ValleyDatumAslMeters + LocalElevationMeters` spanning `~2,450–4,450 m` /
 `~8,000–14,600 ft` ASL with zero vertical compression and `IsTrueScaleRockies =
@@ -41,39 +46,48 @@ override `SurfaceAt` to `gravel`), `WaterAt(x, z)`, `GradientAt(x, z)`,
 `AspectAt(x, z)`, and directional slope `GradeAlong(x, z, dirX, dirZ)` at any
 coordinate with zero pregeneration.
 
-`HydrologyField`, `MacroWatershedGrid`, and `LocalFluvialErosionField` provide
-coupled geology-first drainage, dynamic basin hydrology, and fluvial carving
-over `TerrainField` via the **Unified Multi-Rate Watershed History Engine
-(`AdvanceUpstreamWatershedTo`)** (`watershed-streaming-design.md`,
-`hydrology-design.md`, `watershed-carving-design.md`):
+`HydrologyField`, `MacroWatershedGrid`, `LocalFluvialErosionField`, and
+`LocalSurfaceHydrologyTile` provide coupled geology-first drainage, dynamic
+basin hydrology, `2 m` walking-scale snow/soil-moisture/overland-runoff
+physics, and fluvial/hillslope carving over `TerrainField` via the **Unified
+Multi-Rate Watershed History Engine (`AdvanceUpstreamWatershedTo`)**
+(`watershed-streaming-design.md`, `hydrology-design.md`,
+`watershed-carving-design.md`):
 
-- **Single-seed unified watershed history:** Tier 1 (`MacroWatershedGrid`,
-  centered `[-512, +512)` `1,024 m` macro-cell containers of `16 × 16` `64 m`
-  unified sub-cells, nesting `3 × 3` inside `3,072 m` `Meso`/`Hydrology` tiles;
-  `GeologicCarveTotalYears = 0` on `IsTrueScaleRockies` so `VoronoiRockiesTerrain`'s
-  already-evolved tectonic/Fastscape/glacial topography is reused directly with
-  zero double-carving) owns all mutable temporal hydrology and ecohydrology state
-  **per `64 m` sub-cell** (`LastUpdatedWorldTime` partitioning ridge-straddling
-  macro-cells into strictly disjoint watersheds, snowpack SWE, first-class
-  persisted/queryable `SoilSaturationFrac` + subsurface water table,
-  closed-basin stage–storage–spill curves $V(h)$, river/lake ice, Todini (2007)
-  storage-consistent 1D Muskingum–Cunge channel discharge
-  $Q_{\text{macro}}(\text{reach}, t)$, sparse active-exit outflow hydrograph
-  ring buffers `Q_out(t)`, and cell-owned history-grown vegetation/geology/player
-  features via `GetCellFeatures(subX, subZ)` + `CellFeatureRevision`),
-  advancing the traced upstream `64 m` sub-cell batch in lockstep per fixed
-  canonical world-clock tick from the Oct-1 USGS Water Year boundary with strict
-  discovery-order and thread-order invariance from the single shared `worldSeed`.
-- **Three-tier geomorphology and unified C¹ flow routing:** Tier 1 (`64 m`
-  Fastscape), Tier 2 (`MesoDrainageTile`, `16 m` macro-aligned `3,072 m` core
-  centered on `[-1536, +1536)` + `768 m` apron, `12`-step valley-guide Fastscape),
-  and Tier 3 (`LocalFluvialErosionField`, `2 m` 2-stage lazy DAG aligned 1:1 to
-  `64 m` unified cells: Stage 1 30-step two-layer SPACE regolith+bedrock erosion
-  + Roering diffusion; Stage 2 deterministic D8 thalweg routing and
-  thalweg-aligned triangulation) project live $Q_{\text{macro}}(t)$ and basin
-  stages $h(t)$ onto seamless `2 m` reaches (`CollectStreamSegmentsInBounds`,
-  `FindNearestStream`) with exact `ElevationAt == WaterAt.bed` and zero
-  floating diagonal chords.
+- **Single-seed unified watershed history (`64 m` macrocell basin containers + `2 m` ground-truth cells):**
+  `MacroWatershedGrid` (centered `[-512, +512)` `1,024 m` watershed blocks of
+  `16 × 16` **`64 m` macrocells**, nesting `3 × 3` inside `3,072 m`
+  `Meso`/`Hydrology` tiles; `GeologicCarveTotalYears = 0` on
+  `IsTrueScaleRockies` so `VoronoiRockiesTerrain`'s already-evolved
+  tectonic/Fastscape/glacial topography is reused directly with zero
+  double-carving) owns distant upstream basin routing and ecohydrology history
+  per `64 m` macrocell (`LastUpdatedWorldTime` partitioning ridge-straddling
+  blocks into strictly disjoint watersheds, basin-scale snowpack/subsurface
+  heads, closed-basin stage–storage–spill curves $V(h)$, river/lake ice, Todini
+  (2007) 1D Muskingum–Cunge channel discharge $Q_{\text{macro}}(\text{reach},
+  t)$, sparse active-exit outflow hydrograph ring buffers `Q_out(t)`, and
+  container-owned history-grown vegetation/geology/player features via
+  `GetCellFeatures(subX, subZ)` + `CellFeatureRevision`), advancing the traced
+  upstream `64 m` macrocell batch in lockstep per fixed canonical world-clock
+  tick from the Oct-1 USGS Water Year boundary with strict discovery-order and
+  thread-order invariance from the single shared `worldSeed`. On walking-scale
+  ground, **`LocalSurfaceHydrologyTile`** (`32 × 32` `2 m` cells + `16 m`
+  seamless apron) tracks per-`2 m`-cell SWE, bounded Green–Ampt soil moisture,
+  Dupuit shallow interflow, ponded puddles/trenches, and kinematic overland
+  melt/rain runoff deterministically (`< 0.01 m` cross-macrocell seam error, zero
+  `64 m` moisture averaging on walking-scale terrain).
+- **Three-tier geomorphology, `2 m` hillside weathering/creep, and unified C¹ flow routing:**
+  Tier 1 (`64 m` macrocells), Tier 2 (`MesoDrainageTile`, `16 m` macro-aligned
+  `3,072 m` core centered on `[-1536, +1536)` + `768 m` apron, `12`-step
+  valley-guide Fastscape), and Tier 3 (`LocalFluvialErosionField` /
+  `LocalErosionTile`, `32 × 32` `2 m` cells per `64 m` macrocell: Stage 1 SPACE
+  two-layer regolith+bedrock erosion plus Heimsath 1997 / Matsuoka 2001 /
+  Roering 1999 `2 m` differential weathering, soil creep, and `33°` talus
+  slumping across both wet and dry macrocell tiles; Stage 2 deterministic D8
+  thalweg routing and thalweg-aligned triangulation) project live
+  $Q_{\text{macro}}(t)$ and basin stages $h(t)$ onto seamless `2 m` reaches
+  (`CollectStreamSegmentsInBounds`, `FindNearestStream`) with exact
+  `ElevationAt == WaterAt.bed` and zero floating diagonal chords.
 - **Closed-form open-channel mountain hydraulics:** Every active reach solves
   uncapped coupled hydraulics directly from routed `DischargeM3PerSec` ($Q$)
   and `ChannelSlope` ($S$): Leopold & Maddock (1953) / Hey & Thorne (1986) Type
@@ -83,32 +97,35 @@ over `TerrainField` via the **Unified Multi-Rate Watershed History Engine
   geometry ($H = 1.5 \, D$, $P = W + \frac{8 H^2}{3 W}$, $R_h = A / P$),
   equivalent `ManningRoughness`, and `FroudeNumber` $Fr = V / \sqrt{g D}$.
 
-Each **`64 m × 64 m` unified simulation cell** (`(subX, subZ)`, matching
-`LocalFluvialErosionField` tiles and Godot `TerrainStreamer3D` render batches
-1:1 with zero separate cell-spawning layer) directly owns its history-grown
-vegetation, geological rocks/overhangs (including 10,000-year Holocene
-stream-exhumed `GeologyBuriedBoulder` lag boulders where `ShouldExhume(boulder,
-carvedBedElev)` holds, deduplicated cleanly with `DynamicWaterField` while
-un-incised hillside boulders remain hidden underground, plus volumetric soil
-stoniness `SoilCobbleFractionFrac`), and player structures
-(`ecohydrology-design.md`, `geology-design.md`), exposed via
+Each **`64 m × 64 m` (`210 × 210 ft`) macrocell container** (`(subX, subZ)`,
+holding `32 × 32 = 1,024` physical `2 m` ground cells and matching
+`LocalFluvialErosionField`, `LocalSurfaceHydrologyTile`, and Godot
+`TerrainStreamer3D` render batches 1:1 with zero separate spawning layer) owns
+its history-grown vegetation, geological rocks/overhangs (including 10,000-year
+Holocene stream-exhumed `GeologyBuriedBoulder` lag boulders where
+`ShouldExhume(boulder, carvedBedElev)` holds, deduplicated cleanly with
+`DynamicWaterField` while un-incised hillside boulders remain hidden
+underground, plus volumetric soil stoniness `SoilCobbleFractionFrac`), and
+player structures (`ecohydrology-design.md`, `geology-design.md`), exposed via
 `GetCellFeatures(subX, subZ)` and `CellFeatureRevision` as `WorldFeature`
 records (`ConiferTree`, `DeciduousTree`, `DeadfallLog`, `Boulder`,
 `RockOverhang`, `BrushPatch`, `WaterSeep`, `TrailCairn`, `AnimalSign`) with
 survival properties (dry/damp fuel kg, wind/rain shelter fractions, water
-yield, ecological state) and dictionary persistence. Every forest stand, tree,
-sapling, standing snag, fallen log, shrub, and grass patch emerges 100% from
-pure deterministic C# physics and ecology driven by the single shared
-`worldSeed` and unified cell clock (spun up seam-free across a `96 m × 96 m`
-window — `64 m` core + `16 m` overlap apron — committing only stems inside
+yield, ecological state) and dictionary persistence, while reading each organism's
+exact `2 m` ground cell state (`LocalSurfaceHydrologyTile` + `LocalErosionTile`)
+for drought stress, firewood moisture, grass curing, and placement. Every forest
+stand, tree, sapling, standing snag, fallen log, shrub, and grass patch emerges
+100% from pure deterministic C# physics and ecology driven by the single shared
+`worldSeed` and unified clock (spun up seam-free across a `96 m × 96 m` window
+— `64 m` macrocell core + `16 m` overlap apron — committing only stems inside
 `[subX * 64, (subX + 1) * 64)`) — zero LLM calls anywhere in world, watershed,
 or vegetation generation, placement, or evolution. Player disturbances (felling
-trees, digging trenches, building log dams) mutate the owning `64 m` cell state
-directly so sunlight, snowpack, soil moisture (`SoilSaturationFrac`), and
+trees, digging trenches, building log dams) mutate the owning macrocell/`2 m`-cell
+state directly so sunlight, snowpack, soil moisture (`SoilSaturationFrac`), and
 succession respond physically over time.
 
 `TerrainWorld` advances the same `Body` over unbounded `TerrainField` and its
-unified `64 m` watershed/ecohydrology cells on a fixed monotonic `StepLength`
+`2 m` physical cells / `64 m` macrocell containers on a fixed monotonic `StepLength`
 grid with smooth between-step projection, sleep dilation, thermal
 wake-interrupts, vital event logging, and `TerrainWorldState` persistence.
 

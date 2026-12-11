@@ -90,8 +90,8 @@ public sealed class VoronoiRockiesTerrain
     private static readonly Fraction GlacialValleyDepthScale = Fraction.Of(1.24);
     private static readonly Meter CirqueQuarryDepthMeters = Meter.Create(16.0);
     private static readonly Meter MontaneSpurAmpMeters = Meter.Create(3.4);
-    private static readonly Meter MontaneKnollAmpMeters = Meter.Create(1.25);
-    private static readonly Meter MontaneHummockAmpMeters = Meter.Create(0.38);
+    private static readonly Meter MontaneKnollAmpMeters = Meter.Create(0.35);
+    private static readonly Meter MontaneHummockAmpMeters = Meter.Zero;
     private static readonly Meter AlpineMicroAreteAmpMeters = Meter.Create(10.0);
     private static readonly Meter FineCragAmpMeters = Meter.Create(2.4);
 

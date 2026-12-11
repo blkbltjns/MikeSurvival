@@ -132,6 +132,10 @@ public sealed class LocalFluvialErosionField
     private const int LocalCoreCells = 32;  // 64 / 2
     private const int LocalApronCells = 12; // 24 / 2
     private const int LocalGridW = LocalCoreCells + 2 * LocalApronCells; // 56
+    private const int DryApronCells = 8;    // 16 / 2 (matches 16 m seamless hillside diffusion apron)
+    private static readonly Meter DryTileApronSpanMeters = Meter.Create(16.0);
+    private const int DryGridW = LocalCoreCells + 2 * DryApronCells; // 48
+    private const int DryStoreStart = DryApronCells - StorePadCells; // 2
     private const int MacroFlowCoreCells = 1536; // 3072 / 2
     private const int MacroFlowApronCells = 24;  // 48 / 2
     private static readonly Meter MacroFlowApronSpanMeters = Meter.Create(48.0);
@@ -161,11 +165,45 @@ public sealed class LocalFluvialErosionField
     private static readonly Meter AlluvialShieldScaleHStarMeters = Meter.Create(0.20);
     private static readonly Fraction SedimentDepositionRatioGFrac = Fraction.Of(0.21);
     private static readonly Fraction BedrockRetainedFrac = Fraction.Of(1.0 - 0.45);
+    private static readonly Meter SoilProdP0PerYearMeters = Meter.Create(6.5e-5);
+    private static readonly Meter SoilProdDepthScaleHStarMeters = Meter.Create(0.50);
+    private static readonly Meter MaxWeatheringBedCutPerStepMeters = Meter.Create(0.12);
+    private static readonly Meter FrostCrackLowAslMeters = Meter.Create(2800.0);
+    private static readonly Meter FrostCrackPeakAslMeters = Meter.Create(3350.0);
+    private static readonly Meter FrostCrackHighAslMeters = Meter.Create(3900.0);
+    private static readonly Fraction FrostCrackPeakBoostFrac = Fraction.Of(0.55);
+    private static readonly Fraction FrostCrackNorthBiasFrac = Fraction.Of(0.35);
+    private static readonly Fraction FrostCrackHighTaperFrac = Fraction.Of(0.25);
+    private static readonly Fraction MinLithWeathFactorFrac = Fraction.Of(0.12);
+    private static readonly Fraction MaxLithWeathFactorFrac = Fraction.Of(3.50);
+    private static readonly Fraction FractureWeathBoostFrac = Fraction.Of(1.20);
+    private static readonly Fraction RockToSoilDensityRatioFrac = Fraction.Of(1.35);
+    private static readonly Fraction GraniticBaseCdfFrac = Fraction.Of(0.24);
+    private static readonly Fraction GraniticFractureCdfBoostFrac = Fraction.Of(0.14);
+    private static readonly Fraction RibBedrockLiftFrac = Fraction.Of(0.70);
+    private static readonly Fraction RibSoilDisplaceFrac = Fraction.Of(0.70);
+    private static readonly Meter MinRibRegolithMeters = Meter.Create(0.06);
+    private static readonly Fraction FaultBedrockDipFrac = Fraction.Of(0.80);
+    private static readonly Fraction LithReliefSlopeLowFrac = Fraction.Of(0.04);
+    private static readonly Fraction LithReliefSlopeHighFrac = Fraction.Of(0.12);
+    private static readonly Meter ChannelCorridorClearInnerMeters = Meter.Create(28.0);
+    private static readonly Meter ChannelCorridorClearOuterMeters = Meter.Create(44.0);
+    private static readonly DiffusivityM2PerYear BaseHillslopeDiffusivityM2PerYr = DiffusivityM2PerYear.M2PerYear(Fraction.Of(0.0022));
+    private static readonly DiffusivityM2PerYear NorthAspectDiffusivityGainM2PerYr = DiffusivityM2PerYear.M2PerYear(Fraction.Of(0.0023));
+    private static readonly DiffusivityM2PerYear SolifluctionDiffusivityGainM2PerYr = DiffusivityM2PerYear.M2PerYear(Fraction.Of(0.0050));
+    private static readonly Meter SolifluctionLowAslMeters = Meter.Create(2850.0);
+    private static readonly Meter SolifluctionHighAslMeters = Meter.Create(3650.0);
     private static readonly DiffusivityM2PerYear HillslopeDiffusivityM2PerYr = DiffusivityM2PerYear.M2PerYear(Fraction.Of(0.015));
     private static readonly Fraction CriticalSlopeScSqFrac = Fraction.Of(Math.Tan(35.0 * Math.PI / 180.0) * Math.Tan(35.0 * Math.PI / 180.0));
     private static readonly Fraction ReposeSlopeTanFrac = Fraction.Of(Math.Tan(32.0 * Math.PI / 180.0));
+    private static readonly Fraction HillsideCriticalSlopeScSqFrac = Fraction.Of(Math.Tan(38.0 * Math.PI / 180.0) * Math.Tan(38.0 * Math.PI / 180.0));
+    private static readonly Fraction HillsideReposeSlopeTanFrac = Fraction.Of(Math.Tan(33.0 * Math.PI / 180.0));
     private static readonly WorldYears TotalYears = WorldYears.Years(Fraction.Of(10000.0));
     private const int ErosionSteps = 30;
+    private const int DryHillsideWeatheringSteps = 10;
+    private const int HillSubstepsPerSpaceStep = 1;
+    private const int DryHillSubstepsPerWeatheringStep = 3;
+    private const int LegacyHillSubstepsPerSpaceStep = 2;
     private static readonly Fraction BankfullFreeboardScaleFrac = Fraction.Of(1.48); // Holocene bankfull cutbank freeboard [D]
     private static readonly Fraction TwoThirdsFrac = Fraction.Of(2.0 / 3.0);
     private static readonly Fraction MinFlowScaleFrac = Fraction.Of(0.20);
@@ -417,6 +455,21 @@ public sealed class LocalFluvialErosionField
 
     internal Meter SampleBedElevationForLakeRim(Meter xMeters, Meter zMeters)
         => SampleStage1ErodedMeters(xMeters, zMeters);
+
+    internal Meter SampleUnblendedLocalTileSurfaceMeters(int tx, int tz, Meter xMeters, Meter zMeters)
+        => GetOrBuildErosionTile(tx, tz).SampleSurfaceOnly(xMeters, zMeters);
+
+    internal bool HasFluvialActivityInLocalTile(int tx, int tz)
+    {
+        Meter coreMinX = LocalTileCoreSpanMeters * Fraction.Of(tx);
+        Meter coreMinZ = LocalTileCoreSpanMeters * Fraction.Of(tz);
+        Meter coreMaxX = coreMinX + LocalTileCoreSpanMeters;
+        Meter coreMaxZ = coreMinZ + LocalTileCoreSpanMeters;
+        Meter centerX = coreMinX + LocalTileCoreSpanMeters * F0_5;
+        Meter centerZ = coreMinZ + LocalTileCoreSpanMeters * F0_5;
+        MesoDrainageTile meso = GetOrBuildMesoTile(WorldToMesoTileCoord(centerX), WorldToMesoTileCoord(centerZ));
+        return meso.HasActivityInBounds(coreMinX - M24_0, coreMinZ - M24_0, coreMaxX + M24_0, coreMaxZ + M24_0, DischargeM3PerSec.Zero, channelsOnly: true);
+    }
 
     internal Meter SampleStage1ErodedMeters(Meter xMeters, Meter zMeters)
     {
@@ -2241,6 +2294,24 @@ public sealed class LocalFluvialErosionField
         public bool CarveSigMatches(TerrainField terrain)
             => LocalFluvialErosionField.CarveSigMatches(terrain, _sigMinX, _sigMinZ, _sigMaxX, _sigMaxZ, _carveSig);
 
+        private sealed class DryHillsideScratch
+        {
+            public readonly Meter[] PmPad = new Meter[(DryGridW + 2) * (DryGridW + 2)];
+            public readonly Meter[] ZBedrock = new Meter[DryGridW * DryGridW];
+            public readonly Meter[] HReg = new Meter[DryGridW * DryGridW];
+            public readonly Meter[] ZSurf = new Meter[DryGridW * DryGridW];
+            public readonly Meter[] D50 = new Meter[DryGridW * DryGridW];
+            public readonly Fraction[] BedrockErodFactor = new Fraction[DryGridW * DryGridW];
+            public readonly Fraction[] FractureWeakness = new Fraction[DryGridW * DryGridW];
+            public readonly Meter[] WeathRateMeters = new Meter[DryGridW * DryGridW];
+            public readonly Fraction[] BulkRetention = new Fraction[DryGridW * DryGridW];
+            public readonly Fraction[] HillDiffRatioCell = new Fraction[DryGridW * DryGridW];
+            public readonly Fraction[] DRegAccum = new Fraction[DryGridW * DryGridW];
+        }
+
+        [ThreadStatic]
+        private static DryHillsideScratch? _dryScratch;
+
         public static LocalErosionTile Build(LocalFluvialErosionField owner, TerrainField terrain, MesoDrainageTile meso, int tx, int tz, int carveRev)
         {
             Meter coreMinX = LocalTileCoreSpanMeters * Fraction.Of(tx);
@@ -2249,38 +2320,72 @@ public sealed class LocalFluvialErosionField
             Meter coreMaxZ = coreMinZ + LocalTileCoreSpanMeters;
             Meter dx = LocalCellSizeMeters;
             AreaM2 cellArea = AreaM2.FromRect(dx, dx);
-            const int gridW = LocalGridW;
-            const int gridH = LocalGridW;
-            const int n = gridW * gridH;
 
-            Meter originX = coreMinX - LocalTileApronSpanMeters;
-            Meter originZ = coreMinZ - LocalTileApronSpanMeters;
-            Meter maxX = originX + dx * Fraction.Of(gridW);
-            Meter maxZ = originZ + dx * Fraction.Of(gridH);
-
-            if (!meso.HasActivityInBounds(coreMinX - M24_0, coreMinZ - M24_0, coreMaxX + M24_0, coreMaxZ + M24_0, DischargeM3PerSec.Zero, channelsOnly: true))
+            bool isTrueRockies = terrain.TopographyProfile == TerrainTopographyProfile.ContinentalDivideSpine;
+            bool hasActivity = meso.HasActivityInBounds(coreMinX - M24_0, coreMinZ - M24_0, coreMaxX + M24_0, coreMaxZ + M24_0, DischargeM3PerSec.Zero, channelsOnly: true);
+            if (!hasActivity && !isTrueRockies)
             {
                 Meter[] drySig = ComputeCarveSig3x3(terrain, coreMinX, coreMinZ, coreMaxX, coreMaxZ);
                 return new LocalErosionTile(terrain, coreMinX, coreMinZ, coreMaxX, coreMaxZ, drySig, carveRev);
             }
 
+            int gridW = hasActivity ? LocalGridW : DryGridW;
+            int gridH = gridW;
+            int n = gridW * gridH;
+            int storeStart = hasActivity ? StoreStart : DryStoreStart;
+            Meter apronSpan = hasActivity ? LocalTileApronSpanMeters : DryTileApronSpanMeters;
+
+            Meter originX = coreMinX - apronSpan;
+            Meter originZ = coreMinZ - apronSpan;
+            Meter maxX = originX + dx * Fraction.Of(gridW);
+            Meter maxZ = originZ + dx * Fraction.Of(gridH);
+
             Meter[] carveSig = ComputeCarveSig3x3(terrain, originX, originZ, maxX, maxZ);
 
-            var zPostMacro = new Meter[n];
-            var zBedrock = new Meter[n];
-            var hReg = new Meter[n];
-            var zSurf = new Meter[n];
-            var localQ = new DischargeM3PerSec[n];
-            var inflowQ = new DischargeM3PerSec[n];
-            var dischargeQ = new DischargeM3PerSec[n];
-            var kRock = new ErodibilityPerYear[n];
-            var d50 = new Meter[n];
-            var bedrockErodFactor = new Fraction[n];
-            var fractureWeakness = new Fraction[n];
+            Meter[] pmPad;
+            Meter[] zBedrock;
+            Meter[] hReg;
+            Meter[] zSurf;
+            Meter[] d50;
+            Fraction[] bedrockErodFactor;
+            Fraction[] fractureWeakness;
+            Meter[] weathRateMeters;
+            Fraction[] bulkRetention;
+            Fraction[] hillDiffRatioCell;
+            Fraction[] dRegAccum;
 
-            // 1. Sample post-macro terrain + RockiesGeologyField + C1 Meso valley guide delta.
-            const int padW = gridW + 2;
-            var pmPad = new Meter[padW * padW];
+            int padW = gridW + 2;
+            if (!hasActivity)
+            {
+                DryHillsideScratch sc = _dryScratch ??= new DryHillsideScratch();
+                pmPad = sc.PmPad;
+                zBedrock = sc.ZBedrock;
+                hReg = sc.HReg;
+                zSurf = sc.ZSurf;
+                d50 = sc.D50;
+                bedrockErodFactor = sc.BedrockErodFactor;
+                fractureWeakness = sc.FractureWeakness;
+                weathRateMeters = sc.WeathRateMeters;
+                bulkRetention = sc.BulkRetention;
+                hillDiffRatioCell = sc.HillDiffRatioCell;
+                dRegAccum = sc.DRegAccum;
+            }
+            else
+            {
+                pmPad = new Meter[padW * padW];
+                zBedrock = new Meter[n];
+                hReg = new Meter[n];
+                zSurf = new Meter[n];
+                d50 = new Meter[n];
+                bedrockErodFactor = new Fraction[n];
+                fractureWeakness = new Fraction[n];
+                weathRateMeters = new Meter[n];
+                bulkRetention = new Fraction[n];
+                hillDiffRatioCell = new Fraction[n];
+                dRegAccum = new Fraction[n];
+            }
+
+            // 1. Sample post-macro terrain + hoisted RockiesGeologyField (+ C1 Meso valley guide delta on synthetic profile).
             for (int pz = 0; pz < padW; pz++)
             {
                 Meter wz = originZ + dx * (Fraction.Of(pz) - F0_5);
@@ -2292,10 +2397,63 @@ public sealed class LocalFluvialErosionField
                 }
             }
 
+            RockiesGeologyField.TileLithologyContext lithCtx = terrain.Geology.CreateTileLithologyContext(originX, originZ, maxX, maxZ);
+
+            WorldYears dtYears = TotalYears / Fraction.Of(ErosionSteps);
+            WorldYears dtWeath = TotalYears / Fraction.Of(DryHillsideWeatheringSteps);
+            WorldYears dtHill = dtYears / Fraction.Of(HillSubstepsPerSpaceStep);
+            Meter baseWeathStepMeters = Meter.Meters(SoilProdP0PerYearMeters.Meters() * dtWeath.Years());
+            Fraction hillDtOverAreaFrac = dtHill.Years() / cellArea.SquareMeters();
+            Meter maxAngleDelta = dx * ReposeSlopeTanFrac;
+            Meter hillsideMaxAngleDelta = dx * HillsideReposeSlopeTanFrac;
+            Fraction maxHillRatio = Fraction.Of(0.20);
+            Fraction maxSlopeRatioSq = Fraction.Of(0.88);
+            Fraction hillFluxCapFrac = Fraction.Of(0.20);
+            Fraction slumpCapFrac = Fraction.Of(0.22);
+
+            Meter[]? zPostMacro = hasActivity ? new Meter[n] : null;
+            DischargeM3PerSec[]? localQ = hasActivity ? new DischargeM3PerSec[n] : null;
+            ErodibilityPerYear[]? kRock = hasActivity ? new ErodibilityPerYear[n] : null;
+
             Meter twoDx = dx * Fraction.Of(2.0);
             Fraction dxSqFrac = dx.Meters() * dx.Meters();
             SpeedMps runoffGainMps = AlpineRunoffRateMps - BaseRunoffRateMps;
             Fraction curvatureBias = Fraction.Of(0.04);
+            Fraction solifBaseWeight = Fraction.Of(0.65);
+            Fraction solifNorthWeight = Fraction.Of(0.35);
+
+            // Hoist nearby Meso channel cell centers on BOTH wet and dry ContinentalDivideSpine tiles so
+            // Pleistocene/Holocene meandering river corridors (<= 28 m, C1-ramped to 1.0 by 44 m) are
+            // unobstructed by subaerial bedrock ribs/soil creep while guaranteeing bit-identical wet<->dry seams.
+            List<Meter>? mesoChannelCentersX = null;
+            List<Meter>? mesoChannelCentersZ = null;
+            if (isTrueRockies && meso.HasActivityInBounds(
+                originX - ChannelCorridorClearOuterMeters, originZ - ChannelCorridorClearOuterMeters,
+                maxX + ChannelCorridorClearOuterMeters, maxZ + ChannelCorridorClearOuterMeters,
+                DischargeM3PerSec.Zero, channelsOnly: true))
+            {
+                mesoChannelCentersX = new List<Meter>(32);
+                mesoChannelCentersZ = new List<Meter>(32);
+                meso.ReadGrid(out Meter mesoMinX, out Meter mesoMinZ, out Meter mesoCell, out int mesoGw,
+                    out _, out _, out bool[] mesoChannelMask, out _, out _, out _);
+                int mgMinX = Math.Max(0, ((originX - ChannelCorridorClearOuterMeters - mesoMinX) / mesoCell).FloorToInt());
+                int mgMaxX = Math.Min(mesoGw - 1, ((maxX + ChannelCorridorClearOuterMeters - mesoMinX) / mesoCell).FloorToInt());
+                int mgMinZ = Math.Max(0, ((originZ - ChannelCorridorClearOuterMeters - mesoMinZ) / mesoCell).FloorToInt());
+                int mgMaxZ = Math.Min(mesoGw - 1, ((maxZ + ChannelCorridorClearOuterMeters - mesoMinZ) / mesoCell).FloorToInt());
+                for (int mgz = mgMinZ; mgz <= mgMaxZ; mgz++)
+                {
+                    int mRow = mgz * mesoGw;
+                    Meter cz = mesoMinZ + mesoCell * (Fraction.Of(mgz) + F0_5);
+                    for (int mgx = mgMinX; mgx <= mgMaxX; mgx++)
+                    {
+                        if (!mesoChannelMask[mRow + mgx])
+                            continue;
+                        mesoChannelCentersX.Add(mesoMinX + mesoCell * (Fraction.Of(mgx) + F0_5));
+                        mesoChannelCentersZ.Add(cz);
+                    }
+                }
+            }
+            Fraction clearOuterSq = ChannelCorridorClearOuterMeters.Meters() * ChannelCorridorClearOuterMeters.Meters();
 
             for (int gz = 0; gz < gridH; gz++)
             {
@@ -2320,36 +2478,131 @@ public sealed class LocalFluvialErosionField
                         + (eZp.Meters() + eZm.Meters() - pm.Meters() * Fraction.Of(2.0))) / dxSqFrac;
                     Fraction northness = ddz / (slopeMagSq + curvatureBias).Sqrt();
 
-                    RockiesGeologySample gs = terrain.Geology.SampleAtPrecomputedSurface(
-                        wx, wz, pm, slopeMag, laplacian, northness);
+                    terrain.Geology.SampleTileGeologyFast(
+                        lithCtx, wx, wz, pm, slopeMag, laplacian, northness,
+                        out Meter effAsl,
+                        out Meter soil0,
+                        out Meter ribBench,
+                        out Meter bedrockDip,
+                        out Meter grainD50,
+                        out Fraction erodF,
+                        out Fraction fracW,
+                        out Fraction tillW);
 
-                    Meter mesoDelta = terrain.TopographyProfile == TerrainTopographyProfile.ContinentalDivideSpine
-                        ? Meter.Zero
-                        : owner.SampleMesoValleyDeltaMeters(wx, wz);
-                    Meter mCut = Meter.Max(Meter.Zero, -mesoDelta);
-                    Meter soil0 = gs.RegolithSoilThicknessMeters;
+                    Meter mCut = Meter.Zero;
+                    if (!isTrueRockies)
+                    {
+                        Meter mesoDelta = owner.SampleMesoValleyDeltaMeters(wx, wz);
+                        mCut = Meter.Max(Meter.Zero, -mesoDelta);
+                    }
                     Meter soilCut = Meter.Min(soil0, mCut);
                     Meter zInit = Meter.Max(MinElevMeters, pm - mCut);
 
                     int idx = row + gx;
-                    zPostMacro[idx] = pm;
-                    hReg[idx] = soil0 - soilCut;
-                    zBedrock[idx] = Meter.Max(MinBedrockElevMeters, zInit - hReg[idx]);
+                    Fraction channelClearMask = Fraction.One;
+                    Fraction hillsideMask = Fraction.Zero;
+                    if (isTrueRockies)
+                    {
+                        if (mesoChannelCentersX != null && mesoChannelCentersX.Count > 0)
+                        {
+                            Fraction minDistSq = clearOuterSq;
+                            for (int mc = 0; mc < mesoChannelCentersX.Count; mc++)
+                            {
+                                Fraction dxC = (wx - mesoChannelCentersX[mc]).Meters();
+                                Fraction dzC = (wz - mesoChannelCentersZ![mc]).Meters();
+                                Fraction dSq = dxC * dxC + dzC * dzC;
+                                if (dSq < minDistSq)
+                                    minDistSq = dSq;
+                            }
+                            if (minDistSq < clearOuterSq)
+                            {
+                                channelClearMask = ModelMath.SmoothStep(
+                                    ChannelCorridorClearInnerMeters,
+                                    ChannelCorridorClearOuterMeters,
+                                    Meter.Meters(minDistSq.Sqrt()));
+                            }
+                        }
+                        Fraction nonTill = (Fraction.One - tillW).Limit01();
+                        hillsideMask = nonTill * channelClearMask * ModelMath.SmoothStep(LithReliefSlopeLowFrac, LithReliefSlopeHighFrac, slopeMag);
+                        Meter lithLift = Meter.Meters(ribBench.Meters() * RibBedrockLiftFrac * hillsideMask);
+                        Meter faultDip = Meter.Meters(bedrockDip.Meters() * FaultBedrockDipFrac * hillsideMask);
+                        Meter ribSoilThin = Meter.Meters(lithLift.Meters() * RibSoilDisplaceFrac);
+                        Meter regBase = soil0 - soilCut;
+                        hReg[idx] = regBase > MinRibRegolithMeters
+                            ? Meter.Max(MinRibRegolithMeters, regBase - ribSoilThin)
+                            : regBase;
+                        zBedrock[idx] = Meter.Max(MinBedrockElevMeters, zInit - regBase + lithLift - faultDip);
+                    }
+                    else
+                    {
+                        hReg[idx] = soil0 - soilCut;
+                        zBedrock[idx] = Meter.Max(MinBedrockElevMeters, zInit - hReg[idx]);
+                    }
                     zSurf[idx] = zBedrock[idx] + hReg[idx];
 
-                    Fraction erodF = Fraction.Of(gs.BedrockErodibilityFactor);
                     bedrockErodFactor[idx] = erodF;
-                    fractureWeakness[idx] = gs.FractureWeaknessFrac;
-                    kRock[idx] = BedrockErodibilityKPerYear * erodF * (Fraction.One + gs.FractureWeaknessFrac * F0_5);
-                    d50[idx] = gs.BaseGrainD50Meters;
+                    fractureWeakness[idx] = fracW;
+                    d50[idx] = grainD50;
 
-                    Fraction alpineT = ComputeAlpineRunoffBlend(terrain, pm);
-                    SpeedMps rRate = BaseRunoffRateMps + runoffGainMps * alpineT;
-                    localQ[idx] = DischargeM3PerSec.FromRunoff(rRate, cellArea) * BankfullFlowScaleFrac;
+                    if (isTrueRockies)
+                    {
+                        Fraction lithFactor = (erodF * (Fraction.One + FractureWeathBoostFrac * fracW))
+                            .LimitTo(MinLithWeathFactorFrac, MaxLithWeathFactorFrac);
+                        Fraction frostRise = ModelMath.SmoothStep(FrostCrackLowAslMeters, FrostCrackPeakAslMeters, effAsl);
+                        Fraction frostTaper = Fraction.One - FrostCrackHighTaperFrac * ModelMath.SmoothStep(FrostCrackPeakAslMeters, FrostCrackHighAslMeters, effAsl);
+                        Fraction northPos = Fraction.Max(Fraction.Zero, northness);
+                        Fraction frostFactor = Fraction.One + FrostCrackPeakBoostFrac * frostRise * frostTaper * (Fraction.One + FrostCrackNorthBiasFrac * northPos);
+                        // Alluvial floodplains & thick glacial valley till shield bedrock from subaerial frost weathering.
+                        weathRateMeters[idx] = Meter.Meters(baseWeathStepMeters.Meters() * lithFactor * frostFactor * hillsideMask);
+
+                        Fraction cdf = GraniticBaseCdfFrac + GraniticFractureCdfBoostFrac * fracW;
+                        bulkRetention[idx] = RockToSoilDensityRatioFrac * (Fraction.One - cdf);
+
+                        Fraction northT = (northness + Fraction.One) * F0_5;
+                        Fraction solifT = ModelMath.SmoothStep(SolifluctionLowAslMeters, SolifluctionHighAslMeters, effAsl);
+                        Fraction diffM2PerYr = BaseHillslopeDiffusivityM2PerYr.M2PerYear()
+                            + NorthAspectDiffusivityGainM2PerYr.M2PerYear() * northT
+                            + SolifluctionDiffusivityGainM2PerYr.M2PerYear() * solifT * (solifBaseWeight + solifNorthWeight * northT);
+                        hillDiffRatioCell[idx] = diffM2PerYr * hillDtOverAreaFrac * channelClearMask;
+                    }
+
+                    if (hasActivity)
+                    {
+                        zPostMacro![idx] = pm;
+                        kRock![idx] = BedrockErodibilityKPerYear * erodF * (Fraction.One + fracW * F0_5);
+                        Fraction alpineT = ComputeAlpineRunoffBlend(terrain, pm);
+                        SpeedMps rRate = BaseRunoffRateMps + runoffGainMps * alpineT;
+                        localQ![idx] = DischargeM3PerSec.FromRunoff(rRate, cellArea) * BankfullFlowScaleFrac;
+                    }
                 }
             }
 
-            // 2. Seed shared-border Meso inflows & sill-clamped boundary outlets.
+            // 2A. Fast dedicated dry-hillside solver for ContinentalDivideSpine tiles without fluvial corridors:
+            //     15 Heimsath differential weathering steps + 60 un-gated Roering/solifluction/talus creep sweeps
+            //     with constant-gradient Neumann apron borders (exact wet<->dry hillside symmetry, zero Priority-Flood/SPACE).
+            if (!hasActivity)
+            {
+                for (int wStep = 0; wStep < DryHillsideWeatheringSteps; wStep++)
+                {
+                    ApplyHeimsathDifferentialWeatheringStep(
+                        n, zBedrock, hReg, zSurf, weathRateMeters, bulkRetention, null, null, null);
+                    for (int hs = 0; hs < DryHillSubstepsPerWeatheringStep; hs++)
+                    {
+                        RunRoeringHillslopeCreepSubstep(
+                            gridW, gridH, dx, hillsideMaxAngleDelta, maxHillRatio, maxSlopeRatioSq,
+                            hillFluxCapFrac, slumpCapFrac, hillDiffRatioCell, zBedrock, hReg, zSurf, dRegAccum, null, null, null);
+                    }
+                }
+
+                return PackStoredTile(
+                    coreMinX, coreMinZ, originX, originZ, maxX, maxZ, dx, gridW, storeStart,
+                    zSurf, hReg, zBedrock, d50, bedrockErodFactor, fractureWeakness,
+                    carveSig, carveRev);
+            }
+
+            // 2B. Wet tile: seed shared-border Meso inflows & sill-clamped boundary outlets.
+            var inflowQ = new DischargeM3PerSec[n];
+            var dischargeQ = new DischargeM3PerSec[n];
             var isBoundary = new bool[n];
             var isOutletBoundary = new bool[n];
             var outletFloor = new Meter[n];
@@ -2371,7 +2624,6 @@ public sealed class LocalFluvialErosionField
             var bestRec = new int[n];
             var bestRecDist = new Meter[n];
             var slopeMax = new Fraction[n];
-            var dRegAccum = new Fraction[n];
             var shieldsGate = new Fraction[n];
             var incise = new Meter[n];
 
@@ -2379,16 +2631,10 @@ public sealed class LocalFluvialErosionField
             for (int d = 0; d < 8; d++)
                 dist8[d] = dx * MfdChannelDistWeights[d];
 
-            WorldYears dtYears = TotalYears / Fraction.Of(ErosionSteps);
-            Meter maxAngleDelta = dx * ReposeSlopeTanFrac;
-            const int hillSub = 2;
-            WorldYears dtHill = dtYears / Fraction.Of(hillSub);
-            AreaM2 hillDiffArea = HillslopeDiffusivityM2PerYr * dtHill;
-            Fraction hillDiffRatioBase = hillDiffArea / cellArea;
-            Fraction maxHillRatio = Fraction.Of(0.18);
-            Fraction maxSlopeRatioSq = Fraction.Of(0.88);
-            Fraction hillFluxCapFrac = Fraction.Of(0.20);
-            Fraction slumpCapFrac = Fraction.Of(0.22);
+            WorldYears legacyDtHill = dtYears / Fraction.Of(LegacyHillSubstepsPerSpaceStep);
+            AreaM2 hillDiffArea = HillslopeDiffusivityM2PerYr * legacyDtHill;
+            Fraction legacyHillDiffRatioBase = hillDiffArea / cellArea;
+            Fraction legacyMaxHillRatio = Fraction.Of(0.18);
             Fraction minSlopeGate = Fraction.Of(1e-6);
             DischargeM3PerSec minQGate = DischargeM3PerSec.M3PerSec(Fraction.Of(1e-6));
             Meter coverCapH = Meter.Create(2.0);
@@ -2396,12 +2642,32 @@ public sealed class LocalFluvialErosionField
             Fraction manningNF = ManningN.N();
             Fraction cellAreaF = cellArea.SquareMeters();
 
-            // 3. Coupled 10,000-yr Holocene SPACE two-layer erosion + fluvial-corridor-localized Roering hillslope diffusion.
-            for (int i = 0; i < n; i++)
-                incise[i] = Meter.Max(Meter.Zero, zPostMacro[i] - zSurf[i]);
+            // 3. Coupled 10,000-yr Holocene SPACE two-layer erosion + 2 m hillslope weathering & Roering creep.
+            if (!isTrueRockies)
+            {
+                for (int i = 0; i < n; i++)
+                    incise[i] = Meter.Max(Meter.Zero, zPostMacro![i] - zSurf[i]);
+            }
 
             for (int step = 0; step < ErosionSteps; step++)
             {
+                if (isTrueRockies)
+                {
+                    if ((step % DryHillSubstepsPerWeatheringStep) == 0)
+                    {
+                        ApplyHeimsathDifferentialWeatheringStep(
+                            n, zBedrock, hReg, zSurf, weathRateMeters, bulkRetention, isOutletBoundary, shieldsGate, incise);
+                    }
+                    for (int hs = 0; hs < HillSubstepsPerSpaceStep; hs++)
+                    {
+                        RunRoeringHillslopeCreepSubstep(
+                            gridW, gridH, dx, hillsideMaxAngleDelta, maxHillRatio, maxSlopeRatioSq,
+                            hillFluxCapFrac, slumpCapFrac, hillDiffRatioCell, zBedrock, hReg, zSurf, dRegAccum, isOutletBoundary, shieldsGate, incise);
+                    }
+                }
+
+                // Wet bank-failure relaxation strictly localized to fluvially incised cutbanks (incise > 0):
+                // zero effect on un-incised hillslopes (preserving 100% wet<->dry hillside symmetry).
                 bool anyIncised = false;
                 for (int i = 0; i < n; i++)
                 {
@@ -2413,27 +2679,27 @@ public sealed class LocalFluvialErosionField
                 }
                 if (anyIncised)
                 {
-                    for (int hs = 0; hs < hillSub; hs++)
+                    for (int hs = 0; hs < LegacyHillSubstepsPerSpaceStep; hs++)
                     {
                         Array.Clear(dRegAccum, 0, n);
                         for (int gz = 1; gz < gridH - 1; gz++)
                         {
                             int row = gz * gridW;
                             for (int gx = 0; gx < gridW - 1; gx++)
-                                AccumulateHillslopeEdge(row + gx, row + gx + 1, dx, maxAngleDelta, hillDiffRatioBase, maxHillRatio, maxSlopeRatioSq, hillFluxCapFrac, slumpCapFrac, incise, zSurf, hReg, isBoundary, dRegAccum);
+                                AccumulateHillslopeEdge(row + gx, row + gx + 1, dx, maxAngleDelta, legacyHillDiffRatioBase, legacyMaxHillRatio, maxSlopeRatioSq, hillFluxCapFrac, slumpCapFrac, incise, zSurf, hReg, isBoundary, dRegAccum);
                         }
                         for (int gz = 0; gz < gridH - 1; gz++)
                         {
                             int row = gz * gridW;
                             int nextRow = row + gridW;
                             for (int gx = 1; gx < gridW - 1; gx++)
-                                AccumulateHillslopeEdge(row + gx, nextRow + gx, dx, maxAngleDelta, hillDiffRatioBase, maxHillRatio, maxSlopeRatioSq, hillFluxCapFrac, slumpCapFrac, incise, zSurf, hReg, isBoundary, dRegAccum);
+                                AccumulateHillslopeEdge(row + gx, nextRow + gx, dx, maxAngleDelta, legacyHillDiffRatioBase, legacyMaxHillRatio, maxSlopeRatioSq, hillFluxCapFrac, slumpCapFrac, incise, zSurf, hReg, isBoundary, dRegAccum);
                         }
                         for (int i = 0; i < n; i++)
                         {
-                            if (isBoundary[i]) continue;
+                            if (isBoundary[i] || dRegAccum[i] == Fraction.Zero) continue;
                             Fraction nextH = Fraction.Max(Fraction.Zero, hReg[i].Meters() + dRegAccum[i]);
-                            Meter maxReg = Meter.Max(Meter.Zero, zPostMacro[i] - zBedrock[i]);
+                            Meter maxReg = Meter.Max(Meter.Zero, zPostMacro![i] - zBedrock[i]);
                             hReg[i] = Meter.Min(Meter.Meters(nextH), maxReg);
                             zSurf[i] = zBedrock[i] + hReg[i];
                         }
@@ -2443,7 +2709,7 @@ public sealed class LocalFluvialErosionField
                 RunPriorityFlood(gridW, gridH, worldGx0, worldGz0, zSurf, isOutletBoundary, outletFloor, filled, visited, popOrder, heapIdx, heapKey, heapTie, out int popCount);
 
                 for (int i = 0; i < n; i++)
-                    dischargeQ[i] = localQ[i] + inflowQ[i];
+                    dischargeQ[i] = localQ![i] + inflowQ[i];
                 Array.Clear(qsInM3PerYr, 0, n);
 
                 for (int k = popCount - 1; k >= 0; k--)
@@ -2563,7 +2829,7 @@ public sealed class LocalFluvialErosionField
 
                         Fraction sqrtEffArea = effArea.SqrtMeters().Meters();
                         Fraction eSoilPerYr = SoilErodibilityKPerYear.PerYear() * cover * gate * sqrtEffArea * s;
-                        Fraction eRockPerYr = kRock[i].PerYear() * expose * gate * sqrtEffArea * s;
+                        Fraction eRockPerYr = kRock![i].PerYear() * expose * gate * sqrtEffArea * s;
 
                         Fraction eFlux = (eSoilPerYr + BedrockRetainedFrac * eRockPerYr) * cellAreaF;
                         qOut = (qsInM3PerYr[i] + eFlux) / (Fraction.One + gFactor);
@@ -2610,7 +2876,7 @@ public sealed class LocalFluvialErosionField
                             : Fraction.One - (-(hReg[i] / AlluvialShieldScaleHStarMeters)).Exp();
                         Fraction expose = Fraction.One - cover;
                         ErodibilityPerYear kEff = ErodibilityPerYear.PerYear(
-                            (SoilErodibilityKPerYear.PerYear() * cover + kRock[i].PerYear() * expose) * gate * invOnePlusG);
+                            (SoilErodibilityKPerYear.PerYear() * cover + kRock![i].PerYear() * expose) * gate * invOnePlusG);
                         alpha = (kEff * dtYears) * (effArea.SqrtMeters() / bestRecDist[i]);
                     }
                     Meter zTarget = Meter.Meters((zSurf[i].Meters() + dInMeters + alpha * zRec.Meters()) / (Fraction.One + alpha));
@@ -2624,17 +2890,20 @@ public sealed class LocalFluvialErosionField
                         Fraction remFrac = cut.Meters() > F1e_12 ? (cut - soilCut) / cut : Fraction.Zero;
                         if (remFrac > Fraction.Zero)
                         {
-                            Fraction alphaRock = (kRock[i] * (dtYears * remFrac)) * gate * (effArea.SqrtMeters() / bestRecDist[i]);
+                            Fraction alphaRock = (kRock![i] * (dtYears * remFrac)) * gate * (effArea.SqrtMeters() / bestRecDist[i]);
                             Meter zBedTarget = Meter.Meters((zBedrock[i].Meters() + alphaRock * zRec.Meters()) / (Fraction.One + alphaRock));
                             Meter rockCut = Meter.Max(Meter.Zero, zBedrock[i] - zBedTarget);
                             zBedrock[i] -= rockCut;
                         }
                         zSurf[i] = zBedrock[i] + hReg[i];
-                        incise[i] = Meter.Max(incise[i], Meter.Max(Meter.Zero, zPostMacro[i] - zSurf[i]));
+                        if (isTrueRockies)
+                            incise[i] += cut;
+                        else
+                            incise[i] = Meter.Max(incise[i], Meter.Max(Meter.Zero, zPostMacro![i] - zSurf[i]));
                     }
                     else if (zTarget > zOld)
                     {
-                        Meter maxAllowedSurf = Meter.Min(zPostMacro[i], Meter.Max(zOld, filled[i] - PriorityFloodEpsMeters));
+                        Meter maxAllowedSurf = Meter.Min(zPostMacro![i], Meter.Max(zOld, filled[i] - PriorityFloodEpsMeters));
                         Meter zClamped = Meter.Min(zTarget, maxAllowedSurf);
                         Meter fill = Meter.Max(Meter.Zero, zClamped - zOld);
                         if (fill > Meter.Zero)
@@ -2647,6 +2916,20 @@ public sealed class LocalFluvialErosionField
             }
 
             // 4. Pack stored 44 x 44 equilibrated surface & geology arrays.
+            return PackStoredTile(
+                coreMinX, coreMinZ, originX, originZ, maxX, maxZ, dx, gridW, storeStart,
+                zSurf, hReg, zBedrock, d50, bedrockErodFactor, fractureWeakness,
+                carveSig, carveRev);
+        }
+
+        private static LocalErosionTile PackStoredTile(
+            Meter coreMinX, Meter coreMinZ,
+            Meter originX, Meter originZ, Meter maxX, Meter maxZ,
+            Meter dx, int gridW, int storeStart,
+            Meter[] zSurf, Meter[] hReg, Meter[] zBedrock,
+            Meter[] d50, Fraction[] bedrockErodFactor, Fraction[] fractureWeakness,
+            Meter[] carveSig, int carveRev)
+        {
             const int sCount = StoreSide * StoreSide;
             var outSurf = new Meter[sCount];
             var outReg = new Meter[sCount];
@@ -2657,12 +2940,12 @@ public sealed class LocalFluvialErosionField
 
             for (int sz = 0; sz < StoreSide; sz++)
             {
-                int gz = StoreStart + sz;
+                int gz = storeStart + sz;
                 int srcRow = gz * gridW;
                 int dstRow = sz * StoreSide;
                 for (int sx = 0; sx < StoreSide; sx++)
                 {
-                    int src = srcRow + StoreStart + sx;
+                    int src = srcRow + storeStart + sx;
                     int dst = dstRow + sx;
                     outSurf[dst] = zSurf[src];
                     outReg[dst] = hReg[src];
@@ -2679,6 +2962,226 @@ public sealed class LocalFluvialErosionField
                 storeOriginX, storeOriginZ, dx, StoreSide,
                 outSurf, outReg, outBed, outD50, outErod, outFracW,
                 originX, originZ, maxX, maxZ, carveSig, carveRev);
+        }
+
+        private static void ApplyHeimsathDifferentialWeatheringStep(
+            int n,
+            Meter[] zBedrock,
+            Meter[] hReg,
+            Meter[] zSurf,
+            Meter[] weathRateMeters,
+            Fraction[] bulkRetention,
+            bool[]? pinnedBoundary,
+            Fraction[]? activeFluvialShieldsGate,
+            Meter[]? fluvialIncise)
+        {
+            Fraction invHStar = Fraction.One / SoilProdDepthScaleHStarMeters.Meters();
+            for (int i = 0; i < n; i++)
+            {
+                if (weathRateMeters[i] <= Meter.Zero)
+                    continue;
+                if (pinnedBoundary != null && pinnedBoundary[i])
+                    continue;
+                if (activeFluvialShieldsGate != null && activeFluvialShieldsGate[i] > Fraction.Zero)
+                    continue;
+                if (fluvialIncise != null && fluvialIncise[i] > Meter.Zero)
+                    continue;
+                Fraction expShield = (-(hReg[i].Meters() * invHStar)).Exp();
+                Meter dBed = Meter.Min(
+                    MaxWeatheringBedCutPerStepMeters,
+                    Meter.Meters(weathRateMeters[i].Meters() * expShield));
+                if (dBed <= Meter.Zero)
+                    continue;
+                Meter prevBed = zBedrock[i];
+                Meter nextBed = Meter.Max(MinBedrockElevMeters, prevBed - dBed);
+                Meter actualCut = prevBed - nextBed;
+                if (actualCut <= Meter.Zero)
+                    continue;
+                zBedrock[i] = nextBed;
+                hReg[i] += Meter.Meters(actualCut.Meters() * bulkRetention[i]);
+                zSurf[i] = nextBed + hReg[i];
+            }
+        }
+
+        private static void RunRoeringHillslopeCreepSubstep(
+            int gridW,
+            int gridH,
+            Meter dx,
+            Meter maxAngleDelta,
+            Fraction maxHillRatio,
+            Fraction maxSlopeRatioSq,
+            Fraction hillFluxCapFrac,
+            Fraction slumpCapFrac,
+            Fraction[] hillDiffRatioCell,
+            Meter[] zBedrock,
+            Meter[] hReg,
+            Meter[] zSurf,
+            Fraction[] dRegAccum,
+            bool[]? pinnedBoundary,
+            Fraction[]? activeFluvialShieldsGate,
+            Meter[]? fluvialIncise)
+        {
+            int n = gridW * gridH;
+            Array.Clear(dRegAccum, 0, n);
+            Fraction invDx = Fraction.One / dx.Meters();
+            Fraction invScSq = Fraction.One / HillsideCriticalSlopeScSqFrac;
+            Fraction maxAngleM = maxAngleDelta.Meters();
+
+            // Horizontal edges (skipping outer top/bottom border rows and incised/active fluvial channel edges).
+            for (int gz = 1; gz < gridH - 1; gz++)
+            {
+                int row = gz * gridW;
+                int rowEnd = row + gridW - 1;
+                for (int lIdx = row; lIdx < rowEnd; lIdx++)
+                {
+                    int rIdx = lIdx + 1;
+                    if (activeFluvialShieldsGate != null
+                        && (activeFluvialShieldsGate[lIdx] > Fraction.Zero || activeFluvialShieldsGate[rIdx] > Fraction.Zero))
+                        continue;
+                    if (fluvialIncise != null
+                        && (fluvialIncise[lIdx] > Meter.Zero || fluvialIncise[rIdx] > Meter.Zero))
+                        continue;
+                    Fraction dzM = zSurf[lIdx].Meters() - zSurf[rIdx].Meters();
+                    if (dzM == Fraction.Zero)
+                        continue;
+
+                    bool leftDonor = dzM > Fraction.Zero;
+                    Fraction donorH = leftDonor ? hReg[lIdx].Meters() : hReg[rIdx].Meters();
+                    if (donorH <= Fraction.Zero)
+                        continue;
+
+                    Fraction edgeRatioBase = (hillDiffRatioCell[lIdx] + hillDiffRatioCell[rIdx]) * F0_5;
+                    if (edgeRatioBase <= Fraction.Zero)
+                        continue;
+                    Fraction slopeF = dzM * invDx;
+                    Fraction sRatioSq = Fraction.Min(maxSlopeRatioSq, (slopeF * slopeF) * invScSq);
+                    Fraction rDiff = Fraction.Min(maxHillRatio, edgeRatioBase / (Fraction.One - sRatioSq));
+                    Fraction flux = rDiff * dzM;
+
+                    if (leftDonor)
+                    {
+                        flux = Fraction.Min(flux, donorH * hillFluxCapFrac);
+                        if (dzM > maxAngleM)
+                            flux = Fraction.Max(flux, Fraction.Min(donorH * slumpCapFrac, (dzM - maxAngleM) * slumpCapFrac));
+                    }
+                    else
+                    {
+                        flux = -Fraction.Min(-flux, donorH * hillFluxCapFrac);
+                        Fraction negDz = -dzM;
+                        if (negDz > maxAngleM)
+                            flux = Fraction.Min(flux, -Fraction.Min(donorH * slumpCapFrac, (negDz - maxAngleM) * slumpCapFrac));
+                    }
+
+                    dRegAccum[lIdx] -= flux;
+                    dRegAccum[rIdx] += flux;
+                }
+            }
+
+            // Vertical edges (skipping outer left/right border columns and incised/active fluvial channel edges).
+            for (int gz = 0; gz < gridH - 1; gz++)
+            {
+                int row = gz * gridW;
+                int nextRow = row + gridW;
+                for (int gx = 1; gx < gridW - 1; gx++)
+                {
+                    int lIdx = row + gx;
+                    int rIdx = nextRow + gx;
+                    if (activeFluvialShieldsGate != null
+                        && (activeFluvialShieldsGate[lIdx] > Fraction.Zero || activeFluvialShieldsGate[rIdx] > Fraction.Zero))
+                        continue;
+                    if (fluvialIncise != null
+                        && (fluvialIncise[lIdx] > Meter.Zero || fluvialIncise[rIdx] > Meter.Zero))
+                        continue;
+                    Fraction dzM = zSurf[lIdx].Meters() - zSurf[rIdx].Meters();
+                    if (dzM == Fraction.Zero)
+                        continue;
+
+                    bool leftDonor = dzM > Fraction.Zero;
+                    Fraction donorH = leftDonor ? hReg[lIdx].Meters() : hReg[rIdx].Meters();
+                    if (donorH <= Fraction.Zero)
+                        continue;
+
+                    Fraction edgeRatioBase = (hillDiffRatioCell[lIdx] + hillDiffRatioCell[rIdx]) * F0_5;
+                    if (edgeRatioBase <= Fraction.Zero)
+                        continue;
+                    Fraction slopeF = dzM * invDx;
+                    Fraction sRatioSq = Fraction.Min(maxSlopeRatioSq, (slopeF * slopeF) * invScSq);
+                    Fraction rDiff = Fraction.Min(maxHillRatio, edgeRatioBase / (Fraction.One - sRatioSq));
+                    Fraction flux = rDiff * dzM;
+
+                    if (leftDonor)
+                    {
+                        flux = Fraction.Min(flux, donorH * hillFluxCapFrac);
+                        if (dzM > maxAngleM)
+                            flux = Fraction.Max(flux, Fraction.Min(donorH * slumpCapFrac, (dzM - maxAngleM) * slumpCapFrac));
+                    }
+                    else
+                    {
+                        flux = -Fraction.Min(-flux, donorH * hillFluxCapFrac);
+                        Fraction negDz = -dzM;
+                        if (negDz > maxAngleM)
+                            flux = Fraction.Min(flux, -Fraction.Min(donorH * slumpCapFrac, (negDz - maxAngleM) * slumpCapFrac));
+                    }
+
+                    dRegAccum[lIdx] -= flux;
+                    dRegAccum[rIdx] += flux;
+                }
+            }
+
+            // Update interior cells (zero artificial zPostMacro cap — mobile colluvium & talus conserve mass!).
+            for (int gz = 1; gz < gridH - 1; gz++)
+            {
+                int row = gz * gridW;
+                for (int gx = 1; gx < gridW - 1; gx++)
+                {
+                    int i = row + gx;
+                    Fraction prevH = hReg[i].Meters();
+                    Fraction nextH = Fraction.Max(Fraction.Zero, prevH + dRegAccum[i]);
+                    dRegAccum[i] = nextH - prevH;
+                    hReg[i] = Meter.Meters(nextH);
+                    zSurf[i] = zBedrock[i] + hReg[i];
+                }
+            }
+
+            // Constant-gradient Neumann apron border update: border cells follow their inward neighbor's
+            // net regolith delta so no Dirichlet hinge/step forms at the outer apron ring (keeping wet outlet sills pinned).
+            int lastCol = gridW - 1;
+            int lastRow = (gridH - 1) * gridW;
+            int prevLastRow = (gridH - 2) * gridW;
+
+            for (int gx = 1; gx < lastCol; gx++)
+            {
+                ApplyNeumannBorderDelta(gx, gridW + gx, zBedrock, hReg, zSurf, dRegAccum, pinnedBoundary);
+                ApplyNeumannBorderDelta(lastRow + gx, prevLastRow + gx, zBedrock, hReg, zSurf, dRegAccum, pinnedBoundary);
+            }
+            for (int gz = 1; gz < gridH - 1; gz++)
+            {
+                int row = gz * gridW;
+                ApplyNeumannBorderDelta(row, row + 1, zBedrock, hReg, zSurf, dRegAccum, pinnedBoundary);
+                ApplyNeumannBorderDelta(row + lastCol, row + lastCol - 1, zBedrock, hReg, zSurf, dRegAccum, pinnedBoundary);
+            }
+
+            // 4 corners copy diagonal interior neighbor's delta.
+            ApplyNeumannBorderDelta(0, gridW + 1, zBedrock, hReg, zSurf, dRegAccum, pinnedBoundary);
+            ApplyNeumannBorderDelta(lastCol, gridW + lastCol - 1, zBedrock, hReg, zSurf, dRegAccum, pinnedBoundary);
+            ApplyNeumannBorderDelta(lastRow, prevLastRow + 1, zBedrock, hReg, zSurf, dRegAccum, pinnedBoundary);
+            ApplyNeumannBorderDelta(lastRow + lastCol, prevLastRow + lastCol - 1, zBedrock, hReg, zSurf, dRegAccum, pinnedBoundary);
+        }
+
+        private static void ApplyNeumannBorderDelta(
+            int borderIdx,
+            int innerIdx,
+            Meter[] zBedrock,
+            Meter[] hReg,
+            Meter[] zSurf,
+            Fraction[] appliedDelta,
+            bool[]? pinnedBoundary)
+        {
+            if (pinnedBoundary != null && pinnedBoundary[borderIdx])
+                return;
+            Fraction nextH = Fraction.Max(Fraction.Zero, hReg[borderIdx].Meters() + appliedDelta[innerIdx]);
+            hReg[borderIdx] = Meter.Meters(nextH);
+            zSurf[borderIdx] = zBedrock[borderIdx] + hReg[borderIdx];
         }
 
         private static void AccumulateHillslopeEdge(
