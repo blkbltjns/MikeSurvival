@@ -498,6 +498,46 @@ public sealed class HydrologyField
     {
         Fraction x = xMeters.Meters();
         Fraction z = zMeters.Meters();
+
+        // On true 1:1 Voronoi Rockies terrain, genuine standing tarns are solved directly in
+        // high-alpine glacial cirques (>= 3,400 m ASL) by VoronoiRockiesTerrain; bypassing the
+        // coarse 24 m HydrologyField depression filler prevents phantom breached valley tarns.
+        if (_terrain is { IsTrueScaleRockies: true, VoronoiTerrain: { } voronoi })
+        {
+            if (!voronoi.TrySampleCirqueTarnSurfaceAslMeters(xMeters, zMeters, out Meter tarnSurfAslM, out Meter tarnDepthM)
+                || tarnDepthM <= Meter.Zero)
+            {
+                lakeSample = default;
+                lakeShoreWetnessFrac = Fraction.Zero;
+                return false;
+            }
+
+            Meter localSurfM = tarnSurfAslM - _terrain.ValleyDatumAslMeters;
+            Meter effDepthM = localSurfM - groundElevMeters;
+            if (effDepthM <= Meter.Zero)
+            {
+                lakeSample = default;
+                lakeShoreWetnessFrac = Fraction.Zero;
+                return false;
+            }
+
+            lakeShoreWetnessFrac = Fraction.One;
+            lakeSample = new WaterSample(
+                WaterKind.Tarn,
+                localSurfM,
+                effDepthM,
+                LakeNominalWidth,
+                bedCarveMeters,
+                LakeDriftSpeed,
+                LakeMinDischarge,
+                Fraction.Zero,
+                Fraction.Zero,
+                Fraction.One,
+                ChannelSlope.Zero,
+                FroudeNumber.Zero);
+            return true;
+        }
+
         int tx = WorldToTileCoord(x);
         int tz = WorldToTileCoord(z);
         HydrologyTile tile = GetOrBuildTile(tx, tz);

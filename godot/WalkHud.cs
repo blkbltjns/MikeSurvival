@@ -845,7 +845,7 @@ public partial class WalkHud : CanvasLayer
         "G gear · K weather · F4 season · [ / ] ±9 °F · M map",
         "Tab/I all stats · T cruise · +/−/wheel speed · 0 pause",
         "F5 water · V mute · F real/ambient",
-        "Ctrl+S / F9 screenshot + note · Esc unlock / quit",
+        "Ctrl+S / F9 screenshot + note · Esc menu",
     };
 
     private static void Footer(Panel panel, Vector2 viewSize)

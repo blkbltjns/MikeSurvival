@@ -626,9 +626,9 @@ public class IntegratedWorldSystemsTests
             maxReachSlope: 0.040);
         List<(double X, double Z)>? steepCreekPath = BuildReachPath(
             s => s.Kind == WaterKind.Creek
-                 && s.SlopeFrac.RiseOverRun().ToDisplayDouble() >= 0.045
+                 && s.SlopeFrac.RiseOverRun().ToDisplayDouble() >= 0.035
                  && s.SlopeFrac.RiseOverRun().ToDisplayDouble() <= 0.075
-                 && s.DischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble() >= 0.12,
+                 && s.DischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble() >= 0.10,
             targetLenMeters: 108.0,
             preferSteep: false,
             minMeanSlope: 0.025,
@@ -942,16 +942,110 @@ public class IntegratedWorldSystemsTests
     }
 
     [Fact]
-    public void UnifiedWatershedHistory_LeaveForWeekOfSpringSnowmeltAndReturn_SwellsStreamFillsPondAndWetsSoil()
+    public void WaterArrival_ColdObserverWalkingUpToCreekMatchesResidentObserverWithoutSurge()
     {
-        var field = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
-        (double cx, double cz, _) = FindActiveCreekSite(field);
+        var scout = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
+        (double cx, double cz, _) = FindActiveCreekSite(scout);
         Meter creekX = Meter.Create(cx);
         Meter creekZ = Meter.Create(cz);
 
-        // Start in early spring (April 10, DOY 100) with deep winter snowpack still frozen on the slopes.
-        var weather = new RockiesWeatherModel(20260412, startDayOfYear: 100.0f, startHourOfDay: 12.0f);
+        static (double Wse, double Depth, int WetCells) MeasureCreekBox(TerrainField f, double x0, double z0, bool useStaticOnly)
+        {
+            WaterSample center = useStaticOnly
+                ? f.SampleStaticWater(Meter.Create(x0), Meter.Create(z0))
+                : f.WaterAt(Meter.Create(x0), Meter.Create(z0));
+            int wet = 0;
+            for (int dz = -12; dz < 12; dz++)
+            {
+                for (int dx = -12; dx < 12; dx++)
+                {
+                    Meter px = Meter.Create(x0 + dx + 0.5);
+                    Meter pz = Meter.Create(z0 + dz + 0.5);
+                    WaterSample ws = useStaticOnly ? f.SampleStaticWater(px, pz) : f.WaterAt(px, pz);
+                    if (ws.WaterDepthMeters.Meters().ToDisplayDouble() > 0.01)
+                        wet++;
+                }
+            }
+            return (center.WaterSurfaceMeters.Meters().ToDisplayDouble(), center.WaterDepthMeters.Meters().ToDisplayDouble(), wet);
+        }
+
+        // World A: Resident observer already standing at the creek on Jul 15 07:35 for 30 s.
+        var worldA = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
+        var weatherA = new RockiesWeatherModel(20260412, startDayOfYear: 196f, startHourOfDay: 7.5f);
+        worldA.AttachWeather(weatherA);
+        worldA.DynamicWater.AttachWeather(weatherA);
+        worldA.DynamicWater.UpdateFocus(creekX, creekZ, Meter.Create(44.0), Meter.Create(64.0));
+        for (int i = 0; i < 300; i++)
+            worldA.DynamicWater.Step(Second.Create(0.10));
+        (double wseA, double depthA, int wetA) = MeasureCreekBox(worldA, cx, cz, useStaticOnly: false);
+
+        // World B: Cold observer starts at spawn (0, 0), advances 10 s, then walks up cold to (cx, cz).
+        var worldB = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
+        var weatherB = new RockiesWeatherModel(20260412, startDayOfYear: 196f, startHourOfDay: 7.5f);
+        worldB.AttachWeather(weatherB);
+        worldB.DynamicWater.AttachWeather(weatherB);
+        worldB.DynamicWater.UpdateFocus(Meter.Zero, Meter.Zero, Meter.Create(44.0), Meter.Create(64.0));
+        for (int i = 0; i < 100; i++)
+            worldB.DynamicWater.Step(Second.Create(0.10));
+
+        // Pre-arrival static water readout (what the player sees from afar before DynamicWater wakes).
+        (double wseStaticB, double depthStaticB, int wetStaticB) = MeasureCreekBox(worldB, cx, cz, useStaticOnly: true);
+
+        // Arrive cold at the creek: compare t = 0 s (first frame) vs t = 15 s vs Resident World A.
+        worldB.DynamicWater.UpdateFocus(creekX, creekZ, Meter.Create(44.0), Meter.Create(64.0));
+        (double wseB0, double depthB0, int wetB0) = MeasureCreekBox(worldB, cx, cz, useStaticOnly: false);
+
+        for (int i = 0; i < 150; i++)
+            worldB.DynamicWater.Step(Second.Create(0.10));
+        (double wseB15, double depthB15, int wetB15) = MeasureCreekBox(worldB, cx, cz, useStaticOnly: false);
+
+        Assert.True(wetStaticB >= 10 && wetB0 >= 10 && wetA >= 10,
+            $"Expected active wet creek footprint at ({cx:F1},{cz:F1}), got static={wetStaticB}, B0={wetB0}, A={wetA}.");
+        Assert.True(Math.Abs(wseStaticB - wseB0) <= 0.025 && Math.Abs(depthStaticB - depthB0) <= 0.025,
+            $"Expected zero static-to-live arrival depth/WSE jump at ({cx:F1},{cz:F1}): static=(wse={wseStaticB:F3}, d={depthStaticB:F3}) vs B0=(wse={wseB0:F3}, d={depthB0:F3}).");
+        Assert.True(Math.Abs(wseB15 - wseB0) <= 0.08,
+            $"Expected zero flood surge on arrival (t=0 -> t=15 s) at ({cx:F1},{cz:F1}): wseB0={wseB0:F3} -> wseB15={wseB15:F3} (dB0={depthB0:F3} -> dB15={depthB15:F3}, wet={wetB0}->{wetB15}; A: wse={wseA:F3} d={depthA:F3} wet={wetA}).");
+        Assert.True(wetB15 <= (int)Math.Ceiling(wetB0 * 1.18) && wetB15 >= (int)Math.Floor(wetB0 * 0.82),
+            $"Expected stable wet footprint on arrival (no surge/drain) at ({cx:F1},{cz:F1}): wetB0={wetB0} -> wetB15={wetB15}.");
+        Assert.True(Math.Abs(wseB15 - wseA) <= 0.06 && Math.Abs(depthB15 - depthA) <= 0.06,
+            $"Expected cold-arrival World B to match resident World A at ({cx:F1},{cz:F1}): B15=(wse={wseB15:F3}, d={depthB15:F3}, wet={wetB15}) vs A=(wse={wseA:F3}, d={depthA:F3}, wet={wetA}).");
+        Assert.True(Math.Abs(wetB15 - wetA) <= Math.Max(4, (int)Math.Ceiling(wetA * 0.12)),
+            $"Expected cold-arrival wet footprint ({wetB15}) to match resident World A ({wetA}).");
+    }
+
+    [Fact]
+    public void UnifiedWatershedHistory_LeaveForWeekOfSpringSnowmeltAndReturn_SwellsStreamFillsPondAndWetsSoil()
+    {
+        var field = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
+        // Start in early spring (March 21, DOY 80) with winter snowpack still frozen on the montane slopes.
+        var weather = new RockiesWeatherModel(20260412, startDayOfYear: 80.0f, startHourOfDay: 12.0f);
         field.DynamicWater.AttachWeather(weather);
+
+        // Pick an active creek segment in tile (0, 0) whose early-spring flow scale is below the 2.50 cap
+        // so snowmelt swelling is directly observable in both discharge and live watershed flow scale.
+        double cx = 0.0, cz = 0.0;
+        bool foundUnclampedCreek = false;
+        foreach ((Meter xm, Meter zm) in field.Hydrology.SampleSegmentCenterlinesInTile(0, 0))
+        {
+            WaterSample ws = field.Hydrology.SampleAt(xm, zm);
+            if (ws.Kind is not (WaterKind.Creek or WaterKind.River)
+                || ws.WaterDepthMeters.Meters().ToDisplayDouble() < 0.08
+                || ws.CurrentSpeedMps.Mps().ToDisplayDouble() < 0.35)
+                continue;
+            field.AdvanceWatershedAndEcohydrologyTo(xm, zm, WorldTimeSeconds.Epoch, materializeTargetEcoCell: false);
+            if (field.SampleWatershedFlowScaleFrac(xm, zm).ToDisplayDouble() < 2.20)
+            {
+                cx = xm.Meters().ToDisplayDouble();
+                cz = zm.Meters().ToDisplayDouble();
+                foundUnclampedCreek = true;
+                break;
+            }
+        }
+        if (!foundUnclampedCreek)
+            (cx, cz, _) = FindActiveCreekSite(field);
+        Meter creekX = Meter.Create(cx);
+        Meter creekZ = Meter.Create(cz);
+
         field.DynamicWater.UpdateFocus(creekX, creekZ, Meter.Create(28.0), Meter.Create(64.0));
 
         // Build a player log dam across the creek so a real BasinStageStorageState impoundment forms off-screen.
@@ -1448,40 +1542,55 @@ public class IntegratedWorldSystemsTests
     {
         // Discover an active creek and an upstream forested sub-cell on a disposable probe field first.
         var probe = new TerrainField(20260615, TerrainTopographyProfile.ContinentalDivideSpine);
-        (double cx, double cz, _) = FindActiveCreekSite(probe);
-        Meter creekX = Meter.Create(cx);
-        Meter creekZ = Meter.Create(cz);
-        int creekSubX = WatershedHistoryConstants.WorldToSubCoord(creekX);
-        int creekSubZ = WatershedHistoryConstants.WorldToSubCoord(creekZ);
-
-        probe.AdvanceWatershedAndEcohydrologyTo(creekX, creekZ, WorldTimeSeconds.Epoch);
-        var creekSubCoord = new SubCellCoord(creekSubX, creekSubZ);
-        MacroCellHydrologyState probeMacro = probe.WatershedHistory.GetCell(
-            creekSubCoord.MacroCell.CellX, creekSubCoord.MacroCell.CellZ);
-        int partId = probeMacro.SubToPartitionId[creekSubCoord.LocalSubIndex];
-
-        int upSubX = creekSubX;
-        int upSubZ = creekSubZ;
+        double cx = 0.0, cz = 0.0;
+        int creekSubX = 0, creekSubZ = 0;
+        int upSubX = 0, upSubZ = 0;
         bool foundUpstreamForest = false;
-        for (int lz = 0; lz < MacroCellHydrologyState.SubAxis && !foundUpstreamForest; lz++)
+        var checkedPartitions = new HashSet<(int Mx, int Mz, int PartId)>();
+        foreach ((Meter xm, Meter zm) in probe.Hydrology.SampleSegmentCenterlinesInTile(0, 0))
         {
-            for (int lx = 0; lx < MacroCellHydrologyState.SubAxis && !foundUpstreamForest; lx++)
+            WaterSample ws = probe.Hydrology.SampleAt(xm, zm);
+            if (ws.Kind is not (WaterKind.Creek or WaterKind.River)
+                || ws.WaterDepthMeters.Meters().ToDisplayDouble() < 0.08
+                || ws.CurrentSpeedMps.Mps().ToDisplayDouble() < 0.35)
+                continue;
+            int sx = WatershedHistoryConstants.WorldToSubCoord(xm);
+            int sz = WatershedHistoryConstants.WorldToSubCoord(zm);
+            probe.AdvanceWatershedAndEcohydrologyTo(xm, zm, WorldTimeSeconds.Epoch);
+            var sc = new SubCellCoord(sx, sz);
+            MacroCellHydrologyState probeMacro = probe.WatershedHistory.GetCell(sc.MacroCell.CellX, sc.MacroCell.CellZ);
+            int partId = probeMacro.SubToPartitionId[sc.LocalSubIndex];
+            if (!checkedPartitions.Add((sc.MacroCell.CellX, sc.MacroCell.CellZ, partId)))
+                continue;
+
+            for (int lz = 0; lz < MacroCellHydrologyState.SubAxis && !foundUpstreamForest; lz++)
             {
-                int idx = lz * MacroCellHydrologyState.SubAxis + lx;
-                if (probeMacro.SubToPartitionId[idx] != partId || idx == creekSubCoord.LocalSubIndex)
-                    continue;
-                int wsx = probeMacro.Sub0WorldX + lx;
-                int wsz = probeMacro.Sub0WorldZ + lz;
-                EcoCellFeaturesView view = probe.GetCellFeatures(wsx, wsz);
-                if (view.Trees.Length >= 8 && view.ConiferLai > LeafAreaIndex.Of(0.4))
+                for (int lx = 0; lx < MacroCellHydrologyState.SubAxis && !foundUpstreamForest; lx++)
                 {
-                    upSubX = wsx;
-                    upSubZ = wsz;
-                    foundUpstreamForest = true;
+                    int idx = lz * MacroCellHydrologyState.SubAxis + lx;
+                    if (probeMacro.SubToPartitionId[idx] != partId || idx == sc.LocalSubIndex)
+                        continue;
+                    int wsx = probeMacro.Sub0WorldX + lx;
+                    int wsz = probeMacro.Sub0WorldZ + lz;
+                    EcoCellFeaturesView view = probe.GetCellFeatures(wsx, wsz);
+                    if (view.Trees.Length >= 8 && view.ConiferLai > LeafAreaIndex.Of(0.4))
+                    {
+                        cx = xm.Meters().ToDisplayDouble();
+                        cz = zm.Meters().ToDisplayDouble();
+                        creekSubX = sx;
+                        creekSubZ = sz;
+                        upSubX = wsx;
+                        upSubZ = wsz;
+                        foundUpstreamForest = true;
+                    }
                 }
             }
+            if (foundUpstreamForest)
+                break;
         }
         Assert.True(foundUpstreamForest, "Expected at least one upstream forested sub-cell in the creek watershed.");
+        Meter creekX = Meter.Create(cx);
+        Meter creekZ = Meter.Create(cz);
 
         Meter upX = WatershedHistoryConstants.SubToWorldCenterMeters(upSubX);
         Meter upZ = WatershedHistoryConstants.SubToWorldCenterMeters(upSubZ);

@@ -22,16 +22,16 @@ namespace MikeSurvival.Godot;
 public partial class TerrainStreamer3D : Node3D
 {
     private const int LoadRadiusCells = 5;
-    private const float LoadMaxDistCells = 5.2f;
+    private const float LoadMaxDistCells = 5.6f;
     private const int WatershedPreDiscoverRadiusCells = LoadRadiusCells + 2;
     private const float WatershedPreDiscoverMaxDistCells = LoadMaxDistCells + 2.1f;
     private const float UnloadRadiusCells = 6.2f;
     private const int MaxConcurrentBackgroundBuilds = 4;
     private const int MaxUploadsPerFrame = 1;
-    private const double FloatingOriginThresholdM = 128.0;
+    private const double FloatingOriginThresholdM = 64.0;
     private const float EdgeSkirtDepthM = 10.0f;
-    private const float FarRingHoleRadiusM = 300.0f;
-    private const float FarRingSkirtDepthM = 14.0f;
+    private const float FarRingHoleRadiusM = 176.0f;
+    private const float FarRingSkirtDepthM = 48.0f;
 
     internal readonly struct MacroCarveSignature
     {
@@ -964,10 +964,13 @@ public partial class TerrainStreamer3D : Node3D
             }
         }
         int inFlightLod8 = 0;
+        int inFlightUnloadedNonLod1 = 0;
         foreach (var k in _inFlight)
         {
             if (k.Lod >= 8)
                 inFlightLod8++;
+            if (k.Lod > 1 && !_loaded.ContainsKey(k.Coord))
+                inFlightUnloadedNonLod1++;
         }
 
         foreach (var (coord, targetLod, stateVersion, cellFeatureRev, _, isNearLodUpgrade) in _buildScratch)
@@ -976,11 +979,14 @@ public partial class TerrainStreamer3D : Node3D
             if (inFlightNow >= MaxConcurrentBackgroundBuilds)
                 break;
             bool isNearLod1Upgrade = isNearLodUpgrade && targetLod == 1;
-            if (anyNearLod1Queued && !isNearLod1Upgrade && inFlightNow >= 1)
+            bool isUnloadedCell = !_loaded.ContainsKey(coord);
+            bool allowUnloadedHorizonSlot = isUnloadedCell && !isNearLod1Upgrade && inFlightUnloadedNonLod1 < 2;
+            if (anyNearLod1Queued && !isNearLod1Upgrade && !allowUnloadedHorizonSlot && inFlightNow >= 1)
                 continue;
-            if (!isNearLodUpgrade && inFlightNow >= MaxConcurrentBackgroundBuilds - 1)
+            if (!isNearLodUpgrade && !allowUnloadedHorizonSlot && inFlightNow >= MaxConcurrentBackgroundBuilds - 1)
                 continue;
-            if (targetLod >= 8 && inFlightLod8 >= 1)
+            int maxLod8 = isUnloadedCell ? 2 : 1;
+            if (targetLod >= 8 && inFlightLod8 >= maxLod8)
                 continue;
 
             int launchedCarveRev = currentCarveRev;
@@ -1008,6 +1014,8 @@ public partial class TerrainStreamer3D : Node3D
             Interlocked.Increment(ref _inFlightCount);
             if (targetLod >= 8)
                 inFlightLod8++;
+            if (isUnloadedCell && targetLod > 1)
+                inFlightUnloadedNonLod1++;
             TerrainField terrain = world.Terrain;
             WorldCellStore cellStore = world.Cells;
             bool needBgCellCreate = !hasExistingState;
@@ -2476,25 +2484,12 @@ public partial class TerrainStreamer3D : Node3D
                     float guildCrownSpread = f.EcoGuild == PlantGuild.SubalpineConifer ? 0.90f
                         : f.EcoGuild == PlantGuild.MontanePine ? 1.08f
                         : 1.0f;
-                    string coniferSurf = terrain.SurfaceAt(f.XMeters, f.ZMeters);
-                    bool isHarshSite = coniferSurf == "gravel" || slope > 0.32f;
-                    float leanScale = isHarshSite ? 0.65f : (ToEffectiveAslM(terrain, y) >= 3270.0f ? 0.45f : 0.24f);
-                    float leanRad = (float)f.LeanFrac.ToDisplayDouble() * leanScale;
-                    Basis treeBasis;
-                    if (isHarshSite && slope > 0.04f)
-                    {
-                        float downhillTilt = Math.Clamp(MathF.Max(leanRad, 0.26f), 0.26f, 0.49f);
-                        float downhillYaw = MathF.Atan2(-gx, -gz) + (((hash >> 12) & 0xFFu) / 255.0f - 0.5f) * 0.45f;
-                        treeBasis = Basis.FromEuler(new Vector3(downhillTilt, downhillYaw, 0f))
-                            * Basis.FromEuler(new Vector3(0f, (float)f.YawRadians.ToDisplayDouble(), 0f));
-                    }
-                    else
-                    {
-                        treeBasis = Basis.FromEuler(new Vector3(
-                            leanRad,
-                            (float)f.YawRadians.ToDisplayDouble(),
-                            0f));
-                    }
+                    float maxLeanRad = isSnag ? 0.16f : (ToEffectiveAslM(terrain, y) >= 3350.0f ? 0.09f : 0.05f);
+                    float leanRad = Math.Clamp((float)f.LeanFrac.ToDisplayDouble() * maxLeanRad, 0f, maxLeanRad);
+                    Basis treeBasis = Basis.FromEuler(new Vector3(
+                        leanRad,
+                        (float)f.YawRadians.ToDisplayDouble(),
+                        0f));
                     float aboveGroundH = MathF.Max(0.2f, treeAsset.NativeHeightM - treeAsset.RootPlungeM);
                     float scaleY = h / aboveGroundH;
                     float sinkY = -(treeAsset.RootPlungeM * scaleY) - (distantLod
@@ -2538,9 +2533,10 @@ public partial class TerrainStreamer3D : Node3D
                     WildernessAssets.MeshAsset treeAsset = isSnag && _assets.DeadSnag != null
                         ? _assets.DeadSnag
                         : PickDeciduousTreeAsset(hash, useLod2Foliage: lodStepM == 2);
-                    const float leanScale = 0.18f;
+                    float maxLeanRad = isSnag ? 0.16f : (ToEffectiveAslM(terrain, y) >= 3350.0f ? 0.09f : 0.05f);
+                    float leanRad = Math.Clamp((float)f.LeanFrac.ToDisplayDouble() * maxLeanRad, 0f, maxLeanRad);
                     Basis treeBasis = Basis.FromEuler(new Vector3(
-                        (float)f.LeanFrac.ToDisplayDouble() * leanScale,
+                        leanRad,
                         (float)f.YawRadians.ToDisplayDouble(),
                         0f));
                     float aboveGroundH = MathF.Max(0.2f, treeAsset.NativeHeightM - treeAsset.RootPlungeM);
@@ -6840,7 +6836,7 @@ public partial class TerrainStreamer3D : Node3D
         sampleSlope(lx, lz, out float dhdx, out float dhdz);
         float slope = MathF.Sqrt(dhdx * dhdx + dhdz * dhdz);
         Vector3 normal = SlopeToNormal(dhdx, dhdz);
-        Vector3 up = Vector3.Up.Lerp(normal, 0.15f).Normalized();
+        Vector3 up = Vector3.Up.Lerp(normal, 0.05f).Normalized();
         float yaw = sampleYaw ? (float)(rng.NextDouble() * MathF.Tau) : fixedYaw;
         float sinkY = -(_assets.ConiferSapling.RootPlungeM * scaleY) - 0.04f - slope * 0.16f;
         Basis basis = BasisAlignedToNormal(up, yaw, new Vector3(scaleXZ, scaleY, scaleXZ));
@@ -9199,7 +9195,7 @@ public partial class TerrainStreamer3D : Node3D
             field, originX, originZ,
             outerHalfM: 3840, stepM: 96, innerHoleSquareM: 1344, innerHoleCircleM: 0f,
             verts, normals, tangents, colors, custom0, custom1, custom2, custom3, uvs, uvs2, indices,
-            out bool[] outerActive);
+            out bool[] outerActive, skirtDepthM: 96.0f);
 
         // Ring 3 Distant Cordillera (3,840..26,880 m @ 320 m step, zero impostor clutter, 96 m inner skirt).
         AddRingGrid(
@@ -9427,7 +9423,7 @@ public partial class TerrainStreamer3D : Node3D
                         continue;
 
                     float slopePct = MathF.Sqrt(gx * gx + gz * gz) * 100.0f;
-                    if (slopePct >= 38.0f)
+                    if (slopePct >= 65.0f)
                         continue;
 
                     float elevM = meshY;
@@ -9441,11 +9437,11 @@ public partial class TerrainStreamer3D : Node3D
                         continue;
                     if (terrain.IsFarMacroWater(impXm, impZm))
                         continue;
-                    if (surf == SurfGravel && slopePct >= 20.0f)
+                    if (surf == SurfGravel && (elevAsl >= 3350.0f || slopePct >= 58.0f))
                         continue;
                     if (!terrain.IsTrueScaleRockies && elevM < 10.5f && surf == SurfGrass)
                         continue;
-                    if (!(surf == SurfGrass || surf == SurfDirt || (surf == SurfGravel && elevAsl < 3360.0f)))
+                    if (!(surf == SurfGrass || surf == SurfDirt || (surf == SurfGravel && elevAsl < 3350.0f)))
                         continue;
 
                     if (elevAsl > 3260.0f)
@@ -9745,6 +9741,15 @@ public partial class TerrainStreamer3D : Node3D
                 int idx = vRow + ix;
                 int hx = ix + 1;
                 float y = paddedHeights[hRow + hx];
+                if (innerHoleCircleM > 0f)
+                {
+                    float rSq = (float)(lx * lx + lz * lz);
+                    if (rSq < 320.0f * 320.0f)
+                    {
+                        float rDist = MathF.Sqrt(rSq);
+                        y -= 3.5f * (1.0f - GodotMath.SmoothStep01(280.0f, 320.0f, rDist));
+                    }
+                }
                 gridHeights[idx] = y;
                 float gx = (paddedHeights[hRow + hx + 1] - paddedHeights[hRow + hx - 1]) * invTwoStepM;
                 float gz = (paddedHeights[hRowUp + hx] - paddedHeights[hRowDn + hx]) * invTwoStepM;

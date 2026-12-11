@@ -188,8 +188,7 @@ public sealed class VoronoiRockiesTerrainTests
             var field = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
             string surf = field.SurfaceAt(Meter.Zero, Meter.Zero);
             _output.WriteLine($"Default seed 20260412 TerrainField.SurfaceAt(0, 0) = '{surf}'");
-            Assert.NotEqual("rock", surf);
-            Assert.NotEqual("water", surf);
+            Assert.True(surf is "grass" or "dirt", $"Expected forested valley bench 'grass' or 'dirt' at (0, 0), got '{surf}'.");
         }
     }
 
@@ -260,6 +259,100 @@ public sealed class VoronoiRockiesTerrainTests
         Assert.True(maxAsl >= 3850.0, $"Expected towering alpine peaks >= 3850 m ASL within 16 km of spawn, got {maxAsl:F1} m.");
         Assert.True(maxAsl - minAsl >= 1100.0, $"Expected true 1:1 Rockies relief >= 1100 m, got {maxAsl - minAsl:F0} m.");
         Assert.True(maxQ >= 0.5, $"Expected active mountain river discharge >= 0.5 m^3/s, got {maxQ:F3} m^3/s.");
+    }
+
+    [Fact]
+    public void MontaneValleyWallsHaveRealisticSlopesAndSub64mWoodlandRelief()
+    {
+        var terrain = new VoronoiRockiesTerrain(seed: 20260412);
+
+        // 1. Replicate 2x2 km montane slope census around spawn (step = 40 m -> 51x51 = 2,601 samples)
+        double sumMontaneSlope = 0.0;
+        int montaneCount = 0;
+        int ge46Count = 0;
+        int ge60Count = 0;
+        double maxMontaneSlope = 0.0;
+
+        for (int gz = -25; gz <= 25; gz++)
+        {
+            double z = gz * 40.0;
+            for (int gx = -25; gx <= 25; gx++)
+            {
+                double x = gx * 40.0;
+                double h = terrain.SampleElevationAslMeters(Meter.Create(x), Meter.Create(z)).Meters().ToDisplayDouble();
+                if (h > 3100.0) continue;
+                double hxP = terrain.SampleElevationAslMeters(Meter.Create(x + 4.0), Meter.Create(z)).Meters().ToDisplayDouble();
+                double hxM = terrain.SampleElevationAslMeters(Meter.Create(x - 4.0), Meter.Create(z)).Meters().ToDisplayDouble();
+                double hzP = terrain.SampleElevationAslMeters(Meter.Create(x), Meter.Create(z + 4.0)).Meters().ToDisplayDouble();
+                double hzM = terrain.SampleElevationAslMeters(Meter.Create(x), Meter.Create(z - 4.0)).Meters().ToDisplayDouble();
+                double slp = Math.Sqrt(((hxP - hxM) / 8.0) * ((hxP - hxM) / 8.0) + ((hzP - hzM) / 8.0) * ((hzP - hzM) / 8.0));
+                sumMontaneSlope += slp;
+                montaneCount++;
+                if (slp >= 0.46) ge46Count++;
+                if (slp >= 0.60) ge60Count++;
+                if (slp > maxMontaneSlope) maxMontaneSlope = slp;
+            }
+        }
+
+        double meanMontanePct = montaneCount > 0 ? (sumMontaneSlope / montaneCount) * 100.0 : 0.0;
+        double ge46Pct = montaneCount > 0 ? (ge46Count * 100.0 / montaneCount) : 0.0;
+        double ge60Pct = montaneCount > 0 ? (ge60Count * 100.0 / montaneCount) : 0.0;
+
+        // 2. Verify high-alpine crags (> 3,200 m ASL) across sector (0, 0) stay dramatic (>= 55% steep faces & >= 3,900 m peaks)
+        double maxAlpineSlope = 0.0;
+        double maxAlpineAsl = 0.0;
+        for (int gz = -48; gz <= 48; gz += 2)
+        {
+            double z = gz * 128.0;
+            for (int gx = -48; gx <= 48; gx += 2)
+            {
+                double x = gx * 128.0;
+                double h = terrain.SampleElevationAslMeters(Meter.Create(x), Meter.Create(z)).Meters().ToDisplayDouble();
+                if (h > maxAlpineAsl) maxAlpineAsl = h;
+                if (h < 3200.0) continue;
+                double hxP = terrain.SampleElevationAslMeters(Meter.Create(x + 8.0), Meter.Create(z)).Meters().ToDisplayDouble();
+                double hxM = terrain.SampleElevationAslMeters(Meter.Create(x - 8.0), Meter.Create(z)).Meters().ToDisplayDouble();
+                double hzP = terrain.SampleElevationAslMeters(Meter.Create(x), Meter.Create(z + 8.0)).Meters().ToDisplayDouble();
+                double hzM = terrain.SampleElevationAslMeters(Meter.Create(x), Meter.Create(z - 8.0)).Meters().ToDisplayDouble();
+                double slp = Math.Sqrt(((hxP - hxM) / 16.0) * ((hxP - hxM) / 16.0) + ((hzP - hzM) / 16.0) * ((hzP - hzM) / 16.0));
+                if (slp > maxAlpineSlope) maxAlpineSlope = slp;
+            }
+        }
+
+        // 3. Measure sub-32 m woodland micro-relief RMS across low montane slopes (< 2,820 m ASL) via local Laplacian curvature
+        double curvSqSum = 0.0;
+        int microCount = 0;
+        for (int gz = -15; gz <= 15; gz++)
+        {
+            double z = gz * 24.0;
+            for (int gx = -15; gx <= 15; gx++)
+            {
+                double x = gx * 24.0;
+                VoronoiRockiesSample s = terrain.SampleAt(Meter.Create(x), Meter.Create(z));
+                double h = s.ElevationAslMeters.Meters().ToDisplayDouble();
+                if (h >= 2820.0 || s.MeanAnnualDischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble() >= 0.04) continue;
+                double hN = terrain.SampleElevationAslMeters(Meter.Create(x), Meter.Create(z - 12.0)).Meters().ToDisplayDouble();
+                double hS = terrain.SampleElevationAslMeters(Meter.Create(x), Meter.Create(z + 12.0)).Meters().ToDisplayDouble();
+                double hE = terrain.SampleElevationAslMeters(Meter.Create(x + 12.0), Meter.Create(z)).Meters().ToDisplayDouble();
+                double hW = terrain.SampleElevationAslMeters(Meter.Create(x - 12.0), Meter.Create(z)).Meters().ToDisplayDouble();
+                double dev = h - 0.25 * (hN + hS + hE + hW);
+                curvSqSum += dev * dev;
+                microCount++;
+            }
+        }
+        double microRmsM = microCount > 0 ? Math.Sqrt(curvSqSum / microCount) : 0.0;
+
+        _output.WriteLine(
+            $"Montane 2x2km (<3100m, n={montaneCount}): meanSlope={meanMontanePct:F1}%, >=46%={ge46Pct:F1}%, >=60%={ge60Pct:F1}%, max={maxMontaneSlope * 100.0:F1}% | " +
+            $"Alpine (>3200m): maxAsl={maxAlpineAsl:F0}m, maxSlope={maxAlpineSlope * 100.0:F1}% | " +
+            $"Sub-32m Montane Micro-Relief (<2820m, n={microCount}): RMS={microRmsM:F3} m");
+
+        Assert.True(montaneCount >= 500, $"Expected >= 500 montane samples in 2x2 km around spawn, got {montaneCount}.");
+        Assert.True(meanMontanePct <= 38.0, $"Expected realistic forested montane mean slope <= 38%, got {meanMontanePct:F1}%.");
+        Assert.True(ge46Pct <= 32.0, $"Expected <= 32% of montane terrain >= 46% slope, got {ge46Pct:F1}%.");
+        Assert.True(maxAlpineAsl >= 3900.0, $"Expected towering alpine peaks >= 3,900 m ASL, got {maxAlpineAsl:F0} m.");
+        Assert.True(maxAlpineSlope >= 0.55, $"Expected steep alpine granite faces >= 55%, got {maxAlpineSlope * 100.0:F1}%.");
+        Assert.True(microRmsM >= 0.12, $"Expected genuine sub-32 m woodland micro-relief RMS >= 0.12 m below 2,820 m ASL (not smooth spline blobs), got {microRmsM:F3} m.");
     }
 
     private static (double Nx, double Ny, double Nz) SampleUnitNormal(VoronoiRockiesTerrain terrain, double x, double z, double stepM)

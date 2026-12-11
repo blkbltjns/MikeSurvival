@@ -167,19 +167,18 @@ void fragment() {
     float base_scene_dist = sample_scene_dist(SCREEN_UV, INV_PROJECTION_MATRIX);
     float base_thickness = max(base_scene_dist - water_view_z, 0.0);
 
-    // Flow-stretched organic frothy whitewater streaks (never isotropic round white marble dots on shallow gravel!).
-    float vel_len = length(vel);
-    vec2 flow_dir = (vel_len > 0.04) ? (vel / vel_len) : vec2(1.0, 0.0);
-    vec2 flow_perp = vec2(-flow_dir.y, flow_dir.x);
-    vec2 flow_wp = vec2(dot(wp, flow_perp) * 0.62, dot(wp, flow_dir) * 0.20);
-    float flow_adv = vel_len * 0.22;
-    vec2 f_uv0 = flow_wp - vec2(0.0, flow_adv * (p0 / cyc));
-    vec2 f_uv1 = flow_wp - vec2(0.0, flow_adv * (p1 / cyc)) + vec2(0.43, 0.29);
+    // Dual-phase flow-map foam advection in unrotated world space (zero global-origin UV rotation -> zero concentric bullseye rings!).
+    vec2 f_uv0 = wp * 0.36 - adv_vel * (p0 / cyc * 0.36);
+    vec2 f_uv1 = wp * 0.36 - adv_vel * (p1 / cyc * 0.36) + vec2(0.43, 0.29);
     vec4 fc0 = texture(u_foam_caustics, f_uv0);
     vec4 fc1 = texture(u_foam_caustics, f_uv1);
-    vec4 fc_fine = texture(u_foam_caustics, flow_wp * vec2(1.9, 1.4) - vec2(0.0, flow_adv * 1.25 * (p0 / cyc)) + vec2(0.17, 0.53));
+    vec2 wp_rot = mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80)) * (wp * 0.68);
+    vec2 vel_rot = mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80)) * (adv_vel * 0.68 * 1.15);
+    vec4 fc_fine0 = texture(u_foam_caustics, wp_rot - vel_rot * (p0 / cyc) + vec2(0.17, 0.53));
+    vec4 fc_fine1 = texture(u_foam_caustics, wp_rot - vel_rot * (p1 / cyc) + vec2(0.60, 0.82));
     vec4 fc_mean = vec4(0.32, 0.46, 0.18, 0.50);
     vec4 fc = clamp(fc_mean + ((fc0 - fc_mean) * w0 + (fc1 - fc_mean) * w1) * wnorm, vec4(0.0), vec4(1.0));
+    vec4 fc_fine = clamp(fc_mean + ((fc_fine0 - fc_mean) * w0 + (fc_fine1 - fc_mean) * w1) * wnorm, vec4(0.0), vec4(1.0));
     float lace_web = clamp(fc.r * 0.62 + fc_fine.r * 0.38, 0.0, 1.0);
     float micro_bubbles = clamp(fc.g * 0.52 + fc_fine.g * 0.48, 0.0, 1.0);
     float cloud_breakup = fc.a;

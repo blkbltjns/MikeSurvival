@@ -1045,19 +1045,18 @@ void fragment() {
     float base_scene_dist = sample_scene_dist(SCREEN_UV, INV_PROJECTION_MATRIX);
     float base_thickness = max(base_scene_dist - water_view_z, 0.0);
 
-    // Flow-stretched organic frothy whitewater streaks (identical to dynamic_water.gdshader — zero round marble dots!).
-    float vel_len = length(vel);
-    vec2 flow_dir = (vel_len > 0.04) ? (vel / vel_len) : vec2(1.0, 0.0);
-    vec2 flow_perp = vec2(-flow_dir.y, flow_dir.x);
-    vec2 flow_wp = vec2(dot(wp, flow_perp) * 0.62, dot(wp, flow_dir) * 0.20);
-    float flow_adv = vel_len * 0.22;
-    vec2 f_uv0 = flow_wp - vec2(0.0, flow_adv * (p0 / cyc));
-    vec2 f_uv1 = flow_wp - vec2(0.0, flow_adv * (p1 / cyc)) + vec2(0.43, 0.29);
+    // Dual-phase flow-map foam advection in unrotated world space (identical to dynamic_water.gdshader — zero concentric rings!).
+    vec2 f_uv0 = wp * 0.36 - adv_vel * (p0 / cyc * 0.36);
+    vec2 f_uv1 = wp * 0.36 - adv_vel * (p1 / cyc * 0.36) + vec2(0.43, 0.29);
     vec4 fc0 = texture(u_foam_caustics, f_uv0);
     vec4 fc1 = texture(u_foam_caustics, f_uv1);
-    vec4 fc_fine = texture(u_foam_caustics, flow_wp * vec2(1.9, 1.4) - vec2(0.0, flow_adv * 1.25 * (p0 / cyc)) + vec2(0.17, 0.53));
+    vec2 wp_rot = mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80)) * (wp * 0.68);
+    vec2 vel_rot = mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80)) * (adv_vel * 0.68 * 1.15);
+    vec4 fc_fine0 = texture(u_foam_caustics, wp_rot - vel_rot * (p0 / cyc) + vec2(0.17, 0.53));
+    vec4 fc_fine1 = texture(u_foam_caustics, wp_rot - vel_rot * (p1 / cyc) + vec2(0.60, 0.82));
     vec4 fc_mean = vec4(0.32, 0.46, 0.18, 0.50);
     vec4 fc = clamp(fc_mean + ((fc0 - fc_mean) * w0 + (fc1 - fc_mean) * w1) * wnorm, vec4(0.0), vec4(1.0));
+    vec4 fc_fine = clamp(fc_mean + ((fc_fine0 - fc_mean) * w0 + (fc_fine1 - fc_mean) * w1) * wnorm, vec4(0.0), vec4(1.0));
     float lace_web = clamp(fc.r * 0.62 + fc_fine.r * 0.38, 0.0, 1.0);
     float micro_bubbles = clamp(fc.g * 0.52 + fc_fine.g * 0.48, 0.0, 1.0);
     float cloud_breakup = fc.a;
@@ -4043,17 +4042,20 @@ void fragment() {
     }
 
     if (w0.z > 0.001) {
-        vec3 lifted_rock = pow(max(rock_alb_base, vec3(0.002)), vec3(0.55)) * vec3(0.65, 0.565, 0.515);
+        // Cool weathered Colorado Front Range grey/slate granite & dark Precambrian gneiss (matching 3D boulders, never sandy desert tan).
+        vec3 lifted_rock = pow(max(rock_alb_base, vec3(0.002)), vec3(0.76)) * vec3(0.36, 0.365, 0.378);
         float c_feld = smoothstep(0.26, 0.74, fbm4(v_tri_pos * 0.26 + vec3(4.1, 1.3, 7.9)));
         float c_mica = vnoise3(v_tri_pos * 34.0) * 0.55 + vnoise3(v_tri_pos * 78.0) * 0.45;
-        vec3 base_granite = mix(vec3(0.30, 0.285, 0.272), vec3(0.40, 0.328, 0.290), c_feld);
-        vec3 a = mix(base_granite, lifted_rock * mix(vec3(0.92, 0.94, 0.97), vec3(1.10, 0.96, 0.90), c_feld), 0.66);
+        float c_joint = smoothstep(0.26, 0.54, abs(fbm4(v_tri_pos * 0.42 + vec3(7.3, 2.1, 4.9)) * 2.0 - 1.0));
+        vec3 base_granite = mix(vec3(0.125, 0.130, 0.138), vec3(0.175, 0.172, 0.168), c_feld);
+        vec3 a = mix(base_granite, lifted_rock * mix(vec3(0.88, 0.92, 0.98), vec3(1.02, 0.98, 0.94), c_feld), 0.62);
+        a *= mix(0.68, 1.06, c_joint);
         float close_granite = 1.0 - smoothstep(10.0, 32.0, v_cam_dist);
-        a *= mix(1.0, 0.76 + 0.48 * c_mica, close_granite * 0.62);
+        a *= mix(1.0, 0.74 + 0.48 * c_mica, close_granite * 0.65);
         vec3 n = rock_nrm_base;
 
-        float rock_rgh = 0.88;
-        float lichen_elev_keep = 1.0 - smoothstep(165.0, 210.0, v_world_pos.y);
+        float rock_rgh = 0.89;
+        float lichen_elev_keep = 1.0 - smoothstep(3550.0, 3850.0, frag_elev_asl);
         float lichen_keep = (1.0 - smoothstep(45.0, 95.0, v_cam_dist)) * smoothstep(0.25, 0.65, w0.z) * lichen_elev_keep;
         if (lichen_keep > 0.002 && v_world_norm.y > 0.12) {
             vec3 la1 = textureGrad(albedo_arr, vec3(lichen_uv_x, 9.0), dlx_dx, dlx_dy).rgb * tri_w.x
@@ -4092,17 +4094,19 @@ void fragment() {
         rgh += 0.55 * snow_w;
     }
     if (exposed_rock_from_snow > 0.001) {
-        vec3 lifted_rock = pow(max(rock_alb_base, vec3(0.002)), vec3(0.55)) * vec3(0.65, 0.565, 0.515);
+        vec3 lifted_rock = pow(max(rock_alb_base, vec3(0.002)), vec3(0.76)) * vec3(0.36, 0.365, 0.378);
         float c_feld = smoothstep(0.26, 0.74, fbm4(v_tri_pos * 0.26 + vec3(4.1, 1.3, 7.9)));
         float c_mica = vnoise3(v_tri_pos * 34.0) * 0.55 + vnoise3(v_tri_pos * 78.0) * 0.45;
-        vec3 base_granite = mix(vec3(0.30, 0.285, 0.272), vec3(0.40, 0.328, 0.290), c_feld);
-        vec3 a = mix(base_granite, lifted_rock * mix(vec3(0.92, 0.94, 0.97), vec3(1.10, 0.96, 0.90), c_feld), 0.66);
+        float c_joint = smoothstep(0.26, 0.54, abs(fbm4(v_tri_pos * 0.42 + vec3(7.3, 2.1, 4.9)) * 2.0 - 1.0));
+        vec3 base_granite = mix(vec3(0.125, 0.130, 0.138), vec3(0.175, 0.172, 0.168), c_feld);
+        vec3 a = mix(base_granite, lifted_rock * mix(vec3(0.88, 0.92, 0.98), vec3(1.02, 0.98, 0.94), c_feld), 0.62);
+        a *= mix(0.68, 1.06, c_joint);
         float close_granite = 1.0 - smoothstep(10.0, 32.0, v_cam_dist);
-        a *= mix(1.0, 0.76 + 0.48 * c_mica, close_granite * 0.62);
+        a *= mix(1.0, 0.74 + 0.48 * c_mica, close_granite * 0.65);
         vec3 n = rock_nrm_base;
         alb += a * exposed_rock_from_snow;
         nrm += n * exposed_rock_from_snow;
-        rgh += 0.89 * exposed_rock_from_snow;
+        rgh += 0.90 * exposed_rock_from_snow;
     }
     if (w1.x > 0.001) {
         vec3 a = vec3(0.0);
@@ -4136,14 +4140,14 @@ void fragment() {
         float gv_m = fbm4(v_tri_pos * 0.14 + vec3(2.3, 0.7, 5.1));
         float gv_s = fbm4(v_tri_pos * 0.58 + vec3(7.1, 1.9, 3.4));
         float gv_feld = smoothstep(0.26, 0.74, fbm4(v_tri_pos * 0.24 + vec3(4.1, 1.3, 7.9)));
-        // Exact same Colorado pinkish-tan / silvery-grey decomposed granite as the boulders & rock faces!
-        vec3 grav_granite = mix(vec3(0.205, 0.194, 0.184), vec3(0.275, 0.232, 0.206), gv_feld);
-        a = mix(grav_granite, vec3(gl) * mix(vec3(0.42, 0.40, 0.38), vec3(0.50, 0.43, 0.38), gv_feld), 0.46) * mix(0.80, 1.20, gv_m * 0.60 + gv_s * 0.40);
+        // Weathered Colorado cool grey-slate & dark gneiss decomposed granite scree matching 3D boulders!
+        vec3 grav_granite = mix(vec3(0.115, 0.118, 0.124), vec3(0.155, 0.150, 0.144), gv_feld);
+        a = mix(grav_granite, vec3(gl) * mix(vec3(0.28, 0.285, 0.295), vec3(0.34, 0.325, 0.310), gv_feld), 0.44) * mix(0.76, 1.18, gv_m * 0.60 + gv_s * 0.40);
         float steep_rock = 1.0 - smoothstep(0.72, 0.84, v_world_norm.y);
         float gravel_rock_mix = max(steep_rock * 0.82, alpine_gravel * 0.55);
         if (gravel_rock_mix > 0.002) {
-            vec3 lifted_rock = pow(max(rock_alb_base, vec3(0.002)), vec3(0.55)) * vec3(0.65, 0.565, 0.515);
-            vec3 unified_rock = mix(vec3(0.34, 0.30, 0.275), lifted_rock, 0.66);
+            vec3 lifted_rock = pow(max(rock_alb_base, vec3(0.002)), vec3(0.76)) * vec3(0.36, 0.365, 0.378);
+            vec3 unified_rock = mix(vec3(0.145, 0.148, 0.154), lifted_rock, 0.62);
             a = mix(a, unified_rock, gravel_rock_mix);
             n = mix(n, rock_nrm_base, gravel_rock_mix * 0.65);
         }
@@ -4277,12 +4281,12 @@ void fragment() {
 
         float far_forest_mask = smoothstep(250.0, 320.0, v_cam_dist)
                               * clamp(wood_w, 0.0, 1.0)
-                              * (1.0 - smoothstep(138.0, 152.0, v_world_pos.y));
+                              * (1.0 - smoothstep(3340.0, 3500.0, frag_elev_asl));
         alb = mix(alb, alb * vec3(0.28, 0.34, 0.26), far_forest_mask * 0.78);
 
         float far_forest = smoothstep(250.0, 360.0, v_cam_dist)
                          * clamp(wood_w, 0.0, 1.0)
-                         * (1.0 - smoothstep(138.0, 154.0, v_world_pos.y));
+                         * (1.0 - smoothstep(3340.0, 3500.0, frag_elev_asl));
         if (far_forest > 0.002) {
             // Non-axis-aligned domain-warped conifer-canopy mottling (eliminates 64m vertex grid)
             vec2 fp = v_tri_pos.xz * 0.022;
@@ -4344,10 +4348,10 @@ void fragment() {
     // face ever mipmaps into smooth flat beige clay or puffy golf-ball dimples!
     // Cover ALL mid-far mountain faces using world-space coordinates (v_world_pos)
     // so FarRing & distant LOD cells have crisp fractured granite matching 3D boulders!
-    float steep_hill_w = (w0.y + w0.x) * (1.0 - smoothstep(0.84, 0.97, v_world_norm.y)) * smoothstep(3220.0, 3480.0, frag_elev_asl);
+    float steep_hill_w = (w0.y + w0.x) * (1.0 - smoothstep(0.84, 0.97, v_world_norm.y)) * smoothstep(2580.0, 2850.0, frag_elev_asl);
     float alpine_w = clamp(w0.z + w0.w + w1.x + steep_hill_w, 0.0, 1.0);
     float mid_far_alpine = smoothstep(38.0, 115.0, v_cam_dist)
-                         * smoothstep(2850.0, 3150.0, frag_elev_asl + snow_warp * 0.25)
+                         * smoothstep(2440.0, 2640.0, frag_elev_asl + snow_warp * 0.25)
                          * smoothstep(0.05, 0.28, alpine_w);
     if (mid_far_alpine > 0.002) {
         vec3 wp = v_world_pos;
@@ -4423,28 +4427,28 @@ void fragment() {
         float steep_cliff = 1.0 - smoothstep(0.54, 0.84, v_world_norm.y);
         float feldspar = smoothstep(0.28, 0.72, fbm4(p_m * 1.6 + vec3(8.2, 1.4, 11.7)));
 
-        // Match mountain granite palette DIRECTLY to the 3D boulders sitting on it!
-        vec3 cool_granite = vec3(0.22, 0.215, 0.212);
-        vec3 rose_granite = vec3(0.305, 0.252, 0.222);
-        vec3 slab_base = mix(cool_granite, rose_granite, feldspar * 0.80);
-        vec3 photo_lit = pow(max(photo_rock, vec3(0.004)), vec3(0.72)) * vec3(0.42, 0.375, 0.340)
-                       * mix(vec3(0.92, 0.94, 0.97), vec3(1.10, 0.96, 0.88), feldspar);
+        // Match mountain granite palette DIRECTLY to cool weathered Colorado Front Range granite & gneiss boulders!
+        vec3 cool_granite = vec3(0.125, 0.130, 0.140);
+        vec3 rose_granite = vec3(0.178, 0.170, 0.165);
+        vec3 slab_base = mix(cool_granite, rose_granite, feldspar * 0.72);
+        vec3 photo_lit = pow(max(photo_rock, vec3(0.004)), vec3(0.80)) * vec3(0.30, 0.305, 0.318)
+                       * mix(vec3(0.88, 0.93, 1.00), vec3(1.03, 0.98, 0.94), feldspar);
         vec3 mountain_rock = mix(slab_base, photo_lit, 0.56);
-        // Real sunlit-vs-shadowed rock facet contrast so the mountain reads as craggy bedrock, not flat clay!
-        mountain_rock *= mix(0.66, 1.28, slab_tone) * mix(0.82, 1.18, talus_streak);
-        mountain_rock = mix(mountain_rock, mountain_rock * vec3(0.28, 0.30, 0.34), clamp(slab_crack * (0.58 + 0.42 * steep_cliff), 0.0, 0.76));
+        // Real sunlit-vs-shadowed rock facet contrast so the mountain reads as craggy dark-grey bedrock, not flat tan clay!
+        mountain_rock *= mix(0.62, 1.24, slab_tone) * mix(0.80, 1.16, talus_streak);
+        mountain_rock = mix(mountain_rock, mountain_rock * vec3(0.22, 0.25, 0.30), clamp(slab_crack * (0.64 + 0.36 * steep_cliff), 0.0, 0.80));
 
         // Colorado sunlit mountain benches: dry olive-buff alpine grass & scattered dark evergreen pine clusters
         float veg_elev = smoothstep(2480.0, 2620.0, frag_elev_asl) * (1.0 - smoothstep(3380.0, 3620.0, frag_elev_asl));
         float veg_slope = smoothstep(0.58, 0.84, v_world_norm.y);
         float grass_patch = fbm4(wp * 0.022 + w_m * 0.85) * 0.58 + fbm4(wp * 0.09) * 0.42;
         float grass_mask = veg_elev * veg_slope * smoothstep(0.38, 0.66, grass_patch) * (1.0 - steep_cliff * 0.78);
-        vec3 lush_alp_grass = mix(vec3(0.095, 0.145, 0.062), vec3(0.145, 0.175, 0.082), fine_scree * 0.5 + talus_streak * 0.5);
-        vec3 dry_buff_grass = mix(vec3(0.145, 0.135, 0.070), vec3(0.195, 0.170, 0.092), fine_scree * 0.5 + talus_streak * 0.5);
+        vec3 lush_alp_grass = mix(vec3(0.085, 0.135, 0.056), vec3(0.130, 0.162, 0.074), fine_scree * 0.5 + talus_streak * 0.5);
+        vec3 dry_buff_grass = mix(vec3(0.125, 0.120, 0.064), vec3(0.165, 0.148, 0.082), fine_scree * 0.5 + talus_streak * 0.5);
         vec3 alp_grass_col = mix(lush_alp_grass, dry_buff_grass, smoothstep(0.15, 0.85, u_grass_curing_frac));
         mountain_rock = mix(mountain_rock, alp_grass_col, grass_mask * 0.72);
 
-        float far_pine_zone = smoothstep(145.0, 260.0, v_cam_dist) * (1.0 - smoothstep(3320.0, 3520.0, frag_elev_asl)) * smoothstep(0.48, 0.76, v_world_norm.y);
+        float far_pine_zone = smoothstep(95.0, 210.0, v_cam_dist) * (1.0 - smoothstep(3320.0, 3520.0, frag_elev_asl)) * smoothstep(0.46, 0.74, v_world_norm.y);
         if (far_pine_zone > 0.002) {
             float stand_n = fbm4(wp * 0.018 + vec3(5.3, 1.1, 2.7));
             float crown_d = vnoise3(wp * 0.22 + w_m * 1.4) * 0.62 + vnoise3(wp * 0.46) * 0.38;
@@ -5264,11 +5268,11 @@ void fragment() {{
                      + texture(u_rock_tex, (r_rot * v_world_pos.xz) * 0.072 + vec2(0.29, 0.61)).rgb * tri_w.y
                      + texture(u_rock_tex, (r_rot * v_world_pos.xy) * 0.072 + vec2(0.67, 0.19)).rgb * tri_w.z;
         vec3 raw_rock_tex = mix(raw_rt1, raw_rt2, 0.46);
-        vec3 lifted_bed = pow(max(raw_rock_tex, vec3(0.002)), vec3(0.58)) * vec3(0.72, 0.58, 0.49);
+        vec3 lifted_bed = pow(max(raw_rock_tex, vec3(0.002)), vec3(0.76)) * vec3(0.38, 0.375, 0.372);
         float g_feld = smoothstep(0.26, 0.74, fbm4(v_world_pos * 0.30 + vec3(2.7, 5.1, 8.3)));
         float g_mica = vnoise3(v_world_pos * 36.0) * 0.55 + vnoise3(v_world_pos * 84.0) * 0.45;
-        vec3 sun_granite = mix(vec3(0.275, 0.262, 0.252), vec3(0.360, 0.302, 0.270), g_feld);
-        vec3 bedrock_base = mix(sun_granite, lifted_bed * vec3(0.92, 0.87, 0.84), 0.52) * mix(0.84, 1.16, g_mica);
+        vec3 sun_granite = mix(vec3(0.145, 0.148, 0.155), vec3(0.195, 0.186, 0.178), g_feld);
+        vec3 bedrock_base = mix(sun_granite, lifted_bed * vec3(0.92, 0.94, 0.98), 0.52) * mix(0.84, 1.16, g_mica);
         float rl = dot(alb, vec3(0.299, 0.587, 0.114));
         vec3 matched_rock = bedrock_base * clamp(0.92 + sqrt(max(rl, 0.01)) * 0.36, 0.90, 1.32);
         alb = mix(alb, matched_rock, harm);
@@ -5494,7 +5498,7 @@ void fragment() {{
                                   + texture(u_snow_tex, v_world_pos.xz * 0.16).rgb * tri_w.y
                                   + texture(u_snow_tex, v_world_pos.xy * 0.16).rgb * tri_w.z;
                 vec3 cap_col = snow_tex_alb * mix(vec3(0.92, 0.96, 1.03), vec3(1.03, 1.05, 1.09), grain * 0.65 + cap_n * 0.35);
-                float forest_band = 1.0 - smoothstep(105.0, 148.0, v_world_pos.y);
+                float forest_band = 1.0 - smoothstep(3220.0, 3480.0, p_elev_asl);
                 float canopy_shade_w = forest_band * mix(0.46, 0.28, clamp(u_prop_snow_melt, 0.0, 1.0)) * mix(0.65, 1.0, clamp(v_world_norm.y, 0.0, 1.0));
                 cap_col *= mix(vec3(1.0), vec3(0.58, 0.65, 0.76), canopy_shade_w);
                 cap_col *= mix(1.0, contact_ao, 0.55);
@@ -5511,9 +5515,9 @@ void fragment() {{
         float b_cam_dist = length(v_world_pos - CAMERA_POSITION_WORLD);
         float b_far = smoothstep(140.0, 480.0, b_cam_dist);
         // Lift harsh underside crevice darkness slightly at distance & apply matching alpine aerial haze
-        vec3 far_rock_match = mix(vec3(0.22, 0.215, 0.212), vec3(0.30, 0.255, 0.228), 0.55);
+        vec3 far_rock_match = mix(vec3(0.13, 0.135, 0.145), vec3(0.18, 0.175, 0.170), 0.45);
         alb = mix(alb, mix(alb, far_rock_match, 0.34), b_far);
-        float b_aerial = smoothstep(460.0, 2600.0, b_cam_dist) * smoothstep(65.0, 175.0, v_world_pos.y);
+        float b_aerial = smoothstep(900.0, 16000.0, b_cam_dist) * smoothstep(2950.0, 3650.0, p_elev_asl);
         vec3 slate_haze = vec3(0.24, 0.31, 0.44);
         alb = mix(alb, mix(alb * vec3(0.78, 0.86, 1.04), slate_haze, 0.58), b_aerial * 0.72);
     }}

@@ -3425,10 +3425,11 @@ public sealed class DynamicWaterField
                         double effSlope;
                         if (stepWseSlope > macroSlope)
                         {
-                            // Match exact local 2D step-pool / riffle energy slope (up to 25% cascade slope)
-                            // so sharp local drops dissipate head in-place (Jarrett 1984 boulder roughness) instead
-                            // of accelerating and piling up a hydraulic-jump backwater wave into flat pools below.
-                            effSlope = Math.Min(stepWseSlope, 0.25);
+                            // Match exact local 2D step-pool / riffle energy slope (up to 25% on continuous mountain
+                            // channels, up to 65% on >20% steep rocky canyon cascades) so sharp drops dissipate head
+                            // in-place (Jarrett 1984 boulder roughness) instead of launching backwater surge waves.
+                            double maxStepSlope = macroSlope > 0.20 ? 0.65 : 0.25;
+                            effSlope = Math.Min(stepWseSlope, maxStepSlope);
                         }
                         else if (macroSlope <= 0.025)
                         {
@@ -3447,9 +3448,9 @@ public sealed class DynamicWaterField
                         }
 
                         // Jarrett (1984) / Bathurst (1985) high-gradient step-pool boulder roughness reaches
-                        // n ~ 0.30–0.75 on sharp cascade drops entering flat pools so drops dissipate head in-place,
-                        // while continuous steep mountain channels stay within standard cobble-boulder n <= 0.30.
-                        double maxManningN = isFlatReachCascadeDrop ? 0.75 : 0.30;
+                        // n ~ 0.30–0.75 on sharp cascade drops entering flat pools and on > 20% steep rocky canyon
+                        // cascades, while continuous mountain channels stay within standard cobble-boulder n <= 0.30.
+                        double maxManningN = isFlatReachCascadeDrop ? 0.75 : (macroSlope > 0.20 ? 0.65 : 0.30);
                         double nCell = Math.Clamp(Math.Pow(h, 2.0 / 3.0) * Math.Sqrt(effSlope) / Math.Max(0.05, spd), 0.022, maxManningN);
                         _cellManningN2G[idx] = GravityMps2 * nCell * nCell;
                     }
@@ -4016,8 +4017,9 @@ public sealed class DynamicWaterField
         {
             double bOut = strip[stripIdx], hOut = strip[stripIdx + 1], vxOut = strip[stripIdx + 2], vzOut = strip[stripIdx + 3];
             double spdOut = Math.Sqrt(vxOut * vxOut + vzOut * vzOut);
-            bool isQuiescentLake = spdOut < 0.05 && hOut > 0.05;
             double bIn = _bedMeters[src], hIn = _depthMeters[src], qxIn = _qxM2PerSec[src], qzIn = _qzM2PerSec[src];
+            bool isPerchedOverDryInterior = hIn <= 0.005 && (bOut + hOut) > bIn + 0.20;
+            bool isQuiescentLake = spdOut < 0.05 && hOut > 0.05 && !isPerchedOverDryInterior;
 
             if (hOut > 0.002)
             {

@@ -1874,13 +1874,27 @@ public sealed class LocalFluvialErosionField
                         Meter outPm = SamplePostMacroMeters(terrain, outX, outZ);
                         if (outPm > pm)
                         {
-                            DischargeM3PerSec macroQ = terrain.MacroWatershed.SampleMacroDischarge(wx, wz);
-                            if (macroQ > DischargeM3PerSec.Zero)
+                            if (terrain.IsTrueScaleRockies && terrain.VoronoiTerrain is { } voronoi)
                             {
-                                // Conserve macro discharge across 4 x 16 m meso border cells per 64 m macro sub-cell.
-                                Fraction mesoPerMacroRatio = MesoCellSizeMeters / MacroWatershedGrid.SubCellSizeMeters;
-                                cellQ += macroQ * MacroBasinDrainScaleFrac * BankfullFlowScaleFrac * mesoPerMacroRatio;
-                                isInflowBorder[i] = true;
+                                DischargeM3PerSec vorQ = voronoi.SampleMeanAnnualDischargeM3PerSec(wx, wz);
+                                if (vorQ > DischargeM3PerSec.Zero)
+                                {
+                                    // Conserve 32 m Voronoi discharge across 2 x 16 m meso border cells (exact 1:1 annual->bankfull).
+                                    Fraction mesoPerVoronoiRatio = MesoCellSizeMeters / VoronoiRockiesTerrain.ResampleGridSpacingMeters;
+                                    cellQ += vorQ * BankfullFlowScaleFrac * mesoPerVoronoiRatio;
+                                    isInflowBorder[i] = true;
+                                }
+                            }
+                            else
+                            {
+                                DischargeM3PerSec macroQ = terrain.MacroWatershed.SampleMacroDischarge(wx, wz);
+                                if (macroQ > DischargeM3PerSec.Zero)
+                                {
+                                    // Conserve macro discharge across 4 x 16 m meso border cells per 64 m macro sub-cell.
+                                    Fraction mesoPerMacroRatio = MesoCellSizeMeters / MacroWatershedGrid.SubCellSizeMeters;
+                                    cellQ += macroQ * MacroBasinDrainScaleFrac * BankfullFlowScaleFrac * mesoPerMacroRatio;
+                                    isInflowBorder[i] = true;
+                                }
                             }
                         }
                     }
@@ -3575,9 +3589,36 @@ public sealed class LocalFluvialErosionField
                         }
                     }
                 }
-                // HydrologyField resolves basins >= 24 m x 24 m (576 m^2 = 144 cells at 2 m) with full seepage/evap balance;
-                // local micro-tarns fill only sub-HydrologyField enclosed depressions (< 144 cells).
-                if (enclosed && pondMembers.Count < 144)
+                // HydrologyField resolves coarse basins >= 24 m x 24 m on legacy profiles; on true-scale Rockies,
+                // HydrologyField only handles high-alpine glacial cirque tarns (>= 3400 m ASL), so genuinely deep
+                // enclosed 2 m eroded valley basins (>= 0.90 m and > 1.35x normal channel depth, < 2048 cells)
+                // also fill hydrostatically to their true eroded spill rim instead of over-seeding flowing-channel head.
+                bool fillAsLocalTarn = false;
+                if (enclosed)
+                {
+                    if (!terrain.IsTrueScaleRockies)
+                    {
+                        fillAsLocalTarn = pondMembers.Count < 144;
+                    }
+                    else if (pondMembers.Count < 2048)
+                    {
+                        Meter maxPondDepth = Meter.Zero;
+                        Meter maxThCenterDepth = Meter.Zero;
+                        for (int m = 0; m < pondMembers.Count; m++)
+                        {
+                            int mc = pondMembers[m];
+                            Meter pd = pondLevel - zSurf[mc];
+                            if (pd > maxPondDepth) maxPondDepth = pd;
+                            if (isThalweg[mc] && thalwegCenterDepth[mc] > maxThCenterDepth)
+                                maxThCenterDepth = thalwegCenterDepth[mc];
+                        }
+                        Meter minDepthFloor = pondMembers.Count < 144 ? M0_30 : Meter.Create(1.40);
+                        Meter deepBasinThreshold = Meter.Max(minDepthFloor, maxThCenterDepth * Fraction.Of(2.0));
+                        if (maxPondDepth > deepBasinThreshold)
+                            fillAsLocalTarn = true;
+                    }
+                }
+                if (fillAsLocalTarn)
                 {
                     for (int m = 0; m < pondMembers.Count; m++)
                     {
@@ -3612,7 +3653,7 @@ public sealed class LocalFluvialErosionField
             // 6. Corridor multi-source Euclidean thalweg distance propagation.
             var nearestThalwegIdx = new int[corrCount];
             var distToThalwegM = new Meter[corrCount];
-            ComputeCorridorThalwegEdt(isThalweg, thalwegWidth, qEff, thalwegWaterY, zSurf, rawCarve, corrGx, corrGz, cellToCorr, gridW, dx, nearestThalwegIdx, distToThalwegM);
+            ComputeCorridorThalwegEdt(isThalweg, thalwegWidth, qEff, thalwegWaterY, thalwegCenterDepth, thalwegSlope, zSurf, rawCarve, corrGx, corrGz, cellToCorr, gridW, dx, nearestThalwegIdx, distToThalwegM);
 
             // 7. Extract seamless macro CoreSegments and bucket by 64 m tile.
             var nodeX = new Meter[corrCount];
@@ -3887,7 +3928,10 @@ public sealed class LocalFluvialErosionField
                     Meter nbMaxPad = (nbQ >= RiverBaseQM3PerSec || isBackwaterBasin) ? gentleRiverFloodPad : gentleCreekFloodPad;
                     if (distToThalwegM[nb] > thalwegWidth[nbNt] * F0_5 + nbMaxPad) continue;
                     bool containedInCarvedFloor = nbWy <= postMacroNb + maxHydroFloatM
-                        || (isBackwaterBasin && postMacroNb >= postMacroNt - M0_25);
+                        || (isBackwaterBasin && postMacroNb >= postMacroNt - M0_25)
+                        || (terrain.IsTrueScaleRockies && nbQ >= RiverBaseQM3PerSec
+                            && zSurf[nb] >= zSurf[nbNt] - M0_50
+                            && nbWy <= zSurf[nb] + thalwegCenterDepth[nbNt] + maxHydroFloatM);
                     if (!containedInCarvedFloor) continue;
                     if (!isBackwaterBasin && nbQ < RiverBaseQM3PerSec && rawCarve[nb] <= M0_05) continue;
                     gentleHydroConnected[nb] = true;
@@ -3946,13 +3990,19 @@ public sealed class LocalFluvialErosionField
                     Meter candCellWy = isTh ? thalwegWaterY[c] : thalwegWaterY[nt];
                     Meter rawD = candCellWy - zs;
                     ChannelSlope ntSlope = isTh ? thalwegSlope[c] : thalwegSlope[nt];
-                    Meter creekLateralPad = (ntQ >= RiverBaseQM3PerSec && ntSlope.RiseOverRun() <= gentleSlopeMax) ? riverBankPad : M4_0;
+                    Fraction steepCanyonSlopeMin = Fraction.Of(0.100);
+                    bool isSteepNarrowCreek = ntQ < RiverBaseQM3PerSec && ntSlope.RiseOverRun() > steepCanyonSlopeMin;
+                    Meter creekLateralPad = (ntQ >= RiverBaseQM3PerSec && ntSlope.RiseOverRun() <= gentleSlopeMax)
+                        ? riverBankPad
+                        : (isSteepNarrowCreek ? M1_5 : M4_0);
                     bool inCreekBankfullCorridor = ntCreekOrLarger && (dThalweg <= ntHalfW + creekLateralPad || gentleHydroConnected[c]);
                     bool validRillTrough = !ntCreekOrLarger && dThalweg <= reach
                         && (inLake || dThalweg <= rillTightReach || (rawD > Meter.Zero && rawD <= Meter.Min(maxOpenDepth, M0_30)));
                     if (isTh || inCreekBankfullCorridor || validRillTrough)
                     {
-                        cellWy = candCellWy;
+                        cellWy = (!isTh && !inLake && isSteepNarrowCreek)
+                            ? Meter.Min(candCellWy, zs + maxOpenDepth)
+                            : candCellWy;
                         cellQ = ntQ;
                         cellHalfW = isTh ? thalwegWidth[c] * F0_5 : ntHalfW;
                         cellFx = isTh ? thalwegDirX[c] : thalwegDirX[nt];
@@ -3961,7 +4011,7 @@ public sealed class LocalFluvialErosionField
                         cellSlp = isTh ? thalwegSlope[c] : thalwegSlope[nt];
                         cellFr = isTh ? thalwegFroude[c] : thalwegFroude[nt];
 
-                        Meter d = rawD;
+                        Meter d = cellWy - zs;
                         if (isTh || d > Meter.Zero)
                         {
                             cellDepth = Meter.Max(isTh ? M0_01 : Meter.Zero, d);
@@ -4257,7 +4307,7 @@ public sealed class LocalFluvialErosionField
                 {
                     Meter lateralPad = candSlp.RiseOverRun() <= Fraction.Of(0.020)
                         ? (candQ >= RiverBaseQM3PerSec ? Meter.Create(42.0) : Meter.Create(14.0))
-                        : M4_0;
+                        : ((candQ < RiverBaseQM3PerSec && candSlp.RiseOverRun() > Fraction.Of(0.100)) ? M1_5 : M4_0);
                     withinLateral = distW <= (candDepth > Meter.Zero ? candHalfW + lateralPad : Meter.Max(M0_75, candHalfW) + M0_85);
                 }
                 else
@@ -4450,7 +4500,8 @@ public sealed class LocalFluvialErosionField
         }
 
         private static void ComputeCorridorThalwegEdt(
-            bool[] isThalweg, Meter[] thalwegWidth, DischargeM3PerSec[] qEff, Meter[] thalwegWaterY, Meter[] zSurf, Meter[] rawCarve,
+            bool[] isThalweg, Meter[] thalwegWidth, DischargeM3PerSec[] qEff, Meter[] thalwegWaterY,
+            Meter[] thalwegCenterDepth, ChannelSlope[] thalwegSlope, Meter[] zSurf, Meter[] rawCarve,
             int[] corrGx, int[] corrGz, int[] cellToCorr, int gridW, Meter cellSize,
             int[] nearestIdx, Meter[] distMeters)
         {
@@ -4459,6 +4510,7 @@ public sealed class LocalFluvialErosionField
             const int maxCreekEdgeMm = 16_000;
             const int maxRiverEdgeMm = 42_000;
             Meter maxHydroFloatM = Meter.Create(0.20);
+            Fraction gentleSlopeMax = Fraction.Of(0.020);
             int[] lut = SqDistToCellMm;
             int lutMaxSq = lut.Length - 1;
             Fraction halfWidthToMm = Fraction.Of(500.0);
@@ -4527,7 +4579,12 @@ public sealed class LocalFluvialErosionField
                     int edgeMm = isRiver ? (dThMm - srcHw) : dThMm;
                     if (edgeMm > srcMaxE) continue;
 
-                    bool subRiver = isRiver && zSurf[nb] < srcWy && srcWy <= zSurf[nb] + rawCarve[nb] + maxHydroFloatM;
+                    bool subRiver = isRiver
+                        && zSurf[nb] < srcWy
+                        && (srcWy <= zSurf[nb] + rawCarve[nb] + maxHydroFloatM
+                            || (thalwegSlope[src].RiseOverRun() <= gentleSlopeMax
+                                && zSurf[nb] >= zSurf[src] - M0_50
+                                && srcWy <= zSurf[nb] + thalwegCenterDepth[src] + maxHydroFloatM));
                     bool prevSubRiver = bestIsSubmergedRiver[nb];
                     bool better = (subRiver && !prevSubRiver)
                         || (subRiver == prevSubRiver && edgeMm < bestEdgeMm[nb]);

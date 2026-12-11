@@ -62,7 +62,7 @@ public sealed class VoronoiRockiesTerrain
     private const int SectorApronNodes = 24; // 24 * 64 m = 1,536 m solve apron per side
     private const int SectorGridNodes = SectorCoreNodes + SectorApronNodes * 2; // 304 x 304 = 92,416 Voronoi nodes
     private const int FluvialSteps = 20;
-    private const int ImplicitDiffusionIters = 3;
+    private const int ImplicitDiffusionIters = 5;
 
     // Padded 32 m Catmull-Rom grid covers core (+/-8,192 m) + blend collar (+/-512 m) + 4-cell bicubic halo (+/-128 m) = +/-8,832 m
     private const int ResampleHalfCells = 276; // 276 * 32 m = 8,832 m (sits 870 m inside the 9,728 m solved Voronoi apron!)
@@ -78,9 +78,10 @@ public sealed class VoronoiRockiesTerrain
     private static readonly WorldYears TotalFluvialYears = WorldYears.Years(1_680_000.0);
     private static readonly ErodibilityPerYear BaseStreamPowerKPerYr = ErodibilityPerYear.PerYear(4.50e-6);
     private static readonly AreaM2 ChannelInitAreaM2 = AreaM2.SquareMeters(58_000.0);
-    private static readonly DiffusivityM2PerYear SoilKappaM2PerYr = DiffusivityM2PerYear.M2PerYear(0.22);
-    private static readonly DiffusivityM2PerYear RockKappaM2PerYr = DiffusivityM2PerYear.M2PerYear(0.015);
-    private static readonly Fraction SoilCriticalSlope = Fraction.Of(0.56);
+    private static readonly DiffusivityM2PerYear MontaneSoilKappaM2PerYr = DiffusivityM2PerYear.M2PerYear(0.88);
+    private static readonly DiffusivityM2PerYear SoilKappaM2PerYr = DiffusivityM2PerYear.M2PerYear(0.24);
+    private static readonly DiffusivityM2PerYear RockKappaM2PerYr = DiffusivityM2PerYear.M2PerYear(0.014);
+    private static readonly Fraction SoilCriticalSlope = Fraction.Of(0.46);
     private static readonly Fraction SoilCriticalSlopeSq = SoilCriticalSlope * SoilCriticalSlope;
     private static readonly Meter ElaNorthAslMeters = Meter.Create(3280.0);
     private static readonly Meter ElaSouthAslMeters = Meter.Create(3500.0);
@@ -88,6 +89,9 @@ public sealed class VoronoiRockiesTerrain
     private static readonly Fraction GlacialValleyWidthScale = Fraction.Of(1.38);
     private static readonly Fraction GlacialValleyDepthScale = Fraction.Of(1.24);
     private static readonly Meter CirqueQuarryDepthMeters = Meter.Create(16.0);
+    private static readonly Meter MontaneSpurAmpMeters = Meter.Create(3.4);
+    private static readonly Meter MontaneKnollAmpMeters = Meter.Create(1.25);
+    private static readonly Meter MontaneHummockAmpMeters = Meter.Create(0.38);
     private static readonly Meter AlpineMicroAreteAmpMeters = Meter.Create(10.0);
     private static readonly Meter FineCragAmpMeters = Meter.Create(2.4);
 
@@ -129,24 +133,34 @@ public sealed class VoronoiRockiesTerrain
     private static readonly Fraction F1e_4 = Fraction.Of(1e-4);
     private static readonly Fraction F1e_3 = Fraction.Of(1e-3);
     private static readonly Fraction F0_012 = Fraction.Of(0.012);
+    private static readonly Fraction F0_04 = Fraction.Of(0.04);
     private static readonly Fraction F0_10 = Fraction.Of(0.10);
+    private static readonly Fraction F0_20 = Fraction.Of(0.20);
     private static readonly Fraction F0_28 = Fraction.Of(0.28);
     private static readonly Fraction F0_72 = Fraction.Of(0.72);
     private static readonly Fraction F1_65 = Fraction.Of(1.65);
-    private static readonly Fraction F2_2 = Fraction.Of(2.2);
-    private static readonly Fraction F2820 = Fraction.Of(2820.0);
-    private static readonly Fraction F2960 = Fraction.Of(2960.0);
-    private static readonly Fraction F3250 = Fraction.Of(3250.0);
+    private static readonly Fraction F2520 = Fraction.Of(2520.0);
+    private static readonly Fraction F2920 = Fraction.Of(2920.0);
+    private static readonly Fraction F2980 = Fraction.Of(2980.0);
+    private static readonly Fraction F3060 = Fraction.Of(3060.0);
+    private static readonly Fraction F3260 = Fraction.Of(3260.0);
     private static readonly Fraction F3380 = Fraction.Of(3380.0);
     private static readonly Fraction F3520 = Fraction.Of(3520.0);
     private static readonly Fraction F3920 = Fraction.Of(3920.0);
     private static readonly Fraction F0_00050 = Fraction.Of(0.00050);
+    private static readonly Fraction F0_0045 = Fraction.Of(0.0045);
     private static readonly Fraction F0_0055 = Fraction.Of(0.0055);
+    private static readonly Fraction F0_022 = Fraction.Of(0.022);
+    private static readonly Fraction F0_055 = Fraction.Of(0.055);
     private static readonly Fraction F3_7 = Fraction.Of(3.7);
     private static readonly Fraction F8_1 = Fraction.Of(8.1);
     private static readonly Fraction F2_1 = Fraction.Of(2.1);
     private static readonly Fraction F6_4 = Fraction.Of(6.4);
     private static readonly Fraction F2_05 = Fraction.Of(2.05);
+    private static readonly Fraction F4_3 = Fraction.Of(4.3);
+    private static readonly Fraction F7_2 = Fraction.Of(7.2);
+    private static readonly Fraction F1_9 = Fraction.Of(1.9);
+    private static readonly Fraction F5_3 = Fraction.Of(5.3);
 
     // 16 isotropic unit gradient directions for C2 Perlin noise (eliminates axis-aligned grid artifacts).
     private static readonly Fraction[] GradDirX = BuildGradDirs(isSin: false);
@@ -420,34 +434,55 @@ public sealed class VoronoiRockiesTerrain
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Meter ApplyMicroFacetsFast(Meter ixMeters, Meter izMeters, Fraction elevF, Fraction qF, Fraction tarnDF)
     {
-        if (elevF > F2820 && tarnDF <= F0_10)
+        if (tarnDF <= F0_10)
         {
-            Fraction streamDamp = F1 - SmoothStep(F0_35, F2_2, qF);
+            // Active mountain creeks & rivers (Q >= 0.04..0.20 m^3/s) scour smooth monotonic channels free of micro-noise
+            Fraction streamDamp = F1 - SmoothStep(F0_04, F0_20, qF);
             if (streamDamp > F1e_3)
             {
                 Fraction tx = ixMeters.Meters() + _coarseOriginTectonicXMeters.Meters();
                 Fraction tz = izMeters.Meters() + _coarseOriginTectonicZMeters.Meters();
-                Fraction macroGate = F0_28 * SmoothStep(F2820, F3250, elevF)
-                                   + F0_72 * SmoothStep(F3380, F3920, elevF);
 
-                // Strictly C1 ridged bedrock facets (ridge^1.5 has zero derivative at r = 0, zero Math.Pow cost!)
-                Fraction mx0 = tx * F0_00050 + F3_7;
-                Fraction mz0 = tz * F0_00050 - F8_1;
-                Fraction n0 = GradNoise(mx0, mz0, Seed + 929);
-                Fraction r0 = Fraction.Max(F0, F1 - (n0 * n0 + F0_012).Sqrt());
-                Fraction mx1 = (RotCos37 * mx0 - RotSin37 * mz0) * F2_05;
-                Fraction mz1 = (RotSin37 * mx0 + RotCos37 * mz0) * F2_05;
-                Fraction n1 = GradNoise(mx1, mz1, Seed + 1060);
-                Fraction r1 = Fraction.Max(F0, F1 - (n1 * n1 + F0_012).Sqrt());
-                Fraction macroCrag = (r0 * r0.Sqrt() + F0_45 * r1 * r1.Sqrt()) * Inv1_45;
+                // 1. Continuous C1 montane woodland relief (2,400 m ASL upward — stepped benches, rocky spurs, woodland knolls & hummocks)
+                Fraction montaneRamp = F0_45 + F0_55 * SmoothStep(F2520, F2980, elevF);
+                Fraction sx0 = tx * F0_0045 + F4_3;
+                Fraction sz0 = tz * F0_0045 - F7_2;
+                Fraction ns = GradNoise(sx0, sz0, Seed + 1117);
+                Fraction rs = Fraction.Max(F0, F1 - (ns * ns + F0_012).Sqrt());
+                Fraction spurVal = rs * rs.Sqrt() - F0_38;
 
-                Fraction fineGate = SmoothStep(F2960, F3520, elevF);
-                Fraction nf = GradNoise(tx * F0_0055 - F2_1, tz * F0_0055 + F6_4, Seed + 977);
-                Fraction rf = Fraction.Max(F0, F1 - (nf * nf + F0_012).Sqrt());
-                Fraction fineCrag = rf * rf.Sqrt();
+                Fraction knollVal = GradNoise(tx * F0_022 - F1_9, tz * F0_022 + F5_3, Seed + 1151);
+                Fraction hummockVal = GradNoise(tx * F0_055 + F6_4, tz * F0_055 - F3_7, Seed + 1187);
 
-                Meter delta = AlpineMicroAreteAmpMeters * (macroGate * (macroCrag - F0_38) * streamDamp)
-                            + FineCragAmpMeters * (fineGate * (fineCrag - F0_38) * streamDamp);
+                Meter delta = (MontaneSpurAmpMeters * (spurVal * montaneRamp)
+                             + MontaneKnollAmpMeters * (knollVal * montaneRamp)
+                             + MontaneHummockAmpMeters * hummockVal) * streamDamp;
+
+                // 2. High-subalpine to alpine granite bedrock facets & fractured crags (> 2,920 m ASL)
+                if (elevF > F2920)
+                {
+                    Fraction macroGate = F0_28 * SmoothStep(F2920, F3260, elevF)
+                                       + F0_72 * SmoothStep(F3380, F3920, elevF);
+
+                    Fraction mx0 = tx * F0_00050 + F3_7;
+                    Fraction mz0 = tz * F0_00050 - F8_1;
+                    Fraction n0 = GradNoise(mx0, mz0, Seed + 929);
+                    Fraction r0 = Fraction.Max(F0, F1 - (n0 * n0 + F0_012).Sqrt());
+                    Fraction mx1 = (RotCos37 * mx0 - RotSin37 * mz0) * F2_05;
+                    Fraction mz1 = (RotSin37 * mx0 + RotCos37 * mz0) * F2_05;
+                    Fraction n1 = GradNoise(mx1, mz1, Seed + 1060);
+                    Fraction r1 = Fraction.Max(F0, F1 - (n1 * n1 + F0_012).Sqrt());
+                    Fraction macroCrag = (r0 * r0.Sqrt() + F0_45 * r1 * r1.Sqrt()) * Inv1_45;
+
+                    Fraction fineGate = SmoothStep(F3060, F3520, elevF);
+                    Fraction nf = GradNoise(tx * F0_0055 - F2_1, tz * F0_0055 + F6_4, Seed + 977);
+                    Fraction rf = Fraction.Max(F0, F1 - (nf * nf + F0_012).Sqrt());
+                    Fraction fineCrag = rf * rf.Sqrt();
+
+                    delta += AlpineMicroAreteAmpMeters * (macroGate * (macroCrag - F0_38) * streamDamp)
+                           + FineCragAmpMeters * (fineGate * (fineCrag - F0_38) * streamDamp);
+                }
+
                 return Meter.Meters(elevF) + delta;
             }
         }
@@ -507,42 +542,51 @@ public sealed class VoronoiRockiesTerrain
     {
         SolvedSector origin = GetOrSolveSector(0L, 0L);
 
-        // Search strictly inside [-4,480 m, +4,480 m] (at least 3,200 m away from any sector blend collar!)
-        const int searchHalfCells = 140; // 140 * 32 m = 4,480 m
-        int cMin = ResampleHalfCells - searchHalfCells;
-        int cMax = ResampleHalfCells + searchHalfCells;
+        // Tier 1: snap closely within +/-704 m of the prime mountain-valley coarse anchor onto a gentle
+        // forested valley bench (2,600..2,880 m ASL, slope <= 10%, dry ground 128-352 m from a valley creek/river)
+        // so both the valley trunk river and surrounding canyon tributary creeks stay centered around spawn!
+        const int closeHalfCells = 22; // 22 * 32 m = 704 m
+        if (TryFindValleyBenchInSector(origin,
+                ResampleHalfCells - closeHalfCells, ResampleHalfCells + closeHalfCells,
+                minAslF: Fraction.Of(2600.0), maxAslF: Fraction.Of(2880.0),
+                maxSlope: Fraction.Of(0.10), minCreekQ: Fraction.Of(0.25),
+                minCreekCells: 4, maxCreekCells: 11,
+                out Meter bx0, out Meter bz0))
+        {
+            return (bx0, bz0);
+        }
 
-        // Tier 1: prime mountain-valley confluence bench (2,620..2,880 m ASL, slope <= 10%, dry q < 0.15,
-        //         active valley river q >= 0.75 within 128-448 m, flanked by steep tributary creeks & 4,000+ m peaks)
-        if (TryFindValleyBenchInSector(origin, cMin, cMax,
-                minAslF: Fraction.Of(2620.0), maxAslF: Fraction.Of(2880.0),
-                maxSlope: Fraction.Of(0.10), minCreekQ: Fraction.Of(0.75),
-                minCreekCells: 4, maxCreekCells: 14,
-                requireSteepTributary: true,
+        // Tier 1B: expand to +/-1,408 m if the immediate +/-704 m zone is entirely steep canyon wall
+        const int localHalfCells = 44; // 44 * 32 m = 1,408 m
+        if (TryFindValleyBenchInSector(origin,
+                ResampleHalfCells - localHalfCells, ResampleHalfCells + localHalfCells,
+                minAslF: Fraction.Of(2600.0), maxAslF: Fraction.Of(2880.0),
+                maxSlope: Fraction.Of(0.10), minCreekQ: Fraction.Of(0.30),
+                minCreekCells: 4, maxCreekCells: 11,
                 out Meter bx1, out Meter bz1))
         {
             return (bx1, bz1);
         }
 
-        // Tier 2: active creek q >= 0.35 within 120-480 m, slope <= 10.5%
-        if (TryFindValleyBenchInSector(origin, cMin, cMax,
-                minAslF: Fraction.Of(2600.0), maxAslF: Fraction.Of(2900.0),
-                maxSlope: Fraction.Of(0.105), minCreekQ: Fraction.Of(0.35),
-                minCreekCells: 4, maxCreekCells: 15,
-                requireSteepTributary: false,
+        // Tier 2: broaden to +/-2,560 m with active creek q >= 0.20 within 96-512 m, slope <= 11%
+        const int midHalfCells = 80; // 2,560 m
+        if (TryFindValleyBenchInSector(origin,
+                ResampleHalfCells - midHalfCells, ResampleHalfCells + midHalfCells,
+                minAslF: Fraction.Of(2580.0), maxAslF: Fraction.Of(2900.0),
+                maxSlope: Fraction.Of(0.11), minCreekQ: Fraction.Of(0.20),
+                minCreekCells: 3, maxCreekCells: 16,
                 out Meter bx2, out Meter bz2))
         {
             return (bx2, bz2);
         }
 
-        // Tier 3: guaranteed gentle dry valley bench anywhere in [-5,600 m, +5,600 m] (slope <= 12%)
-        int wideMin = ResampleHalfCells - 175;
-        int wideMax = ResampleHalfCells + 175;
-        if (TryFindValleyBenchInSector(origin, wideMin, wideMax,
+        // Tier 3: guaranteed gentle dry valley bench anywhere in [-4,480 m, +4,480 m] (slope <= 12%)
+        const int wideHalfCells = 140; // 4,480 m
+        if (TryFindValleyBenchInSector(origin,
+                ResampleHalfCells - wideHalfCells, ResampleHalfCells + wideHalfCells,
                 minAslF: Fraction.Of(2540.0), maxAslF: Fraction.Of(2915.0),
                 maxSlope: Fraction.Of(0.12), minCreekQ: F0,
                 minCreekCells: 0, maxCreekCells: 0,
-                requireSteepTributary: false,
                 out Meter bx3, out Meter bz3))
         {
             return (bx3, bz3);
@@ -561,7 +605,6 @@ public sealed class VoronoiRockiesTerrain
         Fraction minCreekQ,
         int minCreekCells,
         int maxCreekCells,
-        bool requireSteepTributary,
         out Meter bestX,
         out Meter bestZ)
     {
@@ -571,69 +614,17 @@ public sealed class VoronoiRockiesTerrain
         Fraction bestScore = Fraction.Of(-1e9);
 
         Fraction targetElev = Fraction.Of(2740.0);
-        Fraction dryMaxQ = Fraction.Of(0.15);
+        // Keep Tier 1/2 spawn off even tiny seasonal rills (Q < 0.004 m^3/s -> lush dry "grass"/"dirt" forest bench!)
+        Fraction dryMaxQ = maxCreekCells > 0 ? Fraction.Of(0.004) : Fraction.Of(0.15);
         Fraction invTwoStep = F1 / (ResampleGridSpacingMeters.Meters() * F2);
         Meter fineEps = Meter.Create(2.0);
         Fraction invFineSpan = Fraction.Of(0.25); // 1 / (2 * 2 m)
 
-        // Precompute genuine >= 128 m longitudinal steep mountain creek cells (Q in [0.14..0.55], channel grade 4.5-7.5%)
-        bool[]? steepCreekMask = null;
-        if (requireSteepTributary)
+        // Stride by 1 cell (32 m) inside local +/-1.28 km ring (or 2 cells wider) for exact < 1 ms bench selection
+        int stride = (cMax - cMin) <= 96 ? 1 : 2;
+        for (int gz = cMin; gz <= cMax; gz += stride)
         {
-            steepCreekMask = new bool[ResampleGridSide * ResampleGridSide];
-            int scanLo = Math.Max(4, cMin - 44);
-            int scanHi = Math.Min(ResampleGridSide - 5, cMax + 44);
-            Fraction gridStepM = ResampleGridSpacingMeters.Meters();
-            Fraction diagStepM = gridStepM * Sqrt2;
-            Fraction minTribQ = Fraction.Of(0.14);
-            Fraction maxTribQ = Fraction.Of(0.58);
-            Fraction minChSlope = Fraction.Of(0.045);
-            Fraction maxChSlope = Fraction.Of(0.075);
-
-            for (int gz = scanLo; gz <= scanHi; gz++)
-            {
-                for (int gx = scanLo; gx <= scanHi; gx++)
-                {
-                    Fraction q0 = origin.GetGridDischarge(gx, gz);
-                    if (q0 < minTribQ || q0 > maxTribQ) continue;
-
-                    // Trace 4 downhill steepest-descent hops (>= 128 m continuous creek reach in 4.5-7.5% grade band)
-                    int curX = gx, curZ = gz;
-                    bool validReach = true;
-                    for (int hop = 0; hop < 4; hop++)
-                    {
-                        Fraction curH = origin.GetGridElev(curX, curZ);
-                        Fraction bestS = F0;
-                        int nextX = curX, nextZ = curZ;
-                        for (int dz = -1; dz <= 1; dz++)
-                        {
-                            for (int dx = -1; dx <= 1; dx++)
-                            {
-                                if (dx == 0 && dz == 0) continue;
-                                int nx = curX + dx, nz = curZ + dz;
-                                Fraction drop = curH - origin.GetGridElev(nx, nz);
-                                if (drop <= F0) continue;
-                                Fraction s = drop / (dx != 0 && dz != 0 ? diagStepM : gridStepM);
-                                if (s > bestS) { bestS = s; nextX = nx; nextZ = nz; }
-                            }
-                        }
-                        if (nextX == curX && nextZ == curZ) { validReach = false; break; }
-                        if (bestS < minChSlope || bestS > maxChSlope) { validReach = false; break; }
-                        Fraction nq = origin.GetGridDischarge(nextX, nextZ);
-                        if (nq < minTribQ || nq > Fraction.Of(0.75)) { validReach = false; break; }
-                        curX = nextX;
-                        curZ = nextZ;
-                    }
-                    if (validReach)
-                        steepCreekMask[gz * ResampleGridSide + gx] = true;
-                }
-            }
-        }
-
-        // Stride by 2 cells (64 m) during scan for instant (< 2 ms) deterministic evaluation
-        for (int gz = cMin; gz <= cMax; gz += 2)
-        {
-            for (int gx = cMin; gx <= cMax; gx += 2)
+            for (int gx = cMin; gx <= cMax; gx += stride)
             {
                 Fraction h = origin.GetGridElev(gx, gz);
                 if (h < minAslF || h > maxAslF) continue;
@@ -678,28 +669,7 @@ public sealed class VoronoiRockiesTerrain
                     // Prefer a picturesque mountain river ~200-320 m away from camp
                     Fraction distM = Fraction.Of(nearestCreekDistSq).Sqrt() * ResampleGridSpacingMeters.Meters();
                     creekBonus = (F1 - ((distM - Fraction.Of(240.0)).Abs() / Fraction.Of(220.0)).Limit01()) * Fraction.Of(1.2)
-                               + (maxNearbyQ / Fraction.Of(2.5)).Limit01() * Fraction.Of(0.8);
-                }
-
-                // Prefer true mountain-valley benches with active tumbling tributary creeks (4.5-7.5% channel grade) within 1,400 m
-                if (steepCreekMask != null)
-                {
-                    int steepTribHits = 0;
-                    for (int dz = -42; dz <= 42; dz += 2)
-                    {
-                        int nz = gz + dz;
-                        if (nz < 4 || nz >= ResampleGridSide - 4) continue;
-                        int rowOff = nz * ResampleGridSide;
-                        for (int dx = -42; dx <= 42; dx += 2)
-                        {
-                            int nx = gx + dx;
-                            if (nx < 4 || nx >= ResampleGridSide - 4) continue;
-                            if (steepCreekMask[rowOff + nx])
-                                steepTribHits++;
-                        }
-                    }
-                    if (steepTribHits < 2) continue;
-                    creekBonus += Fraction.Min(F1, Fraction.Of(steepTribHits) / Fraction.Of(8.0)) * Fraction.Of(0.9);
+                               + (maxNearbyQ / Fraction.Of(2.5)).Limit01() * Fraction.Of(0.6);
                 }
 
                 // Exact final C1 surface + micro-facet verification at +/-2 m AND +/-16 m local bench footprint
@@ -740,12 +710,12 @@ public sealed class VoronoiRockiesTerrain
                     if (ph > maxPeakAround) maxPeakAround = ph;
                 }
 
-                // Prefer natural gentle 3-6% valley terrace slope rather than dead-flat swamp
-                Fraction slopeScore = (F1 - ((finalSlope - Fraction.Of(0.045)).Abs() / maxSlope).Limit01()) * Fraction.Of(1.4)
-                                    + (F1 - (maxEdgeSlope / (maxSlope * Fraction.Of(1.25))).Limit01()) * Fraction.Of(0.7);
-                Fraction elevScore = (F1 - ((hCenter.Meters() - targetElev).Abs() / Fraction.Of(160.0)).Limit01()) * Fraction.Of(1.0);
-                Fraction peakScore = ((maxPeakAround - Fraction.Of(3400.0)) / Fraction.Of(850.0)).Limit01() * Fraction.Of(1.8);
-                Fraction centerBias = (F1 - ((cx.Meters() * cx.Meters() + cz.Meters() * cz.Meters()).Sqrt() / Fraction.Of(4500.0)).Limit01()) * Fraction.Of(0.35);
+                // Prefer natural gentle 3-6% valley terrace slope closest to the prime mountain-valley anchor
+                Fraction slopeScore = (F1 - ((finalSlope - Fraction.Of(0.045)).Abs() / maxSlope).Limit01()) * Fraction.Of(1.1)
+                                    + (F1 - (maxEdgeSlope / (maxSlope * Fraction.Of(1.25))).Limit01()) * Fraction.Of(0.5);
+                Fraction elevScore = (F1 - ((hCenter.Meters() - targetElev).Abs() / Fraction.Of(160.0)).Limit01()) * Fraction.Of(0.8);
+                Fraction peakScore = ((maxPeakAround - Fraction.Of(3400.0)) / Fraction.Of(850.0)).Limit01() * Fraction.Of(1.2);
+                Fraction centerBias = (F1 - ((cx.Meters() * cx.Meters() + cz.Meters() * cz.Meters()).Sqrt() / Fraction.Of(1400.0)).Limit01()) * Fraction.Of(2.8);
 
                 Fraction score = slopeScore + elevScore + creekBonus + peakScore + centerBias;
                 if (!found || score > bestScore)
@@ -789,9 +759,9 @@ public sealed class VoronoiRockiesTerrain
                 Meter cx = step * Fraction.Of(gx);
                 (Fraction uCenter, _, Meter z0Center, Fraction beltCenter) = SampleG12Tectonics(cx, cz, seed);
 
-                if (z0Center < Meter.Create(2470.0) || z0Center > Meter.Create(2700.0)) continue;
-                if (beltCenter < Fraction.Of(0.03) || beltCenter > Fraction.Of(0.28)) continue;
-                if (uCenter > Fraction.Of(0.00022)) continue;
+                if (z0Center < Meter.Create(2470.0) || z0Center > Meter.Create(2720.0)) continue;
+                if (beltCenter < Fraction.Of(0.10) || beltCenter > Fraction.Of(0.36)) continue;
+                if (uCenter > Fraction.Of(0.00026)) continue;
 
                 Fraction maxPeakUplift = F0;
                 Fraction sumPeakUplift = F0;
@@ -1111,6 +1081,7 @@ public sealed class VoronoiRockiesTerrain
         Fraction chanInitFrac = ChannelInitAreaM2.SquareMeters();
         Fraction riverTaperLo = chanInitFrac * Fraction.Of(2.5);
         Fraction riverTaperHi = chanInitFrac * Fraction.Of(16.0);
+        Fraction montaneKappaDt = (MontaneSoilKappaM2PerYr * dtYears).SquareMeters();
         Fraction soilKappaDt = (SoilKappaM2PerYr * dtYears).SquareMeters();
         Fraction rockKappaDt = (RockKappaM2PerYr * dtYears).SquareMeters();
 
@@ -1185,7 +1156,7 @@ public sealed class VoronoiRockiesTerrain
                 Fraction initRamp = SmoothStep(aCritEff * F0_45, aCritEff * Fraction.Of(2.8), a);
                 if (initRamp < F1e_4) continue;
 
-                Fraction alluvialDamp = Fraction.Of(0.42) + Fraction.Of(0.58) * SmoothStep(Fraction.Of(2500.0), Fraction.Of(2920.0), h);
+                Fraction alluvialDamp = Fraction.Of(0.36) + Fraction.Of(0.64) * SmoothStep(Fraction.Of(2560.0), Fraction.Of(3140.0), h);
                 Fraction c = kDtBase * erodMult[i] * initRamp * alluvialDamp * a.Sqrt() / Fraction.Max(F1, recvDist[i]);
 
                 Fraction zRec = elevM[r];
@@ -1203,9 +1174,12 @@ public sealed class VoronoiRockiesTerrain
                 Parallel.For(0, n, i =>
                 {
                     Fraction hC = workBuf2[i];
-                    Fraction alpineT = SmoothStep(Fraction.Of(3380.0), Fraction.Of(3580.0), hC);
+                    // Real Front Range elevation-coupled diffusivity: strong montane colluvial creep (< 3,120 m ASL ->
+                    // 22-38% forested valley walls) transitioning to low-diffusivity crystalline granite (> 3,220 m -> 50-100%+ crags!)
+                    Fraction montaneT = F1 - SmoothStep(Fraction.Of(2960.0), Fraction.Of(3160.0), hC);
+                    Fraction alpineT = SmoothStep(Fraction.Of(3220.0), Fraction.Of(3460.0), hC);
                     Fraction riverProtect = F1 - Fraction.Of(0.85) * SmoothStep(riverTaperLo, riverTaperHi, areaM2[i]);
-                    Fraction kappaDt = Lerp(soilKappaDt, rockKappaDt, alpineT) * riverProtect;
+                    Fraction kappaDt = Lerp(Lerp(soilKappaDt, rockKappaDt, alpineT), montaneKappaDt, montaneT) * riverProtect;
                     if (kappaDt < Fraction.Of(1e-6)) return;
 
                     int s0 = nbrOffset[i], s1 = nbrOffset[i + 1];
@@ -1223,10 +1197,10 @@ public sealed class VoronoiRockiesTerrain
                     }
                     if (wSum <= F0) return;
 
-                    Fraction soilNl = Fraction.Max(Fraction.Of(0.24), F1 - maxS2 / SoilCriticalSlopeSq);
+                    Fraction soilNl = Fraction.Max(Fraction.Of(0.20), F1 - maxS2 / SoilCriticalSlopeSq);
                     Fraction nlDenom = Lerp(soilNl, F1, alpineT);
                     Fraction alphaW = (kappaDt / nlDenom) * wSum * F0_35;
-                    if (alphaW > Fraction.Of(14.0)) alphaW = Fraction.Of(14.0);
+                    if (alphaW > Fraction.Of(28.0)) alphaW = Fraction.Of(28.0);
 
                     Fraction zTarget = (workBuf[i] + alphaW * (hSum / wSum)) / (F1 + alphaW);
                     elevM[i] = hC + F0_90 * (zTarget - hC);

@@ -81,11 +81,17 @@ public sealed class TerrainField
     private static readonly Fraction TalusMinElevMeters = Fraction.Of(125.0);
     private static readonly Meter LegacyValleyDatumAslMeters = Meter.Create(2820.0);
     private static readonly Meter TrueRockiesWetGravelMinAslMeters = Meter.Create(2950.0);
-    private static readonly Meter TrueRockiesAlpineBlendLowAslMeters = Meter.Create(3010.0);
-    private static readonly Meter TrueRockiesAlpineFineLowAslMeters = Meter.Create(3070.0);
-    private static readonly Meter TrueRockiesLowScreeMaxAslMeters = Meter.Create(3100.0);
-    private static readonly Meter TrueRockiesHighRockStepAslMeters = Meter.Create(3180.0);
-    private static readonly Meter TrueRockiesAlpineBlendHighAslMeters = Meter.Create(3260.0);
+    private static readonly Meter TrueRockiesAlpineBlendLowAslMeters = Meter.Create(3150.0);
+    private static readonly Meter TrueRockiesAlpineFineLowAslMeters = Meter.Create(3250.0);
+    private static readonly Meter TrueRockiesLowScreeMaxAslMeters = Meter.Create(3150.0);
+    private static readonly Meter TrueRockiesHighRockStepAslMeters = Meter.Create(3350.0);
+    private static readonly Meter TrueRockiesAlpineBlendHighAslMeters = Meter.Create(3550.0);
+    private static readonly Fraction F28 = Fraction.Of(28.0);
+    private static readonly Fraction F30 = Fraction.Of(30.0);
+    private static readonly Fraction F38 = Fraction.Of(38.0);
+    private static readonly Fraction F52 = Fraction.Of(52.0);
+    private static readonly Fraction F68 = Fraction.Of(68.0);
+    private static readonly Fraction F72 = Fraction.Of(72.0);
     private static readonly Meter TrueRockiesTrailMaxAslMeters = Meter.Create(3320.0);
     private static readonly Meter TrueRockiesTalusMinAslMeters = Meter.Create(3420.0);
     private static readonly Meter TrueRockiesRegolithFadeStartAslMeters = Meter.Create(3520.0);
@@ -1024,7 +1030,9 @@ public sealed class TerrainField
 
         RockiesGeologySample geo = Geology.SampleAtPrecomputedSurface(wxM, wzM, rawElev, slope, laplacian, northness);
         Meter regolithM = geo.RegolithSoilThicknessMeters;
-        Fraction rockFade = ModelMath.SmoothStep(Fraction.Of(0.45), Fraction.Of(0.75), slope)
+        Fraction rockFade = (IsTrueScaleRockies
+                ? ModelMath.SmoothStep(Fraction.Of(0.58), Fraction.Of(0.85), slope)
+                : ModelMath.SmoothStep(Fraction.Of(0.45), Fraction.Of(0.75), slope))
             .Max(IsTrueScaleRockies
                 ? ModelMath.SmoothStep(TrueRockiesRegolithFadeStartAslMeters, TrueRockiesRegolithFadeEndAslMeters, aslM)
                 : ModelMath.SmoothStep(BedrockMinElevMeters, BedrockMinElevMeters + F36, localElev.Meters()));
@@ -1691,7 +1699,9 @@ public sealed class TerrainField
 
         RockiesGeologySample geo = Geology.SampleAtPrecomputedSurface(xMeters, zMeters, rawElev, slope, laplacian, northness);
         Meter regolithM = geo.RegolithSoilThicknessMeters;
-        Fraction rockFade = ModelMath.SmoothStep(Fraction.Of(0.45), Fraction.Of(0.75), slope)
+        Fraction rockFade = (IsTrueScaleRockies
+                ? ModelMath.SmoothStep(Fraction.Of(0.58), Fraction.Of(0.85), slope)
+                : ModelMath.SmoothStep(Fraction.Of(0.45), Fraction.Of(0.75), slope))
             .Max(IsTrueScaleRockies
                 ? ModelMath.SmoothStep(TrueRockiesRegolithFadeStartAslMeters, TrueRockiesRegolithFadeEndAslMeters, aslM)
                 : ModelMath.SmoothStep(BedrockMinElevMeters, BedrockMinElevMeters + F36, localElev.Meters()));
@@ -1801,7 +1811,8 @@ public sealed class TerrainField
 
         Fraction northFacing = slope > F0_02 ? dhdz / slope : Fraction.Zero;
         bool isSnowCandidate = IsSnowLineSurface(x, z, h, northFacing, slopePct, Fraction.Zero);
-        bool needFineGrad = onTrailBand || isSnowCandidate || atHighRockStepElev || slopePct >= F36;
+        Fraction secondaryRockSlopePct = IsTrueScaleRockies ? F52 : F36;
+        bool needFineGrad = onTrailBand || isSnowCandidate || atHighRockStepElev || slopePct >= secondaryRockSlopePct;
 
         if (needFineGrad)
         {
@@ -1820,7 +1831,7 @@ public sealed class TerrainField
                 return false;
 
             if ((atHighRockStepElev && localSlopePct >= F25)
-                || (slopePct >= F36 && localSlopePct >= rockLocalThresholdPct))
+                || (slopePct >= secondaryRockSlopePct && localSlopePct >= rockLocalThresholdPct))
                 return false;
         }
 
@@ -2845,9 +2856,85 @@ public sealed class TerrainField
     {
         if (DynamicWater.HasExplicitSeasonalFlowScale)
             return DynamicWater.SeasonalFlowScaleFrac;
+
+        if (_attachedWeather is { } weather && _watershedHistory is not null)
+        {
+            if (TrySampleInitializedWatershedFlowScaleFast(xMeters, zMeters, weather, out Fraction fastScale))
+                return fastScale;
+
+            // Deterministically catch up cold watershed sub-cells so static far/mid water meshes
+            // and freshly woken 2D DynamicWater blocks agree 1:1 with zero arrival depth jump.
+            AdvanceWatershedAndEcohydrologyTo(
+                xMeters, zMeters,
+                WorldTimeSeconds.Seconds(weather.SimTimeSeconds.Seconds()),
+                materializeTargetEcoCell: false);
+            return SampleWatershedFlowScaleFrac(xMeters, zMeters);
+        }
+
         if (_watershedHistory is not null)
             return SampleWatershedFlowScaleFrac(xMeters, zMeters);
         return Fraction.One;
+    }
+
+    private bool TrySampleInitializedWatershedFlowScaleFast(
+        Meter xMeters,
+        Meter zMeters,
+        RockiesWeatherModel weather,
+        out Fraction flowScaleFrac)
+    {
+        WatershedHydrologyHistory? history = _watershedHistory;
+        if (history is null || weather.ResetRevision != _watershedWeatherResetRevision)
+        {
+            flowScaleFrac = Fraction.One;
+            return false;
+        }
+
+        Fraction subSpan = WatershedHistoryConstants.SubCellSizeMeters.Meters();
+        Fraction fx = xMeters.Meters() / subSpan - F0_5;
+        Fraction fz = zMeters.Meters() / subSpan - F0_5;
+        int sx0 = fx.FloorToInt();
+        int sz0 = fz.FloorToInt();
+        Fraction tx = fx - Fraction.Of(sx0);
+        Fraction tz = fz - Fraction.Of(sz0);
+
+        Fraction qFloor = Fraction.Of(0.005);
+        Fraction sumScale = Fraction.Zero;
+        Fraction sumW = Fraction.Zero;
+        for (int dz = 0; dz <= 1; dz++)
+        {
+            Fraction wz = dz == 0 ? (Fraction.One - tz) : tz;
+            if (wz <= Fraction.Zero)
+                continue;
+            int sz = sz0 + dz;
+            for (int dx = 0; dx <= 1; dx++)
+            {
+                Fraction wx = dx == 0 ? (Fraction.One - tx) : tx;
+                if (wx <= Fraction.Zero)
+                    continue;
+                int sx = sx0 + dx;
+                var sc = new SubCellCoord(sx, sz);
+                if (!TryGetMacroReadSnapshot(history, sc.MacroCell, out MacroCellHydrologyReadSnapshot? snap)
+                    || snap is null
+                    || !snap.IsInitialized[sc.LocalSubIndex])
+                {
+                    flowScaleFrac = Fraction.One;
+                    return false;
+                }
+
+                Fraction w = wx * wz * (snap.MacroDischargeM3PerSec[sc.LocalSubIndex] + qFloor);
+                sumScale = sumScale + snap.FlowScaleFrac[sc.LocalSubIndex] * w;
+                sumW = sumW + w;
+            }
+        }
+
+        if (sumW > Fraction.Zero)
+        {
+            flowScaleFrac = sumScale / sumW;
+            return true;
+        }
+
+        flowScaleFrac = Fraction.One;
+        return false;
     }
 
     /// <summary>Single-pass static terrain elevation and authoritative watershed hydrology readout without 2D dynamic overrides.</summary>
@@ -3417,13 +3504,13 @@ public sealed class TerrainField
         if (atBedrockElev
             || slopePct >= rockSlopeThresholdPct
             || (atHighRockStepElev && localSlopePct >= F25)
-            || (slopePct >= F36 && localSlopePct >= rockLocalThresholdPct))
+            || (slopePct >= (IsTrueScaleRockies ? F52 : F36) && localSlopePct >= rockLocalThresholdPct))
             return "rock";
 
         // Talus / scree transition band below rocky slopes and subalpine aprons so rock never snaps straight to dirt.
         if (atTalusElev
             || slopePct >= gravelSlopeThresholdPct
-            || (belowLowScreeCutoff && slopePct >= F25 && localSlopePct >= F32))
+            || (!IsTrueScaleRockies && belowLowScreeCutoff && slopePct >= F25 && localSlopePct >= F32))
             return "gravel";
 
         // Valley drainage floor (legacy water-table band only; true-scale Rockies wetness is purely hydrological).
@@ -3492,11 +3579,11 @@ public sealed class TerrainField
         {
             Meter effAsl = Geology.SampleEffectiveAslMeters(Meter.Meters(h));
             Fraction alpineBlend = ModelMath.SmoothStep(TrueRockiesAlpineBlendLowAslMeters, TrueRockiesAlpineBlendHighAslMeters, effAsl);
-            rockSlopeThresholdPct = ModelMath.Lerp(F46, F34, alpineBlend);
+            rockSlopeThresholdPct = ModelMath.Lerp(F68, F38, alpineBlend);
             rockLocalThresholdPct = ModelMath.Lerp(
-                F50, F25,
+                F72, F28,
                 ModelMath.SmoothStep(TrueRockiesAlpineFineLowAslMeters, TrueRockiesAlpineBlendHighAslMeters, effAsl));
-            gravelSlopeThresholdPct = ModelMath.Lerp(F29, F23, alpineBlend);
+            gravelSlopeThresholdPct = ModelMath.Lerp(F52, F30, alpineBlend);
             atBedrockElev = effAsl >= TrueRockiesBedrockMinAslMeters;
             atHighRockStepElev = effAsl >= TrueRockiesHighRockStepAslMeters;
             atTalusElev = effAsl >= TrueRockiesTalusMinAslMeters;

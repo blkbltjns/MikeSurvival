@@ -17,7 +17,7 @@ namespace MikeSurvival.Godot;
 internal sealed class WorldStartupCache
 {
     private const uint CacheMagic = 0x4D535743u; // "MSWC"
-    private const int FormatVersion = 13;
+    private const int FormatVersion = 14;
     private const int MaxArrayElements = 16_000_000;
     private const int StreamBufferBytes = 65536;
 
