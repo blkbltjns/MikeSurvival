@@ -1000,8 +1000,17 @@ public sealed class TerrainWorld
             }
         }
 
-        Fraction elevM = localElevMeters.Meters();
-        Fraction treelineGate = Fraction.One - ((elevM - Fraction.Of(115.0)) / Fraction.Of(35.0)).Limit01();
+        Fraction treelineGate;
+        if (Terrain.IsTrueScaleRockies)
+        {
+            Meter elevAsl = Terrain.Geology.SampleEffectiveAslMeters(localElevMeters);
+            treelineGate = Fraction.One - ((elevAsl - Meter.Create(3380.0)) / Meter.Create(170.0)).Limit01();
+        }
+        else
+        {
+            Fraction elevM = localElevMeters.Meters();
+            treelineGate = Fraction.One - ((elevM - Fraction.Of(115.0)) / Fraction.Of(35.0)).Limit01();
+        }
         Fraction surfaceBase = surfaceName switch
         {
             "duff" or "pine_duff" or "forest" => Fraction.Of(0.55) * treelineGate,

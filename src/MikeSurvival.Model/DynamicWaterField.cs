@@ -3253,6 +3253,83 @@ public sealed class DynamicWaterField
                 _rowMaxX[lz] = maxX;
             }
 
+            // Bridge 45-degree diagonal creek pinches (wet-dry / dry-wet 2x2 checkerboards) on narrow
+            // steep channels so 4-connected orthogonal SWE fluxes maintain continuous wet flow without
+            // artificial dry checkering across 2 m D8 diagonal bends.
+            if (wetCount > 0)
+            {
+                for (int lz = 0; lz < n - 1; lz++)
+                {
+                    int row0 = lz * n;
+                    int row1 = (lz + 1) * n;
+                    for (int lx = 0; lx < n - 1; lx++)
+                    {
+                        int i00 = row0 + lx;
+                        int i10 = i00 + 1;
+                        int i01 = row1 + lx;
+                        int i11 = i01 + 1;
+
+                        bool w00 = _depthMeters[i00] > 0.005;
+                        bool w10 = _depthMeters[i10] > 0.005;
+                        bool w01 = _depthMeters[i01] > 0.005;
+                        bool w11 = _depthMeters[i11] > 0.005;
+
+                        int aIdx, bIdx, cIdx, dIdx;
+                        int cX, cZ, dX, dZ;
+                        if (w00 && w11 && !w10 && !w01)
+                        {
+                            aIdx = i00; bIdx = i11;
+                            cIdx = i10; cX = lx + 1; cZ = lz;
+                            dIdx = i01; dX = lx; dZ = lz + 1;
+                        }
+                        else if (w10 && w01 && !w00 && !w11)
+                        {
+                            aIdx = i10; bIdx = i01;
+                            cIdx = i00; cX = lx; cZ = lz;
+                            dIdx = i11; dX = lx + 1; dZ = lz + 1;
+                        }
+                        else
+                        {
+                            continue;
+                        }
+
+                        double wseA = _bedMeters[aIdx] + _depthMeters[aIdx];
+                        double wseB = _bedMeters[bIdx] + _depthMeters[bIdx];
+                        if (Math.Abs(wseA - wseB) > 0.85)
+                            continue;
+
+                        bool pickC = _bedMeters[cIdx] <= _bedMeters[dIdx];
+                        int brIdx = pickC ? cIdx : dIdx;
+                        int brX = pickC ? cX : dX;
+                        int brZ = pickC ? cZ : dZ;
+
+                        double targetBed = 0.5 * (_bedMeters[aIdx] + _bedMeters[bIdx]);
+                        double targetWse = 0.5 * (wseA + wseB);
+                        double newBed = Math.Min(_bedMeters[brIdx], targetBed);
+                        double newH = Math.Max(0.015, targetWse - newBed);
+                        double vx = 0.5 * (_qxM2PerSec[aIdx] / _depthMeters[aIdx] + _qxM2PerSec[bIdx] / _depthMeters[bIdx]);
+                        double vz = 0.5 * (_qzM2PerSec[aIdx] / _depthMeters[aIdx] + _qzM2PerSec[bIdx] / _depthMeters[bIdx]);
+                        double spd = Math.Sqrt(vx * vx + vz * vz);
+
+                        _bedMeters[brIdx] = newBed;
+                        _baseBedMeters[brIdx] = Math.Min(_baseBedMeters[brIdx], newBed);
+                        _depthMeters[brIdx] = newH;
+                        _qxM2PerSec[brIdx] = newH * vx;
+                        _qzM2PerSec[brIdx] = newH * vz;
+                        _froude[brIdx] = spd > 0.0 ? spd / Math.Sqrt(GravityMps2 * newH) : 0.0;
+                        double sA = -_cellManningN2G[aIdx];
+                        double sB = -_cellManningN2G[bIdx];
+                        double avgSlope = sA > 0.0 && sB > 0.0 ? 0.5 * (sA + sB) : Math.Max(sA, sB);
+                        _cellManningN2G[brIdx] = (spd > 0.05 && avgSlope > 1e-5) ? -avgSlope : 0.0;
+                        wetCount++;
+                        if (brX < _rowMinX[brZ]) _rowMinX[brZ] = brX;
+                        if (brX > _rowMaxX[brZ]) _rowMaxX[brZ] = brX;
+                        double wave = spd + Math.Sqrt(GravityMps2 * newH);
+                        if (wave > maxWave) maxWave = wave;
+                    }
+                }
+            }
+
             // Compute exact 2D uniform-flow equilibrium roughness n_2D = h^(2/3) * sqrt(S_eff) / v
             // using the actual discrete 2D water-surface slope -grad(bed + h) . u_hat along the channel
             // (bounded around the watershed reach slope) so StepInterior's pressure+bed-slope force

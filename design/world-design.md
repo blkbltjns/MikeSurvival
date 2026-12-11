@@ -11,27 +11,35 @@ double.
 
 `TerrainField` is an unbounded deterministic procedural geology field keyed to a
 single shared `worldSeed` at **true 1:1 Colorado Rockies vertical and horizontal
-scale** (`ElevationAslMeters = ValleyDatumAslMeters + LocalElevationMeters`,
-zero vertical compression): Front Range / Indian Peaks / RMNP basin wavelengths
-(`~6–10 km` major trunk valleys, `~2–3.5 km` tributary glacial valleys,
-`~1–2 km` wide and `~200–450 m` deep glacial cirques), valley floors at
-`~2,650–2,850 m` ASL, `15°–38°` subalpine valley walls rising past real treeline
-(`~3,450–3,550 m` ASL) into alpine tundra (`3,500–3,950 m` ASL) and true
-Front Range **13er/14er granite summits at `4,000–4,350+ m` ASL** (`1,200–1,650 m`
-/ `4,000–5,400 ft` of real physical climb with `45°–75°` fractured granite
-headwalls, arêtes, and sawtooth couloirs on the Continental Divide spine),
-winding valley-contour trails, and true-ASL elevation/slope/aspect-driven
-surfaces covering all eight modeled ground types (`grass`, `dirt`, `rock`,
-`snow`, `gravel`, `road`, `sand`, `mud`), with shaded north-facing slopes
-holding snow lower (`~3,250–3,450 m` ASL) than sunny south faces
-(`~3,500–3,700 m` ASL), exposed bedrock `rock` on `>= 34%` headwalls and high
-alpine ridges (`>= 3,650 m` ASL), and `gravel` talus/scree chutes pouring down
-`23–34%` mid-to-upper slopes (`>= 3,300 m` ASL). It answers
-`ElevationAt(x, z)`, `RawElevationAt(x, z)`, `SurfaceAt(x, z)`,
-`IsTrailAt(x, z)` (which identifies the backcountry trail corridor from raw
-geology even where wet stream crossings override `SurfaceAt` to `gravel`),
-`WaterAt(x, z)`, `GradientAt(x, z)`, `AspectAt(x, z)`, and directional slope
-`GradeAlong(x, z, dirX, dirZ)` at any coordinate with zero pregeneration.
+scale** (`ContinentalDivideSpine` backed by `VoronoiRockiesTerrain` with
+`ValleyDatumAslMeters = 2,400 m` `[D]`, `ElevationAslMeters =
+ValleyDatumAslMeters + LocalElevationMeters` spanning `~2,450–4,450 m` /
+`~8,000–14,600 ft` ASL with zero vertical compression and `IsTrueScaleRockies =
+true`; `RepeatingMassifs` remains available for compact test profiles):
+deterministic jittered Delaunay/Voronoi sectors (`16.384 km` lazy canonical
+sectors with `1,536 m` solve apron and `1,024 m` $C^2$ quintic overlap collar,
+edge-consistent cubic-Hermite triangle interpolation, `DiscoveryOrderMaxDiffM =
+0.000000 m`) combining a `128 km` Laramide cordillera backbone, differential
+granite erodibility 14ers (`0.55× K` `[D]`), 20-step implicit Voronoi
+stream-power incision, altitude-coupled Roering nonlinear hillslope creep,
+**elevation-coupled parabolic glacial U-valleys strictly above `2,750 m` ASL
+(`~9,022 ft` `[D]`, `floorZ = hVal`, `MaxFloodW = 0 m`) with lower unglaciated
+canyons `< 2,750 m` remaining V-shaped**, and sparse Hooke (1991) riegel-sill
+N/NE headwater cirque tarns (`geology-design.md` §1.1). Spawn anchors inside a
+prime mountain valley (`~2,650–2,850 m` ASL) rising past real treeline
+(`~3,380–3,550 m` ASL) into alpine tundra (`3,500–3,950 m` ASL) and true Front
+Range **13er/14er granite summits at `4,000–4,450 m` ASL**. Winding
+valley-contour trails (`< 3,320 m` ASL) and true-ASL elevation/slope/aspect
+surface classification cover all eight modeled ground types (`grass`, `dirt`,
+`rock`, `snow`, `gravel`, `road`, `sand`, `mud`), with shaded north-facing
+slopes holding snow lower (`SnowLineBase = 3,820 m` ASL, `-120 m` N aspect),
+exposed bedrock `rock` (`>= 3,580 m` ASL or steep headwalls), and `gravel`
+talus/scree chutes (`>= 3,420 m` ASL). It answers `ElevationAt(x, z)`,
+`RawElevationAt(x, z)`, `SurfaceAt(x, z)`, `IsTrailAt(x, z)` (which identifies
+the backcountry trail corridor from raw geology even where wet stream crossings
+override `SurfaceAt` to `gravel`), `WaterAt(x, z)`, `GradientAt(x, z)`,
+`AspectAt(x, z)`, and directional slope `GradeAlong(x, z, dirX, dirZ)` at any
+coordinate with zero pregeneration.
 
 `HydrologyField`, `MacroWatershedGrid`, and `LocalFluvialErosionField` provide
 coupled geology-first drainage, dynamic basin hydrology, and fluvial carving
@@ -41,10 +49,12 @@ over `TerrainField` via the **Unified Multi-Rate Watershed History Engine
 
 - **Single-seed unified watershed history:** Tier 1 (`MacroWatershedGrid`,
   centered `[-512, +512)` `1,024 m` macro-cell containers of `16 × 16` `64 m`
-  unified sub-cells, nesting `3 × 3` inside `3,072 m` `Meso`/`Hydrology` tiles)
-  owns all mutable temporal hydrology and ecohydrology state **per `64 m`
-  sub-cell** (`LastUpdatedWorldTime` partitioning ridge-straddling macro-cells
-  into strictly disjoint watersheds, snowpack SWE, first-class
+  unified sub-cells, nesting `3 × 3` inside `3,072 m` `Meso`/`Hydrology` tiles;
+  `GeologicCarveTotalYears = 0` on `IsTrueScaleRockies` so `VoronoiRockiesTerrain`'s
+  already-evolved tectonic/Fastscape/glacial topography is reused directly with
+  zero double-carving) owns all mutable temporal hydrology and ecohydrology state
+  **per `64 m` sub-cell** (`LastUpdatedWorldTime` partitioning ridge-straddling
+  macro-cells into strictly disjoint watersheds, snowpack SWE, first-class
   persisted/queryable `SoilSaturationFrac` + subsurface water table,
   closed-basin stage–storage–spill curves $V(h)$, river/lake ice, Todini (2007)
   storage-consistent 1D Muskingum–Cunge channel discharge

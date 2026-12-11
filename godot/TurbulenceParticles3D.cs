@@ -163,7 +163,7 @@ public sealed partial class TurbulenceParticles3D : MultiMeshInstance3D
                 Meter.Create(focusZMeters),
                 Meter.Create(MaxEmitterRadiusMeters),
                 maxCount: 1024,
-                minIntensityFrac: 0.36f);
+                minIntensityFrac: 0.56f);
             _emittersInitialized = true;
             _lastEmitterFocusXMeters = focusXMeters;
             _lastEmitterFocusZMeters = focusZMeters;
@@ -178,28 +178,23 @@ public sealed partial class TurbulenceParticles3D : MultiMeshInstance3D
                 DynamicWaterTurbulenceEmitter em = _emitters[i];
                 if (hasLogs && IsNearLogBark(em.XMeters, em.YMeters, em.ZMeters, _nearbyLogs))
                     continue;
-                if (em.IsHydraulicJump || em.TurbulenceFrac >= 0.58f)
+                float flowSpeedSq = em.VelXMps * em.VelXMps + em.VelZMps * em.VelZMps;
+                if (em.IsHydraulicJump || (em.TurbulenceFrac >= 0.68f && flowSpeedSq >= 1.35f * 1.35f))
                     _jumpEmitters.Add(em);
             }
         }
 
-        if (_emitters.Count > 0)
+        if (_jumpEmitters.Count > 0)
         {
-            float totalWeight = _jumpEmitters.Count * 6.0f + _emitters.Count * 0.45f;
-            float spawnRatePerSec = Math.Clamp(totalWeight * 28.0f, 240f, 5200f);
+            float totalWeight = _jumpEmitters.Count * 5.0f;
+            float spawnRatePerSec = Math.Clamp(totalWeight * 22.0f, 120f, 3600f);
             _spawnCarryCount += spawnRatePerSec * dt;
             int toSpawn = (int)_spawnCarryCount;
             _spawnCarryCount -= toSpawn;
 
-            bool hasLogs = _nearbyLogs.Count > 0;
             for (int s = 0; s < toSpawn; s++)
             {
-                bool pickJump = _jumpEmitters.Count > 0 && _rng.NextDouble() < 0.86;
-                DynamicWaterTurbulenceEmitter em = pickJump
-                    ? _jumpEmitters[_rng.Next(_jumpEmitters.Count)]
-                    : _emitters[_rng.Next(_emitters.Count)];
-                if (!pickJump && hasLogs && IsNearLogBark(em.XMeters, em.YMeters, em.ZMeters, _nearbyLogs))
-                    continue;
+                DynamicWaterTurbulenceEmitter em = _jumpEmitters[_rng.Next(_jumpEmitters.Count)];
                 SpawnFromEmitter(em);
             }
         }
@@ -257,15 +252,11 @@ public sealed partial class TurbulenceParticles3D : MultiMeshInstance3D
                 }
             }
 
-            if (p.PosYMeters < p.GroundYMeters + 0.008)
+            if (p.PosYMeters <= p.GroundYMeters + 0.015)
             {
-                p.PosYMeters = p.GroundYMeters + 0.008;
-                if (p.VelMps.Y < 0f)
-                {
-                    p.VelMps.Y = MathF.Abs(p.VelMps.Y) * 0.28f;
-                    p.VelMps.X *= 0.62f;
-                    p.VelMps.Z *= 0.62f;
-                }
+                p.PosYMeters = p.GroundYMeters + 0.012;
+                p.ReenteredWater = true;
+                p.VelMps *= 0.25f;
             }
 
             // Suppress particles that arc onto top of dry log bark so bark silhouettes stay clean.
@@ -280,13 +271,13 @@ public sealed partial class TurbulenceParticles3D : MultiMeshInstance3D
             float scale;
             if (p.IsMistPuff)
             {
-                alpha = fadeIn * fadeOut * fadeOut * 0.18f;
+                alpha = fadeIn * fadeOut * fadeOut * 0.16f;
                 scale = p.BaseScaleMeters * (0.75f + 1.15f * lifeFrac);
             }
             else
             {
-                alpha = fadeIn * (1.0f - lifeFrac * lifeFrac) * 0.86f;
-                scale = p.BaseScaleMeters * (1.0f - 0.30f * lifeFrac);
+                alpha = fadeIn * (1.0f - lifeFrac * lifeFrac) * 0.32f;
+                scale = p.BaseScaleMeters * (1.0f - 0.35f * lifeFrac);
             }
 
             int offset = visibleIdx * FloatsPerInstance;
@@ -383,7 +374,7 @@ public sealed partial class TurbulenceParticles3D : MultiMeshInstance3D
             if (!_particles[idx].Active || attempt == 5)
             {
                 _cursor = (idx + 1) % MaxParticles;
-                bool isMist = em.IsHydraulicJump && _rng.NextDouble() < 0.24;
+                bool isMist = em.IsHydraulicJump && _rng.NextDouble() < 0.55;
 
                 double jx = (_rng.NextDouble() - 0.5) * 0.24;
                 double jz = (_rng.NextDouble() - 0.5) * 0.24;
@@ -400,8 +391,8 @@ public sealed partial class TurbulenceParticles3D : MultiMeshInstance3D
                     : em.VelYMps * (0.55f + 0.65f * (float)_rng.NextDouble()) + (em.IsHydraulicJump ? 0.28f : 0.08f);
                 float vy = MathF.Min(rawVy, maxPhysicalVyMps);
 
-                float dropletDiameter = 0.016f + 0.028f * em.TurbulenceFrac * (0.65f + 0.70f * (float)_rng.NextDouble());
-                float mistDiameter = 0.065f + 0.090f * em.TurbulenceFrac * (0.65f + 0.70f * (float)_rng.NextDouble());
+                float dropletDiameter = 0.010f + 0.012f * em.TurbulenceFrac * (0.65f + 0.70f * (float)_rng.NextDouble());
+                float mistDiameter = 0.080f + 0.100f * em.TurbulenceFrac * (0.65f + 0.70f * (float)_rng.NextDouble());
 
                 _particles[idx] = new ParticleState
                 {

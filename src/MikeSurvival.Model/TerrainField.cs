@@ -79,6 +79,21 @@ public sealed class TerrainField
     private static readonly Fraction SnowMaxLocalSlopePct = Fraction.Of(28.0);
     private static readonly Fraction BedrockMinElevMeters = Fraction.Of(175.0);
     private static readonly Fraction TalusMinElevMeters = Fraction.Of(125.0);
+    private static readonly Meter LegacyValleyDatumAslMeters = Meter.Create(2820.0);
+    private static readonly Meter TrueRockiesWetGravelMinAslMeters = Meter.Create(2950.0);
+    private static readonly Meter TrueRockiesAlpineBlendLowAslMeters = Meter.Create(3010.0);
+    private static readonly Meter TrueRockiesAlpineFineLowAslMeters = Meter.Create(3070.0);
+    private static readonly Meter TrueRockiesLowScreeMaxAslMeters = Meter.Create(3100.0);
+    private static readonly Meter TrueRockiesHighRockStepAslMeters = Meter.Create(3180.0);
+    private static readonly Meter TrueRockiesAlpineBlendHighAslMeters = Meter.Create(3260.0);
+    private static readonly Meter TrueRockiesTrailMaxAslMeters = Meter.Create(3320.0);
+    private static readonly Meter TrueRockiesTalusMinAslMeters = Meter.Create(3420.0);
+    private static readonly Meter TrueRockiesRegolithFadeStartAslMeters = Meter.Create(3520.0);
+    private static readonly Meter TrueRockiesBedrockMinAslMeters = Meter.Create(3580.0);
+    private static readonly Meter TrueRockiesRegolithFadeEndAslMeters = Meter.Create(3720.0);
+    private static readonly Meter TrueRockiesSnowLineBaseAslMeters = Meter.Create(3820.0);
+    private static readonly Meter TrueRockiesSnowLineNorthDropAslMeters = Meter.Create(120.0);
+    private static readonly Fraction TrueRockiesSnowLineNoiseAmpMeters = Fraction.Of(50.0);
     private static readonly Fraction MudMaxAboveWaterMeters = Fraction.Of(1.2);
     private static readonly Fraction SandMaxAboveWaterMeters = Fraction.Of(1.5);
     private static readonly Fraction MinElevationMeters = Fraction.Of(0.5);
@@ -233,8 +248,17 @@ public sealed class TerrainField
     /// <summary>Canonical 64-bit unsigned world seed shared across hydrology, weather, and ecohydrology.</summary>
     public ulong WorldSeed => unchecked((ulong)(uint)Seed);
 
-    /// <summary>Macro topography layout (repeating massifs or central Continental Divide spine).</summary>
+    /// <summary>Macro topography layout (repeating massifs or 1:1 Voronoi Colorado Rockies).</summary>
     public TerrainTopographyProfile TopographyProfile { get; }
+
+    /// <summary>Reference sea-level datum (m ASL) corresponding to local ground Y = 0 m.</summary>
+    public Meter ValleyDatumAslMeters { get; }
+
+    /// <summary>True when using 1:1 Colorado Rockies relief from <see cref="VoronoiRockiesTerrain"/> (zero vertical compression).</summary>
+    public bool IsTrueScaleRockies { get; }
+
+    /// <summary>Infinite-world Delaunay/Voronoi 1:1 Rockies terrain engine when <see cref="IsTrueScaleRockies"/> is true, or null for legacy RepeatingMassifs.</summary>
+    public VoronoiRockiesTerrain? VoronoiTerrain { get; }
 
     /// <summary>Front Range structural geology, regolith thickness, and buried lag-boulder catalog.</summary>
     public RockiesGeologyField Geology { get; }
@@ -417,6 +441,7 @@ public sealed class TerrainField
         public readonly Fraction[] SoilSaturationFrac;
         public readonly Meter[] SnowSweMeters;
         public readonly Fraction[] FlowScaleFrac;
+        public readonly Fraction[] MacroDischargeM3PerSec;
         public readonly Meter[] PondStageMeters;
         public readonly bool[] HasLocalPond;
         public readonly Meter[] LocalPondStageMeters;
@@ -430,6 +455,7 @@ public sealed class TerrainField
             Fraction[] soilSaturationFrac,
             Meter[] snowSweMeters,
             Fraction[] flowScaleFrac,
+            Fraction[] macroDischargeM3PerSec,
             Meter[] pondStageMeters,
             bool[] hasLocalPond,
             Meter[] localPondStageMeters,
@@ -442,6 +468,7 @@ public sealed class TerrainField
             SoilSaturationFrac = soilSaturationFrac;
             SnowSweMeters = snowSweMeters;
             FlowScaleFrac = flowScaleFrac;
+            MacroDischargeM3PerSec = macroDischargeM3PerSec;
             PondStageMeters = pondStageMeters;
             HasLocalPond = hasLocalPond;
             LocalPondStageMeters = localPondStageMeters;
@@ -464,7 +491,7 @@ public sealed class TerrainField
         return stamp;
     }
 
-    private static MacroCellHydrologyReadSnapshot BuildMacroCellReadSnapshotLocked(
+    private MacroCellHydrologyReadSnapshot BuildMacroCellReadSnapshotLocked(
         MacroCellHydrologyState cell,
         int globalHistoryStageRevision,
         long stateStamp)
@@ -474,6 +501,7 @@ public sealed class TerrainField
         var soilSat = new Fraction[count];
         var snowSwe = new Meter[count];
         var flowScale = new Fraction[count];
+        var macroDischarge = new Fraction[count];
         var pondStage = new Meter[count];
         var hasLocalPond = new bool[count];
         var localPondStage = new Meter[count];
@@ -498,9 +526,18 @@ public sealed class TerrainField
         Fraction minFlowScale = Fraction.Of(0.20);
         Fraction maxFlowScale = Fraction.Of(2.50);
         Fraction subAreaM2 = WatershedHistoryConstants.SubCellAreaM2.SquareMeters();
+        int sub0X = cell.Sub0WorldX;
+        int sub0Z = cell.Sub0WorldZ;
+        const int axis = MacroCellHydrologyState.SubAxis;
 
         for (int localIdx = 0; localIdx < count; localIdx++)
         {
+            int wsx = sub0X + (localIdx % axis);
+            int wsz = sub0Z + (localIdx / axis);
+            macroDischarge[localIdx] = MacroWatershed.IsSubCellCarved(wsx, wsz)
+                ? MacroWatershed.GetSubCellDischarge(wsx, wsz).CubicMetersPerSec()
+                : Fraction.Zero;
+
             int partId = cell.SubToPartitionId[localIdx];
             int pondIdx = cell.SubToPondIndex[localIdx];
             pondStage[localIdx] = (pondIdx >= 0 && pondIdx < cell.Ponds.Length)
@@ -544,6 +581,7 @@ public sealed class TerrainField
             soilSat,
             snowSwe,
             flowScale,
+            macroDischarge,
             pondStage,
             hasLocalPond,
             localPondStage,
@@ -667,8 +705,22 @@ public sealed class TerrainField
     {
         this.Seed = Seed;
         TopographyProfile = topographyProfile;
-        _waterLevelM = WaterTableElevMeters;
-        WaterLevelMeters = Meter.Meters(_waterLevelM);
+        if (topographyProfile == TerrainTopographyProfile.ContinentalDivideSpine)
+        {
+            VoronoiTerrain = new VoronoiRockiesTerrain(Seed, VoronoiRockiesTerrain.DefaultValleyDatumAslMeters);
+            ValleyDatumAslMeters = VoronoiTerrain.ValleyDatumAslMeters;
+            IsTrueScaleRockies = true;
+            _waterLevelM = Fraction.Zero;
+            WaterLevelMeters = Meter.Zero;
+        }
+        else
+        {
+            VoronoiTerrain = null;
+            ValleyDatumAslMeters = LegacyValleyDatumAslMeters;
+            IsTrueScaleRockies = false;
+            _waterLevelM = WaterTableElevMeters;
+            WaterLevelMeters = Meter.Meters(_waterLevelM);
+        }
         _seedWarpX = MixSeed(Seed, 11);
         _seedWarpZ = MixSeed(Seed, 29);
         _seedRidge = MixSeed(Seed, 71);
@@ -676,12 +728,16 @@ public sealed class TerrainField
         _seedDetail = MixSeed(Seed, 139);
         _seedMoisture = MixSeed(Seed, 173);
         _seedTrail = MixSeed(Seed, 211);
-        Geology = new RockiesGeologyField(Seed, SampleStaticElevationMeters);
+        Geology = new RockiesGeologyField(
+            Seed,
+            SampleStaticElevationMeters,
+            valleyDatumAslMeters: IsTrueScaleRockies ? ValleyDatumAslMeters : null);
         MacroWatershed = new MacroWatershedGrid(
             RawElevationAt,
             Geology,
             bounds: null,
-            sampleEffectiveAslMeters: (xM, zM) => Geology.SampleEffectiveAslMeters(RawElevationAt(xM, zM)));
+            sampleEffectiveAslMeters: (xM, zM) => Geology.SampleEffectiveAslMeters(RawElevationAt(xM, zM)),
+            geologicCarveTotalYears: IsTrueScaleRockies ? 0f : 10_000f);
         Hydrology = new HydrologyField(this);
         LocalFluvialErosion = new LocalFluvialErosionField(this);
         DynamicWater = new DynamicWaterField(this, Geology, MacroWatershed);
@@ -713,8 +769,12 @@ public sealed class TerrainField
         Fraction z = zMeters.Meters();
         Meter elevM = SampleMacroCarvedRawElevationMeters(xMeters, zMeters);
         Fraction h = elevM.Meters();
-        (Fraction wx, Fraction wz) = DomainWarp(x, z);
-        Fraction distFromChannel = SampleChannelDistance(wx, wz);
+        Fraction distFromChannel = Fraction.Zero;
+        if (!IsTrueScaleRockies)
+        {
+            (Fraction wx, Fraction wz) = DomainWarp(x, z);
+            distFromChannel = SampleChannelDistance(wx, wz);
+        }
         (Fraction dhdx, Fraction dhdz) = SampleRawGradient(x, z, GradientCoarseStepMeters);
         Fraction slope = (dhdx * dhdx + dhdz * dhdz).Sqrt();
         Fraction slopePct = slope * F100;
@@ -724,17 +784,20 @@ public sealed class TerrainField
     }
 
     /// <summary>
-    /// Fast far-horizon open-water check using <see cref="MacroWatershed"/> lake depth and water table
-    /// elevation without triggering <see cref="LocalFluvialErosion"/> or <see cref="Hydrology"/> tiles.
+    /// Fast far-horizon open-water check using <see cref="MacroWatershed"/> lake depth and cirque tarns
+    /// without triggering <see cref="LocalFluvialErosion"/> or <see cref="Hydrology"/> tiles.
     /// </summary>
     public bool IsFarMacroWater(Meter xMeters, Meter zMeters)
     {
+        if (VoronoiTerrain is not null
+            && VoronoiTerrain.TrySampleCirqueTarnSurfaceAslMeters(xMeters, zMeters, out _, out _))
+            return true;
         int subX = WatershedHistoryConstants.WorldToSubCoord(xMeters);
         int subZ = WatershedHistoryConstants.WorldToSubCoord(zMeters);
         if (MacroWatershed.IsSubCellCarved(subX, subZ)
             && MacroWatershed.GetSubCellLakeDepthMeters(subX, subZ) > Meter.Create(0.05))
             return true;
-        return SampleMacroCarvedRawElevationMeters(xMeters, zMeters) <= WaterLevelMeters;
+        return !IsTrueScaleRockies && SampleMacroCarvedRawElevationMeters(xMeters, zMeters) <= WaterLevelMeters;
     }
 
     /// <summary>
@@ -791,7 +854,7 @@ public sealed class TerrainField
 
         if (water.IsSubmerged || water.WetnessFrac > F0_32)
         {
-            if (h >= F32 || water.Kind is WaterKind.Creek or WaterKind.Rill or WaterKind.River)
+            if (IsWetBankGravelElev(h) || water.Kind is WaterKind.Creek or WaterKind.Rill or WaterKind.River)
                 return "gravel";
             if (slopePct >= F9)
                 return "gravel";
@@ -800,8 +863,12 @@ public sealed class TerrainField
             return "mud";
         }
 
-        (Fraction wx, Fraction wz) = DomainWarp(x, z);
-        Fraction distFromChannel = SampleChannelDistance(wx, wz);
+        Fraction distFromChannel = Fraction.Zero;
+        if (!IsTrueScaleRockies)
+        {
+            (Fraction wx, Fraction wz) = DomainWarp(x, z);
+            distFromChannel = SampleChannelDistance(wx, wz);
+        }
         Fraction northFacing = slope > F0_02 ? coarseDhDz / slope : Fraction.Zero;
         return ClassifySurface(xMeters, zMeters, x, z, h, slopePct, fineSlopePct, oneMeterSlopePct, northFacing, distFromChannel, in water);
     }
@@ -958,7 +1025,9 @@ public sealed class TerrainField
         RockiesGeologySample geo = Geology.SampleAtPrecomputedSurface(wxM, wzM, rawElev, slope, laplacian, northness);
         Meter regolithM = geo.RegolithSoilThicknessMeters;
         Fraction rockFade = ModelMath.SmoothStep(Fraction.Of(0.45), Fraction.Of(0.75), slope)
-            .Max(ModelMath.SmoothStep(BedrockMinElevMeters, BedrockMinElevMeters + F36, localElev.Meters()));
+            .Max(IsTrueScaleRockies
+                ? ModelMath.SmoothStep(TrueRockiesRegolithFadeStartAslMeters, TrueRockiesRegolithFadeEndAslMeters, aslM)
+                : ModelMath.SmoothStep(BedrockMinElevMeters, BedrockMinElevMeters + F36, localElev.Meters()));
         if (rockFade > Fraction.Zero)
             regolithM = Meter.Meters(ModelMath.Lerp(regolithM.Meters(), Fraction.Of(0.06), rockFade));
 
@@ -976,7 +1045,9 @@ public sealed class TerrainField
             - Fraction.Of(0.08) * ModelMath.SmoothStep(Fraction.Zero, Fraction.Of(0.60), slope) * Fraction.Max(Fraction.Zero, aspectNorthCos))
             .LimitTo(Fraction.Of(0.65), Fraction.One);
 
-        bool isAlpineRockOrSnow = localElev.Meters() >= BedrockMinElevMeters || slope >= Fraction.Of(0.72);
+        bool isAlpineRockOrSnow = (IsTrueScaleRockies
+            ? aslM >= TrueRockiesBedrockMinAslMeters
+            : localElev.Meters() >= BedrockMinElevMeters) || slope >= Fraction.Of(0.72);
         var site = new EcoSiteCondition(
             elevationMeters: aslM,
             slopeRad: slopeRad,
@@ -1322,17 +1393,46 @@ public sealed class TerrainField
         if (history is null)
             return Fraction.One;
 
-        int subX = WatershedHistoryConstants.WorldToSubCoord(xMeters);
-        int subZ = WatershedHistoryConstants.WorldToSubCoord(zMeters);
-        var subCoord = new SubCellCoord(subX, subZ);
+        // Discharge-weighted bilinear interpolation across the 4 surrounding 64 m sub-cell centers
+        // ensures C^0 flow-scale continuity across 64 m seams and prevents a river bank straddling a
+        // sub-cell border from inheriting an adjacent dry hillslope's baseflow instead of the river's.
+        Fraction subSpan = WatershedHistoryConstants.SubCellSizeMeters.Meters();
+        Fraction fx = xMeters.Meters() / subSpan - F0_5;
+        Fraction fz = zMeters.Meters() / subSpan - F0_5;
+        int sx0 = fx.FloorToInt();
+        int sz0 = fz.FloorToInt();
+        Fraction tx = fx - Fraction.Of(sx0);
+        Fraction tz = fz - Fraction.Of(sz0);
 
-        if (TryGetMacroReadSnapshot(history, subCoord.MacroCell, out MacroCellHydrologyReadSnapshot? snap)
-            && snap is not null)
+        Fraction qFloor = Fraction.Of(0.005);
+        Fraction sumScale = Fraction.Zero;
+        Fraction sumW = Fraction.Zero;
+        for (int dz = 0; dz <= 1; dz++)
         {
-            int localIdx = subCoord.LocalSubIndex;
-            if (snap.IsInitialized[localIdx])
-                return snap.FlowScaleFrac[localIdx];
+            Fraction wz = dz == 0 ? (Fraction.One - tz) : tz;
+            if (wz <= Fraction.Zero)
+                continue;
+            int sz = sz0 + dz;
+            for (int dx = 0; dx <= 1; dx++)
+            {
+                Fraction wx = dx == 0 ? (Fraction.One - tx) : tx;
+                if (wx <= Fraction.Zero)
+                    continue;
+                int sx = sx0 + dx;
+                var sc = new SubCellCoord(sx, sz);
+                if (TryGetMacroReadSnapshot(history, sc.MacroCell, out MacroCellHydrologyReadSnapshot? snap)
+                    && snap is not null
+                    && snap.IsInitialized[sc.LocalSubIndex])
+                {
+                    Fraction w = wx * wz * (snap.MacroDischargeM3PerSec[sc.LocalSubIndex] + qFloor);
+                    sumScale = sumScale + snap.FlowScaleFrac[sc.LocalSubIndex] * w;
+                    sumW = sumW + w;
+                }
+            }
         }
+
+        if (sumW > Fraction.Zero)
+            return sumScale / sumW;
 
         return Fraction.One;
     }
@@ -1409,8 +1509,40 @@ public sealed class TerrainField
         int targetSubX = WatershedHistoryConstants.WorldToSubCoord(xMeters);
         int targetSubZ = WatershedHistoryConstants.WorldToSubCoord(zMeters);
 
-        // 1. Discover upstream macro-cells on the centered 1,024 m / 64 m grid.
-        MacroWatershed.DiscoverAtWorld(xMeters, zMeters);
+        // 1. Discover upstream macro-cells for every positive-weight bilinear 64 m sub-cell corner
+        //    so discharge-weighted bilinear FlowScaleFrac sampling is strictly observer-independent.
+        Fraction subSpan = WatershedHistoryConstants.SubCellSizeMeters.Meters();
+        Fraction fx = xMeters.Meters() / subSpan - F0_5;
+        Fraction fz = zMeters.Meters() / subSpan - F0_5;
+        int sx0 = fx.FloorToInt();
+        int sz0 = fz.FloorToInt();
+        Fraction tx = fx - Fraction.Of(sx0);
+        Fraction tz = fz - Fraction.Of(sz0);
+        Span<int> cornerSubX = stackalloc int[4];
+        Span<int> cornerSubZ = stackalloc int[4];
+        int cornerCount = 0;
+        for (int dz = 0; dz <= 1; dz++)
+        {
+            if ((dz == 0 ? (Fraction.One - tz) : tz) <= Fraction.Zero)
+                continue;
+            int sz = sz0 + dz;
+            for (int dx = 0; dx <= 1; dx++)
+            {
+                if ((dx == 0 ? (Fraction.One - tx) : tx) <= Fraction.Zero)
+                    continue;
+                int sx = sx0 + dx;
+                cornerSubX[cornerCount] = sx;
+                cornerSubZ[cornerCount] = sz;
+                cornerCount++;
+            }
+        }
+
+        for (int c = 0; c < cornerCount; c++)
+        {
+            MacroWatershed.DiscoverCell(
+                MacroWatershedGrid.SubToMacroCoord(cornerSubX[c]),
+                MacroWatershedGrid.SubToMacroCoord(cornerSubZ[c]));
+        }
 
         if (materializeTargetEcoCell)
             Ecohydrology.GetOrSpinUpCell(targetSubX, targetSubZ);
@@ -1434,9 +1566,16 @@ public sealed class TerrainField
                     _dailyPartitionHydroHistory.Clear();
             }
 
-            (int targetMacroX, int targetMacroZ) = MacroWatershedGrid.WorldToMacroCell(xMeters, zMeters);
-            EnsureConnectedMacroCellsRegisteredLocked(history, targetMacroX, targetMacroZ);
-            history.AdvanceUpstreamWatershedTo(targetSubX, targetSubZ, targetWorldTime);
+            for (int c = 0; c < cornerCount; c++)
+            {
+                int csx = cornerSubX[c];
+                int csz = cornerSubZ[c];
+                EnsureConnectedMacroCellsRegisteredLocked(
+                    history,
+                    MacroWatershedGrid.SubToMacroCoord(csx),
+                    MacroWatershedGrid.SubToMacroCoord(csz));
+                history.AdvanceUpstreamWatershedTo(csx, csz, targetWorldTime);
+            }
             RefreshMacroReadSnapshotsLocked(history);
 
             if (materializeTargetEcoCell
@@ -1553,7 +1692,9 @@ public sealed class TerrainField
         RockiesGeologySample geo = Geology.SampleAtPrecomputedSurface(xMeters, zMeters, rawElev, slope, laplacian, northness);
         Meter regolithM = geo.RegolithSoilThicknessMeters;
         Fraction rockFade = ModelMath.SmoothStep(Fraction.Of(0.45), Fraction.Of(0.75), slope)
-            .Max(ModelMath.SmoothStep(BedrockMinElevMeters, BedrockMinElevMeters + F36, localElev.Meters()));
+            .Max(IsTrueScaleRockies
+                ? ModelMath.SmoothStep(TrueRockiesRegolithFadeStartAslMeters, TrueRockiesRegolithFadeEndAslMeters, aslM)
+                : ModelMath.SmoothStep(BedrockMinElevMeters, BedrockMinElevMeters + F36, localElev.Meters()));
         if (rockFade > Fraction.Zero)
             regolithM = Meter.Meters(ModelMath.Lerp(regolithM.Meters(), Fraction.Of(0.06), rockFade));
 
@@ -1611,6 +1752,13 @@ public sealed class TerrainField
 
     private Fraction ComputeRawValleyMoistureFrac(Fraction xMeters, Fraction zMeters)
     {
+        if (VoronoiTerrain is { } voronoi)
+        {
+            AreaM2 drainArea = voronoi.SampleDrainageAreaM2(Meter.Meters(xMeters), Meter.Meters(zMeters));
+            return ModelMath.SmoothStep(Fraction.Of(80_000.0), Fraction.Of(2_500_000.0), drainArea.SquareMeters())
+                * Fraction.Of(0.24);
+        }
+
         // Pure raw valley-proximity moisture proxy (zero HydrologyField/MacroWatershed mutation or carve-order drift).
         (Fraction warpedX, Fraction warpedZ) = DomainWarp(xMeters, zMeters);
         Fraction channelDist = SampleChannelDistance(warpedX, warpedZ);
@@ -1634,21 +1782,26 @@ public sealed class TerrainField
         Fraction slope = (dhdx * dhdx + dhdz * dhdz).Sqrt();
         Fraction slopePct = slope * F100;
 
-        Fraction alpineBlend = ModelMath.SmoothStep(CirqueMinElevMeters, F95, h);
-        Fraction rockSlopeThresholdPct = ModelMath.Lerp(F46, F34, alpineBlend);
-        if (h >= BedrockMinElevMeters || slopePct >= rockSlopeThresholdPct)
+        EvaluateAlpineRockThresholds(
+            h,
+            out Fraction rockSlopeThresholdPct,
+            out Fraction rockLocalThresholdPct,
+            out _,
+            out bool atBedrockElev,
+            out bool atHighRockStepElev,
+            out _,
+            out _);
+        if (atBedrockElev || slopePct >= rockSlopeThresholdPct)
             return false;
 
         Fraction trailWave = (Fbm2(x * F0_0035 + F2_4, z * F0_0035 - F6_1, _seedTrail) - F0_5).Abs();
         bool onTrailBand = trailWave < F0_0024
-            && h > _waterLevelM + TrailMinAboveWaterMeters
-            && h < TrailMaxElevMeters
+            && IsElevationInTrailBand(h)
             && slopePct < TrailMaxSlopePct;
 
         Fraction northFacing = slope > F0_02 ? dhdz / slope : Fraction.Zero;
-        Fraction snowNoise = (ValueNoise(x * F0_010, z * F0_010, _seedMoisture + 19) - F0_5) * SnowLineNoiseAmpMeters;
-        Fraction snowLine = SnowLineBaseElevMeters - SnowLineNorthDropMeters * northFacing + snowNoise;
-        bool needFineGrad = onTrailBand || (h >= snowLine && slopePct < SnowMaxSlopePct) || h >= F90 || slopePct >= F36;
+        bool isSnowCandidate = IsSnowLineSurface(x, z, h, northFacing, slopePct, Fraction.Zero);
+        bool needFineGrad = onTrailBand || isSnowCandidate || atHighRockStepElev || slopePct >= F36;
 
         if (needFineGrad)
         {
@@ -1663,11 +1816,10 @@ public sealed class TerrainField
                     return false;
             }
 
-            if (h >= snowLine && slopePct < SnowMaxSlopePct && localSlopePct < SnowMaxLocalSlopePct)
+            if (IsSnowLineSurface(x, z, h, northFacing, slopePct, localSlopePct))
                 return false;
 
-            Fraction rockLocalThresholdPct = ModelMath.Lerp(F50, F25, ModelMath.SmoothStep(F70, F95, h));
-            if ((h >= F90 && localSlopePct >= F25)
+            if ((atHighRockStepElev && localSlopePct >= F25)
                 || (slopePct >= F36 && localSlopePct >= rockLocalThresholdPct))
                 return false;
         }
@@ -2817,7 +2969,7 @@ public sealed class TerrainField
         if (trailWave >= F0_0024)
             return false;
         Fraction h = SampleHeight(x, z);
-        if (h <= _waterLevelM + TrailMinAboveWaterMeters || h >= TrailMaxElevMeters)
+        if (!IsElevationInTrailBand(h))
             return false;
         (Fraction dhdx, Fraction dhdz) = SampleGradient(x, z, GradientCoarseStepMeters);
         Fraction slopePct = (dhdx * dhdx + dhdz * dhdz).Sqrt() * F100;
@@ -2928,7 +3080,7 @@ public sealed class TerrainField
         oneMeterSlopePct = Fraction.Of(-1.0);
         if (water.IsSubmerged || water.WetnessFrac > F0_32)
         {
-            if (h >= F32 || water.Kind is WaterKind.Creek or WaterKind.Rill or WaterKind.River)
+            if (IsWetBankGravelElev(h) || water.Kind is WaterKind.Creek or WaterKind.Rill or WaterKind.River)
                 return "gravel";
             (Fraction dhdxW, Fraction dhdzW) = SampleGradient(x, z, GradientCoarseStepMeters);
             Fraction slopePctW = (dhdxW * dhdxW + dhdzW * dhdzW).Sqrt() * F100;
@@ -2938,8 +3090,12 @@ public sealed class TerrainField
                 return "sand";
             return "mud";
         }
-        (Fraction wx, Fraction wz) = DomainWarp(x, z);
-        Fraction distFromChannel = SampleChannelDistance(wx, wz);
+        Fraction distFromChannel = Fraction.Zero;
+        if (!IsTrueScaleRockies)
+        {
+            (Fraction wx, Fraction wz) = DomainWarp(x, z);
+            distFromChannel = SampleChannelDistance(wx, wz);
+        }
         (Fraction dhdx, Fraction dhdz) = SampleGradient(x, z, GradientCoarseStepMeters);
         Fraction slope = (dhdx * dhdx + dhdz * dhdz).Sqrt();
         Fraction slopePct = slope * F100;
@@ -2947,10 +3103,12 @@ public sealed class TerrainField
 
         Fraction trailWave = (Fbm2(x * F0_0035 + F2_4, z * F0_0035 - F6_1, _seedTrail) - F0_5).Abs();
         bool onTrailCandidate = trailWave < F0_0024
-            && h > _waterLevelM + TrailMinAboveWaterMeters
-            && h < TrailMaxElevMeters
+            && IsElevationInTrailBand(h)
             && slopePct < TrailMaxSlopePct;
-        bool needFineSlope = onTrailCandidate || h >= F70 || slopePct >= F25;
+        bool needFineRockCheck = IsTrueScaleRockies
+            ? Geology.SampleEffectiveAslMeters(Meter.Meters(h)) >= TrueRockiesAlpineFineLowAslMeters
+            : h >= F70;
+        bool needFineSlope = onTrailCandidate || needFineRockCheck || slopePct >= F25;
 
         Fraction localSlopePct = slopePct;
         if (needFineSlope)
@@ -3107,6 +3265,9 @@ public sealed class TerrainField
 
     private Fraction SampleRawHeight(Fraction x, Fraction z)
     {
+        if (VoronoiTerrain is { } voronoi)
+            return voronoi.SampleLocalElevationMeters(Meter.Meters(x), Meter.Meters(z)).Meters().LimitTo(Fraction.One, FMaxElev);
+
         (Fraction wx, Fraction wz) = DomainWarp(x, z);
 
         Fraction uCoord = wx * F0_62 + wz * F0_78 + TrunkCanyonPhaseOffsetMeters;
@@ -3229,8 +3390,7 @@ public sealed class TerrainField
         {
             Fraction trailWave = (Fbm2(x * F0_0035 + F2_4, z * F0_0035 - F6_1, _seedTrail) - F0_5).Abs();
             if (trailWave < F0_0024
-                && h > _waterLevelM + TrailMinAboveWaterMeters
-                && h < TrailMaxElevMeters
+                && IsElevationInTrailBand(h)
                 && slopePct < TrailMaxSlopePct
                 && localSlopePct < TrailMaxLocalSlopePct
                 && oneMeterSlopePct < TrailMaxLocalSlopePct
@@ -3240,34 +3400,40 @@ public sealed class TerrainField
 
         // Aspect-aware alpine snowline: shaded north-facing slopes hold snow lower than sunny south faces,
         // restricted to high alpine bowls and concave gullies so steep granite spires remain exposed rock.
-        Fraction snowNoise = (ValueNoise(x * F0_010, z * F0_010, _seedMoisture + 19) - F0_5) * SnowLineNoiseAmpMeters;
-        Fraction snowLine = SnowLineBaseElevMeters - SnowLineNorthDropMeters * northFacing + snowNoise;
-        if (h >= snowLine && slopePct < SnowMaxSlopePct && localSlopePct < SnowMaxLocalSlopePct)
+        if (IsSnowLineSurface(x, z, h, northFacing, slopePct, localSlopePct))
             return "snow";
 
         // Exposed bedrock on towering fractured alpine cliff faces, high ridges, and steep low/mid escarpments.
-        Fraction alpineBlend = ModelMath.SmoothStep(CirqueMinElevMeters, F95, h);
-        Fraction rockSlopeThresholdPct = ModelMath.Lerp(F46, F34, alpineBlend);
-        Fraction rockLocalThresholdPct = ModelMath.Lerp(F50, F25, ModelMath.SmoothStep(F70, F95, h));
-        Fraction gravelSlopeThresholdPct = ModelMath.Lerp(F29, F23, alpineBlend);
+        EvaluateAlpineRockThresholds(
+            h,
+            out Fraction rockSlopeThresholdPct,
+            out Fraction rockLocalThresholdPct,
+            out Fraction gravelSlopeThresholdPct,
+            out bool atBedrockElev,
+            out bool atHighRockStepElev,
+            out bool atTalusElev,
+            out bool belowLowScreeCutoff);
 
-        if (h >= BedrockMinElevMeters
+        if (atBedrockElev
             || slopePct >= rockSlopeThresholdPct
-            || (h >= F90 && localSlopePct >= F25)
+            || (atHighRockStepElev && localSlopePct >= F25)
             || (slopePct >= F36 && localSlopePct >= rockLocalThresholdPct))
             return "rock";
 
         // Talus / scree transition band below rocky slopes and subalpine aprons so rock never snaps straight to dirt.
-        if (h >= TalusMinElevMeters
+        if (atTalusElev
             || slopePct >= gravelSlopeThresholdPct
-            || (h < F75 && slopePct >= F25 && localSlopePct >= F32))
+            || (belowLowScreeCutoff && slopePct >= F25 && localSlopePct >= F32))
             return "gravel";
 
-        // Valley drainage floor: wet mud in narrow low riparian floodplains, sandy creek bars in the thalweg.
-        if (h <= _waterLevelM + MudMaxAboveWaterMeters && distFromChannel < F0_028)
-            return "mud";
-        if (h < _waterLevelM + SandMaxAboveWaterMeters && distFromChannel < F0_008 && slopePct < F15)
-            return "sand";
+        // Valley drainage floor (legacy water-table band only; true-scale Rockies wetness is purely hydrological).
+        if (!IsTrueScaleRockies)
+        {
+            if (h <= _waterLevelM + MudMaxAboveWaterMeters && distFromChannel < F0_028)
+                return "mud";
+            if (h < _waterLevelM + SandMaxAboveWaterMeters && distFromChannel < F0_008 && slopePct < F15)
+                return "sand";
+        }
 
         // Damp conifer forest floor vs woodland meadows/openings.
         Fraction moisture = Fbm2(x * F0_016, z * F0_016, _seedMoisture);
@@ -3275,6 +3441,77 @@ public sealed class TerrainField
             return "dirt";
 
         return "grass";
+    }
+
+    private bool IsElevationInTrailBand(Fraction h)
+    {
+        if (IsTrueScaleRockies)
+            return Geology.SampleEffectiveAslMeters(Meter.Meters(h)) < TrueRockiesTrailMaxAslMeters;
+        return h > _waterLevelM + TrailMinAboveWaterMeters && h < TrailMaxElevMeters;
+    }
+
+    private bool IsWetBankGravelElev(Fraction h)
+        => IsTrueScaleRockies
+            ? Geology.SampleEffectiveAslMeters(Meter.Meters(h)) >= TrueRockiesWetGravelMinAslMeters
+            : h >= F32;
+
+    private bool IsSnowLineSurface(
+        Fraction x,
+        Fraction z,
+        Fraction h,
+        Fraction northFacing,
+        Fraction slopePct,
+        Fraction localSlopePct)
+    {
+        if (slopePct >= SnowMaxSlopePct || localSlopePct >= SnowMaxLocalSlopePct)
+            return false;
+        Fraction noise01 = ValueNoise(x * F0_010, z * F0_010, _seedMoisture + 19) - F0_5;
+        if (IsTrueScaleRockies)
+        {
+            Meter effAsl = Geology.SampleEffectiveAslMeters(Meter.Meters(h));
+            Meter snowLineAsl = TrueRockiesSnowLineBaseAslMeters
+                - TrueRockiesSnowLineNorthDropAslMeters * northFacing
+                + Meter.Meters(noise01 * TrueRockiesSnowLineNoiseAmpMeters);
+            return effAsl >= snowLineAsl;
+        }
+        Fraction snowLine = SnowLineBaseElevMeters - SnowLineNorthDropMeters * northFacing + noise01 * SnowLineNoiseAmpMeters;
+        return h >= snowLine;
+    }
+
+    private void EvaluateAlpineRockThresholds(
+        Fraction h,
+        out Fraction rockSlopeThresholdPct,
+        out Fraction rockLocalThresholdPct,
+        out Fraction gravelSlopeThresholdPct,
+        out bool atBedrockElev,
+        out bool atHighRockStepElev,
+        out bool atTalusElev,
+        out bool belowLowScreeCutoff)
+    {
+        if (IsTrueScaleRockies)
+        {
+            Meter effAsl = Geology.SampleEffectiveAslMeters(Meter.Meters(h));
+            Fraction alpineBlend = ModelMath.SmoothStep(TrueRockiesAlpineBlendLowAslMeters, TrueRockiesAlpineBlendHighAslMeters, effAsl);
+            rockSlopeThresholdPct = ModelMath.Lerp(F46, F34, alpineBlend);
+            rockLocalThresholdPct = ModelMath.Lerp(
+                F50, F25,
+                ModelMath.SmoothStep(TrueRockiesAlpineFineLowAslMeters, TrueRockiesAlpineBlendHighAslMeters, effAsl));
+            gravelSlopeThresholdPct = ModelMath.Lerp(F29, F23, alpineBlend);
+            atBedrockElev = effAsl >= TrueRockiesBedrockMinAslMeters;
+            atHighRockStepElev = effAsl >= TrueRockiesHighRockStepAslMeters;
+            atTalusElev = effAsl >= TrueRockiesTalusMinAslMeters;
+            belowLowScreeCutoff = effAsl < TrueRockiesLowScreeMaxAslMeters;
+            return;
+        }
+
+        Fraction legacyBlend = ModelMath.SmoothStep(CirqueMinElevMeters, F95, h);
+        rockSlopeThresholdPct = ModelMath.Lerp(F46, F34, legacyBlend);
+        rockLocalThresholdPct = ModelMath.Lerp(F50, F25, ModelMath.SmoothStep(F70, F95, h));
+        gravelSlopeThresholdPct = ModelMath.Lerp(F29, F23, legacyBlend);
+        atBedrockElev = h >= BedrockMinElevMeters;
+        atHighRockStepElev = h >= F90;
+        atTalusElev = h >= TalusMinElevMeters;
+        belowLowScreeCutoff = h < F75;
     }
 
     private void SampleContinentalDivideEnvelope(

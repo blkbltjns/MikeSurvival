@@ -39,12 +39,16 @@ weather react live.
     (`LoadRadiusCells = 5`, ~350 m radius, keyed by `(CellFeatureRevision,
     BedRevision, CarveRevision, WaterStageRevision)`) in three LOD tiers (1 m
     hero / 2 m near / 8 m canopy horizon with vertical edge skirts), plus a
-    nested multi-ring alpine horizon mesh (`300–1,408 m` at 64 m step,
-    `1,344–3,840 m` at 192 m step with 14 m inner skirts, and coarse outer
-    far-horizon rings extending out to `~20–25 km` so true 1:1 `4,000–4,350+ m`
-    13er/14er massifs tower on the skyline without inflating vertex counts, with
-    far-ring canopy impostors driven directly by each `64 m` cell's emergent
-    `ConiferLAI` / `AspenLAI`) rebuilt only on startup and 256 m floating-origin rebases,
+    3-tier nested `FarRing` alpine horizon mesh (`300–1,408 m` at `32 m` step
+    and `1,408–3,840 m` at `96 m` step with 14 m inner skirts and canopy
+    impostors driven directly by each `64 m` cell's emergent `ConiferLAI` /
+    `AspenLAI`, plus Ring 3 Distant Cordillera `3,840–26,880 m` at `320 m` step
+    `~16.7 mi` out sampled from `VoronoiRockiesTerrain` with aerial haze and
+    shared `u_asl_datum_m` / `u_asl_scale` shader uniforms so true 1:1 `4,000–4,450 m`
+    13er/14er massifs tower on the skyline without inflating vertex counts, paired
+    with `WatershedGenOverlay`'s USGS 5-zone Rockies palette `[2,420–4,400 m]`
+    ASL and physical Hey & Thorne river widths $W(Q) = 2.73\sqrt{Q}$) rebuilt
+    only on startup and 256 m floating-origin rebases,
     prioritizes the camera look cone, builds at most 4 meshes per frame,
     unloads distant meshes, and renders cell-owned 3D trees, saplings, standing
     snags, fallen logs, shrubs, and boulders via `MultiMeshInstance3D` batching

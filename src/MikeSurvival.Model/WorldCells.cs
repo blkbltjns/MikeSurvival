@@ -572,7 +572,10 @@ public sealed class WorldCellStore
         //    water seeps, animal sign) strictly clear of fluvial channels, cell border tree halos,
         //    and all history-grown EcoTree trunks (zero System.Random, zero procedural woody scatter).
         ReadOnlySpan<EcoTree> ecoTrees = eco.Trees.Span;
-        int maxLandmarks = centerSurf == "snow" ? 12 : (centerSurf == "rock" || centerElev >= Meter.Create(165.0)) ? 18 : 14;
+        bool isHighAlpineRock = terrain.IsTrueScaleRockies
+            ? terrain.Geology.SampleEffectiveAslMeters(centerElev) >= Meter.Create(3520.0)
+            : centerElev >= Meter.Create(165.0);
+        int maxLandmarks = centerSurf == "snow" ? 12 : (centerSurf == "rock" || isHighAlpineRock) ? 18 : 14;
         int attempts = 64;
         int placed = 0;
         Meter landmarkMargin = Meter.Create(3.0);

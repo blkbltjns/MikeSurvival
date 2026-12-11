@@ -26,10 +26,13 @@ public sealed partial class RockiesSkyClouds3D : Node3D
     private const int CacheFormatVersion = 2;
     private const float WindAdvectWrapMeters = 32768.0f;
     private const double ShadowRefreshIntervalSec = 1.0 / 12.0;
-    // Steady upper-level geostrophic Rockies steering flow (~17 mph WSW -> ENE, matching RockiesWeatherModel.ConvectiveSteerDirXZ).
+    // Steady upper-level geostrophic Rockies steering flow (~11 mph WSW -> ENE, matching RockiesWeatherModel.ConvectiveSteerDirXZ).
     private const double GeostrophicSteerDirX = 0.9397;
     private const double GeostrophicSteerDirZ = -0.3420;
-    private const double GeostrophicSteerSpeedMps = 7.5;
+    private const double GeostrophicSteerSpeedMps = 4.8;
+    // Standing Rockies Chinook mountain-wave orientation locked strictly to the Continental Divide (NEVER gusting surface wind!).
+    private const float ChinookWaveDirX = 0.985f;
+    private const float ChinookWaveDirZ = 0.174f;
 
     private static ImageTexture3D s_shapeTex;
     private static ImageTexture3D s_detailTex;
@@ -177,7 +180,10 @@ public sealed partial class RockiesSkyClouds3D : Node3D
             if (Math.Abs(simTimeSec - _lastObservedSimTimeSec) > 1e-6)
             {
                 double instScale = Math.Clamp((simTimeSec - _lastObservedSimTimeSec) / Math.Max(_realAccumSinceSimTick, 1e-3), 0.0, 120.0);
-                _estimatedTimeScale = _estimatedTimeScale * 0.70 + instScale * 0.30;
+                // Snap small 4 Hz frame-quantization wobble around 1x real-time straight to exact 1.0x for rock-steady glide.
+                if (Math.Abs(instScale - 1.0) < 0.18)
+                    instScale = 1.0;
+                _estimatedTimeScale = _estimatedTimeScale * 0.80 + instScale * 0.20;
                 _lastObservedSimTimeSec = simTimeSec;
                 _realAccumSinceSimTick = 0.0;
             }
@@ -185,8 +191,8 @@ public sealed partial class RockiesSkyClouds3D : Node3D
             {
                 _smoothVisualTimeSec += deltaSec * _estimatedTimeScale;
                 double drift = simTimeSec - _smoothVisualTimeSec;
-                if (Math.Abs(drift) > 0.35)
-                    _smoothVisualTimeSec += drift * Math.Min(deltaSec * 1.5, 0.25);
+                if (Math.Abs(drift) > 0.50)
+                    _smoothVisualTimeSec += drift * Math.Min(deltaSec * 1.2, 0.20);
             }
         }
 
@@ -205,15 +211,15 @@ public sealed partial class RockiesSkyClouds3D : Node3D
 
         bool isHeavyStratus = weather.CurrentRegime is RockiesWeatherRegime.WinterSnowstorm or RockiesWeatherRegime.SpringUpslopeStorm
             || weather.Override is RockiesWeatherOverride.WinterSnowstorm or RockiesWeatherOverride.SpringUpslopeStorm or RockiesWeatherOverride.AlpineBlizzard;
-        // Real continuous brooding dark storm-cloud canopy (0.78-0.84, overcastStratus=0.45) during active thunderstorms
-        // so storm skies never break into isolated bright-white stippled cotton patches floating in empty blue sky!
+        // Sculpted brooding storm-cloud canopy (0.84-0.90, overcastStratus=0.64-0.78) during active thunderstorms
+        // so dark charcoal storm bellies stand out crisply against lighter smoky silver-slate breaks with zero white puffs!
         float overcastStratus = isHeavyStratus
             ? Math.Clamp((cloudCover - 0.50f) / 0.45f, 0.25f, 1.0f)
             : (convCount > 0
-                ? 0.45f
+                ? Math.Clamp(0.64f + (cloudCover - 0.70f) * 0.55f, 0.64f, 0.78f)
                 : Math.Clamp((cloudCover - 0.72f) / 0.28f, 0.0f, 0.70f));
         float effectiveBaseCoverage = convCount > 0 && !isHeavyStratus
-            ? Math.Clamp(0.78f + (cloudCover - 0.70f) * 0.24f, 0.78f, 0.84f)
+            ? Math.Clamp(0.84f + (cloudCover - 0.70f) * 0.22f, 0.84f, 0.90f)
             : cloudCover;
         float cloudTopAsl = lclClamped + Mathf.Lerp(2750.0f, 3550.0f, MathF.Max(effectiveBaseCoverage, overcastStratus));
 
@@ -277,14 +283,9 @@ public sealed partial class RockiesSkyClouds3D : Node3D
                 frontSpeed);
         }
 
-        // 3. Standing Chinook arch / lenticular wave weight.
+        // 3. Standing Chinook arch / lenticular mountain-wave locked to steady cross-ridge westerly vector (ZERO gusting!).
         float chinookWeight = (float)Math.Clamp(weather.CurrentChinookWeightFrac.ToDisplayDouble(), 0.0, 1.0);
-        Vector2 windDir = new Vector2(weather.SynopticWindDirX, weather.SynopticWindDirZ);
-        if (windDir.LengthSquared() < 1e-4f)
-            windDir = new Vector2(0.98f, 0.17f);
-        else
-            windDir = windDir.Normalized();
-        Vector4 chinookParams = new Vector4(chinookWeight, windDir.X, windDir.Y, 0.85f);
+        Vector4 chinookParams = new Vector4(chinookWeight, ChinookWaveDirX, ChinookWaveDirZ, 0.85f);
 
         // 4. High-altitude station pressure ratio (P / P0), 40 deg N lunar state, and Schaefer (1990) / Krisciunas & Schaefer (1991) limiting magnitude.
         RockiesWeatherSample sampleAtPlayer = weather.SampleAt(pxM, pzM, elevAslM, worldTime);

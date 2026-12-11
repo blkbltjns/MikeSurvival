@@ -296,6 +296,8 @@ public sealed class HydrologyField
     private static readonly Fraction F45 = Fraction.Of(45.0);
     private static readonly Fraction F85 = Fraction.Of(85.0);
     private static readonly Fraction F215 = Fraction.Of(215.0);
+    private static readonly Meter TrueRockiesAlpineRunoffLowAslMeters = Meter.Create(3120.0);
+    private static readonly Meter TrueRockiesAlpineRunoffHighAslMeters = Meter.Create(3600.0);
     private static readonly Fraction F1e_4 = Fraction.Of(1e-4);
     private static readonly Fraction F1e_6 = Fraction.Of(1e-6);
     private static readonly Fraction F1e_9 = Fraction.Of(1e-9);
@@ -2419,16 +2421,37 @@ public sealed class HydrologyField
         // 3b. Local snowmelt runoff (Caine 1996, Green Lakes Valley) and steady-state Fill-Spill-Merge
         //     water balance (Barnes, Callaghan & Wickert 2021; Rosenberry et al. 2015; Farnsworth et al. 1982).
         var localQ = new Fraction[n];
-        for (int i = 0; i < n; i++)
+        if (_terrain is { IsTrueScaleRockies: true } trueScaleTerrain)
         {
-            if (rawUm[i] <= 85_000_000L)
+            RockiesGeologyField geology = trueScaleTerrain.Geology;
+            for (int i = 0; i < n; i++)
             {
-                localQ[i] = FBaseCellRunoff;
+                Meter aslM = geology.SampleEffectiveAslMeters(Meter.Meters(raw[i]));
+                if (aslM <= TrueRockiesAlpineRunoffLowAslMeters)
+                {
+                    localQ[i] = FBaseCellRunoff;
+                }
+                else
+                {
+                    Fraction alpineRunoff = Fraction.One
+                        + FAlpineRunoffGain * ModelMath.SmoothStep(TrueRockiesAlpineRunoffLowAslMeters, TrueRockiesAlpineRunoffHighAslMeters, aslM);
+                    localQ[i] = FBaseCellRunoff * alpineRunoff;
+                }
             }
-            else
+        }
+        else
+        {
+            for (int i = 0; i < n; i++)
             {
-                Fraction alpineRunoff = Fraction.One + FAlpineRunoffGain * ModelMath.SmoothStep(F85, F215, raw[i]);
-                localQ[i] = FBaseCellRunoff * alpineRunoff;
+                if (rawUm[i] <= 85_000_000L)
+                {
+                    localQ[i] = FBaseCellRunoff;
+                }
+                else
+                {
+                    Fraction alpineRunoff = Fraction.One + FAlpineRunoffGain * ModelMath.SmoothStep(F85, F215, raw[i]);
+                    localQ[i] = FBaseCellRunoff * alpineRunoff;
+                }
             }
         }
 

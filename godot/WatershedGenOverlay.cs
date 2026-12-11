@@ -556,6 +556,13 @@ public partial class WatershedGenOverlay : CanvasLayer
             _gridLineMask[linePx] = true;
         }
 
+        double windowSpanM = gridCellsAxis * MacroWatershedGrid.MacroCellSizeMeters.Meters().ToDisplayDouble();
+        float metersPerPx = (float)Math.Max(windowSpanM / MapImageSize, 1.0);
+        bool isTrueScale = _terrain != null && _terrain.IsTrueScaleRockies;
+        float valleyDatumM = _terrain != null
+            ? (float)_terrain.ValleyDatumAslMeters.Meters().ToDisplayDouble()
+            : 2400.0f;
+
         float invMapSize = 1.0f / MapImageSize;
         for (int py = 0; py < MapImageSize; py++)
         {
@@ -624,10 +631,11 @@ public partial class WatershedGenOverlay : CanvasLayer
                         q = _dischargeM3PerSec[ic];
                     }
 
+                    float aslM = ToEffectiveAslMeters(e, isTrueScale, valleyDatumM);
                     if (state == (byte)MacroCellState.TopographyOnly)
                     {
-                        float t = NormalizeElev(e);
-                        float contour = MathF.Abs((e % 35f) - 17.5f) < 2.2f ? 0.88f : 1.0f;
+                        float t = NormalizeElevAsl(aslM);
+                        float contour = MathF.Abs((aslM % 60f) - 30f) < 3.5f ? 0.88f : 1.0f;
                         float topoShade = 0.85f + 0.15f * shade;
                         r = GodotMath.ClampByte((34f + t * 44f) * contour * topoShade / 255f);
                         g = GodotMath.ClampByte((46f + t * 54f) * contour * topoShade / 255f);
@@ -635,37 +643,45 @@ public partial class WatershedGenOverlay : CanvasLayer
                     }
                     else
                     {
-                        float t = NormalizeElev(e);
-
-                        // Hypsometric Rockies palette: valley green -> montane -> granite ridge -> alpine snow
+                        // 5-Zone USGS Colorado Rockies hypsometric palette over true [2,420..4,400 m] ASL:
+                        // 1) < 2,800 m Montane meadow/sagebrush/pine -> 2) 2,800..3,350 m Subalpine spruce-fir
+                        // 3) 3,350..3,650 m Alpine krummholz/tundra -> 4) 3,650..4,050 m Bare granite grey
+                        // 5) >= 4,050 m 14er snow-capped white.
                         float rf, gf, bf;
-                        if (t < 0.24f)
+                        if (aslM < 2800f)
                         {
-                            float k = t / 0.24f;
-                            rf = Mathf.Lerp(42f, 70f, k);
-                            gf = Mathf.Lerp(80f, 102f, k);
-                            bf = Mathf.Lerp(48f, 58f, k);
+                            float k = Math.Clamp((aslM - 2420f) / 380f, 0f, 1f);
+                            rf = Mathf.Lerp(136f, 84f, k);
+                            gf = Mathf.Lerp(132f, 112f, k);
+                            bf = Mathf.Lerp(94f, 68f, k);
                         }
-                        else if (t < 0.56f)
+                        else if (aslM < 3350f)
                         {
-                            float k = (t - 0.24f) / 0.32f;
-                            rf = Mathf.Lerp(70f, 114f, k);
-                            gf = Mathf.Lerp(102f, 106f, k);
-                            bf = Mathf.Lerp(58f, 92f, k);
+                            float k = (aslM - 2800f) / 550f;
+                            rf = Mathf.Lerp(84f, 44f, k);
+                            gf = Mathf.Lerp(112f, 76f, k);
+                            bf = Mathf.Lerp(68f, 52f, k);
                         }
-                        else if (t < 0.80f)
+                        else if (aslM < 3650f)
                         {
-                            float k = (t - 0.56f) / 0.24f;
-                            rf = Mathf.Lerp(114f, 152f, k);
-                            gf = Mathf.Lerp(106f, 154f, k);
-                            bf = Mathf.Lerp(92f, 160f, k);
+                            float k = (aslM - 3350f) / 300f;
+                            rf = Mathf.Lerp(44f, 134f, k);
+                            gf = Mathf.Lerp(76f, 128f, k);
+                            bf = Mathf.Lerp(52f, 98f, k);
+                        }
+                        else if (aslM < 4050f)
+                        {
+                            float k = (aslM - 3650f) / 400f;
+                            rf = Mathf.Lerp(134f, 158f, k);
+                            gf = Mathf.Lerp(128f, 162f, k);
+                            bf = Mathf.Lerp(98f, 168f, k);
                         }
                         else
                         {
-                            float k = (t - 0.80f) / 0.20f;
-                            rf = Mathf.Lerp(152f, 226f, k);
-                            gf = Mathf.Lerp(154f, 234f, k);
-                            bf = Mathf.Lerp(160f, 244f, k);
+                            float k = Math.Clamp((aslM - 4050f) / 350f, 0f, 1f);
+                            rf = Mathf.Lerp(158f, 236f, k);
+                            gf = Mathf.Lerp(162f, 240f, k);
+                            bf = Mathf.Lerp(168f, 246f, k);
                         }
 
                         rf *= shade;
@@ -682,7 +698,7 @@ public partial class WatershedGenOverlay : CanvasLayer
                             bf *= 1.0f - incFrac * 0.22f;
                         }
 
-                        // Teal alpine lakes
+                        // Teal alpine lakes & cirque tarns
                         if (lakeDepth > 0.05f)
                         {
                             float lakeK = Math.Clamp(lakeDepth / 18.0f, 0.25f, 1.0f);
@@ -692,17 +708,23 @@ public partial class WatershedGenOverlay : CanvasLayer
                             bf = Mathf.Lerp(bf, Mathf.Lerp(184f, 156f, lakeK), lakeBlend);
                         }
 
-                        // Bold bright blue branching rivers from discharge Q
+                        // Physical Hey & Thorne (1986) bankfull river width W(Q) = 2.73 * sqrt(Q) scaled to map pixel footprint
                         if (q > 0.025f)
                         {
-                            float qNorm = Math.Clamp(MathF.Log10(1f + q * 20f) / MathF.Log10(1f + 10f * 20f), 0f, 1f);
-                            float riverW = Math.Clamp(MathF.Pow(qNorm, 0.72f) * riverIntensityFrac, 0f, 1f);
-                            float tr = Mathf.Lerp(52f, 152f, qNorm);
-                            float tg = Mathf.Lerp(162f, 228f, qNorm);
-                            float tb = 255f;
-                            rf = Mathf.Lerp(rf, tr, riverW * 0.94f);
-                            gf = Mathf.Lerp(gf, tg, riverW * 0.94f);
-                            bf = Mathf.Lerp(bf, tb, riverW * 0.97f);
+                            float physWidthM = 2.73f * MathF.Sqrt(q);
+                            float pxCoverage = Math.Clamp(physWidthM / metersPerPx, 0.0f, 1.0f);
+                            float qCenter = _dischargeM3PerSec[szCenter * subCellsAxis + sxCenter];
+                            float sharpCore = qCenter > 0.025f
+                                ? GodotMath.SmoothStep01(0.32f, 0.88f, q / MathF.Max(qCenter, 0.025f))
+                                : 0.0f;
+                            float riverAlpha = Math.Clamp((0.28f + 0.72f * MathF.Pow(pxCoverage, 0.55f)) * sharpCore * riverIntensityFrac, 0f, 0.96f);
+                            float qTone = Math.Clamp(MathF.Log10(1f + q * 8f) / MathF.Log10(1f + 40f), 0f, 1f);
+                            float tr = Mathf.Lerp(46f, 124f, qTone);
+                            float tg = Mathf.Lerp(142f, 212f, qTone);
+                            float tb = Mathf.Lerp(222f, 255f, qTone);
+                            rf = Mathf.Lerp(rf, tr, riverAlpha);
+                            gf = Mathf.Lerp(gf, tg, riverAlpha);
+                            bf = Mathf.Lerp(bf, tb, riverAlpha);
                         }
 
                         r = GodotMath.ClampByte(rf / 255f);
@@ -730,7 +752,6 @@ public partial class WatershedGenOverlay : CanvasLayer
         // Draw crisp amber/red crosshair pin at player/spawn position
         double originWorldX = MacroWatershedGrid.MacroCellOriginMeters(minCellX).Meters().ToDisplayDouble();
         double originWorldZ = MacroWatershedGrid.MacroCellOriginMeters(minCellZ).Meters().ToDisplayDouble();
-        double windowSpanM = gridCellsAxis * MacroWatershedGrid.MacroCellSizeMeters.Meters().ToDisplayDouble();
         int pinPx = Math.Clamp((int)Math.Round(((pinWorldXMeters - originWorldX) / windowSpanM) * MapImageSize), 7, MapImageSize - 8);
         int pinPy = Math.Clamp((int)Math.Round(((pinWorldZMeters - originWorldZ) / windowSpanM) * MapImageSize), 7, MapImageSize - 8);
 
@@ -770,10 +791,15 @@ public partial class WatershedGenOverlay : CanvasLayer
         SetPx(cx + 1, cy + 1, 255, 72, 48);
     }
 
-    private static float NormalizeElev(float elevM)
+    private static float ToEffectiveAslMeters(float elevM, bool isTrueScale, float valleyDatumM)
     {
-        if (elevM > 1000f)
-            return Math.Clamp((elevM - 2550f) / 1450f, 0f, 1f);
-        return Math.Clamp(elevM / 260f, 0f, 1f);
+        if (isTrueScale)
+            return valleyDatumM + elevM;
+        if (elevM > 1500f)
+            return elevM;
+        return 2820f + Math.Clamp((elevM - 3f) / 277f, 0f, 1.4f) * 1000f;
     }
+
+    private static float NormalizeElevAsl(float aslM)
+        => Math.Clamp((aslM - 2420f) / 1980f, 0f, 1f);
 }

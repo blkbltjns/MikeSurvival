@@ -369,7 +369,7 @@ public sealed class SnowTrackField
             Fraction sunNz = nz * invLen;
 
             EvaluateLocalCanopy(
-                t.XMeters, t.ZMeters, localElev, surface, cells,
+                t.XMeters, t.ZMeters, localElev, elevAsl, terrain.IsTrueScaleRockies, surface, cells,
                 out Fraction canopyShadeFrac, out Fraction snowThroughfallFrac);
 
             TempC airTempC = weather.SampleAirTempC(elevAsl) + tempOffsetDelta;
@@ -661,6 +661,8 @@ public sealed class SnowTrackField
         Meter xMeters,
         Meter zMeters,
         Meter localElevMeters,
+        Meter effectiveAslMeters,
+        bool isTrueScaleRockies,
         string surfaceName,
         WorldCellStore? cells,
         out Fraction canopyShadeFrac,
@@ -723,7 +725,9 @@ public sealed class SnowTrackField
             }
         }
 
-        Fraction treelineGate = Fraction.One - ((localElevMeters - Meter.Create(115.0)) / Meter.Create(35.0)).Limit01();
+        Fraction treelineGate = isTrueScaleRockies
+            ? Fraction.One - ((effectiveAslMeters - Meter.Create(3380.0)) / Meter.Create(170.0)).Limit01()
+            : Fraction.One - ((localElevMeters - Meter.Create(115.0)) / Meter.Create(35.0)).Limit01();
         Fraction surfaceBase = surfaceName switch
         {
             "duff" or "pine_duff" or "forest" => Fraction.Of(0.55) * treelineGate,

@@ -1176,9 +1176,12 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             for (int iseg = 0; iseg <= segs; iseg++)
             {
                 float ang = iseg / (float)segs * MathF.Tau;
-                float facet = 1.0f + 0.045f * MathF.Sin(ang * 3.0f + boulder.Id) * MathF.Sin(frac * MathF.PI);
-                float x = r * MathF.Cos(ang);
-                float z = r * MathF.Sin(ang);
+                float facet = 1.0f
+                    + (0.095f * MathF.Sin(ang * 3.0f + boulder.Id * 1.7f)
+                     + 0.055f * MathF.Cos(ang * 5.0f - boulder.Id * 2.3f)) * MathF.Sin(frac * MathF.PI);
+                float rAngular = r * (1.0f + 0.08f * MathF.Cos(ang * 2.0f + boulder.Id * 0.9f) * frac);
+                float x = rAngular * MathF.Cos(ang);
+                float z = rAngular * MathF.Sin(ang);
                 float y = isSkirt ? skirtDepth : baseH * facet + (1.0f - frac) * crownBump;
                 verts[ir * (segs + 1) + iseg] = new Vector3(x, y, z);
             }

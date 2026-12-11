@@ -299,7 +299,7 @@ public class DynamicWaterFieldTests
             }
 
             Assert.True(drySamples == 0,
-                $"Expected continuous creek flow along reach ({sx:0.1},{sz:0.1})->({ex:0.1},{ez:0.1}), " +
+                $"Expected continuous creek flow along reach ({sx:0.0},{sz:0.0})->({ex:0.0},{ez:0.0}), " +
                 $"but found {drySamples}/{sampleCount + 1} dry samples and {alternatingFlips} wet/dry flips.");
         }
     }

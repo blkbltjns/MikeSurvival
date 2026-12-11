@@ -164,7 +164,7 @@ public sealed class CoupledWorldSurvivalTests
             {
                 UseDynamicWeather = true,
             };
-            probeWorld.Weather.Reset(startDayOfYear: 20f, startHourOfDay: 11f);
+            probeWorld.Weather.Reset(startDayOfYear: weather.DayOfYear, startHourOfDay: 11f);
             probeWorld.Weather.Override = RockiesWeatherOverride.AlpineBlizzard;
             probeWorld.Body.State.Clothing.DryInsulationClo = Fraction.Of(1.1);
 
@@ -213,7 +213,7 @@ public sealed class CoupledWorldSurvivalTests
             }
             double avgStartSink = startSinkSum / Math.Max(1, halfCount);
             double avgEndSink = endSinkSum / Math.Max(1, totalSamples - halfCount);
-            bool ok = startExposed >= 2 && exposedSamples >= 4 && minActualSinkM >= 0.085;
+            bool ok = startExposed >= 2 && exposedSamples >= 4 && minActualSinkM >= 0.085 && avgStartSink <= 0.36;
             double penalty = Math.Max(0.0, maxActualSinkM - 0.38) * 20.0
                 + Math.Max(0.0, avgStartSink - 0.30) * 10.0
                 + Math.Max(0.0, avgEndSink - avgStartSink) * 15.0
@@ -223,13 +223,13 @@ public sealed class CoupledWorldSurvivalTests
         }
 
         var candidates = new List<(double X, double Z, double Score)>();
-        for (int z = -2880; z <= 2880; z += 64)
+        for (int z = -2880; z <= 2880; z += 32)
         {
-            for (int x0 = -2880; x0 <= 2640; x0 += 64)
+            for (int x0 = -2880; x0 <= 2640; x0 += 32)
             {
                 double hStart = field.RawElevationAt(Meter.Create(x0), Meter.Create(z)).Meters().ToDisplayDouble();
                 double hEnd = field.RawElevationAt(Meter.Create(x0 + 160.0), Meter.Create(z)).Meters().ToDisplayDouble();
-                if (hStart < 125.0 || hEnd < hStart - 3.0 || hEnd > hStart + 45.0)
+                if (hStart < 120.0 || hEnd < hStart - 3.0 || hEnd > hStart + 45.0)
                     continue;
 
                 bool clear = true;
@@ -243,7 +243,7 @@ public sealed class CoupledWorldSurvivalTests
                     Meter zm = Meter.Create(z);
                     double hHere = field.RawElevationAt(xm, zm).Meters().ToDisplayDouble();
                     double st = RawSteepnessPct(field, xm, zm);
-                    if (st > 28.0 || hHere < 125.0 || hHere < hStart - 4.0 || hHere > hStart + 50.0)
+                    if (st > 28.0 || hHere < 120.0 || hHere < hStart - 4.0 || hHere > hStart + 50.0)
                     {
                         clear = false;
                         break;
@@ -264,7 +264,7 @@ public sealed class CoupledWorldSurvivalTests
                 {
                     double avgElev = elevSum / hits;
                     double avgSink = sinkSum / hits;
-                    if (avgElev >= 138.0)
+                    if (avgElev >= 132.0)
                         candidates.Add((x0, z, Math.Abs(avgSink - 0.20) * 100.0 + maxSteep * 1.5 - avgElev * 0.02));
                 }
             }
@@ -276,7 +276,7 @@ public sealed class CoupledWorldSurvivalTests
         double bestPenalty = double.MaxValue;
         (double X, double Z)? bestCoord = null;
         var diagNotes = new List<string>();
-        for (int i = 0; i < Math.Min(candidates.Count, 12); i++)
+        for (int i = 0; i < Math.Min(candidates.Count, 48); i++)
         {
             (double cx, double cz, _) = candidates[i];
             if (!(ScorePoint(cx, cz, checkRealTerrain: true).Ok
@@ -313,7 +313,8 @@ public sealed class CoupledWorldSurvivalTests
     public void WinterBlizzardOutAndBackWalk_DeepSnowSlowsOutboundAndBrokenTrailRelievesReturn()
     {
         var terrain = new TerrainField(20260412);
-        var probeWeather = new RockiesWeatherModel(20260412, startDayOfYear: 20f, startHourOfDay: 11f)
+        const float winterBlizzardDoy = 326f; // Late-November Rockies alpine blizzard (walkable deep powder)
+        var probeWeather = new RockiesWeatherModel(20260412, startDayOfYear: winterBlizzardDoy, startHourOfDay: 11f)
         {
             Override = RockiesWeatherOverride.AlpineBlizzard,
         };
@@ -341,7 +342,7 @@ public sealed class CoupledWorldSurvivalTests
         for (int cx = minCx; cx <= maxCx; cx++)
             world.Cells.GetOrCreateProcedural(terrain, new CellCoord(cx, baseCz));
 
-        world.Weather.Reset(startDayOfYear: 20f, startHourOfDay: 11f);
+        world.Weather.Reset(startDayOfYear: winterBlizzardDoy, startHourOfDay: 11f);
         world.Weather.Override = RockiesWeatherOverride.AlpineBlizzard;
         world.Body.State.Clothing.DryInsulationClo = Fraction.Of(1.1);
         world.SyncDynamicEnvironment();

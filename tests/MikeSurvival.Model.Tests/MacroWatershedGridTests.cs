@@ -891,32 +891,55 @@ public sealed class MacroWatershedGridTests
     public void BehindSaddleLongGlacialTrough_DiscoverCellMatchesPreloadedNeighborsBitIdentically()
     {
         // Regression for behind-saddle glacial troughs > 2 km long on ContinentalDivideSpine:
-        // DiscoverCell(0, 0) alone must close the entire upstream catchment with bit-identical
-        // sub-cell membership, filled surface, D8 downstream graph, and macro discharge vs
-        // a grid where surrounding 5x5 macro-cells were preloaded first (e.g. MesoDrainageTile.Build).
+        // DiscoverCell(targetCx, targetCz) alone must close the entire upstream catchment with
+        // bit-identical sub-cell membership, filled surface, D8 downstream graph, and macro discharge
+        // vs a grid where surrounding 5x5 macro-cells were preloaded first (e.g. MesoDrainageTile.Build).
+        var scoutField = new TerrainField(20260615, TerrainTopographyProfile.ContinentalDivideSpine);
+        int targetCx = 0;
+        int targetCz = 0;
+        double bestDischarge = -1.0;
+        for (int cz = -4; cz <= 4; cz++)
+        {
+            for (int cx = -4; cx <= 4; cx++)
+            {
+                Meter wx = MacroWatershedGrid.MacroCellCenterMeters(cx);
+                Meter wz = MacroWatershedGrid.MacroCellCenterMeters(cz);
+                double q = scoutField.VoronoiTerrain is { } v
+                    ? v.SampleAt(wx, wz).MeanAnnualDischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble()
+                    : 0.0;
+                if (q > bestDischarge)
+                {
+                    bestDischarge = q;
+                    targetCx = cx;
+                    targetCz = cz;
+                }
+            }
+        }
+
         var preloadedField = new TerrainField(20260615, TerrainTopographyProfile.ContinentalDivideSpine);
         var isolatedField = new TerrainField(20260615, TerrainTopographyProfile.ContinentalDivideSpine);
 
-        for (int cz = -2; cz <= 2; cz++)
+        for (int cz = targetCz - 2; cz <= targetCz + 2; cz++)
         {
-            for (int cx = -2; cx <= 2; cx++)
+            for (int cx = targetCx - 2; cx <= targetCx + 2; cx++)
                 preloadedField.MacroWatershed.DiscoverCell(cx, cz);
         }
 
-        MacroWatershedStats isolatedStats = isolatedField.MacroWatershed.DiscoverCell(0, 0);
+        MacroWatershedStats isolatedStats = isolatedField.MacroWatershed.DiscoverCell(targetCx, targetCz);
         Assert.True(isolatedStats.HydrologyCarvedCells >= 25,
-            $"Expected complete upstream Rockies watershed (>= 25 carved macro-cells), got {isolatedStats.HydrologyCarvedCells}.");
+            $"Expected complete upstream Rockies watershed (>= 25 carved macro-cells) at ({targetCx},{targetCz}), got {isolatedStats.HydrologyCarvedCells}.");
 
-        static System.Collections.Generic.HashSet<(int X, int Z)> CollectUpstreamSubs(MacroWatershedGrid g)
+        static System.Collections.Generic.HashSet<(int X, int Z)> CollectUpstreamSubs(MacroWatershedGrid g, int rootCx, int rootCz)
         {
             var seen = new System.Collections.Generic.HashSet<(int X, int Z)>();
             var queue = new System.Collections.Generic.Queue<(int X, int Z)>();
-            int sub0 = MacroWatershedGrid.MacroToSub0(0);
+            int sub0X = MacroWatershedGrid.MacroToSub0(rootCx);
+            int sub0Z = MacroWatershedGrid.MacroToSub0(rootCz);
             for (int lz = 0; lz < MacroWatershedGrid.SubCellsPerMacroAxis; lz++)
             {
                 for (int lx = 0; lx < MacroWatershedGrid.SubCellsPerMacroAxis; lx++)
                 {
-                    var c = (sub0 + lx, sub0 + lz);
+                    var c = (sub0X + lx, sub0Z + lz);
                     seen.Add(c);
                     queue.Enqueue(c);
                 }
@@ -943,8 +966,8 @@ public sealed class MacroWatershedGridTests
             return seen;
         }
 
-        var upPreloaded = CollectUpstreamSubs(preloadedField.MacroWatershed);
-        var upIsolated = CollectUpstreamSubs(isolatedField.MacroWatershed);
+        var upPreloaded = CollectUpstreamSubs(preloadedField.MacroWatershed, targetCx, targetCz);
+        var upIsolated = CollectUpstreamSubs(isolatedField.MacroWatershed, targetCx, targetCz);
         Assert.Equal(upPreloaded.Count, upIsolated.Count);
         Assert.True(upPreloaded.SetEquals(upIsolated),
             $"Upstream sub-cell sets diverged: preloaded={upPreloaded.Count}, isolated={upIsolated.Count}.");

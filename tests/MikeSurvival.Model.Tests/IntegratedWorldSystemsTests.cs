@@ -339,12 +339,42 @@ public class IntegratedWorldSystemsTests
     public void FluvialErosion_StreamThalwegsHaveZeroMudHumpsAndMonotonicGradeOnMikeSites()
     {
         var field = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
-        (string Name, double X, double Z)[] sites =
+        var scanSegs = new List<StreamReachSegment>(4096);
+        field.Hydrology.CollectStreamSegmentsInBounds(
+            Meter.Create(-1200.0), Meter.Create(-1200.0),
+            Meter.Create(1200.0), Meter.Create(1200.0),
+            scanSegs);
+
+        var sites = new List<(string Name, double X, double Z)>();
+        void PickDistinctSite(string name, Func<StreamReachSegment, bool> pred)
         {
-            ("SteepCreek", 202.2, 47.1),
-            ("ForestCreek", 28.8, 99.8),
-            ("SWCreek", -105.5, -61.8),
-        };
+            foreach (StreamReachSegment s in scanSegs)
+            {
+                if (!pred(s))
+                    continue;
+                double mx = 0.5 * (s.StartXMeters.Meters().ToDisplayDouble() + s.EndXMeters.Meters().ToDisplayDouble());
+                double mz = 0.5 * (s.StartZMeters.Meters().ToDisplayDouble() + s.EndZMeters.Meters().ToDisplayDouble());
+                bool farEnough = true;
+                foreach ((_, double ex, double ez) in sites)
+                {
+                    if ((mx - ex) * (mx - ex) + (mz - ez) * (mz - ez) < 120.0 * 120.0)
+                    {
+                        farEnough = false;
+                        break;
+                    }
+                }
+                if (farEnough)
+                {
+                    sites.Add((name, mx, mz));
+                    return;
+                }
+            }
+        }
+
+        PickDistinctSite("SteepCreek", s => s.Kind == WaterKind.Creek && s.SlopeFrac.RiseOverRun().ToDisplayDouble() >= 0.045);
+        PickDistinctSite("ForestCreek", s => s.Kind == WaterKind.Creek && s.SlopeFrac.RiseOverRun().ToDisplayDouble() >= 0.015 && s.SlopeFrac.RiseOverRun().ToDisplayDouble() < 0.045);
+        PickDistinctSite("ValleyStream", s => (s.Kind is WaterKind.River or WaterKind.Creek) && s.SlopeFrac.RiseOverRun().ToDisplayDouble() < 0.030);
+        Assert.Equal(3, sites.Count);
 
         var segs = new List<StreamReachSegment>();
         foreach ((string name, double sx, double sz) in sites)
@@ -495,11 +525,17 @@ public class IntegratedWorldSystemsTests
         var scoutField = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
         var allSegs = new List<StreamReachSegment>(4096);
         scoutField.Hydrology.CollectStreamSegmentsInBounds(
-            Meter.Create(-1200.0), Meter.Create(-1200.0),
-            Meter.Create(1200.0), Meter.Create(1200.0),
+            Meter.Create(-1800.0), Meter.Create(-1800.0),
+            Meter.Create(1800.0), Meter.Create(1800.0),
             allSegs);
 
-        List<(double X, double Z)>? BuildReachPath(Func<StreamReachSegment, bool> startPredicate, double targetLenMeters)
+        List<(double X, double Z)>? BuildReachPath(
+            Func<StreamReachSegment, bool> startPredicate,
+            double targetLenMeters,
+            bool preferSteep = false,
+            double minMeanSlope = 0.0,
+            double maxReachSlope = double.PositiveInfinity,
+            double maxHopDepth = double.PositiveInfinity)
         {
             var starts = new List<StreamReachSegment>();
             foreach (StreamReachSegment seg in allSegs)
@@ -507,9 +543,16 @@ public class IntegratedWorldSystemsTests
                 if (startPredicate(seg))
                     starts.Add(seg);
             }
-            // Prefer largest discharge for rivers, cleanest mid-length reach for creeks.
-            starts.Sort((a, b) => b.DischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble()
-                .CompareTo(a.DischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble()));
+            if (preferSteep)
+            {
+                starts.Sort((a, b) => b.SlopeFrac.RiseOverRun().ToDisplayDouble()
+                    .CompareTo(a.SlopeFrac.RiseOverRun().ToDisplayDouble()));
+            }
+            else
+            {
+                starts.Sort((a, b) => b.DischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble()
+                    .CompareTo(a.DischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble()));
+            }
 
             foreach (StreamReachSegment seed in starts)
             {
@@ -519,13 +562,25 @@ public class IntegratedWorldSystemsTests
                     (seed.EndXMeters.Meters().ToDisplayDouble(), seed.EndZMeters.Meters().ToDisplayDouble()),
                 };
                 double totalLen = 0.0;
+                double slopeSum = 0.0;
+                int slopeCount = 0;
                 double curX = path[^1].X;
                 double curZ = path[^1].Z;
+                bool outOfBand = false;
                 for (int hop = 0; hop < 80 && totalLen < targetLenMeters; hop++)
                 {
                     WaterSample ws = scoutField.SampleStaticWater(Meter.Create(curX), Meter.Create(curZ));
                     if (!ws.IsSubmerged || ws.Kind is WaterKind.Lake or WaterKind.Tarn)
                         break;
+                    double hopSlope = ws.SlopeFrac.RiseOverRun().ToDisplayDouble();
+                    double hopDepth = ws.WaterDepthMeters.Meters().ToDisplayDouble();
+                    if (hopSlope > maxReachSlope || hopDepth > maxHopDepth)
+                    {
+                        outOfBand = true;
+                        break;
+                    }
+                    slopeSum += hopSlope;
+                    slopeCount++;
                     double fx = ws.FlowDirX.ToDisplayDouble();
                     double fz = ws.FlowDirZ.ToDisplayDouble();
                     double flen = Math.Sqrt(fx * fx + fz * fz);
@@ -556,7 +611,8 @@ public class IntegratedWorldSystemsTests
                     path.Add((curX, curZ));
                 }
 
-                if (totalLen >= targetLenMeters)
+                double meanSlope = slopeCount > 0 ? slopeSum / slopeCount : 0.0;
+                if (!outOfBand && totalLen >= targetLenMeters && meanSlope >= minMeanSlope)
                     return path;
             }
             return null;
@@ -566,12 +622,18 @@ public class IntegratedWorldSystemsTests
             s => s.Kind == WaterKind.River
                  && s.DischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble() >= 0.65
                  && s.SlopeFrac.RiseOverRun().ToDisplayDouble() <= 0.035,
-            targetLenMeters: 108.0);
+            targetLenMeters: 108.0,
+            maxReachSlope: 0.040);
         List<(double X, double Z)>? steepCreekPath = BuildReachPath(
             s => s.Kind == WaterKind.Creek
                  && s.SlopeFrac.RiseOverRun().ToDisplayDouble() >= 0.045
+                 && s.SlopeFrac.RiseOverRun().ToDisplayDouble() <= 0.075
                  && s.DischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble() >= 0.12,
-            targetLenMeters: 108.0);
+            targetLenMeters: 108.0,
+            preferSteep: false,
+            minMeanSlope: 0.025,
+            maxReachSlope: 0.085,
+            maxHopDepth: 1.00);
 
         Assert.NotNull(trunkRiverPath);
         Assert.NotNull(steepCreekPath);
@@ -1213,9 +1275,9 @@ public class IntegratedWorldSystemsTests
         double alpineTalusSum = 0.0;
         int alpineTalusCount = 0;
 
-        for (int z = -768; z <= 768; z += 48)
+        for (int z = -2048; z <= 2048; z += 128)
         {
-            for (int x = -768; x <= 768; x += 48)
+            for (int x = -2048; x <= 2048; x += 128)
             {
                 Meter xm = Meter.Create(x);
                 Meter zm = Meter.Create(z);
@@ -1226,24 +1288,24 @@ public class IntegratedWorldSystemsTests
                 double cobble = geo.SoilCobbleFractionFrac.ToDisplayDouble();
                 Assert.InRange(cobble, 0.08, 0.92);
 
-                double elev = field.ElevationAt(xm, zm).Meters().ToDisplayDouble();
+                double elevAsl = geo.EffectiveAslMeters.Meters().ToDisplayDouble();
                 double slopePct = field.SteepnessPctAt(xm, zm).Percent().ToDisplayDouble();
                 double soilM = geo.RegolithSoilThicknessMeters.Meters().ToDisplayDouble();
                 WaterSample ws = field.WaterAt(xm, zm);
                 if (ws.IsSubmerged)
                     continue;
 
-                if (elev < 20.0 && slopePct < 9.0 && soilM >= 1.35)
+                if (elevAsl < 2960.0 && slopePct < 10.0 && soilM >= 1.35)
                 {
                     meadowSum += cobble;
                     meadowCount++;
                 }
-                else if (elev >= 25.0 && elev <= 105.0 && slopePct >= 14.0 && slopePct <= 42.0)
+                else if (elevAsl >= 2850.0 && elevAsl <= 3450.0 && slopePct >= 14.0 && slopePct <= 42.0)
                 {
                     colluvialSum += cobble;
                     colluvialCount++;
                 }
-                else if ((elev >= 120.0 || slopePct >= 52.0) && soilM <= 0.65)
+                else if ((elevAsl >= 3400.0 || slopePct >= 52.0) && soilM <= 0.65)
                 {
                     alpineTalusSum += cobble;
                     alpineTalusCount++;

@@ -496,8 +496,8 @@ void fragment() {{{farCull}
     vec3 aut_col = mix(chart_leaf, mix(rockies_gold, warm_amber, smoothstep(0.55, 0.95, clone_n) * 0.65), smoothstep(0.20, 0.75, gold_t));
     leaf_col = mix(leaf_col, aut_col, smoothstep(0.05, 0.92, gold_t));
 
-    vec3 trunk_col = base_col * mix(1.0, 0.86, 1.0 - eff_leaf);
-    ALBEDO = mix(trunk_col, leaf_col, leaf_mask);
+    vec3 trunk_col = base_col * mix(0.76, 0.66, 1.0 - eff_leaf);
+    ALBEDO = mix(trunk_col, leaf_col * 0.84, leaf_mask);
     ALPHA = tex.a;
     ALPHA_SCISSOR_THRESHOLD = 0.42;
     ROUGHNESS = 0.92;
@@ -1045,24 +1045,29 @@ void fragment() {
     float base_scene_dist = sample_scene_dist(SCREEN_UV, INV_PROJECTION_MATRIX);
     float base_thickness = max(base_scene_dist - water_view_z, 0.0);
 
-    // Flow-advected organic lacy whitewater foam driven by Froude number (identical to dynamic_water.gdshader).
-    vec2 f_uv0 = wp * 0.35 - adv_vel * (p0 / cyc * 0.35);
-    vec2 f_uv1 = wp * 0.35 - adv_vel * (p1 / cyc * 0.35) + vec2(0.43, 0.29);
+    // Flow-stretched organic frothy whitewater streaks (identical to dynamic_water.gdshader — zero round marble dots!).
+    float vel_len = length(vel);
+    vec2 flow_dir = (vel_len > 0.04) ? (vel / vel_len) : vec2(1.0, 0.0);
+    vec2 flow_perp = vec2(-flow_dir.y, flow_dir.x);
+    vec2 flow_wp = vec2(dot(wp, flow_perp) * 0.62, dot(wp, flow_dir) * 0.20);
+    float flow_adv = vel_len * 0.22;
+    vec2 f_uv0 = flow_wp - vec2(0.0, flow_adv * (p0 / cyc));
+    vec2 f_uv1 = flow_wp - vec2(0.0, flow_adv * (p1 / cyc)) + vec2(0.43, 0.29);
     vec4 fc0 = texture(u_foam_caustics, f_uv0);
     vec4 fc1 = texture(u_foam_caustics, f_uv1);
-    vec4 fc_fine = texture(u_foam_caustics, wp * 0.85 - adv_vel * (p0 / cyc * 0.45) + vec2(0.17, 0.53));
+    vec4 fc_fine = texture(u_foam_caustics, flow_wp * vec2(1.9, 1.4) - vec2(0.0, flow_adv * 1.25 * (p0 / cyc)) + vec2(0.17, 0.53));
     vec4 fc_mean = vec4(0.32, 0.46, 0.18, 0.50);
     vec4 fc = clamp(fc_mean + ((fc0 - fc_mean) * w0 + (fc1 - fc_mean) * w1) * wnorm, vec4(0.0), vec4(1.0));
     float lace_web = clamp(fc.r * 0.62 + fc_fine.r * 0.38, 0.0, 1.0);
     float micro_bubbles = clamp(fc.g * 0.52 + fc_fine.g * 0.48, 0.0, 1.0);
     float cloud_breakup = fc.a;
-    float froth_pat = lace_web * 0.56 + micro_bubbles * 0.24 + cloud_breakup * 0.32;
+    float froth_pat = lace_web * 0.52 + micro_bubbles * 0.20 + cloud_breakup * 0.38;
 
-    float riffle_foam = smoothstep(0.58, 1.08, froude) * smoothstep(0.54, 0.88, froth_pat) * 0.42;
-    float rapid_foam = smoothstep(0.86, 1.44, froude) * smoothstep(0.40, 0.78, froth_pat + 0.08 * lace_web) * 0.84;
+    float riffle_foam = smoothstep(0.68, 1.20, froude) * smoothstep(0.42, 0.90, froth_pat) * 0.34;
+    float rapid_foam = smoothstep(0.92, 1.50, froude) * smoothstep(0.36, 0.84, froth_pat + 0.06 * lace_web) * 0.72;
     float foam_raw = max(riffle_foam, rapid_foam);
-    float foam_depth_gate = smoothstep(0.045, 0.12, frag_depth) * smoothstep(0.30, 0.75, frag_edge);
-    float foam_mask = clamp(foam_raw * foam_depth_gate, 0.0, 0.78);
+    float foam_depth_gate = smoothstep(0.065, 0.16, frag_depth) * smoothstep(0.36, 0.82, frag_edge);
+    float foam_mask = clamp(foam_raw * foam_depth_gate, 0.0, 0.66);
     float aeration_mask = clamp(
         smoothstep(0.58, 1.25, froude) * (0.45 + 0.55 * cloud_breakup) * 0.55 * foam_depth_gate,
         0.0, 0.80);
@@ -1188,10 +1193,10 @@ void fragment() {
     float ggx_spec = (ggx_d * spec_f * g_v * g_l) / max(4.0 * ndv * ndl, 1e-4);
     water_col += u_sun_color * min(ggx_spec * ndl, 5.0) * sun_vis * shore_refl_fade * (1.0 - foam_mask * 0.85) * (1.0 - fog_f);
 
-    // Aerated whitewater foam shaded with sun + sky + fog.
-    vec3 aerated_tint = vec3(0.44, 0.68, 0.74);
-    vec3 whitewater_col = vec3(0.94, 0.96, 0.98);
-    vec3 foam_col = mix(aerated_tint, whitewater_col, smoothstep(0.16, 0.50, foam_mask));
+    // Subdued natural creek froth streaks shaded with sun + sky + fog (zero stark white marble dots).
+    vec3 aerated_tint = vec3(0.44, 0.62, 0.66);
+    vec3 whitewater_col = vec3(0.84, 0.88, 0.90);
+    vec3 foam_col = mix(aerated_tint, whitewater_col, smoothstep(0.18, 0.56, foam_mask));
     vec3 foam_lit = mix(foam_col * (u_sky_horizon * 0.48 + u_sun_color * (0.28 + 0.72 * ndl)), u_fog_color, fog_f);
 
     vec3 final_col = mix(water_col, foam_lit, foam_mask);
@@ -1263,7 +1268,7 @@ void fragment() {
         wetMat.SetShaderParameter("u_mesh_up", new Vector3(0f, 1f, 0f));
         wetMat.SetShaderParameter("u_root_plunge", 0.0f);
         wetMat.SetShaderParameter("u_albedo_tex", whiteTex);
-        wetMat.SetShaderParameter("u_albedo_color", new Color(0.50f, 0.49f, 0.47f));
+        wetMat.SetShaderParameter("u_albedo_color", new Color(0.34f, 0.33f, 0.31f));
         wetMat.SetShaderParameter("u_uv_scale", Vector2.One);
         wetMat.SetShaderParameter("u_uv_offset", Vector2.Zero);
         wetMat.SetShaderParameter("u_is_rock", 1.0f);
@@ -1273,8 +1278,8 @@ void fragment() {
         wetMat.SetShaderParameter("u_has_roughness", 0.0f);
         wetMat.SetShaderParameter("u_has_ao", 0.0f);
         wetMat.SetShaderParameter("u_blend_height", 0.14f);
-        wetMat.SetShaderParameter("u_roughness", 0.24f);
-        wetMat.SetShaderParameter("u_specular", 0.58f);
+        wetMat.SetShaderParameter("u_roughness", 0.44f);
+        wetMat.SetShaderParameter("u_specular", 0.32f);
         wetMat.SetShaderParameter("u_wet_rock", 1.0f);
         RegisterGroundSeamMaterial(wetMat);
         return wetMat;
@@ -1558,12 +1563,12 @@ void fragment() {
                     standardMaterial3D.CullMode = BaseMaterial3D.CullModeEnum.Disabled;
                     if (flag)
                     {
-                        // Realistic Colorado summer aspen olive-yellow-green (softens neon lime-green to blend with conifers)
-                        standardMaterial3D.AlbedoColor = new Color(0.86f, 0.84f, 0.66f);
-                        standardMaterial3D.Roughness = 0.88f;
-                        standardMaterial3D.MetallicSpecular = 0.12f;
+                        // Natural muted Colorado summer aspen olive-green (avoids luminous mid-distance glow in shadow)
+                        standardMaterial3D.AlbedoColor = new Color(0.74f, 0.74f, 0.56f);
+                        standardMaterial3D.Roughness = 0.90f;
+                        standardMaterial3D.MetallicSpecular = 0.08f;
                         standardMaterial3D.BacklightEnabled = true;
-                        standardMaterial3D.Backlight = new Color(0.36f, 0.40f, 0.18f);
+                        standardMaterial3D.Backlight = new Color(0.16f, 0.20f, 0.08f);
                     }
                     else
                     {
@@ -1939,13 +1944,18 @@ void fragment() {
             capArrays[(int)Mesh.ArrayType.Index] = capIndices.ToArray();
             int capSurfIdx = outMesh.GetSurfaceCount();
             outMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, capArrays);
+            BuildSnagEndCapTextures(out ImageTexture endCapAlbedo, out ImageTexture endCapNormal);
             var capMat = new StandardMaterial3D
             {
                 ResourceName = "FallenSnagEndCapHeartwood",
-                AlbedoColor = new Color(0.46f, 0.37f, 0.26f),
-                Roughness = 0.94f,
+                AlbedoColor = Colors.White,
+                AlbedoTexture = endCapAlbedo,
+                NormalEnabled = true,
+                NormalTexture = endCapNormal,
+                NormalScale = 1.20f,
+                Roughness = 0.95f,
                 Metallic = 0.0f,
-                MetallicSpecular = 0.05f,
+                MetallicSpecular = 0.04f,
                 CullMode = BaseMaterial3D.CullModeEnum.Disabled,
             };
             outMesh.SurfaceSetMaterial(capSurfIdx, capMat);
@@ -2032,43 +2042,183 @@ void fragment() {
 
         Vector3 capNorm = isBottom ? Vector3.Down : Vector3.Up;
         int centerIdx = verts.Count;
-        // Slight organic recess/splinter offset at center so the snapped butt reads as solid wood.
-        float centerY = isBottom ? capY + 0.025f : capY - 0.020f;
+        // Concave decayed heartwood pith recess + subtle jagged/splintered rim variation around the snapped log end.
+        float signY = isBottom ? 1.0f : -1.0f;
+        float centerY = capY + signY * 0.032f;
         verts.Add(new Vector3(cx, centerY, cz));
         normals.Add(capNorm);
         uvs.Add(new Vector2(0.5f, 0.5f));
+
+        int midRingStart = verts.Count;
+        for (int s = 0; s < Sectors; s++)
+        {
+            float ang = (s / (float)Sectors) * MathF.Tau;
+            float r = sectorR[s] * 0.52f;
+            float splinterMid = (0.014f * MathF.Sin(ang * 3.0f + (isBottom ? 0.4f : 2.1f))
+                + 0.008f * MathF.Cos(ang * 7.0f - 0.8f));
+            float px = cx + MathF.Cos(ang) * r;
+            float pz = cz + MathF.Sin(ang) * r;
+            verts.Add(new Vector3(px, capY + signY * (0.012f + splinterMid), pz));
+            normals.Add(capNorm);
+            uvs.Add(new Vector2(0.5f + 0.24f * MathF.Cos(ang), 0.5f + 0.24f * MathF.Sin(ang)));
+        }
 
         int ringStart = verts.Count;
         for (int s = 0; s < Sectors; s++)
         {
             float ang = (s / (float)Sectors) * MathF.Tau;
             float r = sectorR[s];
+            float splinterRim = (0.018f * MathF.Sin(ang * 4.0f + (isBottom ? 1.2f : 3.5f))
+                + 0.011f * MathF.Cos(ang * 9.0f + 0.6f));
             float px = cx + MathF.Cos(ang) * r;
             float pz = cz + MathF.Sin(ang) * r;
-            verts.Add(new Vector3(px, capY, pz));
+            verts.Add(new Vector3(px, capY + signY * splinterRim, pz));
             normals.Add(capNorm);
-            uvs.Add(new Vector2(0.5f + 0.45f * MathF.Cos(ang), 0.5f + 0.45f * MathF.Sin(ang)));
+            uvs.Add(new Vector2(0.5f + 0.47f * MathF.Cos(ang), 0.5f + 0.47f * MathF.Sin(ang)));
         }
 
         for (int s = 0; s < Sectors; s++)
         {
-            int a = ringStart + s;
-            int b = ringStart + ((s + 1) % Sectors);
+            int nextS = (s + 1) % Sectors;
+            int mA = midRingStart + s;
+            int mB = midRingStart + nextS;
+            int rA = ringStart + s;
+            int rB = ringStart + nextS;
             if (isBottom)
             {
-                indices.Add(centerIdx);
-                indices.Add(a);
-                indices.Add(b);
+                indices.Add(centerIdx); indices.Add(mA); indices.Add(mB);
+                indices.Add(mA); indices.Add(rA); indices.Add(rB);
+                indices.Add(mA); indices.Add(rB); indices.Add(mB);
             }
             else
             {
-                indices.Add(centerIdx);
-                indices.Add(b);
-                indices.Add(a);
+                indices.Add(centerIdx); indices.Add(mB); indices.Add(mA);
+                indices.Add(mA); indices.Add(rB); indices.Add(rA);
+                indices.Add(mA); indices.Add(mB); indices.Add(rB);
             }
         }
 
         return fallbackR;
+    }
+
+    private static void BuildSnagEndCapTextures(out ImageTexture albedoTex, out ImageTexture normalTex)
+    {
+        const int Size = 256;
+        byte[] alb = new byte[Size * Size * 4];
+        float[] height = new float[Size * Size];
+
+        // 7 deterministic radial checking/drying crack azimuths radiating from heartwood pith.
+        float[] crackAngles = { 0.18f, 1.07f, 1.94f, 2.86f, 3.79f, 4.62f, 5.51f };
+        float[] crackReach = { 0.94f, 0.72f, 0.88f, 0.64f, 0.96f, 0.78f, 0.84f };
+
+        for (int y = 0; y < Size; y++)
+        {
+            float vy = (y + 0.5f) / Size * 2.0f - 1.0f;
+            for (int x = 0; x < Size; x++)
+            {
+                float vx = (x + 0.5f) / Size * 2.0f - 1.0f;
+                float r = MathF.Sqrt(vx * vx + vy * vy);
+                float ang = MathF.Atan2(vy, vx);
+                if (ang < 0f) ang += MathF.Tau;
+
+                // Organic ring wobble (asymmetrical tree growth + knot swell).
+                float warp = 0.036f * MathF.Sin(ang * 2.0f + 0.7f)
+                           + 0.022f * MathF.Cos(ang * 5.0f - 1.1f)
+                           + 0.012f * MathF.Sin(ang * 9.0f + r * 6.0f);
+                float rw = MathF.Max(0.0f, r + warp * Math.Clamp(r * 1.4f, 0.0f, 1.0f));
+
+                // Concentric growth rings: warm earlywood vs dark dense latewood bands.
+                float ringPhase = rw * 24.0f + 0.45f * MathF.Sin(rw * 7.5f + ang * 2.0f);
+                float ringFract = ringPhase - MathF.Floor(ringPhase);
+                float latewood = GodotMath.SmoothStep01(0.68f, 0.92f, ringFract) * (1.0f - GodotMath.SmoothStep01(0.92f, 1.0f, ringFract));
+
+                // Fine wood-fiber grain & pith speckle.
+                uint h = (uint)(x * 374761393 + y * 668265263);
+                h = (h ^ (h >> 13)) * 1274126177u;
+                float grain = ((h ^ (h >> 16)) & 0xFFFFu) / 65535.0f;
+                float rayFiber = 0.5f + 0.5f * MathF.Sin(ang * 42.0f + rw * 8.0f);
+
+                // Heartwood rot core (r < 0.30) -> warm aged heartwood -> weathered grey sapwood -> dark outer bark collar.
+                float rotMask = 1.0f - GodotMath.SmoothStep01(0.08f, 0.34f, rw + (grain - 0.5f) * 0.06f);
+                float sapwoodMask = GodotMath.SmoothStep01(0.64f, 0.86f, rw);
+                float barkRim = GodotMath.SmoothStep01(0.87f, 0.96f, rw);
+
+                float cr = Mathf.Lerp(0.45f, 0.23f, latewood);
+                float cg = Mathf.Lerp(0.35f, 0.16f, latewood);
+                float cb = Mathf.Lerp(0.24f, 0.10f, latewood);
+
+                // Blend weathered pale-grey sapwood outer ring.
+                cr = Mathf.Lerp(cr, Mathf.Lerp(0.40f, 0.28f, latewood), sapwoodMask * 0.72f);
+                cg = Mathf.Lerp(cg, Mathf.Lerp(0.37f, 0.26f, latewood), sapwoodMask * 0.72f);
+                cb = Mathf.Lerp(cb, Mathf.Lerp(0.32f, 0.22f, latewood), sapwoodMask * 0.72f);
+
+                // Darken decaying pith / heartwood rot in center.
+                float rotDepth = rotMask * (0.65f + 0.35f * grain);
+                cr = Mathf.Lerp(cr, 0.13f, rotDepth * 0.82f);
+                cg = Mathf.Lerp(cg, 0.09f, rotDepth * 0.82f);
+                cb = Mathf.Lerp(cb, 0.06f, rotDepth * 0.82f);
+
+                // Dark bark collar at outer perimeter.
+                cr = Mathf.Lerp(cr, 0.16f, barkRim * 0.85f);
+                cg = Mathf.Lerp(cg, 0.13f, barkRim * 0.85f);
+                cb = Mathf.Lerp(cb, 0.10f, barkRim * 0.85f);
+
+                // Radial checking/drying cracks.
+                float crackMask = 0.0f;
+                for (int ci = 0; ci < crackAngles.Length; ci++)
+                {
+                    float ca = crackAngles[ci] + 0.055f * MathF.Sin(r * 10.0f + ci * 1.9f);
+                    float da = MathF.Abs(ang - ca);
+                    if (da > MathF.PI) da = MathF.Tau - da;
+                    float arcDist = da * MathF.Max(r, 0.05f);
+                    float width = Mathf.Lerp(0.024f, 0.006f, Math.Clamp(r / crackReach[ci], 0.0f, 1.0f));
+                    float reachGate = 1.0f - GodotMath.SmoothStep01(crackReach[ci] - 0.10f, crackReach[ci], r);
+                    float cHit = (1.0f - GodotMath.SmoothStep01(width * 0.35f, width, arcDist)) * reachGate;
+                    if (cHit > crackMask) crackMask = cHit;
+                }
+
+                float microVar = 0.88f + 0.16f * grain + 0.06f * rayFiber;
+                cr = Mathf.Lerp(cr * microVar, 0.045f, crackMask * 0.92f);
+                cg = Mathf.Lerp(cg * microVar, 0.035f, crackMask * 0.92f);
+                cb = Mathf.Lerp(cb * microVar, 0.025f, crackMask * 0.92f);
+
+                int idx = (y * Size + x) * 4;
+                alb[idx + 0] = GodotMath.ClampByte(cr);
+                alb[idx + 1] = GodotMath.ClampByte(cg);
+                alb[idx + 2] = GodotMath.ClampByte(cb);
+                alb[idx + 3] = 255;
+
+                height[y * Size + x] = (1.0f - latewood * 0.25f) * (1.0f - rotDepth * 0.55f) * (1.0f - crackMask * 0.95f) + grain * 0.08f;
+            }
+        }
+
+        byte[] nrm = new byte[Size * Size * 4];
+        for (int y = 0; y < Size; y++)
+        {
+            int y0 = Math.Max(0, y - 1);
+            int y1 = Math.Min(Size - 1, y + 1);
+            for (int x = 0; x < Size; x++)
+            {
+                int x0 = Math.Max(0, x - 1);
+                int x1 = Math.Min(Size - 1, x + 1);
+                float dx = (height[y * Size + x1] - height[y * Size + x0]) * 3.8f;
+                float dy = (height[y1 * Size + x] - height[y0 * Size + x]) * 3.8f;
+                Vector3 n = new Vector3(-dx, -dy, 1.0f).Normalized();
+                int idx = (y * Size + x) * 4;
+                nrm[idx + 0] = GodotMath.ClampByte(n.X * 0.5f + 0.5f);
+                nrm[idx + 1] = GodotMath.ClampByte(n.Y * 0.5f + 0.5f);
+                nrm[idx + 2] = GodotMath.ClampByte(n.Z * 0.5f + 0.5f);
+                nrm[idx + 3] = 255;
+            }
+        }
+
+        Image albImg = Image.CreateFromData(Size, Size, false, Image.Format.Rgba8, alb);
+        albImg.GenerateMipmaps();
+        albedoTex = ImageTexture.CreateFromImage(albImg);
+
+        Image nrmImg = Image.CreateFromData(Size, Size, false, Image.Format.Rgba8, nrm);
+        nrmImg.GenerateMipmaps();
+        normalTex = ImageTexture.CreateFromImage(nrmImg);
     }
 
     private static MeshAsset[] LoadFlatGltfVariants(string resPath, Color albedoMultiplier)
@@ -3000,9 +3150,12 @@ uniform sampler2DArray normal_arr : hint_normal, filter_linear_mipmap_anisotropi
 uniform sampler2D u_dyn_surface_tex : filter_linear, repeat_disable;
 uniform vec2 u_dyn_surface_origin_xz = vec2(0.0, 0.0);
 uniform float u_dyn_surface_span_m = 128.0;
+uniform float u_asl_datum_m = 2400.0;
+uniform float u_asl_scale = 1.0;
+uniform float u_asl_y_offset_m = 0.0;
 uniform sampler2D u_snow_lut_tex : filter_linear, repeat_disable;
-uniform float u_snow_lut_min_elev_m = 2800.0;
-uniform float u_snow_lut_max_elev_m = 4000.0;
+uniform float u_snow_lut_min_elev_m = 2400.0;
+uniform float u_snow_lut_max_elev_m = 4500.0;
 uniform float u_snow_lut_enabled = 0.0;
 uniform float u_snow_cover = 0.0;
 uniform float u_snow_melt = 0.5;
@@ -3411,7 +3564,8 @@ void vertex() {
 
     float pixel_swe_m = 0.0;
     if (u_snow_lut_enabled > 0.5) {
-        float elev_asl = 2820.0 + clamp((bare_y - 3.0) / 277.0, 0.0, 1.4) * 1000.0;
+        float raw_asl = u_asl_datum_m + (bare_y - u_asl_y_offset_m) * u_asl_scale;
+        float elev_asl = (u_asl_scale > 1.5) ? clamp(raw_asl, u_asl_datum_m, u_asl_datum_m + 1400.0) : raw_asl;
         float band_t = clamp((elev_asl - u_snow_lut_min_elev_m) / max(u_snow_lut_max_elev_m - u_snow_lut_min_elev_m, 1.0), 0.0, 1.0);
         float v_band = (0.5 + band_t * 7.0) / 8.0;
         float swe_flat  = textureLod(u_snow_lut_tex, vec2(0.5 / 6.0, v_band), 0.0).r;
@@ -3472,15 +3626,18 @@ void vertex() {
     vec3 world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
     // Lower covered snow vertices strictly underneath SnowDeformMesh3D (1.4 m inset inside 18x18 m patch)
     // in vertex() instead of fragment discard so Godot 4 Forward+ keeps position-only Depth & Shadow passes.
+    // Cap drop strictly to snow_depth_m * 0.92 with smooth inset feathering so terrain never digs below bare_y.
     if (u_deform_patch_enabled > 0.5) {
         float deform_slope_mask = cliff_ok * smoothstep(0.015, 0.045, snow_depth_m);
         if (snow_depth_m > 0.025 && deform_slope_mask > 0.65) {
             vec2 d_uv = (world_pos.xz - u_deform_patch_origin_xz) / max(u_deform_patch_span_m, 1.0);
             float margin = 1.4 / max(u_deform_patch_span_m, 1.0);
-            if (d_uv.x > margin && d_uv.x < (1.0 - margin)
-                && d_uv.y > margin && d_uv.y < (1.0 - margin)) {
-                VERTEX.y -= 0.85;
-                world_pos.y -= 0.85;
+            float edge_min = min(min(d_uv.x, 1.0 - d_uv.x), min(d_uv.y, 1.0 - d_uv.y));
+            float drop_mask = smoothstep(margin, margin + 0.06, edge_min);
+            if (drop_mask > 0.001) {
+                float drop_m = min(0.85, snow_depth_m * 0.92) * drop_mask;
+                VERTEX.y -= drop_m;
+                world_pos.y -= drop_m;
             }
         }
     }
@@ -3819,10 +3976,11 @@ void fragment() {
     vec3 wn_snow = normalize(v_world_norm);
     float emergent_drift = max(0.15, v_snow_info.w);
     float emergent_drift_bias = clamp(emergent_drift - 1.0, -0.65, 0.85);
+    float frag_raw_asl = u_asl_datum_m + (v_tri_pos.y - u_asl_y_offset_m) * u_asl_scale;
+    float frag_elev_asl = (u_asl_scale > 1.5) ? clamp(frag_raw_asl, u_asl_datum_m, u_asl_datum_m + 1400.0) : frag_raw_asl;
     float pixel_swe_m = 0.0;
     if (u_snow_lut_enabled > 0.5) {
-        float elev_asl = 2820.0 + clamp((v_tri_pos.y - 3.0) / 277.0, 0.0, 1.4) * 1000.0;
-        float band_t = clamp((elev_asl - u_snow_lut_min_elev_m) / max(u_snow_lut_max_elev_m - u_snow_lut_min_elev_m, 1.0), 0.0, 1.0);
+        float band_t = clamp((frag_elev_asl - u_snow_lut_min_elev_m) / max(u_snow_lut_max_elev_m - u_snow_lut_min_elev_m, 1.0), 0.0, 1.0);
         float v_band = (0.5 + band_t * 7.0) / 8.0;
         float swe_flat  = texture(u_snow_lut_tex, vec2(0.5 / 6.0, v_band)).r;
         float swe_south = texture(u_snow_lut_tex, vec2(1.5 / 6.0, v_band)).r;
@@ -3855,21 +4013,21 @@ void fragment() {
     float north_crevice_hold = northness * smoothstep(0.42, 0.64, v_world_norm.y) * 0.40;
     float slope_snow_ok = clamp(max(cliff_shed, north_crevice_hold), 0.0, 1.0);
     float snow_warp = 0.0;
-    if (w0.w > 0.001 || (v_cam_dist > 38.0 && v_world_pos.y > 4.0)) {
+    if (w0.w > 0.001 || (v_cam_dist > 38.0 && frag_elev_asl > 2500.0)) {
         snow_warp = (fbm4(v_tri_pos * 0.0085) - 0.5) * 95.0 + (fbm4(v_tri_pos * 0.022) - 0.5) * 42.0;
     }
     float snow_w = 0.0;
     if (w0.w > 0.001) {
         float steep_snow_ok = smoothstep(0.70, 0.84, v_world_norm.y);
-        float high_elev_snow = smoothstep(175.0, 235.0, v_world_pos.y + snow_warp + northness * 26.0 - sun_exposure * 24.0 + emergent_drift_bias * 28.0);
-        float bowl_snow = smoothstep(0.76, 0.88, v_world_norm.y) * smoothstep(155.0, 215.0, v_world_pos.y + snow_warp * 0.75 + northness * 22.0 + emergent_drift_bias * 24.0);
+        float high_elev_snow = smoothstep(3750.0, 4050.0, frag_elev_asl + snow_warp * 1.4 + northness * 90.0 - sun_exposure * 85.0 + emergent_drift_bias * 95.0);
+        float bowl_snow = smoothstep(0.76, 0.88, v_world_norm.y) * smoothstep(3650.0, 3950.0, frag_elev_asl + snow_warp * 1.05 + northness * 75.0 + emergent_drift_bias * 80.0);
         snow_w = w0.w * max(high_elev_snow * max(steep_snow_ok, north_crevice_hold * 0.65), bowl_snow);
         if (u_snow_lut_enabled > 0.5) {
             snow_w *= smoothstep(0.004, 0.075, pixel_swe_m);
         }
     }
     float exposed_rock_from_snow = max(w0.w - snow_w, 0.0);
-    float alpine_gravel = smoothstep(95.0, 140.0, v_world_pos.y);
+    float alpine_gravel = smoothstep(3150.0, 3380.0, frag_elev_asl);
 
     bool need_rock = (w0.z > 0.001) || (exposed_rock_from_snow > 0.001) || (w1.x > 0.001 && (alpine_gravel > 0.002 || v_world_norm.y < 0.85));
     vec3 rock_alb_base = vec3(0.0);
@@ -4186,10 +4344,10 @@ void fragment() {
     // face ever mipmaps into smooth flat beige clay or puffy golf-ball dimples!
     // Cover ALL mid-far mountain faces using world-space coordinates (v_world_pos)
     // so FarRing & distant LOD cells have crisp fractured granite matching 3D boulders!
-    float steep_hill_w = (w0.y + w0.x) * (1.0 - smoothstep(0.84, 0.97, v_world_norm.y)) * smoothstep(16.0, 48.0, v_world_pos.y);
+    float steep_hill_w = (w0.y + w0.x) * (1.0 - smoothstep(0.84, 0.97, v_world_norm.y)) * smoothstep(3220.0, 3480.0, frag_elev_asl);
     float alpine_w = clamp(w0.z + w0.w + w1.x + steep_hill_w, 0.0, 1.0);
     float mid_far_alpine = smoothstep(38.0, 115.0, v_cam_dist)
-                         * smoothstep(10.0, 32.0, v_world_pos.y + snow_warp * 0.06)
+                         * smoothstep(2850.0, 3150.0, frag_elev_asl + snow_warp * 0.25)
                          * smoothstep(0.05, 0.28, alpine_w);
     if (mid_far_alpine > 0.002) {
         vec3 wp = v_world_pos;
@@ -4277,7 +4435,7 @@ void fragment() {
         mountain_rock = mix(mountain_rock, mountain_rock * vec3(0.28, 0.30, 0.34), clamp(slab_crack * (0.58 + 0.42 * steep_cliff), 0.0, 0.76));
 
         // Colorado sunlit mountain benches: dry olive-buff alpine grass & scattered dark evergreen pine clusters
-        float veg_elev = smoothstep(14.0, 32.0, wp.y) * (1.0 - smoothstep(145.0, 200.0, wp.y));
+        float veg_elev = smoothstep(2480.0, 2620.0, frag_elev_asl) * (1.0 - smoothstep(3380.0, 3620.0, frag_elev_asl));
         float veg_slope = smoothstep(0.58, 0.84, v_world_norm.y);
         float grass_patch = fbm4(wp * 0.022 + w_m * 0.85) * 0.58 + fbm4(wp * 0.09) * 0.42;
         float grass_mask = veg_elev * veg_slope * smoothstep(0.38, 0.66, grass_patch) * (1.0 - steep_cliff * 0.78);
@@ -4286,7 +4444,7 @@ void fragment() {
         vec3 alp_grass_col = mix(lush_alp_grass, dry_buff_grass, smoothstep(0.15, 0.85, u_grass_curing_frac));
         mountain_rock = mix(mountain_rock, alp_grass_col, grass_mask * 0.72);
 
-        float far_pine_zone = smoothstep(145.0, 260.0, v_cam_dist) * (1.0 - smoothstep(115.0, 165.0, wp.y)) * smoothstep(0.48, 0.76, v_world_norm.y);
+        float far_pine_zone = smoothstep(145.0, 260.0, v_cam_dist) * (1.0 - smoothstep(3320.0, 3520.0, frag_elev_asl)) * smoothstep(0.48, 0.76, v_world_norm.y);
         if (far_pine_zone > 0.002) {
             float stand_n = fbm4(wp * 0.018 + vec3(5.3, 1.1, 2.7));
             float crown_d = vnoise3(wp * 0.22 + w_m * 1.4) * 0.62 + vnoise3(wp * 0.46) * 0.38;
@@ -4299,8 +4457,8 @@ void fragment() {
         vec3 chute_coord = vec3(wp.x * 0.018 + wp.z * 0.014, wp.y * 0.0055, wp.z * 0.018 - wp.x * 0.014);
         float chute_n = 1.0 - abs(fbm4(chute_coord + w_m * 0.65) * 2.0 - 1.0);
         float couloir_ribbon = smoothstep(0.62, 0.86, chute_n) * smoothstep(0.45, 0.82, v_world_norm.y);
-        float high_summit_cap = smoothstep(0.76, 0.88, v_world_norm.y) * smoothstep(185.0, 245.0, wp.y + snow_warp * 0.45 + northness * 22.0 - sun_exposure * 18.0 + emergent_drift_bias * 24.0);
-        float high_chute_elev = smoothstep(145.0, 210.0, wp.y + snow_warp * 0.35 + northness * 20.0 - sun_exposure * 18.0 + emergent_drift_bias * 24.0);
+        float high_summit_cap = smoothstep(0.76, 0.88, v_world_norm.y) * smoothstep(3780.0, 4120.0, frag_elev_asl + snow_warp * 0.75 + northness * 75.0 - sun_exposure * 65.0 + emergent_drift_bias * 85.0);
+        float high_chute_elev = smoothstep(3550.0, 3880.0, frag_elev_asl + snow_warp * 0.60 + northness * 70.0 - sun_exposure * 65.0 + emergent_drift_bias * 85.0);
         float snow_gully = clamp(max(couloir_ribbon * high_chute_elev * smoothstep(0.08, 0.45, w0.w + 0.25 * high_chute_elev), high_summit_cap * w0.w), 0.0, 1.0);
         if (u_snow_lut_enabled > 0.5) {
             snow_gully *= smoothstep(0.004, 0.075, pixel_swe_m);
@@ -4400,7 +4558,7 @@ void fragment() {
         float snow_raw = u_snow_cover
                        + cold_shelter * mix(0.28, 0.14, u_snow_cover)
                        - sun_exposure * mix(0.24, 0.10, u_snow_cover)
-                       + smoothstep(24.0, 140.0, v_world_pos.y) * 0.16
+                       + smoothstep(2720.0, 3450.0, frag_elev_asl) * 0.16
                        + dyn_snow_mod
                        - dyn_wet_melt
                        - rock_shed
@@ -4552,7 +4710,7 @@ void fragment() {
     vec3 canopy_tint = mix(mix(vec3(0.52, 0.57, 0.50), vec3(0.76, 0.82, 0.70), airy_meadow), vec3(0.58, 0.65, 0.76), combined_snow);
     alb *= mix(vec3(1.0), canopy_tint, clamp(v_eco.y, 0.0, 1.0) * eco_shade_str);
 
-    float aerial = smoothstep(460.0, 2600.0, v_cam_dist) * smoothstep(65.0, 175.0, v_world_pos.y);
+    float aerial = smoothstep(900.0, 16000.0, v_cam_dist) * smoothstep(2950.0, 3650.0, frag_elev_asl);
     vec3 slate_haze = vec3(0.24, 0.31, 0.44);
     alb = mix(alb, mix(alb * vec3(0.78, 0.86, 1.04), slate_haze, 0.58), aerial * 0.72);
 
@@ -4602,9 +4760,12 @@ void light() {
         mat.SetShaderParameter("u_deform_patch_enabled", 0.0f);
         Image blankSnowLut = Image.CreateEmpty(6, 8, false, Image.Format.Rf);
         blankSnowLut.Fill(new Color(0f, 0f, 0f, 1f));
+        mat.SetShaderParameter("u_asl_datum_m", 2400.0f);
+        mat.SetShaderParameter("u_asl_scale", 1.0f);
+        mat.SetShaderParameter("u_asl_y_offset_m", 0.0f);
         mat.SetShaderParameter("u_snow_lut_tex", ImageTexture.CreateFromImage(blankSnowLut));
-        mat.SetShaderParameter("u_snow_lut_min_elev_m", 2800.0f);
-        mat.SetShaderParameter("u_snow_lut_max_elev_m", 4000.0f);
+        mat.SetShaderParameter("u_snow_lut_min_elev_m", 2400.0f);
+        mat.SetShaderParameter("u_snow_lut_max_elev_m", 4500.0f);
         mat.SetShaderParameter("u_snow_lut_enabled", 0.0f);
         mat.SetShaderParameter("u_snow_cover", 0.0f);
         mat.SetShaderParameter("u_snow_melt", 0.5f);
@@ -4782,9 +4943,12 @@ uniform float u_is_root = 0.0;
 uniform float u_wet_rock = 0.0;
 uniform float u_prop_snow_cover = 0.0;
 uniform float u_prop_snow_melt = 0.5;
+uniform float u_asl_datum_m = 2400.0;
+uniform float u_asl_scale = 1.0;
+uniform float u_asl_y_offset_m = 0.0;
 uniform sampler2D u_snow_lut_tex : filter_linear, repeat_disable;
-uniform float u_snow_lut_min_elev_m = 2800.0;
-uniform float u_snow_lut_max_elev_m = 4000.0;
+uniform float u_snow_lut_min_elev_m = 2400.0;
+uniform float u_snow_lut_max_elev_m = 4500.0;
 uniform float u_snow_lut_enabled = 0.0;
 
 varying float v_height_m;
@@ -4983,7 +5147,8 @@ void vertex() {{
         vec3 inst_world = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
         float snow_depth_m = 0.0;
         if (u_snow_lut_enabled > 0.5) {{
-            float elev_asl = 2820.0 + clamp((inst_world.y - 3.0) / 277.0, 0.0, 1.4) * 1000.0;
+            float raw_asl = u_asl_datum_m + (inst_world.y - u_asl_y_offset_m) * u_asl_scale;
+            float elev_asl = (u_asl_scale > 1.5) ? clamp(raw_asl, u_asl_datum_m, u_asl_datum_m + 1400.0) : raw_asl;
             float band_t = clamp((elev_asl - u_snow_lut_min_elev_m) / max(u_snow_lut_max_elev_m - u_snow_lut_min_elev_m, 1.0), 0.0, 1.0);
             float v_band = (0.5 + band_t * 7.0) / 8.0;
             float swe_flat = textureLod(u_snow_lut_tex, vec2(0.5 / 6.0, v_band), 0.0).r;
@@ -5082,9 +5247,12 @@ void fragment() {{
                 ? mix(0.56, 1.0, smoothstep(0.0, 0.16, h_ao))
                 : mix(0.42, 1.0, smoothstep(0.0, 0.34, h_ao))));
 
+    float p_raw_asl = u_asl_datum_m + (v_world_pos.y - u_asl_y_offset_m) * u_asl_scale;
+    float p_elev_asl = (u_asl_scale > 1.5) ? clamp(p_raw_asl, u_asl_datum_m, u_asl_datum_m + 1400.0) : p_raw_asl;
+
     if (u_is_rock > 0.5) {{
         // 1. Complete bedrock color harmonization against medium weathered granite
-        float alpine_f = smoothstep(75.0, 125.0, v_world_pos.y);
+        float alpine_f = smoothstep(3080.0, 3260.0, p_elev_asl);
         float harm = u_is_scree > 0.5
             ? clamp(max(u_rock_harm, mix(0.92, 0.95, alpine_f)), 0.0, 0.95)
             : clamp(max(u_rock_harm, mix(0.86, 0.94, alpine_f)), 0.0, 0.94);
@@ -5105,10 +5273,10 @@ void fragment() {{
         vec3 matched_rock = bedrock_base * clamp(0.92 + sqrt(max(rl, 0.01)) * 0.36, 0.90, 1.32);
         alb = mix(alb, matched_rock, harm);
 
-        // 2 & 3. Crustose lichen across rocky hills, talus slopes, boulders, and crags below 210 m elev
-        float bio_elev_fade = (1.0 - smoothstep(95.0, 125.0, v_world_pos.y)) * (1.0 - alpine_f);
+        // 2 & 3. Crustose lichen across rocky hills, talus slopes, boulders, and crags below high alpine snowline
+        float bio_elev_fade = (1.0 - smoothstep(3150.0, 3260.0, p_elev_asl)) * (1.0 - alpine_f);
         float cam_dist_fade = 1.0 - smoothstep(45.0, 90.0, length(v_world_pos - CAMERA_POSITION_WORLD));
-        float lichen_keep = (1.0 - smoothstep(165.0, 210.0, v_world_pos.y)) * cam_dist_fade * (u_is_scree > 0.5 ? 0.60 : 1.0);
+        float lichen_keep = (1.0 - smoothstep(3550.0, 3850.0, p_elev_asl)) * cam_dist_fade * (u_is_scree > 0.5 ? 0.60 : 1.0);
         float lichen_any = 0.0;
         if (lichen_keep > 0.002 && v_world_norm.y > 0.12) {{
             vec2 l_uv_x = v_world_pos.zy * 1.4;
@@ -5176,8 +5344,8 @@ void fragment() {{
         if (u_wet_rock > 0.01) {{
             float wet_var = clamp(0.84 + 0.30 * fbm4(v_world_pos * 2.8 + vec3(1.3, 4.1, 2.7)), 0.72, 1.0);
             float wet_m = clamp(u_wet_rock * wet_var, 0.0, 1.0);
-            alb *= mix(1.0, 0.56, wet_m);
-            rgh = mix(rgh, 0.24, wet_m);
+            alb *= mix(1.0, 0.52, wet_m);
+            rgh = mix(rgh, 0.38, wet_m);
         }}
     }} else {{
         if (u_is_deadwood > 0.5) {{
@@ -5215,11 +5383,17 @@ void fragment() {{
 
         if (u_is_root < 0.5 && u_is_deadwood < 0.5) {{
             if (is_aspen_bark > 0.01) {{
-                // Powdery warm parchment-grey / chalky buff Colorado aspen bark (muted from stark white, zero mint cast)
+                // Weathered pale cream-grey Colorado aspen bark (tamed from chalk-white glow to ~0.58-0.66 max albedo)
+                // with stronger dark horizontal lenticel bands and branch knot scars so mid-distance trunks sit naturally in shadow.
                 float tint_var = fbm4(v_world_pos * 0.32 + vec3(2.1, 0.4, 5.7));
-                vec3 aspen_hue = mix(vec3(0.84, 0.81, 0.75), vec3(0.76, 0.74, 0.68), smoothstep(0.28, 0.74, tint_var));
-                alb = mix(alb, alb * aspen_hue, is_aspen_bark * 0.92);
-                rgh = mix(rgh, max(rgh, 0.88), is_aspen_bark);
+                vec3 aspen_hue = mix(vec3(0.66, 0.63, 0.57), vec3(0.57, 0.55, 0.49), smoothstep(0.26, 0.74, tint_var));
+                vec3 bark_muted = min(alb * aspen_hue, vec3(0.66, 0.63, 0.58));
+                float lenticel_n = fbm4(vec3(v_world_pos.x * 2.4, v_world_pos.y * 15.0, v_world_pos.z * 2.4) + vec3(1.7, 0.3, 4.1));
+                float knot_n = fbm4(vec3(v_world_pos.x * 1.4, v_world_pos.y * 3.8, v_world_pos.z * 1.4) + vec3(8.3, 2.9, 1.2));
+                float dark_scars = clamp(smoothstep(0.64, 0.86, lenticel_n) * 0.62 + smoothstep(0.72, 0.88, knot_n) * 0.72, 0.0, 0.82);
+                bark_muted = mix(bark_muted, vec3(0.16, 0.145, 0.125), dark_scars);
+                alb = mix(alb, bark_muted, is_aspen_bark * 0.94);
+                rgh = mix(rgh, max(rgh, 0.91), is_aspen_bark);
             }} else {{
                 // Keep real conifer bark textures natural and matte; gently lift only overly crushed near-black shadows
                 float c_luma = dot(alb, vec3(0.299, 0.587, 0.114));
@@ -5263,7 +5437,6 @@ void fragment() {{
     if (u_is_rock > 0.5 || u_is_deadwood > 0.5 || u_is_root > 0.5) {{
         float prop_snow_amt = u_prop_snow_cover;
         if (u_snow_lut_enabled > 0.5) {{
-            float p_elev_asl = 2820.0 + clamp((v_world_pos.y - 3.0) / 277.0, 0.0, 1.4) * 1000.0;
             float p_band_t = clamp((p_elev_asl - u_snow_lut_min_elev_m) / max(u_snow_lut_max_elev_m - u_snow_lut_min_elev_m, 1.0), 0.0, 1.0);
             float p_v_band = (0.5 + p_band_t * 7.0) / 8.0;
             float p_swe_flat  = texture(u_snow_lut_tex, vec2(0.5 / 6.0, p_v_band)).r;
@@ -5522,9 +5695,12 @@ void light() {{
             mat.SetShaderParameter("u_is_root", isRoot ? 1.0f : 0.0f);
             mat.SetShaderParameter("u_prop_snow_cover", 0.0f);
             mat.SetShaderParameter("u_prop_snow_melt", 0.5f);
+            mat.SetShaderParameter("u_asl_datum_m", s_propAslDatumM);
+            mat.SetShaderParameter("u_asl_scale", s_propAslScale);
+            mat.SetShaderParameter("u_asl_y_offset_m", s_propAslYOffsetM);
             mat.SetShaderParameter("u_snow_lut_tex", GetSolidTex1x1(ref s_blackTex1x1, Colors.Black));
-            mat.SetShaderParameter("u_snow_lut_min_elev_m", 2800.0f);
-            mat.SetShaderParameter("u_snow_lut_max_elev_m", 4000.0f);
+            mat.SetShaderParameter("u_snow_lut_min_elev_m", 2400.0f);
+            mat.SetShaderParameter("u_snow_lut_max_elev_m", 4500.0f);
             mat.SetShaderParameter("u_snow_lut_enabled", 0.0f);
 
             RegisterGroundSeamMaterial(mat);
@@ -5562,6 +5738,41 @@ void light() {{
             if (!GodotObject.IsInstanceValid(sm)) continue;
             sm.SetShaderParameter("u_prop_snow_cover", snowCover);
             sm.SetShaderParameter("u_prop_snow_melt", snowMelt);
+        }
+    }
+
+    private static float s_propAslDatumM = 2400.0f;
+    private static float s_propAslScale = 1.0f;
+    private static float s_propAslYOffsetM = 0.0f;
+
+    public void SetTerrainAslMapping(float datumMeters, float scale, float yOffsetMeters)
+    {
+        if (TerrainMaterial == null || !GodotObject.IsInstanceValid(TerrainMaterial)) return;
+        TerrainMaterial.SetShaderParameter("u_asl_datum_m", datumMeters);
+        TerrainMaterial.SetShaderParameter("u_asl_scale", scale);
+        TerrainMaterial.SetShaderParameter("u_asl_y_offset_m", yOffsetMeters);
+    }
+
+    public static void SetPropAslMapping(float datumMeters, float scale, float yOffsetMeters)
+    {
+        s_propAslDatumM = datumMeters;
+        s_propAslScale = scale;
+        s_propAslYOffsetM = yOffsetMeters;
+        PushAslMappingToList(s_groundSeamMaterials, datumMeters, scale, yOffsetMeters);
+        PushAslMappingToList(s_grassSeasonalMaterials, datumMeters, scale, yOffsetMeters);
+        PushAslMappingToList(s_wildflowerSeasonalMaterials, datumMeters, scale, yOffsetMeters);
+        PushAslMappingToList(s_foliageFadeHerbMaterials, datumMeters, scale, yOffsetMeters);
+    }
+
+    private static void PushAslMappingToList(List<ShaderMaterial> mats, float datumMeters, float scale, float yOffsetMeters)
+    {
+        for (int i = 0; i < mats.Count; i++)
+        {
+            ShaderMaterial sm = mats[i];
+            if (!GodotObject.IsInstanceValid(sm)) continue;
+            sm.SetShaderParameter("u_asl_datum_m", datumMeters);
+            sm.SetShaderParameter("u_asl_scale", scale);
+            sm.SetShaderParameter("u_asl_y_offset_m", yOffsetMeters);
         }
     }
 
@@ -5756,7 +5967,7 @@ uniform vec4 u_ao_mask = vec4(1.0, 0.0, 0.0, 0.0);
 uniform float u_ao_light_affect = 0.0;
 uniform float u_alpha_scissor = 0.42;
 uniform float u_has_backlight = 1.0;
-uniform vec3 u_backlight = vec3(0.36, 0.40, 0.18);
+uniform vec3 u_backlight = vec3(0.16, 0.20, 0.08);
 
 uniform vec2 u_world_origin_xz = vec2(0.0, 0.0);
 uniform float u_aspen_leaf_frac = 1.0;
@@ -5840,7 +6051,8 @@ void fragment() {
         col = mix(col, aut_col, smoothstep(0.04, 0.90, local_gold));
     }
 
-    ALBEDO = col;
+    // Subtle crown-bottom forest self-shadowing so shaded mid-distance aspens sit naturally in canopy shadow.
+    ALBEDO = col * mix(0.78, 0.96, clamp(v_crown_y, 0.0, 1.0));
     float rgh = u_roughness;
     if (u_has_roughness > 0.5) {
         rgh *= dot(texture(u_roughness_tex, uv), u_roughness_mask);
@@ -5857,8 +6069,8 @@ void fragment() {
         AO_LIGHT_AFFECT = u_ao_light_affect;
     }
     if (u_has_backlight > 0.5) {
-        vec3 bl = mix(u_backlight, vec3(0.45, 0.50, 0.16), clamp(u_aspen_spring_frac, 0.0, 1.0) * 0.70);
-        bl = mix(bl, vec3(0.76, 0.50, 0.08), local_gold * 0.88);
+        vec3 bl = mix(u_backlight, vec3(0.22, 0.25, 0.09), clamp(u_aspen_spring_frac, 0.0, 1.0) * 0.70);
+        bl = mix(bl, vec3(0.38, 0.26, 0.05), local_gold * 0.88);
         BACKLIGHT = bl;
     }
 }
@@ -6097,9 +6309,12 @@ uniform float u_fade_end = 56.0;
 
 uniform vec2 u_world_origin_xz = vec2(0.0, 0.0);
 uniform float u_grass_curing_frac = 0.25;
+uniform float u_asl_datum_m = 2400.0;
+uniform float u_asl_scale = 1.0;
+uniform float u_asl_y_offset_m = 0.0;
 uniform sampler2D u_snow_lut_tex : filter_linear, repeat_disable;
-uniform float u_snow_lut_min_elev_m = 2800.0;
-uniform float u_snow_lut_max_elev_m = 4000.0;
+uniform float u_snow_lut_min_elev_m = 2400.0;
+uniform float u_snow_lut_max_elev_m = 4500.0;
 uniform float u_snow_lut_enabled = 0.0;
 uniform float u_prop_snow_cover = 0.0;
 uniform float u_prop_snow_melt = 0.5;
@@ -6124,7 +6339,8 @@ void vertex() {
 
     float snow_depth_m = 0.0;
     if (u_snow_lut_enabled > 0.5) {
-        float elev_asl = 2820.0 + clamp((inst_world.y - 3.0) / 277.0, 0.0, 1.4) * 1000.0;
+        float raw_asl = u_asl_datum_m + (inst_world.y - u_asl_y_offset_m) * u_asl_scale;
+        float elev_asl = (u_asl_scale > 1.5) ? clamp(raw_asl, u_asl_datum_m, u_asl_datum_m + 1400.0) : raw_asl;
         float band_t = clamp((elev_asl - u_snow_lut_min_elev_m) / max(u_snow_lut_max_elev_m - u_snow_lut_min_elev_m, 1.0), 0.0, 1.0);
         float v_band = (0.5 + band_t * 7.0) / 8.0;
         float swe_flat = textureLod(u_snow_lut_tex, vec2(0.5 / 6.0, v_band), 0.0).r;
@@ -6233,9 +6449,12 @@ uniform float u_fade_end = 56.0;
 uniform vec2 u_world_origin_xz = vec2(0.0, 0.0);
 uniform float u_wildflower_bloom_frac = 1.0;
 uniform float u_grass_curing_frac = 0.25;
+uniform float u_asl_datum_m = 2400.0;
+uniform float u_asl_scale = 1.0;
+uniform float u_asl_y_offset_m = 0.0;
 uniform sampler2D u_snow_lut_tex : filter_linear, repeat_disable;
-uniform float u_snow_lut_min_elev_m = 2800.0;
-uniform float u_snow_lut_max_elev_m = 4000.0;
+uniform float u_snow_lut_min_elev_m = 2400.0;
+uniform float u_snow_lut_max_elev_m = 4500.0;
 uniform float u_snow_lut_enabled = 0.0;
 uniform float u_prop_snow_cover = 0.0;
 uniform float u_prop_snow_melt = 0.5;
@@ -6251,7 +6470,8 @@ void vertex() {
 
     float snow_depth_m = 0.0;
     if (u_snow_lut_enabled > 0.5) {
-        float elev_asl = 2820.0 + clamp((inst_world.y - 3.0) / 277.0, 0.0, 1.4) * 1000.0;
+        float raw_asl = u_asl_datum_m + (inst_world.y - u_asl_y_offset_m) * u_asl_scale;
+        float elev_asl = (u_asl_scale > 1.5) ? clamp(raw_asl, u_asl_datum_m, u_asl_datum_m + 1400.0) : raw_asl;
         float band_t = clamp((elev_asl - u_snow_lut_min_elev_m) / max(u_snow_lut_max_elev_m - u_snow_lut_min_elev_m, 1.0), 0.0, 1.0);
         float v_band = (0.5 + band_t * 7.0) / 8.0;
         float swe_flat = textureLod(u_snow_lut_tex, vec2(0.5 / 6.0, v_band), 0.0).r;
@@ -6442,9 +6662,12 @@ uniform float u_fade_start = 38.0;
 uniform float u_fade_end = 56.0;
 uniform float u_is_seasonal_herb = 0.0;
 uniform float u_grass_curing_frac = 0.25;
+uniform float u_asl_datum_m = 2400.0;
+uniform float u_asl_scale = 1.0;
+uniform float u_asl_y_offset_m = 0.0;
 uniform sampler2D u_snow_lut_tex : filter_linear, repeat_disable;
-uniform float u_snow_lut_min_elev_m = 2800.0;
-uniform float u_snow_lut_max_elev_m = 4000.0;
+uniform float u_snow_lut_min_elev_m = 2400.0;
+uniform float u_snow_lut_max_elev_m = 4500.0;
 uniform float u_snow_lut_enabled = 0.0;
 uniform float u_prop_snow_cover = 0.0;
 uniform float u_prop_snow_melt = 0.5;
@@ -6483,7 +6706,8 @@ void vertex() {
     } else if (u_is_seasonal_herb > 0.5) {
         float snow_depth_m = 0.0;
         if (u_snow_lut_enabled > 0.5) {
-            float elev_asl = 2820.0 + clamp((inst_world.y - 3.0) / 277.0, 0.0, 1.4) * 1000.0;
+            float raw_asl = u_asl_datum_m + (inst_world.y - u_asl_y_offset_m) * u_asl_scale;
+            float elev_asl = (u_asl_scale > 1.5) ? clamp(raw_asl, u_asl_datum_m, u_asl_datum_m + 1400.0) : raw_asl;
             float band_t = clamp((elev_asl - u_snow_lut_min_elev_m) / max(u_snow_lut_max_elev_m - u_snow_lut_min_elev_m, 1.0), 0.0, 1.0);
             float v_band = (0.5 + band_t * 7.0) / 8.0;
             float swe_flat = textureLod(u_snow_lut_tex, vec2(0.5 / 6.0, v_band), 0.0).r;
@@ -6600,9 +6824,12 @@ void light() {
 
     private static void InitSnowUniformDefaults(ShaderMaterial mat)
     {
+        mat.SetShaderParameter("u_asl_datum_m", s_propAslDatumM);
+        mat.SetShaderParameter("u_asl_scale", s_propAslScale);
+        mat.SetShaderParameter("u_asl_y_offset_m", s_propAslYOffsetM);
         mat.SetShaderParameter("u_snow_lut_tex", GetSolidTex1x1(ref s_blackTex1x1, Colors.Black));
-        mat.SetShaderParameter("u_snow_lut_min_elev_m", 2800.0f);
-        mat.SetShaderParameter("u_snow_lut_max_elev_m", 4000.0f);
+        mat.SetShaderParameter("u_snow_lut_min_elev_m", 2400.0f);
+        mat.SetShaderParameter("u_snow_lut_max_elev_m", 4500.0f);
         mat.SetShaderParameter("u_snow_lut_enabled", 0.0f);
         mat.SetShaderParameter("u_prop_snow_cover", 0.0f);
         mat.SetShaderParameter("u_prop_snow_melt", 0.5f);

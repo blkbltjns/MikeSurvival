@@ -198,6 +198,8 @@ public sealed class LocalFluvialErosionField
     private static readonly Fraction FSqrt2 = Fraction.Of(1.4142135623730951);
     private static readonly Meter AlpineElevLowMeters = Meter.Create(85.0);
     private static readonly Meter AlpineElevHighMeters = Meter.Create(215.0);
+    private static readonly Meter TrueRockiesAlpineElevLowAslMeters = Meter.Create(3120.0);
+    private static readonly Meter TrueRockiesAlpineElevHighAslMeters = Meter.Create(3600.0);
     private static readonly Meter M0_0021 = Meter.Create(0.0021);
     private static readonly Meter M0_01 = Meter.Create(0.01);
     private static readonly Meter M0_02 = Meter.Create(0.02);
@@ -1285,6 +1287,16 @@ public sealed class LocalFluvialErosionField
             ? WaterKind.River
             : (qBase >= CreekBaseQM3PerSec ? WaterKind.Creek : WaterKind.Rill);
 
+    private static Fraction ComputeAlpineRunoffBlend(TerrainField terrain, Meter localElevMeters)
+    {
+        if (terrain.IsTrueScaleRockies)
+        {
+            Meter aslM = terrain.Geology.SampleEffectiveAslMeters(localElevMeters);
+            return ModelMath.SmoothStep(TrueRockiesAlpineElevLowAslMeters, TrueRockiesAlpineElevHighAslMeters, aslM);
+        }
+        return ModelMath.SmoothStep(AlpineElevLowMeters, AlpineElevHighMeters, localElevMeters);
+    }
+
     private static Meter SamplePostMacroMeters(TerrainField terrain, Meter wx, Meter wz)
     {
         Meter r = terrain.RawElevationAt(wx, wz);
@@ -1851,7 +1863,7 @@ public sealed class LocalFluvialErosionField
                             Meter.Min(SamplePostMacroMeters(terrain, wx - M4_0, wz + M4_0), SamplePostMacroMeters(terrain, wx + M4_0, wz + M4_0))));
                     z[i] = pm;
                     zGuide[i] = pm;
-                    Fraction alpineT = ModelMath.SmoothStep(AlpineElevLowMeters, AlpineElevHighMeters, pm);
+                    Fraction alpineT = ComputeAlpineRunoffBlend(terrain, pm);
                     SpeedMps rRate = BaseRunoffRateMps + runoffGainMps * alpineT;
                     DischargeM3PerSec cellQ = DischargeM3PerSec.FromRunoff(rRate, mesoCellArea) * BankfullFlowScaleFrac;
 
@@ -1865,7 +1877,9 @@ public sealed class LocalFluvialErosionField
                             DischargeM3PerSec macroQ = terrain.MacroWatershed.SampleMacroDischarge(wx, wz);
                             if (macroQ > DischargeM3PerSec.Zero)
                             {
-                                cellQ += macroQ * MacroBasinDrainScaleFrac * BankfullFlowScaleFrac;
+                                // Conserve macro discharge across 4 x 16 m meso border cells per 64 m macro sub-cell.
+                                Fraction mesoPerMacroRatio = MesoCellSizeMeters / MacroWatershedGrid.SubCellSizeMeters;
+                                cellQ += macroQ * MacroBasinDrainScaleFrac * BankfullFlowScaleFrac * mesoPerMacroRatio;
                                 isInflowBorder[i] = true;
                             }
                         }
@@ -2315,7 +2329,7 @@ public sealed class LocalFluvialErosionField
                     kRock[idx] = BedrockErodibilityKPerYear * erodF * (Fraction.One + gs.FractureWeaknessFrac * F0_5);
                     d50[idx] = gs.BaseGrainD50Meters;
 
-                    Fraction alpineT = ModelMath.SmoothStep(AlpineElevLowMeters, AlpineElevHighMeters, pm);
+                    Fraction alpineT = ComputeAlpineRunoffBlend(terrain, pm);
                     SpeedMps rRate = BaseRunoffRateMps + runoffGainMps * alpineT;
                     localQ[idx] = DischargeM3PerSec.FromRunoff(rRate, cellArea) * BankfullFlowScaleFrac;
                 }
@@ -3041,7 +3055,7 @@ public sealed class LocalFluvialErosionField
 
                 zSurf[c] = ze;
                 rawCarve[c] = Meter.Max(Meter.Zero, SamplePostMacroMeters(terrain, wx, wz) - ze);
-                Fraction alpineT = ModelMath.SmoothStep(AlpineElevLowMeters, AlpineElevHighMeters, ze);
+                Fraction alpineT = ComputeAlpineRunoffBlend(terrain, ze);
                 SpeedMps rRate = BaseRunoffRateMps + runoffGainMps * alpineT;
                 localQ[c] = DischargeM3PerSec.FromRunoff(rRate, cellArea) * BankfullFlowScaleFrac;
             });

@@ -104,19 +104,29 @@ public sealed class RockiesGeologyField
     private static readonly Meter RidgeAslMeters = Meter.Create(3820.0);
     private static readonly Fraction MaxLocalToAslScaleFrac = Fraction.Of(1.4);
 
+    private static readonly Meter TrueRockiesValleyLowAslMeters = Meter.Create(2780.0);
+    private static readonly Meter TrueRockiesAlluvialHighAslMeters = Meter.Create(3060.0);
+    private static readonly Meter TrueRockiesValleyHighAslMeters = Meter.Create(3140.0);
+    private static readonly Meter TrueRockiesAlpineLowAslMeters = Meter.Create(3250.0);
+    private static readonly Meter TrueRockiesAlpineHighAslMeters = Meter.Create(3650.0);
+
     private readonly Func<Meter, Meter, Meter>? _sampleElevMeters;
+    private readonly Meter? _valleyDatumAslMeters;
     private readonly double _phaseA;
     private readonly double _phaseB;
     private readonly double _phaseC;
 
     public int Seed { get; }
+    public Meter? ValleyDatumAslMeters => _valleyDatumAslMeters;
 
     public RockiesGeologyField(
         int seed = 20260412,
-        Func<Meter, Meter, Meter>? sampleElevationMeters = null)
+        Func<Meter, Meter, Meter>? sampleElevationMeters = null,
+        Meter? valleyDatumAslMeters = null)
     {
         Seed = seed;
         _sampleElevMeters = sampleElevationMeters;
+        _valleyDatumAslMeters = valleyDatumAslMeters;
         _phaseA = ModelMath.HashUnit(seed, 101).ToDisplayDouble() * 2.0 * Math.PI;
         _phaseB = ModelMath.HashUnit(seed, 203).ToDisplayDouble() * 2.0 * Math.PI;
         _phaseC = ModelMath.HashUnit(seed, 307).ToDisplayDouble() * 2.0 * Math.PI;
@@ -227,52 +237,68 @@ public sealed class RockiesGeologyField
         double baseJointingFrac = 0.04 + 0.05 * (0.5 + 0.5 * Math.Sin(0.025 * x + 0.021 * z + _phaseC));
         double fractureWeaknessFrac = Math.Clamp(baseJointingFrac + fractureIntensity * (1.0 - baseJointingFrac), 0.0, 1.0);
 
-        double soilThicknessMeters = ComputeRegolithThicknessMeters(
-            x,
-            z,
-            centerSurface,
-            slopeMag,
-            laplacian,
-            northness,
-            fractureWeaknessFrac,
-            out double tillWeight);
+        Meter centerSurfaceM = Meter.Create(centerSurface);
+        Meter effectiveAsl = SampleEffectiveAslMeters(centerSurfaceM);
+        Fraction xF = Fraction.Of(x);
+        Fraction zF = Fraction.Of(z);
+        Fraction slopeF = Fraction.Of(slopeMag);
+        Fraction lapF = Fraction.Of(laplacian);
+        Fraction northF = Fraction.Of(northness);
+        Fraction fracWeakF = Fraction.Of(fractureWeaknessFrac);
 
-        double baseGrainD50Meters = ComputeBaseGrainD50Meters(
-            centerSurface,
-            slopeMag,
-            ribStrengthBoostMpa,
-            tillWeight);
+        Meter soilThicknessM = ComputeRegolithThicknessMeters(
+            xF,
+            zF,
+            centerSurfaceM,
+            effectiveAsl,
+            slopeF,
+            lapF,
+            northF,
+            fracWeakF,
+            out Fraction tillWeightF);
+
+        Meter baseGrainD50M = ComputeBaseGrainD50Meters(
+            centerSurfaceM,
+            effectiveAsl,
+            slopeF,
+            Fraction.Of(ribStrengthBoostMpa),
+            tillWeightF);
 
         // Underlying bedrock datum reflects lithologic ribs and fault notches cleanly, without overshooting ground surface.
-        double maxBedrockElev = Math.Max(0.2, centerSurface - soilThicknessMeters);
-        double bedrockElev = Math.Clamp(
-            centerSurface - soilThicknessMeters + 0.35 * ribBenchMeters - 0.25 * bedrockDipMeters,
-            0.2,
-            maxBedrockElev);
-        Meter effectiveAsl = MapLocalOrAslElevationMeters(Meter.Create(centerSurface));
+        Meter ribBenchM = Meter.Create(ribBenchMeters);
+        Meter bedrockDipM = Meter.Create(bedrockDipMeters);
+        Meter minBedrockM = Meter.Create(0.2);
+        Meter maxBedrockElev = Meter.Max(minBedrockM, centerSurfaceM - soilThicknessM);
+        Meter bedrockElev = (centerSurfaceM - soilThicknessM + ribBenchM * Fraction.Of(0.35) - bedrockDipM * Fraction.Of(0.25))
+            .LimitTo(minBedrockM, maxBedrockElev);
         Fraction soilCobbleFrac = ComputeSoilCobbleFractionFrac(
             Meter.Create(x),
             Meter.Create(z),
-            Meter.Create(centerSurface),
-            Fraction.Of(slopeMag),
-            Fraction.Of(laplacian),
-            Fraction.Of(soilThicknessMeters),
+            centerSurfaceM,
+            effectiveAsl,
+            slopeF,
+            lapF,
+            soilThicknessM.Meters(),
             Fraction.Of(ribStrengthBoostMpa),
-            Fraction.Of(fractureWeaknessFrac),
-            Fraction.Of(tillWeight));
+            fracWeakF,
+            tillWeightF);
 
         return new RockiesGeologySample(
-            bedrockElevMeters: Meter.Create(bedrockElev),
-            regolithSoilThicknessMeters: Meter.Create(soilThicknessMeters),
+            bedrockElevMeters: bedrockElev,
+            regolithSoilThicknessMeters: soilThicknessM,
             rockTensileStrengthMpa: (float)rockTensileStrengthMpa,
-            fractureWeaknessFrac: Fraction.Of(fractureWeaknessFrac),
-            baseGrainD50Meters: Meter.Create(baseGrainD50Meters),
+            fractureWeaknessFrac: fracWeakF,
+            baseGrainD50Meters: baseGrainD50M,
             effectiveAslMeters: effectiveAsl,
             soilCobbleFractionFrac: soilCobbleFrac);
     }
 
     public Meter SampleEffectiveAslMeters(Meter localElevMeters)
-        => MapLocalOrAslElevationMeters(localElevMeters);
+    {
+        if (_valleyDatumAslMeters is { } datum)
+            return datum + localElevMeters;
+        return MapLocalOrAslElevationMeters(localElevMeters);
+    }
 
     internal static Meter MapLocalOrAslElevationMeters(Meter elevMeters)
     {
@@ -573,60 +599,76 @@ public sealed class RockiesGeologyField
         bedrockDipMeters = 0.24 * fractureIntensity;
     }
 
-    private double ComputeRegolithThicknessMeters(
-        double xMeters,
-        double zMeters,
-        double elevMeters,
-        double slopeMag,
-        double laplacian,
-        double northness,
-        double fractureWeaknessFrac,
-        out double tillWeight)
+    private Meter ComputeRegolithThicknessMeters(
+        Fraction xMeters,
+        Fraction zMeters,
+        Meter elevMeters,
+        Meter effectiveAslMeters,
+        Fraction slopeMag,
+        Fraction laplacian,
+        Fraction northness,
+        Fraction fractureWeaknessFrac,
+        out Fraction tillWeight)
     {
         // Hillslope regolith calibrated to Gordon Gulch CZO:
         // ~0.3-0.5 m south-facing (northness < 0), ~0.7-1.1 m north-facing (northness > 0).
-        double baseHillslope = 0.66;
-        double aspectDelta = 0.34 * northness;
-        double slopeRetention = 1.0 / (1.0 + 0.55 * slopeMag);
-        double curvatureAdjustment = -0.18 * Math.Clamp(-laplacian * 2.5, -0.45, 1.0);
-        double alpineThinning = -0.22 * SmoothStep(110.0, 210.0, elevMeters);
-        double fractureWeathering = 0.22 * fractureWeaknessFrac;
+        Fraction baseHillslope = Fraction.Of(0.66);
+        Fraction aspectDelta = Fraction.Of(0.34) * northness;
+        Fraction slopeRetention = Fraction.One / (Fraction.One + Fraction.Of(0.55) * slopeMag);
+        Fraction curvatureAdjustment = Fraction.Of(-0.18) * (-laplacian * Fraction.Of(2.5)).LimitTo(Fraction.Of(-0.45), Fraction.One);
+        Fraction alpineMask = _valleyDatumAslMeters.HasValue
+            ? ModelMath.SmoothStep(TrueRockiesAlpineLowAslMeters, TrueRockiesAlpineHighAslMeters, effectiveAslMeters)
+            : ModelMath.SmoothStep(Meter.Create(110.0), Meter.Create(210.0), elevMeters);
+        Fraction alpineThinning = Fraction.Of(-0.22) * alpineMask;
+        Fraction fractureWeathering = Fraction.Of(0.22) * fractureWeaknessFrac;
 
-        double regolithMeters =
-            (baseHillslope + aspectDelta) * slopeRetention +
+        Fraction regolithMeters =
+            ((baseHillslope + aspectDelta) * slopeRetention +
             curvatureAdjustment +
             alpineThinning +
-            fractureWeathering;
-
-        regolithMeters = Math.Clamp(regolithMeters, 0.18, 1.25);
+            fractureWeathering).LimitTo(Fraction.Of(0.18), Fraction.Of(1.25));
 
         // Pinedale glacial till & lower-valley alluvium in low-gradient valley floors.
-        double valleyFloorWeight = 1.0 - SmoothStep(8.0, 42.0, elevMeters);
-        double gentleSlopeWeight = Math.Exp(-Math.Pow(slopeMag / 0.28, 2.0));
+        Fraction valleyFloorWeight = Fraction.One - (_valleyDatumAslMeters.HasValue
+            ? ModelMath.SmoothStep(TrueRockiesValleyLowAslMeters, TrueRockiesValleyHighAslMeters, effectiveAslMeters)
+            : ModelMath.SmoothStep(Meter.Create(8.0), Meter.Create(42.0), elevMeters));
+        Fraction slopeRatio = slopeMag / Fraction.Of(0.28);
+        Fraction gentleSlopeWeight = (-(slopeRatio * slopeRatio)).Exp();
         tillWeight = valleyFloorWeight * gentleSlopeWeight;
 
-        double tillHummock = 1.0 + 0.12 * Math.Sin(0.09 * xMeters + _phaseB) * Math.Cos(0.11 * zMeters + _phaseC);
-        double tillMeters = 1.72 * tillWeight * tillHummock;
+        Fraction tillHummock = Fraction.One
+            + Fraction.Of(0.12)
+            * (Fraction.Of(0.09) * xMeters + Fraction.Of(_phaseB)).Sin()
+            * (Fraction.Of(0.11) * zMeters + Fraction.Of(_phaseC)).Cos();
+        Fraction tillMeters = Fraction.Of(1.72) * tillWeight * tillHummock;
 
-        return Math.Clamp(regolithMeters + tillMeters, 0.18, 2.80);
+        return Meter.Meters((regolithMeters + tillMeters).LimitTo(Fraction.Of(0.18), Fraction.Of(2.80)));
     }
 
-    private static double ComputeBaseGrainD50Meters(
-        double elevMeters,
-        double slopeMag,
-        double ribStrengthBoostMpa,
-        double tillWeight)
+    private Meter ComputeBaseGrainD50Meters(
+        Meter elevMeters,
+        Meter effectiveAslMeters,
+        Fraction slopeMag,
+        Fraction ribStrengthBoostMpa,
+        Fraction tillWeight)
     {
-        double alluvialFloorWeight = (1.0 - SmoothStep(8.0, 32.0, elevMeters)) * Math.Exp(-Math.Pow(slopeMag / 0.22, 2.0));
-        double rockySlopeWeight = Math.Clamp(slopeMag * 1.15 + Math.Clamp(ribStrengthBoostMpa / 5.0, 0.0, 1.0) * 0.45, 0.0, 1.0);
-        double coarseMix = Math.Clamp(0.55 * rockySlopeWeight + 0.35 * (1.0 - alluvialFloorWeight) + 0.20 * tillWeight * (1.0 - alluvialFloorWeight), 0.0, 1.0);
-        return 0.005 + 0.019 * coarseMix;
+        Fraction alluvialMask = Fraction.One - (_valleyDatumAslMeters.HasValue
+            ? ModelMath.SmoothStep(TrueRockiesValleyLowAslMeters, TrueRockiesAlluvialHighAslMeters, effectiveAslMeters)
+            : ModelMath.SmoothStep(Meter.Create(8.0), Meter.Create(32.0), elevMeters));
+        Fraction slopeRatio = slopeMag / Fraction.Of(0.22);
+        Fraction alluvialFloorWeight = alluvialMask * (-(slopeRatio * slopeRatio)).Exp();
+        Fraction rockySlopeWeight = (slopeMag * Fraction.Of(1.15) + (ribStrengthBoostMpa / Fraction.Of(5.0)).Limit01() * Fraction.Of(0.45)).Limit01();
+        Fraction coarseMix = (Fraction.Of(0.55) * rockySlopeWeight
+            + Fraction.Of(0.35) * (Fraction.One - alluvialFloorWeight)
+            + Fraction.Of(0.20) * tillWeight * (Fraction.One - alluvialFloorWeight)).Limit01();
+        return Meter.Meters(Fraction.Of(0.005) + Fraction.Of(0.019) * coarseMix);
     }
 
     private Fraction ComputeSoilCobbleFractionFrac(
         Meter xMeters,
         Meter zMeters,
         Meter elevMeters,
+        Meter effectiveAslMeters,
         Fraction slopeMag,
         Fraction laplacian,
         Fraction soilThicknessM,
@@ -635,7 +677,9 @@ public sealed class RockiesGeologyField
         Fraction tillWeight)
     {
         // Deep concave valley meadow alluvium (~0.10-0.22): low elevation, gentle slope, thick fine fill.
-        Fraction lowValley = Fraction.One - ModelMath.SmoothStep(Fraction.Of(8.0), Fraction.Of(32.0), elevMeters.Meters());
+        Fraction lowValley = Fraction.One - (_valleyDatumAslMeters.HasValue
+            ? ModelMath.SmoothStep(TrueRockiesValleyLowAslMeters, TrueRockiesAlluvialHighAslMeters, effectiveAslMeters)
+            : ModelMath.SmoothStep(Meter.Create(8.0), Meter.Create(32.0), elevMeters));
         Fraction slopeRatioFlat = slopeMag / Fraction.Of(0.15);
         Fraction flatSlope = (-(slopeRatioFlat * slopeRatioFlat)).Exp();
         Fraction deepFill = ModelMath.SmoothStep(Fraction.Of(0.85), Fraction.Of(1.85), soilThicknessM);
@@ -650,7 +694,9 @@ public sealed class RockiesGeologyField
         // Talus aprons, granite dike exposures, and thin alpine ridge soils (~0.65-0.90).
         Fraction talusSlope = ModelMath.SmoothStep(Fraction.Of(0.45), Fraction.Of(0.85), slopeMag);
         Fraction thinRegolith = Fraction.One - ModelMath.SmoothStep(Fraction.Of(0.20), Fraction.Of(0.75), soilThicknessM);
-        Fraction alpineZone = ModelMath.SmoothStep(Fraction.Of(105.0), Fraction.Of(185.0), elevMeters.Meters());
+        Fraction alpineZone = _valleyDatumAslMeters.HasValue
+            ? ModelMath.SmoothStep(TrueRockiesAlpineLowAslMeters, TrueRockiesAlpineHighAslMeters, effectiveAslMeters)
+            : ModelMath.SmoothStep(Fraction.Of(105.0), Fraction.Of(185.0), elevMeters.Meters());
         Fraction ribExposure = (ribStrengthBoostMpa / Fraction.Of(5.0)).Limit01();
 
         Fraction textureRipple = Fraction.Of(0.035)

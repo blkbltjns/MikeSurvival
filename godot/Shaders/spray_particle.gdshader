@@ -30,15 +30,18 @@ void vertex() {
     float width_scale = base_scale;
     float height_scale = base_scale;
 
-    if (v_is_mist < 0.5 && v_speed > 0.25) {
-        // Align droplet quad along screen-projected velocity for crisp fine motion streaks.
+    if (v_is_mist < 0.5) {
+        // Fine aerated spray wisps stretched along motion; never render slow static beads.
+        width_scale = base_scale * 0.68;
         vec3 vel_proj = vel - cam_fwd * dot(vel, cam_fwd);
         float proj_len = length(vel_proj);
         if (proj_len > 0.08) {
             up_axis = vel_proj / proj_len;
             right_axis = normalize(cross(up_axis, cam_fwd));
-            float stretch = clamp(1.0 + proj_len * 0.52, 1.0, 3.2);
+            float stretch = clamp(1.35 + proj_len * 0.65, 1.35, 3.6);
             height_scale = base_scale * stretch;
+        } else {
+            height_scale = base_scale * 1.35;
         }
     }
 
@@ -49,30 +52,26 @@ void vertex() {
 
 void fragment() {
     vec2 p = (v_uv - vec2(0.5)) * 2.0;
-    vec3 atmo_light = clamp(u_sky_color * 0.55 + u_sun_color * (0.45 * clamp(u_sun_energy, 0.0, 1.8)), vec3(0.08), vec3(1.35));
+    vec3 atmo_light = clamp(u_sky_color * 0.60 + u_sun_color * (0.40 * clamp(u_sun_energy, 0.0, 1.4)), vec3(0.08), vec3(1.15));
+    float r2 = dot(p, p);
+    if (r2 > 1.0) {
+        discard;
+    }
 
     if (v_is_mist > 0.5) {
         // Soft feathery Gaussian boil mist puff — no hard disc edges.
-        float r2 = dot(p, p);
-        if (r2 > 1.0) {
-            discard;
-        }
-        float edge_fade = smoothstep(1.0, 0.15, r2);
-        float falloff = exp(-r2 * 3.6) * edge_fade;
-        vec3 mist_col = mix(vec3(0.76, 0.86, 0.94), vec3(0.93, 0.97, 1.0), falloff * 0.65);
+        float edge_fade = smoothstep(1.0, 0.12, r2);
+        float falloff = exp(-r2 * 3.4) * edge_fade;
+        vec3 mist_col = mix(vec3(0.72, 0.82, 0.90), vec3(0.86, 0.92, 0.95), falloff * 0.50);
         ALBEDO = mist_col * v_color.rgb * atmo_light;
-        ALPHA = v_color.a * falloff;
+        ALPHA = clamp(v_color.a * falloff, 0.0, 0.24);
     } else {
-        // Fine water droplet / teardrop streak with soft anti-aliased falloff and sunlit glint.
-        float r2 = p.x * p.x * 1.25 + p.y * p.y * 0.95;
-        if (r2 > 1.0) {
-            discard;
-        }
-        float edge_fade = smoothstep(1.0, 0.22, r2);
-        float core = exp(-r2 * 4.4) * edge_fade;
-        float glint = exp(-dot(p - vec2(-0.18, 0.20), p - vec2(-0.18, 0.20)) * 12.0);
-        vec3 droplet_col = mix(vec3(0.70, 0.86, 0.95), vec3(0.98, 0.99, 1.0), clamp(core * 0.78 + glint * 0.55, 0.0, 1.0));
-        ALBEDO = droplet_col * v_color.rgb * atmo_light;
-        ALPHA = v_color.a * clamp(core * 1.15, 0.0, 1.0);
+        // Delicate translucent spray wisp (zero specular marble glint, fades cleanly when slow).
+        float motion_vis = smoothstep(0.12, 0.65, v_speed);
+        float edge_fade = smoothstep(1.0, 0.16, r2);
+        float falloff = exp(-r2 * 4.2) * edge_fade;
+        vec3 spray_col = mix(vec3(0.70, 0.82, 0.90), vec3(0.88, 0.93, 0.96), falloff * 0.45);
+        ALBEDO = spray_col * v_color.rgb * atmo_light;
+        ALPHA = clamp(v_color.a * falloff * motion_vis, 0.0, 0.34);
     }
 }

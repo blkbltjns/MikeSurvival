@@ -1221,6 +1221,13 @@ public partial class Main : Node3D
         _streamer = new TerrainStreamer3D();
         AddChild(_streamer);
 
+        bool isTrueScale = _world.Terrain.IsTrueScaleRockies;
+        float aslDatumM = isTrueScale ? (float)_world.Terrain.ValleyDatumAslMeters.Meters().ToDisplayDouble() : 2820.0f;
+        float aslScale = isTrueScale ? 1.0f : (1000.0f / 277.0f);
+        float aslYOffsetM = isTrueScale ? 0.0f : 3.0f;
+        _streamer.Assets.SetTerrainAslMapping(aslDatumM, aslScale, aslYOffsetM);
+        WildernessAssets.SetPropAslMapping(aslDatumM, aslScale, aslYOffsetM);
+
         _dynamicWaterRenderer = new DynamicWaterRenderer3D { Name = "DynamicWaterRenderer3D" };
         AddChild(_dynamicWaterRenderer);
         _dynamicWaterRenderer.InitializeMaterials(_streamer.Assets);
@@ -1251,8 +1258,8 @@ public partial class Main : Node3D
         {
             Projection = Camera3D.ProjectionType.Perspective,
             Fov = CameraFovDeg,
-            Near = 0.1f,
-            Far = 6500.0f,
+            Near = 0.15f,
+            Far = 28000.0f,
             Position = new Vector3(CameraShoulderRightM, 0.28f, CameraBackDistanceM),
         };
         _cameraPitchRig.AddChild(_camera);
@@ -1686,8 +1693,12 @@ public partial class Main : Node3D
         return true;
     }
 
-    private static float BareYToApproxAslMeters(float bareYMeters) =>
-        2820.0f + Math.Clamp((bareYMeters - 3.0f) / 277.0f, 0.0f, 1.4f) * 1000.0f;
+    private float BareYToApproxAslMeters(float bareYMeters)
+    {
+        if (_world != null && _world.Terrain.IsTrueScaleRockies)
+            return (float)_world.Terrain.ValleyDatumAslMeters.Meters().ToDisplayDouble() + bareYMeters;
+        return 2820.0f + Math.Clamp((bareYMeters - 3.0f) / 277.0f, 0.0f, 1.4f) * 1000.0f;
+    }
 
     // Inverse of the static-weather mapping (cover 0.85 <-> 0.24 m SWE, [D]) applied to the modelled SWE at the survivor.
     private float SnowCoverFromModelSwe()
@@ -2109,12 +2120,12 @@ public partial class Main : Node3D
         float baseSkyEnergy = Mathf.Lerp(nightSkyEnergy, daySkyEnergy, dayBlend);
         float skyEnergyMult = baseSkyEnergy + flashBoost * 0.22f;
 
-        // Crisp Colorado high-altitude clear/partly-cloudy visibility (~50-70 km, sigma <= 0.000070/m)
-        // ramping into heavy storm haze only above 0.68 overcast or active precipitation/blowing snow.
-        float overcastHazeSigmaPerM = Mathf.Lerp(0.000055f, 0.000072f, GodotMath.SmoothStep01(0.0f, 0.65f, overcast))
+        // Crisp high-altitude Colorado visibility (~80-100 km, sigma <= 0.000038/m) so distant 14ers 8-16 mi away
+        // wear crisp alpine blue perspective haze without washing out, ramping up into heavy storm haze above 0.68 overcast.
+        float overcastHazeSigmaPerM = Mathf.Lerp(0.000038f, 0.000062f, GodotMath.SmoothStep01(0.0f, 0.65f, overcast))
             + 0.00165f * GodotMath.SmoothStep01(0.68f, 0.96f, overcast);
         // [D] 0.45 /m (about 8.7 m Koschmieder visibility) is the whiteout floor; Godot exponential fog is 1 - exp(-d * density).
-        env.FogDensity = Math.Clamp(MathF.Max(overcastHazeSigmaPerM, sigmaExt), 0.000055f, 0.45f);
+        env.FogDensity = Math.Clamp(MathF.Max(overcastHazeSigmaPerM, sigmaExt), 0.000038f, 0.45f);
         env.FogAerialPerspective = Mathf.Lerp(0.80f, 0.98f, Math.Clamp(env.FogDensity / 0.025f, 0.0f, 1.0f));
 
         if (_skyClouds != null)
@@ -2301,6 +2312,10 @@ public partial class Main : Node3D
                         _streamer.Assets.TerrainMaterial,
                         _sampleSnowDeformSurfaceDelegate ??= SampleSnowDeformBaseSurfaceFast);
                 }
+                else
+                {
+                    _streamer?.Assets?.TerrainMaterial?.SetShaderParameter("u_deform_patch_enabled", 0.0f);
+                }
             }
             _wasLocalSnowActive = hasAnyLocalSnow;
         }
@@ -2310,6 +2325,7 @@ public partial class Main : Node3D
                 _snowDeformMesh3D.Visible = false;
             if (_snowClods3D != null && _snowClods3D.Visible)
                 _snowClods3D.Visible = false;
+            _streamer?.Assets?.TerrainMaterial?.SetShaderParameter("u_deform_patch_enabled", 0.0f);
         }
     }
 
@@ -3831,12 +3847,16 @@ public partial class Main : Node3D
     {
         string regime = _world.Weather.Override switch
         {
+            RockiesWeatherOverride.ChinookWindstorm => "Chinook Wind",
             RockiesWeatherOverride.AlpineBlizzard => "Blizzard",
             RockiesWeatherOverride.WindyRidge => "Windy Ridge",
             RockiesWeatherOverride.SummerMonsoonStorm => "Thunderstorm",
+            RockiesWeatherOverride.FreezingNight => "Freezing Night",
             _ => _world.Weather.CurrentRegime switch
             {
-                RockiesWeatherRegime.ClearHigh => _weather.Kind == WeatherKind.Wind ? "Windy" : "Clear",
+                RockiesWeatherRegime.ClearHigh => _world.Weather.CurrentChinookWeightFrac.ToDisplayDouble() > 0.35
+                    ? "Chinook Wind"
+                    : (_weather.Kind == WeatherKind.Wind ? "Windy" : "Clear"),
                 RockiesWeatherRegime.PartlyCloudy => _weather.Kind switch
                 {
                     WeatherKind.Rain => "Showers",

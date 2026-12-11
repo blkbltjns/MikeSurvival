@@ -167,25 +167,30 @@ void fragment() {
     float base_scene_dist = sample_scene_dist(SCREEN_UV, INV_PROJECTION_MATRIX);
     float base_thickness = max(base_scene_dist - water_view_z, 0.0);
 
-    // Flow-advected organic lacy whitewater foam driven by live Froude & turbulence.
-    vec2 f_uv0 = wp * 0.35 - adv_vel * (p0 / cyc * 0.35);
-    vec2 f_uv1 = wp * 0.35 - adv_vel * (p1 / cyc * 0.35) + vec2(0.43, 0.29);
+    // Flow-stretched organic frothy whitewater streaks (never isotropic round white marble dots on shallow gravel!).
+    float vel_len = length(vel);
+    vec2 flow_dir = (vel_len > 0.04) ? (vel / vel_len) : vec2(1.0, 0.0);
+    vec2 flow_perp = vec2(-flow_dir.y, flow_dir.x);
+    vec2 flow_wp = vec2(dot(wp, flow_perp) * 0.62, dot(wp, flow_dir) * 0.20);
+    float flow_adv = vel_len * 0.22;
+    vec2 f_uv0 = flow_wp - vec2(0.0, flow_adv * (p0 / cyc));
+    vec2 f_uv1 = flow_wp - vec2(0.0, flow_adv * (p1 / cyc)) + vec2(0.43, 0.29);
     vec4 fc0 = texture(u_foam_caustics, f_uv0);
     vec4 fc1 = texture(u_foam_caustics, f_uv1);
-    vec4 fc_fine = texture(u_foam_caustics, wp * 0.85 - adv_vel * (p0 / cyc * 0.45) + vec2(0.17, 0.53));
+    vec4 fc_fine = texture(u_foam_caustics, flow_wp * vec2(1.9, 1.4) - vec2(0.0, flow_adv * 1.25 * (p0 / cyc)) + vec2(0.17, 0.53));
     vec4 fc_mean = vec4(0.32, 0.46, 0.18, 0.50);
     vec4 fc = clamp(fc_mean + ((fc0 - fc_mean) * w0 + (fc1 - fc_mean) * w1) * wnorm, vec4(0.0), vec4(1.0));
     float lace_web = clamp(fc.r * 0.62 + fc_fine.r * 0.38, 0.0, 1.0);
     float micro_bubbles = clamp(fc.g * 0.52 + fc_fine.g * 0.48, 0.0, 1.0);
     float cloud_breakup = fc.a;
-    float froth_pat = lace_web * 0.56 + micro_bubbles * 0.24 + cloud_breakup * 0.32;
+    float froth_pat = lace_web * 0.52 + micro_bubbles * 0.20 + cloud_breakup * 0.38;
 
-    float riffle_foam = smoothstep(0.58, 1.08, froude) * smoothstep(0.54, 0.88, froth_pat) * 0.42;
-    float rapid_foam = smoothstep(0.86, 1.44, froude) * smoothstep(0.40, 0.78, froth_pat + 0.08 * lace_web) * 0.84;
-    float turb_foam = smoothstep(0.30, 0.86, turb) * smoothstep(0.38, 0.80, froth_pat) * 0.68;
+    float riffle_foam = smoothstep(0.68, 1.20, froude) * smoothstep(0.42, 0.90, froth_pat) * 0.34;
+    float rapid_foam = smoothstep(0.92, 1.50, froude) * smoothstep(0.36, 0.84, froth_pat + 0.06 * lace_web) * 0.72;
+    float turb_foam = smoothstep(0.38, 0.92, turb) * smoothstep(0.36, 0.86, froth_pat) * 0.56;
     float foam_raw = max(max(riffle_foam, rapid_foam), turb_foam);
-    float foam_depth_gate = smoothstep(0.045, 0.12, frag_depth) * smoothstep(0.30, 0.75, frag_edge);
-    float foam_mask = clamp(foam_raw * foam_depth_gate, 0.0, 0.78) * (1.0 - smoothstep(0.015, 0.055, ice_eff));
+    float foam_depth_gate = smoothstep(0.065, 0.16, frag_depth) * smoothstep(0.36, 0.82, frag_edge);
+    float foam_mask = clamp(foam_raw * foam_depth_gate, 0.0, 0.66) * (1.0 - smoothstep(0.015, 0.055, ice_eff));
     float aeration_mask = clamp(
         (smoothstep(0.22, 0.78, turb) * 0.72 + smoothstep(0.58, 1.25, froude) * (0.45 + 0.55 * cloud_breakup) * 0.55) * foam_depth_gate,
         0.0, 0.80);
@@ -310,10 +315,10 @@ void fragment() {
     float ggx_spec = (ggx_d * spec_f * g_v * g_l) / max(4.0 * ndv * ndl, 1e-4);
     water_col += u_sun_color * min(ggx_spec * ndl, 5.0) * sun_vis * shore_refl_fade * (1.0 - foam_mask * 0.85) * (1.0 - fog_f);
 
-    // Aerated whitewater foam shaded with sun + sky + fog.
-    vec3 aerated_tint = vec3(0.44, 0.68, 0.74);
-    vec3 whitewater_col = vec3(0.94, 0.96, 0.98);
-    vec3 foam_col = mix(aerated_tint, whitewater_col, smoothstep(0.16, 0.50, foam_mask));
+    // Subdued natural creek froth streaks shaded with sun + sky + fog (zero stark white marble dots).
+    vec3 aerated_tint = vec3(0.44, 0.62, 0.66);
+    vec3 whitewater_col = vec3(0.84, 0.88, 0.90);
+    vec3 foam_col = mix(aerated_tint, whitewater_col, smoothstep(0.18, 0.56, foam_mask));
     vec3 foam_lit = mix(foam_col * (u_sky_horizon * 0.48 + u_sun_color * (0.28 + 0.72 * ndl)), u_fog_color, fog_f);
 
     vec3 final_col = mix(water_col, foam_lit, foam_mask);
