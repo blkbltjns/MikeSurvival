@@ -35,8 +35,9 @@ public sealed class BenchTrailConfig
 public sealed class SnowBenchMode
 {
     private const int HalfSpanM = 80;
-    // Matches WildernessAssets TerrainMaterial snow vertex displacement exactly for u_snow_cover=0.95, u_snow_melt=0.15, drift=1.60.
-    private const float SnowDepthOffsetM = (0.24f * 1.60f) * (1000.0f / (385.0f + (455.0f - 385.0f) * 0.15f));
+    // Matches UnifiedWatershedConstants.SnowDensityKgM3 (310 kg/m³) snow depth mapping for u_snow_cover=0.95, drift=1.60.
+    private static readonly float SnowDepthOffsetM =
+        (0.24f * 1.60f) * (1000.0f / (float)UnifiedWatershedConstants.SnowDensityKgM3.KgPerM3().ToDisplayDouble());
     private const float SideSlopeTan28Deg = 0.53170943f;
     private const float MeadowSlopeZ = -0.04f;
     private const float CameraEyeHeightM = 1.65f;

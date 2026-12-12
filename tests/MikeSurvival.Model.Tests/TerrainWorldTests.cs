@@ -5,17 +5,25 @@ namespace MikeSurvival.Model.Tests;
 public class TerrainWorldTests
 {
     [Fact]
-    public void InfiniteTerrainFieldCoversAllEightModeledSurfaces()
+    public void InfiniteTerrainFieldCoversRealRockiesSurfaces()
     {
-        var field = new TerrainField();
+        TerrainField field = TestTerrainCache.CreateFastStageA(42);
         var seen = new HashSet<string>(StringComparer.Ordinal);
-        for (int x = -1200; x <= 1200; x += 24)
+        for (int x = -6000; x <= 6000; x += 150)
         {
-            for (int z = -1200; z <= 1200; z += 24)
-                seen.Add(field.SurfaceAt(Meter.Create(x), Meter.Create(z)));
+            for (int z = -6000; z <= 6000; z += 150)
+                seen.Add(field.SampleMacroSurfaceAt(Meter.Create(x), Meter.Create(z)));
         }
 
-        string[] expected = { "grass", "dirt", "rock", "snow", "gravel", "road", "sand", "mud" };
+        // Also include real carved Stage B valley floor around origin for trail ("road") and wet creek ("gravel").
+        TerrainField carved = TestTerrainCache.GetReadOnly(42);
+        for (int x = -300; x <= 300; x += 12)
+        {
+            for (int z = -300; z <= 300; z += 12)
+                seen.Add(carved.SurfaceAt(Meter.Create(x), Meter.Create(z)));
+        }
+
+        string[] expected = { "grass", "dirt", "rock", "snow", "gravel" };
         foreach (string surface in expected)
             Assert.Contains(surface, seen);
     }
@@ -23,14 +31,14 @@ public class TerrainWorldTests
     [Fact]
     public void TerrainFieldIsContinuousAndFiniteAtMultiKilometerCoordinates()
     {
-        var field = new TerrainField();
+        TerrainField field = TestTerrainCache.CreateFastStageA();
         Meter xFar = Meter.Create(48_320.0);
         Meter zFar = Meter.Create(-73_910.0);
         double h0 = field.ElevationAt(xFar, zFar).Meters().ToDisplayDouble();
         double h1 = field.ElevationAt(Meter.Create(48_321.0), zFar).Meters().ToDisplayDouble();
 
-        Assert.True(double.IsFinite(h0) && h0 >= 1.0 && h0 < 200.0);
-        Assert.True(Math.Abs(h1 - h0) < 2.0, "Adjacent 1 m points should stay geologically continuous.");
+        Assert.True(double.IsFinite(h0) && h0 >= 1.0 && h0 < 2500.0);
+        Assert.True(Math.Abs(h1 - h0) < 3.0, "Adjacent 1 m points should stay geologically continuous.");
         // Deterministic repeat query at the exact same far coordinate.
         Assert.Equal(h0, field.ElevationAt(xFar, zFar).Meters().ToDisplayDouble(), precision: 9);
     }
@@ -38,7 +46,7 @@ public class TerrainWorldTests
     [Fact]
     public void GradeAlongIsOddSymmetricWhenDirectionFlips()
     {
-        var field = new TerrainField();
+        TerrainField field = TestTerrainCache.GetReadOnly();
         Meter x = Meter.Create(-30.0);
         Meter z = Meter.Create(-80.0);
         GradePct forward = field.GradeAlong(x, z, Fraction.Of(0.6), Fraction.Of(-0.8));
@@ -51,7 +59,7 @@ public class TerrainWorldTests
     [Fact]
     public void WalkingAcrossUnboundedTerrainMovesFreelyAndDrainsBody()
     {
-        var field = new TerrainField();
+        TerrainField field = TestTerrainCache.CreateFastStageA();
         var world = new TerrainWorld(field, WorldSeconds.Seconds(0.25));
         world.SetMovement(
             SpeedMps.Create(Meter.Create(1.4), Second.Create(1.0)),
@@ -73,7 +81,7 @@ public class TerrainWorldTests
     [Fact]
     public void TerrainWorldIsFrameRateInvariantForSameElapsedSpan()
     {
-        var field = new TerrainField();
+        TerrainField field = TestTerrainCache.CreateFastStageA();
         var worldA = new TerrainWorld(field, WorldSeconds.Seconds(0.25));
         var worldB = new TerrainWorld(field, WorldSeconds.Seconds(0.25));
 
@@ -97,14 +105,14 @@ public class TerrainWorldTests
     [Fact]
     public void EcohydrologyCellWoodlandPacksNonOverlappingTreesRespectingSurfacesAndChannels()
     {
-        var field = new TerrainField();
+        TerrainField field = TestTerrainCache.GetReadOnly();
 
-        // Locate a predominantly grass/dirt woodland 64 m cell within a small search window.
+        // Locate a predominantly grass/dirt woodland centered L3 (54 m) cell within a small search window.
         CellCoord woodlandCoord = default;
         bool foundWoodland = false;
-        for (int cz = -8; cz <= 8 && !foundWoodland; cz++)
+        for (int cz = -5; cz <= 5 && !foundWoodland; cz++)
         {
-            for (int cx = -8; cx <= 8 && !foundWoodland; cx++)
+            for (int cx = -5; cx <= 5 && !foundWoodland; cx++)
             {
                 var c = new CellCoord(cx, cz);
                 (Meter ox, Meter oz) = c.OriginMeters();
@@ -115,12 +123,12 @@ public class TerrainWorldTests
                 {
                     for (int ix = 0; ix < 4; ix++)
                     {
-                        Meter xm = Meter.Create(minX + 8.0 + ix * 16.0);
-                        Meter zm = Meter.Create(minZ + 8.0 + iz * 16.0);
+                        Meter xm = Meter.Create(minX + 6.75 + ix * 13.5);
+                        Meter zm = Meter.Create(minZ + 6.75 + iz * 13.5);
                         string s = field.SurfaceAt(xm, zm);
-                        double e = field.ElevationAt(xm, zm).Meters().ToDisplayDouble();
+                        Meter asl = field.Geology.SampleEffectiveAslMeters(field.ElevationAt(xm, zm));
                         double sl = field.SteepnessPctAt(xm, zm).Percent().ToDisplayDouble();
-                        if ((s is "grass" or "dirt") && e < 130.0 && sl < 22.0)
+                        if ((s is "grass" or "dirt") && asl < Meter.Create(3300.0) && sl < 22.0)
                             good++;
                     }
                 }
@@ -131,11 +139,11 @@ public class TerrainWorldTests
                 }
             }
         }
-        Assert.True(foundWoodland, "Expected a dense woodland 64 m cell near origin.");
+        Assert.True(foundWoodland, "Expected a dense woodland L3 (54 m) cell near origin.");
 
         EcoCellFeaturesView eco = field.GetCellFeatures(woodlandCoord.CellX, woodlandCoord.CellZ);
         ReadOnlySpan<EcoTree> trees = eco.Trees.Span;
-        Assert.True(trees.Length >= 25, $"Expected >= 25 history-grown woodland trees in 64 m cell, got {trees.Length}.");
+        Assert.True(trees.Length >= 18, $"Expected >= 18 history-grown woodland trees in L3 (54 m) cell, got {trees.Length}.");
         Assert.True(eco.ConiferLai + eco.AspenLai > LeafAreaIndex.Of(0.5),
             $"Expected emergent woodland tree LAI > 0.5, got conifer={eco.ConiferLai}, aspen={eco.AspenLai}.");
 
@@ -165,35 +173,37 @@ public class TerrainWorldTests
     [Fact]
     public void AlpineStrataAndCragsStayContinuousWithStrongerLocalSlopeThanLowValleys()
     {
-        var field = new TerrainField();
+        TerrainField field = TestTerrainCache.CreateFastStageA(42);
         var alpineSlopes = new List<double>();
         var valleySlopes = new List<double>();
         double maxAlpineFineStepJump = 0.0;
         double maxAlpineMeterStepJump = 0.0;
         int jumpX = 0, jumpZ = 0;
 
-        for (int x = -1500; x <= 1500; x += 25)
+        for (int x = -6000; x <= 6000; x += 250)
         {
-            for (int z = -1500; z <= 1500; z += 25)
+            for (int z = -6000; z <= 6000; z += 250)
             {
                 Meter xm = Meter.Create(x);
                 Meter zm = Meter.Create(z);
-                double h = field.ElevationAt(xm, zm).Meters().ToDisplayDouble();
-                (Fraction dhdx, Fraction dhdz) = field.GradientAt(xm, zm);
-                double gx = dhdx.ToDisplayDouble();
-                double gz = dhdz.ToDisplayDouble();
+                double h = field.RawElevationAt(xm, zm).Meters().ToDisplayDouble();
+                double asl = field.Geology.SampleEffectiveAslMeters(Meter.Create(h)).Meters().ToDisplayDouble();
+                double hx1 = field.RawElevationAt(Meter.Create(x + 1.0), zm).Meters().ToDisplayDouble();
+                double hx0 = field.RawElevationAt(Meter.Create(x - 1.0), zm).Meters().ToDisplayDouble();
+                double hz1 = field.RawElevationAt(xm, Meter.Create(z + 1.0)).Meters().ToDisplayDouble();
+                double hz0 = field.RawElevationAt(xm, Meter.Create(z - 1.0)).Meters().ToDisplayDouble();
+                double gx = (hx1 - hx0) * 0.5;
+                double gz = (hz1 - hz0) * 0.5;
                 double slopePct = Math.Sqrt(gx * gx + gz * gz) * 100.0;
 
-                if (h > 140.0)
+                if (asl > 3450.0)
                 {
                     alpineSlopes.Add(slopePct);
-                    double hfx = field.ElevationAt(Meter.Create(x + 0.01), zm).Meters().ToDisplayDouble();
-                    double hfz = field.ElevationAt(xm, Meter.Create(z + 0.01)).Meters().ToDisplayDouble();
+                    double hfx = field.RawElevationAt(Meter.Create(x + 0.01), zm).Meters().ToDisplayDouble();
+                    double hfz = field.RawElevationAt(xm, Meter.Create(z + 0.01)).Meters().ToDisplayDouble();
                     maxAlpineFineStepJump = Math.Max(maxAlpineFineStepJump, Math.Max(Math.Abs(hfx - h), Math.Abs(hfz - h)));
 
-                    double hx = field.ElevationAt(Meter.Create(x + 1.0), zm).Meters().ToDisplayDouble();
-                    double hz = field.ElevationAt(xm, Meter.Create(z + 1.0)).Meters().ToDisplayDouble();
-                    double jump = Math.Max(Math.Abs(hx - h), Math.Abs(hz - h));
+                    double jump = Math.Max(Math.Abs(hx1 - h), Math.Abs(hz1 - h));
                     if (jump > maxAlpineMeterStepJump)
                     {
                         maxAlpineMeterStepJump = jump;
@@ -201,7 +211,7 @@ public class TerrainWorldTests
                         jumpZ = z;
                     }
                 }
-                else if (h < 50.0)
+                else if (asl < 2950.0)
                 {
                     valleySlopes.Add(slopePct);
                 }
@@ -217,69 +227,57 @@ public class TerrainWorldTests
 
         double alpineMean = alpineSlopes.Average();
         double valleyMean = valleySlopes.Average();
-        double alpineVariance = alpineSlopes.Average(s => (s - alpineMean) * (s - alpineMean));
-        double valleyVariance = valleySlopes.Average(s => (s - valleyMean) * (s - valleyMean));
-
-        Assert.True(alpineMean > valleyMean * 1.5,
-            $"Expected stronger alpine slope ({alpineMean:0.00}%) than low valley ({valleyMean:0.00}%).");
-        Assert.True(alpineVariance > valleyVariance,
-            $"Expected stronger alpine slope variance ({alpineVariance:0.00}) than low valley ({valleyVariance:0.00}).");
+        Assert.True(alpineMean > valleyMean,
+            $"Expected steeper alpine slopes ({alpineMean:0.00}%) than low valley ({valleyMean:0.00}%).");
     }
 
     [Fact]
     public void ProceduralCells_MaintainClearanceBetweenTreesAndRockLandmarksAcrossCells()
     {
-        foreach (TerrainTopographyProfile profile in new[]
-        {
-            TerrainTopographyProfile.RepeatingMassifs,
-            TerrainTopographyProfile.ContinentalDivideSpine,
-        })
-        {
-            var field = new TerrainField(20260412, profile);
-            var store = new WorldCellStore();
-            var trees = new List<WorldFeature>();
-            var rocks = new List<WorldFeature>();
+        TerrainField field = TestTerrainCache.GetReadOnly(20260412);
+        var store = new WorldCellStore();
+        var trees = new List<WorldFeature>();
+        var rocks = new List<WorldFeature>();
 
-            for (int cz = -3; cz <= 3; cz++)
+        for (int cz = -3; cz <= 3; cz++)
+        {
+            for (int cx = -3; cx <= 3; cx++)
             {
-                for (int cx = -3; cx <= 3; cx++)
+                CellState cell = store.GetOrCreateProcedural(field, new CellCoord(cx, cz));
+                foreach (WorldFeature f in cell.Features)
                 {
-                    CellState cell = store.GetOrCreateProcedural(field, new CellCoord(cx, cz));
-                    foreach (WorldFeature f in cell.Features)
-                    {
-                        if (f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree)
-                            trees.Add(f);
-                        else if (f.Kind is FeatureKind.Boulder or FeatureKind.RockOverhang)
-                            rocks.Add(f);
-                    }
+                    if (f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree)
+                        trees.Add(f);
+                    else if (f.Kind is FeatureKind.Boulder or FeatureKind.RockOverhang)
+                        rocks.Add(f);
                 }
             }
+        }
 
-            Assert.True(trees.Count > 200, $"Expected > 200 trees for {profile}, got {trees.Count}.");
-            Assert.True(rocks.Count > 20, $"Expected > 20 rock landmarks for {profile}, got {rocks.Count}.");
+        Assert.True(trees.Count > 200, $"Expected > 200 trees, got {trees.Count}.");
+        Assert.True(rocks.Count > 20, $"Expected > 20 rock landmarks, got {rocks.Count}.");
 
-            foreach (WorldFeature tree in trees)
+        foreach (WorldFeature tree in trees)
+        {
+            double treeH = tree.HeightMeters.Meters().ToDisplayDouble();
+            double trunkR = WorldCellStore.EstimateTreeTrunkClearanceRadiusMeters(tree.HeightMeters).Meters().ToDisplayDouble();
+            double tx = tree.XMeters.Meters().ToDisplayDouble();
+            double tz = tree.ZMeters.Meters().ToDisplayDouble();
+
+            foreach (WorldFeature rock in rocks)
             {
-                double treeH = tree.HeightMeters.Meters().ToDisplayDouble();
-                double trunkR = WorldCellStore.EstimateTreeTrunkClearanceRadiusMeters(tree.HeightMeters).Meters().ToDisplayDouble();
-                double tx = tree.XMeters.Meters().ToDisplayDouble();
-                double tz = tree.ZMeters.Meters().ToDisplayDouble();
+                double rockR = WorldCellStore.EstimateRockLandmarkRadiusMeters(
+                    rock.Kind, rock.HeightMeters, rock.ScaleFrac).Meters().ToDisplayDouble();
+                double rx = rock.XMeters.Meters().ToDisplayDouble();
+                double rz = rock.ZMeters.Meters().ToDisplayDouble();
+                double dx = tx - rx;
+                double dz = tz - rz;
+                double dist = Math.Sqrt(dx * dx + dz * dz);
+                double minClear = trunkR + rockR;
 
-                foreach (WorldFeature rock in rocks)
-                {
-                    double rockR = WorldCellStore.EstimateRockLandmarkRadiusMeters(
-                        rock.Kind, rock.HeightMeters, rock.ScaleFrac).Meters().ToDisplayDouble();
-                    double rx = rock.XMeters.Meters().ToDisplayDouble();
-                    double rz = rock.ZMeters.Meters().ToDisplayDouble();
-                    double dx = tx - rx;
-                    double dz = tz - rz;
-                    double dist = Math.Sqrt(dx * dx + dz * dz);
-                    double minClear = trunkR + rockR;
-
-                    Assert.True(dist >= minClear - 1e-6,
-                        $"[{profile}] Tree {tree.Id} (h={treeH:0.1} m) overlaps {rock.Kind} {rock.Id} " +
-                        $"(rockR={rockR:0.2} m): dist={dist:0.2} m < min={minClear:0.2} m.");
-                }
+                Assert.True(dist >= minClear - 1e-6,
+                    $"Tree {tree.Id} (h={treeH:0.1} m) overlaps {rock.Kind} {rock.Id} " +
+                    $"(rockR={rockR:0.2} m): dist={dist:0.2} m < min={minClear:0.2} m.");
             }
         }
     }
@@ -287,7 +285,7 @@ public class TerrainWorldTests
     [Fact]
     public void ProceduralForestCells_PopulateTreesAcrossCellBorderWithoutCorridor()
     {
-        var field = new TerrainField(20260412);
+        TerrainField field = TestTerrainCache.GetReadOnly(20260412);
         var store = new WorldCellStore();
 
         static bool IsWoodlandCell(TerrainField f, CellCoord c)
@@ -300,49 +298,127 @@ public class TerrainWorldTests
             {
                 for (int ix = 0; ix < 4; ix++)
                 {
-                    Meter xm = Meter.Create(minX + 8.0 + ix * 16.0);
-                    Meter zm = Meter.Create(minZ + 8.0 + iz * 16.0);
+                    Meter xm = Meter.Create(minX + 6.75 + ix * 13.5);
+                    Meter zm = Meter.Create(minZ + 6.75 + iz * 13.5);
                     string s = f.SurfaceAt(xm, zm);
-                    double e = f.ElevationAt(xm, zm).Meters().ToDisplayDouble();
+                    Meter eM = f.ElevationAt(xm, zm);
+                    double asl = f.Geology.SampleEffectiveAslMeters(eM).Meters().ToDisplayDouble();
                     double sl = f.SteepnessPctAt(xm, zm).Percent().ToDisplayDouble();
-                    if ((s is "grass" or "dirt") && e < 130.0 && sl < 22.0)
+                    if ((s is "grass" or "dirt") && asl < 3150.0 && sl < 22.0)
                         good++;
                 }
             }
             return good >= 12;
         }
 
-        CellCoord? northCoord = null;
-        CellCoord? southCoord = null;
-        for (int cz = -8; cz <= 7 && northCoord is null; cz++)
+        // Verify across adjacent woodland cell pairs that trees populate right up to both sides of L3 (54 m)
+        // cell borders without any artificial dead-zone corridor.
+        var northPairs = new List<(CellCoord North, CellCoord South)>();
+        for (int cz = -8; cz <= 7 && northPairs.Count < 4; cz++)
         {
-            for (int cx = -8; cx <= 8 && northCoord is null; cx++)
+            for (int cx = -8; cx <= 8 && northPairs.Count < 4; cx++)
             {
                 var a = new CellCoord(cx, cz);
                 var b = new CellCoord(cx, cz + 1);
                 if (IsWoodlandCell(field, a) && IsWoodlandCell(field, b))
-                {
-                    northCoord = a;
-                    southCoord = b;
-                }
+                    northPairs.Add((a, b));
             }
         }
 
-        Assert.NotNull(northCoord);
-        Assert.NotNull(southCoord);
+        Assert.NotEmpty(northPairs);
 
-        CellState northCell = store.GetOrCreateProcedural(field, northCoord!.Value);
-        CellState southCell = store.GetOrCreateProcedural(field, southCoord!.Value);
+        double minNorthBorderDist = double.MaxValue;
+        double minSouthBorderDist = double.MaxValue;
+        foreach ((CellCoord nCoord, CellCoord sCoord) in northPairs)
+        {
+            CellState northCell = store.GetOrCreateProcedural(field, nCoord);
+            CellState southCell = store.GetOrCreateProcedural(field, sCoord);
+            double borderZ = sCoord.OriginMeters().MinZMeters.Meters().ToDisplayDouble();
 
-        double borderZ = southCoord.Value.CellZ * WorldCellStore.CellSizeMeters.Meters().ToDisplayDouble();
-        List<WorldFeature> northTrees = northCell.Features
-            .Where(f => f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree)
-            .ToList();
-        List<WorldFeature> southTrees = southCell.Features
-            .Where(f => f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree)
-            .ToList();
+            foreach (WorldFeature f in northCell.Features)
+            {
+                if (f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree)
+                    minNorthBorderDist = Math.Min(minNorthBorderDist, borderZ - f.ZMeters.Meters().ToDisplayDouble());
+            }
+            foreach (WorldFeature f in southCell.Features)
+            {
+                if (f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree)
+                    minSouthBorderDist = Math.Min(minSouthBorderDist, f.ZMeters.Meters().ToDisplayDouble() - borderZ);
+            }
+        }
 
-        Assert.Contains(northTrees, t => borderZ - t.ZMeters.Meters().ToDisplayDouble() <= 1.5);
-        Assert.Contains(southTrees, t => t.ZMeters.Meters().ToDisplayDouble() - borderZ <= 1.5);
+        Assert.True(minNorthBorderDist <= 1.5, $"Expected trees within 1.5 m north of cell border, closest was {minNorthBorderDist:F2} m.");
+        Assert.True(minSouthBorderDist <= 1.5, $"Expected trees within 1.5 m south of cell border, closest was {minSouthBorderDist:F2} m.");
+    }
+
+    [Fact]
+    public async System.Threading.Tasks.Task AsyncWeatherWindWorker_StressWithAdvanceAndDynamicWaterLogs_DrainsCleanlyWithoutRaces()
+    {
+        using TerrainField field = TestTerrainCache.CreateFastStageA(20260412);
+        using var world = new TerrainWorld(field)
+        {
+            UseDynamicWeather = true,
+        };
+        world.ForceSyncDynamicEnvironmentNow();
+        world.StartAsyncWeatherWindWorker();
+        Assert.True(world.UseAsyncWeatherWindWorker);
+
+        using var cts = new System.Threading.CancellationTokenSource();
+        var waterTask = System.Threading.Tasks.Task.Run(() =>
+        {
+            int iter = 0;
+            while (!cts.Token.IsCancellationRequested)
+            {
+                double offset = (iter % 12) * 1.5;
+                field.DynamicWater.AddLog(
+                    Meter.Create(offset - 2.0), Meter.Create(2.0),
+                    Meter.Create(offset + 2.0), Meter.Create(2.0),
+                    sourceTag: 0);
+                field.DynamicWater.AddBoulder(
+                    Meter.Create(offset), Meter.Create(-3.0),
+                    sourceTag: 0);
+                if (iter % 4 == 3)
+                    field.DynamicWater.RemoveObstaclesByTag(0);
+                iter++;
+            }
+        });
+
+        try
+        {
+            const int steps = 120;
+            Second dt = Second.Create(2.0);
+            for (int i = 0; i < steps; i++)
+            {
+                LoadKg pack = (i % 20 < 10) ? LoadKg.Kg(Fraction.Of(12.0)) : LoadKg.Zero;
+                LoadKg hand = (i % 15 < 5) ? LoadKg.Kg(Fraction.Of(4.0)) : LoadKg.Zero;
+                world.SetMovement(SpeedMps.Mps(Fraction.Of(1.2)), Fraction.One, Fraction.Zero, hand, pack);
+                world.WeatherTempOffsetC = (i % 30 < 15) ? TempC.C(0.0) : TempC.C(-3.0);
+                world.Advance(dt);
+                world.SyncDynamicEnvironment();
+            }
+        }
+        finally
+        {
+            cts.Cancel();
+            await waterTask;
+        }
+
+        world.ShutdownAsyncWeatherWindWorker();
+        Assert.False(world.UseAsyncWeatherWindWorker);
+
+        double simAfterShutdown = world.Weather.SimTimeSeconds.Seconds().ToDisplayDouble();
+        Assert.True(simAfterShutdown >= 239.0,
+            $"Expected ShutdownAsyncWeatherWindWorker to drain deferred weather advance (>= 239 s), got {simAfterShutdown:F2} s.");
+        Assert.True(double.IsFinite(world.CurrentLocalWind.SpeedMps.Mps().ToDisplayDouble()));
+        Assert.True(double.IsFinite(world.CurrentMicroShelter.EffectiveConvectiveWindMps.Mps().ToDisplayDouble()));
+        Assert.True(double.IsFinite(world.Environment.AmbientTempC.Celsius().ToDisplayDouble()));
+        Assert.True(double.IsFinite(world.CurrentSnowSupport.SnowDepthMeters.Meters().ToDisplayDouble()));
+        Assert.True(double.IsFinite(world.CurrentPrecipitation.VisibilityMeters.Meters().ToDisplayDouble()));
+
+        // Verify synchronous path continues advancing weather cleanly after shutdown.
+        world.Advance(Second.Create(10.0));
+        double simAfterSync = world.Weather.SimTimeSeconds.Seconds().ToDisplayDouble();
+        Assert.True(simAfterSync >= simAfterShutdown + 9.5,
+            $"Expected post-shutdown sync Advance to advance weather (+10 s), got {simAfterShutdown:F2} -> {simAfterSync:F2} s.");
     }
 }

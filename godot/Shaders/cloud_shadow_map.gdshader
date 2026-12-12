@@ -51,10 +51,9 @@ void eval_regime_field(
     float hf = clamp((h_asl - u_lcl_asl_m) / layer_h, 0.0, 1.0);
 
     // 1. Fair-weather cumulus + upslope/winter stratus baseline (1:1 parity with rockies_sky_clouds.gdshader).
-    float eff_base_cov = clamp(pow(max(u_base_coverage, 0.0), 0.78) * 0.84 + 0.12 * smoothstep(0.04, 0.18, u_base_coverage), 0.0, 0.92);
     float cum_profile = smoothstep(0.0, 0.12, hf) * (1.0 - smoothstep(0.55, 1.0, hf));
     float stratus_profile = smoothstep(0.0, 0.10, hf) * (1.0 - smoothstep(0.58, 1.0, hf));
-    cov = eff_base_cov * mix(cum_profile, stratus_profile, u_overcast_stratus);
+    cov = clamp(u_base_coverage, 0.0, 1.0) * mix(cum_profile, stratus_profile, u_overcast_stratus);
     density_mult = mix(1.35, 1.55, u_overcast_stratus);
     carve_strength = mix(0.46, 0.24, u_overcast_stratus);
     use_advect = 1.0;
@@ -145,7 +144,11 @@ void fragment() {
                 break;
             }
             float hs = (s == 0) ? h0 : ((s == 1) ? h1 : h2);
-            float dh = max(hs - u_ref_ground_asl_m, 150.0);
+            float above_w = smoothstep(0.0, 180.0, hs - u_ref_ground_asl_m);
+            if (above_w <= 0.001) {
+                continue;
+            }
+            float dh = max(hs - u_ref_ground_asl_m, 1.0);
             vec2 sample_xz = ground_xz + sun_horiz_per_m * dh;
 
             float cov;
@@ -164,11 +167,11 @@ void fragment() {
                     : vec3(adv_xz.x * base_freq_xz, (hs - u_lcl_asl_m) * base_freq_y, adv_xz.y * base_freq_xz);
                 vec4 n = texture(u_cloud_shape_tex, uvw);
                 float low_fbm = n.g * 0.625 + n.b * 0.25 + n.a * 0.125;
-                float base_shape = remap_clamped(n.r, (1.0 - low_fbm) * carve_str, 1.0);
-                float d = remap_clamped(base_shape, 1.0 - cov, 1.0);
+                float ramp = remap_clamped(n.r, 1.0 - cov, 1.0);
+                float d = remap_clamped(ramp, (1.0 - low_fbm) * carve_str * 0.5, 1.0);
                 // Clean gap threshold in fair cumulus: open blue gaps stay 1.0 full sunlight while puffs cast crisp 0.22 shadows!
                 float d_clean = mix(d, smoothstep(0.08, 0.38, d), fair_cum_t);
-                optical_depth += d_clean * dmult * (s == 0 ? 1.75 : 1.35);
+                optical_depth += d_clean * dmult * (s == 0 ? 1.75 : 1.35) * above_w;
             }
         }
 

@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using MikeSurvival.Harness;
 using MikeSurvival.Model;
 
@@ -210,7 +211,7 @@ if (args.Length > 0 && args[0] == "check")
         hashModel,
         verdictResults,
     });
-    File.WriteAllText(Path.Combine(ArtifactsDirPath, "verdicts-log.jsonl"),
+    File.AppendAllText(Path.Combine(ArtifactsDirPath, "verdicts-log.jsonl"),
         logEntryJson + Environment.NewLine);
 
     Console.WriteLine(dayFailures == 0
@@ -675,9 +676,9 @@ static void RenderMarchTimeline()
     lines.AppendLine("# Three March Days — Body State Every 15 Minutes");
     lines.AppendLine();
     lines.AppendLine("The same three days the plausibility diaries hold: four moving " +
-                     "hours with a 16 kg pack, 06:00 to 10:00 each morning, at 6.5 km/h, " +
+                     "hours with a 16 kg pack, 06:00 to 10:00 each morning, at 5.0 km/h, " +
                      "then the 20 kg water can hauled one-handed 11:00 to 12:00 at " +
-                     "4 km/h. Sampled every 15 minutes from 06:00 through the night to " +
+                     "2.0 km/h. Sampled every 15 minutes from 06:00 through the night to " +
                      "the next 06:00, with the model stepped every world-clock minute between " +
                      "samples.");
     lines.AppendLine();
@@ -747,10 +748,10 @@ static void SampleMarchHours(StringBuilder lines, Body body,
             bool Carrying = !asleep && hourOfDay >= 11.0 && hourOfDay < 12.0;
             // A refusal at initiation stops the sampling; a refused attempt
             // advances no world time.
-            if (Marching && body.RefusalReason(new March(MakeSpeedMps(1.8),
+            if (Marching && body.RefusalReason(new March(MakeSpeedMps(1.39),
                     GradePct.Pct(0.0), MakeLoadKg(16.0))).Length > 0)
                 break;
-            if (Carrying && body.RefusalReason(new HandCarry(MakeSpeedMps(1.1),
+            if (Carrying && body.RefusalReason(new HandCarry(MakeSpeedMps(0.56),
                     GradePct.Pct(0.0), MakeLoadKg(20.0))).Length > 0)
                 break;
             // Asleep, the world clock runs twenty times faster; the step is
@@ -761,6 +762,7 @@ static void SampleMarchHours(StringBuilder lines, Body body,
             var Ctx = new SimContext
             {
                 SurfaceName = "road",
+                FoodFraction = FoodFraction.Fraction(0.65),
                 Sleeping = asleep,
                 HourOfDay = HourOfDay.Hours(hourOfDay),
             };
@@ -769,11 +771,11 @@ static void SampleMarchHours(StringBuilder lines, Body body,
                 ? body.Perform(new Stand(), Ctx, StepWorldHours)
                 : Marching
                     ? body.Perform(
-                        new March(MakeSpeedMps(1.8), GradePct.Pct(0.0),
+                        new March(MakeSpeedMps(1.39), GradePct.Pct(0.0),
                             MakeLoadKg(16.0)), Ctx, StepWorldHours)
                     : Carrying
                         ? body.Perform(
-                            new HandCarry(MakeSpeedMps(1.1), GradePct.Pct(0.0),
+                            new HandCarry(MakeSpeedMps(0.56), GradePct.Pct(0.0),
                                 MakeLoadKg(20.0)), Ctx, StepWorldHours)
                         : body.Perform(new Stand(), Ctx, StepWorldHours);
             var snap = Tick.Tick!;
@@ -801,7 +803,7 @@ static void SampleMarchHours(StringBuilder lines, Body body,
             : GroupWattsFor(body.State, asleep, IsMarching, IsCarrying);
         double SpeedKmh = Sampled
             ? SpeedSumMps / Steps * 3.6
-            : IsMarching ? 1.8 * 3.6 : IsCarrying ? 1.1 * 3.6 : 0.0;
+            : IsMarching ? 1.39 * 3.6 : IsCarrying ? 0.56 * 3.6 : 0.0;
         int cappedGroupCount = 0;
         for (int i = 0; i < 3; i++)
             if (body.State.ExhaustedOf((GroupKind)i)) cappedGroupCount++;
@@ -826,7 +828,7 @@ static double[] GroupWattsFor(BodyState bodyState, bool asleep, bool marching,
 {
     if (asleep || (!marching && !carrying)) return new double[3];
     SpeedMps SpeedMps = MikeSurvival.Model.SpeedMps.Create(
-        Meter.Create(marching ? 1.8 : 1.1), Second.Create(1.0));
+        Meter.Create(marching ? 1.39 : 0.56), Second.Create(1.0));
     LoadKg LoadKg = MikeSurvival.Model.LoadKg.From(Kilogram.Create(marching ? 16.0 : 20.0));
     PowerW EffortWatts = Gait.CostWatts(Energy.MassKg, LoadKg, SpeedMps,
         GradePct.Pct(0.0), EimdPct: bodyState.EimdPct);
@@ -839,5 +841,8 @@ static double[] GroupWattsFor(BodyState bodyState, bool asleep, bool marching,
 /// march, or the one-hand carry.</summary>
 enum MoveAct { Walk, March, Carry }
 
-public sealed record PanelVerdict(string Day, bool Plausible,
-    List<string> ImplausibleElements, string Notes);
+public sealed record PanelVerdict(
+    string Day,
+    bool Plausible,
+    [property: JsonPropertyName("problems")] List<string> ImplausibleElements,
+    string Notes);

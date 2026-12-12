@@ -6,8 +6,8 @@ public readonly struct DynamicWaterSample
     public Meter BedElevMeters { get; }
     public Meter WaterDepthMeters { get; }
     public Meter WaterSurfaceMeters => BedElevMeters + WaterDepthMeters;
-    public Fraction VelXMps { get; }
-    public Fraction VelZMps { get; }
+    public SpeedMps VelXMps { get; }
+    public SpeedMps VelZMps { get; }
     public SpeedMps SpeedMps { get; }
     public FroudeNumber FroudeNumber { get; }
     public Fraction TurbulenceFrac { get; }
@@ -18,8 +18,8 @@ public readonly struct DynamicWaterSample
     public DynamicWaterSample(
         Meter bedElevMeters,
         Meter waterDepthMeters,
-        Fraction velXMps,
-        Fraction velZMps,
+        SpeedMps velXMps,
+        SpeedMps velZMps,
         SpeedMps speedMps,
         FroudeNumber froudeNumber,
         Fraction turbulenceFrac)
@@ -37,29 +37,29 @@ public readonly struct DynamicWaterSample
 /// <summary>GPU-facing turbulent water cell snapshot driving 3D spray, splash, and foam particles.</summary>
 public readonly struct DynamicWaterTurbulenceEmitter
 {
-    public float XMeters { get; }
-    public float YMeters { get; }
-    public float ZMeters { get; }
-    public float VelXMps { get; }
-    public float VelYMps { get; }
-    public float VelZMps { get; }
-    public float TurbulenceFrac { get; }
-    public float FroudeNumber { get; }
-    public float DepthMeters { get; }
-    public float SpeedMps { get; }
+    public Meter XMeters { get; }
+    public Meter YMeters { get; }
+    public Meter ZMeters { get; }
+    public SpeedMps VelXMps { get; }
+    public SpeedMps VelYMps { get; }
+    public SpeedMps VelZMps { get; }
+    public Fraction TurbulenceFrac { get; }
+    public FroudeNumber FroudeNumber { get; }
+    public Meter DepthMeters { get; }
+    public SpeedMps SpeedMps { get; }
     public bool IsHydraulicJump { get; }
 
     public DynamicWaterTurbulenceEmitter(
-        float xMeters,
-        float yMeters,
-        float zMeters,
-        float velXMps,
-        float velYMps,
-        float velZMps,
-        float turbulenceFrac,
-        float froudeNumber,
-        float depthMeters,
-        float speedMps,
+        Meter xMeters,
+        Meter yMeters,
+        Meter zMeters,
+        SpeedMps velXMps,
+        SpeedMps velYMps,
+        SpeedMps velZMps,
+        Fraction turbulenceFrac,
+        FroudeNumber froudeNumber,
+        Meter depthMeters,
+        SpeedMps speedMps,
         bool isHydraulicJump)
     {
         XMeters = xMeters;
@@ -81,10 +81,10 @@ public readonly struct DynamicWaterBlockSnapshot
 {
     public int Bx { get; }
     public int Bz { get; }
-    public float OriginXMeters { get; }
-    public float OriginZMeters { get; }
-    public float SpanMeters { get; }
-    public float CellSizeMeters { get; }
+    public Meter OriginXMeters { get; }
+    public Meter OriginZMeters { get; }
+    public Meter SpanMeters { get; }
+    public Meter CellSizeMeters { get; }
     public int BlockCells { get; }
     public int Version { get; }
     public bool IsAwake { get; }
@@ -95,10 +95,10 @@ public readonly struct DynamicWaterBlockSnapshot
     public DynamicWaterBlockSnapshot(
         int bx,
         int bz,
-        float originXMeters,
-        float originZMeters,
-        float spanMeters,
-        float cellSizeMeters,
+        Meter originXMeters,
+        Meter originZMeters,
+        Meter spanMeters,
+        Meter cellSizeMeters,
         int blockCells,
         int version,
         bool isAwake,

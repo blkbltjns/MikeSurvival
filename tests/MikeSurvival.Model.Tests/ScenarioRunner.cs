@@ -59,9 +59,32 @@ public static class ScenarioRunner
 
     public static StepSample At(this List<StepSample> samples, double secAt)
     {
-        int index = (int)Math.Round(secAt / 0.1);
-        if (index < 0) index = 0;
-        if (index > samples.Count - 1) index = samples.Count - 1;
-        return samples[index];
+        if (samples.Count == 0)
+            throw new ArgumentException("ScenarioRunner sample list is empty.", nameof(samples));
+        if (samples.Count == 1)
+            return samples[0];
+
+        double tickSec = samples[1].ElapsedSec - samples[0].ElapsedSec;
+        if (tickSec > 1e-9)
+        {
+            int index = (int)Math.Round((secAt - samples[0].ElapsedSec) / tickSec);
+            if (index < 0) index = 0;
+            if (index > samples.Count - 1) index = samples.Count - 1;
+            if (Math.Abs(samples[index].ElapsedSec - secAt) <= tickSec * 0.5 + 1e-9)
+                return samples[index];
+        }
+
+        int bestIdx = 0;
+        double bestErr = Math.Abs(samples[0].ElapsedSec - secAt);
+        for (int i = 1; i < samples.Count; i++)
+        {
+            double err = Math.Abs(samples[i].ElapsedSec - secAt);
+            if (err < bestErr)
+            {
+                bestErr = err;
+                bestIdx = i;
+            }
+        }
+        return samples[bestIdx];
     }
 }

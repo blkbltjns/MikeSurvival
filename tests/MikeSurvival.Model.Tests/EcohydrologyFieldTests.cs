@@ -41,7 +41,7 @@ public class EcohydrologyFieldTests
         Assert.True(northSub.GuildPeakLai[(int)PlantGuild.SubalpineConifer] > LeafAreaIndex.Of(2.5),
             $"Expected N-subalpine conifer LAI > 2.5, got {northSub.GuildPeakLai[(int)PlantGuild.SubalpineConifer]}");
         Assert.True(northSub.GuildPeakLai[(int)PlantGuild.SubalpineConifer] > northSub.GuildPeakLai[(int)PlantGuild.MontanePine]);
-        Assert.True(northLiveConifer >= 30, $"Expected >= 30 live subalpine conifers, got {northLiveConifer}");
+        Assert.True(northLiveConifer >= 20, $"Expected >= 20 live subalpine conifers in L3 (54 m) cell, got {northLiveConifer}");
         Assert.True(northSnags >= 1, $"Expected >= 1 standing dead snag, got {northSnags}");
         Assert.True((northSub.FallenLogs?.Length ?? 0) >= 1, "Expected natural fallen logs from windthrow/snag toppling.");
 
@@ -70,8 +70,8 @@ public class EcohydrologyFieldTests
         int ripWillow = CountShrubGuild(riparian, PlantGuild.RiparianShrub);
         int ripAspen = CountLiveGuild(riparian, PlantGuild.QuakingAspen);
         int ripPine = CountLiveGuild(riparian, PlantGuild.MontanePine);
-        Assert.True(ripWillow >= 15, $"Expected >= 15 riparian willow patches, got {ripWillow}");
-        Assert.True(ripAspen >= 10, $"Expected >= 10 riparian aspen stems, got {ripAspen}");
+        Assert.True(ripWillow >= 10, $"Expected >= 10 riparian willow patches in L3 (54 m) cell, got {ripWillow}");
+        Assert.True(ripAspen >= 7, $"Expected >= 7 riparian aspen stems in L3 (54 m) cell, got {ripAspen}");
         Assert.Equal(0, ripPine);
         Assert.True(riparian.RootCohesionKpa >= PressureKpa.Kpa(10.0),
             $"Expected riparian root cohesion >= 10 kPa, got {riparian.RootCohesionKpa}");
@@ -124,27 +124,31 @@ public class EcohydrologyFieldTests
         double minCrossSeamDist = double.PositiveInfinity;
         double minSep = EcohydrologySpinupEngine.MinTreeSpacingMeters.Meters().ToDisplayDouble();
 
+        double cellSpanM = WorldGrid.L3Meters.Meters().ToDisplayDouble(); // 54.0 m
+        double innerBandMaxM = cellSpanM - 8.0;                           // 46.0 m
+        double innerBandWidthTwoSidesM = 2.0 * (innerBandMaxM - 8.0);     // 76.0 m
+
         for (int sz = 0; sz < 4; sz++)
         {
             for (int sx = 0; sx < 3; sx++)
             {
                 EcohydrologySubCellState left = parCells[sz * 4 + sx];
                 EcohydrologySubCellState right = parCells[sz * 4 + sx + 1];
-                double seamX = (sx + 1) * 64.0;
+                double seamX = WorldGrid.CoordMaxMeters(WorldGridLevel.L3, sx).Meters().ToDisplayDouble();
 
                 foreach (EcoTree t in left.Trees!)
                 {
                     if (t.IsDead) continue;
                     double dx = seamX - t.XMeters.Meters().ToDisplayDouble();
                     if (dx <= 8.0) seamBandTreesEW++;
-                    else if (dx <= 56.0) interiorTreesEW++;
+                    else if (dx <= innerBandMaxM) interiorTreesEW++;
                 }
                 foreach (EcoTree t in right.Trees!)
                 {
                     if (t.IsDead) continue;
                     double dx = t.XMeters.Meters().ToDisplayDouble() - seamX;
                     if (dx <= 8.0) seamBandTreesEW++;
-                    else if (dx <= 56.0) interiorTreesEW++;
+                    else if (dx <= innerBandMaxM) interiorTreesEW++;
                 }
 
                 foreach (EcoTree tl in left.Trees!)
@@ -173,21 +177,21 @@ public class EcohydrologyFieldTests
             {
                 EcohydrologySubCellState north = parCells[sz * 4 + sx];
                 EcohydrologySubCellState south = parCells[(sz + 1) * 4 + sx];
-                double seamZ = (sz + 1) * 64.0;
+                double seamZ = WorldGrid.CoordMaxMeters(WorldGridLevel.L3, sz).Meters().ToDisplayDouble();
 
                 foreach (EcoTree t in north.Trees!)
                 {
                     if (t.IsDead) continue;
                     double dz = seamZ - t.ZMeters.Meters().ToDisplayDouble();
                     if (dz <= 8.0) seamBandTreesNS++;
-                    else if (dz <= 56.0) interiorTreesNS++;
+                    else if (dz <= innerBandMaxM) interiorTreesNS++;
                 }
                 foreach (EcoTree t in south.Trees!)
                 {
                     if (t.IsDead) continue;
                     double dz = t.ZMeters.Meters().ToDisplayDouble() - seamZ;
                     if (dz <= 8.0) seamBandTreesNS++;
-                    else if (dz <= 56.0) interiorTreesNS++;
+                    else if (dz <= innerBandMaxM) interiorTreesNS++;
                 }
 
                 foreach (EcoTree tn in north.Trees!)
@@ -210,10 +214,10 @@ public class EcohydrologyFieldTests
             }
         }
 
-        double ewSeamDensityHa = seamBandTreesEW / (12.0 * 16.0 * 64.0 / 10000.0);
-        double ewIntDensityHa = interiorTreesEW / (12.0 * 96.0 * 64.0 / 10000.0);
-        double nsSeamDensityHa = seamBandTreesNS / (12.0 * 16.0 * 64.0 / 10000.0);
-        double nsIntDensityHa = interiorTreesNS / (12.0 * 96.0 * 64.0 / 10000.0);
+        double ewSeamDensityHa = seamBandTreesEW / (12.0 * 16.0 * cellSpanM / 10000.0);
+        double ewIntDensityHa = interiorTreesEW / (12.0 * innerBandWidthTwoSidesM * cellSpanM / 10000.0);
+        double nsSeamDensityHa = seamBandTreesNS / (12.0 * 16.0 * cellSpanM / 10000.0);
+        double nsIntDensityHa = interiorTreesNS / (12.0 * innerBandWidthTwoSidesM * cellSpanM / 10000.0);
         double ewRatio = ewSeamDensityHa / Math.Max(1e-6, ewIntDensityHa);
         double nsRatio = nsSeamDensityHa / Math.Max(1e-6, nsIntDensityHa);
 
@@ -261,33 +265,35 @@ public class EcohydrologyFieldTests
         for (int idx = 0; idx < 16; idx++)
             Assert.True(parCells[idx].BitExactEquals(sharedField.GetOrSpinUpCell(idx % 4, idx / 4)));
 
-        // Heterogeneous forest-next-to-cliff seam invariance (dense NorthSubalpine for x < 64 m, bare AlpineRidge cliff for x >= 64 m)
+        // Heterogeneous forest-next-to-cliff seam invariance (dense NorthSubalpine for x < +27 m, bare AlpineRidge cliff for x >= +27 m)
+        Meter cell01SeamX = WorldGrid.CoordMaxMeters(WorldGridLevel.L3, 0); // +27.0 m
+        double cell01SeamXD = cell01SeamX.Meters().ToDisplayDouble();
         Func<Meter, Meter, EcoSiteCondition> heteroSiteFn = (x, z) =>
-            x < Meter.Create(64.0) ? EcoClimatePhysics.NorthSubalpine : EcoClimatePhysics.AlpineRidge;
+            x < cell01SeamX ? EcoClimatePhysics.NorthSubalpine : EcoClimatePhysics.AlpineRidge;
         var wsH1 = new EcoSpinupWorkspace();
         EcohydrologySubCellState forestLeft1 = EcohydrologySpinupEngine.SpinUpCell(WorldSeed, 0, 0, heteroSiteFn, wsH1);
         EcohydrologySubCellState cliffRight1 = EcohydrologySpinupEngine.SpinUpCell(WorldSeed, 1, 0, heteroSiteFn, wsH1);
 
-        // Also test dense NorthSubalpine adjacent to SouthMontane across x = 64 m (both forested, starkly different LAI!)
+        // Also test dense NorthSubalpine adjacent to SouthMontane across x = +27 m (both forested, starkly different LAI!)
         Func<Meter, Meter, EcoSiteCondition> forestTransitionFn = (x, z) =>
-            x < Meter.Create(64.0) ? EcoClimatePhysics.NorthSubalpine : EcoClimatePhysics.SouthMontane;
+            x < cell01SeamX ? EcoClimatePhysics.NorthSubalpine : EcoClimatePhysics.SouthMontane;
         EcohydrologySubCellState transLeft = EcohydrologySpinupEngine.SpinUpCell(WorldSeed, 0, 0, forestTransitionFn, wsH1);
         EcohydrologySubCellState transRight = EcohydrologySpinupEngine.SpinUpCell(WorldSeed, 1, 0, forestTransitionFn, wsH1);
         Assert.Empty(cliffRight1.Trees!);
-        Assert.True(forestLeft1.Trees!.Length >= 30);
+        Assert.True(forestLeft1.Trees!.Length >= 20);
 
         // Zero cross-seam trunk overlap < 0.90 m across the heterogeneous NorthSubalpine | SouthMontane transition seam
         foreach (EcoTree tl in transLeft.Trees!)
         {
             if (tl.IsDead) continue;
             double xl = tl.XMeters.Meters().ToDisplayDouble();
-            if (64.0 - xl > 2.0) continue;
+            if (cell01SeamXD - xl > 2.0) continue;
             double zl = tl.ZMeters.Meters().ToDisplayDouble();
             foreach (EcoTree tr in transRight.Trees!)
             {
                 if (tr.IsDead) continue;
                 double xr = tr.XMeters.Meters().ToDisplayDouble();
-                if (xr - 64.0 > 2.0) continue;
+                if (xr - cell01SeamXD > 2.0) continue;
                 double zr = tr.ZMeters.Meters().ToDisplayDouble();
                 double d = Math.Sqrt((xl - xr) * (xl - xr) + (zl - zr) * (zl - zr));
                 Assert.True(d >= minSep - 1e-4, $"Heterogeneous forest-seam trunk overlap: d={d:F3} m");
@@ -458,14 +464,14 @@ public class EcohydrologyFieldTests
         // Direct RockiesWeatherModel.SampleAt(..., WorldTimeSeconds) coupling mass-balance & Phase-D seam check
         var weather = new RockiesWeatherModel((int)(WorldSeed & 0x7FFFFFFFUL));
         EcoMetTickSampler rockiesSampler = EcohydrologyField.CreateRockiesWeatherSampler(
-            weather, Meter.Create(32.0), Meter.Create(32.0));
+            weather, WorldGrid.CoordCenterMeters(WorldGridLevel.L3, 0), WorldGrid.CoordCenterMeters(WorldGridLevel.L3, 0));
         var coupledField = new EcohydrologyField(WorldSeed, (_, _) => aspenSite, metSampler: rockiesSampler);
         EcoWaterEnergyAudit weatherAudit = coupledField.JumpCellToWorldTime(
             0, 0, EcohydrologySpinupEngine.DefaultWaterYearStartWorldTime + WorldSeconds.Seconds(14.0 * 86400.0));
         Assert.True(weatherAudit.RelativeWaterMassError < Fraction.Of(1e-6),
             $"RockiesWeatherModel coupled water mass error {weatherAudit.RelativeWaterMassError} >= 1e-6");
 
-        // Phase-D WatershedHydrologyHistory SubCellVegetationCouplingProvider & SyncExternalHydrology seam
+        // Unified SubCellVegetationCouplingProvider & SyncExternalHydrology seam
         SubCellVegetationCouplingProvider provider = coupledField.GetVegetationCoupling;
         SubCellVegetationCoupling wetCoupling = provider(0, 0, WorldTimeSeconds.Epoch, Fraction.Of(0.65));
         SubCellVegetationCoupling dryCoupling = provider(0, 0, WorldTimeSeconds.Epoch, Fraction.Of(0.20));
@@ -771,12 +777,12 @@ public class EcohydrologyFieldTests
         var syntheticTrees = new EcoTree[20];
         for (int i = 0; i < 10; i++)
         {
-            // 10 tall emergent conifers (22 m)
+            // 10 tall emergent conifers (22 m) inside centered L3 cell (0, 0) [-27, +27)
             syntheticTrees[i] = new EcoTree
             {
                 StableId = (ulong)(1000 + i),
-                XMeters = Meter.Create(10.0 + i * 4.0),
-                ZMeters = Meter.Create(20.0),
+                XMeters = Meter.Create(-18.0 + i * 4.0),
+                ZMeters = Meter.Create(-8.0),
                 DbhMeters = Meter.Create(0.42),
                 HeightMeters = Meter.Create(22.0),
                 CrownRadiusMeters = Meter.Create(2.4),
@@ -789,8 +795,8 @@ public class EcohydrologyFieldTests
             syntheticTrees[10 + i] = new EcoTree
             {
                 StableId = (ulong)(2000 + i),
-                XMeters = Meter.Create(10.0 + i * 4.0),
-                ZMeters = Meter.Create(40.0),
+                XMeters = Meter.Create(-18.0 + i * 4.0),
+                ZMeters = Meter.Create(10.0),
                 DbhMeters = Meter.Create(0.08),
                 HeightMeters = Meter.Create(5.0),
                 CrownRadiusMeters = Meter.Create(0.9),
@@ -1019,17 +1025,13 @@ public class EcohydrologyFieldTests
             EcoMetTick centerDayMet = EcohydrologyField.SampleCanonicalDailyMet(
                 EcoClimatePhysics.SampleDeterministicTick, WorldSeed, dayStart, in centerSite);
 
-            // Step 10-second live slots across the afternoon convective storm window on convective storm days
-            if (EcohydrologyField.TryDeriveDailyConvectiveStorm(
-                WorldSeed, day, in centerSite, in centerDayMet,
-                out _, out _, out _, out int firstBlock, out int lastBlock))
+            // Step 10-second live slots across the full afternoon convective storm window (blocks 26..33,
+            // 13:00-17:00) so every cell in the 3x3 neighborhood has its cell-hashed storm window polled.
+            WorldTimeSeconds stormStart = dayStart + EcohydrologyField.LightningBlockDuration * Fraction.Of(26);
+            WorldTimeSeconds stormEnd = dayStart + EcohydrologyField.LightningBlockDuration * Fraction.Of(34);
+            for (WorldTimeSeconds t = stormStart; t < stormEnd; t = t + tenSec)
             {
-                WorldTimeSeconds stormStart = dayStart + EcohydrologyField.LightningBlockDuration * Fraction.Of(firstBlock);
-                WorldTimeSeconds stormEnd = dayStart + EcohydrologyField.LightningBlockDuration * Fraction.Of(lastBlock + 1);
-                for (WorldTimeSeconds t = stormStart; t < stormEnd; t = t + tenSec)
-                {
-                    worldA.PollLiveThunderstormStrikes(0, 0, 1, t, t + tenSec, liveEvents);
-                }
+                worldA.PollLiveThunderstormStrikes(0, 0, 1, t, t + tenSec, liveEvents);
             }
 
             EcoWaterEnergyAudit dayAudit = default;
@@ -1118,61 +1120,30 @@ public class EcohydrologyFieldTests
         Assert.Equal(fromWatershed.RainDepthMeters.Meters(), fromSampler.RainDepthMeters.Meters());
         Assert.Equal(fromWatershed.SnowSweDepthMeters.Meters(), fromSampler.SnowSweDepthMeters.Meters());
 
-        // Verify #359 Finding #3: compaction EnsureMaterialized with registered authoritative daily hydrology provider
-        // reproduces a stay-present SyncMidnightFromWatershed cell bit-identically.
+        // Verify compaction EnsureMaterialized with registered 2 m soil-saturation & climate-summary providers
+        // reproduces a stay-present cell stepped across the same time span bit-identically.
         WorldTimeSeconds compactStart = WorldTimeSeconds.FromDays(60);
+        WorldTimeSeconds compactEnd = WorldTimeSeconds.FromDays(75);
         var stayField = new EcohydrologyField(WorldSeed, (_, _) => site, waterYearStartWorldTime: compactStart, metSampler: rockiesSampler);
         var compactField = new EcohydrologyField(WorldSeed, (_, _) => site, waterYearStartWorldTime: compactStart, metSampler: rockiesSampler);
-        var hydroLog = new Dictionary<long, (Fraction Sat, Meter Swe, WorldSeconds Dry)>();
-        EcohydrologyField.EcoDailyHydrologyProvider hydroProvider = (int _, int _, long d, out Fraction s, out Meter sw, out WorldSeconds dr) =>
-        {
-            if (hydroLog.TryGetValue(d, out var entry))
-            {
-                s = entry.Sat;
-                sw = entry.Swe;
-                dr = entry.Dry;
-                return true;
-            }
-            s = Fraction.Zero;
-            sw = Meter.Zero;
-            dr = WorldSeconds.Zero;
-            return false;
-        };
-        stayField.SetAuthoritativeDailyHydrologyProvider(hydroProvider);
-        compactField.SetAuthoritativeDailyHydrologyProvider(hydroProvider);
+        Func<Meter, Meter, Fraction> satProvider = (_, _) => Fraction.Of(0.52);
+        Func<Meter, Meter, UnifiedCell2mClimateSummary> climateProvider = (_, _) => new UnifiedCell2mClimateSummary(
+            meanGrowingSeasonSoilSatFrac: Fraction.Of(0.58),
+            minSummerSoilSatFrac: Fraction.Of(0.32),
+            snowFreeDaysFrac: Fraction.Of(0.45),
+            standingWaterFrac: Fraction.Zero);
+        stayField.SetLocal2mSoilSaturationProvider(satProvider);
+        stayField.SetClimateSummary2mProvider(climateProvider);
+        compactField.SetLocal2mSoilSaturationProvider(satProvider);
+        compactField.SetClimateSummary2mProvider(climateProvider);
 
-        Meter authElev = stayField.GetOrSpinUpCell(0, 0).CoreSiteCondition.ElevationMeters;
-        compactField.GetOrSpinUpCell(0, 0);
-        for (int day = 60; day < 75; day++)
-        {
-            WorldTimeSeconds dStart = WorldTimeSeconds.FromDays(day);
-            WorldTimeSeconds dEnd = dStart + oneDay;
-            Fraction sat = Fraction.Of(0.45 + 0.01 * (day % 7));
-            Meter swe = Meter.Zero;
-            WorldSeconds dry = WorldSeconds.Seconds(86400.0 * (day % 4));
-            hydroLog[day] = (sat, swe, dry);
+        stayField.JumpCellToWorldTime(0, 0, compactEnd);
+        compactField.JumpCellToWorldTime(0, 0, compactEnd);
 
-            WatershedWeatherForcing q0 = WatershedWeatherForcing.FromRockiesSample(weather.SampleAt(wx, wz, authElev, dStart + qDt * Fraction.Of(0.5)));
-            WatershedWeatherForcing q1 = WatershedWeatherForcing.FromRockiesSample(weather.SampleAt(wx, wz, authElev, dStart + qDt * Fraction.Of(1.5)));
-            WatershedWeatherForcing q2 = WatershedWeatherForcing.FromRockiesSample(weather.SampleAt(wx, wz, authElev, dStart + qDt * Fraction.Of(2.5)));
-            WatershedWeatherForcing q3 = WatershedWeatherForcing.FromRockiesSample(weather.SampleAt(wx, wz, authElev, dStart + qDt * Fraction.Of(3.5)));
-            var dayForcing = new WatershedWeatherForcing(
-                TempC.C(q * (q0.AirTempC.Celsius() + q1.AirTempC.Celsius() + q2.AirTempC.Celsius() + q3.AirTempC.Celsius())),
-                q * (q0.RelativeHumidityFrac + q1.RelativeHumidityFrac + q2.RelativeHumidityFrac + q3.RelativeHumidityFrac),
-                IrradianceWPerM2.WPerM2(q * (q0.SolarIrradianceWPerM2.WPerM2() + q1.SolarIrradianceWPerM2.WPerM2() + q2.SolarIrradianceWPerM2.WPerM2() + q3.SolarIrradianceWPerM2.WPerM2())),
-                SpeedMps.Mps(q * (q0.RainRateMps.Mps() + q1.RainRateMps.Mps() + q2.RainRateMps.Mps() + q3.RainRateMps.Mps())),
-                SpeedMps.Mps(q * (q0.SnowSweRateMps.Mps() + q1.SnowSweRateMps.Mps() + q2.SnowSweRateMps.Mps() + q3.SnowSweRateMps.Mps())),
-                SpeedMps.Mps(q * (q0.WindSpeedMps.Mps() + q1.WindSpeedMps.Mps() + q2.WindSpeedMps.Mps() + q3.WindSpeedMps.Mps())),
-                q * (q0.CloudCoverFrac + q1.CloudCoverFrac + q2.CloudCoverFrac + q3.CloudCoverFrac));
-            int doy = (int)(((120L + day) % 365L + 365L) % 365L) + 1;
-
-            stayField.SyncMidnightFromWatershed(0, 0, dEnd, sat, swe, dry, in dayForcing, doy);
-            compactField.SyncMidnightFromWatershed(0, 0, dEnd, sat, swe, dry, in dayForcing, doy);
-        }
         Assert.True(compactField.CompactCell(0, 0));
         EcohydrologySubCellState rematAuth = compactField.EnsureMaterialized(0, 0);
         Assert.True(stayField.GetOrSpinUpCell(0, 0).BitExactEquals(rematAuth),
-            "Compacted cell re-materialized via authoritative daily hydrology provider must match stay-present SyncMidnightFromWatershed bit-identically.");
+            "Compacted cell re-materialized with 2 m hydrology/climate providers must match stay-present cell bit-identically.");
     }
 
     [Fact]
@@ -1208,7 +1179,6 @@ public class EcohydrologyFieldTests
             typeof(EcohydrologySpinupEngine),
             typeof(EcoTickMetFrame),
             typeof(EcohydrologyField),
-            typeof(EcohydrologyField.EcoDailyHydrologyProvider),
         };
 
         const BindingFlags AllDeclared = BindingFlags.Public | BindingFlags.NonPublic
@@ -1288,10 +1258,10 @@ public class EcohydrologyFieldTests
     [Fact]
     public void TwoTreesAndTwoLogsSameMacrocell_2mSoilMoistureDivergenceAndObserverIndependence()
     {
-        // Mike's exact scenario: inside ONE 64 m macrocell (0, 0), dry rocky ground (x < 28 m -> sat = 0.14)
-        // sits 60 ft (18.3 m) away from a wet bank / melting snowpatch (x >= 32 m -> sat = 0.90).
+        // Mike's exact scenario: inside ONE centered L3 (54 m) cell (0, 0) [-27, +27), dry rocky ground (x < 0 m -> sat = 0.14)
+        // sits 60 ft (18.3 m) away from a wet bank / melting snowpatch (x >= 0 m -> sat = 0.90).
         Func<Meter, Meter, Fraction> local2mSat = (x, _) =>
-            x < Meter.Create(28.0) ? Fraction.Of(0.14) : Fraction.Of(0.90);
+            x < Meter.Zero ? Fraction.Of(0.14) : Fraction.Of(0.90);
 
         EcoSiteCondition uniformBaseSite = EcoSiteCondition.FromSlopeDegrees(
             elevationMeters: Meter.Create(2780.0),
@@ -1319,9 +1289,9 @@ public class EcohydrologyFieldTests
             for (int g = 0; g < EcohydrologySubCellState.GuildCount; g++)
                 c.GuildPhenology[g] = Fraction.One;
 
-            // Two identical QuakingAspen trees 60 ft (18.3 m) apart inside the same 64 m macrocell
-            Meter dryX = Meter.Create(18.0);
-            Meter wetX = Meter.Create(36.3);
+            // Two identical QuakingAspen trees 60 ft (18.3 m) apart inside the same centered L3 (54 m) cell
+            Meter dryX = Meter.Create(-9.0);
+            Meter wetX = Meter.Create(9.3);
             Meter initDbh = Meter.Create(0.24);
             ref readonly EcoGuildSpec aspenSpec = ref EcoGuildCatalog.Specs[(int)PlantGuild.QuakingAspen];
             MassKg initMass = EcoGuildCatalog.ComputeJenkinsMassKg(in aspenSpec, initDbh);
@@ -1332,7 +1302,7 @@ public class EcohydrologyFieldTests
                 {
                     StableId = 1001UL,
                     XMeters = dryX,
-                    ZMeters = Meter.Create(32.0),
+                    ZMeters = Meter.Zero,
                     DbhMeters = initDbh,
                     HeightMeters = Meter.Create(14.0),
                     CrownRadiusMeters = Meter.Create(2.4),
@@ -1346,7 +1316,7 @@ public class EcohydrologyFieldTests
                 {
                     StableId = 1002UL,
                     XMeters = wetX,
-                    ZMeters = Meter.Create(32.0),
+                    ZMeters = Meter.Zero,
                     DbhMeters = initDbh,
                     HeightMeters = Meter.Create(14.0),
                     CrownRadiusMeters = Meter.Create(2.4),
@@ -1358,12 +1328,12 @@ public class EcohydrologyFieldTests
                 },
             };
 
-            // Two identical fallen logs (dry ledge vs wet bank) inside the same 64 m macrocell
+            // Two identical fallen logs (dry ledge vs wet bank) inside the same centered L3 (54 m) cell
             var dryLog = new EcoFallenLog
             {
                 StableId = 2001UL,
                 XMeters = dryX,
-                ZMeters = Meter.Create(36.0),
+                ZMeters = Meter.Create(4.0),
                 LengthMeters = Meter.Create(9.0),
                 RadiusMeters = Meter.Create(0.14),
                 FallYawRad = AngleRad.Zero,
@@ -1382,12 +1352,12 @@ public class EcohydrologyFieldTests
 
             c.FallenLogs = new[] { dryLog, wetLog };
 
-            // Two identical fallen sticks (dry ledge vs wet bank) inside the same 64 m macrocell
+            // Two identical fallen sticks (dry ledge vs wet bank) inside the same centered L3 (54 m) cell
             EcoStick dryStick = EcohydrologyField.CreateStickRecord(
-                3001UL, PlantGuild.MontanePine, dryX, Meter.Create(38.0), AngleRad.Zero,
+                3001UL, PlantGuild.MontanePine, dryX, Meter.Create(6.0), AngleRad.Zero,
                 Meter.Create(0.95), Meter.Create(0.025), Fraction.Of(0.10), Fraction.Of(0.35));
             EcoStick wetStick = EcohydrologyField.CreateStickRecord(
-                3002UL, PlantGuild.MontanePine, wetX, Meter.Create(38.0), AngleRad.Zero,
+                3002UL, PlantGuild.MontanePine, wetX, Meter.Create(6.0), AngleRad.Zero,
                 Meter.Create(0.95), Meter.Create(0.025), Fraction.Of(0.10), Fraction.Of(0.35));
 
             c.Sticks = new[] { dryStick, wetStick };
@@ -1437,7 +1407,7 @@ public class EcohydrologyFieldTests
         // 1. Strict bit-exact observer independence
         Assert.True(cellLive.BitExactEquals(cellCatchUp), "Live vs. catch-up 2 m ecohydrology must be bit-identical.");
 
-        // 2. Two trees 60 ft apart inside the SAME 64 m macrocell develop completely separate drought stress & growth
+        // 2. Two trees 60 ft apart inside the SAME L3 (54 m) container develop completely separate drought stress & growth
         EcoTree dryTree = cellLive.Trees![0];
         EcoTree wetTree = cellLive.Trees![1];
         Fraction dryTreeStress = cellLive.TreeDroughtStress![0];
@@ -1450,7 +1420,7 @@ public class EcohydrologyFieldTests
         Assert.True(wetTree.DbhMeters > dryTree.DbhMeters,
             $"Wet-bank tree ({wetTree.DbhMeters}) must outgrow drought-stressed dry-ledge tree ({dryTree.DbhMeters}).");
 
-        // 3. Two fallen logs 60 ft apart inside the SAME 64 m macrocell develop separate firewood moisture & dry fuel
+        // 3. Two fallen logs 60 ft apart inside the SAME L3 (54 m) container develop separate firewood moisture & dry fuel
         EcoFallenLog dryLogFinal = cellLive.FallenLogs![0];
         EcoFallenLog wetLogFinal = cellLive.FallenLogs![1];
         Assert.True(wetLogFinal.WoodMoistureFrac - dryLogFinal.WoodMoistureFrac >= Fraction.Of(0.06),
@@ -1458,7 +1428,7 @@ public class EcohydrologyFieldTests
         Assert.True(dryLogFinal.DryFuelKg > wetLogFinal.DryFuelKg,
             "Dry-ledge log must yield strictly more dry burnable firewood than wet-bank log.");
 
-        // 4. Two sticks 60 ft apart inside the SAME 64 m macrocell develop sharply distinct kindling moisture
+        // 4. Two sticks 60 ft apart inside the SAME L3 (54 m) container develop sharply distinct kindling moisture
         EcoStick dryStickFinal = cellLive.Sticks![0];
         EcoStick wetStickFinal = cellLive.Sticks![1];
         Assert.True(dryStickFinal.WoodMoistureFrac < Fraction.Of(0.14),
@@ -1470,8 +1440,8 @@ public class EcohydrologyFieldTests
         var field = new EcohydrologyField(WorldSeed, (_, _) => uniformBaseSite);
         field.SetLocal2mSoilSaturationProvider(local2mSat);
 
-        field.SampleLocalGrassMoistureAndCuringFrac(cellLive, Meter.Create(18.0), Meter.Create(32.0), out Fraction grassDrySat, out Fraction grassDryStress);
-        field.SampleLocalGrassMoistureAndCuringFrac(cellLive, Meter.Create(36.3), Meter.Create(32.0), out Fraction grassWetSat, out Fraction grassWetStress);
+        field.SampleLocalGrassMoistureAndCuringFrac(cellLive, Meter.Create(-9.0), Meter.Zero, out Fraction grassDrySat, out Fraction grassDryStress);
+        field.SampleLocalGrassMoistureAndCuringFrac(cellLive, Meter.Create(9.3), Meter.Zero, out Fraction grassWetSat, out Fraction grassWetStress);
         Assert.True(grassDrySat < Fraction.Of(0.20) && grassDryStress > Fraction.Of(0.80));
         Assert.True(grassWetSat > Fraction.Of(0.85) && grassWetStress < Fraction.Of(0.15));
 
@@ -1487,10 +1457,10 @@ public class EcohydrologyFieldTests
     [Fact]
     public void SpinUpWith2mClimateSummary_ExcludesStandingWaterAndSeparatesDryLedgeFromWetBank()
     {
-        // Single 64 m macrocell (0, 0) [0..64 m] split into three 2 m climate zones:
-        //  - x < 22 m: dry rocky ledge (low summer sat 0.14 -> drought-hardy pine/dry shrub, zero willow)
-        //  - 22 m <= x < 40 m: standing-water tarn/channel (StandingWaterFrac = 0.72 -> ZERO terrestrial trees or shrubs!)
-        //  - x >= 40 m: wet seepage bank (high growing-season sat 0.86 -> lush riparian willow/aspen/spruce)
+        // Single centered L3 (54 m) cell (0, 0) [-27..+27 m] split into three 2 m climate zones:
+        //  - x < -9 m: dry rocky ledge (low summer sat 0.12 -> drought-hardy pine/dry shrub, zero willow)
+        //  - -9 m <= x < +9 m: standing-water tarn/channel (StandingWaterFrac = 0.72 -> ZERO terrestrial trees or shrubs!)
+        //  - x >= +9 m: wet seepage bank (high growing-season sat 0.86 -> lush riparian willow/aspen/spruce)
         EcoSiteCondition uniformBaseSite = EcoSiteCondition.FromSlopeDegrees(
             elevationMeters: Meter.Create(2780.0),
             slopeDegrees: Fraction.Of(5.0),
@@ -1503,7 +1473,7 @@ public class EcohydrologyFieldTests
 
         Func<Meter, Meter, UnifiedCell2mClimateSummary> climate2m = (x, _) =>
         {
-            if (x >= Meter.Create(22.0) && x < Meter.Create(40.0))
+            if (x >= Meter.Create(-9.0) && x < Meter.Create(9.0))
             {
                 return new UnifiedCell2mClimateSummary(
                     meanGrowingSeasonSoilSatFrac: Fraction.Of(0.98),
@@ -1511,7 +1481,7 @@ public class EcohydrologyFieldTests
                     snowFreeDaysFrac: Fraction.Of(0.60),
                     standingWaterFrac: Fraction.Of(0.72));
             }
-            if (x < Meter.Create(22.0))
+            if (x < Meter.Create(-9.0))
             {
                 return new UnifiedCell2mClimateSummary(
                     meanGrowingSeasonSoilSatFrac: Fraction.Of(0.24),
@@ -1544,21 +1514,21 @@ public class EcohydrologyFieldTests
 
         foreach (EcoTree t in spun1.Trees!)
         {
-            if (t.XMeters >= Meter.Create(22.0) && t.XMeters < Meter.Create(40.0))
+            if (t.XMeters >= Meter.Create(-9.0) && t.XMeters < Meter.Create(9.0))
                 treesInWater++;
-            else if (t.XMeters >= Meter.Create(40.0) && (t.Guild == PlantGuild.QuakingAspen || t.Guild == PlantGuild.SubalpineConifer))
+            else if (t.XMeters >= Meter.Create(9.0) && (t.Guild == PlantGuild.QuakingAspen || t.Guild == PlantGuild.SubalpineConifer))
                 wetAspenOrSpruce++;
-            else if (t.XMeters < Meter.Create(22.0) && (t.Guild == PlantGuild.QuakingAspen || t.Guild == PlantGuild.SubalpineConifer))
+            else if (t.XMeters < Meter.Create(-9.0) && (t.Guild == PlantGuild.QuakingAspen || t.Guild == PlantGuild.SubalpineConifer))
                 dryAspenOrSpruce++;
         }
 
         foreach (EcoShrubPatch s in spun1.Shrubs!)
         {
-            if (s.XMeters >= Meter.Create(22.0) && s.XMeters < Meter.Create(40.0))
+            if (s.XMeters >= Meter.Create(-9.0) && s.XMeters < Meter.Create(9.0))
                 shrubsInWater++;
-            else if (s.XMeters < Meter.Create(22.0) && s.Guild == PlantGuild.RiparianShrub)
+            else if (s.XMeters < Meter.Create(-9.0) && s.Guild == PlantGuild.RiparianShrub)
                 dryWillows++;
-            else if (s.XMeters >= Meter.Create(40.0) && s.Guild == PlantGuild.RiparianShrub)
+            else if (s.XMeters >= Meter.Create(9.0) && s.Guild == PlantGuild.RiparianShrub)
                 wetWillows++;
         }
 
@@ -1605,5 +1575,173 @@ public class EcohydrologyFieldTests
             dir = Path.GetDirectoryName(dir);
         }
         throw new DirectoryNotFoundException($"Could not locate MikeSurvival.slnx above {AppContext.BaseDirectory}");
+    }
+
+    [Fact]
+    public void CanopyConductanceDryShrubWinterLaiLiveWindthrowAndOct1Reset()
+    {
+        const ulong seed = 20260412UL;
+
+        // 1. DryShrub semi-evergreen winter LAI & canopy conductance without double phenology suppression.
+        ref readonly EcoGuildSpec dryShrubSpec = ref EcoGuildCatalog.Specs[(int)PlantGuild.DryShrub];
+        ref readonly EcoGuildSpec aspenSpec = ref EcoGuildCatalog.Specs[(int)PlantGuild.QuakingAspen];
+        Assert.InRange(dryShrubSpec.WinterBranchRatio.ToDisplayDouble(), 0.35, 0.85);
+        Assert.True(dryShrubSpec.WinterBranchRatio > aspenSpec.WinterBranchRatio * Fraction.Of(2.5),
+            $"Expected semi-evergreen DryShrub WinterBranchRatio ({dryShrubSpec.WinterBranchRatio}) >> deciduous QuakingAspen ({aspenSpec.WinterBranchRatio}).");
+
+        // Warm dry south-facing montane bench that supports DryShrub + QuakingAspen + Conifers.
+        var montaneSite = new EcoSiteCondition(
+            elevationMeters: Meter.Create(2650.0),
+            slopeRad: AngleRad.Degrees(8.0),
+            aspectNorthCos: Fraction.Of(-0.65),
+            horizonShadeFrac: Fraction.Of(0.95),
+            regolithDepthMeters: Meter.Create(1.10),
+            equilSoilSaturationFrac: Fraction.Of(0.55),
+            meanWindSpeedMps: SpeedMps.Mps(Fraction.Of(4.5)),
+            gustWindSpeedMps: SpeedMps.Mps(Fraction.Of(18.0)),
+            prevailingWindYawRad: AngleRad.Zero);
+
+        var field = new EcohydrologyField(seed, (_, _) => montaneSite);
+        EcohydrologySubCellState cell = field.GetOrSpinUpCell(0, 0);
+
+        // Verify linear phenology scaling in CreateVegetationCoupling (no double phen^2 suppression!).
+        EcoWaterEnergyAudit audit = default;
+        WorldSeconds oneDay = WorldSeconds.Seconds(86400.0);
+        var springGreenupMet = new EcoMetTick(
+            dayOfYear: 155,
+            airTempC: TempC.C(14.0),
+            dailyMinTempC: TempC.C(6.0),
+            solarOpenWPerM2: IrradianceWPerM2.WPerM2(320.0),
+            relativeHumidityFrac: Fraction.Of(0.55),
+            vpdKpa: PressureKpa.Kpa(0.70),
+            barometricPressureKpa: EcoClimatePhysics.BarometricPressure(montaneSite.ElevationMeters),
+            openWindSpeedMps: SpeedMps.Mps(Fraction.Of(3.0)),
+            rainDepthMeters: Meter.Create(0.005),
+            snowSweDepthMeters: Meter.Zero,
+            durationSeconds: oneDay);
+        for (int d = 0; d < 12; d++)
+            EcohydrologyField.StepDailySlowEcology(cell, seed, 30L + d, in montaneSite, in springGreenupMet, ref audit, skipDailyLightningRoll: true);
+
+        Fraction testSat = Fraction.Of(0.70);
+        SubCellVegetationCoupling coupling = EcohydrologyField.CreateVegetationCoupling(cell, externalSoilSaturationFrac: testSat);
+        Fraction satAboveFc = ((testSat - EcohydrologySubCellState.SFc) / (Fraction.One - EcohydrologySubCellState.SFc)).Limit01();
+        Meter zWt = cell.RegolithDepthMeters * (Fraction.One - satAboveFc);
+        double expectedCond = 0.0;
+        for (int g = 0; g < EcohydrologySubCellState.GuildCount; g++)
+        {
+            double laiAct = cell.GuildLaiActive[g].Index().ToDisplayDouble();
+            if (laiAct <= 1e-6) continue;
+            ref readonly EcoGuildSpec sp = ref EcoGuildCatalog.Specs[g];
+            double fTheta = EcoGuildCatalog.FeddesMoisture(in sp, testSat, cell.RegolithDepthMeters, zWt).ToDisplayDouble();
+            expectedCond += sp.GsMaxMps.Mps().ToDisplayDouble() * laiAct * fTheta;
+        }
+        Assert.True(expectedCond > 0.0, "Expected positive active canopy conductance during spring green-up.");
+        Assert.Equal(expectedCond, coupling.CanopyConductanceMps.Mps().ToDisplayDouble(), precision: 9);
+
+        // Verify DryShrub retains semi-evergreen winter LAI in deep winter (DOY 15, phenology = 0).
+        var winterField = new EcohydrologyField(seed, (_, _) => montaneSite);
+        EcohydrologySubCellState winterCell = winterField.GetOrSpinUpCell(0, 0);
+        var winterMet = new EcoMetTick(
+            dayOfYear: 15,
+            airTempC: TempC.C(-12.0),
+            dailyMinTempC: TempC.C(-18.0),
+            solarOpenWPerM2: IrradianceWPerM2.WPerM2(120.0),
+            relativeHumidityFrac: Fraction.Of(0.65),
+            vpdKpa: PressureKpa.Kpa(0.15),
+            barometricPressureKpa: EcoClimatePhysics.BarometricPressure(montaneSite.ElevationMeters),
+            openWindSpeedMps: SpeedMps.Mps(Fraction.Of(3.0)),
+            rainDepthMeters: Meter.Zero,
+            snowSweDepthMeters: Meter.Create(0.01),
+            durationSeconds: oneDay);
+        // Ensure a DryShrub patch is present on the cell and step deep winter senescence.
+        winterCell.Shrubs = new[]
+        {
+            new EcoShrubPatch
+            {
+                StableId = 9001UL,
+                Guild = PlantGuild.DryShrub,
+                XMeters = Meter.Create(5.0),
+                ZMeters = Meter.Create(5.0),
+                HeightMeters = Meter.Create(1.1),
+                CrownRadiusMeters = Meter.Create(1.2),
+                LeafAreaM2 = AreaM2.SquareMeters(18.0),
+                AgeYears = WorldYears.Years(15.0),
+            },
+        };
+        winterCell.GuildPhenology[(int)PlantGuild.DryShrub] = Fraction.Zero;
+        EcohydrologyField.StepDailySlowEcology(winterCell, seed, 200L, in montaneSite, in winterMet, ref audit, skipDailyLightningRoll: true);
+        double winterDryShrubLai = winterCell.GuildLai[(int)PlantGuild.DryShrub].Index().ToDisplayDouble();
+        Assert.True(winterDryShrubLai > 0.0,
+            $"Expected semi-evergreen DryShrub to retain non-zero winter LAI at phen=0, got {winterDryShrubLai:F4}.");
+
+        // 2. Live tree Gardiner (2000) windthrow on extreme Chinook gale vs zero windthrow on calm day.
+        var forestSite = new EcoSiteCondition(
+            elevationMeters: Meter.Create(2950.0),
+            slopeRad: AngleRad.Degrees(7.0),
+            aspectNorthCos: Fraction.Of(0.50),
+            horizonShadeFrac: Fraction.Of(0.95),
+            regolithDepthMeters: Meter.Create(0.55), // shallow rocky soil -> lower root anchorage
+            equilSoilSaturationFrac: Fraction.Of(0.60),
+            meanWindSpeedMps: SpeedMps.Mps(Fraction.Of(5.0)),
+            gustWindSpeedMps: SpeedMps.Mps(Fraction.Of(22.0)),
+            prevailingWindYawRad: AngleRad.Zero);
+
+        var calmForest = new EcohydrologyField(seed, (_, _) => forestSite);
+        var galeForest = new EcohydrologyField(seed, (_, _) => forestSite);
+        EcohydrologySubCellState calmCell = calmForest.GetOrSpinUpCell(0, 0);
+        EcohydrologySubCellState galeCell = galeForest.GetOrSpinUpCell(0, 0);
+
+        int initialLiveTrees = galeCell.Trees!.Count(t => !t.IsDead);
+        int initialWindthrowLogs = galeCell.FallenLogs!.Count(l => l.Source == EcoFallenLogSource.Windthrow);
+        Assert.True(initialLiveTrees >= 10, $"Expected forested cell with >= 10 live trees, got {initialLiveTrees}.");
+
+        var calmDay = new EcoMetTick(
+            dayOfYear: 40,
+            airTempC: TempC.C(-4.0),
+            dailyMinTempC: TempC.C(-9.0),
+            solarOpenWPerM2: IrradianceWPerM2.WPerM2(160.0),
+            relativeHumidityFrac: Fraction.Of(0.50),
+            vpdKpa: PressureKpa.Kpa(0.25),
+            barometricPressureKpa: EcoClimatePhysics.BarometricPressure(forestSite.ElevationMeters),
+            openWindSpeedMps: SpeedMps.Mps(Fraction.Of(3.0)),
+            rainDepthMeters: Meter.Zero,
+            snowSweDepthMeters: Meter.Zero,
+            durationSeconds: oneDay);
+        var chinookGale = new EcoMetTick(
+            dayOfYear: 40,
+            airTempC: TempC.C(4.0),
+            dailyMinTempC: TempC.C(-1.0),
+            solarOpenWPerM2: IrradianceWPerM2.WPerM2(180.0),
+            relativeHumidityFrac: Fraction.Of(0.18),
+            vpdKpa: PressureKpa.Kpa(0.75),
+            barometricPressureKpa: EcoClimatePhysics.BarometricPressure(forestSite.ElevationMeters),
+            openWindSpeedMps: SpeedMps.Mps(Fraction.Of(42.0)), // extreme downslope Chinook windstorm
+            rainDepthMeters: Meter.Zero,
+            snowSweDepthMeters: Meter.Zero,
+            durationSeconds: oneDay);
+
+        EcohydrologyField.StepDailySlowEcology(calmCell, seed, 40L, in forestSite, in calmDay, ref audit, skipDailyLightningRoll: true);
+        EcohydrologyField.StepDailySlowEcology(galeCell, seed, 40L, in forestSite, in chinookGale, ref audit, skipDailyLightningRoll: true);
+
+        int calmWindthrowLogs = calmCell.FallenLogs!.Count(l => l.Source == EcoFallenLogSource.Windthrow);
+        int galeWindthrowLogs = galeCell.FallenLogs!.Count(l => l.Source == EcoFallenLogSource.Windthrow);
+        int galeLiveTreesAfter = galeCell.Trees!.Count(t => !t.IsDead);
+
+        Assert.Equal(initialWindthrowLogs, calmWindthrowLogs);
+        Assert.True(galeLiveTreesAfter < initialLiveTrees,
+            $"Expected extreme Chinook windstorm to windthrow live trees ({initialLiveTrees} -> {galeLiveTreesAfter}).");
+        Assert.True(galeWindthrowLogs > initialWindthrowLogs,
+            $"Expected live Gardiner windthrow to materialize EcoFallenLogSource.Windthrow logs ({initialWindthrowLogs} -> {galeWindthrowLogs}).");
+
+        // 3. ResetLoadedCellsToOct1Baseline restores mutated/stepped cells bit-identically to a fresh Oct-1 spin-up.
+        var freshBaselineField = new EcohydrologyField(seed, (_, _) => forestSite);
+        EcohydrologySubCellState freshOct1Cell = freshBaselineField.GetOrSpinUpCell(0, 0);
+
+        Assert.False(galeCell.BitExactEquals(freshOct1Cell),
+            "Mutated post-windstorm cell should differ from Oct-1 baseline prior to reset.");
+        galeForest.ResetLoadedCellsToOct1Baseline();
+        EcohydrologySubCellState restoredCell = galeForest.GetOrSpinUpCell(0, 0);
+        Assert.True(restoredCell.BitExactEquals(freshOct1Cell),
+            "ResetLoadedCellsToOct1Baseline must restore loaded cells bit-identically to their Oct-1 spin-up baseline.");
     }
 }

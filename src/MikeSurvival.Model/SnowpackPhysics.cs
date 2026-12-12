@@ -82,7 +82,7 @@ public static class SnowpackPhysics
     private static readonly Fraction SolidPorosityBlendLow = Fraction.Of(0.10); // [D] Tabler (2003) solid-to-porous transition
     private static readonly Fraction SolidPorosityBlendHigh = Fraction.Of(0.35); // [D]
     private static readonly Meter MaxObstacleWakeHeightMeters = Meter.Create(2.5); // [D]
-    private static readonly Meter MaxObstacleWakeReachMeters = Meter.Create(16.0); // [D] matching TerrainStreamer3D border margin
+    private static readonly Meter MaxObstacleWakeReachMeters = Meter.Create(16.0); // [D] equilibrium bluff/barrier lee wake reach cap (Tabler 2003)
     private static readonly Fraction CanopySublimationFrac = Fraction.Of(0.35); // Molotch et al. (2007) Niwot Ridge
     private static readonly Fraction CanopyUnloadFrac = Fraction.One - CanopySublimationFrac; // 0.65
     private static readonly Fraction CanopyPitInnerFlatFrac = Fraction.Of(0.15); // [D]
@@ -147,6 +147,11 @@ public static class SnowpackPhysics
     {
         if (terrain is null) throw new ArgumentNullException(nameof(terrain));
 
+        Meter elevAsl = terrain.Geology.SampleEffectiveAslMeters(terrain.RawElevationAt(xMeters, zMeters));
+        TempC airTempC = weather is not null
+            ? weather.SampleAirTempC(elevAsl)
+            : RockiesWeatherModel.ComputeWinterClimatologyAirTempC(elevAsl);
+
         LocalWindSample wind = RockiesWindField.SampleAtSynoptic(
             terrain,
             xMeters,
@@ -154,7 +159,8 @@ public static class SnowpackPhysics
             PrevailingWinterBlowingWindSpeedMps,
             PrevailingWinterWindDirXFrac,
             PrevailingWinterWindDirZFrac,
-            canopyShadeFrac);
+            canopyShadeFrac,
+            airTempC);
         return wind.SnowDriftMultiplierFrac;
     }
 

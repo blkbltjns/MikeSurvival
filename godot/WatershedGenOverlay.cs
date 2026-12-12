@@ -1,4 +1,5 @@
 using System;
+using System.Collections.Generic;
 using System.Globalization;
 using Godot;
 using MikeSurvival.Model;
@@ -6,19 +7,27 @@ using MikeSurvival.Model;
 namespace MikeSurvival.Godot;
 
 /// <summary>
-/// High-level topographic watershed map overlay. Shows live startup world-loading progress
-/// (watershed topology discovery, horizon, terrain cells, and dynamic creeks) and can be
-/// toggled at any time during gameplay with the <c>M</c> key.
+/// High-level topographic watershed map overlay rendered directly from Stage A
+/// (<see cref="VoronoiRockiesTerrain"/>), <see cref="UnifiedWatershedPartition"/>, and
+/// Stage B (<see cref="StageBCoverageManager"/>). Shows live startup world-loading progress
+/// and can be toggled at any time during gameplay with the <c>M</c> key.
 /// </summary>
 public partial class WatershedGenOverlay : CanvasLayer
 {
-    private const int MinGridCellsAxis = 3;
-    private const int MaxGridCellsAxis = 9;
-    private const int SubCellsPerMacro = MacroWatershedGrid.SubCellsPerMacroAxis; // 16
-    private const int MaxSubCellsAxis = MaxGridCellsAxis * SubCellsPerMacro;      // 144
+    private const int MinGridCellsAxis = 7;
+    private const int MaxGridCellsAxis = 15;
+    private const int SubCellsPerMacro = WorldGrid.L3PerL5Axis;            // 9 (L5 = 486 m / 9x L3 = 54 m)
+    private const int MaxSubCellsAxis = MaxGridCellsAxis * SubCellsPerMacro; // 135
     private const int MapImageSize = 576;
+    private const double SqMetersPerSqMile = 2_589_988.110336;
+    private const double CfsPerM3PerSec = 35.3146667;
 
-    private readonly byte[] _cellStates = new byte[MaxGridCellsAxis * MaxGridCellsAxis];
+    private const byte CellStateStageA = 1;
+    private const byte CellStateStageBSolved = 2;
+
+    private readonly byte[] _subStates = new byte[MaxSubCellsAxis * MaxSubCellsAxis];
+    private readonly bool[] _subIsActiveWatershed = new bool[MaxSubCellsAxis * MaxSubCellsAxis];
+    private readonly ulong[] _subBasinKeys = new ulong[MaxSubCellsAxis * MaxSubCellsAxis];
     private readonly float[] _elevMeters = new float[MaxSubCellsAxis * MaxSubCellsAxis];
     private readonly float[] _carvedDeltaMeters = new float[MaxSubCellsAxis * MaxSubCellsAxis];
     private readonly float[] _dischargeM3PerSec = new float[MaxSubCellsAxis * MaxSubCellsAxis];
@@ -49,8 +58,10 @@ public partial class WatershedGenOverlay : CanvasLayer
     private double _anchorWorldZMeters;
     private double _lastMapRenderX = double.NaN;
     private double _lastMapRenderZ = double.NaN;
-    private int _lastMapCarvedCells = -1;
-    private int _lastMapLoadedCells = -1;
+    private int _lastSolvedBasinCount = -1;
+    private int _lastSolvedL3Count = -1;
+    private double _cachedWatershedSqMi;
+    private float _lastPeakQ;
     private float _mapDisplaySizePx = 560f;
     private float _progressBarWidthPx = 560f;
     private bool _built;
@@ -258,7 +269,7 @@ public partial class WatershedGenOverlay : CanvasLayer
 
         _legendLabel = new Label
         {
-            Text = "Relief: Valley -> Ridge -> Peak   |   Blue: Rivers (Q)   |   Teal: Alpine Lakes   |   Grey-Blue: Boundary   |   + Position",
+            Text = "Relief: Valley -> Ridge -> Peak   |   Blue: Rivers (Q)   |   Teal: Cirque Tarns   |   Slate: Stage A   |   + Position",
             HorizontalAlignment = HorizontalAlignment.Center,
             CustomMinimumSize = new Vector2(mapDisplaySize, 18f),
         };
@@ -310,11 +321,11 @@ public partial class WatershedGenOverlay : CanvasLayer
 
         if (_terrain != null)
         {
-            MacroWatershedStats stats = _terrain.MacroWatershed.GetStats();
-            double carvedSqMi = stats.HydrologyCarvedCells * 0.38610216;
-            double peakCfs = stats.LastTargetMaxDischarge.CubicMetersPerSec().ToDisplayDouble() * 35.3146667;
+            StageBCoverageManager stageB = _terrain.LocalFluvialErosion.StageBCoverage;
+            double solvedSqMi = stageB.CachedL3ContainerCount * (WorldGrid.L3AreaM2.SquareMeters().ToDisplayDouble() / SqMetersPerSqMile);
+            double peakCfs = _lastPeakQ * CfsPerM3PerSec;
             _headerLabel.Text = string.Create(CultureInfo.InvariantCulture,
-                $"ENTERING VALLEY  |  Loading {(int)Math.Round(clamped * 100f)}%  |  Watershed: {carvedSqMi:0.0} sq mi  |  Peak Q: {peakCfs:0.0} cfs");
+                $"ENTERING VALLEY  |  Loading {(int)Math.Round(clamped * 100f)}%  |  Stage B: {solvedSqMi:0.0} sq mi ({stageB.CachedSubBasinCount} basins)  |  Peak Q: {peakCfs:0.0} cfs");
         }
     }
 
@@ -322,20 +333,13 @@ public partial class WatershedGenOverlay : CanvasLayer
     {
         if (_terrain == null)
             return;
-        RenderMapTexture(_terrain.MacroWatershed, _anchorWorldXMeters, _anchorWorldZMeters, riverIntensityFrac: 1.0f);
+        RenderMapTexture(_terrain, _anchorWorldXMeters, _anchorWorldZMeters, riverIntensityFrac: 1.0f, out _);
     }
 
     public void DismissIntro()
     {
         if (!IsIntroActive)
             return;
-
-        if (_terrain != null && _terrain.MacroWatershed.IsProgressiveCarveActive)
-        {
-            int rem = _terrain.MacroWatershed.ProgressiveCarveTotalSteps - _terrain.MacroWatershed.ProgressiveCarveStepIndex;
-            if (rem > 0)
-                _terrain.MacroWatershed.StepProgressiveCarve(rem);
-        }
 
         IsIntroActive = false;
         IsLoadingWorld = false;
@@ -356,8 +360,8 @@ public partial class WatershedGenOverlay : CanvasLayer
             _backdrop.Color = new Color(0.02f, 0.03f, 0.05f, 0.78f);
             _progressTrack.Visible = false;
             _lastMapRenderX = double.NaN;
-            _lastMapCarvedCells = -1;
-            _lastMapLoadedCells = -1;
+            _lastSolvedBasinCount = -1;
+            _lastSolvedL3Count = -1;
             UpdateGameplayMap(terrain, playerXMeters, playerZMeters);
         }
 
@@ -370,8 +374,8 @@ public partial class WatershedGenOverlay : CanvasLayer
             return;
         IsGameplayMapOpen = false;
         _lastMapRenderX = double.NaN;
-        _lastMapCarvedCells = -1;
-        _lastMapLoadedCells = -1;
+        _lastSolvedBasinCount = -1;
+        _lastSolvedL3Count = -1;
         if (!IsIntroActive)
             Visible = false;
     }
@@ -387,81 +391,91 @@ public partial class WatershedGenOverlay : CanvasLayer
         _anchorWorldXMeters = px;
         _anchorWorldZMeters = pz;
 
-        MacroWatershedGrid macro = terrain.MacroWatershed;
-        MacroWatershedStats stats = macro.GetStats();
-        double carvedSqMi = stats.HydrologyCarvedCells * 0.38610216;
-        double loadedSqMi = stats.LoadedMacroCells * 0.38610216;
-        double peakCfs = stats.LastTargetMaxDischarge.CubicMetersPerSec().ToDisplayDouble() * 35.3146667;
-        double pxFt = px * 3.2808399;
-        double pzFt = pz * 3.2808399;
-
-        _headerLabel.Text = string.Create(CultureInfo.InvariantCulture,
-            $"WATERSHED MAP  |  Discovered: {carvedSqMi:0.0} sq mi ({loadedSqMi:0.0} sq mi loaded)  |  Peak Q: {peakCfs:0.0} cfs");
-        _footerLabel.Text = string.Create(CultureInfo.InvariantCulture,
-            $"Position: ({pxFt:0}, {pzFt:0}) ft  |  10,000-yr Geologic Carve Applied  |  Press [M] or [Esc] to close");
-        _footerLabel.AddThemeColorOverride("font_color", new Color(0.76f, 0.82f, 0.90f));
+        StageBCoverageManager stageB = terrain.LocalFluvialErosion.StageBCoverage;
+        int solvedBasins = stageB.CachedSubBasinCount;
+        int solvedL3 = stageB.CachedL3ContainerCount;
 
         double dx = px - _lastMapRenderX;
         double dz = pz - _lastMapRenderZ;
         bool movedEnough = double.IsNaN(_lastMapRenderX) || (dx * dx + dz * dz >= 10.0 * 10.0);
-        bool countsChanged = stats.HydrologyCarvedCells != _lastMapCarvedCells
-            || stats.LoadedMacroCells != _lastMapLoadedCells;
-        if (!movedEnough && !countsChanged)
-            return;
+        bool countsChanged = solvedBasins != _lastSolvedBasinCount || solvedL3 != _lastSolvedL3Count;
 
-        _lastMapRenderX = px;
-        _lastMapRenderZ = pz;
-        _lastMapCarvedCells = stats.HydrologyCarvedCells;
-        _lastMapLoadedCells = stats.LoadedMacroCells;
+        double watershedSqMi;
+        if (movedEnough || countsChanged)
+        {
+            _lastMapRenderX = px;
+            _lastMapRenderZ = pz;
+            _lastSolvedBasinCount = solvedBasins;
+            _lastSolvedL3Count = solvedL3;
+            RenderMapTexture(terrain, px, pz, riverIntensityFrac: 1.0f, out watershedSqMi);
+            _cachedWatershedSqMi = watershedSqMi;
+        }
+        else
+        {
+            watershedSqMi = _cachedWatershedSqMi;
+        }
 
-        RenderMapTexture(macro, px, pz, riverIntensityFrac: 1.0f);
+        double solvedSqMi = solvedL3 * (WorldGrid.L3AreaM2.SquareMeters().ToDisplayDouble() / SqMetersPerSqMile);
+        double peakCfs = _lastPeakQ * CfsPerM3PerSec;
+        double pxFt = px * 3.2808399;
+        double pzFt = pz * 3.2808399;
+
+        _headerLabel.Text = string.Create(CultureInfo.InvariantCulture,
+            $"WATERSHED MAP  |  Solved: {solvedSqMi:0.0} sq mi ({solvedBasins} basins)  |  Watershed: {watershedSqMi:0.0} sq mi  |  Peak Q: {peakCfs:0.0} cfs");
+        _footerLabel.Text = string.Create(CultureInfo.InvariantCulture,
+            $"Position: ({pxFt:0}, {pzFt:0}) ft  |  Press [M] or [Esc] to close");
+        _footerLabel.AddThemeColorOverride("font_color", new Color(0.76f, 0.82f, 0.90f));
     }
 
     private static void ComputeAutoFrameWindow(
-        MacroWatershedGrid macro,
+        UnifiedWatershedPartitionResult partition,
+        UnifiedSubBasinDescriptor activeSubBasin,
+        HashSet<UnifiedSubBasinId> upstreamFeederIds,
         double pinWorldXMeters,
         double pinWorldZMeters,
-        out int minCellX,
-        out int minCellZ,
+        out int minL5X,
+        out int minL5Z,
         out int gridCellsAxis)
     {
-        (int pinCellX, int pinCellZ) = MacroWatershedGrid.WorldToMacroCell(
-            Meter.Create(pinWorldXMeters), Meter.Create(pinWorldZMeters));
+        int pinL5X = WorldGrid.WorldToCoord(WorldGridLevel.L5, Meter.Create(pinWorldXMeters));
+        int pinL5Z = WorldGrid.WorldToCoord(WorldGridLevel.L5, Meter.Create(pinWorldZMeters));
 
-        int dMinX = pinCellX;
-        int dMaxX = pinCellX;
-        int dMinZ = pinCellZ;
-        int dMaxZ = pinCellZ;
+        int dMinX = pinL5X;
+        int dMaxX = pinL5X;
+        int dMinZ = pinL5Z;
+        int dMaxZ = pinL5Z;
 
-        const int scanRadius = 10;
-        for (int dz = -scanRadius; dz <= scanRadius; dz++)
+        void ExpandFromBasin(UnifiedSubBasinDescriptor desc)
         {
-            int cz = pinCellZ + dz;
-            for (int dx = -scanRadius; dx <= scanRadius; dx++)
-            {
-                int cx = pinCellX + dx;
-                if (macro.GetCellState(cx, cz) != MacroCellState.Undiscovered)
-                {
-                    if (cx < dMinX) dMinX = cx;
-                    if (cx > dMaxX) dMaxX = cx;
-                    if (cz < dMinZ) dMinZ = cz;
-                    if (cz > dMaxZ) dMaxZ = cz;
-                }
-            }
+            int bMinX = (int)WorldGrid.ParentCoord(desc.MinL3Ix, 2);
+            int bMaxX = (int)WorldGrid.ParentCoord(desc.MaxL3Ix, 2);
+            int bMinZ = (int)WorldGrid.ParentCoord(desc.MinL3Iz, 2);
+            int bMaxZ = (int)WorldGrid.ParentCoord(desc.MaxL3Iz, 2);
+            if (bMinX < dMinX) dMinX = bMinX;
+            if (bMaxX > dMaxX) dMaxX = bMaxX;
+            if (bMinZ < dMinZ) dMinZ = bMinZ;
+            if (bMaxZ > dMaxZ) dMaxZ = bMaxZ;
         }
 
-        int spanX = (dMaxX - dMinX + 1) + 2; // +1 cell margin on each side
+        ExpandFromBasin(activeSubBasin);
+        foreach (UnifiedSubBasinId id in upstreamFeederIds)
+        {
+            if (partition.TryGetSubBasin(id, out UnifiedSubBasinDescriptor feeder) && feeder is not null)
+                ExpandFromBasin(feeder);
+        }
+
+        int spanX = (dMaxX - dMinX + 1) + 2;
         int spanZ = (dMaxZ - dMinZ + 1) + 2;
         gridCellsAxis = Math.Clamp(Math.Max(spanX, spanZ), MinGridCellsAxis, MaxGridCellsAxis);
 
         double centerX = 0.5 * (dMinX + dMaxX);
         double centerZ = 0.5 * (dMinZ + dMaxZ);
-        minCellX = (int)Math.Round(centerX - (gridCellsAxis - 1) * 0.5);
-        minCellZ = (int)Math.Round(centerZ - (gridCellsAxis - 1) * 0.5);
+        minL5X = (int)Math.Round(centerX - (gridCellsAxis - 1) * 0.5);
+        minL5Z = (int)Math.Round(centerZ - (gridCellsAxis - 1) * 0.5);
 
         // Keep the player/spawn pin comfortably inside the framed window even on wide watersheds.
-        minCellX = Math.Clamp(minCellX, pinCellX - (gridCellsAxis - 2), pinCellX - 1);
-        minCellZ = Math.Clamp(minCellZ, pinCellZ - (gridCellsAxis - 2), pinCellZ - 1);
+        minL5X = Math.Clamp(minL5X, pinL5X - (gridCellsAxis - 2), pinL5X - 1);
+        minL5Z = Math.Clamp(minL5Z, pinL5Z - (gridCellsAxis - 2), pinL5Z - 1);
     }
 
     private void UpdateScaleBar(int gridCellsAxis)
@@ -469,8 +483,8 @@ public partial class WatershedGenOverlay : CanvasLayer
         if (_scaleBg == null)
             return;
 
-        double windowSpanM = gridCellsAxis * MacroWatershedGrid.MacroCellSizeMeters.Meters().ToDisplayDouble();
-        double barMiles = gridCellsAxis <= 3 ? 0.5 : (gridCellsAxis <= 7 ? 1.0 : 2.0);
+        double windowSpanM = gridCellsAxis * WorldGrid.L5Meters.Meters().ToDisplayDouble();
+        double barMiles = windowSpanM <= 3200.0 ? 0.5 : (windowSpanM <= 6800.0 ? 1.0 : 2.0);
         float barPx = (float)((barMiles * 1609.344 / windowSpanM) * _mapDisplaySizePx);
         float boxWidthPx = Math.Max(60f, barPx + 16f);
         float boxX = 10f;
@@ -492,63 +506,107 @@ public partial class WatershedGenOverlay : CanvasLayer
     }
 
     private void RenderMapTexture(
-        MacroWatershedGrid macro,
+        TerrainField terrain,
         double pinWorldXMeters,
         double pinWorldZMeters,
-        float riverIntensityFrac)
+        float riverIntensityFrac,
+        out double watershedSqMi)
     {
-        ComputeAutoFrameWindow(macro, pinWorldXMeters, pinWorldZMeters, out int minCellX, out int minCellZ, out int gridCellsAxis);
+        StageBCoverageManager stageB = terrain.LocalFluvialErosion.StageBCoverage;
+        Meter pinX = Meter.Create(pinWorldXMeters);
+        Meter pinZ = Meter.Create(pinWorldZMeters);
+        UnifiedWatershedPartitionResult partition = stageB.GetL8SubBasins(
+            pinX, pinZ,
+            out _,
+            out UnifiedSubBasinDescriptor activeSubBasin,
+            out HashSet<UnifiedSubBasinId> upstreamFeederIds,
+            includeUpstreamFeedersInL8: true);
+        watershedSqMi = partition.FullWatershedAreaM2.SquareMeters().ToDisplayDouble() / SqMetersPerSqMile;
+
+        ComputeAutoFrameWindow(
+            partition, activeSubBasin, upstreamFeederIds,
+            pinWorldXMeters, pinWorldZMeters,
+            out int minL5X, out int minL5Z, out int gridCellsAxis);
         UpdateScaleBar(gridCellsAxis);
 
-        macro.FillMapSnapshot(
-            minCellX,
-            minCellZ,
-            gridCellsAxis,
-            gridCellsAxis,
-            _cellStates,
-            _elevMeters,
-            _carvedDeltaMeters,
-            _dischargeM3PerSec,
-            _lakeDepthMeters);
-
         int subCellsAxis = gridCellsAxis * SubCellsPerMacro;
-        float subCellSizeM = (float)MacroWatershedGrid.SubCellSizeMeters.Meters().ToDisplayDouble();
+        long minL3X = WorldGrid.FirstDescendantCoord((long)minL5X, 2);
+        long minL3Z = WorldGrid.FirstDescendantCoord((long)minL5Z, 2);
+        float subCellSizeM = (float)WorldGrid.L3Meters.Meters().ToDisplayDouble();
+        VoronoiRockiesTerrain voronoi = terrain.VoronoiTerrain;
 
-        // Precompute smooth NW directional hillshade on the sub-cell grid.
+        float peakQ = 0f;
         for (int sz = 0; sz < subCellsAxis; sz++)
         {
-            int czOff = sz / SubCellsPerMacro;
+            long l3z = minL3Z + sz;
+            Meter wz = WorldGrid.CoordCenterMeters(WorldGridLevel.L3, l3z);
+            int rowBase = sz * subCellsAxis;
+            for (int sx = 0; sx < subCellsAxis; sx++)
+            {
+                long l3x = minL3X + sx;
+                Meter wx = WorldGrid.CoordCenterMeters(WorldGridLevel.L3, l3x);
+                int idx = rowBase + sx;
+
+                VoronoiRockiesSample vs = voronoi.SampleAt(wx, wz);
+                float elevM = (float)vs.LocalElevationMeters.Meters().ToDisplayDouble();
+                float carvedDeltaM = 0f;
+                float qM3s = (float)vs.MeanAnnualDischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble();
+                float tarnDepthM = (float)vs.CirqueTarnDepthMeters.Meters().ToDisplayDouble();
+
+                bool solved = stageB.TrySampleSolvedAt(wx, wz, includeGeology: false, flowScaleFrac: Fraction.One, out LocalFluvialSample fluvial);
+                if (solved)
+                {
+                    elevM = (float)fluvial.SurfaceElevMeters.Meters().ToDisplayDouble();
+                    carvedDeltaM = -(float)fluvial.BedCarveMeters.Meters().ToDisplayDouble();
+                    float fluvialQ = (float)fluvial.DischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble();
+                    if (fluvialQ > qM3s)
+                        qM3s = fluvialQ;
+                }
+
+                bool isActiveWs = false;
+                ulong basinKey = 0UL;
+                if (partition.TryGetSubBasinAtL3(l3x, l3z, out UnifiedSubBasinDescriptor desc) && desc is not null)
+                {
+                    basinKey = unchecked((ulong)desc.Id.GetHashCode());
+                    isActiveWs = desc.Id.Equals(activeSubBasin.Id) || upstreamFeederIds.Contains(desc.Id);
+                    if (!solved && stageB.IsSubBasinSolved(desc.Id))
+                        solved = true;
+                }
+
+                _subStates[idx] = solved ? CellStateStageBSolved : CellStateStageA;
+                _subIsActiveWatershed[idx] = isActiveWs;
+                _subBasinKeys[idx] = basinKey;
+                _elevMeters[idx] = elevM;
+                _carvedDeltaMeters[idx] = carvedDeltaM;
+                _dischargeM3PerSec[idx] = qM3s;
+                _lakeDepthMeters[idx] = tarnDepthM;
+                if (qM3s > peakQ)
+                    peakQ = qM3s;
+            }
+        }
+        _lastPeakQ = peakQ;
+
+        // Precompute smooth NW directional hillshade on the L3 (54 m) grid.
+        for (int sz = 0; sz < subCellsAxis; sz++)
+        {
             int rowBase = sz * subCellsAxis;
             int szM = Math.Max(0, sz - 1);
             int szP = Math.Min(subCellsAxis - 1, sz + 1);
             for (int sx = 0; sx < subCellsAxis; sx++)
             {
-                int cxOff = sx / SubCellsPerMacro;
-                byte state = _cellStates[czOff * gridCellsAxis + cxOff];
-                if (state == (byte)MacroCellState.Undiscovered)
-                {
-                    _subShade[rowBase + sx] = 1.0f;
-                    continue;
-                }
-
-                float e = _elevMeters[rowBase + sx];
                 int sxM = Math.Max(0, sx - 1);
                 int sxP = Math.Min(subCellsAxis - 1, sx + 1);
-                byte stL = _cellStates[czOff * gridCellsAxis + (sxM / SubCellsPerMacro)];
-                byte stR = _cellStates[czOff * gridCellsAxis + (sxP / SubCellsPerMacro)];
-                byte stU = _cellStates[(szM / SubCellsPerMacro) * gridCellsAxis + cxOff];
-                byte stD = _cellStates[(szP / SubCellsPerMacro) * gridCellsAxis + cxOff];
-                float eL = stL != 0 ? _elevMeters[rowBase + sxM] : e;
-                float eR = stR != 0 ? _elevMeters[rowBase + sxP] : e;
-                float eU = stU != 0 ? _elevMeters[szM * subCellsAxis + sx] : e;
-                float eD = stD != 0 ? _elevMeters[szP * subCellsAxis + sx] : e;
+                float eL = _elevMeters[rowBase + sxM];
+                float eR = _elevMeters[rowBase + sxP];
+                float eU = _elevMeters[szM * subCellsAxis + sx];
+                float eD = _elevMeters[szP * subCellsAxis + sx];
                 float gx = (eR - eL) / (2f * subCellSizeM);
                 float gz = (eD - eU) / (2f * subCellSizeM);
                 _subShade[rowBase + sx] = Math.Clamp(1.0f - (gx * 0.65f + gz * 0.65f) * 1.15f, 0.58f, 1.32f);
             }
         }
 
-        // Crisp 1 km grid lines at exact macro-cell boundaries.
+        // Crisp L5 (486 m) grid lines at exact macro-cell boundaries.
         Array.Clear(_gridLineMask, 0, _gridLineMask.Length);
         for (int k = 1; k < gridCellsAxis; k++)
         {
@@ -556,181 +614,180 @@ public partial class WatershedGenOverlay : CanvasLayer
             _gridLineMask[linePx] = true;
         }
 
-        double windowSpanM = gridCellsAxis * MacroWatershedGrid.MacroCellSizeMeters.Meters().ToDisplayDouble();
+        double l5SpanM = WorldGrid.L5Meters.Meters().ToDisplayDouble();
+        double windowSpanM = gridCellsAxis * l5SpanM;
         float metersPerPx = (float)Math.Max(windowSpanM / MapImageSize, 1.0);
-        bool isTrueScale = _terrain != null && _terrain.IsTrueScaleRockies;
-        float valleyDatumM = _terrain != null
-            ? (float)_terrain.ValleyDatumAslMeters.Meters().ToDisplayDouble()
-            : 2400.0f;
+        float valleyDatumM = (float)terrain.ValleyDatumAslMeters.Meters().ToDisplayDouble();
 
         float invMapSize = 1.0f / MapImageSize;
         for (int py = 0; py < MapImageSize; py++)
         {
-            int czOff = Math.Min(gridCellsAxis - 1, (int)((py + 0.5) * invMapSize * gridCellsAxis));
             float fz = ((py + 0.5f) * invMapSize) * subCellsAxis - 0.5f;
             int sz0 = Math.Clamp((int)MathF.Floor(fz), 0, subCellsAxis - 1);
             int sz1 = Math.Min(subCellsAxis - 1, sz0 + 1);
             float tz = Math.Clamp(fz - sz0, 0f, 1f);
             int szCenter = Math.Clamp((int)MathF.Round(fz), 0, subCellsAxis - 1);
-            int cz0 = sz0 / SubCellsPerMacro;
-            int cz1 = sz1 / SubCellsPerMacro;
             bool gridY = _gridLineMask[py];
             int dstRow = py * MapImageSize * 3;
 
             for (int px = 0; px < MapImageSize; px++)
             {
-                int cxOff = Math.Min(gridCellsAxis - 1, (int)((px + 0.5) * invMapSize * gridCellsAxis));
-                byte state = _cellStates[czOff * gridCellsAxis + cxOff];
-                int p = dstRow + px * 3;
+                float fx = ((px + 0.5f) * invMapSize) * subCellsAxis - 0.5f;
+                int sx0 = Math.Clamp((int)MathF.Floor(fx), 0, subCellsAxis - 1);
+                int sx1 = Math.Min(subCellsAxis - 1, sx0 + 1);
+                float tx = Math.Clamp(fx - sx0, 0f, 1f);
+                int sxCenter = Math.Clamp((int)MathF.Round(fx), 0, subCellsAxis - 1);
 
+                int i00 = sz0 * subCellsAxis + sx0;
+                int i10 = sz0 * subCellsAxis + sx1;
+                int i01 = sz1 * subCellsAxis + sx0;
+                int i11 = sz1 * subCellsAxis + sx1;
+                int ic = szCenter * subCellsAxis + sxCenter;
+
+                float w00 = (1f - tx) * (1f - tz);
+                float w10 = tx * (1f - tz);
+                float w01 = (1f - tx) * tz;
+                float w11 = tx * tz;
+
+                float e = _elevMeters[i00] * w00 + _elevMeters[i10] * w10 + _elevMeters[i01] * w01 + _elevMeters[i11] * w11;
+                float shade = _subShade[i00] * w00 + _subShade[i10] * w10 + _subShade[i01] * w01 + _subShade[i11] * w11;
+                float carvedDelta = _carvedDeltaMeters[i00] * w00 + _carvedDeltaMeters[i10] * w10 + _carvedDeltaMeters[i01] * w01 + _carvedDeltaMeters[i11] * w11;
+                float lakeDepth = _lakeDepthMeters[i00] * w00 + _lakeDepthMeters[i10] * w10 + _lakeDepthMeters[i01] * w01 + _lakeDepthMeters[i11] * w11;
+                float q = _dischargeM3PerSec[i00] * w00 + _dischargeM3PerSec[i10] * w10 + _dischargeM3PerSec[i01] * w01 + _dischargeM3PerSec[i11] * w11;
+
+                float aslM = ToEffectiveAslMeters(e, valleyDatumM);
+                byte state = _subStates[ic];
+                int p = dstRow + px * 3;
                 byte r, g, b;
-                if (state == (byte)MacroCellState.Undiscovered)
+
+                if (state == CellStateStageA)
                 {
-                    r = 18;
-                    g = 22;
-                    b = 28;
+                    float t = NormalizeElevAsl(aslM);
+                    float contour = MathF.Abs((aslM % 60f) - 30f) < 3.5f ? 0.88f : 1.0f;
+                    float topoShade = 0.85f + 0.15f * shade;
+                    float rf = (34f + t * 44f) * contour * topoShade;
+                    float gf = (46f + t * 54f) * contour * topoShade;
+                    float bf = (64f + t * 68f) * contour * topoShade;
+
+                    if (lakeDepth > 0.05f)
+                    {
+                        rf = Mathf.Lerp(rf, 30f, 0.55f);
+                        gf = Mathf.Lerp(gf, 132f, 0.55f);
+                        bf = Mathf.Lerp(bf, 158f, 0.55f);
+                    }
+                    else if (q > 0.05f)
+                    {
+                        float qAlpha = Math.Clamp(MathF.Log10(1f + q * 4f) / 2.2f, 0.15f, 0.65f) * riverIntensityFrac;
+                        rf = Mathf.Lerp(rf, 58f, qAlpha);
+                        gf = Mathf.Lerp(gf, 132f, qAlpha);
+                        bf = Mathf.Lerp(bf, 198f, qAlpha);
+                    }
+
+                    r = GodotMath.ClampByte(rf / 255f);
+                    g = GodotMath.ClampByte(gf / 255f);
+                    b = GodotMath.ClampByte(bf / 255f);
                 }
                 else
                 {
-                    float fx = ((px + 0.5f) * invMapSize) * subCellsAxis - 0.5f;
-                    int sx0 = Math.Clamp((int)MathF.Floor(fx), 0, subCellsAxis - 1);
-                    int sx1 = Math.Min(subCellsAxis - 1, sx0 + 1);
-                    float tx = Math.Clamp(fx - sx0, 0f, 1f);
-                    int sxCenter = Math.Clamp((int)MathF.Round(fx), 0, subCellsAxis - 1);
-                    int cx0 = sx0 / SubCellsPerMacro;
-                    int cx1 = sx1 / SubCellsPerMacro;
-
-                    int i00 = sz0 * subCellsAxis + sx0;
-                    int i10 = sz0 * subCellsAxis + sx1;
-                    int i01 = sz1 * subCellsAxis + sx0;
-                    int i11 = sz1 * subCellsAxis + sx1;
-
-                    float w00 = _cellStates[cz0 * gridCellsAxis + cx0] != 0 ? (1f - tx) * (1f - tz) : 0f;
-                    float w10 = _cellStates[cz0 * gridCellsAxis + cx1] != 0 ? tx * (1f - tz) : 0f;
-                    float w01 = _cellStates[cz1 * gridCellsAxis + cx0] != 0 ? (1f - tx) * tz : 0f;
-                    float w11 = _cellStates[cz1 * gridCellsAxis + cx1] != 0 ? tx * tz : 0f;
-                    float wSum = w00 + w10 + w01 + w11;
-
-                    float e, shade, carvedDelta, lakeDepth, q;
-                    if (wSum > 1e-5f)
+                    // 5-Zone USGS Colorado Rockies hypsometric palette over true [2,420..4,400 m] ASL.
+                    float rf, gf, bf;
+                    if (aslM < 2800f)
                     {
-                        float invW = 1f / wSum;
-                        e = (_elevMeters[i00] * w00 + _elevMeters[i10] * w10 + _elevMeters[i01] * w01 + _elevMeters[i11] * w11) * invW;
-                        shade = (_subShade[i00] * w00 + _subShade[i10] * w10 + _subShade[i01] * w01 + _subShade[i11] * w11) * invW;
-                        carvedDelta = (_carvedDeltaMeters[i00] * w00 + _carvedDeltaMeters[i10] * w10 + _carvedDeltaMeters[i01] * w01 + _carvedDeltaMeters[i11] * w11) * invW;
-                        lakeDepth = (_lakeDepthMeters[i00] * w00 + _lakeDepthMeters[i10] * w10 + _lakeDepthMeters[i01] * w01 + _lakeDepthMeters[i11] * w11) * invW;
-                        q = (_dischargeM3PerSec[i00] * w00 + _dischargeM3PerSec[i10] * w10 + _dischargeM3PerSec[i01] * w01 + _dischargeM3PerSec[i11] * w11) * invW;
+                        float k = Math.Clamp((aslM - 2420f) / 380f, 0f, 1f);
+                        rf = Mathf.Lerp(136f, 84f, k);
+                        gf = Mathf.Lerp(132f, 112f, k);
+                        bf = Mathf.Lerp(94f, 68f, k);
+                    }
+                    else if (aslM < 3350f)
+                    {
+                        float k = (aslM - 2800f) / 550f;
+                        rf = Mathf.Lerp(84f, 44f, k);
+                        gf = Mathf.Lerp(112f, 76f, k);
+                        bf = Mathf.Lerp(68f, 52f, k);
+                    }
+                    else if (aslM < 3650f)
+                    {
+                        float k = (aslM - 3350f) / 300f;
+                        rf = Mathf.Lerp(44f, 134f, k);
+                        gf = Mathf.Lerp(76f, 128f, k);
+                        bf = Mathf.Lerp(52f, 98f, k);
+                    }
+                    else if (aslM < 4050f)
+                    {
+                        float k = (aslM - 3650f) / 400f;
+                        rf = Mathf.Lerp(134f, 158f, k);
+                        gf = Mathf.Lerp(128f, 162f, k);
+                        bf = Mathf.Lerp(98f, 168f, k);
                     }
                     else
                     {
-                        int ic = szCenter * subCellsAxis + sxCenter;
-                        e = _elevMeters[ic];
-                        shade = _subShade[ic];
-                        carvedDelta = _carvedDeltaMeters[ic];
-                        lakeDepth = _lakeDepthMeters[ic];
-                        q = _dischargeM3PerSec[ic];
+                        float k = Math.Clamp((aslM - 4050f) / 350f, 0f, 1f);
+                        rf = Mathf.Lerp(158f, 236f, k);
+                        gf = Mathf.Lerp(162f, 240f, k);
+                        bf = Mathf.Lerp(168f, 246f, k);
                     }
 
-                    float aslM = ToEffectiveAslMeters(e, isTrueScale, valleyDatumM);
-                    if (state == (byte)MacroCellState.TopographyOnly)
+                    rf *= shade;
+                    gf *= shade;
+                    bf *= shade;
+
+                    // Carved valley darkening from Stage B fluvial incision
+                    float incision = Math.Max(0f, -carvedDelta);
+                    if (incision > 0.1f)
                     {
-                        float t = NormalizeElevAsl(aslM);
-                        float contour = MathF.Abs((aslM % 60f) - 30f) < 3.5f ? 0.88f : 1.0f;
-                        float topoShade = 0.85f + 0.15f * shade;
-                        r = GodotMath.ClampByte((34f + t * 44f) * contour * topoShade / 255f);
-                        g = GodotMath.ClampByte((46f + t * 54f) * contour * topoShade / 255f);
-                        b = GodotMath.ClampByte((64f + t * 68f) * contour * topoShade / 255f);
+                        float incFrac = Math.Clamp(incision / 38.0f, 0f, 1f);
+                        rf *= 1.0f - incFrac * 0.42f;
+                        gf *= 1.0f - incFrac * 0.36f;
+                        bf *= 1.0f - incFrac * 0.22f;
                     }
-                    else
+
+                    // Teal alpine cirque tarns
+                    if (lakeDepth > 0.05f)
                     {
-                        // 5-Zone USGS Colorado Rockies hypsometric palette over true [2,420..4,400 m] ASL:
-                        // 1) < 2,800 m Montane meadow/sagebrush/pine -> 2) 2,800..3,350 m Subalpine spruce-fir
-                        // 3) 3,350..3,650 m Alpine krummholz/tundra -> 4) 3,650..4,050 m Bare granite grey
-                        // 5) >= 4,050 m 14er snow-capped white.
-                        float rf, gf, bf;
-                        if (aslM < 2800f)
-                        {
-                            float k = Math.Clamp((aslM - 2420f) / 380f, 0f, 1f);
-                            rf = Mathf.Lerp(136f, 84f, k);
-                            gf = Mathf.Lerp(132f, 112f, k);
-                            bf = Mathf.Lerp(94f, 68f, k);
-                        }
-                        else if (aslM < 3350f)
-                        {
-                            float k = (aslM - 2800f) / 550f;
-                            rf = Mathf.Lerp(84f, 44f, k);
-                            gf = Mathf.Lerp(112f, 76f, k);
-                            bf = Mathf.Lerp(68f, 52f, k);
-                        }
-                        else if (aslM < 3650f)
-                        {
-                            float k = (aslM - 3350f) / 300f;
-                            rf = Mathf.Lerp(44f, 134f, k);
-                            gf = Mathf.Lerp(76f, 128f, k);
-                            bf = Mathf.Lerp(52f, 98f, k);
-                        }
-                        else if (aslM < 4050f)
-                        {
-                            float k = (aslM - 3650f) / 400f;
-                            rf = Mathf.Lerp(134f, 158f, k);
-                            gf = Mathf.Lerp(128f, 162f, k);
-                            bf = Mathf.Lerp(98f, 168f, k);
-                        }
-                        else
-                        {
-                            float k = Math.Clamp((aslM - 4050f) / 350f, 0f, 1f);
-                            rf = Mathf.Lerp(158f, 236f, k);
-                            gf = Mathf.Lerp(162f, 240f, k);
-                            bf = Mathf.Lerp(168f, 246f, k);
-                        }
-
-                        rf *= shade;
-                        gf *= shade;
-                        bf *= shade;
-
-                        // Carved valley darkening so Fastscape gorges visibly deepen over 10,000 years
-                        float incision = Math.Max(0f, -carvedDelta);
-                        if (incision > 0.1f)
-                        {
-                            float incFrac = Math.Clamp(incision / 38.0f, 0f, 1f);
-                            rf *= 1.0f - incFrac * 0.42f;
-                            gf *= 1.0f - incFrac * 0.36f;
-                            bf *= 1.0f - incFrac * 0.22f;
-                        }
-
-                        // Teal alpine lakes & cirque tarns
-                        if (lakeDepth > 0.05f)
-                        {
-                            float lakeK = Math.Clamp(lakeDepth / 18.0f, 0.25f, 1.0f);
-                            float lakeBlend = Math.Clamp((lakeDepth - 0.05f) / 0.20f, 0.35f, 1.0f);
-                            rf = Mathf.Lerp(rf, Mathf.Lerp(36f, 18f, lakeK), lakeBlend);
-                            gf = Mathf.Lerp(gf, Mathf.Lerp(164f, 120f, lakeK), lakeBlend);
-                            bf = Mathf.Lerp(bf, Mathf.Lerp(184f, 156f, lakeK), lakeBlend);
-                        }
-
-                        // Physical Hey & Thorne (1986) bankfull river width W(Q) = 2.73 * sqrt(Q) scaled to map pixel footprint
-                        if (q > 0.025f)
-                        {
-                            float physWidthM = 2.73f * MathF.Sqrt(q);
-                            float pxCoverage = Math.Clamp(physWidthM / metersPerPx, 0.0f, 1.0f);
-                            float qCenter = _dischargeM3PerSec[szCenter * subCellsAxis + sxCenter];
-                            float sharpCore = qCenter > 0.025f
-                                ? GodotMath.SmoothStep01(0.32f, 0.88f, q / MathF.Max(qCenter, 0.025f))
-                                : 0.0f;
-                            float riverAlpha = Math.Clamp((0.28f + 0.72f * MathF.Pow(pxCoverage, 0.55f)) * sharpCore * riverIntensityFrac, 0f, 0.96f);
-                            float qTone = Math.Clamp(MathF.Log10(1f + q * 8f) / MathF.Log10(1f + 40f), 0f, 1f);
-                            float tr = Mathf.Lerp(46f, 124f, qTone);
-                            float tg = Mathf.Lerp(142f, 212f, qTone);
-                            float tb = Mathf.Lerp(222f, 255f, qTone);
-                            rf = Mathf.Lerp(rf, tr, riverAlpha);
-                            gf = Mathf.Lerp(gf, tg, riverAlpha);
-                            bf = Mathf.Lerp(bf, tb, riverAlpha);
-                        }
-
-                        r = GodotMath.ClampByte(rf / 255f);
-                        g = GodotMath.ClampByte(gf / 255f);
-                        b = GodotMath.ClampByte(bf / 255f);
+                        float lakeK = Math.Clamp(lakeDepth / 18.0f, 0.25f, 1.0f);
+                        float lakeBlend = Math.Clamp((lakeDepth - 0.05f) / 0.20f, 0.35f, 1.0f);
+                        rf = Mathf.Lerp(rf, Mathf.Lerp(36f, 18f, lakeK), lakeBlend);
+                        gf = Mathf.Lerp(gf, Mathf.Lerp(164f, 120f, lakeK), lakeBlend);
+                        bf = Mathf.Lerp(bf, Mathf.Lerp(184f, 156f, lakeK), lakeBlend);
                     }
+
+                    // Physical Hey & Thorne (1986) bankfull river width W(Q) = 2.73 * sqrt(Q) scaled to map pixel footprint
+                    if (q > 0.025f)
+                    {
+                        float physWidthM = 2.73f * MathF.Sqrt(q);
+                        float pxCoverage = Math.Clamp(physWidthM / metersPerPx, 0.0f, 1.0f);
+                        float qCenter = _dischargeM3PerSec[ic];
+                        float sharpCore = qCenter > 0.025f
+                            ? GodotMath.SmoothStep01(0.32f, 0.88f, q / MathF.Max(qCenter, 0.025f))
+                            : 0.0f;
+                        float riverAlpha = Math.Clamp((0.28f + 0.72f * MathF.Pow(pxCoverage, 0.55f)) * sharpCore * riverIntensityFrac, 0f, 0.96f);
+                        float qTone = Math.Clamp(MathF.Log10(1f + q * 8f) / MathF.Log10(1f + 40f), 0f, 1f);
+                        float tr = Mathf.Lerp(46f, 124f, qTone);
+                        float tg = Mathf.Lerp(142f, 212f, qTone);
+                        float tb = Mathf.Lerp(222f, 255f, qTone);
+                        rf = Mathf.Lerp(rf, tr, riverAlpha);
+                        gf = Mathf.Lerp(gf, tg, riverAlpha);
+                        bf = Mathf.Lerp(bf, tb, riverAlpha);
+                    }
+
+                    // Subtle warm ridgeline outline along active watershed divide boundary
+                    if (_subIsActiveWatershed[ic])
+                    {
+                        bool onDivide = (sxCenter > 0 && !_subIsActiveWatershed[ic - 1])
+                            || (sxCenter + 1 < subCellsAxis && !_subIsActiveWatershed[ic + 1])
+                            || (szCenter > 0 && !_subIsActiveWatershed[ic - subCellsAxis])
+                            || (szCenter + 1 < subCellsAxis && !_subIsActiveWatershed[ic + subCellsAxis]);
+                        if (onDivide)
+                        {
+                            rf = Mathf.Lerp(rf, 232f, 0.35f);
+                            gf = Mathf.Lerp(gf, 198f, 0.35f);
+                            bf = Mathf.Lerp(bf, 118f, 0.35f);
+                        }
+                    }
+
+                    r = GodotMath.ClampByte(rf / 255f);
+                    g = GodotMath.ClampByte(gf / 255f);
+                    b = GodotMath.ClampByte(bf / 255f);
                 }
 
                 bool grid = gridY || _gridLineMask[px];
@@ -750,8 +807,8 @@ public partial class WatershedGenOverlay : CanvasLayer
         }
 
         // Draw crisp amber/red crosshair pin at player/spawn position
-        double originWorldX = MacroWatershedGrid.MacroCellOriginMeters(minCellX).Meters().ToDisplayDouble();
-        double originWorldZ = MacroWatershedGrid.MacroCellOriginMeters(minCellZ).Meters().ToDisplayDouble();
+        double originWorldX = WorldGrid.CoordMinMeters(WorldGridLevel.L5, minL5X).Meters().ToDisplayDouble();
+        double originWorldZ = WorldGrid.CoordMinMeters(WorldGridLevel.L5, minL5Z).Meters().ToDisplayDouble();
         int pinPx = Math.Clamp((int)Math.Round(((pinWorldXMeters - originWorldX) / windowSpanM) * MapImageSize), 7, MapImageSize - 8);
         int pinPy = Math.Clamp((int)Math.Round(((pinWorldZMeters - originWorldZ) / windowSpanM) * MapImageSize), 7, MapImageSize - 8);
 
@@ -791,14 +848,8 @@ public partial class WatershedGenOverlay : CanvasLayer
         SetPx(cx + 1, cy + 1, 255, 72, 48);
     }
 
-    private static float ToEffectiveAslMeters(float elevM, bool isTrueScale, float valleyDatumM)
-    {
-        if (isTrueScale)
-            return valleyDatumM + elevM;
-        if (elevM > 1500f)
-            return elevM;
-        return 2820f + Math.Clamp((elevM - 3f) / 277f, 0f, 1.4f) * 1000f;
-    }
+    private static float ToEffectiveAslMeters(float elevM, float valleyDatumM)
+        => valleyDatumM + elevM;
 
     private static float NormalizeElevAsl(float aslM)
         => Math.Clamp((aslM - 2420f) / 1980f, 0f, 1f);

@@ -7,6 +7,11 @@ namespace MikeSurvival.Model;
 /// </summary>
 public sealed record EnvironmentState
 {
+    /// <summary>[V] Standard sea-level barometric pressure (kPa; ISA): 101.325.</summary>
+    public static readonly PressureKpa StandardSeaLevelPressureKpa = PressureKpa.Kpa(101.325);
+
+    private PressureKpa? _stationPressureKpa;
+
     public TempC AmbientTempC { get; init; } = TempC.C(20.0);
     public SpeedMps WindSpeedMps { get; init; } = SpeedMps.Mps(Fraction.Of(0.3));
     /// <summary>Relative humidity as a fraction in [0, 1].</summary>
@@ -15,6 +20,29 @@ public sealed record EnvironmentState
     public Fraction SolarRadiationWPerM2 { get; init; } = Fraction.Zero;
     /// <summary>Rain or wet-snow intensity in [0, 1]; wets outer clothing.</summary>
     public Fraction PrecipitationFrac { get; init; } = Fraction.Zero;
+    /// <summary>Site elevation above sea level (m). Defaults to sea level (0 m);
+    /// true-scale Colorado Front Range Rockies terrain spans ~2,450–4,450 m ASL.</summary>
+    public Meter ElevationAslMeters { get; init; } = Meter.Zero;
+    /// <summary>Barometric station pressure (kPa). Defaults to standard sea-level pressure
+    /// (101.325 kPa) at 0 m ASL or ISA hypsometric pressure derived from <see cref="ElevationAslMeters"/>
+    /// when not explicitly overridden.</summary>
+    public PressureKpa StationPressureKpa
+    {
+        get => _stationPressureKpa
+            ?? (ElevationAslMeters == Meter.Zero
+                ? StandardSeaLevelPressureKpa
+                : StandardBarometricPressureAtAsl(ElevationAslMeters));
+        init => _stationPressureKpa = value;
+    }
+
+    /// <summary>Standard International Atmosphere (ISA) barometric pressure at
+    /// <paramref name="elevationAslMeters"/>: P(h) = 101.325 * (1 - 2.25577e-5 * h)^5.25588 kPa.</summary>
+    public static PressureKpa StandardBarometricPressureAtAsl(Meter elevationAslMeters)
+    {
+        Fraction hMeters = elevationAslMeters.Meters().LimitTo(Fraction.Of(-500.0), Fraction.Of(11000.0));
+        Fraction baseTerm = Fraction.Max(Fraction.Of(0.1), Fraction.One - Fraction.Of(2.25577e-5) * hMeters);
+        return PressureKpa.Kpa(StandardSeaLevelPressureKpa.Kpa() * baseTerm.Pow(Fraction.Of(5.25588)));
+    }
 
     public static EnvironmentState TemperateDefault { get; } = new();
 }

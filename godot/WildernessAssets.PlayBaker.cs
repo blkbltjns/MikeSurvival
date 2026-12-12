@@ -10,7 +10,7 @@ namespace MikeSurvival.Godot;
 
 public sealed partial class WildernessAssets
 {
-    public const int PlayAssetsFormatVersion = 5;
+    public const int PlayAssetsFormatVersion = 9;
     public const string DefaultPlayAssetsDir = "res://.play_assets";
 
     private enum TextureBakeUsage
@@ -41,7 +41,6 @@ public sealed partial class WildernessAssets
         public int TexTerrainAlbedoArray { get; set; } = -1;
         public int TexTerrainNormalArray { get; set; } = -1;
         public int TexClearSkyHdri { get; set; } = -1;
-        public int TexOvercastSkyHdri { get; set; } = -1;
         public int TexWaterNormalMapA { get; set; } = -1;
         public int TexWaterNormalMapB { get; set; } = -1;
         public int TexWaterFoamCausticsMap { get; set; } = -1;
@@ -226,10 +225,21 @@ public sealed partial class WildernessAssets
                 return id;
             }
 
-            int RegisterAsset(MeshAsset asset)
+            int RegisterAsset(MeshAsset asset, bool allowLod = true)
             {
                 if (asset == null) return -1;
-                if (assetToId.TryGetValue(asset, out int id)) return id;
+                if (assetToId.TryGetValue(asset, out int id))
+                {
+                    if (!allowLod && asset.Parts != null)
+                    {
+                        for (int i = 0; i < asset.Parts.Count; i++)
+                        {
+                            if (asset.Parts[i].Mesh != null)
+                                nonLodMeshes.Add(asset.Parts[i].Mesh);
+                        }
+                    }
+                    return id;
+                }
                 id = assetList.Count;
                 assetList.Add(asset);
                 assetToId[asset] = id;
@@ -237,19 +247,19 @@ public sealed partial class WildernessAssets
                 if (asset.Parts != null)
                 {
                     for (int i = 0; i < asset.Parts.Count; i++)
-                        RegisterMesh(asset.Parts[i].Mesh, allowLod: true);
+                        RegisterMesh(asset.Parts[i].Mesh, allowLod: allowLod);
                 }
                 if (asset.RootBarkMaterial != null)
                     RegisterMaterial(asset.RootBarkMaterial);
                 return id;
             }
 
-            int[] RegisterAssetArray(MeshAsset[] arr)
+            int[] RegisterAssetArray(MeshAsset[] arr, bool allowLod = true)
             {
                 if (arr == null || arr.Length == 0) return Array.Empty<int>();
                 var ids = new int[arr.Length];
                 for (int i = 0; i < arr.Length; i++)
-                    ids[i] = RegisterAsset(arr[i]);
+                    ids[i] = RegisterAsset(arr[i], allowLod: allowLod);
                 return ids;
             }
 
@@ -267,7 +277,6 @@ public sealed partial class WildernessAssets
             RegisterTexture(TerrainAlbedoArray, TextureBakeUsage.AlbedoSrgb);
             RegisterTexture(TerrainNormalArray, TextureBakeUsage.NormalRgb);
             RegisterTexture(assets.ClearSkyHdri, TextureBakeUsage.KeepRaw);
-            RegisterTexture(assets.OvercastSkyHdri, TextureBakeUsage.KeepRaw);
             RegisterTexture(WaterNormalMapA, TextureBakeUsage.KeepRaw);
             RegisterTexture(WaterNormalMapB, TextureBakeUsage.KeepRaw);
             RegisterTexture(WaterFoamCausticsMap, TextureBakeUsage.KeepRaw);
@@ -317,9 +326,6 @@ public sealed partial class WildernessAssets
                 ["FallenDeadSnag"] = RegisterAsset(assets.FallenDeadSnag),
                 ["Boulder01"] = RegisterAsset(assets.Boulder01),
                 ["RockMoss01"] = RegisterAsset(assets.RockMoss01),
-                ["RockMoss02"] = RegisterAsset(assets.RockMoss02),
-                ["RockFace01"] = RegisterAsset(assets.RockFace01),
-                ["RockFace02"] = RegisterAsset(assets.RockFace02),
                 ["DeadTreeTrunk"] = RegisterAsset(assets.DeadTreeTrunk),
                 ["DeadTreeTrunk02"] = RegisterAsset(assets.DeadTreeTrunk02),
                 ["TreeStump"] = RegisterAsset(assets.TreeStump),
@@ -343,14 +349,14 @@ public sealed partial class WildernessAssets
                 ["BoulderVariants"] = RegisterAssetArray(assets.BoulderVariants),
                 ["GraniteOutcropVariants"] = RegisterAssetArray(assets.GraniteOutcropVariants),
                 ["ScreeVariants"] = RegisterAssetArray(assets.ScreeVariants),
-                ["FastShrubVariants"] = RegisterAssetArray(assets.FastShrubVariants),
-                ["ShrubVariants"] = RegisterAssetArray(assets.ShrubVariants),
-                ["RiparianShrubVariants"] = RegisterAssetArray(assets.RiparianShrubVariants),
-                ["WeedVariants"] = RegisterAssetArray(assets.WeedVariants),
-                ["NettleVariants"] = RegisterAssetArray(assets.NettleVariants),
-                ["UnderstoryVariants"] = RegisterAssetArray(assets.UnderstoryVariants),
-                ["GrassTuftVariants"] = RegisterAssetArray(assets.GrassTuftVariants),
-                ["WildflowerVariants"] = RegisterAssetArray(assets.WildflowerVariants),
+                ["FastShrubVariants"] = RegisterAssetArray(assets.FastShrubVariants, allowLod: false),
+                ["ShrubVariants"] = RegisterAssetArray(assets.ShrubVariants, allowLod: false),
+                ["RiparianShrubVariants"] = RegisterAssetArray(assets.RiparianShrubVariants, allowLod: false),
+                ["WeedVariants"] = RegisterAssetArray(assets.WeedVariants, allowLod: false),
+                ["NettleVariants"] = RegisterAssetArray(assets.NettleVariants, allowLod: false),
+                ["UnderstoryVariants"] = RegisterAssetArray(assets.UnderstoryVariants, allowLod: false),
+                ["GrassTuftVariants"] = RegisterAssetArray(assets.GrassTuftVariants, allowLod: false),
+                ["WildflowerVariants"] = RegisterAssetArray(assets.WildflowerVariants, allowLod: false),
                 ["BarkDebrisVariants"] = RegisterAssetArray(assets.BarkDebrisVariants),
             };
 
@@ -576,7 +582,6 @@ public sealed partial class WildernessAssets
                 TexTerrainAlbedoArray = GetTexId(TerrainAlbedoArray),
                 TexTerrainNormalArray = GetTexId(TerrainNormalArray),
                 TexClearSkyHdri = GetTexId(assets.ClearSkyHdri),
-                TexOvercastSkyHdri = GetTexId(assets.OvercastSkyHdri),
                 TexWaterNormalMapA = GetTexId(WaterNormalMapA),
                 TexWaterNormalMapB = GetTexId(WaterNormalMapB),
                 TexWaterFoamCausticsMap = GetTexId(WaterFoamCausticsMap),
@@ -751,7 +756,6 @@ public sealed partial class WildernessAssets
             TerrainAlbedoArray = GetTex(manifest.TexTerrainAlbedoArray) as Texture2DArray;
             TerrainNormalArray = GetTex(manifest.TexTerrainNormalArray) as Texture2DArray;
             ClearSkyHdri = GetTex(manifest.TexClearSkyHdri) as ImageTexture;
-            OvercastSkyHdri = GetTex(manifest.TexOvercastSkyHdri) as ImageTexture;
             WaterNormalMapA = GetTex(manifest.TexWaterNormalMapA) as ImageTexture;
             WaterNormalMapB = GetTex(manifest.TexWaterNormalMapB) as ImageTexture;
             WaterFoamCausticsMap = GetTex(manifest.TexWaterFoamCausticsMap) as ImageTexture;
@@ -760,6 +764,7 @@ public sealed partial class WildernessAssets
             s_flatNormalTex1x1 = GetTex(manifest.TexFlatNormal1x1) as ImageTexture;
 
             TerrainMaterial = GetMat(manifest.MatTerrain) as ShaderMaterial;
+            s_activeTerrainMaterial = TerrainMaterial;
             WaterSeepMaterial = GetMat(manifest.MatWaterSeep) as ShaderMaterial;
             HydrologyWaterMaterial = GetMat(manifest.MatHydrologyWater) as ShaderMaterial;
             WetRiverRockMaterial = GetMat(manifest.MatWetRiverRock) as ShaderMaterial;
@@ -797,6 +802,20 @@ public sealed partial class WildernessAssets
             PopulateMatList(s_wildflowerSeasonalMaterials, manifest.WildflowerSeasonalMaterialIds);
             PopulateMatList(s_foliageFadeHerbMaterials, manifest.FoliageFadeHerbMaterialIds);
             PopulateMatList(s_decidImpostorMaterials, manifest.DecidImpostorMaterialIds);
+            s_treeImpostorMaterials.Clear();
+            void RegisterImpostorMat(ArrayMesh impMesh)
+            {
+                if (impMesh != null && impMesh.GetSurfaceCount() > 0
+                    && impMesh.SurfaceGetMaterial(0) is ShaderMaterial sm
+                    && !s_treeImpostorMaterials.Contains(sm))
+                {
+                    s_treeImpostorMaterials.Add(sm);
+                }
+            }
+            RegisterImpostorMat(ConiferImpostorMesh);
+            RegisterImpostorMat(DeciduousImpostorMesh);
+            RegisterImpostorMat(NearConiferImpostorMesh);
+            RegisterImpostorMat(NearDeciduousImpostorMesh);
 
             // Reconstruct deduplicated MeshAssets.
             var loadedAssets = new MeshAsset[manifest.Assets.Count];
@@ -868,9 +887,6 @@ public sealed partial class WildernessAssets
             FallenDeadSnag = GetSingle("FallenDeadSnag");
             Boulder01 = GetSingle("Boulder01");
             RockMoss01 = GetSingle("RockMoss01");
-            RockMoss02 = GetSingle("RockMoss02");
-            RockFace01 = GetSingle("RockFace01");
-            RockFace02 = GetSingle("RockFace02");
             DeadTreeTrunk = GetSingle("DeadTreeTrunk");
             DeadTreeTrunk02 = GetSingle("DeadTreeTrunk02");
             TreeStump = GetSingle("TreeStump");

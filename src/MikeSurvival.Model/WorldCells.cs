@@ -7,32 +7,24 @@ using System.Threading.Tasks;
 
 namespace MikeSurvival.Model;
 
-/// <summary>Grid index of a 64 m × 64 m unified simulation cell / world cell.</summary>
+/// <summary>Grid index of a centered L3 (54 m x 54 m) unified simulation cell / world cell.</summary>
 public readonly record struct CellCoord(int CellX, int CellZ)
 {
     public static CellCoord FromWorld(Meter XMeters, Meter ZMeters)
     {
-        Meter size = WorldCellStore.CellSizeMeters;
-        int cx = (XMeters / size).FloorToInt();
-        int cz = (ZMeters / size).FloorToInt();
+        int cx = WorldGrid.WorldToCoord(WorldGridLevel.L3, XMeters);
+        int cz = WorldGrid.WorldToCoord(WorldGridLevel.L3, ZMeters);
         return new CellCoord(cx, cz);
     }
 
     public (Meter MinXMeters, Meter MinZMeters) OriginMeters()
-    {
-        Meter size = WorldCellStore.CellSizeMeters;
-        return (size * Fraction.Of(CellX), size * Fraction.Of(CellZ));
-    }
+        => (WorldGrid.CoordMinMeters(WorldGridLevel.L3, CellX), WorldGrid.CoordMinMeters(WorldGridLevel.L3, CellZ));
 
     public (Meter CenterXMeters, Meter CenterZMeters) CenterMeters()
-    {
-        Meter size = WorldCellStore.CellSizeMeters;
-        Fraction half = Fraction.Of(0.5);
-        return (size * (Fraction.Of(CellX) + half), size * (Fraction.Of(CellZ) + half));
-    }
+        => (WorldGrid.CoordCenterMeters(WorldGridLevel.L3, CellX), WorldGrid.CoordCenterMeters(WorldGridLevel.L3, CellZ));
 }
 
-/// <summary>Physical feature archetypes projected from 64 m ecohydrology cells, geology, and player structures.</summary>
+/// <summary>Physical feature archetypes projected from L3 (54 m) ecohydrology cells, geology, and player structures.</summary>
 public enum FeatureKind
 {
     ConiferTree,
@@ -48,13 +40,13 @@ public enum FeatureKind
     FallenStick,
 }
 
-/// <summary>Provenance of a committed 64 m cell feature snapshot.</summary>
+/// <summary>Provenance of a committed L3 (54 m) cell feature snapshot.</summary>
 public enum CellDetailLevel
 {
     Procedural,
 }
 
-/// <summary>One concrete physical object committed into 64 m cell state, grounded on <see cref="TerrainField"/>.</summary>
+/// <summary>One concrete physical object committed into L3 (54 m) cell state, grounded on <see cref="TerrainField"/>.</summary>
 public sealed class WorldFeature
 {
     public string Id { get; set; } = "";
@@ -174,16 +166,32 @@ public sealed class WorldFeature
     private static Fraction Num(object o) => o is Fraction f ? f : Fraction.Of(Convert.ToDouble(o));
 }
 
-/// <summary>Persistent state of one 64 m × 64 m unified cell view backed by <see cref="EcohydrologyField"/> and geological landmarks.</summary>
+/// <summary>Persistent state of one L3 (54 m × 54 m) unified cell view backed by <see cref="EcohydrologyField"/> and geological landmarks.</summary>
 public sealed class CellState
 {
+    private volatile List<WorldFeature> _features = new();
+    private volatile int _version = 1;
+    private volatile int _ecoFeatureRevision;
+
     public CellCoord Coord { get; }
     public CellDetailLevel DetailLevel { get; set; }
     public string ZoneSummary { get; set; } = "";
-    public List<WorldFeature> Features { get; internal set; } = new();
-    public int Version { get; internal set; } = 1;
+    public List<WorldFeature> Features
+    {
+        get => _features;
+        internal set => _features = value;
+    }
+    public int Version
+    {
+        get => _version;
+        internal set => _version = value;
+    }
     internal bool IsEcoBacked { get; set; }
-    internal int EcoFeatureRevision { get; set; }
+    internal int EcoFeatureRevision
+    {
+        get => _ecoFeatureRevision;
+        set => _ecoFeatureRevision = value;
+    }
 
     public CellState(CellCoord Coord, CellDetailLevel DetailLevel, string ZoneSummary = "")
     {
@@ -230,14 +238,14 @@ public sealed class CellState
 }
 
 /// <summary>
-/// Store of 64 m × 64 m cell feature snapshots backed directly by <see cref="TerrainField.Ecohydrology"/>
+/// Store of L3 (54 m × 54 m) cell feature snapshots backed directly by <see cref="TerrainField.Ecohydrology"/>
 /// (history-grown trees, snags, fallen logs, and woody shrubs), deterministic geological boulders/overhangs,
 /// trail cairns, water seeps, and persisted player/test fixture features.
 /// </summary>
 public sealed class WorldCellStore
 {
-    /// <summary>Side length of one square 64 m unified cell in metres.</summary>
-    public static Meter CellSizeMeters { get; } = WatershedHistoryConstants.SubCellSizeMeters;
+    /// <summary>Side length of one square L3 (54 m) unified cell in metres.</summary>
+    public static Meter CellSizeMeters { get; } = WorldGrid.L3Meters;
 
     private static readonly Fraction TwoPi = Fraction.Of(Math.PI * 2.0);
     private static readonly Fraction HashInvScale = Fraction.One / Fraction.Of((double)(1UL << 53));
@@ -253,7 +261,7 @@ public sealed class WorldCellStore
     public bool TryGet(CellCoord coord, out CellState? state)
         => _cells.TryGetValue(coord, out state);
 
-    /// <summary>Stores or updates a 64 m cell feature snapshot (including player or test fixture cells).</summary>
+    /// <summary>Stores or updates an L3 (54 m) cell feature snapshot (including player or test fixture cells).</summary>
     public void Commit(CellState state)
     {
         lock (_commitLock)
@@ -294,7 +302,7 @@ public sealed class WorldCellStore
     }
 
     /// <summary>
-    /// Returns an existing 64 m cell view (re-syncing ecohydrology features if felled/recruited)
+    /// Returns an existing L3 (54 m) cell view (re-syncing ecohydrology features if felled/recruited)
     /// or builds one directly from <see cref="TerrainField.GetCellFeatures"/> + deterministic geological landmarks.
     /// </summary>
     public CellState GetOrCreateProcedural(TerrainField terrain, CellCoord coord)
@@ -319,7 +327,7 @@ public sealed class WorldCellStore
         }
     }
 
-    /// <summary>Pre-builds any missing 64 m cells in <paramref name="coords"/> in parallel and commits them deterministically.</summary>
+    /// <summary>Pre-builds any missing L3 (54 m) cells in <paramref name="coords"/> in parallel and commits them deterministically.</summary>
     public void EnsureProceduralBatch(TerrainField terrain, IReadOnlyList<CellCoord> coords)
     {
         if (coords == null || coords.Count == 0)
@@ -425,22 +433,22 @@ public sealed class WorldCellStore
         return best;
     }
 
-    /// <summary>Builds a compact geological 4x4 grid summary of a 64 m cell.</summary>
+    /// <summary>Builds a compact geological 3x3 L2 (18 m) grid summary of an L3 (54 m) cell.</summary>
     public string DescribeCellTelemetry(TerrainField terrain, CellCoord coord)
     {
         (Meter minX, Meter minZ) = coord.OriginMeters();
-        Meter halfCell = Meter.Create(8.0);
-        Meter cellSpan = Meter.Create(16.0);
+        Meter halfCell = WorldGrid.HalfSideMeters(WorldGridLevel.L2);
+        Meter cellSpan = WorldGrid.L2Meters;
 
         Meter minE = Meter.Zero;
         Meter maxE = Meter.Zero;
         bool hasElev = false;
-        string[,] cells = new string[4, 4];
+        string[,] cells = new string[3, 3];
 
-        for (int iz = 0; iz < 4; iz++)
+        for (int iz = 0; iz < 3; iz++)
         {
             Meter zm = minZ + halfCell + cellSpan * Fraction.Of(iz);
-            for (int ix = 0; ix < 4; ix++)
+            for (int ix = 0; ix < 3; ix++)
             {
                 Meter xm = minX + halfCell + cellSpan * Fraction.Of(ix);
                 Meter e = terrain.ElevationAt(xm, zm);
@@ -466,27 +474,33 @@ public sealed class WorldCellStore
         string aspect = terrain.AspectAt(cx, cz);
 
         var sb = new StringBuilder();
-        sb.Append($"Cell ({coord.CellX},{coord.CellZ}), 64x64 m, aspect {aspect}, elev {minE:0.0}..{maxE:0.0} m.\n");
-        sb.Append("4x4 terrain grid (16x16 m sub-cells, cols X=[0..16,16..32,32..48,48..64]):\n");
-        string[] zLabels = { "Z 0..16:", "Z 16..32:", "Z 32..48:", "Z 48..64:" };
-        for (int iz = 0; iz < 4; iz++)
+        sb.Append($"Cell ({coord.CellX},{coord.CellZ}), 54x54 m, aspect {aspect}, elev {minE:0.0}..{maxE:0.0} m.\n");
+        sb.Append("3x3 terrain grid (18x18 m sub-cells, cols X=[0..18,18..36,36..54]):\n");
+        string[] zLabels = { "Z 0..18:", "Z 18..36:", "Z 36..54:" };
+        for (int iz = 0; iz < 3; iz++)
         {
             sb.Append(zLabels[iz]);
-            for (int ix = 0; ix < 4; ix++)
+            for (int ix = 0; ix < 3; ix++)
             {
                 sb.Append(' ');
                 sb.Append(cells[iz, ix]);
             }
-            if (iz < 3) sb.Append('\n');
+            if (iz < 2) sb.Append('\n');
         }
         return sb.ToString();
     }
 
     public Dictionary<string, object> ToDictionary()
     {
-        var list = new List<Dictionary<string, object>>(_cells.Count);
-        foreach (CellState cell in _cells.Values)
-            list.Add(cell.ToDictionary());
+        var cells = new List<CellState>(_cells.Values);
+        cells.Sort((a, b) =>
+        {
+            int cmpZ = a.Coord.CellZ.CompareTo(b.Coord.CellZ);
+            return cmpZ != 0 ? cmpZ : a.Coord.CellX.CompareTo(b.Coord.CellX);
+        });
+        var list = new List<Dictionary<string, object>>(cells.Count);
+        for (int i = 0; i < cells.Count; i++)
+            list.Add(cells[i].ToDictionary());
         return new() { ["Cells"] = list };
     }
 
@@ -572,9 +586,7 @@ public sealed class WorldCellStore
         //    water seeps, animal sign) strictly clear of fluvial channels, cell border tree halos,
         //    and all history-grown EcoTree trunks (zero System.Random, zero procedural woody scatter).
         ReadOnlySpan<EcoTree> ecoTrees = eco.Trees.Span;
-        bool isHighAlpineRock = terrain.IsTrueScaleRockies
-            ? terrain.Geology.SampleEffectiveAslMeters(centerElev) >= Meter.Create(3520.0)
-            : centerElev >= Meter.Create(165.0);
+        bool isHighAlpineRock = terrain.Geology.SampleEffectiveAslMeters(centerElev) >= Meter.Create(3520.0);
         int maxLandmarks = centerSurf == "snow" ? 12 : (centerSurf == "rock" || isHighAlpineRock) ? 18 : 14;
         int attempts = 64;
         int placed = 0;
@@ -638,7 +650,7 @@ public sealed class WorldCellStore
                     continue;
 
                 // Keep rock landmarks inside cell borders by (candRockRadius + maxAdjTrunkRadius) so
-                // no rock can ever overlap an EcoTree trunk in an adjacent 64 m cell.
+                // no rock can ever overlap an EcoTree trunk in an adjacent L3 (54 m) cell.
                 Meter edgeClear = candRockRadius + maxAdjTrunkRadius + Meter.Create(0.10);
                 if (xm < minX + edgeClear || xm > minX + size - edgeClear
                     || zm < minZ + edgeClear || zm > minZ + size - edgeClear)
@@ -681,7 +693,7 @@ public sealed class WorldCellStore
     }
 
     internal static Meter SamplePreHoloceneSurfaceMeters(TerrainField terrain, Meter xMeters, Meter zMeters)
-        => terrain.RawElevationAt(xMeters, zMeters) + terrain.SampleMacroCarveOffsetMeters(xMeters, zMeters);
+        => terrain.RawElevationAt(xMeters, zMeters);
 
     private static void AppendStreamExhumedLagBoulders(
         TerrainField terrain,

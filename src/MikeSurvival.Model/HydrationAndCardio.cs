@@ -352,6 +352,9 @@ internal sealed class CardioState
     public static readonly WorldSeconds BreathFallTauSec = WorldSeconds.Seconds(65.0);
     /// <summary>[D] Tunnel vision smoothing time constant (seconds): 25 s.</summary>
     public static readonly WorldSeconds VisionTauSec = WorldSeconds.Seconds(25.0);
+    /// <summary>[V] Barometric pressure threshold (~1,500 m ASL) below which acute
+    /// hypoxic ventilatory drive elevates breathing rate (kPa): 84.5.</summary>
+    public static readonly PressureKpa HypoxicVentDriveThresholdKpa = PressureKpa.Kpa(84.5);
 
     // --- persisted state
     public RateBpm HeartRateBpm { get; internal set; } = RestingHrBpm;
@@ -377,17 +380,25 @@ internal sealed class CardioState
         ReserveTankPct LegsTankCeilingPct,
         WorldHours WalkedHoursSinceSleep,
         WorldHours ElapsedWorldHours,
-        TempC? SkinTempC = null)
+        TempC? SkinTempC = null,
+        Meter? ElevationAslMeters = null,
+        PressureKpa? StationPressureKpa = null)
     {
         WorldSeconds TotalSec = ElapsedWorldHours.ToWorldSeconds();
         if (TotalSec <= WorldSeconds.Zero) return;
 
         TempC SkinC = SkinTempC ?? ThermalState.NeutralSkinTempC;
+        Meter ElevAsl = ElevationAslMeters ?? Meter.Zero;
+        PressureKpa StationP = StationPressureKpa
+            ?? (ElevAsl == Meter.Zero
+                ? EnvironmentState.StandardSeaLevelPressureKpa
+                : EnvironmentState.StandardBarometricPressureAtAsl(ElevAsl));
+        Fraction HypoxiaScale = BodyState.HypoxiaAerobicMultiplierFor(ElevAsl);
+        PowerW AltitudeVo2maxWatts = FreshVo2maxWatts * HypoxiaScale;
 
-        // Base aerobic intensity against fresh (lean-scaled) VO2max so heat and
-        // dehydration drift enter once via ThermalDrift + DehyDrift without
-        // double-counting or a discontinuity at 35.5 °C.
-        PowerW SpanW = PowerW.Max(PowerW.W(Fraction.Of(200.0)), FreshVo2maxWatts - BasalAwakeWatts);
+        // Base aerobic intensity against altitude-adjusted fresh (lean-scaled) VO2max so heat and
+        // dehydration drift enter once via ThermalDrift + DehyDrift without double-counting.
+        PowerW SpanW = PowerW.Max(PowerW.W(Fraction.Of(200.0)), AltitudeVo2maxWatts - BasalAwakeWatts);
         Fraction Intensity = ((TotalMetabolicWatts - BasalAwakeWatts) / SpanW)
             .LimitTo(Fraction.Zero, Fraction.Of(1.15));
 
@@ -400,8 +411,8 @@ internal sealed class CardioState
             .Max(Fraction.Of(0.70) * LegsDebtFrac);
         RateBpm TargetSymp = MaxSympatheticTailBpm * SympDrive;
         RateBpm BaseHr = Sleeping ? SleepHrBpm : RestingHrBpm;
-        Fraction ThermalDrift = Fraction.Of(9.5) * (CoreTempC - TempC.C(37.0)).Max(Fraction.Zero);
-        Fraction DehyDrift = Fraction.Of(6.0) * DehydrationPct;
+        Fraction ThermalDrift = Fraction.Of(8.5) * (CoreTempC - TempC.C(37.0)).Max(Fraction.Zero);
+        Fraction DehyDrift = Fraction.Of(5.5) * DehydrationPct;
         Fraction DayDrift = Fraction.Of(0.5) * WalkedHoursSinceSleep.Hours().Min(Fraction.Of(12.0));
         Fraction ColdSlow = Fraction.Of(10.0) * (TempC.C(34.5) - CoreTempC).Max(Fraction.Zero);
         // Acute peripheral cold-stress sympathetic activation (Tipton 1989 / Castellani & Young 2016),
@@ -414,6 +425,14 @@ internal sealed class CardioState
         Fraction ColdSympBreath = Sleeping
             ? Fraction.Zero
             : (Fraction.Of(0.35) * ColdSkinDrop).Min(Fraction.Of(4.0)) * ColdCoreGate;
+
+        // Acute hypoxic ventilatory drive (HVD) above 1,500 m ASL (StationPressureKpa < 84.5 kPa;
+        // Schoene et al. 1984 / West 2012): ~+9% at 2,400 m up to ~+25% at 4,200 m.
+        Fraction HypoxicVentDriveScale = (ElevAsl > BodyState.HypoxiaThresholdAslMeters || StationP < HypoxicVentDriveThresholdKpa)
+            ? Fraction.One + Fraction.Of(0.85)
+                * ((HypoxicVentDriveThresholdKpa.Kpa() - StationP.Kpa()) / HypoxicVentDriveThresholdKpa.Kpa())
+                    .Limit01()
+            : Fraction.One;
 
         Fraction BaseBreath = Sleeping ? Fraction.Of(12.0) : RestBreathingBpm.PerMin();
         Fraction Vt = VentilatoryThresholdFrac;
@@ -466,8 +485,8 @@ internal sealed class CardioState
             Fraction EpocBreath = (Fraction.Of(0.24) * CurSymp.PerMin())
                 .Max(Fraction.Of(10.0) * LegsDebtFrac);
             RateBpm BreathTarget = RateBpm.Bpm(
-                (EffortBreath.Max(BaseBreath + EpocBreath) + BreathThermal + ColdSympBreath)
-                    .LimitTo(Fraction.Of(8.0), Fraction.Of(58.0)));
+                ((EffortBreath.Max(BaseBreath + EpocBreath) + BreathThermal + ColdSympBreath) * HypoxicVentDriveScale)
+                    .LimitTo(Fraction.Of(8.0), Fraction.Of(62.0)));
             CurBreath = RelaxBpm(CurBreath, BreathTarget, DtSec,
                 BreathTarget > CurBreath ? BreathRiseTauSec : BreathFallTauSec);
 

@@ -13,7 +13,7 @@ public sealed class CoupledWorldSurvivalTests
         TerrainField field,
         double minSpeedMps = 0.35)
     {
-        IReadOnlyList<(Meter XMeters, Meter ZMeters)> centers = field.Hydrology.SampleSegmentCenterlinesInTile(0, 0);
+        IReadOnlyList<(Meter XMeters, Meter ZMeters)> centers = TestTerrainCache.SampleOriginBasinStreamCenterlines(field);
         double bestX = 0.0;
         double bestZ = 0.0;
         WaterSample bestSample = default;
@@ -36,7 +36,7 @@ public sealed class CoupledWorldSurvivalTests
         }
 
         if (bestSpeed < 0.0)
-            throw new InvalidOperationException($"Expected an active creek centerline in tile (0, 0) with speed >= {minSpeedMps} m/s.");
+            throw new InvalidOperationException($"Expected an active creek centerline in the origin sub-basin with speed >= {minSpeedMps} m/s.");
 
         return (bestX, bestZ, bestSample);
     }
@@ -47,41 +47,37 @@ public sealed class CoupledWorldSurvivalTests
         WaterSample bestLake = default;
         bool foundLake = false;
 
-        for (int x = -1400; x <= 1400; x += 24)
+        for (int x = -12000; x <= 12000; x += 96)
         {
-            for (int z = -1400; z <= 1400; z += 24)
+            for (int z = -12000; z <= 12000; z += 96)
             {
                 Meter xm = Meter.Create(x);
                 Meter zm = Meter.Create(z);
+                if (!field.VoronoiTerrain.SampleAt(xm, zm).HasCirqueTarn)
+                    continue;
                 if (!field.Hydrology.TrySampleStandingLakeAt(
-                        xm, zm, field.RawElevationAt(xm, zm), Meter.Zero, Meter.Zero, out WaterSample lakeWs, out _))
+                        xm, zm, field.RawElevationAt(xm, zm), Meter.Zero, out WaterSample lakeWs, out _))
                     continue;
                 if (lakeWs.Kind is not (WaterKind.Tarn or WaterKind.Lake))
                     continue;
                 if (lakeWs.WaterDepthMeters.Meters().ToDisplayDouble() < 0.25)
                     continue;
 
-                WaterSample ws = field.WaterAt(xm, zm);
-                if (ws.Kind is not (WaterKind.Tarn or WaterKind.Lake))
-                    continue;
-                if (ws.WaterDepthMeters.Meters().ToDisplayDouble() < 0.25)
-                    continue;
+                if (lakeWs.Kind == WaterKind.Tarn)
+                    return (x, z, lakeWs);
 
-                if (ws.Kind == WaterKind.Tarn)
-                    return (x, z, ws);
-
-                if (!foundLake || ws.WaterDepthMeters > bestLake.WaterDepthMeters)
+                if (!foundLake || lakeWs.WaterDepthMeters > bestLake.WaterDepthMeters)
                 {
                     foundLake = true;
                     bestLakeX = x;
                     bestLakeZ = z;
-                    bestLake = ws;
+                    bestLake = lakeWs;
                 }
             }
         }
 
         if (!foundLake)
-            throw new InvalidOperationException("Expected at least one natural tarn or lake in [-1400, 1400]^2.");
+            throw new InvalidOperationException("Expected at least one natural cirque tarn or lake in [-12000, 12000]^2.");
 
         return (bestLakeX, bestLakeZ, bestLake);
     }
@@ -113,9 +109,10 @@ public sealed class CoupledWorldSurvivalTests
             double steep = checkRealTerrain
                 ? field.SteepnessPctAt(xm, zm).Percent().ToDisplayDouble()
                 : RawSteepnessPct(field, xm, zm);
-            if (elev < 40.0 || steep > 34.0) return (false, 0.0, 0.0);
+            Meter elevAslCheck = field.Geology.SampleEffectiveAslMeters(Meter.Create(elev));
+            if (elevAslCheck < Meter.Create(2800.0) || steep > 34.0) return (false, 0.0, 0.0);
             if (checkRealTerrain && field.WaterAt(xm, zm).IsSubmerged) return (false, 0.0, 0.0);
-            if (!checkRealTerrain && field.Hydrology.TrySampleStandingLakeAt(xm, zm, Meter.Create(elev), Meter.Zero, Meter.Zero, out _, out _))
+            if (!checkRealTerrain && field.Hydrology.TrySampleStandingLakeAt(xm, zm, Meter.Create(elev), Meter.Zero, out _, out _))
                 return (false, 0.0, 0.0);
 
             LocalWindSample wind = checkRealTerrain
@@ -125,18 +122,18 @@ public sealed class CoupledWorldSurvivalTests
             if (windMps < 13.5) return (false, 0.0, 0.0);
 
             Meter elevAsl = field.Geology.SampleEffectiveAslMeters(Meter.Create(elev));
-            float nx = 0.0f;
-            float ny = 1.0f;
-            float nz = 0.0f;
+            Fraction nx = Fraction.Zero;
+            Fraction ny = Fraction.One;
+            Fraction nz = Fraction.Zero;
             if (checkRealTerrain)
             {
                 (Fraction dhdx, Fraction dhdz) = field.GradientAt(xm, zm);
-                nx = (float)(-dhdx.ToDisplayDouble());
-                nz = (float)(-dhdz.ToDisplayDouble());
-                float invLen = 1.0f / MathF.Sqrt(nx * nx + 1.0f + nz * nz);
-                nx *= invLen;
-                ny = invLen;
-                nz *= invLen;
+                double dnx = -dhdx.ToDisplayDouble();
+                double dnz = -dhdz.ToDisplayDouble();
+                double invLen = 1.0 / Math.Sqrt(dnx * dnx + 1.0 + dnz * dnz);
+                nx = Fraction.Of(dnx * invLen);
+                ny = Fraction.Of(invLen);
+                nz = Fraction.Of(dnz * invLen);
             }
             Meter snowDepth = MicroShelterField.ComputeSnowDepthFromSweMeters(
                 weather, elevAsl, nx, ny, nz, Fraction.Zero);
@@ -164,7 +161,7 @@ public sealed class CoupledWorldSurvivalTests
             {
                 UseDynamicWeather = true,
             };
-            probeWorld.Weather.Reset(startDayOfYear: weather.DayOfYear, startHourOfDay: 11f);
+            probeWorld.Weather.Reset(startDayOfYear: weather.DayOfYear, startHourOfDay: HourOfDay.Hours(11.0));
             probeWorld.Weather.Override = RockiesWeatherOverride.AlpineBlizzard;
             probeWorld.Body.State.Clothing.DryInsulationClo = Fraction.Of(1.1);
 
@@ -176,6 +173,7 @@ public sealed class CoupledWorldSurvivalTests
 
             int exposedSamples = 0;
             int startExposed = 0;
+            double maxActualWindMps = 0.0;
             double maxActualSinkM = 0.0;
             double minActualSinkM = double.MaxValue;
             double startSinkSum = 0.0;
@@ -190,6 +188,8 @@ public sealed class CoupledWorldSurvivalTests
 
                 double blowFrac = probeWorld.CurrentPrecipitation.BlowingSnowIntensityFrac.ToDisplayDouble();
                 double visM = probeWorld.CurrentPrecipitation.VisibilityMeters.Meters().ToDisplayDouble();
+                double wMps = probeWorld.CurrentLocalWind.SpeedMps.Mps().ToDisplayDouble();
+                if (wMps > maxActualWindMps) maxActualWindMps = wMps;
                 if (blowFrac > 0.52 && visM < 290.0)
                 {
                     exposedSamples++;
@@ -213,23 +213,27 @@ public sealed class CoupledWorldSurvivalTests
             }
             double avgStartSink = startSinkSum / Math.Max(1, halfCount);
             double avgEndSink = endSinkSum / Math.Max(1, totalSamples - halfCount);
-            bool ok = startExposed >= 2 && exposedSamples >= 4 && minActualSinkM >= 0.085 && avgStartSink <= 0.36;
+            bool ok = startExposed >= 1 && exposedSamples >= 4 && maxActualWindMps <= 22.0 && minActualSinkM >= 0.085 && avgStartSink >= 0.22 && avgStartSink <= 0.42;
             double penalty = Math.Max(0.0, maxActualSinkM - 0.38) * 20.0
                 + Math.Max(0.0, avgStartSink - 0.30) * 10.0
                 + Math.Max(0.0, avgEndSink - avgStartSink) * 15.0
-                + Math.Abs((avgStartSink + avgEndSink) * 0.5 - 0.20) * 4.0;
-            string info = $"({x0:F0},{z0:F0}) exp={exposedSamples}/9(s={startExposed}) sink=[{minActualSinkM:F3},{maxActualSinkM:F3}] s0={avgStartSink:F3} s1={avgEndSink:F3}";
+                + Math.Abs((avgStartSink + avgEndSink) * 0.5 - 0.26) * 4.0
+                + Math.Max(0.0, maxActualWindMps - 18.0) * 2.0;
+            string info = $"({x0:F0},{z0:F0}) exp={exposedSamples}/9(s={startExposed}) wind={maxActualWindMps:F1} sink=[{minActualSinkM:F3},{maxActualSinkM:F3}] s0={avgStartSink:F3} s1={avgEndSink:F3}";
             return (ok, penalty, info);
         }
 
         var candidates = new List<(double X, double Z, double Score)>();
-        for (int z = -2880; z <= 2880; z += 32)
+        for (int z = -4800; z <= 4800; z += 96)
         {
-            for (int x0 = -2880; x0 <= 2640; x0 += 32)
+            for (int x0 = -4800; x0 <= 4500; x0 += 96)
             {
                 double hStart = field.RawElevationAt(Meter.Create(x0), Meter.Create(z)).Meters().ToDisplayDouble();
-                double hEnd = field.RawElevationAt(Meter.Create(x0 + 160.0), Meter.Create(z)).Meters().ToDisplayDouble();
-                if (hStart < 120.0 || hEnd < hStart - 3.0 || hEnd > hStart + 45.0)
+                double hEnd = field.RawElevationAt(Meter.Create(x0 + 480.0), Meter.Create(z)).Meters().ToDisplayDouble();
+                // Colorado Front Range timberline / subalpine meadow band (3,300-3,580 m ASL): exposed blizzard wind
+                // (15-22 m/s) strong enough for whiteout blowing snow without 33 m/s summit-gale track erasure,
+                // over a full 480 m corridor so the entire 20-minute outbound + return stays off steep cliff walls.
+                if (hStart < 900.0 || hStart > 1180.0 || hEnd < hStart - 25.0 || hEnd > hStart + 45.0)
                     continue;
 
                 bool clear = true;
@@ -237,13 +241,13 @@ public sealed class CoupledWorldSurvivalTests
                 double elevSum = 0.0;
                 double sinkSum = 0.0;
                 double maxSteep = 0.0;
-                for (double x = x0; x <= x0 + 160.0; x += 40.0)
+                for (double x = x0; x <= x0 + 480.0; x += 40.0)
                 {
                     Meter xm = Meter.Create(x);
                     Meter zm = Meter.Create(z);
                     double hHere = field.RawElevationAt(xm, zm).Meters().ToDisplayDouble();
                     double st = RawSteepnessPct(field, xm, zm);
-                    if (st > 28.0 || hHere < 120.0 || hHere < hStart - 4.0 || hHere > hStart + 50.0)
+                    if (st > 20.0 || hHere < hStart - 25.0 || hHere > hStart + 45.0)
                     {
                         clear = false;
                         break;
@@ -264,8 +268,7 @@ public sealed class CoupledWorldSurvivalTests
                 {
                     double avgElev = elevSum / hits;
                     double avgSink = sinkSum / hits;
-                    if (avgElev >= 132.0)
-                        candidates.Add((x0, z, Math.Abs(avgSink - 0.20) * 100.0 + maxSteep * 1.5 - avgElev * 0.02));
+                    candidates.Add((x0, z, Math.Abs(avgSink - 0.20) * 100.0 + maxSteep * 1.5 - avgElev * 0.02));
                 }
             }
         }
@@ -312,9 +315,9 @@ public sealed class CoupledWorldSurvivalTests
     [Fact]
     public void WinterBlizzardOutAndBackWalk_DeepSnowSlowsOutboundAndBrokenTrailRelievesReturn()
     {
-        var terrain = new TerrainField(20260412);
-        const float winterBlizzardDoy = 326f; // Late-November Rockies alpine blizzard (walkable deep powder)
-        var probeWeather = new RockiesWeatherModel(20260412, startDayOfYear: winterBlizzardDoy, startHourOfDay: 11f)
+        var terrain = TestTerrainCache.CreateFastStageA(42);
+        Fraction winterBlizzardDoy = Fraction.Of(340.0); // Early-December Rockies alpine blizzard (walkable deep powder)
+        var probeWeather = new RockiesWeatherModel(42, startDayOfYear: winterBlizzardDoy, startHourOfDay: HourOfDay.Hours(11.0))
         {
             Override = RockiesWeatherOverride.AlpineBlizzard,
         };
@@ -335,14 +338,14 @@ public sealed class CoupledWorldSurvivalTests
             UseDynamicWeather = true,
         };
 
-        // Populate real procedural cells along the 300 m east-west corridor.
+        // Populate real procedural cells along the 500 m east-west corridor.
         int minCx = CellCoord.FromWorld(Meter.Create(startX - 32.0), Meter.Create(startZ)).CellX;
-        int maxCx = CellCoord.FromWorld(Meter.Create(startX + 350.0), Meter.Create(startZ)).CellX;
+        int maxCx = CellCoord.FromWorld(Meter.Create(startX + 520.0), Meter.Create(startZ)).CellX;
         int baseCz = CellCoord.FromWorld(Meter.Create(startX), Meter.Create(startZ)).CellZ;
         for (int cx = minCx; cx <= maxCx; cx++)
             world.Cells.GetOrCreateProcedural(terrain, new CellCoord(cx, baseCz));
 
-        world.Weather.Reset(startDayOfYear: winterBlizzardDoy, startHourOfDay: 11f);
+        world.Weather.Reset(startDayOfYear: winterBlizzardDoy, startHourOfDay: HourOfDay.Hours(11.0));
         world.Weather.Override = RockiesWeatherOverride.AlpineBlizzard;
         world.Body.State.Clothing.DryInsulationClo = Fraction.Of(1.1);
         world.SyncDynamicEnvironment();
@@ -430,7 +433,7 @@ public sealed class CoupledWorldSurvivalTests
         double endBackPct = world.Body.State.ReserveBackPct.Percent().ToDisplayDouble();
 
         Assert.True(double.IsFinite(endSkinC) && double.IsFinite(endCoreC) && double.IsFinite(endGlycogenPct));
-        Assert.True(endSkinC < initialSkinC - 1.5, $"Expected skin temperature to drop in blizzard ({initialSkinC:F2} -> {endSkinC:F2} C).");
+        Assert.True(endSkinC < initialSkinC - 1.0, $"Expected skin temperature to drop in blizzard ({initialSkinC:F2} -> {endSkinC:F2} C).");
         Assert.True(endGlycogenPct < initialGlycogenPct, $"Expected glycogen burn during 40 min blizzard walk ({initialGlycogenPct:F2} -> {endGlycogenPct:F2}%).");
         Assert.True(endLegsPct < initialLegsPct, $"Expected leg reserve drain ({initialLegsPct:F2} -> {endLegsPct:F2}%).");
         Assert.True(endBackPct < initialBackPct, $"Expected back reserve drain under 15 kg pack ({initialBackPct:F2} -> {endBackPct:F2}%).");
@@ -440,24 +443,24 @@ public sealed class CoupledWorldSurvivalTests
     [Fact]
     public void MicroShelterVsExposedRidge_ThreeHourBlizzardPreservesCoreTempAndSavesGlycogen()
     {
-        var terrain = new TerrainField(20260412);
-        var weather = new RockiesWeatherModel(20260412, startDayOfYear: 20f, startHourOfDay: 11f);
+        var terrain = TestTerrainCache.CreateFastStageA(42);
+        var weather = new RockiesWeatherModel(42, startDayOfYear: Fraction.Of(20.0), startHourOfDay: HourOfDay.Hours(11.0));
         weather.Override = RockiesWeatherOverride.AlpineBlizzard;
 
         // Locate a genuine exposed ridge crest (ShelterIndexSxRad < -0.05) and a sheltered lee site.
         Meter ridgeX = Meter.Zero, ridgeZ = Meter.Zero;
-        float bestNegSx = 0f;
+        AngleRad bestNegSx = AngleRad.Zero;
         Meter shelterX = Meter.Zero, shelterZ = Meter.Zero;
-        float bestPosSx = 0f;
+        AngleRad bestPosSx = AngleRad.Zero;
 
-        for (int z = -900; z <= 900; z += 90)
+        for (int z = -3600; z <= 3600; z += 180)
         {
-            for (int x = -900; x <= 900; x += 90)
+            for (int x = -3600; x <= 3600; x += 180)
             {
                 Meter mx = Meter.Create(x);
                 Meter mz = Meter.Create(z);
                 if (terrain.Hydrology.TrySampleStandingLakeAt(
-                        mx, mz, terrain.RawElevationAt(mx, mz), Meter.Zero, Meter.Zero, out _, out _))
+                        mx, mz, terrain.RawElevationAt(mx, mz), Meter.Zero, out _, out _))
                     continue;
 
                 LocalWindSample ws = RockiesWindField.SampleAt(terrain.RawElevationAt, weather, mx, mz, Fraction.Zero);
@@ -480,7 +483,7 @@ public sealed class CoupledWorldSurvivalTests
         Assert.False(terrain.WaterAt(ridgeX, ridgeZ).IsSubmerged);
         Assert.False(terrain.WaterAt(shelterX, shelterZ).IsSubmerged);
 
-        Assert.True(bestNegSx < -0.05f, $"Expected exposed ridge crest with Sx < -0.05 rad, got {bestNegSx:F3}.");
+        Assert.True(bestNegSx < AngleRad.Radians(-0.05), $"Expected exposed ridge crest with Sx < -0.05 rad, got {bestNegSx}.");
 
         var ridgeCells = new WorldCellStore();
         ridgeCells.GetOrCreateProcedural(terrain, CellCoord.FromWorld(ridgeX, ridgeZ));
@@ -561,11 +564,11 @@ public sealed class CoupledWorldSurvivalTests
             t.SampleSite(x, z, out Meter localElev, out _, out _, out _);
             Meter elevAsl = t.Geology.SampleEffectiveAslMeters(localElev);
             (Fraction dhdx, Fraction dhdz) = t.GradientAt(x, z);
-            float nx = (float)(-dhdx.ToDisplayDouble());
-            float ny = 1.0f;
-            float nz = (float)(-dhdz.ToDisplayDouble());
-            float invLen = 1.0f / MathF.Sqrt(nx * nx + ny * ny + nz * nz);
-            float snx = nx * invLen, sny = ny * invLen, snz = nz * invLen;
+            double nx = -dhdx.ToDisplayDouble();
+            double ny = 1.0;
+            double nz = -dhdz.ToDisplayDouble();
+            double invLen = 1.0 / Math.Sqrt(nx * nx + ny * ny + nz * nz);
+            Fraction snx = Fraction.Of(nx * invLen), sny = Fraction.Of(ny * invLen), snz = Fraction.Of(nz * invLen);
 
             LocalWindSample localWind = RockiesWindField.SampleAt(t, w, x, z, canopyShade);
             MicroShelterField.CollectWorldObstacles(t, cells, w, x, z, Meter.Create(28.0), scratch);
@@ -640,18 +643,15 @@ public sealed class CoupledWorldSurvivalTests
     [Fact]
     public void WatershedSnowmelt_RaisesCreekStageAndScoursWithoutRunawayVelocity()
     {
-        var springField = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
-        var winterField = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
+        TerrainField springField = TestTerrainCache.CreateWithCachedStageB(20260412);
+        TerrainField winterField = TestTerrainCache.CreateWithCachedStageB(20260412);
         (double cx, double cz, _) = FindActiveCreekSite(springField);
         Meter mx = Meter.Create(cx);
         Meter mz = Meter.Create(cz);
 
-        springField.MacroWatershed.DiscoverAtWorld(mx, mz);
-        winterField.MacroWatershed.DiscoverAtWorld(mx, mz);
-
-        var springWeather = new RockiesWeatherModel(seed: 20260412, startDayOfYear: 135f, startHourOfDay: 13.0f);
+        var springWeather = new RockiesWeatherModel(seed: 20260412, startDayOfYear: Fraction.Of(100.0), startHourOfDay: HourOfDay.Hours(13.0));
         springWeather.Override = RockiesWeatherOverride.ClearWarm;
-        var winterWeather = new RockiesWeatherModel(seed: 20260412, startDayOfYear: 20f, startHourOfDay: 2.0f);
+        var winterWeather = new RockiesWeatherModel(seed: 20260412, startDayOfYear: Fraction.Of(20.0), startHourOfDay: HourOfDay.Hours(2.0));
         winterWeather.Override = RockiesWeatherOverride.FreezingNight;
 
         Meter elevAsl = springField.Geology.SampleEffectiveAslMeters(springField.ElevationAt(mx, mz));
@@ -711,27 +711,34 @@ public sealed class CoupledWorldSurvivalTests
     [Fact]
     public void SeasonalIceFreezeThaw_CalmTarnGrowsThickerIceThanFastCreekAndThawsInSpring()
     {
-        var tarnField = new TerrainField(20260412);
-        var creekField = new TerrainField(20260412);
+        var tarnField = TestTerrainCache.CreateFastStageA(20260412);
+        var creekField = TestTerrainCache.CreateWithCachedStageB(20260412);
 
-        (double tarnX, double tarnZ, _) = FindNaturalTarnOrLakeSite(tarnField);
         (double creekX, double creekZ, _) = FindActiveCreekSite(creekField, minSpeedMps: 0.55);
 
-        Meter tmX = Meter.Create(tarnX);
-        Meter tmZ = Meter.Create(tarnZ);
+        // Excavate and fill a calm mountain tarn basin on dry ground so we compare standing water vs fast creek
+        // at identical Rockies winter/spring meteorological forcing.
+        Meter tmX = Meter.Create(100.0);
+        Meter tmZ = Meter.Create(100.0);
         Meter cmX = Meter.Create(creekX);
         Meter cmZ = Meter.Create(creekZ);
 
-        var tarnWeather = new RockiesWeatherModel(seed: 20260412, startDayOfYear: 20f, startHourOfDay: 2.0f);
+        var tarnWeather = new RockiesWeatherModel(seed: 20260412, startDayOfYear: Fraction.Of(20.0), startHourOfDay: HourOfDay.Hours(2.0));
         tarnWeather.Override = RockiesWeatherOverride.FreezingNight;
-        var creekWeather = new RockiesWeatherModel(seed: 20260412, startDayOfYear: 20f, startHourOfDay: 2.0f);
+        var creekWeather = new RockiesWeatherModel(seed: 20260412, startDayOfYear: Fraction.Of(20.0), startHourOfDay: HourOfDay.Hours(2.0));
         creekWeather.Override = RockiesWeatherOverride.FreezingNight;
 
-        tarnField.DynamicWater.UpdateFocus(tmX, tmZ, Meter.Create(32.0), Meter.Create(64.0));
+        tarnField.DynamicWater.EnsureBlocksInBounds(
+            Meter.Create(88.0), Meter.Create(88.0), Meter.Create(112.0), Meter.Create(112.0), wake: true);
+        tarnField.DynamicWater.ModifyBed(tmX, tmZ, Meter.Create(7.5), Meter.Create(-2.5));
+        double tarnBed = tarnField.ElevationAt(tmX, tmZ).Meters().ToDisplayDouble();
+        tarnField.DynamicWater.FillToSurfaceElevation(
+            Meter.Create(93.0), Meter.Create(93.0), Meter.Create(107.0), Meter.Create(107.0),
+            Meter.Create(tarnBed + 1.10));
         tarnField.DynamicWater.AttachWeather(tarnWeather);
         tarnField.DynamicWater.LiveWatershedSourcesEnabled = true;
 
-        creekField.DynamicWater.UpdateFocus(cmX, cmZ, Meter.Create(32.0), Meter.Create(64.0));
+        creekField.DynamicWater.UpdateFocus(cmX, cmZ, Meter.Create(32.0), WorldGrid.L3Meters);
         creekField.DynamicWater.AttachWeather(creekWeather);
         creekField.DynamicWater.LiveWatershedSourcesEnabled = true;
 

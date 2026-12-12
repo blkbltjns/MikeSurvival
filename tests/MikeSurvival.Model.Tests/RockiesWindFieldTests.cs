@@ -20,21 +20,21 @@ public sealed class RockiesWindFieldTests
         var weather = new RockiesWeatherModel(
             seed: 42,
             baseElevAslMeters: C1ElevMeters,
-            startDayOfYear: 15f,
-            startHourOfDay: 14f);
+            startDayOfYear: Fraction.Of(15.0),
+            startHourOfDay: HourOfDay.Hours(14.0));
         weather.Override = RockiesWeatherOverride.AlpineBlizzard;
 
         // Prevailing AlpineBlizzard blows from West (-X) toward East (+X).
-        Assert.True(weather.SynopticWindDirX > 0.6f,
-            $"Expected westerly wind blowing toward +X, got dirX={weather.SynopticWindDirX:F3}");
+        Assert.True(weather.SynopticWindDirX > Fraction.Of(0.6),
+            $"Expected westerly wind blowing toward +X, got dirX={weather.SynopticWindDirX}");
 
         LocalWindSample crest = RockiesWindField.SampleAt(RidgeElev, weather, Meter.Create(0.0), Meter.Create(0.0), Fraction.Zero);
         LocalWindSample lee = RockiesWindField.SampleAt(RidgeElev, weather, Meter.Create(75.0), Meter.Create(0.0), Fraction.Zero);
 
-        Assert.True(crest.ShelterIndexSxRad < -0.05f,
-            $"Expected negative Sx on exposed ridge crest, got {crest.ShelterIndexSxRad:F3}");
-        Assert.True(lee.ShelterIndexSxRad > 0.10f,
-            $"Expected positive Sx in lee of ridge, got {lee.ShelterIndexSxRad:F3}");
+        Assert.True(crest.ShelterIndexSxRad < AngleRad.Radians(-0.05),
+            $"Expected negative Sx on exposed ridge crest, got {crest.ShelterIndexSxRad}");
+        Assert.True(lee.ShelterIndexSxRad > AngleRad.Radians(0.10),
+            $"Expected positive Sx in lee of ridge, got {lee.ShelterIndexSxRad}");
         Assert.True(crest.SpeedMps > lee.SpeedMps * Fraction.Of(1.5),
             $"Expected crest wind ({crest.SpeedMps}) >> leeward sheltered wind ({lee.SpeedMps})");
         Assert.True(crest.SnowDriftMultiplierFrac.ToDisplayDouble() < 0.85,
@@ -58,14 +58,14 @@ public sealed class RockiesWindFieldTests
         var weather = new RockiesWeatherModel(
             seed: 42,
             baseElevAslMeters: C1ElevMeters,
-            startDayOfYear: 15f,
-            startHourOfDay: 12f);
+            startDayOfYear: Fraction.Of(15.0),
+            startHourOfDay: HourOfDay.Hours(12.0));
         weather.Override = RockiesWeatherOverride.AlpineBlizzard;
 
         LocalWindSample deflected = RockiesWindField.SampleAt(AngledWall, weather, Meter.Create(0.0), Meter.Create(0.0), Fraction.Zero);
 
-        double synX = weather.SynopticWindDirX;
-        double synZ = weather.SynopticWindDirZ;
+        double synX = weather.SynopticWindDirX.ToDisplayDouble();
+        double synZ = weather.SynopticWindDirZ.ToDisplayDouble();
         double locX = deflected.WindXMps.Mps().ToDisplayDouble();
         double locZ = deflected.WindZMps.Mps().ToDisplayDouble();
         double locLen = Math.Sqrt(locX * locX + locZ * locZ);
@@ -95,8 +95,8 @@ public sealed class RockiesWindFieldTests
         var clearMidday = new RockiesWeatherModel(
             seed: 42,
             baseElevAslMeters: C1ElevMeters,
-            startDayOfYear: 172f,
-            startHourOfDay: 12f);
+            startDayOfYear: Fraction.Of(172.0),
+            startHourOfDay: HourOfDay.Hours(12.0));
         clearMidday.Override = RockiesWeatherOverride.ClearWarm;
 
         LocalWindSample middaySample = RockiesWindField.SampleAt(
@@ -105,8 +105,8 @@ public sealed class RockiesWindFieldTests
         var clearNight = new RockiesWeatherModel(
             seed: 42,
             baseElevAslMeters: C1ElevMeters,
-            startDayOfYear: 172f,
-            startHourOfDay: 2f);
+            startDayOfYear: Fraction.Of(172.0),
+            startHourOfDay: HourOfDay.Hours(2.0));
         clearNight.Override = RockiesWeatherOverride.FreezingNight;
 
         LocalWindSample nightSample = RockiesWindField.SampleAt(
@@ -115,8 +115,8 @@ public sealed class RockiesWindFieldTests
         var stormyMidday = new RockiesWeatherModel(
             seed: 42,
             baseElevAslMeters: C1ElevMeters,
-            startDayOfYear: 172f,
-            startHourOfDay: 12f);
+            startDayOfYear: Fraction.Of(172.0),
+            startHourOfDay: HourOfDay.Hours(12.0));
         stormyMidday.Override = RockiesWeatherOverride.SummerMonsoonStorm;
 
         LocalWindSample stormSample = RockiesWindField.SampleAt(
@@ -140,8 +140,8 @@ public sealed class RockiesWindFieldTests
         var weather = new RockiesWeatherModel(
             seed: 42,
             baseElevAslMeters: C1ElevMeters,
-            startDayOfYear: 45f,
-            startHourOfDay: 13f);
+            startDayOfYear: Fraction.Of(45.0),
+            startHourOfDay: HourOfDay.Hours(13.0));
         weather.Override = RockiesWeatherOverride.AlpineBlizzard;
 
         LocalWindSample open = RockiesWindField.SampleAt(FlatValley, weather, Meter.Create(0.0), Meter.Create(0.0), Fraction.Zero);

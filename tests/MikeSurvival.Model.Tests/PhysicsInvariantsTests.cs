@@ -482,26 +482,26 @@ public class PhysicsInvariantsTests
     {
         var singleStep = new GlycogenStore { StorePct = GlycogenPct.Pct(20.0) };
         var fineStep = new GlycogenStore { StorePct = GlycogenPct.Pct(20.0) };
-        var rSingle = singleStep.Burn(PowerW.W(Fraction.Of(700.0)), Energy.Vo2maxWatts, WorldHours.Hours(1.0), Fraction.Zero);
+        var rSingle = singleStep.Burn(PowerW.W(Fraction.Of(700.0)), Energy.Vo2maxWatts, WorldHours.Hours(1.0), MassG.Zero);
         double fineHepatic = 0.0;
         for (int i = 0; i < 60; i++)
-            fineHepatic += fineStep.Burn(PowerW.W(Fraction.Of(700.0)), Energy.Vo2maxWatts, WorldHours.Hours(1.0 / 60.0), Fraction.Zero)
-                .HepaticPlasmaDemandG.ToDisplayDouble();
+            fineHepatic += fineStep.Burn(PowerW.W(Fraction.Of(700.0)), Energy.Vo2maxWatts, WorldHours.Hours(1.0 / 60.0), MassG.Zero)
+                .HepaticPlasmaDemandG.Grams().ToDisplayDouble();
 
         Assert.True(Num(singleStep.StorePct) >= 5.0, $"1 h step overshot 5% floor: {singleStep.StorePct}");
         Assert.InRange(Math.Abs(Num(singleStep.StorePct) - Num(fineStep.StorePct)), 0.0, 0.05);
-        Assert.InRange(rSingle.HepaticPlasmaDemandG.ToDisplayDouble(), fineHepatic - 0.5, fineHepatic + 0.5);
+        Assert.InRange(rSingle.HepaticPlasmaDemandG.Grams().ToDisplayDouble(), fineHepatic - 0.5, fineHepatic + 0.5);
         // Plasma/hepatic demand at 700 W (60% VO2max) stays ~19 g/h (not dumped to ~70 g/h).
-        Assert.True(rSingle.HepaticPlasmaDemandG.ToDisplayDouble() < 26.0);
+        Assert.True(rSingle.HepaticPlasmaDemandG.Grams().ToDisplayDouble() < 26.0);
 
         // Exogenous sparing across the sub-20% glycogen taper is step-size invariant.
         var exoSingle = new GlycogenStore { StorePct = GlycogenPct.Pct(20.0) };
         var exoFine = new GlycogenStore { StorePct = GlycogenPct.Pct(20.0) };
         double exoCoarse = exoSingle.Burn(PowerW.W(Fraction.Of(700.0)), Energy.Vo2maxWatts,
-            WorldHours.Hours(1.0), Fraction.Of(30.0)).ExogenousCarbUsedG.ToDisplayDouble();
+            WorldHours.Hours(1.0), MassG.G(30.0)).ExogenousCarbUsedG.Grams().ToDisplayDouble();
         double exoFineSum = Enumerable.Range(0, 60).Sum(_ => exoFine.Burn(
             PowerW.W(Fraction.Of(700.0)), Energy.Vo2maxWatts,
-            WorldHours.Hours(1.0 / 60.0), Fraction.Of(0.5)).ExogenousCarbUsedG.ToDisplayDouble());
+            WorldHours.Hours(1.0 / 60.0), MassG.G(0.5)).ExogenousCarbUsedG.Grams().ToDisplayDouble());
         Assert.InRange(Math.Abs(exoCoarse - exoFineSum), 0.0, 0.05);
     }
 

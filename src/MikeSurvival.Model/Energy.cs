@@ -27,7 +27,7 @@ public static class Energy
     /// 35-48 ml/kg/min at ages 18-30 (Shvartz &amp; Reibold 1990, Aviat Space
     /// Environ Med 61(1):3-11, PMID 2405832); 42 is the model's mid-band
     /// reference.</summary>
-    public const double Vo2maxMlPerKgMin = 42.0;
+    public static readonly Fraction Vo2maxMlPerKgMin = Fraction.Of(42.0);
 
     // --- reserves and limits
     /// <summary>[D] glycogen store out-of-fuel floor (hard floor) at 20%.
@@ -89,7 +89,7 @@ public static class Energy
     /// postural back reserves.</summary>
     public static readonly System.Collections.Generic.Dictionary<GroupKind, PowerW> GroupLimitWatts = new()
     {
-        [GroupKind.Legs] = PowerW.W(Fraction.Of(0.85 * 0.70) * MassKg.Kg() * Fraction.Of(Vo2maxMlPerKgMin)
+        [GroupKind.Legs] = PowerW.W(Fraction.Of(0.85 * 0.70) * MassKg.Kg() * Vo2maxMlPerKgMin
             * Fraction.Of(0.001) * Fraction.Of(20.9) * Fraction.Of(1000.0 / 60.0)),
         [GroupKind.Arms] = PowerW.W(Fraction.Of(130.0)),
         [GroupKind.Back] = PowerW.W(Fraction.Of(160.0)),
@@ -100,12 +100,12 @@ public static class Energy
     /// 85/5/10; hauling and pulling 45/30/25; carrying in the hands 55/20/25;
     /// combat 40/35/25. The three always add back to the whole effort.</summary>
     public static readonly System.Collections.Generic.Dictionary<
-        ActClass, (double Legs, double Arms, double Back)> AllocationFrac = new()
+        ActClass, (Fraction Legs, Fraction Arms, Fraction Back)> AllocationFrac = new()
     {
-        [ActClass.Locomotion] = (0.85, 0.05, 0.10),
-        [ActClass.Pulling] = (0.45, 0.30, 0.25),
-        [ActClass.HandCarry] = (0.55, 0.20, 0.25),
-        [ActClass.Fight] = (0.40, 0.35, 0.25),
+        [ActClass.Locomotion] = (Fraction.Of(0.85), Fraction.Of(0.05), Fraction.Of(0.10)),
+        [ActClass.Pulling] = (Fraction.Of(0.45), Fraction.Of(0.30), Fraction.Of(0.25)),
+        [ActClass.HandCarry] = (Fraction.Of(0.55), Fraction.Of(0.20), Fraction.Of(0.25)),
+        [ActClass.Fight] = (Fraction.Of(0.40), Fraction.Of(0.35), Fraction.Of(0.25)),
     };
 
     // The class's own DemandPct table field shares the quantity type's name,
@@ -204,17 +204,17 @@ public static class Energy
 
     /// <summary>[D] The mass scaling on that penalty — legs 1.0, back 0.6,
     /// arms 0.4 — so handgrip-scale fatigue transfers almost nothing.</summary>
-    public static readonly System.Collections.Generic.Dictionary<GroupKind, double> CouplingMassFrac = new()
+    public static readonly System.Collections.Generic.Dictionary<GroupKind, Fraction> CouplingMassFrac = new()
     {
-        [GroupKind.Legs] = 1.0,
-        [GroupKind.Arms] = 0.4,
-        [GroupKind.Back] = 0.6,
+        [GroupKind.Legs] = Fraction.Of(1.0),
+        [GroupKind.Arms] = Fraction.Of(0.4),
+        [GroupKind.Back] = Fraction.Of(0.6),
     };
 
     /// <summary>[D] Countdown from the last trigger, in minutes.</summary>
     public static readonly WorldMinutes CouplingDecayMin = WorldMinutes.Minutes(Fraction.Of(15.0));
     /// <summary>[D] A further drained group adds half its own penalty.</summary>
-    public const double CouplingAdditionalFrac = 0.5;
+    public static readonly Fraction CouplingAdditionalFrac = Fraction.Of(0.5);
     /// <summary>[D] Ceiling on the total penalty.</summary>
     public static readonly CapacityFraction CouplingPenaltyMaxFrac = CapacityFraction.Fraction(0.60);
     /// <summary>[D] A group triggers the penalty at this tank level.</summary>
@@ -288,6 +288,8 @@ public static class Energy
     public static readonly FoodFraction FuelMinFraction = FoodFraction.Fraction(0.05);
 
     // --- glycogen store
+    /// <summary>[D] Working-muscle glycogen store (g): 200.</summary>
+    public static readonly MassG GlycogenStoreMassG = MassG.G(200.0);
     /// <summary>[D] Working-muscle glycogen store (g): 200. Baseline
     /// concentration runs 75-102 mmol/kg wet weight — 312-424 mmol/kg dry
     /// mass ÷ 4.17, at 1 mmol/kg ww = 0.162 g/kg (Solem, Clauss &amp; Jensen
@@ -340,7 +342,7 @@ public static class Energy
     /// being banked into muscle glycogen (moving, or store already full): 200,
     /// inside the human mixed-meal emptying range of 2-4 kcal/min (120-240
     /// kcal/h; Hunt &amp; Stubbs 1975).</summary>
-    public const double DigestionClearanceKcalPerHour = 200.0;
+    public static readonly Fraction DigestionClearanceKcalPerHour = Fraction.Of(200.0);
 
     // --- muscle damage
     /// <summary>[D] Muscle-damage decay tau, world-clock hours: 32, a 95%
@@ -361,7 +363,7 @@ public static class Energy
     /// +207% at 24 h after downhill (Pokora et al. 2014, Biol Sport
     /// 31(3):173-178, PMC4135060). The rate scales with the braking
     /// work's own levers: speed, grade, and the load carried.</summary>
-    public const double EccRateFrac = 0.45;
+    public static readonly Fraction EccRateFrac = Fraction.Of(0.45);
     /// <summary>[D] The strength the day's miles cost per walked hour, in
     /// points of the legs' fresh max an hour, on top of the demand law's
     /// own charge — the force half of the occupational whole-day band.
@@ -374,13 +376,13 @@ public static class Energy
     /// demand floor and ride that law instead (Grenier 2012, PLoS One
     /// 7(8):e43586); a three-hour race's larger loss rides the demand
     /// law's superlinear region (Millet).</summary>
-    public const double DayStrengthLossPctPerHour = 1.4;
+    public static readonly PctPerHour DayStrengthLossPctPerHour = PctPerHour.PerHour(Fraction.Of(1.4));
 
     // --- intensity / critical power
     /// <summary>[V] critical-power loss at full glycogen depletion, endpoint
     /// from Clark 2019 / Norte 2026; the quadratic shape between fresh and
     /// empty is the model's choice.</summary>
-    public const double CpChoLossFrac = 0.15;
+    public static readonly Fraction CpChoLossFrac = Fraction.Of(0.15);
     /// <summary>[D] Circadian amplitude: ±5%. The measured daily swing runs
     /// 2-10% across the literature.</summary>
     public const double CircadianAmplitudeFrac = 0.05;
@@ -393,7 +395,7 @@ public static class Energy
     /// 6(4):119, PMC6315673); contest rounds reach 0.92-1.01 %VO2max, and
     /// the model drains sustained continuous fighting, not all-out
     /// rounds.</summary>
-    public const double CombatIntensityFrac = 0.75;
+    public static readonly Fraction CombatIntensityFrac = Fraction.Of(0.75);
     /// <summary>[D] Damaged-legs oxygen penalty slope on the run curve,
     /// proportional to muscle damage: 0.13, chosen so the penalty at heavy
     /// damage lands at +4.9%, inside the published running-economy band.
@@ -410,10 +412,10 @@ public static class Energy
     /// reference (the Compendium MET convention). Measured 80-kg resting
     /// metabolic rate runs 85-90 W, about 7.5%; the model uses the
     /// MET-convention 8.33%.</summary>
-    public const double RestIntensityFrac = 0.0833;
+    public static readonly Fraction RestIntensityFrac = Fraction.Of(0.0833);
     /// <summary>[V] climbing a ladder, fast pace: ≈ 8.0 METs (Compendium of
     /// Physical Activities, 2011 listing).</summary>
-    public const double LadderMets = 8.0;
+    public static readonly Fraction LadderMets = Fraction.Of(8.0);
     /// <summary>[D] Jump cost to the legs' tank, percent: 5.</summary>
     public static readonly ReserveTankPct JumpDrainPct = ReserveTankPct.Pct(5.0);
 
@@ -458,15 +460,15 @@ public static class Energy
 
     // Multiplication order is deliberate; reordering shifts floating-point results.
     public static readonly PowerW Vo2maxWatts =
-        WattsFromVo2(Fraction.Of(Vo2maxMlPerKgMin), MassKg);
+        WattsFromVo2(Vo2maxMlPerKgMin, MassKg);
     /// <summary>[D] Critical power at full freshness: 0.70 of aerobic max,
     /// the model's estimate inside the published 60-80% band. The concept
     /// is verified: critical power is the heavy/severe boundary, with W'
     /// spent above it (Poole et al. 2016, Med Sci Sports Exerc 48(11):2320-34,
     /// PMID 27031742).</summary>
     public static readonly PowerW CriticalPowerFreshWatts =
-        PowerW.W(Fraction.Of(0.70) * MassKg.Kg() * Fraction.Of(Vo2maxMlPerKgMin)
+        PowerW.W(Fraction.Of(0.70) * MassKg.Kg() * Vo2maxMlPerKgMin
             * Fraction.Of(0.001) * Fraction.Of(20.9) * Fraction.Of(1000.0 / 60.0));
-    public static readonly PowerW RestWatts = PowerW.W(Fraction.Of(RestIntensityFrac) * Vo2maxWatts.W());
+    public static readonly PowerW RestWatts = PowerW.W(RestIntensityFrac * Vo2maxWatts.W());
 
 }

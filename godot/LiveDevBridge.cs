@@ -54,10 +54,13 @@ public sealed class LiveDevBridge : IDisposable
         public Node3D Root = null!;
         public double WorldX;
         public double WorldZ;
+        public float GroundY;
         public float YOffsetM;
         public Vector3 RotationDeg;
         public Vector3 Scale;
     }
+
+    private const int MaxHttpContentLengthBytes = 4 * 1024 * 1024; // 4 MB safety cap
 
     private readonly Main _main;
     private readonly int _port;
@@ -70,6 +73,8 @@ public sealed class LiveDevBridge : IDisposable
     private volatile bool _running;
     private bool _disposed;
     private int _nextPropIndex = 1;
+    private double _lastOriginX = double.NaN;
+    private double _lastOriginZ = double.NaN;
 
     public int Port => _port;
 
@@ -144,6 +149,12 @@ public sealed class LiveDevBridge : IDisposable
                         int.TryParse(lines[i][(colon + 1)..].Trim(), out contentLength);
                 }
 
+                if (contentLength < 0 || contentLength > MaxHttpContentLengthBytes)
+                {
+                    SendJson(client, 413, new { ok = false, error = $"Content-Length {contentLength} exceeds {MaxHttpContentLengthBytes} byte limit." });
+                    continue;
+                }
+
                 string body = "";
                 if (contentLength > 0)
                 {
@@ -214,11 +225,23 @@ public sealed class LiveDevBridge : IDisposable
     {
         if (_disposed) return;
 
-        // Refresh staged prop positions in case the floating origin rebased.
-        foreach (StagedProp prop in _stagedProps.Values)
+        // Refresh staged prop local positions ONLY when the floating origin rebases (using cached GroundY, zero main-thread terrain solves!).
+        if (_stagedProps.Count > 0)
         {
-            if (GodotObject.IsInstanceValid(prop.Root))
-                ApplyPropGroundTransform(prop, applyRotAndScale: false);
+            _main.BridgeGetOriginXZ(out double originX, out double originZ);
+            bool originChanged = double.IsNaN(_lastOriginX)
+                || Math.Abs(originX - _lastOriginX) > 1e-4
+                || Math.Abs(originZ - _lastOriginZ) > 1e-4;
+            if (originChanged)
+            {
+                _lastOriginX = originX;
+                _lastOriginZ = originZ;
+                foreach (StagedProp prop in _stagedProps.Values)
+                {
+                    if (GodotObject.IsInstanceValid(prop.Root))
+                        ApplyPropGroundTransform(prop, applyRotAndScale: false, resampleGround: false);
+                }
+            }
         }
 
         while (_queue.TryDequeue(out PendingRequest req))
@@ -321,8 +344,7 @@ public sealed class LiveDevBridge : IDisposable
             var list = new List<object>(_stagedProps.Count);
             foreach (StagedProp p in _stagedProps.Values)
             {
-                float groundY = _main.BridgeSampleTerrainY(p.WorldX, p.WorldZ);
-                list.Add(SerializePropEntry(p, groundY));
+                list.Add(SerializePropEntry(p, p.GroundY));
             }
             SendJson(ctx, 200, new { ok = true, count = list.Count, props = list });
             return;
@@ -616,7 +638,6 @@ public sealed class LiveDevBridge : IDisposable
     {
         var sw = Stopwatch.StartNew();
         TerrainStreamer3D.PlacementTuning t = _main.BridgeGetTuning();
-        if (TryGetBool(root, "aspen_roots_enabled", out bool ar)) t.AspenRootsEnabled = ar;
         if (TryGetDouble(root, "conifer_root_min_height_m", out double crmh)) t.ConiferRootMinHeightM = (float)crmh;
         if (TryGetDouble(root, "root_scale_mult", out double rsm)) t.RootScaleMult = (float)rsm;
         if (TryGetDouble(root, "root_start_y_offset_m", out double rsy)) t.RootStartYOffsetM = (float)rsy;
@@ -933,7 +954,8 @@ public sealed class LiveDevBridge : IDisposable
             RotationDeg = new Vector3(pitchDeg, yawDeg, rollDeg),
             Scale = scale,
         };
-        float groundY = ApplyPropGroundTransform(staged, applyRotAndScale: true);
+        float groundY = ApplyPropGroundTransform(staged, applyRotAndScale: true, resampleGround: true);
+        _main.BridgeGetOriginXZ(out _lastOriginX, out _lastOriginZ);
         _stagedProps[id] = staged;
 
         SendJson(ctx, 200, new
@@ -969,7 +991,7 @@ public sealed class LiveDevBridge : IDisposable
         if (TryGetDouble(root, "roll_deg", out double rd)) p.RotationDeg.Z = (float)rd;
         p.Scale = ParsePropScale(root, p.Scale);
 
-        float groundY = ApplyPropGroundTransform(p, applyRotAndScale: true);
+        float groundY = ApplyPropGroundTransform(p, applyRotAndScale: true, resampleGround: true);
 
         SendJson(ctx, 200, new
         {
@@ -984,16 +1006,17 @@ public sealed class LiveDevBridge : IDisposable
         });
     }
 
-    private float ApplyPropGroundTransform(StagedProp prop, bool applyRotAndScale)
+    private float ApplyPropGroundTransform(StagedProp prop, bool applyRotAndScale, bool resampleGround)
     {
-        float groundY = _main.BridgeSampleTerrainY(prop.WorldX, prop.WorldZ);
-        prop.Root.Position = _main.BridgeWorldToLocal(prop.WorldX, groundY + prop.YOffsetM, prop.WorldZ);
+        if (resampleGround)
+            prop.GroundY = _main.BridgeSampleTerrainY(prop.WorldX, prop.WorldZ);
+        prop.Root.Position = _main.BridgeWorldToLocal(prop.WorldX, prop.GroundY + prop.YOffsetM, prop.WorldZ);
         if (applyRotAndScale)
         {
             prop.Root.RotationDegrees = prop.RotationDeg;
             prop.Root.Scale = prop.Scale;
         }
-        return groundY;
+        return prop.GroundY;
     }
 
     private static Vector3 ParsePropScale(JsonElement root, Vector3 fallback)

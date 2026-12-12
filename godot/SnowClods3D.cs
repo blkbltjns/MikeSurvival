@@ -123,6 +123,7 @@ public sealed partial class SnowClods3D : Node3D
             Code = @"
 shader_type spatial;
 render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_schlick_ggx;
+#include ""res://Shaders/rockies_lighting.gdshaderinc""
 
 varying vec3 v_world_pos;
 varying vec3 v_world_nrm;
@@ -231,38 +232,12 @@ void fragment() {
 }
 
 void light() {
-    // Exact Godot 4 Burley diffuse + BACKLIGHT + Schlick-GGX matching SnowDeformMesh3D & TerrainMaterial identically.
-    float ndl = max(dot(NORMAL, LIGHT), 0.0);
-    float ndv = max(dot(NORMAL, VIEW), 0.0);
-    vec3 vh = VIEW + LIGHT;
-    float vh_len = length(vh);
-    vec3 h = vh_len > 0.0001 ? (vh / vh_len) : NORMAL;
-    float ldh = max(dot(LIGHT, h), 0.0);
-    float fd90_m1 = 2.0 * ldh * ldh * ROUGHNESS - 0.5;
-    float omv = 1.0 - ndv;
-    float omv5 = omv * omv * omv * omv * omv;
-    float oml = 1.0 - ndl;
-    float oml5 = oml * oml * oml * oml * oml;
-    float fd_v = 1.0 + fd90_m1 * omv5;
-    float fd_l = 1.0 + fd90_m1 * oml5;
-    float diff_brdf = (1.0 / PI) * fd_v * fd_l * ndl;
-    float back_ndl = max(dot(NORMAL, -LIGHT), 0.0);
-    DIFFUSE_LIGHT += LIGHT_COLOR * ATTENUATION * (diff_brdf + BACKLIGHT * (back_ndl / PI));
-
-    if (ndl > 0.0) {
-        float ndh = max(dot(NORMAL, h), 0.0);
-        float a = max(ROUGHNESS * ROUGHNESS, 0.002);
-        float a2 = a * a;
-        float d_denom = (ndh * a2 - ndh) * ndh + 1.0;
-        float D = a2 / max(PI * d_denom * d_denom, 0.00001);
-        float lambda_v = ndl * sqrt((-ndv * a2 + ndv) * ndv + a2);
-        float lambda_l = ndv * sqrt((-ndl * a2 + ndl) * ndl + a2);
-        float V = 0.5 / max(lambda_v + lambda_l, 0.0001);
-        float f0 = 0.04 * SPECULAR_AMOUNT;
-        float omh = 1.0 - ldh;
-        float F = f0 + (1.0 - f0) * (omh * omh * omh * omh * omh);
-        SPECULAR_LIGHT += LIGHT_COLOR * ATTENUATION * ndl * (D * V * F);
-    }
+    // Exact Godot 4 Burley diffuse + BACKLIGHT + Schlick-GGX with Rockies cloud shadow transmittance,
+    // matching SnowDeformMesh3D & TerrainMaterial identically.
+    eval_rockies_pbr_light(
+        NORMAL, VIEW, LIGHT, LIGHT_COLOR, ATTENUATION, LIGHT_IS_DIRECTIONAL,
+        v_world_pos, ROUGHNESS, SPECULAR_AMOUNT, BACKLIGHT,
+        DIFFUSE_LIGHT, SPECULAR_LIGHT);
 }
 ",
         };
@@ -376,12 +351,14 @@ void light() {
         _lastFocusWorldZMeters = focusWorldZMeters;
         _lastRevision = revision;
 
+        double focusSurfY = sampleSurfaceYMeters(focusWorldXMeters, focusWorldZMeters);
+        float fallbackMinY = double.IsFinite(focusSurfY) ? (float)focusSurfY - 32.0f : -200.0f;
         _multiMeshInstance.CustomAabb = new Aabb(
             new Vector3(
                 (float)(focusWorldXMeters - originXMeters - 32.0),
-                -200.0f,
+                fallbackMinY,
                 (float)(focusWorldZMeters - originZMeters - 32.0)),
-            new Vector3(64.0f, 600.0f, 64.0f));
+            new Vector3(64.0f, 64.0f, 64.0f));
 
         if (field.ActiveTrackCount == 0)
         {
@@ -418,6 +395,8 @@ void light() {
         float embedFrac = Math.Clamp(Tuning.EmbedFrac, 0.0f, 0.85f);
         float fluffyClodScale = MathF.Max(0.0f, Tuning.FluffyClodScale);
         int clodIdx = 0;
+        float minClodY = float.PositiveInfinity;
+        float maxClodY = float.NegativeInfinity;
 
         for (int i = 0; i < _scratchStamps.Count && clodIdx < MaxClods; i++)
         {
@@ -783,6 +762,8 @@ void light() {
                     effectiveEmbedFrac = Math.Clamp(MathF.Max(embedFrac, 0.46f), 0.0f, 0.85f);
 
                 float posY = (float)surfY - floorDepthMeters + rimLiftMeters + sizeY * (0.5f - effectiveEmbedFrac);
+                if (posY < minClodY) minClodY = posY;
+                if (posY > maxClodY) maxClodY = posY;
                 Basis yawSpin = new Basis(Vector3.Up, uRotY * MathF.Tau);
                 Basis tinyTilt = Basis.FromEuler(new Vector3(
                     (uRotX - 0.5f) * 0.42f,
@@ -818,6 +799,18 @@ void light() {
                 };
                 clodIdx++;
             }
+        }
+
+        if (clodIdx > 0 && float.IsFinite(minClodY) && float.IsFinite(maxClodY))
+        {
+            float aabbMinY = minClodY - 6.0f;
+            float aabbHeight = MathF.Max(16.0f, (maxClodY - minClodY) + 12.0f);
+            _multiMeshInstance.CustomAabb = new Aabb(
+                new Vector3(
+                    (float)(focusWorldXMeters - originXMeters - 32.0),
+                    aabbMinY,
+                    (float)(focusWorldZMeters - originZMeters - 32.0)),
+                new Vector3(64.0f, aabbHeight, 64.0f));
         }
 
         _visibleClodCount = clodIdx;

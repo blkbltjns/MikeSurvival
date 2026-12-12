@@ -13,7 +13,8 @@ namespace MikeSurvival.Godot;
 public sealed partial class TurbulenceParticles3D : MultiMeshInstance3D
 {
     public const int MaxParticles = 3072;
-    private const float MaxEmitterRadiusMeters = 26.0f;
+    private const float BaseMaxEmitterRadiusMeters = 26.0f;
+    private const float InfiniteMaxEmitterRadiusMeters = 48.0f;
     private const int FloatsPerInstance = 20; // 12 Transform3D + 4 Color + 4 CustomData
     private const float GravityMps2 = 9.80665f;
 
@@ -61,9 +62,39 @@ public sealed partial class TurbulenceParticles3D : MultiMeshInstance3D
     private int _cachedObstacleRevision = -1;
     private double _lastEmitterFocusXMeters = double.NaN;
     private double _lastEmitterFocusZMeters = double.NaN;
+    private double _lastOriginXMeters = double.NaN;
+    private double _lastOriginZMeters = double.NaN;
+    private float _waterFxLodDistanceMeters = 162.0f;
 
     public int ActiveParticleCount { get; private set; }
     public int LastEmitterCount => _emitters.Count;
+    public float WaterFxLodDistanceMeters => _waterFxLodDistanceMeters;
+
+    public void SetWaterFxLodDistanceMeters(float maxDistanceMeters)
+    {
+        _waterFxLodDistanceMeters = maxDistanceMeters;
+        if (maxDistanceMeters <= 0f)
+        {
+            Visible = false;
+            VisibilityRangeEnd = 0f;
+            VisibilityRangeEndMargin = 0f;
+            ClearAll();
+            return;
+        }
+
+        Visible = true;
+        if (float.IsPositiveInfinity(maxDistanceMeters))
+        {
+            VisibilityRangeEnd = 0f;
+            VisibilityRangeEndMargin = 0f;
+        }
+        else
+        {
+            VisibilityRangeEnd = maxDistanceMeters;
+            VisibilityRangeEndMargin = MathF.Min(12.0f, maxDistanceMeters * 0.15f);
+        }
+        _emittersInitialized = false;
+    }
 
     public override void _Ready()
     {
@@ -94,6 +125,7 @@ public sealed partial class TurbulenceParticles3D : MultiMeshInstance3D
 
         CustomAabb = new Aabb(new Vector3(-128f, -64f, -128f), new Vector3(256f, 512f, 256f));
         CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
+        SetWaterFxLodDistanceMeters(_waterFxLodDistanceMeters);
     }
 
     public void SetAtmosphere(Color sunColor, Color skyColor, float sunEnergy)
@@ -128,6 +160,74 @@ public sealed partial class TurbulenceParticles3D : MultiMeshInstance3D
             Multimesh.VisibleInstanceCount = 0;
     }
 
+    /// <summary>
+    /// Lock-free floating-origin rebase of active spray particles so rebases never lag a frame when DynamicWater is stepping.
+    /// </summary>
+    public void RebaseOrigin(
+        double originXMeters,
+        double originZMeters,
+        double focusXMeters,
+        double focusYMeters,
+        double focusZMeters)
+    {
+        if (Multimesh == null) return;
+        bool originChanged = double.IsNaN(_lastOriginXMeters)
+            || Math.Abs(originXMeters - _lastOriginXMeters) > 1e-4
+            || Math.Abs(originZMeters - _lastOriginZMeters) > 1e-4;
+        if (!originChanged)
+            return;
+
+        _lastOriginXMeters = originXMeters;
+        _lastOriginZMeters = originZMeters;
+
+        float emitterRadiusM = float.IsPositiveInfinity(_waterFxLodDistanceMeters)
+            ? InfiniteMaxEmitterRadiusMeters
+            : Math.Clamp(_waterFxLodDistanceMeters, 4.0f, InfiniteMaxEmitterRadiusMeters);
+        float boundR = MathF.Max(36f, emitterRadiusM + 10f);
+        float localFocusX = (float)(focusXMeters - originXMeters);
+        float localFocusY = (float)focusYMeters;
+        float localFocusZ = (float)(focusZMeters - originZMeters);
+        CustomAabb = new Aabb(
+            new Vector3(localFocusX - boundR, localFocusY - 24f, localFocusZ - boundR),
+            new Vector3(boundR * 2f, 64f, boundR * 2f));
+
+        if (ActiveParticleCount <= 0)
+            return;
+
+        int visibleIdx = 0;
+        for (int i = 0; i < MaxParticles && visibleIdx < ActiveParticleCount; i++)
+        {
+            ref readonly ParticleState p = ref _particles[i];
+            if (!p.Active) continue;
+            int offset = visibleIdx * FloatsPerInstance;
+            _instanceBuffer[offset + 3] = (float)(p.PosXMeters - originXMeters);
+            _instanceBuffer[offset + 11] = (float)(p.PosZMeters - originZMeters);
+            visibleIdx++;
+        }
+
+        if (visibleIdx > 0)
+        {
+            if (visibleIdx < 128)
+            {
+                for (int j = 0; j < visibleIdx; j++)
+                {
+                    int o = j * FloatsPerInstance;
+                    var xform = new Transform3D(
+                        new Basis(
+                            new Vector3(_instanceBuffer[o + 0], _instanceBuffer[o + 4], _instanceBuffer[o + 8]),
+                            new Vector3(_instanceBuffer[o + 1], _instanceBuffer[o + 5], _instanceBuffer[o + 9]),
+                            new Vector3(_instanceBuffer[o + 2], _instanceBuffer[o + 6], _instanceBuffer[o + 10])),
+                        new Vector3(_instanceBuffer[o + 3], _instanceBuffer[o + 7], _instanceBuffer[o + 11]));
+                    Multimesh.SetInstanceTransform(j, xform);
+                }
+            }
+            else
+            {
+                Multimesh.Buffer = _instanceBuffer;
+            }
+        }
+    }
+
     public void UpdateParticles(
         DynamicWaterField dynamicWater,
         double originXMeters,
@@ -139,15 +239,29 @@ public sealed partial class TurbulenceParticles3D : MultiMeshInstance3D
         Func<double, double, double> sampleSnowSurfaceYMeters = null)
     {
         if (Multimesh == null || dynamicWater == null) return;
+        if (_waterFxLodDistanceMeters <= 0f)
+        {
+            if (Visible)
+                Visible = false;
+            if (ActiveParticleCount > 0 || Multimesh.VisibleInstanceCount > 0)
+                ClearAll();
+            return;
+        }
         float dt = Math.Clamp(deltaSeconds, 0.001f, 0.05f);
+        _lastOriginXMeters = originXMeters;
+        _lastOriginZMeters = originZMeters;
+        float emitterRadiusM = float.IsPositiveInfinity(_waterFxLodDistanceMeters)
+            ? InfiniteMaxEmitterRadiusMeters
+            : Math.Clamp(_waterFxLodDistanceMeters, 4.0f, InfiniteMaxEmitterRadiusMeters);
 
-        // Keep culling bounds centered on the active floating-origin focus (30 m spray radius).
+        // Keep culling bounds centered on the active floating-origin focus.
+        float boundR = MathF.Max(36f, emitterRadiusM + 10f);
         float localFocusX = (float)(focusXMeters - originXMeters);
         float localFocusY = (float)focusYMeters;
         float localFocusZ = (float)(focusZMeters - originZMeters);
         CustomAabb = new Aabb(
-            new Vector3(localFocusX - 36f, localFocusY - 24f, localFocusZ - 36f),
-            new Vector3(72f, 64f, 72f));
+            new Vector3(localFocusX - boundR, localFocusY - 24f, localFocusZ - boundR),
+            new Vector3(boundR * 2f, 64f, boundR * 2f));
 
         IReadOnlyList<DynamicWaterLogObstacle> logs = dynamicWater.Logs;
         bool focusJumped = double.IsNaN(_lastEmitterFocusXMeters)
@@ -161,14 +275,14 @@ public sealed partial class TurbulenceParticles3D : MultiMeshInstance3D
                 _emitters,
                 Meter.Create(focusXMeters),
                 Meter.Create(focusZMeters),
-                Meter.Create(MaxEmitterRadiusMeters),
+                Meter.Create(emitterRadiusM),
                 maxCount: 1024,
                 minIntensityFrac: 0.56f);
             _emittersInitialized = true;
             _lastEmitterFocusXMeters = focusXMeters;
             _lastEmitterFocusZMeters = focusZMeters;
 
-            RefreshNearbyLogsCache(logs, focusXMeters, focusZMeters, MaxEmitterRadiusMeters + 4.0);
+            RefreshNearbyLogsCache(logs, focusXMeters, focusZMeters, emitterRadiusM + 4.0);
             _cachedObstacleRevision = obsRev;
 
             _jumpEmitters.Clear();
@@ -176,10 +290,16 @@ public sealed partial class TurbulenceParticles3D : MultiMeshInstance3D
             for (int i = 0; i < _emitters.Count; i++)
             {
                 DynamicWaterTurbulenceEmitter em = _emitters[i];
-                if (hasLogs && IsNearLogBark(em.XMeters, em.YMeters, em.ZMeters, _nearbyLogs))
+                double emX = em.XMeters.Meters().ToDisplayDouble();
+                double emY = em.YMeters.Meters().ToDisplayDouble();
+                double emZ = em.ZMeters.Meters().ToDisplayDouble();
+                if (hasLogs && IsNearLogBark(emX, emY, emZ, _nearbyLogs))
                     continue;
-                float flowSpeedSq = em.VelXMps * em.VelXMps + em.VelZMps * em.VelZMps;
-                if (em.IsHydraulicJump || (em.TurbulenceFrac >= 0.68f && flowSpeedSq >= 1.35f * 1.35f))
+                float vx = (float)em.VelXMps.Mps().ToDisplayDouble();
+                float vz = (float)em.VelZMps.Mps().ToDisplayDouble();
+                float turbFrac = (float)em.TurbulenceFrac.ToDisplayDouble();
+                float flowSpeedSq = vx * vx + vz * vz;
+                if (em.IsHydraulicJump || (turbFrac >= 0.68f && flowSpeedSq >= 1.35f * 1.35f))
                     _jumpEmitters.Add(em);
             }
         }
@@ -266,17 +386,21 @@ public sealed partial class TurbulenceParticles3D : MultiMeshInstance3D
             float lifeFrac = Math.Clamp(p.AgeSeconds / p.LifeSeconds, 0f, 1f);
             float fadeIn = Math.Clamp(lifeFrac / 0.14f, 0f, 1f);
             float fadeOut = 1.0f - lifeFrac;
+            double dFocusX = p.PosXMeters - focusXMeters;
+            double dFocusZ = p.PosZMeters - focusZMeters;
+            float distFromFocusM = MathF.Sqrt((float)(dFocusX * dFocusX + dFocusZ * dFocusZ));
+            float lodFade = 1.0f - GodotMath.SmoothStep01(emitterRadiusM * 0.72f, emitterRadiusM, distFromFocusM);
 
             float alpha;
             float scale;
             if (p.IsMistPuff)
             {
-                alpha = fadeIn * fadeOut * fadeOut * 0.16f;
+                alpha = fadeIn * fadeOut * fadeOut * 0.16f * lodFade;
                 scale = p.BaseScaleMeters * (0.75f + 1.15f * lifeFrac);
             }
             else
             {
-                alpha = fadeIn * (1.0f - lifeFrac * lifeFrac) * 0.32f;
+                alpha = fadeIn * (1.0f - lifeFrac * lifeFrac) * 0.32f * lodFade;
                 scale = p.BaseScaleMeters * (1.0f - 0.35f * lifeFrac);
             }
 
@@ -351,14 +475,14 @@ public sealed partial class TurbulenceParticles3D : MultiMeshInstance3D
         for (int i = 0; i < _emitters.Count; i++)
         {
             DynamicWaterTurbulenceEmitter em = _emitters[i];
-            double dx = em.XMeters - playerXMeters;
-            double dz = em.ZMeters - playerZMeters;
+            double dx = em.XMeters.Meters().ToDisplayDouble() - playerXMeters;
+            double dz = em.ZMeters.Meters().ToDisplayDouble() - playerZMeters;
             double distSq = dx * dx + dz * dz;
             if (distSq > 22.0 * 22.0)
                 continue;
 
             float atten = (float)(1.0 / (1.0 + distSq / 36.0));
-            float strength = (em.IsHydraulicJump ? 0.24f : 0.14f) * Math.Clamp(em.TurbulenceFrac, 0f, 1f);
+            float strength = (em.IsHydraulicJump ? 0.24f : 0.14f) * Math.Clamp((float)em.TurbulenceFrac.ToDisplayDouble(), 0f, 1f);
             float boost = strength * atten;
             if (boost > bestBoost)
                 bestBoost = boost;
@@ -380,33 +504,41 @@ public sealed partial class TurbulenceParticles3D : MultiMeshInstance3D
                 double jz = (_rng.NextDouble() - 0.5) * 0.24;
                 double jy = _rng.NextDouble() * 0.03;
 
-                float vx = em.VelXMps * 0.85f + ((float)_rng.NextDouble() - 0.5f) * (isMist ? 0.55f : 0.85f);
-                float vz = em.VelZMps * 0.85f + ((float)_rng.NextDouble() - 0.5f) * (isMist ? 0.55f : 0.85f);
+                double emX = em.XMeters.Meters().ToDisplayDouble();
+                double emY = em.YMeters.Meters().ToDisplayDouble();
+                double emZ = em.ZMeters.Meters().ToDisplayDouble();
+                float emVx = (float)em.VelXMps.Mps().ToDisplayDouble();
+                float emVy = (float)em.VelYMps.Mps().ToDisplayDouble();
+                float emVz = (float)em.VelZMps.Mps().ToDisplayDouble();
+                float emTurb = (float)em.TurbulenceFrac.ToDisplayDouble();
+
+                float vx = emVx * 0.85f + ((float)_rng.NextDouble() - 0.5f) * (isMist ? 0.55f : 0.85f);
+                float vz = emVz * 0.85f + ((float)_rng.NextDouble() - 0.5f) * (isMist ? 0.55f : 0.85f);
                 // Bernoulli stagnation energy bound: ballistic droplet vertical launch cannot exceed
                 // the kinetic energy of the local stream flow (v_y <= 0.65 * U_local).
-                float flowSpeedMps = MathF.Sqrt(em.VelXMps * em.VelXMps + em.VelZMps * em.VelZMps);
+                float flowSpeedMps = MathF.Sqrt(emVx * emVx + emVz * emVz);
                 float maxPhysicalVyMps = Math.Clamp(flowSpeedMps * 0.65f, 0.25f, 2.2f);
                 float rawVy = isMist
-                    ? em.VelYMps * (0.28f + 0.30f * (float)_rng.NextDouble())
-                    : em.VelYMps * (0.55f + 0.65f * (float)_rng.NextDouble()) + (em.IsHydraulicJump ? 0.28f : 0.08f);
+                    ? emVy * (0.28f + 0.30f * (float)_rng.NextDouble())
+                    : emVy * (0.55f + 0.65f * (float)_rng.NextDouble()) + (em.IsHydraulicJump ? 0.28f : 0.08f);
                 float vy = MathF.Min(rawVy, maxPhysicalVyMps);
 
-                float dropletDiameter = 0.010f + 0.012f * em.TurbulenceFrac * (0.65f + 0.70f * (float)_rng.NextDouble());
-                float mistDiameter = 0.080f + 0.100f * em.TurbulenceFrac * (0.65f + 0.70f * (float)_rng.NextDouble());
+                float dropletDiameter = 0.010f + 0.012f * emTurb * (0.65f + 0.70f * (float)_rng.NextDouble());
+                float mistDiameter = 0.080f + 0.100f * emTurb * (0.65f + 0.70f * (float)_rng.NextDouble());
 
                 _particles[idx] = new ParticleState
                 {
                     Active = true,
-                    PosXMeters = em.XMeters + jx,
-                    PosYMeters = em.YMeters + jy,
-                    PosZMeters = em.ZMeters + jz,
+                    PosXMeters = emX + jx,
+                    PosYMeters = emY + jy,
+                    PosZMeters = emZ + jz,
                     VelMps = new Vector3(vx, vy, vz),
                     AgeSeconds = 0f,
                     LifeSeconds = isMist
                         ? 0.42f + 0.36f * (float)_rng.NextDouble()
                         : 0.36f + 0.44f * (float)_rng.NextDouble(),
                     BaseScaleMeters = isMist ? mistDiameter : dropletDiameter,
-                    GroundYMeters = em.YMeters - 0.04f,
+                    GroundYMeters = (float)emY - 0.04f,
                     IsMistPuff = isMist,
                     ReenteredWater = false
                 };
@@ -447,8 +579,10 @@ public sealed partial class TurbulenceParticles3D : MultiMeshInstance3D
             for (int e = 0; e < _emitters.Count; e++)
             {
                 DynamicWaterTurbulenceEmitter em = _emitters[e];
-                if (em.XMeters >= minX - emitPad && em.XMeters <= maxX + emitPad
-                    && em.ZMeters >= minZ - emitPad && em.ZMeters <= maxZ + emitPad)
+                double emX = em.XMeters.Meters().ToDisplayDouble();
+                double emZ = em.ZMeters.Meters().ToDisplayDouble();
+                if (emX >= minX - emitPad && emX <= maxX + emitPad
+                    && emZ >= minZ - emitPad && emZ <= maxZ + emitPad)
                 {
                     nearEmitter = true;
                     break;

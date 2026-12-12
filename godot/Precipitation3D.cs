@@ -396,7 +396,6 @@ public sealed partial class Precipitation3D : Node3D
             camTrueWorldX, camTrueWorldZ, localWindXMps, localWindZMps,
             sampleSurfaceMeters, collectObstacles, snowRevision, deltaSec, paused);
 
-        Vector2 originXz = new((float)originXMeters, (float)originZMeters);
         Vector2 localWindVelXz = new(localWindXMps, localWindZMps);
         Vector2 synopticWindVelXz = new(synopticWindXMps, synopticWindZMps);
         Vector2 surfOriginLocalXz = new(
@@ -439,7 +438,7 @@ public sealed partial class Precipitation3D : Node3D
             float windBoost = snowFrac * Math.Clamp((synopticSpeedMps - 10.0f) / 10.0f, 0.0f, 0.26f);
             // Overhead canopy interception is handled spatially per-texel via u_wind_field_tex.a (Beer-Lambert),
             // so standing under one tree never dims open clearings 50 m away.
-            countFrac = Math.Clamp(MathF.Max(snowNorm, rateNorm) + windBoost, 0.14f, 1.0f);
+            countFrac = Math.Clamp(MathF.Max(snowNorm, rateNorm) + windBoost, 0.0f, 1.0f);
             flakeDiamM = (float)Math.Clamp(precip.MedianFlakeDiameterMeters.Meters().ToDisplayDouble(), 0.001, 0.018);
             flutterSpeed = (float)Math.Max(0.0, precip.FlutterSpeedMps.Mps().ToDisplayDouble());
             flutterFreq = (float)Math.Max(0.0, precip.FlutterFrequencyHz.Hz().ToDisplayDouble());
@@ -464,7 +463,13 @@ public sealed partial class Precipitation3D : Node3D
                 continue;
             }
 
-            int count = Math.Clamp((int)(cfg.MaxInstances * countFrac), 1, cfg.MaxInstances);
+            int count = Math.Clamp((int)MathF.Round(cfg.MaxInstances * countFrac), 0, cfg.MaxInstances);
+            if (count <= 0)
+            {
+                tier.Layer.Multimesh.VisibleInstanceCount = 0;
+                tier.Layer.Visible = false;
+                continue;
+            }
             tier.Layer.Multimesh.VisibleInstanceCount = count;
             tier.Layer.Visible = true;
             activePrecipTotal += count;
@@ -473,8 +478,12 @@ public sealed partial class Precipitation3D : Node3D
                 cfg.DensityAlphaBase + cfg.DensityAlphaScale * countFrac,
                 cfg.DensityAlphaBase,
                 cfg.DensityAlphaBase + cfg.DensityAlphaScale);
+            // Modulo-wrap u_origin_xz by boxSize.xz in double precision before float cast (zero precision drift >16 km).
+            Vector2 tierOriginXz = new(
+                (float)WrapPeriod(originXMeters, cfg.BoxSize.X),
+                (float)WrapPeriod(originZMeters, cfg.BoxSize.Z));
             PushPrecipUniforms(
-                tier.Material, cfg.BoxSize, boxCenter, cfg.AloftRange, camWorldPos, originXz,
+                tier.Material, cfg.BoxSize, boxCenter, cfg.AloftRange, camWorldPos, tierOriginXz,
                 localWindVelXz, synopticWindVelXz, surfOriginLocalXz,
                 snowFrac, snowFallSpeed, rainFallSpeed, flakeDiamM, flutterSpeed, flutterFreq, turbRms,
                 sunDir, sunColor, skyZenith, skyHorizon, fogDensity, hgG, densityAlpha);
@@ -497,9 +506,12 @@ public sealed partial class Precipitation3D : Node3D
 
             float spindriftH = (float)Math.Clamp(precip.SpindriftHeightMeters.Meters().ToDisplayDouble(), 0.2, 4.5);
 
+            Vector2 spindriftOriginXz = new(
+                (float)WrapPeriod(originXMeters, SpindriftBoxSize.X),
+                (float)WrapPeriod(originZMeters, SpindriftBoxSize.Z));
             _spindriftMaterial.SetShaderParameter("u_cam_world", camWorldPos);
             _spindriftMaterial.SetShaderParameter("u_box_center", spindriftBoxCenter);
-            _spindriftMaterial.SetShaderParameter("u_origin_xz", originXz);
+            _spindriftMaterial.SetShaderParameter("u_origin_xz", spindriftOriginXz);
             _spindriftMaterial.SetShaderParameter("u_time", (float)(_simTimeSec % ShaderTimePeriodSec));
             _spindriftMaterial.SetShaderParameter(
                 "u_noise_scroll",

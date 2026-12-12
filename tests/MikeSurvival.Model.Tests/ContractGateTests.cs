@@ -48,6 +48,34 @@ public class ContractGateTests
         "Fraction.ToDisplayDouble",
     };
 
+    /// <summary>Shrink-only allowlist of bare float/double members in
+    /// DynamicWaterField.cs pending full Units conversion.</summary>
+    private static readonly HashSet<string> BareFloatAllowlist = new()
+    {
+        "DynamicWaterField.CellSizeMeters",
+        "DynamicWaterField.BlockSpanMeters",
+        "DynamicWaterField.LiveCarvingMorfac",
+        "DynamicWaterField.SlowPhysicsIntervalSec",
+        "DynamicWaterField.CollectTurbulenceEmitters",
+        "DynamicWaterField.FillBlockVisualGrid65",
+        "DynamicWaterField.FillBlockSurfaceStateArrays",
+        "DynamicWaterField.TrySampleSurfaceState",
+        "WaterBlock.OriginXMeters",
+        "WaterBlock.OriginZMeters",
+        "WaterBlock.MaxAbsBedDeltaMeters",
+        "WaterBlock.MaxWaveSpeedMps",
+        "WaterBlock.CalmDurationSeconds",
+        "WaterBlock.LastMaxCarveDeltaMeters",
+        "WaterBlock.UnreportedBedRevisionCarveMeters",
+        "WaterBlock.UnreportedTerrainCellDeltaMeters",
+        "WaterBlock.LastSurfaceChangeMeters",
+        "WaterBlock.FillSurfaceStateArrays",
+        "WaterBlock.AppendTurbulenceEmitters",
+        "WaterBlock.FillVisualGrid65",
+        "WaterBlock.SampleSurfaceState",
+        "WaterBlock..ctor",
+    };
+
     [Fact]
     public void NoModelMemberDeclaresABareDouble()
     {
@@ -63,21 +91,22 @@ public class ContractGateTests
             {
                 string key = $"{type.Name}.{member.Name}";
                 if (ConstantsSurfaceRaw.Contains(key)) continue;
+                if (BareFloatAllowlist.Contains(key)) continue;
                 if (isBaseUnit) continue;
                 if (isUnit && UnitRawEntryAllows(type, member)) continue;
                 foreach (Type declared in DeclaredTypes(member))
                 {
-                    if (ContainsDouble(declared))
+                    if (ContainsFloatOrDouble(declared))
                     {
                         failures.Add($"{type.FullName}.{member.Name} declares " +
-                            $"{declared.Name} — a bare double outside the type " +
+                            $"{declared.Name} — a bare float/double outside the type " +
                             "system's own raw entries.");
                     }
                 }
             }
         }
         Assert.True(failures.Count == 0,
-            "Bare doubles in the model's public or internal surface:\n"
+            "Bare floats or doubles in the model's public or internal surface:\n"
             + string.Join("\n", failures));
     }
 
@@ -247,7 +276,7 @@ public class ContractGateTests
         Assert.Throws<ArgumentOutOfRangeException>(() => VaporPressureSlopeKpaPerC.KpaPerC(-0.1));
         Assert.Throws<ArgumentOutOfRangeException>(() => StemsPerHectare.PerHectare(double.PositiveInfinity));
         Assert.Throws<ArgumentOutOfRangeException>(() => StemsPerHectare.PerHectare(-0.1));
-        Assert.Throws<ArgumentOutOfRangeException>(() => StemsPerHectare.FromCountInArea(-1, AreaM2.SquareMeters(4096.0)));
+        Assert.Throws<ArgumentOutOfRangeException>(() => StemsPerHectare.FromCountInArea(-1, AreaM2.SquareMeters(2916.0)));
         Assert.Throws<ArgumentOutOfRangeException>(() => DegreeDaysC.DegreeDays(double.PositiveInfinity));
         Assert.Throws<ArgumentOutOfRangeException>(() => DegreeDaysC.DegreeDays(-0.1));
         Assert.Throws<ArgumentOutOfRangeException>(() => BiomassRateKgPerM2PerDay.KgPerM2PerDay(double.PositiveInfinity));
@@ -268,11 +297,11 @@ public class ContractGateTests
         Assert.Equal(-212.0, oct1.ToWorldDays().ToDisplayDouble(), 9);
         Assert.Equal(-212.0 * 86400.0, WorldTimeSeconds.SignedDelta(oct1, day0).ToDisplayDouble(), 6);
 
-        // VolumeM3 & SedimentFluxM3PerSec conservation closure
-        AreaM2 cellArea = AreaM2.SquareMeters(4096.0);
+        // VolumeM3 & SedimentFluxM3PerSec conservation closure (L3 = 54 × 54 m = 2,916 m²)
+        AreaM2 cellArea = AreaM2.SquareMeters(2916.0);
         Meter waterDepth = Meter.Create(0.25);
         VolumeM3 cellVol = cellArea * waterDepth;
-        Assert.Equal(VolumeM3.CubicMeters(1024.0), cellVol);
+        Assert.Equal(VolumeM3.CubicMeters(729.0), cellVol);
         Assert.Equal(cellVol, waterDepth * cellArea);
         Assert.Equal(waterDepth, cellVol / cellArea);
 
@@ -284,15 +313,15 @@ public class ContractGateTests
         Assert.Equal(VolumeM3.CubicMeters(18.0), qs * dtHour);
 
         // Ecohydrology dimensional closure (AreaM2 / AreaM2 stays Fraction)
-        Fraction areaRatio = AreaM2.SquareMeters(12288.0) / cellArea;
+        Fraction areaRatio = AreaM2.SquareMeters(8748.0) / cellArea;
         Assert.Equal(3.0, areaRatio.ToDisplayDouble(), 9);
-        LeafAreaIndex canopyLai = LeafAreaIndex.FromCanopyArea(AreaM2.SquareMeters(12288.0), cellArea);
+        LeafAreaIndex canopyLai = LeafAreaIndex.FromCanopyArea(AreaM2.SquareMeters(8748.0), cellArea);
         Assert.Equal(LeafAreaIndex.Of(3.0), canopyLai);
 
         BiomassKgPerM2 grassBio = BiomassKgPerM2.KgPerM2(0.15);
         SpecificLeafAreaM2PerKg grassSla = SpecificLeafAreaM2PerKg.FromRatio(AreaM2.SquareMeters(16.0), Kilogram.Create(1.0));
         Assert.Equal(LeafAreaIndex.Of(2.4), grassBio * grassSla);
-        Assert.Equal(MassKg.From(Kilogram.Create(614.4)), grassBio * cellArea);
+        Assert.Equal(MassKg.From(Kilogram.Create(437.4)), grassBio * cellArea);
 
         BiomassRateKgPerM2PerDay nppRate = BiomassRateKgPerM2PerDay.KgPerM2PerDay(0.024);
         Assert.Equal(BiomassKgPerM2.KgPerM2(0.001), nppRate * dtHour);
@@ -349,32 +378,24 @@ public class ContractGateTests
     }
 
     [Fact]
-    public void ModelPhysicsFilesDoNotCallToDisplayDoubleExceptLegacyAllowlist()
+    public void ModelPhysicsFilesDoNotCallToDisplayDoubleExceptAllowlist()
     {
         string repoRoot = FindRepoRoot();
         string modelDir = Path.Combine(repoRoot, "src", "MikeSurvival.Model");
         Assert.True(Directory.Exists(modelDir), $"Expected model directory at {modelDir}");
 
-        // Shrink-only allowlist of pre-existing legacy files not yet migrated onto pure Units arithmetic.
-        // LocalFluvialErosionField.cs, SnowpackPhysics.cs, SnowTrackField.cs, PrecipitationPhysics.cs,
-        // and all future files must have ZERO .ToDisplayDouble() calls.
-        var legacyAllowlist = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
+        // Shrink-only allowlist of files pending pure Units arithmetic.
+        // Every other model file must have ZERO .ToDisplayDouble() calls.
+        var allowlist = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "DynamicWaterField.cs",
-            "HydrologyField.cs",
-            "MacroWatershedGrid.cs",
-            "MicroShelterField.cs",
-            "RockiesGeologyField.cs",
-            "RockiesWeatherModel.cs",
-            "RockiesWindField.cs",
-            "TerrainWorld.cs",
         };
 
         var failures = new List<string>();
         foreach (string path in Directory.EnumerateFiles(modelDir, "*.cs", SearchOption.AllDirectories))
         {
             string relPath = Path.GetRelativePath(modelDir, path);
-            if (legacyAllowlist.Contains(relPath))
+            if (allowlist.Contains(relPath))
                 continue;
 
             string source = File.ReadAllText(path);
@@ -396,6 +417,39 @@ public class ContractGateTests
         {
             typeof(LocalFluvialErosionField),
             typeof(LocalFluvialSample),
+            typeof(WorldGrid),
+            typeof(IStageBSubBasinCompute),
+            typeof(StageBSubBasinInput),
+            typeof(StageBSubBasinOutput),
+            typeof(StageBL3Container),
+            typeof(StageBPhysicsConstants),
+            typeof(StageBCoverageStatus),
+            typeof(StageBSubBasinSolver),
+            typeof(StageBCoverageManager),
+            typeof(VoronoiRockiesTerrain),
+            typeof(VoronoiRockiesSample),
+            typeof(VoronoiResamplePatchSnapshot),
+            typeof(HydrologyField),
+            typeof(WaterSample),
+            typeof(StreamReachSegment),
+            typeof(NearestStreamSample),
+            typeof(UnifiedWatershedPartitionResult),
+            typeof(UnifiedWatershedPartition),
+            typeof(UnifiedWatershedForcing),
+            typeof(UnifiedWatershedPhysicsParams),
+            typeof(UnifiedUpstreamEntryInflow),
+            typeof(UnifiedBasinMassAudit),
+            typeof(UnifiedSubBasinId),
+            typeof(UnifiedUpstreamEntryCell),
+            typeof(UnifiedSubBasinDescriptor),
+            typeof(SubBasinMouthHydrograph),
+            typeof(UnifiedCell2mStatic),
+            typeof(UnifiedCell2mDynamic),
+            typeof(UnifiedCell2mClimateSummary),
+            typeof(UnifiedBasinStaticGrid),
+            typeof(IUnified2mHydrologySource),
+            typeof(UnifiedWatershedConstants),
+            typeof(TerrainField),
         };
 
         var failures = new List<string>();
@@ -408,14 +462,14 @@ public class ContractGateTests
                     if (ContainsFloatOrDouble(declared))
                     {
                         failures.Add($"{type.FullName}.{member.Name} declares " +
-                            $"{declared.Name} — bare float/double is forbidden on LocalFluvialErosionField signatures.");
+                            $"{declared.Name} — bare float/double is forbidden on WorldGrid/StageB/LocalFluvial signatures.");
                     }
                 }
             }
         }
 
         Assert.True(failures.Count == 0,
-            "Bare floats or doubles in LocalFluvialErosionField/LocalFluvialSample surface:\n"
+            "Bare floats or doubles in WorldGrid/StageB/LocalFluvial surface:\n"
             + string.Join("\n", failures));
     }
 
@@ -491,21 +545,12 @@ public class ContractGateTests
         }
     }
 
-    /// <summary>Whether the type is double or embeds one, through arrays,
-    /// generic arguments, or tuple elements.</summary>
-    private static bool ContainsDouble(Type type)
-    {
-        if (type == typeof(double)) return true;
-        if (type.IsArray) return ContainsDouble(type.GetElementType()!);
-        if (type.IsGenericType)
-            return type.GetGenericArguments().Any(ContainsDouble);
-        return false;
-    }
-
+    /// <summary>Whether the type is float or double, or embeds one through
+    /// by-ref, arrays, or generic arguments.</summary>
     private static bool ContainsFloatOrDouble(Type type)
     {
         if (type == typeof(double) || type == typeof(float)) return true;
-        if (type.IsArray) return ContainsFloatOrDouble(type.GetElementType()!);
+        if (type.IsByRef || type.IsArray) return ContainsFloatOrDouble(type.GetElementType()!);
         if (type.IsGenericType)
             return type.GetGenericArguments().Any(ContainsFloatOrDouble);
         return false;

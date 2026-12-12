@@ -1,7 +1,7 @@
 #version 450
 
 // Unified 2 m Full-Watershed Vertical + Subsurface Darcy Seepage Pass (Canonical 1-Minute Tick).
-// Equation-for-equation parity with src/MikeSurvival.Model/UnifiedWatershedSolver.cs.
+// Uses UnifiedWatershedPhysicsParams / UnifiedWatershedForcing from src/MikeSurvival.Model/UnifiedWatershedSolver.cs.
 // - Reads dyn_in, writes updated full-grid state to dyn_out.
 // - Strictly conservative symmetric Darcy seepage above field capacity (s_fc),
 //   exfiltrating excess pore water onto the surface as a real headwater spring.
@@ -52,9 +52,10 @@ layout(set = 0, binding = 3, std430) readonly buffer VertParamsBuf {
     float solar_wm2;        // incoming shortwave W/m^2
     vec4 sun_dir_wind;      // xyz = sun dir, w = wind_mps
     vec4 hydro_consts_0;    // x = vpd_kpa, y = k_sat_vert_mps, z = k_sat_lat_mps, w = psi_f_m
-    vec4 hydro_consts_1;    // x = theta_e (0.412), y = s_fc (0.502427), z = s_wp (0.14), w = lapse_c_per_m (0.0065)
+    vec4 hydro_consts_1;    // x = theta_e (0.412), y = s_fc (0.502427), z = s_wp (0.230583), w = lapse_c_per_m (0.0065)
     vec4 melt_consts;       // x = hock_t_mps_per_c, y = hock_rad_mps_per_c_wm2, z = pt_alpha (1.26), w = climate_mode_flags (bit0=accum, bit1=growing, bit2=summer)
-    vec4 hood_consts;       // x = hood_subl_rate_coeff_mps, y = can_store_per_lai_m (0.00025), z = unused, w = unused
+    vec4 hood_consts;       // x = hood_subl_base_mps_per_kpa, y = can_store_per_lai_m (0.0002), z = hood_subl_wind_coeff (0.45), w = hood_subl_max_rate_mps
+    vec4 met_extra;         // x = rel_humidity_frac [0, 1], y = unused, z = unused, w = unused
 };
 
 layout(set = 0, binding = 4, std430) buffer TileFlagsBuf {
@@ -230,8 +231,11 @@ void main() {
             float hock_rad = melt_consts.y;
             float pt_alpha = melt_consts.z;
             uint climate_flags = uint(melt_consts.w + 0.5);
-            float hood_subl_rate = hood_consts.x;
+            float hood_base_mps_per_kpa = hood_consts.x;
             float can_per_lai = hood_consts.y;
+            float hood_wind_coeff = hood_consts.z;
+            float hood_max_rate_mps = hood_consts.w;
+            float rh = clamp(met_extra.x, 0.0, 1.0);
 
     float nx = unpack_snorm8(sc.packedNormShadeDrift);
     float nz = unpack_snorm8(sc.packedNormShadeDrift >> 8u);
@@ -253,9 +257,10 @@ void main() {
     float dt = dt_sec;
     float t_air = temp_ref_c - (sc.elev - ref_elev_m) * lapse_c_per_m;
 
-    // 1. Precipitation partitioning + canopy interception (strictly mass-conserving)
+    // 1. Precipitation partitioning (Jennings et al. 2018 RH-shifted T50) + canopy interception (strictly mass-conserving)
     float p_tot = precip_rate_mps * dt;
-    float snow_frac = clamp((2.0 - t_air) / 2.5, 0.0, 1.0);
+    float t50 = clamp(2.2 + (0.65 - rh) * 2.5, 0.6, 3.4);
+    float snow_frac = 1.0 - smoothstep(t50 - 1.2, t50 + 1.2, t_air);
     float p_snow = p_tot * snow_frac;
     float p_rain = p_tot - p_snow;
 
@@ -285,10 +290,18 @@ void main() {
         melt_m = min(swe, melt_rate_mps * dt);
         swe -= melt_m;
 
-                float subl_rate_mps = hood_subl_rate * wind_mps * vpd * (1.0 - 0.55 * canopy_shade);
-                float subl_m = min(swe, subl_rate_mps * dt);
-                swe -= subl_m;
-                loss_acc += subl_m;
+                if (p_rain <= 1e-9 && swe > 1e-7) {
+                    float es_water_kpa = 0.6108 * exp(17.27 * t_air / (t_air + 237.3));
+                    float es_ice_kpa = (t_air <= 0.0)
+                        ? (0.6108 * exp(21.875 * t_air / (t_air + 265.5)))
+                        : es_water_kpa;
+                    float vpd_ice = max(0.0, es_ice_kpa - rh * es_water_kpa);
+                    float u2 = wind_mps * (1.0 - 0.55 * canopy_shade);
+                    float subl_rate_mps = clamp(hood_base_mps_per_kpa * (1.0 + hood_wind_coeff * u2) * vpd_ice, 0.0, hood_max_rate_mps);
+                    float subl_m = min(swe, subl_rate_mps * dt);
+                    swe -= subl_m;
+                    loss_acc += subl_m;
+                }
     }
 
     // Canopy evaporation

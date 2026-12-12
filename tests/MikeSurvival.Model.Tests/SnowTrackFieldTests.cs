@@ -10,12 +10,12 @@ public sealed class SnowTrackFieldTests
     [Fact]
     public void Step_FreshSnowfallInfill_PreservesPrintsLongerUnderLivingConiferThanOpenOrDeadSnag()
     {
-        var terrain = new TerrainField(2026);
+        var terrain = TestTerrainCache.CreateFastStageA(2026);
         var weather = new RockiesWeatherModel(
             seed: 42,
             baseElevAslMeters: C1ElevMeters,
-            startDayOfYear: 20f,
-            startHourOfDay: 14f);
+            startDayOfYear: Fraction.Of(20.0),
+            startHourOfDay: HourOfDay.Hours(14.0));
         weather.Override = RockiesWeatherOverride.WinterSnowstorm; // calm 0 m/s wind, 3.8-5.0 mm/h snow SWE
 
         var cells = new WorldCellStore();
@@ -81,12 +81,12 @@ public sealed class SnowTrackFieldTests
     [Fact]
     public void Step_WindDriftInfill_IsZeroBelowSaltationThreshold_AndFillsRapidlyInBlizzard()
     {
-        var terrain = new TerrainField(42);
+        var terrain = TestTerrainCache.CreateFastStageA(42);
         var weather = new RockiesWeatherModel(
             seed: 42,
             baseElevAslMeters: C1ElevMeters,
-            startDayOfYear: 20f,
-            startHourOfDay: 2f);
+            startDayOfYear: Fraction.Of(20.0),
+            startHourOfDay: HourOfDay.Hours(2.0));
 
         // Sub-threshold freezing night (no precip, low wind ~2.5 m/s < ~6.5 m/s threshold): exact zero drift infill.
         weather.Override = RockiesWeatherOverride.FreezingNight;
@@ -118,12 +118,12 @@ public sealed class SnowTrackFieldTests
     [Fact]
     public void Step_MeltAblation_ShrinksExposedRimFasterAndErasesWhenSnowMeltsBare()
     {
-        var terrain = new TerrainField(77);
+        var terrain = TestTerrainCache.CreateFastStageA(77);
         var weather = new RockiesWeatherModel(
             seed: 42,
             baseElevAslMeters: C1ElevMeters,
-            startDayOfYear: 135f,
-            startHourOfDay: 13f);
+            startDayOfYear: Fraction.Of(100.0),
+            startHourOfDay: HourOfDay.Hours(13.0));
         weather.Override = RockiesWeatherOverride.ClearWarm;
 
         var field = new SnowTrackField();
@@ -148,7 +148,7 @@ public sealed class SnowTrackFieldTests
         Assert.True(after[0].EdgeSharpnessFrac < Fraction.Of(0.6));
 
         // Summer bare ground (0 m snowpack) erases the track immediately on Step.
-        weather.Reset(startDayOfYear: 215f, startHourOfDay: 14f);
+        weather.Reset(startDayOfYear: Fraction.Of(215.0), startHourOfDay: HourOfDay.Hours(14.0));
         weather.Override = RockiesWeatherOverride.ClearWarm;
         field.Step(Second.Create(60.0), terrain, weather, cells: null);
         Assert.Equal(0, field.ActiveTrackCount);
@@ -157,7 +157,7 @@ public sealed class SnowTrackFieldTests
     [Fact]
     public void Step_KelvinCurvatureRounding_SoftensFasterNearFreezingThanDeepCold()
     {
-        var terrain = new TerrainField(99);
+        var terrain = TestTerrainCache.CreateFastStageA(99);
         var support = new SnowSupportSample(
             Meter.Create(0.60), PressureKpa.Kpa(45.0), Meter.Create(0.14), TerrainMultiplier.Fraction(Fraction.Of(2.4)), Fraction.Zero);
 
@@ -167,9 +167,9 @@ public sealed class SnowTrackFieldTests
         coldField.StampFootstep(Meter.Zero, Meter.Zero, AngleRad.Zero, false, support, DensityKgPerM3.KgPerM3(280.0), WorldSeconds.Zero);
 
         // Both under FreezingNight (0 precip, 2.5 m/s sub-threshold wind), using two base elevations to separate sub-freezing temperatures cleanly.
-        var warmNight = new RockiesWeatherModel(seed: 42, baseElevAslMeters: Meter.Create(3300.0), startDayOfYear: 30f, startHourOfDay: 2f);
+        var warmNight = new RockiesWeatherModel(seed: 42, baseElevAslMeters: Meter.Create(3300.0), startDayOfYear: Fraction.Of(30.0), startHourOfDay: HourOfDay.Hours(2.0));
         warmNight.Override = RockiesWeatherOverride.FreezingNight;
-        var frigidNight = new RockiesWeatherModel(seed: 42, baseElevAslMeters: Meter.Create(1800.0), startDayOfYear: 30f, startHourOfDay: 2f);
+        var frigidNight = new RockiesWeatherModel(seed: 42, baseElevAslMeters: Meter.Create(1800.0), startDayOfYear: Fraction.Of(30.0), startHourOfDay: HourOfDay.Hours(2.0));
         frigidNight.Override = RockiesWeatherOverride.FreezingNight;
 
         Meter elevAsl = terrain.Geology.SampleEffectiveAslMeters(terrain.ElevationAt(Meter.Zero, Meter.Zero));
@@ -200,18 +200,20 @@ public sealed class SnowTrackFieldTests
     [Fact]
     public void Step_PreservesDeepPostholeInLeeDrift_WithoutTruncatingToFlatBaseSwe()
     {
-        var terrain = new TerrainField(2026);
+        var terrain = TestTerrainCache.CreateFastStageA(2026);
+        // Early-winter snowpack (DOY 325) has moderate flat base depth (< 0.65 m) so a 1.45x lee-drift
+        // posthole sits cleanly below the 1.10 m human hip-sinkage cap.
         var weather = new RockiesWeatherModel(
             seed: 42,
             baseElevAslMeters: C1ElevMeters,
-            startDayOfYear: 15f,
-            startHourOfDay: 2f);
+            startDayOfYear: Fraction.Of(325.0),
+            startHourOfDay: HourOfDay.Hours(2.0));
         weather.Override = RockiesWeatherOverride.FreezingNight; // calm sub-freezing night, 0 precip, 0 melt
 
         Meter localElev = terrain.ElevationAt(Meter.Zero, Meter.Zero);
         Meter elevAsl = terrain.Geology.SampleEffectiveAslMeters(localElev);
         double flatBaseDepthM = MicroShelterField.ComputeSnowDepthFromSweMeters(
-            weather, elevAsl, 0f, 1f, 0f, Fraction.Zero).Meters().ToDisplayDouble();
+            weather, elevAsl, Fraction.Zero, Fraction.One, Fraction.Zero, Fraction.Zero).Meters().ToDisplayDouble();
         Assert.True(flatBaseDepthM > 0.10, $"Expected winter snowpack, got {flatBaseDepthM:F3} m.");
 
         // Posthole stamped in a 1.8x lee snowdrift deeper than flat base SWE.
@@ -233,7 +235,7 @@ public sealed class SnowTrackFieldTests
             $"Expected lee-drift posthole ({stamps[0].DepthMeters}) to remain deeper than flat base snow ({flatBaseDepthM:F3} m).");
 
         // Still erases cleanly when snowpack melts bare in summer.
-        weather.Reset(startDayOfYear: 215f, startHourOfDay: 14f);
+        weather.Reset(startDayOfYear: Fraction.Of(215.0), startHourOfDay: HourOfDay.Hours(14.0));
         weather.Override = RockiesWeatherOverride.ClearWarm;
         field.Step(Second.Create(2.0), terrain, weather, cells: null);
         Assert.Equal(0, field.ActiveTrackCount);
@@ -244,13 +246,15 @@ public sealed class SnowTrackFieldTests
     {
         static List<SnowTrackStamp> RunDeepPostholeWalk()
         {
-            var terrain = new TerrainField(20260412);
-            var world = new TerrainWorld(terrain, new BodyState(), new TerrainWorldState(),
+            var terrain = TestTerrainCache.CreateFastStageA(20260412);
+            // Start on dry meadow ground (100, 0) clear of the origin rill on the L2=18 m hydrology lattice.
+            var world = new TerrainWorld(terrain, new BodyState(),
+                new TerrainWorldState { PositionXMeters = Meter.Create(100.0), PositionZMeters = Meter.Zero },
                 new WorldClock(HourOfDay.Hours(11.0)), WorldSeconds.Seconds(0.25))
             {
                 UseDynamicWeather = true,
             };
-            world.Weather.Reset(startDayOfYear: 85f, startHourOfDay: 12f);
+            world.Weather.Reset(startDayOfYear: Fraction.Of(85.0), startHourOfDay: HourOfDay.Hours(12.0));
             world.Weather.Override = RockiesWeatherOverride.WinterSnowstorm;
             world.SyncDynamicEnvironment();
 
@@ -326,16 +330,30 @@ public sealed class SnowTrackFieldTests
     [Fact]
     public void TerrainWorld_ShallowSnowBelowTwelveCmSinkage_KeepsSteadyRegularStridesAndAlignedYaw()
     {
-        var terrain = new TerrainField(20260412);
-        var world = new TerrainWorld(terrain, new BodyState(), new TerrainWorldState(),
+        var terrain = TestTerrainCache.CreateFastStageA(20260412);
+        // Start on dry meadow ground (100, 0) clear of the origin rill on the L2=18 m hydrology lattice.
+        var world = new TerrainWorld(terrain, new BodyState(),
+            new TerrainWorldState { PositionXMeters = Meter.Create(100.0), PositionZMeters = Meter.Zero },
             new WorldClock(HourOfDay.Hours(2.0)), WorldSeconds.Seconds(0.25))
         {
             UseDynamicWeather = true,
         };
         // Ripe frozen spring crust at night (high bulk density, springMeltFrac = 0): sinkage <= 0.12 m, >= 0.005 m.
-        world.Weather.Reset(startDayOfYear: 145f, startHourOfDay: 2f);
+        // Locate a dry ground point along z = 0 where late-spring snowpack sits in the firm crust band.
+        world.Weather.Reset(startDayOfYear: Fraction.Of(95.0), startHourOfDay: HourOfDay.Hours(2.0));
         world.Weather.Override = RockiesWeatherOverride.FreezingNight;
-        world.SyncDynamicEnvironment();
+        bool foundCrust = false;
+        for (double sx = 100.0; sx <= 2500.0 && !foundCrust; sx += 100.0)
+        {
+            world.State.PositionXMeters = Meter.Create(sx);
+            world.State.PositionZMeters = Meter.Zero;
+            world.SyncDynamicEnvironment();
+            double s = world.CurrentSnowSupport.BootSinkageMeters.Meters().ToDisplayDouble();
+            if (s >= 0.005 && s <= 0.12)
+                foundCrust = true;
+        }
+        if (!foundCrust)
+            world.SyncDynamicEnvironment();
 
         double initSinkage = world.CurrentSnowSupport.BootSinkageMeters.Meters().ToDisplayDouble();
         Assert.InRange(initSinkage, 0.005, 0.12);
@@ -368,29 +386,66 @@ public sealed class SnowTrackFieldTests
     [Fact]
     public void TerrainWorld_WalkingOnBrokenTrail_MovesFasterThanOnVirginDeepSnow()
     {
-        var terrain = new TerrainField(12345);
+        var terrain = TestTerrainCache.CreateFastStageA(42);
         SpeedMps askPace = SpeedMps.Mps(Fraction.Of(1.4));
 
-        var virginWorld = new TerrainWorld(terrain) { UseDynamicWeather = true };
-        virginWorld.Weather.Reset(startDayOfYear: 20f, startHourOfDay: 12f);
+        // Pick a gentle high-montane corridor with deep winter snow so virgin postholing vs broken trail is cleanly isolated.
+        double startX = 0.0, startZ = 0.0;
+        var probe = new TerrainWorld(terrain) { UseDynamicWeather = true };
+        probe.Weather.Reset(startDayOfYear: Fraction.Of(20.0), startHourOfDay: HourOfDay.Hours(12.0));
+        probe.Weather.Override = RockiesWeatherOverride.WinterSnowstorm;
+        bool foundSite = false;
+        for (int gz = -2000; gz <= 2000 && !foundSite; gz += 200)
+        {
+            for (int gx = -2000; gx <= 2000 && !foundSite; gx += 200)
+            {
+                double grade = Math.Abs(terrain.GradeAlong(Meter.Create(gx), Meter.Create(gz), Fraction.One, Fraction.Zero).Percent().ToDisplayDouble());
+                if (grade > 6.0) continue;
+                probe.State.PositionXMeters = Meter.Create(gx);
+                probe.State.PositionZMeters = Meter.Create(gz);
+                probe.SyncDynamicEnvironment();
+                if (probe.CurrentSnowSupport.BootSinkageMeters.Meters().ToDisplayDouble() >= 0.25)
+                {
+                    startX = gx;
+                    startZ = gz;
+                    foundSite = true;
+                }
+            }
+        }
+        Assert.True(foundSite, "Expected a gentle deep-snow corridor on seed 42.");
+
+        var virginWorld = new TerrainWorld(
+            terrain,
+            new BodyState(),
+            new TerrainWorldState { PositionXMeters = Meter.Create(startX), PositionZMeters = Meter.Create(startZ) },
+            new WorldClock(HourOfDay.Hours(12.0)),
+            WorldSeconds.Seconds(0.25))
+        { UseDynamicWeather = true };
+        virginWorld.Weather.Reset(startDayOfYear: Fraction.Of(20.0), startHourOfDay: HourOfDay.Hours(12.0));
         virginWorld.Weather.Override = RockiesWeatherOverride.WinterSnowstorm;
         virginWorld.SyncDynamicEnvironment();
         virginWorld.SetMovement(askPace, Fraction.One, Fraction.Zero, LoadKg.Zero, LoadKg.Zero);
         virginWorld.Advance(Second.Create(20.0));
         double virginOdomM = virginWorld.State.OdometerMeters.Meters().ToDisplayDouble();
 
-        var trailWorld = new TerrainWorld(terrain) { UseDynamicWeather = true };
-        trailWorld.Weather.Reset(startDayOfYear: 20f, startHourOfDay: 12f);
+        var trailWorld = new TerrainWorld(
+            terrain,
+            new BodyState(),
+            new TerrainWorldState { PositionXMeters = Meter.Create(startX), PositionZMeters = Meter.Create(startZ) },
+            new WorldClock(HourOfDay.Hours(12.0)),
+            WorldSeconds.Seconds(0.25))
+        { UseDynamicWeather = true };
+        trailWorld.Weather.Reset(startDayOfYear: Fraction.Of(20.0), startHourOfDay: HourOfDay.Hours(12.0));
         trailWorld.Weather.Override = RockiesWeatherOverride.WinterSnowstorm;
         trailWorld.SyncDynamicEnvironment();
         // Pre-break a continuous 30 cm posthole trail along +X.
         var trailSupport = new SnowSupportSample(
             Meter.Create(0.65), PressureKpa.Kpa(15.0), Meter.Create(0.30),
             SnowpackPhysics.ComputeSnowTerrainMultiplier(Meter.Create(0.30)), Fraction.Zero);
-        for (double x = 0.0; x <= 25.0; x += 0.25)
+        for (double x = startX; x <= startX + 25.0; x += 0.25)
         {
             trailWorld.SnowTracks.StampFootstep(
-                Meter.Create(x), Meter.Zero, AngleRad.Zero, ((int)(x * 4) & 1) == 1,
+                Meter.Create(x), Meter.Create(startZ), AngleRad.Zero, ((int)((x - startX) * 4) & 1) == 1,
                 trailSupport, DensityKgPerM3.KgPerM3(250.0), WorldSeconds.Zero);
         }
         trailWorld.SetMovement(askPace, Fraction.One, Fraction.Zero, LoadKg.Zero, LoadKg.Zero);

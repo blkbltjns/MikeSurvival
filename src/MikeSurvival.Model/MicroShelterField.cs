@@ -17,7 +17,7 @@ public readonly struct MicroObstacle
     public Meter WidthMeters { get; }
     public Meter LengthMeters { get; }
     public Meter HeightMeters { get; }
-    public float YawRadians { get; }
+    public AngleRad YawRadians { get; }
     public Fraction PorosityFrac { get; }
     public Fraction AlbedoFrac { get; }
     public bool IsTreeCanopy { get; }
@@ -29,7 +29,7 @@ public readonly struct MicroObstacle
         Meter widthMeters,
         Meter lengthMeters,
         Meter heightMeters,
-        float yawRadians,
+        AngleRad yawRadians,
         Fraction porosityFrac,
         Fraction albedoFrac,
         bool isTreeCanopy = false)
@@ -139,17 +139,32 @@ internal readonly struct FeatureObstacleBounds
 /// </summary>
 public static class MicroShelterField
 {
-    private const double AmbientTurbulenceBase = 0.12;
-    private const double ConvectiveTurbulenceGain = 1.15;
-    private const double MinWindShelterFloor = 0.15;
-    private const double MaxWrapSpeedupCap = 1.45;
-    private const double MaxTurbulenceIntensity = 0.58;
-    private const double MinSkyViewFactor = 0.15;
+    private static readonly Fraction AmbientTurbulenceBase = Fraction.Of(0.12);
+    private static readonly Fraction ConvectiveTurbulenceGain = Fraction.Of(1.15);
+    private static readonly Fraction MinWindShelterFloor = Fraction.Of(0.15);
+    private static readonly Fraction MaxWrapSpeedupCap = Fraction.Of(1.45);
+    private static readonly Fraction MaxTurbulenceIntensity = Fraction.Of(0.58);
+    private static readonly Fraction MinSkyViewFactor = Fraction.Of(0.15);
     private const int HorizonSectorCount = 16;
-    private const double TwoPi = Math.PI * 2.0;
+    private static readonly Fraction HorizonSectorCountFrac = Fraction.Of(HorizonSectorCount);
+    private static readonly Fraction TwoPiFrac = Fraction.Of(Math.PI * 2.0);
+    private static readonly Fraction HalfFrac = Fraction.Of(0.5);
+    private static readonly Fraction MaxHorizonElevRad = Fraction.Pi * Fraction.Of(0.48);
+    private static readonly Fraction SectorWidthRad = TwoPiFrac / HorizonSectorCountFrac;
+    private static readonly Meter MinBodyHeightMeters = Meter.Create(0.25);
+    private static readonly Meter MinObstacleDimensionMeters = Meter.Create(0.02);
+    private static readonly Meter MinEffectiveSpanMeters = Meter.Create(0.20);
+    private static readonly Meter MinEdgeDistMeters = Meter.Create(0.25);
+    private static readonly Meter SnowbankRiseThresholdMeters = Meter.Create(0.35);
+    private static readonly Meter SnowCoveredDepthThresholdMeters = Meter.Create(0.05);
+    private static readonly Meter MinCreepShoulderMeters = Meter.Create(0.06);
+    private static readonly Meter MaxShorelineSearchReachMeters = Meter.Create(3.5);
+    private static readonly Meter MinSnowSweMeters = Meter.Create(1e-5);
+    private static readonly DensityKgPerM3 WaterDensityKgPerM3 = DensityKgPerM3.KgPerM3(Fraction.Of(1000.0));
+    private static readonly DensityKgPerM3 MinSnowBulkDensityKgPerM3 = DensityKgPerM3.KgPerM3(Fraction.Of(85.0));
 
-    private static readonly double[] SnowbankRingRadiiMeters = { 4.0, 10.0 };
-    private static readonly double[] SnowbankRingWidthsMeters = { 3.2, 6.8 };
+    private static readonly Meter[] SnowbankRingRadiiMeters = { Meter.Create(4.0), Meter.Create(10.0) };
+    private static readonly Meter[] SnowbankRingWidthsMeters = { Meter.Create(3.2), Meter.Create(6.8) };
 
     /// <summary>
     /// Evaluates micro-scale wind speed/deflection, wake turbulence, convective effective wind,
@@ -162,73 +177,70 @@ public static class MicroShelterField
         Meter queryZMeters,
         Meter bodyHeightMeters,
         LocalWindSample ambientWind,
-        float sunDirX,
-        float sunDirY,
-        float sunDirZ,
+        Fraction sunDirX,
+        Fraction sunDirY,
+        Fraction sunDirZ,
         IReadOnlyList<MicroObstacle> obstacles,
         bool skipTreeCanopyWind = false)
     {
-        double qx = queryXMeters.Meters().ToDisplayDouble();
-        double qy = queryYMeters.Meters().ToDisplayDouble();
-        double qz = queryZMeters.Meters().ToDisplayDouble();
-        double bodyH = Math.Max(0.25, bodyHeightMeters.Meters().ToDisplayDouble());
-        double queryMidY = qy + 0.50 * bodyH;
+        Meter bodyH = Meter.Max(MinBodyHeightMeters, bodyHeightMeters);
+        Meter queryMidY = queryYMeters + bodyH * HalfFrac;
 
-        double ambX = ambientWind.WindXMps.Mps().ToDisplayDouble();
-        double ambZ = ambientWind.WindZMps.Mps().ToDisplayDouble();
-        double ambSpeed = Math.Sqrt(ambX * ambX + ambZ * ambZ);
-        if (ambSpeed < 1e-6)
+        Fraction ambX = ambientWind.WindXMps.Mps();
+        Fraction ambZ = ambientWind.WindZMps.Mps();
+        Fraction ambSpeed = (ambX * ambX + ambZ * ambZ).Sqrt();
+        if (ambSpeed < Fraction.Of(1e-6))
         {
-            double scalarSpeed = Math.Max(0.0, ambientWind.SpeedMps.Mps().ToDisplayDouble());
-            ambX = scalarSpeed * Math.Sin(ambientWind.WindAzimuthRad);
-            ambZ = scalarSpeed * (-Math.Cos(ambientWind.WindAzimuthRad));
+            Fraction scalarSpeed = Fraction.Max(Fraction.Zero, ambientWind.SpeedMps.Mps());
+            ambX = scalarSpeed * ambientWind.WindAzimuthRad.Sin();
+            ambZ = scalarSpeed * (-ambientWind.WindAzimuthRad.Cos());
             ambSpeed = scalarSpeed;
         }
 
-        double uX = 1.0;
-        double uZ = 0.0;
-        if (ambSpeed > 1e-6)
+        Fraction uX = Fraction.One;
+        Fraction uZ = Fraction.Zero;
+        if (ambSpeed > Fraction.Of(1e-6))
         {
             uX = ambX / ambSpeed;
             uZ = ambZ / ambSpeed;
         }
-        double lX = -uZ;
-        double lZ = uX;
+        Fraction lX = -uZ;
+        Fraction lZ = uX;
 
-        double sunLen = Math.Sqrt((double)sunDirX * sunDirX + (double)sunDirY * sunDirY + (double)sunDirZ * sunDirZ);
-        double sunX = 0.0;
-        double sunY = -1.0;
-        double sunZ = 0.0;
-        double sunHorizLen = 0.0;
-        double sunHorizX = 1.0;
-        double sunHorizZ = 0.0;
+        Fraction sunLen = (sunDirX * sunDirX + sunDirY * sunDirY + sunDirZ * sunDirZ).Sqrt();
+        Fraction sunX = Fraction.Zero;
+        Fraction sunY = Fraction.Of(-1.0);
+        Fraction sunZ = Fraction.Zero;
+        Fraction sunHorizLen = Fraction.Zero;
+        Fraction sunHorizX = Fraction.One;
+        Fraction sunHorizZ = Fraction.Zero;
         bool sunAboveHorizon = false;
-        if (sunLen > 1e-6)
+        if (sunLen > Fraction.Of(1e-6))
         {
             sunX = sunDirX / sunLen;
             sunY = sunDirY / sunLen;
             sunZ = sunDirZ / sunLen;
-            sunHorizLen = Math.Sqrt(sunX * sunX + sunZ * sunZ);
-            sunAboveHorizon = sunY > 0.0;
-            if (sunHorizLen > 1e-6)
+            sunHorizLen = (sunX * sunX + sunZ * sunZ).Sqrt();
+            sunAboveHorizon = sunY > Fraction.Zero;
+            if (sunHorizLen > Fraction.Of(1e-6))
             {
                 sunHorizX = sunX / sunHorizLen;
                 sunHorizZ = sunZ / sunHorizLen;
             }
         }
 
-        double prodShelter = 1.0;
-        double maxWrapSpeedup = 1.0;
-        double deflectLateralAccum = 0.0;
-        double deflectWeightSum = 0.0;
-        double maxExcessTu = 0.0;
-        double sumSqExcessTu = 0.0;
+        Fraction prodShelter = Fraction.One;
+        Fraction maxWrapSpeedup = Fraction.One;
+        Fraction deflectLateralAccum = Fraction.Zero;
+        Fraction deflectWeightSum = Fraction.Zero;
+        Fraction maxExcessTu = Fraction.Zero;
+        Fraction sumSqExcessTu = Fraction.Zero;
         bool isInLeePocket = false;
         bool isInWrapAroundJet = false;
 
-        double directSunTransmit = sunAboveHorizon ? 1.0 : 0.0;
-        Span<double> sectorMaxHorizonRad = stackalloc double[HorizonSectorCount];
-        Span<double> sectorAlbedoLit = stackalloc double[HorizonSectorCount];
+        Fraction directSunTransmit = sunAboveHorizon ? Fraction.One : Fraction.Zero;
+        Span<Fraction> sectorMaxHorizonRad = stackalloc Fraction[HorizonSectorCount];
+        Span<Fraction> sectorAlbedoLit = stackalloc Fraction[HorizonSectorCount];
         sectorMaxHorizonRad.Clear();
         sectorAlbedoLit.Clear();
 
@@ -237,31 +249,28 @@ public static class MicroShelterField
             for (int i = 0; i < obstacles.Count; i++)
             {
                 MicroObstacle obs = obstacles[i];
-                double obsW = obs.WidthMeters.Meters().ToDisplayDouble();
-                double obsL = obs.LengthMeters.Meters().ToDisplayDouble();
-                double obsH = obs.HeightMeters.Meters().ToDisplayDouble();
-                if (obsW <= 0.02 || obsL <= 0.02 || obsH <= 0.02)
+                if (obs.WidthMeters <= MinObstacleDimensionMeters
+                    || obs.LengthMeters <= MinObstacleDimensionMeters
+                    || obs.HeightMeters <= MinObstacleDimensionMeters)
                     continue;
 
-                double obsX = obs.CenterXMeters.Meters().ToDisplayDouble();
-                double obsZ = obs.CenterZMeters.Meters().ToDisplayDouble();
-                double obsBaseY = obs.BaseElevMeters.Meters().ToDisplayDouble();
-                double porosity = Math.Clamp(obs.PorosityFrac.ToDisplayDouble(), 0.0, 1.0);
-                double albedo = Math.Clamp(obs.AlbedoFrac.ToDisplayDouble(), 0.0, 1.0);
+                Fraction porosity = obs.PorosityFrac.Limit01();
+                Fraction albedo = obs.AlbedoFrac.Limit01();
 
-                double cosYaw = Math.Cos(obs.YawRadians);
-                double sinYaw = Math.Sin(obs.YawRadians);
-                double axX = cosYaw;
-                double axZ = -sinYaw;
-                double azX = sinYaw;
-                double azZ = cosYaw;
+                Fraction cosYaw = obs.YawRadians.Cos();
+                Fraction sinYaw = obs.YawRadians.Sin();
+                Fraction axX = cosYaw;
+                Fraction axZ = -sinYaw;
+                Fraction azX = sinYaw;
+                Fraction azZ = cosYaw;
 
-                if (ambSpeed > 1e-4 && porosity < 0.999 && !(skipTreeCanopyWind && obs.IsTreeCanopy))
+                if (ambSpeed > Fraction.Of(1e-4) && porosity < Fraction.Of(0.999) && !(skipTreeCanopyWind && obs.IsTreeCanopy))
                 {
                     EvaluateObstacleWind(
-                        qx, qy, qz, bodyH,
+                        queryXMeters, queryYMeters, queryZMeters, bodyH,
                         uX, uZ, lX, lZ,
-                        obsX, obsZ, obsBaseY, obsW, obsL, obsH,
+                        obs.CenterXMeters, obs.CenterZMeters, obs.BaseElevMeters,
+                        obs.WidthMeters, obs.LengthMeters, obs.HeightMeters,
                         axX, axZ, azX, azZ, porosity,
                         ref prodShelter,
                         ref maxWrapSpeedup,
@@ -274,9 +283,10 @@ public static class MicroShelterField
                 }
 
                 EvaluateObstacleRadiation(
-                    qx, queryMidY, qz,
+                    queryXMeters, queryMidY, queryZMeters,
                     sunX, sunY, sunZ, sunHorizLen, sunHorizX, sunHorizZ, sunAboveHorizon,
-                    obsX, obsZ, obsBaseY, obsW, obsL, obsH,
+                    obs.CenterXMeters, obs.CenterZMeters, obs.BaseElevMeters,
+                    obs.WidthMeters, obs.LengthMeters, obs.HeightMeters,
                     axX, axZ, azX, azZ, porosity, albedo,
                     ref directSunTransmit,
                     sectorMaxHorizonRad,
@@ -284,19 +294,21 @@ public static class MicroShelterField
             }
         }
 
-        double shelterFactor = Math.Max(MinWindShelterFloor, prodShelter);
-        double wrapFactor = Math.Min(MaxWrapSpeedupCap, maxWrapSpeedup);
-        double speedScale = Math.Max(MinWindShelterFloor, shelterFactor * wrapFactor);
-        double meanSpeed = ambSpeed * speedScale;
+        Fraction shelterFactor = Fraction.Max(MinWindShelterFloor, prodShelter);
+        Fraction wrapFactor = Fraction.Min(MaxWrapSpeedupCap, maxWrapSpeedup);
+        Fraction speedScale = Fraction.Max(MinWindShelterFloor, shelterFactor * wrapFactor);
+        Fraction meanSpeed = ambSpeed * speedScale;
 
-        double dirLat = deflectWeightSum > 1e-6 ? deflectLateralAccum / (1.0 + deflectWeightSum) : 0.0;
-        double outDirX = uX + dirLat * lX;
-        double outDirZ = uZ + dirLat * lZ;
-        double outDirLen = Math.Sqrt(outDirX * outDirX + outDirZ * outDirZ);
-        if (outDirLen > 1e-6)
+        Fraction dirLat = deflectWeightSum > Fraction.Of(1e-6)
+            ? deflectLateralAccum / (Fraction.One + deflectWeightSum)
+            : Fraction.Zero;
+        Fraction outDirX = uX + dirLat * lX;
+        Fraction outDirZ = uZ + dirLat * lZ;
+        Fraction outDirLen = (outDirX * outDirX + outDirZ * outDirZ).Sqrt();
+        if (outDirLen > Fraction.Of(1e-6))
         {
-            outDirX /= outDirLen;
-            outDirZ /= outDirLen;
+            outDirX = outDirX / outDirLen;
+            outDirZ = outDirZ / outDirLen;
         }
         else
         {
@@ -304,44 +316,45 @@ public static class MicroShelterField
             outDirZ = uZ;
         }
 
-        double rssExcessTu = Math.Sqrt(sumSqExcessTu);
-        double combinedExcessTu = Math.Min(MaxTurbulenceIntensity - AmbientTurbulenceBase,
-            Math.Max(maxExcessTu, 0.70 * rssExcessTu));
-        double tu = ambSpeed > 1e-4
-            ? Math.Clamp(AmbientTurbulenceBase + combinedExcessTu, AmbientTurbulenceBase, MaxTurbulenceIntensity)
+        Fraction rssExcessTu = sumSqExcessTu.Sqrt();
+        Fraction combinedExcessTu = Fraction.Min(
+            MaxTurbulenceIntensity - AmbientTurbulenceBase,
+            Fraction.Max(maxExcessTu, Fraction.Of(0.70) * rssExcessTu));
+        Fraction tu = ambSpeed > Fraction.Of(1e-4)
+            ? (AmbientTurbulenceBase + combinedExcessTu).LimitTo(AmbientTurbulenceBase, MaxTurbulenceIntensity)
             : AmbientTurbulenceBase;
 
-        double excessTu = Math.Max(0.0, tu - AmbientTurbulenceBase);
-        double effectiveConvectiveSpeed = meanSpeed * (1.0 + ConvectiveTurbulenceGain * excessTu);
+        Fraction excessTu = Fraction.Max(Fraction.Zero, tu - AmbientTurbulenceBase);
+        Fraction effectiveConvectiveSpeed = meanSpeed * (Fraction.One + ConvectiveTurbulenceGain * excessTu);
 
         // Dozier & Frew (1990) discrete azimuthal horizon sky-view factor V_d = (1/N) sum cos^2(H_i)
         // and terrain/obstacle view reflection gain C_t * alpha.
-        double skyViewSum = 0.0;
-        double reflectedSum = 0.0;
+        Fraction skyViewSum = Fraction.Zero;
+        Fraction reflectedSum = Fraction.Zero;
         for (int s = 0; s < HorizonSectorCount; s++)
         {
-            double c = Math.Cos(sectorMaxHorizonRad[s]);
-            double cosSq = c * c;
-            skyViewSum += cosSq;
+            Fraction c = sectorMaxHorizonRad[s].Cos();
+            Fraction cosSq = c * c;
+            skyViewSum = skyViewSum + cosSq;
             if (sunAboveHorizon)
-                reflectedSum += (1.0 - cosSq) * sectorAlbedoLit[s];
+                reflectedSum = reflectedSum + (Fraction.One - cosSq) * sectorAlbedoLit[s];
         }
-        double skyViewFactor = Math.Clamp(skyViewSum / HorizonSectorCount, MinSkyViewFactor, 1.0);
-        double reflectedGain = sunAboveHorizon
-            ? Math.Clamp(reflectedSum / HorizonSectorCount, 0.0, 0.85)
-            : 0.0;
+        Fraction skyViewFactor = (skyViewSum / HorizonSectorCountFrac).LimitTo(MinSkyViewFactor, Fraction.One);
+        Fraction reflectedGain = sunAboveHorizon
+            ? (reflectedSum / HorizonSectorCountFrac).LimitTo(Fraction.Zero, Fraction.Of(0.85))
+            : Fraction.Zero;
 
-        bool isShaded = sunAboveHorizon && directSunTransmit < 0.85;
+        bool isShaded = sunAboveHorizon && directSunTransmit < Fraction.Of(0.85);
 
         return new MicroShelterSample(
-            meanWindSpeedMps: SpeedMps.Mps(Fraction.Of(meanSpeed)),
-            windXMps: SpeedMps.Mps(Fraction.Of(meanSpeed * outDirX)),
-            windZMps: SpeedMps.Mps(Fraction.Of(meanSpeed * outDirZ)),
-            turbulenceIntensityFrac: Fraction.Of(tu),
-            effectiveConvectiveWindMps: SpeedMps.Mps(Fraction.Of(effectiveConvectiveSpeed)),
-            directSunTransmitFrac: Fraction.Of(Math.Clamp(directSunTransmit, 0.0, 1.0)),
-            skyViewFactorFrac: Fraction.Of(skyViewFactor),
-            reflectedSolarGainFrac: Fraction.Of(reflectedGain),
+            meanWindSpeedMps: SpeedMps.Mps(meanSpeed),
+            windXMps: SpeedMps.Mps(meanSpeed * outDirX),
+            windZMps: SpeedMps.Mps(meanSpeed * outDirZ),
+            turbulenceIntensityFrac: tu,
+            effectiveConvectiveWindMps: SpeedMps.Mps(effectiveConvectiveSpeed),
+            directSunTransmitFrac: directSunTransmit.Limit01(),
+            skyViewFactorFrac: skyViewFactor,
+            reflectedSolarGainFrac: reflectedGain,
             isInLeePocket: isInLeePocket,
             isInWrapAroundJet: isInWrapAroundJet,
             isShadedByObstacle: isShaded);
@@ -350,7 +363,8 @@ public static class MicroShelterField
     /// <summary>
     /// Collects nearby committed <see cref="WorldFeature"/> obstacles (boulders, rock overhangs,
     /// deadfall logs, conifer/deciduous trees, brush patches) plus 8 terrain/snowbank mounds at
-    /// 4 m and 10 m radii around (<paramref name="centerXMeters"/>, <paramref name="centerZMeters"/>).
+    /// 4 m (cardinal) and 10 m (45 deg intercardinal) radii around (<paramref name="centerXMeters"/>,
+    /// <paramref name="centerZMeters"/>) without mutating <paramref name="cells"/>.
     /// </summary>
     public static void CollectWorldObstacles(
         TerrainField terrain,
@@ -397,17 +411,16 @@ public static class MicroShelterField
         if (searchRadiusMeters <= Meter.Zero)
             return;
 
-        double cx = centerXMeters.Meters().ToDisplayDouble();
-        double cz = centerZMeters.Meters().ToDisplayDouble();
-        double radius = Math.Max(0.0, searchRadiusMeters.Meters().ToDisplayDouble());
-        double radiusSq = radius * radius;
-        double coarseSq = (radius + 6.0) * (radius + 6.0);
+        Fraction radius = Fraction.Max(Fraction.Zero, searchRadiusMeters.Meters());
+        Fraction radiusSq = radius * radius;
+        Fraction coarseRadius = radius + Fraction.Of(12.0);
+        Fraction coarseSq = coarseRadius * coarseRadius;
 
         Meter pad = searchRadiusMeters + Meter.Create(4.0);
-        int minSubX = WatershedHistoryConstants.WorldToSubCoord(centerXMeters - pad);
-        int maxSubX = WatershedHistoryConstants.WorldToSubCoord(centerXMeters + pad);
-        int minSubZ = WatershedHistoryConstants.WorldToSubCoord(centerZMeters - pad);
-        int maxSubZ = WatershedHistoryConstants.WorldToSubCoord(centerZMeters + pad);
+        int minSubX = WorldGrid.WorldToCoord(WorldGridLevel.L3, centerXMeters - pad);
+        int maxSubX = WorldGrid.WorldToCoord(WorldGridLevel.L3, centerXMeters + pad);
+        int minSubZ = WorldGrid.WorldToCoord(WorldGridLevel.L3, centerZMeters - pad);
+        int maxSubZ = WorldGrid.WorldToCoord(WorldGridLevel.L3, centerZMeters + pad);
 
         for (int subZ = minSubZ; subZ <= maxSubZ; subZ++)
         {
@@ -423,31 +436,31 @@ public static class MicroShelterField
                     EcoCellFeaturesView eco = terrain.GetCellFeatures(subX, subZ);
                     AppendEcoCellObstacles(terrain, in eco, centerXMeters, centerZMeters, searchRadiusMeters, destination);
                     if (hasCell)
-                        AppendCellFeatures(terrain, cell!, cx, cz, radiusSq, coarseSq, skipEcoFeatures: true, destination);
+                        AppendCellFeatures(terrain, cell!, centerXMeters, centerZMeters, radiusSq, coarseSq, skipEcoFeatures: true, destination);
                 }
                 else if (hasCell)
                 {
-                    cells!.SyncEcoFeaturesIfStale(terrain, cell!);
-                    AppendCellFeatures(terrain, cell!, cx, cz, radiusSq, coarseSq, skipEcoFeatures: false, destination);
+                    // Strictly read-only query: never mutate WorldCellStore on worker threads.
+                    AppendCellFeatures(terrain, cell!, centerXMeters, centerZMeters, radiusSq, coarseSq, skipEcoFeatures: false, destination);
                 }
                 else if (terrain.HasEcohydrologyCell(subX, subZ))
                 {
-                    EcoCellFeaturesView eco = terrain.GetCellFeatures(subX, subZ);
+                    EcoCellFeaturesView eco = terrain.GetCellFeatures(subX, subZ, materializeIfCompacted: materializeEcoCells);
                     AppendEcoCellObstacles(terrain, in eco, centerXMeters, centerZMeters, searchRadiusMeters, destination);
                 }
             }
         }
 
-        AppendSnowbankMoundObstacles(terrain, weather, centerXMeters, centerZMeters, cx, cz, radius, destination);
+        AppendSnowbankMoundObstacles(terrain, weather, centerXMeters, centerZMeters, searchRadiusMeters, destination);
     }
 
     private static void AppendCellFeatures(
         TerrainField terrain,
         CellState cell,
-        double cx,
-        double cz,
-        double radiusSq,
-        double coarseSq,
+        Meter centerXMeters,
+        Meter centerZMeters,
+        Fraction radiusSq,
+        Fraction coarseSq,
         bool skipEcoFeatures,
         List<MicroObstacle> destination)
     {
@@ -457,13 +470,11 @@ public static class MicroShelterField
             WorldFeature f = features[i];
             if (skipEcoFeatures && f.EcoStableId != 0UL)
                 continue;
-            double fx = f.XMeters.Meters().ToDisplayDouble();
-            double fz = f.ZMeters.Meters().ToDisplayDouble();
-            double dx = fx - cx;
-            double dz = fz - cz;
+            Fraction dx = (f.XMeters - centerXMeters).Meters();
+            Fraction dz = (f.ZMeters - centerZMeters).Meters();
             if (dx * dx + dz * dz > coarseSq)
                 continue;
-            AppendFeatureObstacles(terrain, f, fx, fz, cx, cz, radiusSq, destination);
+            AppendFeatureObstacles(terrain, f, centerXMeters, centerZMeters, radiusSq, destination);
         }
     }
 
@@ -486,10 +497,10 @@ public static class MicroShelterField
                 continue;
 
             Meter baseY = terrain.ElevationAt(t.XMeters, t.ZMeters);
-            Meter h = Meter.Max(Meter.Create(0.25), t.HeightMeters);
+            Meter h = Meter.Max(MinBodyHeightMeters, t.HeightMeters);
             Meter trunkR = WorldCellStore.EstimateTreeTrunkClearanceRadiusMeters(h);
             bool isConifer = t.Guild is PlantGuild.SubalpineConifer or PlantGuild.MontanePine;
-            float yawRad = (float)(t.YawByte * (TwoPi / 256.0));
+            AngleRad yawRad = AngleRad.Radians(Fraction.Of(t.YawByte) * (TwoPiFrac / Fraction.Of(256.0)));
 
             if (isConifer)
             {
@@ -500,7 +511,7 @@ public static class MicroShelterField
                     yawRad, Fraction.Zero, Fraction.Of(0.16)));
 
                 Fraction deadness = t.DeadnessFrac;
-                Fraction boughPorosity = (Fraction.Of(0.42) + Fraction.Of(0.24) * Fraction.Max(Fraction.Zero, deadness - Fraction.Of(0.50)))
+                Fraction boughPorosity = (Fraction.Of(0.42) + Fraction.Of(0.24) * Fraction.Max(Fraction.Zero, deadness - HalfFrac))
                     .LimitTo(Fraction.Of(0.42), Fraction.Of(0.66));
                 Meter canopyDiam = (t.CrownRadiusMeters * Fraction.Of(2.0)).LimitTo(Meter.Create(1.8), Meter.Create(5.2));
                 Meter canopyH = (h * Fraction.Of(0.72)).LimitTo(Meter.Create(1.6), Meter.Create(8.0));
@@ -542,7 +553,7 @@ public static class MicroShelterField
             destination.Add(new MicroObstacle(
                 s.XMeters, s.ZMeters, baseY,
                 diam, diam, obsH,
-                0.0f, Fraction.Of(0.45), Fraction.Of(0.16)));
+                AngleRad.Zero, Fraction.Of(0.45), Fraction.Of(0.16)));
         }
 
         ReadOnlySpan<EcoFallenLog> logs = eco.FallenLogs.Span;
@@ -556,259 +567,262 @@ public static class MicroShelterField
 
             Meter baseY = terrain.ElevationAt(lg.XMeters, lg.ZMeters);
             Meter logDiam = (lg.RadiusMeters * Fraction.Of(2.0)).LimitTo(Meter.Create(0.30), Meter.Create(0.75));
-            Meter logLen = lg.LengthMeters.LimitTo(Meter.Create(2.0), Meter.Create(6.0));
-            float yawRad = (float)lg.FallYawRad.Radians().ToDisplayDouble();
+            // Preserve real Rockies fallen trunk lengths (6-22 m) without artificial upper clamps.
+            Meter logLen = Meter.Max(Meter.Create(2.0), lg.LengthMeters);
             destination.Add(new MicroObstacle(
                 lg.XMeters, lg.ZMeters, baseY,
                 logDiam, logLen, logDiam,
-                yawRad, Fraction.Zero, Fraction.Of(0.18)));
+                lg.FallYawRad, Fraction.Zero, Fraction.Of(0.18)));
         }
     }
 
     private static void EvaluateObstacleWind(
-        double qx, double qy, double qz, double bodyH,
-        double uX, double uZ, double lX, double lZ,
-        double obsX, double obsZ, double obsBaseY, double obsW, double obsL, double obsH,
-        double axX, double axZ, double azX, double azZ, double porosity,
-        ref double prodShelter,
-        ref double maxWrapSpeedup,
-        ref double deflectLateralAccum,
-        ref double deflectWeightSum,
-        ref double maxExcessTu,
-        ref double sumSqExcessTu,
+        Meter qx, Meter qy, Meter qz, Meter bodyH,
+        Fraction uX, Fraction uZ, Fraction lX, Fraction lZ,
+        Meter obsX, Meter obsZ, Meter obsBaseY, Meter obsW, Meter obsL, Meter obsH,
+        Fraction axX, Fraction axZ, Fraction azX, Fraction azZ, Fraction porosity,
+        ref Fraction prodShelter,
+        ref Fraction maxWrapSpeedup,
+        ref Fraction deflectLateralAccum,
+        ref Fraction deflectWeightSum,
+        ref Fraction maxExcessTu,
+        ref Fraction sumSqExcessTu,
         ref bool isInLeePocket,
         ref bool isInWrapAroundJet)
     {
-        double overlapBot = Math.Max(qy, obsBaseY);
-        double overlapTop = Math.Min(qy + bodyH, obsBaseY + obsH);
+        Meter overlapBot = Meter.Max(qy, obsBaseY);
+        Meter overlapTop = Meter.Min(qy + bodyH, obsBaseY + obsH);
         if (overlapTop <= overlapBot)
             return;
 
-        double verticalCover = Math.Clamp((overlapTop - overlapBot) / bodyH, 0.0, 1.0);
+        Fraction verticalCover = ((overlapTop - overlapBot) / bodyH).Limit01();
         // Logarithmic boundary-layer wind weighting: upper exposed torso receives faster skimming flow.
-        double heightScaleRatio = Math.Clamp(obsH / Math.Max(0.25, bodyH), 0.0, 1.0);
-        double heightWeight = Math.Clamp(Math.Pow(verticalCover, 1.25) * (0.25 + 0.75 * heightScaleRatio), 0.0, 1.0);
-        if (heightWeight <= 0.01)
+        Fraction heightScaleRatio = (obsH / Meter.Max(MinBodyHeightMeters, bodyH)).Limit01();
+        Fraction heightWeight = (verticalCover.Pow(Fraction.Of(1.25)) * (Fraction.Of(0.25) + Fraction.Of(0.75) * heightScaleRatio)).Limit01();
+        if (heightWeight <= Fraction.Of(0.01))
             return;
 
-        double dx = qx - obsX;
-        double dz = qz - obsZ;
-        double alongWind = dx * uX + dz * uZ;
-        double crossWind = dx * lX + dz * lZ;
+        Meter dx = qx - obsX;
+        Meter dz = qz - obsZ;
+        Meter alongWind = dx * uX + dz * uZ;
+        Meter crossWind = dx * lX + dz * lZ;
 
-        double projCrossL = (axX * lX + axZ * lZ) * obsL;
-        double projCrossW = (azX * lX + azZ * lZ) * obsW;
-        double wEff = Math.Max(0.20, Math.Sqrt(projCrossL * projCrossL + projCrossW * projCrossW));
+        Fraction projCrossL = (obsL * (axX * lX + axZ * lZ)).Meters();
+        Fraction projCrossW = (obsW * (azX * lX + azZ * lZ)).Meters();
+        Meter wEff = Meter.Max(MinEffectiveSpanMeters, Meter.Meters((projCrossL * projCrossL + projCrossW * projCrossW).Sqrt()));
 
-        double projAlongL = (axX * uX + axZ * uZ) * obsL;
-        double projAlongW = (azX * uX + azZ * uZ) * obsW;
-        double dEff = Math.Max(0.20, Math.Sqrt(projAlongL * projAlongL + projAlongW * projAlongW));
+        Fraction projAlongL = (obsL * (axX * uX + axZ * uZ)).Meters();
+        Fraction projAlongW = (obsW * (azX * uX + azZ * uZ)).Meters();
+        Meter dEff = Meter.Max(MinEffectiveSpanMeters, Meter.Meters((projAlongL * projAlongL + projAlongW * projAlongW).Sqrt()));
 
-        double absCross = Math.Abs(crossWind);
-        double aspectW = wEff / obsH;
-        double solidness = 1.0 - porosity;
+        Meter absCross = crossWind.Abs();
+        Fraction aspectW = wEff / obsH;
+        Fraction solidness = Fraction.One - porosity;
 
         // 1. Upwind stagnation cushion (Martinuzzi & Tropea 1993: ~1.0 H upwind).
-        double upwindDist = alongWind + 0.40 * dEff;
-        if (upwindDist > -1.10 * obsH && upwindDist < 0.0 && absCross < 0.65 * wEff)
+        Meter upwindDist = alongWind + dEff * Fraction.Of(0.40);
+        if (upwindDist > -obsH * Fraction.Of(1.10) && upwindDist < Meter.Zero && absCross < wEff * Fraction.Of(0.65))
         {
-            double axial = 1.0 - SmoothStep(0.0, 1.10 * obsH, -upwindDist);
-            double lat = 1.0 - SmoothStep(0.35 * wEff, 0.65 * wEff, absCross);
-            double cushionDrop = 0.36 * (0.45 + 0.55 * solidness) * axial * lat * heightWeight;
-            prodShelter *= Math.Max(0.20, 1.0 - cushionDrop);
+            Fraction axial = Fraction.One - SmoothStepMeters(Meter.Zero, obsH * Fraction.Of(1.10), -upwindDist);
+            Fraction lat = Fraction.One - SmoothStepMeters(wEff * Fraction.Of(0.35), wEff * Fraction.Of(0.65), absCross);
+            Fraction cushionDrop = Fraction.Of(0.36) * (Fraction.Of(0.45) + Fraction.Of(0.55) * solidness) * axial * lat * heightWeight;
+            prodShelter = prodShelter * Fraction.Max(Fraction.Of(0.20), Fraction.One - cushionDrop);
         }
 
         // 2. Lateral wrap-around horseshoe vortex jet (Hunt et al. 1978; Oke 1987).
-        double jetAlongStart = -0.50 * obsH - 0.35 * dEff;
-        double jetAlongEnd = 1.25 * obsH + 0.35 * dEff;
-        double jetInner = 0.46 * wEff;
-        double jetOuter = 0.50 * wEff + 0.95 * obsH;
+        Meter jetAlongStart = -obsH * HalfFrac - dEff * Fraction.Of(0.35);
+        Meter jetAlongEnd = obsH * Fraction.Of(1.25) + dEff * Fraction.Of(0.35);
+        Meter jetInner = wEff * Fraction.Of(0.46);
+        Meter jetOuter = wEff * HalfFrac + obsH * Fraction.Of(0.95);
         if (alongWind > jetAlongStart && alongWind < jetAlongEnd && absCross > jetInner && absCross < jetOuter)
         {
-            double uAlong = (alongWind - jetAlongStart) / (jetAlongEnd - jetAlongStart);
-            double axialEnv = Math.Sin(Math.PI * Math.Clamp(uAlong, 0.0, 1.0));
-            double jetPeakCross = jetInner + 0.32 * obsH;
-            double latEnv = absCross <= jetPeakCross
-                ? SmoothStep(jetInner, jetPeakCross, absCross)
-                : 1.0 - SmoothStep(jetPeakCross, jetOuter, absCross);
+            Fraction uAlong = ((alongWind - jetAlongStart) / (jetAlongEnd - jetAlongStart)).Limit01();
+            Fraction axialEnv = (Fraction.Pi * uAlong).Sin();
+            Meter jetPeakCross = jetInner + obsH * Fraction.Of(0.32);
+            Fraction latEnv = absCross <= jetPeakCross
+                ? SmoothStepMeters(jetInner, jetPeakCross, absCross)
+                : Fraction.One - SmoothStepMeters(jetPeakCross, jetOuter, absCross);
 
-            double jetAmp = 0.32 * Math.Clamp(1.0 - 0.72 * porosity, 0.0, 1.0) * heightWeight * axialEnv * latEnv;
-            double speedup = 1.0 + jetAmp;
+            Fraction jetAmp = Fraction.Of(0.32) * (Fraction.One - Fraction.Of(0.72) * porosity).Limit01() * heightWeight * axialEnv * latEnv;
+            Fraction speedup = Fraction.One + jetAmp;
             if (speedup > maxWrapSpeedup)
                 maxWrapSpeedup = speedup;
 
-            if (jetAmp >= 0.14)
+            if (jetAmp >= Fraction.Of(0.14))
                 isInWrapAroundJet = true;
 
-            double signCross = crossWind >= 0.0 ? 1.0 : -1.0;
-            double wrapTurn = alongWind < 0.15 * obsH ? 0.24 : -0.14;
-            deflectLateralAccum += signCross * wrapTurn * jetAmp;
-            deflectWeightSum += jetAmp;
+            Fraction signCross = crossWind >= Meter.Zero ? Fraction.One : Fraction.Of(-1.0);
+            Fraction wrapTurn = alongWind < obsH * Fraction.Of(0.15) ? Fraction.Of(0.24) : Fraction.Of(-0.14);
+            deflectLateralAccum = deflectLateralAccum + signCross * wrapTurn * jetAmp;
+            deflectWeightSum = deflectWeightSum + jetAmp;
 
-            double jetExcessTu = 0.06 * jetAmp / 0.32;
-            maxExcessTu = Math.Max(maxExcessTu, jetExcessTu);
-            sumSqExcessTu += jetExcessTu * jetExcessTu;
+            Fraction jetExcessTu = Fraction.Of(0.06) * jetAmp / Fraction.Of(0.32);
+            maxExcessTu = Fraction.Max(maxExcessTu, jetExcessTu);
+            sumSqExcessTu = sumSqExcessTu + jetExcessTu * jetExcessTu;
         }
 
         // 3. Lee wake shelter & shear turbulence (solid Martinuzzi & Tropea vs. porous Heisler & DeWalle / Wang & Takle).
-        double leeDist = alongWind - 0.35 * dEff;
-        if (alongWind > -0.15 * dEff)
+        Meter leeDist = alongWind - dEff * Fraction.Of(0.35);
+        if (alongWind > -dEff * Fraction.Of(0.15))
         {
-            double clampedLee = Math.Max(0.0, leeDist);
-            double dOverH = clampedLee / obsH;
-            double halfWakeW = 0.50 * wEff + 0.12 * clampedLee;
-            double latEnv = 1.0 - SmoothStep(0.35 * halfWakeW, halfWakeW + 0.35 * obsH, absCross);
-            if (latEnv <= 0.005)
+            Meter clampedLee = Meter.Max(Meter.Zero, leeDist);
+            Fraction dOverH = clampedLee / obsH;
+            Meter halfWakeW = wEff * HalfFrac + clampedLee * Fraction.Of(0.12);
+            Fraction latEnv = Fraction.One - SmoothStepMeters(halfWakeW * Fraction.Of(0.35), halfWakeW + obsH * Fraction.Of(0.35), absCross);
+            if (latEnv <= Fraction.Of(0.005))
                 return;
 
-            double bleedFactor = Math.Clamp(porosity / 0.45, 0.0, 1.0);
-            double openFade = porosity <= 0.50 ? 1.0 : Math.Clamp(1.0 - (porosity - 0.50) / 0.50, 0.0, 1.0);
+            Fraction bleedFactor = (porosity / Fraction.Of(0.45)).Limit01();
+            Fraction openFade = porosity <= HalfFrac
+                ? Fraction.One
+                : (Fraction.One - (porosity - HalfFrac) / HalfFrac).Limit01();
 
-            ComputeSolidWakeProfile(dOverH, aspectW, out double solidDrop, out double solidExcessTu);
-            ComputePorousWakeProfile(dOverH, aspectW, out double porousDrop, out double porousExcessTu);
+            ComputeSolidWakeProfile(dOverH, aspectW, out Fraction solidDrop, out Fraction solidExcessTu);
+            ComputePorousWakeProfile(dOverH, aspectW, out Fraction porousDrop, out Fraction porousExcessTu);
 
-            double drop = Lerp(solidDrop, porousDrop, bleedFactor) * openFade * latEnv * heightWeight;
-            double excessTu = Lerp(solidExcessTu, porousExcessTu, bleedFactor) * openFade * latEnv * Math.Sqrt(heightWeight);
+            Fraction drop = ModelMath.Lerp(solidDrop, porousDrop, bleedFactor) * openFade * latEnv * heightWeight;
+            Fraction excessTu = ModelMath.Lerp(solidExcessTu, porousExcessTu, bleedFactor) * openFade * latEnv * heightWeight.Sqrt();
 
-            prodShelter *= Math.Max(MinWindShelterFloor, 1.0 - drop);
-            maxExcessTu = Math.Max(maxExcessTu, excessTu);
-            sumSqExcessTu += excessTu * excessTu;
+            prodShelter = prodShelter * Fraction.Max(MinWindShelterFloor, Fraction.One - drop);
+            maxExcessTu = Fraction.Max(maxExcessTu, excessTu);
+            sumSqExcessTu = sumSqExcessTu + excessTu * excessTu;
 
-            if (drop >= 0.28)
+            if (drop >= Fraction.Of(0.28))
                 isInLeePocket = true;
         }
     }
 
     private static void ComputeSolidWakeProfile(
-        double dOverH,
-        double aspectW,
-        out double drop,
-        out double excessTu)
+        Fraction dOverH,
+        Fraction aspectW,
+        out Fraction drop,
+        out Fraction excessTu)
     {
         // Martinuzzi & Tropea (1993): solid reattachment X_R/H spans ~1.5 (W/H=1) to ~7.0 (W/H>=6).
-        double wideT = Math.Clamp((aspectW - 1.0) / 5.0, 0.0, 1.0);
-        double xr = 1.5 + 5.5 * Math.Pow(wideT, 0.75);
-        double recoveryEnd = Math.Max(4.5, xr * 1.75);
-        double maxDrop = 0.74 * (0.94 + 0.06 * wideT);
+        Fraction wideT = ((aspectW - Fraction.One) / Fraction.Of(5.0)).Limit01();
+        Fraction xr = Fraction.Of(1.5) + Fraction.Of(5.5) * wideT.Pow(Fraction.Of(0.75));
+        Fraction recoveryEnd = Fraction.Max(Fraction.Of(4.5), xr * Fraction.Of(1.75));
+        Fraction maxDrop = Fraction.Of(0.74) * (Fraction.Of(0.94) + Fraction.Of(0.06) * wideT);
 
         if (dOverH <= xr)
         {
-            double u = dOverH / xr;
-            drop = maxDrop * (1.0 - 0.38 * u * u);
+            Fraction u = dOverH / xr;
+            drop = maxDrop * (Fraction.One - Fraction.Of(0.38) * u * u);
         }
         else if (dOverH < recoveryEnd)
         {
-            double v = (dOverH - xr) / (recoveryEnd - xr);
-            drop = (maxDrop * 0.62) * (1.0 - SmoothStep(0.0, 1.0, v));
+            Fraction v = (dOverH - xr) / (recoveryEnd - xr);
+            drop = (maxDrop * Fraction.Of(0.62)) * (Fraction.One - SmoothStepFrac(Fraction.Zero, Fraction.One, v));
         }
         else
         {
-            drop = 0.0;
+            drop = Fraction.Zero;
         }
 
         // Detached shear layer plunges near 0.65..1.5 X_R, while tight < 0.45 X_R pocket remains calmer.
-        double tuPeakPos = 0.95 * xr;
-        double tuRise = SmoothStep(0.05 * xr, tuPeakPos, dOverH);
-        double tuDecay = 1.0 - SmoothStep(tuPeakPos, recoveryEnd * 1.25, dOverH);
-        double pocketBase = 0.09 * (1.0 - SmoothStep(0.0, 0.55 * xr, dOverH));
-        excessTu = Math.Clamp(pocketBase + 0.31 * tuRise * tuDecay, 0.0, 0.34);
+        Fraction tuPeakPos = Fraction.Of(0.95) * xr;
+        Fraction tuRise = SmoothStepFrac(Fraction.Of(0.05) * xr, tuPeakPos, dOverH);
+        Fraction tuDecay = Fraction.One - SmoothStepFrac(tuPeakPos, recoveryEnd * Fraction.Of(1.25), dOverH);
+        Fraction pocketBase = Fraction.Of(0.09) * (Fraction.One - SmoothStepFrac(Fraction.Zero, Fraction.Of(0.55) * xr, dOverH));
+        excessTu = (pocketBase + Fraction.Of(0.31) * tuRise * tuDecay).LimitTo(Fraction.Zero, Fraction.Of(0.34));
     }
 
     private static void ComputePorousWakeProfile(
-        double dOverH,
-        double aspectW,
-        out double drop,
-        out double excessTu)
+        Fraction dOverH,
+        Fraction aspectW,
+        out Fraction drop,
+        out Fraction excessTu)
     {
         // Heisler & DeWalle (1988); Wang & Takle (1995-1997); Cleugh (1998):
         // ~40-50% porous windbreaks shelter out to 20-25 H with minimal shear turbulence.
-        double wideT = Math.Clamp((aspectW - 0.5) / 2.5, 0.0, 1.0);
-        double reach = 10.0 + 14.0 * wideT;
+        Fraction wideT = ((aspectW - HalfFrac) / Fraction.Of(2.5)).Limit01();
+        Fraction reach = Fraction.Of(10.0) + Fraction.Of(14.0) * wideT;
 
         if (dOverH >= reach)
         {
-            drop = 0.0;
-            excessTu = 0.0;
+            drop = Fraction.Zero;
+            excessTu = Fraction.Zero;
             return;
         }
 
-        double peakDist = 2.8;
+        Fraction peakDist = Fraction.Of(2.8);
         if (dOverH <= peakDist)
         {
-            double u = dOverH / peakDist;
-            drop = 0.50 + 0.07 * SmoothStep(0.0, 1.0, u);
+            Fraction u = dOverH / peakDist;
+            drop = HalfFrac + Fraction.Of(0.07) * SmoothStepFrac(Fraction.Zero, Fraction.One, u);
         }
         else
         {
-            double v = (dOverH - peakDist) / (reach - peakDist);
-            drop = 0.57 * Math.Pow(1.0 - v, 1.35);
+            Fraction v = (dOverH - peakDist) / (reach - peakDist);
+            drop = Fraction.Of(0.57) * (Fraction.One - v).Pow(Fraction.Of(1.35));
         }
 
-        double tuEnv = SmoothStep(0.0, 3.5, dOverH) * (1.0 - SmoothStep(4.0, reach * 0.95, dOverH));
-        excessTu = 0.065 * tuEnv;
+        Fraction tuEnv = SmoothStepFrac(Fraction.Zero, Fraction.Of(3.5), dOverH)
+            * (Fraction.One - SmoothStepFrac(Fraction.Of(4.0), reach * Fraction.Of(0.95), dOverH));
+        excessTu = Fraction.Of(0.065) * tuEnv;
     }
 
     private static void EvaluateObstacleRadiation(
-        double qx, double queryMidY, double qz,
-        double sunX, double sunY, double sunZ, double sunHorizLen, double sunHorizX, double sunHorizZ, bool sunAboveHorizon,
-        double obsX, double obsZ, double obsBaseY, double obsW, double obsL, double obsH,
-        double axX, double axZ, double azX, double azZ, double porosity, double albedo,
-        ref double directSunTransmit,
-        Span<double> sectorMaxHorizonRad,
-        Span<double> sectorAlbedoLit)
+        Meter qx, Meter queryMidY, Meter qz,
+        Fraction sunX, Fraction sunY, Fraction sunZ, Fraction sunHorizLen, Fraction sunHorizX, Fraction sunHorizZ, bool sunAboveHorizon,
+        Meter obsX, Meter obsZ, Meter obsBaseY, Meter obsW, Meter obsL, Meter obsH,
+        Fraction axX, Fraction axZ, Fraction azX, Fraction azZ, Fraction porosity, Fraction albedo,
+        ref Fraction directSunTransmit,
+        Span<Fraction> sectorMaxHorizonRad,
+        Span<Fraction> sectorAlbedoLit)
     {
-        double obsTopY = obsBaseY + obsH;
+        Meter obsTopY = obsBaseY + obsH;
         if (obsTopY <= queryMidY)
             return;
 
-        double ox = obsX - qx;
-        double oz = obsZ - qz;
-        double dist = Math.Sqrt(ox * ox + oz * oz);
-        if (dist < 1e-4)
+        Fraction ox = (obsX - qx).Meters();
+        Fraction oz = (obsZ - qz).Meters();
+        Fraction distM = (ox * ox + oz * oz).Sqrt();
+        if (distM < Fraction.Of(1e-4))
             return;
 
-        double rx = ox / dist;
-        double rz = oz / dist;
-        double tx = -rz;
-        double tz = rx;
+        Fraction rx = ox / distM;
+        Fraction rz = oz / distM;
+        Fraction tx = -rz;
+        Fraction tz = rx;
 
-        double spanT = Math.Sqrt(
-            Math.Pow((axX * tx + axZ * tz) * obsL, 2.0) +
-            Math.Pow((azX * tx + azZ * tz) * obsW, 2.0));
-        double depthR = Math.Sqrt(
-            Math.Pow((axX * rx + axZ * rz) * obsL, 2.0) +
-            Math.Pow((azX * rx + azZ * rz) * obsW, 2.0));
+        Fraction spanTL = (axX * tx + axZ * tz) * obsL.Meters();
+        Fraction spanTW = (azX * tx + azZ * tz) * obsW.Meters();
+        Fraction spanT = (spanTL * spanTL + spanTW * spanTW).Sqrt();
 
-        double edgeDist = Math.Max(0.25, dist - 0.35 * depthR);
-        double elevAngle = Math.Atan2(obsTopY - queryMidY, edgeDist);
-        double skyOpacity = Math.Clamp(1.0 - 0.65 * porosity, 0.0, 1.0);
-        double effElev = Math.Clamp(elevAngle * skyOpacity, 0.0, Math.PI * 0.48);
+        Fraction depthRL = (axX * rx + axZ * rz) * obsL.Meters();
+        Fraction depthRW = (azX * rx + azZ * rz) * obsW.Meters();
+        Fraction depthR = (depthRL * depthRL + depthRW * depthRW).Sqrt();
 
-        double halfAzSpan = Math.Atan2(0.5 * spanT, edgeDist);
-        double centerAz = WrapAngle0To2Pi(Math.Atan2(ox, oz));
+        Fraction edgeDist = Fraction.Max(MinEdgeDistMeters.Meters(), distM - Fraction.Of(0.35) * depthR);
+        Fraction elevAngle = Fraction.Atan2((obsTopY - queryMidY).Meters(), edgeDist);
+        Fraction skyOpacity = (Fraction.One - Fraction.Of(0.65) * porosity).Limit01();
+        Fraction effElev = (elevAngle * skyOpacity).LimitTo(Fraction.Zero, MaxHorizonElevRad);
+
+        Fraction halfAzSpan = Fraction.Atan2(HalfFrac * spanT, edgeDist);
+        Fraction centerAz = WrapAngle0To2Pi(Fraction.Atan2(ox, oz));
 
         // Sunlit reflection intensity on the query-facing side of this obstacle.
-        double faceLit = 0.0;
+        Fraction faceLit = Fraction.Zero;
         if (sunAboveHorizon)
         {
-            double sunDot = (-rx) * sunX + (-rz) * sunZ;
-            faceLit = Math.Clamp(0.18 + 0.82 * Math.Max(0.0, sunDot) + 0.15 * sunY, 0.0, 1.0);
+            Fraction sunDot = (-rx) * sunX + (-rz) * sunZ;
+            faceLit = (Fraction.Of(0.18) + Fraction.Of(0.82) * Fraction.Max(Fraction.Zero, sunDot) + Fraction.Of(0.15) * sunY).Limit01();
         }
-        double sectorReflect = albedo * faceLit * (1.0 - 0.50 * porosity);
+        Fraction sectorReflect = albedo * faceLit * (Fraction.One - HalfFrac * porosity);
 
-        double sectorWidth = TwoPi / HorizonSectorCount;
         for (int s = 0; s < HorizonSectorCount; s++)
         {
-            double sectorAz = (s + 0.5) * sectorWidth;
-            double dAz = Math.Abs(WrapAnglePi(sectorAz - centerAz));
-            if (dAz <= halfAzSpan + 0.5 * sectorWidth)
+            Fraction sectorAz = (Fraction.Of(s) + HalfFrac) * SectorWidthRad;
+            Fraction dAz = WrapAnglePi(sectorAz - centerAz).Abs();
+            if (dAz <= halfAzSpan + HalfFrac * SectorWidthRad)
             {
                 if (effElev > sectorMaxHorizonRad[s])
                 {
                     sectorMaxHorizonRad[s] = effElev;
                     sectorAlbedoLit[s] = sectorReflect;
                 }
-                else if (effElev > sectorMaxHorizonRad[s] * 0.90 && sectorReflect > sectorAlbedoLit[s])
+                else if (effElev > sectorMaxHorizonRad[s] * Fraction.Of(0.90) && sectorReflect > sectorAlbedoLit[s])
                 {
                     sectorAlbedoLit[s] = sectorReflect;
                 }
@@ -818,45 +832,49 @@ public static class MicroShelterField
         // Direct beam intersection along sun direction.
         if (sunAboveHorizon)
         {
-            if (sunHorizLen < 1e-4)
+            if (sunHorizLen < Fraction.Of(1e-4))
             {
-                if (dist < 0.5 * Math.Max(obsW, obsL))
+                if (distM < HalfFrac * Meter.Max(obsW, obsL).Meters())
                 {
-                    double beamTransmit = Math.Clamp(0.65 * porosity, 0.0, 0.98);
-                    directSunTransmit = Math.Min(directSunTransmit, beamTransmit);
+                    Fraction beamTransmit = (Fraction.Of(0.65) * porosity).LimitTo(Fraction.Zero, Fraction.Of(0.98));
+                    directSunTransmit = Fraction.Min(directSunTransmit, beamTransmit);
                 }
                 return;
             }
 
-            double alongSun = ox * sunHorizX + oz * sunHorizZ;
-            double perpX = -sunHorizZ;
-            double perpZ = sunHorizX;
-            double perpSun = Math.Abs(ox * perpX + oz * perpZ);
+            Fraction alongSun = ox * sunHorizX + oz * sunHorizZ;
+            Fraction perpX = -sunHorizZ;
+            Fraction perpZ = sunHorizX;
+            Fraction perpSun = (ox * perpX + oz * perpZ).Abs();
 
-            double halfSpanSun = 0.5 * Math.Sqrt(
-                Math.Pow((axX * perpX + axZ * perpZ) * obsL, 2.0) +
-                Math.Pow((azX * perpX + azZ * perpZ) * obsW, 2.0));
-            double halfDepthSun = 0.5 * Math.Sqrt(
-                Math.Pow((axX * sunHorizX + axZ * sunHorizZ) * obsL, 2.0) +
-                Math.Pow((azX * sunHorizX + azZ * sunHorizZ) * obsW, 2.0));
+            Fraction pSpanL = (axX * perpX + axZ * perpZ) * obsL.Meters();
+            Fraction pSpanW = (azX * perpX + azZ * perpZ) * obsW.Meters();
+            Fraction halfSpanSun = HalfFrac * (pSpanL * pSpanL + pSpanW * pSpanW).Sqrt();
 
-            double tEnter = Math.Max(0.0, alongSun - halfDepthSun);
-            double tExit = alongSun + halfDepthSun;
-            if (tExit > 0.0 && tExit > tEnter && perpSun < halfSpanSun + 0.15)
+            Fraction pDepthL = (axX * sunHorizX + axZ * sunHorizZ) * obsL.Meters();
+            Fraction pDepthW = (azX * sunHorizX + azZ * sunHorizZ) * obsW.Meters();
+            Fraction halfDepthSun = HalfFrac * (pDepthL * pDepthL + pDepthW * pDepthW).Sqrt();
+
+            Fraction tEnter = Fraction.Max(Fraction.Zero, alongSun - halfDepthSun);
+            Fraction tExit = alongSun + halfDepthSun;
+            if (tExit > Fraction.Zero && tExit > tEnter && perpSun < halfSpanSun + Fraction.Of(0.15))
             {
-                double tanSunElev = sunY / sunHorizLen;
-                double rayYEnter = queryMidY + tEnter * tanSunElev;
-                double rayYExit = queryMidY + tExit * tanSunElev;
-                double hitMinY = Math.Max(obsBaseY, rayYEnter);
-                double hitMaxY = Math.Min(obsTopY, rayYExit);
+                Fraction tanSunElev = sunY / sunHorizLen;
+                Meter rayYEnter = queryMidY + Meter.Meters(tEnter * tanSunElev);
+                Meter rayYExit = queryMidY + Meter.Meters(tExit * tanSunElev);
+                Meter hitMinY = Meter.Max(obsBaseY, rayYEnter);
+                Meter hitMaxY = Meter.Min(obsTopY, rayYExit);
                 if (hitMaxY > hitMinY)
                 {
-                    double lateralAtten = 1.0 - SmoothStep(Math.Max(0.0, halfSpanSun - 0.12), halfSpanSun + 0.15, perpSun);
-                    double topAtten = 1.0 - SmoothStep(obsTopY - 0.12, obsTopY, hitMinY);
-                    double hitWeight = lateralAtten * topAtten;
-                    double blockedTransmit = Math.Clamp(0.65 * porosity, 0.0, 0.98);
-                    double thisTransmit = Lerp(1.0, blockedTransmit, hitWeight);
-                    directSunTransmit *= thisTransmit;
+                    Fraction lateralAtten = Fraction.One - SmoothStepFrac(
+                        Fraction.Max(Fraction.Zero, halfSpanSun - Fraction.Of(0.12)),
+                        halfSpanSun + Fraction.Of(0.15),
+                        perpSun);
+                    Fraction topAtten = Fraction.One - SmoothStepMeters(obsTopY - Meter.Create(0.12), obsTopY, hitMinY);
+                    Fraction hitWeight = lateralAtten * topAtten;
+                    Fraction blockedTransmit = (Fraction.Of(0.65) * porosity).LimitTo(Fraction.Zero, Fraction.Of(0.98));
+                    Fraction thisTransmit = ModelMath.Lerp(Fraction.One, blockedTransmit, hitWeight);
+                    directSunTransmit = directSunTransmit * thisTransmit;
                 }
             }
         }
@@ -865,17 +883,15 @@ public static class MicroShelterField
     private static void AppendFeatureObstacles(
         TerrainField terrain,
         WorldFeature f,
-        double fx,
-        double fz,
-        double cx,
-        double cz,
-        double radiusSq,
+        Meter centerXMeters,
+        Meter centerZMeters,
+        Fraction radiusSq,
         List<MicroObstacle> destination)
     {
-        double h = Math.Max(0.25, f.HeightMeters.Meters().ToDisplayDouble());
-        double s = Math.Max(0.25, f.ScaleFrac.ToDisplayDouble());
-        float yaw = (float)f.YawRadians.ToDisplayDouble();
-        double baseY = terrain.ElevationAt(f.XMeters, f.ZMeters).Meters().ToDisplayDouble();
+        Meter h = Meter.Max(MinBodyHeightMeters, f.HeightMeters);
+        Fraction s = Fraction.Max(Fraction.Of(0.25), f.ScaleFrac);
+        AngleRad yaw = AngleRad.Radians(f.YawRadians);
+        Meter baseY = terrain.ElevationAt(f.XMeters, f.ZMeters);
 
         switch (f.Kind)
         {
@@ -886,54 +902,53 @@ public static class MicroShelterField
             {
                 if (!TryGetFeatureObstacleBounds(f, out FeatureObstacleBounds bounds))
                     return;
-                double obsX = bounds.CenterXMeters.Meters().ToDisplayDouble();
-                double obsZ = bounds.CenterZMeters.Meters().ToDisplayDouble();
-                if (!IsWithinRadiusSq(obsX, obsZ, cx, cz, radiusSq))
+                if (!IsWithinRadiusSq(bounds.CenterXMeters, bounds.CenterZMeters, centerXMeters, centerZMeters, radiusSq))
                     return;
                 destination.Add(new MicroObstacle(
-                    bounds.CenterXMeters, bounds.CenterZMeters, Meter.Create(baseY),
+                    bounds.CenterXMeters, bounds.CenterZMeters, baseY,
                     bounds.WidthMeters, bounds.LengthMeters, bounds.HeightMeters,
                     yaw, bounds.PorosityFrac, bounds.AlbedoFrac));
                 break;
             }
             case FeatureKind.ConiferTree:
             {
-                if (!IsWithinRadiusSq(fx, fz, cx, cz, radiusSq))
+                if (!IsWithinRadiusSq(f.XMeters, f.ZMeters, centerXMeters, centerZMeters, radiusSq))
                     return;
-                double trunkR = WorldCellStore.EstimateTreeTrunkClearanceRadiusMeters(f.HeightMeters).Meters().ToDisplayDouble();
-                double trunkDiam = Math.Clamp(trunkR * 1.4, 0.25, 0.95);
+                Meter trunkR = WorldCellStore.EstimateTreeTrunkClearanceRadiusMeters(f.HeightMeters);
+                Meter trunkDiam = (trunkR * Fraction.Of(1.4)).LimitTo(Meter.Create(0.25), Meter.Create(0.95));
                 destination.Add(new MicroObstacle(
-                    f.XMeters, f.ZMeters, Meter.Create(baseY),
-                    Meter.Create(trunkDiam), Meter.Create(trunkDiam), Meter.Create(h * 0.85),
+                    f.XMeters, f.ZMeters, baseY,
+                    trunkDiam, trunkDiam, h * Fraction.Of(0.85),
                     yaw, Fraction.Zero, Fraction.Of(0.16)));
 
-                double deadness = Math.Clamp(f.DeadnessFrac.ToDisplayDouble(), 0.0, 1.0);
-                double boughPorosity = Math.Clamp(0.42 + 0.24 * Math.Max(0.0, deadness - 0.50), 0.42, 0.66);
-                double canopyDiam = Math.Clamp(h * 0.42 * s, 1.8, 5.2);
-                double canopyH = Math.Clamp(h * 0.72, 1.6, 8.0);
+                Fraction deadness = f.DeadnessFrac.Limit01();
+                Fraction boughPorosity = (Fraction.Of(0.42) + Fraction.Of(0.24) * Fraction.Max(Fraction.Zero, deadness - HalfFrac))
+                    .LimitTo(Fraction.Of(0.42), Fraction.Of(0.66));
+                Meter canopyDiam = (h * Fraction.Of(0.42) * s).LimitTo(Meter.Create(1.8), Meter.Create(5.2));
+                Meter canopyH = (h * Fraction.Of(0.72)).LimitTo(Meter.Create(1.6), Meter.Create(8.0));
                 destination.Add(new MicroObstacle(
-                    f.XMeters, f.ZMeters, Meter.Create(baseY + 0.25),
-                    Meter.Create(canopyDiam), Meter.Create(canopyDiam), Meter.Create(canopyH),
-                    yaw, Fraction.Of(boughPorosity), Fraction.Of(0.14), isTreeCanopy: true));
+                    f.XMeters, f.ZMeters, baseY + Meter.Create(0.25),
+                    canopyDiam, canopyDiam, canopyH,
+                    yaw, boughPorosity, Fraction.Of(0.14), isTreeCanopy: true));
                 break;
             }
             case FeatureKind.DeciduousTree:
             {
-                if (!IsWithinRadiusSq(fx, fz, cx, cz, radiusSq))
+                if (!IsWithinRadiusSq(f.XMeters, f.ZMeters, centerXMeters, centerZMeters, radiusSq))
                     return;
-                double trunkR = WorldCellStore.EstimateTreeTrunkClearanceRadiusMeters(f.HeightMeters).Meters().ToDisplayDouble();
-                double trunkDiam = Math.Clamp(trunkR * 1.2, 0.20, 0.70);
+                Meter trunkR = WorldCellStore.EstimateTreeTrunkClearanceRadiusMeters(f.HeightMeters);
+                Meter trunkDiam = (trunkR * Fraction.Of(1.2)).LimitTo(Meter.Create(0.20), Meter.Create(0.70));
                 destination.Add(new MicroObstacle(
-                    f.XMeters, f.ZMeters, Meter.Create(baseY),
-                    Meter.Create(trunkDiam), Meter.Create(trunkDiam), Meter.Create(h * 0.85),
+                    f.XMeters, f.ZMeters, baseY,
+                    trunkDiam, trunkDiam, h * Fraction.Of(0.85),
                     yaw, Fraction.Zero, Fraction.Of(0.24)));
 
-                double crownBaseOffset = Math.Max(1.8, h * 0.36);
-                double crownDiam = Math.Clamp(h * 0.40 * s, 1.6, 4.8);
-                double crownH = Math.Max(1.2, h - crownBaseOffset);
+                Meter crownBaseOffset = Meter.Max(Meter.Create(1.8), h * Fraction.Of(0.36));
+                Meter crownDiam = (h * Fraction.Of(0.40) * s).LimitTo(Meter.Create(1.6), Meter.Create(4.8));
+                Meter crownH = Meter.Max(Meter.Create(1.2), h - crownBaseOffset);
                 destination.Add(new MicroObstacle(
-                    f.XMeters, f.ZMeters, Meter.Create(baseY + crownBaseOffset),
-                    Meter.Create(crownDiam), Meter.Create(crownDiam), Meter.Create(crownH),
+                    f.XMeters, f.ZMeters, baseY + crownBaseOffset,
+                    crownDiam, crownDiam, crownH,
                     yaw, Fraction.Of(0.55), Fraction.Of(0.18), isTreeCanopy: true));
                 break;
             }
@@ -942,7 +957,7 @@ public static class MicroShelterField
 
     internal static bool TryGetFeatureObstacleBounds(WorldFeature feature, out FeatureObstacleBounds bounds)
     {
-        Meter h = Meter.Max(Meter.Create(0.25), feature.HeightMeters);
+        Meter h = Meter.Max(MinBodyHeightMeters, feature.HeightMeters);
         Fraction s = Fraction.Max(Fraction.Of(0.25), feature.ScaleFrac);
 
         switch (feature.Kind)
@@ -961,7 +976,7 @@ public static class MicroShelterField
                     obsH,
                     Fraction.Zero,
                     Fraction.Of(0.22),
-                    diam * Fraction.Of(0.5) + Meter.Create(1.8),
+                    diam * HalfFrac + Meter.Create(1.8),
                     isRockOrLog: true);
                 return true;
             }
@@ -991,8 +1006,13 @@ public static class MicroShelterField
             }
             case FeatureKind.DeadfallLog:
             {
-                Meter logDiam = Meter.Meters((Fraction.Of(0.45) + Fraction.Of(0.16) * s).LimitTo(Fraction.Of(0.45), Fraction.Of(0.75)));
-                Meter logLen = Meter.Meters((Fraction.Of(3.6) * s).LimitTo(Fraction.Of(3.0), Fraction.Of(4.5)));
+                Meter logDiam = feature.RadiusMeters > Meter.Zero
+                    ? (feature.RadiusMeters * Fraction.Of(2.0)).LimitTo(Meter.Create(0.30), Meter.Create(0.75))
+                    : Meter.Meters((Fraction.Of(0.45) + Fraction.Of(0.16) * s).LimitTo(Fraction.Of(0.45), Fraction.Of(0.75)));
+                // Preserve real Rockies fallen trunk lengths (6-22 m) without artificial upper clamps.
+                Meter logLen = feature.LengthMeters > Meter.Zero
+                    ? Meter.Max(Meter.Create(2.0), feature.LengthMeters)
+                    : Meter.Max(Meter.Create(3.0), Meter.Create(3.6) * s);
                 bounds = new FeatureObstacleBounds(
                     feature.XMeters,
                     feature.ZMeters,
@@ -1001,7 +1021,7 @@ public static class MicroShelterField
                     logDiam,
                     Fraction.Zero,
                     Fraction.Of(0.18),
-                    Meter.Create(3.6),
+                    logLen * HalfFrac + Meter.Create(1.6),
                     isRockOrLog: true);
                 return true;
             }
@@ -1032,49 +1052,46 @@ public static class MicroShelterField
         RockiesWeatherModel weather,
         Meter centerXMeters,
         Meter centerZMeters,
-        double cx,
-        double cz,
-        double searchRadiusMeters,
+        Meter searchRadiusMeters,
         List<MicroObstacle> destination)
     {
-        double centerGroundY = terrain.ElevationAt(centerXMeters, centerZMeters).Meters().ToDisplayDouble();
-        double centerSnowDepth = ComputeSnowDepthMeters(terrain, weather, centerXMeters, centerZMeters, centerGroundY);
-        double centerSurfaceY = centerGroundY + centerSnowDepth;
+        Meter centerGroundY = terrain.ElevationAt(centerXMeters, centerZMeters);
+        Meter centerSnowDepth = ComputeSnowDepthMeters(terrain, weather, centerXMeters, centerZMeters, centerGroundY);
+        Meter centerSurfaceY = centerGroundY + centerSnowDepth;
 
-        // 8 azimuthal mound directions staggered across the 4 m (cardinal) and 10 m (intercardinal) rings,
-        // plus inner 4 m intercardinal / outer 10 m cardinal sampling when searchRadius permits.
+        // 8 azimuthal mound directions staggered across the 4 m cardinal (0, 90, 180, 270 deg)
+        // and 10 m intercardinal (45, 135, 225, 315 deg) rings (micro-shelter-design.md §1).
         const int azimuthCount = 8;
+        AngleRad azStep = AngleRad.TwoPi / Fraction.Of(azimuthCount); // 45 deg
         for (int r = 0; r < SnowbankRingRadiiMeters.Length; r++)
         {
-            double ringR = SnowbankRingRadiiMeters[r];
+            Meter ringR = SnowbankRingRadiiMeters[r];
             if (ringR > searchRadiusMeters)
                 continue;
 
-            double moundWidth = SnowbankRingWidthsMeters[r];
-            double azOffset = r == 0 ? 0.0 : Math.PI / azimuthCount;
+            Meter moundWidth = SnowbankRingWidthsMeters[r];
+            AngleRad azOffset = r == 0 ? AngleRad.Zero : azStep; // 0 deg for 4 m ring, 45 deg for 10 m ring
             int step = 2; // 4 samples per ring => 8 total terrain + snowbank mounds (4 at 4 m, 4 at 10 m)
 
             for (int k = 0; k < azimuthCount; k += step)
             {
-                double az = k * (TwoPi / azimuthCount) + azOffset;
-                double sx = cx + ringR * Math.Sin(az);
-                double sz = cz - ringR * Math.Cos(az);
-                Meter xm = Meter.Create(sx);
-                Meter zm = Meter.Create(sz);
+                AngleRad az = azStep * Fraction.Of(k) + azOffset;
+                Meter xm = centerXMeters + ringR * az.Sin();
+                Meter zm = centerZMeters - ringR * az.Cos();
 
-                double groundY = terrain.ElevationAt(xm, zm).Meters().ToDisplayDouble();
-                double snowDepth = ComputeSnowDepthMeters(terrain, weather, xm, zm, groundY);
-                double riseAboveCenter = (groundY + snowDepth) - centerSurfaceY;
-                if (riseAboveCenter < 0.35)
+                Meter groundY = terrain.ElevationAt(xm, zm);
+                Meter snowDepth = ComputeSnowDepthMeters(terrain, weather, xm, zm, groundY);
+                Meter riseAboveCenter = (groundY + snowDepth) - centerSurfaceY;
+                if (riseAboveCenter < SnowbankRiseThresholdMeters)
                     continue;
 
-                bool snowCovered = snowDepth >= 0.05 || terrain.SurfaceAt(xm, zm) == "snow";
-                double albedo = snowCovered ? 0.72 : 0.24;
+                bool snowCovered = snowDepth >= SnowCoveredDepthThresholdMeters || terrain.SurfaceAt(xm, zm) == "snow";
+                Fraction albedo = snowCovered ? Fraction.Of(0.72) : Fraction.Of(0.24);
 
                 destination.Add(new MicroObstacle(
-                    xm, zm, Meter.Create(centerSurfaceY),
-                    Meter.Create(moundWidth), Meter.Create(moundWidth), Meter.Create(riseAboveCenter),
-                    0.0f, Fraction.Zero, Fraction.Of(albedo)));
+                    xm, zm, centerSurfaceY,
+                    moundWidth, moundWidth, riseAboveCenter,
+                    AngleRad.Zero, Fraction.Zero, albedo));
             }
         }
     }
@@ -1087,30 +1104,19 @@ public static class MicroShelterField
         Fraction normalZFrac,
         Fraction canopyShadeFrac)
     {
-        double sweM = Math.Max(0.0, weather.SampleSnowSweMeters(elevAslMeters, normalXFrac, normalYFrac, normalZFrac, canopyShadeFrac).Meters().ToDisplayDouble());
-        if (sweM <= 1e-5)
+        Meter sweM = Meter.Max(
+            Meter.Zero,
+            weather.SampleSnowSweMeters(elevAslMeters, normalXFrac, normalYFrac, normalZFrac, canopyShadeFrac));
+        if (sweM <= MinSnowSweMeters)
             return Meter.Zero;
 
         TempC airTemp = weather.SampleAirTempC(elevAslMeters);
-        double estDepth = sweM * 3.5;
-        double bulkDensity = weather.ComputeSnowBulkDensityKgPerM3(Meter.Create(estDepth), weather.DayOfYear, airTemp).ToDisplayDouble();
-        return Meter.Create(sweM * (1000.0 / Math.Max(85.0, bulkDensity)));
+        Meter estDepth = sweM * Fraction.Of(3.5);
+        DensityKgPerM3 bulkDensity = DensityKgPerM3.Max(
+            MinSnowBulkDensityKgPerM3,
+            DensityKgPerM3.KgPerM3(weather.ComputeSnowBulkDensityKgPerM3(estDepth, weather.DayOfYear, airTemp)));
+        return sweM * (WaterDensityKgPerM3 / bulkDensity);
     }
-
-    internal static Meter ComputeSnowDepthFromSweMeters(
-        RockiesWeatherModel weather,
-        Meter elevAslMeters,
-        float normalX,
-        float normalY,
-        float normalZ,
-        Fraction canopyShadeFrac)
-        => ComputeSnowDepthFromSweMeters(
-            weather,
-            elevAslMeters,
-            Fraction.Of(normalX),
-            Fraction.Of(normalY),
-            Fraction.Of(normalZ),
-            canopyShadeFrac);
 
     internal static Meter ComputeSnowSurfaceDepthMeters(
         TerrainField terrain,
@@ -1118,59 +1124,53 @@ public static class MicroShelterField
         Meter xMeters,
         Meter zMeters,
         Meter localGroundYMeters)
-    {
-        return Meter.Create(ComputeSnowDepthMeters(
-            terrain, weather, xMeters, zMeters, localGroundYMeters.Meters().ToDisplayDouble()));
-    }
+        => ComputeSnowDepthMeters(terrain, weather, xMeters, zMeters, localGroundYMeters);
 
-    private static double ComputeSnowDepthMeters(
+    private static Meter ComputeSnowDepthMeters(
         TerrainField terrain,
         RockiesWeatherModel weather,
         Meter xMeters,
         Meter zMeters,
-        double localGroundY)
+        Meter localGroundY)
     {
         WaterSample water = terrain.WaterAt(xMeters, zMeters);
         if (water.WaterDepthMeters > SnowpackPhysics.OpenWaterSnowMeltDepthMeters)
-            return 0.0;
+            return Meter.Zero;
 
-        Meter elevAsl = terrain.Geology.SampleEffectiveAslMeters(Meter.Create(localGroundY));
-        (Fraction dhdxFrac, Fraction dhdzFrac) = terrain.GradientAt(xMeters, zMeters);
-        double dhdx = dhdxFrac.ToDisplayDouble();
-        double dhdz = dhdzFrac.ToDisplayDouble();
-        double invNorm = 1.0 / Math.Sqrt(dhdx * dhdx + 1.0 + dhdz * dhdz);
-        float nx = (float)(-dhdx * invNorm);
-        float ny = (float)invNorm;
-        float nz = (float)(-dhdz * invNorm);
+        Meter elevAsl = terrain.Geology.SampleEffectiveAslMeters(localGroundY);
+        (Fraction dhdx, Fraction dhdz) = terrain.GradientAt(xMeters, zMeters);
+        Fraction invNorm = Fraction.One / (dhdx * dhdx + Fraction.One + dhdz * dhdz).Sqrt();
+        Fraction nx = -dhdx * invNorm;
+        Fraction ny = invNorm;
+        Fraction nz = -dhdz * invNorm;
 
         Meter fullDepth = ComputeSnowDepthFromSweMeters(weather, elevAsl, nx, ny, nz, Fraction.Zero);
-        double fullDepthM = fullDepth.Meters().ToDisplayDouble();
-        if (fullDepthM <= 0.0)
-            return 0.0;
+        if (fullDepth <= Meter.Zero)
+            return Meter.Zero;
 
-        double tanRepose = SnowpackPhysics.SnowAngleOfReposeTanFrac.ToDisplayDouble();
-        double kCreep = Math.Min(fullDepthM, Math.Max(0.06, fullDepthM * SnowpackPhysics.SnowCreepShoulderFrac.ToDisplayDouble()));
-        double fullReachM = Math.Min(3.5, (fullDepthM + kCreep) / tanRepose);
-        if (fullReachM > 1e-4)
+        Fraction tanRepose = SnowpackPhysics.SnowAngleOfReposeTanFrac;
+        Meter kCreep = Meter.Min(fullDepth, Meter.Max(MinCreepShoulderMeters, fullDepth * SnowpackPhysics.SnowCreepShoulderFrac));
+        Meter fullReach = Meter.Min(MaxShorelineSearchReachMeters, (fullDepth + kCreep) / tanRepose);
+        if (fullReach > Meter.Create(1e-4))
         {
-            double cx = xMeters.Meters().ToDisplayDouble();
-            double cz = zMeters.Meters().ToDisplayDouble();
-            double minOpenWaterDistM = double.PositiveInfinity;
-            double prevNonHitR = 0.0;
-            double r = Math.Min(0.15, fullReachM);
+            bool foundWater = false;
+            Meter minOpenWaterDist = Meter.Zero;
+            Meter prevNonHitR = Meter.Zero;
+            Meter r = Meter.Min(Meter.Create(0.15), fullReach);
+            Meter eps = Meter.Create(1e-6);
 
-            while (r <= fullReachM + 1e-6)
+            while (r <= fullReach + eps)
             {
                 bool foundAtRing = false;
-                double hitCos = 1.0;
-                double hitSin = 0.0;
+                Fraction hitCos = Fraction.One;
+                Fraction hitSin = Fraction.Zero;
                 for (int dir = 0; dir < 8; dir++)
                 {
-                    double ang = dir * (Math.PI * 0.25);
-                    double cosA = Math.Cos(ang);
-                    double sinA = Math.Sin(ang);
-                    Meter sx = Meter.Create(cx + r * cosA);
-                    Meter sz = Meter.Create(cz + r * sinA);
+                    AngleRad ang = AngleRad.Pi * (Fraction.Of(0.25) * Fraction.Of(dir));
+                    Fraction cosA = ang.Cos();
+                    Fraction sinA = ang.Sin();
+                    Meter sx = xMeters + r * cosA;
+                    Meter sz = zMeters + r * sinA;
                     if (terrain.WaterAt(sx, sz).WaterDepthMeters > SnowpackPhysics.OpenWaterSnowMeltDepthMeters)
                     {
                         hitCos = cosA;
@@ -1182,64 +1182,70 @@ public static class MicroShelterField
                 if (foundAtRing)
                 {
                     // Refine shoreline distance between prevNonHitR and r so thin snowpacks taper smoothly without stair-steps.
-                    double lo = prevNonHitR;
-                    double hi = r;
+                    Meter lo = prevNonHitR;
+                    Meter hi = r;
                     for (int b = 0; b < 3; b++)
                     {
-                        double mid = 0.5 * (lo + hi);
-                        Meter mx = Meter.Create(cx + mid * hitCos);
-                        Meter mz = Meter.Create(cz + mid * hitSin);
+                        Meter mid = (lo + hi) * HalfFrac;
+                        Meter mx = xMeters + mid * hitCos;
+                        Meter mz = zMeters + mid * hitSin;
                         if (terrain.WaterAt(mx, mz).WaterDepthMeters > SnowpackPhysics.OpenWaterSnowMeltDepthMeters)
                             hi = mid;
                         else
                             lo = mid;
                     }
-                    minOpenWaterDistM = hi;
+                    minOpenWaterDist = hi;
+                    foundWater = true;
                     break;
                 }
 
                 prevNonHitR = r;
-                if (r >= fullReachM - 1e-6)
+                if (r >= fullReach - eps)
                     break;
-                double stepR = r < 0.60 - 1e-6 ? 0.15 : 0.35;
-                r = Math.Min(fullReachM, r + stepR);
+                Meter stepR = r < Meter.Create(0.60) - eps ? Meter.Create(0.15) : Meter.Create(0.35);
+                r = Meter.Min(fullReach, r + stepR);
             }
 
-            if (double.IsFinite(minOpenWaterDistM))
-                return SnowpackPhysics.ComputeCreekReposeSnowDepthMeters(
-                    fullDepth, Meter.Create(minOpenWaterDistM)).Meters().ToDisplayDouble();
+            if (foundWater)
+                return SnowpackPhysics.ComputeCreekReposeSnowDepthMeters(fullDepth, minOpenWaterDist);
         }
 
-        return fullDepthM;
+        return fullDepth;
     }
 
-    private static bool IsWithinRadiusSq(double x, double z, double cx, double cz, double radiusSq)
+    private static bool IsWithinRadiusSq(Meter x, Meter z, Meter cx, Meter cz, Fraction radiusSq)
     {
-        double dx = x - cx;
-        double dz = z - cz;
+        Fraction dx = (x - cx).Meters();
+        Fraction dz = (z - cz).Meters();
         return dx * dx + dz * dz <= radiusSq;
     }
 
-    private static double SmoothStep(double e0, double e1, double x)
+    private static Fraction SmoothStepFrac(Fraction e0, Fraction e1, Fraction x)
     {
         if (e1 <= e0)
-            return x >= e1 ? 1.0 : 0.0;
-        double u = Math.Clamp((x - e0) / (e1 - e0), 0.0, 1.0);
-        return u * u * (3.0 - 2.0 * u);
+            return x >= e1 ? Fraction.One : Fraction.Zero;
+        Fraction u = ((x - e0) / (e1 - e0)).Limit01();
+        return u * u * (Fraction.Of(3.0) - Fraction.Of(2.0) * u);
     }
 
-    private static double Lerp(double a, double b, double t) => a + (b - a) * t;
-
-    private static double WrapAngle0To2Pi(double rad)
+    private static Fraction SmoothStepMeters(Meter e0, Meter e1, Meter x)
     {
-        double r = rad % TwoPi;
-        return r < 0.0 ? r + TwoPi : r;
+        if (e1 <= e0)
+            return x >= e1 ? Fraction.One : Fraction.Zero;
+        Fraction u = ((x - e0) / (e1 - e0)).Limit01();
+        return u * u * (Fraction.Of(3.0) - Fraction.Of(2.0) * u);
     }
 
-    private static double WrapAnglePi(double rad)
+    private static Fraction WrapAngle0To2Pi(Fraction rad)
     {
-        double r = (rad + Math.PI) % TwoPi;
-        if (r < 0.0) r += TwoPi;
-        return r - Math.PI;
+        Fraction r = rad - (rad / TwoPiFrac).Floor() * TwoPiFrac;
+        return r >= TwoPiFrac ? Fraction.Zero : r;
+    }
+
+    private static Fraction WrapAnglePi(Fraction rad)
+    {
+        Fraction shifted = rad + Fraction.Pi;
+        Fraction r = shifted - (shifted / TwoPiFrac).Floor() * TwoPiFrac;
+        return r - Fraction.Pi;
     }
 }

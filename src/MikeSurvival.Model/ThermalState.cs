@@ -47,10 +47,12 @@ internal sealed class ThermalState
     /// (Nadel et al. 1971 / Gagge 1986 exercise band ~350-600 so hikers reach
     /// 0.9-1.2 L/h around 38.0-38.5 °C core rather than 39.4 °C).</summary>
     public static readonly Fraction GaggeCsw = Fraction.Of(380.0);
-    /// <summary>[V] Fixed Gagge/Stolwijk shell mass fraction (10% skin+subcutis / 90% core;
-    /// Stolwijk &amp; Hardy 1966 / Gagge 1971 neutral split), preserving exact two-node enthalpy
-    /// conservation without instantaneous mass-mixing surface temperature artifacts.</summary>
-    public static readonly Fraction ShellMassFrac = Fraction.Of(0.10);
+    /// <summary>[V] Gagge (1971) dynamic vasoconstricted shell mass fraction bounds and neutral value
+    /// (alpha = clamp(0.0418 + 0.745 / (SKBF + 0.585), 0.10, 0.35); neutral SKBF = 6.3 -> 0.15).</summary>
+    public static readonly Fraction NeutralShellAlphaFrac = Fraction.Of(0.15);
+    public static readonly Fraction MinShellAlphaFrac = Fraction.Of(0.10);
+    public static readonly Fraction MaxShellAlphaFrac = Fraction.Of(0.35);
+    public static readonly Fraction ShellMassFrac = NeutralShellAlphaFrac;
     /// <summary>[V] Peripheral cold-receptor shivering asymptote (W; smooth exponential
     /// saturation with 11 K scale below 28.8 °C skin awake / 27.8 °C asleep so shivering
     /// ramps continuously without flat plateaus; Tikuisis &amp; Giesbrecht 1999).</summary>
@@ -78,6 +80,7 @@ internal sealed class ThermalState
     /// <summary>Excess exercise heat transiently stored in active skeletal muscle (J)
     /// awaiting venous return to the central core (conserves first-law body enthalpy).</summary>
     public EnergyJ MuscleHeatBufferJ { get; internal set; } = EnergyJ.J(Fraction.Zero);
+    private Fraction _shellAlphaFrac = NeutralShellAlphaFrac;
 
     // --- cached environmental derivatives (pure optimization, never persisted)
     private TempC? _cachedAmbC;
@@ -88,11 +91,11 @@ internal sealed class ThermalState
     /// <summary>[V] Gagge 1971 / ASHRAE Standard 55 shivering coefficient (W/(m²·K²)): 19.4.</summary>
     public static readonly Fraction GaggeCshiv = Fraction.Of(19.4);
 
-    /// <summary>Persisted shell mass fraction (constant 0.10 in the fixed-node model).</summary>
+    /// <summary>Persisted Gagge dynamic vasoconstricted shell mass fraction in [0.10, 0.35].</summary>
     internal Fraction ShellAlphaFrac
     {
-        get => ShellMassFrac;
-        set { _ = value; }
+        get => _shellAlphaFrac;
+        set => _shellAlphaFrac = value.LimitTo(MinShellAlphaFrac, MaxShellAlphaFrac);
     }
 
     // --- last-step telemetry (derived each tick)
@@ -125,12 +128,12 @@ internal sealed class ThermalState
         TempC SetCore, bool OutOfFuel, PowerW ExerciseWatts, bool Sleeping = false)
     {
         // Peripheral cold thermoreceptors initiate shivering once skin falls below 28.8 °C
-        // awake (27.8 °C asleep; Parmeggiani 2003, Tikuisis & Giesbrecht 1999), inhibited
-        // by central core warmth above SetCore (Benzinger 1969), while core cooling below
-        // SetCore - 0.55 °C drives the full Gagge core-skin response.
+        // awake (27.8 °C asleep; Parmeggiani 2003, Tikuisis & Giesbrecht 1999), strictly
+        // inhibited whenever core temperature is at or above SetCore (Benzinger 1969), while
+        // core cooling below SetCore - 0.55 °C drives the full Gagge core-skin response.
         TempC PeriphThresholdC = Sleeping ? TempC.C(27.8) : TempC.C(28.8);
         Fraction PeriphCold = (PeriphThresholdC - Skin).Max(Fraction.Zero);
-        Fraction CoreWarmInhib = ((SetCore.Celsius() + Fraction.Of(0.30) - Core.Celsius()) / Fraction.Of(0.30))
+        Fraction CoreWarmInhib = ((SetCore.Celsius() - Core.Celsius()) / Fraction.Of(0.30))
             .Limit01();
         PowerW PeriphDriveW = PeripheralShiverMaxWatts
             * ((Fraction.One - (-PeriphCold / Fraction.Of(11.0)).Exp()) * CoreWarmInhib);
@@ -303,7 +306,13 @@ internal sealed class ThermalState
             _cachedHc = (Fraction.Of(8.3) * RelAirMps.Mps().Pow(Fraction.Of(0.60)))
                 .Max(Fraction.Of(3.1));
         }
-        Fraction Hc = _cachedHc;
+        // Barometric altitude scaling (design/body-design.md, design/vitals-systems-design.md):
+        // h_c(P) = h_{c,0} * (P / P_0)^0.55, L_R(P) = 16.5 * (P_0 / P) K/kPa.
+        Fraction PressureRatio = (Env.StationPressureKpa.Kpa()
+            / EnvironmentState.StandardSeaLevelPressureKpa.Kpa())
+            .LimitTo(Fraction.Of(0.25), Fraction.Of(1.15));
+        Fraction Hc = _cachedHc * PressureRatio.Pow(Fraction.Of(0.55));
+        Fraction LewisEffKPerKpa = LewisKPerKpa / PressureRatio;
         Fraction HTotal = Hc + Fraction.Of(4.7);
         Fraction Ia = Fraction.One / HTotal;
         // ISO 7933 upright human solar load: absorptance (~0.68) * projected area (~0.32) ≈ 0.22.
@@ -339,8 +348,7 @@ internal sealed class ThermalState
             : Fraction.Zero;
         Fraction GarmentCapL = GarmentWaterCapacityL.Litres();
         Fraction TotalBodyHeatCap = BodyMassKg.Kg() * TissueSpecificHeatJPerKgK;
-        Fraction CcDt = TotalBodyHeatCap * (Fraction.One - ShellMassFrac) / DtSec.Seconds();
-        Fraction CsDt = TotalBodyHeatCap * ShellMassFrac / DtSec.Seconds();
+        Fraction Alpha = _shellAlphaFrac;
         Fraction MuscleExp = (-(DtSec / MuscleHeatTransportTauSec)).Exp();
         EnergyJ MuscleQ = MuscleHeatBufferJ;
         PowerW BasalCoreW = Sleeping ? PowerW.W(Fraction.Of(75.0)) : PowerW.W(Fraction.Of(105.0));
@@ -369,24 +377,32 @@ internal sealed class ThermalState
                 / (Fraction.One + GaggeCstr * ColdSignal);
             Skbf = (Skbf * (Fraction.Of(0.50) + Fraction.Of(0.50) * SweatHydrationScale))
                 .LimitTo(Fraction.Of(0.5), GaggeMaxSkbf);
-            // Gagge passive tissue conductance + active skin blood flow + shivering muscle
-            // perfusion conductance (0.026 W/K per W shivering; Tikuisis & Giesbrecht 1999).
-            Fraction CoreToSkin = Bsa * (Fraction.Of(5.28) + Fraction.Of(1.163) * Skbf)
-                + Fraction.Of(0.026) * SubShiverW.W();
 
-            // Gross metabolic power drives respiratory heat/water; thermal heat subtracts signed
-            // external work (positive uphill leaves body; negative downhill adds eccentric heat).
+            // Standard Gagge (1971) dynamic vasoconstricted shell mass fraction applied strictly
+            // to thermal capacitances; core-to-skin heat transfer occurs exclusively through CoreToSkin.
+            Alpha = (Fraction.Of(0.0418) + Fraction.Of(0.745) / (Skbf + Fraction.Of(0.585)))
+                .LimitTo(MinShellAlphaFrac, MaxShellAlphaFrac);
+            Fraction CcDt = TotalBodyHeatCap * (Fraction.One - Alpha) / DtSec.Seconds();
+            Fraction CsDt = TotalBodyHeatCap * Alpha / DtSec.Seconds();
+
+            // Gagge passive tissue conductance + active skin blood flow + shivering muscle
+            // perfusion conductance (0.032 W/K per W shivering; design/vitals-systems-design.md).
+            Fraction CoreToSkin = Bsa * (Fraction.Of(5.28) + Fraction.Of(1.163) * Skbf)
+                + Fraction.Of(0.032) * SubShiverW.W();
+
+            // Gross metabolic power drives respiratory heat/water (scaled by air density P / P_0);
+            // thermal heat subtracts signed external work (positive uphill leaves body; negative downhill adds eccentric heat).
             PowerW SubGrossMetW = PowerW.Max(PowerW.Zero, TotalMetabolicWatts - ShiveringWatts + SubShiverW);
             Fraction SubThermalMetW = (SubGrossMetW.W() - SignedExternalWorkWatts).Max(Fraction.Zero);
-            Fraction SubRespSensibleW = Fraction.Of(0.0014) * SubGrossMetW.W() * (Fraction.Of(34.0) - AmbientC);
+            Fraction SubRespSensibleW = Fraction.Of(0.0014) * SubGrossMetW.W() * (Fraction.Of(34.0) - AmbientC) * PressureRatio;
             Fraction SubRespLatentW = (Fraction.Of(0.0173) * SubGrossMetW.W()
-                * (Fraction.Of(5.87) - AmbientVaporKpa)).Max(Fraction.Zero);
+                * (Fraction.Of(5.87) - AmbientVaporKpa) * PressureRatio).Max(Fraction.Zero);
             Fraction SubRespW = SubRespSensibleW + SubRespLatentW;
             AccumRespWaterL += VolumeL.L(SubRespLatentW * DtSec.Seconds() / LatentHeatJPerL);
 
-            // Shivering heat is generated in deep skeletal muscle (core node) and reaches
-            // skin through tissue conductance CoreToSkin without heating cold epidermis directly.
-            Fraction CoreMetW = SubThermalMetW;
+            // Shivering heat splits 65% central core / 35% peripheral muscle shell (design/vitals-systems-design.md).
+            Fraction ShellShiverW = (Fraction.Of(0.35) * SubShiverW.W()).Min(SubThermalMetW);
+            Fraction CoreMetW = SubThermalMetW - ShellShiverW;
 
             // Buffer supra-basal exercise muscle heat through the working-muscle thermal
             // reservoir (tau = 180 s; Kenny et al. 2003), strictly conserving total body enthalpy
@@ -403,8 +419,8 @@ internal sealed class ThermalState
             Fraction DeliveredCoreMetW = (CoreMetW - SupraBasalExerciseW) + DeliveredExerciseW;
 
             Fraction VaporGradKpa = (TetensKpa(Skin) - AmbientVaporKpa).Max(Fraction.Zero);
-            Fraction RTotalEvap = (Icl / (LewisKPerKpa * PermeationIdx))
-                + (Fraction.One / (LewisKPerKpa * Hc * Fcl));
+            Fraction RTotalEvap = (Icl / (LewisEffKPerKpa * PermeationIdx))
+                + (Fraction.One / (LewisEffKPerKpa * Hc * Fcl));
             Fraction EMaxW = EffectiveBsa * VaporGradKpa / RTotalEvap;
 
             Fraction SkinWarm = (Skin - NeutralSkinTempC).Max(Fraction.Zero);
@@ -442,8 +458,8 @@ internal sealed class ThermalState
             Fraction DryLatentJPerL = LatentHeatJPerL
                 + FrozenFrac * (SublimationHeatJPerKg - LatentHeatJPerL);
             Fraction FrozenDiffScale = Fraction.One - Fraction.Of(0.75) * FrozenFrac;
-            Fraction GarmentEvapR = (Fraction.Of(0.5) * Icl / (LewisKPerKpa * PermeationIdx))
-                + (Fraction.One / (LewisKPerKpa * Hc * Fcl));
+            Fraction GarmentEvapR = (Fraction.Of(0.5) * Icl / (LewisEffKPerKpa * PermeationIdx))
+                + (Fraction.One / (LewisEffKPerKpa * Hc * Fcl));
             Fraction RInDry = Fraction.Of(0.5) * Icl;
             Fraction ROutDry = Fraction.Of(0.5) * Icl + (Fraction.One / (HTotal * Fcl));
             Fraction ClampedMidC = OuterGarmentC.Max(Fraction.Of(-80.0));
@@ -462,7 +478,7 @@ internal sealed class ThermalState
             Fraction A11 = CcDt + CoreToSkin;
             Fraction A22 = CsDt + CoreToSkin + DryCond;
             Fraction B1 = CcDt * Core.Celsius() + DeliveredCoreMetW - SubRespW;
-            Fraction B2 = CsDt * Skin.Celsius() + DryCond * OperativeC - TotalEvapW - GarmentEvapCoolW;
+            Fraction B2 = CsDt * Skin.Celsius() + ShellShiverW + DryCond * OperativeC - TotalEvapW - GarmentEvapCoolW;
             Fraction Det = A11 * A22 - CoreToSkin * CoreToSkin;
 
             Core = TempC.C(((B1 * A22 + CoreToSkin * B2) / Det)
@@ -487,6 +503,7 @@ internal sealed class ThermalState
         PowerW MeanShiverW = AccumShiverW / Fraction.Of(Substeps);
         CoreTempC = Core;
         SkinTempC = Skin;
+        _shellAlphaFrac = Alpha;
         MuscleHeatBufferJ = MuscleQ;
         Clothing.WetnessFrac = Wetness;
 
@@ -516,6 +533,7 @@ internal sealed class ThermalState
     {
         CoreTempC = Other.CoreTempC;
         SkinTempC = Other.SkinTempC;
+        _shellAlphaFrac = Other._shellAlphaFrac;
         MuscleHeatBufferJ = Other.MuscleHeatBufferJ;
         LastShiveringWatts = Other.LastShiveringWatts;
         LastSweatRate = Other.LastSweatRate;

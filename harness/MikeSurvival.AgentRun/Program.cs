@@ -176,8 +176,10 @@ public sealed class SurvivorRun
     {
         _world = new World(Route);
         // Eating is an act here: the world feeds the body nothing
-        // ambient, and the stomach is the only supply.
+        // ambient, and the stomach is the only supply. The survivor also
+        // carries 3 L of water in the pack rather than getting ambient hydration.
         _world.FoodFraction = FoodFraction.Fraction(0.0);
+        _world.AmbientHydration = false;
         _rationsKcal = EnergyKcal.Kcal(Fraction.Of(RationsKcal));
         _llm = Llm;
     }
@@ -301,13 +303,16 @@ public sealed class SurvivorRun
                             var Meal = EnergyKcal.Kcal(Fraction.Of(Eaten));
                             _world.Body.Perform(new Eat(Meal));
                             _rationsKcal -= Meal;
-                            _world.SetIntent(new Idling(LoadKg.Zero));
-                            AdvanceBy(Minutes);
+                        }
+                        _world.SetIntent(new Idling(LoadKg.Zero));
+                        AdvanceBy(Minutes);
+                        if (Eaten > 0.0)
+                        {
                             _blocks.AppendLine(
                                 $"- {_world.HourOfDay.Hours():00}:00 ate " +
                                 $"{Eaten:0} kcal");
-                            AppendNote(Note);
                         }
+                        AppendNote(Note);
                         break;
                     case "sleep":
                         double Wake = Step.TryGetProperty("wakeHour",

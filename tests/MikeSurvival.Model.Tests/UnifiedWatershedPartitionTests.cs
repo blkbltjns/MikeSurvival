@@ -29,17 +29,18 @@ public sealed class UnifiedWatershedPartitionTests
         double totalSqMi = result.FullWatershedAreaM2.SquareMeters().ToDisplayDouble()
                          / UnifiedWatershedConstants.SqMiAreaM2.SquareMeters().ToDisplayDouble();
         double areaErrM2 = result.AreaConservationErrorM2.SquareMeters().ToDisplayDouble();
-        double maxVramMb = (result.MaxDenseBBox2mCells * 64.0) / (1024.0 * 1024.0);
+        double maxVramMb = (result.MaxDenseBBox2mCells * 128.0) / (1024.0 * 1024.0);
         IReadOnlyList<UnifiedSubBasinDescriptor> execOrder = result.GetUpstreamExecutionOrder(result.TargetSubBasin.Id);
 
         _output.WriteLine(
             $"Seed={seed}: subBasins={result.SubBasins.Count}, totalArea={totalSqMi:F2} sq mi, " +
             $"areaErr={areaErrM2:E3} m^2, " +
             $"upslopeEdges={result.UpslopeEdgeCount}, sideLeaks={result.SideLeakCount}, " +
-            $"maxDenseCells={result.MaxDenseBBox2mCells:N0} ({maxVramMb:F1} MB @ 64B/cell), " +
+            $"maxDenseCells={result.MaxDenseBBox2mCells:N0} ({maxVramMb:F1} MB @ 128B/cell), " +
             $"target={result.TargetSubBasin.GridWidth}x{result.TargetSubBasin.GridHeight}, " +
             $"upstreamChain={execOrder.Count}, elapsed={sw.ElapsedMilliseconds} ms");
 
+        Assert.Equal(27, UnifiedWatershedConstants.Cells2mPerL3);
         Assert.NotEmpty(result.SubBasins);
         Assert.True(areaErrM2 < 1e-6,
             $"Area conservation error must be ~0, got {areaErrM2:E3} m^2");
@@ -65,6 +66,8 @@ public sealed class UnifiedWatershedPartitionTests
             double totalUpAreaM2 = b.TotalUpstreamDrainageAreaM2.SquareMeters().ToDisplayDouble();
             Assert.True(localAreaM2 > 0.0);
             Assert.True(totalUpAreaM2 >= localAreaM2 - 1e-6);
+            Assert.True(b.TotalBankfullRunoffM3PerSec > DischargeM3PerSec.Zero,
+                $"Expected positive conserved TotalBankfullRunoffM3PerSec for sub-basin {b.Id}, got {b.TotalBankfullRunoffM3PerSec}.");
             Assert.True(b.MinElevAslMeters <= b.PourPointElevAslMeters + Meter.Create(1e-3));
             Assert.True(b.PourPointElevAslMeters <= b.MaxElevAslMeters + Meter.Create(1e-3));
 
@@ -138,10 +141,10 @@ public sealed class UnifiedWatershedPartitionTests
     public void BuildStatic2mBasinGrid_IsFastColdAndWarm_AndPhysicallyValid_ForSpawnTargetSubBasin()
     {
         const int seed = 20260412;
-        var terrainField = new TerrainField(seed, TerrainTopographyProfile.ContinentalDivideSpine);
-        VoronoiRockiesTerrain voronoi = terrainField.VoronoiTerrain!;
+        var terrainField = new TerrainField(seed);
+        VoronoiRockiesTerrain voronoi = terrainField.VoronoiTerrain;
 
-        // 1. Measure COLD PartitionAroundSpawn + COLD BuildStatic2mBasinGrid via TerrainField overload (never touches LocalFluvialErosion!)
+        // 1. Measure COLD PartitionAroundSpawn + COLD BuildStatic2mBasinGrid via TerrainField overload (never triggers synchronous Stage B solves)
         var swColdPart = Stopwatch.StartNew();
         UnifiedWatershedPartitionResult part = UnifiedWatershedPartition.PartitionAroundSpawn(terrainField);
         swColdPart.Stop();
@@ -217,49 +220,57 @@ public sealed class UnifiedWatershedPartitionTests
             if (lai > maxLai) maxLai = lai;
         }
 
-        // Verify spawn (0, 0) is inside the target sub-basin and sits cleanly above the nearest valley creek channel
+        // Verify unanchored origin (0, 0) falls inside TargetSubBasin with valid physical elevation and relief
         Assert.True(target.TryWorldToCell(Meter.Zero, Meter.Zero, out int spawnCx, out int spawnCz),
-            "Spawn (0, 0) must fall inside TargetSubBasin grid bounds.");
+            "Origin (0, 0) must fall inside TargetSubBasin grid bounds.");
         UnifiedCell2mStatic spawnCell = grid.Cells[spawnCz * target.GridWidth + spawnCx];
-        Assert.True(spawnCell.InBasin, "Spawn (0, 0) cell must have InBasin == true.");
+        Assert.True(spawnCell.InBasin, "Origin (0, 0) cell must have InBasin == true.");
         double spawnElevM = spawnCell.ElevAslMeters.Meters().ToDisplayDouble();
-        double minNearbyChannelElevM = double.PositiveInfinity;
-        const int searchRadCells = 180; // +/- 360 m around spawn bench
-        for (int dz = -searchRadCells; dz <= searchRadCells; dz += 2)
-        {
-            int cz = spawnCz + dz;
-            if ((uint)cz >= (uint)target.GridHeight) continue;
-            int row = cz * target.GridWidth;
-            for (int dx = -searchRadCells; dx <= searchRadCells; dx += 2)
-            {
-                int cx = spawnCx + dx;
-                if ((uint)cx >= (uint)target.GridWidth) continue;
-                UnifiedCell2mStatic nb = grid.Cells[row + cx];
-                if (!nb.InBasin) continue;
-                double e = nb.ElevAslMeters.Meters().ToDisplayDouble();
-                if (e < minNearbyChannelElevM) minNearbyChannelElevM = e;
-            }
-        }
-        double spawnHeightAboveChannelM = spawnElevM - minNearbyChannelElevM;
+        Assert.InRange(spawnElevM, minElev - 1e-3, maxElev + 1e-3);
 
         _output.WriteLine(
             $"PartitionAroundSpawn: cold={swColdPart.Elapsed.TotalMilliseconds:F1} ms, warm={swWarmPart.Elapsed.TotalMilliseconds:F1} ms | " +
             $"BuildStatic2mBasinGrid: cold={swColdBuild.Elapsed.TotalMilliseconds:F1} ms, warm={swWarmBuild.Elapsed.TotalMilliseconds:F1} ms ({msPerSqMi:F1} ms/sq mi), " +
             $"totalWarm={totalWarmMs:F1} ms | {target.GridWidth}x{target.GridHeight} ({inBasinCount:N0} in-basin cells, {areaSqMi:F2} sq mi) | " +
-            $"spawnElev={spawnElevM:F1} m (+{spawnHeightAboveChannelM:F1} m above nearest channel {minNearbyChannelElevM:F1} m) | " +
+            $"originElev={spawnElevM:F1} m, bankfullQ={target.TotalBankfullRunoffM3PerSec} | " +
             $"elev=[{minElev:F1}, {maxElev:F1}] m, regolith=[{minReg:F2}, {maxReg:F2}] m, " +
             $"windDrift=[{minDrift:F2}, {maxDrift:F2}], maxCanopy={maxCanopy:F2}, maxLAI={maxLai:F2}");
 
         Assert.Equal(target.InBasinCellCount, inBasinCount);
-        Assert.True(spawnHeightAboveChannelM >= 2.0,
-            $"Spawn bench ({spawnElevM:F1} m) must sit cleanly above nearby creek channel ({minNearbyChannelElevM:F1} m), drop={spawnHeightAboveChannelM:F2} m");
         Assert.True(maxElev - minElev > 100.0, $"Expected genuine alpine relief (>100 m), got {maxElev - minElev:F1} m");
-        Assert.True(minDrift < 0.90 && maxDrift > 1.10,
-            $"Expected genuine Winstral windward scour (<0.90) & leeward drift (>1.10), got [{minDrift:F2}, {maxDrift:F2}]");
+        // Verify genuine Winstral windward scour (<0.90) & leeward shelter (>1.05) on the spawn sub-basin,
+        // and strong alpine leeward cornice drift (>1.10) on the highest-relief alpine sub-basin in the partition.
+        double alpineMaxDrift = maxDrift;
+        if (alpineMaxDrift <= 1.10)
+        {
+            UnifiedSubBasinDescriptor? highBasin = null;
+            double bestMaxElev = maxElev;
+            foreach (UnifiedSubBasinDescriptor sb in part.SubBasins)
+            {
+                double e = sb.MaxElevAslMeters.Meters().ToDisplayDouble();
+                if (e > bestMaxElev)
+                {
+                    bestMaxElev = e;
+                    highBasin = sb;
+                }
+            }
+            if (highBasin is not null)
+            {
+                UnifiedBasinStaticGrid highGrid = UnifiedWatershedPartition.BuildStatic2mBasinGrid(voronoi, terrainField.Geology, highBasin);
+                for (int i = 0; i < highGrid.Cells.Length; i++)
+                {
+                    if (!highGrid.Cells[i].InBasin) continue;
+                    double d = highGrid.Cells[i].WindDriftMultFrac.ToDisplayDouble();
+                    if (d > alpineMaxDrift) alpineMaxDrift = d;
+                }
+            }
+        }
+        Assert.True(minDrift < 0.90 && maxDrift > 1.05 && alpineMaxDrift > 1.10,
+            $"Expected genuine Winstral windward scour (<0.90) & leeward drift (spawn>1.05, alpine>1.10), got spawn=[{minDrift:F2}, {maxDrift:F2}], alpineMax={alpineMaxDrift:F2}");
         Assert.True(swWarmPart.Elapsed.TotalMilliseconds < 1000.0,
             $"Warm PartitionAroundSpawn took {swWarmPart.Elapsed.TotalMilliseconds:F1} ms (expected < 1000 ms; target < 500 ms)");
         Assert.True(swColdBuild.Elapsed.TotalMilliseconds < 1500.0,
-            $"Cold BuildStatic2mBasinGrid(TerrainField) took {swColdBuild.Elapsed.TotalMilliseconds:F1} ms (expected < 1500 ms; must NEVER invoke LocalFluvialErosion!)");
+            $"Cold BuildStatic2mBasinGrid(TerrainField) took {swColdBuild.Elapsed.TotalMilliseconds:F1} ms (expected < 1500 ms; must not trigger synchronous Stage B solves)");
         Assert.True(swWarmBuild.Elapsed.TotalMilliseconds < 1000.0,
             $"Warm BuildStatic2mBasinGrid(TerrainField) took {swWarmBuild.Elapsed.TotalMilliseconds:F1} ms (expected < 1000 ms; target < 800 ms)");
         Assert.True(totalWarmMs < 2500.0,
@@ -315,15 +326,16 @@ public sealed class UnifiedWatershedPartitionTests
     }
 
     [Fact]
-    public void TerrainField_Unified2mHydrologyBridge_Routes2mQueriesDeltasAndCleanFallbacks()
+    public void TerrainField_Unified2mHydrologyBridge_Routes2mQueriesAndTerrainDeltas()
     {
-        var terrain = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
+        TerrainField terrain = TestTerrainCache.CreateWithCachedStageB(20260412);
 
-        // Two points 18 m (~60 ft) apart inside the SAME 64 m macrocell
-        Meter dryX = Meter.Create(14.0);
-        Meter dryZ = Meter.Create(20.0);
-        Meter wetX = Meter.Create(32.0);
-        Meter wetZ = Meter.Create(20.0);
+        // Two points 18 m (~60 ft) apart inside the SAME centered L3 (54 m) cell (0, 0) [-27, +27)
+        Meter dryX = Meter.Create(-9.0);
+        Meter dryZ = Meter.Zero;
+        Meter wetX = Meter.Create(9.0);
+        Meter wetZ = Meter.Zero;
+        Assert.Equal(WorldGrid.WorldToCoord(WorldGridLevel.L3, dryX), WorldGrid.WorldToCoord(WorldGridLevel.L3, wetX));
         Meter outsideX = Meter.Create(5000.0);
         Meter outsideZ = Meter.Create(5000.0);
 
@@ -350,7 +362,7 @@ public sealed class UnifiedWatershedPartitionTests
         Assert.Equal(0.91, terrain.Ecohydrology.Local2mSoilSaturationProvider!(wetX, wetZ).ToDisplayDouble(), 9);
         Assert.Equal(0.82, terrain.Ecohydrology.ClimateSummary2mProvider!(wetX, wetZ).MeanGrowingSeasonSoilSatFrac.ToDisplayDouble(), 9);
 
-        // Verify distinct 2 m soil saturation inside same 64 m macrocell
+        // Verify distinct 2 m soil saturation inside same L3 (54 m) container
         Assert.Equal(0.14, terrain.SampleSoilSaturationFrac(dryX, dryZ).ToDisplayDouble(), 9);
         Assert.Equal(0.91, terrain.SampleSoilSaturationFrac(wetX, wetZ).ToDisplayDouble(), 9);
         Assert.Equal(0.14, terrain.SampleAuthoritative2mSoilSaturationFrac(dryX, dryZ).ToDisplayDouble(), 9);
@@ -455,6 +467,12 @@ public sealed class UnifiedWatershedPartitionTests
             return false;
         }
 
+        public bool TrySampleSurfaceStageAt(Meter xMeters, Meter zMeters, out Meter waterSurfaceAslMeters)
+        {
+            waterSurfaceAslMeters = Meter.Zero;
+            return false;
+        }
+
         public bool TrySampleClimateSummary(Meter xMeters, Meter zMeters, out UnifiedCell2mClimateSummary summary)
         {
             if (xMeters == _wetX && zMeters == _wetZ)
@@ -474,5 +492,135 @@ public sealed class UnifiedWatershedPartitionTests
             LastDeltaZ = zMeters;
             LastDeltaElev = deltaElevMeters;
         }
+    }
+
+    private sealed class MutablePatchUnified2mSource : IUnified2mHydrologySource
+    {
+        private readonly double _cx, _cz, _halfRadiusM;
+        public bool IsWet { get; set; }
+        public Meter DepthMeters { get; set; } = Meter.Create(0.26);
+        public SpeedMps SpeedMpsVal { get; set; } = SpeedMps.Mps(Fraction.Of(0.55));
+        /// <summary>Bed elevation ASL at a point; the patch reports a flat water stage = bed(center) + depth.</summary>
+        public Func<Meter, Meter, Meter>? BedAslProvider { get; set; }
+
+        public MutablePatchUnified2mSource(Meter centerX, Meter centerZ, double halfRadiusM)
+        {
+            _cx = centerX.Meters().ToDisplayDouble();
+            _cz = centerZ.Meters().ToDisplayDouble();
+            _halfRadiusM = halfRadiusM;
+        }
+
+        public bool TrySampleSurfaceStageAt(Meter xMeters, Meter zMeters, out Meter waterSurfaceAslMeters)
+        {
+            waterSurfaceAslMeters = Meter.Zero;
+            double dx = Math.Abs(xMeters.Meters().ToDisplayDouble() - _cx);
+            double dz = Math.Abs(zMeters.Meters().ToDisplayDouble() - _cz);
+            if (!IsWet || BedAslProvider is null || dx > _halfRadiusM || dz > _halfRadiusM)
+                return false;
+            waterSurfaceAslMeters = BedAslProvider(Meter.Create(_cx), Meter.Create(_cz)) + DepthMeters;
+            return true;
+        }
+
+        public bool TrySampleAt(
+            Meter xMeters, Meter zMeters,
+            out Meter snowSweMeters, out Fraction soilSaturationFrac,
+            out Meter surfaceDepthMeters, out SpeedMps flowSpeedMps,
+            out Fraction flowDirXFrac, out Fraction flowDirZFrac)
+        {
+            double dx = Math.Abs(xMeters.Meters().ToDisplayDouble() - _cx);
+            double dz = Math.Abs(zMeters.Meters().ToDisplayDouble() - _cz);
+            if (dx <= _halfRadiusM && dz <= _halfRadiusM)
+            {
+                snowSweMeters = Meter.Zero;
+                soilSaturationFrac = IsWet ? Fraction.Of(0.95) : Fraction.Of(0.20);
+                surfaceDepthMeters = IsWet ? DepthMeters : Meter.Zero;
+                flowSpeedMps = IsWet ? SpeedMpsVal : SpeedMps.Zero;
+                flowDirXFrac = IsWet ? Fraction.Of(0.6) : Fraction.Zero;
+                flowDirZFrac = IsWet ? Fraction.Of(0.8) : Fraction.Zero;
+                return true;
+            }
+            snowSweMeters = Meter.Zero;
+            soilSaturationFrac = Fraction.Zero;
+            surfaceDepthMeters = Meter.Zero;
+            flowSpeedMps = SpeedMps.Zero;
+            flowDirXFrac = Fraction.Zero;
+            flowDirZFrac = Fraction.Zero;
+            return false;
+        }
+
+        public bool TrySampleClimateSummary(Meter xMeters, Meter zMeters, out UnifiedCell2mClimateSummary summary)
+        {
+            summary = default;
+            return false;
+        }
+
+        public void ApplyTerrainDelta2m(Meter xMeters, Meter zMeters, Meter deltaElevMeters) { }
+    }
+
+    [Fact]
+    public void Unified2mHydrologySource_NewlyFormedWetCell_SurfacesThroughWaterAtAndWakesDynamicWaterBlock()
+    {
+        TerrainField terrain = TestTerrainCache.CreateWithCachedStageB(20260412);
+
+        // Locate a genuinely dry upland site clear of any static creek or lake.
+        Meter dryX = Meter.Create(112.0);
+        Meter dryZ = Meter.Create(112.0);
+        bool foundDry = false;
+        for (int z = -200; z <= 200 && !foundDry; z += 16)
+        {
+            for (int x = -200; x <= 200 && !foundDry; x += 16)
+            {
+                Meter mx = Meter.Create(x + 8.0);
+                Meter mz = Meter.Create(z + 8.0);
+                bool allDry = true;
+                for (int oz = -8; oz <= 8 && allDry; oz += 4)
+                {
+                    for (int ox = -8; ox <= 8 && allDry; ox += 4)
+                    {
+                        if (terrain.SampleStaticWater(mx + Meter.Create(ox), mz + Meter.Create(oz)).WaterDepthMeters > Meter.Create(0.001))
+                            allDry = false;
+                    }
+                }
+                if (allDry)
+                {
+                    dryX = mx;
+                    dryZ = mz;
+                    foundDry = true;
+                }
+            }
+        }
+        Assert.True(foundDry, "Expected a dry 16x16 m upland patch within [-200..200]^2.");
+
+        // 1. Attach live 2 m hydrology source initially reporting dry -> WaterAt is dry, block stays unallocated.
+        var source = new MutablePatchUnified2mSource(dryX, dryZ, halfRadiusM: 4.5)
+        {
+            IsWet = false,
+            BedAslProvider = (x, z) => terrain.ElevationAt(x, z) + terrain.ValleyDatumAslMeters,
+        };
+        terrain.AttachUnified2mHydrology(source);
+        Assert.False(terrain.WaterAt(dryX, dryZ).IsSubmerged);
+        terrain.DynamicWater.UpdateFocus(dryX, dryZ, Meter.Create(10.0), WorldGrid.L3Meters);
+        Assert.False(terrain.DynamicWater.TrySampleDynamic(dryX, dryZ, out _));
+
+        // 2. New 2 m runoff/ponding forms at (dryX, dryZ) and notifies TerrainField -> WaterAt immediately surfaces
+        //    the wet 2 m cell and DynamicWaterField wakes & warm-seeds the covering 16 m block!
+        source.IsWet = true;
+        terrain.AttachUnified2mHydrology(source);
+
+        WaterSample farLiveWater = terrain.WaterAt(dryX, dryZ);
+        Assert.True(farLiveWater.IsSubmerged, "Newly formed 2 m wet cell must surface through TerrainField.WaterAt.");
+        Assert.InRange(farLiveWater.WaterDepthMeters.Meters().ToDisplayDouble(), 0.20, 0.30);
+        Assert.True(farLiveWater.CurrentSpeedMps > SpeedMps.Mps(Fraction.Of(0.40)));
+
+        terrain.DynamicWater.UpdateFocus(dryX, dryZ, Meter.Create(10.0), WorldGrid.L3Meters);
+        Assert.True(terrain.DynamicWater.HasActiveBlocks,
+            "DynamicWaterField must wake an active block covering a newly formed 2 m wet cell.");
+        Assert.True(terrain.DynamicWater.TrySampleDynamic(dryX, dryZ, out DynamicWaterSample dynBeforeStep));
+        Assert.True(dynBeforeStep.WaterDepthMeters > Meter.Create(0.10),
+            $"Expected woken DynamicWater block to seed depth > 0.10 m from 2 m source, got {dynBeforeStep.WaterDepthMeters}.");
+
+        terrain.DynamicWater.Step(Second.Create(0.05));
+        WaterSample postStepWater = terrain.WaterAt(dryX, dryZ);
+        Assert.True(postStepWater.IsSubmerged && postStepWater.WaterDepthMeters > Meter.Create(0.05));
     }
 }

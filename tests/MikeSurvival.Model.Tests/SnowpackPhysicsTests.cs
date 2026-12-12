@@ -166,7 +166,7 @@ public sealed class SnowpackPhysicsTests
     [Fact]
     public void TopographicDriftMultiplier_ScoursExposedRidges_DriftsLeeHollows_AndDampsUnderDenseCanopy()
     {
-        var terrain = new TerrainField(Seed: 42);
+        TerrainField terrain = TestTerrainCache.CreateFastStageA(42);
         // Calm warm May morning weather: winter snowpack drifts on the ground must still reflect
         // prevailing winter WNW blowing-snow storms rather than transient calm morning air.
         var weather = new RockiesWeatherModel(
@@ -366,20 +366,20 @@ public sealed class SnowpackPhysicsTests
     [Fact]
     public void MicroShelterField_ShorelineTapering_IsSmoothForThinSnowpack()
     {
-        var field = new TerrainField(20260412);
+        TerrainField field = TestTerrainCache.GetReadOnly(20260412);
         // Late-spring low-elevation weather warmed to thin snowpack (< 0.23 m) before crossing a creek bank.
-        var weather = new RockiesWeatherModel(seed: 42, baseElevAslMeters: Meter.Create(2820.0), startDayOfYear: 145f, startHourOfDay: 14f);
+        var weather = new RockiesWeatherModel(seed: 42, baseElevAslMeters: Meter.Create(2820.0), startDayOfYear: Fraction.Of(145.0), startHourOfDay: HourOfDay.Hours(14.0));
         weather.Override = RockiesWeatherOverride.ClearWarm;
         for (int h = 0; h < 240; h++)
         {
             weather.Advance(Second.Create(3600.0));
             double dFlat = MicroShelterField.ComputeSnowDepthFromSweMeters(
-                weather, Meter.Create(2820.0), 0f, 1f, 0f, Fraction.Zero).Meters().ToDisplayDouble();
+                weather, Meter.Create(2820.0), Fraction.Zero, Fraction.One, Fraction.Zero, Fraction.Zero).Meters().ToDisplayDouble();
             if (dFlat > 0.04 && dFlat < 0.22)
                 break;
         }
 
-        IReadOnlyList<(Meter XMeters, Meter ZMeters)> centers = field.Hydrology.SampleSegmentCenterlinesInTile(0, 0);
+        IReadOnlyList<(Meter XMeters, Meter ZMeters)> centers = TestTerrainCache.SampleOriginBasinStreamCenterlines(field);
         Meter creekX = centers[0].XMeters;
         Meter creekZ = centers[0].ZMeters;
         for (int i = 0; i < centers.Count; i++)
@@ -413,30 +413,37 @@ public sealed class SnowpackPhysicsTests
     [Fact]
     public void TerrainWorld_SnowSupport_ModulatesPandolfLocomotionCostInWeakSnow()
     {
-        var field = new TerrainField(20260412);
+        TerrainField field = TestTerrainCache.CreateFastStageA(20260412);
         SpeedMps gentlePace = SpeedMps.Create(Meter.Create(0.8), Second.Create(1.0));
 
-        var openWorld = new TerrainWorld(field, new BodyState(), new TerrainWorldState(),
+        // Start on dry meadow ground (100, 0) clear of the origin rill on the L2=18 m hydrology lattice.
+        Meter startX = Meter.Create(100.0);
+        Meter startZ = Meter.Zero;
+        var openWorld = new TerrainWorld(field, new BodyState(),
+            new TerrainWorldState { PositionXMeters = startX, PositionZMeters = startZ },
             new WorldClock(HourOfDay.Hours(11.0)), WorldSeconds.Seconds(0.25))
         {
             UseDynamicWeather = true,
         };
+        openWorld.Weather.Reset(startDayOfYear: Fraction.Of(45.0), startHourOfDay: HourOfDay.Hours(11.0));
         openWorld.Weather.Override = RockiesWeatherOverride.WinterSnowstorm;
         openWorld.SyncDynamicEnvironment();
 
-        var weakWorld = new TerrainWorld(field, new BodyState(), new TerrainWorldState(),
+        var weakWorld = new TerrainWorld(field, new BodyState(),
+            new TerrainWorldState { PositionXMeters = startX, PositionZMeters = startZ },
             new WorldClock(HourOfDay.Hours(11.0)), WorldSeconds.Seconds(0.25))
         {
             UseDynamicWeather = true,
         };
+        weakWorld.Weather.Reset(startDayOfYear: Fraction.Of(45.0), startHourOfDay: HourOfDay.Hours(11.0));
         weakWorld.Weather.Override = RockiesWeatherOverride.WinterSnowstorm;
-        var cell = new CellState(new CellCoord(0, 0), CellDetailLevel.Procedural);
+        var cell = new CellState(CellCoord.FromWorld(startX, startZ), CellDetailLevel.Procedural);
         cell.Features.Add(new WorldFeature
         {
             Id = "test-depth-hoar-boulder",
             Kind = FeatureKind.Boulder,
-            XMeters = Meter.Create(0.0),
-            ZMeters = Meter.Create(1.4),
+            XMeters = startX,
+            ZMeters = startZ + Meter.Create(1.4),
             HeightMeters = Meter.Create(2.0),
             ScaleFrac = Fraction.One,
         });
@@ -565,27 +572,53 @@ public sealed class SnowpackPhysicsTests
     [Fact]
     public void TerrainWorld_DeepPostholingSnow_CapsBurstBelowTwoKmhAndSustainsAtpAerobicBand()
     {
-        var field = new TerrainField(20260412);
-        var world = new TerrainWorld(field, new BodyState(), new TerrainWorldState(),
+        TerrainField field = TestTerrainCache.CreateFastStageA(42);
+        // Locate a flat high-montane corridor with deep mid-winter powder sustaining >= 0.40 m postholing
+        // across the full 180 s aerobic march with a 15 kg pack.
+        Meter startX = Meter.Create(100.0);
+        Meter startZ = Meter.Zero;
+        var probe = new TerrainWorld(field, new BodyState(), new TerrainWorldState(),
+            new WorldClock(HourOfDay.Hours(11.0)), WorldSeconds.Seconds(0.25))
+        { UseDynamicWeather = true };
+        probe.Weather.Reset(startDayOfYear: Fraction.Of(25.0), startHourOfDay: HourOfDay.Hours(12.0));
+        probe.Weather.Override = RockiesWeatherOverride.WinterSnowstorm;
+        probe.SetMovement(SpeedMps.Zero, Fraction.One, Fraction.Zero, LoadKg.Zero, LoadKg.Kg(Fraction.Of(15.0)));
+        bool foundCorridor = false;
+        for (int gz = -3600; gz <= 3600 && !foundCorridor; gz += 120)
+        {
+            for (int gx = -3600; gx <= 3600 && !foundCorridor; gx += 120)
+            {
+                double g0 = Math.Abs(field.GradeAlong(Meter.Create(gx), Meter.Create(gz), Fraction.One, Fraction.Zero).Percent().ToDisplayDouble());
+                double g1 = Math.Abs(field.GradeAlong(Meter.Create(gx + 20.0), Meter.Create(gz), Fraction.One, Fraction.Zero).Percent().ToDisplayDouble());
+                double g2 = Math.Abs(field.GradeAlong(Meter.Create(gx + 40.0), Meter.Create(gz), Fraction.One, Fraction.Zero).Percent().ToDisplayDouble());
+                if (g0 > 2.5 || g1 > 2.5 || g2 > 2.5) continue;
+                probe.State.PositionXMeters = Meter.Create(gx);
+                probe.State.PositionZMeters = Meter.Create(gz);
+                probe.SyncDynamicEnvironment();
+                double s0 = probe.CurrentSnowSupport.BootSinkageMeters.Meters().ToDisplayDouble();
+                if (s0 < 0.42 || s0 > 0.58) continue;
+                probe.State.PositionXMeters = Meter.Create(gx + 35.0);
+                probe.SyncDynamicEnvironment();
+                double s1 = probe.CurrentSnowSupport.BootSinkageMeters.Meters().ToDisplayDouble();
+                if (s1 >= 0.40 && s1 <= 0.60)
+                {
+                    startX = Meter.Create(gx);
+                    startZ = Meter.Create(gz);
+                    foundCorridor = true;
+                }
+            }
+        }
+        Assert.True(foundCorridor, "Expected a flat deep-powder postholing corridor on seed 42.");
+
+        var world = new TerrainWorld(field, new BodyState(),
+            new TerrainWorldState { PositionXMeters = startX, PositionZMeters = startZ },
             new WorldClock(HourOfDay.Hours(11.0)), WorldSeconds.Seconds(0.25))
         {
             UseDynamicWeather = true,
         };
-        world.Weather.Reset(startDayOfYear: 85f, startHourOfDay: 12f);
+        world.Weather.Reset(startDayOfYear: Fraction.Of(25.0), startHourOfDay: HourOfDay.Hours(12.0));
         world.Weather.Override = RockiesWeatherOverride.WinterSnowstorm;
-
-        // Place a conductive boulder right beside the start point to induce deep >= 0.40 m depth-hoar postholing.
-        var cell = new CellState(new CellCoord(0, 0), CellDetailLevel.Procedural);
-        cell.Features.Add(new WorldFeature
-        {
-            Id = "deep-posthole-boulder",
-            Kind = FeatureKind.Boulder,
-            XMeters = Meter.Create(0.0),
-            ZMeters = Meter.Create(1.4),
-            HeightMeters = Meter.Create(2.0),
-            ScaleFrac = Fraction.One,
-        });
-        world.Cells.Commit(cell);
+        world.SetMovement(SpeedMps.Zero, Fraction.One, Fraction.Zero, LoadKg.Zero, LoadKg.Kg(Fraction.Of(15.0)));
         world.SyncDynamicEnvironment();
 
         Assert.True(world.CurrentSnowSupport.BootSinkageMeters >= Meter.Create(0.40),

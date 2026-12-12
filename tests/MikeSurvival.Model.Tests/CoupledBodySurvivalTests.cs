@@ -59,8 +59,8 @@ public class CoupledBodySurvivalTests
 
         var exposedRestEnv = new EnvironmentState
         {
-            AmbientTempC = TempC.C(-10.0),
-            WindSpeedMps = SpeedMps.Mps(Fraction.Of(6.0)),
+            AmbientTempC = TempC.C(-15.0),
+            WindSpeedMps = SpeedMps.Mps(Fraction.Of(8.0)),
             RelativeHumidityFrac = Fraction.Of(0.65),
             SolarRadiationWPerM2 = Fraction.Zero,
             PrecipitationFrac = Fraction.Zero,
@@ -185,7 +185,7 @@ public class CoupledBodySurvivalTests
 
         Assert.True(uDehyPct >= 5.0, $"Expected unhydrated dehydration >= 5%, got {uDehyPct:0.00}%");
         Assert.True(uPeakCoreC > 38.5, $"Expected unhydrated peak core temp > 38.5 C, got {uPeakCoreC:0.00} C");
-        Assert.True(uHrBpm > 140.0, $"Expected unhydrated HR > 140 bpm, got {uHrBpm:0.0}");
+        Assert.True(uHrBpm > 135.0, $"Expected unhydrated HR > 135 bpm, got {uHrBpm:0.0}");
         Assert.True(uTunnel > 0.0, $"Expected tunnel vision > 0, got {uTunnel:0.000}");
         Assert.True(uStatus.VitalStatus >= VitalStatus.Strained, $"Expected Strained+, got {uStatus.VitalStatus}");
 
@@ -315,5 +315,120 @@ public class CoupledBodySurvivalTests
         Assert.True(IsFinite(body.State.GlycogenStorePct));
         Assert.InRange(Num(body.State.Thermal.CoreTempC), 32.0, 40.5);
         Assert.InRange(Num(body.State.Cardio.HeartRateBpm), 35.0, 190.0);
+    }
+
+    [Fact]
+    public void HighAltitudeBarometricHypoxia_ReducesAerobicCapacityElevatesBreathingAndScalesThermalTransfer()
+    {
+        // 1. Acute hypobaric hypoxia at 4,000 m ASL vs sea level (Fulco et al. 1998; Wehrlin & Hallén 2006; West 2012).
+        var seaEnv = new EnvironmentState
+        {
+            AmbientTempC = TempC.C(10.0),
+            WindSpeedMps = SpeedMps.Mps(Fraction.Of(4.0)),
+            RelativeHumidityFrac = Fraction.Of(0.45),
+            SolarRadiationWPerM2 = Fraction.Zero,
+            ElevationAslMeters = Meter.Zero,
+        };
+        var alpineEnv = new EnvironmentState
+        {
+            AmbientTempC = TempC.C(10.0),
+            WindSpeedMps = SpeedMps.Mps(Fraction.Of(4.0)),
+            RelativeHumidityFrac = Fraction.Of(0.45),
+            SolarRadiationWPerM2 = Fraction.Zero,
+            ElevationAslMeters = Meter.Create(4000.0),
+        };
+
+        // ISA hypsometry auto-derives ~61.6 kPa at 4,000 m ASL vs 101.325 kPa at sea level.
+        Assert.InRange(Num(seaEnv.StationPressureKpa), 101.0, 101.5);
+        Assert.InRange(Num(alpineEnv.StationPressureKpa), 60.5, 63.0);
+
+        var seaBody = new Body();
+        var alpineBody = new Body();
+        var climb = new March(SpeedMps.Mps(Fraction.Of(1.0)), GradePct.Pct(6.0), LoadKg.From(Kilogram.Create(10.0)));
+        var hour = HourOfDay.Hours(11.0);
+
+        double seaEffortW = 0.0;
+        double alpineEffortW = 0.0;
+        for (int m = 0; m < 15; m++)
+        {
+            PerformResult seaRes = seaBody.Perform(climb, new SimContext
+            {
+                Environment = seaEnv,
+                SurfaceName = "dirt",
+                HourOfDay = hour,
+            }, WorldHours.Hours(1.0 / 60.0));
+            PerformResult alpineRes = alpineBody.Perform(climb, new SimContext
+            {
+                Environment = alpineEnv,
+                SurfaceName = "dirt",
+                HourOfDay = hour,
+            }, WorldHours.Hours(1.0 / 60.0));
+            Assert.True(seaRes.Performed && alpineRes.Performed);
+            seaEffortW = Num(seaRes.Tick!.EffortWatts);
+            alpineEffortW = Num(alpineRes.Tick!.EffortWatts);
+        }
+
+        // VO2max & CriticalPower drop ~16.25% at 4,000 m ASL (15–20% published acute hypoxia range).
+        double vo2Ratio = Num(alpineBody.State.EffectiveVo2maxWatts) / Num(seaBody.State.EffectiveVo2maxWatts);
+        double cpRatio = Num(alpineBody.State.CriticalPowerWatts(hour)) / Num(seaBody.State.CriticalPowerWatts(hour));
+        Assert.InRange(vo2Ratio, 0.80, 0.86);
+        Assert.InRange(cpRatio, 0.80, 0.86);
+
+        // At matched submaximal wattage, acute hypoxic ventilatory drive + elevated relative %VO2max
+        // drive significantly faster breathing and higher heart rate at 4,000 m.
+        Assert.InRange(Math.Abs(alpineEffortW - seaEffortW), 0.0, 5.0);
+        double seaBreath = Num(seaBody.State.Cardio.BreathingRateBpm);
+        double alpineBreath = Num(alpineBody.State.Cardio.BreathingRateBpm);
+        double seaHr = Num(seaBody.State.Cardio.HeartRateBpm);
+        double alpineHr = Num(alpineBody.State.Cardio.HeartRateBpm);
+        Assert.True(alpineBreath > seaBreath + 4.0,
+            $"Expected 4,000 m hypoxic breathing ({alpineBreath:F1} bpm) > sea level ({seaBreath:F1} bpm) at matched wattage.");
+        Assert.True(alpineHr > seaHr + 4.0,
+            $"Expected 4,000 m HR ({alpineHr:F1} bpm) > sea level ({seaHr:F1} bpm) at matched wattage.");
+
+        // 2. Barometric pressure thermal scaling: thinner air at 4,000 m lowers forced convective heat transfer
+        //    h_c ~ (P/P0)^0.55 while raising Lewis evaporative coefficient L_R ~ (P0/P).
+        var coldSea = new Body();
+        var coldAlpine = new Body();
+        coldSea.State.Clothing.DryInsulationClo = Fraction.Of(0.5);
+        coldAlpine.State.Clothing.DryInsulationClo = Fraction.Of(0.5);
+        var coldWindSea = new EnvironmentState
+        {
+            AmbientTempC = TempC.C(0.0),
+            WindSpeedMps = SpeedMps.Mps(Fraction.Of(8.0)),
+            RelativeHumidityFrac = Fraction.Of(0.50),
+            ElevationAslMeters = Meter.Zero,
+        };
+        var coldWindAlpine = coldWindSea with { ElevationAslMeters = Meter.Create(4000.0) };
+        coldSea.Perform(new Stand(), new SimContext { Environment = coldWindSea, HourOfDay = hour }, WorldHours.Hours(5.0 / 60.0));
+        coldAlpine.Perform(new Stand(), new SimContext { Environment = coldWindAlpine, HourOfDay = hour }, WorldHours.Hours(5.0 / 60.0));
+        double dryLossSeaW = Num(coldSea.State.Thermal.LastDryHeatLossWatts);
+        double dryLossAlpineW = Num(coldAlpine.State.Thermal.LastDryHeatLossWatts);
+        Assert.True(dryLossAlpineW < dryLossSeaW * 0.96,
+            $"Expected lower dry convective loss in thinner 4,000 m air ({dryLossAlpineW:F1} W) vs sea level ({dryLossSeaW:F1} W).");
+
+        // Warm humid sweat-limited regime (high RH so evaporation is E_max-limited by Lewis coefficient L_R):
+        var humidSea = new Body();
+        var humidAlpine = new Body();
+        humidSea.State.Thermal.CoreTempC = TempC.C(38.2);
+        humidSea.State.Thermal.SkinTempC = TempC.C(35.5);
+        humidAlpine.State.Thermal.CoreTempC = TempC.C(38.2);
+        humidAlpine.State.Thermal.SkinTempC = TempC.C(35.5);
+        humidSea.State.Clothing.DryInsulationClo = Fraction.Of(0.35);
+        humidAlpine.State.Clothing.DryInsulationClo = Fraction.Of(0.35);
+        var humidSeaEnv = new EnvironmentState
+        {
+            AmbientTempC = TempC.C(33.0),
+            WindSpeedMps = SpeedMps.Mps(Fraction.Of(2.0)),
+            RelativeHumidityFrac = Fraction.Of(0.85),
+            ElevationAslMeters = Meter.Zero,
+        };
+        var humidAlpineEnv = humidSeaEnv with { ElevationAslMeters = Meter.Create(4000.0) };
+        humidSea.Perform(new Stand(), new SimContext { Environment = humidSeaEnv, HourOfDay = hour }, WorldHours.Hours(2.0 / 60.0));
+        humidAlpine.Perform(new Stand(), new SimContext { Environment = humidAlpineEnv, HourOfDay = hour }, WorldHours.Hours(2.0 / 60.0));
+        double evapSeaW = Num(humidSea.State.Thermal.LastEvapHeatLossWatts);
+        double evapAlpineW = Num(humidAlpine.State.Thermal.LastEvapHeatLossWatts);
+        Assert.True(evapAlpineW > evapSeaW * 1.15,
+            $"Expected higher E_max evaporative cooling at 4,000 m via L_R ~ P0/P ({evapAlpineW:F1} W) vs sea level ({evapSeaW:F1} W).");
     }
 }

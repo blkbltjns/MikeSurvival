@@ -112,7 +112,7 @@ public readonly struct EcoGuildSlots<T> : IEquatable<EcoGuildSlots<T>>
 }
 
 /// <summary>
-/// Individual tree, sapling, or standing dead snag owned by a Tier-1 64 m Unified Cell
+/// Individual tree, sapling, or standing dead snag owned by a Tier-1 L3 (54 m) Unified Cell
 /// (canonical <see cref="StableId"/>-sorted).
 /// </summary>
 public struct EcoTree : IEquatable<EcoTree>
@@ -332,7 +332,7 @@ public struct EcoStump : IEquatable<EcoStump>
 }
 
 /// <summary>
-/// Compacted distant-cell hydrology and far-ring impostor summary retained when a Tier-1 64 m
+/// Compacted distant-cell hydrology and far-ring impostor summary retained when a Tier-1 L3 (54 m)
 /// cell is outside the active render horizon. Raw organism arrays are released and re-materialized
 /// bit-identically from <c>worldSeed</c> on approach (design/ecohydrology-design.md §2, §5).
 /// </summary>
@@ -828,8 +828,8 @@ public struct EcoWaterEnergyAudit
 }
 
 /// <summary>
-/// Read-only Tier-1 64 m cell feature and ecohydrology coupling view returned by
-/// <see cref="EcohydrologyField.GetCellFeatures(int, int)"/> for <c>WatershedHydrologyHistory</c>,
+/// Read-only Tier-1 L3 (54 m) cell feature and ecohydrology coupling view returned by
+/// <see cref="EcohydrologyField.GetCellFeatures(int, int)"/> for <c>IUnified2mHydrologySource</c>,
 /// <c>DynamicWaterField</c>, <c>MicroShelterField</c>, <c>SnowpackPhysics</c>, and <c>TerrainStreamer3D</c>.
 /// </summary>
 public readonly struct EcoCellFeaturesView
@@ -1139,7 +1139,7 @@ public static class EcoGuildCatalog
             extinctionK: Fraction.Of(0.54), maxLaiCap: LeafAreaIndex.Of(4.5), winterBranchRatio: Fraction.Of(0.08), snowLoadBarSMeters: Meter.Create(0.0012),
             tMinC: TempC.C(2.0), tOptC: TempC.C(17.5), tMaxC: TempC.C(32.0), gddMin: DegreeDaysC.DegreeDays(350.0), gddOpt: DegreeDaysC.DegreeDays(680.0),
             sWp: Fraction.Of(0.36), sOpt: Fraction.Of(0.64), sAnox0: Fraction.Of(0.90), sAnox1: Fraction.Of(0.99),
-            minSoilDepthMeters: Meter.Create(0.45), maxRootDepthMeters: Meter.Create(1.20), maxSlopeFrac: Fraction.Of(0.32),
+            minSoilDepthMeters: Meter.Create(0.45), maxRootDepthMeters: Meter.Create(1.20), maxSlopeFrac: Fraction.Of(0.24),
             dMaxMeters: Meter.Create(0.46), hMaxMeters: Meter.Create(20.5), growthGMetersPerYear: Fraction.Of(2.40), ageMaxYears: WorldYears.Years(130.0),
             crownC: Fraction.Of(4.3), crownBeta: Fraction.Of(0.55), leafAlpha: Fraction.Of(1050.0),
             jenkinsB0: Fraction.Of(-2.2094), jenkinsB1: Fraction.Of(2.3867),
@@ -1165,7 +1165,7 @@ public static class EcoGuildCatalog
 
         // 4: DryShrub (Artemisia tridentata / Ribes / Juniperus)
         new EcoGuildSpec(
-            PlantGuild.DryShrub, isTree: false, isShrub: true, isEvergreen: true, isShadeTolerant: false,
+            PlantGuild.DryShrub, isTree: false, isShrub: true, isEvergreen: false, isShadeTolerant: false,
             extinctionK: Fraction.Of(0.52), maxLaiCap: LeafAreaIndex.Of(2.2), winterBranchRatio: Fraction.Of(0.64), snowLoadBarSMeters: Meter.Create(0.0015),
             tMinC: TempC.C(1.0), tOptC: TempC.C(20.0), tMaxC: TempC.C(37.0), gddMin: DegreeDaysC.DegreeDays(300.0), gddOpt: DegreeDaysC.DegreeDays(700.0),
             sWp: Fraction.Of(0.16), sOpt: Fraction.Of(0.34), sAnox0: Fraction.Of(0.52), sAnox1: Fraction.Of(0.72),
@@ -1182,9 +1182,9 @@ public static class EcoGuildCatalog
         new EcoGuildSpec(
             PlantGuild.MeadowGrass, isTree: false, isShrub: false, isEvergreen: false, isShadeTolerant: false,
             extinctionK: Fraction.Of(0.62), maxLaiCap: LeafAreaIndex.Of(3.2), winterBranchRatio: Fraction.Of(0.08), snowLoadBarSMeters: Meter.Zero,
-            tMinC: TempC.C(-1.0), tOptC: TempC.C(15.0), tMaxC: TempC.C(32.0), gddMin: DegreeDaysC.DegreeDays(110.0), gddOpt: DegreeDaysC.DegreeDays(420.0),
+            tMinC: TempC.C(-1.0), tOptC: TempC.C(15.0), tMaxC: TempC.C(32.0), gddMin: DegreeDaysC.DegreeDays(30.0), gddOpt: DegreeDaysC.DegreeDays(420.0),
             sWp: Fraction.Of(0.22), sOpt: Fraction.Of(0.48), sAnox0: Fraction.Of(0.95), sAnox1: Fraction.One,
-            minSoilDepthMeters: Meter.Create(0.08), maxRootDepthMeters: Meter.Create(0.35), maxSlopeFrac: Fraction.Of(0.70),
+            minSoilDepthMeters: Meter.Create(0.08), maxRootDepthMeters: Meter.Create(0.35), maxSlopeFrac: Fraction.Of(0.58),
             dMaxMeters: Meter.Zero, hMaxMeters: Meter.Create(0.45), growthGMetersPerYear: Fraction.Zero, ageMaxYears: WorldYears.Years(1.0),
             crownC: Fraction.Zero, crownBeta: Fraction.Zero, leafAlpha: Fraction.Zero,
             jenkinsB0: Fraction.Zero, jenkinsB1: Fraction.Zero,
@@ -1500,10 +1500,24 @@ public static class EcoClimatePhysics
             krummholzHeightFactor: krummholz);
     }
 
+    /// <summary>Default Day-0 epoch day-of-year (May 1 = DOY 121) when no weather-model start DOY is supplied.</summary>
+    public const int DefaultEpochStartDayOfYear = 121;
+
+    /// <summary>
+    /// Creates an <see cref="EcoMetTickSampler"/> backed by <see cref="SampleDeterministicTick(ulong, WorldTimeSeconds, WorldSeconds, in EcoSiteCondition, bool, int)"/>
+    /// anchored to a custom Day-0 epoch <paramref name="epochStartDayOfYear"/> in [1, 365].
+    /// </summary>
+    public static EcoMetTickSampler CreateDeterministicSampler(int epochStartDayOfYear = DefaultEpochStartDayOfYear)
+    {
+        int clampedStartDoy = Math.Clamp(epochStartDayOfYear, 1, 365);
+        return (ulong seed, WorldTimeSeconds wt, WorldSeconds dt, in EcoSiteCondition site, bool drySpell)
+            => SampleDeterministicTick(seed, wt, dt, in site, drySpell, clampedStartDoy);
+    }
+
     /// <summary>
     /// Stateless deterministic Colorado Front Range meteorological tick keyed strictly by
-    /// <c>(worldSeed, worldTime, site)</c>. Supports negative pre-Day-0 timestamps (e.g. Oct 1 = Day -212
-    /// relative to Day 0 = May 1, DOY 121) cleanly with Euclidean day-of-year wraparound.
+    /// <c>(worldSeed, worldTime, site)</c>. Defaults Day 0 (<see cref="WorldTimeSeconds.Epoch"/>) to
+    /// DOY 121 (May 1) when no custom epoch start DOY is supplied.
     /// </summary>
     public static EcoMetTick SampleDeterministicTick(
         ulong worldSeed,
@@ -1511,10 +1525,24 @@ public static class EcoClimatePhysics
         WorldSeconds dt,
         in EcoSiteCondition site,
         bool drySummerSpell = false)
+        => SampleDeterministicTick(worldSeed, worldTime, dt, in site, drySummerSpell, DefaultEpochStartDayOfYear);
+
+    /// <summary>
+    /// Stateless deterministic Colorado Front Range meteorological tick keyed strictly by
+    /// <c>(worldSeed, worldTime, site, epochStartDayOfYear)</c>. Supports negative pre-Day-0 timestamps
+    /// cleanly with Euclidean day-of-year wraparound.
+    /// </summary>
+    public static EcoMetTick SampleDeterministicTick(
+        ulong worldSeed,
+        WorldTimeSeconds worldTime,
+        WorldSeconds dt,
+        in EcoSiteCondition site,
+        bool drySummerSpell,
+        int epochStartDayOfYear)
     {
-        // Day 0 (WorldTimeSeconds.Epoch) = May 1 (DOY 121); Day -212 = Oct 1 (DOY 274).
+        long startOffset = Math.Clamp(epochStartDayOfYear, 1, 365) - 1L;
         long dayIdx = worldTime.ToWorldDays().FloorToLong();
-        int doy = (int)(((120L + dayIdx) % 365L + 365L) % 365L) + 1;
+        int doy = (int)(((startOffset + dayIdx) % 365L + 365L) % 365L) + 1;
         Fraction dayStartSec = Fraction.Of(dayIdx) * SecondsPerDay.Seconds();
         Fraction hourOfDay = ((worldTime.Seconds() - dayStartSec) + Fraction.Of(0.5) * dt.Seconds()) / Fraction.Of(3600.0);
         bool isSubDaily = dt < HalfDaySeconds;

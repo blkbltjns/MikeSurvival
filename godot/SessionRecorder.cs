@@ -38,13 +38,13 @@ public sealed class SessionRecorder : IDisposable
             $"# Walk session — started {_started:yyyy-MM-dd HH:mm:ss}");
         _writer.WriteLine();
         _writer.WriteLine(
-            "| Time | Doing | km/h | pos m | height m | Terrain | Grade% | " +
+            "| Time | Doing | km/h | pos m | X m | Z m | elev ASL m | Terrain | Grade% | " +
             "HR bpm | Breath /min | Core °C | Air °C | Dehy % | Na mmol/L | Mass kg | " +
             "Glycogen% | Refill cap % | Muscle damage % | " +
             "Legs tank % | Legs W/limit | Arms tank % | Arms W/limit | " +
             "Back tank % | Back W/limit | Strength % | Held back |");
         _writer.WriteLine(
-            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
+            "|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
         Opened = true;
     }
 
@@ -56,7 +56,9 @@ public sealed class SessionRecorder : IDisposable
             $"| {readout.ClockTime} | {readout.CurrentActivityText} | " +
             $"{Fmt(readout.CreditedPaceKmh, "0.0")} | " +
             $"{Fmt(readout.PositionMeters, "0")} | " +
-            $"{Fmt(readout.ElevationMeters, "0.#")} | " +
+            $"{Fmt(readout.PositionXMeters, "0.#")} | " +
+            $"{Fmt(readout.PositionZMeters, "0.#")} | " +
+            $"{Fmt(readout.ElevationAslMeters, "0.#")} | " +
             $"{readout.SurfaceName} | " +
             $"{readout.ActualGradePct.ToString("+0.#;-0.#;0", CultureInfo.InvariantCulture)} | " +
             $"{Fmt(readout.HeartRateBpm, "0")} | {Fmt(readout.BreathingRateBpm, "0")} | " +

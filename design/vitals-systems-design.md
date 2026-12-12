@@ -18,8 +18,10 @@ The vitals subsystems use physical-dimension quantity types from
   sweat sodium).
 - `RateBpm` — physiological frequencies per minute (heart rate and breathing
   rate).
-- `MassKg`, `EnergyKcal`, `PowerW`, `SpeedMps`, `WorldHours`, `WorldSeconds`,
-  and `Fraction` — shared across the model.
+- `PressureKpa` — barometric station pressure in kilopascals (`~75.6 kPa` at
+  `2,400 m` down to `~60.1 kPa` at `4,200 m` ASL).
+- `Meter`, `MassKg`, `EnergyKcal`, `PowerW`, `SpeedMps`, `WorldHours`,
+  `WorldSeconds`, and `Fraction` — shared across the model.
 
 ## Nutrition and multi-day energy balance
 
@@ -62,7 +64,13 @@ capacity 100 g), adipose mass (`FatMassKg`, baseline 12.0 kg, essential floor
 ## Thermoregulation, clothing, and environment
 
 - **`EnvironmentState`** carries `AmbientTempC`, `WindSpeedMps`,
-  `RelativeHumidityFrac`, `SolarRadiationWPerM2`, and `PrecipitationFrac`.
+  `RelativeHumidityFrac`, `SolarRadiationWPerM2`, `PrecipitationFrac`,
+  `ElevationAslMeters` (`Meter`, true-scale Colorado Front Range Rockies
+  terrain `~2,450–4,450 m` ASL above `ValleyDatumAslMeters = 2,400 m`), and
+  `StationPressureKpa` (`PressureKpa`, derived via standard barometric
+  hypsometry from elevation ASL — `~75.6 kPa` at `2,400 m` down to `~60.1 kPa`
+  at `4,200 m`, relative to standard sea-level pressure
+  $P_0 = 101.325\ \text{kPa}$).
 - **`ClothingState`** carries `DryInsulationClo`, `WindproofFrac`,
   `WaterproofFrac`, and live `WetnessFrac`. Effective insulation degrades with
   relative air speed (wind plus walking bellows pumping) and clothing wetness
@@ -72,18 +80,25 @@ capacity 100 g), adipose mass (`FatMassKg`, baseline 12.0 kg, essential floor
   evaporative flux across mid-garment plus air-layer resistance (zero at 100% RH,
   suppressed during rain, and ice-sublimation limited below 0 °C).
 - **`ThermalState`** solves a two-node core/skin heat balance with Gagge's
-  enthalpy-conserving dynamic vasoconstricted shell mass fraction
-  ($\alpha = 0.0418 + 0.745 / (\text{SKBF} + 0.585)$, clamped $[0.10, 0.35]$,
-  $c_b = 3{,}470\text{ J/(kg}\cdot\text{K)}$, $A_d = 1.98\text{ m}^2$,
-  upright solar factor $0.22$ awake / $0$ asleep, sleeping bedding bonus
-  $+1.15\text{ clo}$) and an unconditionally stable 2×2 implicit substep
-  ($\le 30\text{ s}$, up to 1,440 substeps/call):
+  dynamic vasoconstricted shell mass fraction in the core/skin thermal
+  capacitances ($\alpha = 0.0418 + 0.745 / (\text{SKBF} + 0.585)$, clamped
+  $[0.10, 0.35]$, $c_b = 3{,}470\text{ J/(kg}\cdot\text{K)}$,
+  $A_d = 1.98\text{ m}^2$, upright solar factor $0.22$ awake / $0$ asleep,
+  sleeping bedding bonus $+1.15\text{ clo}$) and an unconditionally stable 2×2
+  implicit substep ($\le 30\text{ s}$, up to 1,440 substeps/call):
   - Metabolic heat equals total metabolic watts minus signed external mechanical
     work (positive uphill leaves the body; negative downhill eccentric braking
     dissipates as extra muscle heat).
   - Respiratory sensible and latent losses follow Fanger/Gagge ($0.0014$ and
-    $0.0173$ coefficients on gross metabolic power inside each substep) and feed
-    respiratory water loss to `HydrationState`.
+    $0.0173$ coefficients on gross metabolic power inside each substep), scaled
+    by barometric air density $(P / P_0)$, and feed respiratory water loss to
+    `HydrationState`.
+  - **Barometric altitude scaling:** Thin alpine air scales the convective heat
+    transfer coefficient as $h_c(P) = h_{c,0}\cdot(P / P_0)^{0.55}$ and raises
+    the Lewis evaporative relation inversely with station pressure as
+    $L_R(P) = 16.5\cdot(P_0 / P)\ \text{K kPa}^{-1}$, boosting maximum
+    evaporative capacity $E_{\max}$ in dry high-altitude air while reducing
+    convective transfer and air-density respiratory heat loss.
   - Core-to-skin conductance combines passive tissue conductance
     ($5.28\text{ W/(m}^2\cdot\text{K)}$), active skin blood flow
     ($6.3\text{ L/(m}^2\cdot\text{h)}$ basal, $\text{CDIL} = 120$,
@@ -95,11 +110,13 @@ capacity 100 g), adipose mass (`FatMassKg`, baseline 12.0 kg, essential floor
     in cooling by ambient $E_{\max}$ (Lewis relation, humidity, wind, and
     clothing vapor permeability); insensible skin diffusion acts only on the
     unsweated fraction $0.06\cdot\max(0, E_{\max} - E_{\text{sweat}})$.
-  - Shivering follows Gagge's multiplicative cold drive
-    ($19.4\text{ W/(m}^2\cdot\text{K}^2)$), capped to 430 W BEFORE applying
-    hypothermia CNS failure (32.5 °C to 30.5 °C), bonk fuel attenuation (0.55×),
-    and dynamic exercise inhibition (> 220 W, Hong & Nadel 1979) identically in
-    both `ShiveringWattsNow` and `ThermalState.Step`.
+  - Shivering combines peripheral cold-receptor drive below 28.8 °C skin awake
+    (27.8 °C asleep; strictly inhibited whenever core $\ge$ circadian `SetCore`)
+    with Gagge's multiplicative core–skin cold drive ($19.4\text{ W/(m}^2\cdot\text{K}^2)$
+    below `SetCore - 0.55 °C`), capped to 430 W BEFORE applying hypothermia CNS
+    failure (32.5 °C to 30.5 °C), bonk fuel attenuation (0.55×), and dynamic
+    exercise inhibition (> 220 W, Hong & Nadel 1979) identically in both
+    `ShiveringWattsNow` and `ThermalState.Step`.
 - **Effects and wake interrupts:** Core temperature above 38.2 °C or below
   35.5 °C cuts sustainable aerobic power and walking pace; cold skin/core
   reduces one-hand grip carry capacity. `World` wakes a sleeping survivor when
@@ -150,13 +167,23 @@ and stomach fluid (`GutWaterL`, `GutSodiumMmol`).
   34.5 °C.
 - **Breathing rate (`BreathingRateBpm`):** Linear from 14/min (12 asleep) to
   30/min at the 65% VO₂max ventilatory threshold, then steep to 56/min at
-  VO₂max ($\tau_{\text{rise}} = 18\text{ s}$, $\tau_{\text{fall}} = 50\text{ s}$),
-  anchored from below during recovery by a continuous EPOC + anaerobic $W'$
-  oxygen-debt ventilatory tail, plus thermal hyperpnea above 38 °C.
+  VO₂max (Phase II ventilatory kinetics: $\tau_{\text{rise}} = 50\text{ s}$,
+  $\tau_{\text{fall}} = 65\text{ s}$), anchored from below during recovery by a
+  continuous EPOC + anaerobic $W'$ oxygen-debt ventilatory tail, scaled upward
+  by acute hypoxic ventilatory drive at elevation ASL, plus thermal hyperpnea
+  above 38 °C.
+- **High-altitude acute hypoxia (`BodyState` & `CardioState`):** Above ~1,500 m
+  ASL (`EnvironmentState.ElevationAslMeters`), acute hypobaric hypoxia reduces
+  aerobic capacity (`VO2max` and `CriticalPower`) by ~6.5% per 1,000 m (Fulco
+  et al. 1998; Wehrlin & Hallén 2006) — yielding ~6% loss at the `2,400 m`
+  valley datum and ~18% on `4,200 m` alpine ridges. Relative exercise
+  intensity against the altitude-reduced aerobic ceiling raises heart rate and
+  accelerates reserve drain, while hypoxic ventilatory drive amplifies
+  `BreathingRateBpm` and respiratory water loss.
 - **Tunnel vision (`TunnelVisionFrac`):** Rises near maximum aerobic intensity
   (amplified when the legs tank is low), core temperature above 39 °C,
   dehydration above 5%, or plasma sodium $< 132$ or $> 150\text{ mmol/L}$
-  ($\tau = 15\text{ s}$).
+  ($\tau = 25\text{ s}$).
 - **`VitalStatus` (`Normal`, `Strained`, `Critical`, `Collapsed`)** and
   plain-English `ThermalFelt`, `HydrationFelt`, `CardioFelt`, `Hunger`, and
   `VitalWarning` fields surface directly on `BodyStatus`. Acute thermal or
@@ -174,6 +201,6 @@ and exogenous CHO sparing) → exact analytical eccentric muscle damage →
 glycogen refuel (gated off during shivering), exact piecewise hepatic glycogen
 ODE, and Forbes–Hall tissue balance → strength and coupling → sub-CP reserve
 refill → substepped fluid and sodium balance → dynamic body mass → substepped
-heart rate, breathing, and tunnel vision. `BodyState` persists all fields
-(including `ThermalShellAlphaFrac`) at `CurrentSaveVersion = 2` while restoring
-version 1 and earlier saves cleanly.
+heart rate, breathing, and tunnel vision. `BodyState` persists all physiological
+and thermal fields (including `ThermalShellAlphaFrac`) at
+`CurrentSaveVersion = 2`.

@@ -17,38 +17,38 @@ namespace MikeSurvival.Godot;
 internal sealed class WorldStartupCache
 {
     private const uint CacheMagic = 0x4D535743u; // "MSWC"
-    private const int FormatVersion = 14;
+    private const int FormatVersion = 21;
     private const int MaxArrayElements = 16_000_000;
     private const int StreamBufferBytes = 65536;
 
     internal readonly struct CacheKey
     {
-        public readonly int TopographyProfile;
         public readonly int Seed;
         public readonly int StartCellX;
         public readonly int StartCellZ;
         public readonly int LoadRadiusCells;
+        public readonly double CellSizeMeters;
         public readonly double OriginXMeters;
         public readonly double OriginZMeters;
         public readonly double StartDayOfYear;
         public readonly double StartHour;
 
         public CacheKey(
-            TerrainTopographyProfile topographyProfile,
             int seed,
             int startCellX,
             int startCellZ,
             int loadRadiusCells,
+            double cellSizeMeters,
             double originXMeters,
             double originZMeters,
             double startDayOfYear,
             double startHour)
         {
-            TopographyProfile = (int)topographyProfile;
             Seed = seed;
             StartCellX = startCellX;
             StartCellZ = startCellZ;
             LoadRadiusCells = loadRadiusCells;
+            CellSizeMeters = cellSizeMeters;
             OriginXMeters = originXMeters;
             OriginZMeters = originZMeters;
             StartDayOfYear = startDayOfYear;
@@ -56,11 +56,11 @@ internal sealed class WorldStartupCache
         }
 
         public bool Matches(in CacheKey other)
-            => TopographyProfile == other.TopographyProfile
-            && Seed == other.Seed
+            => Seed == other.Seed
             && StartCellX == other.StartCellX
             && StartCellZ == other.StartCellZ
             && LoadRadiusCells == other.LoadRadiusCells
+            && Math.Abs(CellSizeMeters - other.CellSizeMeters) < 1e-3
             && Math.Abs(OriginXMeters - other.OriginXMeters) < 1e-3
             && Math.Abs(OriginZMeters - other.OriginZMeters) < 1e-3
             && Math.Abs(StartDayOfYear - other.StartDayOfYear) < 1e-3
@@ -88,9 +88,6 @@ internal sealed class WorldStartupCache
 
             RegisterAsset("Boulder01", assets.Boulder01);
             RegisterAsset("RockMoss01", assets.RockMoss01);
-            RegisterAsset("RockMoss02", assets.RockMoss02);
-            RegisterAsset("RockFace01", assets.RockFace01);
-            RegisterAsset("RockFace02", assets.RockFace02);
             RegisterAsset("DeadTreeTrunk", assets.DeadTreeTrunk);
             RegisterAsset("DeadTreeTrunk02", assets.DeadTreeTrunk02);
             RegisterAsset("TreeStump", assets.TreeStump);
@@ -275,6 +272,8 @@ internal sealed class WorldStartupCache
                 ConiferColors = ReadColorList(br),
                 DecidXforms = ReadTransformList(br),
                 DecidColors = ReadColorList(br),
+                BoulderXforms = ReadTransformList(br),
+                OutcropXforms = ReadTransformList(br),
                 Failed = false,
             };
 
@@ -322,6 +321,8 @@ internal sealed class WorldStartupCache
             WriteColorList(bw, data.ConiferColors);
             WriteTransformList(bw, data.DecidXforms);
             WriteColorList(bw, data.DecidColors);
+            WriteTransformList(bw, data.BoulderXforms);
+            WriteTransformList(bw, data.OutcropXforms);
         });
     }
 
@@ -357,13 +358,7 @@ internal sealed class WorldStartupCache
                 int featVer = br.ReadInt32();
                 int cellFeatRev = br.ReadInt32();
                 int bedRev = br.ReadInt32();
-                int carveRev = br.ReadInt32();
                 int waterStageRev = br.ReadInt32();
-                ulong hashLo = br.ReadUInt64();
-                ulong hashHi = br.ReadUInt64();
-                float sumCarve = br.ReadSingle();
-                float maxAbsCarve = br.ReadSingle();
-
                 var cell = new TerrainStreamer3D.PreparedCell
                 {
                     Coord = new CellCoord(cx, cz),
@@ -372,9 +367,7 @@ internal sealed class WorldStartupCache
                     FeatureVersion = featVer,
                     CellFeatureRevision = cellFeatRev,
                     BedRevision = bedRev,
-                    MacroCarveRevision = carveRev,
                     WaterStageRevision = waterStageRev,
-                    CarveSig = new TerrainStreamer3D.MacroCarveSignature(hashLo, hashHi, sumCarve, maxAbsCarve),
                     Failed = false,
                     Verts = ReadUnmanagedArray<Vector3>(br),
                     Normals = ReadUnmanagedArray<Vector3>(br),
@@ -457,6 +450,7 @@ internal sealed class WorldStartupCache
                     float visEnd = br.ReadSingle();
                     float visMargin = br.ReadSingle();
                     float lodBias = br.ReadSingle();
+                    TerrainStreamer3D.BucketLodCategory lodCategory = (TerrainStreamer3D.BucketLodCategory)br.ReadByte();
                     List<Transform3D> xforms = ReadTransformList(br);
                     bool hasColors = br.ReadBoolean();
                     List<Color> colors = hasColors ? ReadColorList(br) : null!;
@@ -470,6 +464,7 @@ internal sealed class WorldStartupCache
                         VisibilityRangeEndM = visEnd,
                         VisibilityRangeEndMarginM = visMargin,
                         LodBias = lodBias,
+                        LodCategory = lodCategory,
                     });
                 }
 
@@ -514,12 +509,7 @@ internal sealed class WorldStartupCache
                 bw.Write(c.FeatureVersion);
                 bw.Write(c.CellFeatureRevision);
                 bw.Write(c.BedRevision);
-                bw.Write(c.MacroCarveRevision);
                 bw.Write(c.WaterStageRevision);
-                bw.Write(c.CarveSig.HashLo);
-                bw.Write(c.CarveSig.HashHi);
-                bw.Write(c.CarveSig.SumCarve);
-                bw.Write(c.CarveSig.MaxAbsCarve);
 
                 WriteUnmanagedArray(bw, c.Verts);
                 WriteUnmanagedArray(bw, c.Normals);
@@ -586,6 +576,7 @@ internal sealed class WorldStartupCache
                     bw.Write(b.VisibilityRangeEndM);
                     bw.Write(b.VisibilityRangeEndMarginM);
                     bw.Write(b.LodBias);
+                    bw.Write((byte)b.LodCategory);
                     WriteTransformList(bw, b.Transforms);
                     bool hasColors = b.Colors != null && b.Transforms != null && b.Colors.Count == b.Transforms.Count;
                     bw.Write(hasColors);
@@ -649,11 +640,11 @@ internal sealed class WorldStartupCache
     {
         bw.Write(CacheMagic);
         bw.Write(FormatVersion);
-        bw.Write(key.TopographyProfile);
         bw.Write(key.Seed);
         bw.Write(key.StartCellX);
         bw.Write(key.StartCellZ);
         bw.Write(key.LoadRadiusCells);
+        bw.Write(key.CellSizeMeters);
         bw.Write(key.OriginXMeters);
         bw.Write(key.OriginZMeters);
         bw.Write(key.StartDayOfYear);
@@ -663,24 +654,24 @@ internal sealed class WorldStartupCache
     private static bool TryReadHeader(BinaryReader br, out CacheKey key)
     {
         key = default;
-        if (br.BaseStream.Length < 60)
+        if (br.BaseStream.Length < 64)
             return false;
         uint magic = br.ReadUInt32();
         int version = br.ReadInt32();
         if (magic != CacheMagic || version != FormatVersion)
             return false;
-        int profile = br.ReadInt32();
         int seed = br.ReadInt32();
         int startCx = br.ReadInt32();
         int startCz = br.ReadInt32();
         int loadRadius = br.ReadInt32();
+        double cellSizeM = br.ReadDouble();
         double ox = br.ReadDouble();
         double oz = br.ReadDouble();
         double startDoy = br.ReadDouble();
         double startHour = br.ReadDouble();
         key = new CacheKey(
-            (TerrainTopographyProfile)profile, seed, startCx, startCz, loadRadius,
-            ox, oz, startDoy, startHour);
+            seed, startCx, startCz, loadRadius,
+            cellSizeM, ox, oz, startDoy, startHour);
         return true;
     }
 

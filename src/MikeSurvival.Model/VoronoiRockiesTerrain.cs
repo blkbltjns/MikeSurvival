@@ -39,40 +39,81 @@ public readonly struct VoronoiRockiesSample
 }
 
 /// <summary>
+/// Contiguous read-only patch of frozen <see cref="VoronoiRockiesTerrain"/> resampled L2 (18 m) grid samples
+/// covering a requested world bounding box (plus 2-cell Catmull-Rom border), exported directly for GPU Stage B
+/// compute with zero sector math and zero seam blending.
+/// </summary>
+public readonly struct VoronoiResamplePatchSnapshot
+{
+    public Meter GridOriginXMeters { get; }
+    public Meter GridOriginZMeters { get; }
+    public Meter GridSpacingMeters { get; }
+    public int GridWidth { get; }
+    public int GridHeight { get; }
+    public Fraction[] ElevM { get; }
+    public Fraction[] DischargeM3s { get; }
+    public Fraction[] TarnDepthM { get; }
+
+    public VoronoiResamplePatchSnapshot(
+        Meter gridOriginXMeters,
+        Meter gridOriginZMeters,
+        Meter gridSpacingMeters,
+        int gridWidth,
+        int gridHeight,
+        Fraction[] elevM,
+        Fraction[] dischargeM3s,
+        Fraction[] tarnDepthM)
+    {
+        GridOriginXMeters = gridOriginXMeters;
+        GridOriginZMeters = gridOriginZMeters;
+        GridSpacingMeters = gridSpacingMeters;
+        GridWidth = gridWidth;
+        GridHeight = gridHeight;
+        ElevM = elevM;
+        DischargeM3s = dischargeM3s;
+        TarnDepthM = tarnDepthM;
+    }
+}
+
+/// <summary>
 /// Infinite-world deterministic 1:1 Colorado Rockies tectonic, fluvial, and glacial terrain engine
 /// built on a globally shift-invariant jittered Delaunay/Voronoi landscape evolution mesh
 /// (Braun &amp; Willett 2013 implicit Voronoi stream-power incision + Roering nonlinear hillslope creep +
 /// elevation-coupled parabolic glacial U-valleys above 2,750 m ASL with unglaciated V-shaped lower canyons +
 /// Hooke 1991 rotational-sliding N/NE headwater cirque tarns behind preserved riegel sills).
 ///
-/// Each solved 16.384 km canonical sector resamples its isotropic Delaunay/Voronoi solution onto a padded
-/// 32 m grid evaluated via exact C1 bicubic Catmull-Rom interpolation (zero 64 m Delaunay diagonal creases,
-/// 0.000 deg cross-edge normal jumps) combined across sectors with a global C2 quintic partition-of-unity
-/// collar for exact 0.000000 m discovery-order invariance and 0.000000 m seam continuity everywhere.
+/// Uses a growing frozen-terrain strip solver with zero fixed world sectors and zero cross-fade blend seams:
+/// committed L3 (54 m) Voronoi nodes and resampled L2 (18 m) C1 Catmull-Rom surface samples are stored in
+/// global sparse chunked pages and never mutate once frozen. New exploration strips solve incrementally
+/// through a strict FIFO queue (with automatic queue-flush batching) against a 27-node (L6 = 1,458 m)
+/// frozen collar so drainage, discharge, hillslope creep, glacial valleys, and C1 gradients flow seamlessly
+/// across every growth frontier.
 /// </summary>
-public sealed class VoronoiRockiesTerrain
+public sealed class VoronoiRockiesTerrain : IDisposable
 {
-    // Public physical scale constants (1:1 Colorado Rockies, zero vertical compression).
+    // Public physical scale constants (1:1 Colorado Rockies, zero vertical compression, rooted in WorldGrid).
     public static readonly Meter DefaultValleyDatumAslMeters = Meter.Create(2400.0);
-    public static readonly Meter NodeSpacingMeters = Meter.Create(64.0);
-    public static readonly Meter SectorCoreSpanMeters = Meter.Create(16384.0);
-    public static readonly Meter ResampleGridSpacingMeters = Meter.Create(32.0);
+    public static readonly Meter NodeSpacingMeters = WorldGrid.L3Meters;             // 54 m
+    public static readonly Meter PlayerSectorSpanMeters = WorldGrid.L8Meters;        // 13,122 m (243 x 243 L3 nodes)
+    public static readonly Meter ResampleGridSpacingMeters = WorldGrid.L2Meters;     // 18 m (exact 3 x 3 sub-lattice of L3)
 
-    private const int SectorCoreNodes = 256; // 256 * 64 m = 16,384 m core span
-    private const int SectorApronNodes = 24; // 24 * 64 m = 1,536 m solve apron per side
-    private const int SectorGridNodes = SectorCoreNodes + SectorApronNodes * 2; // 304 x 304 = 92,416 Voronoi nodes
+    private const int PlayerSectorNodes = WorldGrid.L3PerL8Axis;                     // 243 L3 nodes per L8 axis
+    private const int SolveApronNodes = WorldGrid.L3PerL6Axis;                       // 27 L3 nodes = 1,458 m (L6) open solve apron
+    private const int FrozenCollarNodes = WorldGrid.L3PerL6Axis;                     // 27 L3 nodes = 1,458 m (L6) frozen collar
+    private const int L2PerL3Axis = 3;                                               // 54 m / 18 m = 3
+    private const int L3PageSide = WorldGrid.L3PerL6Axis;                            // 27 x 27 L3 nodes = 1,458 m (L6) storage page
+    private const int L3PageArea = L3PageSide * L3PageSide;                          // 729 nodes per L3 storage page
+    private const int L2PageSide = 27;                                               // 27 x 27 L2 samples = 486 m (L5) storage page
+    private const int L2PageArea = L2PageSide * L2PageSide;                          // 729 samples per L2 storage page
+    private const int BatchFlushThreshold = 4;                                       // Auto-coalesce FIFO batch when >= 4 pending items
+    private const int MaxBatchSpanNodes = PlayerSectorNodes;                         // 243 core nodes max outward band stride
+    private const int MaxSolveSpanL3Nodes = PlayerSectorNodes + 8;                   // 251 L3 nodes (fits full L8 + Catmull-Rom stencil in 1 pass)
     private const int FluvialSteps = 20;
     private const int ImplicitDiffusionIters = 5;
 
-    // Padded 32 m Catmull-Rom grid covers core (+/-8,192 m) + blend collar (+/-512 m) + 4-cell bicubic halo (+/-128 m) = +/-8,832 m
-    private const int ResampleHalfCells = 276; // 276 * 32 m = 8,832 m (sits 870 m inside the 9,728 m solved Voronoi apron!)
-    private const int ResampleGridSide = ResampleHalfCells * 2 + 1; // 553 x 553 samples per 268 km^2 sector
-
-    private static readonly Meter HalfSectorCoreSpanMeters = Meter.Create(8192.0);
-    private static readonly Meter BlendHalfWidthMeters = Meter.Create(512.0);
-    private static readonly Meter BlendFullWidthMeters = Meter.Create(1024.0);
-    private static readonly Meter InnerNoBlendExtentMeters = HalfSectorCoreSpanMeters - BlendHalfWidthMeters;
-    private static readonly Meter ResampleHalfSpanMeters = ResampleGridSpacingMeters * Fraction.Of(ResampleHalfCells);
+    private static readonly Meter HalfL6Meters = WorldGrid.HalfSideMeters(WorldGridLevel.L6); // 729 m
+    private static readonly Meter HalfL8Meters = WorldGrid.HalfSideMeters(WorldGridLevel.L8); // 6,561 m
+    private static readonly Meter HalfL9Meters = WorldGrid.HalfSideMeters(WorldGridLevel.L9); // 19,683 m
 
     // Landscape evolution physical parameters (calibrated G12_rockies_winner hybrid).
     private static readonly WorldYears TotalFluvialYears = WorldYears.Years(1_680_000.0);
@@ -166,185 +207,126 @@ public sealed class VoronoiRockiesTerrain
     private static readonly Fraction[] GradDirX = BuildGradDirs(isSin: false);
     private static readonly Fraction[] GradDirZ = BuildGradDirs(isSin: true);
 
-    private readonly ConcurrentDictionary<(long Sx, long Sz), Lazy<SolvedSector>> _sectors = new();
-    private readonly Meter _coarseOriginTectonicXMeters;
-    private readonly Meter _coarseOriginTectonicZMeters;
-    private readonly Lazy<(Meter OffsetX, Meter OffsetZ)> _spawnBenchOffset;
-    private volatile SolvedSector? _originSector;
-    private volatile bool _spawnOffsetReady;
-    private Meter _cachedSpawnOffsetX;
-    private Meter _cachedSpawnOffsetZ;
+    // Sparse global storage (pure storage, zero solve boundaries!).
+    // _l3Pages is owned exclusively by the single sequential FIFO solve consumer.
+    private readonly Dictionary<(long Px, long Pz), L3Page> _l3Pages = new();
+    // _l2Pages supports lock-free O(1) concurrent readers while the FIFO worker publishes new samples.
+    private readonly ConcurrentDictionary<(long Px, long Pz), L2Page> _l2Pages = new();
+    private volatile L2Page? _lastL2Page;
+    private int _frozenL3NodeCount;
+
+    // Strict FIFO solve queue drained by a single dedicated StageA-L9 background worker thread (BelowNormal).
+    private readonly object _queueLock = new();
+    private readonly Queue<SolveRequest> _solveQueue = new();
+    private Thread? _workerThread;
+    private bool _workerStarted;
+    private bool _drainRunning;
+    private volatile bool _stopRequested;
+    private bool _hasLastEnqueued;
+    private (long MinIx, long MaxIx, long MinIz, long MaxIz) _lastEnqueuedL3Box;
 
     public int Seed { get; }
     public Meter ValleyDatumAslMeters { get; }
 
-    /// <summary>Exact tectonic world X coordinate anchored at player spawn (0, 0).</summary>
-    public Meter OriginTectonicXMeters => _coarseOriginTectonicXMeters + GetSpawnBenchOffset().OffsetX;
+    /// <summary>Total number of committed, permanently frozen L3 (54 m) Voronoi nodes.</summary>
+    public int CachedFrozenL3NodeCount => Volatile.Read(ref _frozenL3NodeCount);
 
-    /// <summary>Exact tectonic world Z coordinate anchored at player spawn (0, 0).</summary>
-    public Meter OriginTectonicZMeters => _coarseOriginTectonicZMeters + GetSpawnBenchOffset().OffsetZ;
-
-    /// <summary>Internal offset from sector (0, 0) center to the post-erosion gentle valley bench at world (0, 0).</summary>
-    internal Meter SpawnBenchOffsetXMeters => GetSpawnBenchOffset().OffsetX;
-
-    /// <summary>Internal offset from sector (0, 0) center to the post-erosion gentle valley bench at world (0, 0).</summary>
-    internal Meter SpawnBenchOffsetZMeters => GetSpawnBenchOffset().OffsetZ;
-
-    public int CachedSectorCount => _sectors.Count;
+    /// <summary>Current number of pending items waiting in the strict FIFO Stage A solve queue.</summary>
+    public int PendingSolveQueueCount
+    {
+        get
+        {
+            lock (_queueLock)
+                return _solveQueue.Count;
+        }
+    }
 
     public VoronoiRockiesTerrain(int seed = 42, Meter? valleyDatumAslMeters = null)
     {
         Seed = seed;
         ValleyDatumAslMeters = valleyDatumAslMeters ?? DefaultValleyDatumAslMeters;
-        (_coarseOriginTectonicXMeters, _coarseOriginTectonicZMeters) = FindCoarseValleyRegionAnchor(seed);
-        _spawnBenchOffset = new Lazy<(Meter, Meter)>(ComputePostErosionSpawnBenchOffset, LazyThreadSafetyMode.ExecutionAndPublication);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private (Meter OffsetX, Meter OffsetZ) GetSpawnBenchOffset()
-    {
-        if (_spawnOffsetReady)
-            return (_cachedSpawnOffsetX, _cachedSpawnOffsetZ);
-
-        (Meter ox, Meter oz) = _spawnBenchOffset.Value;
-        _cachedSpawnOffsetX = ox;
-        _cachedSpawnOffsetZ = oz;
-        _spawnOffsetReady = true;
-        return (ox, oz);
     }
 
     /// <summary>
     /// Samples full elevation, drainage area, mean annual discharge, and cirque tarn state at world (x, z).
-    /// Lazily solves at most 1 (interior 88% of world), 2 (edge collar), or 4 (corner collar) canonical sectors.
+    /// Reads lock-free from continuous L2 (18 m) sparse pages via C1 bicubic Catmull-Rom interpolation
+    /// (zero fixed world sectors, zero cross-fade seam blending). On first sample, freezes a full L8
+    /// player sector; on subsequent frontier misses, incrementally solves an L6 strip seamlessly against
+    /// the frozen collar.
     /// </summary>
     public VoronoiRockiesSample SampleAt(Meter xMeters, Meter zMeters)
     {
-        (Meter offX, Meter offZ) = GetSpawnBenchOffset();
-        Meter ixMeters = xMeters + offX;
-        Meter izMeters = zMeters + offZ;
+        Fraction gxF = xMeters.Meters() * InvResampleSpacing;
+        Fraction gzF = zMeters.Meters() * InvResampleSpacing;
+        long ix = gxF.FloorToLong();
+        long iz = gzF.FloorToLong();
+        Fraction tx = (gxF - Fraction.Of((double)ix)).Limit01();
+        Fraction tz = (gzF - Fraction.Of((double)iz)).Limit01();
 
-        Fraction relX = (ixMeters + HalfSectorCoreSpanMeters) / SectorCoreSpanMeters;
-        Fraction relZ = (izMeters + HalfSectorCoreSpanMeters) / SectorCoreSpanMeters;
-        long sx0 = relX.FloorToLong();
-        long sz0 = relZ.FloorToLong();
-
-        Meter centerX = SectorCoreSpanMeters * Fraction.Of((double)sx0);
-        Meter centerZ = SectorCoreSpanMeters * Fraction.Of((double)sz0);
-        Meter localDx = ixMeters - centerX;
-        Meter localDz = izMeters - centerZ;
-
-        long sx1 = sx0;
-        Fraction wx0 = F1;
-        Fraction wx1 = F0;
-        if (localDx > InnerNoBlendExtentMeters)
+        if (!TrySampleRawL2(ix, iz, tx, tz, needFull: true, out Fraction elevF, out Fraction areaF, out Fraction qF, out Fraction tarnDepthF, out Fraction tarnSurfF))
         {
-            sx1 = sx0 + 1L;
-            Fraction t = SmoothStepQuintic((localDx - InnerNoBlendExtentMeters) / BlendFullWidthMeters);
-            wx0 = F1 - t;
-            wx1 = t;
-        }
-        else if (localDx < -InnerNoBlendExtentMeters)
-        {
-            sx1 = sx0 - 1L;
-            Fraction t = SmoothStepQuintic((-InnerNoBlendExtentMeters - localDx) / BlendFullWidthMeters);
-            wx0 = F1 - t;
-            wx1 = t;
+            EnsurePointCoverage(xMeters, zMeters);
+            TrySampleRawL2(ix, iz, tx, tz, needFull: true, out elevF, out areaF, out qF, out tarnDepthF, out tarnSurfF);
         }
 
-        long sz1 = sz0;
-        Fraction wz0 = F1;
-        Fraction wz1 = F0;
-        if (localDz > InnerNoBlendExtentMeters)
-        {
-            sz1 = sz0 + 1L;
-            Fraction t = SmoothStepQuintic((localDz - InnerNoBlendExtentMeters) / BlendFullWidthMeters);
-            wz0 = F1 - t;
-            wz1 = t;
-        }
-        else if (localDz < -InnerNoBlendExtentMeters)
-        {
-            sz1 = sz0 - 1L;
-            Fraction t = SmoothStepQuintic((-InnerNoBlendExtentMeters - localDz) / BlendFullWidthMeters);
-            wz0 = F1 - t;
-            wz1 = t;
-        }
+        Meter elevAsl = ApplyMicroFacetsFast(xMeters, zMeters, elevF, qF, tarnDepthF);
+        Meter localElev = elevAsl - ValleyDatumAslMeters;
+        Meter tarnDepth = tarnDepthF > F0_25 ? Meter.Meters(tarnDepthF) : Meter.Zero;
+        Meter tarnSurf = tarnDepthF > F0_25 ? Meter.Meters(tarnSurfF) : elevAsl;
 
-        // Fast path: 87.9% of world queries sit inside a single canonical sector (zero blending overhead).
-        if (sx1 == sx0 && sz1 == sz0)
-        {
-            SolvedSector sector = GetOrSolveSector(sx0, sz0);
-            RawSectorSample raw = sector.SampleRaw(ixMeters, izMeters);
-            return FinalizeSample(ixMeters, izMeters, raw);
-        }
-
-        // Canonical sorted order ensures floating-point addition order is strictly invariant across seams!
-        long sxa = sx0 <= sx1 ? sx0 : sx1;
-        long sxb = sx0 <= sx1 ? sx1 : sx0;
-        Fraction wxa = sx0 <= sx1 ? wx0 : wx1;
-        Fraction wxb = sx0 <= sx1 ? wx1 : wx0;
-
-        long sza = sz0 <= sz1 ? sz0 : sz1;
-        long szb = sz0 <= sz1 ? sz1 : sz0;
-        Fraction wza = sz0 <= sz1 ? wz0 : wz1;
-        Fraction wzb = sz0 <= sz1 ? wz1 : wz0;
-
-        Fraction elevSum = F0;
-        Fraction areaSum = F0;
-        Fraction qSum = F0;
-        Fraction tarnDepthSum = F0;
-        Fraction tarnSurfSum = F0;
-        Fraction tarnWeightSum = F0;
-
-        AccumulateWeightedSector(sxa, sza, wxa * wza, ixMeters, izMeters, ref elevSum, ref areaSum, ref qSum, ref tarnDepthSum, ref tarnSurfSum, ref tarnWeightSum);
-        if (sxb != sxa)
-            AccumulateWeightedSector(sxb, sza, wxb * wza, ixMeters, izMeters, ref elevSum, ref areaSum, ref qSum, ref tarnDepthSum, ref tarnSurfSum, ref tarnWeightSum);
-        if (szb != sza)
-            AccumulateWeightedSector(sxa, szb, wxa * wzb, ixMeters, izMeters, ref elevSum, ref areaSum, ref qSum, ref tarnDepthSum, ref tarnSurfSum, ref tarnWeightSum);
-        if (sxb != sxa && szb != sza)
-            AccumulateWeightedSector(sxb, szb, wxb * wzb, ixMeters, izMeters, ref elevSum, ref areaSum, ref qSum, ref tarnDepthSum, ref tarnSurfSum, ref tarnWeightSum);
-
-        Meter blendedElev = Meter.Meters(elevSum);
-        Meter blendedTarnDepth = Meter.Meters(tarnDepthSum);
-        Meter blendedTarnSurf = tarnWeightSum > Fraction.Of(0.01)
-            ? Meter.Meters(tarnSurfSum / tarnWeightSum)
-            : blendedElev;
-
-        var blendedRaw = new RawSectorSample(
-            blendedElev,
-            AreaM2.SquareMeters(areaSum),
-            DischargeM3PerSec.M3PerSec(qSum),
-            blendedTarnDepth,
-            blendedTarnSurf);
-        return FinalizeSample(ixMeters, izMeters, blendedRaw);
+        return new VoronoiRockiesSample(
+            elevAsl,
+            localElev,
+            AreaM2.SquareMeters(Fraction.Max(F0, areaF)),
+            DischargeM3PerSec.M3PerSec(Fraction.Max(F0, qF)),
+            tarnDepth,
+            tarnSurf);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Meter SampleElevationAslMeters(Meter xMeters, Meter zMeters)
     {
-        (Meter offX, Meter offZ) = GetSpawnBenchOffset();
-        Meter ixMeters = xMeters + offX;
-        Meter izMeters = zMeters + offZ;
+        Fraction gxF = xMeters.Meters() * InvResampleSpacing;
+        Fraction gzF = zMeters.Meters() * InvResampleSpacing;
+        long ix = gxF.FloorToLong();
+        long iz = gzF.FloorToLong();
+        Fraction tx = (gxF - Fraction.Of((double)ix)).Limit01();
+        Fraction tz = (gzF - Fraction.Of((double)iz)).Limit01();
 
-        Fraction relX = (ixMeters + HalfSectorCoreSpanMeters) / SectorCoreSpanMeters;
-        Fraction relZ = (izMeters + HalfSectorCoreSpanMeters) / SectorCoreSpanMeters;
-        long sx0 = relX.FloorToLong();
-        long sz0 = relZ.FloorToLong();
-
-        Meter centerX = SectorCoreSpanMeters * Fraction.Of((double)sx0);
-        Meter centerZ = SectorCoreSpanMeters * Fraction.Of((double)sz0);
-        Meter localDx = ixMeters - centerX;
-        Meter localDz = izMeters - centerZ;
-
-        // Fast interior path (~88% of world): direct C1 bicubic Catmull-Rom lookup with zero wrapper overhead!
-        if (localDx >= -InnerNoBlendExtentMeters && localDx <= InnerNoBlendExtentMeters &&
-            localDz >= -InnerNoBlendExtentMeters && localDz <= InnerNoBlendExtentMeters)
+        // Ultra-fast single-page lock-free C1 bicubic Catmull-Rom path (hits ~85%+ of queries).
+        long px0 = WorldGrid.FloorDiv(ix - 1L, L2PageSide);
+        long px1 = WorldGrid.FloorDiv(ix + 2L, L2PageSide);
+        long pz0 = WorldGrid.FloorDiv(iz - 1L, L2PageSide);
+        long pz1 = WorldGrid.FloorDiv(iz + 2L, L2PageSide);
+        if (px0 == px1 && pz0 == pz1)
         {
-            SolvedSector sector = GetOrSolveSector(sx0, sz0);
-            sector.SampleElevationFast(ixMeters, izMeters, out Fraction elevF, out Fraction qF, out Fraction tarnDF);
-            return ApplyMicroFacetsFast(ixMeters, izMeters, elevF, qF, tarnDF);
+            L2Page? page = GetL2PageFast(px0, pz0);
+            if (page != null && page.IsFull)
+            {
+                int lix = (int)(ix - px0 * L2PageSide);
+                int liz = (int)(iz - pz0 * L2PageSide);
+                Fraction elevF = SampleBicubicCatmullRomPage(page.ElevM, lix, liz, tx, tz);
+                int r0 = liz * L2PageSide + lix;
+                int r1 = r0 + L2PageSide;
+                Fraction sx = tx * tx * (F3 - F2 * tx);
+                Fraction sz = tz * tz * (F3 - F2 * tz);
+                Fraction q0 = Lerp(page.DischargeM3s[r0], page.DischargeM3s[r0 + 1], sx);
+                Fraction q1 = Lerp(page.DischargeM3s[r1], page.DischargeM3s[r1 + 1], sx);
+                Fraction qF = Lerp(q0, q1, sz);
+                Fraction td0 = Lerp(page.TarnDepthM[r0], page.TarnDepthM[r0 + 1], sx);
+                Fraction td1 = Lerp(page.TarnDepthM[r1], page.TarnDepthM[r1 + 1], sx);
+                Fraction tarnDF = Lerp(td0, td1, sz);
+                return ApplyMicroFacetsFast(xMeters, zMeters, elevF, qF, tarnDF);
+            }
         }
 
-        return SampleAt(xMeters, zMeters).ElevationAslMeters;
+        if (!TrySampleRawL2(ix, iz, tx, tz, needFull: false, out Fraction slowElev, out _, out Fraction slowQ, out Fraction slowTd, out _))
+        {
+            EnsurePointCoverage(xMeters, zMeters);
+            TrySampleRawL2(ix, iz, tx, tz, needFull: false, out slowElev, out _, out slowQ, out slowTd, out _);
+        }
+
+        return ApplyMicroFacetsFast(xMeters, zMeters, slowElev, slowQ, slowTd);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -379,56 +361,952 @@ public sealed class VoronoiRockiesTerrain
     }
 
     /// <summary>
-    /// Pre-warms all canonical sectors covering the specified world bounding box.
-    /// Useful for startup loading-map rendering and distant mountain ring generation.
+    /// Ensures every L3 Voronoi node and L2 (18 m) C1 Catmull-Rom stencil covering
+    /// [<paramref name="minXMeters"/>, <paramref name="maxXMeters"/>] x
+    /// [<paramref name="minZMeters"/>, <paramref name="maxZMeters"/>] is solved and permanently frozen.
+    /// Executes through the strict FIFO solve queue (with automatic queue-flush batching) and waits for completion.
     /// </summary>
-    public void WarmupRegion(Meter minXMeters, Meter maxXMeters, Meter minZMeters, Meter maxZMeters)
+    public void EnsureRegionSolved(Meter minXMeters, Meter maxXMeters, Meter minZMeters, Meter maxZMeters)
     {
-        (Meter offX, Meter offZ) = GetSpawnBenchOffset();
-        Meter loX = Meter.Min(minXMeters, maxXMeters) + offX - BlendHalfWidthMeters;
-        Meter hiX = Meter.Max(minXMeters, maxXMeters) + offX + BlendHalfWidthMeters;
-        Meter loZ = Meter.Min(minZMeters, maxZMeters) + offZ - BlendHalfWidthMeters;
-        Meter hiZ = Meter.Max(minZMeters, maxZMeters) + offZ + BlendHalfWidthMeters;
+        ComputeRequiredGridBounds(
+            minXMeters, maxXMeters, minZMeters, maxZMeters,
+            out long reqL2MinX, out long reqL2MaxX, out long reqL2MinZ, out long reqL2MaxZ,
+            out long reqL3MinIx, out long reqL3MaxIx, out long reqL3MinIz, out long reqL3MaxIz);
 
-        long minSx = ((loX + HalfSectorCoreSpanMeters) / SectorCoreSpanMeters).FloorToLong();
-        long maxSx = ((hiX + HalfSectorCoreSpanMeters) / SectorCoreSpanMeters).FloorToLong();
-        long minSz = ((loZ + HalfSectorCoreSpanMeters) / SectorCoreSpanMeters).FloorToLong();
-        long maxSz = ((hiZ + HalfSectorCoreSpanMeters) / SectorCoreSpanMeters).FloorToLong();
+        // Lock-free early exit when the entire requested L2 Catmull-Rom range is already 100% frozen.
+        if (AreAllL2SamplesFrozen(reqL2MinX, reqL2MaxX, reqL2MinZ, reqL2MaxZ))
+            return;
 
-        var keys = new List<(long Sx, long Sz)>();
-        for (long sz = minSz; sz <= maxSz; sz++)
-            for (long sx = minSx; sx <= maxSx; sx++)
-                keys.Add((sx, sz));
+        TaskCompletionSource<bool> tcs;
+        bool runHere;
+        lock (_queueLock)
+        {
+            if (_stopRequested)
+                throw new ObjectDisposedException(nameof(VoronoiRockiesTerrain));
 
-        for (int i = 0; i < keys.Count; i++)
-            GetOrSolveSector(keys[i].Sx, keys[i].Sz);
+            if (AreAllL2SamplesFrozen(reqL2MinX, reqL2MaxX, reqL2MinZ, reqL2MaxZ))
+                return;
+
+            tcs = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            _solveQueue.Enqueue(new SolveRequest(
+                reqL2MinX, reqL2MaxX, reqL2MinZ, reqL2MaxZ,
+                reqL3MinIx, reqL3MaxIx, reqL3MinIz, reqL3MaxIz,
+                tcs));
+            _hasLastEnqueued = true;
+            _lastEnqueuedL3Box = (reqL3MinIx, reqL3MaxIx, reqL3MinIz, reqL3MaxIz);
+
+            if (_workerStarted)
+            {
+                runHere = false;
+                Monitor.PulseAll(_queueLock);
+            }
+            else if (!_drainRunning)
+            {
+                _drainRunning = true;
+                runHere = true;
+            }
+            else
+            {
+                runHere = false;
+            }
+        }
+
+        if (runHere)
+        {
+            DrainSolveQueueLoop(stopAfter: tcs);
+        }
+
+        tcs.Task.GetAwaiter().GetResult();
     }
 
-    private void AccumulateWeightedSector(
-        long sx,
-        long sz,
-        Fraction weight,
-        Meter ixMeters,
-        Meter izMeters,
-        ref Fraction elevSum,
-        ref Fraction areaSum,
-        ref Fraction qSum,
-        ref Fraction tarnDepthSum,
-        ref Fraction tarnSurfSum,
-        ref Fraction tarnWeightSum)
+    /// <summary>
+    /// Non-blocking fire-and-forget enqueue onto the strict FIFO Stage A solve queue for live walking.
+    /// Deduplicates consecutive identical L3 bounding boxes and wakes the dedicated <c>StageA-L9</c>
+    /// background worker thread.
+    /// </summary>
+    public void EnqueueRegionSolved(Meter minXMeters, Meter maxXMeters, Meter minZMeters, Meter maxZMeters)
     {
-        if (weight <= F0) return;
-        SolvedSector sector = GetOrSolveSector(sx, sz);
-        RawSectorSample s = sector.SampleRaw(ixMeters, izMeters);
-        elevSum += s.ElevationAslMeters.Meters() * weight;
-        areaSum += s.DrainageAreaM2.SquareMeters() * weight;
-        qSum += s.MeanAnnualDischargeM3PerSec.CubicMetersPerSec() * weight;
-        tarnDepthSum += s.CirqueTarnDepthMeters.Meters() * weight;
-        if (s.CirqueTarnDepthMeters > Meter.Create(0.1))
+        ComputeRequiredGridBounds(
+            minXMeters, maxXMeters, minZMeters, maxZMeters,
+            out long reqL2MinX, out long reqL2MaxX, out long reqL2MinZ, out long reqL2MaxZ,
+            out long reqL3MinIx, out long reqL3MaxIx, out long reqL3MinIz, out long reqL3MaxIz);
+
+        if (AreAllL2SamplesFrozen(reqL2MinX, reqL2MaxX, reqL2MinZ, reqL2MaxZ))
+            return;
+
+        lock (_queueLock)
         {
-            tarnSurfSum += s.CirqueTarnSurfaceAslMeters.Meters() * weight;
-            tarnWeightSum += weight;
+            if (_stopRequested)
+                return;
+            if (AreAllL2SamplesFrozen(reqL2MinX, reqL2MaxX, reqL2MinZ, reqL2MaxZ))
+                return;
+
+            var l3Box = (reqL3MinIx, reqL3MaxIx, reqL3MinIz, reqL3MaxIz);
+            if (_solveQueue.Count > 0 && _hasLastEnqueued && _lastEnqueuedL3Box == l3Box)
+                return;
+
+            _solveQueue.Enqueue(new SolveRequest(
+                reqL2MinX, reqL2MaxX, reqL2MinZ, reqL2MaxZ,
+                reqL3MinIx, reqL3MaxIx, reqL3MinIz, reqL3MaxIz,
+                done: null));
+            _hasLastEnqueued = true;
+            _lastEnqueuedL3Box = l3Box;
+
+            EnsureStageAWorkerStartedLocked();
+            Monitor.PulseAll(_queueLock);
         }
+    }
+
+    private void EnsureStageAWorkerStartedLocked()
+    {
+        if (_workerStarted || _stopRequested)
+            return;
+        _workerStarted = true;
+        _workerThread = new Thread(StageABackgroundWorkerLoop)
+        {
+            IsBackground = true,
+            Priority = ThreadPriority.BelowNormal,
+            Name = "StageA-L9",
+        };
+        _workerThread.Start();
+    }
+
+    private void StageABackgroundWorkerLoop()
+    {
+        while (true)
+        {
+            List<TaskCompletionSource<bool>>? cancelledWaiters = null;
+            lock (_queueLock)
+            {
+                while (!_stopRequested && (_solveQueue.Count == 0 || _drainRunning))
+                {
+                    Monitor.Wait(_queueLock);
+                }
+                if (_stopRequested)
+                {
+                    DrainAndCollectQueueWaitersLocked(ref cancelledWaiters);
+                    _hasLastEnqueued = false;
+                    Monitor.PulseAll(_queueLock);
+                }
+                else
+                {
+                    _drainRunning = true;
+                }
+            }
+
+            if (_stopRequested)
+            {
+                CancelCollectedWaiters(cancelledWaiters);
+                return;
+            }
+
+            DrainSolveQueueLoop(stopAfter: null);
+        }
+    }
+
+    /// <summary>Stops and joins the dedicated <c>StageA-L9</c> background worker thread cleanly.</summary>
+    public void Dispose()
+    {
+        Thread? worker;
+        List<TaskCompletionSource<bool>>? cancelledWaiters = null;
+        lock (_queueLock)
+        {
+            _stopRequested = true;
+            DrainAndCollectQueueWaitersLocked(ref cancelledWaiters);
+            _hasLastEnqueued = false;
+            worker = _workerThread;
+            Monitor.PulseAll(_queueLock);
+        }
+
+        CancelCollectedWaiters(cancelledWaiters);
+
+        if (worker is not null && worker.IsAlive && Thread.CurrentThread != worker)
+            worker.Join(TimeSpan.FromMilliseconds(5000));
+    }
+
+    private void DrainAndCollectQueueWaitersLocked(ref List<TaskCompletionSource<bool>>? cancelledWaiters)
+    {
+        while (_solveQueue.Count > 0)
+        {
+            TaskCompletionSource<bool>? done = _solveQueue.Dequeue().Done;
+            if (done is not null)
+            {
+                cancelledWaiters ??= new List<TaskCompletionSource<bool>>();
+                cancelledWaiters.Add(done);
+            }
+        }
+    }
+
+    private static void CancelCollectedWaiters(List<TaskCompletionSource<bool>>? cancelledWaiters)
+    {
+        if (cancelledWaiters is null)
+            return;
+        for (int i = 0; i < cancelledWaiters.Count; i++)
+            cancelledWaiters[i].TrySetCanceled();
+    }
+
+    /// <summary>Pre-warms and freezes all terrain covering the specified world bounding box.</summary>
+    public void WarmupRegion(Meter minXMeters, Meter maxXMeters, Meter minZMeters, Meter maxZMeters)
+        => EnsureRegionSolved(minXMeters, maxXMeters, minZMeters, maxZMeters);
+
+    /// <summary>Ensures an L8 (13,122 m) square centered on (<paramref name="xMeters"/>, <paramref name="zMeters"/>) is frozen.</summary>
+    public void EnsureL8CoverageAround(Meter xMeters, Meter zMeters)
+        => EnsureRegionSolved(xMeters - HalfL8Meters, xMeters + HalfL8Meters, zMeters - HalfL8Meters, zMeters + HalfL8Meters);
+
+    /// <summary>Ensures an L9 (39,366 m) super-block centered on (<paramref name="xMeters"/>, <paramref name="zMeters"/>) is frozen.</summary>
+    public void EnsureL9CoverageAround(Meter xMeters, Meter zMeters)
+        => EnsureRegionSolved(xMeters - HalfL9Meters, xMeters + HalfL9Meters, zMeters - HalfL9Meters, zMeters + HalfL9Meters);
+
+    /// <summary>Non-blocking FIFO enqueue of L8 (13,122 m) coverage centered on (<paramref name="xMeters"/>, <paramref name="zMeters"/>).</summary>
+    public void EnqueueL8CoverageAround(Meter xMeters, Meter zMeters)
+        => EnqueueRegionSolved(xMeters - HalfL8Meters, xMeters + HalfL8Meters, zMeters - HalfL8Meters, zMeters + HalfL8Meters);
+
+    /// <summary>Non-blocking FIFO enqueue of L9 (39,366 m) coverage centered on (<paramref name="xMeters"/>, <paramref name="zMeters"/>).</summary>
+    public void EnqueueL9CoverageAround(Meter xMeters, Meter zMeters)
+        => EnqueueRegionSolved(xMeters - HalfL9Meters, xMeters + HalfL9Meters, zMeters - HalfL9Meters, zMeters + HalfL9Meters);
+
+    /// <summary>
+    /// Ensures the requested world bounding box (+36 m Catmull-Rom border) is frozen and exports ONE single
+    /// contiguous L2 (18 m) resample grid patch covering the box with a +2-cell border on all sides.
+    /// Zero sector lookup, zero seam blending.
+    /// </summary>
+    public VoronoiResamplePatchSnapshot ExportResamplePatch(
+        Meter minXMeters, Meter maxXMeters, Meter minZMeters, Meter maxZMeters)
+    {
+        Meter loX = Meter.Min(minXMeters, maxXMeters);
+        Meter hiX = Meter.Max(minXMeters, maxXMeters);
+        Meter loZ = Meter.Min(minZMeters, maxZMeters);
+        Meter hiZ = Meter.Max(minZMeters, maxZMeters);
+
+        Meter pad = ResampleGridSpacingMeters * F2; // 36 m = 2 L2 cells
+        EnsureRegionSolved(loX - pad, hiX + pad, loZ - pad, hiZ + pad);
+
+        long minGix = (loX.Meters() * InvResampleSpacing).FloorToLong() - 2L;
+        long maxGix = (hiX.Meters() * InvResampleSpacing).FloorToLong() + 3L;
+        long minGiz = (loZ.Meters() * InvResampleSpacing).FloorToLong() - 2L;
+        long maxGiz = (hiZ.Meters() * InvResampleSpacing).FloorToLong() + 3L;
+
+        int width = (int)(maxGix - minGix + 1L);
+        int height = (int)(maxGiz - minGiz + 1L);
+        int count = width * height;
+
+        var elevM = new Fraction[count];
+        var dischargeM3s = new Fraction[count];
+        var tarnDepthM = new Fraction[count];
+
+        Parallel.For(0, height, rz =>
+        {
+            long giz = minGiz + rz;
+            long pgZ = WorldGrid.FloorDiv(giz, L2PageSide);
+            int lz = (int)(giz - pgZ * L2PageSide);
+            int rowOff = rz * width;
+
+            long cachedPgX = long.MinValue;
+            L2Page? page = null;
+
+            for (int rx = 0; rx < width; rx++)
+            {
+                long gix = minGix + rx;
+                long pgX = WorldGrid.FloorDiv(gix, L2PageSide);
+                if (pgX != cachedPgX)
+                {
+                    cachedPgX = pgX;
+                    _l2Pages.TryGetValue((pgX, pgZ), out page);
+                }
+
+                if (page != null)
+                {
+                    int lx = (int)(gix - pgX * L2PageSide);
+                    int idx = lz * L2PageSide + lx;
+                    int dst = rowOff + rx;
+                    elevM[dst] = page.ElevM[idx];
+                    dischargeM3s[dst] = page.DischargeM3s[idx];
+                    tarnDepthM[dst] = page.TarnDepthM[idx];
+                }
+            }
+        });
+
+        Fraction spacingF = ResampleGridSpacingMeters.Meters();
+        return new VoronoiResamplePatchSnapshot(
+            gridOriginXMeters: Meter.Meters(Fraction.Of((double)minGix) * spacingF),
+            gridOriginZMeters: Meter.Meters(Fraction.Of((double)minGiz) * spacingF),
+            gridSpacingMeters: ResampleGridSpacingMeters,
+            gridWidth: width,
+            gridHeight: height,
+            elevM: elevM,
+            dischargeM3s: dischargeM3s,
+            tarnDepthM: tarnDepthM);
+    }
+
+    // --- FIFO Solve Queue Single-Consumer Drain Loop with Automatic Queue-Flush Batching ---
+
+    private void EnsurePointCoverage(Meter xMeters, Meter zMeters)
+    {
+        EnsureRegionSolved(
+            xMeters - HalfL6Meters, xMeters + HalfL6Meters,
+            zMeters - HalfL6Meters, zMeters + HalfL6Meters);
+    }
+
+    private void DrainSolveQueueLoop(TaskCompletionSource<bool>? stopAfter)
+    {
+        var batch = new List<SolveRequest>(8);
+        bool handedOff = false;
+
+        try
+        {
+            while (true)
+            {
+                batch.Clear();
+                SolveRequest first;
+                int remainingAfterFirst;
+                List<TaskCompletionSource<bool>>? cancelledWaiters = null;
+
+                lock (_queueLock)
+                {
+                    if (_stopRequested)
+                    {
+                        DrainAndCollectQueueWaitersLocked(ref cancelledWaiters);
+                        _drainRunning = false;
+                        _hasLastEnqueued = false;
+                        Monitor.PulseAll(_queueLock);
+                        handedOff = true;
+                    }
+                    else if (_solveQueue.Count == 0)
+                    {
+                        _drainRunning = false;
+                        _hasLastEnqueued = false;
+                        Monitor.PulseAll(_queueLock);
+                        handedOff = true;
+                        return;
+                    }
+                    else
+                    {
+                        first = _solveQueue.Dequeue();
+                        remainingAfterFirst = _solveQueue.Count;
+                        if (remainingAfterFirst == 0)
+                            _hasLastEnqueued = false;
+                        goto Dequeued;
+                    }
+                }
+
+                CancelCollectedWaiters(cancelledWaiters);
+                return;
+
+            Dequeued:
+
+                batch.Add(first);
+                bool hasUnfrozen = TryFindUnfrozenL3Bounds(
+                    first.ReqL3MinIx, first.ReqL3MaxIx, first.ReqL3MinIz, first.ReqL3MaxIz,
+                    out long combUnMinIx, out long combUnMaxIx, out long combUnMinIz, out long combUnMaxIz);
+
+                bool firstTooBigToCoalesce = hasUnfrozen &&
+                    ((combUnMaxIx - combUnMinIx + 1L) > MaxSolveSpanL3Nodes ||
+                     (combUnMaxIz - combUnMinIz + 1L) > MaxSolveSpanL3Nodes);
+
+                // Automatic queue-flush batching: coalesce consecutive FIFO items when >= BatchFlushThreshold
+                // items are pending (or whenever multiple background items are waiting), keeping the coalesced
+                // unfrozen bounding box strictly within MaxSolveSpanL3Nodes per axis.
+                bool shouldCoalesce = !firstTooBigToCoalesce &&
+                    (remainingAfterFirst >= BatchFlushThreshold - 1 || (stopAfter == null && remainingAfterFirst > 0));
+
+                if (shouldCoalesce)
+                {
+                    while (true)
+                    {
+                        SolveRequest next;
+                        lock (_queueLock)
+                        {
+                            if (_solveQueue.Count == 0)
+                                break;
+                            next = _solveQueue.Peek();
+                        }
+
+                        bool nextHasUnfrozen = TryFindUnfrozenL3Bounds(
+                            next.ReqL3MinIx, next.ReqL3MaxIx, next.ReqL3MinIz, next.ReqL3MaxIz,
+                            out long nMinIx, out long nMaxIx, out long nMinIz, out long nMaxIz);
+
+                        long candMinIx = combUnMinIx;
+                        long candMaxIx = combUnMaxIx;
+                        long candMinIz = combUnMinIz;
+                        long candMaxIz = combUnMaxIz;
+
+                        if (nextHasUnfrozen)
+                        {
+                            if (!hasUnfrozen)
+                            {
+                                candMinIx = nMinIx; candMaxIx = nMaxIx;
+                                candMinIz = nMinIz; candMaxIz = nMaxIz;
+                            }
+                            else
+                            {
+                                if (nMinIx < candMinIx) candMinIx = nMinIx;
+                                if (nMaxIx > candMaxIx) candMaxIx = nMaxIx;
+                                if (nMinIz < candMinIz) candMinIz = nMinIz;
+                                if (nMaxIz > candMaxIz) candMaxIz = nMaxIz;
+                            }
+
+                            long spanX = candMaxIx - candMinIx + 1L;
+                            long spanZ = candMaxIz - candMinIz + 1L;
+                            if (spanX > MaxSolveSpanL3Nodes || spanZ > MaxSolveSpanL3Nodes)
+                                break;
+                        }
+
+                        lock (_queueLock)
+                        {
+                            if (_solveQueue.Count == 0)
+                                break;
+                            batch.Add(_solveQueue.Dequeue());
+                            if (_solveQueue.Count == 0)
+                                _hasLastEnqueued = false;
+                        }
+
+                        if (nextHasUnfrozen)
+                        {
+                            hasUnfrozen = true;
+                            combUnMinIx = candMinIx; combUnMaxIx = candMaxIx;
+                            combUnMinIz = candMinIz; combUnMaxIz = candMaxIz;
+                        }
+                    }
+                }
+
+                Exception? batchError = null;
+                bool batchCancelled = false;
+                try
+                {
+                    if (_stopRequested)
+                        throw new OperationCanceledException();
+
+                    if (hasUnfrozen)
+                    {
+                        SolveAndCommitRegionOnConsumer(combUnMinIx, combUnMaxIx, combUnMinIz, combUnMaxIz);
+                    }
+
+                    // Ensure every coalesced request's L2 Catmull-Rom stencil is 100% present (handles rare
+                    // island-bridge cases where all L3 nodes were already frozen before this call).
+                    for (int bi = 0; bi < batch.Count; bi++)
+                    {
+                        if (_stopRequested)
+                            throw new OperationCanceledException();
+
+                        SolveRequest req = batch[bi];
+                        if (!AreAllL2SamplesFrozen(req.ReqL2MinX, req.ReqL2MaxX, req.ReqL2MinZ, req.ReqL2MaxZ))
+                        {
+                            ResampleMissingL2FromFrozenL3(req.ReqL2MinX, req.ReqL2MaxX, req.ReqL2MinZ, req.ReqL2MaxZ);
+                        }
+                    }
+                }
+                catch (OperationCanceledException) when (_stopRequested)
+                {
+                    batchCancelled = true;
+                }
+                catch (Exception ex)
+                {
+                    batchError = ex;
+                }
+
+                bool completedStopTarget = false;
+                for (int bi = 0; bi < batch.Count; bi++)
+                {
+                    TaskCompletionSource<bool>? done = batch[bi].Done;
+                    if (done != null)
+                    {
+                        if (batchCancelled)
+                            done.TrySetCanceled();
+                        else if (batchError != null)
+                            done.TrySetException(batchError);
+                        else
+                            done.TrySetResult(true);
+
+                        if (stopAfter != null && ReferenceEquals(done, stopAfter))
+                            completedStopTarget = true;
+                    }
+                }
+
+                if (completedStopTarget)
+                {
+                    List<TaskCompletionSource<bool>>? stopWaiters = null;
+                    lock (_queueLock)
+                    {
+                        _drainRunning = false;
+                        if (_stopRequested)
+                        {
+                            DrainAndCollectQueueWaitersLocked(ref stopWaiters);
+                            _hasLastEnqueued = false;
+                        }
+                        else if (_solveQueue.Count == 0)
+                        {
+                            _hasLastEnqueued = false;
+                        }
+                        else
+                        {
+                            EnsureStageAWorkerStartedLocked();
+                        }
+                        Monitor.PulseAll(_queueLock);
+                        handedOff = true;
+                    }
+                    CancelCollectedWaiters(stopWaiters);
+                    return;
+                }
+            }
+        }
+        finally
+        {
+            if (!handedOff)
+            {
+                List<TaskCompletionSource<bool>>? finallyWaiters = null;
+                lock (_queueLock)
+                {
+                    if (_drainRunning)
+                    {
+                        _drainRunning = false;
+                        if (_stopRequested)
+                        {
+                            DrainAndCollectQueueWaitersLocked(ref finallyWaiters);
+                            _hasLastEnqueued = false;
+                        }
+                        else if (_solveQueue.Count == 0)
+                        {
+                            _hasLastEnqueued = false;
+                        }
+                        else
+                        {
+                            EnsureStageAWorkerStartedLocked();
+                        }
+                        Monitor.PulseAll(_queueLock);
+                    }
+                }
+                CancelCollectedWaiters(finallyWaiters);
+            }
+        }
+    }
+
+    private void SolveAndCommitRegionOnConsumer(long unMinIx, long unMaxIx, long unMinIz, long unMaxIz)
+    {
+        // Canonical initial L8 core centered at spawn (0, 0) ([-6,561, +6,561) + Catmull-Rom stencil =
+        // [-124..+125] x [-124..+125] L3 nodes, fitting in 1 pass <= MaxSolveSpanL3Nodes):
+        // ALWAYS solve & freeze this canonical L8 core FIRST on a fresh terrain instance before solving any
+        // requested range so every query anywhere inside L8 sees 100% bit-identical terrain regardless of
+        // which coordinate was touched first, then grow outward bands only for requested nodes beyond L8.
+        if (_stopRequested)
+            throw new OperationCanceledException();
+
+        if (Volatile.Read(ref _frozenL3NodeCount) == 0)
+        {
+            ComputeRequiredGridBounds(
+                -HalfL8Meters, HalfL8Meters, -HalfL8Meters, HalfL8Meters,
+                out _, out _, out _, out _,
+                out long coreMinIx, out long coreMaxIx, out long coreMinIz, out long coreMaxIz);
+            SolveAndCommitStripOnConsumer(coreMinIx, coreMaxIx, coreMinIz, coreMaxIz);
+
+            if (_stopRequested)
+                throw new OperationCanceledException();
+
+            if (!TryFindUnfrozenL3Bounds(
+                    unMinIx, unMaxIx, unMinIz, unMaxIz,
+                    out unMinIx, out unMaxIx, out unMinIz, out unMaxIz))
+            {
+                return;
+            }
+        }
+
+        long unW = unMaxIx - unMinIx + 1L;
+        long unH = unMaxIz - unMinIz + 1L;
+
+        if (unW <= MaxSolveSpanL3Nodes && unH <= MaxSolveSpanL3Nodes)
+        {
+            if (_stopRequested)
+                throw new OperationCanceledException();
+            SolveAndCommitStripOnConsumer(unMinIx, unMaxIx, unMinIz, unMaxIz);
+            return;
+        }
+
+        // Large domain (e.g., PartitionAroundSpawn L8+L7 or EnsureL9CoverageAround on an empty world):
+        // ALWAYS solve a centered L8 core first, then grow surrounding cardinal and corner bands outward
+        // against the frozen core so no growth seam ever cuts through the center of the requested region!
+        List<(long Min, long Max)> xBands = BuildCenteredOutwardBands(unMinIx, unMaxIx, out int centerBx);
+        List<(long Min, long Max)> zBands = BuildCenteredOutwardBands(unMinIz, unMaxIz, out int centerBz);
+
+        var bands = new List<(int Bx, int Bz, long MinIx, long MaxIx, long MinIz, long MaxIz, int Ring, int DistSq)>(xBands.Count * zBands.Count);
+        for (int bz = 0; bz < zBands.Count; bz++)
+        {
+            int dz = bz - centerBz;
+            int absDz = Math.Abs(dz);
+            for (int bx = 0; bx < xBands.Count; bx++)
+            {
+                int dx = bx - centerBx;
+                int absDx = Math.Abs(dx);
+                int ring = Math.Max(absDx, absDz);
+                bands.Add((bx, bz, xBands[bx].Min, xBands[bx].Max, zBands[bz].Min, zBands[bz].Max, ring, dx * dx + dz * dz));
+            }
+        }
+
+        bands.Sort((a, b) =>
+        {
+            if (a.Ring != b.Ring) return a.Ring.CompareTo(b.Ring);
+            if (a.DistSq != b.DistSq) return a.DistSq.CompareTo(b.DistSq);
+            if (a.Bz != b.Bz) return a.Bz.CompareTo(b.Bz);
+            return a.Bx.CompareTo(b.Bx);
+        });
+
+        for (int i = 0; i < bands.Count; i++)
+        {
+            if (_stopRequested)
+                throw new OperationCanceledException();
+
+            var band = bands[i];
+            if (TryFindUnfrozenL3Bounds(
+                    band.MinIx, band.MaxIx, band.MinIz, band.MaxIz,
+                    out long subMinIx, out long subMaxIx, out long subMinIz, out long subMaxIz))
+            {
+                SolveAndCommitStripOnConsumer(subMinIx, subMaxIx, subMinIz, subMaxIz);
+            }
+        }
+    }
+
+    private static List<(long Min, long Max)> BuildCenteredOutwardBands(long minCoord, long maxCoord, out int centerIndex)
+    {
+        long span = maxCoord - minCoord + 1L;
+        if (span <= MaxSolveSpanL3Nodes)
+        {
+            centerIndex = 0;
+            return new List<(long, long)>(1) { (minCoord, maxCoord) };
+        }
+
+        long mid = minCoord + (span - 1L) / 2L;
+        long halfCore = MaxBatchSpanNodes / 2L;
+        long coreMin = mid - halfCore;
+        long coreMax = coreMin + MaxBatchSpanNodes - 1L;
+        if (coreMin < minCoord) { coreMin = minCoord; coreMax = Math.Min(maxCoord, coreMin + MaxBatchSpanNodes - 1L); }
+        if (coreMax > maxCoord) { coreMax = maxCoord; coreMin = Math.Max(minCoord, coreMax - MaxBatchSpanNodes + 1L); }
+
+        var list = new List<(long Min, long Max)>();
+
+        if (minCoord < coreMin)
+        {
+            long leftSpan = coreMin - minCoord;
+            int nLeft = (int)((leftSpan + MaxBatchSpanNodes - 1L) / MaxBatchSpanNodes);
+            for (int k = 0; k < nLeft; k++)
+            {
+                long bMin = minCoord + (leftSpan * k) / nLeft;
+                long bMax = minCoord + (leftSpan * (k + 1)) / nLeft - 1L;
+                list.Add((bMin, bMax));
+            }
+        }
+
+        centerIndex = list.Count;
+        list.Add((coreMin, coreMax));
+
+        if (coreMax < maxCoord)
+        {
+            long rightStart = coreMax + 1L;
+            long rightSpan = maxCoord - coreMax;
+            int nRight = (int)((rightSpan + MaxBatchSpanNodes - 1L) / MaxBatchSpanNodes);
+            for (int k = 0; k < nRight; k++)
+            {
+                long bMin = rightStart + (rightSpan * k) / nRight;
+                long bMax = rightStart + (rightSpan * (k + 1)) / nRight - 1L;
+                list.Add((bMin, bMax));
+            }
+        }
+
+        return list;
+    }
+
+    // --- Sparse Page Lookups & Lock-Free Catmull-Rom Sampling ---
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static void ComputeRequiredGridBounds(
+        Meter minXMeters, Meter maxXMeters, Meter minZMeters, Meter maxZMeters,
+        out long reqL2MinX, out long reqL2MaxX, out long reqL2MinZ, out long reqL2MaxZ,
+        out long reqL3MinIx, out long reqL3MaxIx, out long reqL3MinIz, out long reqL3MaxIz)
+    {
+        Meter loX = Meter.Min(minXMeters, maxXMeters);
+        Meter hiX = Meter.Max(minXMeters, maxXMeters);
+        Meter loZ = Meter.Min(minZMeters, maxZMeters);
+        Meter hiZ = Meter.Max(minZMeters, maxZMeters);
+
+        // 4x4 Catmull-Rom L2 stencil covering every point in [loX, hiX] x [loZ, hiZ]
+        reqL2MinX = (loX.Meters() * InvResampleSpacing).FloorToLong() - 1L;
+        reqL2MaxX = (hiX.Meters() * InvResampleSpacing).FloorToLong() + 2L;
+        reqL2MinZ = (loZ.Meters() * InvResampleSpacing).FloorToLong() - 1L;
+        reqL2MaxZ = (hiZ.Meters() * InvResampleSpacing).FloorToLong() + 2L;
+
+        // Every L2 sample touches Voronoi quads [FloorDiv(g,3)-1 .. FloorDiv(g,3)+1] -> vertices [-1..+2]
+        // plus their 1-ring for C1 gradients -> [-2..+3] L3 nodes!
+        reqL3MinIx = WorldGrid.FloorDiv(reqL2MinX, L2PerL3Axis) - 2L;
+        reqL3MaxIx = WorldGrid.FloorDiv(reqL2MaxX, L2PerL3Axis) + 3L;
+        reqL3MinIz = WorldGrid.FloorDiv(reqL2MinZ, L2PerL3Axis) - 2L;
+        reqL3MaxIz = WorldGrid.FloorDiv(reqL2MaxZ, L2PerL3Axis) + 3L;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private L2Page? GetL2PageFast(long pgX, long pgZ)
+    {
+        L2Page? cached = _lastL2Page;
+        if (cached != null && cached.Px == pgX && cached.Pz == pgZ)
+            return cached;
+
+        if (_l2Pages.TryGetValue((pgX, pgZ), out L2Page? page))
+        {
+            _lastL2Page = page;
+            return page;
+        }
+
+        return null;
+    }
+
+    private bool AreAllL2SamplesFrozen(long minGix, long maxGix, long minGiz, long maxGiz)
+    {
+        long minPgX = WorldGrid.FloorDiv(minGix, L2PageSide);
+        long maxPgX = WorldGrid.FloorDiv(maxGix, L2PageSide);
+        long minPgZ = WorldGrid.FloorDiv(minGiz, L2PageSide);
+        long maxPgZ = WorldGrid.FloorDiv(maxGiz, L2PageSide);
+
+        for (long pgZ = minPgZ; pgZ <= maxPgZ; pgZ++)
+        {
+            long baseZ = pgZ * L2PageSide;
+            int lz0 = minGiz > baseZ ? (int)(minGiz - baseZ) : 0;
+            int lz1 = maxGiz < baseZ + L2PageSide - 1L ? (int)(maxGiz - baseZ) : L2PageSide - 1;
+
+            for (long pgX = minPgX; pgX <= maxPgX; pgX++)
+            {
+                if (!_l2Pages.TryGetValue((pgX, pgZ), out L2Page? page))
+                    return false;
+                if (page.IsFull)
+                    continue;
+
+                long baseX = pgX * L2PageSide;
+                int lx0 = minGix > baseX ? (int)(minGix - baseX) : 0;
+                int lx1 = maxGix < baseX + L2PageSide - 1L ? (int)(maxGix - baseX) : L2PageSide - 1;
+
+                for (int lz = lz0; lz <= lz1; lz++)
+                {
+                    int row = lz * L2PageSide;
+                    for (int lx = lx0; lx <= lx1; lx++)
+                    {
+                        if (!Volatile.Read(ref page.HasSample[row + lx]))
+                            return false;
+                    }
+                }
+            }
+        }
+
+        return true;
+    }
+
+    private bool TryFindUnfrozenL3Bounds(
+        long minIx, long maxIx, long minIz, long maxIz,
+        out long unMinIx, out long unMaxIx, out long unMinIz, out long unMaxIz)
+    {
+        unMinIx = long.MaxValue;
+        unMaxIx = long.MinValue;
+        unMinIz = long.MaxValue;
+        unMaxIz = long.MinValue;
+
+        long minPgX = WorldGrid.FloorDiv(minIx, L3PageSide);
+        long maxPgX = WorldGrid.FloorDiv(maxIx, L3PageSide);
+        long minPgZ = WorldGrid.FloorDiv(minIz, L3PageSide);
+        long maxPgZ = WorldGrid.FloorDiv(maxIz, L3PageSide);
+
+        for (long pgZ = minPgZ; pgZ <= maxPgZ; pgZ++)
+        {
+            long baseZ = pgZ * L3PageSide;
+            long clipMinZ = minIz > baseZ ? minIz : baseZ;
+            long clipMaxZ = maxIz < baseZ + L3PageSide - 1L ? maxIz : baseZ + L3PageSide - 1L;
+
+            for (long pgX = minPgX; pgX <= maxPgX; pgX++)
+            {
+                long baseX = pgX * L3PageSide;
+                long clipMinX = minIx > baseX ? minIx : baseX;
+                long clipMaxX = maxIx < baseX + L3PageSide - 1L ? maxIx : baseX + L3PageSide - 1L;
+
+                if (!_l3Pages.TryGetValue((pgX, pgZ), out L3Page? page))
+                {
+                    if (clipMinX < unMinIx) unMinIx = clipMinX;
+                    if (clipMaxX > unMaxIx) unMaxIx = clipMaxX;
+                    if (clipMinZ < unMinIz) unMinIz = clipMinZ;
+                    if (clipMaxZ > unMaxIz) unMaxIz = clipMaxZ;
+                    continue;
+                }
+
+                if (page.IsFull)
+                    continue;
+
+                int lx0 = (int)(clipMinX - baseX);
+                int lx1 = (int)(clipMaxX - baseX);
+                int lz0 = (int)(clipMinZ - baseZ);
+                int lz1 = (int)(clipMaxZ - baseZ);
+
+                for (int lz = lz0; lz <= lz1; lz++)
+                {
+                    int row = lz * L3PageSide;
+                    long wiz = baseZ + lz;
+                    for (int lx = lx0; lx <= lx1; lx++)
+                    {
+                        if (!page.IsFrozen[row + lx])
+                        {
+                            long wix = baseX + lx;
+                            if (wix < unMinIx) unMinIx = wix;
+                            if (wix > unMaxIx) unMaxIx = wix;
+                            if (wiz < unMinIz) unMinIz = wiz;
+                            if (wiz > unMaxIz) unMaxIz = wiz;
+                        }
+                    }
+                }
+            }
+        }
+
+        return unMinIx <= unMaxIx && unMinIz <= unMaxIz;
+    }
+
+    private bool TrySampleRawL2(
+        long ix, long iz, Fraction tx, Fraction tz, bool needFull,
+        out Fraction elevF, out Fraction areaF, out Fraction qF, out Fraction tarnDepthF, out Fraction tarnSurfF)
+    {
+        elevF = areaF = qF = tarnDepthF = tarnSurfF = F0;
+
+        Fraction tx2 = tx * tx;
+        Fraction tx3 = tx2 * tx;
+        Fraction tz2 = tz * tz;
+        Fraction tz3 = tz2 * tz;
+
+        Fraction c0 = F0, c1 = F0, c2 = F0, c3 = F0;
+        Fraction q00 = F0, q10 = F0, q01 = F0, q11 = F0;
+        Fraction td00 = F0, td10 = F0, td01 = F0, td11 = F0;
+        Fraction a00 = F0, a10 = F0, a01 = F0, a11 = F0;
+        Fraction ts00 = F0, ts10 = F0, ts01 = F0, ts11 = F0;
+
+        for (int rz = 0; rz < 4; rz++)
+        {
+            long giz = iz - 1L + rz;
+            long pgZ = WorldGrid.FloorDiv(giz, L2PageSide);
+            int lz = (int)(giz - pgZ * L2PageSide);
+            int rowOff = lz * L2PageSide;
+
+            long cachedPgX = long.MinValue;
+            L2Page? page = null;
+            Fraction p0 = F0, p1 = F0, p2 = F0, p3 = F0;
+
+            for (int rx = 0; rx < 4; rx++)
+            {
+                long gix = ix - 1L + rx;
+                long pgX = WorldGrid.FloorDiv(gix, L2PageSide);
+                if (pgX != cachedPgX)
+                {
+                    cachedPgX = pgX;
+                    page = GetL2PageFast(pgX, pgZ);
+                    if (page == null) return false;
+                }
+
+                int lx = (int)(gix - pgX * L2PageSide);
+                int idx = rowOff + lx;
+                if (!page!.IsFull && !Volatile.Read(ref page.HasSample[idx]))
+                    return false;
+
+                Fraction e = page.ElevM[idx];
+                if (rx == 0) p0 = e;
+                else if (rx == 1) p1 = e;
+                else if (rx == 2) p2 = e;
+                else p3 = e;
+
+                if (rz == 1)
+                {
+                    if (rx == 1)
+                    {
+                        q00 = page.DischargeM3s[idx];
+                        td00 = page.TarnDepthM[idx];
+                        if (needFull) { a00 = page.DrainAreaM2[idx]; ts00 = page.TarnSurfaceAslM[idx]; }
+                    }
+                    else if (rx == 2)
+                    {
+                        q10 = page.DischargeM3s[idx];
+                        td10 = page.TarnDepthM[idx];
+                        if (needFull) { a10 = page.DrainAreaM2[idx]; ts10 = page.TarnSurfaceAslM[idx]; }
+                    }
+                }
+                else if (rz == 2)
+                {
+                    if (rx == 1)
+                    {
+                        q01 = page.DischargeM3s[idx];
+                        td01 = page.TarnDepthM[idx];
+                        if (needFull) { a01 = page.DrainAreaM2[idx]; ts01 = page.TarnSurfaceAslM[idx]; }
+                    }
+                    else if (rx == 2)
+                    {
+                        q11 = page.DischargeM3s[idx];
+                        td11 = page.TarnDepthM[idx];
+                        if (needFull) { a11 = page.DrainAreaM2[idx]; ts11 = page.TarnSurfaceAslM[idx]; }
+                    }
+                }
+            }
+
+            Fraction cr = CatmullRom1D(p0, p1, p2, p3, tx, tx2, tx3);
+            if (rz == 0) c0 = cr;
+            else if (rz == 1) c1 = cr;
+            else if (rz == 2) c2 = cr;
+            else c3 = cr;
+        }
+
+        elevF = CatmullRom1D(c0, c1, c2, c3, tz, tz2, tz3);
+        Fraction sx = tx * tx * (F3 - F2 * tx);
+        Fraction sz = tz * tz * (F3 - F2 * tz);
+        qF = Lerp(Lerp(q00, q10, sx), Lerp(q01, q11, sx), sz);
+        tarnDepthF = Lerp(Lerp(td00, td10, sx), Lerp(td01, td11, sx), sz);
+
+        if (needFull)
+        {
+            areaF = Lerp(Lerp(a00, a10, tx), Lerp(a01, a11, tx), tz);
+            tarnSurfF = elevF;
+            if (tarnDepthF > F0_25)
+            {
+                Fraction w00 = (F1 - tx) * (F1 - tz);
+                Fraction w10 = tx * (F1 - tz);
+                Fraction w01 = (F1 - tx) * tz;
+                Fraction w11 = tx * tz;
+                Fraction sSurf = F0, sW = F0;
+                if (td00 > F0_10) { sSurf += w00 * ts00; sW += w00; }
+                if (td10 > F0_10) { sSurf += w10 * ts10; sW += w10; }
+                if (td01 > F0_10) { sSurf += w01 * ts01; sW += w01; }
+                if (td11 > F0_10) { sSurf += w11 * ts11; sW += w11; }
+                if (sW > F1e_4) tarnSurfF = sSurf / sW;
+            }
+        }
+
+        return true;
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Fraction SampleBicubicCatmullRomPage(Fraction[] grid, int lix, int liz, Fraction tx, Fraction tz)
+    {
+        Fraction tx2 = tx * tx;
+        Fraction tx3 = tx2 * tx;
+        Fraction tz2 = tz * tz;
+        Fraction tz3 = tz2 * tz;
+
+        int r0 = (liz - 1) * L2PageSide + (lix - 1);
+        int r1 = r0 + L2PageSide;
+        int r2 = r1 + L2PageSide;
+        int r3 = r2 + L2PageSide;
+
+        Fraction c0 = CatmullRom1D(grid[r0], grid[r0 + 1], grid[r0 + 2], grid[r0 + 3], tx, tx2, tx3);
+        Fraction c1 = CatmullRom1D(grid[r1], grid[r1 + 1], grid[r1 + 2], grid[r1 + 3], tx, tx2, tx3);
+        Fraction c2 = CatmullRom1D(grid[r2], grid[r2 + 1], grid[r2 + 2], grid[r2 + 3], tx, tx2, tx3);
+        Fraction c3 = CatmullRom1D(grid[r3], grid[r3 + 1], grid[r3 + 2], grid[r3 + 3], tx, tx2, tx3);
+
+        return CatmullRom1D(c0, c1, c2, c3, tz, tz2, tz3);
+    }
+
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static Fraction CatmullRom1D(
+        Fraction p0, Fraction p1, Fraction p2, Fraction p3,
+        Fraction t, Fraction t2, Fraction t3)
+    {
+        return F0_5 * (
+            F2 * p1
+            + (-p0 + p2) * t
+            + (F2 * p0 - F5 * p1 + F4 * p2 - p3) * t2
+            + (-p0 + F3 * p1 - F3 * p2 + p3) * t3);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -440,8 +1318,8 @@ public sealed class VoronoiRockiesTerrain
             Fraction streamDamp = F1 - SmoothStep(F0_04, F0_20, qF);
             if (streamDamp > F1e_3)
             {
-                Fraction tx = ixMeters.Meters() + _coarseOriginTectonicXMeters.Meters();
-                Fraction tz = izMeters.Meters() + _coarseOriginTectonicZMeters.Meters();
+                Fraction tx = ixMeters.Meters();
+                Fraction tz = izMeters.Meters();
 
                 // 1. Continuous C1 montane woodland relief (2,400 m ASL upward — stepped benches, rocky spurs, woodland knolls & hummocks)
                 Fraction montaneRamp = F0_45 + F0_55 * SmoothStep(F2520, F2980, elevF);
@@ -489,310 +1367,7 @@ public sealed class VoronoiRockiesTerrain
         return Meter.Meters(elevF);
     }
 
-    private VoronoiRockiesSample FinalizeSample(Meter ixMeters, Meter izMeters, RawSectorSample raw)
-    {
-        Meter elevAsl = ApplyMicroFacetsFast(
-            ixMeters,
-            izMeters,
-            raw.ElevationAslMeters.Meters(),
-            raw.MeanAnnualDischargeM3PerSec.CubicMetersPerSec(),
-            raw.CirqueTarnDepthMeters.Meters());
-        Meter localElev = elevAsl - ValleyDatumAslMeters;
-        return new VoronoiRockiesSample(
-            elevAsl,
-            localElev,
-            raw.DrainageAreaM2,
-            raw.MeanAnnualDischargeM3PerSec,
-            raw.CirqueTarnDepthMeters,
-            raw.CirqueTarnSurfaceAslMeters);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private SolvedSector GetOrSolveSector(long sx, long sz)
-    {
-        if (sx == 0L && sz == 0L)
-        {
-            SolvedSector? cachedOrigin = _originSector;
-            if (cachedOrigin != null) return cachedOrigin;
-        }
-
-        var key = (sx, sz);
-        if (_sectors.TryGetValue(key, out Lazy<SolvedSector>? existing))
-            return existing.Value;
-
-        Lazy<SolvedSector> lazy = _sectors.GetOrAdd(
-            key,
-            k => new Lazy<SolvedSector>(() => SolveCanonicalSector(k.Sx, k.Sz), LazyThreadSafetyMode.ExecutionAndPublication));
-        SolvedSector solved = lazy.Value;
-        if (sx == 0L && sz == 0L)
-            _originSector = solved;
-        return solved;
-    }
-
-    /// <summary>
-    /// Solves canonical sector (0, 0) once (reused directly in cache — zero wasted solve!) and snaps player
-    /// spawn (0, 0) onto a genuine gentle post-erosion forested valley bench:
-    /// - Post-erosion elevation 2,620..2,880 m ASL (~8,600-9,450 ft)
-    /// - Post-erosion final C1 slope &lt;= 10% (guaranteed montane grass/dirt/pines, never bare cliff!)
-    /// - Dry ground (Q &lt; 0.15 m^3/s, no tarn) within 120-450 m of an active valley creek/river
-    /// - Framed by towering 3,900-4,350+ m alpine peaks inside sector (0, 0).
-    /// Completely deterministic from Seed (independent of caller discovery order -> 0.000000 m diff).
-    /// </summary>
-    private (Meter OffsetX, Meter OffsetZ) ComputePostErosionSpawnBenchOffset()
-    {
-        SolvedSector origin = GetOrSolveSector(0L, 0L);
-
-        // Tier 1: snap closely within +/-704 m of the prime mountain-valley coarse anchor onto a gentle
-        // forested valley bench (2,600..2,880 m ASL, slope <= 10%, dry ground 128-352 m from a valley creek/river)
-        // so both the valley trunk river and surrounding canyon tributary creeks stay centered around spawn!
-        const int closeHalfCells = 22; // 22 * 32 m = 704 m
-        if (TryFindValleyBenchInSector(origin,
-                ResampleHalfCells - closeHalfCells, ResampleHalfCells + closeHalfCells,
-                minAslF: Fraction.Of(2600.0), maxAslF: Fraction.Of(2880.0),
-                maxSlope: Fraction.Of(0.10), minCreekQ: Fraction.Of(0.25),
-                minCreekCells: 4, maxCreekCells: 11,
-                out Meter bx0, out Meter bz0))
-        {
-            return (bx0, bz0);
-        }
-
-        // Tier 1B: expand to +/-1,408 m if the immediate +/-704 m zone is entirely steep canyon wall
-        const int localHalfCells = 44; // 44 * 32 m = 1,408 m
-        if (TryFindValleyBenchInSector(origin,
-                ResampleHalfCells - localHalfCells, ResampleHalfCells + localHalfCells,
-                minAslF: Fraction.Of(2600.0), maxAslF: Fraction.Of(2880.0),
-                maxSlope: Fraction.Of(0.10), minCreekQ: Fraction.Of(0.30),
-                minCreekCells: 4, maxCreekCells: 11,
-                out Meter bx1, out Meter bz1))
-        {
-            return (bx1, bz1);
-        }
-
-        // Tier 2: broaden to +/-2,560 m with active creek q >= 0.20 within 96-512 m, slope <= 11%
-        const int midHalfCells = 80; // 2,560 m
-        if (TryFindValleyBenchInSector(origin,
-                ResampleHalfCells - midHalfCells, ResampleHalfCells + midHalfCells,
-                minAslF: Fraction.Of(2580.0), maxAslF: Fraction.Of(2900.0),
-                maxSlope: Fraction.Of(0.11), minCreekQ: Fraction.Of(0.20),
-                minCreekCells: 3, maxCreekCells: 16,
-                out Meter bx2, out Meter bz2))
-        {
-            return (bx2, bz2);
-        }
-
-        // Tier 3: guaranteed gentle dry valley bench anywhere in [-4,480 m, +4,480 m] (slope <= 12%)
-        const int wideHalfCells = 140; // 4,480 m
-        if (TryFindValleyBenchInSector(origin,
-                ResampleHalfCells - wideHalfCells, ResampleHalfCells + wideHalfCells,
-                minAslF: Fraction.Of(2540.0), maxAslF: Fraction.Of(2915.0),
-                maxSlope: Fraction.Of(0.12), minCreekQ: F0,
-                minCreekCells: 0, maxCreekCells: 0,
-                out Meter bx3, out Meter bz3))
-        {
-            return (bx3, bz3);
-        }
-
-        return (Meter.Zero, Meter.Zero);
-    }
-
-    private bool TryFindValleyBenchInSector(
-        SolvedSector origin,
-        int cMin,
-        int cMax,
-        Fraction minAslF,
-        Fraction maxAslF,
-        Fraction maxSlope,
-        Fraction minCreekQ,
-        int minCreekCells,
-        int maxCreekCells,
-        out Meter bestX,
-        out Meter bestZ)
-    {
-        bestX = Meter.Zero;
-        bestZ = Meter.Zero;
-        bool found = false;
-        Fraction bestScore = Fraction.Of(-1e9);
-
-        Fraction targetElev = Fraction.Of(2740.0);
-        // Keep Tier 1/2 spawn off even tiny seasonal rills (Q < 0.004 m^3/s -> lush dry "grass"/"dirt" forest bench!)
-        Fraction dryMaxQ = maxCreekCells > 0 ? Fraction.Of(0.004) : Fraction.Of(0.15);
-        Fraction invTwoStep = F1 / (ResampleGridSpacingMeters.Meters() * F2);
-        Meter fineEps = Meter.Create(2.0);
-        Fraction invFineSpan = Fraction.Of(0.25); // 1 / (2 * 2 m)
-
-        // Stride by 1 cell (32 m) inside local +/-1.28 km ring (or 2 cells wider) for exact < 1 ms bench selection
-        int stride = (cMax - cMin) <= 96 ? 1 : 2;
-        for (int gz = cMin; gz <= cMax; gz += stride)
-        {
-            for (int gx = cMin; gx <= cMax; gx += stride)
-            {
-                Fraction h = origin.GetGridElev(gx, gz);
-                if (h < minAslF || h > maxAslF) continue;
-                if (origin.GetGridDischarge(gx, gz) >= dryMaxQ) continue;
-                if (origin.GetGridTarnDepth(gx, gz) > Fraction.Of(0.05)) continue;
-
-                // Quick 64 m central-difference slope pre-filter
-                Fraction sxGrid = (origin.GetGridElev(gx + 1, gz) - origin.GetGridElev(gx - 1, gz)) * invTwoStep;
-                Fraction szGrid = (origin.GetGridElev(gx, gz + 1) - origin.GetGridElev(gx, gz - 1)) * invTwoStep;
-                Fraction gridSlope = (sxGrid * sxGrid + szGrid * szGrid).Sqrt();
-                if (gridSlope > maxSlope * Fraction.Of(1.15)) continue;
-
-                // Require nearby active valley river/creek within [minCreekCells..maxCreekCells] if requested
-                Fraction creekBonus = F0;
-                if (maxCreekCells > 0)
-                {
-                    int nearestCreekDistSq = int.MaxValue;
-                    Fraction maxNearbyQ = F0;
-                    int rMinSq = minCreekCells * minCreekCells;
-                    int rMaxSq = maxCreekCells * maxCreekCells;
-                    for (int dz = -maxCreekCells; dz <= maxCreekCells; dz += 2)
-                    {
-                        int nz = gz + dz;
-                        if (nz < 2 || nz >= ResampleGridSide - 2) continue;
-                        int dz2 = dz * dz;
-                        for (int dx = -maxCreekCells; dx <= maxCreekCells; dx += 2)
-                        {
-                            int d2 = dx * dx + dz2;
-                            if (d2 < rMinSq || d2 > rMaxSq) continue;
-                            int nx = gx + dx;
-                            if (nx < 2 || nx >= ResampleGridSide - 2) continue;
-                            Fraction nq = origin.GetGridDischarge(nx, nz);
-                            if (nq >= minCreekQ)
-                            {
-                                if (d2 < nearestCreekDistSq) nearestCreekDistSq = d2;
-                                if (nq > maxNearbyQ) maxNearbyQ = nq;
-                            }
-                        }
-                    }
-                    if (nearestCreekDistSq == int.MaxValue) continue;
-
-                    // Prefer a picturesque mountain river ~200-320 m away from camp
-                    Fraction distM = Fraction.Of(nearestCreekDistSq).Sqrt() * ResampleGridSpacingMeters.Meters();
-                    creekBonus = (F1 - ((distM - Fraction.Of(240.0)).Abs() / Fraction.Of(220.0)).Limit01()) * Fraction.Of(1.2)
-                               + (maxNearbyQ / Fraction.Of(2.5)).Limit01() * Fraction.Of(0.6);
-                }
-
-                // Exact final C1 surface + micro-facet verification at +/-2 m AND +/-16 m local bench footprint
-                Meter cx = origin.GridToWorldX(gx);
-                Meter cz = origin.GridToWorldZ(gz);
-                Meter hCenter = SampleOriginFinalElev(origin, cx, cz);
-                if (hCenter.Meters() < minAslF || hCenter.Meters() > maxAslF) continue;
-
-                Fraction hxP = SampleOriginFinalElev(origin, cx + fineEps, cz).Meters();
-                Fraction hxM = SampleOriginFinalElev(origin, cx - fineEps, cz).Meters();
-                Fraction hzP = SampleOriginFinalElev(origin, cx, cz + fineEps).Meters();
-                Fraction hzM = SampleOriginFinalElev(origin, cx, cz - fineEps).Meters();
-                Fraction dxf = (hxP - hxM) * invFineSpan;
-                Fraction dzf = (hzP - hzM) * invFineSpan;
-                Fraction finalSlope = (dxf * dxf + dzf * dzf).Sqrt();
-                if (finalSlope > maxSlope) continue;
-
-                // Also ensure immediate 16 m camp clearing is gentle (not right on the lip of a cliff!)
-                Meter campRad = Meter.Create(16.0);
-                Fraction hN = SampleOriginFinalElev(origin, cx, cz - campRad).Meters();
-                Fraction hS = SampleOriginFinalElev(origin, cx, cz + campRad).Meters();
-                Fraction hE = SampleOriginFinalElev(origin, cx + campRad, cz).Meters();
-                Fraction hW = SampleOriginFinalElev(origin, cx - campRad, cz).Meters();
-                Fraction maxEdgeSlope = Fraction.Max(
-                    Fraction.Max((hN - hCenter.Meters()).Abs(), (hS - hCenter.Meters()).Abs()),
-                    Fraction.Max((hE - hCenter.Meters()).Abs(), (hW - hCenter.Meters()).Abs())) / Fraction.Of(16.0);
-                if (maxEdgeSlope > maxSlope * Fraction.Of(1.25)) continue;
-
-                // Measure towering 14er skyline drama 3.2-6.4 km around this valley bench (guaranteed iconic backdrop!)
-                Fraction maxPeakAround = F0;
-                for (int d = 0; d < 8; d++)
-                {
-                    int pxNear = Math.Clamp(gx + (GradDirX[d * 2] * Fraction.Of(110.0)).FloorToInt(), 4, ResampleGridSide - 5);
-                    int pzNear = Math.Clamp(gz + (GradDirZ[d * 2] * Fraction.Of(110.0)).FloorToInt(), 4, ResampleGridSide - 5);
-                    int pxFar = Math.Clamp(gx + (GradDirX[d * 2] * Fraction.Of(175.0)).FloorToInt(), 4, ResampleGridSide - 5);
-                    int pzFar = Math.Clamp(gz + (GradDirZ[d * 2] * Fraction.Of(175.0)).FloorToInt(), 4, ResampleGridSide - 5);
-                    Fraction ph = Fraction.Max(origin.GetGridElev(pxNear, pzNear), origin.GetGridElev(pxFar, pzFar));
-                    if (ph > maxPeakAround) maxPeakAround = ph;
-                }
-
-                // Prefer natural gentle 3-6% valley terrace slope closest to the prime mountain-valley anchor
-                Fraction slopeScore = (F1 - ((finalSlope - Fraction.Of(0.045)).Abs() / maxSlope).Limit01()) * Fraction.Of(1.1)
-                                    + (F1 - (maxEdgeSlope / (maxSlope * Fraction.Of(1.25))).Limit01()) * Fraction.Of(0.5);
-                Fraction elevScore = (F1 - ((hCenter.Meters() - targetElev).Abs() / Fraction.Of(160.0)).Limit01()) * Fraction.Of(0.8);
-                Fraction peakScore = ((maxPeakAround - Fraction.Of(3400.0)) / Fraction.Of(850.0)).Limit01() * Fraction.Of(1.2);
-                Fraction centerBias = (F1 - ((cx.Meters() * cx.Meters() + cz.Meters() * cz.Meters()).Sqrt() / Fraction.Of(1400.0)).Limit01()) * Fraction.Of(2.8);
-
-                Fraction score = slopeScore + elevScore + creekBonus + peakScore + centerBias;
-                if (!found || score > bestScore)
-                {
-                    found = true;
-                    bestScore = score;
-                    bestX = cx;
-                    bestZ = cz;
-                }
-            }
-        }
-
-        return found;
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private Meter SampleOriginFinalElev(SolvedSector origin, Meter ixMeters, Meter izMeters)
-    {
-        origin.SampleElevationFast(ixMeters, izMeters, out Fraction elevF, out Fraction qF, out Fraction tarnDF);
-        return ApplyMicroFacetsFast(ixMeters, izMeters, elevF, qF, tarnDF);
-    }
-
-    /// <summary>
-    /// Locates a prime Colorado mountain-front valley region (~2,520-2,700 m pre-erosion basin floor
-    /// flanked within 4.8-7.2 km by towering 4,100-4,450 m 14er uplift) in O(1) tectonic sampling (~2 ms).
-    /// </summary>
-    private static (Meter OriginX, Meter OriginZ) FindCoarseValleyRegionAnchor(int seed)
-    {
-        Meter bestX = Meter.Zero;
-        Meter bestZ = Meter.Zero;
-        Fraction bestScore = Fraction.Of(-1e9);
-
-        Meter step = Meter.Create(1024.0);
-        Meter ringNear = Meter.Create(4800.0);
-        Meter ringFar = Meter.Create(7200.0);
-        for (int gz = -28; gz <= 28; gz++)
-        {
-            Meter cz = step * Fraction.Of(gz);
-            for (int gx = -28; gx <= 28; gx++)
-            {
-                Meter cx = step * Fraction.Of(gx);
-                (Fraction uCenter, _, Meter z0Center, Fraction beltCenter) = SampleG12Tectonics(cx, cz, seed);
-
-                if (z0Center < Meter.Create(2470.0) || z0Center > Meter.Create(2720.0)) continue;
-                if (beltCenter < Fraction.Of(0.10) || beltCenter > Fraction.Of(0.36)) continue;
-                if (uCenter > Fraction.Of(0.00026)) continue;
-
-                Fraction maxPeakUplift = F0;
-                Fraction sumPeakUplift = F0;
-                for (int d = 0; d < 8; d++)
-                {
-                    Fraction dx = GradDirX[d * 2];
-                    Fraction dz = GradDirZ[d * 2];
-                    (Fraction uNear, _, _, _) = SampleG12Tectonics(cx + ringNear * dx, cz + ringNear * dz, seed);
-                    (Fraction uFar, _, _, _) = SampleG12Tectonics(cx + ringFar * dx, cz + ringFar * dz, seed);
-                    Fraction uBest = Fraction.Max(uNear, uFar);
-                    if (uBest > maxPeakUplift) maxPeakUplift = uBest;
-                    sumPeakUplift += uBest;
-                }
-
-                Fraction valleyFit = F1 - ((z0Center.Meters() - Fraction.Of(2590.0)).Abs() / Fraction.Of(150.0)).Limit01();
-                Fraction score = maxPeakUplift * Fraction.Of(2600.0)
-                               + sumPeakUplift * Fraction.Of(280.0)
-                               + valleyFit * Fraction.Of(0.85)
-                               - (uCenter - Fraction.Of(0.00011)).Abs() * Fraction.Of(3200.0);
-
-                if (score > bestScore)
-                {
-                    bestScore = score;
-                    bestX = cx;
-                    bestZ = cz;
-                }
-            }
-        }
-
-        return (bestX, bestZ);
-    }
+    // --- Tectonics & Growing Frozen-Terrain Strip Voronoi Solver ---
 
     /// <summary>
     /// Exact G12_rockies_winner pure O(1) Laramide Cordillera + differential granite 14er tectonics.
@@ -801,7 +1376,8 @@ public sealed class VoronoiRockiesTerrain
     private static (Fraction UpliftMPerYr, Fraction ErodibilityMult, Meter InitElevAslM, Fraction RangeBelt) SampleG12Tectonics(
         Meter tectonicX,
         Meter tectonicZ,
-        int seed)
+        int seed,
+        Meter valleyDatumAslMeters)
     {
         Fraction x = tectonicX.Meters();
         Fraction z = tectonicZ.Meters();
@@ -829,7 +1405,7 @@ public sealed class VoronoiRockiesTerrain
         Fraction tiltM = Fraction.Max(F0, Fraction.Of(52.0) + Fraction.Of(0.00088) * (rwx * F0_80 - rwz * F0_60));
         Fraction valleyTrough = FbmRotated(rwx * Fraction.Of(0.000036) - Fraction.Of(4.1), rwz * Fraction.Of(0.000036) + Fraction.Of(2.6), 3, cordSeed + 73).Abs();
         Fraction gentleRoll = FbmRotated(rwx * Fraction.Of(0.00011) + Fraction.Of(2.8), rwz * Fraction.Of(0.00011) - Fraction.Of(5.3), 2, cordSeed + 89);
-        Fraction basinElev = Fraction.Of(2405.0) + tiltM + Fraction.Of(72.0) * SmoothStep(F0, F0_55, valleyTrough) + Fraction.Of(25.0) * (F0_5 + F0_5 * gentleRoll);
+        Fraction basinElev = valleyDatumAslMeters.Meters() + Fraction.Of(5.0) + tiltM + Fraction.Of(72.0) * SmoothStep(F0, F0_55, valleyTrough) + Fraction.Of(25.0) * (F0_5 + F0_5 * gentleRoll);
 
         // 2. Exact G2 multi-ridged interior massifs + curved intersecting Precambrian shear troughs
         Fraction wx = x + GradNoise(x * Fraction.Of(0.000075) + Fraction.Of(4.3), z * Fraction.Of(0.000075) - Fraction.Of(5.7), seed + 141) * Fraction.Of(2700.0);
@@ -865,18 +1441,22 @@ public sealed class VoronoiRockiesTerrain
     }
 
     /// <summary>
-    /// Solves one canonical 16.384 km (+ 1,536 m apron = 304x304 @ 64 m) jittered Delaunay/Voronoi landscape sector
-    /// and resamples its isotropic solution onto a padded 553x553 (32 m) C1 Catmull-Rom surface grid.
-    /// Completely stateless with respect to other sectors -> 0.000000 m discovery-order invariance.
+    /// Solves one incremental strip [commitMinIx..commitMaxIx] x [commitMinIz..commitMaxIz] padded on all
+    /// 4 sides by 27 L3 nodes (1,458 m = L6: capturing already-frozen terrain on frozen sides and a temporary
+    /// open apron on unsolved outer sides), commits ONLY unfrozen nodes inside the commit box, and resamples
+    /// newly completed L2 (18 m) C1 surface cells into sparse global pages.
     /// </summary>
-    private SolvedSector SolveCanonicalSector(long sx, long sz)
+    private void SolveAndCommitStripOnConsumer(long commitMinIx, long commitMaxIx, long commitMinIz, long commitMaxIz)
     {
-        const int gridW = SectorGridNodes;
-        const int gridH = SectorGridNodes;
-        const int n = gridW * gridH;
+        int padNodes = Math.Max(SolveApronNodes, FrozenCollarNodes); // 27 L3 nodes (1,458 m)
+        long winMinIx = commitMinIx - padNodes;
+        long winMaxIx = commitMaxIx + padNodes;
+        long winMinIz = commitMinIz - padNodes;
+        long winMaxIz = commitMaxIz + padNodes;
 
-        long worldStartIx = sx * SectorCoreNodes - (SectorCoreNodes / 2) - SectorApronNodes;
-        long worldStartIz = sz * SectorCoreNodes - (SectorCoreNodes / 2) - SectorApronNodes;
+        int gridW = (int)(winMaxIx - winMinIx + 1L);
+        int gridH = (int)(winMaxIz - winMinIz + 1L);
+        int n = gridW * gridH;
         Fraction spacingFrac = NodeSpacingMeters.Meters();
 
         var nodeX = new Fraction[n];
@@ -885,183 +1465,136 @@ public sealed class VoronoiRockiesTerrain
         var erodMult = new Fraction[n];
         var elevM = new Fraction[n];
         var sinuousGuide = new Fraction[n];
+        var isFrozen = new bool[n];
+        var frozenAreaM2 = new Fraction[n];
+        var frozenDischargeM3s = new Fraction[n];
+        var frozenTarnDepthM = new Fraction[n];
+        var frozenTarnSurfM = new Fraction[n];
 
-        // 1. Deterministically jitter node positions from global (wix, wiz, Seed) -> O(1) shift-invariant convex quads!
+        // 1. Load already-frozen L3 nodes (immutable!) and initialize unfrozen nodes from global G12 tectonics.
+        // Snapshot the touching L3Page grid once on the consumer thread so Parallel.For reads lock-free.
+        long minPgX = WorldGrid.FloorDiv(winMinIx, L3PageSide);
+        long maxPgX = WorldGrid.FloorDiv(winMaxIx, L3PageSide);
+        long minPgZ = WorldGrid.FloorDiv(winMinIz, L3PageSide);
+        long maxPgZ = WorldGrid.FloorDiv(winMaxIz, L3PageSide);
+        int pgW = (int)(maxPgX - minPgX + 1L);
+        int pgH = (int)(maxPgZ - minPgZ + 1L);
+        var pageLookup = new L3Page?[pgW * pgH];
+        for (int pz = 0; pz < pgH; pz++)
+        {
+            long pgZ = minPgZ + pz;
+            int pRow = pz * pgW;
+            for (int px = 0; px < pgW; px++)
+            {
+                _l3Pages.TryGetValue((minPgX + px, pgZ), out pageLookup[pRow + px]);
+            }
+        }
+
         Parallel.For(0, gridH, iz =>
         {
-            long wiz = worldStartIz + iz;
+            long wiz = winMinIz + iz;
+            long pgZ = WorldGrid.FloorDiv(wiz, L3PageSide);
+            int lz = (int)(wiz - pgZ * L3PageSide);
+            int pRowOff = (int)(pgZ - minPgZ) * pgW;
             int row = iz * gridW;
+
             for (int ix = 0; ix < gridW; ix++)
             {
-                long wix = worldStartIx + ix;
+                long wix = winMinIx + ix;
                 int i = row + ix;
                 Fraction jx = (Hash01(wix, wiz, Seed + 17) - F0_5) * F0_76; // [-0.38, +0.38] guaranteed convex!
                 Fraction jz = (Hash01(wix, wiz, Seed + 31) - F0_5) * F0_76;
-                Fraction wx = (Fraction.Of((double)wix) + F0_5 + jx) * spacingFrac;
-                Fraction wz = (Fraction.Of((double)wiz) + F0_5 + jz) * spacingFrac;
+                Fraction wx = (Fraction.Of((double)wix) + jx) * spacingFrac;
+                Fraction wz = (Fraction.Of((double)wiz) + jz) * spacingFrac;
                 nodeX[i] = wx;
                 nodeZ[i] = wz;
 
-                Meter tx = Meter.Meters(wx) + _coarseOriginTectonicXMeters;
-                Meter tz = Meter.Meters(wz) + _coarseOriginTectonicZMeters;
-                (Fraction u, Fraction kMult, Meter z0, _) = SampleG12Tectonics(tx, tz, Seed);
+                Fraction mx = wx + GradNoise(wx * Fraction.Of(0.00025) + Fraction.Of(4.1), wz * Fraction.Of(0.00025) - Fraction.Of(2.3), Seed + 511) * Fraction.Of(1600.0);
+                Fraction mz = wz + GradNoise(wx * Fraction.Of(0.00025) - Fraction.Of(6.7), wz * Fraction.Of(0.00025) + Fraction.Of(5.2), Seed + 523) * Fraction.Of(1600.0);
+                sinuousGuide[i] = FbmRotated(mx * Fraction.Of(0.00034) + Fraction.Of(1.3), mz * Fraction.Of(0.00034) - Fraction.Of(3.9), 3, Seed + 541);
+
+                long pgX = WorldGrid.FloorDiv(wix, L3PageSide);
+                L3Page? pg = pageLookup[pRowOff + (int)(pgX - minPgX)];
+                if (pg != null)
+                {
+                    int lx = (int)(wix - pgX * L3PageSide);
+                    int pIdx = lz * L3PageSide + lx;
+                    if (pg.IsFrozen[pIdx])
+                    {
+                        isFrozen[i] = true;
+                        elevM[i] = pg.ElevM[pIdx];
+                        frozenAreaM2[i] = pg.DrainAreaM2[pIdx];
+                        frozenDischargeM3s[i] = pg.DischargeM3s[pIdx];
+                        frozenTarnDepthM[i] = pg.TarnDepthM[pIdx];
+                        frozenTarnSurfM[i] = pg.TarnSurfaceAslM[pIdx];
+                        continue;
+                    }
+                }
+
+                (Fraction u, Fraction kMult, Meter z0, _) = SampleG12Tectonics(Meter.Meters(wx), Meter.Meters(wz), Seed, ValleyDatumAslMeters);
                 upliftMPerYr[i] = u;
                 erodMult[i] = kMult;
                 elevM[i] = z0.Meters();
-
-                Fraction txF = tx.Meters();
-                Fraction tzF = tz.Meters();
-                Fraction mx = txF + GradNoise(txF * Fraction.Of(0.00025) + Fraction.Of(4.1), tzF * Fraction.Of(0.00025) - Fraction.Of(2.3), Seed + 511) * Fraction.Of(1600.0);
-                Fraction mz = tzF + GradNoise(txF * Fraction.Of(0.00025) - Fraction.Of(6.7), tzF * Fraction.Of(0.00025) + Fraction.Of(5.2), Seed + 523) * Fraction.Of(1600.0);
-                sinuousGuide[i] = FbmRotated(mx * Fraction.Of(0.00034) + Fraction.Of(1.3), mz * Fraction.Of(0.00034) - Fraction.Of(3.9), 3, Seed + 541);
             }
         });
 
         // 2. Exact Delaunay triangulation per jittered quad + CSR isotropic adjacency list + barycentric Voronoi dual areas!
-        int numQuads = (gridW - 1) * (gridH - 1);
-        int numTris = numQuads * 2;
-        var triV0 = new int[numTris];
-        var triV1 = new int[numTris];
-        var triV2 = new int[numTris];
-        var vorAreaM2 = new Fraction[n];
-        var deg = new int[n];
+        BuildDelaunayAdjacency(
+            gridW, gridH, nodeX, nodeZ,
+            out int[] triV0, out int[] triV1, out int[] triV2,
+            out Fraction[] vorAreaM2, out int[] nbrOffset, out int[] nbrIdx,
+            out Fraction[] nbrDist, out Fraction[] nbrInvDistSq);
 
-        int tIdx = 0;
-        for (int iz = 0; iz < gridH - 1; iz++)
-        {
-            int row0 = iz * gridW;
-            int row1 = row0 + gridW;
-            for (int ix = 0; ix < gridW - 1; ix++)
-            {
-                int a = row0 + ix;
-                int b = a + 1;
-                int c = row1 + ix + 1;
-                int d = row1 + ix;
-
-                bool useBD = ShouldFlipToBD(nodeX[a], nodeZ[a], nodeX[b], nodeZ[b], nodeX[c], nodeZ[c], nodeX[d], nodeZ[d]);
-                if (!useBD)
-                {
-                    triV0[tIdx] = a; triV1[tIdx] = b; triV2[tIdx] = c; tIdx++;
-                    triV0[tIdx] = a; triV1[tIdx] = c; triV2[tIdx] = d; tIdx++;
-
-                    Fraction area1 = TriArea(nodeX[a], nodeZ[a], nodeX[b], nodeZ[b], nodeX[c], nodeZ[c]) * InvThree;
-                    Fraction area2 = TriArea(nodeX[a], nodeZ[a], nodeX[c], nodeZ[c], nodeX[d], nodeZ[d]) * InvThree;
-                    vorAreaM2[a] += area1 + area2;
-                    vorAreaM2[b] += area1;
-                    vorAreaM2[c] += area1 + area2;
-                    vorAreaM2[d] += area2;
-                    deg[a]++; deg[c]++;
-                }
-                else
-                {
-                    triV0[tIdx] = a; triV1[tIdx] = b; triV2[tIdx] = d; tIdx++;
-                    triV0[tIdx] = b; triV1[tIdx] = c; triV2[tIdx] = d; tIdx++;
-
-                    Fraction area1 = TriArea(nodeX[a], nodeZ[a], nodeX[b], nodeZ[b], nodeX[d], nodeZ[d]) * InvThree;
-                    Fraction area2 = TriArea(nodeX[b], nodeZ[b], nodeX[c], nodeZ[c], nodeX[d], nodeZ[d]) * InvThree;
-                    vorAreaM2[a] += area1;
-                    vorAreaM2[b] += area1 + area2;
-                    vorAreaM2[c] += area2;
-                    vorAreaM2[d] += area1 + area2;
-                    deg[b]++; deg[d]++;
-                }
-
-                deg[a]++; deg[b]++;
-                deg[a]++; deg[d]++;
-                if (ix == gridW - 2) { deg[b]++; deg[c]++; }
-                if (iz == gridH - 2) { deg[d]++; deg[c]++; }
-            }
-        }
-
-        var nbrOffset = new int[n + 1];
-        for (int i = 0; i < n; i++) nbrOffset[i + 1] = nbrOffset[i] + deg[i];
-        int totalDirEdges = nbrOffset[n];
-        var nbrIdx = new int[totalDirEdges];
-        var nbrDist = new Fraction[totalDirEdges];
-        var nbrInvDistSq = new Fraction[totalDirEdges];
-        var writePos = new int[n];
-        Array.Copy(nbrOffset, writePos, n);
-
-        void AddUndirectedEdge(int u, int v)
-        {
-            Fraction dx = nodeX[v] - nodeX[u];
-            Fraction dz = nodeZ[v] - nodeZ[u];
-            Fraction d2 = dx * dx + dz * dz;
-            Fraction dist = d2.Sqrt();
-            Fraction invD2 = F1 / Fraction.Max(F1, d2);
-            int pu = writePos[u]++;
-            nbrIdx[pu] = v; nbrDist[pu] = dist; nbrInvDistSq[pu] = invD2;
-            int pv = writePos[v]++;
-            nbrIdx[pv] = u; nbrDist[pv] = dist; nbrInvDistSq[pv] = invD2;
-        }
-
-        for (int iz = 0; iz < gridH - 1; iz++)
-        {
-            int row0 = iz * gridW;
-            int row1 = row0 + gridW;
-            for (int ix = 0; ix < gridW - 1; ix++)
-            {
-                int a = row0 + ix, b = a + 1, c = row1 + ix + 1, d = row1 + ix;
-                AddUndirectedEdge(a, b);
-                AddUndirectedEdge(a, d);
-                if (ix == gridW - 2) AddUndirectedEdge(b, c);
-                if (iz == gridH - 2) AddUndirectedEdge(d, c);
-
-                int triBase = (iz * (gridW - 1) + ix) * 2;
-                if (triV2[triBase] == c) AddUndirectedEdge(a, c);
-                else AddUndirectedEdge(b, d);
-            }
-        }
-
-        // Canonical neighbor sort by global (worldZ, worldX) for deterministic tie-breaking!
-        for (int i = 0; i < n; i++)
-        {
-            int s = nbrOffset[i], e = nbrOffset[i + 1];
-            for (int a = s + 1; a < e; a++)
-            {
-                int keyI = nbrIdx[a]; Fraction keyD = nbrDist[a]; Fraction keyInv = nbrInvDistSq[a];
-                Fraction keyZ = nodeZ[keyI], keyX = nodeX[keyI];
-                int b = a - 1;
-                while (b >= s && (nodeZ[nbrIdx[b]] > keyZ || (nodeZ[nbrIdx[b]] == keyZ && nodeX[nbrIdx[b]] > keyX)))
-                {
-                    nbrIdx[b + 1] = nbrIdx[b];
-                    nbrDist[b + 1] = nbrDist[b];
-                    nbrInvDistSq[b + 1] = nbrInvDistSq[b];
-                    b--;
-                }
-                nbrIdx[b + 1] = keyI; nbrDist[b + 1] = keyD; nbrInvDistSq[b + 1] = keyInv;
-            }
-        }
-
-        // 3. Natural valley-mouth outlets ONLY (lowest 16% of outer apron perimeter -> zero border ridges!)
+        // 3. Perimeter outlets:
+        //    - Open (unfrozen) outer edges: lowest 16% valley-mouth outlets (zero border ridges).
+        //    - Frozen outer edges (far back of 27-node frozen collar): ALL frozen perimeter nodes are outlets
+        //      so rivers draining from the new strip INTO frozen terrain exit smoothly without damming!
         var outletMask = new bool[n];
+        var isPerimeter = new bool[n];
+        var isFrozenPerim = new bool[n];
         int perimCount = 2 * gridW + 2 * (gridH - 2);
-        var perimZ0 = new Fraction[perimCount];
-        int pi = 0;
+        var openPerimNodes = new int[perimCount];
+        var openPerimZ0 = new Fraction[perimCount];
+        int openPerimCount = 0;
+
+        void RegisterPerim(int idx)
+        {
+            isPerimeter[idx] = true;
+            if (isFrozen[idx])
+            {
+                outletMask[idx] = true;
+                isFrozenPerim[idx] = true;
+            }
+            else
+            {
+                openPerimNodes[openPerimCount] = idx;
+                openPerimZ0[openPerimCount] = elevM[idx];
+                openPerimCount++;
+            }
+        }
+
         for (int x = 0; x < gridW; x++)
         {
-            perimZ0[pi++] = elevM[x];
-            perimZ0[pi++] = elevM[(gridH - 1) * gridW + x];
+            RegisterPerim(x);
+            RegisterPerim((gridH - 1) * gridW + x);
         }
         for (int z = 1; z < gridH - 1; z++)
         {
-            perimZ0[pi++] = elevM[z * gridW];
-            perimZ0[pi++] = elevM[z * gridW + (gridW - 1)];
+            RegisterPerim(z * gridW);
+            RegisterPerim(z * gridW + (gridW - 1));
         }
-        Array.Sort(perimZ0, CompareFractions);
-        int threshIdx = Math.Clamp((int)(perimCount * 0.16), 1, perimCount - 1);
-        Fraction valleyExitZThresh = perimZ0[threshIdx];
-        for (int x = 0; x < gridW; x++)
+
+        if (openPerimCount > 0)
         {
-            int iTop = x, iBot = (gridH - 1) * gridW + x;
-            if (elevM[iTop] <= valleyExitZThresh) outletMask[iTop] = true;
-            if (elevM[iBot] <= valleyExitZThresh) outletMask[iBot] = true;
-        }
-        for (int z = 1; z < gridH - 1; z++)
-        {
-            int iL = z * gridW, iR = z * gridW + (gridW - 1);
-            if (elevM[iL] <= valleyExitZThresh) outletMask[iL] = true;
-            if (elevM[iR] <= valleyExitZThresh) outletMask[iR] = true;
+            Array.Sort(openPerimZ0, 0, openPerimCount, Comparer<Fraction>.Create(CompareFractions));
+            int threshIdx = openPerimCount == 1 ? 0 : Math.Clamp((openPerimCount * 16) / 100, 1, openPerimCount - 1);
+            Fraction valleyExitZThresh = openPerimZ0[threshIdx];
+            for (int pi = 0; pi < openPerimCount; pi++)
+            {
+                int idx = openPerimNodes[pi];
+                if (elevM[idx] <= valleyExitZThresh)
+                    outletMask[idx] = true;
+            }
         }
 
         var filled = new Fraction[n];
@@ -1086,17 +1619,19 @@ public sealed class VoronoiRockiesTerrain
         Fraction rockKappaDt = (RockKappaM2PerYr * dtYears).SquareMeters();
 
         // 4. Stage 1 — Implicit Braun & Willett Voronoi Stream-Power Incision + Roering Nonlinear Hillslope Creep
+        //    Frozen nodes NEVER change elevation, while participating in Priority-Flood, inbound/outbound drainage,
+        //    and neighbor diffusion stencils so rivers and hillslopes flow seamlessly across the frozen edge!
         for (int step = 0; step < FluvialSteps; step++)
         {
             Fraction upliftRamp = step < FluvialSteps - 2 ? F1 : F0_25;
             Fraction stepUpliftScale = dtYrFrac * upliftRamp;
             for (int i = 0; i < n; i++)
             {
-                if (!outletMask[i])
+                if (!outletMask[i] && !isFrozen[i])
                     elevM[i] += upliftMPerYr[i] * stepUpliftScale;
             }
 
-            RunVoronoiPriorityFlood(gridW, gridH, spacingFrac, nbrOffset, nbrIdx, nbrDist, elevM, sinuousGuide, filled, visited, popOrder, breachParent, heap, outletMask, out int popCount);
+            RunVoronoiPriorityFlood(gridW, gridH, winMinIx, winMinIz, spacingFrac, nbrOffset, nbrIdx, nbrDist, elevM, sinuousGuide, filled, visited, popOrder, breachParent, heap, outletMask, out int popCount);
 
             Array.Fill(recv, -1);
             Parallel.For(0, n, i =>
@@ -1139,13 +1674,22 @@ public sealed class VoronoiRockiesTerrain
             {
                 int i = popOrder[p];
                 int r = recv[i];
-                if (r >= 0) areaM2[r] += areaM2[i];
+                if (r >= 0)
+                {
+                    // Seed real upstream frozen drainage area when frozen terrain drains inward into the collar or new strip!
+                    if (isFrozen[i] && ((isFrozenPerim[i] && !isPerimeter[r]) || !isFrozen[r]))
+                    {
+                        if (frozenAreaM2[i] > areaM2[i])
+                            areaM2[i] = frozenAreaM2[i];
+                    }
+                    areaM2[r] += areaM2[i];
+                }
             }
 
             for (int p = 0; p < popCount; p++)
             {
                 int i = popOrder[p];
-                if (outletMask[i]) continue;
+                if (outletMask[i] || isFrozen[i]) continue;
                 int r = recv[i];
                 if (r < 0) continue;
 
@@ -1162,8 +1706,9 @@ public sealed class VoronoiRockiesTerrain
                 Fraction zRec = elevM[r];
                 Fraction zNew = (h + c * zRec) / (F1 + c);
                 Fraction minDown = zRec + F1e_3;
+                Fraction valleyFloorM = ValleyDatumAslMeters.Meters() + Fraction.Of(5.0);
                 if (zNew < minDown && h >= minDown) zNew = minDown;
-                if (zNew < Fraction.Of(2405.0)) zNew = Fraction.Of(2405.0);
+                if (zNew < valleyFloorM) zNew = valleyFloorM;
                 elevM[i] = zNew;
             }
 
@@ -1173,6 +1718,7 @@ public sealed class VoronoiRockiesTerrain
                 Array.Copy(elevM, workBuf2, n);
                 Parallel.For(0, n, i =>
                 {
+                    if (isFrozen[i]) return;
                     Fraction hC = workBuf2[i];
                     // Real Front Range elevation-coupled diffusivity: strong montane colluvial creep (< 3,120 m ASL ->
                     // 22-38% forested valley walls) transitioning to low-diffusivity crystalline granite (> 3,220 m -> 50-100%+ crags!)
@@ -1208,17 +1754,17 @@ public sealed class VoronoiRockiesTerrain
             }
         }
 
-        // 5. Continuous pre-glacial drainage
-        EnforceVoronoiValleyDrainage(gridW, gridH, spacingFrac, nbrOffset, nbrIdx, nbrDist, elevM, sinuousGuide, filled, visited, popOrder, breachParent, heap);
+        // 5. Continuous pre-glacial drainage (strictly preserving frozen node elevations)
+        EnforceVoronoiValleyDrainage(gridW, gridH, winMinIx, winMinIz, spacingFrac, nbrOffset, nbrIdx, nbrDist, elevM, isFrozen, sinuousGuide, filled, visited, popOrder, breachParent, heap);
 
         // 6. Elevation-coupled parabolic glacial U-valleys (> 2,750 m ASL; lower canyons stay genuinely V-shaped!)
-        //    + sparse spaced N/NE headwater cirque tarns behind preserved riegel sills
+        //    + sparse spaced N/NE headwater cirque tarns behind preserved riegel sills (strictly preserving frozen nodes)
         bool[] protectedTarnMask = ApplyVoronoiGlacialSculptingAndCirqueTarns(
-            gridW, gridH, spacingFrac, nodeX, nodeZ, nbrOffset, nbrIdx, nbrDist, nbrInvDistSq, vorAreaM2,
-            elevM, sinuousGuide, filled, visited, popOrder, breachParent, recv, areaM2, workBuf, heap);
+            gridW, gridH, winMinIx, winMinIz, spacingFrac, nodeX, nodeZ, nbrOffset, nbrIdx, nbrDist, nbrInvDistSq, vorAreaM2,
+            elevM, isFrozen, sinuousGuide, filled, visited, popOrder, breachParent, recv, areaM2, workBuf, heap);
 
-        // 7. Final authoritative Voronoi hydrology solve (drainage area, real Front Range discharge Q, tarn depths)
-        RunVoronoiPriorityFlood(gridW, gridH, spacingFrac, nbrOffset, nbrIdx, nbrDist, elevM, sinuousGuide, filled, visited, popOrder, breachParent, heap, null, out int finalPopCount);
+        // 7. Final authoritative Voronoi hydrology solve (drainage area, real Front Range discharge Q, gradients, tarn depths)
+        RunVoronoiPriorityFlood(gridW, gridH, winMinIx, winMinIz, spacingFrac, nbrOffset, nbrIdx, nbrDist, elevM, sinuousGuide, filled, visited, popOrder, breachParent, heap, null, out int finalPopCount);
 
         var riverRecv = new int[n];
         Array.Fill(riverRecv, -1);
@@ -1272,6 +1818,13 @@ public sealed class VoronoiRockiesTerrain
             int r = riverRecv[i];
             if (r >= 0)
             {
+                if (isFrozen[i] && ((isFrozenPerim[i] && !isPerimeter[r]) || !isFrozen[r]))
+                {
+                    if (frozenAreaM2[i] > finalDrainArea[i])
+                        finalDrainArea[i] = frozenAreaM2[i];
+                    if (frozenDischargeM3s[i] > dischargeM3s[i])
+                        dischargeM3s[i] = frozenDischargeM3s[i];
+                }
                 finalDrainArea[r] += finalDrainArea[i];
                 dischargeM3s[r] += dischargeM3s[i];
             }
@@ -1281,6 +1834,16 @@ public sealed class VoronoiRockiesTerrain
         var tarnSurfaceAslM = new Fraction[n];
         for (int i = 0; i < n; i++)
         {
+            if (isFrozen[i])
+            {
+                // Preserve exact previously frozen hydrology/tarn attributes at frozen vertices for seamless triangle bridging.
+                finalDrainArea[i] = frozenAreaM2[i];
+                dischargeM3s[i] = frozenDischargeM3s[i];
+                tarnDepthM[i] = frozenTarnDepthM[i];
+                tarnSurfaceAslM[i] = frozenTarnSurfM[i];
+                continue;
+            }
+
             tarnSurfaceAslM[i] = elevM[i];
             if (protectedTarnMask[i])
             {
@@ -1293,53 +1856,429 @@ public sealed class VoronoiRockiesTerrain
             }
         }
 
-        // 8. Resample solved isotropic Delaunay/Voronoi mesh ONCE onto a padded 553x553 (32 m) C1 Catmull-Rom grid!
-        //    Eliminates 100% of 64 m Delaunay diagonal creases while preserving isotropic Voronoi ridge/river geometry!
-        Fraction sectorCenterX = SectorCoreSpanMeters.Meters() * Fraction.Of((double)sx);
-        Fraction sectorCenterZ = SectorCoreSpanMeters.Meters() * Fraction.Of((double)sz);
-        Fraction gridOriginX = sectorCenterX - ResampleHalfSpanMeters.Meters();
-        Fraction gridOriginZ = sectorCenterZ - ResampleHalfSpanMeters.Meters();
-        Fraction resampleSpacing = ResampleGridSpacingMeters.Meters();
+        // 8. Commit & Freeze ONLY unfrozen L3 nodes inside [commitMinIx..commitMaxIx] x [commitMinIz..commitMaxIz]
+        //    (NEVER overwriting previously frozen nodes; open outer apron is discarded!).
+        int localCommitMinX = (int)(commitMinIx - winMinIx);
+        int localCommitMaxX = (int)(commitMaxIx - winMinIx);
+        int localCommitMinZ = (int)(commitMinIz - winMinIz);
+        int localCommitMaxZ = (int)(commitMaxIz - winMinIz);
 
-        int gridCount = ResampleGridSide * ResampleGridSide;
-        var gElev = new Fraction[gridCount];
-        var gArea = new Fraction[gridCount];
-        var gDischarge = new Fraction[gridCount];
-        var gTarnDepth = new Fraction[gridCount];
-        var gTarnSurf = new Fraction[gridCount];
+        var nowFrozen = new bool[n];
+        Array.Copy(isFrozen, nowFrozen, n);
 
-        Parallel.For(0, ResampleGridSide, gz =>
+        int newlyFrozenCount = 0;
+        for (int iz = localCommitMinZ; iz <= localCommitMaxZ; iz++)
         {
-            Fraction pz = gridOriginZ + Fraction.Of(gz) * resampleSpacing;
-            long giz = (pz * InvNodeSpacing - F0_5).FloorToLong();
-            int baseQz = Math.Clamp((int)(giz - worldStartIz), 0, gridH - 2);
-            int rowOff = gz * ResampleGridSide;
+            long wiz = winMinIz + iz;
+            long pgZ = WorldGrid.FloorDiv(wiz, L3PageSide);
+            int lz = (int)(wiz - pgZ * L3PageSide);
+            int row = iz * gridW;
 
-            for (int gx = 0; gx < ResampleGridSide; gx++)
+            long cachedPgX = long.MinValue;
+            L3Page? page = null;
+
+            for (int ix = localCommitMinX; ix <= localCommitMaxX; ix++)
             {
-                Fraction px = gridOriginX + Fraction.Of(gx) * resampleSpacing;
-                long gix = (px * InvNodeSpacing - F0_5).FloorToLong();
-                int baseQx = Math.Clamp((int)(gix - worldStartIx), 0, gridW - 2);
+                int i = row + ix;
+                if (isFrozen[i]) continue;
 
-                SampleVoronoiMeshPoint(
-                    gridW, gridH, baseQx, baseQz, px, pz,
-                    nodeX, nodeZ, elevM, gradX, gradZ,
-                    finalDrainArea, dischargeM3s, tarnDepthM, tarnSurfaceAslM,
-                    triV0, triV1, triV2,
-                    out Fraction hOut, out Fraction aOut, out Fraction qOut, out Fraction tdOut, out Fraction tsOut);
+                long wix = winMinIx + ix;
+                long pgX = WorldGrid.FloorDiv(wix, L3PageSide);
+                if (pgX != cachedPgX)
+                {
+                    cachedPgX = pgX;
+                    var key = (pgX, pgZ);
+                    if (!_l3Pages.TryGetValue(key, out page))
+                    {
+                        page = new L3Page();
+                        _l3Pages[key] = page;
+                    }
+                }
 
-                int gi = rowOff + gx;
-                gElev[gi] = hOut;
-                gArea[gi] = aOut;
-                gDischarge[gi] = qOut;
-                gTarnDepth[gi] = tdOut;
-                gTarnSurf[gi] = tsOut;
+                int lx = (int)(wix - pgX * L3PageSide);
+                int pIdx = lz * L3PageSide + lx;
+                page!.ElevM[pIdx] = elevM[i];
+                page.DrainAreaM2[pIdx] = finalDrainArea[i];
+                page.DischargeM3s[pIdx] = dischargeM3s[i];
+                page.TarnDepthM[pIdx] = tarnDepthM[i];
+                page.TarnSurfaceAslM[pIdx] = tarnSurfaceAslM[i];
+                page.GradX[pIdx] = gradX[i];
+                page.GradZ[pIdx] = gradZ[i];
+                page.IsFrozen[pIdx] = true;
+                page.FrozenCount++;
+
+                nowFrozen[i] = true;
+                newlyFrozenCount++;
+            }
+        }
+
+        if (newlyFrozenCount > 0)
+            Interlocked.Add(ref _frozenL3NodeCount, newlyFrozenCount);
+
+        // 9. Resample & commit every unfrozen L2 (18 m) sample whose full 6x6 L3 stencil (vertices + 1-ring)
+        //    is now 100% permanently frozen inside this window (NEVER touching already-committed L2 samples
+        //    and NEVER depending on discarded open-apron nodes!).
+        long l2MinX = Math.Max((commitMinIx - 3L) * L2PerL3Axis, (winMinIx + 2L) * L2PerL3Axis);
+        long l2MaxX = Math.Min((commitMaxIx + 2L) * L2PerL3Axis + (L2PerL3Axis - 1L), (winMaxIx - 3L) * L2PerL3Axis + (L2PerL3Axis - 1L));
+        long l2MinZ = Math.Max((commitMinIz - 3L) * L2PerL3Axis, (winMinIz + 2L) * L2PerL3Axis);
+        long l2MaxZ = Math.Min((commitMaxIz + 2L) * L2PerL3Axis + (L2PerL3Axis - 1L), (winMaxIz - 3L) * L2PerL3Axis + (L2PerL3Axis - 1L));
+
+        ResampleWindowOntoL2Pages(
+            winMinIx, winMinIz, gridW, gridH,
+            l2MinX, l2MaxX, l2MinZ, l2MaxZ,
+            nowFrozen,
+            nodeX, nodeZ, elevM, gradX, gradZ,
+            finalDrainArea, dischargeM3s, tarnDepthM, tarnSurfaceAslM,
+            triV0, triV1, triV2);
+    }
+
+    /// <summary>
+    /// Fallback resampler for the rare case where all L3 nodes in a region were already frozen across prior
+    /// solves, yet an L2 bridge sample between islands still needs to be populated from frozen L3 data.
+    /// </summary>
+    private void ResampleMissingL2FromFrozenL3(long l2MinX, long l2MaxX, long l2MinZ, long l2MaxZ)
+    {
+        long winMinIx = WorldGrid.FloorDiv(l2MinX, L2PerL3Axis) - 2L;
+        long winMaxIx = WorldGrid.FloorDiv(l2MaxX, L2PerL3Axis) + 3L;
+        long winMinIz = WorldGrid.FloorDiv(l2MinZ, L2PerL3Axis) - 2L;
+        long winMaxIz = WorldGrid.FloorDiv(l2MaxZ, L2PerL3Axis) + 3L;
+
+        int gridW = (int)(winMaxIx - winMinIx + 1L);
+        int gridH = (int)(winMaxIz - winMinIz + 1L);
+        int n = gridW * gridH;
+        Fraction spacingFrac = NodeSpacingMeters.Meters();
+
+        var nodeX = new Fraction[n];
+        var nodeZ = new Fraction[n];
+        var elevM = new Fraction[n];
+        var drainAreaM2 = new Fraction[n];
+        var dischargeM3s = new Fraction[n];
+        var tarnDepthM = new Fraction[n];
+        var tarnSurfaceAslM = new Fraction[n];
+        var nowFrozen = new bool[n];
+
+        for (int iz = 0; iz < gridH; iz++)
+        {
+            long wiz = winMinIz + iz;
+            long pgZ = WorldGrid.FloorDiv(wiz, L3PageSide);
+            int lz = (int)(wiz - pgZ * L3PageSide);
+            int row = iz * gridW;
+
+            for (int ix = 0; ix < gridW; ix++)
+            {
+                long wix = winMinIx + ix;
+                int i = row + ix;
+                Fraction jx = (Hash01(wix, wiz, Seed + 17) - F0_5) * F0_76;
+                Fraction jz = (Hash01(wix, wiz, Seed + 31) - F0_5) * F0_76;
+                nodeX[i] = (Fraction.Of((double)wix) + jx) * spacingFrac;
+                nodeZ[i] = (Fraction.Of((double)wiz) + jz) * spacingFrac;
+
+                long pgX = WorldGrid.FloorDiv(wix, L3PageSide);
+                if (_l3Pages.TryGetValue((pgX, pgZ), out L3Page? pg))
+                {
+                    int lx = (int)(wix - pgX * L3PageSide);
+                    int pIdx = lz * L3PageSide + lx;
+                    if (pg.IsFrozen[pIdx])
+                    {
+                        nowFrozen[i] = true;
+                        elevM[i] = pg.ElevM[pIdx];
+                        drainAreaM2[i] = pg.DrainAreaM2[pIdx];
+                        dischargeM3s[i] = pg.DischargeM3s[pIdx];
+                        tarnDepthM[i] = pg.TarnDepthM[pIdx];
+                        tarnSurfaceAslM[i] = pg.TarnSurfaceAslM[pIdx];
+                    }
+                }
+            }
+        }
+
+        BuildDelaunayAdjacency(
+            gridW, gridH, nodeX, nodeZ,
+            out int[] triV0, out int[] triV1, out int[] triV2,
+            out _, out int[] nbrOffset, out int[] nbrIdx, out _, out Fraction[] nbrInvDistSq);
+
+        var gradX = new Fraction[n];
+        var gradZ = new Fraction[n];
+        Parallel.For(0, n, i =>
+        {
+            Fraction h0 = elevM[i];
+            Fraction gx = F0, gz = F0;
+            int s0 = nbrOffset[i], s1 = nbrOffset[i + 1];
+            int nodeDeg = s1 - s0;
+            for (int e = s0; e < s1; e++)
+            {
+                int nb = nbrIdx[e];
+                Fraction invD2 = nbrInvDistSq[e];
+                Fraction dh = elevM[nb] - h0;
+                gx += dh * (nodeX[nb] - nodeX[i]) * invD2;
+                gz += dh * (nodeZ[nb] - nodeZ[i]) * invD2;
+            }
+            if (nodeDeg > 0)
+            {
+                Fraction sc = F2 / Fraction.Of(nodeDeg);
+                gradX[i] = gx * sc;
+                gradZ[i] = gz * sc;
             }
         });
 
-        return new SolvedSector(
-            gridOriginX, gridOriginZ,
-            gElev, gArea, gDischarge, gTarnDepth, gTarnSurf);
+        ResampleWindowOntoL2Pages(
+            winMinIx, winMinIz, gridW, gridH,
+            l2MinX, l2MaxX, l2MinZ, l2MaxZ,
+            nowFrozen,
+            nodeX, nodeZ, elevM, gradX, gradZ,
+            drainAreaM2, dischargeM3s, tarnDepthM, tarnSurfaceAslM,
+            triV0, triV1, triV2);
+    }
+
+    private void ResampleWindowOntoL2Pages(
+        long winMinIx, long winMinIz, int gridW, int gridH,
+        long l2MinX, long l2MaxX, long l2MinZ, long l2MaxZ,
+        bool[] nowFrozen,
+        Fraction[] nodeX, Fraction[] nodeZ, Fraction[] elevM, Fraction[] gradX, Fraction[] gradZ,
+        Fraction[] drainAreaM2, Fraction[] dischargeM3s, Fraction[] tarnDepthM, Fraction[] tarnSurfaceAslM,
+        int[] triV0, int[] triV1, int[] triV2)
+    {
+        if (l2MinX > l2MaxX || l2MinZ > l2MaxZ) return;
+
+        // Build 2D prefix sum of nowFrozen so checking all 6x6 = 36 L3 stencil nodes is O(1)!
+        int pW = gridW + 1;
+        var prefix = new int[pW * (gridH + 1)];
+        for (int iz = 0; iz < gridH; iz++)
+        {
+            int srcRow = iz * gridW;
+            int curRow = (iz + 1) * pW;
+            int prevRow = iz * pW;
+            int rowSum = 0;
+            for (int ix = 0; ix < gridW; ix++)
+            {
+                if (nowFrozen[srcRow + ix]) rowSum++;
+                prefix[curRow + ix + 1] = prefix[prevRow + ix + 1] + rowSum;
+            }
+        }
+
+        long minPgX = WorldGrid.FloorDiv(l2MinX, L2PageSide);
+        long maxPgX = WorldGrid.FloorDiv(l2MaxX, L2PageSide);
+        long minPgZ = WorldGrid.FloorDiv(l2MinZ, L2PageSide);
+        long maxPgZ = WorldGrid.FloorDiv(l2MaxZ, L2PageSide);
+
+        var workPages = new List<(long PgX, long PgZ, L2Page Page, bool IsNew)>(
+            (int)((maxPgX - minPgX + 1L) * (maxPgZ - minPgZ + 1L)));
+
+        for (long pgZ = minPgZ; pgZ <= maxPgZ; pgZ++)
+        {
+            for (long pgX = minPgX; pgX <= maxPgX; pgX++)
+            {
+                if (_l2Pages.TryGetValue((pgX, pgZ), out L2Page? existing))
+                {
+                    if (!existing.IsFull)
+                        workPages.Add((pgX, pgZ, existing, false));
+                }
+                else
+                {
+                    workPages.Add((pgX, pgZ, new L2Page(pgX, pgZ), true));
+                }
+            }
+        }
+
+        if (workPages.Count == 0) return;
+
+        Fraction resampleSpacing = ResampleGridSpacingMeters.Meters();
+        var addedCounts = new int[workPages.Count];
+
+        Parallel.For(0, workPages.Count, wi =>
+        {
+            (long pgX, long pgZ, L2Page page, _) = workPages[wi];
+            long baseX = pgX * L2PageSide;
+            long baseZ = pgZ * L2PageSide;
+            int lx0 = l2MinX > baseX ? (int)(l2MinX - baseX) : 0;
+            int lx1 = l2MaxX < baseX + L2PageSide - 1L ? (int)(l2MaxX - baseX) : L2PageSide - 1;
+            int lz0 = l2MinZ > baseZ ? (int)(l2MinZ - baseZ) : 0;
+            int lz1 = l2MaxZ < baseZ + L2PageSide - 1L ? (int)(l2MaxZ - baseZ) : L2PageSide - 1;
+
+            int added = 0;
+            for (int lz = lz0; lz <= lz1; lz++)
+            {
+                long giz = baseZ + lz;
+                int baseQz = (int)(WorldGrid.FloorDiv(giz, L2PerL3Axis) - winMinIz);
+                if (baseQz < 2 || baseQz > gridH - 4) continue;
+
+                Fraction pz = Fraction.Of((double)giz) * resampleSpacing;
+                int pz0 = (baseQz - 2) * pW;
+                int pz1 = (baseQz + 4) * pW;
+                int pRow = lz * L2PageSide;
+
+                for (int lx = lx0; lx <= lx1; lx++)
+                {
+                    int idx = pRow + lx;
+                    if (page.HasSample[idx]) continue;
+
+                    long gix = baseX + lx;
+                    int baseQx = (int)(WorldGrid.FloorDiv(gix, L2PerL3Axis) - winMinIx);
+                    if (baseQx < 2 || baseQx > gridW - 4) continue;
+
+                    // Require all 6x6 = 36 L3 vertices + 1-ring around this L2 sample to be permanently frozen.
+                    int x0 = baseQx - 2;
+                    int x1 = baseQx + 4;
+                    int frozen36 = prefix[pz1 + x1] - prefix[pz0 + x1] - prefix[pz1 + x0] + prefix[pz0 + x0];
+                    if (frozen36 != 36) continue;
+
+                    Fraction px = Fraction.Of((double)gix) * resampleSpacing;
+                    SampleVoronoiMeshPoint(
+                        gridW, gridH, baseQx, baseQz, px, pz,
+                        nodeX, nodeZ, elevM, gradX, gradZ,
+                        drainAreaM2, dischargeM3s, tarnDepthM, tarnSurfaceAslM,
+                        triV0, triV1, triV2,
+                        out Fraction hOut, out Fraction aOut, out Fraction qOut, out Fraction tdOut, out Fraction tsOut);
+
+                    page.ElevM[idx] = hOut;
+                    page.DrainAreaM2[idx] = aOut;
+                    page.DischargeM3s[idx] = qOut;
+                    page.TarnDepthM[idx] = tdOut;
+                    page.TarnSurfaceAslM[idx] = tsOut;
+                    Volatile.Write(ref page.HasSample[idx], true);
+                    added++;
+                }
+            }
+
+            if (added > 0)
+                Volatile.Write(ref page.SampleCount, page.SampleCount + added);
+            addedCounts[wi] = added;
+        });
+
+        // Publish brand-new L2 pages after all their fields & SampleCount are populated!
+        for (int wi = 0; wi < workPages.Count; wi++)
+        {
+            if (workPages[wi].IsNew && addedCounts[wi] > 0)
+            {
+                _l2Pages.TryAdd((workPages[wi].PgX, workPages[wi].PgZ), workPages[wi].Page);
+            }
+        }
+    }
+
+    private static void BuildDelaunayAdjacency(
+        int gridW, int gridH, Fraction[] nodeX, Fraction[] nodeZ,
+        out int[] triV0, out int[] triV1, out int[] triV2,
+        out Fraction[] vorAreaM2, out int[] nbrOffset, out int[] nbrIdx,
+        out Fraction[] nbrDist, out Fraction[] nbrInvDistSq)
+    {
+        int n = gridW * gridH;
+        int numQuads = (gridW - 1) * (gridH - 1);
+        int numTris = numQuads * 2;
+        triV0 = new int[numTris];
+        triV1 = new int[numTris];
+        triV2 = new int[numTris];
+        vorAreaM2 = new Fraction[n];
+        var deg = new int[n];
+
+        int tIdx = 0;
+        for (int iz = 0; iz < gridH - 1; iz++)
+        {
+            int row0 = iz * gridW;
+            int row1 = row0 + gridW;
+            for (int ix = 0; ix < gridW - 1; ix++)
+            {
+                int a = row0 + ix;
+                int b = a + 1;
+                int c = row1 + ix + 1;
+                int d = row1 + ix;
+
+                bool useBD = ShouldFlipToBD(nodeX[a], nodeZ[a], nodeX[b], nodeZ[b], nodeX[c], nodeZ[c], nodeX[d], nodeZ[d]);
+                if (!useBD)
+                {
+                    triV0[tIdx] = a; triV1[tIdx] = b; triV2[tIdx] = c; tIdx++;
+                    triV0[tIdx] = a; triV1[tIdx] = c; triV2[tIdx] = d; tIdx++;
+
+                    Fraction area1 = TriArea(nodeX[a], nodeZ[a], nodeX[b], nodeZ[b], nodeX[c], nodeZ[c]) * InvThree;
+                    Fraction area2 = TriArea(nodeX[a], nodeZ[a], nodeX[c], nodeZ[c], nodeX[d], nodeZ[d]) * InvThree;
+                    vorAreaM2[a] += area1 + area2;
+                    vorAreaM2[b] += area1;
+                    vorAreaM2[c] += area1 + area2;
+                    vorAreaM2[d] += area2;
+                    deg[a]++; deg[c]++;
+                }
+                else
+                {
+                    triV0[tIdx] = a; triV1[tIdx] = b; triV2[tIdx] = d; tIdx++;
+                    triV0[tIdx] = b; triV1[tIdx] = c; triV2[tIdx] = d; tIdx++;
+
+                    Fraction area1 = TriArea(nodeX[a], nodeZ[a], nodeX[b], nodeZ[b], nodeX[d], nodeZ[d]) * InvThree;
+                    Fraction area2 = TriArea(nodeX[b], nodeZ[b], nodeX[c], nodeZ[c], nodeX[d], nodeZ[d]) * InvThree;
+                    vorAreaM2[a] += area1;
+                    vorAreaM2[b] += area1 + area2;
+                    vorAreaM2[c] += area2;
+                    vorAreaM2[d] += area1 + area2;
+                    deg[b]++; deg[d]++;
+                }
+
+                deg[a]++; deg[b]++;
+                deg[a]++; deg[d]++;
+                if (ix == gridW - 2) { deg[b]++; deg[c]++; }
+                if (iz == gridH - 2) { deg[d]++; deg[c]++; }
+            }
+        }
+
+        nbrOffset = new int[n + 1];
+        for (int i = 0; i < n; i++) nbrOffset[i + 1] = nbrOffset[i] + deg[i];
+        int totalDirEdges = nbrOffset[n];
+        nbrIdx = new int[totalDirEdges];
+        nbrDist = new Fraction[totalDirEdges];
+        nbrInvDistSq = new Fraction[totalDirEdges];
+        var writePos = new int[n];
+        Array.Copy(nbrOffset, writePos, n);
+
+        int[] localNbrIdx = nbrIdx;
+        Fraction[] localNbrDist = nbrDist;
+        Fraction[] localNbrInvDistSq = nbrInvDistSq;
+
+        void AddUndirectedEdge(int u, int v)
+        {
+            Fraction dx = nodeX[v] - nodeX[u];
+            Fraction dz = nodeZ[v] - nodeZ[u];
+            Fraction d2 = dx * dx + dz * dz;
+            Fraction dist = d2.Sqrt();
+            Fraction invD2 = F1 / Fraction.Max(F1, d2);
+            int pu = writePos[u]++;
+            localNbrIdx[pu] = v; localNbrDist[pu] = dist; localNbrInvDistSq[pu] = invD2;
+            int pv = writePos[v]++;
+            localNbrIdx[pv] = u; localNbrDist[pv] = dist; localNbrInvDistSq[pv] = invD2;
+        }
+
+        for (int iz = 0; iz < gridH - 1; iz++)
+        {
+            int row0 = iz * gridW;
+            int row1 = row0 + gridW;
+            for (int ix = 0; ix < gridW - 1; ix++)
+            {
+                int a = row0 + ix, b = a + 1, c = row1 + ix + 1, d = row1 + ix;
+                AddUndirectedEdge(a, b);
+                AddUndirectedEdge(a, d);
+                if (ix == gridW - 2) AddUndirectedEdge(b, c);
+                if (iz == gridH - 2) AddUndirectedEdge(d, c);
+
+                int triBase = (iz * (gridW - 1) + ix) * 2;
+                if (triV2[triBase] == c) AddUndirectedEdge(a, c);
+                else AddUndirectedEdge(b, d);
+            }
+        }
+
+        // Canonical neighbor sort by global (worldZ, worldX) for deterministic tie-breaking!
+        for (int i = 0; i < n; i++)
+        {
+            int s = nbrOffset[i], e = nbrOffset[i + 1];
+            for (int a = s + 1; a < e; a++)
+            {
+                int keyI = localNbrIdx[a]; Fraction keyD = localNbrDist[a]; Fraction keyInv = localNbrInvDistSq[a];
+                Fraction keyZ = nodeZ[keyI], keyX = nodeX[keyI];
+                int b = a - 1;
+                while (b >= s && (nodeZ[localNbrIdx[b]] > keyZ || (nodeZ[localNbrIdx[b]] == keyZ && nodeX[localNbrIdx[b]] > keyX)))
+                {
+                    localNbrIdx[b + 1] = localNbrIdx[b];
+                    localNbrDist[b + 1] = localNbrDist[b];
+                    localNbrInvDistSq[b + 1] = localNbrInvDistSq[b];
+                    b--;
+                }
+                localNbrIdx[b + 1] = keyI; localNbrDist[b + 1] = keyD; localNbrInvDistSq[b + 1] = keyInv;
+            }
+        }
     }
 
     private static void SampleVoronoiMeshPoint(
@@ -1471,15 +2410,15 @@ public sealed class VoronoiRockiesTerrain
     }
 
     private bool[] ApplyVoronoiGlacialSculptingAndCirqueTarns(
-        int gridW, int gridH, Fraction spacingFrac,
+        int gridW, int gridH, long winMinIx, long winMinIz, Fraction spacingFrac,
         Fraction[] nodeX, Fraction[] nodeZ,
         int[] nbrOffset, int[] nbrIdx, Fraction[] nbrDist, Fraction[] nbrInvDistSq, Fraction[] vorAreaM2,
-        Fraction[] elevM, Fraction[] sinuousGuide, Fraction[] filled, bool[] visited,
+        Fraction[] elevM, bool[] isFrozen, Fraction[] sinuousGuide, Fraction[] filled, bool[] visited,
         int[] popOrder, int[] breachParent, int[] recv, Fraction[] iceFlux, Fraction[] workBuf,
         FastMinHeap heap)
     {
         int n = gridW * gridH;
-        RunVoronoiPriorityFlood(gridW, gridH, spacingFrac, nbrOffset, nbrIdx, nbrDist, elevM, sinuousGuide, filled, visited, popOrder, breachParent, heap, null, out int popCount);
+        RunVoronoiPriorityFlood(gridW, gridH, winMinIx, winMinIz, spacingFrac, nbrOffset, nbrIdx, nbrDist, elevM, sinuousGuide, filled, visited, popOrder, breachParent, heap, null, out int popCount);
 
         Array.Fill(recv, -1);
         var gradX = new Fraction[n];
@@ -1585,6 +2524,7 @@ public sealed class VoronoiRockiesTerrain
                         int nx = ix + dx;
                         if ((uint)nx >= (uint)gridW) continue;
                         int ni = nRow + nx;
+                        if (isFrozen[ni]) continue;
 
                         Fraction ddx = nodeX[ni] - cx, ddz = nodeZ[ni] - cz;
                         Fraction dist = (ddx * ddx + ddz * ddz).Sqrt();
@@ -1604,15 +2544,16 @@ public sealed class VoronoiRockiesTerrain
             }
         }
 
+        Fraction valleyDatumF = ValleyDatumAslMeters.Meters();
         for (int i = 0; i < n; i++)
         {
-            if (valleyCut[i] > F0)
-                elevM[i] = Fraction.Max(Fraction.Of(2400.0), elevM[i] - valleyCut[i]);
+            if (!isFrozen[i] && valleyCut[i] > F0)
+                elevM[i] = Fraction.Max(valleyDatumF, elevM[i] - valleyCut[i]);
         }
 
         // Breach ALL non-cirque depressions before carving sparse spaced headwater cirque tarns
         var noProtect = new bool[n];
-        EnforceFullRangeDrainage(gridW, gridH, spacingFrac, nbrOffset, nbrIdx, nbrDist, elevM, sinuousGuide, filled, visited, popOrder, breachParent, heap, noProtect);
+        EnforceFullRangeDrainage(gridW, gridH, winMinIx, winMinIz, spacingFrac, nbrOffset, nbrIdx, nbrDist, elevM, isFrozen, sinuousGuide, filled, visited, popOrder, breachParent, heap, noProtect);
 
         // Sparse spaced N/NE headwater cirque tarns (Hooke 1991 rotational-sliding rock basin behind riegel sill)
         var protectedTarnMask = new bool[n];
@@ -1624,6 +2565,7 @@ public sealed class VoronoiRockiesTerrain
             for (int ix = 2; ix < gridW - 2; ix++)
             {
                 int i = row + ix;
+                if (isFrozen[i]) continue;
                 Fraction h = elevM[i];
                 if (h < Fraction.Of(3480.0) || h > Fraction.Of(3920.0)) continue;
                 if (waterArea[i] < Fraction.Of(100_000.0) || waterArea[i] > Fraction.Of(1_500_000.0)) continue;
@@ -1644,8 +2586,8 @@ public sealed class VoronoiRockiesTerrain
                     : F0_65;
                 if (neScore < Fraction.Of(0.52)) continue;
 
-                Fraction tx = nodeX[i] + _coarseOriginTectonicXMeters.Meters();
-                Fraction tz = nodeZ[i] + _coarseOriginTectonicZMeters.Meters();
+                Fraction tx = nodeX[i];
+                Fraction tz = nodeZ[i];
                 long cx = (tx / cirqueCellM).FloorToLong();
                 long cz = (tz / cirqueCellM).FloorToLong();
                 if (Hash01(cx, cz, Seed + 811) > Fraction.Of(0.42)) continue;
@@ -1710,10 +2652,10 @@ public sealed class VoronoiRockiesTerrain
                     int nx = cix + dx;
                     if ((uint)nx >= (uint)gridW) continue;
                     int ni = nRow + nx;
-                    if (elevM[ni] < Fraction.Of(3440.0)) continue;
+                    if (isFrozen[ni] || elevM[ni] < Fraction.Of(3440.0)) continue;
 
-                    Fraction ntx = nodeX[ni] + _coarseOriginTectonicXMeters.Meters();
-                    Fraction ntz = nodeZ[ni] + _coarseOriginTectonicZMeters.Meters();
+                    Fraction ntx = nodeX[ni];
+                    Fraction ntz = nodeZ[ni];
                     Fraction rx = nodeX[ni] - wx, rz = nodeZ[ni] - wz;
                     Fraction jx = rx + GradNoise(ntx * Fraction.Of(0.0042) + Fraction.Of(3.1), ntz * Fraction.Of(0.0042) - Fraction.Of(5.7), Seed + 853) * Fraction.Of(42.0);
                     Fraction jz = rz + GradNoise(ntx * Fraction.Of(0.0042) - Fraction.Of(6.4), ntz * Fraction.Of(0.0042) + Fraction.Of(2.9), Seed + 863) * Fraction.Of(42.0);
@@ -1740,12 +2682,12 @@ public sealed class VoronoiRockiesTerrain
             }
         }
 
-        RunVoronoiPriorityFlood(gridW, gridH, spacingFrac, nbrOffset, nbrIdx, nbrDist, elevM, sinuousGuide, filled, visited, popOrder, breachParent, heap, null, out _);
+        RunVoronoiPriorityFlood(gridW, gridH, winMinIx, winMinIz, spacingFrac, nbrOffset, nbrIdx, nbrDist, elevM, sinuousGuide, filled, visited, popOrder, breachParent, heap, null, out _);
         var seen = new bool[n];
         var q = new Queue<int>(64);
         for (int i = 0; i < n; i++)
         {
-            if (seen[i] || elevM[i] <= Fraction.Of(3435.0) || (filled[i] - elevM[i]) <= Fraction.Of(0.70) || waterArea[i] > Fraction.Of(1_500_000.0))
+            if (seen[i] || isFrozen[i] || elevM[i] <= Fraction.Of(3435.0) || (filled[i] - elevM[i]) <= Fraction.Of(0.70) || waterArea[i] > Fraction.Of(1_500_000.0))
                 continue;
 
             var comp = new List<int>(32);
@@ -1762,7 +2704,7 @@ public sealed class VoronoiRockiesTerrain
                 for (int e = s0; e < s1; e++)
                 {
                     int nb = nbrIdx[e];
-                    if (!seen[nb] && elevM[nb] > Fraction.Of(3435.0) && (filled[nb] - elevM[nb]) > Fraction.Of(0.70) && waterArea[nb] <= Fraction.Of(1_500_000.0))
+                    if (!seen[nb] && !isFrozen[nb] && elevM[nb] > Fraction.Of(3435.0) && (filled[nb] - elevM[nb]) > Fraction.Of(0.70) && waterArea[nb] <= Fraction.Of(1_500_000.0))
                     {
                         seen[nb] = true;
                         q.Enqueue(nb);
@@ -1780,17 +2722,18 @@ public sealed class VoronoiRockiesTerrain
     }
 
     private static void EnforceVoronoiValleyDrainage(
-        int gridW, int gridH, Fraction spacingFrac,
+        int gridW, int gridH, long winMinIx, long winMinIz, Fraction spacingFrac,
         int[] nbrOffset, int[] nbrIdx, Fraction[] nbrDist,
-        Fraction[] elevM, Fraction[] sinuousGuide, Fraction[] filled, bool[] visited,
+        Fraction[] elevM, bool[] isFrozen, Fraction[] sinuousGuide, Fraction[] filled, bool[] visited,
         int[] popOrder, int[] breachParent, FastMinHeap heap)
     {
         int n = gridW * gridH;
-        RunVoronoiPriorityFlood(gridW, gridH, spacingFrac, nbrOffset, nbrIdx, nbrDist, elevM, sinuousGuide, filled, visited, popOrder, breachParent, heap, null, out int popCount);
+        RunVoronoiPriorityFlood(gridW, gridH, winMinIx, winMinIz, spacingFrac, nbrOffset, nbrIdx, nbrDist, elevM, sinuousGuide, filled, visited, popOrder, breachParent, heap, null, out int popCount);
         var touched = new bool[n];
         for (int p = 0; p < popCount; p++)
         {
             int i = popOrder[p];
+            if (isFrozen[i]) continue;
             int bp = breachParent[i];
             if (bp < 0) continue;
             if (elevM[i] < Fraction.Of(3520.0) && (filled[i] - elevM[i]) > Fraction.Of(0.03))
@@ -1798,7 +2741,7 @@ public sealed class VoronoiRockiesTerrain
                 int cur = bp;
                 Fraction targetH = elevM[i] - Fraction.Of(0.01);
                 int safety = 0;
-                while (cur >= 0 && elevM[cur] > targetH && elevM[cur] < Fraction.Of(3560.0) && safety++ < 4096)
+                while (cur >= 0 && !isFrozen[cur] && elevM[cur] > targetH && elevM[cur] < Fraction.Of(3560.0) && safety++ < 4096)
                 {
                     elevM[cur] = targetH;
                     touched[cur] = true;
@@ -1814,7 +2757,7 @@ public sealed class VoronoiRockiesTerrain
             Array.Copy(elevM, buf, n);
             for (int i = 0; i < n; i++)
             {
-                if (touched[i] || buf[i] >= Fraction.Of(3340.0)) continue;
+                if (isFrozen[i] || touched[i] || buf[i] >= Fraction.Of(3340.0)) continue;
                 int s0 = nbrOffset[i], s1 = nbrOffset[i + 1];
                 bool adjTouched = false;
                 Fraction sum = F0;
@@ -1834,18 +2777,18 @@ public sealed class VoronoiRockiesTerrain
     }
 
     private static void EnforceFullRangeDrainage(
-        int gridW, int gridH, Fraction spacingFrac,
+        int gridW, int gridH, long winMinIx, long winMinIz, Fraction spacingFrac,
         int[] nbrOffset, int[] nbrIdx, Fraction[] nbrDist,
-        Fraction[] elevM, Fraction[] sinuousGuide, Fraction[] filled, bool[] visited,
+        Fraction[] elevM, bool[] isFrozen, Fraction[] sinuousGuide, Fraction[] filled, bool[] visited,
         int[] popOrder, int[] breachParent, FastMinHeap heap, bool[] protectedTarnMask)
     {
         int n = gridW * gridH;
-        RunVoronoiPriorityFlood(gridW, gridH, spacingFrac, nbrOffset, nbrIdx, nbrDist, elevM, sinuousGuide, filled, visited, popOrder, breachParent, heap, null, out int popCount);
+        RunVoronoiPriorityFlood(gridW, gridH, winMinIx, winMinIz, spacingFrac, nbrOffset, nbrIdx, nbrDist, elevM, sinuousGuide, filled, visited, popOrder, breachParent, heap, null, out int popCount);
         var touched = new bool[n];
         for (int p = 0; p < popCount; p++)
         {
             int i = popOrder[p];
-            if (protectedTarnMask[i]) continue;
+            if (isFrozen[i] || protectedTarnMask[i]) continue;
             int bp = breachParent[i];
             if (bp < 0) continue;
             if ((filled[i] - elevM[i]) > Fraction.Of(0.03))
@@ -1853,7 +2796,7 @@ public sealed class VoronoiRockiesTerrain
                 int cur = bp;
                 Fraction targetH = elevM[i] - Fraction.Of(0.01);
                 int safety = 0;
-                while (cur >= 0 && elevM[cur] > targetH && safety++ < 4096)
+                while (cur >= 0 && !isFrozen[cur] && elevM[cur] > targetH && safety++ < 4096)
                 {
                     if (protectedTarnMask[cur]) break;
                     elevM[cur] = targetH;
@@ -1870,7 +2813,7 @@ public sealed class VoronoiRockiesTerrain
             Array.Copy(elevM, buf, n);
             for (int i = 0; i < n; i++)
             {
-                if (touched[i] || protectedTarnMask[i]) continue;
+                if (isFrozen[i] || touched[i] || protectedTarnMask[i]) continue;
                 int s0 = nbrOffset[i], s1 = nbrOffset[i + 1];
                 bool adjTouched = false;
                 Fraction sum = F0;
@@ -1889,8 +2832,12 @@ public sealed class VoronoiRockiesTerrain
         }
     }
 
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    private static long PackGlobalTie(long worldIx, long worldIz)
+        => unchecked((worldIz << 32) | (uint)worldIx);
+
     private static void RunVoronoiPriorityFlood(
-        int gridW, int gridH, Fraction spacingFrac,
+        int gridW, int gridH, long winMinIx, long winMinIz, Fraction spacingFrac,
         int[] nbrOffset, int[] nbrIdx, Fraction[] nbrDist,
         Fraction[] elevM, Fraction[] sinuousGuide, Fraction[] filled, bool[] visited,
         int[] popOrder, int[] breachParent, FastMinHeap heap, bool[]? outletMask, out int popCount)
@@ -1904,19 +2851,19 @@ public sealed class VoronoiRockiesTerrain
         {
             for (int i = 0; i < n; i++)
                 if (outletMask[i])
-                    PushNode(i, elevM, filled, visited, heap);
+                    PushNode(i, winMinIx + (i % gridW), winMinIz + (i / gridW), elevM, filled, visited, heap);
         }
         else
         {
             for (int x = 0; x < gridW; x++)
             {
-                PushNode(x, elevM, filled, visited, heap);
-                PushNode((gridH - 1) * gridW + x, elevM, filled, visited, heap);
+                PushNode(x, winMinIx + x, winMinIz, elevM, filled, visited, heap);
+                PushNode((gridH - 1) * gridW + x, winMinIx + x, winMinIz + (gridH - 1), elevM, filled, visited, heap);
             }
             for (int z = 1; z < gridH - 1; z++)
             {
-                PushNode(z * gridW, elevM, filled, visited, heap);
-                PushNode(z * gridW + (gridW - 1), elevM, filled, visited, heap);
+                PushNode(z * gridW, winMinIx, winMinIz + z, elevM, filled, visited, heap);
+                PushNode(z * gridW + (gridW - 1), winMinIx + (gridW - 1), winMinIz + z, elevM, filled, visited, heap);
             }
         }
 
@@ -1924,7 +2871,7 @@ public sealed class VoronoiRockiesTerrain
         {
             int bestI = 0;
             for (int i = 1; i < n; i++) if (elevM[i] < elevM[bestI]) bestI = i;
-            PushNode(bestI, elevM, filled, visited, heap);
+            PushNode(bestI, winMinIx + (bestI % gridW), winMinIz + (bestI / gridW), elevM, filled, visited, heap);
         }
 
         popCount = 0;
@@ -1949,18 +2896,18 @@ public sealed class VoronoiRockiesTerrain
                 Fraction minFill = curE + baseEps * stepW * thalwegBias * sinBias;
                 Fraction fillN = rawN < minFill ? minFill : rawN;
                 filled[nb] = fillN;
-                heap.Push(nb, fillN);
+                heap.Push(nb, fillN, PackGlobalTie(winMinIx + (nb % gridW), winMinIz + (nb / gridW)));
             }
         }
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static void PushNode(int i, Fraction[] raw, Fraction[] filled, bool[] visited, FastMinHeap heap)
+    private static void PushNode(int i, long worldIx, long worldIz, Fraction[] raw, Fraction[] filled, bool[] visited, FastMinHeap heap)
     {
         if (visited[i]) return;
         visited[i] = true;
         filled[i] = raw[i];
-        heap.Push(i, raw[i]);
+        heap.Push(i, raw[i], PackGlobalTie(worldIx, worldIz));
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2031,13 +2978,6 @@ public sealed class VoronoiRockiesTerrain
     {
         Fraction u = ((x - e0) / (e1 - e0)).Limit01();
         return u * u * (F3 - F2 * u);
-    }
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Fraction SmoothStepQuintic(Fraction t)
-    {
-        Fraction u = t.Limit01();
-        return u * u * u * (u * (u * F6 - F15) + F10);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2153,183 +3093,69 @@ public sealed class VoronoiRockiesTerrain
         return sum / norm;
     }
 
-    // --- Immutable solved canonical sector with O(1) exact C1 bicubic Catmull-Rom 32 m sampler ---
+    // --- Sparse Global Storage Pages & Strict FIFO Request Entry ---
 
-    private readonly struct RawSectorSample
+    private readonly struct SolveRequest
     {
-        public Meter ElevationAslMeters { get; }
-        public AreaM2 DrainageAreaM2 { get; }
-        public DischargeM3PerSec MeanAnnualDischargeM3PerSec { get; }
-        public Meter CirqueTarnDepthMeters { get; }
-        public Meter CirqueTarnSurfaceAslMeters { get; }
+        public readonly long ReqL2MinX;
+        public readonly long ReqL2MaxX;
+        public readonly long ReqL2MinZ;
+        public readonly long ReqL2MaxZ;
+        public readonly long ReqL3MinIx;
+        public readonly long ReqL3MaxIx;
+        public readonly long ReqL3MinIz;
+        public readonly long ReqL3MaxIz;
+        public readonly TaskCompletionSource<bool>? Done;
 
-        public RawSectorSample(
-            Meter elevationAslMeters,
-            AreaM2 drainageAreaM2,
-            DischargeM3PerSec meanAnnualDischargeM3PerSec,
-            Meter cirqueTarnDepthMeters,
-            Meter cirqueTarnSurfaceAslMeters)
+        public SolveRequest(
+            long reqL2MinX, long reqL2MaxX, long reqL2MinZ, long reqL2MaxZ,
+            long reqL3MinIx, long reqL3MaxIx, long reqL3MinIz, long reqL3MaxIz,
+            TaskCompletionSource<bool>? done)
         {
-            ElevationAslMeters = elevationAslMeters;
-            DrainageAreaM2 = drainageAreaM2;
-            MeanAnnualDischargeM3PerSec = meanAnnualDischargeM3PerSec;
-            CirqueTarnDepthMeters = cirqueTarnDepthMeters;
-            CirqueTarnSurfaceAslMeters = cirqueTarnSurfaceAslMeters;
+            ReqL2MinX = reqL2MinX;
+            ReqL2MaxX = reqL2MaxX;
+            ReqL2MinZ = reqL2MinZ;
+            ReqL2MaxZ = reqL2MaxZ;
+            ReqL3MinIx = reqL3MinIx;
+            ReqL3MaxIx = reqL3MaxIx;
+            ReqL3MinIz = reqL3MinIz;
+            ReqL3MaxIz = reqL3MaxIz;
+            Done = done;
         }
     }
 
-    private sealed class SolvedSector
+    private sealed class L3Page
     {
-        private readonly Fraction _gridOriginX;
-        private readonly Fraction _gridOriginZ;
-        private readonly Fraction[] _elevM;
-        private readonly Fraction[] _drainAreaM2;
-        private readonly Fraction[] _dischargeM3s;
-        private readonly Fraction[] _tarnDepthM;
-        private readonly Fraction[] _tarnSurfaceAslM;
+        public readonly bool[] IsFrozen = new bool[L3PageArea];
+        public readonly Fraction[] ElevM = new Fraction[L3PageArea];
+        public readonly Fraction[] DrainAreaM2 = new Fraction[L3PageArea];
+        public readonly Fraction[] DischargeM3s = new Fraction[L3PageArea];
+        public readonly Fraction[] TarnDepthM = new Fraction[L3PageArea];
+        public readonly Fraction[] TarnSurfaceAslM = new Fraction[L3PageArea];
+        public readonly Fraction[] GradX = new Fraction[L3PageArea];
+        public readonly Fraction[] GradZ = new Fraction[L3PageArea];
+        public int FrozenCount;
+        public bool IsFull => FrozenCount == L3PageArea;
+    }
 
-        public SolvedSector(
-            Fraction gridOriginX,
-            Fraction gridOriginZ,
-            Fraction[] elevM,
-            Fraction[] drainAreaM2,
-            Fraction[] dischargeM3s,
-            Fraction[] tarnDepthM,
-            Fraction[] tarnSurfaceAslM)
+    private sealed class L2Page
+    {
+        public readonly long Px;
+        public readonly long Pz;
+        public readonly bool[] HasSample = new bool[L2PageArea];
+        public readonly Fraction[] ElevM = new Fraction[L2PageArea];
+        public readonly Fraction[] DrainAreaM2 = new Fraction[L2PageArea];
+        public readonly Fraction[] DischargeM3s = new Fraction[L2PageArea];
+        public readonly Fraction[] TarnDepthM = new Fraction[L2PageArea];
+        public readonly Fraction[] TarnSurfaceAslM = new Fraction[L2PageArea];
+        public int SampleCount;
+
+        public bool IsFull => Volatile.Read(ref SampleCount) == L2PageArea;
+
+        public L2Page(long px, long pz)
         {
-            _gridOriginX = gridOriginX;
-            _gridOriginZ = gridOriginZ;
-            _elevM = elevM;
-            _drainAreaM2 = drainAreaM2;
-            _dischargeM3s = dischargeM3s;
-            _tarnDepthM = tarnDepthM;
-            _tarnSurfaceAslM = tarnSurfaceAslM;
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public Fraction GetGridElev(int gx, int gz) => _elevM[gz * ResampleGridSide + gx];
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public Fraction GetGridDischarge(int gx, int gz) => _dischargeM3s[gz * ResampleGridSide + gx];
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public Fraction GetGridTarnDepth(int gx, int gz) => _tarnDepthM[gz * ResampleGridSide + gx];
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public Meter GridToWorldX(int gx) => Meter.Meters(_gridOriginX + Fraction.Of(gx) * ResampleGridSpacingMeters.Meters());
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public Meter GridToWorldZ(int gz) => Meter.Meters(_gridOriginZ + Fraction.Of(gz) * ResampleGridSpacingMeters.Meters());
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void SampleElevationFast(Meter xMeters, Meter zMeters, out Fraction elevF, out Fraction qF, out Fraction tarnDF)
-        {
-            Fraction gxF = (xMeters.Meters() - _gridOriginX) * InvResampleSpacing;
-            Fraction gzF = (zMeters.Meters() - _gridOriginZ) * InvResampleSpacing;
-
-            int ix = Math.Clamp(gxF.FloorToInt(), 1, ResampleGridSide - 3);
-            int iz = Math.Clamp(gzF.FloorToInt(), 1, ResampleGridSide - 3);
-            Fraction tx = (gxF - Fraction.Of(ix)).Limit01();
-            Fraction tz = (gzF - Fraction.Of(iz)).Limit01();
-
-            elevF = SampleBicubicCatmullRom(_elevM, ix, iz, tx, tz);
-
-            int r0 = iz * ResampleGridSide + ix;
-            int r1 = r0 + ResampleGridSide;
-            Fraction q0 = Lerp(_dischargeM3s[r0], _dischargeM3s[r0 + 1], tx);
-            Fraction q1 = Lerp(_dischargeM3s[r1], _dischargeM3s[r1 + 1], tx);
-            qF = Lerp(q0, q1, tz);
-
-            Fraction td0 = Lerp(_tarnDepthM[r0], _tarnDepthM[r0 + 1], tx);
-            Fraction td1 = Lerp(_tarnDepthM[r1], _tarnDepthM[r1 + 1], tx);
-            tarnDF = Lerp(td0, td1, tz);
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public RawSectorSample SampleRaw(Meter xMeters, Meter zMeters)
-        {
-            Fraction gxF = (xMeters.Meters() - _gridOriginX) * InvResampleSpacing;
-            Fraction gzF = (zMeters.Meters() - _gridOriginZ) * InvResampleSpacing;
-
-            int ix = Math.Clamp(gxF.FloorToInt(), 1, ResampleGridSide - 3);
-            int iz = Math.Clamp(gzF.FloorToInt(), 1, ResampleGridSide - 3);
-            Fraction tx = (gxF - Fraction.Of(ix)).Limit01();
-            Fraction tz = (gzF - Fraction.Of(iz)).Limit01();
-
-            Fraction elevF = SampleBicubicCatmullRom(_elevM, ix, iz, tx, tz);
-
-            int r0 = iz * ResampleGridSide + ix;
-            int r1 = r0 + ResampleGridSide;
-
-            Fraction a0 = Lerp(_drainAreaM2[r0], _drainAreaM2[r0 + 1], tx);
-            Fraction a1 = Lerp(_drainAreaM2[r1], _drainAreaM2[r1 + 1], tx);
-            Fraction areaF = Fraction.Max(F0, Lerp(a0, a1, tz));
-
-            Fraction q0 = Lerp(_dischargeM3s[r0], _dischargeM3s[r0 + 1], tx);
-            Fraction q1 = Lerp(_dischargeM3s[r1], _dischargeM3s[r1 + 1], tx);
-            Fraction qF = Fraction.Max(F0, Lerp(q0, q1, tz));
-
-            Fraction td0 = Lerp(_tarnDepthM[r0], _tarnDepthM[r0 + 1], tx);
-            Fraction td1 = Lerp(_tarnDepthM[r1], _tarnDepthM[r1 + 1], tx);
-            Fraction tarnDepth = Lerp(td0, td1, tz);
-            Fraction tarnSurf = elevF;
-            if (tarnDepth > F0_25)
-            {
-                Fraction w00 = (F1 - tx) * (F1 - tz);
-                Fraction w10 = tx * (F1 - tz);
-                Fraction w01 = (F1 - tx) * tz;
-                Fraction w11 = tx * tz;
-                Fraction sSurf = F0, sW = F0;
-                if (_tarnDepthM[r0] > F0_10) { sSurf += w00 * _tarnSurfaceAslM[r0]; sW += w00; }
-                if (_tarnDepthM[r0 + 1] > F0_10) { sSurf += w10 * _tarnSurfaceAslM[r0 + 1]; sW += w10; }
-                if (_tarnDepthM[r1] > F0_10) { sSurf += w01 * _tarnSurfaceAslM[r1]; sW += w01; }
-                if (_tarnDepthM[r1 + 1] > F0_10) { sSurf += w11 * _tarnSurfaceAslM[r1 + 1]; sW += w11; }
-                if (sW > F1e_4) tarnSurf = sSurf / sW;
-            }
-            else
-            {
-                tarnDepth = F0;
-            }
-
-            return new RawSectorSample(
-                Meter.Meters(elevF),
-                AreaM2.SquareMeters(areaF),
-                DischargeM3PerSec.M3PerSec(qF),
-                Meter.Meters(tarnDepth),
-                Meter.Meters(tarnSurf));
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static Fraction SampleBicubicCatmullRom(Fraction[] grid, int ix, int iz, Fraction tx, Fraction tz)
-        {
-            Fraction tx2 = tx * tx;
-            Fraction tx3 = tx2 * tx;
-            Fraction tz2 = tz * tz;
-            Fraction tz3 = tz2 * tz;
-
-            int r0 = (iz - 1) * ResampleGridSide + (ix - 1);
-            int r1 = r0 + ResampleGridSide;
-            int r2 = r1 + ResampleGridSide;
-            int r3 = r2 + ResampleGridSide;
-
-            Fraction c0 = CatmullRom1D(grid[r0], grid[r0 + 1], grid[r0 + 2], grid[r0 + 3], tx, tx2, tx3);
-            Fraction c1 = CatmullRom1D(grid[r1], grid[r1 + 1], grid[r1 + 2], grid[r1 + 3], tx, tx2, tx3);
-            Fraction c2 = CatmullRom1D(grid[r2], grid[r2 + 1], grid[r2 + 2], grid[r2 + 3], tx, tx2, tx3);
-            Fraction c3 = CatmullRom1D(grid[r3], grid[r3 + 1], grid[r3 + 2], grid[r3 + 3], tx, tx2, tx3);
-
-            return CatmullRom1D(c0, c1, c2, c3, tz, tz2, tz3);
-        }
-
-        [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        private static Fraction CatmullRom1D(
-            Fraction p0, Fraction p1, Fraction p2, Fraction p3,
-            Fraction t, Fraction t2, Fraction t3)
-        {
-            return F0_5 * (
-                F2 * p1
-                + (-p0 + p2) * t
-                + (F2 * p0 - F5 * p1 + F4 * p2 - p3) * t2
-                + (-p0 + F3 * p1 - F3 * p2 + p3) * t3);
+            Px = px;
+            Pz = pz;
         }
     }
 
@@ -2337,30 +3163,38 @@ public sealed class VoronoiRockiesTerrain
     {
         private readonly int[] _idx;
         private readonly Fraction[] _key;
+        private readonly long[] _tie;
         public int Count { get; private set; }
 
         public FastMinHeap(int cap)
         {
             _idx = new int[cap + 1];
             _key = new Fraction[cap + 1];
+            _tie = new long[cap + 1];
         }
 
         public void Clear() => Count = 0;
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
-        public void Push(int idx, Fraction key)
+        private static bool Less(Fraction kA, long tA, Fraction kB, long tB)
+            => kA < kB || (kA == kB && tA < tB);
+
+        [MethodImpl(MethodImplOptions.AggressiveInlining)]
+        public void Push(int idx, Fraction key, long tie)
         {
             int i = ++Count;
             while (i > 1)
             {
                 int p = i >> 1;
-                if (_key[p] <= key) break;
+                if (!Less(key, tie, _key[p], _tie[p])) break;
                 _idx[i] = _idx[p];
                 _key[i] = _key[p];
+                _tie[i] = _tie[p];
                 i = p;
             }
             _idx[i] = idx;
             _key[i] = key;
+            _tie[i] = tie;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -2369,22 +3203,25 @@ public sealed class VoronoiRockiesTerrain
             int topIdx = _idx[1];
             key = _key[1];
             int lastIdx = _idx[Count];
-            Fraction lastKey = _key[Count--];
+            Fraction lastKey = _key[Count];
+            long lastTie = _tie[Count--];
             int i = 1;
             int half = Count >> 1;
             while (i <= half)
             {
                 int c = i << 1;
-                if (c < Count && _key[c + 1] < _key[c]) c++;
-                if (lastKey <= _key[c]) break;
+                if (c < Count && Less(_key[c + 1], _tie[c + 1], _key[c], _tie[c])) c++;
+                if (!Less(_key[c], _tie[c], lastKey, lastTie)) break;
                 _idx[i] = _idx[c];
                 _key[i] = _key[c];
+                _tie[i] = _tie[c];
                 i = c;
             }
             if (Count > 0)
             {
                 _idx[i] = lastIdx;
                 _key[i] = lastKey;
+                _tie[i] = lastTie;
             }
             return topIdx;
         }

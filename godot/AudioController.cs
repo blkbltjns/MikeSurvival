@@ -57,7 +57,6 @@ public sealed partial class AudioController : Node
     private AudioStream _coyoteCall;
     private AudioStream _grouseCall;
     private AudioStream _wingsClip;
-    private AudioStream _thunderClip;
     private AudioStreamWav _proceduralCloseThunder;
     private AudioStreamWav _proceduralDistantThunder;
     private AudioStreamWav _proceduralTimberCrack;
@@ -185,7 +184,8 @@ public sealed partial class AudioController : Node
     public void ClearPendingThunder() => _pendingThunder.Clear();
 
     public void UpdateAudio(WorldReadout readout, WeatherState weather, float windPhase,
-        double timeScale, bool paused, double deltaSec, float nearbyStreamGain = 0.0f)
+        double timeScale, bool paused, double deltaSec, float nearbyStreamGain = 0.0f,
+        double precipRateMmPerHour = 0.0, double rainFractionFrac = 1.0, float localWetnessFrac = 0.0f)
     {
         if (deltaSec <= 0.0) return;
 
@@ -223,9 +223,9 @@ public sealed partial class AudioController : Node
         // 2. Exertion breathing & extreme-effort heartbeat
         UpdateBreathingAndHeart(readout, paused, pauseCutDb, deltaSec);
 
-        // 3. Elevation- and biome-aware wind, ridge swell, storm & valley stream
+        // 3. Elevation- and biome-aware wind, ridge swell, storm & valley stream (true Rockies ASL meters)
         bool isAlpineSurface = surface == "rock" || surface == "snow";
-        float elevAlpine = (float)Math.Clamp((readout.ElevationMeters - 6.0) / 14.0, 0.0, 1.0);
+        float elevAlpine = (float)Math.Clamp((readout.ElevationAslMeters - 2850.0) / 800.0, 0.0, 1.0);
         float alpineFrac = Math.Clamp(elevAlpine + (isAlpineSurface ? 0.35f : 0.0f), 0.0f, 1.0f);
 
         double windMps = readout.WindSpeedMps;
@@ -245,19 +245,20 @@ public sealed partial class AudioController : Node
 
         // Flowing stream audio driven strictly by nearby real HydrologyField creek/river discharge & speed;
         // still snowmelt seeps, alpine tarns, and dry mud flats stay silent (nearbyStreamGain == 0).
+        // Riparian wildlife bed uses real nearby stream gain + WaterAt wetness + montane ASL band (2,450-2,850 m).
+        float montaneBand = (float)Math.Clamp((2850.0 - readout.ElevationAslMeters) / 400.0, 0.0, 1.0);
         float lowValleyWater = MathF.Max(
-            (float)Math.Clamp((3.5 - readout.ElevationMeters) / 2.5, 0.0, 1.0),
-            Math.Clamp(nearbyStreamGain, 0.0f, 1.0f));
+            Math.Clamp(nearbyStreamGain, 0.0f, 1.0f),
+            Math.Clamp(localWetnessFrac, 0.0f, 1.0f) * (0.45f + 0.55f * montaneBand));
         float streamDb = nearbyStreamGain > 0.01f
             ? LinearToTargetDb(Math.Clamp(nearbyStreamGain, 0.0f, 1.0f), -10.5f) + pauseCutDb
             : SilentDb;
         SetLoopLevel(_streamValley, streamDb, deltaSec);
 
-        // 4. Rain + distant storm thunder
-        bool isRain = weather.Kind == WeatherKind.Rain;
-        bool isStorm = weather.Kind == WeatherKind.Storm;
-        float rainAmt = isRain ? MathF.Max(0.45f, weather.Intensity)
-            : isStorm ? MathF.Max(0.72f, weather.Intensity * 0.95f)
+        // 4. Rain + distant storm thunder (rain loop strictly from actual liquid precipitation rate — dry thunderstorms stay silent!)
+        double rainRateMmH = Math.Max(0.0, precipRateMmPerHour) * Math.Clamp(rainFractionFrac, 0.0, 1.0);
+        float rainAmt = rainRateMmH > 0.02
+            ? (float)Math.Clamp(Math.Pow(rainRateMmH / 12.0, 0.55), 0.08, 1.0)
             : 0.0f;
         SetLoopLevel(_rainOut, LinearToTargetDb(rainAmt, -10.5f) + pauseCutDb, deltaSec);
 
@@ -781,10 +782,10 @@ public sealed partial class AudioController : Node
         float tDb = LinearToTargetDb(linearGain, isCloseCrack ? -0.5f : -1.5f);
 
         AudioStream clip = isCloseCrack
-            ? (_proceduralCloseThunder ?? _thunderClip)
-            : (_proceduralDistantThunder ?? _thunderClip);
+            ? _proceduralCloseThunder
+            : _proceduralDistantThunder;
         if (clip is null)
-            return;
+            throw new InvalidOperationException("Procedural thunder clip was not initialized.");
 
         AudioStreamPlayer voice = _thunderVoiceToggle ? _thunderPlayer2 : _thunderPlayer;
         _thunderVoiceToggle = !_thunderVoiceToggle;
@@ -977,7 +978,6 @@ public sealed partial class AudioController : Node
         _coyoteCall = LoadOgg("wildlife/coyote.ogg", loop: false);
         _grouseCall = LoadOgg("wildlife/grouse.ogg", loop: false);
         _wingsClip = LoadOgg("wildlife/wings.ogg", loop: false);
-        _thunderClip = LoadOgg("ambience/thunder.ogg", loop: false);
         _proceduralCloseThunder = BuildProceduralThunderClip(closeCrack: true);
         _proceduralDistantThunder = BuildProceduralThunderClip(closeCrack: false);
         _proceduralTimberCrack = BuildProceduralTimberCrackClip();
@@ -1037,9 +1037,10 @@ public sealed partial class AudioController : Node
             string relPath = $"{prefix}_{i}.ogg";
             if (stopOnMissing && !System.IO.File.Exists(ProjectSettings.GlobalizePath("res://audio/" + relPath)))
                 break;
-            AudioStream s = LoadOgg(relPath, loop: false);
-            if (s is not null) list.Add(s);
+            list.Add(LoadOgg(relPath, loop: false));
         }
+        if (list.Count == 0)
+            throw new System.IO.FileNotFoundException($"AudioController: no audio clips found for series '{prefix}_*.ogg'.");
         return list.ToArray();
     }
 
@@ -1049,15 +1050,13 @@ public sealed partial class AudioController : Node
         if (!System.IO.File.Exists(fullPath))
         {
             MissingAssetCount++;
-            GD.PushWarning($"AudioController: missing audio file {fullPath}");
-            return null;
+            throw new System.IO.FileNotFoundException($"AudioController: missing required audio file '{relPath}' ({fullPath}).", fullPath);
         }
         AudioStreamOggVorbis stream = AudioStreamOggVorbis.LoadFromFile(fullPath);
         if (stream is null)
         {
             MissingAssetCount++;
-            GD.PushWarning($"AudioController: failed to decode {fullPath}");
-            return null;
+            throw new InvalidOperationException($"AudioController: failed to decode required audio file '{relPath}' ({fullPath}).");
         }
         stream.Loop = loop;
         LoadedAssetCount++;

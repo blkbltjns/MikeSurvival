@@ -5,12 +5,15 @@ namespace MikeSurvival.Model.Tests;
 
 public sealed class RockiesGeologyFieldTests
 {
+    private static Func<Meter, Meter, Meter> RealRockiesElev => TestTerrainCache.GetReadOnly(20260412).RawElevationAt;
+    private static Meter RealRockiesDatum => TestTerrainCache.GetReadOnly(20260412).ValleyDatumAslMeters;
+
     [Fact]
     public void InfiniteWorldSampling_IsDeterministicAcrossPositiveAndNegativeCoordinates()
     {
-        var fieldA = new RockiesGeologyField(seed: 20260412);
-        var fieldB = new RockiesGeologyField(seed: 20260412);
-        var fieldOther = new RockiesGeologyField(seed: 99991111);
+        var fieldA = new RockiesGeologyField(seed: 20260412, sampleElevationMeters: RealRockiesElev, valleyDatumAslMeters: RealRockiesDatum);
+        var fieldB = new RockiesGeologyField(seed: 20260412, sampleElevationMeters: RealRockiesElev, valleyDatumAslMeters: RealRockiesDatum);
+        var fieldOther = new RockiesGeologyField(seed: 99991111, sampleElevationMeters: RealRockiesElev, valleyDatumAslMeters: RealRockiesDatum);
 
         double[] coords = { -2400.0, -735.5, -120.0, 0.0, 185.25, 1140.0, 2650.0 };
         bool anySeedDifference = false;
@@ -35,7 +38,7 @@ public sealed class RockiesGeologyFieldTests
                 Assert.Equal(a.BaseGrainD50Meters, b.BaseGrainD50Meters);
                 Assert.Equal(a.EffectiveAslMeters, b.EffectiveAslMeters);
 
-                if (Math.Abs(a.RockTensileStrengthMpa - other.RockTensileStrengthMpa) > 0.05f)
+                if (Math.Abs(a.RockTensileStrengthMpa.ToDisplayDouble() - other.RockTensileStrengthMpa.ToDisplayDouble()) > 0.05)
                     anySeedDifference = true;
             }
         }
@@ -46,13 +49,13 @@ public sealed class RockiesGeologyFieldTests
     [Fact]
     public void HardGraniteRibs_HaveHigherTensileStrengthAndLowerErodibilityThanFractureZones()
     {
-        var field = new RockiesGeologyField(seed: 20260412);
+        var field = new RockiesGeologyField(seed: 20260412, sampleElevationMeters: RealRockiesElev, valleyDatumAslMeters: RealRockiesDatum);
 
-        float maxStrengthMpa = float.MinValue;
-        float minErodibilityOnRib = float.MaxValue;
-        float minStrengthMpa = float.MaxValue;
+        double maxStrengthMpa = double.MinValue;
+        double minErodibilityOnRib = double.MaxValue;
+        double minStrengthMpa = double.MaxValue;
         double maxFractureFrac = double.MinValue;
-        float maxErodibilityInFault = float.MinValue;
+        double maxErodibilityInFault = double.MinValue;
 
         for (double x = -360.0; x <= 360.0; x += 6.0)
         {
@@ -60,42 +63,48 @@ public sealed class RockiesGeologyFieldTests
             {
                 RockiesGeologySample sample = field.SampleAt(Meter.Create(x), Meter.Create(z));
                 double frac = sample.FractureWeaknessFrac.ToDisplayDouble();
+                double tensileMpa = sample.RockTensileStrengthMpa.ToDisplayDouble();
+                double erod = sample.BedrockErodibilityFactor.ToDisplayDouble();
 
-                if (sample.RockTensileStrengthMpa > maxStrengthMpa)
+                if (tensileMpa > maxStrengthMpa)
                 {
-                    maxStrengthMpa = sample.RockTensileStrengthMpa;
-                    minErodibilityOnRib = sample.BedrockErodibilityFactor;
+                    maxStrengthMpa = tensileMpa;
+                    minErodibilityOnRib = erod;
                 }
 
                 if (frac > maxFractureFrac)
                 {
                     maxFractureFrac = frac;
-                    minStrengthMpa = Math.Min(minStrengthMpa, sample.RockTensileStrengthMpa);
-                    maxErodibilityInFault = Math.Max(maxErodibilityInFault, sample.BedrockErodibilityFactor);
+                    minStrengthMpa = Math.Min(minStrengthMpa, tensileMpa);
+                    maxErodibilityInFault = Math.Max(maxErodibilityInFault, erod);
                 }
             }
         }
 
-        Assert.InRange(maxStrengthMpa, 12.0f, 15.0f);
-        Assert.InRange(minStrengthMpa, 1.5f, 3.9f);
+        Assert.InRange(maxStrengthMpa, 12.0, 15.0);
+        Assert.InRange(minStrengthMpa, 1.5, 3.9);
         Assert.True(maxFractureFrac >= 0.80, $"Expected strong fault weakness >= 0.80, got {maxFractureFrac:F3}");
         Assert.True(
-            maxErodibilityInFault > minErodibilityOnRib * 20f,
+            maxErodibilityInFault > minErodibilityOnRib * 20.0,
             $"Expected fracture-zone erodibility ({maxErodibilityInFault:F2}) >> granite rib erodibility ({minErodibilityOnRib:F3})");
     }
 
     [Fact]
     public void NorthFacingSlopes_HoldThickerRegolithThanSouthFacingSlopes()
     {
-        // Pure east-west ridge along Z = 0: height peaks at Z = 0, slopes down toward -Z (North) and +Z (South).
+        // Pure east-west ridge along Z = 0 at realistic Colorado Front Range montane ASL (~2,900-2,980 m):
+        // height peaks at Z = 0, slopes down toward -Z (North) and +Z (South).
         static Meter EastWestRidgeElev(Meter _, Meter z)
         {
             double zm = z.Meters().ToDisplayDouble();
-            double h = 80.0 * Math.Exp(-(zm * zm) / (2.0 * 90.0 * 90.0)) + 20.0;
+            double h = 2900.0 + 80.0 * Math.Exp(-(zm * zm) / (2.0 * 90.0 * 90.0));
             return Meter.Create(h);
         }
 
-        var field = new RockiesGeologyField(seed: 20260412, sampleElevationMeters: EastWestRidgeElev);
+        var field = new RockiesGeologyField(
+            seed: 20260412,
+            sampleElevationMeters: EastWestRidgeElev,
+            valleyDatumAslMeters: RockiesGeologyField.DefaultValleyDatumAslMeters);
 
         double northRegolithSum = 0.0;
         double southRegolithSum = 0.0;
@@ -124,22 +133,22 @@ public sealed class RockiesGeologyFieldTests
     [Fact]
     public void CollectBuriedBouldersInBounds_IsDeterministicAcrossSignedWorldCells()
     {
-        var fieldA = new RockiesGeologyField(seed: 20260412);
-        var fieldB = new RockiesGeologyField(seed: 20260412);
+        var fieldA = new RockiesGeologyField(seed: 20260412, sampleElevationMeters: RealRockiesElev, valleyDatumAslMeters: RealRockiesDatum);
+        var fieldB = new RockiesGeologyField(seed: 20260412, sampleElevationMeters: RealRockiesElev, valleyDatumAslMeters: RealRockiesDatum);
 
         var negA = new List<GeologyBuriedBoulder>();
         var negB = new List<GeologyBuriedBoulder>();
-        fieldA.CollectBuriedBouldersInBounds(Meter.Create(-128.0), Meter.Create(-128.0), Meter.Create(0.0), Meter.Create(0.0), negA);
-        fieldB.CollectBuriedBouldersInBounds(Meter.Create(-128.0), Meter.Create(-128.0), Meter.Create(0.0), Meter.Create(0.0), negB);
+        fieldA.CollectBuriedBouldersInBounds(Meter.Create(-108.0), Meter.Create(-108.0), Meter.Create(0.0), Meter.Create(0.0), negA);
+        fieldB.CollectBuriedBouldersInBounds(Meter.Create(-108.0), Meter.Create(-108.0), Meter.Create(0.0), Meter.Create(0.0), negB);
 
-        Assert.True(negA.Count >= 4, $"Expected multiple deterministic boulders in [-128..0]^2, got {negA.Count}");
+        Assert.True(negA.Count >= 4, $"Expected multiple deterministic boulders in [-108..0]^2, got {negA.Count}");
         Assert.Equal(negA.Count, negB.Count);
         for (int i = 0; i < negA.Count; i++)
             Assert.Equal(negA[i], negB[i]);
 
         var pos = new List<GeologyBuriedBoulder>();
-        fieldA.CollectBuriedBouldersInBounds(Meter.Create(128.0), Meter.Create(64.0), Meter.Create(256.0), Meter.Create(192.0), pos);
-        Assert.True(pos.Count >= 4, $"Expected multiple deterministic boulders in [128..256]x[64..192], got {pos.Count}");
+        fieldA.CollectBuriedBouldersInBounds(Meter.Create(108.0), Meter.Create(108.0), Meter.Create(216.0), Meter.Create(216.0), pos);
+        Assert.True(pos.Count >= 4, $"Expected multiple deterministic boulders in [108..216]^2, got {pos.Count}");
 
         bool sawCobble = false;
         bool sawMedium = false;
@@ -174,16 +183,19 @@ public sealed class RockiesGeologyFieldTests
     [Fact]
     public void SampleAt_SurfaceElevMetersNeverOvershootsTerrainSurface()
     {
-        static Meter FlatBench(Meter _, Meter __) => Meter.Create(25.0);
-        var field = new RockiesGeologyField(seed: 20260412, sampleElevationMeters: FlatBench);
+        static Meter FlatBench(Meter _, Meter __) => Meter.Create(2850.0);
+        var field = new RockiesGeologyField(
+            seed: 20260412,
+            sampleElevationMeters: FlatBench,
+            valleyDatumAslMeters: RockiesGeologyField.DefaultValleyDatumAslMeters);
 
         for (double x = -360.0; x <= 360.0; x += 12.0)
         {
             for (double z = -360.0; z <= 360.0; z += 12.0)
             {
                 RockiesGeologySample s = field.SampleAt(Meter.Create(x), Meter.Create(z));
-                Assert.True(s.SurfaceElevMeters <= Meter.Create(25.0) + Meter.Create(1e-6),
-                    $"Geology SurfaceElevMeters ({s.SurfaceElevMeters}) overshot terrain datum 25.0 m at ({x}, {z}).");
+                Assert.True(s.SurfaceElevMeters <= Meter.Create(2850.0) + Meter.Create(1e-6),
+                    $"Geology SurfaceElevMeters ({s.SurfaceElevMeters}) overshot terrain datum 2850.0 m at ({x}, {z}).");
             }
         }
     }
@@ -191,14 +203,10 @@ public sealed class RockiesGeologyFieldTests
     [Fact]
     public void TerrainField_AnchorsBuriedBouldersToCarvedElevation()
     {
-        var spine = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
-        // Pick a point and discover macro watershed; geology boulders must sit below carved static surface.
-        Meter x0 = Meter.Create(0.0);
-        Meter z0 = Meter.Create(0.0);
-        spine.MacroWatershed.DiscoverAtWorld(x0, z0);
-
+        TerrainField spine = TestTerrainCache.CreateWithCachedStageB(20260412);
+        // Buried geology boulders must sit below carved static surface.
         var boulders = new List<GeologyBuriedBoulder>();
-        spine.Geology.CollectBuriedBouldersInBounds(Meter.Create(-128.0), Meter.Create(-128.0), Meter.Create(128.0), Meter.Create(128.0), boulders);
+        spine.Geology.CollectBuriedBouldersInBounds(Meter.Create(-108.0), Meter.Create(-108.0), Meter.Create(108.0), Meter.Create(108.0), boulders);
         Assert.NotEmpty(boulders);
         foreach (GeologyBuriedBoulder b in boulders)
         {

@@ -354,10 +354,77 @@ public sealed class PrecipitationPhysicsTests
         Assert.InRange(heavyRain.HenyeyGreensteinGFrac.ToDisplayDouble(), 0.80, 0.84);
     }
 
+    private static double ContrastRemaining(PrecipitationDynamicsSample sample, double distanceMeters)
+        => (-(sample.ExtinctionCoeffPerMeter.PerMeter() * Fraction.Of(distanceMeters))).Exp().ToDisplayDouble();
+
+    private static PrecipitationDynamicsSample EvaluateWeatherState(RockiesWeatherModel weather, RockiesWeatherOverride weatherOverride, Meter elevAslMeters)
+    {
+        RockiesWeatherSample s = weather.SampleAt(Meter.Zero, Meter.Zero, elevAslMeters, WorldTimeSeconds.FromDays(0.0), weatherOverride);
+        return PrecipitationPhysics.Evaluate(
+            precipRateMmPerHour: PrecipRateMmPerHour.MmPerHour(s.PrecipRateMmPerHour),
+            airTempC: s.AirTempC,
+            relativeHumidityFrac: s.RelativeHumidityFrac,
+            localWindSpeedMps: s.WindSpeedMps,
+            turbulenceIntensityFrac: Fraction.Of(0.12),
+            groundSnowDepthMeters: Meter.Create(0.5),
+            canopyShelterFrac: Fraction.Zero,
+            graupelFractionFrac: s.GraupelFrac,
+            stationPressureKpa: s.StationPressureKpa);
+    }
+
+    [Fact]
+    public void ClearAirOptics_RealWeatherStatesAt3000m_KeepFarRingCrispAndExtinctionMonotonic()
+    {
+        var weather = new RockiesWeatherModel(seed: 20260412, startDayOfYear: Fraction.Of(200.0), startHourOfDay: HourOfDay.Hours(13.0));
+        Meter elev = Meter.Create(3000.0);
+
+        PrecipitationDynamicsSample clear = EvaluateWeatherState(weather, RockiesWeatherOverride.ClearWarm, elev);
+        PrecipitationDynamicsSample snowstorm = EvaluateWeatherState(weather, RockiesWeatherOverride.WinterSnowstorm, elev);
+        PrecipitationDynamicsSample blizzard = EvaluateWeatherState(weather, RockiesWeatherOverride.AlpineBlizzard, elev);
+
+        // Colorado clear-day visibility is 100+ km and terrain 20 km away keeps well over half of its contrast.
+        Assert.True(clear.VisibilityMeters >= Meter.Create(100000.0), $"clear visibility {clear.VisibilityMeters}");
+        Assert.True(ContrastRemaining(clear, 19700.0) >= 0.50, $"clear contrast at 19.7 km {ContrastRemaining(clear, 19700.0):F3}");
+        Assert.True(ContrastRemaining(clear, 20000.0) >= 0.50);
+
+        // Precipitation and blowing snow only ever add extinction on top of clear air.
+        Assert.True(snowstorm.ExtinctionCoeffPerMeter > clear.ExtinctionCoeffPerMeter * Fraction.Of(10.0));
+        Assert.True(blizzard.ExtinctionCoeffPerMeter >= snowstorm.ExtinctionCoeffPerMeter);
+        Assert.True(ContrastRemaining(blizzard, 2000.0) < ContrastRemaining(snowstorm, 2000.0) + 1e-9);
+        Assert.True(ContrastRemaining(snowstorm, 2000.0) < ContrastRemaining(clear, 2000.0));
+
+        // Clear-air extinction rises with relative humidity (hygroscopic growth) and with pressure (Rayleigh + aerosol),
+        // so air above 3,000 m is thinner and cleaner.
+        TempC cool = TempC.C(0.0);
+        ExtinctionPerMeter dry = PrecipitationPhysics.ComputeClearAirExtinction(Fraction.Of(0.20), cool, elevationAslMeters: elev);
+        ExtinctionPerMeter humid = PrecipitationPhysics.ComputeClearAirExtinction(Fraction.Of(0.90), cool, elevationAslMeters: elev);
+        ExtinctionPerMeter saturated = PrecipitationPhysics.ComputeClearAirExtinction(Fraction.One, cool, elevationAslMeters: elev);
+        Assert.True(dry < humid);
+        Assert.True(humid < saturated);
+        Assert.True(saturated < dry * Fraction.Of(6.0), "hygroscopic growth must stay physically bounded");
+        ExtinctionPerMeter at4300 = PrecipitationPhysics.ComputeClearAirExtinction(Fraction.Of(0.40), cool, elevationAslMeters: Meter.Create(4300.0));
+        ExtinctionPerMeter at3000 = PrecipitationPhysics.ComputeClearAirExtinction(Fraction.Of(0.40), cool, elevationAslMeters: elev);
+        ExtinctionPerMeter at1600 = PrecipitationPhysics.ComputeClearAirExtinction(Fraction.Of(0.40), cool, elevationAslMeters: Meter.Create(1600.0));
+        Assert.True(at4300 < at3000);
+        Assert.True(at3000 < at1600);
+
+        // Rain extinction rises monotonically with rate on top of the clear-air floor.
+        double previous = clear.ExtinctionCoeffPerMeter.PerMeter().ToDisplayDouble();
+        foreach (double rate in new[] { 1.0, 5.0, 20.0, 60.0 })
+        {
+            PrecipitationDynamicsSample rain = PrecipitationPhysics.Evaluate(
+                PrecipRateMmPerHour.MmPerHour(rate), TempC.C(14.0), Fraction.Of(0.85), SpeedMps.Mps(Fraction.Of(3.0)),
+                Fraction.Of(0.12), Meter.Zero, Fraction.Zero, stationPressureKpa: PressureKpa.Kpa(70.0));
+            double sigma = rain.ExtinctionCoeffPerMeter.PerMeter().ToDisplayDouble();
+            Assert.True(sigma > previous, $"rain {rate} mm/h sigma {sigma} must exceed {previous}");
+            previous = sigma;
+        }
+    }
+
     [Fact]
     public void TerrainWorld_SyncDynamicEnvironment_UpdatesCurrentPrecipitationFromWeatherOverride()
     {
-        var terrain = new TerrainField(123);
+        var terrain = TestTerrainCache.CreateFastStageA(123);
         var world = new TerrainWorld(terrain)
         {
             UseDynamicWeather = true,

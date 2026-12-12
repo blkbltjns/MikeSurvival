@@ -136,6 +136,7 @@ public sealed class SnowTrackField
     private static readonly Meter RevisionRimThresholdMeters = Meter.Create(5e-4);
     private static readonly Fraction RevisionSharpnessThresholdFrac = Fraction.Of(2e-3);
 
+    private readonly object _sync = new();
     private readonly List<SnowTrackStamp> _tracks = new(256);
     private readonly List<Meter> _stampSnowDepthMeters = new(256);
     private readonly List<Meter> _stampBaseSnowDepthMeters = new(256);
@@ -143,23 +144,42 @@ public sealed class SnowTrackField
     private Meter _accumDepthDeltaMeters = Meter.Zero;
     private Meter _accumRimDeltaMeters = Meter.Zero;
     private Fraction _accumSharpnessDeltaFrac = Fraction.Zero;
+    private int _revision;
 
-    public int Revision { get; private set; }
-    public int ActiveTrackCount => _tracks.Count;
+    public int Revision
+    {
+        get
+        {
+            lock (_sync)
+                return _revision;
+        }
+    }
+
+    public int ActiveTrackCount
+    {
+        get
+        {
+            lock (_sync)
+                return _tracks.Count;
+        }
+    }
 
     /// <summary>Clears all active snow tracks and bumps <see cref="Revision"/> if any were present.</summary>
     public void Clear()
     {
-        if (_tracks.Count == 0)
-            return;
-        _tracks.Clear();
-        _stampSnowDepthMeters.Clear();
-        _stampBaseSnowDepthMeters.Clear();
-        _buckets.Clear();
-        _accumDepthDeltaMeters = Meter.Zero;
-        _accumRimDeltaMeters = Meter.Zero;
-        _accumSharpnessDeltaFrac = Fraction.Zero;
-        Revision++;
+        lock (_sync)
+        {
+            if (_tracks.Count == 0)
+                return;
+            _tracks.Clear();
+            _stampSnowDepthMeters.Clear();
+            _stampBaseSnowDepthMeters.Clear();
+            _buckets.Clear();
+            _accumDepthDeltaMeters = Meter.Zero;
+            _accumRimDeltaMeters = Meter.Zero;
+            _accumSharpnessDeltaFrac = Fraction.Zero;
+            _revision++;
+        }
     }
 
     /// <summary>
@@ -169,45 +189,51 @@ public sealed class SnowTrackField
     /// </summary>
     public Fraction SamplePackedTrailReliefFrac(Meter xMeters, Meter zMeters)
     {
-        if (_tracks.Count == 0 || !xMeters.IsFinite() || !zMeters.IsFinite())
+        if (!xMeters.IsFinite() || !zMeters.IsFinite())
             return Fraction.Zero;
 
-        Fraction radiusSq = PackedTrailReliefRadiusMeters.Meters() * PackedTrailReliefRadiusMeters.Meters();
-        int minBx = BucketCoord(xMeters - PackedTrailReliefRadiusMeters);
-        int maxBx = BucketCoord(xMeters + PackedTrailReliefRadiusMeters);
-        int minBz = BucketCoord(zMeters - PackedTrailReliefRadiusMeters);
-        int maxBz = BucketCoord(zMeters + PackedTrailReliefRadiusMeters);
-
-        Fraction bestRelief = Fraction.Zero;
-        for (int bz = minBz; bz <= maxBz; bz++)
+        lock (_sync)
         {
-            for (int bx = minBx; bx <= maxBx; bx++)
+            if (_tracks.Count == 0)
+                return Fraction.Zero;
+
+            Fraction radiusSq = PackedTrailReliefRadiusMeters.Meters() * PackedTrailReliefRadiusMeters.Meters();
+            int minBx = BucketCoord(xMeters - PackedTrailReliefRadiusMeters);
+            int maxBx = BucketCoord(xMeters + PackedTrailReliefRadiusMeters);
+            int minBz = BucketCoord(zMeters - PackedTrailReliefRadiusMeters);
+            int maxBz = BucketCoord(zMeters + PackedTrailReliefRadiusMeters);
+
+            Fraction bestRelief = Fraction.Zero;
+            for (int bz = minBz; bz <= maxBz; bz++)
             {
-                if (!_buckets.TryGetValue(BucketKey(bx, bz), out List<int>? list) || list is null)
-                    continue;
-                for (int i = 0; i < list.Count; i++)
+                for (int bx = minBx; bx <= maxBx; bx++)
                 {
-                    SnowTrackStamp stamp = _tracks[list[i]];
-                    if (stamp.DepthMeters < PackedTrailMinDepthMeters)
+                    if (!_buckets.TryGetValue(BucketKey(bx, bz), out List<int>? list) || list is null)
                         continue;
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        SnowTrackStamp stamp = _tracks[list[i]];
+                        if (stamp.DepthMeters < PackedTrailMinDepthMeters)
+                            continue;
 
-                    Fraction dx = (stamp.XMeters - xMeters).Meters();
-                    Fraction dz = (stamp.ZMeters - zMeters).Meters();
-                    Fraction dSq = dx * dx + dz * dz;
-                    if (dSq >= radiusSq)
-                        continue;
+                        Fraction dx = (stamp.XMeters - xMeters).Meters();
+                        Fraction dz = (stamp.ZMeters - zMeters).Meters();
+                        Fraction dSq = dx * dx + dz * dz;
+                        if (dSq >= radiusSq)
+                            continue;
 
-                    Meter dist = Meter.Meters(dSq.Sqrt());
-                    Fraction radialWeight = Fraction.One - ModelMath.SmoothStep(PackedTrailReliefInnerRadiusMeters, PackedTrailReliefRadiusMeters, dist);
-                    Fraction depthWeight = ModelMath.SmoothStep(PackedTrailMinDepthMeters, PackedTrailFullDepthMeters, stamp.DepthMeters);
-                    Fraction relief = MaxPackedTrailReliefFrac * radialWeight * depthWeight;
-                    if (relief > bestRelief)
-                        bestRelief = relief;
+                        Meter dist = Meter.Meters(dSq.Sqrt());
+                        Fraction radialWeight = Fraction.One - ModelMath.SmoothStep(PackedTrailReliefInnerRadiusMeters, PackedTrailReliefRadiusMeters, dist);
+                        Fraction depthWeight = ModelMath.SmoothStep(PackedTrailMinDepthMeters, PackedTrailFullDepthMeters, stamp.DepthMeters);
+                        Fraction relief = MaxPackedTrailReliefFrac * radialWeight * depthWeight;
+                        if (relief > bestRelief)
+                            bestRelief = relief;
+                    }
                 }
             }
-        }
 
-        return bestRelief.LimitTo(Fraction.Zero, MaxPackedTrailReliefFrac);
+            return bestRelief.LimitTo(Fraction.Zero, MaxPackedTrailReliefFrac);
+        }
     }
 
     /// <summary>
@@ -244,54 +270,57 @@ public sealed class SnowTrackField
             .LimitTo(MinRimHeightMeters, MaxRimHeightMeters);
         DensityKgPerM3 density = snowBulkDensityKgPerM3.LimitTo(MinStampDensityKgPerM3, MaxStampDensityKgPerM3);
 
-        int existingIdx = FindCoalesceIndex(xMeters, zMeters);
-        if (existingIdx >= 0)
+        lock (_sync)
         {
-            SnowTrackStamp existing = _tracks[existingIdx];
-            _tracks[existingIdx] = new SnowTrackStamp(
-                xMeters: existing.XMeters,
-                zMeters: existing.ZMeters,
-                yawRadians: existing.YawRadians,
-                isRightFoot: existing.IsRightFoot,
-                lengthMeters: Meter.Max(existing.LengthMeters, length),
-                widthMeters: Meter.Max(existing.WidthMeters, width),
-                depthMeters: Meter.Max(existing.DepthMeters, sinkage),
-                initialDepthMeters: Meter.Max(existing.InitialDepthMeters, sinkage),
-                wallRimHeightMeters: Meter.Max(existing.WallRimHeightMeters, rimHeight),
+            int existingIdx = FindCoalesceIndex(xMeters, zMeters);
+            if (existingIdx >= 0)
+            {
+                SnowTrackStamp existing = _tracks[existingIdx];
+                _tracks[existingIdx] = new SnowTrackStamp(
+                    xMeters: existing.XMeters,
+                    zMeters: existing.ZMeters,
+                    yawRadians: existing.YawRadians,
+                    isRightFoot: existing.IsRightFoot,
+                    lengthMeters: Meter.Max(existing.LengthMeters, length),
+                    widthMeters: Meter.Max(existing.WidthMeters, width),
+                    depthMeters: Meter.Max(existing.DepthMeters, sinkage),
+                    initialDepthMeters: Meter.Max(existing.InitialDepthMeters, sinkage),
+                    wallRimHeightMeters: Meter.Max(existing.WallRimHeightMeters, rimHeight),
+                    edgeSharpnessFrac: Fraction.One,
+                    postholeIntensityFrac: Fraction.Max(existing.PostholeIntensityFrac, postholeFrac),
+                    snowDensityKgPerM3: density,
+                    stampedAtWorldSeconds: worldTimeSeconds);
+                _stampSnowDepthMeters[existingIdx] = Meter.Max(_stampSnowDepthMeters[existingIdx], snowDepth);
+                _revision++;
+                return true;
+            }
+
+            if (_tracks.Count >= MaxTrackCount)
+                EvictOldestTrack();
+
+            var stamp = new SnowTrackStamp(
+                xMeters: xMeters,
+                zMeters: zMeters,
+                yawRadians: yawRadians,
+                isRightFoot: isRightFoot,
+                lengthMeters: length,
+                widthMeters: width,
+                depthMeters: sinkage,
+                initialDepthMeters: sinkage,
+                wallRimHeightMeters: rimHeight,
                 edgeSharpnessFrac: Fraction.One,
-                postholeIntensityFrac: Fraction.Max(existing.PostholeIntensityFrac, postholeFrac),
+                postholeIntensityFrac: postholeFrac,
                 snowDensityKgPerM3: density,
                 stampedAtWorldSeconds: worldTimeSeconds);
-            _stampSnowDepthMeters[existingIdx] = Meter.Max(_stampSnowDepthMeters[existingIdx], snowDepth);
-            Revision++;
+
+            int newIdx = _tracks.Count;
+            _tracks.Add(stamp);
+            _stampSnowDepthMeters.Add(snowDepth);
+            _stampBaseSnowDepthMeters.Add(UninitializedBaseDepthSentinel);
+            AddToBucket(newIdx, xMeters, zMeters);
+            _revision++;
             return true;
         }
-
-        if (_tracks.Count >= MaxTrackCount)
-            EvictOldestTrack();
-
-        var stamp = new SnowTrackStamp(
-            xMeters: xMeters,
-            zMeters: zMeters,
-            yawRadians: yawRadians,
-            isRightFoot: isRightFoot,
-            lengthMeters: length,
-            widthMeters: width,
-            depthMeters: sinkage,
-            initialDepthMeters: sinkage,
-            wallRimHeightMeters: rimHeight,
-            edgeSharpnessFrac: Fraction.One,
-            postholeIntensityFrac: postholeFrac,
-            snowDensityKgPerM3: density,
-            stampedAtWorldSeconds: worldTimeSeconds);
-
-        int newIdx = _tracks.Count;
-        _tracks.Add(stamp);
-        _stampSnowDepthMeters.Add(snowDepth);
-        _stampBaseSnowDepthMeters.Add(UninitializedBaseDepthSentinel);
-        AddToBucket(newIdx, xMeters, zMeters);
-        Revision++;
-        return true;
     }
 
     private static readonly Second MaxTrackSubstepSeconds = Second.Create(900.0);
@@ -308,18 +337,24 @@ public sealed class SnowTrackField
         WorldCellStore? cells,
         TempC? tempOffsetC = null)
     {
-        if (terrain is null || weather is null || _tracks.Count == 0)
+        if (terrain is null || weather is null)
             return;
 
         if (!dtSeconds.IsFinite() || dtSeconds <= Second.Zero)
             return;
 
-        Second remaining = dtSeconds;
-        while (remaining > Second.Zero && _tracks.Count > 0)
+        lock (_sync)
         {
-            Second subDt = remaining > MaxTrackSubstepSeconds ? MaxTrackSubstepSeconds : remaining;
-            StepSingleSubstep(subDt, terrain, weather, cells, tempOffsetC);
-            remaining -= subDt;
+            if (_tracks.Count == 0)
+                return;
+
+            Second remaining = dtSeconds;
+            while (remaining > Second.Zero && _tracks.Count > 0)
+            {
+                Second subDt = remaining > MaxTrackSubstepSeconds ? MaxTrackSubstepSeconds : remaining;
+                StepSingleSubstep(subDt, terrain, weather, cells, tempOffsetC);
+                remaining -= subDt;
+            }
         }
     }
 
@@ -356,7 +391,7 @@ public sealed class SnowTrackField
             Meter rim = origRim;
             Fraction sharpness = origSharp;
 
-            terrain.SampleSite(t.XMeters, t.ZMeters, out Meter localElev, out _, out WaterSample water, out string surface);
+            terrain.SampleSite(t.XMeters, t.ZMeters, out Meter localElev, out _, out WaterSample water, out _);
             Meter elevAsl = terrain.Geology.SampleEffectiveAslMeters(localElev);
 
             (Fraction dhdx, Fraction dhdz) = terrain.GradientAt(t.XMeters, t.ZMeters);
@@ -369,7 +404,7 @@ public sealed class SnowTrackField
             Fraction sunNz = nz * invLen;
 
             EvaluateLocalCanopy(
-                t.XMeters, t.ZMeters, localElev, elevAsl, terrain.IsTrueScaleRockies, surface, cells,
+                t.XMeters, t.ZMeters, cells,
                 out Fraction canopyShadeFrac, out Fraction snowThroughfallFrac);
 
             TempC airTempC = weather.SampleAirTempC(elevAsl) + tempOffsetDelta;
@@ -420,11 +455,12 @@ public sealed class SnowTrackField
             }
 
             // 2. Wind-driven blowing-snow drift infill (Li & Pomeroy 1997; Pomeroy & Gray 1990; Tabler 2003).
-            // Fast-skip RockiesWindField.SampleAt when synoptic wind cannot physically reach saltation threshold.
+            // Fast-skip RockiesWindField.SampleAt when synoptic wind cannot physically reach saltation threshold
+            // (1.85x 14er summit wind scale x 2.5x ridge speedup + 4.5 m/s thermal slope flow).
             if (localSnowDepth > MinDriftSupplySnowDepthMeters && synopticWind >= SpeedMps.Mps(Fraction.Of(0.25)))
             {
                 SpeedMps saltationThresh = PrecipitationPhysics.ComputeSaltationThresholdMps(airTempC);
-                if (synopticWind * Fraction.Of(2.5 * 1.55) + SpeedMps.Mps(Fraction.Of(4.5)) > saltationThresh)
+                if (synopticWind * Fraction.Of(2.5 * 1.85) + SpeedMps.Mps(Fraction.Of(4.5)) > saltationThresh)
                 {
                     LocalWindSample localWind = RockiesWindField.SampleAt(terrain, weather, t.XMeters, t.ZMeters, canopyShadeFrac);
                     if (localWind.SpeedMps > saltationThresh)
@@ -523,7 +559,7 @@ public sealed class SnowTrackField
             _accumDepthDeltaMeters = Meter.Zero;
             _accumRimDeltaMeters = Meter.Zero;
             _accumSharpnessDeltaFrac = Fraction.Zero;
-            Revision++;
+            _revision++;
         }
     }
 
@@ -541,45 +577,50 @@ public sealed class SnowTrackField
             return;
 
         destination.Clear();
-        if (_tracks.Count == 0
-            || !centerXMeters.IsFinite() || !centerZMeters.IsFinite()
+        if (!centerXMeters.IsFinite() || !centerZMeters.IsFinite()
             || !radiusMeters.IsFinite() || radiusMeters <= Meter.Zero)
             return;
 
-        Fraction radiusSq = radiusMeters.Meters() * radiusMeters.Meters();
-        int minBx = BucketCoord(centerXMeters - radiusMeters);
-        int maxBx = BucketCoord(centerXMeters + radiusMeters);
-        int minBz = BucketCoord(centerZMeters - radiusMeters);
-        int maxBz = BucketCoord(centerZMeters + radiusMeters);
-
-        long bucketSpanX = (long)maxBx - minBx + 1;
-        long bucketSpanZ = (long)maxBz - minBz + 1;
-        if (bucketSpanX > _tracks.Count || bucketSpanZ > _tracks.Count || bucketSpanX * bucketSpanZ > _tracks.Count)
+        lock (_sync)
         {
-            for (int i = 0; i < _tracks.Count; i++)
-            {
-                SnowTrackStamp t = _tracks[i];
-                Fraction dx = (t.XMeters - centerXMeters).Meters();
-                Fraction dz = (t.ZMeters - centerZMeters).Meters();
-                if (dx * dx + dz * dz <= radiusSq)
-                    destination.Add(t);
-            }
-            return;
-        }
+            if (_tracks.Count == 0)
+                return;
 
-        for (int bz = minBz; bz <= maxBz; bz++)
-        {
-            for (int bx = minBx; bx <= maxBx; bx++)
+            Fraction radiusSq = radiusMeters.Meters() * radiusMeters.Meters();
+            int minBx = BucketCoord(centerXMeters - radiusMeters);
+            int maxBx = BucketCoord(centerXMeters + radiusMeters);
+            int minBz = BucketCoord(centerZMeters - radiusMeters);
+            int maxBz = BucketCoord(centerZMeters + radiusMeters);
+
+            long bucketSpanX = (long)maxBx - minBx + 1;
+            long bucketSpanZ = (long)maxBz - minBz + 1;
+            if (bucketSpanX > _tracks.Count || bucketSpanZ > _tracks.Count || bucketSpanX * bucketSpanZ > _tracks.Count)
             {
-                if (!_buckets.TryGetValue(BucketKey(bx, bz), out List<int>? list) || list is null)
-                    continue;
-                for (int i = 0; i < list.Count; i++)
+                for (int i = 0; i < _tracks.Count; i++)
                 {
-                    SnowTrackStamp t = _tracks[list[i]];
+                    SnowTrackStamp t = _tracks[i];
                     Fraction dx = (t.XMeters - centerXMeters).Meters();
                     Fraction dz = (t.ZMeters - centerZMeters).Meters();
                     if (dx * dx + dz * dz <= radiusSq)
                         destination.Add(t);
+                }
+                return;
+            }
+
+            for (int bz = minBz; bz <= maxBz; bz++)
+            {
+                for (int bx = minBx; bx <= maxBx; bx++)
+                {
+                    if (!_buckets.TryGetValue(BucketKey(bx, bz), out List<int>? list) || list is null)
+                        continue;
+                    for (int i = 0; i < list.Count; i++)
+                    {
+                        SnowTrackStamp t = _tracks[list[i]];
+                        Fraction dx = (t.XMeters - centerXMeters).Meters();
+                        Fraction dz = (t.ZMeters - centerZMeters).Meters();
+                        if (dx * dx + dz * dz <= radiusSq)
+                            destination.Add(t);
+                    }
                 }
             }
         }
@@ -660,15 +701,12 @@ public sealed class SnowTrackField
     private static void EvaluateLocalCanopy(
         Meter xMeters,
         Meter zMeters,
-        Meter localElevMeters,
-        Meter effectiveAslMeters,
-        bool isTrueScaleRockies,
-        string surfaceName,
         WorldCellStore? cells,
         out Fraction canopyShadeFrac,
         out Fraction snowThroughfallFrac)
     {
-        Fraction treeShade = Fraction.Zero;
+        Fraction evergreenShade = Fraction.Zero;
+        Fraction bareDeciduousShade = Fraction.Zero;
         Fraction maxConiferInterception = Fraction.Zero;
 
         if (cells is not null)
@@ -690,56 +728,53 @@ public sealed class SnowTrackField
                         Fraction dx = (f.XMeters - xMeters).Meters();
                         Fraction dz = (f.ZMeters - zMeters).Meters();
                         Fraction dSq = dx * dx + dz * dz;
-                        Fraction livingFrac = f.Kind == FeatureKind.ConiferTree
-                            ? Fraction.One - f.DeadnessFrac.Limit01()
-                            : Fraction.One;
-                        Fraction rShade = f.Kind == FeatureKind.ConiferTree ? Fraction.Of(5.2) : Fraction.Of(4.2);
-                        Fraction rShadeSq = rShade * rShade;
-                        if (dSq < rShadeSq * Fraction.Of(2.5) && livingFrac > Fraction.Zero)
-                        {
-                            Fraction w = f.Kind == FeatureKind.ConiferTree
-                                ? Fraction.Of(0.65) * livingFrac
-                                : Fraction.Of(0.35);
-                            treeShade += w * (-(dSq / rShadeSq)).Exp();
-                        }
+                        Fraction livingFrac = (Fraction.One - f.DeadnessFrac.Limit01()).Limit01();
 
-                        if (f.Kind == FeatureKind.ConiferTree && livingFrac > Fraction.Zero)
+                        if (f.Kind == FeatureKind.ConiferTree)
                         {
-                            Meter height = Meter.Max(Meter.Create(2.0), f.HeightMeters);
-                            Fraction scale = f.ScaleFrac.Max(Fraction.Of(0.4));
-                            Meter crownRadius = (height * Fraction.Of(0.21) * scale)
-                                .LimitTo(Meter.Create(0.75), Meter.Create(2.8));
-                            Fraction crownRadiusSq = crownRadius.Meters() * crownRadius.Meters();
-                            if (dSq <= crownRadiusSq)
+                            Fraction rShade = Fraction.Of(5.2);
+                            Fraction rShadeSq = rShade * rShade;
+                            if (dSq < rShadeSq * Fraction.Of(2.5) && livingFrac > Fraction.Zero)
+                                evergreenShade += Fraction.Of(0.65) * livingFrac * (-(dSq / rShadeSq)).Exp();
+
+                            if (livingFrac > Fraction.Zero)
                             {
-                                Meter dist = Meter.Meters(dSq.Sqrt());
-                                Fraction radialWeight = Fraction.One - ModelMath.SmoothStep(crownRadius * Fraction.Of(0.70), crownRadius, dist);
-                                Fraction laiWinter = LivingConiferWinterLai * livingFrac;
-                                Fraction interception = (Fraction.One - (-ConiferInterceptionExtinctionCoeff * laiWinter).Exp()) * radialWeight;
-                                if (interception > maxConiferInterception)
-                                    maxConiferInterception = interception;
+                                Meter height = Meter.Max(Meter.Create(2.0), f.HeightMeters);
+                                Fraction scale = f.ScaleFrac.Max(Fraction.Of(0.4));
+                                Meter crownRadius = (height * Fraction.Of(0.21) * scale)
+                                    .LimitTo(Meter.Create(0.75), Meter.Create(2.8));
+                                Fraction crownRadiusSq = crownRadius.Meters() * crownRadius.Meters();
+                                if (dSq <= crownRadiusSq)
+                                {
+                                    Meter dist = Meter.Meters(dSq.Sqrt());
+                                    Fraction radialWeight = Fraction.One - ModelMath.SmoothStep(crownRadius * Fraction.Of(0.70), crownRadius, dist);
+                                    Fraction laiWinter = LivingConiferWinterLai * livingFrac;
+                                    Fraction interception = (Fraction.One - (-ConiferInterceptionExtinctionCoeff * laiWinter).Exp()) * radialWeight;
+                                    if (interception > maxConiferInterception)
+                                        maxConiferInterception = interception;
+                                }
                             }
+                        }
+                        else
+                        {
+                            // Leafless winter deciduous trunks/branches cast modest optical shade only
+                            // and hold zero evergreen needle snow interception.
+                            Fraction rShade = Fraction.Of(4.2);
+                            Fraction rShadeSq = rShade * rShade;
+                            if (dSq < rShadeSq * Fraction.Of(2.5) && livingFrac > Fraction.Zero)
+                                bareDeciduousShade += Fraction.Of(0.12) * livingFrac * (-(dSq / rShadeSq)).Exp();
                         }
                     }
                 }
             }
         }
 
-        Fraction treelineGate = isTrueScaleRockies
-            ? Fraction.One - ((effectiveAslMeters - Meter.Create(3380.0)) / Meter.Create(170.0)).Limit01()
-            : Fraction.One - ((localElevMeters - Meter.Create(115.0)) / Meter.Create(35.0)).Limit01();
-        Fraction surfaceBase = surfaceName switch
-        {
-            "duff" or "pine_duff" or "forest" => Fraction.Of(0.55) * treelineGate,
-            "grass" => Fraction.Of(0.08) * treelineGate,
-            _ => Fraction.Zero,
-        };
-
-        canopyShadeFrac = Fraction.Max(surfaceBase, treeShade).Limit01();
-        // Hedstrom & Pomeroy (1998) Beer-Lambert interception: explicit conifer crown or effective forest LAI.
-        Fraction effectiveInterception = Fraction.Max(
-            maxConiferInterception,
-            Fraction.One - (-ConiferInterceptionExtinctionCoeff * (LivingConiferWinterLai * Fraction.Of(0.65) * canopyShadeFrac)).Exp());
+        canopyShadeFrac = (evergreenShade + bareDeciduousShade).Limit01();
+        // Hedstrom & Pomeroy (1998) Beer-Lambert interception: evergreen conifer needles only
+        // (open grass and leafless deciduous aspen hold zero snow interception).
+        Fraction coniferInterceptionFromStand = Fraction.One
+            - (-ConiferInterceptionExtinctionCoeff * (LivingConiferWinterLai * Fraction.Of(0.65) * evergreenShade.Limit01())).Exp();
+        Fraction effectiveInterception = Fraction.Max(maxConiferInterception, coniferInterceptionFromStand);
         snowThroughfallFrac = (Fraction.One - effectiveInterception).LimitTo(Fraction.Of(0.15), Fraction.One);
     }
 

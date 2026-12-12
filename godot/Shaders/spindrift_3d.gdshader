@@ -1,5 +1,6 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_never, cull_disabled, unshaded, fog_disabled;
+#include "res://Shaders/rockies_lighting.gdshaderinc"
 
 uniform vec3 u_box_size = vec3(36.0, 5.5, 36.0);
 uniform vec3 u_box_center = vec3(0.0);
@@ -215,8 +216,9 @@ void fragment() {
     float denom = max(1.0 + g * g - 2.0 * g * cos_theta, 0.05);
     float hg = (1.0 - g * g) / (12.5663706 * pow(denom, 1.5));
 
+    float cloud_sh = sample_rockies_cloud_shadow(v_world_pos);
     vec3 sky_amb = u_sky_horizon * 0.66 + u_sky_zenith * 0.28;
-    vec3 sun_scatter = u_sun_color * (0.30 + 0.70 * min(hg * 1.45, 2.4));
+    vec3 sun_scatter = u_sun_color * (0.30 + 0.70 * min(hg * 1.45, 2.4)) * cloud_sh;
     vec3 lit_col = (sky_amb + sun_scatter) * vec3(0.95, 0.97, 1.0);
 
     // Attenuate alpha by fog transmittance without blending ALBEDO so spindrift vanishes cleanly under high FogAerialPerspective.

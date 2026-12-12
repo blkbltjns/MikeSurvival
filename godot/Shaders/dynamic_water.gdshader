@@ -244,11 +244,12 @@ void fragment() {
     float shore_refl_fade = depth_fade * smoothstep(0.003, 0.038, base_thickness);
     float fresnel = (0.02 + 0.98 * pow(1.0 - ndv, 5.0)) * shore_refl_fade;
 
-    // Lightweight SSR reflection march for calm pools and stream eddies.
+    // Lightweight SSR reflection march for calm pools and stream eddies (smooth 115..165 m fade).
     vec3 ssr_col = vec3(0.0);
     float ssr_hit = 0.0;
-    float ssr_weight = u_ssr_strength * (1.0 - smoothstep(0.36, 0.95, froude)) * (1.0 - foam_mask);
-    if (ssr_weight > 0.04 && fresnel > 0.04 && cam_d < 140.0) {
+    float ssr_dist_fade = 1.0 - smoothstep(115.0, 165.0, cam_d);
+    float ssr_weight = u_ssr_strength * (1.0 - smoothstep(0.36, 0.95, froude)) * (1.0 - foam_mask) * ssr_dist_fade;
+    if (ssr_weight > 0.04 && fresnel > 0.04) {
         vec3 v_dir = normalize(VERTEX);
         vec3 v_refl = reflect(v_dir, view_nrm);
         if (v_refl.z < -0.02) {
@@ -318,7 +319,7 @@ void fragment() {
     vec3 aerated_tint = vec3(0.44, 0.62, 0.66);
     vec3 whitewater_col = vec3(0.84, 0.88, 0.90);
     vec3 foam_col = mix(aerated_tint, whitewater_col, smoothstep(0.18, 0.56, foam_mask));
-    vec3 foam_lit = mix(foam_col * (u_sky_horizon * 0.48 + u_sun_color * (0.28 + 0.72 * ndl)), u_fog_color, fog_f);
+    vec3 foam_lit = mix(foam_col * (u_sky_horizon * 0.48 + u_sun_color * (0.28 + 0.72 * ndl) * sun_vis), u_fog_color, fog_f);
 
     vec3 final_col = mix(water_col, foam_lit, foam_mask);
     float deep_floor = smoothstep(0.055, 0.12, frag_depth) * frag_depth * 0.35;

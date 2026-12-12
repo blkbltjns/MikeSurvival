@@ -107,6 +107,8 @@ public readonly struct Fraction : IEquatable<Fraction>, IFormattable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Fraction Sin() => new(System.Math.Sin(Value));
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public Fraction Atan() => new(System.Math.Atan(Value));
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static Fraction Atan2(Fraction y, Fraction x) => new(System.Math.Atan2(y.Value, x.Value));
 
     /// <summary>Integer rounding doors for grid/cell indexing inside the unit system.</summary>
@@ -1558,12 +1560,12 @@ public readonly struct VolumeL : IEquatable<VolumeL>, IFormattable
 
     public static VolumeL Zero { get; } = new(0.0);
 
-    public static VolumeL L(double litres) => new(System.Double.IsNaN(litres) || litres < -5e-10
-        ? throw new System.ArgumentOutOfRangeException(nameof(litres), "a fluid volume is not negative.")
+    public static VolumeL L(double litres) => new(!System.Double.IsFinite(litres) || litres < -5e-10
+        ? throw new System.ArgumentOutOfRangeException(nameof(litres), "a fluid volume must be finite and not negative.")
         : litres);
 
     public static VolumeL L(Fraction number) => L(number.Value);
-    public static VolumeL FromArithmetic(Fraction figure) => new(figure.Value);
+    public static VolumeL FromArithmetic(Fraction figure) => L(figure.Value);
 
     /// <summary>This volume as a number of litres.</summary>
     public Fraction Litres() => Fraction.Of(Value);
@@ -1599,8 +1601,8 @@ public readonly struct TempC : IEquatable<TempC>, IFormattable
     private TempC(double value) => Value = value;
     internal static TempC FromRaw(double value) => new(value);
 
-    public static TempC C(double celsius) => new(System.Double.IsNaN(celsius) || celsius < -273.15 - 5e-10
-        ? throw new System.ArgumentOutOfRangeException(nameof(celsius), "temperature cannot fall below absolute zero.")
+    public static TempC C(double celsius) => new(!System.Double.IsFinite(celsius) || celsius < -273.15 - 5e-10
+        ? throw new System.ArgumentOutOfRangeException(nameof(celsius), "temperature must be finite and cannot fall below absolute zero.")
         : celsius);
 
     public static TempC C(Fraction number) => C(number.Value);
@@ -2349,8 +2351,10 @@ public readonly struct AngleRad : IEquatable<AngleRad>, IFormattable
     public Fraction Sin() => Fraction.Of(System.Math.Sin(Value));
     public Fraction Cos() => Fraction.Of(System.Math.Cos(Value));
     public Fraction Tan() => Fraction.Of(System.Math.Tan(Value));
+    public static AngleRad Atan(Fraction slope) => Radians(System.Math.Atan(slope.Value));
     public static AngleRad Atan2(Fraction y, Fraction x) => Radians(System.Math.Atan2(y.Value, x.Value));
     public AngleRad Abs() => new(System.Math.Abs(Value));
+    public bool IsFinite() => System.Double.IsFinite(Value);
 
     public static AngleRad operator +(AngleRad a, AngleRad b) => Radians(a.Value + b.Value);
     public static AngleRad operator -(AngleRad a, AngleRad b) => Radians(a.Value - b.Value);

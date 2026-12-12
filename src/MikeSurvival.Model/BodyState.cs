@@ -227,11 +227,11 @@ public sealed class BodyState
                 || (GroupFor(Other).CouplingArmed
                     && GroupFor(Other).CouplingTimerMin > WorldMinutes.Zero);
             if (!Active) continue;
-            Fraction pen = basePen * Fraction.Of(Energy.CouplingMassFrac[Other]);
+            Fraction pen = basePen * Energy.CouplingMassFrac[Other];
             if (pen >= first) { second = first; first = pen; }
             else if (pen > second) { second = pen; }
         }
-        Fraction total = first + Fraction.Of(Energy.CouplingAdditionalFrac) * second;
+        Fraction total = first + Energy.CouplingAdditionalFrac * second;
         Fraction maxPen = Energy.CouplingPenaltyMaxFrac.Fraction();
         return CapacityFraction.Fraction(total.Min(maxPen));
     }
@@ -259,9 +259,9 @@ public sealed class BodyState
         var (LegsFrac, ArmsFrac, BackFrac) = Energy.AllocationFrac[ActClass];
         return new[]
         {
-            PowerW.W(WattsTotal.W() * Fraction.Of(LegsFrac)),
-            PowerW.W(WattsTotal.W() * Fraction.Of(ArmsFrac)),
-            PowerW.W(WattsTotal.W() * Fraction.Of(BackFrac)),
+            PowerW.W(WattsTotal.W() * LegsFrac),
+            PowerW.W(WattsTotal.W() * ArmsFrac),
+            PowerW.W(WattsTotal.W() * BackFrac),
         };
     }
 
@@ -274,9 +274,9 @@ public sealed class BodyState
         var (LegsFrac, ArmsFrac, BackFrac) = Energy.AllocationFrac[ActClassUsed];
         Fraction ShareFrac = Group switch
         {
-            GroupKind.Legs => Fraction.Of(LegsFrac),
-            GroupKind.Arms => Fraction.Of(ArmsFrac),
-            _ => Fraction.Of(BackFrac),
+            GroupKind.Legs => LegsFrac,
+            GroupKind.Arms => ArmsFrac,
+            _ => BackFrac,
         };
         return PowerW.W(TargetWatts.W() / ShareFrac);
     }
@@ -291,9 +291,9 @@ public sealed class BodyState
         var Loc = Energy.AllocationFrac[ActClass.Locomotion];
         var Carry = Energy.AllocationFrac[ActClass.HandCarry];
         return (
-            Fraction.Of(Loc.Legs) + Fraction.Of(Carry.Legs - Loc.Legs) * T,
-            Fraction.Of(Loc.Arms) + Fraction.Of(Carry.Arms - Loc.Arms) * T,
-            Fraction.Of(Loc.Back) + Fraction.Of(Carry.Back - Loc.Back) * T);
+            Loc.Legs + (Carry.Legs - Loc.Legs) * T,
+            Loc.Arms + (Carry.Arms - Loc.Arms) * T,
+            Loc.Back + (Carry.Back - Loc.Back) * T);
     }
 
     internal static PowerW[] SplitWatts(PowerW WattsTotal, ActClass ActClass, LoadKg HandCarryKg)
@@ -407,7 +407,7 @@ public sealed class BodyState
         if (Act == ActKind.LadderClimb || Inp.SpeedVerticalMps > SpeedMps.Mps(Fraction.Of(0.05)))
             return Gait.LadderWatts(State.BodyMassKg, Inp.LoadKg, Inp.SpeedVerticalMps);
         if (Act == ActKind.Fight || Inp.Combat)
-            return State.EffectiveVo2maxWatts * Fraction.Of(Energy.CombatIntensityFrac);
+            return State.EffectiveVo2maxWatts * Energy.CombatIntensityFrac;
         (TerrainMultiplier TerrainFrac, SpeedMps MaxMps) = LookupSurface(Inp.SurfaceName);
         SpeedMps SpeedNowMps = Inp.SpeedMps;
         if (SpeedNowMps > MaxMps) SpeedNowMps = MaxMps;
@@ -634,6 +634,33 @@ public sealed class BodyState
         return ReserveTankPct.Pct(CeilingNowPct);
     }
 
+    /// <summary>[V] Elevation threshold (m ASL) above which acute hypobaric hypoxia reduces
+    /// VO2max and critical power (~6.5% per 1,000 m; Fulco et al. 1998; Wehrlin &amp; Hallén 2006).</summary>
+    internal static readonly Meter HypoxiaThresholdAslMeters = Meter.Create(1500.0);
+    /// <summary>[V] Fractional aerobic capacity loss per 1,000 m above 1,500 m ASL: 0.065.</summary>
+    internal static readonly Fraction HypoxiaLossPerKm = Fraction.Of(0.065);
+
+    /// <summary>Most recent ambient elevation above sea level (defaults to sea level 0 m).</summary>
+    internal Meter LastElevationAslMeters { get; set; } = Meter.Zero;
+
+    /// <summary>Most recent ambient barometric station pressure (defaults to 101.325 kPa).</summary>
+    internal PressureKpa LastStationPressureKpa { get; set; } = EnvironmentState.StandardSeaLevelPressureKpa;
+
+    /// <summary>Acute hypobaric hypoxia multiplier on VO2max and critical power
+    /// (1.0 at or below 1,500 m ASL; ~0.94 at 2,400 m; ~0.82 at 4,200 m).</summary>
+    internal static Fraction HypoxiaAerobicMultiplierFor(Meter ElevationAslMeters)
+    {
+        if (ElevationAslMeters <= HypoxiaThresholdAslMeters)
+            return Fraction.One;
+        Fraction ExcessKm = (ElevationAslMeters.Meters() - HypoxiaThresholdAslMeters.Meters())
+            / Fraction.Of(1000.0);
+        return (Fraction.One - HypoxiaLossPerKm * ExcessKm)
+            .LimitTo(Fraction.Of(0.45), Fraction.One);
+    }
+
+    internal Fraction HypoxiaAerobicMultiplier()
+        => HypoxiaAerobicMultiplierFor(LastElevationAslMeters);
+
     private Fraction VitalPerformanceMultiplier()
         => Thermal.ThermalPerformanceMultiplier()
             * Hydration.HydrationPerformanceMultiplier();
@@ -643,7 +670,7 @@ public sealed class BodyState
         Fraction GlycogenDeficitFrac = Fraction.One
             - GlycogenStorePct.Percent() / Fraction.Of(100.0);
         return Fraction.One
-            - Fraction.Of(Energy.CpChoLossFrac)
+            - Energy.CpChoLossFrac
             * GlycogenDeficitFrac
             * GlycogenDeficitFrac;
     }
@@ -657,36 +684,37 @@ public sealed class BodyState
     internal PowerW FreshVo2maxWatts => Energy.Vo2maxWatts * LeanAerobicScale();
 
     /// <summary>Effective aerobic ceiling (VO2max watts) modulated by lean mass,
-    /// thermal strain, and hydration.</summary>
+    /// thermal strain, hydration, and acute high-altitude hypobaric hypoxia.</summary>
     internal PowerW EffectiveVo2maxWatts =>
-        FreshVo2maxWatts * VitalPerformanceMultiplier();
+        FreshVo2maxWatts * VitalPerformanceMultiplier() * HypoxiaAerobicMultiplier();
 
     /// <summary>Effective critical power in watts for the whole body: the
     /// fresh anchor modulated by lean mass, glycogen (quadratic, endpoint -15% [V]),
     /// muscle damage (-0.4 per point of eimd [D]), thermal strain [V],
-    /// hydration [V], and the circadian rhythm [D].</summary>
+    /// hydration [V], high-altitude hypoxia [V], and the circadian rhythm [D].</summary>
     internal PowerW CriticalPowerWatts(HourOfDay HourOfDay)
     {
         Fraction EimdFrac = Fraction.One
             - Fraction.Of(0.4) * EimdPct.Percent() / Fraction.Of(100.0);
         return PowerW.W(Energy.CriticalPowerFreshWatts.W() * LeanAerobicScale()
             * GlycogenCpMultiplier() * EimdFrac * VitalPerformanceMultiplier()
-            * BodyRhythm.Factor(HourOfDay));
+            * HypoxiaAerobicMultiplier() * BodyRhythm.Factor(HourOfDay));
     }
 
     /// <summary>The line one group drains against right now: its base rate
     /// (0.85 * whole-body CP for Legs so locomotion reaches CP at exact 70% VO2max),
-    /// modulated by lean mass, glycogen, vitals, circadian rhythm, and group strength.</summary>
+    /// modulated by lean mass, glycogen, vitals, high-altitude hypoxia, circadian rhythm, and group strength.</summary>
     internal PowerW GroupLimitWattsNow(GroupKind Group,
         HourOfDay HourOfDay)
     {
         PowerW BaseWatts = Group == GroupKind.Legs
             ? PowerW.W(CriticalPowerWatts(HourOfDay).W()
-                * Fraction.Of(Energy.AllocationFrac[ActClass.Locomotion].Legs))
+                * Energy.AllocationFrac[ActClass.Locomotion].Legs)
             : Energy.GroupLimitWatts[Group]
                 * LeanAerobicScale()
                 * BodyRhythm.Factor(HourOfDay)
                 * VitalPerformanceMultiplier()
+                * HypoxiaAerobicMultiplier()
                 * GlycogenCpMultiplier();
         return PowerW.W(BaseWatts.W() * StrengthPctOf(Group).Percent()
             / Energy.StrengthFreshPct.Percent());
@@ -694,26 +722,26 @@ public sealed class BodyState
 
     /// <summary>Unified out-of-fuel / bonk predicate: muscle glycogen at or
     /// below the 20% floor, or exhausted liver (&lt;= 5 g) with low muscle
-    /// glycogen (&lt;= 25%, matching the LiverFuelT aerobic ceiling floor).</summary>
+    /// glycogen (&lt; 30%, per design/energy-system-design.md).</summary>
     internal bool IsOutOfFuel =>
         Glycogen.OutOfFuel
         || (Nutrition.LiverGlycogenMassG <= MassG.G(5.0)
-            && GlycogenStorePct <= GlycogenPct.Pct(25.0));
+            && GlycogenStorePct < GlycogenPct.Pct(30.0));
 
     /// <summary>Recomputes dynamic body mass from fat, lean tissue, total body
-    /// water delta, dry glycogen mass delta, and gut fluid + exact dry stomach
-    /// macro mass (glycogen-bound water is already accounted inside TBW, so it
-    /// never creates phantom body mass).</summary>
+    /// water delta, glycogen + bound water delta (1 g glycogen + 3 g bound H2O = 4x;
+    /// HydrationState TBW does not track glycogen-bound water), and gut fluid +
+    /// exact dry stomach macro mass.</summary>
     internal void RecomputeDynamicMass()
     {
         Fraction WaterDeltaKg = Hydration.TotalBodyWaterL.Litres()
             - HydrationState.BaselineWaterL.Litres();
         Fraction MuscleGlycDeltaG = (GlycogenStorePct.Fraction() - Fraction.One)
-            * Fraction.Of(Energy.GlycogenStoreG);
+            * Energy.GlycogenStoreMassG.Grams();
         Fraction LiverGlycDeltaG = Nutrition.LiverGlycogenMassG.Grams()
             - NutritionStore.LiverGlycogenMaxMassG.Grams();
         Fraction GlycMassDeltaKg = (MuscleGlycDeltaG + LiverGlycDeltaG)
-            / Fraction.Of(1000.0);
+            * Fraction.Of(4.0) / Fraction.Of(1000.0);
         Fraction StomachDryMassKg = Nutrition.StomachCarbKcal.Kcal() / Fraction.Of(4000.0)
             + Nutrition.StomachFatKcal.Kcal() / Fraction.Of(9000.0)
             + Nutrition.StomachProteinKcal.Kcal() / Fraction.Of(4000.0);
@@ -813,6 +841,8 @@ public sealed class BodyState
         Copy.Arms.CopyFrom(Arms);
         Copy.Back.CopyFrom(Back);
         Copy.BodyMassKg = BodyMassKg;
+        Copy.LastElevationAslMeters = LastElevationAslMeters;
+        Copy.LastStationPressureKpa = LastStationPressureKpa;
         Copy.GlycogenStorePct = GlycogenStorePct;
         Copy.EimdPct = EimdPct;
         Copy.WalkedHoursSinceSleep = WalkedHoursSinceSleep;
@@ -892,6 +922,8 @@ public sealed class BodyState
             ["SympatheticHrBpm"] = Cardio.SympatheticHrBpm.PerMin(),
             ["BreathingRateBpm"] = Cardio.BreathingRateBpm.PerMin(),
             ["TunnelVisionFrac"] = Cardio.TunnelVisionFrac,
+            ["LastElevationAslMeters"] = LastElevationAslMeters.Meters(),
+            ["LastStationPressureKpa"] = LastStationPressureKpa.Kpa(),
         };
         foreach (MuscleGroup Group in Groups)
         {
@@ -997,6 +1029,10 @@ public sealed class BodyState
             Restored.Cardio.BreathingRateBpm = RateBpm.Bpm(FractionOf(BrSaved));
         if (Saved.TryGetValue("TunnelVisionFrac", out object TvSaved))
             Restored.Cardio.TunnelVisionFrac = FractionOf(TvSaved);
+        if (Saved.TryGetValue("LastElevationAslMeters", out object ElevSaved))
+            Restored.LastElevationAslMeters = Meter.Meters(FractionOf(ElevSaved));
+        if (Saved.TryGetValue("LastStationPressureKpa", out object PressSaved))
+            Restored.LastStationPressureKpa = PressureKpa.Kpa(FractionOf(PressSaved));
 
         foreach (MuscleGroup Group in Restored.Groups)
         {

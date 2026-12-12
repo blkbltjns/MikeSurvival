@@ -6,7 +6,7 @@ namespace MikeSurvival.Model;
 
 /// <summary>
 /// Deterministic global identifier for a natural sub-basin inside <see cref="UnifiedWatershedPartition"/>,
-/// canonically packed from its 64 m pour-point lattice coordinates (worldIz, worldIx).
+/// canonically packed from its L3 (54 m) pour-point lattice coordinates (worldIz, worldIx).
 /// </summary>
 public readonly struct UnifiedSubBasinId : IEquatable<UnifiedSubBasinId>, IComparable<UnifiedSubBasinId>
 {
@@ -19,7 +19,7 @@ public readonly struct UnifiedSubBasinId : IEquatable<UnifiedSubBasinId>, ICompa
 
     public static UnifiedSubBasinId FromRaw(long value) => new(value);
 
-    /// <summary>Packs canonical 64 m pour-point coordinates into a unique non-zero deterministic ID.</summary>
+    /// <summary>Packs canonical L3 (54 m) pour-point coordinates into a unique non-zero deterministic ID.</summary>
     public static UnifiedSubBasinId FromPourPoint(long pourGlobalIx, long pourGlobalIz)
     {
         unchecked
@@ -72,6 +72,7 @@ public sealed class UnifiedSubBasinDescriptor
     public Meter CellSizeMeters { get; }
     public AreaM2 DrainageAreaM2 { get; }
     public AreaM2 TotalUpstreamDrainageAreaM2 { get; }
+    public DischargeM3PerSec TotalBankfullRunoffM3PerSec { get; }
     public long InBasinCellCount { get; }
     public long TotalGridCellCount => (long)GridWidth * GridHeight;
     public int PourPointCellX { get; }
@@ -82,13 +83,15 @@ public sealed class UnifiedSubBasinDescriptor
     public UnifiedSubBasinId[] UpstreamSubBasinIds { get; }
     public UnifiedUpstreamEntryCell[] UpstreamEntryCells { get; }
 
-    internal long MinMacroIx { get; }
-    internal long MaxMacroIx { get; }
-    internal long MinMacroIz { get; }
-    internal long MaxMacroIz { get; }
-    internal long OriginMacroIx { get; }
-    internal long OriginMacroIz { get; }
-    internal (long Ix, long Iz)[] InteriorMacroCells64 { get; }
+    public long PourPointL3Ix { get; }
+    public long PourPointL3Iz { get; }
+    public long MinL3Ix { get; }
+    public long MaxL3Ix { get; }
+    public long MinL3Iz { get; }
+    public long MaxL3Iz { get; }
+    public long OriginL3Ix { get; }
+    public long OriginL3Iz { get; }
+    public (long Ix, long Iz)[] InteriorL3Cells { get; }
 
     public UnifiedSubBasinDescriptor(
         UnifiedSubBasinId id,
@@ -108,13 +111,16 @@ public sealed class UnifiedSubBasinDescriptor
         Meter pourPointElevAslMeters,
         UnifiedSubBasinId[] upstreamSubBasinIds,
         UnifiedUpstreamEntryCell[] upstreamEntryCells,
-        long minMacroIx = 0L,
-        long maxMacroIx = 0L,
-        long minMacroIz = 0L,
-        long maxMacroIz = 0L,
-        long originMacroIx = 0L,
-        long originMacroIz = 0L,
-        (long Ix, long Iz)[]? interiorMacroCells64 = null)
+        long minL3Ix = 0L,
+        long maxL3Ix = 0L,
+        long minL3Iz = 0L,
+        long maxL3Iz = 0L,
+        long originL3Ix = 0L,
+        long originL3Iz = 0L,
+        (long Ix, long Iz)[]? interiorL3Cells = null,
+        long pourPointL3Ix = 0L,
+        long pourPointL3Iz = 0L,
+        DischargeM3PerSec totalBankfullRunoffM3PerSec = default)
     {
         Id = id;
         DownstreamSubBasinId = downstreamSubBasinId;
@@ -125,6 +131,7 @@ public sealed class UnifiedSubBasinDescriptor
         CellSizeMeters = cellSizeMeters;
         DrainageAreaM2 = drainageAreaM2;
         TotalUpstreamDrainageAreaM2 = totalUpstreamDrainageAreaM2;
+        TotalBankfullRunoffM3PerSec = totalBankfullRunoffM3PerSec;
         InBasinCellCount = inBasinCellCount;
         PourPointCellX = pourPointCellX;
         PourPointCellZ = pourPointCellZ;
@@ -133,13 +140,15 @@ public sealed class UnifiedSubBasinDescriptor
         PourPointElevAslMeters = pourPointElevAslMeters;
         UpstreamSubBasinIds = upstreamSubBasinIds ?? Array.Empty<UnifiedSubBasinId>();
         UpstreamEntryCells = upstreamEntryCells ?? Array.Empty<UnifiedUpstreamEntryCell>();
-        MinMacroIx = minMacroIx;
-        MaxMacroIx = maxMacroIx;
-        MinMacroIz = minMacroIz;
-        MaxMacroIz = maxMacroIz;
-        OriginMacroIx = originMacroIx;
-        OriginMacroIz = originMacroIz;
-        InteriorMacroCells64 = interiorMacroCells64 ?? Array.Empty<(long, long)>();
+        MinL3Ix = minL3Ix;
+        MaxL3Ix = maxL3Ix;
+        MinL3Iz = minL3Iz;
+        MaxL3Iz = maxL3Iz;
+        OriginL3Ix = originL3Ix;
+        OriginL3Iz = originL3Iz;
+        InteriorL3Cells = interiorL3Cells ?? Array.Empty<(long, long)>();
+        PourPointL3Ix = pourPointL3Ix;
+        PourPointL3Iz = pourPointL3Iz;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -413,9 +422,8 @@ public sealed class UnifiedBasinStaticGrid
 }
 
 /// <summary>
-/// Authoritative 2 m unified full-watershed hydrology source implemented by both the C# reference
-/// <see cref="UnifiedWatershedSolver"/> (headless/tests) and Godot's <c>GpuWatershedCompute</c>
-/// (GPU local readback window). Attached to <see cref="TerrainField"/> via
+/// Authoritative 2 m unified full-watershed hydrology source implemented by
+/// Godot's <c>GpuWatershedCompute</c> (GPU local readback window). Attached to <see cref="TerrainField"/> via
 /// <see cref="TerrainField.AttachUnified2mHydrology"/>.
 /// </summary>
 public interface IUnified2mHydrologySource
@@ -430,6 +438,15 @@ public interface IUnified2mHydrologySource
         out Fraction flowDirXFrac,
         out Fraction flowDirZFrac);
 
+    /// <summary>
+    /// Interpolated water-surface stage eta (elevation ASL): wet-corner bilinear mean of the cell stages (bed + depth).
+    /// False when every bilinear corner is dry. Depth at the sample point is <c>max(0, eta - bed)</c>.
+    /// </summary>
+    bool TrySampleSurfaceStageAt(
+        Meter xMeters,
+        Meter zMeters,
+        out Meter waterSurfaceAslMeters);
+
     bool TrySampleClimateSummary(
         Meter xMeters,
         Meter zMeters,
@@ -442,18 +459,17 @@ public interface IUnified2mHydrologySource
 }
 
 /// <summary>
-/// Single source of truth for physical constants shared equation-for-equation between the C# reference
-/// <c>UnifiedWatershedSolver</c> and Vulkan GLSL <c>watershed_2m_*.glsl</c> compute kernels.
+/// Single source of truth for physical constants shared with Vulkan GLSL <c>watershed_2m_*.glsl</c> compute kernels.
 /// Anchored to published Colorado Front Range / Gordon Gulch CZO science (Rawls et al. 1983,
 /// Hock 1999, Hood et al. 1999, Jarrett 1984, Winstral et al. 2002).
 /// </summary>
 public static class UnifiedWatershedConstants
 {
-    // Spatial discretization
-    public static readonly Meter CellSizeMeters = Meter.Create(2.0);
-    public static readonly AreaM2 CellAreaM2 = AreaM2.SquareMeters(4.0);
-    public static readonly Meter MacroCellSizeMeters = Meter.Create(64.0);
-    public const int Cells2mPerMacro64 = 32;
+    // Spatial discretization (rooted in centered 3x3 WorldGrid: L0 = 2 m, L3 = 54 m = 27x27 L0)
+    public static readonly Meter CellSizeMeters = WorldGrid.L0Meters;
+    public static readonly AreaM2 CellAreaM2 = WorldGrid.L0AreaM2;
+    public static readonly Meter MacroCellSizeMeters = WorldGrid.L3Meters;
+    public const int Cells2mPerL3 = WorldGrid.Cells2mPerL3;
     public const int TileSize = 16; // 16 x 16 = 256 2m cells (32 x 32 m) per GPU active tile
 
     // Canonical time stepping
@@ -461,16 +477,18 @@ public static class UnifiedWatershedConstants
     public static readonly WorldSeconds CanonicalSweSubDtSec = WorldSeconds.Seconds(0.25);
     public const int CanonicalSweSubStepsPerMinute = 12;
 
-    // Sandy-loam Colorado Front Range regolith (Rawls et al. 1983: theta_e = 0.412, theta_fc = 0.207)
+    // Sandy-loam Colorado Front Range regolith (Rawls et al. 1983: theta_e = 0.412, theta_fc = 0.207, theta_wp = 0.095)
     public static readonly Fraction ThetaE = Fraction.Of(0.412);
     public static readonly Fraction ThetaFc = Fraction.Of(0.207);
+    public static readonly Fraction ThetaWp = Fraction.Of(0.095);
     public static readonly Fraction SFc = Fraction.Of(0.207 / 0.412); // 0.502427184466...
+    public static readonly Fraction SWp = Fraction.Of(0.095 / 0.412); // 0.230582524272...
     public static readonly SpeedMps KsMps = SpeedMps.Mps(Fraction.Of(0.0109 / 3600.0)); // 10.9 mm/hr
     public static readonly Meter PsiF = Meter.Create(0.1101); // Green-Ampt wetting-front suction head (m)
     public static readonly SpeedMps DarcyLateralK = SpeedMps.Mps(Fraction.Of(1.0 / 3600.0)); // Gordon Gulch CZO macropore K_lat (1.0 m/hr)
 
     // Surface hydraulics (Jarrett 1984 Rocky Mountain mountain streams & vegetated slopes)
-    public static readonly ManningRoughness ManningN = ManningRoughness.Of(Fraction.Of(0.055));
+    public static readonly ManningRoughness ManningN = ManningRoughness.Of(Fraction.Of(0.045));
     public static readonly Fraction GravityMps2 = Fraction.Of(9.80665);
     public static readonly Meter SurfaceWetThresholdMeters = Meter.Create(1.0e-4);
 
@@ -484,13 +502,14 @@ public static class UnifiedWatershedConstants
     public static readonly Fraction HoodSublimMaxMmPerDay = Fraction.Of(2.2);       // mm / day cap
 
     // Canopy interception & evapotranspiration
-    public static readonly Meter CanopyStoragePerLaiMeters = Meter.Create(0.00025); // 0.25 mm / LAI
+    public static readonly Meter CanopyStoragePerLaiMeters = Meter.Create(0.0002); // 0.20 mm / LAI
     public static readonly Fraction PriestleyTaylorAlpha = Fraction.Of(1.26);
 
-    // Sub-basin natural partition sizing (guarantees < 750 MB dense 64 B/cell VRAM everywhere!)
+    // Sub-basin natural partition sizing (tuned for fast continuous 2 m Stage B + low-VRAM GPU hydrology:
+    // < 550 MB VRAM for Stage B and < 300 MB VRAM for 2 m hydrology everywhere!)
     public static readonly AreaM2 SqMiAreaM2 = AreaM2.SquareMeters(2_589_988.110336);
-    public static readonly AreaM2 PartitionMinAreaM2 = SqMiAreaM2 * Fraction.Of(1.8);
-    public static readonly AreaM2 PartitionTargetAreaM2 = SqMiAreaM2 * Fraction.Of(4.5);
-    public static readonly AreaM2 PartitionMaxAreaM2 = SqMiAreaM2 * Fraction.Of(8.5);
-    public const long PartitionMaxBBox2mCells = 12_000_000L; // ~732 MB at 64 B/cell ping-pong
+    public static readonly AreaM2 PartitionMinAreaM2 = SqMiAreaM2 * Fraction.Of(0.6);
+    public static readonly AreaM2 PartitionTargetAreaM2 = SqMiAreaM2 * Fraction.Of(1.8);
+    public static readonly AreaM2 PartitionMaxAreaM2 = SqMiAreaM2 * Fraction.Of(3.5);
+    public const long PartitionMaxBBox2mCells = 4_500_000L; // ~2.1 km x 2.1 km max bbox
 }

@@ -22,6 +22,11 @@ repo. The temp directory is deleted afterward.
   cold uphill rain soak with dusk shivering wake-interrupt and sheltered
   rewarming, and a two-day fast on water and electrolytes) and sends the field
   logs to the physiology judge.
+- **`ShortTimescaleJudgeTests`** — runs the harness with `short` to regenerate
+  `artifacts/plausibility/short-diaries.md` (seconds-to-minutes uphill snow
+  pack climb, all-out flat sprint to $W'$ exhaustion with HRR60 and breathing
+  EPOC recovery, and acute 0 °C wet gale shivering onset) and sends the
+  short-timescale logs to the physiology judge.
 - **`AgentRunJudgeTests`** — lets the LLM driver run the unloaded survivor over
   the golden route and sends the diary to the physiology judge.
 

@@ -7,6 +7,7 @@
     <Project Path="src/MikeSurvival.Units/MikeSurvival.Units.csproj" />
     <Project Path="src/MikeSurvival.Model/MikeSurvival.Model.csproj" />
     <Project Path="src/MikeSurvival.WalkSim/MikeSurvival.WalkSim.csproj" />
+    <Project Path="src/MikeSurvival.GpuCompute/MikeSurvival.GpuCompute.csproj" />
   </Folder>
   <Folder Name="/tests/">
     <Project Path="tests/MikeSurvival.Model.Tests/MikeSurvival.Model.Tests.csproj" />

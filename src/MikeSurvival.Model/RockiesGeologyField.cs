@@ -6,12 +6,18 @@ namespace MikeSurvival.Model;
 /// <summary>Static Colorado Front Range geologic and regolith properties at a world (X, Z) point.</summary>
 public readonly struct RockiesGeologySample
 {
+    private static readonly Fraction MinRockTensileMpa = Fraction.Of(0.5);
+    private static readonly Meter MinBaseGrainD50Meters = Meter.Create(0.001);
+    private static readonly Fraction DefaultSoilCobbleFrac = Fraction.Of(0.42);
+    private static readonly Fraction MinSoilCobbleFrac = Fraction.Of(0.08);
+    private static readonly Fraction MaxSoilCobbleFrac = Fraction.Of(0.92);
+
     public Meter BedrockElevMeters { get; }
     public Meter RegolithSoilThicknessMeters { get; }
     public Meter SurfaceElevMeters => BedrockElevMeters + RegolithSoilThicknessMeters;
-    public float RockTensileStrengthMpa { get; }
+    public Fraction RockTensileStrengthMpa { get; }
     public Fraction FractureWeaknessFrac { get; }
-    public float BedrockErodibilityFactor { get; }
+    public Fraction BedrockErodibilityFactor { get; }
     public Meter BaseGrainD50Meters { get; }
     public Meter EffectiveAslMeters { get; }
     public Fraction SoilCobbleFractionFrac { get; }
@@ -19,7 +25,7 @@ public readonly struct RockiesGeologySample
     public RockiesGeologySample(
         Meter bedrockElevMeters,
         Meter regolithSoilThicknessMeters,
-        float rockTensileStrengthMpa,
+        Fraction rockTensileStrengthMpa,
         Fraction fractureWeaknessFrac,
         Meter baseGrainD50Meters,
         Meter effectiveAslMeters)
@@ -30,14 +36,14 @@ public readonly struct RockiesGeologySample
             fractureWeaknessFrac,
             baseGrainD50Meters,
             effectiveAslMeters,
-            Fraction.Of(0.42))
+            DefaultSoilCobbleFrac)
     {
     }
 
     public RockiesGeologySample(
         Meter bedrockElevMeters,
         Meter regolithSoilThicknessMeters,
-        float rockTensileStrengthMpa,
+        Fraction rockTensileStrengthMpa,
         Fraction fractureWeaknessFrac,
         Meter baseGrainD50Meters,
         Meter effectiveAslMeters,
@@ -45,18 +51,18 @@ public readonly struct RockiesGeologySample
     {
         BedrockElevMeters = bedrockElevMeters;
         RegolithSoilThicknessMeters = Meter.Max(Meter.Zero, regolithSoilThicknessMeters);
-        RockTensileStrengthMpa = Math.Max(0.5f, rockTensileStrengthMpa);
+        RockTensileStrengthMpa = Fraction.Max(MinRockTensileMpa, rockTensileStrengthMpa);
         FractureWeaknessFrac = fractureWeaknessFrac.Limit01();
         BedrockErodibilityFactor = RockiesGeologyField.ComputeBedrockErodibilityFactor(
             RockTensileStrengthMpa,
             FractureWeaknessFrac);
-        BaseGrainD50Meters = Meter.Max(Meter.Create(0.001), baseGrainD50Meters);
+        BaseGrainD50Meters = Meter.Max(MinBaseGrainD50Meters, baseGrainD50Meters);
         EffectiveAslMeters = effectiveAslMeters;
-        SoilCobbleFractionFrac = soilCobbleFractionFrac.LimitTo(Fraction.Of(0.08), Fraction.Of(0.92));
+        SoilCobbleFractionFrac = soilCobbleFractionFrac.LimitTo(MinSoilCobbleFrac, MaxSoilCobbleFrac);
     }
 }
 
-/// <summary>Deterministic glacial-till or colluvial lag boulder indexed by 64 m world cell.</summary>
+/// <summary>Deterministic glacial-till or colluvial lag boulder indexed by centered L3 (54 m) world cell.</summary>
 public readonly struct GeologyBuriedBoulder
 {
     public long Id { get; }
@@ -95,11 +101,16 @@ public readonly struct GeologyBuriedBoulder
 /// </summary>
 public sealed class RockiesGeologyField
 {
-    private const double LithologyCellSpanMeters = 180.0;
-    private const double BoulderCellSpanMeters = 64.0;
+    public static readonly Meter DefaultValleyDatumAslMeters = Meter.Create(2400.0);
+
     private static readonly Fraction LithologyCellSpanFrac = Fraction.Of(180.0);
+    private static readonly Meter BoulderCellSpanMeters = Meter.Create(54.0); // WorldGrid.L3Meters (54 m)
+    private static readonly Meter MaxBoulderRadiusMarginMeters = Meter.Create(2.4);
+    private static readonly Meter FiniteDiffStepMeters = Meter.Create(1.0);
     private static readonly Fraction TwoPiFrac = Fraction.Of(2.0 * Math.PI);
-    private static readonly Fraction PiFrac = Fraction.Of(Math.PI);
+    private static readonly Fraction PiFrac = Fraction.Pi;
+    private static readonly Fraction HalfFrac = Fraction.Of(0.5);
+    private static readonly Fraction UnitHashScaleFrac = Fraction.Of(1.0 / (1UL << 53));
     private static readonly Fraction LithologyReachMultFrac = Fraction.Of(3.5);
     private static readonly Fraction HostStrengthBaseMpaFrac = Fraction.Of(9.1);
     private static readonly Fraction HostStrengthAmpMpaFrac = Fraction.Of(0.55);
@@ -112,11 +123,6 @@ public sealed class RockiesGeologyField
     private static readonly Fraction RibBenchFaultDampFrac = Fraction.Of(0.55);
     private static readonly Fraction BedrockDipCoeffMetersFrac = Fraction.Of(0.24);
     private static readonly Meter AslPassThroughThresholdMeters = Meter.Create(1500.0);
-    private static readonly Meter MinLocalElevForAslMeters = Meter.Create(3.0);
-    private static readonly Meter MaxLocalElevForAslMeters = Meter.Create(280.0);
-    private static readonly Meter ValleyAslMeters = Meter.Create(2820.0);
-    private static readonly Meter RidgeAslMeters = Meter.Create(3820.0);
-    private static readonly Fraction MaxLocalToAslScaleFrac = Fraction.Of(1.4);
 
     private static readonly Meter TrueRockiesValleyLowAslMeters = Meter.Create(2780.0);
     private static readonly Meter TrueRockiesAlluvialHighAslMeters = Meter.Create(3060.0);
@@ -125,10 +131,7 @@ public sealed class RockiesGeologyField
     private static readonly Meter TrueRockiesAlpineHighAslMeters = Meter.Create(3650.0);
 
     private readonly Func<Meter, Meter, Meter>? _sampleElevMeters;
-    private readonly Meter? _valleyDatumAslMeters;
-    private readonly double _phaseA;
-    private readonly double _phaseB;
-    private readonly double _phaseC;
+    private readonly Meter _valleyDatumAslMeters;
     private readonly Fraction _phaseAFrac;
     private readonly Fraction _phaseBFrac;
     private readonly Fraction _phaseCFrac;
@@ -137,19 +140,16 @@ public sealed class RockiesGeologyField
     public Meter? ValleyDatumAslMeters => _valleyDatumAslMeters;
 
     public RockiesGeologyField(
-        int seed = 20260412,
-        Func<Meter, Meter, Meter>? sampleElevationMeters = null,
+        int seed,
+        Func<Meter, Meter, Meter> sampleElevationMeters,
         Meter? valleyDatumAslMeters = null)
     {
         Seed = seed;
-        _sampleElevMeters = sampleElevationMeters;
-        _valleyDatumAslMeters = valleyDatumAslMeters;
+        _sampleElevMeters = sampleElevationMeters ?? throw new ArgumentNullException(nameof(sampleElevationMeters));
+        _valleyDatumAslMeters = valleyDatumAslMeters ?? DefaultValleyDatumAslMeters;
         _phaseAFrac = ModelMath.HashUnit(seed, 101) * TwoPiFrac;
         _phaseBFrac = ModelMath.HashUnit(seed, 203) * TwoPiFrac;
         _phaseCFrac = ModelMath.HashUnit(seed, 307) * TwoPiFrac;
-        _phaseA = ModelMath.HashUnit(seed, 101).ToDisplayDouble() * 2.0 * Math.PI;
-        _phaseB = ModelMath.HashUnit(seed, 203).ToDisplayDouble() * 2.0 * Math.PI;
-        _phaseC = ModelMath.HashUnit(seed, 307).ToDisplayDouble() * 2.0 * Math.PI;
     }
 
     /// <summary>
@@ -157,14 +157,14 @@ public sealed class RockiesGeologyField
     /// 7.0 MPa baseline (sigma_T^-2 scaling) and Whipple et al. (2000) / Molnar et al. (2007)
     /// fracture-plucking enhancement.
     /// </summary>
-    public static float ComputeBedrockErodibilityFactor(
-        float rockTensileStrengthMpa,
+    public static Fraction ComputeBedrockErodibilityFactor(
+        Fraction rockTensileStrengthMpa,
         Fraction fractureWeaknessFrac)
     {
-        double clampedStrengthMpa = Math.Max(0.5, rockTensileStrengthMpa);
-        double clampedFractureFrac = Math.Clamp(fractureWeaknessFrac.ToDisplayDouble(), 0.0, 1.0);
-        double ratio = 7.0 / clampedStrengthMpa;
-        return (float)(ratio * ratio * (1.0 + 3.5 * clampedFractureFrac));
+        Fraction clampedStrengthMpa = Fraction.Max(MinErodTensileMpaFrac, rockTensileStrengthMpa);
+        Fraction clampedFractureFrac = fractureWeaknessFrac.Limit01();
+        Fraction ratio = BaselineTensileMpaFrac / clampedStrengthMpa;
+        return ratio * ratio * (Fraction.One + FracturePluckCoeffFrac * clampedFractureFrac);
     }
 
     /// <summary>
@@ -327,44 +327,20 @@ public sealed class RockiesGeologyField
 
         for (int cz = minCz; cz <= maxCz; cz++)
         {
-            Fraction oz = LithologyCellSpanFrac * Fraction.Of(cz);
             for (int cx = minCx; cx <= maxCx; cx++)
             {
-                Fraction ox = LithologyCellSpanFrac * Fraction.Of(cx);
-
-                if (HashCellUnitFrac(Seed, cx, cz, 11) < Fraction.Of(0.72))
+                if (TryBuildCellRib(cx, cz, out LithologyRibSegment ribSeg)
+                    && ribSeg.MaxX >= minX && ribSeg.MinX <= maxX
+                    && ribSeg.MaxZ >= minZ && ribSeg.MinZ <= maxZ)
                 {
-                    Fraction ax = ox + LithologyCellSpanFrac * HashCellUnitFrac(Seed, cx, cz, 12);
-                    Fraction az = oz + LithologyCellSpanFrac * (Fraction.Of(0.05) + Fraction.Of(0.25) * HashCellUnitFrac(Seed, cx, cz, 13));
-                    Fraction bx = ox + LithologyCellSpanFrac * HashCellUnitFrac(Seed, cx, cz, 14);
-                    Fraction bz = oz + LithologyCellSpanFrac * (Fraction.Of(0.70) + Fraction.Of(0.25) * HashCellUnitFrac(Seed, cx, cz, 15));
-                    Fraction halfW = Fraction.Of(10.0) + Fraction.Of(6.0) * HashCellUnitFrac(Seed, cx, cz, 16);
-                    Fraction peakMpa = Fraction.Of(12.8) + Fraction.Of(2.0) * HashCellUnitFrac(Seed, cx, cz, 17);
-                    Fraction benchM = Fraction.Of(0.45) + Fraction.Of(0.35) * HashCellUnitFrac(Seed, cx, cz, 18);
-                    Fraction curveAmp = Fraction.Of(8.0) * (HashCellUnitFrac(Seed, cx, cz, 19) - Fraction.Of(0.5));
-                    Fraction curvePhase = PiFrac * HashCellUnitFrac(Seed, cx, cz, 20);
-
-                    var seg = new LithologyRibSegment(
-                        ax, az, bx, bz, halfW, peakMpa - HostStrengthBaseMpaFrac, benchM, curveAmp, curvePhase);
-                    if (seg.MaxX >= minX && seg.MinX <= maxX && seg.MaxZ >= minZ && seg.MinZ <= maxZ)
-                        ribs.Add(seg);
+                    ribs.Add(ribSeg);
                 }
 
-                if (HashCellUnitFrac(Seed, cx, cz, 31) < Fraction.Of(0.65))
+                if (TryBuildCellFault(cx, cz, out LithologyFaultSegment faultSeg)
+                    && faultSeg.MaxX >= minX && faultSeg.MinX <= maxX
+                    && faultSeg.MaxZ >= minZ && faultSeg.MinZ <= maxZ)
                 {
-                    Fraction ax = ox + LithologyCellSpanFrac * (Fraction.Of(0.05) + Fraction.Of(0.25) * HashCellUnitFrac(Seed, cx, cz, 32));
-                    Fraction az = oz + LithologyCellSpanFrac * HashCellUnitFrac(Seed, cx, cz, 33);
-                    Fraction bx = ox + LithologyCellSpanFrac * (Fraction.Of(0.70) + Fraction.Of(0.25) * HashCellUnitFrac(Seed, cx, cz, 34));
-                    Fraction bz = oz + LithologyCellSpanFrac * HashCellUnitFrac(Seed, cx, cz, 35);
-                    Fraction halfW = Fraction.Of(8.5) + Fraction.Of(5.5) * HashCellUnitFrac(Seed, cx, cz, 36);
-                    Fraction peakWeak = Fraction.Of(0.87) + Fraction.Of(0.08) * HashCellUnitFrac(Seed, cx, cz, 37);
-                    Fraction wanderAmp = Fraction.Of(7.0) * (HashCellUnitFrac(Seed, cx, cz, 38) - Fraction.Of(0.5));
-                    Fraction wanderPhase = TwoPiFrac * HashCellUnitFrac(Seed, cx, cz, 39);
-
-                    var seg = new LithologyFaultSegment(
-                        ax, az, bx, bz, halfW, peakWeak, wanderAmp, wanderPhase);
-                    if (seg.MaxX >= minX && seg.MinX <= maxX && seg.MaxZ >= minZ && seg.MinZ <= maxZ)
-                        faults.Add(seg);
+                    faults.Add(faultSeg);
                 }
             }
         }
@@ -372,6 +348,55 @@ public sealed class RockiesGeologyField
         return new TileLithologyContext(
             ribs.Count == 0 ? Array.Empty<LithologyRibSegment>() : ribs.ToArray(),
             faults.Count == 0 ? Array.Empty<LithologyFaultSegment>() : faults.ToArray());
+    }
+
+    private bool TryBuildCellRib(int cx, int cz, out LithologyRibSegment seg)
+    {
+        if (HashCellUnitFrac(Seed, cx, cz, 11) >= Fraction.Of(0.72))
+        {
+            seg = default;
+            return false;
+        }
+
+        Fraction ox = LithologyCellSpanFrac * Fraction.Of(cx);
+        Fraction oz = LithologyCellSpanFrac * Fraction.Of(cz);
+        Fraction ax = ox + LithologyCellSpanFrac * HashCellUnitFrac(Seed, cx, cz, 12);
+        Fraction az = oz + LithologyCellSpanFrac * (Fraction.Of(0.05) + Fraction.Of(0.25) * HashCellUnitFrac(Seed, cx, cz, 13));
+        Fraction bx = ox + LithologyCellSpanFrac * HashCellUnitFrac(Seed, cx, cz, 14);
+        Fraction bz = oz + LithologyCellSpanFrac * (Fraction.Of(0.70) + Fraction.Of(0.25) * HashCellUnitFrac(Seed, cx, cz, 15));
+        Fraction halfW = Fraction.Of(10.0) + Fraction.Of(6.0) * HashCellUnitFrac(Seed, cx, cz, 16);
+        Fraction peakMpa = Fraction.Of(12.8) + Fraction.Of(2.0) * HashCellUnitFrac(Seed, cx, cz, 17);
+        Fraction benchM = Fraction.Of(0.45) + Fraction.Of(0.35) * HashCellUnitFrac(Seed, cx, cz, 18);
+        Fraction curveAmp = Fraction.Of(8.0) * (HashCellUnitFrac(Seed, cx, cz, 19) - HalfFrac);
+        Fraction curvePhase = PiFrac * HashCellUnitFrac(Seed, cx, cz, 20);
+
+        seg = new LithologyRibSegment(
+            ax, az, bx, bz, halfW, peakMpa - HostStrengthBaseMpaFrac, benchM, curveAmp, curvePhase);
+        return true;
+    }
+
+    private bool TryBuildCellFault(int cx, int cz, out LithologyFaultSegment seg)
+    {
+        if (HashCellUnitFrac(Seed, cx, cz, 31) >= Fraction.Of(0.65))
+        {
+            seg = default;
+            return false;
+        }
+
+        Fraction ox = LithologyCellSpanFrac * Fraction.Of(cx);
+        Fraction oz = LithologyCellSpanFrac * Fraction.Of(cz);
+        Fraction ax = ox + LithologyCellSpanFrac * (Fraction.Of(0.05) + Fraction.Of(0.25) * HashCellUnitFrac(Seed, cx, cz, 32));
+        Fraction az = oz + LithologyCellSpanFrac * HashCellUnitFrac(Seed, cx, cz, 33);
+        Fraction bx = ox + LithologyCellSpanFrac * (Fraction.Of(0.70) + Fraction.Of(0.25) * HashCellUnitFrac(Seed, cx, cz, 34));
+        Fraction bz = oz + LithologyCellSpanFrac * HashCellUnitFrac(Seed, cx, cz, 35);
+        Fraction halfW = Fraction.Of(8.5) + Fraction.Of(5.5) * HashCellUnitFrac(Seed, cx, cz, 36);
+        Fraction peakWeak = Fraction.Of(0.87) + Fraction.Of(0.08) * HashCellUnitFrac(Seed, cx, cz, 37);
+        Fraction wanderAmp = Fraction.Of(7.0) * (HashCellUnitFrac(Seed, cx, cz, 38) - HalfFrac);
+        Fraction wanderPhase = TwoPiFrac * HashCellUnitFrac(Seed, cx, cz, 39);
+
+        seg = new LithologyFaultSegment(
+            ax, az, bx, bz, halfW, peakWeak, wanderAmp, wanderPhase);
+        return true;
     }
 
     internal void SampleTileGeologyFast(
@@ -403,16 +428,7 @@ public sealed class RockiesGeologyField
             ref readonly LithologyRibSegment seg = ref ribs[i];
             if (x < seg.MinX || x > seg.MaxX || z < seg.MinZ || z > seg.MaxZ)
                 continue;
-            Fraction dist = DistanceToCurvedSegmentFrac(
-                x, z, seg.Ax, seg.Az, seg.Abx, seg.Abz, seg.InvAbLenSq, seg.Nx, seg.Nz, seg.CurveAmp, seg.CurvePhase);
-            Fraction ratio = dist * seg.InvHalfW;
-            Fraction mask = (-(ratio * ratio)).Exp();
-            if (mask > maxRibMask)
-            {
-                maxRibMask = mask;
-                peakRibBoost = seg.PeakBoostMpa * mask;
-            }
-            totalBench = totalBench + seg.BenchMeters * mask;
+            AccumulateRibSegment(x, z, in seg, ref maxRibMask, ref peakRibBoost, ref totalBench);
         }
 
         Fraction maxFracture = Fraction.Zero;
@@ -423,39 +439,82 @@ public sealed class RockiesGeologyField
             ref readonly LithologyFaultSegment seg = ref faults[i];
             if (x < seg.MinX || x > seg.MaxX || z < seg.MinZ || z > seg.MaxZ)
                 continue;
-            Fraction dist = DistanceToCurvedSegmentFrac(
-                x, z, seg.Ax, seg.Az, seg.Abx, seg.Abz, seg.InvAbLenSq, seg.Nx, seg.Nz, seg.WanderAmp, seg.WanderPhase);
-            Fraction ratio = dist * seg.InvHalfW;
-            Fraction intensity = seg.PeakWeak * (-(ratio * ratio)).Exp();
-            if (intensity > maxFracture)
-                maxFracture = intensity;
-            combinedFracture = combinedFracture + intensity * (Fraction.One - combinedFracture);
+            AccumulateFaultSegment(x, z, in seg, ref maxFracture, ref combinedFracture);
         }
 
         Fraction fractureIntensity = Fraction.Max(maxFracture, combinedFracture).Limit01();
         ribBenchMeters = Meter.Meters(totalBench * (Fraction.One - RibBenchFaultDampFrac * maxFracture));
         bedrockDipMeters = Meter.Meters(BedrockDipCoeffMetersFrac * fractureIntensity);
 
-        Fraction hostStrengthMpa = HostStrengthBaseMpaFrac
-            + HostStrengthAmpMpaFrac * (Fraction.Of(0.018) * x + _phaseAFrac).Sin() * (Fraction.Of(0.016) * z + _phaseBFrac).Cos();
-        Fraction intactStrengthMpa = hostStrengthMpa + peakRibBoost;
-        Fraction tensileMpa = (intactStrengthMpa * (Fraction.One - FaultStrengthDropFrac * fractureIntensity))
-            .LimitTo(MinTensileMpaFrac, MaxTensileMpaFrac);
+        EvaluateRockStrengthAndFracture(
+            x, z, peakRibBoost, fractureIntensity,
+            out Fraction tensileMpa, out fractureWeaknessFrac);
 
-        Fraction baseJointing = Fraction.Of(0.04)
-            + Fraction.Of(0.05) * (Fraction.Of(0.5) + Fraction.Of(0.5) * (Fraction.Of(0.025) * x + Fraction.Of(0.021) * z + _phaseCFrac).Sin());
-        fractureWeaknessFrac = (baseJointing + fractureIntensity * (Fraction.One - baseJointing)).Limit01();
-
-        Fraction erodRatio = BaselineTensileMpaFrac / Fraction.Max(MinErodTensileMpaFrac, tensileMpa);
-        bedrockErodibilityFactorFrac = erodRatio * erodRatio * (Fraction.One + FracturePluckCoeffFrac * fractureWeaknessFrac);
+        bedrockErodibilityFactorFrac = ComputeBedrockErodibilityFactor(tensileMpa, fractureWeaknessFrac);
 
         effectiveAslMeters = SampleEffectiveAslMeters(centerSurfaceMeters);
         regolithSoilThicknessMeters = ComputeRegolithThicknessMeters(
-            x, z, centerSurfaceMeters, effectiveAslMeters,
+            x, z, effectiveAslMeters,
             slopeMagFrac, laplacianPerMeterFrac, northnessFrac, fractureWeaknessFrac,
             out tillWeightFrac);
         baseGrainD50Meters = ComputeBaseGrainD50Meters(
-            centerSurfaceMeters, effectiveAslMeters, slopeMagFrac, peakRibBoost, tillWeightFrac);
+            effectiveAslMeters, slopeMagFrac, peakRibBoost, tillWeightFrac);
+    }
+
+    private static void AccumulateRibSegment(
+        Fraction x,
+        Fraction z,
+        in LithologyRibSegment seg,
+        ref Fraction maxRibMask,
+        ref Fraction peakRibBoost,
+        ref Fraction totalBench)
+    {
+        Fraction dist = DistanceToCurvedSegmentFrac(
+            x, z, seg.Ax, seg.Az, seg.Abx, seg.Abz, seg.InvAbLenSq, seg.Nx, seg.Nz, seg.CurveAmp, seg.CurvePhase);
+        Fraction ratio = dist * seg.InvHalfW;
+        Fraction mask = (-(ratio * ratio)).Exp();
+        if (mask > maxRibMask)
+        {
+            maxRibMask = mask;
+            peakRibBoost = seg.PeakBoostMpa * mask;
+        }
+        totalBench = totalBench + seg.BenchMeters * mask;
+    }
+
+    private static void AccumulateFaultSegment(
+        Fraction x,
+        Fraction z,
+        in LithologyFaultSegment seg,
+        ref Fraction maxFracture,
+        ref Fraction combinedFracture)
+    {
+        Fraction dist = DistanceToCurvedSegmentFrac(
+            x, z, seg.Ax, seg.Az, seg.Abx, seg.Abz, seg.InvAbLenSq, seg.Nx, seg.Nz, seg.WanderAmp, seg.WanderPhase);
+        Fraction ratio = dist * seg.InvHalfW;
+        Fraction intensity = seg.PeakWeak * (-(ratio * ratio)).Exp();
+        if (intensity > maxFracture)
+            maxFracture = intensity;
+        combinedFracture = combinedFracture + intensity * (Fraction.One - combinedFracture);
+    }
+
+    private void EvaluateRockStrengthAndFracture(
+        Fraction x,
+        Fraction z,
+        Fraction peakRibBoostMpa,
+        Fraction fractureIntensity,
+        out Fraction tensileMpa,
+        out Fraction fractureWeaknessFrac)
+    {
+        // Host biotite gneiss (~8.6-9.8 MPa) + hard granite dikes (12.0-14.8 MPa), weakened across faults.
+        Fraction hostStrengthMpa = HostStrengthBaseMpaFrac
+            + HostStrengthAmpMpaFrac * (Fraction.Of(0.018) * x + _phaseAFrac).Sin() * (Fraction.Of(0.016) * z + _phaseBFrac).Cos();
+        Fraction intactStrengthMpa = hostStrengthMpa + peakRibBoostMpa;
+        tensileMpa = (intactStrengthMpa * (Fraction.One - FaultStrengthDropFrac * fractureIntensity))
+            .LimitTo(MinTensileMpaFrac, MaxTensileMpaFrac);
+
+        Fraction baseJointing = Fraction.Of(0.04)
+            + Fraction.Of(0.05) * (HalfFrac + HalfFrac * (Fraction.Of(0.025) * x + Fraction.Of(0.021) * z + _phaseCFrac).Sin());
+        fractureWeaknessFrac = (baseJointing + fractureIntensity * (Fraction.One - baseJointing)).Limit01();
     }
 
     private static Fraction DistanceToCurvedSegmentFrac(
@@ -498,7 +557,7 @@ public sealed class RockiesGeologyField
                     ^ (ulong)(uint)cx * 0xBF58476D1CE4E5B9UL
                     ^ (ulong)(uint)cz * 0x94D049BB133111EBUL
                     ^ (ulong)(uint)salt * 0xD1B54A32D192ED03UL;
-            return Fraction.Of(ModelMath.SplitMix64(z) >> 11) * Fraction.Of(1.0 / (1UL << 53));
+            return Fraction.Of(ModelMath.SplitMix64(z) >> 11) * UnitHashScaleFrac;
         }
     }
 
@@ -510,81 +569,88 @@ public sealed class RockiesGeologyField
         Fraction laplacianPerMeterFrac,
         Fraction northnessFrac)
         => SampleAtWithSurface(
-            xMeters.Meters().ToDisplayDouble(),
-            zMeters.Meters().ToDisplayDouble(),
-            centerSurfaceMeters.Meters().ToDisplayDouble(),
-            slopeMagFrac.ToDisplayDouble(),
-            laplacianPerMeterFrac.ToDisplayDouble(),
-            northnessFrac.ToDisplayDouble());
+            xMeters,
+            zMeters,
+            centerSurfaceMeters,
+            slopeMagFrac,
+            laplacianPerMeterFrac,
+            northnessFrac);
 
     private RockiesGeologySample SampleAtCore(
         Meter xMeters,
         Meter zMeters,
         Func<Meter, Meter, Meter>? elevSampler)
     {
-        double x = xMeters.Meters().ToDisplayDouble();
-        double z = zMeters.Meters().ToDisplayDouble();
-
-        double centerSurface = SampleElevationDouble(x, z, elevSampler);
+        Meter centerSurface = SampleElevationMeters(xMeters, zMeters, elevSampler);
 
         // Central finite differences on terrain surface for slope, aspect (-Z is North), and curvature.
-        const double eps = 1.0;
-        double elevXMinus = SampleElevationDouble(x - eps, z, elevSampler);
-        double elevXPlus = SampleElevationDouble(x + eps, z, elevSampler);
-        double elevZMinus = SampleElevationDouble(x, z - eps, elevSampler);
-        double elevZPlus = SampleElevationDouble(x, z + eps, elevSampler);
+        Meter elevXMinus = SampleElevationMeters(xMeters - FiniteDiffStepMeters, zMeters, elevSampler);
+        Meter elevXPlus = SampleElevationMeters(xMeters + FiniteDiffStepMeters, zMeters, elevSampler);
+        Meter elevZMinus = SampleElevationMeters(xMeters, zMeters - FiniteDiffStepMeters, elevSampler);
+        Meter elevZPlus = SampleElevationMeters(xMeters, zMeters + FiniteDiffStepMeters, elevSampler);
 
-        double dx = (elevXPlus - elevXMinus) / (2.0 * eps);
-        double dz = (elevZPlus - elevZMinus) / (2.0 * eps);
-        double slopeMag = Math.Sqrt(dx * dx + dz * dz);
+        Meter twoEps = FiniteDiffStepMeters * Fraction.Of(2.0);
+        Fraction dx = (elevXPlus - elevXMinus) / twoEps;
+        Fraction dz = (elevZPlus - elevZMinus) / twoEps;
+        Fraction slopeMag = (dx * dx + dz * dz).Sqrt();
 
-        double d2x = (elevXPlus + elevXMinus - 2.0 * centerSurface) / (eps * eps);
-        double d2z = (elevZPlus + elevZMinus - 2.0 * centerSurface) / (eps * eps);
-        double laplacian = d2x + d2z;
+        Fraction epsSq = FiniteDiffStepMeters.Meters() * FiniteDiffStepMeters.Meters();
+        Fraction d2x = (elevXPlus + elevXMinus - centerSurface * Fraction.Of(2.0)).Meters() / epsSq;
+        Fraction d2z = (elevZPlus + elevZMinus - centerSurface * Fraction.Of(2.0)).Meters() / epsSq;
+        Fraction laplacian = d2x + d2z;
 
         // -Z is North: positive dz means slope descends toward North (-Z).
-        double northness = dz / Math.Sqrt(dx * dx + dz * dz + 0.04);
+        Fraction northness = dz / (dx * dx + dz * dz + Fraction.Of(0.04)).Sqrt();
 
-        return SampleAtWithSurface(x, z, centerSurface, slopeMag, laplacian, northness);
+        return SampleAtWithSurface(xMeters, zMeters, centerSurface, slopeMag, laplacian, northness);
     }
 
     private RockiesGeologySample SampleAtWithSurface(
-        double x,
-        double z,
-        double centerSurface,
-        double slopeMag,
-        double laplacian,
-        double northness)
+        Meter xMeters,
+        Meter zMeters,
+        Meter centerSurfaceM,
+        Fraction slopeF,
+        Fraction lapF,
+        Fraction northF)
     {
-        EvaluateLithology(
-            x,
-            z,
-            out double ribStrengthBoostMpa,
-            out double ribBenchMeters,
-            out double fractureIntensity,
-            out double bedrockDipMeters);
+        Fraction x = xMeters.Meters();
+        Fraction z = zMeters.Meters();
 
-        // Host biotite gneiss (~8.6-9.8 MPa) + hard granite dikes (12.0-14.8 MPa), weakened across faults.
-        double hostStrengthMpa = 9.1 + 0.55 * Math.Sin(0.018 * x + _phaseA) * Math.Cos(0.016 * z + _phaseB);
-        double intactStrengthMpa = hostStrengthMpa + ribStrengthBoostMpa;
-        double rockTensileStrengthMpa = Math.Clamp(intactStrengthMpa * (1.0 - 0.78 * fractureIntensity), 1.5, 15.0);
+        int cx0 = (x / LithologyCellSpanFrac).FloorToInt();
+        int cz0 = (z / LithologyCellSpanFrac).FloorToInt();
 
-        double baseJointingFrac = 0.04 + 0.05 * (0.5 + 0.5 * Math.Sin(0.025 * x + 0.021 * z + _phaseC));
-        double fractureWeaknessFrac = Math.Clamp(baseJointingFrac + fractureIntensity * (1.0 - baseJointingFrac), 0.0, 1.0);
+        Fraction maxRibMask = Fraction.Zero;
+        Fraction peakRibBoost = Fraction.Zero;
+        Fraction totalBench = Fraction.Zero;
+        Fraction maxFracture = Fraction.Zero;
+        Fraction combinedFracture = Fraction.Zero;
 
-        Meter centerSurfaceM = Meter.Create(centerSurface);
+        for (int dzCell = -1; dzCell <= 1; dzCell++)
+        {
+            int cz = cz0 + dzCell;
+            for (int dxCell = -1; dxCell <= 1; dxCell++)
+            {
+                int cx = cx0 + dxCell;
+                if (TryBuildCellRib(cx, cz, out LithologyRibSegment ribSeg))
+                    AccumulateRibSegment(x, z, in ribSeg, ref maxRibMask, ref peakRibBoost, ref totalBench);
+                if (TryBuildCellFault(cx, cz, out LithologyFaultSegment faultSeg))
+                    AccumulateFaultSegment(x, z, in faultSeg, ref maxFracture, ref combinedFracture);
+            }
+        }
+
+        Fraction fractureIntensity = Fraction.Max(maxFracture, combinedFracture).Limit01();
+        Meter ribBenchM = Meter.Meters(totalBench * (Fraction.One - RibBenchFaultDampFrac * maxFracture));
+        Meter bedrockDipM = Meter.Meters(BedrockDipCoeffMetersFrac * fractureIntensity);
+
+        EvaluateRockStrengthAndFracture(
+            x, z, peakRibBoost, fractureIntensity,
+            out Fraction rockTensileStrengthMpa, out Fraction fracWeakF);
+
         Meter effectiveAsl = SampleEffectiveAslMeters(centerSurfaceM);
-        Fraction xF = Fraction.Of(x);
-        Fraction zF = Fraction.Of(z);
-        Fraction slopeF = Fraction.Of(slopeMag);
-        Fraction lapF = Fraction.Of(laplacian);
-        Fraction northF = Fraction.Of(northness);
-        Fraction fracWeakF = Fraction.Of(fractureWeaknessFrac);
 
         Meter soilThicknessM = ComputeRegolithThicknessMeters(
-            xF,
-            zF,
-            centerSurfaceM,
+            x,
+            z,
             effectiveAsl,
             slopeF,
             lapF,
@@ -593,35 +659,33 @@ public sealed class RockiesGeologyField
             out Fraction tillWeightF);
 
         Meter baseGrainD50M = ComputeBaseGrainD50Meters(
-            centerSurfaceM,
             effectiveAsl,
             slopeF,
-            Fraction.Of(ribStrengthBoostMpa),
+            peakRibBoost,
             tillWeightF);
 
-        // Underlying bedrock datum reflects lithologic ribs and fault notches cleanly, without overshooting ground surface.
-        Meter ribBenchM = Meter.Create(ribBenchMeters);
-        Meter bedrockDipM = Meter.Create(bedrockDipMeters);
-        Meter minBedrockM = Meter.Create(0.2);
-        Meter maxBedrockElev = Meter.Max(minBedrockM, centerSurfaceM - soilThicknessM);
-        Meter bedrockElev = (centerSurfaceM - soilThicknessM + ribBenchM * Fraction.Of(0.35) - bedrockDipM * Fraction.Of(0.25))
-            .LimitTo(minBedrockM, maxBedrockElev);
+        // Underlying bedrock datum reflects lithologic ribs and fault notches cleanly without overshooting ground surface
+        // and without imposing any artificial local-Y floor clamp.
+        Meter maxBedrockElev = centerSurfaceM - soilThicknessM;
+        Meter bedrockElev = Meter.Min(
+            maxBedrockElev,
+            maxBedrockElev + ribBenchM * Fraction.Of(0.35) - bedrockDipM * Fraction.Of(0.25));
+
         Fraction soilCobbleFrac = ComputeSoilCobbleFractionFrac(
-            Meter.Create(x),
-            Meter.Create(z),
-            centerSurfaceM,
+            xMeters,
+            zMeters,
             effectiveAsl,
             slopeF,
             lapF,
             soilThicknessM.Meters(),
-            Fraction.Of(ribStrengthBoostMpa),
+            peakRibBoost,
             fracWeakF,
             tillWeightF);
 
         return new RockiesGeologySample(
             bedrockElevMeters: bedrockElev,
             regolithSoilThicknessMeters: soilThicknessM,
-            rockTensileStrengthMpa: (float)rockTensileStrengthMpa,
+            rockTensileStrengthMpa: rockTensileStrengthMpa,
             fractureWeaknessFrac: fracWeakF,
             baseGrainD50Meters: baseGrainD50M,
             effectiveAslMeters: effectiveAsl,
@@ -629,20 +693,14 @@ public sealed class RockiesGeologyField
     }
 
     public Meter SampleEffectiveAslMeters(Meter localElevMeters)
-    {
-        if (_valleyDatumAslMeters is { } datum)
-            return datum + localElevMeters;
-        return MapLocalOrAslElevationMeters(localElevMeters);
-    }
+        => _valleyDatumAslMeters + localElevMeters;
 
-    internal static Meter MapLocalOrAslElevationMeters(Meter elevMeters)
+    internal static Meter MapLocalOrAslElevationMeters(Meter elevMeters, Meter? valleyDatumAslMeters = null)
     {
         if (elevMeters >= AslPassThroughThresholdMeters)
             return elevMeters;
 
-        Fraction frac = ((elevMeters - MinLocalElevForAslMeters) / (MaxLocalElevForAslMeters - MinLocalElevForAslMeters))
-            .LimitTo(Fraction.Zero, MaxLocalToAslScaleFrac);
-        return ValleyAslMeters + (RidgeAslMeters - ValleyAslMeters) * frac;
+        return (valleyDatumAslMeters ?? DefaultValleyDatumAslMeters) + elevMeters;
     }
 
     /// <summary>
@@ -673,18 +731,13 @@ public sealed class RockiesGeologyField
         if (destination is null)
             throw new ArgumentNullException(nameof(destination));
 
-        double minX = minXMeters.Meters().ToDisplayDouble();
-        double minZ = minZMeters.Meters().ToDisplayDouble();
-        double maxX = maxXMeters.Meters().ToDisplayDouble();
-        double maxZ = maxZMeters.Meters().ToDisplayDouble();
-        if (maxX < minX || maxZ < minZ)
+        if (maxXMeters < minXMeters || maxZMeters < minZMeters)
             return;
 
-        const double maxRadiusMargin = 2.4;
-        int minCx = (int)Math.Floor((minX - maxRadiusMargin) / BoulderCellSpanMeters);
-        int maxCx = (int)Math.Floor((maxX + maxRadiusMargin) / BoulderCellSpanMeters);
-        int minCz = (int)Math.Floor((minZ - maxRadiusMargin) / BoulderCellSpanMeters);
-        int maxCz = (int)Math.Floor((maxZ + maxRadiusMargin) / BoulderCellSpanMeters);
+        int minCx = WorldGrid.WorldToCoord(WorldGridLevel.L3, minXMeters - MaxBoulderRadiusMarginMeters);
+        int maxCx = WorldGrid.WorldToCoord(WorldGridLevel.L3, maxXMeters + MaxBoulderRadiusMarginMeters);
+        int minCz = WorldGrid.WorldToCoord(WorldGridLevel.L3, minZMeters - MaxBoulderRadiusMarginMeters);
+        int maxCz = WorldGrid.WorldToCoord(WorldGridLevel.L3, maxZMeters + MaxBoulderRadiusMarginMeters);
 
         var cellBoulders = new List<GeologyBuriedBoulder>(64);
         for (int cz = minCz; cz <= maxCz; cz++)
@@ -696,11 +749,13 @@ public sealed class RockiesGeologyField
                 for (int i = 0; i < cellBoulders.Count; i++)
                 {
                     GeologyBuriedBoulder b = cellBoulders[i];
-                    double bx = b.XMeters.Meters().ToDisplayDouble();
-                    double bz = b.ZMeters.Meters().ToDisplayDouble();
-                    double r = b.RadiusMeters.Meters().ToDisplayDouble();
-                    if (bx + r >= minX && bx - r <= maxX && bz + r >= minZ && bz - r <= maxZ)
+                    if (b.XMeters + b.RadiusMeters >= minXMeters
+                        && b.XMeters - b.RadiusMeters <= maxXMeters
+                        && b.ZMeters + b.RadiusMeters >= minZMeters
+                        && b.ZMeters - b.RadiusMeters <= maxZMeters)
+                    {
                         destination.Add(b);
+                    }
                 }
             }
         }
@@ -712,15 +767,16 @@ public sealed class RockiesGeologyField
         List<GeologyBuriedBoulder> cellBoulders,
         Func<Meter, Meter, Meter>? surfaceElevationSampler)
     {
-        double originX = cx * BoulderCellSpanMeters;
-        double originZ = cz * BoulderCellSpanMeters;
+        Meter halfSpan = BoulderCellSpanMeters * HalfFrac;
+        Meter originX = BoulderCellSpanMeters * Fraction.Of(cx) - halfSpan;
+        Meter originZ = BoulderCellSpanMeters * Fraction.Of(cz) - halfSpan;
 
         ulong rngState = SeedCellState(Seed, cx, cz);
         long baseId = EncodeCellBaseId(cx, cz);
 
-        // Power-law Rockies glacial-till / colluvial clast size spectrum (~48-60 per 64x64 m cell):
+        // Power-law Rockies glacial-till / colluvial clast size spectrum (~34-43 per 54x54 m L3 cell):
         // ~4% rare huge glacial erratics (0-2), ~16% lag boulders, ~25% medium creek stones, ~55% cobbles.
-        int targetBuriedCount = 48 + (int)Math.Floor(NextRange(ref rngState, 0.0, 1.0) * 13.0);
+        int targetBuriedCount = 34 + (NextUnitFrac(ref rngState) * Fraction.Of(10.0)).FloorToInt();
         int attempts = 0;
         int localIndex = 0;
 
@@ -728,216 +784,128 @@ public sealed class RockiesGeologyField
         {
             attempts++;
 
-            double tierRoll = NextRange(ref rngState, 0.0, 1.0);
-            double minRadiusM;
-            double maxRadiusM;
-            double minHeightM;
-            double maxHeightCapM;
-            double minSoilM;
-            double overlapMarginM;
+            Fraction tierRoll = NextUnitFrac(ref rngState);
+            Meter minRadiusM;
+            Meter maxRadiusM;
+            Meter minHeightM;
+            Meter maxHeightCapM;
+            Meter minSoilM;
+            Meter overlapMarginM;
 
-            if (tierRoll < 0.04)
+            if (tierRoll < Fraction.Of(0.04))
             {
                 // Rare huge glacial erratics (~4%, 0-2 per cell)
-                minRadiusM = 1.15;
-                maxRadiusM = 2.05;
-                minHeightM = 1.00;
-                maxHeightCapM = 1.95;
-                minSoilM = 1.15;
-                overlapMarginM = 0.75;
+                minRadiusM = Meter.Create(1.15);
+                maxRadiusM = Meter.Create(2.05);
+                minHeightM = Meter.Create(1.00);
+                maxHeightCapM = Meter.Create(1.95);
+                minSoilM = Meter.Create(1.15);
+                overlapMarginM = Meter.Create(0.75);
             }
-            else if (tierRoll < 0.20)
+            else if (tierRoll < Fraction.Of(0.20))
             {
                 // Classic lag boulders (~16%)
-                minRadiusM = 0.45;
-                maxRadiusM = 1.15;
-                minHeightM = 0.38;
-                maxHeightCapM = 1.00;
-                minSoilM = 0.55;
-                overlapMarginM = 0.45;
+                minRadiusM = Meter.Create(0.45);
+                maxRadiusM = Meter.Create(1.15);
+                minHeightM = Meter.Create(0.38);
+                maxHeightCapM = Meter.Create(1.00);
+                minSoilM = Meter.Create(0.55);
+                overlapMarginM = Meter.Create(0.45);
             }
-            else if (tierRoll < 0.45)
+            else if (tierRoll < Fraction.Of(0.45))
             {
                 // Medium creek rocks / fieldstones (~25%)
-                minRadiusM = 0.22;
-                maxRadiusM = 0.45;
-                minHeightM = 0.20;
-                maxHeightCapM = 0.42;
-                minSoilM = 0.35;
-                overlapMarginM = 0.18;
+                minRadiusM = Meter.Create(0.22);
+                maxRadiusM = Meter.Create(0.45);
+                minHeightM = Meter.Create(0.20);
+                maxHeightCapM = Meter.Create(0.42);
+                minSoilM = Meter.Create(0.35);
+                overlapMarginM = Meter.Create(0.18);
             }
             else
             {
                 // Cobbles & small stones (~55%)
-                minRadiusM = 0.08;
-                maxRadiusM = 0.22;
-                minHeightM = 0.06;
-                maxHeightCapM = 0.20;
-                minSoilM = 0.22;
-                overlapMarginM = 0.08;
+                minRadiusM = Meter.Create(0.08);
+                maxRadiusM = Meter.Create(0.22);
+                minHeightM = Meter.Create(0.06);
+                maxHeightCapM = Meter.Create(0.20);
+                minSoilM = Meter.Create(0.22);
+                overlapMarginM = Meter.Create(0.08);
             }
 
             // Right-skewed power-law draw inside the tier band so smaller clasts remain more frequent than larger ones.
-            double uSize = NextRange(ref rngState, 0.0, 1.0);
-            double radiusM = minRadiusM + (maxRadiusM - minRadiusM) * (uSize * uSize);
-            double insetM = Math.Max(0.4, radiusM + 0.35);
-            double bx = NextRange(ref rngState, originX + insetM, originX + BoulderCellSpanMeters - insetM);
-            double bz = NextRange(ref rngState, originZ + insetM, originZ + BoulderCellSpanMeters - insetM);
+            Fraction uSize = NextUnitFrac(ref rngState);
+            Meter radiusM = minRadiusM + (maxRadiusM - minRadiusM) * (uSize * uSize);
+            Meter insetM = Meter.Max(Meter.Create(0.4), radiusM + Meter.Create(0.35));
+            Meter bx = NextRangeMeters(ref rngState, originX + insetM, originX + BoulderCellSpanMeters - insetM);
+            Meter bz = NextRangeMeters(ref rngState, originZ + insetM, originZ + BoulderCellSpanMeters - insetM);
 
             RockiesGeologySample ground = surfaceElevationSampler != null
-                ? SampleAtRaw(Meter.Create(bx), Meter.Create(bz), surfaceElevationSampler)
-                : SampleAt(Meter.Create(bx), Meter.Create(bz));
-            double soilM = ground.RegolithSoilThicknessMeters.Meters().ToDisplayDouble();
+                ? SampleAtRaw(bx, bz, surfaceElevationSampler)
+                : SampleAt(bx, bz);
+            Meter soilM = ground.RegolithSoilThicknessMeters;
             if (soilM < minSoilM)
                 continue;
 
             if (HasLocalOverlap(cellBoulders, bx, bz, radiusM, overlapMarginM))
                 continue;
 
-            double maxHeight = Math.Min(maxHeightCapM, soilM - 0.06);
+            Meter maxHeight = Meter.Min(maxHeightCapM, soilM - Meter.Create(0.06));
             if (maxHeight < minHeightM)
                 continue;
 
-            double heightM = NextRange(ref rngState, minHeightM, maxHeight);
-            double minBurial = Math.Min(0.06, Math.Max(0.02, heightM * 0.25));
-            double maxBurial = Math.Min(0.85, soilM - heightM - 0.01);
+            Meter heightM = NextRangeMeters(ref rngState, minHeightM, maxHeight);
+            Meter minBurial = Meter.Min(Meter.Create(0.06), Meter.Max(Meter.Create(0.02), heightM * Fraction.Of(0.25)));
+            Meter maxBurial = Meter.Min(Meter.Create(0.85), soilM - heightM - Meter.Create(0.01));
             if (maxBurial < minBurial)
                 continue;
 
-            double burialDepth = NextRange(ref rngState, minBurial, maxBurial);
-            double surfaceM = ground.SurfaceElevMeters.Meters().ToDisplayDouble();
-            double bedrockM = ground.BedrockElevMeters.Meters().ToDisplayDouble();
-            double topElev = surfaceM - burialDepth;
-            double baseElev = topElev - heightM;
-            if (baseElev < bedrockM + 0.01)
+            Meter burialDepth = NextRangeMeters(ref rngState, minBurial, maxBurial);
+            Meter topElev = ground.SurfaceElevMeters - burialDepth;
+            Meter baseElev = topElev - heightM;
+            if (baseElev < ground.BedrockElevMeters + Meter.Create(0.01))
                 continue;
 
             localIndex++;
             cellBoulders.Add(new GeologyBuriedBoulder(
                 id: baseId + localIndex,
-                xMeters: Meter.Create(bx),
-                zMeters: Meter.Create(bz),
-                baseElevMeters: Meter.Create(baseElev),
-                radiusMeters: Meter.Create(radiusM),
-                heightMeters: Meter.Create(heightM)));
+                xMeters: bx,
+                zMeters: bz,
+                baseElevMeters: baseElev,
+                radiusMeters: radiusM,
+                heightMeters: heightM));
         }
     }
 
     private static bool HasLocalOverlap(
         List<GeologyBuriedBoulder> existing,
-        double xMeters,
-        double zMeters,
-        double radiusMeters,
-        double marginMeters)
+        Meter xMeters,
+        Meter zMeters,
+        Meter radiusMeters,
+        Meter marginMeters)
     {
         for (int i = 0; i < existing.Count; i++)
         {
             GeologyBuriedBoulder other = existing[i];
-            double dx = xMeters - other.XMeters.Meters().ToDisplayDouble();
-            double dz = zMeters - other.ZMeters.Meters().ToDisplayDouble();
-            double minDist = radiusMeters + other.RadiusMeters.Meters().ToDisplayDouble() + marginMeters;
+            Fraction dx = (xMeters - other.XMeters).Meters();
+            Fraction dz = (zMeters - other.ZMeters).Meters();
+            Fraction minDist = (radiusMeters + other.RadiusMeters + marginMeters).Meters();
             if (dx * dx + dz * dz < minDist * minDist)
                 return true;
         }
         return false;
     }
 
-    private double SampleElevationDouble(double xMeters, double zMeters, Func<Meter, Meter, Meter>? elevSampler)
+    private static Meter SampleElevationMeters(Meter xMeters, Meter zMeters, Func<Meter, Meter, Meter>? elevSampler)
     {
-        if (elevSampler != null)
-            return elevSampler(Meter.Create(xMeters), Meter.Create(zMeters)).Meters().ToDisplayDouble();
-
-        // Fallback infinite glacial valley-and-ridge relief for standalone geology queries.
-        double valleyWave = 42.0 * (1.0 - Math.Cos(zMeters * (2.0 * Math.PI / 520.0) + _phaseA * 0.25));
-        double ridgeWave = 24.0 * Math.Sin(xMeters * (2.0 * Math.PI / 640.0) + _phaseB * 0.35);
-        double undulation = 3.5 * Math.Sin(0.022 * xMeters + _phaseA) * Math.Cos(0.019 * zMeters + _phaseC);
-        return 6.0 + valleyWave + ridgeWave + undulation;
-    }
-
-    private void EvaluateLithology(
-        double xMeters,
-        double zMeters,
-        out double ribStrengthBoostMpa,
-        out double ribBenchMeters,
-        out double fractureIntensity,
-        out double bedrockDipMeters)
-    {
-        int cx0 = (int)Math.Floor(xMeters / LithologyCellSpanMeters);
-        int cz0 = (int)Math.Floor(zMeters / LithologyCellSpanMeters);
-
-        double maxRibMask = 0.0;
-        double peakRibBoost = 0.0;
-        double totalBench = 0.0;
-        double maxFracture = 0.0;
-        double combinedFracture = 0.0;
-
-        for (int dz = -1; dz <= 1; dz++)
-        {
-            int cz = cz0 + dz;
-            for (int dx = -1; dx <= 1; dx++)
-            {
-                int cx = cx0 + dx;
-                double ox = cx * LithologyCellSpanMeters;
-                double oz = cz * LithologyCellSpanMeters;
-
-                // Granite dike rib per lithology cell (~72% occurrence).
-                double hRib = HashCellUnit(Seed, cx, cz, 11);
-                if (hRib < 0.72)
-                {
-                    double ax = ox + LithologyCellSpanMeters * HashCellUnit(Seed, cx, cz, 12);
-                    double az = oz + LithologyCellSpanMeters * (0.05 + 0.25 * HashCellUnit(Seed, cx, cz, 13));
-                    double bx = ox + LithologyCellSpanMeters * HashCellUnit(Seed, cx, cz, 14);
-                    double bz = oz + LithologyCellSpanMeters * (0.70 + 0.25 * HashCellUnit(Seed, cx, cz, 15));
-                    double halfW = 10.0 + 6.0 * HashCellUnit(Seed, cx, cz, 16);
-                    double peakMpa = 12.8 + 2.0 * HashCellUnit(Seed, cx, cz, 17);
-                    double benchM = 0.45 + 0.35 * HashCellUnit(Seed, cx, cz, 18);
-                    double curveAmp = 8.0 * (HashCellUnit(Seed, cx, cz, 19) - 0.5);
-                    double curvePhase = Math.PI * HashCellUnit(Seed, cx, cz, 20);
-
-                    double dist = DistanceToCurvedSegment(xMeters, zMeters, ax, az, bx, bz, curveAmp, curvePhase);
-                    double ratio = dist / halfW;
-                    double mask = Math.Exp(-ratio * ratio);
-                    if (mask > maxRibMask)
-                    {
-                        maxRibMask = mask;
-                        peakRibBoost = (peakMpa - 9.1) * mask;
-                    }
-                    totalBench += benchM * mask;
-                }
-
-                // Precambrian/Laramide fault/fracture trace per lithology cell (~65% occurrence).
-                double hFault = HashCellUnit(Seed, cx, cz, 31);
-                if (hFault < 0.65)
-                {
-                    double ax = ox + LithologyCellSpanMeters * (0.05 + 0.25 * HashCellUnit(Seed, cx, cz, 32));
-                    double az = oz + LithologyCellSpanMeters * HashCellUnit(Seed, cx, cz, 33);
-                    double bx = ox + LithologyCellSpanMeters * (0.70 + 0.25 * HashCellUnit(Seed, cx, cz, 34));
-                    double bz = oz + LithologyCellSpanMeters * HashCellUnit(Seed, cx, cz, 35);
-                    double halfW = 8.5 + 5.5 * HashCellUnit(Seed, cx, cz, 36);
-                    double peakWeak = 0.87 + 0.08 * HashCellUnit(Seed, cx, cz, 37);
-                    double wanderAmp = 7.0 * (HashCellUnit(Seed, cx, cz, 38) - 0.5);
-                    double wanderPhase = 2.0 * Math.PI * HashCellUnit(Seed, cx, cz, 39);
-
-                    double dist = DistanceToCurvedSegment(xMeters, zMeters, ax, az, bx, bz, wanderAmp, wanderPhase);
-                    double ratio = dist / halfW;
-                    double intensity = peakWeak * Math.Exp(-ratio * ratio);
-                    if (intensity > maxFracture)
-                        maxFracture = intensity;
-                    combinedFracture += intensity * (1.0 - combinedFracture);
-                }
-            }
-        }
-
-        ribStrengthBoostMpa = peakRibBoost;
-        ribBenchMeters = totalBench * (1.0 - 0.55 * maxFracture);
-        fractureIntensity = Math.Clamp(Math.Max(maxFracture, combinedFracture), 0.0, 1.0);
-        bedrockDipMeters = 0.24 * fractureIntensity;
+        if (elevSampler is null)
+            throw new InvalidOperationException("RockiesGeologyField requires a real terrain elevation sampler.");
+        return elevSampler(xMeters, zMeters);
     }
 
     private Meter ComputeRegolithThicknessMeters(
         Fraction xMeters,
         Fraction zMeters,
-        Meter elevMeters,
         Meter effectiveAslMeters,
         Fraction slopeMag,
         Fraction laplacian,
@@ -951,9 +919,7 @@ public sealed class RockiesGeologyField
         Fraction aspectDelta = Fraction.Of(0.34) * northness;
         Fraction slopeRetention = Fraction.One / (Fraction.One + Fraction.Of(0.55) * slopeMag);
         Fraction curvatureAdjustment = Fraction.Of(-0.18) * (-laplacian * Fraction.Of(2.5)).LimitTo(Fraction.Of(-0.45), Fraction.One);
-        Fraction alpineMask = _valleyDatumAslMeters.HasValue
-            ? ModelMath.SmoothStep(TrueRockiesAlpineLowAslMeters, TrueRockiesAlpineHighAslMeters, effectiveAslMeters)
-            : ModelMath.SmoothStep(Meter.Create(110.0), Meter.Create(210.0), elevMeters);
+        Fraction alpineMask = ModelMath.SmoothStep(TrueRockiesAlpineLowAslMeters, TrueRockiesAlpineHighAslMeters, effectiveAslMeters);
         Fraction alpineThinning = Fraction.Of(-0.22) * alpineMask;
         Fraction fractureWeathering = Fraction.Of(0.22) * fractureWeaknessFrac;
 
@@ -964,32 +930,27 @@ public sealed class RockiesGeologyField
             fractureWeathering).LimitTo(Fraction.Of(0.18), Fraction.Of(1.25));
 
         // Pinedale glacial till & lower-valley alluvium in low-gradient valley floors.
-        Fraction valleyFloorWeight = Fraction.One - (_valleyDatumAslMeters.HasValue
-            ? ModelMath.SmoothStep(TrueRockiesValleyLowAslMeters, TrueRockiesValleyHighAslMeters, effectiveAslMeters)
-            : ModelMath.SmoothStep(Meter.Create(8.0), Meter.Create(42.0), elevMeters));
+        Fraction valleyFloorWeight = Fraction.One - ModelMath.SmoothStep(TrueRockiesValleyLowAslMeters, TrueRockiesValleyHighAslMeters, effectiveAslMeters);
         Fraction slopeRatio = slopeMag / Fraction.Of(0.28);
         Fraction gentleSlopeWeight = (-(slopeRatio * slopeRatio)).Exp();
         tillWeight = valleyFloorWeight * gentleSlopeWeight;
 
         Fraction tillHummock = Fraction.One
             + Fraction.Of(0.12)
-            * (Fraction.Of(0.09) * xMeters + Fraction.Of(_phaseB)).Sin()
-            * (Fraction.Of(0.11) * zMeters + Fraction.Of(_phaseC)).Cos();
+            * (Fraction.Of(0.09) * xMeters + _phaseBFrac).Sin()
+            * (Fraction.Of(0.11) * zMeters + _phaseCFrac).Cos();
         Fraction tillMeters = Fraction.Of(1.72) * tillWeight * tillHummock;
 
         return Meter.Meters((regolithMeters + tillMeters).LimitTo(Fraction.Of(0.18), Fraction.Of(2.80)));
     }
 
-    private Meter ComputeBaseGrainD50Meters(
-        Meter elevMeters,
+    private static Meter ComputeBaseGrainD50Meters(
         Meter effectiveAslMeters,
         Fraction slopeMag,
         Fraction ribStrengthBoostMpa,
         Fraction tillWeight)
     {
-        Fraction alluvialMask = Fraction.One - (_valleyDatumAslMeters.HasValue
-            ? ModelMath.SmoothStep(TrueRockiesValleyLowAslMeters, TrueRockiesAlluvialHighAslMeters, effectiveAslMeters)
-            : ModelMath.SmoothStep(Meter.Create(8.0), Meter.Create(32.0), elevMeters));
+        Fraction alluvialMask = Fraction.One - ModelMath.SmoothStep(TrueRockiesValleyLowAslMeters, TrueRockiesAlluvialHighAslMeters, effectiveAslMeters);
         Fraction slopeRatio = slopeMag / Fraction.Of(0.22);
         Fraction alluvialFloorWeight = alluvialMask * (-(slopeRatio * slopeRatio)).Exp();
         Fraction rockySlopeWeight = (slopeMag * Fraction.Of(1.15) + (ribStrengthBoostMpa / Fraction.Of(5.0)).Limit01() * Fraction.Of(0.45)).Limit01();
@@ -1002,7 +963,6 @@ public sealed class RockiesGeologyField
     private Fraction ComputeSoilCobbleFractionFrac(
         Meter xMeters,
         Meter zMeters,
-        Meter elevMeters,
         Meter effectiveAslMeters,
         Fraction slopeMag,
         Fraction laplacian,
@@ -1012,9 +972,7 @@ public sealed class RockiesGeologyField
         Fraction tillWeight)
     {
         // Deep concave valley meadow alluvium (~0.10-0.22): low elevation, gentle slope, thick fine fill.
-        Fraction lowValley = Fraction.One - (_valleyDatumAslMeters.HasValue
-            ? ModelMath.SmoothStep(TrueRockiesValleyLowAslMeters, TrueRockiesAlluvialHighAslMeters, effectiveAslMeters)
-            : ModelMath.SmoothStep(Meter.Create(8.0), Meter.Create(32.0), elevMeters));
+        Fraction lowValley = Fraction.One - ModelMath.SmoothStep(TrueRockiesValleyLowAslMeters, TrueRockiesAlluvialHighAslMeters, effectiveAslMeters);
         Fraction slopeRatioFlat = slopeMag / Fraction.Of(0.15);
         Fraction flatSlope = (-(slopeRatioFlat * slopeRatioFlat)).Exp();
         Fraction deepFill = ModelMath.SmoothStep(Fraction.Of(0.85), Fraction.Of(1.85), soilThicknessM);
@@ -1029,14 +987,12 @@ public sealed class RockiesGeologyField
         // Talus aprons, granite dike exposures, and thin alpine ridge soils (~0.65-0.90).
         Fraction talusSlope = ModelMath.SmoothStep(Fraction.Of(0.45), Fraction.Of(0.85), slopeMag);
         Fraction thinRegolith = Fraction.One - ModelMath.SmoothStep(Fraction.Of(0.20), Fraction.Of(0.75), soilThicknessM);
-        Fraction alpineZone = _valleyDatumAslMeters.HasValue
-            ? ModelMath.SmoothStep(TrueRockiesAlpineLowAslMeters, TrueRockiesAlpineHighAslMeters, effectiveAslMeters)
-            : ModelMath.SmoothStep(Fraction.Of(105.0), Fraction.Of(185.0), elevMeters.Meters());
+        Fraction alpineZone = ModelMath.SmoothStep(TrueRockiesAlpineLowAslMeters, TrueRockiesAlpineHighAslMeters, effectiveAslMeters);
         Fraction ribExposure = (ribStrengthBoostMpa / Fraction.Of(5.0)).Limit01();
 
         Fraction textureRipple = Fraction.Of(0.035)
-            * (xMeters.Meters() * Fraction.Of(0.052) + Fraction.Of(_phaseA)).Sin()
-            * (zMeters.Meters() * Fraction.Of(0.047) + Fraction.Of(_phaseB)).Cos();
+            * (xMeters.Meters() * Fraction.Of(0.052) + _phaseAFrac).Sin()
+            * (zMeters.Meters() * Fraction.Of(0.047) + _phaseBFrac).Cos();
 
         Fraction rawCobble = Fraction.Of(0.32)
             - Fraction.Of(0.21) * alluvialMeadowWeight
@@ -1050,61 +1006,6 @@ public sealed class RockiesGeologyField
             + textureRipple;
 
         return rawCobble.LimitTo(Fraction.Of(0.08), Fraction.Of(0.92));
-    }
-
-    private static double DistanceToCurvedSegment(
-        double px,
-        double pz,
-        double ax,
-        double az,
-        double bx,
-        double bz,
-        double curveAmpMeters,
-        double curvePhase)
-    {
-        double abx = bx - ax;
-        double abz = bz - az;
-        double abLenSq = abx * abx + abz * abz;
-        if (abLenSq <= 1e-12)
-        {
-            double dx0 = px - ax;
-            double dz0 = pz - az;
-            return Math.Sqrt(dx0 * dx0 + dz0 * dz0);
-        }
-
-        double apx = px - ax;
-        double apz = pz - az;
-        double t = Math.Clamp((apx * abx + apz * abz) / abLenSq, 0.0, 1.0);
-
-        double abLen = Math.Sqrt(abLenSq);
-        double nx = -abz / abLen;
-        double nz = abx / abLen;
-
-        double offset = curveAmpMeters * Math.Sin(Math.PI * t + curvePhase) * Math.Sin(Math.PI * t);
-        double cx = ax + t * abx + offset * nx;
-        double cz = az + t * abz + offset * nz;
-
-        double dx = px - cx;
-        double dz = pz - cz;
-        return Math.Sqrt(dx * dx + dz * dz);
-    }
-
-    private static double SmoothStep(double edge0, double edge1, double x)
-    {
-        double t = Math.Clamp((x - edge0) / (edge1 - edge0), 0.0, 1.0);
-        return t * t * (3.0 - 2.0 * t);
-    }
-
-    private static double HashCellUnit(int seed, int cx, int cz, int salt)
-    {
-        unchecked
-        {
-            ulong z = (ulong)(uint)seed * 0x9E3779B97F4A7C15UL
-                    ^ (ulong)(uint)cx * 0xBF58476D1CE4E5B9UL
-                    ^ (ulong)(uint)cz * 0x94D049BB133111EBUL
-                    ^ (ulong)(uint)salt * 0xD1B54A32D192ED03UL;
-            return (ModelMath.SplitMix64(z) >> 11) * (1.0 / (1UL << 53));
-        }
     }
 
     private static ulong SeedCellState(int seed, int cx, int cz)
@@ -1122,20 +1023,22 @@ public sealed class RockiesGeologyField
     {
         unchecked
         {
-            // Pack signed 24-bit cx/cz + 16-bit local boulder index cleanly into positive 63-bit ID.
+            // Pack signed 24-bit cx/cz + 12-bit local boulder index cleanly into positive 63-bit ID.
             long ux = (cx + 8_000_000L) & 0xFFFFFFL;
             long uz = (cz + 8_000_000L) & 0xFFFFFFL;
             return ((ux << 24) | uz) << 12;
         }
     }
 
-    private static double NextRange(ref ulong state, double minInclusive, double maxExclusive)
+    private static Fraction NextUnitFrac(ref ulong state)
     {
         unchecked
         {
             state += 0x9E3779B97F4A7C15UL;
-            double unit = (ModelMath.SplitMix64(state) >> 11) * (1.0 / (1UL << 53));
-            return minInclusive + unit * (maxExclusive - minInclusive);
+            return Fraction.Of(ModelMath.SplitMix64(state) >> 11) * UnitHashScaleFrac;
         }
     }
+
+    private static Meter NextRangeMeters(ref ulong state, Meter minInclusive, Meter maxExclusive)
+        => minInclusive + (maxExclusive - minInclusive) * NextUnitFrac(ref state);
 }

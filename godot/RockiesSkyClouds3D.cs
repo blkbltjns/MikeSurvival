@@ -23,7 +23,7 @@ public sealed partial class RockiesSkyClouds3D : Node3D
     public const float ShadowTexelMeters = ShadowSpanMeters / ShadowMapSize;
 
     private const uint CacheMagic = 0x52434C44u; // "RCLD"
-    private const int CacheFormatVersion = 2;
+    private const int CacheFormatVersion = 3;
     private const float WindAdvectWrapMeters = 32768.0f;
     private const double ShadowRefreshIntervalSec = 1.0 / 12.0;
     // Steady upper-level geostrophic Rockies steering flow (~11 mph WSW -> ENE, matching RockiesWeatherModel.ConvectiveSteerDirXZ).
@@ -61,6 +61,9 @@ public sealed partial class RockiesSkyClouds3D : Node3D
     private double _estimatedTimeScale = 1.0;
     private bool _hasSmoothVisualTime;
     private ulong _frameIndex;
+    private float _backgroundCover;
+    private double _backgroundCoverRefreshSec;
+    private bool _hasBackgroundCover;
     private bool _hasGlobalShadowTex;
     private bool _hasGlobalShadowOrigin;
 
@@ -123,7 +126,7 @@ public sealed partial class RockiesSkyClouds3D : Node3D
     public static string BakeCloudNoiseCache(string outDir)
     {
         Directory.CreateDirectory(outDir);
-        string cachePath = Path.Combine(outDir, "cloud_noise_v1.bin");
+        string cachePath = Path.Combine(outDir, "cloud_noise_v2.bin");
         GenerateNoiseArrays(out byte[] shapeBytes, out byte[] detailBytes, out byte[] blueBytes);
         WriteNoiseCache(cachePath, shapeBytes, detailBytes, blueBytes);
         return cachePath;
@@ -150,11 +153,13 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         Color groundBottom,
         Color fogColor,
         float fogDensity,
+        float clearAirSigmaPerM,
         float skyEnergyMult,
         float stormDarkT,
         float flashBoost,
         double deltaSec,
-        ReadOnlySpan<Vector4> activeLightningFlashes)
+        ReadOnlySpan<Vector4> activeLightningFlashes,
+        float localAdaptationLux = 0.0f)
     {
         if (_skyMat == null || _shadowMat == null || weather == null)
             return;
@@ -211,16 +216,32 @@ public sealed partial class RockiesSkyClouds3D : Node3D
 
         bool isHeavyStratus = weather.CurrentRegime is RockiesWeatherRegime.WinterSnowstorm or RockiesWeatherRegime.SpringUpslopeStorm
             || weather.Override is RockiesWeatherOverride.WinterSnowstorm or RockiesWeatherOverride.SpringUpslopeStorm or RockiesWeatherOverride.AlpineBlizzard;
-        // Sculpted brooding storm-cloud canopy (0.84-0.90, overcastStratus=0.64-0.78) during active thunderstorms
-        // so dark charcoal storm bellies stand out crisply against lighter smoky silver-slate breaks with zero white puffs!
+        // Cloud-cover input is the model cloudCover everywhere: between convective cells the background cumulus field follows it
+        // (open gaps stay visible); the shader adds the discrete cell towers and anvils on top. A stratus deck only forms
+        // once cover is near-total (convective anvil shield above 0.70, frontal/upslope decks from 0.50).
         float overcastStratus = isHeavyStratus
             ? Math.Clamp((cloudCover - 0.50f) / 0.45f, 0.25f, 1.0f)
             : (convCount > 0
-                ? Math.Clamp(0.64f + (cloudCover - 0.70f) * 0.55f, 0.64f, 0.78f)
+                ? Math.Clamp((cloudCover - 0.70f) / 0.30f, 0.0f, 1.0f) * 0.60f
                 : Math.Clamp((cloudCover - 0.72f) / 0.28f, 0.0f, 0.70f));
-        float effectiveBaseCoverage = convCount > 0 && !isHeavyStratus
-            ? Math.Clamp(0.84f + (cloudCover - 0.70f) * 0.22f, 0.84f, 0.90f)
-            : cloudCover;
+        float effectiveBaseCoverage = cloudCover;
+        if (convCount > 0 && !isHeavyStratus)
+        {
+            // The sampled cloudCover includes the blend toward each nearby convective cell, which the shader draws explicitly as
+            // towers and anvils. The background cumulus field between cells is the model cover away from every cell.
+            _backgroundCoverRefreshSec -= Math.Max(0.0, deltaSec);
+            if (_backgroundCoverRefreshSec <= 0.0 || !_hasBackgroundCover)
+            {
+                _backgroundCover = SampleBackgroundCloudCover(weather, pxM, pzM, elevAslM, worldTime, convCount);
+                _hasBackgroundCover = true;
+                _backgroundCoverRefreshSec = 4.0;
+            }
+            effectiveBaseCoverage = Math.Min(cloudCover, _backgroundCover);
+        }
+        else
+        {
+            _hasBackgroundCover = false;
+        }
         float cloudTopAsl = lclClamped + Mathf.Lerp(2750.0f, 3550.0f, MathF.Max(effectiveBaseCoverage, overcastStratus));
 
         for (int i = 0; i < 6; i++)
@@ -348,7 +369,7 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         _skyMat.SetShaderParameter("u_ground_horizon_col", new Vector3(groundHorizon.R, groundHorizon.G, groundHorizon.B));
         _skyMat.SetShaderParameter("u_ground_bottom_col", new Vector3(groundBottom.R, groundBottom.G, groundBottom.B));
         _skyMat.SetShaderParameter("u_fog_color", new Vector3(fogColor.R, fogColor.G, fogColor.B));
-        _skyMat.SetShaderParameter("u_fog_density", fogDensity);
+        _skyMat.SetShaderParameter("u_clear_air_sigma", clearAirSigmaPerM);
         _skyMat.SetShaderParameter("u_sky_energy_mult", skyEnergyMult);
         _skyMat.SetShaderParameter("u_storm_dark_t", stormDarkT);
         _skyMat.SetShaderParameter("u_flash_boost", flashBoost);
@@ -358,6 +379,7 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         _skyMat.SetShaderParameter("u_moon_illum", moonIllum);
         _skyMat.SetShaderParameter("u_moon_flux", moonFlux);
         _skyMat.SetShaderParameter("u_star_limiting_mag", starLimitingMag);
+        _skyMat.SetShaderParameter("u_local_adaptation_lux", MathF.Max(0.0f, localAdaptationLux));
         _skyMat.SetShaderParameter("u_lcl_asl_m", lclClamped);
         _skyMat.SetShaderParameter("u_cloud_top_asl_m", cloudTopAsl);
         _skyMat.SetShaderParameter("u_base_coverage", effectiveBaseCoverage);
@@ -375,7 +397,11 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         // Snap ground cloud shadow window origin to exact 16 m texel increments so ground shadows never shimmer.
         double shadowWorldOriginX = Math.Floor((playerWorldX - ShadowSpanMeters * 0.5) / ShadowTexelMeters) * ShadowTexelMeters;
         double shadowWorldOriginZ = Math.Floor((playerWorldZ - ShadowSpanMeters * 0.5) / ShadowTexelMeters) * ShadowTexelMeters;
-        float shadowStrength = GodotMath.SmoothStep01(0.03f, 0.16f, sunDirWorld.Y) * (1.0f - stormDarkT * 0.55f);
+        // Ramp cloud shadow strength smoothly down under heavy overcast (blizzards, winter/spring storms, monsoon)
+        // because globalSunBeamFrac already attenuates direct sunlight under solid overcast (prevents quadruple-darkening!).
+        float overcastShadowFade = 1.0f - GodotMath.SmoothStep01(0.58f, 0.92f, cloudCover) * 0.88f;
+        float stormShadowFade = 1.0f - stormDarkT * 0.85f;
+        float shadowStrength = GodotMath.SmoothStep01(0.03f, 0.16f, sunDirWorld.Y) * MathF.Min(overcastShadowFade, stormShadowFade);
         CloudShadowOriginSpan = new Vector4(
             (float)(shadowWorldOriginX - originX),
             (float)(shadowWorldOriginZ - originZ),
@@ -419,6 +445,34 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         }
     }
 
+    private float SampleBackgroundCloudCover(
+        RockiesWeatherModel weather, Meter pxM, Meter pzM, Meter elevAslM, WorldTimeSeconds worldTime, int convCount)
+    {
+        // Ring of far-field samples (20 km) around the player; keep the sample farthest from every active convective cell.
+        float best = 1.0f;
+        float bestMinDist = -1.0f;
+        for (int i = 0; i < 8; i++)
+        {
+            double a = i * (Math.PI / 4.0);
+            double sx = pxM.Meters().ToDisplayDouble() + 20000.0 * Math.Cos(a);
+            double sz = pzM.Meters().ToDisplayDouble() + 20000.0 * Math.Sin(a);
+            float minDist = float.MaxValue;
+            for (int c = 0; c < convCount; c++)
+            {
+                double dx = sx - _convCells[c].CenterXMeters.Meters().ToDisplayDouble();
+                double dz = sz - _convCells[c].CenterZMeters.Meters().ToDisplayDouble();
+                minDist = MathF.Min(minDist, (float)Math.Sqrt(dx * dx + dz * dz));
+            }
+            if (minDist > bestMinDist)
+            {
+                bestMinDist = minDist;
+                RockiesWeatherSample s = weather.SampleAt(Meter.Create(sx), Meter.Create(sz), elevAslM, worldTime);
+                best = (float)Math.Clamp(s.CloudCoverFrac.ToDisplayDouble(), 0.0, 1.0);
+            }
+        }
+        return best;
+    }
+
     private static void EnsureShaders()
     {
         if (s_skyShader == null)
@@ -439,12 +493,12 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         // 1. Check baked Play assets directory first (zero generation cost in Play builds).
         if (!string.IsNullOrWhiteSpace(bakedAssetsDir))
         {
-            string bakedFile = Path.Combine(bakedAssetsDir, "cloud_noise_v1.bin");
+            string bakedFile = Path.Combine(bakedAssetsDir, "cloud_noise_v2.bin");
             TryReadNoiseCache(bakedFile, out shapeBytes, out detailBytes, out blueBytes);
         }
 
         // 2. Fallback to persistent user cache.
-        string userCachePath = ProjectSettings.GlobalizePath("user://cloud_noise_v1.bin");
+        string userCachePath = ProjectSettings.GlobalizePath("user://cloud_noise_v2.bin");
         if (shapeBytes == null)
             TryReadNoiseCache(userCachePath, out shapeBytes, out detailBytes, out blueBytes);
 
@@ -554,6 +608,8 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         blueBytes = new byte[BlueNoiseSize * BlueNoiseSize * 2];
 
         byte[] localShape = shapeBytes;
+        int shapeVoxels = ShapeVolumeSize * ShapeVolumeSize * ShapeVolumeSize;
+        float[] perlinWorley = new float[shapeVoxels];
         Parallel.For(0, ShapeVolumeSize, z =>
         {
             float fz = (z + 0.5f) / ShapeVolumeSize;
@@ -572,20 +628,26 @@ public sealed partial class RockiesSkyClouds3D : Node3D
                     float w3 = 1.0f - TileableWorley3D(fx, fy, fz, period: 32, seed: 503u);
 
                     // Positive Schneider Perlin-Worley channel packing:
-                    // R = crisp Perlin-Worley cauliflower base, G/B/A = increasing-frequency Worley billow octaves.
-                    float pw = Remap01(perlin, (1.0f - w0) * 0.30f, 1.0f);
+                    // R = crisp Perlin-Worley cauliflower base (rank-normalized below), G/B/A = increasing-frequency Worley billow octaves.
+                    perlinWorley[(z * ShapeVolumeSize + y) * ShapeVolumeSize + x] = Remap01(perlin, (1.0f - w0) * 0.30f, 1.0f);
                     float gVal = w1 * 0.65f + w2 * 0.35f;
                     float bVal = w2 * 0.65f + w3 * 0.35f;
                     float aVal = w3;
 
                     int idx = rowOff + x * 4;
-                    localShape[idx + 0] = ToByte(pw);
                     localShape[idx + 1] = ToByte(gVal);
                     localShape[idx + 2] = ToByte(bVal);
                     localShape[idx + 3] = ToByte(aVal);
                 }
             }
         });
+
+        // Rank (percentile) normalization: Perlin-Worley values pile up around 0.4 and never exceed ~0.78, so a raw
+        // threshold of (1 - coverage) selects no volume at all for low coverage. Storing each voxel's percentile makes R
+        // uniform on [0, 1], so a threshold of (1 - c) selects exactly the fraction c of the volume.
+        RankNormalize(perlinWorley, out float[] percentile);
+        for (int i = 0; i < shapeVoxels; i++)
+            localShape[i * 4] = ToByte(percentile[i]);
 
         byte[] localDetail = detailBytes;
         Parallel.For(0, DetailVolumeSize, z =>
@@ -622,6 +684,33 @@ public sealed partial class RockiesSkyClouds3D : Node3D
                 blueBytes[idx + 0] = ToByte(ign);
                 blueBytes[idx + 1] = ToByte(ign2);
             }
+        }
+    }
+
+    /// <summary>
+    /// Maps every value to its empirical percentile in <paramref name="values"/> (equal values share the mean rank of their
+    /// group), so the output is uniformly distributed on [0, 1]. Deterministic and independent of thread scheduling.
+    /// </summary>
+    internal static void RankNormalize(float[] values, out float[] percentile)
+    {
+        int n = values.Length;
+        var order = new int[n];
+        for (int i = 0; i < n; i++)
+            order[i] = i;
+        float[] keys = (float[])values.Clone();
+        Array.Sort(keys, order);
+
+        percentile = new float[n];
+        int start = 0;
+        while (start < n)
+        {
+            int end = start;
+            while (end + 1 < n && keys[end + 1] == keys[start])
+                end++;
+            float rank = 0.5f * (start + end) / MathF.Max(n - 1, 1);
+            for (int k = start; k <= end; k++)
+                percentile[order[k]] = rank;
+            start = end + 1;
         }
     }
 

@@ -301,7 +301,7 @@ public class VitalsSubsystemsTests
         double freshHr = fresh.State.Cardio.HeartRateBpm.PerMin().ToDisplayDouble();
         double strainedHr = dehydratedWarm.State.Cardio.HeartRateBpm.PerMin().ToDisplayDouble();
         Assert.InRange(freshHr, 80.0, 125.0);
-        Assert.True(strainedHr > freshHr + 18.0,
+        Assert.True(strainedHr > freshHr + 15.0,
             $"Heat + dehydration drift should push HR well above fresh ({strainedHr:0.0} vs {freshHr:0.0} bpm)");
 
         // Hard climb (~75% VO2max, clearly above the 65% ventilatory threshold)

@@ -4,18 +4,18 @@ using System.Collections.Generic;
 namespace MikeSurvival.Model;
 
 /// <summary>
-/// Per-64 m Unified Simulation Cell (4,096 m^2 / 0.4096 ha) ecohydrology and coupled water state
-/// owned on Tier-1 <c>MacroWatershedGrid</c> sub-cells (design/ecohydrology-design.md §2).
-/// Supports per-sub-cell signed <see cref="LastUpdatedWorldTime"/> for disjoint D8 watershed
-/// partitions, distant-cell compaction (<see cref="CompactForDistantStorage"/>), and bit-exact
+/// Per-L3 (54 m) Unified Simulation Cell (2,916 m^2 / 0.2916 ha) ecohydrology and coupled water state
+/// owned on Tier-1 L3 containers (design/ecohydrology-design.md §2).
+/// Supports per-cell signed <see cref="LastUpdatedWorldTime"/> for disjoint watershed
+/// sub-basins, distant-cell compaction (<see cref="CompactForDistantStorage"/>), and bit-exact
 /// re-materialization from <c>worldSeed</c>.
 /// </summary>
 public sealed class EcohydrologySubCellState
 {
     public const int GuildCount = (int)PlantGuild.Count;
 
-    public static readonly Meter CellSizeMeters = Meter.Create(64.0);
-    public static readonly AreaM2 CellAreaM2 = AreaM2.SquareMeters(4096.0);
+    public static readonly Meter CellSizeMeters = WorldGrid.L3Meters;
+    public static readonly AreaM2 CellAreaM2 = WorldGrid.L3AreaM2;
     public static readonly WorldSeconds SecondsPerDay = WorldSeconds.Seconds(86400.0);
 
     // Sandy loam Rawls et al. (1983) soil pore properties (watershed-carving-design.md §2)
@@ -30,7 +30,7 @@ public sealed class EcohydrologySubCellState
     public int SubX { get; set; }
     public int SubZ { get; set; }
 
-    /// <summary>Signed world clock timestamp for this disjoint 64 m sub-cell watershed partition.</summary>
+    /// <summary>Signed world clock timestamp for this disjoint L3 (54 m) sub-cell watershed partition.</summary>
     public WorldTimeSeconds LastUpdatedWorldTime { get; set; } = WorldTimeSeconds.FromDays(-212.0);
 
     /// <summary>Monotonic per-cell feature revision incremented on tree birth/death/fall, phenology change, or player felling.</summary>
@@ -280,6 +280,9 @@ public sealed class EcohydrologySubCellState
             LastGaCoeffRevision = LastGaCoeffRevision,
             CoreSiteCondition = CoreSiteCondition,
             Baseline = Baseline,
+            AppliedLightningStrikeHashes = AppliedLightningStrikeHashes is null
+                ? null
+                : new HashSet<ulong>(AppliedLightningStrikeHashes),
         };
         Array.Copy(GuildLai, dst.GuildLai, GuildCount);
         Array.Copy(GuildPeakLai, dst.GuildPeakLai, GuildCount);

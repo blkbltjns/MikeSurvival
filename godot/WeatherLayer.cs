@@ -2,9 +2,8 @@ using Godot;
 
 namespace MikeSurvival.Godot;
 
-/// <summary>What the sky is doing. The model knows nothing of weather; a
-/// scenario picks it, and the shell's light, its haze, and what falls out of
-/// the sky all follow from this.</summary>
+/// <summary>Shell sky/lighting weather state mapped from <c>RockiesWeatherModel</c>
+/// or CLI/preset overrides; the shell's light, haze, and sky visuals follow from this.</summary>
 public enum WeatherKind { Clear, Wind, Rain, Snow, Storm }
 
 /// <summary>One stretch of weather: what it is and how hard it is going.

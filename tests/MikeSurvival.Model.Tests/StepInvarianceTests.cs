@@ -81,7 +81,7 @@ public class StepInvarianceTests
     }
 
     [Fact]
-    public void BodyStateSaveIncludesVersionAndRestoresLegacyDictionariesSafely()
+    public void BodyStateSaveIncludesVersionAndRestoresPartialDictionariesSafely()
     {
         var state = new BodyState
         {
@@ -99,15 +99,15 @@ public class StepInvarianceTests
         Assert.Equal(state.WalkedHoursSinceSleep, restored.WalkedHoursSinceSleep);
         Assert.Equal(state.FoodOnBoardKcal, restored.FoodOnBoardKcal);
 
-        // Legacy dictionary missing optional newer fields restores cleanly to defaults.
+        // Partial dictionary missing optional fields restores cleanly to defaults.
         saved.Remove("SaveVersion");
         saved.Remove("BodyMassKg");
         saved.Remove("WalkedHoursSinceSleep");
         saved.Remove("FoodOnBoardKcal");
-        var legacy = BodyState.FromDictionary(saved);
-        Assert.Equal(Energy.MassKg, legacy.BodyMassKg);
-        Assert.Equal(WorldHours.Zero, legacy.WalkedHoursSinceSleep);
-        Assert.Equal(EnergyKcal.Zero, legacy.FoodOnBoardKcal);
+        var partial = BodyState.FromDictionary(saved);
+        Assert.Equal(Energy.MassKg, partial.BodyMassKg);
+        Assert.Equal(WorldHours.Zero, partial.WalkedHoursSinceSleep);
+        Assert.Equal(EnergyKcal.Zero, partial.FoodOnBoardKcal);
     }
 
     [Fact]

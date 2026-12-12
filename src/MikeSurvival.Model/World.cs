@@ -67,10 +67,7 @@ public sealed class WorldState
         System.Collections.Generic.Dictionary<string, object> d)
         => new()
         {
-            // Old saves store this value under the key "DayHours".
-            HourOfDay = HourOfDay.Hours(Number(
-                d.TryGetValue("HourOfDay", out object HourSaved)
-                    ? HourSaved : d["DayHours"])),
+            HourOfDay = HourOfDay.Hours(Number(d["HourOfDay"])),
             ElapsedSeconds = WorldSeconds.Seconds(Number(d["ElapsedSeconds"])),
             PositionMeters = Meter.Meters(Number(d["PositionMeters"])),
             OdometerMeters = Meter.Meters(Number(d["OdometerMeters"])),
@@ -207,7 +204,7 @@ public sealed class World
     /// one where eating is an act and the stomach is the only supply.</summary>
     public FoodFraction FoodFraction { get; set; } = FoodFraction.Full;
 
-    /// <summary>Whether hydration is maintained ambiently (true for legacy
+    /// <summary>Whether hydration is maintained ambiently (true for non-survival
     /// scenarios) or strictly from drinking, food moisture, and metabolic
     /// water (false for survival mode).</summary>
     public bool AmbientHydration { get; set; } = true;
@@ -260,7 +257,7 @@ public sealed class World
             !_current.Sleeping && (_current.Moves || _current.HandCarryKg > LoadKg.Zero)
             && string.IsNullOrEmpty(_refusalReason)
                 ? _body.EstimateLocomotion(_current.AskedPaceMps, Grade, Pack,
-                    _current.HandCarryKg, Surf, AdvancedPhase)
+                    _current.HandCarryKg, Surf, AdvancedPhase, Environment: Environment)
                 : (SpeedMps.Zero, PowerW.Zero);
         _creditedSpeed = EstPace;
         RefreshRates(EstPace, EstEffort, !_current.Sleeping && _current.HandCarryKg > LoadKg.Zero);
@@ -401,7 +398,7 @@ public sealed class World
             _refusalReason = CurrentRefusalReason(Facing);
             var (CappedPace, CappedEffort) = _current.Moves && string.IsNullOrEmpty(_refusalReason)
                 ? _body.EstimateLocomotion(_current.AskedPaceMps, Facing, Pack,
-                    _current.HandCarryKg, Now.SurfaceName, Phase)
+                    _current.HandCarryKg, Now.SurfaceName, Phase, Environment: Environment)
                 : (SpeedMps.Zero, PowerW.Zero);
             _creditedSpeed = CappedPace;
             RefreshRates(CappedPace, CappedEffort, !_current.Sleeping && _current.HandCarryKg > LoadKg.Zero);
@@ -465,7 +462,7 @@ public sealed class World
             {
                 LoadKg Pack = _current is Locomotion Loc ? Loc.PackKg : LoadKg.Zero;
                 EdgeSpeed = _body.EstimateLocomotion(_current.AskedPaceMps, Grade, Pack,
-                    _current.HandCarryKg, Surf, AdvancedPhase).CappedPaceMps;
+                    _current.HandCarryKg, Surf, AdvancedPhase, Environment: Environment).CappedPaceMps;
             }
         }
         if (_current.Moves && State.Direction != 0 && EdgeSpeed > SpeedMps.Zero)
@@ -630,7 +627,7 @@ public sealed class World
             || !string.IsNullOrEmpty(_refusalReason)
                 ? (SpeedMps.Zero, PowerW.Zero)
                 : _body.EstimateLocomotion(Activity.AskedPaceMps, OpenGrade, Pack,
-                    Activity.HandCarryKg, OpenSurf, AdvancedPhase);
+                    Activity.HandCarryKg, OpenSurf, AdvancedPhase, Environment: Environment);
         RefreshRates(OpenPace, OpenEffort, !Activity.Sleeping && Activity.HandCarryKg > LoadKg.Zero);
         Record($"begins: {_current.Describe()}");
     }

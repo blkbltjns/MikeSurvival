@@ -29,7 +29,7 @@ uniform vec3 u_sky_horizon_tint = vec3(0.42, 0.62, 0.85);
 uniform vec3 u_ground_horizon_col = vec3(0.42, 0.48, 0.54);
 uniform vec3 u_ground_bottom_col = vec3(0.18, 0.20, 0.24);
 uniform vec3 u_fog_color = vec3(0.50, 0.62, 0.76);
-uniform float u_fog_density = 0.00028;
+uniform float u_clear_air_sigma = 0.000024; // clear-air extinction (1/m) from PrecipitationPhysics.ComputeClearAirExtinction (Rayleigh + aerosol)
 uniform float u_sky_energy_mult = 1.0;
 uniform float u_storm_dark_t = 0.0;
 uniform float u_flash_boost = 0.0;
@@ -39,6 +39,7 @@ uniform vec3 u_moon_dir = vec3(0.0, -1.0, 0.0);
 uniform float u_moon_illum = 0.0;
 uniform float u_moon_flux = 0.0;
 uniform float u_star_limiting_mag = 6.2;
+uniform float u_local_adaptation_lux = 0.0;
 
 // Cloud layer altitudes (true meters ASL) and synoptic coverage weights.
 uniform float u_lcl_asl_m = 3700.0;
@@ -64,6 +65,7 @@ uniform int u_lightning_count = 0;
 uniform vec4 u_lightning_flashes[4]; // xyz = world pos (X, ASL Y, Z), w = flash intensity [0..1]
 
 const float EARTH_RADIUS_M = 6371000.0;
+const float CLEAR_AIR_SCALE_HEIGHT_M = 2100.0; // [D] equivalent aerosol scale height (matches PrecipitationPhysics (P/Pref)^4)
 const float PI_F = 3.14159265359;
 const float TWO_PI_F = 6.28318530718;
 const float HALF_PI_F = 1.57079632679;
@@ -157,27 +159,28 @@ vec3 eval_alpine_sky(vec3 dir, bool include_sun_and_stars) {
     float day_t = smoothstep(-0.08, 0.16, sun_elev);
     float twilight_t = smoothstep(-0.14, 0.02, sun_elev) * (1.0 - smoothstep(0.02, 0.24, sun_elev));
 
-    // Pressure scaling: AgX-calibrated high-chroma Colorado Rockies cobalt zenith & deep azure horizon.
+    // Pressure scaling: AgX-calibrated high-chroma Colorado Rockies cobalt zenith & bright pale Rayleigh+Mie horizon.
     float p_scale = clamp(u_pressure_ratio, 0.55, 1.05);
     float clear_day = day_t * (1.0 - u_overcast_stratus * 0.85) * (1.0 - u_storm_dark_t * 0.92);
-    vec3 rockies_cobalt = vec3(0.004, 0.048, 0.34);
-    vec3 rockies_horiz = vec3(0.14, 0.34, 0.68);
-    // Smoky silver-slate storm sky breaks/crevices behind brooding dark charcoal-slate storm bellies (crisp tonal separation, zero white puffs!).
+    vec3 rockies_cobalt = vec3(0.012, 0.072, 0.36);
+    vec3 rockies_horiz = vec3(0.46, 0.64, 0.84);
+    // Dark slate-charcoal storm sky (~0.050-0.075 linear after u_sky_energy_mult) matching storm fog & cloud bellies.
     vec3 storm_zenith = vec3(0.088, 0.102, 0.128);
     vec3 storm_horiz = vec3(0.115, 0.132, 0.160);
     vec3 overcast_zenith = vec3(0.24, 0.28, 0.34);
     vec3 overcast_horiz = vec3(0.44, 0.48, 0.54);
 
     vec3 deep_zenith = mix(u_sky_top_tint, rockies_cobalt, clear_day);
-    deep_zenith = mix(deep_zenith, overcast_zenith, u_overcast_stratus * 0.78 * (1.0 - u_storm_dark_t));
-    deep_zenith = mix(deep_zenith, storm_zenith, u_storm_dark_t * 0.96);
+    deep_zenith = mix(deep_zenith, overcast_zenith, u_overcast_stratus * 0.78 * (1.0 - u_storm_dark_t) * day_t);
+    deep_zenith = mix(deep_zenith, storm_zenith, u_storm_dark_t * 0.96 * day_t);
 
     vec3 horizon_col = mix(u_sky_horizon_tint, rockies_horiz, clear_day * 0.94);
-    horizon_col = mix(horizon_col, overcast_horiz, u_overcast_stratus * 0.75 * (1.0 - u_storm_dark_t));
-    horizon_col = mix(horizon_col, storm_horiz, u_storm_dark_t * 0.96);
+    horizon_col = mix(horizon_col, overcast_horiz, u_overcast_stratus * 0.75 * (1.0 - u_storm_dark_t) * day_t);
+    horizon_col = mix(horizon_col, storm_horiz, u_storm_dark_t * 0.96 * day_t);
 
-    float zen_pow = mix(mix(0.40, 0.56, 1.0 - p_scale), 0.36, clear_day);
+    float zen_pow = mix(mix(0.46, 0.62, 1.0 - p_scale), 0.58, clear_day);
     float zen_t = pow(clamp(elev, 0.0, 1.0), zen_pow);
+    float horiz_glow = exp(-max(elev, 0.0) * 9.0) * clear_day;
 
     // Rich golden-amber alpine sunset/sunrise Rayleigh-extinction glow near solar azimuth at low sun elevation.
     float anti_horiz = pow(1.0 - clamp(elev, 0.0, 1.0), 2.9);
@@ -187,7 +190,7 @@ vec3 eval_alpine_sky(vec3 dir, bool include_sun_and_stars) {
     // Subtle Mie aerosol aureole around sun disc (attenuated under overcast & thunderstorms).
     float clear_mie = (1.0 - u_overcast_stratus * 0.85) * (1.0 - u_storm_dark_t * 0.90) * day_t;
     float mie_halo = pow(max(mu, 0.0), 14.0) * 0.26 * clear_mie;
-    vec3 sky_col = mix(horizon_col, deep_zenith, zen_t) + sunset_band + u_sun_color * mie_halo;
+    vec3 sky_col = mix(horizon_col, deep_zenith, zen_t) + vec3(0.16, 0.20, 0.26) * horiz_glow + sunset_band + u_sun_color * mie_halo;
 
     // Smooth lower hemisphere transition matching ground haze without any horizon seam.
     if (elev < 0.0) {
@@ -212,12 +215,16 @@ vec3 eval_alpine_sky(vec3 dir, bool include_sun_and_stars) {
         float moon_ang_rad = length(dir - moon_d);
         float moon_vis_mask = smoothstep(-0.02, 0.04, moon_d.y) * smoothstep(-0.02, 0.02, elev) * (1.0 - u_storm_dark_t * 0.94);
         if (moon_vis_mask > 0.005) {
+            // Pressure-scaled atmospheric airmass extinction & warm horizon reddening for the Moon.
+            float moon_airmass = 1.0 / max(moon_d.y + 0.025 * exp(-11.0 * max(moon_d.y, 0.0)), 0.055);
+            vec3 moon_ext = exp(-vec3(0.055, 0.095, 0.175) * max(moon_airmass * p_scale - 1.0, 0.0));
+
             // Soft radial atmospheric moonlight corona halo around the lunar disc at night/twilight.
             float night_aureole_w = (1.0 - day_t * 0.94) * (1.0 - u_overcast_stratus * 0.60);
             float halo_d = max(moon_ang_rad - MOON_ANG_RAD * 0.85, 0.0);
             float moon_aureole = (exp(-halo_d * 24.0) * 0.24 + exp(-halo_d * 5.2) * 0.042)
                 * u_moon_flux * night_aureole_w * moon_vis_mask;
-            sky_col += vec3(0.62, 0.74, 0.96) * moon_aureole;
+            sky_col += vec3(0.62, 0.74, 0.96) * mix(vec3(1.0), moon_ext, 0.75) * moon_aureole;
 
             if (moon_ang_rad < MOON_ANG_RAD * 1.15) {
                 vec3 ref_up = (abs(moon_d.y) < 0.98) ? vec3(0.0, 1.0, 0.0) : vec3(1.0, 0.0, 0.0);
@@ -247,7 +254,7 @@ vec3 eval_alpine_sky(vec3 dir, bool include_sun_and_stars) {
                     // High-contrast basalt seas (0.52) vs bright highlands (1.00) kept below AgX highlight clip so maria stay vivid!
                     float mare_albedo = mix(0.98 + (fine_detail - 0.5) * 0.14, 0.50 + fine_detail * 0.12, mare_mask);
                     float moon_gain = mix(2.55, 0.58, day_t) * (1.0 - u_overcast_stratus * 0.80);
-                    vec3 lunar_col = vec3(0.95, 0.96, 0.99) * (sunlit * mare_albedo + earthshine) * moon_gain;
+                    vec3 lunar_col = vec3(0.95, 0.96, 0.99) * moon_ext * (sunlit * mare_albedo + earthshine) * moon_gain;
                     // Blend cleanly onto clear sky (occludes stars behind the dark unlit limb!).
                     sky_col = mix(sky_col, sky_col * day_t + lunar_col, limb_mask * moon_vis_mask);
                 }
@@ -264,11 +271,12 @@ vec3 eval_alpine_sky(vec3 dir, bool include_sun_and_stars) {
             float sl = sin(u_lst_rad);
             vec3 c_dir = normalize(vec3(cl * cd_ch + sl * cd_sh, sd, sl * cd_ch - cl * cd_sh));
 
-            // Per-pixel Schaefer (1990) / Krisciunas & Schaefer (1991) atmospheric airmass + lunar proximity glare.
+            // Per-pixel Schaefer (1990) / Krisciunas & Schaefer (1991) atmospheric airmass, lunar glare & local light adaptation.
             float airmass = 1.0 / max(dir.y + 0.025 * exp(-11.0 * dir.y), 0.06);
             float ext_mag = 0.20 * (airmass - 1.0);
             float moon_glare_mag = u_moon_flux * smoothstep(-0.02, 0.12, moon_d.y) * 2.40 * exp(-moon_ang_rad * 4.2);
-            float m_lim = u_star_limiting_mag - ext_mag - moon_glare_mag;
+            float adapt_loss_mag = 1.45 * log2(1.0 + max(u_local_adaptation_lux, 0.0) * 1.5);
+            float m_lim = u_star_limiting_mag - ext_mag - moon_glare_mag - adapt_loss_mag;
 
             if (m_lim > -1.2) {
                 float ra = mod(atan(c_dir.z, c_dir.x), TWO_PI_F);
@@ -349,14 +357,14 @@ void sample_cloud_density(
     float layer_span = top_h - base_h;
     float hf = clamp((h_asl - base_h) / layer_span, 0.0, 1.0);
     height_frac = hf;
-    storm_darkness = u_storm_dark_t * 0.65;
+    storm_darkness = 0.0;
     billow_fold = 0.5;
 
-    // 1. Tall buoyant fair-weather cumulus towers + upslope/winter stratus baseline.
-    float eff_base_cov = clamp(pow(max(u_base_coverage, 0.0), 0.78) * 0.84 + 0.12 * smoothstep(0.04, 0.18, u_base_coverage), 0.0, 0.92);
+    // 1. Fair-weather cumulus + upslope/winter stratus baseline. The model cloudCover is the cloudy volume fraction at the
+    // peak-fraction height: u_cloud_shape_tex.r is rank-normalized (uniform on [0,1]), so shaped > 0 on exactly that fraction.
     float cum_env = smoothstep(0.0, 0.12, hf) * (1.0 - smoothstep(0.55, 1.0, hf));
     float stratus_env = smoothstep(0.0, 0.10, hf) * (1.0 - smoothstep(0.58, 1.0, hf));
-    float cov = eff_base_cov * mix(cum_env, stratus_env, u_overcast_stratus);
+    float cov = clamp(u_base_coverage, 0.0, 1.0) * mix(cum_env, stratus_env, u_overcast_stratus);
     float dens_scale = mix(0.0085, 0.0075, u_overcast_stratus);
     float carve_strength = mix(0.46, 0.24, u_overcast_stratus);
     float use_advect = 1.0;
@@ -487,8 +495,9 @@ void sample_cloud_density(
         : vec3(adv_xz.x * base_freq_xz, (h_asl - base_h) * base_freq_y, adv_xz.y * base_freq_xz);
     vec4 n = textureLod(u_cloud_shape_tex, base_uvw, 0.0);
     float low_fbm = n.g * 0.625 + n.b * 0.25 + n.a * 0.125;
-    float base_shape = remap_clamped(n.r, (1.0 - low_fbm) * carve_strength, 1.0);
-    float shaped = remap_clamped(base_shape, 1.0 - cov, 1.0);
+    // Percentile threshold selects exactly `cov` of the volume; Worley carving then only erodes the density ramp at cloud edges.
+    float ramp = remap_clamped(n.r, 1.0 - cov, 1.0);
+    float shaped = remap_clamped(ramp, (1.0 - low_fbm) * carve_strength * 0.5, 1.0);
 
     if (shaped <= 0.001) {
         density = virga_density;
@@ -503,7 +512,7 @@ void sample_cloud_density(
         vec3 dn = textureLod(u_cloud_detail_tex, det_uvw, 0.0).rgb;
         float high_fbm = dn.r * 0.625 + dn.g * 0.25 + dn.b * 0.125;
         float detail_mod = mix(high_fbm, 1.0 - high_fbm, clamp(height_frac * 2.4, 0.0, 1.0));
-        float erosion_amt = mix(0.52, 0.20, u_overcast_stratus) * (1.0 - clamp(detail_lod * 0.38, 0.0, 0.78));
+        float erosion_amt = mix(0.40, 0.18, u_overcast_stratus) * (1.0 - clamp(detail_lod * 0.38, 0.0, 0.78)) * smoothstep(0.0, 0.4, shaped);
         eroded = remap_clamped(shaped, detail_mod * erosion_amt, 1.0);
         // Smooth outer cauliflower silhouette without harsh step cliffs that cause 2x2 half-res checkerboard edges.
         eroded = pow(eroded, mix(0.88, 0.98, u_overcast_stratus));
@@ -520,7 +529,7 @@ float sample_sun_optical_depth(vec3 world_p, vec3 sun_d, float jitter) {
     vec3 p = world_p;
     for (int s = 0; s < 4; s++) {
         float ds = step_len * (1.0 + float(s) * 0.95);
-        p += sun_d * (ds * (0.78 + 0.22 * jitter));
+        p += sun_d * (ds * (0.90 + 0.10 * jitter));
         float d;
         float hf;
         float sd;
@@ -537,9 +546,13 @@ void sky() {
     // Fast cubemap radiance pass for ambient/reflection IBL (zero expensive raymarch!).
     if (AT_CUBEMAP_PASS) {
         vec3 base_sky = eval_alpine_sky(dir, false);
-        vec3 cloud_tint = mix(u_sky_horizon_tint, u_fog_color * 0.55, u_storm_dark_t) * u_sky_energy_mult;
-        float cover_w = clamp(u_base_coverage * 0.45 + u_overcast_stratus * 0.35 + u_storm_dark_t * 0.35, 0.0, 0.85);
-        COLOR = mix(base_sky, cloud_tint, cover_w * smoothstep(-0.05, 0.25, dir.y));
+        float day_vis = smoothstep(-0.07, 0.10, normalize(u_sun_dir).y);
+        vec3 storm_ibl_floor = vec3(0.045, 0.052, 0.065) * day_vis;
+        vec3 fog_lin = pow(max(u_fog_color, vec3(0.0)), vec3(2.2));
+        vec3 cloud_tint = mix(u_sky_horizon_tint * u_sky_energy_mult, max(fog_lin, storm_ibl_floor), u_storm_dark_t);
+        float cover_w = clamp(u_base_coverage * 0.45 + u_overcast_stratus * 0.35 + u_storm_dark_t * 0.45, 0.0, 0.90);
+        vec3 cubemap_col = mix(base_sky, cloud_tint, cover_w * smoothstep(-0.05, 0.25, dir.y));
+        COLOR = max(cubemap_col, storm_ibl_floor * u_storm_dark_t * smoothstep(-0.20, 0.15, dir.y));
         ALPHA = 1.0;
     } else if (AT_HALF_RES_PASS) {
         // Half-resolution volumetric cloud raymarch with smooth IGN dither (zero dot-grid stippling, TAA-refined).
@@ -563,8 +576,8 @@ void sky() {
                 COLOR = vec3(0.0);
                 ALPHA = 0.0;
             } else {
-                // Cap march distance to 36 km with 56 adaptive steps & full IGN jitter (zero diagonal slice banding!).
-                float max_dist = 36000.0;
+                // Extend march distance smoothly at low elevation angles to eliminate hard cloud-deck horizon cutoffs.
+                float max_dist = mix(85000.0, 36000.0, smoothstep(0.02, 0.20, dir.y));
                 t0 = min(t0, max_dist);
                 t1 = min(t1, max_dist);
                 float span = t1 - t0;
@@ -596,10 +609,10 @@ void sky() {
                     vec3 fair_amb_bot = vec3(0.12, 0.19, 0.34);
                     vec3 overcast_amb_top = vec3(0.30, 0.35, 0.43);
                     vec3 overcast_amb_bot = vec3(0.08, 0.10, 0.15);
-                    // Sculpted moody thunderstorm contrast polarity: brooding dark charcoal-slate storm bellies (0.014..0.026)
-                    // beneath smoky silver-slate crevices & upper folds (0.14..0.21) — dramatic relief with ZERO bright white puffs!
-                    vec3 storm_amb_top = vec3(0.14, 0.165, 0.21);
-                    vec3 storm_amb_bot = vec3(0.014, 0.018, 0.026);
+                    // Sculpted moody thunderstorm contrast polarity: dark slate-charcoal storm bellies (~0.045-0.070 linear after u_sky_energy_mult)
+                    // beneath smoky slate crevices & upper folds (~0.095-0.130 linear) — dramatic relief, NOT pitch black!
+                    vec3 storm_amb_top = vec3(0.24, 0.275, 0.33);
+                    vec3 storm_amb_bot = vec3(0.135, 0.152, 0.180);
                     vec3 amb_top = mix(fair_amb_top, overcast_amb_top, u_overcast_stratus * 0.65);
                     amb_top = mix(amb_top, storm_amb_top, u_storm_dark_t) * u_sky_energy_mult;
                     vec3 amb_bot = mix(fair_amb_bot, overcast_amb_bot, u_overcast_stratus * 0.65);
@@ -621,7 +634,7 @@ void sky() {
                         float f0 = mix(u0, u0 * u0, 0.32);
                         float f1 = mix(u1, u1 * u1, 0.32);
                         float ds = (f1 - f0) * span;
-                        float t = t0 + f0 * span + ds * (0.39 + 0.22 * dither);
+                        float t = t0 + f0 * span + ds * (0.45 + 0.10 * dither);
 
                         vec3 pos = u_cam_world_pos + dir * t;
                         float dist_lod = clamp(t / 12000.0, 0.0, 2.2);
@@ -641,11 +654,10 @@ void sky() {
                             float powder = 0.38 + 0.62 * (1.0 - exp(-step_od * 2.2 - sun_od * 1.1));
                             float atten_0 = exp(-sun_od * 0.95);
                             float atten_1 = exp(-sun_od * 0.24) * 0.48;
-                            // Heavy brooding storm canopy (0.02 base -> 0.14 muted rolling upper folds, zero bright white puffs)
-                            // while fair-weather cumulus & Chinook arch retain crisp 3.50 sunlit white tops!
+                            // Beer-Lambert sun transmittance through the cloud above this sample sets brightness in every regime:
+                            // sunlit tops and thin edges get the full direct beam, bases under ~1 km of cloud get ~0 direct light.
                             float tower_sun_t = smoothstep(0.35, 0.75, hf);
-                            float storm_sun_mult = mix(0.02, 0.14, tower_sun_t);
-                            vec3 local_sun_rad = base_sun_rad * mix(3.50, storm_sun_mult, u_storm_dark_t);
+                            vec3 local_sun_rad = base_sun_rad * 3.50;
                             float local_sdark = sdark * (1.0 - tower_sun_t * 0.35);
                             vec3 direct_scatter = local_sun_rad * (atten_0 * phase_0 * powder + atten_1 * phase_1)
                                 * (1.0 - local_sdark * 0.85);
@@ -654,10 +666,11 @@ void sky() {
                             float height_light = smoothstep(0.04, 0.85, hf);
                             float storm_fold = pow(smoothstep(0.12, 0.86, bfold), 1.35);
                             float fold_relief = mix(height_light, clamp(height_light * 0.24 + storm_fold * 0.82, 0.0, 1.0), u_storm_dark_t);
-                            vec3 local_amb_top = mix(amb_top, vec3(0.165, 0.192, 0.238) * u_sky_energy_mult, u_storm_dark_t * tower_sun_t * 0.45);
+                            vec3 local_amb_top = mix(amb_top, vec3(0.26, 0.30, 0.36) * u_sky_energy_mult, u_storm_dark_t * tower_sun_t * 0.45);
+                            float amb_od_floor = mix(0.42, 0.30, u_storm_dark_t);
                             vec3 amb = mix(amb_bot, local_amb_top, fold_relief)
                                 * mix(1.0, 0.68, local_sdark * (1.0 - bfold * 0.55))
-                                * (0.42 + 0.58 * exp(-sun_od * 0.38));
+                                * (amb_od_floor + (1.0 - amb_od_floor) * exp(-sun_od * 0.38));
                             // Fiery amber/gold alpenglow on low-sun cloud undersides during golden hour!
                             amb += vec3(1.10, 0.44, 0.14) * golden_t * (1.0 - height_light * 0.75) * (0.35 + 0.65 * pow(max(cos_theta, 0.0), 2.0)) * 0.48;
 
@@ -690,12 +703,16 @@ void sky() {
                     float opacity = clamp(1.0 - trans, 0.0, 1.0);
                     if (opacity > 0.002) {
                         float mean_dist = weighted_dist / max(weight_sum, 0.0001);
-                        // Decoupled high-altitude Rayleigh aerial perspective (clouds sit ABOVE valley ground fog!).
-                        float haze_t = (1.0 - exp(-mean_dist * 0.000016)) * (1.0 - smoothstep(0.05, 0.32, dir.y));
-                        // During storms, blend smoothly right into the matching dark brooding storm horizon (zero horizon step!).
-                        float horiz_fade = mix(smoothstep(0.0, 0.055, dir.y), smoothstep(0.0, 0.025, dir.y), u_storm_dark_t);
+                        // Smooth distance fade so the cloud deck never ends in a sharp shelf cutoff at max_dist.
+                        float dist_fade = 1.0 - smoothstep(max_dist * 0.55, max_dist * 0.96, mean_dist);
+                        // Aerial perspective toward the horizon sky: Koschmieder airlight along the slant path through an
+                        // exponential aerosol atmosphere (equivalent scale height 2.1 km), using the same clear-air sigma as the terrain fog.
+                        float slant_sin = max(dir.y, 0.02);
+                        float haze_od = u_clear_air_sigma * (CLEAR_AIR_SCALE_HEIGHT_M / slant_sin) * (1.0 - exp(-mean_dist * slant_sin / CLEAR_AIR_SCALE_HEIGHT_M));
+                        float haze_t = 1.0 - exp(-haze_od);
+                        float horiz_fade = smoothstep(0.0, 0.02, dir.y) * dist_fade;
                         vec3 horiz_sky = eval_alpine_sky(vec3(dir.x, max(dir.y, 0.02), dir.z), false);
-                        vec3 premul_col = mix(accum_light, horiz_sky * opacity, clamp(haze_t * 0.70, 0.0, 0.72));
+                        vec3 premul_col = mix(accum_light, horiz_sky * opacity, clamp(haze_t, 0.0, 1.0));
                         COLOR = premul_col * horiz_fade;
                         ALPHA = opacity * horiz_fade;
                     } else {

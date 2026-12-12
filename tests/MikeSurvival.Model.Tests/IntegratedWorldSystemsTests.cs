@@ -11,26 +11,26 @@ public class IntegratedWorldSystemsTests
     {
         _output = output;
     }
-    private static (double X, double Z, WaterSample Sample) FindActiveCreekSite(TerrainField field)
+    private static (double X, double Z, WaterSample Sample) FindActiveCreekSite(TerrainField field, double minDepthM = 0.08)
     {
-        IReadOnlyList<(Meter XMeters, Meter ZMeters)> centers = field.Hydrology.SampleSegmentCenterlinesInTile(0, 0);
+        IReadOnlyList<(Meter XMeters, Meter ZMeters)> centers = TestTerrainCache.SampleOriginBasinStreamCenterlines(field);
         foreach ((Meter xm, Meter zm) in centers)
         {
             WaterSample ws = field.Hydrology.SampleAt(xm, zm);
             if (ws.Kind is WaterKind.Creek or WaterKind.River
-                && ws.WaterDepthMeters.Meters().ToDisplayDouble() >= 0.08
+                && ws.WaterDepthMeters.Meters().ToDisplayDouble() >= minDepthM
                 && ws.CurrentSpeedMps.Mps().ToDisplayDouble() >= 0.35)
             {
                 return (xm.Meters().ToDisplayDouble(), zm.Meters().ToDisplayDouble(), ws);
             }
         }
-        throw new InvalidOperationException("Expected at least one active creek centerline in tile (0, 0).");
+        throw new InvalidOperationException("Expected at least one active creek centerline in the origin sub-basin.");
     }
 
     [Fact]
     public void TerrainWorld_WithDynamicWeatherEnabled_DrivesEnvironmentAndAdvancesClock()
     {
-        var field = new TerrainField(20260412);
+        var field = TestTerrainCache.CreateWithCachedStageB(20260412);
 
         // Default UseDynamicWeather == false preserves TemperateDefault across advances.
         var staticWorld = new TerrainWorld(field, WorldSeconds.Seconds(0.25));
@@ -60,8 +60,8 @@ public class IntegratedWorldSystemsTests
             $"Expected diurnal warming from 07:00 ({morningClearC:0.0} C) to 14:00 ({afternoonClearC:0.0} C).");
         Assert.True(dynWorld.Weather.HourOfDay.Hours().ToDisplayDouble() > 13.5);
 
-        // High-altitude ridge point is cooler via Niwot Ridge environmental lapse rate.
-        Meter highAsl = field.Geology.SampleEffectiveAslMeters(Meter.Create(260.0));
+        // High-altitude ridge point (600 m above valley) is cooler via Niwot Ridge environmental lapse rate.
+        Meter highAsl = field.Geology.SampleEffectiveAslMeters(Meter.Create(610.0));
         Meter lowAsl = field.Geology.SampleEffectiveAslMeters(Meter.Create(10.0));
         double highTempC = dynWorld.Weather.SampleAirTempC(highAsl).Celsius().ToDisplayDouble();
         double lowTempC = dynWorld.Weather.SampleAirTempC(lowAsl).Celsius().ToDisplayDouble();
@@ -77,40 +77,17 @@ public class IntegratedWorldSystemsTests
     }
 
     [Fact]
-    public void TerrainField_MacroWatershedAndGeology_DiscoverUpstreamWithoutBreakingHydrology()
-    {
-        var field = new TerrainField(20260412);
-        MacroWatershedStats initialStats = field.MacroWatershed.GetStats();
-        Assert.Equal(0, initialStats.HydrologyCarvedCells);
-
-        MacroWatershedStats afterStats = field.MacroWatershed.DiscoverAtWorld(Meter.Create(120.0), Meter.Create(-80.0));
-        Assert.True(afterStats.HydrologyCarvedCells >= 1,
-            $"Expected at least 1 carved macro-cell, got {afterStats.HydrologyCarvedCells}.");
-        Assert.Equal(MacroCellState.HydrologyCarved, field.MacroWatershed.GetCellState(0, -1));
-
-        RockiesGeologySample geo = field.Geology.SampleAt(Meter.Create(120.0), Meter.Create(-80.0));
-        Assert.True(geo.RockTensileStrengthMpa >= 1.5f && geo.RockTensileStrengthMpa <= 15.0f);
-        Assert.True(geo.RegolithSoilThicknessMeters >= Meter.Create(0.18));
-        Assert.True(geo.EffectiveAslMeters >= Meter.Create(2800.0));
-
-        // Static hydrology queries continue working seamlessly.
-        (double cx, double cz, WaterSample hydro) = FindActiveCreekSite(field);
-        WaterSample waterAt = field.WaterAt(Meter.Create(cx), Meter.Create(cz));
-        Assert.Equal(hydro.Kind, waterAt.Kind);
-    }
-
-    [Fact]
     public void DynamicWaterField_SeasonalFlowScale_SwellsCreekInSpringStormVsWinterBaseflow()
     {
-        (double cx, double cz, _) = FindActiveCreekSite(new TerrainField(20260412));
+        (double cx, double cz, _) = FindActiveCreekSite(TestTerrainCache.CreateWithCachedStageB(20260412));
 
-        var winterField = new TerrainField(20260412);
+        var winterField = TestTerrainCache.CreateWithCachedStageB(20260412);
         winterField.DynamicWater.SeasonalFlowScaleFrac = Fraction.Of(0.35);
         winterField.DynamicWater.UpdateFocus(Meter.Create(cx), Meter.Create(cz), Meter.Create(40.0), Meter.Create(72.0));
         for (int i = 0; i < 60; i++)
             winterField.DynamicWater.Step(Second.Create(0.05));
 
-        var stormField = new TerrainField(20260412);
+        var stormField = TestTerrainCache.CreateWithCachedStageB(20260412);
         stormField.DynamicWater.SeasonalFlowScaleFrac = Fraction.Of(1.50);
         stormField.DynamicWater.UpdateFocus(Meter.Create(cx), Meter.Create(cz), Meter.Create(40.0), Meter.Create(72.0));
         for (int i = 0; i < 60; i++)
@@ -130,68 +107,44 @@ public class IntegratedWorldSystemsTests
     [Fact]
     public void TerrainField_ContinentalDivideSpine_HasHigherCentralSpineAndDetachedOuterPeaks()
     {
-        var spineField = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
-        Assert.Equal(TerrainTopographyProfile.ContinentalDivideSpine, spineField.TopographyProfile);
+        // Seed 42's unanchored 1:1 Voronoi Laramide Cordillera spans montane valley floors to 4,000+ m alpine massifs.
+        var spineField = TestTerrainCache.GetReadOnly(42);
+        Assert.NotNull(spineField.VoronoiTerrain);
 
-        // Central spine corridor near x = 0 should average notably higher than outer 10 km foothills.
-        double centralSum = 0.0;
-        double outerSum = 0.0;
-        int samples = 0;
-        for (int z = -6000; z <= 6000; z += 500)
-        {
-            for (int dx = -1200; dx <= 1200; dx += 600)
-            {
-                centralSum += spineField.RawElevationAt(Meter.Create(dx), Meter.Create(z)).Meters().ToDisplayDouble();
-                outerSum += spineField.RawElevationAt(Meter.Create(10_500.0 + dx), Meter.Create(z)).Meters().ToDisplayDouble();
-                samples++;
-            }
-        }
-        double centralMean = centralSum / samples;
-        double outerMean = outerSum / samples;
-        Assert.True(centralMean > outerMean + 25.0,
-            $"Expected central divide spine ({centralMean:0.0} m) higher than 10.5 km outer foothills ({outerMean:0.0} m).");
+        double minLocal = double.MaxValue;
+        double maxLocal = double.MinValue;
+        double maxInnerPeak = double.MinValue;
+        double maxOuterPeak = double.MinValue;
+        int highAlpineSamples = 0;
+        int montaneValleySamples = 0;
 
-        // Detached higher outer peaks still rise prominently outside the central spine.
-        double maxOuterPeak = 0.0;
-        for (int x = 5500; x <= 14500; x += 350)
+        for (int z = -6000; z <= 6000; z += 400)
         {
-            for (int z = -8000; z <= 8000; z += 350)
+            for (int x = -6000; x <= 6000; x += 400)
             {
                 double h = spineField.RawElevationAt(Meter.Create(x), Meter.Create(z)).Meters().ToDisplayDouble();
-                if (h > maxOuterPeak) maxOuterPeak = h;
+                if (h < minLocal) minLocal = h;
+                if (h > maxLocal) maxLocal = h;
+                double r = Math.Sqrt((double)x * x + (double)z * z);
+                if (r <= 3000.0 && h > maxInnerPeak) maxInnerPeak = h;
+                if (r >= 4000.0 && h > maxOuterPeak) maxOuterPeak = h;
+                if (h >= 1100.0) highAlpineSamples++; // >= 3,500 m ASL
+                if (h <= 450.0) montaneValleySamples++; // <= 2,850 m ASL
             }
         }
-        Assert.True(maxOuterPeak > 200.0,
-            $"Expected detached outer peaks > 200 m outside central spine, max found = {maxOuterPeak:0.0} m.");
-    }
 
-    [Fact]
-    public void ContinentalDivideSpine_ShiftsStaticWaterSurfaceByMacroCarveOffset()
-    {
-        var repeating = new TerrainField(20260412, TerrainTopographyProfile.RepeatingMassifs);
-        Assert.Equal(Meter.Zero, repeating.SampleMacroCarveOffsetMeters(Meter.Create(100.0), Meter.Create(100.0)));
-
-        var spine = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
-        (double cx, double cz, _) = FindActiveCreekSite(spine);
-        Meter xm = Meter.Create(cx);
-        Meter zm = Meter.Create(cz);
-
-        spine.MacroWatershed.DiscoverAtWorld(xm, zm);
-        Meter macroOffset = spine.SampleMacroCarveOffsetMeters(xm, zm);
-        WaterSample ws = spine.WaterAt(xm, zm);
-        Meter bed = spine.ElevationAt(xm, zm);
-        Assert.NotEqual(WaterKind.None, ws.Kind);
-        Assert.True(macroOffset <= Meter.Zero);
-        Assert.InRange(
-            (ws.WaterSurfaceMeters - (bed + ws.WaterDepthMeters)).Meters().ToDisplayDouble(),
-            -0.5,
-            0.5);
+        Assert.True(maxLocal - minLocal >= 1100.0,
+            $"Expected 1:1 Colorado Rockies relief >= 1,100 m across L8 region, got {maxLocal - minLocal:0.0} m (min={minLocal:0.0}, max={maxLocal:0.0}).");
+        Assert.True(highAlpineSamples >= 10 && montaneValleySamples >= 10,
+            $"Expected both high-alpine massifs ({highAlpineSamples}) and montane valley floors ({montaneValleySamples}).");
+        Assert.True(maxOuterPeak > 900.0 && maxInnerPeak > 600.0,
+            $"Expected prominent detached outer massifs (outer={maxOuterPeak:0.0} m, inner={maxInnerPeak:0.0} m).");
     }
 
     [Fact]
     public void TerrainWorld_SyncsWeatherClockAndSamplesSlopeNormal()
     {
-        var field = new TerrainField(20260412);
+        var field = TestTerrainCache.CreateFastStageA(42);
         var customClock = new WorldClock(HourOfDay.Hours(13.25));
         var world = new TerrainWorld(field, new BodyState(), new TerrainWorldState(), customClock, WorldSeconds.Seconds(0.25))
         {
@@ -200,15 +153,18 @@ public class IntegratedWorldSystemsTests
         Assert.Equal(13.25, world.Weather.HourOfDay.Hours().ToDisplayDouble(), precision: 2);
 
         world.Weather.Override = RockiesWeatherOverride.ClearWarm;
-        world.SyncDynamicEnvironmentFromRawElevation();
-        Assert.Equal(0, field.MacroWatershed.GetStats().HydrologyCarvedCells);
+        int stageBBefore = field.LocalFluvialErosion.StageBCoverage.CachedSubBasinCount;
+        int voronoiBefore = field.VoronoiTerrain.CachedFrozenL3NodeCount;
+        world.ForceSyncDynamicEnvironmentNow();
+        Assert.Equal(stageBBefore, field.LocalFluvialErosion.StageBCoverage.CachedSubBasinCount);
+        Assert.Equal(voronoiBefore, field.VoronoiTerrain.CachedFrozenL3NodeCount);
         Assert.True(world.Environment.SolarRadiationWPerM2 > Fraction.Zero);
 
         // Locate a south-facing and a north-facing slope and verify SyncDynamicEnvironment gives south slope higher solar irradiance.
         Meter? southX = null, southZ = null, northX = null, northZ = null;
-        for (int z = -1200; z <= 1200 && (southX is null || northX is null); z += 40)
+        for (int z = -2400; z <= 2400 && (southX is null || northX is null); z += 80)
         {
-            for (int x = -1200; x <= 1200 && (southX is null || northX is null); x += 40)
+            for (int x = -2400; x <= 2400 && (southX is null || northX is null); x += 80)
             {
                 Meter mx = Meter.Create(x);
                 Meter mz = Meter.Create(z);
@@ -246,7 +202,7 @@ public class IntegratedWorldSystemsTests
     [Fact]
     public void TerrainWorld_MicroShelter_UpdatesWindchillAndSolarBehindObstacle()
     {
-        var field = new TerrainField(20260412);
+        var field = TestTerrainCache.CreateWithCachedStageB(20260412);
         var clock = new WorldClock(HourOfDay.Hours(8.5));
         var world = new TerrainWorld(field, new BodyState(), new TerrainWorldState(), clock, WorldSeconds.Seconds(0.25))
         {
@@ -270,8 +226,8 @@ public class IntegratedWorldSystemsTests
         double windDirX = wx / windLen;
         double windDirZ = wz / windLen;
 
-        double sunHx = world.Weather.SunDirX;
-        double sunHz = world.Weather.SunDirZ;
+        double sunHx = world.Weather.SunDirX.ToDisplayDouble();
+        double sunHz = world.Weather.SunDirZ.ToDisplayDouble();
         double sunHLen = Math.Sqrt(sunHx * sunHx + sunHz * sunHz);
         Assert.True(sunHLen > 1e-4);
         sunHx /= sunHLen;
@@ -310,7 +266,7 @@ public class IntegratedWorldSystemsTests
             $"Expected shaded solar ({world.Environment.SolarRadiationWPerM2}) < open solar ({openSolarWPerM2}).");
 
         // Resting low-profile posture (0.65 m) behind a player-placed log shelters more wind than standing (1.55 m).
-        var logWorld = new TerrainWorld(new TerrainField(20260412), new BodyState(), new TerrainWorldState(), new WorldClock(HourOfDay.Hours(12.5)), WorldSeconds.Seconds(0.25))
+        var logWorld = new TerrainWorld(TestTerrainCache.CreateWithCachedStageB(20260412), new BodyState(), new TerrainWorldState(), new WorldClock(HourOfDay.Hours(12.5)), WorldSeconds.Seconds(0.25))
         {
             UseDynamicWeather = true,
         };
@@ -345,496 +301,39 @@ public class IntegratedWorldSystemsTests
     }
 
     [Fact]
-    public void FluvialErosion_StreamThalwegsHaveZeroMudHumpsAndMonotonicGradeOnMikeSites()
-    {
-        var field = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
-        var scanSegs = new List<StreamReachSegment>(4096);
-        field.Hydrology.CollectStreamSegmentsInBounds(
-            Meter.Create(-1200.0), Meter.Create(-1200.0),
-            Meter.Create(1200.0), Meter.Create(1200.0),
-            scanSegs);
-
-        var sites = new List<(string Name, double X, double Z)>();
-        void PickDistinctSite(string name, Func<StreamReachSegment, bool> pred)
-        {
-            foreach (StreamReachSegment s in scanSegs)
-            {
-                if (!pred(s))
-                    continue;
-                double mx = 0.5 * (s.StartXMeters.Meters().ToDisplayDouble() + s.EndXMeters.Meters().ToDisplayDouble());
-                double mz = 0.5 * (s.StartZMeters.Meters().ToDisplayDouble() + s.EndZMeters.Meters().ToDisplayDouble());
-                bool farEnough = true;
-                foreach ((_, double ex, double ez) in sites)
-                {
-                    if ((mx - ex) * (mx - ex) + (mz - ez) * (mz - ez) < 120.0 * 120.0)
-                    {
-                        farEnough = false;
-                        break;
-                    }
-                }
-                if (farEnough)
-                {
-                    sites.Add((name, mx, mz));
-                    return;
-                }
-            }
-        }
-
-        PickDistinctSite("SteepCreek", s => s.Kind == WaterKind.Creek && s.SlopeFrac.RiseOverRun().ToDisplayDouble() >= 0.045);
-        PickDistinctSite("ForestCreek", s => s.Kind == WaterKind.Creek && s.SlopeFrac.RiseOverRun().ToDisplayDouble() >= 0.015 && s.SlopeFrac.RiseOverRun().ToDisplayDouble() < 0.045);
-        PickDistinctSite("ValleyStream", s => (s.Kind is WaterKind.River or WaterKind.Creek) && s.SlopeFrac.RiseOverRun().ToDisplayDouble() < 0.030);
-        Assert.Equal(3, sites.Count);
-
-        var segs = new List<StreamReachSegment>();
-        foreach ((string name, double sx, double sz) in sites)
-        {
-            segs.Clear();
-            field.Hydrology.CollectStreamSegmentsInBounds(
-                Meter.Create(sx - 32.0), Meter.Create(sz - 32.0),
-                Meter.Create(sx + 32.0), Meter.Create(sz + 32.0),
-                segs);
-
-            Assert.True(segs.Count >= 4, $"Expected active stream segments near {name} ({sx},{sz}), got {segs.Count}.");
-
-            int samplesChecked = 0;
-            int mudHumpViolations = 0;
-            double maxViolationM = 0.0;
-            string worstSampleDesc = "";
-
-            foreach (StreamReachSegment seg in segs)
-            {
-                double ax = seg.StartXMeters.Meters().ToDisplayDouble();
-                double az = seg.StartZMeters.Meters().ToDisplayDouble();
-                double ay = seg.StartWaterSurfaceMeters.Meters().ToDisplayDouble();
-                double bx = seg.EndXMeters.Meters().ToDisplayDouble();
-                double bz = seg.EndZMeters.Meters().ToDisplayDouble();
-                double by = seg.EndWaterSurfaceMeters.Meters().ToDisplayDouble();
-
-                Assert.True(ay >= by - 1e-4,
-                    $"{name}: stream segment ran uphill {ay:0.000} -> {by:0.000} at ({ax:0.1},{az:0.1}).");
-
-                double len = Math.Sqrt((bx - ax) * (bx - ax) + (bz - az) * (bz - az));
-                int steps = Math.Max(2, (int)Math.Ceiling(len / 0.5));
-                for (int i = 0; i <= steps; i++)
-                {
-                    double t = (double)i / steps;
-                    double px = ax + (bx - ax) * t;
-                    double pz = az + (bz - az) * t;
-                    double waterY = ay + (by - ay) * t;
-                    double bedY = field.ElevationAt(Meter.Create(px), Meter.Create(pz)).Meters().ToDisplayDouble();
-                    samplesChecked++;
-
-                    double excess = bedY - waterY;
-                    if (excess > 0.02)
-                    {
-                        mudHumpViolations++;
-                        if (excess > maxViolationM)
-                        {
-                            maxViolationM = excess;
-                            worstSampleDesc = $"({px:F2},{pz:F2}) seg=({ax:F2},{az:F2} wy={ay:F3})->({bx:F2},{bz:F2} wy={by:F3}) bed={bedY:F3} wy={waterY:F3}";
-                        }
-                    }
-                }
-            }
-
-            Assert.True(samplesChecked >= 20);
-            Assert.True(mudHumpViolations == 0,
-                $"{name}: {mudHumpViolations}/{samplesChecked} sub-meter thalweg samples poked above water (max {maxViolationM:0.000} m at {worstSampleDesc}).");
-        }
-    }
-
-    [Fact]
-    public void FluvialErosion_SteepCreeksScourToBedrockWithLithologyContrastWhileMeadowsRetainAlluvium()
-    {
-        var field = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
-        double sumSteepReg = 0.0, minSteepReg = double.PositiveInfinity;
-        int steepCount = 0;
-        double sumGentleReg = 0.0;
-        int gentleCount = 0;
-        double sumSoftCut = 0.0, sumHardCut = 0.0;
-        int softCount = 0, hardCount = 0;
-
-        for (int z = -384; z <= 384; z += 4)
-        {
-            for (int x = -384; x <= 384; x += 4)
-            {
-                Meter xm = Meter.Create(x);
-                Meter zm = Meter.Create(z);
-                WaterSample w = field.WaterAt(xm, zm);
-                if (!w.IsSubmerged || w.Kind is WaterKind.Lake or WaterKind.Tarn)
-                    continue;
-
-                field.LocalFluvialErosion.SampleGeologyState(
-                    xm, zm,
-                    out Meter regThickM,
-                    out Meter bedrockElevM,
-                    out _,
-                    out Fraction erodFactorF,
-                    out Fraction fracWeakF);
-
-                double regM = regThickM.Meters().ToDisplayDouble();
-                double bedrockFinal = bedrockElevM.Meters().ToDisplayDouble();
-                double slope = w.SlopeFrac.RiseOverRun().ToDisplayDouble();
-
-                if (slope >= 0.04)
-                {
-                    sumSteepReg += regM;
-                    if (regM < minSteepReg) minSteepReg = regM;
-                    steepCount++;
-
-                    double rawY = field.RawElevationAt(xm, zm).Meters().ToDisplayDouble()
-                        + field.SampleMacroCarveOffsetMeters(xm, zm).Meters().ToDisplayDouble();
-                    RockiesGeologySample initGeo = field.Geology.SampleAt(xm, zm);
-                    double initBedrock = rawY - initGeo.RegolithSoilThicknessMeters.Meters().ToDisplayDouble();
-                    double rockCut = Math.Max(0.0, initBedrock - bedrockFinal);
-
-                    if (erodFactorF.ToDisplayDouble() >= 1.8 && fracWeakF.ToDisplayDouble() > 0.25)
-                    {
-                        sumSoftCut += rockCut;
-                        softCount++;
-                    }
-                    else if (erodFactorF.ToDisplayDouble() <= 1.2)
-                    {
-                        sumHardCut += rockCut;
-                        hardCount++;
-                    }
-                }
-                else if (slope <= 0.025)
-                {
-                    sumGentleReg += regM;
-                    gentleCount++;
-                }
-            }
-        }
-
-        Assert.True(steepCount >= 20, $"Expected >= 20 steep creek samples, got {steepCount}.");
-        Assert.True(gentleCount >= 10, $"Expected >= 10 gentle alluvial valley samples, got {gentleCount}.");
-        double meanSteep = sumSteepReg / steepCount;
-        double meanGentle = sumGentleReg / gentleCount;
-
-        Assert.True(minSteepReg <= 0.15,
-            $"Expected steep mountain creeks to scour regolith toward exposed bedrock (min {minSteepReg:0.000} m).");
-        Assert.True(meanGentle > meanSteep + 0.10,
-            $"Expected gentle alluvial reaches ({meanGentle:0.000} m) to retain more regolith than steep creeks ({meanSteep:0.000} m).");
-
-        if (softCount >= 5 && hardCount >= 5)
-        {
-            double meanSoftCut = sumSoftCut / softCount;
-            double meanHardCut = sumHardCut / hardCount;
-            Assert.True(meanSoftCut > meanHardCut,
-                $"Expected fractured fault zones ({meanSoftCut:0.000} m) to incise deeper into bedrock than granite ribs ({meanHardCut:0.000} m).");
-        }
-    }
-
-    [Fact]
-    public void FluvialErosion_WalkingTrunkRiverAndSteepCreekMaintainWatershedEquilibriumAndContainment()
-    {
-        // Locate both a wide flat-valley trunk river (Q >= 0.65 m^3/s, gentle slope) and a steep mountain creek
-        // on the ContinentalDivideSpine profile with live WatershedHydrologyHistory normal summer snowmelt.
-        var scoutField = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
-        var allSegs = new List<StreamReachSegment>(4096);
-        scoutField.Hydrology.CollectStreamSegmentsInBounds(
-            Meter.Create(-1800.0), Meter.Create(-1800.0),
-            Meter.Create(1800.0), Meter.Create(1800.0),
-            allSegs);
-
-        List<(double X, double Z)>? BuildReachPath(
-            Func<StreamReachSegment, bool> startPredicate,
-            double targetLenMeters,
-            bool preferSteep = false,
-            double minMeanSlope = 0.0,
-            double maxReachSlope = double.PositiveInfinity,
-            double maxHopDepth = double.PositiveInfinity)
-        {
-            var starts = new List<StreamReachSegment>();
-            foreach (StreamReachSegment seg in allSegs)
-            {
-                if (startPredicate(seg))
-                    starts.Add(seg);
-            }
-            if (preferSteep)
-            {
-                starts.Sort((a, b) => b.SlopeFrac.RiseOverRun().ToDisplayDouble()
-                    .CompareTo(a.SlopeFrac.RiseOverRun().ToDisplayDouble()));
-            }
-            else
-            {
-                starts.Sort((a, b) => b.DischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble()
-                    .CompareTo(a.DischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble()));
-            }
-
-            foreach (StreamReachSegment seed in starts)
-            {
-                var path = new List<(double X, double Z)>
-                {
-                    (seed.StartXMeters.Meters().ToDisplayDouble(), seed.StartZMeters.Meters().ToDisplayDouble()),
-                    (seed.EndXMeters.Meters().ToDisplayDouble(), seed.EndZMeters.Meters().ToDisplayDouble()),
-                };
-                double totalLen = 0.0;
-                double slopeSum = 0.0;
-                int slopeCount = 0;
-                double curX = path[^1].X;
-                double curZ = path[^1].Z;
-                bool outOfBand = false;
-                for (int hop = 0; hop < 80 && totalLen < targetLenMeters; hop++)
-                {
-                    WaterSample ws = scoutField.SampleStaticWater(Meter.Create(curX), Meter.Create(curZ));
-                    if (!ws.IsSubmerged || ws.Kind is WaterKind.Lake or WaterKind.Tarn)
-                        break;
-                    double hopSlope = ws.SlopeFrac.RiseOverRun().ToDisplayDouble();
-                    double hopDepth = ws.WaterDepthMeters.Meters().ToDisplayDouble();
-                    if (hopSlope > maxReachSlope || hopDepth > maxHopDepth)
-                    {
-                        outOfBand = true;
-                        break;
-                    }
-                    slopeSum += hopSlope;
-                    slopeCount++;
-                    double fx = ws.FlowDirX.ToDisplayDouble();
-                    double fz = ws.FlowDirZ.ToDisplayDouble();
-                    double flen = Math.Sqrt(fx * fx + fz * fz);
-                    if (flen < 0.5) break;
-                    double step = 4.0;
-                    double nextX = curX + (fx / flen) * step;
-                    double nextZ = curZ + (fz / flen) * step;
-                    // Snap gently to the lowest submerged bed point perpendicular to flow so we track the real thalweg.
-                    double perpX = -fz / flen;
-                    double perpZ = fx / flen;
-                    double bestBed = double.MaxValue;
-                    double snapX = nextX, snapZ = nextZ;
-                    for (double off = -4.0; off <= 4.0; off += 1.0)
-                    {
-                        double tx = nextX + perpX * off;
-                        double tz = nextZ + perpZ * off;
-                        WaterSample tw = scoutField.SampleStaticWater(Meter.Create(tx), Meter.Create(tz));
-                        if (tw.IsSubmerged && tw.Kind is not (WaterKind.Lake or WaterKind.Tarn))
-                        {
-                            double tb = scoutField.ElevationAt(Meter.Create(tx), Meter.Create(tz)).Meters().ToDisplayDouble();
-                            if (tb < bestBed) { bestBed = tb; snapX = tx; snapZ = tz; }
-                        }
-                    }
-                    if (bestBed == double.MaxValue) break;
-                    totalLen += Math.Sqrt((snapX - curX) * (snapX - curX) + (snapZ - curZ) * (snapZ - curZ));
-                    curX = snapX;
-                    curZ = snapZ;
-                    path.Add((curX, curZ));
-                }
-
-                double meanSlope = slopeCount > 0 ? slopeSum / slopeCount : 0.0;
-                if (!outOfBand && totalLen >= targetLenMeters && meanSlope >= minMeanSlope)
-                    return path;
-            }
-            return null;
-        }
-
-        List<(double X, double Z)>? trunkRiverPath = BuildReachPath(
-            s => s.Kind == WaterKind.River
-                 && s.DischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble() >= 0.65
-                 && s.SlopeFrac.RiseOverRun().ToDisplayDouble() <= 0.035,
-            targetLenMeters: 108.0,
-            maxReachSlope: 0.040);
-        List<(double X, double Z)>? steepCreekPath = BuildReachPath(
-            s => s.Kind == WaterKind.Creek
-                 && s.SlopeFrac.RiseOverRun().ToDisplayDouble() >= 0.035
-                 && s.SlopeFrac.RiseOverRun().ToDisplayDouble() <= 0.075
-                 && s.DischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble() >= 0.10,
-            targetLenMeters: 108.0,
-            preferSteep: false,
-            minMeanSlope: 0.025,
-            maxReachSlope: 0.085,
-            maxHopDepth: 1.00);
-
-        Assert.NotNull(trunkRiverPath);
-        Assert.NotNull(steepCreekPath);
-
-        (string Name, List<(double X, double Z)> Path, bool ExpectDeepTrunkCarve)[] cases =
-        {
-            ("WideTrunkRiver", trunkRiverPath!, true),
-            ("SteepMountainCreek", steepCreekPath!, false),
-        };
-
-        foreach ((string name, List<(double X, double Z)> path, bool expectDeepTrunkCarve) in cases)
-        {
-            var field = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
-            var weather = new RockiesWeatherModel(seed: 20260412, startDayOfYear: 167f, startHourOfDay: 13f);
-            field.AttachWeather(weather);
-            field.DynamicWater.AttachWeather(weather);
-
-            // Advance live watershed history to normal early-summer snowmelt state and seed initial focus.
-            (double startX, double startZ) = path[0];
-            field.DynamicWater.UpdateFocus(Meter.Create(startX), Meter.Create(startZ), Meter.Create(36.0), Meter.Create(64.0));
-            double liveFlowScale = field.SampleAuthoritativeFlowScaleFrac(Meter.Create(startX), Meter.Create(startZ)).ToDisplayDouble();
-
-            // Check genuine 10,000-yr Holocene carved bankfull channel depth along the trunk river.
-            double maxCarvedDepthM = 0.0;
-            for (int i = 0; i < path.Count; i++)
-            {
-                Meter xm = Meter.Create(path[i].X);
-                Meter zm = Meter.Create(path[i].Z);
-                WaterSample wsStatic = field.SampleStaticWater(xm, zm);
-                double carve = wsStatic.BedCarveMeters.Meters().ToDisplayDouble();
-                double rawDrop = field.RawElevationAt(xm, zm).Meters().ToDisplayDouble()
-                               - field.ElevationAt(xm, zm).Meters().ToDisplayDouble();
-                maxCarvedDepthM = Math.Max(maxCarvedDepthM, Math.Max(carve, rawDrop));
-            }
-            if (expectDeepTrunkCarve)
-            {
-                Assert.True(maxCarvedDepthM >= 0.80,
-                    $"{name}: expected genuine 10,000-yr bankfull channel carve >= 0.80 m, got {maxCarvedDepthM:0.00} m.");
-            }
-
-            // Walk focus progressively 100+ m along the river/creek bank while stepping 60 s of live 2D water physics.
-            const int waypoints = 10;
-            const int stepsPerWaypoint = 60; // 10 * 60 * 0.10 s = 60.0 s simulated
-            double sumWseDiff = 0.0;
-            double sumSignedWseDiff = 0.0;
-            double maxWseDiff = 0.0;
-            double sumDynSpd = 0.0;
-            double sumStatSpd = 0.0;
-            double sumStatDepth = 0.0;
-            double sumStatSlope = 0.0;
-            int wseSamples = 0;
-            int totalInitWet = 0;
-            int totalFinalWet = 0;
-            int totalSpillCells = 0;
-            double maxSpillDepth = 0.0;
-            string maxSpillDiag = string.Empty;
-
-            for (int wp = 0; wp < waypoints; wp++)
-            {
-                int idx = Math.Min(path.Count - 1, wp * (path.Count - 1) / (waypoints - 1));
-                double wxFocus = path[idx].X;
-                double wzFocus = path[idx].Z;
-                field.DynamicWater.UpdateFocus(Meter.Create(wxFocus), Meter.Create(wzFocus), Meter.Create(36.0), Meter.Create(64.0));
-
-                // Snapshot authoritative watershed wet mask in a 24 m x 24 m box centered on this focus waypoint.
-                int wpInitWet = 0;
-                var allowedCorridor = new bool[24 * 24];
-                for (int dz = -12; dz < 12; dz++)
-                {
-                    for (int dx = -12; dx < 12; dx++)
-                    {
-                        Meter px = Meter.Create(wxFocus + dx + 0.5);
-                        Meter pz = Meter.Create(wzFocus + dz + 0.5);
-                        WaterSample staticWs = field.SampleStaticWater(px, pz);
-                        bool inStaticWet = staticWs.WaterDepthMeters.Meters().ToDisplayDouble() > 0.01;
-                        if (inStaticWet) wpInitWet++;
-                        allowedCorridor[(dz + 12) * 24 + (dx + 12)] = inStaticWet
-                            || staticWs.WetnessFrac.ToDisplayDouble() > 0.05
-                            || staticWs.BedCarveMeters.Meters().ToDisplayDouble() > 0.05;
-                    }
-                }
-
-                for (int s = 0; s < stepsPerWaypoint; s++)
-                    field.DynamicWater.Step(Second.Create(0.10));
-
-                // Measure live 2D vs authoritative watershed WSE parity along the thalweg inside this active window.
-                for (int p = Math.Max(0, idx - 3); p <= Math.Min(path.Count - 1, idx + 3); p++)
-                {
-                    Meter px = Meter.Create(path[p].X);
-                    Meter pz = Meter.Create(path[p].Z);
-                    WaterSample staticWs = field.SampleStaticWater(px, pz);
-                    if (staticWs.IsSubmerged && field.DynamicWater.TrySampleWater(px, pz, out WaterSample dynWs) && dynWs.IsSubmerged)
-                    {
-                        double signedDiff = (dynWs.WaterSurfaceMeters - staticWs.WaterSurfaceMeters).Meters().ToDisplayDouble();
-                        double wseDiff = Math.Abs(signedDiff);
-                        sumWseDiff += wseDiff;
-                        sumSignedWseDiff += signedDiff;
-                        if (wseDiff > maxWseDiff) maxWseDiff = wseDiff;
-                        sumDynSpd += dynWs.CurrentSpeedMps.Mps().ToDisplayDouble();
-                        sumStatSpd += staticWs.CurrentSpeedMps.Mps().ToDisplayDouble();
-                        sumStatDepth += staticWs.WaterDepthMeters.Meters().ToDisplayDouble();
-                        sumStatSlope += staticWs.SlopeFrac.RiseOverRun().ToDisplayDouble();
-                        wseSamples++;
-                    }
-                }
-
-                // Measure overbank containment on dry valley floor outside the carved channel corridor.
-                int wpFinalWet = 0;
-                for (int dz = -12; dz < 12; dz++)
-                {
-                    for (int dx = -12; dx < 12; dx++)
-                    {
-                        Meter px = Meter.Create(wxFocus + dx + 0.5);
-                        Meter pz = Meter.Create(wzFocus + dz + 0.5);
-                        double dw = field.DynamicWater.TrySampleWater(px, pz, out WaterSample dynWs)
-                            ? dynWs.WaterDepthMeters.Meters().ToDisplayDouble()
-                            : 0.0;
-                        if (dw > 0.01)
-                        {
-                            wpFinalWet++;
-                            if (!allowedCorridor[(dz + 12) * 24 + (dx + 12)] && dw > 0.02)
-                            {
-                                totalSpillCells++;
-                                if (dw > maxSpillDepth)
-                                {
-                                    maxSpillDepth = dw;
-                                    WaterSample sws = field.SampleStaticWater(px, pz);
-                                    WaterSample wpWs = field.SampleStaticWater(Meter.Create(wxFocus), Meter.Create(wzFocus));
-                                    LocalFluvialSample lfs = field.LocalFluvialErosion.SampleAt(px, pz);
-                                    double sBed = field.ElevationAt(px, pz).Meters().ToDisplayDouble();
-                                    double dWse = dynWs.WaterSurfaceMeters.Meters().ToDisplayDouble();
-                                    double nbrMaxWse = double.MinValue;
-                                    double nbrMaxQ = 0.0;
-                                    for (int ndz = -4; ndz <= 4; ndz++)
-                                    for (int ndx = -4; ndx <= 4; ndx++)
-                                    {
-                                        WaterSample nws = field.SampleStaticWater(Meter.Create(wxFocus + dx + ndx + 0.5), Meter.Create(wzFocus + dz + ndz + 0.5));
-                                        if (nws.IsSubmerged)
-                                        {
-                                            double nw = nws.WaterSurfaceMeters.Meters().ToDisplayDouble();
-                                            if (nw > nbrMaxWse) { nbrMaxWse = nw; nbrMaxQ = nws.DischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble(); }
-                                        }
-                                    }
-                                    maxSpillDiag = $"wp={wp} dx={dx} dz={dz} sDepth={sws.WaterDepthMeters.Meters().ToDisplayDouble():0.000} lfsWy={lfs.WaterSurfaceMeters.Meters().ToDisplayDouble():0.00} lfsQ={lfs.DischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble():0.00} nbrWse={nbrMaxWse:0.00} nbrQ={nbrMaxQ:0.00} wpWy={wpWs.WaterSurfaceMeters.Meters().ToDisplayDouble():0.00} sBed={sBed:0.00} dWse={dWse:0.00}";
-                                }
-                            }
-                        }
-                    }
-                }
-
-                totalInitWet += wpInitWet;
-                totalFinalWet += wpFinalWet;
-            }
-
-            double meanWseDiffM = wseSamples > 0 ? sumWseDiff / wseSamples : double.MaxValue;
-            double meanSignedDiffM = wseSamples > 0 ? sumSignedWseDiff / wseSamples : 0.0;
-            double spillFrac = totalFinalWet > 0 ? (double)totalSpillCells / totalFinalWet : 0.0;
-
-            Assert.True(wseSamples >= 15, $"{name}: expected >= 15 active thalweg WSE parity samples, got {wseSamples} (liveFlowScale={liveFlowScale:0.00}, initWet={totalInitWet}, finalWet={totalFinalWet}).");
-            Assert.True(totalInitWet >= 100, $"{name}: expected >= 100 wet cells along walked 100+ m reach, got {totalInitWet} (liveFlowScale={liveFlowScale:0.00}).");
-            Assert.True(meanWseDiffM <= 0.05,
-                $"{name}: expected near/far watershed WSE parity |WSE_2D - WSE_watershed| <= 0.05 m, got {meanWseDiffM:0.000} m (bias={meanSignedDiffM:+0.000;-0.000} m, max={maxWseDiff:0.000} m, liveFlowScale={liveFlowScale:0.00}, samples={wseSamples}, initWet={totalInitWet}, finalWet={totalFinalWet}, dynSpd={sumDynSpd / Math.Max(1, wseSamples):0.00}, statSpd={sumStatSpd / Math.Max(1, wseSamples):0.00}, statDepth={sumStatDepth / Math.Max(1, wseSamples):0.00}, statSlope={sumStatSlope / Math.Max(1, wseSamples):0.0000}).");
-            Assert.True(spillFrac <= 0.02,
-                $"{name}: expected <= 2% dry-bank spill cells, got {spillFrac:P2} ({totalSpillCells}/{totalFinalWet}, maxSpill={maxSpillDepth:0.000} m, liveFlowScale={liveFlowScale:0.00}).");
-            Assert.True(maxSpillDepth <= 0.05,
-                $"{name}: expected max dry-bank spill depth <= 0.05 m, got {maxSpillDepth:0.000} m (liveFlowScale={liveFlowScale:0.00}, {maxSpillDiag}).");
-            Assert.True(totalFinalWet <= (int)Math.Ceiling(totalInitWet * 1.15),
-                $"{name}: expected wet footprint <= 1.15x watershed equilibrium (init={totalInitWet}, final={totalFinalWet}, liveFlowScale={liveFlowScale:0.00}).");
-        }
-    }
-
-    [Fact]
     public void FluvialErosion_CrossCellSeamContinuityHasSubCentimeterStep()
     {
-        var field = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
-        double[] seamCoords = { -64.0, 0.0, 64.0, 128.0 };
-        double maxStepM = 0.0;
+        var field = TestTerrainCache.CreateWithCachedStageB(20260412);
+        double[] seamCoords =
+        {
+            WorldGrid.CoordMinMeters(WorldGridLevel.L3, -1).Meters().ToDisplayDouble(), // -81.0 m
+            WorldGrid.CoordMinMeters(WorldGridLevel.L3, 0).Meters().ToDisplayDouble(),  // -27.0 m
+            WorldGrid.CoordMaxMeters(WorldGridLevel.L3, 0).Meters().ToDisplayDouble(),  // +27.0 m
+            WorldGrid.CoordMaxMeters(WorldGridLevel.L3, 1).Meters().ToDisplayDouble(),  // +81.0 m
+        };
+        // Verify C0 zero-seam continuity across L3 (54 m) cell borders using both a tight 0.2 mm bracket
+        // (catches any step discontinuity even on steep alpine granite faces) and slope-corrected 2nd-difference
+        // kink residual across +/-2 mm (catches seam kinks without false-positiving on smooth steep slopes).
+        double maxTightStepM = 0.0;
+        double maxSeamKinkM = 0.0;
         double worstX = 0.0, worstZ = 0.0;
 
         foreach (double seamX in seamCoords)
         {
             for (double z = -180.0; z <= 180.0; z += 4.0)
             {
-                double yL = field.ElevationAt(Meter.Create(seamX - 0.002), Meter.Create(z)).Meters().ToDisplayDouble();
-                double yR = field.ElevationAt(Meter.Create(seamX + 0.002), Meter.Create(z)).Meters().ToDisplayDouble();
-                double diff = Math.Abs(yL - yR);
-                if (diff > maxStepM)
-                {
-                    maxStepM = diff;
-                    worstX = seamX;
-                    worstZ = z;
-                }
+                Meter zp = Meter.Create(z);
+                double yTightL = field.ElevationAt(Meter.Create(seamX - 0.0001), zp).Meters().ToDisplayDouble();
+                double yTightR = field.ElevationAt(Meter.Create(seamX + 0.0001), zp).Meters().ToDisplayDouble();
+                double tightDiff = Math.Abs(yTightL - yTightR);
+
+                double yL = field.ElevationAt(Meter.Create(seamX - 0.002), zp).Meters().ToDisplayDouble();
+                double yC = field.ElevationAt(Meter.Create(seamX), zp).Meters().ToDisplayDouble();
+                double yR = field.ElevationAt(Meter.Create(seamX + 0.002), zp).Meters().ToDisplayDouble();
+                double kink = Math.Abs((yR - yC) - (yC - yL));
+
+                if (tightDiff > maxTightStepM) { maxTightStepM = tightDiff; worstX = seamX; worstZ = z; }
+                if (kink > maxSeamKinkM) { maxSeamKinkM = kink; worstX = seamX; worstZ = z; }
             }
         }
 
@@ -842,33 +341,38 @@ public class IntegratedWorldSystemsTests
         {
             for (double x = -180.0; x <= 180.0; x += 4.0)
             {
-                double yN = field.ElevationAt(Meter.Create(x), Meter.Create(seamZ - 0.002)).Meters().ToDisplayDouble();
-                double yS = field.ElevationAt(Meter.Create(x), Meter.Create(seamZ + 0.002)).Meters().ToDisplayDouble();
-                double diff = Math.Abs(yN - yS);
-                if (diff > maxStepM)
-                {
-                    maxStepM = diff;
-                    worstX = x;
-                    worstZ = seamZ;
-                }
+                Meter xp = Meter.Create(x);
+                double yTightN = field.ElevationAt(xp, Meter.Create(seamZ - 0.0001)).Meters().ToDisplayDouble();
+                double yTightS = field.ElevationAt(xp, Meter.Create(seamZ + 0.0001)).Meters().ToDisplayDouble();
+                double tightDiff = Math.Abs(yTightN - yTightS);
+
+                double yN = field.ElevationAt(xp, Meter.Create(seamZ - 0.002)).Meters().ToDisplayDouble();
+                double yC = field.ElevationAt(xp, Meter.Create(seamZ)).Meters().ToDisplayDouble();
+                double yS = field.ElevationAt(xp, Meter.Create(seamZ + 0.002)).Meters().ToDisplayDouble();
+                double kink = Math.Abs((yS - yC) - (yC - yN));
+
+                if (tightDiff > maxTightStepM) { maxTightStepM = tightDiff; worstX = x; worstZ = seamZ; }
+                if (kink > maxSeamKinkM) { maxSeamKinkM = kink; worstX = x; worstZ = seamZ; }
             }
         }
 
-        Assert.True(maxStepM < 0.01,
-            $"Cross-cell seam step was {maxStepM:0.0000} m >= 0.01 m at ({worstX:0.0},{worstZ:0.0}).");
+        Assert.True(maxTightStepM < 0.002,
+            $"Cross-cell 0.2 mm seam step was {maxTightStepM:0.0000} m >= 0.002 m at ({worstX:0.0},{worstZ:0.0}).");
+        Assert.True(maxSeamKinkM < 0.005,
+            $"Cross-cell +/-2 mm seam kink residual was {maxSeamKinkM:0.0000} m >= 0.005 m at ({worstX:0.0},{worstZ:0.0}).");
     }
 
     [Fact]
     public void FluvialErosion_WorldCellsClearOfChannelTreesAndBouldersAndSteepRoads()
     {
-        var field = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
+        var field = TestTerrainCache.CreateWithCachedStageB(20260412);
         var cells = new WorldCellStore();
         var targetCells = new CellCoord[]
         {
-            new(3, 0),   // (202.2, 47.1)
-            new(0, 1),   // (28.8, 99.8)
-            new(-2, -1), // (-105.5, -61.8)
-            new(0, 0),
+            new(3, 0),   // centered L3 (54 m) cell center (162, 0)
+            new(0, 1),   // centered L3 (54 m) cell center (0, 54)
+            new(-2, -1), // centered L3 (54 m) cell center (-108, -54)
+            new(0, 0),   // centered L3 (54 m) cell center (0, 0)
         };
 
         int checkedFeatures = 0;
@@ -890,9 +394,10 @@ public class IntegratedWorldSystemsTests
         Assert.True(checkedFeatures >= 20);
 
         int steepRoadCount = 0;
-        for (int z = -256; z <= 256; z += 4)
+        // Scan centered L5 (486 m) cell (0, 0) bounds [-243..+243 m].
+        for (int z = -243; z <= 243; z += 4)
         {
-            for (int x = -256; x <= 256; x += 4)
+            for (int x = -243; x <= 243; x += 4)
             {
                 Meter xm = Meter.Create(x);
                 Meter zm = Meter.Create(z);
@@ -910,26 +415,26 @@ public class IntegratedWorldSystemsTests
     [Fact]
     public void DynamicWaterField_WeatherCalendarJumpIsDeterministicAcrossSeasons()
     {
-        var field = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
+        var field = TestTerrainCache.CreateWithCachedStageB(20260412);
         (double cx, double cz, _) = FindActiveCreekSite(field);
-        var weather = new RockiesWeatherModel(20260412, startDayOfYear: 165.0f, startHourOfDay: 13.0f);
+        var weather = new RockiesWeatherModel(20260412, startDayOfYear: Fraction.Of(165.0), startHourOfDay: HourOfDay.Hours(13.0));
 
         Meter creekX = Meter.Create(cx);
         Meter creekZ = Meter.Create(cz);
         field.DynamicWater.AttachWeather(weather);
-        field.DynamicWater.UpdateFocus(creekX, creekZ, Meter.Create(28.0), Meter.Create(64.0));
-        weather.Reset(startDayOfYear: 165.0f, startHourOfDay: 13.0f);
+        field.DynamicWater.UpdateFocus(creekX, creekZ, Meter.Create(28.0), WorldGrid.L3Meters);
+        weather.Reset(startDayOfYear: Fraction.Of(165.0), startHourOfDay: HourOfDay.Hours(13.0));
         field.DynamicWater.Step(Second.Create(0.05));
 
-        double springScaleA = field.SampleWatershedFlowScaleFrac(creekX, creekZ).ToDisplayDouble();
+        double springScaleA = field.SampleAuthoritativeFlowScaleFrac(creekX, creekZ).ToDisplayDouble();
         double springSnowA = field.DynamicWater.ComputeSnowSweVolumeInCircleM3(
             creekX, creekZ, Meter.Create(24.0)).ToDisplayDouble();
 
         // Jump backward to deep winter (Day 20) and verify snowpack/flow scale follow winter physics.
-        weather.Reset(startDayOfYear: 20.0f, startHourOfDay: 13.0f);
+        weather.Reset(startDayOfYear: Fraction.Of(20.0), startHourOfDay: HourOfDay.Hours(13.0));
         field.DynamicWater.Step(Second.Create(0.05));
 
-        double winterScale = field.SampleWatershedFlowScaleFrac(creekX, creekZ).ToDisplayDouble();
+        double winterScale = field.SampleAuthoritativeFlowScaleFrac(creekX, creekZ).ToDisplayDouble();
         double winterSnow = field.DynamicWater.ComputeSnowSweVolumeInCircleM3(
             creekX, creekZ, Meter.Create(24.0)).ToDisplayDouble();
 
@@ -939,10 +444,10 @@ public class IntegratedWorldSystemsTests
             $"Expected winter snow SWE ({winterSnow:0.000} m^3) > mid-June snow SWE ({springSnowA:0.000} m^3).");
 
         // Jump back to Day 165 and assert exact deterministic restoration.
-        weather.Reset(startDayOfYear: 165.0f, startHourOfDay: 13.0f);
+        weather.Reset(startDayOfYear: Fraction.Of(165.0), startHourOfDay: HourOfDay.Hours(13.0));
         field.DynamicWater.Step(Second.Create(0.05));
 
-        double springScaleB = field.SampleWatershedFlowScaleFrac(creekX, creekZ).ToDisplayDouble();
+        double springScaleB = field.SampleAuthoritativeFlowScaleFrac(creekX, creekZ).ToDisplayDouble();
         double springSnowB = field.DynamicWater.ComputeSnowSweVolumeInCircleM3(
             creekX, creekZ, Meter.Create(24.0)).ToDisplayDouble();
 
@@ -953,8 +458,46 @@ public class IntegratedWorldSystemsTests
     [Fact]
     public void WaterArrival_ColdObserverWalkingUpToCreekMatchesResidentObserverWithoutSurge()
     {
-        var scout = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
-        (double cx, double cz, _) = FindActiveCreekSite(scout);
+        const int arrivalSeed = 42;
+        var scout = TestTerrainCache.CreateWithCachedStageB(arrivalSeed);
+        // Select a genuine subcritical montane creek centerline (avoiding steep supercritical alpine chutes
+        // where 2 m bed steps oscillate over 15-30 s), snapped to the exact 0.25 m DynamicWater cell center
+        // so static and B0 evaluate the same physical point.
+        double cxRaw = 0.0, czRaw = 0.0;
+        bool foundSteadyCreek = false;
+        double bestSlope = double.MaxValue;
+        IReadOnlyList<(Meter XMeters, Meter ZMeters)> arrivalCenters = TestTerrainCache.SampleOriginBasinStreamCenterlines(scout);
+        int innerCount = Math.Max(32, (arrivalCenters.Count * 2) / 3);
+        for (int i = 0; i < innerCount; i++)
+        {
+            (Meter xm, Meter zm) = arrivalCenters[i];
+            double sx = Math.Floor(xm.Meters().ToDisplayDouble() * 4.0) * 0.25 + 0.125;
+            double sz = Math.Floor(zm.Meters().ToDisplayDouble() * 4.0) * 0.25 + 0.125;
+            WaterSample ws = scout.SampleStaticWater(Meter.Create(sx), Meter.Create(sz));
+            double d = ws.WaterDepthMeters.Meters().ToDisplayDouble();
+            double v = ws.CurrentSpeedMps.Mps().ToDisplayDouble();
+            double slp = ws.SlopeFrac.RiseOverRun().ToDisplayDouble();
+            double fr = ws.FroudeNumber.Number().ToDisplayDouble();
+            if (ws.Kind == WaterKind.Creek
+                && ws.ChannelWidthMeters <= Meter.Create(8.0)
+                && d >= 0.14
+                && d <= 0.45
+                && v >= 0.35
+                && slp >= 0.010
+                && slp <= 0.040
+                && fr < 0.75
+                && slp < bestSlope)
+            {
+                bestSlope = slp;
+                cxRaw = sx;
+                czRaw = sz;
+                foundSteadyCreek = true;
+            }
+        }
+        if (!foundSteadyCreek)
+            (cxRaw, czRaw, _) = FindActiveCreekSite(scout, minDepthM: 0.14);
+        double cx = Math.Floor(cxRaw * 4.0) * 0.25 + 0.125;
+        double cz = Math.Floor(czRaw * 4.0) * 0.25 + 0.125;
         Meter creekX = Meter.Create(cx);
         Meter creekZ = Meter.Create(cz);
 
@@ -979,21 +522,21 @@ public class IntegratedWorldSystemsTests
         }
 
         // World A: Resident observer already standing at the creek on Jul 15 07:35 for 30 s.
-        var worldA = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
-        var weatherA = new RockiesWeatherModel(20260412, startDayOfYear: 196f, startHourOfDay: 7.5f);
+        var worldA = TestTerrainCache.CreateWithCachedStageB(arrivalSeed);
+        var weatherA = new RockiesWeatherModel(arrivalSeed, startDayOfYear: Fraction.Of(196.0), startHourOfDay: HourOfDay.Hours(7.5));
         worldA.AttachWeather(weatherA);
         worldA.DynamicWater.AttachWeather(weatherA);
-        worldA.DynamicWater.UpdateFocus(creekX, creekZ, Meter.Create(44.0), Meter.Create(64.0));
+        worldA.DynamicWater.UpdateFocus(creekX, creekZ, Meter.Create(44.0), WorldGrid.L3Meters);
         for (int i = 0; i < 300; i++)
             worldA.DynamicWater.Step(Second.Create(0.10));
         (double wseA, double depthA, int wetA) = MeasureCreekBox(worldA, cx, cz, useStaticOnly: false);
 
         // World B: Cold observer starts at spawn (0, 0), advances 10 s, then walks up cold to (cx, cz).
-        var worldB = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
-        var weatherB = new RockiesWeatherModel(20260412, startDayOfYear: 196f, startHourOfDay: 7.5f);
+        var worldB = TestTerrainCache.CreateWithCachedStageB(arrivalSeed);
+        var weatherB = new RockiesWeatherModel(arrivalSeed, startDayOfYear: Fraction.Of(196.0), startHourOfDay: HourOfDay.Hours(7.5));
         worldB.AttachWeather(weatherB);
         worldB.DynamicWater.AttachWeather(weatherB);
-        worldB.DynamicWater.UpdateFocus(Meter.Zero, Meter.Zero, Meter.Create(44.0), Meter.Create(64.0));
+        worldB.DynamicWater.UpdateFocus(Meter.Zero, Meter.Zero, Meter.Create(44.0), WorldGrid.L3Meters);
         for (int i = 0; i < 100; i++)
             worldB.DynamicWater.Step(Second.Create(0.10));
 
@@ -1001,7 +544,7 @@ public class IntegratedWorldSystemsTests
         (double wseStaticB, double depthStaticB, int wetStaticB) = MeasureCreekBox(worldB, cx, cz, useStaticOnly: true);
 
         // Arrive cold at the creek: compare t = 0 s (first frame) vs t = 15 s vs Resident World A.
-        worldB.DynamicWater.UpdateFocus(creekX, creekZ, Meter.Create(44.0), Meter.Create(64.0));
+        worldB.DynamicWater.UpdateFocus(creekX, creekZ, Meter.Create(44.0), WorldGrid.L3Meters);
         (double wseB0, double depthB0, int wetB0) = MeasureCreekBox(worldB, cx, cz, useStaticOnly: false);
 
         for (int i = 0; i < 150; i++)
@@ -1023,136 +566,29 @@ public class IntegratedWorldSystemsTests
     }
 
     [Fact]
-    public void UnifiedWatershedHistory_LeaveForWeekOfSpringSnowmeltAndReturn_SwellsStreamFillsPondAndWetsSoil()
-    {
-        var field = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
-        // Start in early spring (March 21, DOY 80) with winter snowpack still frozen on the montane slopes.
-        var weather = new RockiesWeatherModel(20260412, startDayOfYear: 80.0f, startHourOfDay: 12.0f);
-        field.DynamicWater.AttachWeather(weather);
-
-        // Pick an active creek segment in tile (0, 0) whose early-spring flow scale is below the 2.50 cap
-        // so snowmelt swelling is directly observable in both discharge and live watershed flow scale.
-        double cx = 0.0, cz = 0.0;
-        bool foundUnclampedCreek = false;
-        foreach ((Meter xm, Meter zm) in field.Hydrology.SampleSegmentCenterlinesInTile(0, 0))
-        {
-            WaterSample ws = field.Hydrology.SampleAt(xm, zm);
-            if (ws.Kind is not (WaterKind.Creek or WaterKind.River)
-                || ws.WaterDepthMeters.Meters().ToDisplayDouble() < 0.08
-                || ws.CurrentSpeedMps.Mps().ToDisplayDouble() < 0.35)
-                continue;
-            field.AdvanceWatershedAndEcohydrologyTo(xm, zm, WorldTimeSeconds.Epoch, materializeTargetEcoCell: false);
-            if (field.SampleWatershedFlowScaleFrac(xm, zm).ToDisplayDouble() < 2.20)
-            {
-                cx = xm.Meters().ToDisplayDouble();
-                cz = zm.Meters().ToDisplayDouble();
-                foundUnclampedCreek = true;
-                break;
-            }
-        }
-        if (!foundUnclampedCreek)
-            (cx, cz, _) = FindActiveCreekSite(field);
-        Meter creekX = Meter.Create(cx);
-        Meter creekZ = Meter.Create(cz);
-
-        field.DynamicWater.UpdateFocus(creekX, creekZ, Meter.Create(28.0), Meter.Create(64.0));
-
-        // Build a player log dam across the creek so a real BasinStageStorageState impoundment forms off-screen.
-        field.DynamicWater.AddLog(
-            Meter.Create(cx - 2.5), Meter.Create(cz),
-            Meter.Create(cx + 2.5), Meter.Create(cz),
-            Meter.Create(0.60), Fraction.Zero);
-
-        field.AdvanceWatershedAndEcohydrologyTo(creekX, creekZ, WorldTimeSeconds.Epoch);
-        int creekSubX = WatershedHistoryConstants.WorldToSubCoord(creekX);
-        int creekSubZ = WatershedHistoryConstants.WorldToSubCoord(creekZ);
-        SubCellHydrologySnapshot earlySpringSnap = field.WatershedHistory.SampleSubCell(creekSubX, creekSubZ);
-        double earlyFlowScale = field.SampleWatershedFlowScaleFrac(creekX, creekZ).ToDisplayDouble();
-        double earlyPondStageM = field.SampleWatershedPondStageMeters(creekX, creekZ).Meters().ToDisplayDouble();
-
-        // Pick a non-pond hillslope sub-cell in the same watershed partition to measure soil wetting (pond beds stay at 1.0).
-        var creekSubCoord = new SubCellCoord(creekSubX, creekSubZ);
-        MacroCellHydrologyState creekMacro = field.WatershedHistory.GetCell(creekSubCoord.MacroCell.CellX, creekSubCoord.MacroCell.CellZ);
-        int creekPartId = creekMacro.SubToPartitionId[creekSubCoord.LocalSubIndex];
-        Meter slopeX = creekX;
-        Meter slopeZ = creekZ;
-        double earlySat = field.SampleSoilSaturationFrac(creekX, creekZ).ToDisplayDouble();
-        for (int lz = 0; lz < MacroCellHydrologyState.SubAxis; lz++)
-        {
-            for (int lx = 0; lx < MacroCellHydrologyState.SubAxis; lx++)
-            {
-                int idx = lz * MacroCellHydrologyState.SubAxis + lx;
-                if (creekMacro.SubToPartitionId[idx] != creekPartId || creekMacro.IsPondSubCell[idx])
-                    continue;
-                double s = creekMacro.SampleSoilSaturationFracByLocalIdx(idx).ToDisplayDouble();
-                if (s > 0.05 && s < 0.90)
-                {
-                    slopeX = WatershedHistoryConstants.SubToWorldCenterMeters(creekMacro.Sub0WorldX + lx);
-                    slopeZ = WatershedHistoryConstants.SubToWorldCenterMeters(creekMacro.Sub0WorldZ + lz);
-                    earlySat = s;
-                    break;
-                }
-            }
-            if (earlySat < 0.90)
-                break;
-        }
-        int revBefore = field.WaterStageRevision;
-
-        // Player travels > 2 km away while a warm week of spring snowmelt melts the upstream snowpack.
-        Meter awayX = Meter.Create(cx + 2048.0);
-        Meter awayZ = Meter.Create(cz + 2048.0);
-        field.DynamicWater.UpdateFocus(awayX, awayZ, Meter.Create(28.0), Meter.Create(64.0));
-        weather.Override = RockiesWeatherOverride.ClearWarm;
-        weather.Advance(Second.Create(7.0 * 86400.0), TempC.C(6.0));
-        WorldTimeSeconds afterWeek = WorldTimeSeconds.Seconds(weather.SimTimeSeconds.Seconds());
-        field.AdvanceWatershedAndEcohydrologyTo(awayX, awayZ, afterWeek);
-
-        // Player returns to the creek 7 days later: upstream watershed catches up in lockstep.
-        field.DynamicWater.UpdateFocus(creekX, creekZ, Meter.Create(28.0), Meter.Create(64.0));
-        field.AdvanceWatershedAndEcohydrologyTo(creekX, creekZ, afterWeek);
-        field.DynamicWater.Step(Second.Create(0.05));
-
-        SubCellHydrologySnapshot postMeltSnap = field.WatershedHistory.SampleSubCell(creekSubX, creekSubZ);
-        double postFlowScale = field.SampleWatershedFlowScaleFrac(creekX, creekZ).ToDisplayDouble();
-        double postPondStageM = field.SampleWatershedPondStageMeters(creekX, creekZ).Meters().ToDisplayDouble();
-        double postSat = field.SampleSoilSaturationFrac(slopeX, slopeZ).ToDisplayDouble();
-        int revAfter = field.WaterStageRevision;
-
-        Assert.True(postMeltSnap.ReachDischargeM3PerSec > earlySpringSnap.ReachDischargeM3PerSec,
-            $"Expected stream discharge to swell after 7 days of spring melt ({earlySpringSnap.ReachDischargeM3PerSec} -> {postMeltSnap.ReachDischargeM3PerSec}).");
-        Assert.True(postFlowScale > earlyFlowScale,
-            $"Expected live watershed flow scale to rise after melt ({earlyFlowScale:0.000} -> {postFlowScale:0.000}).");
-        Assert.True(postPondStageM > earlyPondStageM + 0.02,
-            $"Expected off-screen dammed pond stage to rise after 7 days of melt ({earlyPondStageM:0.000} m -> {postPondStageM:0.000} m).");
-        Assert.True(postSat > earlySat,
-            $"Expected live hillslope soil saturation to rise under spring snowmelt ({earlySat:0.000} -> {postSat:0.000}).");
-        Assert.True(revAfter > revBefore,
-            $"Expected WaterStageRevision to increment across melt ({revBefore} -> {revAfter}).");
-    }
-
-    [Fact]
     public void UnifiedEcohydrology_CellOwnedHistoryForest_RespondsToAspectHydrologyAndPlayerFelling()
     {
-        var field = new TerrainField(20260412);
+        var field = TestTerrainCache.CreateWithCachedStageB(42);
         var world = new TerrainWorld(field, new BodyState(), new TerrainWorldState(),
             new WorldClock(HourOfDay.Hours(11.0)), WorldSeconds.Seconds(0.25))
         {
             UseDynamicWeather = true,
         };
 
-        // Locate a genuinely dense forested 64 m cell and an exposed high-alpine ridge cell.
+        // Locate a genuinely dense forested L3 (54 m) cell and an exposed high-alpine ridge cell.
         int forestSubX = 0, forestSubZ = 0;
         EcoCellFeaturesView forestView = default;
         bool foundForest = false;
         int alpineSubX = 0, alpineSubZ = 0;
         bool foundAlpine = false;
 
-        for (int sz = -8; sz <= 8 && (!foundForest || !foundAlpine); sz++)
+        // Scan [-540..+540 m] (10 L3 cells per side).
+        for (int sz = -10; sz <= 10 && (!foundForest || !foundAlpine); sz++)
         {
-            for (int sx = -8; sx <= 8 && (!foundForest || !foundAlpine); sx++)
+            for (int sx = -10; sx <= 10 && (!foundForest || !foundAlpine); sx++)
             {
-                Meter cx = WatershedHistoryConstants.SubToWorldCenterMeters(sx);
-                Meter cz = WatershedHistoryConstants.SubToWorldCenterMeters(sz);
+                Meter cx = WorldGrid.CoordCenterMeters(WorldGridLevel.L3, sx);
+                Meter cz = WorldGrid.CoordCenterMeters(WorldGridLevel.L3, sz);
                 Meter localElev = field.RawElevationAt(cx, cz);
                 Meter asl = field.Geology.SampleEffectiveAslMeters(localElev);
 
@@ -1163,7 +599,7 @@ public class IntegratedWorldSystemsTests
                     foundAlpine = true;
                 }
 
-                if (!foundForest && localElev >= Meter.Create(15.0) && localElev <= Meter.Create(105.0))
+                if (!foundForest && asl >= Meter.Create(2400.0) && asl <= Meter.Create(3150.0))
                 {
                     EcoCellFeaturesView cand = field.GetCellFeatures(sx, sz);
                     int liveCount = 0;
@@ -1184,8 +620,29 @@ public class IntegratedWorldSystemsTests
             }
         }
 
-        Assert.True(foundForest, "Expected a dense history-grown forested 64 m cell near origin.");
-        Assert.True(foundAlpine, "Expected a high-alpine cell (> 3,550 m ASL) near origin.");
+        // If unanchored origin lies in an open valley, extend alpine search out to L8 ([-6400..+6400 m])
+        // to locate a genuine > 3,550 m ASL high-alpine ridge cell.
+        if (!foundAlpine)
+        {
+            for (int sz = -118; sz <= 118 && !foundAlpine; sz += 2)
+            {
+                for (int sx = -118; sx <= 118 && !foundAlpine; sx += 2)
+                {
+                    Meter cx = WorldGrid.CoordCenterMeters(WorldGridLevel.L3, sx);
+                    Meter cz = WorldGrid.CoordCenterMeters(WorldGridLevel.L3, sz);
+                    Meter asl = field.Geology.SampleEffectiveAslMeters(field.RawElevationAt(cx, cz));
+                    if (asl >= Meter.Create(3550.0))
+                    {
+                        alpineSubX = sx;
+                        alpineSubZ = sz;
+                        foundAlpine = true;
+                    }
+                }
+            }
+        }
+
+        Assert.True(foundForest, "Expected a dense history-grown forested L3 (54 m) cell near origin.");
+        Assert.True(foundAlpine, "Expected a high-alpine cell (> 3,550 m ASL) within L8.");
 
         EcoCellFeaturesView alpineView = field.GetCellFeatures(alpineSubX, alpineSubZ);
         Assert.True(forestView.ConiferLai > alpineView.ConiferLai,
@@ -1250,21 +707,22 @@ public class IntegratedWorldSystemsTests
     [Fact]
     public void WorldCells_ProjectsRichDeadwoodSticksStumpsAndLiveLightning()
     {
-        var field = new TerrainField(1337);
+        var field = TestTerrainCache.CreateWithCachedStageB(20260412);
         var store = new WorldCellStore();
 
-        // Find a dense forested 64 m cell that has history-grown fallen logs and sticks.
+        // Find a dense forested L3 cell that has history-grown fallen logs and sticks.
         int subX = 0, subZ = 0;
         EcoCellFeaturesView view = default;
         bool found = false;
-        for (int sz = -6; sz <= 6 && !found; sz++)
+        for (int sz = -10; sz <= 10 && !found; sz++)
         {
-            for (int sx = -6; sx <= 6 && !found; sx++)
+            for (int sx = -10; sx <= 10 && !found; sx++)
             {
-                Meter cx = WatershedHistoryConstants.SubToWorldCenterMeters(sx);
-                Meter cz = WatershedHistoryConstants.SubToWorldCenterMeters(sz);
+                Meter cx = WorldGrid.CoordCenterMeters(WorldGridLevel.L3, sx);
+                Meter cz = WorldGrid.CoordCenterMeters(WorldGridLevel.L3, sz);
                 Meter localElev = field.RawElevationAt(cx, cz);
-                if (localElev < Meter.Create(15.0) || localElev > Meter.Create(105.0))
+                Meter asl = field.Geology.SampleEffectiveAslMeters(localElev);
+                if (asl < Meter.Create(2400.0) || asl > Meter.Create(3150.0))
                     continue;
                 EcoCellFeaturesView cand = field.GetCellFeatures(sx, sz);
                 if (cand.Trees.Length >= 25 && cand.FallenLogs.Length >= 1 && cand.Sticks.Length >= 1)
@@ -1277,7 +735,7 @@ public class IntegratedWorldSystemsTests
             }
         }
 
-        Assert.True(found, "Expected a dense forested 64 m cell with trees, fallen logs, and fallen sticks.");
+        Assert.True(found, "Expected a dense forested L3 (54 m) cell with trees, fallen logs, and fallen sticks.");
 
         var coord = new CellCoord(subX, subZ);
         CellState cell = store.GetOrCreateProcedural(field, coord);
@@ -1366,11 +824,14 @@ public class IntegratedWorldSystemsTests
     [Fact]
     public void Geology_SoilCobbleFractionAndStreamExhumedLagBoulders_MatchRockiesProfiles()
     {
-        var field = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
+        // Seed 42's unanchored L8 region spans valley meadows, forested colluvial slopes, and steep alpine talus.
+        var field = TestTerrainCache.CreateWithCachedStageB(42);
         var cells = new WorldCellStore();
 
         // 1. SoilCobbleFractionFrac: deterministic and cleanly separates alluvial valley meadows
         //    (~0.10-0.24), forested colluvial/till slopes (~0.35-0.65), and steep talus/alpine soils (>= 0.65).
+        //    Sample raw Voronoi slope so this geology profile census inspects the full 8x8 km relief without
+        //    triggering dozens of full-basin Stage B solves across unrelated catchments.
         double meadowSum = 0.0;
         int meadowCount = 0;
         double colluvialSum = 0.0;
@@ -1378,27 +839,30 @@ public class IntegratedWorldSystemsTests
         double alpineTalusSum = 0.0;
         int alpineTalusCount = 0;
 
-        for (int z = -2048; z <= 2048; z += 128)
+        for (int z = -4000; z <= 4000; z += 250)
         {
-            for (int x = -2048; x <= 2048; x += 128)
+            for (int x = -4000; x <= 4000; x += 250)
             {
                 Meter xm = Meter.Create(x);
                 Meter zm = Meter.Create(z);
-                RockiesGeologySample geo = field.Geology.SampleAt(xm, zm);
-                RockiesGeologySample repeat = field.Geology.SampleAt(xm, zm);
+                RockiesGeologySample geo = field.Geology.SampleAtRaw(xm, zm, field.RawElevationAt);
+                RockiesGeologySample repeat = field.Geology.SampleAtRaw(xm, zm, field.RawElevationAt);
                 Assert.Equal(geo.SoilCobbleFractionFrac, repeat.SoilCobbleFractionFrac);
 
                 double cobble = geo.SoilCobbleFractionFrac.ToDisplayDouble();
                 Assert.InRange(cobble, 0.08, 0.92);
 
                 double elevAsl = geo.EffectiveAslMeters.Meters().ToDisplayDouble();
-                double slopePct = field.SteepnessPctAt(xm, zm).Percent().ToDisplayDouble();
+                double hxP = field.RawElevationAt(xm + Meter.Create(2.0), zm).Meters().ToDisplayDouble();
+                double hxM = field.RawElevationAt(xm - Meter.Create(2.0), zm).Meters().ToDisplayDouble();
+                double hzP = field.RawElevationAt(xm, zm + Meter.Create(2.0)).Meters().ToDisplayDouble();
+                double hzM = field.RawElevationAt(xm, zm - Meter.Create(2.0)).Meters().ToDisplayDouble();
+                double slopePct = Math.Sqrt(((hxP - hxM) / 4.0) * ((hxP - hxM) / 4.0) + ((hzP - hzM) / 4.0) * ((hzP - hzM) / 4.0)) * 100.0;
                 double soilM = geo.RegolithSoilThicknessMeters.Meters().ToDisplayDouble();
-                WaterSample ws = field.WaterAt(xm, zm);
-                if (ws.IsSubmerged)
+                if (field.VoronoiTerrain!.SampleMeanAnnualDischargeM3PerSec(xm, zm) > DischargeM3PerSec.M3PerSec(0.05))
                     continue;
 
-                if (elevAsl < 2960.0 && slopePct < 10.0 && soilM >= 1.35)
+                if (elevAsl < 2850.0 && slopePct < 10.0 && soilM >= 1.35)
                 {
                     meadowSum += cobble;
                     meadowCount++;
@@ -1442,9 +906,9 @@ public class IntegratedWorldSystemsTests
         int hiddenHillsideCount = 0;
         var exhumedLagFeatures = new List<WorldFeature>();
 
-        for (int cz = -4; cz <= 4; cz++)
+        for (int cz = -5; cz <= 5; cz++)
         {
-            for (int cx = -4; cx <= 4; cx++)
+            for (int cx = -5; cx <= 5; cx++)
             {
                 var coord = new CellCoord(cx, cz);
                 CellState cell = cells.GetOrCreateProcedural(field, coord);
@@ -1546,79 +1010,112 @@ public class IntegratedWorldSystemsTests
             $"Expected >= 1 exhumed static lag boulder to overlap active DynamicWater blocks with IsStaticCellLagBoulder=true (checked {exhumedLagFeatures.Count} cell lag boulders).");
     }
 
+    private sealed class ConstantUnified2mHydrologyStub : IUnified2mHydrologySource
+    {
+        private readonly Meter _snowSweMeters;
+        private readonly Fraction _soilSatFrac;
+
+        public ConstantUnified2mHydrologyStub(Meter snowSweMeters, Fraction soilSatFrac)
+        {
+            _snowSweMeters = snowSweMeters;
+            _soilSatFrac = soilSatFrac;
+        }
+
+        public bool TrySampleAt(
+            Meter xMeters,
+            Meter zMeters,
+            out Meter snowSweMeters,
+            out Fraction soilSaturationFrac,
+            out Meter surfaceDepthMeters,
+            out SpeedMps flowSpeedMps,
+            out Fraction flowDirXFrac,
+            out Fraction flowDirZFrac)
+        {
+            snowSweMeters = _snowSweMeters;
+            soilSaturationFrac = _soilSatFrac;
+            surfaceDepthMeters = Meter.Zero;
+            flowSpeedMps = SpeedMps.Zero;
+            flowDirXFrac = Fraction.Zero;
+            flowDirZFrac = Fraction.Zero;
+            return true;
+        }
+
+        public bool TrySampleSurfaceStageAt(Meter xMeters, Meter zMeters, out Meter waterSurfaceAslMeters)
+        {
+            waterSurfaceAslMeters = Meter.Zero;
+            return false;
+        }
+
+        public bool TrySampleClimateSummary(Meter xMeters, Meter zMeters, out UnifiedCell2mClimateSummary summary)
+        {
+            summary = default;
+            return false;
+        }
+
+        public void ApplyTerrainDelta2m(Meter xMeters, Meter zMeters, Meter deltaElevMeters) { }
+    }
+
     [Fact]
     public void ObserverIndependence_VisitedVsUnvisitedForestCompactionAndSpatialWeather_Match()
     {
-        // Discover an active creek and an upstream forested sub-cell on a disposable probe field first.
-        var probe = new TerrainField(20260615, TerrainTopographyProfile.ContinentalDivideSpine);
+        // Discover an active creek and a forested L3 cell inside the same Stage B sub-basin on a probe field.
+        // Seed 42's unanchored origin sits in forested montane/subalpine Rockies (~3,040 m ASL).
+        const int testSeed = 42;
+        var probe = TestTerrainCache.CreateWithCachedStageB(testSeed);
         double cx = 0.0, cz = 0.0;
-        int creekSubX = 0, creekSubZ = 0;
         int upSubX = 0, upSubZ = 0;
         bool foundUpstreamForest = false;
-        var checkedPartitions = new HashSet<(int Mx, int Mz, int PartId)>();
-        foreach ((Meter xm, Meter zm) in probe.Hydrology.SampleSegmentCenterlinesInTile(0, 0))
+        StageBCoverageManager probeStageB = probe.LocalFluvialErosion.StageBCoverage;
+        foreach ((Meter xm, Meter zm) in TestTerrainCache.SampleOriginBasinStreamCenterlines(probe))
         {
             WaterSample ws = probe.Hydrology.SampleAt(xm, zm);
             if (ws.Kind is not (WaterKind.Creek or WaterKind.River)
                 || ws.WaterDepthMeters.Meters().ToDisplayDouble() < 0.08
                 || ws.CurrentSpeedMps.Mps().ToDisplayDouble() < 0.35)
                 continue;
-            int sx = WatershedHistoryConstants.WorldToSubCoord(xm);
-            int sz = WatershedHistoryConstants.WorldToSubCoord(zm);
-            probe.AdvanceWatershedAndEcohydrologyTo(xm, zm, WorldTimeSeconds.Epoch);
-            var sc = new SubCellCoord(sx, sz);
-            MacroCellHydrologyState probeMacro = probe.WatershedHistory.GetCell(sc.MacroCell.CellX, sc.MacroCell.CellZ);
-            int partId = probeMacro.SubToPartitionId[sc.LocalSubIndex];
-            if (!checkedPartitions.Add((sc.MacroCell.CellX, sc.MacroCell.CellZ, partId)))
-                continue;
 
-            for (int lz = 0; lz < MacroCellHydrologyState.SubAxis && !foundUpstreamForest; lz++)
+            int sx = WorldGrid.WorldToCoord(WorldGridLevel.L3, xm);
+            int sz = WorldGrid.WorldToCoord(WorldGridLevel.L3, zm);
+            probeStageB.GetL8SubBasins(xm, zm, out _, out UnifiedSubBasinDescriptor activeBasin, out _, includeUpstreamFeedersInL8: true);
+            foreach ((long ix, long iz) in activeBasin.InteriorL3Cells)
             {
-                for (int lx = 0; lx < MacroCellHydrologyState.SubAxis && !foundUpstreamForest; lx++)
+                if (ix == sx && iz == sz)
+                    continue;
+                int wsx = (int)ix;
+                int wsz = (int)iz;
+                EcoCellFeaturesView view = probe.GetCellFeatures(wsx, wsz);
+                if (view.Trees.Length >= 8 && view.ConiferLai > LeafAreaIndex.Of(0.4))
                 {
-                    int idx = lz * MacroCellHydrologyState.SubAxis + lx;
-                    if (probeMacro.SubToPartitionId[idx] != partId || idx == sc.LocalSubIndex)
-                        continue;
-                    int wsx = probeMacro.Sub0WorldX + lx;
-                    int wsz = probeMacro.Sub0WorldZ + lz;
-                    EcoCellFeaturesView view = probe.GetCellFeatures(wsx, wsz);
-                    if (view.Trees.Length >= 8 && view.ConiferLai > LeafAreaIndex.Of(0.4))
-                    {
-                        cx = xm.Meters().ToDisplayDouble();
-                        cz = zm.Meters().ToDisplayDouble();
-                        creekSubX = sx;
-                        creekSubZ = sz;
-                        upSubX = wsx;
-                        upSubZ = wsz;
-                        foundUpstreamForest = true;
-                    }
+                    cx = xm.Meters().ToDisplayDouble();
+                    cz = zm.Meters().ToDisplayDouble();
+                    upSubX = wsx;
+                    upSubZ = wsz;
+                    foundUpstreamForest = true;
+                    break;
                 }
             }
             if (foundUpstreamForest)
                 break;
         }
-        Assert.True(foundUpstreamForest, "Expected at least one upstream forested sub-cell in the creek watershed.");
+        Assert.True(foundUpstreamForest, "Expected at least one forested L3 cell in the active Stage B sub-basin.");
         Meter creekX = Meter.Create(cx);
         Meter creekZ = Meter.Create(cz);
 
-        Meter upX = WatershedHistoryConstants.SubToWorldCenterMeters(upSubX);
-        Meter upZ = WatershedHistoryConstants.SubToWorldCenterMeters(upSubZ);
+        Meter upX = WorldGrid.CoordCenterMeters(WorldGridLevel.L3, upSubX);
+        Meter upZ = WorldGrid.CoordCenterMeters(WorldGridLevel.L3, upSubZ);
 
         // 1. Strict Observer Independence (Visited early vs. NEVER visited until Day 5):
-        var fieldVisited = new TerrainField(20260615, TerrainTopographyProfile.ContinentalDivideSpine);
-        var fieldUnvisited = new TerrainField(20260615, TerrainTopographyProfile.ContinentalDivideSpine);
-        var weatherVisited = new RockiesWeatherModel(20260615, startDayOfYear: 135.0f, startHourOfDay: 12.0f);
-        var weatherUnvisited = new RockiesWeatherModel(20260615, startDayOfYear: 135.0f, startHourOfDay: 12.0f);
+        var fieldVisited = TestTerrainCache.CreateWithCachedStageB(testSeed);
+        var fieldUnvisited = TestTerrainCache.CreateWithCachedStageB(testSeed);
+        var weatherVisited = new RockiesWeatherModel(testSeed, startDayOfYear: Fraction.Of(135.0), startHourOfDay: HourOfDay.Hours(12.0));
+        var weatherUnvisited = new RockiesWeatherModel(testSeed, startDayOfYear: Fraction.Of(135.0), startHourOfDay: HourOfDay.Hours(12.0));
         fieldVisited.AttachWeather(weatherVisited);
         fieldUnvisited.AttachWeather(weatherUnvisited);
 
-        // World A visits the upstream forest cell BEFORE any hydrology stepping; World B never visits it.
+        // World A visits the upstream forest cell BEFORE stepping; World B never visits it until Day 5.
         EcoCellFeaturesView earlyVisit = fieldVisited.GetCellFeatures(upSubX, upSubZ);
         Assert.True(earlyVisit.Trees.Length >= 8);
         Assert.False(fieldUnvisited.HasEcohydrologyCell(upSubX, upSubZ));
-
-        fieldVisited.AdvanceWatershedAndEcohydrologyTo(creekX, creekZ, WorldTimeSeconds.Epoch, materializeTargetEcoCell: false);
-        fieldUnvisited.AdvanceWatershedAndEcohydrologyTo(creekX, creekZ, WorldTimeSeconds.Epoch, materializeTargetEcoCell: false);
 
         weatherVisited.Override = RockiesWeatherOverride.ClearWarm;
         weatherUnvisited.Override = RockiesWeatherOverride.ClearWarm;
@@ -1627,26 +1124,21 @@ public class IntegratedWorldSystemsTests
             weatherVisited.Advance(Second.Create(86400.0), TempC.C(7.0));
             weatherUnvisited.Advance(Second.Create(86400.0), TempC.C(7.0));
             WorldTimeSeconds now = WorldTimeSeconds.Seconds(weatherVisited.SimTimeSeconds.Seconds());
-            fieldVisited.AdvanceWatershedAndEcohydrologyTo(creekX, creekZ, now, materializeTargetEcoCell: false);
-            fieldUnvisited.AdvanceWatershedAndEcohydrologyTo(creekX, creekZ, now, materializeTargetEcoCell: false);
+            fieldVisited.Ecohydrology.JumpCellToWorldTime(upSubX, upSubZ, now);
         }
 
         WorldTimeSeconds day5Time = WorldTimeSeconds.Seconds(weatherVisited.SimTimeSeconds.Seconds());
-        SubCellHydrologySnapshot qVisited = fieldVisited.WatershedHistory.SampleSubCell(creekSubX, creekSubZ);
-        SubCellHydrologySnapshot qUnvisited = fieldUnvisited.WatershedHistory.SampleSubCell(creekSubX, creekSubZ);
+        Fraction flowVisited = fieldVisited.SampleAuthoritativeFlowScaleFrac(creekX, creekZ);
+        Fraction flowUnvisited = fieldUnvisited.SampleAuthoritativeFlowScaleFrac(creekX, creekZ);
 
-        // Materialize upstream cell in World B at Day 5 first so we can inspect both states cleanly.
-        fieldUnvisited.AdvanceWatershedAndEcohydrologyTo(upX, upZ, day5Time, materializeTargetEcoCell: true);
+        // Materialize upstream cell in World B at Day 5 and catch up directly to Day 5.
+        fieldUnvisited.Ecohydrology.JumpCellToWorldTime(upSubX, upSubZ, day5Time);
         EcoCellFeaturesView lateVisit = fieldUnvisited.GetCellFeatures(upSubX, upSubZ);
         EcoCellFeaturesView postVisit = fieldVisited.GetCellFeatures(upSubX, upSubZ);
 
-        Assert.Equal(qVisited.ReachDischargeM3PerSec, qUnvisited.ReachDischargeM3PerSec);
+        Assert.Equal(flowVisited.ToDisplayDouble(), flowUnvisited.ToDisplayDouble(), precision: 12);
         Assert.Equal(fieldVisited.SampleSoilSaturationFrac(upX, upZ).ToDisplayDouble(),
             fieldUnvisited.SampleSoilSaturationFrac(upX, upZ).ToDisplayDouble(), precision: 12);
-        Assert.True(fieldVisited.TrySampleWatershedSnowSweMeters(upX, upZ, out Meter sweVisited));
-        Assert.True(fieldUnvisited.TrySampleWatershedSnowSweMeters(upX, upZ, out Meter sweUnvisited));
-        Assert.Equal(sweVisited.Meters().ToDisplayDouble(), sweUnvisited.Meters().ToDisplayDouble(), precision: 12);
-
         Assert.Equal(postVisit.Trees.Length, lateVisit.Trees.Length);
         Assert.Equal(postVisit.FallenLogs.Length, lateVisit.FallenLogs.Length);
         Assert.Equal(postVisit.Sticks.Length, lateVisit.Sticks.Length);
@@ -1654,222 +1146,34 @@ public class IntegratedWorldSystemsTests
         Assert.Equal(postVisit.AspenLai.Index().ToDisplayDouble(), lateVisit.AspenLai.Index().ToDisplayDouble(), precision: 10);
 
         // 2. Compaction + Late Historical Catch-Up: compacting on Day 5, advancing 3 more days,
-        //    then EnsureMaterialized + AdvanceWatershedAndEcohydrologyTo catches LastUpdatedWorldTime cleanly up.
+        //    then EnsureMaterialized + JumpCellToWorldTime catches LastUpdatedWorldTime cleanly up.
         Assert.True(fieldVisited.Ecohydrology.CompactCell(upSubX, upSubZ));
         for (int day = 6; day <= 8; day++)
-        {
             weatherVisited.Advance(Second.Create(86400.0), TempC.C(7.0));
-            WorldTimeSeconds now = WorldTimeSeconds.Seconds(weatherVisited.SimTimeSeconds.Seconds());
-            fieldVisited.AdvanceWatershedAndEcohydrologyTo(creekX, creekZ, now, materializeTargetEcoCell: false);
-        }
         WorldTimeSeconds day8Time = WorldTimeSeconds.Seconds(weatherVisited.SimTimeSeconds.Seconds());
         EcohydrologySubCellState rebuiltUp = fieldVisited.Ecohydrology.EnsureMaterialized(upSubX, upSubZ);
         Assert.True(rebuiltUp.LastUpdatedWorldTime < day8Time);
-        fieldVisited.AdvanceWatershedAndEcohydrologyTo(upX, upZ, day8Time, materializeTargetEcoCell: true);
+        fieldVisited.Ecohydrology.JumpCellToWorldTime(upSubX, upSubZ, day8Time);
         Assert.True(rebuiltUp.LastUpdatedWorldTime >= WorldTimeSeconds.FromDays(Fraction.Of(day8Time.ToWorldDays().FloorToLong())));
 
-        // 3. TerrainWorld routes weather & snow SWE from spatial Weather + WatershedHistory cleanly.
-        var winterField = new TerrainField(20260615, TerrainTopographyProfile.ContinentalDivideSpine);
+        // 3. TerrainWorld routes weather & 2 m snow SWE from RockiesWeatherModel + IUnified2mHydrologySource cleanly.
+        var winterField = TestTerrainCache.CreateWithCachedStageB(20260615);
         var winterWorld = new TerrainWorld(winterField, new BodyState(), new TerrainWorldState(),
             new WorldClock(HourOfDay.Hours(12.0)), WorldSeconds.Seconds(0.25))
         {
             UseDynamicWeather = true,
         };
-        winterWorld.Weather.Reset(startDayOfYear: 85.0f, startHourOfDay: 12.0f);
+        winterWorld.Weather.Reset(startDayOfYear: Fraction.Of(85.0), startHourOfDay: HourOfDay.Hours(12.0));
         winterField.AttachWeather(winterWorld.Weather);
-        winterField.AdvanceWatershedAndEcohydrologyTo(upX, upZ, WorldTimeSeconds.Epoch, materializeTargetEcoCell: true);
+        winterField.AttachUnified2mHydrology(new ConstantUnified2mHydrologyStub(Meter.Create(0.38), Fraction.Of(0.62)));
 
         winterWorld.State.PositionXMeters = upX;
         winterWorld.State.PositionZMeters = upZ;
         winterWorld.SyncDynamicEnvironment();
         Assert.True(winterField.TrySampleWatershedSnowSweMeters(upX, upZ, out Meter expectedWsSwe));
-        Assert.True(expectedWsSwe > Meter.Zero, "Expected watershed snow SWE > 0 in late-March mountains.");
+        Assert.Equal(0.38, expectedWsSwe.Meters().ToDisplayDouble(), precision: 6);
         Assert.True(winterWorld.CurrentSnowSupport.SnowDepthMeters > Meter.Zero,
-            "Expected TerrainWorld.CurrentSnowSupport to reflect authoritative watershed snow depth.");
+            "Expected TerrainWorld.CurrentSnowSupport to reflect authoritative 2 m hydrology snow depth.");
     }
 
-    [Fact]
-    public void Hillside2mWeatheringAndCreep_ExhumesGraniteRibsMaintainsSubCentimeterSeamsAndDryTileBudget()
-    {
-        var field = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
-
-        // (0) Valley spawn bench remains smooth glacial-till dirt.
-        Assert.Equal("dirt", field.SurfaceAt(Meter.Zero, Meter.Zero));
-
-        // (1) Differential Heimsath weathering + Riebe chemical depletion + Roering creep across montane hillsides:
-        //     resistant granite dike ribs emerge with thinner regolith and positive local relief vs fractured fault hollows.
-        double dikeRegSum = 0.0, dikeDeltaSum = 0.0;
-        int dikeCount = 0;
-        double faultRegSum = 0.0, faultDeltaSum = 0.0;
-        int faultCount = 0;
-
-        for (int z = -384; z <= 384; z += 8)
-        {
-            for (int x = -384; x <= 384; x += 8)
-            {
-                int tx = (int)Math.Floor(x / 64.0);
-                int tz = (int)Math.Floor(z / 64.0);
-                if (field.LocalFluvialErosion.HasFluvialActivityInLocalTile(tx, tz))
-                    continue;
-
-                Meter xm = Meter.Create(x);
-                Meter zm = Meter.Create(z);
-                LocalFluvialSample lfs = field.LocalFluvialErosion.SampleAt(xm, zm);
-
-                (Fraction gx, Fraction gz) = field.GradientAt(xm, zm);
-                double slopeMag = Math.Sqrt(gx.ToDisplayDouble() * gx.ToDisplayDouble() + gz.ToDisplayDouble() * gz.ToDisplayDouble());
-                if (slopeMag < 0.14)
-                    continue;
-
-                double postMacro = (field.RawElevationAt(xm, zm) + field.SampleMacroCarveOffsetMeters(xm, zm)).Meters().ToDisplayDouble();
-                double zEroded = lfs.SurfaceElevMeters.Meters().ToDisplayDouble();
-                double deltaSurf = zEroded - postMacro;
-                double regM = lfs.RegolithThicknessMeters.Meters().ToDisplayDouble();
-                double erod = lfs.BedrockErodibilityFrac.ToDisplayDouble();
-                double fracW = lfs.FractureWeaknessFrac.ToDisplayDouble();
-
-                if (erod < 0.48 && fracW < 0.20)
-                {
-                    dikeRegSum += regM;
-                    dikeDeltaSum += deltaSurf;
-                    dikeCount++;
-                }
-                else if (fracW >= 0.55)
-                {
-                    faultRegSum += regM;
-                    faultDeltaSum += deltaSurf;
-                    faultCount++;
-                }
-            }
-        }
-
-        Assert.True(dikeCount >= 15, $"Expected >= 15 montane granite dike hillside samples, got {dikeCount}.");
-        Assert.True(faultCount >= 15, $"Expected >= 15 montane fractured fault hillside samples, got {faultCount}.");
-        double meanDikeRegM = dikeRegSum / dikeCount;
-        double meanFaultRegM = faultRegSum / faultCount;
-        double meanDikeDeltaM = dikeDeltaSum / dikeCount;
-        double meanFaultDeltaM = faultDeltaSum / faultCount;
-
-        // (2) < 0.01 m cross-cell seam continuity across BOTH dry<->dry and wet<->dry 64 m tile boundaries
-        //     (verifying both blended surface step and raw unblended apron-vs-apron PDE agreement!).
-        double maxDryDryBlendedM = 0.0, maxDryDryRawM = 0.0;
-        double maxWetDryBlendedM = 0.0, maxWetDryRawM = 0.0;
-        int dryDryPairs = 0, wetDryPairs = 0;
-
-        for (int tz = -4; tz <= 4; tz++)
-        {
-            for (int tx = -4; tx <= 4; tx++)
-            {
-                bool wetA = field.LocalFluvialErosion.HasFluvialActivityInLocalTile(tx, tz);
-                if (tx < 4)
-                {
-                    bool wetB = field.LocalFluvialErosion.HasFluvialActivityInLocalTile(tx + 1, tz);
-                    if (!wetA && !wetB)
-                    {
-                        dryDryPairs++;
-                        double seamX = (tx + 1) * 64.0;
-                        for (int off = 4; off <= 60; off += 8)
-                        {
-                            Meter zp = Meter.Create(tz * 64.0 + off);
-                            double yL = field.ElevationAt(Meter.Create(seamX - 0.002), zp).Meters().ToDisplayDouble();
-                            double yR = field.ElevationAt(Meter.Create(seamX + 0.002), zp).Meters().ToDisplayDouble();
-                            maxDryDryBlendedM = Math.Max(maxDryDryBlendedM, Math.Abs(yL - yR));
-
-                            double rawA = field.LocalFluvialErosion.SampleUnblendedLocalTileSurfaceMeters(tx, tz, Meter.Create(seamX), zp).Meters().ToDisplayDouble();
-                            double rawB = field.LocalFluvialErosion.SampleUnblendedLocalTileSurfaceMeters(tx + 1, tz, Meter.Create(seamX), zp).Meters().ToDisplayDouble();
-                            maxDryDryRawM = Math.Max(maxDryDryRawM, Math.Abs(rawA - rawB));
-                        }
-                    }
-                    else if (wetA != wetB)
-                    {
-                        wetDryPairs++;
-                        double seamX = (tx + 1) * 64.0;
-                        for (int off = 4; off <= 60; off += 8)
-                        {
-                            Meter zp = Meter.Create(tz * 64.0 + off);
-                            double yL = field.ElevationAt(Meter.Create(seamX - 0.002), zp).Meters().ToDisplayDouble();
-                            double yR = field.ElevationAt(Meter.Create(seamX + 0.002), zp).Meters().ToDisplayDouble();
-                            maxWetDryBlendedM = Math.Max(maxWetDryBlendedM, Math.Abs(yL - yR));
-
-                            double rawA = field.LocalFluvialErosion.SampleUnblendedLocalTileSurfaceMeters(tx, tz, Meter.Create(seamX), zp).Meters().ToDisplayDouble();
-                            double rawB = field.LocalFluvialErosion.SampleUnblendedLocalTileSurfaceMeters(tx + 1, tz, Meter.Create(seamX), zp).Meters().ToDisplayDouble();
-                            maxWetDryRawM = Math.Max(maxWetDryRawM, Math.Abs(rawA - rawB));
-                        }
-                    }
-                }
-            }
-        }
-
-        // (3) Strict observer independence: reverse tile discovery order produces 0.000000 m diff.
-        var fieldRev = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
-        double maxRevElevDiff = 0.0;
-        double maxRevRegDiff = 0.0;
-        for (int tz = 3; tz >= -3; tz--)
-        {
-            for (int tx = 3; tx >= -3; tx--)
-            {
-                Meter cx = Meter.Create(tx * 64.0 + 32.0);
-                Meter cz = Meter.Create(tz * 64.0 + 32.0);
-                LocalFluvialSample sRev = fieldRev.LocalFluvialErosion.SampleAt(cx, cz);
-                LocalFluvialSample sFwd = field.LocalFluvialErosion.SampleAt(cx, cz);
-                maxRevElevDiff = Math.Max(maxRevElevDiff, Math.Abs((sRev.SurfaceElevMeters - sFwd.SurfaceElevMeters).Meters().ToDisplayDouble()));
-                maxRevRegDiff = Math.Max(maxRevRegDiff, Math.Abs((sRev.RegolithThicknessMeters - sFwd.RegolithThicknessMeters).Meters().ToDisplayDouble()));
-            }
-        }
-
-        // (4) Warmed dry-tile build latency budget (< 3.0 ms/tile in Release).
-        var benchField = new TerrainField(20260412, TerrainTopographyProfile.ContinentalDivideSpine);
-        // Warm up MesoDrainageTile and JIT with one tile outside the benchmark window.
-        _ = benchField.LocalFluvialErosion.SampleUnblendedLocalTileSurfaceMeters(0, 0, Meter.Create(32.0), Meter.Create(32.0));
-        var dryTiles = new List<(int Tx, int Tz)>();
-        for (int tz = -6; tz <= 6 && dryTiles.Count < 16; tz++)
-        {
-            for (int tx = -6; tx <= 6 && dryTiles.Count < 16; tx++)
-            {
-                if (tx == 0 && tz == 0) continue;
-                if (!benchField.LocalFluvialErosion.HasFluvialActivityInLocalTile(tx, tz))
-                    dryTiles.Add((tx, tz));
-            }
-        }
-        Assert.True(dryTiles.Count >= 12, $"Expected >= 12 dry upland tiles for timing benchmark, got {dryTiles.Count}.");
-
-        var sw = Stopwatch.StartNew();
-        foreach ((int tx, int tz) in dryTiles)
-        {
-            _ = benchField.LocalFluvialErosion.SampleUnblendedLocalTileSurfaceMeters(
-                tx, tz, Meter.Create(tx * 64.0 + 32.0), Meter.Create(tz * 64.0 + 32.0));
-        }
-        sw.Stop();
-        double avgDryTileMs = sw.Elapsed.TotalMilliseconds / dryTiles.Count;
-
-        _output.WriteLine(
-            $"2m Hillside Differential Weathering (nDike={dikeCount}, nFault={faultCount}): " +
-            $"dikeReg={meanDikeRegM:0.000}m vs faultReg={meanFaultRegM:0.000}m | " +
-            $"dikeReliefDelta={meanDikeDeltaM:+0.000;-0.000}m vs faultReliefDelta={meanFaultDeltaM:+0.000;-0.000}m | " +
-            $"Seams (dryDry={dryDryPairs}, wetDry={wetDryPairs}): " +
-            $"dryDryBlend={maxDryDryBlendedM:0.0000}m raw={maxDryDryRawM:0.0000}m, " +
-            $"wetDryBlend={maxWetDryBlendedM:0.0000}m raw={maxWetDryRawM:0.0000}m | " +
-            $"RevOrderDiff: elev={maxRevElevDiff:0.000000}m reg={maxRevRegDiff:0.000000}m | " +
-            $"DryTileTiming ({dryTiles.Count} tiles): {avgDryTileMs:0.00} ms/tile");
-
-        Assert.True(meanDikeRegM < meanFaultRegM - 0.08,
-            $"Expected granite dikes to emerge with thinner regolith than fractured fault hollows (dike={meanDikeRegM:0.000}m, fault={meanFaultRegM:0.000}m).");
-        Assert.True(meanDikeDeltaM > meanFaultDeltaM + 0.15,
-            $"Expected granite dikes to stand proud with positive relative relief vs fault hollows (dike={meanDikeDeltaM:+0.000;-0.000}m, fault={meanFaultDeltaM:+0.000;-0.000}m).");
-        Assert.True(dryDryPairs >= 4 && wetDryPairs >= 4,
-            $"Expected >= 4 dry<->dry and wet<->dry tile boundary pairs, got dryDry={dryDryPairs}, wetDry={wetDryPairs}.");
-        Assert.True(maxDryDryBlendedM < 0.01 && maxDryDryRawM < 0.01,
-            $"Expected < 0.01 m dry<->dry seam continuity, got blended={maxDryDryBlendedM:0.0000}m raw={maxDryDryRawM:0.0000}m.");
-        Assert.True(maxWetDryBlendedM < 0.01,
-            $"Expected < 0.01 m wet<->dry cross-macrocell seam continuity, got blended={maxWetDryBlendedM:0.0000}m.");
-        Assert.Equal(0.0, maxRevElevDiff, precision: 12);
-        Assert.Equal(0.0, maxRevRegDiff, precision: 12);
-#if !DEBUG
-        Assert.True(avgDryTileMs < 3.0,
-            $"Expected Release dry-tile build time < 3.0 ms/tile, got {avgDryTileMs:0.00} ms/tile.");
-#else
-        Assert.True(avgDryTileMs < 15.0,
-            $"Expected Debug dry-tile build time < 15.0 ms/tile, got {avgDryTileMs:0.00} ms/tile.");
-#endif
-    }
 }

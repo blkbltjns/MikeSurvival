@@ -48,7 +48,17 @@ public readonly record struct PrecipitationDynamicsSample(
 public static class PrecipitationPhysics
 {
     private static readonly Fraction KoschmiederConstant = Fraction.Of(3.912); // -ln(0.02) (Koschmieder 1924)
-    private static readonly Meter ClearMountainVisMeters = Meter.Create(35000.0); // [D] clean 3,000 m ASL background visual range
+
+    // Clear-air extinction (see ComputeClearAirExtinction): Rayleigh (Hansen & Travis 1974) + dry continental aerosol with Kasten (1969) / Hanel (1976) growth.
+    // Rayleigh at 550 nm: standard-atmosphere column optical depth 0.0973 / scale height 8,430 m (288.15 K) = 1.154e-5 /m at 101.325 kPa.
+    private static readonly ExtinctionPerMeter RayleighExtinctionStandardPerMeter = ExtinctionPerMeter.PerMeter(Fraction.Of(1.154e-5));
+    private static readonly Fraction StandardAirTempK = Fraction.Of(288.15);
+    private static readonly PressureKpa ClearAirReferencePressureKpa = PressureKpa.Kpa(Fraction.Of(70.12)); // ISA pressure at 3,000 m ASL (reference alpine station)
+    private static readonly PressureKpa MinClearAirPressureKpa = PressureKpa.Kpa(Fraction.Of(10.0));
+    private static readonly ExtinctionPerMeter DryAerosolExtinctionAtReferencePerMeter = ExtinctionPerMeter.PerMeter(Fraction.Of(1.2e-5)); // [D] Western US clean-to-median dry fine-particle extinction (Malm 1999)
+    private static readonly Fraction AerosolPressureExponent = Fraction.Of(4.0); // [D] aerosol scale height ~2.1 km vs 8.43 km air scale height
+    private static readonly Fraction HygroscopicGrowthExponent = Fraction.Of(0.45); // [D] Kasten (1969) / Hanel (1976) continental aerosol gamma 0.3-0.7
+    private static readonly Fraction MaxHygroscopicRhFrac = Fraction.Of(0.95); // growth is bounded where droplet activation takes over
     private static readonly DensityKgPerM3 WaterDensityKgPerM3 = DensityKgPerM3.KgPerM3(Fraction.Of(1000.0));
     private static readonly Second SecondsPerHour = Second.Create(3600.0);
 
@@ -156,8 +166,6 @@ public static class PrecipitationPhysics
     private static readonly Meter TablerVisCoeffMetersMpsFifth = Meter.Create(1.1e8);
     private static readonly Fraction TablerVisWindExponent = Fraction.Of(5.0);
     private static readonly Meter MinBlowingVisMeters = Meter.Create(8.0); // [D]
-    private static readonly Fraction HygroscopicHazeGain = Fraction.Of(0.5); // [D]
-    private static readonly Fraction HygroscopicHazeOnsetRhFrac = Fraction.Of(0.75); // [D]
 
     // Henyey-Greenstein asymmetry g: Wiscombe & Warren (1980) report g ~ 0.89 for single snow grains in visible light.
     // The lobes below are narrower [D] values for the multiply scattering flake field, not published single-scattering g.
@@ -176,22 +184,25 @@ public static class PrecipitationPhysics
     private static readonly Meter GraupelMaxDiameterMeters = Meter.Create(0.014); // 14 mm [D]
     private static readonly DensityKgPerM3 GraupelMinDensityKgPerM3 = DensityKgPerM3.KgPerM3(Fraction.Of(400.0)); // Knight & Knight (2001)
     private static readonly DensityKgPerM3 GraupelMaxDensityKgPerM3 = DensityKgPerM3.KgPerM3(Fraction.Of(850.0));
-    private static readonly PressureKpa DefaultC1StationPressureKpa = PressureKpa.Kpa(Fraction.Of(70.0));
+    private static readonly PressureKpa StandardSeaLevelPressureKpa = PressureKpa.Kpa(Fraction.Of(101.325));
     private static readonly DensityKgPerM3 MinAirDensityKgPerM3 = DensityKgPerM3.KgPerM3(Fraction.Of(0.40));
     private static readonly ExtinctionPerMeter GraupelOpticalExtinctionPerMeter = ExtinctionPerMeter.PerMeter(Fraction.Of(2.8e-4)); // [D]
     private static readonly Fraction GraupelOpticalExtinctionExponent = Fraction.Of(0.60);
 
     /// <summary>
     /// Ideal-gas dry air density rho_air = P / (R_d * T_K) in kg/m^3.
+    /// Requires explicit finite positive <paramref name="stationPressureKpa"/> (no silent altitude pressure fallback).
     /// </summary>
     public static DensityKgPerM3 ComputeAirDensityKgPerM3(PressureKpa stationPressureKpa, TempC airTempC)
     {
+        if (!stationPressureKpa.IsFinite() || stationPressureKpa <= PressureKpa.Zero)
+            throw new System.ArgumentOutOfRangeException(
+                nameof(stationPressureKpa),
+                "Station pressure must be finite and positive.");
+
         TempC sanitizedTemp = airTempC.IsFinite() ? airTempC : TempC.C(0.0);
-        PressureKpa sanitizedPressure = stationPressureKpa.IsFinite() && stationPressureKpa > PressureKpa.Zero
-            ? stationPressureKpa
-            : DefaultC1StationPressureKpa;
         Fraction tempK = Fraction.Max(Fraction.Of(180.0), sanitizedTemp.Celsius() + KelvinOffset);
-        Fraction pressurePa = sanitizedPressure.Kpa() * Fraction.Of(1000.0);
+        Fraction pressurePa = stationPressureKpa.Kpa() * Fraction.Of(1000.0);
         return DensityKgPerM3.Max(MinAirDensityKgPerM3, DensityKgPerM3.KgPerM3(pressurePa / (DryAirGasConstantJPerKgK * tempK)));
     }
 
@@ -247,7 +258,8 @@ public static class PrecipitationPhysics
         Meter groundSnowDepthMeters,
         Fraction canopyShelterFrac,
         Fraction? graupelFractionFrac = null,
-        PressureKpa? stationPressureKpa = null)
+        PressureKpa? stationPressureKpa = null,
+        Meter? elevationAslMeters = null)
     {
         PrecipRateMmPerHour rate = PrecipRateMmPerHour.Min(precipRateMmPerHour, MaxPrecipRateMmPerHour);
         TempC sanitizedTemp = airTempC.IsFinite() ? airTempC : TempC.C(0.0);
@@ -281,8 +293,27 @@ public static class PrecipitationPhysics
                 + (GraupelMaxDiameterMeters - GraupelMinDiameterMeters) * intensityScale;
             DensityKgPerM3 graupelDensity = GraupelMinDensityKgPerM3
                 + (GraupelMaxDensityKgPerM3 - GraupelMinDensityKgPerM3) * intensityScale;
+            PressureKpa resolvedPressureKpa;
+            if (stationPressureKpa.HasValue)
+            {
+                resolvedPressureKpa = stationPressureKpa.Value;
+            }
+            else if (elevationAslMeters.HasValue && elevationAslMeters.Value.IsFinite())
+            {
+                resolvedPressureKpa = RockiesWeatherModel.ComputeStationPressureKpa(
+                    StandardSeaLevelPressureKpa,
+                    elevationAslMeters.Value,
+                    sanitizedTemp);
+            }
+            else
+            {
+                throw new System.ArgumentException(
+                    "Graupel terminal-velocity evaluation requires explicit stationPressureKpa or elevationAslMeters.",
+                    nameof(stationPressureKpa));
+            }
+
             DensityKgPerM3 airDensity = ComputeAirDensityKgPerM3(
-                stationPressureKpa ?? DefaultC1StationPressureKpa,
+                resolvedPressureKpa,
                 sanitizedTemp);
             graupelFallSpeed = ComputeGraupelFallSpeedMps(graupelDiameter, graupelDensity, airDensity);
         }
@@ -377,8 +408,7 @@ public static class PrecipitationPhysics
 
         // 5. Optical extinction and Koschmieder (1924) visibility:
         //    extinction_total = background + snow + rain + blowing snow, V = 3.912 / extinction_total.
-        Fraction hygroscopicFactor = Fraction.One + HygroscopicHazeGain * ModelMath.SmoothStep(HygroscopicHazeOnsetRhFrac, Fraction.One, humidityFrac); // [D]
-        ExtinctionPerMeter backgroundExtinction = (KoschmiederConstant / ClearMountainVisMeters) * hygroscopicFactor;
+        ExtinctionPerMeter backgroundExtinction = ComputeClearAirExtinction(humidityFrac, sanitizedTemp, stationPressureKpa, elevationAslMeters);
 
         ExtinctionPerMeter snowExtinction = ExtinctionPerMeter.Zero;
         if (snowRate > PrecipRateMmPerHour.MmPerHour(Fraction.Of(1e-6)))
@@ -439,6 +469,47 @@ public static class PrecipitationPhysics
             GraupelFractionFrac: graupelFrac,
             GraupelDiameterMeters: graupelDiameter,
             GraupelFallSpeedMps: graupelFallSpeed);
+    }
+
+    /// <summary>
+    /// Clear-air (precipitation-free) optical extinction at 550 nm:
+    /// sigma = sigma_R (P/P0)(T0/T) + sigma_a,dry (1-RH)^-gamma (P/P_ref)^k.
+    /// Rayleigh follows air number density (Hansen &amp; Travis 1974); the aerosol term follows the
+    /// Kasten (1969) / Hanel (1976) hygroscopic growth law and falls with altitude through pressure.
+    /// Pressure comes from <paramref name="stationPressureKpa"/>, else from <paramref name="elevationAslMeters"/>,
+    /// else the 3,000 m ISA reference (70.12 kPa).
+    /// </summary>
+    public static ExtinctionPerMeter ComputeClearAirExtinction(
+        Fraction relativeHumidityFrac,
+        TempC airTempC,
+        PressureKpa? stationPressureKpa = null,
+        Meter? elevationAslMeters = null)
+    {
+        TempC temp = airTempC.IsFinite() ? airTempC.LimitTo(TempC.C(-60.0), TempC.C(50.0)) : TempC.C(0.0);
+        Fraction humidityFrac = relativeHumidityFrac.IsFinite() ? relativeHumidityFrac.Limit01() : Fraction.Of(0.5);
+
+        PressureKpa pressure = ClearAirReferencePressureKpa;
+        if (stationPressureKpa.HasValue)
+        {
+            pressure = stationPressureKpa.Value;
+        }
+        else if (elevationAslMeters.HasValue && elevationAslMeters.Value.IsFinite())
+        {
+            pressure = RockiesWeatherModel.ComputeStationPressureKpa(StandardSeaLevelPressureKpa, elevationAslMeters.Value, temp);
+        }
+        pressure = PressureKpa.Max(pressure, MinClearAirPressureKpa);
+
+        Fraction tempK = Fraction.Max(Fraction.Of(180.0), temp.Celsius() + KelvinOffset);
+        ExtinctionPerMeter rayleigh = RayleighExtinctionStandardPerMeter
+            * (pressure / StandardSeaLevelPressureKpa)
+            * (StandardAirTempK / tempK);
+
+        Fraction growth = (Fraction.One - Fraction.Min(humidityFrac, MaxHygroscopicRhFrac)).Pow(-HygroscopicGrowthExponent);
+        ExtinctionPerMeter aerosol = DryAerosolExtinctionAtReferencePerMeter
+            * growth
+            * (pressure / ClearAirReferencePressureKpa).Pow(AerosolPressureExponent);
+
+        return rayleigh + aerosol;
     }
 
     private static SpeedMps ComputeSaltationThresholdSpeed(TempC airTempC)

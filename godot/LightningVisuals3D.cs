@@ -39,6 +39,7 @@ public sealed partial class LightningVisuals3D : Node3D
         public float LclEntryAglM;
         public float ImpactOffsetY;
         public float LowLightHeightY;
+        public float UpperLightHeightY;
         public float ElapsedSec;
         public float DurationSec;
         public float HoldSec;
@@ -164,6 +165,7 @@ public sealed partial class LightningVisuals3D : Node3D
         };
         AddChild(flashLight);
 
+        float upperLightHeightY = 26.0f + Math.Clamp(distF * 0.08f, 0f, 120.0f);
         var upperFlashLight = new OmniLight3D
         {
             LightColor = new Color(0.76f, 0.87f, 1.0f),
@@ -171,7 +173,7 @@ public sealed partial class LightningVisuals3D : Node3D
             OmniRange = 190.0f + lightRangeBoost,
             OmniAttenuation = 1.35f,
             ShadowEnabled = false,
-            Position = new Vector3(lx, groundY + 26.0f + Math.Clamp(distF * 0.08f, 0f, 120.0f), lz),
+            Position = new Vector3(lx, groundY + upperLightHeightY, lz),
         };
         AddChild(upperFlashLight);
 
@@ -195,6 +197,7 @@ public sealed partial class LightningVisuals3D : Node3D
             LclEntryAglM = effLclAgl + 120.0f,
             ImpactOffsetY = impactOffsetY,
             LowLightHeightY = lowLightHeightY,
+            UpperLightHeightY = upperLightHeightY,
             ElapsedSec = 0f,
             DurationSec = duration,
             HoldSec = MathF.Max(0f, holdSec),
@@ -234,7 +237,7 @@ public sealed partial class LightningVisuals3D : Node3D
                 float lz = (float)(b.WorldZ - originZ);
                 b.MeshInst.Position = new Vector3(lx, b.GroundY, lz);
                 b.FlashLight.Position = new Vector3(lx, b.GroundY + b.LowLightHeightY, lz);
-                b.UpperFlashLight.Position = new Vector3(lx, b.GroundY + 26.0f, lz);
+                b.UpperFlashLight.Position = new Vector3(lx, b.GroundY + b.UpperLightHeightY, lz);
             }
 
             if (b.HoldSec > 0f)
@@ -296,7 +299,7 @@ public sealed partial class LightningVisuals3D : Node3D
         for (int i = 0; i < count; i++)
         {
             ActiveBolt b = _bolts[i];
-            // Position flash bloom right at the bolt's cloud-base entry (LCL + 350 m) inside the dark thunderhead!
+            // Position flash bloom right at the bolt's cloud-base entry (LCL + 120 m) inside the dark thunderhead!
             float cloudAslY = valleyDatumAslMeters + b.GroundY + b.LclEntryAglM;
             destination[i] = new Vector4((float)b.WorldX, cloudAslY, (float)b.WorldZ, Math.Clamp(b.CurrentIntensity, 0f, 1.25f));
         }

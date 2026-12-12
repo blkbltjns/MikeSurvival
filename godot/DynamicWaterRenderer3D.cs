@@ -40,12 +40,14 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         public int LatestVersion;
         public int TerrainBedRevision = -1;
         public int LatestBlockBedRevision = -1;
+        public int TerrainSolvedBasinCount = -1;
         public float[] TerrainGridHeights = new float[TerrainGridSide * TerrainGridSide];
         public bool IsAwake;
         public bool HasWater;
         public bool HasTexBInitialized;
         public bool HadIce;
         public bool NeedsNeighborRefresh;
+        public float FxStrength = 1.0f;
         public int WetCellCount;
         public float DebugApproxY;
         public MeshInstance3D MeshInst = null!;
@@ -124,9 +126,13 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
     private int _syncedGeologyCount = -1;
     private double _lastOriginXMeters = double.NaN;
     private double _lastOriginZMeters = double.NaN;
+    private double _lastFocusXMeters = double.NaN;
+    private double _lastFocusZMeters = double.NaN;
+    private float _waterFxLodDistanceMeters = 162.0f;
     private bool _debugOverlayVisible;
 
     public ShaderMaterial WaterMaterial => _waterMat;
+    public float WaterFxLodDistanceMeters => _waterFxLodDistanceMeters;
     public int ActiveBlockCount => _blocks.Count;
     public int AwakeBlockCount { get; private set; }
     public int RebuiltBlocksLastFrame { get; private set; }
@@ -203,7 +209,8 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                 ApplyWaterNormalMaps(blk.Material);
         }
 
-        _boulderMat = WildernessAssets.WetRiverRockMaterial ?? BuildFallbackRockMaterial();
+        _boulderMat = WildernessAssets.WetRiverRockMaterial
+            ?? throw new InvalidOperationException("WildernessAssets.WetRiverRockMaterial must be initialized before DynamicWaterRenderer3D.InitializeMaterials.");
         _logMat = BuildBarkMaterial(assets);
         _terrainMat = assets.TerrainMaterial;
         if (_terrainMat != null && _surfTexture != null)
@@ -258,6 +265,91 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             blk.Material.SetShaderParameter(param, value);
     }
 
+    public void SetWaterFxLodDistanceMeters(float maxDistanceMeters)
+    {
+        _waterFxLodDistanceMeters = maxDistanceMeters;
+        if (_waterMat == null)
+            return;
+
+        float globalStrength = maxDistanceMeters <= 0f ? 0.0f : 1.0f;
+        ApplyBlockFxQuality(_waterMat, globalStrength);
+
+        bool hasFocus = !double.IsNaN(_lastFocusXMeters) && !double.IsNaN(_lastFocusZMeters);
+        foreach (BlockVisual blk in _blocks.Values)
+        {
+            float strength = ComputeBlockFxStrength(blk, hasFocus ? _lastFocusXMeters : blk.OriginXMeters, hasFocus ? _lastFocusZMeters : blk.OriginZMeters);
+            blk.FxStrength = strength;
+            ApplyBlockFxQuality(blk.Material, strength);
+        }
+    }
+
+    private float ComputeBlockFxStrength(BlockVisual blk, double focusXMeters, double focusZMeters)
+    {
+        if (_waterFxLodDistanceMeters <= 0f)
+            return 0.0f;
+        if (float.IsPositiveInfinity(_waterFxLodDistanceMeters))
+            return 1.0f;
+        float dist = MathF.Sqrt((float)BlockCenterDistSq(blk, focusXMeters, focusZMeters));
+        float fadeStart = MathF.Max(0.0f, _waterFxLodDistanceMeters * 0.72f);
+        float fadeEnd = _waterFxLodDistanceMeters + DynamicWaterField.BlockSpanMeters * 0.5f;
+        return 1.0f - GodotMath.SmoothStep01(fadeStart, fadeEnd, dist);
+    }
+
+    private static void ApplyBlockFxQuality(ShaderMaterial mat, float strength)
+    {
+        if (mat == null) return;
+        float t = Math.Clamp(strength, 0.0f, 1.0f);
+        mat.SetShaderParameter("u_normal_scale", Mathf.Lerp(0.08f, 0.24f, t));
+        mat.SetShaderParameter("u_refract_strength", 0.036f * t);
+        mat.SetShaderParameter("u_caustic_strength", 0.88f * t);
+        mat.SetShaderParameter("u_ssr_strength", 0.64f * t);
+    }
+
+    /// <summary>
+    /// Lock-free floating-origin rebase of all block meshes, obstacles, and shader origin uniforms.
+    /// Called unconditionally when the world floating origin shifts, even if the DynamicWater step lock is busy.
+    /// </summary>
+    public void RebaseOrigin(double originXMeters, double originZMeters)
+    {
+        if (_waterMat == null) return;
+        bool originChanged = double.IsNaN(_lastOriginXMeters)
+            || Math.Abs(originXMeters - _lastOriginXMeters) > 1e-4
+            || Math.Abs(originZMeters - _lastOriginZMeters) > 1e-4;
+        if (!originChanged)
+            return;
+
+        _lastOriginXMeters = originXMeters;
+        _lastOriginZMeters = originZMeters;
+
+        float modOx = (float)(originXMeters - Math.Floor(originXMeters / 200.0) * 200.0);
+        float modOz = (float)(originZMeters - Math.Floor(originZMeters / 200.0) * 200.0);
+        var originMod = new Vector2(modOx, modOz);
+        SetAllWaterParam("u_world_origin_mod_xz", originMod);
+        if (WildernessAssets.HydrologyWaterMaterial != null)
+            WildernessAssets.HydrologyWaterMaterial.SetShaderParameter("u_world_origin_mod_xz", originMod);
+
+        foreach (BlockVisual blk in _blocks.Values)
+        {
+            blk.MeshInst.Position = new Vector3(
+                (float)(blk.OriginXMeters - originXMeters),
+                0f,
+                (float)(blk.OriginZMeters - originZMeters));
+        }
+        RepositionObstacleRoot(originXMeters, originZMeters);
+
+        if (_maskBaseBx != int.MinValue && _maskTexture != null)
+        {
+            float maskOriginLocalX = (float)(_maskBaseBx * DynamicWaterField.BlockSpanMeters - originXMeters);
+            float maskOriginLocalZ = (float)(_maskBaseBz * DynamicWaterField.BlockSpanMeters - originZMeters);
+            SetHydrologyMaskUniforms(
+                WildernessAssets.HydrologyWaterMaterial,
+                new Vector2(maskOriginLocalX, maskOriginLocalZ),
+                MaskGridSize * DynamicWaterField.BlockSpanMeters);
+        }
+        if (_surfBaseBx != int.MinValue && _terrainMat != null && _surfTexture != null)
+            PushDynamicSurfaceUniforms(originXMeters, originZMeters);
+    }
+
     public void Sync(
         DynamicWaterField dynamicWater,
         double originXMeters,
@@ -276,6 +368,8 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             || Math.Abs(originZMeters - _lastOriginZMeters) > 1e-4;
         _lastOriginXMeters = originXMeters;
         _lastOriginZMeters = originZMeters;
+        _lastFocusXMeters = focusXMeters;
+        _lastFocusZMeters = focusZMeters;
 
         // Keep world ripples continuous across floating-origin rebases without float precision loss.
         float modOx = (float)(originXMeters - Math.Floor(originXMeters / 200.0) * 200.0);
@@ -316,6 +410,8 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                 blockMat.SetShaderParameter("u_block_tex_a", texA);
                 blockMat.SetShaderParameter("u_block_tex_b", texB);
 
+                double snapOriginX = snap.OriginXMeters.Meters().ToDisplayDouble();
+                double snapOriginZ = snap.OriginZMeters.Meters().ToDisplayDouble();
                 var meshInst = new MeshInstance3D
                 {
                     Name = $"DynWater_{snap.Bx}_{snap.Bz}",
@@ -324,9 +420,9 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                     CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
                     CustomAabb = new Aabb(new Vector3(-1f, -500f, -1f), new Vector3(18f, 3500f, 18f)),
                     Position = new Vector3(
-                        (float)(snap.OriginXMeters - originXMeters),
+                        (float)(snapOriginX - originXMeters),
                         0f,
-                        (float)(snap.OriginZMeters - originZMeters)),
+                        (float)(snapOriginZ - originZMeters)),
                     Visible = snap.HasWater,
                 };
                 _blocksRoot.AddChild(meshInst);
@@ -335,8 +431,8 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                 {
                     Bx = snap.Bx,
                     Bz = snap.Bz,
-                    OriginXMeters = snap.OriginXMeters,
-                    OriginZMeters = snap.OriginZMeters,
+                    OriginXMeters = snapOriginX,
+                    OriginZMeters = snapOriginZ,
                     MeshInst = meshInst,
                     Material = blockMat,
                     ImgA = imgA,
@@ -345,6 +441,9 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                     TexB = texB,
                 };
                 _blocks[key] = entry;
+                float initFx = ComputeBlockFxStrength(entry, focusXMeters, focusZMeters);
+                entry.FxStrength = initFx;
+                ApplyBlockFxQuality(entry.Material, initFx);
                 blockSetChanged = true;
                 MarkSeamReadersDirty(snap.Bx, snap.Bz);
             }
@@ -354,6 +453,15 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                     (float)(entry.OriginXMeters - originXMeters),
                     0f,
                     (float)(entry.OriginZMeters - originZMeters));
+            }
+
+            float wantFx = ComputeBlockFxStrength(entry, focusXMeters, focusZMeters);
+            if (MathF.Abs(entry.FxStrength - wantFx) > 0.02f
+                || (wantFx <= 0.001f && entry.FxStrength > 0.0f)
+                || (wantFx >= 0.999f && entry.FxStrength < 1.0f))
+            {
+                entry.FxStrength = wantFx;
+                ApplyBlockFxQuality(entry.Material, wantFx);
             }
 
             if (entry.HasWater != snap.HasWater)
@@ -434,11 +542,15 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             bool hasTerrainGrid = terrain != null;
             if (hasTerrainGrid)
             {
+                int solvedBasinCount = terrain!.LocalFluvialErosion.StageBCoverage?.CachedSubBasinCount ?? 0;
                 for (int i = 0; i < _rebuildQueue.Count; i++)
                 {
                     BlockVisual entry = _rebuildQueue[i].Entry;
-                    if (entry.TerrainBedRevision != entry.LatestBlockBedRevision)
+                    if (entry.TerrainBedRevision != entry.LatestBlockBedRevision
+                        || (entry.TerrainSolvedBasinCount != int.MaxValue && entry.TerrainSolvedBasinCount != solvedBasinCount))
+                    {
                         RefreshBlockTerrainGrid(entry, terrain!, entry.LatestBlockBedRevision);
+                    }
                 }
             }
 
@@ -491,13 +603,21 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         RebuiltBlocksLastFrame = rebuiltCount;
 
         // Sync player-placed 3D obstacle meshes (SourceTag == 0) + live exhumed geology boulders or rebase positions.
+        // Only count rendered non-static geology boulders so routine 16 m block evictions of static cell lag boulders
+        // never tear down and rebuild _obstaclesRoot while walking along a creek.
         long tObs0 = Stopwatch.GetTimestamp();
-        int geoCount = dynamicWater.GeologyBoulders.Count;
-        if (_syncedObstacleRevision != dynamicWater.ObstacleRevision || _syncedGeologyCount != geoCount)
+        IReadOnlyList<DynamicWaterBoulderObstacle> geoBoulders = dynamicWater.GeologyBoulders;
+        int renderedGeoCount = 0;
+        for (int i = 0; i < geoBoulders.Count; i++)
+        {
+            if (!geoBoulders[i].IsStaticCellLagBoulder)
+                renderedGeoCount++;
+        }
+        if (_syncedObstacleRevision != dynamicWater.ObstacleRevision || _syncedGeologyCount != renderedGeoCount)
         {
             RebuildPlayerObstacleMeshes(dynamicWater, originXMeters, originZMeters);
             _syncedObstacleRevision = dynamicWater.ObstacleRevision;
-            _syncedGeologyCount = geoCount;
+            _syncedGeologyCount = renderedGeoCount;
         }
         else if (originChanged)
         {
@@ -574,6 +694,11 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         long tGrid0 = Stopwatch.GetTimestamp();
         double ox = entry.OriginXMeters;
         double oz = entry.OriginZMeters;
+        StageBCoverageManager stageB = terrain.LocalFluvialErosion.StageBCoverage;
+        DynamicWaterField dynWater = terrain.DynamicWater;
+        bool hasBedEdits = dynWater.HasBedEdits;
+        bool allSolved = true;
+
         for (int gz = 0; gz < TerrainGridSide; gz++)
         {
             Meter zm = Meter.Create(oz + gz);
@@ -581,10 +706,32 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             for (int gx = 0; gx < TerrainGridSide; gx++)
             {
                 Meter xm = Meter.Create(ox + gx);
-                entry.TerrainGridHeights[row + gx] = (float)terrain.ElevationAt(xm, zm).Meters().ToDisplayDouble();
+                double hMeters;
+                if (stageB != null
+                    && stageB.TrySampleSolvedAt(xm, zm, includeGeology: false, flowScaleFrac: Fraction.One, out LocalFluvialSample solved))
+                {
+                    hMeters = solved.SurfaceElevMeters.Meters().ToDisplayDouble();
+                }
+                else
+                {
+                    allSolved = false;
+                    hMeters = terrain.SampleMacroElevationMeters(xm, zm).Meters().ToDisplayDouble();
+                }
+
+                if (hasBedEdits)
+                {
+                    hMeters = Math.Clamp(
+                        hMeters + dynWater.SampleBedDeltaMeters(xm, zm).Meters().ToDisplayDouble(),
+                        1.0,
+                        20000.0);
+                }
+                entry.TerrainGridHeights[row + gx] = (float)hMeters;
             }
         }
         entry.TerrainBedRevision = blockBedRevision;
+        entry.TerrainSolvedBasinCount = allSolved
+            ? int.MaxValue
+            : (stageB?.CachedSubBasinCount ?? 0);
         _frameTerrainGridTicks += Stopwatch.GetTimestamp() - tGrid0;
     }
 
@@ -963,8 +1110,9 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                 (float)by,
                 (float)(bz - originZMeters)),
         };
-        if (castShadow)
-            inst.CastShadow = GeometryInstance3D.ShadowCastingSetting.On;
+        inst.CastShadow = castShadow
+            ? GeometryInstance3D.ShadowCastingSetting.On
+            : GeometryInstance3D.ShadowCastingSetting.Off;
         _obstaclesRoot.AddChild(inst);
         _obstacleNodes.Add((inst, bx, by, bz));
     }
@@ -1295,16 +1443,5 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             mat.NormalScale = 1.2f;
         }
         return mat;
-    }
-
-    private static Material BuildFallbackRockMaterial()
-    {
-        return new StandardMaterial3D
-        {
-            AlbedoColor = new Color(0.32f, 0.31f, 0.30f),
-            Roughness = 0.42f,
-            MetallicSpecular = 0.45f,
-            SpecularMode = BaseMaterial3D.SpecularModeEnum.SchlickGgx,
-        };
     }
 }

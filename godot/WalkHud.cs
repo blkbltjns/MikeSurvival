@@ -6,9 +6,9 @@ using MikeSurvival.WalkSim;
 
 namespace MikeSurvival.Godot;
 
-/// <summary>The live readout along the right edge plus the route elevation
-/// minimap (top-left), event feed (bottom-left), and subtle tunnel-vision edge
-/// darkening. Repainted every frame from a fresh WorldReadout.</summary>
+/// <summary>The live readout along the right edge plus the event feed
+/// (bottom-left) and subtle tunnel-vision edge darkening. Repainted every frame
+/// from a fresh WorldReadout.</summary>
 public partial class WalkHud : CanvasLayer
 {
     private const float PanelWidth = 396.0f;
@@ -113,7 +113,7 @@ public partial class WalkHud : CanvasLayer
     private double _shownArmsPct;
     private double _shownBackPct;
 
-    public void Initialize(Vector2 viewSize, Route route = null)
+    public void Initialize(Vector2 viewSize)
     {
         BuildTunnelOverlay(viewSize);
         BuildEventFeed(viewSize);

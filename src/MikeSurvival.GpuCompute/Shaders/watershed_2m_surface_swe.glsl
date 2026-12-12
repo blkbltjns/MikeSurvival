@@ -1,7 +1,7 @@
 #version 450
 
 // Sparse 16x16 Active-Tile 2D Surface Water SWE Kernel (DispatchIndirect {activeTileCount, 1, 1}).
-// Equation-for-equation parity with src/MikeSurvival.Model/UnifiedWatershedSolver.cs:
+// Uses UnifiedWatershedPhysicsParams / UnifiedUpstreamEntryInflow from src/MikeSurvival.Model/UnifiedWatershedSolver.cs:
 //  - Bates et al. (2010) inertial Manning-damped gravity-wave flux + Audusse hydrostatic reconstruction
 //  - Exact lake-at-rest C-property & dry-pond/hollow rim filling
 //  - Re-infiltration into dry downslope regolith (bounded Green-Ampt)

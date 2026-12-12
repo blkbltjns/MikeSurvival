@@ -55,7 +55,7 @@ void main() {
     if (!act && iy + 1 < th) act = (tile_active[tidx + tw] & 1u) != 0u;
 
     if (act) {
-        // Mark 8-neighbor in-basin halo tiles with bit 1 (2u) while preserving bit 2 (4u).
+        // Mark 4 orthogonal neighbor in-basin halo tiles with bit 1 (2u) while preserving bit 2 (4u).
         if (!selfWet) {
             tile_active[tidx] = 6u;
         }

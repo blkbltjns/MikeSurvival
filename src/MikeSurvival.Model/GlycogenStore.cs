@@ -67,19 +67,6 @@ internal sealed class GlycogenStore
     public GlycogenBurnResult Burn(PowerW EffortWatts, WorldHours ElapsedWorldHours)
         => Burn(EffortWatts, Energy.Vo2maxWatts, ElapsedWorldHours, MassG.Zero);
 
-    /// <summary>Compatibility overload accepting exogenous carbohydrate grams as a plain figure.</summary>
-    public GlycogenBurnResultLegacy Burn(PowerW EffortWatts, PowerW Vo2maxWatts,
-        WorldHours ElapsedWorldHours, Fraction ExogenousCarbG)
-    {
-        GlycogenBurnResult Result = Burn(EffortWatts, Vo2maxWatts, ElapsedWorldHours,
-            MassG.FromArithmetic(ExogenousCarbG));
-        return new GlycogenBurnResultLegacy(
-            Result.RawPlasmaDemandG.Grams(),
-            Result.ExoForPlasmaG.Grams(),
-            Result.ExogenousCarbUsedG.Grams(),
-            Result.MuscleBurnedKcal.Kcal());
-    }
-
     /// <summary>One tick's burn scaled to <paramref name="Vo2maxWatts"/>,
     /// integrating analytically across the 20% taper toward the 5% structural
     /// floor (step-size invariant, shifting tapered muscle CHO to lipid rather
@@ -343,13 +330,4 @@ internal readonly record struct GlycogenBurnResult(
 {
     public MassG HepaticPlasmaDemandG =>
         MassG.FromArithmetic((RawPlasmaDemandG.Grams() - ExoForPlasmaG.Grams()).Max(Fraction.Zero));
-}
-
-internal readonly record struct GlycogenBurnResultLegacy(
-    Fraction RawPlasmaDemandG,
-    Fraction ExoForPlasmaG,
-    Fraction ExogenousCarbUsedG,
-    Fraction MuscleBurnedKcal)
-{
-    public Fraction HepaticPlasmaDemandG => (RawPlasmaDemandG - ExoForPlasmaG).Max(Fraction.Zero);
 }

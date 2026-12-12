@@ -74,6 +74,9 @@ public sealed class WorldReadout
     /// <summary>Colorado Front Range effective elevation above sea level, in metres.</summary>
     public double ElevationAslMeters { get; private set; }
 
+    /// <summary>Local station barometric pressure at current elevation, in kPa.</summary>
+    public double StationPressureKpa { get; private set; } = 101.325;
+
     /// <summary>Local topographic wind east component (+X), in m/s.</summary>
     public double LocalWindXMps { get; private set; }
 
@@ -236,6 +239,7 @@ public sealed class WorldReadout
             PositionMeters = Num(Position.Meters()),
             ElevationMeters = Num(world.Route.ElevationAt(Position).Meters()),
             ElevationAslMeters = Num(world.Route.ElevationAt(Position).Meters()),
+            StationPressureKpa = Num(world.Environment.StationPressureKpa.Kpa()),
             DistanceToRouteEndMeters = Num(
                 world.DistanceToRouteEndMeters.Meters()),
             OdometerMeters = Num(world.State.OdometerMeters.Meters()),
@@ -283,9 +287,12 @@ public sealed class WorldReadout
             HeadingRadians = Num(world.State.HeadingRadians),
             ElevationMeters = Num(elevLocal.Meters()),
             ElevationAslMeters = Num(elevAsl.Meters()),
+            StationPressureKpa = world.UseDynamicWeather
+                ? Num(world.Environment.StationPressureKpa.Kpa())
+                : Num(EnvironmentState.StandardBarometricPressureAtAsl(elevAsl).Kpa()),
             LocalWindXMps = Num(localWind.WindXMps.Mps()),
             LocalWindZMps = Num(localWind.WindZMps.Mps()),
-            LocalWindAzimuthRad = localWind.WindAzimuthRad,
+            LocalWindAzimuthRad = Num(localWind.WindAzimuthRad.Radians()),
             LocalWindCompassFrom = world.UseDynamicWeather
                 ? RockiesWindField.FormatCompassFrom(localWind.WindXMps, localWind.WindZMps)
                 : "",

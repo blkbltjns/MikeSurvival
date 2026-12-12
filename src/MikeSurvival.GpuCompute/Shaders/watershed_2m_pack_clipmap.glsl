@@ -61,18 +61,19 @@ void main() {
     uint cx = gl_GlobalInvocationID.x;
     uint cy = gl_GlobalInvocationID.y;
 
-    // 1. Optional 25x25 (20 KB) local player window pack directly from dyn_curr (zero full-grid readback!)
+    // 1. Optional 25x25 (20 KB) local player window pack directly from dyn_curr (zero full-grid readback!).
+    //    Multi-subbasin compositing: buffer is cleared to zero once before dispatching all overlapping resident basins;
+    //    each basin writes ONLY its own InBasin cells so ridgeline boundaries composite seamlessly.
     if (local_size > 0u && cx < local_size && cy < local_size) {
         int lx = local_origin_x + int(cx);
         int ly = local_origin_y + int(cy);
-        uint lidx = cy * local_size + cx;
         if (lx >= 0 && ly >= 0 && lx < int(grid_width) && ly < int(grid_height)) {
-            local_win[lidx] = dyn_curr[ly * int(grid_width) + lx];
-        } else {
-            DynCell zero_cell;
-            zero_cell.s0 = vec4(0.0);
-            zero_cell.s1 = vec4(0.0);
-            local_win[lidx] = zero_cell;
+            int lsrc = ly * int(grid_width) + lx;
+            uint lflags = (statics[lsrc].packedBioFlags >> 24u) & 0xFFu;
+            if ((lflags & 1u) != 0u) {
+                uint lidx = cy * local_size + cx;
+                local_win[lidx] = dyn_curr[lsrc];
+            }
         }
     }
 
@@ -84,8 +85,10 @@ void main() {
     int gy = origin_cell_y + int(cy);
     uint out_idx = cy * clip_size + cx;
 
+    // Multi-subbasin compositing: clipmap_rgba16f is pre-filled with sentinel (-1.0, 0.0, 0.0, 0.0) before
+    // dispatching all overlapping resident sub-basins. Out-of-bounds or out-of-basin threads return without
+    // overwriting other basins' texels so uncovered neighbors retain R = -1.0 and fall back cleanly to u_snow_lut_tex.
     if (gx < 0 || gy < 0 || gx >= int(grid_width) || gy >= int(grid_height)) {
-        clipmap_rgba16f[out_idx] = uvec2(packHalf2x16(vec2(0.0, 0.0)), packHalf2x16(vec2(0.0, 0.0)));
         return;
     }
 
@@ -93,7 +96,6 @@ void main() {
     StaticCell sc = statics[idx];
     uint flags = (sc.packedBioFlags >> 24u) & 0xFFu;
     if ((flags & 1u) == 0u) {
-        clipmap_rgba16f[out_idx] = uvec2(packHalf2x16(vec2(0.0, 0.0)), packHalf2x16(vec2(0.0, 0.0)));
         return;
     }
 

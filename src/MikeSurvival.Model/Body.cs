@@ -457,6 +457,9 @@ public sealed class Body
     internal Snapshot TakeStep(SimInputs Inputs,
         WorldHours ElapsedWorldHours)
     {
+        _state.LastElevationAslMeters = Inputs.Environment.ElevationAslMeters;
+        _state.LastStationPressureKpa = Inputs.Environment.StationPressureKpa;
+
         foreach (MuscleGroup Group in _state.Groups)
             Group.WriteAboveLimitDrainWatts(PowerW.Zero);
 
@@ -617,7 +620,9 @@ public sealed class Body
             _state.CeilingPct(GroupKind.Legs),
             _state.WalkedHoursSinceSleep,
             ElapsedWorldHours,
-            _state.Thermal.SkinTempC);
+            _state.Thermal.SkinTempC,
+            Inputs.Environment.ElevationAslMeters,
+            Inputs.Environment.StationPressureKpa);
 
         Fraction ReserveSumPct = ReservePerGroupPct[0].Percent()
             + ReservePerGroupPct[1].Percent()
@@ -815,7 +820,8 @@ public sealed class Body
         SpeedMps AskedPaceMps, GradePct GradePct, LoadKg PackKg, LoadKg HandCarryKg,
         string SurfaceName, HourOfDay Phase,
         TerrainMultiplier? OverrideTerrainMultiplier = null,
-        SpeedMps? OverrideMaxSpeedMps = null)
+        SpeedMps? OverrideMaxSpeedMps = null,
+        EnvironmentState? Environment = null)
     {
         if (AskedPaceMps <= MovingEpsilonMps)
         {
@@ -839,12 +845,31 @@ public sealed class Body
             HandCarryKg = HandCarryKg,
             SurfaceName = SurfaceName,
             HourOfDay = Phase,
+            Environment = Environment ?? EnvironmentState.TemperateDefault,
             OverrideTerrainMultiplier = OverrideTerrainMultiplier,
             OverrideMaxSpeedMps = OverrideMaxSpeedMps,
         };
-        var (Pace, _, Effort, _) = ResolveMovementPhase(Probe, TerrainFrac, MaxSpeedMps,
-            Phase, false, OnHandCarry, OnHandCarry ? ActClass.HandCarry : ActClass.Locomotion);
-        return (Pace, Effort);
+        Meter prevElev = _state.LastElevationAslMeters;
+        PressureKpa prevPress = _state.LastStationPressureKpa;
+        if (Environment is not null)
+        {
+            _state.LastElevationAslMeters = Environment.ElevationAslMeters;
+            _state.LastStationPressureKpa = Environment.StationPressureKpa;
+        }
+        try
+        {
+            var (Pace, _, Effort, _) = ResolveMovementPhase(Probe, TerrainFrac, MaxSpeedMps,
+                Phase, false, OnHandCarry, OnHandCarry ? ActClass.HandCarry : ActClass.Locomotion);
+            return (Pace, Effort);
+        }
+        finally
+        {
+            if (Environment is not null)
+            {
+                _state.LastElevationAslMeters = prevElev;
+                _state.LastStationPressureKpa = prevPress;
+            }
+        }
     }
 
     private (SpeedMps PaceMps, SpeedMps VertMps, PowerW EffortWatts, PowerW[] WattsPerGroup)
@@ -973,7 +998,7 @@ public sealed class Body
 
         PowerW EffortW;
         if (Inputs.Combat)
-            EffortW = _state.EffectiveVo2maxWatts * Fraction.Of(Energy.CombatIntensityFrac);
+            EffortW = _state.EffectiveVo2maxWatts * Energy.CombatIntensityFrac;
         else if (OnLadder)
             EffortW = Gait.LadderWatts(_state.BodyMassKg, Inputs.LoadKg, OutVert);
         else
@@ -1004,7 +1029,7 @@ public sealed class Body
         if (ActiveMovement && Inputs.GradePct < GradePct.Pct(0.0))
         {
             Fraction LoadRatio = Inputs.LoadKg / _state.BodyMassKg;
-            R0 = Fraction.Of(Energy.EccRateFrac) * (Fraction.One + Fraction.Of(0.5) * LoadRatio)
+            R0 = Energy.EccRateFrac * (Fraction.One + Fraction.Of(0.5) * LoadRatio)
                 * PaceMps.Mps()
                 * Inputs.GradePct.Abs().Percent();
         }
@@ -1051,7 +1076,7 @@ public sealed class Body
                     .Max(Fraction.Zero);
                 CarbFundedMuscleRefillKcal = EnergyKcal.Kcal(
                     GainPct / Fraction.Of(100.0)
-                    * Fraction.Of(Energy.GlycogenStoreG)
+                    * Energy.GlycogenStoreMassG.Grams()
                     * Fraction.Of(Energy.ChoKcalPerG));
                 FeedRefillKcal = CarbFundedMuscleRefillKcal;
             }
@@ -1199,7 +1224,7 @@ public sealed class Body
                 GroupDemandPct = Group == CarryingGroup ? DemandAskedPct : DemandPct.Zero;
             }
             PctPerHour MinRatePerHour = (Group == GroupKind.Legs && ActuallyWalking)
-                ? PctPerHour.PerHour(Fraction.Of(Energy.DayStrengthLossPctPerHour))
+                ? Energy.DayStrengthLossPctPerHour
                 : PctPerHour.Zero;
             _state.GroupFor(Group).StepStrength(GroupDemandPct, ElapsedWorldHours,
                 SlowRecoveryGate, MinRatePerHour, IsometricFrac);
@@ -1265,7 +1290,7 @@ public sealed class Body
             if (BurnRate > PctPerHour.Zero)
             {
                 GlycogenPct FloorPct = _state.Nutrition.LiverGlycogenMassG <= MassG.G(5.0)
-                    ? GlycogenPct.Pct(25.0) : Energy.OutOfFuelFloorPct;
+                    ? GlycogenPct.Pct(30.0) : Energy.OutOfFuelFloorPct;
                 GlycogenPct Gap = _state.GlycogenStorePct - FloorPct;
                 if (Gap > GlycogenPct.Zero)
                     Smallest = WorldSeconds.Min(Smallest,

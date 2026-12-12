@@ -12,79 +12,46 @@ namespace MikeSurvival.Godot;
 
 /// <summary>
 /// Infinite 3D terrain and feature cell streamer with floating-origin rebasing.
-/// Streams 64 m × 64 m cells around the survivor in three LOD tiers (1 m hero /
-/// 2 m near / 8 m canopy horizon with vertical edge skirts) plus a nested
-/// two-ring alpine horizon mesh out to 3,840 m, prioritizes the camera look cone,
-/// prepares cell terrain and feature buckets on background threads (1 upload/frame),
-/// grounds rooted 3D trees and biome ground cover on <see cref="TerrainField"/>,
-/// and stays synced with cell-owned ecohydrology and watershed stage revisions.
+/// Streams centered L3 (54 m × 54 m) cells around the survivor in three LOD tiers
+/// (1 m hero / 2 m L0 near / 6 m L1 canopy horizon with vertical edge skirts) plus a
+/// nested three-ring WorldGrid alpine horizon mesh out to L9/2 (19.7 km) with far-ring
+/// tree impostors, large boulders, and granite monoliths, prioritizes the camera look cone,
+/// prepares cell terrain and feature buckets on background threads, grounds rooted 3D trees
+/// and biome ground cover on <see cref="TerrainField"/>, and stays synced with cell-owned
+/// ecohydrology and watershed stage revisions.
 /// </summary>
 public partial class TerrainStreamer3D : Node3D
 {
-    private const int LoadRadiusCells = 5;
-    private const float LoadMaxDistCells = 5.6f;
-    private const int WatershedPreDiscoverRadiusCells = LoadRadiusCells + 2;
-    private const float WatershedPreDiscoverMaxDistCells = LoadMaxDistCells + 2.1f;
-    private const float UnloadRadiusCells = 6.2f;
+    private const int CellSpanM = 54;
+    private const float CellSpanF = 54.0f;
+    private const int CellGridSide = CellSpanM + 1; // 55
+    private const int DefaultLoadRadiusCells = 6;  // 6 * 54 m = 324 m
+    private const int MinLoadRadiusCells = 4;      // 4 * 54 m = 216 m (covers L4 = 162 m)
+    private const int MaxLoadRadiusCells = 27;     // 27 * 54 m = 1,458 m (L6)
+    private const int InfiniteLoadRadiusCells = 32;// 32 * 54 m = 1,728 m (full near-to-mid 3D canopy horizon)
     private const int MaxConcurrentBackgroundBuilds = 4;
     private const int MaxUploadsPerFrame = 1;
-    private const double FloatingOriginThresholdM = 64.0;
+    private const double FloatingOriginThresholdM = 54.0;
+    private const double FarRingRebuildDriftM = 270.0; // 5 * L3 (54 m): rebase O(1) on 54 m shifts, rebuild only on >= 270 m drift
     private const float EdgeSkirtDepthM = 10.0f;
-    private const float FarRingHoleRadiusM = 176.0f;
+    private const float MinFarRingHoleRadiusM = 180.0f;
     private const float FarRingSkirtDepthM = 48.0f;
 
-    internal readonly struct MacroCarveSignature
+    private int _loadRadiusCells = DefaultLoadRadiusCells;
+    private float _farRingBuiltHoleRadiusM = MinFarRingHoleRadiusM;
+    private float LoadMaxDistCells => _loadRadiusCells + 0.5f;
+    private float UnloadRadiusCells => LoadMaxDistCells + 0.8f;
+    private float CurrentFarRingHoleRadiusM
+        => Math.Clamp((_loadRadiusCells - 0.5f) * CellSpanF, MinFarRingHoleRadiusM, FarRing2OuterHalfM - 324.0f);
+
+    internal enum BucketLodCategory : byte
     {
-        public readonly ulong HashLo;
-        public readonly ulong HashHi;
-        public readonly float SumCarve;
-        public readonly float MaxAbsCarve;
-
-        internal MacroCarveSignature(ulong hashLo, ulong hashHi, float sumCarve, float maxAbsCarve)
-        {
-            HashLo = hashLo;
-            HashHi = hashHi;
-            SumCarve = sumCarve;
-            MaxAbsCarve = maxAbsCarve;
-        }
-
-        // Samples a 5x5 grid across [0, cellSize] (all 4 corners, 4 edges, and interior) so valley carving
-        // near any cell edge is never missed.
-        public static MacroCarveSignature Compute(TerrainField field, double minX, double minZ, double cellSize)
-        {
-            const int N = 5;
-            double step = cellSize / (N - 1);
-            ulong h1 = 14695981039346656037UL;
-            ulong h2 = 0x9E3779B97F4A7C15UL;
-            float sum = 0f;
-            float maxAbs = 0f;
-
-            for (int iz = 0; iz < N; iz++)
-            {
-                double wz = minZ + iz * step;
-                for (int ix = 0; ix < N; ix++)
-                {
-                    double wx = minX + ix * step;
-                    float v = (float)field.SampleMacroCarveOffsetMeters(Meter.Create(wx), Meter.Create(wz)).Meters().ToDisplayDouble();
-                    sum += v;
-                    float av = MathF.Abs(v);
-                    if (av > maxAbs)
-                        maxAbs = av;
-                    long q = (long)Math.Round(v * 1000.0);
-                    ulong uq = unchecked((ulong)q);
-                    h1 = (h1 ^ uq) * 1099511628211UL;
-                    h2 = (h2 ^ (uq + 0x9E3779B97F4A7C15UL)) * 0xBF58476D1CE4E5B9UL;
-                    h2 ^= h2 >> 31;
-                }
-            }
-            return new MacroCarveSignature(h1, h2, sum, maxAbs);
-        }
-
-        public bool Matches(in MacroCarveSignature other)
-            => HashLo == other.HashLo
-            && HashHi == other.HashHi
-            && MathF.Abs(SumCarve - other.SumCarve) < 5e-3f
-            && MathF.Abs(MaxAbsCarve - other.MaxAbsCarve) < 1e-3f;
+        Default = 0,
+        RealTree = 1,
+        LargeBoulder = 2,
+        SmallRock = 3,
+        PlantAndGrass = 4,
+        WaterFx = 5,
     }
 
     private sealed class LoadedCell
@@ -97,10 +64,8 @@ public partial class TerrainStreamer3D : Node3D
         public byte OuterLod2EdgeMask;
         public int FeatureVersion;
         public int CellFeatureRevision;
-        public int MacroCarveRevision;
         public int WaterStageRevision;
         public bool HasWaterMeshes;
-        public MacroCarveSignature CarveSig;
         public double MinXMeters;
         public double MinZMeters;
         public int VSide;
@@ -112,6 +77,7 @@ public partial class TerrainStreamer3D : Node3D
         public int GrassTuftCount;
         public List<DynamicBoulderSpec> DynamicBoulders = new();
         public List<DynamicLogSpec> DynamicLogs = new();
+        public List<(MultiMeshInstance3D Node, BucketLodCategory Category, float BaseVisEndM, float BaseVisMarginM)> LodBuckets = new();
     }
 
     internal sealed class PreparedBucket
@@ -124,6 +90,7 @@ public partial class TerrainStreamer3D : Node3D
         public float VisibilityRangeEndM;
         public float VisibilityRangeEndMarginM;
         public float LodBias;
+        public BucketLodCategory LodCategory = BucketLodCategory.Default;
     }
 
     internal readonly struct DynamicBoulderSpec
@@ -168,6 +135,13 @@ public partial class TerrainStreamer3D : Node3D
         }
     }
 
+    internal enum CellRebuildKind : byte
+    {
+        Full = 0,
+        WaterOnly = 1,
+        TerrainOnly = 2,
+    }
+
     internal sealed class PreparedCell
     {
         public CellCoord Coord;
@@ -177,11 +151,9 @@ public partial class TerrainStreamer3D : Node3D
         public int InFlightFeatureVersion;
         public int CellFeatureRevision;
         public int BedRevision;
-        public int MacroCarveRevision;
-        public int InFlightCarveRevision;
         public int WaterStageRevision;
         public int InFlightWaterStageRevision;
-        public MacroCarveSignature CarveSig;
+        public CellRebuildKind RebuildKind;
         public bool Failed;
         public string ErrorMessage = "";
         public Vector3[] Verts = null!;
@@ -237,6 +209,8 @@ public partial class TerrainStreamer3D : Node3D
     {
         public double OriginXMeters;
         public double OriginZMeters;
+        public float HoleRadiusM;
+        public int WeatherResetRevision;
         public Vector3[] Verts = null!;
         public Vector3[] Normals = null!;
         public float[] Tangents = null!;
@@ -253,16 +227,81 @@ public partial class TerrainStreamer3D : Node3D
         public List<Color> ConiferColors = null!;
         public List<Transform3D> DecidXforms = null!;
         public List<Color> DecidColors = null!;
+        public List<Transform3D> BoulderXforms = null!;
+        public List<Transform3D> OutcropXforms = null!;
         public bool Failed;
         public string ErrorMessage = "";
+    }
+
+    private readonly struct PendingDynamicObstacleOp
+    {
+        public readonly int CellTag;
+        public readonly List<DynamicBoulderSpec> Boulders;
+        public readonly List<DynamicLogSpec> Logs;
+
+        public PendingDynamicObstacleOp(int cellTag, List<DynamicBoulderSpec> boulders, List<DynamicLogSpec> logs)
+        {
+            CellTag = cellTag;
+            Boulders = boulders;
+            Logs = logs;
+        }
+    }
+
+    private readonly List<PendingDynamicObstacleOp> _pendingDynObstacleOps = new();
+
+    public bool HasPendingDynamicWaterObstacles => _pendingDynObstacleOps.Count > 0;
+
+    /// <summary>
+    /// Flushes deferred cell boulder/log obstacle removals and registrations into <see cref="DynamicWaterField"/>.
+    /// Must be called while holding <c>_dynWaterStepLock</c> (or before the background DynamicWater worker starts).
+    /// </summary>
+    public void FlushPendingDynamicWaterObstacles(DynamicWaterField dyn)
+    {
+        if (dyn == null || _pendingDynObstacleOps.Count == 0)
+            return;
+
+        for (int opIdx = 0; opIdx < _pendingDynObstacleOps.Count; opIdx++)
+        {
+            PendingDynamicObstacleOp op = _pendingDynObstacleOps[opIdx];
+            dyn.RemoveObstaclesByTag(op.CellTag);
+            if (op.Boulders != null)
+            {
+                for (int i = 0; i < op.Boulders.Count; i++)
+                {
+                    DynamicBoulderSpec b = op.Boulders[i];
+                    dyn.AddBoulder(
+                        Meter.Create(b.XMeters),
+                        Meter.Create(b.ZMeters),
+                        Meter.Create(b.RadiusMeters),
+                        Meter.Create(b.HeightMeters),
+                        sourceTag: op.CellTag);
+                }
+            }
+            if (op.Logs != null)
+            {
+                for (int i = 0; i < op.Logs.Count; i++)
+                {
+                    DynamicLogSpec log = op.Logs[i];
+                    dyn.AddLog(
+                        Meter.Create(log.StartXMeters),
+                        Meter.Create(log.StartZMeters),
+                        Meter.Create(log.EndXMeters),
+                        Meter.Create(log.EndZMeters),
+                        Meter.Create(log.RadiusMeters),
+                        Fraction.Of(log.UnderGapFrac),
+                        sourceTag: op.CellTag);
+                }
+            }
+        }
+        _pendingDynObstacleOps.Clear();
     }
 
     private readonly Dictionary<CellCoord, LoadedCell> _loaded = new();
     private readonly Dictionary<CellCoord, (int TargetLod, int Version, int CellFeatureRev)> _desiredCells = new();
     private readonly List<CellCoord> _unloadScratch = new();
-    private readonly List<(CellCoord Coord, int TargetLod, int Version, int CellFeatureRev, float Priority, bool IsNearLodUpgrade)> _buildScratch = new();
-    private readonly HashSet<(CellCoord Coord, int Lod, int Version, int CarveRev, int WaterStageRev)> _inFlight = new();
-    private readonly List<(CellCoord Coord, int Lod, int Version, int CarveRev, int WaterStageRev)> _inFlightRemoveScratch = new();
+    private readonly List<(CellCoord Coord, int TargetLod, int Version, int CellFeatureRev, float Priority, bool IsNearLodUpgrade, CellRebuildKind RebuildKind)> _buildScratch = new();
+    private readonly HashSet<(CellCoord Coord, int Lod, int Version, int WaterStageRev)> _inFlight = new();
+    private readonly List<(CellCoord Coord, int Lod, int Version, int WaterStageRev)> _inFlightRemoveScratch = new();
     private readonly ConcurrentQueue<PreparedCell> _readyQueue = new();
     private readonly List<PreparedCell> _readyPending = new();
     private readonly ConcurrentQueue<PreparedFarRing> _readyFarRing = new();
@@ -283,11 +322,7 @@ public partial class TerrainStreamer3D : Node3D
     private bool _dirtyBedTaskInFlight;
     private int _inFlightCount;
     private bool _farRingInFlight;
-    private int _lastMacroCarveRevision = -1;
     private int _lastWeatherResetRevision = -1;
-    private bool _hasWatershedPreDiscoverCenter;
-    private CellCoord _lastWatershedPreDiscoverCenter;
-    private int _watershedPreDiscoverInFlight;
     private bool _hasPrevPlayerPos;
     private double _prevPlayerX;
     private double _prevPlayerZ;
@@ -301,7 +336,10 @@ public partial class TerrainStreamer3D : Node3D
     private MeshInstance3D _farRingMesh = null!;
     private MultiMeshInstance3D _coniferImpostors = null!;
     private MultiMeshInstance3D _decidImpostors = null!;
+    private readonly List<MultiMeshInstance3D> _farBoulderSectors = new(16);
+    private readonly List<MultiMeshInstance3D> _farOutcropSectors = new(24);
     private bool _farRingInitialized;
+    private bool _farRingDirty;
     private double _farRingOriginX;
     private double _farRingOriginZ;
     private StandardMaterial3D _trackMat = null!;
@@ -309,7 +347,16 @@ public partial class TerrainStreamer3D : Node3D
     private TerrainField _terrainRef = null!;
     private Image _snowLutImage;
     private ImageTexture _snowLutTexture;
-    private readonly float[] _snowLutBuffer = new float[RockiesWeatherModel.SnowLutElevBands * RockiesWeatherModel.SnowLutChannels];
+    private readonly Meter[] _snowLutBuffer = new Meter[RockiesWeatherModel.SnowLutElevBands * RockiesWeatherModel.SnowLutChannels];
+
+    public float RealTreesLodMeters { get; private set; } = 324.0f;
+    public float BouldersLodMeters { get; private set; } = 4374.0f;
+    public float SmallRocksLodMeters { get; private set; } = 162.0f;
+    public float PlantsGrassLodMeters { get; private set; } = 162.0f;
+    public float WaterFxLodMeters { get; private set; } = 162.0f;
+
+    public int FarBoulderCount { get; private set; }
+    public int FarOutcropCount { get; private set; }
 
     private static int CellSourceTag(CellCoord coord)
         => (1 << 30) | ((coord.CellX & 0x7FFF) << 15) | (coord.CellZ & 0x7FFF);
@@ -325,7 +372,6 @@ public partial class TerrainStreamer3D : Node3D
 
     public sealed class PlacementTuning
     {
-        public bool AspenRootsEnabled { get; set; } = false;
         public float ConiferRootMinHeightM { get; set; } = 5.8f;
         public float RootScaleMult { get; set; } = 1.0f;
         public float RootStartYOffsetM { get; set; } = -0.05f;
@@ -398,7 +444,7 @@ public partial class TerrainStreamer3D : Node3D
         {
             int row = b * channels;
             for (int c = 0; c < channels; c++)
-                _snowLutImage.SetPixel(c, b, new Color(_snowLutBuffer[row + c], 0f, 0f, 1f));
+                _snowLutImage.SetPixel(c, b, new Color((float)_snowLutBuffer[row + c].Meters().ToDisplayDouble(), 0f, 0f, 1f));
         }
 
         if (_snowLutTexture == null)
@@ -423,7 +469,205 @@ public partial class TerrainStreamer3D : Node3D
     {
         if (_assets != null && _assets.TerrainMaterial != null)
             _assets.TerrainMaterial.SetShaderParameter("u_snow_lut_enabled", 0.0f);
-        WildernessAssets.SetPropSnowLut(null!, 2800.0f, 4000.0f, enabled: false);
+        WildernessAssets.SetPropSnowLut(null!, 2400.0f, 4500.0f, enabled: false);
+    }
+
+    public void SetRealTreesLodMeters(float meters)
+    {
+        RealTreesLodMeters = meters;
+        int desiredRadius = float.IsPositiveInfinity(meters)
+            ? InfiniteLoadRadiusCells
+            : Math.Clamp((int)MathF.Ceiling(meters / CellSpanF), MinLoadRadiusCells, MaxLoadRadiusCells);
+        _loadRadiusCells = desiredRadius;
+
+        float maxChunkDistM = _loadRadiusCells * CellSpanF;
+        float effHandoffDistM = float.IsPositiveInfinity(meters)
+            ? maxChunkDistM
+            : MathF.Min(meters, maxChunkDistM);
+        float impostorFadeInM = MathF.Max(110.0f, effHandoffDistM - 48.0f);
+        float impostorFadeOutM = float.IsPositiveInfinity(meters)
+            ? 2600.0f
+            : MathF.Min(2600.0f, MathF.Max(1320.0f, impostorFadeInM + 720.0f));
+        WildernessAssets.SetFarTreeImpostorFadeMeters(impostorFadeInM, fadeOutMeters: impostorFadeOutM);
+        if (_assets?.TerrainMaterial != null && GodotObject.IsInstanceValid(_assets.TerrainMaterial))
+            _assets.TerrainMaterial.SetShaderParameter("u_impostor_fade_in_m", impostorFadeInM);
+        RefreshAllLoadedBucketLod();
+    }
+
+    public void SetBouldersLodMeters(float meters)
+    {
+        BouldersLodMeters = meters;
+        ApplyBoulderLodToFarRing();
+        RefreshAllLoadedBucketLod();
+    }
+
+    public void SetSmallRocksLodMeters(float meters)
+    {
+        SmallRocksLodMeters = meters;
+        RefreshAllLoadedBucketLod();
+    }
+
+    public void SetPlantsGrassLodMeters(float meters)
+    {
+        PlantsGrassLodMeters = meters;
+        _assets?.SetPlantsAndGrassFadeMeters(meters);
+        RefreshAllLoadedBucketLod();
+    }
+
+    public void SetWaterFxLodMeters(float meters)
+    {
+        WaterFxLodMeters = meters;
+        RefreshAllLoadedBucketLod();
+    }
+
+    private void ApplyBoulderLodToFarRing()
+    {
+        for (int i = 0; i < _farBoulderSectors.Count; i++)
+        {
+            MultiMeshInstance3D mmi = _farBoulderSectors[i];
+            if (!GodotObject.IsInstanceValid(mmi)) continue;
+            bool hasInstances = mmi.Multimesh != null && mmi.Multimesh.InstanceCount > 0;
+            if (!hasInstances || BouldersLodMeters <= 0f)
+            {
+                mmi.Visible = false;
+            }
+            else
+            {
+                mmi.Visible = true;
+                if (float.IsPositiveInfinity(BouldersLodMeters))
+                {
+                    mmi.VisibilityRangeEnd = 0f;
+                    mmi.VisibilityRangeEndMargin = 0f;
+                    mmi.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;
+                }
+                else
+                {
+                    float endM = MathF.Min(BouldersLodMeters, 2600.0f);
+                    mmi.VisibilityRangeEnd = endM;
+                    mmi.VisibilityRangeEndMargin = MathF.Max(24.0f, MathF.Min(180.0f, endM * 0.12f));
+                    mmi.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Self;
+                }
+            }
+        }
+
+        for (int i = 0; i < _farOutcropSectors.Count; i++)
+        {
+            MultiMeshInstance3D mmi = _farOutcropSectors[i];
+            if (!GodotObject.IsInstanceValid(mmi)) continue;
+            bool hasInstances = mmi.Multimesh != null && mmi.Multimesh.InstanceCount > 0;
+            if (!hasInstances || BouldersLodMeters <= 0f)
+            {
+                mmi.Visible = false;
+            }
+            else
+            {
+                mmi.Visible = true;
+                if (float.IsPositiveInfinity(BouldersLodMeters))
+                {
+                    mmi.VisibilityRangeEnd = 0f;
+                    mmi.VisibilityRangeEndMargin = 0f;
+                    mmi.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;
+                }
+                else
+                {
+                    mmi.VisibilityRangeEnd = BouldersLodMeters;
+                    mmi.VisibilityRangeEndMargin = MathF.Max(32.0f, MathF.Min(240.0f, BouldersLodMeters * 0.12f));
+                    mmi.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Self;
+                }
+            }
+        }
+    }
+
+    private void RefreshAllLoadedBucketLod()
+    {
+        foreach (LoadedCell cell in _loaded.Values)
+        {
+            for (int i = 0; i < cell.LodBuckets.Count; i++)
+            {
+                var b = cell.LodBuckets[i];
+                if (GodotObject.IsInstanceValid(b.Node))
+                    ApplyLodToBucketNode(b.Node, b.Category, b.BaseVisEndM, b.BaseVisMarginM);
+            }
+        }
+    }
+
+    private void ApplyLodToBucketNode(MultiMeshInstance3D mmi, BucketLodCategory category, float baseEndM, float baseMarginM)
+    {
+        float overrideDistM = category switch
+        {
+            BucketLodCategory.RealTree => RealTreesLodMeters,
+            BucketLodCategory.LargeBoulder => BouldersLodMeters,
+            BucketLodCategory.SmallRock => SmallRocksLodMeters,
+            BucketLodCategory.PlantAndGrass => PlantsGrassLodMeters,
+            BucketLodCategory.WaterFx => WaterFxLodMeters,
+            _ => float.NaN,
+        };
+
+        if (float.IsNaN(overrideDistM))
+        {
+            mmi.Visible = true;
+            if (baseEndM > 0f)
+            {
+                mmi.VisibilityRangeEnd = baseEndM;
+                mmi.VisibilityRangeEndMargin = baseMarginM > 0f ? baseMarginM : MathF.Max(6.0f, MathF.Min(24.0f, baseEndM * 0.12f));
+                mmi.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Self;
+            }
+            else
+            {
+                mmi.VisibilityRangeEnd = 0f;
+                mmi.VisibilityRangeEndMargin = 0f;
+                mmi.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;
+            }
+            return;
+        }
+
+        if (overrideDistM <= 0f)
+        {
+            mmi.Visible = false;
+            mmi.VisibilityRangeEnd = 0f;
+            mmi.VisibilityRangeEndMargin = 0f;
+            mmi.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;
+            return;
+        }
+
+        mmi.Visible = true;
+        // Close-range high-poly Boulder01/GraniteOutcrop chunk buckets hand off cleanly to the lightweight
+        // 80-tri far-ring rock proxies at baseEndM (216-270 m) so 66k-tri rocks never render at km distances.
+        if (category == BucketLodCategory.LargeBoulder && baseEndM > 0f)
+        {
+            float cappedEnd = float.IsPositiveInfinity(overrideDistM)
+                ? baseEndM
+                : MathF.Min(overrideDistM, baseEndM);
+            if (!float.IsPositiveInfinity(overrideDistM))
+            {
+                Aabb lbAabb = mmi.Multimesh != null ? mmi.Multimesh.GetAabb() : mmi.GetAabb();
+                float lbHalfRadius = 0.5f * MathF.Sqrt(lbAabb.Size.X * lbAabb.Size.X + lbAabb.Size.Z * lbAabb.Size.Z);
+                cappedEnd = MathF.Min(baseEndM, cappedEnd + MathF.Min(lbHalfRadius, 27.0f));
+            }
+            mmi.VisibilityRangeEnd = cappedEnd;
+            mmi.VisibilityRangeEndMargin = MathF.Max(8.0f, MathF.Min(MathF.Max(baseMarginM, cappedEnd * 0.12f), 40.0f));
+            mmi.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Self;
+            return;
+        }
+        if (float.IsPositiveInfinity(overrideDistM))
+        {
+            mmi.VisibilityRangeEnd = 0f;
+            mmi.VisibilityRangeEndMargin = 0f;
+            mmi.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Disabled;
+            return;
+        }
+
+        // Godot tests VisibilityRangeEnd from the camera to the MultiMesh AABB center.
+        // Always add the bucket's horizontal AABB half-diagonal (clamped to 27 m for 54 m cells / 2x2 sub-quadrants)
+        // whenever overrideDistM is finite so rocks/plants near the bucket edge never pop out prematurely.
+        Aabb aabb = mmi.Multimesh != null ? mmi.Multimesh.GetAabb() : mmi.GetAabb();
+        float aabbHalfRadius = 0.5f * MathF.Sqrt(aabb.Size.X * aabb.Size.X + aabb.Size.Z * aabb.Size.Z);
+        float effectiveEnd = overrideDistM + MathF.Min(aabbHalfRadius, 27.0f);
+        mmi.VisibilityRangeEnd = effectiveEnd;
+        mmi.VisibilityRangeEndMargin = category == BucketLodCategory.SmallRock && overrideDistM <= 27.0f
+            ? MathF.Max(4.0f, MathF.Min(MathF.Max(baseMarginM, overrideDistM * 0.15f), 12.0f))
+            : MathF.Max(8.0f, MathF.Min(MathF.Max(baseMarginM, overrideDistM * 0.12f), 40.0f));
+        mmi.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Self;
     }
 
     public override void _Ready()
@@ -439,7 +683,7 @@ public partial class TerrainStreamer3D : Node3D
         };
         AddChild(_farRingMesh);
 
-        var impostorBounds = new Aabb(new Vector3(-4000f, -200f, -4000f), new Vector3(8000f, 2600f, 8000f));
+        var impostorBounds = new Aabb(new Vector3(-4500f, -500f, -4500f), new Vector3(9000f, 3500f, 9000f));
         _coniferImpostors = new MultiMeshInstance3D
         {
             CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
@@ -455,6 +699,10 @@ public partial class TerrainStreamer3D : Node3D
             Visible = false,
         };
         AddChild(_decidImpostors);
+
+        SetRealTreesLodMeters(RealTreesLodMeters);
+        SetBouldersLodMeters(BouldersLodMeters);
+        SetPlantsGrassLodMeters(PlantsGrassLodMeters);
 
         _trackMat = new StandardMaterial3D
         {
@@ -557,7 +805,7 @@ public partial class TerrainStreamer3D : Node3D
             cell.Root.Position = WorldToLocal(
                 ox.Meters().ToDisplayDouble(), 0.0, oz.Meters().ToDisplayDouble());
         }
-        if (_farRingInitialized)
+        if (_farRingInitialized && double.IsFinite(_farRingOriginX) && double.IsFinite(_farRingOriginZ))
         {
             var farOffset = new Vector3(
                 (float)(_farRingOriginX - OriginXMeters),
@@ -566,6 +814,10 @@ public partial class TerrainStreamer3D : Node3D
             _farRingMesh.Position = farOffset;
             _coniferImpostors.Position = farOffset;
             _decidImpostors.Position = farOffset;
+            for (int i = 0; i < _farBoulderSectors.Count; i++)
+                if (GodotObject.IsInstanceValid(_farBoulderSectors[i])) _farBoulderSectors[i].Position = farOffset;
+            for (int i = 0; i < _farOutcropSectors.Count; i++)
+                if (GodotObject.IsInstanceValid(_farOutcropSectors[i])) _farOutcropSectors[i].Position = farOffset;
         }
         return true;
     }
@@ -588,7 +840,7 @@ public partial class TerrainStreamer3D : Node3D
     /// prepares cells on background workers, and uploads completed meshes
     /// with a strict per-frame budget.</summary>
     /// <summary>
-    /// Synchronously refreshes a single loaded 64 m cell whose cell-owned ecohydrology features
+    /// Synchronously refreshes a single loaded L3 (54 m) cell whose cell-owned ecohydrology features
     /// were mutated live (for example, a thunderstorm lightning strike felling a tree).
     /// </summary>
     public bool RefreshLoadedCellImmediately(TerrainWorld world, CellCoord coord)
@@ -640,7 +892,7 @@ public partial class TerrainStreamer3D : Node3D
         }
         foreach (CellCoord coord in toClear)
         {
-            _terrainRef?.DynamicWater.RemoveObstaclesByTag(CellSourceTag(coord));
+            _pendingDynObstacleOps.Add(new PendingDynamicObstacleOp(CellSourceTag(coord), null, null));
             _loaded[coord].Root.QueueFree();
             _loaded.Remove(coord);
             RemoveInFlightForCoord(coord);
@@ -653,6 +905,7 @@ public partial class TerrainStreamer3D : Node3D
         if (includeFar)
         {
             _farRingInitialized = false;
+            _farRingDirty = true;
             _farRingInFlight = false;
             while (_readyFarRing.TryDequeue(out _)) { }
         }
@@ -681,27 +934,24 @@ public partial class TerrainStreamer3D : Node3D
         CellCoord center = CellCoord.FromWorld(px, pz);
         double cellSize = WorldCellStore.CellSizeMeters.Meters().ToDisplayDouble();
 
-        // Pre-discover Fastscape macro-watersheds 2 cells beyond visible load radius (only when crossing cell
-        // boundaries, or on immediateBootstrap) so visible cells are already carved before they ever mesh.
-        PreDiscoverWatershedAround(world.Terrain, center, cellSize, force: immediateBootstrap);
+        // Stage A/B background workers drive continuous watershed coverage.
         List<CellCoord> bootstrapCoords = immediateBootstrap
-            ? new List<CellCoord>((LoadRadiusCells * 2 + 1) * (LoadRadiusCells * 2 + 1))
+            ? new List<CellCoord>((_loadRadiusCells * 2 + 1) * (_loadRadiusCells * 2 + 1))
             : null;
         if (bootstrapCoords != null)
             CollectLoadRadiusCoords(center, bootstrapCoords);
 
-        int currentCarveRev = world.Terrain.MacroWatershed.CarveRevision;
-        int currentWaterStageRev = GetWatershedWaterStageRevision(world.Terrain);
+        // Track Unified2mHydrologyRevision (NOT WaterStageRevision, which increments on every 0.5 mm DynamicWater ripple!).
+        int currentWaterStageRev = world.Terrain.Unified2mHydrologyRevision;
         int currentWeatherResetRev = world.Weather.ResetRevision;
-        bool macroCarveChanged = _lastMacroCarveRevision >= 0 && currentCarveRev != _lastMacroCarveRevision;
         bool weatherResetChanged = _lastWeatherResetRevision >= 0 && currentWeatherResetRev != _lastWeatherResetRevision;
-        if ((macroCarveChanged || weatherResetChanged) && !immediateBootstrap)
+        if (weatherResetChanged)
         {
-            _farRingOriginX = double.NaN;
-            _farRingOriginZ = double.NaN;
+            _farRingDirty = true;
         }
         _lastWeatherResetRevision = currentWeatherResetRev;
 
+        float desiredFarHoleM = CurrentFarRingHoleRadiusM;
         if (_readyFarRing.TryDequeue(out PreparedFarRing readyFar))
         {
             _farRingInFlight = false;
@@ -709,30 +959,33 @@ public partial class TerrainStreamer3D : Node3D
             {
                 GD.PrintErr($"[TerrainStreamer3D] Far ring build failed: {readyFar.ErrorMessage}");
             }
-            else if (Math.Abs(readyFar.OriginXMeters - OriginXMeters) < 0.01
-                && Math.Abs(readyFar.OriginZMeters - OriginZMeters) < 0.01)
+            else
             {
-                ApplyPreparedFarRing(readyFar);
+                float builtHole = readyFar.HoleRadiusM > 0f ? readyFar.HoleRadiusM : desiredFarHoleM;
+                double rdx = readyFar.OriginXMeters - OriginXMeters;
+                double rdz = readyFar.OriginZMeters - OriginZMeters;
+                if (MathF.Abs(builtHole - desiredFarHoleM) <= 1.0f
+                    && (rdx * rdx + rdz * rdz) < FarRingRebuildDriftM * FarRingRebuildDriftM
+                    && readyFar.WeatherResetRevision == currentWeatherResetRev)
+                {
+                    readyFar.HoleRadiusM = builtHole;
+                    ApplyPreparedFarRing(readyFar);
+                }
             }
         }
 
+        double farDriftX = OriginXMeters - _farRingOriginX;
+        double farDriftZ = OriginZMeters - _farRingOriginZ;
         bool farRingOutOfDate = !_farRingInitialized
-            || Math.Abs(_farRingOriginX - OriginXMeters) > 0.01
-            || Math.Abs(_farRingOriginZ - OriginZMeters) > 0.01;
+            || _farRingDirty
+            || !double.IsFinite(_farRingOriginX)
+            || !double.IsFinite(_farRingOriginZ)
+            || (farDriftX * farDriftX + farDriftZ * farDriftZ) >= FarRingRebuildDriftM * FarRingRebuildDriftM
+            || MathF.Abs(_farRingBuiltHoleRadiusM - desiredFarHoleM) > 1.0f;
         if (farRingOutOfDate)
         {
-            // Force synchronous rebuild if the old far-ring hole edge is dangerously close to the player
-            // (e.g. non-bootstrap large jump) so coarse 32 m far-ring triangles can never overlap the survivor.
-            bool nearOldFarRingEdge = false;
-            if (_farRingInitialized && !double.IsNaN(_farRingOriginX) && !double.IsNaN(_farRingOriginZ))
-            {
-                double oldDx = playerX - _farRingOriginX;
-                double oldDz = playerZ - _farRingOriginZ;
-                double safeR = FarRingHoleRadiusM - 64.0;
-                nearOldFarRingEdge = oldDx * oldDx + oldDz * oldDz > safeR * safeR;
-            }
-
-            if (immediateBootstrap || !_farRingInitialized || nearOldFarRingEdge)
+            // Never stall the main thread with a synchronous PrepareFarRingData once the initial far ring exists.
+            if (immediateBootstrap || !_farRingInitialized)
             {
                 EnsureStartupCacheReady();
                 WorldStartupCache.CacheKey cacheKey = BuildStartupCacheKey(world, center);
@@ -740,11 +993,14 @@ public partial class TerrainStreamer3D : Node3D
                 if (immediateBootstrap && UseWorldStartupCache && !ForceFreshWorldStartup
                     && _startupCache.TryLoadFarRing(cacheKey, out PreparedFarRing cachedFar))
                 {
+                    cachedFar.HoleRadiusM = desiredFarHoleM;
+                    cachedFar.WeatherResetRevision = currentWeatherResetRev;
                     farData = cachedFar;
                 }
                 else
                 {
-                    farData = PrepareFarRingData(world.Terrain, OriginXMeters, OriginZMeters);
+                    farData = PrepareFarRingData(world.Terrain, OriginXMeters, OriginZMeters, desiredFarHoleM);
+                    farData.WeatherResetRevision = currentWeatherResetRev;
                     if (immediateBootstrap && UseWorldStartupCache && !farData.Failed)
                     {
                         WorldStartupCache cacheRef = _startupCache;
@@ -755,10 +1011,9 @@ public partial class TerrainStreamer3D : Node3D
                 ApplyPreparedFarRing(farData);
                 _farRingInitialized = true;
             }
-            else if (rebased || !_farRingInFlight)
+            else if (!_farRingInFlight)
             {
-                if (!_farRingInFlight)
-                    StartFarRingTask(world.Terrain, OriginXMeters, OriginZMeters);
+                StartFarRingTask(world.Terrain, OriginXMeters, OriginZMeters, desiredFarHoleM, weatherResetRevision: currentWeatherResetRev);
             }
         }
 
@@ -766,15 +1021,18 @@ public partial class TerrainStreamer3D : Node3D
         _unloadScratch.Clear();
         float unloadSq = UnloadRadiusCells * UnloadRadiusCells;
         bool hasPendingFarOrigin = _farRingInitialized
+            && double.IsFinite(_farRingOriginX)
+            && double.IsFinite(_farRingOriginZ)
             && (Math.Abs(_farRingOriginX - OriginXMeters) > 0.01
                 || Math.Abs(_farRingOriginZ - OriginZMeters) > 0.01);
-        double holeGuardSq = (FarRingHoleRadiusM + 12.0) * (FarRingHoleRadiusM + 12.0);
+        float activeHoleRadiusM = _farRingInitialized ? _farRingBuiltHoleRadiusM : desiredFarHoleM;
+        double holeGuardSq = (activeHoleRadiusM + 12.0) * (activeHoleRadiusM + 12.0);
         foreach (CellCoord coord in _loaded.Keys)
         {
             float dx = coord.CellX - center.CellX;
             float dz = coord.CellZ - center.CellZ;
-            double cxWorld = (coord.CellX + 0.5) * cellSize;
-            double czWorld = (coord.CellZ + 0.5) * cellSize;
+            double cxWorld = coord.CellX * cellSize;
+            double czWorld = coord.CellZ * cellSize;
             double relCx = cxWorld - OriginXMeters;
             double relCz = czWorld - OriginZMeters;
             bool guardsFarRingHole = relCx * relCx + relCz * relCz < holeGuardSq;
@@ -790,7 +1048,7 @@ public partial class TerrainStreamer3D : Node3D
         }
         foreach (CellCoord coord in _unloadScratch)
         {
-            _terrainRef?.DynamicWater.RemoveObstaclesByTag(CellSourceTag(coord));
+            _pendingDynObstacleOps.Add(new PendingDynamicObstacleOp(CellSourceTag(coord), null, null));
             _loaded[coord].Root.QueueFree();
             _loaded.Remove(coord);
             RemoveInFlightForCoord(coord);
@@ -803,18 +1061,17 @@ public partial class TerrainStreamer3D : Node3D
         float playerCellZ = (float)(playerZ / cellSize);
         CollectDesiredAndBuildCells(
             world, lookForward, timeScale,
-            center, playerX, playerZ, cellSize, currentCarveRev, currentWaterStageRev);
+            center, playerX, playerZ, cellSize, currentWaterStageRev, immediateBootstrap);
 
         if (immediateBootstrap)
         {
             EnsureStartupCacheReady();
             WorldStartupCache.CacheKey cacheKey = BuildStartupCacheKey(world, center);
             if (UseWorldStartupCache && !ForceFreshWorldStartup
-                && TryLoadValidatedCachedCells(cacheKey, world, center, cellSize, currentCarveRev, currentWaterStageRev, out List<PreparedCell> cachedCells))
+                && TryLoadValidatedCachedCells(cacheKey, world, center, cellSize, currentWaterStageRev, out List<PreparedCell> cachedCells))
             {
                 for (int i = 0; i < cachedCells.Count; i++)
                     ApplyPreparedCell(cachedCells[i]);
-                _lastMacroCarveRevision = currentCarveRev;
                 LogBootstrapLod1Totals();
                 return;
             }
@@ -842,7 +1099,6 @@ public partial class TerrainStreamer3D : Node3D
                 _ = Task.Run(() => cacheRef.SaveCellsAtomic(cacheKey, regRef, saveArr));
             }
 
-            _lastMacroCarveRevision = currentCarveRev;
             LogBootstrapLod1Totals();
             return;
         }
@@ -850,7 +1106,7 @@ public partial class TerrainStreamer3D : Node3D
         // 3. Drain ready builds, prioritizing near LOD1 upgrades ahead of distant or feature/stage refreshes.
         while (_readyQueue.TryDequeue(out PreparedCell dequeued))
         {
-            _inFlight.Remove((dequeued.Coord, dequeued.LodStepM, dequeued.InFlightFeatureVersion, dequeued.InFlightCarveRevision, dequeued.InFlightWaterStageRevision));
+            _inFlight.Remove((dequeued.Coord, dequeued.LodStepM, dequeued.InFlightFeatureVersion, dequeued.InFlightWaterStageRevision));
             if (dequeued.Failed)
             {
                 GD.PrintErr($"[TerrainStreamer3D] Background cell ({dequeued.Coord.CellX},{dequeued.Coord.CellZ}) failed: {dequeued.ErrorMessage}");
@@ -863,34 +1119,26 @@ public partial class TerrainStreamer3D : Node3D
         {
             PreparedCell cand = _readyPending[i];
             bool candHasWater = cand.WaterIndices != null && cand.WaterIndices.Length > 0;
-            int candLocalStageRev = GetCellWaterStageRevision(world.Terrain, cand.Coord);
+            bool isPartial = cand.RebuildKind != CellRebuildKind.Full;
+            bool isWaterOnly = cand.RebuildKind == CellRebuildKind.WaterOnly;
+            bool isTerrainOnly = cand.RebuildKind == CellRebuildKind.TerrainOnly;
+            int candLocalStageRev = world.Terrain.Unified2mHydrologyRevision;
             if (!_desiredCells.TryGetValue(cand.Coord, out var desired)
                 || desired.TargetLod != cand.LodStepM
-                || (desired.Version > 0 && desired.Version != cand.FeatureVersion)
-                || (cand.LodStepM < 16 && desired.CellFeatureRev > 0 && desired.CellFeatureRev != cand.CellFeatureRevision)
-                || (candHasWater && cand.WaterStageRevision != candLocalStageRev)
-                || cand.BedRevision != GetCellBedRevision(world.Terrain, cand.Coord, cellSize)
-                || cand.OuterLod2EdgeMask != ComputeOuterLod2EdgeMask(cand.Coord, cand.LodStepM))
+                || (!isPartial && desired.Version > 0 && desired.Version != cand.FeatureVersion)
+                || (!isPartial && cand.LodStepM < 16 && desired.CellFeatureRev > 0 && desired.CellFeatureRev != cand.CellFeatureRevision)
+                || ((candHasWater || isWaterOnly) && !isTerrainOnly && cand.WaterStageRevision != candLocalStageRev)
+                || (!isWaterOnly && cand.BedRevision != GetCellBedRevision(world.Terrain, cand.Coord, cellSize))
+                || (!isWaterOnly && cand.OuterLod2EdgeMask != ComputeOuterLod2EdgeMask(cand.Coord, cand.LodStepM)))
             {
                 _readyPending.RemoveAt(i);
                 continue;
             }
-            if (cand.MacroCarveRevision != currentCarveRev)
-            {
-                (Meter cox, Meter coz) = cand.Coord.OriginMeters();
-                if (!cand.CarveSig.Matches(MacroCarveSignature.Compute(
-                        world.Terrain, cox.Meters().ToDisplayDouble(), coz.Meters().ToDisplayDouble(), cellSize)))
-                {
-                    _readyPending.RemoveAt(i);
-                    continue;
-                }
-            }
             if (_loaded.TryGetValue(cand.Coord, out LoadedCell cur)
                 && cur.LodStepM == cand.LodStepM
                 && cur.OuterLod2EdgeMask == cand.OuterLod2EdgeMask
-                && (cand.LodStepM >= 16 || (cur.FeatureVersion == cand.FeatureVersion && cur.CellFeatureRevision == cand.CellFeatureRevision))
-                && (!cur.HasWaterMeshes || cur.WaterStageRevision == cand.WaterStageRevision)
-                && cur.CarveSig.Matches(cand.CarveSig))
+                && (isPartial || cand.LodStepM >= 16 || (cur.FeatureVersion == cand.FeatureVersion && cur.CellFeatureRevision == cand.CellFeatureRevision))
+                && (isTerrainOnly || !cur.HasWaterMeshes || cur.WaterStageRevision == cand.WaterStageRevision))
             {
                 _readyPending.RemoveAt(i);
             }
@@ -902,12 +1150,10 @@ public partial class TerrainStreamer3D : Node3D
                 p.Coord, playerX, playerZ, playerCellX, playerCellZ, cellSize,
                 out _, out _, out float pDist, out float pBorderM);
             bool loaded = _loaded.TryGetValue(p.Coord, out LoadedCell cur);
-            bool isCarveSync = loaded && cur.LodStepM <= 2 && !cur.CarveSig.Matches(p.CarveSig);
             bool upgrade = !loaded || cur.LodStepM > p.LodStepM;
             bool isNear = pDist <= 1.82f || pBorderM <= 74.0f;
             bool nearLod1Upgrade = upgrade && p.LodStepM == 1 && isNear;
-            float bonus = isCarveSync ? -35.0f
-                : nearLod1Upgrade ? -25.0f
+            float bonus = nearLod1Upgrade ? -25.0f
                 : (upgrade && isNear) ? -15.0f
                 : upgrade ? -5.0f
                 : 6.0f;
@@ -925,12 +1171,11 @@ public partial class TerrainStreamer3D : Node3D
                 ready.Coord, playerX, playerZ, playerCellX, playerCellZ, cellSize,
                 out _, out _, out float pDist, out float pBorderM);
             bool loaded = _loaded.TryGetValue(ready.Coord, out LoadedCell cur);
-            bool isCarveSync = loaded && cur.LodStepM <= 2 && !cur.CarveSig.Matches(ready.CarveSig);
             bool isNearLod1Upgrade = (!loaded || cur.LodStepM > ready.LodStepM)
                 && ready.LodStepM == 1
                 && (pDist <= 1.82f || pBorderM <= 74.0f);
-            bool isFastUpload = isNearLod1Upgrade || isCarveSync;
-            bool isTiny = ready.LodStepM >= 8;
+            bool isFastUpload = isNearLod1Upgrade;
+            bool isTiny = ready.LodStepM >= 6;
 
             if (uploads >= MaxUploadsPerFrame && !isTiny && !isFastUpload)
                 break;
@@ -953,9 +1198,9 @@ public partial class TerrainStreamer3D : Node3D
             var b = _buildScratch[i];
             if (b.IsNearLodUpgrade && b.TargetLod == 1)
             {
-                int localStageRev = GetCellWaterStageRevision(world.Terrain, b.Coord);
-                bool alreadyInFlight = _inFlight.Contains((b.Coord, b.TargetLod, b.Version, currentCarveRev, localStageRev))
-                    || (b.Version == 1 && _inFlight.Contains((b.Coord, b.TargetLod, 0, currentCarveRev, localStageRev)));
+                int localStageRev = currentWaterStageRev;
+                bool alreadyInFlight = _inFlight.Contains((b.Coord, b.TargetLod, b.Version, localStageRev))
+                    || (b.Version == 1 && _inFlight.Contains((b.Coord, b.TargetLod, 0, localStageRev)));
                 if (!alreadyInFlight)
                 {
                     anyNearLod1Queued = true;
@@ -963,17 +1208,17 @@ public partial class TerrainStreamer3D : Node3D
                 }
             }
         }
-        int inFlightLod8 = 0;
+        int inFlightLod6 = 0;
         int inFlightUnloadedNonLod1 = 0;
         foreach (var k in _inFlight)
         {
-            if (k.Lod >= 8)
-                inFlightLod8++;
+            if (k.Lod >= 6)
+                inFlightLod6++;
             if (k.Lod > 1 && !_loaded.ContainsKey(k.Coord))
                 inFlightUnloadedNonLod1++;
         }
 
-        foreach (var (coord, targetLod, stateVersion, cellFeatureRev, _, isNearLodUpgrade) in _buildScratch)
+        foreach (var (coord, targetLod, stateVersion, cellFeatureRev, _, isNearLodUpgrade, rebuildKind) in _buildScratch)
         {
             int inFlightNow = Volatile.Read(ref _inFlightCount);
             if (inFlightNow >= MaxConcurrentBackgroundBuilds)
@@ -985,35 +1230,33 @@ public partial class TerrainStreamer3D : Node3D
                 continue;
             if (!isNearLodUpgrade && !allowUnloadedHorizonSlot && inFlightNow >= MaxConcurrentBackgroundBuilds - 1)
                 continue;
-            int maxLod8 = isUnloadedCell ? 2 : 1;
-            if (targetLod >= 8 && inFlightLod8 >= maxLod8)
+            int maxLod6 = isUnloadedCell ? 2 : 1;
+            if (targetLod >= 6 && inFlightLod6 >= maxLod6)
                 continue;
 
-            int launchedCarveRev = currentCarveRev;
-            int launchedWaterStageRev = GetCellWaterStageRevision(world.Terrain, coord);
-            var key = (coord, targetLod, stateVersion, launchedCarveRev, launchedWaterStageRev);
+            int launchedWaterStageRev = currentWaterStageRev;
+            var key = (coord, targetLod, stateVersion, launchedWaterStageRev);
             if (_inFlight.Contains(key)
-                || (stateVersion == 1 && _inFlight.Contains((coord, targetLod, 0, launchedCarveRev, launchedWaterStageRev))))
+                || (stateVersion == 1 && _inFlight.Contains((coord, targetLod, 0, launchedWaterStageRev))))
                 continue;
+
+            bool hasLoadedCell = _loaded.TryGetValue(coord, out LoadedCell loadedCell);
+            bool canWaterOnly = rebuildKind == CellRebuildKind.WaterOnly
+                && hasLoadedCell
+                && loadedCell!.LodStepM == targetLod
+                && loadedCell.GridHeights != null;
+            bool canTerrainOnly = rebuildKind == CellRebuildKind.TerrainOnly
+                && hasLoadedCell
+                && loadedCell!.LodStepM == targetLod;
+            float[] waterOnlyHeights = canWaterOnly ? loadedCell!.GridHeights : null!;
+            int partialBedRev = (canWaterOnly || canTerrainOnly) ? GetCellBedRevision(world.Terrain, coord, cellSize) : 0;
 
             bool hasExistingState = world.Cells.TryGet(coord, out CellState existingState);
-            WorldFeature[] featuresSnapshot = (targetLod < 16 && hasExistingState)
-                ? existingState.Features.ToArray()
-                : Array.Empty<WorldFeature>();
-
             byte outerMask = ComputeOuterLod2EdgeMask(coord, targetLod);
-            BorderTreeSample[] borderTrees = Array.Empty<BorderTreeSample>();
-            BorderObstacleSample[] borderObstacles = Array.Empty<BorderObstacleSample>();
-            if (hasExistingState)
-            {
-                CollectBorderFeatures(
-                    world.Terrain, world.Cells, coord, targetLod,
-                    out borderTrees, out borderObstacles);
-            }
             _inFlight.Add(key);
             Interlocked.Increment(ref _inFlightCount);
-            if (targetLod >= 8)
-                inFlightLod8++;
+            if (targetLod >= 6)
+                inFlightLod6++;
             if (isUnloadedCell && targetLod > 1)
                 inFlightUnloadedNonLod1++;
             TerrainField terrain = world.Terrain;
@@ -1026,29 +1269,58 @@ public partial class TerrainStreamer3D : Node3D
                 {
                     if (_disposed)
                         return;
-                    WorldFeature[] workerFeatures = featuresSnapshot;
-                    BorderTreeSample[] workerBorderTrees = borderTrees;
-                    BorderObstacleSample[] workerBorderObstacles = borderObstacles;
-                    int workerStateVersion = stateVersion;
-                    int workerCellFeatureRev = cellFeatureRev;
-                    if (needBgCellCreate)
+                    PreparedCell prepared;
+                    if (canWaterOnly)
                     {
-                        CellState created = cellStore.GetOrCreateProcedural(terrain, coord);
-                        workerStateVersion = created.Version;
-                        if (targetLod < 16)
+                        prepared = PrepareCellWaterOnlyData(
+                            terrain, coord, targetLod, outerMask, stateVersion, cellFeatureRev, partialBedRev, waterOnlyHeights);
+                        prepared.InFlightFeatureVersion = stateVersion;
+                        prepared.InFlightWaterStageRevision = launchedWaterStageRev;
+                    }
+                    else if (canTerrainOnly)
+                    {
+                        WorldFeature[] workerFeatures = targetLod <= 2 && existingState != null
+                            ? existingState.Features.ToArray()
+                            : Array.Empty<WorldFeature>();
+                        CollectBorderFeatures(
+                            terrain, cellStore, coord, targetLod,
+                            out BorderTreeSample[] workerBorderTrees, out BorderObstacleSample[] workerBorderObstacles);
+                        prepared = PrepareCellTerrainOnlyData(
+                            terrain, coord, targetLod, outerMask, stateVersion, cellFeatureRev, partialBedRev,
+                            workerFeatures, workerBorderTrees, workerBorderObstacles);
+                        prepared.InFlightFeatureVersion = stateVersion;
+                        prepared.InFlightWaterStageRevision = launchedWaterStageRev;
+                    }
+                    else
+                    {
+                        WorldFeature[] workerFeatures = Array.Empty<WorldFeature>();
+                        int workerStateVersion = stateVersion;
+                        int workerCellFeatureRev = cellFeatureRev;
+                        if (needBgCellCreate)
                         {
-                            workerFeatures = created.Features.ToArray();
+                            CellState created = cellStore.GetOrCreateProcedural(terrain, coord);
+                            workerStateVersion = created.Version;
+                            if (targetLod < 16)
+                            {
+                                workerFeatures = created.Features.ToArray();
+                                workerCellFeatureRev = GetCellCellFeatureRevision(terrain, coord);
+                            }
+                        }
+                        else if (targetLod < 16 && existingState != null)
+                        {
+                            cellStore.SyncEcoFeaturesIfStale(terrain, existingState);
+                            workerStateVersion = existingState.Version;
+                            workerFeatures = existingState.Features.ToArray();
                             workerCellFeatureRev = GetCellCellFeatureRevision(terrain, coord);
                         }
                         CollectBorderFeatures(
                             terrain, cellStore, coord, targetLod,
-                            out workerBorderTrees, out workerBorderObstacles);
+                            out BorderTreeSample[] workerBorderTrees, out BorderObstacleSample[] workerBorderObstacles);
+                        prepared = PrepareCellData(
+                            terrain, coord, targetLod, outerMask, workerStateVersion, workerCellFeatureRev, workerFeatures, workerBorderTrees, workerBorderObstacles);
+                        prepared.InFlightFeatureVersion = stateVersion;
+                        prepared.InFlightWaterStageRevision = launchedWaterStageRev;
                     }
-                    PreparedCell prepared = PrepareCellData(
-                        terrain, coord, targetLod, outerMask, workerStateVersion, workerCellFeatureRev, workerFeatures, workerBorderTrees, workerBorderObstacles);
-                    prepared.InFlightFeatureVersion = stateVersion;
-                    prepared.InFlightCarveRevision = launchedCarveRev;
-                    prepared.InFlightWaterStageRevision = launchedWaterStageRev;
                     if (!_disposed)
                         _readyQueue.Enqueue(prepared);
                 }
@@ -1063,7 +1335,6 @@ public partial class TerrainStreamer3D : Node3D
                             FeatureVersion = stateVersion,
                             InFlightFeatureVersion = stateVersion,
                             CellFeatureRevision = cellFeatureRev,
-                            InFlightCarveRevision = launchedCarveRev,
                             InFlightWaterStageRevision = launchedWaterStageRev,
                             Failed = true,
                             ErrorMessage = ex.Message,
@@ -1076,8 +1347,6 @@ public partial class TerrainStreamer3D : Node3D
                 }
             });
         }
-
-        _lastMacroCarveRevision = currentCarveRev;
     }
 
     private void EnsureStartupCacheReady()
@@ -1090,27 +1359,15 @@ public partial class TerrainStreamer3D : Node3D
 
     private WorldStartupCache.CacheKey BuildStartupCacheKey(TerrainWorld world, CellCoord center)
         => new WorldStartupCache.CacheKey(
-            world.Terrain.TopographyProfile,
             world.Terrain.Seed,
             center.CellX,
             center.CellZ,
-            LoadRadiusCells,
+            _loadRadiusCells,
+            WorldGrid.L3Meters.Meters().ToDisplayDouble(),
             OriginXMeters,
             OriginZMeters,
-            world.Weather.DayOfYear,
+            world.Weather.DayOfYear.ToDisplayDouble(),
             world.Weather.HourOfDay.Hours().ToDisplayDouble());
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int GetWatershedWaterStageRevision(TerrainField terrain)
-        => terrain.IsWatershedHistoryInitialized ? terrain.WatershedHistory.WaterStageRevision : 0;
-
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int GetCellWaterStageRevision(TerrainField terrain, CellCoord coord)
-        // Track the owning 1,024 m macro-cell's local WaterStageRevision (lock-free O(1))
-        // so distant macro-cell catch-ups never trigger 50-cell rebuild storms around the player.
-        => terrain.IsWatershedHistoryInitialized
-            ? terrain.GetSubCellWaterStageRevision(coord.CellX, coord.CellZ)
-            : 0;
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static int GetCellCellFeatureRevision(TerrainField terrain, CellCoord coord)
@@ -1123,7 +1380,6 @@ public partial class TerrainStreamer3D : Node3D
         TerrainWorld world,
         CellCoord center,
         double cellSize,
-        int currentCarveRev,
         int currentWaterStageRev,
         out List<PreparedCell> orderedCells)
     {
@@ -1149,76 +1405,15 @@ public partial class TerrainStreamer3D : Node3D
             {
                 return false;
             }
-            if (req.Coord.Equals(center))
-            {
-                (Meter cox, Meter coz) = req.Coord.OriginMeters();
-                MacroCarveSignature liveSig = MacroCarveSignature.Compute(
-                    world.Terrain, cox.Meters().ToDisplayDouble(), coz.Meters().ToDisplayDouble(), cellSize);
-                if (!cached.CarveSig.Matches(liveSig))
-                    return false;
-            }
             cached.FeatureVersion = req.Version;
             cached.CellFeatureRevision = req.CellFeatureRev;
             cached.BedRevision = GetCellBedRevision(world.Terrain, req.Coord, cellSize);
-            cached.MacroCarveRevision = currentCarveRev;
-            cached.WaterStageRevision = GetCellWaterStageRevision(world.Terrain, req.Coord);
+            cached.WaterStageRevision = currentWaterStageRev;
             matched.Add(cached);
         }
 
         orderedCells = matched;
         return true;
-    }
-
-    private void PreDiscoverWatershedAround(TerrainField terrain, CellCoord center, double cellSize, bool force)
-    {
-        if (!force && _hasWatershedPreDiscoverCenter && _lastWatershedPreDiscoverCenter.Equals(center))
-            return;
-
-        if (!force)
-        {
-            if (Interlocked.CompareExchange(ref _watershedPreDiscoverInFlight, 1, 0) != 0)
-                return;
-            _hasWatershedPreDiscoverCenter = true;
-            _lastWatershedPreDiscoverCenter = center;
-            _ = Task.Run(() =>
-            {
-                try
-                {
-                    if (_disposed)
-                        return;
-                    for (int dz = -WatershedPreDiscoverRadiusCells; dz <= WatershedPreDiscoverRadiusCells; dz++)
-                    {
-                        for (int dx = -WatershedPreDiscoverRadiusCells; dx <= WatershedPreDiscoverRadiusCells; dx++)
-                        {
-                            if (MathF.Sqrt(dx * dx + dz * dz) > WatershedPreDiscoverMaxDistCells)
-                                continue;
-                            double cCenterX = (center.CellX + dx + 0.5) * cellSize;
-                            double cCenterZ = (center.CellZ + dz + 0.5) * cellSize;
-                            terrain.EnsureMacroWatershedAt(Meter.Create(cCenterX), Meter.Create(cCenterZ));
-                        }
-                    }
-                }
-                finally
-                {
-                    Interlocked.Exchange(ref _watershedPreDiscoverInFlight, 0);
-                }
-            });
-            return;
-        }
-
-        for (int dz = -WatershedPreDiscoverRadiusCells; dz <= WatershedPreDiscoverRadiusCells; dz++)
-        {
-            for (int dx = -WatershedPreDiscoverRadiusCells; dx <= WatershedPreDiscoverRadiusCells; dx++)
-            {
-                if (MathF.Sqrt(dx * dx + dz * dz) > WatershedPreDiscoverMaxDistCells)
-                    continue;
-                double cCenterX = (center.CellX + dx + 0.5) * cellSize;
-                double cCenterZ = (center.CellZ + dz + 0.5) * cellSize;
-                terrain.EnsureMacroWatershedAt(Meter.Create(cCenterX), Meter.Create(cCenterZ));
-            }
-        }
-        _hasWatershedPreDiscoverCenter = true;
-        _lastWatershedPreDiscoverCenter = center;
     }
 
     public void Stage1DiscoverWatershed(TerrainWorld world)
@@ -1229,13 +1424,9 @@ public partial class TerrainStreamer3D : Node3D
         double playerZ = pz.Meters().ToDisplayDouble();
         RebaseOriginIfNeeded(playerX, playerZ);
         CellCoord center = CellCoord.FromWorld(px, pz);
-        double cellSize = WorldCellStore.CellSizeMeters.Meters().ToDisplayDouble();
         EnsureStartupCacheReady();
         _stagedCacheKey = BuildStartupCacheKey(world, center);
         _lastWeatherResetRevision = world.Weather.ResetRevision;
-
-        // Pre-discover 2 cells beyond visible load radius so macro-watershed cells are already carved before meshing.
-        PreDiscoverWatershedAround(world.Terrain, center, cellSize, force: true);
 
         CollectLoadRadiusCoords(center, _stagedBootstrapCoords);
     }
@@ -1250,18 +1441,20 @@ public partial class TerrainStreamer3D : Node3D
         fromCache = tryCache;
 
         StartFarRingTask(
-            terrain, OriginXMeters, OriginZMeters,
+            terrain, OriginXMeters, OriginZMeters, CurrentFarRingHoleRadiusM,
             tryCache: tryCache, cacheRef: _startupCache, cacheKey: cacheKey, allowSave: UseWorldStartupCache);
     }
 
-    private static void CollectLoadRadiusCoords(CellCoord center, List<CellCoord> output)
+    private void CollectLoadRadiusCoords(CellCoord center, List<CellCoord> output)
     {
         output.Clear();
-        for (int dz = -LoadRadiusCells; dz <= LoadRadiusCells; dz++)
+        int loadR = _loadRadiusCells;
+        float loadMaxD = LoadMaxDistCells;
+        for (int dz = -loadR; dz <= loadR; dz++)
         {
-            for (int dx = -LoadRadiusCells; dx <= LoadRadiusCells; dx++)
+            for (int dx = -loadR; dx <= loadR; dx++)
             {
-                if (MathF.Sqrt(dx * dx + dz * dz) > LoadMaxDistCells)
+                if (MathF.Sqrt(dx * dx + dz * dz) > loadMaxD)
                     continue;
                 output.Add(new CellCoord(center.CellX + dx, center.CellZ + dz));
             }
@@ -1281,12 +1474,13 @@ public partial class TerrainStreamer3D : Node3D
         out float contDist,
         out float borderDistM)
     {
-        cdx = (coord.CellX + 0.5f) - playerCellX;
-        cdz = (coord.CellZ + 0.5f) - playerCellZ;
+        cdx = coord.CellX - playerCellX;
+        cdz = coord.CellZ - playerCellZ;
         contDist = MathF.Sqrt(cdx * cdx + cdz * cdz);
-        double cellMinX = coord.CellX * cellSize;
+        double halfCell = cellSize * 0.5;
+        double cellMinX = coord.CellX * cellSize - halfCell;
         double cellMaxX = cellMinX + cellSize;
-        double cellMinZ = coord.CellZ * cellSize;
+        double cellMinZ = coord.CellZ * cellSize - halfCell;
         double cellMaxZ = cellMinZ + cellSize;
         double borderDx = playerX < cellMinX ? (cellMinX - playerX) : (playerX > cellMaxX ? (playerX - cellMaxX) : 0.0);
         double borderDz = playerZ < cellMinZ ? (cellMinZ - playerZ) : (playerZ > cellMaxZ ? (playerZ - cellMaxZ) : 0.0);
@@ -1297,10 +1491,12 @@ public partial class TerrainStreamer3D : Node3D
         TerrainField terrain,
         double targetOx,
         double targetOz,
+        float holeRadiusM,
         bool tryCache = false,
         WorldStartupCache cacheRef = null!,
         WorldStartupCache.CacheKey cacheKey = default,
-        bool allowSave = false)
+        bool allowSave = false,
+        int weatherResetRevision = 0)
     {
         _farRingInFlight = true;
         _ = Task.Run(() =>
@@ -1312,13 +1508,16 @@ public partial class TerrainStreamer3D : Node3D
                 PreparedFarRing farData;
                 if (tryCache && cacheRef != null && cacheRef.TryLoadFarRing(cacheKey, out PreparedFarRing cachedFar))
                 {
+                    cachedFar.HoleRadiusM = holeRadiusM;
+                    cachedFar.WeatherResetRevision = weatherResetRevision;
                     farData = cachedFar;
                 }
                 else
                 {
                     if (tryCache)
                         _stagedFarRingFromCache = false;
-                    farData = PrepareFarRingData(terrain, targetOx, targetOz);
+                    farData = PrepareFarRingData(terrain, targetOx, targetOz, holeRadiusM);
+                    farData.WeatherResetRevision = weatherResetRevision;
                     if (allowSave && cacheRef != null && !_disposed && !farData.Failed)
                     {
                         PreparedFarRing saveFar = farData;
@@ -1336,6 +1535,8 @@ public partial class TerrainStreamer3D : Node3D
                     {
                         OriginXMeters = targetOx,
                         OriginZMeters = targetOz,
+                        HoleRadiusM = holeRadiusM,
+                        WeatherResetRevision = weatherResetRevision,
                         Failed = true,
                         ErrorMessage = ex.Message,
                     });
@@ -1373,8 +1574,8 @@ public partial class TerrainStreamer3D : Node3D
         double playerZ = pz.Meters().ToDisplayDouble();
         CellCoord center = CellCoord.FromWorld(px, pz);
         double cellSize = WorldCellStore.CellSizeMeters.Meters().ToDisplayDouble();
-        int currentCarveRev = world.Terrain.MacroWatershed.CarveRevision;
-        int currentWaterStageRev = GetWatershedWaterStageRevision(world.Terrain);
+        // Track Unified2mHydrologyRevision (NOT WaterStageRevision, which increments on every 0.5 mm DynamicWater ripple!).
+        int currentWaterStageRev = world.Terrain.Unified2mHydrologyRevision;
         EnsureStartupCacheReady();
         _stagedCacheKey = BuildStartupCacheKey(world, center);
         _lastWeatherResetRevision = world.Weather.ResetRevision;
@@ -1382,7 +1583,7 @@ public partial class TerrainStreamer3D : Node3D
         world.Cells.EnsureProceduralBatch(world.Terrain, _stagedBootstrapCoords);
         CollectDesiredAndBuildCells(
             world, lookForward, timeScale,
-            center, playerX, playerZ, cellSize, currentCarveRev, currentWaterStageRev);
+            center, playerX, playerZ, cellSize, currentWaterStageRev, immediateBootstrap: true);
 
         int buildCount = _buildScratch.Count;
         totalCells = buildCount;
@@ -1400,7 +1601,7 @@ public partial class TerrainStreamer3D : Node3D
         }
 
         if (UseWorldStartupCache && !ForceFreshWorldStartup
-            && TryLoadValidatedCachedCells(_stagedCacheKey, world, center, cellSize, currentCarveRev, currentWaterStageRev, out List<PreparedCell> cachedCells))
+            && TryLoadValidatedCachedCells(_stagedCacheKey, world, center, cellSize, currentWaterStageRev, out List<PreparedCell> cachedCells))
         {
             _stagedCellsFromCache = true;
             fromCache = true;
@@ -1494,16 +1695,28 @@ public partial class TerrainStreamer3D : Node3D
         }
         _stagedFreshCellsForCache.Clear();
 
-        _lastMacroCarveRevision = world.Terrain.MacroWatershed.CarveRevision;
         _stagedBootstrapCoords.Clear();
         LogBootstrapLod1Totals();
+        return true;
+    }
+
+    private static bool IsStageBNeighborhoodReady(StageBCoverageManager stageB, int cellX, int cellZ)
+    {
+        for (int dz = -1; dz <= 1; dz++)
+        {
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                if (!stageB.TryGetL3Container(cellX + dx, cellZ + dz, out _))
+                    return false;
+            }
+        }
         return true;
     }
 
     private void CollectDesiredAndBuildCells(
         TerrainWorld world, Vector3 lookForward, double timeScale,
         CellCoord center, double playerX, double playerZ, double cellSize,
-        int currentCarveRev, int currentWaterStageRev)
+        int currentWaterStageRev, bool immediateBootstrap = false)
     {
         _desiredCells.Clear();
         _buildScratch.Clear();
@@ -1518,12 +1731,17 @@ public partial class TerrainStreamer3D : Node3D
         float playerCellX = (float)(playerX / cellSize);
         float playerCellZ = (float)(playerZ / cellSize);
 
-        for (int dz = -LoadRadiusCells; dz <= LoadRadiusCells; dz++)
+        int loadR = _loadRadiusCells;
+        float loadMaxD = LoadMaxDistCells;
+        float lod2RadiusCells = float.IsPositiveInfinity(RealTreesLodMeters)
+            ? 5.5f
+            : Math.Clamp((RealTreesLodMeters * 0.55f) / CellSpanF, 2.25f, 5.5f);
+        for (int dz = -loadR; dz <= loadR; dz++)
         {
-            for (int dx = -LoadRadiusCells; dx <= LoadRadiusCells; dx++)
+            for (int dx = -loadR; dx <= loadR; dx++)
             {
                 float gridDist = MathF.Sqrt(dx * dx + dz * dz);
-                if (gridDist > LoadMaxDistCells) continue;
+                if (gridDist > loadMaxD) continue;
 
                 var coord = new CellCoord(center.CellX + dx, center.CellZ + dz);
                 ComputeCellApproachMetrics(
@@ -1531,6 +1749,14 @@ public partial class TerrainStreamer3D : Node3D
                     out float cdx, out float cdz, out float contDist, out float borderDistM);
 
                 bool hasLoaded = _loaded.TryGetValue(coord, out LoadedCell existing);
+                // Never queue distant cells whose Stage B 3x3 L3 neighborhood hasn't been committed yet by StageB-L8;
+                // once StageB-L8 commits that sub-basin and its immediate border, these cells stream in smoothly
+                // without blocking _Process or triggering out-of-order synchronous Stage B solves.
+                if (contDist > 1.5f
+                    && !IsStageBNeighborhoodReady(world.Terrain.LocalFluvialErosion.StageBCoverage, coord.CellX, coord.CellZ))
+                {
+                    continue;
+                }
                 float forwardExtendM = 0f;
                 if (isMoving && contDist > 1e-3f && moveDir2.LengthSquared() > 0.1f)
                 {
@@ -1543,14 +1769,14 @@ public partial class TerrainStreamer3D : Node3D
                     forwardExtendM = 30.0f * speedBoost01 * coneWeight;
                 }
                 float lod1BorderLimitM = 42.0f + forwardExtendM;
-                bool wantLod1 = contDist <= 1.38f
+                bool wantLod1 = contDist <= 1.45f
                     || borderDistM <= lod1BorderLimitM
-                    || (hasLoaded && existing.LodStepM == 1 && contDist <= 1.62f);
-                bool wantLod2 = !wantLod1 && (contDist <= 2.05f
-                    || (hasLoaded && existing.LodStepM <= 2 && contDist <= 2.30f));
+                    || (hasLoaded && existing.LodStepM == 1 && contDist <= 1.72f);
+                bool wantLod2 = !wantLod1 && (contDist <= lod2RadiusCells
+                    || (hasLoaded && existing.LodStepM <= 2 && contDist <= lod2RadiusCells + 0.30f));
                 int targetLod = wantLod1 ? 1
                     : wantLod2 ? 2
-                    : 8;
+                    : 6;
 
                 int cellFeatureRev = targetLod < 16
                     ? GetCellCellFeatureRevision(world.Terrain, coord)
@@ -1560,7 +1786,8 @@ public partial class TerrainStreamer3D : Node3D
                 {
                     if (targetLod < 16)
                     {
-                        world.Cells.SyncEcoFeaturesIfStale(world.Terrain, state);
+                        if (immediateBootstrap)
+                            world.Cells.SyncEcoFeaturesIfStale(world.Terrain, state);
                         stateVersion = state.Version;
                     }
                 }
@@ -1579,8 +1806,9 @@ public partial class TerrainStreamer3D : Node3D
             ComputeCellApproachMetrics(
                 coord, playerX, playerZ, playerCellX, playerCellZ, cellSize,
                 out float cdx, out float cdz, out float contDist, out float borderDistM);
-            double cellMinX = coord.CellX * cellSize;
-            double cellMinZ = coord.CellZ * cellSize;
+            (Meter cOx, Meter cOz) = coord.OriginMeters();
+            double cellMinX = cOx.Meters().ToDisplayDouble();
+            double cellMinZ = cOz.Meters().ToDisplayDouble();
 
             bool hasLoaded = _loaded.TryGetValue(coord, out LoadedCell existing);
             byte outerMask = ComputeOuterLod2EdgeMask(coord, targetLod);
@@ -1590,42 +1818,33 @@ public partial class TerrainStreamer3D : Node3D
                 && targetLod < 16
                 && (existing.FeatureVersion != stateVersion || existing.CellFeatureRevision != cellFeatureRev);
             bool isWaterStageStale = hasLoaded && existing.HasWaterMeshes
-                && existing.WaterStageRevision != GetCellWaterStageRevision(world.Terrain, coord);
+                && existing.WaterStageRevision != currentWaterStageRev;
             bool isOuterEdgeStale = hasLoaded && existing.LodStepM == 2 && targetLod == 2
                 && existing.OuterLod2EdgeMask != outerMask;
-            bool isMacroCarveStale = false;
-            if (hasLoaded && existing.MacroCarveRevision != currentCarveRev)
-            {
-                if (existing.CarveSig.Matches(MacroCarveSignature.Compute(world.Terrain, cellMinX, cellMinZ, cellSize)))
-                    existing.MacroCarveRevision = currentCarveRev;
-                else
-                    isMacroCarveStale = true;
-            }
-            bool needsBuild = isLodUpgrade
+            bool isFullRebuild = isLodUpgrade
                 || (hasLoaded && existing.LodStepM != targetLod)
-                || isVersionRebuildOnly
-                || isWaterStageStale
-                || isOuterEdgeStale
-                || isMacroCarveStale;
+                || isVersionRebuildOnly;
+            bool isTerrainOnlyRefresh = !isFullRebuild && isOuterEdgeStale;
+            bool isWaterOnlyRefresh = !isFullRebuild && !isTerrainOnlyRefresh && isWaterStageStale;
+            bool needsBuild = isFullRebuild || isTerrainOnlyRefresh || isWaterOnlyRefresh;
 
             if (needsBuild)
             {
-                bool isUrgentCarveRebuild = isMacroCarveStale && hasLoaded && existing.LodStepM <= 2;
-
-                bool isNearLodUpgrade = isUrgentCarveRebuild
-                    || (isLodUpgrade && (targetLod == 1 || contDist <= 1.82f || borderDistM <= 74.0f));
+                bool isNearLodUpgrade = isLodUpgrade && (targetLod == 1 || contDist <= 1.82f || borderDistM <= 74.0f);
                 float coneBonus = contDist <= 1.25f ? -4.0f
                     : (contDist > 1e-3f && fwd2.LengthSquared() > 0.1f)
                         ? -1.6f * fwd2.Dot(new Vector2(cdx, cdz) / contDist)
                         : 0f;
-                // Strictly prioritize retroactive carve sync & near LOD1/LOD2 upgrades ahead of distant cells and eco/stage refreshes.
-                float tierBonus = isUrgentCarveRebuild ? -35.0f
-                    : (isNearLodUpgrade && targetLod == 1) ? -25.0f
+                // Strictly prioritize near LOD1/LOD2 upgrades ahead of distant cells and eco/stage refreshes.
+                float tierBonus = (isNearLodUpgrade && targetLod == 1) ? -25.0f
                     : isNearLodUpgrade ? -16.0f
                     : isLodUpgrade ? -6.0f
-                    : (isVersionRebuildOnly || isWaterStageStale) ? 6.0f
+                    : (isVersionRebuildOnly || isWaterStageStale || isTerrainOnlyRefresh) ? 6.0f
                     : 0f;
-                _buildScratch.Add((coord, targetLod, stateVersion, cellFeatureRev, contDist + coneBonus + tierBonus, isNearLodUpgrade));
+                CellRebuildKind rebuildKind = isTerrainOnlyRefresh ? CellRebuildKind.TerrainOnly
+                    : isWaterOnlyRefresh ? CellRebuildKind.WaterOnly
+                    : CellRebuildKind.Full;
+                _buildScratch.Add((coord, targetLod, stateVersion, cellFeatureRev, contDist + coneBonus + tierBonus, isNearLodUpgrade, rebuildKind));
             }
         }
 
@@ -1661,7 +1880,7 @@ public partial class TerrainStreamer3D : Node3D
         var snapshots = new (CellCoord Coord, int TargetLod, byte OuterLod2EdgeMask, int StateVersion, int CellFeatureRev, WorldFeature[] Features, BorderTreeSample[] BorderTrees, BorderObstacleSample[] BorderObstacles)[buildCount];
         for (int i = 0; i < buildCount; i++)
         {
-            var (coord, targetLod, stateVersion, cellFeatureRev, _, _) = _buildScratch[i];
+            var (coord, targetLod, stateVersion, cellFeatureRev, _, _, _) = _buildScratch[i];
             WorldFeature[] featuresSnapshot = Array.Empty<WorldFeature>();
             if (targetLod < 16 && cells.TryGet(coord, out CellState state))
                 featuresSnapshot = state.Features.ToArray();
@@ -1913,6 +2132,63 @@ public partial class TerrainStreamer3D : Node3D
 
     private void ApplyPreparedCell(PreparedCell prepared)
     {
+        if (prepared.RebuildKind == CellRebuildKind.WaterOnly)
+        {
+            if (!_loaded.TryGetValue(prepared.Coord, out LoadedCell waterCell) || waterCell.LodStepM != prepared.LodStepM)
+                return;
+
+            Node oldWater = waterCell.FeaturesRoot.GetNodeOrNull("HydrologyWater");
+            if (oldWater != null)
+            {
+                waterCell.FeaturesRoot.RemoveChild(oldWater);
+                oldWater.QueueFree();
+            }
+
+            if (prepared.WaterVerts != null && prepared.WaterIndices != null
+                && prepared.WaterIndices.Length > 0 && WildernessAssets.HydrologyWaterMaterial != null)
+            {
+                AddWaterSurfaceMesh(
+                    waterCell.FeaturesRoot, "HydrologyWater",
+                    prepared.WaterVerts, prepared.WaterNormals, null!, prepared.WaterCustom0,
+                    prepared.WaterUvs, prepared.WaterUvs2, prepared.WaterIndices,
+                    WildernessAssets.HydrologyWaterMaterial);
+            }
+
+            waterCell.WaterStageRevision = prepared.WaterStageRevision;
+            waterCell.HasWaterMeshes = prepared.WaterIndices != null && prepared.WaterIndices.Length > 0;
+            return;
+        }
+
+        if (prepared.RebuildKind == CellRebuildKind.TerrainOnly)
+        {
+            if (!_loaded.TryGetValue(prepared.Coord, out LoadedCell terrainCell) || terrainCell.LodStepM != prepared.LodStepM)
+                return;
+
+            ArrayMesh updatedTerrainMesh = BuildTerrainArrayMesh(
+                prepared.Verts,
+                prepared.Normals,
+                prepared.Tangents,
+                prepared.Colors,
+                prepared.Uvs,
+                prepared.Uvs2,
+                prepared.Custom0,
+                prepared.Custom1,
+                prepared.Custom2,
+                prepared.Custom3,
+                prepared.Indices,
+                terrainCell.TerrainMesh.Mesh as ArrayMesh);
+            if (terrainCell.TerrainMesh.Mesh is not ArrayMesh)
+                terrainCell.TerrainMesh.Mesh = updatedTerrainMesh;
+            int tCells = Math.Max(1, (int)WorldCellStore.CellSizeMeters.Meters().ToDisplayDouble() / prepared.LodStepM);
+            terrainCell.VSide = tCells + 1;
+            terrainCell.GridHeights = prepared.GridHeights;
+            terrainCell.GridNormals = prepared.Normals;
+            terrainCell.GridCustom1 = prepared.Custom1;
+            terrainCell.GridUvs2 = prepared.Uvs2;
+            terrainCell.OuterLod2EdgeMask = prepared.OuterLod2EdgeMask;
+            return;
+        }
+
         (Meter ox, Meter oz) = prepared.Coord.OriginMeters();
         double minX = ox.Meters().ToDisplayDouble();
         double minZ = oz.Meters().ToDisplayDouble();
@@ -1973,16 +2249,22 @@ public partial class TerrainStreamer3D : Node3D
 
         foreach (Node child in entry.FeaturesRoot.GetChildren())
             child.QueueFree();
+        entry.LodBuckets.Clear();
 
         foreach (PreparedBucket b in prepared.FeatureBuckets)
         {
-            AddMultiMeshBucket(
+            MultiMeshInstance3D mmi = AddMultiMeshBucket(
                 entry.FeaturesRoot, b.Mesh, b.Material, b.Transforms,
                 colors: b.Colors,
                 castShadow: b.CastShadow,
                 visibilityRangeEndM: b.VisibilityRangeEndM,
                 visibilityRangeEndMarginM: b.VisibilityRangeEndMarginM,
                 lodBias: b.LodBias);
+            if (mmi != null)
+            {
+                ApplyLodToBucketNode(mmi, b.LodCategory, b.VisibilityRangeEndM, b.VisibilityRangeEndMarginM);
+                entry.LodBuckets.Add((mmi, b.LodCategory, b.VisibilityRangeEndM, b.VisibilityRangeEndMarginM));
+            }
         }
 
         if (prepared.WaterVerts != null && prepared.WaterIndices != null
@@ -1999,42 +2281,20 @@ public partial class TerrainStreamer3D : Node3D
         entry.GrassTuftCount = prepared.GrassTuftCount;
         entry.FeatureVersion = prepared.LodStepM >= 16 ? -1 : prepared.FeatureVersion;
         entry.CellFeatureRevision = prepared.LodStepM >= 16 ? -1 : prepared.CellFeatureRevision;
-        entry.MacroCarveRevision = prepared.MacroCarveRevision;
         entry.WaterStageRevision = prepared.WaterStageRevision;
         entry.HasWaterMeshes = prepared.WaterIndices != null && prepared.WaterIndices.Length > 0;
-        entry.CarveSig = prepared.CarveSig;
 
         if (_terrainRef != null)
         {
             int cellTag = CellSourceTag(prepared.Coord);
-            DynamicWaterField dyn = _terrainRef.DynamicWater;
-            dyn.RemoveObstaclesByTag(cellTag);
-            for (int i = 0; i < prepared.DynamicBoulders.Count; i++)
-            {
-                DynamicBoulderSpec b = prepared.DynamicBoulders[i];
-                dyn.AddBoulder(
-                    Meter.Create(b.XMeters),
-                    Meter.Create(b.ZMeters),
-                    Meter.Create(b.RadiusMeters),
-                    Meter.Create(b.HeightMeters),
-                    sourceTag: cellTag);
-            }
-            for (int i = 0; i < prepared.DynamicLogs.Count; i++)
-            {
-                DynamicLogSpec log = prepared.DynamicLogs[i];
-                dyn.AddLog(
-                    Meter.Create(log.StartXMeters),
-                    Meter.Create(log.StartZMeters),
-                    Meter.Create(log.EndXMeters),
-                    Meter.Create(log.EndZMeters),
-                    Meter.Create(log.RadiusMeters),
-                    Fraction.Of(log.UnderGapFrac),
-                    sourceTag: cellTag);
-            }
+            _pendingDynObstacleOps.Add(new PendingDynamicObstacleOp(
+                cellTag,
+                prepared.DynamicBoulders.Count > 0 ? prepared.DynamicBoulders : null,
+                prepared.DynamicLogs.Count > 0 ? prepared.DynamicLogs : null));
         }
     }
 
-    /// <summary>Asynchronous, 1-cell-per-frame terrain-mesh-only rebuild for 64 m cells affected by live DynamicWater bed edits.</summary>
+    /// <summary>Asynchronous, 1-cell-per-frame terrain-mesh-only rebuild for L3 (54 m) cells affected by live DynamicWater bed edits.</summary>
     public void RebuildDirtyBedCells(TerrainWorld world, IReadOnlyList<CellCoord> dirtyCoords)
     {
         if (world == null)
@@ -2112,9 +2372,7 @@ public partial class TerrainStreamer3D : Node3D
             if (stepM <= 2 && world.Cells.TryGet(coord, out CellState state))
                 featuresSnapshot = state.Features.ToArray();
             TerrainField terrain = world.Terrain;
-            CollectBorderFeatures(
-                terrain, world.Cells, coord, stepM,
-                out BorderTreeSample[] borderTrees, out BorderObstacleSample[] borderObstacles);
+            WorldCellStore cellStore = world.Cells;
             int bedRev = GetCellBedRevision(terrain, coord, cellSize);
 
             _dirtyBedTaskInFlight = true;
@@ -2132,6 +2390,9 @@ public partial class TerrainStreamer3D : Node3D
                 {
                     if (_disposed)
                         return;
+                    CollectBorderFeatures(
+                        terrain, cellStore, coord, stepM,
+                        out BorderTreeSample[] borderTrees, out BorderObstacleSample[] borderObstacles);
                     PrepareTerrainCellArrays(
                         terrain,
                         minX,
@@ -2179,12 +2440,14 @@ public partial class TerrainStreamer3D : Node3D
         out BorderTreeSample[] borderTrees,
         out BorderObstacleSample[] borderObstacles)
     {
-        if (targetLod > 2)
+        if (targetLod >= 16)
         {
             borderTrees = Array.Empty<BorderTreeSample>();
             borderObstacles = Array.Empty<BorderObstacleSample>();
             return;
         }
+
+        bool includeObstacles = targetLod <= 2;
 
         (Meter ox, Meter oz) = coord.OriginMeters();
         double minX = ox.Meters().ToDisplayDouble();
@@ -2232,7 +2495,7 @@ public partial class TerrainStreamer3D : Node3D
                             Deadness = (float)f.DeadnessFrac.ToDisplayDouble(),
                         });
                     }
-                    else if (f.Kind is FeatureKind.Boulder or FeatureKind.RockOverhang or FeatureKind.DeadfallLog or FeatureKind.BrushPatch)
+                    else if (includeObstacles && f.Kind is FeatureKind.Boulder or FeatureKind.RockOverhang or FeatureKind.DeadfallLog or FeatureKind.BrushPatch)
                     {
                         if (distSq > obstacleMarginM * obstacleMarginM)
                             continue;
@@ -2270,6 +2533,79 @@ public partial class TerrainStreamer3D : Node3D
             oz, Meter.Create(minZ + cellSize));
     }
 
+    private static PreparedCell PrepareCellWaterOnlyData(
+        TerrainField terrain, CellCoord coord, int lodStepM, byte outerLod2EdgeMask,
+        int featureVersion, int cellFeatureRevision, int bedRevision, float[] existingGridHeights)
+    {
+        int cellSize = (int)WorldCellStore.CellSizeMeters.Meters().ToDisplayDouble();
+        int cells = Math.Max(1, cellSize / lodStepM);
+        int vSide = cells + 1;
+        (Meter ox, Meter oz) = coord.OriginMeters();
+        double minX = ox.Meters().ToDisplayDouble();
+        double minZ = oz.Meters().ToDisplayDouble();
+
+        var waterSamples = new WaterSample[vSide * vSide];
+        for (int iz = 0; iz < vSide; iz++)
+        {
+            Meter zm = Meter.Create(minZ + iz * lodStepM);
+            int row = iz * vSide;
+            for (int ix = 0; ix < vSide; ix++)
+            {
+                Meter xm = Meter.Create(minX + ix * lodStepM);
+                waterSamples[row + ix] = terrain.WaterAt(xm, zm);
+            }
+        }
+
+        var prepared = new PreparedCell
+        {
+            Coord = coord,
+            LodStepM = lodStepM,
+            OuterLod2EdgeMask = outerLod2EdgeMask,
+            FeatureVersion = featureVersion,
+            CellFeatureRevision = cellFeatureRevision,
+            BedRevision = bedRevision,
+            WaterStageRevision = terrain.Unified2mHydrologyRevision,
+            RebuildKind = CellRebuildKind.WaterOnly,
+        };
+        BuildCellWaterSurfaceMesh(terrain, vSide, cells, lodStepM, minX, minZ, existingGridHeights, waterSamples, prepared);
+        return prepared;
+    }
+
+    private PreparedCell PrepareCellTerrainOnlyData(
+        TerrainField terrain, CellCoord coord, int lodStepM, byte outerLod2EdgeMask,
+        int featureVersion, int cellFeatureRevision, int bedRevision,
+        WorldFeature[] featuresSnapshot, BorderTreeSample[] borderTrees, BorderObstacleSample[] borderObstacles)
+    {
+        double size = WorldCellStore.CellSizeMeters.Meters().ToDisplayDouble();
+        (Meter ox, Meter oz) = coord.OriginMeters();
+        double minX = ox.Meters().ToDisplayDouble();
+        double minZ = oz.Meters().ToDisplayDouble();
+
+        var prepared = new PreparedCell
+        {
+            Coord = coord,
+            LodStepM = lodStepM,
+            OuterLod2EdgeMask = outerLod2EdgeMask,
+            FeatureVersion = featureVersion,
+            CellFeatureRevision = cellFeatureRevision,
+            BedRevision = bedRevision,
+            WaterStageRevision = terrain.Unified2mHydrologyRevision,
+            RebuildKind = CellRebuildKind.TerrainOnly,
+        };
+        PrepareTerrainCellArrays(
+            terrain,
+            minX,
+            minZ,
+            (int)size,
+            lodStepM,
+            outerLod2EdgeMask,
+            lodStepM <= 2 ? featuresSnapshot : null!,
+            borderTrees,
+            borderObstacles,
+            prepared);
+        return prepared;
+    }
+
     private PreparedCell PrepareCellData(
         TerrainField terrain, CellCoord coord, int lodStepM, byte outerLod2EdgeMask, int featureVersion, int cellFeatureRevision,
         WorldFeature[] featuresSnapshot, BorderTreeSample[] borderTrees, BorderObstacleSample[] borderObstacles)
@@ -2288,9 +2624,7 @@ public partial class TerrainStreamer3D : Node3D
             CellFeatureRevision = cellFeatureRevision,
             BedRevision = terrain.DynamicWater.GetMaxBedRevisionInBounds(
                 ox, Meter.Create(minX + size), oz, Meter.Create(minZ + size)),
-            MacroCarveRevision = terrain.MacroWatershed.CarveRevision,
-            WaterStageRevision = GetCellWaterStageRevision(terrain, coord),
-            CarveSig = MacroCarveSignature.Compute(terrain, minX, minZ, size),
+            WaterStageRevision = terrain.Unified2mHydrologyRevision,
         };
 
         PrepareTerrainCellArrays(
@@ -2321,6 +2655,11 @@ public partial class TerrainStreamer3D : Node3D
     {
         var buckets = new Dictionary<(int Cell, Mesh Mesh, Material Material), List<Transform3D>>();
         var bucketColors = new Dictionary<(int Cell, Mesh Mesh, Material Material), List<Color>>();
+        var treeBuckets = new Dictionary<(int Cell, Mesh Mesh, Material Material), List<Transform3D>>();
+        var treeColors = new Dictionary<(int Cell, Mesh Mesh, Material Material), List<Color>>();
+        var largeBoulderBuckets = new Dictionary<(int Cell, Mesh Mesh, Material Material), List<Transform3D>>();
+        var smallRockBuckets = new Dictionary<(int Cell, Mesh Mesh, Material Material), List<Transform3D>>();
+        var brushBuckets = new Dictionary<(int Cell, Mesh Mesh, Material Material), List<Transform3D>>();
         var nonShadowBuckets = new Dictionary<(int Cell, Mesh Mesh, Material Material), List<Transform3D>>();
         var nonShadowColors = new Dictionary<(int Cell, Mesh Mesh, Material Material), List<Color>>();
         var stickBuckets = new Dictionary<(int Cell, Mesh Mesh, Material Material), List<Transform3D>>();
@@ -2356,7 +2695,7 @@ public partial class TerrainStreamer3D : Node3D
         }
 
         bool splitSubCells = lodStepM == 1;
-        bool distantLod = lodStepM >= 8;
+        bool distantLod = lodStepM >= 6;
 
         // Populate ground cover & giant rockfall monoliths FIRST so we record all giant boulder
         // footprints and prevent any tree, snag, deadfall log, or brush patch from poking through solid rock!
@@ -2376,7 +2715,7 @@ public partial class TerrainStreamer3D : Node3D
         else
         {
             prepared.GrassTuftCount = 0;
-            if (lodStepM == 2 || lodStepM == 4 || lodStepM == 8)
+            if (lodStepM == 2 || lodStepM == 6)
             {
                 PopulateNearAlpineOutcrops(
                     terrain, coord, prepared.GridHeights, prepared.GridSurfaces, lodStepM, minX, minZ, prepared.FeatureBuckets,
@@ -2386,8 +2725,9 @@ public partial class TerrainStreamer3D : Node3D
             {
                 if (featuresSnapshot != null)
                     AppendFeatureRockFootprints(featuresSnapshot, minX, minZ, monolithFootprints);
-                PopulateMidRangeUnderstory(
-                    terrain, coord, prepared.GridHeights, prepared.GridSurfaces, lodStepM, minX, minZ, prepared.FeatureBuckets, monolithFootprints, prepared.Custom1);
+                PopulateLod2RiparianBoulders(
+                    terrain, coord, prepared.GridHeights, prepared.GridSurfaces, lodStepM, minX, minZ,
+                    prepared.FeatureBuckets, monolithFootprints, treeFootprints, prepared.Custom1);
             }
         }
 
@@ -2406,9 +2746,10 @@ public partial class TerrainStreamer3D : Node3D
             }
 
             float h = (float)f.HeightMeters.Meters().ToDisplayDouble();
-            if (distantLod && f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree && h < 5.0f)
+            // Keep saplings & subalpine krummholz visible at LOD6; only drop tiny < 2.2 m seedlings.
+            if (distantLod && f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree && h < 2.2f)
                 continue;
-            if (lodStepM >= 2 && f.Kind == FeatureKind.Boulder && f.IsExhumedLagBoulder && h < 0.28f)
+            if (distantLod && f.Kind == FeatureKind.Boulder && f.IsExhumedLagBoulder && h < 0.28f)
                 continue;
 
             float lx = (float)(f.XMeters.Meters().ToDisplayDouble() - minX);
@@ -2468,24 +2809,27 @@ public partial class TerrainStreamer3D : Node3D
                     if (lodStepM > 1)
                         slope = MathF.Max(slope, SampleCellGridTriangleSlope(prepared.GridHeights, lodStepM, lx, lz, prepared.Custom1));
                     float radialJitter = 0.85f + (hash & 0xFFu) / 255.0f * 0.30f;
+                    // Only a model-dead tree (DeadnessByte = 255) becomes a snag mesh; partial dieback of a living tree keeps its crown.
+                    bool isSnag = f.IsSnag;
+                    float guildCrownSpread = f.EcoGuild == PlantGuild.MontanePine ? 1.08f : 1.0f;
+                    bool isKrummholz = h < KrummholzMaxHeightM && ToEffectiveAslM(terrain, y) >= 3350.0f;
+                    float maxLeanRad = isSnag ? 0.16f : (isKrummholz ? KrummholzMaxLeanRad : (ToEffectiveAslM(terrain, y) >= 3350.0f ? 0.09f : 0.05f));
+                    float leanRad = Math.Clamp((float)f.LeanFrac.ToDisplayDouble() * maxLeanRad, 0f, maxLeanRad);
 
-                    if (distantLod && WildernessAssets.NearConiferImpostorMesh != null)
+                    if (distantLod && !isSnag && WildernessAssets.NearConiferImpostorMesh != null)
                     {
                         float impYaw = (float)f.YawRadians.ToDisplayDouble();
-                        float impSpan = h * radialJitter;
-                        Basis impBasis = Basis.FromEuler(new Vector3(0f, impYaw, 0f))
+                        float impRadial = (0.94f + ((hash >> 8) & 0xFFu) / 255.0f * 0.12f) * guildCrownSpread;
+                        float impSpan = h * impRadial;
+                        Basis impBasis = Basis.FromEuler(new Vector3(leanRad, impYaw, 0f))
                             * Basis.Identity.Scaled(new Vector3(impSpan, h, impSpan));
                         var impXform = new Transform3D(impBasis, new Vector3(lx, y - 0.55f - slope * 0.75f, lz));
-                        AddCellBucket(buckets, lx, lz, WildernessAssets.NearConiferImpostorMesh, null!, impXform, splitSubCells: false);
+                        Color impColor = ComputeConiferImpostorTint(hash, cureFrac: 0.25f);
+                        AddCellBucket(treeBuckets, lx, lz, WildernessAssets.NearConiferImpostorMesh, null!, impXform, splitSubCells: false,
+                            colorBuckets: treeColors, instanceColor: impColor, hasInstanceColor: true);
                         break;
                     }
-                    bool isSnag = f.IsSnag || dead > 0.72f;
                     WildernessAssets.MeshAsset treeAsset = PickConiferTreeAsset(ToEffectiveAslM(terrain, y), h, isSnag ? 1.0f : dead, hash, f.EcoGuild, useLod2Foliage: lodStepM == 2);
-                    float guildCrownSpread = f.EcoGuild == PlantGuild.SubalpineConifer ? 0.90f
-                        : f.EcoGuild == PlantGuild.MontanePine ? 1.08f
-                        : 1.0f;
-                    float maxLeanRad = isSnag ? 0.16f : (ToEffectiveAslM(terrain, y) >= 3350.0f ? 0.09f : 0.05f);
-                    float leanRad = Math.Clamp((float)f.LeanFrac.ToDisplayDouble() * maxLeanRad, 0f, maxLeanRad);
                     Basis treeBasis = Basis.FromEuler(new Vector3(
                         leanRad,
                         (float)f.YawRadians.ToDisplayDouble(),
@@ -2501,9 +2845,9 @@ public partial class TerrainStreamer3D : Node3D
                     Color coniferTint = hasConiferTint
                         ? new Color(0.56f, 0.52f, 0.49f, 0.20f)
                         : Colors.White;
-                    AddCellAssetToBuckets(buckets, lx, lz, treeAsset, treeXform * ScaledLocal(
+                    AddCellAssetToBuckets(treeBuckets, lx, lz, treeAsset, treeXform * ScaledLocal(
                         Vector3.Zero, Vector3.Zero, new Vector3(scaleXZ, scaleY, scaleXZ)), splitSubCells,
-                        colorBuckets: bucketColors, instanceColor: coniferTint, hasInstanceColor: hasConiferTint);
+                        colorBuckets: treeColors, instanceColor: coniferTint, hasInstanceColor: hasConiferTint);
                     // Exposed roots on mature conifers and steep-bank conifers (gnarled downhill root spurs on steep eroded creek banks).
                     if (lodStepM == 1)
                         AddTreeRootsIfMature(rootBuckets, terrain, coord, prepared.GridHeights, f, treeAsset.RootBarkMaterial, lx, y, lz, h, hash, lodStepM, prepared.Custom1, gx, gz, slope, allowNormalRoots: slope > 0.14f || (hash % 10u) < 3u);
@@ -2519,22 +2863,25 @@ public partial class TerrainStreamer3D : Node3D
                         slope = MathF.Max(slope, SampleCellGridTriangleSlope(prepared.GridHeights, lodStepM, lx, lz, prepared.Custom1));
                     float radialJitter = 0.85f + ((hash >> 8) & 0xFFu) / 255.0f * 0.30f;
 
-                    bool isSnag = f.IsSnag || dead > 0.72f;
+                    bool isSnag = f.IsSnag;
+                    float maxLeanRad = isSnag ? 0.16f : (ToEffectiveAslM(terrain, y) >= 3350.0f ? 0.09f : 0.05f);
+                    float leanRad = Math.Clamp((float)f.LeanFrac.ToDisplayDouble() * maxLeanRad, 0f, maxLeanRad);
                     if (distantLod && !isSnag && WildernessAssets.NearDeciduousImpostorMesh != null)
                     {
                         float impYaw = (float)f.YawRadians.ToDisplayDouble();
-                        float impSpan = h * radialJitter;
-                        Basis impBasis = Basis.FromEuler(new Vector3(0f, impYaw, 0f))
+                        float impRadial = 0.94f + ((hash >> 8) & 0xFFu) / 255.0f * 0.12f;
+                        float impSpan = h * impRadial;
+                        Basis impBasis = Basis.FromEuler(new Vector3(leanRad, impYaw, 0f))
                             * Basis.Identity.Scaled(new Vector3(impSpan, h, impSpan));
                         var impXform = new Transform3D(impBasis, new Vector3(lx, y - 0.55f - slope * 0.75f, lz));
-                        AddCellBucket(buckets, lx, lz, WildernessAssets.NearDeciduousImpostorMesh, null!, impXform, splitSubCells: false);
+                        Color impColor = ComputeDeciduousImpostorTint(hash);
+                        AddCellBucket(treeBuckets, lx, lz, WildernessAssets.NearDeciduousImpostorMesh, null!, impXform, splitSubCells: false,
+                            colorBuckets: treeColors, instanceColor: impColor, hasInstanceColor: true);
                         break;
                     }
                     WildernessAssets.MeshAsset treeAsset = isSnag && _assets.DeadSnag != null
                         ? _assets.DeadSnag
                         : PickDeciduousTreeAsset(hash, useLod2Foliage: lodStepM == 2);
-                    float maxLeanRad = isSnag ? 0.16f : (ToEffectiveAslM(terrain, y) >= 3350.0f ? 0.09f : 0.05f);
-                    float leanRad = Math.Clamp((float)f.LeanFrac.ToDisplayDouble() * maxLeanRad, 0f, maxLeanRad);
                     Basis treeBasis = Basis.FromEuler(new Vector3(
                         leanRad,
                         (float)f.YawRadians.ToDisplayDouble(),
@@ -2549,10 +2896,10 @@ public partial class TerrainStreamer3D : Node3D
                     bool hasAspenTint = isSnag || f.IsLightningScarred;
                     Color aspenTint = f.IsLightningScarred
                         ? new Color(0.54f, 0.50f, 0.46f, 0.20f)
-                        : new Color(1.20f, 1.17f, 1.12f, 1.0f);
-                    AddCellAssetToBuckets(buckets, lx, lz, treeAsset, treeXform * ScaledLocal(
+                        : new Color(0.80f, 0.78f, 0.75f, 1.0f);
+                    AddCellAssetToBuckets(treeBuckets, lx, lz, treeAsset, treeXform * ScaledLocal(
                         Vector3.Zero, Vector3.Zero, new Vector3(scaleXZ, scaleY, scaleXZ)), splitSubCells,
-                        colorBuckets: bucketColors, instanceColor: aspenTint, hasInstanceColor: hasAspenTint);
+                        colorBuckets: treeColors, instanceColor: aspenTint, hasInstanceColor: hasAspenTint);
                     if (lodStepM == 1)
                         AddTreeRootsIfMature(rootBuckets, terrain, coord, prepared.GridHeights, f, treeAsset.RootBarkMaterial, lx, y, lz, h, hash, lodStepM, prepared.Custom1, gx, gz, slope, allowNormalRoots: slope > 0.14f || (hash % 10u) < 3u);
                     break;
@@ -2617,7 +2964,7 @@ public partial class TerrainStreamer3D : Node3D
 
                     // Drop into slope-hugging segmented logs whenever a single rigid trunk would span too high over a hollow.
                     bool terrainFitsRigidTrunk = maxHollowGapM <= 0.38f;
-                    WildernessAssets.MeshAsset fallenAsset = _assets.FallenDeadSnag ?? _assets.DeadSnag;
+                    WildernessAssets.MeshAsset fallenAsset = _assets.FallenDeadSnag;
                     bool useFullTreeMesh = fallenAsset != null
                         && terrainFitsRigidTrunk
                         && lenM >= 4.2f
@@ -2967,7 +3314,8 @@ public partial class TerrainStreamer3D : Node3D
                     float worldH = scale * rockAsset.NativeHeightM;
                     float worldSpan = xzScale * rockAsset.NativeSpanM;
                     float slopeSink = slope * 0.48f * MathF.Max(worldH, worldSpan * 0.55f);
-                    AddCellAssetToBuckets(buckets, lx, lz, rockAsset, rootXform * ScaledLocal(
+                    var rockTargetBuckets = worldH < 1.0f ? smallRockBuckets : largeBoulderBuckets;
+                    AddCellAssetToBuckets(rockTargetBuckets, lx, lz, rockAsset, rootXform * ScaledLocal(
                         new Vector3(0f, -embedFrac * worldH - slopeSink, 0f),
                         Vector3.Zero,
                         new Vector3(xzScale, scale, xzScale)), splitSubCells);
@@ -2985,10 +3333,18 @@ public partial class TerrainStreamer3D : Node3D
                     float slope = MathF.Sqrt(gx * gx + gz * gz);
                     float targetH = MathF.Max(2.0f, h);
                     float scale = targetH / faceAsset.NativeHeightM;
-                    AddCellAssetToBuckets(buckets, lx, lz, faceAsset, rootXform * ScaledLocal(
-                        new Vector3(0f, -0.28f * targetH - slope * 0.35f * targetH, -0.35f * s),
-                        new Vector3(Mathf.DegToRad(12f), 0f, 0f),
-                        new Vector3(scale * 1.08f, scale, scale)), splitSubCells);
+                    float scaleXZ = scale * 1.08f;
+                    float targetSpan = scaleXZ * faceAsset.NativeSpanM;
+                    float embedY = MathF.Max(targetH, targetSpan * 0.55f) * slope * 0.65f + targetH * 0.44f;
+                    Vector3 slopeNormal = new Vector3(-gx, 1.0f, -gz).Normalized();
+                    Vector3 rockUp = Vector3.Up.Lerp(slopeNormal, 0.35f).Normalized();
+                    Basis overhangBasis = BasisAlignedToNormal(rockUp, (float)f.YawRadians.ToDisplayDouble(), Vector3.One)
+                        * Basis.FromEuler(new Vector3(Mathf.DegToRad(12f), 0f, 0f));
+                    var overhangXform = new Transform3D(overhangBasis, new Vector3(lx, y - embedY, lz));
+                    AddCellAssetToBuckets(largeBoulderBuckets, lx, lz, faceAsset, overhangXform * ScaledLocal(
+                        new Vector3(0f, 0f, -0.35f * s),
+                        Vector3.Zero,
+                        new Vector3(scaleXZ, scale, scale)), splitSubCells);
                     break;
                 }
                 case FeatureKind.BrushPatch:
@@ -3087,7 +3443,7 @@ public partial class TerrainStreamer3D : Node3D
                                 terrain, minX, minZ, subXform.Origin.X, subXform.Origin.Z,
                                 isBranch ? 0.50f : 0.60f, prepared.Custom1, featureWaterSamples, featureCellHasWater))
                             continue;
-                        AddCellAssetToBuckets(nonShadowBuckets, lx, lz, brushAsset, subXform, splitSubCells);
+                        AddCellAssetToBuckets(brushBuckets, lx, lz, brushAsset, subXform, splitSubCells);
                     }
                     break;
                 }
@@ -3148,8 +3504,8 @@ public partial class TerrainStreamer3D : Node3D
                     {
                         float lat = i % 2 == 0 ? -0.14f : 0.14f;
                         float along = i * 0.52f - 0.78f;
-                        float tx = Math.Clamp(lx + fwdX * along + sideX * lat, 0.1f, 63.9f);
-                        float tz = Math.Clamp(lz + fwdZ * along + sideZ * lat, 0.1f, 63.9f);
+                        float tx = Math.Clamp(lx + fwdX * along + sideX * lat, 0.1f, CellSpanF - 0.1f);
+                        float tz = Math.Clamp(lz + fwdZ * along + sideZ * lat, 0.1f, CellSpanF - 0.1f);
                         byte ts = SampleCachedSurface(prepared.GridSurfaces, tx, tz);
                         if (ts == SurfRock || ts == SurfSnow || ts == SurfRoad
                             || !terrain.IsClearOfFluvialChannel(Meter.Create(minX + tx), Meter.Create(minZ + tz), Meter.Create(0.35)))
@@ -3167,13 +3523,55 @@ public partial class TerrainStreamer3D : Node3D
         prepared.GridWaterSamples = null!;
 
         bool castShadow = lodStepM == 1;
-        float visibilityRangeEndM = lodStepM >= 8 ? 340.0f
-            : lodStepM == 2 ? 220.0f
+        float visibilityRangeEndM = lodStepM >= 6 ? 340.0f
+            : lodStepM == 2 ? 240.0f
             : 0f;
-        float visibilityRangeEndMarginM = lodStepM >= 8 ? 25.0f : 0f;
-        float featureLodBias = lodStepM == 1 ? 0.24f
-            : lodStepM == 2 ? 0.07f
-            : 0.03f;
+        float visibilityRangeEndMarginM = lodStepM >= 6 ? 25.0f : 0f;
+        // Balanced with MeshLodThreshold = 1.0f & 25-deg solid normal-merge angle:
+        // ~1.3-1.8 px geometric error in LOD1 (sub-pixel under TAA, zero visible popping) while keeping
+        // 53k-101k tri photogrammetry rocks/logs/stumps lean in distant LOD2 (75-240 m) & LOD6 (240-340 m).
+        float featureLodBias = lodStepM == 1 ? 1.0f
+            : lodStepM == 2 ? 0.65f
+            : 0.35f;
+        float largeBoulderLodBias = lodStepM == 1 ? 0.80f
+            : lodStepM == 2 ? 0.28f
+            : 0.12f;
+        float smallRockLodBias = lodStepM == 1 ? 0.55f
+            : lodStepM == 2 ? 0.18f
+            : 0.08f;
+
+        AppendBuckets(
+            prepared.FeatureBuckets, treeBuckets,
+            castShadow: castShadow,
+            visibilityRangeEndM: visibilityRangeEndM,
+            visibilityRangeEndMarginM: visibilityRangeEndMarginM,
+            lodBias: featureLodBias,
+            colorBuckets: treeColors,
+            lodCategory: BucketLodCategory.RealTree);
+
+        AppendBuckets(
+            prepared.FeatureBuckets, largeBoulderBuckets,
+            castShadow: lodStepM <= 2,
+            visibilityRangeEndM: visibilityRangeEndM,
+            visibilityRangeEndMarginM: visibilityRangeEndMarginM,
+            lodBias: largeBoulderLodBias,
+            lodCategory: BucketLodCategory.LargeBoulder);
+
+        AppendBuckets(
+            prepared.FeatureBuckets, smallRockBuckets,
+            castShadow: false,
+            visibilityRangeEndM: lodStepM == 1 ? 162.0f : visibilityRangeEndM,
+            visibilityRangeEndMarginM: 12.0f,
+            lodBias: smallRockLodBias,
+            lodCategory: BucketLodCategory.SmallRock);
+
+        AppendBuckets(
+            prepared.FeatureBuckets, brushBuckets,
+            castShadow: false,
+            visibilityRangeEndM: lodStepM == 1 ? 162.0f : visibilityRangeEndM,
+            visibilityRangeEndMarginM: 12.0f,
+            lodBias: 1.0f,
+            lodCategory: BucketLodCategory.PlantAndGrass);
 
         AppendBuckets(
             prepared.FeatureBuckets, buckets,
@@ -3196,7 +3594,7 @@ public partial class TerrainStreamer3D : Node3D
             castShadow: false,
             visibilityRangeEndM: 42.0f,
             visibilityRangeEndMarginM: 10.0f,
-            lodBias: 0.16f,
+            lodBias: 0.55f,
             colorBuckets: stickColors);
 
         AppendBuckets(
@@ -3204,7 +3602,8 @@ public partial class TerrainStreamer3D : Node3D
             castShadow: false,
             visibilityRangeEndM: visibilityRangeEndM,
             visibilityRangeEndMarginM: visibilityRangeEndMarginM,
-            lodBias: featureLodBias);
+            lodBias: featureLodBias,
+            lodCategory: BucketLodCategory.WaterFx);
 
         int cellRootCount = 0;
         foreach (var kv in rootBuckets)
@@ -3214,7 +3613,7 @@ public partial class TerrainStreamer3D : Node3D
             castShadow: false,
             visibilityRangeEndM: 46.0f,
             visibilityRangeEndMarginM: 6.0f,
-            lodBias: 0.16f);
+            lodBias: 0.55f);
         prepared.ExposedRootCount = cellRootCount;
     }
 
@@ -3223,9 +3622,9 @@ public partial class TerrainStreamer3D : Node3D
     {
         if (gridHeights != null && lodStepM > 0)
         {
-            int cells = Math.Max(1, 64 / lodStepM);
+            int cells = Math.Max(1, CellSpanM / lodStepM);
             int vSide = cells + 1;
-            if (gridHeights.Length == vSide * vSide && lx >= 0f && lx <= 64f && lz >= 0f && lz <= 64f)
+            if (gridHeights.Length == vSide * vSide && lx >= 0f && lx <= CellSpanF && lz >= 0f && lz <= CellSpanF)
                 return SampleCellGridTriangleHeight(gridHeights, lodStepM, lx, lz, custom1);
         }
         return (float)terrain.ElevationAt(xm, zm).Meters().ToDisplayDouble();
@@ -3455,6 +3854,67 @@ public partial class TerrainStreamer3D : Node3D
     private const byte SurfSand = 6;
     private const byte SurfMud = 7;
 
+    // Understory light response. Forest-floor light is the Beer–Lambert transmitted fraction through the
+    // crown-shade mask and the cell canopy. Shade-tolerant understory (grouseberry/whortleberry, sedges, ferns,
+    // forbs) persists at a small fraction of full light under spruce–fir, so density is floored, not cut off.
+    private const float ShadeTolerantUnderstoryFloor = 0.20f;           // [D] minimum density multiplier in deep shade
+    private const float WildflowerLightLowFrac = 0.35f;                 // [D] forbs need more light than sedges
+    private const float WildflowerLightHighFrac = 0.80f;                // [D]
+    private const float WildflowerShadeFloor = 0.08f;                   // [D]
+    private const float RockSoilPocketMaxSlope = 0.55f;                 // rise/run (~29 deg): regolith does not rest on steeper rock
+    private const float RockSoilPocketConcavityLowM = 0.02f;            // [D] neighbour-mean minus centre height where soil begins to collect
+    private const float RockSoilPocketConcavityHighM = 0.15f;           // [D]
+    private const float ConiferLitterRadiusBaseM = 0.8f;                // [D] trunk flare + duff mound
+    private const float ConiferLitterRadiusPerHeightM = 0.09f;          // [D] spruce–fir crown radius ~ 0.1 x height (drip zone)
+    private const float ConiferLitterRadiusMinM = 1.2f;                 // [D]
+    private const float ConiferLitterRadiusMaxM = 3.2f;                 // [D]
+    private const float ConiferLitterMaxCover = 0.60f;                  // [D] fraction of ground under the crown that is duff at the trunk
+    private const float ConiferLitterPatchCellM = 1.5f;                 // [D] patch scale of duff vs. moss/forb/grass mosaic
+    private const float KrummholzMaxHeightM = 4.0f;                     // [D] wind-stunted stems at treeline
+    private const float KrummholzMaxLeanRad = 0.20f;                    // [D] wind-flagging lean
+
+    private static float UnderstoryLightFraction(float crownShade, float cellCanopyTransmittance)
+        => Math.Clamp((1.0f - crownShade) * (0.5f + 0.5f * cellCanopyTransmittance), 0.0f, 1.0f);
+
+    private static float UnderstoryDensityScale(float crownShade, float cellCanopyTransmittance)
+        => ShadeTolerantUnderstoryFloor + (1.0f - ShadeTolerantUnderstoryFloor) * UnderstoryLightFraction(crownShade, cellCanopyTransmittance);
+
+    private static float WildflowerLightResponse(float crownShade, float cellCanopyTransmittance)
+        => MathF.Max(WildflowerShadeFloor,
+            GodotMath.SmoothStep01(WildflowerLightLowFrac, WildflowerLightHighFrac, UnderstoryLightFraction(crownShade, cellCanopyTransmittance)));
+
+    /// <summary>Expected instance count to integer by the site's own seeded RNG (deterministic, no threshold cutoff).</summary>
+    private static int StochasticRound(float expected, Random rng)
+        => Math.Max(0, (int)MathF.Floor(expected + (float)rng.NextDouble()));
+
+    /// <summary>Position-keyed bilinear value noise in [0,1] (seam-consistent across cells; no per-object state).</summary>
+    private static float WorldValueNoise01(double wx, double wz, float cellM)
+    {
+        double gx = wx / cellM;
+        double gz = wz / cellM;
+        int ix = (int)Math.Floor(gx);
+        int iz = (int)Math.Floor(gz);
+        float fx = (float)(gx - ix);
+        float fz = (float)(gz - iz);
+        fx = fx * fx * (3.0f - 2.0f * fx);
+        fz = fz * fz * (3.0f - 2.0f * fz);
+        static float Corner(int cx, int cz)
+        {
+            uint h = (uint)(cx * 73856093) ^ (uint)(cz * 19349663);
+            h ^= h >> 13;
+            h *= 0x5bd1e995u;
+            h ^= h >> 15;
+            return (h & 0xFFFFu) / 65535.0f;
+        }
+        float a = Corner(ix, iz);
+        float b = Corner(ix + 1, iz);
+        float c = Corner(ix, iz + 1);
+        float d = Corner(ix + 1, iz + 1);
+        float top = a + (b - a) * fx;
+        float bottom = c + (d - c) * fx;
+        return top + (bottom - top) * fz;
+    }
+
     private static byte EncodeSurface(string surf) => surf switch
     {
         "grass" => SurfGrass,
@@ -3500,7 +3960,7 @@ public partial class TerrainStreamer3D : Node3D
         float cellGrassProd = Math.Clamp(ecoStandingGrassLai / 2.0f, 0.38f, 1.28f);
         float ecoCanopyTrans = Math.Clamp((float)cellEco.CanopyTransmittance.ToDisplayDouble(), 0.08f, 1.0f);
         float ecoGrassCuring = Math.Clamp((float)cellEco.GrassCuringFrac.ToDisplayDouble(), 0.05f, 0.95f);
-        const int cellSpanM = 64;
+        const int cellSpanM = CellSpanM;
         const int gridSide = cellSpanM + 1;
         bool hasMounded = gridHeights != null && gridHeights.Length == gridSide * gridSide;
         bool hasCachedSurfs = cachedSurfaces != null && cachedSurfaces.Length == gridSide * gridSide;
@@ -3616,7 +4076,7 @@ public partial class TerrainStreamer3D : Node3D
             {
                 float fx = (float)(f.XMeters.Meters().ToDisplayDouble() - minX);
                 float fz = (float)(f.ZMeters.Meters().ToDisplayDouble() - minZ);
-                if (fx < 0.1f || fx > 63.9f || fz < 0.1f || fz > 63.9f)
+                if (fx < 0.1f || fx > CellSpanF - 0.1f || fz < 0.1f || fz > CellSpanF - 0.1f)
                     continue;
                 if (monolithFootprints != null && monolithFootprints.Count > 0
                     && f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree or FeatureKind.DeadfallLog or FeatureKind.BrushPatch)
@@ -3701,6 +4161,33 @@ public partial class TerrainStreamer3D : Node3D
                                     continue;
                                 AddCollarPlant(coverBuckets, twigBuckets, heights, px, pz, collarRng, includeBark: true, rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, coverColorBuckets: coverColorBuckets, coniferShade: coniferShade, cellGrassProd: cellGrassProd, ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring, waterSamples: waterSamples, cellHasAnyWater: cellHasAnyWater);
                             }
+                        }
+                        // Moss/fern/forb understory around the trunk and grass in the crown-skirt gaps: shaded, moist ground keeps
+                        // living cover; counts follow crown shade, water wetness, and the cell's understory light (no threshold).
+                        float cfShade = SampleCachedHeight(coniferShade, fx, fz);
+                        float cfWet = SampleCachedWaterWetnessFrac(waterSamples, cellHasAnyWater, fx, fz, terrain, minX, minZ);
+                        int cfFloorPlants = StochasticRound(4.0f * (0.6f + 0.4f * cfShade) * (1.0f + 2.0f * Math.Clamp(cfWet * 4.0f, 0.0f, 1.0f)), collarRng);
+                        for (int i = 0; i < cfFloorPlants; i++)
+                        {
+                            if (!TryPickCollarPoint(surfaces, fx, fz, 0.35f, 2.60f, collarRng, out float cfx, out float cfz))
+                                continue;
+                            float cfyaw = (float)(collarRng.NextDouble() * MathF.Tau);
+                            AddUndergrowthCover(coverBuckets, heights, cfx, cfz, cfyaw, collarRng, 0.14f, 0.30f,
+                                rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, cellHasAnyWater: cellHasAnyWater);
+                        }
+                        int cfSkirtTufts = StochasticRound(3.0f * cellGrassProd * UnderstoryDensityScale(cfShade, ecoCanopyTrans), collarRng);
+                        for (int i = 0; i < cfSkirtTufts; i++)
+                        {
+                            if (!TryPickCollarPoint(surfaces, fx, fz, 1.40f, 3.40f, collarRng, out float cgx, out float cgz))
+                                continue;
+                            float cgyaw = (float)(collarRng.NextDouble() * MathF.Tau);
+                            AddGrassTuftCover(grassCoverBuckets, heights, cgx, cgz, cgyaw, collarRng,
+                                minHeightM: 0.18f, maxHeightM: 0.46f, xzSpread: 1.20f, normalTilt: 0.50f,
+                                rockFootprints: rockFootprints, custom1: custom1,
+                                terrain: terrain, minX: minX, minZ: minZ, colorBuckets: grassColorBuckets,
+                                coniferShade: coniferShade, cellGrassProd: cellGrassProd,
+                                ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring,
+                                waterSamples: waterSamples, cellHasAnyWater: cellHasAnyWater);
                         }
                         int limbs = (f.Kind == FeatureKind.ConiferTree ? 3 : 2) + collarRng.Next(3);
                         for (int i = 0; i < limbs; i++)
@@ -3822,8 +4309,8 @@ public partial class TerrainStreamer3D : Node3D
                             float ang = (float)(collarRng.NextDouble() * MathF.Tau);
                             float r0 = SeepRadiusAt(ang);
                             float r = r0 * (0.55f + (float)collarRng.NextDouble() * 0.60f);
-                            float px = Math.Clamp(fx + MathF.Cos(ang) * r, 0.05f, 63.95f);
-                            float pz = Math.Clamp(fz + MathF.Sin(ang) * r, 0.05f, 63.95f);
+                            float px = Math.Clamp(fx + MathF.Cos(ang) * r, 0.05f, CellSpanF - 0.05f);
+                            float pz = Math.Clamp(fz + MathF.Sin(ang) * r, 0.05f, CellSpanF - 0.05f);
                             byte ps = SampleCachedSurface(surfaces, px, pz);
                             if (ps == SurfRoad || ps == SurfSnow)
                                 continue;
@@ -3838,8 +4325,8 @@ public partial class TerrainStreamer3D : Node3D
                             float ang = (float)(collarRng.NextDouble() * MathF.Tau);
                             float r0 = SeepRadiusAt(ang);
                             float r = r0 * (0.90f + (float)collarRng.NextDouble() * 0.65f);
-                            float px = Math.Clamp(fx + MathF.Cos(ang) * r, 0.05f, 63.95f);
-                            float pz = Math.Clamp(fz + MathF.Sin(ang) * r, 0.05f, 63.95f);
+                            float px = Math.Clamp(fx + MathF.Cos(ang) * r, 0.05f, CellSpanF - 0.05f);
+                            float pz = Math.Clamp(fz + MathF.Sin(ang) * r, 0.05f, CellSpanF - 0.05f);
                             byte ps = SampleCachedSurface(surfaces, px, pz);
                             if (ps == SurfRoad || ps == SurfSnow)
                                 continue;
@@ -3860,8 +4347,8 @@ public partial class TerrainStreamer3D : Node3D
                             float ang = (float)(collarRng.NextDouble() * MathF.Tau);
                             float r0 = SeepRadiusAt(ang);
                             float r = r0 * (1.00f + (float)collarRng.NextDouble() * 0.65f);
-                            float px = Math.Clamp(fx + MathF.Cos(ang) * r, 0.05f, 63.95f);
-                            float pz = Math.Clamp(fz + MathF.Sin(ang) * r, 0.05f, 63.95f);
+                            float px = Math.Clamp(fx + MathF.Cos(ang) * r, 0.05f, CellSpanF - 0.05f);
+                            float pz = Math.Clamp(fz + MathF.Sin(ang) * r, 0.05f, CellSpanF - 0.05f);
                             byte ps = SampleCachedSurface(surfaces, px, pz);
                             if (ps == SurfRoad || ps == SurfSnow)
                                 continue;
@@ -3876,8 +4363,8 @@ public partial class TerrainStreamer3D : Node3D
                             float ang = (float)(collarRng.NextDouble() * MathF.Tau);
                             float r0 = SeepRadiusAt(ang);
                             float r = r0 * (1.00f + (float)collarRng.NextDouble() * 0.65f);
-                            float px = Math.Clamp(fx + MathF.Cos(ang) * r, 0.05f, 63.95f);
-                            float pz = Math.Clamp(fz + MathF.Sin(ang) * r, 0.05f, 63.95f);
+                            float px = Math.Clamp(fx + MathF.Cos(ang) * r, 0.05f, CellSpanF - 0.05f);
+                            float pz = Math.Clamp(fz + MathF.Sin(ang) * r, 0.05f, CellSpanF - 0.05f);
                             byte ps = SampleCachedSurface(surfaces, px, pz);
                             if (ps == SurfRoad || ps == SurfSnow || IsInsideRockFootprint(rockFootprints, px, pz, 0.68f))
                                 continue;
@@ -3915,8 +4402,8 @@ public partial class TerrainStreamer3D : Node3D
                             float along = (float)collarRng.NextDouble() * logLen;
                             float side = (i & 1) == 0 ? 1.0f : -1.0f;
                             float off = side * (0.28f + (float)collarRng.NextDouble() * 0.85f);
-                            float px = Math.Clamp(fx + dx * along + nx * off, 0.05f, 63.95f);
-                            float pz = Math.Clamp(fz + dz * along + nz * off, 0.05f, 63.95f);
+                            float px = Math.Clamp(fx + dx * along + nx * off, 0.05f, CellSpanF - 0.05f);
+                            float pz = Math.Clamp(fz + dz * along + nz * off, 0.05f, CellSpanF - 0.05f);
                             byte ps = SampleCachedSurface(surfaces, px, pz);
                             if (ps == SurfRoad || ps == SurfSnow || ps == SurfRock)
                                 continue;
@@ -3928,8 +4415,8 @@ public partial class TerrainStreamer3D : Node3D
                             float along = (float)collarRng.NextDouble() * (logLen * 0.90f);
                             float side = collarRng.NextDouble() < 0.5 ? 1.0f : -1.0f;
                             float off = side * (0.45f + (float)collarRng.NextDouble() * 0.65f);
-                            float bx = Math.Clamp(fx + dx * along + nx * off, 0.05f, 63.95f);
-                            float bz = Math.Clamp(fz + dz * along + nz * off, 0.05f, 63.95f);
+                            float bx = Math.Clamp(fx + dx * along + nx * off, 0.05f, CellSpanF - 0.05f);
+                            float bz = Math.Clamp(fz + dz * along + nz * off, 0.05f, CellSpanF - 0.05f);
                             byte bs = SampleCachedSurface(surfaces, bx, bz);
                             if (bs == SurfRoad || bs == SurfSnow || bs == SurfRock || IsInsideRockFootprint(rockFootprints, bx, bz, 0.68f))
                                 continue;
@@ -3944,8 +4431,8 @@ public partial class TerrainStreamer3D : Node3D
                             float along = ((float)collarRng.NextDouble() * 1.12f - 0.06f) * logLen;
                             float side = collarRng.NextDouble() < 0.5 ? 1.0f : -1.0f;
                             float off = side * (0.35f + (float)collarRng.NextDouble() * 1.65f);
-                            float lx2 = Math.Clamp(fx + dx * along + nx * off, 0.05f, 63.95f);
-                            float lz2 = Math.Clamp(fz + dz * along + nz * off, 0.05f, 63.95f);
+                            float lx2 = Math.Clamp(fx + dx * along + nx * off, 0.05f, CellSpanF - 0.05f);
+                            float lz2 = Math.Clamp(fz + dz * along + nz * off, 0.05f, CellSpanF - 0.05f);
                             byte ls = SampleCachedSurface(surfaces, lx2, lz2);
                             if (ls == SurfRoad || ls == SurfSnow || ls == SurfRock)
                                 continue;
@@ -3959,8 +4446,6 @@ public partial class TerrainStreamer3D : Node3D
         }
 
         // Pass 1d-a: Rock/Dirt Border Escarpment Ledges (collected before grass passes so grass never clips ledges).
-        uint rockBorderSeed = StableHash($"rock_border_{coord.CellX}_{coord.CellZ}");
-        var rockBorderRng = new Random((int)rockBorderSeed);
         var placedBorderOutcrops = new List<(float X, float Z)>(32);
         for (int iz = 1; iz < cellSpanM; iz += 2)
         {
@@ -3996,6 +4481,8 @@ public partial class TerrainStreamer3D : Node3D
                 if (!hasOrganicNeighbor)
                     continue;
 
+                var rockBorderRng = new Random((int)StableHash($"rock_border_a_{coord.CellX}_{coord.CellZ}_{ix}_{iz}"));
+
                 float normLen = MathF.Sqrt(sumX * sumX + sumZ * sumZ);
                 float ex = normLen > 1e-4f ? sumX / normLen : 1f;
                 float ez = normLen > 1e-4f ? sumZ / normLen : 0f;
@@ -4008,8 +4495,8 @@ public partial class TerrainStreamer3D : Node3D
                 if (rockBorderRng.NextDouble() >= organicProb)
                     continue;
 
-                float lx = Math.Clamp(ix + ex * 0.45f + ((float)rockBorderRng.NextDouble() - 0.5f) * 0.75f, 0.15f, 63.85f);
-                float lz = Math.Clamp(iz + ez * 0.45f + ((float)rockBorderRng.NextDouble() - 0.5f) * 0.75f, 0.15f, 63.85f);
+                float lx = Math.Clamp(ix + ex * 0.45f + ((float)rockBorderRng.NextDouble() - 0.5f) * 0.75f, 0.15f, CellSpanF - 0.15f);
+                float lz = Math.Clamp(iz + ez * 0.45f + ((float)rockBorderRng.NextDouble() - 0.5f) * 0.75f, 0.15f, CellSpanF - 0.15f);
                 byte ledgeSurf = SampleCachedSurface(surfaces, lx, lz);
                 if (ledgeSurf == SurfRoad || ledgeSurf == SurfSnow)
                     continue;
@@ -4101,6 +4588,8 @@ public partial class TerrainStreamer3D : Node3D
                 if (minRockDistSq == int.MaxValue && minGravelDistSq == int.MaxValue)
                     continue;
 
+                var rockBorderRng = new Random((int)StableHash($"rock_border_b_{coord.CellX}_{coord.CellZ}_{ix}_{iz}"));
+
                 float distToRockM = minRockDistSq != int.MaxValue
                     ? Math.Clamp(MathF.Sqrt(minRockDistSq), 1.0f, 5.0f)
                     : Math.Clamp(MathF.Sqrt(minGravelDistSq), 1.0f, 3.0f);
@@ -4113,8 +4602,8 @@ public partial class TerrainStreamer3D : Node3D
                     {
                         if (b > 0 && rockBorderRng.NextDouble() > 0.55 + 0.45 * taper)
                             continue;
-                        float px = Math.Clamp(ix + ((float)rockBorderRng.NextDouble() - 0.5f) * 1.75f, 0.05f, 63.95f);
-                        float pz = Math.Clamp(iz + ((float)rockBorderRng.NextDouble() - 0.5f) * 1.75f, 0.05f, 63.95f);
+                        float px = Math.Clamp(ix + ((float)rockBorderRng.NextDouble() - 0.5f) * 1.75f, 0.05f, CellSpanF - 0.05f);
+                        float pz = Math.Clamp(iz + ((float)rockBorderRng.NextDouble() - 0.5f) * 1.75f, 0.05f, CellSpanF - 0.05f);
                         byte ps = SampleCachedSurface(surfaces, px, pz);
                         if (ps == SurfRoad || ps == SurfSnow)
                             continue;
@@ -4128,8 +4617,8 @@ public partial class TerrainStreamer3D : Node3D
                     {
                         if (k >= 2 && rockBorderRng.NextDouble() > 0.45 + 0.55 * taper)
                             continue;
-                        float px = Math.Clamp(ix + ((float)rockBorderRng.NextDouble() - 0.5f) * 1.85f, 0.05f, 63.95f);
-                        float pz = Math.Clamp(iz + ((float)rockBorderRng.NextDouble() - 0.5f) * 1.85f, 0.05f, 63.95f);
+                        float px = Math.Clamp(ix + ((float)rockBorderRng.NextDouble() - 0.5f) * 1.85f, 0.05f, CellSpanF - 0.05f);
+                        float pz = Math.Clamp(iz + ((float)rockBorderRng.NextDouble() - 0.5f) * 1.85f, 0.05f, CellSpanF - 0.05f);
                         byte ps = SampleCachedSurface(surfaces, px, pz);
                         if (ps == SurfRoad || ps == SurfSnow)
                             continue;
@@ -4145,8 +4634,8 @@ public partial class TerrainStreamer3D : Node3D
                         int screeCount = Math.Max(1, (int)MathF.Round((2 + rockBorderRng.Next(3)) * (0.45f + 0.65f * taper)));
                         for (int k = 0; k < screeCount; k++)
                         {
-                            float px = Math.Clamp(ix + ((float)rockBorderRng.NextDouble() - 0.5f) * 1.85f, 0.05f, 63.95f);
-                            float pz = Math.Clamp(iz + ((float)rockBorderRng.NextDouble() - 0.5f) * 1.85f, 0.05f, 63.95f);
+                            float px = Math.Clamp(ix + ((float)rockBorderRng.NextDouble() - 0.5f) * 1.85f, 0.05f, CellSpanF - 0.05f);
+                            float pz = Math.Clamp(iz + ((float)rockBorderRng.NextDouble() - 0.5f) * 1.85f, 0.05f, CellSpanF - 0.05f);
                             byte ps = SampleCachedSurface(surfaces, px, pz);
                             if (ps == SurfRoad || ps == SurfSnow)
                                 continue;
@@ -4161,8 +4650,8 @@ public partial class TerrainStreamer3D : Node3D
                         int tufts = 1 + (rockBorderRng.NextDouble() < 0.45 ? 1 : 0);
                         for (int t = 0; t < tufts; t++)
                         {
-                            float px = Math.Clamp(ix + ((float)rockBorderRng.NextDouble() - 0.5f) * 1.65f, 0.05f, 63.95f);
-                            float pz = Math.Clamp(iz + ((float)rockBorderRng.NextDouble() - 0.5f) * 1.65f, 0.05f, 63.95f);
+                            float px = Math.Clamp(ix + ((float)rockBorderRng.NextDouble() - 0.5f) * 1.65f, 0.05f, CellSpanF - 0.05f);
+                            float pz = Math.Clamp(iz + ((float)rockBorderRng.NextDouble() - 0.5f) * 1.65f, 0.05f, CellSpanF - 0.05f);
                             byte ps = SampleCachedSurface(surfaces, px, pz);
                             if (ps == SurfRoad || ps == SurfSnow || ps == SurfRock)
                                 continue;
@@ -4179,8 +4668,8 @@ public partial class TerrainStreamer3D : Node3D
 
                     if (rockBorderRng.NextDouble() < 0.11)
                     {
-                        float px = Math.Clamp(ix + ((float)rockBorderRng.NextDouble() - 0.5f) * 1.50f, 0.05f, 63.95f);
-                        float pz = Math.Clamp(iz + ((float)rockBorderRng.NextDouble() - 0.5f) * 1.50f, 0.05f, 63.95f);
+                        float px = Math.Clamp(ix + ((float)rockBorderRng.NextDouble() - 0.5f) * 1.50f, 0.05f, CellSpanF - 0.05f);
+                        float pz = Math.Clamp(iz + ((float)rockBorderRng.NextDouble() - 0.5f) * 1.50f, 0.05f, CellSpanF - 0.05f);
                         byte ps = SampleCachedSurface(surfaces, px, pz);
                         if (ps != SurfRoad && ps != SurfSnow && ps != SurfRock && !IsInsideRockFootprint(rockFootprints, px, pz, 0.68f))
                         {
@@ -4195,8 +4684,6 @@ public partial class TerrainStreamer3D : Node3D
         }
 
         // Pass 1b: Lush overhanging forest growth bordering worn trail (SurfRoad) edges.
-        uint trailSeed = StableHash($"trail_border_{coord.CellX}_{coord.CellZ}");
-        var trailRng = new Random((int)trailSeed);
         for (int iz = 1; iz < cellSpanM; iz += 2)
         {
             for (int ix = 1; ix < cellSpanM; ix += 2)
@@ -4222,10 +4709,12 @@ public partial class TerrainStreamer3D : Node3D
                 if (!nearRoad)
                     continue;
 
+                var trailRng = new Random((int)StableHash($"trail_border_{coord.CellX}_{coord.CellZ}_{ix}_{iz}"));
+
                 float bx = ix + (float)(trailRng.NextDouble() - 0.5) * 1.4f;
                 float bz = iz + (float)(trailRng.NextDouble() - 0.5) * 1.4f;
-                bx = Math.Clamp(bx, 0.1f, 63.9f);
-                bz = Math.Clamp(bz, 0.1f, 63.9f);
+                bx = Math.Clamp(bx, 0.1f, CellSpanF - 0.1f);
+                bz = Math.Clamp(bz, 0.1f, CellSpanF - 0.1f);
                 byte bSurf = SampleCachedSurface(surfaces, bx, bz);
                 if (bSurf == SurfRoad || bSurf == SurfSnow)
                     continue;
@@ -4267,16 +4756,15 @@ public partial class TerrainStreamer3D : Node3D
         }
 
         // Pass 1c: Continuous layered Colorado woodland & meadow understory carpet.
-        uint meadowSeed = StableHash($"meadow_carpet_{coord.CellX}_{coord.CellZ}");
-        var meadowRng = new Random((int)meadowSeed);
         const float cellStepM = 1.45f;
         int cellCount = (int)MathF.Floor(cellSpanM / cellStepM);
         for (int czIdx = 0; czIdx < cellCount; czIdx++)
         {
             for (int cxIdx = 0; cxIdx < cellCount; cxIdx++)
             {
-                float cx = Math.Clamp((cxIdx + 0.15f + (float)meadowRng.NextDouble() * 0.70f) * cellStepM, 0.1f, 63.9f);
-                float cz = Math.Clamp((czIdx + 0.15f + (float)meadowRng.NextDouble() * 0.70f) * cellStepM, 0.1f, 63.9f);
+                var meadowRng = new Random((int)StableHash($"meadow_carpet_{coord.CellX}_{coord.CellZ}_{cxIdx}_{czIdx}"));
+                float cx = Math.Clamp((cxIdx + 0.15f + (float)meadowRng.NextDouble() * 0.70f) * cellStepM, 0.1f, CellSpanF - 0.1f);
+                float cz = Math.Clamp((czIdx + 0.15f + (float)meadowRng.NextDouble() * 0.70f) * cellStepM, 0.1f, CellSpanF - 0.1f);
                 byte surf = SampleCachedSurface(surfaces, cx, cz);
                 if (surf != SurfGrass && surf != SurfDirt)
                     continue;
@@ -4284,13 +4772,6 @@ public partial class TerrainStreamer3D : Node3D
                 float shade = SampleCachedHeight(canopyShade, cx, cz);
                 float cShade = SampleCachedHeight(coniferShade, cx, cz);
                 float aShade = SampleCachedHeight(aspenShade, cx, cz);
-                float wx = (float)minX + cx;
-                float wz = (float)minZ + cz;
-                float meadowNoise = Math.Clamp(
-                    0.50f
-                    + 0.30f * MathF.Sin(wx * 0.21f + wz * 0.15f)
-                    + 0.20f * MathF.Cos(wx * 0.49f - wz * 0.43f),
-                    0.0f, 1.0f);
 
                 int tufts;
                 float minH;
@@ -4298,10 +4779,8 @@ public partial class TerrainStreamer3D : Node3D
                 float spreadMin;
                 float spreadMax;
 
-                // Conifer canopy drip-zone: suppress lush grass so pine-needle duff, twigs & pebbles dominate under conifers!
-                if (cShade >= 0.28f)
-                    continue;
-
+                // Under conifer crowns density falls smoothly with understory light (see UnderstoryDensityScale);
+                // shade-tolerant sedges, forbs, and ferns persist in spruce-fir instead of being cut off.
                 bool inAspenGrove = aShade > 0.08f && cShade < 0.26f;
                 if (inAspenGrove || (surf == SurfGrass && shade <= 0.30f))
                 {
@@ -4319,7 +4798,7 @@ public partial class TerrainStreamer3D : Node3D
                     spreadMin = 1.65f;
                     spreadMax = 2.15f;
                 }
-                else if (surf == SurfDirt && cShade < 0.24f && meadowNoise > 0.20f)
+                else if (surf == SurfDirt)
                 {
                     tufts = 2 + meadowRng.Next(3);
                     minH = 0.20f;
@@ -4332,12 +4811,8 @@ public partial class TerrainStreamer3D : Node3D
                     continue;
                 }
 
-                float localY = SampleCachedHeight(heights, cx, cz, custom1: custom1);
-                float alpDensity = 1.0f - 0.35f * GodotMath.SmoothStep01(105.0f, 165.0f, localY);
-                float siteDensityScale = Math.Clamp(
-                    cellGrassProd * (0.45f + 0.65f * (1.0f - cShade) * (0.5f + 0.5f * ecoCanopyTrans)) * alpDensity,
-                    0.35f, 1.35f);
-                tufts = Math.Max(1, (int)MathF.Round(tufts * siteDensityScale));
+                float siteDensityScale = Math.Clamp(cellGrassProd * UnderstoryDensityScale(cShade, ecoCanopyTrans), 0.0f, 1.35f);
+                tufts = StochasticRound(tufts * siteDensityScale, meadowRng);
 
                 int spawnedTufts = 0;
                 for (int t = 0; t < tufts; t++)
@@ -4357,6 +4832,30 @@ public partial class TerrainStreamer3D : Node3D
                         ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring,
                         waterSamples: waterSamples, cellHasAnyWater: cellHasAnyWater);
                     spawnedTufts++;
+                }
+
+                // Forest-floor mosaic: ferns, forbs, and moss-type cushions favour shade and moisture, so they fill
+                // the gaps between tufts beneath crowns and on wet ground (wetness from the water sample).
+                float crownCover = MathF.Max(cShade, aShade);
+                if (crownCover > 0.08f)
+                {
+                    float floorWet = SampleCachedWaterWetnessFrac(waterSamples, cellHasAnyWater, cx, cz, terrain, minX, minZ);
+                    float pFloorPlants = Math.Clamp(0.30f * crownCover * (1.0f + 2.0f * floorWet), 0.0f, 0.75f);
+                    if (meadowRng.NextDouble() < pFloorPlants)
+                    {
+                        int floorPlants = 2 + meadowRng.Next(3);
+                        for (int fp = 0; fp < floorPlants; fp++)
+                        {
+                            if (!TryPickClusterPoint(surfaces, cx, cz, 0.10f, 0.90f, meadowRng, out float fpx, out float fpz))
+                                continue;
+                            byte fps = SampleCachedSurface(surfaces, fpx, fpz);
+                            if (fps != SurfGrass && fps != SurfDirt)
+                                continue;
+                            float fyaw = (float)(meadowRng.NextDouble() * MathF.Tau);
+                            AddUndergrowthCover(coverBuckets, heights, fpx, fpz, fyaw, meadowRng, 0.14f, 0.30f,
+                                rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, cellHasAnyWater: cellHasAnyWater);
+                        }
+                    }
                 }
 
                 if (spawnedTufts >= 3 && meadowRng.NextDouble() < 0.14
@@ -4407,16 +4906,19 @@ public partial class TerrainStreamer3D : Node3D
 
         // Pass 2: Continuous undergrowth, developed bush thickets, alpine boulders & talus.
         uint coverSeed = StableHash($"groundcover_{coord.CellX}_{coord.CellZ}");
-        var rng = new Random((int)coverSeed);
+        var posRng = new Random((int)coverSeed);
         const int clusterCount = 2800;
 
         for (int c = 0; c < clusterCount; c++)
         {
-            float cx = (float)(rng.NextDouble() * cellSpanM);
-            float cz = (float)(rng.NextDouble() * cellSpanM);
+            float cx = (float)(posRng.NextDouble() * cellSpanM);
+            float cz = (float)(posRng.NextDouble() * cellSpanM);
+            int siteSeed = posRng.Next();
             byte centerSurf = SampleCachedSurface(surfaces, cx, cz);
             if (centerSurf == SurfRoad || centerSurf == SurfSnow)
                 continue;
+
+            var rng = new Random(siteSeed);
 
             float wx = (float)minX + cx;
             float wz = (float)minZ + cz;
@@ -4446,10 +4948,10 @@ public partial class TerrainStreamer3D : Node3D
                 {
                     double pShrub = inThicket ? 0.16 : 0.08;
                     bool shadedGrass = inThicket
-                        || SampleCachedSurface(surfaces, Math.Clamp(cx - 3f, 0f, 64f), cz) == SurfDirt
-                        || SampleCachedSurface(surfaces, Math.Clamp(cx + 3f, 0f, 64f), cz) == SurfDirt
-                        || SampleCachedSurface(surfaces, cx, Math.Clamp(cz - 3f, 0f, 64f)) == SurfDirt
-                        || SampleCachedSurface(surfaces, cx, Math.Clamp(cz + 3f, 0f, 64f)) == SurfDirt;
+                        || SampleCachedSurface(surfaces, Math.Clamp(cx - 3f, 0f, CellSpanF), cz) == SurfDirt
+                        || SampleCachedSurface(surfaces, Math.Clamp(cx + 3f, 0f, CellSpanF), cz) == SurfDirt
+                        || SampleCachedSurface(surfaces, cx, Math.Clamp(cz - 3f, 0f, CellSpanF)) == SurfDirt
+                        || SampleCachedSurface(surfaces, cx, Math.Clamp(cz + 3f, 0f, CellSpanF)) == SurfDirt;
                     double pBranches = shadedGrass ? 0.15 : 0.022;
                     if (roll < pShrub)
                     {
@@ -4512,7 +5014,7 @@ public partial class TerrainStreamer3D : Node3D
                     float cShade = SampleCachedHeight(coniferShade, cx, cz);
                     double pShrub = inThicket ? 0.26 : 0.16;
                     const double pTwigs = 0.16;
-                    double pGrass = cShade < 0.24f ? 0.22 * clumpMod : 0.0;
+                    double pGrass = 0.22 * clumpMod * UnderstoryDensityScale(cShade, ecoCanopyTrans);
                     const double pBark = 0.022;
                     const double pRoot = 0.020;
                     const double pStump = 0.008;
@@ -4688,8 +5190,8 @@ public partial class TerrainStreamer3D : Node3D
                         {
                             float ang = downYaw + ((float)rng.NextDouble() * 2.0f - 1.0f) * 0.70f;
                             float r = 0.25f + (float)rng.NextDouble() * 1.85f;
-                            float px = Math.Clamp(cx + MathF.Cos(ang) * r, 0.05f, 63.95f);
-                            float pz = Math.Clamp(cz + MathF.Sin(ang) * r, 0.05f, 63.95f);
+                            float px = Math.Clamp(cx + MathF.Cos(ang) * r, 0.05f, CellSpanF - 0.05f);
+                            float pz = Math.Clamp(cz + MathF.Sin(ang) * r, 0.05f, CellSpanF - 0.05f);
                             byte ps = SampleCachedSurface(surfaces, px, pz);
                             if (ps == SurfRoad || ps == SurfSnow) continue;
                             float yaw = (float)(rng.NextDouble() * MathF.Tau);
@@ -4703,8 +5205,8 @@ public partial class TerrainStreamer3D : Node3D
                         {
                             float ang = downYaw + ((float)rng.NextDouble() * 2.0f - 1.0f) * 0.75f;
                             float r = 0.15f + (float)rng.NextDouble() * 1.95f;
-                            float px = Math.Clamp(cx + MathF.Cos(ang) * r, 0.05f, 63.95f);
-                            float pz = Math.Clamp(cz + MathF.Sin(ang) * r, 0.05f, 63.95f);
+                            float px = Math.Clamp(cx + MathF.Cos(ang) * r, 0.05f, CellSpanF - 0.05f);
+                            float pz = Math.Clamp(cz + MathF.Sin(ang) * r, 0.05f, CellSpanF - 0.05f);
                             byte ps = SampleCachedSurface(surfaces, px, pz);
                             if (ps == SurfRoad || ps == SurfSnow) continue;
                             float yaw = (float)(rng.NextDouble() * MathF.Tau);
@@ -4769,8 +5271,8 @@ public partial class TerrainStreamer3D : Node3D
                         {
                             float ang = downYaw + ((float)rng.NextDouble() * 2.0f - 1.0f) * 0.65f;
                             float r = 0.30f + (float)rng.NextDouble() * 2.10f;
-                            float px = Math.Clamp(cx + MathF.Cos(ang) * r, 0.05f, 63.95f);
-                            float pz = Math.Clamp(cz + MathF.Sin(ang) * r, 0.05f, 63.95f);
+                            float px = Math.Clamp(cx + MathF.Cos(ang) * r, 0.05f, CellSpanF - 0.05f);
+                            float pz = Math.Clamp(cz + MathF.Sin(ang) * r, 0.05f, CellSpanF - 0.05f);
                             byte ps = SampleCachedSurface(surfaces, px, pz);
                             if (ps == SurfRoad || ps == SurfSnow) continue;
                             float yaw = (float)(rng.NextDouble() * MathF.Tau);
@@ -4784,8 +5286,8 @@ public partial class TerrainStreamer3D : Node3D
                         {
                             float ang = downYaw + ((float)rng.NextDouble() * 2.0f - 1.0f) * 0.70f;
                             float r = 0.25f + (float)rng.NextDouble() * 2.20f;
-                            float px = Math.Clamp(cx + MathF.Cos(ang) * r, 0.05f, 63.95f);
-                            float pz = Math.Clamp(cz + MathF.Sin(ang) * r, 0.05f, 63.95f);
+                            float px = Math.Clamp(cx + MathF.Cos(ang) * r, 0.05f, CellSpanF - 0.05f);
+                            float pz = Math.Clamp(cz + MathF.Sin(ang) * r, 0.05f, CellSpanF - 0.05f);
                             byte ps = SampleCachedSurface(surfaces, px, pz);
                             if (ps == SurfRoad || ps == SurfSnow) continue;
                             float yaw = (float)(rng.NextDouble() * MathF.Tau);
@@ -4801,6 +5303,43 @@ public partial class TerrainStreamer3D : Node3D
                                 continue;
                             float yaw = (float)(rng.NextDouble() * MathF.Tau);
                             AddScreeRockCover(screeCoverBuckets, heights, px, pz, yaw, rng, 0.14f, 0.48f, sinkFrac: 0.48f, treeFootprints: treeFootprints, custom1: custom1);
+                        }
+                    }
+                    // Soil pockets on rock: regolith collects in convergent, gently sloped spots, so those carry sparse
+                    // turf, cushion plants, and forbs (density set by cell grass LAI); steep convex rock stays bare.
+                    float rockSlope = MathF.Sqrt(dhdx * dhdx + dhdz * dhdz);
+                    if (rockSlope < RockSoilPocketMaxSlope)
+                    {
+                        const float pocketProbeM = 1.5f;
+                        float pocketCenterY = SampleCachedHeight(heights, cx, cz, custom1: custom1);
+                        float pocketRimY = 0.25f * (
+                            SampleCachedHeight(heights, Math.Clamp(cx + pocketProbeM, 0f, CellSpanF), cz, custom1: custom1)
+                            + SampleCachedHeight(heights, Math.Clamp(cx - pocketProbeM, 0f, CellSpanF), cz, custom1: custom1)
+                            + SampleCachedHeight(heights, cx, Math.Clamp(cz + pocketProbeM, 0f, CellSpanF), custom1: custom1)
+                            + SampleCachedHeight(heights, cx, Math.Clamp(cz - pocketProbeM, 0f, CellSpanF), custom1: custom1));
+                        float pocketSoil = GodotMath.SmoothStep01(RockSoilPocketConcavityLowM, RockSoilPocketConcavityHighM, pocketRimY - pocketCenterY)
+                            * (1.0f - rockSlope / RockSoilPocketMaxSlope);
+                        if (rng.NextDouble() < pocketSoil * MathF.Min(1.0f, cellGrassProd))
+                        {
+                            int pocketPlants = 2 + rng.Next(3);
+                            for (int i = 0; i < pocketPlants; i++)
+                            {
+                                if (!TryPickClusterPoint(surfaces, cx, cz, 0.05f, 0.65f, rng, out float ppx, out float ppz))
+                                    continue;
+                                float ppyaw = (float)(rng.NextDouble() * MathF.Tau);
+                                if (rng.NextDouble() < 0.55)
+                                    AddGrassTuftCover(grassCoverBuckets, heights, ppx, ppz, ppyaw, rng,
+                                        minHeightM: 0.10f, maxHeightM: 0.26f, xzSpread: 1.05f, normalTilt: 0.50f,
+                                        rockFootprints: rockFootprints, custom1: custom1,
+                                        terrain: terrain, minX: minX, minZ: minZ, colorBuckets: grassColorBuckets,
+                                        coniferShade: coniferShade, cellGrassProd: cellGrassProd,
+                                        ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring,
+                                        waterSamples: waterSamples, cellHasAnyWater: cellHasAnyWater);
+                                else
+                                    AddUndergrowthCover(coverBuckets, heights, ppx, ppz, ppyaw, rng, 0.14f, 0.20f,
+                                        rockFootprints: rockFootprints, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ,
+                                        waterSamples: waterSamples, cellHasAnyWater: cellHasAnyWater);
+                            }
                         }
                     }
                     break;
@@ -4844,19 +5383,18 @@ public partial class TerrainStreamer3D : Node3D
         // Pass 1e: Rocky Colorado riverbanks, emergent mid-stream rapid boulders (wet-shaded), cobble beds,
         // driftwood (dry bank only), & riparian sedge/shrubs — covering BOTH standing lakes/tarns AND every
         // stream segment (including narrow 0.55 m rills that fall between 2 m grid points).
-        var ripRng = new Random((int)StableHash($"riparian_{coord.CellX}_{coord.CellZ}"));
         Material wetRockMat = WildernessAssets.WetRiverRockMaterial;
 
         // Pass 1e-a: Lake & tarn shoreline dressing on 2 m grid (standing water only; streams dressed by spline below).
-        for (int rz = 1; rz < 64; rz += 2)
+        for (int rz = 1; rz < CellSpanM; rz += 2)
         {
-            bool nearCellEdgeZ = rz <= 5 || rz >= 59;
+            bool nearCellEdgeZ = rz <= 5 || rz >= CellSpanM - 5;
             double wz = minZ + rz;
-            for (int rx = 1; rx < 64; rx += 2)
+            for (int rx = 1; rx < CellSpanM; rx += 2)
             {
                 // When this cell contains no standing-water mesh, only cells within 5 m of the cell edge
                 // can possibly sit within 3.5 m of a lake/tarn in an adjacent cell.
-                if (!hasStandingWater && !nearCellEdgeZ && rx > 5 && rx < 59)
+                if (!hasStandingWater && !nearCellEdgeZ && rx > 5 && rx < CellSpanM - 5)
                     continue;
                 double wx = minX + rx;
                 WaterSample ws = terrain.WaterAt(Meter.Create(wx), Meter.Create(wz));
@@ -4887,13 +5425,15 @@ public partial class TerrainStreamer3D : Node3D
                         continue;
                 }
 
+                var ripRng = new Random((int)StableHash($"riparian_a_{coord.CellX}_{coord.CellZ}_{rx}_{rz}"));
+
                 if (ws.IsSubmerged)
                 {
                     double depthM = ws.WaterDepthMeters.Meters().ToDisplayDouble();
                     if (depthM < 0.55 && ripRng.NextDouble() < 0.52)
                     {
-                        float px = Math.Clamp(rx + ((float)ripRng.NextDouble() - 0.5f) * 1.6f, 0.2f, 63.8f);
-                        float pz = Math.Clamp(rz + ((float)ripRng.NextDouble() - 0.5f) * 1.6f, 0.2f, 63.8f);
+                        float px = Math.Clamp(rx + ((float)ripRng.NextDouble() - 0.5f) * 1.6f, 0.2f, CellSpanF - 0.2f);
+                        float pz = Math.Clamp(rz + ((float)ripRng.NextDouble() - 0.5f) * 1.6f, 0.2f, CellSpanF - 0.2f);
                         if (SampleCachedSurface(surfaces, px, pz) != SurfRoad
                             && !terrain.IsTrailAt(Meter.Create(minX + px), Meter.Create(minZ + pz)))
                         {
@@ -4908,8 +5448,8 @@ public partial class TerrainStreamer3D : Node3D
                     bool nearWater = wet >= 0.16f;
                     if (ripRng.NextDouble() < (nearWater ? 0.36 : 0.22))
                     {
-                        float px = Math.Clamp(rx + ((float)ripRng.NextDouble() - 0.5f) * 1.5f, 0.4f, 63.6f);
-                        float pz = Math.Clamp(rz + ((float)ripRng.NextDouble() - 0.5f) * 1.5f, 0.4f, 63.6f);
+                        float px = Math.Clamp(rx + ((float)ripRng.NextDouble() - 0.5f) * 1.5f, 0.4f, CellSpanF - 0.4f);
+                        float pz = Math.Clamp(rz + ((float)ripRng.NextDouble() - 0.5f) * 1.5f, 0.4f, CellSpanF - 0.4f);
                         if (SampleCachedSurface(surfaces, px, pz) != SurfRoad
                             && !terrain.IsTrailAt(Meter.Create(minX + px), Meter.Create(minZ + pz)))
                         {
@@ -4922,8 +5462,8 @@ public partial class TerrainStreamer3D : Node3D
                     int bankCobbles = nearWater ? (2 + ripRng.Next(3)) : (1 + ripRng.Next(3));
                     for (int ci = 0; ci < bankCobbles; ci++)
                     {
-                        float px = Math.Clamp(rx + ((float)ripRng.NextDouble() - 0.5f) * 1.9f, 0.2f, 63.8f);
-                        float pz = Math.Clamp(rz + ((float)ripRng.NextDouble() - 0.5f) * 1.9f, 0.2f, 63.8f);
+                        float px = Math.Clamp(rx + ((float)ripRng.NextDouble() - 0.5f) * 1.9f, 0.2f, CellSpanF - 0.2f);
+                        float pz = Math.Clamp(rz + ((float)ripRng.NextDouble() - 0.5f) * 1.9f, 0.2f, CellSpanF - 0.2f);
                         if (SampleCachedSurface(surfaces, px, pz) == SurfRoad
                             || terrain.IsTrailAt(Meter.Create(minX + px), Meter.Create(minZ + pz)))
                             continue;
@@ -4933,8 +5473,8 @@ public partial class TerrainStreamer3D : Node3D
                     }
                     if (nearWater && ripRng.NextDouble() < 0.18)
                     {
-                        float px = Math.Clamp(rx + ((float)ripRng.NextDouble() - 0.5f) * 1.5f, 0.3f, 63.7f);
-                        float pz = Math.Clamp(rz + ((float)ripRng.NextDouble() - 0.5f) * 1.5f, 0.3f, 63.7f);
+                        float px = Math.Clamp(rx + ((float)ripRng.NextDouble() - 0.5f) * 1.5f, 0.3f, CellSpanF - 0.3f);
+                        float pz = Math.Clamp(rz + ((float)ripRng.NextDouble() - 0.5f) * 1.5f, 0.3f, CellSpanF - 0.3f);
                         if (SampleCachedSurface(surfaces, px, pz) != SurfRoad
                             && !terrain.IsTrailAt(Meter.Create(minX + px), Meter.Create(minZ + pz))
                             && !terrain.WaterAt(Meter.Create(minX + px), Meter.Create(minZ + pz)).IsSubmerged)
@@ -4945,8 +5485,8 @@ public partial class TerrainStreamer3D : Node3D
                     }
                     if (ripRng.NextDouble() < (nearWater ? 0.40 : 0.22))
                     {
-                        float px = Math.Clamp(rx + ((float)ripRng.NextDouble() - 0.5f) * 1.6f, 0.3f, 63.7f);
-                        float pz = Math.Clamp(rz + ((float)ripRng.NextDouble() - 0.5f) * 1.6f, 0.3f, 63.7f);
+                        float px = Math.Clamp(rx + ((float)ripRng.NextDouble() - 0.5f) * 1.6f, 0.3f, CellSpanF - 0.3f);
+                        float pz = Math.Clamp(rz + ((float)ripRng.NextDouble() - 0.5f) * 1.6f, 0.3f, CellSpanF - 0.3f);
                         if (SampleCachedSurface(surfaces, px, pz) != SurfRoad
                             && !terrain.IsTrailAt(Meter.Create(minX + px), Meter.Create(minZ + pz))
                             && !terrain.WaterAt(Meter.Create(minX + px), Meter.Create(minZ + pz)).IsSubmerged)
@@ -4962,8 +5502,8 @@ public partial class TerrainStreamer3D : Node3D
                         int sedgeCount = 2 + ripRng.Next(3);
                         for (int si = 0; si < sedgeCount; si++)
                         {
-                            float px = Math.Clamp(rx + ((float)ripRng.NextDouble() - 0.5f) * 1.8f, 0.2f, 63.8f);
-                            float pz = Math.Clamp(rz + ((float)ripRng.NextDouble() - 0.5f) * 1.8f, 0.2f, 63.8f);
+                            float px = Math.Clamp(rx + ((float)ripRng.NextDouble() - 0.5f) * 1.8f, 0.2f, CellSpanF - 0.2f);
+                            float pz = Math.Clamp(rz + ((float)ripRng.NextDouble() - 0.5f) * 1.8f, 0.2f, CellSpanF - 0.2f);
                             if (SampleCachedSurface(surfaces, px, pz) == SurfRoad
                                 || terrain.IsTrailAt(Meter.Create(minX + px), Meter.Create(minZ + pz))
                                 || terrain.WaterAt(Meter.Create(minX + px), Meter.Create(minZ + pz)).IsSubmerged)
@@ -4986,8 +5526,303 @@ public partial class TerrainStreamer3D : Node3D
         var ripSegs = new List<StreamReachSegment>(128);
         terrain.Hydrology.CollectStreamSegmentsInBounds(
             Meter.Create(minX - 3.0), Meter.Create(minZ - 3.0),
-            Meter.Create(minX + 67.0), Meter.Create(minZ + 67.0),
+            Meter.Create(minX + CellSpanM + 3.0), Meter.Create(minZ + CellSpanM + 3.0),
             ripSegs);
+        // Large rapid & bank boulders shared deterministically with LOD2 so creek boulders never pop on LOD2 -> LOD1.
+        AddStreamLargeBoulders(
+            terrain, coord, ripSegs, surfaces, heights, minX, minZ, wetRockMat,
+            cragCoverBuckets, rockFootprints, treeFootprints, custom1, dynamicBoulders, splitSubCells: true);
+
+        for (int sIdx = 0; sIdx < ripSegs.Count; sIdx++)
+        {
+            StreamReachSegment seg = ripSegs[sIdx];
+            double sx = seg.StartXMeters.Meters().ToDisplayDouble();
+            double sz = seg.StartZMeters.Meters().ToDisplayDouble();
+            double ex = seg.EndXMeters.Meters().ToDisplayDouble();
+            double ez = seg.EndZMeters.Meters().ToDisplayDouble();
+            double segDx = ex - sx;
+            double segDz = ez - sz;
+            double segLen = Math.Sqrt(segDx * segDx + segDz * segDz);
+            if (segLen < 0.05) continue;
+
+            float dirX = (float)(segDx / segLen);
+            float dirZ = (float)(segDz / segLen);
+            float rightX = dirZ;
+            float rightZ = -dirX;
+
+            float startW = (float)seg.StartWidthMeters.Meters().ToDisplayDouble();
+            float endW = (float)seg.EndWidthMeters.Meters().ToDisplayDouble();
+            float startD = (float)seg.StartMeanDepthMeters.Meters().ToDisplayDouble();
+            float endD = (float)seg.EndMeanDepthMeters.Meters().ToDisplayDouble();
+
+            int steps = Math.Max(1, (int)Math.Round(segLen / 1.45));
+            for (int st = 0; st < steps; st++)
+            {
+                float t = (st + 0.5f) / steps;
+                float cx = (float)(sx + segDx * t - minX);
+                float cz = (float)(sz + segDz * t - minZ);
+                if (cx < -3.0f || cx > CellSpanF + 3.0f || cz < -3.0f || cz > CellSpanF + 3.0f)
+                    continue;
+
+                float widthM = Math.Max(0.45f, startW + (endW - startW) * t);
+                float halfW = 0.5f * widthM;
+                float meanDepthM = Math.Max(0.04f, startD + (endD - startD) * t);
+
+                // 2) Wet bed & immediate waterline cobbles (strictly gated to wider rivers >= 2.2 m).
+                var bedRng = new Random((int)StableHash($"rip_bed_{coord.CellX}_{coord.CellZ}_{sIdx}_{st}"));
+                if (widthM >= 2.2f && meanDepthM < 0.90f && bedRng.NextDouble() < 0.78)
+                {
+                    int bedCobbles = 2 + bedRng.Next(3);
+                    for (int ci = 0; ci < bedCobbles; ci++)
+                    {
+                        float lat = ((float)bedRng.NextDouble() - 0.5f) * (widthM + 0.35f);
+                        float along = ((float)bedRng.NextDouble() - 0.5f) * 1.35f;
+                        float px = cx + rightX * lat + dirX * along;
+                        float pz = cz + rightZ * lat + dirZ * along;
+                        if (px < 0.25f || px > CellSpanF - 0.25f || pz < 0.25f || pz > CellSpanF - 0.25f) continue;
+                        if (SampleCachedSurface(surfaces, px, pz) == SurfRoad
+                            || terrain.IsTrailAt(Meter.Create(minX + px), Meter.Create(minZ + pz)))
+                            continue;
+                        float pyaw = (float)(bedRng.NextDouble() * MathF.Tau);
+                        float cobMin = Math.Clamp(0.16f + widthM * 0.04f, 0.18f, 0.32f);
+                        float cobMax = Math.Clamp(0.38f + widthM * 0.09f, 0.42f, 0.76f);
+                        AddScreeRockCover(screeCoverBuckets, heights, px, pz, pyaw, bedRng,
+                            cobMin, cobMax, sinkFrac: 0.32f, materialOverride: wetRockMat, treeFootprints: treeFootprints, custom1: custom1);
+                    }
+                }
+
+                // 3) Both left & right armored banks: cobbles, dry-checked driftwood, willow shrubs & dense riparian sedge.
+                for (int side = -1; side <= 1; side += 2)
+                {
+                    var sideRng = new Random((int)StableHash($"rip_detail_{coord.CellX}_{coord.CellZ}_{sIdx}_{st}_{side}"));
+
+                    // Bank cobbles (strictly outside narrow < 2.2 m creek channels).
+                    int cobCount = widthM < 2.2f ? (1 + sideRng.Next(2)) : (2 + sideRng.Next(3));
+                    for (int ci = 0; ci < cobCount; ci++)
+                    {
+                        float bankOff = halfW + (widthM < 2.2f ? 0.65f : 0.25f) + (float)sideRng.NextDouble() * (1.10f + widthM * 0.25f);
+                        float along = ((float)sideRng.NextDouble() - 0.5f) * 1.45f;
+                        float px = cx + rightX * (side * bankOff) + dirX * along;
+                        float pz = cz + rightZ * (side * bankOff) + dirZ * along;
+                        if (px < 0.25f || px > CellSpanF - 0.25f || pz < 0.25f || pz > CellSpanF - 0.25f) continue;
+                        if (SampleCachedSurface(surfaces, px, pz) == SurfRoad
+                            || terrain.IsTrailAt(Meter.Create(minX + px), Meter.Create(minZ + pz)))
+                            continue;
+                        if (widthM < 2.2f
+                            && !terrain.IsClearOfFluvialChannel(Meter.Create(minX + px), Meter.Create(minZ + pz), Meter.Create(0.45)))
+                            continue;
+                        bool isSplashLine = bankOff < halfW + 0.65f;
+                        float pyaw = (float)(sideRng.NextDouble() * MathF.Tau);
+                        AddScreeRockCover(screeCoverBuckets, heights, px, pz, pyaw, sideRng,
+                            0.20f, 0.58f, sinkFrac: 0.36f,
+                            materialOverride: isSplashLine ? wetRockMat : null, treeFootprints: treeFootprints, custom1: custom1);
+                    }
+
+                    // Washed-up driftwood strictly checked against !IsSubmerged, !SurfRoad, & !IsTrailAt.
+                    if (sideRng.NextDouble() < 0.18)
+                    {
+                        float bankOff = halfW + 0.45f + (float)sideRng.NextDouble() * 1.45f;
+                        float along = ((float)sideRng.NextDouble() - 0.5f) * 1.4f;
+                        float px = cx + rightX * (side * bankOff) + dirX * along;
+                        float pz = cz + rightZ * (side * bankOff) + dirZ * along;
+                        if (px >= 0.35f && px <= CellSpanF - 0.35f && pz >= 0.35f && pz <= CellSpanF - 0.35f
+                            && SampleCachedSurface(surfaces, px, pz) != SurfRoad
+                            && !terrain.IsTrailAt(Meter.Create(minX + px), Meter.Create(minZ + pz))
+                            && !terrain.WaterAt(Meter.Create(minX + px), Meter.Create(minZ + pz)).IsSubmerged)
+                        {
+                            float pyaw = MathF.Atan2(dirX, dirZ) + ((float)sideRng.NextDouble() - 0.5f) * 0.85f;
+                            AddDryBranchCover(twigBuckets, heights, px, pz, pyaw, sideRng, 0.70f, 1.80f, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, cellHasAnyWater: cellHasAnyWater);
+                        }
+                    }
+
+                    // Willow-like bank shrubs strictly on dry non-trail bank.
+                    if (sideRng.NextDouble() < 0.38)
+                    {
+                        float bankOff = halfW + 0.65f + (float)sideRng.NextDouble() * 1.85f;
+                        float along = ((float)sideRng.NextDouble() - 0.5f) * 1.4f;
+                        float px = cx + rightX * (side * bankOff) + dirX * along;
+                        float pz = cz + rightZ * (side * bankOff) + dirZ * along;
+                        if (px >= 0.35f && px <= CellSpanF - 0.35f && pz >= 0.35f && pz <= CellSpanF - 0.35f
+                            && SampleCachedSurface(surfaces, px, pz) != SurfRoad
+                            && !terrain.IsTrailAt(Meter.Create(minX + px), Meter.Create(minZ + pz))
+                            && !terrain.WaterAt(Meter.Create(minX + px), Meter.Create(minZ + pz)).IsSubmerged)
+                        {
+                            float pyaw = (float)(sideRng.NextDouble() * MathF.Tau);
+                            AddShrubCover(shrubCoverBuckets, heights, px, pz, pyaw, sideRng,
+                                minHeightM: 0.58f, maxHeightM: 1.32f, fastOnly: false, xzSpread: 1.50f, custom1: custom1,
+                                terrain: terrain, minX: minX, minZ: minZ, riparianOnly: true, waterSamples: waterSamples, cellHasAnyWater: cellHasAnyWater);
+                        }
+                    }
+
+                    // Dense riparian sedges & grass tufts along bank edges (strictly clear of active water channel).
+                    if (sideRng.NextDouble() < 0.72)
+                    {
+                        int sedgeCount = 2 + sideRng.Next(3);
+                        for (int si = 0; si < sedgeCount; si++)
+                        {
+                            float bankOff = halfW + 0.58f + (float)sideRng.NextDouble() * 1.55f;
+                            float along = ((float)sideRng.NextDouble() - 0.5f) * 1.5f;
+                            float px = cx + rightX * (side * bankOff) + dirX * along;
+                            float pz = cz + rightZ * (side * bankOff) + dirZ * along;
+                            if (px < 0.25f || px > CellSpanF - 0.25f || pz < 0.25f || pz > CellSpanF - 0.25f) continue;
+                            if (SampleCachedSurface(surfaces, px, pz) == SurfRoad
+                                || terrain.IsTrailAt(Meter.Create(minX + px), Meter.Create(minZ + pz)))
+                                continue;
+                            float pyaw = (float)(sideRng.NextDouble() * MathF.Tau);
+                            AddGrassTuftCover(grassCoverBuckets, heights, px, pz, pyaw, sideRng,
+                                minHeightM: 0.26f, maxHeightM: 0.58f, xzSpread: 1.28f, normalTilt: 0.35f,
+                                rockFootprints: rockFootprints, custom1: custom1,
+                                terrain: terrain, minX: minX, minZ: minZ, colorBuckets: grassColorBuckets,
+                                coniferShade: coniferShade, cellGrassProd: cellGrassProd,
+                                ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring,
+                                isRiparianBank: true, fluvialClearanceM: 0.25f, waterSamples: waterSamples, cellHasAnyWater: cellHasAnyWater);
+                        }
+                    }
+                }
+            }
+        }
+
+        int cellGrassCount = 0;
+        foreach (var kv in grassCoverBuckets)
+            cellGrassCount += kv.Value.Count;
+        grassCount = cellGrassCount;
+
+        // Pass 1c-wf: Bunched Colorado alpine wildflower drifts in sunlit meadows & aspen groves
+        // (clusters of 6-14 leafy flowering plants of a dominant species per drift, never single random sticks!).
+        if (_assets.WildflowerVariants.Length > 0)
+        {
+            uint wfSeed = StableHash($"wildflower_drifts_{coord.CellX}_{coord.CellZ}");
+            var wfCountRng = new Random((int)wfSeed);
+            int driftAttempts = StochasticRound((10 + wfCountRng.Next(7)) * MathF.Min(1.0f, cellGrassProd), wfCountRng);
+            for (int d = 0; d < driftAttempts; d++)
+            {
+                var wfRng = new Random((int)StableHash($"wildflower_drift_{coord.CellX}_{coord.CellZ}_{d}"));
+                float dx = 3.0f + (float)wfRng.NextDouble() * (CellSpanF - 6.0f);
+                float dz = 3.0f + (float)wfRng.NextDouble() * (CellSpanF - 6.0f);
+                byte dSurf = SampleCachedSurface(surfaces, dx, dz);
+                if (dSurf != SurfGrass && dSurf != SurfDirt)
+                    continue;
+                float dcShade = SampleCachedHeight(coniferShade, dx, dz);
+                if (wfRng.NextDouble() >= WildflowerLightResponse(dcShade, ecoCanopyTrans))
+                    continue;
+
+                int primarySpecies = wfRng.Next(_assets.WildflowerVariants.Length);
+                int secondarySpecies = wfRng.Next(_assets.WildflowerVariants.Length);
+                float driftRadius = 1.35f + (float)wfRng.NextDouble() * 2.25f;
+                float driftAngle = (float)(wfRng.NextDouble() * MathF.Tau);
+                float driftCos = MathF.Cos(driftAngle);
+                float driftSin = MathF.Sin(driftAngle);
+                float aspect = 1.15f + (float)wfRng.NextDouble() * 0.75f;
+                int clumpCount = 6 + wfRng.Next(9);
+
+                for (int c = 0; c < clumpCount; c++)
+                {
+                    var plantRng = new Random(wfRng.Next());
+                    // Concentrate plants toward the heart of each natural wildflower bunch
+                    float rNorm = MathF.Pow((float)plantRng.NextDouble(), 0.72f);
+                    float ang = (float)(plantRng.NextDouble() * MathF.Tau);
+                    float lxOff = MathF.Cos(ang) * rNorm * driftRadius * aspect;
+                    float lzOff = MathF.Sin(ang) * rNorm * driftRadius;
+                    float px = Math.Clamp(dx + lxOff * driftCos - lzOff * driftSin, 0.25f, CellSpanF - 0.25f);
+                    float pz = Math.Clamp(dz + lxOff * driftSin + lzOff * driftCos, 0.25f, CellSpanF - 0.25f);
+                    byte plantSurf = SampleCachedSurface(surfaces, px, pz);
+                    if (plantSurf != SurfGrass && plantSurf != SurfDirt)
+                        continue;
+                    if (plantRng.NextDouble() >= WildflowerLightResponse(SampleCachedHeight(coniferShade, px, pz), ecoCanopyTrans))
+                        continue;
+                    if (IsInsideRockFootprint(rockFootprints, px, pz, 0.55f))
+                        continue;
+                    if (!IsClearForHerbaceousGroundCover(terrain, minX, minZ, px, pz, 0.45f, custom1, waterSamples, cellHasAnyWater))
+                        continue;
+
+                    int spIdx = plantRng.NextDouble() < 0.80 ? primarySpecies : secondarySpecies;
+                    WildernessAssets.MeshAsset wf = _assets.WildflowerVariants[spIdx];
+                    float py = SampleCachedHeight(heights, px, pz, custom1: custom1);
+                    Vector3 n = SampleCachedNormal(heights, px, pz, custom1: custom1);
+                    Vector3 up = Vector3.Up.Lerp(n, 0.42f).Normalized();
+                    float targetH = (0.30f + (float)plantRng.NextDouble() * 0.22f) * Tuning.GrassHeightMult;
+                    float scY = targetH / MathF.Max(0.10f, wf.NativeHeightM);
+                    float scXZ = scY * (0.88f + (float)plantRng.NextDouble() * 0.28f); // 1:1 botanical proportions!
+                    float pyaw = (float)(plantRng.NextDouble() * MathF.Tau);
+                    Basis b = BasisAlignedToNormal(up, pyaw, new Vector3(scXZ, scY, scXZ));
+                    float wfDry = Math.Clamp(0.48f + Math.Clamp(n.Z, -1.0f, 1.0f) * 0.25f, 0.15f, 0.90f);
+                    float wfShade = SampleCachedHeight(coniferShade, px, pz);
+                    var wfColor = new Color(wfDry, (float)plantRng.NextDouble(), Math.Clamp(wfShade, 0.0f, 1.0f), 0.0f);
+                    AddCellAssetToBuckets(wildflowerBuckets, px, pz, wf, new Transform3D(b, new Vector3(px, py - 0.03f, pz)),
+                        colorBuckets: wildflowerColorBuckets, instanceColor: wfColor, hasInstanceColor: true);
+                }
+            }
+        }
+
+        AppendBuckets(
+            outputBuckets, grassCoverBuckets,
+            castShadow: false, visibilityRangeEndM: 162.0f, visibilityRangeEndMarginM: 12.0f,
+            lodBias: 1.0f, colorBuckets: grassColorBuckets, lodCategory: BucketLodCategory.PlantAndGrass);
+
+        AppendBuckets(
+            outputBuckets, wildflowerBuckets,
+            castShadow: false, visibilityRangeEndM: 162.0f, visibilityRangeEndMarginM: 12.0f,
+            lodBias: 1.0f, colorBuckets: wildflowerColorBuckets, lodCategory: BucketLodCategory.PlantAndGrass);
+
+        // UnderstoryVariants has no hardware LODs (always full detail); 0.50f cleanly decimates
+        // 50k-tri bark debris & 61k-tri single roots that share coverBuckets.
+        AppendBuckets(
+            outputBuckets, coverBuckets,
+            castShadow: false, visibilityRangeEndM: 162.0f, visibilityRangeEndMarginM: 12.0f,
+            lodBias: 0.50f, colorBuckets: coverColorBuckets, lodCategory: BucketLodCategory.PlantAndGrass);
+
+        AppendBuckets(
+            outputBuckets, shrubCoverBuckets,
+            castShadow: false, visibilityRangeEndM: 162.0f, visibilityRangeEndMarginM: 12.0f,
+            lodBias: 1.0f, lodCategory: BucketLodCategory.PlantAndGrass);
+
+        AppendBuckets(
+            outputBuckets, stumpBuckets,
+            castShadow: false, visibilityRangeEndM: 80.0f, visibilityRangeEndMarginM: 8.0f,
+            lodBias: 0.55f);
+
+        AppendBuckets(
+            outputBuckets, twigBuckets,
+            castShadow: false, visibilityRangeEndM: 48.0f, visibilityRangeEndMarginM: 5.0f,
+            lodBias: 0.55f);
+
+        AppendBuckets(
+            outputBuckets, screeCoverBuckets,
+            castShadow: false, visibilityRangeEndM: 162.0f, visibilityRangeEndMarginM: 12.0f,
+            lodBias: 0.55f, lodCategory: BucketLodCategory.SmallRock);
+
+        AppendBuckets(
+            outputBuckets, largeScreeCoverBuckets,
+            castShadow: false, visibilityRangeEndM: 162.0f, visibilityRangeEndMarginM: 12.0f,
+            lodBias: 0.65f, lodCategory: BucketLodCategory.SmallRock);
+
+        AppendBuckets(
+            outputBuckets, cragCoverBuckets,
+            castShadow: true, visibilityRangeEndM: 216.0f, visibilityRangeEndMarginM: 24.0f,
+            lodBias: 0.85f, lodCategory: BucketLodCategory.LargeBoulder);
+
+        AppendBuckets(
+            outputBuckets, monolithBuckets,
+            castShadow: true, visibilityRangeEndM: 270.0f, visibilityRangeEndMarginM: 32.0f,
+            lodBias: 1.15f, lodCategory: BucketLodCategory.LargeBoulder);
+    }
+
+    private void AddStreamLargeBoulders(
+        TerrainField terrain,
+        CellCoord coord,
+        List<StreamReachSegment> ripSegs,
+        byte[] surfaces,
+        float[] heights,
+        double minX,
+        double minZ,
+        Material wetRockMat,
+        Dictionary<(int Cell, Mesh Mesh, Material Material), List<Transform3D>> cragCoverBuckets,
+        List<(float X, float Z, float Radius)> rockFootprints,
+        List<(float X, float Z, float Radius)> treeFootprints,
+        float[] custom1,
+        List<DynamicBoulderSpec> dynamicBoulders,
+        bool splitSubCells)
+    {
         for (int sIdx = 0; sIdx < ripSegs.Count; sIdx++)
         {
             StreamReachSegment seg = ripSegs[sIdx];
@@ -5017,33 +5852,33 @@ public partial class TerrainStreamer3D : Node3D
                 float t = (st + 0.5f) / steps;
                 float cx = (float)(sx + segDx * t - minX);
                 float cz = (float)(sz + segDz * t - minZ);
-                if (cx < -3.0f || cx > 67.0f || cz < -3.0f || cz > 67.0f)
+                if (cx < -3.0f || cx > CellSpanF + 3.0f || cz < -3.0f || cz > CellSpanF + 3.0f)
                     continue;
 
                 float widthM = Math.Max(0.45f, startW + (endW - startW) * t);
                 float halfW = 0.5f * widthM;
                 float meanDepthM = Math.Max(0.04f, startD + (endD - startD) * t);
 
-                // 1) Emergent mid-stream rapid boulders & bed cobbles strictly excluded from narrow creeks (widthM < 2.2 m)
-                //    so narrow creeks never choke or clip against in-channel rocks.
+                // 1) Emergent mid-stream rapid boulders strictly excluded from narrow creeks (widthM < 2.2 m).
                 float midSpanMin = Math.Clamp(0.12f + widthM * 0.22f, 0.35f, 0.85f);
                 float midSpanMax = Math.Clamp(0.28f + widthM * 0.42f, 0.65f, 1.90f);
                 double rapidChance = Math.Clamp(0.18 + widthM * 0.07 + froude * 0.14, 0.18, 0.52);
-                if (widthM >= 2.2f && meanDepthM < 1.50f && ripRng.NextDouble() < rapidChance)
+                var rapidRng = new Random((int)StableHash($"rip_boulder_{coord.CellX}_{coord.CellZ}_{sIdx}_{st}_0"));
+                if (widthM >= 2.2f && meanDepthM < 1.50f && rapidRng.NextDouble() < rapidChance)
                 {
-                    float lat = ((float)ripRng.NextDouble() - 0.5f) * widthM * 0.72f;
+                    float lat = ((float)rapidRng.NextDouble() - 0.5f) * widthM * 0.72f;
                     float px = cx + rightX * lat;
                     float pz = cz + rightZ * lat;
-                    if (px >= 0.4f && px <= 63.6f && pz >= 0.4f && pz <= 63.6f
+                    if (px >= 0.4f && px <= CellSpanF - 0.4f && pz >= 0.4f && pz <= CellSpanF - 0.4f
                         && SampleCachedSurface(surfaces, px, pz) != SurfRoad
                         && !terrain.IsTrailAt(Meter.Create(minX + px), Meter.Create(minZ + pz))
                         && terrain.WaterAt(Meter.Create(minX + px), Meter.Create(minZ + pz)).Kind is not (WaterKind.Lake or WaterKind.Tarn))
                     {
-                        float pyaw = (float)(ripRng.NextDouble() * MathF.Tau);
-                        AddRiverRockCover(cragCoverBuckets, heights, px, pz, pyaw, ripRng,
+                        float pyaw = (float)(rapidRng.NextDouble() * MathF.Tau);
+                        AddRiverRockCover(cragCoverBuckets, heights, px, pz, pyaw, rapidRng,
                             minSpanM: midSpanMin, maxSpanM: midSpanMax, sinkFrac: 0.24f,
                             rockFootprints: rockFootprints, materialOverride: wetRockMat,
-                            out float placedSpanM, out float placedExposedH, treeFootprints: treeFootprints, custom1: custom1);
+                            out float placedSpanM, out float placedExposedH, treeFootprints: treeFootprints, custom1: custom1, splitSubCells: splitSubCells);
                         if (dynamicBoulders != null && placedSpanM > 0f)
                         {
                             dynamicBoulders.Add(new DynamicBoulderSpec(
@@ -5055,265 +5890,85 @@ public partial class TerrainStreamer3D : Node3D
                     }
                 }
 
-                // 2) Wet bed & immediate waterline cobbles (strictly gated to wider rivers >= 2.2 m).
-                if (widthM >= 2.2f && meanDepthM < 0.90f && ripRng.NextDouble() < 0.78)
-                {
-                    int bedCobbles = 2 + ripRng.Next(3);
-                    for (int ci = 0; ci < bedCobbles; ci++)
-                    {
-                        float lat = ((float)ripRng.NextDouble() - 0.5f) * (widthM + 0.35f);
-                        float along = ((float)ripRng.NextDouble() - 0.5f) * 1.35f;
-                        float px = cx + rightX * lat + dirX * along;
-                        float pz = cz + rightZ * lat + dirZ * along;
-                        if (px < 0.25f || px > 63.75f || pz < 0.25f || pz > 63.75f) continue;
-                        if (SampleCachedSurface(surfaces, px, pz) == SurfRoad
-                            || terrain.IsTrailAt(Meter.Create(minX + px), Meter.Create(minZ + pz)))
-                            continue;
-                        float pyaw = (float)(ripRng.NextDouble() * MathF.Tau);
-                        float cobMin = Math.Clamp(0.16f + widthM * 0.04f, 0.18f, 0.32f);
-                        float cobMax = Math.Clamp(0.38f + widthM * 0.09f, 0.42f, 0.76f);
-                        AddScreeRockCover(screeCoverBuckets, heights, px, pz, pyaw, ripRng,
-                            cobMin, cobMax, sinkFrac: 0.32f, materialOverride: wetRockMat, treeFootprints: treeFootprints, custom1: custom1);
-                    }
-                }
-
-                // 3) Both left & right armored banks: wet waterline rocks, upper dry granite boulders,
-                //    cobbles, dry-checked driftwood, willow shrubs & dense riparian sedge.
+                // 2) Left & right bank granite boulders (>= 0.42 m), placed deterministically in BOTH LOD2 and LOD1.
                 for (int side = -1; side <= 1; side += 2)
                 {
-                    // Bank granite boulders offset cleanly outside the wetted edge (and strictly clear of narrow < 2.2 m channels).
+                    var bankRng = new Random((int)StableHash($"rip_boulder_{coord.CellX}_{coord.CellZ}_{sIdx}_{st}_{side}"));
                     double bankBoulderChance = widthM < 2.2f ? 0.24 : 0.52;
-                    if (ripRng.NextDouble() < bankBoulderChance)
+                    if (bankRng.NextDouble() < bankBoulderChance)
                     {
                         float bMin = Math.Clamp(0.40f + widthM * 0.14f, 0.42f, 0.85f);
                         float bMax = Math.Clamp(0.95f + widthM * 0.32f, 1.05f, 2.10f);
-                        float bSpan = bMin + (float)ripRng.NextDouble() * (bMax - bMin);
+                        float bSpan = bMin + (float)bankRng.NextDouble() * (bMax - bMin);
                         float bankOff = halfW + 0.35f + 0.45f * bSpan
-                            + (float)ripRng.NextDouble() * Math.Clamp(0.65f + widthM * 0.25f, 0.70f, 1.80f);
-                        float along = ((float)ripRng.NextDouble() - 0.5f) * 1.35f;
+                            + (float)bankRng.NextDouble() * Math.Clamp(0.65f + widthM * 0.25f, 0.70f, 1.80f);
+                        float along = ((float)bankRng.NextDouble() - 0.5f) * 1.35f;
                         float px = cx + rightX * (side * bankOff) + dirX * along;
                         float pz = cz + rightZ * (side * bankOff) + dirZ * along;
-                        if (px >= 0.4f && px <= 63.6f && pz >= 0.4f && pz <= 63.6f
+                        if (px >= 0.4f && px <= CellSpanF - 0.4f && pz >= 0.4f && pz <= CellSpanF - 0.4f
                             && SampleCachedSurface(surfaces, px, pz) != SurfRoad
                             && !terrain.IsTrailAt(Meter.Create(minX + px), Meter.Create(minZ + pz))
                             && (widthM >= 2.2f || terrain.IsClearOfFluvialChannel(Meter.Create(minX + px), Meter.Create(minZ + pz), Meter.Create(MathF.Max(0.6f, 0.55f * bSpan)))))
                         {
                             bool isSplashLine = (bankOff - 0.45f * bSpan) < halfW + 0.85f;
-                            float pyaw = (float)(ripRng.NextDouble() * MathF.Tau);
-                            AddRiverRockCover(cragCoverBuckets, heights, px, pz, pyaw, ripRng,
+                            float pyaw = (float)(bankRng.NextDouble() * MathF.Tau);
+                            AddRiverRockCover(cragCoverBuckets, heights, px, pz, pyaw, bankRng,
                                 minSpanM: bSpan, maxSpanM: bSpan, sinkFrac: 0.34f,
                                 rockFootprints: rockFootprints,
-                                materialOverride: isSplashLine ? wetRockMat : null, treeFootprints: treeFootprints, custom1: custom1);
-                        }
-                    }
-
-                    // Bank cobbles (strictly outside narrow < 2.2 m creek channels).
-                    int cobCount = widthM < 2.2f ? (1 + ripRng.Next(2)) : (2 + ripRng.Next(3));
-                    for (int ci = 0; ci < cobCount; ci++)
-                    {
-                        float bankOff = halfW + (widthM < 2.2f ? 0.65f : 0.25f) + (float)ripRng.NextDouble() * (1.10f + widthM * 0.25f);
-                        float along = ((float)ripRng.NextDouble() - 0.5f) * 1.45f;
-                        float px = cx + rightX * (side * bankOff) + dirX * along;
-                        float pz = cz + rightZ * (side * bankOff) + dirZ * along;
-                        if (px < 0.25f || px > 63.75f || pz < 0.25f || pz > 63.75f) continue;
-                        if (SampleCachedSurface(surfaces, px, pz) == SurfRoad
-                            || terrain.IsTrailAt(Meter.Create(minX + px), Meter.Create(minZ + pz)))
-                            continue;
-                        if (widthM < 2.2f
-                            && !terrain.IsClearOfFluvialChannel(Meter.Create(minX + px), Meter.Create(minZ + pz), Meter.Create(0.45)))
-                            continue;
-                        bool isSplashLine = bankOff < halfW + 0.65f;
-                        float pyaw = (float)(ripRng.NextDouble() * MathF.Tau);
-                        AddScreeRockCover(screeCoverBuckets, heights, px, pz, pyaw, ripRng,
-                            0.20f, 0.58f, sinkFrac: 0.36f,
-                            materialOverride: isSplashLine ? wetRockMat : null, treeFootprints: treeFootprints, custom1: custom1);
-                    }
-
-                    // Washed-up driftwood strictly checked against !IsSubmerged, !SurfRoad, & !IsTrailAt.
-                    if (ripRng.NextDouble() < 0.18)
-                    {
-                        float bankOff = halfW + 0.45f + (float)ripRng.NextDouble() * 1.45f;
-                        float along = ((float)ripRng.NextDouble() - 0.5f) * 1.4f;
-                        float px = cx + rightX * (side * bankOff) + dirX * along;
-                        float pz = cz + rightZ * (side * bankOff) + dirZ * along;
-                        if (px >= 0.35f && px <= 63.65f && pz >= 0.35f && pz <= 63.65f
-                            && SampleCachedSurface(surfaces, px, pz) != SurfRoad
-                            && !terrain.IsTrailAt(Meter.Create(minX + px), Meter.Create(minZ + pz))
-                            && !terrain.WaterAt(Meter.Create(minX + px), Meter.Create(minZ + pz)).IsSubmerged)
-                        {
-                            float pyaw = MathF.Atan2(dirX, dirZ) + ((float)ripRng.NextDouble() - 0.5f) * 0.85f;
-                            AddDryBranchCover(twigBuckets, heights, px, pz, pyaw, ripRng, 0.70f, 1.80f, custom1: custom1, terrain: terrain, minX: minX, minZ: minZ, waterSamples: waterSamples, cellHasAnyWater: cellHasAnyWater);
-                        }
-                    }
-
-                    // Willow-like bank shrubs strictly on dry non-trail bank.
-                    if (ripRng.NextDouble() < 0.38)
-                    {
-                        float bankOff = halfW + 0.65f + (float)ripRng.NextDouble() * 1.85f;
-                        float along = ((float)ripRng.NextDouble() - 0.5f) * 1.4f;
-                        float px = cx + rightX * (side * bankOff) + dirX * along;
-                        float pz = cz + rightZ * (side * bankOff) + dirZ * along;
-                        if (px >= 0.35f && px <= 63.65f && pz >= 0.35f && pz <= 63.65f
-                            && SampleCachedSurface(surfaces, px, pz) != SurfRoad
-                            && !terrain.IsTrailAt(Meter.Create(minX + px), Meter.Create(minZ + pz))
-                            && !terrain.WaterAt(Meter.Create(minX + px), Meter.Create(minZ + pz)).IsSubmerged)
-                        {
-                            float pyaw = (float)(ripRng.NextDouble() * MathF.Tau);
-                            AddShrubCover(shrubCoverBuckets, heights, px, pz, pyaw, ripRng,
-                                minHeightM: 0.58f, maxHeightM: 1.32f, fastOnly: false, xzSpread: 1.50f, custom1: custom1,
-                                terrain: terrain, minX: minX, minZ: minZ, riparianOnly: true, waterSamples: waterSamples, cellHasAnyWater: cellHasAnyWater);
-                        }
-                    }
-
-                    // Dense riparian sedges & grass tufts along bank edges (strictly clear of active water channel).
-                    if (ripRng.NextDouble() < 0.72)
-                    {
-                        int sedgeCount = 2 + ripRng.Next(3);
-                        for (int si = 0; si < sedgeCount; si++)
-                        {
-                            float bankOff = halfW + 0.58f + (float)ripRng.NextDouble() * 1.55f;
-                            float along = ((float)ripRng.NextDouble() - 0.5f) * 1.5f;
-                            float px = cx + rightX * (side * bankOff) + dirX * along;
-                            float pz = cz + rightZ * (side * bankOff) + dirZ * along;
-                            if (px < 0.25f || px > 63.75f || pz < 0.25f || pz > 63.75f) continue;
-                            if (SampleCachedSurface(surfaces, px, pz) == SurfRoad
-                                || terrain.IsTrailAt(Meter.Create(minX + px), Meter.Create(minZ + pz)))
-                                continue;
-                            float pyaw = (float)(ripRng.NextDouble() * MathF.Tau);
-                            AddGrassTuftCover(grassCoverBuckets, heights, px, pz, pyaw, ripRng,
-                                minHeightM: 0.26f, maxHeightM: 0.58f, xzSpread: 1.28f, normalTilt: 0.35f,
-                                rockFootprints: rockFootprints, custom1: custom1,
-                                terrain: terrain, minX: minX, minZ: minZ, colorBuckets: grassColorBuckets,
-                                coniferShade: coniferShade, cellGrassProd: cellGrassProd,
-                                ecoCanopyTrans: ecoCanopyTrans, ecoGrassCuring: ecoGrassCuring,
-                                isRiparianBank: true, fluvialClearanceM: 0.25f, waterSamples: waterSamples, cellHasAnyWater: cellHasAnyWater);
+                                materialOverride: isSplashLine ? wetRockMat : null, treeFootprints: treeFootprints, custom1: custom1, splitSubCells: splitSubCells);
                         }
                     }
                 }
             }
         }
+    }
 
-        int cellGrassCount = 0;
-        foreach (var kv in grassCoverBuckets)
-            cellGrassCount += kv.Value.Count;
-        grassCount = cellGrassCount;
+    private void PopulateLod2RiparianBoulders(
+        TerrainField terrain, CellCoord coord, float[] cellGridHeights, byte[] cachedSurfaces, int lodStepM,
+        double minX, double minZ, List<PreparedBucket> outputBuckets,
+        List<(float X, float Z, float Radius)> monolithFootprints = null!,
+        List<(float X, float Z, float Radius)> treeFootprints = null!,
+        float[] custom1 = null!)
+    {
+        var ripSegs = new List<StreamReachSegment>(64);
+        terrain.Hydrology.CollectStreamSegmentsInBounds(
+            Meter.Create(minX - 3.0), Meter.Create(minZ - 3.0),
+            Meter.Create(minX + CellSpanM + 3.0), Meter.Create(minZ + CellSpanM + 3.0),
+            ripSegs);
+        if (ripSegs.Count == 0)
+            return;
 
-        // Pass 1c-wf: Bunched Colorado alpine wildflower drifts in sunlit meadows & aspen groves
-        // (clusters of 6-14 leafy flowering plants of a dominant species per drift, never single random sticks!).
-        if (_assets.WildflowerVariants.Length > 0)
+        const int cellSpanM = CellSpanM;
+        const int gridSide = cellSpanM + 1;
+        int expectedSurfLen = ((cellSpanM / lodStepM) + 1) * ((cellSpanM / lodStepM) + 1);
+        bool hasCachedSurfs = cachedSurfaces != null && cachedSurfaces.Length == expectedSurfLen;
+        var heights = new float[gridSide * gridSide];
+        var surfaces = new byte[gridSide * gridSide];
+        for (int iz = 0; iz < gridSide; iz++)
         {
-            uint wfSeed = StableHash($"wildflower_drifts_{coord.CellX}_{coord.CellZ}");
-            var wfRng = new Random((int)wfSeed);
-            int driftAttempts = 10 + wfRng.Next(7);
-            for (int d = 0; d < driftAttempts; d++)
+            Meter zm = Meter.Create(minZ + iz);
+            int row = iz * gridSide;
+            for (int ix = 0; ix < gridSide; ix++)
             {
-                float dx = 3.0f + (float)wfRng.NextDouble() * 58.0f;
-                float dz = 3.0f + (float)wfRng.NextDouble() * 58.0f;
-                byte dSurf = SampleCachedSurface(surfaces, dx, dz);
-                if (dSurf != SurfGrass)
-                    continue;
-                float dcShade = SampleCachedHeight(coniferShade, dx, dz);
-                if (dcShade >= 0.22f)
-                    continue;
-                float dy = SampleCachedHeight(heights, dx, dz, custom1: custom1);
-                if (ToEffectiveAslM(terrain, dy) > 3380.0f)
-                    continue;
-
-                int primarySpecies = wfRng.Next(_assets.WildflowerVariants.Length);
-                int secondarySpecies = wfRng.Next(_assets.WildflowerVariants.Length);
-                float driftRadius = 1.35f + (float)wfRng.NextDouble() * 2.25f;
-                float driftAngle = (float)(wfRng.NextDouble() * MathF.Tau);
-                float driftCos = MathF.Cos(driftAngle);
-                float driftSin = MathF.Sin(driftAngle);
-                float aspect = 1.15f + (float)wfRng.NextDouble() * 0.75f;
-                int clumpCount = 6 + wfRng.Next(9);
-
-                for (int c = 0; c < clumpCount; c++)
-                {
-                    // Concentrate plants toward the heart of each natural wildflower bunch
-                    float rNorm = MathF.Pow((float)wfRng.NextDouble(), 0.72f);
-                    float ang = (float)(wfRng.NextDouble() * MathF.Tau);
-                    float lxOff = MathF.Cos(ang) * rNorm * driftRadius * aspect;
-                    float lzOff = MathF.Sin(ang) * rNorm * driftRadius;
-                    float px = Math.Clamp(dx + lxOff * driftCos - lzOff * driftSin, 0.25f, 63.75f);
-                    float pz = Math.Clamp(dz + lxOff * driftSin + lzOff * driftCos, 0.25f, 63.75f);
-                    if (SampleCachedSurface(surfaces, px, pz) != SurfGrass)
-                        continue;
-                    if (SampleCachedHeight(coniferShade, px, pz) >= 0.24f)
-                        continue;
-                    if (IsInsideRockFootprint(rockFootprints, px, pz, 0.55f))
-                        continue;
-                    if (!IsClearForHerbaceousGroundCover(terrain, minX, minZ, px, pz, 0.45f, custom1, waterSamples, cellHasAnyWater))
-                        continue;
-
-                    int spIdx = wfRng.NextDouble() < 0.80 ? primarySpecies : secondarySpecies;
-                    WildernessAssets.MeshAsset wf = _assets.WildflowerVariants[spIdx];
-                    float py = SampleCachedHeight(heights, px, pz, custom1: custom1);
-                    Vector3 n = SampleCachedNormal(heights, px, pz, custom1: custom1);
-                    Vector3 up = Vector3.Up.Lerp(n, 0.42f).Normalized();
-                    float targetH = (0.30f + (float)wfRng.NextDouble() * 0.22f) * Tuning.GrassHeightMult;
-                    float scY = targetH / MathF.Max(0.10f, wf.NativeHeightM);
-                    float scXZ = scY * (0.88f + (float)wfRng.NextDouble() * 0.28f); // 1:1 botanical proportions!
-                    float pyaw = (float)(wfRng.NextDouble() * MathF.Tau);
-                    Basis b = BasisAlignedToNormal(up, pyaw, new Vector3(scXZ, scY, scXZ));
-                    float wfDry = Math.Clamp(0.48f + Math.Clamp(n.Z, -1.0f, 1.0f) * 0.25f, 0.15f, 0.90f);
-                    float wfShade = SampleCachedHeight(coniferShade, px, pz);
-                    var wfColor = new Color(wfDry, (float)wfRng.NextDouble(), Math.Clamp(wfShade, 0.0f, 1.0f), 0.0f);
-                    AddCellAssetToBuckets(wildflowerBuckets, px, pz, wf, new Transform3D(b, new Vector3(px, py - 0.03f, pz)),
-                        colorBuckets: wildflowerColorBuckets, instanceColor: wfColor, hasInstanceColor: true);
-                }
+                Meter xm = Meter.Create(minX + ix);
+                heights[row + ix] = SampleCellGridTriangleHeight(cellGridHeights, lodStepM, ix, iz, custom1);
+                surfaces[row + ix] = hasCachedSurfs
+                    ? SampleGridSurface(cachedSurfaces!, lodStepM, ix, iz)
+                    : EncodeSurface(terrain.SurfaceAt(xm, zm));
             }
         }
 
-        AppendBuckets(
-            outputBuckets, grassCoverBuckets,
-            castShadow: false, visibilityRangeEndM: 58.0f, visibilityRangeEndMarginM: 5.0f,
-            lodBias: 0.12f, colorBuckets: grassColorBuckets);
-
-        AppendBuckets(
-            outputBuckets, wildflowerBuckets,
-            castShadow: false, visibilityRangeEndM: 58.0f, visibilityRangeEndMarginM: 5.0f,
-            lodBias: 0.14f, colorBuckets: wildflowerColorBuckets);
-
-        AppendBuckets(
-            outputBuckets, coverBuckets,
-            castShadow: false, visibilityRangeEndM: 58.0f, visibilityRangeEndMarginM: 5.0f,
-            lodBias: 0.10f, colorBuckets: coverColorBuckets);
-
-        AppendBuckets(
-            outputBuckets, shrubCoverBuckets,
-            castShadow: false, visibilityRangeEndM: 95.0f, visibilityRangeEndMarginM: 10.0f,
-            lodBias: 0.12f);
-
-        AppendBuckets(
-            outputBuckets, stumpBuckets,
-            castShadow: false, visibilityRangeEndM: 80.0f, visibilityRangeEndMarginM: 8.0f,
-            lodBias: 0.16f);
-
-        AppendBuckets(
-            outputBuckets, twigBuckets,
-            castShadow: false, visibilityRangeEndM: 48.0f, visibilityRangeEndMarginM: 5.0f,
-            lodBias: 0.12f);
-
-        AppendBuckets(
-            outputBuckets, screeCoverBuckets,
-            castShadow: false, visibilityRangeEndM: 75.0f, visibilityRangeEndMarginM: 10.0f,
-            lodBias: 0.14f);
-
-        AppendBuckets(
-            outputBuckets, largeScreeCoverBuckets,
-            castShadow: false, visibilityRangeEndM: 85.0f, visibilityRangeEndMarginM: 10.0f,
-            lodBias: 0.18f);
-
-        AppendBuckets(
-            outputBuckets, cragCoverBuckets,
-            castShadow: false, visibilityRangeEndM: 95.0f, visibilityRangeEndMarginM: 12.0f,
-            lodBias: 0.22f);
-
-        AppendBuckets(
-            outputBuckets, monolithBuckets,
-            castShadow: true, visibilityRangeEndM: 750.0f, visibilityRangeEndMarginM: 60.0f,
-            lodBias: 0.40f);
+        var cragCoverBuckets = new Dictionary<(int Cell, Mesh Mesh, Material Material), List<Transform3D>>();
+        AddStreamLargeBoulders(
+            terrain, coord, ripSegs, surfaces, heights, minX, minZ, WildernessAssets.WetRiverRockMaterial,
+            cragCoverBuckets, monolithFootprints, treeFootprints, custom1: null!, dynamicBoulders: null!, splitSubCells: false);
+        if (cragCoverBuckets.Count > 0)
+        {
+            AppendBuckets(
+                outputBuckets, cragCoverBuckets,
+                castShadow: true, visibilityRangeEndM: 216.0f, visibilityRangeEndMarginM: 24.0f,
+                lodBias: 0.30f, lodCategory: BucketLodCategory.LargeBoulder);
+        }
     }
 
     private void PopulateNearAlpineOutcrops(
@@ -5323,16 +5978,16 @@ public partial class TerrainStreamer3D : Node3D
         List<(float X, float Z, float Radius)> treeFootprints = null!,
         float[] custom1 = null!)
     {
-        const int cellSpanM = 64;
+        const int cellSpanM = CellSpanM;
         const int gridSide = cellSpanM + 1;
 
         float coarseMinElev = float.PositiveInfinity;
         float coarseMaxElev = float.NegativeInfinity;
         float coarseMaxRockfall = 0.0f;
-        for (int iz = 0; iz <= cellSpanM; iz += 8)
+        for (int iz = 0; iz <= cellSpanM; iz += 9)
         {
             double wz = minZ + iz;
-            for (int ix = 0; ix <= cellSpanM; ix += 8)
+            for (int ix = 0; ix <= cellSpanM; ix += 9)
             {
                 double wx = minX + ix;
                 float h = SampleCellGridTriangleHeight(cellGridHeights, lodStepM, ix, iz, custom1);
@@ -5396,15 +6051,17 @@ public partial class TerrainStreamer3D : Node3D
         {
             AppendBuckets(
                 outputBuckets, cragCoverBuckets,
-                castShadow: false, visibilityRangeEndM: 220.0f, visibilityRangeEndMarginM: 30.0f,
-                lodBias: 0.16f);
+                castShadow: true, visibilityRangeEndM: 216.0f, visibilityRangeEndMarginM: 24.0f,
+                lodBias: 0.30f, lodCategory: BucketLodCategory.LargeBoulder);
         }
 
         AppendBuckets(
             outputBuckets, monolithBuckets,
-            castShadow: false, visibilityRangeEndM: 750.0f, visibilityRangeEndMarginM: 60.0f,
-            lodBias: lodStepM <= 2 ? 0.32f : 0.12f);
+            castShadow: lodStepM <= 2, visibilityRangeEndM: 270.0f, visibilityRangeEndMarginM: 32.0f,
+            lodBias: lodStepM <= 2 ? 0.45f : 0.18f, lodCategory: BucketLodCategory.LargeBoulder);
     }
+
+    private const float MidRangeShrubReferenceLai = 1.0f; // [D] shrub-guild LAI at which mid-range shrub clusters are fully accepted
 
     private void PopulateMidRangeUnderstory(
         TerrainField terrain, CellCoord coord, float[] cellGridHeights, byte[] cachedSurfaces, int lodStepM,
@@ -5414,13 +6071,12 @@ public partial class TerrainStreamer3D : Node3D
         if (_assets.FastShrubVariants.Length == 0 && _assets.ConiferSapling == null)
             return;
 
-        const int coarseStepM = 4;
-        const int coarseSide = 17;
-        int expectedSurfLen = ((64 / lodStepM) + 1) * ((64 / lodStepM) + 1);
+        const int coarseStepM = 6;
+        const int coarseSide = (CellSpanM / coarseStepM) + 1; // 10
+        int expectedSurfLen = ((CellSpanM / lodStepM) + 1) * ((CellSpanM / lodStepM) + 1);
         bool hasCachedSurfs = cachedSurfaces != null && cachedSurfaces.Length == expectedSurfLen;
         var heights = new float[coarseSide * coarseSide];
         var surfaces = new byte[coarseSide * coarseSide];
-        float minElev = float.PositiveInfinity;
 
         for (int iz = 0; iz < coarseSide; iz++)
         {
@@ -5433,16 +6089,17 @@ public partial class TerrainStreamer3D : Node3D
                 Meter xm = Meter.Create(minX + lx);
                 float hVal = SampleCellGridTriangleHeight(cellGridHeights, lodStepM, lx, lz, custom1);
                 heights[row + ix] = hVal;
-                if (hVal < minElev)
-                    minElev = hVal;
                 surfaces[row + ix] = hasCachedSurfs
                     ? SampleGridSurface(cachedSurfaces!, lodStepM, lx, lz)
                     : EncodeSurface(terrain.SurfaceAt(xm, zm));
             }
         }
 
-        if (ToEffectiveAslM(terrain, minElev) >= 3380.0f)
-            return;
+        EcoCellFeaturesView cellEco = terrain.GetCellFeatures(coord.CellX, coord.CellZ, materializeIfCompacted: false);
+        // Shrub cluster acceptance follows the cell's woody-understory LAI (dry-upland + riparian shrub guilds), not elevation.
+        float shrubLai = (float)(cellEco.GuildLai[PlantGuild.DryShrub].Index().ToDisplayDouble()
+            + cellEco.GuildLai[PlantGuild.RiparianShrub].Index().ToDisplayDouble());
+        float shrubAcceptance = Math.Clamp(shrubLai / MidRangeShrubReferenceLai, 0.0f, 1.0f);
 
         var buckets = new Dictionary<(int Cell, Mesh Mesh, Material Material), List<Transform3D>>();
         uint seed = StableHash($"mid_understory_{coord.CellX}_{coord.CellZ}");
@@ -5451,14 +6108,13 @@ public partial class TerrainStreamer3D : Node3D
 
         for (int c = 0; c < clusterCount; c++)
         {
-            float cx = 0.5f + (float)rng.NextDouble() * 63.0f;
-            float cz = 0.5f + (float)rng.NextDouble() * 63.0f;
+            float cx = 0.5f + (float)rng.NextDouble() * (CellSpanF - 1.0f);
+            float cz = 0.5f + (float)rng.NextDouble() * (CellSpanF - 1.0f);
             byte surf = SampleCoarseSurface(surfaces, cx, cz);
             if (surf != SurfDirt && surf != SurfGrass)
                 continue;
 
-            float cy = SampleCellGridTriangleHeight(cellGridHeights, lodStepM, cx, cz, custom1);
-            if (ToEffectiveAslM(terrain, cy) >= 3380.0f)
+            if (rng.NextDouble() >= shrubAcceptance)
                 continue;
 
             float wx = (float)minX + cx;
@@ -5481,8 +6137,8 @@ public partial class TerrainStreamer3D : Node3D
                     {
                         float ang = (float)(rng.NextDouble() * MathF.Tau);
                         float r = 0.45f + (float)rng.NextDouble() * 1.15f;
-                        px = Math.Clamp(cx + MathF.Cos(ang) * r, 0.2f, 63.8f);
-                        pz = Math.Clamp(cz + MathF.Sin(ang) * r, 0.2f, 63.8f);
+                        px = Math.Clamp(cx + MathF.Cos(ang) * r, 0.2f, CellSpanF - 0.2f);
+                        pz = Math.Clamp(cz + MathF.Sin(ang) * r, 0.2f, CellSpanF - 0.2f);
                         byte ps = SampleCoarseSurface(surfaces, px, pz);
                         if (ps != SurfDirt && ps != SurfGrass)
                             continue;
@@ -5500,8 +6156,8 @@ public partial class TerrainStreamer3D : Node3D
 
         AppendBuckets(
             outputBuckets, buckets,
-            castShadow: false, visibilityRangeEndM: 95.0f, visibilityRangeEndMarginM: 10.0f,
-            lodBias: 0.10f);
+            castShadow: false, visibilityRangeEndM: 162.0f, visibilityRangeEndMarginM: 12.0f,
+            lodBias: 1.0f, lodCategory: BucketLodCategory.PlantAndGrass);
     }
 
     private void AddMidRangeShrub(
@@ -5543,18 +6199,20 @@ public partial class TerrainStreamer3D : Node3D
     }
 
     private static byte SampleCoarseSurface(byte[] surfaces, float lx, float lz)
-        => SampleGridSurface(surfaces, stepM: 4, lx, lz);
+        => SampleGridSurface(surfaces, stepM: 6, lx, lz);
 
     private static float SampleCoarseHeight(float[] heights, float lx, float lz)
     {
-        float gx = Math.Clamp(lx * 0.25f, 0f, 16f);
-        float gz = Math.Clamp(lz * 0.25f, 0f, 16f);
-        int ix = Math.Min(15, (int)gx);
-        int iz = Math.Min(15, (int)gz);
+        const int coarseCells = CellSpanM / 6; // 9
+        const int coarseSide = coarseCells + 1; // 10
+        float gx = Math.Clamp(lx / 6.0f, 0f, (float)coarseCells);
+        float gz = Math.Clamp(lz / 6.0f, 0f, (float)coarseCells);
+        int ix = Math.Min(coarseCells - 1, (int)gx);
+        int iz = Math.Min(coarseCells - 1, (int)gz);
         float fx = gx - ix;
         float fz = gz - iz;
-        int row0 = iz * 17 + ix;
-        int row1 = row0 + 17;
+        int row0 = iz * coarseSide + ix;
+        int row1 = row0 + coarseSide;
         float h0 = heights[row0] + (heights[row0 + 1] - heights[row0]) * fx;
         float h1 = heights[row1] + (heights[row1 + 1] - heights[row1]) * fx;
         return h0 + (h1 - h0) * fz;
@@ -5619,7 +6277,7 @@ public partial class TerrainStreamer3D : Node3D
         {
             float lx = (float)(px - minX);
             float lz = (float)(pz - minZ);
-            if (lx >= 0f && lx <= 64f && lz >= 0f && lz <= 64f)
+            if (lx >= 0f && lx <= CellSpanF && lz >= 0f && lz <= CellSpanF)
             {
                 byte cs = SampleCachedSurface(cachedSurfaces, lx, lz);
                 if (cs == SurfRoad || cs == SurfMud)
@@ -5725,8 +6383,8 @@ public partial class TerrainStreamer3D : Node3D
 
         for (int i = 0; i < candidateCount && placed.Count < maxCenters; i++)
         {
-            float cx = 5.5f + (float)cellRng.NextDouble() * 53.0f;
-            float cz = 5.5f + (float)cellRng.NextDouble() * 53.0f;
+            float cx = 5.5f + (float)cellRng.NextDouble() * (CellSpanF - 11.0f);
+            float cz = 5.5f + (float)cellRng.NextDouble() * (CellSpanF - 11.0f);
             uint siteSeed = StableHash($"rockfall_pile_{coord.CellX}_{coord.CellZ}_{i}");
             var siteRng = new Random((int)siteSeed);
 
@@ -5806,8 +6464,8 @@ public partial class TerrainStreamer3D : Node3D
                     targetHeight = MathF.Max(4.2f, primaryHeight * frac);
                     float mAng = collideBaseAng + (m == 2 ? (1.15f + (float)siteRng.NextDouble() * 0.9f) : 0f);
                     float mDist = 0.42f * (primarySpan + targetSpan) * (0.82f + (float)siteRng.NextDouble() * 0.20f);
-                    mx = Math.Clamp(cx + MathF.Cos(mAng) * mDist, 3.0f, 61.0f);
-                    mz = Math.Clamp(cz + MathF.Sin(mAng) * mDist, 3.0f, 61.0f);
+                    mx = Math.Clamp(cx + MathF.Cos(mAng) * mDist, 3.0f, CellSpanF - 3.0f);
+                    mz = Math.Clamp(cz + MathF.Sin(mAng) * mDist, 3.0f, CellSpanF - 3.0f);
                     byte ms = SampleCachedSurface(surfaces, mx, mz);
                     if (ms == SurfRoad || ms == SurfSnow || ms == SurfMud)
                         continue;
@@ -5865,13 +6523,14 @@ public partial class TerrainStreamer3D : Node3D
             float compMaxR = MathF.Max(11.5f, primarySpan * 0.90f + 4.5f);
             for (int c = 0; c < companionCount; c++)
             {
-                if (!TryPickClusterPoint(surfaces, cx, cz, compMinR, compMaxR, siteRng, out float px, out float pz))
+                var compRng = new Random(siteRng.Next());
+                if (!TryPickClusterPoint(surfaces, cx, cz, compMinR, compMaxR, compRng, out float px, out float pz))
                     continue;
                 if (!IsFootprintClearOfWaterAndRoad(terrain, minX + px, minZ + pz, 3.0f, surfaces, minX, minZ))
                     continue;
-                float cyaw = (float)(siteRng.NextDouble() * MathF.Tau);
+                float cyaw = (float)(compRng.NextDouble() * MathF.Tau);
                 AddRockOutcropCover(
-                    cragBuckets!, heights, px, pz, cyaw, siteRng,
+                    cragBuckets!, heights, px, pz, cyaw, compRng,
                     minSpanM: 2.2f, maxSpanM: 6.2f, sinkFrac: 0.44f, splitSubCells: isHero,
                     screeBuckets: isHero ? screeBuckets : null!,
                     largeScreeBuckets: isHero ? largeScreeBuckets : null!,
@@ -5974,8 +6633,8 @@ public partial class TerrainStreamer3D : Node3D
 
         for (int i = 0; i < candidateCount && placed.Count < maxOutcrops; i++)
         {
-            float lx = 0.5f + (float)outcropRng.NextDouble() * 63.0f;
-            float lz = 0.5f + (float)outcropRng.NextDouble() * 63.0f;
+            float lx = 0.5f + (float)outcropRng.NextDouble() * (CellSpanF - 1.0f);
+            float lz = 0.5f + (float)outcropRng.NextDouble() * (CellSpanF - 1.0f);
             uint siteSeed = StableHash($"alpine_rib_{coord.CellX}_{coord.CellZ}_{i}");
             var ribRng = new Random((int)siteSeed);
 
@@ -6077,8 +6736,8 @@ public partial class TerrainStreamer3D : Node3D
                 {
                     float ang = downYaw + ((float)ribRng.NextDouble() * 2.0f - 1.0f) * 1.05f;
                     float dist = 0.42f * targetSpan + (float)ribRng.NextDouble() * 2.20f;
-                    float px = Math.Clamp(lx + MathF.Cos(ang) * dist, 0.05f, 63.95f);
-                    float pz = Math.Clamp(lz + MathF.Sin(ang) * dist, 0.05f, 63.95f);
+                    float px = Math.Clamp(lx + MathF.Cos(ang) * dist, 0.05f, CellSpanF - 0.05f);
+                    float pz = Math.Clamp(lz + MathF.Sin(ang) * dist, 0.05f, CellSpanF - 0.05f);
                     byte ps = SampleCachedSurface(surfaces, px, pz);
                     if (ps == SurfRoad || ps == SurfSnow)
                         continue;
@@ -6127,8 +6786,8 @@ public partial class TerrainStreamer3D : Node3D
                 r = 1.00f + (float)rng.NextDouble() * 3.60f;
             }
 
-            float px = Math.Clamp(fx + MathF.Cos(ang) * r, 0.05f, 63.95f);
-            float pz = Math.Clamp(fz + MathF.Sin(ang) * r, 0.05f, 63.95f);
+            float px = Math.Clamp(fx + MathF.Cos(ang) * r, 0.05f, CellSpanF - 0.05f);
+            float pz = Math.Clamp(fz + MathF.Sin(ang) * r, 0.05f, CellSpanF - 0.05f);
             byte s = SampleCachedSurface(surfaces, px, pz);
             if (s == SurfRoad || s == SurfSnow)
                 continue;
@@ -6195,8 +6854,8 @@ public partial class TerrainStreamer3D : Node3D
     {
         float ang = (float)(rng.NextDouble() * MathF.Tau);
         float r = minRadius + (float)rng.NextDouble() * (maxRadius - minRadius);
-        px = Math.Clamp(cx + MathF.Cos(ang) * r, 0.05f, 63.95f);
-        pz = Math.Clamp(cz + MathF.Sin(ang) * r, 0.05f, 63.95f);
+        px = Math.Clamp(cx + MathF.Cos(ang) * r, 0.05f, CellSpanF - 0.05f);
+        pz = Math.Clamp(cz + MathF.Sin(ang) * r, 0.05f, CellSpanF - 0.05f);
         byte s = SampleCachedSurface(surfaces, px, pz);
         return s != SurfRoad && s != SurfSnow && s != SurfRock;
     }
@@ -6294,8 +6953,8 @@ public partial class TerrainStreamer3D : Node3D
     {
         float ang = (float)(rng.NextDouble() * MathF.Tau);
         float r = minRadius + (float)rng.NextDouble() * (maxRadius - minRadius);
-        px = Math.Clamp(cx + MathF.Cos(ang) * r, 0.05f, 63.95f);
-        pz = Math.Clamp(cz + MathF.Sin(ang) * r, 0.05f, 63.95f);
+        px = Math.Clamp(cx + MathF.Cos(ang) * r, 0.05f, CellSpanF - 0.05f);
+        pz = Math.Clamp(cz + MathF.Sin(ang) * r, 0.05f, CellSpanF - 0.05f);
         byte s = SampleCachedSurface(surfaces, px, pz);
         return s != SurfRoad && s != SurfSnow;
     }
@@ -6305,7 +6964,7 @@ public partial class TerrainStreamer3D : Node3D
 
     private static byte SampleGridSurface(byte[] surfaces, int stepM, float lx, float lz)
     {
-        int cells = 64 / stepM;
+        int cells = CellSpanM / stepM;
         float invStep = 1.0f / stepM;
         int ix = Math.Clamp((int)MathF.Round(lx * invStep), 0, cells);
         int iz = Math.Clamp((int)MathF.Round(lz * invStep), 0, cells);
@@ -6322,9 +6981,9 @@ public partial class TerrainStreamer3D : Node3D
     internal static bool ShouldFlipQuadDiagonalAD(float h00, float h10, float h01, float h11)
     {
         // Thalweg-aligned diagonal rule (slope-invariant discrete curvature): any planar slope gives
-        // (h00 + h11) == (h10 + h01), so choosing the strictly lower diagonal sum unconditionally
-        // aligns triangle edges along concave stream bottoms even on steep cascades (never bank-to-bank).
-        return (h00 + h11) < (h10 + h01) - 1e-4f;
+        // (h00 + h11) == (h10 + h01), so choosing the strictly lower diagonal sum aligns triangle edges
+        // along concave stream bottoms while the 2 mm hysteresis avoids noisy diagonal creases on planar steep slopes.
+        return (h00 + h11) < (h10 + h01) - 2e-3f;
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -6344,14 +7003,14 @@ public partial class TerrainStreamer3D : Node3D
 
     private static float SampleCellGridTriangleHeight(float[] gridHeights, int stepM, float lx, float lz, float[] custom1 = null!)
     {
-        int cells = Math.Max(1, 64 / stepM);
+        int cells = Math.Max(1, CellSpanM / stepM);
         int vSide = cells + 1;
         return SampleGridTriangleHeight(gridHeights, vSide, 0f, stepM, lx, lz, custom1);
     }
 
     private static float SampleCellGridTriangleSlope(float[] gridHeights, int stepM, float lx, float lz, float[] custom1 = null!)
     {
-        int cells = Math.Max(1, 64 / stepM);
+        int cells = Math.Max(1, CellSpanM / stepM);
         int vSide = cells + 1;
         SampleGridTriangleHeightAndSlope(gridHeights, vSide, 0f, stepM, lx, lz, out float gx, out float gz, custom1);
         return MathF.Sqrt(gx * gx + gz * gz);
@@ -6410,9 +7069,9 @@ public partial class TerrainStreamer3D : Node3D
         out float dhdx, out float dhdz, float[] custom1 = null!)
     {
         float x0 = MathF.Max(0f, lx - fdStep);
-        float x1 = MathF.Min(64f, lx + fdStep);
+        float x1 = MathF.Min(CellSpanF, lx + fdStep);
         float z0 = MathF.Max(0f, lz - fdStep);
-        float z1 = MathF.Min(64f, lz + fdStep);
+        float z1 = MathF.Min(CellSpanF, lz + fdStep);
         float hx1 = coarseBilinear ? SampleCoarseHeight(heights, x1, lz) : SampleCachedHeight(heights, x1, lz, custom1: custom1);
         float hx0 = coarseBilinear ? SampleCoarseHeight(heights, x0, lz) : SampleCachedHeight(heights, x0, lz, custom1: custom1);
         float hz1 = coarseBilinear ? SampleCoarseHeight(heights, lx, z1) : SampleCachedHeight(heights, lx, z1, custom1: custom1);
@@ -6436,16 +7095,12 @@ public partial class TerrainStreamer3D : Node3D
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static float ToEffectiveAslM(TerrainField terrain, float localYM)
-    {
-        if (terrain != null && terrain.IsTrueScaleRockies)
-            return (float)terrain.ValleyDatumAslMeters.Meters().ToDisplayDouble() + localYM;
-        return 2820.0f + Math.Clamp((localYM - 3.0f) / 277.0f, 0.0f, 1.5f) * 1000.0f;
-    }
+        => (float)(terrain != null ? terrain.ValleyDatumAslMeters.Meters().ToDisplayDouble() : 2400.0) + localYM;
 
     private WildernessAssets.MeshAsset PickConiferTreeAsset(
         float elevAslM, float h, float dead, uint hash, PlantGuild? ecoGuild = null, bool useLod2Foliage = false)
     {
-        if (dead > 0.72f)
+        if (dead >= 1.0f)
             return _assets.DeadSnag;
         if (h < 6.5f && _assets.ConiferSapling != null && (hash & 1u) == 0u)
             return _assets.ConiferSapling;
@@ -6501,10 +7156,10 @@ public partial class TerrainStreamer3D : Node3D
         uint hash = StableHash(f.Id);
         bool isConifer = f.Kind == FeatureKind.ConiferTree;
         WildernessAssets.MeshAsset asset = isConifer
-            ? PickConiferTreeAsset(ToEffectiveAslM(terrain, groundY), h, dead, hash, f.EcoGuild)
+            ? PickConiferTreeAsset(ToEffectiveAslM(terrain, groundY), h, f.IsSnag ? 1.0f : dead, hash, f.EcoGuild)
             : PickDeciduousTreeAsset(hash);
         float guildCrownSpread = isConifer
-            ? (f.EcoGuild == PlantGuild.SubalpineConifer ? 0.90f : (f.EcoGuild == PlantGuild.MontanePine ? 1.08f : 1.0f))
+            ? (f.EcoGuild == PlantGuild.MontanePine ? 1.08f : 1.0f)
             : 1.0f;
         float radialJitter = isConifer
             ? (0.85f + (hash & 0xFFu) / 255.0f * 0.30f) * guildCrownSpread
@@ -6589,7 +7244,7 @@ public partial class TerrainStreamer3D : Node3D
                 continue;
             float fx = (float)(f.XMeters.Meters().ToDisplayDouble() - minX);
             float fz = (float)(f.ZMeters.Meters().ToDisplayDouble() - minZ);
-            if (fx < -4.0f || fx > 68.0f || fz < -4.0f || fz > 68.0f)
+            if (fx < -4.0f || fx > CellSpanF + 4.0f || fz < -4.0f || fz > CellSpanF + 4.0f)
                 continue;
             float fh = (float)f.HeightMeters.Meters().ToDisplayDouble();
             if (f.Kind == FeatureKind.Boulder && f.IsExhumedLagBoulder && fh < 0.35f)
@@ -6653,16 +7308,16 @@ public partial class TerrainStreamer3D : Node3D
         if (waterSamples != null && !cellHasAnyWater)
             return true;
 
-        if (waterSamples != null && waterSamples.Length == 65 * 65)
+        if (waterSamples != null && waterSamples.Length == CellGridSide * CellGridSide)
         {
-            int x0 = Math.Clamp((int)MathF.Floor(lx), 0, 64);
-            int z0 = Math.Clamp((int)MathF.Floor(lz), 0, 64);
-            int x1 = Math.Min(64, x0 + 1);
-            int z1 = Math.Min(64, z0 + 1);
-            int i00 = z0 * 65 + x0;
-            int i10 = z0 * 65 + x1;
-            int i01 = z1 * 65 + x0;
-            int i11 = z1 * 65 + x1;
+            int x0 = Math.Clamp((int)MathF.Floor(lx), 0, CellSpanM);
+            int z0 = Math.Clamp((int)MathF.Floor(lz), 0, CellSpanM);
+            int x1 = Math.Min(CellSpanM, x0 + 1);
+            int z1 = Math.Min(CellSpanM, z0 + 1);
+            int i00 = z0 * CellGridSide + x0;
+            int i10 = z0 * CellGridSide + x1;
+            int i01 = z1 * CellGridSide + x0;
+            int i11 = z1 * CellGridSide + x1;
 
             ref readonly WaterSample w00 = ref waterSamples[i00];
             ref readonly WaterSample w10 = ref waterSamples[i10];
@@ -6682,7 +7337,7 @@ public partial class TerrainStreamer3D : Node3D
                 || w00.BedCarveMeters > Meter.Create(0.02) || w10.BedCarveMeters > Meter.Create(0.02)
                 || w01.BedCarveMeters > Meter.Create(0.02) || w11.BedCarveMeters > Meter.Create(0.02);
 
-            if (!anyWaterOrCarve && custom1 != null && custom1.Length >= 65 * 65 * 4)
+            if (!anyWaterOrCarve && custom1 != null && custom1.Length >= CellGridSide * CellGridSide * 4)
             {
                 float d00 = custom1[i00 * 4];
                 float d10 = custom1[i10 * 4];
@@ -6709,20 +7364,20 @@ public partial class TerrainStreamer3D : Node3D
         {
             if (!cellHasAnyWater)
                 return 0.0f;
-            if (waterSamples.Length == 65 * 65)
+            if (waterSamples.Length == CellGridSide * CellGridSide)
             {
-                float cx = Math.Clamp(lx, 0.0f, 64.0f);
-                float cz = Math.Clamp(lz, 0.0f, 64.0f);
-                int x0 = Math.Min(63, (int)MathF.Floor(cx));
-                int z0 = Math.Min(63, (int)MathF.Floor(cz));
+                float cx = Math.Clamp(lx, 0.0f, CellSpanF);
+                float cz = Math.Clamp(lz, 0.0f, CellSpanF);
+                int x0 = Math.Min(CellSpanM - 1, (int)MathF.Floor(cx));
+                int z0 = Math.Min(CellSpanM - 1, (int)MathF.Floor(cz));
                 int x1 = x0 + 1;
                 int z1 = z0 + 1;
                 float tx = cx - x0;
                 float tz = cz - z0;
-                float w00 = (float)waterSamples[z0 * 65 + x0].WetnessFrac.ToDisplayDouble();
-                float w10 = (float)waterSamples[z0 * 65 + x1].WetnessFrac.ToDisplayDouble();
-                float w01 = (float)waterSamples[z1 * 65 + x0].WetnessFrac.ToDisplayDouble();
-                float w11 = (float)waterSamples[z1 * 65 + x1].WetnessFrac.ToDisplayDouble();
+                float w00 = (float)waterSamples[z0 * CellGridSide + x0].WetnessFrac.ToDisplayDouble();
+                float w10 = (float)waterSamples[z0 * CellGridSide + x1].WetnessFrac.ToDisplayDouble();
+                float w01 = (float)waterSamples[z1 * CellGridSide + x0].WetnessFrac.ToDisplayDouble();
+                float w11 = (float)waterSamples[z1 * CellGridSide + x1].WetnessFrac.ToDisplayDouble();
                 float a = w00 + (w10 - w00) * tx;
                 float b = w01 + (w11 - w01) * tx;
                 return a + (b - a) * tz;
@@ -6756,7 +7411,8 @@ public partial class TerrainStreamer3D : Node3D
         WildernessAssets.MeshAsset tuft = _assets.GrassTuftVariants[rng.Next(_assets.GrassTuftVariants.Length)];
 
         float cShade = coniferShade != null ? SampleCachedHeight(coniferShade, lx, lz) : 0.0f;
-        float alpineScale = 1.0f - 0.52f * GodotMath.SmoothStep01(105.0f, 165.0f, y);
+        float elevAslM = terrain != null ? ToEffectiveAslM(terrain, y) : (2400.0f + y);
+        float alpineScale = 1.0f - 0.52f * GodotMath.SmoothStep01(3250.0f, 3580.0f, elevAslM);
         float lightScale = Math.Clamp(0.48f + 0.58f * (1.0f - cShade) * (0.5f + 0.5f * ecoCanopyTrans), 0.42f, 1.18f);
         float siteScale = isRiparianBank
             ? 1.12f
@@ -6958,8 +7614,8 @@ public partial class TerrainStreamer3D : Node3D
         {
             float ang = (float)(rng.NextDouble() * MathF.Tau);
             float r = minRadiusM + (float)rng.NextDouble() * (maxRadiusM - minRadiusM);
-            float px = Math.Clamp(lx + MathF.Cos(ang) * r, 0.05f, 63.95f);
-            float pz = Math.Clamp(lz + MathF.Sin(ang) * r, 0.05f, 63.95f);
+            float px = Math.Clamp(lx + MathF.Cos(ang) * r, 0.05f, CellSpanF - 0.05f);
+            float pz = Math.Clamp(lz + MathF.Sin(ang) * r, 0.05f, CellSpanF - 0.05f);
             if (surfaces != null)
             {
                 byte ps = SampleCachedSurface(surfaces, px, pz);
@@ -7054,11 +7710,12 @@ public partial class TerrainStreamer3D : Node3D
             return;
         }
 
+        int spallSeed = rng.Next();
         if (screeBuckets != null)
         {
             AddOutcropSpallCluster(
                 screeBuckets, largeScreeBuckets, surfaces, heights,
-                lx, lz, 0.35f, MathF.Max(0.95f, targetSpan * 0.75f), rng, treeFootprints, custom1: custom1);
+                lx, lz, 0.35f, MathF.Max(0.95f, targetSpan * 0.75f), new Random(spallSeed), treeFootprints, custom1: custom1);
         }
     }
 
@@ -7068,8 +7725,9 @@ public partial class TerrainStreamer3D : Node3D
         float minSpanM, float maxSpanM, float sinkFrac,
         List<(float X, float Z, float Radius)> rockFootprints = null!,
         Material materialOverride = null!,
-        List<(float X, float Z, float Radius)> treeFootprints = null!, float[] custom1 = null!)
-        => AddRiverRockCover(buckets, heights, lx, lz, yaw, rng, minSpanM, maxSpanM, sinkFrac, rockFootprints, materialOverride, out _, out _, treeFootprints, custom1: custom1);
+        List<(float X, float Z, float Radius)> treeFootprints = null!, float[] custom1 = null!,
+        bool splitSubCells = true)
+        => AddRiverRockCover(buckets, heights, lx, lz, yaw, rng, minSpanM, maxSpanM, sinkFrac, rockFootprints, materialOverride, out _, out _, treeFootprints, custom1: custom1, splitSubCells: splitSubCells);
 
     private void AddRiverRockCover(
         Dictionary<(int Cell, Mesh Mesh, Material Material), List<Transform3D>> buckets,
@@ -7079,12 +7737,13 @@ public partial class TerrainStreamer3D : Node3D
         Material materialOverride,
         out float placedSpanM,
         out float placedExposedHeightM,
-        List<(float X, float Z, float Radius)> treeFootprints = null!, float[] custom1 = null!)
+        List<(float X, float Z, float Radius)> treeFootprints = null!, float[] custom1 = null!,
+        bool splitSubCells = true)
     {
         AddGraniteRockCore(
             buckets, heights, lx, lz, yaw, rng, minSpanM, maxSpanM, sinkFrac,
             upBlend: 0.30f, scaleYMin: 0.72f, scaleYRange: 0.34f, sinkMin: 0.32f, sinkMax: 0.48f,
-            maxSlope: 0.75f, slopeSinkScale: 0.58f, splitSubCells: true,
+            maxSlope: 0.75f, slopeSinkScale: 0.58f, splitSubCells: splitSubCells,
             materialOverride: materialOverride, rockFootprints: rockFootprints, treeFootprints: treeFootprints,
             custom1: custom1, out placedSpanM, out placedExposedHeightM);
     }
@@ -7127,10 +7786,10 @@ public partial class TerrainStreamer3D : Node3D
         Vector3 rawDir = new Vector3(MathF.Cos(yaw), 0f, MathF.Sin(yaw));
         float targetLen = minLenM + (float)rng.NextDouble() * (maxLenM - minLenM);
         float halfLen = 0.45f * targetLen;
-        float bx = Math.Clamp(lx - rawDir.X * halfLen, 0.1f, 63.9f);
-        float bz = Math.Clamp(lz - rawDir.Z * halfLen, 0.1f, 63.9f);
-        float fx = Math.Clamp(lx + rawDir.X * halfLen, 0.1f, 63.9f);
-        float fz = Math.Clamp(lz + rawDir.Z * halfLen, 0.1f, 63.9f);
+        float bx = Math.Clamp(lx - rawDir.X * halfLen, 0.1f, CellSpanF - 0.1f);
+        float bz = Math.Clamp(lz - rawDir.Z * halfLen, 0.1f, CellSpanF - 0.1f);
+        float fx = Math.Clamp(lx + rawDir.X * halfLen, 0.1f, CellSpanF - 0.1f);
+        float fz = Math.Clamp(lz + rawDir.Z * halfLen, 0.1f, CellSpanF - 0.1f);
         float yBack = SampleCachedHeight(heights, bx, bz, custom1: custom1);
         float yFwd = SampleCachedHeight(heights, fx, fz, custom1: custom1);
         Vector3 chord = new Vector3(fx - bx, yFwd - yBack, fz - bz);
@@ -7296,8 +7955,8 @@ public partial class TerrainStreamer3D : Node3D
 
     private static int SubCellKey(float lx, float lz)
     {
-        int cx = Math.Clamp((int)(lx / 32.0f), 0, 1);
-        int cz = Math.Clamp((int)(lz / 32.0f), 0, 1);
+        int cx = Math.Clamp((int)(lx / (CellSpanF * 0.5f)), 0, 1);
+        int cz = Math.Clamp((int)(lz / (CellSpanF * 0.5f)), 0, 1);
         return (cz << 1) | cx;
     }
 
@@ -7321,8 +7980,11 @@ public partial class TerrainStreamer3D : Node3D
         Dictionary<(int Cell, Mesh Mesh, Material Material), List<Transform3D>> buckets,
         float lx, float lz,
         Mesh mesh, Material material, Transform3D xform,
-        bool splitSubCells = true)
-        => AddCellBucket(buckets, splitSubCells ? SubCellKey(lx, lz) : 0, mesh, material, xform);
+        bool splitSubCells = true,
+        Dictionary<(int Cell, Mesh Mesh, Material Material), List<Color>> colorBuckets = null!,
+        Color instanceColor = default,
+        bool hasInstanceColor = false)
+        => AddCellBucket(buckets, splitSubCells ? SubCellKey(lx, lz) : 0, mesh, material, xform, colorBuckets, instanceColor, hasInstanceColor);
 
     private static void AddCellBucket(
         Dictionary<(int Cell, Mesh Mesh, Material Material), List<Transform3D>> buckets,
@@ -7357,7 +8019,8 @@ public partial class TerrainStreamer3D : Node3D
         List<PreparedBucket> output,
         Dictionary<(int Cell, Mesh Mesh, Material Material), List<Transform3D>> buckets,
         bool castShadow, float visibilityRangeEndM, float visibilityRangeEndMarginM, float lodBias,
-        Dictionary<(int Cell, Mesh Mesh, Material Material), List<Color>> colorBuckets = null!)
+        Dictionary<(int Cell, Mesh Mesh, Material Material), List<Color>> colorBuckets = null!,
+        BucketLodCategory lodCategory = BucketLodCategory.Default)
     {
         if (buckets.Count == 0)
             return;
@@ -7386,7 +8049,11 @@ public partial class TerrainStreamer3D : Node3D
                 continue;
             var mmKey = (kv.Key.Mesh, kv.Key.Material);
             var info = totals[mmKey];
-            if (info.CellCount > 1 && info.Count <= SubCellSplitInstanceThreshold)
+            // Keep SmallRock buckets split into 2x2 (27 m) sub-quadrants so tight L1/L2 LOD sliders
+            // never cull rocks near the player's feet due to full-cell 54 m AABB centers.
+            if (lodCategory != BucketLodCategory.SmallRock
+                && info.CellCount > 1
+                && info.Count <= SubCellSplitInstanceThreshold)
             {
                 merged ??= new Dictionary<(Mesh Mesh, Material Material), List<Transform3D>>();
                 if (!merged.TryGetValue(mmKey, out List<Transform3D> combined))
@@ -7440,6 +8107,7 @@ public partial class TerrainStreamer3D : Node3D
                 VisibilityRangeEndM = visibilityRangeEndM,
                 VisibilityRangeEndMarginM = visibilityRangeEndMarginM,
                 LodBias = lodBias,
+                LodCategory = lodCategory,
             });
         }
 
@@ -7463,6 +8131,7 @@ public partial class TerrainStreamer3D : Node3D
                     VisibilityRangeEndM = visibilityRangeEndM,
                     VisibilityRangeEndMarginM = visibilityRangeEndMarginM,
                     LodBias = lodBias,
+                    LodCategory = lodCategory,
                 });
             }
         }
@@ -7471,13 +8140,13 @@ public partial class TerrainStreamer3D : Node3D
     private static Transform3D ScaledLocal(Vector3 pos, Vector3 rotRad, Vector3 scale)
         => new Transform3D(Basis.FromEuler(rotRad) * Basis.Identity.Scaled(scale), pos);
 
-    private static void AddMultiMeshBucket(
+    private static MultiMeshInstance3D AddMultiMeshBucket(
         Node3D parent, Mesh mesh, Material material, List<Transform3D> transforms,
         List<Color> colors = null!,
         bool castShadow = true, float visibilityRangeEndM = 0f, float visibilityRangeEndMarginM = 0f,
         float lodBias = 1.0f)
     {
-        if (transforms.Count == 0) return;
+        if (transforms.Count == 0) return null!;
 
         bool useColors = colors != null && colors.Count == transforms.Count;
         var mm = new MultiMesh
@@ -7505,12 +8174,16 @@ public partial class TerrainStreamer3D : Node3D
         if (visibilityRangeEndM > 0f)
         {
             mmi.VisibilityRangeEnd = visibilityRangeEndM;
-            mmi.VisibilityRangeEndMargin = visibilityRangeEndMarginM;
+            mmi.VisibilityRangeEndMargin = visibilityRangeEndMarginM > 0f
+                ? visibilityRangeEndMarginM
+                : MathF.Max(6.0f, MathF.Min(24.0f, visibilityRangeEndM * 0.12f));
+            mmi.VisibilityRangeFadeMode = GeometryInstance3D.VisibilityRangeFadeModeEnum.Self;
         }
         if (material != null)
             mmi.MaterialOverride = material;
 
         parent.AddChild(mmi);
+        return mmi;
     }
 
     private static float SegmentDistance2D(float px, float pz, float ax, float az, float bx, float bz)
@@ -7685,7 +8358,7 @@ public partial class TerrainStreamer3D : Node3D
         int cells = Math.Max(1, cellSizeM / stepM);
         int vSide = cells + 1;
         int gridVerts = vSide * vSide;
-        // Edge skirt vertices (4 sides × vSide) prevent T-junction sky seams between 2 m and 8 m LOD cells.
+        // Edge skirt vertices (4 sides × vSide) prevent T-junction sky seams between 1 m / 2 m / 6 m LOD cells.
         int skirtVerts = vSide * 4;
         int totalVerts = gridVerts + skirtVerts;
 
@@ -7858,7 +8531,14 @@ public partial class TerrainStreamer3D : Node3D
                         Fraction.Of(gx), Fraction.Of(gz),
                         Fraction.Of(slopePctLod8), Fraction.Of(slopePctLod8)));
                     gridSurfaces[idx] = cSurf;
-                    SurfaceWeightsFromByte(cSurf, out w0, out w1);
+                    SurfaceWeightsFromByte(cSurf, out Color c0, out Color c1);
+                    double tapM = stepM * 0.85;
+                    SurfaceWeights(field.SampleMacroSurfaceAt(Meter.Create(wx + tapM), zm), out Color e0, out Color e1);
+                    SurfaceWeights(field.SampleMacroSurfaceAt(Meter.Create(wx - tapM), zm), out Color w_0, out Color w_1);
+                    SurfaceWeights(field.SampleMacroSurfaceAt(xm, Meter.Create(wz + tapM)), out Color s0, out Color s1);
+                    SurfaceWeights(field.SampleMacroSurfaceAt(xm, Meter.Create(wz - tapM)), out Color n0, out Color n1);
+                    w0 = (c0 * 2.0f + e0 + w_0 + s0 + n0) / 6.0f;
+                    w1 = (c1 * 2.0f + e1 + w_1 + s1 + n1) / 6.0f;
                 }
                 waterSamples[idx] = ws;
                 if (stepM == 1 && (ws.IsSubmerged
@@ -7917,13 +8597,13 @@ public partial class TerrainStreamer3D : Node3D
                 custom0[idx * 4 + 1] = w1.G;
                 custom0[idx * 4 + 2] = w1.B;
                 custom0[idx * 4 + 3] = w1.A;
-                custom1[idx * 4 + 0] = (stepM >= 8 && IsOpenLiquidWater(ws)) ? 0.0f : 6.0f;
+                custom1[idx * 4 + 0] = (stepM >= 6 && IsOpenLiquidWater(ws)) ? 0.0f : 6.0f;
             }
         }
 
         // Compute Euclidean distance to nearest open liquid water (IsSubmerged || WaterDepthMeters > 0.005 m)
         // on a 0.5 m sub-grid for LOD1/LOD2, plus smooth central-difference distance gradient in CUSTOM2.xy.
-        // Skipped completely on LOD8 (stepM >= 8).
+        // Skipped completely on LOD6 (stepM >= 6).
         const float maxWaterDistM = 6.0f;
         const int edtPadM = 7;
         const float subStepM = 0.5f;
@@ -7931,7 +8611,7 @@ public partial class TerrainStreamer3D : Node3D
         int edtPadSub = edtPadM * 2;
         float[] dist05Smooth = null!;
         bool anyEdtWater = false;
-        if (stepM < 8)
+        if (stepM < 6)
         {
             int detectSide = cellSizeM + 1 + edtPadM * 2;
             var open1m = new bool[detectSide * detectSide];
@@ -8136,9 +8816,9 @@ public partial class TerrainStreamer3D : Node3D
             }
         }
 
-        const int coarseStepM = 4;
+        const int coarseStepM = 3;
         int coarseCells = Math.Max(1, cellSizeM / coarseStepM);
-        int coarseSide = coarseCells + 3; // indices 0..coarseCells+2 correspond to -4..cellSizeM+4 m
+        int coarseSide = coarseCells + 3; // indices 0..coarseCells+2 correspond to -3..cellSizeM+3 m
         float[] coarseCanopyShade = stepM <= 2 ? new float[coarseSide * coarseSide] : null!;
 
         if (stepM <= 2)
@@ -8224,11 +8904,15 @@ public partial class TerrainStreamer3D : Node3D
                             continue;
 
                         int idx = iz * vSide + ix;
-                        // Conifer drip-zone: replace bright green meadow grass (w0.x) with pine-needle duff & dirt (w0.y)
-                        // under mature conifers so pines sit on needles, dirt, and rocks rather than lush lawn!
-                        if (isConifer && dist < 4.2f && colors[idx].R > 0.001f)
+                        // Conifer needle-duff collar: litter replaces part of the grass within the crown-drip radius only,
+                        // as a smooth, patchy mosaic (max ConiferLitterMaxCover at the trunk), leaving grass, moss, and forbs.
+                        float litterRadiusM = Math.Clamp(
+                            ConiferLitterRadiusBaseM + ConiferLitterRadiusPerHeightM * h,
+                            ConiferLitterRadiusMinM, ConiferLitterRadiusMaxM);
+                        if (isConifer && dist < litterRadiusM && colors[idx].R > 0.001f)
                         {
-                            float duffShift = GodotMath.SmoothFalloff(dist, 4.2f) * Math.Clamp(0.75f + h * 0.025f, 0.78f, 0.96f);
+                            float litterPatch = 0.45f + 0.55f * WorldValueNoise01(minX + vx, minZ + vz, ConiferLitterPatchCellM);
+                            float duffShift = GodotMath.SmoothFalloff(dist, litterRadiusM) * ConiferLitterMaxCover * litterPatch;
                             float moved = colors[idx].R * duffShift;
                             colors[idx] = new Color(colors[idx].R - moved, colors[idx].G + moved, colors[idx].B, colors[idx].A);
                         }
@@ -8602,13 +9286,13 @@ public partial class TerrainStreamer3D : Node3D
             }
         }
 
-        // Sample SnowTran-3D + Winstral Sx topographic snowdrift multiplier on a 9x9 (8 m) grid
-        // for LOD1/LOD2, and skip completely on LOD8 (stepM >= 8, using 1.0f), then compute totalSnowMult
+        // Sample SnowTran-3D + Winstral Sx topographic snowdrift multiplier on a 10x10 (L1 = 6 m) grid
+        // for LOD1/LOD2, and skip completely on LOD6 (stepM >= 6, using 1.0f), then compute totalSnowMult
         // on the 1-ring padded grid so CUSTOM2.zw uses world-continuous central differences.
         var paddedTotalSnowMult = new float[pGridVerts];
         if (stepM <= 2)
         {
-            const int topoStepM = 8;
+            const int topoStepM = 6;
             int topoCells = Math.Max(1, cellSizeM / topoStepM);
             int topoSide = topoCells + 1;
             var coarseTopo = new float[topoSide * topoSide];
@@ -8726,6 +9410,69 @@ public partial class TerrainStreamer3D : Node3D
                 int c4 = (row + ix) * 4;
                 custom2[c4 + 2] = (paddedTotalSnowMult[pRow + px + 1] - paddedTotalSnowMult[pRow + px - 1]) * invTwoStep;
                 custom2[c4 + 3] = (paddedTotalSnowMult[pRowUp + px] - paddedTotalSnowMult[pRowDn + px]) * invTwoStep;
+            }
+        }
+
+        // Stitch LOD2 (2 m) outer boundary edges facing LOD6 (6 m) neighbors onto the exact 6 m chord
+        // (step = 3 vertices) so 2 m <-> 6 m transitions are 100% crack-free with zero T-junction gaps.
+        if (stepM == 2 && outerLod2EdgeMask != 0 && (cells % 3) == 0)
+        {
+            // West edge (ix = 0, bit 0)
+            if ((outerLod2EdgeMask & (1 << 0)) != 0)
+            {
+                for (int iz = 0; iz < cells; iz += 3)
+                {
+                    int i0 = iz * vSide;
+                    int i3 = (iz + 3) * vSide;
+                    float y0 = verts[i0].Y;
+                    float y3 = verts[i3].Y;
+                    int i1 = (iz + 1) * vSide;
+                    int i2 = (iz + 2) * vSide;
+                    verts[i1].Y = gridHeights[i1] = y0 + (y3 - y0) * (1.0f / 3.0f);
+                    verts[i2].Y = gridHeights[i2] = y0 + (y3 - y0) * (2.0f / 3.0f);
+                }
+            }
+            // East edge (ix = cells, bit 1)
+            if ((outerLod2EdgeMask & (1 << 1)) != 0)
+            {
+                for (int iz = 0; iz < cells; iz += 3)
+                {
+                    int i0 = iz * vSide + cells;
+                    int i3 = (iz + 3) * vSide + cells;
+                    float y0 = verts[i0].Y;
+                    float y3 = verts[i3].Y;
+                    int i1 = (iz + 1) * vSide + cells;
+                    int i2 = (iz + 2) * vSide + cells;
+                    verts[i1].Y = gridHeights[i1] = y0 + (y3 - y0) * (1.0f / 3.0f);
+                    verts[i2].Y = gridHeights[i2] = y0 + (y3 - y0) * (2.0f / 3.0f);
+                }
+            }
+            // North edge (iz = 0, bit 2)
+            if ((outerLod2EdgeMask & (1 << 2)) != 0)
+            {
+                for (int ix = 0; ix < cells; ix += 3)
+                {
+                    int i0 = ix;
+                    int i3 = ix + 3;
+                    float y0 = verts[i0].Y;
+                    float y3 = verts[i3].Y;
+                    verts[ix + 1].Y = gridHeights[ix + 1] = y0 + (y3 - y0) * (1.0f / 3.0f);
+                    verts[ix + 2].Y = gridHeights[ix + 2] = y0 + (y3 - y0) * (2.0f / 3.0f);
+                }
+            }
+            // South edge (iz = cells, bit 3)
+            if ((outerLod2EdgeMask & (1 << 3)) != 0)
+            {
+                int row = cells * vSide;
+                for (int ix = 0; ix < cells; ix += 3)
+                {
+                    int i0 = row + ix;
+                    int i3 = row + ix + 3;
+                    float y0 = verts[i0].Y;
+                    float y3 = verts[i3].Y;
+                    verts[row + ix + 1].Y = gridHeights[row + ix + 1] = y0 + (y3 - y0) * (1.0f / 3.0f);
+                    verts[row + ix + 2].Y = gridHeights[row + ix + 2] = y0 + (y3 - y0) * (2.0f / 3.0f);
+                }
             }
         }
 
@@ -9170,49 +9917,84 @@ public partial class TerrainStreamer3D : Node3D
         indices.Add(topB); indices.Add(botA); indices.Add(botB);
     }
 
-    private static PreparedFarRing PrepareFarRingData(
-        TerrainField field, double originX, double originZ)
-    {
-        var verts = new List<Vector3>(15000);
-        var normals = new List<Vector3>(15000);
-        var tangents = new List<float>(60000);
-        var colors = new List<Color>(15000);
-        var custom0 = new List<float>(60000);
-        var custom1 = new List<float>(60000);
-        var custom2 = new List<float>(60000);
-        var custom3 = new List<float>(60000);
-        var uvs = new List<Vector2>(15000);
-        var uvs2 = new List<Vector2>(15000);
-        var indices = new List<int>(60000);
+    private const int FarRing1OuterHalfM = 1458;   // L6 = 1,458 m
+    private const int FarRing1StepM = 27;          // 108 x 108 cells
+    private const int FarRing1Cells = (FarRing1OuterHalfM * 2) / FarRing1StepM; // 108
+    private const int FarRing1VSide = FarRing1Cells + 1;                        // 109
 
+    private const int FarRing2OuterHalfM = 4374;   // L7 = 4,374 m
+    private const int FarRing2StepM = 54;          // L3 = 54 m (162 x 162 cells)
+    private const int FarRing2InnerHoleSqM = 1350; // overlaps Ring 1 by 108 m
+    private const int FarRing2Cells = (FarRing2OuterHalfM * 2) / FarRing2StepM; // 162
+    private const int FarRing2VSide = FarRing2Cells + 1;                        // 163
+
+    private const int FarRing3OuterHalfM = 19764;  // covers full L9/2 = 19,683 m (61 * 324 m)
+    private const int FarRing3StepM = 324;         // 2 * L4 = 324 m (122 x 122 cells)
+    private const int FarRing3InnerHoleSqM = 4050; // overlaps Ring 2 by 324 m
+    private const int FarRing3Cells = (FarRing3OuterHalfM * 2) / FarRing3StepM; // 122
+    private const int FarRing3VSide = FarRing3Cells + 1;                        // 123
+
+    private PreparedFarRing PrepareFarRingData(
+        TerrainField field, double originX, double originZ, float holeRadiusM)
+    {
+        var verts = new List<Vector3>(56000);
+        var normals = new List<Vector3>(56000);
+        var tangents = new List<float>(224000);
+        var colors = new List<Color>(56000);
+        var custom0 = new List<float>(224000);
+        var custom1 = new List<float>(224000);
+        var custom2 = new List<float>(224000);
+        var custom3 = new List<float>(224000);
+        var uvs = new List<Vector2>(56000);
+        var uvs2 = new List<Vector2>(56000);
+        var indices = new List<int>(320000);
+
+        var ecoCache = new ConcurrentDictionary<(int SubX, int SubZ), FarEcoCellSummary>();
+
+        // Ring 1 (L6 = 1,458 m @ 27 m step, 108x108 cells)
         float[] innerHeights = AddRingGrid(
-            field, originX, originZ,
-            outerHalfM: 1408, stepM: 32, innerHoleSquareM: 0, innerHoleCircleM: FarRingHoleRadiusM,
+            field, originX, originZ, ecoCache,
+            outerHalfM: FarRing1OuterHalfM, stepM: FarRing1StepM, innerHoleSquareM: 0, innerHoleCircleM: holeRadiusM,
             verts, normals, tangents, colors, custom0, custom1, custom2, custom3, uvs, uvs2, indices,
             out bool[] innerActive);
 
+        // Ring 2 (L7 = 4,374 m @ L3 = 54 m step, 162x162 cells, innerHoleSquareM = 1,350 m; also honors dynamic holeRadiusM at L6/Infinite)
         float[] outerHeights = AddRingGrid(
-            field, originX, originZ,
-            outerHalfM: 3840, stepM: 96, innerHoleSquareM: 1344, innerHoleCircleM: 0f,
+            field, originX, originZ, ecoCache,
+            outerHalfM: FarRing2OuterHalfM, stepM: FarRing2StepM, innerHoleSquareM: FarRing2InnerHoleSqM, innerHoleCircleM: holeRadiusM,
             verts, normals, tangents, colors, custom0, custom1, custom2, custom3, uvs, uvs2, indices,
             out bool[] outerActive, skirtDepthM: 96.0f);
 
-        // Ring 3 Distant Cordillera (3,840..26,880 m @ 320 m step, zero impostor clutter, 96 m inner skirt).
-        AddRingGrid(
-            field, originX, originZ,
-            outerHalfM: 26880, stepM: 320, innerHoleSquareM: 3520, innerHoleCircleM: 0f,
+        // Ring 3 Distant Cordillera (L9/2 = 19.7 km @ 2*L4 = 324 m step, 122x122 cells, innerHoleSquareM = 4,050 m)
+        float[] ring3Heights = AddRingGrid(
+            field, originX, originZ, ecoCache,
+            outerHalfM: FarRing3OuterHalfM, stepM: FarRing3StepM, innerHoleSquareM: FarRing3InnerHoleSqM, innerHoleCircleM: 0f,
             verts, normals, tangents, colors, custom0, custom1, custom2, custom3, uvs, uvs2, indices,
-            out _, skirtDepthM: 96.0f);
+            out bool[] ring3Active, skirtDepthM: 96.0f);
 
         PrepareFarImpostors(
-            field, originX, originZ, innerHeights, innerActive, outerHeights, outerActive,
+            field, originX, originZ, ecoCache, innerHeights, innerActive, outerHeights, outerActive,
             out List<Transform3D> coniferXforms, out List<Color> coniferColors,
             out List<Transform3D> decidXforms, out List<Color> decidColors);
+
+        float boulderNativeH = _assets?.Boulder01 != null ? MathF.Max(0.2f, _assets.Boulder01.NativeHeightM) : 1.0f;
+        float boulderNativeSpan = _assets?.Boulder01 != null ? MathF.Max(0.2f, _assets.Boulder01.NativeSpanM) : 1.0f;
+        WildernessAssets.MeshAsset outcropAsset = GetFarOutcropAsset();
+        float outcropNativeH = outcropAsset != null ? MathF.Max(0.2f, outcropAsset.NativeHeightM) : 2.0f;
+        float outcropNativeSpan = outcropAsset != null ? MathF.Max(0.2f, outcropAsset.NativeSpanM) : 2.0f;
+
+        PrepareFarBouldersAndOutcrops(
+            field, originX, originZ, holeRadiusM,
+            innerHeights, outerHeights, ring3Heights,
+            boulderNativeH, boulderNativeSpan, outcropNativeH, outcropNativeSpan,
+            out List<Transform3D> boulderXforms,
+            out List<Transform3D> outcropXforms);
 
         return new PreparedFarRing
         {
             OriginXMeters = originX,
             OriginZMeters = originZ,
+            HoleRadiusM = holeRadiusM,
             Verts = verts.ToArray(),
             Normals = normals.ToArray(),
             Tangents = tangents.ToArray(),
@@ -9229,7 +10011,16 @@ public partial class TerrainStreamer3D : Node3D
             ConiferColors = coniferColors,
             DecidXforms = decidXforms,
             DecidColors = decidColors,
+            BoulderXforms = boulderXforms,
+            OutcropXforms = outcropXforms,
         };
+    }
+
+    private WildernessAssets.MeshAsset GetFarOutcropAsset()
+    {
+        if (_assets == null || _assets.GraniteOutcropVariants == null || _assets.GraniteOutcropVariants.Length == 0 || _assets.GraniteOutcropVariants[0] == null)
+            throw new InvalidOperationException("GraniteOutcropVariants[0] must be loaded for far-ring outcrops.");
+        return _assets.GraniteOutcropVariants[0];
     }
 
     private void ApplyPreparedFarRing(PreparedFarRing prepared)
@@ -9249,10 +10040,16 @@ public partial class TerrainStreamer3D : Node3D
 
         _farRingOriginX = prepared.OriginXMeters;
         _farRingOriginZ = prepared.OriginZMeters;
+        _farRingBuiltHoleRadiusM = prepared.HoleRadiusM > 0f ? prepared.HoleRadiusM : CurrentFarRingHoleRadiusM;
+        _farRingDirty = false;
 
-        _farRingMesh.Position = Vector3.Zero;
-        _coniferImpostors.Position = Vector3.Zero;
-        _decidImpostors.Position = Vector3.Zero;
+        var farOffset = new Vector3(
+            (float)(_farRingOriginX - OriginXMeters),
+            0f,
+            (float)(_farRingOriginZ - OriginZMeters));
+        _farRingMesh.Position = farOffset;
+        _coniferImpostors.Position = farOffset;
+        _decidImpostors.Position = farOffset;
 
         _farRingMesh.Mesh = mesh;
         FarRingTriangleCount = prepared.TriangleCount;
@@ -9265,73 +10062,181 @@ public partial class TerrainStreamer3D : Node3D
             prepared.DecidXforms, prepared.DecidColors);
         FarConiferImpostorCount = prepared.ConiferXforms.Count;
         FarDeciduousImpostorCount = prepared.DecidXforms.Count;
-        GD.Print($"[TerrainStreamer3D] Far impostors rebuilt: conifer={FarConiferImpostorCount}, decid={FarDeciduousImpostorCount}");
+
+        ArrayMesh farBoulderMesh = WildernessAssets.FarBoulderProxyMesh
+            ?? throw new InvalidOperationException("WildernessAssets.FarBoulderProxyMesh is not initialized.");
+        ArrayMesh farOutcropMesh = WildernessAssets.FarOutcropProxyMesh
+            ?? throw new InvalidOperationException("WildernessAssets.FarOutcropProxyMesh is not initialized.");
+
+        RebuildFarRockSectors(
+            _farBoulderSectors, farBoulderMesh, prepared.BoulderXforms,
+            radialSplitsM: new[] { 486.0f, 1458.0f }, angularSectors: 8, namePrefix: "FarBoulderSector", positionOffset: farOffset);
+        RebuildFarRockSectors(
+            _farOutcropSectors, farOutcropMesh, prepared.OutcropXforms,
+            radialSplitsM: new[] { 486.0f, 1458.0f, 4374.0f }, angularSectors: 8, namePrefix: "FarOutcropSector", positionOffset: farOffset);
+        FarBoulderCount = prepared.BoulderXforms?.Count ?? 0;
+        FarOutcropCount = prepared.OutcropXforms?.Count ?? 0;
+        ApplyBoulderLodToFarRing();
+
+        GD.Print($"[TerrainStreamer3D] Far horizon rebuilt (hole={_farRingBuiltHoleRadiusM:F0}m): tris={FarRingTriangleCount}, conifer={FarConiferImpostorCount}, decid={FarDeciduousImpostorCount}, boulders={FarBoulderCount}({_farBoulderSectors.Count} sectors, 80-tri proxy), outcrops={FarOutcropCount}({_farOutcropSectors.Count} sectors, 80-tri proxy)");
     }
 
     private readonly struct FarEcoCellSummary
     {
         public readonly float ConiferLai;
         public readonly float AspenLai;
+        public readonly float ConiferMeanHeightM;
+        public readonly float AspenMeanHeightM;
         public readonly float PhenologyFrac;
         public readonly float GrassCuringFrac;
 
-        public FarEcoCellSummary(float coniferLai, float aspenLai, float phenologyFrac, float grassCuringFrac)
+        public FarEcoCellSummary(
+            float coniferLai,
+            float aspenLai,
+            float coniferMeanHeightM,
+            float aspenMeanHeightM,
+            float phenologyFrac,
+            float grassCuringFrac)
         {
             ConiferLai = coniferLai;
             AspenLai = aspenLai;
+            ConiferMeanHeightM = coniferMeanHeightM;
+            AspenMeanHeightM = aspenMeanHeightM;
             PhenologyFrac = phenologyFrac;
             GrassCuringFrac = grassCuringFrac;
         }
     }
 
+    private static FarEcoCellSummary SampleCachedFarEco(
+        TerrainField terrain,
+        ConcurrentDictionary<(int SubX, int SubZ), FarEcoCellSummary> ecoCache,
+        int subX,
+        int subZ)
+        => ecoCache.GetOrAdd((subX, subZ), key =>
+        {
+            EcoCompactedCellSummary eco = terrain.HasEcohydrologyCell(key.SubX, key.SubZ)
+                && terrain.Ecohydrology.TryGetCellSummary(key.SubX, key.SubZ, out EcoCompactedCellSummary spunEco)
+                    ? spunEco
+                    : terrain.SampleFarCanopySummary(key.SubX, key.SubZ);
+            float subLai = (float)eco.GuildLai[PlantGuild.SubalpineConifer].Index().ToDisplayDouble();
+            float pineLai = (float)eco.GuildLai[PlantGuild.MontanePine].Index().ToDisplayDouble();
+            float coniferLai = subLai + pineLai;
+            float subH = (float)eco.GuildMeanHeight[PlantGuild.SubalpineConifer].Meters().ToDisplayDouble();
+            float pineH = (float)eco.GuildMeanHeight[PlantGuild.MontanePine].Meters().ToDisplayDouble();
+            float coniferMeanH = coniferLai > 1e-4f
+                ? (subLai * subH + pineLai * pineH) / coniferLai
+                : MathF.Max(subH, pineH);
+            float aspenMeanH = (float)eco.GuildMeanHeight[PlantGuild.QuakingAspen].Meters().ToDisplayDouble();
+            return new FarEcoCellSummary(
+                coniferLai,
+                (float)eco.AspenLai.Index().ToDisplayDouble(),
+                coniferMeanH,
+                aspenMeanH,
+                (float)eco.PhenologyFrac.ToDisplayDouble(),
+                (float)eco.GrassCuringFrac.ToDisplayDouble());
+        });
+
+    private static Color ComputeDeciduousImpostorTint(uint h3)
+    {
+        float t1 = (h3 & 0xFFu) / 255.0f;
+        float t2 = ((h3 >> 8) & 0xFFu) / 255.0f;
+        return new Color(
+            0.74f + t1 * 0.12f,
+            0.75f + (t1 * 0.5f + t2 * 0.5f) * 0.11f,
+            0.66f + t2 * 0.10f);
+    }
+
+    private static Color ComputeConiferImpostorTint(uint h3, float cureFrac)
+    {
+        float t1 = (h3 & 0xFFu) / 255.0f;
+        float t2 = ((h3 >> 8) & 0xFFu) / 255.0f;
+        float tTint = ((h3 >> 16) & 0xFFu) / 255.0f;
+        float cureWarm = Math.Clamp(cureFrac, 0.0f, 1.0f) * 0.04f;
+        Color cTint;
+        if (tTint < 0.09f)
+        {
+            float v = 0.64f + t1 * 0.14f;
+            cTint = new Color(v * 1.02f, v * 0.98f, v * 0.93f);
+        }
+        else if (tTint < 0.38f)
+        {
+            cTint = new Color(
+                0.62f + t1 * 0.14f,
+                0.65f + t2 * 0.13f,
+                0.50f + t1 * 0.12f);
+        }
+        else if (tTint < 0.72f)
+        {
+            cTint = new Color(
+                0.48f + t1 * 0.12f,
+                0.57f + t2 * 0.13f,
+                0.53f + t1 * 0.12f);
+        }
+        else
+        {
+            cTint = new Color(
+                0.54f + t1 * 0.12f,
+                0.63f + (t1 * 0.5f + t2 * 0.5f) * 0.13f,
+                0.54f + t2 * 0.12f);
+        }
+        return new Color(
+            Math.Clamp(cTint.R + cureWarm, 0f, 0.95f),
+            Math.Clamp(cTint.G + cureWarm * 0.45f, 0f, 0.95f),
+            Math.Clamp(cTint.B - cureWarm * 0.35f, 0f, 0.95f));
+    }
+
+    private static int AngularSectorIndex(float lx, float lz, int sectorCount)
+    {
+        float ang = MathF.Atan2(lz, lx);
+        if (ang < 0f) ang += MathF.Tau;
+        return Math.Clamp((int)(ang / MathF.Tau * sectorCount), 0, sectorCount - 1);
+    }
+
     private static void PrepareFarImpostors(
         TerrainField terrain, double originX, double originZ,
+        ConcurrentDictionary<(int SubX, int SubZ), FarEcoCellSummary> ecoCache,
         float[] innerHeights, bool[] innerActive, float[] outerHeights, bool[] outerActive,
         out List<Transform3D> coniferXforms, out List<Color> coniferColors,
         out List<Transform3D> decidXforms, out List<Color> decidColors)
     {
-        var cXforms = new List<Transform3D>(32000);
-        var cColors = new List<Color>(32000);
-        var dXforms = new List<Transform3D>(6000);
-        var dColors = new List<Color>(6000);
-        var ecoCache = new ConcurrentDictionary<(int SubX, int SubZ), FarEcoCellSummary>();
+        const int AngularSectors = 8;
+        var cXforms = new List<Transform3D>(42000);
+        var cColors = new List<Color>(42000);
+        var dXforms = new List<Transform3D>(8000);
+        var dColors = new List<Color>(8000);
 
-        FarEcoCellSummary SampleFarEco(int subX, int subZ)
-            => ecoCache.GetOrAdd((subX, subZ), key =>
-            {
-                EcoCompactedCellSummary eco = terrain.SampleFarCanopySummary(key.SubX, key.SubZ);
-                return new FarEcoCellSummary(
-                    (float)eco.ConiferLai.Index().ToDisplayDouble(),
-                    (float)eco.AspenLai.Index().ToDisplayDouble(),
-                    (float)eco.PhenologyFrac.ToDisplayDouble(),
-                    (float)eco.GrassCuringFrac.ToDisplayDouble());
-            });
-
-        const int innerCells = 88;
-        const int outerCells = 80;
+        const int innerCells = FarRing1Cells;
+        const int innerVSide = FarRing1VSide;
+        const float innerOuter = FarRing1OuterHalfM;
+        const float innerStep = FarRing1StepM;
+        const int outerCells = FarRing2Cells;
+        const int outerVSide = FarRing2VSide;
+        const float outerOuter = FarRing2OuterHalfM;
+        const float outerStep = FarRing2StepM;
+        const float innerHoleSq = FarRing2InnerHoleSqM;
 
         float SampleRingHeight(float sx, float sz)
         {
-            if (MathF.Abs(sx) < 1344f && MathF.Abs(sz) < 1344f)
-                return SampleGridTriangleHeight(innerHeights, 89, 1408f, 32f, sx, sz);
-            if (MathF.Abs(sx) < 1408f && MathF.Abs(sz) < 1408f)
+            if (MathF.Abs(sx) < innerHoleSq && MathF.Abs(sz) < innerHoleSq)
+                return SampleGridTriangleHeight(innerHeights, innerVSide, innerOuter, innerStep, sx, sz);
+            if (MathF.Abs(sx) < innerOuter && MathF.Abs(sz) < innerOuter)
             {
-                int iIx = Math.Clamp((int)MathF.Floor((sx + 1408f) / 32f), 0, innerCells - 1);
-                int iIz = Math.Clamp((int)MathF.Floor((sz + 1408f) / 32f), 0, innerCells - 1);
-                int oIx = Math.Clamp((int)MathF.Floor((sx + 3840f) / 96f), 0, outerCells - 1);
-                int oIz = Math.Clamp((int)MathF.Floor((sz + 3840f) / 96f), 0, outerCells - 1);
+                int iIx = Math.Clamp((int)MathF.Floor((sx + innerOuter) / innerStep), 0, innerCells - 1);
+                int iIz = Math.Clamp((int)MathF.Floor((sz + innerOuter) / innerStep), 0, innerCells - 1);
+                int oIx = Math.Clamp((int)MathF.Floor((sx + outerOuter) / outerStep), 0, outerCells - 1);
+                int oIz = Math.Clamp((int)MathF.Floor((sz + outerOuter) / outerStep), 0, outerCells - 1);
                 bool inAct = innerActive[iIz * innerCells + iIx];
                 bool outAct = outerActive[oIz * outerCells + oIx];
-                float innerY = SampleGridTriangleHeight(innerHeights, 89, 1408f, 32f, sx, sz);
-                float outerY = SampleGridTriangleHeight(outerHeights, 81, 3840f, 96f, sx, sz);
+                float innerY = SampleGridTriangleHeight(innerHeights, innerVSide, innerOuter, innerStep, sx, sz);
+                float outerY = SampleGridTriangleHeight(outerHeights, outerVSide, outerOuter, outerStep, sx, sz);
                 if (inAct && (!outAct || innerY <= outerY))
                     return innerY;
                 return outerY;
             }
-            return SampleGridTriangleHeight(outerHeights, 81, 3840f, 96f, sx, sz);
+            return SampleGridTriangleHeight(outerHeights, outerVSide, outerOuter, outerStep, sx, sz);
         }
 
-        void PopulateRing(float spacingM, float minDistM, float maxDistM, string ringTag)
+        void PopulateRing(float spacingM, float minDistM, float maxDistM, int bandConiferCap, int bandDecidCap, string ringTag)
         {
             int minIx = (int)MathF.Floor((float)(originX - maxDistM) / spacingM);
             int maxIx = (int)MathF.Ceiling((float)(originX + maxDistM) / spacingM);
@@ -9340,18 +10245,14 @@ public partial class TerrainStreamer3D : Node3D
             float minSq = minDistM * minDistM;
             float maxSq = maxDistM * maxDistM;
             int rowCount = maxIz - minIz + 1;
-            var rowConiferX = new List<Transform3D>[rowCount];
-            var rowConiferC = new List<Color>[rowCount];
-            var rowDecidX = new List<Transform3D>[rowCount];
-            var rowDecidC = new List<Color>[rowCount];
+            var rowConifers = new List<(Transform3D Xf, Color Col, uint Prio, int Sec)>[rowCount];
+            var rowDecids = new List<(Transform3D Xf, Color Col, uint Prio, int Sec)>[rowCount];
 
             Parallel.For(0, rowCount, rowIdx =>
             {
                 int iz = minIz + rowIdx;
-                List<Transform3D> localCX = null!;
-                List<Color> localCC = null!;
-                List<Transform3D> localDX = null!;
-                List<Color> localDC = null!;
+                List<(Transform3D Xf, Color Col, uint Prio, int Sec)> localC = null!;
+                List<(Transform3D Xf, Color Col, uint Prio, int Sec)> localD = null!;
                 int lastSubX = int.MinValue;
                 int lastSubZ = int.MinValue;
                 FarEcoCellSummary lastEco = default;
@@ -9370,31 +10271,37 @@ public partial class TerrainStreamer3D : Node3D
                     if (distSq < minSq || distSq >= maxSq)
                         continue;
 
+                    int subX = WorldGrid.WorldToCoord(WorldGridLevel.L3, Meter.Create(wx));
+                    int subZ = WorldGrid.WorldToCoord(WorldGridLevel.L3, Meter.Create(wz));
+                    if (subX != lastSubX || subZ != lastSubZ)
+                    {
+                        lastSubX = subX;
+                        lastSubZ = subZ;
+                        lastEco = SampleCachedFarEco(terrain, ecoCache, subX, subZ);
+                    }
+                    float totalTreeLai = lastEco.ConiferLai + lastEco.AspenLai;
+                    if (totalTreeLai <= 0.05f)
+                        continue;
+
                     float meshY;
                     float gx;
                     float gz;
-                    bool cellActive;
-                    if (MathF.Abs(lx) < 1344f && MathF.Abs(lz) < 1344f)
+                    if (MathF.Abs(lx) < innerHoleSq && MathF.Abs(lz) < innerHoleSq)
                     {
-                        int cIx = Math.Clamp((int)MathF.Floor((lx + 1408f) / 32f), 0, innerCells - 1);
-                        int cIz = Math.Clamp((int)MathF.Floor((lz + 1408f) / 32f), 0, innerCells - 1);
-                        cellActive = innerActive[cIz * innerCells + cIx];
-                        if (!cellActive)
-                            continue;
-                        meshY = SampleGridTriangleHeightAndSlope(innerHeights, 89, 1408f, 32f, lx, lz, out gx, out gz);
+                        // innerHeights covers the full Ring 1 grid even inside the carved terrain hole,
+                        // keeping GPU impostor handoff smooth across every Real Trees LOD setting.
+                        meshY = SampleGridTriangleHeightAndSlope(innerHeights, innerVSide, innerOuter, innerStep, lx, lz, out gx, out gz);
                     }
-                    else if (MathF.Abs(lx) < 1408f && MathF.Abs(lz) < 1408f)
+                    else if (MathF.Abs(lx) < innerOuter && MathF.Abs(lz) < innerOuter)
                     {
-                        int iIx = Math.Clamp((int)MathF.Floor((lx + 1408f) / 32f), 0, innerCells - 1);
-                        int iIz = Math.Clamp((int)MathF.Floor((lz + 1408f) / 32f), 0, innerCells - 1);
-                        int oIx = Math.Clamp((int)MathF.Floor((lx + 3840f) / 96f), 0, outerCells - 1);
-                        int oIz = Math.Clamp((int)MathF.Floor((lz + 3840f) / 96f), 0, outerCells - 1);
+                        int iIx = Math.Clamp((int)MathF.Floor((lx + innerOuter) / innerStep), 0, innerCells - 1);
+                        int iIz = Math.Clamp((int)MathF.Floor((lz + innerOuter) / innerStep), 0, innerCells - 1);
+                        int oIx = Math.Clamp((int)MathF.Floor((lx + outerOuter) / outerStep), 0, outerCells - 1);
+                        int oIz = Math.Clamp((int)MathF.Floor((lz + outerOuter) / outerStep), 0, outerCells - 1);
                         bool inAct = innerActive[iIz * innerCells + iIx];
                         bool outAct = outerActive[oIz * outerCells + oIx];
-                        if (!inAct && !outAct)
-                            continue;
-                        float innerY = SampleGridTriangleHeightAndSlope(innerHeights, 89, 1408f, 32f, lx, lz, out float igx, out float igz);
-                        float outerY = SampleGridTriangleHeightAndSlope(outerHeights, 81, 3840f, 96f, lx, lz, out float ogx, out float ogz);
+                        float innerY = SampleGridTriangleHeightAndSlope(innerHeights, innerVSide, innerOuter, innerStep, lx, lz, out float igx, out float igz);
+                        float outerY = SampleGridTriangleHeightAndSlope(outerHeights, outerVSide, outerOuter, outerStep, lx, lz, out float ogx, out float ogz);
                         if (inAct && (!outAct || innerY <= outerY))
                         {
                             meshY = innerY;
@@ -9408,26 +10315,17 @@ public partial class TerrainStreamer3D : Node3D
                             gz = ogz;
                         }
                     }
+                    else if (MathF.Abs(lx) < outerOuter && MathF.Abs(lz) < outerOuter)
+                    {
+                        meshY = SampleGridTriangleHeightAndSlope(outerHeights, outerVSide, outerOuter, outerStep, lx, lz, out gx, out gz);
+                    }
                     else
                     {
-                        int cIx = Math.Clamp((int)MathF.Floor((lx + 3840f) / 96f), 0, outerCells - 1);
-                        int cIz = Math.Clamp((int)MathF.Floor((lz + 3840f) / 96f), 0, outerCells - 1);
-                        cellActive = outerActive[cIz * outerCells + cIx];
-                        if (!cellActive)
-                            continue;
-                        meshY = SampleGridTriangleHeightAndSlope(outerHeights, 81, 3840f, 96f, lx, lz, out gx, out gz);
-                    }
-
-                    float elevAsl = ToEffectiveAslM(terrain, meshY);
-                    if (elevAsl >= 3650.0f)
                         continue;
+                    }
 
                     float slopePct = MathF.Sqrt(gx * gx + gz * gz) * 100.0f;
                     if (slopePct >= 65.0f)
-                        continue;
-
-                    float elevM = meshY;
-                    if (elevAsl >= 3480.0f)
                         continue;
 
                     Meter impXm = Meter.Create(wx);
@@ -9437,16 +10335,16 @@ public partial class TerrainStreamer3D : Node3D
                         continue;
                     if (terrain.IsFarMacroWater(impXm, impZm))
                         continue;
-                    if (surf == SurfGravel && (elevAsl >= 3350.0f || slopePct >= 58.0f))
+                    if (surf == SurfGravel && slopePct >= 58.0f)
                         continue;
-                    if (!terrain.IsTrueScaleRockies && elevM < 10.5f && surf == SurfGrass)
-                        continue;
-                    if (!(surf == SurfGrass || surf == SurfDirt || (surf == SurfGravel && elevAsl < 3350.0f)))
+                    if (!(surf == SurfGrass || surf == SurfDirt || surf == SurfGravel))
                         continue;
 
+                    // Suppress isolated ridge-crest trees on exposed high-altitude wind-scoured convexities.
+                    float elevAsl = ToEffectiveAslM(terrain, meshY);
                     if (elevAsl > 3260.0f)
                     {
-                        float probeM = (MathF.Abs(lx) < 1312f && MathF.Abs(lz) < 1312f) ? 32.0f : 48.0f;
+                        float probeM = (MathF.Abs(lx) < innerHoleSq && MathF.Abs(lz) < innerHoleSq) ? innerStep : outerStep;
                         float hN = SampleRingHeight(lx, lz - probeM);
                         float hS = SampleRingHeight(lx, lz + probeM);
                         float hE = SampleRingHeight(lx + probeM, lz);
@@ -9456,59 +10354,13 @@ public partial class TerrainStreamer3D : Node3D
                             continue;
                     }
 
-                    float distM = MathF.Sqrt(distSq);
-                    float ang = MathF.Atan2(lz, lx);
-                    float edgeM = 318.0f
-                        + 36.0f * MathF.Sin(ang * 4.0f + 0.7f)
-                        + 22.0f * MathF.Cos(ang * 7.0f - 1.1f);
-                    float handoffFade = GodotMath.SmoothStep01(edgeM, edgeM + 65.0f, distM);
-                    if (handoffFade <= 0.0f)
-                        continue;
-
-                    float n1 = 0.5f + 0.5f * MathF.Sin((float)wx * 0.011f + 0.7f * MathF.Cos((float)wz * 0.013f));
-                    float n2 = 0.5f + 0.5f * MathF.Cos((float)wz * 0.023f - 0.6f * MathF.Sin((float)wx * 0.019f));
-                    float n3 = 0.5f + 0.5f * MathF.Sin(((float)wx - (float)wz) * 0.007f + 1.3f);
-                    float stand = n1 * 0.48f + n2 * 0.32f + n3 * 0.20f;
-                    if (elevAsl > 3240.0f && stand < 0.48f)
-                        continue;
-                    float clearingMask = GodotMath.SmoothStep01(0.20f, 0.48f, stand);
-
-                    float baseDensity;
-                    if (elevAsl < 3300.0f && (surf == SurfDirt || surf == SurfGrass))
-                    {
-                        float valleyStand = GodotMath.SmoothStep01(0.24f, 0.52f, stand);
-                        if (surf == SurfDirt)
-                            baseDensity = stand > 0.30f ? 0.85f + 0.11f * valleyStand : 0.62f + 0.23f * valleyStand;
-                        else
-                            baseDensity = stand > 0.30f ? 0.72f + 0.22f * valleyStand : 0.16f + 0.56f * clearingMask;
-                    }
-                    else
-                    {
-                        baseDensity = surf == SurfDirt
-                            ? 0.78f + 0.16f * clearingMask
-                            : surf == SurfGrass
-                                ? 0.12f + 0.68f * clearingMask
-                                : 0.26f * stand;
-                    }
-                    float effElevAsl = elevAsl + (stand - 0.5f) * 50.0f;
-                    float subalpineT = GodotMath.SmoothStep01(3300.0f, 3400.0f, effElevAsl);
-                    float krummholzFade = 1.0f - GodotMath.SmoothStep01(3370.0f, 3480.0f, effElevAsl);
-                    float treeline = (1.0f - subalpineT) + subalpineT * (0.36f * krummholzFade);
-
-                    int subX = WatershedHistoryConstants.WorldToSubCoord(Meter.Create(wx));
-                    int subZ = WatershedHistoryConstants.WorldToSubCoord(Meter.Create(wz));
-                    if (subX != lastSubX || subZ != lastSubZ)
-                    {
-                        lastSubX = subX;
-                        lastSubZ = subZ;
-                        lastEco = SampleFarEco(subX, subZ);
-                    }
-                    float totalTreeLai = lastEco.ConiferLai + lastEco.AspenLai;
-                    if (totalTreeLai <= 0.05f)
-                        continue;
-
-                    float laiCover = Math.Clamp(totalTreeLai / 3.2f, 0.0f, 1.0f);
-                    float acceptProb = Math.Clamp(baseDensity * (0.28f + 0.72f * laiCover) * treeline * handoffFade, 0.0f, 0.96f);
+                    // Stand density derived cleanly from Beer-Lambert canopy closure of EcoCompactedCellSummary LAI.
+                    float canopyClosure = 1.0f - MathF.Exp(-0.58f * totalTreeLai);
+                    float surfFactor = surf == SurfDirt ? 1.0f
+                        : surf == SurfGrass ? 0.84f
+                        : 0.34f;
+                    float slopeFactor = 1.0f - 0.45f * GodotMath.SmoothStep01(38.0f, 65.0f, slopePct);
+                    float acceptProb = Math.Clamp(canopyClosure * surfFactor * slopeFactor, 0.0f, 0.96f);
 
                     float rollAccept = ((h >> 16) & 0xFFu) / 255.0f;
                     if (rollAccept >= acceptProb)
@@ -9523,37 +10375,15 @@ public partial class TerrainStreamer3D : Node3D
                     float rollYaw = ((h2 >> 16) & 0xFFu) / 255.0f * MathF.Tau;
                     float radialScale = 0.94f + (((h2 >> 24) & 0xFFu) / 255.0f) * 0.12f;
 
-                    float treeHeightM;
-                    if (isDecid)
-                    {
-                        treeHeightM = 7.5f + rollHeight * 5.5f;
-                    }
-                    else if (surf == SurfGravel)
-                    {
-                        treeHeightM = 2.6f + rollHeight * 2.9f;
-                    }
-                    else if (elevAsl >= 3360.0f)
-                    {
-                        float tKrumm = GodotMath.SmoothStep01(3360.0f, 3480.0f, elevAsl);
-                        float hMin = 4.8f;
-                        float hMax = 8.5f - 2.0f * tKrumm;
-                        treeHeightM = hMin + rollHeight * (hMax - hMin);
-                    }
-                    else
-                    {
-                        float tLine = GodotMath.SmoothStep01(3270.0f, 3400.0f, elevAsl);
-                        float hMin = 6.5f + (5.5f - 6.5f) * tLine;
-                        float hMax = 17.5f + (10.5f - 17.5f) * tLine;
-                        float baseH = hMin + rollHeight * (hMax - hMin);
-                        if (tLine < 0.35f)
-                        {
-                            if (rollHeight > 0.90f)
-                                baseH = 17.5f + ((rollHeight - 0.90f) / 0.10f) * 1.6f;
-                            else if (rollHeight < 0.12f)
-                                baseH = 5.5f + (rollHeight / 0.12f) * 1.2f;
-                        }
-                        treeHeightM = baseH;
-                    }
+                    // Drive stand height directly from EcoCompactedCellSummary guild mean height (already includes real krummholz factor).
+                    float guildMeanH = isDecid
+                        ? (lastEco.AspenMeanHeightM > 1.0f ? lastEco.AspenMeanHeightM : 9.5f)
+                        : (lastEco.ConiferMeanHeightM > 1.0f ? lastEco.ConiferMeanHeightM : 12.0f);
+                    float heightDispersion = 0.68f + rollHeight * 0.68f;
+                    if (!isDecid && rollHeight > 0.90f)
+                        heightDispersion += ((rollHeight - 0.90f) / 0.10f) * 0.16f;
+                    float treeHeightM = guildMeanH * heightDispersion * (surf == SurfGravel ? 0.58f : 1.0f);
+                    treeHeightM = Math.Clamp(treeHeightM, 2.2f, 23.0f);
 
                     float slopeSink = MathF.Min(1.2f, slopePct * 0.025f);
                     Basis b = Basis.FromEuler(new Vector3(0f, rollYaw, 0f)).Scaled(
@@ -9561,102 +10391,360 @@ public partial class TerrainStreamer3D : Node3D
                     var xform = new Transform3D(b, new Vector3(lx, meshY - 0.65f - slopeSink, lz));
 
                     uint h3 = StableHash($"{ringTag}_c_{ix}_{iz}");
-                    float t1 = (h3 & 0xFFu) / 255.0f;
-                    float t2 = ((h3 >> 8) & 0xFFu) / 255.0f;
+                    int sec = AngularSectorIndex(lx, lz, AngularSectors);
                     if (isDecid)
                     {
-                        localDX ??= new List<Transform3D>(16);
-                        localDC ??= new List<Color>(16);
-                        localDX.Add(xform);
-                        // Keep base instance tint in summer variation so live shader uniforms drive
-                        // all 4 seasons and progressive leaf shedding instantaneously without rebuilds.
-                        Color baseVarCol = new Color(
-                            0.84f + t1 * 0.14f,
-                            0.84f + (t1 * 0.5f + t2 * 0.5f) * 0.12f,
-                            0.74f + t2 * 0.12f);
-                        localDC.Add(baseVarCol);
+                        localD ??= new List<(Transform3D, Color, uint, int)>(16);
+                        localD.Add((xform, ComputeDeciduousImpostorTint(h3), h3, sec));
                     }
                     else
                     {
-                        localCX ??= new List<Transform3D>(64);
-                        localCC ??= new List<Color>(64);
-                        localCX.Add(xform);
-                        float tTint = ((h3 >> 16) & 0xFFu) / 255.0f;
-                        float cureWarm = Math.Clamp(lastEco.GrassCuringFrac, 0.0f, 1.0f) * 0.05f;
-                        Color cTint;
-                        if (tTint < 0.09f)
-                        {
-                            float v = 0.74f + t1 * 0.16f;
-                            cTint = new Color(v * 1.03f, v * 0.98f, v * 0.93f);
-                        }
-                        else if (tTint < 0.38f)
-                        {
-                            cTint = new Color(
-                                0.84f + t1 * 0.18f,
-                                0.84f + t2 * 0.16f,
-                                0.62f + t1 * 0.14f);
-                        }
-                        else if (tTint < 0.72f)
-                        {
-                            cTint = new Color(
-                                0.54f + t1 * 0.14f,
-                                0.64f + t2 * 0.15f,
-                                0.58f + t1 * 0.14f);
-                        }
-                        else
-                        {
-                            cTint = new Color(
-                                0.68f + t1 * 0.16f,
-                                0.78f + (t1 * 0.5f + t2 * 0.5f) * 0.18f,
-                                0.68f + t2 * 0.16f);
-                        }
-                        localCC.Add(new Color(
-                            Math.Clamp(cTint.R + cureWarm, 0f, 1.15f),
-                            Math.Clamp(cTint.G + cureWarm * 0.45f, 0f, 1.15f),
-                            Math.Clamp(cTint.B - cureWarm * 0.35f, 0f, 1.15f)));
+                        localC ??= new List<(Transform3D, Color, uint, int)>(64);
+                        localC.Add((xform, ComputeConiferImpostorTint(h3, lastEco.GrassCuringFrac), h3, sec));
                     }
                 }
 
-                rowConiferX[rowIdx] = localCX;
-                rowConiferC[rowIdx] = localCC;
-                rowDecidX[rowIdx] = localDX;
-                rowDecidC[rowIdx] = localDC;
+                rowConifers[rowIdx] = localC;
+                rowDecids[rowIdx] = localD;
             });
 
-            for (int rowIdx = 0; rowIdx < rowCount; rowIdx++)
+            // Sector-partitioned deterministic hash-priority budgeting guarantees balanced 360-degree coverage
+            // across all compass directions (eliminating the old N->S row-order cap truncation).
+            static void EmitBalancedSectors(
+                List<(Transform3D Xf, Color Col, uint Prio, int Sec)>[] rows,
+                int bandCap,
+                List<Transform3D> dstXforms,
+                List<Color> dstColors)
             {
-                List<Transform3D> rdx = rowDecidX[rowIdx];
-                if (rdx != null && dXforms.Count < 6000)
+                var secBuckets = new List<(Transform3D Xf, Color Col, uint Prio)>[AngularSectors];
+                for (int r = 0; r < rows.Length; r++)
                 {
-                    List<Color> rdc = rowDecidC[rowIdx];
-                    int take = Math.Min(rdx.Count, 6000 - dXforms.Count);
-                    for (int k = 0; k < take; k++)
+                    var rl = rows[r];
+                    if (rl == null) continue;
+                    for (int k = 0; k < rl.Count; k++)
                     {
-                        dXforms.Add(rdx[k]);
-                        dColors.Add(rdc[k]);
+                        var item = rl[k];
+                        secBuckets[item.Sec] ??= new List<(Transform3D, Color, uint)>(256);
+                        secBuckets[item.Sec].Add((item.Xf, item.Col, item.Prio));
                     }
                 }
-                List<Transform3D> rcx = rowConiferX[rowIdx];
-                if (rcx != null && cXforms.Count < 32000)
+                int perSectorCap = Math.Max(1, bandCap / AngularSectors);
+                for (int s = 0; s < AngularSectors; s++)
                 {
-                    List<Color> rcc = rowConiferC[rowIdx];
-                    int take = Math.Min(rcx.Count, 32000 - cXforms.Count);
+                    var list = secBuckets[s];
+                    if (list == null || list.Count == 0) continue;
+                    int take = list.Count;
+                    if (take > perSectorCap)
+                    {
+                        list.Sort((a, b) => a.Prio.CompareTo(b.Prio));
+                        take = perSectorCap;
+                    }
                     for (int k = 0; k < take; k++)
                     {
-                        cXforms.Add(rcx[k]);
-                        cColors.Add(rcc[k]);
+                        dstXforms.Add(list[k].Xf);
+                        dstColors.Add(list[k].Col);
                     }
                 }
             }
+
+            EmitBalancedSectors(rowConifers, bandConiferCap, cXforms, cColors);
+            EmitBalancedSectors(rowDecids, bandDecidCap, dXforms, dColors);
         }
 
-        PopulateRing(6.2f, 316.0f, 720.0f, "imp62");
-        PopulateRing(11.0f, 720.0f, 1460.0f, "imp110");
+        // Three concentric impostor rings spanning 120 m out to 2,600 m (matches impostorFadeOutM = 2,600 m
+        // so Real Trees & Real Water = L6 / Infinite never lose distant forest canopies).
+        PopulateRing(6.2f, 120.0f, 729.0f, bandConiferCap: 18000, bandDecidCap: 3600, "imp62");
+        PopulateRing(11.0f, 729.0f, 1458.0f, bandConiferCap: 14000, bandDecidCap: 2800, "imp110");
+        PopulateRing(17.5f, 1458.0f, 2600.0f, bandConiferCap: 10000, bandDecidCap: 1600, "imp175");
 
         coniferXforms = cXforms;
         coniferColors = cColors;
         decidXforms = dXforms;
         decidColors = dColors;
+    }
+
+    private static void PrepareFarBouldersAndOutcrops(
+        TerrainField terrain, double originX, double originZ, float holeRadiusM,
+        float[] ring1Heights, float[] ring2Heights, float[] ring3Heights,
+        float boulderNativeH, float boulderNativeSpan, float outcropNativeH, float outcropNativeSpan,
+        out List<Transform3D> boulderXforms,
+        out List<Transform3D> outcropXforms)
+    {
+        const int AngularSectors = 8;
+        var bList = new List<Transform3D>(4096);
+        var oList = new List<Transform3D>(4096);
+
+        bool TrySampleFarHeightAndSlope(float lx, float lz, out float meshY, out float gx, out float gz)
+        {
+            float absX = MathF.Abs(lx);
+            float absZ = MathF.Abs(lz);
+            if (absX < FarRing2InnerHoleSqM && absZ < FarRing2InnerHoleSqM)
+            {
+                meshY = SampleGridTriangleHeightAndSlope(ring1Heights, FarRing1VSide, FarRing1OuterHalfM, FarRing1StepM, lx, lz, out gx, out gz);
+                return true;
+            }
+            if (absX < FarRing3InnerHoleSqM && absZ < FarRing3InnerHoleSqM)
+            {
+                meshY = SampleGridTriangleHeightAndSlope(ring2Heights, FarRing2VSide, FarRing2OuterHalfM, FarRing2StepM, lx, lz, out gx, out gz);
+                return true;
+            }
+            if (absX < FarRing3OuterHalfM && absZ < FarRing3OuterHalfM)
+            {
+                meshY = SampleGridTriangleHeightAndSlope(ring3Heights, FarRing3VSide, FarRing3OuterHalfM, FarRing3StepM, lx, lz, out gx, out gz);
+                return true;
+            }
+            meshY = gx = gz = 0f;
+            return false;
+        }
+
+        void PopulateBand(
+            float spacingM, float minDistM, float maxDistM,
+            bool isOutcrop, float minH, float maxH, float nativeH, float nativeSpan,
+            int bandCap, string tag, List<Transform3D> dst)
+        {
+            int minIx = (int)MathF.Floor((float)(originX - maxDistM) / spacingM);
+            int maxIx = (int)MathF.Ceiling((float)(originX + maxDistM) / spacingM);
+            int minIz = (int)MathF.Floor((float)(originZ - maxDistM) / spacingM);
+            int maxIz = (int)MathF.Ceiling((float)(originZ + maxDistM) / spacingM);
+            float minSq = minDistM * minDistM;
+            float maxSq = maxDistM * maxDistM;
+            int rowCount = maxIz - minIz + 1;
+            var rowLists = new List<(Transform3D Xf, uint Prio, int Sec)>[rowCount];
+
+            Parallel.For(0, rowCount, rowIdx =>
+            {
+                int iz = minIz + rowIdx;
+                List<(Transform3D Xf, uint Prio, int Sec)> local = null!;
+                for (int ix = minIx; ix <= maxIx; ix++)
+                {
+                    uint h = StableHash($"{tag}_{ix}_{iz}");
+                    float jx = (((h & 0xFFu) / 255.0f) - 0.5f) * 0.80f * spacingM;
+                    float jz = ((((h >> 8) & 0xFFu) / 255.0f) - 0.5f) * 0.80f * spacingM;
+                    double wx = (ix + 0.5) * spacingM + jx;
+                    double wz = (iz + 0.5) * spacingM + jz;
+
+                    float lx = (float)(wx - originX);
+                    float lz = (float)(wz - originZ);
+                    float distSq = lx * lx + lz * lz;
+                    if (distSq < minSq || distSq >= maxSq)
+                        continue;
+
+                    if (!TrySampleFarHeightAndSlope(lx, lz, out float meshY, out float gx, out float gz))
+                        continue;
+
+                    float slope = MathF.Sqrt(gx * gx + gz * gz);
+                    float slopePct = slope * 100.0f;
+                    float elevAsl = ToEffectiveAslM(terrain, meshY);
+                    float rockfall = SampleRockfallField((float)wx, (float)wz);
+
+                    if (isOutcrop)
+                    {
+                        bool highAlpine = elevAsl >= 3250.0f;
+                        bool steepCrag = slopePct >= 34.0f || (elevAsl >= 3050.0f && slopePct >= 22.0f);
+                        bool rockCluster = rockfall >= 0.62f;
+                        if (!highAlpine && !steepCrag && !rockCluster)
+                            continue;
+                    }
+                    else
+                    {
+                        if (rockfall < 0.44f && slopePct < 24.0f && elevAsl < 3180.0f)
+                            continue;
+                    }
+
+                    Meter xm = Meter.Create(wx);
+                    Meter zm = Meter.Create(wz);
+                    if (terrain.IsFarMacroWater(xm, zm))
+                        continue;
+                    byte surf = EncodeSurface(terrain.SampleMacroSurfaceAt(xm, zm));
+                    if (surf == SurfRoad || surf == SurfMud)
+                        continue;
+
+                    float prob;
+                    if (isOutcrop)
+                    {
+                        prob = surf == SurfRock ? 0.55f
+                            : elevAsl >= 3450.0f ? 0.42f
+                            : steepCragProb(slopePct, rockfall);
+                    }
+                    else
+                    {
+                        prob = (surf == SurfRock || surf == SurfGravel) ? 0.46f
+                            : Math.Clamp((rockfall - 0.36f) * 1.1f + (slopePct > 28f ? 0.16f : 0f), 0.08f, 0.48f);
+                    }
+
+                    static float steepCragProb(float sPct, float rf)
+                        => Math.Clamp(0.14f + (sPct - 20f) * 0.010f + MathF.Max(0f, rf - 0.55f) * 0.9f, 0.10f, 0.50f);
+
+                    float roll = ((h >> 16) & 0xFFu) / 255.0f;
+                    if (roll >= prob)
+                        continue;
+
+                    uint h2 = StableHash($"{tag}_s_{ix}_{iz}");
+                    float rH = (h2 & 0xFFu) / 255.0f;
+                    float yaw = ((h2 >> 8) & 0xFFu) / 255.0f * MathF.Tau;
+                    float tiltX = ((((h2 >> 16) & 0x3Fu) / 63.0f) - 0.5f) * 0.24f;
+                    float aspectXZ = 0.85f + (((h2 >> 22) & 0x3Fu) / 63.0f) * 0.45f;
+
+                    float targetH = minH + rH * rH * (maxH - minH);
+                    float scaleY = targetH / nativeH;
+                    float scaleXZ = scaleY * aspectXZ;
+                    float targetSpan = scaleXZ * nativeSpan;
+                    float embedY = MathF.Max(targetH, targetSpan * 0.55f) * slope * 0.65f + targetH * (isOutcrop ? 0.44f : 0.38f);
+
+                    Vector3 slopeNormal = new Vector3(-gx, 1.0f, -gz).Normalized();
+                    Vector3 rockUp = Vector3.Up.Lerp(slopeNormal, 0.35f).Normalized();
+                    Basis b = BasisAlignedToNormal(rockUp, yaw, Vector3.One)
+                        * Basis.FromEuler(new Vector3(tiltX, 0f, 0f))
+                        * Basis.Identity.Scaled(new Vector3(scaleXZ, scaleY, scaleXZ));
+                    int sec = AngularSectorIndex(lx, lz, AngularSectors);
+                    local ??= new List<(Transform3D, uint, int)>(16);
+                    local.Add((new Transform3D(b, new Vector3(lx, meshY - embedY, lz)), h2, sec));
+                }
+                rowLists[rowIdx] = local;
+            });
+
+            var secBuckets = new List<(Transform3D Xf, uint Prio)>[AngularSectors];
+            for (int r = 0; r < rowCount; r++)
+            {
+                var rl = rowLists[r];
+                if (rl == null) continue;
+                for (int k = 0; k < rl.Count; k++)
+                {
+                    var item = rl[k];
+                    secBuckets[item.Sec] ??= new List<(Transform3D, uint)>(128);
+                    secBuckets[item.Sec].Add((item.Xf, item.Prio));
+                }
+            }
+            int perSectorCap = Math.Max(1, bandCap / AngularSectors);
+            for (int s = 0; s < AngularSectors; s++)
+            {
+                var list = secBuckets[s];
+                if (list == null || list.Count == 0) continue;
+                int take = list.Count;
+                if (take > perSectorCap)
+                {
+                    list.Sort((a, b) => a.Prio.CompareTo(b.Prio));
+                    take = perSectorCap;
+                }
+                for (int k = 0; k < take; k++)
+                    dst.Add(list[k].Xf);
+            }
+        }
+
+        // Never spawn far rock proxies inside loaded chunks: gate strictly outside the loaded holeRadiusM
+        // with per-band, per-sector budgets so all 360 deg stay balanced without foreground/midground overlap.
+        float boulderMinM = MathF.Max(315.0f, holeRadiusM + 18.0f);
+        float outcropMinM = MathF.Max(335.0f, holeRadiusM + 24.0f);
+        if (boulderMinM < 1458.0f)
+            PopulateBand(44.0f, boulderMinM, 1458.0f, isOutcrop: false, minH: 1.55f, maxH: 3.60f, boulderNativeH, boulderNativeSpan, bandCap: 3600, "fbld1", bList);
+        if (boulderMinM < 2600.0f)
+            PopulateBand(72.0f, MathF.Max(1458.0f, boulderMinM), 2600.0f, isOutcrop: false, minH: 2.10f, maxH: 4.60f, boulderNativeH, boulderNativeSpan, bandCap: 2400, "fbld2", bList);
+
+        if (outcropMinM < 1458.0f)
+            PopulateBand(78.0f, outcropMinM, 1458.0f, isOutcrop: true, minH: 4.0f, maxH: 10.5f, outcropNativeH, outcropNativeSpan, bandCap: 2000, "fout1", oList);
+        if (outcropMinM < 4374.0f)
+            PopulateBand(148.0f, MathF.Max(1458.0f, outcropMinM), 4374.0f, isOutcrop: true, minH: 5.5f, maxH: 16.0f, outcropNativeH, outcropNativeSpan, bandCap: 2200, "fout2", oList);
+        PopulateBand(440.0f, MathF.Max(4374.0f, outcropMinM), 19683.0f, isOutcrop: true, minH: 9.0f, maxH: 24.0f, outcropNativeH, outcropNativeSpan, bandCap: 1800, "fout3", oList);
+
+        boulderXforms = bList;
+        outcropXforms = oList;
+    }
+
+    private void RebuildFarRockSectors(
+        List<MultiMeshInstance3D> sectors,
+        Mesh proxyMesh,
+        List<Transform3D> xforms,
+        float[] radialSplitsM,
+        int angularSectors,
+        string namePrefix,
+        Vector3 positionOffset)
+    {
+        for (int i = 0; i < sectors.Count; i++)
+        {
+            if (GodotObject.IsInstanceValid(sectors[i]))
+                sectors[i].QueueFree();
+        }
+        sectors.Clear();
+
+        if (proxyMesh == null || xforms == null || xforms.Count == 0)
+            return;
+
+        int radialBands = radialSplitsM.Length + 1;
+        int totalBuckets = radialBands * angularSectors;
+        var buckets = new List<Transform3D>[totalBuckets];
+
+        for (int i = 0; i < xforms.Count; i++)
+        {
+            Transform3D xf = xforms[i];
+            Vector3 p = xf.Origin;
+            float dist = MathF.Sqrt(p.X * p.X + p.Z * p.Z);
+            int rBand = 0;
+            while (rBand < radialSplitsM.Length && dist >= radialSplitsM[rBand])
+                rBand++;
+            float ang = MathF.Atan2(p.Z, p.X);
+            if (ang < 0f) ang += MathF.Tau;
+            int aSec = Math.Clamp((int)(ang / MathF.Tau * angularSectors), 0, angularSectors - 1);
+            int bIdx = rBand * angularSectors + aSec;
+            buckets[bIdx] ??= new List<Transform3D>(64);
+            buckets[bIdx].Add(xf);
+        }
+
+        Aabb meshAabb = proxyMesh.GetAabb();
+        Vector3 mMin = meshAabb.Position;
+        Vector3 mMax = meshAabb.Position + meshAabb.Size;
+        Vector3[] localCorners =
+        {
+            new(mMin.X, mMin.Y, mMin.Z), new(mMax.X, mMin.Y, mMin.Z),
+            new(mMin.X, mMax.Y, mMin.Z), new(mMax.X, mMax.Y, mMin.Z),
+            new(mMin.X, mMin.Y, mMax.Z), new(mMax.X, mMin.Y, mMax.Z),
+            new(mMin.X, mMax.Y, mMax.Z), new(mMax.X, mMax.Y, mMax.Z),
+        };
+
+        for (int bIdx = 0; bIdx < totalBuckets; bIdx++)
+        {
+            List<Transform3D> list = buckets[bIdx];
+            if (list == null || list.Count == 0)
+                continue;
+
+            var mm = new MultiMesh
+            {
+                TransformFormat = MultiMesh.TransformFormatEnum.Transform3D,
+                UseColors = false,
+                Mesh = proxyMesh,
+                InstanceCount = list.Count,
+            };
+
+            Vector3 bMin = new Vector3(float.PositiveInfinity, float.PositiveInfinity, float.PositiveInfinity);
+            Vector3 bMax = new Vector3(float.NegativeInfinity, float.NegativeInfinity, float.NegativeInfinity);
+            for (int i = 0; i < list.Count; i++)
+            {
+                Transform3D xf = list[i];
+                mm.SetInstanceTransform(i, xf);
+                for (int c = 0; c < 8; c++)
+                {
+                    Vector3 wp = xf * localCorners[c];
+                    if (wp.X < bMin.X) bMin.X = wp.X;
+                    if (wp.Y < bMin.Y) bMin.Y = wp.Y;
+                    if (wp.Z < bMin.Z) bMin.Z = wp.Z;
+                    if (wp.X > bMax.X) bMax.X = wp.X;
+                    if (wp.Y > bMax.Y) bMax.Y = wp.Y;
+                    if (wp.Z > bMax.Z) bMax.Z = wp.Z;
+                }
+            }
+
+            var tightAabb = new Aabb(bMin, (bMax - bMin).Max(new Vector3(0.5f, 0.5f, 0.5f)));
+            var mmi = new MultiMeshInstance3D
+            {
+                Name = $"{namePrefix}_{bIdx}",
+                Multimesh = mm,
+                CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
+                CustomAabb = tightAabb,
+                Position = positionOffset,
+                Visible = true,
+            };
+            AddChild(mmi);
+            sectors.Add(mmi);
+        }
     }
 
     private static void AssignImpostorMultiMesh(
@@ -9690,6 +10778,7 @@ public partial class TerrainStreamer3D : Node3D
 
     private static float[] AddRingGrid(
         TerrainField field, double originX, double originZ,
+        ConcurrentDictionary<(int SubX, int SubZ), FarEcoCellSummary> ecoCache,
         int outerHalfM, int stepM, int innerHoleSquareM, float innerHoleCircleM,
         List<Vector3> verts, List<Vector3> normals, List<float> tangents,
         List<Color> colors, List<float> custom0, List<float> custom1, List<float> custom2, List<float> custom3, List<Vector2> uvs, List<Vector2> uvs2,
@@ -9702,6 +10791,8 @@ public partial class TerrainStreamer3D : Node3D
         var gridHeights = new float[vertCount];
         int hSide = vSide + 2;
         var paddedHeights = new float[hSide * hSide];
+        var paddedWater = new byte[hSide * hSide];
+        var paddedSurfs = new byte[hSide * hSide];
         Parallel.For(0, hSide, hz =>
         {
             double wz = originZ - outerHalfM + (hz - 1) * stepM;
@@ -9710,7 +10801,10 @@ public partial class TerrainStreamer3D : Node3D
             for (int hx = 0; hx < hSide; hx++)
             {
                 double wx = originX - outerHalfM + (hx - 1) * stepM;
-                paddedHeights[row + hx] = (float)field.SampleMacroElevationMeters(Meter.Create(wx), zm).Meters().ToDisplayDouble();
+                Meter xm = Meter.Create(wx);
+                paddedHeights[row + hx] = (float)field.SampleMacroElevationMeters(xm, zm).Meters().ToDisplayDouble();
+                paddedWater[row + hx] = field.IsFarMacroWater(xm, zm) ? (byte)1 : (byte)0;
+                paddedSurfs[row + hx] = EncodeSurface(field.SampleMacroSurfaceAt(xm, zm));
             }
         });
 
@@ -9734,23 +10828,31 @@ public partial class TerrainStreamer3D : Node3D
             int hRowUp = (iz + 2) * hSide;
             int hRowDn = iz * hSide;
             int vRow = iz * vSide;
+            int lastSubX = int.MinValue;
+            int lastSubZ = int.MinValue;
+            FarEcoCellSummary lastEco = default;
+
             for (int ix = 0; ix < vSide; ix++)
             {
                 double lx = -outerHalfM + ix * stepM;
                 double wx = originX + lx;
                 int idx = vRow + ix;
                 int hx = ix + 1;
-                float y = paddedHeights[hRow + hx];
-                if (innerHoleCircleM > 0f)
+                float macroY = paddedHeights[hRow + hx];
+                // Keep true undepressed macro height in gridHeights so far impostors & rocks placed inside
+                // the inner overlap collar sit on the real terrain surface rather than sinking by 3.5 m.
+                gridHeights[idx] = macroY;
+                float y = macroY;
+                if (innerHoleCircleM > 0f && innerHoleCircleM < outerHalfM)
                 {
                     float rSq = (float)(lx * lx + lz * lz);
-                    if (rSq < 320.0f * 320.0f)
+                    float depressOuterM = innerHoleCircleM + MathF.Max(44.0f, stepM * 1.5f);
+                    if (rSq < depressOuterM * depressOuterM)
                     {
                         float rDist = MathF.Sqrt(rSq);
-                        y -= 3.5f * (1.0f - GodotMath.SmoothStep01(280.0f, 320.0f, rDist));
+                        y -= 3.5f * (1.0f - GodotMath.SmoothStep01(innerHoleCircleM + 8.0f, depressOuterM, rDist));
                     }
                 }
-                gridHeights[idx] = y;
                 float gx = (paddedHeights[hRow + hx + 1] - paddedHeights[hRow + hx - 1]) * invTwoStepM;
                 float gz = (paddedHeights[hRowUp + hx] - paddedHeights[hRowDn + hx]) * invTwoStepM;
 
@@ -9764,18 +10866,83 @@ public partial class TerrainStreamer3D : Node3D
                 ringTangents[idx4 + 3] = -1.0f;
 
                 ringUvs[idx] = new Vector2((float)(wx / 8.0), (float)(wz / 8.0));
-                ringUvs2[idx] = new Vector2(1.0f, 0.0f);
 
                 Meter farXm = Meter.Create(wx);
                 Meter farZm = Meter.Create(wz);
-                SurfaceWeights(field.SampleMacroSurfaceAt(farXm, farZm), out Color w0, out Color w1);
+                int subX = WorldGrid.WorldToCoord(WorldGridLevel.L3, farXm);
+                int subZ = WorldGrid.WorldToCoord(WorldGridLevel.L3, farZm);
+                if (subX != lastSubX || subZ != lastSubZ)
+                {
+                    lastSubX = subX;
+                    lastSubZ = subZ;
+                    lastEco = SampleCachedFarEco(field, ecoCache, subX, subZ);
+                }
+
+                float coniferCover = 1.0f - MathF.Exp(-0.52f * lastEco.ConiferLai);
+                float totalCanopyCover = 1.0f - MathF.Exp(-0.46f * (lastEco.ConiferLai + lastEco.AspenLai));
+                float canopyShade = Math.Clamp(0.68f * totalCanopyCover, 0.0f, 0.85f);
+                float contactAo = Math.Clamp(1.0f - 0.20f * coniferCover, 0.72f, 1.0f);
+                ringUvs2[idx] = new Vector2(contactAo, canopyShade);
+
+                SurfaceWeightsFromByte(paddedSurfs[hRow + hx], out Color c0, out Color c1);
+                SurfaceWeightsFromByte(paddedSurfs[hRow + hx + 1], out Color e0, out Color e1);
+                SurfaceWeightsFromByte(paddedSurfs[hRow + hx - 1], out Color w_0, out Color w_1);
+                SurfaceWeightsFromByte(paddedSurfs[hRowUp + hx], out Color s0, out Color s1);
+                SurfaceWeightsFromByte(paddedSurfs[hRowDn + hx], out Color n0, out Color n1);
+                Color w0 = (c0 * 2.0f + e0 + w_0 + s0 + n0) / 6.0f;
+                Color w1 = (c1 * 2.0f + e1 + w_1 + s1 + n1) / 6.0f;
+                // Shift meadow grass (w0.R) toward pine-needle duff (w0.G) under conifers to match loaded chunk ground tone.
+                if (coniferCover > 0.02f && w0.R > 0.001f)
+                {
+                    float moved = w0.R * (coniferCover * 0.58f);
+                    w0 = new Color(w0.R - moved, w0.G + moved, w0.B, w0.A);
+                }
+
+                bool isWater = paddedWater[hRow + hx] != 0;
+                int wE = paddedWater[hRow + hx + 1];
+                int wW = paddedWater[hRow + hx - 1];
+                int wS = paddedWater[hRowUp + hx];
+                int wN = paddedWater[hRowDn + hx];
+                bool nearWater = !isWater && (wE + wW + wS + wN) > 0;
+                if (nearWater)
+                {
+                    float wetAdd = 0.24f;
+                    float keep = 1.0f - wetAdd;
+                    w0 = new Color(w0.R * keep, w0.G * keep, w0.B * keep, w0.A * keep);
+                    w1 = new Color(w1.R * keep, w1.G * keep, w1.B * keep, w1.A * keep + wetAdd);
+                }
+
                 ringColors[idx] = w0;
                 ringCustom0[idx4 + 0] = w1.R;
                 ringCustom0[idx4 + 1] = w1.G;
                 ringCustom0[idx4 + 2] = w1.B;
                 ringCustom0[idx4 + 3] = w1.A;
-                ringCustom1[idx4 + 0] = field.IsFarMacroWater(farXm, farZm) ? 0.0f : 6.0f;
-                ringCustom1[idx4 + 3] = 1.0f;
+
+                float distWaterM = isWater ? 0.0f : (nearWater ? 2.4f : 6.0f);
+                ringCustom1[idx4 + 0] = distWaterM;
+                ringCustom1[idx4 + 1] = Math.Clamp(coniferCover * 0.34f, 0.0f, 0.45f); // canopy_deficit
+                ringCustom1[idx4 + 2] = Math.Clamp(coniferCover * 0.08f, 0.0f, 0.14f); // berm_gain
+                ringCustom1[idx4 + 3] = 1.0f;                                          // emergent_drift_mult
+
+                // CUSTOM2.xy = water distance gradient pointing away from water; CUSTOM2.zw = snow drift grad (0 on macro).
+                float wgX = nearWater ? (wW - wE) : 0.0f;
+                float wgZ = nearWater ? (wN - wS) : 0.0f;
+                float wgLen = MathF.Sqrt(wgX * wgX + wgZ * wgZ);
+                if (wgLen > 1e-4f)
+                {
+                    wgX /= wgLen;
+                    wgZ /= wgLen;
+                }
+                ringCustom2[idx4 + 0] = wgX;
+                ringCustom2[idx4 + 1] = wgZ;
+                ringCustom2[idx4 + 2] = 0.0f;
+                ringCustom2[idx4 + 3] = 0.0f;
+
+                // CUSTOM3.x = trunk radiative melt proximity under conifer canopy.
+                ringCustom3[idx4 + 0] = Math.Clamp(coniferCover * 0.16f, 0.0f, 0.25f);
+                ringCustom3[idx4 + 1] = 0.0f;
+                ringCustom3[idx4 + 2] = 0.0f;
+                ringCustom3[idx4 + 3] = 0.0f;
             }
         });
 

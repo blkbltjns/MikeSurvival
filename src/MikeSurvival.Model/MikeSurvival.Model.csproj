@@ -23,7 +23,7 @@
     <InternalsVisibleTo Include="MikeSurvival.WalkSim" />
   </ItemGroup>
 
-  <!-- Compile-time Units-system gate: blocks ToDisplayDouble() in all model files outside the shrink-only legacy cap map. -->
+  <!-- Compile-time Units-system gate: blocks ToDisplayDouble() in all model files outside the shrink-only cap map. -->
   <UsingTask TaskName="EnforceNoModelToDisplayDouble"
              TaskFactory="RoslynCodeTaskFactory"
              AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
@@ -37,16 +37,9 @@
       <Using Namespace="System.Text.RegularExpressions" />
       <Code Type="Fragment" Language="cs">
         <![CDATA[
-        var legacyCaps = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
+        var toDisplayDoubleCaps = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
         {
-            ["DynamicWaterField.cs"] = 228,
-            ["TerrainWorld.cs"] = 65,
-            ["MicroShelterField.cs"] = 43,
-            ["MacroWatershedGrid.cs"] = 34,
-            ["RockiesWeatherModel.cs"] = 30,
-            ["RockiesGeologyField.cs"] = 26,
-            ["RockiesWindField.cs"] = 25,
-            ["HydrologyField.cs"] = 18,
+            ["DynamicWaterField.cs"] = 226,
         };
         var rx = new Regex(@"\bToDisplayDouble\s*\(", RegexOptions.Compiled);
         bool ok = true;
@@ -55,7 +48,7 @@
             string fullPath = item.GetMetadata("FullPath");
             if (string.IsNullOrEmpty(fullPath) || !File.Exists(fullPath)) continue;
             string name = Path.GetFileName(fullPath);
-            int cap = legacyCaps.TryGetValue(name, out int allowed) ? allowed : 0;
+            int cap = toDisplayDoubleCaps.TryGetValue(name, out int allowed) ? allowed : 0;
             string[] lines = File.ReadAllLines(fullPath);
             int count = 0;
             int firstLine = 0;
@@ -76,7 +69,7 @@
                         $"ToDisplayDouble() is forbidden in MikeSurvival.Model ({name} has {count} call(s)). Compose through MikeSurvival.Units operators instead.");
                 else
                     Log.LogError(null, "MSU002", null, fullPath, firstLine, 1, 0, 0,
-                        $"Legacy ToDisplayDouble() cap exceeded in {name}: found {count}, max allowed {cap}. Do not add new ToDisplayDouble() calls in MikeSurvival.Model.");
+                        $"ToDisplayDouble() cap exceeded in {name}: found {count}, max allowed {cap}. Do not add new ToDisplayDouble() calls in MikeSurvival.Model.");
             }
         }
         Success = ok;

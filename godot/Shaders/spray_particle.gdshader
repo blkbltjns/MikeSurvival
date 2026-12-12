@@ -1,5 +1,6 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_never, cull_disabled, unshaded;
+#include "res://Shaders/rockies_lighting.gdshaderinc"
 
 uniform vec3 u_sun_color = vec3(1.0, 0.96, 0.90);
 uniform vec3 u_sky_color = vec3(0.55, 0.70, 0.84);
@@ -9,6 +10,7 @@ varying vec2 v_uv;
 varying vec4 v_color;
 varying float v_is_mist;
 varying float v_speed;
+varying vec3 v_world_pos;
 
 void vertex() {
     v_uv = UV;
@@ -47,12 +49,14 @@ void vertex() {
 
     vec2 centered = UV - vec2(0.5);
     vec3 world_pos = center_world + right_axis * (centered.x * width_scale) + up_axis * (centered.y * height_scale);
+    v_world_pos = world_pos;
     POSITION = PROJECTION_MATRIX * (VIEW_MATRIX * vec4(world_pos, 1.0));
 }
 
 void fragment() {
     vec2 p = (v_uv - vec2(0.5)) * 2.0;
-    vec3 atmo_light = clamp(u_sky_color * 0.60 + u_sun_color * (0.40 * clamp(u_sun_energy, 0.0, 1.4)), vec3(0.08), vec3(1.15));
+    float cloud_sh = sample_rockies_cloud_shadow(v_world_pos);
+    vec3 atmo_light = clamp(u_sky_color * 0.60 + u_sun_color * (0.40 * clamp(u_sun_energy, 0.0, 1.4)) * cloud_sh, vec3(0.0), vec3(1.15));
     float r2 = dot(p, p);
     if (r2 > 1.0) {
         discard;

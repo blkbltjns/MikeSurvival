@@ -4,8 +4,8 @@ using System.Runtime.CompilerServices;
 namespace MikeSurvival.Model;
 
 /// <summary>
-/// Pre-allocated per-thread workspace for zero-GC-allocation 300 yr (60 × 5 yr)
-/// JABOWA/FORET/SORTIE-ND individual-based spin-up over a 96 m × 96 m overlap-apron window.
+/// Pre-allocated per-thread workspace for zero-GC-allocation 300 yr (60 Ã— 5 yr)
+/// JABOWA/FORET/SORTIE-ND individual-based spin-up over a 90 m Ã— 90 m overlap-apron window.
 /// All physical arrays compose strictly through <see cref="MikeSurvival.Model"/> unit structs.
 /// </summary>
 public sealed class EcoSpinupWorkspace
@@ -18,24 +18,28 @@ public sealed class EcoSpinupWorkspace
     public const int MaxSticks = 512;
     public const int MaxStumps = 64;
 
-    // Padded 4.0 m 40°N sun-sheared Beer-Lambert canopy grid (28 x 31, zero inner bounds checks)
+    // Padded 3.0 m 40Â°N sun-sheared Beer-Lambert canopy grid over 90 m x 90 m window (34 x 38, zero inner bounds checks)
     public const int SunPad = 2;
-    public const int SunActiveW = 24;
-    public const int SunActiveH = 27;
-    public const int SunStride = SunActiveW + 2 * SunPad; // 28
-    public const int SunRows = SunActiveH + 2 * SunPad;   // 31
-    public static readonly Meter SunGridCellMeters = Meter.Create(4.0);
+    public const int SunActiveW = 30;                     // 30 * 3.0 m = 90 m
+    public const int SunActiveH = 34;                     // 90 m + 12 m Z-shadow pad = 102 m (34 * 3.0 m)
+    public const int SunStride = SunActiveW + 2 * SunPad; // 34
+    public const int SunRows = SunActiveH + 2 * SunPad;   // 38
+    public static readonly Meter SunGridCellMeters = Meter.Create(3.0);
     public static readonly Meter SunGridZPadMeters = Meter.Create(12.0); // accommodates 0.42 * 28 m = 11.76 m shadow
 
-    // Padded 8.0 m Hegyi/Reineke crowding grid (12 x 12 active + 1-cell zero border = 14 x 14)
-    public const int CrowdActive = 12;
-    public const int CrowdStride = 14;
-    public static readonly Meter CrowdCellMeters = Meter.Create(8.0);
+    // Padded L1 (6.0 m) Hegyi/Reineke crowding grid (15 x 15 active = 90 m + 1-cell zero border = 17 x 17)
+    public const int CrowdActive = 15;
+    public const int CrowdStride = 17;
+    public static readonly Meter CrowdCellMeters = WorldGrid.L1Meters;
 
-    // 4.0 m exact Euclidean trunk-spacing occupancy grid (24 x 24 = 576 buckets)
-    public const int SpaceDim = 24;
+    // 3.0 m exact Euclidean trunk-spacing occupancy grid (30 x 30 = 900 buckets covering 90 m x 90 m)
+    public const int SpaceDim = 30;
     public const int SpaceBuckets = SpaceDim * SpaceDim;
-    public static readonly Meter SpaceCellMeters = Meter.Create(4.0);
+    public static readonly Meter SpaceCellMeters = Meter.Create(3.0);
+
+    // 5 x 5 L2 (18 m) micro-tile overlap-apron window (3 x 3 core = 54 m + 18 m apron per side = 90 m)
+    public const int WindowMicroTileAxis = 5;
+    public const int WindowMicroTileCount = WindowMicroTileAxis * WindowMicroTileAxis; // 25
 
     // 32 height-order counting-sort bins (0..31 m -> O(N) tallest-to-shortest)
     public const int HeightBins = 32;
@@ -52,6 +56,7 @@ public sealed class EcoSpinupWorkspace
         public Fraction CrownLai;
         public WorldYears AgeYears;
         public Fraction LocalClimateSat;
+        public Meter LocalRegolithMeters;
         public PlantGuild Guild;
         public byte LeanByte;
         public byte YawByte;
@@ -90,7 +95,7 @@ public sealed class EcoSpinupWorkspace
     internal readonly Meter[] CrowdTreeDbh = new Meter[CrowdStride * CrowdStride];
     internal readonly Meter[] CrowdAllDbh = new Meter[CrowdStride * CrowdStride];
 
-    // Exact 4 m trunk-spacing linked-list buckets
+    // Exact 3 m trunk-spacing linked-list buckets
     internal readonly int[] SpaceHead = new int[SpaceBuckets];
     internal readonly int[] SpaceNext = new int[MaxTotalLive + 128];
     internal readonly Meter[] SpaceX = new Meter[MaxTotalLive + 128];
@@ -106,57 +111,58 @@ public sealed class EcoSpinupWorkspace
     internal readonly Fraction[] TreeLaiAbove = new Fraction[MaxLiveTrees];
     internal readonly Fraction[] ShrubLaiAbove = new Fraction[MaxLiveShrubs];
 
-    // Precomputed 6x6 micro-tile static site/climate cache
-    internal readonly EcoSiteCondition[] TileSite = new EcoSiteCondition[36];
-    internal readonly Fraction[] TileEquilSat = new Fraction[36];
-    internal readonly Meter[] TileRegolith = new Meter[36];
-    internal readonly Meter[] TileWaterTable = new Meter[36];
-    internal readonly Fraction[] TileGustThreshSq = new Fraction[36];
-    internal readonly SpeedMps[] TileGustWind = new SpeedMps[36];
-    internal readonly Fraction[] TileVpdDemandScale = new Fraction[36];
-    internal readonly Fraction[] TileBetaT = new Fraction[36 * 6];
-    internal readonly Fraction[] TileGermBase = new Fraction[36 * 5];
-    internal readonly Meter[] TileHMax = new Meter[36 * 3];
-    internal readonly Meter[] TileDMax = new Meter[36 * 3];
-    internal readonly Fraction[] TileInvDMaxHMax = new Fraction[36 * 3];
-    internal readonly Fraction[] TileB2 = new Fraction[36 * 3];
-    internal readonly Fraction[] TileB3 = new Fraction[36 * 3];
-    internal readonly Fraction[] TileKrummholz = new Fraction[36];
-    internal readonly Fraction[] TileSqrtKrummholz = new Fraction[36];
-    internal readonly Fraction[] TileCrownScale = new Fraction[36];
-    internal readonly Fraction[] TileLeafScale = new Fraction[36];
+    // Precomputed 5x5 L2 (18 m) micro-tile static site/climate cache
+    internal readonly EcoSiteCondition[] TileSite = new EcoSiteCondition[WindowMicroTileCount];
+    internal readonly Fraction[] TileEquilSat = new Fraction[WindowMicroTileCount];
+    internal readonly Meter[] TileRegolith = new Meter[WindowMicroTileCount];
+    internal readonly Meter[] TileWaterTable = new Meter[WindowMicroTileCount];
+    internal readonly Fraction[] TileGustThreshSq = new Fraction[WindowMicroTileCount];
+    internal readonly SpeedMps[] TileGustWind = new SpeedMps[WindowMicroTileCount];
+    internal readonly Fraction[] TileVpdDemandScale = new Fraction[WindowMicroTileCount];
+    internal readonly Fraction[] TileBetaT = new Fraction[WindowMicroTileCount * 6];
+    internal readonly Fraction[] TileGermBase = new Fraction[WindowMicroTileCount * 5];
+    internal readonly Meter[] TileHMax = new Meter[WindowMicroTileCount * 3];
+    internal readonly Meter[] TileDMax = new Meter[WindowMicroTileCount * 3];
+    internal readonly Fraction[] TileInvDMaxHMax = new Fraction[WindowMicroTileCount * 3];
+    internal readonly Fraction[] TileB2 = new Fraction[WindowMicroTileCount * 3];
+    internal readonly Fraction[] TileB3 = new Fraction[WindowMicroTileCount * 3];
+    internal readonly Fraction[] TileKrummholz = new Fraction[WindowMicroTileCount];
+    internal readonly Fraction[] TileSqrtKrummholz = new Fraction[WindowMicroTileCount];
+    internal readonly Fraction[] TileCrownScale = new Fraction[WindowMicroTileCount];
+    internal readonly Fraction[] TileLeafScale = new Fraction[WindowMicroTileCount];
 
     // Per-step precomputed (tile, guild) tables
-    internal readonly AreaM2[] TileWoodyLeafArea = new AreaM2[36];
-    internal readonly Fraction[] StepGrowSite = new Fraction[36 * 5];
-    internal readonly Fraction[] StepGermWeight = new Fraction[36 * 5];
-    internal readonly Fraction[] StepSurvFast = new Fraction[36 * 5];
-    internal readonly Fraction[] StepSurvSlow = new Fraction[36 * 5];
-    internal readonly Fraction[] StepRootAnch = new Fraction[36];
-    internal readonly Fraction[] StepTileMaxTreeP = new Fraction[36];
-    internal readonly Fraction[] StepTileMaxShrubP = new Fraction[36];
-    internal readonly byte[] TileViableGuildMask = new byte[36];
+    internal readonly AreaM2[] TileWoodyLeafArea = new AreaM2[WindowMicroTileCount];
+    internal readonly Fraction[] StepTileLaiDrawdown = new Fraction[WindowMicroTileCount];
+    internal readonly Fraction[] StepGrowSite = new Fraction[WindowMicroTileCount * 5];
+    internal readonly Fraction[] StepGermWeight = new Fraction[WindowMicroTileCount * 5];
+    internal readonly Fraction[] StepSurvFast = new Fraction[WindowMicroTileCount * 5];
+    internal readonly Fraction[] StepSurvSlow = new Fraction[WindowMicroTileCount * 5];
+    internal readonly Fraction[] StepRootAnch = new Fraction[WindowMicroTileCount];
+    internal readonly Fraction[] StepTileMaxTreeP = new Fraction[WindowMicroTileCount];
+    internal readonly Fraction[] StepTileMaxShrubP = new Fraction[WindowMicroTileCount];
+    internal readonly byte[] TileViableGuildMask = new byte[WindowMicroTileCount];
     internal readonly byte[] TreeHBin = new byte[MaxLiveTrees];
     internal readonly byte[] ShrubHBin = new byte[MaxLiveShrubs];
 }
 
 /// <summary>
 /// Pure deterministic, <see cref="System.Threading.Tasks.Parallel.For"/>-safe Regime 1b
-/// individual-based forest gap spin-up engine (300 yr = 60 × 5 yr; JABOWA/FORET/SORTIE-ND)
-/// operating over a 96 m × 96 m overlap-apron window (64 m core + 16 m apron on all 4 sides)
-/// with exact O(N) 40°N sun-sheared canopy shading, 8 m 3×3 Hegyi crowding, 0.90 m Euclidean
+/// individual-based forest gap spin-up engine (300 yr = 60 Ã— 5 yr; JABOWA/FORET/SORTIE-ND)
+/// operating over a 90 m Ã— 90 m overlap-apron window (L3 = 54 m core + L2 = 18 m apron on all 4 sides)
+/// with exact O(N) 40Â°N sun-sheared canopy shading, L1 (6 m) 3Ã—3 Hegyi crowding, 0.90 m Euclidean
 /// trunk spacing, Gardiner (2000) 1st-power H windthrow, Harmon (1986) diameter-scaled log decay,
-/// and core-only <see cref="EcoTree.StableId"/>-sorted commit (design/ecohydrology-design.md §2–§4).
+/// and core-only <see cref="EcoTree.StableId"/>-sorted commit (design/ecohydrology-design.md Â§2â€“Â§4).
 /// </summary>
 public static class EcohydrologySpinupEngine
 {
-    public static readonly Meter CoreSizeMeters = Meter.Create(64.0);
-    public static readonly Meter ApronSizeMeters = Meter.Create(16.0);
-    public static readonly Meter WindowSizeMeters = CoreSizeMeters + ApronSizeMeters * Fraction.Of(2.0); // 96 m
-    public static readonly AreaM2 WindowAreaM2 = AreaM2.FromRect(WindowSizeMeters, WindowSizeMeters);   // 9,216 m^2
-    public static readonly Meter MicroTileSizeMeters = Meter.Create(16.0);
-    public static readonly AreaM2 MicroTileAreaM2 = AreaM2.FromRect(MicroTileSizeMeters, MicroTileSizeMeters); // 256 m^2
-    public static readonly Fraction NorthShadowSlope = Fraction.Of(0.42); // cot(67°) at 40°N midday sun
+    public static readonly Meter CoreSizeMeters = WorldGrid.L3Meters;                                 // 54 m
+    public static readonly Meter ApronSizeMeters = WorldGrid.L2Meters;                                // 18 m
+    public static readonly Meter WindowSizeMeters = CoreSizeMeters + ApronSizeMeters * Fraction.Of(2.0); // 90 m
+    public static readonly AreaM2 WindowAreaM2 = AreaM2.FromRect(WindowSizeMeters, WindowSizeMeters); // 8,100 m^2
+    public static readonly Meter MicroTileSizeMeters = WorldGrid.L2Meters;                            // 18 m
+    public static readonly AreaM2 MicroTileAreaM2 = WorldGrid.L2AreaM2;                               // 324 m^2
+    public static readonly Fraction NorthShadowSlope = Fraction.Of(0.42); // cot(67Â°) at 40Â°N midday sun
     public static readonly Meter MinTreeSpacingMeters = Meter.Create(0.90);
     public static readonly Meter MinShrubSpacingMeters = Meter.Create(0.65);
     public const int DefaultSpinupSteps = 60; // 60 x 5 yr = 300 yr canonical
@@ -192,7 +198,7 @@ public static class EcohydrologySpinupEngine
     private static readonly Fraction FullWoodySnowFreeFrac = Fraction.Of(0.30);
     private static readonly Fraction GrowSatWeight = Fraction.Of(0.65);
     private static readonly Fraction MinSummerSatWeight = Fraction.Of(0.35);
-    private static readonly Meter QuadrantSampleOffsetMeters = Meter.Create(4.0);
+    private static readonly Meter QuadrantSampleOffsetMeters = Meter.Create(4.5);
 
     private static readonly Fraction[] G_GrowthG = new Fraction[5];
     private static readonly Fraction[] G_CrowdingGamma = new Fraction[5];
@@ -224,7 +230,7 @@ public static class EcohydrologySpinupEngine
     }
 
     /// <summary>
-    /// Executes a 300 yr individual-based spin-up for Tier-1 64 m sub-cell <c>(subX, subZ)</c>
+    /// Executes a 300 yr individual-based spin-up for Tier-1 L3 (54 m) sub-cell <c>(subX, subZ)</c>
     /// and returns a fully materialized, baseline-snapshotted <see cref="EcohydrologySubCellState"/>.
     /// Completely stateless and thread-safe when each worker supplies its own <paramref name="workspace"/>.
     /// </summary>
@@ -245,15 +251,15 @@ public static class EcohydrologySpinupEngine
         WorldYears stepYears = WorldYears.Years(Fraction.Of(300.0) / Fraction.Of(spinupSteps));
         WorldTimeSeconds wyStart = waterYearStartWorldTime ?? DefaultWaterYearStartWorldTime;
 
-        Meter coreX0 = CoreSizeMeters * Fraction.Of(subX);
-        Meter coreZ0 = CoreSizeMeters * Fraction.Of(subZ);
+        Meter coreX0 = WorldGrid.CoordMinMeters(WorldGridLevel.L3, subX);
+        Meter coreZ0 = WorldGrid.CoordMinMeters(WorldGridLevel.L3, subZ);
         Meter coreX1 = coreX0 + CoreSizeMeters;
         Meter coreZ1 = coreZ0 + CoreSizeMeters;
         Meter winX0 = coreX0 - ApronSizeMeters;
         Meter winZ0 = coreZ0 - ApronSizeMeters;
 
-        int tileX0 = subX * 4 - 1;
-        int tileZ0 = subZ * 4 - 1;
+        int tileX0 = WorldGrid.FirstChildCoord(subX) - 1;
+        int tileZ0 = WorldGrid.FirstChildCoord(subZ) - 1;
 
         bool anyWoodyViable = InitSiteTiles(
             ws, tileX0, tileZ0, siteSampler, climateSummary2mProvider,
@@ -285,7 +291,7 @@ public static class EcohydrologySpinupEngine
                 bool trackRecentStumps = year >= 280; // final 20 yr retains visible jagged lightning-split stumps on Day 0
                 StepCohort(
                     ws, worldSeed, year, stepYears, wyStart, tileX0, tileZ0, winX0, winZ0,
-                    baseSurvFast, baseSurvSlow, trackSticks, trackRecentStumps, climateSummary2mProvider,
+                    baseSurvFast, baseSurvSlow, trackSticks, trackRecentStumps, siteSampler, climateSummary2mProvider,
                     ref treeCount, ref shrubCount, ref snagCount, ref logCount, ref stickCount, ref stumpCount);
             }
         }
@@ -331,24 +337,24 @@ public static class EcohydrologySpinupEngine
         int coreChannelCount = 0;
         bool anyWoodyViable = false;
 
-        Fraction invSixteen = Fraction.One / Fraction.Of(16.0);
+        Fraction invNine = Fraction.One / Fraction.Of(9.0);
         Fraction windGateDenom = Fraction.Of(0.78) * WindthrowRefSpeedMps.Mps();
         Fraction minKrummSqrt = Fraction.Of(0.05);
 
-        for (int tz = 0; tz < 6; tz++)
+        for (int tz = 0; tz < EcoSpinupWorkspace.WindowMicroTileAxis; tz++)
         {
-            for (int tx = 0; tx < 6; tx++)
+            for (int tx = 0; tx < EcoSpinupWorkspace.WindowMicroTileAxis; tx++)
             {
-                int idx = tz * 6 + tx;
-                Meter cx = MicroTileSizeMeters * (Fraction.Of(tileX0 + tx) + Half);
-                Meter cz = MicroTileSizeMeters * (Fraction.Of(tileZ0 + tz) + Half);
+                int idx = tz * EcoSpinupWorkspace.WindowMicroTileAxis + tx;
+                Meter cx = WorldGrid.CoordCenterMeters(WorldGridLevel.L2, tileX0 + tx);
+                Meter cz = WorldGrid.CoordCenterMeters(WorldGridLevel.L2, tileZ0 + tz);
                 EcoSiteCondition sc = siteSampler(cx, cz);
                 bool tileAllSubmerged = false;
                 Fraction tileSnowFreeSeasonFactor = Fraction.One;
 
                 if (climateSummary2mProvider is not null)
                 {
-                    // Sample 5 points across the 16 m micro-tile so dry ledges and wet hollows inside one tile are both represented
+                    // Sample 5 points across the 18 m micro-tile so dry ledges and wet hollows inside one tile are both represented
                     UnifiedCell2mClimateSummary c0 = climateSummary2mProvider(cx, cz);
                     UnifiedCell2mClimateSummary c1 = climateSummary2mProvider(cx - QuadrantSampleOffsetMeters, cz - QuadrantSampleOffsetMeters);
                     UnifiedCell2mClimateSummary c2 = climateSummary2mProvider(cx + QuadrantSampleOffsetMeters, cz - QuadrantSampleOffsetMeters);
@@ -452,7 +458,7 @@ public static class EcohydrologySpinupEngine
                 }
                 ws.TileViableGuildMask[idx] = gMask;
 
-                if (tx >= 1 && tx <= 4 && tz >= 1 && tz <= 4)
+                if (tx >= 1 && tx <= 3 && tz >= 1 && tz <= 3)
                 {
                     elevSum = elevSum + sc.ElevationMeters.Meters();
                     slopeRadSum = slopeRadSum + sc.SlopeRad.Radians();
@@ -471,19 +477,19 @@ public static class EcohydrologySpinupEngine
         }
 
         coreSite = new EcoSiteCondition(
-            elevationMeters: Meter.Meters(elevSum * invSixteen),
-            slopeRad: AngleRad.Radians(slopeRadSum * invSixteen),
-            aspectNorthCos: aspectSum * invSixteen,
-            horizonShadeFrac: horizonSum * invSixteen,
-            regolithDepthMeters: Meter.Meters(regSum * invSixteen),
-            equilSoilSaturationFrac: satSum * invSixteen,
-            meanWindSpeedMps: SpeedMps.Mps(windMeanSum * invSixteen),
-            gustWindSpeedMps: SpeedMps.Mps(windGustSum * invSixteen),
+            elevationMeters: Meter.Meters(elevSum * invNine),
+            slopeRad: AngleRad.Radians(slopeRadSum * invNine),
+            aspectNorthCos: aspectSum * invNine,
+            horizonShadeFrac: horizonSum * invNine,
+            regolithDepthMeters: Meter.Meters(regSum * invNine),
+            equilSoilSaturationFrac: satSum * invNine,
+            meanWindSpeedMps: SpeedMps.Mps(windMeanSum * invNine),
+            gustWindSpeedMps: SpeedMps.Mps(windGustSum * invNine),
             prevailingWindYawRad: AngleRad.Atan2(windSinSum, windCosSum),
-            isFluvialChannel: coreChannelCount == 16,
-            worldXMeters: MicroTileSizeMeters * Fraction.Of(tileX0 + 3),
-            worldZMeters: MicroTileSizeMeters * Fraction.Of(tileZ0 + 3));
-        coreMeanGdd = DegreeDaysC.DegreeDays(gddSum * invSixteen);
+            isFluvialChannel: coreChannelCount == 9,
+            worldXMeters: WorldGrid.CoordCenterMeters(WorldGridLevel.L2, tileX0 + 2),
+            worldZMeters: WorldGrid.CoordCenterMeters(WorldGridLevel.L2, tileZ0 + 2));
+        coreMeanGdd = DegreeDaysC.DegreeDays(gddSum * invNine);
         return anyWoodyViable;
     }
 
@@ -501,6 +507,7 @@ public static class EcohydrologySpinupEngine
         ReadOnlySpan<Fraction> baseSurvSlow,
         bool trackSticks,
         bool trackRecentStumps,
+        Func<Meter, Meter, EcoSiteCondition> siteSampler,
         Func<Meter, Meter, UnifiedCell2mClimateSummary>? climateSummary2mProvider,
         ref int treeCount,
         ref int shrubCount,
@@ -515,7 +522,7 @@ public static class EcohydrologySpinupEngine
 
         int preGermTreeCount = treeCount;
         int preGermShrubCount = shrubCount;
-        RunGermination(ws, worldSeed, year, tileX0, tileZ0, winX0, winZ0, climateSummary2mProvider, ref spaceCount, ref treeCount, ref shrubCount);
+        RunGermination(ws, worldSeed, year, tileX0, tileZ0, winX0, winZ0, siteSampler, climateSummary2mProvider, ref spaceCount, ref treeCount, ref shrubCount);
         RunTreeGrowthAndMortality(ws, worldSeed, year, stepYears, winX0, winZ0, preGermTreeCount, trackSticks, hasClimate2m, baseSurvFast, baseSurvSlow, ref treeCount, ref snagCount, ref logCount, ref stickCount);
         RunTileLightningStrikes(ws, worldSeed, year, stepYears, wyStart, tileX0, tileZ0, trackSticks, trackRecentStumps, ref treeCount, ref snagCount, ref logCount, ref stickCount, ref stumpCount);
         RunShrubAndDeadwood(ws, worldSeed, year, stepYears, winX0, winZ0, preGermShrubCount, trackSticks, treeCount, hasClimate2m, baseSurvFast, baseSurvSlow, ref shrubCount, ref snagCount, ref logCount, ref stickCount);
@@ -668,14 +675,16 @@ public static class EcohydrologySpinupEngine
         Fraction shrubDryMul = (Fraction.Of(-0.15) * stepYrVal).Exp();
         LeafAreaIndex maxLocalTileLai = LeafAreaIndex.Of(8.0);
 
-        for (int idx = 0; idx < 36; idx++)
+        for (int idx = 0; idx < EcoSpinupWorkspace.WindowMicroTileCount; idx++)
         {
-            // Strictly local per-micro-tile woody LAI ensures shared 32 m overlap tiles compute
+            // Strictly local per-micro-tile woody LAI ensures shared 36 m overlap tiles compute
             // identical sSatEff across heterogeneous terrain seams (forest next to cliff/meadow/channel).
             LeafAreaIndex localTileLai = LeafAreaIndex.Min(
                 maxLocalTileLai,
                 LeafAreaIndex.FromCanopyArea(ws.TileWoodyLeafArea[idx], MicroTileAreaM2));
-            Fraction sSatEff = (ws.TileEquilSat[idx] - ws.TileVpdDemandScale[idx] * localTileLai.Index())
+            Fraction laiDrawdown = ws.TileVpdDemandScale[idx] * localTileLai.Index();
+            ws.StepTileLaiDrawdown[idx] = laiDrawdown;
+            Fraction sSatEff = (ws.TileEquilSat[idx] - laiDrawdown)
                 .LimitTo(minSat, maxSat);
             Meter hReg = ws.TileRegolith[idx];
             Meter zWt = ws.TileWaterTable[idx];
@@ -740,7 +749,7 @@ public static class EcohydrologySpinupEngine
             if (hasClimate2m)
             {
                 // Exact 2 m moisture gating occurs per candidate (wx, wz) in RunGermination so wet hollows
-                // and dry rocky ledges inside the same 16 m micro-tile never mask each other out.
+                // and dry rocky ledges inside the same 18 m micro-tile never mask each other out.
                 Fraction maxBaseTree = ws.TileGermBase[b5 + 0] + ws.TileGermBase[b5 + 1] + ws.TileGermBase[b5 + 2];
                 Fraction maxBaseShrub = ws.TileGermBase[b5 + 3] + ws.TileGermBase[b5 + 4];
                 ws.StepTileMaxTreeP[idx] = maxBaseTree > germMin
@@ -770,6 +779,7 @@ public static class EcohydrologySpinupEngine
         int tileZ0,
         Meter winX0,
         Meter winZ0,
+        Func<Meter, Meter, EcoSiteCondition> siteSampler,
         Func<Meter, Meter, UnifiedCell2mClimateSummary>? climateSummary2mProvider,
         ref int spaceCount,
         ref int treeCount,
@@ -788,14 +798,14 @@ public static class EcohydrologySpinupEngine
 
         ulong yearSeed = EcoDeterministicHash.FastMix(worldSeed ^ ((ulong)(uint)year * 0x9E3779B97F4A7C15UL));
 
-        for (int tz = 0; tz < 6; tz++)
+        for (int tz = 0; tz < EcoSpinupWorkspace.WindowMicroTileAxis; tz++)
         {
             int mz = tileZ0 + tz;
             ulong rowSeed = EcoDeterministicHash.FastMix(yearSeed ^ ((ulong)(long)mz * 0xBF58476D1CE4E5B9UL));
-            for (int tx = 0; tx < 6; tx++)
+            for (int tx = 0; tx < EcoSpinupWorkspace.WindowMicroTileAxis; tx++)
             {
                 int mx = tileX0 + tx;
-                int tileIdx = tz * 6 + tx;
+                int tileIdx = tz * EcoSpinupWorkspace.WindowMicroTileAxis + tx;
                 int b5 = tileIdx * 5;
                 ulong tileSeed = EcoDeterministicHash.FastMix(rowSeed ^ ((ulong)(long)mx * 0x94D049BB133111EBUL));
 
@@ -814,8 +824,8 @@ public static class EcohydrologySpinupEngine
 
                         Fraction rxTile = EcoDeterministicHash.Slice16ToFraction(h0, 24);
                         Fraction rzTile = EcoDeterministicHash.Slice16ToFraction(h0, 40);
-                        Meter wx = MicroTileSizeMeters * (Fraction.Of(mx) + rxTile);
-                        Meter wz = MicroTileSizeMeters * (Fraction.Of(mz) + rzTile);
+                        Meter wx = WorldGrid.CoordMinMeters(WorldGridLevel.L2, mx) + MicroTileSizeMeters * rxTile;
+                        Meter wz = WorldGrid.CoordMinMeters(WorldGridLevel.L2, mz) + MicroTileSizeMeters * rzTile;
                         Meter rx = wx - winX0;
                         Meter rz = wz - winZ0;
 
@@ -826,18 +836,29 @@ public static class EcohydrologySpinupEngine
                         Fraction localGw1 = gw1;
                         Fraction localGw2 = gw2;
                         Fraction localSat = Fraction.Zero;
+                        Meter localRegolith = ws.TileRegolith[tileIdx];
                         if (climateSummary2mProvider is not null)
                         {
                             UnifiedCell2mClimateSummary cs = climateSummary2mProvider(wx, wz);
                             if (cs.StandingWaterFrac > StandingWaterExcludeThresh || cs.SnowFreeDaysFrac < MinWoodySnowFreeFrac)
                                 continue;
+                            EcoSiteCondition localSite = siteSampler(wx, wz);
+                            if (localSite.IsFluvialChannel)
+                                continue;
                             Fraction snowScale = (cs.SnowFreeDaysFrac / FullWoodySnowFreeFrac).Limit01();
                             localSat = ComputeEffectiveClimateSat(in cs);
-                            Meter hReg = ws.TileRegolith[tileIdx];
-                            Meter zWt = ComputeWaterTableFromSat(hReg, localSat);
-                            localGw0 = ws.TileGermBase[b5 + 0] * EcoGuildCatalog.FeddesMoisture(in EcoGuildCatalog.Specs[0], localSat, hReg, zWt) * snowScale;
-                            localGw1 = ws.TileGermBase[b5 + 1] * EcoGuildCatalog.FeddesMoisture(in EcoGuildCatalog.Specs[1], localSat, hReg, zWt) * snowScale;
-                            localGw2 = ws.TileGermBase[b5 + 2] * EcoGuildCatalog.FeddesMoisture(in EcoGuildCatalog.Specs[2], localSat, hReg, zWt) * snowScale;
+                            Fraction effSat = (localSat - ws.StepTileLaiDrawdown[tileIdx]).LimitTo(Fraction.Of(0.05), Fraction.Of(0.99));
+                            localRegolith = localSite.RegolithDepthMeters;
+                            Meter zWt = ComputeWaterTableFromSat(localRegolith, effSat);
+                            localGw0 = (localRegolith >= EcoGuildCatalog.Specs[0].MinSoilDepthMeters && localSite.SlopeFrac <= EcoGuildCatalog.Specs[0].MaxSlopeFrac)
+                                ? ws.TileGermBase[b5 + 0] * EcoGuildCatalog.FeddesMoisture(in EcoGuildCatalog.Specs[0], effSat, localRegolith, zWt) * snowScale
+                                : Fraction.Zero;
+                            localGw1 = (localRegolith >= EcoGuildCatalog.Specs[1].MinSoilDepthMeters && localSite.SlopeFrac <= EcoGuildCatalog.Specs[1].MaxSlopeFrac)
+                                ? ws.TileGermBase[b5 + 1] * EcoGuildCatalog.FeddesMoisture(in EcoGuildCatalog.Specs[1], effSat, localRegolith, zWt) * snowScale
+                                : Fraction.Zero;
+                            localGw2 = (localRegolith >= EcoGuildCatalog.Specs[2].MinSoilDepthMeters && localSite.SlopeFrac <= EcoGuildCatalog.Specs[2].MaxSlopeFrac)
+                                ? ws.TileGermBase[b5 + 2] * EcoGuildCatalog.FeddesMoisture(in EcoGuildCatalog.Specs[2], effSat, localRegolith, zWt) * snowScale
+                                : Fraction.Zero;
                         }
 
                         Fraction w0 = (localGw0 > Fraction.Zero && availLight >= G_MinGermAl[0]) ? localGw0 * LightRespTol(availLight) : Fraction.Zero;
@@ -867,6 +888,7 @@ public static class EcohydrologySpinupEngine
                         nt.Guild = g;
                         nt.AgeYears = WorldYears.Years(3.0);
                         nt.LocalClimateSat = localSat;
+                        nt.LocalRegolithMeters = localRegolith;
                         nt.TileIdx = (byte)tileIdx;
                         nt.LeanByte = (byte)(((h1 >> 40) & 0xFFUL) * 45UL / 256UL);
                         nt.YawByte = (byte)(h1 >> 48);
@@ -896,8 +918,8 @@ public static class EcohydrologySpinupEngine
                         Fraction gw4 = ws.StepGermWeight[b5 + 4];
                         Fraction rxTile = EcoDeterministicHash.Slice16ToFraction(h0, 24);
                         Fraction rzTile = EcoDeterministicHash.Slice16ToFraction(h0, 40);
-                        Meter wx = MicroTileSizeMeters * (Fraction.Of(mx) + rxTile);
-                        Meter wz = MicroTileSizeMeters * (Fraction.Of(mz) + rzTile);
+                        Meter wx = WorldGrid.CoordMinMeters(WorldGridLevel.L2, mx) + MicroTileSizeMeters * rxTile;
+                        Meter wz = WorldGrid.CoordMinMeters(WorldGridLevel.L2, mz) + MicroTileSizeMeters * rzTile;
                         Meter rx = wx - winX0;
                         Meter rz = wz - winZ0;
 
@@ -907,6 +929,7 @@ public static class EcohydrologySpinupEngine
                         Fraction localGw3 = gw3;
                         Fraction localGw4 = gw4;
                         Fraction localShrubSat = Fraction.Zero;
+                        Meter localShrubRegolith = ws.TileRegolith[tileIdx];
                         bool shrubBlocked = false;
                         if (climateSummary2mProvider is not null)
                         {
@@ -917,12 +940,18 @@ public static class EcohydrologySpinupEngine
                             }
                             else
                             {
+                                EcoSiteCondition localSite = siteSampler(wx, wz);
                                 Fraction snowScale = (cs.SnowFreeDaysFrac / FullWoodySnowFreeFrac).Limit01();
                                 localShrubSat = ComputeEffectiveClimateSat(in cs);
-                                Meter hReg = ws.TileRegolith[tileIdx];
-                                Meter zWt = ComputeWaterTableFromSat(hReg, localShrubSat);
-                                localGw3 = ws.TileGermBase[b5 + 3] * EcoGuildCatalog.FeddesMoisture(in EcoGuildCatalog.Specs[3], localShrubSat, hReg, zWt) * snowScale;
-                                localGw4 = ws.TileGermBase[b5 + 4] * EcoGuildCatalog.FeddesMoisture(in EcoGuildCatalog.Specs[4], localShrubSat, hReg, zWt) * snowScale;
+                                Fraction effSat = (localShrubSat - ws.StepTileLaiDrawdown[tileIdx]).LimitTo(Fraction.Of(0.05), Fraction.Of(0.99));
+                                localShrubRegolith = localSite.RegolithDepthMeters;
+                                Meter zWt = ComputeWaterTableFromSat(localShrubRegolith, effSat);
+                                localGw3 = (localShrubRegolith >= EcoGuildCatalog.Specs[3].MinSoilDepthMeters && localSite.SlopeFrac <= EcoGuildCatalog.Specs[3].MaxSlopeFrac)
+                                    ? ws.TileGermBase[b5 + 3] * EcoGuildCatalog.FeddesMoisture(in EcoGuildCatalog.Specs[3], effSat, localShrubRegolith, zWt) * snowScale
+                                    : Fraction.Zero;
+                                localGw4 = (!localSite.IsFluvialChannel && localShrubRegolith >= EcoGuildCatalog.Specs[4].MinSoilDepthMeters && localSite.SlopeFrac <= EcoGuildCatalog.Specs[4].MaxSlopeFrac)
+                                    ? ws.TileGermBase[b5 + 4] * EcoGuildCatalog.FeddesMoisture(in EcoGuildCatalog.Specs[4], effSat, localShrubRegolith, zWt) * snowScale
+                                    : Fraction.Zero;
                             }
                         }
 
@@ -946,6 +975,7 @@ public static class EcohydrologySpinupEngine
                             ns.Guild = g;
                             ns.AgeYears = WorldYears.Years(2.0);
                             ns.LocalClimateSat = localShrubSat;
+                            ns.LocalRegolithMeters = localShrubRegolith;
                             ns.TileIdx = (byte)tileIdx;
                             ns.LeanByte = 0;
                             ns.YawByte = (byte)(h1 >> 48);
@@ -1019,9 +1049,10 @@ public static class EcohydrologySpinupEngine
             Fraction stemSurvSlow;
             if (hasClimate2m)
             {
-                Meter hReg = ws.TileRegolith[tileIdx];
-                Meter zWt = ComputeWaterTableFromSat(hReg, t.LocalClimateSat);
-                Fraction fTheta = EcoGuildCatalog.FeddesMoisture(in EcoGuildCatalog.Specs[g], t.LocalClimateSat, hReg, zWt);
+                Meter hReg = t.LocalRegolithMeters;
+                Fraction sSatEff = (t.LocalClimateSat - ws.StepTileLaiDrawdown[tileIdx]).LimitTo(Fraction.Of(0.05), Fraction.Of(0.99));
+                Meter zWt = ComputeWaterTableFromSat(hReg, sSatEff);
+                Fraction fTheta = EcoGuildCatalog.FeddesMoisture(in EcoGuildCatalog.Specs[g], sSatEff, hReg, zWt);
                 fSite = ws.TileBetaT[tileIdx * 6 + g] * fTheta;
                 Fraction drought = Fraction.One - fTheta;
                 Fraction droughtThresh = Fraction.Of(0.70);
@@ -1166,8 +1197,8 @@ public static class EcohydrologySpinupEngine
     }
 
     /// <summary>
-    /// Shared per-16 m-micro-tile convective CG lightning strike pass during 300 yr spin-up
-    /// (López &amp; Holle 1986; Eriksson 1987 / IEC 62305 h^2 electrogeometric attraction; Berger et al. 1975).
+    /// Shared per-18 m-micro-tile convective CG lightning strike pass during 300 yr spin-up
+    /// (LÃ³pez &amp; Holle 1986; Eriksson 1987 / IEC 62305 h^2 electrogeometric attraction; Berger et al. 1975).
     /// Keyed strictly by global micro-tile (mx, mz, year) for exact cross-seam invariance.
     /// </summary>
     private static void RunTileLightningStrikes(
@@ -1189,18 +1220,18 @@ public static class EcohydrologySpinupEngine
         if (treeCount == 0 && snagCount == 0)
             return;
 
-        Fraction microTileAreaKm2 = Fraction.Of(256.0 / 1_000_000.0);
+        Fraction microTileAreaKm2 = WorldGrid.L2AreaM2.SquareMeters() / Fraction.Of(1_000_000.0);
         Fraction stepYrVal = stepYears.Years();
         EcoSpinupWorkspace.LiveStem[] trees = ws.Trees;
         EcoSpinupWorkspace.SnagEntry[] snags = ws.Snags;
 
-        for (int tz = 0; tz < 6; tz++)
+        for (int tz = 0; tz < EcoSpinupWorkspace.WindowMicroTileAxis; tz++)
         {
             int mz = tileZ0 + tz;
-            for (int tx = 0; tx < 6; tx++)
+            for (int tx = 0; tx < EcoSpinupWorkspace.WindowMicroTileAxis; tx++)
             {
                 int mx = tileX0 + tx;
-                int tileIdx = tz * 6 + tx;
+                int tileIdx = tz * EcoSpinupWorkspace.WindowMicroTileAxis + tx;
                 Fraction annualFlashesKm2 = EcohydrologyField.ComputeAnnualCgFlashesPerKm2(in ws.TileSite[tileIdx]);
                 Fraction lambda = annualFlashesKm2 * microTileAreaKm2 * stepYrVal;
                 Fraction pStrike = Fraction.One - (-lambda).Exp();
@@ -1404,9 +1435,10 @@ public static class EcohydrologySpinupEngine
             Fraction shrubSurvSlow;
             if (hasClimate2m)
             {
-                Meter hReg = ws.TileRegolith[tileIdx];
-                Meter zWt = ComputeWaterTableFromSat(hReg, s.LocalClimateSat);
-                Fraction fTheta = EcoGuildCatalog.FeddesMoisture(in EcoGuildCatalog.Specs[g], s.LocalClimateSat, hReg, zWt);
+                Meter hReg = s.LocalRegolithMeters;
+                Fraction sSatEff = (s.LocalClimateSat - ws.StepTileLaiDrawdown[tileIdx]).LimitTo(Fraction.Of(0.05), Fraction.Of(0.99));
+                Meter zWt = ComputeWaterTableFromSat(hReg, sSatEff);
+                Fraction fTheta = EcoGuildCatalog.FeddesMoisture(in EcoGuildCatalog.Specs[g], sSatEff, hReg, zWt);
                 fSite = ws.TileBetaT[tileIdx * 6 + g] * fTheta;
                 if (fTheta >= Fraction.Of(0.12))
                 {
@@ -1566,17 +1598,33 @@ public static class EcohydrologySpinupEngine
         Fraction coreMeanSlope = coreSite.SlopeFrac;
         int coreTrees = 0;
         for (int i = 0; i < treeCount; i++)
-            if (InCore(ws.Trees[i].XMeters, ws.Trees[i].ZMeters, cx0, cz0, cx1, cz1)) coreTrees++;
+        {
+            ref readonly EcoSpinupWorkspace.LiveStem t = ref ws.Trees[i];
+            if (InCore(t.XMeters, t.ZMeters, cx0, cz0, cx1, cz1)
+                && PassesSeamTrunkTieBreak(ws, treeCount, snagCount, t.StableId, t.XMeters, t.ZMeters, cx0, cz0, cx1, cz1))
+            {
+                coreTrees++;
+            }
+        }
         int coreSnags = 0;
         for (int i = 0; i < snagCount; i++)
-            if (InCore(ws.Snags[i].XMeters, ws.Snags[i].ZMeters, cx0, cz0, cx1, cz1)) coreSnags++;
+        {
+            ref readonly EcoSpinupWorkspace.SnagEntry sn = ref ws.Snags[i];
+            if (InCore(sn.XMeters, sn.ZMeters, cx0, cz0, cx1, cz1)
+                && PassesSeamTrunkTieBreak(ws, treeCount, snagCount, sn.StableId, sn.XMeters, sn.ZMeters, cx0, cz0, cx1, cz1))
+            {
+                coreSnags++;
+            }
+        }
 
         EcoTree[] committedTrees = new EcoTree[coreTrees + coreSnags];
         int outIdx = 0;
         for (int i = 0; i < treeCount; i++)
         {
             ref readonly EcoSpinupWorkspace.LiveStem t = ref ws.Trees[i];
-            if (!InCore(t.XMeters, t.ZMeters, cx0, cz0, cx1, cz1)) continue;
+            if (!InCore(t.XMeters, t.ZMeters, cx0, cz0, cx1, cz1)
+                || !PassesSeamTrunkTieBreak(ws, treeCount, snagCount, t.StableId, t.XMeters, t.ZMeters, cx0, cz0, cx1, cz1))
+                continue;
             ref readonly EcoGuildSpec sp = ref EcoGuildCatalog.Specs[(int)t.Guild];
             committedTrees[outIdx++] = new EcoTree
             {
@@ -1599,7 +1647,9 @@ public static class EcohydrologySpinupEngine
         for (int i = 0; i < snagCount; i++)
         {
             ref readonly EcoSpinupWorkspace.SnagEntry sn = ref ws.Snags[i];
-            if (!InCore(sn.XMeters, sn.ZMeters, cx0, cz0, cx1, cz1)) continue;
+            if (!InCore(sn.XMeters, sn.ZMeters, cx0, cz0, cx1, cz1)
+                || !PassesSeamTrunkTieBreak(ws, treeCount, snagCount, sn.StableId, sn.XMeters, sn.ZMeters, cx0, cz0, cx1, cz1))
+                continue;
             committedTrees[outIdx++] = new EcoTree
             {
                 StableId = sn.StableId,
@@ -1725,9 +1775,14 @@ public static class EcohydrologySpinupEngine
         cell.GrassCuredBiomass = eqGrassTotal * Fraction.Of(0.70);
         cell.GrassCuringFrac = eqGrassTotal > BiomassKgPerM2.KgPerM2(1e-6) ? Fraction.Of(0.70) : Fraction.Zero;
 
-        // Match Oct-1 water-year start deciduous phenology state identically with RestoreToBaseline
+        // Match Oct-1 water-year start deciduous/semi-evergreen phenology state identically with RestoreToBaseline
         for (int g = 0; g < EcohydrologySubCellState.GuildCount; g++)
-            cell.GuildPhenology[g] = EcoGuildCatalog.Specs[g].IsEvergreen ? Fraction.One : Fraction.Of(0.25);
+        {
+            ref readonly EcoGuildSpec sp = ref EcoGuildCatalog.Specs[g];
+            cell.GuildPhenology[g] = (sp.IsEvergreen && sp.WinterBranchRatio >= Fraction.One)
+                ? Fraction.One
+                : Fraction.Of(0.25);
+        }
 
         EcohydrologyField.RecomputeAggregates(cell);
 
@@ -1791,16 +1846,16 @@ public static class EcohydrologySpinupEngine
             return;
 
         int row = cz * EcoSpinupWorkspace.SunStride + cx;
-        if (crownR <= Meter.Create(1.85))
+        if (crownR <= Meter.Create(1.50))
         {
             Fraction r = crownR.Meters();
-            Fraction fill = Fraction.Min(Fraction.One, (Fraction.Pi * r * r) / Fraction.Of(16.0));
+            Fraction fill = Fraction.Min(Fraction.One, (Fraction.Pi * r * r) / Fraction.Of(9.0));
             grid[row] = grid[row] + crownLai * fill;
         }
         else
         {
             Fraction cWeight = crownLai * Fraction.Of(0.88);
-            Fraction edgeWeight = crownLai * Fraction.Min(Fraction.Of(0.45), (crownR.Meters() - Fraction.Of(1.6)) * Fraction.Of(0.22));
+            Fraction edgeWeight = crownLai * Fraction.Min(Fraction.Of(0.45), (crownR.Meters() - Fraction.Of(1.3)) * Fraction.Of(0.25));
             grid[row] = grid[row] + cWeight;
             grid[row - 1] = grid[row - 1] + edgeWeight;
             grid[row + 1] = grid[row + 1] + edgeWeight;
@@ -1864,6 +1919,57 @@ public static class EcohydrologySpinupEngine
                 }
             }
         }
+        return true;
+    }
+
+    /// <summary>
+    /// Deterministic symmetric StableId trunk-overlap tie-breaker (&lt; 0.90 m) across L3 seams:
+    /// any core stem within 0.90 m of an L3 border yields to an overlapping stem (in core or 18 m apron)
+    /// that carries a strictly lower <see cref="EcoTree.StableId"/>.
+    /// </summary>
+    private static bool PassesSeamTrunkTieBreak(
+        EcoSpinupWorkspace ws,
+        int treeCount,
+        int snagCount,
+        ulong selfStableId,
+        Meter x,
+        Meter z,
+        Meter cx0,
+        Meter cz0,
+        Meter cx1,
+        Meter cz1)
+    {
+        bool nearSeam = (x - cx0) < MinTreeSpacingMeters
+            || (cx1 - x) < MinTreeSpacingMeters
+            || (z - cz0) < MinTreeSpacingMeters
+            || (cz1 - z) < MinTreeSpacingMeters;
+        if (!nearSeam)
+            return true;
+
+        EcoSpinupWorkspace.LiveStem[] trees = ws.Trees;
+        for (int i = 0; i < treeCount; i++)
+        {
+            ulong otherId = trees[i].StableId;
+            if (otherId == selfStableId || otherId >= selfStableId)
+                continue;
+            Fraction dx = (x - trees[i].XMeters).Meters();
+            Fraction dz = (z - trees[i].ZMeters).Meters();
+            if (dx * dx + dz * dz < MinTreeSpacingSq)
+                return false;
+        }
+
+        EcoSpinupWorkspace.SnagEntry[] snags = ws.Snags;
+        for (int i = 0; i < snagCount; i++)
+        {
+            ulong otherId = snags[i].StableId;
+            if (otherId == selfStableId || otherId >= selfStableId)
+                continue;
+            Fraction dx = (x - snags[i].XMeters).Meters();
+            Fraction dz = (z - snags[i].ZMeters).Meters();
+            if (dx * dx + dz * dz < MinTreeSpacingSq)
+                return false;
+        }
+
         return true;
     }
 

@@ -3,18 +3,18 @@ using Godot;
 
 namespace MikeSurvival.Godot;
 
-/// <summary>The walk's colour keyed to the world clock: the sky's three-stop
-/// gradient, the sun's own colour, the haze that separates distance, the light
-/// that falls on the ground and the body, and the clouds. One table of keyframes
-/// through the day, interpolated between; every layer reads its colours from
-/// here, so the whole scene turns together and dawn, noon, and dusk each read
-/// as themselves.</summary>
+/// <summary>The walk's colour keyed to actual solar elevation angle from
+/// RockiesWeatherModel: the sky's three-stop gradient, the sun's own colour,
+/// the haze that separates distance, the light that falls on the ground and
+/// the body, and the clouds. Because stops are indexed by true solar altitude
+/// rather than fixed wall-clock hours, winter 06:00 stays dark pre-dawn and
+/// June 19:30 stays warm late-afternoon light.</summary>
 public static class Palette
 {
-    /// <summary>One keyframe of the day's light: the hour it holds at and
-    /// every colour the scene takes there.</summary>
+    /// <summary>One keyframe of the day's light: the solar elevation angle (deg)
+    /// it holds at and every colour the scene takes there.</summary>
     public readonly record struct Key(
-        double Hour,
+        double SolarElevationDeg,
         Color SkyTop,
         Color SkyMid,
         Color SkyHorizon,
@@ -23,112 +23,106 @@ public static class Palette
         Color Light,
         Color Cloud);
 
-    private static readonly Key[] Keys =
+    private static readonly Key[] ElevationKeys =
     {
-        // Deep night: the sky nearly black, the ground lit by moonlight only.
-        new(0.0, new Color(0.020f, 0.035f, 0.090f), new Color(0.040f, 0.065f, 0.150f),
+        // Deep night (astronomical darkness, sun <= -18 deg): moonlight only.
+        new(-18.0, new Color(0.020f, 0.035f, 0.090f), new Color(0.040f, 0.065f, 0.150f),
             new Color(0.090f, 0.110f, 0.190f), new Color(0.780f, 0.830f, 0.950f),
             new Color(0.070f, 0.095f, 0.180f), new Color(0.300f, 0.370f, 0.540f),
             new Color(0.090f, 0.120f, 0.220f)),
-        // The first grey light, with the stars still up.
-        new(4.6, new Color(0.045f, 0.070f, 0.160f), new Color(0.110f, 0.130f, 0.240f),
+        // Nautical twilight (-10 deg): first grey light, stars still up.
+        new(-10.0, new Color(0.045f, 0.070f, 0.160f), new Color(0.110f, 0.130f, 0.240f),
             new Color(0.300f, 0.220f, 0.290f), new Color(0.850f, 0.780f, 0.780f),
             new Color(0.170f, 0.190f, 0.290f), new Color(0.420f, 0.460f, 0.620f),
             new Color(0.220f, 0.220f, 0.320f)),
-        // Sunrise: the warm band along the horizon, the light long and gold.
-        new(6.0, new Color(0.150f, 0.290f, 0.540f), new Color(0.520f, 0.500f, 0.620f),
-            new Color(0.960f, 0.640f, 0.420f), new Color(1.000f, 0.720f, 0.440f),
-            new Color(0.700f, 0.600f, 0.620f), new Color(1.120f, 0.940f, 0.790f),
-            new Color(0.880f, 0.640f, 0.560f)),
-        // Morning.
-        new(7.8, new Color(0.270f, 0.510f, 0.800f), new Color(0.590f, 0.730f, 0.880f),
-            new Color(0.860f, 0.900f, 0.900f), new Color(1.000f, 0.950f, 0.840f),
-            new Color(0.790f, 0.850f, 0.910f), new Color(1.060f, 1.000f, 0.950f),
-            new Color(0.940f, 0.950f, 0.970f)),
-        // Midday: the flattest, brightest light of the day.
-        new(12.0, new Color(0.230f, 0.470f, 0.800f), new Color(0.530f, 0.710f, 0.910f),
-            new Color(0.790f, 0.880f, 0.960f), new Color(1.000f, 0.985f, 0.940f),
-            new Color(0.760f, 0.840f, 0.930f), new Color(1.030f, 1.030f, 1.010f),
-            new Color(0.980f, 0.985f, 1.000f)),
-        // Afternoon, the light beginning to warm.
-        new(16.0, new Color(0.250f, 0.480f, 0.790f), new Color(0.600f, 0.720f, 0.880f),
-            new Color(0.900f, 0.870f, 0.790f), new Color(1.000f, 0.930f, 0.760f),
-            new Color(0.800f, 0.820f, 0.870f), new Color(1.060f, 0.990f, 0.890f),
-            new Color(0.950f, 0.930f, 0.920f)),
-        // Golden hour.
-        new(18.4, new Color(0.190f, 0.350f, 0.660f), new Color(0.600f, 0.560f, 0.660f),
-            new Color(0.980f, 0.700f, 0.420f), new Color(1.000f, 0.700f, 0.400f),
-            new Color(0.850f, 0.660f, 0.570f), new Color(1.150f, 0.880f, 0.680f),
-            new Color(0.920f, 0.700f, 0.600f)),
-        // Dusk: the last colour draining out of the west.
-        new(20.0, new Color(0.090f, 0.150f, 0.350f), new Color(0.280f, 0.270f, 0.460f),
+        // Civil twilight (-3.5 deg): warm glow on the horizon, colour draining.
+        new(-3.5, new Color(0.090f, 0.150f, 0.350f), new Color(0.280f, 0.270f, 0.460f),
             new Color(0.680f, 0.420f, 0.400f), new Color(0.950f, 0.550f, 0.420f),
             new Color(0.400f, 0.350f, 0.480f), new Color(0.700f, 0.620f, 0.720f),
             new Color(0.360f, 0.340f, 0.470f)),
-        // Night closing in.
-        new(21.6, new Color(0.035f, 0.055f, 0.140f), new Color(0.070f, 0.095f, 0.195f),
-            new Color(0.150f, 0.155f, 0.270f), new Color(0.800f, 0.840f, 0.950f),
-            new Color(0.130f, 0.150f, 0.260f), new Color(0.380f, 0.430f, 0.600f),
-            new Color(0.140f, 0.160f, 0.270f)),
-        // Back to deep night, so the day wraps.
-        new(24.0, new Color(0.020f, 0.035f, 0.090f), new Color(0.040f, 0.065f, 0.150f),
-            new Color(0.090f, 0.110f, 0.190f), new Color(0.780f, 0.830f, 0.950f),
-            new Color(0.070f, 0.095f, 0.180f), new Color(0.300f, 0.370f, 0.540f),
-            new Color(0.090f, 0.120f, 0.220f)),
+        // Golden hour / sunrise-sunset (+2.0 deg): warm gold horizon, long light.
+        new(2.0, new Color(0.170f, 0.320f, 0.600f), new Color(0.560f, 0.530f, 0.640f),
+            new Color(0.970f, 0.670f, 0.420f), new Color(1.000f, 0.710f, 0.420f),
+            new Color(0.780f, 0.630f, 0.600f), new Color(1.135f, 0.910f, 0.735f),
+            new Color(0.900f, 0.670f, 0.580f)),
+        // Low sun (+12.0 deg): warm early morning / late afternoon.
+        new(12.0, new Color(0.250f, 0.480f, 0.790f), new Color(0.600f, 0.720f, 0.880f),
+            new Color(0.900f, 0.870f, 0.790f), new Color(1.000f, 0.930f, 0.760f),
+            new Color(0.800f, 0.820f, 0.870f), new Color(1.060f, 0.990f, 0.890f),
+            new Color(0.950f, 0.930f, 0.920f)),
+        // Mid-angle daylight (+26.0 deg): crisp winter noon / morning-afternoon.
+        new(26.0, new Color(0.270f, 0.510f, 0.800f), new Color(0.590f, 0.730f, 0.880f),
+            new Color(0.860f, 0.900f, 0.900f), new Color(1.000f, 0.950f, 0.840f),
+            new Color(0.790f, 0.850f, 0.910f), new Color(1.060f, 1.000f, 0.950f),
+            new Color(0.940f, 0.950f, 0.970f)),
+        // High midday sun (+55.0 deg): bright alpine zenith.
+        new(55.0, new Color(0.230f, 0.470f, 0.800f), new Color(0.530f, 0.710f, 0.910f),
+            new Color(0.790f, 0.880f, 0.960f), new Color(1.000f, 0.985f, 0.940f),
+            new Color(0.760f, 0.840f, 0.930f), new Color(1.030f, 1.030f, 1.010f),
+            new Color(0.980f, 0.985f, 1.000f)),
     };
 
-    /// <summary>The day's light at an hour of the day, interpolated between
-    /// the keyframes either side of it.</summary>
+    /// <summary>The scene's light at a true solar elevation angle in degrees
+    /// (from RockiesWeatherModel.SunDirY), interpolated between keyframes.</summary>
+    public static Key AtSolarElevation(double solarElevationDeg)
+    {
+        if (solarElevationDeg <= ElevationKeys[0].SolarElevationDeg)
+            return ElevationKeys[0];
+        Key last = ElevationKeys[ElevationKeys.Length - 1];
+        if (solarElevationDeg >= last.SolarElevationDeg)
+            return last;
+
+        for (int i = 0; i + 1 < ElevationKeys.Length; i++)
+        {
+            Key from = ElevationKeys[i];
+            Key to = ElevationKeys[i + 1];
+            if (solarElevationDeg < from.SolarElevationDeg || solarElevationDeg > to.SolarElevationDeg)
+                continue;
+            float span = (float)(to.SolarElevationDeg - from.SolarElevationDeg);
+            float t = span <= 0.0f ? 0.0f : (float)((solarElevationDeg - from.SolarElevationDeg) / span);
+            return new Key(solarElevationDeg,
+                from.SkyTop.Lerp(to.SkyTop, t),
+                from.SkyMid.Lerp(to.SkyMid, t),
+                from.SkyHorizon.Lerp(to.SkyHorizon, t),
+                from.Sun.Lerp(to.Sun, t),
+                from.Haze.Lerp(to.Haze, t),
+                from.Light.Lerp(to.Light, t),
+                from.Cloud.Lerp(to.Cloud, t));
+        }
+        return ElevationKeys[0];
+    }
+
+    /// <summary>The scene's light at a true solar elevation angle thinned by overcast.</summary>
+    public static Key AtSolarElevation(double solarElevationDeg, float overcast)
+        => ApplyOvercast(AtSolarElevation(solarElevationDeg), overcast);
+
+    /// <summary>Convenience overload mapping an equinox hour-of-day to solar elevation (40 deg N).</summary>
     public static Key At(double hour)
     {
-        double H = ((hour % 24.0) + 24.0) % 24.0;
-        for (int i = 0; i + 1 < Keys.Length; i++)
-        {
-            Key From = Keys[i];
-            Key To = Keys[i + 1];
-            if (H < From.Hour || H > To.Hour) continue;
-            float Span = (float)(To.Hour - From.Hour);
-            float T = Span <= 0.0f ? 0.0f : (float)((H - From.Hour) / Span);
-            return new Key(H,
-                From.SkyTop.Lerp(To.SkyTop, T),
-                From.SkyMid.Lerp(To.SkyMid, T),
-                From.SkyHorizon.Lerp(To.SkyHorizon, T),
-                From.Sun.Lerp(To.Sun, T),
-                From.Haze.Lerp(To.Haze, T),
-                From.Light.Lerp(To.Light, T),
-                From.Cloud.Lerp(To.Cloud, T));
-        }
-        return Keys[0];
+        double h = ((hour % 24.0) + 24.0) % 24.0;
+        double haRad = (h - 12.0) * (Math.PI / 12.0);
+        double sinElev = Math.Cos(40.0 * Math.PI / 180.0) * Math.Cos(haRad);
+        double elevDeg = Math.Asin(Math.Clamp(sinElev, -1.0, 1.0)) * (180.0 / Math.PI);
+        return AtSolarElevation(elevDeg);
     }
 
-    /// <summary>The day's light thinned by weather: an overcast takes the sun
-    /// out, greys the sky toward its own cloud, thickens the haze, and leaves
-    /// the land lit flatly.</summary>
+    /// <summary>Convenience overload mapping an equinox hour-of-day and overcast.</summary>
     public static Key At(double hour, float overcast)
+        => ApplyOvercast(At(hour), overcast);
+
+    private static Key ApplyOvercast(Key look, float overcast)
     {
-        Key Look = At(hour);
-        float O = Mathf.Clamp(overcast, 0.0f, 1.0f);
-        if (O <= 0.001f) return Look;
-        var Grey = new Color(0.46f, 0.49f, 0.53f);
-        Color CloudSky = Look.Cloud.Lerp(Grey, 0.55f);
-        return new Key(Look.Hour,
-            Look.SkyTop.Lerp(CloudSky.Darkened(0.42f), O),
-            Look.SkyMid.Lerp(CloudSky.Darkened(0.14f), O),
-            Look.SkyHorizon.Lerp(CloudSky.Lerp(Colors.White, 0.28f), O),
-            Look.Sun.Lerp(Grey, O * 0.80f),
-            Look.Haze.Lerp(CloudSky.Lerp(Colors.White, 0.10f), O * 0.85f),
-            Look.Light.Lerp(new Color(0.64f, 0.66f, 0.68f), O * 0.72f),
-            Look.Cloud.Lerp(CloudSky.Darkened(0.18f), O));
+        float o = Mathf.Clamp(overcast, 0.0f, 1.0f);
+        if (o <= 0.001f) return look;
+        var grey = new Color(0.46f, 0.49f, 0.53f);
+        Color cloudSky = look.Cloud.Lerp(grey, 0.55f);
+        return new Key(look.SolarElevationDeg,
+            look.SkyTop.Lerp(cloudSky.Darkened(0.42f), o),
+            look.SkyMid.Lerp(cloudSky.Darkened(0.14f), o),
+            look.SkyHorizon.Lerp(cloudSky.Lerp(Colors.White, 0.28f), o),
+            look.Sun.Lerp(grey, o * 0.80f),
+            look.Haze.Lerp(cloudSky.Lerp(Colors.White, 0.10f), o * 0.85f),
+            look.Light.Lerp(new Color(0.64f, 0.66f, 0.68f), o * 0.72f),
+            look.Cloud.Lerp(cloudSky.Darkened(0.18f), o));
     }
-
-    /// <summary>The sun's height, -1 at its lowest and +1 overhead: up from
-    /// 06:00, over the top at noon, down by 18:00.</summary>
-    public static float Elevation(double hour)
-        => (float)Math.Sin(((((hour % 24.0) + 24.0) % 24.0) - 6.0) / 12.0 * Math.PI);
-
-    /// <summary>Where the sun stands across the sky, 0 at the western edge
-    /// and 1 at the eastern: up in the east at dawn, overhead at noon, down
-    /// in the west at dusk.</summary>
-    public static float Azimuth(double hour)
-        => (float)(1.0 - ((((hour % 24.0) + 24.0) % 24.0) - 6.0) / 12.0);
 }

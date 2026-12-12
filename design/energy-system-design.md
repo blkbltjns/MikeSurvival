@@ -17,7 +17,7 @@ measure as a type. The type system has two layers:
   `HourOfDay`, `MassKg`, `LoadKg`, `SpeedMps`, `GradePct`,
   `PowerW`, `StrengthPct`, `ReserveTankPct`, `GlycogenPct`, `EimdPct`,
   `DemandPct`, `RelativeDemandPct`, `FoodFraction`,
-  `SlowShareFraction`, `RefuelRateFraction`, `CapacityFraction`, `TerrainFraction`, `EnergyJ`, `PctPerHour`,
+  `SlowShareFraction`, `RateScaleFraction`, `CapacityFraction`, `TerrainMultiplier`, `EnergyJ`, `PctPerHour`,
   `PctPoints`, `PixelsPerMetre`, and `Fraction`. Built from
   other quantities, never from raw. Signatures, fields, and persisted state
   carry these; `ReserveTankPct` and `DemandPct` are different types precisely
@@ -40,9 +40,9 @@ cannot claim to be metres. A law's arithmetic composes through the types' own
 operators — a pace times a stretch of world time is a length, a difference of
 two tank readings is a tank difference, a rate times world hours is a run of
 points — and reads the dimensionless figure a fitted formula or a tau law
-needs through a named door on the type (`ReservePct.Fraction()`, `SpeedMps.Mps()`,
+needs through a named door on the type (`ReserveTankPct.Fraction()`, `SpeedMps.Mps()`,
 `PowerW.W()`), then builds its answer through the matching factory
-(`PowerW.W(figure)`, `ReservePct.Pct(figure)`), which names the unit once, at
+(`PowerW.W(figure)`, `ReserveTankPct.Pct(figure)`), which names the unit once, at
 the point where the number becomes a quantity again.
 
 The raw number inside a quantity is internal to `MikeSurvival.Units`, and the
@@ -54,12 +54,11 @@ no unit type publishes its raw value. Where the instrument tier needs a figure
 for a table or a display, it reads the type's own formatting; where it needs a
 number for arithmetic, it works in `Fraction` through the named doors.
 
-Arithmetic sequences are kept verbatim — same order, same operands, same
-operations, deliberate multiply order included — so a typed result carries the
-same digits as the untyped one it replaced. Comparisons round before they
-decide, which is where the type system is allowed to differ: dust never
-settles a threshold. The persisted save carries the types' own figures rather
-than raw doubles, so the state that crosses a save boundary is typed too.
+Arithmetic sequences preserve exact operand order and operation structure for
+deterministic reproducibility. Comparisons round before they decide, so
+floating-point dust never settles a threshold. The persisted save carries the
+types' own figures rather than raw doubles, so the state that crosses a save
+boundary is typed too.
 
 The markers are attributes: `[Unit]` on every measurement type (base and
 quantity — attributes are tooling metadata about types, not capability
@@ -119,7 +118,7 @@ transitions are the tick's intra-group steps: the tank's drain against the
 group's own limit
 (`ApplyReserveDrain`), the paired-pool refill toward the ceiling
 (`StepReserve`), the strength dose and its pool clearing
-(`ApplyStrengthDose`, `StepStrength`), and the coupling arming and
+(`ApplyStrengthLoss`, `StepStrength`), and the coupling arming and
 countdown (`StepCoupling`). Exhaustion is not a transition and keeps no
 state of its own: it is read off the tank each time it is asked (see the
 reserve bullet below). The felt read is a projection over the state
@@ -138,7 +137,7 @@ Which group a group is — the identity the demand tables, the tank sizes and
 the persistence keys are written against — is `GroupKind` (legs, arms,
 back). The groups and the fuel store are the body's machinery, internal to
 the model assembly. The instrument tier — the model's own suite, the
-scenario harness, the body bench, and the dev-walk bridge — reads them at
+scenario harness, and the dev-walk bridge — reads them at
 the moment of display through the per-group reads on `BodyState` and the
 group objects' own typed properties (`ReservePctOf(group)`, the group's
 `ReservePct`, `StrengthPct`, `DescribeFelt`).
@@ -712,7 +711,7 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   The capability line names a body part only when one of its components
   bottoms out at its table's worst band, and never repeats the legs'
   line — the Legs column carries it; the higher bands' part words
-  belong to the bench's per-group lines. The night's sleep row renders
+  belong to the per-group status lines. The night's sleep row renders
   one felt statement — the morning line the next 06:00 row opens with —
   and nothing else, so no second quantity reads against the line. The
   diary's food cell shows the meal on its hour — the first of the block
@@ -720,16 +719,24 @@ time, on a clock between the minutes-scale reserve and the days-scale damage.
   repeated meal text never reads as a claim the character ate it four
   times.
 
-## Capacities (slow trainable state)
+## Baseline capacities
 
-- `Vo2maxMlPerKgMin` (fast blood-volume pool + slow central/mitochondrial
-  pool), `CpChoLossFrac`, `EimdCostFrac`, `EconFrac`, `GlycogenStoreG` — each
-  with a record of how much
-  work drives it, how fast it is gained and lost, and how long adaptation
-  takes in real life.
-- `StrengthFreshPct` per group — fresh max is itself trainable, and follows
-  the same gain-and-loss accounting as the other capacities.
-- Capacities = what the body *can* do; stores = what it *has right now*.
+`Energy` defines the reference survivor's baseline physiological constants:
+
+- `Vo2maxMlPerKgMin` (`42.0` ml/kg/min, yielding `Vo2maxWatts` ≈ 1,170 W at the
+  80 kg reference `MassKg`), `CriticalPowerFreshWatts` (`0.70 × Vo2maxWatts` ≈
+  819 W), `GlycogenStoreG` (200 g working-muscle glycogen), `StrengthFreshPct`
+  (100% fresh max per muscle group), `CpChoLossFrac` (0.15 substrate depletion
+  ceiling on critical power), and `EimdCostFrac` (0.13 downhill running-economy
+  slope, saturating at `EimdCostMaxFrac` = 0.07).
+- Live effective capacities (`EffectiveVo2maxWatts`, `CriticalPowerWatts`, and
+  per-group sustainable limits) scale dynamically from these baselines by lean
+  body mass (`LeanMassKg / 68 kg`), muscle-group strength, EIMD, substrate,
+  circadian phase, thermal/hydration strain (`vitals-systems-design.md`), and
+  acute hypobaric altitude scaling of `VO2max` and `CriticalPower` above
+  ~1,500 m ASL (`body-design.md`, `vitals-systems-design.md`).
+- Capacities = what the body *can* do under current physiology and altitude;
+  stores = what it *has right now*.
 
 ## Sleep
 

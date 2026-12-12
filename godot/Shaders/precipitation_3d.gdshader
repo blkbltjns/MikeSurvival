@@ -1,5 +1,6 @@
 shader_type spatial;
 render_mode blend_mix, depth_draw_never, cull_disabled, unshaded, fog_disabled;
+#include "res://Shaders/rockies_lighting.gdshaderinc"
 
 uniform vec3 u_box_size = vec3(18.0, 11.0, 18.0);
 uniform vec3 u_box_center = vec3(0.0);
@@ -330,11 +331,12 @@ void fragment() {
     float denom = max(1.0 + g * g - 2.0 * g * cos_theta, 0.05);
     float hg = (1.0 - g * g) / (12.5663706 * pow(denom, 1.5));
 
+    float cloud_sh = sample_rockies_cloud_shadow(v_world_pos);
     vec3 sky_amb = u_sky_horizon * 0.62 + u_sky_zenith * 0.28;
-    vec3 sun_scatter = u_sun_color * (0.28 + 0.72 * min(hg * 1.45, 2.4));
+    vec3 sun_scatter = u_sun_color * (0.28 + 0.72 * min(hg * 1.45, 2.4)) * cloud_sh;
     vec3 lit_col = v_is_snow > 0.5
         ? (sky_amb + sun_scatter) * vec3(0.96, 0.98, 1.0) * sparkle * 1.28
-        : (sky_amb * 0.85 + sun_scatter * 0.85 + vec3(0.04, 0.05, 0.08)) * vec3(0.84, 0.90, 1.0);
+        : (sky_amb * 0.85 + sun_scatter * 0.85) * vec3(0.84, 0.90, 1.0);
 
     // Attenuate alpha by fog transmittance without blending ALBEDO so particles vanish cleanly under high FogAerialPerspective.
     float cam_dist = length(v_world_pos - CAMERA_POSITION_WORLD);

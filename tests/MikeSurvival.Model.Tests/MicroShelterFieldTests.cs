@@ -15,8 +15,8 @@ public sealed class MicroShelterFieldTests
             windXMps: SpeedMps.Mps(Fraction.Of(windXMps)),
             windZMps: SpeedMps.Mps(Fraction.Of(windZMps)),
             speedMps: SpeedMps.Mps(Fraction.Of(speed)),
-            windAzimuthRad: (float)azRad,
-            shelterIndexSxRad: 0.0f,
+            windAzimuthRad: AngleRad.Radians(azRad),
+            shelterIndexSxRad: AngleRad.Zero,
             topographicWeightFrac: Fraction.One,
             thermalSlopeSpeedMps: SpeedMps.Mps(Fraction.Zero),
             snowDriftMultiplierFrac: Fraction.One,
@@ -35,7 +35,7 @@ public sealed class MicroShelterFieldTests
             widthMeters: Meter.Create(2.0),
             lengthMeters: Meter.Create(2.0),
             heightMeters: Meter.Create(2.0),
-            yawRadians: 0.0f,
+            yawRadians: AngleRad.Zero,
             porosityFrac: Fraction.Zero,
             albedoFrac: Fraction.Of(0.22));
         var obstacles = new List<MicroObstacle> { boulder };
@@ -43,12 +43,12 @@ public sealed class MicroShelterFieldTests
         // 1.0 H leeward pocket (x = 2.0 m, z = 0.0 m): sheltered < 0.5x ambient, elevated wake turbulence.
         MicroShelterSample leePocket = MicroShelterField.Evaluate(
             Meter.Create(2.0), Meter.Zero, Meter.Zero, Meter.Create(1.6),
-            ambient, 0.0f, 1.0f, 0.0f, obstacles);
+            ambient, Fraction.Zero, Fraction.One, Fraction.Zero, obstacles);
 
         // Lateral flank (x = 0.5 m, z = 1.65 m): horseshoe wrap-around jet accelerates > 1.15x ambient.
         MicroShelterSample flankJet = MicroShelterField.Evaluate(
             Meter.Create(0.5), Meter.Zero, Meter.Create(1.65), Meter.Create(1.6),
-            ambient, 0.0f, 1.0f, 0.0f, obstacles);
+            ambient, Fraction.Zero, Fraction.One, Fraction.Zero, obstacles);
 
         Assert.True(leePocket.IsInLeePocket, "Expected 1.0 H lee behind boulder to be flagged in lee pocket.");
         Assert.True(leePocket.MeanWindSpeedMps < SpeedMps.Mps(Fraction.Of(5.0)),
@@ -74,7 +74,7 @@ public sealed class MicroShelterFieldTests
             new MicroObstacle(
                 Meter.Zero, Meter.Zero, Meter.Zero,
                 wideCrossSection, thickness, height,
-                0.0f, Fraction.Zero, Fraction.Of(0.20)),
+                AngleRad.Zero, Fraction.Zero, Fraction.Of(0.20)),
         };
 
         var porousConifer = new List<MicroObstacle>
@@ -82,17 +82,17 @@ public sealed class MicroShelterFieldTests
             new MicroObstacle(
                 Meter.Zero, Meter.Zero, Meter.Zero,
                 wideCrossSection, thickness, height,
-                0.0f, Fraction.Of(0.45), Fraction.Of(0.14)),
+                AngleRad.Zero, Fraction.Of(0.45), Fraction.Of(0.14)),
         };
 
         // 10 H downwind = 25.0 m behind the 2.5 m barrier.
         Meter x10H = Meter.Create(25.0);
         MicroShelterSample solid10H = MicroShelterField.Evaluate(
             x10H, Meter.Zero, Meter.Zero, Meter.Create(1.6),
-            ambient, 0.0f, 1.0f, 0.0f, solidWall);
+            ambient, Fraction.Zero, Fraction.One, Fraction.Zero, solidWall);
         MicroShelterSample porous10H = MicroShelterField.Evaluate(
             x10H, Meter.Zero, Meter.Zero, Meter.Create(1.6),
-            ambient, 0.0f, 1.0f, 0.0f, porousConifer);
+            ambient, Fraction.Zero, Fraction.One, Fraction.Zero, porousConifer);
 
         Assert.True(porous10H.MeanWindSpeedMps < solid10H.MeanWindSpeedMps,
             $"Expected porous 0.45 windbreak at 10 H ({porous10H.MeanWindSpeedMps}) < solid wall ({solid10H.MeanWindSpeedMps}).");
@@ -110,16 +110,16 @@ public sealed class MicroShelterFieldTests
             new MicroObstacle(
                 Meter.Zero, Meter.Zero, Meter.Zero,
                 Meter.Create(0.65), Meter.Create(4.0), Meter.Create(0.65),
-                (float)(Math.PI * 0.5), Fraction.Zero, Fraction.Of(0.18)),
+                AngleRad.Radians(Math.PI * 0.5), Fraction.Zero, Fraction.Of(0.18)),
         };
 
         Meter leeX = Meter.Create(0.9);
         MicroShelterSample crouching = MicroShelterField.Evaluate(
             leeX, Meter.Zero, Meter.Zero, Meter.Create(0.55),
-            ambient, 0.0f, 1.0f, 0.0f, fallenLog);
+            ambient, Fraction.Zero, Fraction.One, Fraction.Zero, fallenLog);
         MicroShelterSample standing = MicroShelterField.Evaluate(
             leeX, Meter.Zero, Meter.Zero, Meter.Create(1.60),
-            ambient, 0.0f, 1.0f, 0.0f, fallenLog);
+            ambient, Fraction.Zero, Fraction.One, Fraction.Zero, fallenLog);
 
         Assert.True(crouching.MeanWindSpeedMps < standing.MeanWindSpeedMps * Fraction.Of(0.65),
             $"Expected crouching body ({crouching.MeanWindSpeedMps}) to get substantially stronger log shelter than standing ({standing.MeanWindSpeedMps}).");
@@ -132,9 +132,9 @@ public sealed class MicroShelterFieldTests
     {
         LocalWindSample calm = MakeAmbientWind(1.0, 0.0);
         // Low southern sun (+Z South, elevation ~26.6 deg: sunDir = (0, 0.5, 1.0)).
-        float sunX = 0.0f;
-        float sunY = 0.5f;
-        float sunZ = 1.0f;
+        Fraction sunX = Fraction.Zero;
+        Fraction sunY = Fraction.Of(0.5);
+        Fraction sunZ = Fraction.One;
 
         // 1. Obstacle directly south (z = +3.0 m) between low sun and survivor at origin blocks direct sun.
         var graniteSouth = new List<MicroObstacle>
@@ -142,14 +142,14 @@ public sealed class MicroShelterFieldTests
             new MicroObstacle(
                 Meter.Zero, Meter.Create(3.0), Meter.Zero,
                 Meter.Create(3.0), Meter.Create(3.0), Meter.Create(3.0),
-                0.0f, Fraction.Zero, Fraction.Of(0.22)),
+                AngleRad.Zero, Fraction.Zero, Fraction.Of(0.22)),
         };
         var snowbankSouth = new List<MicroObstacle>
         {
             new MicroObstacle(
                 Meter.Zero, Meter.Create(3.0), Meter.Zero,
                 Meter.Create(3.0), Meter.Create(3.0), Meter.Create(3.0),
-                0.0f, Fraction.Zero, Fraction.Of(0.72)),
+                AngleRad.Zero, Fraction.Zero, Fraction.Of(0.72)),
         };
 
         MicroShelterSample shadedByGranite = MicroShelterField.Evaluate(
@@ -170,14 +170,14 @@ public sealed class MicroShelterFieldTests
             new MicroObstacle(
                 Meter.Zero, Meter.Create(-3.0), Meter.Zero,
                 Meter.Create(3.0), Meter.Create(3.0), Meter.Create(3.0),
-                0.0f, Fraction.Zero, Fraction.Of(0.22)),
+                AngleRad.Zero, Fraction.Zero, Fraction.Of(0.22)),
         };
         var snowbankNorth = new List<MicroObstacle>
         {
             new MicroObstacle(
                 Meter.Zero, Meter.Create(-3.0), Meter.Zero,
                 Meter.Create(3.0), Meter.Create(3.0), Meter.Create(3.0),
-                0.0f, Fraction.Zero, Fraction.Of(0.72)),
+                AngleRad.Zero, Fraction.Zero, Fraction.Of(0.72)),
         };
 
         MicroShelterSample sunlitGranite = MicroShelterField.Evaluate(
@@ -200,19 +200,19 @@ public sealed class MicroShelterFieldTests
             new MicroObstacle(
                 Meter.Zero, Meter.Zero, Meter.Zero,
                 Meter.Create(16.0), Meter.Create(2.0), Meter.Create(2.5),
-                0.0f, Fraction.Zero, Fraction.Of(0.20)),
+                AngleRad.Zero, Fraction.Zero, Fraction.Of(0.20)),
         };
 
         // Evaluate inside the turbulent shear reattachment wake at ~5 H (12.5 m) behind a solid wall.
         MicroShelterSample wakeSample = MicroShelterField.Evaluate(
             Meter.Create(12.5), Meter.Zero, Meter.Zero, Meter.Create(1.6),
-            MakeAmbientWind(10.0, 0.0), 0.0f, 1.0f, 0.0f, solidWall);
+            MakeAmbientWind(10.0, 0.0), Fraction.Zero, Fraction.One, Fraction.Zero, solidWall);
 
         // Open flow matched to the exact same MeanWindSpeedMps as the turbulent wake.
         double matchedMean = wakeSample.MeanWindSpeedMps.Mps().ToDisplayDouble();
         MicroShelterSample openMatched = MicroShelterField.Evaluate(
             Meter.Zero, Meter.Zero, Meter.Zero, Meter.Create(1.6),
-            MakeAmbientWind(matchedMean, 0.0), 0.0f, 1.0f, 0.0f, Array.Empty<MicroObstacle>());
+            MakeAmbientWind(matchedMean, 0.0), Fraction.Zero, Fraction.One, Fraction.Zero, Array.Empty<MicroObstacle>());
 
         Assert.True(wakeSample.TurbulenceIntensityFrac > openMatched.TurbulenceIntensityFrac + Fraction.Of(0.15),
             $"Expected strong excess wake turbulence in solid-wall shear zone, got {wakeSample.TurbulenceIntensityFrac}");
