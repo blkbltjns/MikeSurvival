@@ -543,8 +543,10 @@ public sealed class WorldCellStore
     public static Meter EstimateTreeTrunkClearanceRadiusMeters(Meter heightMeters)
         => Meter.Meters(Fraction.Max(Fraction.Of(0.45), Fraction.Of(0.146) * Fraction.Max(Fraction.One, heightMeters.Meters())));
 
-    public static bool IsWaterOrCarvedBedForWoody(TerrainField terrain, Meter xm, Meter zm)
-        => !terrain.IsClearOfFluvialChannel(xm, zm, Meter.Create(1.0));
+    public static bool IsWaterOrCarvedBedForWoody(TerrainField terrain, Meter xm, Meter zm, bool isRiparianShrub = false)
+        => isRiparianShrub
+            ? !terrain.IsClearForRiparianPlant(xm, zm, Meter.Create(0.35))
+            : !terrain.IsClearOfFluvialChannel(xm, zm, Meter.Create(1.0));
 
     public static bool IsAspenSiteClearOfRockslide(TerrainField terrain, Meter xm, Meter zm)
     {

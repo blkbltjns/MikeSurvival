@@ -91,7 +91,7 @@ live.
   - `GodotClipmapUploader.cs` — thin shell uploader converting
     `GpuWatershedCompute.LiveClipmapSnapshot.Rgba16fBytes` into Godot's
     `256 × 256` `RGBA16F` `ImageTexture` bound as `u_surf_hydro_tex`.
-  - `WorldStartupCache.cs` — atomic binary startup cache (`FormatVersion = 21`,
+  - `WorldStartupCache.cs` — atomic binary startup cache (`FormatVersion = 22`,
     keyed by `CellSizeMeters` and world seed/profile) persisting streamed chunk
     and far-ring geometry for fast Play launches.
   - `WatershedGenOverlay.cs` — live watershed map overlay sampling `L3 = 54 m`
@@ -137,7 +137,7 @@ live.
     variants are card-decimated more heavily), and standing snags are
     weathered grey-brown bark-off wood (`~0.22` linear albedo), not pale.
   - `WildernessAssets.PlayBaker.cs` — offline pre-baked asset pipeline
-    (`PlayAssetsFormatVersion = 9`, `res://.play_assets`) generated via
+    (`PlayAssetsFormatVersion = 10`, `res://.play_assets`) generated via
     `--bake-play-assets` (bypassable with `--no-play-assets`) storing
     pre-processed PBR textures, meshes, materials, and shaders for fast launch.
   - `TerrainStreamer3D.cs` — projects centered `L3 = 54 m × 54 m` containers

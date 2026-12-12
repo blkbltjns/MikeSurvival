@@ -265,6 +265,8 @@ public sealed partial class WildernessAssets
             ClampMatteAsset(bark, minRoughness: 0.96f, maxSpecular: 0.04f, clearRoughnessMap: true);
             ApplyGroundSeamBlend(bark, duffSoil, 0.12f);
         }
+        foreach (MeshAsset root in RootVariants)
+            ApplyGroundSeamBlend(root, duffSoil, 0.22f, isRoot: true);
         foreach (MeshAsset tree in ConiferTreeVariants)
         {
             ApplyGroundSeamBlend(tree, duffSoil, 0.38f, rootPlungeM: tree.RootPlungeM);
@@ -282,14 +284,14 @@ public sealed partial class WildernessAssets
         foreach (MeshAsset tree in DeciduousTreeVariants)
         {
             ApplyGroundSeamBlend(tree, duffSoil, 0.38f, rootPlungeM: tree.RootPlungeM);
-            BuildRootBarkMaterialFromTree(tree, duffSoil, isAspen: true);
+            BuildRootBarkMaterialFromTree(tree, duffSoil, isAspen: true, darkRootFallback: PineRoots ?? SingleRoot ?? ConiferTree);
         }
         DeciduousTreeLod2Variants = BuildDecimatedFoliageAssetArray(DeciduousTreeVariants, keepFraction: 0.52f, expandScale: 1.24f);
         DeciduousTreeVariants = BuildDecimatedFoliageAssetArray(DeciduousTreeVariants, NearFoliageKeepFraction, NearFoliageExpandScale);
         if (DeciduousTree != null && DeciduousTree.RootBarkMaterial == null)
         {
             ApplyGroundSeamBlend(DeciduousTree, duffSoil, 0.38f, rootPlungeM: DeciduousTree.RootPlungeM);
-            BuildRootBarkMaterialFromTree(DeciduousTree, duffSoil, isAspen: true);
+            BuildRootBarkMaterialFromTree(DeciduousTree, duffSoil, isAspen: true, darkRootFallback: PineRoots ?? SingleRoot ?? ConiferTree);
         }
         ApplySeasonalAspenLeafShader(DeciduousTree);
         foreach (MeshAsset tree in DeciduousTreeVariants)
@@ -310,8 +312,6 @@ public sealed partial class WildernessAssets
             BuildRootBarkMaterialFromTree(ConiferSapling, duffSoil);
         }
 
-        foreach (MeshAsset root in RootVariants)
-            ApplyGroundSeamBlend(root, duffSoil, 0.22f, isRoot: true);
         foreach (MeshAsset stump in StumpVariants)
             ApplyGroundSeamBlend(stump, duffSoil, 0.38f);
         ApplyGroundSeamBlend(DeadTreeTrunk, duffSoil, 0.22f, isDeadwood: true);
@@ -437,8 +437,9 @@ void vertex() {{
 void fragment() {{{farCull}
     vec4 tex = texture(u_albedo, UV);
     float crown_top = clamp(1.0 - UV.y, 0.0, 1.0);
-    float crown_ao = mix(0.58, 1.0, crown_top);
-    vec3 col = tex.rgb * v_inst_color * 0.54 * crown_ao;
+    float crown_ao = mix(0.68, 1.0, crown_top);
+    vec3 lifted_tex = pow(max(tex.rgb, vec3(0.0)), vec3(0.68)) * 1.75;
+    vec3 col = lifted_tex * v_inst_color * crown_ao;
     float snow_amt = eval_impostor_snow_amt(v_world_pos.y);
     float bough_lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
     float bough_catch = smoothstep(0.03, 0.20, bough_lum);
@@ -448,6 +449,7 @@ void fragment() {{{farCull}
     ALPHA_SCISSOR_THRESHOLD = 0.42;
     ROUGHNESS = mix(0.92, 0.76, clamp(snow_dust, 0.0, 1.0));
     SPECULAR = mix(0.05, 0.14, clamp(snow_dust, 0.0, 1.0));
+    BACKLIGHT = vec3(0.08, 0.11, 0.05);
     METALLIC = 0.0;
 }}
 
@@ -1003,7 +1005,7 @@ uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap, repeat
 uniform sampler2D u_water_normal_a : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_water_normal_b : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_foam_caustics : filter_linear_mipmap_anisotropic, repeat_enable;
-uniform sampler2D u_dyn_mask_tex : filter_nearest, repeat_disable;
+uniform sampler2D u_dyn_mask_tex : filter_linear, repeat_disable;
 
 uniform vec2 u_world_origin_mod_xz = vec2(0.0, 0.0);
 uniform vec2 u_dyn_mask_origin_xz = vec2(0.0, 0.0);
@@ -1018,6 +1020,15 @@ uniform vec3 u_sky_zenith = vec3(0.16, 0.36, 0.68);
 uniform vec3 u_sky_horizon = vec3(0.55, 0.70, 0.84);
 uniform vec3 u_fog_color = vec3(0.52, 0.66, 0.82);
 uniform float u_fog_density = 0.00028;
+uniform float u_prop_snow_cover = 0.0;
+uniform float u_prop_snow_melt = 0.5;
+uniform float u_asl_datum_m = 2400.0;
+uniform float u_asl_scale = 1.0;
+uniform float u_asl_y_offset_m = 0.0;
+uniform sampler2D u_snow_lut_tex : filter_linear, repeat_disable;
+uniform float u_snow_lut_min_elev_m = 2400.0;
+uniform float u_snow_lut_max_elev_m = 4500.0;
+uniform float u_snow_lut_enabled = 0.0;
 
 varying vec3 v_world_pos;
 varying vec4 v_water_data;
@@ -1074,16 +1085,19 @@ void vertex() {
 }
 
 void fragment() {
-    // Suppress cell water strictly inside active wet DynamicWaterRenderer3D blocks (zero overlap/gap).
+    vec2 wp = v_world_pos.xz + u_world_origin_mod_xz;
+    // Softly feather DynamicWaterRenderer3D -> HydrologyWater transition (no hard 16 m straight bar seam).
+    float dyn_keep = 1.0;
     vec2 dyn_uv = (v_world_pos.xz - u_dyn_mask_origin_xz) / max(u_dyn_mask_span_m, 1.0);
     if (dyn_uv.x > 0.0 && dyn_uv.x < 1.0 && dyn_uv.y > 0.0 && dyn_uv.y < 1.0) {
         float dyn_mask = texture(u_dyn_mask_tex, dyn_uv).r;
-        if (dyn_mask > 0.5) {
+        float seam_jitter = (vnoise2_w(wp * 0.35) - 0.5) * 0.14;
+        dyn_keep = 1.0 - smoothstep(0.44, 0.88, dyn_mask + seam_jitter);
+        if (dyn_keep < 0.01) {
             discard;
         }
     }
 
-    vec2 wp = v_world_pos.xz + u_world_origin_mod_xz;
     float frag_depth = max(v_water_data.r, 0.0);
     float speed_mps = max(v_water_data.g, 0.0);
     float froude = max(v_water_data.b, 0.0);
@@ -1298,10 +1312,59 @@ void fragment() {
     vec3 foam_lit = mix(foam_col * (u_sky_horizon * 0.48 + u_sun_color * (0.28 + 0.72 * ndl)), u_fog_color, fog_f);
 
     vec3 final_col = mix(water_col, foam_lit, foam_mask);
-    float deep_floor = smoothstep(0.055, 0.12, frag_depth) * frag_depth * 0.35;
-    float thick_alpha = smoothstep(0.002, 0.036, max(base_thickness, deep_floor));
+    float thick_alpha = smoothstep(0.003, 0.045, base_thickness);
+    float final_alpha = clamp(shore_alpha * thick_alpha * dyn_keep, 0.0, 1.0);
+
+    // Matching winter river/lake ice sheen beyond the 16 m DynamicWater boundary so frozen streams never cut off abruptly.
+    float hydro_snow_amt = 0.0;
+    if (u_snow_lut_enabled > 0.5) {
+        float raw_asl = u_asl_datum_m + (v_world_pos.y - u_asl_y_offset_m) * u_asl_scale;
+        float elev_asl = (u_asl_scale > 1.5) ? clamp(raw_asl, u_asl_datum_m, u_asl_datum_m + 1400.0) : raw_asl;
+        float band_t = clamp((elev_asl - u_snow_lut_min_elev_m) / max(u_snow_lut_max_elev_m - u_snow_lut_min_elev_m, 1.0), 0.0, 1.0);
+        float elev_v = (0.5 + band_t * 7.0) / 8.0;
+        float swe_flat = textureLod(u_snow_lut_tex, vec2(0.5 / 6.0, elev_v), 0.0).r;
+        float swe_shade = textureLod(u_snow_lut_tex, vec2(5.5 / 6.0, elev_v), 0.0).r;
+        hydro_snow_amt = smoothstep(0.025, 0.16, mix(swe_flat, swe_shade, 0.50));
+    } else {
+        hydro_snow_amt = smoothstep(0.18, 0.72, u_prop_snow_cover);
+    }
+    float freeze_env = hydro_snow_amt * (1.0 - clamp(u_prop_snow_melt, 0.0, 1.0) * 0.45)
+        * smoothstep(1.45, 0.25, speed_mps) * mix(0.55, 1.0, 1.0 - smoothstep(0.05, 0.40, frag_depth));
+    if (freeze_env > 0.02) {
+        float ice_scallop = (vnoise2_w(wp * 2.2) * 0.55 + vnoise2_w(wp * 5.8) * 0.30 + vnoise2_w(wp * 13.5) * 0.15 - 0.5) * 0.24;
+        float ice_eff = clamp(freeze_env + ice_scallop * freeze_env, 0.0, 1.0);
+        float ice_glaze = smoothstep(0.14, 0.42, ice_eff);
+        float ice_frost = smoothstep(0.42, 0.82, ice_eff);
+        if (ice_glaze > 0.002) {
+            float cryst = vnoise2_w(wp * 18.0 + vec2(4.1, 9.3)) * 0.55 + vnoise2_w(wp * 44.0 + vec2(11.7, 2.5)) * 0.45;
+            float crack_n1 = 1.0 - abs(vnoise2_w(wp * 3.1 + vec2(vnoise2_w(wp * 1.4) * 0.8)) * 2.0 - 1.0);
+            float ice_cracks = smoothstep(0.86, 0.98, crack_n1);
+            float bubble_n = vnoise2_w(wp * 4.6) * 0.55 + vnoise2_w(wp * 11.2) * 0.45;
+            float bank_frost = (1.0 - smoothstep(0.05, 0.32, frag_depth)) * smoothstep(0.32, 0.78, bubble_n);
+            float edge_dark_pool = (1.0 - smoothstep(0.18, 0.62, frag_edge)) * (1.0 - ice_frost * 0.55);
+            vec3 dark_pool_col = mix(refracted_col, vec3(0.05, 0.09, 0.13), 0.45);
+            vec3 window_ice = mix(vec3(0.09, 0.15, 0.21), vec3(0.36, 0.46, 0.55), ice_cracks * 0.52);
+            vec3 frost_ice = mix(vec3(0.62, 0.72, 0.82), vec3(0.90, 0.94, 0.98), clamp(bubble_n * 0.55 + bank_frost * 0.40 + ice_cracks * 0.20, 0.0, 1.0))
+                           * (0.86 + 0.28 * cryst);
+            vec3 ice_alb = mix(window_ice, frost_ice, ice_frost);
+            ice_alb = mix(ice_alb, dark_pool_col, edge_dark_pool * 0.48);
+            vec3 ice_nrm = normalize(geom_world_nrm + vec3((cryst - 0.5) * 0.12, 0.0, (bubble_n - 0.5) * 0.12));
+            float ndv_i = clamp(dot(ice_nrm, -view_dir_w), 0.0, 1.0);
+            float ndl_i = max(dot(ice_nrm, sun_dir), 0.0);
+            float fresnel_i = 0.025 + 0.975 * pow(1.0 - ndv_i, 5.0);
+            vec3 refl_i = mix(u_sky_horizon, u_sky_zenith, pow(max(reflect(view_dir_w, ice_nrm).y, 0.0), 0.55));
+            refl_i = mix(refl_i, u_fog_color, fog_f);
+            vec3 ice_light = (u_sky_horizon * 0.38 + u_sky_zenith * 0.16 + u_sun_color * (0.24 + 0.76 * ndl_i) * sun_vis * 0.65) * (0.88 + 0.24 * cryst);
+            vec3 ice_shaded = mix(ice_alb * ice_light, refl_i, fresnel_i * mix(0.62, 0.26, ice_frost));
+            ice_shaded = mix(ice_shaded, u_fog_color, fog_f);
+            float ice_blend = mix(ice_glaze * 0.38, 0.92, ice_frost);
+            final_col = mix(final_col, ice_shaded, ice_blend);
+            final_alpha = max(final_alpha, clamp(ice_blend * shore_alpha * thick_alpha * dyn_keep, 0.0, 1.0));
+        }
+    }
+
     ALBEDO = final_col;
-    ALPHA = clamp(shore_alpha * thick_alpha, 0.0, 1.0);
+    ALPHA = final_alpha;
 }
 ",
         };
@@ -1329,6 +1392,15 @@ void fragment() {
         mat.SetShaderParameter("u_dyn_mask_tex", ImageTexture.CreateFromImage(blackImg));
         mat.SetShaderParameter("u_dyn_mask_origin_xz", Vector2.Zero);
         mat.SetShaderParameter("u_dyn_mask_span_m", 512.0f);
+        mat.SetShaderParameter("u_prop_snow_cover", 0.0f);
+        mat.SetShaderParameter("u_prop_snow_melt", 0.5f);
+        mat.SetShaderParameter("u_asl_datum_m", s_propAslDatumM);
+        mat.SetShaderParameter("u_asl_scale", s_propAslScale);
+        mat.SetShaderParameter("u_asl_y_offset_m", s_propAslYOffsetM);
+        mat.SetShaderParameter("u_snow_lut_tex", GetSolidTex1x1(ref s_blackTex1x1, Colors.Black));
+        mat.SetShaderParameter("u_snow_lut_min_elev_m", 2400.0f);
+        mat.SetShaderParameter("u_snow_lut_max_elev_m", 4500.0f);
+        mat.SetShaderParameter("u_snow_lut_enabled", 0.0f);
         return mat;
     }
 
@@ -4497,17 +4569,17 @@ void fragment() {
     if (w1.w > 0.001) {
         vec3 a, n;
         sample_ground_layer(uv_base, duv_b_dx, duv_b_dy, uv_macro, duv_m_dx, duv_m_dy, macro_w, stoch_w, 7.0, a, n);
-        // Mix dark damp stream-bed cobbles & granite gravel into the wet creek silt
+        // Mix damp stream-bank cobbles & gravelly mountain silt into creek-margin soil.
         vec3 c_a, c_n;
         sample_ground_layer(uv_base * 1.15, duv_b_dx * 1.15, duv_b_dy * 1.15, uv_macro, duv_m_dx, duv_m_dy, macro_w, stoch_w, 4.0, c_a, c_n);
         float cobble_m = smoothstep(0.28, 0.72, fbm4(v_tri_pos * 0.85 + vec3(3.1, 0.4, 7.7)));
         float damp_var = fbm4(v_tri_pos * 0.36 + vec3(1.9, 0.2, 5.4));
-        vec3 wet_mud = a * vec3(0.15, 0.128, 0.105);
-        vec3 wet_cob = c_a * vec3(0.145, 0.132, 0.118);
-        a = mix(wet_mud, wet_cob, cobble_m * 0.62) * mix(0.76, 1.16, damp_var);
+        float silt_grain = vnoise3(v_tri_pos * 18.0) * 0.55 + vnoise3(v_tri_pos * 48.0) * 0.45;
+        vec3 wet_mud = a * vec3(0.24, 0.21, 0.175);
+        vec3 wet_cob = c_a * vec3(0.22, 0.20, 0.18);
+        a = mix(wet_mud, wet_cob, cobble_m * 0.62) * mix(0.80, 1.14, damp_var) * mix(0.84, 1.14, silt_grain);
         n = normalize(mix(n, c_n, cobble_m * 0.62) * 2.0 - 1.0) * 0.5 + 0.5;
-        // Damp earthy satin roughness (0.52..0.72) — zero fake mirror puddles on convex hills/saddles!
-        float mud_rgh = mix(0.52, 0.74, damp_var * 0.65 + cobble_m * 0.35);
+        float mud_rgh = mix(0.56, 0.78, damp_var * 0.65 + cobble_m * 0.35);
 
         alb += a * w1.w;
         nrm += n * w1.w;
@@ -4714,16 +4786,18 @@ void fragment() {
         vec3 photo_rock = mix(mix(alb1, alb2, mix(0.32, 0.72, d_mid)), alb3, d_far * 0.68);
         vec3 photo_n_raw = mix(mix(nrm1, nrm2, mix(0.32, 0.70, d_mid)), nrm3, d_far * 0.62);
 
-        // True angular fractured granite slabs & shadow crevices (Voronoi edge distance d2 - d1!)
+        // Organic domain-warped granite strata joints & fissures (no straight-line polygonal Voronoi tile grid).
         vec3 p_m = wp * 0.009;
         vec3 w_m = vec3(fbm4(p_m + vec3(3.1, 7.2, 1.8)), fbm4(p_m + vec3(9.4, 2.5, 6.3)), fbm4(p_m + vec3(5.2, 8.9, 4.1))) - vec3(0.5);
-        vec3 crag_p1 = vec3(wp.x * 0.042 + wp.y * 0.025, wp.y * 0.055, wp.z * 0.042 - wp.y * 0.022) + w_m * 0.55;
-        vec3 crag_p2 = vec3(wp.x * 0.115 - wp.y * 0.045, wp.y * 0.13,  wp.z * 0.115 + wp.y * 0.040) + w_m * 0.35;
-        vec2 vor1 = voronoi3_edge(crag_p1); // .x = true angular rock joint edge!
+        vec3 p_d = wp * 0.055;
+        vec3 detail_warp = vec3(fbm4(p_d + vec3(1.7, 4.9, 8.2)), fbm4(p_d + vec3(6.1, 2.3, 9.7)), fbm4(p_d + vec3(4.4, 8.1, 3.5))) - vec3(0.5);
+        vec3 crag_p1 = vec3(wp.x * 0.042 + wp.y * 0.025, wp.y * 0.055, wp.z * 0.042 - wp.y * 0.022) + w_m * 1.9 + detail_warp * 0.85;
+        vec3 crag_p2 = vec3(wp.x * 0.115 - wp.y * 0.045, wp.y * 0.130, wp.z * 0.115 + wp.y * 0.040) + w_m * 1.4 + detail_warp * 1.15;
+        vec2 vor1 = voronoi3_edge(crag_p1);
         vec2 vor2 = voronoi3_edge(crag_p2);
-        float slab_crack = (1.0 - smoothstep(0.015, 0.12, vor1.x)) * 0.58 + (1.0 - smoothstep(0.015, 0.10, vor2.x)) * 0.42;
-        float slab_tone  = vor1.y * 0.58 + vor2.y * 0.42;
+        float slab_crack = (1.0 - smoothstep(0.015, 0.14, vor1.x)) * 0.58 + (1.0 - smoothstep(0.015, 0.12, vor2.x)) * 0.42;
 
+        float strata_var = fbm4(vec3(wp.x * 0.018 + wp.y * 0.032, wp.y * 0.048, wp.z * 0.018 - wp.y * 0.028) + w_m * 1.2);
         float talus_streak = fbm4(vec3(wp.x * 0.034, wp.y * 0.0085, wp.z * 0.034) + w_m * 0.55);
         float fine_scree   = fbm4(wp * 0.22);
         float rock_l = dot(photo_rock, vec3(0.299, 0.587, 0.114));
@@ -4737,9 +4811,11 @@ void fragment() {
         vec3 photo_lit = pow(max(photo_rock, vec3(0.004)), vec3(0.80)) * vec3(0.30, 0.305, 0.318)
                        * mix(vec3(0.88, 0.93, 1.00), vec3(1.03, 0.98, 0.94), feldspar);
         vec3 mountain_rock = mix(slab_base, photo_lit, 0.56);
-        // Real sunlit-vs-shadowed rock facet contrast so the mountain reads as craggy dark-grey bedrock, not flat tan clay!
-        mountain_rock *= mix(0.62, 1.24, slab_tone) * mix(0.80, 1.16, talus_streak);
-        mountain_rock = mix(mountain_rock, mountain_rock * vec3(0.22, 0.25, 0.30), clamp(slab_crack * (0.64 + 0.36 * steep_cliff), 0.0, 0.80));
+        // Natural dipping strata variation + micro-fracture modulated crevice darkening (zero flat Voronoi cell blocks).
+        mountain_rock *= mix(0.84, 1.16, strata_var) * mix(0.82, 1.16, talus_streak);
+        float micro_frac = 1.0 - smoothstep(0.10, 0.42, rock_l);
+        float fissure_w = clamp(slab_crack * mix(0.38, 0.92, micro_frac) * (0.50 + 0.38 * steep_cliff), 0.0, 0.68);
+        mountain_rock = mix(mountain_rock, mountain_rock * vec3(0.32, 0.34, 0.38), fissure_w);
 
         // Diagonal couloir snow chutes strictly at high elevation
         vec3 chute_coord = vec3(wp.x * 0.018 + wp.z * 0.014, wp.y * 0.0055, wp.z * 0.018 - wp.x * 0.014);
@@ -4908,8 +4984,8 @@ void fragment() {
         float reg_wet_w = (sh_surf_depth_m > 0.004) ? 1.0 : mix(0.35, 1.0, sh_alpha_ch);
         float soil_mud_w = smoothstep(0.54, 0.94, sh_soil_sat) * sh_weight * bare_ground_w * reg_wet_w;
         if (soil_mud_w > 0.002) {
-            alb *= mix(1.0, 0.44, soil_mud_w * 0.86);
-            rgh = mix(rgh, 0.28, soil_mud_w * 0.80);
+            alb *= mix(1.0, 0.62, soil_mud_w * 0.86);
+            rgh = mix(rgh, max(rgh * 0.78, 0.55), soil_mud_w * 0.80);
         }
         // Visible shallow 2 m meltwater trickles, rain puddles, wet hollows & spring exfiltration sheen (depth > 8 mm).
         float puddle_w = smoothstep(0.008, 0.045, sh_surf_depth_m) * sh_weight * bare_ground_w * smoothstep(0.55, 0.82, v_world_norm.y);
@@ -5697,7 +5773,7 @@ void fragment() {{
                             * smoothstep(0.48, 0.78, fbm4(v_world_pos * 2.6));
             vec3 root_moss_col = mix(ground_col * 0.92, vec3(0.10, 0.12, 0.06), 0.32);
             alb = mix(alb, root_moss_col, root_moss * 0.30);
-            rgh = mix(rgh, 0.95, root_moss * 0.30);
+            rgh = max(mix(rgh, 0.95, root_moss * 0.30), 0.88);
         }}
 
         if (u_is_root < 0.5 && u_is_deadwood < 0.5) {{
@@ -5723,6 +5799,8 @@ void fragment() {{
                 }}
                 rgh = max(rgh, 0.90);
             }}
+        }}
+        if (u_is_deadwood < 0.5) {{
             float seam_scale = mix(0.78, 0.36, is_aspen_bark);
             float tree_h_warp = max(h_above + (ground_moss_n - 0.5) * 0.10, 0.0);
             float seam = 1.0 - smoothstep(0.0, u_blend_height * mix(0.92, 0.64, is_aspen_bark), tree_h_warp);
@@ -5796,7 +5874,7 @@ void fragment() {{
                                   * wet_suppress * edge_breakup * 0.68;
                 snow_cap = max(snow_cap, snow_collar);
             }} else {{
-                // Keep snow caps on deadfall logs & roots moderate and patchy, softening the lower snowpack contact seam.
+                // Keep snow caps on deadfall logs moderate and patchy; suppress glossy white snow coating on exposed roots.
                 float log_patch = cap_n * 0.60 + fbm4(v_world_pos * 3.8 + vec3(1.7, 4.3, 2.9)) * 0.40;
                 float up_mask = smoothstep(0.56, 0.84, v_world_norm.y + aspect_bias + (log_patch - 0.5) * 0.26);
                 float log_breakup = smoothstep(0.34, 0.70, log_patch + prop_snow_amt * 0.42);
@@ -5806,6 +5884,9 @@ void fragment() {{
                                  * smoothstep(-0.08, 0.44, v_world_norm.y)
                                  * wet_suppress * edge_breakup * 0.72;
                 snow_cap = max(snow_cap, log_collar);
+                if (u_is_root > 0.5) {{
+                    snow_cap *= 0.28;
+                }}
             }}
             if (snow_cap > 0.002) {{
                 float grain = vnoise3(v_world_pos * 16.0) * 0.55 + vnoise3(v_world_pos * 38.0) * 0.45;
@@ -5818,8 +5899,10 @@ void fragment() {{
                 cap_col *= mix(vec3(1.0), vec3(0.58, 0.65, 0.76), canopy_shade_w);
                 cap_col *= mix(1.0, contact_ao, 0.55);
                 alb = mix(alb, cap_col, snow_cap);
-                nrm = mix(nrm, vec3(0.5, 0.5, 1.0), snow_cap * 0.72);
-                rgh = mix(rgh, mix(0.58, 0.68, grain), snow_cap);
+                float snow_nrm_mix = u_is_root > 0.5 ? min(snow_cap * 0.18, 0.20) : snow_cap * 0.72;
+                nrm = mix(nrm, vec3(0.5, 0.5, 1.0), snow_nrm_mix);
+                float snow_rgh = u_is_root > 0.5 ? mix(0.86, 0.94, grain) : mix(0.58, 0.68, grain);
+                rgh = mix(rgh, snow_rgh, snow_cap);
             }}
         }}
     }}
@@ -5974,9 +6057,9 @@ void light() {{
             mat.SetShaderParameter("u_roughness_tex", hasRgh ? rghTex : (Texture2D)whiteTex);
             mat.SetShaderParameter("u_has_roughness", hasRgh ? 1.0f : 0.0f);
             mat.SetShaderParameter("u_roughness_mask", rghMask);
-            mat.SetShaderParameter("u_roughness", sm.Roughness);
+            mat.SetShaderParameter("u_roughness", isRoot ? MathF.Max(sm.Roughness, 0.92f) : sm.Roughness);
             mat.SetShaderParameter("u_metallic", sm.Metallic);
-            mat.SetShaderParameter("u_specular", isRock ? 0.06f : sm.MetallicSpecular);
+            mat.SetShaderParameter("u_specular", (isRock || isRoot) ? 0.06f : sm.MetallicSpecular);
 
             Texture2D aoTex = sm.AOTexture ?? sm.OrmTexture;
             bool hasAo = (sm.AOEnabled && sm.AOTexture != null) || sm.OrmTexture != null;
@@ -6045,6 +6128,11 @@ void light() {{
         PushSnowCoverToList(s_foliageFadeHerbMaterials, snowCover, snowMelt);
         PushSnowCoverToList(s_deciduousShrubMaterials, snowCover, snowMelt);
         PushSnowCoverToList(s_treeImpostorMaterials, snowCover, snowMelt);
+        if (HydrologyWaterMaterial != null && GodotObject.IsInstanceValid(HydrologyWaterMaterial))
+        {
+            HydrologyWaterMaterial.SetShaderParameter("u_prop_snow_cover", snowCover);
+            HydrologyWaterMaterial.SetShaderParameter("u_prop_snow_melt", snowMelt);
+        }
     }
 
     private static void PushSnowCoverToList(List<ShaderMaterial> mats, float snowCover, float snowMelt)
@@ -6091,6 +6179,12 @@ void light() {{
         PushAslMappingToList(s_foliageFadeHerbMaterials, datumMeters, scale, yOffsetMeters);
         PushAslMappingToList(s_deciduousShrubMaterials, datumMeters, scale, yOffsetMeters);
         PushAslMappingToList(s_treeImpostorMaterials, datumMeters, scale, yOffsetMeters);
+        if (HydrologyWaterMaterial != null && GodotObject.IsInstanceValid(HydrologyWaterMaterial))
+        {
+            HydrologyWaterMaterial.SetShaderParameter("u_asl_datum_m", datumMeters);
+            HydrologyWaterMaterial.SetShaderParameter("u_asl_scale", scale);
+            HydrologyWaterMaterial.SetShaderParameter("u_asl_y_offset_m", yOffsetMeters);
+        }
     }
 
     private static void PushAslMappingToList(List<ShaderMaterial> mats, float datumMeters, float scale, float yOffsetMeters)
@@ -6113,6 +6207,14 @@ void light() {{
         PushSnowLutToList(s_foliageFadeHerbMaterials, lutTex, minElevM, maxElevM, enabled);
         PushSnowLutToList(s_deciduousShrubMaterials, lutTex, minElevM, maxElevM, enabled);
         PushSnowLutToList(s_treeImpostorMaterials, lutTex, minElevM, maxElevM, enabled);
+        if (HydrologyWaterMaterial != null && GodotObject.IsInstanceValid(HydrologyWaterMaterial))
+        {
+            if (lutTex != null)
+                HydrologyWaterMaterial.SetShaderParameter("u_snow_lut_tex", lutTex);
+            HydrologyWaterMaterial.SetShaderParameter("u_snow_lut_min_elev_m", minElevM);
+            HydrologyWaterMaterial.SetShaderParameter("u_snow_lut_max_elev_m", maxElevM);
+            HydrologyWaterMaterial.SetShaderParameter("u_snow_lut_enabled", enabled ? 1.0f : 0.0f);
+        }
     }
 
     private static void PushSnowLutToList(List<ShaderMaterial> mats, Texture2D lutTex, float minElevM, float maxElevM, bool enabled)
@@ -6623,31 +6725,41 @@ void light() {
         }
     }
 
-    private static void BuildRootBarkMaterialFromTree(MeshAsset treeAsset, Color soilColor, bool isAspen = false)
+    private static void BuildRootBarkMaterialFromTree(MeshAsset treeAsset, Color soilColor, bool isAspen = false, MeshAsset darkRootFallback = null)
     {
         if (treeAsset == null) return;
 
-        ShaderMaterial srcMat = null!;
-        foreach ((Mesh mesh, Transform3D _) in treeAsset.Parts)
+        static ShaderMaterial FindFirstBarkShaderMaterial(MeshAsset asset)
         {
-            int surfaceCount = mesh.GetSurfaceCount();
-            for (int s = 0; s < surfaceCount; s++)
+            if (asset == null) return null!;
+            foreach ((Mesh mesh, Transform3D _) in asset.Parts)
             {
-                if (mesh.SurfaceGetMaterial(s) is ShaderMaterial sm)
+                int surfaceCount = mesh.GetSurfaceCount();
+                for (int s = 0; s < surfaceCount; s++)
                 {
-                    srcMat = sm;
-                    break;
+                    if (mesh.SurfaceGetMaterial(s) is ShaderMaterial sm)
+                        return sm;
                 }
             }
-            if (srcMat != null)
-                break;
+            return null!;
         }
+
+        // For aspens, NEVER bind flat chalk-white aspen_bark onto exposed root flares — use dark fissured PineRoots/root bark.
+        ShaderMaterial srcMat = isAspen
+            ? FindFirstBarkShaderMaterial(darkRootFallback) ?? FindFirstBarkShaderMaterial(treeAsset)
+            : FindFirstBarkShaderMaterial(treeAsset);
         if (srcMat == null)
             return;
 
         var rootMat = (ShaderMaterial)srcMat.Duplicate();
         if (isAspen)
-            rootMat.SetShaderParameter("u_albedo_color", new Color(0.24f, 0.22f, 0.20f));
+        {
+            // pine_roots_a_diff averages ~0.020 linear; lift cleanly to ~0.06-0.07 linear dark earthy corky brown.
+            bool usingFallback = darkRootFallback != null && FindFirstBarkShaderMaterial(darkRootFallback) == srcMat;
+            rootMat.SetShaderParameter("u_albedo_color", usingFallback ? new Color(2.85f, 3.05f, 3.40f) : new Color(0.085f, 0.072f, 0.058f));
+        }
+        rootMat.SetShaderParameter("u_specular", 0.06f);
+        rootMat.SetShaderParameter("u_roughness", 0.92f);
         rootMat.SetShaderParameter("u_uv_scale", new Vector2(1.0f, 1.0f));
         rootMat.SetShaderParameter("u_uv_offset", Vector2.Zero);
         rootMat.SetShaderParameter("u_blend_height", 0.24f);
@@ -7915,7 +8027,7 @@ void light() {
         else if (isTree)
         {
             ApplyGroundSeamBlend(asset, duffSoil, 0.38f, rootPlungeM: asset.RootPlungeM);
-            BuildRootBarkMaterialFromTree(asset, duffSoil, isAspen: key is "aspen" or "deciduous");
+            BuildRootBarkMaterialFromTree(asset, duffSoil, isAspen: key is "aspen" or "deciduous", darkRootFallback: PineRoots ?? SingleRoot ?? ConiferTree);
             if (key is "aspen" or "deciduous")
                 ApplySeasonalAspenLeafShader(asset);
         }

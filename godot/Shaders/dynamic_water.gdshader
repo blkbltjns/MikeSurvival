@@ -322,8 +322,7 @@ void fragment() {
     vec3 foam_lit = mix(foam_col * (u_sky_horizon * 0.48 + u_sun_color * (0.28 + 0.72 * ndl) * sun_vis), u_fog_color, fog_f);
 
     vec3 final_col = mix(water_col, foam_lit, foam_mask);
-    float deep_floor = smoothstep(0.055, 0.12, frag_depth) * frag_depth * 0.35;
-    float thick_alpha = smoothstep(0.002, 0.036, max(base_thickness, deep_floor));
+    float thick_alpha = smoothstep(0.002, 0.038, base_thickness);
     float final_alpha = clamp(shore_alpha * thick_alpha, 0.0, 1.0);
 
     // River & lake ice cover: thin semi-transparent window ice -> thick frosted shelf/bridging ice.
@@ -334,12 +333,14 @@ void fragment() {
         float ice_cracks = clamp(smoothstep(0.86, 0.98, crack_n1) * 0.65 + smoothstep(0.88, 0.99, crack_n2) * 0.45, 0.0, 1.0);
 
         float bubble_n = vnoise2_w(wp * 4.6) * 0.55 + vnoise2_w(wp * 11.2) * 0.45;
+        float cryst_grain = vnoise2_w(wp * 22.0 + vec2(4.1, 9.3)) * 0.55 + vnoise2_w(wp * 54.0 + vec2(11.7, 2.5)) * 0.45;
+        float crust_drift = vnoise2_w(wp * 3.4 + vec2(1.9, 6.2)) * 0.60 + bubble_n * 0.40;
         float bank_frost = (1.0 - smoothstep(0.05, 0.32, frag_depth)) * smoothstep(0.32, 0.78, bubble_n);
 
         vec3 ice_nrm_jit = vec3(
-            (vnoise2_w(wp * 6.5 + vec2(1.3, 4.7)) - 0.5) * 0.14 + ice_cracks * 0.12,
+            (vnoise2_w(wp * 6.5 + vec2(1.3, 4.7)) - 0.5) * 0.14 + (cryst_grain - 0.5) * 0.10 + ice_cracks * 0.12,
             0.0,
-            (vnoise2_w(wp * 6.5 + vec2(8.1, 2.9)) - 0.5) * 0.14 - ice_cracks * 0.12);
+            (vnoise2_w(wp * 6.5 + vec2(8.1, 2.9)) - 0.5) * 0.14 - (cryst_grain - 0.5) * 0.10 - ice_cracks * 0.12);
         vec3 ice_nrm = normalize(geom_world_nrm + ice_nrm_jit);
         float ndv_ice = clamp(dot(ice_nrm, -view_dir_w), 0.0, 1.0);
         float ndl_ice = max(dot(ice_nrm, sun_dir), 0.0);
@@ -349,7 +350,7 @@ void fragment() {
         vec3 sky_ice_refl = mix(u_sky_horizon, u_sky_zenith, pow(max(refl_ice_w.y, 0.0), 0.55));
         sky_ice_refl = mix(sky_ice_refl, u_fog_color, fog_f);
 
-        float rough_ice = mix(0.08, mix(0.18, 0.32, bubble_n), ice_frost);
+        float rough_ice = mix(0.08, mix(0.22, 0.38, cryst_grain * 0.6 + bubble_n * 0.4), ice_frost);
         float a_ice = rough_ice * rough_ice;
         float a2_ice = a_ice * a_ice;
         vec3 half_ice_raw = sun_dir - view_dir_w;
@@ -364,19 +365,25 @@ void fragment() {
         float g_li = ndl_ice / max(ndl_ice * (1.0 - k_gi) + k_gi, 1e-4);
         float spec_ice = (ggx_d_i * spec_f_i * g_vi * g_li) / max(4.0 * ndv_ice * ndl_ice, 1e-4);
 
-        vec3 window_ice_col = mix(vec3(0.18, 0.26, 0.34), vec3(0.46, 0.56, 0.64), ice_cracks * 0.48);
-        vec3 frost_ice_col = mix(vec3(0.70, 0.80, 0.88), vec3(0.90, 0.93, 0.97), clamp(bubble_n * 0.58 + bank_frost * 0.52 + ice_cracks * 0.25, 0.0, 1.0));
+        float pool_edge = smoothstep(0.04, 0.35, frag_edge) * smoothstep(0.02, 0.18, frag_depth);
+        float edge_dark_pool = (1.0 - smoothstep(0.18, 0.62, frag_edge)) * (1.0 - ice_frost * 0.55);
+        vec3 dark_pool_col = mix(refracted_col, vec3(0.05, 0.09, 0.13), 0.45);
+        vec3 window_ice_col = mix(vec3(0.09, 0.15, 0.21), vec3(0.36, 0.46, 0.55), ice_cracks * 0.55);
+        vec3 frost_ice_col = mix(vec3(0.62, 0.72, 0.82), vec3(0.92, 0.95, 0.99), clamp(crust_drift * 0.55 + bank_frost * 0.40 + ice_cracks * 0.20, 0.0, 1.0))
+                           * (0.86 + 0.28 * cryst_grain);
         vec3 ice_albedo = mix(window_ice_col, frost_ice_col, ice_frost);
+        ice_albedo = mix(ice_albedo, dark_pool_col, edge_dark_pool * 0.48);
 
-        vec3 ice_light = u_sky_horizon * 0.42 + u_sky_zenith * 0.14 + u_sun_color * (0.30 + 0.70 * ndl_ice) * sun_vis;
+        float ice_sun_atten = sun_vis * 0.65 * mix(0.75, 1.0, pool_edge);
+        vec3 ice_light = (u_sky_horizon * 0.38 + u_sky_zenith * 0.16 + u_sun_color * (0.24 + 0.76 * ndl_ice) * ice_sun_atten) * (0.88 + 0.24 * cryst_grain);
         vec3 ice_shaded = mix(ice_albedo * ice_light, sky_ice_refl, fresnel_ice * mix(0.68, 0.28, ice_frost));
-        ice_shaded += u_sun_color * min(spec_ice * ndl_ice, 4.5) * sun_vis * mix(1.0, 0.45, ice_frost) * (1.0 - fog_f);
+        ice_shaded += u_sun_color * min(spec_ice * ndl_ice, 4.5) * ice_sun_atten * mix(1.0, 0.45, ice_frost) * (1.0 - fog_f);
         ice_shaded = mix(ice_shaded, u_fog_color, fog_f);
 
-        float glaze_blend = ice_glaze * mix(0.24, 0.46, ice_glaze);
-        float ice_blend = mix(glaze_blend, 0.96, ice_frost);
+        float glaze_blend = ice_glaze * mix(0.18, 0.42, ice_glaze);
+        float ice_blend = mix(glaze_blend, 0.94, ice_frost * mix(0.84, 1.0, crust_drift));
         final_col = mix(final_col, ice_shaded, ice_blend);
-        final_alpha = max(final_alpha, clamp(ice_blend * shore_alpha, 0.0, 1.0));
+        final_alpha = max(final_alpha, clamp(ice_blend * shore_alpha * thick_alpha, 0.0, 1.0));
     }
 
     ALBEDO = final_col;

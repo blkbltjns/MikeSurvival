@@ -23,7 +23,8 @@ public sealed partial class RockiesSkyClouds3D : Node3D
     public const float ShadowTexelMeters = ShadowSpanMeters / ShadowMapSize;
 
     private const uint CacheMagic = 0x52434C44u; // "RCLD"
-    private const int CacheFormatVersion = 3;
+    private const int CacheFormatVersion = 4;
+    private const string NoiseCacheFileName = "cloud_noise_v3.bin";
     private const float WindAdvectWrapMeters = 32768.0f;
     private const double ShadowRefreshIntervalSec = 1.0 / 12.0;
     // Steady upper-level geostrophic Rockies steering flow (~11 mph WSW -> ENE, matching RockiesWeatherModel.ConvectiveSteerDirXZ).
@@ -126,7 +127,7 @@ public sealed partial class RockiesSkyClouds3D : Node3D
     public static string BakeCloudNoiseCache(string outDir)
     {
         Directory.CreateDirectory(outDir);
-        string cachePath = Path.Combine(outDir, "cloud_noise_v2.bin");
+        string cachePath = Path.Combine(outDir, NoiseCacheFileName);
         GenerateNoiseArrays(out byte[] shapeBytes, out byte[] detailBytes, out byte[] blueBytes);
         WriteNoiseCache(cachePath, shapeBytes, detailBytes, blueBytes);
         return cachePath;
@@ -493,12 +494,12 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         // 1. Check baked Play assets directory first (zero generation cost in Play builds).
         if (!string.IsNullOrWhiteSpace(bakedAssetsDir))
         {
-            string bakedFile = Path.Combine(bakedAssetsDir, "cloud_noise_v2.bin");
+            string bakedFile = Path.Combine(bakedAssetsDir, NoiseCacheFileName);
             TryReadNoiseCache(bakedFile, out shapeBytes, out detailBytes, out blueBytes);
         }
 
         // 2. Fallback to persistent user cache.
-        string userCachePath = ProjectSettings.GlobalizePath("user://cloud_noise_v2.bin");
+        string userCachePath = ProjectSettings.GlobalizePath($"user://{NoiseCacheFileName}");
         if (shapeBytes == null)
             TryReadNoiseCache(userCachePath, out shapeBytes, out detailBytes, out blueBytes);
 
@@ -528,16 +529,62 @@ public sealed partial class RockiesSkyClouds3D : Node3D
 
     private static ImageTexture3D CreateVolumeTexture3D(byte[] raw, int size, Image.Format format, int channels)
     {
-        int sliceByteLen = size * size * channels;
         var slices = new global::Godot.Collections.Array<Image>();
-        var sliceBuf = new byte[sliceByteLen];
-        for (int z = 0; z < size; z++)
+        byte[] cur = raw;
+        int curSize = size;
+        while (curSize >= 1)
         {
-            Buffer.BlockCopy(raw, z * sliceByteLen, sliceBuf, 0, sliceByteLen);
-            slices.Add(Image.CreateFromData(size, size, false, format, sliceBuf));
+            int sliceByteLen = curSize * curSize * channels;
+            var sliceBuf = new byte[sliceByteLen];
+            for (int z = 0; z < curSize; z++)
+            {
+                Buffer.BlockCopy(cur, z * sliceByteLen, sliceBuf, 0, sliceByteLen);
+                slices.Add(Image.CreateFromData(curSize, curSize, false, format, sliceBuf));
+            }
+            if (curSize == 1)
+                break;
+
+            int nextSize = curSize >> 1;
+            var next = new byte[nextSize * nextSize * nextSize * channels];
+            int curRowStride = curSize * channels;
+            int curSliceStride = curSize * curRowStride;
+            for (int nz = 0; nz < nextSize; nz++)
+            {
+                int z0 = nz * 2;
+                int z1 = z0 + 1;
+                for (int ny = 0; ny < nextSize; ny++)
+                {
+                    int y0 = ny * 2;
+                    int y1 = y0 + 1;
+                    for (int nx = 0; nx < nextSize; nx++)
+                    {
+                        int x0 = nx * 2;
+                        int x1 = x0 + 1;
+                        int dstOff = ((nz * nextSize + ny) * nextSize + nx) * channels;
+                        int i000 = z0 * curSliceStride + y0 * curRowStride + x0 * channels;
+                        int i100 = z0 * curSliceStride + y0 * curRowStride + x1 * channels;
+                        int i010 = z0 * curSliceStride + y1 * curRowStride + x0 * channels;
+                        int i110 = z0 * curSliceStride + y1 * curRowStride + x1 * channels;
+                        int i001 = z1 * curSliceStride + y0 * curRowStride + x0 * channels;
+                        int i101 = z1 * curSliceStride + y0 * curRowStride + x1 * channels;
+                        int i011 = z1 * curSliceStride + y1 * curRowStride + x0 * channels;
+                        int i111 = z1 * curSliceStride + y1 * curRowStride + x1 * channels;
+                        for (int c = 0; c < channels; c++)
+                        {
+                            int sum = cur[i000 + c] + cur[i100 + c] + cur[i010 + c] + cur[i110 + c]
+                                    + cur[i001 + c] + cur[i101 + c] + cur[i011 + c] + cur[i111 + c];
+                            next[dstOff + c] = (byte)((sum + 4) >> 3);
+                        }
+                    }
+                }
+            }
+            cur = next;
+            curSize = nextSize;
         }
         var tex = new ImageTexture3D();
-        tex.Create(format, size, size, size, useMipmaps: false, data: slices);
+        Error err = tex.Create(format, size, size, size, useMipmaps: true, data: slices);
+        if (err != Error.Ok)
+            GD.PushError($"[RockiesSkyClouds3D] ImageTexture3D.Create({size}^3, useMipmaps: true) failed: {err}");
         return tex;
     }
 

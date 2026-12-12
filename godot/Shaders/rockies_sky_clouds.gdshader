@@ -6,8 +6,8 @@ render_mode use_half_res_pass;
 // sweeping baroclinic cold-front plane, standing Chinook arch / lenticular mountain waves,
 // pressure-scaled Colorado Rayleigh/Mie sky, sidereal night starfield, and in-cloud CG/IC flashes).
 
-uniform sampler3D u_cloud_shape_tex : filter_linear, repeat_enable;
-uniform sampler3D u_cloud_detail_tex : filter_linear, repeat_enable;
+uniform sampler3D u_cloud_shape_tex : filter_linear_mipmap, repeat_enable;
+uniform sampler3D u_cloud_detail_tex : filter_linear_mipmap, repeat_enable;
 uniform sampler2D u_blue_noise_tex : filter_linear, repeat_enable;
 uniform sampler2D u_star_catalog_tex : filter_nearest, repeat_enable;
 
@@ -364,7 +364,12 @@ void sample_cloud_density(
     // peak-fraction height: u_cloud_shape_tex.r is rank-normalized (uniform on [0,1]), so shaped > 0 on exactly that fraction.
     float cum_env = smoothstep(0.0, 0.12, hf) * (1.0 - smoothstep(0.55, 1.0, hf));
     float stratus_env = smoothstep(0.0, 0.10, hf) * (1.0 - smoothstep(0.58, 1.0, hf));
-    float cov = clamp(u_base_coverage, 0.0, 1.0) * mix(cum_env, stratus_env, u_overcast_stratus);
+    vec2 bg_adv_xz = world_p.xz - u_wind_advect_xz;
+    vec2 bg_rot = mat2(vec2(0.8660254, 0.50), vec2(-0.50, 0.8660254)) * bg_adv_xz;
+    vec3 macro_p = vec3(bg_rot.x * 0.000053, (h_asl - base_h) * 0.00011, bg_rot.y * 0.000053);
+    float macro_cov = vnoise3(macro_p * 1.43 + vec3(4.1, 1.9, 6.7)) * 0.65
+                    + vnoise3(macro_p * 3.11 + vec3(11.3, 4.7, 2.1)) * 0.35;
+    float cov = clamp(u_base_coverage * mix(0.62, 1.38, macro_cov), 0.0, 1.0) * mix(cum_env, stratus_env, u_overcast_stratus);
     float dens_scale = mix(0.0085, 0.0075, u_overcast_stratus);
     float carve_strength = mix(0.46, 0.24, u_overcast_stratus);
     float use_advect = 1.0;
@@ -486,14 +491,22 @@ void sample_cloud_density(
 
     // World-locked rebase-safe isotropic 3D Perlin-Worley base shape with positive Schneider Worley carving.
     vec2 adv_xz = world_p.xz - u_wind_advect_xz * use_advect;
+    vec2 rot_adv = mat2(vec2(0.8660254, 0.50), vec2(-0.50, 0.8660254)) * adv_xz;
+    vec3 warp_p = vec3(rot_adv.x * 0.000053, (h_asl - base_h) * 0.00011, rot_adv.y * 0.000053);
+    float warp_x = (vnoise3(warp_p + vec3(1.7, 3.1, 7.3)) - 0.5) * 0.34
+                 + (vnoise3(warp_p * 2.17 + vec3(9.4, 2.5, 4.1)) - 0.5) * 0.14;
+    float warp_z = (vnoise3(warp_p + vec3(8.3, 5.7, 2.9)) - 0.5) * 0.34
+                 + (vnoise3(warp_p * 2.17 + vec3(3.2, 6.8, 11.4)) - 0.5) * 0.14;
+    vec3 domain_warp = vec3(warp_x, (warp_x + warp_z) * 0.08, warp_z);
+
     // Larger bold billowing Rockies cumulus puffs in fair weather instead of tiny repetitive popcorn.
     float fair_cum_t = (1.0 - smoothstep(0.05, 0.35, u_storm_dark_t)) * (1.0 - smoothstep(0.10, 0.45, u_overcast_stratus));
     float base_freq_xz = mix(mix(0.00022, 0.000175, u_overcast_stratus), 0.000145, fair_cum_t);
     float base_freq_y = mix(mix(0.00030, 0.00024, u_overcast_stratus), 0.00023, fair_cum_t);
     vec3 base_uvw = is_lenticular > 0.5
-        ? vec3(adv_xz.x * 0.000095, (h_asl - 4900.0) * 0.00042, adv_xz.y * 0.000095)
-        : vec3(adv_xz.x * base_freq_xz, (h_asl - base_h) * base_freq_y, adv_xz.y * base_freq_xz);
-    vec4 n = textureLod(u_cloud_shape_tex, base_uvw, 0.0);
+        ? vec3(adv_xz.x * 0.000095, (h_asl - 4900.0) * 0.00042, adv_xz.y * 0.000095) + domain_warp * 0.28
+        : vec3(rot_adv.x * base_freq_xz, (h_asl - base_h) * base_freq_y, rot_adv.y * base_freq_xz) + domain_warp;
+    vec4 n = textureLod(u_cloud_shape_tex, base_uvw, clamp(detail_lod, 0.0, 2.5));
     float low_fbm = n.g * 0.625 + n.b * 0.25 + n.a * 0.125;
     // Percentile threshold selects exactly `cov` of the volume; Worley carving then only erodes the density ramp at cloud edges.
     float ramp = remap_clamped(n.r, 1.0 - cov, 1.0);
@@ -507,12 +520,13 @@ void sample_cloud_density(
     // High-frequency Worley billow erosion (crisp cottony cauliflower lobes on cumulus & turbulent storm folds, smooth on lenticulars).
     float eroded = shaped;
     billow_fold = clamp(low_fbm * 1.15 - 0.10, 0.0, 1.0);
-    if (!cheap_shadow && is_lenticular < 0.5 && detail_lod < 1.9 && shaped < 0.92) {
-        vec3 det_uvw = vec3(adv_xz.x * 0.00108, (h_asl - base_h) * 0.00135 + u_time * 0.0012, adv_xz.y * 0.00108);
-        vec3 dn = textureLod(u_cloud_detail_tex, det_uvw, 0.0).rgb;
+    float detail_fade = 1.0 - clamp(detail_lod, 0.0, 1.0);
+    if (!cheap_shadow && is_lenticular < 0.5 && detail_fade > 0.01 && shaped < 0.92) {
+        vec3 det_uvw = vec3(rot_adv.x * 0.00108, (h_asl - base_h) * 0.00135 + u_time * 0.0012, rot_adv.y * 0.00108) + domain_warp * 0.65;
+        vec3 dn = textureLod(u_cloud_detail_tex, det_uvw, clamp(detail_lod, 0.0, 2.0)).rgb;
         float high_fbm = dn.r * 0.625 + dn.g * 0.25 + dn.b * 0.125;
         float detail_mod = mix(high_fbm, 1.0 - high_fbm, clamp(height_frac * 2.4, 0.0, 1.0));
-        float erosion_amt = mix(0.40, 0.18, u_overcast_stratus) * (1.0 - clamp(detail_lod * 0.38, 0.0, 0.78)) * smoothstep(0.0, 0.4, shaped);
+        float erosion_amt = mix(0.40, 0.18, u_overcast_stratus) * detail_fade * smoothstep(0.0, 0.4, shaped);
         eroded = remap_clamped(shaped, detail_mod * erosion_amt, 1.0);
         // Smooth outer cauliflower silhouette without harsh step cliffs that cause 2x2 half-res checkerboard edges.
         eroded = pow(eroded, mix(0.88, 0.98, u_overcast_stratus));
@@ -576,8 +590,8 @@ void sky() {
                 COLOR = vec3(0.0);
                 ALPHA = 0.0;
             } else {
-                // Extend march distance smoothly at low elevation angles to eliminate hard cloud-deck horizon cutoffs.
-                float max_dist = mix(85000.0, 36000.0, smoothstep(0.02, 0.20, dir.y));
+                // Bring low-angle horizon max_dist in smoothly (~48-55 km) so distant clouds dissolve seamlessly.
+                float max_dist = mix(52000.0, 34000.0, smoothstep(0.02, 0.22, dir.y));
                 t0 = min(t0, max_dist);
                 t1 = min(t1, max_dist);
                 float span = t1 - t0;
@@ -634,10 +648,10 @@ void sky() {
                         float f0 = mix(u0, u0 * u0, 0.32);
                         float f1 = mix(u1, u1 * u1, 0.32);
                         float ds = (f1 - f0) * span;
-                        float t = t0 + f0 * span + ds * (0.45 + 0.10 * dither);
+                        float t = t0 + f0 * span + ds * dither;
 
                         vec3 pos = u_cam_world_pos + dir * t;
-                        float dist_lod = clamp(t / 12000.0, 0.0, 2.2);
+                        float dist_lod = clamp(t / 8000.0, 0.0, 2.5);
 
                         float dens;
                         float hf;
@@ -703,8 +717,9 @@ void sky() {
                     float opacity = clamp(1.0 - trans, 0.0, 1.0);
                     if (opacity > 0.002) {
                         float mean_dist = weighted_dist / max(weight_sum, 0.0001);
-                        // Smooth distance fade so the cloud deck never ends in a sharp shelf cutoff at max_dist.
-                        float dist_fade = 1.0 - smoothstep(max_dist * 0.55, max_dist * 0.96, mean_dist);
+                        // Smooth exponential haze dissolve so distant clouds fade cleanly instead of forming radial perspective spokes.
+                        float dist_fade = exp(-max(mean_dist - 18000.0, 0.0) / 18000.0)
+                                        * (1.0 - smoothstep(max_dist * 0.56, max_dist * 0.96, mean_dist));
                         // Aerial perspective toward the horizon sky: Koschmieder airlight along the slant path through an
                         // exponential aerosol atmosphere (equivalent scale height 2.1 km), using the same clear-air sigma as the terrain fog.
                         float slant_sin = max(dir.y, 0.02);

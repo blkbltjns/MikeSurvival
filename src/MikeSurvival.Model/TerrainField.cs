@@ -680,6 +680,90 @@ public sealed class TerrainField : IDisposable
     }
 
     /// <summary>
+    /// Non-solving Stage A fallback elevation and static water sample for distant cells whose
+    /// Stage B 3x3 L3 neighborhood has not yet committed: uses solved Stage B cells where already
+    /// available and otherwise falls back cleanly to Stage A raw elevation and standing lakes
+    /// without triggering synchronous Stage B solves.
+    /// </summary>
+    public void SampleStageAFallbackElevationAndStaticWater(
+        Meter xMeters,
+        Meter zMeters,
+        out Meter elevationMeters,
+        out WaterSample staticWater)
+    {
+        if (LocalFluvialErosion.StageBCoverage.TrySampleSolvedAt(
+                xMeters, zMeters, includeGeology: false, flowScaleFrac: Fraction.One, out LocalFluvialSample solved))
+        {
+            Meter solvedBedM = solved.SurfaceElevMeters;
+            bool hasLake = Hydrology.TrySampleStandingLakeAt(
+                xMeters, zMeters, solvedBedM, solved.BedCarveMeters,
+                out WaterSample lakeSample, out Fraction lakeShoreWetness);
+            if (hasLake && (!solved.IsSubmerged || lakeSample.WaterSurfaceMeters >= solved.WaterSurfaceMeters - Meter.Create(0.25)))
+            {
+                staticWater = lakeSample;
+            }
+            else
+            {
+                WaterSample streamOrDry = LocalFluvialErosion.ToWaterSample(in solved, solvedBedM);
+                staticWater = !streamOrDry.IsSubmerged && lakeShoreWetness > streamOrDry.WetnessFrac
+                    ? new WaterSample(
+                        WaterKind.None,
+                        streamOrDry.WaterSurfaceMeters,
+                        Meter.Zero,
+                        Meter.Zero,
+                        streamOrDry.BedCarveMeters,
+                        SpeedMps.Zero,
+                        DischargeM3PerSec.Zero,
+                        Fraction.Zero,
+                        Fraction.Zero,
+                        lakeShoreWetness,
+                        ChannelSlope.Zero,
+                        FroudeNumber.Zero)
+                    : streamOrDry;
+            }
+            Fraction hSolved = solvedBedM.Meters();
+            if (DynamicWater.HasBedEdits)
+                hSolved = (hSolved + DynamicWater.SampleBedDeltaMeters(xMeters, zMeters).Meters()).LimitTo(_minSeaLevelLocalMeters, FMaxElev);
+            elevationMeters = Meter.Meters(hSolved);
+            return;
+        }
+
+        Meter rawBedM = RawElevationAt(xMeters, zMeters);
+        bool hasStageALake = Hydrology.TrySampleStandingLakeAt(
+            xMeters, zMeters, rawBedM, Meter.Zero,
+            out WaterSample stageALakeSample, out Fraction stageALakeShoreWetness);
+        if (hasStageALake)
+        {
+            staticWater = stageALakeSample;
+        }
+        else if (stageALakeShoreWetness > Fraction.Zero)
+        {
+            staticWater = new WaterSample(
+                WaterKind.None,
+                rawBedM,
+                Meter.Zero,
+                Meter.Zero,
+                Meter.Zero,
+                SpeedMps.Zero,
+                DischargeM3PerSec.Zero,
+                Fraction.Zero,
+                Fraction.Zero,
+                stageALakeShoreWetness,
+                ChannelSlope.Zero,
+                FroudeNumber.Zero);
+        }
+        else
+        {
+            staticWater = WaterSample.Dry(rawBedM);
+        }
+
+        Fraction h = rawBedM.Meters();
+        if (DynamicWater.HasBedEdits)
+            h = (h + DynamicWater.SampleBedDeltaMeters(xMeters, zMeters).Meters()).LimitTo(_minSeaLevelLocalMeters, FMaxElev);
+        elevationMeters = Meter.Meters(h);
+    }
+
+    /// <summary>
     /// Single-pass effective bed elevation (including persisted dynamic bed edits) and authoritative
     /// static/watershed water sample (excluding transient live 2D <see cref="DynamicWater"/> waves/eddies)
     /// for deterministic cell terrain and static water-surface meshes.
@@ -1734,12 +1818,34 @@ public sealed class TerrainField : IDisposable
     {
         Fraction r = footprintRadiusMeters.Meters().LimitTo(Fraction.Zero, FMaxElev);
         WaterSample ws = WaterAt(xMeters, zMeters);
-        return IsClearOfFluvialChannelWithSample(xMeters, zMeters, in ws, r);
+        return IsClearOfFluvialChannelWithSample(xMeters, zMeters, in ws, r, allowBankWetAndCarve: false);
     }
 
-    private bool IsClearOfFluvialChannelWithSample(Meter xMeters, Meter zMeters, in WaterSample ws, Fraction footprintRadiusFrac)
+    /// <summary>
+    /// Returns true when a riparian-adapted plant (willow/alder shrub, sedge, rush) clears active
+    /// submerged channel water by <paramref name="clearanceRadiusMeters"/> while permitting moist,
+    /// carved creek banks right up to the wetted channel margin.
+    /// </summary>
+    public bool IsClearForRiparianPlant(Meter xMeters, Meter zMeters, Meter clearanceRadiusMeters)
     {
-        if (ws.IsSubmerged
+        Fraction r = clearanceRadiusMeters.Meters().LimitTo(Fraction.Zero, FMaxElev);
+        WaterSample ws = WaterAt(xMeters, zMeters);
+        return IsClearOfFluvialChannelWithSample(xMeters, zMeters, in ws, r, allowBankWetAndCarve: true);
+    }
+
+    private bool IsClearOfFluvialChannelWithSample(
+        Meter xMeters,
+        Meter zMeters,
+        in WaterSample ws,
+        Fraction footprintRadiusFrac,
+        bool allowBankWetAndCarve = false)
+    {
+        if (allowBankWetAndCarve)
+        {
+            if (ws.IsSubmerged || ws.WaterDepthMeters > Meter.Create(0.02))
+                return false;
+        }
+        else if (ws.IsSubmerged
             || ws.BedCarveMeters > FFluvialClearanceMaxCarveMeters
             || ws.WetnessFrac > FFluvialClearanceMaxWetnessFrac)
         {
@@ -1753,7 +1859,9 @@ public sealed class TerrainField : IDisposable
 
         Fraction halfW = (nearest.ChannelWidthMeters.Meters() * F0_5)
             .Max(HydrologyField.MinResolvableBedHalfWidthFraction);
-        Fraction minClearance = halfW * FFluvialClearanceWidthMult + footprintRadiusFrac;
+        Fraction minClearance = allowBankWetAndCarve
+            ? halfW + footprintRadiusFrac
+            : halfW * FFluvialClearanceWidthMult + footprintRadiusFrac;
         return nearest.DistanceMeters.Meters() >= minClearance;
     }
 

@@ -1651,7 +1651,7 @@ public partial class Main : Node3D
             Projection = Camera3D.ProjectionType.Perspective,
             Fov = CameraFovDeg,
             Near = 0.15f,
-            Far = 32000.0f,
+            Far = 72000.0f,
             Position = new Vector3(CameraShoulderRightM, 0.28f, CameraBackDistanceM),
         };
         _cameraPitchRig.AddChild(_camera);
@@ -2309,7 +2309,9 @@ public partial class Main : Node3D
                     if (f.Kind is not (FeatureKind.Boulder or FeatureKind.RockOverhang or FeatureKind.DeadfallLog or FeatureKind.BrushPatch))
                         continue;
                     if (f.Kind == FeatureKind.BrushPatch
-                        && WorldCellStore.IsWaterOrCarvedBedForWoody(_world.Terrain, f.XMeters, f.ZMeters))
+                        && WorldCellStore.IsWaterOrCarvedBedForWoody(
+                            _world.Terrain, f.XMeters, f.ZMeters,
+                            isRiparianShrub: f.EcoGuild == PlantGuild.RiparianShrub))
                         continue;
 
                     float fx = (float)f.XMeters.Meters().ToDisplayDouble();
@@ -3993,8 +3995,21 @@ public partial class Main : Node3D
         }
 
         WaitForPendingDynamicWaterStep();
+        double prevX = _world.State.PositionXMeters.Meters().ToDisplayDouble();
+        double prevZ = _world.State.PositionZMeters.Meters().ToDisplayDouble();
         if (hasX) _world.State.PositionXMeters = Meter.Create(x);
         if (hasZ) _world.State.PositionZMeters = Meter.Create(z);
+        double nextX = _world.State.PositionXMeters.Meters().ToDisplayDouble();
+        double nextZ = _world.State.PositionZMeters.Meters().ToDisplayDouble();
+        double jumpDistM = Math.Sqrt((nextX - prevX) * (nextX - prevX) + (nextZ - prevZ) * (nextZ - prevZ));
+        if (hasX || hasZ)
+        {
+            _world.Terrain.EnsureStageBActiveSubBasinAround(
+                _world.State.PositionXMeters, _world.State.PositionZMeters,
+                includeUpstreamFeedersInL8: true, waitForEcohydrologyIdle: false);
+            _world.Terrain.EnqueueStageBL8CoverageAround(
+                _world.State.PositionXMeters, _world.State.PositionZMeters);
+        }
         if (hasYaw)
         {
             _yawRad = Mathf.DegToRad(yawDeg);
@@ -4003,7 +4018,7 @@ public partial class Main : Node3D
         if (hasPitch)
             _pitchRad = Mathf.Clamp(Mathf.DegToRad(pitchDeg), Mathf.DegToRad(CameraMinPitchDeg), Mathf.DegToRad(CameraMaxPitchDeg));
 
-        if (rebuildAll)
+        if (rebuildAll || jumpDistM > 500.0)
             _streamer.RebuildLoadedCells(_world, LookForward3D(), _timeScale, radiusCells: 0, includeFar: true);
         else
             _streamer.UpdateStreaming(_world, LookForward3D(), _timeScale, immediateBootstrap: true);

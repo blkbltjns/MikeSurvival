@@ -21,7 +21,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
     private const int VertCount = GridVertsSide * GridVertsSide; // 4225
     private const int MaskGridSize = 32;                         // 32×32 blocks = 512×512 m
 
-    private const int TerrainGridSide = 17; // 0..16 m posts matching TerrainStreamer3D 1 m mesh
+    private const int TerrainGridSide = 18; // 0..17 m posts covering 0.125..16.125 m cell-center offsets
     private const int SurfBlocksSide = 8;                        // 8×8 blocks = 128×128 m rolling window
     private const int SurfTexelsPerBlock = 16;                   // 1.0 m texels (4×4 cell average)
     private const int SurfTexSize = SurfBlocksSide * SurfTexelsPerBlock; // 128×128
@@ -750,6 +750,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         }
 
         const float dx = DynamicWaterField.CellSizeMeters; // 0.25 m
+        const float halfCell = dx * 0.5f;                  // 0.125 m cell-center offset matching WaterBlock
         float[] surfYArr = entry.BufGridSurfY;
         float[] depthArr = entry.BufGridDepth;
         float[] velXArr = entry.BufGridVelX;
@@ -790,15 +791,16 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                 float velZ = velZArr[idx];
 
                 float lx = vx * dx;
-                float terrainTriY = hasTerrainGrid ? SampleBlockTerrainTriangleHeight(entry, lx, lz) : 0f;
+                float terrainTriY = hasTerrainGrid ? SampleBlockTerrainTriangleHeight(entry, lx + halfCell, lz + halfCell) : 0f;
 
                 float renderedY;
                 float edgeAlpha;
+                float outIce = iceArr[idx];
                 if (depth > 0.004f)
                 {
-                    if (hasTerrainGrid)
+                    if (hasTerrainGrid && depth > 0.015f && rawSurfY > terrainTriY - 0.04f)
                     {
-                        float fade = GodotMath.SmoothStep01(0.012f, 0.055f, depth);
+                        float fade = GodotMath.SmoothStep01(0.015f, 0.055f, depth);
                         float clearance = (0.006f + MathF.Min(depth, 0.06f) * 0.12f) * fade;
                         renderedY = MathF.Max(rawSurfY, terrainTriY + clearance);
                     }
@@ -814,7 +816,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                 {
                     // Tuck dry / near-dry shore vertices cleanly below local terrain and never uphill above
                     // adjacent water surfaces so zero flat water triangle can pierce sloped dry banks.
-                    float bankTuckY = (hasTerrainGrid ? terrainTriY : rawSurfY) - 0.045f;
+                    float bankTuckY = (hasTerrainGrid ? terrainTriY : rawSurfY) - 0.08f;
                     float wetRefY = float.PositiveInfinity;
                     if (vx > 0 && depthArr[idx - 1] > 0.004f)
                         wetRefY = MathF.Min(wetRefY, surfYArr[idx - 1]);
@@ -825,6 +827,8 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                     if (vz + 1 < GridVertsSide && depthArr[idx + GridVertsSide] > 0.004f)
                         wetRefY = MathF.Min(wetRefY, surfYArr[idx + GridVertsSide]);
                     renderedY = float.IsFinite(wetRefY) ? MathF.Min(bankTuckY, wetRefY) : bankTuckY;
+                    depth = 0.0f;
+                    outIce = 0.0f;
                     edgeAlpha = 0.0f;
                 }
 
@@ -839,7 +843,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                     dstB[p + 0] = BitConverter.HalfToUInt16Bits((Half)froudeArr[idx]);
                     dstB[p + 1] = BitConverter.HalfToUInt16Bits((Half)turbArr[idx]);
                     dstB[p + 2] = BitConverter.HalfToUInt16Bits((Half)edgeAlpha);
-                    dstB[p + 3] = BitConverter.HalfToUInt16Bits((Half)iceArr[idx]);
+                    dstB[p + 3] = BitConverter.HalfToUInt16Bits((Half)outIce);
                 }
             }
         }
@@ -878,6 +882,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
     private void BuildStaticWaterMesh()
     {
         const float dx = DynamicWaterField.CellSizeMeters; // 0.25 m
+        const float halfCell = dx * 0.5f;                  // 0.125 m cell-center alignment
         var verts = new Vector3[VertCount];
         var normals = new Vector3[VertCount];
         var uvs = new Vector2[VertCount];
@@ -885,13 +890,13 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
 
         for (int vz = 0; vz < GridVertsSide; vz++)
         {
-            float lz = vz * dx;
+            float lz = vz * dx + halfCell;
             float v = vz / (float)BlockCells;
             int rowBase = vz * GridVertsSide;
             for (int vx = 0; vx < GridVertsSide; vx++)
             {
                 int idx = rowBase + vx;
-                verts[idx] = new Vector3(vx * dx, 0f, lz);
+                verts[idx] = new Vector3(vx * dx + halfCell, 0f, lz);
                 normals[idx] = Vector3.Up;
                 uvs[idx] = new Vector2(vx / (float)BlockCells, v);
             }
@@ -987,8 +992,9 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             _maskDirty = false;
         }
 
-        float maskOriginLocalX = (float)(_maskBaseBx * DynamicWaterField.BlockSpanMeters - originXMeters);
-        float maskOriginLocalZ = (float)(_maskBaseBz * DynamicWaterField.BlockSpanMeters - originZMeters);
+        const double halfCellM = DynamicWaterField.CellSizeMeters * 0.5;
+        float maskOriginLocalX = (float)(_maskBaseBx * DynamicWaterField.BlockSpanMeters + halfCellM - originXMeters);
+        float maskOriginLocalZ = (float)(_maskBaseBz * DynamicWaterField.BlockSpanMeters + halfCellM - originZMeters);
         var maskOrigin = new Vector2(maskOriginLocalX, maskOriginLocalZ);
         const float maskSpanMeters = MaskGridSize * DynamicWaterField.BlockSpanMeters; // 512 m
 

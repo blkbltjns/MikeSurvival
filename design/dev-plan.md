@@ -336,11 +336,11 @@ adjustments, and prop staging, while `--snow-bench` (`SnowBenchMode.cs`)
 launches a fast-boot snow-deformation lookdev harness wired to `/bench/env`
 and `/bench/restamp`. Direct progress-bar startup loads pre-baked
 `.play_assets` (`godot/WildernessAssets.PlayBaker.cs`,
-`PlayAssetsFormatVersion = 9`, built with `--bake-play-assets` and bypassable
+`PlayAssetsFormatVersion = 10`, built with `--bake-play-assets` and bypassable
 via `--no-play-assets`), ensures Stage A `L9` coverage plus Stage B active
 sub-basin and `L8` upstream feeders, loads or builds the 3-ring FarRing and
 initial `L3 = 54 m` chunks using the on-by-default binary startup world cache
-(`WorldStartupCache`, `FormatVersion = 21` keyed by `CellSizeMeters` and world
+(`WorldStartupCache`, `FormatVersion = 22` keyed by `CellSizeMeters` and world
 seed/profile under `godot/.world_cache/recent/`, bypassed with `--fresh-world`
 or disabled with `--no-world-cache`), initializes `DynamicWaterField`, and runs
 async `L8` Stage B + GPU 2 m watershed + 300-yr Ecohydrology spin-up before
@@ -440,9 +440,9 @@ All core body, terrain, watershed, ecohydrology, and 3D shell systems are in pla
   far-ring 80-tri faceted boulders/outcrops `FarBoulderProxyMesh` /
   `FarOutcropProxyMesh` in 16 + 24 tight-AABB sectors across Rings 1–3),
   direct progress-bar startup with pre-baked `.play_assets`
-  (`godot/WildernessAssets.PlayBaker.cs`, `PlayAssetsFormatVersion = 9`,
+  (`godot/WildernessAssets.PlayBaker.cs`, `PlayAssetsFormatVersion = 10`,
   `--bake-play-assets` / `--no-play-assets`) and an on-by-default binary
-  startup world cache (`WorldStartupCache`, `FormatVersion = 21`, keyed by
+  startup world cache (`WorldStartupCache`, `FormatVersion = 22`, keyed by
   `(worldSeed, initialStartTimestamp, CellSizeMeters)` and bypassed via
   `--fresh-world` or disabled via `--no-world-cache`), and
   sparse dynamic 2D shallow-water simulation (`DynamicWaterField` on dedicated
