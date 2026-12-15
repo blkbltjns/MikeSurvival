@@ -964,10 +964,8 @@ public static class MicroShelterField
         {
             case FeatureKind.Boulder:
             {
-                Meter rockR = WorldCellStore.EstimateRockLandmarkRadiusMeters(
-                    FeatureKind.Boulder, feature.HeightMeters, feature.ScaleFrac);
-                Meter diam = Meter.Max(Meter.Create(1.0), rockR * Fraction.Of(1.65));
-                Meter obsH = Meter.Max(Meter.Create(0.55), h * Fraction.Of(0.85));
+                Meter diam = feature.RadiusMeters * Fraction.Of(2);
+                Meter obsH = feature.ExposedHeightMeters;
                 bounds = new FeatureObstacleBounds(
                     feature.XMeters,
                     feature.ZMeters,
@@ -987,8 +985,7 @@ public static class MicroShelterField
                 AngleRad yaw = AngleRad.Radians(feature.YawRadians);
                 Meter obsX = feature.XMeters - shiftDist * yaw.Sin();
                 Meter obsZ = feature.ZMeters - shiftDist * yaw.Cos();
-                Meter rockR = WorldCellStore.EstimateRockLandmarkRadiusMeters(
-                    FeatureKind.RockOverhang, feature.HeightMeters, feature.ScaleFrac);
+                Meter rockR = WorldCellStore.RockFootprintRadiusMeters(feature);
                 Meter obsW = Meter.Max(Meter.Create(1.8), rockR * Fraction.Of(1.3));
                 Meter obsL = Meter.Max(Meter.Create(2.4), rockR * Fraction.Of(1.8));
                 Meter obsH = targetH * Fraction.Of(0.92);

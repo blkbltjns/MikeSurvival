@@ -210,6 +210,7 @@ public struct EcoFallenLog : IEquatable<EcoFallenLog>
     private static readonly Fraction Half = Fraction.Of(0.5);
 
     public ulong StableId;
+    public ulong SourceTreeStableId;
     public Meter XMeters;
     public Meter ZMeters;
     public Meter LengthMeters;
@@ -235,6 +236,7 @@ public struct EcoFallenLog : IEquatable<EcoFallenLog>
 
     public readonly bool Equals(EcoFallenLog other) =>
         StableId == other.StableId &&
+        SourceTreeStableId == other.SourceTreeStableId &&
         XMeters.Meters() == other.XMeters.Meters() &&
         ZMeters.Meters() == other.ZMeters.Meters() &&
         LengthMeters.Meters() == other.LengthMeters.Meters() &&
@@ -304,6 +306,7 @@ public struct EcoStump : IEquatable<EcoStump>
     private static readonly Fraction Inv255 = Fraction.One / Fraction.Of(255);
 
     public ulong StableId;
+    public ulong SourceTreeStableId;
     public WorldTimeSeconds FelledAtWorldTime;
     public Meter XMeters;
     public Meter ZMeters;
@@ -318,6 +321,7 @@ public struct EcoStump : IEquatable<EcoStump>
 
     public readonly bool Equals(EcoStump other) =>
         StableId == other.StableId &&
+        SourceTreeStableId == other.SourceTreeStableId &&
         FelledAtWorldTime.Seconds() == other.FelledAtWorldTime.Seconds() &&
         XMeters.Meters() == other.XMeters.Meters() &&
         ZMeters.Meters() == other.ZMeters.Meters() &&
@@ -681,6 +685,7 @@ public readonly struct EcoMetTick
     public readonly PressureKpa VpdKpa;
     public readonly PressureKpa BarometricPressureKpa;
     public readonly SpeedMps OpenWindSpeedMps;
+    public readonly AngleRad? WindYawRad;
     public readonly Meter RainDepthMeters;
     public readonly Meter SnowSweDepthMeters;
     public readonly WorldSeconds DurationSeconds;
@@ -696,7 +701,8 @@ public readonly struct EcoMetTick
         SpeedMps openWindSpeedMps,
         Meter rainDepthMeters,
         Meter snowSweDepthMeters,
-        WorldSeconds durationSeconds)
+        WorldSeconds durationSeconds,
+        AngleRad? windYawRad = null)
     {
         DayOfYear = dayOfYear;
         AirTempC = airTempC;
@@ -706,6 +712,7 @@ public readonly struct EcoMetTick
         VpdKpa = vpdKpa;
         BarometricPressureKpa = barometricPressureKpa;
         OpenWindSpeedMps = openWindSpeedMps;
+        WindYawRad = windYawRad;
         RainDepthMeters = Meter.Max(Meter.Zero, rainDepthMeters);
         SnowSweDepthMeters = Meter.Max(Meter.Zero, snowSweDepthMeters);
         DurationSeconds = durationSeconds;
@@ -739,7 +746,8 @@ public readonly struct EcoMetTick
             sample.WindSpeedMps,
             rainM,
             snowSweM,
-            durationSeconds);
+            durationSeconds,
+            AngleRad.Atan2(sample.SynopticWindDirZ,sample.SynopticWindDirX));
     }
 }
 

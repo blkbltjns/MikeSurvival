@@ -10,7 +10,7 @@ namespace MikeSurvival.Godot;
 
 public sealed partial class WildernessAssets
 {
-    public const int PlayAssetsFormatVersion = 10;
+    public const int PlayAssetsFormatVersion = 11;
     public const string DefaultPlayAssetsDir = "res://.play_assets";
 
     private enum TextureBakeUsage
@@ -49,7 +49,6 @@ public sealed partial class WildernessAssets
         public int TexFlatNormal1x1 { get; set; } = -1;
 
         public int MatTerrain { get; set; } = -1;
-        public int MatWaterSeep { get; set; } = -1;
         public int MatHydrologyWater { get; set; } = -1;
         public int MatWetRiverRock { get; set; } = -1;
 
@@ -57,7 +56,6 @@ public sealed partial class WildernessAssets
         public int MeshDeciduousImpostor { get; set; } = -1;
         public int MeshNearConiferImpostor { get; set; } = -1;
         public int MeshNearDeciduousImpostor { get; set; } = -1;
-        public int MeshWaterSeep { get; set; } = -1;
         public int[] ExposedRootMeshIds { get; set; } = Array.Empty<int>();
 
         public int[] GroundSeamMaterialIds { get; set; } = Array.Empty<int>();
@@ -270,7 +268,6 @@ public sealed partial class WildernessAssets
             foreach (ShaderMaterial sm in s_wildflowerSeasonalMaterials) foliageMaterials.Add(sm);
             foreach (ShaderMaterial sm in s_foliageFadeHerbMaterials) foliageMaterials.Add(sm);
             foreach (ShaderMaterial sm in s_decidImpostorMaterials) foliageMaterials.Add(sm);
-            if (WaterSeepMaterial != null) foliageMaterials.Add(WaterSeepMaterial);
             if (HydrologyWaterMaterial != null) foliageMaterials.Add(HydrologyWaterMaterial);
 
             // Protect small/procedural/HDR textures from lossy compression.
@@ -296,7 +293,6 @@ public sealed partial class WildernessAssets
 
             // Register static materials & meshes.
             RegisterMaterial(assets.TerrainMaterial);
-            RegisterMaterial(WaterSeepMaterial);
             RegisterMaterial(HydrologyWaterMaterial);
             RegisterMaterial(WetRiverRockMaterial);
             foreach (ShaderMaterial sm in s_groundSeamMaterials) RegisterMaterial(sm);
@@ -311,7 +307,6 @@ public sealed partial class WildernessAssets
             RegisterMesh(DeciduousImpostorMesh, allowLod: false);
             RegisterMesh(NearConiferImpostorMesh, allowLod: false);
             RegisterMesh(NearDeciduousImpostorMesh, allowLod: false);
-            RegisterMesh(WaterSeepMesh, allowLod: false);
             var exposedRootIds = new int[ExposedRootVariants.Length];
             for (int i = 0; i < ExposedRootVariants.Length; i++)
                 exposedRootIds[i] = RegisterMesh(ExposedRootVariants[i], allowLod: true);
@@ -590,7 +585,6 @@ public sealed partial class WildernessAssets
                 TexFlatNormal1x1 = GetTexId(s_flatNormalTex1x1),
 
                 MatTerrain = GetMatId(assets.TerrainMaterial),
-                MatWaterSeep = GetMatId(WaterSeepMaterial),
                 MatHydrologyWater = GetMatId(HydrologyWaterMaterial),
                 MatWetRiverRock = GetMatId(WetRiverRockMaterial),
 
@@ -598,7 +592,6 @@ public sealed partial class WildernessAssets
                 MeshDeciduousImpostor = GetMeshId(DeciduousImpostorMesh),
                 MeshNearConiferImpostor = GetMeshId(NearConiferImpostorMesh),
                 MeshNearDeciduousImpostor = GetMeshId(NearDeciduousImpostorMesh),
-                MeshWaterSeep = GetMeshId(WaterSeepMesh),
                 ExposedRootMeshIds = exposedRootIds,
 
                 GroundSeamMaterialIds = GetMatListIds(s_groundSeamMaterials),
@@ -765,7 +758,6 @@ public sealed partial class WildernessAssets
 
             TerrainMaterial = GetMat(manifest.MatTerrain) as ShaderMaterial;
             s_activeTerrainMaterial = TerrainMaterial;
-            WaterSeepMaterial = GetMat(manifest.MatWaterSeep) as ShaderMaterial;
             HydrologyWaterMaterial = GetMat(manifest.MatHydrologyWater) as ShaderMaterial;
             WetRiverRockMaterial = GetMat(manifest.MatWetRiverRock) as ShaderMaterial;
 
@@ -777,7 +769,6 @@ public sealed partial class WildernessAssets
             DeciduousImpostorMesh = GetMesh(manifest.MeshDeciduousImpostor) as ArrayMesh;
             NearConiferImpostorMesh = GetMesh(manifest.MeshNearConiferImpostor) as ArrayMesh;
             NearDeciduousImpostorMesh = GetMesh(manifest.MeshNearDeciduousImpostor) as ArrayMesh;
-            WaterSeepMesh = GetMesh(manifest.MeshWaterSeep) as ArrayMesh;
 
             int rootCount = manifest.ExposedRootMeshIds != null ? manifest.ExposedRootMeshIds.Length : 0;
             var roots = new Mesh[rootCount];

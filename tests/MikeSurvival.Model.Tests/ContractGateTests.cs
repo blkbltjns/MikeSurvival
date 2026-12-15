@@ -48,34 +48,6 @@ public class ContractGateTests
         "Fraction.ToDisplayDouble",
     };
 
-    /// <summary>Shrink-only allowlist of bare float/double members in
-    /// DynamicWaterField.cs pending full Units conversion.</summary>
-    private static readonly HashSet<string> BareFloatAllowlist = new()
-    {
-        "DynamicWaterField.CellSizeMeters",
-        "DynamicWaterField.BlockSpanMeters",
-        "DynamicWaterField.LiveCarvingMorfac",
-        "DynamicWaterField.SlowPhysicsIntervalSec",
-        "DynamicWaterField.CollectTurbulenceEmitters",
-        "DynamicWaterField.FillBlockVisualGrid65",
-        "DynamicWaterField.FillBlockSurfaceStateArrays",
-        "DynamicWaterField.TrySampleSurfaceState",
-        "WaterBlock.OriginXMeters",
-        "WaterBlock.OriginZMeters",
-        "WaterBlock.MaxAbsBedDeltaMeters",
-        "WaterBlock.MaxWaveSpeedMps",
-        "WaterBlock.CalmDurationSeconds",
-        "WaterBlock.LastMaxCarveDeltaMeters",
-        "WaterBlock.UnreportedBedRevisionCarveMeters",
-        "WaterBlock.UnreportedTerrainCellDeltaMeters",
-        "WaterBlock.LastSurfaceChangeMeters",
-        "WaterBlock.FillSurfaceStateArrays",
-        "WaterBlock.AppendTurbulenceEmitters",
-        "WaterBlock.FillVisualGrid65",
-        "WaterBlock.SampleSurfaceState",
-        "WaterBlock..ctor",
-    };
-
     [Fact]
     public void NoModelMemberDeclaresABareDouble()
     {
@@ -91,7 +63,6 @@ public class ContractGateTests
             {
                 string key = $"{type.Name}.{member.Name}";
                 if (ConstantsSurfaceRaw.Contains(key)) continue;
-                if (BareFloatAllowlist.Contains(key)) continue;
                 if (isBaseUnit) continue;
                 if (isUnit && UnitRawEntryAllows(type, member)) continue;
                 foreach (Type declared in DeclaredTypes(member))
@@ -378,25 +349,16 @@ public class ContractGateTests
     }
 
     [Fact]
-    public void ModelPhysicsFilesDoNotCallToDisplayDoubleExceptAllowlist()
+    public void ModelPhysicsFilesDoNotCallToDisplayDouble()
     {
         string repoRoot = FindRepoRoot();
         string modelDir = Path.Combine(repoRoot, "src", "MikeSurvival.Model");
         Assert.True(Directory.Exists(modelDir), $"Expected model directory at {modelDir}");
 
-        // Shrink-only allowlist of files pending pure Units arithmetic.
-        // Every other model file must have ZERO .ToDisplayDouble() calls.
-        var allowlist = new HashSet<string>(StringComparer.OrdinalIgnoreCase)
-        {
-            "DynamicWaterField.cs",
-        };
-
         var failures = new List<string>();
         foreach (string path in Directory.EnumerateFiles(modelDir, "*.cs", SearchOption.AllDirectories))
         {
             string relPath = Path.GetRelativePath(modelDir, path);
-            if (allowlist.Contains(relPath))
-                continue;
 
             string source = File.ReadAllText(path);
             if (source.Contains("ToDisplayDouble", StringComparison.Ordinal))
@@ -424,25 +386,19 @@ public class ContractGateTests
             typeof(StageBL3Container),
             typeof(StageBPhysicsConstants),
             typeof(StageBCoverageStatus),
-            typeof(StageBSubBasinSolver),
+            typeof(GeologicalWatershed),
             typeof(StageBCoverageManager),
             typeof(VoronoiRockiesTerrain),
             typeof(VoronoiRockiesSample),
             typeof(VoronoiResamplePatchSnapshot),
-            typeof(HydrologyField),
             typeof(WaterSample),
-            typeof(StreamReachSegment),
-            typeof(NearestStreamSample),
             typeof(UnifiedWatershedPartitionResult),
             typeof(UnifiedWatershedPartition),
             typeof(UnifiedWatershedForcing),
             typeof(UnifiedWatershedPhysicsParams),
-            typeof(UnifiedUpstreamEntryInflow),
-            typeof(UnifiedBasinMassAudit),
             typeof(UnifiedSubBasinId),
-            typeof(UnifiedUpstreamEntryCell),
             typeof(UnifiedSubBasinDescriptor),
-            typeof(SubBasinMouthHydrograph),
+
             typeof(UnifiedCell2mStatic),
             typeof(UnifiedCell2mDynamic),
             typeof(UnifiedCell2mClimateSummary),

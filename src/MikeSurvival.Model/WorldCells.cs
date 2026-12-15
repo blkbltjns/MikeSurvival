@@ -33,8 +33,7 @@ public enum FeatureKind
     Boulder,
     RockOverhang,
     BrushPatch,
-    WaterSeep,
-    TrailCairn,
+    TrailCairn = 7,
     AnimalSign,
     TreeStump,
     FallenStick,
@@ -52,6 +51,7 @@ public sealed class WorldFeature
     public string Id { get; set; } = "";
     public FeatureKind Kind { get; set; }
     public ulong EcoStableId { get; set; }
+    public ulong SourceTreeStableId { get; set; }
     public PlantGuild? EcoGuild { get; set; }
     public Meter XMeters { get; set; } = Meter.Zero;
     public Meter ZMeters { get; set; } = Meter.Zero;
@@ -68,7 +68,10 @@ public sealed class WorldFeature
     public bool IsSnag { get; set; }
     public bool IsLightningScarred { get; set; }
     public bool IsLightningSplit { get; set; }
+    public Meter BurialMeters { get; set; } = Meter.Zero;
+    public Meter ExposedHeightMeters => HeightMeters - BurialMeters;
     public bool IsExhumedLagBoulder { get; set; }
+    public bool IsDepositedRock { get; set; }
     public bool IsCharred => IsLightningScarred || IsLightningSplit;
     public Fraction WindShelterFrac { get; set; } = Fraction.Zero;
     public Fraction RainShelterFrac { get; set; } = Fraction.Zero;
@@ -100,6 +103,8 @@ public sealed class WorldFeature
             ["IsSnag"] = IsSnag,
             ["IsLightningScarred"] = IsLightningScarred,
             ["IsLightningSplit"] = IsLightningSplit,
+            ["IsDepositedRock"] = IsDepositedRock,
+            ["BurialMeters"] = BurialMeters.Meters(),
             ["IsExhumedLagBoulder"] = IsExhumedLagBoulder,
             ["WindShelterFrac"] = WindShelterFrac,
             ["RainShelterFrac"] = RainShelterFrac,
@@ -110,6 +115,8 @@ public sealed class WorldFeature
             ["IsInspected"] = IsInspected,
             ["InspectionDetail"] = InspectionDetail,
         };
+        if (SourceTreeStableId != 0UL)
+            d["SourceTreeStableId"] = SourceTreeStableId;
         if (EcoGuild.HasValue)
             d["EcoGuild"] = EcoGuild.Value.ToString();
         if (FallCause.HasValue)
@@ -135,6 +142,8 @@ public sealed class WorldFeature
             Id = Convert.ToString(d["Id"]) ?? "",
             Kind = Enum.TryParse(Convert.ToString(d["Kind"]), out FeatureKind k) ? k : FeatureKind.Boulder,
             EcoStableId = stableId,
+            SourceTreeStableId = d.TryGetValue("SourceTreeStableId", out object? rawTreeId) && rawTreeId is not null
+                ? Convert.ToUInt64(rawTreeId) : 0UL,
             EcoGuild = guild,
             XMeters = Meter.Meters(Num(d["XMeters"])),
             ZMeters = Meter.Meters(Num(d["ZMeters"])),
@@ -151,6 +160,8 @@ public sealed class WorldFeature
             IsSnag = d.TryGetValue("IsSnag", out object? rawSnag) && rawSnag is not null && Convert.ToBoolean(rawSnag),
             IsLightningScarred = d.TryGetValue("IsLightningScarred", out object? rawScar) && rawScar is not null && Convert.ToBoolean(rawScar),
             IsLightningSplit = d.TryGetValue("IsLightningSplit", out object? rawSplit) && rawSplit is not null && Convert.ToBoolean(rawSplit),
+            IsDepositedRock = d.TryGetValue("IsDepositedRock", out var deposit) && Convert.ToBoolean(deposit),
+            BurialMeters = d.TryGetValue("BurialMeters", out var burial) ? Meter.Meters(Num(burial)) : Meter.Zero,
             IsExhumedLagBoulder = d.TryGetValue("IsExhumedLagBoulder", out object? rawLag) && rawLag is not null && Convert.ToBoolean(rawLag),
             WindShelterFrac = Num(d["WindShelterFrac"]),
             RainShelterFrac = Num(d["RainShelterFrac"]),
@@ -240,7 +251,7 @@ public sealed class CellState
 /// <summary>
 /// Store of L3 (54 m × 54 m) cell feature snapshots backed directly by <see cref="TerrainField.Ecohydrology"/>
 /// (history-grown trees, snags, fallen logs, and woody shrubs), deterministic geological boulders/overhangs,
-/// trail cairns, water seeps, and persisted player/test fixture features.
+/// trail cairns, and persisted player/test fixture features.
 /// </summary>
 public sealed class WorldCellStore
 {
@@ -392,7 +403,7 @@ public sealed class WorldCellStore
                 if (prev[i].EcoStableId == 0UL)
                     next.Add(prev[i]);
             }
-            AppendEcoCellFeatures(cell.Coord, next, in eco);
+            AppendEcoCellFeatures(terrain, cell.Coord, next, in eco);
             cell.Features = next;
             cell.EcoFeatureRevision = eco.CellFeatureRevision;
             cell.Version++;
@@ -515,29 +526,12 @@ public sealed class WorldCellStore
         return store;
     }
 
-    public static Meter EstimateRockLandmarkRadiusMeters(FeatureKind kind, Meter heightMeters, Fraction scaleFrac)
+    public static Meter RockFootprintRadiusMeters(WorldFeature feature)
     {
-        if (kind == FeatureKind.Boulder)
-        {
-            if (heightMeters < Meter.Create(0.55) || scaleFrac < Fraction.Of(0.55))
-            {
-                return Meter.Meters(Fraction.Max(
-                    scaleFrac * Fraction.Of(0.75),
-                    heightMeters.Meters() * Fraction.Of(0.85)));
-            }
-
-            Fraction h = heightMeters.Meters();
-            Fraction s = scaleFrac;
-            Fraction span = Fraction.Max(h * Fraction.Of(2.4 * 1.15), s * Fraction.Of(1.4));
-            return Meter.Meters(Fraction.Max(Fraction.Of(0.75), span * Fraction.Of(0.71)));
-        }
-        if (kind == FeatureKind.RockOverhang)
-        {
-            Fraction h = Fraction.Max(Fraction.Of(2.0), heightMeters.Meters());
-            Fraction s = Fraction.Max(Fraction.Of(0.5), scaleFrac);
-            return Meter.Meters(Fraction.Max(Fraction.Of(1.6), h * Fraction.Of(1.65)) + Fraction.Of(0.35) * s);
-        }
-        return Meter.Zero;
+        if (feature.Kind == FeatureKind.Boulder) return feature.RadiusMeters;
+        if (feature.Kind != FeatureKind.RockOverhang) return Meter.Zero;
+        Meter height = Meter.Max(Meter.Create(2), feature.HeightMeters);
+        return height * Fraction.Of(1.65) + Meter.Create(0.35) * Fraction.Max(Fraction.Of(0.5), feature.ScaleFrac);
     }
 
     public static Meter EstimateTreeTrunkClearanceRadiusMeters(Meter heightMeters)
@@ -564,6 +558,34 @@ public sealed class WorldCellStore
         return true;
     }
 
+    internal static void AppendDepositFeatures(StageBL3Container page, List<WorldFeature> features,
+        List<(Meter X, Meter Z, Meter RockRadius)> placedLandmarks)
+    {
+        foreach (RockDeposit deposit in page.Rocks)
+        {
+            GeologyBuriedBoulder b = deposit.Block;
+            features.Add(new WorldFeature
+            {
+                Id = $"rock_{b.Id:x}",
+                Kind = FeatureKind.Boulder,
+                IsDepositedRock = true,
+                BurialMeters = b.BurialMeters,
+                XMeters = b.XMeters,
+                ZMeters = b.ZMeters,
+                RadiusMeters = b.RadiusMeters,
+                HeightMeters = b.HeightMeters,
+                ScaleFrac = b.RadiusMeters / Meter.Create(0.75),
+                YawRadians = deposit.Parent.StrikeRad.Radians(),
+                WindShelterFrac = b.ExposedHeightMeters < Meter.Create(0.35) ? Fraction.Zero :
+                    (b.ExposedHeightMeters / Meter.Create(1.95)).Limit01() * Fraction.Of(0.55),
+                Summary = deposit.History.HasFlag(RockTransport.Bedload) ? "Stream-transported rock." :
+                    deposit.History.HasFlag(RockTransport.Quarrying) ? "Glacial erratic." :
+                    deposit.History.HasFlag(RockTransport.Rockfall) ? "Angular rockfall block." : "Detached joint block."
+            });
+            placedLandmarks.Add((b.XMeters, b.ZMeters, b.RadiusMeters));
+        }
+    }
+
     private static CellState BuildEcoCellState(TerrainField terrain, CellCoord coord)
     {
         (Meter minX, Meter minZ) = coord.OriginMeters();
@@ -582,11 +604,10 @@ public sealed class WorldCellStore
         };
 
         // 1. Project real history-grown EcoTree, EcoShrubPatch, EcoFallenLog, EcoStump, and EcoStick records directly.
-        AppendEcoCellFeatures(coord, cell.Features, in eco);
+        AppendEcoCellFeatures(terrain, coord, cell.Features, in eco);
 
-        // 2. Place deterministic geological landmarks (boulders, rock overhangs, trail cairns,
-        //    water seeps, animal sign) strictly clear of fluvial channels, cell border tree halos,
-        //    and all history-grown EcoTree trunks (zero System.Random, zero procedural woody scatter).
+        // Project solved deposits first. Incidental landmarks and shelter ledges
+        // must clear the occupied ground and the active channel.
         ReadOnlySpan<EcoTree> ecoTrees = eco.Trees.Span;
         bool isHighAlpineRock = terrain.Geology.SampleEffectiveAslMeters(centerElev) >= Meter.Create(3520.0);
         int maxLandmarks = centerSurf == "snow" ? 12 : (centerSurf == "rock" || isHighAlpineRock) ? 18 : 14;
@@ -599,18 +620,22 @@ public sealed class WorldCellStore
         ulong baseHash = HashCoordSeed(terrain.WorldSeed, coord.CellX, coord.CellZ);
         var placedLandmarks = new List<(Meter X, Meter Z, Meter RockRadius)>(maxLandmarks + 12);
 
-        // 2a. Project permanent glacial-till / colluvial lag boulders uncovered by 10,000-year Holocene
-        //     stream incision (ShouldExhume against carved bed vs. original pre-carve till surface),
-        //     deduplicated against live DynamicWater exhumations and cleared of tree trunks.
+        // Solved deposits have priority over incidental landmarks. Cell loading
+        // cannot move a geological block to accommodate a later generation of trees.
+        var page = terrain.LocalFluvialErosion.StageBCoverage.GetOrSolveL3Container(coord.CellX, coord.CellZ);
+        AppendDepositFeatures(page,cell.Features,placedLandmarks);
+
+        // Expose residual corestones where incision has removed the overburden.
         AppendStreamExhumedLagBoulders(terrain, coord, minX, minZ, size, maxAdjTrunkRadius, ecoTrees, cell.Features, placedLandmarks);
 
-        for (int i = 0; i < attempts && placed < maxLandmarks; i++)
+        var ledge = FindExposedLedge(page, terrain.Seed, minX, minZ);
+        for (int i = ledge == null ? 0 : -1; i < attempts && placed < maxLandmarks; i++)
         {
             ulong h = ModelMath.SplitMix64(baseHash ^ ((ulong)(uint)i * 0x9E3779B97F4A7C15UL));
-            Meter xm = minX + landmarkMargin + landmarkSpan * HashUnit(h, 1UL);
-            Meter zm = minZ + landmarkMargin + landmarkSpan * HashUnit(h, 2UL);
+            Meter xm = i < 0 ? ledge!.XMeters : minX + landmarkMargin + landmarkSpan * HashUnit(h, 1UL);
+            Meter zm = i < 0 ? ledge!.ZMeters : minZ + landmarkMargin + landmarkSpan * HashUnit(h, 2UL);
             string surf = terrain.SurfaceAt(xm, zm);
-            GradePct slopePct = terrain.SteepnessPctAt(xm, zm);
+            if (i < 0 && surf == "road") continue;
 
             if (surf == "road")
             {
@@ -642,23 +667,22 @@ public sealed class WorldCellStore
                 continue;
             }
 
-            WorldFeature? feature = PickGeologicalLandmarkForSite(coord, placed, xm, zm, surf, slopePct, h);
+            WorldFeature? feature = i < 0 ? ledge : PickGeologicalLandmarkForSite(coord, placed, xm, zm, surf, h);
             if (feature is null) continue;
 
-            Meter candRockRadius = EstimateRockLandmarkRadiusMeters(feature.Kind, feature.HeightMeters, feature.ScaleFrac);
+            Meter candRockRadius = RockFootprintRadiusMeters(feature);
             if (candRockRadius > Meter.Zero)
             {
                 if (!terrain.IsClearOfFluvialChannel(xm, zm, candRockRadius))
                     continue;
 
-                // Keep rock landmarks inside cell borders by (candRockRadius + maxAdjTrunkRadius) so
-                // no rock can ever overlap an EcoTree trunk in an adjacent L3 (54 m) cell.
+                // Allow for neighboring trunks when selecting an attached shelter ledge.
                 Meter edgeClear = candRockRadius + maxAdjTrunkRadius + Meter.Create(0.10);
                 if (xm < minX + edgeClear || xm > minX + size - edgeClear
                     || zm < minZ + edgeClear || zm > minZ + size - edgeClear)
                     continue;
 
-                // Keep rock landmarks strictly clear of every history-grown EcoTree trunk in this cell.
+                // Check trunks in the same cell.
                 bool hitsTree = false;
                 for (int tIdx = 0; tIdx < ecoTrees.Length; tIdx++)
                 {
@@ -725,20 +749,18 @@ public sealed class WorldCellStore
             if (!RockiesGeologyField.ShouldExhume(b, carvedElev))
                 continue;
 
+            b = b.SettleAtBed(carvedElev);
             Fraction scaleFrac = (b.RadiusMeters / Meter.Create(0.75)).LimitTo(Fraction.Of(0.10), Fraction.Of(2.85));
             Meter candRockRadius = b.RadiusMeters;
-            Meter treeClearRadius = Meter.Max(
-                candRockRadius,
-                EstimateRockLandmarkRadiusMeters(FeatureKind.Boulder, b.HeightMeters, scaleFrac));
 
-            if (HitsAnyEcoTree(b.XMeters, b.ZMeters, treeClearRadius, ecoTrees))
+            if (HitsAnyEcoTree(b.XMeters, b.ZMeters, candRockRadius, ecoTrees))
                 continue;
 
-            Meter edgeClear = treeClearRadius + maxAdjTrunkRadius + Meter.Create(0.10);
+            Meter edgeClear = candRockRadius + maxAdjTrunkRadius + Meter.Create(0.10);
             if (b.XMeters < minX + edgeClear || b.XMeters > maxX - edgeClear
                 || b.ZMeters < minZ + edgeClear || b.ZMeters > maxZ - edgeClear)
             {
-                if (HitsAdjacentCellTrees(terrain, coord, b.XMeters, b.ZMeters, treeClearRadius, minX, minZ, maxX, maxZ, edgeClear))
+                if (HitsAdjacentCellTrees(terrain, coord, b.XMeters, b.ZMeters, candRockRadius, minX, minZ, maxX, maxZ, edgeClear))
                     continue;
             }
 
@@ -766,6 +788,7 @@ public sealed class WorldCellStore
                 Id = $"{coord.CellX}_{coord.CellZ}_lag_{b.Id:x}",
                 Kind = FeatureKind.Boulder,
                 IsExhumedLagBoulder = true,
+                BurialMeters = Meter.Max(Meter.Zero, carvedElev - b.BaseElevMeters),
                 XMeters = b.XMeters,
                 ZMeters = b.ZMeters,
                 ScaleFrac = scaleFrac,
@@ -774,10 +797,10 @@ public sealed class WorldCellStore
                 YawRadians = HashUnit((ulong)b.Id, 23UL) * TwoPi,
                 WindShelterFrac = shelterFrac,
                 Summary = b.RadiusMeters < Meter.Create(0.22)
-                    ? "Rounded glacial cobble uncovered by stream carving."
+                    ? "Residual cobble uncovered by stream carving."
                     : b.RadiusMeters < Meter.Create(0.45)
                         ? "Stream-washed fieldstone uncovered by valley erosion."
-                        : "Glacial lag boulder uncovered by 10,000-year stream carving.",
+                        : "Residual boulder uncovered by stream carving.",
             });
             if (b.RadiusMeters >= Meter.Create(0.35))
                 placedLandmarks.Add((b.XMeters, b.ZMeters, candRockRadius));
@@ -834,14 +857,38 @@ public sealed class WorldCellStore
     }
 
     private static void AppendEcoCellFeatures(
+        TerrainField terrain,
         CellCoord coord,
         List<WorldFeature> destination,
         in EcoCellFeaturesView eco)
     {
         ReadOnlySpan<EcoTree> trees = eco.Trees.Span;
+        // Project trees consistently at first load and on ecological refresh.
+        // A block centered across a page edge can still intersect a trunk here.
+        var blocks = new List<GeologyBuriedBoulder>();
+        if (!trees.IsEmpty)
+        {
+            var stage = terrain.LocalFluvialErosion.StageBCoverage;
+            for (int dz = -1; dz <= 1; dz++)
+            for (int dx = -1; dx <= 1; dx++)
+            {
+                var page = stage.GetOrSolveL3Container(coord.CellX + dx, coord.CellZ + dz);
+                foreach (var rock in page.Rocks) blocks.Add(rock.Block);
+            }
+        }
         for (int i = 0; i < trees.Length; i++)
         {
             ref readonly EcoTree t = ref trees[i];
+            Meter trunk = EstimateTreeTrunkClearanceRadiusMeters(t.HeightMeters);
+            bool intersects = false;
+            foreach (var block in blocks)
+            {
+                Fraction dx = (t.XMeters - block.XMeters).Meters();
+                Fraction dz = (t.ZMeters - block.ZMeters).Meters();
+                Fraction separation = (trunk + block.RadiusMeters).Meters();
+                if (dx*dx + dz*dz < separation*separation) { intersects = true; break; }
+            }
+            if (intersects) continue;
 
             bool isConifer = t.Guild is PlantGuild.SubalpineConifer or PlantGuild.MontanePine;
             Meter nominalCrown = t.HeightMeters * Fraction.Of(0.21);
@@ -923,6 +970,11 @@ public sealed class WorldCellStore
             });
         }
 
+        AppendDeadwoodFeatures(coord, destination, in eco);
+    }
+
+    internal static void AppendDeadwoodFeatures(CellCoord coord, List<WorldFeature> destination, in EcoCellFeaturesView eco)
+    {
         ReadOnlySpan<EcoFallenLog> logs = eco.FallenLogs.Span;
         for (int i = 0; i < logs.Length; i++)
         {
@@ -941,6 +993,7 @@ public sealed class WorldCellStore
                 Id = $"{coord.CellX}_{coord.CellZ}_eco_l_{lg.StableId:x}",
                 Kind = FeatureKind.DeadfallLog,
                 EcoStableId = lg.StableId,
+                SourceTreeStableId = lg.SourceTreeStableId,
                 EcoGuild = lg.Guild,
                 XMeters = lg.XMeters,
                 ZMeters = lg.ZMeters,
@@ -972,6 +1025,7 @@ public sealed class WorldCellStore
                 Id = $"{coord.CellX}_{coord.CellZ}_eco_stump_{st.StableId:x}",
                 Kind = FeatureKind.TreeStump,
                 EcoStableId = st.StableId,
+                SourceTreeStableId = st.SourceTreeStableId,
                 EcoGuild = st.Guild,
                 XMeters = st.XMeters,
                 ZMeters = st.ZMeters,
@@ -1020,85 +1074,55 @@ public sealed class WorldCellStore
         }
     }
 
+    private static WorldFeature? FindExposedLedge(StageBL3Container page, int seed, Meter minX, Meter minZ)
+    {
+        const int side = StageBL3Container.SideL0;
+        var bed = page.SurfaceElevLocalMeters;
+        Meter dx = StageBPhysicsConstants.CellSizeMeters;
+        Meter best = Meter.Create(2); // standing clearance [D]
+        WorldFeature? ledge = null;
+        for (int row = 1; row < side - 1; row++)
+        for (int col = 1; col < side - 1; col++)
+        {
+            int j = row * side + col;
+            Meter toe = Meter.Min(Meter.Min(bed[j-1], bed[j+1]), Meter.Min(bed[j-side], bed[j+side]));
+            Meter face = bed[j] - page.RegolithDepthMeters[j] - toe;
+            if (face <= best) continue;
+            Meter x = minX + dx * Fraction.Of(col + 0.5);
+            Meter z = minZ + dx * Fraction.Of(row + 0.5);
+            var panel = JointBlock.At(seed, x, z, page.FractureWeakness[j]);
+            if (panel.LengthMeters < dx || panel.WidthMeters < dx * Fraction.Of(0.5)) continue;
+            best = face;
+            Fraction cover = panel.WidthMeters / (panel.WidthMeters + face);
+            ledge = new WorldFeature
+            {
+                Id = $"{page.L3X}_{page.L3Z}_ledge_{j}",
+                Kind = FeatureKind.RockOverhang,
+                XMeters = x, ZMeters = z, HeightMeters = face,
+                ScaleFrac = panel.LengthMeters / dx,
+                YawRadians = panel.StrikeRad.Radians(),
+                WindShelterFrac = cover, RainShelterFrac = cover,
+                Summary = "Jointed bedrock ledge above a free face.",
+            };
+        }
+        return ledge;
+    }
+
     private static WorldFeature? PickGeologicalLandmarkForSite(
         CellCoord coord, int index, Meter xm, Meter zm,
-        string surf, GradePct slopePct, ulong h)
+        string surf, ulong h)
     {
         string id = $"{coord.CellX}_{coord.CellZ}_geo_{index}";
         Fraction yaw = HashUnit(h, 11UL) * TwoPi;
         Fraction r = HashUnit(h, 12UL);
 
-        if (surf == "snow")
-        {
-            if (r > Fraction.Of(0.36)) return null;
-            return new WorldFeature
-            {
-                Id = id,
-                Kind = FeatureKind.Boulder,
-                XMeters = xm,
-                ZMeters = zm,
-                ScaleFrac = Fraction.Of(0.9) + HashUnit(h, 13UL) * Fraction.Of(1.1),
-                HeightMeters = Meter.Create(1.1) + Meter.Create(1.4) * HashUnit(h, 14UL),
-                YawRadians = yaw,
-                WindShelterFrac = Fraction.Of(0.35),
-                Summary = "Wind-scoured alpine boulder breaking through the snowpack.",
-            };
-        }
+        if (surf == "snow") return null;
 
-        if (surf == "rock" || surf == "gravel")
-        {
-            if (surf == "rock" && slopePct >= GradePct.Pct(20.0) && r < Fraction.Of(0.12))
-            {
-                return new WorldFeature
-                {
-                    Id = id,
-                    Kind = FeatureKind.RockOverhang,
-                    XMeters = xm,
-                    ZMeters = zm,
-                    ScaleFrac = Fraction.Of(1.1) + HashUnit(h, 13UL) * Fraction.Of(0.9),
-                    HeightMeters = Meter.Create(2.1) + Meter.Create(1.2) * HashUnit(h, 14UL),
-                    YawRadians = yaw,
-                    WindShelterFrac = Fraction.Of(0.55) + HashUnit(h, 15UL) * Fraction.Of(0.25),
-                    RainShelterFrac = Fraction.Of(0.50) + HashUnit(h, 16UL) * Fraction.Of(0.30),
-                    Summary = "Fractured rock ledge offering partial overhead shelter.",
-                };
-            }
-            if (r < Fraction.Of(0.82))
-            {
-                return new WorldFeature
-                {
-                    Id = id,
-                    Kind = FeatureKind.Boulder,
-                    XMeters = xm,
-                    ZMeters = zm,
-                    ScaleFrac = Fraction.Of(0.75) + HashUnit(h, 13UL) * Fraction.Of(1.25),
-                    HeightMeters = Meter.Create(0.9) + Meter.Create(1.6) * HashUnit(h, 14UL),
-                    YawRadians = yaw,
-                    WindShelterFrac = Fraction.Of(0.30) + HashUnit(h, 15UL) * Fraction.Of(0.25),
-                    Summary = "Angular talus boulder settled on the rocky slope.",
-                };
-            }
-            return null;
-        }
+        if (surf == "rock" || surf == "gravel") return null;
 
         if (surf == "mud" || surf == "sand")
         {
-            if (r < Fraction.Of(0.35))
-            {
-                return new WorldFeature
-                {
-                    Id = id,
-                    Kind = FeatureKind.WaterSeep,
-                    XMeters = xm,
-                    ZMeters = zm,
-                    ScaleFrac = Fraction.Of(0.9) + HashUnit(h, 13UL) * Fraction.Of(0.8),
-                    HeightMeters = Meter.Create(0.15),
-                    YawRadians = yaw,
-                    WaterYieldL = VolumeL.L(Fraction.Of(1.5) + HashUnit(h, 14UL) * Fraction.Of(3.5)),
-                    Summary = "Shallow meltwater seep pooling in the valley draw.",
-                };
-            }
-            if (r < Fraction.Of(0.65))
+            if (r >= Fraction.Of(0.35) && r < Fraction.Of(0.65))
             {
                 return new WorldFeature
                 {
@@ -1115,22 +1139,7 @@ public sealed class WorldCellStore
             return null;
         }
 
-        // Grass and dirt slopes: geological glacial erratics and game sign only (woody vegetation comes from EcohydrologyField).
-        if (r < Fraction.Of(0.55))
-        {
-            return new WorldFeature
-            {
-                Id = id,
-                Kind = FeatureKind.Boulder,
-                XMeters = xm,
-                ZMeters = zm,
-                ScaleFrac = Fraction.Of(0.75) + HashUnit(h, 13UL) * Fraction.Of(0.85),
-                HeightMeters = Meter.Create(0.9) + Meter.Create(1.1) * HashUnit(h, 14UL),
-                YawRadians = yaw,
-                WindShelterFrac = Fraction.Of(0.25),
-                Summary = "Mossy glacial erratic half-sunk in the turf.",
-            };
-        }
+        if (r < Fraction.Of(0.55)) return null;
         if (r < Fraction.Of(0.75))
         {
             return new WorldFeature

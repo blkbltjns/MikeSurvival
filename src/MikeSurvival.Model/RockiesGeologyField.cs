@@ -66,12 +66,27 @@ public readonly struct RockiesGeologySample
 public readonly struct GeologyBuriedBoulder
 {
     public long Id { get; }
+    // The high bit separates deposited blocks from residual corestones.
+    public bool IsDeposit => Id < 0;
     public Meter XMeters { get; }
     public Meter ZMeters { get; }
     public Meter BaseElevMeters { get; }
     public Meter RadiusMeters { get; }
     public Meter HeightMeters { get; }
+    public Meter BurialMeters { get; }
+    public Meter ExposedHeightMeters => HeightMeters - BurialMeters;
     public Meter TopElevMeters => BaseElevMeters + HeightMeters;
+
+    /// <summary>Free prolate cores lower their center of mass on release [D].
+    /// Circularize the resting ellipse without changing its area or solid volume.</summary>
+    public GeologyBuriedBoulder SettleAtBed(Meter bedElevationMeters)
+    {
+        Meter diameter = RadiusMeters * Fraction.Of(2);
+        if (IsDeposit || bedElevationMeters > BaseElevMeters || HeightMeters <= diameter)
+            return this;
+        Meter radius = RadiusMeters * (HeightMeters / diameter).Sqrt();
+        return new GeologyBuriedBoulder(Id, XMeters, ZMeters, bedElevationMeters, radius, diameter);
+    }
 
     public GeologyBuriedBoulder(
         long id,
@@ -79,7 +94,8 @@ public readonly struct GeologyBuriedBoulder
         Meter zMeters,
         Meter baseElevMeters,
         Meter radiusMeters,
-        Meter heightMeters)
+        Meter heightMeters,
+        Meter burialMeters = default)
     {
         Id = id;
         XMeters = xMeters;
@@ -87,6 +103,7 @@ public readonly struct GeologyBuriedBoulder
         BaseElevMeters = baseElevMeters;
         RadiusMeters = radiusMeters;
         HeightMeters = heightMeters;
+        BurialMeters = burialMeters;
     }
 }
 
@@ -105,7 +122,7 @@ public sealed class RockiesGeologyField
 
     private static readonly Fraction LithologyCellSpanFrac = Fraction.Of(180.0);
     private static readonly Meter BoulderCellSpanMeters = Meter.Create(54.0); // WorldGrid.L3Meters (54 m)
-    private static readonly Meter MaxBoulderRadiusMarginMeters = Meter.Create(2.4);
+    private static readonly Meter MaxBoulderRadiusMarginMeters = Meter.Create(3.0);
     private static readonly Meter FiniteDiffStepMeters = Meter.Create(1.0);
     private static readonly Fraction TwoPiFrac = Fraction.Of(2.0 * Math.PI);
     private static readonly Fraction PiFrac = Fraction.Pi;
@@ -704,8 +721,7 @@ public sealed class RockiesGeologyField
     }
 
     /// <summary>
-    /// Deterministically populates <paramref name="destination"/> with all buried glacial-till and
-    /// colluvial lag boulders whose circular footprint intersects [minXMeters, maxXMeters] x [minZMeters, maxZMeters].
+    /// Deterministically populates <paramref name="destination"/> with all residual corestones whose circular footprint intersects [minXMeters, maxXMeters] x [minZMeters, maxZMeters].
     /// </summary>
     public void CollectBuriedBouldersInBounds(
         Meter minXMeters,
@@ -716,8 +732,7 @@ public sealed class RockiesGeologyField
         => CollectBuriedBouldersInBounds(minXMeters, minZMeters, maxXMeters, maxZMeters, destination, surfaceElevationSampler: null);
 
     /// <summary>
-    /// Deterministically populates <paramref name="destination"/> with all buried glacial-till and
-    /// colluvial lag boulders whose circular footprint intersects [minXMeters, maxXMeters] x [minZMeters, maxZMeters],
+    /// Deterministically populates <paramref name="destination"/> with all residual corestones whose circular footprint intersects [minXMeters, maxXMeters] x [minZMeters, maxZMeters],
     /// optionally anchoring overburden depth to an explicit pre-carve <paramref name="surfaceElevationSampler"/>.
     /// </summary>
     public void CollectBuriedBouldersInBounds(
@@ -771,129 +786,38 @@ public sealed class RockiesGeologyField
         Meter originX = BoulderCellSpanMeters * Fraction.Of(cx) - halfSpan;
         Meter originZ = BoulderCellSpanMeters * Fraction.Of(cz) - halfSpan;
 
-        ulong rngState = SeedCellState(Seed, cx, cz);
-        long baseId = EncodeCellBaseId(cx, cz);
-
-        // Power-law Rockies glacial-till / colluvial clast size spectrum (~34-43 per 54x54 m L3 cell):
-        // ~4% rare huge glacial erratics (0-2), ~16% lag boulders, ~25% medium creek stones, ~55% cobbles.
-        int targetBuriedCount = 34 + (NextUnitFrac(ref rngState) * Fraction.Of(10.0)).FloorToInt();
-        int attempts = 0;
-        int localIndex = 0;
-
-        while (cellBoulders.Count < targetBuriedCount && attempts < 420)
+        // Residual corestones in the pre-incision mantle. Axis lengths come
+        // from the joint fabric, and the stone cannot exceed either the solid
+        // fraction of its parent prism or the depth of weathered bedrock.
+        Meter pitch = Meter.Create(6);
+        for (int iz = 0; iz < 9; iz++)
+        for (int ix = 0; ix < 9; ix++)
         {
-            attempts++;
-
-            Fraction tierRoll = NextUnitFrac(ref rngState);
-            Meter minRadiusM;
-            Meter maxRadiusM;
-            Meter minHeightM;
-            Meter maxHeightCapM;
-            Meter minSoilM;
-            Meter overlapMarginM;
-
-            if (tierRoll < Fraction.Of(0.04))
-            {
-                // Rare huge glacial erratics (~4%, 0-2 per cell)
-                minRadiusM = Meter.Create(1.15);
-                maxRadiusM = Meter.Create(2.05);
-                minHeightM = Meter.Create(1.00);
-                maxHeightCapM = Meter.Create(1.95);
-                minSoilM = Meter.Create(1.15);
-                overlapMarginM = Meter.Create(0.75);
-            }
-            else if (tierRoll < Fraction.Of(0.20))
-            {
-                // Classic lag boulders (~16%)
-                minRadiusM = Meter.Create(0.45);
-                maxRadiusM = Meter.Create(1.15);
-                minHeightM = Meter.Create(0.38);
-                maxHeightCapM = Meter.Create(1.00);
-                minSoilM = Meter.Create(0.55);
-                overlapMarginM = Meter.Create(0.45);
-            }
-            else if (tierRoll < Fraction.Of(0.45))
-            {
-                // Medium creek rocks / fieldstones (~25%)
-                minRadiusM = Meter.Create(0.22);
-                maxRadiusM = Meter.Create(0.45);
-                minHeightM = Meter.Create(0.20);
-                maxHeightCapM = Meter.Create(0.42);
-                minSoilM = Meter.Create(0.35);
-                overlapMarginM = Meter.Create(0.18);
-            }
-            else
-            {
-                // Cobbles & small stones (~55%)
-                minRadiusM = Meter.Create(0.08);
-                maxRadiusM = Meter.Create(0.22);
-                minHeightM = Meter.Create(0.06);
-                maxHeightCapM = Meter.Create(0.20);
-                minSoilM = Meter.Create(0.22);
-                overlapMarginM = Meter.Create(0.08);
-            }
-
-            // Right-skewed power-law draw inside the tier band so smaller clasts remain more frequent than larger ones.
-            Fraction uSize = NextUnitFrac(ref rngState);
-            Meter radiusM = minRadiusM + (maxRadiusM - minRadiusM) * (uSize * uSize);
-            Meter insetM = Meter.Max(Meter.Create(0.4), radiusM + Meter.Create(0.35));
-            Meter bx = NextRangeMeters(ref rngState, originX + insetM, originX + BoulderCellSpanMeters - insetM);
-            Meter bz = NextRangeMeters(ref rngState, originZ + insetM, originZ + BoulderCellSpanMeters - insetM);
-
+            long px = cx * 9L + ix, pz = cz * 9L + iz;
+            long id = JointBlock.Key(Seed, px, pz, 11) & long.MaxValue;
+            // Unresolved joint intercept within this sampling panel [D].
+            Meter x = originX + pitch * (Fraction.Of(ix) + JointBlock.Draw(JointBlock.Key(Seed, px, pz, 12)));
+            Meter z = originZ + pitch * (Fraction.Of(iz) + JointBlock.Draw(JointBlock.Key(Seed, px, pz, 13)));
             RockiesGeologySample ground = surfaceElevationSampler != null
-                ? SampleAtRaw(bx, bz, surfaceElevationSampler)
-                : SampleAt(bx, bz);
-            Meter soilM = ground.RegolithSoilThicknessMeters;
-            if (soilM < minSoilM)
-                continue;
-
-            if (HasLocalOverlap(cellBoulders, bx, bz, radiusM, overlapMarginM))
-                continue;
-
-            Meter maxHeight = Meter.Min(maxHeightCapM, soilM - Meter.Create(0.06));
-            if (maxHeight < minHeightM)
-                continue;
-
-            Meter heightM = NextRangeMeters(ref rngState, minHeightM, maxHeight);
-            Meter minBurial = Meter.Min(Meter.Create(0.06), Meter.Max(Meter.Create(0.02), heightM * Fraction.Of(0.25)));
-            Meter maxBurial = Meter.Min(Meter.Create(0.85), soilM - heightM - Meter.Create(0.01));
-            if (maxBurial < minBurial)
-                continue;
-
-            Meter burialDepth = NextRangeMeters(ref rngState, minBurial, maxBurial);
-            Meter topElev = ground.SurfaceElevMeters - burialDepth;
-            Meter baseElev = topElev - heightM;
-            if (baseElev < ground.BedrockElevMeters + Meter.Create(0.01))
-                continue;
-
-            localIndex++;
-            cellBoulders.Add(new GeologyBuriedBoulder(
-                id: baseId + localIndex,
-                xMeters: bx,
-                zMeters: bz,
-                baseElevMeters: baseElev,
-                radiusMeters: radiusM,
-                heightMeters: heightM));
+                ? SampleAtRaw(x, z, surfaceElevationSampler)
+                : SampleAt(x, z);
+            Meter soil = ground.RegolithSoilThicknessMeters;
+            JointBlock parent = JointBlock.At(Seed, x, z, ground.FractureWeaknessFrac);
+            Meter radius = Meter.Create(0.5) *
+                (parent.LengthMeters.Meters() * parent.WidthMeters.Meters()).Sqrt();
+            Meter height = Meter.Min(parent.ThicknessMeters, soil);
+            if (height >= soil || height < Meter.Create(0.06) || radius < Meter.Create(0.08)) continue;
+            // Count only whole cores within a representative panel. Intersected
+            // cores and the fines surrounding them stay in the bulk soil.
+            Meter x0 = originX + pitch * Fraction.Of(ix);
+            Meter z0 = originZ + pitch * Fraction.Of(iz);
+            if (x - radius < x0 || x + radius > x0 + pitch || z - radius < z0 || z + radius > z0 + pitch) continue;
+            VolumeM3 coarse = (AreaM2.FromRect(pitch, pitch) * soil) * ground.SoilCobbleFractionFrac;
+            VolumeM3 volume = (AreaM2.FromRect(radius, radius) * height) * Fraction.Of(2 * Math.PI / 3);
+            if (volume > coarse) continue;
+            Meter burial = (soil - height) * JointBlock.Draw(JointBlock.Key(Seed, px, pz, 14));
+            cellBoulders.Add(new GeologyBuriedBoulder(id, x, z, ground.SurfaceElevMeters - burial - height, radius, height));
         }
-    }
-
-    private static bool HasLocalOverlap(
-        List<GeologyBuriedBoulder> existing,
-        Meter xMeters,
-        Meter zMeters,
-        Meter radiusMeters,
-        Meter marginMeters)
-    {
-        for (int i = 0; i < existing.Count; i++)
-        {
-            GeologyBuriedBoulder other = existing[i];
-            Fraction dx = (xMeters - other.XMeters).Meters();
-            Fraction dz = (zMeters - other.ZMeters).Meters();
-            Fraction minDist = (radiusMeters + other.RadiusMeters + marginMeters).Meters();
-            if (dx * dx + dz * dz < minDist * minDist)
-                return true;
-        }
-        return false;
     }
 
     private static Meter SampleElevationMeters(Meter xMeters, Meter zMeters, Func<Meter, Meter, Meter>? elevSampler)
@@ -1008,37 +932,4 @@ public sealed class RockiesGeologyField
         return rawCobble.LimitTo(Fraction.Of(0.08), Fraction.Of(0.92));
     }
 
-    private static ulong SeedCellState(int seed, int cx, int cz)
-    {
-        unchecked
-        {
-            ulong s = (ulong)(long)seed * 0x9E3779B97F4A7C15UL
-                    ^ (ulong)(uint)cx * 0xBF58476D1CE4E5B9UL
-                    ^ (ulong)(uint)cz * 0x94D049BB133111EBUL;
-            return s == 0UL ? 0xD1B54A32D192ED03UL : s;
-        }
-    }
-
-    private static long EncodeCellBaseId(int cx, int cz)
-    {
-        unchecked
-        {
-            // Pack signed 24-bit cx/cz + 12-bit local boulder index cleanly into positive 63-bit ID.
-            long ux = (cx + 8_000_000L) & 0xFFFFFFL;
-            long uz = (cz + 8_000_000L) & 0xFFFFFFL;
-            return ((ux << 24) | uz) << 12;
-        }
-    }
-
-    private static Fraction NextUnitFrac(ref ulong state)
-    {
-        unchecked
-        {
-            state += 0x9E3779B97F4A7C15UL;
-            return Fraction.Of(ModelMath.SplitMix64(state) >> 11) * UnitHashScaleFrac;
-        }
-    }
-
-    private static Meter NextRangeMeters(ref ulong state, Meter minInclusive, Meter maxExclusive)
-        => minInclusive + (maxExclusive - minInclusive) * NextUnitFrac(ref state);
 }

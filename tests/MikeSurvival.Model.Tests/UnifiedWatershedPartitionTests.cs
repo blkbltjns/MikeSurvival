@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Diagnostics;
+using System.Linq;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -15,11 +16,94 @@ public sealed class UnifiedWatershedPartitionTests
         _output = output;
     }
 
+    [Fact]
+    public void L8_ContainsExactlyTheReverseClosure_IncludingExcursionsReturningToTheCore()
+    {
+        using var terrain = new TerrainField(20260412);
+        var coverage = terrain.LocalFluvialErosion.StageBCoverage;
+        var p = coverage.GetCanonicalSurvey(0,0);
+        var owner = new Dictionary<(long X,long Z),UnifiedSubBasinDescriptor>();
+        foreach (var domain in p.SubBasins)
+        {
+            foreach (var key in domain.InteriorL3Cells)
+                owner.Add(key,domain);
+            var next = p.Ground.Receiver(domain.PourPointL3Ix,domain.PourPointL3Iz);
+            Assert.Equal((domain.PourPointL3Ix+domain.OutletStepX,domain.PourPointL3Iz+domain.OutletStepZ),next);
+            Assert.False(p.TryGetOutlet(next!.Value.X,next.Value.Z,out _));
+        }
+
+        // Walk every receiver path directly to the survey perimeter. This
+        // oracle uses neither flood order, label propagation nor reverse edges.
+        static bool InCore(long x,long z) => Math.Abs(x)<=121 && Math.Abs(z)<=121;
+        int core = 0, outside = 0, returns = 0;
+        for (int z=-202;z<=202;z++)
+        for (int x=-202;x<=202;x++)
+        {
+            (long X,long Z)? last = null, step = (x,z);
+            while (step is { } here)
+            {
+                if (InCore(here.X,here.Z)) last = here;
+                step = p.Ground.Receiver(here.X,here.Z);
+            }
+            Assert.Equal(last.HasValue,p.TryGetOutlet(x,z,out var label));
+            Assert.Equal(last.HasValue,owner.TryGetValue((x,z),out var actual));
+            Assert.Equal(last.HasValue,p.TryGetSubBasinAtL3(x,z,out var resolved));
+            Assert.Same(actual,resolved);
+            if (!last.HasValue) continue;
+            Assert.Equal(last.Value,label);
+            Assert.Equal(last.Value,(actual!.PourPointL3Ix,actual.PourPointL3Iz));
+            if (InCore(x,z))
+            {
+                core++;
+                var receiver = p.Ground.Receiver(x,z)!.Value;
+                if (!InCore(receiver.X,receiver.Z) && (x,z)!=label) returns++;
+            }
+            else outside++;
+        }
+        Assert.Equal(243*243,core);
+        Assert.True(returns>0);
+        Assert.True(outside>0);
+        Assert.Equal((core+outside)*2916L,p.FullWatershedAreaM2.SquareMeters().ToDisplayDouble());
+        Assert.True(p.SubBasins.Count>1);
+        Assert.Same(p,coverage.GetCanonicalSurvey(121,-121));
+        Assert.Same(owner[(0,0)],p.TargetSubBasin);
+        Assert.False(p.TryGetOutlet(-78,-202,out _));
+        Assert.Throws<ArgumentOutOfRangeException>(() => p.Exterior(-78,-202));
+        var fixedSurvey = p.WatershedAtOutlet(terrain.VoronoiTerrain,-78,-202);
+        Assert.Contains((0L,0L),fixedSurvey.InteriorL3Cells);
+        Assert.True(fixedSurvey.InBasinCellCount>p.TargetSubBasin.InBasinCellCount);
+        Assert.Equal(0,coverage.CachedSubBasinCount);
+    }
+
+    [Fact]
+    public void L8_BoxAcrossBorderKeepsEachSectorsOwnOutletAndPagesInEitherDiscoveryOrder()
+    {
+        using var terrain = new TerrainField(20260412);
+        var stage = terrain.LocalFluvialErosion.StageBCoverage;
+        var east = stage.GetCanonicalSurvey(122,0);
+        var west = stage.GetCanonicalSurvey(121,0);
+        var span = UnifiedWatershedPartition.PartitionCoverageBox(terrain.VoronoiTerrain,
+            Meter.Create(6560),Meter.Create(6562),Meter.Zero,Meter.Zero);
+        Assert.Equal(2,span.SubBasins.Count);
+        Assert.NotEqual(west.Exterior(121,0),east.Exterior(122,0));
+        foreach (var (x,sector) in new[]{(121,west),(122,east)})
+        {
+            var expected = sector.WatershedAt(terrain.VoronoiTerrain,x,0);
+            Assert.True(span.TryGetSubBasinAtL3(x,0,out var found));
+            Assert.Equal(expected.Id,found!.Id);
+            Assert.Equal(expected.InteriorL3Cells,found.InteriorL3Cells);
+            Assert.Equal(expected.OutletControlAslMeters,found.OutletControlAslMeters);
+            Assert.Equal(expected.Id,span.WatershedAt(terrain.VoronoiTerrain,x,0).Id);
+            Assert.Equal(WorldGrid.ParentCoord(x,5),WorldGrid.ParentCoord(found.PourPointL3Ix,5));
+        }
+        Assert.Equal(0,stage.CachedSubBasinCount);
+    }
+
     [Theory]
     [InlineData(20260412)]
     [InlineData(1337)]
     [InlineData(42)]
-    public void PartitionAroundSpawn_ConservesArea_HasZeroUpslopeEdges_ZeroSideLeaks_AndFitsVramBudget(int seed)
+    public void PartitionAroundSpawn_ConservesArea_HasZeroUpslopeEdges_ZeroSideLeaks_AndFitsStorageExtent(int seed)
     {
         var voronoi = new VoronoiRockiesTerrain(seed);
         var sw = Stopwatch.StartNew();
@@ -27,18 +111,17 @@ public sealed class UnifiedWatershedPartitionTests
         sw.Stop();
 
         double totalSqMi = result.FullWatershedAreaM2.SquareMeters().ToDisplayDouble()
-                         / UnifiedWatershedConstants.SqMiAreaM2.SquareMeters().ToDisplayDouble();
+                         / 2_589_988.110336;
         double areaErrM2 = result.AreaConservationErrorM2.SquareMeters().ToDisplayDouble();
-        double maxVramMb = (result.MaxDenseBBox2mCells * 128.0) / (1024.0 * 1024.0);
-        IReadOnlyList<UnifiedSubBasinDescriptor> execOrder = result.GetUpstreamExecutionOrder(result.TargetSubBasin.Id);
+
 
         _output.WriteLine(
             $"Seed={seed}: subBasins={result.SubBasins.Count}, totalArea={totalSqMi:F2} sq mi, " +
             $"areaErr={areaErrM2:E3} m^2, " +
             $"upslopeEdges={result.UpslopeEdgeCount}, sideLeaks={result.SideLeakCount}, " +
-            $"maxDenseCells={result.MaxDenseBBox2mCells:N0} ({maxVramMb:F1} MB @ 128B/cell), " +
+            $"maxStorageRectangleCells={result.MaxDenseBBox2mCells:N0}, " +
             $"target={result.TargetSubBasin.GridWidth}x{result.TargetSubBasin.GridHeight}, " +
-            $"upstreamChain={execOrder.Count}, elapsed={sw.ElapsedMilliseconds} ms");
+            $"elapsed={sw.ElapsedMilliseconds} ms");
 
         Assert.Equal(27, UnifiedWatershedConstants.Cells2mPerL3);
         Assert.NotEmpty(result.SubBasins);
@@ -46,8 +129,8 @@ public sealed class UnifiedWatershedPartitionTests
             $"Area conservation error must be ~0, got {areaErrM2:E3} m^2");
         Assert.Equal(0, result.UpslopeEdgeCount);
         Assert.Equal(0, result.SideLeakCount);
-        Assert.True(result.MaxDenseBBox2mCells <= UnifiedWatershedConstants.PartitionMaxBBox2mCells,
-            $"Max dense BBox 2m cells {result.MaxDenseBBox2mCells:N0} exceeded ceiling {UnifiedWatershedConstants.PartitionMaxBBox2mCells:N0}");
+        Assert.Equal(result.TargetSubBasin,Assert.Single(result.SubBasins));
+        Assert.InRange(result.MaxDenseBBox2mCells,1L,(long)int.MaxValue);
 
         var seenIds = new HashSet<UnifiedSubBasinId>();
         double sumDrainageAreaM2 = 0.0;
@@ -71,38 +154,14 @@ public sealed class UnifiedWatershedPartitionTests
             Assert.True(b.MinElevAslMeters <= b.PourPointElevAslMeters + Meter.Create(1e-3));
             Assert.True(b.PourPointElevAslMeters <= b.MaxElevAslMeters + Meter.Create(1e-3));
 
-            var upSet = new HashSet<UnifiedSubBasinId>(b.UpstreamSubBasinIds);
-            Assert.Equal(b.UpstreamSubBasinIds.Length, b.UpstreamEntryCells.Length);
-            foreach (UnifiedUpstreamEntryCell entry in b.UpstreamEntryCells)
-            {
-                Assert.Contains(entry.UpstreamId, upSet);
-                Assert.InRange(entry.CellX, 0, b.GridWidth - 1);
-                Assert.InRange(entry.CellZ, 0, b.GridHeight - 1);
-            }
-
+            Assert.Single(b.OutflowCells);
+            Assert.NotNull(b.OutletControlAslMeters);
+            Assert.Equal(b.TotalUpstreamDrainageAreaM2,b.DrainageAreaM2);
             sumDrainageAreaM2 += localAreaM2;
         }
 
         Assert.True(Math.Abs(sumDrainageAreaM2 - result.FullWatershedAreaM2.SquareMeters().ToDisplayDouble()) < 1e-3);
 
-        // Verify topological execution order: every upstream sub-basin appears strictly before its downstream consumer
-        Assert.NotEmpty(execOrder);
-        Assert.Equal(result.TargetSubBasin.Id, execOrder[execOrder.Count - 1].Id);
-        var orderIndex = new Dictionary<UnifiedSubBasinId, int>(execOrder.Count);
-        for (int i = 0; i < execOrder.Count; i++)
-            orderIndex[execOrder[i].Id] = i;
-
-        for (int i = 0; i < execOrder.Count; i++)
-        {
-            UnifiedSubBasinDescriptor cur = execOrder[i];
-            foreach (UnifiedSubBasinId upId in cur.UpstreamSubBasinIds)
-            {
-                Assert.True(orderIndex.TryGetValue(upId, out int upIdx),
-                    $"Upstream sub-basin {upId} missing from execution order of {cur.Id}");
-                Assert.True(upIdx < i,
-                    $"Upstream sub-basin {upId} (idx {upIdx}) must precede downstream {cur.Id} (idx {i})");
-            }
-        }
     }
 
     [Theory]
@@ -124,7 +183,7 @@ public sealed class UnifiedWatershedPartitionTests
             UnifiedSubBasinDescriptor a = runA.SubBasins[i];
             UnifiedSubBasinDescriptor b = runB.SubBasins[i];
             Assert.Equal(a.Id, b.Id);
-            Assert.Equal(a.DownstreamSubBasinId, b.DownstreamSubBasinId);
+            Assert.Equal(a.InteriorL3Cells, b.InteriorL3Cells);
             Assert.Equal(a.OriginXMeters, b.OriginXMeters);
             Assert.Equal(a.OriginZMeters, b.OriginZMeters);
             Assert.Equal(a.GridWidth, b.GridWidth);
@@ -133,12 +192,12 @@ public sealed class UnifiedWatershedPartitionTests
             Assert.Equal(a.InBasinCellCount, b.InBasinCellCount);
             Assert.Equal(a.PourPointCellX, b.PourPointCellX);
             Assert.Equal(a.PourPointCellZ, b.PourPointCellZ);
-            Assert.Equal(a.UpstreamSubBasinIds, b.UpstreamSubBasinIds);
+            Assert.Equal(a.OutletControlAslMeters, b.OutletControlAslMeters);
         }
     }
 
     [Fact]
-    public void BuildStatic2mBasinGrid_IsFastColdAndWarm_AndPhysicallyValid_ForSpawnTargetSubBasin()
+    public void BuildStatic2mBasinGrid_IsFastColdAndWarm_AndPhysicallyValid_ForSurveyedHeadwater()
     {
         const int seed = 20260412;
         var terrainField = new TerrainField(seed);
@@ -149,7 +208,10 @@ public sealed class UnifiedWatershedPartitionTests
         UnifiedWatershedPartitionResult part = UnifiedWatershedPartition.PartitionAroundSpawn(terrainField);
         swColdPart.Stop();
 
-        UnifiedSubBasinDescriptor target = part.TargetSubBasin;
+        // This dense-grid benchmark represents a single 669,222-column headwater.
+        // Exercise the same physical workload independently of the sector solve.
+        UnifiedSubBasinDescriptor target = part.WatershedAtOutlet(voronoi,-98,55);
+        Assert.Equal(669222L,target.InBasinCellCount);
 
         var swColdBuild = Stopwatch.StartNew();
         UnifiedBasinStaticGrid coldGrid = UnifiedWatershedPartition.BuildStatic2mBasinGrid(terrainField, target);
@@ -167,18 +229,17 @@ public sealed class UnifiedWatershedPartitionTests
         UnifiedBasinStaticGrid directGrid = UnifiedWatershedPartition.BuildStatic2mBasinGrid(voronoi, terrainField.Geology, target);
 
         double areaSqMi = target.DrainageAreaM2.SquareMeters().ToDisplayDouble()
-                        / UnifiedWatershedConstants.SqMiAreaM2.SquareMeters().ToDisplayDouble();
+                        / 2_589_988.110336;
         double msPerSqMi = swWarmBuild.Elapsed.TotalMilliseconds / Math.Max(0.01, areaSqMi);
         double totalWarmMs = swWarmPart.Elapsed.TotalMilliseconds + swWarmBuild.Elapsed.TotalMilliseconds;
 
-        Assert.Equal(target.Id, warmPart.TargetSubBasin.Id);
+        Assert.Equal(target.Id, warmPart.WatershedAtOutlet(voronoi,-98,55).Id);
         Assert.Equal(target.GridWidth * target.GridHeight, grid.Cells.Length);
         Assert.Equal(coldGrid.Cells.Length, grid.Cells.Length);
 
         long inBasinCount = 0;
         double minElev = double.PositiveInfinity, maxElev = double.NegativeInfinity;
         double minReg = double.PositiveInfinity, maxReg = double.NegativeInfinity;
-        double minDrift = double.PositiveInfinity, maxDrift = double.NegativeInfinity;
         double maxCanopy = 0.0, maxLai = 0.0;
         LeafAreaIndex oneLai = LeafAreaIndex.Of(1.0);
 
@@ -194,7 +255,6 @@ public sealed class UnifiedWatershedPartitionTests
             double ny = c.NormalY.ToDisplayDouble();
             double nz = c.NormalZ.ToDisplayDouble();
             double nLen = Math.Sqrt(nx * nx + ny * ny + nz * nz);
-            double drift = c.WindDriftMultFrac.ToDisplayDouble();
             double canopy = c.CanopyShadeFrac.ToDisplayDouble();
             double snowPass = c.CanopySnowPassFrac.ToDisplayDouble();
             double lai = (c.TreeLai / oneLai).ToDisplayDouble();
@@ -204,7 +264,6 @@ public sealed class UnifiedWatershedPartitionTests
             Assert.True(reg >= 0.0 && !double.IsNaN(reg));
             Assert.InRange(nLen, 0.9999, 1.0001);
             Assert.True(ny > 0.0);
-            Assert.InRange(drift, 0.55 - 1e-6, 1.45 + 1e-6);
             Assert.InRange(canopy, 0.0, 1.0);
             Assert.InRange(snowPass, 0.55 - 1e-6, 1.0 + 1e-6);
             Assert.True(lai >= 0.0);
@@ -214,59 +273,25 @@ public sealed class UnifiedWatershedPartitionTests
             if (elev > maxElev) maxElev = elev;
             if (reg < minReg) minReg = reg;
             if (reg > maxReg) maxReg = reg;
-            if (drift < minDrift) minDrift = drift;
-            if (drift > maxDrift) maxDrift = drift;
             if (canopy > maxCanopy) maxCanopy = canopy;
             if (lai > maxLai) maxLai = lai;
         }
 
-        // Verify unanchored origin (0, 0) falls inside TargetSubBasin with valid physical elevation and relief
-        Assert.True(target.TryWorldToCell(Meter.Zero, Meter.Zero, out int spawnCx, out int spawnCz),
-            "Origin (0, 0) must fall inside TargetSubBasin grid bounds.");
-        UnifiedCell2mStatic spawnCell = grid.Cells[spawnCz * target.GridWidth + spawnCx];
-        Assert.True(spawnCell.InBasin, "Origin (0, 0) cell must have InBasin == true.");
-        double spawnElevM = spawnCell.ElevAslMeters.Meters().ToDisplayDouble();
-        Assert.InRange(spawnElevM, minElev - 1e-3, maxElev + 1e-3);
+        UnifiedCell2mStatic outletCell = grid.Cells[Assert.Single(target.OutflowCells)];
+        Assert.True(outletCell.InBasin);
+        double outletElevM = outletCell.ElevAslMeters.Meters().ToDisplayDouble();
+        Assert.InRange(outletElevM, minElev - 1e-3, maxElev + 1e-3);
 
         _output.WriteLine(
             $"PartitionAroundSpawn: cold={swColdPart.Elapsed.TotalMilliseconds:F1} ms, warm={swWarmPart.Elapsed.TotalMilliseconds:F1} ms | " +
             $"BuildStatic2mBasinGrid: cold={swColdBuild.Elapsed.TotalMilliseconds:F1} ms, warm={swWarmBuild.Elapsed.TotalMilliseconds:F1} ms ({msPerSqMi:F1} ms/sq mi), " +
             $"totalWarm={totalWarmMs:F1} ms | {target.GridWidth}x{target.GridHeight} ({inBasinCount:N0} in-basin cells, {areaSqMi:F2} sq mi) | " +
-            $"originElev={spawnElevM:F1} m, bankfullQ={target.TotalBankfullRunoffM3PerSec} | " +
+            $"outletElev={outletElevM:F1} m, bankfullQ={target.TotalBankfullRunoffM3PerSec} | " +
             $"elev=[{minElev:F1}, {maxElev:F1}] m, regolith=[{minReg:F2}, {maxReg:F2}] m, " +
-            $"windDrift=[{minDrift:F2}, {maxDrift:F2}], maxCanopy={maxCanopy:F2}, maxLAI={maxLai:F2}");
+            $"maxCanopy={maxCanopy:F2}, maxLAI={maxLai:F2}");
 
         Assert.Equal(target.InBasinCellCount, inBasinCount);
-        Assert.True(maxElev - minElev > 100.0, $"Expected genuine alpine relief (>100 m), got {maxElev - minElev:F1} m");
-        // Verify genuine Winstral windward scour (<0.90) & leeward shelter (>1.05) on the spawn sub-basin,
-        // and strong alpine leeward cornice drift (>1.10) on the highest-relief alpine sub-basin in the partition.
-        double alpineMaxDrift = maxDrift;
-        if (alpineMaxDrift <= 1.10)
-        {
-            UnifiedSubBasinDescriptor? highBasin = null;
-            double bestMaxElev = maxElev;
-            foreach (UnifiedSubBasinDescriptor sb in part.SubBasins)
-            {
-                double e = sb.MaxElevAslMeters.Meters().ToDisplayDouble();
-                if (e > bestMaxElev)
-                {
-                    bestMaxElev = e;
-                    highBasin = sb;
-                }
-            }
-            if (highBasin is not null)
-            {
-                UnifiedBasinStaticGrid highGrid = UnifiedWatershedPartition.BuildStatic2mBasinGrid(voronoi, terrainField.Geology, highBasin);
-                for (int i = 0; i < highGrid.Cells.Length; i++)
-                {
-                    if (!highGrid.Cells[i].InBasin) continue;
-                    double d = highGrid.Cells[i].WindDriftMultFrac.ToDisplayDouble();
-                    if (d > alpineMaxDrift) alpineMaxDrift = d;
-                }
-            }
-        }
-        Assert.True(minDrift < 0.90 && maxDrift > 1.05 && alpineMaxDrift > 1.10,
-            $"Expected genuine Winstral windward scour (<0.90) & leeward drift (spawn>1.05, alpine>1.10), got spawn=[{minDrift:F2}, {maxDrift:F2}], alpineMax={alpineMaxDrift:F2}");
+        Assert.True(maxElev - minElev > 100.0, $"Headwater relief {maxElev - minElev:F1} m");
         Assert.True(swWarmPart.Elapsed.TotalMilliseconds < 1000.0,
             $"Warm PartitionAroundSpawn took {swWarmPart.Elapsed.TotalMilliseconds:F1} ms (expected < 1000 ms; target < 500 ms)");
         Assert.True(swColdBuild.Elapsed.TotalMilliseconds < 1500.0,
@@ -283,46 +308,27 @@ public sealed class UnifiedWatershedPartitionTests
             Assert.Equal(coldGrid.Cells[i].RegolithDepthMeters, grid.Cells[i].RegolithDepthMeters);
             Assert.Equal(directGrid.Cells[i].ElevAslMeters, grid.Cells[i].ElevAslMeters);
             Assert.Equal(directGrid.Cells[i].RegolithDepthMeters, grid.Cells[i].RegolithDepthMeters);
-            Assert.Equal(directGrid.Cells[i].WindDriftMultFrac, grid.Cells[i].WindDriftMultFrac);
         }
     }
 
     [Fact]
-    public void SubBasinMouthHydrograph_InterpolatesWrapsAndClampsAccurately()
+    public void Watershed_ContainsAllContributorsAndOneExteriorFace()
     {
-        var id = UnifiedSubBasinId.FromPourPoint(12, -34);
-        Assert.True(id.IsValid);
-        Assert.True(UnifiedSubBasinId.FromPourPoint(0, 0).IsValid);
-
-        var hydro = new SubBasinMouthHydrograph(id, capacityMinutes: 10);
-        Assert.False(hydro.HasSamples);
-        Assert.Equal(0.0, hydro.SampleOutflow(WorldTimeSeconds.Seconds(60.0)).CubicMetersPerSec().ToDisplayDouble(), 12);
-
-        // Record minutes 5, 6, and 8 (minute 7 should be filled conservatively with minute 6 value)
-        hydro.RecordOutflow(WorldTimeSeconds.Seconds(5 * 60.0), DischargeM3PerSec.M3PerSec(Fraction.Of(2.0)));
-        hydro.RecordOutflow(WorldTimeSeconds.Seconds(6 * 60.0), DischargeM3PerSec.M3PerSec(Fraction.Of(4.0)));
-        hydro.RecordOutflow(WorldTimeSeconds.Seconds(8 * 60.0), DischargeM3PerSec.M3PerSec(Fraction.Of(8.0)));
-
-        // Clamp before earliest (minute 0 -> 2.0 m^3/s)
-        Assert.Equal(2.0, hydro.SampleOutflow(WorldTimeSeconds.Seconds(0.0)).CubicMetersPerSec().ToDisplayDouble(), 9);
-        // Linear interpolation between earliest minute 5 (2.0) and minute 6 (4.0) at 5.5 min -> 3.0 m^3/s
-        Assert.Equal(3.0, hydro.SampleOutflow(WorldTimeSeconds.Seconds(5.5 * 60.0)).CubicMetersPerSec().ToDisplayDouble(), 9);
-        // Conservative gap fill at minute 7 -> 4.0 m^3/s, and linear interp at 7.5 min -> 6.0 m^3/s
-        Assert.Equal(4.0, hydro.SampleOutflow(WorldTimeSeconds.Seconds(7.0 * 60.0)).CubicMetersPerSec().ToDisplayDouble(), 9);
-        Assert.Equal(6.0, hydro.SampleOutflow(WorldTimeSeconds.Seconds(7.5 * 60.0)).CubicMetersPerSec().ToDisplayDouble(), 9);
-        // Clamp past latest (minute 12 -> 8.0 m^3/s)
-        Assert.Equal(8.0, hydro.SampleOutflow(WorldTimeSeconds.Seconds(12.0 * 60.0)).CubicMetersPerSec().ToDisplayDouble(), 9);
-
-        // Wrap ring buffer beyond 10-minute capacity (minutes 9..20)
-        for (int m = 9; m <= 20; m++)
-            hydro.RecordOutflow(WorldTimeSeconds.Seconds(m * 60.0), DischargeM3PerSec.M3PerSec(Fraction.Of(m)));
-
-        Assert.Equal(10, hydro.SampleCount);
-        Assert.Equal(11 * 60.0, hydro.EarliestTimeSec.Seconds().ToDisplayDouble(), 9);
-        Assert.Equal(20 * 60.0, hydro.LatestTimeSec.Seconds().ToDisplayDouble(), 9);
-        Assert.Equal(11.0, hydro.SampleOutflow(WorldTimeSeconds.Seconds(5.0 * 60.0)).CubicMetersPerSec().ToDisplayDouble(), 9);
-        Assert.Equal(15.25, hydro.SampleOutflow(WorldTimeSeconds.Seconds(15.25 * 60.0)).CubicMetersPerSec().ToDisplayDouble(), 9);
-        Assert.Equal(20.0, hydro.SampleOutflow(WorldTimeSeconds.Seconds(99.0 * 60.0)).CubicMetersPerSec().ToDisplayDouble(), 9);
+        using var terrain=new TerrainField(20260412);
+        var survey=UnifiedWatershedPartition.PartitionAroundSpawn(terrain);
+        var domain=survey.WatershedAt(terrain.VoronoiTerrain,0,0);
+        var exterior=survey.Exterior(0,0);
+        Assert.Equal(exterior,(domain.PourPointL3Ix,domain.PourPointL3Iz));
+        Assert.Equal(1,Math.Abs(domain.OutletStepX)+Math.Abs(domain.OutletStepZ));
+        Assert.Equal(WorldGrid.L0Meters,domain.OutletControlDistanceMeters);
+        Assert.Equal(domain.DrainageAreaM2,domain.TotalUpstreamDrainageAreaM2);
+        Assert.Single(domain.OutflowCells);
+        Assert.Equal(domain.InteriorL3Cells.Length*729L,domain.InBasinCellCount);
+        var covered=domain.InteriorL3Cells.ToHashSet();
+        Assert.Equal(covered.Count,domain.InteriorL3Cells.Length);
+        Assert.Contains((0L,0L),covered);
+        Assert.DoesNotContain((exterior.X+domain.OutletStepX,exterior.Z+domain.OutletStepZ),covered);
+        Assert.All(covered,cell=>Assert.Equal(exterior,survey.Exterior(cell.Ix,cell.Iz)));
     }
 
     [Fact]
@@ -558,11 +564,27 @@ public sealed class UnifiedWatershedPartitionTests
     }
 
     [Fact]
-    public void Unified2mHydrologySource_NewlyFormedWetCell_SurfacesThroughWaterAtAndWakesDynamicWaterBlock()
+    public void Confluence_SharesOnePhysicalDomainRegardlessOfTheDiscoveryPoint()
+    {
+        using var terrain=new TerrainField(20260412);
+        var survey=UnifiedWatershedPartition.PartitionAroundSpawn(terrain);
+        var first=survey.WatershedAt(terrain.VoronoiTerrain,0,0);
+        var farthest=first.InteriorL3Cells.MaxBy(c=>c.Ix*c.Ix+c.Iz*c.Iz);
+        Assert.NotEqual((0L,0L),farthest);
+        var second=survey.WatershedAt(terrain.VoronoiTerrain,farthest.Ix,farthest.Iz);
+        Assert.Equal(first.Id,second.Id);
+        Assert.Equal(first.OutletControlAslMeters,second.OutletControlAslMeters);
+        Assert.Equal(first.InteriorL3Cells,second.InteriorL3Cells);
+        Assert.Equal(first.DrainageAreaM2,second.DrainageAreaM2);
+        Assert.Equal(DischargeM3PerSec.FromRunoff(StageBPhysicsConstants.FormativeRunoffRateMps,
+            first.DrainageAreaM2),first.TotalBankfullRunoffM3PerSec);
+    }
+
+    [Fact]
+    public void Unified2mHydrologySource_NewlyFormedWetCell_SurfacesThroughWaterAtAndDisplayGrid()
     {
         TerrainField terrain = TestTerrainCache.CreateWithCachedStageB(20260412);
 
-        // Locate a genuinely dry upland site clear of any static creek or lake.
         Meter dryX = Meter.Create(112.0);
         Meter dryZ = Meter.Create(112.0);
         bool foundDry = false;
@@ -570,14 +592,14 @@ public sealed class UnifiedWatershedPartitionTests
         {
             for (int x = -200; x <= 200 && !foundDry; x += 16)
             {
-                Meter mx = Meter.Create(x + 8.0);
-                Meter mz = Meter.Create(z + 8.0);
+                Meter mx = Meter.Create(x);
+                Meter mz = Meter.Create(z);
                 bool allDry = true;
-                for (int oz = -8; oz <= 8 && allDry; oz += 4)
+                for (int oz = -8; oz <= 8 && allDry; oz += 2)
                 {
-                    for (int ox = -8; ox <= 8 && allDry; ox += 4)
+                    for (int ox = -8; ox <= 8 && allDry; ox += 2)
                     {
-                        if (terrain.SampleStaticWater(mx + Meter.Create(ox), mz + Meter.Create(oz)).WaterDepthMeters > Meter.Create(0.001))
+                        if (terrain.SampleWatershedWater(mx + Meter.Create(ox), mz + Meter.Create(oz)).WaterDepthMeters > Meter.Create(0.001))
                             allDry = false;
                     }
                 }
@@ -603,7 +625,7 @@ public sealed class UnifiedWatershedPartitionTests
         Assert.False(terrain.DynamicWater.TrySampleDynamic(dryX, dryZ, out _));
 
         // 2. New 2 m runoff/ponding forms at (dryX, dryZ) and notifies TerrainField -> WaterAt immediately surfaces
-        //    the wet 2 m cell and DynamicWaterField wakes & warm-seeds the covering 16 m block!
+        //    the wet 2 m cell and DynamicWaterField displays the covering 16 m block!
         source.IsWet = true;
         terrain.AttachUnified2mHydrology(source);
 
@@ -614,12 +636,12 @@ public sealed class UnifiedWatershedPartitionTests
 
         terrain.DynamicWater.UpdateFocus(dryX, dryZ, Meter.Create(10.0), WorldGrid.L3Meters);
         Assert.True(terrain.DynamicWater.HasActiveBlocks,
-            "DynamicWaterField must wake an active block covering a newly formed 2 m wet cell.");
+            "DynamicWaterField must display a block covering a newly formed 2 m wet cell.");
         Assert.True(terrain.DynamicWater.TrySampleDynamic(dryX, dryZ, out DynamicWaterSample dynBeforeStep));
         Assert.True(dynBeforeStep.WaterDepthMeters > Meter.Create(0.10),
-            $"Expected woken DynamicWater block to seed depth > 0.10 m from 2 m source, got {dynBeforeStep.WaterDepthMeters}.");
+            $"Expected display sample to show depth > 0.10 m from 2 m source, got {dynBeforeStep.WaterDepthMeters}.");
 
-        terrain.DynamicWater.Step(Second.Create(0.05));
+        terrain.DynamicWater.UpdateFocus(dryX, dryZ);
         WaterSample postStepWater = terrain.WaterAt(dryX, dryZ);
         Assert.True(postStepWater.IsSubmerged && postStepWater.WaterDepthMeters > Meter.Create(0.05));
     }

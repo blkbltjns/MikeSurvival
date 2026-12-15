@@ -1,10 +1,6 @@
 #version 450
 
-// Production Vulkan GPU Stage B 2 m continuous sub-basin solver kernel.
-// Driven directly by StageBPhysicsConstants via StepParamsBuf (GpuStageBCompute on StageB-GPU thread).
-// Features 16x16 workgroups, 18x18 double-buffered LDS K=16 sweeps, active-halo/in-basin mask guards,
-// and exact ping-pong Active-Tile Dirty-Bit Skipping (zero stale reads, zero wasted bbox-corner traffic).
-
+// Geological rivers. See design/stage-b-rivers.md for the governing equations.
 #define BIG 1.0e30
 #define KSWEEP 16
 
@@ -25,48 +21,40 @@ layout(set = 0, binding = 3, std430) readonly buffer StepParamsBuf
     float cellArea;
     float dtYears;
     float invHStarWeath;
-    float maxWeathCut;
+    float wallRetreatMeters;
+    float rockSoilDensityRatio;
     float minBedRel;
     float invHillScSq;
     float hillMaxAngle;
-    float maxHillRatio;
-    float maxSlopeRatioSq;
-    float hillFluxCap;
-    float slumpCap;
-    float cutbankMaxAngle;
-    float inciseRampTop;
-    float pfEps;
-    float mfdChannelGate;
     float invRefRunoffScale;
-    float heyThorne;
-    float coverCap;
     float invAlluvHStar;
-    float fineD50;
     float manningN;
     float rhoG;
     float invSubmergedRhoG;
     float critShields;
-    float shieldsRampTop;
     float soilK;
-    float bedRet;
     float depRatioG;
-    float minSlopeGate;
-    float minQGate;
-    float gravity;
-    float d84;
-    float d84Cubed;
-    float rrCoeff;
-    float rrExpLow;
-    float rrTransQ;
-    float rrTransPow;
-    float rrTransExp;
-    float minHydSlope;
-    uint convRadius;
+    float baseAslMeters;
+    float strikeCos;
+    float strikeSin;
+    uint outletAxis;
+    float outletControl;
+    float outletDistance;
+    float baseQ;
+    float rockK;
+    float bareProduction;
+    float depletionBase;
+    float depletionFault;
+    float substrate;
+    float hillDiff;
 } sp;
 layout(set = 0, binding = 4, std430) readonly buffer TileMetaBuf { uint TileMeta[]; };
 layout(set = 0, binding = 5, std430) buffer TileDirtyABuf { uint TileDirtyA[]; };
 layout(set = 0, binding = 6, std430) buffer TileDirtyBBuf { uint TileDirtyB[]; };
 
+layout(set = 0, binding = 7, std430) coherent buffer ColumnBuf { vec4 columns[]; };
+
+layout(set = 0, binding = 9, std430) buffer TransientBank { float X[]; };
 layout(push_constant, std430) uniform PC
 {
     uint passId;
@@ -75,45 +63,42 @@ layout(push_constant, std430) uniform PC
     uint pad0;
 } pc;
 
-// Float fields (24 total, with verified non-overlapping step-temporary aliases)
-#define F_ZBED        0u
-#define F_HREG        1u
-#define F_ZSURF       2u
-#define F_INCISE      3u
-#define F_GATE        4u
-#define F_WEATH       5u
-#define F_BULK        6u
-#define F_HILLDIFF    7u
-#define F_ZPM         8u
-#define F_OUTFLOOR    9u
-#define F_BASEQ       10u
-#define F_KROCK       11u
-#define F_D50         12u
-#define F_ERODF       13u
-#define F_FRACW       14u
-#define F_FILLED      15u
-#define F_PFILL       15u  // aliased with F_FILLED (Pass 11 reads F_FILLED[c] before writing F_PFILL[c])
-#define F_Q           16u
-#define F_QSIN        17u
-#define F_RECDIST     18u
-#define F_SLOPE       19u
-#define F_SEDG        19u  // aliased with F_SLOPE (Pass 9 reads F_SLOPE[c] before writing F_SEDG[c])
-#define F_PALPHA      19u  // aliased with F_SEDG (Pass 11 writes F_PALPHA[c])
-#define F_WCH         20u
-#define F_SEDE        20u  // aliased with F_WCH (Pass 9 reads F_WCH[c] before writing F_SEDE[c])
-#define F_PDIN        20u  // aliased with F_SEDE (Pass 11 writes F_PDIN[c])
-#define F_WHILL       21u
-#define F_WSUM_SIGNED 21u  // aliased with F_WHILL (Pass 9 reads F_WHILL[c] before writing F_WSUM_SIGNED[c])
-#define F_PAROCK      21u  // aliased with F_WSUM_SIGNED (Pass 11 writes F_PAROCK[c])
-#define F_PING_A      22u
-#define F_PING_B      23u
-#define F_CHW         24u  // channel half-width b = W/2 of a competent bankfull channel cell (0 elsewhere)
-#define F_CHC         25u  // parabolic bankfull centre depth H_c of that channel cell
+// Persistent terrain, then the network and compensated ping-pong planes.
+#define F_ZBED 0u
+#define F_HREG 1u
+#define F_ZSURF 2u
+#define F_FRACTURE 3u
+#define F_JOINTS 4u
+#define F_ERODF 5u
+#define F_FRACW 6u
+#define F_D50 7u
+#define F_Q 8u
+#define F_WSUM 9u
+#define F_WSUM_LO 10u
+#define F_FILLED 11u
+#define F_SEDE 12u
+#define F_MOMENT 13u
+#define F_IN 14u
+#define F_IN_MOMENT 15u
+#define F_PING_A 16u
+#define F_PING_B 17u
+#define F_RANK 18u
+#define F_RANK_B 19u
+#define F_MASS_A 20u
+#define F_MASS_B 21u
+
+// Thermal and hydraulic forcing expire before sediment redistribution.
+#define F_STAGE 13u
+#define F_DEPTH 14u
+#define F_GRADE 15u
+#define F_LOSS_SOIL 15u
+#define F_LOSS_ROCK 14u
+#define F_MOBILITY 18u
+#define F_AXIS 20u
 
 // Uint fields
 #define U_FLAGS   0u
-#define U_RECDIR  1u
-#define U_SEDKIND 2u
+#define U_ROUTE  1u
 
 // Cell flags in U_FLAGS
 #define FLAG_IN_BASIN    1u
@@ -129,7 +114,9 @@ layout(push_constant, std430) uniform PC
 
 shared float s0[324];
 shared float s1[324];
-shared float s2[324];
+shared float momA[324], momB[324];
+shared float lowA[324];
+shared float lowB[324];
 shared uint sTileActive;
 shared uint sBitChg;
 shared uint sChg;
@@ -142,8 +129,27 @@ const int DZ8[8] = int[8](0, 1, 1, 1, 0, -1, -1, -1);
 const float DIRF[8] = float[8](1.0, INV_SQRT2, 1.0, INV_SQRT2, 1.0, INV_SQRT2, 1.0, INV_SQRT2);
 
 float dist8(int d) { return (d & 1) == 0 ? sp.dx : sp.dx * SQRT2; }
-uint FI(uint field, uint c) { return field * sp.total + c; }
-uint UI(uint field, uint c) { return field * sp.total + c; }
+// All route indices are logical, including neighbors across storage pages.
+uint Pack(uint c)
+{
+    uint z=c/sp.W, x=c-z*sp.W;
+    uint tile=(z>>4u)*sp.tilesX+(x>>4u);
+    return (TileMeta[tile]&0xffffff00u) + ((z&15u)<<4u) + (x&15u);
+}
+uint FI(uint field, uint c) { return field*sp.total+Pack(c); }
+uint XI(uint field, uint c) { return (field-11u)*sp.total+Pack(c); }
+uint UI(uint field, uint c) { return field*sp.total+Pack(c); }
+
+// A corner path must clear its lower adjoining face. Isolated catchment
+// corners still exchange drainage when neither face is in the basin [D].
+float sill(uint c, int sx, int sz)
+{
+    uint a = uint(int(c)+sx), b = uint(int(c)+sz*int(sp.W));
+    float za = (U[UI(U_FLAGS,a)] & FLAG_IN_BASIN) != 0u ? F[FI(F_ZSURF,a)] : BIG;
+    float zb = (U[UI(U_FLAGS,b)] & FLAG_IN_BASIN) != 0u ? F[FI(F_ZSURF,b)] : BIG;
+    float low = min(za,zb);
+    return low == BIG ? -BIG : low;
+}
 
 // Uniform-control-flow Active-Tile Dirty-Bit gate for K=16 iterative sweeps.
 // Clears this tile's write-side dirty bit and wakes up iff this tile is PF-active and
@@ -214,939 +220,563 @@ void initTileDirtyForSweep(int lid, uint myTile)
     }
 }
 
-// Positive flux = net regolith entering `self` from `nb`.
-float roeringFluxFromNeighbor(int nb, int self)
+uint firstColumn(uint flags) { return ((flags >> 6u)-1u)*16u; }
+uint sideCount(uint flags) { return (flags & 32u) != 0u ? 8u : 4u; }
+
+
+
+int steepest(uint c) { return int(U[UI(U_ROUTE,c)]&255u); }
+uint adjacent(uint c,int d) { return uint(int(c)+DX8[d]+DZ8[d]*int(sp.W)); }
+bool interior(int x,int z) { return x>=0 && z>=0 && x<int(sp.W) && z<int(sp.H); }
+bool exists(int x,int z)
 {
-    float hNb = s2[nb];
-    float hSelf = s2[self];
-    if (hNb < 0.0 || hSelf < 0.0) return 0.0;
-    float dzM = s0[nb] - s0[self];
-    if (dzM == 0.0) return 0.0;
-    bool nbDonor = dzM > 0.0;
-    float donorH = nbDonor ? s1[nb] : s1[self];
-    if (donorH <= 0.0) return 0.0;
-    float edgeRatioBase = (hNb + hSelf) * 0.5;
-    if (edgeRatioBase <= 0.0) return 0.0;
-    float slopeF = dzM * sp.invDx;
-    float sRatioSq = min(sp.maxSlopeRatioSq, (slopeF * slopeF) * sp.invHillScSq);
-    float rDiff = min(sp.maxHillRatio, edgeRatioBase / (1.0 - sRatioSq));
-    float flux = rDiff * dzM;
-    float maxAngleM = sp.hillMaxAngle;
-    if (nbDonor)
+    return interior(x,z) && (U[UI(U_FLAGS,uint(x)+sp.W*uint(z))]&FLAG_IN_BASIN)!=0u;
+}
+float mixGrain(float retained,float oldSize,float added,float incomingSize)
+{
+    if (added<=0.0) return oldSize;
+    if (retained<=0.0) return incomingSize;
+    return oldSize*exp((added/(retained+added))*log(incomingSize/oldSize));
+}
+
+// @clasts
+// @materials
+
+uint resolution(uint fl) { return (fl>>6u)==0u ? 1u : sideCount(fl); }
+float columnSurface(uint c,uint j)
+{
+    vec2 a=columns[j].xy;
+    return F[FI(F_ZBED,c)]+(a.x+a.y);
+}
+float opening(int d,float grade,bool isFlat)
+{
+    return DIRF[d]*(isFlat ? 1.0 : sqrt(grade));
+}
+
+// Preserve the carried rounding residual of each flux. Critical when
+// Q/R greatly exceeds one cell and the captured fraction is below 1 ulp.
+vec2 plusFlux(vec2 a,vec2 b)
+{
+    precise float sum=a.x+b.x;
+    precise float x=sum-a.x;
+    precise float error=((a.x-(sum-x))+(b.x-x))+(a.y+b.y);
+    precise float high=sum+error;
+    precise float low=error-(high-sum);
+    return vec2(high,low);
+}
+
+// Descending spill edges have priority. On a isFlat only a strictly
+// decreasing rank can receive flow, giving a DAG even on a level lake.
+void buildNetwork(uint c,int x,int z,bool mouth)
+{
+    float level=X[XI(F_FILLED,c)], rank=X[XI(F_RANK,c)];
+    uint mask=0u; int axis=255;
+    vec2 total=vec2(0.0); float grade=0.0;
+    bool isFlat=true;
+    if (mouth)
     {
-        flux = min(flux, donorH * sp.hillFluxCap);
-        if (dzM > maxAngleM) flux = max(flux, min(donorH * sp.slumpCap, (dzM - maxAngleM) * sp.slumpCap));
+        grade=max(0.0,level-sp.outletControl)/sp.outletDistance;
     }
-    else
+    else for(int d=0;d<8;++d)
     {
-        flux = -min(-flux, donorH * sp.hillFluxCap);
-        float negDz = -dzM;
-        if (negDz > maxAngleM) flux = min(flux, -min(donorH * sp.slumpCap, (negDz - maxAngleM) * sp.slumpCap));
+        if (!exists(x+DX8[d],z+DZ8[d])) continue;
+        uint a=adjacent(c,d);
+        if ((d&1)!=0 && sill(c,DX8[d],DZ8[d])>level) continue;
+        float drop=level-X[XI(F_FILLED,a)];
+        if (drop<0.0 || (drop==0.0 && (!isFlat || X[XI(F_RANK,a)]>=rank))) continue;
+        if (isFlat && drop>0.0)
+        {
+            isFlat=false; mask=0u; axis=255; total=vec2(0.0);
+        }
+        float g=drop/dist8(d);
+        if (axis==255 || g>grade) { axis=d; grade=g; }
+        total=plusFlux(total,vec2(opening(d,g,isFlat),0.0));
+        mask|=1u<<d;
     }
-    return flux;
+    F[FI(F_WSUM,c)]=total.x;
+    if (!mouth) F[FI(F_WSUM_LO,c)]=total.y;
+    X[XI(F_GRADE,c)]=grade;
+    U[UI(U_ROUTE,c)]=uint(axis)|(mask<<8u)|(uint(isFlat)<<16u);
 }
 
-// Incised channel banks are cohesive and rooted: they keep the carved section until the cell-to-cell drop exceeds the
-// stable bank angle, then fail by mass wasting (Thorne 1982; Osman & Thorne 1988). No diffusive creep term.
-float cutbankFluxFromNeighbor(int nb, int self)
+vec2 fluxShare(uint a,uint c,int d)
 {
-    float incNb = s2[nb];
-    if (incNb < 0.0) return 0.0; // neighbor outside activeHaloMask
-    float incSelf = s2[self];
-    float maxIncise = max(incNb, incSelf);
-    if (maxIncise <= 0.0) return 0.0;
-    float inciseGate = smoothstep(0.0, sp.inciseRampTop, maxIncise);
-    float dzM = s0[nb] - s0[self];
-    float hNb = s1[nb], hSelf = s1[self];
-    float flux = 0.0;
-    if (dzM > sp.cutbankMaxAngle && hNb > 0.0)
-        flux = min(hNb * sp.slumpCap, (dzM - sp.cutbankMaxAngle) * sp.slumpCap) * inciseGate;
-    else if (-dzM > sp.cutbankMaxAngle && hSelf > 0.0)
-        flux = -min(hSelf * sp.slumpCap, (-dzM - sp.cutbankMaxAngle) * sp.slumpCap) * inciseGate;
-    return flux;
+    uint code=U[UI(U_ROUTE,a)];
+    if ((code&(256u<<d))==0u) return vec2(0.0);
+    if (bitCount((code>>8u)&255u)==1) return vec2(1.0,0.0);
+    float g=(X[XI(F_FILLED,a)]-X[XI(F_FILLED,c)])/dist8(d);
+    float w=opening(d,g,(code&65536u)!=0u), sum=F[FI(F_WSUM,a)];
+    precise float ratio=w/sum;
+    precise float residual=(fma(-ratio,sum,w)-ratio*F[FI(F_WSUM_LO,a)])/sum;
+    return vec2(ratio,residual);
 }
 
-// Bit e set iff the 8-neighbor at offset e drains (single D8 receiver) into cell (gx, gz).
-uint channelFeedMask(int gx, int gz)
+void sweep(uint c,int gx,int gz,int lid,uint tile,bool inB,bool fill,bool sediment)
 {
-    uint m = 0u;
-    for (int e = 0; e < 8; e++)
+    if (!enterDirtyTile(lid,tile)) return;
+    uint high=fill ? F_FILLED : F_PING_A;
+    uint src=pc.ping==0u ? high : F_PING_B, dst=pc.ping==0u ? F_PING_B : high;
+    uint srcLo=pc.ping==0u ? F_RANK : F_RANK_B, dstLo=pc.ping==0u ? F_RANK_B : F_RANK;
+    if (!fill && !sediment) { srcLo=pc.ping==0u ? F_MASS_A : F_MASS_B; dstLo=pc.ping==0u ? F_MASS_B : F_MASS_A; }
+    uint srcM=pc.ping==0u ? F_MASS_A : F_MASS_B, dstM=pc.ping==0u ? F_MASS_B : F_MASS_A;
+    int bx=int(gl_WorkGroupID.x)*16, bz=int(gl_WorkGroupID.y)*16;
+    int me=(gz-bz+1)*18+gx-bx+1;
+    for(int k=lid;k<324;k+=256)
     {
-        int nx = gx + DX8[e];
-        int nz = gz + DZ8[e];
-        if (nx < 0 || nx >= int(sp.W) || nz < 0 || nz >= int(sp.H)) continue;
-        if (U[UI(U_RECDIR, uint(nz) * sp.W + uint(nx))] == uint((e + 4) & 7)) m |= (1u << uint(e));
+        int x=bx+k%18-1,z=bz+k/18-1;
+        uint a=uint(x)+uint(z)*sp.W;
+        bool valid=exists(x,z);
+        s0[k]=s1[k]=valid ? X[XI(src,a)] : (fill ? BIG : 0.0);
+        lowA[k]=lowB[k]=valid ? X[XI(srcLo,a)] : 0.0;
+        if (sediment) momA[k]=momB[k]=valid ? X[XI(srcM,a)] : 0.0;
     }
-    return m;
+    float local=0.0, localMoment=0.0, capture=0.0;
+    vec2 coefficients[8];
+    if (inB)
+    {
+        local=fill ? F[FI(F_ZSURF,c)] : sediment ? X[XI(F_SEDE,c)] : sp.baseQ;
+        if (sediment)
+        {
+            localMoment=X[XI(F_MOMENT,c)];
+            capture=sp.depRatioG*sp.cellArea/(sp.depRatioG*sp.cellArea+sp.invRefRunoffScale*F[FI(F_Q,c)]);
+            if (steepest(c)==255 && (U[UI(U_FLAGS,c)]&FLAG_POUR_THROAT)==0u) capture=1.0;
+        }
+        for(int d=0;d<8;++d)
+        {
+            bool valid=exists(gx+DX8[d],gz+DZ8[d]);
+            if (fill) coefficients[d].x=valid && (d&1)!=0 ? max(local,sill(c,DX8[d],DZ8[d])) : local;
+            else coefficients[d]=valid ? fluxShare(adjacent(c,d),c,(d+4)&7) : vec2(0.0);
+        }
+    }
+    barrier();
+    vec2 initial=vec2(s0[me],lowA[me]), value=initial;
+    float initialM=sediment ? momA[me] : 0.0, moment=initialM;
+    for(int sweepIndex=0;sweepIndex<KSWEEP;++sweepIndex)
+    {
+        bool even=(sweepIndex&1)==0;
+        if (inB)
+        {
+            if (!fill) { value=vec2(local,0.0); moment=localMoment; }
+            for(int d=0;d<8;++d)
+            {
+                float a=coefficients[d].x;
+                if (!fill && a==0.0) continue;
+                int j=me+DX8[d]+18*DZ8[d];
+                vec2 upstream=even ? vec2(s0[j],lowA[j]) : vec2(s1[j],lowB[j]);
+                if (fill)
+                {
+                    float level=max(a,upstream.x);
+                    float rank=level>upstream.x ? 0.0 : upstream.y+1.0;
+                    if (level<value.x || (level==value.x && rank<value.y)) value=vec2(level,rank);
+                }
+                else
+                {
+                    precise float product=upstream.x*a;
+                    precise float correction=fma(upstream.x,a,-product)+upstream.y*a+upstream.x*coefficients[d].y;
+                    value=plusFlux(value,vec2(product,correction));
+                    if (sediment) moment+=a*(even?momA[j]:momB[j]);
+                }
+            }
+            if (sediment)
+            {
+                if (sweepIndex==KSWEEP-1)
+                {
+                    X[XI(F_IN,c)]=value.x;
+                    X[XI(F_IN_MOMENT,c)]=moment;
+                }
+                value=plusFlux(value,-capture*value);
+                moment-=capture*moment;
+            }
+            if (even) { s1[me]=value.x; lowB[me]=value.y; if (sediment) momB[me]=moment; }
+            else { s0[me]=value.x; lowA[me]=value.y; if (sediment) momA[me]=moment; }
+        }
+        barrier();
+    }
+    if (inB)
+    {
+        X[XI(dst,c)]=value.x;
+        X[XI(dstLo,c)]=value.y;
+        if (sediment) X[XI(dstM,c)]=moment;
+        else if (!fill)
+        {
+            F[FI(F_Q,c)]=value.x;
+            if ((U[UI(U_FLAGS,c)]&FLAG_POUR_THROAT)!=0u) S[14]=floatBitsToUint(value.x);
+        }
+    }
+    bool changed=inB && (value!=initial || moment!=initialM);
+    reportDirtyAndChange(lid,tile,changed,changed,abs(value.x-initial.x));
 }
 
-// Bankfull parabolic section (HydrologyField.SolveOpenChannelHydraulics: Hey & Thorne width, Rickenmann & Recking
-// velocity, Chow parabola H = 1.5 D). Returns width W and centre depth H_c.
-void bankfullSection(float q, float s, out float W, out float Hc)
+
+// For an open end lacking an observed axis, continue the strongest inflow.
+int flowAxis(uint c,int x,int z)
 {
-    float qq = max(q, 1.0e-6);
-    float ss = max(s, sp.minHydSlope);
-    W = sp.heyThorne * sqrt(qq);
-    float unitQ = qq / W;
-    float gs = sp.gravity * ss;
-    float qStar = unitQ / sqrt(gs * sp.d84Cubed);
-    float uStar = sp.rrCoeff * pow(qStar, sp.rrExpLow)
-                * pow(1.0 + pow(qStar / sp.rrTransQ, sp.rrTransPow), sp.rrTransExp);
-    float v = uStar * sqrt(gs * sp.d84);
-    Hc = 1.5 * unitQ / v;
+    int axis=steepest(c);
+    if (axis<8) return axis;
+    if (sp.outletAxis<8u) return int(sp.outletAxis);
+    float best=0.0;
+    for(int d=0;d<8;++d)
+    {
+        if (!exists(x-DX8[d],z-DZ8[d])) continue;
+        uint a=adjacent(c,(d+4)&7);
+        float flow=F[FI(F_Q,a)]*fluxShare(a,c,d).x;
+        if (flow>best) { best=flow; axis=d; }
+    }
+    return axis<8 ? axis : 0;
 }
 
-// Cell-mean depth of the parabola (half-width b, centre depth Hc) over a cell of side dx whose centre is r from the axis
-// (HydrologyField.CellMeanBankfullDepth).
-float cellMeanBankfullDepth(float r, float b, float Hc)
+void normalDepth(uint c,int x,int z)
 {
-    float lo = max(r - 0.5 * sp.dx, -b);
-    float hi = min(r + 0.5 * sp.dx, b);
-    if (hi <= lo) return 0.0;
-    float inv3b2 = 1.0 / (3.0 * b * b);
-    float primHi = hi - hi * hi * hi * inv3b2;
-    float primLo = lo - lo * lo * lo * inv3b2;
-    return Hc * (primHi - primLo) * sp.invDx;
+    int axis=flowAxis(c,x,z);
+    float slope=X[XI(F_GRADE,c)];
+    float target=slope>0.0 ? sp.manningN*F[FI(F_Q,c)]/(dist8(axis)*sqrt(slope)) : 0.0;
+    X[XI(F_DEPTH,c)]=pow(target,0.6);
+    X[XI(F_AXIS,c)]=float(axis);
+}
+void section(uint c,int x,int z)
+{
+    int side=(int(X[XI(F_AXIS,c)])+2)&7;
+    float h=X[XI(F_DEPTH,c)];
+    X[XI(F_STAGE,c)]=h;
+    for(int j=0;j<2;++j)
+    {
+        int d=(side+4*j)&7;
+        float dh=exists(x+DX8[d],z+DZ8[d]) ? X[XI(F_DEPTH,adjacent(c,d))]-h : 0.0;
+        X[XI(j==0 ? F_PING_A : F_PING_B,c)]=dh;
+    }
+}
+float stripDepth(float h,vec2 gradient,float offset)
+{
+    return max(0.0,h+abs(offset)*(offset>0.0 ? gradient.x : gradient.y));
+}
+float mobility(float h,float criticalDepth)
+{
+    return h>criticalDepth ? 1.0-criticalDepth/h : 0.0;
+}
+
+void allocatePatch(uint c,uint fl)
+{
+    float h=X[XI(F_DEPTH,c)];
+    if (h<=0.0 || resolution(fl)>1u) return;
+    float grain=F[FI(F_D50,c)];
+    float criticalDepth=sp.critShields*grain/(sp.rhoG*sp.invSubmergedRhoG*X[XI(F_GRADE,c)]);
+    vec2 gradient=vec2(X[XI(F_PING_A,c)],X[XI(F_PING_B,c)]);
+    float sum=0.0;
+    for(int i=0;i<8;++i) sum+=pow(stripDepth(h,gradient,(float(i)-3.5)/8.0),5.0/3.0);
+    float scale=h/pow(sum/8.0,0.6);
+    vec2 error=vec2(0.0);
+    bool moving=false;
+    for(int i=0;i<8;i+=2)
+    {
+        float a=scale*stripDepth(h,gradient,(float(i)-3.5)/8.0);
+        float b=scale*stripDepth(h,gradient,(float(i)-2.5)/8.0);
+        error=max(error,vec2(max(abs(a-h),abs(b-h)),0.5*abs(a-b)));
+        moving=moving || max(a,b)>criticalDepth;
+    }
+    if (!moving || error.x<=grain) return;
+    bool fine=error.y>grain;
+    uint chunk=atomicAdd(S[5],fine ? 4u : 1u);
+    X[XI(F_AXIS,c)]+=8.0;
+    U[UI(U_FLAGS,c)]=fl|((chunk+1u)<<6u)|(fine ? 32u : 0u);
+}
+
+void distributePower(uint c,uint fl)
+{
+    uint n=resolution(fl);
+    float h=X[XI(F_DEPTH,c)], soil=F[FI(F_HREG,c)];
+    float crit=h>0.0 ? sp.critShields*F[FI(F_D50,c)]/(sp.rhoG*sp.invSubmergedRhoG*X[XI(F_GRADE,c)]) : BIG;
+    if (n==1u) { X[XI(F_MOBILITY,c)]=mobility(h,crit); return; }
+    uint start=firstColumn(fl);
+    int axis=(int(X[XI(F_AXIS,c)])&7);
+    vec2 gradient=vec2(X[XI(F_PING_A,c)],X[XI(F_PING_B,c)]);
+    vec2 crossFlow=vec2(-DZ8[axis],DX8[axis]);
+    float sum=0.0;
+    for(uint i=0u;i<n*n;++i)
+    {
+        vec4 a=columns[start+i];
+        if (X[XI(F_AXIS,c)]>=8.0) a.y=soil;
+        vec2 offset=(vec2(i%n,i/n)+0.5)/float(n)-0.5;
+        float t=dot(crossFlow,offset)*DIRF[axis]*DIRF[axis];
+        float depth=max(0.0,stripDepth(h,gradient,t)+soil-(a.x+a.y));
+        a.z=pow(depth,5.0/3.0);
+        sum+=a.z;
+        columns[start+i]=a;
+    }
+    float total=0.0;
+    for(uint i=0u;i<n*n;++i)
+    {
+        float share=sum>0.0 ? columns[start+i].z*float(n*n)/sum : 0.0;
+        float work=share*mobility(h*pow(share,0.6),crit);
+        columns[start+i].z=work;
+        total+=work;
+    }
+    X[XI(F_MOBILITY,c)]=total/float(n*n);
+}
+
+// Solve the terminal gradient with the exact SPACE exposure integral.
+// In dimensionless work x the cover is log(1+(exp(initial)-1)*exp(-x)).
+// Shift the logarithm by the smaller of cover and work to avoid overflow.
+vec2 entrain(float soil,float rock,float receiver,float alpha,float ratio)
+{
+    float drop=(rock-receiver)+soil;
+    if (drop<=0.0 || alpha<=0.0) return vec2(0.0);
+    float room=max(0.0,rock-max(receiver,sp.minBedRel));
+    if (soil==0.0) return vec2(0.0,min(room,drop*(alpha*ratio/(1.0+alpha*ratio))));
+    float x=soil*sp.invAlluvHStar;
+    float covered=1.0-exp(-x);
+    float lo=0.0,hi=drop;
+    float d=drop/(1.0+alpha*max(1.0,ratio));
+    vec2 loss=vec2(0.0);
+    for(int k=0;k<32;++k)
+    {
+        float work=alpha*d, y=work*sp.invAlluvHStar;
+        float shift=min(x,y), bare=exp(shift-x);
+        float sum=bare+covered*exp(shift-y);
+        loss.x=clamp((shift-log(sum))/sp.invAlluvHStar,0.0,min(soil,work));
+        float incision=(work-loss.x)*ratio;
+        loss.y=min(room,incision);
+        float residual=d+(loss.x+loss.y)-drop;
+        if (residual==0.0) break;
+        if (residual<0.0) lo=d; else hi=d;
+        float exposed=bare/sum;
+        float derivative=1.0+alpha*((1.0-exposed)+(incision<room ? ratio*exposed : 0.0));
+        float next=d-residual/derivative;
+        if (next==d) break;
+        if (!(lo<next && next<hi)) next=(lo+hi)*0.5;
+        if (next==d) break;
+        d=next;
+    }
+    loss.x=min(drop,loss.x);
+    loss.y=min(drop-loss.x,loss.y);
+    return loss;
+}
+
+// A straight ray leaving the parent intersects one or more abutting
+// columns. A diagonal ray continues through a single contacting corner.
+float face(uint target,float terminal,ivec2 exitDir,ivec2 axis,ivec2 location,
+           uint n,out uint other)
+{
+    uint fl=U[UI(U_FLAGS,target)];
+    other=resolution(fl);
+    if (other==1u) return terminal;
+    uvec2 point=uvec2(location)*other/n;
+    if (exitDir.x!=0) point.x=exitDir.x>0 ? 0u : other-1u;
+    if (exitDir.y!=0) point.y=exitDir.y>0 ? 0u : other-1u;
+    uint span=max(1u,other/n);
+    if (axis.x*axis.y!=0)
+    {
+        if (exitDir.x==0 && axis.x<0) point.x+=span-1u;
+        if (exitDir.y==0 && axis.y<0) point.y+=span-1u;
+        span=1u;
+    }
+    float sum=0.0;
+    for(uint i=0u;i<span;++i)
+    {
+        uint j=point.x+point.y*other+i*(exitDir.x==0 ? 1u : other);
+        vec2 a=columns[firstColumn(fl)+j].xy;
+        sum+=a.x+a.y;
+    }
+    return F[FI(F_ZBED,target)]+sum/float(span);
+}
+
+vec2 incise(uint c,float receiver,vec2 side,bool mouth)
+{
+    uint fl=U[UI(U_FLAGS,c)],n=resolution(fl),start=firstColumn(fl);
+    int d=mouth ? (int(X[XI(F_AXIS,c)])&7) : steepest(c);
+    ivec2 axis=ivec2(DX8[d],DZ8[d]);
+    float power=sp.soilK*sp.dtYears*sqrt(F[FI(F_Q,c)]*sp.invRefRunoffScale);
+    float ratio=sp.rockK*F[FI(F_ERODF,c)]/sp.soilK,bed=F[FI(F_ZBED,c)];
+    vec2 total=vec2(0.0);
+    for(uint k=0u;k<n*n;++k)
+    {
+        int x=int(k%n),z=int(k/n);
+        ivec2 pos=ivec2(axis.x>0 ? int(n)-1-x : x, axis.y>0 ? int(n)-1-z : z);
+        uint i=start+uint(pos.y)*n+uint(pos.x);
+        vec3 a=n>1u ? columns[i].xyz : vec3(0.0,F[FI(F_HREG,c)],X[XI(F_MOBILITY,c)]);
+        if (a.z<=0.0) continue;
+        ivec2 next=pos+axis;
+        ivec2 exitDir=ivec2(next.x<0 || next.x>=int(n) ? axis.x : 0,next.y<0 || next.y>=int(n) ? axis.y : 0);
+        float control, distance=dist8(d)/float(n);
+        if (exitDir==ivec2(0))
+            control=columnSurface(c,start+uint(next.y)*n+uint(next.x));
+        else if (mouth)
+        {
+            control=receiver;
+            distance=sp.outletDistance-0.5*(sp.dx-distance);
+        }
+        else
+        {
+            float terminal=exitDir==axis ? receiver : exitDir.x!=0 ? side.x : side.y;
+            if (terminal==BIG) continue;
+            uint target=uint(int(c)+exitDir.x+int(sp.W)*exitDir.y);
+            uint nr;
+            control=face(target,terminal,exitDir,axis,pos,n,nr);
+            distance=0.5*dist8(d)*(1.0/float(n)+1.0/float(nr));
+        }
+        float rock=bed+a.x;
+        vec2 loss=entrain(a.y,rock,control,power*a.z/distance,ratio);
+        if (n>1u) columns[i].xy=a.xy-loss.yx;
+        float excess=min(control,rock)-(rock-loss.y);
+        if (excess>0.0) atomicMax(S[15],floatBitsToUint(excess));
+        total+=loss;
+    }
+    return total/float(n*n);
+}
+
+
+void solveBed(uint c,int gx,int gz,int lid,uint tile,bool inB)
+{
+    if (!enterDirtyTile(lid,tile)) return;
+    uint src=pc.ping==0u ? F_PING_A : F_PING_B;
+    uint dst=pc.ping==0u ? F_PING_B : F_PING_A;
+    int bx=int(gl_WorkGroupID.x)*16, bz=int(gl_WorkGroupID.y)*16;
+    int me=(gz-bz+1)*18+gx-bx+1;
+    for(int j=lid;j<324;j+=256)
+    {
+        int x=bx+j%18-1,z=bz+j/18-1;
+        s0[j]=s1[j]=exists(x,z) ? X[XI(src,uint(x)+uint(z)*sp.W)] : BIG;
+    }
+    barrier();
+    float initial=s0[me],terminal=initial;
+    bool mouth=inB && (U[UI(U_FLAGS,c)]&FLAG_POUR_THROAT)!=0u;
+    int d=inB ? steepest(c) : 255;
+    uint edges=inB ? U[UI(U_ROUTE,c)]>>8u : 0u;
+    for(int k=0;k<KSWEEP;++k)
+    {
+        bool even=(k&1)==0;
+        if (inB && terminal==BIG)
+        {
+            float receiver;
+            vec2 side=vec2(BIG);
+            bool ready=true;
+            if (mouth) receiver=sp.outletControl;
+            else
+            {
+                int dx=DX8[d],dz=DZ8[d];
+                int nb=me+dx+18*dz;
+                receiver=even?s0[nb]:s1[nb];
+                ready=receiver!=BIG;
+                if ((d&1)!=0 && resolution(U[UI(U_FLAGS,c)])>1u)
+                {
+                    if ((edges&(dx>0 ? 1u : 16u))!=0u)
+                    {
+                        side.x=even?s0[me+dx]:s1[me+dx];
+                        ready=ready && side.x!=BIG;
+                    }
+                    if ((edges&(dz>0 ? 4u : 64u))!=0u)
+                    {
+                        side.y=even?s0[me+18*dz]:s1[me+18*dz];
+                        ready=ready && side.y!=BIG;
+                    }
+                }
+            }
+            if (ready)
+            {
+                vec2 loss=incise(c,receiver,side,mouth);
+                X[XI(F_LOSS_SOIL,c)]=loss.x;
+                X[XI(F_LOSS_ROCK,c)]=loss.y;
+                terminal=(F[FI(F_ZBED,c)]-loss.y)+max(0.0,F[FI(F_HREG,c)]-loss.x);
+            }
+        }
+        if (even) s1[me]=terminal; else s0[me]=terminal;
+        memoryBarrierBuffer();
+        barrier();
+    }
+    if (inB) X[XI(dst,c)]=terminal;
+    bool pending=inB && terminal==BIG;
+    reportDirtyAndChange(lid,tile,pending || initial!=terminal,pending,0.0);
+}
+
+void commit(uint c,uint fl)
+{
+    float h=F[FI(F_HREG,c)],rock=F[FI(F_ZBED,c)];
+    float soil=max(0.0,h-X[XI(F_LOSS_SOIL,c)]);
+    float bed=rock-X[XI(F_LOSS_ROCK,c)];
+    float mobile=(h-soil)*sp.cellArea, detached=(rock-bed)*sp.rockSoilDensityRatio*sp.cellArea;
+    X[XI(F_SEDE,c)]=mobile+detached;
+    float moment=0.0;
+    if (mobile>0.0) moment=mobile*log(F[FI(F_D50,c)]);
+    if (detached>0.0) moment+=detached*log(sp.substrate);
+    X[XI(F_MOMENT,c)]=moment;
+    if (soil==0.0) F[FI(F_D50,c)]=sp.substrate;
+    if ((fl&FLAG_POUR_THROAT)!=0u) S[4]=floatBitsToUint(uintBitsToFloat(S[4])+((rock-bed)+(h-soil)));
+    F[FI(F_HREG,c)]=soil;
+    F[FI(F_ZBED,c)]=bed;
+    F[FI(F_ZSURF,c)]=bed+soil;
+    uint n=resolution(fl);
+    if (n>1u)
+        for(uint i=0u;i<n*n;++i) columns[firstColumn(fl)+i].x+=rock-bed;
+}
+
+void settle(uint c,uint fl)
+{
+    float volume=X[XI(F_IN,c)];
+    float size=volume>0.0 ? exp(X[XI(F_IN_MOMENT,c)]/volume) : 0.0;
+    if ((fl&FLAG_POUR_THROAT)!=0u)
+    {
+        S[16u+pc.ping]=floatBitsToUint(X[XI(F_PING_A,c)]);
+        S[16u+S[13]+pc.ping]=floatBitsToUint(size);
+    }
+    float g=sp.depRatioG*sp.cellArea;
+    float fraction=g/(g+sp.invRefRunoffScale*F[FI(F_Q,c)]);
+    if (steepest(c)==255 && (fl&FLAG_POUR_THROAT)==0u) fraction=1.0;
+    float deposit=volume*fraction/sp.cellArea;
+    float soil=F[FI(F_HREG,c)];
+    F[FI(F_D50,c)]=mixGrain(soil,F[FI(F_D50,c)],deposit,size);
+    F[FI(F_HREG,c)]=soil+deposit;
+    F[FI(F_ZSURF,c)]=F[FI(F_ZBED,c)]+(soil+deposit);
 }
 
 void main()
 {
-    int W = int(sp.W);
-    int H = int(sp.H);
-    uint myTile = gl_WorkGroupID.y * sp.tilesX + gl_WorkGroupID.x;
-    int bx = int(gl_WorkGroupID.x) * 16;
-    int bz = int(gl_WorkGroupID.y) * 16;
-    int lx = int(gl_LocalInvocationID.x);
-    int lz = int(gl_LocalInvocationID.y);
-    int lid = lz * 16 + lx;
-    int gx = bx + lx;
-    int gz = bz + lz;
-    bool inB = gx < W && gz < H;
-    uint c = inB ? uint(gz * W + gx) : 0u;
-    int my = (lz + 1) * 18 + (lx + 1);
-    uint p = pc.passId;
-
-    // ---- Pass 0: Heimsath differential weathering (every 3 erosion steps) ----
-    if (p == 0u)
+    uint p=pc.passId;
+    if (p==26u) { if (gl_LocalInvocationIndex==0u) S[pc.checkChange&1u]=0u; return; }
+    if (p==25u) { relaxActive(); return; }
+    int x=int(gl_GlobalInvocationID.x), z=int(gl_GlobalInvocationID.y);
+    uint c=uint(x)+uint(z)*sp.W;
+    uint tile=gl_WorkGroupID.x+sp.tilesX*gl_WorkGroupID.y;
+    if ((TileMeta[tile]&TILE_HAS_INBASIN)==0u) return;
+    int lid=int(gl_LocalInvocationIndex);
+    bool inB=exists(x,z);
+    if (p==6u || p==8u || p==10u) { sweep(c,x,z,lid,tile,inB,p==6u,p==10u); return; }
+    if (p==12u) { solveBed(c,x,z,lid,tile,inB); return; }
+    if (p==5u || p==7u || p==11u || p==20u) initTileDirtyForSweep(lid,tile);
+    if (!interior(x,z)) return;
+    if (p==0u || p==1u || p==16u || p==22u) { materialPass(p,c,x,z,inB); return; }
+    if (!inB) return;
+    if (p==24u)
     {
-        if ((TileMeta[myTile] & TILE_HAS_HALO) == 0u) return;
-        if (!inB || gx < 1 || gx >= W - 1 || gz < 1 || gz >= H - 1) return;
-        uint fl = U[UI(U_FLAGS, c)];
-        if ((fl & FLAG_ACTIVE_HALO) == 0u || (fl & FLAG_POUR_THROAT) != 0u) return;
-        float wr = F[FI(F_WEATH, c)];
-        if (wr <= 0.0 || F[FI(F_GATE, c)] > 0.0 || F[FI(F_INCISE, c)] > 0.0) return;
-        float h = F[FI(F_HREG, c)];
-        float dBed = min(sp.maxWeathCut, wr * exp(-(h * sp.invHStarWeath)));
-        if (dBed <= 0.0) return;
-        float prevBed = F[FI(F_ZBED, c)];
-        float nextBed = max(sp.minBedRel, prevBed - dBed);
-        float actualCut = prevBed - nextBed;
-        if (actualCut <= 0.0) return;
-        F[FI(F_ZBED, c)] = nextBed;
-        h += actualCut * F[FI(F_BULK, c)];
-        F[FI(F_HREG, c)] = h;
-        F[FI(F_ZSURF, c)] = nextBed + h;
+        U[UI(U_ROUTE,c)]=0u;
+        uint k=atomicAdd(S[0],1u);
+        X[k]=uintBitsToFloat(c);
         return;
     }
-
-    // ---- Pass 1: Roering nonlinear creep + 33 deg talus slumping compute -> F_PING_A (net delta) ----
-    if (p == 1u)
+    uint fl=U[UI(U_FLAGS,c)];
+    bool mouth=(fl&FLAG_POUR_THROAT)!=0u;
+    if (p==5u)
     {
-        if ((TileMeta[myTile] & TILE_HAS_HALO) == 0u) return;
-        for (int k = lid; k < 324; k += 256)
-        {
-            int px = bx - 1 + (k % 18), pz = bz - 1 + (k / 18);
-            if (px >= 0 && px < W && pz >= 0 && pz < H)
-            {
-                uint nc = uint(pz * W + px);
-                uint nfl = U[UI(U_FLAGS, nc)];
-                bool activeH = (nfl & FLAG_ACTIVE_HALO) != 0u;
-                bool blk = !activeH || F[FI(F_GATE, nc)] > 0.0 || F[FI(F_INCISE, nc)] > 0.0;
-                s0[k] = activeH ? F[FI(F_ZSURF, nc)] : 0.0;
-                s1[k] = activeH ? F[FI(F_HREG, nc)] : 0.0;
-                s2[k] = blk ? -1.0 : F[FI(F_HILLDIFF, nc)];
-            }
-            else
-            {
-                s0[k] = 0.0; s1[k] = 0.0; s2[k] = -1.0;
-            }
-        }
-        barrier();
-        if (!inB || gx < 1 || gx >= W - 1 || gz < 1 || gz >= H - 1) return;
-        uint fl = U[UI(U_FLAGS, c)];
-        float net = 0.0;
-        if ((fl & FLAG_ACTIVE_HALO) != 0u && (fl & FLAG_POUR_THROAT) == 0u && s2[my] >= 0.0)
-        {
-            net = roeringFluxFromNeighbor(my - 1, my)
-                + roeringFluxFromNeighbor(my + 1, my)
-                + roeringFluxFromNeighbor(my - 18, my)
-                + roeringFluxFromNeighbor(my + 18, my);
-        }
-        F[FI(F_PING_A, c)] = net;
-        return;
+        float level=mouth ? max(F[FI(F_ZSURF,c)],sp.outletControl) : BIG;
+        X[XI(F_FILLED,c)]=X[XI(F_PING_B,c)]=level;
+        X[XI(F_RANK,c)]=X[XI(F_RANK_B,c)]=0.0;
     }
-
-    // ---- Pass 2: Roering creep commit ----
-    if (p == 2u)
+    else if (p==7u || p==20u)
     {
-        if ((TileMeta[myTile] & TILE_HAS_HALO) == 0u) return;
-        if (!inB || gx < 1 || gx >= W - 1 || gz < 1 || gz >= H - 1) return;
-        uint fl = U[UI(U_FLAGS, c)];
-        if ((fl & FLAG_ACTIVE_HALO) == 0u || (fl & FLAG_POUR_THROAT) != 0u) return;
-        float delta = F[FI(F_PING_A, c)];
-        if (delta == 0.0) return;
-        float nextH = max(0.0, F[FI(F_HREG, c)] + delta);
-        F[FI(F_HREG, c)] = nextH;
-        F[FI(F_ZSURF, c)] = F[FI(F_ZBED, c)] + nextH;
-        return;
+        if (p==7u) buildNetwork(c,x,z,mouth);
+        else X[XI(F_RANK,c)]=X[XI(F_RANK_B,c)]=0.0;
+        X[XI(F_PING_A,c)]=X[XI(F_PING_B,c)]=0.0;
+        X[XI(F_MASS_A,c)]=X[XI(F_MASS_B,c)]=0.0;
     }
-
-    // ---- Pass 3: Wet cutbank failure relaxation compute -> F_PING_A (net delta) ----
-    if (p == 3u)
+    else if (p==17u) normalDepth(c,x,z);
+    else if (p==14u) section(c,x,z);
+    else if (p==15u) allocatePatch(c,fl);
+    else if (p==9u) distributePower(c,fl);
+    else if (p==23u) clastPass(c);
+    else if (p==11u)
     {
-        if ((TileMeta[myTile] & TILE_HAS_INBASIN) == 0u) return;
-        for (int k = lid; k < 324; k += 256)
-        {
-            int px = bx - 1 + (k % 18), pz = bz - 1 + (k / 18);
-            if (px >= 0 && px < W && pz >= 0 && pz < H)
-            {
-                uint nc = uint(pz * W + px);
-                bool activeH = (U[UI(U_FLAGS, nc)] & FLAG_ACTIVE_HALO) != 0u;
-                s0[k] = activeH ? F[FI(F_ZSURF, nc)] : 0.0;
-                s1[k] = activeH ? F[FI(F_HREG, nc)] : 0.0;
-                s2[k] = activeH ? F[FI(F_INCISE, nc)] : -1.0;
-            }
-            else
-            {
-                s0[k] = 0.0; s1[k] = 0.0; s2[k] = -1.0;
-            }
-        }
-        barrier();
-        if (!inB || gx < 1 || gx >= W - 1 || gz < 1 || gz >= H - 1) return;
-        uint fl = U[UI(U_FLAGS, c)];
-        float net = 0.0;
-        if ((fl & FLAG_IN_BASIN) != 0u && (fl & FLAG_OUTLET) == 0u)
-        {
-            if (s2[my] > 0.0 || s2[my - 1] > 0.0 || s2[my + 1] > 0.0 || s2[my - 18] > 0.0 || s2[my + 18] > 0.0)
-            {
-                net = cutbankFluxFromNeighbor(my - 1, my)
-                    + cutbankFluxFromNeighbor(my + 1, my)
-                    + cutbankFluxFromNeighbor(my - 18, my)
-                    + cutbankFluxFromNeighbor(my + 18, my);
-            }
-        }
-        F[FI(F_PING_A, c)] = net;
-        return;
+        bool mobile=X[XI(F_MOBILITY,c)]>0.0 && (mouth || steepest(c)<8);
+        X[XI(F_PING_A,c)]=X[XI(F_PING_B,c)]=mobile ? BIG : F[FI(F_ZSURF,c)];
+        X[XI(F_LOSS_SOIL,c)]=X[XI(F_LOSS_ROCK,c)]=0.0;
     }
-
-    // ---- Pass 4: Wet cutbank failure commit ----
-    if (p == 4u)
-    {
-        if ((TileMeta[myTile] & TILE_HAS_INBASIN) == 0u) return;
-        if (!inB || gx < 1 || gx >= W - 1 || gz < 1 || gz >= H - 1) return;
-        uint fl = U[UI(U_FLAGS, c)];
-        if ((fl & FLAG_IN_BASIN) == 0u || (fl & FLAG_OUTLET) != 0u) return;
-        float delta = F[FI(F_PING_A, c)];
-        if (delta == 0.0) return;
-        float nextH = max(0.0, F[FI(F_HREG, c)] + delta);
-        float zBed = F[FI(F_ZBED, c)];
-        float maxReg = max(0.0, F[FI(F_ZPM, c)] - zBed);
-        float h = min(nextH, maxReg);
-        F[FI(F_HREG, c)] = h;
-        F[FI(F_ZSURF, c)] = zBed + h;
-        return;
-    }
-
-    // ---- Pass 5: Depression fill init (mirrors BOTH F_FILLED and F_PING_B for exact dirty-tile skipping) ----
-    if (p == 5u)
-    {
-        initTileDirtyForSweep(lid, myTile);
-        if ((TileMeta[myTile] & TILE_HAS_PF_CELL) == 0u) return;
-        if (!inB) return;
-        uint fl = U[UI(U_FLAGS, c)];
-        float v = BIG;
-        if ((fl & FLAG_POUR_THROAT) != 0u)
-            v = max(F[FI(F_ZSURF, c)], F[FI(F_OUTFLOOR, c)]);
-        else if ((fl & FLAG_BORDER_RING) != 0u)
-            v = F[FI(F_ZSURF, c)];
-        F[FI(F_FILLED, c)] = v;
-        F[FI(F_PING_B, c)] = v;
-        return;
-    }
-
-    // ---- Pass 6: Depression fill K=16 LDS sweep with Active-Tile Dirty-Bit Skipping ----
-    if (p == 6u)
-    {
-        if (!enterDirtyTile(lid, myTile)) return;
-        uint srcF = pc.ping == 0u ? F_FILLED : F_PING_B;
-        uint dstF = pc.ping == 0u ? F_PING_B : F_FILLED;
-        for (int k = lid; k < 324; k += 256)
-        {
-            int px = bx - 1 + (k % 18), pz = bz - 1 + (k / 18);
-            float v = BIG;
-            if (px >= 0 && px < W && pz >= 0 && pz < H)
-            {
-                uint nc = uint(pz * W + px);
-                if ((U[UI(U_FLAGS, nc)] & (FLAG_IN_BASIN | FLAG_BORDER_RING)) != 0u)
-                    v = F[FI(srcF, nc)];
-            }
-            s0[k] = v;
-            s1[k] = v;
-        }
-        barrier();
-        uint fl = inB ? U[UI(U_FLAGS, c)] : 0u;
-        bool movable = inB && ((fl & FLAG_IN_BASIN) != 0u) && ((fl & FLAG_POUR_THROAT) == 0u);
-        float zs = movable ? F[FI(F_ZSURF, c)] : 0.0;
-        float initV = s0[my];
-        for (int t = 0; t < KSWEEP; t++)
-        {
-            if ((t & 1) == 0)
-            {
-                float cur = s0[my];
-                if (movable)
-                {
-                    float m = min(min(min(s0[my - 19], s0[my - 18]), min(s0[my - 17], s0[my - 1])),
-                                  min(min(s0[my + 1], s0[my + 17]), min(s0[my + 18], s0[my + 19])));
-                    if (m < BIG) cur = min(cur, max(zs, m + sp.pfEps));
-                }
-                s1[my] = cur;
-            }
-            else
-            {
-                float cur = s1[my];
-                if (movable)
-                {
-                    float m = min(min(min(s1[my - 19], s1[my - 18]), min(s1[my - 17], s1[my - 1])),
-                                  min(min(s1[my + 1], s1[my + 17]), min(s1[my + 18], s1[my + 19])));
-                    if (m < BIG) cur = min(cur, max(zs, m + sp.pfEps));
-                }
-                s0[my] = cur;
-            }
-            barrier();
-        }
-        float finV = s0[my];
-        if (inB) F[FI(dstF, c)] = finV;
-        bool chg = movable && (finV != initV);
-        reportDirtyAndChange(lid, myTile, chg, chg, abs(finV - initV));
-        return;
-    }
-
-    // ---- Pass 7: MFD receiver & weights setup + init BOTH F_PING_A & F_PING_B ----
-    if (p == 7u)
-    {
-        initTileDirtyForSweep(lid, myTile);
-        if ((TileMeta[myTile] & TILE_HAS_PF_CELL) == 0u) return;
-        for (int k = lid; k < 324; k += 256)
-        {
-            int px = bx - 1 + (k % 18), pz = bz - 1 + (k / 18);
-            float v = BIG;
-            if (px >= 0 && px < W && pz >= 0 && pz < H)
-            {
-                uint nc = uint(pz * W + px);
-                if ((U[UI(U_FLAGS, nc)] & (FLAG_IN_BASIN | FLAG_BORDER_RING)) != 0u)
-                    v = F[FI(F_FILLED, nc)];
-            }
-            s0[k] = v;
-        }
-        barrier();
-        if (!inB) return;
-        uint fl = U[UI(U_FLAGS, c)];
-        float q0 = ((fl & (FLAG_IN_BASIN | FLAG_BORDER_RING)) != 0u) ? F[FI(F_BASEQ, c)] : 0.0;
-        F[FI(F_Q, c)] = q0;
-        if ((fl & FLAG_IN_BASIN) == 0u || (fl & FLAG_OUTLET) != 0u)
-        {
-            U[UI(U_RECDIR, c)] = 255u;
-            F[FI(F_SLOPE, c)] = 0.0;
-            F[FI(F_RECDIST, c)] = sp.dx;
-            F[FI(F_WCH, c)] = 0.0;
-            F[FI(F_WHILL, c)] = 0.0;
-            F[FI(F_PING_A, c)] = 0.0;
-            F[FI(F_PING_B, c)] = 0.0;
-            return;
-        }
-        float zc = s0[my];
-        float bestS = 0.0, bDist = sp.dx, whill = 0.0;
-        uint bDir = 255u;
-        for (int d = 0; d < 8; d++)
-        {
-            int nx = gx + DX8[d], nz = gz + DZ8[d];
-            if (nx < 0 || nx >= W || nz < 0 || nz >= H) continue;
-            float drop = zc - s0[(lz + 1 + DZ8[d]) * 18 + (lx + 1 + DX8[d])];
-            if (drop <= 0.0) continue;
-            float s = drop / dist8(d);
-            if (s > bestS) { bestS = s; bDir = uint(d); bDist = dist8(d); }
-            whill += (s * sqrt(s)) * DIRF[d];
-        }
-        U[UI(U_RECDIR, c)] = bDir;
-        F[FI(F_SLOPE, c)] = bestS;
-        F[FI(F_RECDIST, c)] = bDist;
-        F[FI(F_WCH, c)] = 0.0;
-        F[FI(F_WHILL, c)] = whill;
-        // Channel threads (q > gate) carry all of Q to the single steepest receiver; hillslope runoff disperses (MFD).
-        float d0 = q0 > sp.mfdChannelGate ? (bDir != 255u ? -q0 : 0.0) : (whill > 0.0 ? (q0 / whill) : 0.0);
-        F[FI(F_PING_A, c)] = d0;
-        F[FI(F_PING_B, c)] = d0;
-        return;
-    }
-
-    // ---- Pass 8: MFD Q pull K=16 LDS sweep with Active-Tile Dirty-Bit Skipping ----
-    if (p == 8u)
-    {
-        if (!enterDirtyTile(lid, myTile)) return;
-        uint srcF = pc.ping == 0u ? F_PING_A : F_PING_B;
-        uint dstF = pc.ping == 0u ? F_PING_B : F_PING_A;
-        for (int k = lid; k < 324; k += 256)
-        {
-            int px = bx - 1 + (k % 18), pz = bz - 1 + (k / 18);
-            float dv = 0.0;
-            float zv = -BIG;
-            if (px >= 0 && px < W && pz >= 0 && pz < H)
-            {
-                uint nc = uint(pz * W + px);
-                if ((U[UI(U_FLAGS, nc)] & (FLAG_IN_BASIN | FLAG_BORDER_RING)) != 0u)
-                {
-                    dv = F[FI(srcF, nc)];
-                    zv = F[FI(F_FILLED, nc)];
-                }
-            }
-            s0[k] = dv;
-            s1[k] = dv;
-            s2[k] = zv;
-        }
-        barrier();
-        uint fl = inB ? U[UI(U_FLAGS, c)] : 0u;
-        bool activeCell = inB && ((fl & (FLAG_IN_BASIN | FLAG_BORDER_RING)) != 0u);
-        bool outB = !activeCell || ((fl & FLAG_OUTLET) != 0u);
-        float q0 = activeCell ? F[FI(F_BASEQ, c)] : 0.0;
-        bool hasRec = (!outB) && U[UI(U_RECDIR, c)] != 255u;
-        float whill = (!outB) ? F[FI(F_WHILL, c)] : 0.0;
-        uint feed = activeCell ? channelFeedMask(gx, gz) : 0u;
-        float initQ = activeCell ? F[FI(F_Q, c)] : 0.0;
-        float initSigned = s0[my];
-        float zc = s2[my];
-        float qCur = q0;
-        for (int t = 0; t < KSWEEP; t++)
-        {
-            float q = q0;
-            if ((t & 1) == 0)
-            {
-                if (activeCell)
-                {
-                    for (int e = 0; e < 8; e++)
-                    {
-                        int nb = my + DZ8[e] * 18 + DX8[e];
-                        float v = s0[nb];
-                        if (v == 0.0) continue;
-                        float drop = s2[nb] - zc;
-                        if (drop <= 0.0) continue;
-                        float w;
-                        if (v < 0.0)
-                        {
-                            if ((feed & (1u << uint(e))) == 0u) continue;
-                            w = 1.0;
-                        }
-                        else
-                        {
-                            float s = drop / dist8(e);
-                            w = (s * sqrt(s)) * DIRF[e];
-                        }
-                        q += abs(v) * w;
-                    }
-                }
-                qCur = q;
-                s1[my] = outB ? 0.0 : (q > sp.mfdChannelGate ? (hasRec ? -q : 0.0) : (whill > 0.0 ? (q / whill) : 0.0));
-            }
-            else
-            {
-                if (activeCell)
-                {
-                    for (int e = 0; e < 8; e++)
-                    {
-                        int nb = my + DZ8[e] * 18 + DX8[e];
-                        float v = s1[nb];
-                        if (v == 0.0) continue;
-                        float drop = s2[nb] - zc;
-                        if (drop <= 0.0) continue;
-                        float w;
-                        if (v < 0.0)
-                        {
-                            if ((feed & (1u << uint(e))) == 0u) continue;
-                            w = 1.0;
-                        }
-                        else
-                        {
-                            float s = drop / dist8(e);
-                            w = (s * sqrt(s)) * DIRF[e];
-                        }
-                        q += abs(v) * w;
-                    }
-                }
-                qCur = q;
-                s0[my] = outB ? 0.0 : (q > sp.mfdChannelGate ? (hasRec ? -q : 0.0) : (whill > 0.0 ? (q / whill) : 0.0));
-            }
-            barrier();
-        }
-        float finSigned = s0[my];
-        if (inB)
-        {
-            F[FI(dstF, c)] = finSigned;
-            if (activeCell) F[FI(F_Q, c)] = qCur;
-        }
-        float dq = abs(qCur - initQ);
-        bool convChg = activeCell && (dq > max(1e-7, 1e-6 * abs(qCur)));
-        bool bitDiff = activeCell && (finSigned != initSigned);
-        reportDirtyAndChange(lid, myTile, bitDiff, convChg, dq);
-        return;
-    }
-
-    // ---- Pass 9: SPACE Shields gate & sediment constants + init BOTH F_PING_A & F_PING_B ----
-    // Reads F_SLOPE, F_WCH, F_WHILL before aliasing them with F_SEDG, F_SEDE, F_WSUM_SIGNED.
-    if (p == 9u)
-    {
-        initTileDirtyForSweep(lid, myTile);
-        if ((TileMeta[myTile] & TILE_HAS_PF_CELL) == 0u) return;
-        if (!inB) return;
-        uint fl = U[UI(U_FLAGS, c)];
-        F[FI(F_QSIN, c)] = 0.0;
-        F[FI(F_CHW, c)] = 0.0;
-        F[FI(F_CHC, c)] = 0.0;
-        if ((fl & FLAG_IN_BASIN) == 0u || (fl & FLAG_OUTLET) != 0u)
-        {
-            U[UI(U_SEDKIND, c)] = 0u;
-            F[FI(F_GATE, c)] = 0.0;
-            F[FI(F_SEDG, c)] = 1.0;
-            F[FI(F_SEDE, c)] = 0.0;
-            F[FI(F_WSUM_SIGNED, c)] = 0.0;
-            F[FI(F_PING_A, c)] = 0.0;
-            F[FI(F_PING_B, c)] = 0.0;
-            return;
-        }
-        float q = F[FI(F_Q, c)];
-        float s = F[FI(F_SLOPE, c)];
-        float whill = F[FI(F_WHILL, c)];
-        bool ch = q > sp.mfdChannelGate;
-        uint rec = U[UI(U_RECDIR, c)];
-        float ws = ch ? (rec != 255u ? -1.0 : 0.0) : whill;
-        uint kind = 0u;
-        float gate = 0.0, onePlusG = 1.0, eFlux = 0.0;
-        if (rec != 255u && s > sp.minSlopeGate && q > sp.minQGate)
-        {
-            float effArea = q * sp.invRefRunoffScale;
-            float width = max(sp.dx, sp.heyThorne * sqrt(q));
-            float unitQ = q / width;
-            float h = F[FI(F_HREG, c)];
-            float cover = h > sp.coverCap ? 1.0 : 1.0 - exp(-(h * sp.invAlluvHStar));
-            float expose = 1.0 - cover;
-            float effD50 = sp.fineD50 * cover + F[FI(F_D50, c)] * expose;
-            float hw = pow((sp.manningN * unitQ) / sqrt(s), 0.6);
-            float tauStar = (sp.rhoG * hw * s) * sp.invSubmergedRhoG / effD50;
-            float depRefArea = max(sp.cellArea, effArea);
-            float gFactor = sp.depRatioG * (sp.cellArea / depRefArea);
-            onePlusG = 1.0 + gFactor;
-            if (tauStar <= sp.critShields)
-            {
-                kind = 1u;
-            }
-            else
-            {
-                kind = 2u;
-                gate = smoothstep(sp.critShields, sp.shieldsRampTop, tauStar);
-                float sqrtEffArea = sqrt(effArea);
-                float eSoil = sp.soilK * cover * gate * sqrtEffArea * s;
-                float eRock = F[FI(F_KROCK, c)] * expose * gate * sqrtEffArea * s;
-                eFlux = (eSoil + sp.bedRet * eRock) * sp.cellArea;
-                // Competent channel (bankfull shear above threshold): publish its parabolic bankfull section so pass 14
-                // can inset the bed below the Stage A tread to the conveyance depth.
-                if (ch)
-                {
-                    float secW, secHc;
-                    bankfullSection(q, s, secW, secHc);
-                    F[FI(F_CHW, c)] = 0.5 * secW;
-                    F[FI(F_CHC, c)] = secHc;
-                }
-            }
-        }
-        F[FI(F_GATE, c)] = gate;
-        F[FI(F_SEDG, c)] = onePlusG;
-        F[FI(F_SEDE, c)] = eFlux;
-        F[FI(F_WSUM_SIGNED, c)] = ws;
-        U[UI(U_SEDKIND, c)] = kind;
-        float qOut0 = (kind == 2u) ? (eFlux / onePlusG) : 0.0;
-        float d0 = (qOut0 > 0.0 && ws != 0.0) ? (ws < 0.0 ? -(qOut0 / -ws) : (qOut0 / ws)) : 0.0;
-        F[FI(F_PING_A, c)] = d0;
-        F[FI(F_PING_B, c)] = d0;
-        return;
-    }
-
-    // ---- Pass 10: Sediment pull K=16 LDS sweep with Active-Tile Dirty-Bit Skipping ----
-    if (p == 10u)
-    {
-        if (!enterDirtyTile(lid, myTile)) return;
-        uint srcF = pc.ping == 0u ? F_PING_A : F_PING_B;
-        uint dstF = pc.ping == 0u ? F_PING_B : F_PING_A;
-        for (int k = lid; k < 324; k += 256)
-        {
-            int px = bx - 1 + (k % 18), pz = bz - 1 + (k / 18);
-            float dv = 0.0;
-            float zv = -BIG;
-            if (px >= 0 && px < W && pz >= 0 && pz < H)
-            {
-                uint nc = uint(pz * W + px);
-                if ((U[UI(U_FLAGS, nc)] & (FLAG_IN_BASIN | FLAG_BORDER_RING)) != 0u)
-                {
-                    dv = F[FI(srcF, nc)];
-                    zv = F[FI(F_FILLED, nc)];
-                }
-            }
-            s0[k] = dv;
-            s1[k] = dv;
-            s2[k] = zv;
-        }
-        barrier();
-        uint kind = inB ? U[UI(U_SEDKIND, c)] : 0u;
-        bool activeSed = inB && kind != 0u;
-        float sedG = activeSed ? F[FI(F_SEDG, c)] : 1.0;
-        float sedE = activeSed ? F[FI(F_SEDE, c)] : 0.0;
-        float ws = activeSed ? F[FI(F_WSUM_SIGNED, c)] : 0.0;
-        uint feed = activeSed ? channelFeedMask(gx, gz) : 0u;
-        float initQin = activeSed ? F[FI(F_QSIN, c)] : 0.0;
-        float initSigned = s0[my];
-        float zc = s2[my];
-        float qinCur = 0.0;
-        for (int t = 0; t < KSWEEP; t++)
-        {
-            float qin = 0.0;
-            if ((t & 1) == 0)
-            {
-                if (activeSed)
-                {
-                    for (int e = 0; e < 8; e++)
-                    {
-                        int nb = my + DZ8[e] * 18 + DX8[e];
-                        float v = s0[nb];
-                        if (v == 0.0) continue;
-                        float drop = s2[nb] - zc;
-                        if (drop <= 0.0) continue;
-                        float w;
-                        if (v < 0.0)
-                        {
-                            if ((feed & (1u << uint(e))) == 0u) continue;
-                            w = 1.0;
-                        }
-                        else
-                        {
-                            float s = drop / dist8(e);
-                            w = (s * sqrt(s)) * DIRF[e];
-                        }
-                        qin += abs(v) * w;
-                    }
-                }
-                qinCur = qin;
-                float qOut = 0.0;
-                if (kind == 2u) qOut = (qin + sedE) / sedG;
-                else if (kind == 1u && qin > 1e-6) qOut = qin / sedG;
-                s1[my] = (qOut > 0.0 && ws != 0.0) ? (ws < 0.0 ? -(qOut / -ws) : (qOut / ws)) : 0.0;
-            }
-            else
-            {
-                if (activeSed)
-                {
-                    for (int e = 0; e < 8; e++)
-                    {
-                        int nb = my + DZ8[e] * 18 + DX8[e];
-                        float v = s1[nb];
-                        if (v == 0.0) continue;
-                        float drop = s2[nb] - zc;
-                        if (drop <= 0.0) continue;
-                        float w;
-                        if (v < 0.0)
-                        {
-                            if ((feed & (1u << uint(e))) == 0u) continue;
-                            w = 1.0;
-                        }
-                        else
-                        {
-                            float s = drop / dist8(e);
-                            w = (s * sqrt(s)) * DIRF[e];
-                        }
-                        qin += abs(v) * w;
-                    }
-                }
-                qinCur = qin;
-                float qOut = 0.0;
-                if (kind == 2u) qOut = (qin + sedE) / sedG;
-                else if (kind == 1u && qin > 1e-6) qOut = qin / sedG;
-                s0[my] = (qOut > 0.0 && ws != 0.0) ? (ws < 0.0 ? -(qOut / -ws) : (qOut / ws)) : 0.0;
-            }
-            barrier();
-        }
-        float finSigned = s0[my];
-        if (inB)
-        {
-            F[FI(dstF, c)] = finSigned;
-            if (activeSed) F[FI(F_QSIN, c)] = qinCur;
-        }
-        float dq = abs(qinCur - initQin);
-        bool convChg = activeSed && (dq > max(1e-7, 1e-6 * abs(qinCur)));
-        bool bitDiff = activeSed && (finSigned != initSigned);
-        reportDirtyAndChange(lid, myTile, bitDiff, convChg, dq);
-        return;
-    }
-
-    // ---- Pass 11: Implicit setup + init BOTH F_PING_A & F_PING_B = F_ZSURF ----
-    // Reads F_FILLED[c] before aliasing with F_PFILL[c].
-    if (p == 11u)
-    {
-        initTileDirtyForSweep(lid, myTile);
-        if ((TileMeta[myTile] & TILE_HAS_PF_CELL) == 0u) return;
-        if (!inB) return;
-        float zOld = F[FI(F_ZSURF, c)];
-        F[FI(F_PING_A, c)] = zOld;
-        F[FI(F_PING_B, c)] = zOld;
-        uint fl = U[UI(U_FLAGS, c)];
-        uint rec = U[UI(U_RECDIR, c)];
-        float gate = F[FI(F_GATE, c)];
-        float qsIn = F[FI(F_QSIN, c)];
-        if ((fl & FLAG_IN_BASIN) == 0u || (fl & FLAG_OUTLET) != 0u || rec == 255u || (gate <= 0.0 && qsIn <= 1e-6))
-        {
-            U[UI(U_SEDKIND, c)] = 0u;
-            return;
-        }
-        float zFill = F[FI(F_FILLED, c)];
-        float q = F[FI(F_Q, c)];
-        float effArea = q * sp.invRefRunoffScale;
-        float depRefArea = max(sp.cellArea, effArea);
-        float gFactor = sp.depRatioG * (sp.cellArea / depRefArea);
-        float invOnePlusG = 1.0 / (1.0 + gFactor);
-        float dIn = (sp.depRatioG / depRefArea) * (qsIn * invOnePlusG) * sp.dtYears;
-        float h = F[FI(F_HREG, c)];
-        float kr = F[FI(F_KROCK, c)];
-        float recDist = F[FI(F_RECDIST, c)];
-        float sqrtEffOverDist = sqrt(effArea) / recDist;
-        float alpha = 0.0;
-        if (gate > 0.0)
-        {
-            float cover = h > sp.coverCap ? 1.0 : 1.0 - exp(-(h * sp.invAlluvHStar));
-            float expose = 1.0 - cover;
-            float kEff = (sp.soilK * cover + kr * expose) * gate * invOnePlusG;
-            alpha = (kEff * sp.dtYears) * sqrtEffOverDist;
-        }
-        F[FI(F_PALPHA, c)] = alpha;
-        F[FI(F_PDIN, c)] = dIn;
-        F[FI(F_PAROCK, c)] = kr * gate * sqrtEffOverDist;
-        F[FI(F_PFILL, c)] = min(F[FI(F_ZPM, c)], max(zOld, zFill - sp.pfEps));
-        U[UI(U_SEDKIND, c)] = 1u;
-        return;
-    }
-
-    // ---- Pass 12: Implicit K=16 LDS sweep with Active-Tile Dirty-Bit Skipping ----
-    if (p == 12u)
-    {
-        if (!enterDirtyTile(lid, myTile)) return;
-        uint srcF = pc.ping == 0u ? F_PING_A : F_PING_B;
-        uint dstF = pc.ping == 0u ? F_PING_B : F_PING_A;
-        for (int k = lid; k < 324; k += 256)
-        {
-            int px = bx - 1 + (k % 18), pz = bz - 1 + (k / 18);
-            float v = 0.0;
-            if (px >= 0 && px < W && pz >= 0 && pz < H)
-            {
-                uint nc = uint(pz * W + px);
-                if ((U[UI(U_FLAGS, nc)] & (FLAG_IN_BASIN | FLAG_BORDER_RING)) != 0u)
-                    v = F[FI(srcF, nc)];
-            }
-            s0[k] = v;
-            s1[k] = v;
-        }
-        barrier();
-        bool act = inB && (U[UI(U_SEDKIND, c)] != 0u);
-        int nb = my;
-        float alpha = 0.0, dIn = 0.0, aRock = 0.0, zOld = 0.0, pH = 0.0, pBed = 0.0, pFill = 0.0;
-        if (act)
-        {
-            uint d = U[UI(U_RECDIR, c)];
-            nb = my + DZ8[d] * 18 + DX8[d];
-            alpha = F[FI(F_PALPHA, c)];
-            dIn = F[FI(F_PDIN, c)];
-            aRock = F[FI(F_PAROCK, c)];
-            zOld = F[FI(F_ZSURF, c)];
-            pH = F[FI(F_HREG, c)];
-            pBed = F[FI(F_ZBED, c)];
-            pFill = F[FI(F_PFILL, c)];
-        }
-        float initZ = s0[my];
-        for (int t = 0; t < KSWEEP; t++)
-        {
-            if ((t & 1) == 0)
-            {
-                float zNew = s0[my];
-                if (act)
-                {
-                    float zRec = s0[nb];
-                    float zTarget = (zOld + dIn + alpha * zRec) / (1.0 + alpha);
-                    zNew = zOld;
-                    if (zTarget < zOld)
-                    {
-                        float cut = zOld - zTarget;
-                        float soilCut = min(pH, cut);
-                        float h = pH - soilCut;
-                        float remFrac = cut > 1e-12 ? (cut - soilCut) / cut : 0.0;
-                        float bed = pBed;
-                        if (remFrac > 0.0)
-                        {
-                            float ar = aRock * (sp.dtYears * remFrac);
-                            float zbt = (bed + ar * zRec) / (1.0 + ar);
-                            bed = max(sp.minBedRel, bed - max(0.0, bed - zbt));
-                        }
-                        zNew = bed + h;
-                    }
-                    else if (zTarget > zOld)
-                    {
-                        float zCl = min(zTarget, pFill);
-                        float fill = max(0.0, zCl - zOld);
-                        if (fill > 0.0) zNew = pBed + (pH + fill);
-                    }
-                }
-                s1[my] = zNew;
-            }
-            else
-            {
-                float zNew = s1[my];
-                if (act)
-                {
-                    float zRec = s1[nb];
-                    float zTarget = (zOld + dIn + alpha * zRec) / (1.0 + alpha);
-                    zNew = zOld;
-                    if (zTarget < zOld)
-                    {
-                        float cut = zOld - zTarget;
-                        float soilCut = min(pH, cut);
-                        float h = pH - soilCut;
-                        float remFrac = cut > 1e-12 ? (cut - soilCut) / cut : 0.0;
-                        float bed = pBed;
-                        if (remFrac > 0.0)
-                        {
-                            float ar = aRock * (sp.dtYears * remFrac);
-                            float zbt = (bed + ar * zRec) / (1.0 + ar);
-                            bed = max(sp.minBedRel, bed - max(0.0, bed - zbt));
-                        }
-                        zNew = bed + h;
-                    }
-                    else if (zTarget > zOld)
-                    {
-                        float zCl = min(zTarget, pFill);
-                        float fill = max(0.0, zCl - zOld);
-                        if (fill > 0.0) zNew = pBed + (pH + fill);
-                    }
-                }
-                s0[my] = zNew;
-            }
-            barrier();
-        }
-        float finZ = s0[my];
-        if (inB) F[FI(dstF, c)] = finZ;
-        float dz = abs(finZ - initZ);
-        bool convChg = act && (dz > 1e-6);
-        bool bitDiff = act && (finZ != initZ);
-        reportDirtyAndChange(lid, myTile, bitDiff, convChg, dz);
-        return;
-    }
-
-    // ---- Pass 13: Implicit commit ----
-    if (p == 13u)
-    {
-        if ((TileMeta[myTile] & TILE_HAS_INBASIN) == 0u) return;
-        if (!inB || U[UI(U_SEDKIND, c)] == 0u) return;
-        uint d = U[UI(U_RECDIR, c)];
-        uint recC = uint((gz + DZ8[d]) * W + (gx + DX8[d]));
-        float zRec = F[FI(F_PING_A, recC)];
-        float zOld = F[FI(F_ZSURF, c)];
-        float alpha = F[FI(F_PALPHA, c)];
-        float dIn = F[FI(F_PDIN, c)];
-        float zTarget = (zOld + dIn + alpha * zRec) / (1.0 + alpha);
-        if (zTarget < zOld)
-        {
-            float pH = F[FI(F_HREG, c)];
-            float pBed = F[FI(F_ZBED, c)];
-            float cut = zOld - zTarget;
-            float soilCut = min(pH, cut);
-            float h = pH - soilCut;
-            float remFrac = cut > 1e-12 ? (cut - soilCut) / cut : 0.0;
-            float bed = pBed;
-            if (remFrac > 0.0)
-            {
-                float ar = F[FI(F_PAROCK, c)] * (sp.dtYears * remFrac);
-                float zbt = (bed + ar * zRec) / (1.0 + ar);
-                bed = max(sp.minBedRel, bed - max(0.0, bed - zbt));
-            }
-            float zs = bed + h;
-            F[FI(F_HREG, c)] = h;
-            F[FI(F_ZBED, c)] = bed;
-            F[FI(F_ZSURF, c)] = zs;
-            float inc = F[FI(F_INCISE, c)] + cut;
-            F[FI(F_INCISE, c)] = inc;
-            if (inc > 0.0) S[4] = 1u;
-        }
-        else if (zTarget > zOld)
-        {
-            float zCl = min(zTarget, F[FI(F_PFILL, c)]);
-            float fill = max(0.0, zCl - zOld);
-            if (fill > 0.0)
-            {
-                float h = F[FI(F_HREG, c)] + fill;
-                F[FI(F_HREG, c)] = h;
-                F[FI(F_ZSURF, c)] = F[FI(F_ZBED, c)] + h;
-            }
-        }
-        return;
-    }
-
-    // ---- Pass 14: Bankfull-conveyance channel inset ----
-    // A channel carries its formative discharge in-bank: every cell within half a hydraulic-geometry width of a competent
-    // channel axis is lowered (regolith only) to the cell-mean parabolic bankfull depth below its Stage A tread F_ZPM.
-    // Idempotent: the target is referenced to the static tread, not to the evolving surface.
-    if (p == 14u)
-    {
-        if ((TileMeta[myTile] & TILE_HAS_INBASIN) == 0u) return;
-        if (!inB) return;
-        uint fl = U[UI(U_FLAGS, c)];
-        if ((fl & FLAG_IN_BASIN) == 0u || (fl & (FLAG_OUTLET | FLAG_POUR_THROAT)) != 0u) return;
-        int R = int(sp.convRadius);
-        // Bankfull stage plane of the nearest channel axis: its Stage A tread elevation. Every cell within the axis half-width
-        // (+ half a cell) is inset to the cell-mean parabolic depth below that horizontal stage plane, so the cross-section
-        // conveys Q in-bank even where the valley tread rises away from the axis.
-        float bestR = 1.0e30;
-        float zTarget = 1.0e30;
-        for (int oz = -R; oz <= R; oz++)
-        {
-            int nz = gz + oz;
-            if (nz < 0 || nz >= H) continue;
-            for (int ox = -R; ox <= R; ox++)
-            {
-                int nx = gx + ox;
-                if (nx < 0 || nx >= W) continue;
-                uint nc = uint(nz * W + nx);
-                float hw = F[FI(F_CHW, nc)];
-                if (hw <= 0.0) continue;
-                float r = sp.dx * sqrt(float(ox * ox + oz * oz));
-                if (r >= hw + 0.5 * sp.dx) continue;
-                float d = cellMeanBankfullDepth(r, hw, F[FI(F_CHC, nc)]);
-                if (d <= 0.0) continue;
-                float zt = F[FI(F_ZPM, nc)] - d;
-                if (r < bestR - 1.0e-3) { bestR = r; zTarget = zt; }
-                else if (r < bestR + 1.0e-3) zTarget = min(zTarget, zt);
-            }
-        }
-        if (bestR >= 1.0e29) return;
-        float zs = F[FI(F_ZSURF, c)];
-        if (zs <= zTarget) return;
-        float h = F[FI(F_HREG, c)];
-        float cut = min(zs - zTarget, h);
-        if (cut <= 0.0) return;
-        F[FI(F_HREG, c)] = h - cut;
-        F[FI(F_ZSURF, c)] = zs - cut;
-        F[FI(F_INCISE, c)] += cut;
-        S[4] = 1u;
-        return;
-    }
+    else if (p==13u) commit(c,fl);
+    else if (p==21u) settle(c,fl);
 }

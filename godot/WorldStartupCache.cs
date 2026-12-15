@@ -11,13 +11,13 @@ namespace MikeSurvival.Godot;
 /// Binary startup cache for the most recently generated world's far-ring horizon and
 /// initial startup cell meshes/features under <c>res://.world_cache/recent/</c>.
 /// Invalidated only on format version, topography profile, seed, start cell, load radius,
-/// initial calendar timestamp (day/hour), or explicit <c>--fresh-world</c>/<c>--no-world-cache</c>
+/// initial calendar timestamp (day/hour), weather override, or explicit <c>--fresh-world</c>/<c>--no-world-cache</c>
 /// CLI flags (never on DLL timestamp).
 /// </summary>
 internal sealed class WorldStartupCache
 {
     private const uint CacheMagic = 0x4D535743u; // "MSWC"
-    private const int FormatVersion = 22;
+    private const int FormatVersion = 42;
     private const int MaxArrayElements = 16_000_000;
     private const int StreamBufferBytes = 65536;
 
@@ -32,6 +32,7 @@ internal sealed class WorldStartupCache
         public readonly double OriginZMeters;
         public readonly double StartDayOfYear;
         public readonly double StartHour;
+        public readonly RockiesWeatherOverride WeatherOverride;
 
         public CacheKey(
             int seed,
@@ -42,7 +43,8 @@ internal sealed class WorldStartupCache
             double originXMeters,
             double originZMeters,
             double startDayOfYear,
-            double startHour)
+            double startHour,
+            RockiesWeatherOverride weatherOverride)
         {
             Seed = seed;
             StartCellX = startCellX;
@@ -53,10 +55,12 @@ internal sealed class WorldStartupCache
             OriginZMeters = originZMeters;
             StartDayOfYear = startDayOfYear;
             StartHour = startHour;
+            WeatherOverride = weatherOverride;
         }
 
         public bool Matches(in CacheKey other)
             => Seed == other.Seed
+            && WeatherOverride == other.WeatherOverride
             && StartCellX == other.StartCellX
             && StartCellZ == other.StartCellZ
             && LoadRadiusCells == other.LoadRadiusCells
@@ -120,12 +124,10 @@ internal sealed class WorldStartupCache
                     RegisterMesh($"root:{i}", exposedRoots[i]);
             }
 
-            RegisterMesh("seep_mesh", WildernessAssets.WaterSeepMesh);
             RegisterMesh("near_conifer_impostor", WildernessAssets.NearConiferImpostorMesh);
             RegisterMesh("near_decid_impostor", WildernessAssets.NearDeciduousImpostorMesh);
             RegisterMesh("track_mesh", trackMesh);
 
-            RegisterMaterial("mat:WaterSeep", WildernessAssets.WaterSeepMaterial);
             RegisterMaterial("mat:WetRiverRock", WildernessAssets.WetRiverRockMaterial);
             RegisterMaterial("mat:track", trackMat);
         }
@@ -368,6 +370,7 @@ internal sealed class WorldStartupCache
                     CellFeatureRevision = cellFeatRev,
                     BedRevision = bedRev,
                     WaterStageRevision = waterStageRev,
+                    CellStageBReady = br.ReadBoolean(),
                     Failed = false,
                     Verts = ReadUnmanagedArray<Vector3>(br),
                     Normals = ReadUnmanagedArray<Vector3>(br),
@@ -382,13 +385,6 @@ internal sealed class WorldStartupCache
                     Indices = ReadUnmanagedArray<int>(br),
                     GridHeights = ReadUnmanagedArray<float>(br),
                     GridSurfaces = ReadUnmanagedArray<byte>(br),
-                    HasStandingWater = br.ReadBoolean(),
-                    WaterVerts = ReadUnmanagedArray<Vector3>(br),
-                    WaterNormals = ReadUnmanagedArray<Vector3>(br),
-                    WaterCustom0 = ReadUnmanagedArray<float>(br),
-                    WaterUvs = ReadUnmanagedArray<Vector2>(br),
-                    WaterUvs2 = ReadUnmanagedArray<Vector2>(br),
-                    WaterIndices = ReadUnmanagedArray<int>(br),
                     ExposedRootCount = br.ReadInt32(),
                     GrassTuftCount = br.ReadInt32(),
                 };
@@ -400,27 +396,6 @@ internal sealed class WorldStartupCache
                     || cell.GridHeights == null
                     || cell.GridHeights.Length == 0)
                     return false;
-
-                if (cell.WaterVerts != null && cell.WaterVerts.Length > 0)
-                {
-                    int wn = cell.WaterVerts.Length;
-                    if (cell.WaterNormals == null || cell.WaterNormals.Length != wn
-                        || cell.WaterCustom0 == null || cell.WaterCustom0.Length != wn * 4
-                        || cell.WaterUvs == null || cell.WaterUvs.Length != wn
-                        || cell.WaterUvs2 == null || cell.WaterUvs2.Length != wn
-                        || cell.WaterIndices == null)
-                        return false;
-                }
-
-                int boulderCount = br.ReadInt32();
-                if (boulderCount < 0 || boulderCount > 100_000)
-                    return false;
-                cell.DynamicBoulders = new List<TerrainStreamer3D.DynamicBoulderSpec>(boulderCount);
-                for (int b = 0; b < boulderCount; b++)
-                {
-                    cell.DynamicBoulders.Add(new TerrainStreamer3D.DynamicBoulderSpec(
-                        br.ReadDouble(), br.ReadDouble(), br.ReadDouble(), br.ReadDouble()));
-                }
 
                 int logCount = br.ReadInt32();
                 if (logCount < 0 || logCount > 100_000)
@@ -510,6 +485,7 @@ internal sealed class WorldStartupCache
                 bw.Write(c.CellFeatureRevision);
                 bw.Write(c.BedRevision);
                 bw.Write(c.WaterStageRevision);
+                bw.Write(c.CellStageBReady);
 
                 WriteUnmanagedArray(bw, c.Verts);
                 WriteUnmanagedArray(bw, c.Normals);
@@ -525,27 +501,8 @@ internal sealed class WorldStartupCache
                 WriteUnmanagedArray(bw, c.GridHeights);
                 WriteUnmanagedArray(bw, c.GridSurfaces);
 
-                bw.Write(c.HasStandingWater);
-                WriteUnmanagedArray(bw, c.WaterVerts);
-                WriteUnmanagedArray(bw, c.WaterNormals);
-                WriteUnmanagedArray(bw, c.WaterCustom0);
-                WriteUnmanagedArray(bw, c.WaterUvs);
-                WriteUnmanagedArray(bw, c.WaterUvs2);
-                WriteUnmanagedArray(bw, c.WaterIndices);
-
                 bw.Write(c.ExposedRootCount);
                 bw.Write(c.GrassTuftCount);
-
-                int boulderCount = c.DynamicBoulders != null ? c.DynamicBoulders.Count : 0;
-                bw.Write(boulderCount);
-                for (int b = 0; b < boulderCount; b++)
-                {
-                    TerrainStreamer3D.DynamicBoulderSpec spec = c.DynamicBoulders![b];
-                    bw.Write(spec.XMeters);
-                    bw.Write(spec.ZMeters);
-                    bw.Write(spec.RadiusMeters);
-                    bw.Write(spec.HeightMeters);
-                }
 
                 int logCount = c.DynamicLogs != null ? c.DynamicLogs.Count : 0;
                 bw.Write(logCount);
@@ -649,12 +606,13 @@ internal sealed class WorldStartupCache
         bw.Write(key.OriginZMeters);
         bw.Write(key.StartDayOfYear);
         bw.Write(key.StartHour);
+        bw.Write((int)key.WeatherOverride);
     }
 
     private static bool TryReadHeader(BinaryReader br, out CacheKey key)
     {
         key = default;
-        if (br.BaseStream.Length < 64)
+        if (br.BaseStream.Length < 68)
             return false;
         uint magic = br.ReadUInt32();
         int version = br.ReadInt32();
@@ -671,7 +629,7 @@ internal sealed class WorldStartupCache
         double startHour = br.ReadDouble();
         key = new CacheKey(
             seed, startCx, startCz, loadRadius,
-            cellSizeM, ox, oz, startDoy, startHour);
+            cellSizeM, ox, oz, startDoy, startHour, (RockiesWeatherOverride)br.ReadInt32());
         return true;
     }
 

@@ -36,7 +36,7 @@ public static class WorldGrid
     public static readonly Meter L0Meters = Meter.Create(2.0);
     /// <summary>L1 (6 m = 3x3 L0).</summary>
     public static readonly Meter L1Meters = Meter.Create(6.0);
-    /// <summary>L2 (18 m = 3x3 L1) — Voronoi C1 resample, eco micro-tile, HydrologyField cell.</summary>
+    /// <summary>L2 (18 m = 3x3 L1) — Voronoi C1 resample, eco micro-tile.</summary>
     public static readonly Meter L2Meters = Meter.Create(18.0);
     /// <summary>L3 (54 m = 3x3 L2 = 27x27 L0) — Container / streamed chunk / Voronoi node spacing / Partition D8 lattice / WorldCellStore / Ecohydrology container.</summary>
     public static readonly Meter L3Meters = Meter.Create(54.0);
@@ -44,7 +44,7 @@ public static class WorldGrid
     public static readonly Meter L4Meters = Meter.Create(162.0);
     /// <summary>L5 (486 m = 3x3 L4 = 9x9 L3) — Voronoi blend half-width.</summary>
     public static readonly Meter L5Meters = Meter.Create(486.0);
-    /// <summary>L6 (1,458 m = 3x3 L5 = 27x27 L3) — Stage B coverage floor / Voronoi apron / HydrologyField tile.</summary>
+    /// <summary>L6 (1,458 m = 3x3 L5 = 27x27 L3) — Stage B coverage floor / Voronoi apron.</summary>
     public static readonly Meter L6Meters = Meter.Create(1458.0);
     /// <summary>L7 (4,374 m = 3x3 L6).</summary>
     public static readonly Meter L7Meters = Meter.Create(4374.0);

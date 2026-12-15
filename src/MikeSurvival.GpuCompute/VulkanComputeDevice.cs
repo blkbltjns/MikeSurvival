@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.IO;
+using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
 using Silk.NET.Core;
@@ -19,8 +20,20 @@ namespace MikeSurvival.GpuCompute;
 /// Supports interleaved transfer/compute recording, indirect dispatch, push constants, chunked descriptor pools,
 /// and bounded staging uploads/readbacks.
 /// </summary>
-internal sealed unsafe class VulkanComputeDevice : IDisposable
+internal sealed unsafe partial class VulkanComputeDevice : IDisposable
 {
+    internal uint MaxStorageBufferRange { get; private set; }
+    internal void CheckComputeLimits(uint x, uint y, uint sharedBytes, uint storageBindings)
+    {
+        _vk.GetPhysicalDeviceProperties(_physicalDevice, out PhysicalDeviceProperties props);
+        var limits = props.Limits;
+        if (limits.MaxComputeWorkGroupSize[0] < x || limits.MaxComputeWorkGroupSize[1] < y ||
+            limits.MaxComputeWorkGroupInvocations < x * y || limits.MaxComputeSharedMemorySize < sharedBytes ||
+            limits.MaxPerStageDescriptorStorageBuffers < storageBindings || limits.MaxDescriptorSetStorageBuffers < storageBindings ||
+            limits.MaxPerStageResources < storageBindings)
+            throw new NotSupportedException($"{DeviceName} cannot run a {x} x {y} workgroup with {sharedBytes} shared bytes and {storageBindings} storage buffers.");
+    }
+
     private const ulong StagingCapacityBytes = 32UL * 1024UL * 1024UL; // 32 MiB persistent host-visible staging buffer
     private const uint DescriptorPoolMaxSets = 256u;
     private const uint DescriptorPoolStorageBuffers = 2048u;
@@ -31,6 +44,9 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
         public DeviceMemory Memory;
         public ulong SizeBytes;
         public ulong AllocatedBytes;
+        public SparseBacking? Pages;
+        public ulong LocalBytes => Pages?.LocalBytes ?? (DeviceLocal ? AllocatedBytes : 0);
+        public bool DeviceLocal;
         public bool Freed;
         public bool IsValid => !Freed && Handle.Handle != 0UL;
     }
@@ -78,6 +94,7 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
 
     private bool _isRecording;
     private bool _isSubmitted;
+    private ExceptionDispatchInfo? _commandFailure;
     private GpuComputePipeline? _boundPipeline;
     private bool _disposed;
 
@@ -204,6 +221,7 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
             throw new InvalidOperationException("No Vulkan physical device with a compute-capable queue family found.");
 
         _physicalDevice = bestDevice;
+        MaxStorageBufferRange = bestProps.Limits.MaxStorageBufferRange;
         _computeQueueFamily = bestQueueFamily;
         _vk.GetPhysicalDeviceMemoryProperties(_physicalDevice, out _memProps);
 
@@ -233,6 +251,7 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
         };
 
         var features = new PhysicalDeviceFeatures();
+        ProbeResidency(ref features);
         var deviceInfo = new DeviceCreateInfo
         {
             SType = StructureType.DeviceCreateInfo,
@@ -283,9 +302,10 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
         CheckVk(_vk.CreateBuffer(_device, in bufInfo, null, out _stagingBuffer), "vkCreateBuffer(staging)");
         _vk.GetBufferMemoryRequirements(_device, _stagingBuffer, out MemoryRequirements memReqs);
 
-        uint memType = FindMemoryType(
-            memReqs.MemoryTypeBits,
-            MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit);
+        // This buffer is bidirectional. A write-combined mapping stalls
+        // whole-watershed reads even when every Vulkan transfer is fast.
+        const MemoryPropertyFlags host = MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit;
+        uint memType = FindMemoryType(memReqs.MemoryTypeBits,host | MemoryPropertyFlags.HostCachedBit,host);
 
         var allocInfo = new MemoryAllocateInfo
         {
@@ -545,7 +565,7 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
         }
     }
 
-    public GpuBuffer CreateStorageBuffer(ulong sizeBytes, ReadOnlySpan<byte> initialData = default, bool indirect = false)
+    public GpuBuffer CreateStorageBuffer(ulong sizeBytes, ReadOnlySpan<byte> initialData = default, bool indirect = false, bool preferHost = false)
     {
         ThrowIfDisposed();
         ulong reqSize = Math.Max(sizeBytes, (ulong)initialData.Length);
@@ -566,12 +586,27 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
 
         VkBuffer handle = default;
         DeviceMemory mem = default;
+        GpuBuffer buf;
         try
         {
             CheckVk(_vk.CreateBuffer(_device, in bufInfo, null, out handle), "vkCreateBuffer");
             _vk.GetBufferMemoryRequirements(_device, handle, out MemoryRequirements memReqs);
 
             uint memType = FindMemoryType(memReqs.MemoryTypeBits, MemoryPropertyFlags.DeviceLocalBit);
+            if (preferHost)
+            {
+                const MemoryPropertyFlags host = MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit;
+                for (int i=0;i<_memProps.MemoryTypeCount;i++)
+                {
+                    var props = _memProps.MemoryTypes[i].PropertyFlags;
+                    if ((memReqs.MemoryTypeBits & (1u<<i))!=0 &&
+                        (props & (host|MemoryPropertyFlags.DeviceLocalBit))==host)
+                    {
+                        memType=(uint)i;
+                        break;
+                    }
+                }
+            }
             var allocInfo = new MemoryAllocateInfo
             {
                 SType = StructureType.MemoryAllocateInfo,
@@ -581,20 +616,16 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
             CheckVk(_vk.AllocateMemory(_device, in allocInfo, null, out mem), "vkAllocateMemory");
             CheckVk(_vk.BindBufferMemory(_device, handle, mem, 0), "vkBindBufferMemory");
 
-            var buf = new GpuBuffer
+            buf = new GpuBuffer
             {
                 Handle = handle,
                 Memory = mem,
                 SizeBytes = actualSize,
                 AllocatedBytes = memReqs.Size,
+                DeviceLocal = (_memProps.MemoryTypes[(int)memType].PropertyFlags & MemoryPropertyFlags.DeviceLocalBit)!=0,
             };
             _liveBuffers.Add(buf);
             TotalAllocatedVramBytes += (long)memReqs.Size;
-
-            if (!initialData.IsEmpty)
-                BufferUpdate(buf, 0UL, initialData);
-
-            return buf;
         }
         catch
         {
@@ -602,6 +633,12 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
             if (mem.Handle != 0UL) _vk.FreeMemory(_device, mem, null);
             throw;
         }
+
+        // Registration transferred ownership to the device. An upload
+        // failure must not also destroy the registered native handles here.
+        if (!initialData.IsEmpty)
+            BufferUpdate(buf, 0UL, initialData);
+        return buf;
     }
 
     public GpuDescriptorSet CreateDescriptorSet(GpuComputePipeline pipeline, params GpuBuffer[] buffers)
@@ -802,19 +839,35 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
         if (buffer is null || !buffer.IsValid)
             throw new ArgumentException("Buffer is invalid.", nameof(buffer));
 
+        if (offset > buffer.SizeBytes) throw new ArgumentOutOfRangeException(nameof(offset));
         ulong readSize = size == 0UL ? (buffer.SizeBytes - offset) : size;
         if (readSize == 0UL)
             return Array.Empty<byte>();
-        if (offset + readSize > buffer.SizeBytes)
+        if (readSize > buffer.SizeBytes - offset)
             throw new ArgumentOutOfRangeException(nameof(size), $"BufferGetData range [{offset}..{offset + readSize}) exceeds buffer size {buffer.SizeBytes}.");
         if (readSize > int.MaxValue)
             throw new ArgumentOutOfRangeException(nameof(size), "BufferGetData size exceeds 2 GiB.");
+
+        var result = new byte[(int)readSize];
+        BufferGetData(buffer, offset, result.AsSpan());
+        return result;
+    }
+
+    /// <summary>Read into reusable host storage without allocating another full field per interval.</summary>
+    public void BufferGetData(GpuBuffer buffer, ulong offset, Span<byte> destination)
+    {
+        ThrowIfDisposed();
+        if (buffer is null || !buffer.IsValid)
+            throw new ArgumentException("Buffer is invalid.", nameof(buffer));
+        ulong readSize = (ulong)destination.Length;
+        if (offset > buffer.SizeBytes || readSize > buffer.SizeBytes-offset)
+            throw new ArgumentOutOfRangeException(nameof(destination));
+        if (destination.IsEmpty) return;
 
         // Ensure all previously recorded or submitted work finishes before reusing staging memory.
         if (_isRecording || _isSubmitted)
             SubmitAndSync();
 
-        var result = new byte[(int)readSize];
         ulong copied = 0UL;
         while (copied < readSize)
         {
@@ -841,11 +894,9 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
                 AccessFlags.HostReadBit);
 
             SubmitAndSync();
-            new ReadOnlySpan<byte>(_stagingPtr, (int)chunk).CopyTo(result.AsSpan((int)copied, (int)chunk));
+            new ReadOnlySpan<byte>(_stagingPtr, (int)chunk).CopyTo(destination.Slice((int)copied, (int)chunk));
             copied += chunk;
         }
-
-        return result;
     }
 
     public void ComputeListBegin()
@@ -897,12 +948,14 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
         _vk.CmdDispatchIndirect(_cmdBuf, indirectBuffer.Handle, offset);
     }
 
-    public void ComputeListAddBarrier()
+    public void ComputeListAddBarrier(bool afterIndirect = false)
     {
+        // If the next shader rewrites the dispatch command itself, its
+        // indirect read must have completed as well as the shader work.
         EmitBarrier(
-            PipelineStageFlags.ComputeShaderBit,
+            PipelineStageFlags.ComputeShaderBit | (afterIndirect ? PipelineStageFlags.DrawIndirectBit : 0),
             PipelineStageFlags.ComputeShaderBit | PipelineStageFlags.DrawIndirectBit,
-            AccessFlags.ShaderWriteBit | AccessFlags.ShaderReadBit,
+            AccessFlags.ShaderWriteBit | AccessFlags.ShaderReadBit | (afterIndirect ? AccessFlags.IndirectCommandReadBit : 0),
             AccessFlags.ShaderReadBit | AccessFlags.ShaderWriteBit | AccessFlags.IndirectCommandReadBit);
     }
 
@@ -923,7 +976,7 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
         if (!_isRecording)
             return;
 
-        CheckVk(_vk.EndCommandBuffer(_cmdBuf), "vkEndCommandBuffer");
+        CheckVk(_vk.EndCommandBuffer(_cmdBuf), "vkEndCommandBuffer", command:true);
         _isRecording = false;
         _boundPipeline = null;
 
@@ -934,7 +987,7 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
             CommandBufferCount = 1,
             PCommandBuffers = &cb,
         };
-        CheckVk(_vk.QueueSubmit(_computeQueue, 1, in submitInfo, _fence), "vkQueueSubmit");
+        CheckVk(_vk.QueueSubmit(_computeQueue, 1, in submitInfo, _fence), "vkQueueSubmit", command:true);
         _isSubmitted = true;
     }
 
@@ -945,9 +998,9 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
             return;
 
         Fence f = _fence;
-        CheckVk(_vk.WaitForFences(_device, 1, &f, true, ulong.MaxValue), "vkWaitForFences");
-        CheckVk(_vk.ResetFences(_device, 1, &f), "vkResetFences");
-        CheckVk(_vk.ResetCommandBuffer(_cmdBuf, 0), "vkResetCommandBuffer");
+        CheckVk(_vk.WaitForFences(_device, 1, &f, true, ulong.MaxValue), "vkWaitForFences", command:true);
+        CheckVk(_vk.ResetFences(_device, 1, &f), "vkResetFences", command:true);
+        CheckVk(_vk.ResetCommandBuffer(_cmdBuf, 0), "vkResetCommandBuffer", command:true);
         _isSubmitted = false;
         _stagingOffset = 0UL;
     }
@@ -960,7 +1013,7 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
 
     public void FreeBuffer(GpuBuffer? buffer)
     {
-        if (buffer is null || buffer.Freed) return;
+        if (buffer is null || buffer.Freed || _commandFailure != null) return;
         if (_isRecording || _isSubmitted)
             SubmitAndSync();
         buffer.Freed = true;
@@ -968,13 +1021,14 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
         TotalAllocatedVramBytes = Math.Max(0L, TotalAllocatedVramBytes - (long)buffer.AllocatedBytes);
         if (buffer.Handle.Handle != 0UL) _vk.DestroyBuffer(_device, buffer.Handle, null);
         if (buffer.Memory.Handle != 0UL) _vk.FreeMemory(_device, buffer.Memory, null);
+        ReleasePages(buffer);
         buffer.Handle = default;
         buffer.Memory = default;
     }
 
     public void FreeDescriptorSet(GpuDescriptorSet? descriptorSet)
     {
-        if (descriptorSet is null || descriptorSet.Freed) return;
+        if (descriptorSet is null || descriptorSet.Freed || _commandFailure != null) return;
         if (_isRecording || _isSubmitted)
             SubmitAndSync();
         descriptorSet.Freed = true;
@@ -989,7 +1043,7 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
 
     public void FreePipeline(GpuComputePipeline? pipeline)
     {
-        if (pipeline is null || pipeline.Freed) return;
+        if (pipeline is null || pipeline.Freed || _commandFailure != null) return;
         if (_isRecording || _isSubmitted)
             SubmitAndSync();
         pipeline.Freed = true;
@@ -1004,6 +1058,7 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
 
     private void EnsureRecording()
     {
+        _commandFailure?.Throw();
         if (_isSubmitted)
             Sync();
         if (_isRecording)
@@ -1014,7 +1069,7 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
             SType = StructureType.CommandBufferBeginInfo,
             Flags = CommandBufferUsageFlags.OneTimeSubmitBit,
         };
-        CheckVk(_vk.BeginCommandBuffer(_cmdBuf, in beginInfo), "vkBeginCommandBuffer");
+        CheckVk(_vk.BeginCommandBuffer(_cmdBuf, in beginInfo), "vkBeginCommandBuffer", command:true);
         _isRecording = true;
     }
 
@@ -1062,6 +1117,7 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
     {
         if (_disposed)
             throw new ObjectDisposedException(nameof(VulkanComputeDevice));
+        _commandFailure?.Throw();
     }
 
     private static Shaderc CreateShadercApi()
@@ -1099,10 +1155,20 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
         }
     }
 
-    private static void CheckVk(VkResult result, string operation)
+    private void CheckVk(VkResult result, string operation, bool command = false)
     {
-        if (result != VkResult.Success)
-            throw new InvalidOperationException($"Vulkan call {operation} failed with {result}.");
+        if (result == VkResult.Success) return;
+        _commandFailure?.Throw();
+        var error = new InvalidOperationException($"Vulkan call {operation} failed with {result}.");
+        if (command || result == VkResult.ErrorDeviceLost)
+        {
+            // Submission state is no longer trustworthy. Let Dispose drain
+            // the device and destroy the registry once, without fence retries.
+            _commandFailure = ExceptionDispatchInfo.Capture(error);
+            _isRecording = _isSubmitted = false;
+            _boundPipeline = null;
+        }
+        throw error;
     }
 
     public void Dispose()
@@ -1130,6 +1196,7 @@ internal sealed unsafe class VulkanComputeDevice : IDisposable
                 buf.Freed = true;
                 if (buf.Handle.Handle != 0UL) _vk.DestroyBuffer(_device, buf.Handle, null);
                 if (buf.Memory.Handle != 0UL) _vk.FreeMemory(_device, buf.Memory, null);
+                ReleasePages(buf);
             }
             _liveBuffers.Clear();
             TotalAllocatedVramBytes = 0;

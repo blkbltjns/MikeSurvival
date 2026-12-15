@@ -131,6 +131,35 @@ public sealed class RockiesGeologyFieldTests
     }
 
     [Fact]
+    public void Incision_ReleasesProlateCoresWithoutCreatingRockVolume()
+    {
+        var geology = new RockiesGeologyField(seed: 20260412, sampleElevationMeters: RealRockiesElev, valleyDatumAslMeters: RealRockiesDatum);
+        var cores = new List<GeologyBuriedBoulder>();
+        geology.CollectBuriedBouldersInBounds(Meter.Create(-108), Meter.Create(-108), Meter.Create(108), Meter.Create(108), cores);
+        int settled = 0;
+        foreach (var core in cores)
+        {
+            Meter partlyBuried = core.BaseElevMeters + core.HeightMeters * Fraction.Of(0.5);
+            Assert.True(RockiesGeologyField.ShouldExhume(core, partlyBuried));
+            Assert.Equal(core, core.SettleAtBed(partlyBuried));
+            if (core.HeightMeters <= core.RadiusMeters * Fraction.Of(2)) continue;
+
+            Meter bed = core.BaseElevMeters - Meter.Create(0.05);
+            var resting = core.SettleAtBed(bed);
+            Assert.Equal(core.Id, resting.Id);
+            Assert.Equal(bed, resting.BaseElevMeters);
+            Assert.True(resting.HeightMeters < core.HeightMeters);
+            Assert.True(resting.RadiusMeters > core.RadiusMeters);
+            Assert.Equal(resting, resting.SettleAtBed(bed));
+            var before = AreaM2.FromRect(core.RadiusMeters, core.RadiusMeters) * core.HeightMeters;
+            var after = AreaM2.FromRect(resting.RadiusMeters, resting.RadiusMeters) * resting.HeightMeters;
+            Assert.InRange((after / before).ToDisplayDouble(), 1 - 1e-12, 1 + 1e-12);
+            settled++;
+        }
+        Assert.True(settled > 0);
+    }
+
+    [Fact]
     public void CollectBuriedBouldersInBounds_IsDeterministicAcrossSignedWorldCells()
     {
         var fieldA = new RockiesGeologyField(seed: 20260412, sampleElevationMeters: RealRockiesElev, valleyDatumAslMeters: RealRockiesDatum);
@@ -153,12 +182,14 @@ public sealed class RockiesGeologyFieldTests
         bool sawCobble = false;
         bool sawMedium = false;
         bool sawBoulder = false;
+        bool sawDeepCore = false;
         foreach (GeologyBuriedBoulder boulder in negA)
         {
             double rM = boulder.RadiusMeters.Meters().ToDisplayDouble();
             double hM = boulder.HeightMeters.Meters().ToDisplayDouble();
-            Assert.InRange(rM, 0.08, 2.05);
-            Assert.InRange(hM, 0.06, 1.95);
+            Assert.InRange(rM, 0.08, 3.0); // whole cores fit their 6 m parent panel
+            Assert.InRange(hM, 0.06, fieldA.SampleAt(boulder.XMeters, boulder.ZMeters)
+                .RegolithSoilThicknessMeters.Meters().ToDisplayDouble());
             Assert.Equal(boulder.BaseElevMeters + boulder.HeightMeters, boulder.TopElevMeters);
 
             if (rM < 0.22) sawCobble = true;
@@ -167,17 +198,29 @@ public sealed class RockiesGeologyFieldTests
 
             RockiesGeologySample ground = fieldA.SampleAt(boulder.XMeters, boulder.ZMeters);
             Assert.True(boulder.BaseElevMeters >= ground.BedrockElevMeters);
+            Assert.True(boulder.TopElevMeters <= ground.SurfaceElevMeters);
+            if (ground.SurfaceElevMeters - boulder.TopElevMeters > boulder.BaseElevMeters - ground.BedrockElevMeters)
+                sawDeepCore = true;
             Meter thresh = Meter.Min(Meter.Create(0.10), boulder.HeightMeters * Fraction.Of(0.35));
             Assert.False(RockiesGeologyField.ShouldExhume(boulder, boulder.TopElevMeters - thresh * Fraction.Of(0.5)));
             Assert.True(RockiesGeologyField.ShouldExhume(boulder, boulder.TopElevMeters - thresh - Meter.Create(0.02)));
         }
 
-        Assert.True(sawCobble, "Expected buried cobbles (< 0.22 m radius) in power-law till spectrum.");
-        Assert.True(sawMedium, "Expected buried medium creek stones (0.22-0.45 m radius) in power-law till spectrum.");
-        Assert.True(sawBoulder, "Expected buried lag boulders (>= 0.45 m radius) in power-law till spectrum.");
+        Assert.True(sawCobble, "Expected buried cobbles (< 0.22 m radius) in jointed mantle.");
+        Assert.True(sawMedium, "Expected buried medium creek stones (0.22-0.45 m radius) in jointed mantle.");
+        Assert.True(sawDeepCore, "Expected corestones in the lower half of the mantle too.");
+        Assert.True(sawBoulder, "Expected buried lag boulders (>= 0.45 m radius) in jointed mantle.");
 
-        // Different cell coordinates must produce distinct boulder IDs.
-        Assert.NotEqual(negA[0].Id, pos[0].Id);
+        // Include opposing source panels in one catalog. They must remain
+        // independently addressable when the player uncovers either core.
+        var catalog = new List<GeologyBuriedBoulder>();
+        fieldA.CollectBuriedBouldersInBounds(Meter.Create(-216), Meter.Create(-216),
+            Meter.Create(216), Meter.Create(216), catalog);
+        var ids = new HashSet<long>();
+        foreach (var core in catalog)
+            Assert.True(ids.Add(core.Id), $"Repeated core ID {core.Id} at ({core.XMeters}, {core.ZMeters}).");
+        foreach (var core in negA.Concat(pos))
+            Assert.Contains(core.Id, ids);
     }
 
     [Fact]

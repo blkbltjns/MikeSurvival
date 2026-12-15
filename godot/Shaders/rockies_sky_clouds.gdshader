@@ -6,16 +6,10 @@ render_mode use_half_res_pass;
 // sweeping baroclinic cold-front plane, standing Chinook arch / lenticular mountain waves,
 // pressure-scaled Colorado Rayleigh/Mie sky, sidereal night starfield, and in-cloud CG/IC flashes).
 
-uniform sampler3D u_cloud_shape_tex : filter_linear_mipmap, repeat_enable;
-uniform sampler3D u_cloud_detail_tex : filter_linear_mipmap, repeat_enable;
-uniform sampler2D u_blue_noise_tex : filter_linear, repeat_enable;
+uniform float u_cloud_pixel_angle = 0.0034;
+uniform sampler2D u_blue_noise_tex : filter_nearest, repeat_enable;
 uniform sampler2D u_star_catalog_tex : filter_nearest, repeat_enable;
 
-// World-locked rebase-safe camera coordinates (true world X, true ASL elevation Y, true world Z).
-uniform vec3 u_cam_world_pos = vec3(0.0, 2900.0, 0.0);
-// Deterministic simTime-derived synoptic wind advection offset (modulo 32768 m for float32 precision).
-uniform vec2 u_wind_advect_xz = vec2(0.0, 0.0);
-uniform float u_time = 0.0;
 uniform float u_frame_jitter = 0.0;
 uniform vec2 u_half_res_size = vec2(800.0, 450.0);
 
@@ -31,7 +25,6 @@ uniform vec3 u_ground_bottom_col = vec3(0.18, 0.20, 0.24);
 uniform vec3 u_fog_color = vec3(0.50, 0.62, 0.76);
 uniform float u_clear_air_sigma = 0.000024; // clear-air extinction (1/m) from PrecipitationPhysics.ComputeClearAirExtinction (Rayleigh + aerosol)
 uniform float u_sky_energy_mult = 1.0;
-uniform float u_storm_dark_t = 0.0;
 uniform float u_flash_boost = 0.0;
 uniform float u_star_visibility = 0.0;
 uniform float u_lst_rad = 0.0;
@@ -40,25 +33,6 @@ uniform float u_moon_illum = 0.0;
 uniform float u_moon_flux = 0.0;
 uniform float u_star_limiting_mag = 6.2;
 uniform float u_local_adaptation_lux = 0.0;
-
-// Cloud layer altitudes (true meters ASL) and synoptic coverage weights.
-uniform float u_lcl_asl_m = 3700.0;
-uniform float u_cloud_top_asl_m = 6800.0;
-uniform float u_base_coverage = 0.35;
-uniform float u_overcast_stratus = 0.0;
-
-// Up to 6 deterministic 3-stage advected convective Cumulonimbus cells (1:1 with FillActiveConvectiveCells).
-uniform int u_conv_count = 0;
-uniform vec4 u_conv_pos_rad[6]; // xy = world center XZ (m), z = coreRadiusM, w = peakPrecipMmH
-uniform vec4 u_conv_meta[6];    // x = ageFrac, y = stage (0 Cumulus / 1 Mature / 2 DissipatingAnvil), z = topAslM, w = baseAslM
-uniform vec4 u_conv_anvil[6];   // xy = anvilShiftXZ (m), zw = unused
-
-// Active synoptic baroclinic cold-front plane (1:1 with TryGetActiveColdFrontGeometry).
-uniform vec4 u_front_plane = vec4(0.0, 1.0, 999999.0, 0.0); // xy = normalXZ, z = signedDistAtCamM, w = activityFrac
-uniform vec4 u_front_timing = vec4(30000.0, 14000.0, 10.0, 0.0); // x = preLenM, y = postLenM, z = squallPeakMmH
-
-// Standing Chinook arch & Altocumulus lenticularis mountain-wave parameters.
-uniform vec4 u_chinook_params = vec4(0.0, 0.98, 0.17, 0.0); // x = weight, yz = windDirXZ, w = phase
 
 // Up to 4 live CG/IC lightning flash points illuminating storm clouds from within.
 uniform int u_lightning_count = 0;
@@ -78,9 +52,7 @@ const float MOON_ANG_RAD = 0.0115;
 const vec3 NGP_J2000 = vec3(-0.8676661, 0.4559838, -0.1980764);
 const vec3 GC_J2000 = vec3(-0.0548756, -0.4838350, -0.8734371);
 
-float remap_clamped(float val, float lo, float hi) {
-    return clamp((val - lo) / max(hi - lo, 0.0001), 0.0, 1.0);
-}
+#include "res://Shaders/rockies_cloud_density.gdshaderinc"
 
 float hash31(vec3 p) {
     p = fract(p * vec3(443.8975, 397.2973, 491.1871));
@@ -117,11 +89,6 @@ float fbm3_mw(vec3 p) {
         a *= 0.5;
     }
     return v;
-}
-
-// Smooth Interleaved Gradient Noise (Jimenez 2014): zero low-frequency dot-grid clumps under TAA.
-float ign_dither(vec2 pix) {
-    return fract(52.9829189 * fract(dot(pix, vec2(0.06711056, 0.00583715))));
 }
 
 // Unit-mean normalized dual-lobe Henyey-Greenstein phase function (isotropic = 1.0, crisp silver-lining peak = 3.5..5.0).
@@ -341,214 +308,20 @@ vec3 eval_alpine_sky(vec3 dir, bool include_sun_and_stars) {
     return max(sky_col, vec3(0.0));
 }
 
-// Evaluates volumetric cloud density, local precipitation/virga darkening, billow contrast, and height fraction.
-void sample_cloud_density(
-    vec3 world_p,
-    float detail_lod,
-    bool cheap_shadow,
-    out float density,
-    out float height_frac,
-    out float storm_darkness,
-    out float billow_fold)
-{
-    float h_asl = world_p.y;
-    float base_h = u_lcl_asl_m;
-    float top_h = max(u_cloud_top_asl_m, base_h + 1500.0);
-    float layer_span = top_h - base_h;
-    float hf = clamp((h_asl - base_h) / layer_span, 0.0, 1.0);
-    height_frac = hf;
-    storm_darkness = 0.0;
-    billow_fold = 0.5;
-
-    // 1. Fair-weather cumulus + upslope/winter stratus baseline. The model cloudCover is the cloudy volume fraction at the
-    // peak-fraction height: u_cloud_shape_tex.r is rank-normalized (uniform on [0,1]), so shaped > 0 on exactly that fraction.
-    float cum_env = smoothstep(0.0, 0.12, hf) * (1.0 - smoothstep(0.55, 1.0, hf));
-    float stratus_env = smoothstep(0.0, 0.10, hf) * (1.0 - smoothstep(0.58, 1.0, hf));
-    vec2 bg_adv_xz = world_p.xz - u_wind_advect_xz;
-    vec2 bg_rot = mat2(vec2(0.8660254, 0.50), vec2(-0.50, 0.8660254)) * bg_adv_xz;
-    vec3 macro_p = vec3(bg_rot.x * 0.000053, (h_asl - base_h) * 0.00011, bg_rot.y * 0.000053);
-    float macro_cov = vnoise3(macro_p * 1.43 + vec3(4.1, 1.9, 6.7)) * 0.65
-                    + vnoise3(macro_p * 3.11 + vec3(11.3, 4.7, 2.1)) * 0.35;
-    float cov = clamp(u_base_coverage * mix(0.62, 1.38, macro_cov), 0.0, 1.0) * mix(cum_env, stratus_env, u_overcast_stratus);
-    float dens_scale = mix(0.0085, 0.0075, u_overcast_stratus);
-    float carve_strength = mix(0.46, 0.24, u_overcast_stratus);
-    float use_advect = 1.0;
-
-    // 2. Active cold-front deck: high wispy Cirrus -> mid Altostratus -> dense Nimbostratus squall wall.
-    float front_act = u_front_plane.w;
-    if (front_act > 0.001) {
-        float signed_d = u_front_plane.z + dot(world_p.xz - u_cam_world_pos.xz, u_front_plane.xy);
-        float pre_len = max(u_front_timing.x, 4000.0);
-        float post_len = max(u_front_timing.y, 2000.0);
-
-        float cirrus_zone = smoothstep(pre_len * 1.15, pre_len * 0.45, signed_d)
-            * smoothstep(pre_len * 0.05, pre_len * 0.35, signed_d);
-        float cirrus_alt = smoothstep(7200.0, 8400.0, h_asl) * (1.0 - smoothstep(9600.0, 10800.0, h_asl));
-        float cirrus_cov = cirrus_zone * cirrus_alt * 0.68 * front_act;
-
-        float alto_zone = smoothstep(pre_len * 0.70, pre_len * 0.05, signed_d)
-            * smoothstep(-post_len * 0.85, -post_len * 0.10, signed_d);
-        float alto_alt = smoothstep(4400.0, 5400.0, h_asl) * (1.0 - smoothstep(7000.0, 8400.0, h_asl));
-        float alto_cov = alto_zone * alto_alt * 0.84 * front_act;
-
-        float squall_w = exp(-pow(signed_d / (0.28 * post_len + 1800.0), 2.0)) * front_act;
-        float squall_alt = smoothstep(base_h - 150.0, base_h + 280.0, h_asl) * (1.0 - smoothstep(6400.0, 8400.0, h_asl));
-        float squall_cov = squall_w * squall_alt * 0.96;
-
-        float front_cov = max(max(cirrus_cov, alto_cov), squall_cov);
-        if (front_cov > cov) {
-            cov = front_cov;
-            dens_scale = mix(0.0030, 0.0095, clamp(squall_w + alto_zone * 0.40, 0.0, 1.0));
-            carve_strength = 0.28;
-        }
-        storm_darkness = max(storm_darkness, squall_w * 0.78);
-    }
-
-    // 3. Standing Chinook arch & Altocumulus lenticularis mountain-wave bands (smooth sculpted lenses!).
-    float chinook_w = u_chinook_params.x;
-    float is_lenticular = 0.0;
-    if (chinook_w > 0.01) {
-        vec2 wdir = u_chinook_params.yz;
-        vec2 wperp = vec2(-wdir.y, wdir.x);
-        float along = dot(world_p.xz, wdir);
-        float across = dot(world_p.xz, wperp);
-        // Primary leeward Chinook arch band + secondary standing wave ridges with slight cross-ridge bow.
-        float wave = 0.5 + 0.5 * sin(along * 0.00068 + sin(across * 0.00018) * 0.75 + u_chinook_params.w);
-        float lens_alt = smoothstep(4900.0, 5450.0, h_asl) * (1.0 - smoothstep(6150.0, 6900.0, h_asl));
-        float lens_cov = smoothstep(0.28, 0.82, wave) * lens_alt * chinook_w * 0.88;
-        if (lens_cov > cov) {
-            cov = lens_cov;
-            height_frac = clamp((h_asl - 4900.0) / 2000.0, 0.0, 1.0);
-            dens_scale = 0.0085;
-            carve_strength = 0.14; // Sleek smooth lenticular contours (not puffy cauliflower)
-            use_advect = 0.15;     // Standing mountain wave locked to topography
-            is_lenticular = 1.0;
-        }
-    }
-
-    // 4. Localized 3-stage convective Cumulonimbus thunderheads + down-shear anvils + dark rain/virga curtains.
-    float virga_density = 0.0;
-    int count = min(u_conv_count, 6);
-    for (int i = 0; i < count; i++) {
-        vec4 pr = u_conv_pos_rad[i];
-        vec4 meta = u_conv_meta[i];
-        vec2 anvil = u_conv_anvil[i].xy;
-        float core_r = max(pr.z, 900.0);
-        float peak_p = pr.w;
-        float stage = meta.y;
-        float cell_base = meta.w;
-        float cell_top = max(meta.z, cell_base + 3000.0);
-
-        // Dark rain/virga curtain shaft beneath mature convective storm cores (between ground and cell_base).
-        if (h_asl < cell_base && peak_p > 5.0 && stage >= 0.5) {
-            float d_core = length(world_p.xz - pr.xy);
-            float shaft_r = core_r * 0.72;
-            if (d_core < shaft_r * 1.25) {
-                float shaft_mask = 1.0 - smoothstep(shaft_r * 0.22, shaft_r * 1.25, d_core);
-                float shaft_h = smoothstep(cell_base - 1700.0, cell_base - 40.0, h_asl);
-                float streak = 0.62 + 0.38 * sin(world_p.x * 0.011 + world_p.z * 0.009) * cos(world_p.x * 0.007 - world_p.z * 0.013);
-                float rain_str = clamp((peak_p - 5.0) / 32.0, 0.0, 1.0) * (stage > 1.5 ? 0.55 : 1.0);
-                virga_density = max(virga_density, shaft_mask * shaft_h * rain_str * streak * 0.0024);
-                storm_darkness = max(storm_darkness, shaft_mask * rain_str * 0.94);
-            }
-            continue;
-        }
-
-        if (h_asl < cell_base - 120.0 || h_asl > cell_top + 250.0) {
-            continue;
-        }
-
-        float chf = clamp((h_asl - cell_base) / max(cell_top - cell_base, 1200.0), 0.0, 1.0);
-        float anvil_t = smoothstep(0.56, 0.94, chf);
-        vec2 center_xz = pr.xy + anvil * anvil_t;
-        float d_cell = length(world_p.xz - center_xz);
-
-        float stage_anvil = clamp(stage * 0.65, 0.0, 1.0);
-        float eff_r = core_r * mix(1.0, 2.45, anvil_t * stage_anvil);
-        if (d_cell > eff_r * 1.55) {
-            continue;
-        }
-
-        float radial = 1.0 - smoothstep(eff_r * 0.24, eff_r * 1.42, d_cell);
-        float dome_profile = smoothstep(0.0, 0.09, chf) * (1.0 - smoothstep(0.76, 1.0, chf));
-        float core_keep = (stage > 1.5) ? mix(0.45, 1.0, anvil_t) : 1.0;
-        // Keep peak coverage <= 0.88 so 3D Worley billows sculpt bold churning thunderhead towers & mammatus bases!
-        float cell_cov = radial * dome_profile * core_keep * 0.88;
-        if (cell_cov > cov) {
-            cov = cell_cov;
-            height_frac = chf;
-            dens_scale = max(dens_scale, mix(0.0095, 0.0078, anvil_t));
-            carve_strength = 0.42;
-        }
-        // Concentrated darkness at the rain base (chf < 0.35), clearing sharply into sunlit cauliflower towers above!
-        storm_darkness = max(storm_darkness, radial * clamp(peak_p / 22.0, 0.55, 1.0) * (1.0 - smoothstep(0.18, 0.56, chf)));
-    }
-
-    if (cov <= 0.015) {
-        density = virga_density;
-        return;
-    }
-
-    // World-locked rebase-safe isotropic 3D Perlin-Worley base shape with positive Schneider Worley carving.
-    vec2 adv_xz = world_p.xz - u_wind_advect_xz * use_advect;
-    vec2 rot_adv = mat2(vec2(0.8660254, 0.50), vec2(-0.50, 0.8660254)) * adv_xz;
-    vec3 warp_p = vec3(rot_adv.x * 0.000053, (h_asl - base_h) * 0.00011, rot_adv.y * 0.000053);
-    float warp_x = (vnoise3(warp_p + vec3(1.7, 3.1, 7.3)) - 0.5) * 0.34
-                 + (vnoise3(warp_p * 2.17 + vec3(9.4, 2.5, 4.1)) - 0.5) * 0.14;
-    float warp_z = (vnoise3(warp_p + vec3(8.3, 5.7, 2.9)) - 0.5) * 0.34
-                 + (vnoise3(warp_p * 2.17 + vec3(3.2, 6.8, 11.4)) - 0.5) * 0.14;
-    vec3 domain_warp = vec3(warp_x, (warp_x + warp_z) * 0.08, warp_z);
-
-    // Larger bold billowing Rockies cumulus puffs in fair weather instead of tiny repetitive popcorn.
-    float fair_cum_t = (1.0 - smoothstep(0.05, 0.35, u_storm_dark_t)) * (1.0 - smoothstep(0.10, 0.45, u_overcast_stratus));
-    float base_freq_xz = mix(mix(0.00022, 0.000175, u_overcast_stratus), 0.000145, fair_cum_t);
-    float base_freq_y = mix(mix(0.00030, 0.00024, u_overcast_stratus), 0.00023, fair_cum_t);
-    vec3 base_uvw = is_lenticular > 0.5
-        ? vec3(adv_xz.x * 0.000095, (h_asl - 4900.0) * 0.00042, adv_xz.y * 0.000095) + domain_warp * 0.28
-        : vec3(rot_adv.x * base_freq_xz, (h_asl - base_h) * base_freq_y, rot_adv.y * base_freq_xz) + domain_warp;
-    vec4 n = textureLod(u_cloud_shape_tex, base_uvw, clamp(detail_lod, 0.0, 2.5));
-    float low_fbm = n.g * 0.625 + n.b * 0.25 + n.a * 0.125;
-    // Percentile threshold selects exactly `cov` of the volume; Worley carving then only erodes the density ramp at cloud edges.
-    float ramp = remap_clamped(n.r, 1.0 - cov, 1.0);
-    float shaped = remap_clamped(ramp, (1.0 - low_fbm) * carve_strength * 0.5, 1.0);
-
-    if (shaped <= 0.001) {
-        density = virga_density;
-        return;
-    }
-
-    // High-frequency Worley billow erosion (crisp cottony cauliflower lobes on cumulus & turbulent storm folds, smooth on lenticulars).
-    float eroded = shaped;
-    billow_fold = clamp(low_fbm * 1.15 - 0.10, 0.0, 1.0);
-    float detail_fade = 1.0 - clamp(detail_lod, 0.0, 1.0);
-    if (!cheap_shadow && is_lenticular < 0.5 && detail_fade > 0.01 && shaped < 0.92) {
-        vec3 det_uvw = vec3(rot_adv.x * 0.00108, (h_asl - base_h) * 0.00135 + u_time * 0.0012, rot_adv.y * 0.00108) + domain_warp * 0.65;
-        vec3 dn = textureLod(u_cloud_detail_tex, det_uvw, clamp(detail_lod, 0.0, 2.0)).rgb;
-        float high_fbm = dn.r * 0.625 + dn.g * 0.25 + dn.b * 0.125;
-        float detail_mod = mix(high_fbm, 1.0 - high_fbm, clamp(height_frac * 2.4, 0.0, 1.0));
-        float erosion_amt = mix(0.40, 0.18, u_overcast_stratus) * detail_fade * smoothstep(0.0, 0.4, shaped);
-        eroded = remap_clamped(shaped, detail_mod * erosion_amt, 1.0);
-        // Smooth outer cauliflower silhouette without harsh step cliffs that cause 2x2 half-res checkerboard edges.
-        eroded = pow(eroded, mix(0.88, 0.98, u_overcast_stratus));
-        billow_fold = clamp(low_fbm * 0.60 + high_fbm * 0.55 - 0.08, 0.0, 1.0);
-    }
-
-    density = max(eroded * dens_scale, virga_density);
-}
-
 // 4-tap directional shadow march toward the sun for dramatic sunlit tops vs sculpted dark cloud bases.
-float sample_sun_optical_depth(vec3 world_p, vec3 sun_d, float jitter) {
+float sample_sun_optical_depth(vec3 world_p, vec3 sun_d) {
     float step_len = 140.0;
     float od = 0.0;
     vec3 p = world_p;
     for (int s = 0; s < 4; s++) {
         float ds = step_len * (1.0 + float(s) * 0.95);
-        p += sun_d * (ds * (0.90 + 0.10 * jitter));
+        p += sun_d * (ds * 0.5);
         float d;
         float hf;
         float sd;
         float bf;
-        sample_cloud_density(p, 2.5, true, d, hf, sd, bf);
+        sample_cloud_density(p, ds * 0.5, true, d, hf, sd, bf);
+        p += sun_d * (ds * 0.5);
         od += d * ds;
     }
     return od;
@@ -569,17 +342,40 @@ void sky() {
         COLOR = max(cubemap_col, storm_ibl_floor * u_storm_dark_t * smoothstep(-0.20, 0.15, dir.y));
         ALPHA = 1.0;
     } else if (AT_HALF_RES_PASS) {
-        // Half-resolution volumetric cloud raymarch with smooth IGN dither (zero dot-grid stippling, TAA-refined).
+        // Half-resolution volume integration.
         if (dir.y <= -0.02) {
             COLOR = vec3(0.0);
             ALPHA = 0.0;
         } else {
             float cam_asl = u_cam_world_pos.y;
-            float shell_bottom = max(cam_asl + 80.0, u_lcl_asl_m - 1200.0);
-            float shell_top = max(u_cloud_top_asl_m + 400.0,
-                u_conv_count > 0 ? 12200.0 :
-                (u_front_plane.w > 0.05 ? 10800.0 :
-                (u_chinook_params.x > 0.05 ? 7200.0 : u_cloud_top_asl_m + 500.0)));
+            float max_dist = mix(52000.0, 34000.0, smoothstep(0.02, 0.22, dir.y));
+            float shell_bottom = u_lcl_asl_m;
+            float shell_top = u_cloud_top_asl_m;
+            if (u_front_plane.w > 0.001) {
+                shell_bottom = min(shell_bottom - 150.0, 4400.0);
+                shell_top = max(shell_top, 10800.0);
+            }
+            if (u_chinook_params.x > 0.01) {
+                shell_bottom = min(shell_bottom, 4900.0);
+                shell_top = max(shell_top, 6900.0);
+            }
+            // Include only storm columns reachable by this ray, with room for the sheared
+            // anvil and the complete support of the radial density profile.
+            float horizontal_speed_sq = dot(dir.xz, dir.xz);
+            for (int i = 0; i < min(u_conv_count, 6); i++) {
+                vec2 offset = u_conv_pos_rad[i].xy - u_cam_world_pos.xz;
+                float along = clamp(dot(offset, dir.xz) / max(horizontal_speed_sq, 1e-8), 0.0, max_dist);
+                vec2 miss = offset - dir.xz * along;
+                float radius = max(900.0, u_conv_pos_rad[i].z) * 2.45 * 1.55 + length(u_conv_anvil[i].xy);
+                if (dot(miss, miss) <= radius * radius) {
+                    shell_top = max(shell_top, u_conv_meta[i].z + 250.0);
+                    shell_bottom = min(shell_bottom, u_conv_meta[i].w - 1700.0);
+                }
+            }
+            shell_bottom = max(cam_asl + 80.0, shell_bottom);
+            // Density uses local tangent-frame elevations. Include the maximum curvature
+            // offset before intersecting the enclosing spherical shell.
+            shell_top += max_dist * max_dist / (2.0 * EARTH_RADIUS_M);
 
             float t0 = (cam_asl < shell_bottom)
                 ? intersect_altitude_shell(cam_asl, dir.y, shell_bottom)
@@ -590,8 +386,6 @@ void sky() {
                 COLOR = vec3(0.0);
                 ALPHA = 0.0;
             } else {
-                // Bring low-angle horizon max_dist in smoothly (~48-55 km) so distant clouds dissolve seamlessly.
-                float max_dist = mix(52000.0, 34000.0, smoothstep(0.02, 0.22, dir.y));
                 t0 = min(t0, max_dist);
                 t1 = min(t1, max_dist);
                 float span = t1 - t0;
@@ -601,10 +395,8 @@ void sky() {
                     ALPHA = 0.0;
                 } else {
                     int steps = (dir.y < 0.22) ? 64 : 56;
-                    // Exact integer pixel coordinates for Jimenez IGN (zero diagonal aliasing).
                     vec2 ipix = floor(SCREEN_UV * u_half_res_size);
-                    float dither = fract(ign_dither(ipix) + u_frame_jitter);
-                    float dither2 = fract(ign_dither(ipix + vec2(17.0, 31.0)) + u_frame_jitter * 0.618034);
+                    float dither = fract(textureLod(u_blue_noise_tex, (ipix + 0.5) / 128.0, 0.0).r + u_frame_jitter);
 
                     vec3 sun_d = normalize(u_sun_dir);
                     float cos_theta = dot(dir, sun_d);
@@ -637,7 +429,7 @@ void sky() {
                     float weighted_dist = 0.0;
                     float weight_sum = 0.0;
 
-                    // Mild quadratic step distribution with gentle 0.22*ds centered jitter (eliminates 2x2 checkerboard edge stippling!).
+                    // Limit the sample displacement by the footprint at the interval midpoint.
                     float inv_steps = 1.0 / float(steps);
                     for (int i = 0; i < 64; i++) {
                         if (i >= steps || trans < 0.015) {
@@ -648,22 +440,23 @@ void sky() {
                         float f0 = mix(u0, u0 * u0, 0.32);
                         float f1 = mix(u1, u1 * u1, 0.32);
                         float ds = (f1 - f0) * span;
-                        float t = t0 + f0 * span + ds * dither;
+                        float midpoint = t0 + f0 * span + ds * 0.5;
+                        float t = midpoint + min(0.22 * ds, midpoint * u_cloud_pixel_angle) * (dither - 0.5);
 
                         vec3 pos = u_cam_world_pos + dir * t;
-                        float dist_lod = clamp(t / 8000.0, 0.0, 2.5);
+                        float footprint_m = t * u_cloud_pixel_angle;
 
                         float dens;
                         float hf;
                         float sdark;
                         float bfold;
-                        sample_cloud_density(pos, dist_lod, false, dens, hf, sdark, bfold);
+                        sample_cloud_density(pos, footprint_m, false, dens, hf, sdark, bfold);
 
                         if (dens > 0.00002) {
                             float step_od = dens * ds;
                             float step_t = exp(-step_od);
 
-                            float sun_od = (day_vis > 0.01) ? sample_sun_optical_depth(pos, sun_d, dither2) : 10.0;
+                            float sun_od = (day_vis > 0.01) ? sample_sun_optical_depth(pos, sun_d) : 10.0;
                             // Beer-Powder edge sculpting for crisp cauliflower creases & bright sunlit edges.
                             float powder = 0.38 + 0.62 * (1.0 - exp(-step_od * 2.2 - sun_od * 1.1));
                             float atten_0 = exp(-sun_od * 0.95);

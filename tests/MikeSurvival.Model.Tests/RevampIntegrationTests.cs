@@ -3,6 +3,7 @@ using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Reflection;
+using System.Linq;
 using Xunit;
 using Xunit.Abstractions;
 
@@ -10,7 +11,7 @@ namespace MikeSurvival.Model.Tests;
 
 /// <summary>
 /// Shared fixture solving one Stage B natural sub-basin on Seed 1337 around (0, 0)
-/// through the real Vulkan GPU <see cref="IStageBSubBasinCompute"/> + shared <see cref="StageBSubBasinSolver.FinalizeFromSolvedFields"/>
+/// through the real Vulkan GPU <see cref="IStageBSubBasinCompute"/> watershed
 /// pipeline (zero CPU erosion solving).
 /// </summary>
 public sealed class StageBSeed1337Fixture : IDisposable
@@ -193,7 +194,6 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
 
         // 2. Real fluvial channel carving + upland granite/hillside variation outside trunk creeks
         double maxBedCarveM = 0.0;
-        int wetChannelCells = 0;
         double minUplandRegM = double.PositiveInfinity;
         double maxUplandRegM = 0.0;
         int uplandCells = 0;
@@ -205,11 +205,7 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
             double carve = basin.BedCarveMeters[i].Meters().ToDisplayDouble();
             if (carve > maxBedCarveM) maxBedCarveM = carve;
 
-            if (basin.WaterDepthMeters[i] > Meter.Zero && basin.BaseDischargeM3PerSec[i] > DischargeM3PerSec.Zero)
-            {
-                wetChannelCells++;
-            }
-            else if (carve < 0.05)
+            if (carve < 0.05)
             {
                 double reg = basin.RegolithDepthMeters[i].Meters().ToDisplayDouble();
                 if (reg < minUplandRegM) minUplandRegM = reg;
@@ -226,7 +222,7 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
         _output.WriteLine(
             $"Seed {StageBSeed1337Fixture.Seed} Stage B ({basin.GridWidth}x{basin.GridHeight}, solve={_fixture.SolveElapsedMs:F0} ms): " +
             $"seamProbes={checkedSeamProbes} max0.2mmStep={maxInternalTightStepM:F5} m maxSeamResidual={maxInternalSeamResidualM:F5} m | " +
-            $"maxCarve={maxBedCarveM:F3} m, wetCells={wetChannelCells} | " +
+            $"maxCarve={maxBedCarveM:F3} m, " +
             $"uplandReg=[{minUplandRegM:F3}..{maxUplandRegM:F3}] m (n={uplandCells}) | " +
             $"pourQ={solvedPourQ:F4} vs canonicalQ={canonicalQ:F4} m^3/s (relDiff={relRunoffDiff:P2})");
 
@@ -236,7 +232,6 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
         Assert.True(maxInternalSeamResidualM < 0.005,
             $"Expected < 0.005 m seam kink residual across internal L3 borders, got {maxInternalSeamResidualM:F5} m.");
         Assert.True(maxBedCarveM > 0.20, $"Expected meaningful carved channel depth > 0.20 m, got {maxBedCarveM:F3} m.");
-        Assert.True(wetChannelCells >= 50, $"Expected >= 50 active carved channel cells, got {wetChannelCells}.");
         Assert.True(uplandCells >= 1000 && (maxUplandRegM - minUplandRegM) > 0.15,
             $"Expected meaningful upland regolith variation outside trunk creeks, got [{minUplandRegM:F3}..{maxUplandRegM:F3}] m.");
         Assert.True(canonicalQ > 0.0 && solvedPourQ > 0.0,
@@ -258,7 +253,9 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
         // (uncached real Vulkan GPU Stage B compute to verify bit-exact observer independence)
         using var fieldB = new TerrainField(StageBSeed1337Fixture.Seed);
         fieldB.AttachStageBCompute(TestTerrainCache.CreateUncachedGpuStageBCompute());
-        (long ix, long iz)[] cells = basinA.Basin.InteriorL3Cells;
+        var cells = basinA.Basin.InteriorL3Cells
+            .Where(p => StageBCoverageManager.OwnsPublicPage(basinA.Basin,p.Ix,p.Iz))
+            .OrderBy(p => p.Ix*p.Ix + p.Iz*p.Iz).ToArray();
         (long farX, long farZ) = cells[cells.Length - 1];
         StageBSubBasinOutput basinB = fieldB.LocalFluvialErosion.StageBCoverage.GetOrSolveBasinAt(
             WorldGrid.CoordCenterMeters(WorldGridLevel.L3, farX),
@@ -285,7 +282,10 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
             maxElevDiff = Math.Max(maxElevDiff, Math.Abs((sA.SurfaceElevMeters - sB.SurfaceElevMeters).Meters().ToDisplayDouble()));
             maxRegDiff = Math.Max(maxRegDiff, Math.Abs((sA.RegolithThicknessMeters - sB.RegolithThicknessMeters).Meters().ToDisplayDouble()));
             maxCarveDiff = Math.Max(maxCarveDiff, Math.Abs((sA.BedCarveMeters - sB.BedCarveMeters).Meters().ToDisplayDouble()));
-            maxQDiff = Math.Max(maxQDiff, Math.Abs((sA.DischargeM3PerSec - sB.DischargeM3PerSec).CubicMetersPerSec().ToDisplayDouble()));
+            var pageA = fieldA.LocalFluvialErosion.StageBCoverage.GetOrSolveL3Container(l3x,l3z);
+            var pageB = fieldB.LocalFluvialErosion.StageBCoverage.GetOrSolveL3Container(l3x,l3z);
+            for (int j=0; j<StageBL3Container.CellCount; ++j)
+                maxQDiff = Math.Max(maxQDiff, Math.Abs((pageA.BankfullDischargeM3PerSec[j] - pageB.BankfullDischargeM3PerSec[j]).CubicMetersPerSec().ToDisplayDouble()));
         }
 
         _output.WriteLine(
@@ -309,37 +309,35 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
     }
 
     // -------------------------------------------------------------------------
-    // 4. Functional Orchestration: Two-Tier L9 Stage A + L8 Stage B (FIFO + Feeders)
+    // 4. Functional Orchestration: Two-Tier L9 Stage A + L8 Stage B (FIFO + independent outlets)
     // -------------------------------------------------------------------------
     [Fact]
-    public void StageBCoverage_GuaranteesL8AndHandlesFifoQueueAndFeeders()
+    public void StageBCoverage_GuaranteesL8AndHandlesFifoQueueAcrossOutlets()
     {
         using var field = new TerrainField(20260412);
-        var fastCompute = new LightweightTestStageBCompute();
-        field.AttachStageBCompute(fastCompute);
+        field.AttachStageBCompute(TestTerrainCache.GetSharedGpuStageB());
 
         StageBCoverageManager stageB = field.LocalFluvialErosion.StageBCoverage;
         Assert.NotNull(stageB);
-        Assert.Equal("Test-FastStageB", stageB.ActiveBackendName);
+        Assert.True(stageB.HasGpuCompute);
 
-        var committedBasins = new ConcurrentQueue<UnifiedSubBasinId>();
-        stageB.SubBasinCommitted += b => committedBasins.Enqueue(b.Id);
+        var committedBasins = new ConcurrentQueue<UnifiedSubBasinDescriptor>();
+        stageB.SubBasinCommitted += committedBasins.Enqueue;
 
         // 1. Ensure Stage A L9 coverage around (0, 0)
         field.EnsureStageAL9CoverageAround(Meter.Zero, Meter.Zero);
         Assert.True(field.VoronoiTerrain!.CachedFrozenL3NodeCount >= 9);
 
-        // 2. Ensure player's active Stage B sub-basin + L8-bounded upstream feeders in topological order
-        StageBCoverageStatus statusAfterActive = field.EnsureStageBActiveSubBasinAround(Meter.Zero, Meter.Zero, includeUpstreamFeedersInL8: true);
+        // 2. The first solve covers only the requested page's complete catchment.
+        StageBCoverageStatus statusAfterActive = field.EnsureStageBActiveSubBasinAround(Meter.Zero, Meter.Zero);
         Assert.True(statusAfterActive.TotalL8Count >= 1);
-        Assert.Equal(stageB.TotalUpstreamFeederCount, stageB.SolvedUpstreamFeederCount);
-        Assert.Equal(1 + stageB.SolvedUpstreamFeederCount, fastCompute.SolveCount);
-        Assert.Equal(fastCompute.SolveCount, stageB.CachedSubBasinCount);
-        Assert.Equal(fastCompute.SolveCount, committedBasins.Count);
+        var survey = stageB.GetCanonicalSurvey(0,0);
+        Assert.Equal(survey.TargetSubBasin.Id,Assert.Single(committedBasins).Id);
+        Assert.Equal(committedBasins.Count, stageB.CachedSubBasinCount);
 
         // 3. Step lazy L8 expansion monotonically (2 sub-basins per call) to full L8 steady state with zero LRU thrash
         int prevSolvedL8 = statusAfterActive.SolvedL8Count;
-        int targetCap = Math.Min(statusAfterActive.TotalL8Count, stageB.MaxCachedSubBasins);
+        int targetCap = statusAfterActive.TotalL8Count;
         int stepsTaken = 0;
 
         while (prevSolvedL8 < targetCap && stepsTaken < 100)
@@ -349,36 +347,29 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
 
             Assert.InRange(st.SolvedThisCall, 1, 2);
             Assert.Equal(prevSolvedL8 + st.SolvedThisCall, st.SolvedL8Count);
-            Assert.True(stageB.CachedSubBasinCount <= stageB.MaxCachedSubBasins);
+            Assert.Equal(st.SolvedL8Count,stageB.CachedSubBasinCount);
             prevSolvedL8 = st.SolvedL8Count;
         }
 
         Assert.Equal(targetCap, prevSolvedL8);
 
-        // Verify strict upstream-before-downstream topological solve order across all solved L8 sub-basins
-        var solveIndexById = new Dictionary<UnifiedSubBasinId, int>();
-        int orderIdx = 0;
-        foreach (UnifiedSubBasinId id in fastCompute.SolveOrder)
-            solveIndexById[id] = orderIdx++;
-        foreach (KeyValuePair<UnifiedSubBasinId, UnifiedSubBasinId[]> kv in fastCompute.UpstreamIdsByBasin)
+        // Each physical outlet commits exactly once, with full collar support.
+        Assert.Equal(survey.SubBasins.Select(b => b.Id).OrderBy(id => id),
+            committedBasins.Select(b => b.Id).OrderBy(id => id));
+        Assert.Equal(243*243, stageB.CachedL3ContainerCount);
+        foreach (var basin in committedBasins)
         {
-            int downstreamIdx = solveIndexById[kv.Key];
-            foreach (UnifiedSubBasinId upId in kv.Value)
-            {
-                if (solveIndexById.TryGetValue(upId, out int upstreamIdx))
-                {
-                    Assert.True(upstreamIdx < downstreamIdx,
-                        $"Expected upstream feeder {upId} (idx={upstreamIdx}) solved before downstream {kv.Key} (idx={downstreamIdx}).");
-                }
-            }
+            Assert.Single(basin.OutflowCells);
+            Assert.True(survey.TryGetSubBasin(basin.Id,out var expected));
+            Assert.Equal(expected!.InteriorL3Cells,basin.InteriorL3Cells);
         }
 
         // Additional call at steady state solves 0 basins (no LRU thrash / re-solving!)
-        int solvesBeforeSteady = fastCompute.SolveCount;
+        int solvesBeforeSteady = committedBasins.Count;
         StageBCoverageStatus steady = field.StepLazyStageBL8(Meter.Zero, Meter.Zero, maxSubBasinsPerCall: 2);
         Assert.Equal(0, steady.SolvedThisCall);
-        Assert.Equal(solvesBeforeSteady, fastCompute.SolveCount);
-        Assert.Equal(stageB.CachedSubBasinCount, fastCompute.SolveCount);
+        Assert.Equal(solvesBeforeSteady, committedBasins.Count);
+        Assert.Equal(stageB.CachedSubBasinCount, committedBasins.Count);
         Assert.True(stageB.IsL8ExpansionAtSteadyState);
 
         // 4. Verify strict FIFO queue + automatic flush-batching (>= 4 queued steps) and full sync L8 coverage at new position
@@ -387,19 +378,16 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
 
         int progressCalls = 0;
         StageBCoverageStatus movedStatus = field.EnsureStageBL8CoverageAround(
-            Meter.Create(2000.0), Meter.Zero, includeUpstreamFeedersInL8: true,
+            Meter.Create(2000.0), Meter.Zero,
             progressCallback: (_, _) => progressCalls++);
         Assert.Equal(0, stageB.PendingQueueCount);
-        Assert.True(movedStatus.SolvedL8Count >= Math.Min(movedStatus.TotalL8Count, stageB.MaxCachedSubBasins));
-        Assert.Equal(stageB.TotalUpstreamFeederCount, stageB.SolvedUpstreamFeederCount);
+        Assert.Equal(movedStatus.TotalL8Count,movedStatus.SolvedL8Count);
         Assert.True(stageB.IsL8ExpansionAtSteadyState);
         Assert.True(progressCalls >= 1);
 
         _output.WriteLine(
             $"Two-tier L9/L8 coverage: L8={steady.SolvedL8Count}/{steady.TotalL8Count} (cap={stageB.MaxCachedSubBasins}), " +
-            $"feeders={stageB.SolvedUpstreamFeederCount}/{stageB.TotalUpstreamFeederCount}, " +
-            $"in {stepsTaken} steps, totalSolves={fastCompute.SolveCount}, uniqueBasins={fastCompute.SolvedIds.Count}, committedEvents={committedBasins.Count}");
-        Assert.True(fastCompute.SolvedIds.Count <= fastCompute.SolveCount);
+            $"in {stepsTaken} steps with {committedBasins.Count} commits.");
     }
 
     // -------------------------------------------------------------------------
@@ -422,8 +410,7 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
         {
             SpinUpEcohydrologyOnStageBCommit = true,
         };
-        var fastCompute = new LightweightTestStageBCompute();
-        field.AttachStageBCompute(fastCompute);
+        field.AttachStageBCompute(TestTerrainCache.GetSharedGpuStageB());
 
         StageBCoverageManager stageB = field.LocalFluvialErosion.StageBCoverage;
         var committed = new List<UnifiedSubBasinDescriptor>();
@@ -432,7 +419,7 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
         field.EnsureStageAL9CoverageAround(Meter.Zero, Meter.Zero);
         Assert.True(field.VoronoiTerrain!.CachedFrozenL3NodeCount >= 9, "Stage 1 (L9 Stage A) must cache frozen L3 nodes across the L9 footprint.");
 
-        field.EnsureStageBActiveSubBasinAround(Meter.Zero, Meter.Zero, includeUpstreamFeedersInL8: true);
+        field.EnsureStageBActiveSubBasinAround(Meter.Zero, Meter.Zero);
         Assert.NotEmpty(committed);
         Assert.True(stageB.CachedL3ContainerCount > 0, "Stage 2 (Stage B) must unpack into uniform StageBL3Containers.");
 
@@ -442,6 +429,11 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
         {
             foreach ((long ix, long iz) in basin.InteriorL3Cells)
             {
+                if (!StageBCoverageManager.OwnsPublicPage(basin,ix,iz))
+                {
+                    Assert.False(stageB.TryGetL3Container(ix,iz,out _));
+                    continue;
+                }
                 Assert.True(stageB.TryGetL3Container(ix, iz, out StageBL3Container? container) && container is not null,
                     $"Expected uniform StageBL3Container at L3 ({ix},{iz}).");
                 Assert.True(field.HasEcohydrologyCell((int)ix, (int)iz),
@@ -466,7 +458,7 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
         StageBSubBasinOutput realBasin = _fixture.OriginBasin;
         UnifiedBasinStaticGrid staticGrid = UnifiedWatershedPartition.BuildStatic2mBasinGrid(realField, realBasin.Basin);
         Assert.Equal(realBasin.Basin.GridWidth * realBasin.Basin.GridHeight, staticGrid.Cells.Length);
-        Assert.True(realField.LocalFluvialErosion.StageBCoverage.CachedL3ContainerCount >= realBasin.Basin.InteriorL3Cells.Length);
+        Assert.True(realField.LocalFluvialErosion.StageBCoverage.CachedL3ContainerCount >= realBasin.Basin.InteriorL3Cells.Count(p => StageBCoverageManager.OwnsPublicPage(realBasin.Basin,p.Ix,p.Iz)));
 
         _output.WriteLine(
             $"Stages 1-4 verified: StageA frozenL3Nodes={field.VoronoiTerrain.CachedFrozenL3NodeCount}, " +
@@ -478,7 +470,7 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
     // 5. Coupled Integration: Solved Stage B -> BuildStatic2mBasinGrid
     // -------------------------------------------------------------------------
     [Fact]
-    public void CoupledStageBToStatic2mGrid_PreservesCarvedElevationsRegolithAndThalwegs()
+    public void CoupledStageBToStatic2mGrid_PreservesCarvedElevationsRegolithAndIncision()
     {
         TerrainField field = _fixture.Field;
         StageBSubBasinOutput stageB = _fixture.OriginBasin;
@@ -488,12 +480,17 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
         UnifiedBasinStaticGrid staticGrid = UnifiedWatershedPartition.BuildStatic2mBasinGrid(field, desc);
         Assert.Equal(desc.GridWidth * desc.GridHeight, staticGrid.Cells.Length);
 
+        var expectedBlocks = desc.InteriorL3Cells.SelectMany(p => stageB.Rocks.At(p.Item1, p.Item2))
+            .Select(r => r.Block.Id).OrderBy(id => id);
+        Assert.NotEmpty(staticGrid.SurfaceBlocks);
+        Assert.Equal(expectedBlocks, staticGrid.SurfaceBlocks.Select(b => b.Id).OrderBy(id => id));
+
         // Verify carved Stage B elevation & regolith flowed faithfully into the 2 m static grid
         double datumM = stageB.ValleyDatumAslMeters.Meters().ToDisplayDouble();
         double maxElevMatchErr = 0.0;
         double maxRegMatchErr = 0.0;
-        int bestThalwegX = -1, bestThalwegZ = -1;
-        double bestThalwegCarve = 0.0;
+        int deepestCutX = -1, deepestCutZ = -1;
+        double deepestCutCarve = 0.0;
 
         int w = desc.GridWidth;
         int h = desc.GridHeight;
@@ -518,35 +515,34 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
                 maxRegMatchErr = Math.Max(maxRegMatchErr, Math.Abs(actualReg - expectedReg));
 
                 double carve = stageB.BedCarveMeters[idx].Meters().ToDisplayDouble();
-                if (carve > bestThalwegCarve
-                    && stageB.IsThalweg[idx]
+                if (carve > deepestCutCarve
                     && gx >= 24 && gx < w - 24
                     && gz >= 24 && gz < h - 24)
                 {
-                    bestThalwegCarve = carve;
-                    bestThalwegX = gx;
-                    bestThalwegZ = gz;
+                    deepestCutCarve = carve;
+                    deepestCutX = gx;
+                    deepestCutZ = gz;
                 }
             }
         }
 
         Assert.True(maxElevMatchErr < 1e-6, $"Stage B -> Static2m elevation mismatch {maxElevMatchErr:E3} m.");
         Assert.True(maxRegMatchErr < 1e-6, $"Stage B -> Static2m regolith mismatch {maxRegMatchErr:E3} m.");
-        Assert.True(bestThalwegX >= 0 && bestThalwegCarve > 0.15,
-            $"Expected an interior carved Stage B thalweg cell (>0.15 m carve), got max={bestThalwegCarve:F3} m.");
+        Assert.True(deepestCutX >= 0 && deepestCutCarve > 0.15,
+            $"Expected an interior carved Stage B incision cell (>0.15 m carve), got max={deepestCutCarve:F3} m.");
 
-        // Confirm the carved thalweg cell differs materially from uncarved raw Voronoi elevation
-        Meter thalwegWx = desc.OriginXMeters + desc.CellSizeMeters * (Fraction.Of(bestThalwegX) + Fraction.Of(0.5));
-        Meter thalwegWz = desc.OriginZMeters + desc.CellSizeMeters * (Fraction.Of(bestThalwegZ) + Fraction.Of(0.5));
-        double rawVoronoiAsl = field.VoronoiTerrain.SampleElevationAslMeters(thalwegWx, thalwegWz).Meters().ToDisplayDouble();
-        double carvedStaticAsl = staticGrid.Cells[bestThalwegZ * w + bestThalwegX].ElevAslMeters.Meters().ToDisplayDouble();
+        // Confirm the carved incision cell differs materially from uncarved raw Voronoi elevation
+        Meter incisionWx = desc.OriginXMeters + desc.CellSizeMeters * (Fraction.Of(deepestCutX) + Fraction.Of(0.5));
+        Meter incisionWz = desc.OriginZMeters + desc.CellSizeMeters * (Fraction.Of(deepestCutZ) + Fraction.Of(0.5));
+        double rawVoronoiAsl = field.VoronoiTerrain.SampleElevationAslMeters(incisionWx, incisionWz).Meters().ToDisplayDouble();
+        double carvedStaticAsl = staticGrid.Cells[deepestCutZ * w + deepestCutX].ElevAslMeters.Meters().ToDisplayDouble();
         double diffVsRawVoronoi = Math.Abs(rawVoronoiAsl - carvedStaticAsl);
         Assert.True(diffVsRawVoronoi > 0.10,
             $"Expected Stage B carved bed ({carvedStaticAsl:F2} m) to differ from uncarved Voronoi ({rawVoronoiAsl:F2} m).");
 
         _output.WriteLine(
             $"Coupled Stage B -> Static2m verified: elevErr={maxElevMatchErr:E2} m, regErr={maxRegMatchErr:E2} m, " +
-            $"bestThalwegCarve={bestThalwegCarve:F2} m, diffVsRawVoronoi={diffVsRawVoronoi:F2} m");
+            $"deepestCutCarve={deepestCutCarve:F2} m, diffVsRawVoronoi={diffVsRawVoronoi:F2} m");
     }
 
     // -------------------------------------------------------------------------
@@ -556,15 +552,14 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
     public void StageBCoverage_CrossL8Boundary_NeverOverwritesCommittedL3Containers()
     {
         using var field = new TerrainField(20260412);
-        var fastCompute = new LightweightTestStageBCompute();
-        field.AttachStageBCompute(fastCompute);
+        field.AttachStageBCompute(TestTerrainCache.GetSharedGpuStageB());
 
         StageBCoverageManager stageB = field.LocalFluvialErosion.StageBCoverage;
         Meter halfL8 = WorldGrid.HalfSideMeters(WorldGridLevel.L8); // 6,561 m (exact L8 sector 0 <-> 1 boundary)
 
         // 1. Solve L8 sector (0, 0) near its eastern border and snapshot all committed L3 container references.
         Meter westOfBorder = halfL8 - Meter.Create(120.0);
-        field.EnsureStageBActiveSubBasinAround(westOfBorder, Meter.Zero, includeUpstreamFeedersInL8: true);
+        field.EnsureStageBActiveSubBasinAround(westOfBorder, Meter.Zero);
 
         long borderL3X = WorldGrid.WorldToCoordLong(WorldGridLevel.L3, westOfBorder);
         var committedBefore = new Dictionary<(long L3x, long L3z), (StageBL3Container Container, Meter CenterElev)>();
@@ -583,8 +578,8 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
 
         // 2. Cross into L8 sector (1, 0) and solve overlapping boundary sub-basins under the adjacent L8 partition.
         Meter eastOfBorder = halfL8 + Meter.Create(120.0);
-        field.EnsureStageBActiveSubBasinAround(eastOfBorder, Meter.Zero, includeUpstreamFeedersInL8: true);
-        field.EnsureStageBActiveSubBasinAround(halfL8 + Meter.Create(1500.0), Meter.Zero, includeUpstreamFeedersInL8: true);
+        field.EnsureStageBActiveSubBasinAround(eastOfBorder, Meter.Zero);
+        field.EnsureStageBActiveSubBasinAround(halfL8 + Meter.Create(1500.0), Meter.Zero);
 
         // 3. Every previously committed L3 container must remain strictly immutable (identical reference & data).
         int centerCellIdx = (StageBL3Container.SideL0 / 2) * StageBL3Container.SideL0 + (StageBL3Container.SideL0 / 2);
@@ -597,15 +592,14 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
         }
 
         _output.WriteLine(
-            $"Cross-L8 L3 immutability verified across {committedBefore.Count} boundary containers (total solves={fastCompute.SolveCount}).");
+            $"Cross-L8 L3 immutability verified across {committedBefore.Count} boundary containers ({stageB.CachedSubBasinCount} resident basins).");
     }
 
     [Fact]
     public void StageBCoverage_DrainAndCancelBackgroundQueue_AllowsFutureRequestsCleanly()
     {
         using var field = new TerrainField(20260412);
-        var fastCompute = new LightweightTestStageBCompute();
-        field.AttachStageBCompute(fastCompute);
+        field.AttachStageBCompute(TestTerrainCache.GetSharedGpuStageB());
         StageBCoverageManager stageB = field.LocalFluvialErosion.StageBCoverage;
 
         for (int i = 1; i <= 6; i++)
@@ -614,74 +608,10 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
         stageB.DrainAndCancelBackgroundQueue();
 
         // Future coverage requests after DrainAndCancelBackgroundQueue must never be permanently bricked.
-        StageBCoverageStatus afterCancel = field.EnsureStageBActiveSubBasinAround(Meter.Zero, Meter.Zero, includeUpstreamFeedersInL8: true);
+        StageBCoverageStatus afterCancel = field.EnsureStageBActiveSubBasinAround(Meter.Zero, Meter.Zero);
         Assert.True(afterCancel.SolvedL8Count >= 1);
-        Assert.Equal(stageB.TotalUpstreamFeederCount, stageB.SolvedUpstreamFeederCount);
+        Assert.True(stageB.TryGetL3Container(0,0,out _));
         Assert.True(stageB.CachedL3ContainerCount > 0);
-        Assert.True(fastCompute.SolveCount >= 1);
-    }
-
-    // -------------------------------------------------------------------------
-    // Lightweight IStageBSubBasinCompute for testing L6/L8 orchestration loop
-    // without burning minutes of CPU solving dozens of full 2M-cell basins.
-    // -------------------------------------------------------------------------
-    private sealed class LightweightTestStageBCompute : IStageBSubBasinCompute
-    {
-        private int _solveCount;
-        public int SolveCount => _solveCount;
-        public ConcurrentDictionary<UnifiedSubBasinId, int> SolvedIds { get; } = new();
-        public ConcurrentQueue<UnifiedSubBasinId> SolveOrder { get; } = new();
-        public ConcurrentDictionary<UnifiedSubBasinId, UnifiedSubBasinId[]> UpstreamIdsByBasin { get; } = new();
-        public string BackendName => "Test-FastStageB";
-
-        public StageBSubBasinOutput SolveSubBasin(StageBSubBasinInput input)
-        {
-            System.Threading.Interlocked.Increment(ref _solveCount);
-            SolvedIds.AddOrUpdate(input.Basin.Id, 1, (_, c) => c + 1);
-            SolveOrder.Enqueue(input.Basin.Id);
-            UpstreamIdsByBasin[input.Basin.Id] = input.Basin.UpstreamSubBasinIds;
-
-            UnifiedSubBasinDescriptor d = input.Basin;
-            int n = d.GridWidth * d.GridHeight;
-            var elev = new Meter[n];
-            var reg = new Meter[n];
-            var bed = new Meter[n];
-            var d50 = new Meter[n];
-            var erod = new Fraction[n];
-            var fracW = new Fraction[n];
-            var qBank = new DischargeM3PerSec[n];
-            var mask = new bool[n];
-            var qBase = new DischargeM3PerSec[n];
-            var wy = new Meter[n];
-            var wd = new Meter[n];
-            var hw = new Meter[n];
-            var fx = new Fraction[n];
-            var fz = new Fraction[n];
-            var wet = new Fraction[n];
-            var carve = new Meter[n];
-            var distW = new Meter[n];
-            var spd = new SpeedMps[n];
-            var slp = new ChannelSlope[n];
-            var fr = new FroudeNumber[n];
-            var pond = new bool[n];
-            var thalweg = new bool[n];
-
-            Meter baseLocal = Meter.Max(StageBPhysicsConstants.MinElevMeters, d.PourPointElevAslMeters - input.ValleyDatumAslMeters);
-            for (int i = 0; i < n; i++)
-            {
-                elev[i] = baseLocal;
-                bed[i] = baseLocal;
-                d50[i] = StageBPhysicsConstants.MinD50Meters;
-                erod[i] = Fraction.One;
-            }
-
-            return new StageBSubBasinOutput(
-                d, input.ValleyDatumAslMeters,
-                elev, reg, bed, d50, erod, fracW, qBank, mask,
-                d.TotalBankfullRunoffM3PerSec,
-                qBase, wy, wd, hw, fx, fz, wet, carve, distW, spd, slp, fr, pond, thalweg,
-                new Dictionary<(long L3x, long L3z), StreamReachSegment[]>(),
-                new HashSet<(long L3x, long L3z)>());
-        }
+        Assert.True(stageB.CachedSubBasinCount >= 1);
     }
 }

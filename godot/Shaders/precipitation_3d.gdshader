@@ -315,9 +315,13 @@ void fragment() {
             discard;
         }
         float taper = mix(0.62, 1.0, clamp(0.5 - ry * 0.42, 0.0, 1.0));
-        float cross_prof = exp(-pow(rx / (0.58 * taper), 2.0) * 2.4);
-        float end_fade = smoothstep(1.0, 0.14, abs(ry));
-        shape_alpha = clamp(cross_prof * end_fade * 1.18, 0.0, 1.0);
+        // width_m already represents the screen-filtered drop diameter. Integrate its tapered
+        // silhouette across the pixel so subpixel streaks survive against dark foliage.
+        float half_pixel = max(0.5 * fwidth(p.x), 0.001);
+        float overlap = min(p.x + half_pixel, taper) - max(p.x - half_pixel, -taper);
+        float cross_prof = clamp(overlap / (2.0 * half_pixel), 0.0, 1.0);
+        float end_fade = 1.0 - smoothstep(0.14, 1.0, abs(ry));
+        shape_alpha = cross_prof * end_fade;
     }
 
     if (shape_alpha <= 0.004) {

@@ -25,7 +25,6 @@ public sealed partial class RockiesSkyClouds3D : Node3D
     private const uint CacheMagic = 0x52434C44u; // "RCLD"
     private const int CacheFormatVersion = 4;
     private const string NoiseCacheFileName = "cloud_noise_v3.bin";
-    private const float WindAdvectWrapMeters = 32768.0f;
     private const double ShadowRefreshIntervalSec = 1.0 / 12.0;
     // Steady upper-level geostrophic Rockies steering flow (~11 mph WSW -> ENE, matching RockiesWeatherModel.ConvectiveSteerDirXZ).
     private const double GeostrophicSteerDirX = 0.9397;
@@ -35,6 +34,7 @@ public sealed partial class RockiesSkyClouds3D : Node3D
     private const float ChinookWaveDirX = 0.985f;
     private const float ChinookWaveDirZ = 0.174f;
 
+    private static ImageTexture3D s_cloudLattice;
     private static ImageTexture3D s_shapeTex;
     private static ImageTexture3D s_detailTex;
     private static ImageTexture s_blueNoiseTex;
@@ -82,13 +82,16 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         EnsureShaders();
 
         _skyMat = new ShaderMaterial { Shader = s_skyShader };
+        _skyMat.SetShaderParameter("u_cloud_lattice", s_cloudLattice);
         _skyMat.SetShaderParameter("u_cloud_shape_tex", s_shapeTex);
         _skyMat.SetShaderParameter("u_cloud_detail_tex", s_detailTex);
         _skyMat.SetShaderParameter("u_blue_noise_tex", s_blueNoiseTex);
         _skyMat.SetShaderParameter("u_star_catalog_tex", BrightStarCatalog.GetOrCreateTexture(bakedAssetsDir));
 
         _shadowMat = new ShaderMaterial { Shader = s_shadowShader };
+        _shadowMat.SetShaderParameter("u_cloud_lattice", s_cloudLattice);
         _shadowMat.SetShaderParameter("u_cloud_shape_tex", s_shapeTex);
+        _shadowMat.SetShaderParameter("u_cloud_detail_tex", s_detailTex);
 
         _shadowViewport = new SubViewport
         {
@@ -140,6 +143,7 @@ public sealed partial class RockiesSkyClouds3D : Node3D
     /// </summary>
     public void UpdateFromWeather(
         RockiesWeatherModel weather,
+        RockiesWeatherSample sampleAtPlayer,
         double playerWorldX,
         double playerWorldZ,
         double playerElevAslM,
@@ -202,15 +206,11 @@ public sealed partial class RockiesSkyClouds3D : Node3D
             }
         }
 
-        // Steady upper-level geostrophic steering advection (never instantaneous gusting surface wind!).
-        double windAdvectX = WrapModulo(_smoothVisualTimeSec * GeostrophicSteerSpeedMps * GeostrophicSteerDirX, WindAdvectWrapMeters);
-        double windAdvectZ = WrapModulo(_smoothVisualTimeSec * GeostrophicSteerSpeedMps * GeostrophicSteerDirZ, WindAdvectWrapMeters);
-
         // Espy Lifting Condensation Level (LCL) cloud base ASL from RockiesWeatherModel.
-        double lclAsl = weather.SampleLclCloudBaseAslMeters(pxM, pzM, elevAslM, worldTime).Meters().ToDisplayDouble();
-        // Keep base visually above local mountain terrain while preserving humid-storm drop vs dry-day lift.
-        float lclClamped = (float)Math.Clamp(lclAsl, Math.Max(playerElevAslM + 380.0, 3250.0), 6400.0);
-        float cloudCover = (float)Math.Clamp(weather.CloudCoverFrac.ToDisplayDouble(), 0.0, 1.0);
+        double lclAsl = RockiesWeatherModel.ComputeLclCloudBaseAslMeters(
+            sampleAtPlayer.AirTempC, sampleAtPlayer.RelativeHumidityFrac, elevAslM).Meters().ToDisplayDouble();
+        float baseAsl = (float)lclAsl;
+        float cloudCover = (float)Math.Clamp(sampleAtPlayer.CloudCoverFrac.ToDisplayDouble(), 0.0, 1.0);
 
         // 1. Query up to 6 active deterministic 3-stage convective Cumulonimbus cells.
         int convCount = weather.FillActiveConvectiveCells(pxM, pzM, worldTime, _convCells);
@@ -243,7 +243,11 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         {
             _hasBackgroundCover = false;
         }
-        float cloudTopAsl = lclClamped + Mathf.Lerp(2750.0f, 3550.0f, MathF.Max(effectiveBaseCoverage, overcastStratus));
+        // [D] Shallow continental cumulus and a separate deep stratus envelope.
+        // Convective cells supply their own bases, cloud tops and anvils below.
+        float cumulusDepthM = Mathf.Lerp(300.0f, 1500.0f, effectiveBaseCoverage);
+        float stratusDepthM = Mathf.Lerp(2750.0f, 3550.0f, MathF.Max(effectiveBaseCoverage, overcastStratus));
+        float cloudTopAsl = baseAsl + Mathf.Lerp(cumulusDepthM, stratusDepthM, overcastStratus);
 
         for (int i = 0; i < 6; i++)
         {
@@ -257,7 +261,7 @@ public sealed partial class RockiesSkyClouds3D : Node3D
                     _ => 2.0f,
                 };
                 float peakPrecip = (float)c.PeakPrecipMmPerHour.MmPerHour().ToDisplayDouble();
-                float cellBase = MathF.Min(lclClamped, (float)(playerElevAslM + 850.0));
+                float cellBase = MathF.Min(baseAsl, (float)(playerElevAslM + 850.0));
                 float cellTop = c.Stage == ConvectiveStage.Cumulus
                     ? Math.Clamp(cellBase + 4200.0f + peakPrecip * 55.0f, 7400.0f, 9600.0f)
                     : Math.Clamp(cellBase + 6600.0f + peakPrecip * 65.0f, 9800.0f, 12200.0f);
@@ -310,10 +314,9 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         Vector4 chinookParams = new Vector4(chinookWeight, ChinookWaveDirX, ChinookWaveDirZ, 0.85f);
 
         // 4. High-altitude station pressure ratio (P / P0), 40 deg N lunar state, and Schaefer (1990) / Krisciunas & Schaefer (1991) limiting magnitude.
-        RockiesWeatherSample sampleAtPlayer = weather.SampleAt(pxM, pzM, elevAslM, worldTime);
         double stationP = sampleAtPlayer.StationPressureKpa.Kpa().ToDisplayDouble();
         float pressureRatio = (float)Math.Clamp(stationP / 101.325, 0.55, 1.05);
-        float rhFrac = (float)Math.Clamp(weather.RelativeHumidityFrac.ToDisplayDouble(), 0.0, 1.0);
+        float rhFrac = (float)Math.Clamp(sampleAtPlayer.RelativeHumidityFrac.ToDisplayDouble(), 0.0, 1.0);
 
         LunarState lunar = weather.CurrentLunarState;
         Vector3 moonDir = new Vector3(
@@ -350,16 +353,44 @@ public sealed partial class RockiesSkyClouds3D : Node3D
 
         _frameIndex++;
         float frameJitter = (float)((_frameIndex * 0.61803398875) % 1.0);
-        Vector2 vpSize = GetViewport() != null ? GetViewport().GetVisibleRect().Size : new Vector2(1600f, 900f);
-        Vector2 halfSize = new Vector2(MathF.Max(128f, MathF.Floor(vpSize.X * 0.5f)), MathF.Max(128f, MathF.Floor(vpSize.Y * 0.5f)));
-        Vector2 windAdvect = new Vector2((float)windAdvectX, (float)windAdvectZ);
+        var viewport = GetViewport();
+        Vector2 vpSize = viewport.GetVisibleRect().Size * viewport.Scaling3DScale;
+        Vector2 halfSize = (vpSize * 0.5f).Floor();
+        // The two coverage scales, two lattice warps and two texture samplers
+        // have different periods. Rotate the travelled distance before reducing
+        // each phase, in double precision, so every wrap is an integral tile.
+        double travelM = _smoothVisualTimeSec * GeostrophicSteerSpeedMps;
+        double windX = travelM * GeostrophicSteerDirX;
+        double windZ = travelM * GeostrophicSteerDirZ;
+        double along = 0.939693 * windX - 0.342020 * windZ;
+        double across = 0.342020 * windX + 0.939693 * windZ;
+        double rotatedX = 0.8660254 * windX - 0.5 * windZ;
+        double rotatedZ = 0.5 * windX + 0.8660254 * windZ;
+        static float LatticePhase(double v) => (float)WrapModulo(v, 64.0);
+        static float TilePhase(double v) => (float)WrapModulo(v, 1.0);
+        Vector4 groupPhase = new(
+            LatticePhase(along / 11500.0), LatticePhase(across / 7800.0),
+            LatticePhase(along / 3700.0), LatticePhase(across / 2700.0));
+        Vector4 warpPhase = new(
+            LatticePhase(rotatedX * 0.000053), LatticePhase(rotatedZ * 0.000053),
+            LatticePhase(rotatedX * 0.000053 * 6.13), LatticePhase(rotatedZ * 0.000053 * 6.13));
+        Vector4 shapePhase = new(
+            TilePhase(rotatedX * 0.000145), TilePhase(rotatedZ * 0.000145),
+            TilePhase(rotatedX * 0.00108), TilePhase(rotatedZ * 0.00108));
+        float detailPhase = TilePhase(_smoothVisualTimeSec * 0.0012);
         Vector3 camWorldPos = new Vector3((float)playerWorldX, (float)playerElevAslM, (float)playerWorldZ);
 
         // Push sky shader uniforms.
         _skyMat.SetShaderParameter("u_cam_world_pos", camWorldPos);
-        _skyMat.SetShaderParameter("u_wind_advect_xz", windAdvect);
-        _skyMat.SetShaderParameter("u_time", (float)(_smoothVisualTimeSec % 6283.1853));
+        _skyMat.SetShaderParameter("u_group_phase", groupPhase);
+        _skyMat.SetShaderParameter("u_warp_phase", warpPhase);
+        _skyMat.SetShaderParameter("u_shape_phase", shapePhase);
+        _skyMat.SetShaderParameter("u_detail_phase", detailPhase);
         _skyMat.SetShaderParameter("u_frame_jitter", frameJitter);
+        var camera = viewport.GetCamera3D();
+        if (camera != null && halfSize.Y > 0.0f)
+            _skyMat.SetShaderParameter("u_cloud_pixel_angle",
+                2.0f / (MathF.Abs(camera.GetCameraProjection().Y.Y) * halfSize.Y));
         _skyMat.SetShaderParameter("u_half_res_size", halfSize);
         _skyMat.SetShaderParameter("u_sun_dir", sunDirWorld);
         _skyMat.SetShaderParameter("u_sun_color", new Vector3(sunColor.R, sunColor.G, sunColor.B));
@@ -381,7 +412,7 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         _skyMat.SetShaderParameter("u_moon_flux", moonFlux);
         _skyMat.SetShaderParameter("u_star_limiting_mag", starLimitingMag);
         _skyMat.SetShaderParameter("u_local_adaptation_lux", MathF.Max(0.0f, localAdaptationLux));
-        _skyMat.SetShaderParameter("u_lcl_asl_m", lclClamped);
+        _skyMat.SetShaderParameter("u_lcl_asl_m", baseAsl);
         _skyMat.SetShaderParameter("u_cloud_top_asl_m", cloudTopAsl);
         _skyMat.SetShaderParameter("u_base_coverage", effectiveBaseCoverage);
         _skyMat.SetShaderParameter("u_overcast_stratus", overcastStratus);
@@ -423,19 +454,22 @@ public sealed partial class RockiesSkyClouds3D : Node3D
             _shadowMat.SetShaderParameter("u_shadow_span_m", ShadowSpanMeters);
             _shadowMat.SetShaderParameter("u_ref_ground_asl_m", (float)playerElevAslM);
             _shadowMat.SetShaderParameter("u_sun_dir", sunDirWorld);
-            _shadowMat.SetShaderParameter("u_wind_advect_xz", windAdvect);
-            _shadowMat.SetShaderParameter("u_lcl_asl_m", lclClamped);
+            _shadowMat.SetShaderParameter("u_group_phase", groupPhase);
+            _shadowMat.SetShaderParameter("u_warp_phase", warpPhase);
+            _shadowMat.SetShaderParameter("u_shape_phase", shapePhase);
+            _shadowMat.SetShaderParameter("u_lcl_asl_m", baseAsl);
             _shadowMat.SetShaderParameter("u_cloud_top_asl_m", cloudTopAsl);
             _shadowMat.SetShaderParameter("u_base_coverage", effectiveBaseCoverage);
             _shadowMat.SetShaderParameter("u_overcast_stratus", overcastStratus);
-            _shadowMat.SetShaderParameter("u_shadow_strength", 0.85f);
+            _shadowMat.SetShaderParameter("u_storm_dark_t", stormDarkT);
+            _shadowMat.SetShaderParameter("u_detail_phase", detailPhase);
             _shadowMat.SetShaderParameter("u_conv_count", convCount);
             _shadowMat.SetShaderParameter("u_conv_pos_rad", _convPosRad);
             _shadowMat.SetShaderParameter("u_conv_meta", _convMeta);
             _shadowMat.SetShaderParameter("u_conv_anvil", _convAnvil);
             _shadowMat.SetShaderParameter("u_front_plane", frontPlane);
             _shadowMat.SetShaderParameter("u_front_timing", frontTiming);
-            _shadowMat.SetShaderParameter("u_cam_world_xz", new Vector2((float)playerWorldX, (float)playerWorldZ));
+            _shadowMat.SetShaderParameter("u_cam_world_pos", camWorldPos);
             _shadowMat.SetShaderParameter("u_chinook_params", chinookParams);
 
             _shadowViewport.RenderTargetUpdateMode = SubViewport.UpdateMode.Once;
@@ -520,6 +554,24 @@ public sealed partial class RockiesSkyClouds3D : Node3D
             }
         }
 
+        // Cache the low-frequency value-noise lattice. The GPU interpolates eight corners in
+        // one texture lookup per octave, including on the four secondary sun rays.
+        const int latticeSize = 64;
+        var lattice = new byte[latticeSize * latticeSize * latticeSize];
+        for (int z = 0; z < latticeSize; z++)
+        for (int y = 0; y < latticeSize; y++)
+        for (int x = 0; x < latticeSize; x++)
+        {
+            int sx = x < latticeSize / 2 ? x : x - latticeSize;
+            int sy = y < latticeSize / 2 ? y : y - latticeSize;
+            int sz = z < latticeSize / 2 ? z : z - latticeSize;
+            // Same hash as the procedural value-noise field, sampled at signed lattice nodes.
+            static float Fract(float value) => value - MathF.Floor(value);
+            var p = new Vector3(Fract(sx * 443.8975f), Fract(sy * 397.2973f), Fract(sz * 491.1871f));
+            float dot = p.Dot(new Vector3(p.Y, p.X, p.Z) + Vector3.One * 19.19f);
+            lattice[(z * latticeSize + y) * latticeSize + x] = ToByte(Fract(((p.X + dot) + (p.Y + dot)) * (p.Z + dot)));
+        }
+        s_cloudLattice = CreateVolumeTexture3D(lattice, latticeSize, Image.Format.R8, 1);
         s_shapeTex = CreateVolumeTexture3D(shapeBytes, ShapeVolumeSize, Image.Format.Rgba8, 4);
         s_detailTex = CreateVolumeTexture3D(detailBytes, DetailVolumeSize, Image.Format.Rgb8, 3);
 

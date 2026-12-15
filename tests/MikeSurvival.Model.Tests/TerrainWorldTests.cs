@@ -5,9 +5,28 @@ namespace MikeSurvival.Model.Tests;
 public class TerrainWorldTests
 {
     [Fact]
+    public void SamplingDistantTerrainWaterAndCanopyDoesNotExpandStageACoverage()
+    {
+        using var field = new TerrainField(42);
+        long frozenBefore = field.VoronoiTerrain.CachedFrozenL3NodeCount;
+        foreach (int cellX in new[] { -350, 370 })
+        {
+            const int cellZ = -120;
+            Meter x = WorldGrid.CoordCenterMeters(WorldGridLevel.L3, cellX);
+            Meter z = WorldGrid.CoordCenterMeters(WorldGridLevel.L3, cellZ);
+            _ = field.SampleHorizonElevationMeters(x, z);
+            _ = field.SampleHorizonSurfaceAt(x, z);
+            _ = field.VoronoiTerrain.IsKnownHorizonTarn(x, z);
+            _ = field.SampleFarCanopySummary(cellX, cellZ, useHorizonElevation: true);
+        }
+        Assert.Equal(frozenBefore, field.VoronoiTerrain.CachedFrozenL3NodeCount);
+        Assert.Equal(0, field.VoronoiTerrain.PendingSolveQueueCount);
+    }
+
+    [Fact]
     public void InfiniteTerrainFieldCoversRealRockiesSurfaces()
     {
-        TerrainField field = TestTerrainCache.CreateFastStageA(42);
+        TerrainField field = TestTerrainCache.CreateWithCachedStageB(42);
         var seen = new HashSet<string>(StringComparer.Ordinal);
         for (int x = -6000; x <= 6000; x += 150)
         {
@@ -31,7 +50,7 @@ public class TerrainWorldTests
     [Fact]
     public void TerrainFieldIsContinuousAndFiniteAtMultiKilometerCoordinates()
     {
-        TerrainField field = TestTerrainCache.CreateFastStageA();
+        TerrainField field = TestTerrainCache.CreateWithCachedStageB();
         Meter xFar = Meter.Create(48_320.0);
         Meter zFar = Meter.Create(-73_910.0);
         double h0 = field.ElevationAt(xFar, zFar).Meters().ToDisplayDouble();
@@ -59,7 +78,7 @@ public class TerrainWorldTests
     [Fact]
     public void WalkingAcrossUnboundedTerrainMovesFreelyAndDrainsBody()
     {
-        TerrainField field = TestTerrainCache.CreateFastStageA();
+        TerrainField field = TestTerrainCache.CreateWithCachedStageB();
         var world = new TerrainWorld(field, WorldSeconds.Seconds(0.25));
         world.SetMovement(
             SpeedMps.Create(Meter.Create(1.4), Second.Create(1.0)),
@@ -81,7 +100,7 @@ public class TerrainWorldTests
     [Fact]
     public void TerrainWorldIsFrameRateInvariantForSameElapsedSpan()
     {
-        TerrainField field = TestTerrainCache.CreateFastStageA();
+        TerrainField field = TestTerrainCache.CreateWithCachedStageB();
         var worldA = new TerrainWorld(field, WorldSeconds.Seconds(0.25));
         var worldB = new TerrainWorld(field, WorldSeconds.Seconds(0.25));
 
@@ -173,7 +192,7 @@ public class TerrainWorldTests
     [Fact]
     public void AlpineStrataAndCragsStayContinuousWithStrongerLocalSlopeThanLowValleys()
     {
-        TerrainField field = TestTerrainCache.CreateFastStageA(42);
+        TerrainField field = TestTerrainCache.CreateWithCachedStageB(42);
         var alpineSlopes = new List<double>();
         var valleySlopes = new List<double>();
         double maxAlpineFineStepJump = 0.0;
@@ -266,8 +285,7 @@ public class TerrainWorldTests
 
             foreach (WorldFeature rock in rocks)
             {
-                double rockR = WorldCellStore.EstimateRockLandmarkRadiusMeters(
-                    rock.Kind, rock.HeightMeters, rock.ScaleFrac).Meters().ToDisplayDouble();
+                double rockR = WorldCellStore.RockFootprintRadiusMeters(rock).Meters().ToDisplayDouble();
                 double rx = rock.XMeters.Meters().ToDisplayDouble();
                 double rz = rock.ZMeters.Meters().ToDisplayDouble();
                 double dx = tx - rx;
@@ -354,7 +372,7 @@ public class TerrainWorldTests
     [Fact]
     public async System.Threading.Tasks.Task AsyncWeatherWindWorker_StressWithAdvanceAndDynamicWaterLogs_DrainsCleanlyWithoutRaces()
     {
-        using TerrainField field = TestTerrainCache.CreateFastStageA(20260412);
+        using TerrainField field = TestTerrainCache.CreateWithCachedStageB(20260412);
         using var world = new TerrainWorld(field)
         {
             UseDynamicWeather = true,
@@ -378,7 +396,19 @@ public class TerrainWorldTests
                     Meter.Create(offset), Meter.Create(-3.0),
                     sourceTag: 0);
                 if (iter % 4 == 3)
-                    field.DynamicWater.RemoveObstaclesByTag(0);
+                {
+                    // The weather worker may still be reading a captured set
+                    // when a later edit removes every player obstacle.
+                    var captured = field.DynamicWater.SnapshotPlayerObstacles();
+                    for (int i = 0; i < captured.Logs.Length + captured.Boulders.Length; i++)
+                        Assert.True(field.DynamicWater.RemoveNearestPlayerObstacle(
+                            Meter.Zero, Meter.Zero, Meter.Create(32)));
+                    Assert.NotEmpty(captured.Logs);
+                    Assert.NotEmpty(captured.Boulders);
+                    var cleared = field.DynamicWater.SnapshotPlayerObstacles();
+                    Assert.Empty(cleared.Logs);
+                    Assert.Empty(cleared.Boulders);
+                }
                 iter++;
             }
         });

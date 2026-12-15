@@ -11,23 +11,26 @@ namespace MikeSurvival.Godot;
 /// <summary>
 /// Renders active sparse 16 m × 16 m <see cref="DynamicWaterField"/> blocks as Forward+ refractive
 /// heightfield meshes, syncs player-placed logs and boulders to <see cref="DynamicWaterField.ObstacleRevision"/>,
-/// updates the <c>32×32</c> <c>u_dyn_mask_tex</c> handoff mask on static hydrology shaders, and provides
-/// an optional <c>F8</c> debug overlay showing active (green) vs. sleeping (blue) blocks.
+/// updates the <c>32×32</c> <c>u_dyn_mask_tex</c> handoff mask on watershed shaders, and provides
+/// an optional <c>F8</c> debug overlay showing wet (green) and dry (blue) blocks.
 /// </summary>
 public sealed partial class DynamicWaterRenderer3D : Node3D
 {
     private const int BlockCells = DynamicWaterField.BlockCells; // 64
+    private static readonly float BlockSpanMeters = (float)DynamicWaterField.BlockSpanMeters.Meters().ToDisplayDouble();
+    private static readonly float CellSizeMeters = (float)DynamicWaterField.CellSizeMeters.Meters().ToDisplayDouble();
     private const int GridVertsSide = BlockCells + 1;            // 65 (watertight 0..16 m)
     private const int VertCount = GridVertsSide * GridVertsSide; // 4225
+    private const int TextureSide = GridVertsSide + 2;
+    private const int TexelCount = TextureSide * TextureSide;
     private const int MaskGridSize = 32;                         // 32×32 blocks = 512×512 m
 
-    private const int TerrainGridSide = 18; // 0..17 m posts covering 0.125..16.125 m cell-center offsets
     private const int SurfBlocksSide = 8;                        // 8×8 blocks = 128×128 m rolling window
     private const int SurfTexelsPerBlock = 16;                   // 1.0 m texels (4×4 cell average)
     private const int SurfTexSize = SurfBlocksSide * SurfTexelsPerBlock; // 128×128
     private const float SurfaceUploadIntervalSec = 0.25f;        // <= 4 Hz throttled upload
-    private const int BlockTexAByteCount = VertCount * 4 * sizeof(float);  // 67,600 bytes per 65×65 RGBA32F texture
-    private const int BlockTexBByteCount = VertCount * 4 * sizeof(ushort); // 33,800 bytes per 65×65 RGBA16F texture
+    private const int BlockTexAByteCount = TexelCount * 4 * sizeof(float);
+    private const int BlockTexBByteCount = TexelCount * 4 * sizeof(ushort);
 
     private sealed class BlockVisual
     {
@@ -36,19 +39,11 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         public double OriginXMeters;
         public double OriginZMeters;
         public int BuiltVersion = -1;
-        public int BuiltTexBVersion = -1;
         public int LatestVersion;
         public int TerrainBedRevision = -1;
         public int LatestBlockBedRevision = -1;
-        public int TerrainSolvedBasinCount = -1;
-        public float[] TerrainGridHeights = new float[TerrainGridSide * TerrainGridSide];
-        public bool IsAwake;
         public bool HasWater;
-        public bool HasTexBInitialized;
-        public bool HadIce;
-        public bool NeedsNeighborRefresh;
         public float FxStrength = 1.0f;
-        public int WetCellCount;
         public float DebugApproxY;
         public MeshInstance3D MeshInst = null!;
         public ShaderMaterial Material = null!;
@@ -58,20 +53,19 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         public ImageTexture TexB = null!;
         public byte[] BytesA = new byte[BlockTexAByteCount];
         public byte[] BytesB = new byte[BlockTexBByteCount];
-        public float[] BufGridSurfY = new float[VertCount];
-        public float[] BufGridDepth = new float[VertCount];
-        public float[] BufGridVelX = new float[VertCount];
-        public float[] BufGridVelZ = new float[VertCount];
-        public float[] BufGridFroude = new float[VertCount];
-        public float[] BufGridTurb = new float[VertCount];
-        public float[] BufGridIce = new float[VertCount];
+        public Meter[] BufGridSurfY = new Meter[TexelCount];
+        public Meter[] BufGridDepth = new Meter[TexelCount];
+        public SpeedMps[] BufGridVelX = new SpeedMps[TexelCount];
+        public SpeedMps[] BufGridVelZ = new SpeedMps[TexelCount];
+        public FroudeNumber[] BufGridFroude = new FroudeNumber[TexelCount];
+        public Fraction[] BufGridTurb = new Fraction[TexelCount];
+        public Meter[] BufGridIce = new Meter[TexelCount];
     }
 
     private struct BlockPackWorkItem
     {
         public BlockVisual Entry;
         public int TargetVersion;
-        public bool UpdateTexB;
         public bool PackedOk;
     }
 
@@ -84,8 +78,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
     private readonly HashSet<(int Bx, int Bz)> _queuedThisFrame = new();
     private readonly List<BlockPackWorkItem> _rebuildQueue = new(64);
     private readonly List<(Node3D Node, double WorldX, double WorldY, double WorldZ)> _obstacleNodes = new();
-    private int _frameIndex;
-    private ArrayMesh _staticWaterMesh = null!;
+    private ArrayMesh _waterGridMesh = null!;
 
     private readonly byte[] _maskBytes = new byte[MaskGridSize * MaskGridSize];
     private Image _maskImage = null!;
@@ -94,21 +87,26 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
     private int _maskBaseBz = int.MinValue;
     private bool _maskDirty = true;
 
-    private readonly float[] _bufSnow = new float[BlockCells * BlockCells];
-    private readonly float[] _bufSoil = new float[BlockCells * BlockCells];
-    private readonly float[] _bufArmor = new float[BlockCells * BlockCells];
-    private readonly float[] _bufSubWet = new float[BlockCells * BlockCells];
-    private readonly float[] _bufDeposit = new float[BlockCells * BlockCells];
-    private readonly byte[] _surfBytes = new byte[SurfTexSize * SurfTexSize * 4];
-    private readonly float[] _surfFloat = new float[SurfTexSize * SurfTexSize * 4];
-    private readonly float[] _surfBlur = new float[SurfTexSize * SurfTexSize * 4];
+    private sealed class SurfaceScratch
+    {
+        public readonly Meter[] Snow = new Meter[BlockCells * BlockCells];
+        public readonly Fraction[] Wetness = new Fraction[BlockCells * BlockCells];
+        public readonly Meter[] Deposit = new Meter[BlockCells * BlockCells];
+    }
+
+    // Each column writes its own texels. Godot resources stay on the main thread.
+    private readonly SurfaceScratch[] _surfaceColumns =
+        Array.ConvertAll(new int[SurfBlocksSide], _ => new SurfaceScratch());
+    private int _nextSurfaceRow, _buildingBaseBx, _buildingBaseBz, _buildingRevision;
+    private bool _surfaceBlocksDirty;
+    private readonly byte[] _surfBytes = new byte[SurfTexSize * SurfTexSize * 3];
+    private readonly float[] _surfFloat = new float[SurfTexSize * SurfTexSize * 3];
+    private readonly float[] _surfBlur = new float[SurfTexSize * SurfTexSize * 3];
     private Image _surfImage = null!;
     private ImageTexture _surfTexture = null!;
     private int _surfBaseBx = int.MinValue;
     private int _surfBaseBz = int.MinValue;
     private int _syncedSurfaceRevision = -1;
-    private double _lastSurfaceFocusXMeters = double.NaN;
-    private double _lastSurfaceFocusZMeters = double.NaN;
     private float _surfaceTexCooldownSec;
     private ulong _lastSurfaceCheckTicksUsec;
     private ShaderMaterial _terrainMat = null!;
@@ -123,7 +121,6 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
     private MeshInstance3D _debugMeshInst = null!;
 
     private int _syncedObstacleRevision = -1;
-    private int _syncedGeologyCount = -1;
     private double _lastOriginXMeters = double.NaN;
     private double _lastOriginZMeters = double.NaN;
     private double _lastFocusXMeters = double.NaN;
@@ -134,15 +131,14 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
     public ShaderMaterial WaterMaterial => _waterMat;
     public float WaterFxLodDistanceMeters => _waterFxLodDistanceMeters;
     public int ActiveBlockCount => _blocks.Count;
-    public int AwakeBlockCount { get; private set; }
+    public int WetBlockCount { get; private set; }
     public int RebuiltBlocksLastFrame { get; private set; }
-    public double LastTerrainGridMs { get; private set; }
+    public double LastTerrainGridMs => 0.0;
     public double LastMeshRebuildMs { get; private set; }
     public double LastSurfaceTexMs { get; private set; }
     public double LastMaskTexMs { get; private set; }
     public double LastObstaclesMs { get; private set; }
 
-    private long _frameTerrainGridTicks;
 
     public bool DebugOverlayVisible
     {
@@ -157,7 +153,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
 
     public override void _Ready()
     {
-        BuildStaticWaterMesh();
+        BuildWaterGridMesh();
 
         _blocksRoot = new Node3D { Name = "DynamicWaterBlocks" };
         AddChild(_blocksRoot);
@@ -184,7 +180,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         _maskImage = Image.CreateEmpty(MaskGridSize, MaskGridSize, false, Image.Format.R8);
         _maskTexture = ImageTexture.CreateFromImage(_maskImage);
 
-        _surfImage = Image.CreateEmpty(SurfTexSize, SurfTexSize, false, Image.Format.Rgba8);
+        _surfImage = Image.CreateEmpty(SurfTexSize, SurfTexSize, false, Image.Format.Rgb8);
         _surfTexture = ImageTexture.CreateFromImage(_surfImage);
 
         Shader waterShader = GD.Load<Shader>("res://Shaders/dynamic_water.gdshader");
@@ -216,7 +212,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         if (_terrainMat != null && _surfTexture != null)
         {
             _terrainMat.SetShaderParameter("u_dyn_surface_tex", _surfTexture);
-            _terrainMat.SetShaderParameter("u_dyn_surface_span_m", SurfBlocksSide * DynamicWaterField.BlockSpanMeters);
+            _terrainMat.SetShaderParameter("u_dyn_surface_span_m", SurfBlocksSide * BlockSpanMeters);
         }
     }
 
@@ -291,7 +287,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             return 1.0f;
         float dist = MathF.Sqrt((float)BlockCenterDistSq(blk, focusXMeters, focusZMeters));
         float fadeStart = MathF.Max(0.0f, _waterFxLodDistanceMeters * 0.72f);
-        float fadeEnd = _waterFxLodDistanceMeters + DynamicWaterField.BlockSpanMeters * 0.5f;
+        float fadeEnd = _waterFxLodDistanceMeters + BlockSpanMeters * 0.5f;
         return 1.0f - GodotMath.SmoothStep01(fadeStart, fadeEnd, dist);
     }
 
@@ -307,7 +303,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
 
     /// <summary>
     /// Lock-free floating-origin rebase of all block meshes, obstacles, and shader origin uniforms.
-    /// Called unconditionally when the world floating origin shifts, even if the DynamicWater step lock is busy.
+    /// Called unconditionally when the world floating origin shifts.
     /// </summary>
     public void RebaseOrigin(double originXMeters, double originZMeters)
     {
@@ -339,12 +335,12 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
 
         if (_maskBaseBx != int.MinValue && _maskTexture != null)
         {
-            float maskOriginLocalX = (float)(_maskBaseBx * DynamicWaterField.BlockSpanMeters - originXMeters);
-            float maskOriginLocalZ = (float)(_maskBaseBz * DynamicWaterField.BlockSpanMeters - originZMeters);
+            float maskOriginLocalX = (float)(_maskBaseBx * BlockSpanMeters - originXMeters);
+            float maskOriginLocalZ = (float)(_maskBaseBz * BlockSpanMeters - originZMeters);
             SetHydrologyMaskUniforms(
                 WildernessAssets.HydrologyWaterMaterial,
                 new Vector2(maskOriginLocalX, maskOriginLocalZ),
-                MaskGridSize * DynamicWaterField.BlockSpanMeters);
+                MaskGridSize * BlockSpanMeters);
         }
         if (_surfBaseBx != int.MinValue && _terrainMat != null && _surfTexture != null)
             PushDynamicSurfaceUniforms(originXMeters, originZMeters);
@@ -360,7 +356,6 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
     {
         if (dynamicWater == null || _waterMat == null) return;
 
-        _frameTerrainGridTicks = 0;
         long meshRebuildTotalTicks = 0;
 
         bool originChanged = double.IsNaN(_lastOriginXMeters)
@@ -388,7 +383,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         _queuedThisFrame.Clear();
         _rebuildQueue.Clear();
 
-        int awakeCount = 0;
+        int wetCount = 0;
         int rebuiltCount = 0;
         bool blockSetChanged = false;
 
@@ -397,14 +392,14 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             DynamicWaterBlockSnapshot snap = _snapshots[i];
             var key = (snap.Bx, snap.Bz);
             _seenBlocks.Add(key);
-            if (snap.IsAwake)
-                awakeCount++;
+            if (snap.HasWater)
+                wetCount++;
 
             if (!_blocks.TryGetValue(key, out BlockVisual entry))
             {
-                var imgA = Image.CreateEmpty(GridVertsSide, GridVertsSide, false, Image.Format.Rgbaf);
+                var imgA = Image.CreateEmpty(TextureSide, TextureSide, false, Image.Format.Rgbaf);
                 var texA = ImageTexture.CreateFromImage(imgA);
-                var imgB = Image.CreateEmpty(GridVertsSide, GridVertsSide, false, Image.Format.Rgbah);
+                var imgB = Image.CreateEmpty(TextureSide, TextureSide, false, Image.Format.Rgbah);
                 var texB = ImageTexture.CreateFromImage(imgB);
                 var blockMat = (ShaderMaterial)_waterMat.Duplicate();
                 blockMat.SetShaderParameter("u_block_tex_a", texA);
@@ -415,7 +410,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                 var meshInst = new MeshInstance3D
                 {
                     Name = $"DynWater_{snap.Bx}_{snap.Bz}",
-                    Mesh = _staticWaterMesh,
+                    Mesh = _waterGridMesh,
                     MaterialOverride = blockMat,
                     CastShadow = GeometryInstance3D.ShadowCastingSetting.Off,
                     CustomAabb = new Aabb(new Vector3(-1f, -500f, -1f), new Vector3(18f, 3500f, 18f)),
@@ -469,38 +464,29 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                 entry.HasWater = snap.HasWater;
                 entry.MeshInst.Visible = snap.HasWater;
                 if (snap.HasWater)
-                    entry.BuiltTexBVersion = -1;
+                    entry.BuiltVersion = -1;
                 blockSetChanged = true;
                 MarkSeamReadersDirty(snap.Bx, snap.Bz);
             }
-            entry.IsAwake = snap.IsAwake;
-            entry.WetCellCount = snap.WetCellCount;
             entry.LatestVersion = snap.Version;
             entry.LatestBlockBedRevision = snap.BlockBedRevision;
 
             bool versionDirty = entry.BuiltVersion != snap.Version;
-            bool texBDirty = entry.BuiltTexBVersion != snap.Version;
             bool bedDirty = terrain != null && entry.TerrainBedRevision != snap.BlockBedRevision;
-            if (versionDirty || texBDirty || bedDirty || entry.NeedsNeighborRefresh)
+            if (versionDirty || bedDirty)
             {
-                if (versionDirty || bedDirty)
-                    MarkSeamReadersDirty(snap.Bx, snap.Bz);
+                MarkSeamReadersDirty(snap.Bx, snap.Bz);
 
                 if (!snap.HasWater)
                 {
                     entry.BuiltVersion = snap.Version;
-                    entry.BuiltTexBVersion = snap.Version;
                     if (terrain != null)
                         entry.TerrainBedRevision = snap.BlockBedRevision;
-                    entry.NeedsNeighborRefresh = false;
                     continue;
                 }
 
-                bool needsImmediate = entry.BuiltVersion < 0 || bedDirty || !entry.HasTexBInitialized;
-                bool onlyTexBDirty = !versionDirty && !bedDirty && !entry.NeedsNeighborRefresh && texBDirty;
-                TryQueueBlockRebuild(
-                    key, entry, snap.Version, focusXMeters, focusZMeters,
-                    needsImmediate, onlyTexBDirty, markNeighborRefreshOnSkip: false);
+                _rebuildQueue.Add(new BlockPackWorkItem { Entry = entry, TargetVersion = snap.Version });
+                _queuedThisFrame.Add(key);
             }
         }
 
@@ -523,7 +509,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             }
         }
 
-        // Refresh blocks whose East/South/SouthEast neighbor changed so shared 16 m border texels stay continuous.
+        // Refresh blocks whose halo changed so shared 16 m border texels stay continuous.
         foreach (var nbKey in _dirtyNeighborBlocks)
         {
             if (_queuedThisFrame.Contains(nbKey))
@@ -531,37 +517,18 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             if (!_blocks.TryGetValue(nbKey, out BlockVisual nbEntry) || !nbEntry.HasWater)
                 continue;
 
-            bool needsImmediate = nbEntry.BuiltVersion < 0 || !nbEntry.HasTexBInitialized;
-            TryQueueBlockRebuild(
-                nbKey, nbEntry, nbEntry.LatestVersion, focusXMeters, focusZMeters,
-                needsImmediate, onlyTexBDirty: false, markNeighborRefreshOnSkip: true);
+            _rebuildQueue.Add(new BlockPackWorkItem { Entry = nbEntry, TargetVersion = nbEntry.LatestVersion });
         }
 
         if (_rebuildQueue.Count > 0)
         {
-            bool hasTerrainGrid = terrain != null;
-            if (hasTerrainGrid)
-            {
-                int solvedBasinCount = terrain!.LocalFluvialErosion.StageBCoverage?.CachedSubBasinCount ?? 0;
-                for (int i = 0; i < _rebuildQueue.Count; i++)
-                {
-                    BlockVisual entry = _rebuildQueue[i].Entry;
-                    if (entry.TerrainBedRevision != entry.LatestBlockBedRevision
-                        || (entry.TerrainSolvedBasinCount != int.MaxValue && entry.TerrainSolvedBasinCount != solvedBasinCount))
-                    {
-                        RefreshBlockTerrainGrid(entry, terrain!, entry.LatestBlockBedRevision);
-                    }
-                }
-            }
 
             long tMesh0 = Stopwatch.GetTimestamp();
             int count = _rebuildQueue.Count;
             if (count == 1)
             {
                 BlockPackWorkItem item = _rebuildQueue[0];
-                bool updateTexB = item.UpdateTexB;
-                item.PackedOk = PackBlockVisual(item.Entry, dynamicWater, hasTerrainGrid, ref updateTexB);
-                item.UpdateTexB = updateTexB;
+                item.PackedOk = PackBlockVisual(item.Entry, dynamicWater);
                 _rebuildQueue[0] = item;
             }
             else
@@ -569,9 +536,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                 Parallel.For(0, count, i =>
                 {
                     BlockPackWorkItem item = _rebuildQueue[i];
-                    bool updateTexB = item.UpdateTexB;
-                    item.PackedOk = PackBlockVisual(item.Entry, dynamicWater, hasTerrainGrid, ref updateTexB);
-                    item.UpdateTexB = updateTexB;
+                    item.PackedOk = PackBlockVisual(item.Entry, dynamicWater);
                     _rebuildQueue[i] = item;
                 });
             }
@@ -582,42 +547,27 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                 if (!item.PackedOk) continue;
 
                 BlockVisual entry = item.Entry;
-                entry.ImgA.SetData(GridVertsSide, GridVertsSide, false, Image.Format.Rgbaf, entry.BytesA);
+                entry.ImgA.SetData(TextureSide, TextureSide, false, Image.Format.Rgbaf, entry.BytesA);
                 entry.TexA.Update(entry.ImgA);
-                if (item.UpdateTexB)
-                {
-                    entry.ImgB.SetData(GridVertsSide, GridVertsSide, false, Image.Format.Rgbah, entry.BytesB);
-                    entry.TexB.Update(entry.ImgB);
-                    entry.HasTexBInitialized = true;
-                    entry.BuiltTexBVersion = item.TargetVersion;
-                    entry.NeedsNeighborRefresh = false;
-                }
+                entry.ImgB.SetData(TextureSide, TextureSide, false, Image.Format.Rgbah, entry.BytesB);
+                entry.TexB.Update(entry.ImgB);
                 entry.BuiltVersion = item.TargetVersion;
+                entry.TerrainBedRevision = entry.LatestBlockBedRevision;
                 rebuiltCount++;
             }
             meshRebuildTotalTicks += Stopwatch.GetTimestamp() - tMesh0;
         }
-        _frameIndex++;
 
-        AwakeBlockCount = awakeCount;
+
+        WetBlockCount = wetCount;
         RebuiltBlocksLastFrame = rebuiltCount;
 
-        // Sync player-placed 3D obstacle meshes (SourceTag == 0) + live exhumed geology boulders or rebase positions.
-        // Only count rendered non-static geology boulders so routine 16 m block evictions of static cell lag boulders
-        // never tear down and rebuild _obstaclesRoot while walking along a creek.
+        // The terrain streamer owns geological deposits.
         long tObs0 = Stopwatch.GetTimestamp();
-        IReadOnlyList<DynamicWaterBoulderObstacle> geoBoulders = dynamicWater.GeologyBoulders;
-        int renderedGeoCount = 0;
-        for (int i = 0; i < geoBoulders.Count; i++)
-        {
-            if (!geoBoulders[i].IsStaticCellLagBoulder)
-                renderedGeoCount++;
-        }
-        if (_syncedObstacleRevision != dynamicWater.ObstacleRevision || _syncedGeologyCount != renderedGeoCount)
+        if (_syncedObstacleRevision != dynamicWater.ObstacleRevision)
         {
             RebuildPlayerObstacleMeshes(dynamicWater, originXMeters, originZMeters);
             _syncedObstacleRevision = dynamicWater.ObstacleRevision;
-            _syncedGeologyCount = renderedGeoCount;
         }
         else if (originChanged)
         {
@@ -625,211 +575,90 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         }
         long obstaclesTicks = Stopwatch.GetTimestamp() - tObs0;
 
-        // Update 32×32 static hydrology clip mask centered on player block.
+        // Update 32×32 watershed clip mask centered on player block.
         long tMask0 = Stopwatch.GetTimestamp();
         UpdateDynamicCoverageMask(focusXMeters, focusZMeters, originXMeters, originZMeters, blockSetChanged);
         long maskTicks = Stopwatch.GetTimestamp() - tMask0;
 
-        // Update 128×128 RGBA8 live snow/seepage/armor/deposit surface-state texture (throttled <= 4 Hz).
+        // Update 128×128 RGB8 live snow/seepage/deposit surface-state texture (throttled <= 4 Hz).
         long tSurf0 = Stopwatch.GetTimestamp();
+        if (blockSetChanged)
+        {
+            _surfaceBlocksDirty = true;
+            _nextSurfaceRow = 0;
+        }
         UpdateDynamicSurfaceStateTexture(dynamicWater, focusXMeters, focusZMeters, originXMeters, originZMeters);
         long surfaceTicks = Stopwatch.GetTimestamp() - tSurf0;
 
-        LastTerrainGridMs = GodotMath.TicksToMs(_frameTerrainGridTicks);
-        LastMeshRebuildMs = GodotMath.TicksToMs(Math.Max(0L, meshRebuildTotalTicks - _frameTerrainGridTicks));
+        LastMeshRebuildMs = GodotMath.TicksToMs(meshRebuildTotalTicks);
         LastObstaclesMs = GodotMath.TicksToMs(obstaclesTicks);
         LastMaskTexMs = GodotMath.TicksToMs(maskTicks);
         LastSurfaceTexMs = GodotMath.TicksToMs(surfaceTicks);
 
         // Update optional F8 debug wireframe overlay.
         if (_debugOverlayVisible)
-            RebuildDebugOverlay(originXMeters, originZMeters);
-    }
-
-    private void TryQueueBlockRebuild(
-        (int Bx, int Bz) key,
-        BlockVisual entry,
-        int targetVersion,
-        double focusXMeters,
-        double focusZMeters,
-        bool needsImmediate,
-        bool onlyTexBDirty,
-        bool markNeighborRefreshOnSkip)
-    {
-        double distSq = BlockCenterDistSq(entry, focusXMeters, focusZMeters);
-        bool isNear = distSq <= 24.0 * 24.0;
-        bool isStaggerTurn = ((entry.Bx + entry.Bz + _frameIndex) & 1) == 0;
-        bool updateTexB = needsImmediate || distSq <= 16.0 * 16.0 || isStaggerTurn;
-        bool canQueue = onlyTexBDirty ? updateTexB : (needsImmediate || isNear || isStaggerTurn);
-
-        if (canQueue)
-        {
-            _rebuildQueue.Add(new BlockPackWorkItem
-            {
-                Entry = entry,
-                TargetVersion = targetVersion,
-                UpdateTexB = updateTexB,
-            });
-            _queuedThisFrame.Add(key);
-            if (markNeighborRefreshOnSkip && !updateTexB)
-                entry.NeedsNeighborRefresh = true;
-        }
-        else if (markNeighborRefreshOnSkip)
-        {
-            entry.NeedsNeighborRefresh = true;
-        }
+            RebuildDebugOverlay(originXMeters, originZMeters, terrain);
     }
 
     private static double BlockCenterDistSq(BlockVisual entry, double focusXMeters, double focusZMeters)
     {
-        double cx = entry.OriginXMeters + DynamicWaterField.BlockSpanMeters * 0.5;
-        double cz = entry.OriginZMeters + DynamicWaterField.BlockSpanMeters * 0.5;
+        double cx = entry.OriginXMeters + BlockSpanMeters * 0.5;
+        double cz = entry.OriginZMeters + BlockSpanMeters * 0.5;
         double dx = cx - focusXMeters;
         double dz = cz - focusZMeters;
         return dx * dx + dz * dz;
     }
 
-    private void RefreshBlockTerrainGrid(BlockVisual entry, TerrainField terrain, int blockBedRevision)
-    {
-        long tGrid0 = Stopwatch.GetTimestamp();
-        double ox = entry.OriginXMeters;
-        double oz = entry.OriginZMeters;
-        StageBCoverageManager stageB = terrain.LocalFluvialErosion.StageBCoverage;
-        DynamicWaterField dynWater = terrain.DynamicWater;
-        bool hasBedEdits = dynWater.HasBedEdits;
-        bool allSolved = true;
-
-        for (int gz = 0; gz < TerrainGridSide; gz++)
-        {
-            Meter zm = Meter.Create(oz + gz);
-            int row = gz * TerrainGridSide;
-            for (int gx = 0; gx < TerrainGridSide; gx++)
-            {
-                Meter xm = Meter.Create(ox + gx);
-                double hMeters;
-                if (stageB != null
-                    && stageB.TrySampleSolvedAt(xm, zm, includeGeology: false, flowScaleFrac: Fraction.One, out LocalFluvialSample solved))
-                {
-                    hMeters = solved.SurfaceElevMeters.Meters().ToDisplayDouble();
-                }
-                else
-                {
-                    allSolved = false;
-                    hMeters = terrain.SampleMacroElevationMeters(xm, zm).Meters().ToDisplayDouble();
-                }
-
-                if (hasBedEdits)
-                {
-                    hMeters = Math.Clamp(
-                        hMeters + dynWater.SampleBedDeltaMeters(xm, zm).Meters().ToDisplayDouble(),
-                        1.0,
-                        20000.0);
-                }
-                entry.TerrainGridHeights[row + gx] = (float)hMeters;
-            }
-        }
-        entry.TerrainBedRevision = blockBedRevision;
-        entry.TerrainSolvedBasinCount = allSolved
-            ? int.MaxValue
-            : (stageB?.CachedSubBasinCount ?? 0);
-        _frameTerrainGridTicks += Stopwatch.GetTimestamp() - tGrid0;
-    }
 
     private static bool PackBlockVisual(
         BlockVisual entry,
-        DynamicWaterField dynamicWater,
-        bool hasTerrainGrid,
-        ref bool updateTexB)
+        DynamicWaterField dynamicWater)
     {
         if (!dynamicWater.FillBlockVisualGrid65(
                 entry.Bx, entry.Bz,
                 entry.BufGridSurfY, entry.BufGridDepth, entry.BufGridVelX, entry.BufGridVelZ,
-                entry.BufGridFroude, entry.BufGridTurb, entry.BufGridIce))
+                entry.BufGridFroude, entry.BufGridTurb, entry.BufGridIce, includeHalo: true))
         {
             return false;
         }
 
-        const float dx = DynamicWaterField.CellSizeMeters; // 0.25 m
-        const float halfCell = dx * 0.5f;                  // 0.125 m cell-center offset matching WaterBlock
-        float[] surfYArr = entry.BufGridSurfY;
-        float[] depthArr = entry.BufGridDepth;
-        float[] velXArr = entry.BufGridVelX;
-        float[] velZArr = entry.BufGridVelZ;
-        float[] froudeArr = entry.BufGridFroude;
-        float[] turbArr = entry.BufGridTurb;
-        float[] iceArr = entry.BufGridIce;
-
-        bool hasAnyIce = false;
-        for (int i = 0; i < VertCount; i++)
-        {
-            if (iceArr[i] > 1e-4f)
-            {
-                hasAnyIce = true;
-                break;
-            }
-        }
-        if (hasAnyIce || entry.HadIce)
-            updateTexB = true;
-        entry.HadIce = hasAnyIce;
+        var surfYArr = entry.BufGridSurfY;
+        var depthArr = entry.BufGridDepth;
+        var velXArr = entry.BufGridVelX;
+        var velZArr = entry.BufGridVelZ;
+        var froudeArr = entry.BufGridFroude;
+        var turbArr = entry.BufGridTurb;
+        var iceArr = entry.BufGridIce;
 
         Span<float> dstA = MemoryMarshal.Cast<byte, float>(entry.BytesA.AsSpan());
-        Span<ushort> dstB = updateTexB ? MemoryMarshal.Cast<byte, ushort>(entry.BytesB.AsSpan()) : default;
+        Span<ushort> dstB = MemoryMarshal.Cast<byte, ushort>(entry.BytesB.AsSpan());
 
         float sumWetY = 0f;
         int wetYCount = 0;
 
-        for (int vz = 0; vz < GridVertsSide; vz++)
+        for (int vz = 0; vz < TextureSide; vz++)
         {
-            float lz = vz * dx;
-            int rowBase = vz * GridVertsSide;
-            for (int vx = 0; vx < GridVertsSide; vx++)
+            int rowBase = vz * TextureSide;
+            for (int vx = 0; vx < TextureSide; vx++)
             {
                 int idx = rowBase + vx;
-                float rawSurfY = surfYArr[idx];
-                float depth = depthArr[idx];
-                float velX = velXArr[idx];
-                float velZ = velZArr[idx];
+                float rawSurfY = (float)surfYArr[idx].Meters().ToDisplayDouble();
+                float depth = (float)depthArr[idx].Meters().ToDisplayDouble();
+                float velX = (float)velXArr[idx].Mps().ToDisplayDouble();
+                float velZ = (float)velZArr[idx].Mps().ToDisplayDouble();
 
-                float lx = vx * dx;
-                float terrainTriY = hasTerrainGrid ? SampleBlockTerrainTriangleHeight(entry, lx + halfCell, lz + halfCell) : 0f;
-
-                float renderedY;
-                float edgeAlpha;
-                float outIce = iceArr[idx];
+                float renderedY = rawSurfY;
+                float edgeAlpha = GodotMath.SmoothStep01(0.004f, 0.045f, depth);
+                float outIce = (float)iceArr[idx].Meters().ToDisplayDouble();
                 if (depth > 0.004f)
                 {
-                    if (hasTerrainGrid && depth > 0.015f && rawSurfY > terrainTriY - 0.04f)
-                    {
-                        float fade = GodotMath.SmoothStep01(0.015f, 0.055f, depth);
-                        float clearance = (0.006f + MathF.Min(depth, 0.06f) * 0.12f) * fade;
-                        renderedY = MathF.Max(rawSurfY, terrainTriY + clearance);
-                    }
-                    else
-                    {
-                        renderedY = rawSurfY;
-                    }
-                    edgeAlpha = GodotMath.SmoothStep01(0.004f, 0.045f, depth);
-                    sumWetY += renderedY;
+                    sumWetY += rawSurfY;
                     wetYCount++;
                 }
                 else
                 {
-                    // Tuck dry / near-dry shore vertices cleanly below local terrain and never uphill above
-                    // adjacent water surfaces so zero flat water triangle can pierce sloped dry banks.
-                    float bankTuckY = (hasTerrainGrid ? terrainTriY : rawSurfY) - 0.08f;
-                    float wetRefY = float.PositiveInfinity;
-                    if (vx > 0 && depthArr[idx - 1] > 0.004f)
-                        wetRefY = MathF.Min(wetRefY, surfYArr[idx - 1]);
-                    if (vx + 1 < GridVertsSide && depthArr[idx + 1] > 0.004f)
-                        wetRefY = MathF.Min(wetRefY, surfYArr[idx + 1]);
-                    if (vz > 0 && depthArr[idx - GridVertsSide] > 0.004f)
-                        wetRefY = MathF.Min(wetRefY, surfYArr[idx - GridVertsSide]);
-                    if (vz + 1 < GridVertsSide && depthArr[idx + GridVertsSide] > 0.004f)
-                        wetRefY = MathF.Min(wetRefY, surfYArr[idx + GridVertsSide]);
-                    renderedY = float.IsFinite(wetRefY) ? MathF.Min(bankTuckY, wetRefY) : bankTuckY;
-                    depth = 0.0f;
-                    outIce = 0.0f;
-                    edgeAlpha = 0.0f;
+                    depth = 0f;
+                    outIce = 0f;
                 }
 
                 int p = idx * 4;
@@ -838,13 +667,10 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                 dstA[p + 2] = velX;
                 dstA[p + 3] = velZ;
 
-                if (updateTexB)
-                {
-                    dstB[p + 0] = BitConverter.HalfToUInt16Bits((Half)froudeArr[idx]);
-                    dstB[p + 1] = BitConverter.HalfToUInt16Bits((Half)turbArr[idx]);
-                    dstB[p + 2] = BitConverter.HalfToUInt16Bits((Half)edgeAlpha);
-                    dstB[p + 3] = BitConverter.HalfToUInt16Bits((Half)outIce);
-                }
+                dstB[p + 0] = BitConverter.HalfToUInt16Bits((Half)froudeArr[idx].Number().ToDisplayDouble());
+                dstB[p + 1] = BitConverter.HalfToUInt16Bits((Half)turbArr[idx].ToDisplayDouble());
+                dstB[p + 2] = BitConverter.HalfToUInt16Bits((Half)edgeAlpha);
+                dstB[p + 3] = BitConverter.HalfToUInt16Bits((Half)outIce);
             }
         }
 
@@ -855,34 +681,17 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
 
     private void MarkSeamReadersDirty(int bx, int bz)
     {
-        // FillVisualGrid65 reads East (bx+1, bz), South (bx, bz+1), and South-East (bx+1, bz+1),
-        // so only those three adjacent blocks depend on (bx, bz)'s border cells.
-        _dirtyNeighborBlocks.Add((bx - 1, bz));
-        _dirtyNeighborBlocks.Add((bx, bz - 1));
-        _dirtyNeighborBlocks.Add((bx - 1, bz - 1));
+        for (int dz = -1; dz <= 1; dz++)
+            for (int dx = -1; dx <= 1; dx++)
+                if (dx != 0 || dz != 0)
+                    _dirtyNeighborBlocks.Add((bx + dx, bz + dz));
     }
 
-    private static float SampleBlockTerrainTriangleHeight(BlockVisual entry, float lx, float lz)
-    {
-        int ix = Math.Clamp((int)MathF.Floor(lx), 0, TerrainGridSide - 2);
-        int iz = Math.Clamp((int)MathF.Floor(lz), 0, TerrainGridSide - 2);
-        float fx = Math.Clamp(lx - ix, 0f, 1f);
-        float fz = Math.Clamp(lz - iz, 0f, 1f);
-        int i00 = iz * TerrainGridSide + ix;
-        int i10 = i00 + 1;
-        int i01 = i00 + TerrainGridSide;
-        int i11 = i01 + 1;
-        float h00 = entry.TerrainGridHeights[i00];
-        float h10 = entry.TerrainGridHeights[i10];
-        float h01 = entry.TerrainGridHeights[i01];
-        float h11 = entry.TerrainGridHeights[i11];
-        return TerrainStreamer3D.InterpolateQuadTriangleHeight(h00, h10, h01, h11, fx, fz);
-    }
 
-    private void BuildStaticWaterMesh()
+    private void BuildWaterGridMesh()
     {
-        const float dx = DynamicWaterField.CellSizeMeters; // 0.25 m
-        const float halfCell = dx * 0.5f;                  // 0.125 m cell-center alignment
+        float dx = CellSizeMeters; // 0.25 m
+        float halfCell = dx * 0.5f;                  // 0.125 m cell-center alignment
         var verts = new Vector3[VertCount];
         var normals = new Vector3[VertCount];
         var uvs = new Vector2[VertCount];
@@ -929,9 +738,9 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         arrays[(int)Mesh.ArrayType.TexUV] = uvs;
         arrays[(int)Mesh.ArrayType.Index] = indices;
 
-        _staticWaterMesh = new ArrayMesh();
-        _staticWaterMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
-        _staticWaterMesh.CustomAabb = new Aabb(new Vector3(-1f, -500f, -1f), new Vector3(18f, 3500f, 18f));
+        _waterGridMesh = new ArrayMesh();
+        _waterGridMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
+        _waterGridMesh.CustomAabb = new Aabb(new Vector3(-1f, -500f, -1f), new Vector3(18f, 3500f, 18f));
     }
 
     private void UpdateDynamicCoverageMask(
@@ -941,8 +750,8 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         double originZMeters,
         bool blockSetChanged)
     {
-        int centerBx = (int)Math.Floor(focusXMeters / DynamicWaterField.BlockSpanMeters);
-        int centerBz = (int)Math.Floor(focusZMeters / DynamicWaterField.BlockSpanMeters);
+        int centerBx = (int)Math.Floor(focusXMeters / BlockSpanMeters);
+        int centerBz = (int)Math.Floor(focusZMeters / BlockSpanMeters);
         int baseBx = centerBx - (MaskGridSize / 2);
         int baseBz = centerBz - (MaskGridSize / 2);
 
@@ -992,11 +801,11 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             _maskDirty = false;
         }
 
-        const double halfCellM = DynamicWaterField.CellSizeMeters * 0.5;
-        float maskOriginLocalX = (float)(_maskBaseBx * DynamicWaterField.BlockSpanMeters + halfCellM - originXMeters);
-        float maskOriginLocalZ = (float)(_maskBaseBz * DynamicWaterField.BlockSpanMeters + halfCellM - originZMeters);
+        double halfCellM = CellSizeMeters * 0.5;
+        float maskOriginLocalX = (float)(_maskBaseBx * BlockSpanMeters + halfCellM - originXMeters);
+        float maskOriginLocalZ = (float)(_maskBaseBz * BlockSpanMeters + halfCellM - originZMeters);
         var maskOrigin = new Vector2(maskOriginLocalX, maskOriginLocalZ);
-        const float maskSpanMeters = MaskGridSize * DynamicWaterField.BlockSpanMeters; // 512 m
+        float maskSpanMeters = MaskGridSize * BlockSpanMeters; // 512 m
 
         SetHydrologyMaskUniforms(WildernessAssets.HydrologyWaterMaterial, maskOrigin, maskSpanMeters);
     }
@@ -1082,24 +891,12 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             DynamicWaterBoulderObstacle b = boulders[i];
             if (b.SourceTag != 0)
                 continue;
-            AddBoulderObstacleMesh(b, "DynBoulder", castShadow: false, originXMeters, originZMeters);
-        }
-
-        IReadOnlyList<DynamicWaterBoulderObstacle> geoBoulders = dynamicWater.GeologyBoulders;
-        for (int i = 0; i < geoBoulders.Count; i++)
-        {
-            DynamicWaterBoulderObstacle gb = geoBoulders[i];
-            if (gb.IsStaticCellLagBoulder)
-                continue;
-            bool castShadow = gb.HeightMeters.Meters().ToDisplayDouble() >= 0.25;
-            AddBoulderObstacleMesh(gb, "GeoBoulder", castShadow: castShadow, originXMeters, originZMeters);
+            AddBoulderObstacleMesh(b, originXMeters, originZMeters);
         }
     }
 
     private void AddBoulderObstacleMesh(
         DynamicWaterBoulderObstacle boulder,
-        string namePrefix,
-        bool castShadow,
         double originXMeters,
         double originZMeters)
     {
@@ -1108,7 +905,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         double bz = boulder.CenterZMeters.Meters().ToDisplayDouble();
         var inst = new MeshInstance3D
         {
-            Name = $"{namePrefix}_{boulder.Id}",
+            Name = $"DynBoulder_{boulder.Id}",
             Mesh = BuildBoulderDomeMesh(boulder),
             MaterialOverride = _boulderMat,
             Position = new Vector3(
@@ -1116,11 +913,90 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                 (float)by,
                 (float)(bz - originZMeters)),
         };
-        inst.CastShadow = castShadow
-            ? GeometryInstance3D.ShadowCastingSetting.On
-            : GeometryInstance3D.ShadowCastingSetting.Off;
+        inst.CastShadow = GeometryInstance3D.ShadowCastingSetting.Off;
         _obstaclesRoot.AddChild(inst);
         _obstacleNodes.Add((inst, bx, by, bz));
+    }
+
+    private void PackSurfaceBlock(DynamicWaterField dynamicWater, int baseBx, int baseBz, int bxOff, int bzOff)
+    {
+        const float inv16 = 1.0f / 16.0f;
+        var scratch = _surfaceColumns[bxOff];
+        int bz = baseBz + bzOff;
+        int dstBlockZ = bzOff * SurfTexelsPerBlock;
+        int bx = baseBx + bxOff;
+        if (!dynamicWater.FillBlockSurfaceStateArrays(
+                bx, bz, scratch.Snow, scratch.Wetness, scratch.Deposit))
+        {
+            return;
+        }
+
+        // Identify any unallocated neighbor blocks in the 3x3 ring so values feather
+        // smoothly to zero before reaching an unallocated 16 m block boundary.
+        int unallocMask = 0;
+        int bit = 0;
+        for (int ndz = -1; ndz <= 1; ndz++)
+        {
+            for (int ndx = -1; ndx <= 1; ndx++)
+            {
+                if (ndx == 0 && ndz == 0) continue;
+                if (!_seenBlocks.Contains((bx + ndx, bz + ndz)))
+                    unallocMask |= 1 << bit;
+                bit++;
+            }
+        }
+
+        int dstBlockX = bxOff * SurfTexelsPerBlock;
+        for (int tz = 0; tz < SurfTexelsPerBlock; tz++)
+        {
+            int cz0 = tz * 4;
+            int dstRow = ((dstBlockZ + tz) * SurfTexSize + dstBlockX) * 3;
+            for (int tx = 0; tx < SurfTexelsPerBlock; tx++)
+            {
+                float feather = 1.0f;
+                if (unallocMask != 0)
+                {
+                    float minDistSq = 1e6f;
+                    int nb = 0;
+                    for (int ndz = -1; ndz <= 1; ndz++)
+                    {
+                        float ez = ndz < 0 ? (tz + 0.5f) : (ndz > 0 ? (15.5f - tz) : 0f);
+                        for (int ndx = -1; ndx <= 1; ndx++)
+                        {
+                            if (ndx == 0 && ndz == 0) continue;
+                            if ((unallocMask & (1 << nb)) != 0)
+                            {
+                                float ex = ndx < 0 ? (tx + 0.5f) : (ndx > 0 ? (15.5f - tx) : 0f);
+                                float dSq = ex * ex + ez * ez;
+                                if (dSq < minDistSq) minDistSq = dSq;
+                            }
+                            nb++;
+                        }
+                    }
+                    float dist = MathF.Sqrt(minDistSq);
+                    feather = GodotMath.SmoothStep01(0.5f, 4.0f, dist);
+                }
+
+                int cx0 = tx * 4;
+                float sumSnow = 0f, sumSub = 0f, sumDep = 0f;
+                for (int dz = 0; dz < 4; dz++)
+                {
+                    int srcRow = (cz0 + dz) * BlockCells + cx0;
+                    for (int dx = 0; dx < 4; dx++)
+                    {
+                        int si = srcRow + dx;
+                        sumSnow += (float)scratch.Snow[si].Meters().ToDisplayDouble();
+                        sumSub += (float)scratch.Wetness[si].ToDisplayDouble();
+                        sumDep += (float)scratch.Deposit[si].Meters().ToDisplayDouble();
+                    }
+                }
+
+                int p = dstRow + tx * 3;
+                _surfFloat[p + 0] = Math.Clamp(sumSnow * inv16 / 1.2f, 0f, 1f) * feather;
+                _surfFloat[p + 1] = Math.Clamp(sumSub * inv16, 0f, 1f) * feather;
+                _surfFloat[p + 2] = Math.Clamp(sumDep * inv16 / 0.35f, 0f, 1f) * feather;
+            }
+        }
     }
 
     private void UpdateDynamicSurfaceStateTexture(
@@ -1140,131 +1016,52 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         _lastSurfaceCheckTicksUsec = nowUsec;
         _surfaceTexCooldownSec = Math.Max(0f, _surfaceTexCooldownSec - Math.Min(elapsedSec, 0.25f));
 
-        int centerBx = (int)Math.Floor(focusXMeters / DynamicWaterField.BlockSpanMeters);
-        int centerBz = (int)Math.Floor(focusZMeters / DynamicWaterField.BlockSpanMeters);
+        int centerBx = (int)Math.Floor(focusXMeters / BlockSpanMeters);
+        int centerBz = (int)Math.Floor(focusZMeters / BlockSpanMeters);
         int baseBx = centerBx - (SurfBlocksSide / 2);
         int baseBz = centerBz - (SurfBlocksSide / 2);
 
-        bool revChanged = _syncedSurfaceRevision != dynamicWater.SurfaceStateRevision;
-        bool movedAtLeast2m = double.IsNaN(_lastSurfaceFocusXMeters)
-            || Math.Abs(focusXMeters - _lastSurfaceFocusXMeters) >= 2.0
-            || Math.Abs(focusZMeters - _lastSurfaceFocusZMeters) >= 2.0;
+        int revision = dynamicWater.SurfaceStateRevision;
+        bool changed = _surfaceBlocksDirty || revision != _syncedSurfaceRevision ||
+                       baseBx != _surfBaseBx || baseBz != _surfBaseBz;
+        if (_buildingBaseBx != baseBx || _buildingBaseBz != baseBz || _buildingRevision != revision)
+            _nextSurfaceRow = 0;
 
-        if (_syncedSurfaceRevision >= 0 && !revChanged && !movedAtLeast2m)
+        if (changed && _surfaceTexCooldownSec <= 0f)
         {
-            PushDynamicSurfaceUniforms(originXMeters, originZMeters);
-            return;
+            if (_nextSurfaceRow == 0)
+            {
+                _buildingBaseBx = baseBx;
+                _buildingBaseBz = baseBz;
+                _buildingRevision = revision;
+                Array.Clear(_surfFloat, 0, _surfFloat.Length);
+            }
+            int row = _nextSurfaceRow++;
+            Parallel.For(0, SurfBlocksSide, column => PackSurfaceBlock(dynamicWater, baseBx, baseBz, column, row));
+            if (dynamicWater.SurfaceStateRevision != revision)
+                _nextSurfaceRow = 0;
         }
 
-        bool windowMoved = baseBx != _surfBaseBx || baseBz != _surfBaseBz;
-        bool throttleReady = _syncedSurfaceRevision < 0 || _surfaceTexCooldownSec <= 0f;
-
-        if ((windowMoved || revChanged) && throttleReady)
+        if (_nextSurfaceRow == SurfBlocksSide)
         {
-            Array.Clear(_surfFloat, 0, _surfFloat.Length);
-            const float inv16 = 1.0f / 16.0f;
-
-            for (int bzOff = 0; bzOff < SurfBlocksSide; bzOff++)
-            {
-                int bz = baseBz + bzOff;
-                int dstBlockZ = bzOff * SurfTexelsPerBlock;
-                for (int bxOff = 0; bxOff < SurfBlocksSide; bxOff++)
-                {
-                    int bx = baseBx + bxOff;
-                    if (!dynamicWater.FillBlockSurfaceStateArrays(
-                            bx, bz, _bufSnow, _bufSoil, _bufArmor, _bufSubWet, _bufDeposit))
-                    {
-                        continue;
-                    }
-
-                    // Identify any unallocated neighbor blocks in the 3x3 ring so values feather
-                    // smoothly to zero before reaching an unallocated 16 m block boundary.
-                    int unallocMask = 0;
-                    int bit = 0;
-                    for (int ndz = -1; ndz <= 1; ndz++)
-                    {
-                        for (int ndx = -1; ndx <= 1; ndx++)
-                        {
-                            if (ndx == 0 && ndz == 0) continue;
-                            if (!_seenBlocks.Contains((bx + ndx, bz + ndz)))
-                                unallocMask |= 1 << bit;
-                            bit++;
-                        }
-                    }
-
-                    int dstBlockX = bxOff * SurfTexelsPerBlock;
-                    for (int tz = 0; tz < SurfTexelsPerBlock; tz++)
-                    {
-                        int cz0 = tz * 4;
-                        int dstRow = ((dstBlockZ + tz) * SurfTexSize + dstBlockX) * 4;
-                        for (int tx = 0; tx < SurfTexelsPerBlock; tx++)
-                        {
-                            float feather = 1.0f;
-                            if (unallocMask != 0)
-                            {
-                                float minDistSq = 1e6f;
-                                int nb = 0;
-                                for (int ndz = -1; ndz <= 1; ndz++)
-                                {
-                                    float ez = ndz < 0 ? (tz + 0.5f) : (ndz > 0 ? (15.5f - tz) : 0f);
-                                    for (int ndx = -1; ndx <= 1; ndx++)
-                                    {
-                                        if (ndx == 0 && ndz == 0) continue;
-                                        if ((unallocMask & (1 << nb)) != 0)
-                                        {
-                                            float ex = ndx < 0 ? (tx + 0.5f) : (ndx > 0 ? (15.5f - tx) : 0f);
-                                            float dSq = ex * ex + ez * ez;
-                                            if (dSq < minDistSq) minDistSq = dSq;
-                                        }
-                                        nb++;
-                                    }
-                                }
-                                float dist = MathF.Sqrt(minDistSq);
-                                feather = GodotMath.SmoothStep01(0.5f, 4.0f, dist);
-                            }
-
-                            int cx0 = tx * 4;
-                            float sumSnow = 0f, sumSub = 0f, sumArm = 0f, sumDep = 0f;
-                            for (int dz = 0; dz < 4; dz++)
-                            {
-                                int srcRow = (cz0 + dz) * BlockCells + cx0;
-                                for (int dx = 0; dx < 4; dx++)
-                                {
-                                    int si = srcRow + dx;
-                                    sumSnow += _bufSnow[si];
-                                    sumSub += _bufSubWet[si];
-                                    sumArm += _bufArmor[si];
-                                    sumDep += _bufDeposit[si];
-                                }
-                            }
-
-                            int p = dstRow + tx * 4;
-                            _surfFloat[p + 0] = Math.Clamp(sumSnow * inv16 / 1.2f, 0f, 1f) * feather;
-                            _surfFloat[p + 1] = Math.Clamp(sumSub * inv16, 0f, 1f) * feather;
-                            _surfFloat[p + 2] = Math.Clamp(sumArm * inv16, 0f, 1f) * feather;
-                            _surfFloat[p + 3] = Math.Clamp(sumDep * inv16 / 0.35f, 0f, 1f) * feather;
-                        }
-                    }
-                }
-            }
-
+            _nextSurfaceRow = 0;
             // Separable [0.25, 0.50, 0.25] blur eliminates remaining 1 m texel stepping along creek edges.
             for (int y = 0; y < SurfTexSize; y++)
             {
-                int rowOff = y * SurfTexSize * 4;
+                int rowOff = y * SurfTexSize * 3;
                 for (int x = 0; x < SurfTexSize; x++)
                 {
                     int xL = x > 0 ? x - 1 : 0;
                     int xR = x < SurfTexSize - 1 ? x + 1 : SurfTexSize - 1;
-                    int pC = rowOff + x * 4;
-                    int pL = rowOff + xL * 4;
-                    int pR = rowOff + xR * 4;
-                    for (int c = 0; c < 4; c++)
+                    int pC = rowOff + x * 3;
+                    int pL = rowOff + xL * 3;
+                    int pR = rowOff + xR * 3;
+                    for (int c = 0; c < 3; c++)
                         _surfBlur[pC + c] = 0.25f * _surfFloat[pL + c] + 0.50f * _surfFloat[pC + c] + 0.25f * _surfFloat[pR + c];
                 }
             }
 
-            int stride = SurfTexSize * 4;
+            int stride = SurfTexSize * 3;
             for (int y = 0; y < SurfTexSize; y++)
             {
                 int yU = y > 0 ? y - 1 : 0;
@@ -1274,8 +1071,8 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                 int rowD = yD * stride;
                 for (int x = 0; x < SurfTexSize; x++)
                 {
-                    int off = x * 4;
-                    for (int c = 0; c < 4; c++)
+                    int off = x * 3;
+                    for (int c = 0; c < 3; c++)
                     {
                         float v = 0.25f * _surfBlur[rowU + off + c] + 0.50f * _surfBlur[rowC + off + c] + 0.25f * _surfBlur[rowD + off + c];
                         _surfBytes[rowC + off + c] = GodotMath.ClampByte(v);
@@ -1283,13 +1080,12 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                 }
             }
 
-            _surfImage.SetData(SurfTexSize, SurfTexSize, false, Image.Format.Rgba8, _surfBytes);
+            _surfImage.SetData(SurfTexSize, SurfTexSize, false, Image.Format.Rgb8, _surfBytes);
             _surfTexture.Update(_surfImage);
             _surfBaseBx = baseBx;
             _surfBaseBz = baseBz;
-            _syncedSurfaceRevision = dynamicWater.SurfaceStateRevision;
-            _lastSurfaceFocusXMeters = focusXMeters;
-            _lastSurfaceFocusZMeters = focusZMeters;
+            _syncedSurfaceRevision = revision;
+            _surfaceBlocksDirty = false;
             _surfaceTexCooldownSec = SurfaceUploadIntervalSec;
         }
 
@@ -1299,11 +1095,11 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
 
     private void PushDynamicSurfaceUniforms(double originXMeters, double originZMeters)
     {
-        float surfOriginLocalX = (float)(_surfBaseBx * DynamicWaterField.BlockSpanMeters - originXMeters);
-        float surfOriginLocalZ = (float)(_surfBaseBz * DynamicWaterField.BlockSpanMeters - originZMeters);
+        float surfOriginLocalX = (float)(_surfBaseBx * BlockSpanMeters - originXMeters);
+        float surfOriginLocalZ = (float)(_surfBaseBz * BlockSpanMeters - originZMeters);
         _terrainMat.SetShaderParameter("u_dyn_surface_tex", _surfTexture);
         _terrainMat.SetShaderParameter("u_dyn_surface_origin_xz", new Vector2(surfOriginLocalX, surfOriginLocalZ));
-        _terrainMat.SetShaderParameter("u_dyn_surface_span_m", SurfBlocksSide * DynamicWaterField.BlockSpanMeters);
+        _terrainMat.SetShaderParameter("u_dyn_surface_span_m", SurfBlocksSide * BlockSpanMeters);
     }
 
     private static ArrayMesh BuildBoulderDomeMesh(DynamicWaterBoulderObstacle boulder)
@@ -1361,7 +1157,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         return st.Commit();
     }
 
-    private void RebuildDebugOverlay(double originXMeters, double originZMeters)
+    private void RebuildDebugOverlay(double originXMeters, double originZMeters, TerrainField terrain)
     {
         if (_debugMeshInst.Mesh is not ImmediateMesh im) return;
         im.ClearSurfaces();
@@ -1370,16 +1166,19 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         im.SurfaceBegin(Mesh.PrimitiveType.Lines);
         foreach (BlockVisual blk in _blocks.Values)
         {
-            Color col = blk.IsAwake
+            Color col = blk.HasWater
                 ? new Color(0.15f, 0.96f, 0.45f, 0.92f)
                 : new Color(0.28f, 0.62f, 0.98f, 0.72f);
 
             float x0 = (float)(blk.OriginXMeters - originXMeters);
             float z0 = (float)(blk.OriginZMeters - originZMeters);
-            float x1 = x0 + DynamicWaterField.BlockSpanMeters;
-            float z1 = z0 + DynamicWaterField.BlockSpanMeters;
+            float x1 = x0 + BlockSpanMeters;
+            float z1 = z0 + BlockSpanMeters;
 
-            float y0 = blk.HasWater ? blk.DebugApproxY - 0.1f : 0f;
+            float y0 = blk.DebugApproxY - 0.1f;
+            if (!blk.HasWater && terrain != null)
+                y0 = (float)terrain.ElevationAt(Meter.Create(blk.OriginXMeters + BlockSpanMeters * 0.5),
+                    Meter.Create(blk.OriginZMeters + BlockSpanMeters * 0.5)).Meters().ToDisplayDouble();
             float y1 = y0 + 2.4f;
 
             im.SurfaceSetColor(col);

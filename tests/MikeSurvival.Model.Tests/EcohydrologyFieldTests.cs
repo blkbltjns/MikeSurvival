@@ -17,6 +17,24 @@ public class EcohydrologyFieldTests
     private const ulong WorldSeed = 0x4D696B6553757276UL;
 
     [Fact]
+    public void HistoricalFallsUseWeatherVectorsAndReplayIndependentlyOfCellVisitOrder()
+    {
+        static AngleRad[] FallDirections(bool reverse)
+        {
+            var field = new EcohydrologyField(WorldSeed, (_, _) => EcoClimatePhysics.NorthSubalpine)
+            {
+                WindClimate = new EcoWindClimate(unchecked((int)WorldSeed))
+            };
+            return Enumerable.Range(0, 6).Select(i => field.GetOrSpinUpCell(reverse ? 5 - i : i, 0))
+                .SelectMany(cell => cell.FallenLogs ?? Array.Empty<EcoFallenLog>())
+                .OrderBy(log => log.StableId).Select(log => log.FallYawRad).ToArray();
+        }
+        var first = FallDirections(false);
+        Assert.True(first.Distinct().Count() > 1);
+        Assert.Equal(first, FallDirections(true));
+    }
+
+    [Fact]
     public void EmergentPeetFrontRangeZonationAndDeadwoodLifecycle()
     {
         var ws = new EcoSpinupWorkspace();
@@ -521,6 +539,17 @@ public class EcohydrologyFieldTests
         Assert.Equal(initialRev + 5, postFellView.CellFeatureRevision);
         Assert.True(postFellView.ConiferLai < initialConiferLai);
         Assert.Equal(baselineStumps + 5, postFellView.Stumps.Length);
+        var features = new List<WorldFeature>();
+        WorldCellStore.AppendDeadwoodFeatures(new CellCoord(0, 0), features, in postFellView);
+        var restored = features.Select(feature => WorldFeature.FromDictionary(feature.ToDictionary())).ToArray();
+        foreach (ulong treeId in chosenTreeIds)
+        {
+            var log = Assert.Single(restored, f => f.Kind == FeatureKind.DeadfallLog && f.SourceTreeStableId == treeId);
+            var stump = Assert.Single(restored, f => f.Kind == FeatureKind.TreeStump && f.SourceTreeStableId == treeId);
+            Assert.NotEqual(treeId, log.EcoStableId);
+            Assert.NotEqual(treeId, stump.EcoStableId);
+            Assert.NotEqual(log.EcoStableId, stump.EcoStableId);
+        }
 
         // 1. Replay forward to Day 10 and take bit-exact snapshot
         WorldTimeSeconds day10 = WorldTimeSeconds.FromDays(10.0);
@@ -589,6 +618,8 @@ public class EcohydrologyFieldTests
 
         Assert.Equal(spinupLog.DecayFrac.ToDisplayDouble(), dailyLog.DecayFrac.ToDisplayDouble(), 8);
         Assert.Equal(spinupLog.DecayByte, dailyLog.DecayByte);
+        Assert.Equal((spinupLog.DryFuelKg + spinupLog.DampFuelKg).Kg().ToDisplayDouble(),
+            (dailyLog.DryFuelKg + dailyLog.DampFuelKg).Kg().ToDisplayDouble(), 8);
         Assert.True(dailyLog.DecayByte > cell.FallenLogs![0].DecayByte, "Multi-year daily decay must visibly advance DecayByte.");
 
         // 2. Heavily decayed log prunes cleanly at DecayFrac >= 0.95 during live StepDailySlowEcology
@@ -851,6 +882,9 @@ public class EcohydrologyFieldTests
         Assert.True(lightningLog.WoodMoistureFrac > EcohydrologyField.SeasonedSnagMoistureFrac + Fraction.Of(0.25));
         Assert.Single(strikeCell.Stumps!);
         Assert.True(strikeCell.Stumps![0].IsLightningSplit);
+        Assert.Equal(explosiveEv.HitTreeStableId, lightningLog.SourceTreeStableId);
+        Assert.Equal(explosiveEv.HitTreeStableId, strikeCell.Stumps[0].SourceTreeStableId);
+        Assert.NotEqual(lightningLog.StableId, strikeCell.Stumps[0].StableId);
         Assert.True(strikeCell.Sticks!.Length >= 6, "Explosive lightning strike must burst shattered slash sticks.");
 
         // Season the green lightning log over 90 warm dry sunny days
@@ -1452,6 +1486,33 @@ public class EcohydrologyFieldTests
         EcohydrologySubCellState afterRemat = field.EnsureMaterialized(0, 0);
         Assert.True(beforeCompact.BitExactEquals(afterRemat),
             "Compacted + re-materialized cell with 2 m local soil moisture provider must be bit-identical.");
+    }
+
+    [Fact]
+    public void SpinUpWith2mClimateSummary_RecruitsOnBanksInsideFloodedCenterTiles()
+    {
+        // A 2 m stream crosses each 18 m tile center. Both banks remain exposed.
+        static bool Flooded(Meter x) => WorldGrid.WorldToCoord(WorldGridLevel.L0,x) % 9 == 0;
+        static EcoSiteCondition Site(Meter x, Meter z) => EcoSiteCondition.FromSlopeDegrees(
+            Meter.Create(2780), Fraction.Of(5), Fraction.Of(0.1), Fraction.Of(0.95),
+            Meter.Create(1), Fraction.Of(0.8), SpeedMps.Mps(Fraction.Of(2.5)), SpeedMps.Mps(Fraction.Of(10)),
+            isFluvialChannel: Flooded(x));
+        var workspace = new EcoSpinupWorkspace();
+        var banks = EcohydrologySpinupEngine.SpinUpCell(WorldSeed,0,0,Site,workspace,
+            climateSummary2mProvider: (x,_) => new UnifiedCell2mClimateSummary(Fraction.Of(0.86),
+                Fraction.Of(0.78),Fraction.Of(0.60),Flooded(x) ? Fraction.One : Fraction.Zero));
+        Assert.Contains(banks.Shrubs!, s => s.Guild == PlantGuild.RiparianShrub);
+        Assert.DoesNotContain(banks.Shrubs!, s => Flooded(s.XMeters));
+        Assert.DoesNotContain(banks.Trees!, t => Flooded(t.XMeters));
+
+        var unknown = EcohydrologySpinupEngine.SpinUpCell(WorldSeed,0,0,Site,workspace,
+            climateSummary2mProvider: (_,_) => default);
+        Assert.NotEmpty(unknown.Trees!);
+        var snowbound = EcohydrologySpinupEngine.SpinUpCell(WorldSeed,0,0,Site,workspace,
+            climateSummary2mProvider: (_,_) => new UnifiedCell2mClimateSummary(
+                Fraction.Zero,Fraction.Zero,Fraction.Zero,Fraction.Zero));
+        Assert.Empty(snowbound.Trees!);
+        Assert.Empty(snowbound.Shrubs!);
     }
 
     [Fact]

@@ -19,6 +19,8 @@ project/assembly_name="MikeSurvival.Godot"
 ; the framing and the HUD are the same on any monitor.
 window/size/viewport_width=1600
 window/size/viewport_height=900
+window/size/mode=3
+window/dpi/allow_hidpi=true
 window/stretch/mode="canvas_items"
 window/stretch/aspect="keep"
 

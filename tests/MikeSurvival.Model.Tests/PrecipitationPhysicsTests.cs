@@ -341,6 +341,13 @@ public sealed class PrecipitationPhysicsTests
             groundSnowDepthMeters: Meter.Zero,
             canopyShelterFrac: Fraction.Zero);
 
+        var drifting = PrecipitationPhysics.Evaluate(
+            PrecipRateMmPerHour.Zero, TempC.C(-8), Fraction.Of(0.45), SpeedMps.Mps(Fraction.Of(18)),
+            Fraction.Of(0.12), Meter.Create(0.5), Fraction.Zero);
+        Assert.True(drifting.BlowingExtinctionPerMeter > ExtinctionPerMeter.Zero);
+        Assert.Equal(ExtinctionPerMeter.Zero, drifting.FallingExtinctionPerMeter);
+        Assert.True(drifting.VisibilityMeters < Meter.Create(500));
+        Assert.True(moderateSnow.FallingExtinctionPerMeter > ExtinctionPerMeter.Zero);
         Assert.True(clearCalm.VisibilityMeters > Meter.Create(10000.0));
         Assert.InRange(heavyBlizzard.VisibilityMeters.Meters().ToDisplayDouble(), 40.0, 250.0);
         Assert.True(heavyBlizzard.VisibilityMeters < moderateSnow.VisibilityMeters);
@@ -424,7 +431,7 @@ public sealed class PrecipitationPhysicsTests
     [Fact]
     public void TerrainWorld_SyncDynamicEnvironment_UpdatesCurrentPrecipitationFromWeatherOverride()
     {
-        var terrain = TestTerrainCache.CreateFastStageA(123);
+        var terrain = TestTerrainCache.CreateWithCachedStageB(123);
         var world = new TerrainWorld(terrain)
         {
             UseDynamicWeather = true,

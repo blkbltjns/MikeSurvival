@@ -1,9 +1,10 @@
 namespace MikeSurvival.Model;
 
-/// <summary>Live dynamic shallow-water readout at a world (X, Z) coordinate.</summary>
+/// <summary>Published watershed readout at a world (X, Z) coordinate.</summary>
 public readonly struct DynamicWaterSample
 {
     public Meter BedElevMeters { get; }
+    public Meter ObstacleLiftMeters { get; }
     public Meter WaterDepthMeters { get; }
     public Meter WaterSurfaceMeters => BedElevMeters + WaterDepthMeters;
     public SpeedMps VelXMps { get; }
@@ -11,9 +12,7 @@ public readonly struct DynamicWaterSample
     public SpeedMps SpeedMps { get; }
     public FroudeNumber FroudeNumber { get; }
     public Fraction TurbulenceFrac { get; }
-    public bool IsWet => WaterDepthMeters > MinWetDepthMeters;
-
-    private static readonly Meter MinWetDepthMeters = Meter.Create(0.002);
+    public bool IsWet => WaterDepthMeters.Meters() > Fraction.Zero;
 
     public DynamicWaterSample(
         Meter bedElevMeters,
@@ -22,8 +21,10 @@ public readonly struct DynamicWaterSample
         SpeedMps velZMps,
         SpeedMps speedMps,
         FroudeNumber froudeNumber,
-        Fraction turbulenceFrac)
+        Fraction turbulenceFrac,
+        Meter obstacleLiftMeters = default)
     {
+        ObstacleLiftMeters = obstacleLiftMeters;
         BedElevMeters = bedElevMeters;
         WaterDepthMeters = waterDepthMeters;
         VelXMps = velXMps;
@@ -87,7 +88,6 @@ public readonly struct DynamicWaterBlockSnapshot
     public Meter CellSizeMeters { get; }
     public int BlockCells { get; }
     public int Version { get; }
-    public bool IsAwake { get; }
     public bool HasWater { get; }
     public int WetCellCount { get; }
     public int BlockBedRevision { get; }
@@ -101,7 +101,6 @@ public readonly struct DynamicWaterBlockSnapshot
         Meter cellSizeMeters,
         int blockCells,
         int version,
-        bool isAwake,
         bool hasWater,
         int wetCellCount,
         int blockBedRevision = 0)
@@ -114,14 +113,13 @@ public readonly struct DynamicWaterBlockSnapshot
         CellSizeMeters = cellSizeMeters;
         BlockCells = blockCells;
         Version = version;
-        IsAwake = isAwake;
         HasWater = hasWater;
         WetCellCount = wetCellCount;
         BlockBedRevision = blockBedRevision;
     }
 }
 
-/// <summary>Solid log obstacle rasterized onto cell edges with optional under-log leakage.</summary>
+/// <summary>Placed cylindrical log with a specified open fraction.</summary>
 public readonly struct DynamicWaterLogObstacle
 {
     public int Id { get; }
@@ -131,7 +129,7 @@ public readonly struct DynamicWaterLogObstacle
     public Meter EndXMeters { get; }
     public Meter EndZMeters { get; }
     public Meter RadiusMeters { get; }
-    /// <summary>0 = tightly seated against bed (full weir), up to 0.5 = under-log leakage fraction.</summary>
+    /// <summary>Fraction of the footprint open to flow.</summary>
     public Fraction UnderGapFrac { get; }
     public Meter CenterYMeters { get; }
 
@@ -158,7 +156,7 @@ public readonly struct DynamicWaterLogObstacle
     }
 }
 
-/// <summary>Solid boulder obstacle raising the local bed smoothly (submerged pour-over or emergent rock).</summary>
+/// <summary>Placed boulder with a half-ellipsoidal profile.</summary>
 public readonly struct DynamicWaterBoulderObstacle
 {
     public int Id { get; }
@@ -168,7 +166,6 @@ public readonly struct DynamicWaterBoulderObstacle
     public Meter RadiusMeters { get; }
     public Meter HeightMeters { get; }
     public Meter BaseBedMeters { get; }
-    public bool IsStaticCellLagBoulder { get; }
 
     public DynamicWaterBoulderObstacle(
         int id,
@@ -177,8 +174,7 @@ public readonly struct DynamicWaterBoulderObstacle
         Meter centerZMeters,
         Meter radiusMeters,
         Meter heightMeters,
-        Meter baseBedMeters,
-        bool isStaticCellLagBoulder = false)
+        Meter baseBedMeters)
     {
         Id = id;
         SourceTag = sourceTag;
@@ -187,69 +183,23 @@ public readonly struct DynamicWaterBoulderObstacle
         RadiusMeters = radiusMeters;
         HeightMeters = heightMeters;
         BaseBedMeters = baseBedMeters;
-        IsStaticCellLagBoulder = isStaticCellLagBoulder;
     }
 }
 
-/// <summary>Diagnostic telemetry for the active dynamic water simulation window.</summary>
-public readonly struct DynamicWaterStats
-{
-    public int AllocatedBlocks { get; }
-    public int AwakeBlocks { get; }
-    public int WetCellCount { get; }
-    public int TurbulentCellCount { get; }
-    public Fraction TotalVolumeM3 { get; }
-    public SpeedMps MaxSpeedMps { get; }
-    public FroudeNumber MaxFroudeNumber { get; }
-    public Second SimTimeSeconds { get; }
-    public Fraction LastStepMs { get; }
-    public int LastSubsteps { get; }
-
-    public DynamicWaterStats(
-        int allocatedBlocks,
-        int awakeBlocks,
-        int wetCellCount,
-        int turbulentCellCount,
-        Fraction totalVolumeM3,
-        SpeedMps maxSpeedMps,
-        FroudeNumber maxFroudeNumber,
-        Second simTimeSeconds,
-        Fraction lastStepMs,
-        int lastSubsteps)
-    {
-        AllocatedBlocks = allocatedBlocks;
-        AwakeBlocks = awakeBlocks;
-        WetCellCount = wetCellCount;
-        TurbulentCellCount = turbulentCellCount;
-        TotalVolumeM3 = totalVolumeM3;
-        MaxSpeedMps = maxSpeedMps;
-        MaxFroudeNumber = maxFroudeNumber;
-        SimTimeSeconds = simTimeSeconds;
-        LastStepMs = lastStepMs;
-        LastSubsteps = lastSubsteps;
-    }
-}
-
-/// <summary>Per-cell snowpack, soil, armoring, and subsurface moisture state at a world (X, Z) coordinate.</summary>
+/// <summary>Published snowpack, soil and moisture at a world coordinate.</summary>
 public readonly struct DynamicWaterSurfaceSample
 {
     public Meter SnowDepthMeters { get; }
     public Fraction SubsurfaceWetnessFrac { get; }
-    public Fraction ArmorFrac { get; }
-    public Meter SoilThicknessMeters { get; }
     public Meter DepositMeters { get; }
 
     public DynamicWaterSurfaceSample(
         Meter snowDepthMeters,
         Fraction subsurfaceWetnessFrac,
-        Fraction armorFrac,
-        Meter soilThicknessMeters,
         Meter depositMeters)
     {
         SnowDepthMeters = snowDepthMeters;
         SubsurfaceWetnessFrac = subsurfaceWetnessFrac;
-        ArmorFrac = armorFrac;
-        SoilThicknessMeters = soilThicknessMeters;
         DepositMeters = depositMeters;
     }
 }

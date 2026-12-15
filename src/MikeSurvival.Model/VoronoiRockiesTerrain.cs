@@ -82,12 +82,8 @@ public readonly struct VoronoiResamplePatchSnapshot
 /// elevation-coupled parabolic glacial U-valleys above 2,750 m ASL with unglaciated V-shaped lower canyons +
 /// Hooke 1991 rotational-sliding N/NE headwater cirque tarns behind preserved riegel sills).
 ///
-/// Uses a growing frozen-terrain strip solver with zero fixed world sectors and zero cross-fade blend seams:
-/// committed L3 (54 m) Voronoi nodes and resampled L2 (18 m) C1 Catmull-Rom surface samples are stored in
-/// global sparse chunked pages and never mutate once frozen. New exploration strips solve incrementally
-/// through a strict FIFO queue (with automatic queue-flush batching) against a 27-node (L6 = 1,458 m)
-/// frozen collar so drainage, discharge, hillslope creep, glacial valleys, and C1 gradients flow seamlessly
-/// across every growth frontier.
+/// World-aligned solve domains use a fixed dependency order for their 27-node collars. Once solved,
+/// their L3 nodes and resampled L2 surface remain immutable, including across exploration frontiers.
 /// </summary>
 public sealed class VoronoiRockiesTerrain : IDisposable
 {
@@ -106,7 +102,7 @@ public sealed class VoronoiRockiesTerrain : IDisposable
     private const int L2PageSide = 27;                                               // 27 x 27 L2 samples = 486 m (L5) storage page
     private const int L2PageArea = L2PageSide * L2PageSide;                          // 729 samples per L2 storage page
     private const int BatchFlushThreshold = 4;                                       // Auto-coalesce FIFO batch when >= 4 pending items
-    private const int MaxBatchSpanNodes = PlayerSectorNodes;                         // 243 core nodes max outward band stride
+    private const int OuterSolveSpanNodes = PlayerSectorNodes / 3;                   // L7 per outer domain axis
     private const int MaxSolveSpanL3Nodes = PlayerSectorNodes + 8;                   // 251 L3 nodes (fits full L8 + Catmull-Rom stencil in 1 pass)
     private const int FluvialSteps = 20;
     private const int ImplicitDiffusionIters = 5;
@@ -209,6 +205,9 @@ public sealed class VoronoiRockiesTerrain : IDisposable
 
     // Sparse global storage (pure storage, zero solve boundaries!).
     // _l3Pages is owned exclusively by the single sequential FIFO solve consumer.
+    private readonly ConcurrentDictionary<(long, long), IceQuarry> _iceHistory = new();
+    internal bool TryIceHistory(long x, long z, out IceQuarry quarry) => _iceHistory.TryGetValue((x, z), out quarry);
+
     private readonly Dictionary<(long Px, long Pz), L3Page> _l3Pages = new();
     // _l2Pages supports lock-free O(1) concurrent readers while the FIFO worker publishes new samples.
     private readonly ConcurrentDictionary<(long Px, long Pz), L2Page> _l2Pages = new();
@@ -218,6 +217,7 @@ public sealed class VoronoiRockiesTerrain : IDisposable
     // Strict FIFO solve queue drained by a single dedicated StageA-L9 background worker thread (BelowNormal).
     private readonly object _queueLock = new();
     private readonly Queue<SolveRequest> _solveQueue = new();
+    private readonly HashSet<(long X, long Z)> _solvedDomains = new(); // Single solve consumer.
     private Thread? _workerThread;
     private bool _workerStarted;
     private bool _drainRunning;
@@ -260,8 +260,8 @@ public sealed class VoronoiRockiesTerrain : IDisposable
         Fraction gzF = zMeters.Meters() * InvResampleSpacing;
         long ix = gxF.FloorToLong();
         long iz = gzF.FloorToLong();
-        Fraction tx = (gxF - Fraction.Of((double)ix)).Limit01();
-        Fraction tz = (gzF - Fraction.Of((double)iz)).Limit01();
+        Fraction tx = (gxF - gxF.Floor()).Limit01();
+        Fraction tz = (gzF - gzF.Floor()).Limit01();
 
         if (!TrySampleRawL2(ix, iz, tx, tz, needFull: true, out Fraction elevF, out Fraction areaF, out Fraction qF, out Fraction tarnDepthF, out Fraction tarnSurfF))
         {
@@ -271,8 +271,8 @@ public sealed class VoronoiRockiesTerrain : IDisposable
 
         Meter elevAsl = ApplyMicroFacetsFast(xMeters, zMeters, elevF, qF, tarnDepthF);
         Meter localElev = elevAsl - ValleyDatumAslMeters;
-        Meter tarnDepth = tarnDepthF > F0_25 ? Meter.Meters(tarnDepthF) : Meter.Zero;
-        Meter tarnSurf = tarnDepthF > F0_25 ? Meter.Meters(tarnSurfF) : elevAsl;
+        Meter tarnDepth = SampleTarnDepthMeters(elevAsl, tarnDepthF, tarnSurfF);
+        Meter tarnSurf = tarnDepth > Meter.Zero ? Meter.Meters(tarnSurfF) : elevAsl;
 
         return new VoronoiRockiesSample(
             elevAsl,
@@ -290,8 +290,8 @@ public sealed class VoronoiRockiesTerrain : IDisposable
         Fraction gzF = zMeters.Meters() * InvResampleSpacing;
         long ix = gxF.FloorToLong();
         long iz = gzF.FloorToLong();
-        Fraction tx = (gxF - Fraction.Of((double)ix)).Limit01();
-        Fraction tz = (gzF - Fraction.Of((double)iz)).Limit01();
+        Fraction tx = (gxF - gxF.Floor()).Limit01();
+        Fraction tz = (gzF - gzF.Floor()).Limit01();
 
         // Ultra-fast single-page lock-free C1 bicubic Catmull-Rom path (hits ~85%+ of queries).
         long px0 = WorldGrid.FloorDiv(ix - 1L, L2PageSide);
@@ -332,6 +332,68 @@ public sealed class VoronoiRockiesTerrain : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public Meter SampleLocalElevationMeters(Meter xMeters, Meter zMeters)
         => SampleElevationAslMeters(xMeters, zMeters) - ValleyDatumAslMeters;
+
+    /// <summary>
+    /// Lock-free, strictly non-solving horizon elevation query (local meters relative to datum):
+    /// reads frozen Stage A L2 (18 m) Catmull-Rom pages wherever covered (within L9), and
+    /// evaluates pure O(1) tectonic ridge/basin relief beyond L9 without queuing Voronoi strip solves.
+    /// </summary>
+    public Meter SampleHorizonElevationLocalMeters(Meter xMeters, Meter zMeters)
+    {
+        Fraction gxF = xMeters.Meters() * InvResampleSpacing;
+        Fraction gzF = zMeters.Meters() * InvResampleSpacing;
+        long ix = gxF.FloorToLong();
+        long iz = gzF.FloorToLong();
+        Fraction tx = (gxF - gxF.Floor()).Limit01();
+        Fraction tz = (gzF - gzF.Floor()).Limit01();
+
+        if (TrySampleRawL2(ix, iz, tx, tz, needFull: false, out Fraction slowElev, out _, out Fraction slowQ, out Fraction slowTd, out _))
+        {
+            Meter elevAsl = ApplyMicroFacetsFast(xMeters, zMeters, slowElev, slowQ, slowTd);
+            return elevAsl - ValleyDatumAslMeters;
+        }
+
+        (Fraction upliftMPerYr, Fraction erodMult, Meter initElevAsl, _) =
+            SampleG12Tectonics(xMeters, zMeters, Seed, ValleyDatumAslMeters);
+        // Net tectonic uplift retention over TotalFluvialYears accounting for equilibrium stream/creep denudation.
+        Fraction effectiveHorizonYears = TotalFluvialYears.Years() * Fraction.Of(0.58);
+        Fraction resistScale = (Fraction.One / Fraction.Max(Fraction.Of(0.45), erodMult)).Pow(Fraction.Of(0.32));
+        Fraction elevAslFrac = initElevAsl.Meters() + upliftMPerYr * effectiveHorizonYears * resistScale;
+        return Meter.Meters(elevAslFrac) - ValleyDatumAslMeters;
+    }
+
+    /// <summary>Checks frozen lake coverage without starting a terrain solve.</summary>
+    public bool IsKnownHorizonTarn(Meter xMeters, Meter zMeters)
+    {
+        if (!TrySampleFrozenHorizon(xMeters, zMeters, out Fraction elev, out _, out Fraction q,
+                out Fraction support, out Fraction stage) || support <= F0_25)
+            return false;
+
+        return SampleTarnDepthMeters(ApplyMicroFacetsFast(xMeters, zMeters, elev, q, support),
+            support, stage) > Meter.Zero;
+    }
+
+    /// <summary>Returns frozen drainage area, or zero where terrain has not been solved.</summary>
+    public AreaM2 SampleKnownHorizonDrainageAreaM2(Meter xMeters, Meter zMeters)
+        => TrySampleFrozenHorizon(xMeters, zMeters, out _, out Fraction area, out _, out _, out _)
+            ? AreaM2.SquareMeters(Fraction.Max(F0, area)) : AreaM2.Zero;
+
+    private bool TrySampleFrozenHorizon(Meter xMeters, Meter zMeters, out Fraction elev, out Fraction area,
+        out Fraction discharge, out Fraction support, out Fraction stage)
+    {
+        Fraction gx = xMeters.Meters() * InvResampleSpacing;
+        Fraction gz = zMeters.Meters() * InvResampleSpacing;
+        long ix = gx.FloorToLong(), iz = gz.FloorToLong();
+        return TrySampleRawL2(ix, iz, gx - Fraction.Of(ix), gz - Fraction.Of(iz), needFull: true,
+            out elev, out area, out discharge, out support, out stage);
+    }
+
+    private static Meter SampleTarnDepthMeters(Meter bedAslMeters, Fraction support, Fraction stageAsl)
+    {
+        if (support <= F0_25) return Meter.Zero;
+        Meter depth = Meter.Meters(stageAsl) - bedAslMeters;
+        return depth > Meter.Meters(F0_25) ? depth : Meter.Zero;
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public AreaM2 SampleDrainageAreaM2(Meter xMeters, Meter zMeters)
@@ -882,134 +944,55 @@ public sealed class VoronoiRockiesTerrain : IDisposable
 
     private void SolveAndCommitRegionOnConsumer(long unMinIx, long unMaxIx, long unMinIz, long unMaxIz)
     {
-        // Canonical initial L8 core centered at spawn (0, 0) ([-6,561, +6,561) + Catmull-Rom stencil =
-        // [-124..+125] x [-124..+125] L3 nodes, fitting in 1 pass <= MaxSolveSpanL3Nodes):
-        // ALWAYS solve & freeze this canonical L8 core FIRST on a fresh terrain instance before solving any
-        // requested range so every query anywhere inside L8 sees 100% bit-identical terrain regardless of
-        // which coordinate was touched first, then grow outward bands only for requested nodes beyond L8.
-        if (_stopRequested)
-            throw new OperationCanceledException();
+        ComputeRequiredGridBounds(-HalfL8Meters, HalfL8Meters, -HalfL8Meters, HalfL8Meters,
+            out _, out _, out _, out _, out long coreMin, out long coreMax, out _, out _);
+        long minX = DomainIndex(unMinIx, coreMin, coreMax);
+        long maxX = DomainIndex(unMaxIx, coreMin, coreMax);
+        long minZ = DomainIndex(unMinIz, coreMin, coreMax);
+        long maxZ = DomainIndex(unMaxIz, coreMin, coreMax);
 
-        if (Volatile.Read(ref _frozenL3NodeCount) == 0)
-        {
-            ComputeRequiredGridBounds(
-                -HalfL8Meters, HalfL8Meters, -HalfL8Meters, HalfL8Meters,
-                out _, out _, out _, out _,
-                out long coreMinIx, out long coreMaxIx, out long coreMinIz, out long coreMaxIz);
-            SolveAndCommitStripOnConsumer(coreMinIx, coreMaxIx, coreMinIz, coreMaxIz);
-
-            if (_stopRequested)
-                throw new OperationCanceledException();
-
-            if (!TryFindUnfrozenL3Bounds(
-                    unMinIx, unMaxIx, unMinIz, unMaxIz,
-                    out unMinIx, out unMaxIx, out unMinIz, out unMaxIz))
-            {
-                return;
-            }
-        }
-
-        long unW = unMaxIx - unMinIx + 1L;
-        long unH = unMaxIz - unMinIz + 1L;
-
-        if (unW <= MaxSolveSpanL3Nodes && unH <= MaxSolveSpanL3Nodes)
-        {
-            if (_stopRequested)
-                throw new OperationCanceledException();
-            SolveAndCommitStripOnConsumer(unMinIx, unMaxIx, unMinIz, unMaxIz);
-            return;
-        }
-
-        // Large domain (e.g., PartitionAroundSpawn L8+L7 or EnsureL9CoverageAround on an empty world):
-        // ALWAYS solve a centered L8 core first, then grow surrounding cardinal and corner bands outward
-        // against the frozen core so no growth seam ever cuts through the center of the requested region!
-        List<(long Min, long Max)> xBands = BuildCenteredOutwardBands(unMinIx, unMaxIx, out int centerBx);
-        List<(long Min, long Max)> zBands = BuildCenteredOutwardBands(unMinIz, unMaxIz, out int centerBz);
-
-        var bands = new List<(int Bx, int Bz, long MinIx, long MaxIx, long MinIz, long MaxIz, int Ring, int DistSq)>(xBands.Count * zBands.Count);
-        for (int bz = 0; bz < zBands.Count; bz++)
-        {
-            int dz = bz - centerBz;
-            int absDz = Math.Abs(dz);
-            for (int bx = 0; bx < xBands.Count; bx++)
-            {
-                int dx = bx - centerBx;
-                int absDx = Math.Abs(dx);
-                int ring = Math.Max(absDx, absDz);
-                bands.Add((bx, bz, xBands[bx].Min, xBands[bx].Max, zBands[bz].Min, zBands[bz].Max, ring, dx * dx + dz * dz));
-            }
-        }
-
-        bands.Sort((a, b) =>
-        {
-            if (a.Ring != b.Ring) return a.Ring.CompareTo(b.Ring);
-            if (a.DistSq != b.DistSq) return a.DistSq.CompareTo(b.DistSq);
-            if (a.Bz != b.Bz) return a.Bz.CompareTo(b.Bz);
-            return a.Bx.CompareTo(b.Bx);
-        });
-
-        for (int i = 0; i < bands.Count; i++)
-        {
-            if (_stopRequested)
-                throw new OperationCanceledException();
-
-            var band = bands[i];
-            if (TryFindUnfrozenL3Bounds(
-                    band.MinIx, band.MaxIx, band.MinIz, band.MaxIz,
-                    out long subMinIx, out long subMaxIx, out long subMinIz, out long subMaxIz))
-            {
-                SolveAndCommitStripOnConsumer(subMinIx, subMaxIx, subMinIz, subMaxIz);
-            }
-        }
+        for (long z = minZ; z <= maxZ; z++)
+            for (long x = minX; x <= maxX; x++)
+                EnsureDomain(x, z, coreMin, coreMax);
     }
 
-    private static List<(long Min, long Max)> BuildCenteredOutwardBands(long minCoord, long maxCoord, out int centerIndex)
+    // The spawn domain includes the full L8 interpolation stencil. Each outer axis interval is L7.
+    private static long DomainIndex(long node, long coreMin, long coreMax)
     {
-        long span = maxCoord - minCoord + 1L;
-        if (span <= MaxSolveSpanL3Nodes)
-        {
-            centerIndex = 0;
-            return new List<(long, long)>(1) { (minCoord, maxCoord) };
-        }
+        if (node < coreMin) return WorldGrid.FloorDiv(node - coreMin, OuterSolveSpanNodes);
+        if (node > coreMax) return 1 + WorldGrid.FloorDiv(node - coreMax - 1, OuterSolveSpanNodes);
+        return 0;
+    }
 
-        long mid = minCoord + (span - 1L) / 2L;
-        long halfCore = MaxBatchSpanNodes / 2L;
-        long coreMin = mid - halfCore;
-        long coreMax = coreMin + MaxBatchSpanNodes - 1L;
-        if (coreMin < minCoord) { coreMin = minCoord; coreMax = Math.Min(maxCoord, coreMin + MaxBatchSpanNodes - 1L); }
-        if (coreMax > maxCoord) { coreMax = maxCoord; coreMin = Math.Max(minCoord, coreMax - MaxBatchSpanNodes + 1L); }
+    private static (long Min, long Max) DomainBounds(long index, long coreMin, long coreMax)
+    {
+        if (index == 0) return (coreMin, coreMax);
+        long start = index < 0
+            ? coreMin + index * OuterSolveSpanNodes
+            : coreMax + 1 + (index - 1) * OuterSolveSpanNodes;
+        return (start, start + OuterSolveSpanNodes - 1);
+    }
 
-        var list = new List<(long Min, long Max)>();
+    // Four parity classes give every touching domain a distinct rank, including at corners.
+    // An apron is narrower than one domain, so only the eight immediate neighbors can supply
+    // frozen boundaries. Lower ranks always exist before this solve. Higher ranks depend on
+    // this one. Even a distant query has a dependency chain at most three levels deep.
+    private static long DomainRank(long x, long z) => (x & 1L) + 2L * (z & 1L);
 
-        if (minCoord < coreMin)
-        {
-            long leftSpan = coreMin - minCoord;
-            int nLeft = (int)((leftSpan + MaxBatchSpanNodes - 1L) / MaxBatchSpanNodes);
-            for (int k = 0; k < nLeft; k++)
-            {
-                long bMin = minCoord + (leftSpan * k) / nLeft;
-                long bMax = minCoord + (leftSpan * (k + 1)) / nLeft - 1L;
-                list.Add((bMin, bMax));
-            }
-        }
+    private void EnsureDomain(long x, long z, long coreMin, long coreMax)
+    {
+        if (_stopRequested) throw new OperationCanceledException();
+        if (_solvedDomains.Contains((x, z))) return;
+        long rank = DomainRank(x, z);
+        for (long nz = z - 1; nz <= z + 1; nz++)
+            for (long nx = x - 1; nx <= x + 1; nx++)
+                if (DomainRank(nx, nz) < rank)
+                    EnsureDomain(nx, nz, coreMin, coreMax);
 
-        centerIndex = list.Count;
-        list.Add((coreMin, coreMax));
-
-        if (coreMax < maxCoord)
-        {
-            long rightStart = coreMax + 1L;
-            long rightSpan = maxCoord - coreMax;
-            int nRight = (int)((rightSpan + MaxBatchSpanNodes - 1L) / MaxBatchSpanNodes);
-            for (int k = 0; k < nRight; k++)
-            {
-                long bMin = rightStart + (rightSpan * k) / nRight;
-                long bMax = rightStart + (rightSpan * (k + 1)) / nRight - 1L;
-                list.Add((bMin, bMax));
-            }
-        }
-
-        return list;
+        var bx = DomainBounds(x, coreMin, coreMax);
+        var bz = DomainBounds(z, coreMin, coreMax);
+        SolveAndCommitStripOnConsumer(bx.Min, bx.Max, bz.Min, bz.Max);
+        _solvedDomains.Add((x, z));
     }
 
     // --- Sparse Page Lookups & Lock-Free Catmull-Rom Sampling ---
@@ -1312,7 +1295,7 @@ public sealed class VoronoiRockiesTerrain : IDisposable
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private Meter ApplyMicroFacetsFast(Meter ixMeters, Meter izMeters, Fraction elevF, Fraction qF, Fraction tarnDF)
     {
-        if (tarnDF <= F0_10)
+        if (tarnDF < F0_25)
         {
             // Active mountain creeks & rivers (Q >= 0.04..0.20 m^3/s) scour smooth monotonic channels free of micro-noise
             Fraction streamDamp = F1 - SmoothStep(F0_04, F0_20, qF);
@@ -1361,6 +1344,8 @@ public sealed class VoronoiRockiesTerrain : IDisposable
                            + FineCragAmpMeters * (fineGate * (fineCrag - F0_38) * streamDamp);
                 }
 
+                if (tarnDF > F0)
+                    delta *= F1 - SmoothStep(F0, F0_25, tarnDF);
                 return Meter.Meters(elevF) + delta;
             }
         }
@@ -1761,7 +1746,7 @@ public sealed class VoronoiRockiesTerrain : IDisposable
         //    + sparse spaced N/NE headwater cirque tarns behind preserved riegel sills (strictly preserving frozen nodes)
         bool[] protectedTarnMask = ApplyVoronoiGlacialSculptingAndCirqueTarns(
             gridW, gridH, winMinIx, winMinIz, spacingFrac, nodeX, nodeZ, nbrOffset, nbrIdx, nbrDist, nbrInvDistSq, vorAreaM2,
-            elevM, isFrozen, sinuousGuide, filled, visited, popOrder, breachParent, recv, areaM2, workBuf, heap);
+            elevM, isFrozen, sinuousGuide, filled, visited, popOrder, breachParent, recv, areaM2, workBuf, heap, out IceQuarry[] iceHistory);
 
         // 7. Final authoritative Voronoi hydrology solve (drainage area, real Front Range discharge Q, gradients, tarn depths)
         RunVoronoiPriorityFlood(gridW, gridH, winMinIx, winMinIz, spacingFrac, nbrOffset, nbrIdx, nbrDist, elevM, sinuousGuide, filled, visited, popOrder, breachParent, heap, null, out int finalPopCount);
@@ -1897,6 +1882,9 @@ public sealed class VoronoiRockiesTerrain : IDisposable
 
                 int lx = (int)(wix - pgX * L3PageSide);
                 int pIdx = lz * L3PageSide + lx;
+                IceQuarry ice = iceHistory[i];
+                if (ice.Present)
+                    _iceHistory[(wix, wiz)] = ice;
                 page!.ElevM[pIdx] = elevM[i];
                 page.DrainAreaM2[pIdx] = finalDrainArea[i];
                 page.DischargeM3s[pIdx] = dischargeM3s[i];
@@ -2406,7 +2394,17 @@ public sealed class VoronoiRockiesTerrain : IDisposable
         Fraction maxTan = dh.Abs() * F1_65 + F1;
         Fraction ti = (gxi * dx + gzi * dz).LimitTo(-maxTan, maxTan);
         Fraction tj = (gxj * dx + gzj * dz).LimitTo(-maxTan, maxTan);
-        return prod * F0_65 * (wi * (ti - dh) + wj * (dh - tj));
+        // Suppress tangent smoothing on a daylighted alpine rock face. Shared
+        // edges use the same two vertices regardless of triangle orientation.
+        Fraction alpine = SmoothStep(StageBPhysicsConstants.FrostCrackLowAslMeters.Meters(),
+            StageBPhysicsConstants.FrostCrackPeakAslMeters.Meters(), (hi + hj) * F0_5);
+        Fraction smooth = F1;
+        if (alpine > F0)
+        {
+            Fraction grade = dh.Abs() / (dx*dx + dz*dz).Sqrt();
+            smooth -= alpine * SmoothStep(Fraction.Of(0.35), Fraction.Of(0.70), grade);
+        }
+        return prod * F0_65 * smooth * (wi * (ti - dh) + wj * (dh - tj));
     }
 
     private bool[] ApplyVoronoiGlacialSculptingAndCirqueTarns(
@@ -2415,7 +2413,7 @@ public sealed class VoronoiRockiesTerrain : IDisposable
         int[] nbrOffset, int[] nbrIdx, Fraction[] nbrDist, Fraction[] nbrInvDistSq, Fraction[] vorAreaM2,
         Fraction[] elevM, bool[] isFrozen, Fraction[] sinuousGuide, Fraction[] filled, bool[] visited,
         int[] popOrder, int[] breachParent, int[] recv, Fraction[] iceFlux, Fraction[] workBuf,
-        FastMinHeap heap)
+        FastMinHeap heap, out IceQuarry[] iceHistory)
     {
         int n = gridW * gridH;
         RunVoronoiPriorityFlood(gridW, gridH, winMinIx, winMinIz, spacingFrac, nbrOffset, nbrIdx, nbrDist, elevM, sinuousGuide, filled, visited, popOrder, breachParent, heap, null, out int popCount);
@@ -2481,6 +2479,9 @@ public sealed class VoronoiRockiesTerrain : IDisposable
 
         // High-elevation (> 2,750 m / ~9,000 ft) monotonic parabolic glacial U-valleys ONLY!
         // Lower unglaciated canyons (< 2,750 m) receive ZERO U-widening and remain genuinely V-shaped!
+        iceHistory = new IceQuarry[n];
+        var iceAxis = new int[n];
+        Array.Fill(iceAxis, -1);
         Fraction[] valleyCut = workBuf;
         Array.Clear(valleyCut, 0, n);
         Fraction maxRadM = Fraction.Of(580.0);
@@ -2511,6 +2512,7 @@ public sealed class VoronoiRockiesTerrain : IDisposable
                 if (depthM < F2 || halfWidthM < minHalfWidth) continue;
 
                 int rNodes = Math.Min(maxRadNodes, (halfWidthM / spacingFrac).CeilingToInt() + 1);
+                iceAxis[i] = i;
                 Fraction cx = nodeX[i], cz = nodeZ[i];
                 Fraction floorZ = hVal;
 
@@ -2537,18 +2539,49 @@ public sealed class VoronoiRockiesTerrain : IDisposable
                         {
                             Fraction w = F1 - u * u;
                             Fraction effCut = cut * w * w * F0_60;
-                            if (effCut > valleyCut[ni]) valleyCut[ni] = effCut;
+                            if (effCut > valleyCut[ni])
+                            {
+                                valleyCut[ni] = effCut;
+                                iceAxis[ni] = i;
+                            }
                         }
                     }
                 }
             }
         }
 
+        // Simultaneous headwall retreat. Only a fresh ice-cut free face can
+        // daylight a joint. Remove one panel per glacial episode [D], converting
+        // horizontal retreat into vertical loss by the local wall gradient.
+        var wallCut = new Fraction[n];
+        for (int i = 0; i < n; i++)
+        {
+            if (isFrozen[i]) continue;
+            for (int e = nbrOffset[i]; e < nbrOffset[i + 1]; e++)
+            {
+                int j = nbrIdx[e];
+                if (valleyCut[j] <= valleyCut[i] || elevM[i] <= elevM[j]) continue;
+                Fraction relief = elevM[i] - elevM[j] + valleyCut[j] - valleyCut[i];
+                Fraction unstable = relief - nbrDist[e] * Fraction.Of(0.70); // tan(35 degrees) [D]
+                if (unstable <= wallCut[i]) continue;
+                Meter gap = JointBlock.IceWallRetreatMeters(Seed, Meter.Meters(nodeX[i]), Meter.Meters(nodeZ[i]));
+                Fraction retreat = Fraction.Min(gap.Meters(), valleyCut[j] - valleyCut[i]);
+                Fraction cut = Fraction.Min(unstable, retreat * relief / nbrDist[e]);
+                if (cut <= wallCut[i]) continue;
+                wallCut[i] = cut;
+                if (valleyCut[i] == F0) iceAxis[i] = iceAxis[j];
+            }
+        }
         Fraction valleyDatumF = ValleyDatumAslMeters.Meters();
         for (int i = 0; i < n; i++)
         {
-            if (!isFrozen[i] && valleyCut[i] > F0)
-                elevM[i] = Fraction.Max(valleyDatumF, elevM[i] - valleyCut[i]);
+            if (isFrozen[i] || iceAxis[i] < 0) continue;
+            Fraction before = elevM[i];
+            elevM[i] = Fraction.Max(valleyDatumF, before - valleyCut[i] - wallCut[i]);
+            int r = recv[iceAxis[i]];
+            if (r < 0) r = i;
+            iceHistory[i] = new IceQuarry(AreaM2.SquareMeters(vorAreaM2[i]) * Meter.Meters(before - elevM[i]),
+                winMinIx + r % gridW, winMinIz + r / gridW);
         }
 
         // Breach ALL non-cirque depressions before carving sparse spaced headwater cirque tarns

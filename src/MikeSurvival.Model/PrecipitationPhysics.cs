@@ -27,7 +27,9 @@ public readonly record struct PrecipitationDynamicsSample(
     SpeedMps TurbulenceRmsSpeedMps,
     Fraction GraupelFractionFrac = default,
     Meter GraupelDiameterMeters = default,
-    SpeedMps GraupelFallSpeedMps = default);
+    SpeedMps GraupelFallSpeedMps = default,
+    ExtinctionPerMeter FallingExtinctionPerMeter = default,
+    ExtinctionPerMeter BlowingExtinctionPerMeter = default);
 
 /// <summary>
 /// Precipitation microphysics, aerodynamic crystal flutter, blowing-snow saltation/suspension,
@@ -468,7 +470,9 @@ public static class PrecipitationPhysics
             TurbulenceRmsSpeedMps: turbulenceRmsSpeed,
             GraupelFractionFrac: graupelFrac,
             GraupelDiameterMeters: graupelDiameter,
-            GraupelFallSpeedMps: graupelFallSpeed);
+            GraupelFallSpeedMps: graupelFallSpeed,
+            FallingExtinctionPerMeter: snowExtinction + rainExtinction + graupelExtinction,
+            BlowingExtinctionPerMeter: blowingExtinction);
     }
 
     /// <summary>

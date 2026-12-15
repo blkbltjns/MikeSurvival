@@ -340,7 +340,6 @@ public sealed class RockiesWeatherModel
     private static readonly Fraction SnowSublimationMaxMmPerDay = Fraction.Of(2.2);
     private static readonly Fraction CanopyDiffuseSkyViewFrac = Fraction.Of(0.48);
     private static readonly Fraction RoutingLagSecFrac = Fraction.Of(7200.0);
-    private static readonly Fraction WinterGroundwaterBaseflowFrac = Fraction.Of(0.25);
 
     // Kaimal et al. (1972) / Wieringa (1973) multi-harmonic surface-layer turbulent wind gusts [D].
     // Four incommensurate periods span the energy-containing eddy band (~0.02-0.2 Hz).
@@ -2005,40 +2004,21 @@ public sealed class RockiesWeatherModel
     }
 
     /// <summary>
-    /// Dimensionless seasonal runoff multiplier coupled to the live 8x6 directional Hock snowmelt
-    /// and liquid rainfall across upstream elevation bands (with a 2-hour alpine watershed routing lag),
-    /// floored at Kahn et al. (2008) groundwater baseflow (~0.25).
+    /// Lagged rain plus melt at the specified altitude. This supplies a weather
+    /// diagnostic, independent of the ground storage and discharge calculations.
     /// </summary>
-    public Fraction SampleRunoffMultiplierFrac(Meter elevAslMeters)
+    public PrecipRateMmPerHour SampleLiquidInputMmPerHour(Meter elevAslMeters)
     {
         WeatherStateSnapshot s = Volatile.Read(ref _state);
-        Meter minBandCutoff = elevAslMeters - Meter.Create(180.0);
-        Meter highBandCutoff = minBandCutoff + Meter.Create(400.0);
-        Fraction meltWeightedSum = Fraction.Zero;
-        Fraction rainWeightedSum = Fraction.Zero;
-        Fraction weightSum = Fraction.Zero;
-
-        for (int b = 0; b < SnowLutElevBands; b++)
+        Fraction Rate(int i) => s.RoutedMeltMmPerHour[i] + s.RoutedRainMmPerHour[i];
+        for (int b = 1; b < SnowLutElevBands; b++)
         {
-            Meter bandElev = BandElevsMeters[b];
-            Fraction bandWeight = bandElev >= minBandCutoff
-                ? Fraction.One + Fraction.Of(0.35) * SmoothStepFrac(minBandCutoff.Meters(), highBandCutoff.Meters(), bandElev.Meters())
-                : Fraction.Of(0.20);
-            meltWeightedSum = meltWeightedSum + s.RoutedMeltMmPerHour[b] * bandWeight;
-            rainWeightedSum = rainWeightedSum + s.RoutedRainMmPerHour[b] * bandWeight;
-            weightSum = weightSum + bandWeight;
+            if (elevAslMeters > BandElevsMeters[b]) continue;
+            Fraction t = ((elevAslMeters - BandElevsMeters[b-1]) /
+                (BandElevsMeters[b] - BandElevsMeters[b-1])).Limit01();
+            return MikeSurvival.Model.PrecipRateMmPerHour.MmPerHour(Rate(b-1)*(Fraction.One-t)+Rate(b)*t);
         }
-
-        Fraction meanMeltMmH = weightSum > Fraction.Zero ? meltWeightedSum / weightSum : Fraction.Zero;
-        Fraction meanRainMmH = weightSum > Fraction.Zero ? rainWeightedSum / weightSum : Fraction.Zero;
-
-        Fraction snowmeltContrib = Fraction.Of(0.16) * meanMeltMmH;
-        Fraction rainContrib = meanRainMmH > Fraction.Zero
-            ? Fraction.Of(0.24) * meanRainMmH.Pow(Fraction.Of(0.88))
-            : Fraction.Zero;
-
-        return (WinterGroundwaterBaseflowFrac + snowmeltContrib + rainContrib)
-            .LimitTo(Fraction.Of(0.20), Fraction.Of(2.50));
+        return MikeSurvival.Model.PrecipRateMmPerHour.MmPerHour(Rate(SnowLutElevBands-1));
     }
 
     /// <summary>

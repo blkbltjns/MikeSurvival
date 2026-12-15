@@ -25,6 +25,7 @@ uniform float u_fog_density = 0.00028;
 
 varying vec3 v_world_pos;
 varying vec2 v_tex_uv;
+varying float v_wake_slope;
 varying vec3 v_world_nrm;
 
 float hash21_w(vec2 p) {
@@ -57,24 +58,33 @@ float sample_scene_dist(vec2 suv, mat4 inv_proj) {
 }
 
 void vertex() {
-    vec2 tex_uv = (UV * 64.0 + 0.5) / 65.0;
-    vec4 texA = textureLod(u_block_tex_a, tex_uv, 0.0);
-    vec4 texB = textureLod(u_block_tex_b, tex_uv, 0.0);
+    // The outer ring belongs to adjacent blocks, so both sides see identical stencils.
+    ivec2 ij = ivec2(round(UV * 64.0)) + ivec2(1);
+    vec2 tex_uv = (vec2(ij) + 0.5) / 67.0;
+    vec4 texA = texelFetch(u_block_tex_a, ij, 0);
+    vec4 left = texelFetch(u_block_tex_a, ij - ivec2(1, 0), 0);
+    vec4 right = texelFetch(u_block_tex_a, ij + ivec2(1, 0), 0);
+    vec4 down = texelFetch(u_block_tex_a, ij - ivec2(0, 1), 0);
+    vec4 up = texelFetch(u_block_tex_a, ij + ivec2(0, 1), 0);
+    vec4 heights = vec4(left.x, right.x, down.x, up.x);
+    vec4 wet = step(vec4(0.004), vec4(left.y, right.y, down.y, up.y));
+    float count = dot(wet, vec4(1.0));
+    float reference_y = texA.r;
+    if (texA.g <= 0.004 && count > 0.0) {
+        reference_y = dot(heights, wet) / count;
+    }
+    VERTEX.y = texA.g > 0.004 ? texA.r : min(reference_y, texA.r);
+    heights = mix(vec4(reference_y), heights, wet);
+    float span_x = max(wet.x + wet.y, 1.0) * 0.25;
+    float span_z = max(wet.z + wet.w, 1.0) * 0.25;
+    NORMAL = normalize(vec3((heights.x - heights.y) / span_x, 1.0, (heights.z - heights.w) / span_z));
 
-    VERTEX.y = texA.r;
-
-    float texel = 1.0 / 65.0;
-    float uv_x0 = max(tex_uv.x - texel, 0.5 * texel);
-    float uv_x1 = min(tex_uv.x + texel, 64.5 * texel);
-    float uv_z0 = max(tex_uv.y - texel, 0.5 * texel);
-    float uv_z1 = min(tex_uv.y + texel, 64.5 * texel);
-    float hL = textureLod(u_block_tex_a, vec2(uv_x0, tex_uv.y), 0.0).r;
-    float hR = textureLod(u_block_tex_a, vec2(uv_x1, tex_uv.y), 0.0).r;
-    float hD = textureLod(u_block_tex_a, vec2(tex_uv.x, uv_z0), 0.0).r;
-    float hU = textureLod(u_block_tex_a, vec2(tex_uv.x, uv_z1), 0.0).r;
-    float span_x = (uv_x1 - uv_x0) * (65.0 * 0.25);
-    float span_z = (uv_z1 - uv_z0) * (65.0 * 0.25);
-    NORMAL = normalize(vec3((hL - hR) / max(span_x, 0.1), 1.0, (hD - hU) / max(span_z, 0.1)));
+    // Resolved horizontal strain, excluding rigid rotation and dry bed samples.
+    vec2 dv_dx = (mix(texA.ba, right.ba, wet.y) - mix(texA.ba, left.ba, wet.x)) / span_x;
+    vec2 dv_dz = (mix(texA.ba, up.ba, wet.w) - mix(texA.ba, down.ba, wet.z)) / span_z;
+    float shear = dv_dx.y + dv_dz.x;
+    float strain = sqrt(2.0 * (dv_dx.x * dv_dx.x + dv_dz.y * dv_dz.y) + shear * shear);
+    v_wake_slope = texA.g > 0.004 ? 0.4 * min(texA.g, 0.25) * strain / sqrt(9.80665 * texA.g) : 0.0;
 
     v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
     v_tex_uv = tex_uv;
@@ -90,9 +100,8 @@ void fragment() {
       + vec2(
         vnoise2_w(wp * 4.2 + vec2(5.7, 1.3)) - 0.5,
         vnoise2_w(wp * 4.2 + vec2(2.4, 8.6)) - 0.5) * 0.10;
-    float block_edge_taper = smoothstep(0.008, 0.075, min(min(v_tex_uv.x, 1.0 - v_tex_uv.x), min(v_tex_uv.y, 1.0 - v_tex_uv.y)));
-    ice_warp_m *= block_edge_taper;
-    vec2 ice_uv = clamp(v_tex_uv + ice_warp_m / 16.25, vec2(0.5 / 65.0), vec2(64.5 / 65.0));
+    // Maximum warp is 0.17 m per axis, within the 0.25 m halo.
+    vec2 ice_uv = v_tex_uv + ice_warp_m / 16.75;
 
     vec4 fragA = texture(u_block_tex_a, v_tex_uv);
     vec4 fragB = texture(u_block_tex_b, v_tex_uv);
@@ -104,9 +113,7 @@ void fragment() {
     float frag_edge = clamp(fragB.b, 0.0, 1.0);
     float frag_ice = max(fragB_ice.a, 0.0);
 
-    float edge_n = vnoise2_w(wp * 2.8) * 0.65 + vnoise2_w(wp * 7.5) * 0.35 - 0.5;
-    float edge_jitter = edge_n * 0.008;
-    float depth_fade = smoothstep(0.004, 0.045, frag_depth + edge_jitter);
+    float depth_fade = smoothstep(0.004, 0.045, frag_depth);
     float shore_alpha = depth_fade * smoothstep(0.04, 0.45, frag_edge);
     if (shore_alpha < 0.005) {
         discard;
@@ -137,7 +144,7 @@ void fragment() {
     float wnorm = inversesqrt(max(w0 * w0 + w1 * w1, 1e-4));
 
     vec2 adv_vel = vel * 0.85;
-    float calm_drift = smoothstep(0.08, 0.0, speed_mps);
+    float calm_drift = 1.0 - smoothstep(0.0, 0.08, speed_mps);
     vec2 drift_a = vec2(TIME * 0.028, TIME * 0.017) * calm_drift;
     vec2 drift_b = vec2(-TIME * 0.036, TIME * 0.026) * calm_drift;
 
@@ -156,6 +163,7 @@ void fragment() {
     float rapid_gain = 1.0 + clamp(froude * 0.55 + turb * 0.45, 0.0, 1.35);
     vec2 wave_nrm_xy = (na * 0.62 + nb * 0.46) * rapid_gain;
     float nrm_strength = u_normal_scale * mix(0.65, 1.35, clamp(froude / 1.35 + turb * 0.3, 0.0, 1.0)) * dist_fade;
+    nrm_strength = length(vec2(nrm_strength, v_wake_slope * dist_fade));
     vec3 nrm_perturb = vec3(wave_nrm_xy.x, 0.0, wave_nrm_xy.y) * nrm_strength;
     vec3 world_nrm = normalize(geom_world_nrm + nrm_perturb);
     world_nrm.y = max(world_nrm.y, 0.28);

@@ -222,6 +222,7 @@ public readonly struct Meter : IEquatable<Meter>, IFormattable
         ? throw new System.ArgumentOutOfRangeException(nameof(raw), "a length is not NaN.")
         : new Meter(raw);
 
+
     /// <summary>The engine's own construction of a length it computed.
     /// Raw entry stays <see cref="Create"/> at definition and parse
     /// sites.</summary>
@@ -2644,6 +2645,11 @@ public readonly struct AreaM2 : IEquatable<AreaM2>, IFormattable
     public Meter SqrtMeters() => Meter.FromRaw(System.Math.Sqrt(System.Math.Max(0.0, Value)));
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static SpeedMps operator /(DischargeM3PerSec flow, AreaM2 area)
+        => area.Value > 0 ? SpeedMps.FromRaw(flow.Value / area.Value) : throw new System.DivideByZeroException();
+    public static Meter operator /(AreaM2 area, Meter width)
+        => width.Value > 0 ? Meter.FromRaw(area.Value / width.Value) : throw new System.DivideByZeroException();
+
     public static AreaM2 operator +(AreaM2 a, AreaM2 b) => SquareMeters(a.Value + b.Value);
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     public static AreaM2 operator -(AreaM2 a, AreaM2 b) => SquareMeters(a.Value - b.Value);

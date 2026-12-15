@@ -70,6 +70,58 @@ public sealed class VoronoiRockiesTerrainTests
     }
 
     [Fact]
+    public void OverlappingExplorationWindowsAndReversedRoutesProduceTheSameTerrain()
+    {
+        using var walking = new VoronoiRockiesTerrain(42);
+        using var preloaded = new VoronoiRockiesTerrain(42);
+        walking.EnsureRegionSolved(Meter.Create(9000), Meter.Create(9800), Meter.Zero, Meter.Create(800));
+        preloaded.EnsureRegionSolved(Meter.Create(8500), Meter.Create(10300), Meter.Create(-500), Meter.Create(1300));
+
+        // Reach a second catchment from opposite directions, across negative coordinates.
+        walking.SampleAt(Meter.Create(-12500), Meter.Create(-11300));
+        walking.SampleAt(Meter.Create(-9000), Meter.Create(-8400));
+        preloaded.SampleAt(Meter.Create(-9000), Meter.Create(-8400));
+        preloaded.SampleAt(Meter.Create(-12500), Meter.Create(-11300));
+
+        foreach ((int x, int z) in new[] { (9050, 300), (9450, 300), (-9000, -8400), (-12500, -11300),
+                                           (-11050, -11050), (-11080, -11080) })
+        {
+            var a = walking.SampleAt(Meter.Create(x), Meter.Create(z));
+            var b = preloaded.SampleAt(Meter.Create(x), Meter.Create(z));
+            Assert.Equal(a.ElevationAslMeters, b.ElevationAslMeters);
+            Assert.Equal(a.DrainageAreaM2, b.DrainageAreaM2);
+            Assert.Equal(a.MeanAnnualDischargeM3PerSec, b.MeanAnnualDischargeM3PerSec);
+        }
+    }
+
+    [Fact]
+    public void TarnMarginsHaveContinuousGroundAndReportOnlyWaterAboveTheBed()
+    {
+        using var terrain = new VoronoiRockiesTerrain(46);
+        Meter z = Meter.Create(-6302);
+        Meter left = terrain.SampleElevationAslMeters(Meter.Create(2077.6433799266815), z);
+        Meter right = terrain.SampleElevationAslMeters(Meter.Create(2077.643380045891), z);
+        Assert.True((left - right).Meters().Abs() < Fraction.Of(0.00001));
+
+        int wet = 0, dry = 0;
+        for (int wz = -6450; wz <= -6050; wz += 4)
+        for (int wx = 1900; wx <= 2400; wx += 4)
+        {
+            var point = terrain.SampleAt(Meter.Create(wx), Meter.Create(wz));
+            Assert.Equal(point.HasCirqueTarn, terrain.IsKnownHorizonTarn(Meter.Create(wx), Meter.Create(wz)));
+            if (point.HasCirqueTarn)
+            {
+                Assert.True(point.CirqueTarnSurfaceAslMeters > point.ElevationAslMeters);
+                Assert.Equal(point.CirqueTarnSurfaceAslMeters - point.ElevationAslMeters, point.CirqueTarnDepthMeters);
+                wet++;
+            }
+            else dry++;
+        }
+        Assert.True(wet > 0 && dry > 0);
+        Assert.False(terrain.IsKnownHorizonTarn(Meter.Create(2098), Meter.Create(-6308)));
+    }
+
+    [Fact]
     public void FrozenTerrainIsImmutableAcrossDirectionalStripGrowthAndLoopClosure()
     {
         using var terrain = new VoronoiRockiesTerrain(seed: 42);

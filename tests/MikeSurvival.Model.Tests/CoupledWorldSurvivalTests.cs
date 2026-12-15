@@ -1,87 +1,15 @@
 using System;
 using System.Collections.Generic;
+using MikeSurvival.GpuCompute;
 
 namespace MikeSurvival.Model.Tests;
 
 /// <summary>
-/// Coupled end-to-end world/weather/shelter/watershed/ice system-invariant tests
+/// Coupled end-to-end world/weather/shelter/watershed system-invariant tests
 /// initializing real interacting subsystems and asserting physical end-state thresholds.
 /// </summary>
 public sealed class CoupledWorldSurvivalTests
 {
-    private static (double X, double Z, WaterSample Sample) FindActiveCreekSite(
-        TerrainField field,
-        double minSpeedMps = 0.35)
-    {
-        IReadOnlyList<(Meter XMeters, Meter ZMeters)> centers = TestTerrainCache.SampleOriginBasinStreamCenterlines(field);
-        double bestX = 0.0;
-        double bestZ = 0.0;
-        WaterSample bestSample = default;
-        double bestSpeed = -1.0;
-
-        foreach ((Meter xm, Meter zm) in centers)
-        {
-            WaterSample ws = field.Hydrology.SampleAt(xm, zm);
-            double spd = ws.CurrentSpeedMps.Mps().ToDisplayDouble();
-            if (ws.Kind is WaterKind.Creek or WaterKind.River
-                && ws.WaterDepthMeters.Meters().ToDisplayDouble() >= 0.08
-                && spd >= minSpeedMps
-                && spd > bestSpeed)
-            {
-                bestSpeed = spd;
-                bestX = xm.Meters().ToDisplayDouble();
-                bestZ = zm.Meters().ToDisplayDouble();
-                bestSample = ws;
-            }
-        }
-
-        if (bestSpeed < 0.0)
-            throw new InvalidOperationException($"Expected an active creek centerline in the origin sub-basin with speed >= {minSpeedMps} m/s.");
-
-        return (bestX, bestZ, bestSample);
-    }
-
-    private static (double X, double Z, WaterSample Sample) FindNaturalTarnOrLakeSite(TerrainField field)
-    {
-        double bestLakeX = 0.0, bestLakeZ = 0.0;
-        WaterSample bestLake = default;
-        bool foundLake = false;
-
-        for (int x = -12000; x <= 12000; x += 96)
-        {
-            for (int z = -12000; z <= 12000; z += 96)
-            {
-                Meter xm = Meter.Create(x);
-                Meter zm = Meter.Create(z);
-                if (!field.VoronoiTerrain.SampleAt(xm, zm).HasCirqueTarn)
-                    continue;
-                if (!field.Hydrology.TrySampleStandingLakeAt(
-                        xm, zm, field.RawElevationAt(xm, zm), Meter.Zero, out WaterSample lakeWs, out _))
-                    continue;
-                if (lakeWs.Kind is not (WaterKind.Tarn or WaterKind.Lake))
-                    continue;
-                if (lakeWs.WaterDepthMeters.Meters().ToDisplayDouble() < 0.25)
-                    continue;
-
-                if (lakeWs.Kind == WaterKind.Tarn)
-                    return (x, z, lakeWs);
-
-                if (!foundLake || lakeWs.WaterDepthMeters > bestLake.WaterDepthMeters)
-                {
-                    foundLake = true;
-                    bestLakeX = x;
-                    bestLakeZ = z;
-                    bestLake = lakeWs;
-                }
-            }
-        }
-
-        if (!foundLake)
-            throw new InvalidOperationException("Expected at least one natural cirque tarn or lake in [-12000, 12000]^2.");
-
-        return (bestLakeX, bestLakeZ, bestLake);
-    }
-
     private static (double X, double Z) FindOpenBlizzardCorridorStart(
         TerrainField field,
         RockiesWeatherModel weather,
@@ -112,8 +40,6 @@ public sealed class CoupledWorldSurvivalTests
             Meter elevAslCheck = field.Geology.SampleEffectiveAslMeters(Meter.Create(elev));
             if (elevAslCheck < Meter.Create(2800.0) || steep > 34.0) return (false, 0.0, 0.0);
             if (checkRealTerrain && field.WaterAt(xm, zm).IsSubmerged) return (false, 0.0, 0.0);
-            if (!checkRealTerrain && field.Hydrology.TrySampleStandingLakeAt(xm, zm, Meter.Create(elev), Meter.Zero, out _, out _))
-                return (false, 0.0, 0.0);
 
             LocalWindSample wind = checkRealTerrain
                 ? RockiesWindField.SampleAt(field, weather, xm, zm, Fraction.Zero)
@@ -315,7 +241,7 @@ public sealed class CoupledWorldSurvivalTests
     [Fact]
     public void WinterBlizzardOutAndBackWalk_DeepSnowSlowsOutboundAndBrokenTrailRelievesReturn()
     {
-        var terrain = TestTerrainCache.CreateFastStageA(42);
+        var terrain = TestTerrainCache.CreateWithCachedStageB(42);
         Fraction winterBlizzardDoy = Fraction.Of(340.0); // Early-December Rockies alpine blizzard (walkable deep powder)
         var probeWeather = new RockiesWeatherModel(42, startDayOfYear: winterBlizzardDoy, startHourOfDay: HourOfDay.Hours(11.0))
         {
@@ -443,7 +369,7 @@ public sealed class CoupledWorldSurvivalTests
     [Fact]
     public void MicroShelterVsExposedRidge_ThreeHourBlizzardPreservesCoreTempAndSavesGlycogen()
     {
-        var terrain = TestTerrainCache.CreateFastStageA(42);
+        var terrain = TestTerrainCache.CreateWithCachedStageB(42);
         var weather = new RockiesWeatherModel(42, startDayOfYear: Fraction.Of(20.0), startHourOfDay: HourOfDay.Hours(11.0));
         weather.Override = RockiesWeatherOverride.AlpineBlizzard;
 
@@ -459,9 +385,6 @@ public sealed class CoupledWorldSurvivalTests
             {
                 Meter mx = Meter.Create(x);
                 Meter mz = Meter.Create(z);
-                if (terrain.Hydrology.TrySampleStandingLakeAt(
-                        mx, mz, terrain.RawElevationAt(mx, mz), Meter.Zero, out _, out _))
-                    continue;
 
                 LocalWindSample ws = RockiesWindField.SampleAt(terrain.RawElevationAt, weather, mx, mz, Fraction.Zero);
                 if (ws.ShelterIndexSxRad < bestNegSx)
@@ -510,6 +433,7 @@ public sealed class CoupledWorldSurvivalTests
         {
             Id = "shelter-boulder",
             Kind = FeatureKind.Boulder,
+            RadiusMeters = Meter.Create(1.5),
             XMeters = Meter.Create(sx - ux * 2.1),
             ZMeters = Meter.Create(sz - uz * 2.1),
             HeightMeters = Meter.Create(2.4),
@@ -640,136 +564,43 @@ public sealed class CoupledWorldSurvivalTests
             $"Expected sheltered glycogen burn ({shelterGlycogenBurnPct:F2}%) < exposed ridge ({ridgeGlycogenBurnPct:F2}%).");
     }
 
+}
+
+[Collection("VulkanGpu")]
+public sealed class CoupledWatershedWeatherTests
+{
     [Fact]
-    public void WatershedSnowmelt_RaisesCreekStageAndScoursWithoutRunawayVelocity()
+    public void OpposingSlopes_SpringSunFeedsValleyRunoffWhileWinterSnowSublimates()
     {
-        TerrainField springField = TestTerrainCache.CreateWithCachedStageB(20260412);
-        TerrainField winterField = TestTerrainCache.CreateWithCachedStageB(20260412);
-        (double cx, double cz, _) = FindActiveCreekSite(springField);
-        Meter mx = Meter.Create(cx);
-        Meter mz = Meter.Create(cz);
-
-        var springWeather = new RockiesWeatherModel(seed: 20260412, startDayOfYear: Fraction.Of(100.0), startHourOfDay: HourOfDay.Hours(13.0));
-        springWeather.Override = RockiesWeatherOverride.ClearWarm;
-        var winterWeather = new RockiesWeatherModel(seed: 20260412, startDayOfYear: Fraction.Of(20.0), startHourOfDay: HourOfDay.Hours(2.0));
-        winterWeather.Override = RockiesWeatherOverride.FreezingNight;
-
-        Meter elevAsl = springField.Geology.SampleEffectiveAslMeters(springField.ElevationAt(mx, mz));
-        springField.DynamicWater.SeasonalFlowScaleFrac = springWeather.SampleRunoffMultiplierFrac(elevAsl);
-        springField.DynamicWater.UpdateFocus(mx, mz, Meter.Create(40.0), Meter.Create(72.0));
-        springField.DynamicWater.EnsureBlocksInBounds(
-            Meter.Create(cx - 24.0), Meter.Create(cz - 24.0),
-            Meter.Create(cx + 24.0), Meter.Create(cz + 24.0),
-            wake: true);
-        springField.DynamicWater.AttachWeather(springWeather);
-        springField.DynamicWater.LiveWatershedSourcesEnabled = true;
-        springField.DynamicWater.LiveDirtCarvingEnabled = true;
-
-        winterField.DynamicWater.SeasonalFlowScaleFrac = winterWeather.SampleRunoffMultiplierFrac(elevAsl);
-        winterField.DynamicWater.UpdateFocus(mx, mz, Meter.Create(40.0), Meter.Create(72.0));
-        winterField.DynamicWater.EnsureBlocksInBounds(
-            Meter.Create(cx - 24.0), Meter.Create(cz - 24.0),
-            Meter.Create(cx + 24.0), Meter.Create(cz + 24.0),
-            wake: true);
-        winterField.DynamicWater.AttachWeather(winterWeather);
-        winterField.DynamicWater.LiveWatershedSourcesEnabled = true;
-        winterField.DynamicWater.LiveDirtCarvingEnabled = true;
-
-        Meter sweProbeRadius = Meter.Create(20.0);
-        double springSwe0 = springField.DynamicWater.ComputeSnowSweVolumeInCircleM3(mx, mz, sweProbeRadius).ToDisplayDouble();
-        Assert.True(springSwe0 > 0.01, $"Expected spring snowpack SWE > 0.01 m^3 on DOY 135, got {springSwe0:F4}.");
-
-        for (int i = 0; i < 160; i++)
+        // Two 1:2 slopes drain to a common bed at the tile boundary.
+        // Snow is the sole initial water supply and both runs start at rest.
+        using var gpu = new GpuWatershedCompute();
+        var basin = new WatershedExperiment((x, z) => WatershedExperiment.Bed(
+            2500 + Math.Abs(z - 15.5), normalZ: z < 16 ? 1 / Math.Sqrt(5) : -1 / Math.Sqrt(5)));
+        Array.Fill(basin.Initial, WatershedExperiment.Store(snow: 0.12));
+        UnifiedCell2mDynamic[] Run(int day, int hour, RockiesWeatherOverride forcing)
         {
-            springWeather.Advance(Second.Create(0.15), TempC.C(6.0));
-            winterWeather.Advance(Second.Create(0.15));
-            springField.DynamicWater.Step(Second.Create(0.15));
-            winterField.DynamicWater.Step(Second.Create(0.15));
+            var weather = new RockiesWeatherModel(20260412, startDayOfYear: Fraction.Of(day), startHourOfDay: HourOfDay.Hours(hour))
+            {
+                Override = forcing
+            };
+            gpu.LoadSubBasin(basin.Grid, basin.Initial);
+            gpu.AdvanceCanonicalMinutes(30, weather, WorldTimeSeconds.Zero);
+            var state = gpu.ReadBackFullDynamicState();
+            basin.AssertWaterBalance(state);
+            return state;
         }
 
-        double springSwe1 = springField.DynamicWater.ComputeSnowSweVolumeInCircleM3(mx, mz, sweProbeRadius).ToDisplayDouble();
-        DynamicWaterStats springStats = springField.DynamicWater.GetStats();
-        DynamicWaterStats winterStats = winterField.DynamicWater.GetStats();
-        double springVol = springStats.TotalVolumeM3.ToDisplayDouble();
-        double winterVol = winterStats.TotalVolumeM3.ToDisplayDouble();
-        double springDepth = springField.WaterAt(mx, mz).WaterDepthMeters.Meters().ToDisplayDouble();
-        double winterDepth = winterField.WaterAt(mx, mz).WaterDepthMeters.Meters().ToDisplayDouble();
-        double springMaxSpd = springStats.MaxSpeedMps.Mps().ToDisplayDouble();
-        double winterMaxSpd = winterStats.MaxSpeedMps.Mps().ToDisplayDouble();
-
-        Assert.True(springSwe1 < springSwe0,
-            $"Expected spring snowpack SWE to deplete ({springSwe0:F4} -> {springSwe1:F4} m^3).");
-        Assert.True(springVol > winterVol && springDepth > winterDepth,
-            $"Expected spring melt creek volume/stage ({springVol:F2} m^3, {springDepth:F3} m) > winter freezing night ({winterVol:F2} m^3, {winterDepth:F3} m).");
-        Assert.True(double.IsFinite(springVol) && springVol >= 0.0 && double.IsFinite(winterVol) && winterVol >= 0.0);
-        Assert.True(double.IsFinite(springMaxSpd) && springMaxSpd <= 12.01,
-            $"Expected spring velocity <= 12 m/s, got {springMaxSpd:F2} m/s.");
-        Assert.True(double.IsFinite(winterMaxSpd) && winterMaxSpd <= 12.01,
-            $"Expected winter velocity <= 12 m/s, got {winterMaxSpd:F2} m/s.");
-    }
-
-    [Fact]
-    public void SeasonalIceFreezeThaw_CalmTarnGrowsThickerIceThanFastCreekAndThawsInSpring()
-    {
-        var tarnField = TestTerrainCache.CreateFastStageA(20260412);
-        var creekField = TestTerrainCache.CreateWithCachedStageB(20260412);
-
-        (double creekX, double creekZ, _) = FindActiveCreekSite(creekField, minSpeedMps: 0.55);
-
-        // Excavate and fill a calm mountain tarn basin on dry ground so we compare standing water vs fast creek
-        // at identical Rockies winter/spring meteorological forcing.
-        Meter tmX = Meter.Create(100.0);
-        Meter tmZ = Meter.Create(100.0);
-        Meter cmX = Meter.Create(creekX);
-        Meter cmZ = Meter.Create(creekZ);
-
-        var tarnWeather = new RockiesWeatherModel(seed: 20260412, startDayOfYear: Fraction.Of(20.0), startHourOfDay: HourOfDay.Hours(2.0));
-        tarnWeather.Override = RockiesWeatherOverride.FreezingNight;
-        var creekWeather = new RockiesWeatherModel(seed: 20260412, startDayOfYear: Fraction.Of(20.0), startHourOfDay: HourOfDay.Hours(2.0));
-        creekWeather.Override = RockiesWeatherOverride.FreezingNight;
-
-        tarnField.DynamicWater.EnsureBlocksInBounds(
-            Meter.Create(88.0), Meter.Create(88.0), Meter.Create(112.0), Meter.Create(112.0), wake: true);
-        tarnField.DynamicWater.ModifyBed(tmX, tmZ, Meter.Create(7.5), Meter.Create(-2.5));
-        double tarnBed = tarnField.ElevationAt(tmX, tmZ).Meters().ToDisplayDouble();
-        tarnField.DynamicWater.FillToSurfaceElevation(
-            Meter.Create(93.0), Meter.Create(93.0), Meter.Create(107.0), Meter.Create(107.0),
-            Meter.Create(tarnBed + 1.10));
-        tarnField.DynamicWater.AttachWeather(tarnWeather);
-        tarnField.DynamicWater.LiveWatershedSourcesEnabled = true;
-
-        creekField.DynamicWater.UpdateFocus(cmX, cmZ, Meter.Create(32.0), WorldGrid.L3Meters);
-        creekField.DynamicWater.AttachWeather(creekWeather);
-        creekField.DynamicWater.LiveWatershedSourcesEnabled = true;
-
-        for (int i = 0; i < 300; i++)
-        {
-            tarnField.DynamicWater.Step(Second.Create(0.15));
-            creekField.DynamicWater.Step(Second.Create(0.15));
-        }
-
-        double tarnIceWinterM = tarnField.DynamicWater.SampleIceThicknessMeters(tmX, tmZ).Meters().ToDisplayDouble();
-        double creekIceWinterM = creekField.DynamicWater.SampleIceThicknessMeters(cmX, cmZ).Meters().ToDisplayDouble();
-
-        Assert.True(tarnIceWinterM > 0.05 && tarnIceWinterM > creekIceWinterM,
-            $"Expected calm natural tarn/lake ice ({tarnIceWinterM:F4} m) > fast creek ice ({creekIceWinterM:F4} m).");
-
-        // Advance tarn weather into warm sunny spring midday (DOY 140) and step thaw.
-        tarnWeather.Override = RockiesWeatherOverride.ClearWarm;
-        tarnWeather.Advance(Second.Create(120.0 * 86400.0 + 11.0 * 3600.0), TempC.C(6.0));
-        for (int i = 0; i < 400; i++)
-            tarnField.DynamicWater.Step(Second.Create(0.15));
-
-        double tarnIceSpringM = tarnField.DynamicWater.SampleIceThicknessMeters(tmX, tmZ).Meters().ToDisplayDouble();
-        Assert.True(tarnIceSpringM < tarnIceWinterM,
-            $"Expected spring thaw to reduce tarn ice ({tarnIceWinterM:F4} -> {tarnIceSpringM:F4} m).");
-
-        DynamicWaterStats tarnStats = tarnField.DynamicWater.GetStats();
-        DynamicWaterStats creekStats = creekField.DynamicWater.GetStats();
-        Assert.True(double.IsFinite(tarnStats.MaxSpeedMps.Mps().ToDisplayDouble()) && tarnStats.MaxSpeedMps.Mps().ToDisplayDouble() <= 12.01);
-        Assert.True(double.IsFinite(creekStats.MaxSpeedMps.Mps().ToDisplayDouble()) && creekStats.MaxSpeedMps.Mps().ToDisplayDouble() <= 12.01);
-        Assert.True(double.IsFinite(tarnStats.MaxFroudeNumber.Number().ToDisplayDouble()) && double.IsFinite(creekStats.MaxFroudeNumber.Number().ToDisplayDouble()));
-        Assert.True(tarnField.WaterAt(tmX, tmZ).WaterDepthMeters >= Meter.Zero);
-        Assert.True(creekField.WaterAt(cmX, cmZ).WaterDepthMeters >= Meter.Zero);
+        var winter = Run(20, 2, RockiesWeatherOverride.FreezingNight);
+        var spring = Run(140, 12, RockiesWeatherOverride.ClearWarm);
+        double SouthSnow(UnifiedCell2mDynamic[] cells) => cells.Take(cells.Length / 2)
+            .Average(c => c.SweMeters.Meters().ToDisplayDouble());
+        double north = spring.Skip(spring.Length / 2).Average(c => c.SweMeters.Meters().ToDisplayDouble());
+        Assert.True(SouthSnow(spring) < north && north < SouthSnow(winter));
+        Assert.True(winter.Sum(c => c.LossAccumMeters.Meters().ToDisplayDouble()) > 0);
+        Assert.All(winter, c => Assert.Equal(Meter.Zero, c.SurfaceDepthMeters));
+        Assert.True(spring[15 * 32 + 16].SurfaceDepthMeters > Meter.Create(0.001));
+        Assert.True(spring[10 * 32 + 16].QzM2PerSec > Fraction.Zero);
+        Assert.True(spring[20 * 32 + 16].QzM2PerSec < Fraction.Zero);
     }
 }

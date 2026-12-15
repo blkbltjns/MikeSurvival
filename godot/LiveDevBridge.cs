@@ -407,6 +407,27 @@ public sealed class LiveDevBridge : IDisposable
             case "/bench/env":
                 HandleBenchEnv(ctx, root);
                 break;
+            case "/bench/routing-gap":
+                if (root.TryGetProperty("seconds", out var gap) && gap.ValueKind == JsonValueKind.Number
+                    && gap.TryGetInt32(out int gapSeconds) && _main.BridgeProfileRoutingGap(gapSeconds))
+                    SendJson(ctx, 200, new { ok = true, seconds = gapSeconds });
+                else
+                    SendJson(ctx, 400, new { ok = false, error = "A loaded --profile-watershed world and an integer from 0 to 120 are required." });
+                break;
+            case "/bench/render":
+                string omit = GetString(root, "omit", "none");
+                if (_main.BridgeProfileRender(omit))
+                    SendJson(ctx, 200, new { ok = true, omit });
+                else
+                    SendJson(ctx, 400, new { ok = false, error = "A loaded --profile-watershed world and known render group are required." });
+                break;
+            case "/bench/mesh-lod":
+                if (root.TryGetProperty("pixels", out var px) && px.ValueKind == JsonValueKind.Number
+                    && px.TryGetSingle(out float errorPixels) && _main.BridgeProfileMeshLod(errorPixels))
+                    SendJson(ctx, 200, new { ok = true, pixels = errorPixels });
+                else
+                    SendJson(ctx, 400, new { ok = false, error = "Positive pixels and --profile-watershed required." });
+                break;
             case "/bench/restamp":
                 HandleBenchRestamp(ctx, root);
                 break;
@@ -646,7 +667,6 @@ public sealed class LiveDevBridge : IDisposable
         if (TryGetDouble(root, "grass_height_mult", out double ghm)) t.GrassHeightMult = (float)ghm;
         if (TryGetDouble(root, "shrub_spread_mult", out double ssm)) t.ShrubSpreadMult = (float)ssm;
         if (TryGetDouble(root, "shrub_height_mult", out double shm)) t.ShrubHeightMult = (float)shm;
-        if (TryGetDouble(root, "rock_sink_frac_offset", out double rsf)) t.RockSinkFracOffset = (float)rsf;
         if (TryGetDouble(root, "water_level_offset_m", out double wlo)) t.WaterLevelOffsetM = (float)wlo;
         if (TryGetDouble(root, "water_rim_radius_mult", out double wrm)) t.WaterRimRadiusMult = (float)wrm;
         if (TryGetDouble(root, "water_scale_mult", out double wsm)) t.WaterScaleMult = (float)wsm;

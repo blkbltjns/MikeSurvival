@@ -1,5 +1,23 @@
 # 3D Shell — Design
 
+The playable build can pre-warm the same world, clock and weather as a normal
+launch. During pre-warming, Godot reports completed routing batches for the
+starting watershed without changing GPU submission frequency. The build script measures
+the timeout from the last startup milestone or completed batch [D], waits
+for loaded terrain on its own bridge and checks for cache write failures.
+
+The build console names each stage and shows elapsed time. During watershed
+initialization it reports the basin index and completed routing minutes.
+The progress bar tracks the fraction of routing minutes completed [D]. It estimates remaining
+simulation time from the measured rate on this run. Cache headers
+identify expected hits, and the actual load result corrects
+the estimate. A cache hit completes water preparation after the validated load. The console
+reports completion only after Godot confirms the starting cells are loaded.
+
+The renderer prepares one row of 16 m blocks per frame [D] in a staging buffer for the local snow, subsurface wetness and deposit texture. Each parallel block reads the same sample grid used by the surface projection. The renderer only publishes the fully filtered window, with its corresponding world origin, after all rows agree on the watershed revision and window location. An invalidated build restarts while the last complete texture remains visible. This work is visual only.
+
+With `--profile-watershed` the game logs elapsed wall time for each completed minute of surface routing, including transfer and queue synchronization. The live bridge reports local ice thickness, water depth and flow, precipitation in mm/h and the snow fraction of that precipitation. Profiling exposes separate viewport CPU and GPU milliseconds. `--profile-loading-screen` keeps the normal loading sequence with a live bridge. A profiling session can set the projected mesh error in pixels at 900p through POST /bench/mesh-lod (pixels) for fixed-camera measurements. Window changes normalize this error to the internal rendering height. For stationary profiling, POST /bench/render with an omit value isolates the contribution of a rendering group (trees, rocks, plants, debris, horizon, ground, water or all props). The value none restores normal drawing. The profiler only masks submitted render instances. Simulation state and draw distances stay unchanged. With `--profile-cache-dir` the benchmark stores just its physical basin snapshots under the specified directory and builds fresh visual meshes on each run. The profiler times each minute separately, including live pacing waits, and separately logs the time yielded to graphics and the number of paced submissions. Normal-speed play supplies a [routing deadline](watershed-dispatch.md) to the background worker. Fast-forward and catch-up use unrestricted throughput. POST /bench/routing-gap (seconds) requests a bounded gap between completed multi-minute routing submissions for a fixed-camera contention test. Zero releases the worker. The timing log marks both boundaries. No physical step is dropped. All weather forcing, time steps, routing and erosion remain active.
+
 An unbounded 3D wilderness playground in Godot 4 .NET: the survivor walks freely
 across an infinite deterministic landscape viewed from an over-the-shoulder
 behind-the-back camera, while centered **`L3 = 54 m × 54 m` (`177 × 177 ft`)
@@ -15,10 +33,10 @@ live.
 
 - `src/MikeSurvival.Model` — the body model, canonical `WorldGrid` (`L0 = 2 m`
   to `L9 = 39,366 m`), unbounded `TerrainField`, growing frozen-terrain Stage A
-  (`VoronoiRockiesTerrain`), transient natural sub-basin Stage B carving
+  (`VoronoiRockiesTerrain`), continuous watershed Stage B carving
   unpacked into uniform lossless paged `StageBL3Container` storage
-  (`StageBSubBasinSolver`, `StageBCoverageManager`, `IStageBSubBasinCompute`),
-  natural sub-basin `2 m` live watershed hydrology (`UnifiedWatershedPartition`,
+  (`StageBCoverageManager`, `IStageBSubBasinCompute`),
+  continuous `2 m` live watershed hydrology (`UnifiedWatershedPartition`,
   `UnifiedWatershedForcing`/`UnifiedWatershedPhysicsParams`,
   `IUnified2mHydrologySource`), `L3 = 54 m`
   streaming/ecohydrology containers (`WorldCellStore`, `GetCellFeatures(subX,
@@ -34,36 +52,27 @@ live.
     `stageb_basin_step.glsl`) — strictly Vulkan GPU-only implementation of
     `IStageBSubBasinCompute` (fail-fast, zero CPU fallback): owns a dedicated
     `StageB-GPU` thread with its own `VulkanComputeDevice`, prepares each
-    natural ridgeline sub-basin directly from a single contiguous `L2 = 18 m`
+    surveyed watershed directly from a single contiguous `L2 = 18 m`
     Stage A patch (`ExportResamplePatch`) and workgroup-culled
     `RockiesGeologyField` inputs, executes 30 continuous `2 m` Holocene
     landscape-evolution steps using ping-pong active-tile dirty-bit skipping
-    over `16 × 16` workgroups with `K = 16` LDS sweeps, and finalizes into a
-    transient `StageBSubBasinOutput` workspace via shared
-    `StageBPhysicsConstants` and `StageBSubBasinSolver.FinalizeFromSolvedFields`
-    (immediately unpacked by `StageBCoverageManager` into uniform lossless paged
-    `StageBL3Container` storage with zero empty bounding-box corners, verified
-    directly in `tests/MikeSurvival.Model.Tests` and via `--verify-gpu-stageb`).
+    over `16 × 16` workgroups with `K = 16` LDS sweeps, and publishes
+    [compact terrain pages](stage-b-storage.md) through `StageBCoverageManager`.
   - `GpuWatershedCompute` (embedded `Shaders/watershed_2m_vertical.glsl`,
     `watershed_2m_build_tiles.glsl`, `watershed_2m_surface_swe.glsl`,
     `watershed_2m_pack_clipmap.glsl`) — strictly Vulkan GPU-only implementation
     of `IUnified2mHydrologySource` (fail-fast, zero CPU fallback): owns a
     dedicated `Watershed2m-GPU` background thread with its own
-    `VulkanComputeDevice` (`16 B` `UnifiedCell2mStatic` read directly from paged
-    `StageBL3Container`s + `32 B` ping-pong `UnifiedCell2mDynamic` SSBOs).
-    Maintains multi-subbasin VRAM residency for the active sub-basin plus all
-    already-solved natural ridgeline sub-basins within the **`Real Trees & Real
-    Water`** slider radius (capped at `DefaultMaxResidentVramBytes = 2.5 GB` VRAM
-    when set to `Infinite`), stepping them live and compositing all overlapping
-    resident sub-basins seamlessly into the shared `512 m` RGBA16F
+    `VulkanComputeDevice`. Static ground and evolving hydrology cover the
+    complete [surveyed watershed](stage-b-network.md). All visible solved
+    watersheds contribute to the shared `512 m` RGBA16F
     `LiveClipmapSnapshot` (`~0.1 ms` snapshot upload, zero main-thread GPU sync
     stalls) so live `2 m` hydrology can form new creeks and seeps on any
     saturated `L0` cell; Stage-1 Oct-1 spin-up `drainSurfaceExcess = 1` + Stage-2
     final `6 h` = `360` canonical 1-min ticks, Day 1+ `1-min` vertical + sparse
-    `Tile16x16` `DispatchIndirect` `0.25 s` SWE with `20×20` LDS 2-substep
-    fusion, live `2 m` `ApplyTerrainDelta2m`, `20 KB` GPU-gathered `25×25` local
-    CPU readback window (`RefreshLocalWindowCache` / `TrySampleAt`), binary disk
-    cache at `DiskCacheVersion = 5`, verified directly in
+    `Tile16x16` `DispatchIndirect` `0.0625 s` SWE on 0.5 m wet cells, live `2 m` `ApplyTerrainDelta2m`, full resident basin snapshots
+    (`PublishResidentHydrology` / `TrySampleAt`), binary disk
+    cache at `DiskCacheVersion = 37`, verified directly in
     `tests/MikeSurvival.Model.Tests` and via `--verify-gpu-watershed`.
 - `godot/` — the Godot 4.7 (.NET) project (`project.godot`, `main.tscn` rooted
   on `Node3D`), built from code:
@@ -71,35 +80,34 @@ live.
     (`AttachStageBCompute`) and `GpuWatershedCompute`
     (`AttachUnified2mHydrology`) from `MikeSurvival.GpuCompute`, drives WASD
     movement and mouse/trackpad look,
-    positions the behind-the-back perspective `Camera3D` (`Far = 32,000 m`),
+    positions the behind-the-back perspective `Camera3D` (`Far = 72,000 m`),
     coordinates streaming, deterministic feature inspection, `DirectionalLight3D`
     (sunlight by day, Krisciunas–Schaefer phased moonlight at `~0.25–0.32 lux`
     down to `~0.001 lux` starlight at night) and `WorldEnvironment` (alpine
     aerial-perspective blue-grey haze and high sun/canopy shadow contrast) from
     `Palette`, centered `Esc` Pause Menu (`Month`/`Time`/`Weather` sliders plus
-    5 LOD distance sliders — **Real Trees & Real Water**, **Boulders & Outcrops**,
+    5 LOD distance sliders — **Real Trees**, **Boulders & Outcrops**,
     **Small Rocks**, **Plants & Grass**, and **Water FX** — all with `Infinite` as
     the rightmost slot, and `Off` leftmost on Small Rocks, Plants & Grass, and Water
     FX; `Apply`/`Resume`/`Exit Sim`), HUD, audio, weather, and session recording.
   - **Per-subsystem dedicated async worker architecture:** `StageA-L9`,
     `StageB-L8` + `StageB-GPU` (dedicated thread-owned `VulkanComputeDevice`),
     `Ecohydrology-L8`, `Watershed2m-GPU` (dedicated thread-owned
-    `VulkanComputeDevice`), `DynamicWater-Local`, and `Weather-Wind` all run on
-    dedicated background threads publishing lock-free immutable snapshots; the
-    main thread strictly handles input, HUD/audio, SceneTree swaps, and snapshot
-    reads with zero waits or GPU sync stalls.
+    `VulkanComputeDevice`), and `Weather-Wind` all run on
+    dedicated background threads. The main thread reads published snapshots,
+    updates the nearby water mesh projection, handles input, HUD and audio,
+    and applies SceneTree changes.
   - `GodotClipmapUploader.cs` — thin shell uploader converting
     `GpuWatershedCompute.LiveClipmapSnapshot.Rgba16fBytes` into Godot's
     `256 × 256` `RGBA16F` `ImageTexture` bound as `u_surf_hydro_tex`.
-  - `WorldStartupCache.cs` — atomic binary startup cache (`FormatVersion = 22`,
-    keyed by `CellSizeMeters` and world seed/profile) persisting streamed chunk
-    and far-ring geometry for fast Play launches.
+  - `WorldStartupCache.cs` stores startup chunks and horizon meshes in binary format 42.
+    The header checks seed, start cell, origin, cell size, radius, calendar timestamp and weather forcing.
+    Each chunk also checks LOD, edge stitching, Stage B readiness, and feature, bed and water revisions. Startup re-samples the published watershed for water geometry. Each hydrology revision refreshes both dry and wet cells. Published water stages determine both mesh resolutions.
   - `WatershedGenOverlay.cs` — live watershed map overlay sampling `L3 = 54 m`
     cells framed in `L5 = 486 m` windows directly from `VoronoiRockiesTerrain`,
     `UnifiedWatershedPartition`, and `StageBCoverageManager` with USGS 5-zone
-    Rockies palette `[2,420–4,400 m]` ASL, solved Stage B sub-basin coverage,
-    active ridgeline divide outline, and physical Hey & Thorne river widths
-    $W(Q) = 2.73\sqrt{Q}$.
+    Rockies palette [2,420–4,400 m] ASL, solved Stage B terrain coverage,
+    and the active ridgeline divide outline. The overlay displays terrain and calculation coverage only.
   - `WildernessAssets.cs` — loads CC0 Poly Haven photogrammetry `.gltf`/`.glb`
     models and CC-BY-4.0 rooted `.glb` tree models (`RootPlungeM` ground-collar
     offset, attributed in `godot/assets/CREDITS.md`), compiles the 10-layer
@@ -134,16 +142,17 @@ live.
     distance, not at a hardcoded shader range. Conifer, aspen, and sapling
     crowns keep `85%` of their authored foliage cards at the near LOD
     (`NearFoliageKeepFraction`, `1.05×` card expansion; the far `Lod2`
-    variants are card-decimated more heavily), and standing snags are
+    variants are card-decimated more heavily). Dense indexed crowns also
+    use projected mesh LODs that remove whole cards. Standing snags are
     weathered grey-brown bark-off wood (`~0.22` linear albedo), not pale.
   - `WildernessAssets.PlayBaker.cs` — offline pre-baked asset pipeline
-    (`PlayAssetsFormatVersion = 10`, `res://.play_assets`) generated via
+    (`PlayAssetsFormatVersion = 11`, `res://.play_assets`) generated via
     `--bake-play-assets` (bypassable with `--no-play-assets`) storing
     pre-processed PBR textures, meshes, materials, and shaders for fast launch.
   - `TerrainStreamer3D.cs` — projects centered `L3 = 54 m × 54 m` containers
     (`27 × 27` `L0 = 2 m` ground cells) 1:1 into GPU LOD/`MultiMesh` render
     batches around the survivor (`DefaultLoadRadiusCells = 6` = `324 m`,
-    `MinLoadRadiusCells = 4` = `216 m` clamp so the `Real Trees & Real Water`
+    `MinLoadRadiusCells = 4` = `216 m` clamp so the `Real Trees`
     slider's `162 m (L4)` start always keeps at least `4` near rings loaded,
     range `4..27` cells = `216..1,458 m` L6 and `32` cells = `1,728 m` at
     `Infinite`, `FloatingOriginThresholdM = 54 m`, chunk sync keyed by
@@ -151,16 +160,15 @@ live.
     dynamic water ripples never trigger chunk or feature rebuilds) in
     three exact-divisor LOD tiers (`1 m` hero / `2 m` L0 / `6 m` L1 with
     crack-free `2 m ↔ 6 m` outer-edge stitching and vertical edge skirts), plus
-    a `WorldGrid`-aligned 3-ring `FarRing` alpine horizon mesh: Ring 1 `L6
-    (1,458 m)` at `27 m` step, Ring 2 `L7 (4,374 m)` at `L3 (54 m)` step, and
-    Ring 3 `L9/2 (~19.7 km, outer half 19,764 m)` at `324 m` (`2 × L4`) step
-    sampled from `VoronoiRockiesTerrain` with aerial haze and shared
+    a `WorldGrid`-aligned 4-ring `FarRing` alpine horizon mesh: Ring 1 `L6
+    (1,458 m)` at `27 m` step, Ring 2 `L7 (4,374 m)` at `54 m` step,
+    Ring 3 `19,764 m` at `324 m` step, and Ring 4 `58,320 m` at `972 m` step.
+    Outer-ring terrain and canopy read horizon elevation without growing Stage A. The rings use aerial haze and shared
     `u_asl_datum_m` (`ValleyDatumAslMeters = 2,400 m` at local `Y = 0`) /
     `u_asl_scale` shader uniforms so true 1:1 `~2,450–4,450 m` Rockies valleys
     and 13er/14er massifs tower on the skyline. Populates far-ring tree impostors
     driven by each `L3` cell's emergent `ConiferLAI` / `AspenLAI` (faded via
-    `u_impostor_fade_in_m` / `u_impostor_fade_out_m`) alongside far-ring Large
-    Boulders (`>= 1.5 m`) and Giant Granite Outcrops/Monoliths (`>= 4.0 m`)
+    `u_impostor_fade_in_m` / `u_impostor_fade_out_m`) alongside large blocks from resident Stage B rock inventories
     rendered via 80-triangle single-sided faceted low-poly proxies
     (`FarBoulderProxyMesh` / `FarOutcropProxyMesh`) partitioned into `16`
     boulder (`2` radial × `8` angular) and `24` outcrop (`3` radial × `8`
@@ -180,27 +188,42 @@ live.
     two-tier coverage and spin-up model maintains **Stage 1 (Stage A)** out to
     **`L9` (`39,366 m` / `12.2 mi` radius**, matching real Rockies skyline
     vistas and feeding `8+` miles of upstream drainage into `L8`) and spins up
-    **Stages 2 + 3 + 4** (Stage B `2 m` carving + `2 m` Oct-1 Hydrology +
-    `300 yr` Ecohydrology) together on **every cell inside `L8` (`13,122 m` /
-    `4.1 mi` radius)** — prioritizing the survivor's sub-basin and `L8`-bounded
-    upstream feeders first, then completing all of `L8`, and immediately
-    queuing any new cell entering `L8` into the strict FIFO queue (with `>= 4`
-    flush-batching) — strictly independent of camera draw distance. All 5
-    Esc-menu LOD sliders (**Real Trees & Real Water**, **Boulders & Outcrops**,
+    Stage B terrain and 300-year forest history across the 13,122 m L8 sector.
+    The Stage A worker expands the outer terrain while Godot loads assets.
+    Interactive and automated loads activate the entire watershed at the requested
+    point. The remaining terrain and forests enter the background queue. A
+    terrain commit or a clipmap overlap cannot request water simulation.
+    On a change of watershed the worker restores the paused state or loads
+    the epoch from cache or full spin-up. It then [replays elapsed whole
+    minutes](watershed-streaming-design.md#2-watershed-discovery-and-scheduling)
+    with the recorded weather before publishing water.
+    Water tools wait for an accepted location and published hydrology. The
+    complete brush bounds must lie on available columns so a single stroke
+    cannot modify half a footprint across a divide. Obstacle removal checks
+    the owner's coverage before withdrawing the original displacement.
+    Camera draw distance does not set watershed boundaries. All 5
+    Esc-menu LOD sliders (**Real Trees**, **Boulders & Outcrops**,
     **Small Rocks**, **Plants & Grass**, and **Water FX**) end in
     **`Infinite`** so zero arbitrary visual distance cutoffs remain hidden;
-    **Real Trees & Real Water** starts at `162 m (L4)` (with `TerrainStreamer3D`
+    **Real Trees** starts at `162 m (L4)` (with `TerrainStreamer3D`
     enforcing `MinLoadRadiusCells = 4` = `216 m` for chunk loading), stepping
     through `324 m (6×L3, default)`, `486 m (L5)`, `972 m (2×L5)`, `1,458 m (L6)`,
-    and `Infinite`, and controls both 3D tree/impostor handoff AND the
-    radius within which solved natural ridgeline sub-basins stay resident and
-    step live in `Watershed2m-GPU` (composited into `u_surf_hydro_tex` and
-    capped at `2.5 GB` VRAM when set to `Infinite`), while `TerrainStreamer3D`
+    and `Infinite`, and controls 3D tree/impostor handoff, while `TerrainStreamer3D`
     projects centered `L3 = 54 m` containers 1:1 from lossless `L0 = 2 m`
-    simulation pages with zero distance-based state quantization.
-  - `DynamicWaterRenderer3D.cs` — renders live `DynamicWaterField` shallow-water
-    surfaces, seasonal river and lake ice cover, exhumed geology boulders, and
-    the `F8` awake/active sub-block debug overlay.
+    simulation pages. Cells with current watershed inundation retain a 1 m terrain and water mesh that samples the 2 m bed at its physical posts. Edge-adjacent terrain steps through 2 m before reaching 6 m. Plant meshes retain their distance LOD, with Plants & Grass defaulting to 54 m. High-detail bark, dry branches, stump cover and ground root meshes use 9 m render batches [D] so a nearby instance cannot select the highest resolution for distant copies across the cell.
+    Riparian shrubs use the wetted-channel footprint test. Upland herbs also require
+    unsaturated soil. Exposed banks with suitable substrate can support herbs
+    and organic forest-floor relief.
+  - `DynamicWaterRenderer3D.cs` uses the live solver's water-surface elevation directly.
+    Shoreline normals use central differences between wet samples, or a one-sided
+    difference at a dry bank. The published watershed mesh uses the same normal rule.
+    The main thread calls `DynamicWaterField.UpdateFocus` to sample the
+    published 2 m watershed at 0.25 m mesh spacing. Focus and mesh residency
+    affect only presentation. The renderer also displays ice cover, player
+    obstacles and the `F8` water mesh overlay. `TerrainStreamer3D` renders
+    geological rock deposits. The terrain shader consumes a three-channel
+    surface texture carrying snow depth, subsurface wetness and accumulated
+    sediment deposition.
   - `TurbulenceParticles3D.cs` — GPU 3D spray and splash turbulence particles
     driven by live `DynamicWaterField` velocity and Froude turbulence.
   - `Precipitation3D.cs` — 3-tier discrete 3D snowfall and rain with spatial
@@ -214,6 +237,7 @@ live.
     — volumetric 3D Rockies sky, clouds, lunar/sidereal star catalog,
     `CloudTransmittanceMap` ground shadows, and physical lightning bolt/flash
     visuals.
+  - Live water diagnostics sample the connected wet section perpendicular to local flow at 0.25 m intervals out to 15 m per bank [D]. Width, mean and maximum depth and integrated signed normal flux are local estimates. A truncated section is flagged.
   - `LiveDevBridge.cs` and `SnowBenchMode.cs` — localhost dev HTTP bridge
     (`--live-bridge`) for live camera/shader/asset/prop tuning and fast-boot
     snow-deformation lookdev harness (`--snow-bench`).
@@ -223,12 +247,18 @@ live.
     keyed to seasonal `40°N` solar elevation and cloud overcast.
   - `AudioController.cs` — field-recorded wilderness audio driven by true-scale
     ASL elevation (`~2,450–4,450 m`), real precipitation rate
-    (`PrecipRateMmPerHour`), exact `FindNearestStream` stream proximity,
+    (`PrecipRateMmPerHour`), distance-weighted kinetic power from moving watershed water and local turbulence,
     physical acoustic thunder delay, and biomechanical footsteps.
   - `WeatherLayer.cs`, `WalkHud.cs`, `StatsInspector.cs`, `SessionRecorder.cs`,
     and `GodotMath.cs`.
   - **Volumetric 3D Rockies sky, lunar/sidereal astronomy, clouds, and ground shadows (`weather-design.md` §3.2–§3.3, §10):**
-    Quarter-resolution `shader_type sky` + TAA renders pressure-scaled Rayleigh/Mie
+    The game opens fullscreen at the desktop resolution [D]. The 3D scene uses
+    one rendered pixel per output pixel with temporal antialiasing, including
+    in windowed mode. The 1600 × 900 canvas sets the HUD layout. The live
+    bridge reports the window and viewport dimensions, 3D scale and TAA state.
+    Projected mesh LOD tolerances scale with render height above 900 pixels.
+    Two sun shadow cascades cover 180 m.
+    The half-resolution cloud pass in `shader_type sky` renders pressure-scaled Rayleigh/Mie
     alpine sky, a cloud-occluded `~1.3°` `[D]` phased lunar disc (`CurrentLunarState`,
     perceptual wide-FOV Moon Illusion scale over exact astronomical ephemeris),
     a real `~1,200–1,500`-star Yale/Hipparcos catalog + Milky Way rotated by
@@ -287,15 +317,15 @@ look while staying above local terrain height.
 - `Tab` / `I` (or click **All Stats**) — toggle the 44-stat All-Stats Inspector (exposing cardio, hydration, clothing, thermoregulation, environment including elevation ASL and station pressure, nutrition, and musculature rows).
 - `V` — mute or unmute audio.
 - `L` — append a row to the session log.
-- `F3` — cycle live dynamic-water dirt carving speed (`LiveCarvingMorfac`: `1×`, `50×`, `250×`).
+- Water and bed evolution consume elapsed world time in bounded work slices. The worker retains pending time until simulated.
 - `F4` — cycle calendar season jump (Jan 15, May 1, Jul 20, Oct 1).
 - `F5` — cycle interactive dynamic-water tool (`Off`, `Drop Log`, `Drop Boulder`, `Dig Bed`, `Raise Berm`, `Remove Obstacle`).
 - `F6` — rotate dynamic-water placed log angle in `15°` increments.
 - `F7` — toggle dynamic-water placed log under-gap (`0.0` tight dam vs `0.25` leaky).
-- `F8` — toggle dynamic-water debug overlay (awake/active sub-blocks and turbulence particles).
+- `F8` — toggle dynamic-water debug overlay (wet and total mesh blocks and turbulence particles).
 - `F9` (or `Ctrl+S`) — capture viewport screenshot and open feedback-note entry (`notes/feedback.md`).
 - `+` / `-` or mouse wheel — dev time scale, 1× to 120×; `0` or `Backspace` pauses.
-- `Esc` — open/close the centered Pause Menu (Month `1..12`, Time of Day `0..24 h`, Weather `Auto`/preset sliders, and 5 LOD distance sliders — **Real Trees & Real Water** starting at `162 m (L4)` with `MinLoadRadiusCells = 4 (216 m)` chunk clamp, **Boulders & Outcrops**, **Small Rocks**, **Plants & Grass**, and **Water FX**, all with `Infinite` rightmost and `Off` leftmost on the three detail sliders; `Apply`, `Resume`, `Exit Sim`).
+- `Esc` — open/close the centered Pause Menu (Month `1..12`, Time of Day `0..24 h`, Weather `Auto`/preset sliders, and 5 LOD distance sliders — **Real Trees** starting at `162 m (L4)` with `MinLoadRadiusCells = 4 (216 m)` chunk clamp, **Boulders & Outcrops**, **Small Rocks**, **Plants & Grass**, and **Water FX**, all with `Infinite` rightmost and `Off` leftmost on the three detail sliders; `Apply`, `Resume`, `Exit Sim`).
 
 ## Command-line flags and headless verification
 

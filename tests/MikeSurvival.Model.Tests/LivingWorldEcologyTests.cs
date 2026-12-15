@@ -56,7 +56,7 @@ public class LivingWorldEcologyTests
     [Fact]
     public void SubalpineWallAt3000m_20DegNorthFacing_GrowsSpruceFirOnRegolith()
     {
-        TerrainField field = TestTerrainCache.CreateFastStageA(20260412);
+        TerrainField field = TestTerrainCache.CreateWithCachedStageB(20260412);
         List<(int SubX, int SubZ)> cells = FindCells(
             field,
             d => d.Asl is >= 2900.0 and <= 3150.0 && d.SlopeDeg is >= 17.0 and <= 23.0 && d.NorthCos >= 0.5,
@@ -80,7 +80,7 @@ public class LivingWorldEcologyTests
     [Fact]
     public void AlpineTurfSurvivesAboveTimberlineOnGentleGround_AndSurfaceIsNotAllRockOrGravel()
     {
-        TerrainField field = TestTerrainCache.CreateFastStageA(20260412);
+        TerrainField field = TestTerrainCache.CreateWithCachedStageB(20260412);
         List<(int SubX, int SubZ)> cells = FindCells(
             field,
             d => d.Asl is >= 3500.0 and <= 3800.0 && d.SlopeDeg <= 15.0,
@@ -134,65 +134,56 @@ public class LivingWorldEcologyTests
     }
 
     [Fact]
-    public void RiparianWillowOccursWithin3mOfPerennialCreekBankEdge()
+    public void CreekCrossSectionExcludesShrubsFromObservedWater()
     {
-        TerrainField field = TestTerrainCache.CreateWithCachedStageB(20260412);
-        StageBCoverageManager stageB = field.LocalFluvialErosion.StageBCoverage;
-        IReadOnlyList<(Meter XMeters, Meter ZMeters)> centers = TestTerrainCache.SampleOriginBasinStreamCenterlines(field);
-
-        var cellsSeen = new HashSet<(int, int)>();
-        var cells = new List<(int, int)>();
-        foreach ((Meter xm, Meter zm) in centers)
+        using var field = TestTerrainCache.CreateWithCachedStageB(20260412);
+        var wet = new List<(Meter X, Meter Z)>();
+        using var flood = new LiveFlood(field);
+        foreach (var (cx, cz, _) in flood.Stations.Take(80))
+        for (int i = -20; i <= 20; i++)
         {
-            WaterSample ws = field.Hydrology.SampleAt(xm, zm);
-            if (ws.Kind is not (WaterKind.Creek or WaterKind.River))
-                continue;
-            var key = (WorldGrid.WorldToCoord(WorldGridLevel.L3, xm), WorldGrid.WorldToCoord(WorldGridLevel.L3, zm));
-            if (cellsSeen.Add(key))
-                cells.Add(key);
-            if (cells.Count >= 48)
-                break;
+            Meter x = cx + Meter.Create(i * 0.25);
+            if (field.WaterAt(x, cz).IsSubmerged) wet.Add((x, cz));
         }
+        Assert.NotEmpty(wet);
+        foreach (var (x, z) in wet)
+            Assert.False(field.IsClearForRiparianPlant(x,z,Meter.Zero));
+    }
 
-        Assert.True(cells.Count >= 4, $"Expected perennial creek cells in the origin basin, found {cells.Count}.");
-
-        int willowTotal = 0, willowNearBank = 0, willowInChannel = 0;
-        bool Wetted(Meter px, Meter pz)
-            => stageB.TrySampleSolvedAt(px, pz, includeGeology: false, flowScaleFrac: Fraction.One, out LocalFluvialSample f) && f.IsSubmerged;
-        foreach ((int sx, int sz) in cells)
+    [Fact]
+    public void CreekCrossSectionHasExposedIncisedRootsAndExcludesOverhangingRootBalls()
+    {
+        using var field = TestTerrainCache.CreateWithCachedStageB(20260412);
+        Meter radius = Meter.Create(0.25);
+        bool foundBank = false, foundEdge = false;
+        using var flood = new LiveFlood(field);
+        foreach (var (cx, cz, _) in flood.Stations)
         {
-            EcoCellFeaturesView view = field.GetCellFeatures(sx, sz);
-            foreach (EcoShrubPatch p in view.Shrubs.Span)
+            if (!field.WaterAt(cx, cz).IsSubmerged) continue;
+            Assert.False(field.IsClearForRiparianPlant(cx, cz, radius));
+            foreach (var (dx, dz) in new[] { (1, 0), (-1, 0), (0, 1), (0, -1) })
             {
-                if (p.Guild != PlantGuild.RiparianShrub)
-                    continue;
-                willowTotal++;
-                if (Wetted(p.XMeters, p.ZMeters))
+                bool previousWet = true;
+                for (int i = 1; i <= 32; ++i)
                 {
-                    willowInChannel++;
-                    continue;
-                }
-
-                // Bank edge = nearest wetted (submerged) Stage B cell within 3 m of the stem.
-                bool nearWater = false;
-                for (int ring = 1; ring <= 3 && !nearWater; ring++)
-                {
-                    for (int k = 0; k < 12 && !nearWater; k++)
+                    Meter x = cx + Meter.Create(dx * i * 0.25);
+                    Meter z = cz + Meter.Create(dz * i * 0.25);
+                    var sample = field.WaterAt(x, z);
+                    if (!sample.IsSubmerged && previousWet)
                     {
-                        double a = k * Math.PI / 6.0;
-                        Meter px = p.XMeters + Meter.Create(ring * Math.Cos(a));
-                        Meter pz = p.ZMeters + Meter.Create(ring * Math.Sin(a));
-                        nearWater = Wetted(px, pz);
+                        Assert.False(field.IsClearForRiparianPlant(x, z, radius));
+                        foundEdge = true;
                     }
+                    if (!sample.IsSubmerged && sample.BedCarveMeters > Meter.Create(0.05)
+                        && field.IsClearForRiparianPlant(x, z, radius))
+                        foundBank = true;
+                    if (foundEdge && foundBank) return;
+                    previousWet = sample.IsSubmerged;
                 }
-
-                if (nearWater) willowNearBank++;
             }
         }
-
-        Assert.True(willowNearBank >= 3,
-            $"Expected willow/alder thickets on creek banks (within 3 m of bank edge): near-bank={willowNearBank}, total riparian={willowTotal}, cells={cells.Count}.");
-        Assert.Equal(0, willowInChannel);
+        Assert.True(foundEdge, "No exposed root center bordering surface water along creek transects.");
+        Assert.True(foundBank, "No exposed, incised bank supports a 0.5 m diameter root ball.");
     }
 
     [Fact]

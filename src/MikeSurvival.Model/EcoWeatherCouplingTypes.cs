@@ -120,6 +120,7 @@ public readonly struct WatershedWeatherForcing
     public SpeedMps RainRateMps { get; }
     public SpeedMps SnowSweRateMps { get; }
     public SpeedMps WindSpeedMps { get; }
+    public AngleRad? WindYawRad { get; }
     public Fraction CloudCoverFrac { get; }
 
     public WatershedWeatherForcing(
@@ -129,7 +130,8 @@ public readonly struct WatershedWeatherForcing
         SpeedMps rainRateMps,
         SpeedMps snowSweRateMps,
         SpeedMps windSpeedMps,
-        Fraction cloudCoverFrac)
+        Fraction cloudCoverFrac,
+        AngleRad? windYawRad = null)
     {
         AirTempC = airTempC;
         RelativeHumidityFrac = relativeHumidityFrac.Limit01();
@@ -137,6 +139,7 @@ public readonly struct WatershedWeatherForcing
         RainRateMps = rainRateMps;
         SnowSweRateMps = snowSweRateMps;
         WindSpeedMps = windSpeedMps;
+        WindYawRad = windYawRad;
         CloudCoverFrac = cloudCoverFrac.Limit01();
     }
 
@@ -154,7 +157,8 @@ public readonly struct WatershedWeatherForcing
             rainRateMps: rain,
             snowSweRateMps: snow,
             windSpeedMps: sample.WindSpeedMps,
-            cloudCoverFrac: sample.CloudCoverFrac);
+            cloudCoverFrac: sample.CloudCoverFrac,
+            windYawRad: AngleRad.Atan2(sample.SynopticWindDirZ, sample.SynopticWindDirX));
     }
 }
 
@@ -195,6 +199,7 @@ public readonly struct WatershedSynopticInstant
     public Fraction RelativeHumidityFrac { get; }
     public Fraction CloudCoverFrac { get; }
     public SpeedMps BaseWindSpeedMps { get; }
+    public AngleRad? WindYawRad { get; }
     public SpeedMps TotalPrecipRateMps { get; }
     public Fraction RainT50LowC { get; }
     public Fraction RainT50HighC { get; }
@@ -225,7 +230,8 @@ public readonly struct WatershedSynopticInstant
         Fraction cloudTransmittance,
         Fraction diffuseMultiplier,
         PressureKpa? seaLevelPressureKpa = null,
-        Fraction? graupelFrac = null)
+        Fraction? graupelFrac = null,
+        AngleRad? windYawRad = null)
     {
         BaseElevAslMeters = baseElevAslMeters;
         BaseAirTempC = baseAirTempC;
@@ -233,6 +239,7 @@ public readonly struct WatershedSynopticInstant
         RelativeHumidityFrac = relativeHumidityFrac.Limit01();
         CloudCoverFrac = cloudCoverFrac.Limit01();
         BaseWindSpeedMps = baseWindSpeedMps;
+        WindYawRad = windYawRad;
         TotalPrecipRateMps = totalPrecipRateMps;
         SeaLevelPressureKpa = seaLevelPressureKpa ?? StandardSeaLevelPressureKpa;
         GraupelFrac = (graupelFrac ?? Fraction.Zero).Limit01();
@@ -332,7 +339,8 @@ public readonly struct WatershedSynopticInstant
             cloudTransmittance: cloudTrans,
             diffuseMultiplier: diffMult,
             seaLevelPressureKpa: s0.SeaLevelPressureKpa,
-            graupelFrac: s0.GraupelFrac);
+            graupelFrac: s0.GraupelFrac,
+            windYawRad: AngleRad.Atan2(s0.SynopticWindDirZ,s0.SynopticWindDirX));
     }
 
     /// <summary>Evaluates exact local meteorological forcing at (<paramref name="elevAslMeters"/>, normal).</summary>
@@ -397,7 +405,8 @@ public readonly struct WatershedSynopticInstant
             rainRateMps: rainMps,
             snowSweRateMps: snowMps,
             windSpeedMps: windMps,
-            cloudCoverFrac: CloudCoverFrac);
+            cloudCoverFrac: CloudCoverFrac,
+            windYawRad: WindYawRad);
     }
 }
 
@@ -505,7 +514,10 @@ public readonly struct WatershedTickWeatherFrame
         SpeedMps meanSnow = SpeedMps.Mps(QuarterFrac * (q0.SnowSweRateMps.Mps() + q1.SnowSweRateMps.Mps() + q2.SnowSweRateMps.Mps() + q3.SnowSweRateMps.Mps()));
         SpeedMps meanWind = SpeedMps.Mps(QuarterFrac * (q0.WindSpeedMps.Mps() + q1.WindSpeedMps.Mps() + q2.WindSpeedMps.Mps() + q3.WindSpeedMps.Mps()));
         Fraction meanCloud = QuarterFrac * (q0.CloudCoverFrac + q1.CloudCoverFrac + q2.CloudCoverFrac + q3.CloudCoverFrac);
-        return new WatershedWeatherForcing(meanT, meanRh, meanSol, meanRain, meanSnow, meanWind, meanCloud);
+        var first = q0.WindSpeedMps >= q1.WindSpeedMps ? q0 : q1;
+        var second = q2.WindSpeedMps >= q3.WindSpeedMps ? q2 : q3;
+        AngleRad? peakYaw = first.WindSpeedMps >= second.WindSpeedMps ? first.WindYawRad : second.WindYawRad;
+        return new WatershedWeatherForcing(meanT, meanRh, meanSol, meanRain, meanSnow, meanWind, meanCloud, peakYaw);
     }
 }
 

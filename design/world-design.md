@@ -28,7 +28,7 @@ children (`{3p - 1, 3p, 3p + 1}` along each axis):
   ~81 B/cell), streamed 3D chunk in `TerrainStreamer3D`, `WorldCellStore` cell,
   `EcohydrologyField` cell, `RockiesGeologyField` boulder cell,
   `DynamicWaterField` default unload radius, Stage A Voronoi
-  node spacing, and `UnifiedWatershedPartition` D8 lattice.
+  node spacing, and `UnifiedWatershedPartition` four-neighbor drainage lattice.
 - **`L4 = 162 m`** (`3 × 3` L3).
 - **`L5 = 486 m`** (`9 × 9 = 81` L3 containers, centered `[-243, +243)`):
   `WatershedGenOverlay` framing block and Stage A
@@ -39,29 +39,24 @@ children (`{3p - 1, 3p, 3p + 1}` along each axis):
 - **`L7 = 4,374 m`** (`3 × 3` L6): `UnifiedWatershedPartition` collar (`81` L3
   nodes) and Far-Ring Ring 2.
 - **`L8 = 13,122 m` (Sector)** (`3 × 3` L7 = `243 × 243` L3, centered
-  `[-6,561, +6,561)`): **unified Stages 2–4 spin-up tier & upstream feeder
-  cap** (`4.1 mi` radius — Stage B `2 m` carving + `2 m` Hydrology + `300 yr`
+  `[-6,561, +6,561)`): **unified Stages 2–4 loading tier**
+  (`4.1 mi` radius — Stage B `2 m` carving + `2 m` Hydrology + `300 yr`
   Ecohydrology), and Stage A initial solve core & FIFO batch cap.
 - **`L9 = 39,366 m`** (`3 × 3` L8, centered `[-19,683, +19,683)`): **Stage 1
   (Stage A) coverage tier** (`24.5 × 24.5 mi`, `12.2 mi` radius) and Far-Ring
-  Ring 3 horizon.
+  Ring 3. The distant rendering horizon extends through Ring 4 to 58,320 m.
 
 Centered 3×3 subdivision (`2 × 3^k` m) keeps an exact center cell surrounded by
-8 symmetric neighbors at every scale with `(0, 0)` dead-center across all levels
-and zero alignment offsets, while keeping `L0 = 2 m` as the sole ground-truth
-physical cell (coarser levels are indexing, chunking, and paging containers
-only) prevents coarse averaging drift. Growing Stage A frozen-terrain strips
-with 4-sided `L6` collars and FIFO flush-batching capped at `L8` eliminate
-arbitrary sector borders and cross-fade blending, hold committed ground
-permanently immutable under the survivor, bridge closed loops seamlessly across
-all touching frozen edges, and amortize collar cost under fast movement. The
-two-tier coverage and spin-up split (`L9` for Stage A, `L8` for all spin-up)
-matches real Rockies sightlines and physics with zero extra intermediate tier:
-`L9` (`12.2 mi` radius) spans full mountain horizon vistas with 8+ miles of
-upstream Stage A drainage feeding `L8`, while `L8` (`4.1 mi` radius) resolves
-headwater creeks and side valleys cleanly to their divides at `2 m` while
-bounding compute against 30-mile trunk rivers and keeping the entire
-surrounding `8.15 × 8.15 mi` landscape spun up through Stages 2 + 3 + 4.
+8 symmetric neighbors at every scale with `(0, 0)` at the center across all levels.
+The drainage survey samples the L3 lattice. The geological and live solvers
+use 2 m columns with finer hydraulic and terrain detail. Stage A solves fixed terrain domains
+with a four-sided L6 apron. Each domain first solves its lower-ranked neighbors.
+These dependencies fix the contributing boundary data for erosion and drainage.
+Committed domains supply terrain and tarn data across storage page boundaries.
+L9 supplies terrain coverage. Each L8 sector owns the published state
+on its core. For every requested catchment, the [finite upstream survey](watershed-footprint.md)
+also selects contributors in the L7 collar. Discovery of the full set of
+catchments does not require immediately advancing every sector outlet.
 
 `TerrainField` runs at **unconditional true 1:1 Colorado Rockies vertical and
 horizontal scale** (`ContinentalDivideSpine` backed by `VoronoiRockiesTerrain`
@@ -73,8 +68,8 @@ spacing (`wx = (wix + jx) * 54`) resampled onto continuous `L2 = 18 m` C¹
 Catmull-Rom sparse pages (`L3Page` / `L2Page`, pure storage with zero sector
 seams and zero cross-fade blending): startup freezes the initial `L8` core and
 expands outward to `L9` (`EnsureL9CoverageAround`), and subsequent movement
-solves only newly exposed unfrozen strips padded on all 4 sides by `L6 = 1,458 m`
-(`27` L3 nodes) against permanently immutable already-frozen boundaries through
+fills missing world-aligned domains using an L6 (1,458 m) apron
+and the frozen boundaries supplied by their lower-ranked neighbors through
 a strict FIFO queue on the dedicated `StageA-L9` background thread with
 automatic `>= 4` flush-batching capped at `L8` (`geology-design.md` §1.1). Spawn
 lands directly at `(0, 0)` on whatever Rockies
@@ -111,58 +106,31 @@ geology even where wet stream crossings override `SurfaceAt` to `gravel`),
 `GradeAlong(x, z, dirX, dirZ)` at any coordinate with zero pregeneration.
 
 `StageBCoverageManager` (dedicated `StageB-L8` worker), `GpuStageBCompute`
-(dedicated `StageB-GPU` thread-owned local `RenderingDevice`),
-`StageBSubBasinSolver` (shared finalization), `UnifiedWatershedPartition`,
+(dedicated `StageB-GPU` worker using `VulkanComputeDevice`),
+`GeologicalWatershed`, `UnifiedWatershedPartition`,
 `UnifiedWatershedForcing`/`UnifiedWatershedPhysicsParams`, `GpuWatershedCompute`
-(dedicated `Watershed2m-GPU` thread-owned local `RenderingDevice`), and
-`HydrologyField` provide coupled geology-first
-drainage, continuous `L0 = 2 m` natural sub-basin carving, and full-watershed
+(dedicated watershed GPU thread) provide coupled geology-first
+drainage, continuous `L0 = 2 m` geological evolution, and full-watershed
 `2 m` snow/soil-moisture/overland-runoff physics over `TerrainField`
 (`watershed-streaming-design.md`, `hydrology-design.md`,
 `watershed-carving-design.md`):
 
-- **Natural sub-basin partition, transient Stage B `2 m` carving & uniform lossless paged `StageBL3Container` storage (`UnifiedWatershedPartition` + `StageBCoverageManager` + `GpuStageBCompute`):**
-  `UnifiedWatershedPartition` traces D8 on the frozen Stage A `L3 (54 m)`
-  lattice (`Cells2mPerL3 = 27`, `PartitionCoverageBox` / `PartitionAroundPoint`)
-  and splits watersheds bottom-up along real topographic ridgelines and river
-  confluences into natural sub-basins (`A_min = 0.6`, `A_target = 1.8`,
-  `A_max = 3.5 sq mi`, `PartitionMaxBBox2mCells = 4.5M`), computing conserved
-  `TotalBankfullRunoffM3PerSec` per sub-basin. Because real ridgelines carry zero
-  cross-flow, solving continuously at `L0 = 2 m` per natural sub-basin strictly
-  on Vulkan GPU (`GpuStageBCompute` on its dedicated `StageB-GPU` thread-owned
-  local `RenderingDevice` via `IStageBSubBasinCompute` attached by
-  `TerrainField.AttachStageBCompute`, fail-fast with zero CPU fallback, shaders
-  `stageb_basin_prepare.glsl` + `stageb_basin_step.glsl`, 30 Holocene steps of
-  Shobe 2017 SPACE + Heimsath 1997 weathering + Matsuoka 2001 frost cracking +
-  Roering 1999 nonlinear creep & `33°` talus slumping, finalized via
-  `StageBSubBasinSolver.FinalizeFromSolvedFields`) guarantees zero tile carving
-  seams and zero checkerboard boundaries while keeping live `2 m` GPU hydrology
-  VRAM bounded within the **Real Trees & Real Water** slider radius (capped at
-  `DefaultMaxResidentVramBytes = 2.5 GB` when `Infinite`). Sub-basin outputs
-  (`StageBSubBasinOutput`) are strictly transient solve workspaces: solved `L0 (2 m)` cells unpack immediately into uniform
-  lossless paged **`StageBL3Container`** storage (`27 × 27 = 729` `L0` cells per
-  `L3` page, ~81 B/cell lossless 8-byte `MikeSurvival.Units` + 1-byte `Flags`,
-  L3-bucketed `StreamReachSegment`s, `DefaultMaxCachedL3Containers = 131_072`),
-  discarding all empty exterior bounding-box corners (`~2.5 GB` lossless for all
-  of `L8`) with zero creek-vs-dry split and zero distance-based quantization
-  (acting as an unbounded 2D sparse array with O(1) cross-border bilinear
-  sampling and uniform precision everywhere to preserve strict observer
-  independence). `Bedrock = Surface - Regolith`, `WaterSurface = Surface +
-  WaterDepth`, `BaseDischarge = Bankfull / BankfullFlowScale`, and open-channel
-  width/speed/slope/Froude/flow-dir are derived on the fly via
-  `HydrologyField.SolveOpenChannelHydraulics` while live `GpuWatershedCompute`
-  forms new creeks and seeps on any saturated `L0` cell.
+- **Watershed evolution and terrain storage.** The [L8 footprint](watershed-footprint.md)
+  gives each catchment one open outlet at its final in-sector page. The
+  [surveyed drainage](stage-b-network.md) includes all outside contributors to that
+  outlet. The [river equations](stage-b-rivers.md) use evolving terrain
+  and sediment across the full area. `StageBCoverageManager` materializes the
+  result in **`StageBL3Container`** pages (`27 × 27 = 729` `L0` cells per
+  `L3` page). Terrain pages hold bed elevation, incision, soil thickness, material properties, geological discharge, rock inventories and refined columns. A separate watershed publication supplies live water and sediment displacement.
 - **Two-tier coverage, unified Stages 1–4 spin-up (`L9` / `L8`) & dedicated async worker threads:**
-  Stage 1 (Stage A growing frozen-terrain strips on `StageA-L9`, strict FIFO
+  Stage 1 (canonical Stage A terrain domains on `StageA-L9`, strict FIFO
   queue with `>= 4` flush-batching) stays solved across **`L9` (`39,366 m` /
   `12.2 mi` radius)**. Stages 2 + 3 + 4 (Stage B `2 m` carving on `StageB-L8` +
   `StageB-GPU` + `2 m` Hydrology Oct 1 $\to$ now spin-up + Ecohydrology `300 yr`
   forest spin-up on `Ecohydrology-L8`) spin up together on **every cell inside
-  `L8` (`13,122 m` / `4.1 mi` radius)**, prioritizing the survivor's sub-basin
-  and all `L8`-bounded upstream feeder sub-basins in upstream-to-downstream
-  topological order first (trunk rivers entering beyond `L8` inherit conserved
-  Stage A `L9` runoff at the `L8` edge) and then completing all remaining
-  sub-basins across `L8`. As the survivor moves, every new cell entering `L8`
+  `L8` (`13,122 m` / `4.1 mi` radius)**. A requested page makes the entire
+  contributing catchment available for hydrological evolution. As the survivor
+  moves, every new cell entering `L8`
   immediately enters the strict FIFO queue (`StageBCoverageManager.EnqueueL8CoverageAround`
   with automatic `>= 4` flush-batching, `DefaultMaxCachedSubBasins = 64`) for Stages
   2 + 3 + 4 together. Across the shell, all six simulation workers (`StageA-L9`,
@@ -171,16 +139,11 @@ drainage, continuous `L0 = 2 m` natural sub-basin carving, and full-watershed
   publishing lock-free immutable snapshots while the main thread handles input,
   HUD/audio, SceneTree swaps, and snapshot reads with zero waits or `_rd.Sync()`.
 - **Unified `L0 = 2 m` live full-watershed Vulkan GPU hydrology (`GpuWatershedCompute`):**
-  `UnifiedWatershedPartition.BuildStatic2mBasinGrid` reads exact carved Stage B
+  `UnifiedWatershedPartition.BuildRoutingGrid` reads exact carved Stage B
   elevation and regolith depth from paged `StageBL3Container`s into
-  `UnifiedCell2mStatic` (`16 B`) + `UnifiedCell2mDynamic` (`32 B` ping-pong
-  SSBOs) resident on the dedicated `Watershed2m-GPU` thread-owned local
-  `RenderingDevice` across the active sub-basin plus solved neighbors within the
-  **Real Trees & Real Water** slider radius (capped at `2.5 GB` VRAM when
-  `Infinite`) and composited seamlessly into the shared `512 m` clipmap
-  `u_surf_hydro_tex` (zero CPU fallback; fail-fast if Vulkan compute is
-  unavailable), linking sub-basins strictly downhill by `SubBasinMouthHydrograph`
-  (`1-min` ring buffer) junction handoffs.
+  compact static and dynamic buffers on the dedicated `Watershed2m-GPU`
+  thread. The shared `512 m` clipmap displays the resident watersheds. Flow
+  uses adjacent cells throughout each watershed, including confluences.
   One shared solver specification (`UnifiedWatershedConstants` /
   `UnifiedWatershedPhysicsParams`) advances every
   `2 m` cell through Stage-1 Oct-1 $\to$ `Target - 6 h` diurnal snow/soil
@@ -191,7 +154,7 @@ drainage, continuous `L0 = 2 m` natural sub-basin carving, and full-watershed
   seepage above `S_fc = 0.5024` exfiltrating as headwater springs) + sparse
   `Tile16x16` `DispatchIndirect` `0.25 s` Bates/Audusse 2D SWE
   (`watershed_2m_build_tiles.glsl` + `watershed_2m_surface_swe.glsl` with
-  `20×20` LDS 2-substep fusion, dry-pond rim filling, downslope re-infiltration,
+  `22×22` LDS 3-substep fusion, dry-pond rim filling, downslope re-infiltration,
   and live `2 m` terrain delta edits `ApplyTerrainDelta2m`).
   `TerrainField.AttachUnified2mHydrology(IUnified2mHydrologySource)` couples
   walking-scale `2 m` queries and binds `EcohydrologyField`
@@ -215,7 +178,7 @@ Each **`L3 = 54 m × 54 m` (`177 × 177 ft`) container** (`(subX, subZ)`,
 centered on `[subX * 54 - 27, subX * 54 + 27)`, holding `27 × 27 = 729`
 physical `L0 = 2 m` ground cells (`2,916 m²`) and matching `WorldCellStore` and
 Godot `TerrainStreamer3D` render chunks 1:1 with zero separate spawning layer)
-owns its history-grown vegetation, geological rocks/overhangs (including
+projects trees only where the trunk clears deposited blocks in the cell and its eight neighbors. Each cell owns its history-grown vegetation, deposited Stage B blocks with physical dimensions and transport provenance, exposed joint ledges and residual corestones (including
 10,000-year Holocene stream-exhumed `GeologyBuriedBoulder` lag boulders where
 `ShouldExhume(boulder, carvedBedElev)` holds, deduplicated cleanly with
 `DynamicWaterField` while un-incised hillside boulders remain hidden
@@ -223,7 +186,7 @@ underground, plus volumetric soil stoniness `SoilCobbleFractionFrac`), and
 player structures (`ecohydrology-design.md`, `geology-design.md`), exposed via
 `GetCellFeatures(subX, subZ)` and `CellFeatureRevision` as `WorldFeature`
 records (`ConiferTree`, `DeciduousTree`, `DeadfallLog`, `Boulder`,
-`RockOverhang`, `BrushPatch`, `WaterSeep`, `TrailCairn`, `AnimalSign`,
+`RockOverhang`, `BrushPatch`, `TrailCairn`, `AnimalSign`,
 `TreeStump`, `FallenStick`) with
 survival properties (dry/damp fuel kg, wind/rain shelter fractions, water yield,
 ecological state) and dictionary persistence, while reading each organism's

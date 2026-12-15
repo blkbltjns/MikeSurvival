@@ -243,8 +243,7 @@ public sealed partial class AudioController : Node
         SetLoopLevel(_windRidge, LinearToTargetDb(ridgeWindGain, -12.0f) + pauseCutDb, deltaSec);
         SetLoopLevel(_windStorm, LinearToTargetDb(stormWindGain, -9.5f) + pauseCutDb, deltaSec);
 
-        // Flowing stream audio driven strictly by nearby real HydrologyField creek/river discharge & speed;
-        // still snowmelt seeps, alpine tarns, and dry mud flats stay silent (nearbyStreamGain == 0).
+        // Moving watershed water and local turbulence supply the stream mix.
         // Riparian wildlife bed uses real nearby stream gain + WaterAt wetness + montane ASL band (2,450-2,850 m).
         float montaneBand = (float)Math.Clamp((2850.0 - readout.ElevationAslMeters) / 400.0, 0.0, 1.0);
         float lowValleyWater = MathF.Max(

@@ -1,199 +1,116 @@
 using System;
-using System.Collections.Generic;
+using static MikeSurvival.GpuCompute.GpuStageBCompute;
 using Xunit;
 
 namespace MikeSurvival.Model.Tests;
 
-/// <summary>
-/// Stage B channel-regime invariants (watershed-carving-design.md 4A): the bankfull parabolic section conserves its
-/// cross-section area on the 2 m grid, the shared finalizer keeps one water stage and wets a cell only where
-/// eta &gt; bed inside the channel footprint (no flood-fill of flat benches when a channel is under-incised), and the
-/// resulting <c>WaterAt</c> footprint of every stream of the solved fixture basin is bounded by that geometry.
-/// </summary>
+[Collection("VulkanGpu")]
 public sealed class StageBChannelRegimeTests
 {
     private static readonly Meter Dx = StageBPhysicsConstants.CellSizeMeters;
 
-    [Theory]
-    [InlineData(0.8)]
-    [InlineData(2.7)]
-    [InlineData(7.1)]
-    [InlineData(12.0)]
-    public void CellMeanBankfullDepth_SummedAcrossTheSection_ConservesParabolaArea(double widthM)
-    {
-        Meter width = Meter.Create(widthM);
-        Meter centerDepth = Meter.Create(0.6);
-        double areaOnGrid = 0.0;
-        for (int k = -12; k <= 12; k++)
-        {
-            Meter d = HydrologyField.CellMeanBankfullDepth(width, centerDepth, Dx, Dx * Fraction.Of(k));
-            areaOnGrid += d.Meters().ToDisplayDouble() * Dx.Meters().ToDisplayDouble();
-        }
-
-        double parabolaArea = 2.0 / 3.0 * widthM * 0.6;
-        Assert.Equal(parabolaArea, areaOnGrid, 9);
-    }
-
-    /// <summary>
-    /// A 1 m3/s bankfull channel on a 2 % valley, carved (a) to its bankfull conveyance section and (b) far too shallow,
-    /// run through the real finalizer: water must stay on the channel footprint in both cases, with a single stage.
-    /// </summary>
-    [Theory]
-    [InlineData(1.0)]
-    [InlineData(0.15)]
-    public void Finalizer_WetCellsAreEtaAboveBedInsideChannelFootprint_EvenWhenChannelIsUnderIncised(double carveScale)
-    {
-        const int w = 64;
-        const int h = 100;
-        const double valleySlope = 0.02;
-        const double bankfullQ = 1.0;
-        TerrainField terrain = TestTerrainCache.CreateFastStageA();
-        Meter dx = Dx;
-        double dxM = dx.Meters().ToDisplayDouble();
-
-        // Bankfull section solved exactly as the finalizer / shader solve it.
-        HydrologyField.SolveOpenChannelHydraulics(
-            DischargeM3PerSec.M3PerSec(Fraction.Of(bankfullQ)),
-            ChannelSlope.Ratio(Fraction.Of(valleySlope)),
-            out Meter secWidth, out _, out Meter secCenter, out _, out _, out _);
-
-        int channelX = w / 2;
-        var inBasin = new bool[w * h];
-        var surf = new Meter[w * h];
-        var tread = new Meter[w * h];
-        var regolith = new Meter[w * h];
-        var bedrock = new Meter[w * h];
-        var d50 = new Meter[w * h];
-        var erod = new Fraction[w * h];
-        var fracW = new Fraction[w * h];
-        var bankfullQArr = new DischargeM3PerSec[w * h];
-        for (int gz = 0; gz < h; gz++)
-        {
-            for (int gx = 0; gx < w; gx++)
-            {
-                int i = gz * w + gx;
-                inBasin[i] = gx >= 1 && gx < w - 1 && gz >= 1 && gz < h - 1;
-                Meter t = Meter.Create(300.0 - valleySlope * gz * dxM);
-                tread[i] = t;
-                Meter r = Meter.Create(Math.Abs(gx - channelX) * dxM);
-                Meter carve = HydrologyField.CellMeanBankfullDepth(secWidth, secCenter, dx, r) * Fraction.Of(carveScale);
-                surf[i] = t - carve;
-                regolith[i] = Meter.Create(1.0);
-                bedrock[i] = surf[i] - regolith[i];
-                d50[i] = Meter.Create(0.02);
-                erod[i] = Fraction.One;
-                fracW[i] = Fraction.Zero;
-            }
-        }
-
-        UnifiedSubBasinId upstream = UnifiedSubBasinId.FromRaw(7L);
-        UnifiedSubBasinId self = UnifiedSubBasinId.FromRaw(9L);
-        var basin = new UnifiedSubBasinDescriptor(
-            self, UnifiedSubBasinId.None,
-            Meter.Create(0.0), Meter.Create(0.0), w, h, dx,
-            AreaM2.SquareMeters(w * h * dxM * dxM), AreaM2.SquareMeters(w * h * dxM * dxM),
-            inBasinCellCount: (w - 2) * (h - 2),
-            pourPointCellX: channelX, pourPointCellZ: h - 3,
-            minElevAslMeters: Meter.Create(2700.0), maxElevAslMeters: Meter.Create(2700.0), pourPointElevAslMeters: Meter.Create(2700.0),
-            upstreamSubBasinIds: new[] { upstream },
-            upstreamEntryCells: new[] { new UnifiedUpstreamEntryCell(channelX, 4, upstream) });
-        var input = new StageBSubBasinInput(
-            basin, terrain.VoronoiTerrain, terrain.Geology, terrain.ValleyDatumAslMeters,
-            new Dictionary<UnifiedSubBasinId, DischargeM3PerSec>
-            {
-                [upstream] = DischargeM3PerSec.M3PerSec(Fraction.Of(bankfullQ)),
-            });
-
-        StageBSubBasinOutput o = StageBSubBasinSolver.FinalizeFromSolvedFields(
-            input, surf, regolith, bedrock, d50, erod, fracW, bankfullQArr, tread, inBasin);
-
-        int sectionsChecked = 0;
-        double cellHalfDiag = dxM * Math.Sqrt(2.0) * 0.5;
-        for (int gz = 24; gz < h - 12; gz++)
-        {
-            // The D8 thalweg of this row (the carved channel, possibly shifted one cell by Priority-Flood flats).
-            int thalwegX = -1;
-            for (int gx = 2; gx < w - 2; gx++)
-                if (o.IsThalweg[gz * w + gx] && Math.Abs(gx - channelX) <= 2) { thalwegX = gx; break; }
-            Assert.True(thalwegX >= 0, $"row {gz}: no thalweg near the carved channel");
-
-            double baseQ = o.BaseDischargeM3PerSec[gz * w + thalwegX].CubicMetersPerSec().ToDisplayDouble();
-            double baseWidth = StageBPhysicsConstants.HeyThorneWidthCoeff.ToDisplayDouble() * Math.Sqrt(baseQ);
-            double reach = baseWidth * 0.5 + cellHalfDiag;
-
-            double stageMin = double.MaxValue, stageMax = double.MinValue;
-            int wetCells = 0;
-            for (int gx = 1; gx < w - 1; gx++)
-            {
-                int i = gz * w + gx;
-                if (o.IsStandingPond[i]) continue;
-                double depth = o.WaterDepthMeters[i].Meters().ToDisplayDouble();
-                if (depth <= 0.0) continue;
-                wetCells++;
-
-                double eta = (o.SurfaceElevLocalMeters[i] + o.WaterDepthMeters[i]).Meters().ToDisplayDouble();
-                Assert.True(eta > o.SurfaceElevLocalMeters[i].Meters().ToDisplayDouble(), "wet cell must have eta above its bed");
-                stageMin = Math.Min(stageMin, eta);
-                stageMax = Math.Max(stageMax, eta);
-
-                // Footprint: centre within b + dx*sqrt(2)/2 of the (row-local) channel axis cell.
-                double lateral = Math.Abs(gx - thalwegX) * dxM;
-                Assert.True(lateral <= reach + dxM, $"row {gz}: wet cell {lateral:F1} m from the thalweg exceeds footprint {reach:F2} m (carveScale {carveScale})");
-            }
-
-            Assert.InRange(wetCells, 1, 3);
-            // One continuous stage across the section (valley slope can shift it by at most the row-to-row drop).
-            Assert.True(stageMax - stageMin <= valleySlope * dxM * 2.0 + 1e-6,
-                $"row {gz}: stage spread {stageMax - stageMin:F3} m across the section");
-            sectionsChecked++;
-        }
-
-        Assert.True(sectionsChecked > 50);
-    }
-
-    /// <summary>
-    /// Coupled with the cached solved fixture basin: for every sampled stream reach, every <c>WaterAt</c> wet sample has
-    /// stage at or above the bed at that point, and lies within the channel half-width plus two grid cells of the
-    /// nearest stream (no flood-filled bench).
-    /// </summary>
     [Fact]
-    public void WaterAt_AcrossFixtureStreams_IsWetOnlyWhereEtaExceedsBedAndStaysNearTheChannel()
+    public void SymmetricFork_DividesSupplyAcrossBothValleysAtAllFlowRates()
     {
-        TerrainField terrain = TestTerrainCache.CreateWithCachedStageB();
-        IReadOnlyList<(Meter XMeters, Meter ZMeters)> centers = TestTerrainCache.SampleOriginBasinStreamCenterlines(terrain);
-        Assert.NotEmpty(centers);
-
-        int stride = Math.Max(1, centers.Count / 10);
-        int wetSamples = 0;
-        int reaches = 0;
-        double dxM = Dx.Meters().ToDisplayDouble();
-        for (int ci = 0; ci < centers.Count && reaches < 10; ci += stride)
+        const int w = 17, h = 24, center = 8, count = w*h;
+        using var tile = new StageBShaderTile(w,h);
+        var bed = new Meter[count];
+        for (int i=0; i<count; ++i)
         {
-            reaches++;
-            (Meter cx, Meter cz) = centers[ci];
-            for (int oz = -16; oz <= 16; oz++)
+            int x = Math.Abs(i%w-center), row = i/w;
+            // Two separate, symmetric depressions rejoin at the downstream end.
+            double relief = row == h-1 ? x*0.5 : Math.Abs(x-1)*0.5;
+            bed[i] = Meter.Create(300 - row*0.04 + relief);
+        }
+        // One source above two symmetric branches. Each branch contributes
+        // its own local runoff before the two rejoin at the open mouth.
+        var mask = new bool[count];
+        mask[4*w+center]=true;
+        for (int z=5; z<h-1; ++z)
+            mask[z*w+center-1] = mask[z*w+center+1] = true;
+        mask[(h-1)*w+center]=true;
+        foreach (float q in new[]{0.0001f,0.0149f,0.0151f,0.25f})
+        {
+            var flow=RouteGrid(tile,bed,mask,(h-1)*w+center,q);
+            Assert.Equal(1.5f*q,flow[5*w+center-1]);
+            Assert.Equal(1.5f*q,flow[5*w+center+1]);
+            Assert.Equal(8.5f*q,flow[12*w+center-1]);
+            Assert.Equal(8.5f*q,flow[12*w+center+1]);
+            Assert.Equal(mask.Count(v=>v)*q,flow[(h-1)*w+center]);
+        }
+    }
+
+    [Fact]
+    public void OffsetTributary_ReachesMouthWithLocalRunoff_AndPreservesGeologicalSupplyThroughPaging()
+    {
+        var datum = VoronoiRockiesTerrain.DefaultValleyDatumAslMeters;
+        const int w = 108, h = 135, channelX = 36;
+        const int cellCount = 54 * 81;
+        var mask = new bool[w * h];
+        var surface = new Meter[w * h];
+        var regolith = new Meter[w * h];
+        var bed = new Meter[w * h];
+        var grain = new Meter[w * h];
+        var erodibility = new Fraction[w * h];
+        for (int z = 0; z < h; z++)
+        {
+            for (int x = 0; x < w; x++)
             {
-                for (int ox = -16; ox <= 16; ox++)
-                {
-                    Meter x = cx + Meter.Create(ox * 0.5);
-                    Meter z = cz + Meter.Create(oz * 0.5);
-                    WaterSample ws = terrain.WaterAt(x, z);
-                    if (!ws.IsSubmerged) continue;
-                    wetSamples++;
-
-                    Meter bed = terrain.ElevationAt(x, z);
-                    Assert.True(ws.WaterSurfaceMeters >= bed - Meter.Create(1e-6),
-                        $"wet sample at ({x}, {z}) has stage {ws.WaterSurfaceMeters} below bed {bed}");
-
-                    NearestStreamSample nearest = terrain.Hydrology.FindNearestStream(x, z, Meter.Create(40.0));
-                    Assert.True(nearest.Found, $"wet sample at ({x}, {z}) has no stream within 40 m");
-                    double reach = nearest.ChannelWidthMeters.Meters().ToDisplayDouble() * 0.5 + 2.0 * dxM;
-                    Assert.True(nearest.DistanceMeters.Meters().ToDisplayDouble() <= reach,
-                        $"wet sample at ({x}, {z}) is {nearest.DistanceMeters} from the nearest stream (> {reach:F1} m)");
-                }
+                int i = z * w + x;
+                mask[i] = x >= 27 && x < 81 && z >= 27 && z < 108;
+                // A 2% valley with 6% banks. Its tributary would drain past the mouth's L3 cell.
+                surface[i] = Meter.Create(2550.0 - 0.04 * z + 0.12 * Math.Abs(x - channelX)) - datum;
+                regolith[i] = Meter.Create(1.0);
+                bed[i] = surface[i] - regolith[i];
+                grain[i] = Meter.Create(0.02);
+                erodibility[i] = Fraction.One;
             }
         }
 
-        Assert.True(wetSamples > 0, "expected the fixture streams to carry water");
+        var basin = new UnifiedSubBasinDescriptor(UnifiedSubBasinId.FromRaw(9),
+            WorldGrid.CoordMinMeters(WorldGridLevel.L3, 0), WorldGrid.CoordMinMeters(WorldGridLevel.L3, 0),
+            w, h, Dx, AreaM2.SquareMeters(cellCount * 4), AreaM2.SquareMeters(cellCount * 4), cellCount,
+            // The shared face is at the west end of the southern mouth tile.
+            54, 107, Meter.Create(2500), Meter.Create(2560), Meter.Create(2550),
+            interiorL3Cells: new (long, long)[] { (1, 1), (2, 1), (1, 2), (2, 2), (1, 3), (2, 3) });
+        using var tile = new StageBShaderTile(w,h);
+        var runoff = DischargeM3PerSec.FromRunoff(StageBPhysicsConstants.FormativeRunoffRateMps,
+            StageBPhysicsConstants.CellAreaM2).CubicMetersPerSec().ToDisplayDouble();
+        var discharge = RouteGrid(tile,surface,mask,107*w+54,runoff);
+        var q = discharge.Select(d=>DischargeM3PerSec.M3PerSec(d)).ToArray();
+        var solved = new StageBSubBasinOutput(basin,datum,surface,regolith,bed,grain,erodibility,
+            new Fraction[w*h],q,mask,q[107*w+54],new Meter[w*h]);
+        DischargeM3PerSec local = DischargeM3PerSec.FromRunoff(StageBPhysicsConstants.FormativeRunoffRateMps, basin.DrainageAreaM2);
+        double expected = local.CubicMetersPerSec().ToDisplayDouble();
+        Assert.InRange(Math.Abs(solved.PourPointBankfullOutflow.CubicMetersPerSec().ToDisplayDouble()-expected),
+            0,2*(MathF.BitIncrement((float)expected)-(float)expected));
+
+        var pages = StageBL3Container.UnpackFromSubBasinOutput(solved);
+        var reconstructed = StageBL3Container.ReconstructSubBasinOutput(basin, datum, solved.PourPointBankfullOutflow, pages);
+        int bank = 48 * w + channelX + 1;
+        Assert.Equal(solved.BankfullDischargeM3PerSec[bank],reconstructed.BankfullDischargeM3PerSec[bank]);
+        Assert.Equal(solved.SurfaceElevLocalMeters[bank],reconstructed.SurfaceElevLocalMeters[bank]);
+        Assert.Equal(solved.RegolithDepthMeters[bank],reconstructed.RegolithDepthMeters[bank]);
+    }
+
+    private static float[] RouteGrid(StageBShaderTile tile,Meter[] bed,bool[] mask,int mouth,double rain)
+    {
+        int n=mask.Length;
+        for(int i=0;i<n;++i)
+        {
+            tile.U[i]=mask[i] ? FlagInBasin : 0;
+            tile.F[F_ZSURF*n+i]=(float)bed[i].Meters().ToDisplayDouble();
+        }
+        tile.U[mouth]|=FlagPourThroat|FlagOutlet;
+        tile.Parameters.BaseQ=(float)rain;
+        var passes=new List<(uint,uint,uint)>();
+        foreach(uint start in new uint[] {5,7})
+        {
+            passes.Add((start,0,0));
+            for(uint i=0;i<64;i++) passes.Add((start+1,i&1,i==63 ? 1u : 0u));
+        }
+        tile.Run(passes.ToArray());
+        Assert.Equal(0u,tile.Stats[0]);
+        return tile.F.AsSpan(F_Q*n,n).ToArray();
     }
 }

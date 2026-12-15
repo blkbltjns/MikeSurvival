@@ -166,7 +166,7 @@ public sealed class SnowpackPhysicsTests
     [Fact]
     public void TopographicDriftMultiplier_ScoursExposedRidges_DriftsLeeHollows_AndDampsUnderDenseCanopy()
     {
-        TerrainField terrain = TestTerrainCache.CreateFastStageA(42);
+        TerrainField terrain = TestTerrainCache.CreateWithCachedStageB(42);
         // Calm warm May morning weather: winter snowpack drifts on the ground must still reflect
         // prevailing winter WNW blowing-snow storms rather than transient calm morning air.
         var weather = new RockiesWeatherModel(
@@ -379,18 +379,8 @@ public sealed class SnowpackPhysicsTests
                 break;
         }
 
-        IReadOnlyList<(Meter XMeters, Meter ZMeters)> centers = TestTerrainCache.SampleOriginBasinStreamCenterlines(field);
-        Meter creekX = centers[0].XMeters;
-        Meter creekZ = centers[0].ZMeters;
-        for (int i = 0; i < centers.Count; i++)
-        {
-            if (field.WaterAt(centers[i].XMeters, centers[i].ZMeters).WaterDepthMeters > SnowpackPhysics.OpenWaterSnowMeltDepthMeters)
-            {
-                creekX = centers[i].XMeters;
-                creekZ = centers[i].ZMeters;
-                break;
-            }
-        }
+        using var flood = new LiveFlood(field);
+        var (creekX, creekZ, _) = flood.Stations.First(s => s.Flow.WaterDepthMeters > SnowpackPhysics.OpenWaterSnowMeltDepthMeters);
 
         // Probe both +X and +Z bank directions and verify adjacent 0.15 m steps have zero stair-step cliffs.
         foreach ((double dx, double dz) in new[] { (1.0, 0.0), (0.0, 1.0) })
@@ -413,7 +403,7 @@ public sealed class SnowpackPhysicsTests
     [Fact]
     public void TerrainWorld_SnowSupport_ModulatesPandolfLocomotionCostInWeakSnow()
     {
-        TerrainField field = TestTerrainCache.CreateFastStageA(20260412);
+        TerrainField field = TestTerrainCache.CreateWithCachedStageB(20260412);
         SpeedMps gentlePace = SpeedMps.Create(Meter.Create(0.8), Second.Create(1.0));
 
         // Start on dry meadow ground (100, 0) clear of the origin rill on the L2=18 m hydrology lattice.
@@ -442,6 +432,7 @@ public sealed class SnowpackPhysicsTests
         {
             Id = "test-depth-hoar-boulder",
             Kind = FeatureKind.Boulder,
+            RadiusMeters = Meter.Create(1),
             XMeters = startX,
             ZMeters = startZ + Meter.Create(1.4),
             HeightMeters = Meter.Create(2.0),
@@ -572,7 +563,7 @@ public sealed class SnowpackPhysicsTests
     [Fact]
     public void TerrainWorld_DeepPostholingSnow_CapsBurstBelowTwoKmhAndSustainsAtpAerobicBand()
     {
-        TerrainField field = TestTerrainCache.CreateFastStageA(42);
+        TerrainField field = TestTerrainCache.CreateWithCachedStageB(42);
         // Locate a flat high-montane corridor with deep mid-winter powder sustaining >= 0.40 m postholing
         // across the full 180 s aerobic march with a 15 kg pack.
         Meter startX = Meter.Create(100.0);

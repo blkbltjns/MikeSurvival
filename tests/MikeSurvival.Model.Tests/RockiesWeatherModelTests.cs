@@ -234,7 +234,7 @@ public sealed class RockiesWeatherModelTests
         Fraction sin25 = Fraction.Of(Math.Sin(25.0 * Math.PI / 180.0));
         Fraction cos25 = Fraction.Of(Math.Cos(25.0 * Math.PI / 180.0));
 
-        // 1. Sub-freezing night: zero liquid snowmelt occurs and runoff stays at groundwater baseflow.
+        // 1. Sub-freezing night: zero liquid snowmelt occurs and the routed liquid input decays.
         var nightWeather = new RockiesWeatherModel(
             seed: 42,
             baseElevAslMeters: C1ElevMeters,
@@ -245,12 +245,12 @@ public sealed class RockiesWeatherModelTests
         nightWeather.Advance(Second.Create(4.0 * 3600.0));
         double nightEndSwe = nightWeather.SampleSnowSweMeters(C1ElevMeters, Fraction.Zero, Fraction.One, Fraction.Zero, Fraction.Zero).Meters().ToDisplayDouble();
         double nightTempC = nightWeather.SampleAirTempC(C1ElevMeters).Celsius().ToDisplayDouble();
-        double nightRunoff = nightWeather.SampleRunoffMultiplierFrac(C1ElevMeters).ToDisplayDouble();
+        double nightRunoff = nightWeather.SampleLiquidInputMmPerHour(C1ElevMeters).MmPerHour().ToDisplayDouble();
 
         Assert.True(nightTempC < 0.0, $"Expected freezing night temp < 0 C, got {nightTempC:F2}");
         Assert.True(nightStartSwe - nightEndSwe < 0.001,
             $"Expected zero snowmelt below freezing (only tiny sublimation), lost {nightStartSwe - nightEndSwe:F5} m");
-        Assert.InRange(nightRunoff, 0.20, 0.26);
+        Assert.InRange(nightRunoff, 0.0, 0.01);
 
         // 2. Clear warm late-April day (April 25, 05:00 -> 19:00): directional solar + diurnal T(t) asymmetry
         //    after OpenFlat has melted below CanopyShaded while both retain active snowpack all day.
@@ -274,7 +274,7 @@ public sealed class RockiesWeatherModelTests
         double east = dayWeather.SampleSnowSweMeters(C1ElevMeters, sin25, cos25, Fraction.Zero, Fraction.Zero).Meters().ToDisplayDouble();
         double west = dayWeather.SampleSnowSweMeters(C1ElevMeters, -sin25, cos25, Fraction.Zero, Fraction.Zero).Meters().ToDisplayDouble();
         double shade = dayWeather.SampleSnowSweMeters(C1ElevMeters, Fraction.Zero, Fraction.One, Fraction.Zero, Fraction.One).Meters().ToDisplayDouble();
-        double afternoonRunoff = dayWeather.SampleRunoffMultiplierFrac(C1ElevMeters).ToDisplayDouble();
+        double afternoonRunoff = dayWeather.SampleLiquidInputMmPerHour(C1ElevMeters).MmPerHour().ToDisplayDouble();
 
         Assert.True(flat < startFlat, $"Expected warm May day to melt OpenFlat ({startFlat:F4} -> {flat:F4})");
         Assert.True(south < north, $"Expected OpenSouth ({south:F4}) < OpenNorth ({north:F4})");
@@ -334,14 +334,14 @@ public sealed class RockiesWeatherModelTests
         }
         Assert.True(weather.SnowpackRevision > stormRev);
 
-        // Late-summer bare terrain (zero SWE) subsides to groundwater baseflow.
+        // Late-summer bare terrain (zero SWE) has no meltwater supply in clear weather.
         weather.Reset(startDayOfYear: Fraction.Of(225.0), startHourOfDay: HourOfDay.Hours(12.0));
         weather.Override = RockiesWeatherOverride.ClearWarm;
         weather.Advance(Second.Create(6.0 * 3600.0));
         double summerBareSwe = weather.SampleSnowSweMeters(C1ElevMeters, Fraction.Zero, Fraction.One, Fraction.Zero, Fraction.Zero).Meters().ToDisplayDouble();
-        double summerBaseflow = weather.SampleRunoffMultiplierFrac(C1ElevMeters).ToDisplayDouble();
+        double summerLiquidInput = weather.SampleLiquidInputMmPerHour(C1ElevMeters).MmPerHour().ToDisplayDouble();
         Assert.Equal(0.0, summerBareSwe, 6);
-        Assert.InRange(summerBaseflow, 0.24, 0.28);
+        Assert.InRange(summerLiquidInput, 0.0, 0.01);
     }
 
     [Fact]

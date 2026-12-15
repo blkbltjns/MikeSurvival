@@ -1850,7 +1850,7 @@ public sealed class TerrainWorld : IDisposable
                     Fraction slopeNy = invSlopeLen;
                     Fraction slopeNz = -dhdzFrac * invSlopeLen;
                     baseSnowMeters = SampleAuthoritativeSnowDepthMeters(px, pz, elevAsl, slopeNx, slopeNy, slopeNz, canopyShadeFrac);
-                    if (water.WetnessFrac > Fraction.Zero || Terrain.Hydrology.FindNearestStream(px, pz, Meter.Create(4.5)).Found)
+                    if (water.WetnessFrac > Fraction.Zero)
                     {
                         Meter lutFull = MicroShelterField.ComputeSnowDepthFromSweMeters(
                             Weather, elevAsl, slopeNx, slopeNy, slopeNz, Fraction.Zero);

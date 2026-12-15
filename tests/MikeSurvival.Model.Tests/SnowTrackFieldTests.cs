@@ -10,7 +10,7 @@ public sealed class SnowTrackFieldTests
     [Fact]
     public void Step_FreshSnowfallInfill_PreservesPrintsLongerUnderLivingConiferThanOpenOrDeadSnag()
     {
-        var terrain = TestTerrainCache.CreateFastStageA(2026);
+        var terrain = TestTerrainCache.CreateWithCachedStageB(2026);
         var weather = new RockiesWeatherModel(
             seed: 42,
             baseElevAslMeters: C1ElevMeters,
@@ -81,7 +81,7 @@ public sealed class SnowTrackFieldTests
     [Fact]
     public void Step_WindDriftInfill_IsZeroBelowSaltationThreshold_AndFillsRapidlyInBlizzard()
     {
-        var terrain = TestTerrainCache.CreateFastStageA(42);
+        var terrain = TestTerrainCache.CreateWithCachedStageB(42);
         var weather = new RockiesWeatherModel(
             seed: 42,
             baseElevAslMeters: C1ElevMeters,
@@ -118,7 +118,7 @@ public sealed class SnowTrackFieldTests
     [Fact]
     public void Step_MeltAblation_ShrinksExposedRimFasterAndErasesWhenSnowMeltsBare()
     {
-        var terrain = TestTerrainCache.CreateFastStageA(77);
+        var terrain = TestTerrainCache.CreateWithCachedStageB(77);
         var weather = new RockiesWeatherModel(
             seed: 42,
             baseElevAslMeters: C1ElevMeters,
@@ -157,7 +157,7 @@ public sealed class SnowTrackFieldTests
     [Fact]
     public void Step_KelvinCurvatureRounding_SoftensFasterNearFreezingThanDeepCold()
     {
-        var terrain = TestTerrainCache.CreateFastStageA(99);
+        var terrain = TestTerrainCache.CreateWithCachedStageB(99);
         var support = new SnowSupportSample(
             Meter.Create(0.60), PressureKpa.Kpa(45.0), Meter.Create(0.14), TerrainMultiplier.Fraction(Fraction.Of(2.4)), Fraction.Zero);
 
@@ -200,7 +200,7 @@ public sealed class SnowTrackFieldTests
     [Fact]
     public void Step_PreservesDeepPostholeInLeeDrift_WithoutTruncatingToFlatBaseSwe()
     {
-        var terrain = TestTerrainCache.CreateFastStageA(2026);
+        var terrain = TestTerrainCache.CreateWithCachedStageB(2026);
         // Early-winter snowpack (DOY 325) has moderate flat base depth (< 0.65 m) so a 1.45x lee-drift
         // posthole sits cleanly below the 1.10 m human hip-sinkage cap.
         var weather = new RockiesWeatherModel(
@@ -246,7 +246,7 @@ public sealed class SnowTrackFieldTests
     {
         static List<SnowTrackStamp> RunDeepPostholeWalk()
         {
-            var terrain = TestTerrainCache.CreateFastStageA(20260412);
+            var terrain = TestTerrainCache.CreateWithCachedStageB(20260412);
             // Start on dry meadow ground (100, 0) clear of the origin rill on the L2=18 m hydrology lattice.
             var world = new TerrainWorld(terrain, new BodyState(),
                 new TerrainWorldState { PositionXMeters = Meter.Create(100.0), PositionZMeters = Meter.Zero },
@@ -330,7 +330,7 @@ public sealed class SnowTrackFieldTests
     [Fact]
     public void TerrainWorld_ShallowSnowBelowTwelveCmSinkage_KeepsSteadyRegularStridesAndAlignedYaw()
     {
-        var terrain = TestTerrainCache.CreateFastStageA(20260412);
+        var terrain = TestTerrainCache.CreateWithCachedStageB(20260412);
         // Start on dry meadow ground (100, 0) clear of the origin rill on the L2=18 m hydrology lattice.
         var world = new TerrainWorld(terrain, new BodyState(),
             new TerrainWorldState { PositionXMeters = Meter.Create(100.0), PositionZMeters = Meter.Zero },
@@ -386,7 +386,7 @@ public sealed class SnowTrackFieldTests
     [Fact]
     public void TerrainWorld_WalkingOnBrokenTrail_MovesFasterThanOnVirginDeepSnow()
     {
-        var terrain = TestTerrainCache.CreateFastStageA(42);
+        var terrain = TestTerrainCache.CreateWithCachedStageB(42);
         SpeedMps askPace = SpeedMps.Mps(Fraction.Of(1.4));
 
         // Pick a gentle high-montane corridor with deep winter snow so virgin postholing vs broken trail is cleanly isolated.

@@ -161,7 +161,7 @@ public sealed partial class TurbulenceParticles3D : MultiMeshInstance3D
     }
 
     /// <summary>
-    /// Lock-free floating-origin rebase of active spray particles so rebases never lag a frame when DynamicWater is stepping.
+    /// Rebase active spray particles when the floating origin shifts.
     /// </summary>
     public void RebaseOrigin(
         double originXMeters,
@@ -277,7 +277,7 @@ public sealed partial class TurbulenceParticles3D : MultiMeshInstance3D
                 Meter.Create(focusZMeters),
                 Meter.Create(emitterRadiusM),
                 maxCount: 1024,
-                minIntensityFrac: 0.56f);
+                minIntensityFrac: Fraction.Of(0.56));
             _emittersInitialized = true;
             _lastEmitterFocusXMeters = focusXMeters;
             _lastEmitterFocusZMeters = focusZMeters;

@@ -1,3 +1,4 @@
+using System.Linq;
 using System;
 using System.Collections.Generic;
 using System.Globalization;
@@ -20,18 +21,14 @@ public partial class WatershedGenOverlay : CanvasLayer
     private const int MaxSubCellsAxis = MaxGridCellsAxis * SubCellsPerMacro; // 135
     private const int MapImageSize = 576;
     private const double SqMetersPerSqMile = 2_589_988.110336;
-    private const double CfsPerM3PerSec = 35.3146667;
 
     private const byte CellStateStageA = 1;
     private const byte CellStateStageBSolved = 2;
 
     private readonly byte[] _subStates = new byte[MaxSubCellsAxis * MaxSubCellsAxis];
     private readonly bool[] _subIsActiveWatershed = new bool[MaxSubCellsAxis * MaxSubCellsAxis];
-    private readonly ulong[] _subBasinKeys = new ulong[MaxSubCellsAxis * MaxSubCellsAxis];
     private readonly float[] _elevMeters = new float[MaxSubCellsAxis * MaxSubCellsAxis];
     private readonly float[] _carvedDeltaMeters = new float[MaxSubCellsAxis * MaxSubCellsAxis];
-    private readonly float[] _dischargeM3PerSec = new float[MaxSubCellsAxis * MaxSubCellsAxis];
-    private readonly float[] _lakeDepthMeters = new float[MaxSubCellsAxis * MaxSubCellsAxis];
     private readonly float[] _subShade = new float[MaxSubCellsAxis * MaxSubCellsAxis];
     private readonly bool[] _gridLineMask = new bool[MapImageSize];
     private readonly byte[] _rgb = new byte[MapImageSize * MapImageSize * 3];
@@ -58,10 +55,8 @@ public partial class WatershedGenOverlay : CanvasLayer
     private double _anchorWorldZMeters;
     private double _lastMapRenderX = double.NaN;
     private double _lastMapRenderZ = double.NaN;
-    private int _lastSolvedBasinCount = -1;
     private int _lastSolvedL3Count = -1;
     private double _cachedWatershedSqMi;
-    private float _lastPeakQ;
     private float _mapDisplaySizePx = 560f;
     private float _progressBarWidthPx = 560f;
     private bool _built;
@@ -269,7 +264,7 @@ public partial class WatershedGenOverlay : CanvasLayer
 
         _legendLabel = new Label
         {
-            Text = "Relief: Valley -> Ridge -> Peak   |   Blue: Rivers (Q)   |   Teal: Cirque Tarns   |   Slate: Stage A   |   + Position",
+            Text = "Relief: Valley -> Ridge -> Peak   |   Slate: Stage A   |   + Position",
             HorizontalAlignment = HorizontalAlignment.Center,
             CustomMinimumSize = new Vector2(mapDisplaySize, 18f),
         };
@@ -323,9 +318,8 @@ public partial class WatershedGenOverlay : CanvasLayer
         {
             StageBCoverageManager stageB = _terrain.LocalFluvialErosion.StageBCoverage;
             double solvedSqMi = stageB.CachedL3ContainerCount * (WorldGrid.L3AreaM2.SquareMeters().ToDisplayDouble() / SqMetersPerSqMile);
-            double peakCfs = _lastPeakQ * CfsPerM3PerSec;
             _headerLabel.Text = string.Create(CultureInfo.InvariantCulture,
-                $"ENTERING VALLEY  |  Loading {(int)Math.Round(clamped * 100f)}%  |  Stage B: {solvedSqMi:0.0} sq mi ({stageB.CachedSubBasinCount} basins)  |  Peak Q: {peakCfs:0.0} cfs");
+                $"ENTERING VALLEY  |  Loading {(int)Math.Round(clamped * 100f)}%  |  Stage B: {solvedSqMi:0.0} sq mi");
         }
     }
 
@@ -333,7 +327,7 @@ public partial class WatershedGenOverlay : CanvasLayer
     {
         if (_terrain == null)
             return;
-        RenderMapTexture(_terrain, _anchorWorldXMeters, _anchorWorldZMeters, riverIntensityFrac: 1.0f, out _);
+        RenderMapTexture(_terrain, _anchorWorldXMeters, _anchorWorldZMeters, out _);
     }
 
     public void DismissIntro()
@@ -360,7 +354,6 @@ public partial class WatershedGenOverlay : CanvasLayer
             _backdrop.Color = new Color(0.02f, 0.03f, 0.05f, 0.78f);
             _progressTrack.Visible = false;
             _lastMapRenderX = double.NaN;
-            _lastSolvedBasinCount = -1;
             _lastSolvedL3Count = -1;
             UpdateGameplayMap(terrain, playerXMeters, playerZMeters);
         }
@@ -374,7 +367,6 @@ public partial class WatershedGenOverlay : CanvasLayer
             return;
         IsGameplayMapOpen = false;
         _lastMapRenderX = double.NaN;
-        _lastSolvedBasinCount = -1;
         _lastSolvedL3Count = -1;
         if (!IsIntroActive)
             Visible = false;
@@ -392,22 +384,20 @@ public partial class WatershedGenOverlay : CanvasLayer
         _anchorWorldZMeters = pz;
 
         StageBCoverageManager stageB = terrain.LocalFluvialErosion.StageBCoverage;
-        int solvedBasins = stageB.CachedSubBasinCount;
         int solvedL3 = stageB.CachedL3ContainerCount;
 
         double dx = px - _lastMapRenderX;
         double dz = pz - _lastMapRenderZ;
         bool movedEnough = double.IsNaN(_lastMapRenderX) || (dx * dx + dz * dz >= 10.0 * 10.0);
-        bool countsChanged = solvedBasins != _lastSolvedBasinCount || solvedL3 != _lastSolvedL3Count;
+        bool countsChanged = solvedL3 != _lastSolvedL3Count;
 
         double watershedSqMi;
         if (movedEnough || countsChanged)
         {
             _lastMapRenderX = px;
             _lastMapRenderZ = pz;
-            _lastSolvedBasinCount = solvedBasins;
             _lastSolvedL3Count = solvedL3;
-            RenderMapTexture(terrain, px, pz, riverIntensityFrac: 1.0f, out watershedSqMi);
+            RenderMapTexture(terrain, px, pz, out watershedSqMi);
             _cachedWatershedSqMi = watershedSqMi;
         }
         else
@@ -416,21 +406,18 @@ public partial class WatershedGenOverlay : CanvasLayer
         }
 
         double solvedSqMi = solvedL3 * (WorldGrid.L3AreaM2.SquareMeters().ToDisplayDouble() / SqMetersPerSqMile);
-        double peakCfs = _lastPeakQ * CfsPerM3PerSec;
         double pxFt = px * 3.2808399;
         double pzFt = pz * 3.2808399;
 
         _headerLabel.Text = string.Create(CultureInfo.InvariantCulture,
-            $"WATERSHED MAP  |  Solved: {solvedSqMi:0.0} sq mi ({solvedBasins} basins)  |  Watershed: {watershedSqMi:0.0} sq mi  |  Peak Q: {peakCfs:0.0} cfs");
+            $"WATERSHED MAP  |  Published terrain: {solvedSqMi:0.0} sq mi  |  Watershed: {watershedSqMi:0.0} sq mi");
         _footerLabel.Text = string.Create(CultureInfo.InvariantCulture,
             $"Position: ({pxFt:0}, {pzFt:0}) ft  |  Press [M] or [Esc] to close");
         _footerLabel.AddThemeColorOverride("font_color", new Color(0.76f, 0.82f, 0.90f));
     }
 
     private static void ComputeAutoFrameWindow(
-        UnifiedWatershedPartitionResult partition,
         UnifiedSubBasinDescriptor activeSubBasin,
-        HashSet<UnifiedSubBasinId> upstreamFeederIds,
         double pinWorldXMeters,
         double pinWorldZMeters,
         out int minL5X,
@@ -458,12 +445,6 @@ public partial class WatershedGenOverlay : CanvasLayer
         }
 
         ExpandFromBasin(activeSubBasin);
-        foreach (UnifiedSubBasinId id in upstreamFeederIds)
-        {
-            if (partition.TryGetSubBasin(id, out UnifiedSubBasinDescriptor feeder) && feeder is not null)
-                ExpandFromBasin(feeder);
-        }
-
         int spanX = (dMaxX - dMinX + 1) + 2;
         int spanZ = (dMaxZ - dMinZ + 1) + 2;
         gridCellsAxis = Math.Clamp(Math.Max(spanX, spanZ), MinGridCellsAxis, MaxGridCellsAxis);
@@ -509,22 +490,17 @@ public partial class WatershedGenOverlay : CanvasLayer
         TerrainField terrain,
         double pinWorldXMeters,
         double pinWorldZMeters,
-        float riverIntensityFrac,
         out double watershedSqMi)
     {
         StageBCoverageManager stageB = terrain.LocalFluvialErosion.StageBCoverage;
         Meter pinX = Meter.Create(pinWorldXMeters);
         Meter pinZ = Meter.Create(pinWorldZMeters);
-        UnifiedWatershedPartitionResult partition = stageB.GetL8SubBasins(
-            pinX, pinZ,
-            out _,
-            out UnifiedSubBasinDescriptor activeSubBasin,
-            out HashSet<UnifiedSubBasinId> upstreamFeederIds,
-            includeUpstreamFeedersInL8: true);
-        watershedSqMi = partition.FullWatershedAreaM2.SquareMeters().ToDisplayDouble() / SqMetersPerSqMile;
-
-        ComputeAutoFrameWindow(
-            partition, activeSubBasin, upstreamFeederIds,
+        long ix=WorldGrid.WorldToCoordLong(WorldGridLevel.L3,pinX);
+        long iz=WorldGrid.WorldToCoordLong(WorldGridLevel.L3,pinZ);
+        var domain=stageB.GetCanonicalSurvey(ix,iz).WatershedAt(terrain.VoronoiTerrain,ix,iz);
+        var covered=domain.InteriorL3Cells.ToHashSet();
+        watershedSqMi=domain.DrainageAreaM2.SquareMeters().ToDisplayDouble()/SqMetersPerSqMile;
+        ComputeAutoFrameWindow(domain,
             pinWorldXMeters, pinWorldZMeters,
             out int minL5X, out int minL5Z, out int gridCellsAxis);
         UpdateScaleBar(gridCellsAxis);
@@ -535,7 +511,6 @@ public partial class WatershedGenOverlay : CanvasLayer
         float subCellSizeM = (float)WorldGrid.L3Meters.Meters().ToDisplayDouble();
         VoronoiRockiesTerrain voronoi = terrain.VoronoiTerrain;
 
-        float peakQ = 0f;
         for (int sz = 0; sz < subCellsAxis; sz++)
         {
             long l3z = minL3Z + sz;
@@ -550,41 +525,21 @@ public partial class WatershedGenOverlay : CanvasLayer
                 VoronoiRockiesSample vs = voronoi.SampleAt(wx, wz);
                 float elevM = (float)vs.LocalElevationMeters.Meters().ToDisplayDouble();
                 float carvedDeltaM = 0f;
-                float qM3s = (float)vs.MeanAnnualDischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble();
-                float tarnDepthM = (float)vs.CirqueTarnDepthMeters.Meters().ToDisplayDouble();
 
-                bool solved = stageB.TrySampleSolvedAt(wx, wz, includeGeology: false, flowScaleFrac: Fraction.One, out LocalFluvialSample fluvial);
+                bool solved = stageB.TrySampleSolvedAt(wx, wz, includeGeology: false, out LocalFluvialSample fluvial);
                 if (solved)
                 {
                     elevM = (float)fluvial.SurfaceElevMeters.Meters().ToDisplayDouble();
                     carvedDeltaM = -(float)fluvial.BedCarveMeters.Meters().ToDisplayDouble();
-                    float fluvialQ = (float)fluvial.DischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble();
-                    if (fluvialQ > qM3s)
-                        qM3s = fluvialQ;
                 }
 
-                bool isActiveWs = false;
-                ulong basinKey = 0UL;
-                if (partition.TryGetSubBasinAtL3(l3x, l3z, out UnifiedSubBasinDescriptor desc) && desc is not null)
-                {
-                    basinKey = unchecked((ulong)desc.Id.GetHashCode());
-                    isActiveWs = desc.Id.Equals(activeSubBasin.Id) || upstreamFeederIds.Contains(desc.Id);
-                    if (!solved && stageB.IsSubBasinSolved(desc.Id))
-                        solved = true;
-                }
-
+                bool isActiveWs=covered.Contains((l3x,l3z));
                 _subStates[idx] = solved ? CellStateStageBSolved : CellStateStageA;
                 _subIsActiveWatershed[idx] = isActiveWs;
-                _subBasinKeys[idx] = basinKey;
                 _elevMeters[idx] = elevM;
                 _carvedDeltaMeters[idx] = carvedDeltaM;
-                _dischargeM3PerSec[idx] = qM3s;
-                _lakeDepthMeters[idx] = tarnDepthM;
-                if (qM3s > peakQ)
-                    peakQ = qM3s;
             }
         }
-        _lastPeakQ = peakQ;
 
         // Precompute smooth NW directional hillshade on the L3 (54 m) grid.
         for (int sz = 0; sz < subCellsAxis; sz++)
@@ -616,7 +571,6 @@ public partial class WatershedGenOverlay : CanvasLayer
 
         double l5SpanM = WorldGrid.L5Meters.Meters().ToDisplayDouble();
         double windowSpanM = gridCellsAxis * l5SpanM;
-        float metersPerPx = (float)Math.Max(windowSpanM / MapImageSize, 1.0);
         float valleyDatumM = (float)terrain.ValleyDatumAslMeters.Meters().ToDisplayDouble();
 
         float invMapSize = 1.0f / MapImageSize;
@@ -652,8 +606,6 @@ public partial class WatershedGenOverlay : CanvasLayer
                 float e = _elevMeters[i00] * w00 + _elevMeters[i10] * w10 + _elevMeters[i01] * w01 + _elevMeters[i11] * w11;
                 float shade = _subShade[i00] * w00 + _subShade[i10] * w10 + _subShade[i01] * w01 + _subShade[i11] * w11;
                 float carvedDelta = _carvedDeltaMeters[i00] * w00 + _carvedDeltaMeters[i10] * w10 + _carvedDeltaMeters[i01] * w01 + _carvedDeltaMeters[i11] * w11;
-                float lakeDepth = _lakeDepthMeters[i00] * w00 + _lakeDepthMeters[i10] * w10 + _lakeDepthMeters[i01] * w01 + _lakeDepthMeters[i11] * w11;
-                float q = _dischargeM3PerSec[i00] * w00 + _dischargeM3PerSec[i10] * w10 + _dischargeM3PerSec[i01] * w01 + _dischargeM3PerSec[i11] * w11;
 
                 float aslM = ToEffectiveAslMeters(e, valleyDatumM);
                 byte state = _subStates[ic];
@@ -668,20 +620,6 @@ public partial class WatershedGenOverlay : CanvasLayer
                     float rf = (34f + t * 44f) * contour * topoShade;
                     float gf = (46f + t * 54f) * contour * topoShade;
                     float bf = (64f + t * 68f) * contour * topoShade;
-
-                    if (lakeDepth > 0.05f)
-                    {
-                        rf = Mathf.Lerp(rf, 30f, 0.55f);
-                        gf = Mathf.Lerp(gf, 132f, 0.55f);
-                        bf = Mathf.Lerp(bf, 158f, 0.55f);
-                    }
-                    else if (q > 0.05f)
-                    {
-                        float qAlpha = Math.Clamp(MathF.Log10(1f + q * 4f) / 2.2f, 0.15f, 0.65f) * riverIntensityFrac;
-                        rf = Mathf.Lerp(rf, 58f, qAlpha);
-                        gf = Mathf.Lerp(gf, 132f, qAlpha);
-                        bf = Mathf.Lerp(bf, 198f, qAlpha);
-                    }
 
                     r = GodotMath.ClampByte(rf / 255f);
                     g = GodotMath.ClampByte(gf / 255f);
@@ -739,35 +677,6 @@ public partial class WatershedGenOverlay : CanvasLayer
                         rf *= 1.0f - incFrac * 0.42f;
                         gf *= 1.0f - incFrac * 0.36f;
                         bf *= 1.0f - incFrac * 0.22f;
-                    }
-
-                    // Teal alpine cirque tarns
-                    if (lakeDepth > 0.05f)
-                    {
-                        float lakeK = Math.Clamp(lakeDepth / 18.0f, 0.25f, 1.0f);
-                        float lakeBlend = Math.Clamp((lakeDepth - 0.05f) / 0.20f, 0.35f, 1.0f);
-                        rf = Mathf.Lerp(rf, Mathf.Lerp(36f, 18f, lakeK), lakeBlend);
-                        gf = Mathf.Lerp(gf, Mathf.Lerp(164f, 120f, lakeK), lakeBlend);
-                        bf = Mathf.Lerp(bf, Mathf.Lerp(184f, 156f, lakeK), lakeBlend);
-                    }
-
-                    // Physical Hey & Thorne (1986) bankfull river width W(Q) = 2.73 * sqrt(Q) scaled to map pixel footprint
-                    if (q > 0.025f)
-                    {
-                        float physWidthM = 2.73f * MathF.Sqrt(q);
-                        float pxCoverage = Math.Clamp(physWidthM / metersPerPx, 0.0f, 1.0f);
-                        float qCenter = _dischargeM3PerSec[ic];
-                        float sharpCore = qCenter > 0.025f
-                            ? GodotMath.SmoothStep01(0.32f, 0.88f, q / MathF.Max(qCenter, 0.025f))
-                            : 0.0f;
-                        float riverAlpha = Math.Clamp((0.28f + 0.72f * MathF.Pow(pxCoverage, 0.55f)) * sharpCore * riverIntensityFrac, 0f, 0.96f);
-                        float qTone = Math.Clamp(MathF.Log10(1f + q * 8f) / MathF.Log10(1f + 40f), 0f, 1f);
-                        float tr = Mathf.Lerp(46f, 124f, qTone);
-                        float tg = Mathf.Lerp(142f, 212f, qTone);
-                        float tb = Mathf.Lerp(222f, 255f, qTone);
-                        rf = Mathf.Lerp(rf, tr, riverAlpha);
-                        gf = Mathf.Lerp(gf, tg, riverAlpha);
-                        bf = Mathf.Lerp(bf, tb, riverAlpha);
                     }
 
                     // Subtle warm ridgeline outline along active watershed divide boundary

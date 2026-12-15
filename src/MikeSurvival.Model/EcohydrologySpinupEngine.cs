@@ -3,6 +3,63 @@ using System.Runtime.CompilerServices;
 
 namespace MikeSurvival.Model;
 
+/// <summary>Observer-independent reference-year wind loading for stand spin-up.</summary>
+internal sealed class EcoWindClimate
+{
+    private readonly Lazy<RockiesWeatherModel> _weather;
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<(int X,int Z), Rose> _roses = new();
+
+    internal EcoWindClimate(int seed) => _weather = new(() => new RockiesWeatherModel(seed));
+
+    internal Rose At(Meter xMeters, Meter zMeters)
+    {
+        var key = (WorldGrid.WorldToCoord(WorldGridLevel.L6, xMeters), WorldGrid.WorldToCoord(WorldGridLevel.L6, zMeters));
+        return _roses.TryGetValue(key, out var rose) ? rose : _roses.GetOrAdd(key, Build);
+    }
+
+    private Rose Build((int X,int Z) key) => new(_weather.Value,
+        WorldGrid.CoordCenterMeters(WorldGridLevel.L6, key.X), WorldGrid.CoordCenterMeters(WorldGridLevel.L6, key.Z));
+
+    internal sealed class Rose
+    {
+        private const int Days = 365;
+        private readonly AngleRad[] _directionRad = new AngleRad[Days];
+        private readonly Fraction[] _cumulativeLoadFrac = new Fraction[Days];
+        internal readonly AngleRad PrevailingYawRad;
+
+        internal Rose(RockiesWeatherModel weather, Meter xMeters, Meter zMeters)
+        {
+            Fraction total = Fraction.Zero, x = Fraction.Zero, z = Fraction.Zero;
+            for (int day = 0; day < Days; ++day)
+            {
+                var time = WorldTimeSeconds.FromDays(Fraction.Of(day - Days) + Fraction.Of(day % 4) * Fraction.Of(0.25));
+                weather.SampleSynopticWindVectorAt(xMeters, zMeters, weather.BaseElevAslMeters, time,
+                    out var speedMps, out var dx, out var dz);
+                Fraction relativeLoad = speedMps.Mps() * speedMps.Mps();
+                x += relativeLoad * dx;
+                z += relativeLoad * dz;
+                total += relativeLoad;
+                _directionRad[day] = AngleRad.Atan2(dz, dx);
+                _cumulativeLoadFrac[day] = total;
+            }
+            PrevailingYawRad = AngleRad.Atan2(z, x);
+        }
+
+        internal AngleRad FallYawRad(ulong eventKey)
+        {
+            Fraction draw = EcoDeterministicHash.Low24ToFraction(EcoDeterministicHash.FastMix(eventKey)) * _cumulativeLoadFrac[Days - 1];
+            int lo = 0, hi = Days - 1;
+            while (lo < hi)
+            {
+                int mid = (lo + hi) / 2;
+                if (draw < _cumulativeLoadFrac[mid]) hi = mid;
+                else lo = mid + 1;
+            }
+            return _directionRad[lo];
+        }
+    }
+}
+
 /// <summary>
 /// Pre-allocated per-thread workspace for zero-GC-allocation 300 yr (60 Ã— 5 yr)
 /// JABOWA/FORET/SORTIE-ND individual-based spin-up over a 90 m Ã— 90 m overlap-apron window.
@@ -10,6 +67,13 @@ namespace MikeSurvival.Model;
 /// </summary>
 public sealed class EcoSpinupWorkspace
 {
+    internal EcoWindClimate? WindClimate;
+    internal AngleRad FallYawRad(int tileIdx, ulong eventKey)
+    {
+        ref readonly var site = ref TileSite[tileIdx];
+        return WindClimate?.At(site.WorldXMeters, site.WorldZMeters).FallYawRad(eventKey) ?? site.PrevailingWindYawRad;
+    }
+
     public const int MaxLiveTrees = 512;
     public const int MaxLiveShrubs = 384;
     public const int MaxTotalLive = MaxLiveTrees + MaxLiveShrubs;
@@ -193,6 +257,9 @@ public static class EcohydrologySpinupEngine
     private static readonly Fraction Three = Fraction.Of(3.0);
     private static readonly Fraction Two = Fraction.Of(2.0);
     private static readonly Fraction Half = Fraction.Of(0.5);
+    internal static bool ExcludesTerrestrialStems(in UnifiedCell2mClimateSummary history)
+        => history.HasObservation && history.StandingWaterFrac > StandingWaterExcludeThresh;
+
     private static readonly Fraction StandingWaterExcludeThresh = Fraction.Of(0.25);
     private static readonly Fraction MinWoodySnowFreeFrac = Fraction.Of(0.10);
     private static readonly Fraction FullWoodySnowFreeFrac = Fraction.Of(0.30);
@@ -303,8 +370,8 @@ public static class EcohydrologySpinupEngine
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Fraction ComputeEffectiveClimateSat(in UnifiedCell2mClimateSummary summary)
-        => (summary.MeanGrowingSeasonSoilSatFrac * GrowSatWeight
+    private static Fraction ComputeEffectiveClimateSat(in UnifiedCell2mClimateSummary summary, Fraction landSat)
+        => !summary.HasObservation ? landSat : (summary.MeanGrowingSeasonSoilSatFrac * GrowSatWeight
             + summary.MinSummerSoilSatFrac * MinSummerSatWeight).Limit01();
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
@@ -362,11 +429,11 @@ public static class EcohydrologySpinupEngine
                     UnifiedCell2mClimateSummary c4 = climateSummary2mProvider(cx + QuadrantSampleOffsetMeters, cz + QuadrantSampleOffsetMeters);
 
                     Fraction inv5 = Fraction.One / Fraction.Of(5.0);
-                    Fraction meanSat = (ComputeEffectiveClimateSat(in c0)
-                        + ComputeEffectiveClimateSat(in c1)
-                        + ComputeEffectiveClimateSat(in c2)
-                        + ComputeEffectiveClimateSat(in c3)
-                        + ComputeEffectiveClimateSat(in c4)) * inv5;
+                    Fraction meanSat = (ComputeEffectiveClimateSat(in c0, sc.EquilSoilSaturationFrac)
+                        + ComputeEffectiveClimateSat(in c1, sc.EquilSoilSaturationFrac)
+                        + ComputeEffectiveClimateSat(in c2, sc.EquilSoilSaturationFrac)
+                        + ComputeEffectiveClimateSat(in c3, sc.EquilSoilSaturationFrac)
+                        + ComputeEffectiveClimateSat(in c4, sc.EquilSoilSaturationFrac)) * inv5;
                     Fraction maxSnowFree = Fraction.Max(c0.SnowFreeDaysFrac,
                         Fraction.Max(Fraction.Max(c1.SnowFreeDaysFrac, c2.SnowFreeDaysFrac),
                             Fraction.Max(c3.SnowFreeDaysFrac, c4.SnowFreeDaysFrac)));
@@ -375,7 +442,8 @@ public static class EcohydrologySpinupEngine
                         && c2.StandingWaterFrac > StandingWaterExcludeThresh
                         && c3.StandingWaterFrac > StandingWaterExcludeThresh
                         && c4.StandingWaterFrac > StandingWaterExcludeThresh;
-                    tileSnowFreeSeasonFactor = (maxSnowFree / FullWoodySnowFreeFrac).Limit01();
+                    if (c0.HasObservation && c1.HasObservation && c2.HasObservation && c3.HasObservation && c4.HasObservation)
+                        tileSnowFreeSeasonFactor = (maxSnowFree / FullWoodySnowFreeFrac).Limit01();
 
                     sc = new EcoSiteCondition(
                         elevationMeters: sc.ElevationMeters,
@@ -435,10 +503,12 @@ public static class EcohydrologySpinupEngine
                 {
                     ref readonly EcoGuildSpec sp = ref EcoGuildCatalog.Specs[g];
                     Fraction gb = Fraction.Zero;
-                    if (!sc.IsFluvialChannel
-                        && !tileAllSubmerged
-                        && sc.RegolithDepthMeters >= sp.MinSoilDepthMeters
-                        && sc.SlopeFrac <= sp.MaxSlopeFrac
+                    // Local soil, slope and flood history are tested at the
+                    // candidate when 2 m fields are bound, never at tile center.
+                    bool candidateSite = climateSummary2mProvider is not null ||
+                        (!sc.IsFluvialChannel && sc.RegolithDepthMeters >= sp.MinSoilDepthMeters
+                            && sc.SlopeFrac <= sp.MaxSlopeFrac);
+                    if (candidateSite
                         && effAnnualGdd5 >= sp.GddMin
                         && (!sp.IsTree || kf > Fraction.Of(0.02)))
                     {
@@ -840,13 +910,13 @@ public static class EcohydrologySpinupEngine
                         if (climateSummary2mProvider is not null)
                         {
                             UnifiedCell2mClimateSummary cs = climateSummary2mProvider(wx, wz);
-                            if (cs.StandingWaterFrac > StandingWaterExcludeThresh || cs.SnowFreeDaysFrac < MinWoodySnowFreeFrac)
+                            if (ExcludesTerrestrialStems(in cs) || (cs.HasObservation && cs.SnowFreeDaysFrac < MinWoodySnowFreeFrac))
                                 continue;
                             EcoSiteCondition localSite = siteSampler(wx, wz);
                             if (localSite.IsFluvialChannel)
                                 continue;
-                            Fraction snowScale = (cs.SnowFreeDaysFrac / FullWoodySnowFreeFrac).Limit01();
-                            localSat = ComputeEffectiveClimateSat(in cs);
+                            Fraction snowScale = cs.HasObservation ? (cs.SnowFreeDaysFrac / FullWoodySnowFreeFrac).Limit01() : Fraction.One;
+                            localSat = ComputeEffectiveClimateSat(in cs, localSite.EquilSoilSaturationFrac);
                             Fraction effSat = (localSat - ws.StepTileLaiDrawdown[tileIdx]).LimitTo(Fraction.Of(0.05), Fraction.Of(0.99));
                             localRegolith = localSite.RegolithDepthMeters;
                             Meter zWt = ComputeWaterTableFromSat(localRegolith, effSat);
@@ -934,15 +1004,15 @@ public static class EcohydrologySpinupEngine
                         if (climateSummary2mProvider is not null)
                         {
                             UnifiedCell2mClimateSummary cs = climateSummary2mProvider(wx, wz);
-                            if (cs.StandingWaterFrac > StandingWaterExcludeThresh || cs.SnowFreeDaysFrac < MinWoodySnowFreeFrac)
+                            if (ExcludesTerrestrialStems(in cs) || (cs.HasObservation && cs.SnowFreeDaysFrac < MinWoodySnowFreeFrac))
                             {
                                 shrubBlocked = true;
                             }
                             else
                             {
                                 EcoSiteCondition localSite = siteSampler(wx, wz);
-                                Fraction snowScale = (cs.SnowFreeDaysFrac / FullWoodySnowFreeFrac).Limit01();
-                                localShrubSat = ComputeEffectiveClimateSat(in cs);
+                                Fraction snowScale = cs.HasObservation ? (cs.SnowFreeDaysFrac / FullWoodySnowFreeFrac).Limit01() : Fraction.One;
+                                localShrubSat = ComputeEffectiveClimateSat(in cs, localSite.EquilSoilSaturationFrac);
                                 Fraction effSat = (localShrubSat - ws.StepTileLaiDrawdown[tileIdx]).LimitTo(Fraction.Of(0.05), Fraction.Of(0.99));
                                 localShrubRegolith = localSite.RegolithDepthMeters;
                                 Meter zWt = ComputeWaterTableFromSat(localShrubRegolith, effSat);
@@ -1116,15 +1186,15 @@ public static class EcohydrologySpinupEngine
                         {
                             ref readonly EcoGuildSpec sp = ref EcoGuildCatalog.Specs[g];
                             MassKg woodyKg = EcoGuildCatalog.ComputeJenkinsMassKg(in sp, t.DbhMeters);
-                            AngleRad jitter = AngleRad.Radians((EcoDeterministicHash.Slice16ToFraction(hMort, 48) - Half) * Fraction.Of(0.65));
                             var fallen = new EcoFallenLog
                             {
                                 StableId = EcoDeterministicHash.FastMix(t.StableId ^ 0xF00D0001UL),
+                                SourceTreeStableId = t.StableId,
                                 XMeters = t.XMeters,
                                 ZMeters = t.ZMeters,
                                 LengthMeters = t.HeightMeters * Fraction.Of(0.95),
                                 RadiusMeters = t.DbhMeters * Half,
-                                FallYawRad = ws.TileSite[tileIdx].PrevailingWindYawRad + jitter,
+                                FallYawRad = ws.FallYawRad(tileIdx, hMort),
                                 DryFuelKg = woodyKg * Fraction.Of(0.80),
                                 DampFuelKg = MassKg.Zero,
                                 DecayFrac = Fraction.Of(15.0 / 255.0),
@@ -1306,7 +1376,7 @@ public static class EcohydrologySpinupEngine
                                 EcoFallenLog fallen = EcohydrologyField.CreateLightningFallLog(
                                     t.StableId, t.Guild, t.XMeters, t.ZMeters,
                                     t.DbhMeters, t.HeightMeters, woodyKg,
-                                    isLiveGreenWood: true, ws.TileSite[tileIdx].PrevailingWindYawRad, hPick);
+                                    isLiveGreenWood: true, ws.FallYawRad(tileIdx, hPick));
                                 ws.Logs[logCount++] = fallen;
                                 if (trackRecentStumps && stumpCount < EcoSpinupWorkspace.MaxStumps)
                                 {
@@ -1317,6 +1387,7 @@ public static class EcohydrologySpinupEngine
                                     ws.Stumps[stumpCount++] = new EcoStump
                                     {
                                         StableId = EcoDeterministicHash.Mix64(t.StableId ^ 0x11647571UL),
+                                        SourceTreeStableId = t.StableId,
                                         FelledAtWorldTime = wyStart - ageSec,
                                         XMeters = t.XMeters,
                                         ZMeters = t.ZMeters,
@@ -1379,7 +1450,7 @@ public static class EcohydrologySpinupEngine
                                 EcoFallenLog fallen = EcohydrologyField.CreateLightningFallLog(
                                     sn.StableId, sn.Guild, sn.XMeters, sn.ZMeters,
                                     sn.DbhMeters, sn.HeightMeters, sn.WoodyBiomassKg,
-                                    isLiveGreenWood: false, ws.TileSite[tileIdx].PrevailingWindYawRad, hPick);
+                                    isLiveGreenWood: false, ws.FallYawRad(tileIdx, hPick));
                                 ws.Logs[logCount++] = fallen;
                                 if (trackSticks)
                                 {
@@ -1500,7 +1571,7 @@ public static class EcohydrologySpinupEngine
                     EcoFallenLog fallen = EcohydrologyField.CreateSnagFallLog(
                         sn.StableId, sn.Guild, sn.XMeters, sn.ZMeters,
                         sn.DbhMeters, sn.HeightMeters, sn.WoodyBiomassKg,
-                        ws.TileSite[tileIdx].PrevailingWindYawRad, shrubKey);
+                        ws.FallYawRad(tileIdx, sn.StableId ^ shrubKey));
                     logs[logCount++] = fallen;
 
                     if (trackSticks)

@@ -6,14 +6,43 @@ using System.Threading.Tasks;
 namespace MikeSurvival.Model;
 
 /// <summary>
-/// Full deterministic watershed partition result around a queried world point or coverage box, including
-/// all natural sub-basins, topological DAG traversal helpers, O(1) L3 cell ownership lookup, and
-/// structural invariant telemetry.
+/// Catchments selected by a request. Each surveyed L8 sector has an independent
+/// receiver map. Only its last in-sector outlets carry boundary conditions.
 /// </summary>
 public sealed class UnifiedWatershedPartitionResult
 {
+    private readonly GeologicalWatershed? _survey;
+    internal GeologicalWatershed Ground => _survey ??
+        throw new InvalidOperationException("A single Stage A survey is required.");
+    private readonly Dictionary<(long X,long Z),UnifiedWatershedPartitionResult>? _sectors;
+    private UnifiedWatershedPartitionResult? Owner(long ix,long iz)
+    {
+        if (_sectors == null) return this;
+        _sectors.TryGetValue((WorldGrid.ParentCoord(ix,5),WorldGrid.ParentCoord(iz,5)),out var owner);
+        return owner;
+    }
+
+    /// <summary>Explicit pour-point delineation for diagnostic studies.</summary>
+    public UnifiedSubBasinDescriptor WatershedAtOutlet(VoronoiRockiesTerrain terrain, long ix, long iz)
+        => (Owner(ix,iz) ?? throw new ArgumentOutOfRangeException(nameof(ix))).Ground.AtOutlet(terrain,ix,iz);
+
+    public bool TryGetOutlet(long ix,long iz,out (long X,long Z) outlet)
+    {
+        outlet = default;
+        return Owner(ix,iz)?._survey is { } survey && survey.TryGetOutlet(ix,iz,out outlet);
+    }
+
+    public (long X,long Z) Exterior(long ix,long iz)
+        => TryGetOutlet(ix,iz,out var outlet) ? outlet :
+            throw new ArgumentOutOfRangeException(nameof(ix), "Page does not contribute to the requested sector.");
+
+    public UnifiedSubBasinDescriptor WatershedAt(VoronoiRockiesTerrain survey, long ix, long iz)
+    {
+        var (x,z) = Exterior(ix,iz);
+        return WatershedAtOutlet(survey,x,z);
+    }
+
     private readonly Dictionary<UnifiedSubBasinId, UnifiedSubBasinDescriptor> _byId;
-    private readonly Dictionary<(long L3x, long L3z), UnifiedSubBasinDescriptor> _byL3Cell;
 
     public IReadOnlyList<UnifiedSubBasinDescriptor> SubBasins { get; }
     public UnifiedSubBasinDescriptor TargetSubBasin { get; }
@@ -24,7 +53,7 @@ public sealed class UnifiedWatershedPartitionResult
     public int SideLeakCount { get; }
     public long MaxDenseBBox2mCells { get; }
 
-    public UnifiedWatershedPartitionResult(
+    internal UnifiedWatershedPartitionResult(
         IReadOnlyList<UnifiedSubBasinDescriptor> subBasins,
         UnifiedSubBasinDescriptor targetSubBasin,
         AreaM2 fullWatershedAreaM2,
@@ -32,11 +61,14 @@ public sealed class UnifiedWatershedPartitionResult
         int upslopeEdgeCount,
         int sideLeakCount,
         long maxDenseBBox2mCells,
-        UnifiedSubBasinId[]? coveringSubBasinIds = null)
+        UnifiedSubBasinId[] coveringSubBasinIds, GeologicalWatershed? survey,
+        Dictionary<(long X,long Z),UnifiedWatershedPartitionResult>? sectors = null)
     {
+        _survey = survey;
+        _sectors = sectors;
         SubBasins = subBasins;
         TargetSubBasin = targetSubBasin;
-        CoveringSubBasinIds = coveringSubBasinIds ?? new[] { targetSubBasin.Id };
+        CoveringSubBasinIds = coveringSubBasinIds;
         FullWatershedAreaM2 = fullWatershedAreaM2;
         AreaConservationErrorM2 = areaConservationErrorM2;
         UpslopeEdgeCount = upslopeEdgeCount;
@@ -44,59 +76,51 @@ public sealed class UnifiedWatershedPartitionResult
         MaxDenseBBox2mCells = maxDenseBBox2mCells;
 
         _byId = new Dictionary<UnifiedSubBasinId, UnifiedSubBasinDescriptor>(subBasins.Count);
-        int totalL3 = 0;
-        for (int i = 0; i < subBasins.Count; i++)
-        {
-            UnifiedSubBasinDescriptor d = subBasins[i];
-            _byId[d.Id] = d;
-            totalL3 += d.InteriorL3Cells.Length;
-        }
-
-        _byL3Cell = new Dictionary<(long L3x, long L3z), UnifiedSubBasinDescriptor>(totalL3);
-        for (int i = 0; i < subBasins.Count; i++)
-        {
-            UnifiedSubBasinDescriptor d = subBasins[i];
-            (long Ix, long Iz)[] cells = d.InteriorL3Cells;
-            for (int c = 0; c < cells.Length; c++)
-                _byL3Cell[cells[c]] = d;
-        }
+        foreach (var domain in subBasins)
+            _byId.Add(domain.Id,domain);
     }
 
     public bool TryGetSubBasin(UnifiedSubBasinId id, out UnifiedSubBasinDescriptor? descriptor)
         => _byId.TryGetValue(id, out descriptor);
 
     public bool TryGetSubBasinAtL3(long l3x, long l3z, out UnifiedSubBasinDescriptor? descriptor)
-        => _byL3Cell.TryGetValue((l3x, l3z), out descriptor);
+    {
+        descriptor = null;
+        return TryGetOutlet(l3x,l3z,out var outlet) &&
+            TryGetSubBasin(UnifiedSubBasinId.FromPourPoint(outlet.X,outlet.Z),out descriptor);
+    }
 
     /// <summary>
-    /// Returns all upstream sub-basins required to advance <paramref name="targetId"/> in strict
-    /// topological upstream-to-downstream order (ending with <paramref name="targetId"/>).
+    /// Keep overlapping contributors in their own surveys. For a world-page
+    /// lookup only the sector containing that page owns the result.
     /// </summary>
-    public List<UnifiedSubBasinDescriptor> GetUpstreamExecutionOrder(UnifiedSubBasinId targetId)
+    internal static UnifiedWatershedPartitionResult Combine(
+        Dictionary<(long X,long Z),UnifiedWatershedPartitionResult> sectors,long targetX,long targetZ)
     {
-        var order = new List<UnifiedSubBasinDescriptor>();
-        var visited = new HashSet<UnifiedSubBasinId>();
-
-        void Visit(UnifiedSubBasinId id)
+        var all = new List<UnifiedSubBasinDescriptor>();
+        var ids = new List<UnifiedSubBasinId>();
+        Fraction area = Fraction.Zero, error = Fraction.Zero;
+        int upslope = 0, leaks = 0;
+        long maxCells = 0;
+        foreach (var part in sectors.Values)
         {
-            if (!visited.Add(id)) return;
-            if (!_byId.TryGetValue(id, out UnifiedSubBasinDescriptor? desc)) return;
-            for (int i = 0; i < desc.UpstreamSubBasinIds.Length; i++)
-                Visit(desc.UpstreamSubBasinIds[i]);
-            order.Add(desc);
+            all.AddRange(part.SubBasins);
+            ids.AddRange(part.CoveringSubBasinIds);
+            area += part.FullWatershedAreaM2.SquareMeters();
+            error += part.AreaConservationErrorM2.SquareMeters();
+            upslope += part.UpslopeEdgeCount;
+            leaks += part.SideLeakCount;
+            maxCells = Math.Max(maxCells,part.MaxDenseBBox2mCells);
         }
-
-        Visit(targetId);
-        return order;
+        var owner = sectors[(WorldGrid.ParentCoord(targetX,5),WorldGrid.ParentCoord(targetZ,5))];
+        return new UnifiedWatershedPartitionResult(all,owner.TargetSubBasin,AreaM2.SquareMeters(area),
+            AreaM2.SquareMeters(error),upslope,leaks,maxCells,ids.ToArray(),null,sectors);
     }
 }
 
 /// <summary>
-/// Deterministic, strictly observer-independent natural watershed delineator and fast parallel 2 m static
-/// grid builder rooted in centered <see cref="WorldGrid"/> L3 (54 m) cells and canonical L8 (13,122 m) sectors.
-/// Splits arbitrary mountain river networks strictly along topographic ridgelines and natural creek/river
-/// junctions (plus single-cell main-stem throats when a canyon reach reaches VRAM bounds) into self-contained
-/// sub-basins with strictly downhill-only DAG edges and bounded VRAM (&lt; 4.5M cells everywhere).
+/// Four-face drainage on a fixed L8 sector and its surveyed collar. The
+/// physical boundary is the last in-sector page on each drainage path.
 /// </summary>
 public static class UnifiedWatershedPartition
 {
@@ -105,15 +129,10 @@ public static class UnifiedWatershedPartition
 
     private static readonly int[] Dx8 = { -1, 0, 1, -1, 1, -1, 0, 1 };
     private static readonly int[] Dz8 = { -1, -1, -1, 0, 0, 1, 1, 1 };
-    private static readonly Fraction Sqrt2 = Fraction.Of(1.4142135623730951);
+    private static readonly int[] Cardinal = { 1, 3, 4, 6 };
     private static readonly Fraction MacroCellSizeF = UnifiedWatershedConstants.MacroCellSizeMeters.Meters();
     private static readonly Fraction MacroCellAreaF = MacroCellSizeF * MacroCellSizeF;
-    private static readonly Fraction[] Dist8F =
-    {
-        MacroCellSizeF * Sqrt2, MacroCellSizeF, MacroCellSizeF * Sqrt2,
-        MacroCellSizeF, MacroCellSizeF,
-        MacroCellSizeF * Sqrt2, MacroCellSizeF, MacroCellSizeF * Sqrt2,
-    };
+
 
     private static readonly Fraction F0 = Fraction.Zero;
     private static readonly Fraction F1 = Fraction.One;
@@ -124,15 +143,11 @@ public static class UnifiedWatershedPartition
     private static readonly Fraction F3 = Fraction.Of(3.0);
     private static readonly Fraction Inv3 = Fraction.Of(1.0 / 3.0);
     private static readonly Fraction F0_45 = Fraction.Of(0.45);
-    private static readonly Fraction F0_92 = Fraction.Of(0.92);
     private static readonly Fraction PriorityFloodEps = Fraction.Of(1.0e-4);
 
-    // Prevailing Colorado Rockies winter storm wind direction (blowing from WNW -> upwind unit vector (-0.927, -0.375))
-    private static readonly Fraction UpwindDirX = Fraction.Of(-0.927);
-    private static readonly Fraction UpwindDirZ = Fraction.Of(-0.375);
 
     /// <summary>
-    /// Partitions the natural watershed draining past spawn (0, 0) into observer-independent sub-basins
+    /// Selects the catchment containing the default spawn (0, 0)
     /// directly from <see cref="TerrainField"/> without triggering Stage B locks.
     /// </summary>
     public static UnifiedWatershedPartitionResult PartitionAroundSpawn(TerrainField terrainField)
@@ -155,14 +170,14 @@ public static class UnifiedWatershedPartition
     }
 
     /// <summary>
-    /// Partitions the natural watershed draining past spawn (0, 0) into observer-independent sub-basins.
+    /// Selects the catchment containing the default spawn (0, 0).
     /// </summary>
     public static UnifiedWatershedPartitionResult PartitionAroundSpawn(VoronoiRockiesTerrain terrain)
         => PartitionAroundPoint(terrain, Meter.Zero, Meter.Zero);
 
     /// <summary>
     /// Partitions the natural watershed draining past (<paramref name="centerXMeters"/>, <paramref name="centerZMeters"/>)
-    /// strictly at topographic ridgelines and river junctions on a canonical L8-sector + L7-collar L3 (54 m) D8 lattice.
+    /// on a canonical L8-sector + L7-collar L3 (54 m) four-neighbor lattice.
     /// Strictly observer-independent: any two points inside the same L8 sector share the exact same canonical L3 analysis grid.
     /// </summary>
     public static UnifiedWatershedPartitionResult PartitionAroundPoint(
@@ -190,8 +205,7 @@ public static class UnifiedWatershedPartition
     /// Observer-independent canonical coverage partitioner: snaps the L3 (54 m) analysis domain strictly to
     /// canonical L8 world sectors covering [<paramref name="minXMeters"/>, <paramref name="maxXMeters"/>] x
     /// [<paramref name="minZMeters"/>, <paramref name="maxZMeters"/>] plus a fixed L7 (4,374 m = 81 L3 cells)
-    /// collar, collects ALL natural watersheds intersecting the requested box, partitions every touched watershed
-    /// bottom-up at ridgelines and river junctions, and returns all sub-basins with <c>CoveringSubBasinIds</c>
+    /// collar. Each sector selects its own contributing domains with <c>CoveringSubBasinIds</c>
     /// listing every sub-basin overlapping the box.
     /// </summary>
     public static UnifiedWatershedPartitionResult PartitionCoverageBox(
@@ -272,6 +286,22 @@ public static class UnifiedWatershedPartition
         long targetL3Ix,
         long targetL3Iz)
     {
+        if (minSx != maxSx || minSz != maxSz)
+        {
+            var sectors = new Dictionary<(long X,long Z),UnifiedWatershedPartitionResult>();
+            for (long z = minSz; z <= maxSz; z++)
+            for (long x = minSx; x <= maxSx; x++)
+            {
+                long loX = Math.Max(queryMinL3Ix,WorldGrid.FirstDescendantCoord(x,LevelsL8ToL3));
+                long hiX = Math.Min(queryMaxL3Ix,WorldGrid.FirstDescendantCoord(x+1,LevelsL8ToL3)-1);
+                long loZ = Math.Max(queryMinL3Iz,WorldGrid.FirstDescendantCoord(z,LevelsL8ToL3));
+                long hiZ = Math.Min(queryMaxL3Iz,WorldGrid.FirstDescendantCoord(z+1,LevelsL8ToL3)-1);
+                sectors.Add((x,z),PartitionCanonicalCore(terrain,x,x,z,z,loX,hiX,loZ,hiZ,
+                    Math.Clamp(targetL3Ix,loX,hiX),Math.Clamp(targetL3Iz,loZ,hiZ)));
+            }
+            return UnifiedWatershedPartitionResult.Combine(sectors,targetL3Ix,targetL3Iz);
+        }
+
         long coreMinIx = WorldGrid.FirstDescendantCoord(minSx, LevelsL8ToL3);
         long coreMaxIx = WorldGrid.FirstDescendantCoord(maxSx + 1L, LevelsL8ToL3) - 1L;
         long coreMinIz = WorldGrid.FirstDescendantCoord(minSz, LevelsL8ToL3);
@@ -306,7 +336,7 @@ public static class UnifiedWatershedPartition
             }
         });
 
-        // 1. Exact Priority-Flood + steepest-descent D8 receiver tree with canonical global tie-break
+        // 1. Exact Priority-Flood + four-face steepest-descent receiver tree with canonical global tie-break
         var filled = new Fraction[n];
         var visited = new bool[n];
         var breachParent = new int[n];
@@ -329,13 +359,12 @@ public static class UnifiedWatershedPartition
         }
 
         int popCount = 0;
-        Fraction invCellSize = F1 / MacroCellSizeF;
         while (heap.Count > 0)
         {
             int cur = heap.Pop(out Fraction curE);
             popOrder[popCount++] = cur;
             int cx = cur % gridW, cz = cur / gridW;
-            for (int d = 0; d < 8; d++)
+            foreach (int d in Cardinal)
             {
                 int nx = cx + Dx8[d], nz = cz + Dz8[d];
                 if ((uint)nx >= (uint)gridW || (uint)nz >= (uint)gridH) continue;
@@ -343,7 +372,7 @@ public static class UnifiedWatershedPartition
                 if (visited[nb]) continue;
                 visited[nb] = true;
                 breachParent[nb] = cur;
-                Fraction minFill = curE + PriorityFloodEps * (Dist8F[d] * invCellSize);
+                Fraction minFill = curE + PriorityFloodEps;
                 Fraction fn = elev[nb] < minFill ? minFill : elev[nb];
                 filled[nb] = fn;
                 long tie = PackGlobalTie(startIx + nx, startIz + nz);
@@ -362,50 +391,37 @@ public static class UnifiedWatershedPartition
                 Fraction e0 = filled[i];
                 Fraction bestS = F0;
                 int bestR = -1;
-                for (int d = 0; d < 8; d++)
+                foreach (int d in Cardinal)
                 {
                     int nb = (cz + Dz8[d]) * gridW + (cx + Dx8[d]);
                     Fraction drop = e0 - filled[nb];
                     if (drop <= F0) continue;
-                    Fraction slp = drop / Dist8F[d];
+                    Fraction slp = drop / MacroCellSizeF;
                     if (slp > bestS) { bestS = slp; bestR = nb; }
                 }
                 recv[i] = bestR >= 0 ? bestR : breachParent[i];
             }
         });
 
-        var totalAreaM2 = new Fraction[n];
-        Array.Fill(totalAreaM2, MacroCellAreaF);
-        var bankfullQ = new DischargeM3PerSec[n];
-        SpeedMps baseRunoffMps = StageBPhysicsConstants.BaseRunoffRateMps;
-        SpeedMps runoffGainMps = StageBPhysicsConstants.AlpineRunoffRateMps - baseRunoffMps;
-        Meter alpineLowAsl = StageBPhysicsConstants.AlpineElevLowAslMeters;
-        Meter alpineHighAsl = StageBPhysicsConstants.AlpineElevHighAslMeters;
-        Fraction bankfullScale = StageBPhysicsConstants.BankfullFlowScaleFrac;
-        AreaM2 l3AreaM2 = WorldGrid.L3AreaM2;
-        Parallel.For(0, gridH, gz =>
-        {
-            int row = gz * gridW;
-            for (int gx = 0; gx < gridW; gx++)
-            {
-                int idx = row + gx;
-                Fraction alpineT = ModelMath.SmoothStep(alpineLowAsl, alpineHighAsl, Meter.Meters(elev[idx]));
-                SpeedMps rRate = baseRunoffMps + runoffGainMps * alpineT;
-                bankfullQ[idx] = DischargeM3PerSec.FromRunoff(rRate, l3AreaM2) * bankfullScale;
-            }
-        });
-
+        // A receiver is strictly lower on the filled surface. Its last
+        // in-core page is therefore already known when visiting its donors.
+        var outlet = new int[n];
+        Array.Fill(outlet,-1);
         var childCount = new int[n];
-        for (int p = popCount - 1; p >= 0; p--)
+        var requested = new SortedSet<int>();
+        for (int p = 0; p < popCount; p++)
         {
-            int i = popOrder[p];
-            int r = recv[i];
+            int i = popOrder[p], r = recv[i];
+            long x = startIx + i % gridW, z = startIz + i / gridW;
             if (r >= 0)
             {
-                totalAreaM2[r] += totalAreaM2[i];
-                bankfullQ[r] += bankfullQ[i];
                 childCount[r]++;
+                outlet[i] = outlet[r];
             }
+            if (x < coreMinIx || x > coreMaxIx || z < coreMinIz || z > coreMaxIz) continue;
+            if (outlet[i] < 0) outlet[i] = i;
+            if (x >= queryMinL3Ix && x <= queryMaxL3Ix && z >= queryMinL3Iz && z <= queryMaxL3Iz)
+                requested.Add(outlet[i]);
         }
 
         var childOffset = new int[n + 1];
@@ -419,447 +435,41 @@ public static class UnifiedWatershedPartition
             if (r >= 0) children[writePos[r]++] = i;
         }
 
-        // 2. Trace downhill from EVERY queried L3 cell to its root outlet and collect all touched watersheds
-        int qGx0 = Math.Clamp((int)(queryMinL3Ix - startIx), 0, gridW - 1);
-        int qGx1 = Math.Clamp((int)(queryMaxL3Ix - startIx), 0, gridW - 1);
-        int qGz0 = Math.Clamp((int)(queryMinL3Iz - startIz), 0, gridH - 1);
-        int qGz1 = Math.Clamp((int)(queryMaxL3Iz - startIz), 0, gridH - 1);
-
-        var rootOfCell = new int[n];
-        Array.Fill(rootOfCell, -1);
-        var isRootOutlet = new bool[n];
-        var rootOutlets = new List<int>(64);
-        var traceStack = new List<int>(256);
-
-        for (int gz = qGz0; gz <= qGz1; gz++)
+        var survey = new GeologicalWatershed(startIx,startIz,gridW,recv,childOffset,children,outlet,elev);
+        var descriptors = new List<UnifiedSubBasinDescriptor>(requested.Count);
+        var coveringIds = new List<UnifiedSubBasinId>(requested.Count);
+        var included = new bool[n];
+        long maxDense = 0;
+        Fraction area = Fraction.Zero;
+        foreach (int i in requested)
         {
-            int row = gz * gridW;
-            for (int gx = qGx0; gx <= qGx1; gx++)
-            {
-                int idx = row + gx;
-                int root = rootOfCell[idx];
-                if (root < 0)
-                {
-                    traceStack.Clear();
-                    int cur = idx;
-                    int guard = 0;
-                    while (rootOfCell[cur] < 0 && recv[cur] >= 0 && guard++ < n)
-                    {
-                        traceStack.Add(cur);
-                        cur = recv[cur];
-                    }
-                    root = rootOfCell[cur] >= 0 ? rootOfCell[cur] : cur;
-                    rootOfCell[cur] = root;
-                    for (int s = 0; s < traceStack.Count; s++)
-                        rootOfCell[traceStack[s]] = root;
-                }
-                if (!isRootOutlet[root])
-                {
-                    isRootOutlet[root] = true;
-                    rootOutlets.Add(root);
-                }
-            }
+            var descriptor = survey.AtOutlet(terrain,startIx + i % gridW,startIz + i / gridW);
+            included[i] = true;
+            descriptors.Add(descriptor);
+            coveringIds.Add(descriptor.Id);
+            area += descriptor.DrainageAreaM2.SquareMeters();
+            maxDense = Math.Max(maxDense,(long)descriptor.GridWidth * descriptor.GridHeight);
         }
 
-        rootOutlets.Sort((a, b) =>
-        {
-            long az = startIz + (a / gridW), bz = startIz + (b / gridW);
-            if (az != bz) return az.CompareTo(bz);
-            long ax = startIx + (a % gridW), bx = startIx + (b % gridW);
-            return ax.CompareTo(bx);
-        });
-
-        var fullBasinMask = new bool[n];
-        var qMask = new Queue<int>();
-        for (int r = 0; r < rootOutlets.Count; r++)
-        {
-            int root = rootOutlets[r];
-            if (!fullBasinMask[root])
-            {
-                fullBasinMask[root] = true;
-                qMask.Enqueue(root);
-            }
-        }
-        int fullBasinCellCount = 0;
-        while (qMask.Count > 0)
-        {
-            int u = qMask.Dequeue();
-            fullBasinCellCount++;
-            for (int e = childOffset[u]; e < childOffset[u + 1]; e++)
-            {
-                int ch = children[e];
-                if (!fullBasinMask[ch]) { fullBasinMask[ch] = true; qMask.Enqueue(ch); }
-            }
-        }
-
-        // 3. Bottom-up topological natural confluence & bbox-bounded reach splitter across all touched watersheds
-        Fraction aMinF = UnifiedWatershedConstants.PartitionMinAreaM2.SquareMeters();
-        Fraction aTargetF = UnifiedWatershedConstants.PartitionTargetAreaM2.SquareMeters();
-        Fraction aMaxF = UnifiedWatershedConstants.PartitionMaxAreaM2.SquareMeters();
-        long maxBBoxCells = UnifiedWatershedConstants.PartitionMaxBBox2mCells;
-        long reachSplitBBoxCells = (Fraction.Of((double)maxBBoxCells) * F0_92).FloorToLong();
-
-        var inDeg = new int[n];
-        var topo = new List<int>(fullBasinCellCount);
-        var qTopo = new Queue<int>();
+        int counted = 0, upslope = 0, leaks = 0;
         for (int i = 0; i < n; i++)
         {
-            if (!fullBasinMask[i]) continue;
-            int cnt = 0;
-            for (int e = childOffset[i]; e < childOffset[i + 1]; e++)
-                if (fullBasinMask[children[e]]) cnt++;
-            inDeg[i] = cnt;
-            if (cnt == 0) qTopo.Enqueue(i);
-        }
-        while (qTopo.Count > 0)
-        {
-            int u = qTopo.Dequeue();
-            topo.Add(u);
-            int r = recv[u];
-            if (r >= 0 && fullBasinMask[r] && --inDeg[r] == 0) qTopo.Enqueue(r);
-        }
-
-        var localAccF = new Fraction[n];
-        var bbMinX = new int[n];
-        var bbMaxX = new int[n];
-        var bbMinZ = new int[n];
-        var bbMaxZ = new int[n];
-        var isSealedPourPoint = new bool[n];
-        var pourPoints = new List<int>();
-
-        for (int t = 0; t < topo.Count; t++)
-        {
-            int u = topo[t];
-            int ux = u % gridW, uz = u / gridW;
-            var unsealedTribs = new List<(int Child, Fraction Area)>();
-            Fraction sumTribs = F0;
-            int minXCell = ux, maxXCell = ux, minZCell = uz, maxZCell = uz;
-
-            for (int e = childOffset[u]; e < childOffset[u + 1]; e++)
-            {
-                int c = children[e];
-                if (!fullBasinMask[c] || isSealedPourPoint[c]) continue;
-                unsealedTribs.Add((c, localAccF[c]));
-                sumTribs += localAccF[c];
-                if (bbMinX[c] < minXCell) minXCell = bbMinX[c];
-                if (bbMaxX[c] > maxXCell) maxXCell = bbMaxX[c];
-                if (bbMinZ[c] < minZCell) minZCell = bbMinZ[c];
-                if (bbMaxZ[c] > maxZCell) maxZCell = bbMaxZ[c];
-            }
-
-            long combinedBBox = ComputeAlignedPadded2mCells(minXCell, maxXCell, minZCell, maxZCell);
-
-            // Rule 1: Confluence junction split (area target OR diagonal bbox VRAM cap)
-            if (unsealedTribs.Count >= 2 && ((sumTribs + MacroCellAreaF) > aTargetF || combinedBBox > maxBBoxCells))
-            {
-                var bigTribs = new List<(int Child, Fraction Area)>();
-                for (int k = 0; k < unsealedTribs.Count; k++)
-                {
-                    if (unsealedTribs[k].Area >= aMinF || combinedBBox > maxBBoxCells)
-                        bigTribs.Add(unsealedTribs[k]);
-                }
-
-                if (bigTribs.Count >= 2 || (bigTribs.Count == 1 && ((sumTribs + MacroCellAreaF) > aMaxF || combinedBBox > maxBBoxCells)))
-                {
-                    bigTribs.Sort((a, b) =>
-                    {
-                        if (a.Area != b.Area) return a.Area > b.Area ? -1 : 1;
-                        long az = startIz + (a.Child / gridW), bz = startIz + (b.Child / gridW);
-                        if (az != bz) return az.CompareTo(bz);
-                        long ax = startIx + (a.Child % gridW), bx = startIx + (b.Child % gridW);
-                        return ax.CompareTo(bx);
-                    });
-
-                    Fraction remaining = sumTribs + MacroCellAreaF;
-                    var kept = new List<(int Child, Fraction Area)>(unsealedTribs);
-                    for (int k = 0; k < bigTribs.Count; k++)
-                    {
-                        var trib = bigTribs[k];
-                        int kMinX = ux, kMaxX = ux, kMinZ = uz, kMaxZ = uz;
-                        for (int j = 0; j < kept.Count; j++)
-                        {
-                            int kc = kept[j].Child;
-                            if (bbMinX[kc] < kMinX) kMinX = bbMinX[kc];
-                            if (bbMaxX[kc] > kMaxX) kMaxX = bbMaxX[kc];
-                            if (bbMinZ[kc] < kMinZ) kMinZ = bbMinZ[kc];
-                            if (bbMaxZ[kc] > kMaxZ) kMaxZ = bbMaxZ[kc];
-                        }
-                        long kBBox = ComputeAlignedPadded2mCells(kMinX, kMaxX, kMinZ, kMaxZ);
-                        if (remaining <= aTargetF && kBBox <= maxBBoxCells && bigTribs.Count >= 2) break;
-                        if (trib.Area < aMinF * F0_45 && kBBox <= maxBBoxCells) continue;
-
-                        isSealedPourPoint[trib.Child] = true;
-                        pourPoints.Add(trib.Child);
-                        remaining -= trib.Area;
-                        for (int j = kept.Count - 1; j >= 0; j--)
-                        {
-                            if (kept[j].Child == trib.Child) { kept.RemoveAt(j); break; }
-                        }
-                    }
-
-                    minXCell = ux; maxXCell = ux; minZCell = uz; maxZCell = uz;
-                    for (int j = 0; j < kept.Count; j++)
-                    {
-                        int kc = kept[j].Child;
-                        if (bbMinX[kc] < minXCell) minXCell = bbMinX[kc];
-                        if (bbMaxX[kc] > maxXCell) maxXCell = bbMaxX[kc];
-                        if (bbMinZ[kc] < minZCell) minZCell = bbMinZ[kc];
-                        if (bbMaxZ[kc] > maxZCell) maxZCell = bbMaxZ[kc];
-                    }
-                    localAccF[u] = remaining;
-                }
-                else
-                {
-                    localAccF[u] = sumTribs + MacroCellAreaF;
-                }
-            }
-            else
-            {
-                localAccF[u] = sumTribs + MacroCellAreaF;
-            }
-
-            bbMinX[u] = minXCell; bbMaxX[u] = maxXCell;
-            bbMinZ[u] = minZCell; bbMaxZ[u] = maxZCell;
-            long curBBox = ComputeAlignedPadded2mCells(minXCell, maxXCell, minZCell, maxZCell);
-
-            // Hard VRAM ceiling guard if a root outlet's final step pushed bbox past PartitionMaxBBox2mCells
-            if (isRootOutlet[u] && curBBox > maxBBoxCells && unsealedTribs.Count >= 1)
-            {
-                for (int k = 0; k < unsealedTribs.Count; k++)
-                {
-                    int ch = unsealedTribs[k].Child;
-                    if (!isSealedPourPoint[ch])
-                    {
-                        isSealedPourPoint[ch] = true;
-                        pourPoints.Add(ch);
-                    }
-                }
-                localAccF[u] = MacroCellAreaF;
-                bbMinX[u] = ux; bbMaxX[u] = ux; bbMinZ[u] = uz; bbMaxZ[u] = uz;
-            }
-            // Rule 2: Main-stem canyon throat split when area >= A_max OR diagonal bbox approaches VRAM ceiling
-            else if (!isRootOutlet[u] && (localAccF[u] >= aMaxF || curBBox >= reachSplitBBoxCells))
-            {
-                isSealedPourPoint[u] = true;
-                pourPoints.Add(u);
-                localAccF[u] = F0;
-                bbMinX[u] = ux; bbMaxX[u] = ux; bbMinZ[u] = uz; bbMaxZ[u] = uz;
-            }
-        }
-
-        for (int r = 0; r < rootOutlets.Count; r++)
-        {
-            int root = rootOutlets[r];
-            if (!isSealedPourPoint[root])
-            {
-                isSealedPourPoint[root] = true;
-                pourPoints.Add(root);
-            }
-        }
-
-        // Canonical sort by global pour-point (worldIz, worldIx)
-        pourPoints.Sort((a, b) =>
-        {
-            long az = startIz + (a / gridW), bz = startIz + (b / gridW);
-            if (az != bz) return az.CompareTo(bz);
-            long ax = startIx + (a % gridW), bx = startIx + (b % gridW);
-            return ax.CompareTo(bx);
-        });
-
-        var cellToBasinIdx = new int[n];
-        Array.Fill(cellToBasinIdx, -1);
-        int basinCount = pourPoints.Count;
-        var basinIds = new UnifiedSubBasinId[basinCount];
-        var basinCellsL3 = new List<(long Ix, long Iz)>[basinCount];
-        var bMinIx = new long[basinCount];
-        var bMaxIx = new long[basinCount];
-        var bMinIz = new long[basinCount];
-        var bMaxIz = new long[basinCount];
-        var bMinElev = new Fraction[basinCount];
-        var bMaxElev = new Fraction[basinCount];
-        var bPourIx = new long[basinCount];
-        var bPourIz = new long[basinCount];
-        var basinOverlapsQuery = new bool[basinCount];
-
-        for (int bi = 0; bi < basinCount; bi++)
-        {
-            int pp = pourPoints[bi];
-            long pix = startIx + (pp % gridW);
-            long piz = startIz + (pp / gridW);
-            basinIds[bi] = UnifiedSubBasinId.FromPourPoint(pix, piz);
-            bPourIx[bi] = pix;
-            bPourIz[bi] = piz;
-
-            var cells = new List<(long Ix, long Iz)>();
-            long minIx = long.MaxValue, maxIx = long.MinValue, minIz = long.MaxValue, maxIz = long.MinValue;
-            Fraction minE = Fraction.Of(1e9), maxE = Fraction.Of(-1e9);
-
-            var bfs = new Queue<int>();
-            cellToBasinIdx[pp] = bi;
-            bfs.Enqueue(pp);
-            while (bfs.Count > 0)
-            {
-                int cur = bfs.Dequeue();
-                long cix = startIx + (cur % gridW);
-                long ciz = startIz + (cur / gridW);
-                cells.Add((cix, ciz));
-                if (cix >= queryMinL3Ix && cix <= queryMaxL3Ix && ciz >= queryMinL3Iz && ciz <= queryMaxL3Iz)
-                    basinOverlapsQuery[bi] = true;
-
-                if (cix < minIx) minIx = cix; if (cix > maxIx) maxIx = cix;
-                if (ciz < minIz) minIz = ciz; if (ciz > maxIz) maxIz = ciz;
-                if (elev[cur] < minE) minE = elev[cur];
-                if (elev[cur] > maxE) maxE = elev[cur];
-
-                for (int e = childOffset[cur]; e < childOffset[cur + 1]; e++)
-                {
-                    int ch = children[e];
-                    if (!fullBasinMask[ch] || isSealedPourPoint[ch]) continue;
-                    if (cellToBasinIdx[ch] < 0)
-                    {
-                        cellToBasinIdx[ch] = bi;
-                        bfs.Enqueue(ch);
-                    }
-                }
-            }
-
-            basinCellsL3[bi] = cells;
-            bMinIx[bi] = minIx; bMaxIx[bi] = maxIx;
-            bMinIz[bi] = minIz; bMaxIz[bi] = maxIz;
-            bMinElev[bi] = minE; bMaxElev[bi] = maxE;
-        }
-
-        // Link DAG edges & collect exact upstream 2 m entry cells (centered L3 alignment: local center = +13)
-        const int cellsPerL3 = UnifiedWatershedConstants.Cells2mPerL3;
-        const int halfL3Cells = cellsPerL3 / 2; // 13 (exact center of 27 2m cells!)
-
-        var downBasinIdx = new int[basinCount];
-        Array.Fill(downBasinIdx, -1);
-        var upBasinLists = new List<UnifiedSubBasinId>[basinCount];
-        var upEntryLists = new List<UnifiedUpstreamEntryCell>[basinCount];
-        for (int bi = 0; bi < basinCount; bi++)
-        {
-            upBasinLists[bi] = new List<UnifiedSubBasinId>();
-            upEntryLists[bi] = new List<UnifiedUpstreamEntryCell>();
-        }
-
-        int upslopeEdges = 0;
-        for (int bi = 0; bi < basinCount; bi++)
-        {
-            int pp = pourPoints[bi];
-            int downIdx = recv[pp];
-            if (downIdx >= 0 && fullBasinMask[downIdx])
-            {
-                int dbi = cellToBasinIdx[downIdx];
-                downBasinIdx[bi] = dbi;
-                if (filled[pp] <= filled[downIdx]) upslopeEdges++;
-
-                long downIx = startIx + (downIdx % gridW);
-                long downIz = startIz + (downIdx / gridW);
-                long downOriginIx = bMinIx[dbi] - 1L;
-                long downOriginIz = bMinIz[dbi] - 1L;
-                int entryCellX = (int)((downIx - downOriginIx) * cellsPerL3 + halfL3Cells);
-                int entryCellZ = (int)((downIz - downOriginIz) * cellsPerL3 + halfL3Cells);
-                upBasinLists[dbi].Add(basinIds[bi]);
-                upEntryLists[dbi].Add(new UnifiedUpstreamEntryCell(entryCellX, entryCellZ, basinIds[bi]));
-            }
-        }
-
-        // Verify zero non-junction side leaks and exact area conservation
-        int sideLeaks = 0;
-        for (int i = 0; i < n; i++)
-        {
-            if (!fullBasinMask[i]) continue;
+            if (outlet[i] < 0 || !included[outlet[i]]) continue;
+            counted++;
             int r = recv[i];
-            if (r >= 0 && fullBasinMask[r])
-            {
-                if (cellToBasinIdx[i] != cellToBasinIdx[r] && !isSealedPourPoint[i])
-                    sideLeaks++;
-            }
+            if (r >= 0 && filled[r] >= filled[i]) upslope++;
+            if (i != outlet[i] && (r < 0 || outlet[i] != outlet[r])) leaks++;
         }
-
-        var descriptors = new List<UnifiedSubBasinDescriptor>(basinCount);
-        var coveringIds = new List<UnifiedSubBasinId>(Math.Min(basinCount, 32));
-        Fraction sumAreaF = F0;
-        long maxDenseCells = 0L;
-        for (int bi = 0; bi < basinCount; bi++)
-        {
-            long originL3Ix = bMinIx[bi] - 1L;
-            long originL3Iz = bMinIz[bi] - 1L;
-            int rawW2 = (int)((bMaxIx[bi] - bMinIx[bi] + 3L) * cellsPerL3);
-            int rawH2 = (int)((bMaxIz[bi] - bMinIz[bi] + 3L) * cellsPerL3);
-            int gridW2 = AlignUpToTile(rawW2);
-            int gridH2 = AlignUpToTile(rawH2);
-            long denseCells = (long)gridW2 * gridH2;
-            if (denseCells > maxDenseCells) maxDenseCells = denseCells;
-
-            int pourCellX = (int)((bPourIx[bi] - originL3Ix) * cellsPerL3 + halfL3Cells);
-            int pourCellZ = (int)((bPourIz[bi] - originL3Iz) * cellsPerL3 + halfL3Cells);
-
-            Fraction localAreaF = Fraction.Of(basinCellsL3[bi].Count) * MacroCellAreaF;
-            sumAreaF += localAreaF;
-
-            int pp = pourPoints[bi];
-            descriptors.Add(new UnifiedSubBasinDescriptor(
-                id: basinIds[bi],
-                downstreamSubBasinId: downBasinIdx[bi] >= 0 ? basinIds[downBasinIdx[bi]] : UnifiedSubBasinId.None,
-                originXMeters: WorldGrid.CoordMinMeters(WorldGridLevel.L3, originL3Ix),
-                originZMeters: WorldGrid.CoordMinMeters(WorldGridLevel.L3, originL3Iz),
-                gridWidth: gridW2,
-                gridHeight: gridH2,
-                cellSizeMeters: UnifiedWatershedConstants.CellSizeMeters,
-                drainageAreaM2: AreaM2.SquareMeters(localAreaF),
-                totalUpstreamDrainageAreaM2: AreaM2.SquareMeters(totalAreaM2[pp]),
-                inBasinCellCount: (long)basinCellsL3[bi].Count * (cellsPerL3 * cellsPerL3),
-                pourPointCellX: pourCellX,
-                pourPointCellZ: pourCellZ,
-                minElevAslMeters: Meter.Meters(bMinElev[bi]),
-                maxElevAslMeters: Meter.Meters(bMaxElev[bi]),
-                pourPointElevAslMeters: Meter.Meters(elev[pp]),
-                upstreamSubBasinIds: upBasinLists[bi].ToArray(),
-                upstreamEntryCells: upEntryLists[bi].ToArray(),
-                minL3Ix: bMinIx[bi],
-                maxL3Ix: bMaxIx[bi],
-                minL3Iz: bMinIz[bi],
-                maxL3Iz: bMaxIz[bi],
-                originL3Ix: originL3Ix,
-                originL3Iz: originL3Iz,
-                interiorL3Cells: basinCellsL3[bi].ToArray(),
-                pourPointL3Ix: bPourIx[bi],
-                pourPointL3Iz: bPourIz[bi],
-                totalBankfullRunoffM3PerSec: bankfullQ[pp]));
-
-            if (basinOverlapsQuery[bi])
-                coveringIds.Add(basinIds[bi]);
-        }
-
-        Fraction fullAreaF = Fraction.Of(fullBasinCellCount) * MacroCellAreaF;
-        int targetGx = Math.Clamp((int)(targetL3Ix - startIx), 0, gridW - 1);
-        int targetGz = Math.Clamp((int)(targetL3Iz - startIz), 0, gridH - 1);
-        int targetBasinIdx = cellToBasinIdx[targetGz * gridW + targetGx];
-        UnifiedSubBasinDescriptor targetDesc = descriptors[targetBasinIdx >= 0 ? targetBasinIdx : 0];
-        if (coveringIds.Count == 0)
-            coveringIds.Add(targetDesc.Id);
-
-        return new UnifiedWatershedPartitionResult(
-            descriptors,
-            targetDesc,
-            AreaM2.SquareMeters(fullAreaF),
-            AreaM2.SquareMeters((sumAreaF - fullAreaF).Abs()),
-            upslopeEdges,
-            sideLeaks,
-            maxDenseCells,
-            coveringIds.ToArray());
+        int target = outlet[checked((int)((targetL3Iz-startIz)*gridW+targetL3Ix-startIx))];
+        var active = survey.AtOutlet(terrain,startIx + target % gridW,startIz + target / gridW);
+        Fraction full = Fraction.Of(counted) * MacroCellAreaF;
+        return new UnifiedWatershedPartitionResult(descriptors,active,AreaM2.SquareMeters(full),
+            AreaM2.SquareMeters((area-full).Abs()),upslope,leaks,maxDense,coveringIds.ToArray(),survey);
     }
 
     /// <summary>
-    /// Fast parallel 2 m static grid builder populating exact elevation, regolith depth, central-difference
-    /// surface normals, Winstral (2002) WNW winter wind-drift shelter, live Ecohydrology (or baseline Front Range)
-    /// canopy/LAI/rooting depth, and in-basin mask for one natural sub-basin.
-    /// Reads exact carved Stage B L3 containers directly whenever all interior L3 cells exist in
-    /// <see cref="StageBCoverageManager"/> (independent of the transient resident-basin descriptor cache);
-    /// otherwise builds from <see cref="VoronoiRockiesTerrain"/> + <see cref="RockiesGeologyField"/> without
-    /// triggering recursive Stage B solves.
+    /// Dense diagnostic view of a complete drainage, including its private contributors.
+    /// A survey without a historical backend describes only the initial Stage A surface.
     /// </summary>
     public static UnifiedBasinStaticGrid BuildStatic2mBasinGrid(
         TerrainField terrainField,
@@ -867,23 +477,18 @@ public static class UnifiedWatershedPartition
     {
         if (terrainField is null) throw new ArgumentNullException(nameof(terrainField));
         if (descriptor is null) throw new ArgumentNullException(nameof(descriptor));
+        if (!terrainField.LocalFluvialErosion.StageBCoverage.HasGpuCompute)
+            return BuildStatic2mBasinGrid(terrainField.VoronoiTerrain, terrainField.Geology,
+                descriptor, terrainField.TryGetEcohydrologyIfCreated());
 
-        StageBCoverageManager stageB = terrainField.LocalFluvialErosion.StageBCoverage;
-        EcohydrologyField? eco = terrainField.TryGetEcohydrologyIfCreated();
-        if (TryBuildStatic2mBasinGridFromStageB(
-                descriptor,
-                terrainField.ValleyDatumAslMeters,
-                stageB,
-                terrainField.VoronoiTerrain,
-                terrainField.Geology,
-                eco,
-                out UnifiedBasinStaticGrid? stageBGrid)
-            && stageBGrid is not null)
-        {
-            return stageBGrid;
-        }
-
-        return BuildStatic2mBasinGrid(terrainField.VoronoiTerrain, terrainField.Geology, descriptor, eco);
+        var compact = BuildRoutingGrid(terrainField, descriptor);
+        var cells = new UnifiedCell2mStatic[checked(descriptor.GridWidth * descriptor.GridHeight)];
+        Parallel.For(0, compact.Count, i => cells[compact.Logical(i)] = compact.GetCell(i));
+        var patches = new Dictionary<int, RefinedBedPatch>();
+        foreach (var patch in compact.Columns.Patches)
+            patches.Add(compact.Logical(patch.Key), patch.Value);
+        return new UnifiedBasinStaticGrid(descriptor, cells, new RefinedBed(patches))
+            { SurfaceBlocks = compact.SurfaceBlocks };
     }
 
     /// <summary>
@@ -912,7 +517,7 @@ public static class UnifiedWatershedPartition
         Meter maxZ = descriptor.OriginZMeters + descriptor.CellSizeMeters * Fraction.Of(h2);
         voronoi.WarmupRegion(descriptor.OriginXMeters, maxX, descriptor.OriginZMeters, maxZ);
 
-        // Collect interior + 1-ring halo L3 cells (ensures exact central-diff normals & upwind Winstral taps!)
+        // Collect interior + 1-ring halo L3 cells (ensures exact central-diff normals)
         (long Ix, long Iz)[] interior = descriptor.InteriorL3Cells;
         int maxL3CountX = w2 / cellsPerL3;
         int maxL3CountZ = h2 / cellsPerL3;
@@ -949,6 +554,7 @@ public static class UnifiedWatershedPartition
 
         var elevAsl = new Fraction[total2];
         var regDepth = new Fraction[total2];
+        var d50 = new Meter[total2];
         var hasElev = new bool[total2];
         var activeTiles = new (long Ix, long Iz)[activeSet.Count];
         activeSet.CopyTo(activeTiles);
@@ -988,9 +594,9 @@ public static class UnifiedWatershedPartition
             h2,
             elevAsl,
             hasElev,
-            regDepth);
+            regDepth, d50);
 
-        return FinalizeStaticCellsFromElevationAndRegolith(descriptor, elevAsl, regDepth, inBasinMask, hasElev, ecohydrology);
+        return FinalizeStaticCellsFromElevationAndRegolith(descriptor, elevAsl, regDepth, d50, inBasinMask, hasElev, ecohydrology);
     }
 
     private static void PopulateRegolithForL3Tiles(
@@ -1003,7 +609,7 @@ public static class UnifiedWatershedPartition
         int h2,
         Fraction[] elevAsl,
         bool[] hasElev,
-        Fraction[] regDepth)
+        Fraction[] regDepth, Meter[] d50)
     {
         const int cellsPerL3 = UnifiedWatershedConstants.Cells2mPerL3;
         Meter step6 = WorldGrid.L1Meters; // 6 m = 3 * 2 m (27 / 3 = 9 exact intervals per L3 cell!)
@@ -1020,6 +626,7 @@ public static class UnifiedWatershedPartition
                 x0, z0, x0 + l3SpanM, z0 + l3SpanM);
 
             var regCoarse = new Fraction[10 * 10];
+            var grainCoarse = new Meter[10 * 10];
             for (int cz = 0; cz <= 9; cz++)
             {
                 int gz = bz + (cz < 9 ? cz * 3 : cellsPerL3 - 1);
@@ -1054,7 +661,7 @@ public static class UnifiedWatershedPartition
 
                     geology.SampleTileGeologyFast(
                         tileCtx, wx, wz, localElevM, slopeMag, lap, northness,
-                        out _, out Meter regM, out _, out _, out _, out _, out _, out _);
+                        out _, out Meter regM, out _, out _, out grainCoarse[cz * 10 + cx], out _, out _, out _);
                     regCoarse[cz * 10 + cx] = regM.Meters();
                 }
             }
@@ -1076,185 +683,130 @@ public static class UnifiedWatershedPartition
                     Fraction rTop = r00 + (r10 - r00) * fx;
                     Fraction rBot = r01 + (r11 - r01) * fx;
                     regDepth[row + lx] = rTop * oneMinusFz + rBot * fz;
+                    int g = cz0 * 10 + cx0;
+                    Meter top = grainCoarse[g] + (grainCoarse[g + 1] - grainCoarse[g]) * fx;
+                    Meter bottom = grainCoarse[g + 10] + (grainCoarse[g + 11] - grainCoarse[g + 10]) * fx;
+                    d50[row + lx] = top * oneMinusFz + bottom * fz;
                 }
             }
         });
     }
 
-    private static bool TryBuildStatic2mBasinGridFromStageB(
-        UnifiedSubBasinDescriptor descriptor,
-        Meter valleyDatumAslMeters,
-        StageBCoverageManager stageB,
-        VoronoiRockiesTerrain? voronoi,
-        RockiesGeologyField? geology,
-        EcohydrologyField? ecohydrology,
-        out UnifiedBasinStaticGrid? grid)
+    /// <summary>Game water always starts on the carved interior. An uninitialized ecological
+    /// page and a previously visited neighbor cannot select different hydrological histories.</summary>
+    public static UnifiedBasinStaticGrid BuildRoutingGrid(TerrainField terrain, UnifiedSubBasinDescriptor basin)
     {
-        int w2 = descriptor.GridWidth;
-        int h2 = descriptor.GridHeight;
-        int total2 = w2 * h2;
-        long originL3Ix = descriptor.OriginL3Ix;
-        long originL3Iz = descriptor.OriginL3Iz;
-        const int cellsPerL3 = UnifiedWatershedConstants.Cells2mPerL3;
+        var surface = terrain.LocalFluvialErosion.StageBCoverage.GetWatershedSurface(basin);
+        // Use the original survey descriptor for the terrain solve. Restrict
+        // only sampling and edits, after all contributing pages are selected.
+        var live=basin.ForPublicationIn(WorldGrid.ParentCoord(basin.PourPointL3Ix,5),
+            WorldGrid.ParentCoord(basin.PourPointL3Iz,5));
+        return AssembleRoutingGrid(live,terrain.ValleyDatumAslMeters,surface.ReadPage!);
+    }
 
-        (long Ix, long Iz)[] interior = descriptor.InteriorL3Cells;
-        if (interior.Length == 0)
+    public static UnifiedBasinStaticGrid AssembleRoutingGrid(UnifiedSubBasinDescriptor basin,
+        Meter datumAslMeters, Func<long,long,UnifiedSubBasinId,StageBL3Container> readPage)
+    {
+        const int side = StageBL3Container.SideL0, pageSize = side*side;
+        var interior = basin.InteriorL3Cells;
+        int count = checked(interior.Length*pageSize);
+        var elevation = new Fraction[count];
+        var cover = new Fraction[count];
+        var grain = new Meter[count];
+        var detail = new RefinedBed[interior.Length];
+        var blocks = new IReadOnlyList<RockDeposit>[interior.Length];
+        Parallel.For(0,interior.Length,i =>
         {
-            grid = null;
-            return false;
-        }
-
-        var interiorContainers = new StageBL3Container[interior.Length];
-        var interiorSet = new HashSet<(long Ix, long Iz)>(interior.Length);
-        for (int i = 0; i < interior.Length; i++)
-        {
-            (long ix, long iz) = interior[i];
-            if (!stageB.TryGetL3Container(ix, iz, out StageBL3Container? cont) || cont is null)
+            var (x,z) = interior[i];
+            var page = readPage(x,z,basin.Id);
+            if (page.L3X != x || page.L3Z != z)
+                throw new InvalidOperationException("Routing surface does not match its survey page.");
+            int start = i*pageSize;
+            for (int j=0; j<pageSize; ++j)
             {
-                grid = null;
-                return false;
+                elevation[start+j] = (datumAslMeters + page.SurfaceElevLocalMeters[j]).Meters();
+                cover[start+j] = page.RegolithDepthMeters[j].Meters();
+                grain[start+j] = page.GrainD50Meters[j];
             }
-            interiorContainers[i] = cont;
-            interiorSet.Add((ix, iz));
-        }
-
-        // Collect 1-ring halo L3 cells inside the descriptor bounding box for smooth rim normals & Winstral shelter.
-        int maxL3CountX = w2 / cellsPerL3;
-        int maxL3CountZ = h2 / cellsPerL3;
-        var haloSeen = new HashSet<(long Ix, long Iz)>(interior.Length);
-        var solvedHalo = new List<StageBL3Container>(64);
-        var unsolvedHalo = new List<(long Ix, long Iz)>(64);
-
-        for (int i = 0; i < interior.Length; i++)
-        {
-            (long ix, long iz) = interior[i];
-            for (int d = 0; d < 8; d++)
-            {
-                long nx = ix + Dx8[d];
-                long nz = iz + Dz8[d];
-                if (nx < originL3Ix || nx >= originL3Ix + maxL3CountX ||
-                    nz < originL3Iz || nz >= originL3Iz + maxL3CountZ)
-                    continue;
-                var key = (nx, nz);
-                if (interiorSet.Contains(key) || !haloSeen.Add(key))
-                    continue;
-
-                if (stageB.TryGetL3Container(nx, nz, out StageBL3Container? haloCont) && haloCont is not null)
-                    solvedHalo.Add(haloCont);
-                else
-                    unsolvedHalo.Add(key);
-            }
-        }
-
-        var elevAsl = new Fraction[total2];
-        var regDepth = new Fraction[total2];
-        var inBasinMask = new bool[total2];
-        var hasElev = new bool[total2];
-        Fraction datumF = valleyDatumAslMeters.Meters();
-
-        Parallel.For(0, interior.Length, i =>
-        {
-            (long ix, long iz) = interior[i];
-            StageBL3Container cont = interiorContainers[i];
-            int bx = (int)((ix - originL3Ix) * cellsPerL3);
-            int bz = (int)((iz - originL3Iz) * cellsPerL3);
-            Meter[] surfLocal = cont.SurfaceElevLocalMeters;
-            Meter[] regLocal = cont.RegolithDepthMeters;
-
-            for (int lz = 0; lz < cellsPerL3; lz++)
-            {
-                int dstRow = (bz + lz) * w2 + bx;
-                int srcRow = lz * cellsPerL3;
-                for (int lx = 0; lx < cellsPerL3; lx++)
-                {
-                    int dstIdx = dstRow + lx;
-                    int srcIdx = srcRow + lx;
-                    inBasinMask[dstIdx] = true;
-                    elevAsl[dstIdx] = surfLocal[srcIdx].Meters() + datumF;
-                    regDepth[dstIdx] = regLocal[srcIdx].Meters();
-                    hasElev[dstIdx] = true;
-                }
-            }
+            detail[i] = page.Columns;
+            blocks[i] = page.Rocks;
         });
 
-        if (solvedHalo.Count > 0)
+        var patches = new Dictionary<int,RefinedBedPatch>();
+        for (int i=0; i<interior.Length; ++i)
         {
-            Parallel.For(0, solvedHalo.Count, i =>
-            {
-                StageBL3Container cont = solvedHalo[i];
-                int bx = (int)((cont.L3X - originL3Ix) * cellsPerL3);
-                int bz = (int)((cont.L3Z - originL3Iz) * cellsPerL3);
-                Meter[] surfLocal = cont.SurfaceElevLocalMeters;
-                Meter[] regLocal = cont.RegolithDepthMeters;
-
-                for (int lz = 0; lz < cellsPerL3; lz++)
-                {
-                    int dstRow = (bz + lz) * w2 + bx;
-                    int srcRow = lz * cellsPerL3;
-                    for (int lx = 0; lx < cellsPerL3; lx++)
-                    {
-                        int dstIdx = dstRow + lx;
-                        int srcIdx = srcRow + lx;
-                        elevAsl[dstIdx] = surfLocal[srcIdx].Meters() + datumF;
-                        regDepth[dstIdx] = regLocal[srcIdx].Meters();
-                        hasElev[dstIdx] = true;
-                    }
-                }
-            });
+            foreach (var pair in detail[i].Patches)
+                patches.Add(i*pageSize+pair.Key,pair.Value);
         }
 
-        if (unsolvedHalo.Count > 0 && voronoi is not null)
+        UnifiedCell2mStatic Sample(UnifiedBasinStaticGrid grid,int index)
         {
-            Meter step2 = UnifiedWatershedConstants.CellSizeMeters;
-            Parallel.For(0, unsolvedHalo.Count, i =>
-            {
-                (long ix, long iz) = unsolvedHalo[i];
-                int bx = (int)((ix - originL3Ix) * cellsPerL3);
-                int bz = (int)((iz - originL3Iz) * cellsPerL3);
-                Meter x0 = WorldGrid.CoordMinMeters(WorldGridLevel.L3, ix);
-                Meter z0 = WorldGrid.CoordMinMeters(WorldGridLevel.L3, iz);
+            int logical = grid.Logical(index), w = grid.GridWidth;
+            int left = logical%w == 0 ? -1 : grid.Pack(logical-1);
+            int right = logical%w == w-1 ? -1 : grid.Pack(logical+1);
+            Fraction Slope(int a,int b) => a>=0 && b>=0 ? (elevation[b]-elevation[a])*F0_25 :
+                b>=0 ? (elevation[b]-elevation[index])*F0_5 :
+                a>=0 ? (elevation[index]-elevation[a])*F0_5 : F0;
+            return StaticCell(elevation[index],cover[index],grain[index],
+                Slope(left,right),Slope(grid.Pack(logical-w),grid.Pack(logical+w)),true,null);
+        }
+        return new UnifiedBasinStaticGrid(basin,new RefinedBed(patches),Sample)
+        {
+            SurfaceBlocks = new BlockPages(blocks)
+        };
+    }
 
-                for (int lz = 0; lz < cellsPerL3; lz++)
+    // The upload walks deposits in survey order. Hold only references to
+    // the geological pages, even when the watershed spans millions of tags.
+    private sealed class BlockPages : IReadOnlyList<GeologyBuriedBoulder>
+    {
+        private readonly IReadOnlyList<RockDeposit>[] _pages;
+        private readonly int[] _ends;
+        public int Count => _ends[_ends.Length-1];
+
+        public BlockPages(IReadOnlyList<RockDeposit>[] pages)
+        {
+            _pages = pages;
+            _ends = new int[pages.Length];
+            int total = 0;
+            for (int i = 0; i < pages.Length; ++i)
+                _ends[i] = total = checked(total + pages[i].Count);
+        }
+
+        public GeologyBuriedBoulder this[int index]
+        {
+            get
+            {
+                if ((uint)index >= (uint)Count) throw new ArgumentOutOfRangeException(nameof(index));
+                int low = 0, high = _pages.Length-1;
+                while (low < high)
                 {
-                    Meter wz = z0 + step2 * (Fraction.Of(lz) + F0_5);
-                    int dstRow = (bz + lz) * w2 + bx;
-                    for (int lx = 0; lx < cellsPerL3; lx++)
-                    {
-                        Meter wx = x0 + step2 * (Fraction.Of(lx) + F0_5);
-                        int dstIdx = dstRow + lx;
-                        elevAsl[dstIdx] = voronoi.SampleElevationAslMeters(wx, wz).Meters();
-                        hasElev[dstIdx] = true;
-                    }
+                    int mid = (low+high)/2;
+                    if (_ends[mid] <= index) low = mid+1;
+                    else high = mid;
                 }
-            });
-
-            if (geology is not null)
-            {
-                PopulateRegolithForL3Tiles(
-                    unsolvedHalo,
-                    geology,
-                    datumF,
-                    originL3Ix,
-                    originL3Iz,
-                    w2,
-                    h2,
-                    elevAsl,
-                    hasElev,
-                    regDepth);
+                return _pages[low][index - (low == 0 ? 0 : _ends[low-1])].Block;
             }
         }
 
-        grid = FinalizeStaticCellsFromElevationAndRegolith(descriptor, elevAsl, regDepth, inBasinMask, hasElev, ecohydrology);
-        return true;
+        public IEnumerator<GeologyBuriedBoulder> GetEnumerator()
+        {
+            foreach (var page in _pages)
+            foreach (var rock in page)
+                yield return rock.Block;
+        }
+
+        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
     }
 
     private static UnifiedBasinStaticGrid FinalizeStaticCellsFromElevationAndRegolith(
         UnifiedSubBasinDescriptor descriptor,
         Fraction[] elevAsl,
         Fraction[] regDepth,
+        Meter[] d50,
         bool[] inBasinMask,
         bool[] hasElev,
-        EcohydrologyField? ecohydrology = null)
+        EcohydrologyField? ecohydrology = null, RefinedBed? columns = null)
     {
         int w2 = descriptor.GridWidth;
         int h2 = descriptor.GridHeight;
@@ -1288,16 +840,10 @@ public static class UnifiedWatershedPartition
             }
         }
 
-        // Parallel 2 m surface normals, Winstral (2002) WNW wind-drift shelter, and live Ecohydrology / Front Range canopy
+        // Parallel 2 m surface normals, and live Ecohydrology / Front Range canopy
         var cells = new UnifiedCell2mStatic[total2];
         Fraction invTwoStep = F0_25; // 1 / (2 * 2 m)
         Fraction invOneStep = F0_5;  // 1 / (2 m)
-        Fraction treelineLo = Fraction.Of(3320.0);
-        Fraction treelineHi = Fraction.Of(3550.0);
-        Fraction minMontane = Fraction.Of(2550.0);
-        Fraction maxMontane = Fraction.Of(2850.0);
-        Fraction minRootM = Fraction.Of(0.10);
-
         Parallel.For(0, h2, gz =>
         {
             int row = gz * w2;
@@ -1313,8 +859,8 @@ public static class UnifiedWatershedPartition
                     cells[idx] = new UnifiedCell2mStatic(
                         Meter.Zero, Meter.Zero,
                         F0, F1, F0,
-                        F0, F1, F1,
-                        LeafAreaIndex.Zero, Meter.Zero, inBasin: false);
+                        F0, F1,
+                        LeafAreaIndex.Zero, Meter.Zero, inBasin: false, d50Meters: Meter.Zero);
                     continue;
                 }
 
@@ -1335,89 +881,68 @@ public static class UnifiedWatershedPartition
                     : (okD ? (elevAsl[idx + w2] - hC) * invOneStep
                            : (okU ? (hC - elevAsl[idx - w2]) * invOneStep : F0));
 
-                Fraction slopeMag = (gxSlp * gxSlp + gzSlp * gzSlp).Sqrt();
-                Fraction invLen = F1 / (gxSlp * gxSlp + F1 + gzSlp * gzSlp).Sqrt();
-                Fraction nx = -gxSlp * invLen;
-                Fraction ny = invLen;
-                Fraction nz = -gzSlp * invLen;
-
-                // Winstral (2002) upwind WNW terrain shelter Sx across 16 m, 48 m, 112 m (8, 24, 56 cells)
-                Fraction sxMax = Fraction.Of(-1.0);
-                sxMax = Fraction.Max(sxMax, SampleUpwindSlope(elevAsl, hasElev, w2, h2, gx, gz, hC, stepCells: 8, distM: Fraction.Of(16.0)));
-                sxMax = Fraction.Max(sxMax, SampleUpwindSlope(elevAsl, hasElev, w2, h2, gx, gz, hC, stepCells: 24, distM: Fraction.Of(48.0)));
-                sxMax = Fraction.Max(sxMax, SampleUpwindSlope(elevAsl, hasElev, w2, h2, gx, gz, hC, stepCells: 56, distM: Fraction.Of(112.0)));
-                Fraction windDrift = (F1 + sxMax * Fraction.Of(0.85)).LimitTo(Fraction.Of(0.55), Fraction.Of(1.45));
-
-                // Live EcohydrologyField canopy/LAI/rooting depth when populated; baseline Front Range equilibrium otherwise
-                Fraction canopyCover;
-                Fraction laiVal;
-                Fraction snowPass;
-                Fraction rootM;
-                int tileIdx = tzRow + (gx / cellsPerL3);
-                if (ecoTileValid is not null && ecoTileValid[tileIdx])
-                {
-                    EcoCompactedCellSummary ecoSum = ecoTileSummaries![tileIdx];
-                    Fraction totalLai = ecoSum.TotalLiveLai.Index();
-                    Fraction coniferLai = ecoSum.ConiferLai.Index();
-                    canopyCover = (F1 - (-F0_5 * totalLai).Exp()).Limit01();
-                    laiVal = totalLai;
-                    Fraction coniferCover = (F1 - (-F0_5 * coniferLai).Exp()).Limit01();
-                    snowPass = (F1 - coniferCover * Fraction.Of(0.38)).LimitTo(Fraction.Of(0.55), F1);
-                    rootM = Fraction.Min(regDepth[idx], Fraction.Max(minRootM, ecoSum.EffectiveRootDepthMeters.Meters()));
-                }
-                else
-                {
-                    Fraction treeElevGate = (F1 - SmoothStep(treelineLo, treelineHi, hC))
-                                          * (Fraction.Of(0.55) + F0_45 * SmoothStep(minMontane, maxMontane, hC));
-                    Fraction slopeGate = F1 - SmoothStep(Fraction.Of(0.55), Fraction.Of(0.90), slopeMag);
-                    Fraction soilGate = SmoothStep(Fraction.Of(0.08), Fraction.Of(0.35), regDepth[idx]);
-                    canopyCover = (treeElevGate * slopeGate * soilGate * Fraction.Of(0.78)).Limit01();
-                    laiVal = canopyCover * Fraction.Of(4.2);
-                    snowPass = (F1 - canopyCover * Fraction.Of(0.38)).LimitTo(Fraction.Of(0.55), F1);
-                    rootM = Fraction.Min(regDepth[idx], Fraction.Of(0.25) + canopyCover * Fraction.Of(0.95));
-                }
-
-                cells[idx] = new UnifiedCell2mStatic(
-                    Meter.Meters(hC),
-                    Meter.Meters(regDepth[idx]),
-                    nx, ny, nz,
-                    canopyCover,
-                    snowPass,
-                    windDrift,
-                    LeafAreaIndex.Of(laiVal),
-                    Meter.Meters(rootM),
-                    inB);
+                int tileIdx = tzRow + gx / cellsPerL3;
+                cells[idx] = StaticCell(hC, regDepth[idx], d50[idx], gxSlp, gzSlp, inB,
+                    ecoTileValid != null && ecoTileValid[tileIdx] ? ecoTileSummaries![tileIdx] : null);
             }
         });
 
-        return new UnifiedBasinStaticGrid(descriptor, cells);
+        return new UnifiedBasinStaticGrid(descriptor, cells, columns);
     }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static Fraction SampleUpwindSlope(
-        Fraction[] elevAsl, bool[] hasElev, int w2, int h2, int gx, int gz, Fraction hC, int stepCells, Fraction distM)
-    {
-        int ux = gx + (UpwindDirX * Fraction.Of(stepCells)).FloorToInt();
-        int uz = gz + (UpwindDirZ * Fraction.Of(stepCells)).FloorToInt();
-        if ((uint)ux >= (uint)w2 || (uint)uz >= (uint)h2) return F0;
-        int uIdx = uz * w2 + ux;
-        if (!hasElev[uIdx]) return F0;
-        return (elevAsl[uIdx] - hC) / distM;
-    }
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static int AlignUpToTile(int size)
+    private static UnifiedCell2mStatic StaticCell(Fraction hC, Fraction regDepth, Meter d50,
+        Fraction gxSlp, Fraction gzSlp, bool inB, EcoCompactedCellSummary? summary)
     {
-        const int t = UnifiedWatershedConstants.TileSize;
-        return ((size + t - 1) / t) * t;
-    }
+        Fraction treelineLo = Fraction.Of(3320.0);
+        Fraction treelineHi = Fraction.Of(3550.0);
+        Fraction minMontane = Fraction.Of(2550.0);
+        Fraction maxMontane = Fraction.Of(2850.0);
+        Fraction minRootM = Fraction.Of(0.10);
 
-    [MethodImpl(MethodImplOptions.AggressiveInlining)]
-    private static long ComputeAlignedPadded2mCells(int minX, int maxX, int minZ, int maxZ)
-    {
-        int w2 = AlignUpToTile((maxX - minX + 3) * UnifiedWatershedConstants.Cells2mPerL3);
-        int h2 = AlignUpToTile((maxZ - minZ + 3) * UnifiedWatershedConstants.Cells2mPerL3);
-        return (long)w2 * h2;
+        Fraction slopeMag = (gxSlp * gxSlp + gzSlp * gzSlp).Sqrt();
+        Fraction invLen = F1 / (gxSlp * gxSlp + F1 + gzSlp * gzSlp).Sqrt();
+        Fraction nx = -gxSlp * invLen;
+        Fraction ny = invLen;
+        Fraction nz = -gzSlp * invLen;
+
+
+        // Live EcohydrologyField canopy/LAI/rooting depth when populated; baseline Front Range equilibrium otherwise
+        Fraction canopyCover;
+        Fraction laiVal;
+        Fraction snowPass;
+        Fraction rootM;
+        if (summary is EcoCompactedCellSummary ecoSum)
+        {
+            Fraction totalLai = ecoSum.TotalLiveLai.Index();
+            Fraction coniferLai = ecoSum.ConiferLai.Index();
+            canopyCover = (F1 - (-F0_5 * totalLai).Exp()).Limit01();
+            laiVal = totalLai;
+            Fraction coniferCover = (F1 - (-F0_5 * coniferLai).Exp()).Limit01();
+            snowPass = (F1 - coniferCover * Fraction.Of(0.38)).LimitTo(Fraction.Of(0.55), F1);
+            rootM = Fraction.Min(regDepth, Fraction.Max(minRootM, ecoSum.EffectiveRootDepthMeters.Meters()));
+        }
+        else
+        {
+            Fraction treeElevGate = (F1 - SmoothStep(treelineLo, treelineHi, hC))
+                                  * (Fraction.Of(0.55) + F0_45 * SmoothStep(minMontane, maxMontane, hC));
+            Fraction slopeGate = F1 - SmoothStep(Fraction.Of(0.55), Fraction.Of(0.90), slopeMag);
+            Fraction soilGate = SmoothStep(Fraction.Of(0.08), Fraction.Of(0.35), regDepth);
+            canopyCover = (treeElevGate * slopeGate * soilGate * Fraction.Of(0.78)).Limit01();
+            laiVal = canopyCover * Fraction.Of(4.2);
+            snowPass = (F1 - canopyCover * Fraction.Of(0.38)).LimitTo(Fraction.Of(0.55), F1);
+            rootM = Fraction.Min(regDepth, Fraction.Of(0.25) + canopyCover * Fraction.Of(0.95));
+        }
+
+        return new UnifiedCell2mStatic(
+            Meter.Meters(hC),
+            Meter.Meters(regDepth),
+            nx, ny, nz,
+            canopyCover,
+            snowPass,
+            LeafAreaIndex.Of(laiVal),
+            Meter.Meters(rootM),
+            inB, d50);
     }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]

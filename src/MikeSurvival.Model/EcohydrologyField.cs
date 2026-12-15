@@ -174,7 +174,8 @@ public sealed class EcohydrologyField
     private readonly Dictionary<(int SubX, int SubZ), List<PlayerStickPickupStamp>> _stickPickupStamps = new();
     private readonly Dictionary<(int SubX, int SubZ), List<EcoLightningStrikeStamp>> _lightningStrikeStamps = new();
     private readonly object _stampsLock = new();
-    private readonly ThreadLocal<EcoSpinupWorkspace> _threadWorkspace = new(() => new EcoSpinupWorkspace());
+    internal EcoWindClimate? WindClimate { get; set; }
+    private readonly ThreadLocal<EcoSpinupWorkspace> _threadWorkspace;
     private readonly ThreadLocal<List<(int SubX, int SubZ)>> _batchSortScratch = new(() => new List<(int SubX, int SubZ)>(256));
     private readonly ThreadLocal<List<EcoLightningStrikeStamp>> _lightningScheduleScratch = new(() => new List<EcoLightningStrikeStamp>(8));
     private int _globalCellFeatureRevision;
@@ -196,6 +197,7 @@ public sealed class EcohydrologyField
         Func<Meter, Meter, UnifiedCell2mClimateSummary>? climateSummary2mProvider = null)
     {
         _worldSeed = worldSeed;
+        _threadWorkspace = new(() => new EcoSpinupWorkspace { WindClimate = this.WindClimate });
         _siteSampler = siteSampler ?? throw new ArgumentNullException(nameof(siteSampler));
         _stemPlacementFilter = stemPlacementFilter;
         _local2mSoilSaturationProvider = local2mSoilSaturationProvider;
@@ -315,7 +317,8 @@ public sealed class EcohydrologyField
             openWindSpeedMps: forcing.WindSpeedMps,
             rainDepthMeters: rainM,
             snowSweDepthMeters: snowM,
-            durationSeconds: SecondsPerDay);
+            durationSeconds: SecondsPerDay,
+            windYawRad: forcing.WindYawRad);
     }
 
     /// <summary>
@@ -377,7 +380,8 @@ public sealed class EcohydrologyField
             openWindSpeedMps: sampled.OpenWindSpeedMps,
             rainDepthMeters: sampled.RainDepthMeters,
             snowSweDepthMeters: sampled.SnowSweDepthMeters,
-            durationSeconds: sampled.DurationSeconds);
+            durationSeconds: sampled.DurationSeconds,
+            windYawRad: sampled.WindYawRad);
     }
 
     /// <summary>
@@ -1022,7 +1026,7 @@ public sealed class EcohydrologyField
         rotStageChanged = oldStage != nextStage;
 
         log.DecayFrac = nextDecay;
-        Fraction fuelRetain = Fraction.One - decayStep * Fraction.Of(0.7);
+        Fraction fuelRetain = Fraction.One - decayStep;
         log.DryFuelKg = log.DryFuelKg * fuelRetain;
         log.DampFuelKg = log.DampFuelKg * fuelRetain;
 
@@ -1185,20 +1189,19 @@ public sealed class EcohydrologyField
         Meter heightMeters,
         MassKg woodyBiomassKg,
         bool isLiveGreenWood,
-        AngleRad prevailingWindYawRad,
-        ulong strikeHash)
+        AngleRad prevailingWindYawRad)
     {
-        AngleRad jitter = AngleRad.Radians((EcoDeterministicHash.Slice16ToFraction(strikeHash, 16) - Fraction.Of(0.5)) * Fraction.Of(1.6));
         Fraction initMoist = isLiveGreenWood ? GreenWoodInitialMoistureFrac : SeasonedSnagMoistureFrac;
         MassKg totalFuel = woodyBiomassKg * (isLiveGreenWood ? Fraction.Of(0.82) : Fraction.Of(0.75));
         var log = new EcoFallenLog
         {
             StableId = EcoDeterministicHash.FastMix(treeStableId ^ 0x11647F01UL),
+            SourceTreeStableId = treeStableId,
             XMeters = xMeters,
             ZMeters = zMeters,
             LengthMeters = heightMeters * Fraction.Of(0.88),
             RadiusMeters = dbhMeters * Fraction.Of(0.50),
-            FallYawRad = prevailingWindYawRad + jitter,
+            FallYawRad = prevailingWindYawRad,
             DryFuelKg = totalFuel,
             DampFuelKg = MassKg.Zero,
             DecayFrac = isLiveGreenWood ? Fraction.Of(0.02) : Fraction.Of(0.18),
@@ -1291,7 +1294,7 @@ public sealed class EcohydrologyField
                 EcoFallenLog fallen = CreateLightningFallLog(
                     hitTree.StableId, hitTree.Guild, hitTree.XMeters, hitTree.ZMeters,
                     hitTree.DbhMeters, hitTree.HeightMeters, hitTree.WoodyBiomassKg,
-                    isLiveGreenWood: !wasSnag, site.PrevailingWindYawRad, strikeHash);
+                    isLiveGreenWood: !wasSnag, site.PrevailingWindYawRad);
 
                 EcoFallenLog[] nextLogs = new EcoFallenLog[cell.FallenLogs.Length + 1];
                 Array.Copy(cell.FallenLogs, nextLogs, cell.FallenLogs.Length);
@@ -1306,6 +1309,7 @@ public sealed class EcohydrologyField
                     nextStumps[nextStumps.Length - 1] = new EcoStump
                     {
                         StableId = EcoDeterministicHash.Mix64(hitTree.StableId ^ 0x11647571UL),
+                        SourceTreeStableId = hitTree.StableId,
                         FelledAtWorldTime = worldTime,
                         XMeters = hitTree.XMeters,
                         ZMeters = hitTree.ZMeters,
@@ -1378,6 +1382,7 @@ public sealed class EcohydrologyField
                 var dummyLog = new EcoFallenLog
                 {
                     StableId = hitTree.StableId ^ 0x116475C4UL,
+                    SourceTreeStableId = hitTree.StableId,
                     XMeters = hitTree.XMeters,
                     ZMeters = hitTree.ZMeters,
                     LengthMeters = Meter.Max(Meter.Create(3.0), hitTree.CrownRadiusMeters * Fraction.Of(2.0)),
@@ -1913,19 +1918,17 @@ public sealed class EcohydrologyField
         Meter dbhMeters,
         Meter heightMeters,
         MassKg woodyBiomassKg,
-        AngleRad prevailingWindYawRad,
-        ulong periodHashKey)
+        AngleRad prevailingWindYawRad)
     {
-        ulong hFall = EcoDeterministicHash.FastMix(snagStableId ^ periodHashKey ^ 0xCAFE0003UL);
-        AngleRad jitter = AngleRad.Radians((EcoDeterministicHash.Slice16ToFraction(hFall, 0) - Fraction.Of(0.5)) * Fraction.Of(1.1));
         return new EcoFallenLog
         {
             StableId = EcoDeterministicHash.FastMix(snagStableId ^ 0xF00D0002UL),
+            SourceTreeStableId = snagStableId,
             XMeters = xMeters,
             ZMeters = zMeters,
             LengthMeters = heightMeters * Fraction.Of(0.92),
             RadiusMeters = dbhMeters * Fraction.Of(0.48),
-            FallYawRad = prevailingWindYawRad + jitter,
+            FallYawRad = prevailingWindYawRad,
             DryFuelKg = woodyBiomassKg * Fraction.Of(0.65),
             DampFuelKg = woodyBiomassKg * Fraction.Of(0.15),
             DecayFrac = Fraction.Of(40.0 / 255.0),
@@ -2947,7 +2950,6 @@ public sealed class EcohydrologyField
             List<EcoFallenLog>? newStormLogs = null;
             int liveWrite = 0;
             bool anyTreeFelledByWind = false;
-            ulong dayHashKey = EcoDeterministicHash.FastMix(worldSeed ^ ((ulong)dayIdx * 0x9E3779B97F4A7C15UL) ^ 0xBEEF0002UL);
 
             for (int i = 0; i < trees.Length; i++)
             {
@@ -2975,7 +2977,7 @@ public sealed class EcohydrologyField
                             EcoFallenLog fallen = CreateSnagFallLog(
                                 t.StableId, t.Guild, t.XMeters, t.ZMeters,
                                 t.DbhMeters, t.HeightMeters, t.WoodyBiomassKg,
-                                site.PrevailingWindYawRad, dayHashKey);
+                                dailyMet.WindYawRad ?? site.PrevailingWindYawRad);
                             newStormLogs ??= new List<EcoFallenLog>(2);
                             newStormLogs.Add(fallen);
 
@@ -3027,15 +3029,15 @@ public sealed class EcohydrologyField
                                 aggregatesDirty = true;
                                 if (t.DbhMeters >= MinLogDbhMeters)
                                 {
-                                    AngleRad jitter = AngleRad.Radians((EcoDeterministicHash.Slice16ToFraction(hWt, 48) - Fraction.Of(0.5)) * Fraction.Of(0.65));
                                     var fallen = new EcoFallenLog
                                     {
                                         StableId = EcoDeterministicHash.FastMix(t.StableId ^ 0xF00D0001UL),
+                                        SourceTreeStableId = t.StableId,
                                         XMeters = t.XMeters,
                                         ZMeters = t.ZMeters,
                                         LengthMeters = t.HeightMeters * Fraction.Of(0.95),
                                         RadiusMeters = t.DbhMeters * Fraction.Of(0.5),
-                                        FallYawRad = site.PrevailingWindYawRad + jitter,
+                                        FallYawRad = dailyMet.WindYawRad ?? site.PrevailingWindYawRad,
                                         DryFuelKg = t.WoodyBiomassKg * Fraction.Of(0.80),
                                         DampFuelKg = MassKg.Zero,
                                         DecayFrac = Fraction.Of(0.01),
@@ -3122,7 +3124,7 @@ public sealed class EcohydrologyField
                     if (TryShedCanopyStick(
                         worldSeed, t.StableId, dayIdx, t.IsSnag, t.Guild,
                         t.XMeters, t.ZMeters, t.CrownRadiusMeters,
-                        dailyPeakGust, site.PrevailingWindYawRad,
+                        dailyPeakGust, dailyMet.WindYawRad ?? site.PrevailingWindYawRad,
                         canopySweForTree, treeSat, dtYears, out EcoStick shed))
                     {
                         Fraction shedSat = SampleLocalSoilSat(shed.XMeters, shed.ZMeters, local2mSoilSaturationProvider, sSat);
@@ -3767,6 +3769,7 @@ public sealed class EcohydrologyField
         nextStumps[nextStumps.Length - 1] = new EcoStump
         {
             StableId = EcoDeterministicHash.Mix64(t.StableId ^ 0x57000001UL),
+            SourceTreeStableId = t.StableId,
             FelledAtWorldTime = stamp.WorldTime,
             XMeters = t.XMeters,
             ZMeters = t.ZMeters,
@@ -3782,6 +3785,7 @@ public sealed class EcohydrologyField
         var felledLog = new EcoFallenLog
         {
             StableId = EcoDeterministicHash.Mix64(t.StableId ^ 0x57000002UL),
+            SourceTreeStableId = t.StableId,
             XMeters = t.XMeters,
             ZMeters = t.ZMeters,
             LengthMeters = t.HeightMeters * Fraction.Of(0.92),

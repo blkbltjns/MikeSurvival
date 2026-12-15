@@ -101,33 +101,30 @@ micro-tile, `L3 = 54 m`
 container = uniform lossless paged Stage B store (`StageBL3Container`, ~81
 B/cell) = streamed 3D chunk = `WorldCellStore` cell = `EcohydrologyField`
 container = Stage A Voronoi node spacing =
-`UnifiedWatershedPartition` D8 lattice, `L4 = 162 m`, `L5 = 486 m`
+`UnifiedWatershedPartition` four-neighbor drainage lattice, `L4 = 162 m`, `L5 = 486 m`
 `WatershedGenOverlay` framing block / Stage A `L2Page`,
 `L6 = 1,458 m` Stage A 4-sided solve apron & frozen collar / Far-Ring Ring 1,
 `L7 = 4,374 m` partition collar, `L8 = 13,122 m`
-sector = unified Stages 2–4 spin-up tier & upstream feeder cap / Stage A
+sector = unified Stages 2–4 loading tier / Stage A
 initial solve & FIFO batch cap, `L9 = 39,366 m` Stage 1 (Stage A) coverage
 tier); the unbounded 3D geology (`TerrainField`, unconditional 1:1 Rockies
-`ContinentalDivideSpine` via the Stage A growing frozen-terrain strip solver
+`ContinentalDivideSpine` via the Stage A canonical terrain domain solver
 `VoronoiRockiesTerrain` with unanchored direct `(0, 0)` spawn); transient
-natural sub-basin Stage B `L0 = 2 m` landscape evolution executed strictly on
+whole-watershed Stage B `L0 = 2 m` landscape evolution executed strictly on
 Vulkan GPU and unpacked immediately into uniform lossless paged
 `StageBL3Container` storage (`StageBCoverageManager`, `IStageBSubBasinCompute` /
 `GpuStageBCompute` in standalone `src/MikeSurvival.GpuCompute` on `net8.0` via
 `Silk.NET.Vulkan` + `Silk.NET.Shaderc`, `VulkanComputeDevice` on dedicated
 `StageB-GPU` thread with embedded `Shaders/stageb_basin_prepare.glsl` and
-`stageb_basin_step.glsl`, finalized via
-`StageBSubBasinSolver.FinalizeFromSolvedFields`); the unified `2 m`
+`stageb_basin_step.glsl` and packed terrain publication), the unified `2 m`
 full-watershed Vulkan GPU hydrology engine (`UnifiedWatershedPartition`,
 `UnifiedWatershedForcing`/`UnifiedWatershedPhysicsParams`,
 `GpuWatershedCompute` in `src/MikeSurvival.GpuCompute` on dedicated
 `Watershed2m-GPU` thread-owned `VulkanComputeDevice` with embedded
-`Shaders/watershed_2m_*.glsl`, 100% engine-independent of Godot) with downhill `SubBasinMouthHydrograph` junction handoffs,
-closed-basin lakes/tarns and coupled open-channel mountain hydraulics (`HydrologyField`), sparse active-block
-2D shallow-water solver (`DynamicWaterField`, `0.25 m` `64×64` / `16 m` fluid
-sub-blocks inside a `44 m` active / `L3 = 54 m` unload bubble with
-`GeologyBoulderCellSpanMeters = 54 m`) fed directly by live watershed discharge
-and stages, deterministic $O(1)$ full-year Colorado Rockies weather
+`Shaders/watershed_2m_*.glsl`, independent of Godot),
+inundation from live surface and subsurface flow over the mobile bed, presentation of that
+state through `DynamicWaterField` at 0.25 m sampling on the main thread,
+deterministic $O(1)$ full-year Colorado Rockies weather
 (`RockiesWeatherModel`, `weather-design.md`), hoisted weather-to-ecohydrology
 coupling adapters (`src/MikeSurvival.Model/EcoWeatherCouplingTypes.cs`:
 `SubCellVegetationCoupling`, `WatershedSynopticInstant`,
@@ -234,10 +231,10 @@ The judges report what seems implausible and why; they do not diagnose.
 
 `godot/` — the Godot 4.7 (.NET) 3D playground: an unbounded true 1:1 Colorado
 Rockies wilderness (`2,450–4,450 m` ASL with zero vertical compression,
-unanchored direct `(0, 0)` spawn on the world seed, `Camera3D.Far = 32,000 m`,
-and a `WorldGrid`-aligned 3-ring horizon extending to `L9/2 ≈ 19.7 km`: Ring 1
+unanchored direct `(0, 0)` spawn on the world seed, `Camera3D.Far = 72,000 m`,
+and a `WorldGrid`-aligned four-ring horizon extending to 58.3 km, with Ring 1
 `L6 = 1,458 m` @ `27 m`, Ring 2 `L7 = 4,374 m` @ `L3 = 54 m`, Ring 3
-`19,764 m` @ `324 m`) streamed in centered `L3 = 54 m` chunks (`1 m` hero /
+`19,764 m` @ `324 m`, Ring 4 `58,320 m` @ `972 m`) streamed in centered `L3 = 54 m` chunks (`1 m` hero /
 `2 m` L0 / `6 m` L1 exact-divisor LODs with crack-free `2 m ↔ 6 m` outer-edge
 stitching, background thread preparation, per-frame GPU upload budgets, and
 `FloatingOriginThresholdM = 54 m` rebasing) directly from
@@ -245,31 +242,27 @@ stitching, background thread preparation, per-frame GPU upload budgets, and
 `GpuStageBCompute` (strictly Vulkan GPU-only via `Silk.NET.Vulkan` +
 `Silk.NET.Shaderc`, fail-fast, verified directly in `tests/MikeSurvival.Model.Tests`
 and via `--verify-gpu-stageb` asserting direct GPU physical invariants including
-the measured thalweg cross-section of the ~1 m³/s reach (carve depth, bank height,
-top width vs Hey & Thorne, bank angle, wet width bounded by $\eta - z_{\text{bed}}$)
-against the bankfull-conveyance envelope), `GpuWatershedCompute`
-(`DiskCacheVersion = 5`, strictly Vulkan GPU-only, fail-fast, verified directly
+incision, bed continuity and sediment closure), `GpuWatershedCompute`
+(`DiskCacheVersion = 37`, strictly Vulkan GPU-only, fail-fast, verified directly
 in `tests/MikeSurvival.Model.Tests` and via `--verify-gpu-watershed`,
-multi-subbasin residency within the **Real Trees & Real Water** radius capped at
-`2.5 GB` VRAM when `Infinite` and composited into the shared `512 m` clipmap
+continuous drainage over the entire catchment and
+resident footprints composited into the shared `512 m` clipmap
 uploaded to Godot via the thin `godot/GodotClipmapUploader.cs`
 `LiveClipmapSnapshot.Rgba16fBytes` $\to$ `ImageTexture` bridge into
 `u_surf_hydro_tex`), per-subsystem dedicated async worker threads
 (`StageA-L9`, `StageB-L8` + `StageB-GPU`, `Ecohydrology-L8`, `Watershed2m-GPU`,
-`DynamicWater-Local`, `Weather-Wind`) publishing lock-free immutable snapshots
-to a zero-wait main thread (strictly input, HUD/audio, SceneTree swaps, and
-snapshot reads with zero GPU sync stalls), unified `L3 = 54 m`
+`Weather-Wind`) publishing snapshots to the main thread for rendering,
+input, HUD, audio and SceneTree swaps, unified `L3 = 54 m`
 watershed/ecohydrology containers (`GetCellFeatures(subX, subZ)` +
 `CellFeatureRevision`, projecting history-grown conifers, aspens, saplings,
-standing snags, fallen logs, shrubs, grass, and boulders evolved deterministically
+standing snags, fallen logs, shrubs and grass evolved deterministically
 on the unified cell clock from the single shared `worldSeed` with exact outer
 horizontal bounding-radius tree-vs-rock and fluvial-channel clearance, driving
 far-ring tree impostors via `u_impostor_fade_in_m` / `u_impostor_fade_out_m`
-plus far-ring Large Boulders `>= 1.5 m` and Giant Granite Outcrops/Monoliths
-`>= 4.0 m` via 80-tri single-sided faceted proxies `FarBoulderProxyMesh` /
+plus resolved Stage B rock deposits from resident cells via 80-tri single-sided faceted proxies `FarBoulderProxyMesh` /
 `FarOutcropProxyMesh` partitioned into 16 boulder + 24 outcrop tight-AABB
 spatial sectors for real frustum and `VisibilityRangeEnd` culling, and
-configured by 5 Esc-menu LOD sliders — **Real Trees & Real Water**, **Boulders &
+configured by 5 Esc-menu LOD sliders — **Real Trees**, **Boulders &
 Outcrops**, **Small Rocks**, **Plants & Grass**, and **Water FX** — all with
 `Infinite` rightmost and `Off` leftmost on the three detail sliders; zero LLM
 calls anywhere in world, watershed, or vegetation generation), and
@@ -282,23 +275,20 @@ spin-up model: Stage 1 (Stage A) out to `L9` (`39,366 m` / `12.2 mi` radius)
 and Stages 2–4 (Stage B `2 m` carving unpacked into uniform lossless paged
 `StageBL3Container`s + `2 m` Hydrology Oct-1 $\to$ `Day 0` + `300 yr`
 Ecohydrology) across every cell inside `L8` (`13,122 m` / `4.1 mi` radius —
-prioritizing the survivor's sub-basin and `L8`-bounded upstream feeders first,
+prioritizing terrain pages for the active watershed first,
 then completing all of `L8`, and immediately queuing newly exposed `L8` cells
 via strict FIFO with `>= 4` flush-batching), decoupled from visual LOD draw
-distance (while `Real Trees & Real Water` governs both 3D tree/impostor handoff
-and live `Watershed2m-GPU` sub-basin residency radius capped at `2.5 GB` VRAM).
+distance. The `Real Trees` slider governs 3D tree/impostor handoff.
 Biomes render rooted 3D conifers, Colorado quaking aspens, dead snags, exposed
-root runners, fractured granite outcrops, giant boulder clusters, bunched
+root runners, fractured granite outcrops, joint-controlled boulders, bunched
 wildflower drifts, and all surface water (rills, creeks, rivers, tarns, lakes,
 and player-diverted channels) rendered from one continuous physical
 water-surface heightfield $\eta(x, z, t)$ intersecting the `10,000`-year
 bankfull-carved Stage B terrain bed ($h = \max(0, \eta - z_{\text{bed}})$) via
-`StageBCoverageManager`, `GpuWatershedCompute`, and `HydrologyField` feeding
-sparse active-block 2D shallow-water surfaces (`DynamicWaterField`) initialized
-directly at exact watershed stage $\eta_{\text{watershed}}(t)$ and flux
-$Q_{\text{watershed}}(t)$ (zero painted stream ribbons, zero focus-dependent
-overbank spill), interactive log/boulder/bed-edit hydraulics, seasonal river and lake ice cover (`DynamicWaterRenderer3D`, `dynamic_water.gdshader`), live
-per-cell snowpack/seepage/armor/gravel-deposit terrain shading
+`StageBCoverageManager` and `GpuWatershedCompute` feeding
+near-field surface meshes (`DynamicWaterField`) sampled from the same live
+watershed state as the distant water mesh, interactive log/boulder/bed-edit hydraulics, seasonal river and lake ice cover (`DynamicWaterRenderer3D`, `dynamic_water.gdshader`), live
+per-cell snowpack, wetness and sediment terrain shading
 (`u_dyn_surface_tex`), 3D snowpack displacement (tree wells and canopy
 drip-line berms weighted by living conifer density, `32°` angle-of-repose
 open-water creek snowbanks with analytic surface normals, `0.8–4.5 cm`
@@ -308,12 +298,12 @@ cohesive postholes, fluffy powder bowls, and `> ~14°` side-slope benches,
 sliding `256×256` focus-warped `18×18 m` 3D displaced snow patch in
 `SnowDeformMesh3D` matched to `TerrainMaterial.light()`, and single-draw-call
 `8,192`-instance crumbly snow clods in `SnowClods3D` with a `1024×1024` `R8`
-analytical `ClodShadowTexture`), live exhumed geology boulders
-(`DynamicWaterRenderer3D`, with `F3` Morfac carving-speed cycling), and GPU 3D
+analytical `ClodShadowTexture`), geological rock deposits
+(`TerrainStreamer3D`), and GPU 3D
 spray/splash turbulence particles (`TurbulenceParticles3D`) driven by
 `DynamicWaterField` (Forward+ unshaded energy-conserving Fresnel, Beer–Lambert
 absorption, stream-space refraction and caustics, SSR, selective Froude
-whitewater foam, and zero-double-fog aerial perspective), recessed water seeps,
+whitewater foam, and zero-double-fog aerial perspective),
 stochastic-tiled forest-floor duff/meadow turf, and crustose-lichen granite
 shaders, driven 100% by pure deterministic C# and Vulkan GPU physics and ecohydrology from the
 single shared `worldSeed` (zero LLM calls anywhere in world, watershed, or
@@ -323,7 +313,7 @@ behind-the-back camera, while the decluttered Imperial HUD (`WalkHud.cs`,
 showing °F, mph, ft/mi, fl oz/qt, and lb alongside physiological
 cardio/respiratory feel from `CardioState.CardioFeltWord`), 44-stat inspector,
 weather overlay, `F9` screenshot and feedback-note capture (`notes/feedback.md`),
-field-recorded audio (with exact `FindNearestStream` stream proximity), and
+field-recorded audio (with proximity to live moving water), and
 session recorder read live `WorldReadout` frames from `src/MikeSurvival.WalkSim`.
 `tools/visual_qa_workflow.py` captures six fixed Forward+ biome renders and
 compares them against the Colorado reference photo library under
@@ -336,15 +326,17 @@ adjustments, and prop staging, while `--snow-bench` (`SnowBenchMode.cs`)
 launches a fast-boot snow-deformation lookdev harness wired to `/bench/env`
 and `/bench/restamp`. Direct progress-bar startup loads pre-baked
 `.play_assets` (`godot/WildernessAssets.PlayBaker.cs`,
-`PlayAssetsFormatVersion = 10`, built with `--bake-play-assets` and bypassable
+`PlayAssetsFormatVersion = 11`, built with `--bake-play-assets` and bypassable
 via `--no-play-assets`), ensures Stage A `L9` coverage plus Stage B active
-sub-basin and `L8` upstream feeders, loads or builds the 3-ring FarRing and
+watershed, loads or builds the 4-ring FarRing and
 initial `L3 = 54 m` chunks using the on-by-default binary startup world cache
-(`WorldStartupCache`, `FormatVersion = 22` keyed by `CellSizeMeters` and world
-seed/profile under `godot/.world_cache/recent/`, bypassed with `--fresh-world`
+(`WorldStartupCache`, `FormatVersion = 42`, keyed by start cell, radius, origin,
+cell size, seed, weather forcing and calendar date/time under `godot/.world_cache/recent/`, bypassed with `--fresh-world`
 or disabled with `--no-world-cache`), initializes `DynamicWaterField`, and runs
-async `L8` Stage B + GPU 2 m watershed + 300-yr Ecohydrology spin-up before
-entering live play. `shell-design.md`.
+GPU watershed spin-up for complete catchments intersecting the map before
+entering live play. The remaining sector's terrain and forest history run in the
+background. Water state is reconstructed from the same epoch as basins enter
+the resident graph. `shell-design.md`.
 
 ## Current Architecture Summary
 
@@ -398,34 +390,22 @@ All core body, terrain, watershed, ecohydrology, and 3D shell systems are in pla
   weather (`RockiesWeatherModel` sharing `worldSeed` and Oct-1 USGS Water Year
   snowpack spin-up), topographic mountain wind (`RockiesWindField`), Front
   Range structural/glacial geology and lag boulders (`RockiesGeologyField`),
-  Stage A growing frozen-terrain strip solver (`VoronoiRockiesTerrain`, single
+  Stage A canonical terrain domain solver (`VoronoiRockiesTerrain`, single
   continuous `L3 = 54 m` Delaunay/Voronoi lattice resampled onto `L2 = 18 m`
   C¹ Catmull-Rom sparse pages from `L8` core to `L9 = 39,366 m` on dedicated
   `StageA-L9` thread with `L6 = 1,458 m` 4-sided frozen collar & apron and
-  strict FIFO `>= 4` flush-batching),
-  Stage B continuous `L0 = 2 m` natural sub-basin engine strictly on Vulkan GPU
-  (single-thread D8 channel routing, bankfull-conveyance channel incision below
-  the Stage A tread, mass-wasting-only channel banks, single-stage water
-  footprint $\eta > z_{\text{bed}}$; `StageBCoverageManager` on `StageB-L8` thread + `GpuStageBCompute` in `src/MikeSurvival.GpuCompute` on
-  `StageB-GPU` thread-owned `VulkanComputeDevice` via embedded
-  `Shaders/stageb_basin_prepare.glsl` / `stageb_basin_step.glsl` and shared
-  `StageBSubBasinSolver.FinalizeFromSolvedFields`, zero CPU fallback: transient
-  sub-basin workspaces unpacked immediately into uniform lossless paged
-  `StageBL3Container` storage at ~81 B/cell 8-byte `MikeSurvival.Units` with
-  zero empty exterior corners, zero creek-vs-dry split, zero distance-based
-  quantization, and `DefaultMaxCachedL3Containers = 131_072`; unified Stages
-  2–4 spin-up covers every cell inside `L8` — prioritizing the player's
-  sub-basin + `L8`-bounded upstream feeders first, then completing all of `L8`,
-  and immediately queuing newly exposed `L8` cells via strict FIFO with `>= 4`
-  flush-batching and `DefaultMaxCachedSubBasins = 64`),
+  canonical lower-rank boundary dependencies),
+  Stage B continuous `L0 = 2 m` [geological evolution](stage-b-network.md)
+  (`StageBCoverageManager` on `StageB-L8`, `GpuStageBCompute` on
+  `StageB-GPU`, publication through `StageBL3Container` pages),
+  terrain and forest coverage across the `L8` sector,
   micro-scale obstacle wind shelter, wake turbulence, snow-surface datum, and
   3D sun-ray shading (`MicroShelterField` with single-pass canopy wind
-  coupling), natural sub-basin `2 m` live Vulkan GPU hydrology
+  coupling), continuous watershed `2 m` live Vulkan GPU hydrology
   (`UnifiedWatershedPartition`, `UnifiedWatershedForcing`,
   `GpuWatershedCompute` in `src/MikeSurvival.GpuCompute` on dedicated `Watershed2m-GPU` thread-owned
-  `VulkanComputeDevice` with `DiskCacheVersion = 5`, multi-subbasin residency within
-  `Real Trees & Real Water` capped at `2.5 GB` VRAM, composited into `512 m`
-  `u_surf_hydro_tex` via `godot/GodotClipmapUploader.cs`, with downhill `SubBasinMouthHydrograph` junction handoffs
+  `VulkanComputeDevice`, whole-watershed spin-up, weather replay and
+  publication to `512 m` `u_surf_hydro_tex` via `godot/GodotClipmapUploader.cs`
   and live `2 m` `ApplyUnifiedTerrainDelta2m` trench/dam edits),
   container-owned history-grown vegetation/rocks/structures (`EcohydrologyField`
   on dedicated `Ecohydrology-L8` thread via `GetCellFeatures(subX, subZ)` and
@@ -440,23 +420,15 @@ All core body, terrain, watershed, ecohydrology, and 3D shell systems are in pla
   far-ring 80-tri faceted boulders/outcrops `FarBoulderProxyMesh` /
   `FarOutcropProxyMesh` in 16 + 24 tight-AABB sectors across Rings 1–3),
   direct progress-bar startup with pre-baked `.play_assets`
-  (`godot/WildernessAssets.PlayBaker.cs`, `PlayAssetsFormatVersion = 10`,
+  (`godot/WildernessAssets.PlayBaker.cs`, `PlayAssetsFormatVersion = 11`,
   `--bake-play-assets` / `--no-play-assets`) and an on-by-default binary
-  startup world cache (`WorldStartupCache`, `FormatVersion = 22`, keyed by
-  `(worldSeed, initialStartTimestamp, CellSizeMeters)` and bypassed via
+  startup world cache (`WorldStartupCache`, `FormatVersion = 42`, keyed by
+  `(worldSeed, startCell, radius, origin, initialStartTimestamp, weatherOverride, CellSizeMeters)` and bypassed via
   `--fresh-world` or disabled via `--no-world-cache`), and
-  sparse dynamic 2D shallow-water simulation (`DynamicWaterField` on dedicated
-  `DynamicWater-Local` thread, `0.25 m` `64×64` / `16 m` sub-blocks inside a
-  `44 m` active / `L3 = 54 m` unload bubble with
-  `GeologyBoulderCellSpanMeters = 54 m`) coupled directly to live watershed
-  discharge and pond stages with 8-way sliced vertical / cross-block
-  conservative slow-physics scheduling, per-cell Hock snowmelt, open-water
-  snowfall, Green-Ampt infiltration, Darcy subsurface seepage, seasonal river
-  and lake ice cover
-  (Ashton modified Stefan growth, Sturm snow conductivity, Michel / Turcotte &
-  Morse velocity/Froude limits, Bilello spring decay, bedfast mass conservation,
-  and ice surface seal), Wong-Parker/Exner fluvial dirt carving, Parker
-  armoring, 32-degree bank slumping, geology boulder exhumation, live terrain
+  watershed water, ice and sediment transport on the 2 m GPU grid.
+  The main thread calls `DynamicWaterField.UpdateFocus` to project the
+  published state onto nearby 16 m mesh blocks sampled at 0.25 m.
+  Mesh residency only determines which blocks to draw. The renderer uses
   surface-state shading (`u_dyn_surface_tex`), 3D snowpack morphology
   (living-density conifer tree wells/drip-line berms, `32°` angle-of-repose
   creek snowbanks, `0.8–4.5 cm` optical snow thickness, isothermal rotten

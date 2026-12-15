@@ -1,6 +1,6 @@
 #version 450
 
-// Compacts active 16x16 tiles (plus 1-tile orthogonal halo so expanding flood fronts never leave active tiles)
+// Compacts active 16x16 tiles (plus 1-tile halo so expanding flood fronts never leave active tiles)
 // into tile_list[] and writes DispatchIndirect {activeTileCount, 1, 1} into IndirectBuf.
 // IMPORTANT (Godot 4.7 RenderingDeviceGraph rule): IndirectBuf is NEVER bound as SHADER_READ inside
 // the indirectly-dispatched ComputeList so Vulkan VK_ACCESS_INDIRECT_COMMAND_READ_BIT is strictly preserved!
@@ -11,7 +11,7 @@ layout(set = 0, binding = 0, std430) buffer TileFlagsBuf {
     uint tile_active[];
 };
 
-layout(set = 0, binding = 1, std430) writeonly buffer TileListBuf {
+layout(set = 0, binding = 1, std430) buffer TileListBuf {
     uint tile_list[]; // packed (ty << 16) | tx
 };
 
@@ -41,7 +41,9 @@ void main() {
     int tw = int(tiles_x);
     int th = int(tiles_y);
     int tidx = iy * tw + ix;
-    uint cur = tile_active[tidx];
+    // Adjacent invocations update the halo bit in this same word.
+    // The wet bit stays fixed throughout list construction.
+    uint cur = atomicAdd(tile_active[tidx], 0u);
     // Bit 2 (4u) = in-basin tile: never add completely out-of-basin padding tiles to the SWE halo!
     if ((cur & 4u) == 0u) {
         return;
@@ -49,20 +51,27 @@ void main() {
 
     bool selfWet = (cur & 1u) != 0u;
     bool act = selfWet;
-    if (!act && ix > 0) act = (tile_active[tidx - 1] & 1u) != 0u;
-    if (!act && ix + 1 < tw) act = (tile_active[tidx + 1] & 1u) != 0u;
-    if (!act && iy > 0) act = (tile_active[tidx - tw] & 1u) != 0u;
-    if (!act && iy + 1 < th) act = (tile_active[tidx + tw] & 1u) != 0u;
+    if (!act && ix > 0) act = (atomicAdd(tile_active[tidx - 1], 0u) & 1u) != 0u;
+    if (!act && ix + 1 < tw) act = (atomicAdd(tile_active[tidx + 1], 0u) & 1u) != 0u;
+    if (!act && iy > 0) act = (atomicAdd(tile_active[tidx - tw], 0u) & 1u) != 0u;
+    if (!act && iy + 1 < th) act = (atomicAdd(tile_active[tidx + tw], 0u) & 1u) != 0u;
+
+    // A front at a corner reaches a diagonal tile within two substeps.
+    if (!act && iy > 0 && ix > 0) act = (atomicAdd(tile_active[tidx - tw - 1], 0u) & 1u) != 0u;
+    if (!act && iy > 0 && ix + 1 < tw) act = (atomicAdd(tile_active[tidx - tw + 1], 0u) & 1u) != 0u;
+    if (!act && iy + 1 < th && ix > 0) act = (atomicAdd(tile_active[tidx + tw - 1], 0u) & 1u) != 0u;
+    if (!act && iy + 1 < th && ix + 1 < tw) act = (atomicAdd(tile_active[tidx + tw + 1], 0u) & 1u) != 0u;
 
     if (act) {
-        // Mark 4 orthogonal neighbor in-basin halo tiles with bit 1 (2u) while preserving bit 2 (4u).
         if (!selfWet) {
-            tile_active[tidx] = 6u;
+            atomicExchange(tile_active[tidx], 6u);
         }
         uint slot = atomicAdd(tile_count, 1u);
-        tile_list[slot] = (ty << 16u) | tx;
-        atomicMax(group_count_x, slot + 1u);
+        tile_list[slot+1u] = (ty << 16u) | tx;
+        atomicMax(tile_list[0],slot+1u);
+        atomicMax(group_count_x,min(32768u,slot+1u));
+        atomicMax(group_count_y,slot/32768u+1u);
     } else {
-        tile_active[tidx] = 4u;
+        atomicExchange(tile_active[tidx], 4u);
     }
 }

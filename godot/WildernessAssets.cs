@@ -42,8 +42,6 @@ public sealed partial class WildernessAssets
     public static ArrayMesh NearDeciduousImpostorMesh { get; private set; } = null!;
     public static ArrayMesh FarBoulderProxyMesh { get; private set; } = null!;
     public static ArrayMesh FarOutcropProxyMesh { get; private set; } = null!;
-    public static ArrayMesh WaterSeepMesh { get; private set; } = null!;
-    public static ShaderMaterial WaterSeepMaterial { get; private set; } = null!;
     public static ImageTexture WaterNormalMapA { get; private set; } = null!;
     public static ImageTexture WaterNormalMapB { get; private set; } = null!;
     public static ImageTexture WaterFoamCausticsMap { get; private set; } = null!;
@@ -138,8 +136,6 @@ public sealed partial class WildernessAssets
         DeciduousImpostorMesh = BuildTreeImpostorMesh("res://assets/models/impostors/decid_impostor.png", isFarRing: true, isDeciduous: true);
         NearConiferImpostorMesh = BuildTreeImpostorMesh("res://assets/models/impostors/conifer_impostor.png", isFarRing: false, isDeciduous: false);
         NearDeciduousImpostorMesh = BuildTreeImpostorMesh("res://assets/models/impostors/decid_impostor.png", isFarRing: false, isDeciduous: true);
-        WaterSeepMaterial = BuildWaterSeepMaterial();
-        WaterSeepMesh = BuildWaterSeepMesh(WaterSeepMaterial);
         BuildWaterProceduralMaps();
         HydrologyWaterMaterial = BuildHydrologyWaterMaterial();
 
@@ -668,50 +664,6 @@ void light() {{
         return arrayMesh;
     }
 
-    private static ShaderMaterial BuildWaterSeepMaterial()
-    {
-        var shader = new Shader
-        {
-            Code = @"
-shader_type spatial;
-render_mode blend_mix, depth_draw_never, cull_disabled, specular_schlick_ggx;
-
-varying vec3 v_world_pos;
-
-void vertex() {
-    v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-}
-
-void fragment() {
-    vec2 wp = v_world_pos.xz;
-    // Calm glassy mountain snowmelt ripples (subtle low-amplitude drift, zero crinkled foil glare)
-    float p1 = dot(wp, vec2(1.9, 1.4)) + TIME * 0.65;
-    float p2 = dot(wp, vec2(-1.6, 2.3)) - TIME * 0.82;
-    float p3 = dot(wp, vec2(3.4, -2.8)) + TIME * 1.05;
-    vec2 grad = vec2(
-        1.9 * cos(p1) + 1.6 * sin(p2) * 0.70 + 3.4 * cos(p3) * 0.35,
-        1.4 * cos(p1) - 2.3 * sin(p2) * 0.70 - 2.8 * cos(p3) * 0.35);
-    vec3 world_nrm = normalize(vec3(-grad.x * 0.0009, 1.0, -grad.y * 0.0009));
-    NORMAL = normalize((VIEW_MATRIX * vec4(world_nrm, 0.0)).xyz);
-
-    float ndv = clamp(dot(NORMAL, VIEW), 0.0, 1.0);
-    float fresnel = 0.02 + 0.98 * pow(1.0 - ndv, 5.0);
-    ALBEDO = vec3(0.020, 0.032, 0.022);
-    ROUGHNESS = 0.04;
-    SPECULAR = 0.28;
-    METALLIC = 0.0;
-
-    float depth_f = 1.0 - smoothstep(0.10, 0.90, UV2.x);
-    float edge_fade = 1.0 - smoothstep(0.74, 1.0, UV2.x);
-    ALPHA = edge_fade * clamp(mix(0.14, 0.64, depth_f) + fresnel * 0.52, 0.0, 0.88);
-}
-",
-        };
-        return new ShaderMaterial
-        {
-            Shader = shader
-        };
-    }
 
     private static void BuildWaterProceduralMaps()
     {
@@ -1455,76 +1407,6 @@ void fragment() {
         return wetMat;
     }
 
-    private static ArrayMesh BuildWaterSeepMesh(ShaderMaterial material)
-    {
-        int num = 161;
-        Vector3[] array = new Vector3[num];
-        Vector3[] array2 = new Vector3[num];
-        Vector2[] array3 = new Vector2[num];
-        Vector2[] array4 = new Vector2[num];
-        array[0] = Vector3.Zero;
-        array2[0] = Vector3.Up;
-        array3[0] = new Vector2(0.5f, 0.5f);
-        array4[0] = new Vector2(0f, 0f);
-        int num2 = 1;
-        for (int i = 1; i <= 5; i++)
-        {
-            float num3 = (float)i / 5f;
-            for (int j = 0; j < 32; j++)
-            {
-                float num4 = (float)j * ((float)Math.PI / 16f);
-                float num5 = 0.85f + 0.15f * MathF.Sin(3f * num4) + 0.08f * MathF.Cos(5f * num4 + 1.2f);
-                float num6 = num5 * num3;
-                float num7 = num6 * MathF.Cos(num4);
-                float num8 = num6 * MathF.Sin(num4);
-                array[num2] = new Vector3(num7, 0f, num8);
-                array2[num2] = Vector3.Up;
-                array3[num2] = new Vector2(0.5f + num7 * 0.5f, 0.5f + num8 * 0.5f);
-                array4[num2] = new Vector2(num3, num4 / ((float)Math.PI * 2f));
-                num2++;
-            }
-        }
-        int num9 = 288;
-        int[] array5 = new int[num9 * 3];
-        int num10 = 0;
-        for (int k = 0; k < 32; k++)
-        {
-            int num11 = (k + 1) % 32;
-            array5[num10++] = 0;
-            array5[num10++] = 1 + num11;
-            array5[num10++] = 1 + k;
-        }
-        for (int l = 1; l < 5; l++)
-        {
-            int num12 = 1 + (l - 1) * 32;
-            int num13 = 1 + l * 32;
-            for (int m = 0; m < 32; m++)
-            {
-                int num14 = (m + 1) % 32;
-                int num15 = num12 + m;
-                int num16 = num12 + num14;
-                int num17 = num13 + num14;
-                int num18 = num13 + m;
-                array5[num10++] = num15;
-                array5[num10++] = num16;
-                array5[num10++] = num17;
-                array5[num10++] = num15;
-                array5[num10++] = num17;
-                array5[num10++] = num18;
-            }
-        }
-        global::Godot.Collections.Array array6 = new global::Godot.Collections.Array();
-        array6.Resize(13);
-        array6[0] = array;
-        array6[1] = array2;
-        array6[4] = array3;
-        array6[5] = array4;
-        array6[12] = array5;
-        ArrayMesh arrayMesh = new ArrayMesh();
-        arrayMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, array6, null, null, (Mesh.ArrayFormat)0L);
-        arrayMesh.SurfaceSetMaterial(0, material);
-        return arrayMesh;
-    }
 
     private static MeshAsset TryLoadOptionalGltfAsset(string resPath, bool largestOnly = false, bool generateLods = true)
     {
@@ -2813,8 +2695,7 @@ void fragment() {
             return mesh;
 
         uint keepCutoff = (uint)Math.Clamp((int)MathF.Round(keepFraction * 256.0f), 1, 256);
-        // Never generate hardware LODs on 2D foliage-card surfaces (Conifer/Sapling/Aspen):
-        // build directly into ArrayMesh and only generate 25-deg hardware LODs on solid non-foliage wood surfaces.
+        // Simplify wood separately. Foliage LODs drop whole cards to preserve UVs and silhouettes.
         var directBuilt = new ArrayMesh();
 
         void AddBuiltSurface(int sIdx, Mesh.PrimitiveType pType, global::Godot.Collections.Array surfArr, Material m, string sName, bool allowSolidLod)
@@ -2846,6 +2727,19 @@ void fragment() {
                             return;
                         }
                     }
+                }
+            }
+            if (pType == Mesh.PrimitiveType.Triangles && IsAlphaFoliageSurfaceMaterial(m)
+                && surfArr[(int)Mesh.ArrayType.Index].VariantType != Variant.Type.Nil)
+            {
+                var cards = BuildCardPreservingLodDict(surfArr[(int)Mesh.ArrayType.Index].AsInt32Array(),
+                    surfArr[(int)Mesh.ArrayType.Vertex].AsVector3Array());
+                if (cards != null && cards.Count > 0)
+                {
+                    directBuilt.AddSurfaceFromArrays(pType, surfArr, null, cards, (Mesh.ArrayFormat)0L);
+                    directBuilt.SurfaceSetName(sIdx, sName);
+                    directBuilt.SurfaceSetMaterial(sIdx, m);
+                    return;
                 }
             }
             AppendArrayMeshSurface(directBuilt, sIdx, pType, surfArr, m, sName);
@@ -4134,6 +4028,7 @@ float eval_snow_sparkle(vec3 wp, vec3 pert_wn, vec3 view_dir, vec3 sun_dir, floa
 }
 
 void fragment() {
+    float pixel_m = max(length(dFdx(v_world_pos)), length(dFdy(v_world_pos)));
     vec4 w0 = max(v_w0, vec4(0.0));
     vec4 w1 = max(v_w1, vec4(0.0));
     float total = w0.x + w0.y + w0.z + w0.w + w1.x + w1.y + w1.z + w1.w;
@@ -4426,7 +4321,7 @@ void fragment() {
 
         float rock_rgh = 0.89;
         float lichen_elev_keep = 1.0 - smoothstep(3300.0, 3550.0, frag_elev_asl);
-        float lichen_keep = (1.0 - smoothstep(45.0, 95.0, v_cam_dist)) * smoothstep(0.25, 0.65, w0.z) * lichen_elev_keep;
+        float lichen_keep = (1.0 - smoothstep(0.016, 0.040, pixel_m)) * (1.0 - smoothstep(45.0, 95.0, v_cam_dist)) * smoothstep(0.25, 0.65, w0.z) * lichen_elev_keep;
         if (lichen_keep > 0.002 && v_world_norm.y > 0.12) {
             vec3 la1 = textureGrad(albedo_arr, vec3(lichen_uv_x, 9.0), dlx_dx, dlx_dy).rgb * tri_w.x
                      + textureGrad(albedo_arr, vec3(lichen_uv_y, 9.0), dly_dx, dly_dy).rgb * tri_w.y
@@ -4596,12 +4491,14 @@ void fragment() {
                                 * cos(v_tri_pos.z * 0.68 + v_tri_pos.x * 0.54));
         float m_fbm = fbm4(v_tri_pos * 0.42 + vec3(4.7, 1.2, 8.3));
         float canopy_shade = clamp(v_eco.y, 0.0, 1.0);
-        float trunk_prox = clamp(max(1.0 - v_eco.x, v_tree_well.x), 0.0, 1.0);
+        // Only crowns and tree wells supply needle litter. Contact AO
+        // includes shaded banks and rocks unrelated to litterfall.
+        float trunk_prox = clamp(v_tree_well.x, 0.0, 1.0);
 
         float duff_patch = clamp(m_n1 * 0.35 + m_n2 * 0.25 + m_fbm * 0.40, 0.0, 1.0);
         float dirt_bias = clamp(w0.y / max(wood_w, 0.001), 0.0, 1.0);
         duff_mask = clamp(
-            (w0.y + w0.x * v_tree_well.x * 0.85) * smoothstep(0.12, 0.58, canopy_shade * 1.05 + trunk_prox * 0.92 + dirt_bias * 0.34 + (duff_patch - 0.24) * 0.62),
+            max(canopy_shade, trunk_prox) * (w0.y + w0.x * v_tree_well.x * 0.85) * smoothstep(0.12, 0.58, canopy_shade * 1.05 + trunk_prox * 0.92 + dirt_bias * 0.34 + (duff_patch - 0.24) * 0.62),
             0.0, 0.94);
 
         float moss_patch = clamp(m_n1 * 0.40 + m_n2 * 0.20 + m_fbm * 0.40, 0.0, 1.0);
@@ -4645,7 +4542,7 @@ void fragment() {
             float decomp_n = fbm4(v_tri_pos * 1.85 + vec3(6.2, 1.7, 3.9));
             float needle_fleck = vnoise3(v_tri_pos * 34.0) * 0.55 + vnoise3(v_tri_pos * 74.0) * 0.45;
             vec3 old_humus = vec3(0.11, 0.095, 0.078) * (0.75 + 0.50 * dfl);
-            vec3 weathered_tan = mix(vec3(dfl), duff_alb, 0.28) * vec3(0.28, 0.255, 0.215);
+            vec3 weathered_tan = duff_alb * vec3(0.48, 0.42, 0.35); // [D] exposed needle reflectance
             vec3 fresh_needle = vec3(0.195, 0.150, 0.105) * (0.76 + 0.48 * needle_fleck);
             vec3 layered_duff = mix(old_humus, weathered_tan, smoothstep(0.25, 0.62, decomp_n));
             layered_duff = mix(layered_duff, fresh_needle, smoothstep(0.56, 0.80, needle_fleck * 0.60 + decomp_n * 0.40) * 0.58);
@@ -4789,13 +4686,17 @@ void fragment() {
         // Organic domain-warped granite strata joints & fissures (no straight-line polygonal Voronoi tile grid).
         vec3 p_m = wp * 0.009;
         vec3 w_m = vec3(fbm4(p_m + vec3(3.1, 7.2, 1.8)), fbm4(p_m + vec3(9.4, 2.5, 6.3)), fbm4(p_m + vec3(5.2, 8.9, 4.1))) - vec3(0.5);
-        vec3 p_d = wp * 0.055;
-        vec3 detail_warp = vec3(fbm4(p_d + vec3(1.7, 4.9, 8.2)), fbm4(p_d + vec3(6.1, 2.3, 9.7)), fbm4(p_d + vec3(4.4, 8.1, 3.5))) - vec3(0.5);
-        vec3 crag_p1 = vec3(wp.x * 0.042 + wp.y * 0.025, wp.y * 0.055, wp.z * 0.042 - wp.y * 0.022) + w_m * 1.9 + detail_warp * 0.85;
-        vec3 crag_p2 = vec3(wp.x * 0.115 - wp.y * 0.045, wp.y * 0.130, wp.z * 0.115 + wp.y * 0.040) + w_m * 1.4 + detail_warp * 1.15;
-        vec2 vor1 = voronoi3_edge(crag_p1);
-        vec2 vor2 = voronoi3_edge(crag_p2);
-        float slab_crack = (1.0 - smoothstep(0.015, 0.14, vor1.x)) * 0.58 + (1.0 - smoothstep(0.015, 0.12, vor2.x)) * 0.42;
+        float slab_crack = 0.0;
+        float crack_keep = 1.0 - smoothstep(0.8, 3.0, pixel_m);
+        if (crack_keep > 0.0) {
+            vec3 p_d = wp * 0.055;
+            vec3 detail_warp = vec3(fbm4(p_d + vec3(1.7, 4.9, 8.2)), fbm4(p_d + vec3(6.1, 2.3, 9.7)), fbm4(p_d + vec3(4.4, 8.1, 3.5))) - vec3(0.5);
+            vec3 crag_p1 = vec3(wp.x * 0.042 + wp.y * 0.025, wp.y * 0.055, wp.z * 0.042 - wp.y * 0.022) + w_m * 1.9 + detail_warp * 0.85;
+            vec3 crag_p2 = vec3(wp.x * 0.115 - wp.y * 0.045, wp.y * 0.130, wp.z * 0.115 + wp.y * 0.040) + w_m * 1.4 + detail_warp * 1.15;
+            vec2 vor1 = voronoi3_edge(crag_p1);
+            vec2 vor2 = voronoi3_edge(crag_p2);
+            slab_crack = crack_keep * ((1.0 - smoothstep(0.015, 0.14, vor1.x)) * 0.58 + (1.0 - smoothstep(0.015, 0.12, vor2.x)) * 0.42);
+        }
 
         float strata_var = fbm4(vec3(wp.x * 0.018 + wp.y * 0.032, wp.y * 0.048, wp.z * 0.018 - wp.y * 0.028) + w_m * 1.2);
         float talus_streak = fbm4(vec3(wp.x * 0.034, wp.y * 0.0085, wp.z * 0.034) + w_m * 0.55);
@@ -4841,6 +4742,7 @@ void fragment() {
 
     float dyn_snow_mod = 0.0;
     float dyn_wet_melt = 0.0;
+    float seep_albedo = 1.0;
     vec2 dyn_s_uv = (v_world_pos.xz - u_dyn_surface_origin_xz) / max(u_dyn_surface_span_m, 1.0);
     if (dyn_s_uv.x > 0.004 && dyn_s_uv.x < 0.996 && dyn_s_uv.y > 0.004 && dyn_s_uv.y < 0.996) {
         vec4 surf_st = texture(u_dyn_surface_tex, dyn_s_uv);
@@ -4850,23 +4752,13 @@ void fragment() {
         // Live subsurface Darcy seepage wetness (G): darker damp soil & slicker surface.
         float wet_seep = smoothstep(0.18, 0.92, surf_st.g);
         if (wet_seep > 0.002) {
-            alb *= mix(1.0, 0.44, wet_seep * 0.85);
+            seep_albedo = mix(1.0, 0.44, wet_seep * 0.85);
+            alb *= seep_albedo;
             rgh = mix(rgh, 0.34, wet_seep * 0.78);
         }
 
-        // Bed armoring / cobble exposure (B): scoured wet cobble bed texture.
-        float armor = smoothstep(0.12, 0.85, surf_st.b);
-        if (armor > 0.002) {
-            vec3 cob_a, cob_n;
-            sample_ground_layer(uv_base * 1.15, duv_b_dx * 1.15, duv_b_dy * 1.15, uv_macro, duv_m_dx, duv_m_dy, macro_w, stoch_w, 4.0, cob_a, cob_n);
-            cob_a *= vec3(0.24, 0.23, 0.21);
-            alb = mix(alb, cob_a, armor * 0.72);
-            nrm = mix(nrm, cob_n, armor * 0.68);
-            rgh = mix(rgh, 0.48, armor * 0.65);
-        }
-
-        // Freshly deposited loose gravel/sand bars (A): light tan alluvial sediment.
-        float dep_w = smoothstep(0.06, 0.72, surf_st.a);
+        // Freshly deposited loose gravel/sand bars (B): light tan alluvial sediment.
+        float dep_w = smoothstep(0.06, 0.72, surf_st.b);
         if (dep_w > 0.002) {
             vec3 dep_a, dep_n;
             sample_ground_layer(uv_base * 1.10, duv_b_dx * 1.10, duv_b_dy * 1.10, uv_macro, duv_m_dx, duv_m_dy, macro_w, stoch_w, 6.0, dep_a, dep_n);
@@ -4984,7 +4876,8 @@ void fragment() {
         float reg_wet_w = (sh_surf_depth_m > 0.004) ? 1.0 : mix(0.35, 1.0, sh_alpha_ch);
         float soil_mud_w = smoothstep(0.54, 0.94, sh_soil_sat) * sh_weight * bare_ground_w * reg_wet_w;
         if (soil_mud_w > 0.002) {
-            alb *= mix(1.0, 0.62, soil_mud_w * 0.86);
+            // Both fields describe the same wet soil. Apply the stronger attenuation once.
+            alb *= min(1.0, mix(1.0, 0.62, soil_mud_w * 0.86) / seep_albedo);
             rgh = mix(rgh, max(rgh * 0.78, 0.55), soil_mud_w * 0.80);
         }
         // Visible shallow 2 m meltwater trickles, rain puddles, wet hollows & spring exfiltration sheen (depth > 8 mm).
@@ -5157,7 +5050,7 @@ void light() {
         var mat = new ShaderMaterial { Shader = shader };
         mat.SetShaderParameter("albedo_arr", albedoArr);
         mat.SetShaderParameter("normal_arr", normalArr);
-        Image blankSurfImg = Image.CreateEmpty(4, 4, false, Image.Format.Rgba8);
+        Image blankSurfImg = Image.CreateEmpty(4, 4, false, Image.Format.Rgb8);
         blankSurfImg.Fill(new Color(0f, 0f, 0f, 0f));
         mat.SetShaderParameter("u_dyn_surface_tex", ImageTexture.CreateFromImage(blankSurfImg));
         mat.SetShaderParameter("u_dyn_surface_origin_xz", Vector2.Zero);
@@ -5567,6 +5460,7 @@ void vertex() {{
 }}
 
 void fragment() {{
+    float pixel_m = max(length(dFdx(v_world_pos)), length(dFdy(v_world_pos)));
     vec2 uv = UV * u_uv_scale + u_uv_offset;
     // Detect pale Colorado aspen bark via upper trunk sample; continuously remap V into [0, 0.78]
     // so clean aspen bark runs uniformly top-to-ground with zero basal seam or UV stretch.
@@ -5671,7 +5565,7 @@ void fragment() {{
         // 2 & 3. Crustose lichen across rocky hills, talus slopes, boulders, and crags below high alpine snowline
         float bio_elev_fade = (1.0 - smoothstep(3150.0, 3260.0, p_elev_asl)) * (1.0 - alpine_f);
         float cam_dist_fade = 1.0 - smoothstep(45.0, 90.0, length(v_world_pos - CAMERA_POSITION_WORLD));
-        float lichen_keep = (1.0 - smoothstep(3300.0, 3550.0, p_elev_asl)) * cam_dist_fade * (u_is_scree > 0.5 ? 0.60 : 1.0);
+        float lichen_keep = (1.0 - smoothstep(0.016, 0.040, pixel_m)) * (1.0 - smoothstep(3300.0, 3550.0, p_elev_asl)) * cam_dist_fade * (u_is_scree > 0.5 ? 0.60 : 1.0);
         float lichen_any = 0.0;
         if (lichen_keep > 0.002 && v_world_norm.y > 0.12) {{
             vec2 l_uv_x = v_world_pos.zy * 1.4;
@@ -7947,8 +7841,7 @@ void light() {
             "terrain" => TerrainMaterial?.Shader!,
             "snow_deform" => SnowDeformMaterial?.Shader!,
             "snow_clods" => SnowClodsMaterial?.Shader!,
-            "water" or "water_seep" => WaterSeepMaterial?.Shader!,
-            "hydrology_water" or "lake" or "hydrology_stream" or "stream" => HydrologyWaterMaterial?.Shader!,
+            "water" or "hydrology_water" or "lake" or "hydrology_stream" or "stream" => HydrologyWaterMaterial?.Shader!,
             "wet_river_rock" => WetRiverRockMaterial?.Shader!,
             "ground_seam" or "ground_seam_back" => s_groundSeamShaderCullBack,
             "ground_seam_double" => s_groundSeamShaderCullDisabled,
@@ -7968,8 +7861,7 @@ void light() {
             "terrain" => TerrainMaterial,
             "snow_deform" => SnowDeformMaterial,
             "snow_clods" => SnowClodsMaterial,
-            "water" or "water_seep" => WaterSeepMaterial,
-            "hydrology_water" or "lake" or "hydrology_stream" or "stream" => HydrologyWaterMaterial,
+            "water" or "hydrology_water" or "lake" or "hydrology_stream" or "stream" => HydrologyWaterMaterial,
             "wet_river_rock" => WetRiverRockMaterial,
             _ => null!,
         };
@@ -8147,12 +8039,7 @@ void light() {
             SnowClodsMaterial.SetShaderParameter(param, value);
             return 1;
         }
-        if (key is "water" or "water_seep")
-        {
-            WaterSeepMaterial.SetShaderParameter(param, value);
-            return 1;
-        }
-        if (key is "hydrology_water" or "lake" or "hydrology_stream" or "stream")
+        if (key is "water" or "hydrology_water" or "lake" or "hydrology_stream" or "stream")
         {
             HydrologyWaterMaterial.SetShaderParameter(param, value);
             return 1;

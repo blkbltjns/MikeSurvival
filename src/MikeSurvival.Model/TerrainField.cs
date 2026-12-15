@@ -17,14 +17,11 @@ public sealed class TerrainField : IDisposable
 {
     private static readonly Fraction TrailMaxSlopePct = Fraction.Of(16.5);
     private static readonly Fraction TrailMaxLocalSlopePct = Fraction.Of(18.0);
-    private static readonly Meter FFluvialClearanceMaxCarveMeters = Meter.Create(0.05);
-    private static readonly Fraction FFluvialClearanceMaxWetnessFrac = Fraction.Of(0.25);
-    private static readonly Fraction FFluvialClearanceWidthMult = Fraction.Of(1.45);
+    private static readonly Fraction FFluvialClearanceMaxWetnessFrac = EcohydrologySubCellState.SFc;
     private static readonly Fraction SnowMaxSlopePct = Fraction.Of(24.0);
     private static readonly Fraction SnowMaxLocalSlopePct = Fraction.Of(28.0);
     // Snow-line candidates above this elevation need the 1.5 m local slope before snow is assigned.
     private static readonly Meter TrueRockiesAlpineFineLowAslMeters = Meter.Create(3250.0);
-    private static readonly Fraction F52 = Fraction.Of(52.0);
     private static readonly Fraction F58 = Fraction.Of(58.0);
     private static readonly Fraction F78 = Fraction.Of(78.0);
     private static readonly Meter TrueRockiesTrailMaxAslMeters = Meter.Create(3320.0);
@@ -46,14 +43,6 @@ public sealed class TerrainField : IDisposable
     private static readonly Fraction FracturedFaceCoarseSlopePct = Fraction.Of(52.0);
     private static readonly Fraction FracturedFaceLocalSlopePct = Fraction.Of(100.0);
     private static readonly Fraction SaturatedBankWetnessFrac = Fraction.Of(0.60);
-    // Stems rooted on the bank are excluded only where the surface has been cut more than this below the pre-incision
-    // surface (scoured channel margin / cut bank) [D: ~one sapling root-collar height of seasonal scour].
-    private static readonly Meter EcoStemMaxBankCutMeters = Meter.Create(0.75);
-    // Bank-storage riparian water table [D]: lateral gradient floor 0.08 (alluvial valley bank-storage gradients 0.02-0.10;
-    // Winter 1998); perennial creek = Stage B 'Creek' class (Q >= 0.04 m3/s); willow/alder influence reach <= 30 m.
-    private static readonly Fraction BankStorageGradientFloorFrac = Fraction.Of(0.08);
-    private static readonly DischargeM3PerSec PerennialCreekMinDischarge = DischargeM3PerSec.M3PerSec(Fraction.Of(0.04));
-    private static readonly Meter BankStorageSearchRadiusMeters = Meter.Create(30.0);
     private static readonly Fraction DirtPatchBaseMoisture = Fraction.Of(0.40);
     private static readonly Fraction DirtPatchSteepBonus = Fraction.Of(0.06);
     private static readonly Fraction DirtPatchFellfieldBonus = Fraction.Of(0.10);
@@ -71,20 +60,15 @@ public sealed class TerrainField : IDisposable
     private static readonly Fraction F0_016 = Fraction.Of(0.016);
     private static readonly Fraction F0_02 = Fraction.Of(0.02);
     private static readonly Fraction F0_05 = Fraction.Of(0.05);
-    private static readonly Fraction F0_32 = Fraction.Of(0.32);
-    private static readonly Fraction F0_44 = Fraction.Of(0.44);
     private static readonly Fraction F0_5 = Fraction.Of(0.5);
-    private static readonly Fraction F0_82 = Fraction.Of(0.82);
     private static readonly Fraction F2 = Fraction.Of(2.0);
     private static readonly Fraction F2_03 = Fraction.Of(2.03);
     private static readonly Fraction F2_4 = Fraction.Of(2.4);
     private static readonly Fraction F6 = Fraction.Of(6.0);
     private static readonly Fraction F6_1 = Fraction.Of(6.1);
-    private static readonly Fraction F9 = Fraction.Of(9.0);
     private static readonly Fraction F10 = Fraction.Of(10.0);
     private static readonly Fraction F14 = Fraction.Of(14.0);
     private static readonly Fraction F15 = Fraction.Of(15.0);
-    private static readonly Fraction F16 = Fraction.Of(16.0);
     private static readonly Fraction F22_5 = Fraction.Of(22.5);
     private static readonly Fraction F25 = Fraction.Of(25.0);
     private static readonly Fraction F67_5 = Fraction.Of(67.5);
@@ -109,6 +93,7 @@ public sealed class TerrainField : IDisposable
 
     /// <summary>Canonical 64-bit unsigned world seed shared across hydrology, weather, and ecohydrology.</summary>
     public ulong WorldSeed => unchecked((ulong)(uint)Seed);
+    private readonly EcoWindClimate _windClimate;
 
     /// <summary>Reference sea-level datum (m ASL) corresponding to local ground Y = 0 m.</summary>
     public Meter ValleyDatumAslMeters { get; }
@@ -119,13 +104,11 @@ public sealed class TerrainField : IDisposable
     /// <summary>Front Range structural geology, regolith thickness, and buried lag-boulder catalog.</summary>
     public RockiesGeologyField Geology { get; }
 
-    /// <summary>Hydrology facade coupled directly to Stage A/Stage B terrain and geology.</summary>
-    public HydrologyField Hydrology { get; }
 
     /// <summary>Continuous 2 m Stage B two-layer (regolith + bedrock) fluvial erosion-to-equilibrium solver.</summary>
     public LocalFluvialErosionField LocalFluvialErosion { get; }
 
-    /// <summary>Sparse active-block 2D shallow-water solver coupled to <see cref="Hydrology"/> for local obstacles and bed edits.</summary>
+    /// <summary>Sparse active-block 2D shallow-water solver coupled to the live watershed for local obstacles and bed edits.</summary>
     public DynamicWaterField DynamicWater { get; }
 
     /// <summary>Shared Front Range weather model (attached by <see cref="TerrainWorld"/> / <see cref="DynamicWater"/> or lazily created from <see cref="Seed"/>).</summary>
@@ -172,7 +155,7 @@ public sealed class TerrainField : IDisposable
                         SampleEcoSiteCondition,
                         waterYearStartWorldTime: wyStart,
                         metSampler: metSampler,
-                        stemPlacementFilter: IsEcoStemSiteClear);
+                        stemPlacementFilter: IsEcoStemSiteClear) { WindClimate = _windClimate };
                     if (Volatile.Read(ref _unified2mHydrology) is { } unified)
                         BindUnified2mProvidersToEcohydrology(eco, unified);
                     Volatile.Write(ref _ecohydrology, eco);
@@ -208,6 +191,10 @@ public sealed class TerrainField : IDisposable
     {
         lock (_couplingLock)
         {
+            // Retire the source's publication count so detaching its first
+            // publication cannot leave the same cache key as the dry state.
+            int published = (_unified2mHydrology as IWaterSectionSource)?.PublicationRevision ?? 0;
+            if (published != 0) Interlocked.Add(ref _unified2mHydrologyRevision, published);
             Volatile.Write(ref _unified2mHydrology, source);
             if (Volatile.Read(ref _ecohydrology) is { } eco)
                 BindUnified2mProvidersToEcohydrology(eco, source);
@@ -238,43 +225,37 @@ public sealed class TerrainField : IDisposable
     public bool SpinUpEcohydrologyOnStageBCommit { get; set; }
 
     /// <summary>
-    /// Ensures Stage A L8 and continuous 2 m Stage B coverage for the player's active sub-basin
-    /// and its L8-bounded upstream feeders around (<paramref name="xMeters"/>, <paramref name="zMeters"/>).
+    /// Ensure Stage A and the complete historical watershed containing the point.
     /// </summary>
     public StageBCoverageStatus EnsureStageBActiveSubBasinAround(
         Meter xMeters,
         Meter zMeters,
-        bool includeUpstreamFeedersInL8 = true,
         bool waitForEcohydrologyIdle = true)
     {
         UpdateEcoSpinUpFocus(xMeters, zMeters);
-        StageBCoverageStatus status = LocalFluvialErosion.StageBCoverage.EnsureActiveSubBasinAndFeedersAround(xMeters, zMeters, includeUpstreamFeedersInL8);
+        StageBCoverageStatus status = LocalFluvialErosion.StageBCoverage.EnsureActiveSubBasinAround(xMeters, zMeters);
         if (SpinUpEcohydrologyOnStageBCommit && waitForEcohydrologyIdle)
             WaitForEcohydrologyWorkerIdle();
         return status;
     }
 
     /// <summary>
-    /// Ensures Stage A L8 and continuous 2 m Stage B coverage across all natural sub-basins intersecting
-    /// the player's L8 (13,122 m) square around (<paramref name="xMeters"/>, <paramref name="zMeters"/>)
-    /// in upstream-to-downstream topological order.
+    /// Solve every independent watershed in the point's fixed L8 sector.
     /// </summary>
     public StageBCoverageStatus EnsureStageBL8CoverageAround(
         Meter xMeters,
         Meter zMeters,
-        bool includeUpstreamFeedersInL8 = true,
         Action<int, int>? progressCallback = null)
     {
         UpdateEcoSpinUpFocus(xMeters, zMeters);
-        StageBCoverageStatus status = LocalFluvialErosion.StageBCoverage.EnsureL8CoverageAround(xMeters, zMeters, includeUpstreamFeedersInL8, progressCallback);
+        StageBCoverageStatus status = LocalFluvialErosion.StageBCoverage.EnsureL8CoverageAround(xMeters, zMeters, progressCallback);
         if (SpinUpEcohydrologyOnStageBCommit)
             WaitForEcohydrologyWorkerIdle();
         return status;
     }
 
     /// <summary>
-    /// Non-blocking FIFO enqueue of continuous 2 m Stage B L8 coverage (active sub-basin + L8-bounded
-    /// upstream feeders and remaining L8 sub-basins) centered on (<paramref name="xMeters"/>, <paramref name="zMeters"/>).
+    /// Queue the point's watershed and advance coverage of its fixed L8 sector.
     /// </summary>
     public void EnqueueStageBL8CoverageAround(Meter xMeters, Meter zMeters)
     {
@@ -290,7 +271,7 @@ public sealed class TerrainField : IDisposable
     }
 
     /// <summary>
-    /// Spins up Stage 4 (300-year Ecohydrology forest history) in parallel across all L3 (54 m) interior
+    /// Spins up Stage 4 (300-year Ecohydrology forest history) in parallel across all published core L3 (54 m)
     /// cells of <paramref name="basin"/>. Cells within near 3D streaming range of the focus remain
     /// materialized; distant L8 cells are compacted to exact <see cref="EcoCompactedCellSummary"/> storage.
     /// </summary>
@@ -323,6 +304,9 @@ public sealed class TerrainField : IDisposable
 
             long ix = cells[i].Ix;
             long iz = cells[i].Iz;
+            // Outside contributors are private to this hydrological domain.
+            // Their public ecology belongs to their own sector.
+            if (!StageBCoverageManager.OwnsPublicPage(basin,ix,iz)) return;
             int l3x = checked((int)ix);
             int l3z = checked((int)iz);
             if (!eco.HasCell(l3x, l3z))
@@ -336,35 +320,6 @@ public sealed class TerrainField : IDisposable
                 }
             }
         });
-    }
-
-    /// <summary>
-    /// Completes Stage A (L9 Voronoi topography), Stage B (all natural sub-basins in the player's L8 square
-    /// unpacked strictly into uniform L3 containers), and Stage 4 (300-year Ecohydrology spin-up across all
-    /// solved L8 sub-basins) centered on (<paramref name="xMeters"/>, <paramref name="zMeters"/>).
-    /// </summary>
-    public void EnsureFullL8SpinUpAround(
-        Meter xMeters,
-        Meter zMeters,
-        bool includeUpstreamFeedersInL8 = true,
-        Action<int, int>? progressCallback = null)
-    {
-        UpdateEcoSpinUpFocus(xMeters, zMeters);
-        EnsureStageAL9CoverageAround(xMeters, zMeters);
-        StageBCoverageManager stageB = LocalFluvialErosion.StageBCoverage;
-        stageB.EnsureL8CoverageAround(xMeters, zMeters, includeUpstreamFeedersInL8, progressCallback);
-        stageB.GetL8SubBasins(
-            xMeters,
-            zMeters,
-            out List<UnifiedSubBasinDescriptor> orderedL8,
-            out _,
-            out _,
-            includeUpstreamFeedersInL8);
-        for (int i = 0; i < orderedL8.Count; i++)
-        {
-            if (stageB.IsSubBasinSolved(orderedL8[i].Id))
-                SpinUpEcohydrologyForSubBasin(orderedL8[i]);
-        }
     }
 
     private void UpdateEcoSpinUpFocus(Meter xMeters, Meter zMeters)
@@ -519,10 +474,11 @@ public sealed class TerrainField : IDisposable
         => TrySampleUnified2mClimateSummary(xMeters, zMeters, out UnifiedCell2mClimateSummary s) ? s : default;
 
     /// <summary>Monotonic revision incremented whenever external 2 m GPU hydrology attachments or terrain deltas change (excludes <see cref="DynamicWater"/>'s own surface revision).</summary>
-    public int Unified2mHydrologyRevision => Volatile.Read(ref _unified2mHydrologyRevision);
+    public int Unified2mHydrologyRevision => unchecked(Volatile.Read(ref _unified2mHydrologyRevision)
+        + (Volatile.Read(ref _unified2mHydrology) is IWaterSectionSource source ? source.PublicationRevision : 0));
 
     /// <summary>Monotonic revision incremented whenever 2 m hydrology attachments/deltas or dynamic water surface state changes.</summary>
-    public int WaterStageRevision => DynamicWater.SurfaceStateRevision + Unified2mHydrologyRevision;
+    public int WaterStageRevision => DynamicWater.SurfaceStateRevision;
 
     /// <summary>Monotonic revision incremented whenever any L3 (54 m) ecohydrology cell adds, recruits, or fells features.</summary>
     public int CellFeatureRevision => Volatile.Read(ref _ecohydrology)?.GlobalCellFeatureRevision ?? 0;
@@ -593,6 +549,7 @@ public sealed class TerrainField : IDisposable
     public TerrainField(int Seed = 20260412)
     {
         this.Seed = Seed;
+        _windClimate = new EcoWindClimate(Seed);
         _ownsSharedStaticTerrain = true;
         VoronoiTerrain = new VoronoiRockiesTerrain(Seed, VoronoiRockiesTerrain.DefaultValleyDatumAslMeters);
         ValleyDatumAslMeters = VoronoiTerrain.ValleyDatumAslMeters;
@@ -603,7 +560,6 @@ public sealed class TerrainField : IDisposable
             Seed,
             SampleStaticElevationMeters,
             valleyDatumAslMeters: ValleyDatumAslMeters);
-        Hydrology = new HydrologyField(this);
         LocalFluvialErosion = new LocalFluvialErosionField(this);
         LocalFluvialErosion.StageBCoverage.SubBasinCommitted += OnStageBSubBasinCommitted;
         DynamicWater = new DynamicWaterField(this, Geology);
@@ -613,6 +569,7 @@ public sealed class TerrainField : IDisposable
     {
         if (sharedStaticTemplate is null) throw new ArgumentNullException(nameof(sharedStaticTemplate));
         Seed = sharedStaticTemplate.Seed;
+        _windClimate = sharedStaticTemplate._windClimate;
         _ownsSharedStaticTerrain = false;
         VoronoiTerrain = sharedStaticTemplate.VoronoiTerrain;
         ValleyDatumAslMeters = sharedStaticTemplate.ValleyDatumAslMeters;
@@ -620,7 +577,6 @@ public sealed class TerrainField : IDisposable
         _seedMoisture = sharedStaticTemplate._seedMoisture;
         _seedTrail = sharedStaticTemplate._seedTrail;
         Geology = sharedStaticTemplate.Geology;
-        Hydrology = new HydrologyField(this);
         LocalFluvialErosion = new LocalFluvialErosionField(sharedStaticTemplate.LocalFluvialErosion.StageBCoverage);
         DynamicWater = new DynamicWaterField(this, Geology);
     }
@@ -639,6 +595,37 @@ public sealed class TerrainField : IDisposable
     /// </summary>
     public Meter SampleMacroElevationMeters(Meter xMeters, Meter zMeters)
         => RawElevationAt(xMeters, zMeters);
+
+    /// <summary>
+    /// Strictly non-solving outer horizon elevation query: uses frozen Stage A L2 pages within
+    /// covered L9 terrain and pure O(1) tectonic relief beyond L9 (never queues strip solves).
+    /// </summary>
+    public Meter SampleHorizonElevationMeters(Meter xMeters, Meter zMeters)
+        => Meter.Meters(VoronoiTerrain.SampleHorizonElevationLocalMeters(xMeters, zMeters)
+            .Meters().LimitTo(_minSeaLevelLocalMeters, FMaxElev));
+
+    /// <summary>
+    /// Strictly non-solving outer horizon surface classification using
+    /// <see cref="SampleHorizonElevationMeters"/> gradients.
+    /// </summary>
+    public string SampleHorizonSurfaceAt(Meter xMeters, Meter zMeters, Meter? gradientStepMeters = null)
+    {
+        Fraction x = xMeters.Meters();
+        Fraction z = zMeters.Meters();
+        Meter elevM = SampleHorizonElevationMeters(xMeters, zMeters);
+        Fraction h = elevM.Meters();
+        Fraction step = (gradientStepMeters ?? Meter.Meters(GradientCoarseStepMeters)).Meters();
+        Fraction twoStep = F2 * step;
+        Fraction dhdx = (SampleHorizonElevationMeters(Meter.Meters(x + step), zMeters).Meters()
+                       - SampleHorizonElevationMeters(Meter.Meters(x - step), zMeters).Meters()) / twoStep;
+        Fraction dhdz = (SampleHorizonElevationMeters(xMeters, Meter.Meters(z + step)).Meters()
+                       - SampleHorizonElevationMeters(xMeters, Meter.Meters(z - step)).Meters()) / twoStep;
+        Fraction slope = (dhdx * dhdx + dhdz * dhdz).Sqrt();
+        Fraction slopePct = slope * F100;
+        Fraction northFacing = slope > F0_02 ? dhdz / slope : Fraction.Zero;
+        WaterSample dry = WaterSample.Dry(elevM);
+        return ClassifySurface(xMeters, zMeters, x, z, h, slopePct, slopePct, slopePct, northFacing, in dry, allowRoad: false);
+    }
 
     /// <summary>
     /// Fast macro-horizon surface classification using Stage A elevation and raw gradients
@@ -680,83 +667,27 @@ public sealed class TerrainField : IDisposable
     }
 
     /// <summary>
-    /// Non-solving Stage A fallback elevation and static water sample for distant cells whose
+    /// Non-solving terrain and published water sample for distant cells whose
     /// Stage B 3x3 L3 neighborhood has not yet committed: uses solved Stage B cells where already
-    /// available and otherwise falls back cleanly to Stage A raw elevation and standing lakes
+    /// available and otherwise falls back cleanly to raw terrain without assigning water
     /// without triggering synchronous Stage B solves.
     /// </summary>
-    public void SampleStageAFallbackElevationAndStaticWater(
+    public void SampleAvailableBedAndWatershedWater(
         Meter xMeters,
         Meter zMeters,
         out Meter elevationMeters,
         out WaterSample staticWater)
     {
         if (LocalFluvialErosion.StageBCoverage.TrySampleSolvedAt(
-                xMeters, zMeters, includeGeology: false, flowScaleFrac: Fraction.One, out LocalFluvialSample solved))
+                xMeters, zMeters, includeGeology: false, out LocalFluvialSample solved))
         {
-            Meter solvedBedM = solved.SurfaceElevMeters;
-            bool hasLake = Hydrology.TrySampleStandingLakeAt(
-                xMeters, zMeters, solvedBedM, solved.BedCarveMeters,
-                out WaterSample lakeSample, out Fraction lakeShoreWetness);
-            if (hasLake && (!solved.IsSubmerged || lakeSample.WaterSurfaceMeters >= solved.WaterSurfaceMeters - Meter.Create(0.25)))
-            {
-                staticWater = lakeSample;
-            }
-            else
-            {
-                WaterSample streamOrDry = LocalFluvialErosion.ToWaterSample(in solved, solvedBedM);
-                staticWater = !streamOrDry.IsSubmerged && lakeShoreWetness > streamOrDry.WetnessFrac
-                    ? new WaterSample(
-                        WaterKind.None,
-                        streamOrDry.WaterSurfaceMeters,
-                        Meter.Zero,
-                        Meter.Zero,
-                        streamOrDry.BedCarveMeters,
-                        SpeedMps.Zero,
-                        DischargeM3PerSec.Zero,
-                        Fraction.Zero,
-                        Fraction.Zero,
-                        lakeShoreWetness,
-                        ChannelSlope.Zero,
-                        FroudeNumber.Zero)
-                    : streamOrDry;
-            }
-            Fraction hSolved = solvedBedM.Meters();
-            if (DynamicWater.HasBedEdits)
-                hSolved = (hSolved + DynamicWater.SampleBedDeltaMeters(xMeters, zMeters).Meters()).LimitTo(_minSeaLevelLocalMeters, FMaxElev);
-            elevationMeters = Meter.Meters(hSolved);
+            SampleWatershedCellCore(xMeters,zMeters,in solved,out Meter solvedBedM,out staticWater,out _);
+            elevationMeters = solvedBedM;
             return;
         }
 
         Meter rawBedM = RawElevationAt(xMeters, zMeters);
-        bool hasStageALake = Hydrology.TrySampleStandingLakeAt(
-            xMeters, zMeters, rawBedM, Meter.Zero,
-            out WaterSample stageALakeSample, out Fraction stageALakeShoreWetness);
-        if (hasStageALake)
-        {
-            staticWater = stageALakeSample;
-        }
-        else if (stageALakeShoreWetness > Fraction.Zero)
-        {
-            staticWater = new WaterSample(
-                WaterKind.None,
-                rawBedM,
-                Meter.Zero,
-                Meter.Zero,
-                Meter.Zero,
-                SpeedMps.Zero,
-                DischargeM3PerSec.Zero,
-                Fraction.Zero,
-                Fraction.Zero,
-                stageALakeShoreWetness,
-                ChannelSlope.Zero,
-                FroudeNumber.Zero);
-        }
-        else
-        {
-            staticWater = WaterSample.Dry(rawBedM);
-        }
-
+        staticWater = WaterSample.Dry(rawBedM);
         Fraction h = rawBedM.Meters();
         if (DynamicWater.HasBedEdits)
             h = (h + DynamicWater.SampleBedDeltaMeters(xMeters, zMeters).Meters()).LimitTo(_minSeaLevelLocalMeters, FMaxElev);
@@ -765,19 +696,17 @@ public sealed class TerrainField : IDisposable
 
     /// <summary>
     /// Single-pass effective bed elevation (including persisted dynamic bed edits) and authoritative
-    /// static/watershed water sample (excluding transient live 2D <see cref="DynamicWater"/> waves/eddies)
-    /// for deterministic cell terrain and static water-surface meshes.
+    /// watershed sample
+    /// for terrain and watershed water-surface meshes.
     /// </summary>
-    public void SampleElevationAndStaticWater(
+    public void SampleElevationAndWatershedWater(
         Meter xMeters,
         Meter zMeters,
         out Meter elevationMeters,
         out WaterSample staticWater)
     {
-        SampleStaticCell(xMeters, zMeters, out Meter staticBedM, out staticWater);
+        SampleWatershedCell(xMeters, zMeters, out Meter staticBedM, out staticWater);
         Fraction h = staticBedM.Meters();
-        if (DynamicWater.HasBedEdits)
-            h = (h + DynamicWater.SampleBedDeltaMeters(xMeters, zMeters).Meters()).LimitTo(_minSeaLevelLocalMeters, FMaxElev);
         elevationMeters = Meter.Meters(h);
     }
 
@@ -801,13 +730,8 @@ public sealed class TerrainField : IDisposable
         Fraction slope = (coarseDhDx * coarseDhDx + coarseDhDz * coarseDhDz).Sqrt();
         Fraction slopePct = slope * F100;
 
-        if (water.IsSubmerged || water.WetnessFrac > F0_32)
-        {
-            if (water.Kind is WaterKind.Creek or WaterKind.Rill or WaterKind.River)
-                return "gravel";
-            if (water.IsSubmerged || water.WetnessFrac >= SaturatedBankWetnessFrac)
-                return ClassifySaturatedGround(in water, slopePct);
-        }
+        if (water.IsSubmerged || water.WetnessFrac >= SaturatedBankWetnessFrac)
+            return ClassifySaturatedGround(xMeters,zMeters);
 
         Fraction northFacing = slope > F0_02 ? coarseDhDz / slope : Fraction.Zero;
         return ClassifySurface(xMeters, zMeters, x, z, h, slopePct, fineSlopePct, oneMeterSlopePct, northFacing, in water);
@@ -816,9 +740,7 @@ public sealed class TerrainField : IDisposable
     /// <summary>Hydrologic water sample (tarn, lake, rill, creek, river, depth, velocity, wetness) at (X, Z).</summary>
     public WaterSample WaterAt(Meter XMeters, Meter ZMeters)
     {
-        if (DynamicWater.HasActiveBlocks && DynamicWater.TrySampleWater(XMeters, ZMeters, out WaterSample dynSample))
-            return dynSample;
-        return SampleStaticWater(XMeters, ZMeters);
+        return DynamicWater.SampleNaturalPointWater(XMeters, ZMeters);
     }
 
     /// <summary>Static carved elevation before dynamic bed edits (used by <see cref="DynamicWaterField"/>).</summary>
@@ -867,12 +789,18 @@ public sealed class TerrainField : IDisposable
     /// center-point site stencil without triggering 300-yr spin-up, Stage B solves, or persistent allocations.
     /// </summary>
     public EcoCompactedCellSummary SampleFarCanopySummary(int subX, int subZ)
+        => SampleFarCanopySummary(subX, subZ, useHorizonElevation: false);
+
+    public EcoCompactedCellSummary SampleFarCanopySummary(int subX, int subZ, bool useHorizonElevation)
     {
         EcohydrologyField? eco = Volatile.Read(ref _ecohydrology);
         if (eco is not null && eco.TryGetCellSummary(subX, subZ, out EcoCompactedCellSummary liveSummary))
             return liveSummary;
 
-        EquilibriumCanopyProfile prof = GetOrComputeEquilibriumCanopyProfile(subX, subZ);
+        // A horizon estimate can precede Stage A coverage. Keep it out of the physical canopy cache.
+        EquilibriumCanopyProfile prof = useHorizonElevation
+            ? ComputeEquilibriumCanopyProfile(subX, subZ, useHorizonElevation: true)
+            : GetOrComputeEquilibriumCanopyProfile(subX, subZ);
         Fraction doy = ComputeFractionalDayOfYearForAttachedWeather();
         EvaluateSeasonalGuildLais(
             in prof, doy,
@@ -929,23 +857,26 @@ public sealed class TerrainField : IDisposable
         return computed;
     }
 
-    private EquilibriumCanopyProfile ComputeEquilibriumCanopyProfile(int subX, int subZ)
+    private EquilibriumCanopyProfile ComputeEquilibriumCanopyProfile(int subX, int subZ, bool useHorizonElevation = false)
     {
         Meter wxM = WorldGrid.CoordCenterMeters(WorldGridLevel.L3, subX);
         Meter wzM = WorldGrid.CoordCenterMeters(WorldGridLevel.L3, subZ);
         Fraction x = wxM.Meters();
         Fraction z = wzM.Meters();
 
-        Fraction hC = SampleRawHeight(x, z);
+        Fraction Height(Fraction sampleX, Fraction sampleZ) => useHorizonElevation
+            ? SampleHorizonElevationMeters(Meter.Meters(sampleX), Meter.Meters(sampleZ)).Meters()
+            : SampleRawHeight(sampleX, sampleZ);
+        Fraction hC = Height(x, z);
         Meter rawElev = Meter.Meters(hC);
         Meter aslM = Geology.SampleEffectiveAslMeters(rawElev);
 
         Fraction stepM = GradientCoarseStepMeters;
         Fraction twoStep = F2 * stepM;
-        Fraction hXp = SampleRawHeight(x + stepM, z);
-        Fraction hXm = SampleRawHeight(x - stepM, z);
-        Fraction hZp = SampleRawHeight(x, z + stepM);
-        Fraction hZm = SampleRawHeight(x, z - stepM);
+        Fraction hXp = Height(x + stepM, z);
+        Fraction hXm = Height(x - stepM, z);
+        Fraction hZp = Height(x, z + stepM);
+        Fraction hZm = Height(x, z - stepM);
         Fraction dhdx = (hXp - hXm) / twoStep;
         Fraction dhdz = (hZp - hZm) / twoStep;
         Fraction slopeSq = dhdx * dhdx + dhdz * dhdz;
@@ -963,7 +894,11 @@ public sealed class TerrainField : IDisposable
         if (rockFade > Fraction.Zero)
             regolithM = Meter.Meters(ModelMath.Lerp(regolithM.Meters(), RockPocketRegolithMeters.Meters(), rockFade));
 
-        Fraction valleyMoist = ComputeRawValleyMoistureFrac(x, z);
+        AreaM2 drainageArea = useHorizonElevation
+            ? VoronoiTerrain.SampleKnownHorizonDrainageAreaM2(wxM, wzM)
+            : VoronoiTerrain.SampleDrainageAreaM2(wxM, wzM);
+        Fraction valleyMoist = ModelMath.SmoothStep(Fraction.Of(80_000.0), Fraction.Of(2_500_000.0), drainageArea.SquareMeters())
+            * Fraction.Of(0.24);
         Fraction aspectMoist = Fraction.Of(0.11) * aspectNorthCos;
         Fraction slopeDrain = Fraction.Of(0.18) * ModelMath.SmoothStep(Fraction.Of(0.12), Fraction.Of(0.55), slope);
         Fraction moistureNoise = (Fbm2(x * F0_016, z * F0_016, _seedMoisture) - F0_5) * Fraction.Of(0.14);
@@ -987,7 +922,7 @@ public sealed class TerrainField : IDisposable
             equilSoilSaturationFrac: equilSat,
             meanWindSpeedMps: meanWind,
             gustWindSpeedMps: gustWind,
-            prevailingWindYawRad: AngleRad.Radians(Fraction.Of(0.35)),
+            prevailingWindYawRad: default, // Annual thermal summary does not depend on direction.
             isFluvialChannel: false,
             worldXMeters: wxM,
             worldZMeters: wzM);
@@ -1300,6 +1235,32 @@ public sealed class TerrainField : IDisposable
         return false;
     }
 
+    public Meter SampleSurfaceIceMeters(Meter xMeters, Meter zMeters)
+        => Unified2mHydrology is ISurfaceWaterColumns columns
+            ? columns.SampleSurfaceIceMeters(xMeters, zMeters) : Meter.Zero;
+
+    internal void PublishWaterInputs()
+    {
+        if (Unified2mHydrology is ISurfaceWaterColumns columns)
+            columns.PublishResidentHydrology();
+    }
+
+    internal void ApplyWaterDepth2m(Meter xMeters, Meter zMeters, Meter depthMeters,
+        Meter? targetSurfaceMeters, Fraction? coverageFrac = null)
+    {
+        if (Unified2mHydrology is not ISurfaceWaterColumns columns ||
+            !columns.ApplyWaterDepth2m(xMeters,zMeters,depthMeters,targetSurfaceMeters + ValleyDatumAslMeters,coverageFrac ?? Fraction.One))
+            throw new InvalidOperationException("A water input requires a loaded watershed column.");
+        Interlocked.Increment(ref _unified2mHydrologyRevision);
+    }
+
+    internal void ApplyObstacleHeight2m(Meter xMeters, Meter zMeters, Meter signedHeightMeters)
+    {
+        if (Unified2mHydrology is ISurfaceWaterColumns columns &&
+            columns.ApplyObstacleHeight2m(xMeters, zMeters, signedHeightMeters))
+            Interlocked.Increment(ref _unified2mHydrologyRevision);
+    }
+
     /// <summary>
     /// Forwards a player-dug trench, berm, or log-dam 2 m terrain elevation edit into the attached
     /// <see cref="Unified2mHydrology"/> solver and increments <see cref="WaterStageRevision"/>.
@@ -1351,30 +1312,15 @@ public sealed class TerrainField : IDisposable
         if (rockFade > Fraction.Zero)
             regolithM = Meter.Meters(ModelMath.Lerp(regolithM.Meters(), RockPocketRegolithMeters.Meters(), rockFade));
 
-        // Pure Stage A Voronoi drainage area, discharge, and cirque-tarn lookup (O(1), strictly observer-independent).
-        VoronoiRockiesSample vSample = VoronoiTerrain.SampleAt(xMeters, zMeters);
-        bool hasLake = vSample.CirqueTarnDepthMeters > Meter.Zero
-            && (vSample.CirqueTarnSurfaceAslMeters - ValleyDatumAslMeters) > localElev;
-        DischargeM3PerSec stageAQ = vSample.MeanAnnualDischargeM3PerSec;
-        // Only standing water (cirque tarn) makes the whole 18 m tile non-woody. Flowing channels are excluded stem-by-stem
-        // from the Stage B channel footprint (IsEcoStemSiteClear), so banks and bars keep willow/alder and conifers.
-        bool isFluvial = hasLake;
-
-        Fraction drainBoost = ModelMath.SmoothStep(
-            Fraction.Of(80_000.0), Fraction.Of(2_500_000.0), vSample.DrainageAreaM2.SquareMeters()) * Fraction.Of(0.24);
-        Fraction streamBoost = ModelMath.SmoothStep(
-            Fraction.Of(0.008), Fraction.Of(0.15), stageAQ.CubicMetersPerSec()) * Fraction.Of(0.32);
-        Fraction riparianBoost = Fraction.Max(drainBoost, streamBoost);
-        if (hasLake)
-            riparianBoost = Fraction.Max(riparianBoost, Fraction.Of(0.35));
-
+        bool isFluvial = TrySampleUnified2mClimateSummary(xMeters,zMeters,out var hydroperiod)
+            && EcohydrologySpinupEngine.ExcludesTerrestrialStems(in hydroperiod);
         Fraction aspectMoist = Fraction.Of(0.11) * aspectNorthCos;
         Fraction slopeDrain = Fraction.Of(0.18) * ModelMath.SmoothStep(Fraction.Of(0.12), Fraction.Of(0.55), slope);
         Fraction moistureNoise = (Fbm2(x * F0_016, z * F0_016, _seedMoisture) - F0_5) * Fraction.Of(0.14);
-        Fraction equilSat = (Fraction.Of(0.46) + aspectMoist + riparianBoost + moistureNoise - slopeDrain)
+        Fraction equilSat = (Fraction.Of(0.46) + aspectMoist + moistureNoise - slopeDrain)
             .LimitTo(Fraction.Of(0.20), Fraction.Of(0.92));
-        equilSat = Fraction.Max(equilSat, ComputeBankStorageSaturationFrac(xMeters, zMeters, regolithM, slope))
-            .LimitTo(Fraction.Of(0.20), Fraction.Of(0.92));
+        if (hydroperiod.HasObservation)
+            equilSat = hydroperiod.MeanGrowingSeasonSoilSatFrac;
 
         Fraction elevWindT = ModelMath.SmoothStep(Meter.Create(2900.0), Meter.Create(3600.0), aslM);
         SpeedMps meanWind = SpeedMps.Mps(ModelMath.Lerp(Fraction.Of(3.0), Fraction.Of(10.8), elevWindT));
@@ -1392,44 +1338,10 @@ public sealed class TerrainField : IDisposable
             equilSoilSaturationFrac: equilSat,
             meanWindSpeedMps: meanWind,
             gustWindSpeedMps: gustWind,
-            prevailingWindYawRad: AngleRad.Radians(Fraction.Of(0.35)),
+            prevailingWindYawRad: _windClimate.At(xMeters, zMeters).PrevailingYawRad,
             isFluvialChannel: isFluvial,
             worldXMeters: xMeters,
             worldZMeters: zMeters);
-    }
-
-    /// <summary>
-    /// Bank-storage riparian saturation (the CPU counterpart of the 2 m capillary wetting in
-    /// ecohydrology-design.md section 3 A.3): the alluvial water table sits at the stage of the nearest perennial
-    /// creek and rises away from the bank at the larger of the ground slope and a bank-storage gradient floor, so
-    /// the water-table depth below ground is z_wt = d_bank * max(slope, gradient) and the root-zone saturation is the
-    /// exact inverse of <see cref="EcohydrologySubCellState"/>'s S_sat to z_wt relation. Read-only on solved Stage B.
-    /// </summary>
-    private Fraction ComputeBankStorageSaturationFrac(Meter xMeters, Meter zMeters, Meter regolithM, Fraction slopeFrac)
-    {
-        if (regolithM <= Meter.Zero
-            || !LocalFluvialErosion.StageBCoverage.TryFindNearestStreamSolved(xMeters, zMeters, BankStorageSearchRadiusMeters, out NearestStreamSample nearest)
-            || !nearest.Found
-            || nearest.DischargeM3PerSec < PerennialCreekMinDischarge)
-            return Fraction.Zero;
-
-        Fraction halfW = (nearest.ChannelWidthMeters.Meters() * F0_5)
-            .Max(HydrologyField.MinResolvableBedHalfWidthFraction);
-        Fraction bankDistance = Fraction.Max(Fraction.Zero, nearest.DistanceMeters.Meters() - halfW);
-        Fraction waterTableDepth = bankDistance * Fraction.Max(slopeFrac, BankStorageGradientFloorFrac);
-        Fraction regolith = regolithM.Meters();
-        if (waterTableDepth >= regolith)
-            return Fraction.Zero;
-
-        return EcohydrologySubCellState.SFc
-            + (Fraction.One - EcohydrologySubCellState.SFc) * (Fraction.One - waterTableDepth / regolith);
-    }
-
-    private Fraction ComputeRawValleyMoistureFrac(Fraction xMeters, Fraction zMeters)
-    {
-        AreaM2 drainArea = VoronoiTerrain.SampleDrainageAreaM2(Meter.Meters(xMeters), Meter.Meters(zMeters));
-        return ModelMath.SmoothStep(Fraction.Of(80_000.0), Fraction.Of(2_500_000.0), drainArea.SquareMeters())
-            * Fraction.Of(0.24);
     }
 
     private bool IsEcoStemSiteClear(Meter xMeters, Meter zMeters, Meter clearanceRadiusMeters)
@@ -1474,36 +1386,20 @@ public sealed class TerrainField : IDisposable
                 return false;
         }
 
-        // 2. Standing cirque tarns & read-only Stage B stream footprint (never triggers nested Stage B solves).
-        // Only the active channel excludes stems: standing water, the carved channel + bank cut, and the stem's own
-        // trunk radius. Wet banks, bars and floodplain stay plantable so phreatophytic willow/alder thickets grow
-        // directly on the bank (Salix/Alnus riparian zone; Friedman et al. 1996; ecohydrology-design.md section 3 A.4).
-        bool hasLake = Hydrology.TrySampleStandingLakeAt(
-            xMeters, zMeters, localElev, Meter.Zero,
-            out _, out _);
-        if (hasLake)
-            return false;
-
-        // Strictly read-only: never trigger nested synchronous Stage B solves from Ecohydrology-L8.
-        Fraction clearanceFrac = clearanceRadiusMeters.Meters().LimitTo(Fraction.Zero, FMaxElev);
-        StageBCoverageManager stageB = LocalFluvialErosion.StageBCoverage;
-        if (!stageB.TryFindNearestStreamSolved(xMeters, zMeters, Meter.Meters(F16 + clearanceFrac), out NearestStreamSample nearest)
-            || !stageB.TrySampleSolvedAt(xMeters, zMeters, includeGeology: false, flowScaleFrac: Fraction.One, out LocalFluvialSample fluvial))
+        // Read only committed pages during ecological generation. Sample the trunk
+        // perimeter directly so a dry bar inside a meander remains available.
+        bool Clear(Meter px, Meter pz)
         {
-            VoronoiRockiesSample vSample = VoronoiTerrain.SampleAt(xMeters, zMeters);
-            return vSample.MeanAnnualDischargeM3PerSec < DischargeM3PerSec.M3PerSec(Fraction.Of(0.50));
+            return !TrySampleUnified2mClimateSummary(px,pz,out var history)
+                || !EcohydrologySpinupEngine.ExcludesTerrestrialStems(in history);
         }
-
-        if (nearest.Found)
-        {
-            Fraction halfW = (nearest.ChannelWidthMeters.Meters() * F0_5)
-                .Max(HydrologyField.MinResolvableBedHalfWidthFraction);
-            if (nearest.DistanceMeters.Meters() < halfW + clearanceFrac)
-                return false;
-        }
-
-        WaterSample hs = LocalFluvialErosion.ToWaterSample(in fluvial, fluvial.SurfaceElevMeters);
-        return !hs.IsSubmerged && hs.BedCarveMeters <= EcoStemMaxBankCutMeters;
+        Meter r = clearanceRadiusMeters;
+        Meter d = r * DiagonalRootOffset;
+        return Clear(xMeters,zMeters) && (r <= Meter.Zero ||
+            (Clear(xMeters-r,zMeters) && Clear(xMeters+r,zMeters)
+            && Clear(xMeters,zMeters-r) && Clear(xMeters,zMeters+r)
+            && Clear(xMeters-d,zMeters-d) && Clear(xMeters+d,zMeters-d)
+            && Clear(xMeters-d,zMeters+d) && Clear(xMeters+d,zMeters+d)));
     }
 
     private (Fraction DhDx, Fraction DhDz) SampleRawGradient(Fraction x, Fraction z, Fraction stepMeters)
@@ -1579,200 +1475,115 @@ public sealed class TerrainField : IDisposable
         return (wyStart, sampler);
     }
 
-    public WaterSample SampleStaticWater(Meter XMeters, Meter ZMeters)
+    public WaterSample SampleWatershedWater(Meter XMeters, Meter ZMeters)
     {
-        SampleStaticCell(XMeters, ZMeters, out _, out WaterSample hydroSample);
+        SampleWatershedCell(XMeters, ZMeters, out _, out WaterSample hydroSample);
         return hydroSample;
     }
 
-    /// <summary>
-    /// Resolves the authoritative live runoff discharge ratio shared identically by far cells
-    /// (<see cref="WaterAt"/> / <see cref="SampleStaticCell"/>) and near 2D <see cref="DynamicWaterField"/> blocks.
-    /// </summary>
-    internal Fraction SampleAuthoritativeFlowScaleFrac(Meter xMeters, Meter zMeters)
+    /// <summary>Single-pass static terrain elevation and authoritative hydrology readout without 2D dynamic overrides.</summary>
+    /// <returns>Whether the watershed supplied routed velocity at this point.</returns>
+    internal bool SampleWatershedCell(Meter XMeters, Meter ZMeters, out Meter staticBedMeters, out WaterSample hydroSample)
+        => SampleWatershedCell(XMeters, ZMeters, out staticBedMeters, out hydroSample, out _);
+
+    internal bool SampleWatershedCell(Meter XMeters, Meter ZMeters, out Meter staticBedMeters, out WaterSample hydroSample,
+        out Meter parentBedDeltaMeters, bool measureSection = true, ILiveWaterView? view = null)
     {
-        if (DynamicWater.HasExplicitSeasonalFlowScale)
-            return DynamicWater.SeasonalFlowScaleFrac;
-
-        if (Volatile.Read(ref _attachedWeather) is { } weather)
-            return weather.SampleRunoffMultiplierFrac(Geology.SampleEffectiveAslMeters(SampleMacroElevationMeters(xMeters, zMeters)));
-
-        return Fraction.One;
+        var solved = LocalFluvialErosion.SampleSurfaceAndIncision(XMeters,ZMeters);
+        return SampleWatershedCellCore(XMeters,ZMeters,in solved,out staticBedMeters,out hydroSample,out parentBedDeltaMeters,measureSection,view);
     }
 
-    /// <summary>Single-pass static terrain elevation and authoritative hydrology readout without 2D dynamic overrides.</summary>
-    internal void SampleStaticCell(Meter XMeters, Meter ZMeters, out Meter staticBedMeters, out WaterSample hydroSample)
-        => SampleStaticCellCore(XMeters, ZMeters, useLiveWatershedStage: true, out staticBedMeters, out hydroSample);
+    private Meter NaturalBedChange(Meter xMeters, Meter zMeters)
+    {
+        return Volatile.Read(ref _unified2mHydrology) is IMobileBedSource bed &&
+            bed.TrySampleBedDeltaMeters(xMeters,zMeters,out Meter delta) ? delta : Meter.Zero;
+    }
 
-    private void SampleStaticCellCore(
+    private bool SampleWatershedCellCore(
         Meter XMeters,
         Meter ZMeters,
-        bool useLiveWatershedStage,
+        in LocalFluvialSample fluvial,
         out Meter staticBedMeters,
-        out WaterSample hydroSample)
+        out WaterSample hydroSample,
+        out Meter parentBedDeltaMeters, bool measureSection = true, ILiveWaterView? view = null)
     {
-        Fraction flowScale = useLiveWatershedStage ? SampleAuthoritativeFlowScaleFrac(XMeters, ZMeters) : Fraction.One;
-        LocalFluvialSample fluvial = LocalFluvialErosion.SampleAtFastHydrology(XMeters, ZMeters, flowScale);
-        staticBedMeters = fluvial.SurfaceElevMeters;
-
-        bool hasLake = Hydrology.TrySampleStandingLakeAt(
-            XMeters, ZMeters, staticBedMeters, fluvial.BedCarveMeters,
-            out WaterSample lakeSample, out Fraction lakeShoreWetness);
-
-        // Live 2 m GPU unified watershed hydrology overrides static Stage B surface water wherever covered
-        // while preserving carved Stage B bed geometry and standing lake classification.
-        if (useLiveWatershedStage
-            && Volatile.Read(ref _unified2mHydrology) is { } unified
-            && unified.TrySampleAt(
-                XMeters, ZMeters,
-                out _, out Fraction sat2m,
-                out _, out SpeedMps speed2m,
-                out Fraction dirX2m, out Fraction dirZ2m))
+        var unified = Volatile.Read(ref _unified2mHydrology);
+        Meter? stage = null;
+        Fraction sat2m = Fraction.Zero, dirX2m = Fraction.Zero, dirZ2m = Fraction.Zero;
+        SpeedMps speed2m = SpeedMps.Zero;
+        bool covered;
+        if ((view ?? unified as IMobileBedSource) is IMobileBedSource bed)
         {
-            // Depth is eta - bed at THIS point (eta interpolated as a stage), never a bilinear corner depth,
-            // so water is not painted up dry banks at a fake elevated surface.
-            Meter depth2m = Meter.Zero;
-            if (unified.TrySampleSurfaceStageAt(XMeters, ZMeters, out Meter etaAslMeters))
-                depth2m = Meter.Max(Meter.Zero, (etaAslMeters - ValleyDatumAslMeters) - staticBedMeters);
+            covered = bed.TrySampleColumn(XMeters, ZMeters, out parentBedDeltaMeters, out stage,
+                out sat2m, out speed2m, out dirX2m, out dirZ2m);
+        }
+        else
+        {
+            parentBedDeltaMeters = Meter.Zero;
+            covered = unified != null && unified.TrySampleAt(XMeters, ZMeters, out _, out sat2m,
+                out _, out speed2m, out dirX2m, out dirZ2m);
+            if (covered && unified!.TrySampleSurfaceStageAt(XMeters, ZMeters, out Meter eta))
+                stage = eta;
+        }
+        staticBedMeters = fluvial.SurfaceElevMeters + parentBedDeltaMeters
+            + DynamicWater.SampleBedDeltaMeters(XMeters, ZMeters);
 
+        if (covered && unified != null)
+        {
+            // Compare the unrounded head in BuildUnified2mWaterSample. Meter.Max
+            // rounds to micrometres and would erase a shallower physical film.
+            Meter depth2m = stage is Meter asl
+                ? (asl - ValleyDatumAslMeters) - staticBedMeters
+                : Meter.Zero;
             hydroSample = BuildUnified2mWaterSample(
-                staticBedMeters, in fluvial, hasLake, in lakeSample, lakeShoreWetness,
-                sat2m, depth2m, speed2m, dirX2m, dirZ2m);
-            return;
+                view ?? unified as IWaterSectionSource, XMeters, ZMeters, staticBedMeters, in fluvial,
+                sat2m, depth2m, speed2m, dirX2m, dirZ2m, measureSection);
+            return true;
         }
 
-        if (hasLake && (!fluvial.IsSubmerged || lakeSample.WaterSurfaceMeters >= fluvial.WaterSurfaceMeters - Meter.Create(0.25)))
-        {
-            hydroSample = lakeSample;
-            return;
-        }
-
-        WaterSample streamOrDry = LocalFluvialErosion.ToWaterSample(in fluvial, staticBedMeters);
-
-        if (!streamOrDry.IsSubmerged && lakeShoreWetness > streamOrDry.WetnessFrac)
-        {
-            hydroSample = new WaterSample(
-                WaterKind.None,
-                streamOrDry.WaterSurfaceMeters,
-                Meter.Zero,
-                Meter.Zero,
-                streamOrDry.BedCarveMeters,
-                SpeedMps.Zero,
-                DischargeM3PerSec.Zero,
-                Fraction.Zero,
-                Fraction.Zero,
-                lakeShoreWetness,
-                ChannelSlope.Zero,
-                FroudeNumber.Zero);
-            return;
-        }
-
-        hydroSample = streamOrDry;
+        hydroSample = WaterSample.Dry(staticBedMeters,
+            Meter.Max(Meter.Zero, fluvial.BedCarveMeters - parentBedDeltaMeters));
+        return false;
     }
 
     private static WaterSample BuildUnified2mWaterSample(
-        Meter staticBedMeters,
+        IWaterSectionSource? sections, Meter xMeters, Meter zMeters, Meter staticBedMeters,
         in LocalFluvialSample fluvial,
-        bool hasLake,
-        in WaterSample lakeSample,
-        Fraction lakeShoreWetness,
         Fraction sat2m,
         Meter depth2m,
         SpeedMps speed2m,
         Fraction dirX2m,
-        Fraction dirZ2m)
+        Fraction dirZ2m, bool measureSection)
     {
-        Meter bedCarve = fluvial.BedCarveMeters;
-        Meter wetMin = UnifiedWatershedConstants.SurfaceWetThresholdMeters;
-        Meter submergeMin = Meter.Create(0.005);
-
-        if (depth2m <= wetMin)
+        Meter bedCarve = Meter.Max(Meter.Zero, fluvial.BedCarveMeters + (fluvial.SurfaceElevMeters-staticBedMeters));
+        if (depth2m.Meters() <= Fraction.Zero)
         {
-            Fraction soilWet = ModelMath.SmoothStep(Fraction.Of(0.82), Fraction.Of(0.98), sat2m.Limit01()) * Fraction.Of(0.55);
-            Fraction bankWet = Fraction.Max(soilWet, lakeShoreWetness);
-            return new WaterSample(
-                WaterKind.None,
-                staticBedMeters,
-                Meter.Zero,
-                Meter.Zero,
-                bedCarve,
-                SpeedMps.Zero,
-                DischargeM3PerSec.Zero,
-                Fraction.Zero,
-                Fraction.Zero,
-                bankWet,
-                ChannelSlope.Zero,
-                FroudeNumber.Zero);
-        }
-
-        if (depth2m < submergeMin)
-        {
-            Fraction filmWet = (depth2m.Meters() / submergeMin.Meters()).Limit01();
-            Fraction soilWet = ModelMath.SmoothStep(Fraction.Of(0.82), Fraction.Of(0.98), sat2m.Limit01()) * Fraction.Of(0.55);
-            return new WaterSample(
-                WaterKind.None,
-                staticBedMeters,
-                Meter.Zero,
-                Meter.Zero,
-                bedCarve,
-                SpeedMps.Zero,
-                DischargeM3PerSec.Zero,
-                Fraction.Zero,
-                Fraction.Zero,
-                Fraction.Max(filmWet, Fraction.Max(soilWet, lakeShoreWetness)),
-                ChannelSlope.Zero,
-                FroudeNumber.Zero);
+            return new WaterSample(staticBedMeters, Meter.Zero, Meter.Zero,
+                bedCarve, SpeedMps.Zero, DischargeM3PerSec.Zero, Fraction.Zero, Fraction.Zero,
+                sat2m.Limit01(), ChannelSlope.Zero, FroudeNumber.Zero);
         }
 
         Fraction dLen = (dirX2m * dirX2m + dirZ2m * dirZ2m).Sqrt();
         Fraction fx = dLen > F1e_6 ? dirX2m / dLen : Fraction.Zero;
         Fraction fz = dLen > F1e_6 ? dirZ2m / dLen : Fraction.Zero;
 
-        Meter widthM = Meter.Max(fluvial.ChannelHalfWidthMeters * F2, UnifiedWatershedConstants.CellSizeMeters);
-        Fraction q2mFrac = depth2m.Meters() * speed2m.Mps() * widthM.Meters();
-        DischargeM3PerSec qEst = DischargeM3PerSec.M3PerSec(Fraction.Max(Fraction.Zero, q2mFrac));
-
-        ChannelSlope slope;
-        if (fluvial.SlopeFrac > ChannelSlope.Zero)
+        // Integrate the signed flux on the local normal, at the resolution of the
+        // routed water. Opposing currents subtract. No preferred section at rest.
+        Meter widthM = Meter.Zero;
+        DischargeM3PerSec qEst = DischargeM3PerSec.Zero;
+        ChannelSlope slope = ChannelSlope.Zero;
+        if (speed2m > SpeedMps.Zero && dLen > F1e_6)
         {
-            slope = fluvial.SlopeFrac;
-        }
-        else if (speed2m > SpeedMps.Zero)
-        {
-            // Manning friction slope S = (n * V / h^(2/3))^2
-            Fraction h23 = depth2m.Meters().Pow(Fraction.Of(2.0 / 3.0));
-            Fraction ratio = (UnifiedWatershedConstants.ManningN.N() * speed2m.Mps()) / Fraction.Max(Fraction.Of(1e-4), h23);
-            slope = ChannelSlope.Ratio((ratio * ratio).LimitTo(Fraction.Zero, Fraction.Of(1.5)));
-        }
-        else
-        {
-            slope = ChannelSlope.Zero;
+            if (measureSection && sections != null)
+                sections.MeasureSection(xMeters,zMeters,fx,fz,out widthM,out qEst);
+            Fraction ratio = UnifiedWatershedConstants.ManningN.N() * speed2m.Mps()
+                / depth2m.Meters().Pow(Fraction.Of(2.0 / 3.0));
+            slope = ChannelSlope.Ratio(ratio * ratio);
         }
 
         FroudeNumber froude = FroudeNumber.From(speed2m, depth2m);
 
-        WaterKind kind;
-        if (speed2m < SpeedMps.Mps(Fraction.Of(0.08)) && depth2m >= Meter.Create(0.20))
-        {
-            kind = hasLake
-                ? lakeSample.Kind
-                : (depth2m >= Meter.Create(1.0) ? WaterKind.Lake : WaterKind.Tarn);
-        }
-        else if (qEst >= DischargeM3PerSec.M3PerSec(Fraction.Of(1.5)))
-        {
-            kind = WaterKind.River;
-        }
-        else if (qEst >= DischargeM3PerSec.M3PerSec(Fraction.Of(0.04)) || depth2m >= Meter.Create(0.12))
-        {
-            kind = WaterKind.Creek;
-        }
-        else
-        {
-            kind = WaterKind.Rill;
-        }
-
         return new WaterSample(
-            kind,
             staticBedMeters + depth2m,
             depth2m,
             widthM,
@@ -1811,14 +1622,13 @@ public sealed class TerrainField : IDisposable
     }
 
     /// <summary>
-    /// Returns true when a circular footprint at (X, Z) clears active flowing channels,
-    /// carved stream beds, and wet riparian margins.
+    /// Tests current inundation over the circular footprint.
     /// </summary>
     public bool IsClearOfFluvialChannel(Meter xMeters, Meter zMeters, Meter footprintRadiusMeters)
     {
         Fraction r = footprintRadiusMeters.Meters().LimitTo(Fraction.Zero, FMaxElev);
         WaterSample ws = WaterAt(xMeters, zMeters);
-        return IsClearOfFluvialChannelWithSample(xMeters, zMeters, in ws, r, allowBankWetAndCarve: false);
+        return IsClearOfFluvialChannelWithSample(xMeters, zMeters, in ws, r);
     }
 
     /// <summary>
@@ -1828,41 +1638,46 @@ public sealed class TerrainField : IDisposable
     /// </summary>
     public bool IsClearForRiparianPlant(Meter xMeters, Meter zMeters, Meter clearanceRadiusMeters)
     {
-        Fraction r = clearanceRadiusMeters.Meters().LimitTo(Fraction.Zero, FMaxElev);
-        WaterSample ws = WaterAt(xMeters, zMeters);
-        return IsClearOfFluvialChannelWithSample(xMeters, zMeters, in ws, r, allowBankWetAndCarve: true);
+        return IsRootFootprintDry(xMeters, zMeters, clearanceRadiusMeters, allowWetBank: true);
+    }
+
+    /// <summary>Herbaceous upland plants need an exposed, unsaturated footprint. Past incision alone does not exclude them.</summary>
+    public bool IsClearForUplandGroundCover(Meter xMeters, Meter zMeters, Meter footprintRadiusMeters)
+    {
+        return IsRootFootprintDry(xMeters, zMeters, footprintRadiusMeters, allowWetBank: false);
+    }
+
+    // [D] Eight perimeter probes resolve the small root zone independently of
+    // mean reach width. Test the center too, including bars between two channels.
+    private static readonly Fraction DiagonalRootOffset = Fraction.One / Fraction.Of(2).Sqrt();
+    private static readonly Meter RootWaterThresholdMeters = Meter.Create(0.005);
+
+    private bool IsRootFootprintDry(Meter x, Meter z, Meter radius, bool allowWetBank)
+    {
+        static bool Dry(in WaterSample s) => !s.IsSubmerged && s.WaterDepthMeters <= RootWaterThresholdMeters;
+        bool Exposed(Meter px, Meter pz, out WaterSample live)
+        {
+            live = WaterAt(px,pz);
+            return Dry(in live);
+        }
+        if (!Exposed(x, z, out WaterSample center) || (!allowWetBank && center.WetnessFrac > FFluvialClearanceMaxWetnessFrac))
+            return false;
+        if (radius <= Meter.Zero) return true;
+        Meter d = radius * DiagonalRootOffset;
+        return Exposed(x + radius, z, out _) && Exposed(x - radius, z, out _)
+            && Exposed(x, z + radius, out _) && Exposed(x, z - radius, out _)
+            && Exposed(x + d, z + d, out _) && Exposed(x - d, z + d, out _)
+            && Exposed(x + d, z - d, out _) && Exposed(x - d, z - d, out _);
     }
 
     private bool IsClearOfFluvialChannelWithSample(
         Meter xMeters,
         Meter zMeters,
         in WaterSample ws,
-        Fraction footprintRadiusFrac,
-        bool allowBankWetAndCarve = false)
+        Fraction footprintRadiusFrac)
     {
-        if (allowBankWetAndCarve)
-        {
-            if (ws.IsSubmerged || ws.WaterDepthMeters > Meter.Create(0.02))
-                return false;
-        }
-        else if (ws.IsSubmerged
-            || ws.BedCarveMeters > FFluvialClearanceMaxCarveMeters
-            || ws.WetnessFrac > FFluvialClearanceMaxWetnessFrac)
-        {
-            return false;
-        }
-
-        Meter searchRadius = Meter.Meters(F16 + footprintRadiusFrac);
-        NearestStreamSample nearest = Hydrology.FindNearestStream(xMeters, zMeters, searchRadius);
-        if (!nearest.Found)
-            return true;
-
-        Fraction halfW = (nearest.ChannelWidthMeters.Meters() * F0_5)
-            .Max(HydrologyField.MinResolvableBedHalfWidthFraction);
-        Fraction minClearance = allowBankWetAndCarve
-            ? halfW + footprintRadiusFrac
-            : halfW * FFluvialClearanceWidthMult + footprintRadiusFrac;
-        return nearest.DistanceMeters.Meters() >= minClearance;
+        return !ws.IsSubmerged && (footprintRadiusFrac <= Fraction.Zero ||
+            IsRootFootprintDry(xMeters,zMeters,Meter.Meters(footprintRadiusFrac),allowWetBank:true));
     }
 
     /// <summary>Ground surface name at (X, Z), keyed to the body's terrain table:
@@ -1907,14 +1722,10 @@ public sealed class TerrainField : IDisposable
         out Fraction heightMeters,
         out WaterSample water)
     {
-        SampleStaticCell(xMeters, zMeters, out Meter staticBedM, out WaterSample staticWater);
+        SampleWatershedCell(xMeters, zMeters, out Meter staticBedM, out WaterSample staticWater);
         Fraction h = staticBedM.Meters();
-        if (DynamicWater.HasBedEdits)
-            h = (h + DynamicWater.SampleBedDeltaMeters(xMeters, zMeters).Meters()).LimitTo(_minSeaLevelLocalMeters, FMaxElev);
         heightMeters = h;
-        water = (DynamicWater.HasActiveBlocks && DynamicWater.TrySampleWater(xMeters, zMeters, out WaterSample dynSample))
-            ? dynSample
-            : staticWater;
+        water = DynamicWater.ResolveNaturalPointWater(xMeters, zMeters, staticBedM, in staticWater);
     }
 
     private string ClassifyAtSampled(
@@ -1928,20 +1739,8 @@ public sealed class TerrainField : IDisposable
         out Fraction oneMeterSlopePct)
     {
         oneMeterSlopePct = Fraction.Of(-1.0);
-        if (water.IsSubmerged || water.WetnessFrac > F0_32)
-        {
-            // Wetted channel beds are cobble/gravel; saturated bank toes follow the slope-based bar/sand/mud rules.
-            // Damp floodplain and bank above those (wetness 0.32-0.60) is vegetated ground and falls through to the
-            // regolith/slope classification below, at every elevation (no altitude gravel wall).
-            if (water.Kind is WaterKind.Creek or WaterKind.Rill or WaterKind.River)
-                return "gravel";
-            if (water.IsSubmerged || water.WetnessFrac >= SaturatedBankWetnessFrac)
-            {
-                (Fraction dhdxW, Fraction dhdzW) = SampleGradient(x, z, GradientCoarseStepMeters);
-                Fraction slopePctW = (dhdxW * dhdxW + dhdzW * dhdzW).Sqrt() * F100;
-                return ClassifySaturatedGround(in water, slopePctW);
-            }
-        }
+        if (water.IsSubmerged || water.WetnessFrac >= SaturatedBankWetnessFrac)
+            return ClassifySaturatedGround(xMeters,zMeters);
         (Fraction dhdx, Fraction dhdz) = SampleGradient(x, z, GradientCoarseStepMeters);
         Fraction slope = (dhdx * dhdx + dhdz * dhdz).Sqrt();
         Fraction slopePct = slope * F100;
@@ -2032,7 +1831,8 @@ public sealed class TerrainField : IDisposable
     }
 
     private Fraction SampleStaticHeight(Fraction x, Fraction z)
-        => LocalFluvialErosion.SampleErodedElevationMeters(Meter.Meters(x), Meter.Meters(z)).Meters();
+        => (LocalFluvialErosion.SampleErodedElevationMeters(Meter.Meters(x), Meter.Meters(z))
+            + NaturalBedChange(Meter.Meters(x), Meter.Meters(z))).Meters();
 
     private Fraction SampleHeight(Fraction x, Fraction z)
     {
@@ -2123,14 +1923,15 @@ public sealed class TerrainField : IDisposable
         return effAsl >= snowLineAsl;
     }
 
-    /// <summary>Submerged or saturated bank-toe ground: cobble bar on slopes, otherwise sand flat or mud.</summary>
-    private static string ClassifySaturatedGround(in WaterSample water, Fraction slopePct)
+    // Wentworth particle-size boundaries. Water classification does not assign substrate.
+    private string ClassifySaturatedGround(Meter xMeters, Meter zMeters)
     {
-        if (slopePct >= F9)
-            return "gravel";
-        if (!water.IsSubmerged && water.WetnessFrac < F0_82 && slopePct < F14)
-            return "sand";
-        return "mud";
+        if (!LocalFluvialErosion.StageBCoverage.TrySampleSolvedAt(xMeters,zMeters,true,out var s))
+            return "dirt";
+        if (s.RegolithThicknessMeters + NaturalBedChange(xMeters,zMeters)
+            + DynamicWater.SampleBedDeltaMeters(xMeters,zMeters) <= Meter.Zero) return "rock";
+        if (s.BaseGrainD50Meters >= Meter.Create(0.002)) return "gravel";
+        return s.BaseGrainD50Meters >= Meter.Create(0.0000625) ? "sand" : "mud";
     }
 
     /// <summary>
