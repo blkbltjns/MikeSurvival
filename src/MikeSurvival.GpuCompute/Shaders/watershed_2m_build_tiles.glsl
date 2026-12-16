@@ -63,9 +63,7 @@ void main() {
     if (!act && iy + 1 < th && ix + 1 < tw) act = (atomicAdd(tile_active[tidx + tw + 1], 0u) & 1u) != 0u;
 
     if (act) {
-        if (!selfWet) {
-            atomicExchange(tile_active[tidx], 6u);
-        }
+        atomicExchange(tile_active[tidx], selfWet ? 5u : 6u);
         uint slot = atomicAdd(tile_count, 1u);
         tile_list[slot+1u] = (ty << 16u) | tx;
         atomicMax(tile_list[0],slot+1u);

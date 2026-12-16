@@ -14,7 +14,7 @@ internal sealed class LiveFlood : IDisposable
 
     public static (long X, long Z) HeadwaterCenter(StageBCoverageManager stage)
     {
-        stage.GetL8SubBasins(Meter.Zero, Meter.Zero, out var basins, out _);
+        stage.GetL7SubBasins(Meter.Zero, Meter.Zero, out var basins, out _);
         // Start with a small headwater with no missing upstream inflows.
         // Choose an interior patch near its outlet, keeping a margin for
         // the fine solver, its ghosts and nearby geological footprints.

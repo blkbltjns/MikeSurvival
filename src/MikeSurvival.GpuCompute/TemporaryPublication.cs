@@ -17,7 +17,7 @@ internal static class TemporaryPublication
         var options=new FileStreamOptions
         {
             Access=FileAccess.ReadWrite,Mode=FileMode.CreateNew,Share=FileShare.None,
-            Options=FileOptions.DeleteOnClose,PreallocationSize=bytes,BufferSize=1
+            Options=FileOptions.DeleteOnClose,PreallocationSize=bytes,BufferSize=1<<20
         };
         if (!OperatingSystem.IsWindows())
             options.UnixCreateMode=UnixFileMode.UserRead|UnixFileMode.UserWrite;

@@ -11,16 +11,16 @@ Each parent is the exact 3 × 3 union of its children.
 - **`L3 = 54 m` (Container)** (`3 × 3` L2 = `27 × 27 = 729` L0 cells, `2,916 m²`): paged lossless Stage B storage container (`StageBL3Container`, ~81 B/cell uniform), streamed 3D chunk in `TerrainStreamer3D`, `WorldCellStore` cell, `EcohydrologyField` cell, `RockiesGeologyField` boulder cell, `DynamicWaterField` default unload radius, Stage A Voronoi node spacing, and `UnifiedWatershedPartition` four-face lattice.
 - **`L4 = 162 m`** (`3 × 3` L3).
 - **`L5 = 486 m`** (`9 × 9 = 81` L3 containers, centered `[-243, +243)`): `WatershedGenOverlay` framing block and Stage A `L2Page` sparse storage page (`27 × 27` L2).
-- **`L6 = 1,458 m`** (`3 × 3` L5 = `27 × 27` L3, centered `[-729, +729)`): Stage A 4-sided open solve apron & frozen collar (`27` L3 nodes), Stage A `L3Page` storage page, and Far-Ring Ring 1.
-- **`L7 = 4,374 m`** (`3 × 3` L6): `UnifiedWatershedPartition` collar (`81` L3 nodes) and Far-Ring Ring 2.
-- **`L8 = 13,122 m` (Sector)** — `243 × 243` L3 pages for terrain and forest coverage requests.
+- **`L6 = 1,458 m`** (`3 × 3` L5 = `27 × 27` L3, centered `[-729, +729)`): Stage A 4-sided open solve apron & frozen collar (`27` L3 nodes), Stage A `L3Page` storage page, `UnifiedWatershedPartition` collar (`27` L3 nodes per edge), and Far-Ring Ring 1.
+- **`L7 = 4,374 m` (Sector)** (`3 × 3` L6 = `81 × 81` L3, `6,561` L3 pages, centered `[-2,187, +2,187)`): **unified Stages 2–4 loading tier** (Stage B `2 m` carving + `2 m` Hydrology + `300 yr` Ecohydrology) and Far-Ring Ring 2.
+- **`L8 = 13,122 m`** (`3 × 3` L7 = `243 × 243` L3, centered `[-6,561, +6,561)`): Stage A initial solve core & FIFO batch cap.
 - **`L9 = 39,366 m`** (`3 × 3` L8, centered `[-19,683, +19,683)`): **Stage 1 (Stage A) coverage tier** (`24.5 × 24.5 mi`, `12.2 mi` radius) and Far-Ring Ring 3 horizon.
 
 `DynamicWaterField` projects the published watershed into 0.25 m visual samples. All physical state belongs to the watershed or the terrain.
 
 ## 1. Survey, geological terrain, live water and state ownership
 
-Geological valley carving, pre-start world history, off-screen revisit catch-up and live play use two stages. Each canonical L8 survey has a finite L7 collar. The entire contributing area within that survey participates in the solution. Neighboring surveys can have different exterior controls. Their physical solutions need not agree where their collars overlap.
+Geological valley carving, pre-start world history, off-screen revisit catch-up and live play use two stages. Each canonical L7 survey has a finite L6 collar (`135 × 135` L3 = `7,290 m`). The entire contributing area within that survey participates in the solution. Neighboring surveys can have different exterior controls. Their physical solutions need not agree where their collars overlap.
 
 - **Stage A terrain domains (`VoronoiRockiesTerrain`)**
   - Evaluates one global continuous jittered Delaunay/Voronoi lattice at `L3 = 54 m` node spacing (`wx = (wix + jx) * 54`) resampled onto continuous `L2 = 18 m` C¹ Catmull-Rom sparse pages (`L3Page` = `27 × 27` L3 = `L6`, `L2Page` = `27 × 27` L2 = `L5` — pure storage, zero solve seams, zero fixed-sector cross-fade blending). Spawn lands directly at `(0, 0)` on the world seed with zero valley-bench anchor search.
@@ -31,9 +31,9 @@ Geological valley carving, pre-start world history, off-screen revisit catch-up 
   `GpuStageBCompute` solves at 2 m over [packed storage](stage-b-storage.md)
   and publishes compact terrain data. The `StageBL3Container` pages retain
   elevation, materials, refined columns, rock inventory and geological discharge.
-- **Two-Tier Coverage, Unified Stages 1–4 Spin-Up Model (`L9` / `L8`) & Dedicated Async Worker Threads:**
+- **Two-Tier Coverage, Unified Stages 1–4 Spin-Up Model (`L9` / `L7`) & Dedicated Async Worker Threads:**
   - **Stage A coverage** spans an L9 window (39,366 m wide) around the survivor. The worker fills missing domains and retains committed nodes.
-  - **L8 sector.** Stage B and forest history initialize the requested pages first.
+  - **L7 sector.** Stage B and forest history initialize the requested pages first.
     Hydrology includes the complete watershed containing the query and other
     solved watersheds touching the 512 m map plus a 54 m margin. Distinct
     exterior outlets identify independent physical domains. Resolve each
@@ -45,11 +45,10 @@ Geological valley carving, pre-start world history, off-screen revisit catch-up 
   - `UnifiedWatershedPartition.BuildRoutingGrid` supplies carved static ground.
     The `Watershed2m-GPU` worker advances each whole watershed and publishes
     surface elevation, soil moisture and snow to terrain and ecohydrology.
-  - Spin-up advances snow and soil from Oct 1 to six hours before the target.
-    The last 360 whole minutes include surface flow across the whole domain.
+  - Stage 1 advances winter snowpack, soil moisture, and groundwater from Oct 1 to six hours before the target with a drained surface (`surf_h = 0`). Stage 2 then runs `6` hours `[D]` (`360` whole minutes) of live coupled surface routing across the whole domain to refill dry channels and closed depressions, establish baseflow and snowmelt hydrographs, and settle creeks before play starts so the world begins in continuous flow rather than visibly filling from dry beds at spawn.
   - *Day 1+ canonical cadence:* **Minute forcing with groundwater intervals of at most 15 s** (`CanonicalVerticalDtSec = 60 s`, `watershed_2m_vertical.glsl`: rain, canopy interception, snowfall, `2 m` slope/aspect Hock melt & Hood sublimation, Priestley–Taylor ET, root uptake, conservative Darcy seepage into soil and at exposed faces strictly above `S_fc = 0.5024` exfiltrating as headwater springs) + **sparse `DispatchIndirect` `0.0625 s` Bates (2010) / Audusse et al. (2004) 2D SWE** (`CanonicalSweSubStepsPerMinute = 960` substeps at `CanonicalSweSubDtSec = 0.0625 s`, `watershed_2m_build_tiles.glsl` + `watershed_2m_surface_swe.glsl` with 0.5 m wet volumes and pre-allocation of dry receivers, dry-pond rim filling, bounded Green–Ampt infiltration with zero storage on exposed bedrock, and live `2 m` player terrain delta edits `ApplyTerrainDelta2m`). Every 48 steps the GPU scans active 16 × 16 tiles and their neighbor ring to build a [compact list of parents](watershed-dispatch.md). Each step admits any newly reachable dry neighbors before transferring water and sediment.
   - Basin cache writes stage data in a temporary file and replace the cache only on successful completion. A disk I/O failure leaves the running GPU simulation active and reports a failed save.
-  - *VRAM clipmap & fast disk cache:* `watershed_2m_pack_clipmap.glsl` composites device-resident watersheds and the visible windows of their [paged neighbors](live-watershed.md) into a world-locked `256 × 256` (`512 × 512 m` @ `2 m/texel`) `RGBA16F` clipmap `LiveClipmapSnapshot` (`R`: snow depth, `G`: soil saturation mud darkening, `B`: surface water depth puddles/trickles/creeks, `A`: flow speed/wetness) feathered over `220..254 m` into `u_snow_lut_tex` (published as a lock-free snapshot and uploaded in `~0.1 ms` on the main thread via `godot/GodotClipmapUploader.cs`), plus published whole-basin states (`PublishResidentHydrology` / `TrySampleAt`) and binary disk cache (`DiskCacheVersion = 37`, verified directly in `tests/MikeSurvival.Model.Tests` and via `--verify-gpu-watershed`).
+  - *VRAM clipmap & fast disk cache:* `watershed_2m_pack_clipmap.glsl` composites device-resident watersheds and the visible windows of their [paged neighbors](live-watershed.md) into a world-locked `256 × 256` (`512 × 512 m` @ `2 m/texel`) `RGBA16F` clipmap `LiveClipmapSnapshot` (`R`: snow depth, `G`: soil saturation mud darkening, `B`: surface water depth puddles/trickles/creeks, `A`: flow speed/wetness) feathered over `220..254 m` into `u_snow_lut_tex` (published as a lock-free snapshot and uploaded in `~0.1 ms` on the main thread via `godot/GodotClipmapUploader.cs`), plus published whole-basin states (`PublishResidentHydrology` / `TrySampleAt`) and binary disk cache (`DiskCacheVersion = 38`, verified directly in `tests/MikeSurvival.Model.Tests` and via `--verify-gpu-watershed`).
 - **Container-Owned Ecohydrology Store (`EcohydrologyField`):** Each **`L3 = 54 m` container** owns its signed simulation timestamp **`LastUpdatedWorldTime`** (`WorldTimeSeconds`, `0 = Day 0 00:00`) and individual history-grown vegetation/geology/player features (`GetCellFeatures(subX, subZ)`, `CellFeatureRevision`, `ConiferLAI`, `AspenLAI`; `ecohydrology-design.md`), binding directly to `IUnified2mHydrologySource` (`SetLocal2mSoilSaturationProvider` + `SetClimateSummary2mProvider`) so every tree, log, stick, and grass patch reads exact `L0 = 2 m` GPU hydrology.
 
 ### Architectural Design Rationale
@@ -65,7 +64,7 @@ Each structural choice in the streaming and watershed hierarchy serves a concret
 
 ## 2. Watershed discovery and scheduling
 
-Use the last L3 page in the owning L8 on the drainage path to identify each watershed. External reaches which return to the core participate in the same solution. Only the outlet containing the player receives a live tick. Loading and prewarming request the same single outlet. Terrain and forest queues run independently. Defer unseen catchments until first entry because a complete seasonal solve on the shared worker cannot yield to a foreground tick.
+Use the last L3 page in the owning L7 on the drainage path to identify each watershed. External reaches which return to the core participate in the same solution. Only the outlet containing the player receives a live tick. Loading and prewarming request the same single outlet. Terrain and forest queues run independently. Defer unseen catchments until first entry because a complete seasonal solve on the shared worker cannot yield to a foreground tick.
 
 The main thread records the last requested L3 page and the latest requested whole minute. The worker receives the most recent position with the combined minute range, so crossing and returning before dispatch cannot strand a request for an intermediate location. Check the actual owning outlet on a page change. A page change inside the current drainage requires no device switch. Before activating a different outlet, retain the outgoing state including terrain edits and the completed minute, then release its GPU storage.
 
@@ -86,7 +85,7 @@ A single conservation-law hydrology and two-layer erosion core (`watershed-carvi
 
 ### Regime 2 — Water-year spin-up & hydrological catch-up (`GpuWatershedCompute` + `EcohydrologyField`)
 
-- **USGS Water Year spin-up anchor (`Oct 1` / `DOY = 274`):** Shared identically across `RockiesWeatherModel`, `GpuWatershedCompute`, and `EcohydrologyField` (`RockiesWeatherModel.ComputeWaterYearStartDay`). Stage 1 integrates Oct-1 $\to$ `Target - 6 h` diurnal snowpack and soil moisture (`drainSurfaceExcess = 1`), followed by Stage 2's final `6 h` (`360` canonical 1-minute ticks) to initialize local moisture, surface storage, bed change and flow at Day 1.
+- **USGS Water Year spin-up anchor (`Oct 1` / `DOY = 274`):** Shared identically across `RockiesWeatherModel`, `GpuWatershedCompute`, and `EcohydrologyField` (`RockiesWeatherModel.ComputeWaterYearStartDay`). Stage 1 integrates Oct-1 $\to$ `Target - 6 h` diurnal snowpack, soil moisture, and groundwater with a drained surface (`drainSurfaceExcess = 1`, `surf_h = 0`), followed by Stage 2's `6 h` `[D]` (`360` canonical 1-minute ticks) of live coupled surface routing to refill dry channels and depressions, establish baseflow/melt hydrographs, and settle creeks before play starts so the world begins continuously rather than filling from dry beds at spawn.
 - **Backward calendar jump reversibility:** Jumping backward resets volatile hydrological and ecohydrology state cleanly to the `Oct 1` Water Year anchor (`EcoSpinupBaseline`) and replays forward on canonical ticks from pure $O(1)$ `RockiesWeatherModel(worldSeed, x, z, worldTimeSeconds)` forcing.
 
 ### Regime 3 — Live gameplay on the wet mesh
@@ -101,7 +100,7 @@ The [groundwater exchange](groundwater.md) uses synchronous time steps chosen fr
 
 Each shared face has one physical exchange. The [live water solver](watershed-carving-design.md)
 applies the corresponding opposite volume changes on both sides regardless of storage location.
-Only the final exit from the L8 core discharges to the unmodeled downstream reach.
+Only the final exit from the L7 core discharges to the unmodeled downstream reach.
 - **Transported rock drag.** Every transported surface block contributes to the cell containing its continuous world-space center. For diameters $D_i$ and heights $H_i$, the static upload reduces each cell to total frontal width $W=\sum D_i$ and width-weighted height $H=\sum(D_i H_i)/W$. The projected area at depth $h$ is approximated as $\pi W\min(h,H)/4$ [D]. Before packing, this preserves the sum of the individual projections when all blocks are submerged or all extend above the water. It can overestimate the area at mixed immersion. Width and height are each quantized once into the static cell's three-bit logarithmic bins [D]. The two adjacent cells' areas are averaged for the shared face flux.
 - Earthworks change the solid boundary and available soil. Obstacles displace water through their solid volume. Water inputs change mass in the same column as precipitation.
 
@@ -125,7 +124,7 @@ Terrain, weather and water share the same `worldSeed` and the following invarian
 | Discovery and reload invariance | Frozen survey, final in-core outlet and complete weather history | Physical inputs independent of load order |
 | Thread-order invariance | `Parallel.For` writes strictly to disjoint per-index buffers; all Priority-Flood, D8, Union-Find, topological, and confluence tie-breaks use canonical global `(worldSubZ, worldSubX)` / `(worldGz, worldGx)` coordinates | Algorithmic / determinism invariant |
 | Weather/time purity & reversibility | Pure deterministic $O(1)$ `RockiesWeatherModel(worldSeed, x, z, worldTime)`; backward jumps reset volatile hydrologic state to `t_water_year_start` and replay cleanly | Mathematical / determinism invariant |
-| Canonical `WorldGrid` centered 3×3 hierarchy | `2 × 3^k` m (`L0 = 2 m` cell, `L1 = 6 m`, `L2 = 18 m` ecohydrology micro-tile, `L3 = 54 m` container, `L4 = 162 m`, `L5 = 486 m` block, `L6 = 1,458 m` Stage A 4-sided collar / `L3Page` / Ring 1, `L7 = 4,374 m` partition collar / Ring 2, `L8 = 13,122 m` sector / Stages 2–4 spin-up tier, `L9 = 39,366 m` Stage A coverage tier / Ring 3), centered on `(0, 0)` | `[D]` Canonical grid & naming choice |
+| Canonical `WorldGrid` centered 3×3 hierarchy | `2 × 3^k` m (`L0 = 2 m` cell, `L1 = 6 m`, `L2 = 18 m` ecohydrology micro-tile, `L3 = 54 m` container, `L4 = 162 m`, `L5 = 486 m` block, `L6 = 1,458 m` Stage A 4-sided collar / `L3Page` / partition collar / Ring 1, `L7 = 4,374 m` sector / Stages 2–4 spin-up tier / Ring 2, `L8 = 13,122 m` Stage A initial solve core & FIFO batch cap, `L9 = 39,366 m` Stage A coverage tier / Ring 3), centered on `(0, 0)` | `[D]` Canonical grid & naming choice |
 | Stage A terrain domains | Origin L8 interpolation stencil, outer L7 axis intervals, L6 solve apron and four parity ranks. Committed L3 nodes supply the shared L2 terrain stencil and tarn stage. | Determinism invariant and `[D]` domain sizes |
 | Stage B terrain paging | [Connected drainage](stage-b-network.md) | Complete GPU solve and 54 m terrain pages | [D] bounded resident pages |
 | Watershed storage | Each 2 m footprint carries 20 bytes of static data, 32 bytes of dynamic state, 8 bytes for ice and bulk bed changes, and a 4-byte wet slot index. The shared pool reserves space for the entire flooded basin. Each assigned slot holds 16 depths and 32 face discharges (192 bytes). | [Surface water](hydrology-design.md) |

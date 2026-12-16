@@ -23,8 +23,8 @@ public sealed partial class RockiesSkyClouds3D : Node3D
     public const float ShadowTexelMeters = ShadowSpanMeters / ShadowMapSize;
 
     private const uint CacheMagic = 0x52434C44u; // "RCLD"
-    private const int CacheFormatVersion = 4;
-    private const string NoiseCacheFileName = "cloud_noise_v3.bin";
+    private const int CacheFormatVersion = 5;
+    private const string NoiseCacheFileName = "cloud_noise_v4.bin";
     private const double ShadowRefreshIntervalSec = 1.0 / 12.0;
     // Steady upper-level geostrophic Rockies steering flow (~11 mph WSW -> ENE, matching RockiesWeatherModel.ConvectiveSteerDirXZ).
     private const double GeostrophicSteerDirX = 0.9397;
@@ -87,6 +87,8 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         _skyMat.SetShaderParameter("u_cloud_detail_tex", s_detailTex);
         _skyMat.SetShaderParameter("u_blue_noise_tex", s_blueNoiseTex);
         _skyMat.SetShaderParameter("u_star_catalog_tex", BrightStarCatalog.GetOrCreateTexture(bakedAssetsDir));
+        _skyMat.SetShaderParameter("u_lunar_surface_tex", LoadSkyMap("lroc_color_poles_1k.jpg"));
+        _skyMat.SetShaderParameter("u_milky_way_tex", LoadSkyMap("milkyway_2020_4k_print.jpg"));
 
         _shadowMat = new ShaderMaterial { Shader = s_shadowShader };
         _shadowMat.SetShaderParameter("u_cloud_lattice", s_cloudLattice);
@@ -147,6 +149,7 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         double playerWorldX,
         double playerWorldZ,
         double playerElevAslM,
+        double playerElevLocalM,
         double originX,
         double originZ,
         Vector3 sunDirWorld,
@@ -243,9 +246,9 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         {
             _hasBackgroundCover = false;
         }
-        // [D] Shallow continental cumulus and a separate deep stratus envelope.
+        // [D] Continental cumulus with realistic convective depth and a separate deep stratus envelope.
         // Convective cells supply their own bases, cloud tops and anvils below.
-        float cumulusDepthM = Mathf.Lerp(300.0f, 1500.0f, effectiveBaseCoverage);
+        float cumulusDepthM = Mathf.Lerp(700.0f, 1950.0f, effectiveBaseCoverage);
         float stratusDepthM = Mathf.Lerp(2750.0f, 3550.0f, MathF.Max(effectiveBaseCoverage, overcastStratus));
         float cloudTopAsl = baseAsl + Mathf.Lerp(cumulusDepthM, stratusDepthM, overcastStratus);
 
@@ -355,7 +358,7 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         float frameJitter = (float)((_frameIndex * 0.61803398875) % 1.0);
         var viewport = GetViewport();
         Vector2 vpSize = viewport.GetVisibleRect().Size * viewport.Scaling3DScale;
-        Vector2 halfSize = (vpSize * 0.5f).Floor();
+        Vector2 fullSize = vpSize.Floor();
         // The two coverage scales, two lattice warps and two texture samplers
         // have different periods. Rotate the travelled distance before reducing
         // each phase, in double precision, so every wrap is an integral tile.
@@ -375,8 +378,8 @@ public sealed partial class RockiesSkyClouds3D : Node3D
             LatticePhase(rotatedX * 0.000053), LatticePhase(rotatedZ * 0.000053),
             LatticePhase(rotatedX * 0.000053 * 6.13), LatticePhase(rotatedZ * 0.000053 * 6.13));
         Vector4 shapePhase = new(
-            TilePhase(rotatedX * 0.000145), TilePhase(rotatedZ * 0.000145),
-            TilePhase(rotatedX * 0.00108), TilePhase(rotatedZ * 0.00108));
+            TilePhase(rotatedX * 0.00024), TilePhase(rotatedZ * 0.00024),
+            TilePhase(rotatedX * 0.00145), TilePhase(rotatedZ * 0.00145));
         float detailPhase = TilePhase(_smoothVisualTimeSec * 0.0012);
         Vector3 camWorldPos = new Vector3((float)playerWorldX, (float)playerElevAslM, (float)playerWorldZ);
 
@@ -388,10 +391,10 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         _skyMat.SetShaderParameter("u_detail_phase", detailPhase);
         _skyMat.SetShaderParameter("u_frame_jitter", frameJitter);
         var camera = viewport.GetCamera3D();
-        if (camera != null && halfSize.Y > 0.0f)
+        if (camera != null && fullSize.Y > 0.0f)
             _skyMat.SetShaderParameter("u_cloud_pixel_angle",
-                2.0f / (MathF.Abs(camera.GetCameraProjection().Y.Y) * halfSize.Y));
-        _skyMat.SetShaderParameter("u_half_res_size", halfSize);
+                2.0f / (MathF.Abs(camera.GetCameraProjection().Y.Y) * fullSize.Y));
+        _skyMat.SetShaderParameter("u_sky_res_size", fullSize);
         _skyMat.SetShaderParameter("u_sun_dir", sunDirWorld);
         _skyMat.SetShaderParameter("u_sun_color", new Vector3(sunColor.R, sunColor.G, sunColor.B));
         _skyMat.SetShaderParameter("u_sun_energy", sunEnergy);
@@ -453,6 +456,12 @@ public sealed partial class RockiesSkyClouds3D : Node3D
             _shadowMat.SetShaderParameter("u_shadow_world_origin_xz", new Vector2((float)shadowWorldOriginX, (float)shadowWorldOriginZ));
             _shadowMat.SetShaderParameter("u_shadow_span_m", ShadowSpanMeters);
             _shadowMat.SetShaderParameter("u_ref_ground_asl_m", (float)playerElevAslM);
+            // Match the receiver transform to this map's plane and ray until the next redraw.
+            // The shadow pass is inactive when the Sun's vertical component is <= 0.03.
+            Vector3 shadowRay = sunDirWorld.Y > 0.03f
+                ? new Vector3(sunDirWorld.X / sunDirWorld.Y, (float)playerElevLocalM, sunDirWorld.Z / sunDirWorld.Y)
+                : Vector3.Zero;
+            RenderingServer.GlobalShaderParameterSet("u_cloud_shadow_ray", shadowRay);
             _shadowMat.SetShaderParameter("u_sun_dir", sunDirWorld);
             _shadowMat.SetShaderParameter("u_group_phase", groupPhase);
             _shadowMat.SetShaderParameter("u_warp_phase", warpPhase);
@@ -506,6 +515,13 @@ public sealed partial class RockiesSkyClouds3D : Node3D
             }
         }
         return best;
+    }
+
+    private static Texture2D LoadSkyMap(string filename)
+    {
+        using var image = Image.LoadFromFile(ProjectSettings.GlobalizePath($"res://assets/astronomy/{filename}"));
+        image.GenerateMipmaps();
+        return ImageTexture.CreateFromImage(image);
     }
 
     private static void EnsureShaders()
@@ -720,15 +736,18 @@ public sealed partial class RockiesSkyClouds3D : Node3D
                 for (int x = 0; x < ShapeVolumeSize; x++)
                 {
                     float fx = (x + 0.5f) / ShapeVolumeSize;
-                    float perlin = TileablePerlinFbm3D(fx, fy, fz, baseFreq: 4, octaves: 4, seed: 101u);
+                    float perlin = TileablePerlinFbm3D(fx, fy, fz, baseFreq: 4, octaves: 5, seed: 101u);
                     float w0 = 1.0f - TileableWorley3D(fx, fy, fz, period: 4, seed: 211u);
                     float w1 = 1.0f - TileableWorley3D(fx, fy, fz, period: 8, seed: 307u);
                     float w2 = 1.0f - TileableWorley3D(fx, fy, fz, period: 16, seed: 401u);
                     float w3 = 1.0f - TileableWorley3D(fx, fy, fz, period: 32, seed: 503u);
 
-                    // Positive Schneider Perlin-Worley channel packing:
-                    // R = crisp Perlin-Worley cauliflower base (rank-normalized below), G/B/A = increasing-frequency Worley billow octaves.
-                    perlinWorley[(z * ShapeVolumeSize + y) * ShapeVolumeSize + x] = Remap01(perlin, (1.0f - w0) * 0.30f, 1.0f);
+                    // High-contrast Schneider Perlin-Worley channel packing:
+                    // R = billowing Perlin-Worley cauliflower base (rank-normalized below), G/B/A = increasing-frequency Worley billow octaves.
+                    float wFbm = 0.625f * w1 + 0.25f * w2 + 0.125f * w3;
+                    float worleyBase = 0.52f * w0 + 0.48f * wFbm;
+                    float pw = Remap01(perlin, (1.0f - worleyBase) * 0.70f, 1.0f);
+                    perlinWorley[(z * ShapeVolumeSize + y) * ShapeVolumeSize + x] = pw * 0.55f + wFbm * 0.45f;
                     float gVal = w1 * 0.65f + w2 * 0.35f;
                     float bVal = w2 * 0.65f + w3 * 0.35f;
                     float aVal = w3;
@@ -760,9 +779,9 @@ public sealed partial class RockiesSkyClouds3D : Node3D
                 for (int x = 0; x < DetailVolumeSize; x++)
                 {
                     float fx = (x + 0.5f) / DetailVolumeSize;
-                    float w0 = 1.0f - TileableWorley3D(fx, fy, fz, period: 6, seed: 613u);
-                    float w1 = 1.0f - TileableWorley3D(fx, fy, fz, period: 12, seed: 719u);
-                    float w2 = 1.0f - TileableWorley3D(fx, fy, fz, period: 24, seed: 821u);
+                    float w0 = 1.0f - TileableWorley3D(fx, fy, fz, period: 8, seed: 613u);
+                    float w1 = 1.0f - TileableWorley3D(fx, fy, fz, period: 16, seed: 719u);
+                    float w2 = 1.0f - TileableWorley3D(fx, fy, fz, period: 32, seed: 821u);
 
                     int idx = rowOff + x * 3;
                     localDetail[idx + 0] = ToByte(w0);

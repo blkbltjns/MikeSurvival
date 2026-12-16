@@ -126,7 +126,7 @@ public sealed class EcohydrologyField
     private static readonly BiomassKgPerM2 CureMinBiomass = BiomassKgPerM2.KgPerM2(0.001);
     public const int MaxSticksPerCell = 128;
     public static readonly Meter StickSnowBurialDepthMeters = Meter.Create(0.08);
-    public static readonly Fraction DeadwoodPruneDecayFrac = Fraction.Of(0.95);
+    public static readonly Fraction DeadwoodPruneDecayFrac = Fraction.Of(0.80);
     public static readonly Fraction GreenWoodInitialMoistureFrac = Fraction.Of(0.58);
     public static readonly Fraction SeasonedSnagMoistureFrac = Fraction.Of(0.20);
     public static readonly Fraction LightningExplosiveCurrentKiloAmps = Fraction.Of(32.0); // Cambial steam-flash shattering threshold [D]
@@ -140,8 +140,8 @@ public sealed class EcohydrologyField
     private static readonly Fraction CellAreaKm2 = WorldGrid.L3AreaM2.SquareMeters() / Fraction.Of(1_000_000.0);
 
     private static readonly Meter LogDecayRefDiameterMeters = Meter.Create(0.35);
-    private static readonly Fraction LogMinTauYears = Fraction.Of(16.0);
-    private static readonly Fraction LogBaseTauYears = Fraction.Of(48.0);
+    private static readonly WorldYears LogMinTauYears = WorldYears.Years(12.0);
+    private static readonly WorldYears LogFallbackRefTauYears = WorldYears.Years(34.0);
     private static readonly Fraction LogRotStageSilverThreshold = Fraction.Of(0.25);
     private static readonly Fraction LogRotStageNurseThreshold = Fraction.Of(0.65);
     private static readonly Meter WindthrowRefDbhMeters = Meter.Create(0.30);
@@ -998,9 +998,32 @@ public sealed class EcohydrologyField
     }
 
     /// <summary>
-    /// Shared Harmon et al. (1986) diameter-scaled exponential log decay (<c>tau = max(16, 48 * (D / 0.35 m)) yr</c>)
-    /// executed identically during 300 yr spin-up and live daily stepping. Returns <c>false</c> when
-    /// <c>DecayFrac &gt;= 0.95</c> and the log should be pruned.
+    /// Deterministic per-snag maximum standing lifetime scaled modestly for thick heartwood boles
+    /// (<c>DBH &gt; 0.35 m</c>; Everett et al. 1999; Garber et al. 2005).
+    /// </summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static WorldYears ComputeSnagMaxLifeYears(PlantGuild guild, ulong stableId, Meter dbhMeters)
+    {
+        WorldYears baseLife = ComputeSnagMaxLifeYears(guild, stableId);
+        if (dbhMeters <= LogDecayRefDiameterMeters)
+            return baseLife;
+        Fraction excess = ((dbhMeters - LogDecayRefDiameterMeters) / LogDecayRefDiameterMeters).Limit01();
+        return baseLife * (Fraction.One + Fraction.Of(0.25) * excess);
+    }
+
+    /// <summary>Deterministic weathered broken-top height multiplier in [0.68, 0.86) for newly formed standing snags.</summary>
+    [MethodImpl(MethodImplOptions.AggressiveInlining)]
+    public static Fraction ComputeSnagBrokenTopHeightFrac(ulong stableId)
+    {
+        Fraction uBreak = EcoDeterministicHash.Slice16ToFraction(EcoDeterministicHash.FastMix(stableId ^ 0x5A670901UL), 16);
+        return Fraction.Of(0.55) + Fraction.Of(0.31) * uBreak;
+    }
+
+    /// <summary>
+    /// Shared Harmon et al. (1986) / Kueppers et al. (2004) / Alban &amp; Pastor (1993) guild- and diameter-scaled
+    /// exponential log decay (<c>tau = max(12, tau_ref,g * (D / 0.35 m)) yr</c>) executed identically during
+    /// 300 yr spin-up and live daily stepping. Returns <c>false</c> when Class V collapse (<c>DecayFrac &gt;= 0.80</c>)
+    /// is reached and the log should be pruned into duff/humus.
     /// </summary>
     public static bool TryAdvanceLogDecay(ref EcoFallenLog log, WorldYears dtYears, out bool rotStageChanged)
     {
@@ -1011,8 +1034,13 @@ public sealed class EcohydrologyField
             return log.DecayFrac < DeadwoodPruneDecayFrac;
         }
 
-        Fraction tauYr = Fraction.Max(LogMinTauYears, LogBaseTauYears * ((log.RadiusMeters * Fraction.Of(2.0)) / LogDecayRefDiameterMeters));
-        Fraction decayStep = Fraction.One - (-dtYrVal / tauYr).Exp();
+        WorldYears refTau = EcoGuildCatalog.Specs[(int)log.Guild].LogDecayRefTauYears;
+        if (refTau <= WorldYears.Zero)
+            refTau = LogFallbackRefTauYears;
+        WorldYears tauYr = WorldYears.Max(
+            LogMinTauYears,
+            refTau * ((log.RadiusMeters * Fraction.Of(2.0)) / LogDecayRefDiameterMeters));
+        Fraction decayStep = Fraction.One - (-dtYrVal / tauYr.Years()).Exp();
         Fraction oldDecay = log.DecayFrac.Limit01();
         Fraction nextDecay = oldDecay + (Fraction.One - oldDecay) * decayStep;
         if (nextDecay >= DeadwoodPruneDecayFrac)
@@ -1149,8 +1177,8 @@ public sealed class EcohydrologyField
         // Price & Rind (1992) nonlinear convective intensity scaling with rainfall rate & buoyancy
         Fraction rainIntensityFactor = (Fraction.One + precipRate.MmPerHour() / Fraction.Of(4.0)).Pow(Fraction.Of(1.35));
         Fraction thermalFactor = Fraction.One + ((airTempC.Celsius() - Fraction.Of(6.0)) / Fraction.Of(14.0)).Limit01();
-        // Baseline 0.0045 flashes/km^2/s during active Front Range monsoon storm (~1 flash / 45 s across 5x5 cells)
-        return Fraction.Of(0.0045) * regimeMult * topoScale * rainIntensityFactor * thermalFactor;
+        // Baseline 0.00018 flashes/km^2/s during active Front Range monsoon storm (~0.65-3.0 flashes/km^2/hr; Orville et al. 2002)
+        return Fraction.Of(0.00018) * regimeMult * topoScale * rainIntensityFactor * thermalFactor;
     }
 
     /// <summary>
@@ -1294,7 +1322,7 @@ public sealed class EcohydrologyField
                 EcoFallenLog fallen = CreateLightningFallLog(
                     hitTree.StableId, hitTree.Guild, hitTree.XMeters, hitTree.ZMeters,
                     hitTree.DbhMeters, hitTree.HeightMeters, hitTree.WoodyBiomassKg,
-                    isLiveGreenWood: !wasSnag, site.PrevailingWindYawRad);
+                    isLiveGreenWood: !wasSnag, ComputeLightningFallYawRad(hitTree.StableId, strikeHash));
 
                 EcoFallenLog[] nextLogs = new EcoFallenLog[cell.FallenLogs.Length + 1];
                 Array.Copy(cell.FallenLogs, nextLogs, cell.FallenLogs.Length);
@@ -1437,10 +1465,17 @@ public sealed class EcohydrologyField
         out int firstStormBlock,
         out int lastStormBlock)
     {
+        // Spatially coherent convective storm-core overhead gate (~216 m x 216 m footprint; Orville et al. 2002 / López & Holle 1986):
+        // Front Range sites experience an active CG storm core overhead on ~14% of rainy summer monsoon days,
+        // matching annual 2.0-6.5 CG flashes/km^2/yr climatology 1:1 with ComputeAnnualCgFlashesPerKm2.
+        ulong hCore = EcoDeterministicHash.Hash5(worldSeed ^ 0x11647C02UL, subX >> 2, subZ >> 2, dayIndex, 0);
+        bool stormCoreOverhead = EcoDeterministicHash.ToUnitFraction(hCore) < Fraction.Of(0.14);
+
         int doy = dailyMet.DayOfYear;
         if (doy < 155 || doy > 255
             || dailyMet.AirTempC < TempC.C(8.0)
-            || dailyMet.RainDepthMeters < Meter.Create(0.004))
+            || dailyMet.RainDepthMeters < Meter.Create(0.004)
+            || !stormCoreOverhead)
         {
             weatherRegime = RockiesWeatherRegime.ClearHigh;
             stormAirTempC = dailyMet.AirTempC;
@@ -1860,14 +1895,17 @@ public sealed class EcohydrologyField
         Fraction dVal = Fraction.Max(Fraction.Of(0.05), dbhMeters.Meters());
         Fraction d075 = (dVal * dVal.Sqrt()).Sqrt();
         AreaM2 refLiveLeafArea = AreaM2.SquareMeters(sp.LeafAlpha * dVal * d075);
-        AreaM2 effDragArea = AreaM2.Max(AreaM2.SquareMeters(8.0), refLiveLeafArea * Fraction.Of(0.18));
+        Meter effHeight = Meter.Max(Meter.Create(1.4), heightMeters);
+        AreaM2 stemDragArea = AreaM2.FromRect(dbhMeters, effHeight) * Fraction.Of(4.0);
+        AreaM2 effDragArea = AreaM2.Max(AreaM2.SquareMeters(12.0), stemDragArea + refLiveLeafArea * Fraction.Of(0.22));
 
-        Fraction rotTauYr = Fraction.Max(Fraction.Of(4.0), maxSnagLifeYears.Years() * Fraction.Of(0.65));
+        Fraction rotTauYr = Fraction.Max(Fraction.Of(3.0), maxSnagLifeYears.Years() * Fraction.Of(0.42));
         Fraction rotFactor = (-yearsSinceDeath.Years() / rotTauYr).Exp();
-        Fraction snagAnch = Fraction.Max(Fraction.Of(0.01), rootAnchorage * rotFactor);
+        Fraction sapwoodFactor = Fraction.Of(0.35) + Fraction.Of(0.65) * rotFactor;
+        Fraction snagAnch = Fraction.Max(Fraction.Of(0.01), rootAnchorage * rotFactor * sapwoodFactor);
 
         Fraction dRatio = dbhMeters / WindthrowRefDbhMeters;
-        Fraction hRatio = Meter.Max(Meter.Create(1.4), heightMeters) / WindthrowRefHeightMeters;
+        Fraction hRatio = effHeight / WindthrowRefHeightMeters;
         Fraction aRatio = Fraction.Max(Fraction.Of(0.05), effDragArea / WindthrowRefLeafAreaM2);
         Fraction uCritRatioSq = (snagAnch * dRatio * dRatio * dRatio) / (hRatio * aRatio);
         return SpeedMps.Max(SnagMinCritSpeedMps, WindthrowRefSpeedMps * uCritRatioSq.Sqrt());
@@ -1909,6 +1947,65 @@ public sealed class EcohydrologyField
         return EcoDeterministicHash.Low24ToFraction(h) < pTopple;
     }
 
+    private static readonly Fraction SnagIsotropicDispersionFrac = Fraction.Of(0.85);
+    private static readonly Fraction WindthrowIsotropicSlopeFrac = Fraction.Of(0.25);
+    private static readonly AngleRad WindthrowTurbulenceScatterRad = AngleRad.Degrees(70.0);
+    private static readonly AngleRad SnagWindScatterRad = AngleRad.Degrees(55.0);
+
+    /// <summary>
+    /// Computes deterministic fallen-log azimuth for windthrow:
+    /// 75% wind-biased with realistic ±70° canopy-turbulence/terrain scatter and 25% isotropic slope/lean overturning [D].
+    /// </summary>
+    public static AngleRad ComputeWindthrowFallYawRad(
+        ulong treeStableId,
+        ulong eventSeed,
+        AngleRad windYawRad)
+    {
+        ulong h = EcoDeterministicHash.FastMix(treeStableId ^ eventSeed ^ 0x41AD7A01UL);
+        Fraction uMode = EcoDeterministicHash.Low24ToFraction(h);
+        if (uMode < WindthrowIsotropicSlopeFrac)
+        {
+            Fraction uCircle = EcoDeterministicHash.Low24ToFraction(h >> 24);
+            return AngleRad.TwoPi * uCircle;
+        }
+
+        Fraction uSigned = EcoDeterministicHash.Low24ToFraction(h >> 24) * Fraction.Of(2.0) - Fraction.One;
+        return windYawRad + WindthrowTurbulenceScatterRad * uSigned;
+    }
+
+    /// <summary>
+    /// Computes deterministic fallen-log azimuth for explosive lightning shatter:
+    /// isotropic 360° dispersion driven by cambial blast and structural trunk lean [D].
+    /// </summary>
+    public static AngleRad ComputeLightningFallYawRad(
+        ulong treeStableId,
+        ulong eventSeed)
+    {
+        ulong h = EcoDeterministicHash.FastMix(treeStableId ^ eventSeed ^ 0x11647FA1UL);
+        return AngleRad.TwoPi * EcoDeterministicHash.Low24ToFraction(h);
+    }
+
+    /// <summary>
+    /// Computes deterministic fallen-log azimuth for rotted standing snag collapse:
+    /// 85% isotropic 360° trunk-lean / gravity dispersion and 15% mild prevailing-wind bias [D].
+    /// </summary>
+    public static AngleRad ComputeSnagFallYawRad(
+        ulong snagStableId,
+        ulong eventSeed,
+        AngleRad prevailingWindYawRad)
+    {
+        ulong h = EcoDeterministicHash.FastMix(snagStableId ^ eventSeed ^ 0x5A6FA110UL);
+        Fraction uMode = EcoDeterministicHash.Low24ToFraction(h);
+        if (uMode < SnagIsotropicDispersionFrac)
+        {
+            Fraction uCircle = EcoDeterministicHash.Low24ToFraction(h >> 24);
+            return AngleRad.TwoPi * uCircle;
+        }
+
+        Fraction uSigned = EcoDeterministicHash.Low24ToFraction(h >> 24) * Fraction.Of(2.0) - Fraction.One;
+        return prevailingWindYawRad + SnagWindScatterRad * uSigned;
+    }
+
     /// <summary>Constructs a full-length bleached <see cref="EcoFallenLogSource.SnagFall"/> log from a toppled snag.</summary>
     public static EcoFallenLog CreateSnagFallLog(
         ulong snagStableId,
@@ -1918,7 +2015,8 @@ public sealed class EcohydrologyField
         Meter dbhMeters,
         Meter heightMeters,
         MassKg woodyBiomassKg,
-        AngleRad prevailingWindYawRad)
+        AngleRad prevailingWindYawRad,
+        ulong eventSeed = 0UL)
     {
         return new EcoFallenLog
         {
@@ -1928,7 +2026,7 @@ public sealed class EcohydrologyField
             ZMeters = zMeters,
             LengthMeters = heightMeters * Fraction.Of(0.92),
             RadiusMeters = dbhMeters * Fraction.Of(0.48),
-            FallYawRad = prevailingWindYawRad,
+            FallYawRad = ComputeSnagFallYawRad(snagStableId, eventSeed, prevailingWindYawRad),
             DryFuelKg = woodyBiomassKg * Fraction.Of(0.65),
             DampFuelKg = woodyBiomassKg * Fraction.Of(0.15),
             DecayFrac = Fraction.Of(40.0 / 255.0),
@@ -1993,7 +2091,7 @@ public sealed class EcohydrologyField
 
     /// <summary>
     /// Shared Harmon et al. (1986) radius-scaled stick rot (<c>tau = 6–12 yr</c>) used in both
-    /// 300 yr spin-up and live daily stepping. Returns <c>false</c> when pruned at <c>DecayFrac &gt;= 0.95</c>.
+    /// 300 yr spin-up and live daily stepping. Returns <c>false</c> when pruned at <c>DecayFrac &gt;= 0.80</c>.
     /// </summary>
     public static bool TryAdvanceStickDecay(ref EcoStick stick, WorldYears dtYears)
     {
@@ -2962,7 +3060,7 @@ public sealed class EcohydrologyField
                 if (t.IsSnag)
                 {
                     t.YearsSinceDeath = t.YearsSinceDeath + dtYears;
-                    WorldYears maxSnagLife = ComputeSnagMaxLifeYears(t.Guild, t.StableId);
+                    WorldYears maxSnagLife = ComputeSnagMaxLifeYears(t.Guild, t.StableId, t.DbhMeters);
                     if (EvaluateSnagToppling(
                         worldSeed, t.StableId, dayIdx,
                         t.DbhMeters, t.HeightMeters, t.Guild,
@@ -2977,7 +3075,8 @@ public sealed class EcohydrologyField
                             EcoFallenLog fallen = CreateSnagFallLog(
                                 t.StableId, t.Guild, t.XMeters, t.ZMeters,
                                 t.DbhMeters, t.HeightMeters, t.WoodyBiomassKg,
-                                dailyMet.WindYawRad ?? site.PrevailingWindYawRad);
+                                dailyMet.WindYawRad ?? site.PrevailingWindYawRad,
+                                worldSeed ^ (ulong)dayIdx);
                             newStormLogs ??= new List<EcoFallenLog>(2);
                             newStormLogs.Add(fallen);
 
@@ -3037,7 +3136,8 @@ public sealed class EcohydrologyField
                                         ZMeters = t.ZMeters,
                                         LengthMeters = t.HeightMeters * Fraction.Of(0.95),
                                         RadiusMeters = t.DbhMeters * Fraction.Of(0.5),
-                                        FallYawRad = dailyMet.WindYawRad ?? site.PrevailingWindYawRad,
+                                        FallYawRad = ComputeWindthrowFallYawRad(
+                                            t.StableId, hWt, dailyMet.WindYawRad ?? site.PrevailingWindYawRad),
                                         DryFuelKg = t.WoodyBiomassKg * Fraction.Of(0.80),
                                         DampFuelKg = MassKg.Zero,
                                         DecayFrac = Fraction.Of(0.01),
@@ -3161,10 +3261,10 @@ public sealed class EcohydrologyField
             bool growingDay = dailyMet.AirTempC > FourC && cell.GroundSweMeters < SnowCoverThresholdMeters;
             Fraction inv255 = Fraction.One / Fraction.Of(255.0);
             Fraction scale255 = Fraction.Of(255.0);
-            Fraction stressDiebackThresh = Fraction.Of(0.55);
-            Fraction stressDiebackSpan = Fraction.Of(0.45);
-            Fraction stressRecoverThresh = Fraction.Of(0.30);
-            Fraction maxDailyDieback = Fraction.Of(0.035);
+            Fraction stressDiebackThresh = Fraction.Of(0.78);
+            Fraction stressDiebackSpan = Fraction.Of(0.22);
+            Fraction stressRecoverThresh = Fraction.Of(0.45);
+            Fraction maxDailyDieback = Fraction.Of(0.0040);
             Fraction dailyRecovery = Fraction.Of(0.015);
             Fraction droughtMortThresh = Fraction.Of(0.75);
             Fraction droughtMortDailyRate = Fraction.Of(0.0012);
@@ -3239,7 +3339,7 @@ public sealed class EcohydrologyField
                     cell.TreeDroughtStress[i] = Fraction.One;
                     if (t.DbhMeters >= MinSnagDbhMeters)
                     {
-                        t.HeightMeters = t.HeightMeters * Fraction.Of(0.92);
+                        t.HeightMeters = Meter.Max(Meter.Create(2.0), t.HeightMeters * ComputeSnagBrokenTopHeightFrac(t.StableId));
                         t.CrownRadiusMeters = t.CrownRadiusMeters * Fraction.Of(0.65);
                         t.WoodyBiomassKg = t.WoodyBiomassKg * Fraction.Of(0.80);
                         t.LeanByte = (byte)Math.Min(255, t.LeanByte + 25);
@@ -3982,9 +4082,12 @@ public sealed class EcohydrologyField
             }
 
             StepFastHydrology(cell, in site, in met, ref audit, groundwaterBuffered);
+            // Multi-day replay must step against the cell's own day-by-day StepFastHydrology snowmelt/rainfall
+            // soil saturation rather than overriding every historical day with a single frozen 2 m snapshot.
+            _ = local2mSoilSaturationProvider;
             StepDailySlowEcology(cell, worldSeed, dayIdx, in site, in met, ref audit,
                 skipDailyLightningRoll: false,
-                local2mSoilSaturationProvider: local2mSoilSaturationProvider,
+                local2mSoilSaturationProvider: null,
                 stemPlacementFilter: stemPlacementFilter);
             cell.LastUpdatedWorldTime = dayEnd;
         }

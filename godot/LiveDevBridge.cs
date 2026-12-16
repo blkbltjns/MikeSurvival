@@ -478,13 +478,13 @@ public sealed class LiveDevBridge : IDisposable
 
         if (hasHideAvatar || hasHideHud)
             _main.BridgeSetVisibility(hasHideAvatar, hideAvatar, hasHideHud, hideHud);
+        _main.BridgeTeleport(hasX, x, hasZ, z, hasYaw, (float)yawDeg, hasPitch, (float)pitchDeg, rebuildAll);
         if (!string.IsNullOrWhiteSpace(weatherName))
             _main.BridgeSetWeather(weatherName);
         if (hasDoy)
             _main.BridgeSetDayOfYear(doy, hasHour, hour);
         else if (hasHour)
             _main.BridgeSetHour(hour);
-        _main.BridgeTeleport(hasX, x, hasZ, z, hasYaw, (float)yawDeg, hasPitch, (float)pitchDeg, rebuildAll);
 
         sw.Stop();
         SendJson(ctx, 200, new
@@ -539,22 +539,96 @@ public sealed class LiveDevBridge : IDisposable
         }
         string code = GetString(root, "code", "");
         string filePath = GetString(root, "path", "");
+        bool reloadFromDisk = TryGetBool(root, "reload_from_disk", out bool rfd) && rfd;
+        if (code.Length == 0 && filePath.Length == 0 && reloadFromDisk && !string.IsNullOrWhiteSpace(shader.ResourcePath))
+            filePath = shader.ResourcePath;
+
+        string sourceDiskPath = null!;
         if (code.Length == 0 && filePath.Length > 0)
         {
-            if (!File.Exists(filePath))
+            sourceDiskPath = ResolveShaderDiskPath(filePath, null);
+            if (sourceDiskPath == null || !File.Exists(sourceDiskPath))
             {
                 SendJson(ctx, 404, new { ok = false, error = $"Shader file not found: {filePath}" });
                 return;
             }
-            code = File.ReadAllText(filePath);
+            code = File.ReadAllText(sourceDiskPath);
         }
         if (code.Length == 0)
         {
-            SendJson(ctx, 400, new { ok = false, error = "Provide 'code' or 'path'." });
+            SendJson(ctx, 400, new { ok = false, error = "Provide 'code', 'path', or 'reload_from_disk': true." });
             return;
         }
+
+        string baseDir = !string.IsNullOrEmpty(sourceDiskPath)
+            ? Path.GetDirectoryName(sourceDiskPath)
+            : ProjectSettings.GlobalizePath("res://Shaders");
+        var visited = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        if (!string.IsNullOrEmpty(sourceDiskPath))
+            visited.Add(Path.GetFullPath(sourceDiskPath));
+        code = InlineShaderIncludes(code, baseDir, visited, depth: 0);
+
         shader.Code = code;
         SendJson(ctx, 200, new { ok = true, target, chars = code.Length });
+    }
+
+    private static string ResolveShaderDiskPath(string rawPath, string baseDir)
+    {
+        if (string.IsNullOrWhiteSpace(rawPath))
+            return null!;
+        string p = rawPath.Trim();
+        if (p.StartsWith("res://", StringComparison.OrdinalIgnoreCase))
+            return ProjectSettings.GlobalizePath(p);
+        if (Path.IsPathRooted(p))
+            return p;
+        if (!string.IsNullOrEmpty(baseDir))
+        {
+            string rel = Path.Combine(baseDir, p);
+            if (File.Exists(rel))
+                return rel;
+        }
+        if (File.Exists(p))
+            return Path.GetFullPath(p);
+        return ProjectSettings.GlobalizePath("res://" + p.TrimStart('/', '\\'));
+    }
+
+    private static string InlineShaderIncludes(string code, string baseDir, HashSet<string> visited, int depth)
+    {
+        if (depth >= 8 || !code.Contains("#include", StringComparison.Ordinal))
+            return code;
+
+        var sb = new StringBuilder(code.Length + 1024);
+        using var reader = new StringReader(code);
+        string line;
+        while ((line = reader.ReadLine()) != null)
+        {
+            string trimmed = line.TrimStart();
+            if (trimmed.StartsWith("#include", StringComparison.Ordinal))
+            {
+                int q1 = trimmed.IndexOf('"');
+                int q2 = q1 >= 0 ? trimmed.IndexOf('"', q1 + 1) : -1;
+                if (q1 >= 0 && q2 > q1 + 1)
+                {
+                    string incRaw = trimmed.Substring(q1 + 1, q2 - q1 - 1);
+                    string incDisk = ResolveShaderDiskPath(incRaw, baseDir);
+                    if (incDisk != null && File.Exists(incDisk))
+                    {
+                        string fullInc = Path.GetFullPath(incDisk);
+                        if (!visited.Add(fullInc))
+                            continue;
+                        string incCode = InlineShaderIncludes(
+                            File.ReadAllText(fullInc),
+                            Path.GetDirectoryName(fullInc),
+                            visited,
+                            depth + 1);
+                        sb.AppendLine(incCode);
+                        continue;
+                    }
+                }
+            }
+            sb.AppendLine(line);
+        }
+        return sb.ToString();
     }
 
     private void HandleShaderSet(TcpClient ctx, JsonElement root)

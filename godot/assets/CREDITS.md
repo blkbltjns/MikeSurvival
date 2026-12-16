@@ -2,6 +2,10 @@
 
 All 3D photogrammetry models and PBR textures in `godot/assets/` are sourced from **Poly Haven** (https://polyhaven.com/) under the **CC0 1.0 Universal (Public Domain)** license.
 
+## Conifer surface textures
+
+- `textures/bark/pine_bark_*.jpg` — [Pine Bark](https://polyhaven.com/a/pine_bark) by Dimitrios Savva, [CC0 1.0](https://creativecommons.org/publicdomain/zero/1.0/). The 1K colour, OpenGL normal and packed ambient occlusion, roughness and metalness maps cover a 2 m square.
+
 ## 3D Photogrammetry Models (1K glTF)
 - `boulder_01` — Granite boulder (`verdant_trail`)
 - `rock_moss_set_01` — Moss-covered woodland boulders (`pine_forest`)
@@ -38,7 +42,7 @@ All 3D photogrammetry models and PBR textures in `godot/assets/` are sourced fro
 ## Blender-Sculpted Colorado Models
 - `colorado_aspen/aspen_0.glb`, `aspen_1.glb` — Colorado quaking aspen trees (`Populus tremuloides`), Blender-sculpted with Poly Haven CC0 bark/leaf textures
 - `granite_outcrops/outcrop_0.glb`, `outcrop_1.glb` — Jagged fractured Colorado granite outcrops, Blender-sculpted with Poly Haven CC0 rock textures
-- `pine_tree_1/pine_tree_1_snag.glb` — Weathered silver-grey broken-limb conifer snag, Blender-sculpted from `pine_tree_1` (CC-BY-4.0)
+- `pine_tree_1/pine_tree_1_snag.glb` — Weathered silver-grey broken-limb conifer snag, adapted from `pine_tree_1` by evolveduk (CC BY 4.0). Modifications include sculpted branch collars, irregular broken ends, recalculated limb normals and wood grain UVs.
 
 ## HDRI Skies (1K)
 - `clear_sky.hdr` — `drakensberg_solitary_mountain_puresky`

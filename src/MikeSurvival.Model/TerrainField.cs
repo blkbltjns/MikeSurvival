@@ -240,40 +240,40 @@ public sealed class TerrainField : IDisposable
     }
 
     /// <summary>
-    /// Solve every independent watershed in the point's fixed L8 sector.
+    /// Solve every independent watershed in the point's fixed L7 sector.
     /// </summary>
-    public StageBCoverageStatus EnsureStageBL8CoverageAround(
+    public StageBCoverageStatus EnsureStageBL7CoverageAround(
         Meter xMeters,
         Meter zMeters,
         Action<int, int>? progressCallback = null)
     {
         UpdateEcoSpinUpFocus(xMeters, zMeters);
-        StageBCoverageStatus status = LocalFluvialErosion.StageBCoverage.EnsureL8CoverageAround(xMeters, zMeters, progressCallback);
+        StageBCoverageStatus status = LocalFluvialErosion.StageBCoverage.EnsureL7CoverageAround(xMeters, zMeters, progressCallback);
         if (SpinUpEcohydrologyOnStageBCommit)
             WaitForEcohydrologyWorkerIdle();
         return status;
     }
 
     /// <summary>
-    /// Queue the point's watershed and advance coverage of its fixed L8 sector.
+    /// Queue the point's watershed and advance coverage of its fixed L7 sector.
     /// </summary>
-    public void EnqueueStageBL8CoverageAround(Meter xMeters, Meter zMeters)
+    public void EnqueueStageBL7CoverageAround(Meter xMeters, Meter zMeters)
     {
         UpdateEcoSpinUpFocus(xMeters, zMeters);
-        LocalFluvialErosion.StageBCoverage.EnqueueL8CoverageAround(xMeters, zMeters);
+        LocalFluvialErosion.StageBCoverage.EnqueueL7CoverageAround(xMeters, zMeters);
     }
 
-    /// <summary>Advances Stage B L8 coverage around (<paramref name="xMeters"/>, <paramref name="zMeters"/>).</summary>
-    public StageBCoverageStatus StepLazyStageBL8(Meter xMeters, Meter zMeters, int maxSubBasinsPerCall = 1)
+    /// <summary>Advances Stage B L7 coverage around (<paramref name="xMeters"/>, <paramref name="zMeters"/>).</summary>
+    public StageBCoverageStatus StepLazyStageBL7(Meter xMeters, Meter zMeters, int maxSubBasinsPerCall = 1)
     {
         UpdateEcoSpinUpFocus(xMeters, zMeters);
-        return LocalFluvialErosion.StageBCoverage.StepLazyL8Expansion(xMeters, zMeters, maxSubBasinsPerCall);
+        return LocalFluvialErosion.StageBCoverage.StepLazyL7Expansion(xMeters, zMeters, maxSubBasinsPerCall);
     }
 
     /// <summary>
     /// Spins up Stage 4 (300-year Ecohydrology forest history) in parallel across all published core L3 (54 m)
     /// cells of <paramref name="basin"/>. Cells within near 3D streaming range of the focus remain
-    /// materialized; distant L8 cells are compacted to exact <see cref="EcoCompactedCellSummary"/> storage.
+    /// materialized; distant L7 cells are compacted to exact <see cref="EcoCompactedCellSummary"/> storage.
     /// </summary>
     public void SpinUpEcohydrologyForSubBasin(UnifiedSubBasinDescriptor basin)
     {
@@ -360,7 +360,7 @@ public sealed class TerrainField : IDisposable
                 {
                     IsBackground = true,
                     Priority = ThreadPriority.BelowNormal,
-                    Name = "Ecohydrology-L8",
+                    Name = "Ecohydrology-L7",
                 };
                 _ecoWorkerThread.Start();
             }
@@ -428,7 +428,7 @@ public sealed class TerrainField : IDisposable
         }
     }
 
-    /// <summary>Cleanly stops and joins all TerrainField background worker threads (StageB-L8, Ecohydrology-L8, StageA-L9).</summary>
+    /// <summary>Cleanly stops and joins all TerrainField background worker threads (StageB-L7, Ecohydrology-L7, StageA-L9).</summary>
     public void ShutdownBackgroundWorkers()
     {
         LocalFluvialErosion.StageBCoverage.SubBasinCommitted -= OnStageBSubBasinCommitted;

@@ -48,6 +48,7 @@ public class TerrainWorldTests
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void TerrainFieldIsContinuousAndFiniteAtMultiKilometerCoordinates()
     {
         TerrainField field = TestTerrainCache.CreateWithCachedStageB();

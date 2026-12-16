@@ -18,9 +18,8 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
 {
     private const int BlockCells = DynamicWaterField.BlockCells; // 64
     private static readonly float BlockSpanMeters = (float)DynamicWaterField.BlockSpanMeters.Meters().ToDisplayDouble();
-    private static readonly float CellSizeMeters = (float)DynamicWaterField.CellSizeMeters.Meters().ToDisplayDouble();
-    private const int GridVertsSide = BlockCells + 1;            // 65 (watertight 0..16 m)
-    private const int VertCount = GridVertsSide * GridVertsSide; // 4225
+    private const int CellTextureSide = DynamicWaterField.VisualCellsSide;
+    private const int GridVertsSide = BlockCells + 1; // 65 point samples, including both endpoints
     private const int TextureSide = GridVertsSide + 2;
     private const int TexelCount = TextureSide * TextureSide;
     private const int MaskGridSize = 32;                         // 32×32 blocks = 512×512 m
@@ -29,7 +28,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
     private const int SurfTexelsPerBlock = 16;                   // 1.0 m texels (4×4 cell average)
     private const int SurfTexSize = SurfBlocksSide * SurfTexelsPerBlock; // 128×128
     private const float SurfaceUploadIntervalSec = 0.25f;        // <= 4 Hz throttled upload
-    private const int BlockTexAByteCount = TexelCount * 4 * sizeof(float);
+    private const int PlaneByteCount = CellTextureSide * CellTextureSide * 4 * sizeof(float);
     private const int BlockTexBByteCount = TexelCount * 4 * sizeof(ushort);
 
     private sealed class BlockVisual
@@ -51,7 +50,10 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         public ImageTexture TexA = null!;
         public Image ImgB = null!;
         public ImageTexture TexB = null!;
-        public byte[] BytesA = new byte[BlockTexAByteCount];
+        public Image ImgC = null!;
+        public ImageTexture TexC = null!;
+        public byte[] BytesA = new byte[PlaneByteCount];
+        public byte[] BytesC = new byte[PlaneByteCount];
         public byte[] BytesB = new byte[BlockTexBByteCount];
         public Meter[] BufGridSurfY = new Meter[TexelCount];
         public Meter[] BufGridDepth = new Meter[TexelCount];
@@ -191,7 +193,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         _waterMat.SetShaderParameter("u_normal_scale", 0.24f);
         _waterMat.SetShaderParameter("u_refract_strength", 0.036f);
         _waterMat.SetShaderParameter("u_caustic_strength", 0.88f);
-        _waterMat.SetShaderParameter("u_ssr_strength", 0.64f);
+        _waterMat.SetShaderParameter("u_ssr_strength", 1.0f);
     }
 
     public void InitializeMaterials(WildernessAssets assets)
@@ -298,7 +300,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         mat.SetShaderParameter("u_normal_scale", Mathf.Lerp(0.08f, 0.24f, t));
         mat.SetShaderParameter("u_refract_strength", 0.036f * t);
         mat.SetShaderParameter("u_caustic_strength", 0.88f * t);
-        mat.SetShaderParameter("u_ssr_strength", 0.64f * t);
+        mat.SetShaderParameter("u_ssr_strength", t);
     }
 
     /// <summary>
@@ -392,18 +394,24 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             DynamicWaterBlockSnapshot snap = _snapshots[i];
             var key = (snap.Bx, snap.Bz);
             _seenBlocks.Add(key);
-            if (snap.HasWater)
+            // The outer watershed remains visible unless a published control
+            // field is available for the entire near block.
+            bool hasSurface = snap.HasWater && dynamicWater.TryGetBlockVisualCells(snap.Bx, snap.Bz, out _);
+            if (hasSurface)
                 wetCount++;
 
             if (!_blocks.TryGetValue(key, out BlockVisual entry))
             {
-                var imgA = Image.CreateEmpty(TextureSide, TextureSide, false, Image.Format.Rgbaf);
+                var imgA = Image.CreateEmpty(CellTextureSide, CellTextureSide, false, Image.Format.Rgbaf);
+                var imgC = Image.CreateEmpty(CellTextureSide, CellTextureSide, false, Image.Format.Rgbaf);
+                var texC = ImageTexture.CreateFromImage(imgC);
                 var texA = ImageTexture.CreateFromImage(imgA);
                 var imgB = Image.CreateEmpty(TextureSide, TextureSide, false, Image.Format.Rgbah);
                 var texB = ImageTexture.CreateFromImage(imgB);
                 var blockMat = (ShaderMaterial)_waterMat.Duplicate();
                 blockMat.SetShaderParameter("u_block_tex_a", texA);
                 blockMat.SetShaderParameter("u_block_tex_b", texB);
+                blockMat.SetShaderParameter("u_block_tex_c", texC);
 
                 double snapOriginX = snap.OriginXMeters.Meters().ToDisplayDouble();
                 double snapOriginZ = snap.OriginZMeters.Meters().ToDisplayDouble();
@@ -418,7 +426,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                         (float)(snapOriginX - originXMeters),
                         0f,
                         (float)(snapOriginZ - originZMeters)),
-                    Visible = snap.HasWater,
+                    Visible = hasSurface,
                 };
                 _blocksRoot.AddChild(meshInst);
 
@@ -434,6 +442,8 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                     TexA = texA,
                     ImgB = imgB,
                     TexB = texB,
+                    ImgC = imgC,
+                    TexC = texC,
                 };
                 _blocks[key] = entry;
                 float initFx = ComputeBlockFxStrength(entry, focusXMeters, focusZMeters);
@@ -459,11 +469,11 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                 ApplyBlockFxQuality(entry.Material, wantFx);
             }
 
-            if (entry.HasWater != snap.HasWater)
+            if (entry.HasWater != hasSurface)
             {
-                entry.HasWater = snap.HasWater;
-                entry.MeshInst.Visible = snap.HasWater;
-                if (snap.HasWater)
+                entry.HasWater = hasSurface;
+                entry.MeshInst.Visible = hasSurface;
+                if (hasSurface)
                     entry.BuiltVersion = -1;
                 blockSetChanged = true;
                 MarkSeamReadersDirty(snap.Bx, snap.Bz);
@@ -477,7 +487,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             {
                 MarkSeamReadersDirty(snap.Bx, snap.Bz);
 
-                if (!snap.HasWater)
+                if (!hasSurface)
                 {
                     entry.BuiltVersion = snap.Version;
                     if (terrain != null)
@@ -509,7 +519,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             }
         }
 
-        // Refresh blocks whose halo changed so shared 16 m border texels stay continuous.
+        // Refresh halo readers for the shared traces along each 16 m block boundary.
         foreach (var nbKey in _dirtyNeighborBlocks)
         {
             if (_queuedThisFrame.Contains(nbKey))
@@ -547,7 +557,9 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
                 if (!item.PackedOk) continue;
 
                 BlockVisual entry = item.Entry;
-                entry.ImgA.SetData(TextureSide, TextureSide, false, Image.Format.Rgbaf, entry.BytesA);
+                entry.ImgA.SetData(CellTextureSide, CellTextureSide, false, Image.Format.Rgbaf, entry.BytesA);
+                entry.ImgC.SetData(CellTextureSide, CellTextureSide, false, Image.Format.Rgbaf, entry.BytesC);
+                entry.TexC.Update(entry.ImgC);
                 entry.TexA.Update(entry.ImgA);
                 entry.ImgB.SetData(TextureSide, TextureSide, false, Image.Format.Rgbah, entry.BytesB);
                 entry.TexB.Update(entry.ImgB);
@@ -622,60 +634,44 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             return false;
         }
 
-        var surfYArr = entry.BufGridSurfY;
-        var depthArr = entry.BufGridDepth;
-        var velXArr = entry.BufGridVelX;
-        var velZArr = entry.BufGridVelZ;
-        var froudeArr = entry.BufGridFroude;
-        var turbArr = entry.BufGridTurb;
-        var iceArr = entry.BufGridIce;
+        if (!dynamicWater.TryGetBlockVisualCells(entry.Bx, entry.Bz, out var memory))
+            return false;
 
-        Span<float> dstA = MemoryMarshal.Cast<byte, float>(entry.BytesA.AsSpan());
-        Span<ushort> dstB = MemoryMarshal.Cast<byte, ushort>(entry.BytesB.AsSpan());
-
+        ReadOnlySpan<WaterVisualCell> cells = memory.Span;
+        Span<float> stage = MemoryMarshal.Cast<byte, float>(entry.BytesA.AsSpan());
+        Span<float> depth = MemoryMarshal.Cast<byte, float>(entry.BytesC.AsSpan());
         float sumWetY = 0f;
-        int wetYCount = 0;
-
-        for (int vz = 0; vz < TextureSide; vz++)
+        int wetCount = 0;
+        for (int i = 0; i < cells.Length; i++)
         {
-            int rowBase = vz * TextureSide;
-            for (int vx = 0; vx < TextureSide; vx++)
+            ref readonly WaterVisualCell cell = ref cells[i];
+            int p = i * 4;
+            stage[p] = (float)cell.CenterStageMeters.Meters().ToDisplayDouble();
+            stage[p + 1] = (float)cell.StageRiseXMeters.Meters().ToDisplayDouble();
+            stage[p + 2] = (float)cell.StageRiseZMeters.Meters().ToDisplayDouble();
+            stage[p + 3] = (float)cell.VelXMps.Mps().ToDisplayDouble();
+            depth[p] = (float)cell.CenterSignedDepthMeters.Meters().ToDisplayDouble();
+            depth[p + 1] = (float)cell.DepthRiseXMeters.Meters().ToDisplayDouble();
+            depth[p + 2] = (float)cell.DepthRiseZMeters.Meters().ToDisplayDouble();
+            depth[p + 3] = (float)cell.VelZMps.Mps().ToDisplayDouble();
+            if (cell.MeanDepthMeters.Meters() > Fraction.Zero)
             {
-                int idx = rowBase + vx;
-                float rawSurfY = (float)surfYArr[idx].Meters().ToDisplayDouble();
-                float depth = (float)depthArr[idx].Meters().ToDisplayDouble();
-                float velX = (float)velXArr[idx].Mps().ToDisplayDouble();
-                float velZ = (float)velZArr[idx].Mps().ToDisplayDouble();
-
-                float renderedY = rawSurfY;
-                float edgeAlpha = GodotMath.SmoothStep01(0.004f, 0.045f, depth);
-                float outIce = (float)iceArr[idx].Meters().ToDisplayDouble();
-                if (depth > 0.004f)
-                {
-                    sumWetY += rawSurfY;
-                    wetYCount++;
-                }
-                else
-                {
-                    depth = 0f;
-                    outIce = 0f;
-                }
-
-                int p = idx * 4;
-                dstA[p + 0] = renderedY;
-                dstA[p + 1] = depth;
-                dstA[p + 2] = velX;
-                dstA[p + 3] = velZ;
-
-                dstB[p + 0] = BitConverter.HalfToUInt16Bits((Half)froudeArr[idx].Number().ToDisplayDouble());
-                dstB[p + 1] = BitConverter.HalfToUInt16Bits((Half)turbArr[idx].ToDisplayDouble());
-                dstB[p + 2] = BitConverter.HalfToUInt16Bits((Half)edgeAlpha);
-                dstB[p + 3] = BitConverter.HalfToUInt16Bits((Half)outIce);
+                sumWetY += stage[p];
+                wetCount++;
             }
         }
+        if (wetCount != 0)
+            entry.DebugApproxY = sumWetY / wetCount;
 
-        if (wetYCount > 0)
-            entry.DebugApproxY = sumWetY / wetYCount;
+        Span<ushort> fx = MemoryMarshal.Cast<byte, ushort>(entry.BytesB.AsSpan());
+        for (int i = 0; i < TexelCount; i++)
+        {
+            int p = i * 4;
+            fx[p] = BitConverter.HalfToUInt16Bits((Half)entry.BufGridFroude[i].Number().ToDisplayDouble());
+            fx[p + 1] = BitConverter.HalfToUInt16Bits((Half)entry.BufGridTurb[i].ToDisplayDouble());
+            fx[p + 2] = 0;
+            fx[p + 3] = BitConverter.HalfToUInt16Bits((Half)entry.BufGridIce[i].Meters().ToDisplayDouble());
+        }
         return true;
     }
 
@@ -690,44 +686,65 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
 
     private void BuildWaterGridMesh()
     {
-        float dx = CellSizeMeters; // 0.25 m
-        float halfCell = dx * 0.5f;                  // 0.125 m cell-center alignment
-        var verts = new Vector3[VertCount];
-        var normals = new Vector3[VertCount];
-        var uvs = new Vector2[VertCount];
-        var indices = new int[BlockCells * BlockCells * 6];
+        // UV2 holds the 1-based control indices, already including the halo.
+        // A negative coordinate marks that axis's positive boundary strip.
+        // UV is the corner coordinate on top and (along, high side) on strips.
+        int side = CellTextureSide - 2;
+        int controls = side * side;
+        float spacing = BlockSpanMeters / side;
+        var verts = new Vector3[controls * 16];
+        var normals = new Vector3[verts.Length];
+        var uvs = new Vector2[verts.Length];
+        var addresses = new Vector2[verts.Length];
+        var indices = new int[controls * 30];
+        int v = 0;
+        int e = 0;
 
-        for (int vz = 0; vz < GridVertsSide; vz++)
+        void AddVertex(Vector2 point, Vector2 uv, Vector2 address)
         {
-            float lz = vz * dx + halfCell;
-            float v = vz / (float)BlockCells;
-            int rowBase = vz * GridVertsSide;
-            for (int vx = 0; vx < GridVertsSide; vx++)
-            {
-                int idx = rowBase + vx;
-                verts[idx] = new Vector3(vx * dx + halfCell, 0f, lz);
-                normals[idx] = Vector3.Up;
-                uvs[idx] = new Vector2(vx / (float)BlockCells, v);
-            }
+            verts[v] = new Vector3(point.X, 0f, point.Y);
+            normals[v] = Vector3.Up;
+            uvs[v] = uv;
+            addresses[v++] = address;
         }
 
-        int ptr = 0;
-        for (int iz = 0; iz < BlockCells; iz++)
+        void AddQuad(int a, int b, int c, int d)
         {
-            int row0 = iz * GridVertsSide;
-            int row1 = (iz + 1) * GridVertsSide;
-            for (int ix = 0; ix < BlockCells; ix++)
+            indices[e++] = a;
+            indices[e++] = b;
+            indices[e++] = c;
+            indices[e++] = b;
+            indices[e++] = d;
+            indices[e++] = c;
+        }
+
+        for (int z = 0; z < side; z++)
+        for (int x = 0; x < side; x++)
+        {
+            var address = new Vector2(x + 1, z + 1);
+            var origin = new Vector2(x, z) * spacing;
+            int first = v;
+            for (int j = 0; j <= 1; j++)
+            for (int i = 0; i <= 1; i++)
             {
-                int a = row0 + ix;
-                int b = row0 + ix + 1;
-                int c = row1 + ix;
-                int d = row1 + ix + 1;
-                indices[ptr++] = a;
-                indices[ptr++] = b;
-                indices[ptr++] = c;
-                indices[ptr++] = b;
-                indices[ptr++] = d;
-                indices[ptr++] = c;
+                var uv = new Vector2(i, j);
+                AddVertex(origin + uv * spacing, uv, address);
+            }
+            AddQuad(first, first + 1, first + 2, first + 3);
+
+            for (int axis = 0; axis < 2; axis++)
+            {
+                var marker = axis == 0 ? new Vector2(-address.X, address.Y) : new Vector2(address.X, -address.Y);
+                first = v;
+                for (int k = 0; k < 3; k++)
+                {
+                    float along = k * 0.5f;
+                    var edge = axis == 0 ? new Vector2(1f, along) : new Vector2(along, 1f);
+                    AddVertex(origin + edge * spacing, new Vector2(along, 0f), marker);
+                    AddVertex(origin + edge * spacing, new Vector2(along, 1f), marker);
+                }
+                AddQuad(first, first + 2, first + 1, first + 3);
+                AddQuad(first + 2, first + 4, first + 3, first + 5);
             }
         }
 
@@ -736,6 +753,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         arrays[(int)Mesh.ArrayType.Vertex] = verts;
         arrays[(int)Mesh.ArrayType.Normal] = normals;
         arrays[(int)Mesh.ArrayType.TexUV] = uvs;
+        arrays[(int)Mesh.ArrayType.TexUV2] = addresses;
         arrays[(int)Mesh.ArrayType.Index] = indices;
 
         _waterGridMesh = new ArrayMesh();
@@ -801,9 +819,8 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             _maskDirty = false;
         }
 
-        double halfCellM = CellSizeMeters * 0.5;
-        float maskOriginLocalX = (float)(_maskBaseBx * BlockSpanMeters + halfCellM - originXMeters);
-        float maskOriginLocalZ = (float)(_maskBaseBz * BlockSpanMeters + halfCellM - originZMeters);
+        float maskOriginLocalX = (float)(_maskBaseBx * BlockSpanMeters - originXMeters);
+        float maskOriginLocalZ = (float)(_maskBaseBz * BlockSpanMeters - originZMeters);
         var maskOrigin = new Vector2(maskOriginLocalX, maskOriginLocalZ);
         float maskSpanMeters = MaskGridSize * BlockSpanMeters; // 512 m
 

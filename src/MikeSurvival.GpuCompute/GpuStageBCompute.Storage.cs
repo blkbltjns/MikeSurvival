@@ -28,20 +28,20 @@ public sealed partial class GpuStageBCompute
         using var clasts = new ClastCapture(vk,input,grid.Count,baseM,grid.IsOwned,grid.Pack);
         long liveBytes = (long)clasts.Buffer.AllocatedBytes;
         LastAllocatedVramBytes = liveBytes;
-        GpuBuffer Allocate(ulong bytes, ReadOnlySpan<byte> data = default)
+        GpuBuffer Allocate(ulong bytes, ReadOnlySpan<byte> data = default, bool indirect = false)
         {
             if (bytes>vk.MaxStorageBufferRange)
                 throw new InvalidOperationException("Historical watershed buffer exceeds the Vulkan storage descriptor range.");
-            var buffer = vk.CreateStorageBuffer(bytes,data);
+            var buffer = vk.CreateStorageBuffer(bytes,data,indirect:indirect);
             allocations.Add(buffer);
             liveBytes += (long)buffer.AllocatedBytes;
             LastAllocatedVramBytes = Math.Max(LastAllocatedVramBytes,liveBytes);
             return buffer;
         }
-        GpuBuffer Upload<T>(T[] values) where T:unmanaged
+        GpuBuffer Upload<T>(T[] values, bool indirect = false) where T:unmanaged
         {
             var bytes=MemoryMarshal.AsBytes(values.AsSpan());
-            return Allocate((ulong)bytes.Length,bytes);
+            return Allocate((ulong)bytes.Length,bytes,indirect);
         }
         void Release(GpuBuffer buffer)
         {
@@ -68,8 +68,13 @@ public sealed partial class GpuStageBCompute
         }
 
         const int steps = StageBPhysicsConstants.ErosionSteps;
-        var stats = new uint[16+2*steps];
+        int indirectWord = (16+2*steps+3)&~3;
+        ulong indirectOffset = (ulong)indirectWord*sizeof(uint);
+        var stats = new uint[indirectWord+5];
         stats[13]=steps;
+        uint inBasinCount = (uint)grid.InBasinTiles.Length;
+        uint inBasinGy = (inBasinCount + 65534u) / 65535u;
+        uint inBasinGx = (inBasinCount + inBasinGy - 1u) / inBasinGy;
         float[] initial, bed, soil, grain, erod, fracture, discharge;
         List<byte[]> columnPages;
         RockHistory history;
@@ -114,84 +119,116 @@ public sealed partial class GpuStageBCompute
                 parameters.OutletControl=(float)(control.Meters().ToDisplayDouble()-datum-baseM);
                 parameters.OutletDistance=(float)basin.OutletControlDistanceMeters.Meters().ToDisplayDouble();
             }
+            parameters.InBasinTileCount = inBasinCount;
             var uniforms=Upload(new[]{parameters});
-            var counters=Upload(stats);
+            var counters=Upload(stats,indirect:true);
             var dirtyA=Allocate(tileBytes);
             var dirtyB=Allocate(tileBytes);
             var temporary=Allocate(bankBytes);
+            ulong activeListBytes = (ulong)grid.Directory.Length * 2UL * sizeof(uint);
+            ulong inBasinBytes = (ulong)grid.InBasinTiles.Length * sizeof(uint);
+            var tileLists=Allocate(activeListBytes + inBasinBytes);
             vk.BufferClear(dirtyA,0,tileBytes);
             vk.BufferClear(dirtyB,0,tileBytes);
             vk.BufferClear(temporary,0,bankBytes);
-            var columns=Allocate(256);
-            vk.BufferClear(columns,0,256);
+            vk.BufferClear(tileLists,0,activeListBytes);
+            vk.BufferUpdate(tileLists,activeListBytes,MemoryMarshal.AsBytes(grid.InBasinTiles.AsSpan()));
+            ulong initialColumns=Math.Max(256UL,Math.Min(16UL<<20,((ulong)grid.Count*4UL)&~255UL));
+            var columns=Allocate(initialColumns);
+            vk.BufferClear(columns,0,initialColumns);
             ulong used=0;
             void BindWorld()
             {
                 stepSet=vk.CreateDescriptorSet(_plStep!,permanent,flags,counters,uniforms,directory,
-                    dirtyA,dirtyB,columns,clasts.Buffer,temporary);
+                    dirtyA,dirtyB,columns,clasts.Buffer,temporary,tileLists);
             }
             BindWorld();
             void ResizeColumns()
             {
                 ulong previousUsed=used;
-                used=BitConverter.ToUInt32(vk.BufferGetData(counters,20,4))*256UL;
+                Span<byte> usedBytes=stackalloc byte[4];
+                vk.EndListAndRead(counters,20,usedBytes);
+                used=BitConverter.ToUInt32(usedBytes)*256UL;
                 if (used<=columns.SizeBytes) return;
                 ulong limit=Math.Min((ulong)basin.InBasinCellCount*1024UL,vk.MaxStorageBufferRange&~255u);
                 if (used>limit)
                     throw new InvalidOperationException($"Resolved columns need {used} bytes. Physical/descriptor limit is {limit}.");
-                ulong next=Math.Min(limit,Math.Max(columns.SizeBytes*2,((used+used/4+255UL)&~255UL)));
-                // Keep one device allocation live even during growth. The bounded
-                // host pages are a lossless copy, with no material updates here.
-                var saved=ReadColumns(columns,previousUsed);
+                ulong nextSize=Math.Min(limit,Math.Max(columns.SizeBytes*2,((used+used/4+255UL)&~255UL)));
+                var oldColumns=columns;
+                var nextColumns=Allocate(nextSize);
+                if (previousUsed>0) vk.BufferCopy(oldColumns,nextColumns,0UL,0UL,previousUsed);
+                vk.BufferClear(nextColumns,previousUsed,nextSize-previousUsed);
+                vk.SubmitAndSync();
                 vk.FreeDescriptorSet(stepSet);
                 stepSet=null;
-                Release(columns);
-                columns=Allocate(next);
-                ulong offset=0;
-                foreach (var page in saved)
-                {
-                    vk.BufferUpdate(columns,offset,page);
-                    offset+=(ulong)page.Length;
-                }
-                vk.BufferClear(columns,offset,next-offset);
-                vk.SubmitAndSync();
+                columns=nextColumns;
+                Release(oldColumns);
                 BindWorld();
             }
 
             bool first=true;
+            VulkanComputeDevice.GpuComputePipeline? activePipeline=null;
             void Begin()
             {
                 vk.ComputeListBegin();
-                vk.BindPipeline(_plStep!);
-                vk.BindDescriptorSet(stepSet!);
+                activePipeline=null;
                 first=true;
             }
-            void Dispatch(uint pass,uint ping,uint option)
+            void UsePipeline(VulkanComputeDevice.GpuComputePipeline pipeline)
+            {
+                if (activePipeline==pipeline) return;
+                vk.BindPipeline(pipeline);
+                vk.BindDescriptorSet(stepSet!);
+                activePipeline=pipeline;
+            }
+            void DispatchInBasin(uint pass,uint ping,uint option)
             {
                 if (!first) vk.ComputeListAddBarrier();
                 first=false;
+                UsePipeline(_plStep!);
                 vk.PushConstants(StepPushConstant(pass,ping,option));
-                vk.Dispatch(tx,ty,1);
+                vk.Dispatch(inBasinGx,inBasinGy,1);
+            }
+            void DispatchCreep(uint ping,uint option)
+            {
+                if (!first) vk.ComputeListAddBarrier();
+                first=false;
+                UsePipeline(_plCreep!);
+                vk.PushConstants(StepPushConstant(1,ping,option));
+                vk.Dispatch(inBasinGx,inBasinGy,1);
             }
             void End()
             {
                 vk.ComputeListEnd();
                 vk.SubmitAndSync();
             }
-            void RunIter(uint init,uint sweep)
+            void RunIter(uint init,uint sweep,bool refreshSurf)
             {
                 // An even batch returns the current result to the first plane.
                 // A strictly descending simple path cannot revisit an owned cell.
-                const int batch=4;
+                const int batch=32;
+                Span<byte> countBytes=stackalloc byte[4];
+                vk.BufferClear(dirtyA,0,tileBytes);
+                vk.BufferClear(dirtyB,0,tileBytes);
+                vk.BufferClear(counters,(ulong)(indirectWord+3)*sizeof(uint),8UL);
                 for (long iterations=0; iterations<=basin.InBasinCellCount+batch; iterations+=batch)
                 {
                     vk.BufferClear(counters,0,8);
                     Begin();
-                    if (iterations==0) Dispatch(init,0,0);
+                    UsePipeline(_plStep!);
+                    if (iterations==0) DispatchInBasin(init,0,refreshSurf ? 1u : 0u);
                     for (uint pass=0; pass<batch; ++pass)
-                        Dispatch(sweep,pass&1u,pass==batch-1 ? 1u : 0u);
-                    End();
-                    if (BitConverter.ToUInt32(vk.BufferGetData(counters,0,4))==0) return;
+                    {
+                        if (!first) vk.ComputeListAddBarrier(afterIndirect:pass>0);
+                        first=false;
+                        vk.PushConstants(StepPushConstant(27,pass&1u,0));
+                        vk.Dispatch(1,1,1);
+                        vk.ComputeListAddBarrier();
+                        vk.PushConstants(StepPushConstant(sweep,pass&1u,pass==batch-1 ? 1u : 0u));
+                        vk.DispatchIndirect(counters,indirectOffset);
+                    }
+                    vk.EndListAndRead(counters,0,countBytes);
+                    if (BitConverter.ToUInt32(countBytes)==0) return;
                 }
                 throw new InvalidOperationException($"Historical watershed sweep {sweep} failed to converge.");
             }
@@ -200,41 +237,42 @@ public sealed partial class GpuStageBCompute
             {
                 vk.BufferClear(counters,0,8);
                 Begin();
-                if (used!=0) Dispatch(16,0,0);
-                Dispatch(24,0,0);
+                if (used!=0) DispatchInBasin(16,0,0);
+                DispatchInBasin(24,0,0);
                 End();
-                // Each batch returns the live work list to slot zero. Shader
-                // threads stride through a growing list between CPU reads.
+                // Each batch returns the live work list to slot zero. Pass 26
+                // writes the exact indirect dispatch count for each epoch.
+                Span<byte> countBytes=stackalloc byte[4];
                 uint remaining=(uint)basin.InBasinCellCount;
                 for (uint epoch=1; remaining!=0; )
                 {
                     Begin();
-                    // The x dimension is bounded by Vulkan's guaranteed
-                    // dispatch width. It does not restrict the list length.
-                    uint groups=Math.Min(65535u,(remaining+255u)/256u);
-                    void Sweep(uint pass,uint color,uint groupCount)
+                    UsePipeline(_plStep!);
+                    void SweepIndirect(uint color)
                     {
-                        if (!first) vk.ComputeListAddBarrier();
-                        first=false;
-                        vk.PushConstants(StepPushConstant(pass,color,epoch));
-                        vk.Dispatch(groupCount,1,1);
+                        vk.ComputeListAddBarrier();
+                        vk.PushConstants(StepPushConstant(25,color,epoch));
+                        vk.DispatchIndirect(counters,indirectOffset);
                     }
                     for (int i=0;i<32;i++,epoch++)
                     {
-                        Sweep(26,0,1);
+                        if (!first) vk.ComputeListAddBarrier(afterIndirect:true);
+                        first=false;
+                        vk.PushConstants(StepPushConstant(26,0,epoch));
+                        vk.Dispatch(1,1,1);
                         for (int phase=0;phase<4;phase++)
                         {
                             int face=(phase+(int)epoch-1)&3;
                             long origin=face<2 ? basin.OriginL3Ix : basin.OriginL3Iz;
-                            Sweep(25,(uint)(face^(int)(origin&1)),groups);
+                            SweepIndirect((uint)(face^(int)(origin&1)));
                         }
-                        if (used!=0) Sweep(25,4,groups);
+                        if (used!=0) SweepIndirect(4);
                     }
-                    End();
-                    remaining=BitConverter.ToUInt32(vk.BufferGetData(counters,0,4));
+                    vk.EndListAndRead(counters,0,countBytes);
+                    remaining=BitConverter.ToUInt32(countBytes);
                 }
             }
-            SolveEpochs(input,Dispatch,RunIter,ResizeColumns,clasts,permanent,Begin,End,()=>used!=0,RelaxGravity);
+            SolveEpochs(input,DispatchInBasin,DispatchCreep,RunIter,ResizeColumns,clasts,permanent,Begin,End,()=>used!=0,RelaxGravity);
             ReadInto(counters,0,stats);
             if (stats[11]!=0) throw new InvalidOperationException("Negative material store in bank relaxation.");
             float Value(int i) => BitConverter.UInt32BitsToSingle(stats[i]);

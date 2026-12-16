@@ -71,16 +71,22 @@ public partial class TerrainStreamer3D
 
         public Transform3D Fit(PreparedCell cell, TerrainField terrain, double minX, double minZ,
             double wx, double wz, float rx, float rz, float length, float radius,
-            out Vector3 dir, out float buttY)
+            out Vector3 dir, out float buttY,
+            float verticalFlatten = 1.0f, float horizontalScale = 1.0f, float extraSinkM = 0.0f)
         {
             float scale = radius / Radius;
+            float vertScale = scale * verticalFlatten;
+            float horizScale = scale * horizontalScale;
             float cellSize = (float)DynamicWaterField.CellSizeMeters.Meters().ToDisplayDouble();
             int n = Math.Max(2, (int)MathF.Ceiling(length / cellSize));
             // Sample once across the longest possible horizontal projection.
             Span<float> ground = stackalloc float[n+1];
+            var shore = ShoreLookup.From(cell);
             for (int i = 0; i <= n; i++)
             {
                 float d = length * i / n;
+                if (shore != null && shore.TryHeight((float)(wx+rx*d-minX), (float)(wz+rz*d-minZ), out ground[i]))
+                    continue;
                 ground[i] = SampleHeroWorldHeight(cell.GridHeights, cell.LodStepM, terrain,
                     minX, minZ, wx+rx*d, wz+rz*d, cell.Custom1);
             }
@@ -98,7 +104,7 @@ public partial class TerrainStreamer3D
                 float left = float.NegativeInfinity, right = float.NegativeInfinity;
                 for (int i = 0; i <= Bins; i++)
                 {
-                    float t = i/(float)Bins, h = LowerEdge(t)*scale;
+                    float t = i/(float)Bins, h = LowerEdge(t)*vertScale;
                     float x = Math.Clamp((t*cos - h*sin/length)*n, 0f, n);
                     int j = Math.Min((int)x,n-1);
                     float support = Mathf.Lerp(ground[j],ground[j+1],x-j) - (length*t*sin + h*cos);
@@ -110,15 +116,16 @@ public partial class TerrainStreamer3D
                 if (left > right) hi = pitch;
                 else lo = pitch;
             }
+            buttY -= extraSinkM;
 
             dir = new Vector3(rx*cos,sin,rz*cos);
             var side = new Vector3(-rz,0,rx);
             var up = side.Cross(dir);
             var axial = dir * (length / Length);
-            var basis = Upright ? new Basis(side*scale, axial, up*scale)
-                : new Basis(axial, up*scale, side*scale);
+            var basis = Upright ? new Basis(side*horizScale, axial, up*vertScale)
+                : new Basis(axial, up*vertScale, side*horizScale);
             var butt = new Vector3((float)(wx-minX), buttY, (float)(wz-minZ));
-            var origin = Upright ? butt : butt + dir*(length*0.5f) - up*(Centre*scale);
+            var origin = Upright ? butt : butt + dir*(length*0.5f) - up*(Centre*vertScale);
             return new Transform3D(basis, origin);
         }
     }

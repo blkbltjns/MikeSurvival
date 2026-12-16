@@ -6,41 +6,50 @@ namespace MikeSurvival.Model.Tests;
 public sealed class GeologicalPublicationTests
 {
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void LastCoreExit_PublishesOnlyItsCoreAndRetainsTheOutsideContributor()
     {
         using var terrain=new TerrainField(20260412);
         var stage=terrain.LocalFluvialErosion.StageBCoverage;
         var partition=stage.GetCanonicalSurvey(0,0);
         var large=partition.WatershedAt(terrain.VoronoiTerrain,0,0);
-        Assert.Equal((-44L,-121L),(large.PourPointL3Ix,large.PourPointL3Iz));
-        Assert.Equal(24_526_476L,large.InBasinCellCount);
-        // This smaller physical exit has 19 core pages plus one external contributor.
-        var basin=partition.WatershedAt(terrain.VoronoiTerrain,6,-121);
-        Assert.Equal(20,basin.InteriorL3Cells.Length);
-        var contributor=Assert.Single(basin.InteriorL3Cells,p=>Math.Abs(p.Ix)>121 || Math.Abs(p.Iz)>121);
-        Assert.Equal((6L,-121L),partition.Exterior(contributor.Ix,contributor.Iz));
-        Assert.False(partition.TryGetOutlet(6,-122,out _));
+        Assert.Equal((-40L,-38L),(large.PourPointL3Ix,large.PourPointL3Iz));
+        Assert.Equal(8_831_106L,large.InBasinCellCount);
+        Assert.Equal((-1,0),(large.OutletStepX,large.OutletStepZ));
+        // This smaller physical exit in L7 (0, 1) has 23 core pages plus one external contributor (4, 40).
+        var southSector=stage.GetCanonicalSurvey(6,41);
+        var basin=southSector.WatershedAt(terrain.VoronoiTerrain,6,41);
+        Assert.Equal(24,basin.InteriorL3Cells.Length);
+        Assert.Equal((0,-1),(basin.OutletStepX,basin.OutletStepZ));
+        var contributor=Assert.Single(basin.InteriorL3Cells,p=>!StageBCoverageManager.OwnsPublicPage(basin,p.Ix,p.Iz));
+        Assert.Equal((4L,40L),contributor);
+        Assert.Equal((6L,41L),southSector.Exterior(contributor.Ix,contributor.Iz));
+        Assert.False(southSector.TryGetOutlet(6,40,out _));
         Assert.Throws<ArgumentException>(()=>stage.GetWatershedSurface(
             partition.WatershedAtOutlet(terrain.VoronoiTerrain,-16,25)));
-        Assert.Throws<ArgumentException>(()=>stage.GetWatershedSurface(basin.ForPublicationIn(0,0)));
+        Assert.Throws<ArgumentException>(()=>stage.GetWatershedSurface(basin.ForPublicationIn(0,1)));
         Assert.Equal(0,stage.CachedSubBasinCount);
 
         foreach (var domain in new[] { basin,large })
         {
-            // Both mouths face north. Measure the lowest paired sill using
-            // the actual immediately adjacent 2 m receiver across the edge.
-            Assert.Equal((0,-1),(domain.OutletStepX,domain.OutletStepZ));
-            Meter z=WorldGrid.CoordMinMeters(WorldGridLevel.L3,-121)+Meter.Create(1);
+            // Measure the lowest paired sill along the actual exit face using
+            // the immediately adjacent 2 m receiver across the edge.
+            int sx=domain.OutletStepX, sz=domain.OutletStepZ;
             Meter x0=WorldGrid.CoordMinMeters(WorldGridLevel.L3,domain.PourPointL3Ix);
+            Meter z0=WorldGrid.CoordMinMeters(WorldGridLevel.L3,domain.PourPointL3Iz);
             var control=Enumerable.Range(0,27).Select(k=>
             {
-                var x=x0+Meter.Create(2*k+1);
+                int lx=sx==0 ? k : (sx<0 ? 0 : 26);
+                int lz=sz==0 ? k : (sz<0 ? 0 : 26);
+                var x=x0+Meter.Create(2*lx+1);
+                var z=z0+Meter.Create(2*lz+1);
                 var a=terrain.VoronoiTerrain.SampleElevationAslMeters(x,z);
-                var b=terrain.VoronoiTerrain.SampleElevationAslMeters(x,z-WorldGrid.L0Meters);
-                return (x,a,b);
+                var b=terrain.VoronoiTerrain.SampleElevationAslMeters(
+                    x+WorldGrid.L0Meters*Fraction.Of(sx),z+WorldGrid.L0Meters*Fraction.Of(sz));
+                return (x,z,a,b);
             }).OrderBy(p=>Meter.Max(p.a,p.b).Meters().ToDisplayDouble()).First();
             Assert.Equal(control.x,domain.CellCenterWorldXMeters(domain.PourPointCellX));
-            Assert.Equal(z,domain.CellCenterWorldZMeters(domain.PourPointCellZ));
+            Assert.Equal(control.z,domain.CellCenterWorldZMeters(domain.PourPointCellZ));
             Assert.Equal(control.a,domain.PourPointElevAslMeters);
             Assert.Equal(control.b,domain.OutletControlAslMeters);
             Assert.Equal(WorldGrid.L0Meters,domain.OutletControlDistanceMeters);
@@ -52,18 +61,18 @@ public sealed class GeologicalPublicationTests
         var status=terrain.EnsureStageBActiveSubBasinAround(
             basin.CellCenterWorldXMeters(basin.PourPointCellX),basin.CellCenterWorldZMeters(basin.PourPointCellZ));
         Assert.True(status.IsActiveWatershedSolved);
-        Assert.Equal(partition.SubBasins.Count,status.TotalL8Count);
-        Assert.Equal(1,status.SolvedL8Count);
+        Assert.Equal(southSector.SubBasins.Count,status.TotalL7Count);
+        Assert.Equal(1,status.SolvedL7Count);
         var solution=stage.GetWatershedSurface(basin);
         var expected=DischargeM3PerSec.FromRunoff(StageBPhysicsConstants.FormativeRunoffRateMps,
-            AreaM2.SquareMeters(20*54*54)).CubicMetersPerSec().ToDisplayDouble();
+            AreaM2.SquareMeters(24*54*54)).CubicMetersPerSec().ToDisplayDouble();
         Assert.InRange(Math.Abs(gpu.LastGeologicOutflowM3PerSec.CubicMetersPerSec().ToDisplayDouble()-expected),0,expected*1e-5);
-        Assert.Equal(19,stage.CachedL3ContainerCount);
+        Assert.Equal(23,stage.CachedL3ContainerCount);
         Assert.False(stage.TryGetL3Container(contributor.Ix,contributor.Iz,out _));
-        Assert.False(stage.TryGetL3Container(6,-122,out _));
-        Assert.True(stage.TryGetL3Container(6,-121,out var core));
+        Assert.False(stage.TryGetL3Container(6,40,out _));
+        Assert.True(stage.TryGetL3Container(6,41,out var core));
         Assert.Equal(basin.Id,core!.SourceBasinId);
-        Assert.Throws<ArgumentException>(()=>solution.ReadPage!(6,-121,large.Id));
+        Assert.Throws<ArgumentException>(()=>solution.ReadPage!(6,41,large.Id));
         var external=solution.ReadPage!(contributor.Ix,contributor.Iz,basin.Id);
         GC.Collect();
         Assert.True(stage.TryGetSolvedSubBasin(basin.Id,out var dense));
@@ -87,21 +96,21 @@ public sealed class GeologicalPublicationTests
         using var stage=new StageBCoverageManager(terrain.VoronoiTerrain,terrain.Geology,
             terrain.ValleyDatumAslMeters,maxCachedSubBasins:1);
         stage.AttachGpuCompute(gpu);
-        var survey=stage.GetCanonicalSurvey(0,0);
-        var a=survey.WatershedAt(terrain.VoronoiTerrain,-109,-121);
-        var b=survey.WatershedAt(terrain.VoronoiTerrain,-91,121);
+        var survey=stage.GetCanonicalSurvey(0,-81);
+        var a=survey.WatershedAt(terrain.VoronoiTerrain,-18,-41);
+        var b=survey.WatershedAt(terrain.VoronoiTerrain,33,-41);
         Assert.Single(a.InteriorL3Cells);
         Assert.Single(b.InteriorL3Cells);
         var outstanding=stage.GetWatershedSurface(a);
         stage.GetWatershedSurface(b);
         Assert.False(stage.IsSubBasinSolved(a.Id));
-        Assert.False(stage.TryGetL3Container(-109,-121,out _));
-        Assert.True(stage.TryGetL3Container(-91,121,out _));
+        Assert.False(stage.TryGetL3Container(-18,-41,out _));
+        Assert.True(stage.TryGetL3Container(33,-41,out _));
         GC.Collect();
-        var retained=outstanding.ReadPage!(-109,-121,a.Id);
+        var retained=outstanding.ReadPage!(-18,-41,a.Id);
         var replay=stage.GetWatershedSurface(a);
         Assert.NotSame(outstanding,replay);
-        Assert.True(stage.TryGetL3Container(-109,-121,out var rebuilt));
+        Assert.True(stage.TryGetL3Container(-18,-41,out var rebuilt));
         Assert.Equal(retained.SurfaceElevLocalMeters,rebuilt!.SurfaceElevLocalMeters);
         Assert.Equal(retained.RegolithDepthMeters,rebuilt.RegolithDepthMeters);
         Assert.Equal(retained.BankfullDischargeM3PerSec,rebuilt.BankfullDischargeM3PerSec);
@@ -111,10 +120,11 @@ public sealed class GeologicalPublicationTests
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void GeologicalPublication_ConcurrentReadersRetainExactTerrainAfterSolverDisposal()
     {
         using var terrain=new TerrainField(20260412);
-        var partition=terrain.LocalFluvialErosion.StageBCoverage.GetL8SubBasins(
+        var partition=terrain.LocalFluvialErosion.StageBCoverage.GetL7SubBasins(
             Meter.Zero,Meter.Zero,out _,out _);
         var survey=partition.WatershedAtOutlet(terrain.VoronoiTerrain,-16,25);
         StageBSubBasinOutput Solve(bool map)

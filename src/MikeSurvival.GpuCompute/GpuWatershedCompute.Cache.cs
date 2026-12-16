@@ -471,7 +471,7 @@ public sealed partial class GpuWatershedCompute
         {
             var expected=UnifiedSubBasinId.FromPourPoint(pourX,pourZ);
             if (sector is { } owner &&
-                (WorldGrid.ParentCoord(pourX,5)!=owner.X || WorldGrid.ParentCoord(pourZ,5)!=owner.Z)) return null;
+                (WorldGrid.ParentCoord(pourX,WorldGrid.LevelsL7ToL3)!=owner.X || WorldGrid.ParentCoord(pourZ,WorldGrid.LevelsL7ToL3)!=owner.Z)) return null;
             if (pages*729L!=cells || owned!=cells || id!=expected) return null;
             for(int i=0;i<pages;++i)
             {
@@ -500,8 +500,8 @@ public sealed partial class GpuWatershedCompute
         if (focus is { } point)
         {
             if (sector is { } publisher &&
-                (WorldGrid.WorldToCoordLong(WorldGridLevel.L8,point.X)!=publisher.X ||
-                 WorldGrid.WorldToCoordLong(WorldGridLevel.L8,point.Z)!=publisher.Z)) return null;
+                (WorldGrid.WorldToCoordLong(WorldGridLevel.L7,point.X)!=publisher.X ||
+                 WorldGrid.WorldToCoordLong(WorldGridLevel.L7,point.Z)!=publisher.Z)) return null;
             if (!descriptor.TryWorldToCell(point.X,point.Z,out int fx,out int fz)) return null;
             if (directory.Length!=0 && directory[fz/27*pitch+fx/27]==0) return null;
         }

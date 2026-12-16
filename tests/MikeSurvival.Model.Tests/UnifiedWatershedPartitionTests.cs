@@ -17,7 +17,7 @@ public sealed class UnifiedWatershedPartitionTests
     }
 
     [Fact]
-    public void L8_ContainsExactlyTheReverseClosure_IncludingExcursionsReturningToTheCore()
+    public void L7_ContainsExactlyTheReverseClosure_IncludingExcursionsReturningToTheCore()
     {
         using var terrain = new TerrainField(20260412);
         var coverage = terrain.LocalFluvialErosion.StageBCoverage;
@@ -34,10 +34,10 @@ public sealed class UnifiedWatershedPartitionTests
 
         // Walk every receiver path directly to the survey perimeter. This
         // oracle uses neither flood order, label propagation nor reverse edges.
-        static bool InCore(long x,long z) => Math.Abs(x)<=121 && Math.Abs(z)<=121;
+        static bool InCore(long x,long z) => Math.Abs(x)<=40 && Math.Abs(z)<=40;
         int core = 0, outside = 0, returns = 0;
-        for (int z=-202;z<=202;z++)
-        for (int x=-202;x<=202;x++)
+        for (int z=-67;z<=67;z++)
+        for (int x=-67;x<=67;x++)
         {
             (long X,long Z)? last = null, step = (x,z);
             while (step is { } here)
@@ -60,33 +60,33 @@ public sealed class UnifiedWatershedPartitionTests
             }
             else outside++;
         }
-        Assert.Equal(243*243,core);
+        Assert.Equal(81*81,core);
         Assert.True(returns>0);
         Assert.True(outside>0);
         Assert.Equal((core+outside)*2916L,p.FullWatershedAreaM2.SquareMeters().ToDisplayDouble());
         Assert.True(p.SubBasins.Count>1);
-        Assert.Same(p,coverage.GetCanonicalSurvey(121,-121));
+        Assert.Same(p,coverage.GetCanonicalSurvey(40,-40));
         Assert.Same(owner[(0,0)],p.TargetSubBasin);
-        Assert.False(p.TryGetOutlet(-78,-202,out _));
-        Assert.Throws<ArgumentOutOfRangeException>(() => p.Exterior(-78,-202));
-        var fixedSurvey = p.WatershedAtOutlet(terrain.VoronoiTerrain,-78,-202);
+        Assert.False(p.TryGetOutlet(-48,-67,out _));
+        Assert.Throws<ArgumentOutOfRangeException>(() => p.Exterior(-48,-67));
+        var fixedSurvey = p.WatershedAtOutlet(terrain.VoronoiTerrain,-48,-67);
         Assert.Contains((0L,0L),fixedSurvey.InteriorL3Cells);
         Assert.True(fixedSurvey.InBasinCellCount>p.TargetSubBasin.InBasinCellCount);
         Assert.Equal(0,coverage.CachedSubBasinCount);
     }
 
     [Fact]
-    public void L8_BoxAcrossBorderKeepsEachSectorsOwnOutletAndPagesInEitherDiscoveryOrder()
+    public void L7_BoxAcrossBorderKeepsEachSectorsOwnOutletAndPagesInEitherDiscoveryOrder()
     {
         using var terrain = new TerrainField(20260412);
         var stage = terrain.LocalFluvialErosion.StageBCoverage;
-        var east = stage.GetCanonicalSurvey(122,0);
-        var west = stage.GetCanonicalSurvey(121,0);
+        var east = stage.GetCanonicalSurvey(41,0);
+        var west = stage.GetCanonicalSurvey(40,0);
         var span = UnifiedWatershedPartition.PartitionCoverageBox(terrain.VoronoiTerrain,
-            Meter.Create(6560),Meter.Create(6562),Meter.Zero,Meter.Zero);
+            Meter.Create(2186),Meter.Create(2188),Meter.Zero,Meter.Zero);
         Assert.Equal(2,span.SubBasins.Count);
-        Assert.NotEqual(west.Exterior(121,0),east.Exterior(122,0));
-        foreach (var (x,sector) in new[]{(121,west),(122,east)})
+        Assert.NotEqual(west.Exterior(40,0),east.Exterior(41,0));
+        foreach (var (x,sector) in new[]{(40,west),(41,east)})
         {
             var expected = sector.WatershedAt(terrain.VoronoiTerrain,x,0);
             Assert.True(span.TryGetSubBasinAtL3(x,0,out var found));
@@ -94,7 +94,7 @@ public sealed class UnifiedWatershedPartitionTests
             Assert.Equal(expected.InteriorL3Cells,found.InteriorL3Cells);
             Assert.Equal(expected.OutletControlAslMeters,found.OutletControlAslMeters);
             Assert.Equal(expected.Id,span.WatershedAt(terrain.VoronoiTerrain,x,0).Id);
-            Assert.Equal(WorldGrid.ParentCoord(x,5),WorldGrid.ParentCoord(found.PourPointL3Ix,5));
+            Assert.Equal(WorldGrid.ParentCoord(x,WorldGrid.LevelsL7ToL3),WorldGrid.ParentCoord(found.PourPointL3Ix,WorldGrid.LevelsL7ToL3));
         }
         Assert.Equal(0,stage.CachedSubBasinCount);
     }
@@ -208,10 +208,10 @@ public sealed class UnifiedWatershedPartitionTests
         UnifiedWatershedPartitionResult part = UnifiedWatershedPartition.PartitionAroundSpawn(terrainField);
         swColdPart.Stop();
 
-        // This dense-grid benchmark represents a single 669,222-column headwater.
+        // This dense-grid benchmark represents a single 526,338-column headwater.
         // Exercise the same physical workload independently of the sector solve.
-        UnifiedSubBasinDescriptor target = part.WatershedAtOutlet(voronoi,-98,55);
-        Assert.Equal(669222L,target.InBasinCellCount);
+        UnifiedSubBasinDescriptor target = part.WatershedAtOutlet(voronoi,25,5);
+        Assert.Equal(526338L,target.InBasinCellCount);
 
         var swColdBuild = Stopwatch.StartNew();
         UnifiedBasinStaticGrid coldGrid = UnifiedWatershedPartition.BuildStatic2mBasinGrid(terrainField, target);
@@ -233,7 +233,7 @@ public sealed class UnifiedWatershedPartitionTests
         double msPerSqMi = swWarmBuild.Elapsed.TotalMilliseconds / Math.Max(0.01, areaSqMi);
         double totalWarmMs = swWarmPart.Elapsed.TotalMilliseconds + swWarmBuild.Elapsed.TotalMilliseconds;
 
-        Assert.Equal(target.Id, warmPart.WatershedAtOutlet(voronoi,-98,55).Id);
+        Assert.Equal(target.Id, warmPart.WatershedAtOutlet(voronoi,25,5).Id);
         Assert.Equal(target.GridWidth * target.GridHeight, grid.Cells.Length);
         Assert.Equal(coldGrid.Cells.Length, grid.Cells.Length);
 

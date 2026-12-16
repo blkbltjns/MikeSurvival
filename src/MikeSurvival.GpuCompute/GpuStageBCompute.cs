@@ -123,6 +123,7 @@ public sealed partial class GpuStageBCompute : IStageBSubBasinCompute, IDisposab
         public float DepletionFault;
         public float Substrate;
         public float HillDiff;
+        public uint InBasinTileCount;
     }
 
     public readonly struct StageBInvariantResult
@@ -149,6 +150,7 @@ public sealed partial class GpuStageBCompute : IStageBSubBasinCompute, IDisposab
     private VulkanComputeDevice? _vk;
     private VulkanComputeDevice.GpuComputePipeline? _plPrep;
     private VulkanComputeDevice.GpuComputePipeline? _plStep;
+    private VulkanComputeDevice.GpuComputePipeline? _plCreep;
     private int _disposed;
 
     public string DeviceName { get; private set; } = "";
@@ -172,8 +174,9 @@ public sealed partial class GpuStageBCompute : IStageBSubBasinCompute, IDisposab
     {
         string prepGlsl = EmbeddedShaders.Load("stageb_basin_prepare.glsl");
         string stepGlsl = LoadStepShader();
+        string creepGlsl = EmbeddedShaders.Load("stageb_creep.glsl");
 
-        _gpuThread = new Thread(() => GpuWorkerLoop(prepGlsl, stepGlsl))
+        _gpuThread = new Thread(() => GpuWorkerLoop(prepGlsl, stepGlsl, creepGlsl))
         {
             IsBackground = true,
             Name = "StageB-GPU",
@@ -191,14 +194,16 @@ public sealed partial class GpuStageBCompute : IStageBSubBasinCompute, IDisposab
         }
     }
 
-    private void GpuWorkerLoop(string prepGlsl, string stepGlsl)
+    private void GpuWorkerLoop(string prepGlsl, string stepGlsl, string creepGlsl)
     {
         try
         {
             _vk = new VulkanComputeDevice();
+            _vk.CheckComputeLimits(16, 16, 8192u, 11u);
             DeviceName = $"{_vk.VendorName} / {_vk.DeviceName}";
             _plPrep = _vk.CompileComputeShader(prepGlsl, storageBindingCount: 6, pushConstantBytes: 0u, debugName: "stageb_basin_prepare.glsl");
-            _plStep = _vk.CompileComputeShader(stepGlsl, storageBindingCount: 10, pushConstantBytes: 16u, debugName: "stageb_basin_step.glsl");
+            _plStep = _vk.CompileComputeShader(stepGlsl, storageBindingCount: 11, pushConstantBytes: 16u, debugName: "stageb_basin_step.glsl");
+            _plCreep = _vk.CompileComputeShader(creepGlsl, storageBindingCount: 11, pushConstantBytes: 16u, debugName: "stageb_creep.glsl");
         }
         catch (Exception ex)
         {
@@ -228,7 +233,8 @@ public sealed partial class GpuStageBCompute : IStageBSubBasinCompute, IDisposab
         if (_vk == null) return;
         _vk.FreePipeline(_plPrep);
         _vk.FreePipeline(_plStep);
-        _plPrep = _plStep = null;
+        _vk.FreePipeline(_plCreep);
+        _plPrep = _plStep = _plCreep = null;
         _vk.Dispose();
         _vk = null;
     }
@@ -649,6 +655,7 @@ public sealed partial class GpuStageBCompute : IStageBSubBasinCompute, IDisposab
             HillDiff = (float)(StageBPhysicsConstants.BaseHillslopeDiffusivityM2PerYr.M2PerYear().ToDisplayDouble()
                 * StageBPhysicsConstants.HillSubstepYears.Years().ToDisplayDouble() / cellArea),
             DepRatioG = (float)StageBPhysicsConstants.SedimentDepositionRatioGFrac.ToDisplayDouble(),
+            InBasinTileCount = (uint)(tilesX * tilesY),
         };
     }
 

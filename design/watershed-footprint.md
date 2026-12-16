@@ -1,13 +1,14 @@
-# Which land contributes to an L8 sector?
+# Which land contributes to an L7 sector?
 
-The half-open boundaries of the centered WorldGrid L8 sector enclose
-243 × 243 L3 pages. A page represents 54 × 54 m and contains 27 × 27 two-metre
-columns. The sector is 13,122 m wide. Its fixed coordinates determine the
+The half-open boundaries of the centered WorldGrid L7 sector enclose
+81 × 81 L3 pages (`6,561` L3 pages). A page represents 54 × 54 m and contains 27 × 27 two-metre
+columns. The sector is 4,374 m wide. Its fixed coordinates determine the
 physical problem. Camera location and cache contents determine neither the
 extent nor the drainage boundary.
 
-Stage A provides one elevation at each L3 center. The survey extends 81 pages
-beyond each edge of the requested sector. Priority-Flood starts at the survey
+Stage A provides one elevation at each L3 center. The survey extends 27 pages
+(one L6 collar, `1,458 m`) beyond each edge of the requested sector, forming a
+`135 × 135` L3 (`7,290 m`) survey. Priority-Flood starts at the survey
 perimeter, uses four faces and a 0.0001 m rise across filled flats [D].
 The steepest descending filled grade selects the page receiver with fixed
 north, west, east, south tie order. The survey perimeter drains outwards [D].

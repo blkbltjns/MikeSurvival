@@ -1194,7 +1194,7 @@ public static class EcohydrologySpinupEngine
                                 ZMeters = t.ZMeters,
                                 LengthMeters = t.HeightMeters * Fraction.Of(0.95),
                                 RadiusMeters = t.DbhMeters * Half,
-                                FallYawRad = ws.FallYawRad(tileIdx, hMort),
+                                FallYawRad = EcohydrologyField.ComputeWindthrowFallYawRad(t.StableId, hMort, ws.FallYawRad(tileIdx, hMort)),
                                 DryFuelKg = woodyKg * Fraction.Of(0.80),
                                 DampFuelKg = MassKg.Zero,
                                 DecayFrac = Fraction.Of(15.0 / 255.0),
@@ -1219,7 +1219,8 @@ public static class EcohydrologySpinupEngine
                 }
             }
 
-            Fraction pSurvive = dDPerYr < SlowGrowthThresholdMetersPerYear
+            bool isSuppressed = (fL * fCrowd) < Fraction.Of(0.40) && t.DbhMeters < dMaxEff * Fraction.Of(0.60);
+            Fraction pSurvive = isSuppressed && dDPerYr < SlowGrowthThresholdMetersPerYear
                 ? stemSurvSlow
                 : stemSurvFast;
             if (uStand > pSurvive)
@@ -1227,14 +1228,14 @@ public static class EcohydrologySpinupEngine
                 if (snagCount < EcoSpinupWorkspace.MaxSnags && t.DbhMeters >= MinSnagDbhMeters)
                 {
                     ref readonly EcoGuildSpec sp = ref EcoGuildCatalog.Specs[g];
-                    WorldYears snagLife = EcohydrologyField.ComputeSnagMaxLifeYears(t.Guild, t.StableId);
+                    WorldYears snagLife = EcohydrologyField.ComputeSnagMaxLifeYears(t.Guild, t.StableId, t.DbhMeters);
                     ws.Snags[snagCount++] = new EcoSpinupWorkspace.SnagEntry
                     {
                         StableId = t.StableId,
                         XMeters = t.XMeters,
                         ZMeters = t.ZMeters,
                         DbhMeters = t.DbhMeters,
-                        HeightMeters = t.HeightMeters * Fraction.Of(0.92),
+                        HeightMeters = Meter.Max(Meter.Create(2.0), t.HeightMeters * EcohydrologyField.ComputeSnagBrokenTopHeightFrac(t.StableId)),
                         CrownRadiusMeters = t.CrownRadiusMeters * Fraction.Of(0.65),
                         WoodyBiomassKg = EcoGuildCatalog.ComputeJenkinsMassKg(in sp, t.DbhMeters) * Fraction.Of(0.80),
                         AgeYears = t.AgeYears,
@@ -1376,7 +1377,7 @@ public static class EcohydrologySpinupEngine
                                 EcoFallenLog fallen = EcohydrologyField.CreateLightningFallLog(
                                     t.StableId, t.Guild, t.XMeters, t.ZMeters,
                                     t.DbhMeters, t.HeightMeters, woodyKg,
-                                    isLiveGreenWood: true, ws.FallYawRad(tileIdx, hPick));
+                                    isLiveGreenWood: true, EcohydrologyField.ComputeLightningFallYawRad(t.StableId, hPick));
                                 ws.Logs[logCount++] = fallen;
                                 if (trackRecentStumps && stumpCount < EcoSpinupWorkspace.MaxStumps)
                                 {
@@ -1419,7 +1420,7 @@ public static class EcohydrologySpinupEngine
                                 WoodyBiomassKg = woodyKg * Fraction.Of(0.85),
                                 AgeYears = t.AgeYears,
                                 YearsSinceDeath = WorldYears.Zero,
-                                MaxSnagLifeYears = EcohydrologyField.ComputeSnagMaxLifeYears(t.Guild, t.StableId),
+                                MaxSnagLifeYears = EcohydrologyField.ComputeSnagMaxLifeYears(t.Guild, t.StableId, t.DbhMeters),
                                 Guild = t.Guild,
                                 LeanByte = (byte)Math.Min(255, t.LeanByte + 20),
                                 YawByte = t.YawByte,
@@ -1450,7 +1451,7 @@ public static class EcohydrologySpinupEngine
                                 EcoFallenLog fallen = EcohydrologyField.CreateLightningFallLog(
                                     sn.StableId, sn.Guild, sn.XMeters, sn.ZMeters,
                                     sn.DbhMeters, sn.HeightMeters, sn.WoodyBiomassKg,
-                                    isLiveGreenWood: false, ws.FallYawRad(tileIdx, hPick));
+                                    isLiveGreenWood: false, EcohydrologyField.ComputeLightningFallYawRad(sn.StableId, hPick));
                                 ws.Logs[logCount++] = fallen;
                                 if (trackSticks)
                                 {
@@ -1490,7 +1491,7 @@ public static class EcohydrologySpinupEngine
         Fraction[] shrubLai = ws.ShrubLaiAbove;
         Meter[] crowdAll = ws.CrowdAllDbh;
         Fraction stepYrVal = stepYears.Years();
-        ulong shrubKey = EcoDeterministicHash.FastMix(worldSeed ^ 0xBEEF0002UL ^ ((ulong)(uint)year * 0x9E3779B97F4A7C15UL));
+        ulong stepKey = EcoDeterministicHash.FastMix(worldSeed ^ 0xBEEF0002UL ^ ((ulong)(uint)year * 0x9E3779B97F4A7C15UL));
 
         int writeShrub = 0;
         for (int i = 0; i < preGermShrubCount; i++)
@@ -1542,7 +1543,7 @@ public static class EcohydrologySpinupEngine
             Fraction pSurv = dGrow < ShrubSlowGrowthThresholdMetersPerYear
                 ? shrubSurvSlow
                 : shrubSurvFast;
-            Fraction u = EcoDeterministicHash.Low24ToFraction(EcoDeterministicHash.FastMix(s.StableId ^ shrubKey));
+            Fraction u = EcoDeterministicHash.Low24ToFraction(EcoDeterministicHash.FastMix(s.StableId ^ stepKey));
             if (u <= pSurv)
                 shrubs[writeShrub++] = s;
         }
@@ -1571,7 +1572,8 @@ public static class EcohydrologySpinupEngine
                     EcoFallenLog fallen = EcohydrologyField.CreateSnagFallLog(
                         sn.StableId, sn.Guild, sn.XMeters, sn.ZMeters,
                         sn.DbhMeters, sn.HeightMeters, sn.WoodyBiomassKg,
-                        ws.FallYawRad(tileIdx, sn.StableId ^ shrubKey));
+                        ws.FallYawRad(tileIdx, sn.StableId ^ stepKey),
+                        eventSeed: stepKey); // ComputeSnagFallYawRad mixes in the tree ID.
                     logs[logCount++] = fallen;
 
                     if (trackSticks)

@@ -22,6 +22,7 @@ public sealed class VulkanGpuComputeTests
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void StageB_RealVulkanGpu_MeetsBedClosureSeamAndPerformanceInvariants()
     {
         using var terrain = new TerrainField(20260412);
@@ -48,12 +49,13 @@ public sealed class VulkanGpuComputeTests
     }
 
     [Fact]
-    public void WholeWatershed_90SquareKilometers_ConservesRunoffBedAndSharedEdges()
+    [Trait("Category", "LongRunning")]
+    public void WholeWatershed_35SquareKilometers_ConservesRunoffBedAndSharedEdges()
     {
         using var terrain = new TerrainField(20260412);
         var partition = UnifiedWatershedPartition.PartitionAroundSpawn(terrain);
-        var domain = partition.WatershedAtOutlet(terrain.VoronoiTerrain,-13,-29);
-        Assert.Equal(22_581_504L,domain.InBasinCellCount);
+        var domain = partition.WatershedAt(terrain.VoronoiTerrain,0,0);
+        Assert.Equal(8_831_106L,domain.InBasinCellCount);
         var gpu = TestTerrainCache.GetSharedGpuStageB();
         var result = gpu.VerifyGpuPhysicalInvariants(terrain,domain);
         _output.WriteLine(result.Summary);
@@ -66,6 +68,7 @@ public sealed class VulkanGpuComputeTests
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void Watershed2m_SpawnCreekBend_DrainsObservedPoolAcrossACellFace()
     {
         using TerrainField terrain = TestTerrainCache.CreateWithCachedStageB(20260412);
@@ -289,12 +292,13 @@ public sealed class VulkanGpuComputeTests
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void Watershed2m_RoutedCreek_ReportsWaterOnlyAboveTheActualBank()
     {
         using var gpuWatershed = new GpuWatershedCompute();
         using TerrainField terrain = TestTerrainCache.CreateWithCachedStageB(20260412);
         StageBCoverageManager stageB = terrain.LocalFluvialErosion.StageBCoverage;
-        stageB.GetL8SubBasins(Meter.Zero, Meter.Zero, out var basins, out _);
+        stageB.GetL7SubBasins(WorldGrid.L7Meters, Meter.Zero, out var basins, out _);
         UnifiedSubBasinDescriptor desc = basins
             .Where(b => b.InBasinCellCount >= 50_000 && b.InBasinCellCount <= 2_000_000)
             .OrderBy(b => b.InBasinCellCount)

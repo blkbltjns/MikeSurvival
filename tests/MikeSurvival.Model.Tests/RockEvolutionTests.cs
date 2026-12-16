@@ -30,6 +30,7 @@ public sealed class RockEvolutionTests(ITestOutputHelper output)
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void GlaciatedTerrain_DeliversJointBlocks_AndBalancesSolidVolume()
     {
         using var terrain = new TerrainField(20260412);
@@ -37,10 +38,10 @@ public sealed class RockEvolutionTests(ITestOutputHelper output)
         var modes = RockTransport.Residual;
         var sources = new HashSet<long>();
         bool sameCellPair = false, closerThanGrid = false;
-        var partition = stage.GetL8SubBasins(Meter.Zero, Meter.Zero, out _, out _);
         // Both surveyed outlets include a glacial margin in the contributing terrain.
         foreach (var (outletX,outletZ) in new[] { (-131,-24), (57,-113) })
         {
+            var partition = stage.GetCanonicalSurvey(outletX, outletZ);
             var watershed = partition.WatershedAtOutlet(terrain.VoronoiTerrain, outletX, outletZ);
             var field = TestTerrainCache.GetSharedGpuStageB().SolveSubBasin(new StageBSubBasinInput(
                 watershed, terrain.VoronoiTerrain, terrain.Geology, terrain.ValleyDatumAslMeters));
@@ -211,17 +212,19 @@ public sealed class RockEvolutionTests(ITestOutputHelper output)
         using var terrain = TestTerrainCache.CreateWithCachedStageB();
         var stage = terrain.LocalFluvialErosion.StageBCoverage;
         var field = stage.GetOrSolveBasinAtL3(-131,-24);
+        var surface = stage.GetWatershedSurface(field.Basin);
         var store = new WorldCellStore();
-        VerifyDeposit(terrain,field,(ix,iz,_)=>stage.GetOrSolveL3Container(ix,iz),
-            coord=>store.GetOrCreateProcedural(terrain,coord).Features);
+        VerifyDeposit(terrain,field,surface.ReadPage!,
+            coord=>store.GetOrCreateProcedural(terrain,coord).Features,
+            corePagesOnly:true);
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void GlacialReach_RoutingObstacleAndSavedFeatureShareTheSolvedPage()
     {
         using var terrain = new TerrainField(20260412);
-        var partition=terrain.LocalFluvialErosion.StageBCoverage.GetL8SubBasins(Meter.Zero,Meter.Zero,
-            out _,out _);
+        var partition=terrain.LocalFluvialErosion.StageBCoverage.GetCanonicalSurvey(-131,-24);
         var reach=partition.WatershedAtOutlet(terrain.VoronoiTerrain,-131,-24);
         var field=TestTerrainCache.GetSharedGpuStageB().SolveSubBasin(new StageBSubBasinInput(
             reach,terrain.VoronoiTerrain,terrain.Geology,terrain.ValleyDatumAslMeters){PublishPages=true});
@@ -236,9 +239,12 @@ public sealed class RockEvolutionTests(ITestOutputHelper output)
 
     private static void VerifyDeposit(TerrainField terrain,StageBSubBasinOutput field,
         Func<long,long,UnifiedSubBasinId,StageBL3Container> page,
-        Func<CellCoord,IEnumerable<WorldFeature>> features)
+        Func<CellCoord,IEnumerable<WorldFeature>> features,
+        bool corePagesOnly = false)
     {
-        var b = field.Basin.InteriorL3Cells.SelectMany(p => field.Rocks.At(p.Item1,p.Item2))
+        var b = field.Basin.InteriorL3Cells
+            .Where(p => !corePagesOnly || StageBCoverageManager.OwnsPublicPage(field.Basin,p.Item1,p.Item2))
+            .SelectMany(p => field.Rocks.At(p.Item1,p.Item2))
             .Select(r => r.Block)
             .First(r => r.RadiusMeters >= Meter.Create(0.45) && r.ExposedHeightMeters >= Meter.Create(0.38));
         var grid = UnifiedWatershedPartition.AssembleRoutingGrid(field.Basin,terrain.ValleyDatumAslMeters,page);

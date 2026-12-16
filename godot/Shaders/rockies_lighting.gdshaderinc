@@ -4,13 +4,16 @@
 global uniform sampler2D u_cloud_shadow_tex;
 // xy = local-space origin XZ of the shadow window, z = 1.0 / spanMeters, w = active shadow strength [0..1].
 global uniform vec4 u_cloud_shadow_origin_span;
+// xz = horizontal offset per vertical metre along the ray, y = map plane above the valley datum.
+global uniform vec3 u_cloud_shadow_ray;
 
 float sample_rockies_cloud_shadow(vec3 local_pos) {
     float strength = u_cloud_shadow_origin_span.w;
     if (strength <= 0.001 || u_cloud_shadow_origin_span.z <= 0.0) {
         return 1.0;
     }
-    vec2 uv = (local_pos.xz - u_cloud_shadow_origin_span.xy) * u_cloud_shadow_origin_span.z;
+    vec2 on_plane = local_pos.xz + (u_cloud_shadow_ray.y - local_pos.y) * u_cloud_shadow_ray.xz;
+    vec2 uv = (on_plane - u_cloud_shadow_origin_span.xy) * u_cloud_shadow_origin_span.z;
     // Soft margin fade near the outer border of the 4 km shadow map so distant peaks never show a hard edge.
     float edge_x = smoothstep(0.0, 0.06, uv.x) * (1.0 - smoothstep(0.94, 1.0, uv.x));
     float edge_y = smoothstep(0.0, 0.06, uv.y) * (1.0 - smoothstep(0.94, 1.0, uv.y));

@@ -133,6 +133,7 @@ public sealed partial class AudioController : Node
     private double _flushWingsTimerSec = 26.0;
 
     public bool Muted { get; private set; }
+    public bool SuppressSurvivorAudio { get; set; }
     public int LoadedAssetCount { get; private set; }
     public int MissingAssetCount { get; private set; }
 
@@ -198,7 +199,18 @@ public sealed partial class AudioController : Node
         }
 
         // Flush staggered micro-detail foley (toe-roll / grit / splash / leaf)
-        if (_pendingDetailDelaySec >= 0.0 && !paused)
+        if (SuppressSurvivorAudio)
+        {
+            _pendingDetailDelaySec = -1.0;
+            _pendingDetailClip = null;
+            if (_heartbeat != null && _heartbeat.Playing) _heartbeat.Stop();
+            if (_breathPlayer != null && _breathPlayer.Playing) _breathPlayer.Stop();
+            if (_stepPlayerL != null && _stepPlayerL.Playing) _stepPlayerL.Stop();
+            if (_stepPlayerR != null && _stepPlayerR.Playing) _stepPlayerR.Stop();
+            if (_detailPlayer != null && _detailPlayer.Playing) _detailPlayer.Stop();
+            if (_gearPlayer != null && _gearPlayer.Playing) _gearPlayer.Stop();
+        }
+        else if (_pendingDetailDelaySec >= 0.0 && !paused)
         {
             _pendingDetailDelaySec -= deltaSec;
             if (_pendingDetailDelaySec <= 0.0)
@@ -215,13 +227,16 @@ public sealed partial class AudioController : Node
         }
 
         float pauseCutDb = paused ? -16.0f : 0.0f;
-        bool moving = readout.CreditedPaceKmh > 0.15 && !paused;
+        bool moving = !SuppressSurvivorAudio && readout.CreditedPaceKmh > 0.15 && !paused;
 
-        // 1. Biomechanical footsteps (1/f drift, terrain/slope/fatigue CV, foothold pairs, multi-layer foley)
-        UpdateFootsteps(readout, weather, surface, moving, timeScale, deltaSec);
+        if (!SuppressSurvivorAudio)
+        {
+            // 1. Biomechanical footsteps (1/f drift, terrain/slope/fatigue CV, foothold pairs, multi-layer foley)
+            UpdateFootsteps(readout, weather, surface, moving, timeScale, deltaSec);
 
-        // 2. Exertion breathing & extreme-effort heartbeat
-        UpdateBreathingAndHeart(readout, paused, pauseCutDb, deltaSec);
+            // 2. Exertion breathing & extreme-effort heartbeat
+            UpdateBreathingAndHeart(readout, paused, pauseCutDb, deltaSec);
+        }
 
         // 3. Elevation- and biome-aware wind, ridge swell, storm & valley stream (true Rockies ASL meters)
         bool isAlpineSurface = surface == "rock" || surface == "snow";

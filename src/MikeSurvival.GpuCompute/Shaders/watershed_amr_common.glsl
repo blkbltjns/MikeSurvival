@@ -81,7 +81,7 @@ struct ParentWork {
 
 // Ping-pong words `stateA` and `stateB` occupy distinct 32-bit words so all
 // neighbor reads and self writes across reclassify stages are 100% race-free.
-//   stateA: bits 0..7=lvlA, 8..15=clkA, 16..23=mobA, 24..31=flagsA
+//   stateA: bits 0..7=lvlA, 8..15=clkA, 16..23=mobA, 24..31=maxSpeed8 (outward speed m/s)
 //   stateB: bits 0..7=lvlB, 8..15=clkB, 16..23=mobB, 24..31=minHRatio8 (0..255 -> minH/maxH)
 struct ParentClass {
     uint  stateA;
@@ -90,12 +90,13 @@ struct ParentClass {
     float maxQ; // parent max incident unit discharge (m^2/s)
 };
 
-const uint AMR_MOB_GRAIN   = 0x01u; // bit 0: Shields >= 0.25 * 0.0495 or stress > 0
-const uint AMR_MOB_WET     = 0x02u; // bit 1: wet or will pond in upcoming window
-const uint AMR_MOB_HARD_L0 = 0x04u; // bit 2: mandatory L0 safety guard
-const uint AMR_MOB_DUE     = 0x08u; // bit 3: due for re-evaluation
-const uint AMR_MOB_NB_MOB  = 0x10u; // bit 4: cardinal neighbor mobilizing
-const uint AMR_MOB_PARTWET = 0x20u; // bit 5: partly wet (meanH > 0 && minH == 0)
+const uint AMR_MOB_GRAIN    = 0x01u; // bit 0: Shields >= 0.60 * 0.0495 or stress > 0
+const uint AMR_MOB_WET      = 0x02u; // bit 1: wet or will pond in upcoming window
+const uint AMR_MOB_HARD_L0  = 0x04u; // bit 2: mandatory L0 safety guard
+const uint AMR_MOB_DUE      = 0x08u; // bit 3: due for re-evaluation
+const uint AMR_MOB_NB_MOB   = 0x10u; // bit 4: cardinal neighbor mobilizing
+const uint AMR_MOB_PARTWET  = 0x20u; // bit 5: partly wet (meanH > 0 && minH == 0)
+const uint AMR_MOB_ERODE_K0 = 0x40u; // bit 6: active/near-critical erosion (stress > 0 or Shields >= 0.85 * 0.0495)
 
 uint classLevel(uint stateWord) { return stateWord & 0xffu; }
 uint classClock(uint stateWord) { return (stateWord >> 8u) & 0xffu; }
@@ -108,11 +109,22 @@ uint packClassState(uint lvl, uint clk, uint mob, uint extra) {
 
 uint encodeMinHRatio8(float minH, float maxH) {
     if (maxH <= 0.0 || minH <= 0.0) return 0u;
-    return uint(clamp(round((minH / maxH) * 255.0), 0.0, 255.0));
+    return uint(clamp(round((minH / maxH) * 255.0), 1.0, 255.0));
 }
 
 float decodeMinH(uint stateB, float maxH) {
     return maxH * (float(stateB >> 24u) * (1.0 / 255.0));
+}
+
+// Conservative 8-bit encoding for parent peak subcell outward advective speed (m/s) in stateA[24..31].
+uint encodeMaxSpeed8(float maxSpeed) {
+    if (maxSpeed <= 0.0) return 0u;
+    return uint(clamp(ceil(sqrt(maxSpeed) * 60.0), 1.0, 255.0));
+}
+
+float decodeMaxSpeed(uint stateA) {
+    float s = float(stateA >> 24u) * (1.0 / 60.0);
+    return s * s;
 }
 
 // ============================================================================
@@ -165,10 +177,30 @@ struct AmrControl {
     uint  tickOffset;          // @484
     uint  bedEpoch;            // @488
     uint  bedRequests;         // @492
-    uint  cellCapacity;        // @496
-    uint  activeBank;          // @500
+    uint  erodibleL0Parents;   // @496 (L0 parents with soil > 0, bedSlot != 0, or outlet)
+    uint  bedSlotsUsed;        // @500 (bedWords[3 * storageCount] mirrored on GPU)
     uint  maxWaveCflBits;      // @504
     uint  dryFrontierHits;     // @508 (total = 512 bytes)
+};
+
+// ============================================================================
+// 5b. Compact reclassification indirect-dispatch control (`ReclassControl`, 112 B)
+//     Exact byte-for-byte mirror of C# `GpuReclassControl` (`BufReclassCtrl`, indirect).
+// ============================================================================
+struct ReclassControl {
+    uvec4 parentDisp;        // @0  (16 B): indirect (wgX, wgY, 1, parentCount)
+    uvec4 blockDisp;         // @16 (16 B): indirect (wgX, wgY, 1, blockCount) for 8x8 blocks
+    uvec4 superBlockDisp;    // @32 (16 B): indirect (wgX, wgY, 1, superBlockCount) for L3..L5 8x8 blocks
+    uvec4 balParentDisp;     // @48 (16 B): indirect dispatch for 2:1 balance passes (0 when converged)
+    uvec4 balSuperBlockDisp; // @64 (16 B): indirect dispatch for superblock balance sync (0 when converged)
+    uint  parentCount;       // @80
+    uint  blockCount;        // @84
+    uint  superBlockCount;   // @88
+    uint  blockEpoch;        // @92
+    uint  balChanged;        // @96
+    uint  pad0;              // @100
+    uint  pad1;              // @104
+    uint  pad2;              // @108 (total = 112 bytes)
 };
 
 // ============================================================================
@@ -211,7 +243,7 @@ struct SweAmrParams {
     uint  bedCapacity;        // @104
     uint  bedDonorCapacity;   // @108
     uint  cellCount;          // @112 (packed 2m parent count)
-    uint  pad0;               // @116
+    uint  dirLen;             // @116 (directory.Length for packedParentLogical)
     uint  pad1;               // @120
     uint  pad2;               // @124 (total = 128 bytes)
 };
@@ -224,7 +256,9 @@ const float AMR_VAR_C_GRAD      = 0.5;      // m/s [D] cardinal depth-gradient w
 const float AMR_VAR_DEADBAND    = 0.75;     // [D] downward coarsening deadband
 const float AMR_EPS_Z           = 0.15;     // m [D] planar elevation residual limit for L3..L5 merge
 const float AMR_SHIELDS_CRIT    = 0.0495;   // Wong & Parker (2006) critical Shields stress
-const float AMR_SHIELDS_PROMOTE = 0.012375; // 0.25 * 0.0495 pre-mobilization L0 promotion threshold
+const float AMR_SHIELDS_PROMOTE = 0.0297;   // 0.60 * 0.0495 pre-mobilization L0 promotion threshold (~0.77x v_crit)
+const float AMR_SHIELDS_PIN_K0  = 0.042075; // 0.85 * 0.0495 near-critical k=0 clock pin threshold (~0.92x v_crit)
+const float AMR_PARTWET_DEPTH_MIN = 0.01;   // m [D] minimum peak depth for partly-wet L0/k=0 promotion
 
 float dtForClock(float baseDt, uint clk) {
     return baseDt * float(1u << clk);

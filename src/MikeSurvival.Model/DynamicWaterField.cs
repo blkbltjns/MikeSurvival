@@ -33,6 +33,7 @@ public readonly struct DynamicWaterObstacleSnapshot
 public sealed class DynamicWaterField
 {
     public const int BlockCells = 64;
+    public const int VisualCellsSide = BlockCells / 2 + 2;
     public static readonly Meter CellSizeMeters = Meter.Create(0.25);
     public static readonly Meter BlockSpanMeters = CellSizeMeters * Fraction.Of(BlockCells);
     private const int Side = BlockCells + 3;
@@ -378,6 +379,8 @@ public sealed class DynamicWaterField
     private sealed class Projection
     {
         public int Revision, Wet;
+        public bool HasWater;
+        public WaterVisualCell[]? Controls;
         public readonly DynamicWaterSample[] Grid = new DynamicWaterSample[Side*Side];
         public readonly Meter[] IceMeters = new Meter[Side*Side];
         public readonly List<DynamicWaterTurbulenceEmitter> Spray = new();
@@ -410,7 +413,7 @@ public sealed class DynamicWaterField
         return false;
     }
 
-    private Projection Build(int bx, int bz, int revision, ILiveWaterView? view)
+    private Projection Build(int bx, int bz, int revision, ILiveWaterView? view, WaterControlReader? controls)
     {
         var block = new Projection { Revision = revision };
         const int stride = Side + 2;
@@ -450,6 +453,12 @@ public sealed class DynamicWaterField
             block.Spray.Add(new DynamicWaterTurbulenceEmitter(X(i),a.WaterSurfaceMeters,Z(j),
                 a.VelXMps,speed,a.VelZMps,roughness,a.FroudeNumber,a.WaterDepthMeters,a.SpeedMps,jump));
         }
+        block.HasWater = block.Wet > 0;
+        if (controls != null)
+        {
+            block.Controls = WaterVisualCell.Project(controls,Origin(bx),Origin(bz),_terrain.ValleyDatumAslMeters,out int wet);
+            block.HasWater = wet > 0;
+        }
         return block;
     }
 
@@ -486,7 +495,9 @@ public sealed class DynamicWaterField
                 else if (Wet(ox,oz,view)) requests.Add((x,z));
             }
             var built = new Projection[requests.Count];
-            Parallel.For(0,requests.Count,i => built[i] = Build(requests[i].X,requests[i].Z,revision,view));
+            var source = view != null ? view as IWaterControlSource : _terrain.Unified2mHydrology as IWaterControlSource;
+            var controls = source?.CaptureWaterControls();
+            Parallel.For(0,requests.Count,i => built[i] = Build(requests[i].X,requests[i].Z,revision,view,controls));
             for (int i = 0; i < requests.Count; i++) next[requests[i]] = built[i];
             return () => Volatile.Write(ref _blocks,next);
         }
@@ -500,7 +511,7 @@ public sealed class DynamicWaterField
             var b = pair.Value;
             _revisions.TryGetValue(pair.Key,out int revision);
             destination.Add(new DynamicWaterBlockSnapshot(pair.Key.X,pair.Key.Z,Origin(pair.Key.X),Origin(pair.Key.Z),
-                BlockSpanMeters,CellSizeMeters,BlockCells,b.Revision,b.Wet > 0,b.Wet,revision));
+                BlockSpanMeters,CellSizeMeters,BlockCells,b.Revision,b.HasWater,b.Wet,revision));
         }
     }
 
@@ -522,6 +533,22 @@ public sealed class DynamicWaterField
             if (point.TurbulenceFrac >= minimum &&
                 (radius == null || Distance(point.XMeters-x,point.ZMeters-z) <= radius.Value)) output.Add(point);
         }
+    }
+
+    /// <summary>
+    /// Read-only display cells in row-major order with a one-control halo. Each axis
+    /// has VisualCellsSide entries centered (index − 0.5) × 0.5 m from the block origin.
+    /// Use TrySampleDynamic for point contacts.
+    /// </summary>
+    public bool TryGetBlockVisualCells(int bx,int bz,out ReadOnlyMemory<WaterVisualCell> cells)
+    {
+        if (View.TryGetValue((bx,bz),out var block) && block.Controls is { } data)
+        {
+            cells = data;
+            return true;
+        }
+        cells = default;
+        return false;
     }
 
     public bool FillBlockVisualGrid65(int bx,int bz,Meter[] outSurfaceY,Meter[] outDepth,SpeedMps[] outVelX,

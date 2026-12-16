@@ -1,6 +1,15 @@
 # AGENTS.md — MikeSurvival
 
-C# survival simulator: `src/MikeSurvival.Units`, `src/MikeSurvival.Model` (`netstandard2.1`), `src/MikeSurvival.WalkSim` (`netstandard2.1`), `src/MikeSurvival.GpuCompute` (`net8.0`, standalone Vulkan), `godot/` (Godot 4 .NET), `harness/`. Build & test: `dotnet test MikeSurvival.slnx`.
+C# survival simulator: `src/MikeSurvival.Units`, `src/MikeSurvival.Model` (`netstandard2.1`), `src/MikeSurvival.WalkSim` (`netstandard2.1`), `src/MikeSurvival.GpuCompute` (`net8.0`, standalone Vulkan), `godot/` (Godot 4 .NET), `harness/`.
+
+> **Warning — slow tests.** Target the changed system or invariant first.
+> Unfiltered `dotnet test MikeSurvival.slnx` includes long simulations and
+> optional live OpenRouter calls. For visual-only changes, run
+> `dotnet build godot/MikeSurvival.Godot.csproj` and inspect a Godot capture.
+
+- Run long tests only if requested, relevant to the change, or necessary for full regression. Target one method by name, e.g. `dotnet test tests/MikeSurvival.Model.Tests --filter "FullyQualifiedName~ContractGateTests.NoModelMemberDeclaresABareDouble"`.
+- Mark methods measured at about 30 seconds or more and known expensive coupled cases with `[Trait("Category", "LongRunning")]`. Keep them enabled. Treat potentially expensive unclassified tests as long-running.
+- For broader quick offline checks use `dotnet test MikeSurvival.slnx --filter "Category!=LongRunning&Category!=LlmJudge"`. See [test selection](design/dev-plan.md#test-selection) for long-only, all-local and full runs.
 
 ## Rules
 

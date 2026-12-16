@@ -21,6 +21,7 @@ public sealed class RefinedBedTests(ITestOutputHelper output)
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void ExposedBedrock_DoesNotDevelopDeepSubcellPits()
     {
         using var terrain = TestTerrainCache.CreateWithCachedStageB(1337);
@@ -89,6 +90,7 @@ public sealed class RefinedBedTests(ITestOutputHelper output)
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void ChannelColumns_RestrictToParentBudgets_AndSurvivePaging()
     {
         using var gpu = new MikeSurvival.GpuCompute.GpuStageBCompute();

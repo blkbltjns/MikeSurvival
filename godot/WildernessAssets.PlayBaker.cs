@@ -10,7 +10,7 @@ namespace MikeSurvival.Godot;
 
 public sealed partial class WildernessAssets
 {
-    public const int PlayAssetsFormatVersion = 11;
+    public const int PlayAssetsFormatVersion = 12;
     public const string DefaultPlayAssetsDir = "res://.play_assets";
 
     private enum TextureBakeUsage

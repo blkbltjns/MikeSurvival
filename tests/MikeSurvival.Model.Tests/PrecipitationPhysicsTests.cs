@@ -429,6 +429,7 @@ public sealed class PrecipitationPhysicsTests
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void TerrainWorld_SyncDynamicEnvironment_UpdatesCurrentPrecipitationFromWeatherOverride()
     {
         var terrain = TestTerrainCache.CreateWithCachedStageB(123);

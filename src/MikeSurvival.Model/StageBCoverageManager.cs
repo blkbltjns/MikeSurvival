@@ -26,10 +26,10 @@ public sealed class StageBCoverageManager : IDisposable
 
     private enum CoverageRequestKind : byte
     {
-        EnqueueL8Coverage = 0,
+        EnqueueL7Coverage = 0,
         EnsureActiveSync = 1,
-        EnsureL8Sync = 2,
-        StepLazyL8Sync = 3,
+        EnsureL7Sync = 2,
+        StepLazyL7Sync = 3,
     }
 
     private readonly struct CoverageRequest
@@ -112,15 +112,15 @@ public sealed class StageBCoverageManager : IDisposable
     private long _residentPageCount;
 
     internal static bool OwnsPublicPage(UnifiedSubBasinDescriptor owner, long x, long z)
-        => WorldGrid.ParentCoord(x,5)==WorldGrid.ParentCoord(owner.PourPointL3Ix,5)
-        && WorldGrid.ParentCoord(z,5)==WorldGrid.ParentCoord(owner.PourPointL3Iz,5);
+        => WorldGrid.ParentCoord(x,WorldGrid.LevelsL7ToL3)==WorldGrid.ParentCoord(owner.PourPointL3Ix,WorldGrid.LevelsL7ToL3)
+        && WorldGrid.ParentCoord(z,WorldGrid.LevelsL7ToL3)==WorldGrid.ParentCoord(owner.PourPointL3Iz,WorldGrid.LevelsL7ToL3);
 
     private readonly ConcurrentDictionary<(long MinSx, long MaxSx, long MinSz, long MaxSz), Lazy<UnifiedWatershedPartitionResult>> _partitionCache = new();
 
     private readonly object _evictLock = new();
     private HashSet<UnifiedSubBasinId> _protectedIds = new();
 
-    // Strict FIFO coverage queue drained sequentially by a dedicated StageB-L8 background thread with automatic flush-batching.
+    // Strict FIFO coverage queue drained sequentially by a dedicated StageB-L7 background thread with automatic flush-batching.
     private readonly object _queueLock = new();
     private readonly Queue<CoverageRequest> _solveQueue = new();
     private Thread? _workerThread;
@@ -135,7 +135,7 @@ public sealed class StageBCoverageManager : IDisposable
     // Live coverage telemetry (strictly int / bool / StageBCoverageStatus, zero bare float/double).
     private readonly object _statusLock = new();
     private StageBCoverageStatus _latestStatus;
-    private int _l8ExpansionAtSteadyState;
+    private int _l7ExpansionAtSteadyState;
 
     public int CachedSubBasinCount => _residentBasins.Count;
     public int CachedL3ContainerCount => _pages.Count;
@@ -164,10 +164,10 @@ public sealed class StageBCoverageManager : IDisposable
         }
     }
 
-    /// <summary>All watersheds covering the requested fixed L8 core have been solved.</summary>
-    public bool IsL8ExpansionAtSteadyState => Volatile.Read(ref _l8ExpansionAtSteadyState) != 0;
+    /// <summary>All watersheds covering the requested fixed L7 core have been solved.</summary>
+    public bool IsL7ExpansionAtSteadyState => Volatile.Read(ref _l7ExpansionAtSteadyState) != 0;
 
-    /// <summary>Most recently computed L8 coverage status snapshot.</summary>
+    /// <summary>Most recently computed L7 coverage status snapshot.</summary>
     public StageBCoverageStatus LatestStatus
     {
         get
@@ -265,14 +265,14 @@ public sealed class StageBCoverageManager : IDisposable
     }
 
     /// <summary>Canonical watersheds in scheduling order. Each already includes its contributors.</summary>
-    public UnifiedWatershedPartitionResult GetL8SubBasins(
+    public UnifiedWatershedPartitionResult GetL7SubBasins(
         Meter xMeters,
         Meter zMeters,
-        out List<UnifiedSubBasinDescriptor> orderedL8SubBasins,
+        out List<UnifiedSubBasinDescriptor> orderedL7SubBasins,
         out UnifiedSubBasinDescriptor activeSubBasin)
     {
         _voronoi.EnsureL8CoverageAround(xMeters, zMeters);
-        return BuildL8PartitionAndPriorityOrder(xMeters, zMeters, out orderedL8SubBasins, out activeSubBasin);
+        return BuildL7PartitionAndPriorityOrder(xMeters, zMeters, out orderedL7SubBasins, out activeSubBasin);
     }
 
     /// <summary>Solve the complete drainage at the requested point through the FIFO queue.</summary>
@@ -330,9 +330,9 @@ public sealed class StageBCoverageManager : IDisposable
     }
 
     /// <summary>
-    /// Solve all watersheds in the fixed L8 sector, starting with the requested one.
+    /// Solve all watersheds in the fixed L7 sector, starting with the requested one.
     /// </summary>
-    public StageBCoverageStatus EnsureL8CoverageAround(
+    public StageBCoverageStatus EnsureL7CoverageAround(
         Meter xMeters,
         Meter zMeters,
         Action<int, int>? progressCallback = null)
@@ -353,7 +353,7 @@ public sealed class StageBCoverageManager : IDisposable
 
             reqCancelGen = Volatile.Read(ref _cancelGeneration);
             _solveQueue.Enqueue(new CoverageRequest(
-                CoverageRequestKind.EnsureL8Sync,
+                CoverageRequestKind.EnsureL7Sync,
                 xMeters,
                 zMeters,
                 l3x,
@@ -389,12 +389,12 @@ public sealed class StageBCoverageManager : IDisposable
     }
 
     /// <summary>
-    /// Non-blocking fire-and-forget enqueue onto the strict FIFO Stage B L8 coverage queue for live play.
+    /// Non-blocking fire-and-forget enqueue onto the strict FIFO Stage B L7 coverage queue for live play.
     /// Deduplicates consecutive identical L3 positions, automatically flush-batches when &gt;= 4 items are
-    /// pending (taking the union of newly exposed L8 sub-basins in arrival order), and
-    /// advances remaining L8 coverage smoothly after every flush.
+    /// pending (taking the union of newly exposed L7 sub-basins in arrival order), and
+    /// advances remaining L7 coverage smoothly after every flush.
     /// </summary>
-    public void EnqueueL8CoverageAround(
+    public void EnqueueL7CoverageAround(
         Meter xMeters,
         Meter zMeters)
     {
@@ -419,7 +419,7 @@ public sealed class StageBCoverageManager : IDisposable
 
             int reqCancelGen = Volatile.Read(ref _cancelGeneration);
             _solveQueue.Enqueue(new CoverageRequest(
-                CoverageRequestKind.EnqueueL8Coverage,
+                CoverageRequestKind.EnqueueL7Coverage,
                 xMeters,
                 zMeters,
                 l3x,
@@ -444,7 +444,7 @@ public sealed class StageBCoverageManager : IDisposable
         {
             IsBackground = true,
             Priority = ThreadPriority.BelowNormal,
-            Name = "StageB-L8",
+            Name = "StageB-L7",
         };
         _workerThread.Start();
     }
@@ -475,9 +475,9 @@ public sealed class StageBCoverageManager : IDisposable
     }
 
     /// <summary>
-    /// Advance bounded coverage of the fixed sector containing the requested point.
+    /// Advance bounded coverage of the fixed L7 sector containing the requested point.
     /// </summary>
-    public StageBCoverageStatus StepLazyL8Expansion(
+    public StageBCoverageStatus StepLazyL7Expansion(
         Meter xMeters,
         Meter zMeters,
         int maxSubBasinsPerCall = 1)
@@ -498,7 +498,7 @@ public sealed class StageBCoverageManager : IDisposable
 
             reqCancelGen = Volatile.Read(ref _cancelGeneration);
             _solveQueue.Enqueue(new CoverageRequest(
-                CoverageRequestKind.StepLazyL8Sync,
+                CoverageRequestKind.StepLazyL7Sync,
                 xMeters,
                 zMeters,
                 l3x,
@@ -686,7 +686,7 @@ public sealed class StageBCoverageManager : IDisposable
 
                 // Automatic flush-batching: when >= BatchFlushThreshold (4) items are pending, coalesce
                 // consecutive background and active watershed coverage requests into a single union flush in arrival order.
-                bool batchable = first.Kind == CoverageRequestKind.EnqueueL8Coverage
+                bool batchable = first.Kind == CoverageRequestKind.EnqueueL7Coverage
                     || first.Kind == CoverageRequestKind.EnsureActiveSync;
                 if (batchable && remainingAfterFirst >= BatchFlushThreshold - 1)
                 {
@@ -696,7 +696,7 @@ public sealed class StageBCoverageManager : IDisposable
                         {
                             CoverageRequest next = _solveQueue.Peek();
                             if (next.CancelGeneration != batchCancelGen
-                                || (next.Kind != CoverageRequestKind.EnqueueL8Coverage
+                                || (next.Kind != CoverageRequestKind.EnqueueL7Coverage
                                     && next.Kind != CoverageRequestKind.EnsureActiveSync))
                                 break;
                             batch.Add(_solveQueue.Dequeue());
@@ -710,9 +710,9 @@ public sealed class StageBCoverageManager : IDisposable
                 StageBCoverageStatus batchStatus = default;
                 try
                 {
-                    if (first.Kind == CoverageRequestKind.EnsureL8Sync)
+                    if (first.Kind == CoverageRequestKind.EnsureL7Sync)
                     {
-                        batchStatus = StepLazyL8ExpansionCore(
+                        batchStatus = StepLazyL7ExpansionCore(
                             first.XMeters,
                             first.ZMeters,
                             int.MaxValue,
@@ -720,9 +720,9 @@ public sealed class StageBCoverageManager : IDisposable
                             cancelGeneration: batchCancelGen,
                             progressCallback: first.ProgressCallback);
                     }
-                    else if (first.Kind == CoverageRequestKind.StepLazyL8Sync)
+                    else if (first.Kind == CoverageRequestKind.StepLazyL7Sync)
                     {
-                        batchStatus = StepLazyL8ExpansionCore(
+                        batchStatus = StepLazyL7ExpansionCore(
                             first.XMeters,
                             first.ZMeters,
                             first.MaxLazySubBasins,
@@ -805,13 +805,13 @@ public sealed class StageBCoverageManager : IDisposable
     private StageBCoverageStatus ExecuteCoverageFlushBatchOnConsumer(List<CoverageRequest> batch, int cancelGeneration)
     {
         bool isBackgroundOnly = true;
-        bool stepLazyL8AfterFlush = false;
+        bool stepLazyL7AfterFlush = false;
         for (int bi = 0; bi < batch.Count; bi++)
         {
             if (batch[bi].Done is not null)
                 isBackgroundOnly = false;
-            if (batch[bi].Kind == CoverageRequestKind.EnqueueL8Coverage)
-                stepLazyL8AfterFlush = true;
+            if (batch[bi].Kind == CoverageRequestKind.EnqueueL7Coverage)
+                stepLazyL7AfterFlush = true;
         }
 
         var unionById = new Dictionary<UnifiedSubBasinId, (UnifiedWatershedPartitionResult Partition, UnifiedSubBasinDescriptor Desc)>(16);
@@ -841,19 +841,19 @@ public sealed class StageBCoverageManager : IDisposable
         }
 
         CoverageRequest lastReq = batch[batch.Count - 1];
-        return StepLazyL8ExpansionCore(
+        return StepLazyL7ExpansionCore(
             lastReq.XMeters,
             lastReq.ZMeters,
-            maxSubBasinsPerCall: stepLazyL8AfterFlush && !IsGenerationCancelled(cancelGeneration) ? 1 : 0,
+            maxSubBasinsPerCall: stepLazyL7AfterFlush && !IsGenerationCancelled(cancelGeneration) ? 1 : 0,
             checkCancel: isBackgroundOnly,
             cancelGeneration: cancelGeneration,
             progressCallback: null);
     }
 
-    private UnifiedWatershedPartitionResult BuildL8PartitionAndPriorityOrder(
+    private UnifiedWatershedPartitionResult BuildL7PartitionAndPriorityOrder(
         Meter xMeters,
         Meter zMeters,
-        out List<UnifiedSubBasinDescriptor> orderedL8SubBasins,
+        out List<UnifiedSubBasinDescriptor> orderedL7SubBasins,
         out UnifiedSubBasinDescriptor activeSubBasin)
     {
         long x=WorldGrid.WorldToCoordLong(WorldGridLevel.L3,xMeters);
@@ -872,11 +872,11 @@ public sealed class StageBCoverageManager : IDisposable
             Fraction db=DistanceSqToBasinCenter(b,xMeters,zMeters);
             return da==db ? a.Id.CompareTo(b.Id) : da<db ? -1 : 1;
         });
-        orderedL8SubBasins=order;
+        orderedL7SubBasins=order;
         return partition;
     }
 
-    private StageBCoverageStatus StepLazyL8ExpansionCore(
+    private StageBCoverageStatus StepLazyL7ExpansionCore(
         Meter xMeters,
         Meter zMeters,
         int maxSubBasinsPerCall,
@@ -886,13 +886,13 @@ public sealed class StageBCoverageManager : IDisposable
     {
         _voronoi.EnsureL8CoverageAround(xMeters, zMeters);
 
-        UnifiedWatershedPartitionResult partition = BuildL8PartitionAndPriorityOrder(
+        UnifiedWatershedPartitionResult partition = BuildL7PartitionAndPriorityOrder(
             xMeters,
             zMeters,
-            out List<UnifiedSubBasinDescriptor> orderedL8,
+            out List<UnifiedSubBasinDescriptor> orderedL7,
             out UnifiedSubBasinDescriptor activeBasin);
 
-        int targetCount = orderedL8.Count;
+        int targetCount = orderedL7.Count;
         ProtectSector(partition);
         int solvedThisCall = 0;
         if (maxSubBasinsPerCall > 0)
@@ -902,7 +902,7 @@ public sealed class StageBCoverageManager : IDisposable
             {
                 for (int i = 0; i < targetCount; i++)
                 {
-                    if (_residentBasins.ContainsKey(orderedL8[i].Id))
+                    if (_residentBasins.ContainsKey(orderedL7[i].Id))
                         alreadySolvedCount++;
                 }
                 progressCallback(alreadySolvedCount, targetCount);
@@ -912,7 +912,7 @@ public sealed class StageBCoverageManager : IDisposable
             {
                 if (checkCancel && IsGenerationCancelled(cancelGeneration))
                     break;
-                if (EnsureBasinSolved(partition, orderedL8[i]))
+                if (EnsureBasinSolved(partition, orderedL7[i]))
                 {
                     solvedThisCall++;
                     progressCallback?.Invoke(alreadySolvedCount + solvedThisCall, targetCount);
@@ -922,17 +922,17 @@ public sealed class StageBCoverageManager : IDisposable
         }
         TrimCacheIfNeeded();
 
-        int solvedL8 = 0;
+        int solvedL7 = 0;
         for (int i = 0; i < targetCount; i++)
         {
-            if (_residentBasins.ContainsKey(orderedL8[i].Id))
-                solvedL8++;
+            if (_residentBasins.ContainsKey(orderedL7[i].Id))
+                solvedL7++;
         }
 
         var status = new StageBCoverageStatus(
-            _residentBasins.ContainsKey(activeBasin.Id), solvedL8, targetCount, solvedThisCall);
-        bool atSteadyState = status.IsL8Complete;
-        Volatile.Write(ref _l8ExpansionAtSteadyState, atSteadyState ? 1 : 0);
+            _residentBasins.ContainsKey(activeBasin.Id), solvedL7, targetCount, solvedThisCall);
+        bool atSteadyState = status.IsL7Complete;
+        Volatile.Write(ref _l7ExpansionAtSteadyState, atSteadyState ? 1 : 0);
 
         lock (_statusLock)
             _latestStatus = status;
@@ -1384,11 +1384,11 @@ public sealed class StageBCoverageManager : IDisposable
         return new LocalFluvialSample(zSurf, reg, bed, carve, d50, erod, fracW);
     }
 
-    /// <summary>One observer-independent flow survey for the sector owning this 54 m cell.</summary>
+    /// <summary>One observer-independent flow survey for the L7 sector owning this 54 m cell.</summary>
     public UnifiedWatershedPartitionResult GetCanonicalSurvey(long l3x, long l3z)
     {
-        long sx = WorldGrid.ParentCoord(l3x, 5);
-        long sz = WorldGrid.ParentCoord(l3z, 5);
+        long sx = WorldGrid.ParentCoord(l3x, WorldGrid.LevelsL7ToL3);
+        long sz = WorldGrid.ParentCoord(l3z, WorldGrid.LevelsL7ToL3);
         return GetOrBuildCanonicalPartition(sx, sx, sz, sz);
     }
 
@@ -1399,7 +1399,7 @@ public sealed class StageBCoverageManager : IDisposable
         Lazy<UnifiedWatershedPartitionResult> lazy = _partitionCache.GetOrAdd(
             key,
             k => new Lazy<UnifiedWatershedPartitionResult>(
-                () => UnifiedWatershedPartition.PartitionCanonicalL8Sectors(_voronoi, k.MinSx, k.MaxSx, k.MinSz, k.MaxSz),
+                () => UnifiedWatershedPartition.PartitionCanonicalL7Sectors(_voronoi, k.MinSx, k.MaxSx, k.MinSz, k.MaxSz),
                 LazyThreadSafetyMode.ExecutionAndPublication));
         return lazy.Value;
     }

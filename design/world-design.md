@@ -35,13 +35,14 @@ children (`{3p - 1, 3p, 3p + 1}` along each axis):
   `L2Page` sparse storage page (`27 × 27` L2).
 - **`L6 = 1,458 m`** (`3 × 3` L5 = `27 × 27` L3, centered `[-729, +729)`):
   Stage A 4-sided open solve apron & frozen collar (`27` L3 nodes), `L3Page` sparse
-  storage page, and Far-Ring Ring 1.
-- **`L7 = 4,374 m`** (`3 × 3` L6): `UnifiedWatershedPartition` collar (`81` L3
-  nodes) and Far-Ring Ring 2.
-- **`L8 = 13,122 m` (Sector)** (`3 × 3` L7 = `243 × 243` L3, centered
-  `[-6,561, +6,561)`): **unified Stages 2–4 loading tier**
-  (`4.1 mi` radius — Stage B `2 m` carving + `2 m` Hydrology + `300 yr`
-  Ecohydrology), and Stage A initial solve core & FIFO batch cap.
+  storage page, `UnifiedWatershedPartition` collar (`27` L3 nodes per edge),
+  and Far-Ring Ring 1.
+- **`L7 = 4,374 m` (Sector)** (`3 × 3` L6 = `81 × 81` L3 = `6,561` L3 pages,
+  centered `[-2,187, +2,187)`): **unified Stages 2–4 loading tier**
+  (`~1.36 mi` radius — Stage B `2 m` carving + `2 m` Hydrology + `300 yr`
+  Ecohydrology) and Far-Ring Ring 2.
+- **`L8 = 13,122 m`** (`3 × 3` L7 = `243 × 243` L3, centered
+  `[-6,561, +6,561)`): Stage A initial solve core & FIFO batch cap.
 - **`L9 = 39,366 m`** (`3 × 3` L8, centered `[-19,683, +19,683)`): **Stage 1
   (Stage A) coverage tier** (`24.5 × 24.5 mi`, `12.2 mi` radius) and Far-Ring
   Ring 3. The distant rendering horizon extends through Ring 4 to 58,320 m.
@@ -53,9 +54,9 @@ use 2 m columns with finer hydraulic and terrain detail. Stage A solves fixed te
 with a four-sided L6 apron. Each domain first solves its lower-ranked neighbors.
 These dependencies fix the contributing boundary data for erosion and drainage.
 Committed domains supply terrain and tarn data across storage page boundaries.
-L9 supplies terrain coverage. Each L8 sector owns the published state
+L9 supplies terrain coverage. Each L7 sector owns the published state
 on its core. For every requested catchment, the [finite upstream survey](watershed-footprint.md)
-also selects contributors in the L7 collar. Discovery of the full set of
+also selects contributors in the L6 collar (`135 × 135` L3 = `7,290 m`). Discovery of the full set of
 catchments does not require immediately advancing every sector outlet.
 
 `TerrainField` runs at **unconditional true 1:1 Colorado Rockies vertical and
@@ -105,7 +106,7 @@ geology even where wet stream crossings override `SurfaceAt` to `gravel`),
 `WaterAt(x, z)`, `GradientAt(x, z)`, `AspectAt(x, z)`, and directional slope
 `GradeAlong(x, z, dirX, dirZ)` at any coordinate with zero pregeneration.
 
-`StageBCoverageManager` (dedicated `StageB-L8` worker), `GpuStageBCompute`
+`StageBCoverageManager` (dedicated `StageB-L7` worker), `GpuStageBCompute`
 (dedicated `StageB-GPU` worker using `VulkanComputeDevice`),
 `GeologicalWatershed`, `UnifiedWatershedPartition`,
 `UnifiedWatershedForcing`/`UnifiedWatershedPhysicsParams`, `GpuWatershedCompute`
@@ -115,26 +116,26 @@ drainage, continuous `L0 = 2 m` geological evolution, and full-watershed
 (`watershed-streaming-design.md`, `hydrology-design.md`,
 `watershed-carving-design.md`):
 
-- **Watershed evolution and terrain storage.** The [L8 footprint](watershed-footprint.md)
+- **Watershed evolution and terrain storage.** The [L7 footprint](watershed-footprint.md)
   gives each catchment one open outlet at its final in-sector page. The
   [surveyed drainage](stage-b-network.md) includes all outside contributors to that
   outlet. The [river equations](stage-b-rivers.md) use evolving terrain
   and sediment across the full area. `StageBCoverageManager` materializes the
   result in **`StageBL3Container`** pages (`27 × 27 = 729` `L0` cells per
   `L3` page). Terrain pages hold bed elevation, incision, soil thickness, material properties, geological discharge, rock inventories and refined columns. A separate watershed publication supplies live water and sediment displacement.
-- **Two-tier coverage, unified Stages 1–4 spin-up (`L9` / `L8`) & dedicated async worker threads:**
+- **Two-tier coverage, unified Stages 1–4 spin-up (`L9` / `L7`) & dedicated async worker threads:**
   Stage 1 (canonical Stage A terrain domains on `StageA-L9`, strict FIFO
   queue with `>= 4` flush-batching) stays solved across **`L9` (`39,366 m` /
-  `12.2 mi` radius)**. Stages 2 + 3 + 4 (Stage B `2 m` carving on `StageB-L8` +
+  `12.2 mi` radius)**. Stages 2 + 3 + 4 (Stage B `2 m` carving on `StageB-L7` +
   `StageB-GPU` + `2 m` Hydrology Oct 1 $\to$ now spin-up + Ecohydrology `300 yr`
-  forest spin-up on `Ecohydrology-L8`) spin up together on **every cell inside
-  `L8` (`13,122 m` / `4.1 mi` radius)**. A requested page makes the entire
+  forest spin-up on `Ecohydrology-L7`) spin up together on **every cell inside
+  `L7` (`4,374 m` / `~1.36 mi` radius)**. A requested page makes the entire
   contributing catchment available for hydrological evolution. As the survivor
-  moves, every new cell entering `L8`
-  immediately enters the strict FIFO queue (`StageBCoverageManager.EnqueueL8CoverageAround`
+  moves, every new cell entering `L7`
+  immediately enters the strict FIFO queue (`StageBCoverageManager.EnqueueL7CoverageAround`
   with automatic `>= 4` flush-batching, `DefaultMaxCachedSubBasins = 64`) for Stages
   2 + 3 + 4 together. Across the shell, all six simulation workers (`StageA-L9`,
-  `StageB-L8` + `StageB-GPU`, `Ecohydrology-L8`, `Watershed2m-GPU`,
+  `StageB-L7` + `StageB-GPU`, `Ecohydrology-L7`, `Watershed2m-GPU`,
   `DynamicWater-Local`, and `Weather-Wind`) run on dedicated background threads
   publishing lock-free immutable snapshots while the main thread handles input,
   HUD/audio, SceneTree swaps, and snapshot reads with zero waits or `_rd.Sync()`.

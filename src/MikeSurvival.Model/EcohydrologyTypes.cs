@@ -988,6 +988,7 @@ public readonly struct EcoGuildSpec
     public readonly Fraction JenkinsB1;
     public readonly WorldYears SnagLifeMinYears;
     public readonly WorldYears SnagLifeMaxYears;
+    public readonly WorldYears LogDecayRefTauYears;
     public readonly Fraction MinGermAl;
     public readonly Fraction CrowdingGamma;
 
@@ -1033,6 +1034,7 @@ public readonly struct EcoGuildSpec
         Fraction jenkinsB1,
         WorldYears snagLifeMinYears,
         WorldYears snagLifeMaxYears,
+        WorldYears logDecayRefTauYears,
         Fraction minGermAl,
         Fraction crowdingGamma,
         ConductanceMps gsMaxMps,
@@ -1073,6 +1075,7 @@ public readonly struct EcoGuildSpec
         JenkinsB1 = jenkinsB1;
         SnagLifeMinYears = snagLifeMinYears;
         SnagLifeMaxYears = snagLifeMaxYears;
+        LogDecayRefTauYears = logDecayRefTauYears;
         MinGermAl = minGermAl;
         CrowdingGamma = crowdingGamma;
         GsMaxMps = gsMaxMps;
@@ -1121,7 +1124,8 @@ public static class EcoGuildCatalog
             dMaxMeters: Meter.Create(0.86), hMaxMeters: Meter.Create(27.5), growthGMetersPerYear: Fraction.Of(2.05), ageMaxYears: WorldYears.Years(380.0),
             crownC: Fraction.Of(3.3), crownBeta: Fraction.Of(0.55), leafAlpha: Fraction.Of(1450.0),
             jenkinsB0: Fraction.Of(-2.0773), jenkinsB1: Fraction.Of(2.3323),
-            snagLifeMinYears: WorldYears.Years(16.0), snagLifeMaxYears: WorldYears.Years(34.0),
+            snagLifeMinYears: WorldYears.Years(10.0), snagLifeMaxYears: WorldYears.Years(22.0),
+            logDecayRefTauYears: WorldYears.Years(42.0),
             minGermAl: Fraction.Of(0.14), crowdingGamma: Fraction.Of(0.22),
             gsMaxMps: ConductanceMps.Mps(0.0045), lightHalfI50WPerM2: IrradianceWPerM2.WPerM2(100.0), vpdDecayKdPerKpa: Fraction.Of(0.42),
             maxRootCohesionKpa: PressureKpa.Kpa(9.0), cohesionLaiHalf: LeafAreaIndex.Of(1.8)),
@@ -1136,7 +1140,8 @@ public static class EcoGuildCatalog
             dMaxMeters: Meter.Create(0.74), hMaxMeters: Meter.Create(23.5), growthGMetersPerYear: Fraction.Of(1.85), ageMaxYears: WorldYears.Years(260.0),
             crownC: Fraction.Of(4.2), crownBeta: Fraction.Of(0.57), leafAlpha: Fraction.Of(780.0),
             jenkinsB0: Fraction.Of(-2.5356), jenkinsB1: Fraction.Of(2.4349),
-            snagLifeMinYears: WorldYears.Years(14.0), snagLifeMaxYears: WorldYears.Years(30.0),
+            snagLifeMinYears: WorldYears.Years(9.0), snagLifeMaxYears: WorldYears.Years(19.0),
+            logDecayRefTauYears: WorldYears.Years(34.0),
             minGermAl: Fraction.Of(0.42), crowdingGamma: Fraction.Of(0.34),
             gsMaxMps: ConductanceMps.Mps(0.0040), lightHalfI50WPerM2: IrradianceWPerM2.WPerM2(180.0), vpdDecayKdPerKpa: Fraction.Of(0.38),
             maxRootCohesionKpa: PressureKpa.Kpa(7.5), cohesionLaiHalf: LeafAreaIndex.Of(1.6)),
@@ -1151,7 +1156,8 @@ public static class EcoGuildCatalog
             dMaxMeters: Meter.Create(0.46), hMaxMeters: Meter.Create(20.5), growthGMetersPerYear: Fraction.Of(2.40), ageMaxYears: WorldYears.Years(130.0),
             crownC: Fraction.Of(4.3), crownBeta: Fraction.Of(0.55), leafAlpha: Fraction.Of(1050.0),
             jenkinsB0: Fraction.Of(-2.2094), jenkinsB1: Fraction.Of(2.3867),
-            snagLifeMinYears: WorldYears.Years(8.0), snagLifeMaxYears: WorldYears.Years(16.0),
+            snagLifeMinYears: WorldYears.Years(5.0), snagLifeMaxYears: WorldYears.Years(11.0),
+            logDecayRefTauYears: WorldYears.Years(16.0),
             minGermAl: Fraction.Of(0.36), crowdingGamma: Fraction.Of(0.24),
             gsMaxMps: ConductanceMps.Mps(0.0075), lightHalfI50WPerM2: IrradianceWPerM2.WPerM2(200.0), vpdDecayKdPerKpa: Fraction.Of(0.48),
             maxRootCohesionKpa: PressureKpa.Kpa(9.0), cohesionLaiHalf: LeafAreaIndex.Of(1.1)),
@@ -1167,6 +1173,7 @@ public static class EcoGuildCatalog
             crownC: Fraction.Of(6.8), crownBeta: Fraction.Of(0.45), leafAlpha: Fraction.Of(4.0),
             jenkinsB0: Fraction.Of(-2.2), jenkinsB1: Fraction.Of(2.2),
             snagLifeMinYears: WorldYears.Years(4.0), snagLifeMaxYears: WorldYears.Years(8.0),
+            logDecayRefTauYears: WorldYears.Years(12.0),
             minGermAl: Fraction.Of(0.22), crowdingGamma: Fraction.Of(0.10),
             gsMaxMps: ConductanceMps.Mps(0.0095), lightHalfI50WPerM2: IrradianceWPerM2.WPerM2(190.0), vpdDecayKdPerKpa: Fraction.Of(0.35),
             maxRootCohesionKpa: PressureKpa.Kpa(16.0), cohesionLaiHalf: LeafAreaIndex.Of(0.65)),
@@ -1182,6 +1189,7 @@ public static class EcoGuildCatalog
             crownC: Fraction.Of(4.5), crownBeta: Fraction.Of(0.45), leafAlpha: Fraction.Of(2.4),
             jenkinsB0: Fraction.Of(-2.4), jenkinsB1: Fraction.Of(2.1),
             snagLifeMinYears: WorldYears.Years(3.0), snagLifeMaxYears: WorldYears.Years(6.0),
+            logDecayRefTauYears: WorldYears.Years(14.0),
             minGermAl: Fraction.Of(0.35), crowdingGamma: Fraction.Of(0.14),
             gsMaxMps: ConductanceMps.Mps(0.0035), lightHalfI50WPerM2: IrradianceWPerM2.WPerM2(210.0), vpdDecayKdPerKpa: Fraction.Of(0.55),
             maxRootCohesionKpa: PressureKpa.Kpa(5.0), cohesionLaiHalf: LeafAreaIndex.Of(0.7)),
@@ -1197,6 +1205,7 @@ public static class EcoGuildCatalog
             crownC: Fraction.Zero, crownBeta: Fraction.Zero, leafAlpha: Fraction.Zero,
             jenkinsB0: Fraction.Zero, jenkinsB1: Fraction.Zero,
             snagLifeMinYears: WorldYears.Zero, snagLifeMaxYears: WorldYears.Zero,
+            logDecayRefTauYears: WorldYears.Years(12.0),
             minGermAl: Fraction.Of(0.15), crowdingGamma: Fraction.Zero,
             gsMaxMps: ConductanceMps.Mps(0.0065), lightHalfI50WPerM2: IrradianceWPerM2.WPerM2(220.0), vpdDecayKdPerKpa: Fraction.Of(0.50),
             maxRootCohesionKpa: PressureKpa.Kpa(3.5), cohesionLaiHalf: LeafAreaIndex.Of(1.2)),

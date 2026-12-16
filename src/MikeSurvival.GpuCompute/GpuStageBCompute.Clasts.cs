@@ -1,6 +1,8 @@
 ﻿using System;
 using System.Collections.Generic;
 using System.Runtime.InteropServices;
+using System.Threading;
+using System.Threading.Tasks;
 using MikeSurvival.Model;
 
 namespace MikeSurvival.GpuCompute;
@@ -14,7 +16,13 @@ public sealed partial class GpuStageBCompute
         private readonly double _baseM;
         private readonly Func<int,int> _pack;
         private readonly RockHistory _history;
-        private float[]? _surface;
+        private float[]? _surfaceA;
+        private float[]? _surfaceB;
+        private bool _useSurfaceB;
+        private bool _surfaceNeededNext;
+        private Task? _historyTask;
+        private byte[]? _journalBytes;
+        private readonly byte[] _countBytes = new byte[4];
         private readonly int[] _header = new int[6];
         public VulkanComputeDevice.GpuBuffer Buffer { get; }
 
@@ -43,13 +51,24 @@ public sealed partial class GpuStageBCompute
             _vk.BufferUpdate(Buffer, 0, MemoryMarshal.AsBytes(_header.AsSpan()));
         }
 
+        public void PrepareNext(int nextStep) => SetRange(0, _n, nextStep);
+
+        private void AwaitHistory()
+        {
+            var task = _historyTask;
+            if (task is null) return;
+            _historyTask = null;
+            task.GetAwaiter().GetResult();
+        }
+
         public void Record(int step, VulkanComputeDevice.GpuBuffer fields, Action retry)
         {
             var sources = new List<RockHistory.Panel>();
             var edges = new Dictionary<int, RockHistory.Edge>();
             void Read(int start, int end)
             {
-                int count = BitConverter.ToInt32(_vk.BufferGetData(Buffer, 0, 4));
+                _vk.EndListAndRead(Buffer, 0, _countBytes);
+                int count = BitConverter.ToInt32(_countBytes);
                 if ((uint)count > (uint)(end-start))
                     throw new InvalidOperationException("A cell was journaled more than once in one interval.");
                 if (count > _header[1])
@@ -65,7 +84,12 @@ public sealed partial class GpuStageBCompute
                     return;
                 }
                 if (count == 0) return;
-                var raw = MemoryMarshal.Cast<byte,int>(_vk.BufferGetData(Buffer,24,20UL*(ulong)count));
+                int bytes = checked(20 * count);
+                if (_journalBytes == null || _journalBytes.Length < bytes)
+                    _journalBytes = new byte[bytes];
+                _vk.BufferGetData(Buffer, 24, _journalBytes.AsSpan(0, bytes));
+                var raw = MemoryMarshal.Cast<byte,int>(_journalBytes.AsSpan(0, bytes));
+                if (_header[4] == 0) edges.EnsureCapacity(edges.Count + count);
                 for (int i=0; i<raw.Length; i+=5)
                 {
                     float broken = BitConverter.Int32BitsToSingle(raw[i+1]);
@@ -80,27 +104,53 @@ public sealed partial class GpuStageBCompute
                 }
             }
             Read(0,_n);
-            SetRange(0,_n,step+1);
 
-            // Lazy transfer of one packed plane. No rectangular watershed staging arrays.
-            float[]? heights = null;
-            Meter Elevation(int i)
+            // Transfer F_ZSURF on the Vulkan-owning thread into the non-active buffer,
+            // then overlap RockHistory.Advance on a worker task with GPU solveBed/RelaxGravity.
+            float[]? surface = null;
+            if (step == 0 || sources.Count > 0 || Volatile.Read(ref _surfaceNeededNext))
             {
-                if (heights == null)
-                {
-                    heights = _surface ??= new float[_n];
-                    _vk.BufferGetData(fields, 2UL*(ulong)_n*sizeof(float), MemoryMarshal.AsBytes(heights.AsSpan()));
-                }
-                return Meter.Create(_baseM + heights[_pack(i)]);
+                surface = _useSurfaceB ? (_surfaceB ??= new float[_n]) : (_surfaceA ??= new float[_n]);
+                _useSurfaceB = !_useSurfaceB;
+                _vk.BufferGetData(fields, 2UL*(ulong)_n*sizeof(float), MemoryMarshal.AsBytes(surface.AsSpan()));
             }
-            _history.Advance(step, sources.ToArray(), edges, Elevation);
+
+            AwaitHistory();
+
+            if (surface is null && _surfaceNeededNext)
+            {
+                surface = _useSurfaceB ? (_surfaceB ??= new float[_n]) : (_surfaceA ??= new float[_n]);
+                _useSurfaceB = !_useSurfaceB;
+                _vk.BufferGetData(fields, 2UL*(ulong)_n*sizeof(float), MemoryMarshal.AsBytes(surface.AsSpan()));
+            }
+
+            var sourceArray = sources.ToArray();
+            _historyTask = Task.Run(() =>
+            {
+                bool usedSurface = false;
+                Meter Elevation(int i)
+                {
+                    if (!usedSurface) usedSurface = true;
+                    return Meter.Create(_baseM + surface![_pack(i)]);
+                }
+                _history.Advance(step, sourceArray, edges, Elevation);
+                Volatile.Write(ref _surfaceNeededNext, usedSurface);
+            });
         }
 
         public RockHistory Complete()
         {
-            _surface = null;
+            AwaitHistory();
+            _surfaceA = _surfaceB = null;
+            _journalBytes = null;
             return _history;
         }
-        public void Dispose() => _vk.FreeBuffer(Buffer);
+        public void Dispose()
+        {
+            try { AwaitHistory(); } catch { }
+            _surfaceA = _surfaceB = null;
+            _journalBytes = null;
+            _vk.FreeBuffer(Buffer);
+        }
     }
 }

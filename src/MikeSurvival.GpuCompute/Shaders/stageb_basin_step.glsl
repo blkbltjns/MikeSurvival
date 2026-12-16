@@ -47,6 +47,7 @@ layout(set = 0, binding = 3, std430) readonly buffer StepParamsBuf
     float depletionFault;
     float substrate;
     float hillDiff;
+    uint inBasinTileCount;
 } sp;
 layout(set = 0, binding = 4, std430) readonly buffer TileMetaBuf { uint TileMeta[]; };
 layout(set = 0, binding = 5, std430) buffer TileDirtyABuf { uint TileDirtyA[]; };
@@ -55,6 +56,7 @@ layout(set = 0, binding = 6, std430) buffer TileDirtyBBuf { uint TileDirtyB[]; }
 layout(set = 0, binding = 7, std430) coherent buffer ColumnBuf { vec4 columns[]; };
 
 layout(set = 0, binding = 9, std430) buffer TransientBank { float X[]; };
+layout(set = 0, binding = 10, std430) buffer TileListsBuf { uint TileLists[]; };
 layout(push_constant, std430) uniform PC
 {
     uint passId;
@@ -117,10 +119,13 @@ shared float s1[324];
 shared float momA[324], momB[324];
 shared float lowA[324];
 shared float lowB[324];
-shared uint sTileActive;
+shared uint sTileBase[9];
 shared uint sBitChg;
 shared uint sChg;
 shared uint sMaxD;
+shared uint sSeed;
+shared uint sRelaxCount;
+shared uint sRelaxBase;
 
 const float SQRT2 = 1.4142135623730951;
 const float INV_SQRT2 = 0.7071067811865475;
@@ -151,45 +156,77 @@ float sill(uint c, int sx, int sz)
     return low == BIG ? -BIG : low;
 }
 
-// Uniform-control-flow Active-Tile Dirty-Bit gate for K=16 iterative sweeps.
-// Clears this tile's write-side dirty bit and wakes up iff this tile is PF-active and
-// itself or any of its 8 neighboring tiles was dirty on the previous dispatch.
-bool enterDirtyTile(int lid, uint myTile)
+uint PackLocal(int x, int z, int bx, int bz)
 {
-    if (lid == 0)
-    {
-        uint isActive = 0u;
-        if ((TileMeta[myTile] & TILE_HAS_PF_CELL) != 0u)
-        {
-            int tx = int(gl_WorkGroupID.x);
-            int ty = int(gl_WorkGroupID.y);
-            int tx0 = max(0, tx - 1);
-            int tx1 = min(int(sp.tilesX) - 1, tx + 1);
-            int ty0 = max(0, ty - 1);
-            int ty1 = min(int(sp.tilesY) - 1, ty + 1);
-            for (int ny = ty0; ny <= ty1 && isActive == 0u; ny++)
-            {
-                uint row = uint(ny) * sp.tilesX;
-                for (int nx = tx0; nx <= tx1; nx++)
-                {
-                    uint v = (pc.ping == 0u) ? TileDirtyA[row + uint(nx)] : TileDirtyB[row + uint(nx)];
-                    if (v != 0u) { isActive = 1u; break; }
-                }
-            }
-        }
-        sTileActive = isActive;
-        if (pc.ping == 0u) TileDirtyB[myTile] = 0u;
-        else TileDirtyA[myTile] = 0u;
-    }
-    barrier();
-    return sTileActive != 0u;
+    int rx = x - bx;
+    int rz = z - bz;
+    int ox = (rx >> 4) + 1;
+    int oz = (rz >> 4) + 1;
+    return sTileBase[oz * 3 + ox] + (uint(rz & 15) << 4u) + uint(rx & 15);
 }
 
-void reportDirtyAndChange(int lid, uint myTile, bool bitDiff, bool convChg, float delta)
+float sillLocal(int gx, int gz, int sx, int sz, int bx, int bz)
 {
-    if (lid == 0) { sBitChg = 0u; sChg = 0u; sMaxD = 0u; }
+    uint pa = PackLocal(gx + sx, gz, bx, bz);
+    uint pb = PackLocal(gx, gz + sz, bx, bz);
+    float za = (U[pa] & FLAG_IN_BASIN) != 0u ? F[F_ZSURF * sp.total + pa] : BIG;
+    float zb = (U[pb] & FLAG_IN_BASIN) != 0u ? F[F_ZSURF * sp.total + pb] : BIG;
+    float low = min(za, zb);
+    return low == BIG ? -BIG : low;
+}
+
+// Prepares indirect dispatch count for the next compacted active-tile sweep.
+void prepareSweep()
+{
+    if ((gl_WorkGroupID.x | gl_WorkGroupID.y | gl_WorkGroupID.z | gl_LocalInvocationIndex) != 0u) return;
+    uint cmd = (16u + 2u * S[13] + 3u) & ~3u;
+    uint count = S[cmd + 3u + pc.ping];
+    S[cmd + 3u + (pc.ping ^ 1u)] = 0u;
+    S[cmd] = min(65535u, count);
+    S[cmd + 1u] = 1u;
+    S[cmd + 2u] = 1u;
+}
+
+void markNeighborsCompacted(uint tx, uint ty, uint tile, uint writeBase, uint writeCntIdx, bool allNeighbors)
+{
+    if (!allNeighbors)
+    {
+        uint prev = (pc.ping == 0u) ? atomicOr(TileDirtyB[tile], 1u) : atomicOr(TileDirtyA[tile], 1u);
+        if (prev == 0u)
+        {
+            uint slot = atomicAdd(S[writeCntIdx], 1u);
+            TileLists[writeBase + slot] = tile;
+        }
+        return;
+    }
+    int tx0 = max(0, int(tx) - 1);
+    int tx1 = min(int(sp.tilesX) - 1, int(tx) + 1);
+    int ty0 = max(0, int(ty) - 1);
+    int ty1 = min(int(sp.tilesY) - 1, int(ty) + 1);
+    for (int ny = ty0; ny <= ty1; ++ny)
+    {
+        uint row = uint(ny) * sp.tilesX;
+        for (int nx = tx0; nx <= tx1; ++nx)
+        {
+            uint nt = row + uint(nx);
+            if ((TileMeta[nt] & TILE_HAS_PF_CELL) == 0u) continue;
+            uint prev = (pc.ping == 0u) ? atomicOr(TileDirtyB[nt], 1u) : atomicOr(TileDirtyA[nt], 1u);
+            if (prev == 0u)
+            {
+                uint slot = atomicAdd(S[writeCntIdx], 1u);
+                TileLists[writeBase + slot] = nt;
+            }
+        }
+    }
+}
+
+void reportDirtyAndChangeCompacted(int lid, uint tx, uint ty, uint tile, uint writeBase, uint writeCntIdx,
+    bool wakeNeighbors, bool keepSelf, bool convChg, float delta)
+{
+    if (lid == 0) { sBitChg = 0u; sChg = 0u; sMaxD = 0u; sSeed = 0u; }
     barrier();
-    if (bitDiff) atomicOr(sBitChg, 1u);
+    if (wakeNeighbors) atomicOr(sBitChg, 1u);
+    if (keepSelf) atomicOr(sSeed, 1u);
     if (convChg)
     {
         atomicAdd(sChg, 1u);
@@ -198,25 +235,15 @@ void reportDirtyAndChange(int lid, uint myTile, bool bitDiff, bool convChg, floa
     barrier();
     if (lid == 0)
     {
-        if (sBitChg != 0u || sChg != 0u)
-        {
-            if (pc.ping == 0u) TileDirtyB[myTile] = 1u;
-            else TileDirtyA[myTile] = 1u;
-        }
+        if (sBitChg != 0u)
+            markNeighborsCompacted(tx, ty, tile, writeBase, writeCntIdx, true);
+        else if (sSeed != 0u || sChg != 0u)
+            markNeighborsCompacted(tx, ty, tile, writeBase, writeCntIdx, false);
         if (pc.checkChange != 0u && sChg > 0u)
         {
             atomicAdd(S[0], sChg);
             atomicMax(S[1], sMaxD);
         }
-    }
-}
-
-void initTileDirtyForSweep(int lid, uint myTile)
-{
-    if (lid == 0)
-    {
-        TileDirtyA[myTile] = ((TileMeta[myTile] & TILE_HAS_PF_CELL) != 0u) ? 1u : 0u;
-        TileDirtyB[myTile] = 0u;
     }
 }
 
@@ -311,100 +338,169 @@ vec2 fluxShare(uint a,uint c,int d)
     return vec2(ratio,residual);
 }
 
-void sweep(uint c,int gx,int gz,int lid,uint tile,bool inB,bool fill,bool sediment)
+vec2 fluxShareLocal(uint pa, uint pcIdx, int d)
 {
-    if (!enterDirtyTile(lid,tile)) return;
-    uint high=fill ? F_FILLED : F_PING_A;
-    uint src=pc.ping==0u ? high : F_PING_B, dst=pc.ping==0u ? F_PING_B : high;
-    uint srcLo=pc.ping==0u ? F_RANK : F_RANK_B, dstLo=pc.ping==0u ? F_RANK_B : F_RANK;
-    if (!fill && !sediment) { srcLo=pc.ping==0u ? F_MASS_A : F_MASS_B; dstLo=pc.ping==0u ? F_MASS_B : F_MASS_A; }
-    uint srcM=pc.ping==0u ? F_MASS_A : F_MASS_B, dstM=pc.ping==0u ? F_MASS_B : F_MASS_A;
-    int bx=int(gl_WorkGroupID.x)*16, bz=int(gl_WorkGroupID.y)*16;
-    int me=(gz-bz+1)*18+gx-bx+1;
-    for(int k=lid;k<324;k+=256)
+    uint code = U[U_ROUTE * sp.total + pa];
+    if ((code & (256u << d)) == 0u) return vec2(0.0);
+    if (bitCount((code >> 8u) & 255u) == 1) return vec2(1.0, 0.0);
+    float g = (X[(F_FILLED - 11u) * sp.total + pa] - X[(F_FILLED - 11u) * sp.total + pcIdx]) / dist8(d);
+    float w = opening(d, g, (code & 65536u) != 0u), sum = F[F_WSUM * sp.total + pa];
+    precise float ratio = w / sum;
+    precise float residual = (fma(-ratio, sum, w) - ratio * F[F_WSUM_LO * sp.total + pa]) / sum;
+    return vec2(ratio, residual);
+}
+
+void sweepCompacted(bool fill, bool sediment)
+{
+    uint cmd = (16u + 2u * S[13] + 3u) & ~3u;
+    uint T = sp.tilesX * sp.tilesY;
+    uint readBase = pc.ping == 0u ? 0u : T;
+    uint writeBase = pc.ping == 0u ? T : 0u;
+    uint readCntIdx = cmd + 3u + pc.ping;
+    uint writeCntIdx = cmd + 3u + (pc.ping ^ 1u);
+    uint activeCount = S[readCntIdx];
+    int lid = int(gl_LocalInvocationIndex);
+    uint high = fill ? F_FILLED : F_PING_A;
+    uint src = pc.ping == 0u ? high : F_PING_B, dst = pc.ping == 0u ? F_PING_B : high;
+    uint srcLo = pc.ping == 0u ? F_RANK : F_RANK_B, dstLo = pc.ping == 0u ? F_RANK_B : F_RANK;
+    if (!fill && !sediment) { srcLo = pc.ping == 0u ? F_MASS_A : F_MASS_B; dstLo = pc.ping == 0u ? F_MASS_B : F_MASS_A; }
+    uint srcM = pc.ping == 0u ? F_MASS_A : F_MASS_B, dstM = pc.ping == 0u ? F_MASS_B : F_MASS_A;
+    uint srcOff = (src - 11u) * sp.total;
+    uint dstOff = (dst - 11u) * sp.total;
+    uint srcLoOff = (srcLo - 11u) * sp.total;
+    uint dstLoOff = (dstLo - 11u) * sp.total;
+    uint srcMOff = (srcM - 11u) * sp.total;
+    uint dstMOff = (dstM - 11u) * sp.total;
+    int lx = int(gl_LocalInvocationID.x);
+    int lz = int(gl_LocalInvocationID.y);
+    int me = (lz + 1) * 18 + lx + 1;
+
+    for (uint idx = gl_WorkGroupID.x; idx < activeCount; idx += gl_NumWorkGroups.x)
     {
-        int x=bx+k%18-1,z=bz+k/18-1;
-        uint a=uint(x)+uint(z)*sp.W;
-        bool valid=exists(x,z);
-        s0[k]=s1[k]=valid ? X[XI(src,a)] : (fill ? BIG : 0.0);
-        lowA[k]=lowB[k]=valid ? X[XI(srcLo,a)] : 0.0;
-        if (sediment) momA[k]=momB[k]=valid ? X[XI(srcM,a)] : 0.0;
-    }
-    float local=0.0, localMoment=0.0, capture=0.0;
-    vec2 coefficients[8];
-    if (inB)
-    {
-        local=fill ? F[FI(F_ZSURF,c)] : sediment ? X[XI(F_SEDE,c)] : sp.baseQ;
-        if (sediment)
+        uint tile = TileLists[readBase + idx];
+        uint tx = tile % sp.tilesX;
+        uint ty = tile / sp.tilesX;
+        int bx = int(tx) * 16, bz = int(ty) * 16;
+        int gx = bx + lx, gz = bz + lz;
+
+        if (lid == 0)
         {
-            localMoment=X[XI(F_MOMENT,c)];
-            capture=sp.depRatioG*sp.cellArea/(sp.depRatioG*sp.cellArea+sp.invRefRunoffScale*F[FI(F_Q,c)]);
-            if (steepest(c)==255 && (U[UI(U_FLAGS,c)]&FLAG_POUR_THROAT)==0u) capture=1.0;
+            if (pc.ping == 0u) TileDirtyA[tile] = 0u;
+            else TileDirtyB[tile] = 0u;
         }
-        for(int d=0;d<8;++d)
+        if (lid < 9)
         {
-            bool valid=exists(gx+DX8[d],gz+DZ8[d]);
-            if (fill) coefficients[d].x=valid && (d&1)!=0 ? max(local,sill(c,DX8[d],DZ8[d])) : local;
-            else coefficients[d]=valid ? fluxShare(adjacent(c,d),c,(d+4)&7) : vec2(0.0);
-        }
-    }
-    barrier();
-    vec2 initial=vec2(s0[me],lowA[me]), value=initial;
-    float initialM=sediment ? momA[me] : 0.0, moment=initialM;
-    for(int sweepIndex=0;sweepIndex<KSWEEP;++sweepIndex)
-    {
-        bool even=(sweepIndex&1)==0;
-        if (inB)
-        {
-            if (!fill) { value=vec2(local,0.0); moment=localMoment; }
-            for(int d=0;d<8;++d)
-            {
-                float a=coefficients[d].x;
-                if (!fill && a==0.0) continue;
-                int j=me+DX8[d]+18*DZ8[d];
-                vec2 upstream=even ? vec2(s0[j],lowA[j]) : vec2(s1[j],lowB[j]);
-                if (fill)
-                {
-                    float level=max(a,upstream.x);
-                    float rank=level>upstream.x ? 0.0 : upstream.y+1.0;
-                    if (level<value.x || (level==value.x && rank<value.y)) value=vec2(level,rank);
-                }
-                else
-                {
-                    precise float product=upstream.x*a;
-                    precise float correction=fma(upstream.x,a,-product)+upstream.y*a+upstream.x*coefficients[d].y;
-                    value=plusFlux(value,vec2(product,correction));
-                    if (sediment) moment+=a*(even?momA[j]:momB[j]);
-                }
-            }
-            if (sediment)
-            {
-                if (sweepIndex==KSWEEP-1)
-                {
-                    X[XI(F_IN,c)]=value.x;
-                    X[XI(F_IN_MOMENT,c)]=moment;
-                }
-                value=plusFlux(value,-capture*value);
-                moment-=capture*moment;
-            }
-            if (even) { s1[me]=value.x; lowB[me]=value.y; if (sediment) momB[me]=moment; }
-            else { s0[me]=value.x; lowA[me]=value.y; if (sediment) momA[me]=moment; }
+            int ntx = int(tx) + (lid % 3) - 1;
+            int nty = int(ty) + (lid / 3) - 1;
+            uint base = 0u;
+            if (ntx >= 0 && nty >= 0 && ntx < int(sp.tilesX) && nty < int(sp.tilesY))
+                base = TileMeta[uint(nty) * sp.tilesX + uint(ntx)] & 0xffffff00u;
+            sTileBase[lid] = base;
         }
         barrier();
-    }
-    if (inB)
-    {
-        X[XI(dst,c)]=value.x;
-        X[XI(dstLo,c)]=value.y;
-        if (sediment) X[XI(dstM,c)]=moment;
-        else if (!fill)
+
+        for (int k = lid; k < 324; k += 256)
         {
-            F[FI(F_Q,c)]=value.x;
-            if ((U[UI(U_FLAGS,c)]&FLAG_POUR_THROAT)!=0u) S[14]=floatBitsToUint(value.x);
+            int x = bx + k % 18 - 1, z = bz + k / 18 - 1;
+            bool valid = false;
+            uint p = 0u;
+            if (interior(x, z))
+            {
+                p = PackLocal(x, z, bx, bz);
+                valid = (U[p] & FLAG_IN_BASIN) != 0u;
+            }
+            s0[k] = s1[k] = valid ? X[srcOff + p] : (fill ? BIG : 0.0);
+            lowA[k] = lowB[k] = valid ? X[srcLoOff + p] : 0.0;
+            if (sediment) momA[k] = momB[k] = valid ? X[srcMOff + p] : 0.0;
         }
+
+        uint packC = sTileBase[4] + uint(lid);
+        bool inB = interior(gx, gz) && (U[packC] & FLAG_IN_BASIN) != 0u;
+        float local = 0.0, localMoment = 0.0, capture = 0.0;
+        vec2 coefficients[8];
+        if (inB)
+        {
+            local = fill ? F[F_ZSURF * sp.total + packC] : sediment ? X[(F_SEDE - 11u) * sp.total + packC] : sp.baseQ;
+            if (sediment)
+            {
+                localMoment = X[(F_MOMENT - 11u) * sp.total + packC];
+                capture = sp.depRatioG * sp.cellArea / (sp.depRatioG * sp.cellArea + sp.invRefRunoffScale * F[F_Q * sp.total + packC]);
+                if (int(U[U_ROUTE * sp.total + packC] & 255u) == 255 && (U[packC] & FLAG_POUR_THROAT) == 0u) capture = 1.0;
+            }
+            for (int d = 0; d < 8; ++d)
+            {
+                int nx = gx + DX8[d], nz = gz + DZ8[d];
+                bool valid = false;
+                uint pn = 0u;
+                if (interior(nx, nz))
+                {
+                    pn = PackLocal(nx, nz, bx, bz);
+                    valid = (U[pn] & FLAG_IN_BASIN) != 0u;
+                }
+                if (fill) coefficients[d].x = valid && (d & 1) != 0 ? max(local, sillLocal(gx, gz, DX8[d], DZ8[d], bx, bz)) : local;
+                else coefficients[d] = valid ? fluxShareLocal(pn, packC, (d + 4) & 7) : vec2(0.0);
+            }
+        }
+        barrier();
+
+        vec2 initial = vec2(s0[me], lowA[me]), value = initial;
+        float initialM = sediment ? momA[me] : 0.0, moment = initialM;
+        for (int sweepIndex = 0; sweepIndex < KSWEEP; ++sweepIndex)
+        {
+            bool even = (sweepIndex & 1) == 0;
+            if (inB)
+            {
+                if (!fill) { value = vec2(local, 0.0); moment = localMoment; }
+                for (int d = 0; d < 8; ++d)
+                {
+                    float a = coefficients[d].x;
+                    if (!fill && a == 0.0) continue;
+                    int j = me + DX8[d] + 18 * DZ8[d];
+                    vec2 upstream = even ? vec2(s0[j], lowA[j]) : vec2(s1[j], lowB[j]);
+                    if (fill)
+                    {
+                        float level = max(a, upstream.x);
+                        float rank = level > upstream.x ? 0.0 : upstream.y + 1.0;
+                        if (level < value.x || (level == value.x && rank < value.y)) value = vec2(level, rank);
+                    }
+                    else
+                    {
+                        precise float product = upstream.x * a;
+                        precise float correction = fma(upstream.x, a, -product) + upstream.y * a + upstream.x * coefficients[d].y;
+                        value = plusFlux(value, vec2(product, correction));
+                        if (sediment) moment += a * (even ? momA[j] : momB[j]);
+                    }
+                }
+                if (sediment)
+                {
+                    if (sweepIndex == KSWEEP - 1)
+                    {
+                        X[(F_IN - 11u) * sp.total + packC] = value.x;
+                        X[(F_IN_MOMENT - 11u) * sp.total + packC] = moment;
+                    }
+                    value = plusFlux(value, -capture * value);
+                    moment -= capture * moment;
+                }
+                if (even) { s1[me] = value.x; lowB[me] = value.y; if (sediment) momB[me] = moment; }
+                else { s0[me] = value.x; lowA[me] = value.y; if (sediment) momA[me] = moment; }
+            }
+            barrier();
+        }
+        if (inB)
+        {
+            X[dstOff + packC] = value.x;
+            X[dstLoOff + packC] = value.y;
+            if (sediment) X[dstMOff + packC] = moment;
+            else if (!fill)
+            {
+                F[F_Q * sp.total + packC] = value.x;
+                if ((U[packC] & FLAG_POUR_THROAT) != 0u) S[14] = floatBitsToUint(value.x);
+            }
+        }
+        bool changed = inB && (value != initial || moment != initialM);
+        reportDirtyAndChangeCompacted(lid, tx, ty, tile, writeBase, writeCntIdx, changed, changed, changed, abs(value.x - initial.x));
+        barrier();
     }
-    bool changed=inB && (value!=initial || moment!=initialM);
-    reportDirtyAndChange(lid,tile,changed,changed,abs(value.x-initial.x));
 }
 
 
@@ -551,140 +647,195 @@ vec2 entrain(float soil,float rock,float receiver,float alpha,float ratio)
     return loss;
 }
 
-// A straight ray leaving the parent intersects one or more abutting
-// columns. A diagonal ray continues through a single contacting corner.
-float face(uint target,float terminal,ivec2 exitDir,ivec2 axis,ivec2 location,
-           uint n,out uint other)
+float columnSurfaceLocal(uint packC, uint j)
 {
-    uint fl=U[UI(U_FLAGS,target)];
-    other=resolution(fl);
-    if (other==1u) return terminal;
-    uvec2 point=uvec2(location)*other/n;
-    if (exitDir.x!=0) point.x=exitDir.x>0 ? 0u : other-1u;
-    if (exitDir.y!=0) point.y=exitDir.y>0 ? 0u : other-1u;
-    uint span=max(1u,other/n);
-    if (axis.x*axis.y!=0)
-    {
-        if (exitDir.x==0 && axis.x<0) point.x+=span-1u;
-        if (exitDir.y==0 && axis.y<0) point.y+=span-1u;
-        span=1u;
-    }
-    float sum=0.0;
-    for(uint i=0u;i<span;++i)
-    {
-        uint j=point.x+point.y*other+i*(exitDir.x==0 ? 1u : other);
-        vec2 a=columns[firstColumn(fl)+j].xy;
-        sum+=a.x+a.y;
-    }
-    return F[FI(F_ZBED,target)]+sum/float(span);
+    vec2 a = columns[j].xy;
+    return F[F_ZBED * sp.total + packC] + (a.x + a.y);
 }
 
-vec2 incise(uint c,float receiver,vec2 side,bool mouth)
+// A straight ray leaving the parent intersects one or more abutting
+// columns. A diagonal ray continues through a single contacting corner.
+float faceLocal(uint pTarget, float terminal, ivec2 exitDir, ivec2 axis, ivec2 location,
+           uint n, out uint other)
 {
-    uint fl=U[UI(U_FLAGS,c)],n=resolution(fl),start=firstColumn(fl);
-    int d=mouth ? (int(X[XI(F_AXIS,c)])&7) : steepest(c);
-    ivec2 axis=ivec2(DX8[d],DZ8[d]);
-    float power=sp.soilK*sp.dtYears*sqrt(F[FI(F_Q,c)]*sp.invRefRunoffScale);
-    float ratio=sp.rockK*F[FI(F_ERODF,c)]/sp.soilK,bed=F[FI(F_ZBED,c)];
-    vec2 total=vec2(0.0);
-    for(uint k=0u;k<n*n;++k)
+    uint fl = U[pTarget];
+    other = resolution(fl);
+    if (other == 1u) return terminal;
+    uvec2 point = uvec2(location) * other / n;
+    if (exitDir.x != 0) point.x = exitDir.x > 0 ? 0u : other - 1u;
+    if (exitDir.y != 0) point.y = exitDir.y > 0 ? 0u : other - 1u;
+    uint span = max(1u, other / n);
+    if (axis.x * axis.y != 0)
     {
-        int x=int(k%n),z=int(k/n);
-        ivec2 pos=ivec2(axis.x>0 ? int(n)-1-x : x, axis.y>0 ? int(n)-1-z : z);
-        uint i=start+uint(pos.y)*n+uint(pos.x);
-        vec3 a=n>1u ? columns[i].xyz : vec3(0.0,F[FI(F_HREG,c)],X[XI(F_MOBILITY,c)]);
-        if (a.z<=0.0) continue;
-        ivec2 next=pos+axis;
-        ivec2 exitDir=ivec2(next.x<0 || next.x>=int(n) ? axis.x : 0,next.y<0 || next.y>=int(n) ? axis.y : 0);
-        float control, distance=dist8(d)/float(n);
-        if (exitDir==ivec2(0))
-            control=columnSurface(c,start+uint(next.y)*n+uint(next.x));
+        if (exitDir.x == 0 && axis.x < 0) point.x += span - 1u;
+        if (exitDir.y == 0 && axis.y < 0) point.y += span - 1u;
+        span = 1u;
+    }
+    float sum = 0.0;
+    for (uint i = 0u; i < span; ++i)
+    {
+        uint j = point.x + point.y * other + i * (exitDir.x == 0 ? 1u : other);
+        vec2 a = columns[firstColumn(fl) + j].xy;
+        sum += a.x + a.y;
+    }
+    return F[F_ZBED * sp.total + pTarget] + sum / float(span);
+}
+
+vec2 inciseLocal(uint packC, int gx, int gz, int bx, int bz, float receiver, vec2 side, bool mouth)
+{
+    uint fl = U[packC], n = resolution(fl), start = firstColumn(fl);
+    int d = mouth ? (int(X[(F_AXIS - 11u) * sp.total + packC]) & 7) : int(U[U_ROUTE * sp.total + packC] & 255u);
+    ivec2 axis = ivec2(DX8[d], DZ8[d]);
+    float power = sp.soilK * sp.dtYears * sqrt(F[F_Q * sp.total + packC] * sp.invRefRunoffScale);
+    float ratio = sp.rockK * F[F_ERODF * sp.total + packC] / sp.soilK, bed = F[F_ZBED * sp.total + packC];
+    vec2 total = vec2(0.0);
+    for (uint k = 0u; k < n * n; ++k)
+    {
+        int x = int(k % n), z = int(k / n);
+        ivec2 pos = ivec2(axis.x > 0 ? int(n) - 1 - x : x, axis.y > 0 ? int(n) - 1 - z : z);
+        uint i = start + uint(pos.y) * n + uint(pos.x);
+        vec3 a = n > 1u ? columns[i].xyz : vec3(0.0, F[F_HREG * sp.total + packC], X[(F_MOBILITY - 11u) * sp.total + packC]);
+        if (a.z <= 0.0) continue;
+        ivec2 next = pos + axis;
+        ivec2 exitDir = ivec2(next.x < 0 || next.x >= int(n) ? axis.x : 0, next.y < 0 || next.y >= int(n) ? axis.y : 0);
+        float control, distance = dist8(d) / float(n);
+        if (exitDir == ivec2(0))
+            control = columnSurfaceLocal(packC, start + uint(next.y) * n + uint(next.x));
         else if (mouth)
         {
-            control=receiver;
-            distance=sp.outletDistance-0.5*(sp.dx-distance);
+            control = receiver;
+            distance = sp.outletDistance - 0.5 * (sp.dx - distance);
         }
         else
         {
-            float terminal=exitDir==axis ? receiver : exitDir.x!=0 ? side.x : side.y;
-            if (terminal==BIG) continue;
-            uint target=uint(int(c)+exitDir.x+int(sp.W)*exitDir.y);
+            float terminal = exitDir == axis ? receiver : exitDir.x != 0 ? side.x : side.y;
+            if (terminal == BIG) continue;
+            uint pTarget = PackLocal(gx + exitDir.x, gz + exitDir.y, bx, bz);
             uint nr;
-            control=face(target,terminal,exitDir,axis,pos,n,nr);
-            distance=0.5*dist8(d)*(1.0/float(n)+1.0/float(nr));
+            control = faceLocal(pTarget, terminal, exitDir, axis, pos, n, nr);
+            distance = 0.5 * dist8(d) * (1.0 / float(n) + 1.0 / float(nr));
         }
-        float rock=bed+a.x;
-        vec2 loss=entrain(a.y,rock,control,power*a.z/distance,ratio);
-        if (n>1u) columns[i].xy=a.xy-loss.yx;
-        float excess=min(control,rock)-(rock-loss.y);
-        if (excess>0.0) atomicMax(S[15],floatBitsToUint(excess));
-        total+=loss;
+        float rock = bed + a.x;
+        vec2 loss = entrain(a.y, rock, control, power * a.z / distance, ratio);
+        if (n > 1u) columns[i].xy = a.xy - loss.yx;
+        float excess = min(control, rock) - (rock - loss.y);
+        if (excess > 0.0) atomicMax(S[15], floatBitsToUint(excess));
+        total += loss;
     }
-    return total/float(n*n);
+    return total / float(n * n);
 }
 
-
-void solveBed(uint c,int gx,int gz,int lid,uint tile,bool inB)
+void solveBedCompacted()
 {
-    if (!enterDirtyTile(lid,tile)) return;
-    uint src=pc.ping==0u ? F_PING_A : F_PING_B;
-    uint dst=pc.ping==0u ? F_PING_B : F_PING_A;
-    int bx=int(gl_WorkGroupID.x)*16, bz=int(gl_WorkGroupID.y)*16;
-    int me=(gz-bz+1)*18+gx-bx+1;
-    for(int j=lid;j<324;j+=256)
+    uint cmd = (16u + 2u * S[13] + 3u) & ~3u;
+    uint T = sp.tilesX * sp.tilesY;
+    uint readBase = pc.ping == 0u ? 0u : T;
+    uint writeBase = pc.ping == 0u ? T : 0u;
+    uint readCntIdx = cmd + 3u + pc.ping;
+    uint writeCntIdx = cmd + 3u + (pc.ping ^ 1u);
+    uint activeCount = S[readCntIdx];
+    int lid = int(gl_LocalInvocationIndex);
+    uint src = pc.ping == 0u ? F_PING_A : F_PING_B;
+    uint dst = pc.ping == 0u ? F_PING_B : F_PING_A;
+    uint srcOff = (src - 11u) * sp.total;
+    uint dstOff = (dst - 11u) * sp.total;
+    int lx = int(gl_LocalInvocationID.x);
+    int lz = int(gl_LocalInvocationID.y);
+    int me = (lz + 1) * 18 + lx + 1;
+
+    for (uint idx = gl_WorkGroupID.x; idx < activeCount; idx += gl_NumWorkGroups.x)
     {
-        int x=bx+j%18-1,z=bz+j/18-1;
-        s0[j]=s1[j]=exists(x,z) ? X[XI(src,uint(x)+uint(z)*sp.W)] : BIG;
-    }
-    barrier();
-    float initial=s0[me],terminal=initial;
-    bool mouth=inB && (U[UI(U_FLAGS,c)]&FLAG_POUR_THROAT)!=0u;
-    int d=inB ? steepest(c) : 255;
-    uint edges=inB ? U[UI(U_ROUTE,c)]>>8u : 0u;
-    for(int k=0;k<KSWEEP;++k)
-    {
-        bool even=(k&1)==0;
-        if (inB && terminal==BIG)
+        uint tile = TileLists[readBase + idx];
+        uint tx = tile % sp.tilesX;
+        uint ty = tile / sp.tilesX;
+        int bx = int(tx) * 16, bz = int(ty) * 16;
+        int gx = bx + lx, gz = bz + lz;
+
+        if (lid == 0)
         {
-            float receiver;
-            vec2 side=vec2(BIG);
-            bool ready=true;
-            if (mouth) receiver=sp.outletControl;
-            else
+            if (pc.ping == 0u) TileDirtyA[tile] = 0u;
+            else TileDirtyB[tile] = 0u;
+        }
+        if (lid < 9)
+        {
+            int ntx = int(tx) + (lid % 3) - 1;
+            int nty = int(ty) + (lid / 3) - 1;
+            uint base = 0u;
+            if (ntx >= 0 && nty >= 0 && ntx < int(sp.tilesX) && nty < int(sp.tilesY))
+                base = TileMeta[uint(nty) * sp.tilesX + uint(ntx)] & 0xffffff00u;
+            sTileBase[lid] = base;
+        }
+        barrier();
+
+        for (int j = lid; j < 324; j += 256)
+        {
+            int x = bx + j % 18 - 1, z = bz + j / 18 - 1;
+            bool valid = false;
+            uint p = 0u;
+            if (interior(x, z))
             {
-                int dx=DX8[d],dz=DZ8[d];
-                int nb=me+dx+18*dz;
-                receiver=even?s0[nb]:s1[nb];
-                ready=receiver!=BIG;
-                if ((d&1)!=0 && resolution(U[UI(U_FLAGS,c)])>1u)
+                p = PackLocal(x, z, bx, bz);
+                valid = (U[p] & FLAG_IN_BASIN) != 0u;
+            }
+            s0[j] = s1[j] = valid ? X[srcOff + p] : BIG;
+        }
+        barrier();
+
+        uint packC = sTileBase[4] + uint(lid);
+        bool inB = interior(gx, gz) && (U[packC] & FLAG_IN_BASIN) != 0u;
+        float initial = s0[me], terminal = initial;
+        uint fl = inB ? U[packC] : 0u;
+        bool mouth = inB && (fl & FLAG_POUR_THROAT) != 0u;
+        uint route = inB ? U[U_ROUTE * sp.total + packC] : 255u;
+        int d = int(route & 255u);
+        uint edges = route >> 8u;
+        for (int k = 0; k < KSWEEP; ++k)
+        {
+            bool even = (k & 1) == 0;
+            if (inB && terminal == BIG)
+            {
+                float receiver;
+                vec2 side = vec2(BIG);
+                bool ready = true;
+                if (mouth) receiver = sp.outletControl;
+                else
                 {
-                    if ((edges&(dx>0 ? 1u : 16u))!=0u)
+                    int dx = DX8[d], dz = DZ8[d];
+                    int nb = me + dx + 18 * dz;
+                    receiver = even ? s0[nb] : s1[nb];
+                    ready = receiver != BIG;
+                    if ((d & 1) != 0 && resolution(fl) > 1u)
                     {
-                        side.x=even?s0[me+dx]:s1[me+dx];
-                        ready=ready && side.x!=BIG;
-                    }
-                    if ((edges&(dz>0 ? 4u : 64u))!=0u)
-                    {
-                        side.y=even?s0[me+18*dz]:s1[me+18*dz];
-                        ready=ready && side.y!=BIG;
+                        if ((edges & (dx > 0 ? 1u : 16u)) != 0u)
+                        {
+                            side.x = even ? s0[me + dx] : s1[me + dx];
+                            ready = ready && side.x != BIG;
+                        }
+                        if ((edges & (dz > 0 ? 4u : 64u)) != 0u)
+                        {
+                            side.y = even ? s0[me + 18 * dz] : s1[me + 18 * dz];
+                            ready = ready && side.y != BIG;
+                        }
                     }
                 }
+                if (ready)
+                {
+                    vec2 loss = inciseLocal(packC, gx, gz, bx, bz, receiver, side, mouth);
+                    X[(F_LOSS_SOIL - 11u) * sp.total + packC] = loss.x;
+                    X[(F_LOSS_ROCK - 11u) * sp.total + packC] = loss.y;
+                    terminal = (F[F_ZBED * sp.total + packC] - loss.y) + max(0.0, F[F_HREG * sp.total + packC] - loss.x);
+                }
             }
-            if (ready)
-            {
-                vec2 loss=incise(c,receiver,side,mouth);
-                X[XI(F_LOSS_SOIL,c)]=loss.x;
-                X[XI(F_LOSS_ROCK,c)]=loss.y;
-                terminal=(F[FI(F_ZBED,c)]-loss.y)+max(0.0,F[FI(F_HREG,c)]-loss.x);
-            }
+            if (even) s1[me] = terminal; else s0[me] = terminal;
+            memoryBarrierBuffer();
+            barrier();
         }
-        if (even) s1[me]=terminal; else s0[me]=terminal;
-        memoryBarrierBuffer();
+        if (inB) X[dstOff + packC] = terminal;
+        bool pending = inB && terminal == BIG;
+        bool resolved = inB && initial != terminal;
+        reportDirtyAndChangeCompacted(lid, tx, ty, tile, writeBase, writeCntIdx, resolved, pending, pending, 0.0);
         barrier();
     }
-    if (inB) X[XI(dst,c)]=terminal;
-    bool pending=inB && terminal==BIG;
-    reportDirtyAndChange(lid,tile,pending || initial!=terminal,pending,0.0);
 }
 
 void commit(uint c,uint fl)
@@ -729,54 +880,171 @@ void settle(uint c,uint fl)
 
 void main()
 {
-    uint p=pc.passId;
-    if (p==26u) { if (gl_LocalInvocationIndex==0u) S[pc.checkChange&1u]=0u; return; }
-    if (p==25u) { relaxActive(); return; }
-    int x=int(gl_GlobalInvocationID.x), z=int(gl_GlobalInvocationID.y);
-    uint c=uint(x)+uint(z)*sp.W;
-    uint tile=gl_WorkGroupID.x+sp.tilesX*gl_WorkGroupID.y;
-    if ((TileMeta[tile]&TILE_HAS_INBASIN)==0u) return;
-    int lid=int(gl_LocalInvocationIndex);
-    bool inB=exists(x,z);
-    if (p==6u || p==8u || p==10u) { sweep(c,x,z,lid,tile,inB,p==6u,p==10u); return; }
-    if (p==12u) { solveBed(c,x,z,lid,tile,inB); return; }
-    if (p==5u || p==7u || p==11u || p==20u) initTileDirtyForSweep(lid,tile);
-    if (!interior(x,z)) return;
-    if (p==0u || p==1u || p==16u || p==22u) { materialPass(p,c,x,z,inB); return; }
-    if (!inB) return;
-    if (p==24u)
+    uint p = pc.passId;
+    if (p == 26u) { prepareRelax(); return; }
+    if (p == 25u) { relaxActive(); return; }
+    if (p == 27u) { prepareSweep(); return; }
+    if (p == 6u || p == 8u || p == 10u) { sweepCompacted(p == 6u, p == 10u); return; }
+    if (p == 12u) { solveBedCompacted(); return; }
+
+    uint wgIdx = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
+    if (wgIdx >= sp.inBasinTileCount) return;
+    uint T = sp.tilesX * sp.tilesY;
+    uint tile = TileLists[2u * T + wgIdx];
+    uint tx = tile % sp.tilesX;
+    uint ty = tile / sp.tilesX;
+    int x = int(tx * 16u + gl_LocalInvocationID.x);
+    int z = int(ty * 16u + gl_LocalInvocationID.y);
+    uint c = uint(x) + uint(z) * sp.W;
+    int lid = int(gl_LocalInvocationIndex);
+    uint packC = (TileMeta[tile] & 0xffffff00u) + uint(lid);
+    bool inB = interior(x, z) && (U[packC] & FLAG_IN_BASIN) != 0u;
+
+    if (p == 24u)
     {
-        U[UI(U_ROUTE,c)]=0u;
-        uint k=atomicAdd(S[0],1u);
-        X[k]=uintBitsToFloat(c);
+        if (lid == 0) sRelaxCount = 0u;
+        barrier();
+        uint localSlot = 0u;
+        if (inB)
+        {
+            U[U_ROUTE * sp.total + packC] = 0u;
+            localSlot = atomicAdd(sRelaxCount, 1u);
+        }
+        barrier();
+        if (lid == 0 && sRelaxCount > 0u)
+            sRelaxBase = atomicAdd(S[0], sRelaxCount);
+        barrier();
+        if (inB)
+            X[sRelaxBase + localSlot] = uintBitsToFloat(c);
         return;
     }
-    uint fl=U[UI(U_FLAGS,c)];
-    bool mouth=(fl&FLAG_POUR_THROAT)!=0u;
-    if (p==5u)
+    if (p == 11u)
     {
-        float level=mouth ? max(F[FI(F_ZSURF,c)],sp.outletControl) : BIG;
-        X[XI(F_FILLED,c)]=X[XI(F_PING_B,c)]=level;
-        X[XI(F_RANK,c)]=X[XI(F_RANK_B,c)]=0.0;
+        if (lid == 0) sSeed = 0u;
+        barrier();
+        if (inB)
+        {
+            bool mouth = (U[packC] & FLAG_POUR_THROAT) != 0u;
+            bool mobile = X[(F_MOBILITY - 11u) * sp.total + packC] > 0.0 && (mouth || int(U[U_ROUTE * sp.total + packC] & 255u) < 8);
+            float val = mobile ? BIG : F[F_ZSURF * sp.total + packC];
+            X[(F_PING_A - 11u) * sp.total + packC] = val;
+            X[(F_PING_B - 11u) * sp.total + packC] = val;
+            X[(F_LOSS_SOIL - 11u) * sp.total + packC] = 0.0;
+            X[(F_LOSS_ROCK - 11u) * sp.total + packC] = 0.0;
+            if (mobile) atomicOr(sSeed, 1u);
+        }
+        barrier();
+        if (lid == 0 && sSeed != 0u)
+        {
+            uint cmd = (16u + 2u * S[13] + 3u) & ~3u;
+            TileDirtyA[tile] = 1u;
+            uint slot = atomicAdd(S[cmd + 3u], 1u);
+            TileLists[slot] = tile;
+        }
+        return;
     }
-    else if (p==7u || p==20u)
+    if (p == 20u)
     {
-        if (p==7u) buildNetwork(c,x,z,mouth);
-        else X[XI(F_RANK,c)]=X[XI(F_RANK_B,c)]=0.0;
-        X[XI(F_PING_A,c)]=X[XI(F_PING_B,c)]=0.0;
-        X[XI(F_MASS_A,c)]=X[XI(F_MASS_B,c)]=0.0;
+        if (lid == 0) sSeed = 0u;
+        barrier();
+        if (inB)
+        {
+            X[(F_RANK - 11u) * sp.total + packC] = 0.0;
+            X[(F_RANK_B - 11u) * sp.total + packC] = 0.0;
+            X[(F_PING_A - 11u) * sp.total + packC] = 0.0;
+            X[(F_PING_B - 11u) * sp.total + packC] = 0.0;
+            X[(F_MASS_A - 11u) * sp.total + packC] = 0.0;
+            X[(F_MASS_B - 11u) * sp.total + packC] = 0.0;
+            X[(F_IN - 11u) * sp.total + packC] = 0.0;
+            X[(F_IN_MOMENT - 11u) * sp.total + packC] = 0.0;
+            if (X[(F_SEDE - 11u) * sp.total + packC] != 0.0 || X[(F_MOMENT - 11u) * sp.total + packC] != 0.0)
+                atomicOr(sSeed, 1u);
+        }
+        barrier();
+        if (lid == 0 && sSeed != 0u)
+        {
+            uint cmd = (16u + 2u * S[13] + 3u) & ~3u;
+            TileDirtyA[tile] = 1u;
+            uint slot = atomicAdd(S[cmd + 3u], 1u);
+            TileLists[slot] = tile;
+        }
+        return;
     }
-    else if (p==17u) normalDepth(c,x,z);
-    else if (p==14u) section(c,x,z);
-    else if (p==15u) allocatePatch(c,fl);
-    else if (p==9u) distributePower(c,fl);
-    else if (p==23u) clastPass(c);
-    else if (p==11u)
+    if (p == 5u)
     {
-        bool mobile=X[XI(F_MOBILITY,c)]>0.0 && (mouth || steepest(c)<8);
-        X[XI(F_PING_A,c)]=X[XI(F_PING_B,c)]=mobile ? BIG : F[FI(F_ZSURF,c)];
-        X[XI(F_LOSS_SOIL,c)]=X[XI(F_LOSS_ROCK,c)]=0.0;
+        if (inB)
+        {
+            bool mouth = (U[packC] & FLAG_POUR_THROAT) != 0u;
+            float zsurf;
+            if (pc.checkChange != 0u)
+            {
+                zsurf = F[F_ZBED * sp.total + packC] + F[F_HREG * sp.total + packC];
+                F[F_ZSURF * sp.total + packC] = zsurf;
+            }
+            else
+            {
+                zsurf = F[F_ZSURF * sp.total + packC];
+            }
+            float level = mouth ? max(zsurf, sp.outletControl) : BIG;
+            X[(F_FILLED - 11u) * sp.total + packC] = level;
+            X[(F_PING_B - 11u) * sp.total + packC] = level;
+            X[(F_RANK - 11u) * sp.total + packC] = 0.0;
+            X[(F_RANK_B - 11u) * sp.total + packC] = 0.0;
+            if (mouth)
+            {
+                uint cmd = (16u + 2u * S[13] + 3u) & ~3u;
+                int tx0 = max(0, int(tx) - 1);
+                int tx1 = min(int(sp.tilesX) - 1, int(tx) + 1);
+                int ty0 = max(0, int(ty) - 1);
+                int ty1 = min(int(sp.tilesY) - 1, int(ty) + 1);
+                for (int ny = ty0; ny <= ty1; ++ny)
+                {
+                    uint row = uint(ny) * sp.tilesX;
+                    for (int nx = tx0; nx <= tx1; ++nx)
+                    {
+                        uint nt = row + uint(nx);
+                        if ((TileMeta[nt] & TILE_HAS_PF_CELL) == 0u) continue;
+                        if (atomicOr(TileDirtyA[nt], 1u) == 0u)
+                        {
+                            uint slot = atomicAdd(S[cmd + 3u], 1u);
+                            TileLists[slot] = nt;
+                        }
+                    }
+                }
+            }
+        }
+        return;
     }
-    else if (p==13u) commit(c,fl);
-    else if (p==21u) settle(c,fl);
+    if (p == 7u)
+    {
+        if (lid == 0)
+        {
+            uint cmd = (16u + 2u * S[13] + 3u) & ~3u;
+            TileDirtyA[tile] = 1u;
+            uint slot = atomicAdd(S[cmd + 3u], 1u);
+            TileLists[slot] = tile;
+        }
+        if (inB)
+        {
+            bool mouth = (U[packC] & FLAG_POUR_THROAT) != 0u;
+            buildNetwork(c, x, z, mouth);
+            X[(F_PING_A - 11u) * sp.total + packC] = 0.0;
+            X[(F_PING_B - 11u) * sp.total + packC] = 0.0;
+            X[(F_MASS_A - 11u) * sp.total + packC] = 0.0;
+            X[(F_MASS_B - 11u) * sp.total + packC] = 0.0;
+        }
+        return;
+    }
+
+    if (!interior(x, z)) return;
+    if (p == 0u || p == 1u || p == 16u || p == 22u) { materialPass(p, c, x, z, inB); return; }
+    if (!inB) return;
+    uint fl = U[packC];
+    if (p == 17u) normalDepth(c, x, z);
+    else if (p == 14u) section(c, x, z);
+    else if (p == 15u) allocatePatch(c, fl);
+    else if (p == 9u) distributePower(c, fl);
+    else if (p == 23u) clastPass(c);
+    else if (p == 13u) commit(c, fl);
+    else if (p == 21u) settle(c, fl);
 }

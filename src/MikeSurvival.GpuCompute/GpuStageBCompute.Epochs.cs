@@ -12,7 +12,8 @@ public sealed partial class GpuStageBCompute
     // All cells take the same weathering and routing interval. Physical
     // transfers cross tile boundaries in exactly the same dispatch.
     private void SolveEpochs(StageBSubBasinInput input, Action<uint,uint,uint> dispatch,
-        Action<uint,uint> RunIter, Action ResizeColumns, ClastCapture clasts,
+        Action<uint,uint> dispatchCreep,
+        Action<uint,uint,bool> RunIter, Action ResizeColumns, ClastCapture clasts,
         VulkanComputeDevice.GpuBuffer bufF, Action Begin, Action End, Func<bool> HasColumns, Action RelaxGravity)
     {
         var basin = input.Basin;
@@ -32,38 +33,38 @@ public sealed partial class GpuStageBCompute
                 {
                     int face=(order+Math.Min(pass,6-pass))&3;
                     long origin=face<2 ? basin.OriginL3Ix : basin.OriginL3Iz;
-                    Dispatch(1,(uint)(face^(int)(origin&1)),pass==3 ? 1u : 0u);
+                    dispatchCreep((uint)(face^(int)(origin&1)),pass==3 ? 1u : 0u);
                 }
             }
             if (HasColumns()) Dispatch(16);
             End();
 
-            RunIter(5,6);
-            RunIter(7,8);
+            RunIter(5,6,true);
+            RunIter(7,8,false);
             Begin();
             Dispatch(17);
             Dispatch(14);
             Dispatch(15);
             Dispatch(23);
-            End();
-            clasts.Record(step,bufF,() => { Begin(); Dispatch(23); End(); });
+            clasts.Record(step,bufF,() => { Begin(); Dispatch(23); });
             ResizeColumns();
+            if (step+1<StageBPhysicsConstants.ErosionSteps) clasts.PrepareNext(step+1);
             Begin();
             Dispatch(9);
             End();
-            RunIter(11,12);
+            RunIter(11,12,false);
 
             Begin();
             Dispatch(13);
             End();
-            RunIter(20,10);
+            RunIter(20,10,false);
             Begin();
             Dispatch(21,(uint)step);
             End();
             RelaxGravity();
         }
 
-        RunIter(5,6);
-        RunIter(7,8);
+        RunIter(5,6,false);
+        RunIter(7,8,false);
     }
 }

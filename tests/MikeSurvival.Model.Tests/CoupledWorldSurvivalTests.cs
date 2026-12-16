@@ -239,6 +239,7 @@ public sealed class CoupledWorldSurvivalTests
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void WinterBlizzardOutAndBackWalk_DeepSnowSlowsOutboundAndBrokenTrailRelievesReturn()
     {
         var terrain = TestTerrainCache.CreateWithCachedStageB(42);
@@ -367,6 +368,7 @@ public sealed class CoupledWorldSurvivalTests
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void MicroShelterVsExposedRidge_ThreeHourBlizzardPreservesCoreTempAndSavesGlycogen()
     {
         var terrain = TestTerrainCache.CreateWithCachedStageB(42);

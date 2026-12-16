@@ -39,6 +39,8 @@ public sealed class StageBSeed1337Fixture : IDisposable
 /// continuous 2 m natural sub-basin Stage B engine, L6/L8 coverage orchestration, observer independence,
 /// and coupling into the unified 2 m watershed hydrology solver.
 /// </summary>
+// xUnit solves a full GPU sub-basin before any selected test in this class,
+// including the grid and missing-backend checks that never use the fixture.
 public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture>
 {
     private readonly StageBSeed1337Fixture _fixture;
@@ -54,6 +56,7 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
     // 1. Pure Math Closure: Centered 3x3 WorldGrid Hierarchy (L0..L9)
     // -------------------------------------------------------------------------
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void WorldGrid_Centered3x3Hierarchy_ClosesAcrossAllLevels()
     {
         long pow3 = 1;
@@ -114,8 +117,8 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
             pow3 *= 3;
         }
 
-        // Multi-level ancestor/descendant closure across negative & positive coordinates (e.g., L3->L5, L3->L6, L3->L8, L0->L3)
-        int[] jumps = { 1, 2, 3, 5 };
+        // Multi-level ancestor/descendant closure across negative & positive coordinates (e.g., L3->L5, L3->L6, L3->L7, L3->L8, L0->L3)
+        int[] jumps = { 1, 2, 3, 4, 5 };
         foreach (int levelsUp in jumps)
         {
             int span = (int)Math.Pow(3, levelsUp);
@@ -137,6 +140,7 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
     // 2. Real Continuous Stage B Sub-Basin: Zero Tile Seams & Runoff Closure
     // -------------------------------------------------------------------------
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void StageB_ContinuousNaturalSubBasin_EliminatesTileSeamsAndConservesBankfullRunoff()
     {
         TerrainField field = _fixture.Field;
@@ -244,6 +248,7 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
     // 3. Bit-Exact Observer & Discovery-Order Independence for Real Stage B
     // -------------------------------------------------------------------------
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void StageB_SubBasinSolve_IsBitExactObserverIndependent()
     {
         TerrainField fieldA = _fixture.Field;
@@ -299,6 +304,7 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void StageBCoverage_WithoutGpuBackend_ThrowsInvalidOperationException()
     {
         using var unattachedField = new TerrainField(20260412);
@@ -309,10 +315,11 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
     }
 
     // -------------------------------------------------------------------------
-    // 4. Functional Orchestration: Two-Tier L9 Stage A + L8 Stage B (FIFO + independent outlets)
+    // 4. Functional Orchestration: Two-Tier L9 Stage A + L7 Stage B (FIFO + independent outlets)
     // -------------------------------------------------------------------------
     [Fact]
-    public void StageBCoverage_GuaranteesL8AndHandlesFifoQueueAcrossOutlets()
+    [Trait("Category", "LongRunning")]
+    public void StageBCoverage_GuaranteesL7AndHandlesFifoQueueAcrossOutlets()
     {
         using var field = new TerrainField(20260412);
         field.AttachStageBCompute(TestTerrainCache.GetSharedGpuStageB());
@@ -330,33 +337,33 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
 
         // 2. The first solve covers only the requested page's complete catchment.
         StageBCoverageStatus statusAfterActive = field.EnsureStageBActiveSubBasinAround(Meter.Zero, Meter.Zero);
-        Assert.True(statusAfterActive.TotalL8Count >= 1);
+        Assert.True(statusAfterActive.TotalL7Count >= 1);
         var survey = stageB.GetCanonicalSurvey(0,0);
         Assert.Equal(survey.TargetSubBasin.Id,Assert.Single(committedBasins).Id);
         Assert.Equal(committedBasins.Count, stageB.CachedSubBasinCount);
 
-        // 3. Step lazy L8 expansion monotonically (2 sub-basins per call) to full L8 steady state with zero LRU thrash
-        int prevSolvedL8 = statusAfterActive.SolvedL8Count;
-        int targetCap = statusAfterActive.TotalL8Count;
+        // 3. Step lazy L7 expansion monotonically (2 sub-basins per call) to full L7 steady state with zero LRU thrash
+        int prevSolvedL7 = statusAfterActive.SolvedL7Count;
+        int targetCap = statusAfterActive.TotalL7Count;
         int stepsTaken = 0;
 
-        while (prevSolvedL8 < targetCap && stepsTaken < 100)
+        while (prevSolvedL7 < targetCap && stepsTaken < 100)
         {
-            StageBCoverageStatus st = field.StepLazyStageBL8(Meter.Zero, Meter.Zero, maxSubBasinsPerCall: 2);
+            StageBCoverageStatus st = field.StepLazyStageBL7(Meter.Zero, Meter.Zero, maxSubBasinsPerCall: 2);
             stepsTaken++;
 
             Assert.InRange(st.SolvedThisCall, 1, 2);
-            Assert.Equal(prevSolvedL8 + st.SolvedThisCall, st.SolvedL8Count);
-            Assert.Equal(st.SolvedL8Count,stageB.CachedSubBasinCount);
-            prevSolvedL8 = st.SolvedL8Count;
+            Assert.Equal(prevSolvedL7 + st.SolvedThisCall, st.SolvedL7Count);
+            Assert.Equal(st.SolvedL7Count,stageB.CachedSubBasinCount);
+            prevSolvedL7 = st.SolvedL7Count;
         }
 
-        Assert.Equal(targetCap, prevSolvedL8);
+        Assert.Equal(targetCap, prevSolvedL7);
 
         // Each physical outlet commits exactly once, with full collar support.
         Assert.Equal(survey.SubBasins.Select(b => b.Id).OrderBy(id => id),
             committedBasins.Select(b => b.Id).OrderBy(id => id));
-        Assert.Equal(243*243, stageB.CachedL3ContainerCount);
+        Assert.Equal(81*81, stageB.CachedL3ContainerCount);
         foreach (var basin in committedBasins)
         {
             Assert.Single(basin.OutflowCells);
@@ -366,27 +373,27 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
 
         // Additional call at steady state solves 0 basins (no LRU thrash / re-solving!)
         int solvesBeforeSteady = committedBasins.Count;
-        StageBCoverageStatus steady = field.StepLazyStageBL8(Meter.Zero, Meter.Zero, maxSubBasinsPerCall: 2);
+        StageBCoverageStatus steady = field.StepLazyStageBL7(Meter.Zero, Meter.Zero, maxSubBasinsPerCall: 2);
         Assert.Equal(0, steady.SolvedThisCall);
         Assert.Equal(solvesBeforeSteady, committedBasins.Count);
         Assert.Equal(stageB.CachedSubBasinCount, committedBasins.Count);
-        Assert.True(stageB.IsL8ExpansionAtSteadyState);
+        Assert.True(stageB.IsL7ExpansionAtSteadyState);
 
-        // 4. Verify strict FIFO queue + automatic flush-batching (>= 4 queued steps) and full sync L8 coverage at new position
+        // 4. Verify strict FIFO queue + automatic flush-batching (>= 4 queued steps) and full sync L7 coverage at new position
         for (int step = 1; step <= 5; step++)
-            field.EnqueueStageBL8CoverageAround(Meter.Create(step * 400.0), Meter.Zero);
+            field.EnqueueStageBL7CoverageAround(Meter.Create(step * 400.0), Meter.Zero);
 
         int progressCalls = 0;
-        StageBCoverageStatus movedStatus = field.EnsureStageBL8CoverageAround(
+        StageBCoverageStatus movedStatus = field.EnsureStageBL7CoverageAround(
             Meter.Create(2000.0), Meter.Zero,
             progressCallback: (_, _) => progressCalls++);
         Assert.Equal(0, stageB.PendingQueueCount);
-        Assert.Equal(movedStatus.TotalL8Count,movedStatus.SolvedL8Count);
-        Assert.True(stageB.IsL8ExpansionAtSteadyState);
+        Assert.Equal(movedStatus.TotalL7Count,movedStatus.SolvedL7Count);
+        Assert.True(stageB.IsL7ExpansionAtSteadyState);
         Assert.True(progressCalls >= 1);
 
         _output.WriteLine(
-            $"Two-tier L9/L8 coverage: L8={steady.SolvedL8Count}/{steady.TotalL8Count} (cap={stageB.MaxCachedSubBasins}), " +
+            $"Two-tier L9/L7 coverage: L7={steady.SolvedL7Count}/{steady.TotalL7Count} (cap={stageB.MaxCachedSubBasins}), " +
             $"in {stepsTaken} steps with {committedBasins.Count} commits.");
     }
 
@@ -394,7 +401,8 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
     // 4b. Full Stages 1-4 Spin-Up Pipeline & Uniform L3 Container Retention
     // -------------------------------------------------------------------------
     [Fact]
-    public void FullL8SpinUp_CompletesAllFourStagesAndRetainsUniformL3ContainersOnly()
+    [Trait("Category", "LongRunning")]
+    public void FullL7SpinUp_CompletesAllFourStagesAndRetainsUniformL3ContainersOnly()
     {
         // Part A: Verify StageBCoverageManager holds ZERO StageBSubBasinOutput fields (uniform L3 containers only!)
         FieldInfo[] managerFields = typeof(StageBCoverageManager).GetFields(
@@ -470,6 +478,7 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
     // 5. Coupled Integration: Solved Stage B -> BuildStatic2mBasinGrid
     // -------------------------------------------------------------------------
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void CoupledStageBToStatic2mGrid_PreservesCarvedElevationsRegolithAndIncision()
     {
         TerrainField field = _fixture.Field;
@@ -546,19 +555,20 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
     }
 
     // -------------------------------------------------------------------------
-    // 6. Cross-L8 Boundary Stage B L3 Immutability & Cancel-Generation Recovery
+    // 6. Cross-L7 Boundary Stage B L3 Immutability & Cancel-Generation Recovery
     // -------------------------------------------------------------------------
     [Fact]
-    public void StageBCoverage_CrossL8Boundary_NeverOverwritesCommittedL3Containers()
+    [Trait("Category", "LongRunning")]
+    public void StageBCoverage_CrossL7Boundary_NeverOverwritesCommittedL3Containers()
     {
         using var field = new TerrainField(20260412);
         field.AttachStageBCompute(TestTerrainCache.GetSharedGpuStageB());
 
         StageBCoverageManager stageB = field.LocalFluvialErosion.StageBCoverage;
-        Meter halfL8 = WorldGrid.HalfSideMeters(WorldGridLevel.L8); // 6,561 m (exact L8 sector 0 <-> 1 boundary)
+        Meter halfL7 = WorldGrid.HalfSideMeters(WorldGridLevel.L7); // 2,187 m (exact L7 sector 0 <-> 1 boundary)
 
-        // 1. Solve L8 sector (0, 0) near its eastern border and snapshot all committed L3 container references.
-        Meter westOfBorder = halfL8 - Meter.Create(120.0);
+        // 1. Solve L7 sector (0, 0) near its eastern border and snapshot all committed L3 container references.
+        Meter westOfBorder = halfL7 - Meter.Create(120.0);
         field.EnsureStageBActiveSubBasinAround(westOfBorder, Meter.Zero);
 
         long borderL3X = WorldGrid.WorldToCoordLong(WorldGridLevel.L3, westOfBorder);
@@ -576,26 +586,27 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
         }
         Assert.NotEmpty(committedBefore);
 
-        // 2. Cross into L8 sector (1, 0) and solve overlapping boundary sub-basins under the adjacent L8 partition.
-        Meter eastOfBorder = halfL8 + Meter.Create(120.0);
+        // 2. Cross into L7 sector (1, 0) and solve overlapping boundary sub-basins under the adjacent L7 partition.
+        Meter eastOfBorder = halfL7 + Meter.Create(120.0);
         field.EnsureStageBActiveSubBasinAround(eastOfBorder, Meter.Zero);
-        field.EnsureStageBActiveSubBasinAround(halfL8 + Meter.Create(1500.0), Meter.Zero);
+        field.EnsureStageBActiveSubBasinAround(halfL7 + Meter.Create(1500.0), Meter.Zero);
 
         // 3. Every previously committed L3 container must remain strictly immutable (identical reference & data).
         int centerCellIdx = (StageBL3Container.SideL0 / 2) * StageBL3Container.SideL0 + (StageBL3Container.SideL0 / 2);
         foreach (KeyValuePair<(long L3x, long L3z), (StageBL3Container Container, Meter CenterElev)> kv in committedBefore)
         {
             Assert.True(stageB.TryGetL3Container(kv.Key.L3x, kv.Key.L3z, out StageBL3Container? after) && after is not null,
-                $"Committed L3 container ({kv.Key.L3x}, {kv.Key.L3z}) disappeared after crossing L8 boundary.");
+                $"Committed L3 container ({kv.Key.L3x}, {kv.Key.L3z}) disappeared after crossing L7 boundary.");
             Assert.Same(kv.Value.Container, after);
             Assert.Equal(kv.Value.CenterElev, after.SurfaceElevLocalMeters[centerCellIdx]);
         }
 
         _output.WriteLine(
-            $"Cross-L8 L3 immutability verified across {committedBefore.Count} boundary containers ({stageB.CachedSubBasinCount} resident basins).");
+            $"Cross-L7 L3 immutability verified across {committedBefore.Count} boundary containers ({stageB.CachedSubBasinCount} resident basins).");
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void StageBCoverage_DrainAndCancelBackgroundQueue_AllowsFutureRequestsCleanly()
     {
         using var field = new TerrainField(20260412);
@@ -603,13 +614,13 @@ public sealed class RevampIntegrationTests : IClassFixture<StageBSeed1337Fixture
         StageBCoverageManager stageB = field.LocalFluvialErosion.StageBCoverage;
 
         for (int i = 1; i <= 6; i++)
-            field.EnqueueStageBL8CoverageAround(Meter.Create(i * 300.0), Meter.Zero);
+            field.EnqueueStageBL7CoverageAround(Meter.Create(i * 300.0), Meter.Zero);
 
         stageB.DrainAndCancelBackgroundQueue();
 
         // Future coverage requests after DrainAndCancelBackgroundQueue must never be permanently bricked.
         StageBCoverageStatus afterCancel = field.EnsureStageBActiveSubBasinAround(Meter.Zero, Meter.Zero);
-        Assert.True(afterCancel.SolvedL8Count >= 1);
+        Assert.True(afterCancel.SolvedL7Count >= 1);
         Assert.True(stageB.TryGetL3Container(0,0,out _));
         Assert.True(stageB.CachedL3ContainerCount > 0);
         Assert.True(stageB.CachedSubBasinCount >= 1);

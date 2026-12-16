@@ -1,13 +1,33 @@
 # Dev Plan
 
+## Test selection
+
+> **Warning — slow tests.** Start with the smallest check that exercises
+> the changed system or invariant. For visual-only work, build
+> `godot/MikeSurvival.Godot.csproj` and inspect a Godot capture of the change.
+> Avoid launching the whole model suite for a rendering check.
+
+Mark xUnit methods that take about 30 seconds or more in measured runs, or
+exercise known expensive coupled cases, with `[Trait("Category", "LongRunning")]`.
+The trait keeps them runnable. Treat unclassified tests that may be expensive
+with the same care. Run long tests only when the user requests them, the
+change affects the systems or invariants they cover, or full regression is
+necessary. Target the relevant method whenever possible.
+
+| Scope | Command |
+| --- | --- |
+| One method | `dotnet test tests/MikeSurvival.Model.Tests --filter "FullyQualifiedName~ContractGateTests.NoModelMemberDeclaresABareDouble"` |
+| Quick offline checks | `dotnet test MikeSurvival.slnx --filter "Category!=LongRunning&Category!=LlmJudge"` |
+| Long local tests only | `dotnet test MikeSurvival.slnx --filter "Category=LongRunning&Category!=LlmJudge"` |
+| All local tests, including slow ones | `dotnet test MikeSurvival.slnx --filter "Category!=LlmJudge"` |
+| Full suite, including optional live OpenRouter calls when configured | `dotnet test MikeSurvival.slnx` |
+
 ## Stack decisions
 
 - **Language: C#, everywhere.** The model is a plain C# library targeting
   the .NET Standard 2.1 API surface, so the identical source compiles in
   plain dotnet, Godot, and Unity. One language, one model, no port step.
-- **Harness: plain dotnet.** The tests and the scenario runner run headless
-  (`dotnet test MikeSurvival.slnx`) — the systems loop never touches an
-  editor.
+- **Harness: plain dotnet.** The tests and the scenario runner run headless.
 - **Shell engine: Godot 4 .NET (4.7.2).** The model and its bridges stay on
   the netstandard2.1 surface; the Godot project in `godot/` is the only
   engine code, and `dotnet build MikeSurvival.slnx` compiles it with
@@ -103,9 +123,9 @@ B/cell) = streamed 3D chunk = `WorldCellStore` cell = `EcohydrologyField`
 container = Stage A Voronoi node spacing =
 `UnifiedWatershedPartition` four-neighbor drainage lattice, `L4 = 162 m`, `L5 = 486 m`
 `WatershedGenOverlay` framing block / Stage A `L2Page`,
-`L6 = 1,458 m` Stage A 4-sided solve apron & frozen collar / Far-Ring Ring 1,
-`L7 = 4,374 m` partition collar, `L8 = 13,122 m`
-sector = unified Stages 2–4 loading tier / Stage A
+`L6 = 1,458 m` Stage A 4-sided solve apron & frozen collar /
+`UnifiedWatershedPartition` collar / Far-Ring Ring 1, `L7 = 4,374 m` sector =
+unified Stages 2–4 loading tier / Far-Ring Ring 2, `L8 = 13,122 m` Stage A
 initial solve & FIFO batch cap, `L9 = 39,366 m` Stage 1 (Stage A) coverage
 tier); the unbounded 3D geology (`TerrainField`, unconditional 1:1 Rockies
 `ContinentalDivideSpine` via the Stage A canonical terrain domain solver
@@ -243,14 +263,14 @@ stitching, background thread preparation, per-frame GPU upload budgets, and
 `Silk.NET.Shaderc`, fail-fast, verified directly in `tests/MikeSurvival.Model.Tests`
 and via `--verify-gpu-stageb` asserting direct GPU physical invariants including
 incision, bed continuity and sediment closure), `GpuWatershedCompute`
-(`DiskCacheVersion = 37`, strictly Vulkan GPU-only, fail-fast, verified directly
+(`DiskCacheVersion = 38`, strictly Vulkan GPU-only, fail-fast, verified directly
 in `tests/MikeSurvival.Model.Tests` and via `--verify-gpu-watershed`,
 continuous drainage over the entire catchment and
 resident footprints composited into the shared `512 m` clipmap
 uploaded to Godot via the thin `godot/GodotClipmapUploader.cs`
 `LiveClipmapSnapshot.Rgba16fBytes` $\to$ `ImageTexture` bridge into
 `u_surf_hydro_tex`), per-subsystem dedicated async worker threads
-(`StageA-L9`, `StageB-L8` + `StageB-GPU`, `Ecohydrology-L8`, `Watershed2m-GPU`,
+(`StageA-L9`, `StageB-L7` + `StageB-GPU`, `Ecohydrology-L7`, `Watershed2m-GPU`,
 `Weather-Wind`) publishing snapshots to the main thread for rendering,
 input, HUD, audio and SceneTree swaps, unified `L3 = 54 m`
 watershed/ecohydrology containers (`GetCellFeatures(subX, subZ)` +
@@ -274,9 +294,9 @@ while `TerrainField` maintains the two-tier coverage and unified Stages 1–4
 spin-up model: Stage 1 (Stage A) out to `L9` (`39,366 m` / `12.2 mi` radius)
 and Stages 2–4 (Stage B `2 m` carving unpacked into uniform lossless paged
 `StageBL3Container`s + `2 m` Hydrology Oct-1 $\to$ `Day 0` + `300 yr`
-Ecohydrology) across every cell inside `L8` (`13,122 m` / `4.1 mi` radius —
+Ecohydrology) across every cell inside `L7` (`4,374 m` / `~1.36 mi` radius —
 prioritizing terrain pages for the active watershed first,
-then completing all of `L8`, and immediately queuing newly exposed `L8` cells
+then completing all of `L7`, and immediately queuing newly exposed `L7` cells
 via strict FIFO with `>= 4` flush-batching), decoupled from visual LOD draw
 distance. The `Real Trees` slider governs 3D tree/impostor handoff.
 Biomes render rooted 3D conifers, Colorado quaking aspens, dead snags, exposed
@@ -315,6 +335,28 @@ cardio/respiratory feel from `CardioState.CardioFeltWord`), 44-stat inspector,
 weather overlay, `F9` screenshot and feedback-note capture (`notes/feedback.md`),
 field-recorded audio (with proximity to live moving water), and
 session recorder read live `WorldReadout` frames from `src/MikeSurvival.WalkSim`.
+
+Rock shading uses the scanned surface in linear light. The local contrast
+of the dark granite scan transfers to weathered feldspar and mica using the
+measured 0.036 linear luminance of the scan and a local 0.12 granite
+reference [D] from the boulder atlas. Close rock faces use the scan's own
+relief on the actual terrain normal. Broad relief enters as the fine detail
+recedes [D]. The underlying snow and drainage surfaces retain their physical
+geometry. Scanned clasts retain their UV albedo, occlusion and roughness maps.
+Additional triplanar detail projects onto the tangent plane of the clast in
+world coordinates. The floating origin contributes to material coordinates
+only. Real lighting and shadow lookups remain in the same frame as the camera.
+The exposed face keeps its mineral texture above a short soil contact band [D].
+The rock's terrain intersection supplies the silhouette. Display materials
+cannot move a deposit, change its volume or supply a hydraulic obstruction.
+For outcrops the renderer fits closed Poly Haven scans (`rock_moss_set_01`
+and `boulder_01`) to the ledge envelopes by matching horizontal long axes
+and preserving the base plane [D]. The placement and clearance dimensions
+come from the envelopes. Near-field scree casts directional shadows from the
+mesh. On exposed rock the photographed `lichen_rock` surface supplies crust
+color and relief. The cliff material samples the rock atlas stochastically
+at fixed world scales to break up repeating mineral patterns [D].
+
 `tools/visual_qa_workflow.py` captures six fixed Forward+ biome renders and
 compares them against the Colorado reference photo library under
 `references/colorado/` (rendered screenshots are audited exclusively through
@@ -326,11 +368,11 @@ adjustments, and prop staging, while `--snow-bench` (`SnowBenchMode.cs`)
 launches a fast-boot snow-deformation lookdev harness wired to `/bench/env`
 and `/bench/restamp`. Direct progress-bar startup loads pre-baked
 `.play_assets` (`godot/WildernessAssets.PlayBaker.cs`,
-`PlayAssetsFormatVersion = 11`, built with `--bake-play-assets` and bypassable
+`PlayAssetsFormatVersion = 12`, built with `--bake-play-assets` and bypassable
 via `--no-play-assets`), ensures Stage A `L9` coverage plus Stage B active
 watershed, loads or builds the 4-ring FarRing and
 initial `L3 = 54 m` chunks using the on-by-default binary startup world cache
-(`WorldStartupCache`, `FormatVersion = 42`, keyed by start cell, radius, origin,
+(`WorldStartupCache`, `FormatVersion = 46`, keyed by start cell, radius, origin,
 cell size, seed, weather forcing and calendar date/time under `godot/.world_cache/recent/`, bypassed with `--fresh-world`
 or disabled with `--no-world-cache`), initializes `DynamicWaterField`, and runs
 GPU watershed spin-up for complete catchments intersecting the map before
@@ -396,9 +438,9 @@ All core body, terrain, watershed, ecohydrology, and 3D shell systems are in pla
   `StageA-L9` thread with `L6 = 1,458 m` 4-sided frozen collar & apron and
   canonical lower-rank boundary dependencies),
   Stage B continuous `L0 = 2 m` [geological evolution](stage-b-network.md)
-  (`StageBCoverageManager` on `StageB-L8`, `GpuStageBCompute` on
+  (`StageBCoverageManager` on `StageB-L7`, `GpuStageBCompute` on
   `StageB-GPU`, publication through `StageBL3Container` pages),
-  terrain and forest coverage across the `L8` sector,
+  terrain and forest coverage across the `L7` sector,
   micro-scale obstacle wind shelter, wake turbulence, snow-surface datum, and
   3D sun-ray shading (`MicroShelterField` with single-pass canopy wind
   coupling), continuous watershed `2 m` live Vulkan GPU hydrology
@@ -408,7 +450,7 @@ All core body, terrain, watershed, ecohydrology, and 3D shell systems are in pla
   publication to `512 m` `u_surf_hydro_tex` via `godot/GodotClipmapUploader.cs`
   and live `2 m` `ApplyUnifiedTerrainDelta2m` trench/dam edits),
   container-owned history-grown vegetation/rocks/structures (`EcohydrologyField`
-  on dedicated `Ecohydrology-L8` thread via `GetCellFeatures(subX, subZ)` and
+  on dedicated `Ecohydrology-L7` thread via `GetCellFeatures(subX, subZ)` and
   `CellFeatureRevision`, coupled to `RockiesWeatherModel` through
   `src/MikeSurvival.Model/EcoWeatherCouplingTypes.cs`), strict single-`worldSeed` determinism
   (including `90 m × 90 m` window ecohydrology spin-up, `Parallel.For`
@@ -420,9 +462,9 @@ All core body, terrain, watershed, ecohydrology, and 3D shell systems are in pla
   far-ring 80-tri faceted boulders/outcrops `FarBoulderProxyMesh` /
   `FarOutcropProxyMesh` in 16 + 24 tight-AABB sectors across Rings 1–3),
   direct progress-bar startup with pre-baked `.play_assets`
-  (`godot/WildernessAssets.PlayBaker.cs`, `PlayAssetsFormatVersion = 11`,
+  (`godot/WildernessAssets.PlayBaker.cs`, `PlayAssetsFormatVersion = 12`,
   `--bake-play-assets` / `--no-play-assets`) and an on-by-default binary
-  startup world cache (`WorldStartupCache`, `FormatVersion = 42`, keyed by
+  startup world cache (`WorldStartupCache`, `FormatVersion = 46`, keyed by
   `(worldSeed, startCell, radius, origin, initialStartTimestamp, weatherOverride, CellSizeMeters)` and bypassed via
   `--fresh-world` or disabled via `--no-world-cache`), and
   watershed water, ice and sediment transport on the 2 m GPU grid.

@@ -328,6 +328,21 @@ void wakeNeighbors(uint c)
     if (c>=sp.W) wakeAnchor(c-sp.W);
 }
 
+void prepareRelax()
+{
+    if ((gl_WorkGroupID.x|gl_WorkGroupID.y|gl_WorkGroupID.z|gl_LocalInvocationIndex)!=0u) return;
+    uint write=pc.checkChange&1u;
+    uint count=S[write^1u];
+    S[write]=0u;
+    uint cmd=(16u+2u*S[13]+3u)&~3u;
+    if (cmd+3u<=uint(S.length()))
+    {
+        S[cmd]=count==0u ? 0u : min(65535u,((count-1u)>>8u)+1u);
+        S[cmd+1u]=1u;
+        S[cmd+2u]=1u;
+    }
+}
+
 void relaxActive()
 {
     uint read=(pc.checkChange-1u)&1u;

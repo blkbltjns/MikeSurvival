@@ -11,9 +11,17 @@ description: >-
 
 # Live Godot Visual Tuning
 
+> **Warning — slow tests.** Validate visual changes with a Godot build and
+> a capture of the affected scene. Avoid launching the entire model suite.
+> For simulation changes, follow [test selection](../../../design/dev-plan.md#test-selection).
+
 Iterate on 3D biomes, shaders, materials, assets, and placement live in a single
 visible Godot window over `http://127.0.0.1:19876/` while the user watches and
-steers the tuning subagent directly.
+steers the tuning subagent directly. (For autonomous headless visual-iteration
+loops with parallel `Workspace: "share"` worktrees, VRAM checks, and one fresh
+reviewer per screenshot, use `godot-visual-iteration-loop`. Section 4 also
+applies to any independent screenshot review during live tuning. Reference
+photos and user feedback stay with the tuning agent.)
 
 ## 1. Have the User Launch the Visible Godot Window
 
@@ -29,6 +37,12 @@ command to open a visible desktop window on the starting biome (adjust
 
 Wait until the user confirms the window is loaded and visible before spawning
 the subagent.
+
+### Parallel Worktree Setup
+
+For `.godot\imported` junctions, `gpu_watershed_v1.bin` reuse, and distinct
+`--live-bridge <port>` rules in git worktrees, see
+`godot-visual-iteration-loop` §1–§3.
 
 ## 2. Hand Off to One `inherit` Subagent (Direct User Collaboration)
 
@@ -56,7 +70,10 @@ Work **one biome or visual problem at a time**:
    `read_file` side-by-side against the reference photos. Never tune blind.
 3. **Iterate live in small visible steps:**
    - Use `/shader/code` and `/shader/set` for instant next-frame GLSL and
-     uniform edits (`terrain`, `water`, `ground_seam_back`, `ground_seam_double`).
+     uniform edits (`terrain`, `sky`, `cloud_shadow`, `precipitation_3d`,
+     `spindrift_3d`, `snow_deform`, `snow_clods`, `water`, `wet_river_rock`,
+     `ground_seam_back`, `ground_seam_double`, `foliage_fade`, `aspen_leaf`,
+     `deciduous_shrub`, `grass_seasonal`, `wildflower_seasonal`).
    - Use `/asset/material` for live `StandardMaterial3D` / `ShaderMaterial`
      overrides across an asset slot.
    - Use `/asset/swap` (including freshly sculpted Blender `.glb` exports) and
@@ -88,11 +105,10 @@ Once the user locks in the live result:
    `godot/TerrainStreamer3D.cs` (`PlacementTuning` defaults and placement rules).
    Keep `godot/*.cs` free of nullable `?` reference annotations and verify C# and
    GLSL brace balance.
-3. **Clean up temp files:** Remove all temporary screenshots created in `%TEMP%`
-   and clear any staged test props (`/prop/clear`).
-4. **Build & test after Godot closes:** Windows locks
+3. **Verify the result and clean up.** Inspect a capture of the tuned scene.
+   Remove temporary screenshots created in `%TEMP%` and clear any staged
+   test props (`/prop/clear`).
+4. **Build after Godot closes.** Windows locks
    `godot/.godot/mono/temp/bin/Debug/MikeSurvival.Godot.dll` while the live
-   window is open. Do not run `dotnet build` until the user closes Godot (or
-   asks to close it), then verify:
-   - `dotnet build MikeSurvival.slnx --no-restore` (`0 Warning(s), 0 Error(s)`)
-   - `dotnet test tests/MikeSurvival.Model.Tests --no-build` (all passing)
+   window is open. Once the user closes Godot or asks to close it, verify
+   `dotnet build godot/MikeSurvival.Godot.csproj` (`0 Warning(s), 0 Error(s)`).

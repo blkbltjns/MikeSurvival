@@ -6,7 +6,7 @@ using System.Threading.Tasks;
 namespace MikeSurvival.Model;
 
 /// <summary>
-/// Catchments selected by a request. Each surveyed L8 sector has an independent
+/// Catchments selected by a request. Each surveyed L7 sector has an independent
 /// receiver map. Only its last in-sector outlets carry boundary conditions.
 /// </summary>
 public sealed class UnifiedWatershedPartitionResult
@@ -18,7 +18,7 @@ public sealed class UnifiedWatershedPartitionResult
     private UnifiedWatershedPartitionResult? Owner(long ix,long iz)
     {
         if (_sectors == null) return this;
-        _sectors.TryGetValue((WorldGrid.ParentCoord(ix,5),WorldGrid.ParentCoord(iz,5)),out var owner);
+        _sectors.TryGetValue((WorldGrid.ParentCoord(ix,WorldGrid.LevelsL7ToL3),WorldGrid.ParentCoord(iz,WorldGrid.LevelsL7ToL3)),out var owner);
         return owner;
     }
 
@@ -112,20 +112,20 @@ public sealed class UnifiedWatershedPartitionResult
             leaks += part.SideLeakCount;
             maxCells = Math.Max(maxCells,part.MaxDenseBBox2mCells);
         }
-        var owner = sectors[(WorldGrid.ParentCoord(targetX,5),WorldGrid.ParentCoord(targetZ,5))];
+        var owner = sectors[(WorldGrid.ParentCoord(targetX,WorldGrid.LevelsL7ToL3),WorldGrid.ParentCoord(targetZ,WorldGrid.LevelsL7ToL3))];
         return new UnifiedWatershedPartitionResult(all,owner.TargetSubBasin,AreaM2.SquareMeters(area),
             AreaM2.SquareMeters(error),upslope,leaks,maxCells,ids.ToArray(),null,sectors);
     }
 }
 
 /// <summary>
-/// Four-face drainage on a fixed L8 sector and its surveyed collar. The
+/// Four-face drainage on a fixed L7 sector and its surveyed L6 collar. The
 /// physical boundary is the last in-sector page on each drainage path.
 /// </summary>
 public static class UnifiedWatershedPartition
 {
-    private const int CollarL7InL3Cells = 81; // L7 (4,374 m) / L3 (54 m) = 81 L3 cells per side
-    private const int LevelsL8ToL3 = 5;       // 3^5 = 243 L3 cells per L8 sector axis
+    private const int CollarL6InL3Cells = WorldGrid.L3PerL6Axis; // L6 (1,458 m) / L3 (54 m) = 27 L3 cells per side
+    private const int LevelsL7ToL3 = WorldGrid.LevelsL7ToL3;     // 3^4 = 81 L3 cells per L7 sector axis
 
     private static readonly int[] Dx8 = { -1, 0, 1, -1, 1, -1, 0, 1 };
     private static readonly int[] Dz8 = { -1, -1, -1, 0, 0, 1, 1, 1 };
@@ -177,8 +177,8 @@ public static class UnifiedWatershedPartition
 
     /// <summary>
     /// Partitions the natural watershed draining past (<paramref name="centerXMeters"/>, <paramref name="centerZMeters"/>)
-    /// on a canonical L8-sector + L7-collar L3 (54 m) four-neighbor lattice.
-    /// Strictly observer-independent: any two points inside the same L8 sector share the exact same canonical L3 analysis grid.
+    /// on a canonical L7-sector + L6-collar L3 (54 m) four-neighbor lattice.
+    /// Strictly observer-independent: any two points inside the same L7 sector share the exact same canonical L3 analysis grid.
     /// </summary>
     public static UnifiedWatershedPartitionResult PartitionAroundPoint(
         VoronoiRockiesTerrain terrain,
@@ -187,8 +187,8 @@ public static class UnifiedWatershedPartition
     {
         if (terrain is null) throw new ArgumentNullException(nameof(terrain));
 
-        long sx = WorldGrid.WorldToCoordLong(WorldGridLevel.L8, centerXMeters);
-        long sz = WorldGrid.WorldToCoordLong(WorldGridLevel.L8, centerZMeters);
+        long sx = WorldGrid.WorldToCoordLong(WorldGridLevel.L7, centerXMeters);
+        long sz = WorldGrid.WorldToCoordLong(WorldGridLevel.L7, centerZMeters);
 
         long centerIx = WorldGrid.WorldToCoordLong(WorldGridLevel.L3, centerXMeters);
         long centerIz = WorldGrid.WorldToCoordLong(WorldGridLevel.L3, centerZMeters);
@@ -203,8 +203,8 @@ public static class UnifiedWatershedPartition
 
     /// <summary>
     /// Observer-independent canonical coverage partitioner: snaps the L3 (54 m) analysis domain strictly to
-    /// canonical L8 world sectors covering [<paramref name="minXMeters"/>, <paramref name="maxXMeters"/>] x
-    /// [<paramref name="minZMeters"/>, <paramref name="maxZMeters"/>] plus a fixed L7 (4,374 m = 81 L3 cells)
+    /// canonical L7 world sectors covering [<paramref name="minXMeters"/>, <paramref name="maxXMeters"/>] x
+    /// [<paramref name="minZMeters"/>, <paramref name="maxZMeters"/>] plus a fixed L6 (1,458 m = 27 L3 cells)
     /// collar. Each sector selects its own contributing domains with <c>CoveringSubBasinIds</c>
     /// listing every sub-basin overlapping the box.
     /// </summary>
@@ -222,10 +222,10 @@ public static class UnifiedWatershedPartition
         Meter loZ = Meter.Min(minZMeters, maxZMeters);
         Meter hiZ = Meter.Max(minZMeters, maxZMeters);
 
-        long minSx = WorldGrid.WorldToCoordLong(WorldGridLevel.L8, loX);
-        long maxSx = WorldGrid.WorldToCoordLong(WorldGridLevel.L8, hiX);
-        long minSz = WorldGrid.WorldToCoordLong(WorldGridLevel.L8, loZ);
-        long maxSz = WorldGrid.WorldToCoordLong(WorldGridLevel.L8, hiZ);
+        long minSx = WorldGrid.WorldToCoordLong(WorldGridLevel.L7, loX);
+        long maxSx = WorldGrid.WorldToCoordLong(WorldGridLevel.L7, hiX);
+        long minSz = WorldGrid.WorldToCoordLong(WorldGridLevel.L7, loZ);
+        long maxSz = WorldGrid.WorldToCoordLong(WorldGridLevel.L7, hiZ);
 
         long qMinIx = WorldGrid.WorldToCoordLong(WorldGridLevel.L3, loX);
         long qMaxIx = WorldGrid.WorldToCoordLong(WorldGridLevel.L3, hiX);
@@ -245,11 +245,11 @@ public static class UnifiedWatershedPartition
     }
 
     /// <summary>
-    /// Partitions ALL natural watersheds intersecting the canonical L8 sector rectangle
+    /// Partitions ALL natural watersheds intersecting the canonical L7 sector rectangle
     /// [<paramref name="minSx"/>..<paramref name="maxSx"/>] x [<paramref name="minSz"/>..<paramref name="maxSz"/>],
-    /// guaranteeing 100% L3 cell coverage across every included L8 sector with zero observer dependence.
+    /// guaranteeing 100% L3 cell coverage across every included L7 sector with zero observer dependence.
     /// </summary>
-    internal static UnifiedWatershedPartitionResult PartitionCanonicalL8Sectors(
+    internal static UnifiedWatershedPartitionResult PartitionCanonicalL7Sectors(
         VoronoiRockiesTerrain terrain,
         long minSx,
         long maxSx,
@@ -258,10 +258,10 @@ public static class UnifiedWatershedPartition
     {
         if (terrain is null) throw new ArgumentNullException(nameof(terrain));
 
-        long qMinIx = WorldGrid.FirstDescendantCoord(minSx, LevelsL8ToL3);
-        long qMaxIx = WorldGrid.FirstDescendantCoord(maxSx + 1L, LevelsL8ToL3) - 1L;
-        long qMinIz = WorldGrid.FirstDescendantCoord(minSz, LevelsL8ToL3);
-        long qMaxIz = WorldGrid.FirstDescendantCoord(maxSz + 1L, LevelsL8ToL3) - 1L;
+        long qMinIx = WorldGrid.FirstDescendantCoord(minSx, LevelsL7ToL3);
+        long qMaxIx = WorldGrid.FirstDescendantCoord(maxSx + 1L, LevelsL7ToL3) - 1L;
+        long qMinIz = WorldGrid.FirstDescendantCoord(minSz, LevelsL7ToL3);
+        long qMaxIz = WorldGrid.FirstDescendantCoord(maxSz + 1L, LevelsL7ToL3) - 1L;
 
         long targetIx = (qMinIx + qMaxIx) / 2L;
         long targetIz = (qMinIz + qMaxIz) / 2L;
@@ -292,25 +292,25 @@ public static class UnifiedWatershedPartition
             for (long z = minSz; z <= maxSz; z++)
             for (long x = minSx; x <= maxSx; x++)
             {
-                long loX = Math.Max(queryMinL3Ix,WorldGrid.FirstDescendantCoord(x,LevelsL8ToL3));
-                long hiX = Math.Min(queryMaxL3Ix,WorldGrid.FirstDescendantCoord(x+1,LevelsL8ToL3)-1);
-                long loZ = Math.Max(queryMinL3Iz,WorldGrid.FirstDescendantCoord(z,LevelsL8ToL3));
-                long hiZ = Math.Min(queryMaxL3Iz,WorldGrid.FirstDescendantCoord(z+1,LevelsL8ToL3)-1);
+                long loX = Math.Max(queryMinL3Ix,WorldGrid.FirstDescendantCoord(x,LevelsL7ToL3));
+                long hiX = Math.Min(queryMaxL3Ix,WorldGrid.FirstDescendantCoord(x+1,LevelsL7ToL3)-1);
+                long loZ = Math.Max(queryMinL3Iz,WorldGrid.FirstDescendantCoord(z,LevelsL7ToL3));
+                long hiZ = Math.Min(queryMaxL3Iz,WorldGrid.FirstDescendantCoord(z+1,LevelsL7ToL3)-1);
                 sectors.Add((x,z),PartitionCanonicalCore(terrain,x,x,z,z,loX,hiX,loZ,hiZ,
                     Math.Clamp(targetL3Ix,loX,hiX),Math.Clamp(targetL3Iz,loZ,hiZ)));
             }
             return UnifiedWatershedPartitionResult.Combine(sectors,targetL3Ix,targetL3Iz);
         }
 
-        long coreMinIx = WorldGrid.FirstDescendantCoord(minSx, LevelsL8ToL3);
-        long coreMaxIx = WorldGrid.FirstDescendantCoord(maxSx + 1L, LevelsL8ToL3) - 1L;
-        long coreMinIz = WorldGrid.FirstDescendantCoord(minSz, LevelsL8ToL3);
-        long coreMaxIz = WorldGrid.FirstDescendantCoord(maxSz + 1L, LevelsL8ToL3) - 1L;
+        long coreMinIx = WorldGrid.FirstDescendantCoord(minSx, LevelsL7ToL3);
+        long coreMaxIx = WorldGrid.FirstDescendantCoord(maxSx + 1L, LevelsL7ToL3) - 1L;
+        long coreMinIz = WorldGrid.FirstDescendantCoord(minSz, LevelsL7ToL3);
+        long coreMaxIz = WorldGrid.FirstDescendantCoord(maxSz + 1L, LevelsL7ToL3) - 1L;
 
-        long startIx = coreMinIx - CollarL7InL3Cells;
-        long endIx = coreMaxIx + CollarL7InL3Cells;
-        long startIz = coreMinIz - CollarL7InL3Cells;
-        long endIz = coreMaxIz + CollarL7InL3Cells;
+        long startIx = coreMinIx - CollarL6InL3Cells;
+        long endIx = coreMaxIx + CollarL6InL3Cells;
+        long startIz = coreMinIz - CollarL6InL3Cells;
+        long endIz = coreMaxIz + CollarL6InL3Cells;
 
         int gridW = (int)(endIx - startIx + 1L);
         int gridH = (int)(endIz - startIz + 1L);
@@ -699,8 +699,8 @@ public static class UnifiedWatershedPartition
         var surface = terrain.LocalFluvialErosion.StageBCoverage.GetWatershedSurface(basin);
         // Use the original survey descriptor for the terrain solve. Restrict
         // only sampling and edits, after all contributing pages are selected.
-        var live=basin.ForPublicationIn(WorldGrid.ParentCoord(basin.PourPointL3Ix,5),
-            WorldGrid.ParentCoord(basin.PourPointL3Iz,5));
+        var live=basin.ForPublicationIn(WorldGrid.ParentCoord(basin.PourPointL3Ix,LevelsL7ToL3),
+            WorldGrid.ParentCoord(basin.PourPointL3Iz,LevelsL7ToL3));
         return AssembleRoutingGrid(live,terrain.ValleyDatumAslMeters,surface.ReadPage!);
     }
 

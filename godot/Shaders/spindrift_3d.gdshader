@@ -151,29 +151,28 @@ void vertex() {
                 float slope_along = clamp(dot(grad_xz, wind_dir_xz), -0.65, 0.65);
                 vec3 wind_3d = normalize(vec3(wind_dir_xz.x, slope_along, wind_dir_xz.y));
 
-                vec3 cam_fwd = normalize(-INV_VIEW_MATRIX[2].xyz);
-                vec3 cam_up = normalize(INV_VIEW_MATRIX[1].xyz);
-                vec3 raw_y = cross(cam_fwd, wind_3d);
-                float perp_len = length(raw_y);
-                vec3 axis_y = perp_len > 0.08 ? (raw_y / perp_len) : cam_up;
-                vec3 axis_x = normalize(cross(axis_y, cam_fwd));
-
-                // Billowing, overlapping granular snow-cloud puffs (~2.5:1-3.2:1) skimming the snowpack.
+                // The long axis follows the actual slope tangent in 3D. Each parcel foreshortens
+                // and clips against the ground as the wind turns toward the eye.
+                vec3 eye_ray = (world_center - u_cam_world) / max(cam_dist, 0.001);
+                vec3 raw_y = cross(eye_ray, wind_3d);
+                vec3 axis_y = length(raw_y) > 0.001 ? normalize(raw_y) : INV_VIEW_MATRIX[1].xyz;
                 float m_per_px = cam_dist * 2.0 / (max(abs(PROJECTION_MATRIX[1][1]), 0.2) * max(VIEWPORT_SIZE.y, 1.0));
-                float plume_len = mix(1.4, 3.0, size_q) * (0.75 + 0.45 * u_blowing_intensity);
-                float phys_thick = mix(0.42, 0.95, size_q) * (0.72 + 0.60 * h_norm);
+                // [D] Spread a fixed area of suspended grains across the turbulent wake.
+                float spread = 1.65 + 1.8 * eddy_boost * u_turb_rms_mps / max(local_spd + u_turb_rms_mps, 0.01);
+                float plume_len = mix(3.2, 6.8, size_q) * (0.85 + 0.45 * u_blowing_intensity) / spread;
+                float phys_thick = mix(0.18, 0.46, size_q) * (0.65 + 0.55 * h_norm) * spread;
                 float plume_thick = max(phys_thick, 2.2 * m_per_px);
                 float coverage = pow(clamp(phys_thick / plume_thick, 0.0, 1.0), 0.65);
-                float height_density = mix(1.0, 0.28, h_norm);
+                float height_density = mix(1.0, 0.24, h_norm);
                 float cover_gate = smoothstep(0.02, 0.06, snow_depth_m);
 
                 float alpha_out = alpha_q * box_fade * near_fade * height_density * coverage * cover_gate * solid_clear
-                    * smoothstep(0.0, 0.18, u_blowing_intensity) * 0.34;
+                    * smoothstep(0.0, 0.18, u_blowing_intensity) * 0.36;
                 v_alpha = alpha_out;
 
                 if (alpha_out > 0.002) {
                     vec2 centered = UV - vec2(0.5);
-                    vec3 world_pos = world_center + axis_x * (centered.x * plume_len) + axis_y * (centered.y * plume_thick);
+                    vec3 world_pos = world_center + wind_3d * (centered.x * plume_len) + axis_y * (centered.y * plume_thick);
                     vec4 view_pos = VIEW_MATRIX * vec4(world_pos, 1.0);
 
                     v_world_pos = world_pos;
@@ -191,19 +190,21 @@ void fragment() {
     }
 
     vec2 p = (v_uv - vec2(0.5)) * 2.0;
+    float curl = vnoise2(vec2(v_uv.x * 3.8 - u_noise_scroll + v_phase, v_phase * 2.4)) - 0.5;
+    p.y += 0.68 * curl * (1.0 - p.y * p.y);
     float r2 = p.x * p.x * 1.15 + p.y * p.y * 1.45;
     if (r2 > 1.0) {
         discard;
     }
 
-    // Billowing 2-octave powder snow-dust cloud + fine granular snow-grain texture (4.5 * 640 = 45 * 64 -> exact wrap).
-    vec2 noise_uv = vec2(v_uv.x * 2.6 - u_noise_scroll + v_phase, v_uv.y * 5.2 + v_phase * 0.7);
+    // Wind-sheared streaky snow-smoke noise (no hovering oval blob silhouettes).
+    vec2 noise_uv = vec2(v_uv.x * 4.8 - u_noise_scroll + v_phase, p.y * 2.3 + v_phase * 1.3);
     float wisp_a = vnoise2(noise_uv);
     float wisp_b = vnoise2(noise_uv * vec2(2.3, 3.1) + vec2(3.7, 1.9));
     float grain = vnoise2(noise_uv * vec2(4.5, 4.5) + vec2(11.3, 7.1));
-    float wisp = smoothstep(0.18, 0.86, wisp_a * 0.62 + wisp_b * 0.38);
-    float env = exp(-p.x * p.x * 1.65 - p.y * p.y * 2.15) * smoothstep(1.0, 0.18, r2);
-    float shape_alpha = clamp(env * (0.34 + 0.54 * wisp + 0.18 * grain), 0.0, 1.0);
+    float wisp = smoothstep(0.32, 0.85, wisp_a * 0.58 + wisp_b * 0.42);
+    float env = exp(-p.x * p.x * 1.35 - p.y * p.y * 2.8) * (1.0 - smoothstep(0.18, 1.0, r2));
+    float shape_alpha = clamp(env * (0.14 + 0.72 * wisp + 0.18 * grain), 0.0, 1.0);
 
     if (shape_alpha <= 0.004) {
         discard;
@@ -219,7 +220,7 @@ void fragment() {
     float cloud_sh = sample_rockies_cloud_shadow(v_world_pos);
     vec3 sky_amb = u_sky_horizon * 0.66 + u_sky_zenith * 0.28;
     vec3 sun_scatter = u_sun_color * (0.30 + 0.70 * min(hg * 1.45, 2.4)) * cloud_sh;
-    vec3 lit_col = (sky_amb + sun_scatter) * vec3(0.95, 0.97, 1.0);
+    vec3 lit_col = (sky_amb + sun_scatter) * vec3(0.95, 0.97, 1.0) * 1.15;
 
     // Attenuate alpha by fog transmittance without blending ALBEDO so spindrift vanishes cleanly under high FogAerialPerspective.
     float cam_dist = length(v_world_pos - CAMERA_POSITION_WORLD);
@@ -229,5 +230,5 @@ void fragment() {
     float scene_dist = sample_scene_dist(SCREEN_UV, INV_PROJECTION_MATRIX);
     float depth_fade = smoothstep(0.0, 0.85, scene_dist - v_view_z);
 
-    ALPHA = clamp(v_alpha * shape_alpha * depth_fade * fog_t, 0.0, 0.48);
+    ALPHA = clamp(v_alpha * shape_alpha * depth_fade * fog_t, 0.0, 0.34);
 }

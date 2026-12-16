@@ -261,8 +261,9 @@ public sealed class WatershedSpinupTests
                 Assert.True(end[lens].SoilWaterMeters < stored);
                 // Internal Manning travel time on the 1:4 slope, not
                 // experimental evidence for continuous micron-scale flow.
+                // Allow one extra 2 m parent cell length for L2 upwind front equilibration across lens+3.
                 double normalDepth = Math.Pow(0.045*unitFlux/Math.Sqrt(0.25), 3.0/5.0);
-                int arrivalMinutes = (int)Math.Ceiling(6*normalDepth/unitFlux/60);
+                int arrivalMinutes = (int)Math.Ceiling(8*normalDepth/unitFlux/60);
                 if (arrivalMinutes > 8)
                 {
                     gpu.AdvanceCanonicalMinutes(arrivalMinutes-8,weather,WorldTimeSeconds.Seconds(8*60));

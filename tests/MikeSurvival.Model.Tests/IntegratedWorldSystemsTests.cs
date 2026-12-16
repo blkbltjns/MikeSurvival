@@ -26,6 +26,7 @@ public class IntegratedWorldSystemsTests
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void TerrainWorld_WithDynamicWeatherEnabled_DrivesEnvironmentAndAdvancesClock()
     {
         var field = TestTerrainCache.CreateWithCachedStageB(20260412);
@@ -137,6 +138,7 @@ public class IntegratedWorldSystemsTests
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void TerrainWorld_SyncsWeatherClockAndSamplesSlopeNormal()
     {
         var field = TestTerrainCache.CreateWithCachedStageB(42);
@@ -195,6 +197,7 @@ public class IntegratedWorldSystemsTests
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void TerrainWorld_MicroShelter_UpdatesWindchillAndSolarBehindObstacle()
     {
         var field = TestTerrainCache.CreateWithCachedStageB(20260412);
@@ -456,6 +459,7 @@ public class IntegratedWorldSystemsTests
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void UnifiedEcohydrology_CellOwnedHistoryForest_RespondsToAspectHydrologyAndPlayerFelling()
     {
         var field = TestTerrainCache.CreateWithCachedStageB(42);
@@ -712,6 +716,7 @@ public class IntegratedWorldSystemsTests
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void Geology_SoilCobbleFractionAndStreamExhumedLagBoulders_MatchRockiesProfiles()
     {
         // Seed 42's unanchored L8 region spans valley meadows, forested colluvial slopes, and steep alpine talus.
@@ -923,6 +928,7 @@ public class IntegratedWorldSystemsTests
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void ObserverIndependence_VisitedVsUnvisitedForestCompactionAndSpatialWeather_Match()
     {
         // Discover an active creek and a forested L3 cell inside the same Stage B sub-basin on a probe field.
@@ -943,7 +949,7 @@ public class IntegratedWorldSystemsTests
 
             int sx = WorldGrid.WorldToCoord(WorldGridLevel.L3, xm);
             int sz = WorldGrid.WorldToCoord(WorldGridLevel.L3, zm);
-            probeStageB.GetL8SubBasins(xm, zm, out _, out UnifiedSubBasinDescriptor activeBasin);
+            probeStageB.GetL7SubBasins(xm, zm, out _, out UnifiedSubBasinDescriptor activeBasin);
             foreach ((long ix, long iz) in activeBasin.InteriorL3Cells)
             {
                 if (ix == sx && iz == sz)

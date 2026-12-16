@@ -24,31 +24,36 @@ internal sealed class StageBShaderTile : IDisposable
         Parameters = BuildStepParams(w,h,w*h,(w+15)/16,(h+15)/16,0);
         Stats[13]=StageBPhysicsConstants.ErosionSteps;
         const string file = "stageb_basin_step.glsl";
-        _pipeline = _device.CompileComputeShader(LoadStepShader(), 10, 16, file);
+        _pipeline = _device.CompileComputeShader(LoadStepShader(), 11, 16, file);
     }
 
     public readonly float[] Columns;
 
     public void Run(params (uint Pass, uint Ping, uint Option)[] passes)
     {
-        VulkanComputeDevice.GpuBuffer Upload<T>(T[] values) where T : unmanaged
+        VulkanComputeDevice.GpuBuffer Upload<T>(T[] values, bool indirect = false) where T : unmanaged
         {
             var bytes = MemoryMarshal.AsBytes(values.AsSpan());
-            return _device.CreateStorageBuffer((ulong)bytes.Length, bytes);
+            return _device.CreateStorageBuffer((ulong)bytes.Length, bytes, indirect: indirect);
         }
         void Read<T>(VulkanComputeDevice.GpuBuffer buffer, T[] values) where T : unmanaged =>
-            _device.BufferGetData(buffer).AsSpan().CopyTo(MemoryMarshal.AsBytes(values.AsSpan()));
+            _device.BufferGetData(buffer, 0, MemoryMarshal.AsBytes(values.AsSpan()));
 
         int tiles = (int)(Parameters.TilesX*Parameters.TilesY);
         int slots = Count*tiles;
         int width = (int)Parameters.W, logical = width*(int)Parameters.H;
         var parameters = Parameters;
         parameters.Total=(uint)slots;
+        parameters.InBasinTileCount=(uint)tiles;
         // Reverse physical pages so crossing an edge actually exercises the
         // shader's logical-to-storage lookup in every multi-tile case.
         var directory = new uint[tiles];
+        var tileLists = new uint[tiles * 3];
         for (int k=0; k<tiles; ++k)
+        {
             directory[k]=(uint)((ReversePages ? tiles-1-k : k)*Count) | TileHasHalo | TileHasPfCell | TileHasInBasin;
+            tileLists[2 * tiles + k] = (uint)k;
+        }
         int Slot(int i)
         {
             int x=i%width, z=i/width;
@@ -71,21 +76,44 @@ internal sealed class StageBShaderTile : IDisposable
         Copy(F, temporary, PlanesPerBank, PlanesPerBank, false);
         Copy(U, flags, 0, UintFields, false);
         Stats[13]=StageBPhysicsConstants.ErosionSteps;
+        int indirectWord = (16 + 2 * StageBPhysicsConstants.ErosionSteps + 3) & ~3;
+        ulong indirectOffset = (ulong)indirectWord * sizeof(uint);
+        var gpuStats = new uint[indirectWord + 5];
+        Array.Copy(Stats, gpuStats, Stats.Length);
         var buffers = new[]
         {
-            Upload(permanent), Upload(flags), Upload(Stats), Upload(new[] { parameters }),
+            Upload(permanent), Upload(flags), Upload(gpuStats, indirect: true), Upload(new[] { parameters }),
             Upload(directory), Upload(new uint[tiles]), Upload(new uint[tiles]),
-            Upload(Columns), Upload(new uint[1]), Upload(temporary)
+            Upload(Columns), Upload(new uint[1]), Upload(temporary), Upload(tileLists)
         };
+        ulong dirtyBytes = (ulong)tiles * sizeof(uint);
         var set = _device.CreateDescriptorSet(_pipeline, buffers);
         _device.ComputeListBegin();
         _device.BindPipeline(_pipeline);
         _device.BindDescriptorSet(set);
         foreach (var (pass, ping, option) in passes)
         {
-            _device.PushConstants(MemoryMarshal.AsBytes(new[] { pass, ping, option, 0u }.AsSpan()));
-            _device.Dispatch(Parameters.TilesX, Parameters.TilesY, 1);
-            _device.ComputeListAddBarrier();
+            if (pass is 5u or 7u or 11u or 20u)
+            {
+                _device.BufferClear(buffers[5], 0, dirtyBytes);
+                _device.BufferClear(buffers[6], 0, dirtyBytes);
+                _device.BufferClear(buffers[2], (ulong)(indirectWord + 3) * sizeof(uint), 8UL);
+            }
+            if (pass is 6u or 8u or 10u or 12u)
+            {
+                _device.PushConstants(MemoryMarshal.AsBytes(new[] { 27u, ping, 0u, 0u }.AsSpan()));
+                _device.Dispatch(1, 1, 1);
+                _device.ComputeListAddBarrier();
+                _device.PushConstants(MemoryMarshal.AsBytes(new[] { pass, ping, option, 0u }.AsSpan()));
+                _device.DispatchIndirect(buffers[2], indirectOffset);
+                _device.ComputeListAddBarrier(afterIndirect: true);
+            }
+            else
+            {
+                _device.PushConstants(MemoryMarshal.AsBytes(new[] { pass, ping, option, 0u }.AsSpan()));
+                _device.Dispatch(Parameters.TilesX, Parameters.TilesY, 1);
+                _device.ComputeListAddBarrier();
+            }
         }
         _device.ComputeListEnd();
         _device.SubmitAndSync();

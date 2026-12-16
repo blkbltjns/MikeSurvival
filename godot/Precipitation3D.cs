@@ -85,45 +85,45 @@ public sealed partial class Precipitation3D : Node3D
             boxSize: new Vector3(16.0f, 10.0f, 16.0f),
             aloftRange: new Vector2(0.0f, 0.0f),
             fadeRange: new Vector2(0.65f, 1.55f),
-            minWidthPx: new Vector2(3.4f, 2.7f),
-            minCoverageAlpha: 0.62f,
-            maxStretch: 6.0f,
-            alphaMin: 0.78f,
-            alphaSpan: 0.22f,
+            minWidthPx: new Vector2(2.8f, 2.0f),
+            minCoverageAlpha: 0.28f,
+            maxStretch: 5.5f,
+            alphaMin: 0.58f,
+            alphaSpan: 0.42f,
             fwdBias: 0.24f,
             centerOffsetY: 1.0f,
-            densityAlphaBase: 0.80f,
-            densityAlphaScale: 0.20f),
+            densityAlphaBase: 0.78f,
+            densityAlphaScale: 0.22f),
         new(
             layerName: "PrecipMidLayer",
             maxInstances: MidMaxInstances,
             boxSize: new Vector3(44.0f, 24.0f, 44.0f),
             aloftRange: new Vector2(0.0f, 0.50f),
             fadeRange: new Vector2(4.0f, 9.0f),
-            minWidthPx: new Vector2(3.0f, 2.4f),
-            minCoverageAlpha: 0.50f,
-            maxStretch: 5.5f,
-            alphaMin: 0.74f,
-            alphaSpan: 0.26f,
+            minWidthPx: new Vector2(2.4f, 1.8f),
+            minCoverageAlpha: 0.20f,
+            maxStretch: 5.0f,
+            alphaMin: 0.52f,
+            alphaSpan: 0.48f,
             fwdBias: 0.34f,
             centerOffsetY: 1.8f,
-            densityAlphaBase: 0.74f,
-            densityAlphaScale: 0.22f),
+            densityAlphaBase: 0.70f,
+            densityAlphaScale: 0.26f),
         new(
             layerName: "PrecipFarLayer",
             maxInstances: FarMaxInstances,
             boxSize: new Vector3(104.0f, 64.0f, 104.0f),
             aloftRange: new Vector2(0.0f, 0.75f),
             fadeRange: new Vector2(16.0f, 26.0f),
-            minWidthPx: new Vector2(2.5f, 2.1f),
-            minCoverageAlpha: 0.26f,
-            maxStretch: 3.6f,
-            alphaMin: 0.70f,
-            alphaSpan: 0.30f,
+            minWidthPx: new Vector2(2.0f, 1.6f),
+            minCoverageAlpha: 0.11f,
+            maxStretch: 3.5f,
+            alphaMin: 0.46f,
+            alphaSpan: 0.50f,
             fwdBias: 0.35f,
             centerOffsetY: 6.0f,
-            densityAlphaBase: 0.42f,
-            densityAlphaScale: 0.22f),
+            densityAlphaBase: 0.44f,
+            densityAlphaScale: 0.24f),
     };
 
     private static readonly Vector3 SpindriftBoxSize = new(36.0f, 5.5f, 36.0f);
@@ -185,6 +185,8 @@ public sealed partial class Precipitation3D : Node3D
     private const double FlutterSecondHarmonicRatio = 1.37;
 
     private readonly PrecipTier[] _tiers = new PrecipTier[3];
+    private Shader _precipShader = null!;
+    private Shader _spindriftShader = null!;
     private MultiMeshInstance3D _spindriftLayer = null!;
     private ShaderMaterial _spindriftMaterial = null!;
 
@@ -232,6 +234,25 @@ public sealed partial class Precipitation3D : Node3D
 
     public int ActivePrecipInstances { get; private set; }
     public int ActiveSpindriftInstances { get; private set; }
+    public Shader PrecipShader => _precipShader;
+    public Shader SpindriftShader => _spindriftShader;
+    public ShaderMaterial SpindriftMaterial => _spindriftMaterial;
+
+    public ShaderMaterial[] GetPrecipMaterials()
+    {
+        var mats = new ShaderMaterial[_tiers.Length];
+        int count = 0;
+        for (int i = 0; i < _tiers.Length; i++)
+        {
+            if (_tiers[i].Material != null)
+                mats[count++] = _tiers[i].Material;
+        }
+        if (count == mats.Length)
+            return mats;
+        var trimmed = new ShaderMaterial[count];
+        Array.Copy(mats, trimmed, count);
+        return trimmed;
+    }
 
     public override void _Ready()
     {
@@ -240,15 +261,15 @@ public sealed partial class Precipitation3D : Node3D
         _windFieldImage = Image.CreateEmpty(SurfaceGridSize, SurfaceGridSize, false, Image.Format.Rgbaf);
         _windFieldTex = ImageTexture.CreateFromImage(_windFieldImage);
 
-        Shader precipShader = GD.Load<Shader>("res://Shaders/precipitation_3d.gdshader");
-        Shader spindriftShader = GD.Load<Shader>("res://Shaders/spindrift_3d.gdshader");
+        _precipShader = GD.Load<Shader>("res://Shaders/precipitation_3d.gdshader");
+        _spindriftShader = GD.Load<Shader>("res://Shaders/spindrift_3d.gdshader");
 
         var rng = new Random(20260418);
         for (int i = 0; i < _tiers.Length; i++)
         {
             PrecipTierConfig cfg = TierConfigs[i];
             ShaderMaterial mat = CreatePrecipMaterial(
-                precipShader, cfg.BoxSize, cfg.FadeRange, cfg.MinWidthPx, cfg.MinCoverageAlpha, cfg.MaxStretch);
+                _precipShader, cfg.BoxSize, cfg.FadeRange, cfg.MinWidthPx, cfg.MinCoverageAlpha, cfg.MaxStretch);
             MultiMeshInstance3D layer = CreateLayer(
                 cfg.LayerName, cfg.MaxInstances, mat, rng, cfg.AlphaMin, cfg.AlphaSpan);
             _tiers[i] = new PrecipTier
@@ -260,7 +281,7 @@ public sealed partial class Precipitation3D : Node3D
             AddChild(layer);
         }
 
-        _spindriftMaterial = CreateSpindriftMaterial(spindriftShader, SpindriftBoxSize);
+        _spindriftMaterial = CreateSpindriftMaterial(_spindriftShader, SpindriftBoxSize);
         _spindriftLayer = CreateLayer("SpindriftLayer", SpindriftMaxInstances, _spindriftMaterial, rng, alphaMin: 0.65f, alphaSpan: 0.35f);
         AddChild(_spindriftLayer);
     }

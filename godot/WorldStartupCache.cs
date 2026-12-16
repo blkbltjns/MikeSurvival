@@ -17,7 +17,7 @@ namespace MikeSurvival.Godot;
 internal sealed class WorldStartupCache
 {
     private const uint CacheMagic = 0x4D535743u; // "MSWC"
-    private const int FormatVersion = 42;
+    private const int FormatVersion = 46;
     private const int MaxArrayElements = 16_000_000;
     private const int StreamBufferBytes = 65536;
 
@@ -385,6 +385,7 @@ internal sealed class WorldStartupCache
                     Indices = ReadUnmanagedArray<int>(br),
                     GridHeights = ReadUnmanagedArray<float>(br),
                     GridSurfaces = ReadUnmanagedArray<byte>(br),
+                    ShoreSupport = ReadUnmanagedArray<byte>(br),
                     ExposedRootCount = br.ReadInt32(),
                     GrassTuftCount = br.ReadInt32(),
                 };
@@ -394,6 +395,7 @@ internal sealed class WorldStartupCache
                         cell.Custom0, cell.Custom1, cell.Custom2, cell.Custom3,
                         cell.Uvs, cell.Uvs2, cell.Indices)
                     || cell.GridHeights == null
+                    || cell.ShoreSupport == null
                     || cell.GridHeights.Length == 0)
                     return false;
 
@@ -500,6 +502,7 @@ internal sealed class WorldStartupCache
                 WriteUnmanagedArray(bw, c.Indices);
                 WriteUnmanagedArray(bw, c.GridHeights);
                 WriteUnmanagedArray(bw, c.GridSurfaces);
+                WriteUnmanagedArray(bw, c.ShoreSupport);
 
                 bw.Write(c.ExposedRootCount);
                 bw.Write(c.GrassTuftCount);

@@ -622,12 +622,12 @@ public class EcohydrologyFieldTests
             (dailyLog.DryFuelKg + dailyLog.DampFuelKg).Kg().ToDisplayDouble(), 8);
         Assert.True(dailyLog.DecayByte > cell.FallenLogs![0].DecayByte, "Multi-year daily decay must visibly advance DecayByte.");
 
-        // 2. Heavily decayed log prunes cleanly at DecayFrac >= 0.95 during live StepDailySlowEcology
+        // 2. Heavily decayed log prunes cleanly at Class V collapse (DecayFrac >= 0.80) during live StepDailySlowEcology
         EcohydrologySubCellState rotCell = cell.DeepClone();
         EcoFallenLog nearPrune = rotCell.FallenLogs![0];
         ulong nearPruneId = nearPrune.StableId;
-        nearPrune.DecayFrac = Fraction.Of(0.946);
-        nearPrune.RadiusMeters = Meter.Create(0.14); // fast tau ~ 19 yr
+        nearPrune.DecayFrac = Fraction.Of(0.796);
+        nearPrune.RadiusMeters = Meter.Create(0.14); // D = 0.28 m (tau ~ 12.8-33.6 yr by guild)
         rotCell.FallenLogs = new EcoFallenLog[] { nearPrune };
         int revBeforeRot = rotCell.CellFeatureRevision;
 
@@ -651,7 +651,7 @@ public class EcohydrologyFieldTests
             if (stormCell.Trees[i].IsSnag)
             {
                 EcoTree sn = stormCell.Trees[i];
-                sn.YearsSinceDeath = WorldYears.Years(20.0);
+                sn.YearsSinceDeath = WorldYears.Years(12.0);
                 stormCell.Trees[i] = sn;
                 snagCountBefore++;
             }
@@ -945,8 +945,8 @@ public class EcohydrologyFieldTests
         // 4. Live thunderstorm polling is cadence-invariant & emits zero strikes in ClearHigh
         var fieldA = new EcohydrologyField(WorldSeed, (_, _) => subalpineSite);
         var fieldB = new EcohydrologyField(WorldSeed, (_, _) => subalpineSite);
-        for (int dz = -2; dz <= 2; dz++)
-            for (int dx = -2; dx <= 2; dx++)
+        for (int dz = -4; dz <= 4; dz++)
+            for (int dx = -4; dx <= 4; dx++)
             {
                 fieldA.GetOrSpinUpCell(dx, dz);
                 fieldB.GetOrSpinUpCell(dx, dz);
@@ -954,22 +954,22 @@ public class EcohydrologyFieldTests
 
         var clearEvents = new List<EcoLightningStrikeEvent>();
         WorldTimeSeconds t0 = WorldTimeSeconds.FromDays(75.0) + WorldHours.Hours(15.0);
-        WorldTimeSeconds tEnd = t0 + WorldSeconds.Seconds(1800.0); // 30-minute storm window
-        fieldA.PollLiveThunderstormStrikes(0, 0, 2, t0, tEnd, RockiesWeatherRegime.ClearHigh, TempC.C(18.0), PrecipRateMmPerHour.Zero, clearEvents);
+        WorldTimeSeconds tEnd = t0 + WorldSeconds.Seconds(7200.0); // 2-hour storm window across 9x9 cells (0.236 km^2)
+        fieldA.PollLiveThunderstormStrikes(0, 0, 4, t0, tEnd, RockiesWeatherRegime.ClearHigh, TempC.C(18.0), PrecipRateMmPerHour.Zero, clearEvents);
         Assert.Empty(clearEvents);
 
         var eventsBulk = new List<EcoLightningStrikeEvent>();
-        fieldA.PollLiveThunderstormStrikes(0, 0, 2, t0, tEnd, RockiesWeatherRegime.SummerMonsoonStorm, TempC.C(16.0), PrecipRateMmPerHour.MmPerHour(12.0), eventsBulk);
+        fieldA.PollLiveThunderstormStrikes(0, 0, 4, t0, tEnd, RockiesWeatherRegime.SummerMonsoonStorm, TempC.C(16.0), PrecipRateMmPerHour.MmPerHour(12.0), eventsBulk);
 
         var eventsSliced = new List<EcoLightningStrikeEvent>();
         WorldSeconds step60 = WorldSeconds.Seconds(60.0);
-        for (int m = 0; m < 30; m++)
+        for (int m = 0; m < 120; m++)
         {
             WorldTimeSeconds s0 = t0 + step60 * Fraction.Of(m);
-            fieldB.PollLiveThunderstormStrikes(0, 0, 2, s0, s0 + step60, RockiesWeatherRegime.SummerMonsoonStorm, TempC.C(16.0), PrecipRateMmPerHour.MmPerHour(12.0), eventsSliced);
+            fieldB.PollLiveThunderstormStrikes(0, 0, 4, s0, s0 + step60, RockiesWeatherRegime.SummerMonsoonStorm, TempC.C(16.0), PrecipRateMmPerHour.MmPerHour(12.0), eventsSliced);
         }
 
-        Assert.True(eventsBulk.Count > 0, "30-minute SummerMonsoonStorm across 5x5 cells must emit deterministic CG lightning strikes.");
+        Assert.True(eventsBulk.Count > 0, "2-hour SummerMonsoonStorm across 9x9 cells must emit deterministic CG lightning strikes.");
         Assert.Equal(eventsBulk.Count, eventsSliced.Count);
         for (int i = 0; i < eventsBulk.Count; i++)
             Assert.Equal(eventsBulk[i], eventsSliced[i]);
@@ -1002,12 +1002,12 @@ public class EcohydrologyFieldTests
 
         // 4c. Open-ground strikes on treeless alpine ridge must NOT bump GlobalCellFeatureRevision
         var alpineField = new EcohydrologyField(WorldSeed, (_, _) => ridgeSite);
-        for (int dz = -2; dz <= 2; dz++)
-            for (int dx = -2; dx <= 2; dx++)
+        for (int dz = -4; dz <= 4; dz++)
+            for (int dx = -4; dx <= 4; dx++)
                 alpineField.GetOrSpinUpCell(dx, dz);
         int alpineRevBefore = alpineField.GlobalCellFeatureRevision;
         var alpineBolts = new List<EcoLightningStrikeEvent>();
-        alpineField.PollLiveThunderstormStrikes(0, 0, 2, t0, tEnd, RockiesWeatherRegime.SummerMonsoonStorm, TempC.C(12.0), PrecipRateMmPerHour.MmPerHour(12.0), alpineBolts);
+        alpineField.PollLiveThunderstormStrikes(0, 0, 4, t0, tEnd, RockiesWeatherRegime.SummerMonsoonStorm, TempC.C(12.0), PrecipRateMmPerHour.MmPerHour(12.0), alpineBolts);
         Assert.True(alpineBolts.Count > 0 && alpineBolts.All(e => e.HitTreeStableId == 0));
         Assert.Equal(alpineRevBefore, alpineField.GlobalCellFeatureRevision);
 
@@ -1040,12 +1040,38 @@ public class EcohydrologyFieldTests
         WorldSeconds oneDay = WorldSeconds.Seconds(86400.0);
         WorldSeconds tenSec = WorldSeconds.Seconds(10.0);
 
+        // Locate the nearest 3x3 subalpine patch experiencing an active July CG storm under real 1:1 Front Range climatology
+        int centerSx = 0;
+        int centerSz = 0;
+        bool foundStrikePatch = false;
+        var probeSchedule = new List<EcoLightningStrikeStamp>(4);
+        for (int day = StartDay; day < EndDay && !foundStrikePatch; day++)
+        {
+            WorldTimeSeconds dayStart = WorldTimeSeconds.FromDays(day);
+            EcoMetTick dayMet = EcohydrologyField.SampleCanonicalDailyMet(
+                EcoClimatePhysics.SampleDeterministicTick, WorldSeed, dayStart, in site);
+            for (int rz = -24; rz <= 24 && !foundStrikePatch; rz++)
+            {
+                for (int rx = -24; rx <= 24 && !foundStrikePatch; rx++)
+                {
+                    probeSchedule.Clear();
+                    if (EcohydrologyField.EvaluateDeterministicCellDayStrikes(WorldSeed, rx, rz, day, in site, in dayMet, probeSchedule) > 0)
+                    {
+                        centerSx = rx;
+                        centerSz = rz;
+                        foundStrikePatch = true;
+                    }
+                }
+            }
+        }
+        Assert.True(foundStrikePatch, "Expected at least one deterministic July storm-core strike across 49x49 subalpine cells.");
+
         for (int dz = -1; dz <= 1; dz++)
         {
             for (int dx = -1; dx <= 1; dx++)
             {
-                worldA.JumpCellToWorldTime(dx, dz, startTime);
-                worldB.GetOrSpinUpCell(dx, dz);
+                worldA.JumpCellToWorldTime(centerSx + dx, centerSz + dz, startTime);
+                worldB.GetOrSpinUpCell(centerSx + dx, centerSz + dz);
             }
         }
 
@@ -1055,9 +1081,6 @@ public class EcohydrologyFieldTests
         {
             WorldTimeSeconds dayStart = WorldTimeSeconds.FromDays(day);
             WorldTimeSeconds dayEnd = dayStart + oneDay;
-            EcoSiteCondition centerSite = worldA.GetOrSpinUpCell(0, 0).CoreSiteCondition;
-            EcoMetTick centerDayMet = EcohydrologyField.SampleCanonicalDailyMet(
-                EcoClimatePhysics.SampleDeterministicTick, WorldSeed, dayStart, in centerSite);
 
             // Step 10-second live slots across the full afternoon convective storm window (blocks 26..33,
             // 13:00-17:00) so every cell in the 3x3 neighborhood has its cell-hashed storm window polled.
@@ -1065,7 +1088,7 @@ public class EcohydrologyFieldTests
             WorldTimeSeconds stormEnd = dayStart + EcohydrologyField.LightningBlockDuration * Fraction.Of(34);
             for (WorldTimeSeconds t = stormStart; t < stormEnd; t = t + tenSec)
             {
-                worldA.PollLiveThunderstormStrikes(0, 0, 1, t, t + tenSec, liveEvents);
+                worldA.PollLiveThunderstormStrikes(centerSx, centerSz, 1, t, t + tenSec, liveEvents);
             }
 
             EcoWaterEnergyAudit dayAudit = default;
@@ -1073,7 +1096,7 @@ public class EcohydrologyFieldTests
             {
                 for (int dx = -1; dx <= 1; dx++)
                 {
-                    EcohydrologySubCellState cellA = worldA.GetOrSpinUpCell(dx, dz);
+                    EcohydrologySubCellState cellA = worldA.GetOrSpinUpCell(centerSx + dx, centerSz + dz);
                     EcoSiteCondition cellSite = cellA.CoreSiteCondition;
                     EcoMetTick dayMet = EcohydrologyField.SampleCanonicalDailyMet(
                         EcoClimatePhysics.SampleDeterministicTick, WorldSeed, dayStart, in cellSite);
@@ -1087,7 +1110,7 @@ public class EcohydrologyFieldTests
         // World B: observer away the entire month -> fast-forward catch-up on return at Day 90
         for (int dz = -1; dz <= 1; dz++)
             for (int dx = -1; dx <= 1; dx++)
-                worldB.JumpCellToWorldTime(dx, dz, endTime);
+                worldB.JumpCellToWorldTime(centerSx + dx, centerSz + dz, endTime);
 
         // Must have had real convective tree strikes (non-vacuous proof!)
         Assert.True(liveEvents.Count > 0 && liveEvents.Any(e => e.HitTreeStableId != 0),
@@ -1098,8 +1121,8 @@ public class EcohydrologyFieldTests
         {
             for (int dx = -1; dx <= 1; dx++)
             {
-                EcohydrologySubCellState cellA = worldA.GetOrSpinUpCell(dx, dz);
-                EcohydrologySubCellState cellB = worldB.GetOrSpinUpCell(dx, dz);
+                EcohydrologySubCellState cellA = worldA.GetOrSpinUpCell(centerSx + dx, centerSz + dz);
+                EcohydrologySubCellState cellB = worldB.GetOrSpinUpCell(centerSx + dx, centerSz + dz);
 
                 Assert.Equal(cellA.Trees!.Length, cellB.Trees!.Length);
                 for (int i = 0; i < cellA.Trees.Length; i++)

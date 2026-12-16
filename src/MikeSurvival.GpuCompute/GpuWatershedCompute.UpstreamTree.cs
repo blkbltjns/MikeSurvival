@@ -32,6 +32,7 @@ public sealed partial class GpuWatershedCompute
         private readonly uint[][] _upChanged;   // [tier 0..6][node] downstream-propagated rolling sum
         private readonly byte[] _checkSlot;
         private readonly uint[] _l3Due;
+        private readonly uint[] _lastEvalTick;
         private readonly GpuL3Churn[] _readbackScratch;
         private uint _qTick;
 
@@ -64,6 +65,7 @@ public sealed partial class GpuWatershedCompute
             _upActive = new uint[L3Count];
             _checkSlot = new byte[L3Count];
             _l3Due = new uint[L3Count];
+            _lastEvalTick = new uint[L3Count];
             _readbackScratch = new GpuL3Churn[L3Count];
             Reset();
         }
@@ -238,12 +240,32 @@ public sealed partial class GpuWatershedCompute
             Array.Clear(_localActive);
             Array.Clear(_upActive);
             Array.Clear(_checkSlot);
+            Array.Clear(_lastEvalTick);
             Array.Fill(_l3Due, 1u);
         }
 
         public void MarkAllDue()
         {
             Array.Fill(_l3Due, 1u);
+        }
+
+        /// <summary>
+        /// Records that every L3 node was evaluated at the current tick (e.g., window-start initMode)
+        /// and resets any multi-tick due encodings back to 1u. Returns true if DueFlags changed.
+        /// </summary>
+        public bool MarkAllEvaluated()
+        {
+            Array.Fill(_lastEvalTick, _qTick);
+            bool changed = false;
+            for (int u = 0; u < L3Count; u++)
+            {
+                if (_l3Due[u] > 1u)
+                {
+                    _l3Due[u] = 1u;
+                    changed = true;
+                }
+            }
+            return changed;
         }
 
         /// <summary>
@@ -256,74 +278,145 @@ public sealed partial class GpuWatershedCompute
             if (churn.Length < L3Count)
                 throw new ArgumentException($"Expected at least {L3Count} L3 churn records, got {churn.Length}.", nameof(churn));
 
+            int n = L3Count;
             uint stepTicks = Math.Max(1u, elapsedQuarterTicks);
             uint prevTick = _qTick;
-            Span<int> oldBases = stackalloc int[SlotCount];
+            ushort[] ring = _ringChanged;
+            uint[] w0 = _windowSum[0];
+            uint[] w1 = _windowSum[1];
+            uint[] w2 = _windowSum[2];
+            uint[] w3 = _windowSum[3];
+            uint[] w4 = _windowSum[4];
+            uint[] w5 = _windowSum[5];
+            uint[] w6 = _windowSum[6];
+            uint[] localActive = _localActive;
+            uint[] l3Due = _l3Due;
 
             for (uint s = 0u; s < stepTicks; s++)
             {
                 _qTick++;
-                int curSlot = (int)(_qTick & (RingSlots - 1));
-                int curBase = curSlot * L3Count;
-                for (int t = 1; t < SlotCount; t++)
+                int curBase = (int)(_qTick & (RingSlots - 1)) * n;
+                int b1 = (int)((_qTick - 2u) & (RingSlots - 1u)) * n;
+                int b2 = (int)((_qTick - 4u) & (RingSlots - 1u)) * n;
+                int b3 = (int)((_qTick - 8u) & (RingSlots - 1u)) * n;
+                int b4 = (int)((_qTick - 16u) & (RingSlots - 1u)) * n;
+                int b5 = (int)((_qTick - 32u) & (RingSlots - 1u)) * n;
+                int b6 = (int)((_qTick - 64u) & (RingSlots - 1u)) * n;
+
+                if (s < stepTicks - 1u)
                 {
-                    int oldSlot = (int)((_qTick - (1u << t)) & (RingSlots - 1u));
-                    oldBases[t] = oldSlot * L3Count;
+                    for (int u = 0; u < n; u++)
+                    {
+                        w0[u] = 0u;
+                        w1[u] -= ring[b1 + u];
+                        w2[u] -= ring[b2 + u];
+                        w3[u] -= ring[b3 + u];
+                        w4[u] -= ring[b4 + u];
+                        w5[u] -= ring[b5 + u];
+                        w6[u] -= ring[b6 + u];
+                        ring[curBase + u] = 0;
+                    }
                 }
-
-                bool ingest = (s == stepTicks - 1u);
-                for (int u = 0; u < L3Count; u++)
+                else
                 {
-                    uint chg = 0u;
-                    if (ingest)
+                    for (int u = 0; u < n; u++)
                     {
-                        uint act = churn[u].ActiveParents;
-                        chg = Math.Min(729u, churn[u].ChangedParents);
-                        if (_l3Due[u] != 0u || act != 0u)
-                            _localActive[u] = act;
-                    }
+                        ref readonly GpuL3Churn c = ref churn[u];
+                        uint act = c.ActiveParents;
+                        uint chg = c.ChangedParents;
+                        if (chg > 729u) chg = 729u;
+                        if (l3Due[u] != 0u || act != 0u)
+                            localActive[u] = act;
 
-                    _windowSum[0][u] = chg;
-                    for (int t = 1; t < SlotCount; t++)
-                    {
-                        uint leaving = _ringChanged[oldBases[t] + u];
-                        _windowSum[t][u] = _windowSum[t][u] - leaving + chg;
+                        w0[u] = chg;
+                        w1[u] = w1[u] - ring[b1 + u] + chg;
+                        w2[u] = w2[u] - ring[b2 + u] + chg;
+                        w3[u] = w3[u] - ring[b3 + u] + chg;
+                        w4[u] = w4[u] - ring[b4 + u] + chg;
+                        w5[u] = w5[u] - ring[b5 + u] + chg;
+                        w6[u] = w6[u] - ring[b6 + u] + chg;
+                        ring[curBase + u] = (ushort)chg;
                     }
-                    _ringChanged[curBase + u] = (ushort)chg;
                 }
             }
 
-            for (int u = 0; u < L3Count; u++)
-            {
-                _upActive[u] = _localActive[u];
-                for (int t = 0; t < SlotCount; t++)
-                    _upChanged[t][u] = _windowSum[t][u];
-            }
+            uint[] upActive = _upActive;
+            uint[] u0 = _upChanged[0];
+            uint[] u1 = _upChanged[1];
+            uint[] u2 = _upChanged[2];
+            uint[] u3 = _upChanged[3];
+            uint[] u4 = _upChanged[4];
+            uint[] u5 = _upChanged[5];
+            uint[] u6 = _upChanged[6];
+
+            Array.Copy(localActive, upActive, n);
+            Array.Copy(w0, u0, n);
+            Array.Copy(w1, u1, n);
+            Array.Copy(w2, u2, n);
+            Array.Copy(w3, u3, n);
+            Array.Copy(w4, u4, n);
+            Array.Copy(w5, u5, n);
+            Array.Copy(w6, u6, n);
 
             // Single linear O(L3Count) upstream-to-downstream accumulation.
-            for (int i = 0; i < L3Count; i++)
+            int[] topo = _topoOrder;
+            int[] recv = _receiver;
+            for (int i = 0; i < n; i++)
             {
-                int u = _topoOrder[i];
-                int r = _receiver[u];
+                int u = topo[i];
+                int r = recv[u];
                 if (r < 0) continue;
-                _upActive[r] += _upActive[u];
-                for (int t = 0; t < SlotCount; t++)
-                    _upChanged[t][r] += _upChanged[t][u];
+                upActive[r] += upActive[u];
+                u0[r] += u0[u];
+                u1[r] += u1[u];
+                u2[r] += u2[u];
+                u3[r] += u3[u];
+                u4[r] += u4[u];
+                u5[r] += u5[u];
+                u6[r] += u6[u];
             }
 
+            byte[] checkSlot = _checkSlot;
+            uint[][] upChanged = _upChanged;
+            uint[] lastEvalTick = _lastEvalTick;
+            uint qTick = _qTick;
             int dueCount = 0;
-            for (int u = 0; u < L3Count; u++)
+            for (int u = 0; u < n; u++)
             {
-                int slot = _checkSlot[u];
-                uint upAct = _upActive[u];
-                uint upChg = _upChanged[slot][u];
-                double churnPct = upAct > 0u ? Math.Clamp((double)upChg / upAct, 0.0, 1.0) : 0.0;
-                int nextSlot = Math.Clamp((int)Math.Round(6.0 * (1.0 - churnPct)), 0, SlotCount - 1);
-                _checkSlot[u] = (byte)nextSlot;
+                if (l3Due[u] != 0u)
+                    lastEvalTick[u] = qTick;
 
-                bool due = forceAllDue || ((prevTick >> nextSlot) != (_qTick >> nextSlot));
-                _l3Due[u] = due ? 1u : 0u;
-                if (due) dueCount++;
+                int slot = checkSlot[u];
+                uint upAct = upActive[u];
+                uint upChg = upChanged[slot][u];
+                int nextSlot;
+                if (upAct == 0u || upChg == 0u)
+                {
+                    nextSlot = SlotCount - 1;
+                }
+                else if (upChg >= upAct)
+                {
+                    nextSlot = 0;
+                }
+                else
+                {
+                    double churnPct = (double)upChg / upAct;
+                    nextSlot = Math.Clamp((int)Math.Round(6.0 * (1.0 - churnPct)), 0, SlotCount - 1);
+                }
+                checkSlot[u] = (byte)nextSlot;
+
+                bool due = forceAllDue || ((prevTick >> nextSlot) != (qTick >> nextSlot));
+                if (due)
+                {
+                    // Encode (1 + skippedQuarterTicks) so Stage 5 Rule 4 divides by true elapsed time since last eval.
+                    uint skipped = qTick >= lastEvalTick[u] ? (qTick - lastEvalTick[u]) : 0u;
+                    l3Due[u] = 1u + skipped;
+                    dueCount++;
+                }
+                else
+                {
+                    l3Due[u] = 0u;
+                }
             }
 
             return dueCount;
@@ -341,8 +434,15 @@ public sealed partial class GpuWatershedCompute
         var tree = b.UpstreamTree;
         Span<GpuL3Churn> scratch = tree.ReadbackScratch;
         vk.BufferGetData(b.BufL3Churn!, 0UL, MemoryMarshal.AsBytes(scratch));
+        return StepUpstreamTreeFromScratchOnWorker(b, forceAllDue, elapsedQuarterTicks);
+    }
+
+    private int StepUpstreamTreeFromScratchOnWorker(ResidentSubBasin b, bool forceAllDue = false, uint elapsedQuarterTicks = 1u)
+    {
+        var vk = _vk!;
+        var tree = b.UpstreamTree;
         vk.BufferClear(b.BufL3Churn!, 0UL, 8UL * (ulong)tree.L3Count);
-        int dueCount = tree.StepQuarterSecond(scratch, forceAllDue, elapsedQuarterTicks);
+        int dueCount = tree.StepQuarterSecond(tree.ReadbackScratch, forceAllDue, elapsedQuarterTicks);
         if (dueCount > 0)
             UploadL3DueOnWorker(b);
         return dueCount;

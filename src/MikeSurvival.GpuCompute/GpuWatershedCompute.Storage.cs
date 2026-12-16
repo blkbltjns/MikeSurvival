@@ -21,7 +21,7 @@ public sealed partial class GpuWatershedCompute
             if (Descriptor.PublicationSector is { } owner)
             {
                 int Edge(long sector,long origin) =>
-                    checked((int)((WorldGrid.FirstDescendantCoord(sector,5)-origin)*WorldGrid.Cells2mPerL3));
+                    checked((int)((WorldGrid.FirstDescendantCoord(sector,WorldGrid.LevelsL7ToL3)-origin)*WorldGrid.Cells2mPerL3));
                 West = Math.Max(0,Edge(owner.X,Descriptor.OriginL3Ix));
                 North = Math.Max(0,Edge(owner.Z,Descriptor.OriginL3Iz));
                 East = Math.Min(Width,Edge(owner.X+1,Descriptor.OriginL3Ix));
@@ -62,12 +62,28 @@ public sealed partial class GpuWatershedCompute
 
         public int[] PageTable()
         {
-            int[] data=new int[4+Directory.Length];
-            data[0]=CellCount;
-            data[1]=Directory.Length==0 ? 0 : PageColumns;
-            data[2]=WetBankWords;
-            data[3]=BedCapacity;
-            Directory.CopyTo(data,4);
+            int pageCount = Directory.Length == 0 ? 0 : CellCount / 729;
+            int[] data = new int[4 + Directory.Length + pageCount];
+            data[0] = CellCount;
+            data[1] = Directory.Length == 0 ? 0 : PageColumns;
+            data[2] = WetBankWords;
+            data[3] = BedCapacity;
+            Directory.CopyTo(data, 4);
+            if (pageCount > 0)
+            {
+                int pitch = PageColumns;
+                for (int tile = 0; tile < Directory.Length; tile++)
+                {
+                    int entry = Directory[tile];
+                    if (entry > 0)
+                    {
+                        int pageIdx = (entry - 1) / 729;
+                        int tx = tile % pitch;
+                        int tz = tile / pitch;
+                        data[4 + Directory.Length + pageIdx] = (tz << 16) | tx;
+                    }
+                }
+            }
             return data;
         }
     }

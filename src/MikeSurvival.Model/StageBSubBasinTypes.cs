@@ -98,16 +98,16 @@ public sealed class StageBSubBasinInput
 public readonly struct StageBCoverageStatus
 {
     public bool IsActiveWatershedSolved { get; }
-    public int SolvedL8Count { get; }
-    public int TotalL8Count { get; }
+    public int SolvedL7Count { get; }
+    public int TotalL7Count { get; }
     public int SolvedThisCall { get; }
-    public bool IsL8Complete => TotalL8Count > 0 && SolvedL8Count >= TotalL8Count;
+    public bool IsL7Complete => TotalL7Count > 0 && SolvedL7Count >= TotalL7Count;
 
-    public StageBCoverageStatus(bool isActiveWatershedSolved, int solvedL8Count, int totalL8Count, int solvedThisCall)
+    public StageBCoverageStatus(bool isActiveWatershedSolved, int solvedL7Count, int totalL7Count, int solvedThisCall)
     {
         IsActiveWatershedSolved = isActiveWatershedSolved;
-        SolvedL8Count = solvedL8Count;
-        TotalL8Count = totalL8Count;
+        SolvedL7Count = solvedL7Count;
+        TotalL7Count = totalL7Count;
         SolvedThisCall = solvedThisCall;
     }
 }

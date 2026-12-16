@@ -8,14 +8,17 @@ uniform sampler2D screen_tex : hint_screen_texture, filter_linear_mipmap, repeat
 uniform sampler2D u_water_normal_a : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_water_normal_b : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_foam_caustics : filter_linear_mipmap_anisotropic, repeat_enable;
-uniform sampler2D u_block_tex_a : filter_linear, repeat_disable;
+// A and C hold one independent affine stage/depth trace per control.
+// B retains the 0.25 m Froude, turbulence and surface-ice grid.
+uniform sampler2D u_block_tex_a : filter_nearest, repeat_disable;
+uniform sampler2D u_block_tex_c : filter_nearest, repeat_disable;
 uniform sampler2D u_block_tex_b : filter_linear, repeat_disable;
 
 uniform vec2 u_world_origin_mod_xz = vec2(0.0, 0.0);
 uniform float u_normal_scale = 0.22;
 uniform float u_refract_strength = 0.036;
 uniform float u_caustic_strength = 0.88;
-uniform float u_ssr_strength = 0.64;
+uniform float u_ssr_strength = 1.0;
 uniform vec3 u_sun_dir = vec3(0.452, 0.723, 0.522);
 uniform vec3 u_sun_color = vec3(1.15, 1.08, 0.96);
 uniform vec3 u_sky_zenith = vec3(0.16, 0.36, 0.68);
@@ -26,6 +29,7 @@ uniform float u_fog_density = 0.00028;
 varying vec3 v_world_pos;
 varying vec2 v_tex_uv;
 varying float v_wake_slope;
+varying vec2 v_support;
 varying vec3 v_world_nrm;
 
 float hash21_w(vec2 p) {
@@ -44,54 +48,91 @@ float vnoise2_w(vec2 p) {
         u.y);
 }
 
-float sample_scene_dist(vec2 suv, mat4 inv_proj) {
-    float raw_d = texture(depth_tex, suv).r;
-    #if CURRENT_RENDERER == RENDERER_COMPATIBILITY
-    float ndc_z = raw_d * 2.0 - 1.0;
-    #else
-    float ndc_z = raw_d;
-    #endif
-    vec4 scene_ndc = vec4(suv * 2.0 - 1.0, ndc_z, 1.0);
-    vec4 scene_view = inv_proj * scene_ndc;
-    float w_safe = abs(scene_view.w) > 1e-6 ? scene_view.w : 1e-6;
-    return -(scene_view.z / w_safe);
+#include "res://Shaders/water_optics.gdshaderinc"
+
+
+float plane_value(vec3 plane, vec2 offset) {
+    return plane.x + dot(plane.yz, offset);
+}
+
+// Signed depths from the current control only. An adjacent film cannot seed
+// a puddle in this cell by filtering depth across a step in the bank.
+varying vec2 v_depths;
+varying vec2 v_flow;
+
+vec3 face_flow(ivec2 ij, vec2 offset) {
+    vec4 stage = texelFetch(u_block_tex_a, ij, 0);
+    vec4 depth = texelFetch(u_block_tex_c, ij, 0);
+    return vec3(stage.w, depth.w, plane_value(depth.xyz, offset));
 }
 
 void vertex() {
-    // The outer ring belongs to adjacent blocks, so both sides see identical stencils.
-    ivec2 ij = ivec2(round(UV * 64.0)) + ivec2(1);
-    vec2 tex_uv = (vec2(ij) + 0.5) / 67.0;
-    vec4 texA = texelFetch(u_block_tex_a, ij, 0);
-    vec4 left = texelFetch(u_block_tex_a, ij - ivec2(1, 0), 0);
-    vec4 right = texelFetch(u_block_tex_a, ij + ivec2(1, 0), 0);
-    vec4 down = texelFetch(u_block_tex_a, ij - ivec2(0, 1), 0);
-    vec4 up = texelFetch(u_block_tex_a, ij + ivec2(0, 1), 0);
-    vec4 heights = vec4(left.x, right.x, down.x, up.x);
-    vec4 wet = step(vec4(0.004), vec4(left.y, right.y, down.y, up.y));
-    float count = dot(wet, vec4(1.0));
-    float reference_y = texA.r;
-    if (texA.g <= 0.004 && count > 0.0) {
-        reference_y = dot(heights, wet) / count;
+    ivec2 ij = ivec2(round(abs(UV2)));
+    vec4 stage = texelFetch(u_block_tex_a, ij, 0);
+    vec4 depth = texelFetch(u_block_tex_c, ij, 0);
+    vec2 vel = vec2(stage.w, depth.w);
+    vec2 offset = UV - 0.5;
+    bool strip = UV2.x < 0.0 || UV2.y < 0.0;
+    if (strip) {
+        vec2 axis = UV2.x < 0.0 ? vec2(1.0, 0.0) : vec2(0.0, 1.0);
+        vec2 tangent = axis.yx;
+        ivec2 neighbor = ij + ivec2(axis);
+        vec4 other = texelFetch(u_block_tex_a, neighbor, 0);
+        vec4 other_depth = texelFetch(u_block_tex_c, neighbor, 0);
+        vec2 start = (axis - tangent) * 0.5;
+        float change = dot(stage.yz - other.yz, tangent);
+        float delta = (stage.x - other.x) + dot(stage.yz, start) - dot(other.yz, start - axis);
+        bool crosses = delta * (delta + change) < 0.0;
+        bool split = crosses && UV.x == 0.5;
+        float along = split ? -delta / change : UV.x;
+        offset = start + along * tangent;
+        float a = plane_value(stage.xyz, offset);
+        float b = split ? a : plane_value(other.xyz, offset - axis);
+        v_depths = vec2(plane_value(depth.xyz, offset), plane_value(other_depth.xyz, offset - axis));
+        VERTEX.y = mix(min(a, b), max(a, b), UV.y);
+        VERTEX.xz = (vec2(ij) - 0.5 + offset) * 0.5;
+        v_flow = 0.5 * (vel + vec2(other.w, other_depth.w));
+        // The strip faces the observer on either bank. Use a single axis
+        // throughout a face, including a possible zero-area head crossing.
+        vec3 to_eye = CAMERA_POSITION_WORLD - (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+        NORMAL = vec3(axis.x, 0.0, axis.y) * (dot(to_eye.xz, axis) < 0.0 ? -1.0 : 1.0);
+        v_wake_slope = 0.0;
+        v_support = vec2(0.0);
+    } else {
+        VERTEX.y = plane_value(stage.xyz, offset);
+        NORMAL = normalize(vec3(-2.0 * stage.y, 1.0, -2.0 * stage.z));
+        float d = plane_value(depth.xyz, offset);
+        v_depths = vec2(d);
+        v_support = vec2(1.0);
+        // Evaluate the four neighboring traces at this same corner. Only wet
+        // contributions reach normal-map advection or the one-sided strain.
+        vec2 dir = sign(offset);
+        ivec2 sx = ivec2(int(dir.x), 0);
+        ivec2 sz = ivec2(0, int(dir.y));
+        vec3 x = face_flow(ij + sx, offset - vec2(sx));
+        vec3 z = face_flow(ij + sz, offset - vec2(sz));
+        vec3 xz = face_flow(ij + sx + sz, -offset);
+        vec4 weights = max(vec4(d, x.z, z.z, xz.z), vec4(0.0));
+        float total = dot(weights, vec4(1.0));
+        v_flow = total > 0.0 ? (vel * weights.x + x.xy * weights.y + z.xy * weights.z + xz.xy * weights.w) / total : vel;
+        vec2 dvdx = x.z > 0.0 ? (x.xy - vel) * (2.0 * dir.x) : vec2(0.0);
+        vec2 dvdz = z.z > 0.0 ? (z.xy - vel) * (2.0 * dir.y) : vec2(0.0);
+        float shear = dvdx.y + dvdz.x;
+        float strain = sqrt(2.0 * (dvdx.x * dvdx.x + dvdz.y * dvdz.y) + shear * shear);
+        v_wake_slope = d > 0.0 ? 0.4 * min(d, 0.25) * strain / sqrt(9.80665 * d) : 0.0;
     }
-    VERTEX.y = texA.g > 0.004 ? texA.r : min(reference_y, texA.r);
-    heights = mix(vec4(reference_y), heights, wet);
-    float span_x = max(wet.x + wet.y, 1.0) * 0.25;
-    float span_z = max(wet.z + wet.w, 1.0) * 0.25;
-    NORMAL = normalize(vec3((heights.x - heights.y) / span_x, 1.0, (heights.z - heights.w) / span_z));
-
-    // Resolved horizontal strain, excluding rigid rotation and dry bed samples.
-    vec2 dv_dx = (mix(texA.ba, right.ba, wet.y) - mix(texA.ba, left.ba, wet.x)) / span_x;
-    vec2 dv_dz = (mix(texA.ba, up.ba, wet.w) - mix(texA.ba, down.ba, wet.z)) / span_z;
-    float shear = dv_dx.y + dv_dz.x;
-    float strain = sqrt(2.0 * (dv_dx.x * dv_dx.x + dv_dz.y * dv_dz.y) + shear * shear);
-    v_wake_slope = texA.g > 0.004 ? 0.4 * min(texA.g, 0.25) * strain / sqrt(9.80665 * texA.g) : 0.0;
-
     v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-    v_tex_uv = tex_uv;
+    v_tex_uv = (VERTEX.xz * 4.0 + 1.5) / 67.0;
     v_world_nrm = normalize((MODEL_MATRIX * vec4(NORMAL, 0.0)).xyz);
 }
 
 void fragment() {
+    // Top facets carry the same depth in both components. A vertical join
+    // survives only on the interval covered by both adjacent wet traces.
+    float frag_depth = min(v_depths.x, v_depths.y);
+    if (frag_depth <= 0.0) {
+        discard;
+    }
     // World-continuous coordinates modulo 200 m so ripples and edge grain never pop on origin rebases.
     vec2 wp = v_world_pos.xz + u_world_origin_mod_xz;
     vec2 ice_warp_m = vec2(
@@ -103,21 +144,16 @@ void fragment() {
     // Maximum warp is 0.17 m per axis, within the 0.25 m halo.
     vec2 ice_uv = v_tex_uv + ice_warp_m / 16.75;
 
-    vec4 fragA = texture(u_block_tex_a, v_tex_uv);
     vec4 fragB = texture(u_block_tex_b, v_tex_uv);
     vec4 fragB_ice = texture(u_block_tex_b, ice_uv);
-    float frag_depth = max(fragA.g, 0.0);
-    vec2 vel = fragA.ba;
+    vec2 vel = v_flow;
     float frag_froude = max(fragB.r, 0.0);
     float frag_turb = clamp(fragB.g, 0.0, 1.0);
-    float frag_edge = clamp(fragB.b, 0.0, 1.0);
+    float frag_edge = smoothstep(0.004, 0.045, frag_depth);
     float frag_ice = max(fragB_ice.a, 0.0);
 
-    float depth_fade = smoothstep(0.004, 0.045, frag_depth);
-    float shore_alpha = depth_fade * smoothstep(0.04, 0.45, frag_edge);
-    if (shore_alpha < 0.005) {
-        discard;
-    }
+    float shore_alpha = smoothstep(0.0, 0.004, frag_depth);
+    float depth_fade = frag_edge;
 
     // Break up thin ice rims organically with crystalline fracture/scallop noise (+-0.008 m).
     float ice_scallop = (vnoise2_w(wp * 2.2) * 0.55 + vnoise2_w(wp * 5.8) * 0.30 + vnoise2_w(wp * 13.5) * 0.15 - 0.5) * 0.016;
@@ -170,10 +206,8 @@ void fragment() {
     world_nrm = normalize(world_nrm);
     vec3 view_nrm = normalize((VIEW_MATRIX * vec4(world_nrm, 0.0)).xyz);
 
-    // Hardware scene depth thickness (Forward+ Reverse-Z & Compatibility safe).
-    float water_view_z = -VERTEX.z;
-    float base_scene_dist = sample_scene_dist(SCREEN_UV, INV_PROJECTION_MATRIX);
-    float base_thickness = max(base_scene_dist - water_view_z, 0.0);
+    vec3 base_segment = water_scene_position(SCREEN_UV, INV_PROJECTION_MATRIX) - VERTEX;
+    float base_thickness = base_segment.z < 0.0 ? length(base_segment) : 0.0;
 
     // Dual-phase flow-map foam advection in unrotated world space (zero global-origin UV rotation -> zero concentric bullseye rings!).
     vec2 f_uv0 = wp * 0.36 - adv_vel * (p0 / cyc * 0.36);
@@ -202,17 +236,12 @@ void fragment() {
         (smoothstep(0.22, 0.78, turb) * 0.72 + smoothstep(0.58, 1.25, froude) * (0.45 + 0.55 * cloud_breakup) * 0.55) * foam_depth_gate,
         0.0, 0.80);
 
-    // Screen-space refraction with foreground-bleed guard.
-    vec2 view_perturb = (VIEW_MATRIX * vec4(nrm_perturb, 0.0)).xy;
-    float effective_thick = mix(depth_m, base_thickness, 0.65);
-    vec2 refract_offset = view_perturb * clamp(effective_thick * u_refract_strength, 0.002, 0.028) * (1.0 - foam_mask * 0.85);
-    vec2 refracted_uv = clamp(SCREEN_UV + refract_offset, vec2(0.001), vec2(0.999));
-    float refracted_thickness = sample_scene_dist(refracted_uv, INV_PROJECTION_MATRIX) - water_view_z;
-    if (refracted_thickness <= 0.002) {
-        refracted_uv = SCREEN_UV;
-        refracted_thickness = base_thickness;
-    }
-    float optical_depth = clamp(max(refracted_thickness, depth_m * 0.45), 0.0, 28.0);
+    vec2 refracted_uv;
+    vec3 bed_segment;
+    water_transmission_path(SCREEN_UV, VERTEX, view_nrm,
+        (VIEW_MATRIX * vec4(geom_world_nrm, 0.0)).xyz,
+        base_segment, PROJECTION_MATRIX, INV_PROJECTION_MATRIX, refracted_uv, bed_segment);
+    float optical_depth = length(bed_segment);
     float silt_t = clamp(speed_mps * 0.16 + clamp(froude - 0.45, 0.0, 1.0) * 0.16, 0.0, 0.45);
     vec3 screen_col = textureLod(screen_tex, refracted_uv, clamp(optical_depth * 0.28 + silt_t * 1.1, 0.0, 2.0)).rgb;
 
@@ -224,7 +253,7 @@ void fragment() {
     // Projected underwater sunlight caustics anchored to riverbed cobbles.
     vec3 caustic_add = vec3(0.0);
     if (optical_depth > 0.02 && optical_depth < 2.2 && foam_mask < 0.85 && sun_vis > 0.01) {
-        vec3 bed_off = view_dir_w * min(optical_depth, 2.5);
+        vec3 bed_off = (INV_VIEW_MATRIX * vec4(bed_segment, 0.0)).xyz;
         float c_env = smoothstep(0.03, 0.16, optical_depth) * (1.0 - smoothstep(0.75, 2.05, optical_depth));
         vec2 bed_xz = wp + bed_off.xz;
         vec2 c_uv1 = bed_xz * 0.40 - adv_vel * (p0 / cyc * 0.40) + vec2(TIME * 0.024, -TIME * 0.018);
@@ -233,7 +262,7 @@ void fragment() {
         float c2 = texture(u_foam_caustics, c_uv2).b;
         float c_web = clamp((c1 + c2) * 0.58 + min(c1, c2) * 1.35, 0.0, 1.35);
         vec3 caustic_tint = vec3(0.96, 1.06, 0.98) * clamp(u_sun_color, vec3(0.0), vec3(1.25)) * sun_vis;
-        caustic_add = screen_col * caustic_tint * c_web * c_env * (1.0 - foam_mask) * u_caustic_strength;
+        caustic_add = v_support.x * screen_col * caustic_tint * c_web * c_env * (1.0 - foam_mask) * u_caustic_strength;
     }
 
     // Beer-Lambert optical absorption, alpine teal scatter & subsurface aeration.
@@ -249,51 +278,68 @@ void fragment() {
     refracted_col = mix(refracted_col, mix(aerated_subsurface, u_fog_color, fog_f), aeration_mask * 0.42);
 
     float ndv = clamp(dot(world_nrm, -view_dir_w), 0.0, 1.0);
-    float shore_refl_fade = depth_fade * smoothstep(0.003, 0.038, base_thickness);
-    float fresnel = (0.02 + 0.98 * pow(1.0 - ndv, 5.0)) * shore_refl_fade;
+    float shore_refl_fade = mix(depth_fade, 1.0, v_support.y) * smoothstep(0.003, 0.038, base_thickness);
+    // Where a free-surface normal cannot be reconstructed, use the
+    // cosine-weighted hemispherical mean instead of a flat mirror.
+    float fresnel = mix(0.066406, water_fresnel(ndv), v_support.x) * shore_refl_fade;
 
     // Lightweight SSR reflection march for calm pools and stream eddies (smooth 115..165 m fade).
     vec3 ssr_col = vec3(0.0);
     float ssr_hit = 0.0;
     float ssr_dist_fade = 1.0 - smoothstep(115.0, 165.0, cam_d);
-    float ssr_weight = u_ssr_strength * (1.0 - smoothstep(0.36, 0.95, froude)) * (1.0 - foam_mask) * ssr_dist_fade;
-    if (ssr_weight > 0.04 && fresnel > 0.04) {
+    float ssr_weight = v_support.x * u_ssr_strength * ssr_dist_fade;
+    if (ssr_weight > 0.0 && fresnel > 0.0) {
         vec3 v_dir = normalize(VERTEX);
         vec3 v_refl = reflect(v_dir, view_nrm);
-        if (v_refl.z < -0.02) {
-            float march_t = 0.45;
-            float prev_t = 0.0;
-            for (int step_i = 0; step_i < 14; step_i++) {
-                vec3 p_view = VERTEX + v_refl * march_t;
-                if (p_view.z > -0.15) break;
-                vec4 p_clip = PROJECTION_MATRIX * vec4(p_view, 1.0);
-                if (p_clip.w <= 0.05) break;
-                vec2 p_uv = (p_clip.xy / p_clip.w) * 0.5 + 0.5;
-                if (p_uv.x < 0.005 || p_uv.x > 0.995 || p_uv.y < 0.005 || p_uv.y > 0.995) break;
-                float s_dist = sample_scene_dist(p_uv, INV_PROJECTION_MATRIX);
-                float r_dist = -p_view.z;
-                float dz = r_dist - s_dist;
-                float step_span = march_t - prev_t;
-                if (dz > 0.03 && dz < min(max(0.65, step_span * 1.25), 5.0)) {
-                    float lo = prev_t;
-                    float hi = march_t;
-                    vec2 hit_uv = p_uv;
-                    for (int ref_i = 0; ref_i < 2; ref_i++) {
-                        float mid = 0.5 * (lo + hi);
-                        vec3 mv = VERTEX + v_refl * mid;
-                        vec4 mc = PROJECTION_MATRIX * vec4(mv, 1.0);
-                        vec2 muv = clamp((mc.xy / max(mc.w, 1e-5)) * 0.5 + 0.5, vec2(0.002), vec2(0.998));
-                        float mdz = (-mv.z) - sample_scene_dist(muv, INV_PROJECTION_MATRIX);
-                        if (mdz > 0.0) { hi = mid; hit_uv = muv; } else { lo = mid; }
-                    }
-                    float edge_fade = smoothstep(0.005, 0.08, hit_uv.x) * smoothstep(0.995, 0.92, hit_uv.x)
-                                    * smoothstep(0.005, 0.08, hit_uv.y) * smoothstep(0.995, 0.92, hit_uv.y);
-                    ssr_col = textureLod(screen_tex, hit_uv, clamp(froude * 1.6, 0.0, 1.5)).rgb;
-                    ssr_hit = edge_fade * ssr_weight;
-                    break;
+        // A nearby log can intersect even a ray that points back toward
+        // the camera. Stop at the near plane instead of rejecting that ray.
+        float refl_lod = clamp(froude * 0.85 + turb, 0.0, 1.5);
+        float march_t = 0.05;
+        float prev_t = 0.0;
+        for (int step_i = 0; step_i < 22; step_i++) {
+            vec3 p_view = VERTEX + v_refl * march_t;
+            if (p_view.z > -0.15) break;
+            vec4 p_clip = PROJECTION_MATRIX * vec4(p_view, 1.0);
+            if (p_clip.w <= 0.05) break;
+            vec2 p_uv = (p_clip.xy / p_clip.w) * 0.5 + 0.5;
+            if (p_uv.x < 0.005 || p_uv.x > 0.995 || p_uv.y < 0.005 || p_uv.y > 0.995) break;
+            float s_dist = sample_scene_dist(p_uv, INV_PROJECTION_MATRIX);
+            float r_dist = -p_view.z;
+            float dz = r_dist - s_dist;
+            float step_span = march_t - prev_t;
+            if (dz > 0.0) {
+                float lo = prev_t;
+                float hi = march_t;
+                vec2 hit_uv = p_uv;
+                for (int ref_i = 0; ref_i < 5; ref_i++) {
+                    float mid = 0.5 * (lo + hi);
+                    vec3 mv = VERTEX + v_refl * mid;
+                    vec4 mc = PROJECTION_MATRIX * vec4(mv, 1.0);
+                    vec2 muv = clamp((mc.xy / max(mc.w, 1e-5)) * 0.5 + 0.5, vec2(0.002), vec2(0.998));
+                    float mdz = (-mv.z) - sample_scene_dist(muv, INV_PROJECTION_MATRIX);
+                    if (mdz > 0.0) { hi = mid; hit_uv = muv; } else { lo = mid; }
                 }
-                prev_t = march_t;
-                march_t += 0.55 + march_t * 0.38;
+                // Reject disocclusions across a foreground silhouette.
+                float gap = -(VERTEX.z + v_refl.z * hi) - sample_scene_dist(hit_uv, INV_PROJECTION_MATRIX);
+                if (gap > 0.10 + step_span * 0.10) break;
+                float edge_fade = smoothstep(0.005, 0.08, hit_uv.x) * (1.0 - smoothstep(0.92, 0.995, hit_uv.x))
+                                * smoothstep(0.005, 0.08, hit_uv.y) * (1.0 - smoothstep(0.92, 0.995, hit_uv.y));
+                ssr_col = textureLod(screen_tex, hit_uv, refl_lod).rgb;
+                ssr_hit = edge_fade * ssr_weight;
+                break;
+            }
+            prev_t = march_t;
+            march_t += 0.07 + march_t * 0.39;
+        }
+        // A ray to infinity has homogeneous w=0. Accept only genuine
+        // background pixels, never a nearer bank in the same direction.
+        if (ssr_hit == 0.0 && v_refl.z < -0.001) {
+            vec4 far_clip = PROJECTION_MATRIX * vec4(v_refl, 0.0);
+            vec2 sky_uv = far_clip.xy / far_clip.w * 0.5 + 0.5;
+            if (all(greaterThan(sky_uv, vec2(0.0))) && all(lessThan(sky_uv, vec2(1.0)))
+                    && textureLod(depth_tex, sky_uv, 0.0).r == 0.0) {
+                ssr_col = textureLod(screen_tex, sky_uv, refl_lod).rgb;
+                ssr_hit = ssr_weight;
             }
         }
     }
@@ -301,6 +347,7 @@ void fragment() {
     vec3 refl_w = reflect(view_dir_w, world_nrm);
     vec3 sky_refl = mix(u_sky_horizon, u_sky_zenith, pow(max(refl_w.y, 0.0), 0.55));
     sky_refl *= mix(0.68, 1.0, smoothstep(-0.22, 0.06, refl_w.y));
+    sky_refl = mix(mix(u_sky_horizon, u_sky_zenith, 2.0 / 2.55), sky_refl, v_support.x);
     vec3 refl_col = mix(mix(sky_refl, ssr_col, clamp(ssr_hit, 0.0, 1.0)), u_fog_color, fog_f);
     vec3 water_col = mix(refracted_col, refl_col, fresnel);
 
@@ -310,13 +357,13 @@ void fragment() {
     float half_len2 = dot(half_raw, half_raw);
     vec3 half_w = half_len2 > 1e-6 ? (half_raw * inversesqrt(half_len2)) : world_nrm;
     float ndh = max(dot(world_nrm, half_w), 0.0);
-    float rough = mix(0.055, 0.16, clamp(froude / 1.35, 0.0, 1.0));
+    float rough = mix(1.0, mix(0.055, 0.16, clamp(froude / 1.35, 0.0, 1.0)), v_support.x);
     float a = rough * rough;
     float a2 = a * a;
     float ggx_denom = ndh * ndh * (a2 - 1.0) + 1.0;
     float ggx_d = a2 / max(3.14159265 * ggx_denom * ggx_denom, 1e-5);
     float vdh = max(dot(-view_dir_w, half_w), 0.0);
-    float spec_f = 0.02 + 0.98 * pow(1.0 - vdh, 5.0);
+    float spec_f = water_fresnel(vdh);
     float k_g = (rough + 1.0) * (rough + 1.0) * 0.125;
     float g_v = ndv / max(ndv * (1.0 - k_g) + k_g, 1e-4);
     float g_l = ndl / max(ndl * (1.0 - k_g) + k_g, 1e-4);

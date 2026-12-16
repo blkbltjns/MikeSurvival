@@ -28,10 +28,12 @@ public sealed partial class GpuWatershedCompute
         }
     }
 
-    private sealed class DisplayView(BasinSnapshot[] snapshots, int revision, (int Step,int ActiveParents,long BasinParents) work) : ILiveWaterView
+    private sealed class DisplayView(BasinSnapshot[] snapshots, int revision, (int Step,int ActiveParents,long BasinParents) work)
+        : ILiveWaterView, IWaterControlSource
     {
         public int PublicationRevision => revision;
         public (int Step,int ActiveParents,long BasinParents) Work => work;
+        public WaterControlReader CaptureWaterControls() => ReaderFor(snapshots);
 
         public bool HasSurfaceWater(Meter xMeters,Meter zMeters) =>
             SampleResident(snapshots,xMeters,zMeters,out var cell) && cell.Depth>0;

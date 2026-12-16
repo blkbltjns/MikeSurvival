@@ -44,13 +44,13 @@ public static class WorldGrid
     public static readonly Meter L4Meters = Meter.Create(162.0);
     /// <summary>L5 (486 m = 3x3 L4 = 9x9 L3) — Voronoi blend half-width.</summary>
     public static readonly Meter L5Meters = Meter.Create(486.0);
-    /// <summary>L6 (1,458 m = 3x3 L5 = 27x27 L3) — Stage B coverage floor / Voronoi apron.</summary>
+    /// <summary>L6 (1,458 m = 3x3 L5 = 27x27 L3) — Watershed collar / Voronoi apron.</summary>
     public static readonly Meter L6Meters = Meter.Create(1458.0);
-    /// <summary>L7 (4,374 m = 3x3 L6).</summary>
+    /// <summary>L7 (4,374 m = 3x3 L6 = 81x81 L3) — Canonical watershed / Stage B sector.</summary>
     public static readonly Meter L7Meters = Meter.Create(4374.0);
-    /// <summary>L8 (13,122 m = 3x3 L7 = 243x243 L3) — Sector / Stage A coverage floor.</summary>
+    /// <summary>L8 (13,122 m = 3x3 L7 = 243x243 L3) — Stage A coverage floor.</summary>
     public static readonly Meter L8Meters = Meter.Create(13122.0);
-    /// <summary>L9 (39,366 m = 3x3 L8) — 3x3 Sector super-block.</summary>
+    /// <summary>L9 (39,366 m = 3x3 L8) — 3x3 Stage A super-block.</summary>
     public static readonly Meter L9Meters = Meter.Create(39366.0);
 
     public static readonly AreaM2 L0AreaM2 = AreaM2.SquareMeters(4.0);
@@ -60,6 +60,8 @@ public static class WorldGrid
     public const int Cells2mPerL3 = 27;
     public const int L3PerL5Axis = 9;
     public const int L3PerL6Axis = 27;
+    public const int L3PerL7Axis = 81;
+    public const int LevelsL7ToL3 = 4;
     public const int L3PerL8Axis = 243;
 
     private static readonly Meter[] SideByLevel =

@@ -16,6 +16,7 @@ public sealed class VoronoiRockiesTerrainTests
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void SameWalkSequenceAndConcurrentReadsAreBitExactZeroMeterDiff()
     {
         using var terrainA = new VoronoiRockiesTerrain(seed: 42);
@@ -70,6 +71,7 @@ public sealed class VoronoiRockiesTerrainTests
     }
 
     [Fact]
+    [Trait("Category", "LongRunning")]
     public void OverlappingExplorationWindowsAndReversedRoutesProduceTheSameTerrain()
     {
         using var walking = new VoronoiRockiesTerrain(42);

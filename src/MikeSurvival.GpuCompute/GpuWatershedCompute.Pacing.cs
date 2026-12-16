@@ -14,8 +14,9 @@ public sealed partial class GpuWatershedCompute
     private sealed class LiveRoutingPacer(GpuWatershedCompute owner, long deadline, long remainingSteps, LivePublisher? display)
     {
         public LivePublisher? Display => display;
+        public bool IsUnpaced => deadline == 0 || _cancelled;
         // [D] Leave scheduling room on the display device, including during catch-up.
-        private double TargetMilliseconds => deadline == 0 || _cancelled ? 100.0 : 4.0;
+        private double TargetMilliseconds => IsUnpaced ? 100.0 : 4.0;
         private long _started;
         private int _packetSteps, _targetSteps;
         private bool _cancelled;
@@ -25,10 +26,30 @@ public sealed partial class GpuWatershedCompute
         public void BeginBasin()
         {
             _packetSteps = 0;
-            _targetSteps = 1;
+            _targetSteps = deadline == 0 ? 16 : 1;
             WaitTime = TimeSpan.Zero;
             Submissions = 0;
             _started = Stopwatch.GetTimestamp();
+        }
+
+        public void BeginBlock()
+        {
+            if (IsUnpaced)
+            {
+                _packetSteps = 0;
+                _started = Stopwatch.GetTimestamp();
+            }
+        }
+
+        public void EndBlockSynced()
+        {
+            if (!IsUnpaced || _packetSteps <= 0) return;
+            long now = Stopwatch.GetTimestamp();
+            double costMs = Math.Max(0.05, Stopwatch.GetElapsedTime(_started, now).TotalMilliseconds);
+            remainingSteps -= _packetSteps;
+            _targetSteps = (int)Math.Clamp(TargetMilliseconds * _packetSteps / costMs, 1, 256);
+            _packetSteps = 0;
+            _started = now;
         }
 
         public void Extend(int steps)
@@ -51,7 +72,7 @@ public sealed partial class GpuWatershedCompute
             if (finalStep)
             {
                 // The caller submits the tail with the retirement and outlet ledger.
-                remainingSteps -= _packetSteps;
+                if (!IsUnpaced) remainingSteps -= _packetSteps;
                 return false;
             }
             return _packetSteps >= _targetSteps;
@@ -61,14 +82,15 @@ public sealed partial class GpuWatershedCompute
         {
             Submissions++;
             long now = Stopwatch.GetTimestamp();
-            double costMs = Stopwatch.GetElapsedTime(_started, now).TotalMilliseconds;
+            double costMs = Math.Max(0.05, Stopwatch.GetElapsedTime(_started, now).TotalMilliseconds);
             double budgetMs = Stopwatch.GetElapsedTime(_started, deadline).TotalMilliseconds
-                * _packetSteps / remainingSteps;
+                * _packetSteps / Math.Max(1L, remainingSteps);
             remainingSteps -= _packetSteps;
-            _targetSteps = (int)Math.Clamp(TargetMilliseconds * _packetSteps / costMs, 1, 48);
+            int maxPacket = IsUnpaced ? 256 : 48;
+            _targetSteps = (int)Math.Clamp(TargetMilliseconds * _packetSteps / costMs, 1, maxPacket);
             _packetSteps = 0;
             _started = now;
-            if (deadline == 0 || _cancelled) return;
+            if (IsUnpaced) return;
             lock (owner._queueLock)
             {
                 if (now >= deadline || owner._disposed != 0 || owner._syncQueue.Count != 0 ||

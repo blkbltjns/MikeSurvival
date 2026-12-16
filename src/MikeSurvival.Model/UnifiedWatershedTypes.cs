@@ -79,9 +79,9 @@ public sealed class UnifiedSubBasinDescriptor
 
     public UnifiedSubBasinDescriptor ForPublicationIn(long sectorX,long sectorZ)
     {
-        if (WorldGrid.ParentCoord(PourPointL3Ix,5)!=sectorX || WorldGrid.ParentCoord(PourPointL3Iz,5)!=sectorZ ||
+        if (WorldGrid.ParentCoord(PourPointL3Ix,WorldGrid.LevelsL7ToL3)!=sectorX || WorldGrid.ParentCoord(PourPointL3Iz,WorldGrid.LevelsL7ToL3)!=sectorZ ||
             Id!=UnifiedSubBasinId.FromPourPoint(PourPointL3Ix,PourPointL3Iz))
-            throw new ArgumentException("An outlet can only publish in its own L8 core.");
+            throw new ArgumentException("An outlet can only publish in its own L7 core.");
         if (PublicationSector==(sectorX,sectorZ)) return this;
         return new(Id,
             OriginXMeters,OriginZMeters,GridWidth,GridHeight,

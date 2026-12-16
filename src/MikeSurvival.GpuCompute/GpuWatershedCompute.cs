@@ -54,6 +54,8 @@ public sealed partial class GpuWatershedCompute : IDisposable, IUnified2mHydrolo
     private sealed record BasinSnapshot(ResidentSubBasin Basin, GpuDynCell[] Data, byte[] BedDelta, WetSnapshot Wet,
         LiveWindow? Window=null,PublishedImage? Image=null,Dictionary<int,DepthEdit>? Edits=null)
     {
+        public long DisplayTerrainRevision { get; init; }
+
         public GpuDynCell Dynamic(int i)
         {
             var cell=Image==null ? Data[i] : Image.Value<GpuDynCell>(Image.Dynamic+32L*i);
@@ -70,11 +72,15 @@ public sealed partial class GpuWatershedCompute : IDisposable, IUnified2mHydrolo
             : Image.Value<GpuAmrCell>(Image.Cells+(long)AmrCellBytes*(cellId-1));
     }
 
+    private sealed class TerrainStamp { public long Revision; }
+
     private sealed partial class ResidentSubBasin
     {
         public BasinSnapshot? Published;
         public UnifiedSubBasinDescriptor Descriptor = null!;
         public GpuStaticCell[] CpuStatics = null!;
+        public TerrainStamp DisplayTerrain = new();
+        public ref long DisplayTerrainRevision => ref DisplayTerrain.Revision;
         public uint[] Profiles = null!;
         public VulkanComputeDevice.GpuBuffer? BufProfiles;
         public double OriginX;
@@ -89,6 +95,7 @@ public sealed partial class GpuWatershedCompute : IDisposable, IUnified2mHydrolo
         public int CellCapacity, HaloCapacity, BedCapacity, BedDonorCapacity;
         public int CommittedCells, CommittedBed, CommittedBedDonors;
         public int ActiveCellsCount;
+        public bool ParentClassInitialized;
         public uint BedEpoch;
         public bool Sparse;
         public L3UpstreamTree UpstreamTree = null!;
@@ -114,6 +121,7 @@ public sealed partial class GpuWatershedCompute : IDisposable, IUnified2mHydrolo
         public VulkanComputeDevice.GpuBuffer? BufParentWork, BufParentClass;
         public VulkanComputeDevice.GpuBuffer? BufBedDonor, BufBedGather, BufBedStamps, BufBedStrips;
         public VulkanComputeDevice.GpuBuffer? BufAmrCtrl, BufL3Churn, BufL3Due;
+        public VulkanComputeDevice.GpuBuffer? BufReclassParents, BufReclassBlocks, BufReclassCtrl;
         public VulkanComputeDevice.GpuBuffer? BufTileFlags, BufTileList, BufIndirectTile, BufInBasinTiles;
         public VulkanComputeDevice.GpuBuffer? BufClimateAccum, BufDirectory, BufLoss, BufMouthOutflow;
         public VulkanComputeDevice.GpuBuffer? BufVertParams, BufSweParams, BufTileParams, BufClipParams;
@@ -264,10 +272,28 @@ public sealed partial class GpuWatershedCompute : IDisposable, IUnified2mHydrolo
         public uint TickOffset;                // @484
         public uint BedEpoch;                  // @488
         public uint BedRequests;               // @492
-        public uint CellCapacity;              // @496
-        public uint ActiveBank;                // @500
+        public uint ErodibleL0Parents;         // @496
+        public uint BedSlotsUsed;              // @500
         public uint MaxWaveCflBits;            // @504
         public uint DryFrontierHits;           // @508 (total = 512 bytes)
+    }
+
+    [StructLayout(LayoutKind.Sequential)]
+    internal unsafe struct GpuReclassControl
+    {
+        public fixed uint ParentDisp[4];        // @0  (16 B)
+        public fixed uint BlockDisp[4];         // @16 (16 B)
+        public fixed uint SuperBlockDisp[4];    // @32 (16 B)
+        public fixed uint BalParentDisp[4];     // @48 (16 B)
+        public fixed uint BalSuperBlockDisp[4]; // @64 (16 B)
+        public uint ParentCount;                // @80
+        public uint BlockCount;                 // @84
+        public uint SuperBlockCount;            // @88
+        public uint BlockEpoch;                 // @92
+        public uint BalChanged;                 // @96
+        public uint Pad0;                       // @100
+        public uint Pad1;                       // @104
+        public uint Pad2;                       // @108 (total = 112 bytes)
     }
 
     private const uint AmrFlagProtectErosion = 0x01u;
@@ -308,7 +334,7 @@ public sealed partial class GpuWatershedCompute : IDisposable, IUnified2mHydrolo
         public uint BedCapacity;       // @104
         public uint BedDonorCapacity;  // @108
         public uint CellCount;         // @112
-        public uint Pad0;              // @116
+        public uint DirLen;            // @116 (directory.Length for packedParentLogical)
         public uint Pad1;              // @120
         public uint Pad2;              // @124 (total = 128 bytes)
     }
@@ -349,6 +375,11 @@ public sealed partial class GpuWatershedCompute : IDisposable, IUnified2mHydrolo
     private const ulong AmrBedDonorDispOffset = 160UL;
     private const ulong AmrBedGatherDispOffset = 176UL;
     private const ulong AmrNextCellDispOffset = 192UL;
+    private const ulong ReclassParentDispOffset = 0UL;
+    private const ulong ReclassBlockDispOffset = 16UL;
+    private const ulong ReclassSuperBlockDispOffset = 32UL;
+    private const ulong ReclassBalParentDispOffset = 48UL;
+    private const ulong ReclassBalSuperBlockDispOffset = 64UL;
 
     private const string ResetIndirectGlsl = @"
 #version 450
@@ -434,6 +465,7 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
     // Exclusive to Watershed2m-GPU thread
     private VulkanComputeDevice? _vk;
     private VulkanComputeDevice.GpuComputePipeline? _plVert;
+    private readonly VulkanComputeDevice.GpuComputePipeline?[] _plGwSeasonal = new VulkanComputeDevice.GpuComputePipeline?[2];
     private VulkanComputeDevice.GpuComputePipeline? _plBuildTiles;
     private readonly VulkanComputeDevice.GpuComputePipeline?[] _plSweTile = new VulkanComputeDevice.GpuComputePipeline?[8];
     private readonly VulkanComputeDevice.GpuComputePipeline?[] _plReclass = new VulkanComputeDevice.GpuComputePipeline?[16];
@@ -805,38 +837,66 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
     // A single layout per family allows descriptor reuse between dispatches.
     // Fix the phase at compile time so discovery does not need to reserve
     // registers for face predictors or the infiltration update.
-    private void CompileRoutingPhases(string glsl, string file, int bindings,
-        VulkanComputeDevice.GpuComputePipeline?[] pipelines)
+    private static void AddRoutingPhaseSpecs(
+        List<VulkanComputeDevice.ComputeShaderSpec> specs,
+        string glsl,
+        string file,
+        int bindings,
+        int count)
     {
         int firstLine = glsl.IndexOf('\n') + 1; // after #version
-        for (int i = 0; i < pipelines.Length; ++i)
+        for (int i = 0; i < count; ++i)
         {
             string source = glsl.Insert(firstLine, $"#define ROUTING_PHASE {i}\n");
-            pipelines[i] = _vk!.CompileComputeShader(source, bindings, pushConstantBytes: 16u, debugName: $"{file}:{i}");
+            specs.Add(new VulkanComputeDevice.ComputeShaderSpec(source, bindings, 16u, $"{file}:{i}"));
         }
     }
 
     private void CompileAllShadersOnWorker(string vertGlsl, string buildGlsl, string sweGlsl, string clipGlsl)
     {
         VulkanComputeDevice vk = _vk!;
-        const int surfaceBindings = 19;
+        const int surfaceBindings = 21;
         const int bedBindings = 14;
-        const int reclassBindings = 20;
+        const int reclassBindings = 24;
         const int liveBindings = 8;
         const int clipBindings = 10;
         const uint sharedBytes = 16384u;
-        vk.CheckComputeLimits(16, 16, sharedBytes, 20);
+        vk.CheckComputeLimits(16, 16, sharedBytes, 24);
         _groundClock = vk.CreateStorageBuffer(32UL, indirect: true);
-        _plVert = vk.CompileComputeShader(vertGlsl, storageBindingCount: 11, pushConstantBytes: 4u, debugName: "watershed_2m_vertical.glsl");
-        _plBuildTiles = vk.CompileComputeShader(buildGlsl, storageBindingCount: 4, pushConstantBytes: 0u, debugName: "watershed_2m_build_tiles.glsl");
-        CompileRoutingPhases(sweGlsl, "watershed_2m_surface_swe.glsl", surfaceBindings, _plSweTile);
-        CompileRoutingPhases(EmbeddedShaders.Load("watershed_2m_reclassify.glsl"), "watershed_2m_reclassify.glsl", reclassBindings, _plReclass);
-        _plLive = vk.CompileComputeShader(EmbeddedShaders.Load("watershed_2m_live.glsl"), liveBindings,
-            pushConstantBytes: 20u, debugName: "watershed_2m_live.glsl");
-        _plPackClip = vk.CompileComputeShader(clipGlsl, storageBindingCount: clipBindings, pushConstantBytes: 0u, debugName: "watershed_2m_pack_clipmap.glsl");
-        _plResetInd = vk.CompileComputeShader(ResetIndirectGlsl, storageBindingCount: 1, pushConstantBytes: 0u, debugName: "reset_indirect");
-        CompileRoutingPhases(EmbeddedShaders.Load("watershed_2m_bedload.glsl"), "watershed_2m_bedload.glsl", bedBindings, _plBed);
-        _plResetMouth = vk.CompileComputeShader(ResetMouthGlsl, storageBindingCount: 1, pushConstantBytes: 0u, debugName: "reset_mouth");
+
+        string gwSeasonalGlsl = EmbeddedShaders.Load("watershed_2m_gw_seasonal.glsl");
+        int gwFirstLine = gwSeasonalGlsl.IndexOf('\n') + 1;
+        string reclassGlsl = EmbeddedShaders.Load("watershed_2m_reclassify.glsl");
+        string liveGlsl = EmbeddedShaders.Load("watershed_2m_live.glsl");
+        string bedGlsl = EmbeddedShaders.Load("watershed_2m_bedload.glsl");
+
+        var specs = new List<VulkanComputeDevice.ComputeShaderSpec>(40)
+        {
+            new(vertGlsl, 11, 4u, "watershed_2m_vertical.glsl"),
+        };
+        for (int p = 0; p < _plGwSeasonal.Length; p++)
+            specs.Add(new(gwSeasonalGlsl.Insert(gwFirstLine, $"#define SEASONAL_PHASE {p}\n"), 11, 16u, $"watershed_2m_gw_seasonal.glsl:{p}"));
+        specs.Add(new(buildGlsl, 4, 0u, "watershed_2m_build_tiles.glsl"));
+        AddRoutingPhaseSpecs(specs, sweGlsl, "watershed_2m_surface_swe.glsl", surfaceBindings, _plSweTile.Length);
+        AddRoutingPhaseSpecs(specs, reclassGlsl, "watershed_2m_reclassify.glsl", reclassBindings, _plReclass.Length);
+        specs.Add(new(liveGlsl, liveBindings, 20u, "watershed_2m_live.glsl"));
+        specs.Add(new(clipGlsl, clipBindings, 0u, "watershed_2m_pack_clipmap.glsl"));
+        specs.Add(new(ResetIndirectGlsl, 1, 0u, "reset_indirect"));
+        AddRoutingPhaseSpecs(specs, bedGlsl, "watershed_2m_bedload.glsl", bedBindings, _plBed.Length);
+        specs.Add(new(ResetMouthGlsl, 1, 0u, "reset_mouth"));
+
+        VulkanComputeDevice.GpuComputePipeline[] compiled = vk.CompileComputeShadersParallel(CollectionsMarshal.AsSpan(specs));
+        int cursor = 0;
+        _plVert = compiled[cursor++];
+        for (int p = 0; p < _plGwSeasonal.Length; p++) _plGwSeasonal[p] = compiled[cursor++];
+        _plBuildTiles = compiled[cursor++];
+        for (int i = 0; i < _plSweTile.Length; i++) _plSweTile[i] = compiled[cursor++];
+        for (int i = 0; i < _plReclass.Length; i++) _plReclass[i] = compiled[cursor++];
+        _plLive = compiled[cursor++];
+        _plPackClip = compiled[cursor++];
+        _plResetInd = compiled[cursor++];
+        for (int i = 0; i < _plBed.Length; i++) _plBed[i] = compiled[cursor++];
+        _plResetMouth = compiled[cursor++];
     }
 
     /// <summary>
@@ -864,18 +924,19 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
     }
 
     private readonly record struct SeasonalStart(RockiesWeatherModel Weather, int StartDay,
-        int TargetDay, double TargetHour, double WorldSeconds);
+        int TargetDay, double TargetHour, double WorldSeconds, bool RunStage2 = true);
 
     /// <summary>Load a new watershed and finish its weather history before publishing residency.</summary>
     public void LoadAndSpinUpWatershed(Func<UnifiedBasinStaticGrid> assemble, RockiesWeatherModel weather,
-        int startDayOfYear, int targetDayOfYear, double targetHourOfDay, double targetWorldTimeSec)
+        int startDayOfYear, int targetDayOfYear, double targetHourOfDay, double targetWorldTimeSec,
+        bool runStage2 = true)
     {
         ArgumentNullException.ThrowIfNull(assemble);
         ArgumentNullException.ThrowIfNull(weather);
         var input = PrepareFreshWatershed(assemble);
-        if ((long)input.Statics.Length * Marshal.SizeOf<GpuDynCell>() > Array.MaxLength)
+        if (input.Statics.Length >= 4_000_000)
             GC.Collect(GC.MaxGeneration, GCCollectionMode.Aggressive, blocking: true, compacting: true);
-        var start = new SeasonalStart(weather, startDayOfYear, targetDayOfYear, targetHourOfDay, targetWorldTimeSec);
+        var start = new SeasonalStart(weather, startDayOfYear, targetDayOfYear, targetHourOfDay, targetWorldTimeSec, runStage2);
         RunOnGpuThread(() =>
         {
             if (_residentBasins.ContainsKey(input.Descriptor.Id) || _pages.ContainsKey(input.Descriptor.Id))
@@ -981,6 +1042,8 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
             page.State.Image==null ? page.State.Data : null, page.Tiles, old.Profiles,
             page.State.Image==null ? page.State.BedDelta : null, page.State.Wet, old.Directory,
             image:page.State.Image);
+        // Restored basins share CPU statics with retained pre-eviction readers.
+        b.DisplayTerrain = old.DisplayTerrain;
         try
         {
             _vk!.BufferUpdate(b.BufLoss!,0UL,page.Loss);
@@ -1306,7 +1369,7 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
 
             // Accumulation is enabled only during an explicit climate summary.
             b.BufClimateAccum = vk.CreateStorageBuffer(16);
-            b.BufLoss = vk.CreateStorageBuffer((ulong)LossBytes(b.CellCount),preferHost:start is null && dynamicBytes>(ulong)Array.MaxLength);
+            b.BufLoss = vk.CreateStorageBuffer((ulong)LossBytes(b.CellCount), preferHost: start is null && dynamicBytes > (ulong)Array.MaxLength);
             vk.BufferClear(b.BufLoss,0UL,(ulong)LossBytes(b.CellCount));
 
             var outlets = new uint[OutletWords*Math.Max(1,desc.OutflowCells.Length)];
@@ -1357,7 +1420,7 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
             {
                 int days = (climate.TargetDay - climate.StartDay + 365) % 365;
                 RunSeasonalSpinupOnWorker(b, climate.Weather, climate.StartDay, days, climate.TargetHour,
-                    readbackClimateSummary: false, runStage2CanonicalSwe: true,
+                    readbackClimateSummary: false, runStage2CanonicalSwe: climate.RunStage2,
                     targetWorldTimeSec: climate.WorldSeconds, beginRouting: BeginRouting);
             }
             else BeginRouting();
@@ -1407,7 +1470,9 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
                 b.BufBedDonor!,        // 15: stress-compacted bedload donor parents
                 b.BufBedGather!,       // 16: deduplicated bedload gather parents
                 b.BufBedStamps!,       // 17: donor/gather bedEpoch stamps
-                b.BufTileFlags!);      // 18: 16x16 parent tile flags
+                b.BufTileFlags!,       // 18: 16x16 parent tile flags
+                b.BufReclassParents!,  // 19: compacted active parent indices
+                b.BufReclassCtrl!);    // 20: compact reclassify/sync indirect control
 
         for (int dynCurr = 0; dynCurr < 2; dynCurr++)
         {
@@ -1462,7 +1527,11 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
                         b.BufHalo!,                // 16: HaloLists
                         b.BufFineParents!,         // 17: FineParents
                         b.BufL3Due!,               // 18: L3 due flags (4 B/L3)
-                        b.BufL3Churn!);            // 19: L3 churn counters (8 B/L3)
+                        b.BufL3Churn!,             // 19: L3 churn counters (8 B/L3)
+                        b.BufReclassParents!,      // 20: compacted active parent indices
+                        b.BufReclassBlocks!,       // 21: 8x8 block stamps + candidate + supercell lists
+                        b.BufReclassCtrl!,         // 22: compact reclassify indirect control
+                        b.BufTileList!);           // 23: active + halo 16x16 tile list for sparse initMode
                 }
 
                 b.UsLive[bank, dynCurr] = vk.CreateDescriptorSet(
@@ -1532,6 +1601,9 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
                 vk.BufferClear(b.BufBedStamps!, 0UL, AmrBedStampBytes * (ulong)b.CellCount);
                 vk.BufferClear(b.BufAmrCtrl!, 0UL, AmrControlBytes);
                 vk.BufferClear(b.BufL3Churn!, 0UL, 8UL * (ulong)b.L3Count);
+                ulong blockCount8 = Math.Max(1UL, (ulong)((b.Width + 7) >> 3) * (ulong)((b.Height + 7) >> 3));
+                vk.BufferClear(b.BufReclassBlocks!, 0UL, 4UL * blockCount8);
+                vk.BufferClear(b.BufReclassCtrl!, 0UL, AmrReclassControlBytes);
                 b.UpstreamTree.Reset();
                 UploadL3DueOnWorker(b);
                 if (b.InBasinTileFlagsBytes != null && b.InBasinTileFlagsBytes.Length == tileBytes)
@@ -1657,7 +1729,8 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
         double curSimSec = double.IsNaN(targetWorldTimeSec)
             ? weather.SimTimeSeconds.Seconds().ToDisplayDouble()
             : targetWorldTimeSec;
-        double spinupStartWtSec = runStage2CanonicalSwe ? (curSimSec - totalSec) : curSimSec;
+        bool isClimateSummaryMode = readbackClimateSummary;
+        double spinupStartWtSec = isClimateSummaryMode ? curSimSec : (curSimSec - totalSec);
         double minuteSec = UnifiedWatershedConstants.CanonicalVerticalDtSec.Seconds().ToDisplayDouble();
         double routeEndSec = Math.Floor(curSimSec / minuteSec) * minuteSec;
         int minuteCount = runStage2CanonicalSwe
@@ -1666,16 +1739,17 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
         double routeStartSec = routeEndSec - minuteCount * minuteSec;
         double stage1EndSec = runStage2CanonicalSwe ? Math.Max(0, routeStartSec - spinupStartWtSec) : totalSec;
         ComputeWeatherEpoch(weather, out int solarAnchorDoy, out double solarAnchorHour);
-        if (!runStage2CanonicalSwe)
+        if (isClimateSummaryMode)
         {
             solarAnchorDoy = startDayOfYear;
             solarAnchorHour = 0.0;
         }
 
         // Never mutate weather.Override on worker threads . Pass explicit stateless weatherOverride to SampleAt!
-        RockiesWeatherOverride? stage1Override = runStage2CanonicalSwe ? RockiesWeatherOverride.Auto : (RockiesWeatherOverride?)null;
+        RockiesWeatherOverride? stage1Override = isClimateSummaryMode ? (RockiesWeatherOverride?)null : RockiesWeatherOverride.Auto;
 
         LastSeasonalSubmissions = 0;
+        SeasonalFallbackCount = 0;
         double cursorSec = 0.0;
         while (cursorSec + 1.0 < stage1EndSec)
         {
@@ -1720,7 +1794,7 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
         }
         else
         {
-            uint bytes = (uint)b.CellCount * (uint)Marshal.SizeOf<GpuDynCell>();
+            ulong bytes = (ulong)b.CellCount * (ulong)Marshal.SizeOf<GpuDynCell>();
             _vk!.BufferCopy(b.BufDyn[b.CurrBuf]!, b.BufDyn[b.PrevBuf]!, 0UL, 0UL, bytes);
             _vk!.Submit();
             _vk!.Sync();
@@ -1878,6 +1952,7 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
                 _editedBasins.Add(b.Descriptor.Id);
                 _unpublishedTerrainInput = true;
                 float change = (float)deltaElevMeters.Meters().ToDisplayDouble();
+                Interlocked.Increment(ref b.DisplayTerrainRevision);
                 b.CpuStatics[idx].Elev += change;
                 if (earth)
                 {
@@ -1904,6 +1979,7 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
                 if ((b.CpuStatics[idx].PackedBioFlags & 0x01000000u)==0) continue;
                 _editedBasins.Add(b.Descriptor.Id);
                 float change = (float)deltaElevMeters.Meters().ToDisplayDouble();
+                Interlocked.Increment(ref b.DisplayTerrainRevision);
                 b.CpuStatics[idx].Elev += change;
                 if (earth)
                 {
@@ -2108,6 +2184,15 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
         }
         if (!_activeOnly)
             foreach (var page in _pages.Values) snapshots[k++] = page.State;
+        // Edits and publication share this worker. Retained display windows keep
+        // their own revision even when the dynamic buffers have not changed.
+        for (int i=0; i<snapshots.Length; ++i)
+        {
+            var snap = snapshots[i];
+            long revision = snap.Basin.DisplayTerrainRevision;
+            if (revision != snap.DisplayTerrainRevision)
+                snapshots[i] = snap with { DisplayTerrainRevision = revision };
+        }
         Array.Sort(snapshots,(a,b)=>a.Basin.Descriptor.Id.Value.CompareTo(b.Basin.Descriptor.Id.Value));
         _publishedMinute = _primaryBasin?.LastCanonicalMinute ?? -1;
         _unpublishedTerrainInput = false;
@@ -2589,6 +2674,13 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
         return ctrl;
     }
 
+    private GpuAmrControl EndListAndReadAmrControl(ResidentSubBasin b)
+    {
+        GpuAmrControl ctrl = default;
+        _vk!.EndListAndRead(b.BufAmrCtrl!, 0UL, MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref ctrl, 1)));
+        return ctrl;
+    }
+
     private static uint ComputeMaxK(uint localStepInMacro, uint maxClock)
     {
         if (maxClock == 0u) return 0u;
@@ -2614,22 +2706,61 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
         uint currentTick,
         float checkDtSec,
         uint maxLevel,
-        uint maxClock)
+        uint maxClock,
+        uint activeTileCount = 0u,
+        uint blockTicksForDt = 0u)
     {
         var vk = _vk!;
         var recSet = b.UsReclass[b.ActiveBank, b.CurrBuf]!;
-        uint parentCount = checked((uint)b.Width * (uint)b.Height);
-        uint blockX = (uint)((b.Width + 7) >> 3);
-        uint blockY = (uint)((b.Height + 7) >> 3);
-        uint modeFlags = (initMode ? 1u : 0u) | (firstWindow ? 2u : 0u) | (forceAllDue ? 4u : 0u);
-        uint dtBits = BitConverter.SingleToUInt32Bits(checkDtSec);
-        Span<uint> pc = stackalloc uint[] { 0u, modeFlags, currentTick, dtBits };
+        uint parentCount = (uint)b.CellCount;
+        uint modeFlags = (initMode ? 1u : 0u)
+            | (firstWindow ? 2u : 0u)
+            | (forceAllDue ? 4u : 0u)
+            | (blockTicksForDt > 0u ? 8u : 0u);
+        uint dtBits = blockTicksForDt > 0u ? blockTicksForDt : BitConverter.SingleToUInt32Bits(checkDtSec);
+        Span<uint> pc = stackalloc uint[] { 1u, modeFlags, currentTick, dtBits };
 
-        // Stage 0: parent spatial level + stats snapshot (and initMode reconciliation + deepestBits)
+        // Stage 15 (stageArg=1): EvalPrep — reset eval counters & bump 8x8 block epoch
+        vk.BindPipeline(_plReclass[15]!);
+        vk.BindDescriptorSet(recSet);
+        vk.PushConstants(MemoryMarshal.AsBytes(pc));
+        vk.Dispatch(1u, 1u, 1u);
+        vk.ComputeListAddBarrier();
+
+        // Stage 0: parent spatial level + stats snapshot + mark active/collar 8x8 blocks
+        // First initMode scans all parents once to establish drySt across the whole basin;
+        // subsequent initModes scan only active+halo 16x16 tiles (BufTileList); mid-window scans reclassParents[].
+        bool sparseInit = initMode && b.ParentClassInitialized && activeTileCount > 0u
+            && (ulong)activeTileCount * 256UL < (ulong)parentCount;
+        pc[0] = sparseInit ? 1u : 0u;
         vk.BindPipeline(_plReclass[0]!);
         vk.BindDescriptorSet(recSet);
         vk.PushConstants(MemoryMarshal.AsBytes(pc));
-        Dispatch1D(parentCount, 128u);
+        if (initMode)
+        {
+            if (sparseInit)
+            {
+                Dispatch1D(activeTileCount * 256u, 128u);
+            }
+            else
+            {
+                Dispatch1D(parentCount, 128u);
+                b.ParentClassInitialized = true;
+            }
+            vk.ComputeListAddBarrier();
+        }
+        else
+        {
+            vk.DispatchIndirect(b.BufReclassCtrl!, ReclassParentDispOffset);
+            vk.ComputeListAddBarrier(afterIndirect: true);
+        }
+
+        // Stage 15 (stageArg=2): pack blockDisp from blockCount & reset parentCount/superBlockCount
+        pc[0] = 2u;
+        vk.BindPipeline(_plReclass[15]!);
+        vk.BindDescriptorSet(recSet);
+        vk.PushConstants(MemoryMarshal.AsBytes(pc));
+        vk.Dispatch(1u, 1u, 1u);
         vk.ComputeListAddBarrier();
 
         // On initMode, immediately refine base dt_sec & ctrl.ticks BEFORE Stage 5 selects LTS clocks
@@ -2644,23 +2775,42 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
             vk.ComputeListAddBarrier();
         }
 
-        // Stage 1: dry-collar admission + neighbor mobilize + Fast Variation + bank sill guard
+        // Stage 1 (8x8 blocks): dry-collar admission + neighbor mobilize + Fast Variation + bank sill guard + compact reclassParents[]
         pc[0] = 0u;
         vk.BindPipeline(_plReclass[1]!);
         vk.BindDescriptorSet(recSet);
         vk.PushConstants(MemoryMarshal.AsBytes(pc));
-        Dispatch1D(parentCount, 128u);
+        vk.DispatchIndirect(b.BufReclassCtrl!, ReclassBlockDispOffset);
+        vk.ComputeListAddBarrier(afterIndirect: true);
+
+        // Stage 15 (stageArg=3): pack parentDisp from parentCount
+        pc[0] = 3u;
+        vk.BindPipeline(_plReclass[15]!);
+        vk.BindDescriptorSet(recSet);
+        vk.PushConstants(MemoryMarshal.AsBytes(pc));
+        vk.Dispatch(1u, 1u, 1u);
         vk.ComputeListAddBarrier();
 
-        // Stage 2: quadtree spatial merge-up (stateB -> stateA; also copies stateB -> stateA when maxLevel < 3)
+        // Stage 2 (8x8 blocks): quadtree spatial merge-up (stateB -> stateA) + compact superBlocks8[]
+        pc[0] = 0u;
         vk.BindPipeline(_plReclass[2]!);
         vk.BindDescriptorSet(recSet);
         vk.PushConstants(MemoryMarshal.AsBytes(pc));
-        vk.Dispatch(blockX, blockY, 1u);
+        vk.DispatchIndirect(b.BufReclassCtrl!, ReclassBlockDispOffset);
+        vk.ComputeListAddBarrier(afterIndirect: true);
+
+        // Stage 15 (stageArg=4): pack superBlockDisp from superBlockCount
+        pc[0] = 4u;
+        vk.BindPipeline(_plReclass[15]!);
+        vk.BindDescriptorSet(recSet);
+        vk.PushConstants(MemoryMarshal.AsBytes(pc));
+        vk.Dispatch(1u, 1u, 1u);
         vk.ComputeListAddBarrier();
 
-        // Stages 3 + 4: 2:1 spatial balance + supercell block sync (even iterations end in stateA)
-        uint spatialIters = maxLevel >= 3u ? 6u : (maxLevel >= 1u ? 2u : 0u);
+        // Stages 3 + 4: 2:1 spatial balance (reclassParents[]) + supercell block sync (superBlocks8[])
+        // 4 iterations is mathematically complete for maxLevel <= 5 (even -> ends on stateA);
+        // Stage 15 (stageArg=5) zeroes balParentDisp/balSuperBlockDisp early once balChanged == 0.
+        uint spatialIters = maxLevel >= 3u ? 4u : (maxLevel >= 1u ? 2u : 0u);
         for (uint it = 0u; it < spatialIters; it++)
         {
             uint parity = it & 1u;
@@ -2668,8 +2818,8 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
             vk.BindPipeline(_plReclass[3]!);
             vk.BindDescriptorSet(recSet);
             vk.PushConstants(MemoryMarshal.AsBytes(pc));
-            Dispatch1D(parentCount, 128u);
-            vk.ComputeListAddBarrier();
+            vk.DispatchIndirect(b.BufReclassCtrl!, ReclassBalParentDispOffset);
+            vk.ComputeListAddBarrier(afterIndirect: maxLevel < 3u);
 
             if (maxLevel >= 3u)
             {
@@ -2677,7 +2827,17 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
                 vk.BindPipeline(_plReclass[4]!);
                 vk.BindDescriptorSet(recSet);
                 vk.PushConstants(MemoryMarshal.AsBytes(pc));
-                vk.Dispatch(blockX, blockY, 1u);
+                vk.DispatchIndirect(b.BufReclassCtrl!, ReclassBalSuperBlockDispOffset);
+                vk.ComputeListAddBarrier(afterIndirect: true);
+            }
+
+            if (it + 1u < spatialIters)
+            {
+                pc[0] = 5u;
+                vk.BindPipeline(_plReclass[15]!);
+                vk.BindDescriptorSet(recSet);
+                vk.PushConstants(MemoryMarshal.AsBytes(pc));
+                vk.Dispatch(1u, 1u, 1u);
                 vk.ComputeListAddBarrier();
             }
         }
@@ -2687,10 +2847,11 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
         vk.BindPipeline(_plReclass[5]!);
         vk.BindDescriptorSet(recSet);
         vk.PushConstants(MemoryMarshal.AsBytes(pc));
-        Dispatch1D(parentCount, 128u);
-        vk.ComputeListAddBarrier();
+        vk.DispatchIndirect(b.BufReclassCtrl!, ReclassParentDispOffset);
+        vk.ComputeListAddBarrier(afterIndirect: maxClock > 0u);
 
-        // Stages 6 + 7: supercell clock min-sync + 2:1 clock balance (ends in stateA)
+        // Stages 6 + 7: supercell clock min-sync (superBlocks8[]) + 2:1 clock balance (reclassParents[])
+        // 4 iterations is mathematically complete for maxClock <= 4 (2 for maxClock <= 2); early-exit on balChanged == 0.
         if (maxClock > 0u)
         {
             if (maxLevel >= 3u)
@@ -2699,19 +2860,27 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
                 vk.BindPipeline(_plReclass[6]!);
                 vk.BindDescriptorSet(recSet);
                 vk.PushConstants(MemoryMarshal.AsBytes(pc));
-                vk.Dispatch(blockX, blockY, 1u);
-                vk.ComputeListAddBarrier();
+                vk.DispatchIndirect(b.BufReclassCtrl!, ReclassSuperBlockDispOffset);
+                vk.ComputeListAddBarrier(afterIndirect: true);
             }
 
-            for (uint it = 0u; it < 6u; it++)
+            pc[0] = 6u; // reset balParentDisp/balSuperBlockDisp & balChanged = 0
+            vk.BindPipeline(_plReclass[15]!);
+            vk.BindDescriptorSet(recSet);
+            vk.PushConstants(MemoryMarshal.AsBytes(pc));
+            vk.Dispatch(1u, 1u, 1u);
+            vk.ComputeListAddBarrier();
+
+            uint clockIters = maxClock <= 2u ? 2u : 4u;
+            for (uint it = 0u; it < clockIters; it++)
             {
                 uint parity = it & 1u;
                 pc[0] = parity;
                 vk.BindPipeline(_plReclass[7]!);
                 vk.BindDescriptorSet(recSet);
                 vk.PushConstants(MemoryMarshal.AsBytes(pc));
-                Dispatch1D(parentCount, 128u);
-                vk.ComputeListAddBarrier();
+                vk.DispatchIndirect(b.BufReclassCtrl!, ReclassBalParentDispOffset);
+                vk.ComputeListAddBarrier(afterIndirect: maxLevel < 3u);
 
                 if (maxLevel >= 3u)
                 {
@@ -2719,7 +2888,17 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
                     vk.BindPipeline(_plReclass[6]!);
                     vk.BindDescriptorSet(recSet);
                     vk.PushConstants(MemoryMarshal.AsBytes(pc));
-                    vk.Dispatch(blockX, blockY, 1u);
+                    vk.DispatchIndirect(b.BufReclassCtrl!, ReclassBalSuperBlockDispOffset);
+                    vk.ComputeListAddBarrier(afterIndirect: true);
+                }
+
+                if (it + 1u < clockIters)
+                {
+                    pc[0] = 5u;
+                    vk.BindPipeline(_plReclass[15]!);
+                    vk.BindDescriptorSet(recSet);
+                    vk.PushConstants(MemoryMarshal.AsBytes(pc));
+                    vk.Dispatch(1u, 1u, 1u);
                     vk.ComputeListAddBarrier();
                 }
             }
@@ -2730,8 +2909,8 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
         vk.BindPipeline(_plReclass[14]!);
         vk.BindDescriptorSet(recSet);
         vk.PushConstants(MemoryMarshal.AsBytes(pc));
-        Dispatch1D(parentCount, 128u);
-        vk.ComputeListAddBarrier();
+        vk.DispatchIndirect(b.BufReclassCtrl!, ReclassParentDispOffset);
+        vk.ComputeListAddBarrier(afterIndirect: true);
     }
 
     private void RecordReclassifyRebuild(
@@ -2744,24 +2923,23 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
     {
         var vk = _vk!;
         var recSet = b.UsReclass[b.ActiveBank, b.CurrBuf]!;
-        uint parentCount = checked((uint)b.Width * (uint)b.Height);
         uint modeFlags = (initMode ? 1u : 0u) | (firstWindow ? 2u : 0u);
         uint dtBits = BitConverter.SingleToUInt32Bits(checkDtSec);
         Span<uint> pc = stackalloc uint[] { 0u, modeFlags, currentTick, dtBits };
         ReadOnlySpan<byte> pcBytes = MemoryMarshal.AsBytes(pc);
 
-        // Stage 15: reset output counters
+        // Stage 15 (stageArg=0): reset output counters
         vk.BindPipeline(_plReclass[15]!);
         vk.BindDescriptorSet(recSet);
         vk.PushConstants(pcBytes);
         vk.Dispatch(1u, 1u, 1u);
         vk.ComputeListAddBarrier();
 
-        // Stage 8: count cells per clock bin, level, and L0/L1 fine parents
+        // Stage 8 (stageArg=0): count cells per clock bin, level, L0/L1 fine parents, and erodibleL0Parents
         vk.BindPipeline(_plReclass[8]!);
         vk.BindDescriptorSet(recSet);
         vk.PushConstants(pcBytes);
-        Dispatch1D(parentCount, 128u);
+        vk.DispatchIndirect(b.BufReclassCtrl!, ReclassParentDispOffset);
         vk.ComputeListAddBarrier();
 
         // Stage 9: prefix sums + soilDisp + nextCellDisp
@@ -2775,7 +2953,7 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
         vk.BindPipeline(_plReclass[10]!);
         vk.BindDescriptorSet(recSet);
         vk.PushConstants(pcBytes);
-        Dispatch1D(parentCount, 128u);
+        vk.DispatchIndirect(b.BufReclassCtrl!, ReclassParentDispOffset);
         vk.ComputeListAddBarrier();
 
         // Stage 11: volume-conserving transfer + halo detection
@@ -2784,6 +2962,15 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
         vk.PushConstants(pcBytes);
         vk.DispatchIndirect(b.BufAmrCtrl!, AmrNextCellDispOffset);
         vk.ComputeListAddBarrier(afterIndirect: true);
+
+        // Stage 8 (stageArg=1): post-Stage-11 cleanup — clear old dirCur[] bank & retired ParentClass entries
+        pc[0] = 1u;
+        vk.BindPipeline(_plReclass[8]!);
+        vk.BindDescriptorSet(recSet);
+        vk.PushConstants(MemoryMarshal.AsBytes(pc));
+        vk.DispatchIndirect(b.BufReclassCtrl!, ReclassParentDispOffset);
+        vk.ComputeListAddBarrier(afterIndirect: true);
+        pc[0] = 0u;
 
         if (maxClock > 0u)
         {
@@ -2806,7 +2993,6 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
     private void RecordSyncToDyn(ResidentSubBasin b, uint executedTicks, uint effectiveMaxClock)
     {
         var vk = _vk!;
-        uint parentCount = checked((uint)b.Width * (uint)b.Height);
         var syncSet = b.UsSwe[b.ActiveBank, b.CurrBuf]!;
 
         // Pass 0: read active cells & ParentWork, write BufDyn[CurrBuf] & tile_active (resets activeParents = 0)
@@ -2814,7 +3000,7 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
         vk.BindPipeline(_plSweTile[7]!);
         vk.BindDescriptorSet(syncSet);
         vk.PushConstants(MemoryMarshal.AsBytes(pc0));
-        Dispatch1D(parentCount, 128u);
+        vk.DispatchIndirect(b.BufReclassCtrl!, ReclassParentDispOffset);
         vk.ComputeListAddBarrier();
 
         // Pass 1: race-free dry retirement in BufDir[ActiveBank] and count remaining wet parents
@@ -2822,15 +3008,27 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
         vk.BindPipeline(_plSweTile[7]!);
         vk.BindDescriptorSet(syncSet);
         vk.PushConstants(MemoryMarshal.AsBytes(pc1));
-        Dispatch1D(parentCount, 128u);
-        vk.ComputeListAddBarrier();
+        vk.DispatchIndirect(b.BufReclassCtrl!, ReclassParentDispOffset);
+        vk.ComputeListAddBarrier(afterIndirect: true);
+
+        // Pass 2 (Reclassify Stage 8 stageArg=2): reset ParentClass to drySt for every retired parent
+        // so sparse initMode never sees stale non-dry ParentClass entries on re-wetted tiles.
+        Span<uint> pc2 = stackalloc uint[] { 2u, 0u, executedTicks, 0u };
+        vk.BindPipeline(_plReclass[8]!);
+        vk.BindDescriptorSet(b.UsReclass[b.ActiveBank, b.CurrBuf]!);
+        vk.PushConstants(MemoryMarshal.AsBytes(pc2));
+        vk.DispatchIndirect(b.BufReclassCtrl!, ReclassParentDispOffset);
+        vk.ComputeListAddBarrier(afterIndirect: true);
     }
 
     private unsafe int RouteWaterAndSediment(ResidentSubBasin b, float dtSec, int substeps, LiveRoutingPacer pacer, bool firstWindow)
     {
         var vk = _vk!;
+        Span<uint> tileInd = stackalloc uint[4];
+        vk.BufferGetData(b.BufIndirectTile!, 0UL, MemoryMarshal.AsBytes(tileInd));
+        uint activeTileCount = tileInd[3];
         // No active tiles and no retained active surface cells means every hydraulic dispatch would be empty.
-        if (BitConverter.ToUInt32(vk.BufferGetData(b.BufIndirectTile!, 0, 4), 0) == 0 && b.ActiveCellsCount == 0)
+        if (tileInd[0] == 0u && b.ActiveCellsCount == 0)
         {
             pacer.Skip(substeps);
             return 1;
@@ -2842,6 +3040,10 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
             UploadL3DueOnWorker(b);
             vk.BufferClear(b.BufL3Churn!, 0UL, 8UL * (ulong)b.L3Count);
         }
+        else if (b.UpstreamTree.MarkAllEvaluated())
+        {
+            UploadL3DueOnWorker(b);
+        }
 
         uint currentMaxClock = substeps < 16
             ? ((substeps & 1) != 0 ? 0u : Math.Min(4u, (uint)BitOperations.TrailingZeroCount((uint)substeps)))
@@ -2849,7 +3051,7 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
 
         var sweParams = BuildSweParams(b, dtSec, (uint)substeps);
         sweParams.MaxClock = currentMaxClock;
-        vk.BufferUpdate(b.BufSweParams!, 0UL, StructToBytes(sweParams));
+        vk.BufferUpdate(b.BufSweParams!, 0UL, MemoryMarshal.AsBytes(MemoryMarshal.CreateReadOnlySpan(ref sweParams, 1)));
 
         ReadOnlySpan<uint> ctrlTail = stackalloc uint[]
         {
@@ -2859,8 +3061,8 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
             0u,                   // @484 TickOffset
             b.BedEpoch,           // @488 BedEpoch
             0u,                   // @492 BedRequests
-            (uint)b.CellCapacity, // @496 CellCapacity
-            (uint)b.ActiveBank,   // @500 ActiveBank
+            0u,                   // @496 ErodibleL0Parents
+            0u,                   // @500 BedSlotsUsed
             0u,                   // @504 MaxWaveCflBits
             0u,                   // @508 DryFrontierHits
         };
@@ -2869,10 +3071,9 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
         // Initial discovery / reconciliation + pre-clock tick-0 wave check
         vk.ComputeListBegin();
         RecordReclassifyEval(b, initMode: true, firstWindow: firstWindow, forceAllDue: true,
-            currentTick: 0u, checkDtSec: 0.25f, maxLevel: sweParams.MaxLevel, maxClock: currentMaxClock);
-        vk.ComputeListEnd();
-
-        GpuAmrControl ctrl = ReadAmrControl(b);
+            currentTick: 0u, checkDtSec: 0.25f, maxLevel: sweParams.MaxLevel, maxClock: currentMaxClock,
+            activeTileCount: activeTileCount);
+        GpuAmrControl ctrl = EndListAndReadAmrControl(b);
         if (ctrl.Ticks == uint.MaxValue)
             throw new InvalidOperationException("Hydraulic clock exceeded representable tick count.");
         if (ctrl.TotalCellsNeeded > (uint)b.CellCapacity)
@@ -2883,10 +3084,8 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
         vk.ComputeListBegin();
         RecordReclassifyRebuild(b, initMode: true, firstWindow: firstWindow,
             currentTick: 0u, checkDtSec: 0.25f, maxClock: currentMaxClock);
-        vk.ComputeListEnd();
         b.ActiveBank ^= 1;
-
-        ctrl = ReadAmrControl(b);
+        ctrl = EndListAndReadAmrControl(b);
         b.ActiveCellsCount = (int)ctrl.ActiveCells;
         b.BedEpoch = ctrl.BedEpoch;
 
@@ -2903,12 +3102,12 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
         uint knownTicks = ctrl.Ticks;
         float currentDt = (float)((double)dtSec * substeps / knownTicks);
         uint activeL0Parents = ctrl.LevelCounts[0] / 16u;
-        int knownBedUsed = b.Sparse
-            ? BitConverter.ToInt32(vk.BufferGetData(b.BufBedDelta!, 12UL * (ulong)b.CellCount, 4), 0)
-            : 0;
+        uint erodibleL0Parents = ctrl.ErodibleL0Parents;
+        int knownBedUsed = (int)ctrl.BedSlotsUsed;
         int highestClk = HighestActiveClock(in ctrl, currentMaxClock);
         int syncPeriod = 1 << highestClk;
         int quarterSecTicks = Math.Max(1, (int)Math.Round(0.25 / currentDt));
+        int calmCheckMult = 1;
         int checkPeriod = Math.Max(syncPeriod, ((quarterSecTicks + syncPeriod - 1) / syncPeriod) * syncPeriod);
 
         int executed = 0;
@@ -2932,9 +3131,7 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
                     vk.ComputeListBegin();
                     RecordReclassifyEval(b, initMode: false, firstWindow: false, forceAllDue: true,
                         currentTick: (uint)executed, checkDtSec: 0.25f, maxLevel: sweParams.MaxLevel, maxClock: currentMaxClock);
-                    vk.ComputeListEnd();
-
-                    ctrl = ReadAmrControl(b);
+                    ctrl = EndListAndReadAmrControl(b);
                     if (ctrl.TotalCellsNeeded > (uint)b.CellCapacity)
                         throw new InsufficientMemoryException($"Adaptive surface cells required {ctrl.TotalCellsNeeded}, addressable {b.CellCapacity}.");
                     if (b.Sparse && (int)ctrl.TotalCellsNeeded > b.CommittedCells)
@@ -2943,10 +3140,8 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
                     vk.ComputeListBegin();
                     RecordReclassifyRebuild(b, initMode: false, firstWindow: false,
                         currentTick: (uint)executed, checkDtSec: 0.25f, maxClock: currentMaxClock);
-                    vk.ComputeListEnd();
                     b.ActiveBank ^= 1;
-
-                    ctrl = ReadAmrControl(b);
+                    ctrl = EndListAndReadAmrControl(b);
                     b.ActiveCellsCount = (int)ctrl.ActiveCells;
                     if (ctrl.ActiveCells == 0u)
                     {
@@ -2954,8 +3149,11 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
                         break;
                     }
                     activeL0Parents = ctrl.LevelCounts[0] / 16u;
+                    erodibleL0Parents = ctrl.ErodibleL0Parents;
+                    knownBedUsed = (int)ctrl.BedSlotsUsed;
                     highestClk = HighestActiveClock(in ctrl, currentMaxClock);
                     syncPeriod = 1 << highestClk;
+                    calmCheckMult = 1;
                     checkPeriod = Math.Max(syncPeriod, ((quarterSecTicks + syncPeriod - 1) / syncPeriod) * syncPeriod);
                 }
             }
@@ -2964,10 +3162,23 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
             blockTicks = Math.Max(syncPeriod, (blockTicks / syncPeriod) * syncPeriod);
             if (blockTicks > remaining) blockTicks = remaining;
 
-            bool sparseBedNeedsCheck = b.Sparse && b.CommittedBed < b.BedCapacity && activeL0Parents > 0u
-                && ((long)knownBedUsed + 5L * activeL0Parents > b.CommittedBed);
+            long maxBlockBedNew = erodibleL0Parents == 0u
+                ? 0L
+                : Math.Min(5L * activeL0Parents, 5L * erodibleL0Parents * Math.Max(1L, (long)blockTicks));
+            long needBedBound = (long)knownBedUsed + maxBlockBedNew;
+            if (b.Sparse && b.CommittedBed < b.BedCapacity && erodibleL0Parents > 0u && needBedBound > b.CommittedBed)
+            {
+                int targetBed = (int)Math.Min(b.BedCapacity, needBedBound);
+                // Pre-commit up to 32 MiB (524,288 slots = 2 sparse blocks) of headroom once before the block
+                // so all substeps run fence-free without per-substep AdmitBed stalls.
+                if ((long)targetBed - b.CommittedBed <= 524_288L)
+                    BackBed(b, targetBed);
+            }
+            bool sparseBedNeedsCheck = b.Sparse && b.CommittedBed < b.BedCapacity && erodibleL0Parents > 0u
+                && (needBedBound > b.CommittedBed);
 
             var sweSet = b.UsSwe[b.ActiveBank, b.CurrBuf]!;
+            pacer.BeginBlock();
             vk.ComputeListBegin();
             bool listOpen = true;
 
@@ -3031,17 +3242,23 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
                 vk.BindDescriptorSet(sweSet);
                 vk.PushConstants(pcBytes);
                 vk.DispatchIndirect(b.BufAmrCtrl!, soilDispOff);
-                vk.ComputeListAddBarrier(afterIndirect: activeL0Parents == 0u);
+                vk.ComputeListAddBarrier(afterIndirect: erodibleL0Parents == 0u);
 
-                if (activeL0Parents > 0u)
+                if (erodibleL0Parents > 0u)
                 {
                     if (sparseBedNeedsCheck)
-                        AdmitBed(b);
+                    {
+                        AdmitBed(b, ref knownBedUsed);
+                        long remBedNew = Math.Min(5L * activeL0Parents, 5L * erodibleL0Parents * Math.Max(1L, (long)(blockTicks - local)));
+                        sparseBedNeedsCheck = b.CommittedBed < b.BedCapacity
+                            && ((long)knownBedUsed + remBedNew > b.CommittedBed);
+                    }
                     RecordBedload(b, stepPc);
                 }
 
-                bool finalStepOfWindow = (stepIdx + 1 == totalHostTicks) && (local + 1 == blockTicks);
-                if (pacer.StepDue(finalStepOfWindow))
+                bool finalStepOfBlock = (local + 1 == blockTicks);
+                bool finalStepOfWindow = (stepIdx + 1 == totalHostTicks) && finalStepOfBlock;
+                if (pacer.StepDue(finalStepOfWindow) && !(pacer.IsUnpaced && finalStepOfBlock))
                 {
                     vk.ComputeListEnd();
                     listOpen = false;
@@ -3054,7 +3271,9 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
 
             executed += blockTicks;
 
-            // Synchronized boundary check: process any wave peak raised on the final tick(s) of this block.
+            // Synchronized boundary check: fuse Phase 0 wave-refinement check + live ReclassifyEval
+            // + (Ctrl, L3Churn) readback into ONE GPU submission whenever more ticks remain in this window.
+            bool evalFused = false;
             if (executed < totalHostTicks)
             {
                 if (!listOpen)
@@ -3071,12 +3290,23 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
                 vk.PushConstants(MemoryMarshal.AsBytes(stepPc));
                 vk.Dispatch(1u, 1u, 1u);
                 vk.ComputeListAddBarrier();
+
+                RecordReclassifyEval(b, initMode: false, firstWindow: false, forceAllDue: false,
+                    currentTick: (uint)executed, checkDtSec: 0f,
+                    maxLevel: sweParams.MaxLevel, maxClock: currentMaxClock,
+                    blockTicksForDt: (uint)blockTicks);
+                vk.EndListAndReadPair(
+                    b.BufAmrCtrl!, 0UL, MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref ctrl, 1)),
+                    b.BufL3Churn!, 0UL, MemoryMarshal.AsBytes(b.UpstreamTree.ReadbackScratch.AsSpan()));
+                listOpen = false;
+                evalFused = true;
             }
-
-            if (listOpen)
-                vk.ComputeListEnd();
-
-            ctrl = ReadAmrControl(b);
+            else
+            {
+                ctrl = listOpen ? EndListAndReadAmrControl(b) : ReadAmrControl(b);
+                listOpen = false;
+            }
+            pacer.EndBlockSynced();
             if (ctrl.Ticks == uint.MaxValue)
                 throw new InvalidOperationException("Hydraulic clock exceeded representable tick count.");
 
@@ -3096,28 +3326,31 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
                 dtRefined = true;
             }
 
-            if (b.Sparse && activeL0Parents > 0u)
-                knownBedUsed = BitConverter.ToInt32(vk.BufferGetData(b.BufBedDelta!, 12UL * (ulong)b.CellCount, 4), 0);
+            knownBedUsed = (int)ctrl.BedSlotsUsed;
 
             if (executed >= totalHostTicks)
                 break;
 
-            // Upstream-churn tiered live reclassification at synchronized boundary
-            vk.ComputeListBegin();
-            RecordReclassifyEval(b, initMode: false, firstWindow: false, forceAllDue: dtRefined,
-                currentTick: (uint)executed, checkDtSec: blockTicks * currentDt,
-                maxLevel: sweParams.MaxLevel, maxClock: currentMaxClock);
-            vk.ComputeListEnd();
+            if (!evalFused)
+            {
+                vk.ComputeListBegin();
+                RecordReclassifyEval(b, initMode: false, firstWindow: false, forceAllDue: dtRefined,
+                    currentTick: (uint)executed, checkDtSec: blockTicks * currentDt,
+                    maxLevel: sweParams.MaxLevel, maxClock: currentMaxClock);
+                vk.EndListAndReadPair(
+                    b.BufAmrCtrl!, 0UL, MemoryMarshal.AsBytes(MemoryMarshal.CreateSpan(ref ctrl, 1)),
+                    b.BufL3Churn!, 0UL, MemoryMarshal.AsBytes(b.UpstreamTree.ReadbackScratch.AsSpan()));
+            }
 
-            ctrl = ReadAmrControl(b);
             uint elapsedQuarterTicks = (uint)Math.Max(1, (int)Math.Round((double)blockTicks * currentDt / 0.25));
-            StepUpstreamTreeOnWorker(b, forceAllDue: dtRefined, elapsedQuarterTicks: elapsedQuarterTicks);
+            StepUpstreamTreeFromScratchOnWorker(b, forceAllDue: dtRefined, elapsedQuarterTicks: elapsedQuarterTicks);
 
+            uint frontierHits = ctrl.DryFrontierHits;
             bool needRebuild = dtRefined
                 || ctrl.ChangedParents != 0u
                 || ctrl.UrgentChanges != 0u
                 || ctrl.DryCollarWetted != 0u
-                || ctrl.DryFrontierHits != 0u;
+                || frontierHits != 0u;
 
             if (needRebuild)
             {
@@ -3129,10 +3362,8 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
                 vk.ComputeListBegin();
                 RecordReclassifyRebuild(b, initMode: false, firstWindow: false,
                     currentTick: (uint)executed, checkDtSec: blockTicks * currentDt, maxClock: currentMaxClock);
-                vk.ComputeListEnd();
                 b.ActiveBank ^= 1;
-
-                ctrl = ReadAmrControl(b);
+                ctrl = EndListAndReadAmrControl(b);
                 b.ActiveCellsCount = (int)ctrl.ActiveCells;
                 if (ctrl.ActiveCells == 0u)
                 {
@@ -3141,10 +3372,19 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
                     break;
                 }
                 activeL0Parents = ctrl.LevelCounts[0] / 16u;
+                erodibleL0Parents = ctrl.ErodibleL0Parents;
+                knownBedUsed = (int)ctrl.BedSlotsUsed;
                 highestClk = HighestActiveClock(in ctrl, currentMaxClock);
                 syncPeriod = 1 << highestClk;
-                checkPeriod = Math.Max(syncPeriod, ((quarterSecTicks + syncPeriod - 1) / syncPeriod) * syncPeriod);
             }
+
+            uint blockUnits = (uint)Math.Max(1, blockTicks / syncPeriod);
+            if (highestClk == 4 && !dtRefined && frontierHits <= 16u * blockUnits)
+                calmCheckMult = Math.Min(3, calmCheckMult + 1);
+            else
+                calmCheckMult = 1;
+            int baseCheckPeriod = Math.Max(syncPeriod, ((quarterSecTicks + syncPeriod - 1) / syncPeriod) * syncPeriod);
+            checkPeriod = highestClk == 4 ? baseCheckPeriod * calmCheckMult : baseCheckPeriod;
         }
 
         // End-of-window sync back to BufDyn[CurrBuf] & race-free dry retirement (if any cells remain active)
@@ -3152,9 +3392,7 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
         {
             vk.ComputeListBegin();
             RecordSyncToDyn(b, (uint)executed, currentMaxClock);
-            vk.ComputeListEnd();
-
-            ctrl = ReadAmrControl(b);
+            ctrl = EndListAndReadAmrControl(b);
             b.ActiveCellsCount = ctrl.ActiveParents == 0u ? 0 : (int)ctrl.ActiveCells;
         }
 
@@ -3355,6 +3593,7 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
             BedCapacity = (uint)b.BedCapacity,
             BedDonorCapacity = (uint)b.BedDonorCapacity,
             CellCount = (uint)b.CellCount,
+            DirLen = (uint)b.Directory.Length,
         };
     }
 
@@ -3496,6 +3735,7 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
             b.BufParentWork, b.BufParentClass,
             b.BufBedDonor, b.BufBedGather, b.BufBedStamps, b.BufBedStrips,
             b.BufAmrCtrl, b.BufL3Churn, b.BufL3Due,
+            b.BufReclassParents, b.BufReclassBlocks, b.BufReclassCtrl,
             b.BufTileFlags, b.BufTileList, b.BufIndirectTile, b.BufInBasinTiles,
             b.BufClimateAccum, b.BufDirectory, b.BufLoss, b.BufMouthOutflow, b.BufProfiles,
             b.BufVertParams, b.BufSweParams, b.BufTileParams, b.BufClipParams,
@@ -3519,6 +3759,8 @@ void main() { for(int i=0; i<mouth.length();++i){ mouth[i].volume=0.0; mouth[i].
 
         _vk.FreeBuffer(_groundClock);
         _vk.FreePipeline(_plVert);
+        foreach (var pipeline in _plGwSeasonal) _vk.FreePipeline(pipeline);
+        Array.Clear(_plGwSeasonal);
         _vk.FreePipeline(_plBuildTiles);
         foreach (var pipeline in _plSweTile) _vk.FreePipeline(pipeline);
         foreach (var pipeline in _plReclass) _vk.FreePipeline(pipeline);

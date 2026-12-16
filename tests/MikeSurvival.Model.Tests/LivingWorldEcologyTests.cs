@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Xunit.Abstractions;
 
 namespace MikeSurvival.Model.Tests;
 
@@ -12,6 +13,12 @@ namespace MikeSurvival.Model.Tests;
 public class LivingWorldEcologyTests
 {
     private const int ScanRadiusCells = 160;
+    private readonly ITestOutputHelper? _output;
+
+    public LivingWorldEcologyTests(ITestOutputHelper? output = null)
+    {
+        _output = output;
+    }
 
     private static (double Asl, double SlopeDeg, double NorthCos, double RegolithM) Describe(TerrainField field, int subX, int subZ)
     {
@@ -203,18 +210,177 @@ public class LivingWorldEcologyTests
         foreach ((string name, EcoSiteCondition site) in sites)
         {
             int live = 0, dead = 0;
-            for (int i = 0; i < 4; i++)
+            int canopyLive = 0, canopyDead = 0;
+            int fallenLogs = 0;
+            double sumCos = 0.0, sumSin = 0.0;
+            Meter canopyMinDbh = Meter.Create(0.22);
+            const int sampleCells = 4;
+            for (int i = 0; i < sampleCells; i++)
             {
                 EcohydrologySubCellState cell = EcohydrologySpinupEngine.SpinUpCell(worldSeed, i * 3, 0, (_, _) => site, ws);
                 foreach (EcoTree t in cell.Trees!)
                 {
-                    if (t.IsDead) dead++; else live++;
+                    bool isCanopy = t.DbhMeters >= canopyMinDbh;
+                    if (t.IsDead)
+                    {
+                        dead++;
+                        if (isCanopy) canopyDead++;
+                    }
+                    else
+                    {
+                        live++;
+                        if (isCanopy) canopyLive++;
+                    }
                 }
+                foreach (EcoFallenLog lg in cell.FallenLogs!)
+                {
+                    double yaw = lg.FallYawRad.Radians().ToDisplayDouble();
+                    sumCos += Math.Cos(yaw);
+                    sumSin += Math.Sin(yaw);
+                }
+                fallenLogs += cell.FallenLogs!.Length;
             }
 
             double frac = (double)dead / Math.Max(1, dead + live);
+            double canopySnagShare = (double)canopyDead / Math.Max(1, canopyDead + canopyLive);
+            double meanLogsPerCell = (double)fallenLogs / sampleCells;
             Assert.InRange(frac, 0.05, 0.20);
+            Assert.True(canopyLive >= 20, $"{name}: expected populated canopy trees (>= 0.22 m DBH), got {canopyLive}.");
+            Assert.InRange(canopySnagShare, 0.05, 0.22);
+            Assert.True(meanLogsPerCell <= 35.0,
+                $"{name}: expected realistic Front Range fallen log density (<= 35/cell), got {meanLogsPerCell:F1}/cell.");
             Assert.True(live >= 100, $"{name}: expected a populated forest, got {live} live stems.");
+            if (fallenLogs >= 8)
+            {
+                double meanResultantR = Math.Sqrt(sumCos * sumCos + sumSin * sumSin) / fallenLogs;
+                Assert.True(meanResultantR < 0.50,
+                    $"{name}: expected non-collinear fallen log azimuths (circular R < 0.50), got R={meanResultantR:F3} across {fallenLogs} logs.");
+            }
+        }
+    }
+
+    [Fact]
+    public void SnagFallsVaryWithinSpinupIntervalsAndReplayInAnyCellOrder()
+    {
+        // A shared exposure isolates variation between snags. One direction per
+        // five-year interval could still look well dispersed over 300 years.
+        const ulong worldSeed = 0x4D696B6553757276UL;
+        var site = EcoClimatePhysics.NorthSubalpine;
+        var forest = new EcohydrologyField(worldSeed, (_, _) => site);
+        var cells = Enumerable.Range(0, 8)
+            .Select(x => forest.GetOrSpinUpCell(x, 0))
+            .ToArray();
+        int directions = cells.SelectMany(c => c.FallenLogs!)
+            .Where(log => log.Source == EcoFallenLogSource.SnagFall)
+            .Select(log => log.FallYawRad)
+            .Distinct().Count();
+        Assert.True(directions > EcohydrologySpinupEngine.DefaultSpinupSteps,
+            $"Only {directions} snag fall directions across the stand. Snags must vary within a time step.");
+
+        var replay = new EcohydrologyField(worldSeed, (_, _) => site);
+        for (int x = cells.Length - 1; x >= 0; x--)
+            Assert.True(cells[x].BitExactEquals(replay.GetOrSpinUpCell(x, 0)), $"Cell {x} changed on replay.");
+    }
+
+    [Fact]
+    public void JumpToMidSummerWithEquilSoilSatProvider_DoesNotCauseMassStandDieOff()
+    {
+        const ulong worldSeed = 0x4D696B6553757276UL;
+        Meter canopyMinDbh = Meter.Create(0.22);
+        (string Name, EcoSiteCondition Site)[] sites =
+        {
+            ("north subalpine", EcoClimatePhysics.NorthSubalpine),
+            ("south montane", EcoClimatePhysics.SouthMontane),
+            ("aspen bench", EcoClimatePhysics.MixedAspenBench),
+        };
+
+        var weather = new RockiesWeatherModel((int)(worldSeed & 0x7FFFFFFFUL));
+        EcoMetTickSampler rockiesSampler = EcohydrologyField.CreateRockiesWeatherSampler(
+            weather, WorldGrid.CoordCenterMeters(WorldGridLevel.L3, 0), WorldGrid.CoordCenterMeters(WorldGridLevel.L3, 0));
+
+        foreach ((string name, EcoSiteCondition site) in sites)
+        {
+            var field = new EcohydrologyField(worldSeed, (_, _) => site, metSampler: rockiesSampler);
+            // Simulate a static/pre-watershed-respin local 2m equilibrium soil saturation snapshot (~0.42)
+            field.SetLocal2mSoilSaturationProvider((_, _) => Fraction.Of(0.42));
+
+            int initialLive = 0;
+            int afterLive = 0;
+            int afterCanopyLive = 0;
+            int afterCanopyDead = 0;
+            int initScarredSnags = 0;
+            int afterScarredSnags = 0;
+            int newLightningLogs = 0;
+            double sumLiveDeadness = 0.0;
+
+            WorldTimeSeconds targetMidSummer = field.WaterYearStartWorldTime + WorldSeconds.Seconds(291.0 * 86400.0);
+
+            for (int dz = -1; dz <= 1; dz++)
+            {
+                for (int dx = -1; dx <= 1; dx++)
+                {
+                    EcohydrologySubCellState cell = field.EnsureMaterialized(dx, dz);
+                    var initLogIds = new HashSet<ulong>();
+                    foreach (EcoFallenLog lg in cell.FallenLogs!)
+                        initLogIds.Add(lg.StableId);
+                    foreach (EcoTree t in cell.Trees!)
+                    {
+                        bool isCanopy = t.DbhMeters >= canopyMinDbh;
+                        if (t.IsDead)
+                        {
+                            if (isCanopy && t.IsLightningScarred)
+                                initScarredSnags++;
+                        }
+                        else
+                        {
+                            initialLive++;
+                        }
+                    }
+
+                    field.JumpCellToWorldTime(dx, dz, targetMidSummer);
+                    EcoCellFeaturesView afterView = field.GetCellFeatures(dx, dz);
+                    foreach (EcoFallenLog lg in afterView.FallenLogs.Span)
+                    {
+                        if (!initLogIds.Contains(lg.StableId) && lg.Source == EcoFallenLogSource.LightningStrike)
+                            newLightningLogs++;
+                    }
+                    foreach (EcoTree t in afterView.Trees.Span)
+                    {
+                        bool isCanopy = t.DbhMeters >= canopyMinDbh;
+                        if (t.IsDead)
+                        {
+                            if (isCanopy)
+                            {
+                                afterCanopyDead++;
+                                if (t.IsLightningScarred) afterScarredSnags++;
+                            }
+                        }
+                        else
+                        {
+                            afterLive++;
+                            sumLiveDeadness += t.DeadnessByte / 255.0;
+                            if (isCanopy) afterCanopyLive++;
+                        }
+                    }
+                }
+            }
+
+            double survivalFrac = (double)afterLive / Math.Max(1, initialLive);
+            double canopySnagShare = (double)afterCanopyDead / Math.Max(1, afterCanopyDead + afterCanopyLive);
+            int totalSummerLightningEvents = newLightningLogs + Math.Max(0, afterScarredSnags - initScarredSnags);
+            double meanDeadness = sumLiveDeadness / Math.Max(1, afterLive);
+
+            Assert.True(initialLive >= 50, $"{name}: expected populated initial stand, got {initialLive} live stems.");
+            _output?.WriteLine(
+                $"{name}: live={afterLive}/{initialLive} ({survivalFrac:P1}), canopySnags={canopySnagShare:P1} ({afterCanopyDead}/{afterCanopyDead + afterCanopyLive}), summerLightning={totalSummerLightningEvents}, meanDeadness={meanDeadness:F3}");
+            Assert.True(survivalFrac >= 0.85,
+                $"{name}: mass stand die-off on 291-day summer replay! Survived {afterLive}/{initialLive} ({survivalFrac:P1}).");
+            Assert.True(meanDeadness <= 0.02,
+                $"{name}: unexpected live crown drought dieback on 291-day summer replay (meanDeadness={meanDeadness:F3}).");
+            Assert.True(totalSummerLightningEvents <= 3,
+                $"{name}: unphysical summer CG lightning strike rate across 3x3 patch (events={totalSummerLightningEvents}).");
+            Assert.True(canopySnagShare <= 0.22,
+                $"{name}: standing canopy snag share exceeded 22% ({canopySnagShare:P1}, {afterCanopyDead}/{afterCanopyDead + afterCanopyLive}).");
         }
     }
 }

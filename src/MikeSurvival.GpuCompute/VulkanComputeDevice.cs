@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.IO;
 using System.Runtime.ExceptionServices;
 using System.Runtime.InteropServices;
 using System.Text;
+using System.Threading.Tasks;
 using Silk.NET.Core;
 using Silk.NET.Core.Contexts;
 using Silk.NET.Core.Native;
@@ -252,15 +254,28 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
 
         var features = new PhysicalDeviceFeatures();
         ProbeResidency(ref features);
-        var deviceInfo = new DeviceCreateInfo
+        byte* budgetExt = _budgetAvailable ? (byte*)Marshal.StringToHGlobalAnsi("VK_EXT_memory_budget") : null;
+        try
         {
-            SType = StructureType.DeviceCreateInfo,
-            QueueCreateInfoCount = 1,
-            PQueueCreateInfos = &queueInfo,
-            PEnabledFeatures = &features,
-        };
+            byte** enabledExts = &budgetExt;
+            var deviceInfo = new DeviceCreateInfo
+            {
+                SType = StructureType.DeviceCreateInfo,
+                QueueCreateInfoCount = 1,
+                PQueueCreateInfos = &queueInfo,
+                EnabledExtensionCount = _budgetAvailable ? 1u : 0u,
+                PpEnabledExtensionNames = _budgetAvailable ? enabledExts : null,
+                PEnabledFeatures = &features,
+            };
 
-        CheckVk(_vk.CreateDevice(_physicalDevice, in deviceInfo, null, out _device), "vkCreateDevice");
+            CheckVk(_vk.CreateDevice(_physicalDevice, in deviceInfo, null, out _device), "vkCreateDevice");
+        }
+        finally
+        {
+            if (budgetExt != null)
+                Marshal.FreeHGlobal((IntPtr)budgetExt);
+        }
+        ProbeSparseHostFallback();
         _vk.GetDeviceQueue(_device, _computeQueueFamily, 0, out _computeQueue);
     }
 
@@ -371,13 +386,16 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
         throw new InvalidOperationException($"No compatible Vulkan memory type found for filter=0x{typeFilter:X}, props={requiredProps}.");
     }
 
-    public GpuComputePipeline CompileComputeShader(
-        string glslSource,
-        int storageBindingCount,
-        uint pushConstantBytes = 0u,
-        string debugName = "compute.glsl")
+    private static readonly ConcurrentDictionary<string, byte[]> s_spirvCache = new(StringComparer.Ordinal);
+
+    internal readonly record struct ComputeShaderSpec(
+        string Source,
+        int StorageBindingCount,
+        uint PushConstantBytes,
+        string DebugName);
+
+    private static string NormalizeGlslSource(string glslSource)
     {
-        ThrowIfDisposed();
         if (string.IsNullOrEmpty(glslSource))
             throw new ArgumentException("GLSL source cannot be empty.", nameof(glslSource));
 
@@ -391,9 +409,85 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
             int nl = trimmedStart.IndexOf('\n');
             src = nl >= 0 ? trimmedStart[(nl + 1)..] : string.Empty;
         }
+        return src;
+    }
 
-        byte[] spirv = CompileGlslToSpirv(src, debugName);
+    public GpuComputePipeline CompileComputeShader(
+        string glslSource,
+        int storageBindingCount,
+        uint pushConstantBytes = 0u,
+        string debugName = "compute.glsl")
+    {
+        ThrowIfDisposed();
+        string src = NormalizeGlslSource(glslSource);
+        string cacheKey = debugName + "\0" + src;
+        if (!s_spirvCache.TryGetValue(cacheKey, out byte[]? spirv))
+        {
+            _shaderc ??= CreateShadercApi();
+            spirv = CompileGlslToSpirv(_shaderc, src, debugName);
+            s_spirvCache.TryAdd(cacheKey, spirv);
+        }
+        return CreateComputePipelineFromSpirv(spirv, storageBindingCount, pushConstantBytes, debugName);
+    }
 
+    public GpuComputePipeline[] CompileComputeShadersParallel(ReadOnlySpan<ComputeShaderSpec> specs)
+    {
+        ThrowIfDisposed();
+        int count = specs.Length;
+        var normalized = new string[count];
+        var keys = new string[count];
+        var names = new string[count];
+        var spirvs = new byte[count][];
+        bool anyMiss = false;
+
+        for (int i = 0; i < count; i++)
+        {
+            normalized[i] = NormalizeGlslSource(specs[i].Source);
+            names[i] = specs[i].DebugName;
+            keys[i] = names[i] + "\0" + normalized[i];
+            if (s_spirvCache.TryGetValue(keys[i], out byte[]? cached))
+                spirvs[i] = cached;
+            else
+                anyMiss = true;
+        }
+
+        if (anyMiss)
+        {
+            _shaderc ??= CreateShadercApi();
+            Shaderc shaderc = _shaderc;
+            Parallel.For(0, count, i =>
+            {
+                if (spirvs[i] != null) return;
+                byte[] compiled = CompileGlslToSpirv(shaderc, normalized[i], names[i]);
+                s_spirvCache.TryAdd(keys[i], compiled);
+                spirvs[i] = compiled;
+            });
+        }
+
+        var result = new GpuComputePipeline[count];
+        try
+        {
+            for (int i = 0; i < count; i++)
+            {
+                result[i] = CreateComputePipelineFromSpirv(
+                    spirvs[i], specs[i].StorageBindingCount, specs[i].PushConstantBytes, names[i]);
+            }
+            return result;
+        }
+        catch
+        {
+            for (int i = 0; i < count; i++)
+                if (result[i] != null) FreePipeline(result[i]);
+            throw;
+        }
+    }
+
+    private GpuComputePipeline CreateComputePipelineFromSpirv(
+        byte[] spirv,
+        int storageBindingCount,
+        uint pushConstantBytes,
+        string debugName)
+    {
         ShaderModule shaderModule = default;
         DescriptorSetLayout dsLayout = default;
         PipelineLayout pipeLayout = default;
@@ -500,25 +594,24 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
         }
     }
 
-    private byte[] CompileGlslToSpirv(string glslSource, string debugName)
+    private static byte[] CompileGlslToSpirv(Shaderc shaderc, string glslSource, string debugName)
     {
-        _shaderc ??= CreateShadercApi();
-        Compiler* compiler = _shaderc.CompilerInitialize();
+        Compiler* compiler = shaderc.CompilerInitialize();
         if (compiler == null)
             throw new InvalidOperationException("shaderc_compiler_initialize returned null.");
 
-        CompileOptions* options = _shaderc.CompileOptionsInitialize();
+        CompileOptions* options = shaderc.CompileOptionsInitialize();
         if (options == null)
         {
-            _shaderc.CompilerRelease(compiler);
+            shaderc.CompilerRelease(compiler);
             throw new InvalidOperationException("shaderc_compile_options_initialize returned null.");
         }
 
         CompilationResult* compResult = null;
         try
         {
-            _shaderc.CompileOptionsSetOptimizationLevel(options, OptimizationLevel.Performance);
-            _shaderc.CompileOptionsSetTargetEnv(options, TargetEnv.Vulkan, (uint)EnvVersion.Vulkan11);
+            shaderc.CompileOptionsSetOptimizationLevel(options, OptimizationLevel.Performance);
+            shaderc.CompileOptionsSetTargetEnv(options, TargetEnv.Vulkan, (uint)EnvVersion.Vulkan11);
 
             byte[] srcBytes = Encoding.UTF8.GetBytes(glslSource);
             byte[] fileBytes = Encoding.UTF8.GetBytes(debugName + "\0");
@@ -528,7 +621,7 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
             fixed (byte* pFile = fileBytes)
             fixed (byte* pEntry = entryBytes)
             {
-                compResult = _shaderc.CompileIntoSpv(
+                compResult = shaderc.CompileIntoSpv(
                     compiler,
                     pSrc,
                     (nuint)srcBytes.Length,
@@ -541,15 +634,15 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
             if (compResult == null)
                 throw new InvalidOperationException($"shaderc_compile_into_spv returned null ({debugName}).");
 
-            CompilationStatus status = _shaderc.ResultGetCompilationStatus(compResult);
+            CompilationStatus status = shaderc.ResultGetCompilationStatus(compResult);
             if (status != CompilationStatus.Success)
             {
-                string errMsg = _shaderc.ResultGetErrorMessageS(compResult) ?? status.ToString();
+                string errMsg = shaderc.ResultGetErrorMessageS(compResult) ?? status.ToString();
                 throw new InvalidOperationException($"Compute shader compile error ({debugName}, {status}):\n{errMsg}");
             }
 
-            nuint len = _shaderc.ResultGetLength(compResult);
-            byte* bytesPtr = _shaderc.ResultGetBytes(compResult);
+            nuint len = shaderc.ResultGetLength(compResult);
+            byte* bytesPtr = shaderc.ResultGetBytes(compResult);
             if (len == 0 || bytesPtr == null)
                 throw new InvalidOperationException($"Compute shader produced empty SPIR-V ({debugName}).");
 
@@ -559,9 +652,9 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
         }
         finally
         {
-            if (compResult != null) _shaderc.ResultRelease(compResult);
-            _shaderc.CompileOptionsRelease(options);
-            _shaderc.CompilerRelease(compiler);
+            if (compResult != null) shaderc.ResultRelease(compResult);
+            shaderc.CompileOptionsRelease(options);
+            shaderc.CompilerRelease(compiler);
         }
     }
 
@@ -897,6 +990,116 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
             new ReadOnlySpan<byte>(_stagingPtr, (int)chunk).CopyTo(destination.Slice((int)copied, (int)chunk));
             copied += chunk;
         }
+    }
+
+    internal void EndListAndRead(GpuBuffer src, ulong offset, Span<byte> dst)
+    {
+        ThrowIfDisposed();
+        if (src is null || !src.IsValid)
+            throw new ArgumentException("Buffer is invalid.", nameof(src));
+        ulong readSize = (ulong)dst.Length;
+        if (offset > src.SizeBytes || readSize > src.SizeBytes - offset)
+            throw new ArgumentOutOfRangeException(nameof(dst));
+        if (dst.IsEmpty)
+        {
+            if (_isRecording) ComputeListEnd();
+            return;
+        }
+
+        if (_isRecording && readSize <= StagingCapacityBytes)
+        {
+            ulong alignedOff = (_stagingOffset + 15UL) & ~15UL;
+            ulong stagingOff = alignedOff + readSize <= StagingCapacityBytes ? alignedOff : 0UL;
+            EmitBarrier(
+                PipelineStageFlags.ComputeShaderBit | PipelineStageFlags.TransferBit,
+                PipelineStageFlags.TransferBit,
+                AccessFlags.ShaderWriteBit | AccessFlags.TransferReadBit | AccessFlags.TransferWriteBit,
+                AccessFlags.TransferReadBit | AccessFlags.TransferWriteBit);
+
+            var region = new BufferCopy
+            {
+                SrcOffset = offset,
+                DstOffset = stagingOff,
+                Size = readSize,
+            };
+            _vk.CmdCopyBuffer(_cmdBuf, src.Handle, _stagingBuffer, 1, in region);
+
+            EmitBarrier(
+                PipelineStageFlags.TransferBit,
+                PipelineStageFlags.HostBit,
+                AccessFlags.TransferWriteBit,
+                AccessFlags.HostReadBit);
+
+            _boundPipeline = null;
+            SubmitAndSync();
+            new ReadOnlySpan<byte>(_stagingPtr + stagingOff, dst.Length).CopyTo(dst);
+            return;
+        }
+
+        if (_isRecording)
+            ComputeListEnd();
+        BufferGetData(src, offset, dst);
+    }
+
+    internal void EndListAndReadPair(
+        GpuBuffer srcA, ulong offsetA, Span<byte> dstA,
+        GpuBuffer srcB, ulong offsetB, Span<byte> dstB)
+    {
+        ThrowIfDisposed();
+        if (srcA is null || !srcA.IsValid)
+            throw new ArgumentException("Buffer A is invalid.", nameof(srcA));
+        if (srcB is null || !srcB.IsValid)
+            throw new ArgumentException("Buffer B is invalid.", nameof(srcB));
+        ulong sizeA = (ulong)dstA.Length;
+        ulong sizeB = (ulong)dstB.Length;
+        if (offsetA > srcA.SizeBytes || sizeA > srcA.SizeBytes - offsetA)
+            throw new ArgumentOutOfRangeException(nameof(dstA));
+        if (offsetB > srcB.SizeBytes || sizeB > srcB.SizeBytes - offsetB)
+            throw new ArgumentOutOfRangeException(nameof(dstB));
+
+        ulong alignedSizeA = (sizeA + 15UL) & ~15UL;
+        ulong totalNeeded = alignedSizeA + sizeB;
+        if (_isRecording && totalNeeded > 0UL && totalNeeded <= StagingCapacityBytes)
+        {
+            ulong alignedOff = (_stagingOffset + 15UL) & ~15UL;
+            ulong stagingOffA = alignedOff + totalNeeded <= StagingCapacityBytes ? alignedOff : 0UL;
+            ulong stagingOffB = stagingOffA + alignedSizeA;
+            EmitBarrier(
+                PipelineStageFlags.ComputeShaderBit | PipelineStageFlags.TransferBit,
+                PipelineStageFlags.TransferBit,
+                AccessFlags.ShaderWriteBit | AccessFlags.TransferReadBit | AccessFlags.TransferWriteBit,
+                AccessFlags.TransferReadBit | AccessFlags.TransferWriteBit);
+
+            if (sizeA > 0UL)
+            {
+                var regionA = new BufferCopy { SrcOffset = offsetA, DstOffset = stagingOffA, Size = sizeA };
+                _vk.CmdCopyBuffer(_cmdBuf, srcA.Handle, _stagingBuffer, 1, in regionA);
+            }
+            if (sizeB > 0UL)
+            {
+                var regionB = new BufferCopy { SrcOffset = offsetB, DstOffset = stagingOffB, Size = sizeB };
+                _vk.CmdCopyBuffer(_cmdBuf, srcB.Handle, _stagingBuffer, 1, in regionB);
+            }
+
+            EmitBarrier(
+                PipelineStageFlags.TransferBit,
+                PipelineStageFlags.HostBit,
+                AccessFlags.TransferWriteBit,
+                AccessFlags.HostReadBit);
+
+            _boundPipeline = null;
+            SubmitAndSync();
+            if (sizeA > 0UL)
+                new ReadOnlySpan<byte>(_stagingPtr + stagingOffA, dstA.Length).CopyTo(dstA);
+            if (sizeB > 0UL)
+                new ReadOnlySpan<byte>(_stagingPtr + stagingOffB, dstB.Length).CopyTo(dstB);
+            return;
+        }
+
+        if (_isRecording)
+            ComputeListEnd();
+        if (sizeA > 0UL) BufferGetData(srcA, offsetA, dstA);
+        if (sizeB > 0UL) BufferGetData(srcB, offsetB, dstB);
     }
 
     public void ComputeListBegin()

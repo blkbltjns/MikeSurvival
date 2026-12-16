@@ -232,23 +232,23 @@ public sealed class WatershedDispatchTests
     }
 
     [Fact]
-    public void LastL8Exit_UsesExternalControlAndPublishesOnlyItsCoreOnColdAndWarmLoad()
+    public void LastL7Exit_UsesExternalControlAndPublishesOnlyItsCoreOnColdAndWarmLoad()
     {
-        // This natural reach has 19 core pages, one external contributor and
+        // This natural reach in L7 (0, 1) has 23 core pages, one external contributor and
         // an actual downstream receiver north of its last in-core page.
         const int seed=20260412;
         using var terrain=new TerrainField(seed);
         using var geology=new GpuStageBCompute();
         terrain.AttachStageBCompute(geology);
         var stage=terrain.LocalFluvialErosion.StageBCoverage;
-        var survey=stage.GetCanonicalSurvey(6,-121);
-        var source=survey.WatershedAt(terrain.VoronoiTerrain,6,-121);
-        var domain=source.ForPublicationIn(0,0);
-        Assert.Equal(UnifiedSubBasinId.FromPourPoint(6,-121),domain.Id);
+        var survey=stage.GetCanonicalSurvey(6,41);
+        var source=survey.WatershedAt(terrain.VoronoiTerrain,6,41);
+        var domain=source.ForPublicationIn(0,1);
+        Assert.Equal(UnifiedSubBasinId.FromPourPoint(6,41),domain.Id);
         Assert.Equal((0,-1),(domain.OutletStepX,domain.OutletStepZ));
-        Assert.Equal(20,domain.InteriorL3Cells.Length);
-        var external=Assert.Single(domain.InteriorL3Cells,p=>p.Iz < -121);
-        Assert.DoesNotContain((6L,-122L),domain.InteriorL3Cells);
+        Assert.Equal(24,domain.InteriorL3Cells.Length);
+        var external=Assert.Single(domain.InteriorL3Cells,p=>p.Iz < 41);
+        Assert.DoesNotContain((6L,40L),domain.InteriorL3Cells);
         var grid=UnifiedWatershedPartition.BuildRoutingGrid(terrain,source);
         Assert.Equal(domain.PublicationSector,grid.Descriptor.PublicationSector);
         int throat=Assert.Single(domain.OutflowCells);
@@ -300,35 +300,35 @@ public sealed class WatershedDispatchTests
     }
 
     [Fact]
-    public void AdjacentRealL8Exits_PagedTerrainAndWaterStillAppearTogether()
+    public void AdjacentRealL7Exits_PagedTerrainAndWaterStillAppearTogether()
     {
-        // Two independent one-page drainages along the southern L8 boundary.
+        // Two independent one-page drainages along the southern L7 (0, -1) boundary.
         using var terrain=new TerrainField(20260412);
         using var geology=new GpuStageBCompute();
         terrain.AttachStageBCompute(geology);
-        var survey=terrain.LocalFluvialErosion.StageBCoverage.GetCanonicalSurvey(-67,121);
+        var survey=terrain.LocalFluvialErosion.StageBCoverage.GetCanonicalSurvey(-18,-41);
         using var gpu=new GpuWatershedCompute { ExerciseMappedPublication=true };
         var keep=new HashSet<UnifiedSubBasinId>();
-        foreach (int page in new[] { -67, -66 })
+        foreach (int page in new[] { -18, -17 })
         {
-            var domain=survey.WatershedAt(terrain.VoronoiTerrain,page,121);
+            var domain=survey.WatershedAt(terrain.VoronoiTerrain,page,-41);
             Assert.Single(domain.InteriorL3Cells);
             Assert.True(keep.Add(domain.Id));
             var grid=UnifiedWatershedPartition.BuildRoutingGrid(terrain,domain);
             var initial=Enumerable.Range(0,grid.Count).Select(i=>
-                WatershedExperiment.Store(depth:page==-67 ? 0.02 : 0.05,snow:0.001*(1+i%11))).ToArray();
-            if (page==-67) gpu.LoadSubBasin(grid,initial);
+                WatershedExperiment.Store(depth:page==-18 ? 0.02 : 0.05,snow:0.001*(1+i%11))).ToArray();
+            if (page==-18) gpu.LoadSubBasin(grid,initial);
             else gpu.LoadAdditionalSubBasin(grid,initial);
         }
         gpu.PublishResidentHydrology();
-        var edge=WorldGrid.CoordMinMeters(WorldGridLevel.L3,-66);
-        var middle=WorldGrid.CoordMinMeters(WorldGridLevel.L3,121)+Meter.Create(27);
+        var edge=WorldGrid.CoordMinMeters(WorldGridLevel.L3,-17);
+        var middle=WorldGrid.CoordMinMeters(WorldGridLevel.L3,-41)+Meter.Create(27);
         var x=edge.Meters().ToDisplayDouble();
         var z=middle.Meters().ToDisplayDouble();
         var reference=gpu.PackClipmap256Snapshot(x,z,1);
         Assert.Equal(2,reference.CompositedBasinCount);
         gpu.TrimResidentBasins(keep,x,z,0);
-        Assert.False(gpu.HasResidentSubBasin(UnifiedSubBasinId.FromPourPoint(-66,121)));
+        Assert.False(gpu.HasResidentSubBasin(UnifiedSubBasinId.FromPourPoint(-17,-41)));
         gpu.PublishResidentHydrology();
         Assert.True(gpu.TrySampleAt(edge+Meter.Create(1),middle,out _,out _,out var depth,out _,out _,out _));
         Assert.InRange(depth.Meters().ToDisplayDouble(),0.049999,0.050001);
@@ -346,7 +346,7 @@ public sealed class WatershedDispatchTests
         // published sample and expose accidental averaging or clipping.
         const int width=64, height=32, cells=2*729;
         var area=AreaM2.SquareMeters(4*cells);
-        long right=WorldGrid.FirstDescendantCoord(1L,5),left=right-1;
+        long right=WorldGrid.FirstDescendantCoord(1L,WorldGrid.LevelsL7ToL3),left=right-1;
         UnifiedSubBasinDescriptor Channel(long outlet)=>new(UnifiedSubBasinId.FromPourPoint(outlet,0),
             WorldGrid.CoordMinMeters(WorldGridLevel.L3,left),WorldGrid.CoordMinMeters(WorldGridLevel.L3,0L),
             width,height,WorldGrid.L0Meters,area,area,cells,outlet==left?0:53,10,Meter.Create(2800),Meter.Create(2802),

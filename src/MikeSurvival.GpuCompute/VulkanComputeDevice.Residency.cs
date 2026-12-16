@@ -15,6 +15,7 @@ internal sealed unsafe partial class VulkanComputeDevice
     }
 
     internal bool SupportsResidency { get; private set; }
+    internal bool SparseSupportsHostFallback { get; private set; }
     private bool _budgetAvailable;
 
     private void ProbeResidency(ref PhysicalDeviceFeatures enabled)
@@ -42,6 +43,42 @@ internal sealed unsafe partial class VulkanComputeDevice
         }
     }
 
+    private void ProbeSparseHostFallback()
+    {
+        if (!SupportsResidency) return;
+        var info = new BufferCreateInfo
+        {
+            SType = StructureType.BufferCreateInfo,
+            Size = 65536UL,
+            Flags = BufferCreateFlags.SparseBindingBit | BufferCreateFlags.SparseResidencyBit,
+            Usage = BufferUsageFlags.StorageBufferBit | BufferUsageFlags.TransferSrcBit | BufferUsageFlags.TransferDstBit,
+            SharingMode = SharingMode.Exclusive,
+        };
+        if (_vk.CreateBuffer(_device, in info, null, out var probe) != Result.Success)
+            return;
+        try
+        {
+            _vk.GetBufferMemoryRequirements(_device, probe, out var req);
+            SparseSupportsHostFallback = HasHostFallbackMemoryType(req.MemoryTypeBits);
+        }
+        finally
+        {
+            _vk.DestroyBuffer(_device, probe, null);
+        }
+    }
+
+    private bool HasHostFallbackMemoryType(uint bits)
+    {
+        const MemoryPropertyFlags host = MemoryPropertyFlags.HostVisibleBit | MemoryPropertyFlags.HostCoherentBit;
+        for (int j = 0; j < _memProps.MemoryTypeCount; j++)
+        {
+            var type = _memProps.MemoryTypes[j];
+            if ((bits & (1u << j)) != 0 && (type.PropertyFlags & (host | MemoryPropertyFlags.DeviceLocalBit)) == host)
+                return true;
+        }
+        return false;
+    }
+
     internal GpuBuffer Reserve(ulong bytes)
     {
         if(!SupportsResidency || bytes<16 || bytes>MaxStorageBufferRange)
@@ -55,6 +92,7 @@ internal sealed unsafe partial class VulkanComputeDevice
         };
         CheckVk(_vk.CreateBuffer(_device,in info,null,out var handle),"reserve storage");
         _vk.GetBufferMemoryRequirements(_device,handle,out var requirements);
+        SparseSupportsHostFallback = HasHostFallbackMemoryType(requirements.MemoryTypeBits);
         var b=new GpuBuffer { Handle=handle, SizeBytes=bytes, Pages=new SparseBacking(requirements) };
         _liveBuffers.Add(b);
         return b;
@@ -67,6 +105,13 @@ internal sealed unsafe partial class VulkanComputeDevice
         PhysicalDeviceMemoryProperties2 memory=new() { SType=StructureType.PhysicalDeviceMemoryProperties2, PNext=&budget };
         _vk.GetPhysicalDeviceMemoryProperties2(_physicalDevice,&memory);
         return budget.HeapBudget[heap]-Math.Min(budget.HeapBudget[heap],budget.HeapUsage[heap]);
+    }
+
+    internal ulong LocalBudgetRemainingBytes()
+    {
+        if (!_budgetAvailable) return ulong.MaxValue;
+        uint local = FindMemoryType(uint.MaxValue, MemoryPropertyFlags.DeviceLocalBit);
+        return BudgetLeft(_memProps.MemoryTypes[(int)local].HeapIndex);
     }
 
     [StructLayout(LayoutKind.Sequential)]
@@ -83,8 +128,7 @@ internal sealed unsafe partial class VulkanComputeDevice
     {
         if (_budgetAvailable)
         {
-            uint local=FindMemoryType(uint.MaxValue,MemoryPropertyFlags.DeviceLocalBit);
-            ulong available=BudgetLeft(_memProps.MemoryTypes[(int)local].HeapIndex);
+            ulong available = LocalBudgetRemainingBytes();
             if (localBytes>available)
                 throw new InsufficientMemoryException($"Watershed requires at least {localBytes} local bytes. Vulkan budget has {available} remaining.");
         }
@@ -114,7 +158,8 @@ internal sealed unsafe partial class VulkanComputeDevice
     {
         CheckHostBudget(bytes,bytes);
         uint local=FindMemoryType(bits,MemoryPropertyFlags.DeviceLocalBit);
-        if(BudgetLeft(_memProps.MemoryTypes[(int)local].HeapIndex)>=bytes) return local;
+        ulong localBudget=BudgetLeft(_memProps.MemoryTypes[(int)local].HeapIndex);
+        if(localBudget>=bytes) return local;
         const MemoryPropertyFlags host=MemoryPropertyFlags.HostVisibleBit|MemoryPropertyFlags.HostCoherentBit;
         for (int j=0;j<_memProps.MemoryTypeCount;j++)
         {
@@ -122,7 +167,7 @@ internal sealed unsafe partial class VulkanComputeDevice
             if ((bits&(1u<<j))!=0 && (type.PropertyFlags&(host|MemoryPropertyFlags.DeviceLocalBit))==host
                 && BudgetLeft(type.HeapIndex)>=bytes) return (uint)j;
         }
-        throw new InsufficientMemoryException($"Vulkan has no compatible heap with budget for {bytes} watershed bytes.");
+        throw new InsufficientMemoryException($"Vulkan has no compatible heap with budget for {bytes} watershed bytes (localBudget={localBudget}, memoryTypeBits=0x{bits:X}).");
     }
 
     // Sparse binding and ordinary transfers share one worker queue. A block

@@ -51,7 +51,10 @@ void fragment() {
         float od = layer_optical_depth(ground_xz, u_lcl_asl_m, u_cloud_top_asl_m);
         od += layer_optical_depth(ground_xz, base_m, u_lcl_asl_m);
         od += layer_optical_depth(ground_xz, u_cloud_top_asl_m, top_m);
-        transmission = exp(-od);
+        // Calibrate high-extinction cloud density with forward multi-scattered transmission so fair-weather
+        // cumulus cores produce realistic ~0.25-0.55 ground transmittance while storm cores stay suitably dark.
+        float shadow_od = od * mix(0.13, 0.25, u_storm_dark_t);
+        transmission = 0.72 * exp(-shadow_od) + 0.28 * exp(-shadow_od * 0.22);
     }
     COLOR = vec4(vec3(transmission), 1.0);
 }

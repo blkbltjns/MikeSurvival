@@ -18,7 +18,7 @@ public sealed partial class GpuStageBCompute
         private const int Page = TileSize*TileSize;
         private readonly int[] _tiles;
         public readonly int Count, Width, Height, TilesX, TilesY;
-        public readonly uint[] Directory, Flags;
+        public readonly uint[] Directory, Flags, InBasinTiles;
 
         public PackedGrid(UnifiedSubBasinDescriptor survey)
         {
@@ -81,6 +81,11 @@ public sealed partial class GpuStageBCompute
                 }
                 Directory[tile]=tag;
             });
+            var inBasin = new List<uint>(_tiles.Length);
+            for (int tile = 0; tile < Directory.Length; ++tile)
+                if ((Directory[tile] & TileHasInBasin) != 0u)
+                    inBasin.Add((uint)tile);
+            InBasinTiles = inBasin.ToArray();
             int outlet=checked(survey.PourPointCellZ*Width+survey.PourPointCellX);
             if (!IsOwned(outlet)) throw new ArgumentException("Outlet outside the historical drainage.");
             Flags[Pack(outlet)] |= FlagOutlet | FlagPourThroat | FlagBorderRing;
