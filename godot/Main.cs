@@ -69,6 +69,7 @@ public partial class Main : Node3D
     private Node3D _cameraYawRig = null!;
     private Node3D _cameraPitchRig = null!;
     private Camera3D _camera = null!;
+    private SkyMotion _skyMotion;
     private DirectionalLight3D _sunLight = null!;
     private WorldEnvironment _worldEnv = null!;
     private Sky _sky = null!;
@@ -113,6 +114,9 @@ public partial class Main : Node3D
     private bool _cruise;
     private string _notice = "";
     private double _noticeTimerSec;
+    private readonly Stopwatch _localTerrainWait = new();
+    private Second _remainingGameplayTime = Second.Zero;
+    private string _localTerrainError;
 
     private string _shotPath = "";
     private int _shotFrames = 45;
@@ -355,9 +359,9 @@ public partial class Main : Node3D
     private static readonly (float Meters, string Label)[] LodRealTreesSteps =
     {
         (162.0f, "531 ft (L4)"),
-        (324.0f, "1,063 ft (6×L3)"),
+        (324.0f, "1,063 ft (6Ã—L3)"),
         (486.0f, "0.30 mi (L5)"),
-        (972.0f, "0.60 mi (2×L5)"),
+        (972.0f, "0.60 mi (2Ã—L5)"),
         (1458.0f, "0.91 mi (L6)"),
         (float.PositiveInfinity, "Infinite"),
     };
@@ -422,6 +426,7 @@ public partial class Main : Node3D
     // Unified 2 m Full-Watershed Vulkan GPU Compute state (dedicated Watershed2m-GPU & StageB-GPU threads)
     private GpuWatershedCompute _gpuWatershed;
     private GpuStageBCompute _gpuStageB;
+    private WatershedGpuBudget _watershedBudget;
     private readonly GodotClipmapUploader _clipmapUploader = new();
     private int _lastStageBL0X = int.MinValue;
     private int _lastStageBL0Z = int.MinValue;
@@ -453,6 +458,11 @@ public partial class Main : Node3D
     {
         ParseArgs();
         _cliSkipWatershed = _args.ContainsKey("--skip-watershed");
+        int watershedGpuPercent=10;
+        if (_args.TryGetValue("--watershed-gpu-percent",out string target) &&
+            (!int.TryParse(target,out watershedGpuPercent) || watershedGpuPercent is <1 or >100))
+            throw new ArgumentException("--watershed-gpu-percent requires an integer from 1 to 100.");
+        _watershedBudget=new WatershedGpuBudget { TimePercent=watershedGpuPercent };
         if (_args.ContainsKey("--profile-watershed"))
             RenderingServer.ViewportSetMeasureRenderTime(GetViewport().GetViewportRid(), true);
         WildernessAssets.DisablePlayAssets = _args.ContainsKey("--no-play-assets");
@@ -646,7 +656,7 @@ public partial class Main : Node3D
                 InitializeGpuWatershedAt(initPx, initPz);
                 GD.Print($"[Main] Boot GpuWatershed: {swBoot.ElapsedMilliseconds} ms");
                 _watershedReadyForRouting = true;
-                _world.Terrain.EnqueueStageBL7CoverageAround(initPx, initPz);
+                _world.Terrain.EnqueueStageBNeighborhoodAround(initPx, initPz);
                 PushGpuWatershedClipmapToStreamer(initPx.Meters().ToDisplayDouble(), initPz.Meters().ToDisplayDouble(), 1.0f, force: true);
             }
             if (_showcase != null)
@@ -820,7 +830,7 @@ public partial class Main : Node3D
                         GD.Print($"[Main] Boot GpuWatershed: {Math.Round(_loadingStageElapsedSec * 1000)} ms (staged)");
                     _watershedReadyForRouting = true;
                     (Meter gpx, Meter gpz) = _world.ProjectedPositionMeters;
-                    _world.Terrain.EnqueueStageBL7CoverageAround(gpx, gpz);
+                    _world.Terrain.EnqueueStageBNeighborhoodAround(gpx, gpz);
                     PushGpuWatershedClipmapToStreamer(gpx.Meters().ToDisplayDouble(), gpz.Meters().ToDisplayDouble(), 1.0f, force: true);
                     _watershedOverlay.SetLoadingProgress(0.96f, "Placing survivor & atmosphere...");
                     _loadingStage = WorldLoadingStage.FinalizeAndEnter;
@@ -859,7 +869,7 @@ public partial class Main : Node3D
 
     public override void _Input(InputEvent @event)
     {
-        if (_quitting || _showcase != null)
+        if (_quitting || _showcase != null || _liveBridge?.VisualLeaseActive == true || _liveBridge?.VisualFreezePending == true)
             return;
 
         if (_isSnowBench)
@@ -906,7 +916,7 @@ public partial class Main : Node3D
             {
                 if (_waterTool != DynamicWaterTool.Off)
                 {
-                    if (mb.Pressed && inScene && !_hud.InspectorOpen)
+                    if (mb.Pressed && inScene && !_hud.InspectorOpen && !_localTerrainWait.IsRunning && _localTerrainError == null)
                     {
                         Vector2 aimPos = _mouseLocked
                             ? new Vector2(sceneRightEdge * 0.5f, viewSize.Y * 0.5f)
@@ -1020,6 +1030,15 @@ public partial class Main : Node3D
     {
         if (_quitting)
             return;
+
+        if (_liveBridge?.VisualLeaseActive == true)
+        {
+            // Keep the rendered publication fixed, including cell uploads and camera collision.
+            // Draws and localhost capture requests continue without stepping the world.
+            _liveBridge.DrainOnMainThread();
+            _hasPrevProcessEnd = false;
+            return;
+        }
 
         if (_isSnowBench)
         {
@@ -1172,6 +1191,12 @@ public partial class Main : Node3D
             simPaused = false;
             elapsedWorldSec = showcaseSimAdvanceSec;
         }
+        else if (_liveBridge?.VisualFreezePending == true)
+        {
+            // Finish existing asynchronous terrain and water uploads before taking the snapshot.
+            simPaused = true;
+            elapsedWorldSec = 0.0;
+        }
         else
         {
             bool ctrlHeld = Input.IsKeyPressed(Key.Ctrl);
@@ -1197,7 +1222,8 @@ public partial class Main : Node3D
             }
 
             bool autowalk = _args.ContainsKey("--autowalk");
-            if (!noteBlocking && !_pauseMenuOpen)
+            bool terrainReady = !menuBlocking && !noteBlocking && CheckLocalTerrain();
+            if (!noteBlocking && !_pauseMenuOpen && ((terrainReady && _remainingGameplayTime == Second.Zero) || mapOpen))
             {
                 if (autowalk && !mapOpen)
                 {
@@ -1209,7 +1235,7 @@ public partial class Main : Node3D
                 }
             }
 
-            simPaused = _paused || noteBlocking || menuBlocking;
+            simPaused = _paused || !terrainReady;
             elapsedWorldSec = simPaused ? 0.0 : Math.Min(delta, MaxFrameSec) * _timeScale;
         }
 
@@ -1221,9 +1247,22 @@ public partial class Main : Node3D
                 double nextHour = _world.Weather.HourOfDay.Hours().ToDisplayDouble() + elapsedWorldSec / 3600.0;
                 AdvanceToHourOfDay(nextHour);
             }
-            else
+            else if (isShowcase)
             {
                 _world.Advance(Second.Create(elapsedWorldSec));
+            }
+            else
+            {
+                // Do not read a second batch of controls or add loading time
+                // when finishing an already accepted frame.
+                Second request = _remainingGameplayTime > Second.Zero
+                    ? _remainingGameplayTime : Second.Create(elapsedWorldSec);
+                if (!_world.Advance(request, out _remainingGameplayTime))
+                {
+                    BeginLocalTerrainWait();
+                    simPaused = _remainingGameplayTime == request;
+                }
+                else EndLocalTerrainWait();
             }
         }
         double worldAdvanceMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tWorld0);
@@ -1233,6 +1272,7 @@ public partial class Main : Node3D
         double envMs = GodotMath.TicksToMs(Stopwatch.GetTimestamp() - tEnv0);
 
         if (!isShowcase && !noteBlocking && !mapOpen && !_pauseMenuOpen && _waterBrushHeld
+            && !_localTerrainWait.IsRunning && _localTerrainError == null
             && (_waterTool == DynamicWaterTool.DigBed || _waterTool == DynamicWaterTool.RaiseBerm))
         {
             _waterBrushCooldownSec -= delta;
@@ -1422,6 +1462,8 @@ public partial class Main : Node3D
             perfSample.ViewportGpuMs = RenderingServer.ViewportGetMeasuredRenderTimeGpu(viewport);
             perfSample.ViewportCpuMs = RenderingServer.ViewportGetMeasuredRenderTimeCpu(viewport);
         }
+        if (!SkipWatershed)
+            _watershedBudget.ReportFrame(perfSample.FrameMs,1000.0/(Engine.MaxFps>0 ? Engine.MaxFps : 60));
         RecordPerfSample(perfSample);
 
         _liveBridge?.DrainOnMainThread();
@@ -1514,6 +1556,13 @@ public partial class Main : Node3D
 
     public override void _ExitTree()
     {
+        if (_skyMotion != null)
+        {
+            if (IsInstanceValid(_camera))
+                _camera.Compositor = null;
+            _skyMotion.Release();
+            _skyMotion = null;
+        }
         if (_watchingWindowSize)
         {
             GetWindow().SizeChanged -= UpdateMeshLodThreshold;
@@ -1570,7 +1619,7 @@ public partial class Main : Node3D
     private void BuildWorld()
     {
         var field = new TerrainField();
-        _gpuStageB = new GpuStageBCompute();
+        _gpuStageB = new GpuStageBCompute(_watershedBudget);
         field.AttachStageBCompute(_gpuStageB);
         GD.Print($"[Main] Attached GpuStageBCompute ({_gpuStageB.DeviceName}, {_gpuStageB.BackendName})");
         double startHour = 7.5;
@@ -1712,8 +1761,8 @@ public partial class Main : Node3D
             ShadowEnabled = true,
             DirectionalShadowMode = DirectionalLight3D.ShadowMode.Parallel2Splits,
             DirectionalShadowBlendSplits = true,
-            DirectionalShadowMaxDistance = 180.0f,
-            DirectionalShadowSplit1 = 0.10f,
+            DirectionalShadowMaxDistance = 324.0f,
+            DirectionalShadowSplit1 = 18.0f / 324.0f,
             DirectionalShadowFadeStart = 0.85f,
             ShadowBias = 0.058f,
             ShadowNormalBias = 0.78f,
@@ -1762,9 +1811,11 @@ public partial class Main : Node3D
         _cameraYawRig.AddChild(_cameraPitchRig);
 
         // Over-the-shoulder perspective camera behind the survivor (+Z is behind when forward is -Z).
+        _skyMotion = new SkyMotion();
         _camera = new Camera3D
         {
             Projection = Camera3D.ProjectionType.Perspective,
+            Compositor = new Compositor { CompositorEffects = new() { _skyMotion } },
             Fov = CameraFovDeg,
             Near = 0.15f,
             Far = 72000.0f,
@@ -2231,6 +2282,28 @@ public partial class Main : Node3D
     }
 
     private void SampleSnowDeformBaseSurfaceFast(
+        double wx, double wz, out float y, out float depth, out float canopy, out float slope)
+    {
+        if (!_streamer.SnowTriangle(wx, wz, out var a, out var b, out var c))
+        {
+            y = float.NaN;
+            depth = canopy = slope = 0;
+            return;
+        }
+        Vector4 Corner(Vector3 p)
+        {
+            if (p.Y <= 0) return default;
+            SampleSnowDeformCorner(p.X, p.Z, out float h, out float d, out float s, out float m);
+            return new Vector4(h, d, s, m) * p.Y;
+        }
+        var v = Corner(a) + Corner(b) + Corner(c);
+        y = v.X;
+        depth = v.Y;
+        canopy = v.Z;
+        slope = v.W;
+    }
+
+    private void SampleSnowDeformCorner(
         double wx,
         double wz,
         out float surfaceYMeters,
@@ -2257,13 +2330,13 @@ public partial class Main : Node3D
 
         canopyShade = Math.Clamp(cellCanopyShade, 0.0f, 1.0f);
         float cliffOk = GodotMath.SmoothStep01(0.52f, 0.78f, bareNorm.Y);
-        if (distToWaterM <= 0.05f)
+        if (_clipmapUploader.TryLocalSnow(wx, wz, out float filtered))
         {
-            surfaceYMeters = bareY;
-            return;
+            float full = MathF.Max(0, filtered) * MathF.Max(0.08f, 1f - treeWellDeficit + dripBermGain) * cliffOk;
+            snowDepthMeters = distToWaterM >= 5.95f ? full : (float)SnowpackPhysics.ComputeCreekReposeSnowDepthMeters(
+                Meter.Create(full), Meter.Create(distToWaterM)).Meters().ToDisplayDouble();
         }
-
-        if (cliffOk > 0.001f)
+        else if (cliffOk > 0.001f)
         {
             snowDepthMeters = ComputeVisualSnowDepthMeters(
                 wx,
@@ -2652,7 +2725,61 @@ public partial class Main : Node3D
 
     private Vector3 LookForward3D() => new Vector3(-MathF.Sin(_yawRad), 0f, -MathF.Cos(_yawRad));
 
-    private string ActiveNotice() => _notice;
+    // Terrain preparation is a loading interval. No partial activity changes,
+    // weather debt or body steps are accumulated while the required pages load.
+    private bool CheckLocalTerrain()
+    {
+        if (_localTerrainError != null)
+        {
+            if (JustPressed(Key.Key0) || JustPressed(Key.Backspace))
+            {
+                _localTerrainError = null;
+                _paused = false;
+            }
+            return false;
+        }
+        try
+        {
+            if (!_world.TryPrepareLocalWeather())
+            {
+                BeginLocalTerrainWait();
+                return false;
+            }
+            if (_remainingGameplayTime == Second.Zero) EndLocalTerrainWait();
+            else if (_world.PendingWeatherPage.HasValue) return false;
+            return true;
+        }
+        catch (Exception error)
+        {
+            _localTerrainWait.Stop();
+            _localTerrainError = error.Message;
+            _paused = true;
+            _waterBrushHeld = false;
+            GD.PrintErr($"[Main] Local terrain preparation failed: {error}");
+            return false;
+        }
+    }
+
+    private void BeginLocalTerrainWait()
+    {
+        if (!_localTerrainWait.IsRunning) _localTerrainWait.Restart();
+        _waterBrushHeld = false;
+    }
+
+    private void EndLocalTerrainWait()
+    {
+        if (!_localTerrainWait.IsRunning) return;
+        _localTerrainWait.Stop();
+        GD.Print($"[Main] Local terrain ready in {_localTerrainWait.Elapsed.TotalSeconds:F2} s");
+    }
+
+    private string ActiveNotice()
+    {
+        if (_localTerrainError != null) return "Local terrain failed. Press 0 to retry.";
+        if (!_localTerrainWait.IsRunning) return _notice;
+        string page = _world.PendingWeatherPage is { } p ? $" ({p.X}, {p.Z})" : "";
+        return $"Preparing local terrain{page} Â· {_localTerrainWait.Elapsed.TotalSeconds:F1} s";
+    }
 
     private double SampleTerrainElevationNonSolvingMeters(double wx, double wz)
     {
@@ -2667,6 +2794,36 @@ public partial class Main : Node3D
         if (_world.Terrain.DynamicWater.HasBedEdits)
             hMeters = Math.Clamp(hMeters + _world.Terrain.DynamicWater.SampleBedDeltaMeters(xm, zm).Meters().ToDisplayDouble(), 1.0, 20000.0);
         return hMeters;
+    }
+
+    private void UpdateGroundReflection(Meter px, Meter pz, Vector3 toSun, float skyMix)
+    {
+        var env = _worldEnv.Environment;
+        env.AmbientLightSkyContribution = skyMix;
+        if (_skyClouds == null) return;
+
+        ShaderMaterial sky = _skyClouds.SkyMaterial;
+        float daylight = GodotMath.SmoothStep01(0f, 0.16f, toSun.Y);
+        double x = px.Meters().ToDisplayDouble(), z = pz.Meters().ToDisplayDouble();
+        if (daylight == 0f || !_streamer.TryGroundReflection(_world, x, z, toSun, out Vector3 diffuse, out Vector3 beam))
+        {
+            sky.SetShaderParameter("u_ground_sky_factor", Vector4.Zero);
+            return;
+        }
+
+        // Forward+ scales the constant color by ambient energy, and the sky
+        // by background energy. Move the constant into the upper hemisphere
+        // as the daylight probe takes over, preserving total skylight.
+        env.AmbientLightSkyContribution = Mathf.Lerp(skyMix, 1f, daylight);
+        Color fill = env.AmbientLightColor.SrgbToLinear() * env.AmbientLightEnergy;
+        Color sun = _sunLight.LightColor.SrgbToLinear() * _sunLight.LightEnergy;
+        Vector4 map = _skyClouds.CloudShadowOriginSpan;
+        var uv = new Vector2((float)(x - _streamer.OriginXMeters) - map.X,
+            (float)(z - _streamer.OriginZMeters) - map.Y) * map.Z;
+        sky.SetShaderParameter("u_sky_fill", new Vector4(fill.R, fill.G, fill.B, skyMix));
+        sky.SetShaderParameter("u_ground_sky_factor", new Vector4(diffuse.X, diffuse.Y, diffuse.Z, daylight));
+        sky.SetShaderParameter("u_ground_beam", new Vector3(sun.R, sun.G, sun.B) * beam);
+        sky.SetShaderParameter("u_ground_shadow_uv", uv);
     }
 
     private void UpdateAtmosphere(WorldReadout readout, double deltaSec)
@@ -2689,7 +2846,7 @@ public partial class Main : Node3D
         float directBeamFrac = (1.0f - MathF.Pow(Math.Clamp(overcast, 0.0f, 1.0f), 1.8f))
             * MathF.Exp(-MathF.Max(0.0f, precipRate) * 0.35f);
         // Broken cumulus (overcast <= 0.65) keeps 100% blazing Colorado sunlight in clear gaps while per-pixel
-        // u_cloud_shadow_tex casts drifting cloud shadows — dim global sun ONLY under solid overcast or storm!
+        // u_cloud_shadow_tex casts drifting cloud shadows â€” dim global sun ONLY under solid overcast or storm!
         float solidOvercastDim = GodotMath.SmoothStep01(0.65f, 0.96f, overcast);
         float precipDim = 1.0f - MathF.Exp(-MathF.Max(0.0f, precipRate) * 0.35f);
         float globalSunBeamFrac = (1.0f - solidOvercastDim * 0.88f) * (1.0f - precipDim * 0.85f);
@@ -2864,8 +3021,6 @@ public partial class Main : Node3D
 
         Color stormAmbient = new Color(0.26f, 0.30f, 0.36f);
         Color nightAmbientCol = new Color(0.10f, 0.15f, 0.28f).Lerp(new Color(0.28f, 0.38f, 0.58f), effMoonLight);
-        // Analytical sky for directional fill plus diffuse light reflected by the surroundings [D].
-        env.AmbientLightSkyContribution = Mathf.Lerp(0.50f, 0.62f, clearDayWeight);
         env.AmbientLightColor = nightAmbientCol
             .Lerp(new Color(0.64f, 0.72f, 0.84f), dayBlend)
             .Lerp(stormAmbient, stormFogBlend)
@@ -2875,6 +3030,7 @@ public partial class Main : Node3D
         // Starlight-only pitch dark (0.015) on new moon / below-horizon / heavy clouds up to 0.14 crisp silver moonlight + snow bounce!
         float nightAmbientEnergy = Mathf.Lerp(0.015f, 0.14f, effMoonLight) + snowCover * 0.045f * effMoonLight;
         env.AmbientLightEnergy = Mathf.Lerp(nightAmbientEnergy, dayAmbientEnergy, dayBlend) + flashBoost * 0.14f;
+        UpdateGroundReflection(cPx, cPz, trueSunDir, Mathf.Lerp(0.50f, 0.62f, clearDayWeight));
         float snowMelt = Math.Clamp(((float)readout.AmbientTempC + 2.0f) / 8.0f, 0.08f, 1.0f);
         float snowFreshness = Math.Clamp(1.0f - snowMelt * 0.85f, 0.15f, 0.95f);
         if (precipRate > 0.05f && snowFrac > 0.35f)
@@ -2920,6 +3076,9 @@ public partial class Main : Node3D
             WildernessAssets.HydrologyWaterMaterial,
             waterSunDir, waterSunColor, waterSkyZenith, waterSkyHorizon, waterFogColor, waterFogDensity);
 
+        // The optical clock includes the world time accepted between fixed steps.
+        WorldSeconds flowTime = _world.State.ElapsedSeconds + _world.State.PendingSeconds;
+        _dynamicWaterRenderer?.SetFlowTime(flowTime.Seconds().ToDisplayDouble());
         _dynamicWaterRenderer?.SetAtmosphere(
             waterSunDir, waterSunColor, waterSkyZenith, waterSkyHorizon, waterFogColor, waterFogDensity);
         float spraySkySrgbScale = MathF.Pow(waterSkyScale, 1.0f / 2.2f);
@@ -3000,7 +3159,7 @@ public partial class Main : Node3D
             }
             if (_snowDeformMesh3D != null)
             {
-                _snowDeformMesh3D.Visible = hasAnyLocalSnow;
+                _snowDeformMesh3D.Visible = hasAnyLocalSnow && _snowTracks3D?.HasNearDeformation == true;
                 if (hasAnyLocalSnow)
                 {
                     _snowDeformMesh3D.SetAtmosphere(sunDirWorld, sunDirectFrac, snowFreshness, snowMelt);
@@ -3012,11 +3171,11 @@ public partial class Main : Node3D
                         _streamer.OriginZMeters,
                         _snowTracks3D,
                         _streamer.Assets.TerrainMaterial,
-                        _sampleSnowDeformSurfaceDelegate ??= SampleSnowDeformBaseSurfaceFast);
+                        _sampleSnowDeformSurfaceDelegate ??= SampleSnowDeformBaseSurfaceFast, _streamer, _clipmapUploader.UploadRevision);
                 }
                 else
                 {
-                    _streamer?.Assets?.TerrainMaterial?.SetShaderParameter("u_deform_patch_enabled", 0.0f);
+                    _snowDeformMesh3D?.ReleaseTerrain();
                 }
             }
             _wasLocalSnowActive = hasAnyLocalSnow;
@@ -3027,7 +3186,7 @@ public partial class Main : Node3D
                 _snowDeformMesh3D.Visible = false;
             if (_snowClods3D != null && _snowClods3D.Visible)
                 _snowClods3D.Visible = false;
-            _streamer?.Assets?.TerrainMaterial?.SetShaderParameter("u_deform_patch_enabled", 0.0f);
+            _snowDeformMesh3D?.ReleaseTerrain();
         }
     }
 
@@ -3189,7 +3348,7 @@ public partial class Main : Node3D
             UpdateWorldEnvironment();
             double airC = _world.Environment.AmbientTempC.Celsius().ToDisplayDouble();
             double airF = airC * 9.0 / 5.0 + 32.0;
-            ShowNotice($"air temp: {airF:+0;-0;0} °F ({airC:+0;-0;0} °C)");
+            ShowNotice($"air temp: {airF:+0;-0;0} Â°F ({airC:+0;-0;0} Â°C)");
         }
         if (JustPressed(Key.Bracketright))
         {
@@ -3198,7 +3357,7 @@ public partial class Main : Node3D
             UpdateWorldEnvironment();
             double airC = _world.Environment.AmbientTempC.Celsius().ToDisplayDouble();
             double airF = airC * 9.0 / 5.0 + 32.0;
-            ShowNotice($"air temp: {airF:+0;-0;0} °F ({airC:+0;-0;0} °C)");
+            ShowNotice($"air temp: {airF:+0;-0;0} Â°F ({airC:+0;-0;0} Â°C)");
         }
         if (JustPressed(Key.F))
         {
@@ -3228,7 +3387,7 @@ public partial class Main : Node3D
         if (JustPressed(Key.F6))
         {
             _waterLogAngleDeg = (_waterLogAngleDeg + 15f) % 360f;
-            ShowNotice($"log angle: {_waterLogAngleDeg:0}°");
+            ShowNotice($"log angle: {_waterLogAngleDeg:0}Â°");
         }
         if (JustPressed(Key.F7))
         {
@@ -3371,7 +3530,7 @@ public partial class Main : Node3D
             SyncEnvironmentFromRawElevation();
         else if (forceSync)
             _world.ForceSyncDynamicEnvironmentNow();
-        else
+        else if (_localTerrainError == null)
             _world.SyncDynamicEnvironment();
         SyncSeasonalFoliageUniforms(useRawElevation);
         double precipMmH = _world.Weather.PrecipRateMmPerHour.ToDisplayDouble();
@@ -3733,6 +3892,24 @@ public partial class Main : Node3D
             water_depth_m = station.WaterDepthMeters.Meters().ToDisplayDouble(),
             water_discharge_m3s = station.DischargeM3PerSec.CubicMetersPerSec().ToDisplayDouble(),
             audio_missing_assets = _audio?.MissingAssetCount ?? -1,
+            local_terrain_loading = _localTerrainWait.IsRunning,
+            local_terrain_uncommitted_sec = _remainingGameplayTime.Seconds().ToDisplayDouble(),
+            local_terrain_wait_ms = _localTerrainWait.ElapsedMilliseconds,
+            local_terrain_error = _localTerrainError,
+            local_terrain_page = _world.PendingWeatherPage?.ToString(),
+            watershed_gpu_time = _watershedBudget.Time,
+            watershed_gpu_memory = _watershedBudget.Memory,
+            forest_preparation_bytes = _world.Terrain.ForestBaselineBytes,
+            forest_preparation_failure = _world.Terrain.ForestPreparationFailure?.Message,
+            stageb_job_id = _world.Terrain.LocalFluvialErosion.StageBCoverage.CurrentTerrainJob.Value,
+            stageb_started = _world.Terrain.LocalFluvialErosion.StageBCoverage.TerrainSolvesStarted,
+            stageb_completed = _world.Terrain.LocalFluvialErosion.StageBCoverage.TerrainSolvesCompleted,
+            stageb_outstanding = _world.Terrain.LocalFluvialErosion.StageBCoverage.OutstandingNeighborhoodBasins,
+            stageb_unsurveyed = _world.Terrain.LocalFluvialErosion.StageBCoverage.UndiscoveredSectorCount,
+            stageb_ready_sectors = _world.Terrain.LocalFluvialErosion.StageBCoverage.PreparedSectorCount,
+            stageb_preemptions = _world.Terrain.LocalFluvialErosion.StageBCoverage.InterruptedBackgroundSolves,
+            stageb_device_blocked = _world.Terrain.LocalFluvialErosion.StageBCoverage.DeviceBlockedBasins,
+            stageb_deferrals = _world.Terrain.LocalFluvialErosion.StageBCoverage.DeferredBackgroundSolves,
             stageb_solved_basins = _world.Terrain.LocalFluvialErosion.StageBCoverage.CachedSubBasinCount,
             stageb_bg_running = _world.Terrain.LocalFluvialErosion.StageBCoverage.IsBackgroundWorkerRunning,
             gpu_resident_basins = _gpuWatershed?.ResidentSubBasinCount ?? 0,
@@ -3756,7 +3933,7 @@ public partial class Main : Node3D
                 water_stage_revision = _world.Terrain.WaterStageRevision,
                 cell_feature_revision = _world.Terrain.CellFeatureRevision,
             },
-            shader_targets = new[] { "sky", "cloud_shadow", "terrain", "snow_deform", "snow_clods", "water", "hydrology_water", "hydrology_stream", "wet_river_rock", "ground_seam_back", "ground_seam_double", "foliage_fade", "aspen_leaf", "deciduous_shrub", "grass_seasonal", "wildflower_seasonal", "precipitation_3d", "spindrift_3d" },
+            shader_targets = new[] { "sky", "cloud_shadow", "terrain", "snow_deform", "snow_clods", "dynamic_water", "water", "hydrology_water", "hydrology_stream", "wet_river_rock", "ground_seam_back", "ground_seam_double", "foliage_fade", "conifer_near", "conifer_far", "aspen_leaf", "deciduous_shrub", "grass_seasonal", "wildflower_seasonal", "precipitation_3d", "spindrift_3d" },
             asset_slots = new[]
             {
                 "boulder", "outcrop", "scree", "grass", "shrub", "fast_shrub",
@@ -4307,7 +4484,7 @@ public partial class Main : Node3D
                 waitForEcohydrologyIdle: false);
             if (!SkipWatershed)
             {
-                _world.Terrain.EnqueueStageBL7CoverageAround(
+                _world.Terrain.EnqueueStageBNeighborhoodAround(
                     _world.State.PositionXMeters, _world.State.PositionZMeters);
             }
         }
@@ -4378,7 +4555,7 @@ public partial class Main : Node3D
                 _streamer.OriginZMeters,
                 _snowTracks3D,
                 _streamer.Assets.TerrainMaterial,
-                _sampleSnowDeformSurfaceDelegate ??= SampleSnowDeformBaseSurfaceFast);
+                _sampleSnowDeformSurfaceDelegate ??= SampleSnowDeformBaseSurfaceFast, _streamer, _clipmapUploader.UploadRevision);
         }
         if (_snowClods3D != null)
         {
@@ -4478,7 +4655,7 @@ public partial class Main : Node3D
 
         double elevAslFt = readout.ElevationAslMeters * 3.2808399;
         string contextSummary = string.Create(CultureInfo.InvariantCulture,
-            $"({snap.XMeters * 3.2808399:0}, {snap.ZMeters * 3.2808399:0}) ft · {elevAslFt:N0} ft elev · {snap.SurfaceName} · yaw {snap.YawDeg:0.0}° · {snap.ShotName}");
+            $"({snap.XMeters * 3.2808399:0}, {snap.ZMeters * 3.2808399:0}) ft Â· {elevAslFt:N0} ft elev Â· {snap.SurfaceName} Â· yaw {snap.YawDeg:0.0}Â° Â· {snap.ShotName}");
         _hud.OpenNoteDialog(contextSummary, SavePendingNote, CancelPendingNote);
     }
 
@@ -4594,7 +4771,7 @@ public partial class Main : Node3D
         int hour = totalMinutes / 60;
         int minute = totalMinutes % 60;
         return string.Create(CultureInfo.InvariantCulture,
-            $"{CalendarMonthNames[monthIndex]} {dayOfMonth} · {hour:00}:{minute:00}");
+            $"{CalendarMonthNames[monthIndex]} {dayOfMonth} Â· {hour:00}:{minute:00}");
     }
 
     private string HudWeatherText()
@@ -4624,7 +4801,7 @@ public partial class Main : Node3D
                 _ => _weather.Describe(),
             },
         };
-        return string.Create(CultureInfo.InvariantCulture, $"{regime} · {_world.Weather.Season}");
+        return string.Create(CultureInfo.InvariantCulture, $"{regime} Â· {_world.Weather.Season}");
     }
     private double PresetSpeedMps() => PacePresets.Ordered[_presetIndex].SpeedMps;
 
@@ -5038,12 +5215,9 @@ public partial class Main : Node3D
             _lastStageBL0Z = l0z;
             terrain.EnqueueStageAL9CoverageAround(px, pz);
             if (!SkipWatershed)
-                terrain.EnqueueStageBL7CoverageAround(px, pz);
+                terrain.EnqueueStageBNeighborhoodAround(px, pz);
         }
-        else if (!SkipWatershed && !stageB.IsL7ExpansionAtSteadyState && !stageB.IsBackgroundWorkerRunning)
-        {
-            terrain.EnqueueStageBL7CoverageAround(px, pz);
-        }
+        if (!SkipWatershed) stageB.ThrowIfBackgroundFaulted();
     }
 
     private void DisposeStageBCompute()
@@ -5070,7 +5244,7 @@ public partial class Main : Node3D
             double tFieldMs = sw.Elapsed.TotalMilliseconds;
             sw.Restart();
             UnifiedWatershedPartitionResult partition = UnifiedWatershedPartition.PartitionAroundSpawn(terrain);
-            // Fixed 4.942620 km² headwater used by the real Vulkan resource test.
+            // Fixed 4.942620 kmÂ² headwater used by the real Vulkan resource test.
             UnifiedSubBasinDescriptor target = partition.WatershedAtOutlet(terrain.VoronoiTerrain,-6,30);
             double partMs = sw.Elapsed.TotalMilliseconds;
             GD.Print($"[VERIFY-GPU-STAGEB] TerrainField={tFieldMs:F0}ms Partition={partMs:F0}ms Target={target.Id} ({target.GridWidth}x{target.GridHeight})");
@@ -5334,7 +5508,7 @@ public partial class Main : Node3D
     private void InitializeGpuWatershedAt(Meter px, Meter pz)
     {
         if (_world == null || SkipWatershed) return;
-        _gpuWatershed ??= new GpuWatershedCompute();
+        _gpuWatershed ??= new GpuWatershedCompute(_watershedBudget);
         if (_args.ContainsKey("--profile-watershed"))
             _gpuWatershed.MinuteTiming = ProfileRoutingMinute;
         ComputeWeatherEpoch(_world.Weather,out int epochDay,out double epochHour,out double simSec);
@@ -5597,7 +5771,7 @@ public partial class Main : Node3D
         }
         if (_pauseMenuOpen && (_hasStagedMonthChange || _hasStagedTimeChange || _hasStagedWeatherChange))
         {
-            _envStatusLabel.Text = "Pending changes — click Apply";
+            _envStatusLabel.Text = "Pending changes â€” click Apply";
             _envStatusLabel.AddThemeColorOverride("font_color", new Color(0.70f, 0.84f, 0.98f));
             _envStatusLabel.Visible = true;
             return;
@@ -5730,7 +5904,7 @@ public partial class Main : Node3D
         var page = _requestedRoutingPage = RoutingPage.At(px,pz);
         _gpuWatershed.DiscardRoutingStates();
         _activeSubBasin = null;
-        _routingWeather = new WatershedRoutingHistory(_world.Terrain.Seed,epochDoy,epochHour,_world.Weather.Override);
+        _routingWeather = _routingWeather.WithCalendarReset(epochDoy,epochHour,_world.Weather.Override);
         long minute = (long)Math.Floor(simSec / 60.0);
         if (!ActivateRoutingWatershed(_gpuWatershed,_world.Terrain,page,true,_routingWeather)
             || !_routingWeather.ReplayTo(_gpuWatershed, _activeSubBasin.Id, minute, () => _quitting))
@@ -6017,9 +6191,9 @@ public partial class Main : Node3D
 
         string toolName = FormatWaterToolName(_waterTool);
         string debugTag = _dynamicWaterRenderer.DebugOverlayVisible
-            ? $" · Debug {_dynamicWaterRenderer.WetBlockCount}/{_dynamicWaterRenderer.ActiveBlockCount} wet blocks · {_turbulenceParticles.ActiveParticleCount} ptcl"
+            ? $" Â· Debug {_dynamicWaterRenderer.WetBlockCount}/{_dynamicWaterRenderer.ActiveBlockCount} wet blocks Â· {_turbulenceParticles.ActiveParticleCount} ptcl"
             : "";
-        _waterBadgeLabel.Text = $"Water [F5]: {toolName} · Log {_waterLogAngleDeg:0}° [F6] · Gap {_waterLogUnderGapFrac:0.00} [F7] · Overlay [F8]{debugTag}";
+        _waterBadgeLabel.Text = $"Water [F5]: {toolName} Â· Log {_waterLogAngleDeg:0}Â° [F6] Â· Gap {_waterLogUnderGapFrac:0.00} [F7] Â· Overlay [F8]{debugTag}";
     }
 
     private static string FormatWaterToolName(DynamicWaterTool tool) => tool switch
@@ -6032,22 +6206,14 @@ public partial class Main : Node3D
         _ => "Off",
     };
 
-    private bool WaterToolAvailable(double x, double z, double radius)
+    private bool WaterToolAvailable(double x, double z)
     {
         if (!_watershedReadyForRouting || _seasonJumpTask != null ||
             !ReferenceEquals(_acceptedRoutingPage, _requestedRoutingPage)) return false;
         var (px,pz) = _world.ProjectedPositionMeters;
         if (RoutingPage.At(px,pz) != _requestedRoutingPage) return false;
-        long x0 = WorldGrid.WorldToCoordLong(WorldGridLevel.L0, Meter.Create(x - radius));
-        long x1 = WorldGrid.WorldToCoordLong(WorldGridLevel.L0, Meter.Create(x + radius));
-        long z0 = WorldGrid.WorldToCoordLong(WorldGridLevel.L0, Meter.Create(z - radius));
-        long z1 = WorldGrid.WorldToCoordLong(WorldGridLevel.L0, Meter.Create(z + radius));
-        for (long j = z0; j <= z1; j++)
-        for (long i = x0; i <= x1; i++)
-            if (!_world.Terrain.TrySampleUnified2mSurfaceWater(
-                WorldGrid.CoordCenterMeters(WorldGridLevel.L0, i),
-                WorldGrid.CoordCenterMeters(WorldGridLevel.L0, j), out _, out _, out _, out _)) return false;
-        return true;
+        return _world.Terrain.TrySampleUnified2mSurfaceWater(
+            Meter.Create(x), Meter.Create(z), out _, out _, out _, out _);
     }
 
     private void ApplyWaterToolAtScreenPos(Vector2 screenPos, bool singleClick)
@@ -6059,19 +6225,21 @@ public partial class Main : Node3D
             return;
         }
 
-        const double halfLen = 1.45, logRadius = 0.24, brushRadius = 1.25;
-        double bounds = _waterTool switch
+        if (!WaterToolAvailable(wx,wz))
         {
-            DynamicWaterTool.DropLog => halfLen + logRadius,
-            DynamicWaterTool.DropBoulder => 0.95,
-            DynamicWaterTool.RemoveObstacle => 0,
-            _ => brushRadius
-        };
-        if (!WaterToolAvailable(wx,wz,bounds))
-        {
-            if (singleClick) ShowNotice("water tool needs the whole target in the active watershed");
+            if (singleClick) ShowNotice("water interaction waiting for local terrain");
             return;
         }
+        try { ApplyWaterTool(wx, wz, singleClick); }
+        catch (WaterInputUnavailableException)
+        {
+            if (singleClick) ShowNotice("water interaction needs the full target at one time");
+        }
+    }
+
+    private void ApplyWaterTool(double wx, double wz, bool singleClick)
+    {
+        const double halfLen = 1.45, logRadius = 0.24, brushRadius = 1.25;
         DynamicWaterField dyn = _world.Terrain.DynamicWater;
         switch (_waterTool)
         {
@@ -6087,7 +6255,7 @@ public partial class Main : Node3D
                     Meter.Create(wz + dz),
                     Meter.Create(logRadius),
                     Fraction.Of(_waterLogUnderGapFrac));
-                ShowNotice($"placed log ({_waterLogAngleDeg:0}°, gap {_waterLogUnderGapFrac:0.00})");
+                ShowNotice($"placed log ({_waterLogAngleDeg:0}Â°, gap {_waterLogUnderGapFrac:0.00})");
                 break;
             }
             case DynamicWaterTool.DropBoulder when singleClick:

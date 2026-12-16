@@ -1,7 +1,9 @@
 # Watershed Streaming — Design
 
-Stage A provides the frozen drainage survey. The [historical watershed](stage-b-network.md)
-and live hydrology use all contributing land to the [last in-core outlet](watershed-footprint.md).
+Stage A supplies the initial surveyed elevations. The game uses the
+[last in-core outlet](watershed-footprint.md) to select the contributing
+land for historical terrain and live water. The [historical watershed](stage-b-network.md)
+and the live solver each calculate flow from their evolving state.
 Coverage queries choose which results to materialize. Spatial storage follows
 the canonical centered hierarchy. Cell `(0,0)` is centered on the origin.
 Each parent is the exact 3 × 3 union of its children.
@@ -26,29 +28,27 @@ Geological valley carving, pre-start world history, off-screen revisit catch-up 
   - Evaluates one global continuous jittered Delaunay/Voronoi lattice at `L3 = 54 m` node spacing (`wx = (wix + jx) * 54`) resampled onto continuous `L2 = 18 m` C¹ Catmull-Rom sparse pages (`L3Page` = `27 × 27` L3 = `L6`, `L2Page` = `27 × 27` L2 = `L5` — pure storage, zero solve seams, zero fixed-sector cross-fade blending). Spawn lands directly at `(0, 0)` on the world seed with zero valley-bench anchor search.
   - Stage A solves world-aligned domains on the 54 m lattice. The origin domain contains the L8 interpolation stencil. Each outer axis interval is L7 (4,374 m). Four coordinate-parity ranks determine which of the eight neighbors supply frozen boundary values. Lower ranks commit first, so a domain depends on at most three prior ranks. Each solve uses a 27-node L6 apron and commits its interior once.
   - The `StageA-L9` worker batches coverage requests. Canonical domain boundaries and dependency ranks determine solve inputs regardless of the request sequence. `ExportResamplePatch` supplies a contiguous 18 m patch to GPU Stage B.
-- **Historical drainage.** `GeologicalWatershed` follows the frozen Stage A
+- **Historical drainage.** `GeologicalWatershed` follows the initial Stage A
   survey to the last in-core outlet, then includes every contributing L3 square.
   `GpuStageBCompute` solves at 2 m over [packed storage](stage-b-storage.md)
   and publishes compact terrain data. The `StageBL3Container` pages retain
   elevation, materials, refined columns, rock inventory and geological discharge.
 - **Two-Tier Coverage, Unified Stages 1–4 Spin-Up Model (`L9` / `L7`) & Dedicated Async Worker Threads:**
   - **Stage A coverage** spans an L9 window (39,366 m wide) around the survivor. The worker fills missing domains and retains committed nodes.
-  - **L7 sector.** Stage B and forest history initialize the requested pages first.
-    Hydrology includes the complete watershed containing the query and other
-    solved watersheds touching the 512 m map plus a 54 m margin. Distinct
-    exterior outlets identify independent physical domains. Resolve each
-    requested L3 page in its own canonical sector. For overlapping surveys,
-    use that sector's result for each sampled cell, map texel and player
-    edit. Its contributing collar pages remain active in every physical step. Calendar reset
-    replays the same requested land under the new weather history.
+  - **L7 sector.** Stage B and forest history prioritize the requested sector and [prepare its eight neighbors](stage-b-scheduling.md) in the background.
+    Resolve each L3 page in its own canonical sector. Contributing land
+    outside that sector participates privately in the solve. Only the
+    active footprint supplies current game water, including map samples
+    and player interactions. A newly available neighbor or a visible
+    overlap on the 512 m map cannot activate or join a water state.
 - **Unified `2 m` Live Vulkan GPU Hydrology (`GpuWatershedCompute`, strictly GPU-only, zero CPU fallback):**
   - `UnifiedWatershedPartition.BuildRoutingGrid` supplies carved static ground.
     The `Watershed2m-GPU` worker advances each whole watershed and publishes
     surface elevation, soil moisture and snow to terrain and ecohydrology.
   - Stage 1 advances winter snowpack, soil moisture, and groundwater from Oct 1 to six hours before the target with a drained surface (`surf_h = 0`). Stage 2 then runs `6` hours `[D]` (`360` whole minutes) of live coupled surface routing across the whole domain to refill dry channels and closed depressions, establish baseflow and snowmelt hydrographs, and settle creeks before play starts so the world begins in continuous flow rather than visibly filling from dry beds at spawn.
-  - *Day 1+ canonical cadence:* **Minute forcing with groundwater intervals of at most 15 s** (`CanonicalVerticalDtSec = 60 s`, `watershed_2m_vertical.glsl`: rain, canopy interception, snowfall, `2 m` slope/aspect Hock melt & Hood sublimation, Priestley–Taylor ET, root uptake, conservative Darcy seepage into soil and at exposed faces strictly above `S_fc = 0.5024` exfiltrating as headwater springs) + **sparse `DispatchIndirect` `0.0625 s` Bates (2010) / Audusse et al. (2004) 2D SWE** (`CanonicalSweSubStepsPerMinute = 960` substeps at `CanonicalSweSubDtSec = 0.0625 s`, `watershed_2m_build_tiles.glsl` + `watershed_2m_surface_swe.glsl` with 0.5 m wet volumes and pre-allocation of dry receivers, dry-pond rim filling, bounded Green–Ampt infiltration with zero storage on exposed bedrock, and live `2 m` player terrain delta edits `ApplyTerrainDelta2m`). Every 48 steps the GPU scans active 16 × 16 tiles and their neighbor ring to build a [compact list of parents](watershed-dispatch.md). Each step admits any newly reachable dry neighbors before transferring water and sediment.
+  - *Day 1+ canonical cadence:* **Minute forcing with groundwater intervals of at most 15 s** (`CanonicalVerticalDtSec = 60 s`, `watershed_2m_vertical.glsl`: rain, canopy interception, snowfall, `2 m` slope/aspect Hock melt & Hood sublimation, Priestley–Taylor ET, root uptake, conservative Darcy seepage into soil and at exposed faces strictly above `S_fc = 0.5024` exfiltrating as headwater springs) + **sparse `DispatchIndirect` `0.0625 s` Bates (2010) / Audusse et al. (2004) 2D SWE** (`CanonicalSweSubStepsPerMinute = 960` substeps at `CanonicalSweSubDtSec = 0.0625 s`, `watershed_2m_build_tiles.glsl` + `watershed_2m_surface_swe.glsl` with 0.5 m wet volumes and pre-allocation of dry receivers, dry-pond rim filling, bounded Green–Ampt infiltration with zero storage on exposed bedrock, and live `2 m` player terrain delta edits `ApplyTerrainDelta2m`). Initially the GPU scans active 16 × 16 tiles and their neighbor ring to build a [compact list of parents](watershed-dispatch.md). Spatial checks follow every four hydraulic ticks [D]. Each step applies the common wave bound and exchanges water and sediment across the resulting adaptive volumes.
   - Basin cache writes stage data in a temporary file and replace the cache only on successful completion. A disk I/O failure leaves the running GPU simulation active and reports a failed save.
-  - *VRAM clipmap & fast disk cache:* `watershed_2m_pack_clipmap.glsl` composites device-resident watersheds and the visible windows of their [paged neighbors](live-watershed.md) into a world-locked `256 × 256` (`512 × 512 m` @ `2 m/texel`) `RGBA16F` clipmap `LiveClipmapSnapshot` (`R`: snow depth, `G`: soil saturation mud darkening, `B`: surface water depth puddles/trickles/creeks, `A`: flow speed/wetness) feathered over `220..254 m` into `u_snow_lut_tex` (published as a lock-free snapshot and uploaded in `~0.1 ms` on the main thread via `godot/GodotClipmapUploader.cs`), plus published whole-basin states (`PublishResidentHydrology` / `TrySampleAt`) and binary disk cache (`DiskCacheVersion = 38`, verified directly in `tests/MikeSurvival.Model.Tests` and via `--verify-gpu-watershed`).
+  - **Clipmap and checkpoints.** `watershed_2m_pack_clipmap.glsl` samples the active publication into a world-aligned `256 × 256` map covering `512 × 512 m` at `2 m/texel`. Its `RGBA16F` channels carry snow depth, soil saturation, surface water depth and flow speed. Only explicit [multi-watershed analysis](live-watershed.md#scheduling-and-recovery) composites additional states. The [water checkpoint](watershed-cache.md) retains the physical fields independently of this display window.
 - **Container-Owned Ecohydrology Store (`EcohydrologyField`):** Each **`L3 = 54 m` container** owns its signed simulation timestamp **`LastUpdatedWorldTime`** (`WorldTimeSeconds`, `0 = Day 0 00:00`) and individual history-grown vegetation/geology/player features (`GetCellFeatures(subX, subZ)`, `CellFeatureRevision`, `ConiferLAI`, `AspenLAI`; `ecohydrology-design.md`), binding directly to `IUnified2mHydrologySource` (`SetLocal2mSoilSaturationProvider` + `SetClimateSummary2mProvider`) so every tree, log, stick, and grass patch reads exact `L0 = 2 m` GPU hydrology.
 
 ### Architectural Design Rationale
@@ -56,7 +56,7 @@ Geological valley carving, pre-start world history, off-screen revisit catch-up 
 Each structural choice in the streaming and watershed hierarchy serves a concrete physical, geometric, or memory invariant:
 
 - **Centered 3×3 `L0..L9` (`2 × 3^k` m) hierarchy:** Odd 3×3 subdivision guarantees an exact center cell surrounded by 8 symmetric neighbors at every scale, placing `(0, 0)` dead-center across all levels `L0..L9` with zero parent-child alignment offsets or straddling seams.
-- **`L0 = 2 m` sole ground-truth cell with coarser levels as containers only:** Keeping all physical state (`Surface`, `Regolith`, `SWE`, `SoilSaturationFrac`, overland water, and organism queries) at `L0 = 2 m` while using `L1..L9` strictly as indexing, chunking, and paging containers prevents coarse averaging drift between hillslopes, snowbanks, and streams.
+- **Physical resolution.** The WorldGrid `L0 = 2 m` columns hold the soil, snow and parent water budgets. Fine terrain columns and adaptive surface volumes resolve additional detail. The hierarchy used for scheduling and paging does not choose the hydraulic flow direction.
 - **Terrain continuity.** The L6 apron provides boundary data to the evolution solver. Catmull–Rom interpolation reads a shared frozen stencil across storage pages.
 - **Coverage.** Terrain pages and GPU storage tiles can be resident at different
   times. Every simulation interval sees the complete domain, including terrain
@@ -64,13 +64,45 @@ Each structural choice in the streaming and watershed hierarchy serves a concret
 
 ## 2. Watershed discovery and scheduling
 
-Use the last L3 page in the owning L7 on the drainage path to identify each watershed. External reaches which return to the core participate in the same solution. Only the outlet containing the player receives a live tick. Loading and prewarming request the same single outlet. Terrain and forest queues run independently. Defer unseen catchments until first entry because a complete seasonal solve on the shared worker cannot yield to a foreground tick.
+The [coverage growth rule](watershed-footprint.md#what-changes-when-coverage-grows)
+applies equally at edges and corners. Admit missing public pages without
+adjusting their existing neighbors. Only completed geological results
+publish. A speculative attempt can yield to an urgent request without
+exposing partial fields. Repeated requests for the same work share the
+job, including when a neighboring sector becomes the current sector.
+
+The [shared GPU budget](stage-b-scheduling.md#foreground-and-pacing)
+charges live and historical work against a default rolling 10% time
+target [D]. Urgent work can exceed it. The background scheduler divides
+available service between the center and the eight neighbors by elapsed
+work. [Memory admission](stage-b-scheduling.md#device-memory-and-admission)
+uses device pressure and actual allocations independently of that percentage.
+
+Use the last L3 page in the owning L7 on the drainage path to identify each watershed. External reaches which return to the core participate in the same solution. Only the outlet containing the player receives a live tick. Loading and prewarming request the same single outlet. Terrain and forest queues run independently, including when stationary. Defer water in unseen catchments until first entry because a complete seasonal solve on the shared worker cannot yield to a foreground tick.
 
 The main thread records the last requested L3 page and the latest requested whole minute. The worker receives the most recent position with the combined minute range, so crossing and returning before dispatch cannot strand a request for an intermediate location. Check the actual owning outlet on a page change. A page change inside the current drainage requires no device switch. Before activating a different outlet, retain the outgoing state including terrain edits and the completed minute, then release its GPU storage.
 
 The physical publication revision follows the outlet, completed state and inputs. A move between 54 m pages in an unchanged watershed refreshes the clipmap only. This keeps water meshes and in-flight builds valid. A changed outlet, elapsed hydraulic minute or edit requires a fresh publication even if the player is stationary. Clipmap revisions follow the display window independently.
 
 Weather history is an immutable sequence of calendar origins and overrides effective from whole-minute boundaries. Its first record always identifies the initial cache, even when an override changes within minute zero. A cold start without a matching cache runs the complete seasonal and routed initialization at that original epoch. Resume a retained outlet at its own completed minute. Replay every missing minute through the beginning of the live interval with its recorded weather, then advance the current interval. No elapsed minute is counted twice. A superseding move may interrupt a replay between whole minutes. A calendar reset invalidates pending requests, paused states and the weather history together.
+
+Record each accepted [interaction](dynamic-water-design.md#interactions)
+at its completed minute in worker order. An input identifies its world
+columns and the signed area-averaged displacement, water dose or fill
+target at each. The worker applies minute n inputs before forcing for
+the interval from n to n + 1. Each retained state carries its place in
+this sequence through paging. A fresh state starts at the original
+water epoch and replays the input sequence against its own evolving
+bed. Replay leaves the detailed player footprint and objects intact.
+If a state represents only part of an action, defer its publication and
+retain the whole action for a state covering the missing columns.
+
+The generated startup checkpoint excludes all player actions. A season
+reset in the same world retains the player's earthworks and obstacles
+on the terrain. Apply their signed hydraulic displacements in order at
+the new minute zero after seasonal initialization [D]. Liquid stores and
+past doses belong to the discarded weather history. A new world starts
+with an empty sequence.
 
 Cold initialization already submitted to the GPU and a minute already in flight can delay a crossing. Check for superseding movement before starting a cold solve and before each additional replay minute. Keep the last complete display anchored to its own world coordinates while a switch is pending. Only install a new projection or clipmap for the accepted page, even when moving back to the same coordinates. Unavailable columns carry no measured water level.
 
@@ -98,9 +130,11 @@ The [groundwater exchange](groundwater.md) uses synchronous time steps chosen fr
 
 ## 4. Internal flow and player edits
 
-Each shared face has one physical exchange. The [live water solver](watershed-carving-design.md)
-applies the corresponding opposite volume changes on both sides regardless of storage location.
-Only the final exit from the L7 core discharges to the unmodeled downstream reach.
+Inside a single grid each shared face has one physical exchange. The
+[live water solver](watershed-carving-design.md) applies opposite volume
+changes on both sides regardless of storage location. The game supplies
+one exterior exit per footprint. A direct solve can supply several
+[physical exit faces](live-watershed.md#physical-exit-faces).
 - **Transported rock drag.** Every transported surface block contributes to the cell containing its continuous world-space center. For diameters $D_i$ and heights $H_i$, the static upload reduces each cell to total frontal width $W=\sum D_i$ and width-weighted height $H=\sum(D_i H_i)/W$. The projected area at depth $h$ is approximated as $\pi W\min(h,H)/4$ [D]. Before packing, this preserves the sum of the individual projections when all blocks are submerged or all extend above the water. It can overestimate the area at mixed immersion. Width and height are each quantized once into the static cell's three-bit logarithmic bins [D]. The two adjacent cells' areas are averaged for the shared face flux.
 - Earthworks change the solid boundary and available soil. Obstacles displace water through their solid volume. Water inputs change mass in the same column as precipitation.
 
@@ -121,15 +155,15 @@ Terrain, weather and water share the same `worldSeed` and the following invarian
 | Component / Parameter | Value / Rule | Classification |
 |---|---|---|
 | Single shared `worldSeed` purity | One `worldSeed` across all terrain, geology, weather, Stage A, Stage B, watershed, dynamic water, and cell systems; zero unseeded RNG, wall-clock time, or hash-order iteration | Determinism invariant |
-| Discovery and reload invariance | Frozen survey, final in-core outlet and complete weather history | Physical inputs independent of load order |
+| Discovery and reload invariance | Canonical starting terrain, recorded weather and ordered player inputs | Physical inputs independent of load order |
 | Thread-order invariance | `Parallel.For` writes strictly to disjoint per-index buffers; all Priority-Flood, D8, Union-Find, topological, and confluence tie-breaks use canonical global `(worldSubZ, worldSubX)` / `(worldGz, worldGx)` coordinates | Algorithmic / determinism invariant |
 | Weather/time purity & reversibility | Pure deterministic $O(1)$ `RockiesWeatherModel(worldSeed, x, z, worldTime)`; backward jumps reset volatile hydrologic state to `t_water_year_start` and replay cleanly | Mathematical / determinism invariant |
 | Canonical `WorldGrid` centered 3×3 hierarchy | `2 × 3^k` m (`L0 = 2 m` cell, `L1 = 6 m`, `L2 = 18 m` ecohydrology micro-tile, `L3 = 54 m` container, `L4 = 162 m`, `L5 = 486 m` block, `L6 = 1,458 m` Stage A 4-sided collar / `L3Page` / partition collar / Ring 1, `L7 = 4,374 m` sector / Stages 2–4 spin-up tier / Ring 2, `L8 = 13,122 m` Stage A initial solve core & FIFO batch cap, `L9 = 39,366 m` Stage A coverage tier / Ring 3), centered on `(0, 0)` | `[D]` Canonical grid & naming choice |
 | Stage A terrain domains | Origin L8 interpolation stencil, outer L7 axis intervals, L6 solve apron and four parity ranks. Committed L3 nodes supply the shared L2 terrain stencil and tarn stage. | Determinism invariant and `[D]` domain sizes |
-| Stage B terrain paging | [Connected drainage](stage-b-network.md) | Complete GPU solve and 54 m terrain pages | [D] bounded resident pages |
-| Watershed storage | Each 2 m footprint carries 20 bytes of static data, 32 bytes of dynamic state, 8 bytes for ice and bulk bed changes, and a 4-byte wet slot index. The shared pool reserves space for the entire flooded basin. Each assigned slot holds 16 depths and 32 face discharges (192 bytes). | [Surface water](hydrology-design.md) |
-| Four-ring horizon and watershed map | Ring half-width / grid spacing in meters: 1,458 / 27, 4,374 / 54, 19,764 / 324, 58,320 / 972. Camera far plane 72,000 m. `WatershedGenOverlay` samples L3 terrain and natural basin membership. Startup mesh cache format 36. | `[D]` rendering resolution |
-| Spin-up anchor & cadence | USGS Water Year `Oct 1` (`DOY = 274`) spin-up; Stage-1 diurnal spin-up + Stage-2 final `6 h` = `360` 1-min ticks; Day 1+ `1-min` vertical + `CanonicalSweSubStepsPerMinute = 960` (`0.0625 s`) sparse SWE | `[D]` Temporal discretization choice |
+| Stage B terrain paging | [Complete geological solve](stage-b-network.md) and 54 m public pages | [Mapped results and decoded pages](stage-b-scheduling.md#residency) |
+| Watershed storage | Each 2 m parent has a 4-byte directory entry. The adaptive pool uses 64 bytes per active hydraulic cell. Mobile bed patches have separate storage. | [Physical allocation accounting](watershed-cache.md) |
+| Four-ring horizon and watershed map | Ring half-width / grid spacing in meters: 1,458 / 27, 4,374 / 54, 19,764 / 324, 58,320 / 972. Camera far plane 72,000 m. `WatershedGenOverlay` samples L3 terrain and natural basin membership. Startup mesh cache format 54. | `[D]` rendering resolution |
+| Spin-up anchor & cadence | October 1 water year. Live routing for the final six hours or all available history if shorter. One-minute forcing, groundwater intervals up to 15 s and a common wave-limited hydraulic step of 0.0625 s or less. | `[D]` Temporal discretization choice |
 | Visual sample grids | `0.25 m` (`64 × 64` = `16 m`) `DynamicWaterField` | [D] Discretization |
 
 ## Primary sources

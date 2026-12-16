@@ -139,7 +139,8 @@ public sealed class TerrainWorld : IDisposable
 
     private readonly Body _body;
     private readonly List<WorldEvent> _events = new();
-    private readonly WeatherWindEvalCache _mainEvalCache = new();
+    private WeatherWindEvalCache _mainEvalCache = new();
+    private WeatherWindEvalCache _supportCache = new();
 
     private TerrainActivityKind _activityKind = TerrainActivityKind.Idling;
     private SpeedMps _askedPaceMps = SpeedMps.Zero;
@@ -248,7 +249,11 @@ public sealed class TerrainWorld : IDisposable
 
         if (modeChanged || loadOrPaceChanged)
         {
-            AdvancePendingTime();
+            if (!AdvancePendingTime())
+            {
+                _deferredIntent = () => SetMovement(AskedPaceMps, DirX, DirZ, HandCarryKg, PackKg);
+                return;
+            }
             bool wasSleeping = IsSleeping;
             _activityKind = TerrainActivityKind.Moving;
             _askedPaceMps = AskedPaceMps;
@@ -276,7 +281,11 @@ public sealed class TerrainWorld : IDisposable
         bool loadChanged = _handCarryKg != HandCarryKg || _packKg != PackKg;
         if (!modeChanged && !loadChanged) return;
 
-        AdvancePendingTime();
+        if (!AdvancePendingTime())
+        {
+            _deferredIntent = () => SetIdle(HandCarryKg, PackKg);
+            return;
+        }
         bool wasSleeping = IsSleeping;
         _activityKind = TerrainActivityKind.Idling;
         _askedPaceMps = SpeedMps.Zero;
@@ -294,7 +303,11 @@ public sealed class TerrainWorld : IDisposable
     /// <summary>Opens a sleep activity ending at WakeHour (with ×20 clock dilation and thermal wake interrupts).</summary>
     public void SleepUntil(HourOfDay WakeHour, LoadKg HandCarryKg, LoadKg PackKg)
     {
-        AdvancePendingTime();
+        if (!AdvancePendingTime())
+        {
+            _deferredIntent = () => SleepUntil(WakeHour, HandCarryKg, PackKg);
+            return;
+        }
         bool wasSleeping = IsSleeping;
         _activityKind = TerrainActivityKind.Sleeping;
         _askedPaceMps = SpeedMps.Zero;
@@ -316,7 +329,11 @@ public sealed class TerrainWorld : IDisposable
     /// <summary>Rests awake until the specified muscle group's reserve reaches TargetPct.</summary>
     public void RestUntil(GroupKind Group, ReserveTankPct TargetPct, LoadKg PackKg)
     {
-        AdvancePendingTime();
+        if (!AdvancePendingTime())
+        {
+            _deferredIntent = () => RestUntil(Group, TargetPct, PackKg);
+            return;
+        }
         bool wasSleeping = IsSleeping;
         _activityKind = TerrainActivityKind.Resting;
         _askedPaceMps = SpeedMps.Zero;
@@ -362,6 +379,74 @@ public sealed class TerrainWorld : IDisposable
         AdvanceGridSteps();
     }
 
+    /// <summary>Interactive advance. A terrain miss leaves the current step untouched.
+    /// On false, poll TryPrepareLocalWeather for readiness or a load failure,
+    /// then retry only the returned real time before accepting further controls.</summary>
+    public bool Advance(Second realSeconds, out Second remaining)
+    {
+        remaining = realSeconds;
+        if (!UseDynamicWeather || !UseAsyncWeatherWindWorker)
+        {
+            Advance(realSeconds);
+            remaining = Second.Zero;
+            return true;
+        }
+
+        if (!ResumeIntent()) return false;
+        // Keep the same frame endpoint and phase arithmetic as the clock
+        // advance. Only the elapsed portion may become visible on a miss.
+        var target = new WorldClock(Clock.HourOfDay);
+        bool sleeping = IsSleeping;
+        var available = State.PendingSeconds + target.Advance(realSeconds, sleeping).ToWorldSeconds();
+        WorldSeconds minStep = WorldSeconds.Seconds(1e-4);
+        while (available > WorldSeconds.Zero)
+        {
+            if (Volatile.Read(ref _weatherWorkerFault) != null) return false;
+            WorldSeconds toEvent = TimeToNextEvent();
+            if (toEvent <= WorldSeconds.Zero)
+            {
+                if (CheckActivityFinished())
+                {
+                    if (sleeping != IsSleeping) Reproject(remaining);
+                    continue;
+                }
+                toEvent = minStep;
+            }
+            var toGrid = StepLength - State.ElapsedSeconds.Remainder(StepLength);
+            var want = toGrid < toEvent ? toGrid : toEvent;
+            if (want < minStep) want = WorldSeconds.Min(available, minStep);
+            var (x, z) = ProjectAt(available);
+            if (available < want)
+            {
+                if (!TryPrepareAt(x, z, apply: false)) return false;
+                Clock.HourOfDay = State.HourOfDay = target.HourOfDay;
+                State.PendingSeconds = available;
+                remaining = Second.Zero;
+                break;
+            }
+            if (!ObserveCurrentWeather(Second.Seconds(want.Seconds()), x, z, wait: false)) return false;
+            if (want > State.PendingSeconds)
+            {
+                var unpaid = available - want;
+                remaining = WorldClock.RealSecondsFor(unpaid, sleeping);
+                Clock.HourOfDay = State.HourOfDay = target.HourOfDay.HoursLater(-unpaid.ToHours());
+                State.PendingSeconds = want;
+            }
+            available -= want;
+            ExecuteStep(want, observed: true);
+            CheckActivityFinished();
+            if (sleeping != IsSleeping) Reproject(remaining);
+        }
+        return true;
+
+        void Reproject(Second unspent)
+        {
+            sleeping = IsSleeping;
+            target.HourOfDay = Clock.HourOfDay;
+            available = State.PendingSeconds + target.Advance(unspent, sleeping).ToWorldSeconds();
+        }
+    }
+
     private void AdvanceGridSteps()
     {
         WorldSeconds minStep = WorldSeconds.Seconds(1e-4);
@@ -387,7 +472,19 @@ public sealed class TerrainWorld : IDisposable
         }
     }
 
-    private void AdvancePendingTime()
+    // Mode changes must first finish the old activity's pending interval.
+    // A miss retains just this transition, never the preceding input actions.
+    private Action? _deferredIntent;
+
+    private bool ResumeIntent()
+    {
+        if (_deferredIntent is not { } action) return true;
+        _deferredIntent = null;
+        action();
+        return _deferredIntent == null;
+    }
+
+    private bool AdvancePendingTime()
     {
         WorldSeconds minStep = WorldSeconds.Seconds(1e-4);
         for (int pass = 0; pass < 1000 && State.PendingSeconds > WorldSeconds.Zero; pass++)
@@ -402,9 +499,16 @@ public sealed class TerrainWorld : IDisposable
             WorldSeconds want = toEvent < State.PendingSeconds ? toEvent : State.PendingSeconds;
             if (want <= WorldSeconds.Zero)
                 break;
-            ExecuteStep(want);
+            if (UseDynamicWeather && UseAsyncWeatherWindWorker)
+            {
+                var (x, z) = ProjectedPositionMeters;
+                if (!ObserveCurrentWeather(Second.Seconds(want.Seconds()), x, z, wait: false)) return false;
+                ExecuteStep(want, observed: true);
+            }
+            else ExecuteStep(want);
             CheckActivityFinished();
         }
+        return true;
     }
 
     public sealed class WeatherWindSnapshot
@@ -584,7 +688,11 @@ public sealed class TerrainWorld : IDisposable
 
     private sealed class WeatherWindEvalCache
     {
-        public readonly List<MicroObstacle> MicroObstacleScratch = new(64);
+        public int BedRevision, HydroRevision, InputRevision;
+        // Partial attempts may update cache keys, never the committed cache.
+        // Obstacle lists are replaced on a rebuild and otherwise read-only.
+        public WeatherWindEvalCache Fork() => (WeatherWindEvalCache)MemberwiseClone();
+        public List<MicroObstacle> MicroObstacleScratch = new(64);
 
         public bool HasCanopyShadeCache;
         public Meter CachedCanopyX;
@@ -662,7 +770,7 @@ public sealed class TerrainWorld : IDisposable
 
         public void ResetSpatial()
         {
-            MicroObstacleScratch.Clear();
+            MicroObstacleScratch = new(64);
             HasObsCache = false;
             HasWindCache = false;
             HasSnowSpatialCache = false;
@@ -670,18 +778,128 @@ public sealed class TerrainWorld : IDisposable
     }
 
     private readonly object _weatherSyncLock = new();
-    private readonly object _deferredAdvanceLock = new();
     private readonly object _weatherWorkerLock = new();
-    private Second _deferredWeatherAdvanceSec = Second.Zero;
     private Thread? _weatherWorkerThread;
     private bool _weatherWorkerRunning;
     private volatile bool _weatherWorkerStop;
     private bool _weatherWorkerHasPending;
     private WeatherWindRequest _weatherPendingRequest;
-    private int _weatherReqRevision;
-    private int _weatherDoneRevision;
-    private WeatherWindSnapshot? _latestWeatherSnapshot;
     private ExceptionDispatchInfo? _weatherWorkerFault;
+    private sealed record PendingPage(long X, long Z, Meter ObserverX, Meter ObserverZ);
+    private PendingPage? _pendingWeatherPage;
+    private sealed record LocalReading(WeatherSupport Inputs, WeatherWindSnapshot Sample);
+    private LocalReading? _preparedWeather;
+    private StageBCoverageManager.PageRequiredException? _requestedPage;
+    private int _weatherInputRevision;
+
+    /// <summary>Public terrain page currently being prepared for a local observation.</summary>
+    public (long X, long Z)? PendingWeatherPage =>
+        Volatile.Read(ref _pendingWeatherPage) is { } p ? (p.X, p.Z) : null;
+
+    // A completed observation establishes support for these inputs. It supplies
+    // no cached heights or physiological state to a different simulation step.
+    private sealed record WeatherSupport(Meter X, Meter Z, int Bed, int Hydro, int Obstacles,
+        int Epoch, int Snow, RockiesWeatherOverride Override, Second Time, HourOfDay Hour,
+        int Cells, int Forest, int LocalPages, TerrainActivityKind Activity, LoadKg Hand,
+        LoadKg Pack, MassKg BodyMass, TempC TemperatureOffset);
+
+    private WeatherSupport InputsAt(in WeatherWindRequest req)
+    {
+        var x = req.Px;
+        var z = req.Pz;
+        CellCoord center = CellCoord.FromWorld(x, z);
+        // Historical pages become visible independently of edits to live cells.
+        int pages = 0;
+        for (int dz = -1; dz <= 1; ++dz)
+        for (int dx = -1; dx <= 1; ++dx)
+            pages = (pages << 1) | (Terrain.HasEcohydrologyCell(center.CellX + dx, center.CellZ + dz) ? 1 : 0);
+        return new WeatherSupport(x, z, Terrain.DynamicWater.BedRevision, Terrain.Unified2mHydrologyRevision,
+            req.WaterObstacles.ObstacleRevision, Weather.ResetRevision, Weather.SnowpackRevision,
+            Weather.Override, Weather.SimTimeSeconds, Weather.HourOfDay, Cells.Revision, Terrain.CellFeatureRevision, pages,
+            req.ActivityKind, req.HandCarryKg, req.PackKg, req.BodyMassKg, req.WeatherTempOffsetC);
+    }
+
+    // Call under _weatherSyncLock. No page wait or weather mutation in this transaction.
+    private bool TryObserveWeather(in WeatherWindRequest req, ref WeatherWindEvalCache cache,
+        out WeatherWindSnapshot? sample, out StageBCoverageManager.PageRequiredException? missing)
+    {
+        sample = null;
+        missing = null;
+        using var read = new StageBCoverageManager.PublishedRead(Terrain.LocalFluvialErosion.StageBCoverage);
+        try
+        {
+            var inputs = InputsAt(in req);
+            if (inputs.Bed != cache.BedRevision || inputs.Hydro != cache.HydroRevision ||
+                _weatherInputRevision != cache.InputRevision)
+                cache = new WeatherWindEvalCache { BedRevision = inputs.Bed, HydroRevision = inputs.Hydro, InputRevision = _weatherInputRevision };
+            var candidate = EvaluateWeatherWindSnapshot(in req, cache);
+            if (inputs.Bed != Terrain.DynamicWater.BedRevision || inputs.Hydro != Terrain.Unified2mHydrologyRevision
+                || inputs.Obstacles != Terrain.DynamicWater.ObstacleRevision)
+            {
+                cache = new();
+                return false;
+            }
+            sample = candidate;
+            Volatile.Write(ref _preparedWeather, new LocalReading(inputs, candidate));
+            return true;
+        }
+        catch (StageBCoverageManager.PageRequiredException page)
+        {
+            cache = new();
+            Volatile.Write(ref _preparedWeather, null);
+            missing = page;
+            return false;
+        }
+    }
+
+    /// <summary>Check terrain support before committing time or an activity change.
+    /// An exact miss queues real terrain work. Poll again while processing loading UI.</summary>
+    public bool TryPrepareLocalWeather()
+    {
+        if (!UseDynamicWeather || !UseAsyncWeatherWindWorker) return true;
+        Interlocked.Exchange(ref _weatherWorkerFault, null)?.Throw();
+        if (!ResumeIntent()) return false;
+        var (x, z) = ProjectedPositionMeters;
+        return TryPrepareAt(x, z, apply: true);
+    }
+
+    private bool TryPrepareAt(Meter x, Meter z, bool apply)
+    {
+        var req = BuildWeatherWindRequest(x, z);
+        if (Volatile.Read(ref _preparedWeather) is { } ready && ready.Inputs == InputsAt(in req))
+        {
+            if (apply) ApplyWeatherWindSnapshot(ready.Sample, updateBodyCache: false);
+            return true;
+        }
+        if (Volatile.Read(ref _pendingWeatherPage) is { } waiting &&
+            waiting.ObserverX == x && waiting.ObserverZ == z) return false;
+        StageBCoverageManager.PageRequiredException? missing;
+        lock (_weatherSyncLock)
+        {
+            if (TryObserveWeather(in req, ref _supportCache, out var sample, out missing))
+            {
+                if (apply) ApplyWeatherWindSnapshot(sample!, updateBodyCache: false);
+                return true;
+            }
+        }
+        QueueWeather(in req, missing);
+        return false;
+    }
+
+    private void QueueWeather(in WeatherWindRequest req, StageBCoverageManager.PageRequiredException? page = null)
+    {
+        lock (_weatherWorkerLock)
+        {
+            if (Volatile.Read(ref _weatherWorkerFault) != null || _requestedPage != null) return;
+            _requestedPage = page;
+            _weatherPendingRequest = req;
+            _weatherWorkerHasPending = true;
+            Monitor.Pulse(_weatherWorkerLock);
+        }
+    }
+
+    private void AcquirePage(StageBCoverageManager.PageRequiredException page)
+        => Terrain.LocalFluvialErosion.StageBCoverage.GetOrSolveL3Container(page.X, page.Z);
 
     /// <summary>True while the dedicated <c>Weather-Wind</c> background worker thread is active.</summary>
     public bool UseAsyncWeatherWindWorker { get; private set; }
@@ -700,8 +918,6 @@ public sealed class TerrainWorld : IDisposable
     {
         lock (_weatherSyncLock)
         {
-            lock (_deferredAdvanceLock)
-                _deferredWeatherAdvanceSec = Second.Zero;
             Weather.Reset(startDayOfYear, startHourOfDay);
         }
     }
@@ -712,6 +928,7 @@ public sealed class TerrainWorld : IDisposable
         lock (_weatherSyncLock)
         {
             Weather.SetHourOfDayWithinCurrentDay(targetHourOfDay);
+            ++_weatherInputRevision;
         }
     }
 
@@ -723,6 +940,10 @@ public sealed class TerrainWorld : IDisposable
             if (_weatherWorkerRunning)
                 return;
             _weatherWorkerStop = false;
+            _requestedPage = null;
+            _weatherWorkerHasPending = false;
+            Volatile.Write(ref _pendingWeatherPage, null);
+            Volatile.Write(ref _preparedWeather, null);
             _weatherWorkerRunning = true;
             Volatile.Write(ref _weatherWorkerFault, null);
             UseAsyncWeatherWindWorker = true;
@@ -751,22 +972,6 @@ public sealed class TerrainWorld : IDisposable
         if (worker is not null && worker.IsAlive && Thread.CurrentThread != worker)
             worker.Join(TimeSpan.FromMilliseconds(5000));
 
-        lock (_weatherSyncLock)
-        {
-            Second pendingAdvance;
-            lock (_deferredAdvanceLock)
-            {
-                pendingAdvance = _deferredWeatherAdvanceSec;
-                _deferredWeatherAdvanceSec = Second.Zero;
-            }
-            if (pendingAdvance > Second.Zero)
-                Weather.Advance(pendingAdvance, WeatherTempOffsetC);
-        }
-
-        WeatherWindSnapshot? snap = Volatile.Read(ref _latestWeatherSnapshot);
-        if (snap is not null)
-            ApplyWeatherWindSnapshot(snap);
-
         ExceptionDispatchInfo? fault = Interlocked.Exchange(ref _weatherWorkerFault, null);
         if (fault is not null)
             fault.Throw();
@@ -787,13 +992,14 @@ public sealed class TerrainWorld : IDisposable
             WorldTimeSeconds.Seconds(State.ElapsedSeconds.Seconds()),
             Terrain.DynamicWater.SnapshotPlayerObstacles());
 
-    private void ApplyWeatherWindSnapshot(WeatherWindSnapshot snap)
+    private void ApplyWeatherWindSnapshot(WeatherWindSnapshot snap, bool updateBodyCache = true)
     {
         CurrentLocalWind = snap.LocalWind;
         CurrentMicroShelter = snap.MicroShelter;
         Environment = snap.Environment;
         CurrentSnowSupport = snap.SnowSupport;
         CurrentPrecipitation = snap.Precipitation;
+        if (!updateBodyCache) return;
 
         if (snap.HasSnowSpatialCache)
         {
@@ -831,132 +1037,125 @@ public sealed class TerrainWorld : IDisposable
 
     private void WeatherWindBackgroundLoop()
     {
-        // Strictly worker-private caches: never mutates main-thread TerrainWorld properties or caches.
         var workerCache = new WeatherWindEvalCache();
-
-        while (true)
+        bool Stopped() => _weatherWorkerStop || Thread.CurrentThread != Volatile.Read(ref _weatherWorkerThread);
+        while (!Stopped())
         {
             WeatherWindRequest req;
-            int targetRev;
+            StageBCoverageManager.PageRequiredException? required;
             lock (_weatherWorkerLock)
             {
-                while (!_weatherWorkerStop && !_weatherWorkerHasPending)
+                while (!Stopped() && !_weatherWorkerHasPending)
                     Monitor.Wait(_weatherWorkerLock);
-                if (_weatherWorkerStop)
-                    return;
+                if (Stopped()) return;
                 _weatherWorkerHasPending = false;
                 req = _weatherPendingRequest;
-                targetRev = _weatherReqRevision;
+                required = _requestedPage;
+                _requestedPage = null;
             }
 
             try
             {
-                WeatherWindSnapshot snap;
-                lock (_weatherSyncLock)
+                while (!Stopped())
                 {
-                    if (_weatherWorkerStop)
-                        return;
-                    snap = EvaluateWeatherWindSnapshot(in req, workerCache);
+                    var missing = required;
+                    if (missing == null)
+                    {
+                        lock (_weatherSyncLock)
+                        {
+                            if (Stopped()) return;
+                            if (TryObserveWeather(in req, ref workerCache, out _, out missing)) break;
+                        }
+                    }
+                    required = null;
+                    if (missing == null) break; // A different live publication needs a fresh request.
+                    if (Stopped()) return;
+                    var waiting = new PendingPage(missing.X, missing.Z, req.Px, req.Pz);
+                    Volatile.Write(ref _pendingWeatherPage, waiting);
+                    try { AcquirePage(missing); }
+                    finally { Interlocked.CompareExchange(ref _pendingWeatherPage, null, waiting); }
+
+                    lock (_weatherWorkerLock)
+                    {
+                        if (Stopped()) return;
+                        if (_weatherWorkerHasPending)
+                        {
+                            _weatherWorkerHasPending = false;
+                            req = _weatherPendingRequest;
+                            required = _requestedPage;
+                            _requestedPage = null;
+                        }
+                    }
                 }
-                Volatile.Write(ref _latestWeatherSnapshot, snap);
-                Volatile.Write(ref _weatherDoneRevision, targetRev);
-            }
-            catch (OperationCanceledException) when (_weatherWorkerStop)
-            {
-                return;
-            }
-            catch (ObjectDisposedException) when (_weatherWorkerStop)
-            {
-                return;
             }
             catch (Exception ex)
             {
-                if (_weatherWorkerStop)
-                    return;
-                Volatile.Write(ref _weatherWorkerFault, ExceptionDispatchInfo.Capture(ex));
+                if (Stopped()) return;
+                lock (_weatherWorkerLock)
+                {
+                    if (Stopped()) return;
+                    _weatherWorkerHasPending = false;
+                    _requestedPage = null;
+                    Volatile.Write(ref _weatherWorkerFault, ExceptionDispatchInfo.Capture(ex));
+                }
             }
         }
     }
 
-    /// <summary>
-    /// Refreshes <see cref="Environment"/> from <see cref="Weather"/> when <see cref="UseDynamicWeather"/> is enabled.
-    /// When the dedicated <c>Weather-Wind</c> background worker is active, this method is strictly non-blocking:
-    /// it publishes an immutable pose/load/obstacle snapshot to the worker and applies the newest immutable
-    /// <see cref="WeatherWindSnapshot"/> on the main thread.
-    /// </summary>
+    /// <summary>Prepare exact local observations on the weather worker when active.
+    /// The body consumes only the authoritative evaluation at the committed step.</summary>
     public void SyncDynamicEnvironment()
     {
-        if (!UseDynamicWeather)
-            return;
-
-        ExceptionDispatchInfo? fault = Interlocked.Exchange(ref _weatherWorkerFault, null);
-        if (fault is not null)
-            fault.Throw();
-
-        if (UseAsyncWeatherWindWorker)
+        if (!UseDynamicWeather) return;
+        if (!UseAsyncWeatherWindWorker)
         {
-            (Meter px, Meter pz) = ProjectedPositionMeters;
-            WeatherWindRequest req = BuildWeatherWindRequest(px, pz);
-            lock (_weatherWorkerLock)
-            {
-                _weatherPendingRequest = req;
-                _weatherReqRevision++;
-                _weatherWorkerHasPending = true;
-                Monitor.Pulse(_weatherWorkerLock);
-            }
-
-            WeatherWindSnapshot? snap = Volatile.Read(ref _latestWeatherSnapshot);
-            if (snap is not null)
-                ApplyWeatherWindSnapshot(snap);
+            ForceSyncDynamicEnvironmentNow();
             return;
         }
-
-        (Meter syncPx, Meter syncPz) = ProjectedPositionMeters;
-        WeatherWindRequest syncReq = BuildWeatherWindRequest(syncPx, syncPz);
-        WeatherWindSnapshot syncSnap;
-        lock (_weatherSyncLock)
-        {
-            Second pendingAdvance;
-            lock (_deferredAdvanceLock)
-            {
-                pendingAdvance = _deferredWeatherAdvanceSec;
-                _deferredWeatherAdvanceSec = Second.Zero;
-            }
-            if (pendingAdvance > Second.Zero)
-                Weather.Advance(pendingAdvance, syncReq.WeatherTempOffsetC);
-            syncSnap = EvaluateWeatherWindSnapshot(in syncReq, _mainEvalCache);
-        }
-        ApplyWeatherWindSnapshot(syncSnap);
-        Volatile.Write(ref _latestWeatherSnapshot, syncSnap);
+        var (x, z) = ProjectedPositionMeters;
+        var req = BuildWeatherWindRequest(x, z);
+        if (Volatile.Read(ref _preparedWeather) is { } ready && ready.Inputs == InputsAt(in req))
+            ApplyWeatherWindSnapshot(ready.Sample, updateBodyCache: false);
+        else QueueWeather(in req);
     }
 
-    /// <summary>Forces an immediate synchronous dynamic weather/wind/micro-shelter evaluation (used on startup/reset).</summary>
+    /// <summary>Evaluate the current local environment. A missing page is acquired outside
+    /// the weather lock and only the observation is retried, never the clock or body step.</summary>
     public void ForceSyncDynamicEnvironmentNow()
     {
-        if (!UseDynamicWeather)
-            return;
+        if (!UseDynamicWeather) return;
+        var (x, z) = ProjectedPositionMeters;
+        ObserveCurrentWeather(Second.Zero, x, z, wait: true);
+    }
 
-        ExceptionDispatchInfo? fault = Interlocked.Exchange(ref _weatherWorkerFault, null);
-        if (fault is not null)
-            fault.Throw();
-
-        (Meter px, Meter pz) = ProjectedPositionMeters;
-        WeatherWindRequest req = BuildWeatherWindRequest(px, pz);
-        WeatherWindSnapshot snap;
-        lock (_weatherSyncLock)
+    private bool ObserveCurrentWeather(Second step, Meter x, Meter z, bool wait)
+    {
+        if (wait) Interlocked.Exchange(ref _weatherWorkerFault, null)?.Throw();
+        else if (PendingWeatherPage.HasValue || Volatile.Read(ref _weatherWorkerFault) != null) return false;
+        while (true)
         {
-            Second pendingAdvance;
-            lock (_deferredAdvanceLock)
+            var req = BuildWeatherWindRequest(x, z);
+            StageBCoverageManager.PageRequiredException? missing = null;
+            WeatherWindSnapshot? sample = null;
+            lock (_weatherSyncLock)
             {
-                pendingAdvance = _deferredWeatherAdvanceSec;
-                _deferredWeatherAdvanceSec = Second.Zero;
+                var trial = (step == Second.Zero ? _supportCache : _mainEvalCache).Fork();
+                bool Supported() => TryObserveWeather(in req, ref trial, out sample, out missing);
+                if (Weather.AdvanceIf(step, WeatherTempOffsetC, Supported))
+                {
+                    if (step == Second.Zero) _supportCache = trial;
+                    else _mainEvalCache = trial;
+                    ApplyWeatherWindSnapshot(sample!, updateBodyCache: step != Second.Zero);
+                    return true;
+                }
             }
-            if (pendingAdvance > Second.Zero)
-                Weather.Advance(pendingAdvance, req.WeatherTempOffsetC);
-            snap = EvaluateWeatherWindSnapshot(in req, _mainEvalCache);
+            if (!wait)
+            {
+                QueueWeather(in req, missing);
+                return false;
+            }
+            if (missing != null) AcquirePage(missing);
         }
-        ApplyWeatherWindSnapshot(snap);
-        Volatile.Write(ref _latestWeatherSnapshot, snap);
     }
 
     private WeatherWindSnapshot EvaluateWeatherWindSnapshot(
@@ -1047,6 +1246,7 @@ public sealed class TerrainWorld : IDisposable
 
         if (needObsRecompute)
         {
+            cache.MicroObstacleScratch = new(64);
             MicroShelterField.CollectWorldObstacles(
                 Terrain, Cells, Weather, px, pz, Meter.Create(30.5), cache.MicroObstacleScratch);
             AppendPlayerDynamicWaterObstacles(px, pz, Meter.Create(30.5), req.WaterObstacles, cache.MicroObstacleScratch);
@@ -1477,48 +1677,13 @@ public sealed class TerrainWorld : IDisposable
         return Fraction.Max(surfaceBase, treeShade).Limit01();
     }
 
-    private void ExecuteStep(WorldSeconds step)
+    private void ExecuteStep(WorldSeconds step, bool observed = false)
     {
-        if (UseDynamicWeather)
+        if (UseDynamicWeather && !observed)
         {
-            if (UseAsyncWeatherWindWorker)
-            {
-                lock (_deferredAdvanceLock)
-                    _deferredWeatherAdvanceSec += Second.Seconds(step.Seconds());
-
-                if (Monitor.TryEnter(_weatherSyncLock))
-                {
-                    try
-                    {
-                        Second toAdvance;
-                        lock (_deferredAdvanceLock)
-                        {
-                            toAdvance = _deferredWeatherAdvanceSec;
-                            _deferredWeatherAdvanceSec = Second.Zero;
-                        }
-                        if (toAdvance > Second.Zero)
-                            Weather.Advance(toAdvance, WeatherTempOffsetC);
-                    }
-                    finally
-                    {
-                        Monitor.Exit(_weatherSyncLock);
-                    }
-                }
-            }
-            else
-            {
-                lock (_weatherSyncLock)
-                {
-                    Second totalStep;
-                    lock (_deferredAdvanceLock)
-                    {
-                        totalStep = _deferredWeatherAdvanceSec + Second.Seconds(step.Seconds());
-                        _deferredWeatherAdvanceSec = Second.Zero;
-                    }
-                    Weather.Advance(totalStep, WeatherTempOffsetC);
-                }
-            }
-            SyncDynamicEnvironment();
+            // Advance once. Worker timing cannot change the inputs to physiology.
+            var (x, z) = ProjectedPositionMeters;
+            ObserveCurrentWeather(Second.Seconds(step.Seconds()), x, z, wait: true);
         }
 
         WorldSeconds pendingAfter = State.PendingSeconds - step;
@@ -2388,25 +2553,22 @@ public sealed class TerrainWorld : IDisposable
     // --- smooth between-step reads
 
     /// <summary>Smoothly projected horizontal position (X, Z) at the current render instant.</summary>
-    public (Meter XMeters, Meter ZMeters) ProjectedPositionMeters
+    public (Meter XMeters, Meter ZMeters) ProjectedPositionMeters => ProjectAt(State.PendingSeconds);
+
+    private (Meter XMeters, Meter ZMeters) ProjectAt(WorldSeconds pending)
     {
-        get
-        {
-            if (State.PendingSeconds <= WorldSeconds.Zero
-                || _creditedSpeed <= SpeedMps.Zero || !Moves)
-                return (State.PositionXMeters, State.PositionZMeters);
-
-            WorldSeconds toEvent = TimeToNextEvent();
-            WorldSeconds bounded = toEvent < State.PendingSeconds ? toEvent : State.PendingSeconds;
-            Meter pathDist = _creditedSpeed * bounded;
-            Fraction slopeFrac = _lastStepGrade.Fraction();
-            Meter horizDist = Meter.Meters(
-                pathDist.Meters() / (Fraction.One + slopeFrac * slopeFrac).Sqrt());
-
-            Meter px = State.PositionXMeters + horizDist * _moveDirX;
-            Meter pz = State.PositionZMeters + horizDist * _moveDirZ;
-            return (px, pz);
-        }
+        if (pending <= WorldSeconds.Zero
+            || _creditedSpeed <= SpeedMps.Zero || !Moves)
+            return (State.PositionXMeters, State.PositionZMeters);
+        WorldSeconds toEvent = TimeToNextEvent();
+        WorldSeconds bounded = toEvent < pending ? toEvent : pending;
+        Meter pathDist = _creditedSpeed * bounded;
+        Fraction slopeFrac = _lastStepGrade.Fraction();
+        Meter horizDist = Meter.Meters(
+            pathDist.Meters() / (Fraction.One + slopeFrac * slopeFrac).Sqrt());
+        Meter px = State.PositionXMeters + horizDist * _moveDirX;
+        Meter pz = State.PositionZMeters + horizDist * _moveDirZ;
+        return (px, pz);
     }
 
     public Meter PositionXMeters => ProjectedPositionMeters.XMeters;

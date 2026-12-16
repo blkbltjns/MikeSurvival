@@ -1,5 +1,5 @@
 shader_type spatial;
-render_mode blend_mix, depth_draw_never, cull_disabled, unshaded, fog_disabled;
+render_mode blend_mix, depth_draw_never, cull_disabled, ambient_light_disabled, specular_disabled, fog_disabled;
 
 #include "res://Shaders/rockies_lighting.gdshaderinc"
 
@@ -9,15 +9,16 @@ uniform sampler2D u_water_normal_a : filter_linear_mipmap_anisotropic, repeat_en
 uniform sampler2D u_water_normal_b : filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_foam_caustics : filter_linear_mipmap_anisotropic, repeat_enable;
 // A and C hold one independent affine stage/depth trace per control.
-// B retains the 0.25 m Froude, turbulence and surface-ice grid.
+// Surface ice uses the separate 0.25 m point grid in B.
 uniform sampler2D u_block_tex_a : filter_nearest, repeat_disable;
 uniform sampler2D u_block_tex_c : filter_nearest, repeat_disable;
+// RG is split registered ground elevation, A is ice thickness.
 uniform sampler2D u_block_tex_b : filter_linear, repeat_disable;
 
 uniform vec2 u_world_origin_mod_xz = vec2(0.0, 0.0);
 uniform float u_normal_scale = 0.22;
 uniform float u_refract_strength = 0.036;
-uniform float u_caustic_strength = 0.88;
+varying vec3 v_direct_radiance;
 uniform float u_ssr_strength = 1.0;
 uniform vec3 u_sun_dir = vec3(0.452, 0.723, 0.522);
 uniform vec3 u_sun_color = vec3(1.15, 1.08, 0.96);
@@ -29,7 +30,8 @@ uniform float u_fog_density = 0.00028;
 varying vec3 v_world_pos;
 varying vec2 v_tex_uv;
 varying float v_wake_slope;
-varying vec2 v_support;
+// Surface support, optical column depth, positive basis of the owning depth.
+varying vec3 v_support;
 varying vec3 v_world_nrm;
 
 float hash21_w(vec2 p) {
@@ -58,12 +60,75 @@ float plane_value(vec3 plane, vec2 offset) {
 // Signed depths from the current control only. An adjacent film cannot seed
 // a puddle in this cell by filtering depth across a step in the bank.
 varying vec2 v_depths;
+varying vec2 v_bed_clearance;
 varying vec2 v_flow;
+varying float v_exposed_side;
 
-vec3 face_flow(ivec2 ij, vec2 offset) {
+ivec2 point_index(ivec2 ij, vec2 offset) {
+    return ij * 2 + ivec2(round(offset * 2.0));
+}
+
+// All intervals sharing liquid at a post move together. Work relative to
+// this control's stage so a wet film thinner than one altitude ULP stays wet.
+float registered_surface(ivec2 ij, float stage, float depth, ivec2 post) {
+    vec2 parts = texelFetch(u_block_tex_b, post, 0).rg;
+    float surface_to_ground = stage - (parts.x + parts.y);
+    ivec2 opposite = post - ij;
+    float highest = -depth;
+    if (depth > 0.0 && any(notEqual(ij, opposite))) {
+        // A half-edge midpoint has one partner. A corner has three, and
+        // at most three extensions reach its complete connected interval.
+        ivec2 neighbor[3];
+        neighbor[0] = opposite;
+        neighbor[1] = ivec2(opposite.x, ij.y);
+        neighbor[2] = ivec2(ij.x, opposite.y);
+        int count = all(notEqual(ij, opposite)) ? 3 : 1;
+        vec3 tops = vec3(0.0);
+        vec3 floors = vec3(0.0);
+        for (int i = 0; i < count; i++) {
+            ivec2 k = neighbor[i];
+            vec2 delta = vec2(post) * 0.5 - vec2(k);
+            tops[i] = plane_value(texelFetch(u_block_tex_a, k, 0).xyz, delta) - stage;
+            floors[i] = tops[i] - plane_value(texelFetch(u_block_tex_c, k, 0).xyz, delta);
+        }
+        float low = -depth;
+        float high = 0.0;
+        for (int pass_i = 0; pass_i < count; pass_i++) {
+            for (int i = 0; i < count; i++) {
+                if (floors[i] < tops[i] && floors[i] < high && tops[i] > low) {
+                    low = min(low, floors[i]);
+                    high = max(high, tops[i]);
+                    highest = max(highest, floors[i]);
+                }
+            }
+        }
+    }
+    return stage - max(0.0, surface_to_ground + highest);
+}
+
+vec4 face_flow(ivec2 ij, vec2 offset) {
     vec4 stage = texelFetch(u_block_tex_a, ij, 0);
     vec4 depth = texelFetch(u_block_tex_c, ij, 0);
-    return vec3(stage.w, depth.w, plane_value(depth.xyz, offset));
+    return vec4(stage.w, depth.w, plane_value(depth.xyz, offset), plane_value(stage.xyz, offset));
+}
+
+// A diagonal connection also needs a wet route through x or z. For
+// either direct neighbor that neighbor itself supplies the full overlap.
+float face_aperture(float top, float d, vec4 other, vec4 x, vec4 z) {
+    float thin = min(d, other.z);
+    if (thin <= 0.0) return 0.0;
+    float rise = other.w - top;
+    float hi = min(0.0, rise);
+    float lo = max(-d, rise - other.z);
+    vec2 mid = vec2(x.w, z.w) - top;
+    vec2 paths = min(vec2(hi), mid) - max(vec2(lo), mid - vec2(x.z, z.z));
+    float overlap = max(0.0, max(paths.x, paths.y));
+    // Fraction of the thinner column in contact, weighted by long-wave
+    // energy transmission at a submerged step. A vanishing film cannot
+    // supply a finite width to the optical section.
+    float root = sqrt(d * other.z);
+    float transfer = 4.0 * root / (d + other.z + 2.0 * root);
+    return min(1.0, overlap / thin) * transfer;
 }
 
 void vertex() {
@@ -79,44 +144,73 @@ void vertex() {
         ivec2 neighbor = ij + ivec2(axis);
         vec4 other = texelFetch(u_block_tex_a, neighbor, 0);
         vec4 other_depth = texelFetch(u_block_tex_c, neighbor, 0);
-        vec2 start = (axis - tangent) * 0.5;
-        float change = dot(stage.yz - other.yz, tangent);
-        float delta = (stage.x - other.x) + dot(stage.yz, start) - dot(other.yz, start - axis);
-        bool crosses = delta * (delta + change) < 0.0;
-        bool split = crosses && UV.x == 0.5;
-        float along = split ? -delta / change : UV.x;
-        offset = start + along * tangent;
-        float a = plane_value(stage.xyz, offset);
-        float b = split ? a : plane_value(other.xyz, offset - axis);
-        v_depths = vec2(plane_value(depth.xyz, offset), plane_value(other_depth.xyz, offset - axis));
+        // Interpolate each quarter-metre segment using its two actual
+        // endpoint heights. At most one change of ordering occurs within it.
+        float lane = UV.x < 0.5 ? 0.0 : 0.5;
+        vec2 left = (axis - tangent) * 0.5 + lane * tangent;
+        vec2 right = left + tangent * 0.5;
+        vec2 d0 = vec2(plane_value(depth.xyz, left), plane_value(other_depth.xyz, left - axis));
+        vec2 d1 = vec2(plane_value(depth.xyz, right), plane_value(other_depth.xyz, right - axis));
+        ivec2 h0 = point_index(ij, left), h1 = point_index(ij, right);
+        float a0 = registered_surface(ij, plane_value(stage.xyz, left), d0.x, h0);
+        float b0 = registered_surface(neighbor, plane_value(other.xyz, left - axis), d0.y, h0);
+        float a1 = registered_surface(ij, plane_value(stage.xyz, right), d1.x, h1);
+        float b1 = registered_surface(neighbor, plane_value(other.xyz, right - axis), d1.y, h1);
+        float delta0 = a0 - b0, delta1 = a1 - b1;
+        float t = (UV.x - lane) * 2.0;
+        bool split = t == 0.5 && delta0 * delta1 < 0.0;
+        if (split) t = delta0 / (delta0 - delta1);
+        offset = mix(left, right, t);
+        float a = mix(a0, a1, t);
+        float b = split ? a : mix(b0, b1, t);
+        v_depths = mix(d0, d1, t);
         VERTEX.y = mix(min(a, b), max(a, b), UV.y);
+        // Evaluate y - (stage - depth) for each bed separately. Keeping the
+        // subtraction local preserves thin films even at high elevations.
+        v_bed_clearance = v_depths + (vec2(VERTEX.y) - vec2(a, b));
         VERTEX.xz = (vec2(ij) - 0.5 + offset) * 0.5;
         v_flow = 0.5 * (vel + vec2(other.w, other_depth.w));
-        // The strip faces the observer on either bank. Use a single axis
-        // throughout a face, including a possible zero-area head crossing.
+        // A free face points from higher liquid to lower liquid. Seen from
+        // the high side this interface is inside the already drawn water.
         vec3 to_eye = CAMERA_POSITION_WORLD - (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
+        v_exposed_side = (a - b) * dot(to_eye.xz, axis);
         NORMAL = vec3(axis.x, 0.0, axis.y) * (dot(to_eye.xz, axis) < 0.0 ? -1.0 : 1.0);
         v_wake_slope = 0.0;
-        v_support = vec2(0.0);
+        v_support = vec3(0.0);
     } else {
-        VERTEX.y = plane_value(stage.xyz, offset);
-        NORMAL = normalize(vec3(-2.0 * stage.y, 1.0, -2.0 * stage.z));
+        v_exposed_side = 1.0;
         float d = plane_value(depth.xyz, offset);
+        float top = plane_value(stage.xyz, offset);
+        VERTEX.y = registered_surface(ij, top, d, point_index(ij, offset));
+        // The mapped relief represents contact, not additional wave slopes.
+        NORMAL = normalize(vec3(-2.0 * stage.y, 1.0, -2.0 * stage.z));
         v_depths = vec2(d);
-        v_support = vec2(1.0);
-        // Evaluate the four neighboring traces at this same corner. Only wet
+        v_bed_clearance = vec2(d);
+        v_support = vec3(1.0, 0.0, max(d, 0.0));
+        // Evaluate the four neighboring traces at this same post. Only wet
         // contributions reach normal-map advection or the one-sided strain.
         vec2 dir = sign(offset);
         ivec2 sx = ivec2(int(dir.x), 0);
         ivec2 sz = ivec2(0, int(dir.y));
-        vec3 x = face_flow(ij + sx, offset - vec2(sx));
-        vec3 z = face_flow(ij + sz, offset - vec2(sz));
-        vec3 xz = face_flow(ij + sx + sz, -offset);
+        vec4 x = face_flow(ij + sx, offset - vec2(sx));
+        vec4 z = face_flow(ij + sz, offset - vec2(sz));
+        vec4 xz = face_flow(ij + sx + sz, -offset);
         vec4 weights = max(vec4(d, x.z, z.z, xz.z), vec4(0.0));
+        float open_x = face_aperture(top, d, x, x, z);
+        float open_z = face_aperture(top, d, z, x, z);
+        float open_xz = face_aperture(top, d, xz, x, z);
+        vec4 widths = vec4(1.0, open_x, open_z, open_xz);
+        weights *= widths;
         float total = dot(weights, vec4(1.0));
-        v_flow = total > 0.0 ? (vel * weights.x + x.xy * weights.y + z.xy * weights.z + xz.xy * weights.w) / total : vel;
-        vec2 dvdx = x.z > 0.0 ? (x.xy - vel) * (2.0 * dir.x) : vec2(0.0);
-        vec2 dvdz = z.z > 0.0 ? (z.xy - vel) * (2.0 * dir.y) : vec2(0.0);
+        // Interpolate unit discharge and hydraulic depth together. Dry
+        // posts then carry no momentum into partially wet triangles.
+        float width = dot(widths, vec4(1.0));
+        v_flow = (vel * weights.x + x.xy * weights.y + z.xy * weights.z + xz.xy * weights.w) / width;
+        // Hydraulic depth is wetted area divided by surface width.
+        // Use the same fractional apertures in both area and discharge.
+        v_support.y = total / width;
+        vec2 dvdx = (x.xy - vel) * (2.0 * dir.x * open_x);
+        vec2 dvdz = (z.xy - vel) * (2.0 * dir.y * open_z);
         float shear = dvdx.y + dvdz.x;
         float strain = sqrt(2.0 * (dvdx.x * dvdx.x + dvdz.y * dvdz.y) + shear * shear);
         v_wake_slope = d > 0.0 ? 0.4 * min(d, 0.25) * strain / sqrt(9.80665 * d) : 0.0;
@@ -128,9 +222,9 @@ void vertex() {
 
 void fragment() {
     // Top facets carry the same depth in both components. A vertical join
-    // survives only on the interval covered by both adjacent wet traces.
+    // survives only where both adjacent traces are wet and both beds clear.
     float frag_depth = min(v_depths.x, v_depths.y);
-    if (frag_depth <= 0.0) {
+    if (frag_depth <= 0.0 || min(v_bed_clearance.x, v_bed_clearance.y) <= 0.0 || v_exposed_side <= 0.0) {
         discard;
     }
     // World-continuous coordinates modulo 200 m so ripples and edge grain never pop on origin rebases.
@@ -144,16 +238,20 @@ void fragment() {
     // Maximum warp is 0.17 m per axis, within the 0.25 m halo.
     vec2 ice_uv = v_tex_uv + ice_warp_m / 16.75;
 
-    vec4 fragB = texture(u_block_tex_b, v_tex_uv);
     vec4 fragB_ice = texture(u_block_tex_b, ice_uv);
-    vec2 vel = v_flow;
-    float frag_froude = max(fragB.r, 0.0);
-    float frag_turb = clamp(fragB.g, 0.0, 1.0);
+    // Top facets interpolate unit discharge and hydraulic depth. Vertical
+    // strips have zero horizontal support and carry velocity directly.
+    vec2 vel = v_support.y > 0.0 ? v_flow / v_support.y : v_flow;
+    // Normalize by the positive basis so that the reconstructed optical
+    // depth tends to zero at the signed coverage boundary, including
+    // triangles with a dry corner.
+    float flow_depth = v_support.z > 0.0 ? frag_depth * (v_support.y / v_support.z) : frag_depth;
+    float frag_froude = length(vel) / sqrt(9.80665 * flow_depth);
+    float frag_turb = clamp(v_wake_slope, 0.0, 1.0);
     float frag_edge = smoothstep(0.004, 0.045, frag_depth);
     float frag_ice = max(fragB_ice.a, 0.0);
 
-    float shore_alpha = smoothstep(0.0, 0.004, frag_depth);
-    float depth_fade = frag_edge;
+    float shore_alpha = smoothstep(0.0, max(1e-6, fwidth(frag_depth)), frag_depth);
 
     // Break up thin ice rims organically with crystalline fracture/scallop noise (+-0.008 m).
     float ice_scallop = (vnoise2_w(wp * 2.2) * 0.55 + vnoise2_w(wp * 5.8) * 0.30 + vnoise2_w(wp * 13.5) * 0.15 - 0.5) * 0.016;
@@ -161,7 +259,6 @@ void fragment() {
     float ice_glaze = smoothstep(0.006, 0.035, ice_eff);
     float ice_frost = smoothstep(0.085, 0.220, ice_eff);
 
-    float depth_m = frag_depth;
     float speed_mps = length(vel);
     float froude = frag_froude;
     float turb = frag_turb;
@@ -170,31 +267,11 @@ void fragment() {
     float cam_d = length(v_world_pos - CAMERA_POSITION_WORLD);
     float dist_fade = mix(1.0, 0.42, smoothstep(32.0, 160.0, cam_d));
 
-    // Dual-phase velocity-advected normal & foam sampling.
-    float cyc = 0.44;
-    float p0 = fract(TIME * cyc);
-    float p1 = fract(TIME * cyc + 0.5);
-    float b = abs(2.0 * p0 - 1.0);
-    float w0 = 1.0 - b;
-    float w1 = b;
-    float wnorm = inversesqrt(max(w0 * w0 + w1 * w1, 1e-4));
-
-    vec2 adv_vel = vel * 0.85;
-    float calm_drift = 1.0 - smoothstep(0.0, 0.08, speed_mps);
-    vec2 drift_a = vec2(TIME * 0.028, TIME * 0.017) * calm_drift;
-    vec2 drift_b = vec2(-TIME * 0.036, TIME * 0.026) * calm_drift;
-
-    vec2 uv_a0 = wp * 0.25 - adv_vel * (p0 / cyc * 0.25) + drift_a;
-    vec2 uv_a1 = wp * 0.25 - adv_vel * (p1 / cyc * 0.25) + drift_a + vec2(0.37, 0.19);
-    vec2 uv_b0 = wp * 0.55 - adv_vel * (p0 / cyc * 0.55 * 1.15) + drift_b + vec2(0.19, 0.41);
-    vec2 uv_b1 = wp * 0.55 - adv_vel * (p1 / cyc * 0.55 * 1.15) + drift_b + vec2(0.61, 0.23);
-
-    vec2 na0 = texture(u_water_normal_a, uv_a0).xy * 2.0 - 1.0;
-    vec2 na1 = texture(u_water_normal_a, uv_a1).xy * 2.0 - 1.0;
-    vec2 nb0 = texture(u_water_normal_b, uv_b0).xy * 2.0 - 1.0;
-    vec2 nb1 = texture(u_water_normal_b, uv_b1).xy * 2.0 - 1.0;
-    vec2 na = (na0 * w0 + na1 * w1) * wnorm;
-    vec2 nb = (nb0 * w0 + nb1 * w1) * wnorm;
+    vec2 na;
+    vec2 nb;
+    vec4 fc;
+    vec4 fc_fine;
+    water_advection(wp, vel, na, nb, fc, fc_fine);
 
     float rapid_gain = 1.0 + clamp(froude * 0.55 + turb * 0.45, 0.0, 1.35);
     vec2 wave_nrm_xy = (na * 0.62 + nb * 0.46) * rapid_gain;
@@ -209,18 +286,6 @@ void fragment() {
     vec3 base_segment = water_scene_position(SCREEN_UV, INV_PROJECTION_MATRIX) - VERTEX;
     float base_thickness = base_segment.z < 0.0 ? length(base_segment) : 0.0;
 
-    // Dual-phase flow-map foam advection in unrotated world space (zero global-origin UV rotation -> zero concentric bullseye rings!).
-    vec2 f_uv0 = wp * 0.36 - adv_vel * (p0 / cyc * 0.36);
-    vec2 f_uv1 = wp * 0.36 - adv_vel * (p1 / cyc * 0.36) + vec2(0.43, 0.29);
-    vec4 fc0 = texture(u_foam_caustics, f_uv0);
-    vec4 fc1 = texture(u_foam_caustics, f_uv1);
-    vec2 wp_rot = mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80)) * (wp * 0.68);
-    vec2 vel_rot = mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80)) * (adv_vel * 0.68 * 1.15);
-    vec4 fc_fine0 = texture(u_foam_caustics, wp_rot - vel_rot * (p0 / cyc) + vec2(0.17, 0.53));
-    vec4 fc_fine1 = texture(u_foam_caustics, wp_rot - vel_rot * (p1 / cyc) + vec2(0.60, 0.82));
-    vec4 fc_mean = vec4(0.32, 0.46, 0.18, 0.50);
-    vec4 fc = clamp(fc_mean + ((fc0 - fc_mean) * w0 + (fc1 - fc_mean) * w1) * wnorm, vec4(0.0), vec4(1.0));
-    vec4 fc_fine = clamp(fc_mean + ((fc_fine0 - fc_mean) * w0 + (fc_fine1 - fc_mean) * w1) * wnorm, vec4(0.0), vec4(1.0));
     float lace_web = clamp(fc.r * 0.62 + fc_fine.r * 0.38, 0.0, 1.0);
     float micro_bubbles = clamp(fc.g * 0.52 + fc_fine.g * 0.48, 0.0, 1.0);
     float cloud_breakup = fc.a;
@@ -230,7 +295,7 @@ void fragment() {
     float rapid_foam = smoothstep(0.92, 1.50, froude) * smoothstep(0.36, 0.84, froth_pat + 0.06 * lace_web) * 0.72;
     float turb_foam = smoothstep(0.38, 0.92, turb) * smoothstep(0.36, 0.86, froth_pat) * 0.56;
     float foam_raw = max(max(riffle_foam, rapid_foam), turb_foam);
-    float foam_depth_gate = smoothstep(0.065, 0.16, frag_depth) * smoothstep(0.36, 0.82, frag_edge);
+    float foam_depth_gate = v_support.x * smoothstep(0.065, 0.16, frag_depth) * smoothstep(0.36, 0.82, frag_edge);
     float foam_mask = clamp(foam_raw * foam_depth_gate, 0.0, 0.66) * (1.0 - smoothstep(0.015, 0.055, ice_eff));
     float aeration_mask = clamp(
         (smoothstep(0.22, 0.78, turb) * 0.72 + smoothstep(0.58, 1.25, froude) * (0.45 + 0.55 * cloud_breakup) * 0.55) * foam_depth_gate,
@@ -250,21 +315,6 @@ void fragment() {
     float cloud_sh = sample_rockies_cloud_shadow(v_world_pos);
     float sun_vis = smoothstep(-0.02, 0.08, sun_dir.y) * cloud_sh;
 
-    // Projected underwater sunlight caustics anchored to riverbed cobbles.
-    vec3 caustic_add = vec3(0.0);
-    if (optical_depth > 0.02 && optical_depth < 2.2 && foam_mask < 0.85 && sun_vis > 0.01) {
-        vec3 bed_off = (INV_VIEW_MATRIX * vec4(bed_segment, 0.0)).xyz;
-        float c_env = smoothstep(0.03, 0.16, optical_depth) * (1.0 - smoothstep(0.75, 2.05, optical_depth));
-        vec2 bed_xz = wp + bed_off.xz;
-        vec2 c_uv1 = bed_xz * 0.40 - adv_vel * (p0 / cyc * 0.40) + vec2(TIME * 0.024, -TIME * 0.018);
-        vec2 c_uv2 = mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80)) * (bed_xz * 0.55) - adv_vel * (p1 / cyc * 0.55) + vec2(-TIME * 0.022, TIME * 0.031);
-        float c1 = texture(u_foam_caustics, c_uv1).b;
-        float c2 = texture(u_foam_caustics, c_uv2).b;
-        float c_web = clamp((c1 + c2) * 0.58 + min(c1, c2) * 1.35, 0.0, 1.35);
-        vec3 caustic_tint = vec3(0.96, 1.06, 0.98) * clamp(u_sun_color, vec3(0.0), vec3(1.25)) * sun_vis;
-        caustic_add = v_support.x * screen_col * caustic_tint * c_web * c_env * (1.0 - foam_mask) * u_caustic_strength;
-    }
-
     // Beer-Lambert optical absorption, alpine teal scatter & subsurface aeration.
     float fog_f = clamp(1.0 - exp(-cam_d * u_fog_density), 0.0, 1.0);
     vec3 extinction = mix(vec3(0.62, 0.24, 0.18), vec3(0.75, 0.42, 0.34), silt_t);
@@ -273,15 +323,20 @@ void fragment() {
     vec3 water_scatter = mix(vec3(0.014, 0.048, 0.058), vec3(0.026, 0.062, 0.066), silt_t) * day_scatter;
     vec3 aerated_subsurface = vec3(0.14, 0.34, 0.38) * day_scatter;
     water_scatter = mix(water_scatter, aerated_subsurface, aeration_mask * 0.75);
-    vec3 fogged_scatter = mix(water_scatter, u_fog_color, fog_f);
-    vec3 refracted_col = (screen_col + caustic_add * (1.0 - fog_f)) * transmittance + fogged_scatter * (1.0 - transmittance);
-    refracted_col = mix(refracted_col, mix(aerated_subsurface, u_fog_color, fog_f), aeration_mask * 0.42);
+    float bubble_mix = aeration_mask * 0.42;
+    vec3 volume = mix(water_scatter * (1.0 - transmittance), aerated_subsurface, bubble_mix);
+    float immersed_height = 0.0;
+    if (view_dir_w.y < 0.0 && bed_segment.z < 0.0 && textureLod(depth_tex, refracted_uv, 0.0).r > 0.0) {
+        immersed_height = -(INV_VIEW_MATRIX * vec4(bed_segment, 0.0)).y;
+    }
+    vec3 ice_background;
+    vec3 refracted_col = water_transmitted_radiance(screen_col, transmittance * (1.0 - bubble_mix),
+        volume, fog_f, extinction, immersed_height, ice_background);
 
     float ndv = clamp(dot(world_nrm, -view_dir_w), 0.0, 1.0);
-    float shore_refl_fade = mix(depth_fade, 1.0, v_support.y) * smoothstep(0.003, 0.038, base_thickness);
     // Where a free-surface normal cannot be reconstructed, use the
     // cosine-weighted hemispherical mean instead of a flat mirror.
-    float fresnel = mix(0.066406, water_fresnel(ndv), v_support.x) * shore_refl_fade;
+    float fresnel = mix(WATER_MEAN_FRESNEL, water_fresnel(ndv), v_support.x);
 
     // Lightweight SSR reflection march for calm pools and stream eddies (smooth 115..165 m fade).
     vec3 ssr_col = vec3(0.0);
@@ -368,16 +423,18 @@ void fragment() {
     float g_v = ndv / max(ndv * (1.0 - k_g) + k_g, 1e-4);
     float g_l = ndl / max(ndl * (1.0 - k_g) + k_g, 1e-4);
     float ggx_spec = (ggx_d * spec_f * g_v * g_l) / max(4.0 * ndv * ndl, 1e-4);
-    water_col += u_sun_color * min(ggx_spec * ndl, 5.0) * sun_vis * shore_refl_fade * (1.0 - foam_mask * 0.85) * (1.0 - fog_f);
+    vec3 reflected_sun = u_sun_color * min(ggx_spec * ndl, 5.0) * sun_vis * (1.0 - foam_mask * 0.85) * (1.0 - fog_f);
 
     // Subdued natural creek froth streaks shaded with sun + sky + fog (zero stark white marble dots).
     vec3 aerated_tint = vec3(0.44, 0.62, 0.66);
     vec3 whitewater_col = vec3(0.84, 0.88, 0.90);
     vec3 foam_col = mix(aerated_tint, whitewater_col, smoothstep(0.18, 0.56, foam_mask));
-    vec3 foam_lit = mix(foam_col * (u_sky_horizon * 0.48 + u_sun_color * (0.28 + 0.72 * ndl) * sun_vis), u_fog_color, fog_f);
+    vec3 foam_lit = mix(foam_col * u_sky_horizon * 0.48, u_fog_color, fog_f);
+    vec3 foam_sun = foam_col * u_sun_color * (0.28 + 0.72 * ndl) * sun_vis * (1.0 - fog_f);
+    v_direct_radiance = mix(reflected_sun, foam_sun, foam_mask);
 
     vec3 final_col = mix(water_col, foam_lit, foam_mask);
-    float thick_alpha = smoothstep(0.002, 0.038, base_thickness);
+    float thick_alpha = smoothstep(0.0, max(1e-6, fwidth(base_thickness)), base_thickness);
     float final_alpha = clamp(shore_alpha * thick_alpha, 0.0, 1.0);
 
     // River & lake ice cover: thin semi-transparent window ice -> thick frosted shelf/bridging ice.
@@ -422,7 +479,7 @@ void fragment() {
 
         float pool_edge = smoothstep(0.04, 0.35, frag_edge) * smoothstep(0.02, 0.18, frag_depth);
         float edge_dark_pool = (1.0 - smoothstep(0.18, 0.62, frag_edge)) * (1.0 - ice_frost * 0.55);
-        vec3 dark_pool_col = mix(refracted_col, vec3(0.05, 0.09, 0.13), 0.45);
+        vec3 dark_pool_col = mix(ice_background, vec3(0.05, 0.09, 0.13), 0.45);
         vec3 window_ice_col = mix(vec3(0.09, 0.15, 0.21), vec3(0.36, 0.46, 0.55), ice_cracks * 0.55);
         vec3 frost_ice_col = mix(vec3(0.62, 0.72, 0.82), vec3(0.92, 0.95, 0.99), clamp(crust_drift * 0.55 + bank_frost * 0.40 + ice_cracks * 0.20, 0.0, 1.0))
                            * (0.86 + 0.28 * cryst_grain);
@@ -430,17 +487,30 @@ void fragment() {
         ice_albedo = mix(ice_albedo, dark_pool_col, edge_dark_pool * 0.48);
 
         float ice_sun_atten = sun_vis * 0.65 * mix(0.75, 1.0, pool_edge);
-        vec3 ice_light = (u_sky_horizon * 0.38 + u_sky_zenith * 0.16 + u_sun_color * (0.24 + 0.76 * ndl_ice) * ice_sun_atten) * (0.88 + 0.24 * cryst_grain);
+        vec3 ice_light = (u_sky_horizon * 0.38 + u_sky_zenith * 0.16) * (0.88 + 0.24 * cryst_grain);
         vec3 ice_shaded = mix(ice_albedo * ice_light, sky_ice_refl, fresnel_ice * mix(0.68, 0.28, ice_frost));
-        ice_shaded += u_sun_color * min(spec_ice * ndl_ice, 4.5) * ice_sun_atten * mix(1.0, 0.45, ice_frost) * (1.0 - fog_f);
+        vec3 ice_sun = ice_albedo * u_sun_color * (0.24 + 0.76 * ndl_ice) * ice_sun_atten
+            * (0.88 + 0.24 * cryst_grain) * (1.0 - fresnel_ice * mix(0.68, 0.28, ice_frost))
+            + u_sun_color * min(spec_ice * ndl_ice, 4.5) * ice_sun_atten * mix(1.0, 0.45, ice_frost);
         ice_shaded = mix(ice_shaded, u_fog_color, fog_f);
 
         float glaze_blend = ice_glaze * mix(0.18, 0.42, ice_glaze);
         float ice_blend = mix(glaze_blend, 0.94, ice_frost * mix(0.84, 1.0, crust_drift));
+        v_direct_radiance = mix(v_direct_radiance, ice_sun * (1.0 - fog_f), ice_blend);
         final_col = mix(final_col, ice_shaded, ice_blend);
         final_alpha = max(final_alpha, clamp(ice_blend * shore_alpha * thick_alpha, 0.0, 1.0));
     }
 
-    ALBEDO = final_col;
+    // The opaque buffer already carries terrain and log shadows. Only
+    // direct light at the water interface needs the surface shadow test.
+    EMISSION = final_col;
+    ALBEDO = vec3(1.0);
+    SPECULAR = 0.0;
     ALPHA = final_alpha;
+}
+
+void light() {
+    if (LIGHT_IS_DIRECTIONAL) {
+        DIFFUSE_LIGHT += v_direct_radiance * ATTENUATION;
+    }
 }

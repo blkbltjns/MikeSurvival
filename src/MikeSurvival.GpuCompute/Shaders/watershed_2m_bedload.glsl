@@ -1,6 +1,6 @@
 #version 450
 // Stress-compacted Wong & Parker (2006) bedload transport and Exner continuity
-// coupled to the six-level Compact AMR + Synchronized LTS surface-water solver.
+// coupled to the six-level Compact AMR surface-water solver.
 // Phases (selected via #define ROUTING_PHASE):
 //   0 : Donor pass over BedDonorList (8 parents x 16 subcells/wg, indirect @160)
 //   1 : Gather + Exner + 4-level binary mean + pore-water expulsion + zBed sync (128 parents/wg, indirect @176)
@@ -13,14 +13,6 @@ layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 
 // @watershed_amr_common
 // @watershed_terrain
-
-struct Outlet {
-    uint idx;
-    float volume;
-    float momentum;
-    float sediment_m3;
-    vec2 boundary[16];
-};
 
 layout(set = 0, binding = 1, std430) readonly buffer SweParamsBuf     { SweAmrParams params; };
 #define PAGE_WIDTH params.width
@@ -38,13 +30,6 @@ layout(set = 0, binding = 11, std430) readonly buffer BedGatherBuf    { uint bed
 layout(set = 0, binding = 12, std430) readonly buffer BedStampBuf     { uvec2 bedStamps[]; };
 layout(set = 0, binding = 13, std430) buffer BedStripsBuf             { float bedStrips[]; };
 
-layout(push_constant) uniform BedPush {
-    uint maxK;
-    uint tickIndex;
-    uint syncFlags;
-    uint effectiveMaxClk;
-};
-
 const uint WALL_IDX = 0xffffffffu;
 
 bool validParent(uint i) {
@@ -60,16 +45,7 @@ float previousBed(uint slot, uint k) {
     return slot == 0u ? 0.0 : uintBitsToFloat(bedWords[patchStart(slot) + k]);
 }
 
-uint relief(uint i) {
-    if (profile[0] == 0u) return 0u;
-    uint id = P(i);
-    if (id == WALL_IDX) return 0u;
-    uint group = 1u + 2u * (id >> 5u);
-    uint mask = profile[group], bit = 1u << (id & 31u);
-    if ((mask & bit) == 0u) return 0u;
-    uint rank = profile[group + 1u] + uint(bitCount(mask & (bit - 1u)));
-    return profile[0] + 16u * rank;
-}
+// @watershed_profiles
 
 float grade(uint i, uint stride) {
     uint x = i % params.width;
@@ -150,6 +126,7 @@ void main() {
     int outlet = -1;
     vec4 face = vec4(0.0); // x=W, y=E, z=N, w=S outward sediment volumes (m^3 solid)
     float escaped = 0.0;
+    float cover = 0.0;
     float dl = 0.25 * params.dx;
     float solidArea = dl * dl * 0.65;
 
@@ -177,21 +154,19 @@ void main() {
             if (entry != 0u && dirLevel(entry) == 0u) {
                 uint baseId = dirBase(entry);
                 uint id = baseId + k;
-                uint clk = (effectiveMaxClk == 0u) ? 0u : dirClock(entry);
-                float dtCell = dtForClock(params.dt_sec, clk);
 
                 int fx = int(px * 4u + (k & 3u));
                 int fz = int(pz * 4u + (k >> 2u));
 
                 float excess = cells[id].geom.w;
-                float soil0 = terrainSoil(pi);
+                cover = referenceCover(pi, reliefPi(pi), k);
                 float dzPrev = previousBed(slot, k);
-                float available = max(0.0, soil0 + dzPrev) * solidArea;
+                float available = max(0.0, cover + dzPrev) * solidArea;
 
                 if ((excess > 0.0 || outlet >= 0) && available > 0.0) {
                     float diameter = terrainGrain(pi);
                     float grainN = min(params.manning_n, pow(diameter, 1.0 / 6.0) / 21.1);
-                    float scale = 3.97 * sqrt(1.65 * params.gravity * diameter * diameter * diameter) * dtCell * dl;
+                    float scale = 3.97 * sqrt(1.65 * params.gravity * diameter * diameter * diameter) * params.dt_sec * dl;
 
                     float qe = getFlux(id, 0u);
                     float qs = getFlux(id, 1u);
@@ -216,7 +191,7 @@ void main() {
                         vec2 flow = mouth[outlet].boundary[k];
                         if (flow.y > 0.0) {
                             escaped = transfer(flow.x / flow.y, 0.0, shearScale(flow.y, diameter, grainN),
-                                (params.outletStepX != 0 || params.outletStepZ != 0) ? scale : scale * 0.25);
+                                (mouth[outlet].stepX != 0 || mouth[outlet].stepZ != 0) ? scale : scale * 0.25);
                         }
                     }
 
@@ -270,7 +245,7 @@ void main() {
 
     if (pos < donorLimit && pi != WALL_IDX && changedMask[row] != 0u && destination[row] <= bedCapacity) {
         float dz = previousBed(slot, k) + net / solidArea;
-        bedWords[patchStart(destination[row]) + k] = floatBitsToUint(max(-terrainSoil(pi), dz));
+        bedWords[patchStart(destination[row]) + k] = floatBitsToUint(max(-cover, dz));
     }
 }
 #endif
@@ -324,6 +299,7 @@ void main() {
     float dl = 0.25 * params.dx;
     float solidArea = dl * dl * 0.65;
     float soil0 = terrainSoil(pi);
+    uint base = reliefPi(pi);
 
     if (changed) {
         uint next = slot;
@@ -334,7 +310,7 @@ void main() {
         if (next > bedCapacity) return;
         for (uint k = 0u; k < 16u; k++) {
             float dz = previousBed(slot, k) + net[k] / solidArea;
-            bedWords[patchStart(next) + k] = floatBitsToUint(max(-soil0, dz));
+            bedWords[patchStart(next) + k] = floatBitsToUint(max(-referenceCover(pi, base, k), dz));
         }
         slot = next;
     }
@@ -394,7 +370,6 @@ void main() {
         uint cBase = dirBase(entry);
         float elev0 = terrainHeight(pi) - params.datumMeters;
         if (L == 0u) {
-            uint base = relief(p);
             vec2 slopes = grades(p, base);
             for (uint k = 0u; k < 16u; k++) {
                 precise float lb = localBed(k, base, slopes);

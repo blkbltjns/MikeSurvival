@@ -43,7 +43,7 @@ public sealed class DynamicWaterField
     private readonly RockiesGeologyField _geology;
     private readonly object _edits = new();
     private readonly object _view = new();
-    private readonly ConcurrentDictionary<(int X, int Z), Meter> _groundMeters = new();
+    private readonly Dictionary<(int X, int Z), Meter> _groundMeters = new();
     private readonly ConcurrentDictionary<(int X, int Z), int> _revisions = new();
     private readonly HashSet<CellCoord> _dirty = new();
     private readonly List<DynamicWaterLogObstacle> _logs = new();
@@ -61,7 +61,7 @@ public sealed class DynamicWaterField
     private Dictionary<(int X, int Z), Projection> View => Volatile.Read(ref _blocks);
     public bool HasActiveBlocks => View.Count != 0;
     public int ActiveBlockCount => View.Count;
-    public bool HasBedEdits => !_groundMeters.IsEmpty;
+    public bool HasBedEdits => BedRevision != 0;
     public int BedRevision => Volatile.Read(ref _bedRevision);
     public int ObstacleRevision => Volatile.Read(ref _obstacleRevision);
     public int SurfaceStateRevision => unchecked(_terrain.Unified2mHydrologyRevision + BedRevision + ObstacleRevision);
@@ -93,8 +93,11 @@ public sealed class DynamicWaterField
         return maximum;
     }
 
-    public Meter SampleBedDeltaMeters(Meter xMeters, Meter zMeters) =>
-        _groundMeters.TryGetValue((Index(xMeters), Index(zMeters)), out var delta) ? delta : Meter.Zero;
+    public Meter SampleBedDeltaMeters(Meter xMeters, Meter zMeters)
+    {
+        lock (_edits)
+            return _groundMeters.TryGetValue((Index(xMeters), Index(zMeters)), out var delta) ? delta : Meter.Zero;
+    }
 
     public void GetAndClearDirtyBedCells(List<CellCoord> destination)
     {
@@ -125,10 +128,21 @@ public sealed class DynamicWaterField
         return result;
     }
 
+    private void Apply(Dictionary<(int X,int Z),Meter> changes, WaterInputKind kind, Fraction sign)
+    {
+        if (changes.Count == 0) return;
+        var inputs = new WaterColumnInput[changes.Count];
+        int i = 0;
+        foreach (var change in changes)
+            inputs[i++] = new WaterColumnInput(kind, ParentCenter(change.Key.X), ParentCenter(change.Key.Z),
+                change.Value * sign);
+        _terrain.ApplyWaterInputs(inputs);
+    }
+
     public void ModifyBed(Meter centerXMeters, Meter centerZMeters, Meter radiusMeters, Meter deltaMeters)
     {
         if (radiusMeters <= Meter.Zero || deltaMeters == Meter.Zero) return;
-        int revision = 0;
+        var points = new List<(Meter XMeters,Meter ZMeters,Meter DeltaMeters)>();
         Meter Edit(Meter x, Meter z)
         {
             Meter r = Distance(x-centerXMeters, z-centerZMeters);
@@ -138,19 +152,23 @@ public sealed class DynamicWaterField
             if (delta < Meter.Zero)
                 delta = Meter.Max(delta, -_terrain.ValleyDatumAslMeters - _terrain.ElevationAt(x,z));
             if (delta == Meter.Zero) return Meter.Zero;
-            if (revision == 0) revision = Interlocked.Increment(ref _bedRevision);
-            _groundMeters[(Index(x),Index(z))] = SampleBedDeltaMeters(x,z) + delta;
-            _revisions[(Block(x),Block(z))] = revision;
-            _dirty.Add(CellCoord.FromWorld(x,z));
+            points.Add((x,z,delta));
             return delta;
         }
-        Dictionary<(int X, int Z), Meter> changes;
         lock (_edits)
-            changes = Integrate(centerXMeters-radiusMeters, centerZMeters-radiusMeters,
+        {
+            var changes = Integrate(centerXMeters-radiusMeters, centerZMeters-radiusMeters,
                 centerXMeters+radiusMeters, centerZMeters+radiusMeters, Edit);
-        foreach (var change in changes)
-            _terrain.ApplyUnifiedTerrainDelta2m(ParentCenter(change.Key.X), ParentCenter(change.Key.Z), change.Value);
-        if (changes.Count != 0) _terrain.PublishWaterInputs();
+            if (points.Count == 0) return;
+            Apply(changes, WaterInputKind.Earth, Fraction.One);
+            int revision = Interlocked.Increment(ref _bedRevision);
+            foreach (var (x,z,delta) in points)
+            {
+                _groundMeters[(Index(x),Index(z))] = SampleBedDeltaMeters(x,z) + delta;
+                _revisions[(Block(x),Block(z))] = revision;
+                _dirty.Add(CellCoord.FromWorld(x,z));
+            }
+        }
     }
 
     public void AddWaterVolume(Meter centerXMeters, Meter centerZMeters, Meter radiusMeters, Meter depthMeters)
@@ -159,9 +177,7 @@ public sealed class DynamicWaterField
         var changes = Integrate(centerXMeters-radiusMeters, centerZMeters-radiusMeters,
             centerXMeters+radiusMeters, centerZMeters+radiusMeters, (x,z) =>
                 Distance(x-centerXMeters,z-centerZMeters) <= radiusMeters ? depthMeters : Meter.Zero);
-        foreach (var change in changes)
-            _terrain.ApplyWaterDepth2m(ParentCenter(change.Key.X), ParentCenter(change.Key.Z), change.Value, null);
-        if (changes.Count != 0) _terrain.PublishWaterInputs();
+        Apply(changes, WaterInputKind.Liquid, Fraction.One);
     }
 
     public void FillToSurfaceElevation(Meter minXMeters, Meter minZMeters, Meter maxXMeters, Meter maxZMeters,
@@ -169,6 +185,7 @@ public sealed class DynamicWaterField
     {
         var CellSizeMeters = WorldGrid.L0Meters;
         if (minXMeters >= maxXMeters || minZMeters >= maxZMeters) return;
+        var inputs = new List<WaterColumnInput>();
         Fraction Coverage(Meter center, Meter min, Meter max) =>
             ((Meter.Min(max,center+CellSizeMeters*Half) - Meter.Max(min,center-CellSizeMeters*Half)) / CellSizeMeters).Limit01();
         for (int z = WorldGrid.WorldToCoord(WorldGridLevel.L0,minZMeters);
@@ -180,9 +197,10 @@ public sealed class DynamicWaterField
             var wz = ParentCenter(z);
             Fraction coverage = Coverage(wx,minXMeters,maxXMeters) * Coverage(wz,minZMeters,maxZMeters);
             if (coverage > Fraction.Zero)
-                _terrain.ApplyWaterDepth2m(wx, wz, Meter.Zero, surfaceElevationMeters, coverage);
+                inputs.Add(new WaterColumnInput(WaterInputKind.Fill, wx, wz,
+                    surfaceElevationMeters + _terrain.ValleyDatumAslMeters, coverage));
         }
-        _terrain.PublishWaterInputs();
+        _terrain.ApplyWaterInputs(inputs.ToArray());
     }
 
     private static Meter LogDistance(DynamicWaterLogObstacle log, Meter x, Meter z, bool includeEnds)
@@ -205,21 +223,14 @@ public sealed class DynamicWaterField
         var cells = Integrate(Meter.Min(log.StartXMeters,log.EndXMeters)-r, Meter.Min(log.StartZMeters,log.EndZMeters)-r,
             Meter.Max(log.StartXMeters,log.EndXMeters)+r, Meter.Max(log.StartZMeters,log.EndZMeters)+r,
             (x,z) => Profile(LogDistance(log,x,z,false), r, r+r) * (Fraction.One-log.UnderGapFrac));
-        ApplyDisplacement(cells, sign);
+        Apply(cells, WaterInputKind.Obstacle, sign);
     }
 
     private void Displace(DynamicWaterBoulderObstacle rock, Fraction sign)
     {
         Meter x = rock.CenterXMeters, z = rock.CenterZMeters, r = rock.RadiusMeters;
-        ApplyDisplacement(Integrate(x-r,z-r,x+r,z+r,
-            (wx,wz) => Profile(Distance(wx-x,wz-z),r,rock.HeightMeters)), sign);
-    }
-
-    private void ApplyDisplacement(Dictionary<(int X, int Z), Meter> cells, Fraction sign)
-    {
-        foreach (var entry in cells)
-            _terrain.ApplyObstacleHeight2m(ParentCenter(entry.Key.X),ParentCenter(entry.Key.Z),entry.Value*sign);
-        if (cells.Count != 0) _terrain.PublishWaterInputs();
+        Apply(Integrate(x-r,z-r,x+r,z+r,
+            (wx,wz) => Profile(Distance(wx-x,wz-z),r,rock.HeightMeters)), WaterInputKind.Obstacle, sign);
     }
 
     public DynamicWaterLogObstacle AddLog(Meter startXMeters, Meter startZMeters, Meter endXMeters, Meter endZMeters,
@@ -231,12 +242,16 @@ public sealed class DynamicWaterField
         if (radiusMeters <= Meter.Zero) throw new ArgumentOutOfRangeException(nameof(radiusMeters));
         if (startXMeters == endXMeters && startZMeters == endZMeters) throw new ArgumentException("A log needs distinct endpoints.");
         Meter baseMeters = _terrain.ElevationAt((startXMeters+endXMeters)*Half,(startZMeters+endZMeters)*Half);
-        var log = new DynamicWaterLogObstacle(Interlocked.Increment(ref _nextId),sourceTag,
-            startXMeters,startZMeters,endXMeters,endZMeters,radiusMeters,underGapFrac.Limit01(),baseMeters+radiusMeters);
-        if (sourceTag == 0) Displace(log, Fraction.One);
-        lock (_edits) _logs.Add(log);
-        Interlocked.Increment(ref _obstacleRevision);
-        return log;
+        lock (_edits)
+        {
+            var log = new DynamicWaterLogObstacle(_nextId+1,sourceTag,
+                startXMeters,startZMeters,endXMeters,endZMeters,radiusMeters,underGapFrac.Limit01(),baseMeters+radiusMeters);
+            if (sourceTag == 0) Displace(log, Fraction.One);
+            ++_nextId;
+            _logs.Add(log);
+            Interlocked.Increment(ref _obstacleRevision);
+            return log;
+        }
     }
 
     public DynamicWaterBoulderObstacle AddBoulder(Meter centerXMeters, Meter centerZMeters, int sourceTag = 0)
@@ -246,12 +261,17 @@ public sealed class DynamicWaterField
         Meter radiusMeters, Meter heightMeters, int sourceTag = 0)
     {
         if (radiusMeters <= Meter.Zero || heightMeters <= Meter.Zero) throw new ArgumentOutOfRangeException();
-        var rock = new DynamicWaterBoulderObstacle(Interlocked.Increment(ref _nextId),sourceTag,
-            centerXMeters,centerZMeters,radiusMeters,heightMeters,_terrain.ElevationAt(centerXMeters,centerZMeters));
-        if (sourceTag == 0) Displace(rock, Fraction.One);
-        lock (_edits) _boulders.Add(rock);
-        Interlocked.Increment(ref _obstacleRevision);
-        return rock;
+        Meter baseMeters = _terrain.ElevationAt(centerXMeters,centerZMeters);
+        lock (_edits)
+        {
+            var rock = new DynamicWaterBoulderObstacle(_nextId+1,sourceTag,
+                centerXMeters,centerZMeters,radiusMeters,heightMeters,baseMeters);
+            if (sourceTag == 0) Displace(rock, Fraction.One);
+            ++_nextId;
+            _boulders.Add(rock);
+            Interlocked.Increment(ref _obstacleRevision);
+            return rock;
+        }
     }
 
     public int RemoveObstaclesByTag(int sourceTag)
@@ -275,8 +295,6 @@ public sealed class DynamicWaterField
         bool Available(Meter x, Meter z) => _terrain.Unified2mHydrology == null ||
             _terrain.TrySampleUnified2mSurfaceWater(x, z, out _, out _, out _, out _);
         int log = -1, rock = -1;
-        DynamicWaterLogObstacle removedLog = default;
-        DynamicWaterBoulderObstacle removedRock = default;
         lock (_edits)
         {
             for (int i = 0; i < _logs.Count; i++)
@@ -293,13 +311,19 @@ public sealed class DynamicWaterField
                 Meter d = Distance(xMeters-b.CenterXMeters,zMeters-b.CenterZMeters);
                 if (d <= maxRadiusMeters && Available(b.CenterXMeters,b.CenterZMeters)) { rock = i; maxRadiusMeters = d; }
             }
-            if (rock >= 0) { removedRock = _boulders[rock]; _boulders.RemoveAt(rock); }
-            else if (log >= 0) { removedLog = _logs[log]; _logs.RemoveAt(log); }
+            if (rock >= 0)
+            {
+                Displace(_boulders[rock],-Fraction.One);
+                _boulders.RemoveAt(rock);
+            }
+            else if (log >= 0)
+            {
+                Displace(_logs[log],-Fraction.One);
+                _logs.RemoveAt(log);
+            }
             else return false;
+            Interlocked.Increment(ref _obstacleRevision);
         }
-        if (rock >= 0) Displace(removedRock,-Fraction.One);
-        else Displace(removedLog,-Fraction.One);
-        Interlocked.Increment(ref _obstacleRevision);
         return true;
     }
 
@@ -537,17 +561,26 @@ public sealed class DynamicWaterField
 
     /// <summary>
     /// Read-only display cells in row-major order with a one-control halo. Each axis
-    /// has VisualCellsSide entries centered (index − 0.5) × 0.5 m from the block origin.
+    /// has VisualCellsSide entries centered (index âˆ’ 0.5) Ã— 0.5 m from the block origin.
     /// Use TrySampleDynamic for point contacts.
     /// </summary>
     public bool TryGetBlockVisualCells(int bx,int bz,out ReadOnlyMemory<WaterVisualCell> cells)
+        => TryGetBlockVisualData(bx,bz,out cells,out _,out _);
+
+    /// <summary>Read one publication, including the point-grid halo that registers the render bed.</summary>
+    public bool TryGetBlockVisualData(int bx,int bz,out ReadOnlyMemory<WaterVisualCell> cells,
+        out ReadOnlyMemory<DynamicWaterSample> points,out ReadOnlyMemory<Meter> iceMeters)
     {
         if (View.TryGetValue((bx,bz),out var block) && block.Controls is { } data)
         {
             cells = data;
+            points = block.Grid;
+            iceMeters = block.IceMeters;
             return true;
         }
         cells = default;
+        points = default;
+        iceMeters = default;
         return false;
     }
 

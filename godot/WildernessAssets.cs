@@ -31,7 +31,12 @@ public sealed partial class WildernessAssets
     public ShaderMaterial TerrainMaterial { get; private set; } = null!;
     public ShaderMaterial SnowDeformMaterial { get; private set; } = null!;
     public ShaderMaterial SnowClodsMaterial { get; private set; } = null!;
-    public void RegisterSnowDeformMaterial(ShaderMaterial mat) => SnowDeformMaterial = mat;
+    public void RegisterSnowDeformMaterial(ShaderMaterial mat)
+    {
+        SnowDeformMaterial = mat;
+        mat.SetShaderParameter("albedo_arr", TerrainMaterial.GetShaderParameter("albedo_arr"));
+        mat.SetShaderParameter("normal_arr", TerrainMaterial.GetShaderParameter("normal_arr"));
+    }
     public void RegisterSnowClodsMaterial(ShaderMaterial mat) => SnowClodsMaterial = mat;
     public static Texture2DArray TerrainAlbedoArray { get; private set; } = null!;
     public static Texture2DArray TerrainNormalArray { get; private set; } = null!;
@@ -133,10 +138,14 @@ public sealed partial class WildernessAssets
         TerrainMaterial = BuildTerrainMaterial();
         s_activeTerrainMaterial = TerrainMaterial;
         ClearSkyHdri = LoadHdriTexture("res://assets/hdri/clear_sky.hdr");
-        ConiferImpostorMesh = BuildTreeImpostorMesh("res://assets/models/impostors/conifer_impostor.png", isFarRing: true, isDeciduous: false);
-        DeciduousImpostorMesh = BuildTreeImpostorMesh("res://assets/models/impostors/decid_impostor.png", isFarRing: true, isDeciduous: true);
-        NearConiferImpostorMesh = BuildTreeImpostorMesh("res://assets/models/impostors/conifer_impostor.png", isFarRing: false, isDeciduous: false);
-        NearDeciduousImpostorMesh = BuildTreeImpostorMesh("res://assets/models/impostors/decid_impostor.png", isFarRing: false, isDeciduous: true);
+        var projected = LoadTreeImpostorTexture("res://assets/models/impostors/conifer_projection.png");
+        var geometry = LoadTreeImpostorTexture("res://assets/models/impostors/conifer_geometry.png");
+        var shadow = LoadTreeImpostorTexture("res://assets/models/impostors/conifer_shadow.png");
+        var deciduous = LoadTreeImpostorTexture("res://assets/models/impostors/decid_impostor.png");
+        ConiferImpostorMesh = BuildTreeImpostorMesh(projected, isFarRing: true, geometry);
+        NearConiferImpostorMesh = BuildTreeImpostorMesh(projected, isFarRing: false, geometry, shadow);
+        DeciduousImpostorMesh = BuildTreeImpostorMesh(deciduous, isFarRing: true);
+        NearDeciduousImpostorMesh = BuildTreeImpostorMesh(deciduous, isFarRing: false);
         BuildWaterProceduralMaps();
         HydrologyWaterMaterial = BuildHydrologyWaterMaterial();
 
@@ -156,8 +165,9 @@ public sealed partial class WildernessAssets
             DeciduousTree,
             ("res://assets/models/colorado_aspen/aspen_1.glb", 0.0f));
 
-        DeadSnag = LoadDeadSnag();
-        FallenDeadSnag = BuildFallenDeadSnag(DeadSnag);
+        MeshAsset snagShaft = LoadDeadSnag();
+        FallenDeadSnag = BuildFallenDeadSnag(snagShaft);
+        DeadSnag = LoadStandingSnag(snagShaft);
 
         Boulder01 = LoadGltfAsset("res://assets/models/boulder_01/boulder_01.gltf");
         RockMoss01 = LoadGltfAsset("res://assets/models/rock_moss_set_01/rock_moss_set_01.gltf", largestOnly: true);
@@ -222,8 +232,7 @@ public sealed partial class WildernessAssets
         NettleVariants = UnderstoryVariants;
         WeedVariants = UnderstoryVariants;
         BarkDebrisVariants = LoadFlatGltfVariants(
-            "res://assets/models/bark_debris_01/bark_debris_01.gltf",
-            new Color(0.36f, 0.32f, 0.28f));
+            "res://assets/models/bark_debris_01/bark_debris_01.gltf");
         GrassTuftVariants = LoadGrassTuftVariants();
         WildflowerVariants = LoadWildflowerVariants();
 
@@ -357,6 +366,12 @@ public sealed partial class WildernessAssets
         ApplyFoliageDistanceFade(ConiferTreeLod2Variants, groundCoverShaderFadeStartM, groundCoverShaderFadeEndM, foliageFadeMats);
         ApplyFoliageDistanceFade(ConiferTree, groundCoverShaderFadeStartM, groundCoverShaderFadeEndM, foliageFadeMats);
         ApplyFoliageDistanceFade(ConiferSapling, groundCoverShaderFadeStartM, groundCoverShaderFadeEndM, foliageFadeMats);
+        foreach (MeshAsset[] tier in new[] { ConiferTreeVariants, ConiferTreeLod2Variants })
+            foreach (MeshAsset tree in tier)
+                foreach (var part in tree.Parts)
+                    for (int surface = 0; surface < part.Mesh.GetSurfaceCount(); surface++)
+                        if (part.Mesh.SurfaceGetMaterial(surface) is ShaderMaterial mat)
+                            mat.SetShaderParameter("u_conifer_fit", true);
 
         foreach (MeshAsset stump in StumpVariants)
             ApplyGroundSeamBlend(stump, duffSoil, 0.38f);
@@ -400,14 +415,20 @@ public sealed partial class WildernessAssets
         return raw[0].Mesh;
     }
 
-    private static ArrayMesh BuildTreeImpostorMesh(string resPath, bool isFarRing = true, bool isDeciduous = false)
+    private static ImageTexture LoadTreeImpostorTexture(string resPath)
     {
         Image image = LoadImageFile(resPath)
             ?? throw new System.IO.FileNotFoundException($"Missing required tree impostor texture: {resPath}");
         image.Convert(Image.Format.Rgba8);
         image.GenerateMipmaps();
-        ImageTexture imageTexture = ImageTexture.CreateFromImage(image);
-        // All three crossed cards describe a single crown. Use its projected
+        return ImageTexture.CreateFromImage(image);
+    }
+
+    private static ArrayMesh BuildTreeImpostorMesh(ImageTexture imageTexture, bool isFarRing, ImageTexture geometry = null,
+        ImageTexture shadow = null)
+    {
+        bool isDeciduous = geometry == null;
+        // All three crossed deciduous cards describe a single crown. Use its projected
         // radius for lighting, independently of which card wins the depth test.
         string crownVertex = @"
     vec3 axis = normalize(MODEL_MATRIX[1].xyz);
@@ -483,7 +504,9 @@ render_mode cull_disabled, depth_draw_opaque, diffuse_burley, specular_schlick_g
 
 #include ""res://Shaders/rockies_lighting.gdshaderinc""
 
-uniform sampler2D u_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_disable;
+uniform sampler2D u_albedo : source_color, filter_linear_mipmap, repeat_disable;
+uniform sampler2D u_crown_geometry : filter_linear_mipmap, repeat_disable;
+uniform sampler2D u_shadow_mask : filter_linear_mipmap, repeat_disable;
 uniform float u_impostor_fade_in_m = 276.0;
 uniform float u_impostor_fade_out_m = 1320.0;
 {snowUniforms}
@@ -491,32 +514,98 @@ uniform float u_impostor_fade_out_m = 1320.0;
 {farVaryings}
 varying vec3 v_inst_color;
 varying vec3 v_world_pos;
+varying vec3 v_crown_side;
+varying vec3 v_crown_up;
+varying float v_stem_ratio;
+varying float v_width_height;
+varying float v_light_elevation;
 
 {snowSampleFn}
 
 void vertex() {{
-    vec3 inst_world = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
+    // The directional light and perspective camera select independent views.
+    vec3 inst_world = MODEL_MATRIX[3].xyz;
+    vec3 axis = normalize(MODEL_MATRIX[1].xyz);
+    vec3 look = IN_SHADOW_PASS ? INV_VIEW_MATRIX[2].xyz : MAIN_CAM_INV_VIEW_MATRIX[3].xyz - inst_world;
+    vec3 side = cross(axis, look);
+    side = dot(side, side) > 0.000001 ? normalize(side) : normalize(MODEL_MATRIX[0].xyz);
+    vec3 facing = cross(side, axis);
+    vec2 local_dir = vec2(dot(facing, normalize(MODEL_MATRIX[0].xyz)),
+                          dot(facing, normalize(MODEL_MATRIX[2].xyz)));
+    float row = clamp(floor(COLOR.a * 4.0), 0.0, 3.0);
+    float packed_ratio = fract(COLOR.a * 4.0);
+    v_stem_ratio = packed_ratio / max(1.0 - packed_ratio, 0.00001);
+    v_width_height = length(MODEL_MATRIX[0].xyz) / length(MODEL_MATRIX[1].xyz);
+    // Atlas framing in source metres. The short, spreading sapling uses
+    // twice the horizontal field. Collar and tip lie at tile rows 240 and 16.
+    float span = (row > 2.5 ? 20.0 : 10.0) / 19.425;
+    float offset = (UV.x - 0.5) * span;
+    VERTEX = vec3(local_dir.y * offset, (0.9375 - UV.y) / 0.875, -local_dir.x * offset);
+    v_light_elevation = 0.0;
+    if (IN_SHADOW_PASS) {{
+        // Transform the light ray into source coordinates. X and Z share
+        // the crown scale. The projection plane passes through mid-height.
+        float elevation = atan(dot(axis, look) * v_width_height, length(cross(axis, look)));
+        vec3 up = vec3(-local_dir.x * sin(elevation), cos(elevation), -local_dir.y * sin(elevation));
+        VERTEX.y = 0.5;
+        VERTEX += up * ((0.5 - UV.y) * 22.2 / 19.425);
+        v_light_elevation = clamp(elevation * (6.0 / PI), 0.0, 3.0);
+    }}
     v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;{farVertExtra}
-    v_inst_color = pow(max(COLOR.rgb, vec3(0.0)), vec3(2.2));
-    {crownVertex}
+    float az = fract(atan(local_dir.x, local_dir.y) / (2.0 * PI)) * 8.0;
+    v_crown = vec4(floor(az), mod(floor(az) + 1.0, 8.0), fract(az), row);
+    v_crown_side = (VIEW_MATRIX * vec4(side, 0.0)).xyz;
+    v_crown_up = (VIEW_MATRIX * vec4(axis, 0.0)).xyz;
+    // Retain inter-tree tint variation about the scanned albedo.
+    v_inst_color = COLOR.rgb / vec3(0.63, 0.69, 0.59);
 }}
 
 void fragment() {{{farCull}
-    {crownSample}
-    float crown_top = clamp(1.0 - UV.y, 0.0, 1.0);
-    float crown_ao = mix(0.68, 1.0, crown_top);
-    vec3 lifted_tex = pow(max(tex.rgb, vec3(0.0)), vec3(0.68)) * 1.75;
-    vec3 col = lifted_tex * v_inst_color * crown_ao;
-    float snow_amt = eval_impostor_snow_amt(v_world_pos.y);
-    float bough_lum = dot(tex.rgb, vec3(0.299, 0.587, 0.114));
-    float bough_catch = smoothstep(0.03, 0.20, bough_lum);
-    float snow_dust = snow_amt * (0.26 + 0.56 * crown_top) * (0.42 + 0.58 * bough_catch) * mix(1.0, 0.45, clamp(u_prop_snow_melt, 0.0, 1.0));
-    ALBEDO = mix(col, vec3(0.76, 0.80, 0.86), clamp(snow_dust, 0.0, 0.82));
-    ALPHA = tex.a;
-    ALPHA_SCISSOR_THRESHOLD = coverage_cutoff;
-    ROUGHNESS = mix(0.92, 0.76, clamp(snow_dust, 0.0, 1.0));
-    SPECULAR = mix(0.05, 0.14, clamp(snow_dust, 0.0, 1.0));
-    BACKLIGHT = vec3(0.08, 0.11, 0.05);
+    vec2 grid = vec2(0.125, 0.25);
+    // Invert the projected stem fit. The crown edge stays in place.
+    vec2 uv = UV;
+    float r = abs(UV.x - 0.5) * 10.0;
+    if (r < 3.561 && v_crown.w < 2.5) {{
+        float joint = 0.90 * v_stem_ratio;
+        float src = r < joint ? r / v_stem_ratio :
+                    0.90 + (r - joint) * (3.561 - 0.90) / (3.561 - joint);
+        uv.x = 0.5 + sign(UV.x - 0.5) * src * 0.1;
+    }}
+    vec2 uv0 = (uv + v_crown.xw) * grid;
+    vec2 uv1 = (uv + v_crown.yw) * grid;
+    vec4 a = texture(u_albedo, uv0, -0.65);
+    vec4 b = texture(u_albedo, uv1, -0.65);
+    float coverage = mix(a.a, b.a, v_crown.z);
+    // Weight the two views by the fraction of visible material in each.
+    float w = v_crown.z * b.a / max(coverage, 0.0001);
+    vec3 geo = mix(texture(u_crown_geometry, uv0, -0.65).rgb,
+                   texture(u_crown_geometry, uv1, -0.65).rgb, w);
+    vec2 n = geo.rg * 2.0 - 1.0;
+    vec3 crown_face = cross(v_crown_side, v_crown_up);
+    float normal_scale = v_width_height * mix(v_stem_ratio, 1.0, geo.b);
+    NORMAL = normalize(v_crown_side * n.x + v_crown_up * (n.y * normal_scale) +
+                       crown_face * sqrt(max(0.001, 1.0 - dot(n, n))));
+    float upward = dot(NORMAL, VIEW_MATRIX[1].xyz);
+    // Ground SWE doesn't measure intercepted needle snow. Match the 3D
+    // foliage and restrict this ground-based dust to the woody fraction.
+    float snow_dust = eval_impostor_snow_amt(v_world_pos.y) * smoothstep(0.06, 0.82, upward)
+                     * (0.35 * (1.0 - geo.b)) * mix(1.0, 0.45, clamp(u_prop_snow_melt, 0.0, 1.0));
+    ALBEDO = mix(mix(a.rgb, b.rgb, w) * v_inst_color, vec3(0.76, 0.80, 0.86), snow_dust);
+    // Sample partial crown coverage in the opaque depth pass. Keep a
+    // continuous narrow stem and the sapling's own cutout across mips.
+    float trunk_band = smoothstep(0.62, 0.71, UV.y);
+    ALPHA = v_crown.w > 2.5
+        ? step(mix(0.50, 0.24, trunk_band), coverage)
+        : mix(coverage, step(0.24, coverage), trunk_band);
+    if (IN_SHADOW_PASS) {{
+        vec4 masks = mix(texture(u_shadow_mask, uv0), texture(u_shadow_mask, uv1), v_crown.z);
+        int k = min(int(v_light_elevation), 2);
+        ALPHA = mix(masks[k], masks[k + 1], v_light_elevation - float(k));
+    }}
+    ALPHA_HASH_SCALE = 1.0;
+    ROUGHNESS = mix(0.92, 0.76, snow_dust);
+    SPECULAR = mix(0.05, 0.14, snow_dust);
+    BACKLIGHT = vec3(0.08, 0.11, 0.05) * geo.b;
     METALLIC = 0.0;
 }}
 
@@ -674,6 +763,10 @@ void light() {{
             Shader = shader
         };
         shaderMaterial.SetShaderParameter("u_albedo", imageTexture);
+        if (geometry != null)
+            shaderMaterial.SetShaderParameter("u_crown_geometry", geometry);
+        if (shadow != null)
+            shaderMaterial.SetShaderParameter("u_shadow_mask", shadow);
         shaderMaterial.SetShaderParameter("u_prop_snow_cover", float.IsNaN(s_lastPropSnowCover) ? 0.0f : s_lastPropSnowCover);
         shaderMaterial.SetShaderParameter("u_prop_snow_melt", float.IsNaN(s_lastPropSnowMelt) ? 0.5f : s_lastPropSnowMelt);
         shaderMaterial.SetShaderParameter("u_asl_datum_m", s_propAslDatumM);
@@ -686,17 +779,18 @@ void light() {{
         s_treeImpostorMaterials.Add(shaderMaterial);
         if (isDeciduous)
             s_decidImpostorMaterials.Add(shaderMaterial);
-        Vector3[] array = new Vector3[12];
-        Vector3[] array2 = new Vector3[12];
-        Vector2[] array3 = new Vector2[12];
-        int[] array4 = new int[18];
+        int planes = isDeciduous ? 3 : 1;
+        Vector3[] array = new Vector3[planes * 4];
+        Vector3[] array2 = new Vector3[planes * 4];
+        Vector2[] array3 = new Vector2[planes * 4];
+        int[] array4 = new int[planes * 6];
         float[] array5 = new float[3]
         {
             0f,
             (float)Math.PI / 3f,
             (float)Math.PI * 2f / 3f
         };
-        for (int i = 0; i < 3; i++)
+        for (int i = 0; i < planes; i++)
         {
             float num = MathF.Cos(array5[i]);
             float num2 = MathF.Sin(array5[i]);
@@ -732,6 +826,8 @@ void light() {{
         ArrayMesh arrayMesh = new ArrayMesh();
         arrayMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, array6, null, null, (Mesh.ArrayFormat)0L);
         arrayMesh.SurfaceSetMaterial(0, shaderMaterial);
+        if (!isDeciduous)
+            arrayMesh.CustomAabb = new Aabb(new Vector3(-0.52f, -0.08f, -0.52f), new Vector3(1.04f, 1.16f, 1.04f));
         return arrayMesh;
     }
 
@@ -879,70 +975,13 @@ void light() {{
         // 3. WaterFoamCausticsMap (RGBA8):
         //    R = crisp high-contrast lacy cellular whitewater foam web
         //    G = fine micro-bubble foam breakup / spray sparkle
-        //    B = sharp Voronoi underwater sunlight caustics
         //    A = organic medium-scale cloud breakup mask
-        static (float[] Px, float[] Py) MakeVoronoiPoints(int period, uint seed)
-        {
-            var px = new float[period * period];
-            var py = new float[period * period];
-            for (int y = 0; y < period; y++)
-            {
-                for (int x = 0; x < period; x++)
-                {
-                    uint h1 = (uint)(x * 374761393 + y * 668265263) ^ seed;
-                    h1 = (h1 ^ (h1 >> 13)) * 1274126177u;
-                    h1 ^= h1 >> 16;
-                    uint h2 = h1 * 1664525u + 1013904223u;
-                    px[y * period + x] = 0.12f + 0.76f * ((h1 & 0xFFFFu) * (1.0f / 65535.0f));
-                    py[y * period + x] = 0.12f + 0.76f * ((h2 & 0xFFFFu) * (1.0f / 65535.0f));
-                }
-            }
-            return (px, py);
-        }
-
-        static void SamplePeriodicVoronoi(
-            float[] ptsX, float[] ptsY, int period, float fx, float fy,
-            out float f1, out float edgeDist)
-        {
-            int pMask = period - 1;
-            int cx = (int)fx;
-            int cy = (int)fy;
-            float d1Sq = 1e9f;
-            float d2Sq = 1e9f;
-            for (int dy = -1; dy <= 1; dy++)
-            {
-                int ny = cy + dy;
-                int wy = (ny & pMask) * period;
-                for (int dx = -1; dx <= 1; dx++)
-                {
-                    int nx = cx + dx;
-                    int idx = wy + (nx & pMask);
-                    float rx = (nx + ptsX[idx]) - fx;
-                    float ry = (ny + ptsY[idx]) - fy;
-                    float dSq = rx * rx + ry * ry;
-                    if (dSq < d1Sq)
-                    {
-                        d2Sq = d1Sq;
-                        d1Sq = dSq;
-                    }
-                    else if (dSq < d2Sq)
-                    {
-                        d2Sq = dSq;
-                    }
-                }
-            }
-            f1 = MathF.Sqrt(d1Sq);
-            edgeDist = MathF.Sqrt(d2Sq) - f1;
-        }
-
         static float SmoothStep01(float e0, float e1, float v)
         {
             float t = Math.Clamp((v - e0) / (e1 - e0), 0.0f, 1.0f);
             return t * t * (3.0f - 2.0f * t);
         }
 
-        (float[] v16x, float[] v16y) = MakeVoronoiPoints(16, 0x517CC1B7u);
-        (float[] v32x, float[] v32y) = MakeVoronoiPoints(32, 0xA24BAED4u);
         float[] c4 = MakeValueGrid(4, 0x6C8E9CF5u);
         float[] c8 = MakeValueGrid(8, 0x1B873593u);
         float[] c16 = MakeValueGrid(16, 0xCC9E2D51u);
@@ -995,16 +1034,9 @@ void light() {{
                 // G: fine aerated micro-bubble grain & spray mist
                 float microBubbles = Math.Clamp(f3 * 0.48f + f4 * 0.52f + (f2 - 0.45f) * 0.25f, 0.0f, 1.0f);
 
-                // B: sharp Voronoi underwater sunlight caustics ONLY (bright filaments on dark riverbed)
-                SamplePeriodicVoronoi(v16x, v16y, 16, fx16, fy16, out float _, out float edge16);
-                SamplePeriodicVoronoi(v32x, v32y, 32, fx32, fy32, out float f1_32, out float edge32);
-                float cFilament1 = MathF.Pow(Math.Clamp(1.0f - edge16 * 2.55f, 0.0f, 1.0f), 3.1f);
-                float cFilament2 = MathF.Pow(Math.Clamp(1.0f - edge32 * 2.35f, 0.0f, 1.0f), 2.8f);
-                float caustics = Math.Clamp(cFilament1 * 0.85f + cFilament2 * 0.42f + (1.0f - SmoothStep01(0.0f, 0.14f, f1_32)) * 0.10f, 0.0f, 1.0f);
-
                 rgba[o++] = (byte)Math.Clamp((int)(frothCloud * 255.0f + 0.5f), 0, 255);
                 rgba[o++] = (byte)Math.Clamp((int)(microBubbles * 255.0f + 0.5f), 0, 255);
-                rgba[o++] = (byte)Math.Clamp((int)(caustics * 255.0f + 0.5f), 0, 255);
+                rgba[o++] = 0;
                 rgba[o++] = (byte)Math.Clamp((int)(Math.Clamp(cloud, 0.0f, 1.0f) * 255.0f + 0.5f), 0, 255);
             }
         });
@@ -1019,7 +1051,7 @@ void light() {{
         {
             Code = @"
 shader_type spatial;
-render_mode blend_mix, depth_draw_never, cull_disabled, unshaded, fog_disabled;
+render_mode blend_mix, depth_draw_never, cull_disabled, ambient_light_disabled, specular_disabled, fog_disabled;
 
 #include ""res://Shaders/rockies_lighting.gdshaderinc""
 
@@ -1035,7 +1067,7 @@ uniform vec2 u_dyn_mask_origin_xz = vec2(0.0, 0.0);
 uniform float u_dyn_mask_span_m = 512.0;
 uniform float u_normal_scale = 0.24;
 uniform float u_refract_strength = 0.036;
-uniform float u_caustic_strength = 0.88;
+varying vec3 v_direct_radiance;
 uniform float u_ssr_strength = 0.64;
 uniform vec3 u_sun_dir = vec3(0.452, 0.723, 0.522);
 uniform vec3 u_sun_color = vec3(1.15, 1.08, 0.96);
@@ -1085,8 +1117,8 @@ void vertex() {
     // Gentle wind-swell heave strictly on calm open lakes (zero heave on flowing rivers so near/far stage matches 1:1).
     float calm_w = smoothstep(0.32, 0.06, speed_mps);
     float open_w = smoothstep(0.18, 0.85, depth_m) * edge_a * calm_w;
-    float heave = (sin(wpos.x * 0.82 + wpos.z * 0.56 + TIME * 1.65)
-                 + cos(wpos.x * -0.64 + wpos.z * 1.08 - TIME * 1.95))
+    float heave = (sin(wpos.x * 0.82 + wpos.z * 0.56 + u_water_motion.w * 1.65)
+                 + cos(wpos.x * -0.64 + wpos.z * 1.08 - u_water_motion.w * 1.95))
                  * 0.012 * open_w;
     VERTEX.y += heave;
 
@@ -1129,31 +1161,11 @@ void fragment() {
     float cam_d = length(v_world_pos - CAMERA_POSITION_WORLD);
     float dist_fade = mix(1.0, 0.42, smoothstep(32.0, 160.0, cam_d));
 
-    // Unified dual-phase velocity-advected normal & foam sampling (identical to dynamic_water.gdshader).
-    float cyc = 0.44;
-    float p0 = fract(TIME * cyc);
-    float p1 = fract(TIME * cyc + 0.5);
-    float b = abs(2.0 * p0 - 1.0);
-    float w0 = 1.0 - b;
-    float w1 = b;
-    float wnorm = inversesqrt(max(w0 * w0 + w1 * w1, 1e-4));
-
-    vec2 adv_vel = vel * 0.85;
-    float calm_drift = smoothstep(0.08, 0.0, speed_mps);
-    vec2 drift_a = vec2(TIME * 0.028, TIME * 0.017) * calm_drift;
-    vec2 drift_b = vec2(-TIME * 0.036, TIME * 0.026) * calm_drift;
-
-    vec2 uv_a0 = wp * 0.25 - adv_vel * (p0 / cyc * 0.25) + drift_a;
-    vec2 uv_a1 = wp * 0.25 - adv_vel * (p1 / cyc * 0.25) + drift_a + vec2(0.37, 0.19);
-    vec2 uv_b0 = wp * 0.55 - adv_vel * (p0 / cyc * 0.55 * 1.15) + drift_b + vec2(0.19, 0.41);
-    vec2 uv_b1 = wp * 0.55 - adv_vel * (p1 / cyc * 0.55 * 1.15) + drift_b + vec2(0.61, 0.23);
-
-    vec2 na0 = texture(u_water_normal_a, uv_a0).xy * 2.0 - 1.0;
-    vec2 na1 = texture(u_water_normal_a, uv_a1).xy * 2.0 - 1.0;
-    vec2 nb0 = texture(u_water_normal_b, uv_b0).xy * 2.0 - 1.0;
-    vec2 nb1 = texture(u_water_normal_b, uv_b1).xy * 2.0 - 1.0;
-    vec2 na = (na0 * w0 + na1 * w1) * wnorm;
-    vec2 nb = (nb0 * w0 + nb1 * w1) * wnorm;
+    vec2 na;
+    vec2 nb;
+    vec4 fc;
+    vec4 fc_fine;
+    water_advection(wp, vel, na, nb, fc, fc_fine);
 
     float rapid_gain = 1.0 + clamp(froude * 0.55, 0.0, 1.35);
     vec2 wave_nrm_xy = (na * 0.62 + nb * 0.46) * rapid_gain;
@@ -1167,18 +1179,6 @@ void fragment() {
     vec3 base_segment = water_scene_position(SCREEN_UV, INV_PROJECTION_MATRIX) - VERTEX;
     float base_thickness = base_segment.z < 0.0 ? length(base_segment) : 0.0;
 
-    // Dual-phase flow-map foam advection in unrotated world space (identical to dynamic_water.gdshader â€” zero concentric rings!).
-    vec2 f_uv0 = wp * 0.36 - adv_vel * (p0 / cyc * 0.36);
-    vec2 f_uv1 = wp * 0.36 - adv_vel * (p1 / cyc * 0.36) + vec2(0.43, 0.29);
-    vec4 fc0 = texture(u_foam_caustics, f_uv0);
-    vec4 fc1 = texture(u_foam_caustics, f_uv1);
-    vec2 wp_rot = mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80)) * (wp * 0.68);
-    vec2 vel_rot = mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80)) * (adv_vel * 0.68 * 1.15);
-    vec4 fc_fine0 = texture(u_foam_caustics, wp_rot - vel_rot * (p0 / cyc) + vec2(0.17, 0.53));
-    vec4 fc_fine1 = texture(u_foam_caustics, wp_rot - vel_rot * (p1 / cyc) + vec2(0.60, 0.82));
-    vec4 fc_mean = vec4(0.32, 0.46, 0.18, 0.50);
-    vec4 fc = clamp(fc_mean + ((fc0 - fc_mean) * w0 + (fc1 - fc_mean) * w1) * wnorm, vec4(0.0), vec4(1.0));
-    vec4 fc_fine = clamp(fc_mean + ((fc_fine0 - fc_mean) * w0 + (fc_fine1 - fc_mean) * w1) * wnorm, vec4(0.0), vec4(1.0));
     float lace_web = clamp(fc.r * 0.62 + fc_fine.r * 0.38, 0.0, 1.0);
     float micro_bubbles = clamp(fc.g * 0.52 + fc_fine.g * 0.48, 0.0, 1.0);
     float cloud_breakup = fc.a;
@@ -1207,22 +1207,6 @@ void fragment() {
     float cloud_sh = sample_rockies_cloud_shadow(v_world_pos);
     float sun_vis = smoothstep(-0.02, 0.08, sun_dir.y) * cloud_sh;
 
-    // Projected underwater sunlight caustics anchored to riverbed cobbles.
-    vec3 caustic_add = vec3(0.0);
-    float caustic_dist_fade = 1.0 - smoothstep(95.0, 145.0, cam_d);
-    if (optical_depth > 0.02 && optical_depth < 2.2 && foam_mask < 0.85 && sun_vis > 0.01 && caustic_dist_fade > 0.001) {
-        vec3 bed_off = (INV_VIEW_MATRIX * vec4(bed_segment, 0.0)).xyz;
-        float c_env = smoothstep(0.03, 0.16, optical_depth) * (1.0 - smoothstep(0.75, 2.05, optical_depth));
-        vec2 bed_xz = wp + bed_off.xz;
-        vec2 c_uv1 = bed_xz * 0.40 - adv_vel * (p0 / cyc * 0.40) + vec2(TIME * 0.024, -TIME * 0.018);
-        vec2 c_uv2 = mat2(vec2(0.80, 0.60), vec2(-0.60, 0.80)) * (bed_xz * 0.55) - adv_vel * (p1 / cyc * 0.55) + vec2(-TIME * 0.022, TIME * 0.031);
-        float c1 = texture(u_foam_caustics, c_uv1).b;
-        float c2 = texture(u_foam_caustics, c_uv2).b;
-        float c_web = clamp((c1 + c2) * 0.58 + min(c1, c2) * 1.35, 0.0, 1.35);
-        vec3 caustic_tint = vec3(0.96, 1.06, 0.98) * clamp(u_sun_color, vec3(0.0), vec3(1.25)) * sun_vis;
-        caustic_add = screen_col * caustic_tint * c_web * c_env * (1.0 - foam_mask) * u_caustic_strength * caustic_dist_fade;
-    }
-
     // Beer-Lambert optical absorption, alpine teal scatter & subsurface aeration.
     float fog_f = clamp(1.0 - exp(-cam_d * u_fog_density), 0.0, 1.0);
     vec3 extinction = mix(vec3(0.62, 0.24, 0.18), vec3(0.75, 0.42, 0.34), silt_t);
@@ -1231,13 +1215,18 @@ void fragment() {
     vec3 water_scatter = mix(vec3(0.014, 0.048, 0.058), vec3(0.026, 0.062, 0.066), silt_t) * day_scatter;
     vec3 aerated_subsurface = vec3(0.14, 0.34, 0.38) * day_scatter;
     water_scatter = mix(water_scatter, aerated_subsurface, aeration_mask * 0.75);
-    vec3 fogged_scatter = mix(water_scatter, u_fog_color, fog_f);
-    vec3 refracted_col = (screen_col + caustic_add * (1.0 - fog_f)) * transmittance + fogged_scatter * (1.0 - transmittance);
-    refracted_col = mix(refracted_col, mix(aerated_subsurface, u_fog_color, fog_f), aeration_mask * 0.42);
+    float bubble_mix = aeration_mask * 0.42;
+    vec3 volume = mix(water_scatter * (1.0 - transmittance), aerated_subsurface, bubble_mix);
+    float immersed_height = 0.0;
+    if (view_dir_w.y < 0.0 && bed_segment.z < 0.0 && textureLod(depth_tex, refracted_uv, 0.0).r > 0.0) {
+        immersed_height = -(INV_VIEW_MATRIX * vec4(bed_segment, 0.0)).y;
+    }
+    vec3 ice_background;
+    vec3 refracted_col = water_transmitted_radiance(screen_col, transmittance * (1.0 - bubble_mix),
+        volume, fog_f, extinction, immersed_height, ice_background);
 
     float ndv = clamp(dot(world_nrm, -view_dir_w), 0.0, 1.0);
-    float shore_refl_fade = depth_fade * smoothstep(0.003, 0.038, base_thickness);
-    float fresnel = water_fresnel(ndv) * shore_refl_fade;
+    float fresnel = water_fresnel(ndv);
 
     // Lightweight SSR reflection march for calm lakes and rivers.
     vec3 ssr_col = vec3(0.0);
@@ -1308,16 +1297,18 @@ void fragment() {
     float g_v = ndv / max(ndv * (1.0 - k_g) + k_g, 1e-4);
     float g_l = ndl / max(ndl * (1.0 - k_g) + k_g, 1e-4);
     float ggx_spec = (ggx_d * spec_f * g_v * g_l) / max(4.0 * ndv * ndl, 1e-4);
-    water_col += u_sun_color * min(ggx_spec * ndl, 5.0) * sun_vis * shore_refl_fade * (1.0 - foam_mask * 0.85) * (1.0 - fog_f);
+    vec3 reflected_sun = u_sun_color * min(ggx_spec * ndl, 5.0) * sun_vis * (1.0 - foam_mask * 0.85) * (1.0 - fog_f);
 
     // Subdued natural creek froth streaks shaded with sun + sky + fog (zero stark white marble dots).
     vec3 aerated_tint = vec3(0.44, 0.62, 0.66);
     vec3 whitewater_col = vec3(0.84, 0.88, 0.90);
     vec3 foam_col = mix(aerated_tint, whitewater_col, smoothstep(0.18, 0.56, foam_mask));
-    vec3 foam_lit = mix(foam_col * (u_sky_horizon * 0.48 + u_sun_color * (0.28 + 0.72 * ndl)), u_fog_color, fog_f);
+    vec3 foam_lit = mix(foam_col * u_sky_horizon * 0.48, u_fog_color, fog_f);
+    vec3 foam_sun = foam_col * u_sun_color * (0.28 + 0.72 * ndl) * sun_vis * (1.0 - fog_f);
+    v_direct_radiance = mix(reflected_sun, foam_sun, foam_mask);
 
     vec3 final_col = mix(water_col, foam_lit, foam_mask);
-    float thick_alpha = smoothstep(0.003, 0.045, base_thickness);
+    float thick_alpha = smoothstep(0.0, max(1e-6, fwidth(base_thickness)), base_thickness);
     float final_alpha = clamp(shore_alpha * thick_alpha * dyn_keep, 0.0, 1.0);
 
     // Matching winter river/lake ice sheen beyond the 16 m DynamicWater boundary so frozen streams never cut off abruptly.
@@ -1347,7 +1338,7 @@ void fragment() {
             float bubble_n = vnoise2_w(wp * 4.6) * 0.55 + vnoise2_w(wp * 11.2) * 0.45;
             float bank_frost = (1.0 - smoothstep(0.05, 0.32, frag_depth)) * smoothstep(0.32, 0.78, bubble_n);
             float edge_dark_pool = (1.0 - smoothstep(0.18, 0.62, frag_edge)) * (1.0 - ice_frost * 0.55);
-            vec3 dark_pool_col = mix(refracted_col, vec3(0.05, 0.09, 0.13), 0.45);
+            vec3 dark_pool_col = mix(ice_background, vec3(0.05, 0.09, 0.13), 0.45);
             vec3 window_ice = mix(vec3(0.09, 0.15, 0.21), vec3(0.36, 0.46, 0.55), ice_cracks * 0.52);
             vec3 frost_ice = mix(vec3(0.62, 0.72, 0.82), vec3(0.90, 0.94, 0.98), clamp(bubble_n * 0.55 + bank_frost * 0.40 + ice_cracks * 0.20, 0.0, 1.0))
                            * (0.86 + 0.28 * cryst);
@@ -1359,17 +1350,30 @@ void fragment() {
             float fresnel_i = 0.025 + 0.975 * pow(1.0 - ndv_i, 5.0);
             vec3 refl_i = mix(u_sky_horizon, u_sky_zenith, pow(max(reflect(view_dir_w, ice_nrm).y, 0.0), 0.55));
             refl_i = mix(refl_i, u_fog_color, fog_f);
-            vec3 ice_light = (u_sky_horizon * 0.38 + u_sky_zenith * 0.16 + u_sun_color * (0.24 + 0.76 * ndl_i) * sun_vis * 0.65) * (0.88 + 0.24 * cryst);
+            vec3 ice_light = (u_sky_horizon * 0.38 + u_sky_zenith * 0.16) * (0.88 + 0.24 * cryst);
             vec3 ice_shaded = mix(ice_alb * ice_light, refl_i, fresnel_i * mix(0.62, 0.26, ice_frost));
             ice_shaded = mix(ice_shaded, u_fog_color, fog_f);
             float ice_blend = mix(ice_glaze * 0.38, 0.92, ice_frost);
+            vec3 ice_sun = ice_alb * u_sun_color * (0.24 + 0.76 * ndl_i) * sun_vis * 0.65
+                * (0.88 + 0.24 * cryst) * (1.0 - fresnel_i * mix(0.62, 0.26, ice_frost));
+            v_direct_radiance = mix(v_direct_radiance, ice_sun * (1.0 - fog_f), ice_blend);
             final_col = mix(final_col, ice_shaded, ice_blend);
             final_alpha = max(final_alpha, clamp(ice_blend * shore_alpha * thick_alpha * dyn_keep, 0.0, 1.0));
         }
     }
 
-    ALBEDO = final_col;
+    // The opaque buffer already carries terrain and log shadows. Only
+    // direct light at the water interface needs the surface shadow test.
+    EMISSION = final_col;
+    ALBEDO = vec3(1.0);
+    SPECULAR = 0.0;
     ALPHA = final_alpha;
+}
+
+void light() {
+    if (LIGHT_IS_DIRECTIONAL) {
+        DIFFUSE_LIGHT += v_direct_radiance * ATTENUATION;
+    }
 }
 ",
         };
@@ -1382,7 +1386,6 @@ void fragment() {
         mat.SetShaderParameter("u_foam_caustics", WaterFoamCausticsMap);
         mat.SetShaderParameter("u_normal_scale", 0.24f);
         mat.SetShaderParameter("u_refract_strength", 0.036f);
-        mat.SetShaderParameter("u_caustic_strength", 0.88f);
         mat.SetShaderParameter("u_ssr_strength", 0.64f);
         mat.SetShaderParameter("u_sun_dir", new Vector3(0.45f, 0.72f, 0.52f).Normalized());
         mat.SetShaderParameter("u_sun_color", new Vector3(1.15f, 1.08f, 0.96f));
@@ -1804,13 +1807,30 @@ void fragment() {
         }
         if (list2.Count == 0)
             throw new InvalidOperationException("Dead snag asset res://assets/models/pine_tree_1/pine_tree_1_snag.glb had no valid opaque trunk meshes.");
-        MeshAsset meshAsset = BakeRebasedAsset(list2);
+        MeshAsset meshAsset = BakeRebasedAsset(list2, preserveStemOrigin: true);
         meshAsset.RootPlungeM = 0f;
         return meshAsset;
     }
 
+    private static MeshAsset LoadStandingSnag(MeshAsset shaft)
+    {
+        // The standing variant supplies welded collars and splintered ends.
+        // Keep the intact shaft as the basis for fallen wood contact geometry.
+        const string path = "res://assets/models/pine_tree_1/pine_tree_1_snag_standing.glb";
+        var parts = ExtractGltfParts(path);
+        if (parts.Count != 1 || parts[0].Mesh.GetSurfaceCount() != 1)
+            throw new InvalidOperationException($"Expected a single standing snag surface in {path}.");
+        parts[0].Mesh.SurfaceSetMaterial(0, shaft.Parts[0].Mesh.SurfaceGetMaterial(0));
+        MeshAsset standing = BakeRebasedAsset(parts, preserveStemOrigin: true);
+        if (!standing.NativeSizeM.IsEqualApprox(shaft.NativeSizeM)
+            || !Mathf.IsEqualApprox(standing.NativeMaxHorizRadiusM, shaft.NativeMaxHorizRadiusM)
+            || !Mathf.IsEqualApprox(standing.NativeTrunkBaseRadiusM, shaft.NativeTrunkBaseRadiusM))
+            throw new InvalidOperationException($"Standing snag in {path} must match the shaft, base and crown dimensions.");
+        return standing;
+    }
+
     /// <summary>
-    /// Builds a fallen-log variant of <see cref="DeadSnag"/> that:
+    /// Builds a fallen log from the intact snag shaft that:
     /// (1) trims/compresses downward-sticking (-Z) underside branches so a tipped trunk settles
     ///     directly onto the forest floor without propping up on branch "stilts", and
     /// (2) caps both open hollow cylinder ends (bottom butt + top snap) with solid matte heartwood disks.
@@ -2268,17 +2288,15 @@ void fragment() {
         normalTex = ImageTexture.CreateFromImage(nrmImg);
     }
 
-    private static MeshAsset[] LoadFlatGltfVariants(string resPath, Color albedoMultiplier)
+    private static MeshAsset[] LoadFlatGltfVariants(string resPath)
     {
         List<(Mesh, Transform3D)> list = ExtractGltfParts(resPath);
         if (list.Count == 0)
             throw new System.IO.FileNotFoundException($"Required flat glTF asset failed to load or had no meshes: {resPath}");
         MeshAsset[] array = new MeshAsset[list.Count];
-        HashSet<Material> visited = new HashSet<Material>();
         for (int i = 0; i < list.Count; i++)
         {
             var (mesh, transform3D) = list[i];
-            TintMeshMaterials(mesh, albedoMultiplier, visited);
             Vector3 size = TransformAabb(transform3D, mesh.GetAabb()).Size;
             Basis basis = Basis.Identity;
             if (size.X <= size.Y && size.X <= size.Z)
@@ -3002,7 +3020,7 @@ void fragment() {
         return false;
     }
 
-    // Two Colorado pine meshes contain unconnected, open-ended tubes at their base.
+    // The shared Colorado crown has disconnected, open-ended tubes at its base.
     // Keep the complete bole down to its buried ring. Only terrain-fitted runners
     // supply exposed roots. Restrict removal to whole disconnected components.
     private static void PrepareConiferStem(global::Godot.Collections.Array arrays)
@@ -3296,7 +3314,7 @@ void fragment() {
         }
     }
 
-    private static MeshAsset BakeRebasedAsset(List<(Mesh Mesh, Transform3D ToRoot)> parts)
+    private static MeshAsset BakeRebasedAsset(List<(Mesh Mesh, Transform3D ToRoot)> parts, bool preserveStemOrigin = false)
     {
         float num = float.PositiveInfinity;
         float num2 = float.PositiveInfinity;
@@ -3318,8 +3336,10 @@ void fragment() {
             num5 = MathF.Max(num5, vector.Y);
             num6 = MathF.Max(num6, vector.Z);
         }
-        float num7 = (num + num4) * 0.5f;
-        float num8 = (num3 + num6) * 0.5f;
+        // A snag's local origin is its basal ring center. Both standing and
+        // downed wood must rotate around this axis even with asymmetric limbs.
+        float num7 = preserveStemOrigin ? 0f : (num + num4) * 0.5f;
+        float num8 = preserveStemOrigin ? 0f : (num3 + num6) * 0.5f;
         Transform3D transform3D = new Transform3D(Basis.Identity, new Vector3(0f - num7, 0f - num2, 0f - num8));
         List<(Mesh, Transform3D)> list = new List<(Mesh, Transform3D)>(parts.Count);
         foreach (var (item3, transform3D2) in parts)
@@ -3394,7 +3414,7 @@ void fragment() {
             NativeSpanM = MathF.Max(x, num10),
             NativeMaxHorizRadiusM = maxHorizR,
             NativeTrunkBaseRadiusM = trunkBaseR,
-            NativeTrunkBaseOffsetXZ = trunkBaseOffsetXZ,
+            NativeTrunkBaseOffsetXZ = preserveStemOrigin ? Vector2.Zero : trunkBaseOffsetXZ,
             NativeSizeM = new Vector3(x, num9, num10)
         };
     }
@@ -3452,6 +3472,30 @@ void fragment() {
         ClearSkyHdri = LoadHdriTexture("res://assets/hdri/clear_sky.hdr");
     }
 
+    internal const string SnowAtlasCode = @"
+void snow_atlas(vec2 world_xz, float freshness, inout vec3 color, inout vec3 wn) {
+    mat2 rot = mat2(vec2(0.8, 0.6), vec2(-0.6, 0.8));
+    vec2 uv = world_xz * 0.525;
+    vec2 uv2 = rot * world_xz * 0.19;
+    vec3 scan = mix(texture(albedo_arr, vec3(uv, 3.0)).rgb,
+                    texture(albedo_arr, vec3(uv2, 3.0)).rgb, 0.35);
+    float aged = 1.0 - smoothstep(0.05, 0.50, freshness);
+    vec3 bulk = mix(color, vec3(0.68, 0.72, 0.78), 0.45 * aged);
+    float residual = dot(scan, vec3(0.2126, 0.7152, 0.0722)) - 0.377;
+    color = clamp(bulk + vec3(residual * 0.65), vec3(0.0), vec3(1.0));
+
+    // Remove the measured mean inclination of the scan. Register both
+    // projections in world space before applying their tangent perturbation.
+    vec2 center = vec2(0.575, 0.576);
+    // OpenGL tangent Y points up the image, opposite projected +Z.
+    vec2 xy = (texture(normal_arr, vec3(uv, 3.0)).rg - center) * vec2(1.0, -1.0);
+    vec2 xy2 = (texture(normal_arr, vec3(uv2, 3.0)).rg - center) * vec2(1.0, -1.0);
+    vec2 slope = mix(xy, transpose(rot) * xy2, 0.35) * 2.0;
+    vec3 delta = vec3(slope.x, 0.0, slope.y);
+    wn = normalize(wn + (delta - wn * dot(delta, wn)) * mix(0.46, 0.78, aged));
+}
+";
+
     private static ShaderMaterial BuildTerrainMaterial(bool snowBenchOnly = false)
     {
         Texture2DArray albedoArr = BuildGroundTextureArray("_diff.jpg", new Color(0.35f, 0.42f, 0.28f), snowBenchOnly);
@@ -3469,6 +3513,7 @@ render_mode cull_back, diffuse_burley, specular_schlick_ggx;
 
 uniform sampler2DArray albedo_arr : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2DArray normal_arr : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+" + SnowAtlasCode + @"
 uniform sampler2D u_dyn_surface_tex : filter_linear, repeat_disable;
 uniform vec2 u_dyn_surface_origin_xz = vec2(0.0, 0.0);
 uniform float u_dyn_surface_span_m = 128.0;
@@ -3493,13 +3538,12 @@ uniform float u_snow_track_enabled = 0.0;
 uniform sampler2D u_snow_track_far_tex : filter_linear, repeat_disable;
 uniform vec2 u_snow_track_far_origin_xz = vec2(0.0, 0.0);
 uniform float u_snow_track_far_span_m = 128.0;
-uniform vec2 u_deform_patch_origin_xz = vec2(0.0, 0.0);
-uniform float u_deform_patch_span_m = 18.0;
-uniform float u_deform_patch_enabled = 0.0;
+uniform sampler2D u_clod_shadow_tex : filter_linear, repeat_disable;
+uniform float u_clod_shadow_enabled = 0.0;
 uniform vec3 u_sun_dir = vec3(0.45, 0.72, 0.53);
 uniform float u_sun_direct_frac = 0.85;
 uniform float u_grass_curing_frac = 0.25;
-uniform vec2 u_grass_fade_m = vec2(38.88, 54.0);
+uniform vec2 u_grass_fade_m = vec2(27.0, 54.0);
 uniform vec4 u_grass_ring = vec4(0.0, 0.0, 1.0, 2.0);
 uniform float u_impostor_fade_in_m = 276.0;
 uniform float u_impostor_fade_out_m = 1320.0;
@@ -3511,7 +3555,7 @@ varying vec3 v_world_pos;
 varying vec3 v_tri_pos;
 varying vec2 v_eco;
 varying vec4 v_snow_info;
-varying vec3 v_bank_tangent;
+varying vec2 v_bank_slope;
 varying vec3 v_tree_well;
 varying float v_grass_cover;
 varying vec2 v_bare_grad;
@@ -3626,6 +3670,12 @@ vec3 hash23(vec2 p) {
     return fract((p3.xxy + p3.yzz) * p3.zyx);
 }
 
+// Scan green points up the image. Terrain V and its bitangent point
+// down the image, so convert before pulling a normal through UV rotation.
+mat2 ground_macro_rotation() {
+    return mat2(vec2(0.8, 0.6), vec2(-0.6, 0.8));
+}
+
 void sample_stochastic_layer(vec2 uv, vec2 duv_dx, vec2 duv_dy, float layer, out vec3 out_alb, out vec3 out_nrm) {
     vec2 uv_w = uv + vec2(sin(uv.y * 0.35), cos(uv.x * 0.31)) * 0.25;
 
@@ -3660,7 +3710,7 @@ void sample_stochastic_layer(vec2 uv, vec2 duv_dx, vec2 duv_dy, float layer, out
     float jit1 = mix(0.91, 1.09, fract((h1.x * 19.31 + h1.y * 37.13) * 7.13));
     vec3 a1 = textureGrad(albedo_arr, vec3(uv1, layer), R1 * duv_dx, R1 * duv_dy).rgb * jit1;
     vec3 n1 = textureGrad(normal_arr, vec3(uv1, layer), R1 * duv_dx, R1 * duv_dy).rgb * 2.0 - 1.0;
-    n1.xy = transpose(R1) * n1.xy;
+    n1.xy = transpose(R1) * vec2(n1.x, -n1.y);
 
     vec3 h2 = hash23(i2);
     float ang2 = h2.z * 6.2831853;
@@ -3671,7 +3721,7 @@ void sample_stochastic_layer(vec2 uv, vec2 duv_dx, vec2 duv_dy, float layer, out
     float jit2 = mix(0.91, 1.09, fract((h2.x * 19.31 + h2.y * 37.13) * 7.13));
     vec3 a2 = textureGrad(albedo_arr, vec3(uv2, layer), R2 * duv_dx, R2 * duv_dy).rgb * jit2;
     vec3 n2 = textureGrad(normal_arr, vec3(uv2, layer), R2 * duv_dx, R2 * duv_dy).rgb * 2.0 - 1.0;
-    n2.xy = transpose(R2) * n2.xy;
+    n2.xy = transpose(R2) * vec2(n2.x, -n2.y);
 
     vec3 h3 = hash23(i3);
     float ang3 = h3.z * 6.2831853;
@@ -3682,16 +3732,16 @@ void sample_stochastic_layer(vec2 uv, vec2 duv_dx, vec2 duv_dy, float layer, out
     float jit3 = mix(0.91, 1.09, fract((h3.x * 19.31 + h3.y * 37.13) * 7.13));
     vec3 a3 = textureGrad(albedo_arr, vec3(uv3, layer), R3 * duv_dx, R3 * duv_dy).rgb * jit3;
     vec3 n3 = textureGrad(normal_arr, vec3(uv3, layer), R3 * duv_dx, R3 * duv_dy).rgb * 2.0 - 1.0;
-    n3.xy = transpose(R3) * n3.xy;
+    n3.xy = transpose(R3) * vec2(n3.x, -n3.y);
 
     out_alb = a1 * bw.x + a2 * bw.y + a3 * bw.z;
     vec3 n_mix = normalize(n1 * bw.x + n2 * bw.y + n3 * bw.z);
     out_nrm = n_mix * 0.5 + 0.5;
 }
 
-void sample_ground_layer(
+void sample_ground_projection(
     vec2 uv, vec2 duv_dx, vec2 duv_dy,
-    vec2 uv_macro, vec2 duv_m_dx, vec2 duv_m_dy,
+    vec2 uv_macro, vec2 duv_m_dx, vec2 duv_m_dy, mat2 macro_rot,
     float macro_w, float stoch_w, float layer,
     out vec3 out_alb, out vec3 out_nrm) {
     if (stoch_w >= 0.998) {
@@ -3700,8 +3750,11 @@ void sample_ground_layer(
     }
     vec3 a_far = mix(textureGrad(albedo_arr, vec3(uv, layer), duv_dx, duv_dy).rgb,
                      textureGrad(albedo_arr, vec3(uv_macro, layer), duv_m_dx, duv_m_dy).rgb, macro_w);
-    vec3 n_far = mix(textureGrad(normal_arr, vec3(uv, layer), duv_dx, duv_dy).rgb,
-                     textureGrad(normal_arr, vec3(uv_macro, layer), duv_m_dx, duv_m_dy).rgb, macro_w);
+    vec3 n_base = textureGrad(normal_arr, vec3(uv, layer), duv_dx, duv_dy).rgb;
+    vec3 n_macro = textureGrad(normal_arr, vec3(uv_macro, layer), duv_m_dx, duv_m_dy).rgb;
+    n_base.y = 1.0 - n_base.y;
+    n_macro.xy = transpose(macro_rot) * vec2(n_macro.x - 0.5, 0.5 - n_macro.y) + 0.5;
+    vec3 n_far = mix(n_base, n_macro, macro_w);
     if (stoch_w <= 0.002) {
         out_alb = a_far;
         out_nrm = n_far;
@@ -3713,8 +3766,17 @@ void sample_ground_layer(
     out_nrm = normalize(mix(n_far, n_stoch, stoch_w) * 2.0 - 1.0) * 0.5 + 0.5;
 }
 
+void sample_ground_layer(
+    vec2 uv, vec2 duv_dx, vec2 duv_dy,
+    vec2 uv_macro, vec2 duv_m_dx, vec2 duv_m_dy,
+    float macro_w, float stoch_w, float layer,
+    out vec3 out_alb, out vec3 out_nrm) {
+    sample_ground_projection(uv, duv_dx, duv_dy, uv_macro, duv_m_dx, duv_m_dy,
+        ground_macro_rotation(), macro_w, stoch_w, layer, out_alb, out_nrm);
+}
+
 void sample_ground_layer_triplanar(
-    vec3 tri_w,
+    vec3 tri_w, vec3 world_t, vec3 world_b,
     vec2 uv_x, vec2 dx_x, vec2 dy_x,
     vec2 uv_y, vec2 dx_y, vec2 dy_y,
     vec2 uv_z, vec2 dx_z, vec2 dy_z,
@@ -3722,28 +3784,32 @@ void sample_ground_layer_triplanar(
     out vec3 out_alb, out vec3 out_nrm) {
     vec3 tw = max(tri_w - vec3(0.12), vec3(0.0));
     tw /= max(tw.x + tw.y + tw.z, 0.0001);
+    mat2 axes = mat2(vec2(1.0, 0.0), vec2(0.0, 1.0));
     vec3 a = vec3(0.0);
     vec3 n = vec3(0.0);
     if (tw.x > 0.0001) {
         vec3 ax, nx;
-        sample_ground_layer(uv_x, dx_x, dy_x, uv_x * 0.21, dx_x * 0.21, dy_x * 0.21, macro_w, stoch_w, layer, ax, nx);
+        sample_ground_projection(uv_x, dx_x, dy_x, uv_x * 0.21, dx_x * 0.21, dy_x * 0.21, axes, macro_w, stoch_w, layer, ax, nx);
         a += ax * tw.x;
-        n += nx * tw.x;
+        nx = nx * 2.0 - 1.0;
+        n += vec3(dot(nx.xy, world_t.zy), dot(nx.xy, world_b.zy), nx.z) * tw.x;
     }
     if (tw.y > 0.0001) {
         vec3 ay, ny;
-        sample_ground_layer(uv_y, dx_y, dy_y, uv_y * 0.21, dx_y * 0.21, dy_y * 0.21, macro_w, stoch_w, layer, ay, ny);
+        sample_ground_projection(uv_y, dx_y, dy_y, uv_y * 0.21, dx_y * 0.21, dy_y * 0.21, axes, macro_w, stoch_w, layer, ay, ny);
         a += ay * tw.y;
-        n += ny * tw.y;
+        ny = ny * 2.0 - 1.0;
+        n += vec3(dot(ny.xy, world_t.xz), dot(ny.xy, world_b.xz), ny.z) * tw.y;
     }
     if (tw.z > 0.0001) {
         vec3 az, nz;
-        sample_ground_layer(uv_z, dx_z, dy_z, uv_z * 0.21, dx_z * 0.21, dy_z * 0.21, macro_w, stoch_w, layer, az, nz);
+        sample_ground_projection(uv_z, dx_z, dy_z, uv_z * 0.21, dx_z * 0.21, dy_z * 0.21, axes, macro_w, stoch_w, layer, az, nz);
         a += az * tw.z;
-        n += nz * tw.z;
+        nz = nz * 2.0 - 1.0;
+        n += vec3(dot(nz.xy, world_t.xy), dot(nz.xy, world_b.xy), nz.z) * tw.z;
     }
     out_alb = a;
-    out_nrm = normalize(n * 2.0 - 1.0) * 0.5 + 0.5;
+    out_nrm = normalize(n) * 0.5 + 0.5;
 }
 
 float eval_granite_macro_h(vec3 p, out float out_rib, out float out_ledge, out float out_crack) {
@@ -4094,7 +4160,7 @@ void vertex() {
     }
     float d_full = base_depth_m * cliff_ok;
 
-    // Settled snow angle of repose along open water (phi = 32 deg, Perla 1978 / McClung & Schaerer 2006).
+    // Model taper in vertical thickness per horizontal metre from open water.
     const float TAN_SNOW_REPOSE = 0.62486935;
     float d_repose = dist_water_m * TAN_SNOW_REPOSE;
     float snow_depth_m = d_full;
@@ -4119,27 +4185,10 @@ void vertex() {
         NORMAL = normalize(mix(bare_norm, displaced_norm, smoothstep(0.004, 0.12, snow_depth_m)));
     }
     vec3 world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
-    // Lower covered snow vertices strictly underneath SnowDeformMesh3D (1.4 m inset inside 18x18 m patch)
-    // in vertex() instead of fragment discard so Godot 4 Forward+ keeps position-only Depth & Shadow passes.
-    // Cap drop strictly to snow_depth_m * 0.92 with smooth inset feathering so terrain never digs below bare_y.
-    if (u_deform_patch_enabled > 0.5) {
-        float deform_slope_mask = cliff_ok * smoothstep(0.015, 0.045, snow_depth_m);
-        if (snow_depth_m > 0.025 && deform_slope_mask > 0.65) {
-            vec2 d_uv = (world_pos.xz - u_deform_patch_origin_xz) / max(u_deform_patch_span_m, 1.0);
-            float margin = 1.4 / max(u_deform_patch_span_m, 1.0);
-            float edge_min = min(min(d_uv.x, 1.0 - d_uv.x), min(d_uv.y, 1.0 - d_uv.y));
-            float drop_mask = smoothstep(margin, margin + 0.06, edge_min);
-            if (drop_mask > 0.001) {
-                float drop_m = min(0.85, snow_depth_m * 0.92) * drop_mask;
-                VERTEX.y -= drop_m;
-                world_pos.y -= drop_m;
-            }
-        }
-    }
+
     v_world_pos = world_pos;
     v_snow_info = vec4(pixel_swe_m, snow_depth_m, dist_water_m, emergent_drift_mult);
-    vec2 bank_slope = d_repose_slope * water_dist_grad;
-    v_bank_tangent = vec3(bank_slope, dot(bank_slope, world_pos.xz));
+    v_bank_slope = d_repose_slope * water_dist_grad;
 }
 
 float hash21(vec2 p) {
@@ -4378,7 +4427,22 @@ float eval_snow_sparkle(vec3 wp, vec3 pert_wn, vec3 view_dir, vec3 sun_dir, floa
          * snow_fresh * sun_direct_frac * grn_fade;
 }
 
+// Kubelka-Munk layer over a reflecting substrate. Return the per-channel
+// fraction of the distance from backing reflectance to semi-infinite snow.
+// tau is scattering coefficient times snow water equivalent normal to the bank.
+vec3 bank_snow_fraction(vec3 bulk, vec3 soil, float tau) {
+    vec3 a = clamp(bulk, vec3(0.0001), vec3(1.0));
+    vec3 z = tau * (1.0 - a * a) / a;
+    // Stable in the lossless limit a -> 1.
+    vec3 ratio = mix((1.0 - exp(-z)) / max(z, vec3(0.0001)),
+                     1.0 - z * 0.5, 1.0 - step(vec3(0.0001), z));
+    vec3 c = (tau / a) * ratio;
+    vec3 g = clamp(soil, vec3(0.0), vec3(1.0));
+    return c * (1.0 - a * g) / (1.0 + c * a * (a - g));
+}
+
 void fragment() {
+
     vec3 base_vert_view_nrm = NORMAL;
     float pixel_m = max(length(dFdx(v_world_pos)), length(dFdy(v_world_pos)));
     vec4 w0 = max(v_w0, vec4(0.0));
@@ -4442,9 +4506,10 @@ void fragment() {
     float stoch_w = 1.0 - smoothstep(35.0, 50.0, v_cam_dist);
 
     vec2 uv_base = UV * 4.2;
-    vec2 uv_duff = UV * 5.2;
+    // Both forest floor scans span two metres. One terrain UV spans eight.
+    vec2 uv_duff = UV * 4.0;
     vec2 uv_micro = UV * 13.5;
-    vec2 uv_macro = vec2(UV.x * 0.8 - UV.y * 0.6, UV.x * 0.6 + UV.y * 0.8) * 0.88;
+    vec2 uv_macro = ground_macro_rotation() * UV * 0.88;
     vec2 duv_b_dx = dFdx(uv_base);
     vec2 duv_b_dy = dFdy(uv_base);
     vec2 duv_d_dx = dFdx(uv_duff);
@@ -4477,6 +4542,8 @@ void fragment() {
     vec3 tri_w = pow(abs(v_world_norm), vec3(4.0));
     tri_w /= max(tri_w.x + tri_w.y + tri_w.z, 0.0001);
     float tri_blend = 1.0 - smoothstep(0.76, 0.90, abs(v_world_norm.y));
+    vec3 ground_t = normalize((INV_VIEW_MATRIX * vec4(TANGENT, 0.0)).xyz);
+    vec3 ground_b = normalize((INV_VIEW_MATRIX * vec4(BINORMAL, 0.0)).xyz);
 
     vec3 alb = vec3(0.0);
     vec3 nrm = vec3(0.0);
@@ -4484,7 +4551,7 @@ void fragment() {
 
     if (w0.x > 0.001) {
         vec3 a, n;
-        sample_ground_layer(uv_base, duv_b_dx, duv_b_dy, uv_macro, duv_m_dx, duv_m_dy, macro_w, stoch_w, 0.0, a, n);
+        sample_ground_layer(uv_duff, duv_d_dx, duv_d_dy, uv_macro, duv_m_dx, duv_m_dy, macro_w, stoch_w, 0.0, a, n);
         vec3 ma, mn;
         sample_ground_layer(uv_base, duv_b_dx, duv_b_dy, uv_macro, duv_m_dx, duv_m_dy, macro_w, stoch_w, 8.0, ma, mn);
         float meadow_var = fbm4(v_tri_pos * 0.085 + vec3(3.7, 1.1, 6.2));
@@ -4495,11 +4562,12 @@ void fragment() {
         float terrain_cure = clamp(u_grass_curing_frac + site_south * 0.18 - creek_damp * 0.32, 0.0, 1.0);
         float cured = smoothstep(0.06, 0.92, terrain_cure);
         vec3 meadow_tint = mix(lush_meadow, cured_meadow, cured);
-        // Green patches already in the forest-floor scan carry their own
-        // spatial detail. Retain the litter and twigs between them.
-        float turf = smoothstep(0.58, 1.10, a.g / max(a.r, 0.001));
+        // Linear G/R, P20 and P80 of forrest_ground_01. Use an achromatic
+        // exposure for the dry fraction so twigs retain their photographed hue.
+        float turf = smoothstep(0.698, 1.065, a.g / max(a.r, 0.001));
         float moss_weight = 0.18 * turf;
-        a = mix(a, ma, moss_weight) * meadow_tint;
+        float dry_gain = dot(meadow_tint, vec3(0.2126, 0.7152, 0.0722));
+        a = mix(a, ma, moss_weight) * mix(vec3(dry_gain), meadow_tint, turf);
         n = normalize(mix(n, mn, moss_weight) * 2.0 - 1.0) * 0.5 + 0.5;
         alb += a * w0.x;
         nrm += n * w0.x;
@@ -4514,7 +4582,7 @@ void fragment() {
         if (tri_blend > 0.001) {
             vec3 at, nt;
             sample_ground_layer_triplanar(
-                tri_w,
+                tri_w, ground_t, ground_b,
                 tri_uv_x, dtx_dx, dtx_dy,
                 tri_uv_y, dty_dx, dty_dy,
                 tri_uv_z, dtz_dx, dtz_dy,
@@ -4701,7 +4769,7 @@ void fragment() {
         if (tri_blend > 0.001) {
             vec3 at, nt;
             sample_ground_layer_triplanar(
-                tri_w,
+                tri_w, ground_t, ground_b,
                 tri_uv_x, dtx_dx, dtx_dy,
                 tri_uv_y, dty_dx, dty_dy,
                 tri_uv_z, dtz_dx, dtz_dy,
@@ -4834,10 +4902,10 @@ void fragment() {
                 sample_ground_layer(uv_duff, duv_d_dx, duv_d_dy, uv_macro, duv_m_dx, duv_m_dy, macro_w, stoch_w, 10.0, duff_alb, duff_nrm);
             }
             if (tri_blend > 0.001) {
-                const float duff_tri_s = 5.2 / 4.2;
+                const float duff_tri_s = 4.0 / 4.2;
                 vec3 dat, dnt;
                 sample_ground_layer_triplanar(
-                    tri_w,
+                    tri_w, ground_t, ground_b,
                     tri_uv_x * duff_tri_s, dtx_dx * duff_tri_s, dtx_dy * duff_tri_s,
                     tri_uv_y * duff_tri_s, dty_dx * duff_tri_s, dty_dy * duff_tri_s,
                     tri_uv_z * duff_tri_s, dtz_dx * duff_tri_s, dtz_dy * duff_tri_s,
@@ -4859,35 +4927,20 @@ void fragment() {
 
     }
 
-    // Replace the projected portion of the grass lost to mesh fading. Tufts
-    // grow in both soil and grass, with fewer on litter under dense crowns.
+    // The ribbons and their terrain representation split optical depth.
+    // CUSTOM3.y encodes vertical cover. Project the missing leaf area along
+    // the view ray, correcting for horizontal area on inclined terrain.
     float mesh_fade = smoothstep(u_grass_fade_m.x, u_grass_fade_m.y, v_cam_dist);
-    mesh_fade *= 1.0 - smoothstep(u_grass_ring.z, u_grass_ring.w, length(v_world_pos.xz - u_grass_ring.xy));
-    float stand_cover = v_grass_cover * (w0.x + 0.4 * w0.y) * (1.0 - duff_mask);
-    if (stand_cover * mesh_fade > 0.002) {
-        float cured = smoothstep(0.06, 0.92, u_grass_curing_frac + v_world_norm.z * 0.18);
-        vec3 sward = mix(vec3(0.080, 0.130, 0.047), vec3(0.155, 0.132, 0.071), cured);
-        alb = mix(alb, sward * (0.68 + 0.66 * vnoise3(v_tri_pos * 0.31)), mesh_fade * stand_cover);
-    }
-
-    // Break up smooth green turf carpet on meadow grass (w0.x) with thatched litter & blade-scale micro-relief
-    float close_grass = (1.0 - smoothstep(7.0, 24.0, v_cam_dist)) * clamp(w0.x, 0.0, 1.0) * (1.0 - duff_mask);
-    if (close_grass > 0.002) {
-        float tg1 = fbm4(v_tri_pos * 3.8 + vec3(2.1, 0.5, 6.4));
-        float tg2 = vnoise3(v_tri_pos * 19.0 + vec3(5.3, 1.2, 8.7));
-        float tg3 = vnoise3(v_tri_pos * 46.0);
-        float thatch = tg1 * 0.40 + tg2 * 0.35 + tg3 * 0.25;
-        // Dry straw/thatch flecks + dark blade-crown micro-shadows so grass tufts root naturally into uneven turf
-        vec3 dry_thatch = vec3(0.24, 0.21, 0.12);
-        vec3 crown_dark = alb * vec3(0.56, 0.62, 0.50);
-        float dry_m = smoothstep(0.60, 0.78, tg1 * 0.55 + tg2 * 0.45) * close_grass * 0.42;
-        float shadow_m = (1.0 - smoothstep(0.16, 0.42, thatch)) * close_grass * 0.58;
-        alb = mix(alb, dry_thatch, dry_m);
-        alb = mix(alb, crown_dark, shadow_m);
-        alb *= mix(1.0, 0.76 + 0.48 * tg3, close_grass * 0.55);
-        vec3 g_det_n = textureGrad(normal_arr, vec3(uv_micro * 1.1, 8.0), duv_mi_dx * 1.1, duv_mi_dy * 1.1).rgb * 2.0 - 1.0;
-        vec3 n_gb = nrm * 2.0 - 1.0;
-        nrm = normalize(vec3(n_gb.xy + g_det_n.xy * (close_grass * 0.72), max(n_gb.z, 0.10))) * 0.5 + 0.5;
+    float density = (w0.x + 0.4 * w0.y) * (1.0 - duff_mask);
+    if (mesh_fade > 0.0 && v_grass_cover > 0.0 && density > 0.0 && wn_snow.y > 0.0) {
+        vec3 eye = normalize(CAMERA_POSITION_WORLD - v_world_pos);
+        float mu = max(abs(dot(wn_snow, eye)), 0.00001);
+        float gap = pow(max(1.0 - v_grass_cover, 0.0), mesh_fade * density * wn_snow.y / mu);
+        float horizon = smoothstep(u_grass_ring.z, u_grass_ring.w, length(v_world_pos.xz - u_grass_ring.xy));
+        float cured = smoothstep(0.06, 0.92, u_grass_curing_frac + v_world_norm.z * 0.18 - canopy_shade * 0.14);
+        // Linear albedos weighted by side-projected area of grass_0/1/2.
+        vec3 sward = mix(vec3(0.123, 0.166, 0.035), vec3(0.149, 0.123, 0.064), cured);
+        alb = mix(alb, sward, (1.0 - gap) * wood_w * (1.0 - horizon));
     }
 
     float close_floor = (1.0 - smoothstep(8.0, 26.0, v_cam_dist)) * clamp(w0.y + duff_mask + moss_mask, 0.0, 1.0);
@@ -4902,6 +4955,7 @@ void fragment() {
             clamp(w0.y, 0.0, 1.0) * 0.5);
         vec3 n_base = nrm * 2.0 - 1.0;
         vec3 n_det = micro_nrm * 2.0 - 1.0;
+        n_det.y = -n_det.y;
         n_base = normalize(vec3(n_base.xy + n_det.xy * (close_soil * 0.62), max(n_base.z, 0.08)));
         nrm = n_base * 0.5 + 0.5;
         alb *= mix(1.0, 0.74 + 0.50 * micro_grain, close_soil * 0.76);
@@ -5107,20 +5161,18 @@ void fragment() {
         }
     }
 
-    // Continuous world-space snow field + conifer tree-well pits/berms + northern-shadow ice & damp melt-rims.
+    // Continuous world-space snow field + conifer tree-well pits/berms + damp melt-rims.
     float env_snow = 0.0;
     float bare_melt_rim = 0.0;
     float combined_snow = snow_w;
-    // Optical snow penetration depth (Warren 1982; Wiscombe & Warren 1980): ~0.8-4.5 cm snow covers substrate optics.
     float creek_snow_keep = 1.0;
-    float optical_snow = 0.0;
     float near_creek = 0.0;
-    float toe_perturb = (snow_fine - 0.5) * 0.014 * smoothstep(0.004, 0.025, v_snow_info.y);
-    // Interpolate half the tangent-plane error for a quadratic height profile.
-    // It vanishes at each post and cannot add snow to a bare triangle.
-    float bank_error = dot(v_bank_tangent.xy, v_world_pos.xz) - v_bank_tangent.z;
-    float bank_depth = v_snow_info.y > 0.0 ? max(0.0, v_snow_info.y + 0.5 * bank_error) : 0.0;
-    optical_snow = smoothstep(0.008, 0.045, bank_depth + toe_perturb);
+    // Use the displaced vertical thickness. The conservative scattering
+    // limit gates the material evaluation, then the actual scan and substrate
+    // determine the RGB response. No snow support outside the resolved layer.
+    // Effective scattering per metre SWE from Warren (2019), Fig. 5a.
+    float vertical_tau = 124.0 * (310.0 / 1000.0) * v_snow_info.y;
+    float optical_snow = vertical_tau / (1.0 + vertical_tau);
     if (v_snow_info.z < 5.5) {
         near_creek = 1.0 - smoothstep(2.8, 5.2, v_snow_info.z);
         creek_snow_keep = mix(1.0, optical_snow, near_creek);
@@ -5180,6 +5232,9 @@ void fragment() {
                       * env_gate * slope_snow_ok * creek_snow_keep * mix(0.30, 1.0, u_snow_melt) * (1.0 - combined_snow);
     }
 
+    // A resolved creek uses the measured wet substrate underneath its snow.
+    float finite_bank = near_creek * (1.0 - snow_w) * (1.0 - mid_far_snow_w);
+    bare_melt_rim *= 1.0 - finite_bank;
     // Narrow darkened damp melt-rim on bare soil/pine duff right outside melting snow edges.
     if (bare_melt_rim > 0.002) {
         float rim_noise = vnoise3(snow_wp * 2.8) * 0.55 + 0.45;
@@ -5190,10 +5245,10 @@ void fragment() {
 
     // Authoritative 2 m soil saturation mud darkening & visible meltwater trickle / rain puddle / ponded water sheen.
     float sh_puddle_spec = 0.0;
-    if (sh_weight > 0.002 && combined_snow < 0.92) {
+    if (sh_weight > 0.002 && (combined_snow < 0.92 || finite_bank > 0.0)) {
         float bare_ground_w = 1.0 - combined_snow;
         float reg_wet_w = (sh_surf_depth_m > 0.004) ? 1.0 : mix(0.35, 1.0, sh_alpha_ch);
-        float soil_mud_w = smoothstep(0.54, 0.94, sh_soil_sat) * sh_weight * bare_ground_w * reg_wet_w;
+        float soil_mud_w = smoothstep(0.54, 0.94, sh_soil_sat) * sh_weight * mix(bare_ground_w, 1.0, finite_bank) * reg_wet_w;
         if (soil_mud_w > 0.002) {
             // Both fields describe the same wet soil. Apply the stronger attenuation once.
             alb *= min(1.0, mix(1.0, 0.62, soil_mud_w * 0.86) / seep_albedo);
@@ -5203,7 +5258,7 @@ void fragment() {
         // The resolved creek surface supplies the optical interface. Keep
         // wet gravel visible beneath it instead of shading a second puddle.
         float puddle_w = smoothstep(0.008, 0.045, sh_surf_depth_m) * sh_weight * bare_ground_w
-                       * smoothstep(0.55, 0.82, v_world_norm.y) * smoothstep(0.0, 1.0, v_snow_info.z);
+                       * smoothstep(0.55, 0.82, v_world_norm.y) * smoothstep(0.0, 1.0, v_snow_info.z) * (1.0 - finite_bank);
         if (puddle_w > 0.002) {
             float ripple_t = TIME * (0.85 + 2.4 * sh_alpha_ch);
             float rip1 = vnoise3(vec3(snow_wp.x * 4.5 + ripple_t * 0.35, 0.0, snow_wp.z * 4.5 - ripple_t * 0.28));
@@ -5227,7 +5282,7 @@ void fragment() {
         vec3 wn_surf = normalize((INV_VIEW_MATRIX * vec4(base_vert_view_nrm, 0.0)).xyz);
         // At a toe the displaced vertex normal fades into bare ground. Recover
         // the measured bank slope for snow alone, leaving gravel normals intact.
-        vec3 bank_normal = normalize(v_world_norm - v_world_norm.y * vec3(v_bank_tangent.x, 0.0, v_bank_tangent.y));
+        vec3 bank_normal = normalize(v_world_norm - v_world_norm.y * vec3(v_bank_slope.x, 0.0, v_bank_slope.y));
         wn_surf = normalize(mix(wn_surf, bank_normal, near_creek * (1.0 - smoothstep(0.004, 0.12, v_snow_info.y))));
 
         vec3 pert_wn;
@@ -5251,13 +5306,7 @@ void fragment() {
 
         vec3 snow_alb = fresh_snow_alb;
         vec3 snow_nrm = vec3(0.5, 0.5, 1.0);
-        float aged_t = smoothstep(0.50, 0.05, snow_fresh);
-        if (aged_t > 0.001) {
-            vec3 aged_alb, aged_nrm;
-            sample_ground_layer(uv_base, duv_b_dx, duv_b_dy, uv_macro, duv_m_dx, duv_m_dy, macro_w, stoch_w, 3.0, aged_alb, aged_nrm);
-            snow_alb = mix(fresh_snow_alb, clamp(aged_alb * 0.92, vec3(0.68, 0.72, 0.78), vec3(0.86)), 0.45 * aged_t);
-            snow_nrm = normalize(mix(vec3(0.5, 0.5, 1.0), aged_nrm, 0.35 * aged_t) * 2.0 - 1.0) * 0.5 + 0.5;
-        }
+        snow_atlas(snow_tri_p.xz, snow_fresh, snow_alb, pert_wn);
 
         // Sunlit micro-facet crystal sparkle glints matched identically to SnowDeformMesh3D (shadow-gated via SPECULAR/ROUGHNESS).
         vec3 snow_view_dir = normalize(CAMERA_POSITION_WORLD - v_world_pos);
@@ -5270,47 +5319,35 @@ void fragment() {
         }
         vec3 fresh_snow_view_nrm = normalize((VIEW_MATRIX * vec4(pert_wn, 0.0)).xyz);
 
-        // Physical under-canopy pine-needle / bark litter strictly beneath conifer canopies.
-        float canopy_litter = smoothstep(0.22, 0.75, canopy_shade) * (1.0 - snow_fresh * 0.75) * smoothstep(0.62, 0.88, vnoise3(snow_wp * 14.0));
-        snow_alb = mix(snow_alb, vec3(0.22, 0.16, 0.10), canopy_litter * 0.65);
-
-        // Subtle icy/refrozen slush-ice crust at thin melting edges & cold northern-shadow pockets.
-        float thin_edge = smoothstep(0.03, 0.24, combined_snow) * (1.0 - smoothstep(0.32, 0.70, combined_snow));
-        float north_ice_pocket = clamp(northness * 0.75 + canopy_shade * 0.45 + hollow_ao * 0.30, 0.0, 1.0)
-                               * smoothstep(0.06, 0.36, combined_snow) * (1.0 - smoothstep(0.66, 0.96, combined_snow));
-        float ice_grain = vnoise3(snow_wp * 3.6) * 0.55 + vnoise3(snow_wp * 9.5) * 0.45;
-        float slush_ice = clamp((thin_edge * mix(0.40, 0.85, u_snow_melt) + north_ice_pocket * 0.58)
-                                * smoothstep(0.24, 0.72, ice_grain), 0.0, 0.82);
-
-        vec3 ice_alb = mix(snow_alb * vec3(0.76, 0.85, 0.96), vec3(0.66, 0.75, 0.86), 0.42);
-        vec3 snow_surf_alb = mix(snow_alb, ice_alb, slush_ice);
-        vec3 snow_surf_nrm = mix(snow_nrm, vec3(0.5, 0.5, 1.0), slush_ice * 0.45);
-        float powder_rgh = mix(0.76, 0.87, canopy_litter);
+        float base_cover = combined_snow;
+        vec3 layer_fraction = vec3(base_cover);
+        if (finite_bank > 0.0) {
+            float tau = vertical_tau * max(wn_surf.y, 0.0);
+            layer_fraction = bank_snow_fraction(snow_alb, alb, tau);
+            float response = dot(layer_fraction, vec3(0.2126, 0.7152, 0.0722));
+            combined_snow = mix(combined_snow, response, finite_bank);
+        }
         float wind_crust_rgh = mix(0.72, 0.54, clamp(det_c.x, 0.0, 1.0));
-        float base_snow_rgh = mix(powder_rgh, wind_crust_rgh, wind_pack * (1.0 - canopy_litter));
-        float snow_surf_rgh = mix(base_snow_rgh, mix(0.16, 0.28, ice_grain), slush_ice);
+        float snow_surf_rgh = mix(0.76, wind_crust_rgh, wind_pack);
         snow_surf_rgh = mix(snow_surf_rgh, 0.10, snow_glint * 0.92);
 
         // Apply 3D isotropic snow normal directly so open snow matches SnowDeformMesh3D identically.
-        NORMAL = normalize(mix(NORMAL, fresh_snow_view_nrm, combined_snow * (1.0 - slush_ice * 0.45)));
+        NORMAL = normalize(mix(NORMAL, fresh_snow_view_nrm, combined_snow));
 
         float add_snow = combined_snow > snow_w ? clamp((combined_snow - snow_w) / max(1.0 - snow_w, 0.001), 0.0, 1.0) : 0.0;
-        alb = mix(alb, snow_surf_alb, add_snow);
-        nrm = mix(nrm, snow_surf_nrm, add_snow);
+        float base_add = max(0.0, base_cover - snow_w) / max(1.0 - snow_w, 0.001);
+        alb = mix(alb, snow_alb, mix(vec3(base_add), layer_fraction, finite_bank));
+        nrm = mix(nrm, snow_nrm, add_snow);
         rgh = mix(rgh, snow_surf_rgh, add_snow);
         if (snow_w > 0.002 && add_snow < 0.999) {
-            float hi_ice = slush_ice * snow_w * (1.0 - add_snow);
-            alb = mix(alb, ice_alb, hi_ice);
-            nrm = mix(nrm, vec3(0.5, 0.5, 1.0), hi_ice * 0.45);
-            rgh = mix(rgh, mix(0.16, 0.28, ice_grain), hi_ice);
-            float unif_w = snow_w * (1.0 - add_snow) * (1.0 - hi_ice);
-            alb = mix(alb, snow_surf_alb, unif_w);
+            float unif_w = snow_w * (1.0 - add_snow);
+            alb = mix(alb, snow_alb, unif_w);
             nrm = mix(nrm, vec3(0.5, 0.5, 1.0), unif_w);
             rgh = mix(rgh, snow_surf_rgh, unif_w);
         }
-        float wind_crust_spec = mix(0.11, 0.24, wind_pack * (1.0 - canopy_litter) * (0.40 + 0.60 * clamp(det_c.x, 0.0, 1.0)));
-        snow_spec = clamp(wind_crust_spec + snow_glint * 0.82 + slush_ice * 0.32, 0.0, 0.95);
-        snow_backlight = vec3(0.32, 0.42, 0.54) * combined_snow * mix(0.78, 1.0, snow_fresh) * (1.0 - slush_ice * 0.5);
+        float wind_crust_spec = mix(0.11, 0.24, wind_pack * (0.40 + 0.60 * clamp(det_c.x, 0.0, 1.0)));
+        snow_spec = clamp(wind_crust_spec + snow_glint * 0.82, 0.0, 0.95);
+        snow_backlight = vec3(0.32, 0.42, 0.54) * combined_snow * mix(0.78, 1.0, snow_fresh);
 
         // Cascade 1: Far Trail Clipmap (+-64 m = 210 ft radius) carrying trails seamlessly outside the 18 m SnowDeformMesh3D patch.
         if (u_snow_track_enabled > 0.5 && v_snow_info.y > 0.015) {
@@ -5390,10 +5427,17 @@ void fragment() {
 }
 
 void light() {
-    // Shared Burley diffuse + BACKLIGHT + Schlick-GGX + volumetric cloud shadow transmittance
-    // matching SnowDeformMesh3D identically (0.000% 18 m patch seam).
+    // The cast footprint of a lifted clod can cross onto untouched snow.
+    float atten = ATTENUATION;
+    if (LIGHT_IS_DIRECTIONAL && u_clod_shadow_enabled > 0.5) {
+        vec2 uv = (v_world_pos.xz - u_snow_track_origin_xz) / u_snow_track_span_m;
+        if (uv.x > 0.002 && uv.x < 0.998 && uv.y > 0.002 && uv.y < 0.998) {
+            float edge = smoothstep(0.002, 0.03, min(min(uv.x, 1.0 - uv.x), min(uv.y, 1.0 - uv.y)));
+            atten *= 1.0 - clamp(texture(u_clod_shadow_tex, uv).r * edge * 1.15, 0.0, 0.96);
+        }
+    }
     eval_rockies_pbr_light(
-        NORMAL, VIEW, LIGHT, LIGHT_COLOR, ATTENUATION, LIGHT_IS_DIRECTIONAL, v_world_pos,
+        NORMAL, VIEW, LIGHT, LIGHT_COLOR, atten, LIGHT_IS_DIRECTIONAL, v_world_pos,
         ROUGHNESS, SPECULAR_AMOUNT, BACKLIGHT, DIFFUSE_LIGHT, SPECULAR_LIGHT);
 }
 ",
@@ -5423,9 +5467,7 @@ void light() {
         mat.SetShaderParameter("u_snow_track_far_tex", blankTrackTex);
         mat.SetShaderParameter("u_snow_track_far_origin_xz", Vector2.Zero);
         mat.SetShaderParameter("u_snow_track_far_span_m", 128.0f);
-        mat.SetShaderParameter("u_deform_patch_origin_xz", Vector2.Zero);
-        mat.SetShaderParameter("u_deform_patch_span_m", SnowDeformMesh3D.PatchSpanMeters);
-        mat.SetShaderParameter("u_deform_patch_enabled", 0.0f);
+
         Image blankSnowLut = Image.CreateEmpty(6, 8, false, Image.Format.Rf);
         blankSnowLut.Fill(new Color(0f, 0f, 0f, 1f));
         mat.SetShaderParameter("u_asl_datum_m", 2400.0f);
@@ -5563,6 +5605,7 @@ shader_type spatial;
 render_mode {cullMode}, diffuse_burley, specular_schlick_ggx;
 
 #include ""res://Shaders/rockies_lighting.gdshaderinc""
+#include ""res://Shaders/conifer_fit.gdshaderinc""
 
 uniform sampler2D u_albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
@@ -5578,7 +5621,7 @@ uniform sampler2D u_rock_tex : source_color, filter_linear_mipmap_anisotropic, r
 uniform sampler2D u_detail_albedo : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_detail_normal : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 
-uniform vec4 u_albedo_color = vec4(1.0);
+uniform vec4 u_albedo_color : source_color = vec4(1.0);
 uniform vec2 u_uv_scale = vec2(1.0, 1.0);
 uniform vec2 u_uv_offset = vec2(0.0, 0.0);
 uniform float u_has_normal = 0.0;
@@ -5704,11 +5747,19 @@ void vertex() {{
     float rebased_y = dot(u_rebase_row1.xyz, VERTEX) + u_rebase_row1.w;
     vec3 mesh_up_world = (MODEL_MATRIX * vec4(u_mesh_up, 0.0)).xyz;
     float up_scale = length(mesh_up_world);
+    float stem_ratio = 1.0;
+    bool standing_snag = u_snag_grain > 0.5 && u_is_deadwood < 0.5;
+    if (standing_snag) {{
+        // Measured basal envelope and longest branch in native GLB metres.
+        stem_ratio = fit_tree_radius(fract(COLOR.a * 2.0), 0.32, 1.718768, VERTEX, NORMAL, TANGENT, BINORMAL);
+    }} else if (u_conifer_fit) {{
+        stem_ratio = fit_tree_radius(COLOR.a, 0.90, 3.561, VERTEX, NORMAL, TANGENT, BINORMAL);
+    }}
     if (u_conifer_bark > 0.5) {{
         // The scan covers 2 m. A whole number of turns keeps the back seam closed.
         // V spans 1.47 m per repeat on the stem, 0.40 m on the forked runners.
         vec3 axis_x = MODEL_MATRIX[0].xyz;
-        float radial_scale = length(axis_x);
+        float radial_scale = length(axis_x) * stem_ratio;
         vec2 phase = normalize(axis_x.xz);
         if (u_is_root > 0.5) {{
             // The runner's UV cut crosses its upper ridge. Wrap at the buried
@@ -5724,7 +5775,7 @@ void vertex() {{
     if (u_snag_grain > 0.5) {{
         // The 0.56 by 0.90 m exposed-grain patch follows physical length even
         // when the intact log is tipped and stretched into its model dimensions.
-        float wood_radius_scale = length(MODEL_MATRIX[0].xyz);
+        float wood_radius_scale = length(MODEL_MATRIX[0].xyz) * stem_ratio;
         UV *= vec2(max(1.0, round(1.72 * wood_radius_scale)), 1.58 * up_scale);
     }}
     float mesh_up_y_dot = up_scale > 0.0001 ? abs(mesh_up_world.y / up_scale) : 1.0;
@@ -5738,6 +5789,12 @@ void vertex() {{
     v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
     v_world_norm = normalize(MODEL_NORMAL_MATRIX * NORMAL);
     v_inst_color = COLOR;
+    if (standing_snag) {{
+        v_inst_color.a = COLOR.a < 0.5 ? 0.20 : 1.0;
+    }} else if (u_conifer_fit) {{
+        // The red channel still distinguishes the existing lightning tint.
+        v_inst_color.a = COLOR.r < 0.8 ? 0.20 : 1.0;
+    }}
 
     // Snow burial for cell-owned fallen sticks (> 0.08 m snowpack hides sticks, melt uncovers them).
     if (u_is_stick > 0.5 && COLOR.a < 0.75) {{
@@ -6874,9 +6931,11 @@ void light() {
             }
         }
 
+        float grassStart = float.IsFinite(maxDistanceMeters) && maxDistanceMeters > 0f
+            ? maxDistanceMeters * 0.5f : fadeStart;
         if (TerrainMaterial != null && GodotObject.IsInstanceValid(TerrainMaterial))
-            TerrainMaterial.SetShaderParameter("u_grass_fade_m", new Vector2(fadeStart, fadeEnd));
-        PushFade(s_grassSeasonalMaterials, fadeStart, fadeEnd);
+            TerrainMaterial.SetShaderParameter("u_grass_fade_m", new Vector2(grassStart, fadeEnd));
+        PushFade(s_grassSeasonalMaterials, grassStart, fadeEnd);
         PushFade(s_wildflowerSeasonalMaterials, fadeStart, fadeEnd);
         PushFade(s_foliageFadeHerbMaterials, fadeStart, fadeEnd);
         PushFade(s_deciduousShrubMaterials, fadeStart, fadeEnd);
@@ -6908,7 +6967,7 @@ void light() {
         PushAssetArrayFade(FastShrubVariants, fadeStart, fadeEnd);
         PushAssetArrayFade(ShrubVariants, fadeStart, fadeEnd);
         PushAssetArrayFade(UnderstoryVariants, fadeStart, fadeEnd);
-        PushAssetArrayFade(GrassTuftVariants, fadeStart, fadeEnd);
+        PushAssetArrayFade(GrassTuftVariants, grassStart, fadeEnd);
         PushAssetArrayFade(WildflowerVariants, fadeStart, fadeEnd);
     }
 
@@ -7058,7 +7117,7 @@ uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, 
 uniform sampler2D u_roughness_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_ao_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
 
-uniform vec4 u_albedo_color = vec4(1.0);
+uniform vec4 u_albedo_color : source_color = vec4(1.0);
 uniform vec2 u_uv_scale = vec2(1.0, 1.0);
 uniform vec2 u_uv_offset = vec2(0.0, 0.0);
 uniform float u_has_normal = 0.0;
@@ -7209,7 +7268,7 @@ uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, 
 uniform sampler2D u_roughness_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_ao_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
 
-uniform vec4 u_albedo_color = vec4(1.0);
+uniform vec4 u_albedo_color : source_color = vec4(1.0);
 uniform vec2 u_uv_scale = vec2(1.0, 1.0);
 uniform vec2 u_uv_offset = vec2(0.0, 0.0);
 uniform float u_has_normal = 0.0;
@@ -7424,7 +7483,7 @@ uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, 
 uniform sampler2D u_roughness_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_ao_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
 
-uniform vec4 u_albedo_color = vec4(1.0);
+uniform vec4 u_albedo_color : source_color = vec4(1.0);
 uniform vec2 u_uv_scale = vec2(1.0, 1.0);
 uniform vec2 u_uv_offset = vec2(0.0, 0.0);
 uniform float u_has_normal = 0.0;
@@ -7470,19 +7529,17 @@ void vertex() {
     float tip = 1.0 - UV.y;
     float blade = fract(UV.x * 17.31 + inst_hue);
     vec2 arch = vec2(blade - 0.5, fract(blade * 5.73) - 0.5);
-    // The derivative of the quadratic arch rotates the illuminated face
-    // with the blade. Both root vertices keep the authored normal.
     vec2 bend = arch * (0.35 * tip);
     VERTEX.xz += bend * max(VERTEX.y, 0.0);
-    NORMAL.y -= 2.0 * dot(NORMAL.xz, bend);
-    NORMAL = normalize(NORMAL);
 
-    // Keep the blades at identical height when projecting the directional shadow map.
+    // Retire interleaved whole blades in the same order for shadow and
+    // colour. All three vertices of each triangle share UV.x. Scaling
+    // isotropically by sqrt(area) preserves the assigned projected area.
     float cam_dist = length(inst_world - MAIN_CAM_INV_VIEW_MATRIX[3].xyz);
     if (cam_dist > u_fade_start) {
-        float fade_scale = 1.0 - smoothstep(u_fade_start, u_fade_end, cam_dist);
-        VERTEX.y *= fade_scale;
-        VERTEX.xz *= sqrt(fade_scale);
+        float retained = 1.0 - smoothstep(u_fade_start, u_fade_end, cam_dist);
+        float group = floor(8.0 * fract(UV.x * 37.0 + inst_hue));
+        VERTEX *= sqrt(clamp(8.0 * retained - group, 0.0, 1.0));
     }
 
     float snow_depth_m = 0.0;
@@ -7532,6 +7589,14 @@ void fragment() {
         v_inst_data.g);
     vec3 stem = mix(lush_col, straw_col, smoothstep(0.06, 0.92, eff_cure));
     ALBEDO = stem * mix(0.90, 1.12, blade);
+
+    // Tuft vertex normals point up through the canopy. Light the visible
+    // side of the actual blade after arching, burial and instance scaling.
+    vec3 blade_n = cross(dFdx(VERTEX), dFdy(VERTEX));
+    float blade_n2 = dot(blade_n, blade_n);
+    if (blade_n2 > 0.0 && !isinf(blade_n2)) {
+        NORMAL = blade_n * inversesqrt(blade_n2) * (dot(blade_n, VIEW) < 0.0 ? -1.0 : 1.0);
+    }
 
     float rgh = u_roughness;
     if (u_has_roughness > 0.5) {
@@ -7583,7 +7648,7 @@ uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, 
 uniform sampler2D u_roughness_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_ao_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
 
-uniform vec4 u_albedo_color = vec4(1.0);
+uniform vec4 u_albedo_color : source_color = vec4(1.0);
 uniform vec2 u_uv_scale = vec2(1.0, 1.0);
 uniform vec2 u_uv_offset = vec2(0.0, 0.0);
 uniform float u_has_normal = 0.0;
@@ -7715,7 +7780,7 @@ uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, 
 uniform sampler2D u_roughness_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_ao_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
 
-uniform vec4 u_albedo_color = vec4(1.0);
+uniform vec4 u_albedo_color : source_color = vec4(1.0);
 uniform vec2 u_uv_scale = vec2(1.0, 1.0);
 uniform vec2 u_uv_offset = vec2(0.0, 0.0);
 uniform float u_has_normal = 0.0;
@@ -7791,13 +7856,14 @@ shader_type spatial;
 render_mode cull_disabled, depth_draw_opaque, diffuse_burley, specular_schlick_ggx;
 
 #include ""res://Shaders/rockies_lighting.gdshaderinc""
+#include ""res://Shaders/conifer_fit.gdshaderinc""
 
 uniform sampler2D u_albedo_tex : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_normal_tex : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_roughness_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
 uniform sampler2D u_ao_tex : hint_default_white, filter_linear_mipmap_anisotropic, repeat_enable;
 
-uniform vec4 u_albedo_color = vec4(1.0);
+uniform vec4 u_albedo_color : source_color = vec4(1.0);
 uniform vec2 u_uv_scale = vec2(1.0, 1.0);
 uniform vec2 u_uv_offset = vec2(0.0, 0.0);
 uniform float u_has_normal = 0.0;
@@ -7853,6 +7919,9 @@ float bayer4x4(ivec2 pos) {
 }
 
 void vertex() {
+    if (u_conifer_fit) {
+        fit_tree_radius(COLOR.a, 0.90, 3.561, VERTEX, NORMAL, TANGENT, BINORMAL);
+    }
     vec3 inst_world = (MODEL_MATRIX * vec4(0.0, 0.0, 0.0, 1.0)).xyz;
     v_world_pos = (MODEL_MATRIX * vec4(VERTEX, 1.0)).xyz;
     v_cam_dist = length(inst_world - CAMERA_POSITION_WORLD);
@@ -8240,6 +8309,8 @@ void light() {
         _spindriftMaterial = spindriftMaterial;
     }
 
+    internal Shader DynamicWaterShader { get; set; } = null!;
+
     public Shader GetShaderByName(string name)
     {
         return (name ?? "").Trim().ToLowerInvariant() switch
@@ -8249,11 +8320,14 @@ void light() {
             "terrain" => TerrainMaterial?.Shader!,
             "snow_deform" => SnowDeformMaterial?.Shader!,
             "snow_clods" => SnowClodsMaterial?.Shader!,
+            "dynamic_water" => DynamicWaterShader,
             "water" or "hydrology_water" or "lake" or "hydrology_stream" or "stream" => HydrologyWaterMaterial?.Shader!,
             "wet_river_rock" => WetRiverRockMaterial?.Shader!,
             "ground_seam" or "ground_seam_back" => s_groundSeamShaderCullBack,
             "ground_seam_double" => s_groundSeamShaderCullDisabled,
             "foliage_fade" => s_foliageFadeShader,
+            "conifer_near" => (NearConiferImpostorMesh?.SurfaceGetMaterial(0) as ShaderMaterial)?.Shader!,
+            "conifer_far" => (ConiferImpostorMesh?.SurfaceGetMaterial(0) as ShaderMaterial)?.Shader!,
             "aspen_leaf" => s_aspenLeafShader,
             "deciduous_shrub" => s_deciduousShrubShader,
             "grass_seasonal" => s_grassSeasonalShader,

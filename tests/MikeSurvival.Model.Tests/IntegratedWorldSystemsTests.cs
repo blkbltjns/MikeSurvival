@@ -639,11 +639,19 @@ public class IntegratedWorldSystemsTests
         List<WorldFeature> projectedTrees = cell.Features
             .Where(f => f.Kind is FeatureKind.ConiferTree or FeatureKind.DeciduousTree).ToList();
         Assert.Equal(view.Trees.Length, projectedTrees.Count);
+        var treesById = view.Trees.ToArray().ToDictionary(tree => tree.StableId);
         foreach (WorldFeature tf in projectedTrees)
         {
             Assert.True(field.IsClearOfFluvialChannel(tf.XMeters, tf.ZMeters, Meter.Create(2.0)),
                 $"Projected WorldFeature tree {tf.Id} intruded within 2 m of fluvial channel.");
             Assert.True(tf.RadiusMeters > Meter.Zero);
+            var snapshot = tf.ToDictionary();
+            var restored = WorldFeature.FromDictionary(snapshot);
+            Assert.Equal(treesById[tf.EcoStableId].CrownRadiusMeters, restored.CrownRadiusMeters);
+            snapshot.Remove("CrownRadiusMeters");
+            var withoutRadius = WorldFeature.FromDictionary(snapshot);
+            Assert.Equal(Meter.Zero, withoutRadius.CrownRadiusMeters);
+            Assert.Equal(tf.ScaleFrac, withoutRadius.ScaleFrac);
         }
 
         // 2. Projected logs and sticks carry rich physical metadata and round-trip cleanly through ToDictionary/FromDictionary.

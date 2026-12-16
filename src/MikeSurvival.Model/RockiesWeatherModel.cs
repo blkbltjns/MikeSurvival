@@ -601,49 +601,56 @@ public sealed class RockiesWeatherModel
     private readonly object _mutationLock = new();
     private WeatherStateSnapshot _state = null!;
 
+    // Only the advancing thread may inspect an uncommitted forecast. Other
+    // readers continue using the last published atmosphere and snow fields.
+    [ThreadStatic] private static ProposedWeather? _proposal;
+    private sealed record ProposedWeather(RockiesWeatherModel Owner, WeatherStateSnapshot State);
+    private WeatherStateSnapshot CurrentState => _proposal is { } p && ReferenceEquals(p.Owner, this)
+        ? p.State : Volatile.Read(ref _state);
+
     public Meter BaseElevAslMeters { get; }
     public Meter SnowLutMinElevAslMeters => SnowLutMinElevMeters;
     public Meter SnowLutMaxElevAslMeters => SnowLutMaxElevMeters;
-    public int SnowpackRevision => Volatile.Read(ref _state).SnowpackRevision;
-    public int ResetRevision => Volatile.Read(ref _state).ResetRevision;
-    public Second SimTimeSeconds => Volatile.Read(ref _state).SimTimeSeconds;
-    public int YearNumber => Volatile.Read(ref _state).YearNumber;
-    public Fraction DayOfYear => Volatile.Read(ref _state).CurrentDayOfYear;
-    public HourOfDay HourOfDay => Volatile.Read(ref _state).CurrentHourOfDay;
-    public RockiesSeason Season => Volatile.Read(ref _state).Season;
-    public RockiesWeatherRegime CurrentRegime => Volatile.Read(ref _state).CurrentRegime;
-    public PressureKpa SeaLevelPressureKpa => Volatile.Read(ref _state).SeaLevelPressureKpa;
-    public PressureTendencyKpaPerHour PressureTendencyKpaPerHour => Volatile.Read(ref _state).PressureTendencyKpaPerHour;
-    public SynopticFrontPhase CurrentFrontPhase => Volatile.Read(ref _state).FrontPhase;
-    public ConvectiveStage CurrentConvectiveStage => Volatile.Read(ref _state).ConvectiveStage;
-    public Fraction CurrentGraupelFrac => Volatile.Read(ref _state).GraupelFrac;
-    public Fraction CurrentConvectiveFlashDensityPerKm2PerHour => Volatile.Read(ref _state).ConvectiveFlashDensityPerKm2PerHour;
-    public Fraction CurrentPositiveCgFrac => Volatile.Read(ref _state).PositiveCgFrac;
-    public SpeedMps CurrentOutflowGustFrontSpeedMps => Volatile.Read(ref _state).OutflowGustFrontSpeedMps;
-    public Fraction CurrentColdPoolTempDeltaC => Volatile.Read(ref _state).ColdPoolTempDeltaC;
-    public Fraction CurrentChinookWeightFrac => Volatile.Read(ref _state).ChinookWeightFrac;
-    public LunarState CurrentLunarState => Volatile.Read(ref _state).LunarState;
+    public int SnowpackRevision => CurrentState.SnowpackRevision;
+    public int ResetRevision => CurrentState.ResetRevision;
+    public Second SimTimeSeconds => CurrentState.SimTimeSeconds;
+    public int YearNumber => CurrentState.YearNumber;
+    public Fraction DayOfYear => CurrentState.CurrentDayOfYear;
+    public HourOfDay HourOfDay => CurrentState.CurrentHourOfDay;
+    public RockiesSeason Season => CurrentState.Season;
+    public RockiesWeatherRegime CurrentRegime => CurrentState.CurrentRegime;
+    public PressureKpa SeaLevelPressureKpa => CurrentState.SeaLevelPressureKpa;
+    public PressureTendencyKpaPerHour PressureTendencyKpaPerHour => CurrentState.PressureTendencyKpaPerHour;
+    public SynopticFrontPhase CurrentFrontPhase => CurrentState.FrontPhase;
+    public ConvectiveStage CurrentConvectiveStage => CurrentState.ConvectiveStage;
+    public Fraction CurrentGraupelFrac => CurrentState.GraupelFrac;
+    public Fraction CurrentConvectiveFlashDensityPerKm2PerHour => CurrentState.ConvectiveFlashDensityPerKm2PerHour;
+    public Fraction CurrentPositiveCgFrac => CurrentState.PositiveCgFrac;
+    public SpeedMps CurrentOutflowGustFrontSpeedMps => CurrentState.OutflowGustFrontSpeedMps;
+    public Fraction CurrentColdPoolTempDeltaC => CurrentState.ColdPoolTempDeltaC;
+    public Fraction CurrentChinookWeightFrac => CurrentState.ChinookWeightFrac;
+    public LunarState CurrentLunarState => CurrentState.LunarState;
 
-    public Fraction CloudCoverFrac => Volatile.Read(ref _state).CloudCoverFrac;
-    public Fraction RelativeHumidityFrac => Volatile.Read(ref _state).RelativeHumidityFrac;
-    public SpeedMps WindSpeedMps => SpeedMps.Mps(Volatile.Read(ref _state).WindSpeedMps);
+    public Fraction CloudCoverFrac => CurrentState.CloudCoverFrac;
+    public Fraction RelativeHumidityFrac => CurrentState.RelativeHumidityFrac;
+    public SpeedMps WindSpeedMps => SpeedMps.Mps(CurrentState.WindSpeedMps);
     /// <summary>Unit X (+East) component of direction toward which synoptic wind blows.</summary>
-    public Fraction SynopticWindDirX => Volatile.Read(ref _state).SynopticWindDirX;
+    public Fraction SynopticWindDirX => CurrentState.SynopticWindDirX;
     /// <summary>Unit Z (+South, -North) component of direction toward which synoptic wind blows.</summary>
-    public Fraction SynopticWindDirZ => Volatile.Read(ref _state).SynopticWindDirZ;
+    public Fraction SynopticWindDirZ => CurrentState.SynopticWindDirZ;
     /// <summary>Compass azimuth in [0, 2pi) toward which synoptic wind blows (0 = North -Z, pi/2 = East +X).</summary>
-    public AngleRad SynopticWindAzimuthRad => Volatile.Read(ref _state).SynopticWindAzimuthRad;
-    public Fraction PrecipRateMmPerHour => Volatile.Read(ref _state).PrecipRateMmPerHour;
+    public AngleRad SynopticWindAzimuthRad => CurrentState.SynopticWindAzimuthRad;
+    public Fraction PrecipRateMmPerHour => CurrentState.PrecipRateMmPerHour;
 
     /// <summary>Unit vector pointing toward the sun in world space (+X East, +Y Up, +Z South).</summary>
-    public Fraction SunDirX => Volatile.Read(ref _state).SunDirX;
-    public Fraction SunDirY => Volatile.Read(ref _state).SunDirY;
-    public Fraction SunDirZ => Volatile.Read(ref _state).SunDirZ;
-    public Fraction ClearSkyDirectWPerM2 => Volatile.Read(ref _state).ClearSkyDirectWPerM2;
+    public Fraction SunDirX => CurrentState.SunDirX;
+    public Fraction SunDirY => CurrentState.SunDirY;
+    public Fraction SunDirZ => CurrentState.SunDirZ;
+    public Fraction ClearSkyDirectWPerM2 => CurrentState.ClearSkyDirectWPerM2;
 
     public RockiesWeatherOverride Override
     {
-        get => Volatile.Read(ref _state).Override;
+        get => CurrentState.Override;
         set
         {
             lock (_mutationLock)
@@ -825,7 +832,7 @@ public sealed class RockiesWeatherModel
     /// </summary>
     internal RockiesWeatherModel CreateAutoBaselineClone()
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         return new RockiesWeatherModel(_seed, BaseElevAslMeters, s.StartDayOfYear, HourOfDay.Hours(s.StartHourOfDay));
     }
 
@@ -836,12 +843,14 @@ public sealed class RockiesWeatherModel
     /// Advances weather simulation time by <paramref name="deltaSec"/> with an additive air-temperature
     /// offset, integrating the 8-band x 6-channel directional snowpack LUT in &lt;= 900 s substeps.
     /// </summary>
-    public void Advance(Second deltaSec, TempC tempOffsetC)
+    public void Advance(Second deltaSec, TempC tempOffsetC) => AdvanceIf(deltaSec, tempOffsetC, null);
+
+    internal bool AdvanceIf(Second deltaSec, TempC tempOffsetC, Func<bool>? supported)
     {
         if (!deltaSec.IsFinite() || deltaSec < Second.Zero)
             throw new ArgumentOutOfRangeException(nameof(deltaSec), "Weather delta time must be finite and non-negative.");
         if (deltaSec == Second.Zero)
-            return;
+            return supported?.Invoke() ?? true;
 
         if (!tempOffsetC.IsFinite())
             throw new ArgumentOutOfRangeException(nameof(tempOffsetC));
@@ -906,7 +915,15 @@ public sealed class RockiesWeatherModel
                 snowpackRevision: nextSnowRev,
                 resetRevision: cur.ResetRevision);
 
+            if (supported != null)
+            {
+                var outer = _proposal;
+                _proposal = new ProposedWeather(this, finalSnap);
+                try { if (!supported()) return false; }
+                finally { _proposal = outer; }
+            }
             Volatile.Write(ref _state, finalSnap);
+            return true;
         }
     }
 
@@ -921,7 +938,7 @@ public sealed class RockiesWeatherModel
         Fraction normalZFrac,
         Fraction canopyShadeFrac)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         Meter elev = elevAslMeters.LimitTo(SnowLutMinElevMeters, SnowLutMaxElevMeters);
         Fraction bandF = ((elev - SnowLutMinElevMeters) / (SnowLutMaxElevMeters - SnowLutMinElevMeters))
             * Fraction.Of(SnowLutElevBands - 1);
@@ -972,14 +989,14 @@ public sealed class RockiesWeatherModel
         if (destination48.Length < total)
             throw new ArgumentException($"Destination length must be at least {total}.", nameof(destination48));
 
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         s.SnowLutSweMeters.AsSpan(0, total).CopyTo(destination48);
     }
 
     /// <summary>Elevation-adjusted air temperature in Celsius using current Niwot Ridge lapse rate.</summary>
     public TempC SampleAirTempC(Meter elevAslMeters)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         return SampleAirTempFromSnapshot(s, elevAslMeters);
     }
 
@@ -1129,7 +1146,7 @@ public sealed class RockiesWeatherModel
         Fraction normalZFrac,
         Meter elevAslMeters)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         return SampleSlopeSolarFromSnapshot(
             s, normalXFrac, normalYFrac, normalZFrac, elevAslMeters,
             directTransmittance: Fraction.One,
@@ -1142,7 +1159,7 @@ public sealed class RockiesWeatherModel
         Fraction normalZFrac,
         Meter elevAslMeters)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         return IrradianceWPerM2.WPerM2(SampleSlopeSolarFromSnapshot(
             s, normalXFrac, normalYFrac, normalZFrac, elevAslMeters,
             directTransmittance: Fraction.One,
@@ -1158,7 +1175,7 @@ public sealed class RockiesWeatherModel
         out Fraction diffuseSlopeWPerM2,
         out Fraction globalHorizontalWPerM2)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         ComputeSlopeSolarComponentsFromSnapshot(
             s, normalXFrac, normalYFrac, normalZFrac, elevAslMeters,
             out directSlopeWPerM2, out diffuseSlopeWPerM2, out globalHorizontalWPerM2);
@@ -1172,7 +1189,7 @@ public sealed class RockiesWeatherModel
     /// </summary>
     public SpeedMps SampleSynopticWindSpeedAt(Meter elevAslMeters)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         return SpeedMps.Mps(s.WindSpeedMps * ComputeAltitudeWindScale(elevAslMeters));
     }
 
@@ -1190,7 +1207,7 @@ public sealed class RockiesWeatherModel
         out Fraction dirZFrac,
         RockiesWeatherOverride? weatherOverride = null)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         WorldTimeSeconds now = WorldTimeSeconds.Seconds(s.SimTimeSeconds.Seconds());
         SampleSynopticWindVectorCore(
             s, xMeters, zMeters, elevAslMeters, now, applyKaimalGusts: true,
@@ -1212,7 +1229,7 @@ public sealed class RockiesWeatherModel
         out Fraction dirZFrac,
         RockiesWeatherOverride? weatherOverride = null)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         SampleSynopticWindVectorCore(
             s, xMeters, zMeters, elevAslMeters, worldTime, applyKaimalGusts: false,
             weatherOverride ?? s.Override,
@@ -1267,7 +1284,7 @@ public sealed class RockiesWeatherModel
         Fraction? mesoSlopeDhDzFrac = null,
         RockiesWeatherOverride? weatherOverride = null)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         WorldTimeSeconds t = worldTime ?? WorldTimeSeconds.Seconds(s.SimTimeSeconds.Seconds());
         RockiesWeatherOverride effOverride = weatherOverride ?? s.Override;
 
@@ -1282,7 +1299,7 @@ public sealed class RockiesWeatherModel
             normalZFrac,
             mesoSlopeDhDxFrac ?? Fraction.Zero,
             mesoSlopeDhDzFrac ?? Fraction.Zero,
-            effOverride);
+            effOverride, out _);
 
         SpeedMps windMps;
         if (!worldTime.HasValue)
@@ -1322,7 +1339,7 @@ public sealed class RockiesWeatherModel
         Fraction normalYFrac,
         Fraction normalZFrac)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         TempC airTempC = SampleAirTempFromSnapshot(s, elevAslMeters);
         Fraction solar = SampleSlopeSolarFromSnapshot(
             s, normalXFrac, normalYFrac, normalZFrac, elevAslMeters, Fraction.One, Fraction.One);
@@ -1354,7 +1371,7 @@ public sealed class RockiesWeatherModel
         Fraction normalYFrac,
         Fraction normalZFrac)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         TempC airTempC = SampleAirTempFromSnapshot(s, elevAslMeters);
         Fraction solar = SampleSlopeSolarFromSnapshot(
             s, normalXFrac, normalYFrac, normalZFrac, elevAslMeters, Fraction.One, Fraction.One);
@@ -1410,7 +1427,7 @@ public sealed class RockiesWeatherModel
         Fraction? mesoSlopeDhDzFrac = null,
         RockiesWeatherOverride? weatherOverride = null)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         return SampleAtCore(
             s,
             worldXMeters,
@@ -1422,7 +1439,7 @@ public sealed class RockiesWeatherModel
             normalZFrac,
             mesoSlopeDhDxFrac ?? Fraction.Zero,
             mesoSlopeDhDzFrac ?? Fraction.Zero,
-            weatherOverride ?? s.Override);
+            weatherOverride ?? s.Override, out _);
     }
 
     /// <summary>
@@ -1436,13 +1453,23 @@ public sealed class RockiesWeatherModel
         Meter elevAslMeters,
         WorldTimeSeconds worldTime,
         RockiesWeatherOverride? weatherOverride = null)
+        => SampleAt(xMeters, zMeters, elevAslMeters, worldTime, out _, weatherOverride);
+
+    /// <summary>The unobstructed beam, sky and direction at the same instant as the flat weather sample.</summary>
+    public RockiesWeatherSample SampleAt(
+        Meter xMeters,
+        Meter zMeters,
+        Meter elevAslMeters,
+        WorldTimeSeconds worldTime,
+        out ShortwaveRadiation shortwave,
+        RockiesWeatherOverride? weatherOverride = null)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         return SampleAtCore(
             s, xMeters, zMeters, elevAslMeters, worldTime,
             Fraction.Zero, Fraction.One, Fraction.Zero,
             Fraction.Zero, Fraction.Zero,
-            weatherOverride ?? s.Override);
+            weatherOverride ?? s.Override, out shortwave);
     }
 
     /// <summary>
@@ -1461,12 +1488,12 @@ public sealed class RockiesWeatherModel
         Fraction normalZFrac,
         RockiesWeatherOverride? weatherOverride = null)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         return SampleAtCore(
             s, xMeters, zMeters, elevAslMeters, worldTime,
             normalXFrac, normalYFrac, normalZFrac,
             Fraction.Zero, Fraction.Zero,
-            weatherOverride ?? s.Override);
+            weatherOverride ?? s.Override, out _);
     }
 
     /// <summary>
@@ -1487,12 +1514,12 @@ public sealed class RockiesWeatherModel
         Fraction mesoSlopeDhDzFrac,
         RockiesWeatherOverride? weatherOverride = null)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         return SampleAtCore(
             s, xMeters, zMeters, elevAslMeters, worldTime,
             normalXFrac, normalYFrac, normalZFrac,
             mesoSlopeDhDxFrac, mesoSlopeDhDzFrac,
-            weatherOverride ?? s.Override);
+            weatherOverride ?? s.Override, out _);
     }
 
     private RockiesWeatherSample SampleAtCore(
@@ -1506,7 +1533,8 @@ public sealed class RockiesWeatherModel
         Fraction normalZFrac,
         Fraction mesoSlopeDhDxFrac,
         Fraction mesoSlopeDhDzFrac,
-        RockiesWeatherOverride effectiveOverride)
+        RockiesWeatherOverride effectiveOverride,
+        out ShortwaveRadiation shortwave)
     {
         AtmosphereEval eval = EvaluateAtmosphereCore(
             state, xMeters, zMeters, elevAslMeters, worldTime,
@@ -1518,7 +1546,7 @@ public sealed class RockiesWeatherModel
         PressureKpa stationP = ComputeStationPressureKpa(eval.SeaLevelPressureKpa, elevAslMeters, airTempC);
         Fraction solar = ComputeSlopeSolarFrac(
             eval.DayOfYear, eval.HourOfDay, stationP, eval.CloudCoverFrac,
-            normalXFrac, normalYFrac, normalZFrac);
+            normalXFrac, normalYFrac, normalZFrac, out shortwave);
         Fraction clampedRh = eval.RelativeHumidityFrac.Limit01();
         Fraction rainFrac = ComputeRainFrac(airTempC, clampedRh);
         Fraction graupelFrac = eval.GraupelFrac.Limit01();
@@ -1566,7 +1594,7 @@ public sealed class RockiesWeatherModel
         WorldTimeSeconds worldTime,
         RockiesWeatherOverride? weatherOverride = null)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         RockiesWeatherOverride effOverride = weatherOverride ?? s.Override;
         if (effOverride == RockiesWeatherOverride.SummerMonsoonStorm)
             return true;
@@ -1624,7 +1652,7 @@ public sealed class RockiesWeatherModel
         Meter? zMeters = null,
         RockiesWeatherOverride? weatherOverride = null)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         RockiesWeatherOverride effOverride = weatherOverride ?? s.Override;
         if (effOverride != RockiesWeatherOverride.Auto)
         {
@@ -1673,7 +1701,7 @@ public sealed class RockiesWeatherModel
         out Meter coreRadiusMeters,
         RockiesWeatherOverride? weatherOverride = null)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         Fraction absDays = WorldTimeToAbsDays(s, worldTime);
         DecomposeCalendar(absDays, out _, out _, out Fraction hour, out RockiesSeason season);
 
@@ -1728,7 +1756,7 @@ public sealed class RockiesWeatherModel
         WorldTimeSeconds? worldTime = null,
         RockiesWeatherOverride? weatherOverride = null)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         RockiesWeatherSample sample = SampleAtCore(
             s,
             worldXMeters,
@@ -1737,7 +1765,7 @@ public sealed class RockiesWeatherModel
             worldTime ?? WorldTimeSeconds.Seconds(s.SimTimeSeconds.Seconds()),
             Fraction.Zero, Fraction.One, Fraction.Zero,
             Fraction.Zero, Fraction.Zero,
-            weatherOverride ?? s.Override);
+            weatherOverride ?? s.Override, out _);
         return ComputeLclCloudBaseAslMeters(sample.AirTempC, sample.RelativeHumidityFrac, surfaceAslMeters);
     }
 
@@ -1757,7 +1785,7 @@ public sealed class RockiesWeatherModel
         if (destination.Length == 0)
             return 0;
 
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         RockiesWeatherOverride effOverride = weatherOverride ?? s.Override;
         Fraction absDays = WorldTimeToAbsDays(s, worldTime);
         DecomposeCalendar(absDays, out _, out _, out Fraction hour, out RockiesSeason season);
@@ -1905,7 +1933,7 @@ public sealed class RockiesWeatherModel
         out ColdFrontCloudGeometry front,
         RockiesWeatherOverride? weatherOverride = null)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         RockiesWeatherOverride effOverride = weatherOverride ?? s.Override;
         if (effOverride != RockiesWeatherOverride.Auto)
         {
@@ -1967,7 +1995,7 @@ public sealed class RockiesWeatherModel
         WorldTimeSeconds worldTime,
         RockiesWeatherOverride? weatherOverride = null)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         RockiesWeatherOverride effOverride = weatherOverride ?? s.Override;
         Fraction absDays = WorldTimeToAbsDays(s, worldTime);
         DecomposeCalendar(absDays, out _, out Fraction doy, out _, out _);
@@ -1982,7 +2010,7 @@ public sealed class RockiesWeatherModel
     /// </summary>
     public LunarState SampleLunarStateAt(WorldTimeSeconds worldTime)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         return ComputeLunarStateFromAbsDays(WorldTimeToAbsDays(s, worldTime), DefaultAstronomyBaseYear);
     }
 
@@ -2009,7 +2037,7 @@ public sealed class RockiesWeatherModel
     /// </summary>
     public PrecipRateMmPerHour SampleLiquidInputMmPerHour(Meter elevAslMeters)
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         Fraction Rate(int i) => s.RoutedMeltMmPerHour[i] + s.RoutedRainMmPerHour[i];
         for (int b = 1; b < SnowLutElevBands; b++)
         {
@@ -2064,7 +2092,7 @@ public sealed class RockiesWeatherModel
     /// <summary>Formats current simulation calendar timestamp, e.g. "Yr 1 May 04 14:30".</summary>
     public string FormatDateTimeLabel()
     {
-        WeatherStateSnapshot s = Volatile.Read(ref _state);
+        WeatherStateSnapshot s = CurrentState;
         int doyInt = Math.Clamp(s.CurrentDayOfYear.FloorToInt(), 1, 365);
         int remaining = doyInt;
         int monthIndex = 0;
@@ -4394,6 +4422,19 @@ public sealed class RockiesWeatherModel
         return (Fraction.Pi * uCool).Cos();
     }
 
+    /// <summary>Cloud attenuation included. Apply slope, sky view and canopy at the receiving surface.</summary>
+    public readonly struct ShortwaveRadiation
+    {
+        public IrradianceWPerM2 DirectNormalWPerM2 { get; }
+        public IrradianceWPerM2 DiffuseHorizontalWPerM2 { get; }
+        public Fraction SunDirX { get; }
+        public Fraction SunDirY { get; }
+        public Fraction SunDirZ { get; }
+
+        internal ShortwaveRadiation(IrradianceWPerM2 direct, IrradianceWPerM2 diffuse, Fraction x, Fraction y, Fraction z)
+            => (DirectNormalWPerM2, DiffuseHorizontalWPerM2, SunDirX, SunDirY, SunDirZ) = (direct, diffuse, x, y, z);
+    }
+
     private static Fraction ComputeSlopeSolarFrac(
         Fraction doy,
         Fraction hour,
@@ -4401,9 +4442,11 @@ public sealed class RockiesWeatherModel
         Fraction cloudCover,
         Fraction normalX,
         Fraction normalY,
-        Fraction normalZ)
+        Fraction normalZ,
+        out ShortwaveRadiation shortwave)
     {
         ComputeSolarDirectionAndEccentricity(doy, hour, out Fraction sunX, out Fraction sunY, out Fraction sunZ, out Fraction ecc);
+        shortwave = new ShortwaveRadiation(IrradianceWPerM2.Zero, IrradianceWPerM2.Zero, sunX, sunY, sunZ);
         if (sunY <= Fraction.Zero)
             return Fraction.Zero;
 
@@ -4432,6 +4475,8 @@ public sealed class RockiesWeatherModel
         Fraction diffuseHorizontal = clearHorizontal * (Fraction.Of(0.14) * (Fraction.One - Fraction.Of(0.35) * cloud) + Fraction.Of(0.22) * cloud * cloudTrans);
         Fraction skyViewFrac = HalfFrac * (Fraction.One + ny.LimitTo(Fraction.Of(-1.0), Fraction.One));
 
+        shortwave = new ShortwaveRadiation(IrradianceWPerM2.WPerM2(directNormal),
+            IrradianceWPerM2.WPerM2(diffuseHorizontal), sunX, sunY, sunZ);
         return directNormal * cosInc + diffuseHorizontal * skyViewFrac;
     }
 

@@ -20,8 +20,11 @@ public sealed partial class GpuStageBCompute
         public readonly int Count, Width, Height, TilesX, TilesY;
         public readonly uint[] Directory, Flags, InBasinTiles;
 
-        public PackedGrid(UnifiedSubBasinDescriptor survey)
+        public readonly StageBSubBasinInput ResolvedInput;
+
+        public PackedGrid(StageBSubBasinInput input,bool background=false)
         {
+            var survey=input.Basin;
             Width = survey.GridWidth;
             Height = survey.GridHeight;
             TilesX = (Width+TileSize-1)/TileSize;
@@ -65,7 +68,7 @@ public sealed partial class GpuStageBCompute
             _tiles=pages.ToArray();
             Count=checked(_tiles.Length*Page);
             Flags=new uint[Count];
-            Parallel.For(1,_tiles.Length,page =>
+            Parallel.For(1,_tiles.Length,new ParallelOptions { MaxDegreeOfParallelism=background ? 2 : -1 },page =>
             {
                 int tile=_tiles[page], x0=(tile%TilesX)*TileSize, z0=(tile/TilesX)*TileSize;
                 uint tag=Directory[tile];
@@ -86,9 +89,9 @@ public sealed partial class GpuStageBCompute
                 if ((Directory[tile] & TileHasInBasin) != 0u)
                     inBasin.Add((uint)tile);
             InBasinTiles = inBasin.ToArray();
-            int outlet=checked(survey.PourPointCellZ*Width+survey.PourPointCellX);
-            if (!IsOwned(outlet)) throw new ArgumentException("Outlet outside the historical drainage.");
-            Flags[Pack(outlet)] |= FlagOutlet | FlagPourThroat | FlagBorderRing;
+            ResolvedInput=input.ResolveBoundary(IsOwned);
+            foreach (var face in ResolvedInput.Basin.OutletFaces)
+                Flags[Pack(face.LogicalCell)] |= FlagOutlet | FlagPourThroat | FlagBorderRing;
         }
 
         [MethodImpl(MethodImplOptions.AggressiveInlining)]

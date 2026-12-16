@@ -24,7 +24,7 @@ float layer_optical_depth(vec2 ground_xz, float base_m, float top_m) {
         float hf;
         float dark;
         float fold;
-        sample_cloud_density(vec3(xz.x, h, xz.y), u_shadow_span_m / 256.0, true, d, hf, dark, fold);
+        sample_cloud_density(vec3(xz.x, h, xz.y), u_shadow_span_m / 256.0, true, false, d, hf, dark, fold);
         od += d * dz / u_sun_dir.y;
     }
     return od;

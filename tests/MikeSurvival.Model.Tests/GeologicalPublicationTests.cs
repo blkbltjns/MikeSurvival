@@ -6,6 +6,65 @@ namespace MikeSurvival.Model.Tests;
 public sealed class GeologicalPublicationTests
 {
     [Fact]
+    public void TwoSurveyedExits_ShareSoilAndRunoff_AndInternalContactsCannotExport()
+    {
+        using var terrain=new TerrainField(20260412);
+        var stage=terrain.LocalFluvialErosion.StageBCoverage;
+        var survey=stage.GetCanonicalSurvey(-18,-41);
+        var a=survey.WatershedAt(terrain.VoronoiTerrain,-18,-41);
+        var b=survey.WatershedAt(terrain.VoronoiTerrain,-17,-41);
+        var west=Assert.Single(a.InteriorL3Cells);
+        var east=Assert.Single(b.InteriorL3Cells);
+        Assert.Equal((west.Ix+1,west.Iz),east);
+        const int w=112,h=96,n=27;
+        long x0=west.Ix-1,z0=west.Iz-1;
+        int Cell(UnifiedSubBasinDescriptor d) => checked((int)(d.PourPointCellX+n*(d.OriginL3Ix-x0)
+            +w*(d.PourPointCellZ+n*(d.OriginL3Iz-z0))));
+        var southA=Assert.Single(a.OutletFaces) with { LogicalCell=Cell(a) };
+        var southB=Assert.Single(b.OutletFaces) with { LogicalCell=Cell(b) };
+        var contact=new UnifiedOutletFace(2*n-1+(n+13)*w,1,0,
+            terrain.VoronoiTerrain.SampleElevationAslMeters(WorldGrid.CoordMinMeters(WorldGridLevel.L3,east.Ix)+Meter.Create(1),
+                WorldGrid.CoordMinMeters(WorldGridLevel.L3,east.Iz)+Meter.Create(27)),WorldGrid.L0Meters);
+        var area=WorldGrid.L3AreaM2*Fraction.Of(2);
+        UnifiedSubBasinDescriptor Domain(params UnifiedOutletFace[] faces) => new(a.Id,
+            WorldGrid.CoordMinMeters(WorldGridLevel.L3,x0),WorldGrid.CoordMinMeters(WorldGridLevel.L3,z0),
+            w,h,WorldGrid.L0Meters,area,area,2*n*n,Cell(a)%w,Cell(a)/w,a.MinElevAslMeters,a.MaxElevAslMeters,
+            a.PourPointElevAslMeters,west.Ix,east.Ix,west.Iz,east.Iz,x0,z0,[west,east],west.Ix,west.Iz,
+            a.TotalBankfullRunoffM3PerSec+b.TotalBankfullRunoffM3PerSec,outletFaces:faces);
+        Assert.Throws<ArgumentException>(()=>Domain(southA,southA with { StepX=1,StepZ=0 }));
+        using var gpu=new GpuStageBCompute();
+        StageBSubBasinOutput Solve(UnifiedSubBasinDescriptor d) =>
+            gpu.SolveSubBasin(new StageBSubBasinInput(d,terrain.VoronoiTerrain,terrain.Geology,terrain.ValleyDatumAslMeters));
+        Assert.Throws<ArgumentException>(()=>Solve(Domain(contact)));
+        var one=Solve(a);
+        var two=Solve(b);
+        var combined=Solve(Domain(southB,contact,southA));
+        var replay=Solve(Domain(southA,southB));
+        Assert.Equal(combined.BankfullDischargeM3PerSec,replay.BankfullDischargeM3PerSec);
+        Assert.Equal(combined.SurfaceElevLocalMeters,replay.SurfaceElevLocalMeters);
+        Assert.Equal(2,combined.OutletResults.Count);
+        Assert.DoesNotContain(combined.OutletResults,x=>x.Face==contact);
+        var split=Assert.Single(combined.OutletResults,x=>x.Face==southA);
+        var through=combined.BankfullDischargeM3PerSec[Cell(a)];
+        Assert.True(split.FinalOutflowM3PerSec>DischargeM3PerSec.Zero && split.FinalOutflowM3PerSec<through);
+        Assert.True(through<combined.PourPointBankfullOutflow);
+        double q=combined.OutletResults.Sum(c=>c.FinalOutflowM3PerSec.CubicMetersPerSec().ToDisplayDouble());
+        double total=combined.PourPointBankfullOutflow.CubicMetersPerSec().ToDisplayDouble();
+        Assert.InRange(Math.Abs(q-total),0,total*1e-6);
+
+        Meter Height(StageBSubBasinOutput data,long page,int x,int z) => data.SurfaceElevLocalMeters[
+            (int)((west.Iz-data.Basin.OriginL3Iz)*n+z)*data.GridWidth+(int)((page-data.Basin.OriginL3Ix)*n+x)];
+        double MedianJump(StageBSubBasinOutput left,StageBSubBasinOutput right) =>
+            Enumerable.Range(0,n).Select(z=>Math.Abs((Height(left,west.Ix,n-1,z)-Height(right,east.Ix,0,z))
+                .Meters().ToDisplayDouble())).Order().ElementAt(n/2);
+        // Both halves are low-energy hillslopes. Exchange smooths the artificial
+        // stock discontinuity without exporting sediment through the controls.
+        Assert.True(MedianJump(combined,combined)<MedianJump(one,two)/2);
+        Assert.All(combined.SedimentExportVolumesM3,v=>Assert.Equal(VolumeM3.Zero,v));
+        Assert.Throws<ArgumentException>(()=>stage.GetWatershedSurface(combined.Basin));
+    }
+
+    [Fact]
     [Trait("Category", "LongRunning")]
     public void LastCoreExit_PublishesOnlyItsCoreAndRetainsTheOutsideContributor()
     {

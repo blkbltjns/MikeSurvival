@@ -70,6 +70,9 @@ public class WaterVisualCellTests
         for (int x=1; x<=4; ++x)
         {
             var c = south[z*n+x];
+            // Both sides have refined geometry, but only the flooded metre
+            // contributes offsets at the shared shoreline post.
+            Assert.Equal(x <= 2, c.RegisterPointBed);
             if (x>2)
             {
                 Assert.Equal(0,M(c.MeanDepthMeters));
@@ -108,6 +111,30 @@ public class WaterVisualCellTests
         Assert.Equal(0.375,M(halo[0].MeanDepthMeters),7);
         read(x0,x0,20,halo);
         Assert.All(halo, c => Assert.False(c.Available));
+
+        // The hydraulic obstacle raises all four columns, but has its own
+        // visible geometry. The bare rock beneath it stays on the shelf.
+        var obstructed = WaterVisualCell.Project(gpu.CaptureWaterControls(),x0,x0,Meter.Create(2400),out _);
+        var shelf = Meter.Create(399.625);
+        Assert.Equal(400.125,M(obstructed[n+1].CenterStageMeters),7);
+        Assert.Equal(0,M(obstructed[n+1].BedRegistrationOffsetMeters(shelf)),7);
+
+        // Add one 0.25 m soil post in the same parent. The hydraulic average
+        // is 1/64 of its height. Only the edited post should rise in the mesh.
+        using var terrain = new TerrainField();
+        terrain.AttachUnified2mHydrology(gpu);
+        var center = Meter.Create(32.375);
+        terrain.DynamicWater.ModifyBed(center,center,Meter.Create(0.125),Meter.Create(0.125));
+        var edited = WaterVisualCell.Project(gpu.CaptureWaterControls(),x0,x0,terrain.ValleyDatumAslMeters,out _);
+        Assert.Equal(400.125 + 0.125/64,M(edited[n+1].CenterStageMeters),7);
+        foreach (int dx in new[] { 0, 1 })
+        {
+            Meter local = terrain.DynamicWater.SampleBedDeltaMeters(Meter.Create(32.25+dx*0.5),Meter.Create(32.25));
+            // The interpolated coarse height includes the adjacent 2 m high wall.
+            Meter point = Meter.Create(399.625+dx*0.25 + (0.375-dx*0.25)*2) + local;
+            Meter registered = point + edited[n+1+dx].BedRegistrationOffsetMeters(point-local);
+            Assert.Equal(dx == 0 ? 399.750 : 399.875,M(registered),7);
+        }
     }
 
     // Integrate unit-width linear ramps by their submerged triangle, trapezoid

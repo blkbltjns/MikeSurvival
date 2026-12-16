@@ -42,17 +42,21 @@ All 3D photogrammetry models and PBR textures in `godot/assets/` are sourced fro
 ## Blender-Sculpted Colorado Models
 - `colorado_aspen/aspen_0.glb`, `aspen_1.glb` — Colorado quaking aspen trees (`Populus tremuloides`), Blender-sculpted with Poly Haven CC0 bark/leaf textures
 - `granite_outcrops/outcrop_0.glb`, `outcrop_1.glb` — Jagged fractured Colorado granite outcrops, Blender-sculpted with Poly Haven CC0 rock textures
-- `pine_tree_1/pine_tree_1_snag.glb` — Weathered silver-grey broken-limb conifer snag, adapted from `pine_tree_1` by evolveduk (CC BY 4.0). Modifications include sculpted branch collars, irregular broken ends, recalculated limb normals and wood grain UVs.
+- `pine_tree_1/pine_tree_1_snag.glb` — Weathered silver-grey broken-limb conifer snag, adapted from `pine_tree_1` by evolveduk (CC BY 4.0). Modifications include a basal stem origin, sculpted branch collars, angular forked limbs, irregular broken ends, recalculated limb normals and wood grain UVs.
+- `pine_tree_1/pine_tree_1_snag_standing.glb` — Standing geometry adapted from the same snag by welding the primary limbs into the stem, bending grain UVs around their collars and modelling splintered breaks. Uses the same Poly Haven dead tree trunk scan.
 
 ## HDRI Skies (1K)
 - `clear_sky.hdr` — `drakensberg_solitary_mountain_puresky`
 - `overcast_sky.hdr` — `farmland_overcast`
 
 ## 3D Tree Models (glTF/GLB, CC-BY-4.0)
-- `pine_tree_1` — "Pine Tree" by `evolveduk` (Sketchfab, CC-BY-4.0, mirrored via `GamesNotDeveloped/godot-forest-demo`; `pine_tree_1_rooted.glb` and `pine_tree_1_snag.glb`)
+- `pine_tree_1` — "Pine Tree" by `evolveduk` (Sketchfab, CC-BY-4.0, mirrored via `GamesNotDeveloped/godot-forest-demo`; `pine_tree_1_rooted.glb`, `pine_tree_1_snag.glb` and `pine_tree_1_snag_standing.glb`)
 - `birch_tree_1` — "Tree Bake Upload" by `restlessmonkey` (Sketchfab, CC-BY-4.0, mirrored via `GamesNotDeveloped/godot-forest-demo`; `birch_tree_1_rooted.glb`)
 
-## Tree Impostors (512x512 Orthographic PNG)
+## Tree Impostors (Orthographic PNG)
+- `colorado_conifer/conifer_{0,1}.glb` — Project-authored branch and needle geometry with the Colorado conifer's original bole and embedded bark and twig textures. `tools/build_conifers.py` builds these growth forms and their projections. See `design/shell-design.md` for the regional forestry references.
+- `impostors/conifer_projection.png`, `impostors/conifer_geometry.png` — 1K diffuse/coverage and normal/material atlases, rendered from project `colorado_conifer/conifer_{0,1,2}.glb`, Poly Haven CC0 `ph_fir_sapling/fir_sapling.glb` and the CC0 Pine Bark scan credited above. Eight views per tree, supersampled 3× per axis.
+- `impostors/conifer_shadow.png` — Directional coverage atlas from the same meshes, rendered by `tools/build_conifers.py` at eight azimuths and four elevations.
 - `impostors/conifer_impostor.png` — Orthographic render of CC0 `fir_tree_01` (Poly Haven)
 - `impostors/decid_impostor.png` — Orthographic render of CC-BY-4.0 `birch_tree_1` (`restlessmonkey`, Sketchfab, mirrored via `GamesNotDeveloped/godot-forest-demo`)
 

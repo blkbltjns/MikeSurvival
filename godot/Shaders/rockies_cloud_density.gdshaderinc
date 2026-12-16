@@ -37,6 +37,7 @@ void sample_cloud_density(
     vec3 world_p,
     float footprint_m,
     bool cheap_shadow,
+    bool probe_only,
     out float density,
     out float height_frac,
     out float storm_darkness,
@@ -198,7 +199,9 @@ void sample_cloud_density(
         storm_darkness = max(storm_darkness, radial * clamp(peak_p / 22.0, 0.55, 1.0) * (1.0 - smoothstep(0.18, 0.56, chf)));
     }
 
-    if (cov <= 0.0) {
+    // Where the coverage taper is zero, only the independently added
+    // updraft, overcast or virga terms could contribute.
+    if (cov <= 0.0 || (cov <= 0.11 && u_overcast_stratus <= 0.0 && updraft <= 0.0)) {
         density = virga_density;
         return;
     }
@@ -251,6 +254,11 @@ void sample_cloud_density(
     // Anchor the secondary lobes to the primary cloud. An outer, dilute shell
     // softens the extinction gradient while keeping detached peaks transparent.
     float parent = remap_clamped(n.r, 1.0 - 1.25 * cov, 1.0);
+    if (probe_only) {
+        // Test support before erosion. This result never enters the optical integral.
+        density = max(max(virga_density, updraft), parent);
+        return;
+    }
     if (fair_cum_t > 0.0 && parent > 0.0 && is_lenticular < 0.5) {
         float octave = textureLod(u_cloud_shape_tex, base_uvw * 3.0 + vec3(0.31, 0.19, 0.53), shape_lod + 1.585).r;
         edge_fold += fair_cum_t * (octave - 0.5) * 1.3;

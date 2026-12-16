@@ -55,13 +55,6 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         public byte[] BytesA = new byte[PlaneByteCount];
         public byte[] BytesC = new byte[PlaneByteCount];
         public byte[] BytesB = new byte[BlockTexBByteCount];
-        public Meter[] BufGridSurfY = new Meter[TexelCount];
-        public Meter[] BufGridDepth = new Meter[TexelCount];
-        public SpeedMps[] BufGridVelX = new SpeedMps[TexelCount];
-        public SpeedMps[] BufGridVelZ = new SpeedMps[TexelCount];
-        public FroudeNumber[] BufGridFroude = new FroudeNumber[TexelCount];
-        public Fraction[] BufGridTurb = new Fraction[TexelCount];
-        public Meter[] BufGridIce = new Meter[TexelCount];
     }
 
     private struct BlockPackWorkItem
@@ -192,7 +185,6 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         _waterMat.SetShaderParameter("u_foam_caustics", WildernessAssets.WaterFoamCausticsMap);
         _waterMat.SetShaderParameter("u_normal_scale", 0.24f);
         _waterMat.SetShaderParameter("u_refract_strength", 0.036f);
-        _waterMat.SetShaderParameter("u_caustic_strength", 0.88f);
         _waterMat.SetShaderParameter("u_ssr_strength", 1.0f);
     }
 
@@ -202,6 +194,7 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
 
         if (_waterMat != null)
         {
+            assets.DynamicWaterShader = _waterMat.Shader;
             ApplyWaterNormalMaps(_waterMat);
             foreach (BlockVisual blk in _blocks.Values)
                 ApplyWaterNormalMaps(blk.Material);
@@ -216,6 +209,20 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             _terrainMat.SetShaderParameter("u_dyn_surface_tex", _surfTexture);
             _terrainMat.SetShaderParameter("u_dyn_surface_span_m", SurfBlocksSide * BlockSpanMeters);
         }
+    }
+
+    public void SetFlowTime(double elapsedWorldSeconds)
+    {
+        // Retain the fractional part of each half-second interval even in
+        // long sessions. The outer lake frequencies are 11 and 13 times 0.15.
+        double intervals = elapsedWorldSeconds * 2.0;
+        double index = Math.Floor(intervals);
+        var phase = new Vector4(
+            (float)(index % 65521), (float)(index % 65519),
+            (float)(intervals - index), (float)(elapsedWorldSeconds % (Math.Tau / 0.15)));
+        if (_waterMat != null)
+            SetAllWaterParam("u_water_motion", phase);
+        WildernessAssets.HydrologyWaterMaterial?.SetShaderParameter("u_water_motion", phase);
     }
 
     public void SetAtmosphere(
@@ -299,7 +306,6 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         float t = Math.Clamp(strength, 0.0f, 1.0f);
         mat.SetShaderParameter("u_normal_scale", Mathf.Lerp(0.08f, 0.24f, t));
         mat.SetShaderParameter("u_refract_strength", 0.036f * t);
-        mat.SetShaderParameter("u_caustic_strength", 0.88f * t);
         mat.SetShaderParameter("u_ssr_strength", t);
     }
 
@@ -626,22 +632,18 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         BlockVisual entry,
         DynamicWaterField dynamicWater)
     {
-        if (!dynamicWater.FillBlockVisualGrid65(
-                entry.Bx, entry.Bz,
-                entry.BufGridSurfY, entry.BufGridDepth, entry.BufGridVelX, entry.BufGridVelZ,
-                entry.BufGridFroude, entry.BufGridTurb, entry.BufGridIce, includeHalo: true))
-        {
-            return false;
-        }
-
-        if (!dynamicWater.TryGetBlockVisualCells(entry.Bx, entry.Bz, out var memory))
+        if (!dynamicWater.TryGetBlockVisualData(entry.Bx, entry.Bz, out var memory, out var grid, out var ice))
             return false;
 
         ReadOnlySpan<WaterVisualCell> cells = memory.Span;
+        ReadOnlySpan<DynamicWaterSample> points = grid.Span;
+        ReadOnlySpan<Meter> iceMeters = ice.Span;
+        Span<float> offsets = stackalloc float[CellTextureSide * CellTextureSide];
         Span<float> stage = MemoryMarshal.Cast<byte, float>(entry.BytesA.AsSpan());
         Span<float> depth = MemoryMarshal.Cast<byte, float>(entry.BytesC.AsSpan());
         float sumWetY = 0f;
         int wetCount = 0;
+        bool hasBedEdits = dynamicWater.HasBedEdits;
         for (int i = 0; i < cells.Length; i++)
         {
             ref readonly WaterVisualCell cell = ref cells[i];
@@ -654,6 +656,16 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             depth[p + 1] = (float)cell.DepthRiseXMeters.Meters().ToDisplayDouble();
             depth[p + 2] = (float)cell.DepthRiseZMeters.Meters().ToDisplayDouble();
             depth[p + 3] = (float)cell.VelZMps.Mps().ToDisplayDouble();
+            // The half-metre centres are the even texels of the quarter-metre
+            // lattice including its halo. Match ShoreMesh.Height at each post.
+            int center = 2 * ((i / CellTextureSide) * TextureSide + i % CellTextureSide);
+            ref readonly var point = ref points[center];
+            Meter unedited = point.BedElevMeters - point.ObstacleLiftMeters;
+            if (hasBedEdits && cell.RegisterPointBed)
+                unedited -= dynamicWater.SampleBedDeltaMeters(
+                    Meter.Create(entry.Bx * (double)BlockSpanMeters + (i % CellTextureSide - 0.5) * 0.5),
+                    Meter.Create(entry.Bz * (double)BlockSpanMeters + (i / CellTextureSide - 0.5) * 0.5));
+            offsets[i] = (float)cell.BedRegistrationOffsetMeters(unedited).Meters().ToDisplayDouble();
             if (cell.MeanDepthMeters.Meters() > Fraction.Zero)
             {
                 sumWetY += stage[p];
@@ -667,10 +679,17 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         for (int i = 0; i < TexelCount; i++)
         {
             int p = i * 4;
-            fx[p] = BitConverter.HalfToUInt16Bits((Half)entry.BufGridFroude[i].Number().ToDisplayDouble());
-            fx[p + 1] = BitConverter.HalfToUInt16Bits((Half)entry.BufGridTurb[i].ToDisplayDouble());
+            int x = i % TextureSide, z = i / TextureSide;
+            int k = (z / 2) * CellTextureSide + x / 2;
+            int dx = x & 1, dz = (z & 1) * CellTextureSide;
+            float shift = 0.25f * (offsets[k] + offsets[k + dx] + offsets[k + dz] + offsets[k + dx + dz]);
+            float y = (float)((points[i].BedElevMeters - points[i].ObstacleLiftMeters)
+                .Meters().ToDisplayDouble() + shift);
+            Half whole = (Half)y;
+            fx[p] = BitConverter.HalfToUInt16Bits(whole);
+            fx[p + 1] = BitConverter.HalfToUInt16Bits((Half)(y - (float)whole));
             fx[p + 2] = 0;
-            fx[p + 3] = BitConverter.HalfToUInt16Bits((Half)entry.BufGridIce[i].Meters().ToDisplayDouble());
+            fx[p + 3] = BitConverter.HalfToUInt16Bits((Half)iceMeters[i].Meters().ToDisplayDouble());
         }
         return true;
     }
@@ -692,11 +711,11 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
         int side = CellTextureSide - 2;
         int controls = side * side;
         float spacing = BlockSpanMeters / side;
-        var verts = new Vector3[controls * 16];
+        var verts = new Vector3[controls * (9 + 2 * 10)];
         var normals = new Vector3[verts.Length];
         var uvs = new Vector2[verts.Length];
         var addresses = new Vector2[verts.Length];
-        var indices = new int[controls * 30];
+        var indices = new int[controls * (4 + 2 * 4) * 6];
         int v = 0;
         int e = 0;
 
@@ -724,27 +743,32 @@ public sealed partial class DynamicWaterRenderer3D : Node3D
             var address = new Vector2(x + 1, z + 1);
             var origin = new Vector2(x, z) * spacing;
             int first = v;
-            for (int j = 0; j <= 1; j++)
-            for (int i = 0; i <= 1; i++)
+            for (int j = 0; j <= 2; j++)
+            for (int i = 0; i <= 2; i++)
             {
-                var uv = new Vector2(i, j);
+                var uv = new Vector2(i, j) * 0.5f;
                 AddVertex(origin + uv * spacing, uv, address);
+                if (i < 2 && j < 2)
+                {
+                    int a = first + j * 3 + i;
+                    AddQuad(a, a + 1, a + 3, a + 4);
+                }
             }
-            AddQuad(first, first + 1, first + 2, first + 3);
 
             for (int axis = 0; axis < 2; axis++)
             {
                 var marker = axis == 0 ? new Vector2(-address.X, address.Y) : new Vector2(address.X, -address.Y);
                 first = v;
-                for (int k = 0; k < 3; k++)
+                // Each half-edge can have an independent trace crossing.
+                for (int k = 0; k < 5; k++)
                 {
-                    float along = k * 0.5f;
+                    float along = k * 0.25f;
                     var edge = axis == 0 ? new Vector2(1f, along) : new Vector2(along, 1f);
                     AddVertex(origin + edge * spacing, new Vector2(along, 0f), marker);
                     AddVertex(origin + edge * spacing, new Vector2(along, 1f), marker);
                 }
-                AddQuad(first, first + 2, first + 1, first + 3);
-                AddQuad(first + 2, first + 4, first + 3, first + 5);
+                for (int a = first; a < first + 8; a += 2)
+                    AddQuad(a, a + 2, a + 1, a + 3);
             }
         }
 

@@ -41,7 +41,7 @@ layout(set = 0, binding = 3, std430) readonly buffer VertParamsBuf {
     float precip_rate_mps;  // total precip m/s
     float temp_ref_c;       // air temp at ref_elev_m (C)
     float ref_elev_m;       // reference elevation (m ASL)
-    float solar_wm2;        // incoming shortwave W/m^2
+    float solar_wm2;        // direct normal W/m^2 for uniform laboratory forcing
     vec4 sun_dir_wind;      // xyz = sun dir, w = wind_mps
     vec4 hydro_consts_0;    // x = vpd_kpa, y = k_sat_vert_mps, z = k_sat_lat_mps, w = psi_f_m
     vec4 hydro_consts_1;    // x = theta_e (0.412), y = s_fc (0.502427), z = s_wp (0.230583), w = lapse_c_per_m (0.0065)
@@ -214,7 +214,9 @@ void main() {
     vec3 sun_d = sun_dir_wind.xyz;
     float wind_mps = met.w;
     float cos_inc = max(dot(vec3(nx, ny, nz), sun_d), 0.0);
-    float local_rad = met.z * cos_inc * (1.0 - 0.72 * canopy_shade);
+    // The grid supplies direct normal and diffuse horizontal irradiance.
+    // A slope facing away from the beam still sees part of the sky.
+    float local_rad = (met.z * cos_inc + air.z * (0.5 + 0.5 * ny)) * (1.0 - 0.72 * canopy_shade);
 
     swe += through_snow;
     float melt_m = 0.0;

@@ -16,15 +16,18 @@ internal sealed class StageBShaderTile : IDisposable
     private readonly VulkanComputeDevice _device = new();
     private readonly VulkanComputeDevice.GpuComputePipeline _pipeline;
 
-    public StageBShaderTile(int w=TileSize,int h=TileSize)
+    private readonly bool _creep;
+
+    public StageBShaderTile(int w=TileSize,int h=TileSize,bool creep=false)
     {
         F = new float[FloatFields*w*h];
         U = new uint[UintFields*w*h];
         Columns = new float[w*h*8*8*4];
         Parameters = BuildStepParams(w,h,w*h,(w+15)/16,(h+15)/16,0);
         Stats[13]=StageBPhysicsConstants.ErosionSteps;
-        const string file = "stageb_basin_step.glsl";
-        _pipeline = _device.CompileComputeShader(LoadStepShader(), 11, 16, file);
+        _creep = creep;
+        string file = creep ? "stageb_creep.glsl" : "stageb_basin_step.glsl";
+        _pipeline = _device.CompileComputeShader(creep ? EmbeddedShaders.Load(file) : LoadStepShader(), 11, 16, file);
     }
 
     public readonly float[] Columns;
@@ -93,6 +96,19 @@ internal sealed class StageBShaderTile : IDisposable
         _device.BindDescriptorSet(set);
         foreach (var (pass, ping, option) in passes)
         {
+            if (_creep)
+            {
+                _device.PushConstants(MemoryMarshal.AsBytes(new[] { pass, ping, option, 0u }.AsSpan()));
+                if (ping is >= 4 and < 8)
+                {
+                    // Deliberately exercise padded rows on the small test domain.
+                    var groups = CreepInteriorGrid(pass, rowLimit: 5);
+                    _device.Dispatch(groups.X, groups.Y, 1);
+                }
+                else _device.Dispatch(Parameters.TilesX, Parameters.TilesY, 1);
+                _device.ComputeListAddBarrier();
+                continue;
+            }
             if (pass is 5u or 7u or 11u or 20u)
             {
                 _device.BufferClear(buffers[5], 0, dirtyBytes);

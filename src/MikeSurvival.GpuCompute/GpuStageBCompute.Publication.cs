@@ -66,19 +66,20 @@ public sealed partial class GpuStageBCompute
 
     private StageBSubBasinOutput PublishWatershed(StageBSubBasinInput input, PackedGrid grid, double baseM,
         float[] initial, float[] bed, float[] soil, float[] grain, float[] erod, float[] fracture,
-        float[] discharge, uint[] flags, List<byte[]> columnPages, RockHistory history)
+        float[] discharge, uint[] flags, List<byte[]> columnPages, RockHistory history, StageBOutletResult[] outlets)
     {
         var domain = input.Basin;
         var atlas = new ColumnAtlas(columnPages,flags);
-        int mouth = domain.PourPointCellZ*grid.Width + domain.PourPointCellX;
+        int mouth = outlets.Length==1 ? outlets[0].Face.LogicalCell : -1;
         var outlet = DischargeM3PerSec.FromRunoff(StageBPhysicsConstants.FormativeRunoffRateMps,
             StageBPhysicsConstants.CellAreaM2 * Fraction.Of(domain.InBasinCellCount));
         Meter Surface(int k) => Meter.Create(baseM+bed[k]+soil[k]);
         var rocks = history.Finish(index => Surface(grid.Pack(index)));
-        var diagnostics = InspectBed(input,grid,baseM,bed,soil,atlas,mouth);
+        var diagnostics = InspectBed(input,grid,baseM,bed,soil,atlas);
 
         var packed = new StageBSubBasinOutput(domain,input.ValleyDatumAslMeters,outlet);
-        packed.AttachGeologicalState(rocks,diagnostics);
+        packed.AttachGeologicalState(rocks,diagnostics,outlets:Array.AsReadOnly(outlets));
+        SumExports(packed,outlets);
         var fields = new PublishedFields([initial,bed,soil,grain,erod,fracture,discharge],flags,columnPages,
             input.PublishPages,input.MapPublishedFields || ExerciseMappedGeology);
         packed.ReadPage = CreateReader(packed,baseM,mouth,grid.TilesX,grid.Directory,fields);
@@ -146,7 +147,7 @@ public sealed partial class GpuStageBCompute
             var page = new StageBL3Container(ix,iz,owner,packed.ValleyDatumAslMeters,height,stock,
                 size,material,weakness,flow,removal,Stopwatch.GetTimestamp());
             page.AttachSurface(detail == null ? RefinedBed.Empty : new RefinedBed(detail),
-                packed.Rocks,packed.SedimentExportVolumesM3,packed.SedimentExportSizesMeters);
+                packed.Rocks,packed.SedimentExportVolumesM3,packed.SedimentExportSizesMeters,packed.OutletResults);
             return page;
         }
 
@@ -248,14 +249,15 @@ public sealed partial class GpuStageBCompute
     }
 
     private StageBBedDiagnostics InspectBed(StageBSubBasinInput input, PackedGrid grid, double baseM,
-        float[] bed, float[] soil, ColumnAtlas atlas, int mouth)
+        float[] bed, float[] soil, ColumnAtlas atlas)
     {
-        double external = input.Basin.OutletControlAslMeters.HasValue
-            ? (input.Basin.OutletControlAslMeters.Value-input.ValleyDatumAslMeters).Meters().ToDisplayDouble()-baseM
-            : bed[grid.Pack(mouth)];
+        var exterior = new Dictionary<int,double>();
+        foreach (var face in input.Basin.OutletFaces)
+            if (face.ControlAslMeters is Meter elevation)
+                exterior.Add(face.LogicalCell,(elevation-input.ValleyDatumAslMeters).Meters().ToDisplayDouble()-baseM);
         double exposed=0, weather=0, deficit=0, parent=0;
         object gate = new();
-        Parallel.For(0,(grid.Count+65535)/65536,part =>
+        Parallel.For(0,(grid.Count+65535)/65536,new ParallelOptions { MaxDegreeOfParallelism=input.BackgroundPending!=null ? 2 : -1 },part =>
         {
             double raw=0, converted=0, adjusted=0, coarse=0;
             int end=Math.Min(grid.Count,(part+1)*65536);
@@ -266,7 +268,8 @@ public sealed partial class GpuStageBCompute
                 int index=grid.Logical(k);
                 if (index<0 || !grid.IsOwned(index)) continue;
                 double low=bed[k];
-                if (index==mouth) low=Math.Min(low,external);
+                if (exterior.TryGetValue(index,out double external)) low=Math.Min(low,external);
+                double externalFloor=low;
                 for (int d=0;d<8;d++)
                 {
                     int n=index+Dx8[d]+Dz8[d]*grid.Width;
@@ -278,7 +281,7 @@ public sealed partial class GpuStageBCompute
                     double alteration=Math.Abs(atlas.Value(k,j,3));
                     coarse=Math.Max(coarse,low-rock-alteration);
                     if (rock>=bed[k]) continue;
-                    double floor=index==mouth ? Math.Min(bed[k],external) : bed[k];
+                    double floor=externalFloor;
                     int stride=8/side, x=j%side*stride, z=j/side*stride;
                     // Inspect the one-sample ring on the common finest lattice.
                     for(int a=z-1;a<=z+stride;a++)

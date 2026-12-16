@@ -8,7 +8,7 @@ namespace MikeSurvival.Godot;
 
 /// <summary>
 /// Manages the 100% deterministic procedural 3D volumetric Rockies cloud sky shader,
-/// its tileable 3D Perlin-Worley / Worley detail / 2D blue-noise textures (cached on disk and
+/// its tileable 3D Perlin-Worley shape and Worley detail textures (cached on disk and
 /// compatible with offline Play asset baking), and the 256x256 sun-projected 2D
 /// <c>CloudTransmittanceMap</c> viewport modulating direct sunlight across terrain, snow,
 /// vegetation, and water shaders.
@@ -37,7 +37,6 @@ public sealed partial class RockiesSkyClouds3D : Node3D
     private static ImageTexture3D s_cloudLattice;
     private static ImageTexture3D s_shapeTex;
     private static ImageTexture3D s_detailTex;
-    private static ImageTexture s_blueNoiseTex;
     private static Shader s_skyShader;
     private static Shader s_shadowShader;
 
@@ -61,7 +60,6 @@ public sealed partial class RockiesSkyClouds3D : Node3D
     private double _realAccumSinceSimTick;
     private double _estimatedTimeScale = 1.0;
     private bool _hasSmoothVisualTime;
-    private ulong _frameIndex;
     private float _backgroundCover;
     private double _backgroundCoverRefreshSec;
     private bool _hasBackgroundCover;
@@ -85,7 +83,6 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         _skyMat.SetShaderParameter("u_cloud_lattice", s_cloudLattice);
         _skyMat.SetShaderParameter("u_cloud_shape_tex", s_shapeTex);
         _skyMat.SetShaderParameter("u_cloud_detail_tex", s_detailTex);
-        _skyMat.SetShaderParameter("u_blue_noise_tex", s_blueNoiseTex);
         _skyMat.SetShaderParameter("u_star_catalog_tex", BrightStarCatalog.GetOrCreateTexture(bakedAssetsDir));
         _skyMat.SetShaderParameter("u_lunar_surface_tex", LoadSkyMap("lroc_color_poles_1k.jpg"));
         _skyMat.SetShaderParameter("u_milky_way_tex", LoadSkyMap("milkyway_2020_4k_print.jpg"));
@@ -354,8 +351,6 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         for (int i = 0; i < 4; i++)
             _lightningFlashes[i] = i < lightCount ? activeLightningFlashes[i] : Vector4.Zero;
 
-        _frameIndex++;
-        float frameJitter = (float)((_frameIndex * 0.61803398875) % 1.0);
         var viewport = GetViewport();
         Vector2 vpSize = viewport.GetVisibleRect().Size * viewport.Scaling3DScale;
         Vector2 fullSize = vpSize.Floor();
@@ -389,12 +384,10 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         _skyMat.SetShaderParameter("u_warp_phase", warpPhase);
         _skyMat.SetShaderParameter("u_shape_phase", shapePhase);
         _skyMat.SetShaderParameter("u_detail_phase", detailPhase);
-        _skyMat.SetShaderParameter("u_frame_jitter", frameJitter);
         var camera = viewport.GetCamera3D();
         if (camera != null && fullSize.Y > 0.0f)
             _skyMat.SetShaderParameter("u_cloud_pixel_angle",
                 2.0f / (MathF.Abs(camera.GetCameraProjection().Y.Y) * fullSize.Y));
-        _skyMat.SetShaderParameter("u_sky_res_size", fullSize);
         _skyMat.SetShaderParameter("u_sun_dir", sunDirWorld);
         _skyMat.SetShaderParameter("u_sun_color", new Vector3(sunColor.R, sunColor.G, sunColor.B));
         _skyMat.SetShaderParameter("u_sun_energy", sunEnergy);
@@ -534,7 +527,7 @@ public sealed partial class RockiesSkyClouds3D : Node3D
 
     private static void EnsureNoiseTextures(string bakedAssetsDir)
     {
-        if (s_shapeTex != null && s_detailTex != null && s_blueNoiseTex != null)
+        if (s_shapeTex != null && s_detailTex != null && s_cloudLattice != null)
             return;
 
         byte[] shapeBytes = null;
@@ -590,9 +583,6 @@ public sealed partial class RockiesSkyClouds3D : Node3D
         s_cloudLattice = CreateVolumeTexture3D(lattice, latticeSize, Image.Format.R8, 1);
         s_shapeTex = CreateVolumeTexture3D(shapeBytes, ShapeVolumeSize, Image.Format.Rgba8, 4);
         s_detailTex = CreateVolumeTexture3D(detailBytes, DetailVolumeSize, Image.Format.Rgb8, 3);
-
-        Image blueImg = Image.CreateFromData(BlueNoiseSize, BlueNoiseSize, false, Image.Format.Rg8, blueBytes);
-        s_blueNoiseTex = ImageTexture.CreateFromImage(blueImg);
     }
 
     private static ImageTexture3D CreateVolumeTexture3D(byte[] raw, int size, Image.Format format, int channels)

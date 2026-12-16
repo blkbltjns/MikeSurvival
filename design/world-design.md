@@ -54,8 +54,11 @@ use 2 m columns with finer hydraulic and terrain detail. Stage A solves fixed te
 with a four-sided L6 apron. Each domain first solves its lower-ranked neighbors.
 These dependencies fix the contributing boundary data for erosion and drainage.
 Committed domains supply terrain and tarn data across storage page boundaries.
-L9 supplies terrain coverage. Each L7 sector owns the published state
-on its core. For every requested catchment, the [finite upstream survey](watershed-footprint.md)
+L9 supplies Stage A terrain coverage. Each L7 sector owns the public pages
+in its core. [Growing coverage](watershed-footprint.md#what-changes-when-coverage-grows)
+leaves neighboring cells and their clocks intact, including at corners.
+The ongoing physical processes can still reshape the ground and move streams.
+For every requested catchment, the [finite upstream survey](watershed-footprint.md)
 also selects contributors in the L6 collar (`135 × 135` L3 = `7,290 m`). Discovery of the full set of
 catchments does not require immediately advancing every sector outlet.
 
@@ -116,47 +119,36 @@ drainage, continuous `L0 = 2 m` geological evolution, and full-watershed
 (`watershed-streaming-design.md`, `hydrology-design.md`,
 `watershed-carving-design.md`):
 
-- **Watershed evolution and terrain storage.** The [L7 footprint](watershed-footprint.md)
-  gives each catchment one open outlet at its final in-sector page. The
-  [surveyed drainage](stage-b-network.md) includes all outside contributors to that
-  outlet. The [river equations](stage-b-rivers.md) use evolving terrain
+- **Watershed evolution and terrain storage.** The game selects one
+  [L7 footprint](watershed-footprint.md) per final in-sector outlet.
+  The [surveyed drainage](stage-b-network.md) includes the contributing
+  land within the finite survey. The [river equations](stage-b-rivers.md) use evolving terrain
   and sediment across the full area. `StageBCoverageManager` materializes the
   result in **`StageBL3Container`** pages (`27 × 27 = 729` `L0` cells per
   `L3` page). Terrain pages hold bed elevation, incision, soil thickness, material properties, geological discharge, rock inventories and refined columns. A separate watershed publication supplies live water and sediment displacement.
-- **Two-tier coverage, unified Stages 1–4 spin-up (`L9` / `L7`) & dedicated async worker threads:**
-  Stage 1 (canonical Stage A terrain domains on `StageA-L9`, strict FIFO
-  queue with `>= 4` flush-batching) stays solved across **`L9` (`39,366 m` /
-  `12.2 mi` radius)**. Stages 2 + 3 + 4 (Stage B `2 m` carving on `StageB-L7` +
-  `StageB-GPU` + `2 m` Hydrology Oct 1 $\to$ now spin-up + Ecohydrology `300 yr`
-  forest spin-up on `Ecohydrology-L7`) spin up together on **every cell inside
-  `L7` (`4,374 m` / `~1.36 mi` radius)**. A requested page makes the entire
-  contributing catchment available for hydrological evolution. As the survivor
-  moves, every new cell entering `L7`
-  immediately enters the strict FIFO queue (`StageBCoverageManager.EnqueueL7CoverageAround`
-  with automatic `>= 4` flush-batching, `DefaultMaxCachedSubBasins = 64`) for Stages
-  2 + 3 + 4 together. Across the shell, all six simulation workers (`StageA-L9`,
-  `StageB-L7` + `StageB-GPU`, `Ecohydrology-L7`, `Watershed2m-GPU`,
-  `DynamicWater-Local`, and `Weather-Wind`) run on dedicated background threads
-  publishing lock-free immutable snapshots while the main thread handles input,
-  HUD/audio, SceneTree swaps, and snapshot reads with zero waits or `_rd.Sync()`.
+- **Terrain, weather and forest coverage.** Stage A prepares the centered L9
+  region. The [terrain scheduler](stage-b-scheduling.md) prepares the centered
+  L7 sector and its eight neighbors. A synchronous miss requests its entire
+  contributing catchment. The [forest worker](ecohydrology-design.md)
+  prepares historical populations on public pages. [Live water](live-watershed.md)
+  advances the active domain. Local weather observations require exact
+  terrain support before committing a gameplay step. The shell keeps processing
+  input and status updates during reported terrain preparation.
 - **Unified `L0 = 2 m` live full-watershed Vulkan GPU hydrology (`GpuWatershedCompute`):**
   `UnifiedWatershedPartition.BuildRoutingGrid` reads exact carved Stage B
   elevation and regolith depth from paged `StageBL3Container`s into
   compact static and dynamic buffers on the dedicated `Watershed2m-GPU`
-  thread. The shared `512 m` clipmap displays the resident watersheds. Flow
+  thread. The `512 m` game clipmap samples the active publication. Flow
   uses adjacent cells throughout each watershed, including confluences.
   One shared solver specification (`UnifiedWatershedConstants` /
   `UnifiedWatershedPhysicsParams`) advances every
   `2 m` cell through Stage-1 Oct-1 $\to$ `Target - 6 h` diurnal snow/soil
   spin-up (`drainSurfaceExcess = 1`), Stage-2 final `6 h` (`360` 1-min ticks),
-  and strict Day 1+ canonical 1-minute vertical (`watershed_2m_vertical.glsl`:
-  rain, canopy interception, snow, Hock melt, Hood sublimation, bounded
-  Green–Ampt `0` on bedrock, Priestley–Taylor ET, root uptake, conservative Darcy
-  seepage above `S_fc = 0.5024` exfiltrating as headwater springs) + sparse
-  `Tile16x16` `DispatchIndirect` `0.25 s` Bates/Audusse 2D SWE
-  (`watershed_2m_build_tiles.glsl` + `watershed_2m_surface_swe.glsl` with
-  `22×22` LDS 3-substep fusion, dry-pond rim filling, downslope re-infiltration,
-  and live `2 m` terrain delta edits `ApplyTerrainDelta2m`).
+  and live one-minute forcing. Integrate vertical exchange over
+  [groundwater intervals](groundwater.md) of at most 15 s. The
+  [active water mesh](live-watershed.md) uses a common hydraulic step,
+  nominally 0.0625 s with finer steps when wave stability requires them.
+  Each step couples water and sediment on the evolving bed.
   `TerrainField.AttachUnified2mHydrology(IUnified2mHydrologySource)` couples
   walking-scale `2 m` queries and binds `EcohydrologyField`
   (`SetLocal2mSoilSaturationProvider`, `SetClimateSummary2mProvider`), which owns

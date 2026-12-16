@@ -133,6 +133,27 @@ const int DX8[8] = int[8](1, 1, 0, -1, -1, -1, 0, 1);
 const int DZ8[8] = int[8](0, 1, 1, 1, 0, -1, -1, -1);
 const float DIRF[8] = float[8](1.0, INV_SQRT2, 1.0, INV_SQRT2, 1.0, INV_SQRT2, 1.0, INV_SQRT2);
 
+// A single exit has one control in the uniforms. For competing exits
+// S[12] sorted records follow the indirect command and work counts.
+// Each parent owns its share, discharge, incision and sediment series.
+uint controlFor(uint logical)
+{
+    if (S[12]==0u) return 0u;
+    uint base=((16u+2u*S[13]+3u)&~3u)+5u;
+    uint stride=7u+2u*S[13];
+    uint lo=0u, hi=S[12];
+    while (lo<hi)
+    {
+        uint mid=lo+((hi-lo)>>1u);
+        if (S[base+mid*stride]<logical) lo=mid+1u;
+        else hi=mid;
+    }
+    return base+lo*stride;
+}
+int controlAxis(uint j) { return j==0u ? int(sp.outletAxis) : int(S[j+1u]); }
+float controlHead(uint j) { return j==0u ? sp.outletControl : uintBitsToFloat(S[j+2u]); }
+float controlDistance(uint j) { return j==0u ? sp.outletDistance : uintBitsToFloat(S[j+3u]); }
+
 float dist8(int d) { return (d & 1) == 0 ? sp.dx : sp.dx * SQRT2; }
 // All route indices are logical, including neighbors across storage pages.
 uint Pack(uint c)
@@ -292,7 +313,7 @@ vec2 plusFlux(vec2 a,vec2 b)
     return vec2(high,low);
 }
 
-// Descending spill edges have priority. On a isFlat only a strictly
+// Descending spill edges have priority. On a flat only a strictly
 // decreasing rank can receive flow, giving a DAG even on a level lake.
 void buildNetwork(uint c,int x,int z,bool mouth)
 {
@@ -300,28 +321,43 @@ void buildNetwork(uint c,int x,int z,bool mouth)
     uint mask=0u; int axis=255;
     vec2 total=vec2(0.0); float grade=0.0;
     bool isFlat=true;
-    if (mouth)
+    uint j=mouth ? controlFor(c) : 0u;
+    int boundary=j!=0u ? controlAxis(j) : -1;
+    // A sole exit has the minimum filled level and rank zero. No
+    // internal edge descends from it, even on a backwater flat.
+    if (mouth && j==0u)
     {
         grade=max(0.0,level-sp.outletControl)/sp.outletDistance;
     }
     else for(int d=0;d<8;++d)
     {
-        if (!exists(x+DX8[d],z+DZ8[d])) continue;
+        bool exterior=d==boundary;
+        if (!exterior && !exists(x+DX8[d],z+DZ8[d])) continue;
         uint a=adjacent(c,d);
         if ((d&1)!=0 && sill(c,DX8[d],DZ8[d])>level) continue;
-        float drop=level-X[XI(F_FILLED,a)];
-        if (drop<0.0 || (drop==0.0 && (!isFlat || X[XI(F_RANK,a)]>=rank))) continue;
+        float drop=level-(exterior ? controlHead(j) : X[XI(F_FILLED,a)]);
+        if (drop<0.0 || (drop==0.0 && (!isFlat || (!exterior && X[XI(F_RANK,a)]>=rank)))) continue;
         if (isFlat && drop>0.0)
         {
             isFlat=false; mask=0u; axis=255; total=vec2(0.0);
         }
-        float g=drop/dist8(d);
+        float g=drop/(exterior ? controlDistance(j) : dist8(d));
         if (axis==255 || g>grade) { axis=d; grade=g; }
         total=plusFlux(total,vec2(opening(d,g,isFlat),0.0));
         mask|=1u<<d;
     }
     F[FI(F_WSUM,c)]=total.x;
-    if (!mouth) F[FI(F_WSUM_LO,c)]=total.y;
+    if (!mouth || j!=0u) F[FI(F_WSUM_LO,c)]=total.y;
+    if (j!=0u)
+    {
+        float share=0.0;
+        if ((mask&(1u<<boundary))!=0u)
+        {
+            float g=(level-controlHead(j))/controlDistance(j);
+            share=bitCount(mask)==1 ? 1.0 : opening(boundary,g,isFlat)/total.x;
+        }
+        S[j+4u]=floatBitsToUint(share);
+    }
     X[XI(F_GRADE,c)]=grade;
     U[UI(U_ROUTE,c)]=uint(axis)|(mask<<8u)|(uint(isFlat)<<16u);
 }
@@ -494,7 +530,12 @@ void sweepCompacted(bool fill, bool sediment)
             else if (!fill)
             {
                 F[F_Q * sp.total + packC] = value.x;
-                if ((U[packC] & FLAG_POUR_THROAT) != 0u) S[14] = floatBitsToUint(value.x);
+                if ((U[packC] & FLAG_POUR_THROAT) != 0u)
+                {
+                    uint j=controlFor(uint(gx)+sp.W*uint(gz));
+                    if (j==0u) S[14]=floatBitsToUint(value.x);
+                    else S[j+5u]=floatBitsToUint(value.x*uintBitsToFloat(S[j+4u]));
+                }
             }
         }
         bool changed = inB && (value != initial || moment != initialM);
@@ -681,7 +722,7 @@ float faceLocal(uint pTarget, float terminal, ivec2 exitDir, ivec2 axis, ivec2 l
     return F[F_ZBED * sp.total + pTarget] + sum / float(span);
 }
 
-vec2 inciseLocal(uint packC, int gx, int gz, int bx, int bz, float receiver, vec2 side, bool mouth)
+vec2 inciseLocal(uint packC, int gx, int gz, int bx, int bz, float receiver, vec2 side, bool mouth, uint port, int face)
 {
     uint fl = U[packC], n = resolution(fl), start = firstColumn(fl);
     int d = mouth ? (int(X[(F_AXIS - 11u) * sp.total + packC]) & 7) : int(U[U_ROUTE * sp.total + packC] & 255u);
@@ -704,7 +745,15 @@ vec2 inciseLocal(uint packC, int gx, int gz, int bx, int bz, float receiver, vec
         else if (mouth)
         {
             control = receiver;
-            distance = sp.outletDistance - 0.5 * (sp.dx - distance);
+            distance = controlDistance(port) - 0.5 * (sp.dx - distance);
+        }
+        else if (face>=0 && (U[U_ROUTE*sp.total+packC]&(256u<<face))!=0u &&
+                 exitDir==ivec2(DX8[face],DZ8[face]))
+        {
+            // A diagonal ray can leave a refined parent through the
+            // external cardinal face before it reaches the corner.
+            control = controlHead(port);
+            distance = (controlDistance(port) - 0.5 * sp.dx * (1.0 - 1.0 / float(n))) * SQRT2;
         }
         else
         {
@@ -712,7 +761,8 @@ vec2 inciseLocal(uint packC, int gx, int gz, int bx, int bz, float receiver, vec
             if (terminal == BIG) continue;
             uint pTarget = PackLocal(gx + exitDir.x, gz + exitDir.y, bx, bz);
             uint nr;
-            control = faceLocal(pTarget, terminal, exitDir, axis, pos, n, nr);
+            // Keep the diagonal step along the face. faceLocal maps the crossed axes.
+            control = faceLocal(pTarget, terminal, exitDir, axis, next - exitDir, n, nr);
             distance = 0.5 * dist8(d) * (1.0 / float(n) + 1.0 / float(nr));
         }
         float rock = bed + a.x;
@@ -785,9 +835,12 @@ void solveBedCompacted()
         bool inB = interior(gx, gz) && (U[packC] & FLAG_IN_BASIN) != 0u;
         float initial = s0[me], terminal = initial;
         uint fl = inB ? U[packC] : 0u;
-        bool mouth = inB && (fl & FLAG_POUR_THROAT) != 0u;
+        bool openParent = (fl & FLAG_POUR_THROAT) != 0u;
+        uint port = openParent ? controlFor(uint(gx)+sp.W*uint(gz)) : 0u;
+        int face = port!=0u ? controlAxis(port) : -1;
         uint route = inB ? U[U_ROUTE * sp.total + packC] : 255u;
         int d = int(route & 255u);
+        bool mouth = openParent && (port==0u || d==face);
         uint edges = route >> 8u;
         for (int k = 0; k < KSWEEP; ++k)
         {
@@ -797,7 +850,7 @@ void solveBedCompacted()
                 float receiver;
                 vec2 side = vec2(BIG);
                 bool ready = true;
-                if (mouth) receiver = sp.outletControl;
+                if (mouth) receiver = controlHead(port);
                 else
                 {
                     int dx = DX8[d], dz = DZ8[d];
@@ -808,19 +861,19 @@ void solveBedCompacted()
                     {
                         if ((edges & (dx > 0 ? 1u : 16u)) != 0u)
                         {
-                            side.x = even ? s0[me + dx] : s1[me + dx];
+                            side.x = face==(dx>0 ? 0 : 4) ? controlHead(port) : (even ? s0[me + dx] : s1[me + dx]);
                             ready = ready && side.x != BIG;
                         }
                         if ((edges & (dz > 0 ? 4u : 64u)) != 0u)
                         {
-                            side.y = even ? s0[me + 18 * dz] : s1[me + 18 * dz];
+                            side.y = face==(dz>0 ? 2 : 6) ? controlHead(port) : (even ? s0[me + 18 * dz] : s1[me + 18 * dz]);
                             ready = ready && side.y != BIG;
                         }
                     }
                 }
                 if (ready)
                 {
-                    vec2 loss = inciseLocal(packC, gx, gz, bx, bz, receiver, side, mouth);
+                    vec2 loss = inciseLocal(packC, gx, gz, bx, bz, receiver, side, mouth, port, face);
                     X[(F_LOSS_SOIL - 11u) * sp.total + packC] = loss.x;
                     X[(F_LOSS_ROCK - 11u) * sp.total + packC] = loss.y;
                     terminal = (F[F_ZBED * sp.total + packC] - loss.y) + max(0.0, F[F_HREG * sp.total + packC] - loss.x);
@@ -850,7 +903,12 @@ void commit(uint c,uint fl)
     if (detached>0.0) moment+=detached*log(sp.substrate);
     X[XI(F_MOMENT,c)]=moment;
     if (soil==0.0) F[FI(F_D50,c)]=sp.substrate;
-    if ((fl&FLAG_POUR_THROAT)!=0u) S[4]=floatBitsToUint(uintBitsToFloat(S[4])+((rock-bed)+(h-soil)));
+    if ((fl&FLAG_POUR_THROAT)!=0u)
+    {
+        uint j=controlFor(c);
+        uint i=j==0u ? 4u : j+6u;
+        S[i]=floatBitsToUint(uintBitsToFloat(S[i])+((rock-bed)+(h-soil)));
+    }
     F[FI(F_HREG,c)]=soil;
     F[FI(F_ZBED,c)]=bed;
     F[FI(F_ZSURF,c)]=bed+soil;
@@ -865,8 +923,12 @@ void settle(uint c,uint fl)
     float size=volume>0.0 ? exp(X[XI(F_IN_MOMENT,c)]/volume) : 0.0;
     if ((fl&FLAG_POUR_THROAT)!=0u)
     {
-        S[16u+pc.ping]=floatBitsToUint(X[XI(F_PING_A,c)]);
-        S[16u+S[13]+pc.ping]=floatBitsToUint(size);
+        uint j=controlFor(c);
+        uint series=j==0u ? 16u : j+7u;
+        float exported=X[XI(F_PING_A,c)];
+        if (j!=0u) exported*=uintBitsToFloat(S[j+4u]);
+        S[series+pc.ping]=floatBitsToUint(exported);
+        S[series+S[13]+pc.ping]=floatBitsToUint(j==0u || exported>0.0 ? size : 0.0);
     }
     float g=sp.depRatioG*sp.cellArea;
     float fraction=g/(g+sp.invRefRunoffScale*F[FI(F_Q,c)]);
@@ -985,7 +1047,7 @@ void main()
             {
                 zsurf = F[F_ZSURF * sp.total + packC];
             }
-            float level = mouth ? max(zsurf, sp.outletControl) : BIG;
+            float level = mouth ? max(zsurf, controlHead(controlFor(c))) : BIG;
             X[(F_FILLED - 11u) * sp.total + packC] = level;
             X[(F_PING_B - 11u) * sp.total + packC] = level;
             X[(F_RANK - 11u) * sp.total + packC] = 0.0;

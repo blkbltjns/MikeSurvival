@@ -6,14 +6,13 @@ namespace MikeSurvival.GpuCompute;
 public sealed partial class GpuWatershedCompute
 {
     private const ulong AmrCellBytes = 64UL;
-    private const ulong AmrFluxAccumBytes = 4UL;
     private const ulong AmrParentWorkBytes = 32UL;
     private const ulong AmrParentClassBytes = 16UL;
     private const ulong AmrBedStampBytes = 8UL;
-    private const ulong AmrControlBytes = 512UL;
+    private const ulong AmrControlBytes = 176UL;
     private const ulong AmrReclassControlBytes = 112UL;
     private const long MaxDirCellId = 0x03ffffffL; // 26-bit 1-based baseId in BufDir (67,108,863 cells)
-    private const long DenseCellBytes = 2L * (long)AmrCellBytes + 2L * (long)AmrFluxAccumBytes + 4L;
+    private const long DenseCellBytes = 2L * (long)AmrCellBytes;
 
     internal bool ExerciseSparseStorage { get; init; }
     internal bool SupportsSparseStorage => _vk!.SupportsResidency;
@@ -21,21 +20,19 @@ public sealed partial class GpuWatershedCompute
     internal int CommittedBedSlots => _primaryBasin?.CommittedBed ?? 0;
     internal int ActiveCellsCount => _primaryBasin?.ActiveCellsCount ?? 0;
 
-    internal unsafe (uint[] Levels, uint[] Clocks, uint ActiveParents, uint ActiveCells) ReadAdaptiveStats()
+    internal unsafe (uint[] Levels, uint ActiveParents, uint ActiveCells) ReadAdaptiveStats()
     {
         return RunOnGpuThread(() =>
         {
             var b = EnsurePrimaryBasinOnWorker();
             var ctrl = ReadAmrControl(b);
             var levels = new uint[6];
-            var clocks = new uint[5];
             for (int i = 0; i < 6; i++) levels[i] = ctrl.LevelCounts[i];
-            for (int i = 0; i < 5; i++) clocks[i] = ctrl.ClockCounts[i];
-            return (levels, clocks, ctrl.ActiveParents, ctrl.ActiveCells);
+            return (levels, ctrl.ActiveParents, ctrl.ActiveCells);
         });
     }
 
-    internal unsafe (uint ErodibleL0Parents, uint BedSlotsUsed, int CommittedBed, uint ActiveTiles, double MouthOutflowM3) ReadAdaptiveDiagnostics()
+    internal unsafe (uint ErodibleL0Parents, uint BedSlotsUsed, int CommittedBed, uint ActiveTiles, double MouthOutflowM3, double SedimentOutflowM3) ReadAdaptiveDiagnostics()
     {
         return RunOnGpuThread(() =>
         {
@@ -43,15 +40,18 @@ public sealed partial class GpuWatershedCompute
             var ctrl = ReadAmrControl(b);
             uint[] ind = FromBytes<uint>(_vk!.BufferGetData(b.BufIndirectTile!, 0UL, 16UL));
             uint activeTiles = ind.Length >= 4 ? ind[3] : 0u;
-            double mouthVol = 0.0;
-            int outCount = b.Descriptor.OutflowCells.Length;
+            double mouthVol = 0.0, solids = 0.0;
+            int outCount = b.Descriptor.OutletFaces.Count;
             if (outCount > 0)
             {
                 uint[] raw = FromBytes<uint>(_vk.BufferGetData(b.BufMouthOutflow!, 0UL, (ulong)(OutletWords * outCount * 4)));
                 for (int f = 0; f < outCount; f++)
+                {
                     mouthVol += BitConverter.UInt32BitsToSingle(raw[OutletWords * f + 1]);
+                    solids += BitConverter.UInt32BitsToSingle(raw[OutletWords * f + 3]);
+                }
             }
-            return (ctrl.ErodibleL0Parents, ctrl.BedSlotsUsed, b.CommittedBed, activeTiles, mouthVol);
+            return (ctrl.ErodibleL0Parents, ctrl.BedSlotsUsed, b.CommittedBed, activeTiles, mouthVol, solids);
         });
     }
 
@@ -72,11 +72,9 @@ public sealed partial class GpuWatershedCompute
             throw new InvalidOperationException($"GpuReclassControl size mismatch: {sizeof(GpuReclassControl)} != {AmrReclassControlBytes}");
         if (sizeof(GpuSweAmrParams) != 128)
             throw new InvalidOperationException($"GpuSweAmrParams size mismatch: {sizeof(GpuSweAmrParams)} != 128");
-        if (sizeof(GpuL3Churn) != 8)
-            throw new InvalidOperationException($"GpuL3Churn size mismatch: {sizeof(GpuL3Churn)} != 8");
     }
 
-    private void PlanStorage(
+    private IDisposable? PlanStorage(
         ResidentSubBasin b,
         int owned,
         byte[]? bed,
@@ -98,7 +96,6 @@ public sealed partial class GpuWatershedCompute
         long maxFineCells = 16L * owned;
         long maxRangeCells = range / (long)AmrCellBytes - 1;
         b.CellCapacity = (int)Math.Min(maxFineCells, Math.Min(MaxDirCellId, maxRangeCells));
-        b.HaloCapacity = Math.Min(b.CellCapacity, Math.Max(4096, b.CellCapacity / 2));
 
         if (b.BedCapacity < 1 || b.BedDonorCapacity < 1 || b.CellCapacity < 1 || range < bedHeader)
             throw new InvalidOperationException("Watershed exceeds the Vulkan address range.");
@@ -125,24 +122,25 @@ public sealed partial class GpuWatershedCompute
         ulong bedStampsBytes = n * AmrBedStampBytes;
         ulong blockCount8 = (ulong)((b.Width + 7) >> 3) * (ulong)((b.Height + 7) >> 3);
         ulong reclassScratchBytes = 4UL * n + 12UL * Math.Max(1UL, blockCount8) + AmrReclassControlBytes;
-        ulong l3Bytes = (ulong)b.L3Count * 12UL;
 
         if (Math.Max(dynamics, Math.Max(staticBytes, Math.Max(profileBytes, parentWorkBytes))) > (ulong)range)
             throw new InvalidOperationException("Dynamic field, terrain, profile table or parent work exceeds the Vulkan descriptor range.");
 
-        ulong terrain = profileBytes + staticBytes + l3Bytes + AmrControlBytes;
+        ulong outletBytes = 4UL * OutletWords * (ulong)Math.Max(1, b.Descriptor.OutletFaces.Count);
+        if (outletBytes > (ulong)range || outletBytes > (ulong)Array.MaxLength)
+            throw new InsufficientMemoryException("Exterior controls exceed the watershed device or upload range.");
+        ulong terrain = profileBytes + staticBytes + AmrControlBytes + outletBytes;
         ulong fields = 2UL * dynamics + (ulong)LossBytes(b.CellCount);
         ulong parentAmr = dirBytes + parentWorkBytes + parentClassBytes + bedStampsBytes + reclassScratchBytes;
         ulong solids = (ulong)bedHeader + 64UL * (ulong)b.CommittedBed;
 
-        ulong cellBytes = initCells == 0 ? 0UL : (2UL * AmrCellBytes + 2UL * AmrFluxAccumBytes) * (ulong)(initCells + 1);
-        ulong haloBytes = 4UL * (ulong)Math.Min(b.HaloCapacity, initCells);
+        ulong cellBytes = initCells == 0 ? 0UL : (2UL * AmrCellBytes) * (ulong)(initCells + 1);
         ulong fineBytes = 4UL * (ulong)Math.Min(b.CellCount, initCells);
         int maxL0 = initCells == 0 ? 0 : Math.Min(b.CellCount, Math.Max(256, (initCells + 15) / 16));
         ulong bedWorkBytes = 4UL * (ulong)maxL0
             + 4UL * (ulong)Math.Min(b.CellCount, maxL0 * 5)
             + 64UL * (ulong)Math.Min(b.BedDonorCapacity, maxL0);
-        ulong liquid = cellBytes + haloBytes + fineBytes + bedWorkBytes;
+        ulong liquid = cellBytes + fineBytes + bedWorkBytes;
 
         const ulong sparseBlock = 16UL << 20;
         ulong maxBedBytes = (ulong)(bedHeader + 64L * b.BedCapacity);
@@ -159,8 +157,18 @@ public sealed partial class GpuWatershedCompute
             + initialBedLocal
             + (b.Sparse && vk.SparseSupportsHostFallback ? 0UL : liquid);
         ulong local = Math.Max(localStage1, localRouting);
-        if (commit > DefaultMaxResidentVramBytes || ExerciseSparseStorage)
-            vk.CheckWatershedBudget(local, commit, sharedBytes);
+        var plan = vk.PlanLoad(local, commit, sharedBytes);
+        try
+        {
+            if (plan != null || commit > DefaultMaxResidentVramBytes || ExerciseSparseStorage)
+                vk.CheckWatershedBudget(local, commit, sharedBytes);
+            return plan;
+        }
+        catch
+        {
+            plan?.Dispose();
+            throw;
+        }
     }
 
     private void InitializeSlotStorage(ResidentSubBasin b, byte[]? bed, PublishedImage? image)
@@ -185,17 +193,14 @@ public sealed partial class GpuWatershedCompute
         bool sharedParent = n * (ulong)Marshal.SizeOf<GpuDynCell>() > (ulong)Array.MaxLength;
 
         ulong cellBufferBytes = AmrCellBytes * (ulong)(b.CellCapacity + 1);
-        ulong fluxBufferBytes = AmrFluxAccumBytes * (ulong)(b.CellCapacity + 1);
 
         for (int bank = 0; bank < 2; bank++)
         {
             b.BufCells[bank] = WorkBuffer(b, cellBufferBytes);
             b.BufDir[bank] = vk.CreateStorageBuffer(4UL * n, preferHost: sharedParent);
-            b.BufFluxAccum[bank] = WorkBuffer(b, fluxBufferBytes);
             vk.BufferClear(b.BufDir[bank]!, 0UL, 4UL * n);
         }
 
-        b.BufHalo = WorkBuffer(b, 4UL * (ulong)Math.Max(4, b.HaloCapacity));
         b.BufFineParents = WorkBuffer(b, 4UL * (ulong)Math.Max(4, b.CellCount));
         b.BufParentWork = vk.CreateStorageBuffer(AmrParentWorkBytes * n, preferHost: sharedParent);
         b.BufParentClass = vk.CreateStorageBuffer(AmrParentClassBytes * n, preferHost: sharedParent);
@@ -204,8 +209,6 @@ public sealed partial class GpuWatershedCompute
         b.BufBedStamps = vk.CreateStorageBuffer(AmrBedStampBytes * n, preferHost: sharedParent);
         b.BufBedStrips = WorkBuffer(b, 64UL * (ulong)Math.Max(1, b.BedDonorCapacity));
         b.BufAmrCtrl = vk.CreateStorageBuffer(AmrControlBytes, indirect: true);
-        b.BufL3Churn = vk.CreateStorageBuffer(8UL * (ulong)b.L3Count);
-        b.BufL3Due = vk.CreateStorageBuffer(4UL * (ulong)b.L3Count);
         ulong blockCount8 = Math.Max(1UL, (ulong)((b.Width + 7) >> 3) * (ulong)((b.Height + 7) >> 3));
         b.BufReclassParents = vk.CreateStorageBuffer(4UL * Math.Max(1UL, n), preferHost: sharedParent);
         b.BufReclassBlocks = vk.CreateStorageBuffer(12UL * blockCount8);
@@ -215,12 +218,8 @@ public sealed partial class GpuWatershedCompute
         vk.BufferClear(b.BufParentClass, 0UL, AmrParentClassBytes * n);
         vk.BufferClear(b.BufBedStamps, 0UL, AmrBedStampBytes * n);
         vk.BufferClear(b.BufAmrCtrl, 0UL, AmrControlBytes);
-        vk.BufferClear(b.BufL3Churn, 0UL, 8UL * (ulong)b.L3Count);
         vk.BufferClear(b.BufReclassBlocks, 0UL, 4UL * blockCount8);
         vk.BufferClear(b.BufReclassCtrl, 0UL, AmrReclassControlBytes);
-
-        b.UpstreamTree.Reset();
-        UploadL3DueOnWorker(b);
 
         b.ActiveBank = 0;
         b.BedEpoch = 0u;
@@ -252,8 +251,6 @@ public sealed partial class GpuWatershedCompute
         if (requested > 0)
         {
             ulong cellBytes = AmrCellBytes * (ulong)(requested + 1);
-            ulong fluxBytes = AmrFluxAccumBytes * (ulong)(requested + 1);
-            int haloCount = Math.Min(b.HaloCapacity, requested);
             int fineCount = Math.Min(b.CellCount, requested);
             // Every L0 donor owns 16 cells, bounding donor/gather/strip slots tightly.
             int maxL0 = Math.Min(b.CellCount, Math.Max(256, (requested + 15) / 16));
@@ -262,9 +259,6 @@ public sealed partial class GpuWatershedCompute
 
             vk.Commit(b.BufCells[0]!, 0UL, cellBytes);
             vk.Commit(b.BufCells[1]!, 0UL, cellBytes);
-            vk.Commit(b.BufFluxAccum[0]!, 0UL, fluxBytes);
-            vk.Commit(b.BufFluxAccum[1]!, 0UL, fluxBytes);
-            vk.Commit(b.BufHalo!, 0UL, 4UL * (ulong)haloCount);
             vk.Commit(b.BufFineParents!, 0UL, 4UL * (ulong)fineCount);
             vk.Commit(b.BufBedDonor!, 0UL, 4UL * (ulong)maxL0);
             vk.Commit(b.BufBedGather!, 0UL, 4UL * (ulong)maxGather);
@@ -275,12 +269,6 @@ public sealed partial class GpuWatershedCompute
                 vk.BufferClear(b.BufCells[0]!, 0UL, AmrCellBytes);
                 vk.BufferClear(b.BufCells[1]!, 0UL, AmrCellBytes);
             }
-            ulong fluxStart = prior > 0 ? AmrFluxAccumBytes * (ulong)(prior + 1) : 0UL;
-            if (fluxBytes > fluxStart)
-            {
-                vk.BufferClear(b.BufFluxAccum[0]!, fluxStart, fluxBytes - fluxStart);
-                vk.BufferClear(b.BufFluxAccum[1]!, fluxStart, fluxBytes - fluxStart);
-            }
             b.CommittedBedDonors = Math.Max(b.CommittedBedDonors, maxL0);
         }
 
@@ -288,8 +276,8 @@ public sealed partial class GpuWatershedCompute
         if (prior >= 0) CountStorage(b);
     }
 
-    private const ulong AmrCtrlTotalCellsNeededOffset = 444UL;
-    private const ulong AmrCtrlBedRequestsOffset = 492UL;
+    private const ulong AmrCtrlTotalCellsNeededOffset = 108UL;
+    private const ulong AmrCtrlBedRequestsOffset = 156UL;
 
     private int AdmitCells(ResidentSubBasin b)
     {

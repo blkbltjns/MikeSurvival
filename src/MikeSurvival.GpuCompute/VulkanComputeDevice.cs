@@ -105,8 +105,9 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
     public string BackendName => $"Vulkan ({VendorName} / {DeviceName})";
     public long TotalAllocatedVramBytes { get; private set; }
 
-    public VulkanComputeDevice()
+    public VulkanComputeDevice(WatershedGpuBudget? budget=null)
     {
+        _budget=budget;
         _vk = Vk.GetApi();
         try
         {
@@ -116,6 +117,7 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
             DeviceName = deviceName;
             CreateLogicalDeviceAndQueue();
             CreateCommandAndSyncObjects();
+            CreateTimer();
             CreateStagingBuffer();
             AllocateNewDescriptorPool();
         }
@@ -215,6 +217,8 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
                 bestScore = score;
                 bestDevice = dev;
                 bestQueueFamily = chosenFamily;
+                _timestampBits = qProps[chosenFamily].TimestampValidBits;
+                _timestampPeriod = props.Limits.TimestampPeriod;
                 bestProps = props;
             }
         }
@@ -254,6 +258,7 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
 
         var features = new PhysicalDeviceFeatures();
         ProbeResidency(ref features);
+        SampleMemoryHeap();
         byte* budgetExt = _budgetAvailable ? (byte*)Marshal.StringToHGlobalAnsi("VK_EXT_memory_budget") : null;
         try
         {
@@ -328,7 +333,7 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
             AllocationSize = memReqs.Size,
             MemoryTypeIndex = memType,
         };
-        CheckVk(_vk.AllocateMemory(_device, in allocInfo, null, out _stagingMemory), "vkAllocateMemory(staging)");
+        _stagingMemory = AllocateMemory(in allocInfo, "vkAllocateMemory(staging)");
         CheckVk(_vk.BindBufferMemory(_device, _stagingBuffer, _stagingMemory, 0), "vkBindBufferMemory(staging)");
 
         void* mapped = null;
@@ -682,7 +687,8 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
         GpuBuffer buf;
         try
         {
-            CheckVk(_vk.CreateBuffer(_device, in bufInfo, null, out handle), "vkCreateBuffer");
+            CheckStorage(_vk.CreateBuffer(_device, in bufInfo, null, out var created), "vkCreateBuffer", checked((long)actualSize));
+            handle = created;
             _vk.GetBufferMemoryRequirements(_device, handle, out MemoryRequirements memReqs);
 
             uint memType = FindMemoryType(memReqs.MemoryTypeBits, MemoryPropertyFlags.DeviceLocalBit);
@@ -706,8 +712,8 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
                 AllocationSize = memReqs.Size,
                 MemoryTypeIndex = memType,
             };
-            CheckVk(_vk.AllocateMemory(_device, in allocInfo, null, out mem), "vkAllocateMemory");
-            CheckVk(_vk.BindBufferMemory(_device, handle, mem, 0), "vkBindBufferMemory");
+            mem = AllocateMemory(in allocInfo, "vkAllocateMemory");
+            CheckStorage(_vk.BindBufferMemory(_device, handle, mem, 0), "vkBindBufferMemory", (long)memReqs.Size);
 
             buf = new GpuBuffer
             {
@@ -718,12 +724,11 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
                 DeviceLocal = (_memProps.MemoryTypes[(int)memType].PropertyFlags & MemoryPropertyFlags.DeviceLocalBit)!=0,
             };
             _liveBuffers.Add(buf);
-            TotalAllocatedVramBytes += (long)memReqs.Size;
         }
         catch
         {
             if (handle.Handle != 0UL) _vk.DestroyBuffer(_device, handle, null);
-            if (mem.Handle != 0UL) _vk.FreeMemory(_device, mem, null);
+            if (mem.Handle != 0UL) ReleaseMemory(mem);
             throw;
         }
 
@@ -1179,6 +1184,7 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
         if (!_isRecording)
             return;
 
+        EndTimer();
         CheckVk(_vk.EndCommandBuffer(_cmdBuf), "vkEndCommandBuffer", command:true);
         _isRecording = false;
         _boundPipeline = null;
@@ -1190,6 +1196,7 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
             CommandBufferCount = 1,
             PCommandBuffers = &cb,
         };
+        if (_budget!=null && _timer.Handle==0) _submissionStart=System.Diagnostics.Stopwatch.GetTimestamp();
         CheckVk(_vk.QueueSubmit(_computeQueue, 1, in submitInfo, _fence), "vkQueueSubmit", command:true);
         _isSubmitted = true;
     }
@@ -1205,6 +1212,7 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
         CheckVk(_vk.ResetFences(_device, 1, &f), "vkResetFences", command:true);
         CheckVk(_vk.ResetCommandBuffer(_cmdBuf, 0), "vkResetCommandBuffer", command:true);
         _isSubmitted = false;
+        ChargeTimer();
         _stagingOffset = 0UL;
     }
 
@@ -1221,9 +1229,8 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
             SubmitAndSync();
         buffer.Freed = true;
         _liveBuffers.Remove(buffer);
-        TotalAllocatedVramBytes = Math.Max(0L, TotalAllocatedVramBytes - (long)buffer.AllocatedBytes);
         if (buffer.Handle.Handle != 0UL) _vk.DestroyBuffer(_device, buffer.Handle, null);
-        if (buffer.Memory.Handle != 0UL) _vk.FreeMemory(_device, buffer.Memory, null);
+        if (buffer.Memory.Handle != 0UL) ReleaseMemory(buffer.Memory);
         ReleasePages(buffer);
         buffer.Handle = default;
         buffer.Memory = default;
@@ -1274,6 +1281,7 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
         };
         CheckVk(_vk.BeginCommandBuffer(_cmdBuf, in beginInfo), "vkBeginCommandBuffer", command:true);
         _isRecording = true;
+        StartTimer();
     }
 
     private void EmitPreTransferWriteBarrier()
@@ -1382,6 +1390,7 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
         if (_device.Handle != 0)
         {
             _vk.DeviceWaitIdle(_device);
+            if (_timer.Handle!=0) _vk.DestroyQueryPool(_device,_timer,null);
 
             foreach (GpuDescriptorSet ds in new List<GpuDescriptorSet>(_liveDescriptorSets))
             {
@@ -1398,11 +1407,10 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
             {
                 buf.Freed = true;
                 if (buf.Handle.Handle != 0UL) _vk.DestroyBuffer(_device, buf.Handle, null);
-                if (buf.Memory.Handle != 0UL) _vk.FreeMemory(_device, buf.Memory, null);
+                if (buf.Memory.Handle != 0UL) ReleaseMemory(buf.Memory);
                 ReleasePages(buf);
             }
             _liveBuffers.Clear();
-            TotalAllocatedVramBytes = 0;
 
             foreach (GpuComputePipeline pipe in new List<GpuComputePipeline>(_livePipelines))
             {
@@ -1432,7 +1440,7 @@ internal sealed unsafe partial class VulkanComputeDevice : IDisposable
             }
             if (_stagingMemory.Handle != 0UL)
             {
-                _vk.FreeMemory(_device, _stagingMemory, null);
+                ReleaseMemory(_stagingMemory);
                 _stagingMemory = default;
             }
 

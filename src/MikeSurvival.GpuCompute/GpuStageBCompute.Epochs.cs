@@ -9,6 +9,36 @@ public sealed partial class GpuStageBCompute
         .Replace("// @clasts", EmbeddedShaders.Load("stageb_clasts.glsl"))
         .Replace("// @materials", EmbeddedShaders.Load("stageb_materials.glsl"));
 
+    // A chunk holds 16 columns. One workgroup handles eight chunks.
+    internal static (uint X, uint Y) CreepInteriorGrid(uint chunks, uint rowLimit = 65535)
+    {
+        uint groups = (chunks + 7u) / 8u;
+        uint rows = (groups + rowLimit - 1u) / rowLimit;
+        return ((groups + rows - 1u) / rows, rows);
+    }
+
+    internal static void ScheduleCreep(int step, long originX, long originZ, bool refined,
+        Action<uint,uint> dispatch)
+    {
+        // 8 builds the chunk map. 4..7 visit pairs within resolved patches.
+        // 0..3 visit parent boundaries, including unrefined hillslopes.
+        if (refined) dispatch(8, 0);
+        int last = refined ? 14 : 6;
+        const int substeps = StageBPhysicsConstants.HillSubstepsPerSpaceStep;
+        for (int hs = 0; hs < substeps; ++hs)
+        {
+            int order = step * substeps + hs;
+            for (int pass = 0; pass <= last; ++pass)
+            {
+                int offset = Math.Min(pass, last - pass);
+                int face = (order + offset) & 3;
+                if (refined && offset < 4) face += 4;
+                else face ^= (int)((face < 2 ? originX : originZ) & 1);
+                dispatch((uint)face, 2 * pass == last ? 1u : 0u);
+            }
+        }
+    }
+
     // All cells take the same weathering and routing interval. Physical
     // transfers cross tile boundaries in exactly the same dispatch.
     private void SolveEpochs(StageBSubBasinInput input, Action<uint,uint,uint> dispatch,
@@ -26,17 +56,9 @@ public sealed partial class GpuStageBCompute
                 Dispatch(22);
                 Dispatch(0);
             }
-            for (int hs=0;hs<StageBPhysicsConstants.HillSubstepsPerSpaceStep;++hs)
-            {
-                int order=step*StageBPhysicsConstants.HillSubstepsPerSpaceStep+hs;
-                for (int pass=0;pass<7;++pass)
-                {
-                    int face=(order+Math.Min(pass,6-pass))&3;
-                    long origin=face<2 ? basin.OriginL3Ix : basin.OriginL3Iz;
-                    dispatchCreep((uint)(face^(int)(origin&1)),pass==3 ? 1u : 0u);
-                }
-            }
-            if (HasColumns()) Dispatch(16);
+            bool refined = HasColumns();
+            ScheduleCreep(step, basin.OriginL3Ix, basin.OriginL3Iz, refined, dispatchCreep);
+            if (refined) Dispatch(16);
             End();
 
             RunIter(5,6,true);

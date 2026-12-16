@@ -2,7 +2,6 @@ using System;
 using System.Collections.Concurrent;
 using System.Collections.Generic;
 using System.Threading;
-using System.Threading.Tasks;
 
 namespace MikeSurvival.Model;
 
@@ -155,7 +154,8 @@ public sealed class TerrainField : IDisposable
                         SampleEcoSiteCondition,
                         waterYearStartWorldTime: wyStart,
                         metSampler: metSampler,
-                        stemPlacementFilter: IsEcoStemSiteClear) { WindClimate = _windClimate };
+                        stemPlacementFilter: IsEcoStemSiteClear)
+                        { WindClimate = _windClimate, HistoricalWindow = _ecoWindow };
                     if (Volatile.Read(ref _unified2mHydrology) is { } unified)
                         BindUnified2mProvidersToEcohydrology(eco, unified);
                     Volatile.Write(ref _ecohydrology, eco);
@@ -220,7 +220,7 @@ public sealed class TerrainField : IDisposable
 
     /// <summary>
     /// When true, every Stage B sub-basin committed into uniform L3 containers
-    /// automatically runs Stage 4 (300-year Ecohydrology spin-up) across its interior L3 cells in parallel.
+    /// prepares 300 years of forest history on its public L3 pages in the requested neighborhood.
     /// </summary>
     public bool SpinUpEcohydrologyOnStageBCommit { get; set; }
 
@@ -270,184 +270,52 @@ public sealed class TerrainField : IDisposable
         return LocalFluvialErosion.StageBCoverage.StepLazyL7Expansion(xMeters, zMeters, maxSubBasinsPerCall);
     }
 
-    /// <summary>
-    /// Spins up Stage 4 (300-year Ecohydrology forest history) in parallel across all published core L3 (54 m)
-    /// cells of <paramref name="basin"/>. Cells within near 3D streaming range of the focus remain
-    /// materialized; distant L7 cells are compacted to exact <see cref="EcoCompactedCellSummary"/> storage.
-    /// </summary>
-    public void SpinUpEcohydrologyForSubBasin(UnifiedSubBasinDescriptor basin)
-    {
-        if (basin is null || _ecoWorkerStop)
-            return;
-
-        (long Ix, long Iz)[] cells = basin.InteriorL3Cells;
-        if (cells.Length == 0)
-            return;
-
-        EcohydrologyField eco = Ecohydrology;
-        bool hasFocus = Volatile.Read(ref _hasEcoSpinUpFocus) != 0;
-        long focusX = Volatile.Read(ref _ecoSpinUpFocusL3X);
-        long focusZ = Volatile.Read(ref _ecoSpinUpFocusL3Z);
-        const long NearMaterializedRadiusL3 = 10L; // 540 m (matches near 3D streamer ceiling)
-        var parallelOpts = new ParallelOptions
-        {
-            MaxDegreeOfParallelism = Math.Max(1, Math.Min(2, Environment.ProcessorCount / 4)),
-        };
-
-        Parallel.For(0, cells.Length, parallelOpts, (i, loopState) =>
-        {
-            if (_ecoWorkerStop)
-            {
-                loopState.Stop();
-                return;
-            }
-
-            long ix = cells[i].Ix;
-            long iz = cells[i].Iz;
-            // Outside contributors are private to this hydrological domain.
-            // Their public ecology belongs to their own sector.
-            if (!StageBCoverageManager.OwnsPublicPage(basin,ix,iz)) return;
-            int l3x = checked((int)ix);
-            int l3z = checked((int)iz);
-            if (!eco.HasCell(l3x, l3z))
-            {
-                eco.GetOrSpinUpCell(l3x, l3z);
-                if (hasFocus
-                    && (Math.Abs(ix - focusX) > NearMaterializedRadiusL3
-                        || Math.Abs(iz - focusZ) > NearMaterializedRadiusL3))
-                {
-                    eco.CompactCell(l3x, l3z);
-                }
-            }
-        });
-    }
+    private readonly EcoBaselineWindow _ecoWindow = new();
 
     private void UpdateEcoSpinUpFocus(Meter xMeters, Meter zMeters)
-    {
-        Volatile.Write(ref _ecoSpinUpFocusL3X, WorldGrid.WorldToCoordLong(WorldGridLevel.L3, xMeters));
-        Volatile.Write(ref _ecoSpinUpFocusL3Z, WorldGrid.WorldToCoordLong(WorldGridLevel.L3, zMeters));
-        Volatile.Write(ref _hasEcoSpinUpFocus, 1);
-    }
+        => _ecoWindow.Focus(WorldGrid.WorldToCoordLong(WorldGridLevel.L7, xMeters),
+            WorldGrid.WorldToCoordLong(WorldGridLevel.L7, zMeters));
 
-    private readonly object _ecoWorkerLock = new();
-    private readonly Queue<UnifiedSubBasinDescriptor> _ecoPendingBasins = new();
-    private readonly HashSet<UnifiedSubBasinId> _ecoQueuedIds = new();
-    private Thread? _ecoWorkerThread;
-    private bool _ecoWorkerStarted;
-    private bool _ecoWorkerActive;
-    private volatile bool _ecoWorkerStop;
+    /// <summary>Request progressive terrain and forest preparation across the surrounding nine L7 sectors.</summary>
+    public void EnqueueStageBNeighborhoodAround(Meter xMeters, Meter zMeters)
+    {
+        UpdateEcoSpinUpFocus(xMeters, zMeters);
+        LocalFluvialErosion.StageBCoverage.QueueNeighborhoodCoverage(xMeters, zMeters);
+    }
 
     private void OnStageBSubBasinCommitted(UnifiedSubBasinDescriptor basin)
     {
-        if (!SpinUpEcohydrologyOnStageBCommit || basin is null)
-            return;
-        EnqueueEcohydrologySpinUp(basin);
+        if (SpinUpEcohydrologyOnStageBCommit) _ecoWindow.Request(Ecohydrology, basin);
     }
 
-    private void EnqueueEcohydrologySpinUp(UnifiedSubBasinDescriptor basin)
+    /// <summary>Prepare historical forest cells for all owned pages of the requested watershed.</summary>
+    public void SpinUpEcohydrologyForSubBasin(UnifiedSubBasinDescriptor basin)
     {
-        lock (_ecoWorkerLock)
-        {
-            if (_ecoWorkerStop)
-                return;
-            if (!_ecoQueuedIds.Add(basin.Id))
-                return;
-            _ecoPendingBasins.Enqueue(basin);
-            if (!_ecoWorkerStarted)
-            {
-                _ecoWorkerStarted = true;
-                _ecoWorkerThread = new Thread(EcohydrologyBackgroundWorkerLoop)
-                {
-                    IsBackground = true,
-                    Priority = ThreadPriority.BelowNormal,
-                    Name = "Ecohydrology-L7",
-                };
-                _ecoWorkerThread.Start();
-            }
-            Monitor.PulseAll(_ecoWorkerLock);
-        }
+        foreach (var (x, z) in basin.InteriorL3Cells)
+            if (StageBCoverageManager.OwnsPublicPage(basin, x, z))
+                Ecohydrology.GetOrSpinUpCell(checked((int)x), checked((int)z));
     }
 
-    private void EcohydrologyBackgroundWorkerLoop()
-    {
-        while (true)
-        {
-            UnifiedSubBasinDescriptor? next = null;
-            lock (_ecoWorkerLock)
-            {
-                while (!_ecoWorkerStop && _ecoPendingBasins.Count == 0)
-                {
-                    _ecoWorkerActive = false;
-                    Monitor.PulseAll(_ecoWorkerLock);
-                    Monitor.Wait(_ecoWorkerLock);
-                }
-                if (_ecoWorkerStop)
-                {
-                    _ecoPendingBasins.Clear();
-                    _ecoQueuedIds.Clear();
-                    _ecoWorkerActive = false;
-                    Monitor.PulseAll(_ecoWorkerLock);
-                    return;
-                }
-                next = _ecoPendingBasins.Dequeue();
-                _ecoQueuedIds.Remove(next.Id);
-                _ecoWorkerActive = true;
-            }
+    /// <summary>Wait for completed historical baselines on all requested forest pages.</summary>
+    public void WaitForEcohydrologyWorkerIdle() => _ecoWindow.WaitForIdle();
 
-            if (next is not null)
-            {
-                try
-                {
-                    SpinUpEcohydrologyForSubBasin(next);
-                }
-                catch
-                {
-                    if (_ecoWorkerStop)
-                        return;
-                    throw;
-                }
-                finally
-                {
-                    lock (_ecoWorkerLock)
-                    {
-                        _ecoWorkerActive = false;
-                        Monitor.PulseAll(_ecoWorkerLock);
-                    }
-                }
-            }
-        }
-    }
+    /// <summary>Temporary bytes occupied by complete historical population records.</summary>
+    public long ForestBaselineBytes => _ecoWindow.StoredBytes;
+    public Exception? ForestPreparationFailure => _ecoWindow.Failure;
 
-    /// <summary>Waits until all queued Stage 4 Ecohydrology sub-basin spin-ups have completed.</summary>
-    public void WaitForEcohydrologyWorkerIdle()
-    {
-        lock (_ecoWorkerLock)
-        {
-            while (!_ecoWorkerStop && (_ecoPendingBasins.Count > 0 || _ecoWorkerActive))
-                Monitor.Wait(_ecoWorkerLock);
-        }
-    }
+    public (int Requested, int Completed) ForestPreparationProgress(long sectorX, long sectorZ)
+        => _ecoWindow.Progress(sectorX, sectorZ);
 
     /// <summary>Cleanly stops and joins all TerrainField background worker threads (StageB-L7, Ecohydrology-L7, StageA-L9).</summary>
     public void ShutdownBackgroundWorkers()
     {
         LocalFluvialErosion.StageBCoverage.SubBasinCommitted -= OnStageBSubBasinCommitted;
+        LocalFluvialErosion.StageBCoverage.NeighborhoodBasinReady -= OnStageBSubBasinCommitted;
 
         if (_ownsSharedStaticTerrain)
             LocalFluvialErosion.StageBCoverage.Dispose();
 
-        Thread? ecoWorker;
-        lock (_ecoWorkerLock)
-        {
-            _ecoWorkerStop = true;
-            _ecoPendingBasins.Clear();
-            _ecoQueuedIds.Clear();
-            ecoWorker = _ecoWorkerThread;
-            Monitor.PulseAll(_ecoWorkerLock);
-        }
-
-        if (ecoWorker is not null && ecoWorker.IsAlive && Thread.CurrentThread != ecoWorker)
-            ecoWorker.Join(TimeSpan.FromMilliseconds(5000));
+        _ecoWindow.Dispose();
 
         if (_ownsSharedStaticTerrain)
             VoronoiTerrain.Dispose();
@@ -493,9 +361,6 @@ public sealed class TerrainField : IDisposable
     private IUnified2mHydrologySource? _unified2mHydrology;
     private int _unified2mHydrologyRevision;
     private int _weatherResetRevision = -1;
-    private long _ecoSpinUpFocusL3X;
-    private long _ecoSpinUpFocusL3Z;
-    private int _hasEcoSpinUpFocus;
     private WatershedTickWeatherFrameBuilder? _baselineAutoFrameBuilder;
     private int _baselineAutoResetRevision = -1;
     private readonly ConcurrentDictionary<(int SubX, int SubZ), EquilibriumCanopyProfile> _equilibriumCanopyCache = new();
@@ -562,6 +427,7 @@ public sealed class TerrainField : IDisposable
             valleyDatumAslMeters: ValleyDatumAslMeters);
         LocalFluvialErosion = new LocalFluvialErosionField(this);
         LocalFluvialErosion.StageBCoverage.SubBasinCommitted += OnStageBSubBasinCommitted;
+        LocalFluvialErosion.StageBCoverage.NeighborhoodBasinReady += OnStageBSubBasinCommitted;
         DynamicWater = new DynamicWaterField(this, Geology);
     }
 
@@ -591,7 +457,7 @@ public sealed class TerrainField : IDisposable
 
     /// <summary>
     /// Fast macro-horizon Stage A elevation without invoking fine 2 m <see cref="LocalFluvialErosion"/>
-    /// sub-basin solves; intended for distant far-horizon meshes (0.3–3.8 km) and far impostor placement.
+    /// sub-basin solves; intended for distant far-horizon meshes (0.3â€“3.8 km) and far impostor placement.
     /// </summary>
     public Meter SampleMacroElevationMeters(Meter xMeters, Meter zMeters)
         => RawElevationAt(xMeters, zMeters);
@@ -783,7 +649,7 @@ public sealed class TerrainField : IDisposable
         => Ecohydrology.GetCellFeatures(subX, subZ, materializeIfCompacted);
 
     /// <summary>
-    /// Fast O(1) far-ring canopy summary for distant unvisited L3 (54 m) cells (0.5–3.8 km billboard rings).
+    /// Fast O(1) far-ring canopy summary for distant unvisited L3 (54 m) cells (0.5â€“3.8 km billboard rings).
     /// Returns the exact live/compacted cell summary when the cell already exists in <see cref="Ecohydrology"/>;
     /// otherwise evaluates equilibrium Peet (1981) guild LAI and seasonal phenology/curing from a single
     /// center-point site stencil without triggering 300-yr spin-up, Stage B solves, or persistent allocations.
@@ -1239,26 +1105,15 @@ public sealed class TerrainField : IDisposable
         => Unified2mHydrology is ISurfaceWaterColumns columns
             ? columns.SampleSurfaceIceMeters(xMeters, zMeters) : Meter.Zero;
 
-    internal void PublishWaterInputs()
+    internal void ApplyWaterInputs(WaterColumnInput[] inputs)
     {
-        if (Unified2mHydrology is ISurfaceWaterColumns columns)
-            columns.PublishResidentHydrology();
-    }
-
-    internal void ApplyWaterDepth2m(Meter xMeters, Meter zMeters, Meter depthMeters,
-        Meter? targetSurfaceMeters, Fraction? coverageFrac = null)
-    {
-        if (Unified2mHydrology is not ISurfaceWaterColumns columns ||
-            !columns.ApplyWaterDepth2m(xMeters,zMeters,depthMeters,targetSurfaceMeters + ValleyDatumAslMeters,coverageFrac ?? Fraction.One))
-            throw new InvalidOperationException("A water input requires a loaded watershed column.");
+        if (inputs.Length == 0) return;
+        var source = Unified2mHydrology;
+        if (source == null && inputs[0].Kind is WaterInputKind.Earth or WaterInputKind.Obstacle)
+            return; // Terrain-only worlds have no hydraulic state.
+        if (source is not ISurfaceWaterColumns columns || !columns.TryApplyInputs(inputs))
+            throw new WaterInputUnavailableException();
         Interlocked.Increment(ref _unified2mHydrologyRevision);
-    }
-
-    internal void ApplyObstacleHeight2m(Meter xMeters, Meter zMeters, Meter signedHeightMeters)
-    {
-        if (Unified2mHydrology is ISurfaceWaterColumns columns &&
-            columns.ApplyObstacleHeight2m(xMeters, zMeters, signedHeightMeters))
-            Interlocked.Increment(ref _unified2mHydrologyRevision);
     }
 
     /// <summary>
@@ -1271,6 +1126,11 @@ public sealed class TerrainField : IDisposable
         if (unified is null)
             return;
 
+        if (unified is ISurfaceWaterColumns)
+        {
+            ApplyWaterInputs(new[] { new WaterColumnInput(WaterInputKind.Earth, xMeters, zMeters, deltaElevMeters) });
+            return;
+        }
         unified.ApplyTerrainDelta2m(xMeters, zMeters, deltaElevMeters);
         Interlocked.Increment(ref _unified2mHydrologyRevision);
     }

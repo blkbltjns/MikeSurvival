@@ -17,7 +17,7 @@ namespace MikeSurvival.Godot;
 /// hot-reload and uniform tuning, runtime .glb/.gltf asset swapping, terrain
 /// texture reloads, PlacementTuning adjustments with fast local cell rebuilds,
 /// and live prop staging with exact terrain-relative transform readback.</summary>
-public sealed class LiveDevBridge : IDisposable
+public sealed partial class LiveDevBridge : IDisposable
 {
     private sealed class PendingRequest
     {
@@ -223,6 +223,8 @@ public sealed class LiveDevBridge : IDisposable
     /// <summary>Drains queued HTTP commands and ticks pending frame captures on Godot's main thread.</summary>
     public void DrainOnMainThread()
     {
+        ExpireVisualLease();
+        PumpVisualFreeze();
         if (_disposed) return;
 
         // Refresh staged prop local positions ONLY when the floating origin rebases (using cached GroundY, zero main-thread terrain solves!).
@@ -310,6 +312,8 @@ public sealed class LiveDevBridge : IDisposable
     {
         TcpClient ctx = req.Client;
         string path = req.Path.Length == 0 ? "/" : req.Path.ToLowerInvariant();
+        if (HandleVisualRequest(req, path))
+            return;
         if (path == "/" || path == "/status")
         {
             SendJson(ctx, 200, _main.BridgeGetStatus(_stagedProps.Count));
@@ -1408,6 +1412,7 @@ public sealed class LiveDevBridge : IDisposable
     public void Dispose()
     {
         if (_disposed) return;
+        ReleaseVisualLease();
         _disposed = true;
         _running = false;
         try { _listener.Stop(); } catch { }

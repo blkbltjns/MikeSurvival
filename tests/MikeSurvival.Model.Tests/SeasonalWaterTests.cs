@@ -6,6 +6,58 @@ namespace MikeSurvival.Model.Tests;
 public sealed class SeasonalWaterTests
 {
     [Fact]
+    public void MorningShortwave_MeltsSnowAndIceOnOpposingSlopesAndClosesTheWaterBudget()
+    {
+        // ClearWarm has uniform weather across this lattice. The low morning sun
+        // illuminates the east slope directly and the west slope by sky light alone.
+        var weather = new RockiesWeatherModel(20260412, startDayOfYear: Fraction.Of(170),
+            startHourOfDay: HourOfDay.Hours(7.5)) { Override = RockiesWeatherOverride.ClearWarm };
+        const int side = WatershedExperiment.Side;
+        var basin = new WatershedExperiment((x, z) =>
+        {
+            double nx = x < 10 ? -90.0 / 127 : x < 20 ? 0 : 90.0 / 127;
+            return new UnifiedCell2mStatic(Meter.Create(2800), Meter.Create(z >= 20 ? 1 : 0),
+                Fraction.Of(nx), Fraction.Of(Math.Sqrt(1 - nx*nx)), Fraction.Zero,
+                Fraction.Zero, Fraction.One, LeafAreaIndex.Zero, Meter.Zero, true, Meter.Create(0.02));
+        });
+        for (int i = 0; i < basin.Initial.Length; i++)
+            basin.Initial[i] = i / side < 10 ? WatershedExperiment.Store(snow: 0.04)
+                : i / side < 20 ? new UnifiedCell2mDynamic(Meter.Zero, Meter.Zero, Meter.Zero, Meter.Zero,
+                    Fraction.Zero, Fraction.Zero, Meter.Zero, Meter.Zero, Meter.Create(0.04))
+                : WatershedExperiment.Store(soil: 0.207);
+
+        using var gpu = new GpuWatershedCompute();
+        gpu.LoadSubBasin(basin.Grid, basin.Initial);
+        gpu.AdvanceCanonicalMinutes(1, weather, WorldTimeSeconds.Zero);
+        var end = gpu.ReadBackFullDynamicState();
+        basin.AssertWaterBalance(end);
+        foreach (int x in new[] { 5, 15, 25 })
+        {
+            int i = 5 * side + x;
+            var bed = basin.Grid.Cells[i];
+            var sample = weather.SampleAt(Meter.Zero, Meter.Zero, bed.ElevAslMeters,
+                WorldTimeSeconds.Zero, bed.NormalX, bed.NormalY, bed.NormalZ);
+            double sunlight = sample.SolarRadiationWPerM2.ToDisplayDouble();
+            double temperature = sample.AirTempC.Celsius().ToDisplayDouble();
+            Assert.True(temperature > 0 && sunlight > 0);
+            // No canopy or outlet on this snow-covered rock. The atmospheric
+            // debit is sublimation, leaving the rest of the SWE loss as melt.
+            double meltedMm = (basin.Initial[i].SweMeters - end[i].SweMeters - end[i].LossAccumMeters)
+                .Meters().ToDisplayDouble() * 1000;
+            double expectedMm = (4.5 + .008 * sunlight) * temperature / 1440;
+            Assert.InRange(Math.Abs(meltedMm - expectedMm), 0, .00005);
+        }
+
+        int ice = 15 * side, soil = 25 * side;
+        Assert.True(end[ice+25].IceThicknessMeters < end[ice+15].IceThicknessMeters);
+        Assert.True(end[ice+15].IceThicknessMeters < end[ice+5].IceThicknessMeters);
+        // A minute of soil evaporation can be less than the micrometre
+        // resolution of Meter comparisons. Compare the unrounded ledger.
+        Assert.True(end[soil+25].LossAccumMeters.Meters() > end[soil+15].LossAccumMeters.Meters());
+        Assert.True(end[soil+15].LossAccumMeters.Meters() > end[soil+5].LossAccumMeters.Meters());
+    }
+
+    [Fact]
     public void ColdLoadAndSeasonalReplay_KeepOpenRockCanopyEmptyThroughWinterAndThaw()
     {
         const int side = 16;

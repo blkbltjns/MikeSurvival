@@ -198,13 +198,13 @@ public sealed class VulkanGpuComputeTests
         const int width = 64;
         const int inlet = 12 * width + 9;
         const int secondInlet = 12 * width + 11;
-        const int mouth = 45 * width + 38;
+        const int mouth = 45 * width + width - 1;
         var area = AreaM2.SquareMeters(width * width * 4);
         var descriptor = new UnifiedSubBasinDescriptor(
             UnifiedSubBasinId.FromPourPoint(1, 1),
             Meter.Create(-27), Meter.Create(-27), width, width, WorldGrid.L0Meters, area, area,
-            width * width, 38, 45, Meter.Create(2847), Meter.Create(2850), Meter.Create(2847),
-            outflowCells: new[] { mouth, mouth + 1 },
+            width * width, width - 1, 45, Meter.Create(2847), Meter.Create(2850), Meter.Create(2847),
+            outflowCells: new[] { mouth, mouth + width },
             outletControlAslMeters: Meter.Create(2846), outletControlDistanceMeters: WorldGrid.L0Meters,
             outletStepX: 1);
         static UnifiedCell2mStatic Rock(double elevation) => new(
@@ -212,9 +212,9 @@ public sealed class VulkanGpuComputeTests
             Fraction.Zero, Fraction.One, LeafAreaIndex.Of(Fraction.Zero), Meter.Zero, true, Meter.Create(0.008));
         var cells = new UnifiedCell2mStatic[width * width];
         Array.Fill(cells, Rock(2850));
-        cells[inlet] = cells[secondInlet] = cells[mouth] = cells[mouth + 1] = Rock(2847);
+        cells[inlet] = cells[secondInlet] = cells[mouth] = cells[mouth + width] = Rock(2847);
         var initial = new UnifiedCell2mDynamic[cells.Length];
-        initial[mouth] = initial[mouth + 1] = new UnifiedCell2mDynamic(
+        initial[mouth] = initial[mouth + width] = new UnifiedCell2mDynamic(
             Meter.Zero, Meter.Zero, Meter.Create(0.5), Meter.Zero,
             Fraction.Zero, Fraction.Zero, Meter.Zero, Meter.Zero);
 
@@ -228,7 +228,7 @@ public sealed class VulkanGpuComputeTests
             Assert.Equal(descriptor.OutflowCells, gpu.ActiveDescriptor!.OutflowCells);
             gpu.PublishResidentHydrology();
             // Distant wet and dry cells must both be readable in the same snapshot.
-            Assert.True(gpu.TrySampleSurfaceStageAt(Meter.Create(50), Meter.Create(64), out Meter remote));
+            Assert.True(gpu.TrySampleSurfaceStageAt(Meter.Create(100), Meter.Create(64), out Meter remote));
             Assert.InRange(remote.Meters().ToDisplayDouble(), 2847.499, 2847.501);
             Assert.True(gpu.TrySampleAt(Meter.Create(-8), Meter.Create(-2), out _, out _, out Meter dry,
                 out _, out _, out _));
@@ -254,8 +254,8 @@ public sealed class VulkanGpuComputeTests
             Assert.InRange(stage.Meters().ToDisplayDouble(),2847.112,2847.113);
             Assert.InRange(state[inlet].SurfaceDepthMeters.Meters().ToDisplayDouble()*4,0.449,0.451);
             Assert.InRange(state[secondInlet].SurfaceDepthMeters.Meters().ToDisplayDouble()*4,0.149,0.151);
-            double exported=(state[mouth].LossAccumMeters+state[mouth+1].LossAccumMeters).Meters().ToDisplayDouble()*4;
-            double stored=(state[mouth].SurfaceDepthMeters+state[mouth+1].SurfaceDepthMeters).Meters().ToDisplayDouble()*4;
+            double exported=(state[mouth].LossAccumMeters+state[mouth+width].LossAccumMeters).Meters().ToDisplayDouble()*4;
+            double stored=(state[mouth].SurfaceDepthMeters+state[mouth+width].SurfaceDepthMeters).Meters().ToDisplayDouble()*4;
             Assert.True(exported>3.9);
             Assert.InRange(stored+exported,3.999,4.001);
         }
@@ -264,7 +264,7 @@ public sealed class VulkanGpuComputeTests
         gpu.RunWinterSpinupGpu(weather,startDayOfYear:274,targetDayOfYear:274,
             targetHourOfDay:2.0/60,targetWorldTimeSec:120);
         var spun=gpu.ReadBackFullDynamicState();
-        foreach(int i in new[]{inlet,secondInlet,mouth,mouth+1})
+        foreach(int i in new[]{inlet,secondInlet,mouth,mouth+width})
             Assert.Equal(replayed[i].SurfaceDepthMeters,spun[i].SurfaceDepthMeters);
     }
 

@@ -13,6 +13,17 @@ The publication identifies controls with a resolved erosion patch. The
 this flag to register the fine erosion departures against their parent
 mean, without applying a second coarse grade to a sampled column.
 
+The hydraulic bed B includes the footprint average of player earthworks
+and solid obstacles. The display retains each affected parent's original
+static elevation on its first edit, sharing that sparse record across
+residency changes. Subtract the actual change of that elevation from B
+only for terrain registration. Compare this natural control bed to the
+point elevation without local earthwork. Both include natural mobile
+material. Interpolate their difference and apply it to the edited ground.
+This preserves a local cut or fill at its own coordinates. A placed log
+or boulder displaces water and appears through its own geometry. Its
+footprint average never lifts the surrounding terrain.
+
 ## Surface and depth
 
 The aim is to preserve liquid volume and still-water equilibrium when drawing a sloping wet front. Follow the wet/dry reconstruction principles of [Bollermann et al.](https://doi.org/10.1007/s10915-012-9677-5) and [finite-volume reconstruction on rectangular grids](https://doi.org/10.1016/j.apnum.2024.01.012). The local affine fits and slope choices here are display assumptions [D].

@@ -20,52 +20,76 @@ public partial class TerrainStreamer3D
     // Keeping endpoints local makes the same cut identical in adjacent tiles.
     private readonly record struct ShoreCut(int Center, float AX, float AZ, float BX, float BZ)
     {
-        public static ShoreCut Clip(int x, int z, double level, double dx, double dz)
+        public static void AddTriangle(List<ShoreCut> dst, int center, ReadOnlySpan<float> levels,
+            int a, int b, int c)
         {
-            // Clip dx*u + dz*v = level to [-1,1]^2. Solve for the axis
-            // with the greater rise so slopes remain bounded by one.
-            bool solveX = Math.Abs(dx) >= Math.Abs(dz);
-            double rise = solveX ? dx : dz;
-            double slope = -(solveX ? dz : dx) / rise;
-            double intercept = level / rise;
-            double lo = -1, hi = 1;
-            if (slope != 0)
-            {
-                double a = (-1 - intercept) / slope, b = (1 - intercept) / slope;
-                lo = Math.Max(lo, Math.Min(a, b));
-                hi = Math.Min(hi, Math.Max(a, b));
-            }
-            int center = (2 * z + 1) * ShoreEdtSide + 2 * x + 1;
-            float a0 = (float)(intercept + slope * lo), b0 = (float)(intercept + slope * hi);
-            return solveX ? new ShoreCut(center, a0, (float)lo, b0, (float)hi)
-                : new ShoreCut(center, (float)lo, a0, (float)hi, b0);
+            bool aboveA = levels[a] > 0f, aboveB = levels[b] > 0f, aboveC = levels[c] > 0f;
+            if (aboveA == aboveB && aboveA == aboveC) return;
+            // Move the lone vertex to A. Its incident edges each contain
+            // one endpoint of the exact contour on this terrain triangle.
+            if (aboveA == aboveB) (a, c) = (c, a);
+            else if (aboveA == aboveC) (a, b) = (b, a);
+            float tb = levels[a] / (levels[a] - levels[b]);
+            float tc = levels[a] / (levels[a] - levels[c]);
+            int x = a % 3, z = a / 3;
+            dst.Add(new ShoreCut(center,
+                x - 1 + tb * (b % 3 - x), z - 1 + tb * (b / 3 - z),
+                x - 1 + tc * (c % 3 - x), z - 1 + tc * (c / 3 - z)));
         }
 
-        public void RefineDistances(double[] distances)
+        private const int Tile = 4;
+        private const int Count = (ShoreEdtSide + Tile - 1) / Tile;
+
+        public static void Apply(ReadOnlySpan<ShoreCut> cuts, double[] distances)
+        {
+            if (cuts.IsEmpty) return;
+            // A tile cannot improve if its maximum EDT distance is already
+            // below the distance to the entire control square.
+            var maxima = ArrayPool<int>.Shared.Rent(Count * Count);
+            try
+            {
+                Array.Clear(maxima, 0, Count * Count);
+                for (int z = 0; z < ShoreEdtSide; z++)
+                for (int x = 0; x < ShoreEdtSide; x++)
+                {
+                    ref int upper = ref maxima[(z / Tile) * Count + x / Tile];
+                    upper = Math.Max(upper, (int)distances[z * ShoreEdtSide + x]);
+                }
+                foreach (var cut in cuts) cut.RefineDistances(distances, maxima);
+            }
+            finally { ArrayPool<int>.Shared.Return(maxima); }
+        }
+
+        private void RefineDistances(double[] distances, int[] maxima)
         {
             const int side = ShoreEdtSide;
-            const int range = 6 * 4 + 1; // 6 m from either edge of the square.
+            const int range = 6 * 4 + 1;
             int cx = Center % side, cz = Center / side;
-            int left = Math.Max(-cx, -range), right = Math.Min(side - 1 - cx, range);
-            int top = Math.Max(-cz, -range), bottom = Math.Min(side - 1 - cz, range);
+            int left = Math.Max(0, cx - range) / Tile, right = Math.Min(side - 1, cx + range) / Tile;
+            int top = Math.Max(0, cz - range) / Tile, bottom = Math.Min(side - 1, cz + range) / Tile;
             float dx = BX - AX, dz = BZ - AZ;
             float lengthSq = dx * dx + dz * dz;
             float invLengthSq = lengthSq > 0 ? 1f / lengthSq : 0;
-            for (int z = top; z <= bottom; z++)
+            for (int j = top; j <= bottom; j++)
+            for (int i = left; i <= right; i++)
             {
-                int row = Center + z * side;
-                int minZ = Math.Max(0, Math.Abs(z) - 1);
-                float v = z - AZ;
-                for (int x = left; x <= right; x++)
+                int x0 = i * Tile - cx, z0 = j * Tile - cz;
+                int mx = Math.Max(0, Math.Max(x0 - 1, -x0 - Tile));
+                int mz = Math.Max(0, Math.Max(z0 - 1, -z0 - Tile));
+                if (mx * mx + mz * mz >= maxima[j * Count + i]) continue;
+                int x1 = Math.Min(x0 + Tile, side - cx), z1 = Math.Min(z0 + Tile, side - cz);
+                for (int z = z0; z < z1; z++)
                 {
-                    // The distance to this square bounds that to its cut.
-                    int minX = Math.Max(0, Math.Abs(x) - 1);
-                    ref double old = ref distances[row + x];
-                    if (old <= minZ * minZ + minX * minX) continue;
-                    float u = x - AX;
-                    float t = Math.Clamp((u * dx + v * dz) * invLengthSq, 0f, 1f);
-                    float ex = u - t * dx, ez = v - t * dz;
-                    old = Math.Min(old, ex * ex + ez * ez);
+                    int row = Center + z * side;
+                    float v = z - AZ;
+                    for (int x = x0; x < x1; x++)
+                    {
+                        float u = x - AX;
+                        float t = Math.Clamp((u * dx + v * dz) * invLengthSq, 0f, 1f);
+                        float ex = u - t * dx, ez = v - t * dz;
+                        ref double old = ref distances[row + x];
+                        old = Math.Min(old, ex * ex + ez * ez);
+                    }
                 }
             }
         }
@@ -74,10 +98,126 @@ public partial class TerrainStreamer3D
     private static bool UsesShoreProjection(TerrainField field, int lod, int gridStep, bool ready)
         => ready && lod <= 2 && gridStep == 1 && field.Unified2mHydrology is IWaterControlSource;
 
-    // One byte per metre selects geometry. A bitset marks open posts, followed
-    // by the sparse array of 5 mm contours through partially open squares.
-    private static byte[] ReadShoreSupport(TerrainField field, CellCoord coord, int lod, int gridStep, bool ready)
+    // One ground sample per post for both the snow contact test and the
+    // mesh, including the halo needed to measure cross-cell distances.
+    private sealed class RegisteredGround
     {
+        private const int ControlSide = ShoreSide * 2;
+        private readonly TerrainField _field;
+        private readonly double _x0, _z0;
+        private readonly float[] _offsets = new float[ControlSide * ControlSide];
+        private readonly float[] _posts = new float[ShoreEdtSide * ShoreEdtSide];
+
+        public RegisteredGround(TerrainField field, Meter west, Meter north, ReadOnlySpan<WaterVisualCell> cells)
+        {
+            _field = field;
+            _x0 = west.Meters().ToDisplayDouble();
+            _z0 = north.Meters().ToDisplayDouble();
+            Array.Fill(_posts, float.NaN);
+            bool hasBedEdits = field.DynamicWater.HasBedEdits;
+
+            // Fine departures are defined relative to the containing
+            // parent mean. Register them at the actual control centres.
+            for (int z = 0; z < ControlSide; z++)
+            for (int x = 0; x < ControlSide; x++)
+            {
+                int k = z * ControlSide + x;
+                ref readonly var c = ref cells[k];
+                if (!c.RegisterPointBed) continue;
+                int px = 2 * x + 1, pz = 2 * z + 1;
+                Meter point = Sample(px, pz);
+                Meter unedited = hasBedEdits
+                    ? point - field.DynamicWater.SampleBedDeltaMeters(
+                        Meter.Create(_x0 + px * 0.25), Meter.Create(_z0 + pz * 0.25))
+                    : point;
+                float shift = (float)c.BedRegistrationOffsetMeters(unedited).Meters().ToDisplayDouble();
+                _offsets[k] = shift;
+                _posts[pz * ShoreEdtSide + px] = (float)(point.Meters().ToDisplayDouble() + shift);
+            }
+        }
+
+        private Meter Sample(int x, int z)
+            => _field.ElevationAt(Meter.Create(_x0 + x * 0.25), Meter.Create(_z0 + z * 0.25));
+
+        public float Height(int x, int z)
+        {
+            ref float h = ref _posts[z * ShoreEdtSide + x];
+            if (!float.IsNaN(h)) return h;
+            // Odd posts are control centres. Even posts lie on a shared
+            // edge or corner. Preserve the intervening point relief.
+            int k = ((z - 1) >> 1) * ControlSide + ((x - 1) >> 1);
+            int dx = 1 - (x & 1), dz = (1 - (z & 1)) * ControlSide;
+            float shift = 0.25f * (_offsets[k] + _offsets[k + dx] + _offsets[k + dz] + _offsets[k + dx + dz]);
+            return h = (float)(Sample(x, z).Meters().ToDisplayDouble() + shift);
+        }
+    }
+
+    private static float Plane(Meter center, Meter dx, Meter dz, int x, int z)
+        => (float)center.Meters().ToDisplayDouble() + 0.5f *
+           (x * (float)dx.Meters().ToDisplayDouble() + z * (float)dz.Meters().ToDisplayDouble());
+
+    // Same registration as dynamic_water.gdshader. A connected interval
+    // gets a single translation so registration cannot add a hydraulic step.
+    private static float ExposureAboveGround(ReadOnlySpan<WaterVisualCell> cells,
+        int index, int x, int z, float ground)
+    {
+        ref readonly var c = ref cells[index];
+        float eta = Plane(c.CenterStageMeters, c.StageRiseXMeters, c.StageRiseZMeters, x, z);
+        float depth = Plane(c.CenterSignedDepthMeters, c.DepthRiseXMeters, c.DepthRiseZMeters, x, z);
+        float highest = -depth;
+        if (depth > 0f && (x != 0 || z != 0))
+        {
+            const int side = 2 * ShoreSide;
+            Span<Vector2> intervals = stackalloc Vector2[3];
+            int count = 0;
+            for (int j = 0; j <= Math.Abs(z); j++)
+            for (int i = 0; i <= Math.Abs(x); i++)
+            {
+                if (i == 0 && j == 0) continue;
+                ref readonly var other = ref cells[index + x * i + z * j * side];
+                int u = i == 0 ? x : -x, v = j == 0 ? z : -z;
+                float h = Plane(other.CenterSignedDepthMeters, other.DepthRiseXMeters, other.DepthRiseZMeters, u, v);
+                if (h <= 0f) continue;
+                float trace = Plane(other.CenterStageMeters, other.StageRiseXMeters, other.StageRiseZMeters, u, v) - eta;
+                intervals[count++] = new Vector2(trace - h, trace);
+            }
+            float low = -depth, high = 0f;
+            for (int pass = 0; pass < count; pass++)
+            for (int i = 0; i < count; i++)
+            {
+                Vector2 interval = intervals[i];
+                if (interval.X >= high || interval.Y <= low) continue;
+                low = Math.Min(low, interval.X);
+                high = Math.Max(high, interval.Y);
+                highest = Math.Max(highest, interval.X);
+            }
+        }
+        return Math.Min(eta - ground, -highest);
+    }
+
+    // One byte per metre selects geometry. Open-post bits and exact triangle cuts follow.
+    private static bool SameShoreFootprint(byte[] previous, byte[] current)
+    {
+        if (previous.Length == 0 || current.Length == 0)
+            return previous.Length == current.Length;
+        // Refined(-1..54) reads one adjacent metre in each direction.
+        // The rest of the seven-metre halo only controls the snow taper.
+        for (int z = -2; z < CellSpanM + 2; z++)
+        {
+            int first = (z + ShorePadM) * ShoreSide + ShorePadM - 2;
+            if (!previous.AsSpan(first, CellSpanM + 4).SequenceEqual(current.AsSpan(first, CellSpanM + 4)))
+                return false;
+        }
+        return true;
+    }
+
+    private static byte[] ReadShoreSupport(TerrainField field, CellCoord coord, int lod, int gridStep, bool ready)
+        => ReadShoreSupport(field, coord, lod, gridStep, ready, out _);
+
+    private static byte[] ReadShoreSupport(TerrainField field, CellCoord coord, int lod, int gridStep, bool ready,
+        out RegisteredGround ground)
+    {
+        ground = null!;
         if (!UsesShoreProjection(field, lod, gridStep, ready) || field.Unified2mHydrology is not IWaterControlSource source)
             return Array.Empty<byte>();
 
@@ -87,35 +227,55 @@ public partial class TerrainStreamer3D
         var buffer = ArrayPool<WaterVisualCell>.Shared.Rent(side * side);
         try
         {
+            var cells = buffer.AsSpan(0, side * side);
             WaterVisualCell.ProjectRegion(source.CaptureWaterControls(), west - pad, north - pad,
-                field.ValleyDatumAslMeters, side, buffer.AsSpan(0, side * side));
+                field.ValleyDatumAslMeters, side, cells);
             byte[] support = Array.Empty<byte>();
             var cuts = new List<ShoreCut>();
-            double threshold = SnowpackPhysics.OpenWaterSnowMeltDepthMeters.Meters().ToDisplayDouble();
+            float threshold = (float)SnowpackPhysics.OpenWaterSnowMeltDepthMeters.Meters().ToDisplayDouble();
+            Span<float> levels = stackalloc float[9];
             for (int z = 0; z < side; z++)
             for (int x = 0; x < side; x++)
             {
-                ref readonly var control = ref buffer[z * side + x];
+                int k = z * side + x;
+                ref readonly var control = ref cells[k];
                 if (control.MeanDepthMeters.Meters() <= Fraction.Zero) continue;
-                if (support.Length == 0) support = new byte[ShoreBytes];
+                if (support.Length == 0)
+                {
+                    support = new byte[ShoreBytes];
+                    ground = new RegisteredGround(field, west - pad, north - pad, cells);
+                }
                 support[(z >> 1) * ShoreSide + (x >> 1)] = 1;
 
-                // Use the same one-sided signed depth as the visible surface.
-                // A flat cell stage minus a separate point bed can turn a thin
-                // film into a deep stripe on a slope. Do not cross a dry face.
+                // Only geometry selection needs the outer control ring. It
+                // lies at least 6.5 m away, beyond the 6 m distance limit.
+                if (x == 0 || z == 0 || x == side - 1 || z == side - 1) continue;
                 double h = control.CenterSignedDepthMeters.Meters().ToDisplayDouble();
                 double dx = 0.5 * control.DepthRiseXMeters.Meters().ToDisplayDouble();
                 double dz = 0.5 * control.DepthRiseZMeters.Meters().ToDisplayDouble();
-                double radius = Math.Abs(dx) + Math.Abs(dz);
-                if (h + radius <= threshold) continue;
-                if (h - radius <= threshold)
-                    cuts.Add(ShoreCut.Clip(x, z, threshold - h, dx, dz));
+                if (h + Math.Abs(dx) + Math.Abs(dz) <= threshold) continue;
+
+                int center = (2 * z + 1) * ShoreEdtSide + 2 * x + 1;
+                int count = 0;
                 for (int j = -1; j <= 1; j++)
                 for (int i = -1; i <= 1; i++)
                 {
-                    if (h + i * dx + j * dz <= threshold) continue;
-                    int q = (2 * z + 1 + j) * ShoreEdtSide + 2 * x + 1 + i;
+                    float bed = ground.Height(2 * x + i + 1, 2 * z + j + 1);
+                    float level = ExposureAboveGround(cells, k, i, j, bed) - threshold;
+                    levels[4 + j * 3 + i] = level;
+                    if (level <= 0f) continue;
+                    count++;
+                    int q = center + j * ShoreEdtSide + i;
                     support[ShoreMaskOffset + (q >> 3)] |= (byte)(1 << (q & 7));
+                }
+
+                if (count == 0 || count == 9) continue;
+                for (int j = 0; j < 2; j++)
+                for (int i = 0; i < 2; i++)
+                {
+                    int a = j * 3 + i;
+                    ShoreCut.AddTriangle(cuts, center, levels, a, a + 1, a + 3);
+                    ShoreCut.AddTriangle(cuts, center, levels, a + 1, a + 4, a + 3);
                 }
             }
             if (cuts.Count != 0)
@@ -138,35 +298,34 @@ public partial class TerrainStreamer3D
     {
         private const int Side = 4 * CellSpanM + 1;
         private const int EdtSide = ShoreEdtSide;
-        private readonly TerrainField _field;
-        private readonly double _minX, _minZ;
         private readonly byte[] _support;
-        private readonly int _outer;
+        private readonly RegisteredGround _ground;
+        private readonly int _outer, _corners;
         private readonly int[] _ids = new int[Side * Side];
-        private readonly float[] _bed = new float[(Side + 2) * (Side + 2)];
+        private readonly List<int> _skirtSources = new();
         private int _extra;
         private double[] _distSq = null!;
 
-        public ShoreMesh(TerrainField field, double minX, double minZ, byte[] support, byte edgeMask)
+        public ShoreMesh(byte[] support, ushort edgeMask, RegisteredGround ground)
         {
-            _field = field;
-            _minX = minX;
-            _minZ = minZ;
             _support = support;
+            _ground = ground;
             _outer = (edgeMask | (edgeMask >> 4)) & 15;
-            Array.Fill(_bed, float.NaN);
+            _corners = edgeMask >> 8;
         }
 
         private bool Wet(int x, int z) => _support[(z + ShorePadM) * ShoreSide + x + ShorePadM] != 0;
-
-        public bool TouchesWetSquare(int x, int z)
-            => Wet(x, z) || Wet(x - 1, z) || Wet(x, z - 1) || Wet(x - 1, z - 1);
 
         private bool Refined(int x, int z)
         {
             if ((x < 0 && (_outer & 1) != 0) || (x >= CellSpanM && (_outer & 2) != 0)
                 || (z < 0 && (_outer & 4) != 0) || (z >= CellSpanM && (_outer & 8) != 0))
                 return false;
+            if ((x < 0 || x >= CellSpanM) && (z < 0 || z >= CellSpanM))
+            {
+                int corner = (x < 0 ? 0 : 1) + (z < 0 ? 0 : 2);
+                if ((_corners & (1 << corner)) != 0) return false;
+            }
             // One dry transition square on each side keeps a coarse chord out
             // of the control itself. This is a mesh selection, not an inundation.
             for (int j = z - 1; j <= z + 1; j++)
@@ -185,18 +344,11 @@ public partial class TerrainStreamer3D
 
         public void RefineDistances()
         {
-            foreach (var cut in MemoryMarshal.Cast<byte, ShoreCut>(_support.AsSpan(ShoreBytes)))
-                cut.RefineDistances(_distSq);
+            ShoreCut.Apply(MemoryMarshal.Cast<byte, ShoreCut>(_support.AsSpan(ShoreBytes)), _distSq);
         }
 
         private float Height(int x, int z)
-        {
-            ref float h = ref _bed[(z + 1) * (Side + 2) + x + 1];
-            if (float.IsNaN(h))
-                h = (float)_field.ElevationAt(Meter.Create(_minX + x * 0.25), Meter.Create(_minZ + z * 0.25))
-                    .Meters().ToDisplayDouble();
-            return h;
-        }
+            => _ground.Height(x + 4 * ShorePadM, z + 4 * ShorePadM);
 
         public bool Emit(int x, int z, int firstExtra, List<int> triangles)
         {
@@ -234,11 +386,31 @@ public partial class TerrainStreamer3D
             return true;
         }
 
+        // Emit after the entire top surface has assigned its quarter-post IDs.
+        // A chord between the metre endpoints can span a channel as a wall.
+        public void EmitSkirt(List<int> indices, int topA, int topB, int botA, int botB)
+        {
+            int a = 4 * (topA / CellGridSide * Side + topA % CellGridSide);
+            int b = 4 * (topB / CellGridSide * Side + topB % CellGridSide);
+            int step = (b - a) / 4;
+            for (int k = 1; k < 4; k++)
+            {
+                int next = _ids[a + k * step] - 1;
+                if (next < 0) continue;
+                int bottom = CellGridSide * (CellGridSide + 4) + _extra + _skirtSources.Count;
+                _skirtSources.Add(next);
+                AddSkirtQuad(indices, topA, next, botA, bottom);
+                topA = next;
+                botA = bottom;
+            }
+            AddSkirtQuad(indices, topA, topB, botA, botB);
+        }
+
         public void Complete(PreparedCell p)
         {
             if (_extra == 0) return;
             int first = p.Verts.Length;
-            int count = first + _extra;
+            int count = first + _extra + _skirtSources.Count;
             Array.Resize(ref p.Verts, count);
             Array.Resize(ref p.Normals, count);
             Array.Resize(ref p.Tangents, count * 4);
@@ -260,6 +432,7 @@ public partial class TerrainStreamer3D
                     int i = x / 4, j = z / 4;
                     if (!Refined(i, j) || !Refined(i - 1, j) || !Refined(i, j - 1) || !Refined(i - 1, j - 1))
                         continue;
+                    p.Verts[id].Y = Height(x, z);
                 }
                 else
                 {
@@ -284,6 +457,9 @@ public partial class TerrainStreamer3D
                 p.Custom2[a] = grad.X;
                 p.Custom2[a + 1] = grad.Y;
             }
+            for (int n = 0; n < _skirtSources.Count; n++)
+                CopySkirtVertex(_skirtSources[n], first + _extra + n, p.Verts, p.Normals, p.Tangents,
+                    p.Colors, p.Custom0, p.Custom1, p.Custom2, p.Custom3, p.Uvs, p.Uvs2);
         }
 
         private float Distance(int index) => MathF.Min(6f, 0.25f * MathF.Sqrt((float)_distSq[index]));
@@ -323,10 +499,17 @@ public partial class TerrainStreamer3D
         {
             _verts = p.Verts;
             _indices = p.Indices;
-            // Terrain triangles are in metre order. Skirts always follow them.
-            int end = _indices.Length - CellSpanM * 4 * 6;
+            // The first skirt triangle always uses a base-row bottom vertex
+            // as its second index, irrespective of boundary subdivision.
+            int end = _indices.Length;
             for (int k = 0; k < end; k += 3)
             {
+                int second = _indices[k + 1];
+                if (second >= CellGridSide * CellGridSide && second < CellGridSide * (CellGridSide + 4))
+                {
+                    end = k;
+                    break;
+                }
                 var sum = _verts[_indices[k]] + _verts[_indices[k + 1]] + _verts[_indices[k + 2]];
                 int square = (int)(sum.Z / 3f) * CellSpanM + (int)(sum.X / 3f);
                 _start[square + 1] += 3;
@@ -357,6 +540,14 @@ public partial class TerrainStreamer3D
                 return true;
             }
             return false;
+        }
+
+        internal Vector3 Point(int index) => _verts[index];
+
+        internal bool QuarterGrid(int x, int z)
+        {
+            int p = z * CellSpanM + x;
+            return _start[p + 1] - _start[p] == 4 * 4 * 6;
         }
 
         public bool TryHeight(float x, float z, out float y)

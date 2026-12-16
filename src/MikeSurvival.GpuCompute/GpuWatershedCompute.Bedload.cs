@@ -81,20 +81,17 @@ public sealed partial class GpuWatershedCompute : IMobileBedSource
     private readonly VulkanComputeDevice.GpuComputePipeline?[] _plBed = new VulkanComputeDevice.GpuComputePipeline?[2];
 
     // Stress-compacted bedload pass using the donor/gather lists enrolled during SWE Continuity.
-    private void RecordBedload(ResidentSubBasin basin, ReadOnlySpan<uint> pushConstants)
+    private void RecordBedload(ResidentSubBasin basin)
     {
         var vk = _vk!;
         var bedSet = basin.UsBed[basin.ActiveBank]!;
-        ReadOnlySpan<byte> pc = System.Runtime.InteropServices.MemoryMarshal.AsBytes(pushConstants);
         vk.BindPipeline(_plBed[0]!);
         vk.BindDescriptorSet(bedSet);
-        vk.PushConstants(pc);
         vk.DispatchIndirect(basin.BufAmrCtrl!, AmrBedDonorDispOffset);
         vk.ComputeListAddBarrier();
 
         vk.BindPipeline(_plBed[1]!);
         vk.BindDescriptorSet(bedSet);
-        vk.PushConstants(pc);
         vk.DispatchIndirect(basin.BufAmrCtrl!, AmrBedGatherDispOffset);
         vk.ComputeListAddBarrier(afterIndirect: true);
     }

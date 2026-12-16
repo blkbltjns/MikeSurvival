@@ -16,14 +16,21 @@ public sealed partial class GpuStageBCompute
         double baseM, double datum, uint[] config, float[] survey, float[] segments, GpuStepParams parameters)
     {
         var vk = _vk!;
+        var pace=vk.Background ? new BackgroundPacer(vk,_budget,input.BackgroundPending!) : null;
+        pace?.Wait();
         var basin = input.Basin;
         uint tx = (uint)grid.TilesX, ty = (uint)grid.TilesY;
         ulong plane = (ulong)grid.Count * sizeof(float);
         ulong tileBytes = (ulong)grid.Directory.Length * sizeof(uint);
         ulong bankBytes = PlanesPerBank * plane;
+        Exception DescriptorLimit(string message) => vk.Background
+            ? new StageBDeferredException(message,deviceLimit:true)
+            : new InvalidOperationException(message);
         if (bankBytes > vk.MaxStorageBufferRange)
-            throw new InvalidOperationException($"One packed watershed field bank needs {bankBytes} bytes. Device range is {vk.MaxStorageBufferRange}.");
+            throw DescriptorLimit($"One packed watershed field bank needs {bankBytes} bytes. Device range is {vk.MaxStorageBufferRange}.");
 
+        if (vk.Background)
+            vk.PreflightMemory(InitialWorkspaceBytes(grid, config.Length, survey.Length, segments.Length));
         var allocations = new List<GpuBuffer>();
         using var clasts = new ClastCapture(vk,input,grid.Count,baseM,grid.IsOwned,grid.Pack);
         long liveBytes = (long)clasts.Buffer.AllocatedBytes;
@@ -31,7 +38,7 @@ public sealed partial class GpuStageBCompute
         GpuBuffer Allocate(ulong bytes, ReadOnlySpan<byte> data = default, bool indirect = false)
         {
             if (bytes>vk.MaxStorageBufferRange)
-                throw new InvalidOperationException("Historical watershed buffer exceeds the Vulkan storage descriptor range.");
+                throw DescriptorLimit("Historical watershed buffer exceeds the Vulkan storage descriptor range.");
             var buffer = vk.CreateStorageBuffer(bytes,data,indirect:indirect);
             allocations.Add(buffer);
             liveBytes += (long)buffer.AllocatedBytes;
@@ -52,6 +59,7 @@ public sealed partial class GpuStageBCompute
         void ReadInto<T>(GpuBuffer buffer, ulong offset, T[] target) where T:unmanaged
         {
             vk.BufferGetData(buffer,offset,MemoryMarshal.AsBytes(target.AsSpan()));
+            pace?.Wait();
         }
         float[] ReadPlane(GpuBuffer buffer, int field)
         {
@@ -63,14 +71,22 @@ public sealed partial class GpuStageBCompute
         {
             var pages = new List<byte[]>();
             for (ulong offset=0; offset<used; offset+=ColumnPageBytes)
+            {
                 pages.Add(vk.BufferGetData(buffer,offset,Math.Min((ulong)ColumnPageBytes,used-offset)));
+                pace?.Wait();
+            }
             return pages;
         }
 
         const int steps = StageBPhysicsConstants.ErosionSteps;
-        int indirectWord = (16+2*steps+3)&~3;
+        const int indirectWord = BoundaryCommandWord;
         ulong indirectOffset = (ulong)indirectWord*sizeof(uint);
-        var stats = new uint[indirectWord+5];
+        var faces=basin.OutletFaces;
+        int words=BoundaryWords(faces.Count);
+        if ((ulong)words*sizeof(uint)>vk.MaxStorageBufferRange)
+            throw DescriptorLimit("Historical boundary ledger exceeds the device storage range.");
+        var stats = new uint[words];
+        StageBOutletResult[] outlets;
         stats[13]=steps;
         uint inBasinCount = (uint)grid.InBasinTiles.Length;
         uint inBasinGy = (inBasinCount + 65534u) / 65535u;
@@ -104,21 +120,7 @@ public sealed partial class GpuStageBCompute
             Release(structures);
             initial=ReadPlane(permanent,F_ZSURF);
 
-            int outlet=grid.Pack(basin.PourPointCellZ*grid.Width+basin.PourPointCellX);
-            if (basin.OutletStepX!=0 || basin.OutletStepZ!=0)
-            {
-                for(int d=0; d<8; d+=2)
-                    if (Dx8[d]==basin.OutletStepX && Dz8[d]==basin.OutletStepZ)
-                        parameters.OutletAxis=(uint)d;
-                if (parameters.OutletAxis>=8u)
-                    throw new InvalidOperationException("The surveyed outlet must cross a cell face.");
-            }
-            parameters.OutletControl=initial[outlet];
-            if (basin.OutletControlAslMeters is Meter control)
-            {
-                parameters.OutletControl=(float)(control.Meters().ToDisplayDouble()-datum-baseM);
-                parameters.OutletDistance=(float)basin.OutletControlDistanceMeters.Meters().ToDisplayDouble();
-            }
+            PrepareBoundary(grid,initial,datum,baseM,stats,ref parameters);
             parameters.InBasinTileCount = inBasinCount;
             var uniforms=Upload(new[]{parameters});
             var counters=Upload(stats,indirect:true);
@@ -148,11 +150,14 @@ public sealed partial class GpuStageBCompute
                 ulong previousUsed=used;
                 Span<byte> usedBytes=stackalloc byte[4];
                 vk.EndListAndRead(counters,20,usedBytes);
+                pace?.Done();
                 used=BitConverter.ToUInt32(usedBytes)*256UL;
                 if (used<=columns.SizeBytes) return;
                 ulong limit=Math.Min((ulong)basin.InBasinCellCount*1024UL,vk.MaxStorageBufferRange&~255u);
+                if (used>(ulong)basin.InBasinCellCount*1024UL)
+                    throw new InvalidOperationException($"Resolved columns exceed physical storage for {basin.InBasinCellCount} cells.");
                 if (used>limit)
-                    throw new InvalidOperationException($"Resolved columns need {used} bytes. Physical/descriptor limit is {limit}.");
+                    throw DescriptorLimit($"Resolved columns need {used} bytes. Device descriptor limit is {limit}.");
                 ulong nextSize=Math.Min(limit,Math.Max(columns.SizeBytes*2,((used+used/4+255UL)&~255UL)));
                 var oldColumns=columns;
                 var nextColumns=Allocate(nextSize);
@@ -171,6 +176,7 @@ public sealed partial class GpuStageBCompute
             void Begin()
             {
                 vk.ComputeListBegin();
+                pace?.Begin();
                 activePipeline=null;
                 first=true;
             }
@@ -191,16 +197,24 @@ public sealed partial class GpuStageBCompute
             }
             void DispatchCreep(uint ping,uint option)
             {
+                if (pace is not null && pace.Limit()) { End();Begin(); }
                 if (!first) vk.ComputeListAddBarrier();
                 first=false;
                 UsePipeline(_plCreep!);
-                vk.PushConstants(StepPushConstant(1,ping,option));
-                vk.Dispatch(inBasinGx,inBasinGy,1);
+                uint chunks = (uint)(used / 256UL);
+                vk.PushConstants(StepPushConstant(chunks,ping,option));
+                if (ping is >= 4 and < 8)
+                {
+                    var gridSize = CreepInteriorGrid(chunks);
+                    vk.Dispatch(gridSize.X,gridSize.Y,1);
+                }
+                else vk.Dispatch(inBasinGx,inBasinGy,1);
             }
             void End()
             {
                 vk.ComputeListEnd();
                 vk.SubmitAndSync();
+                pace?.Done();
             }
             void RunIter(uint init,uint sweep,bool refreshSurf)
             {
@@ -219,6 +233,10 @@ public sealed partial class GpuStageBCompute
                     if (iterations==0) DispatchInBasin(init,0,refreshSurf ? 1u : 0u);
                     for (uint pass=0; pass<batch; ++pass)
                     {
+                        if (pace is not null && pace.Limit())
+                        {
+                            End(); Begin(); UsePipeline(_plStep!);
+                        }
                         if (!first) vk.ComputeListAddBarrier(afterIndirect:pass>0);
                         first=false;
                         vk.PushConstants(StepPushConstant(27,pass&1u,0));
@@ -228,6 +246,7 @@ public sealed partial class GpuStageBCompute
                         vk.DispatchIndirect(counters,indirectOffset);
                     }
                     vk.EndListAndRead(counters,0,countBytes);
+                    pace?.Done();
                     if (BitConverter.ToUInt32(countBytes)==0) return;
                 }
                 throw new InvalidOperationException($"Historical watershed sweep {sweep} failed to converge.");
@@ -256,6 +275,10 @@ public sealed partial class GpuStageBCompute
                     }
                     for (int i=0;i<32;i++,epoch++)
                     {
+                        if (pace is not null && pace.Limit())
+                        {
+                            End(); Begin(); UsePipeline(_plStep!);
+                        }
                         if (!first) vk.ComputeListAddBarrier(afterIndirect:true);
                         first=false;
                         vk.PushConstants(StepPushConstant(26,0,epoch));
@@ -269,6 +292,7 @@ public sealed partial class GpuStageBCompute
                         if (used!=0) SweepIndirect(4);
                     }
                     vk.EndListAndRead(counters,0,countBytes);
+                    pace?.Done();
                     remaining=BitConverter.ToUInt32(countBytes);
                 }
             }
@@ -276,8 +300,7 @@ public sealed partial class GpuStageBCompute
             ReadInto(counters,0,stats);
             if (stats[11]!=0) throw new InvalidOperationException("Negative material store in bank relaxation.");
             float Value(int i) => BitConverter.UInt32BitsToSingle(stats[i]);
-            LastOutletIncisionMeters=Meter.Create(Value(4));
-            LastGeologicOutflowM3PerSec=DischargeM3PerSec.M3PerSec(Value(14));
+            outlets=ReadBoundary(grid,stats,parameters.BaseQ);
             LastMaxFluvialUndershootMeters=Meter.Create(Value(15));
             LastBankExchange=new BankExchangeDiagnostics(stats[2],stats[6],stats[7],stats[8],Value(9),Value(10));
             history=clasts.Complete();
@@ -303,12 +326,7 @@ public sealed partial class GpuStageBCompute
         }
 
         var result=PublishWatershed(input,grid,baseM,initial,bed,soil,grain,erod,fracture,
-            discharge,grid.Flags,columnPages,history);
-        for (int k=0;k<steps;++k)
-        {
-            result.SedimentExportVolumesM3[k]=VolumeM3.CubicMeters(BitConverter.UInt32BitsToSingle(stats[16+k]));
-            result.SedimentExportSizesMeters[k]=Meter.Create(BitConverter.UInt32BitsToSingle(stats[16+steps+k]));
-        }
+            discharge,grid.Flags,columnPages,history,outlets);
         return result;
     }
 }

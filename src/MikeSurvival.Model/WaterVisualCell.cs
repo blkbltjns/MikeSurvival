@@ -9,16 +9,18 @@ public readonly struct WaterControlSample
     public bool Available { get; }
     public bool HasRefinedBed { get; }
     public Meter BedAslMeters { get; }
+    public Meter SolidChangeMeters { get; }
     public Meter MeanDepthMeters { get; }
     public SpeedMps VelXMps { get; }
     public SpeedMps VelZMps { get; }
 
     public WaterControlSample(Meter bedAslMeters, Meter meanDepthMeters, SpeedMps velXMps, SpeedMps velZMps,
-        bool hasRefinedBed = false)
+        bool hasRefinedBed = false, Meter solidChangeMeters = default)
     {
         Available = true;
         HasRefinedBed = hasRefinedBed;
         BedAslMeters = bedAslMeters;
+        SolidChangeMeters = solidChangeMeters;
         MeanDepthMeters = meanDepthMeters;
         VelXMps = velXMps;
         VelZMps = velZMps;
@@ -43,7 +45,7 @@ public interface IWaterControlSource
 /// </summary>
 public readonly struct WaterVisualCell
 {
-    public bool HasRefinedBed { get; }
+    public bool RegisterPointBed { get; }
     public Meter CenterStageMeters { get; }
     public Meter StageRiseXMeters { get; }
     public Meter StageRiseZMeters { get; }
@@ -54,9 +56,20 @@ public readonly struct WaterVisualCell
     public SpeedMps VelXMps { get; }
     public SpeedMps VelZMps { get; }
 
-    private WaterVisualCell(in WaterControlSample sample, Meter datumAslMeters, in Equilibrium eq, Meter sx, Meter sz)
+    private readonly Meter _solidChangeMeters;
+
+    /// <summary>Correct the coarse grade using natural bed elevations only.
+    /// The point elevation excludes player earthwork and obstacle lift.</summary>
+    public Meter BedRegistrationOffsetMeters(Meter naturalPointBedMeters)
+        => RegisterPointBed
+            ? CenterStageMeters - CenterSignedDepthMeters - _solidChangeMeters - naturalPointBedMeters
+            : Meter.Zero;
+
+    private WaterVisualCell(in WaterControlSample sample, Meter datumAslMeters, in Equilibrium eq, Meter sx, Meter sz,
+        bool registerPointBed)
     {
-        HasRefinedBed = sample.HasRefinedBed;
+        RegisterPointBed = registerPointBed;
+        _solidChangeMeters = sample.SolidChangeMeters;
         MeanDepthMeters = sample.MeanDepthMeters;
         VelXMps = sample.VelXMps;
         VelZMps = sample.VelZMps;
@@ -169,6 +182,12 @@ public readonly struct WaterVisualCell
                     : default;
             }
 
+            // A shoreline region starts on a metre. A view block extends
+            // one control into its halo. Align both to the same metre,
+            // including negative coordinates and the far side of a seam.
+            Meter spacing = DynamicWaterField.CellSizeMeters * Fraction.Of(2);
+            int westPhase = (westMeters / spacing).FloorToInt() & 1;
+            int northPhase = (northMeters / spacing).FloorToInt() & 1;
             for (int z=0; z<n; ++z)
             for (int x=0; x<n; ++x)
             {
@@ -185,7 +204,13 @@ public readonly struct WaterVisualCell
                     sx = StageRise(controls[i-1],controls[i+1],states[j-1],states[j],states[j+1]);
                     sz = StageRise(controls[i-p],controls[i+p],states[j-m],states[j],states[j+m]);
                 }
-                output[z*n+x] = new WaterVisualCell(c, datumAslMeters, states[j], sx, sz);
+                int k = i - ((x + westPhase) & 1) - ((z + northPhase) & 1) * p;
+                bool register = c.HasRefinedBed && (
+                    controls[k].MeanDepthMeters.Meters() > Fraction.Zero ||
+                    controls[k+1].MeanDepthMeters.Meters() > Fraction.Zero ||
+                    controls[k+p].MeanDepthMeters.Meters() > Fraction.Zero ||
+                    controls[k+p+1].MeanDepthMeters.Meters() > Fraction.Zero);
+                output[z*n+x] = new WaterVisualCell(c, datumAslMeters, states[j], sx, sz, register);
             }
         }
         finally

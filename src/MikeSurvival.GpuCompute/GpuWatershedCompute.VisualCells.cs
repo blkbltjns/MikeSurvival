@@ -46,7 +46,8 @@ public sealed partial class GpuWatershedCompute : IWaterControlSource
                     output[j*side+i] = new WaterControlSample(Meter.Create(bed), Meter.Create(cell.Depth),
                         SpeedMps.Mps(Fraction.Of(cell.Depth > 0 ? cell.Qx/cell.Depth : 0)),
                         SpeedMps.Mps(Fraction.Of(cell.Depth > 0 ? cell.Qz/cell.Depth : 0)),
-                        hasRefinedBed: b.Profiles.Length > 1 && b.Profiles[index] != 0);
+                        hasRefinedBed: b.Profiles.Length > 1 && b.Profiles[index] != 0,
+                        solidChangeMeters: Meter.Create(b.DisplayTerrain.SolidChangeMeters(index,b.CpuStatics[index].Elev)));
                 }
                 // All elevation reads must precede the final revision check.
                 Thread.MemoryBarrier();

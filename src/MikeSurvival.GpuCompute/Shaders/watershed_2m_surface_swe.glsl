@@ -1,11 +1,11 @@
 #version 450
-// Six-level (0.5..16 m) Compact AMR + Synchronized 5-Clock LTS surface-water solver.
+// Six-level (0.5..16 m) Compact AMR surface-water solver.
 // Phases (selected via #define ROUTING_PHASE):
 //   0 : 1-thread GPU clock / wave-refinement check + bedload epoch/indirect prep
 //   1 : Predict (face momentum predictor + dry-frontier probe)
 //   2 : Outlet volume credit into BufDyn[curr].lossAccum (@loss_ledger on binding 2)
 //   3 : Resist (isotropic 2D vector Manning + rock frontal-area drag)
-//   4 : DonorLimit + awake L0 grain Shields stress excess
+//   4 : DonorLimit + L0 grain Shields stress excess
 //   5 : Continuity + open-outlet loss + per-2m Green-Ampt infiltration + bedload enrollment + wave check
 //   6 : Race-free L0/L1 parent Green-Ampt soil + outlet ledger reduction
 //   7 : SyncToDyn (syncFlags=0: sync to BufDyn[curr] & tile_active; syncFlags=1: race-free dry retirement)
@@ -24,14 +24,6 @@ struct DynCell {
     vec4 s1; // x=qx_E_m2ps, y=qz_S_m2ps, z=canopyStore_m, w=lossAccum_m
 };
 
-struct Outlet {
-    uint idx;
-    float volume;
-    float momentum;
-    float sediment_m3;
-    vec2 boundary[16];
-};
-
 layout(set = 0, binding = 1, std430) buffer DynInBuf                  { DynCell dyn_in[]; };
 #if ROUTING_PHASE == 2
 #define LOSS_BINDING 2
@@ -48,23 +40,19 @@ layout(set = 0, binding = 6, std430) readonly buffer Profiles         { uint pro
 layout(set = 0, binding = 7, std430) readonly buffer Bed              { uint bedWords[]; };
 layout(set = 0, binding = 8, std430) buffer CellsBuf                  { Cell cells[]; };
 layout(set = 0, binding = 9, std430) buffer DirBuf                    { uint dir[]; };
-layout(set = 0, binding = 10, std430) buffer FluxAccumBuf             { float fluxAccum[]; };
-layout(set = 0, binding = 11, std430) readonly buffer HaloBuf         { uint haloLists[]; };
-layout(set = 0, binding = 12, std430) readonly buffer FineParentsBuf  { uint fineParents[]; };
-layout(set = 0, binding = 13, std430) buffer ParentWorkBuf            { ParentWork parentWork[]; };
-layout(set = 0, binding = 14, std430) buffer ControlBuf               { AmrControl ctrl; };
-layout(set = 0, binding = 15, std430) buffer BedDonorBuf              { uint bedDonorList[]; };
-layout(set = 0, binding = 16, std430) buffer BedGatherBuf             { uint bedGatherList[]; };
-layout(set = 0, binding = 17, std430) buffer BedStampBuf              { uvec2 bedStamps[]; };
-layout(set = 0, binding = 18, std430) buffer TileFlagsBuf             { uint tile_active[]; };
-layout(set = 0, binding = 19, std430) readonly buffer ReclassParentsBuf { uint reclassParents[]; };
-layout(set = 0, binding = 20, std430) readonly buffer ReclassControlBuf { ReclassControl rctrl; };
+layout(set = 0, binding = 10, std430) readonly buffer FineParentsBuf  { uint fineParents[]; };
+layout(set = 0, binding = 11, std430) buffer ParentWorkBuf            { ParentWork parentWork[]; };
+layout(set = 0, binding = 12, std430) buffer ControlBuf               { AmrControl ctrl; };
+layout(set = 0, binding = 13, std430) buffer BedDonorBuf              { uint bedDonorList[]; };
+layout(set = 0, binding = 14, std430) buffer BedGatherBuf             { uint bedGatherList[]; };
+layout(set = 0, binding = 15, std430) buffer BedStampBuf              { uvec2 bedStamps[]; };
+layout(set = 0, binding = 16, std430) buffer TileFlagsBuf             { uint tile_active[]; };
+layout(set = 0, binding = 17, std430) readonly buffer ReclassParentsBuf { uint reclassParents[]; };
+layout(set = 0, binding = 18, std430) readonly buffer ReclassControlBuf { ReclassControl rctrl; };
 
 layout(push_constant) uniform SwePush {
-    uint maxK;            // 0..4 (active LTS clock ceiling for current tick)
     uint tickIndex;       // host substep counter within current exchange window
-    uint syncFlags;       // Phase 0: bit 0 = synchronized boundary; Phase 7: bit 0 = retire dry pass
-    uint effectiveMaxClk; // 0 = uniform clock, else 1..4
+    uint syncFlags;       // Phase 7: bit 0 = retire dry pass
 };
 
 #if ROUTING_PHASE == 2
@@ -80,6 +68,7 @@ void main() {
 #else
 
 const uint WALL_IDX = 0xffffffffu;
+// @watershed_profiles
 
 bool validParent(uint i) {
     uint pi = P(i);
@@ -99,29 +88,25 @@ float bedChangeAt(uint pi, uint k) {
     return slot == 0u ? 0.0 : uintBitsToFloat(bedWords[3u * storageCount + 1u + 16u * (slot - 1u) + k]);
 }
 
-// O(1) spatial + clock lookup via packed P_xz directory (26+3+3 encoding).
-uint cellAt(int fx, int fz, out uint lvl, out uint clk) {
+// O(1) spatial lookup via packed P_xz directory.
+uint cellAt(int fx, int fz, out uint lvl) {
     int maxFx = int(params.width * 4u);
     int maxFz = int(params.height * 4u);
     if (fx < 0 || fz < 0 || fx >= maxFx || fz >= maxFz) {
         lvl = 0u;
-        clk = 0u;
         return 0u;
     }
     uint pi = P_xz(uint(fx) >> 2u, uint(fz) >> 2u);
     if (pi == WALL_IDX) {
         lvl = 0u;
-        clk = 0u;
         return 0u;
     }
     uint entry = dir[pi];
     if (entry == 0u) {
         lvl = 0u;
-        clk = 0u;
         return 0u;
     }
     lvl = dirLevel(entry);
-    clk = dirClock(entry);
     uint base = dirBase(entry);
     if (lvl >= 2u) return base;
     if (lvl == 1u) return base + ((uint(fz) & 2u) | ((uint(fx) & 2u) >> 1u));
@@ -129,11 +114,10 @@ uint cellAt(int fx, int fz, out uint lvl, out uint clk) {
 }
 
 // Zero-lookup same-parent fast path for L0 (75% of cardinal faces) and L1 (50% of cardinal faces).
-uint cellAtNear(uint selfId, int selfFx, int selfFz, uint selfL, uint selfClk,
-                int fx, int fz, out uint lvl, out uint clk) {
+uint cellAtNear(uint selfId, int selfFx, int selfFz, uint selfL,
+                int fx, int fz, out uint lvl) {
     if (selfL <= 1u && (((uint(fx) ^ uint(selfFx)) | (uint(fz) ^ uint(selfFz))) < 4u)) {
         lvl = selfL;
-        clk = selfClk;
         if (selfL == 0u) {
             return uint(int(selfId) + (fx - selfFx) + ((fz - selfFz) << 2));
         }
@@ -141,35 +125,7 @@ uint cellAtNear(uint selfId, int selfFx, int selfFz, uint selfL, uint selfClk,
         uint nbOff   = (uint(fz) & 2u) | ((uint(fx) & 2u) >> 1u);
         return (selfId - selfOff) + nbOff;
     }
-    return cellAt(fx, fz, lvl, clk);
-}
-
-float faceDt(uint cA, uint cB) {
-    return (effectiveMaxClk == 0u) ? params.dt_sec : dtForClock(params.dt_sec, min(cA, cB));
-}
-
-uint resolveCell(uint gid, out bool isHalo) {
-    if (effectiveMaxClk == 0u) {
-        isHalo = false;
-        if (gid >= ctrl.activeCells) return 0u;
-        return gid + 1u;
-    }
-    uint nAwake = ctrl.clockEnd[maxK];
-    if (gid < nAwake) {
-        isHalo = false;
-        return gid + 1u;
-    }
-    if (maxK >= 4u) {
-        isHalo = false;
-        return 0u;
-    }
-    uint haloIdx = gid - nAwake;
-    if (haloIdx >= ctrl.haloCount[maxK]) {
-        isHalo = false;
-        return 0u;
-    }
-    isHalo = true;
-    return haloLists[ctrl.haloStart[maxK] + haloIdx];
+    return cellAt(fx, fz, lvl);
 }
 
 float getFlux(uint id, uint comp) {
@@ -203,8 +159,8 @@ void addSoilKahan(uint pi, float addDepth) {
 
 #if ROUTING_PHASE == 1 || ROUTING_PHASE == 3 || ROUTING_PHASE == 4
 float sampleTanNeighbor(int nx, int nz, int coarseSpan, uint coarseLvl, bool tangX, out float zOut, out float hOut) {
-    uint lvl0, c0;
-    uint n0 = cellAt(nx, nz, lvl0, c0);
+    uint lvl0;
+    uint n0 = cellAt(nx, nz, lvl0);
     if (n0 == 0u) { zOut = 0.0; hOut = 0.0; return 0.0; }
     float wCoarse = 0.5 * float(coarseSpan);
     float wNb = cellWidthM(lvl0);
@@ -215,8 +171,8 @@ float sampleTanNeighbor(int nx, int nz, int coarseSpan, uint coarseLvl, bool tan
         return 0.5 * (wCoarse + wNb);
     }
     int halfSpan = coarseSpan >> 1;
-    uint lvl1, c1;
-    uint n1 = tangX ? cellAt(nx, nz + halfSpan, lvl1, c1) : cellAt(nx + halfSpan, nz, lvl1, c1);
+    uint lvl1;
+    uint n1 = tangX ? cellAt(nx, nz + halfSpan, lvl1) : cellAt(nx + halfSpan, nz, lvl1);
     float h0 = cells[n0].geom.y;
     if (n1 == 0u || h0 <= 0.0) { zOut = 0.0; hOut = 0.0; return 0.0; }
     float h1 = cells[n1].geom.y;
@@ -298,11 +254,7 @@ void main() {
         ctrl.newPeak = 0u;
     }
 
-    bool isSynced = ((syncFlags & 1u) != 0u)
-        || (effectiveMaxClk == 0u)
-        || (ctrl.clockEnd[0] == ctrl.activeCells);
-
-    if (isSynced && ctrl.deepestBits != 0u) {
+    if (ctrl.deepestBits != 0u) {
         float depth = uintBitsToFloat(ctrl.deepestBits);
         float interval = params.nominalDt;
         uint denominator = params.nominalTicks;
@@ -326,7 +278,7 @@ void main() {
 #endif
 
 // ============================================================================
-// PHASE 1: Unified 6-level + Sync LTS face momentum predictor
+// PHASE 1: Unified 6-level face momentum predictor
 // ============================================================================
 #if ROUTING_PHASE == 1
 float predictFace(float zL, float hL, float zR, float hR, float priorQ, float dist, float dtF) {
@@ -347,7 +299,8 @@ void checkDryFrontier(int fx, int fz, float zA, float hA) {
     uint nbPi = P_xz(uint(fx) >> 2u, uint(fz) >> 2u);
     if (nbPi == WALL_IDX || (terrainFlags(nbPi) & 0x01000000u) == 0u) return;
     bool hasRelief = (profile[0] != 0u) && ((profile[1u + 2u * (nbPi >> 5u)] & (1u << (nbPi & 31u))) != 0u);
-    if (!hasRelief) {
+    // A displaced subcell, like surveyed relief, can lie below the original parent height.
+    if (!hasRelief && bedSlotAt(nbPi) == 0u) {
         float elevNb = terrainHeight(nbPi) - params.datumMeters;
         if (zA + hA < 0.5 * (zA + elevNb)) return;
     }
@@ -356,15 +309,13 @@ void checkDryFrontier(int fx, int fz, float zA, float hA) {
 
 void main() {
     uint gid = flatGlobalId1D();
-    bool isHalo;
-    uint id = resolveCell(gid, isHalo);
-    if (id == 0u) return;
+    if (gid >= ctrl.activeCells) return;
+    uint id = gid + 1u;
 
     uvec4 mt = cells[id].meta;
     int fx = int(unpackFx(mt.x));
     int fz = int(unpackFz(mt.x));
     uint L = cellLevel(mt.z);
-    uint myClk = (effectiveMaxClk == 0u) ? 0u : cellClock(mt.z);
     int span = int(1u << L);
     float w = 0.5 * float(span);
 
@@ -374,66 +325,58 @@ void main() {
 
     // 1. East face (owned if nbE exists and lvlE >= L)
     float pQxE = uintBitsToFloat(fl.x);
-    uint lvlE, cE;
-    uint nbE = cellAtNear(id, fx, fz, L, myClk, fx + span, fz, lvlE, cE);
+    uint lvlE;
+    uint nbE = cellAtNear(id, fx, fz, L, fx + span, fz, lvlE);
     if (nbE != 0u && lvlE >= L) {
-        if (!isHalo || cE <= maxK) {
-            float dist = (lvlE == L) ? w : (1.5 * w);
-            float zE = cells[nbE].geom.x;
-            float hE = cells[nbE].geom.y;
-            if (lvlE > L) projectCoarseMixed(nbE, fx, fz, L, true, zE, hE);
-            pQxE = predictFace(zA, hA, zE, hE, uintBitsToFloat(fl.x), dist, faceDt(myClk, cE));
-        }
-    } else if (!isHalo) {
+        float dist = (lvlE == L) ? w : (1.5 * w);
+        float zE = cells[nbE].geom.x;
+        float hE = cells[nbE].geom.y;
+        if (lvlE > L) projectCoarseMixed(nbE, fx, fz, L, true, zE, hE);
+        pQxE = predictFace(zA, hA, zE, hE, uintBitsToFloat(fl.x), dist, params.dt_sec);
+    } else {
         pQxE = 0.0;
         if (nbE == 0u) checkDryFrontier(fx + span, fz, zA, hA);
     }
 
     // 2. South face (owned if nbS exists and lvlS >= L)
     float pQzS = uintBitsToFloat(fl.y);
-    uint lvlS, cS;
-    uint nbS = cellAtNear(id, fx, fz, L, myClk, fx, fz + span, lvlS, cS);
+    uint lvlS;
+    uint nbS = cellAtNear(id, fx, fz, L, fx, fz + span, lvlS);
     if (nbS != 0u && lvlS >= L) {
-        if (!isHalo || cS <= maxK) {
-            float dist = (lvlS == L) ? w : (1.5 * w);
-            float zS = cells[nbS].geom.x;
-            float hS = cells[nbS].geom.y;
-            if (lvlS > L) projectCoarseMixed(nbS, fx, fz, L, false, zS, hS);
-            pQzS = predictFace(zA, hA, zS, hS, uintBitsToFloat(fl.y), dist, faceDt(myClk, cS));
-        }
-    } else if (!isHalo) {
+        float dist = (lvlS == L) ? w : (1.5 * w);
+        float zS = cells[nbS].geom.x;
+        float hS = cells[nbS].geom.y;
+        if (lvlS > L) projectCoarseMixed(nbS, fx, fz, L, false, zS, hS);
+        pQzS = predictFace(zA, hA, zS, hS, uintBitsToFloat(fl.y), dist, params.dt_sec);
+    } else {
         pQzS = 0.0;
         if (nbS == 0u) checkDryFrontier(fx, fz + span, zA, hA);
     }
 
     // 3. West mixed face (owned ONLY if nbW is 1 level coarser: lvlW == L + 1)
     float pQW = uintBitsToFloat(fl.z);
-    uint lvlW, cW;
-    uint nbW = cellAtNear(id, fx, fz, L, myClk, fx - 1, fz, lvlW, cW);
+    uint lvlW;
+    uint nbW = cellAtNear(id, fx, fz, L, fx - 1, fz, lvlW);
     if (nbW != 0u && lvlW == L + 1u) {
-        if (!isHalo || cW <= maxK) {
-            float dist = 1.5 * w;
-            float zW, hW;
-            projectCoarseMixed(nbW, fx, fz, L, true, zW, hW);
-            pQW = predictFace(zW, hW, zA, hA, uintBitsToFloat(fl.z), dist, faceDt(myClk, cW));
-        }
-    } else if (!isHalo) {
+        float dist = 1.5 * w;
+        float zW, hW;
+        projectCoarseMixed(nbW, fx, fz, L, true, zW, hW);
+        pQW = predictFace(zW, hW, zA, hA, uintBitsToFloat(fl.z), dist, params.dt_sec);
+    } else {
         pQW = 0.0;
         if (nbW == 0u) checkDryFrontier(fx - 1, fz, zA, hA);
     }
 
     // 4. North mixed face (owned ONLY if nbN is 1 level coarser: lvlN == L + 1)
     float pQN = uintBitsToFloat(fl.w);
-    uint lvlN, cN;
-    uint nbN = cellAtNear(id, fx, fz, L, myClk, fx, fz - 1, lvlN, cN);
+    uint lvlN;
+    uint nbN = cellAtNear(id, fx, fz, L, fx, fz - 1, lvlN);
     if (nbN != 0u && lvlN == L + 1u) {
-        if (!isHalo || cN <= maxK) {
-            float dist = 1.5 * w;
-            float zN, hN;
-            projectCoarseMixed(nbN, fx, fz, L, false, zN, hN);
-            pQN = predictFace(zN, hN, zA, hA, uintBitsToFloat(fl.w), dist, faceDt(myClk, cN));
-        }
-    } else if (!isHalo) {
+        float dist = 1.5 * w;
+        float zN, hN;
+        projectCoarseMixed(nbN, fx, fz, L, false, zN, hN);
+        pQN = predictFace(zN, hN, zA, hA, uintBitsToFloat(fl.w), dist, params.dt_sec);
+    } else {
         pQN = 0.0;
         if (nbN == 0u) checkDryFrontier(fx, fz - 1, zA, hA);
     }
@@ -446,82 +389,75 @@ void main() {
 #endif
 
 // ============================================================================
-// PHASE 3: Unified 6-level + Sync LTS isotropic 2D vector Manning + rock drag
+// PHASE 3: Unified 6-level isotropic 2D vector Manning + rock drag
 // ============================================================================
 #if ROUTING_PHASE == 3
-float activePredOrFlux(uint owner, uint comp, uint cA, uint cB) {
-    if (effectiveMaxClk == 0u || min(cA, cB) <= maxK) {
-        return cells[owner].pred[comp];
-    }
-    return getFlux(owner, comp);
-}
-
-float cellPredWest(uint cid, int cx, int cz, uint Lc, int sc, uint cSelf) {
-    uint l0, cn0;
-    uint n0 = cellAtNear(cid, cx, cz, Lc, cSelf, cx - 1, cz, l0, cn0);
+float cellPredWest(uint cid, int cx, int cz, uint Lc, int sc) {
+    uint l0;
+    uint n0 = cellAtNear(cid, cx, cz, Lc, cx - 1, cz, l0);
     if (n0 == 0u) return 0.0;
-    if (l0 == Lc) return activePredOrFlux(n0, 0u, cSelf, cn0);
-    if (l0 == Lc + 1u) return activePredOrFlux(cid, 2u, cSelf, cn0);
-    uint l1, cn1;
-    uint n1 = cellAt(cx - 1, cz + (sc >> 1), l1, cn1);
-    float f0 = activePredOrFlux(n0, 0u, cSelf, cn0);
-    float f1 = (n1 != 0u) ? activePredOrFlux(n1, 0u, cSelf, cn1) : 0.0;
+    if (l0 == Lc) return cells[n0].pred[0u];
+    if (l0 == Lc + 1u) return cells[cid].pred[2u];
+    uint l1;
+    uint n1 = cellAt(cx - 1, cz + (sc >> 1), l1);
+    float f0 = cells[n0].pred[0u];
+    float f1 = (n1 != 0u) ? cells[n1].pred[0u] : 0.0;
     return 0.5 * (f0 + f1);
 }
 
-float cellPredEast(uint cid, int cx, int cz, uint Lc, int sc, uint cSelf) {
-    uint l0, cn0;
-    uint n0 = cellAtNear(cid, cx, cz, Lc, cSelf, cx + sc, cz, l0, cn0);
+float cellPredEast(uint cid, int cx, int cz, uint Lc, int sc) {
+    uint l0;
+    uint n0 = cellAtNear(cid, cx, cz, Lc, cx + sc, cz, l0);
     if (n0 == 0u) return 0.0;
-    if (l0 >= Lc) return activePredOrFlux(cid, 0u, cSelf, cn0);
-    uint l1, cn1;
-    uint n1 = cellAt(cx + sc, cz + (sc >> 1), l1, cn1);
-    float f0 = activePredOrFlux(n0, 2u, cSelf, cn0);
-    float f1 = (n1 != 0u) ? activePredOrFlux(n1, 2u, cSelf, cn1) : 0.0;
+    if (l0 >= Lc) return cells[cid].pred[0u];
+    uint l1;
+    uint n1 = cellAt(cx + sc, cz + (sc >> 1), l1);
+    float f0 = cells[n0].pred[2u];
+    float f1 = (n1 != 0u) ? cells[n1].pred[2u] : 0.0;
     return 0.5 * (f0 + f1);
 }
 
-float cellPredNorth(uint cid, int cx, int cz, uint Lc, int sc, uint cSelf) {
-    uint l0, cn0;
-    uint n0 = cellAtNear(cid, cx, cz, Lc, cSelf, cx, cz - 1, l0, cn0);
+float cellPredNorth(uint cid, int cx, int cz, uint Lc, int sc) {
+    uint l0;
+    uint n0 = cellAtNear(cid, cx, cz, Lc, cx, cz - 1, l0);
     if (n0 == 0u) return 0.0;
-    if (l0 == Lc) return activePredOrFlux(n0, 1u, cSelf, cn0);
-    if (l0 == Lc + 1u) return activePredOrFlux(cid, 3u, cSelf, cn0);
-    uint l1, cn1;
-    uint n1 = cellAt(cx + (sc >> 1), cz - 1, l1, cn1);
-    float f0 = activePredOrFlux(n0, 1u, cSelf, cn0);
-    float f1 = (n1 != 0u) ? activePredOrFlux(n1, 1u, cSelf, cn1) : 0.0;
+    if (l0 == Lc) return cells[n0].pred[1u];
+    if (l0 == Lc + 1u) return cells[cid].pred[3u];
+    uint l1;
+    uint n1 = cellAt(cx + (sc >> 1), cz - 1, l1);
+    float f0 = cells[n0].pred[1u];
+    float f1 = (n1 != 0u) ? cells[n1].pred[1u] : 0.0;
     return 0.5 * (f0 + f1);
 }
 
-float cellPredSouth(uint cid, int cx, int cz, uint Lc, int sc, uint cSelf) {
-    uint l0, cn0;
-    uint n0 = cellAtNear(cid, cx, cz, Lc, cSelf, cx, cz + sc, l0, cn0);
+float cellPredSouth(uint cid, int cx, int cz, uint Lc, int sc) {
+    uint l0;
+    uint n0 = cellAtNear(cid, cx, cz, Lc, cx, cz + sc, l0);
     if (n0 == 0u) return 0.0;
-    if (l0 >= Lc) return activePredOrFlux(cid, 1u, cSelf, cn0);
-    uint l1, cn1;
-    uint n1 = cellAt(cx + (sc >> 1), cz + sc, l1, cn1);
-    float f0 = activePredOrFlux(n0, 3u, cSelf, cn0);
-    float f1 = (n1 != 0u) ? activePredOrFlux(n1, 3u, cSelf, cn1) : 0.0;
+    if (l0 >= Lc) return cells[cid].pred[1u];
+    uint l1;
+    uint n1 = cellAt(cx + (sc >> 1), cz + sc, l1);
+    float f0 = cells[n0].pred[3u];
+    float f1 = (n1 != 0u) ? cells[n1].pred[3u] : 0.0;
     return 0.5 * (f0 + f1);
 }
 
-float cellCenterPredZ(uint cid, uint cSelf) {
+float cellCenterPredZ(uint cid) {
     uvec4 cm = cells[cid].meta;
     int cx = int(unpackFx(cm.x));
     int cz = int(unpackFz(cm.x));
     uint Lc = cellLevel(cm.z);
     int sc = int(1u << Lc);
-    return 0.5 * (cellPredNorth(cid, cx, cz, Lc, sc, cSelf) + cellPredSouth(cid, cx, cz, Lc, sc, cSelf));
+    return 0.5 * (cellPredNorth(cid, cx, cz, Lc, sc) + cellPredSouth(cid, cx, cz, Lc, sc));
 }
 
-float cellCenterPredX(uint cid, uint cSelf) {
+float cellCenterPredX(uint cid) {
     uvec4 cm = cells[cid].meta;
     int cx = int(unpackFx(cm.x));
     int cz = int(unpackFz(cm.x));
     uint Lc = cellLevel(cm.z);
     int sc = int(1u << Lc);
-    return 0.5 * (cellPredWest(cid, cx, cz, Lc, sc, cSelf) + cellPredEast(cid, cx, cz, Lc, sc, cSelf));
+    return 0.5 * (cellPredWest(cid, cx, cz, Lc, sc) + cellPredEast(cid, cx, cz, Lc, sc));
 }
 
 float resistFace(float zL, float hL, float zR, float hR, float force, float transverse, float dtF, uint rockA, uint rockB) {
@@ -542,15 +478,13 @@ float resistFace(float zL, float hL, float zR, float hR, float force, float tran
 
 void main() {
     uint gid = flatGlobalId1D();
-    bool isHalo;
-    uint id = resolveCell(gid, isHalo);
-    if (id == 0u) return;
+    if (gid >= ctrl.activeCells) return;
+    uint id = gid + 1u;
 
     uvec4 mt = cells[id].meta;
     int fx = int(unpackFx(mt.x));
     int fz = int(unpackFz(mt.x));
     uint L = cellLevel(mt.z);
-    uint myClk = (effectiveMaxClk == 0u) ? 0u : cellClock(mt.z);
     uint rockA = cellRockCode(mt.z);
     int span = int(1u << L);
 
@@ -563,150 +497,79 @@ void main() {
     bool haveCZ = false;
     bool haveCX = false;
 
-    if (!isHalo) {
-        float qxE = 0.0;
-        if (pr.x != 0.0) {
-            uint lvlE, cE;
-            uint nbE = cellAtNear(id, fx, fz, L, myClk, fx + span, fz, lvlE, cE);
-            if (nbE != 0u && lvlE >= L) {
-                cZ_A = 0.5 * (cellPredNorth(id, fx, fz, L, span, myClk) + cellPredSouth(id, fx, fz, L, span, myClk));
-                haveCZ = true;
-                float tr = 0.5 * (cZ_A + cellCenterPredZ(nbE, cE));
-                uint rockE = cellRockCode(cells[nbE].meta.z);
-                float zE = cells[nbE].geom.x;
-                float hE = cells[nbE].geom.y;
-                if (lvlE > L) projectCoarseMixed(nbE, fx, fz, L, true, zE, hE);
-                qxE = resistFace(zA, hA, zE, hE, pr.x, tr, faceDt(myClk, cE), rockA, rockE);
-            }
-        }
-
-        float qzS = 0.0;
-        if (pr.y != 0.0) {
-            uint lvlS, cS;
-            uint nbS = cellAtNear(id, fx, fz, L, myClk, fx, fz + span, lvlS, cS);
-            if (nbS != 0u && lvlS >= L) {
-                cX_A = 0.5 * (cellPredWest(id, fx, fz, L, span, myClk) + cellPredEast(id, fx, fz, L, span, myClk));
-                haveCX = true;
-                float tr = 0.5 * (cX_A + cellCenterPredX(nbS, cS));
-                uint rockS = cellRockCode(cells[nbS].meta.z);
-                float zS = cells[nbS].geom.x;
-                float hS = cells[nbS].geom.y;
-                if (lvlS > L) projectCoarseMixed(nbS, fx, fz, L, false, zS, hS);
-                qzS = resistFace(zA, hA, zS, hS, pr.y, tr, faceDt(myClk, cS), rockA, rockS);
-            }
-        }
-
-        float qW = 0.0;
-        if (pr.z != 0.0) {
-            uint lvlW, cW;
-            uint nbW = cellAtNear(id, fx, fz, L, myClk, fx - 1, fz, lvlW, cW);
-            if (nbW != 0u && lvlW == L + 1u) {
-                if (!haveCZ) { cZ_A = 0.5 * (cellPredNorth(id, fx, fz, L, span, myClk) + cellPredSouth(id, fx, fz, L, span, myClk)); haveCZ = true; }
-                float tr = 0.5 * (cellCenterPredZ(nbW, cW) + cZ_A);
-                uint rockW = cellRockCode(cells[nbW].meta.z);
-                float zW, hW;
-                projectCoarseMixed(nbW, fx, fz, L, true, zW, hW);
-                qW = resistFace(zW, hW, zA, hA, pr.z, tr, faceDt(myClk, cW), rockW, rockA);
-            }
-        }
-
-        float qN = 0.0;
-        if (pr.w != 0.0) {
-            uint lvlN, cN;
-            uint nbN = cellAtNear(id, fx, fz, L, myClk, fx, fz - 1, lvlN, cN);
-            if (nbN != 0u && lvlN == L + 1u) {
-                if (!haveCX) { cX_A = 0.5 * (cellPredWest(id, fx, fz, L, span, myClk) + cellPredEast(id, fx, fz, L, span, myClk)); haveCX = true; }
-                float tr = 0.5 * (cellCenterPredX(nbN, cN) + cX_A);
-                uint rockN = cellRockCode(cells[nbN].meta.z);
-                float zN, hN;
-                projectCoarseMixed(nbN, fx, fz, L, false, zN, hN);
-                qN = resistFace(zN, hN, zA, hA, pr.w, tr, faceDt(myClk, cN), rockN, rockA);
-            }
-        }
-
-        uvec4 newFlux = uvec4(
-            floatBitsToUint(qxE),
-            floatBitsToUint(qzS),
-            floatBitsToUint(qW),
-            floatBitsToUint(qN));
-        if (cells[id].flux != newFlux) {
-            cells[id].flux = newFlux;
-        }
-        return;
-    }
-
-    uint lvlE, cE;
-    uint nbE = cellAtNear(id, fx, fz, L, myClk, fx + span, fz, lvlE, cE);
-    if (nbE != 0u && lvlE >= L && cE <= maxK) {
-        float qxE = 0.0;
-        if (pr.x != 0.0) {
-            cZ_A = 0.5 * (cellPredNorth(id, fx, fz, L, span, myClk) + cellPredSouth(id, fx, fz, L, span, myClk));
+    float qxE = 0.0;
+    if (pr.x != 0.0) {
+        uint lvlE;
+        uint nbE = cellAtNear(id, fx, fz, L, fx + span, fz, lvlE);
+        if (nbE != 0u && lvlE >= L) {
+            cZ_A = 0.5 * (cellPredNorth(id, fx, fz, L, span) + cellPredSouth(id, fx, fz, L, span));
             haveCZ = true;
-            float tr = 0.5 * (cZ_A + cellCenterPredZ(nbE, cE));
+            float tr = 0.5 * (cZ_A + cellCenterPredZ(nbE));
             uint rockE = cellRockCode(cells[nbE].meta.z);
             float zE = cells[nbE].geom.x;
             float hE = cells[nbE].geom.y;
             if (lvlE > L) projectCoarseMixed(nbE, fx, fz, L, true, zE, hE);
-            qxE = resistFace(zA, hA, zE, hE, pr.x, tr, faceDt(myClk, cE), rockA, rockE);
+            qxE = resistFace(zA, hA, zE, hE, pr.x, tr, params.dt_sec, rockA, rockE);
         }
-        uint bE = floatBitsToUint(qxE);
-        if (cells[id].flux.x != bE) cells[id].flux.x = bE;
     }
 
-    uint lvlS, cS;
-    uint nbS = cellAtNear(id, fx, fz, L, myClk, fx, fz + span, lvlS, cS);
-    if (nbS != 0u && lvlS >= L && cS <= maxK) {
-        float qzS = 0.0;
-        if (pr.y != 0.0) {
-            cX_A = 0.5 * (cellPredWest(id, fx, fz, L, span, myClk) + cellPredEast(id, fx, fz, L, span, myClk));
+    float qzS = 0.0;
+    if (pr.y != 0.0) {
+        uint lvlS;
+        uint nbS = cellAtNear(id, fx, fz, L, fx, fz + span, lvlS);
+        if (nbS != 0u && lvlS >= L) {
+            cX_A = 0.5 * (cellPredWest(id, fx, fz, L, span) + cellPredEast(id, fx, fz, L, span));
             haveCX = true;
-            float tr = 0.5 * (cX_A + cellCenterPredX(nbS, cS));
+            float tr = 0.5 * (cX_A + cellCenterPredX(nbS));
             uint rockS = cellRockCode(cells[nbS].meta.z);
             float zS = cells[nbS].geom.x;
             float hS = cells[nbS].geom.y;
             if (lvlS > L) projectCoarseMixed(nbS, fx, fz, L, false, zS, hS);
-            qzS = resistFace(zA, hA, zS, hS, pr.y, tr, faceDt(myClk, cS), rockA, rockS);
+            qzS = resistFace(zA, hA, zS, hS, pr.y, tr, params.dt_sec, rockA, rockS);
         }
-        uint bS = floatBitsToUint(qzS);
-        if (cells[id].flux.y != bS) cells[id].flux.y = bS;
     }
 
-    uint lvlW, cW;
-    uint nbW = cellAtNear(id, fx, fz, L, myClk, fx - 1, fz, lvlW, cW);
-    if (nbW != 0u && lvlW == L + 1u && cW <= maxK) {
-        float qW = 0.0;
-        if (pr.z != 0.0) {
-            if (!haveCZ) { cZ_A = 0.5 * (cellPredNorth(id, fx, fz, L, span, myClk) + cellPredSouth(id, fx, fz, L, span, myClk)); haveCZ = true; }
-            float tr = 0.5 * (cellCenterPredZ(nbW, cW) + cZ_A);
+    float qW = 0.0;
+    if (pr.z != 0.0) {
+        uint lvlW;
+        uint nbW = cellAtNear(id, fx, fz, L, fx - 1, fz, lvlW);
+        if (nbW != 0u && lvlW == L + 1u) {
+            if (!haveCZ) { cZ_A = 0.5 * (cellPredNorth(id, fx, fz, L, span) + cellPredSouth(id, fx, fz, L, span)); haveCZ = true; }
+            float tr = 0.5 * (cellCenterPredZ(nbW) + cZ_A);
             uint rockW = cellRockCode(cells[nbW].meta.z);
             float zW, hW;
             projectCoarseMixed(nbW, fx, fz, L, true, zW, hW);
-            qW = resistFace(zW, hW, zA, hA, pr.z, tr, faceDt(myClk, cW), rockW, rockA);
+            qW = resistFace(zW, hW, zA, hA, pr.z, tr, params.dt_sec, rockW, rockA);
         }
-        uint bW = floatBitsToUint(qW);
-        if (cells[id].flux.z != bW) cells[id].flux.z = bW;
     }
 
-    uint lvlN, cN;
-    uint nbN = cellAtNear(id, fx, fz, L, myClk, fx, fz - 1, lvlN, cN);
-    if (nbN != 0u && lvlN == L + 1u && cN <= maxK) {
-        float qN = 0.0;
-        if (pr.w != 0.0) {
-            if (!haveCX) { cX_A = 0.5 * (cellPredWest(id, fx, fz, L, span, myClk) + cellPredEast(id, fx, fz, L, span, myClk)); haveCX = true; }
-            float tr = 0.5 * (cellCenterPredX(nbN, cN) + cX_A);
+    float qN = 0.0;
+    if (pr.w != 0.0) {
+        uint lvlN;
+        uint nbN = cellAtNear(id, fx, fz, L, fx, fz - 1, lvlN);
+        if (nbN != 0u && lvlN == L + 1u) {
+            if (!haveCX) { cX_A = 0.5 * (cellPredWest(id, fx, fz, L, span) + cellPredEast(id, fx, fz, L, span)); haveCX = true; }
+            float tr = 0.5 * (cellCenterPredX(nbN) + cX_A);
             uint rockN = cellRockCode(cells[nbN].meta.z);
             float zN, hN;
             projectCoarseMixed(nbN, fx, fz, L, false, zN, hN);
-            qN = resistFace(zN, hN, zA, hA, pr.w, tr, faceDt(myClk, cN), rockN, rockA);
+            qN = resistFace(zN, hN, zA, hA, pr.w, tr, params.dt_sec, rockN, rockA);
         }
-        uint bN = floatBitsToUint(qN);
-        if (cells[id].flux.w != bN) cells[id].flux.w = bN;
+    }
+
+    uvec4 newFlux = uvec4(
+        floatBitsToUint(qxE),
+        floatBitsToUint(qzS),
+        floatBitsToUint(qW),
+        floatBitsToUint(qN));
+    if (cells[id].flux != newFlux) {
+        cells[id].flux = newFlux;
     }
 }
 #endif
 
 // ============================================================================
-// PHASE 4: Unified 6-level + Sync LTS donor volume limiting + L0 Shields stress
+// PHASE 4: Unified 6-level donor volume limiting + L0 Shields stress
 // ============================================================================
 #if ROUTING_PHASE == 4
 float tractionFace(float qOut, float zA, float hA, float zB, float hB) {
@@ -719,12 +582,11 @@ float tractionFace(float qOut, float zA, float hA, float zB, float hB) {
 
 void main() {
     uint gid = flatGlobalId1D();
-    bool isHalo;
-    uint id = resolveCell(gid, isHalo);
-    if (id == 0u) return;
+    if (gid >= ctrl.activeCells) return;
+    uint id = gid + 1u;
 
     vec4 gA = cells[id].geom;
-    if (!isHalo && gA.w != 0.0) cells[id].geom.w = 0.0;
+    if (gA.w != 0.0) cells[id].geom.w = 0.0;
     float hA = gA.y;
     if (hA <= 0.0) return;
 
@@ -732,143 +594,103 @@ void main() {
     int fx = int(unpackFx(mt.x));
     int fz = int(unpackFz(mt.x));
     uint L = cellLevel(mt.z);
-    uint myClk = (effectiveMaxClk == 0u) ? 0u : cellClock(mt.z);
     int span = int(1u << L);
     int halfSpan = span >> 1;
     float w = 0.5 * float(span);
 
     // East side
-    uint lvlE0, cE0;
-    uint nbE0 = cellAtNear(id, fx, fz, L, myClk, fx + span, fz, lvlE0, cE0);
+    uint lvlE0;
+    uint nbE0 = cellAtNear(id, fx, fz, L, fx + span, fz, lvlE0);
     uint nbE1 = 0u;
     float outE0 = 0.0, outE1 = 0.0;
-    float dtE0 = 0.0, dtE1 = 0.0;
     bool eSplit = false;
     if (nbE0 != 0u) {
         if (lvlE0 >= L) {
-            if (!isHalo || cE0 <= maxK) {
-                outE0 = max(readFaceAtomic(id, 0u), 0.0);
-                dtE0 = faceDt(myClk, cE0);
-            }
+            outE0 = max(readFaceAtomic(id, 0u), 0.0);
         } else {
             eSplit = true;
-            if (!isHalo || cE0 <= maxK) {
-                outE0 = max(readFaceAtomic(nbE0, 2u), 0.0);
-                dtE0 = faceDt(myClk, cE0);
-            }
-            uint lvlE1, cE1;
-            nbE1 = cellAt(fx + span, fz + halfSpan, lvlE1, cE1);
-            if (nbE1 != 0u && (!isHalo || cE1 <= maxK)) {
+            outE0 = max(readFaceAtomic(nbE0, 2u), 0.0);
+            uint lvlE1;
+            nbE1 = cellAt(fx + span, fz + halfSpan, lvlE1);
+            if (nbE1 != 0u) {
                 outE1 = max(readFaceAtomic(nbE1, 2u), 0.0);
-                dtE1 = faceDt(myClk, cE1);
             }
         }
     }
 
     // West side
-    uint lvlW0, cW0;
-    uint nbW0 = cellAtNear(id, fx, fz, L, myClk, fx - 1, fz, lvlW0, cW0);
+    uint lvlW0;
+    uint nbW0 = cellAtNear(id, fx, fz, L, fx - 1, fz, lvlW0);
     uint nbW1 = 0u;
     float outW0 = 0.0, outW1 = 0.0;
-    float dtW0 = 0.0, dtW1 = 0.0;
     bool wSplit = false;
     if (nbW0 != 0u) {
         if (lvlW0 == L) {
-            if (!isHalo || cW0 <= maxK) {
-                outW0 = max(-readFaceAtomic(nbW0, 0u), 0.0);
-                dtW0 = faceDt(myClk, cW0);
-            }
+            outW0 = max(-readFaceAtomic(nbW0, 0u), 0.0);
         } else if (lvlW0 == L + 1u) {
-            if (!isHalo || cW0 <= maxK) {
-                outW0 = max(-readFaceAtomic(id, 2u), 0.0);
-                dtW0 = faceDt(myClk, cW0);
-            }
+            outW0 = max(-readFaceAtomic(id, 2u), 0.0);
         } else {
             wSplit = true;
-            if (!isHalo || cW0 <= maxK) {
-                outW0 = max(-readFaceAtomic(nbW0, 0u), 0.0);
-                dtW0 = faceDt(myClk, cW0);
-            }
-            uint lvlW1, cW1;
-            nbW1 = cellAt(fx - 1, fz + halfSpan, lvlW1, cW1);
-            if (nbW1 != 0u && (!isHalo || cW1 <= maxK)) {
+            outW0 = max(-readFaceAtomic(nbW0, 0u), 0.0);
+            uint lvlW1;
+            nbW1 = cellAt(fx - 1, fz + halfSpan, lvlW1);
+            if (nbW1 != 0u) {
                 outW1 = max(-readFaceAtomic(nbW1, 0u), 0.0);
-                dtW1 = faceDt(myClk, cW1);
             }
         }
     }
 
     // South side
-    uint lvlS0, cS0;
-    uint nbS0 = cellAtNear(id, fx, fz, L, myClk, fx, fz + span, lvlS0, cS0);
+    uint lvlS0;
+    uint nbS0 = cellAtNear(id, fx, fz, L, fx, fz + span, lvlS0);
     uint nbS1 = 0u;
     float outS0 = 0.0, outS1 = 0.0;
-    float dtS0 = 0.0, dtS1 = 0.0;
     bool sSplit = false;
     if (nbS0 != 0u) {
         if (lvlS0 >= L) {
-            if (!isHalo || cS0 <= maxK) {
-                outS0 = max(readFaceAtomic(id, 1u), 0.0);
-                dtS0 = faceDt(myClk, cS0);
-            }
+            outS0 = max(readFaceAtomic(id, 1u), 0.0);
         } else {
             sSplit = true;
-            if (!isHalo || cS0 <= maxK) {
-                outS0 = max(readFaceAtomic(nbS0, 3u), 0.0);
-                dtS0 = faceDt(myClk, cS0);
-            }
-            uint lvlS1, cS1;
-            nbS1 = cellAt(fx + halfSpan, fz + span, lvlS1, cS1);
-            if (nbS1 != 0u && (!isHalo || cS1 <= maxK)) {
+            outS0 = max(readFaceAtomic(nbS0, 3u), 0.0);
+            uint lvlS1;
+            nbS1 = cellAt(fx + halfSpan, fz + span, lvlS1);
+            if (nbS1 != 0u) {
                 outS1 = max(readFaceAtomic(nbS1, 3u), 0.0);
-                dtS1 = faceDt(myClk, cS1);
             }
         }
     }
 
     // North side
-    uint lvlN0, cN0;
-    uint nbN0 = cellAtNear(id, fx, fz, L, myClk, fx, fz - 1, lvlN0, cN0);
+    uint lvlN0;
+    uint nbN0 = cellAtNear(id, fx, fz, L, fx, fz - 1, lvlN0);
     uint nbN1 = 0u;
     float outN0 = 0.0, outN1 = 0.0;
-    float dtN0 = 0.0, dtN1 = 0.0;
     bool nSplit = false;
     if (nbN0 != 0u) {
         if (lvlN0 == L) {
-            if (!isHalo || cN0 <= maxK) {
-                outN0 = max(-readFaceAtomic(nbN0, 1u), 0.0);
-                dtN0 = faceDt(myClk, cN0);
-            }
+            outN0 = max(-readFaceAtomic(nbN0, 1u), 0.0);
         } else if (lvlN0 == L + 1u) {
-            if (!isHalo || cN0 <= maxK) {
-                outN0 = max(-readFaceAtomic(id, 3u), 0.0);
-                dtN0 = faceDt(myClk, cN0);
-            }
+            outN0 = max(-readFaceAtomic(id, 3u), 0.0);
         } else {
             nSplit = true;
-            if (!isHalo || cN0 <= maxK) {
-                outN0 = max(-readFaceAtomic(nbN0, 1u), 0.0);
-                dtN0 = faceDt(myClk, cN0);
-            }
-            uint lvlN1, cN1;
-            nbN1 = cellAt(fx + halfSpan, fz - 1, lvlN1, cN1);
-            if (nbN1 != 0u && (!isHalo || cN1 <= maxK)) {
+            outN0 = max(-readFaceAtomic(nbN0, 1u), 0.0);
+            uint lvlN1;
+            nbN1 = cellAt(fx + halfSpan, fz - 1, lvlN1);
+            if (nbN1 != 0u) {
                 outN1 = max(-readFaceAtomic(nbN1, 1u), 0.0);
-                dtN1 = faceDt(myClk, cN1);
             }
         }
     }
 
-    float demE = eSplit ? 0.5 * (outE0 * dtE0 + outE1 * dtE1) : (outE0 * dtE0);
-    float demW = wSplit ? 0.5 * (outW0 * dtW0 + outW1 * dtW1) : (outW0 * dtW0);
-    float demS = sSplit ? 0.5 * (outS0 * dtS0 + outS1 * dtS1) : (outS0 * dtS0);
-    float demN = nSplit ? 0.5 * (outN0 * dtN0 + outN1 * dtN1) : (outN0 * dtN0);
+    float demE = eSplit ? 0.5 * (outE0 * params.dt_sec + outE1 * params.dt_sec) : (outE0 * params.dt_sec);
+    float demW = wSplit ? 0.5 * (outW0 * params.dt_sec + outW1 * params.dt_sec) : (outW0 * params.dt_sec);
+    float demS = sSplit ? 0.5 * (outS0 * params.dt_sec + outS1 * params.dt_sec) : (outS0 * params.dt_sec);
+    float demN = nSplit ? 0.5 * (outN0 * params.dt_sec + outN1 * params.dt_sec) : (outN0 * params.dt_sec);
 
     precise float demand = (demE + demW) + (demS + demN);
     if (demand == 0.0) return;
 
-    float acc = (effectiveMaxClk == 0u) ? 0.0 : fluxAccum[id];
-    float available = max(0.0, hA * w + acc);
+    float available = max(0.0, hA * w);
     float scale = 1.0;
     if (demand > available) {
         scale = available / demand;
@@ -903,12 +725,12 @@ void main() {
         }
     }
 
-    // Grain Shields stress excess (awake L0 = 0.5 m cells only).
-    if (isHalo || L != 0u) return;
+    // Grain Shields stress excess (L0 = 0.5 m cells only).
+    if (L != 0u) return;
     uint pi = P_xz(uint(fx) >> 2u, uint(fz) >> 2u);
     if (pi == WALL_IDX) return;
     uint k = ((uint(fz) & 3u) << 2u) | (uint(fx) & 3u);
-    if (terrainSoil(pi) + bedChangeAt(pi, k) <= 0.0) return;
+    if (referenceCover(pi, reliefPi(pi), k) + bedChangeAt(pi, k) <= 0.0) return;
 
     float zA = gA.x;
     float stress = 0.0;
@@ -945,21 +767,21 @@ void main() {
 // PHASE 5: Continuity + Outlet Loss + Green-Ampt Infiltration + Bedload Enroll
 // ============================================================================
 #if ROUTING_PHASE == 5
-float outletLoss(uint k, float zBed, float h, out float subMomentum, float interval) {
+float outletLoss(int f, uint k, float zBed, float h, out float subMomentum, float interval) {
     subMomentum = 0.0;
     uint col = k & 3u, row = k >> 2u;
-    if ((params.outletStepX < 0 && col != 0u) || (params.outletStepX > 0 && col != 3u) ||
-        (params.outletStepZ < 0 && row != 0u) || (params.outletStepZ > 0 && row != 3u)) return 0.0;
-    float head = (params.control_distance > 0.0)
-        ? ((zBed - (params.receiver_elevation - params.datumMeters)) + h)
+    if ((mouth[f].stepX < 0 && col != 0u) || (mouth[f].stepX > 0 && col != 3u) ||
+        (mouth[f].stepZ < 0 && row != 0u) || (mouth[f].stepZ > 0 && row != 3u)) return 0.0;
+    float head = (mouth[f].distanceM > 0.0)
+        ? ((zBed - (mouth[f].receiver - params.datumMeters)) + h)
         : h;
     if (head <= 0.0 || h <= 0.0) return 0.0;
     float hc = 2.0 * min(head, h) / 3.0;
     float q = hc * sqrt(params.gravity * hc);
-    if (params.control_distance > 0.0)
-        q = min(q, pow(h, 5.0 / 3.0) * sqrt(head / params.control_distance) / params.manning_n);
+    if (mouth[f].distanceM > 0.0)
+        q = min(q, pow(h, 5.0 / 3.0) * sqrt(head / mouth[f].distanceM) / params.manning_n);
     float dl = 0.25 * params.dx;
-    float len = (params.outletStepX != 0 || params.outletStepZ != 0) ? dl : params.dx;
+    float len = (mouth[f].stepX != 0 || mouth[f].stepZ != 0) ? dl : params.dx;
     float dh = min(min(h, head), q * interval / len);
     subMomentum = dh * dl * dl * (dh * len / interval) / hc;
     return dh;
@@ -985,160 +807,87 @@ void addGatherParent(uint q) {
 
 void main() {
     uint gid = flatGlobalId1D();
-    bool isHalo;
-    uint id = resolveCell(gid, isHalo);
-    if (id == 0u) return;
+    if (gid >= ctrl.activeCells) return;
+    uint id = gid + 1u;
 
     uvec4 mt = cells[id].meta;
     int fx = int(unpackFx(mt.x));
     int fz = int(unpackFz(mt.x));
     uint L = cellLevel(mt.z);
-    uint myClk = (effectiveMaxClk == 0u) ? 0u : cellClock(mt.z);
     int span = int(1u << L);
     int halfSpan = span >> 1;
     float w = 0.5 * float(span);
-    float dtSelf = dtForClock(params.dt_sec, myClk);
+    float dtSelf = params.dt_sec;
 
-    if (isHalo) {
-        float dtH = dtForClock(params.dt_sec, maxK);
-        precise float netDtQ = 0.0;
-
-        uint lvlE0, cE0;
-        uint nbE0 = cellAtNear(id, fx, fz, L, myClk, fx + span, fz, lvlE0, cE0);
-        if (nbE0 != 0u) {
-            if (lvlE0 >= L) {
-                if (cE0 <= maxK) netDtQ -= getFlux(id, 0u) * dtH;
-            } else {
-                if (cE0 <= maxK) netDtQ -= 0.5 * getFlux(nbE0, 2u) * dtH;
-                uint lvlE1, cE1;
-                uint nbE1 = cellAt(fx + span, fz + halfSpan, lvlE1, cE1);
-                if (nbE1 != 0u && cE1 <= maxK) netDtQ -= 0.5 * getFlux(nbE1, 2u) * dtH;
-            }
-        }
-
-        uint lvlW0, cW0;
-        uint nbW0 = cellAtNear(id, fx, fz, L, myClk, fx - 1, fz, lvlW0, cW0);
-        if (nbW0 != 0u) {
-            if (lvlW0 == L) {
-                if (cW0 <= maxK) netDtQ += getFlux(nbW0, 0u) * dtH;
-            } else if (lvlW0 == L + 1u) {
-                if (cW0 <= maxK) netDtQ += getFlux(id, 2u) * dtH;
-            } else {
-                if (cW0 <= maxK) netDtQ += 0.5 * getFlux(nbW0, 0u) * dtH;
-                uint lvlW1, cW1;
-                uint nbW1 = cellAt(fx - 1, fz + halfSpan, lvlW1, cW1);
-                if (nbW1 != 0u && cW1 <= maxK) netDtQ += 0.5 * getFlux(nbW1, 0u) * dtH;
-            }
-        }
-
-        uint lvlS0, cS0;
-        uint nbS0 = cellAtNear(id, fx, fz, L, myClk, fx, fz + span, lvlS0, cS0);
-        if (nbS0 != 0u) {
-            if (lvlS0 >= L) {
-                if (cS0 <= maxK) netDtQ -= getFlux(id, 1u) * dtH;
-            } else {
-                if (cS0 <= maxK) netDtQ -= 0.5 * getFlux(nbS0, 3u) * dtH;
-                uint lvlS1, cS1;
-                uint nbS1 = cellAt(fx + halfSpan, fz + span, lvlS1, cS1);
-                if (nbS1 != 0u && cS1 <= maxK) netDtQ -= 0.5 * getFlux(nbS1, 3u) * dtH;
-            }
-        }
-
-        uint lvlN0, cN0;
-        uint nbN0 = cellAtNear(id, fx, fz, L, myClk, fx, fz - 1, lvlN0, cN0);
-        if (nbN0 != 0u) {
-            if (lvlN0 == L) {
-                if (cN0 <= maxK) netDtQ += getFlux(nbN0, 1u) * dtH;
-            } else if (lvlN0 == L + 1u) {
-                if (cN0 <= maxK) netDtQ += getFlux(id, 3u) * dtH;
-            } else {
-                if (cN0 <= maxK) netDtQ += 0.5 * getFlux(nbN0, 1u) * dtH;
-                uint lvlN1, cN1;
-                uint nbN1 = cellAt(fx + halfSpan, fz - 1, lvlN1, cN1);
-                if (nbN1 != 0u && cN1 <= maxK) netDtQ += 0.5 * getFlux(nbN1, 1u) * dtH;
-            }
-        }
-
-        if (netDtQ != 0.0) fluxAccum[id] += netDtQ;
-        return;
-    }
-
-    // Awake cell (myClk <= maxK)
     precise float netE = 0.0;
-    uint lvlE0, cE0;
-    uint nbE0 = cellAtNear(id, fx, fz, L, myClk, fx + span, fz, lvlE0, cE0);
+    uint lvlE0;
+    uint nbE0 = cellAtNear(id, fx, fz, L, fx + span, fz, lvlE0);
     if (nbE0 != 0u) {
         if (lvlE0 >= L) {
-            netE = getFlux(id, 0u) * faceDt(myClk, cE0);
+            netE = getFlux(id, 0u) * params.dt_sec;
         } else {
-            uint lvlE1, cE1;
-            uint nbE1 = cellAt(fx + span, fz + halfSpan, lvlE1, cE1);
-            float f0 = getFlux(nbE0, 2u) * faceDt(myClk, cE0);
-            float f1 = (nbE1 != 0u) ? (getFlux(nbE1, 2u) * faceDt(myClk, cE1)) : 0.0;
+            uint lvlE1;
+            uint nbE1 = cellAt(fx + span, fz + halfSpan, lvlE1);
+            float f0 = getFlux(nbE0, 2u) * params.dt_sec;
+            float f1 = (nbE1 != 0u) ? (getFlux(nbE1, 2u) * params.dt_sec) : 0.0;
             netE = 0.5 * (f0 + f1);
         }
     }
 
     precise float netW = 0.0;
-    uint lvlW0, cW0;
-    uint nbW0 = cellAtNear(id, fx, fz, L, myClk, fx - 1, fz, lvlW0, cW0);
+    uint lvlW0;
+    uint nbW0 = cellAtNear(id, fx, fz, L, fx - 1, fz, lvlW0);
     if (nbW0 != 0u) {
         if (lvlW0 == L) {
-            netW = getFlux(nbW0, 0u) * faceDt(myClk, cW0);
+            netW = getFlux(nbW0, 0u) * params.dt_sec;
         } else if (lvlW0 == L + 1u) {
-            netW = getFlux(id, 2u) * faceDt(myClk, cW0);
+            netW = getFlux(id, 2u) * params.dt_sec;
         } else {
-            uint lvlW1, cW1;
-            uint nbW1 = cellAt(fx - 1, fz + halfSpan, lvlW1, cW1);
-            float f0 = getFlux(nbW0, 0u) * faceDt(myClk, cW0);
-            float f1 = (nbW1 != 0u) ? (getFlux(nbW1, 0u) * faceDt(myClk, cW1)) : 0.0;
+            uint lvlW1;
+            uint nbW1 = cellAt(fx - 1, fz + halfSpan, lvlW1);
+            float f0 = getFlux(nbW0, 0u) * params.dt_sec;
+            float f1 = (nbW1 != 0u) ? (getFlux(nbW1, 0u) * params.dt_sec) : 0.0;
             netW = 0.5 * (f0 + f1);
         }
     }
 
     precise float netS = 0.0;
-    uint lvlS0, cS0;
-    uint nbS0 = cellAtNear(id, fx, fz, L, myClk, fx, fz + span, lvlS0, cS0);
+    uint lvlS0;
+    uint nbS0 = cellAtNear(id, fx, fz, L, fx, fz + span, lvlS0);
     if (nbS0 != 0u) {
         if (lvlS0 >= L) {
-            netS = getFlux(id, 1u) * faceDt(myClk, cS0);
+            netS = getFlux(id, 1u) * params.dt_sec;
         } else {
-            uint lvlS1, cS1;
-            uint nbS1 = cellAt(fx + halfSpan, fz + span, lvlS1, cS1);
-            float f0 = getFlux(nbS0, 3u) * faceDt(myClk, cS0);
-            float f1 = (nbS1 != 0u) ? (getFlux(nbS1, 3u) * faceDt(myClk, cS1)) : 0.0;
+            uint lvlS1;
+            uint nbS1 = cellAt(fx + halfSpan, fz + span, lvlS1);
+            float f0 = getFlux(nbS0, 3u) * params.dt_sec;
+            float f1 = (nbS1 != 0u) ? (getFlux(nbS1, 3u) * params.dt_sec) : 0.0;
             netS = 0.5 * (f0 + f1);
         }
     }
 
     precise float netN = 0.0;
-    uint lvlN0, cN0;
-    uint nbN0 = cellAtNear(id, fx, fz, L, myClk, fx, fz - 1, lvlN0, cN0);
+    uint lvlN0;
+    uint nbN0 = cellAtNear(id, fx, fz, L, fx, fz - 1, lvlN0);
     if (nbN0 != 0u) {
         if (lvlN0 == L) {
-            netN = getFlux(nbN0, 1u) * faceDt(myClk, cN0);
+            netN = getFlux(nbN0, 1u) * params.dt_sec;
         } else if (lvlN0 == L + 1u) {
-            netN = getFlux(id, 3u) * faceDt(myClk, cN0);
+            netN = getFlux(id, 3u) * params.dt_sec;
         } else {
-            uint lvlN1, cN1;
-            uint nbN1 = cellAt(fx + halfSpan, fz - 1, lvlN1, cN1);
-            float f0 = getFlux(nbN0, 1u) * faceDt(myClk, cN0);
-            float f1 = (nbN1 != 0u) ? (getFlux(nbN1, 1u) * faceDt(myClk, cN1)) : 0.0;
+            uint lvlN1;
+            uint nbN1 = cellAt(fx + halfSpan, fz - 1, lvlN1);
+            float f0 = getFlux(nbN0, 1u) * params.dt_sec;
+            float f1 = (nbN1 != 0u) ? (getFlux(nbN1, 1u) * params.dt_sec) : 0.0;
             netN = 0.5 * (f0 + f1);
         }
-    }
-
-    float accDtQ = 0.0;
-    if (effectiveMaxClk != 0u && myClk > 0u) {
-        accDtQ = fluxAccum[id];
-        if (accDtQ != 0.0) fluxAccum[id] = 0.0;
     }
 
     vec4 gSelf = cells[id].geom;
     float h = gSelf.y;
     float carry = gSelf.z;
 
-    precise float totalDtQ = accDtQ + ((netW - netE) + (netN - netS));
+    precise float totalDtQ = (netW - netE) + (netN - netS);
     precise float div = (totalDtQ / w) - carry;
     precise float routed = h + div;
     precise float transportErr = (routed - h) - div;
@@ -1158,10 +907,10 @@ void main() {
     float outletMom = 0.0;
     if (isOutlet) {
         float hPreOutlet = hCur;
-        outletDh = outletLoss(kSub, gSelf.x, hCur, outletMom, dtSelf);
-        float len = (params.outletStepX != 0 || params.outletStepZ != 0) ? (0.25 * params.dx) : params.dx;
         for (int f = 0; f < mouth.length(); f++) {
             if (mouth[f].idx == p) {
+                outletDh = outletLoss(f, kSub, gSelf.x, hCur, outletMom, dtSelf);
+                float len = (mouth[f].stepX != 0 || mouth[f].stepZ != 0) ? (0.25 * params.dx) : params.dx;
                 mouth[f].boundary[kSub] = vec2(outletDh * len / dtSelf, hPreOutlet);
                 break;
             }
@@ -1176,7 +925,7 @@ void main() {
     float hFinal = 0.0;
     float carryFinal = 0.0;
     uint denomTicks = max(1u, ctrl.ticks);
-    float tickFrac = float(1u << myClk) / float(denomTicks);
+    float tickFrac = 1.0 / float(denomTicks);
 
     // Exact permanent 2 m Green-Ampt infiltration + distributed interval supply
     if (L <= 2u) {
@@ -1270,10 +1019,10 @@ void main() {
         }
     }
 
-    // Stress-compacted bedload enrollment (awake L0 cells with excess shear or active outlet sediment export)
+    // Stress-compacted bedload enrollment (L0 cells with excess shear or active outlet sediment export)
     if (L == 0u) {
         bool enrollBed = (cells[id].geom.w > 0.0)
-            || (isOutlet && outletDh > 0.0 && (terrainSoil(pi) + bedChangeAt(pi, kSub) > 0.0));
+            || (isOutlet && outletDh > 0.0 && (referenceCover(pi, reliefPi(pi), kSub) + bedChangeAt(pi, kSub) > 0.0));
         if (enrollBed) {
             uint epoch = ctrl.bedEpoch;
             if (atomicExchange(bedStamps[pi].x, epoch) != epoch) {
@@ -1305,7 +1054,7 @@ void main() {
 #if ROUTING_PHASE == 6
 void main() {
     uint gid = flatGlobalId1D();
-    uint limit = (effectiveMaxClk == 0u) ? ctrl.fineParentEnd[0] : ctrl.fineParentEnd[maxK];
+    uint limit = ctrl.fineParentCount;
     if (gid >= limit) return;
 
     uint p = fineParents[gid];
@@ -1352,44 +1101,44 @@ void main() {
 // ============================================================================
 #if ROUTING_PHASE == 7
 float cellEastFlux(uint cid, int cx, int cz, uint Lc, int sc) {
-    uint l0, c0;
-    uint n0 = cellAt(cx + sc, cz, l0, c0);
+    uint l0;
+    uint n0 = cellAt(cx + sc, cz, l0);
     if (n0 == 0u) return 0.0;
     if (l0 >= Lc) return getFlux(cid, 0u);
-    uint l1, c1;
-    uint n1 = cellAt(cx + sc, cz + (sc >> 1), l1, c1);
+    uint l1;
+    uint n1 = cellAt(cx + sc, cz + (sc >> 1), l1);
     return 0.5 * (getFlux(n0, 2u) + (n1 != 0u ? getFlux(n1, 2u) : 0.0));
 }
 
 float cellWestFlux(uint cid, int cx, int cz, uint Lc, int sc) {
-    uint l0, c0;
-    uint n0 = cellAt(cx - 1, cz, l0, c0);
+    uint l0;
+    uint n0 = cellAt(cx - 1, cz, l0);
     if (n0 == 0u) return 0.0;
     if (l0 == Lc) return getFlux(n0, 0u);
     if (l0 == Lc + 1u) return getFlux(cid, 2u);
-    uint l1, c1;
-    uint n1 = cellAt(cx - 1, cz + (sc >> 1), l1, c1);
+    uint l1;
+    uint n1 = cellAt(cx - 1, cz + (sc >> 1), l1);
     return 0.5 * (getFlux(n0, 0u) + (n1 != 0u ? getFlux(n1, 0u) : 0.0));
 }
 
 float cellSouthFlux(uint cid, int cx, int cz, uint Lc, int sc) {
-    uint l0, c0;
-    uint n0 = cellAt(cx, cz + sc, l0, c0);
+    uint l0;
+    uint n0 = cellAt(cx, cz + sc, l0);
     if (n0 == 0u) return 0.0;
     if (l0 >= Lc) return getFlux(cid, 1u);
-    uint l1, c1;
-    uint n1 = cellAt(cx + (sc >> 1), cz + sc, l1, c1);
+    uint l1;
+    uint n1 = cellAt(cx + (sc >> 1), cz + sc, l1);
     return 0.5 * (getFlux(n0, 3u) + (n1 != 0u ? getFlux(n1, 3u) : 0.0));
 }
 
 float cellNorthFlux(uint cid, int cx, int cz, uint Lc, int sc) {
-    uint l0, c0;
-    uint n0 = cellAt(cx, cz - 1, l0, c0);
+    uint l0;
+    uint n0 = cellAt(cx, cz - 1, l0);
     if (n0 == 0u) return 0.0;
     if (l0 == Lc) return getFlux(n0, 1u);
     if (l0 == Lc + 1u) return getFlux(cid, 3u);
-    uint l1, c1;
-    uint n1 = cellAt(cx + (sc >> 1), cz - 1, l1, c1);
+    uint l1;
+    uint n1 = cellAt(cx + (sc >> 1), cz - 1, l1);
     return 0.5 * (getFlux(n0, 1u) + (n1 != 0u ? getFlux(n1, 1u) : 0.0));
 }
 

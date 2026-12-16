@@ -209,17 +209,30 @@ public sealed class EcohydrologyField
         _metSampler = metSampler ?? EcoClimatePhysics.SampleDeterministicTick;
     }
 
-    public bool HasCell(int subX, int subZ) => _cells.ContainsKey((subX, subZ));
+    internal EcoBaselineWindow? HistoricalWindow { get; init; }
+
+    public bool HasCell(int subX, int subZ) => _cells.ContainsKey((subX, subZ))
+        || HistoricalWindow?.TrySummary(subX, subZ, out _) == true;
 
     public bool TryGetCell(int subX, int subZ, out EcohydrologySubCellState? cell)
-        => _cells.TryGetValue((subX, subZ), out cell);
+    {
+        if (_cells.TryGetValue((subX, subZ), out cell)) return true;
+        if (HistoricalWindow?.TrySummary(subX, subZ, out _) != true) return false;
+        cell = GetOrSpinUpCell(subX, subZ);
+        return true;
+    }
 
     /// <summary>Aligns water-year anchor and meteorological sampler with an attached <see cref="RockiesWeatherModel"/>.</summary>
     public void ReanchorWeather(WorldTimeSeconds waterYearStartWorldTime, EcoMetTickSampler? metSampler = null)
     {
-        _waterYearStartWorldTime = waterYearStartWorldTime;
-        if (metSampler is not null)
-            _metSampler = metSampler;
+        lock (_initializations)
+        {
+            bool changed = _waterYearStartWorldTime != waterYearStartWorldTime;
+            _waterYearStartWorldTime = waterYearStartWorldTime;
+            if (metSampler is not null)
+                _metSampler = metSampler;
+            if (changed) InvalidateHistoricalInputs();
+        }
     }
 
     /// <summary>
@@ -235,7 +248,13 @@ public sealed class EcohydrologyField
     /// <see cref="EcohydrologySpinupEngine"/> site moisture, snow-free length, and standing-water exclusion.
     /// </summary>
     public void SetClimateSummary2mProvider(Func<Meter, Meter, UnifiedCell2mClimateSummary>? provider)
-        => _climateSummary2mProvider = provider;
+    {
+        lock (_initializations)
+        {
+            _climateSummary2mProvider = provider;
+            InvalidateHistoricalInputs();
+        }
+    }
 
     [MethodImpl(MethodImplOptions.AggressiveInlining)]
     private static Fraction SampleLocalSoilSat(
@@ -442,17 +461,88 @@ public sealed class EcohydrologyField
         };
     }
 
-    /// <summary>Gets an existing Tier-1 L3 (54 m) cell or runs deterministic 300 yr spin-up lazily (thread-safe).</summary>
+    // Share the physical initialization across background and foreground work.
+    // Lazy lets the first consumer start it, even if that is a foreground request.
+    // Keep it indexed until publication so a delayed writer cannot start a second spin.
+    private readonly Dictionary<(int X, int Z), Initialization> _initializations = new();
+
+    internal sealed class Initialization
+    {
+        internal readonly Lazy<Prepared> Result;
+        internal int Users;
+        internal Initialization(Func<Prepared> load) => Result = new Lazy<Prepared>(load);
+    }
+
+    // Capture the frozen population and summary before the live cell can be edited.
+    internal sealed class Prepared
+    {
+        internal readonly EcohydrologySubCellState Cell;
+        internal readonly EcoSpinupBaseline Baseline;
+        internal readonly EcoCompactedCellSummary Summary;
+        internal Prepared(EcohydrologySubCellState cell)
+        {
+            Cell = cell;
+            Baseline = cell.Baseline ?? throw new InvalidOperationException("Missing historical baseline.");
+            Summary = cell.ToCompactedSummary();
+        }
+    }
+
+    private void InvalidateHistoricalInputs()
+    {
+        _initializations.Clear();
+        HistoricalWindow?.Invalidate();
+    }
+
+    internal Initialization? Acquire((int X, int Z) page, out EcohydrologySubCellState? live)
+    {
+        lock (_initializations)
+        {
+            if (_cells.TryGetValue(page, out live)) return null;
+            if (!_initializations.TryGetValue(page, out var job))
+            {
+                job = new Initialization(() => new Prepared(HistoricalWindow?.Restore(page.X, page.Z)
+                    ?? SpinBaseline(page.X, page.Z)));
+                _initializations.Add(page, job);
+            }
+            job.Users++;
+            return job;
+        }
+    }
+
+    internal void Release((int X, int Z) page, Initialization job)
+    {
+        lock (_initializations)
+            if (--job.Users == 0 && _initializations.TryGetValue(page, out var current) && current == job)
+                _initializations.Remove(page);
+    }
+
+    /// <summary>Obtain the live cell, promoting the exact prepared page or its one in-flight initialization.</summary>
     public EcohydrologySubCellState GetOrSpinUpCell(int subX, int subZ)
     {
-        return _cells.GetOrAdd((subX, subZ), key =>
+        var page = (subX, subZ);
+        if (_cells.TryGetValue(page, out var hit)) return hit;
+        while (true)
         {
-            EcohydrologySubCellState spun = EcohydrologySpinupEngine.SpinUpCell(
-                _worldSeed, key.SubX, key.SubZ, _siteSampler, _threadWorkspace.Value, _spinupSteps, _waterYearStartWorldTime,
-                _climateSummary2mProvider);
-            ApplyStemPlacementFilter(spun);
-            return spun;
-        });
+            var job = Acquire(page, out var live);
+            if (job == null) return live!;
+            try
+            {
+                var result = job.Result.Value;
+                lock (_initializations)
+                    if (_initializations.TryGetValue(page, out var current) && current == job)
+                        return _cells.GetOrAdd(page, result.Cell);
+            }
+            finally { Release(page, job); }
+        }
+    }
+
+    private EcohydrologySubCellState SpinBaseline(int subX, int subZ)
+    {
+        var cell = EcohydrologySpinupEngine.SpinUpCell(
+            _worldSeed, subX, subZ, _siteSampler, _threadWorkspace.Value, _spinupSteps, _waterYearStartWorldTime,
+            _climateSummary2mProvider);
+        ApplyStemPlacementFilter(cell);
+        return cell;
     }
 
     /// <summary>Compacts a distant cell outside the render horizon to its summary struct.</summary>
@@ -550,7 +640,7 @@ public sealed class EcohydrologyField
         if (!_cells.TryGetValue((subX, subZ), out EcohydrologySubCellState? cell))
         {
             summary = default;
-            return false;
+            return HistoricalWindow?.TrySummary(subX, subZ, out summary) == true;
         }
         lock (cell)
         {

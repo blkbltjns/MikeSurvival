@@ -25,7 +25,7 @@ public static partial class StageBPhysicsConstants
         return updates/periods;
     }
     // [D] Equal physical-time target across fluvial refinements (stage-b-creep.md).
-    private const int CreepIntegrationSteps = 600;
+    private const int CreepIntegrationSteps = 2400;
     public const int HillSubstepsPerSpaceStep = (CreepIntegrationSteps + ErosionSteps - 1) / ErosionSteps;
 
     public static readonly WorldYears TotalYears = WorldYears.Years(Fraction.Of(10000.0));
@@ -77,6 +77,8 @@ public sealed class StageBSubBasinInput
 {
     public bool PublishPages { get; set; }
     public bool MapPublishedFields { get; set; }
+    /// <summary>For speculative work, poll after a safe fence. False promotes the solve to foreground.</summary>
+    public Func<bool>? BackgroundPending { get; set; }
     public UnifiedSubBasinDescriptor Basin { get; }
     public VoronoiRockiesTerrain Voronoi { get; }
     public RockiesGeologyField Geology { get; }
@@ -86,12 +88,31 @@ public sealed class StageBSubBasinInput
         RockiesGeologyField geology, Meter valleyDatumAslMeters)
     {
         Basin = basin ?? throw new ArgumentNullException(nameof(basin));
-        if (basin.OutflowCells.Length == 0)
+        if (basin.OutletFaces.Count == 0)
             throw new ArgumentException("Stage B requires a surveyed watershed with an exterior outlet.", nameof(basin));
         Voronoi = voronoi ?? throw new ArgumentNullException(nameof(voronoi));
         Geology = geology ?? throw new ArgumentNullException(nameof(geology));
         ValleyDatumAslMeters = valleyDatumAslMeters;
     }
+
+    /// <summary>Use identical contact membership for the historical and live boundaries.</summary>
+    public StageBSubBasinInput ResolveBoundary(Func<int,bool> represented)
+    {
+        var resolved = Basin.ResolveBoundary(represented);
+        if (ReferenceEquals(Basin,resolved)) return this;
+        return new StageBSubBasinInput(resolved,Voronoi,Geology,ValleyDatumAslMeters)
+        {
+            PublishPages = PublishPages, MapPublishedFields = MapPublishedFields, BackgroundPending = BackgroundPending
+        };
+    }
+}
+
+/// <summary>Device pressure or a hard resource limit prevented speculative terrain preparation.</summary>
+public sealed class StageBDeferredException : Exception
+{
+    public bool DeviceLimit { get; }
+    public StageBDeferredException(string message, bool deviceLimit=false) : base(message)
+        => DeviceLimit=deviceLimit;
 }
 
 /// <summary>Physical watershed and sector coverage at the requested point.</summary>
@@ -130,6 +151,11 @@ public readonly struct StageBBedDiagnostics
     }
 }
 
+/// <summary>Measured external fluxes for one resolved historical control.</summary>
+public readonly record struct StageBOutletResult(
+    UnifiedOutletFace Face, DischargeM3PerSec FinalOutflowM3PerSec, Meter IncisionMeters,
+    IReadOnlyList<VolumeM3> SedimentExportVolumesM3, IReadOnlyList<Meter> SedimentExportSizesMeters);
+
 /// <summary>Final bed, material stores and geological discharge for a single sub-basin.</summary>
 public sealed class StageBSubBasinOutput
 {
@@ -154,18 +180,21 @@ public sealed class StageBSubBasinOutput
     public Fraction[] FractureWeakness { get; }
     public DischargeM3PerSec[] BankfullDischargeM3PerSec { get; }
     public bool[] InBasinMask { get; }
+    /// <summary>Integrated forcing, summed over all resolved exports.</summary>
     public DischargeM3PerSec PourPointBankfullOutflow { get; }
+    public IReadOnlyList<StageBOutletResult> OutletResults { get; internal set; } = Array.Empty<StageBOutletResult>();
     public Meter[] BedCarveMeters { get; }
     public RockInventory Rocks { get; internal set; } = new();
 
     internal long LastAccessTick;
 
     public void AttachGeologicalState(RockInventory inventory, StageBBedDiagnostics measurements,
-        RefinedBed? columns = null)
+        RefinedBed? columns = null, IReadOnlyList<StageBOutletResult>? outlets = null)
     {
         Rocks = inventory;
         BedDiagnostics = measurements;
         if (columns != null) Columns = columns;
+        if (outlets != null) OutletResults = outlets;
     }
 
     /// <summary>Packed publication. Dense views are reconstructed only when requested.</summary>
@@ -323,14 +352,17 @@ public sealed class StageBL3Container
     private RockInventory? _budget;
     private VolumeM3[] _exportVolumesM3 = Array.Empty<VolumeM3>();
     private Meter[] _exportGrainMeters = Array.Empty<Meter>();
+    private IReadOnlyList<StageBOutletResult> _outlets = Array.Empty<StageBOutletResult>();
 
-    public void AttachSurface(RefinedBed columns, RockInventory inventory, VolumeM3[] exported, Meter[] exportGrainMeters)
+    public void AttachSurface(RefinedBed columns, RockInventory inventory, VolumeM3[] exported, Meter[] exportGrainMeters,
+        IReadOnlyList<StageBOutletResult>? outlets = null)
     {
         Columns = columns;
         Rocks = inventory.At(L3X,L3Z);
         _budget = inventory;
         _exportVolumesM3 = exported;
         _exportGrainMeters = exportGrainMeters;
+        _outlets = outlets ?? Array.Empty<StageBOutletResult>();
     }
 
     internal long LastAccessTick;
@@ -451,7 +483,7 @@ public sealed class StageBL3Container
                 fracW,
                 bankQ,
                 carve,
-                nowTick) { Columns = patches == null ? RefinedBed.Empty : new RefinedBed(patches), Rocks = output.Rocks.At(l3x, l3z), _budget = output.Rocks, _exportVolumesM3 = output.SedimentExportVolumesM3, _exportGrainMeters = output.SedimentExportSizesMeters };
+                nowTick) { Columns = patches == null ? RefinedBed.Empty : new RefinedBed(patches), Rocks = output.Rocks.At(l3x, l3z), _budget = output.Rocks, _exportVolumesM3 = output.SedimentExportVolumesM3, _exportGrainMeters = output.SedimentExportSizesMeters, _outlets = output.OutletResults };
         }
 
         if (count >= 16)
@@ -547,6 +579,7 @@ public sealed class StageBL3Container
             carve)
         {
             Columns = new RefinedBed(patches),
+            OutletResults = containers.Count > 0 ? containers[0]._outlets : Array.Empty<StageBOutletResult>(),
             SedimentExportVolumesM3 = containers.Count > 0 ? containers[0]._exportVolumesM3 : Array.Empty<VolumeM3>(),
             SedimentExportSizesMeters = containers.Count > 0 ? containers[0]._exportGrainMeters : Array.Empty<Meter>(),
             Rocks = containers.Count > 0 ? containers[0]._budget ?? new() : new()

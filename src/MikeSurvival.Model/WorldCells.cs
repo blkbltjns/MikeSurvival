@@ -81,6 +81,7 @@ public sealed class WorldFeature
     public string Summary { get; set; } = "";
     public bool IsInspected { get; set; }
     public string InspectionDetail { get; set; } = "";
+    public Meter CrownRadiusMeters { get; set; } = Meter.Zero;
 
     public Dictionary<string, object> ToDictionary()
     {
@@ -115,6 +116,8 @@ public sealed class WorldFeature
             ["IsInspected"] = IsInspected,
             ["InspectionDetail"] = InspectionDetail,
         };
+        if (CrownRadiusMeters > Meter.Zero)
+            d["CrownRadiusMeters"] = CrownRadiusMeters.Meters();
         if (SourceTreeStableId != 0UL)
             d["SourceTreeStableId"] = SourceTreeStableId;
         if (EcoGuild.HasValue)
@@ -148,6 +151,8 @@ public sealed class WorldFeature
             XMeters = Meter.Meters(Num(d["XMeters"])),
             ZMeters = Meter.Meters(Num(d["ZMeters"])),
             ScaleFrac = Num(d["ScaleFrac"]),
+            CrownRadiusMeters = d.TryGetValue("CrownRadiusMeters", out var crown) && crown is not null
+                ? Meter.Meters(Num(crown)) : Meter.Zero,
             HeightMeters = Meter.Meters(Num(d["HeightMeters"])),
             LengthMeters = d.TryGetValue("LengthMeters", out object? rawLen) && rawLen is not null ? Meter.Meters(Num(rawLen)) : Meter.Zero,
             RadiusMeters = d.TryGetValue("RadiusMeters", out object? rawRad) && rawRad is not null ? Meter.Meters(Num(rawRad)) : Meter.Zero,
@@ -930,6 +935,7 @@ public sealed class WorldCellStore
                 ScaleFrac = scale,
                 HeightMeters = t.HeightMeters,
                 RadiusMeters = t.DbhMeters * Fraction.Of(0.5),
+                CrownRadiusMeters = t.CrownRadiusMeters,
                 YawRadians = t.YawRad.Radians(),
                 LeanFrac = t.LeanFrac,
                 DeadnessFrac = deadness,

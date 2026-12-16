@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Runtime.InteropServices;
 using Godot;
+using MikeSurvival.GpuCompute;
 using MikeSurvival.Model;
 
 namespace MikeSurvival.Godot;
@@ -17,7 +18,7 @@ namespace MikeSurvival.Godot;
 internal sealed class WorldStartupCache
 {
     private const uint CacheMagic = 0x4D535743u; // "MSWC"
-    private const int FormatVersion = 46;
+    private const int FormatVersion = 54;
     private const int MaxArrayElements = 16_000_000;
     private const int StreamBufferBytes = 65536;
 
@@ -356,7 +357,7 @@ internal sealed class WorldStartupCache
                 int cx = br.ReadInt32();
                 int cz = br.ReadInt32();
                 int lodStepM = br.ReadInt32();
-                byte outerMask = br.ReadByte();
+                ushort outerMask = br.ReadUInt16();
                 int featVer = br.ReadInt32();
                 int cellFeatRev = br.ReadInt32();
                 int bedRev = br.ReadInt32();
@@ -600,6 +601,7 @@ internal sealed class WorldStartupCache
     {
         bw.Write(CacheMagic);
         bw.Write(FormatVersion);
+        bw.Write(GpuWatershedCompute.DiskCacheVersion);
         bw.Write(key.Seed);
         bw.Write(key.StartCellX);
         bw.Write(key.StartCellZ);
@@ -615,11 +617,11 @@ internal sealed class WorldStartupCache
     private static bool TryReadHeader(BinaryReader br, out CacheKey key)
     {
         key = default;
-        if (br.BaseStream.Length < 68)
+        if (br.BaseStream.Length < 72)
             return false;
         uint magic = br.ReadUInt32();
         int version = br.ReadInt32();
-        if (magic != CacheMagic || version != FormatVersion)
+        if (magic != CacheMagic || version != FormatVersion || br.ReadInt32() != GpuWatershedCompute.DiskCacheVersion)
             return false;
         int seed = br.ReadInt32();
         int startCx = br.ReadInt32();

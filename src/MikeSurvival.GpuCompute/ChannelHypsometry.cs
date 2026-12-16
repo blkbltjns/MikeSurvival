@@ -1,14 +1,36 @@
 using System;
 using System.IO;
+using System.Runtime.InteropServices;
 using MikeSurvival.Model;
+using StaticCell = MikeSurvival.GpuCompute.GpuWatershedCompute.GpuStaticCell;
 
 namespace MikeSurvival.GpuCompute;
 
-// CPU and cache layout. All elevations
-// are relative to the parent bed, so a uniform terrain edit translates them.
+// CPU and cache layout. Each survey ends with 16 bed offsets relative
+// to the parent and 16 absolute cover thicknesses in the same spatial order.
 internal static class ChannelHypsometry
 {
-    public static uint[] Pack(UnifiedBasinStaticGrid grid)
+    private const int HydraulicWords = 32;
+    private static int ReliefOffset(int n) => 1 + 4*n + 2*n*n;
+    private static int RecordWords(int n) => ReliefOffset(n) + HydraulicWords;
+    internal static int HeaderWords(int cells) => 1 + 2 * ((cells + 31) / 32);
+    internal static int DeviceCoverOffset(int cells, int ordinal) => HeaderWords(cells) + HydraulicWords * ordinal + 16;
+
+    internal static Span<float> Cover(uint[] data, int p)
+        => MemoryMarshal.Cast<uint,float>(data.AsSpan(p + ReliefOffset((int)data[p]) + 16, 16));
+
+    // Match the exact tree used for signed displacement in watershed_2m_bedload.
+    internal static float MeanCover(ReadOnlySpan<float> cover)
+    {
+        Span<float> tree = stackalloc float[16];
+        cover.CopyTo(tree);
+        for (int span = 8; span != 0; span >>= 1)
+            for (int k = 0; k < span; k++)
+                tree[k] = 0.5f * (tree[k] + tree[k+span]);
+        return tree[0];
+    }
+
+    public static uint[] Pack(UnifiedBasinStaticGrid grid, StaticCell[] statics)
     {
         var patches = grid.Columns.Patches;
         if (patches.Count == 0) return new uint[1];
@@ -16,16 +38,20 @@ internal static class ChannelHypsometry
         foreach (var pair in patches)
         {
             int n = pair.Value.Side;
-            count = checked(count + 17 + 2*n*n + 4*n);
+            count = checked(count + RecordWords(n));
         }
         uint[] data = new uint[count];
         int cursor = grid.Count;
         var heights = new float[64];
-        foreach (var pair in patches)
+        // Canonical address order lets the cache reader detect gaps, overlaps
+        // and aliased profiles without a second per-parent allocation.
+        foreach (int i in patches.Keys) data[i] = 1;
+        for (int i = 0; i < grid.Count; i++)
         {
-            var patch = pair.Value;
+            if (data[i] == 0) continue;
+            var patch = patches[i];
             int n = patch.Side;
-            data[pair.Key] = (uint)cursor;
+            data[i] = (uint)cursor;
             data[cursor++] = (uint)n;
             for (int j = 0; j < n*n; ++j)
                 heights[j] = (float)patch[j].SurfaceMeters.Meters().ToDisplayDouble();
@@ -38,15 +64,29 @@ internal static class ChannelHypsometry
             int start = cursor;
             cursor += 2*n*n;
             int span = n / 4;
+            double parent = grid.GetCell(i).RegolithDepthMeters.Meters().ToDisplayDouble();
+            var cover = Cover(data, (int)data[i]);
             for (int z = 0; z < 4; z++)
             for (int x = 0; x < 4; x++)
             {
-                double total = 0;
+                double total = 0, stock = 0;
                 for (int j=0; j<span; j++)
                 for (int k=0; k<span; k++)
-                    total += heights[(z*span+j)*n+x*span+k];
+                {
+                    int index = (z*span+j)*n+x*span+k;
+                    total += heights[index];
+                    double departure = patch[index].SoilMeters.Meters().ToDisplayDouble();
+                    // Proportional thinning at a bare native column can round
+                    // the negative departure one binary64 step past -parent.
+                    if (!double.IsFinite(parent + departure) || departure < -Math.BitIncrement(parent))
+                        throw new InvalidDataException("Invalid geological cover thickness.");
+                    stock += Math.Max(0, parent + departure);
+                }
                 data[cursor++] = BitConverter.SingleToUInt32Bits((float)(total/(span*span)));
+                cover[z*4+x] = (float)(stock/(span*span));
             }
+            statics[i].Regolith = MeanCover(cover);
+            cursor += 16;
             Array.Sort(heights, 0, n*n);
             double sum = 0;
             for (int j = 0; j < n*n; ++j)
@@ -60,21 +100,30 @@ internal static class ChannelHypsometry
         return data;
     }
 
-    public static void Validate(uint[] data,int cells)
+    public static void Validate(uint[] data, StaticCell[] statics)
     {
-        int count=data.Length;
+        int cells = statics.Length, count = data.Length;
         if (count==1 && data[0]==0u) return;
         if (count<cells) throw new InvalidDataException("Missing channel profiles.");
+        int cursor = cells;
         for (int i = 0; i < cells; ++i)
         {
-            uint p = data[i];
+            int p = (int)data[i];
             if (p == 0) continue;
-            if (p < cells || p >= count || (data[p] != 4 && data[p] != 8) || p + 17 + 4*data[p] + 2*data[p]*data[p] > count)
+            if (p != cursor || p >= count || (data[p] != 4 && data[p] != 8) || RecordWords((int)data[p]) > count-p)
                 throw new InvalidDataException("Invalid channel profile offset.");
+            cursor += RecordWords((int)data[p]);
+            for (int j = p+1; j < cursor; j++)
+                if (!float.IsFinite(BitConverter.UInt32BitsToSingle(data[j])))
+                    throw new InvalidDataException("Nonfinite channel profile sample.");
+            // Excavation can remove a deposit while retaining the natural dz.
+            if (MeanCover(Cover(data,p)) != statics[i].Regolith)
+                throw new InvalidDataException("Channel cover disagrees with parent thickness.");
         }
+        if (cursor != count) throw new InvalidDataException("Unreferenced channel profile data.");
     }
 
-    // The hydraulic shader uses the last 16 samples of each profile. Keep
+    // The hydraulic shader uses the last 32 samples of each profile. Keep
     // the sorted stage pairs and the surveyed edges on the CPU for queries.
     internal static uint[] HydraulicRelief(uint[] profiles, int cells)
     {
@@ -83,8 +132,8 @@ internal static class ChannelHypsometry
         for (int i = 0; i < cells; i++)
             if (profiles[i] != 0) count++;
         if (count == 0) return new uint[1];
-        int start = 1 + 2 * ((cells + 31) / 32);
-        var table = new uint[checked(start + 16 * count)];
+        int start = HeaderWords(cells);
+        var table = new uint[checked(start + HydraulicWords * count)];
         table[0] = (uint)start;
         int ordinal = 0;
         for (int i = 0; i < cells; i++)
@@ -95,7 +144,7 @@ internal static class ChannelHypsometry
             if (p == 0) continue;
             table[group] |= 1u << (i & 31);
             int n = (int)profiles[p];
-            Array.Copy(profiles, p + 1 + 4*n + 2*n*n, table, start + 16*ordinal++, 16);
+            Array.Copy(profiles, p + ReliefOffset(n), table, start + HydraulicWords*ordinal++, HydraulicWords);
         }
         return table;
     }

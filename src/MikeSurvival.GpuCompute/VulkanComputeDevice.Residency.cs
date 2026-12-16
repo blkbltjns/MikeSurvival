@@ -20,6 +20,7 @@ internal sealed unsafe partial class VulkanComputeDevice
 
     private void ProbeResidency(ref PhysicalDeviceFeatures enabled)
     {
+        ProbeMemoryBudget();
         _vk.GetPhysicalDeviceFeatures(_physicalDevice,out var available);
         if (!available.SparseBinding || !available.SparseResidencyBuffer) return;
         uint n=0;
@@ -30,8 +31,11 @@ internal sealed unsafe partial class VulkanComputeDevice
         if ((queues[_computeQueueFamily].QueueFlags&QueueFlags.SparseBindingBit)==0) return;
         enabled.SparseBinding=enabled.SparseResidencyBuffer=true;
         SupportsResidency=true;
+    }
 
-        n=0;
+    private void ProbeMemoryBudget()
+    {
+        uint n=0;
         CheckVk(_vk.EnumerateDeviceExtensionProperties(_physicalDevice,(byte*)null,ref n,null),"enumerate memory support");
         var extensions=new ExtensionProperties[n];
         fixed (ExtensionProperties* p=extensions)
@@ -192,16 +196,17 @@ internal sealed unsafe partial class VulkanComputeDevice
                 {
                     SType=StructureType.MemoryAllocateInfo, AllocationSize=size, MemoryTypeIndex=type
                 };
-                CheckVk(_vk.AllocateMemory(_device,in allocation,null,out var memory),"back watershed block");
-                pages.Blocks.Add(start,memory);
-                b.AllocatedBytes+=size;
-                TotalAllocatedVramBytes+=(long)size;
-                if((_memProps.MemoryTypes[(int)type].PropertyFlags&MemoryPropertyFlags.DeviceLocalBit)!=0)
-                    pages.LocalBytes+=size;
+                pages.Blocks.EnsureCapacity(pages.Blocks.Count+1);
+                var memory=AllocateMemory(in allocation,"back watershed block");
                 var span=new SparseMemoryBind { ResourceOffset=start,Size=size,Memory=memory };
                 var buffer=new SparseBufferMemoryBindInfo { Buffer=b.Handle,BindCount=1,PBinds=&span };
                 var bind=new BindSparseInfo { SType=StructureType.BindSparseInfo,BufferBindCount=1,PBufferBinds=&buffer };
-                CheckVk(_vk.QueueBindSparse(_computeQueue,1,&bind,default),"bind watershed block");
+                try { CheckVk(_vk.QueueBindSparse(_computeQueue,1,&bind,default),"bind watershed block"); }
+                catch { ReleaseMemory(memory); throw; }
+                pages.Blocks.Add(start,memory);
+                b.AllocatedBytes+=size;
+                if((_memProps.MemoryTypes[(int)type].PropertyFlags&MemoryPropertyFlags.DeviceLocalBit)!=0)
+                    pages.LocalBytes+=size;
                 changed=true;
             }
         }
@@ -214,7 +219,7 @@ internal sealed unsafe partial class VulkanComputeDevice
     private void ReleasePages(GpuBuffer b)
     {
         if (b.Pages==null) return;
-        foreach(var memory in b.Pages.Blocks.Values) _vk.FreeMemory(_device,memory,null);
+        foreach(var memory in b.Pages.Blocks.Values) ReleaseMemory(memory);
         b.Pages=null;
     }
 }

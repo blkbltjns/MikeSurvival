@@ -64,16 +64,13 @@ live.
     of `IUnified2mHydrologySource` (fail-fast, zero CPU fallback): owns a
     dedicated `Watershed2m-GPU` background thread with its own
     `VulkanComputeDevice`. Static ground and evolving hydrology cover the
-    complete [surveyed watershed](stage-b-network.md). All visible solved
-    watersheds contribute to the shared `512 m` RGBA16F
-    `LiveClipmapSnapshot` (`~0.1 ms` snapshot upload, zero main-thread GPU sync
-    stalls) so live `2 m` hydrology can form new creeks and seeps on any
-    saturated `L0` cell; Stage-1 Oct-1 spin-up `drainSurfaceExcess = 1` + Stage-2
-    final `6 h` = `360` canonical 1-min ticks, Day 1+ `1-min` vertical + sparse
-    `Tile16x16` `DispatchIndirect` `0.0625 s` SWE on 0.5 m wet cells, live `2 m` `ApplyTerrainDelta2m`, full resident basin snapshots
-    (`PublishResidentHydrology` / `TrySampleAt`), binary disk
-    cache at `DiskCacheVersion = 38`, verified directly in
-    `tests/MikeSurvival.Model.Tests` and via `--verify-gpu-watershed`.
+    complete [surveyed watershed](stage-b-network.md). The active
+    publication supplies the `512 m` RGBA16F `LiveClipmapSnapshot`.
+    [Seasonal initialization](hydrology-design.md) and
+    [live stepping](live-watershed.md) operate independently of this
+    display window. The game reads full physical snapshots through
+    `PublishResidentHydrology` and `TrySampleAt` and restores initial
+    states from [binary water checkpoints](watershed-cache.md).
 - `godot/` — the Godot 4.7 (.NET) project (`project.godot`, `main.tscn` rooted
   on `Node3D`), built from code:
   - `Main.cs` — builds `TerrainWorld`, attaches `GpuStageBCompute`
@@ -93,13 +90,37 @@ live.
   - **Daylight rendering [D].** AgX camera exposure gains 0.55 stops in
     unobstructed daylight, weighted by solar elevation and direct-beam
     transmission. Night retains the lunar and stellar exposure. Clear-sky
-    fill combines the analytical sky irradiance with a less saturated
-    hemispheric component for light reflected by the surroundings. Both
-    components follow the existing daylight, cloud and storm signals.
+    fill combines directional sky radiance and broad diffuse skylight.
+    Godot convolves this upper hemisphere against the shading normal.
+    The daylight environment below the horizon returns one Lambertian
+    reflection from the local ground. The cosine-weighted sky mean and
+    the projected solar beam, attenuated by the cloud map once, illuminate
+    the reflecting surface. In Godot's relative lighting units the
+    directional-light multiplier of π cancels the Lambertian denominator.
+    The sky mean uses two Gauss nodes in elevation sine with weight
+    `2 sin(elevation)` and two symmetric azimuth samples per node [D].
+    The same radiance map supplies rough reflections and aerial perspective.
+    The visible sky and solar disc have separate rendering passes.
+
+    A 2 m high environment probe [D] averages the streamed surface at
+    world-aligned 2 m intervals. Its projected solid-angle weights taper
+    from 4 to 6 m radius. Terrain normals set solar incidence and sky view.
+    Crown cover interpolates the snow model's open and forest light
+    transmission factors. Linear substrate colors approximate the terrain
+    material means [D]. Published watershed snow water equivalent or
+    directional weather snow bands set the transition to fresh snow.
+    The probe represents the local surroundings across the scene. Individual
+    materials retain their contact occlusion. The daylight probe blends
+    in over solar elevation sines 0 to 0.16 [D], leaving nighttime
+    moon and star illumination independent of the solar beam.
     Two blended directional shadow cascades share a 4096² atlas and span
-    180 m, with the first covering the nearest 18 m. A 40 m caster margin
-    includes overhead crowns. Exposed roots, woody brush, fallen sticks
-    and grass blades in detailed cells cast shadows into the same map as
+    324 m, with the first covering the nearest 18 m. A 40 m caster margin
+    includes overhead crowns. Standing trees cast shadows from their
+    trunk and foliage meshes in both the 1 m and 2 m terrain tiers.
+    In the 6 m tier, projected conifers cast from the light's view.
+    Crossed deciduous cards and horizon trees remain outside the caster
+    set. Exposed roots, woody brush, fallen
+    sticks and grass blades in detailed cells share the shadow map with
     the canopy and terrain. Grass blades use the main viewport camera for
     their distance fade in both the shadow and color passes.
     Material occlusion modulates indirect illumination at roots, stones
@@ -115,11 +136,20 @@ live.
     dedicated background threads. The main thread reads published snapshots,
     updates the nearby water mesh projection, handles input, HUD and audio,
     and applies SceneTree changes.
+  - During [local terrain preparation](stage-b-scheduling.md#terrain-needed-for-local-weather)
+    the HUD reports the missing page and wall time. Keep input for pause,
+    exit and status available. Suspend simulation controls and both simulation
+    clocks before an unsupported gameplay step. Loading time is outside the
+    simulated interval. When support is missing after input, finish only the
+    unspent part of that frame before accepting new gameplay controls.
+    Status includes this duration in seconds. A failed solve reports an
+    error and pauses play. Paused location and weather changes refresh
+    the matching local conditions without charging time.
   - `GodotClipmapUploader.cs` — thin shell uploader converting
     `GpuWatershedCompute.LiveClipmapSnapshot.Rgba16fBytes` into Godot's
     `256 × 256` `RGBA16F` `ImageTexture` bound as `u_surf_hydro_tex`.
-  - `WorldStartupCache.cs` stores startup chunks and horizon meshes in binary format 45, including the near-ground water support mask.
-    The header checks seed, start cell, origin, cell size, radius, calendar timestamp and weather forcing.
+  - `WorldStartupCache.cs` stores startup chunks and horizon meshes in binary format 54, including the near-ground water support mask, transforms relative to each tree mesh's bounds and the conifer projection row, stem width ratios and snag lightning flag in instance colours. The version covers the geological surface supporting the meshes and placed features, including fallen snag placement against the terrain.
+    The header checks the [watershed version](watershed-cache.md), seed, start cell, origin, cell size, radius, calendar timestamp and weather forcing. The watershed determines the cached shoreline support and placement of features.
     Each chunk also checks LOD, edge stitching, Stage B readiness, and feature, bed and water revisions. Startup re-samples the published watershed for water geometry. Each hydrology revision refreshes both dry and wet cells. Published water stages determine both mesh resolutions.
   - `WatershedGenOverlay.cs` — live watershed map overlay sampling `L3 = 54 m`
     cells framed in `L5 = 486 m` windows directly from `VoronoiRockiesTerrain`,
@@ -133,6 +163,15 @@ live.
     `gravel`, `road`, `sand`, `mud`, `moss`, `lichen_rock`, `duff`) with
     patchy moss on woodland humus, triplanar scree/cliff mapping, and
     distant canopy blending from the horizon mesh's leaf-area-derived cover.
+    Ground-scan normal transport [D] uses the same texture orientation as
+    diffuse color. Terrain UV increases along world +X and +Z, with tangent
+    sign −1, so the bitangent points toward increasing image rows. Convert
+    the OpenGL scan's positive-up green component to positive-down before
+    applying each tile rotation's transpose. The planar macro rotation uses
+    the same rule. Steep soil, gravel and duff use unrotated macro UVs and
+    project their ZY, XZ and XY perturbations onto the mesh tangent and
+    bitangent before blending. The maps supply shading only, with no metric
+    displacement, bed elevation or grain-size inference.
     Beyond the tree impostors, the renderer composites the unresolved crowns
     over the ground, including snow, using the canopy cover from the same
     leaf-area summaries [D]. The uncovered fraction retains the terrain
@@ -187,11 +226,11 @@ live.
     crowns keep `85%` of their indexed foliage patches at the near LOD
     (`NearFoliageKeepFraction`, `1.05×` expansion about each patch centre).
     Each patch is a connected component of triangles sharing vertex indices.
-    The conifer needle surface contains 3,908 patches of 1–13 triangles,
-    the first aspen 682 patches of eight triangles, and the fir sapling
-    6,881 patches of up to 15 triangles. Whole-patch selection retains
-    about 11.5k of 13.5k conifer triangles near the viewer and 6.7k at
-    `Lod2` [D]. Projected mesh LODs also keep or remove each patch as a
+    The three Colorado conifer meshes contain 1,848, 2,052 and 3,908 needle
+    patches respectively, the first aspen 682 patches of eight triangles,
+    and the fir sapling 6,881 patches of up to 15 triangles. Whole-patch
+    selection retains about 9.4–11.5k needle triangles near the viewer and
+    5.5–6.8k at `Lod2` [D]. Projected mesh LODs also keep or remove each patch as a
     unit, preserving shared edges and the branch texture on each patch.
     Conifer needles and saplings
     sample the same directional cloud transmission as their trunks. Conifer
@@ -200,10 +239,18 @@ live.
     the nearest whole number of tiles around the bole [D] and filters them
     with mipmaps. Standing and fallen snags share a strip of exposed grain
     and matching normals from the Poly Haven dead tree trunk scan, wrapped
-    along the wood fibres. Limb grain follows each stub from its swollen
-    union to the splintered end. The branch collar's cross section and shading
-    normals blend into the stem. Broken ends have an oblique fracture and
-    exposed fibres of unequal length, with separate normals on ruptured ends.
+    along the wood fibres. On standing snags the bole surface bends around
+    each primary limb opening. A welded, flared collar carries smooth normals
+    across the junction. The stem UVs bend around the collar and meet the
+    limb's longitudinal UVs on the lip. The wood scan can change phase at
+    that boundary. Irregular splinters wrap a recessed break with its own
+    transverse UVs [D]. The standing mesh shares the shaft material, basal
+    axis, taper, height and crown extent with the fallen-log source. It uses
+    one opaque surface and hardware mesh LODs. The separate fallen-log
+    source keeps the branch undersides that determine ground contact.
+    `tools/build_standing_snag.py` derives the standing GLB from that
+    source, triangulating the unwrapped bole around the primary limb
+    sockets and recalculating the welded normals before export.
     Standing snag stems are weathered grey-brown bark-off wood
     (`~0.22` linear albedo). Exposed roots retain the fissured bark of
     the conifer root collar [D]. The heartwood at broken ends retains its growth rings.
@@ -217,9 +264,14 @@ live.
     cast shadows within their visible range and retain the curved silhouette
     at close distances.
   - `WildernessAssets.PlayBaker.cs` — offline pre-baked asset pipeline
-    (`PlayAssetsFormatVersion = 12`, `res://.play_assets`) generated via
+    (`PlayAssetsFormatVersion = 20`, `res://.play_assets`) generated via
     `--bake-play-assets` (bypassable with `--no-play-assets`) storing
     pre-processed PBR textures, meshes, materials, and shaders for fast launch.
+    Ground and foliage materials bind their albedo multipliers as Godot
+    `Color` values. The `source_color` hint on each `u_albedo_color`
+    uniform preserves the colour type through resource serialization.
+    Baked and raw assets therefore apply the same linear tint to the
+    sampled texture, including on exposed wood and the root collar.
   - `TerrainStreamer3D.cs` — projects centered `L3 = 54 m × 54 m` containers
     (`27 × 27` `L0 = 2 m` ground cells) 1:1 into GPU LOD/`MultiMesh` render
     batches around the survivor (`DefaultLoadRadiusCells = 6` = `324 m`,
@@ -227,7 +279,7 @@ live.
     slider's `162 m (L4)` start always keeps at least `4` near rings loaded,
     range `4..27` cells = `216..1,458 m` L6 and `32` cells = `1,728 m` at
     `Infinite`, `FloatingOriginThresholdM = 54 m`, chunk sync keyed by
-    `(CellFeatureRevision, BedRevision, Unified2mHydrologyRevision)` so live
+    `(CellFeatureRevision, BedRevision, Unified2mHydrologyRevision, feature water source)` so live
     dynamic water ripples never trigger chunk or feature rebuilds) in
     three exact-divisor LOD tiers (`1 m` hero / `2 m` L0 / `6 m` L1 with
     crack-free `2 m ↔ 6 m` outer-edge stitching and vertical edge skirts), plus
@@ -235,16 +287,104 @@ live.
     (1,458 m)` at `27 m` step, Ring 2 `L7 (4,374 m)` at `54 m` step,
     Ring 3 `19,764 m` at `162 m` step (`244 × 244` cells), and Ring 4 `58,320 m` at `243 m` step (`480 × 480` cells) [D].
     Ring 4 reads height at half-L5 spacing, with canopy summary samples at L5 spacing [D].
+    A feature batch records the identity of the watershed provider used for
+    placement. Attaching, replacing or detaching that provider requires a
+    complete projection of each affected cell, including the existing woody
+    exclusion and herbaceous water-clearance checks. Partial water and terrain
+    updates leave the feature source intact. Jobs launched against a different
+    source cannot publish over a current cell. Startup cell snapshots contain
+    pre-attachment features only. This invalidation reads the existing ecology
+    records and leaves their locations and the hydraulic solution unchanged.
+    The 16-bit stitching mask records cardinal transitions and unrefined
+    diagonals. All four cells touching a corner retain its coarse-compatible
+    position if any incident square cannot use a quarter-metre post.
+    Deposited rocks, riparian stems, tree roots, sticks and deadwood sample
+    the exact supporting mesh triangle at their model XZ. This changes only
+    the rendered vertical anchor, preserving the published locations,
+    burial and eligibility. A change to the supported metre footprint or to
+    an edge of a refined cell publishes terrain and fitted objects together.
+    A change limited to the open-water contour refreshes water and snow
+    without reprojecting objects. The dedicated bed-edit queue admits one
+    complete cell per frame and discards stale placements. Every partial
+    job checks the launch and publication revisions. An edge and first
+    wetting published together use the full placement path. Render nodes
+    leave the parent before replacement so the named water surface remains
+    unique across full and partial updates.
     Outer-ring terrain and canopy read horizon elevation without growing Stage A. The rings use aerial haze and shared
     `u_asl_datum_m` (`ValleyDatumAslMeters = 2,400 m` at local `Y = 0`) /
     `u_asl_scale` shader uniforms so true 1:1 `~2,450–4,450 m` Rockies valleys
     and 13er/14er massifs tower on the skyline. Populates far-ring tree impostors
     driven by each `L3` cell's emergent `ConiferLAI` / `AspenLAI`. Tree impostor
-    fades use the main view position across color and shadow passes. The
-    crossed tree cards share a rounded crown lighting normal derived from
-    lateral position around the stem. Alpha testing favours the broadside
-    cards where silhouettes overlap. Sampling a finer mip and retaining
-    partial coverage below the crown keeps narrow trunks connected [D].
+    fades use the main view position across color and shadow passes.
+    Deciduous trees use three crossed cards with a common rounded lighting
+    normal and a preference for broadside silhouettes. Each distant conifer
+    uses one upright quad with the tree's height, lean and ground contact.
+    A pair of 1,024 px square atlases stores eight 45° orthographic views of
+    each of the three Colorado conifer meshes and the fir sapling. Each
+    128 × 256 tile records diffuse colour, supersampled cutout coverage,
+    two view-plane normal components and needle fraction. The height from
+    collar to tip spans 224 px, with width set by the source projection [D].
+    `tools/build_conifers.py` uses the near crown's connected patches for
+    mature-tree projections. It resolves coverage over nine subpixel rays
+    per texel and averages colour and normals over visible surfaces only.
+    A 512² shadow atlas [D] stores the same meshes' projected coverage
+    at those eight azimuths. Its four channels sample elevations of
+    0°, 30°, 60° and 90° above the local horizontal. Each 64 × 128 tile
+    spans 10 × 22.2 source metres (20 × 22.2 for the sapling) about the
+    mid-height of the stem. The directional pass transforms the light
+    direction into the leaning tree's local frame, including the ratio
+    between crown width and tree height. It orients the projection plane
+    perpendicular to this ray and interpolates coverage across azimuth
+    and elevation. Only the colour and camera depth passes face the viewer.
+    Godot's object-space alpha hash samples the interpolated crown coverage
+    in the opaque depth pass. A 0.24 cutoff at the base preserves the narrow
+    stem. Saplings use their own projection and a 0.50 crown cutoff [D].
+    In 6 m cells the sapling card and its 3D mesh use the same root collar
+    depth (`0.22 m + 0.28 m × slope`) and identical height [D]. Ground snow
+    controls the visible dust on projected woody surfaces. Ground water
+    equivalent does not represent intercepted snow in the needles. Neither
+    mesh nor projection infers a needle deposit from it.
+
+    The authored profiles represent growth forms within conifer guilds.
+    They do not assign species, infer tree age or drive ecological growth.
+    The spreading pine uses a 0.576 crown ratio, 27 whorls and a mean 4.1
+    primary branches per whorl. Older boughs carry sprays near mid-branch,
+    and younger upper boughs retain sprays closer to the bole, following
+    [Gary, USDA Forest Service RM-165, pp. 5–9 and 18](https://upload.wikimedia.org/wikipedia/commons/7/74/Crown_structure_and_distribution_of_biomass_in_a_lodgepole_pine_stand_%28IA_CAT92273538%29.pdf#page=11)
+    for lodgepole pine near Foxpark, Wyoming. The tapered fir uses the
+    [Central Rockies Forest Vegetation Simulator, Table 4.3.1.1](https://www.fs.usda.gov/sites/default/files/forest-management/fvs-cr-overview.pdf#page=23)
+    subalpine fir coefficients for spruce-fir stands. At the 19.425 m asset
+    height, crown length is `0.36135 ft + 0.57085 × height`. These ratios
+    set the reference foliage extent. Individual branch curves, whorl
+    angles, fir branch counts, twig spacing and the use of one needle scan
+    across profiles are visual approximations [D]. The shared third form
+    retains its authored crown. All three use the model's tree dimensions.
+    The same stable feature hash selects a growth form in every cell LOD.
+    `MontanePine` uses the pine or shared form and `SubalpineConifer`
+    uses the fir or shared form. Their respective 0.58 and 0.72 thresholds
+    control visual reuse only [D]. Unclassified trees and aggregated
+    horizon stands can use all three forms without a species assignment.
+    Live Colorado conifer meshes use the projected tree's diameter at 1.37 m
+    and its crown radius (`0.21 × height × ScaleFrac`). Their stem axis is
+    the placement origin. Height includes the buried mesh allowance so the
+    tip remains at model height. The native bole radius at breast height
+    comes from interpolating measured rings along the source trunk [D].
+    Inside 0.90 source metres all surfaces scale to this stem. A continuous
+    radial map then joins the source crown edge at 3.561 m. Vertices,
+    tangents and inverse-transpose normals follow the same mapping for bark,
+    limbs and needles, including shadow passes. Root attachments use the
+    fitted collar. The stem-to-crown scale ratio is packed into instance
+    alpha as `ratio / (1 + ratio)`. The projected card uses the inverse
+    radial map in its horizontal plane [D]. The placement filters and
+    ecology records remain independent of this visual fit.
+    The 6 m cells keep the local tree's variant and radial scale. Horizon
+    trees select the variant from their existing height and stable tint seed.
+    Instance colour alpha encodes the atlas row and width ratio. Camera position relative to
+    the stem in tree space selects adjacent azimuths, blending coverage and
+    weighting material samples by that coverage across the wrap at 360°.
+    This keeps the view stable under camera turns. Reconstructed normals
+    direct light and weight snow on upward-facing bark and boughs. Filtered
+    stem pixels use a lower coverage threshold below the crown [D].
     Large blocks from resident Stage B inventories use the same diameter,
     height, strike and burial on local and horizon meshes. The renderer fits
     each 80-triangle proxy to its source asset bounds before scaling to the
@@ -258,18 +398,22 @@ live.
     cone, builds on background workers with bounded per-frame uploads, unloads
     distant meshes, and renders cell-owned 3D trees, saplings, standing snags,
     fallen logs, shrubs, and boulders via `MultiMeshInstance3D` batching
-    grounded on `TerrainField`. Rooted trees sink by `RootPlungeM` so buttress
-    roots seat into root mounds with asymmetric protruding `SingleRoot` /
-    `PineRoots` bases; hero cells (`1 m`) pack continuous biome ground cover and
+    grounded on `TerrainField`. Rooted trees sink by `RootPlungeM` to seat
+    their asymmetric `SingleRoot` and `PineRoots` bases in the terrain.
+    The dry near mesh samples bare elevation at `1 m` posts, including
+    available Stage B subcolumn relief and terrain edits at those positions.
+    The same padded heights determine the surface normals and tangents.
+    Tree placement and ground cover leave these elevations unchanged.
+    Terrain triangles interpolate between posts, with shared chords along
+    coarser LOD boundaries and finer registered samples along wet shores.
+    Hero cells (`1 m`) pack continuous biome ground cover and
     lush trail-edge vegetation (grass tufts, ferns, nettles, shrubs, bark
     debris, twigs, stumps, roots, and moss) alongside multi-scale angular scree
     blocks governed by the **Small Rocks** and **Plants & Grass** LOD sliders.
-  - **Simulation vs. Rendering & LOD Decoupling:** Across the shell, the
-    two-tier coverage and spin-up model maintains **Stage 1 (Stage A)** out to
-    **`L9` (`39,366 m` / `12.2 mi` radius**, matching real Rockies skyline
-    vistas and feeding upstream drainage across the `L9` terrain horizon into
-    `L7`) and spins up Stage B terrain and 300-year forest history across the
-    `4,374 m` `L7` sector.
+  - **Simulation coverage.** The shell requests an L9 window of Stage A
+    terrain (`39,366 m` wide). Separate background workers prepare Stage B
+    terrain and the 300-year forest history for the
+    current 4,374 m L7 sector and its [eight neighbors](stage-b-scheduling.md).
     The Stage A worker expands the outer terrain while Godot loads assets.
     Interactive and automated loads activate the entire watershed at the requested
     point. The remaining terrain and forests enter the background queue. A
@@ -277,11 +421,11 @@ live.
     On a change of watershed the worker restores the paused state or loads
     the epoch from cache or full spin-up. It then [replays elapsed whole
     minutes](watershed-streaming-design.md#2-watershed-discovery-and-scheduling)
-    with the recorded weather before publishing water.
-    Water tools wait for an accepted location and published hydrology. The
-    complete brush bounds must lie on available columns so a single stroke
-    cannot modify half a footprint across a divide. Obstacle removal checks
-    the owner's coverage before withdrawing the original displacement.
+    with the recorded weather and accepted actions before publishing water.
+    Water tools wait for an accepted location and published hydrology.
+    The worker checks every column receiving a nonzero share of a stroke
+    or obstacle displacement at the same completed minute. It declines
+    an incomplete footprint before changing any column or object.
     Camera draw distance does not set watershed boundaries. All 5
     Esc-menu LOD sliders (**Real Trees**, **Boulders & Outcrops**,
     **Small Rocks**, **Plants & Grass**, and **Water FX**) end in
@@ -302,8 +446,9 @@ live.
   - `DynamicWaterRenderer3D.cs` visualizes the [published water controls](dynamic-water-design.md#presentation).
     Each 0.5 m control carries affine stage and signed depth. Positive portions
     are clipped against the point terrain. Vertical strips connect wet faces
-    across control and block boundaries. The outer mesh uses wet-neighbor
-    derivatives. A separate 0.25 m point grid supplies turbulence and ice.
+    above both hydraulic beds across control and block boundaries. The outer mesh uses wet-neighbor
+    derivatives. The near shader uses the signed depth and wet-neighbour
+    flow for optical Froude number and strain. A 0.25 m grid supplies ice.
     Focus and mesh residency affect only presentation. The renderer also
     displays player obstacles and the `F8` water mesh overlay.
     `TerrainStreamer3D` renders geological rock deposits. The terrain shader
@@ -314,9 +459,14 @@ live.
   - `Precipitation3D.cs` — 3-tier discrete 3D snowfall and rain with spatial
     wind, tree-trunk blocking, and Beer–Lambert canopy interception.
   - `SnowTracks3D.cs`, `SnowDeformMesh3D.cs`, and `SnowClods3D.cs` — two-cascade
-    `1024×1024` snow-track clipmap, sliding `256×256` 3D displaced snow patch,
+    `1024×1024` snow-track clipmap, sliding `192×192` displaced snow cells
     and single-draw-call instanced crumbly snow clods with analytical cast
-    shadows; snowpack SWE-to-depth conversion is unified across CPU, GPU, and
+    shadows. An empty near track map leaves the undisturbed surface on the
+    terrain alone. A footprint mask partitions the tilted base and local
+    patch along the edges of touched terrain elements. Only the affected
+    cells change mesh indices. Both surfaces use the same snow clipmap
+    and registered terrain triangles, including open-water transitions.
+    Snowpack SWE-to-depth conversion is unified across CPU, GPU, and
     shaders at `UnifiedWatershedConstants.SnowDensityKgM3 = 310 kg/m³`.
   - `RockiesSkyClouds3D.cs`, `BrightStarCatalog.cs`, and `LightningVisuals3D.cs`
     — volumetric 3D Rockies sky, clouds, lunar/sidereal star catalog,
@@ -348,7 +498,20 @@ live.
     in windowed mode. The 1600 × 900 canvas sets the HUD layout. The live
     bridge reports the window and viewport dimensions, 3D scale and TAA state.
     Projected mesh LOD tolerances scale with render height above 900 pixels.
-    Two sun shadow cascades cover 180 m.
+    Two sun shadow cascades cover 324 m.
+    For the centered perspective camera, `SkyMotion` supplies angular
+    motion vectors to Forward+ temporal antialiasing. A GPU compositor
+    pass after transparency writes only pixels with clear reverse-Z depth.
+    Map each current screen ray to the preceding frame with
+    `K_prev R_prev⁻¹ R_now K_now⁻¹`, where `R` rotates camera axes into
+    world space and `K` uses the signed horizontal and vertical focal
+    scales and forward axis −Z. The map excludes projection jitter.
+    Rays outside the previous view have no valid history. Camera translation
+    leaves sky directions fixed. A frame with unchanged orientation and
+    focal scales needs no dispatch. This single-view pass provides camera
+    motion only [D]. Cloud advection and celestial motion remain in the sky
+    shader, and opaque geometry retains its own velocity.
+
     The full-resolution cloud pass in `shader_type sky` renders pressure-scaled Rayleigh/Mie
     alpine sky, a cloud-occluded 0.518° lunar disc using NASA LRO surface
     color and model phase flux, and 8,874 J2000 stars plus the NASA SVS
@@ -452,21 +615,41 @@ wherever the cell's grass LAI, light, and surface class support them.
   (`GrassLai`, live + cured biomass). Each blade's UV strip supplies a stable
   identity and position along the blade. Within an existing tuft, leaf arches
   vary with blade identity and tuft orientation [D]. The roots stay fixed.
+  Each visible ribbon triangle derives its two-sided shading normal from
+  the screen derivatives of its view-space position after arching, burial
+  and distance scaling. Its normal faces the viewer on either side. A
+  degenerate differential retains the mesh normal. The shadow pass uses
+  the same displaced vertices and silhouette.
   The material uses the tuft's shade, dryness and seasonal curing to distinguish
   lower stems from exposed tips. The two sides of each thin blade transmit a
   fraction of incident sunlight, with less transmission at the stem [D].
-  Tufts taper in height before losing width across the Plants & Grass fade
-  interval [D]. The terrain material uses that same interval to transition
-  both grass and understory-bearing soil to the average tint of standing
-  foliage. The material reads projected cover from the cell's standing
-  grass LAI, including cured biomass, with a leaf projection of 0.5 [D].
+  Across the outer half of the Plants & Grass range [D], the camera and
+  shadow passes retire whole blades in eight interleaved sets [D]. Only
+  one set contracts at a time, isotropically by the square root of its
+  remaining area. On average a fraction `f` of the stand's projected area
+  transfers to the terrain for fade fraction `f`. The layer uses the
+  projected-area-weighted linear colours of the three grass ribbon meshes.
+  Given interpolated vertical cover `C = 1 − exp(−0.5 LAI)`, the gap fraction
+  for the transferred area is `(1 − C)^(f · d · n.y / |n · v|)` from
+  [angular gap probability](https://doi.org/10.1029/2018RG000608).
+  Here `n` is the unit slope normal, `v` the viewing direction, and `n.y`
+  converts horizontal leaf density to density per unit slope area. The
+  projection coefficient 0.5 assumes isotropic leaves [D]. The standing
+  grass LAI includes cured biomass. The site weight `d` represents turf
+  or the soil-to-turf mean tuft count ratio (3/7.5) outside litter [D].
+  Zero cover contributes no foliage at any angle.
   The four resident L3 samples touching a corner contribute equally there.
   Edges linearly interpolate those shared values at every mesh resolution.
   The interior blends back to the cell's own cover at its center. Where
   a contributing sample is unavailable the corner uses the underlying
   soil or turf. The projected layer fades back to this base material over
   one L3 width inside the first possible horizon triangle [D].
-  The ground texture retains photographed stems, moss, sticks and gaps.
+  Poly Haven's [forest ground](https://polyhaven.com/a/forrest_ground_01)
+  and [needle litter](https://polyhaven.com/a/forrest_ground_03) scans span
+  two metres each. Only the green fraction of the first scan receives
+  seasonal turf colour, identified between the 20th and 80th percentiles
+  of its linear green-to-red ratio [D]. Dry stems and sticks retain their
+  photographed colour ratios, with matching relief from the scan.
   Under a crown the canopy and trunk weights determine the humus coverage.
   Light needles extend over the edges of that layer without exposing turf
   through the dark gaps in the litter photograph. Color and surface normal
@@ -481,6 +664,11 @@ wherever the cell's grass LAI, light, and surface class support them.
   `[D]` of the ground even at the trunk, and is patchy (1.5 m value noise keyed
   to world position, identical across cell seams). Remaining ground keeps grass,
   forbs, and moss/fern cover.
+- **Fallen bark.** Each of the four bark fragments keeps the photographed
+  base colour from `bark_debris_01.gltf`. The material decodes the texture
+  from sRGB and applies the [glTF linear base colour factor](https://registry.khronos.org/glTF/specs/2.0/glTF-2.0.html#metallic-roughness-material)
+  once. The scan uses the default factor of one. Local shading and the
+  contact blend with soil and moss act on that reflectance.
 - **Tree-base and moist-shade cover.** Each mature conifer and aspen carries
   fern/forb/moss-type understory clusters around the trunk and on moist shaded
   ground; counts scale with `D(L)` and the water-wetness sample.
@@ -491,5 +679,16 @@ wherever the cell's grass LAI, light, and surface class support them.
 - **Standing dead trees.** A tree renders as a snag only when the model marks it
   dead (`DeadnessByte = 255`). Partial dieback of living, drought-stressed trees
   (`DeadnessFrac` below 1) keeps the living crown mesh. Subalpine conifers use
-  the same crown width scale as other conifers; stunted treeline stems render
+  the same crown width scale as other conifers. Stunted treeline stems render
   through the same path at the model's krummholz heights with larger wind-lean.
+  Standing snags of both tree kinds share a broken stem with short stubs,
+  uneven angular forks and snapped laterals [D], following the winter Mills
+  Lake and beetle-killed pine references in `references/colorado/04_conifer_forest_floor_roots/`.
+  The stem axis at the basal ring defines the root position for standing and
+  fallen wood. The broken height above the collar, yaw, lean, diameter at
+  1.37 m and remaining crown radius come from the tree record. The renderer
+  samples the mesh's taper at breast height and scales the bole and attached
+  collars together through the inner 0.32 m [D]. A continuous radial fit
+  carries the outermost branch to the model crown radius. The instance alpha
+  channel stores the scale ratio and the lightning flag. The fallen form
+  uses the log's own dimensions and ground support profile.

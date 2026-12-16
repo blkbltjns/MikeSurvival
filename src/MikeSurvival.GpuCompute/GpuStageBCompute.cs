@@ -164,14 +164,20 @@ public sealed partial class GpuStageBCompute : IStageBSubBasinCompute, IDisposab
         float MaxParentErrorMeters);
 
     public BankExchangeDiagnostics LastBankExchange { get; private set; }
+    /// <summary>Largest accumulated incision among the resolved outlet parents.</summary>
     public Meter LastOutletIncisionMeters { get; private set; }
     public DischargeM3PerSec LastGeologicOutflowM3PerSec { get; private set; }
     public Meter LastMaxFluvialUndershootMeters { get; private set; }
     public long LastAllocatedVramBytes { get; private set; }
     public double LastSolveWallMs { get; private set; }
 
-    public GpuStageBCompute()
+    private readonly WatershedGpuBudget? _budget;
+
+    public GpuStageBCompute() : this(null) { }
+
+    public GpuStageBCompute(WatershedGpuBudget? budget)
     {
+        _budget=budget;
         string prepGlsl = EmbeddedShaders.Load("stageb_basin_prepare.glsl");
         string stepGlsl = LoadStepShader();
         string creepGlsl = EmbeddedShaders.Load("stageb_creep.glsl");
@@ -198,7 +204,7 @@ public sealed partial class GpuStageBCompute : IStageBSubBasinCompute, IDisposab
     {
         try
         {
-            _vk = new VulkanComputeDevice();
+            _vk = new VulkanComputeDevice(_budget);
             _vk.CheckComputeLimits(16, 16, 8192u, 11u);
             DeviceName = $"{_vk.VendorName} / {_vk.DeviceName}";
             _plPrep = _vk.CompileComputeShader(prepGlsl, storageBindingCount: 6, pushConstantBytes: 0u, debugName: "stageb_basin_prepare.glsl");
@@ -291,7 +297,10 @@ public sealed partial class GpuStageBCompute : IStageBSubBasinCompute, IDisposab
 
         int w = basin.GridWidth;
         int h = basin.GridHeight;
-        var grid = new PackedGrid(basin);
+        PreflightSurvey(input);
+        var grid = new PackedGrid(input,input.BackgroundPending!=null);
+        input=grid.ResolvedInput;
+        basin=input.Basin;
         int n = grid.Count, tilesX = grid.TilesX, tilesY = grid.TilesY;
         double dx = StageBPhysicsConstants.CellSizeMeters.Meters().ToDisplayDouble();
         double cellArea = StageBPhysicsConstants.CellAreaM2.SquareMeters().ToDisplayDouble();
@@ -328,7 +337,7 @@ public sealed partial class GpuStageBCompute : IStageBSubBasinCompute, IDisposab
         Fraction[] eArr = patch.ElevM;
         Fraction[] qArr = patch.DischargeM3s;
         Fraction[] tArr = patch.TarnDepthM;
-        Parallel.For(0, patchN, j =>
+        Parallel.For(0, patchN, new ParallelOptions { MaxDegreeOfParallelism=input.BackgroundPending!=null ? 2 : -1 }, j =>
         {
             double ev = eArr[j].ToDisplayDouble();
             float hi = (float)ev;
@@ -364,7 +373,16 @@ public sealed partial class GpuStageBCompute : IStageBSubBasinCompute, IDisposab
         RunOnGpuThread(() =>
         {
             ThrowIfDisposed();
-            result = EvolveWatershed(input, grid, baseM, voronoiDatum, prepCfg, sg, segData, stepParams);
+            bool background=input.BackgroundPending?.Invoke()==true;
+            var workspace=background ? _budget : null;
+            workspace?.OpenWorkspace();
+            _vk!.Background=background;
+            try { result = EvolveWatershed(input, grid, baseM, voronoiDatum, prepCfg, sg, segData, stepParams); }
+            finally
+            {
+                _vk.Background=false;
+                workspace?.CloseWorkspace();
+            }
         });
         LastSolveWallMs = totalSw.Elapsed.TotalMilliseconds;
         return result;

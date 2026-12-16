@@ -1,0 +1,11 @@
+{
+  "schema": 1,
+  "anchor": {"x": -5340, "z": 3384},
+  "expect": {"width": 1280, "height": 720, "doy": 121, "weather_regime": "ClearHigh", "wet": true, "taa": true, "scale_3d": 1, "assets_baked": false},
+  "poses": [
+    {"x": -5339.55, "y": 450.8483, "z": 3387.502, "yaw": 0, "pitch": -19, "fov": 62},
+    {"x": -5342.486, "y": 449.6838, "z": 3379.908, "yaw": -24, "pitch": 1, "fov": 62},
+    {"x": -5346.188, "y": 451.2656, "z": 3379.51, "yaw": -40, "pitch": -17, "fov": 62},
+    {"x": -5331.68, "y": 450.8665, "z": 3374.741, "yaw": 75, "pitch": -16, "fov": 62}
+  ]
+}

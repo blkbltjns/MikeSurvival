@@ -192,6 +192,41 @@ public sealed class SnowTracks3D
     }
 
     public ImageTexture NearTexture => _nearTexture;
+    internal const int QuarterSide = (int)NearSpanMeters * 4;
+    private readonly byte[] _support = new byte[QuarterSide * QuarterSide];
+    internal uint NearRevision { get; private set; }
+    public bool HasNearDeformation => _hasNearOrigin && !_nearLastUploadedEmpty && _hasSupport;
+    private bool _hasSupport;
+
+    internal bool HasQuarter(double x, double z)
+    {
+        int ix = (int)((x - _nearOriginWorldXMeters) * 4);
+        int iz = (int)((z - _nearOriginWorldZMeters) * 4);
+        return (uint)ix < QuarterSide && (uint)iz < QuarterSide && _support[iz * QuarterSide + ix] != 0;
+    }
+
+    // A texel centred at i + 1/2 influences coordinates (i - 1/2, i + 3/2).
+    // Count only positive-area overlaps with a quarter-metre cell.
+    private void ProjectTrackSupport()
+    {
+        NearRevision++;
+        _hasSupport = false;
+        Array.Clear(_support);
+        const int denominator = 2 * NearTextureSize;
+        for (int i = 0; i < _nearGrid.Length; i += 4)
+        {
+            if (_nearGrid[i] <= 0f && _nearGrid[i + 1] <= 0f) continue;
+            _hasSupport = true;
+            int x = i / 4 % NearTextureSize;
+            int z = i / 4 / NearTextureSize;
+            int west = Math.Max(0, ((2 * x - 1) * QuarterSide) / denominator);
+            int north = Math.Max(0, ((2 * z - 1) * QuarterSide) / denominator);
+            int east = Math.Min(QuarterSide - 1, ((2 * x + 3) * QuarterSide - 1) / denominator);
+            int south = Math.Min(QuarterSide - 1, ((2 * z + 3) * QuarterSide - 1) / denominator);
+            _support[north * QuarterSide + west] = _support[north * QuarterSide + east] = 1;
+            _support[south * QuarterSide + west] = _support[south * QuarterSide + east] = 1;
+        }
+    }
     public double NearOriginWorldXMeters => _nearOriginWorldXMeters;
     public double NearOriginWorldZMeters => _nearOriginWorldZMeters;
 
@@ -3559,6 +3594,7 @@ public sealed class SnowTracks3D
 
     private void UploadNearTexture()
     {
+        ProjectTrackSupport();
         Buffer.BlockCopy(_nearGrid, 0, _nearBytes, 0, _nearBytes.Length);
         _nearImage.SetData(NearTextureSize, NearTextureSize, false, Image.Format.Rgbaf, _nearBytes);
         _nearTexture.Update(_nearImage);

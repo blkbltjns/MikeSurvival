@@ -38,8 +38,21 @@ public readonly struct UnifiedSubBasinId : IEquatable<UnifiedSubBasinId>, ICompa
     public override string ToString() => IsValid ? $"SubBasin({Value:X})" : "SubBasin(None)";
 }
 
+/// <summary>A 2 m boundary parent and the surveyed control across one cardinal face.</summary>
+public readonly record struct UnifiedOutletFace(
+    int LogicalCell, int StepX, int StepZ, Meter? ControlAslMeters, Meter ControlDistanceMeters)
+{
+    /// <summary>Adjacent parent in the logical rectangle, or -1 outside it or for a distributed drain.</summary>
+    public int ReceiverCell(int width, int height)
+    {
+        if (StepX == 0 && StepZ == 0) return -1;
+        int x = LogicalCell % width + StepX, z = LogicalCell / width + StepZ;
+        return (uint)x < width && (uint)z < height ? z * width + x : -1;
+    }
+}
+
 /// <summary>
-/// One continuous catchment on the 2 m grid. The outlet cells describe its
+/// One connected solve on the 2 m grid. The outlet faces describe its
 /// open boundary. Hydraulic experiments may also use a closed domain.
 /// </summary>
 public sealed class UnifiedSubBasinDescriptor
@@ -60,11 +73,27 @@ public sealed class UnifiedSubBasinDescriptor
     public Meter MinElevAslMeters { get; }
     public Meter MaxElevAslMeters { get; }
     public Meter PourPointElevAslMeters { get; }
-    public int[] OutflowCells { get; }
-    public Meter? OutletControlAslMeters { get; }
-    public Meter OutletControlDistanceMeters { get; }
-    public int OutletStepX { get; }
-    public int OutletStepZ { get; }
+    public IReadOnlyList<UnifiedOutletFace> OutletFaces { get; private set; }
+    public int[] OutflowCells
+    {
+        get
+        {
+            var indices = new int[OutletFaces.Count];
+            for (int i = 0; i < indices.Length; i++) indices[i] = OutletFaces[i].LogicalCell;
+            return indices;
+        }
+    }
+
+    private UnifiedOutletFace SingleOutlet => OutletFaces.Count switch
+    {
+        0 => default,
+        1 => OutletFaces[0],
+        _ => throw new InvalidOperationException("Read each exterior control from OutletFaces.")
+    };
+    public Meter? OutletControlAslMeters => SingleOutlet.ControlAslMeters;
+    public Meter OutletControlDistanceMeters => SingleOutlet.ControlDistanceMeters;
+    public int OutletStepX => SingleOutlet.StepX;
+    public int OutletStepZ => SingleOutlet.StepZ;
 
     public long PourPointL3Ix { get; }
     public long PourPointL3Iz { get; }
@@ -75,7 +104,7 @@ public sealed class UnifiedSubBasinDescriptor
     public long OriginL3Ix { get; }
     public long OriginL3Iz { get; }
     public (long Ix, long Iz)[] InteriorL3Cells { get; }
-    public (long X,long Z)? PublicationSector { get; }
+    public (long X,long Z)? PublicationSector { get; private set; }
 
     public UnifiedSubBasinDescriptor ForPublicationIn(long sectorX,long sectorZ)
     {
@@ -83,13 +112,30 @@ public sealed class UnifiedSubBasinDescriptor
             Id!=UnifiedSubBasinId.FromPourPoint(PourPointL3Ix,PourPointL3Iz))
             throw new ArgumentException("An outlet can only publish in its own L7 core.");
         if (PublicationSector==(sectorX,sectorZ)) return this;
-        return new(Id,
-            OriginXMeters,OriginZMeters,GridWidth,GridHeight,
-            CellSizeMeters,DrainageAreaM2,TotalUpstreamDrainageAreaM2,InBasinCellCount,
-            PourPointCellX,PourPointCellZ,MinElevAslMeters,MaxElevAslMeters,PourPointElevAslMeters,
-            MinL3Ix,MaxL3Ix,MinL3Iz,MaxL3Iz,OriginL3Ix,OriginL3Iz,
-            InteriorL3Cells,PourPointL3Ix,PourPointL3Iz,TotalBankfullRunoffM3PerSec,
-            OutflowCells,OutletControlAslMeters,OutletControlDistanceMeters,OutletStepX,OutletStepZ,(sectorX,sectorZ));
+        var copy = (UnifiedSubBasinDescriptor)MemberwiseClone();
+        copy.PublicationSector = (sectorX, sectorZ);
+        return copy;
+    }
+
+    // An exterior control ceases to be a boundary when both columns belong
+    // to the solve. The ordinary face then responds to the two evolving beds.
+    internal UnifiedSubBasinDescriptor ResolveBoundary(Func<int, bool> represented)
+    {
+        List<UnifiedOutletFace>? remaining = null;
+        for (int i = 0; i < OutletFaces.Count; i++)
+        {
+            var face = OutletFaces[i];
+            if (!represented(face.LogicalCell))
+                throw new InvalidOperationException($"Missing outlet parent in {Id}.");
+            int neighbor = face.ReceiverCell(GridWidth, GridHeight);
+            if (neighbor < 0 || !represented(neighbor)) continue;
+            remaining ??= new List<UnifiedOutletFace>(OutletFaces);
+            remaining.Remove(face);
+        }
+        if (remaining == null) return this;
+        var copy = (UnifiedSubBasinDescriptor)MemberwiseClone();
+        copy.OutletFaces = remaining.AsReadOnly();
+        return copy;
     }
 
     public UnifiedSubBasinDescriptor(
@@ -119,7 +165,8 @@ public sealed class UnifiedSubBasinDescriptor
         DischargeM3PerSec totalBankfullRunoffM3PerSec = default,
         int[]? outflowCells = null,
         Meter? outletControlAslMeters = null, Meter outletControlDistanceMeters = default,
-        int outletStepX = 0, int outletStepZ = 0, (long X,long Z)? publicationSector = null)
+        int outletStepX = 0, int outletStepZ = 0, (long X,long Z)? publicationSector = null,
+        UnifiedOutletFace[]? outletFaces = null)
     {
         Id = id;
         OriginXMeters = originXMeters;
@@ -136,14 +183,32 @@ public sealed class UnifiedSubBasinDescriptor
         MinElevAslMeters = minElevAslMeters;
         MaxElevAslMeters = maxElevAslMeters;
         PourPointElevAslMeters = pourPointElevAslMeters;
-        if (outletControlAslMeters.HasValue && outletControlDistanceMeters <= Meter.Zero)
-            throw new ArgumentOutOfRangeException(nameof(outletControlDistanceMeters));
-        OutletControlAslMeters = outletControlAslMeters;
-        OutletControlDistanceMeters = outletControlDistanceMeters;
-        OutletStepX = outletStepX;
-        OutletStepZ = outletStepZ;
         PublicationSector = publicationSector;
-        OutflowCells = outflowCells ?? new[] { pourPointCellZ * gridWidth + pourPointCellX };
+        if (outletFaces != null && (outflowCells != null || outletControlAslMeters.HasValue ||
+            outletControlDistanceMeters != Meter.Zero || outletStepX != 0 || outletStepZ != 0))
+            throw new ArgumentException("Supply a single description of the open boundary.");
+
+        var faces = outletFaces != null ? (UnifiedOutletFace[])outletFaces.Clone()
+            : Array.ConvertAll(outflowCells ?? new[] { checked(pourPointCellZ * gridWidth + pourPointCellX) },
+                cell => new UnifiedOutletFace(cell, outletStepX, outletStepZ, outletControlAslMeters, outletControlDistanceMeters));
+        Array.Sort(faces, (a, b) => a.LogicalCell.CompareTo(b.LogicalCell));
+        for (int i = 0; i < faces.Length; i++)
+        {
+            var face = faces[i];
+            if ((uint)face.LogicalCell >= (long)gridWidth * gridHeight ||
+                (i > 0 && faces[i-1].LogicalCell == face.LogicalCell))
+                throw new ArgumentException("Each outlet requires its own valid parent.");
+            bool directed = face.StepX != 0 || face.StepZ != 0;
+            if (directed && Math.Abs((long)face.StepX) + Math.Abs((long)face.StepZ) != 1)
+                throw new ArgumentException("An outlet face must be cardinal.");
+            if (face.ControlAslMeters is Meter height
+                ? !height.IsFinite() || !face.ControlDistanceMeters.IsFinite() || face.ControlDistanceMeters <= Meter.Zero
+                : face.ControlDistanceMeters != Meter.Zero)
+                throw new ArgumentException("Invalid exterior control height or distance.");
+            if ((outletFaces != null || faces.Length > 1) && (!directed || !face.ControlAslMeters.HasValue))
+                throw new ArgumentException("Every surveyed face needs a direction, height and distance.");
+        }
+        OutletFaces = Array.AsReadOnly(faces);
         MinL3Ix = minL3Ix;
         MaxL3Ix = maxL3Ix;
         MinL3Iz = minL3Iz;
@@ -339,7 +404,6 @@ public sealed class UnifiedBasinStaticGrid
         Descriptor = descriptor;
         Columns = columns;
         _sample = i => sample(this,i);
-        OutletIndices = descriptor.OutflowCells;
         int pitch = (GridWidth + PageSide - 1) / PageSide;
         Directory = new int[checked(pitch * ((GridHeight + PageSide - 1) / PageSide))];
         if (Count == 0 || Count != descriptor.InBasinCellCount)
@@ -352,12 +416,11 @@ public sealed class UnifiedBasinStaticGrid
                 throw new ArgumentException("Invalid or duplicated routing page.");
             Directory[z*pitch+x] = checked(i*PageSize + 1);
         }
-        foreach (int outlet in OutletIndices)
-            if (Pack(outlet) < 0) throw new InvalidOperationException($"Invalid outlet in {descriptor.Id}.");
+        Descriptor = descriptor.ResolveBoundary(index => Pack(index) >= 0);
     }
     public RefinedBed Columns { get; }
     public IReadOnlyList<GeologyBuriedBoulder> SurfaceBlocks { get; internal set; } = Array.Empty<GeologyBuriedBoulder>();
-    public int[] OutletIndices { get; }
+    public int[] OutletIndices => Descriptor.OutflowCells;
 
     public int GridWidth => Descriptor.GridWidth;
     public int GridHeight => Descriptor.GridHeight;
@@ -371,10 +434,7 @@ public sealed class UnifiedBasinStaticGrid
         if (cells.Length != descriptor.GridWidth * descriptor.GridHeight)
             throw new ArgumentException("Static cell array length must match GridWidth * GridHeight.", nameof(cells));
 
-        OutletIndices = descriptor.OutflowCells;
-        foreach (int outlet in OutletIndices)
-            if ((uint)outlet >= cells.Length || !cells[outlet].InBasin)
-                throw new InvalidOperationException($"Invalid outlet in {descriptor.Id}.");
+        Descriptor = descriptor.ResolveBoundary(index => (uint)index < cells.Length && cells[index].InBasin);
     }
 }
 

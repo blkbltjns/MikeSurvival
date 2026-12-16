@@ -39,6 +39,121 @@ public sealed class AdaptiveWatershedTests(ITestOutputHelper output)
     }
 
     [Fact]
+    public void DisconnectedPond_CannotChangeFlowOrSedimentOnTheFarSideOfADryCrest()
+    {
+        // Two wave fronts in separate pools. The 8 m wide crest remains
+        // dry, and its unsaturated cover cannot transmit groundwater.
+        const int width = 54, height = 27, count = width * height;
+        var area = AreaM2.SquareMeters(count * 4);
+        var descriptor = new UnifiedSubBasinDescriptor(UnifiedSubBasinId.FromPourPoint(0, 0),
+            Meter.Create(-27), Meter.Create(-27), width, height, WorldGrid.L0Meters, area, area,
+            count, 0, 0, Meter.Create(2500), Meter.Create(2501), Meter.Create(2500.9), outflowCells: []);
+        var ground = new UnifiedCell2mStatic[count];
+        var initial = new UnifiedCell2mDynamic[count];
+        for (int i = 0; i < count; i++)
+        {
+            int x = i % width, z = i / width;
+            bool rim = x < 2 || x > 51 || z < 5 || z > 21;
+            bool crest = x is >= 25 and <= 28;
+            double elevation = rim ? 2500.9 : crest ? 2500.7 : x < 27 ? 2500.15 : 2500.05;
+            ground[i] = WatershedExperiment.Bed(elevation, 0.9, d50: 0.0015);
+            double depth = rim || crest || x >= 27 ? 0 : x < 9 ? 0.46 : 0.20;
+            initial[i] = WatershedExperiment.Store(depth, 0.12);
+        }
+        using var gpu = new GpuWatershedCompute();
+        var grid = new UnifiedBasinStaticGrid(descriptor, ground);
+        (UnifiedCell2mDynamic[] Water, double[] Bed) Run()
+        {
+            gpu.LoadSubBasin(grid, initial);
+            double initialWater = WatershedExperiment.AccountedWaterM3(gpu.ReadBackFullDynamicState());
+            gpu.AdvanceCanonicalMinutes(1, WatershedExperiment.SummerNoon(), WorldTimeSeconds.Zero);
+            gpu.PublishResidentHydrology();
+            var water = gpu.ReadBackFullDynamicState();
+            var bed = ReadAllBedChanges(gpu, grid);
+            Assert.InRange(Math.Abs(WatershedExperiment.AccountedWaterM3(water) - initialWater), 0, 1e-6 * initialWater);
+            Assert.InRange(Math.Abs(SolidArea * bed.Sum()), 0, 1e-8);
+            for (int i = 0; i < count; i++)
+                if (i % width is >= 25 and <= 28)
+                {
+                    Assert.Equal(Meter.Zero, water[i].SurfaceDepthMeters);
+                    Assert.True(water[i].SoilWaterMeters < Meter.Create(0.9) * UnifiedWatershedConstants.ThetaFc);
+                }
+            return (water.Where((_, i) => i % width < 27).ToArray(),
+                bed.Where((_, k) => k / 16 % width < 27).ToArray());
+        }
+
+        var alone = Run();
+        for (int z = 5; z <= 21; z++)
+        for (int x = 29; x <= 51; x++)
+            initial[z * width + x] = WatershedExperiment.Store(x >= 44 ? 0.25 : 0.12, 0.12);
+        var together = Run();
+        Assert.True(alone.Bed.Any(v => v < 0) && alone.Bed.Any(v => v > 0), "No bed motion");
+        Assert.Equal(alone.Water, together.Water);
+        Assert.Equal(alone.Bed, together.Bed);
+    }
+
+    [Fact]
+    public void ClosedSlosh_AcrossHalfMetreAndMetreCells_DoesNotGainWaveEnergy()
+    {
+        // The surveyed half has a flat 4×4 bed. Spatial balance admits
+        // one-metre neighbours on the other half of this closed 4 m flume.
+        var area = AreaM2.SquareMeters(8);
+        var height = Meter.Create(2500);
+        var d = new UnifiedSubBasinDescriptor(UnifiedSubBasinId.FromPourPoint(0, 0),
+            Meter.Zero, Meter.Zero, 2, 1, WorldGrid.L0Meters, area, area, 2, 0, 0,
+            height, height, height, outflowCells: []);
+        var flat = new RefinedBed(new Dictionary<int, RefinedBedPatch>
+        {
+            [0] = new(4, new BedDeparture[16])
+        });
+        var bed = WatershedExperiment.Bed(2500);
+        var grid = new UnifiedBasinStaticGrid(d, [bed, bed], flat);
+        using var gpu = new GpuWatershedCompute();
+        const double amplitude = 0.0001;
+        double gravity = UnifiedWatershedConstants.GravityMps2.ToDisplayDouble();
+        double[] widths = [0.5, 0.5, 0.5, 0.5, 1, 1];
+        foreach (double depth in new[] { 0.3, 0.5 })
+        foreach (int ticks in new[] { 960, 1920 })
+        {
+            gpu.LoadSubBasin(grid, [WatershedExperiment.Store(depth + amplitude),
+                WatershedExperiment.Store(depth - amplitude)]);
+            gpu.AdvanceCanonicalMinutes(1, WatershedExperiment.SummerNoon(), WorldTimeSeconds.Zero, ticks);
+            gpu.PublishResidentHydrology();
+            var stats = gpu.ReadAdaptiveStats();
+            Assert.Equal(16u, stats.Levels[0]);
+            Assert.Equal(4u, stats.Levels[1]);
+            var sample = new WaterControlSample[64];
+            gpu.CaptureWaterControls()(Meter.Zero, Meter.Zero, 8, sample);
+            double energy = 0;
+            for (int z = 0; z < 4; z++)
+            {
+                // Divide the linearized wave energy by rho*g/2. The last term
+                // centers the staggered discharge and surface measurements.
+                double Departure(int x) => sample[z * 8 + x].MeanDepthMeters.Meters().ToDisplayDouble() - depth;
+                int x = 0;
+                for (int i = 0; i < widths.Length; i++)
+                {
+                    var column = sample[z * 8 + x];
+                    Assert.True(column.Available);
+                    double h = Departure(x);
+                    energy += widths[i] * h * h;
+                    if (i + 1 == widths.Length) continue;
+                    x += (int)(2 * widths[i]);
+                    double q = column.VelXMps.Mps().ToDisplayDouble() * (depth + h);
+                    double separation = (widths[i] + widths[i + 1]) / 2;
+                    energy += separation * q * q / (gravity * depth)
+                        + (60.0 / ticks) * q * (h - Departure(x));
+                }
+            }
+            // Four identical transverse samples, each 4 m across. Allow weak
+            // drag and rounding of a perturbation only 0.1 mm in amplitude.
+            double ratio = energy / (4 * 4 * amplitude * amplitude);
+            output.WriteLine($"Depth {depth} m, ticks {ticks}, energy ratio {ratio:R}.");
+            Assert.InRange(ratio, 0.9, 1.05);
+        }
+    }
+
+    [Fact]
     public void CalmHillslopeSheet_CoarsensPastTwoMetersAndReducesActiveCells()
     {
         const int side = 64, count = side * side;
@@ -69,7 +184,7 @@ public sealed class AdaptiveWatershedTests(ITestOutputHelper output)
 
         output.WriteLine(
             $"CalmHillslopeSheet: activeParents={stats.ActiveParents} activeCells={gpu.ActiveCellsCount} " +
-            $"committed={gpu.CommittedWetSlots} L=[{string.Join(",", stats.Levels)}] K=[{string.Join(",", stats.Clocks)}]");
+            $"committed={gpu.CommittedWetSlots} L=[{string.Join(",", stats.Levels)}]");
 
         // Verify genuine coarsening past 2 m into 4..16 m supercells (dramatically fewer than 16 * wetParents).
         Assert.Equal((uint)count, stats.ActiveParents);
@@ -157,19 +272,17 @@ public sealed class AdaptiveWatershedTests(ITestOutputHelper output)
 
             output.WriteLine(
                 $"ValleyStormAndCreek: activeParents={stats.ActiveParents} activeCells={gpu.ActiveCellsCount} " +
-                $"L=[{string.Join(",", stats.Levels)}] K=[{string.Join(",", stats.Clocks)}]");
+                $"L=[{string.Join(",", stats.Levels)}]");
 
-            // Central creek automatically refines to L0 (0.5 m) and k=0 while outer calm hillslopes stay coarse & slow.
+            // The creek resolves the moving bed while calm slopes retain larger control volumes.
             Assert.True(stats.Levels[0] > 0u, "Expected eroding central creek to promote to L0 (0.5 m).");
             Assert.True(stats.Levels[3] + stats.Levels[4] + stats.Levels[5] > 0u,
                 $"Expected calm hillslopes to stay coarse (L3..L5), got L=[{string.Join(",", stats.Levels)}].");
             Assert.True(gpu.ActiveCellsCount < 16 * count / 2,
                 $"Expected mixed-resolution active cells well below uniform L0 ({16 * count}), got {gpu.ActiveCellsCount}.");
-            Assert.True(stats.Clocks[0] > 0u, "Expected eroding L0 creek cells pinned to clock k=0.");
-            Assert.True(stats.Clocks[2] + stats.Clocks[3] + stats.Clocks[4] > 0u,
-                $"Expected calm hillslopes on coarser LTS clocks, got K=[{string.Join(",", stats.Clocks)}].");
+            Assert.Equal(UnifiedWatershedConstants.CanonicalSweSubStepsPerMinute, gpu.LastHydraulicSteps);
 
-            // Water conservation across rainstorm + infiltration + mixed AMR/LTS.
+            // Rain, infiltration and runoff must close over mixed spatial scales.
             double waterGain = WatershedExperiment.AccountedWaterM3(minute1Dyn) - startWater;
             Assert.InRange(Math.Abs(waterGain - rainMinute1) / rainMinute1, 0.0, 1e-4);
             Assert.InRange(Math.Abs((startWater + waterGain) - (startWater + rainMinute1)) / (startWater + rainMinute1), 0.0, 1e-5);
@@ -191,7 +304,7 @@ public sealed class AdaptiveWatershedTests(ITestOutputHelper output)
                 }
             }
 
-            // Bit-exact V38 disk cache save & reload across mixed resolutions and LTS clocks.
+            // Bit-exact disk cache save & reload across mixed spatial resolutions.
             Assert.True(gpu.SaveToDiskCache(cachePath, Seed, 200, 15.0, storm.Override, cachedWorldTimeSec: 60.0));
             gpu.AdvanceCanonicalMinutes(1, storm, WorldTimeSeconds.Seconds(60));
             gpu.PublishResidentHydrology();
@@ -220,125 +333,68 @@ public sealed class AdaptiveWatershedTests(ITestOutputHelper output)
     }
 
     [Fact]
-    public void UpstreamChurnTree_ScalesCheckIntervalFromUpstreamActivity()
+    public void DryRockOutsideTheFlood_CannotChangeChannelFlowOrErosion()
     {
-        const int pages = 5;
-        const int side = StageBL3Container.SideL0;
-        const int width = pages * side, height = side;
-        const int cellCount = pages * side * side;
+        // Two 54 m pages along a valley with a 1:128 longitudinal slope.
+        // Reverse the along-valley tilt of the dry outer rock only, keeping
+        // its mean fixed. This reverses the mean page gradient while the inner
+        // 30 m, all water, sediment and hydraulic contacts stay the same.
+        const int width = 27, height = 54, count = width * height;
+        const int mid = width / 2, seam = count / 2;
+        const double coverMeters = 0.25;
+        double fieldCapacity = UnifiedWatershedConstants.ThetaFc.ToDisplayDouble();
+        var area = AreaM2.SquareMeters(4 * count);
+        var descriptor = new UnifiedSubBasinDescriptor(
+            UnifiedSubBasinId.FromPourPoint(11, 11), Meter.Zero, Meter.Zero, width, height,
+            WorldGrid.L0Meters, area, area, count, mid, 0,
+            Meter.Create(2846), Meter.Create(2858), Meter.Create(2846), outflowCells: []);
+        using var gpu = new GpuWatershedCompute();
 
-        // Build a 5-page steepest-descent drainage chain (page 0 -> 1 -> 2 -> 3 -> 4).
-        var denseStatics = new GpuWatershedCompute.GpuStaticCell[cellCount];
-        for (int z = 0; z < height; z++)
-        for (int x = 0; x < width; x++)
+        (UnifiedCell2mDynamic[] Water, double[] Bed) Flood(int sign)
         {
-            int page = x / side;
-            denseStatics[z * width + x] = new GpuWatershedCompute.GpuStaticCell
+            var terrain = new UnifiedCell2mStatic[count];
+            var initial = new UnifiedCell2mDynamic[count];
+            for (int i = 0; i < count; i++)
             {
-                Elev = 3000.0f - 50.0f * page,
-                PackedBioFlags = 0x01000000u,
-            };
-        }
-
-        // Identical physical chain packed in reversed page-directory order to prove observer/storage independence.
-        var reversedDir = new int[pages];
-        var reversedStatics = new GpuWatershedCompute.GpuStaticCell[cellCount];
-        for (int physPage = 0; physPage < pages; physPage++)
-        {
-            int storedNode = pages - 1 - physPage;
-            reversedDir[physPage] = storedNode * 729 + 1;
-            int start = storedNode * 729;
-            for (int k = 0; k < 729; k++)
-            {
-                reversedStatics[start + k] = new GpuWatershedCompute.GpuStaticCell
-                {
-                    Elev = 3000.0f - 50.0f * physPage,
-                    PackedBioFlags = 0x01000000u,
-                };
+                int d = Math.Abs(i % width - mid);
+                int z = i / width;
+                double rockTilt = sign * 0.125 * (z - (height - 1) * 0.5) * Math.Max(0, d - 7) / 6;
+                double ground = 2846 + z / 64.0 + Math.Min(4, d) / 16.0 + 0.75 * Math.Max(0, d - 4) + rockTilt;
+                double cover = d <= 4 ? coverMeters : 0;
+                terrain[i] = WatershedExperiment.Bed(ground, cover, d50: 0.0021);
+                // A 30 cm standing pulse confined to the uphill half.
+                initial[i] = WatershedExperiment.Store(d <= 1 && i >= seam ? 0.30 : 0, cover * fieldCapacity);
             }
-        }
 
-        var denseTree = GpuWatershedCompute.L3UpstreamTree.Build(width, height, cellCount, [], denseStatics);
-        var reversedTree = GpuWatershedCompute.L3UpstreamTree.Build(width, height, cellCount, reversedDir, reversedStatics);
-
-        Assert.Equal(pages, denseTree.L3Count);
-        Assert.Equal(new[] { 1, 2, 3, 4, -1 }, denseTree.Receiver.ToArray());
-        Assert.Equal(new[] { 0, 1, 2, 3, 4 }, denseTree.TopoOrder.ToArray());
-
-        void AssertObserverIndependent()
-        {
-            for (int physPage = 0; physPage < pages; physPage++)
+            var grid = new UnifiedBasinStaticGrid(descriptor, terrain);
+            gpu.LoadSubBasin(grid, initial);
+            double start = WatershedExperiment.AccountedWaterM3(gpu.ReadBackFullDynamicState());
+            gpu.AdvanceCanonicalMinutes(1, WatershedExperiment.SummerNoon(), WorldTimeSeconds.Zero);
+            gpu.PublishResidentHydrology();
+            var end = gpu.ReadBackFullDynamicState();
+            var bed = ReadAllBedChanges(gpu, grid);
+            double waterError = Math.Abs(WatershedExperiment.AccountedWaterM3(end) - start);
+            double removed = -SolidArea * bed.Where(h => h < 0).Sum();
+            double downstreamSolids = SolidArea * bed.Take(16 * seam).Sum();
+            double downstreamWater = 4 * end.Take(seam).Sum(c => c.SurfaceDepthMeters.Meters().ToDisplayDouble());
+            output.WriteLine($"Tilt {sign}, downstream water {downstreamWater} m³, solids {downstreamSolids} m³, scour {removed} m³.");
+            Assert.InRange(waterError, 0, 1e-6 * start);
+            Assert.True(downstreamWater > 1 && downstreamSolids > 0.001);
+            Assert.InRange(Math.Abs(SolidArea * bed.Sum()), 0, 1e-5 * removed);
+            for (int i = 0; i < count; i++)
             {
-                int storedNode = pages - 1 - physPage;
-                Assert.Equal(denseTree.CheckSlots[physPage], reversedTree.CheckSlots[storedNode]);
-                Assert.Equal(denseTree.DueFlags[physPage], reversedTree.DueFlags[storedNode]);
+                bool rock = Math.Abs(i % width - mid) > 4;
+                if (rock) Assert.Equal(Meter.Zero, end[i].SurfaceDepthMeters);
+                for (int k = 0; k < 16; k++)
+                    Assert.True(bed[16 * i + k] >= (rock ? 0 : -coverMeters));
             }
+            return (end, bed);
         }
 
-        void StepBoth(uint activeHead, uint changedHead, uint elapsedQuarterTicks = 1u)
-        {
-            var denseChurn = new GpuWatershedCompute.GpuL3Churn[pages];
-            var revChurn = new GpuWatershedCompute.GpuL3Churn[pages];
-            denseChurn[0] = new GpuWatershedCompute.GpuL3Churn { ActiveParents = activeHead, ChangedParents = changedHead };
-            revChurn[pages - 1] = denseChurn[0];
-            denseTree.StepQuarterSecond(denseChurn, forceAllDue: false, elapsedQuarterTicks: elapsedQuarterTicks);
-            reversedTree.StepQuarterSecond(revChurn, forceAllDue: false, elapsedQuarterTicks: elapsedQuarterTicks);
-            AssertObserverIndependent();
-        }
-
-        // 1. 100% upstream churn -> slot 0 (0.25 s) propagated across the entire chain.
-        denseTree.Reset();
-        reversedTree.Reset();
-        StepBoth(activeHead: 100u, changedHead: 100u);
-        for (int p = 0; p < pages; p++)
-        {
-            Assert.Equal((byte)0, denseTree.CheckSlots[p]);
-            Assert.Equal(1u, denseTree.DueFlags[p]);
-        }
-
-        // 2. 50% upstream churn -> slot 3 (2.0 s = 8 quarter-second ticks).
-        denseTree.Reset();
-        reversedTree.Reset();
-        StepBoth(activeHead: 100u, changedHead: 50u);
-        for (int p = 0; p < pages; p++)
-            Assert.Equal((byte)3, denseTree.CheckSlots[p]);
-
-        // Verify due fires at exact 2.0 s boundary (qTick = 8) under sustained 50% rolling churn.
-        int dueAtTicks = 0;
-        for (int step = 2; step <= 8; step++)
-        {
-            // Keep rolling 8-tick sum at 50 changed / 100 active (first step already contributed 50).
-            StepBoth(activeHead: 100u, changedHead: 0u);
-            if (denseTree.DueFlags[pages - 1] != 0u) dueAtTicks = step;
-        }
-        Assert.Equal(8, dueAtTicks);
-        Assert.Equal((byte)3, denseTree.CheckSlots[pages - 1]);
-
-        // 3. 0% upstream churn -> slot 6 (16.0 s = 64 quarter-second ticks).
-        denseTree.Reset();
-        reversedTree.Reset();
-        StepBoth(activeHead: 100u, changedHead: 0u);
-        for (int p = 0; p < pages; p++)
-            Assert.Equal((byte)6, denseTree.CheckSlots[p]);
-
-        int firstCalmDue = 0;
-        for (int step = 2; step <= 64; step++)
-        {
-            StepBoth(activeHead: 100u, changedHead: 0u);
-            if (denseTree.DueFlags[pages - 1] != 0u && firstCalmDue == 0) firstCalmDue = step;
-        }
-        Assert.Equal(64, firstCalmDue);
-
-        // 4. Verify real-time alignment when syncPeriod > 0.25 s (elapsedQuarterTicks = 4 => 1.0 s/call -> 16 calls = 16 s).
-        denseTree.Reset();
-        reversedTree.Reset();
-        int firstSyncedDue = 0;
-        for (int sec = 1; sec <= 16; sec++)
-        {
-            StepBoth(activeHead: 100u, changedHead: 0u, elapsedQuarterTicks: 4u);
-            if (denseTree.DueFlags[pages - 1] != 0u && firstSyncedDue == 0) firstSyncedDue = sec;
-        }
-        Assert.Equal(16, firstSyncedDue);
+        var first = Flood(1);
+        var second = Flood(-1);
+        Assert.Equal(first.Water, second.Water);
+        Assert.Equal(first.Bed, second.Bed);
     }
 
     [Fact]
@@ -380,7 +436,7 @@ public sealed class AdaptiveWatershedTests(ITestOutputHelper output)
 
         output.WriteLine(
             $"LakeAtRest: activeParents={stats.ActiveParents} activeCells={gpu.ActiveCellsCount} " +
-            $"L=[{string.Join(",", stats.Levels)}] K=[{string.Join(",", stats.Clocks)}]");
+            $"L=[{string.Join(",", stats.Levels)}]");
 
         // Verify coarse and fine levels coexist across the mixed-resolution lake.
         Assert.True(stats.Levels[0] > 0u, "Expected surveyed micro-channel cells at L0 (0.5 m).");

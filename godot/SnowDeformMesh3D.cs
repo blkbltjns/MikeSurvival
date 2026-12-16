@@ -5,7 +5,7 @@ namespace MikeSurvival.Godot;
 
 /// <summary>
 /// Real 3D GPU-displaced high-resolution local snow patch (192x192 quads = 73,728 triangles over 18x18 m,
-/// focus-warped to ~2.9 cm vertex spacing at center relaxing smoothly to ~22 cm at borders) that snaps in
+/// aligned to 25 cm terrain posts, with 3.125 cm central spacing) that snaps in
 /// 1.0 m world increments around the camera/survivor inside Cascade 0 (20x20 m), carving real 3D boot
 /// postholes, raised broken collars, fluffy powder banks, and side-slope kick-step benches with real GPU
 /// directional shadows and world-space triplanar granular snow shading.
@@ -16,7 +16,7 @@ public sealed partial class SnowDeformMesh3D : Node3D
     public const int GridVerts = GridCells + 1;
     public const float PatchSpanMeters = 18.0f;
     public const float PatchHalfSpanMeters = PatchSpanMeters * 0.5f;
-    public const int BaseTexSize = 48;
+    public const int BaseTexSize = 73; // 18 metres at 0.25 m including both edge posts.
     private const double ReCenterHysteresisMeters = 1.5;
 
     public delegate void SampleBaseSnowSurface(
@@ -54,10 +54,13 @@ public sealed partial class SnowDeformMesh3D : Node3D
     {
         _baseImage = Image.CreateEmpty(BaseTexSize, BaseTexSize, false, Image.Format.Rgbaf);
         _baseTexture = ImageTexture.CreateFromImage(_baseImage);
+        _maskImage.Fill(Colors.Black);
+        _mask = ImageTexture.CreateFromImage(_maskImage);
 
         Shader = new Shader { Code = BuildSnowDeformShaderCode() };
         Material = new ShaderMaterial { Shader = Shader };
         Material.SetShaderParameter("u_base_surf_tex", _baseTexture);
+        Material.SetShaderParameter("u_track_quarters", _mask);
         Material.SetShaderParameter("u_patch_span_m", PatchSpanMeters);
         Material.SetShaderParameter("u_patch_world_center_xz", Vector2.Zero);
         Material.SetShaderParameter("u_snow_track_origin_xz", Vector2.Zero);
@@ -125,12 +128,17 @@ public sealed partial class SnowDeformMesh3D : Node3D
         double originZMeters,
         SnowTracks3D tracks3D,
         ShaderMaterial terrainMaterial,
-        SampleBaseSnowSurface sampleBaseSurface)
+        SampleBaseSnowSurface sampleBaseSurface, TerrainStreamer3D streamer = null!, uint hydroRevision = 0, MeshInstance3D benchMesh = null!)
     {
-        if (sampleBaseSurface == null)
+        if (sampleBaseSurface == null || tracks3D == null || !tracks3D.HasNearDeformation)
+        {
+            // Without local footprints the terrain itself carries the entire pack.
+            // Reacquire the current bed and snow on the next actual stamp.
+            ReleaseTerrain();
             return;
+        }
 
-        if (tracks3D != null && !_trackTexBound)
+        if (!_trackTexBound)
         {
             Material.SetShaderParameter("u_snow_track_tex", tracks3D.NearTexture);
             Material.SetShaderParameter("u_snow_track_span_m", SnowTracks3D.NearSpanMeters);
@@ -157,7 +165,14 @@ public sealed partial class SnowDeformMesh3D : Node3D
             _centerWorldXMeters = Math.Round(focusWorldXMeters);
             _centerWorldZMeters = Math.Round(focusWorldZMeters);
             _hasCenter = true;
-            RebuildBaseSurfaceTexture(sampleBaseSurface);
+        }
+        uint terrainRevision = streamer?.SnowGeometryRevision ?? 0;
+        if (needRecenter || _terrainRevision != terrainRevision || _tracksRevision != tracks3D.NearRevision || _hydroRevision != hydroRevision)
+        {
+            _terrainRevision = terrainRevision;
+            _tracksRevision = tracks3D.NearRevision;
+            _hydroRevision = hydroRevision;
+            RebuildBaseSurfaceTexture(sampleBaseSurface, tracks3D, streamer, benchMesh);
         }
 
         if (Visible && _hasSnowInPatch)
@@ -184,69 +199,207 @@ public sealed partial class SnowDeformMesh3D : Node3D
                 Material.SetShaderParameter("u_snow_track_enabled", 1.0f);
             }
 
-            if (terrainMaterial != null)
+            _clodReceiver = terrainMaterial;
+            terrainMaterial.SetShaderParameter("u_clod_shadow_enabled", Material.GetShaderParameter("u_clod_shadow_enabled"));
+            terrainMaterial.SetShaderParameter("u_clod_shadow_tex", Material.GetShaderParameter("u_clod_shadow_tex"));
+        }
+        else if (_cuts.Count > 0 || _meshInstance.Visible)
+            ReleaseTerrain();
+    }
+
+    private const int MaskSide = BaseTexSize - 1;
+    private readonly byte[] _quarters = new byte[MaskSide * MaskSide];
+    private readonly bool[] _visited = new bool[BaseTexSize * BaseTexSize];
+    private readonly Image _maskImage = Image.CreateEmpty(MaskSide, MaskSide, false, Image.Format.R8);
+    private readonly ImageTexture _mask;
+    private uint _tracksRevision, _terrainRevision, _hydroRevision;
+    private readonly System.Collections.Generic.Dictionary<MeshInstance3D, Cut> _cuts = new();
+    private readonly System.Collections.Generic.List<MeshInstance3D> _release = new();
+    private readonly byte[] _nextQuarters = new byte[MaskSide * MaskSide];
+    private ShaderMaterial _clodReceiver;
+
+    // The unmodified mesh is retained by the terrain streamer. A footprint
+    // replaces its indices only, without editing the solver or source arrays.
+    private sealed class Cut : IDisposable
+    {
+        internal readonly ArrayMesh Native, CutMesh = new();
+        private readonly global::Godot.Collections.Array _arrays;
+        private readonly int[] _indices;
+        private readonly int[] _qx;
+        private readonly int[] _qz;
+        private readonly System.Collections.Generic.List<int> _holes = new();
+        private readonly System.Collections.Generic.List<int> _requested = new();
+        public bool Wanted;
+
+        public Cut(ArrayMesh mesh)
+        {
+            Native = mesh;
+            _arrays = mesh.SurfaceGetArrays(0);
+            _indices = _arrays[(int)Mesh.ArrayType.Index].AsInt32Array();
+            var points = _arrays[(int)Mesh.ArrayType.Vertex].AsVector3Array();
+            _qx = new int[_indices.Length / 3];
+            _qz = new int[_qx.Length];
+            for (int t = 0; t < _qx.Length; t++)
             {
-                terrainMaterial.SetShaderParameter(
-                    "u_deform_patch_origin_xz",
-                    new Vector2(
-                        localCenterX - PatchHalfSpanMeters,
-                        localCenterZ - PatchHalfSpanMeters));
-                terrainMaterial.SetShaderParameter("u_deform_patch_span_m", PatchSpanMeters);
-                terrainMaterial.SetShaderParameter("u_deform_patch_enabled", 1.0f);
+                Vector3 a = points[_indices[t * 3]], b = points[_indices[t * 3 + 1]], c = points[_indices[t * 3 + 2]];
+                // Skirts have no projected area, and remain intact.
+                if ((b.X - a.X) * (c.Z - a.Z) == (c.X - a.X) * (b.Z - a.Z))
+                {
+                    _qx[t] = int.MinValue;
+                    continue;
+                }
+                _qx[t] = (int)MathF.Floor((a.X + b.X + c.X) * (4f / 3f));
+                _qz[t] = (int)MathF.Floor((a.Z + b.Z + c.Z) * (4f / 3f));
             }
         }
-        else
+
+        public void Apply(MeshInstance3D node, int left, int top, byte[] mask)
         {
-            _meshInstance.Visible = false;
-            if (terrainMaterial != null)
-                terrainMaterial.SetShaderParameter("u_deform_patch_enabled", 0.0f);
+            int x0 = left - LocalX, z0 = top - LocalZ;
+            _requested.Clear();
+            for (int t = 0; t < _qx.Length; t++)
+            {
+                int x = _qx[t] - x0, z = _qz[t] - z0;
+                if ((uint)x < MaskSide && (uint)z < MaskSide && mask[z * MaskSide + x] != 0)
+                    _requested.Add(t * 3);
+            }
+            if (System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_holes)
+                .SequenceEqual(System.Runtime.InteropServices.CollectionsMarshal.AsSpan(_requested))) return;
+
+            _holes.Clear();
+            _holes.AddRange(_requested);
+            var kept = new int[_indices.Length - 3 * _holes.Count];
+            int start = 0, count = 0;
+            foreach (int first in _holes)
+            {
+                Array.Copy(_indices, start, kept, count, first - start);
+                count += first - start;
+                start = first + 3;
+            }
+            Array.Copy(_indices, start, kept, count, _indices.Length - start);
+            _arrays[(int)Mesh.ArrayType.Index] = kept;
+            CutMesh.ClearSurfaces();
+            CutMesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, _arrays, null, null, TerrainStreamer3D.TerrainMeshFormatFlags);
+            node.Mesh = CutMesh;
+        }
+        public int LocalX, LocalZ;
+        public void Dispose()
+        {
+            _arrays.Dispose();
+            CutMesh.Dispose();
         }
     }
 
-    private void RebuildBaseSurfaceTexture(SampleBaseSnowSurface sampleBaseSurface)
+    private void Release(MeshInstance3D mesh)
     {
-        double minWorldX = _centerWorldXMeters - PatchHalfSpanMeters;
-        double minWorldZ = _centerWorldZMeters - PatchHalfSpanMeters;
-        double invDenom = 1.0 / (BaseTexSize - 1);
+        var cut = _cuts[mesh];
+        if (IsInstanceValid(mesh) && mesh.Mesh == cut.CutMesh) mesh.Mesh = cut.Native;
+        _cuts.Remove(mesh);
+        cut.Dispose();
+    }
 
+    internal void ReleaseTerrain()
+    {
+        if (_clodReceiver != null && IsInstanceValid(_clodReceiver))
+            _clodReceiver.SetShaderParameter("u_clod_shadow_enabled", 0.0f);
+        _clodReceiver = null!;
+        if (_cuts.Count > 0)
+        {
+            _release.Clear();
+            _release.AddRange(_cuts.Keys);
+            foreach (var node in _release) Release(node);
+        }
+        _meshInstance.Visible = false;
+        _hasCenter = false;
+    }
+
+    private void RebuildBaseSurfaceTexture(SampleBaseSnowSurface sample, SnowTracks3D tracks,
+        TerrainStreamer3D streamer, MeshInstance3D benchMesh)
+    {
+        double left = _centerWorldXMeters - PatchHalfSpanMeters;
+        double top = _centerWorldZMeters - PatchHalfSpanMeters;
         float minY = float.PositiveInfinity;
         float maxY = float.NegativeInfinity;
-        float maxSnowDepth = 0.0f;
-        bool hadMissingSamples = false;
+        foreach (var cut in _cuts.Values) cut.Wanted = false;
+        Array.Clear(_visited);
+        Array.Clear(_baseGrid);
+        _baseHasMissingSamples = false;
+        _hasSnowInPatch = false;
 
-        for (int iz = 0; iz < BaseTexSize; iz++)
+        void Post(int x, int z)
         {
-            double wz = minWorldZ + (iz * invDenom) * PatchSpanMeters;
-            int row = iz * BaseTexSize;
-            for (int ix = 0; ix < BaseTexSize; ix++)
+            int index = z * BaseTexSize + x;
+            if (_visited[index]) return;
+            _visited[index] = true;
+            sample(left + x * 0.25, top + z * 0.25, out float y, out float depth, out float shade, out float slope);
+            if (!float.IsFinite(y))
             {
-                double wx = minWorldX + (ix * invDenom) * PatchSpanMeters;
-                sampleBaseSurface(wx, wz, out float surfY, out float snowDepthM, out float canopyShade, out float slopeMask);
-                if (!float.IsFinite(surfY))
-                {
-                    hadMissingSamples = true;
-                    surfY = 0.0f;
-                    snowDepthM = 0.0f;
-                    canopyShade = 0.0f;
-                    slopeMask = 0.0f;
-                }
-                else
-                {
-                    if (surfY < minY) minY = surfY;
-                    if (surfY > maxY) maxY = surfY;
-                    if (snowDepthM > maxSnowDepth) maxSnowDepth = snowDepthM;
-                }
-
-                int o = (row + ix) * 4;
-                _baseGrid[o + 0] = surfY;
-                _baseGrid[o + 1] = MathF.Max(0.0f, snowDepthM);
-                _baseGrid[o + 2] = Math.Clamp(canopyShade, 0.0f, 1.0f);
-                _baseGrid[o + 3] = Math.Clamp(slopeMask, 0.0f, 1.0f);
+                _baseHasMissingSamples = true;
+                y = depth = shade = slope = 0f;
             }
+            minY = MathF.Min(y, minY);
+            maxY = MathF.Max(y, maxY);
+            int k = index * 4;
+            _baseGrid[k] = y;
+            _baseGrid[k + 1] = depth;
+            _baseGrid[k + 2] = shade;
+            _baseGrid[k + 3] = slope;
         }
 
-        _baseHasMissingSamples = hadMissingSamples;
-        _hasSnowInPatch = maxSnowDepth > 0.015f && float.IsFinite(minY) && float.IsFinite(maxY);
+        bool Supported(int index) => _baseGrid[4 * index + 1] >= 0.015f && _baseGrid[4 * index + 3] >= 0.5f;
+        Array.Clear(_nextQuarters);
+        for (int z = 0; z < MaskSide; z++)
+        for (int x = 0; x < MaskSide; x++)
+        {
+            if (_nextQuarters[z * MaskSide + x] != 0) continue;
+            double wx = left + x * 0.25, wz = top + z * 0.25;
+            if (!tracks.HasQuarter(wx, wz)) continue;
+            int west = 0, north = 0, n = 4;
+            var owner = benchMesh;
+            ArrayMesh native;
+            if (streamer != null)
+                n = streamer.SnowElement(wx + 0.125, wz + 0.125, out owner, out native, out west, out north);
+            else if (owner != null)
+                native = _cuts.TryGetValue(owner, out var active) ? active.Native : (ArrayMesh)owner.Mesh;
+            else continue;
+            if (n == 0 || owner == null || native == null) continue;
+            int x0 = x - (((int)((wx - west) * 4) % n + n) % n);
+            int z0 = z - (((int)((wz - north) * 4) % n + n) % n);
+            if (x0 < 0 || z0 < 0 || x0 + n > MaskSide || z0 + n > MaskSide) continue;
+            bool allowed = true;
+            for (int j = Math.Max(z0 - 1, 0); j <= Math.Min(z0 + n + 1, MaskSide); j++)
+            for (int i = Math.Max(x0 - 1, 0); i <= Math.Min(x0 + n + 1, MaskSide); i++)
+            {
+                Post(i, j);
+                if (i >= x0 && i <= x0 + n && j >= z0 && j <= z0 + n)
+                    allowed &= Supported(j * BaseTexSize + i);
+            }
+            if (!allowed) continue;
+            for (int j = z0; j < z0 + n; j++)
+                _nextQuarters.AsSpan(j * MaskSide + x0, n).Fill(255);
+            _hasSnowInPatch = true;
+            if (!_cuts.TryGetValue(owner, out var cut) || cut.Native != native || (!cut.Wanted && owner.Mesh != cut.CutMesh))
+            {
+                if (cut != null) Release(owner);
+                _cuts[owner] = cut = new Cut(native) { LocalX = west * 4, LocalZ = north * 4 };
+            }
+            cut.Wanted = true;
+        }
+        _release.Clear();
+        foreach (var pair in _cuts)
+        {
+            if (!pair.Value.Wanted) _release.Add(pair.Key);
+            else pair.Value.Apply(pair.Key, (int)(left * 4), (int)(top * 4), _nextQuarters);
+        }
+        foreach (var mesh in _release) Release(mesh);
+        bool changed = !_quarters.AsSpan().SequenceEqual(_nextQuarters);
+        if (changed) _nextQuarters.CopyTo(_quarters, 0);
+        if (changed)
+        {
+            _maskImage.SetData(MaskSide, MaskSide, false, Image.Format.R8, _quarters);
+            _mask.Update(_maskImage);
+            if (_hasSnowInPatch) UpdateVisibleTriangles();
+        }
         if (_hasSnowInPatch)
         {
             _patchMinYMeters = minY;
@@ -257,7 +410,30 @@ public sealed partial class SnowDeformMesh3D : Node3D
         }
     }
 
-    private static ArrayMesh BuildPatchGridMesh()
+    private global::Godot.Collections.Array _gridArrays;
+    private readonly int[] _cellIndex = new int[GridCells * GridCells];
+    private int[] _allIndices;
+
+    private void UpdateVisibleTriangles()
+    {
+        int count = 0;
+        foreach (int q in _cellIndex)
+            if (_quarters[q] != 0) count += 6;
+        int[] indices = new int[count];
+        int write = 0;
+        for (int k = 0; k < _cellIndex.Length; k++)
+            if (_quarters[_cellIndex[k]] != 0)
+            {
+                Array.Copy(_allIndices, k * 6, indices, write, 6);
+                write += 6;
+            }
+        _gridArrays[(int)Mesh.ArrayType.Index] = indices;
+        var mesh = (ArrayMesh)_meshInstance.Mesh;
+        mesh.ClearSurfaces();
+        mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, _gridArrays);
+    }
+
+    private ArrayMesh BuildPatchGridMesh()
     {
         int totalVerts = GridVerts * GridVerts;
         int totalIndices = GridCells * GridCells * 6;
@@ -266,22 +442,34 @@ public sealed partial class SnowDeformMesh3D : Node3D
         var uvs = new Vector2[totalVerts];
         var indices = new int[totalIndices];
 
-        float invCells = 1.0f / GridCells;
+        // Retain the focus warp's vertex budget while landing a mesh line on
+        // every quarter-metre post. Subdivide each intervening span uniformly.
+        Span<float> axis = stackalloc float[GridVerts];
+        int first = 0;
+        for (int post = 1; post < BaseTexSize; post++)
+        {
+            float target = post * 0.25f - PatchHalfSpanMeters;
+            int last = first + 1;
+            while (last < GridCells)
+            {
+                float s = 2.0f * (last + 0.5f) / GridCells - 1.0f;
+                if (s * (0.31f + 0.69f * s * s) * PatchHalfSpanMeters >= target)
+                    break;
+                last++;
+            }
+            for (int vertex = first; vertex <= last; vertex++)
+                axis[vertex] = target - 0.25f * (last - vertex) / (last - first);
+            first = last;
+        }
         for (int iz = 0; iz < GridVerts; iz++)
         {
-            float v = iz * invCells;
-            float sv = v * 2.0f - 1.0f;
-            float sz = sv * (0.31f + 0.69f * sv * sv);
-            float z = sz * PatchHalfSpanMeters;
-            float uvV = 0.5f + 0.5f * sz;
+            float z = axis[iz];
+            float uvV = 0.5f + z / PatchSpanMeters;
             int row = iz * GridVerts;
             for (int ix = 0; ix < GridVerts; ix++)
             {
-                float u = ix * invCells;
-                float su = u * 2.0f - 1.0f;
-                float sx = su * (0.31f + 0.69f * su * su);
-                float x = sx * PatchHalfSpanMeters;
-                float uvU = 0.5f + 0.5f * sx;
+                float x = axis[ix];
+                float uvU = 0.5f + x / PatchSpanMeters;
                 int idx = row + ix;
                 verts[idx] = new Vector3(x, 0.0f, z);
                 normals[idx] = Vector3.Up;
@@ -295,14 +483,17 @@ public sealed partial class SnowDeformMesh3D : Node3D
             int row = iz * GridVerts;
             for (int ix = 0; ix < GridCells; ix++)
             {
+                int quarterX = (int)((PatchHalfSpanMeters + 0.5f * (axis[ix] + axis[ix + 1])) * 4f);
+                int quarterZ = (int)((PatchHalfSpanMeters + 0.5f * (axis[iz] + axis[iz + 1])) * 4f);
+                _cellIndex[iz * GridCells + ix] = quarterZ * MaskSide + quarterX;
                 int i00 = row + ix;
                 int i10 = i00 + 1;
                 int i01 = i00 + GridVerts;
                 int i11 = i01 + 1;
                 indices[k++] = i00;
                 indices[k++] = i10;
-                indices[k++] = i11;
-                indices[k++] = i00;
+                indices[k++] = i01;
+                indices[k++] = i10;
                 indices[k++] = i11;
                 indices[k++] = i01;
             }
@@ -315,6 +506,8 @@ public sealed partial class SnowDeformMesh3D : Node3D
         arrays[(int)Mesh.ArrayType.TexUV] = uvs;
         arrays[(int)Mesh.ArrayType.Index] = indices;
 
+        _gridArrays = arrays;
+        _allIndices = indices;
         var mesh = new ArrayMesh();
         mesh.AddSurfaceFromArrays(Mesh.PrimitiveType.Triangles, arrays);
         return mesh;
@@ -326,7 +519,11 @@ render_mode blend_mix, depth_draw_opaque, cull_back, diffuse_burley, specular_sc
 
 #include ""res://Shaders/rockies_lighting.gdshaderinc""
 
+uniform sampler2D u_track_quarters : filter_nearest, repeat_disable;
 uniform sampler2D u_base_surf_tex : filter_linear, repeat_disable;
+uniform sampler2DArray albedo_arr : source_color, filter_linear_mipmap_anisotropic, repeat_enable;
+uniform sampler2DArray normal_arr : hint_normal, filter_linear_mipmap_anisotropic, repeat_enable;
+" + WildernessAssets.SnowAtlasCode + @"
 uniform sampler2D u_snow_track_tex : filter_linear, repeat_disable;
 uniform sampler2D u_clod_shadow_tex : filter_linear, repeat_disable;
 uniform float u_clod_shadow_enabled = 0.0;
@@ -371,14 +568,28 @@ vec4 sample_track_bspline(vec2 uv) {
           + textureLod(u_snow_track_tex, vec2(t1.x, t1.y), 0.0) * s1.x) * s1.y;
 }
 
+// Match the SW-NE triangle split of the supporting bank. Bilinear
+// filtering mixes samples across the diagonal and lifts the wet edge.
+vec4 sample_base_surface(vec2 uv) {
+    ivec2 cells = textureSize(u_base_surf_tex, 0) - ivec2(1);
+    vec2 post = uv * vec2(cells);
+    ivec2 p = min(ivec2(floor(post)), cells - ivec2(1));
+    vec2 f = post - vec2(p);
+    vec4 east = texelFetch(u_base_surf_tex, p + ivec2(1, 0), 0);
+    vec4 south = texelFetch(u_base_surf_tex, p + ivec2(0, 1), 0);
+    if (f.x + f.y <= 1.0)
+        return east * f.x + south * f.y + texelFetch(u_base_surf_tex, p, 0) * (1.0 - f.x - f.y);
+    return east * (1.0 - f.y) + south * (1.0 - f.x)
+        + texelFetch(u_base_surf_tex, p + ivec2(1), 0) * (f.x + f.y - 1.0);
+}
+
 float eval_deformed_surface_fast(
     vec2 uv_p,
     vec2 patch_local_origin_xz,
     out vec4 out_track,
     out vec4 out_meta) {
     vec2 uvc = clamp(uv_p, vec2(0.0), vec2(1.0));
-    vec2 base_uv = (uvc * 47.0 + 0.5) / 48.0;
-    vec4 base_s = textureLod(u_base_surf_tex, base_uv, 0.0);
+    vec4 base_s = sample_base_surface(uvc);
     float surf_y = base_s.r;
     float snow_d = max(base_s.g, 0.0);
     float canopy_shade = clamp(base_s.b, 0.0, 1.0);
@@ -402,10 +613,21 @@ float eval_deformed_surface_fast(
     float rim_m = tr.g * snow_ok;
     float final_y;
     if (snow_d < 0.015 || slope_mask < 0.5) {
-        final_y = surf_y - 0.25;
+        final_y = surf_y;
     } else {
-        float apron_lift = 0.005 * smoothstep(0.0, 0.008, edge_dist) * (1.0 - smoothstep(0.085, 0.115, edge_dist));
-        final_y = surf_y + (rim_m - depth_m) * patch_fade + apron_lift;
+        // Include all quarters sharing this edge before moving the vertex.
+        vec2 resolution = vec2(textureSize(u_track_quarters, 0));
+        vec2 p = uvc * resolution;
+        vec2 hi = floor(p + 0.00005);
+        vec2 lo = floor(p - 0.00005);
+        if (hi.x != lo.x || hi.y != lo.y) {
+            if (textureLod(u_track_quarters, (hi + 0.5) / resolution, 0.).r < 0.5 ||
+                textureLod(u_track_quarters, (lo + 0.5) / resolution, 0.).r < 0.5 ||
+                textureLod(u_track_quarters, (vec2(hi.x,lo.y) + 0.5) / resolution, 0.).r < 0.5 ||
+                textureLod(u_track_quarters, (vec2(lo.x,hi.y) + 0.5) / resolution, 0.).r < 0.5)
+                patch_fade = 0.0;
+        }
+        final_y = surf_y + (rim_m - depth_m) * patch_fade;
     }
 
     out_track = vec4(depth_m * patch_fade, rim_m * patch_fade, tr.b, tr.a);
@@ -414,18 +636,7 @@ float eval_deformed_surface_fast(
 }
 
 float eval_base_surface_y(vec2 uv_p) {
-    vec2 uvc = clamp(uv_p, vec2(0.0), vec2(1.0));
-    vec2 base_uv = (uvc * 47.0 + 0.5) / 48.0;
-    vec4 base_s = textureLod(u_base_surf_tex, base_uv, 0.0);
-    float surf_y = base_s.r;
-    float snow_d = max(base_s.g, 0.0);
-    float slope_mask = clamp(base_s.a, 0.0, 1.0);
-    if (snow_d < 0.015 || slope_mask < 0.5) {
-        return surf_y - 0.25;
-    }
-    float edge_dist = min(min(uvc.x, 1.0 - uvc.x), min(uvc.y, 1.0 - uvc.y));
-    float apron_lift = 0.005 * smoothstep(0.0, 0.008, edge_dist) * (1.0 - smoothstep(0.085, 0.115, edge_dist));
-    return surf_y + apron_lift;
+    return sample_base_surface(clamp(uv_p, vec2(0.0), vec2(1.0))).r;
 }
 
 void vertex() {
@@ -639,6 +850,7 @@ float eval_snow_sparkle(vec3 wp, vec3 pert_wn, vec3 view_dir, vec3 sun_dir, floa
 
 void fragment() {
     float snow_d = v_snow_meta.x;
+
     float canopy_shade = v_snow_meta.y;
     float patch_fade = v_snow_meta.w;
 
@@ -698,6 +910,7 @@ void fragment() {
                   * (1.0 + (0.040 * det_c.z - 0.020) * alb_grain_w)
                   * (1.0 + (0.030 * det_c.y - 0.015) * alb_grain_w)
                   * (0.988 + 0.024 * det_c.x);
+    snow_atlas(v_tri_pos.xz, snow_fresh, snow_alb, pert_wn);
     snow_alb *= 1.0 - 0.042 * steep_wall * cohesive_t * (1.0 - det_c.y) + 0.032 * steep_wall * cohesive_t * det_c.z;
     snow_alb *= 1.0 - 0.032 * cohesive_rim_w * (1.0 - det_c.y) + 0.028 * cohesive_rim_w * det_c.z;
     snow_alb *= 1.0 + 0.028 * apron_scuff * (det_c.z - 0.5);
@@ -788,7 +1001,7 @@ void light() {
         vec2 sh_uv = (v_world_pos.xz - u_snow_track_origin_xz) / max(u_snow_track_span_m, 1.0);
         if (sh_uv.x > 0.002 && sh_uv.x < 0.998 && sh_uv.y > 0.002 && sh_uv.y < 0.998) {
             float sh_edge = smoothstep(0.002, 0.03, min(min(sh_uv.x, 1.0 - sh_uv.x), min(sh_uv.y, 1.0 - sh_uv.y)));
-            float clod_sh = texture(u_clod_shadow_tex, sh_uv).r * sh_edge * smoothstep(0.0, 0.12, v_snow_meta.w);
+            float clod_sh = texture(u_clod_shadow_tex, sh_uv).r * sh_edge;
             atten *= (1.0 - clamp(clod_sh * 1.15, 0.0, 0.96));
         }
     }

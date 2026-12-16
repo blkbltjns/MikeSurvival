@@ -7,11 +7,7 @@ shader_type sky;
 // and in-cloud CG/IC flashes).
 
 uniform float u_cloud_pixel_angle = 0.0017;
-uniform sampler2D u_blue_noise_tex : filter_nearest, repeat_enable;
 uniform sampler2D u_star_catalog_tex : filter_nearest, repeat_enable;
-
-uniform float u_frame_jitter = 0.0;
-uniform vec2 u_sky_res_size = vec2(1600.0, 900.0);
 
 // Atmospheric optics & palette synchronized with Main.UpdateAtmosphere & RockiesWeatherModel.
 uniform vec3 u_sun_dir = vec3(0.45, 0.72, 0.52);
@@ -25,6 +21,13 @@ uniform vec3 u_ground_bottom_col = vec3(0.18, 0.20, 0.24);
 uniform vec3 u_fog_color = vec3(0.50, 0.62, 0.76);
 uniform float u_clear_air_sigma = 0.000024; // clear-air extinction (1/m) from PrecipitationPhysics.ComputeClearAirExtinction (Rayleigh + aerosol)
 uniform float u_sky_energy_mult = 1.0;
+// Environment probe. The shadow UV lies on the map's reference plane.
+global uniform sampler2D u_cloud_shadow_tex;
+global uniform vec4 u_cloud_shadow_origin_span;
+uniform vec2 u_ground_shadow_uv;
+uniform vec4 u_sky_fill = vec4(0.0, 0.0, 0.0, 1.0); // linear diffuse color and analytical sky weight
+uniform vec4 u_ground_sky_factor = vec4(0.0); // reflected sky fraction and daylight blend
+uniform vec3 u_ground_beam = vec3(0.0); // projected reflected sunlight before local cloud extinction
 uniform float u_flash_boost = 0.0;
 uniform float u_star_visibility = 0.0;
 uniform float u_lst_rad = 0.0;
@@ -145,7 +148,9 @@ vec3 eval_alpine_sky(vec3 dir, bool include_sun_and_stars) {
     float clear_mie = (1.0 - u_overcast_stratus * 0.85) * (1.0 - u_storm_dark_t * 0.90) * day_t;
     // Normalized Henyey-Greenstein aerosol lobe, extrapolating the finite
     // horizontal path through an exponential atmosphere on a spherical Earth.
-    float hg = mix(aerosol_phase(mu, 0.85), aerosol_phase(mu, 0.98), 0.70);
+    // [D] Two lobes matching 6SV continental aerosol at 550 nm. Preserve
+    // g = 0.6577 and the phase function at 0 and 1.71 degrees.
+    float hg = mix(aerosol_phase(mu, 0.63614), aerosol_phase(mu, 0.97835), 0.063);
     float slant_sine = sqrt(up * up + 2.0 * CLEAR_AIR_SCALE_HEIGHT_M / (PI_F * EARTH_RADIUS_M));
     float mie_halo = hg * (1.0 - exp(-aerosol_od / slant_sine)) * clear_mie;
     vec3 sky_col = mix(horizon_col, deep_zenith, zen_t) + vec3(0.16, 0.20, 0.26) * horiz_glow + sunset_band + u_sun_color * mie_halo;
@@ -190,7 +195,7 @@ float sample_sun_optical_depth(vec3 world_p, vec3 sun_d) {
         float hf;
         float sd;
         float bf;
-        sample_cloud_density(p, ds * 0.5, s >= 2, d, hf, sd, bf);
+        sample_cloud_density(p, ds * 0.5, s >= 2, false, d, hf, sd, bf);
         p += sun_d * (ds * 0.5);
         od += d * ds;
     }
@@ -265,7 +270,6 @@ void march_cloud_segment(
     float t1,
     float fine_steps,
     float quad_warp,
-    float dither,
     vec3 sun_d,
     float cos_theta,
     float day_vis,
@@ -286,50 +290,70 @@ void march_cloud_segment(
         return;
     }
     float du = 1.0 / fine_steps;
-    float u = 0.0;
+    // Offset each pair by the near boundary's position on a log-distance
+    // grid. The 3 km reference [D] sets phase only. Neither pixel position
+    // nor frame index enters the ray integral.
+    float log_depth = log(t1 / t0);
+    float start_u = -fract(0.5 * fine_steps * log(t0 / 3000.0) / log_depth) * (2.0 * du);
+    float u = start_u;
     bool in_cloud = false;
     int zero_streak = 0;
-    // Decorrelate samples between strata so neighboring silhouettes do not
-    // resolve individual march planes at shallow incidence.
-    float jitter_frac = mix(0.90, 0.60, smoothstep(0.10, 0.30, dir.y));
 
-    for (int iter = 0; iter < 160; iter++) {
+    // A probe can step back one interval once per three empty fine steps.
+    // The densest grid uses 112 steps plus two partially clipped intervals.
+    for (int iter = 0; iter < 232; iter++) {
         if (u >= 1.0 || trans < 0.012) {
             break;
         }
-        float step_u = in_cloud ? du : min(2.0 * du, 1.0 - u);
-        float u0 = u;
-        float u1 = min(1.0, u + step_u);
-        float f0 = mix(u0, u0 * u0, quad_warp);
-        float f1 = mix(u1, u1 * u1, quad_warp);
-        float ds = (f1 - f0) * span;
-        float midpoint = t0 + f0 * span + ds * 0.5;
-        float sample_phase = fract(dither + (u0 * fine_steps) * 0.618034);
-        float t = max(80.0, midpoint + (sample_phase - 0.5) * jitter_frac * ds);
-
-        vec3 pos = u_cam_world_pos + dir * t;
-        // Filter detail noise against both pixel footprint and step length (prevents Nyquist step-slicing at shallow angles).
-        float footprint_m = max(t * u_cloud_pixel_angle, ds * 0.40);
-
-        float dens;
-        float hf;
-        float sdark;
-        float bfold;
-        sample_cloud_density(pos, footprint_m, !in_cloud, dens, hf, sdark, bfold);
-
-        if (!in_cloud) {
-            if (dens > 0.00008) {
-                in_cloud = true;
-                zero_streak = 0;
-                u = max(0.0, u0 - du);
-                continue;
-            }
+        float u0 = max(0.0, u);
+        float u1 = min(1.0, u + (in_cloud ? du : 2.0 * du));
+        if (u1 <= u0) {
             u = u1;
             continue;
         }
+        float f0 = mix(u0, u0 * u0, quad_warp);
+        float f1 = mix(u1, u1 * u1, quad_warp);
+        float ds = (f1 - f0) * span;
+        float t = t0 + f0 * span + 0.5 * ds;
+        vec3 pos = u_cam_world_pos + dir * t;
+        float footprint_m = max(t * u_cloud_pixel_angle, ds * (in_cloud ? 0.40 : 0.20));
 
-        if (dens > 0.00008) {
+        if (!in_cloud) {
+            float support, probe_height, probe_storm, probe_fold;
+            sample_cloud_density(pos, footprint_m, true, true, support, probe_height, probe_storm, probe_fold);
+            if (support > 0.0) {
+                in_cloud = true;
+                zero_streak = 0;
+                u = max(start_u, u - du);
+            } else {
+                u = u1;
+            }
+            continue;
+        }
+
+        // Three equal subintervals use the same filter footprint. Integrate
+        // extinction over their full length and shade once at its centroid.
+        float offset_m = ds / 3.0;
+        float near_d, mid_d, far_d;
+        float near_h, near_storm, near_fold;
+        float mid_h, mid_storm, mid_fold;
+        float far_h, far_storm, far_fold;
+        sample_cloud_density(pos - offset_m * dir, footprint_m, false, false,
+            near_d, near_h, near_storm, near_fold);
+        sample_cloud_density(pos + offset_m * dir, footprint_m, false, false,
+            far_d, far_h, far_storm, far_fold);
+        sample_cloud_density(pos, footprint_m, false, false,
+            mid_d, mid_h, mid_storm, mid_fold);
+        float total = near_d + far_d + mid_d;
+        if (total > 0.0) {
             zero_streak = 0;
+            float dens = total / 3.0;
+            t += offset_m * (far_d - near_d) / total;
+            pos = u_cam_world_pos + dir * t;
+            vec3 weights = vec3(near_d, mid_d, far_d) / total;
+            float hf = dot(weights, vec3(near_h, mid_h, far_h));
+            float sdark = dot(weights, vec3(near_storm, mid_storm, far_storm));
+            float bfold = dot(weights, vec3(near_fold, mid_fold, far_fold));
             float step_od = dens * ds;
             float step_t = exp(-step_od);
 
@@ -396,19 +420,51 @@ void march_cloud_segment(
     }
 }
 
+vec3 environment_sky(vec3 dir) {
+    float day_vis = smoothstep(-0.07, 0.10, normalize(u_sun_dir).y);
+    vec3 storm_ibl_floor = vec3(0.045, 0.052, 0.065) * day_vis;
+    vec3 fog_lin = pow(max(u_fog_color, vec3(0.0)), vec3(2.2));
+    vec3 cloud_tint = mix(u_sky_horizon_tint * u_sky_energy_mult, max(fog_lin, storm_ibl_floor), u_storm_dark_t);
+    float cover_w = clamp(u_base_coverage * 0.45 + u_overcast_stratus * 0.35 + u_storm_dark_t * 0.45, 0.0, 0.90);
+    vec3 cubemap_col = mix(eval_alpine_sky(dir, false), cloud_tint, cover_w * smoothstep(-0.05, 0.25, dir.y));
+    return max(cubemap_col, storm_ibl_floor * u_storm_dark_t * smoothstep(-0.20, 0.15, dir.y));
+}
+
+vec3 sky_ring_mean(float elevation_sine, vec2 sun_azimuth) {
+    // Four azimuths 45 degrees off the solar meridian form two identical pairs.
+    vec2 d = sun_azimuth * sqrt(0.5 * (1.0 - elevation_sine * elevation_sine));
+    vec2 p = vec2(-d.y, d.x);
+    return 0.5 * (environment_sky(vec3(p.x + d.x, elevation_sine, p.y + d.y))
+                + environment_sky(vec3(p.x - d.x, elevation_sine, p.y - d.y)));
+}
+
+vec3 ground_radiance() {
+    // Gauss quadrature of the horizontal sky irradiance divided by PI:
+    // integral_0^1 (2 u) mean_azimuth(L(u)) du, u = sin(elevation).
+    vec2 azimuth = length(u_sun_dir.xz) > 0.0 ? normalize(u_sun_dir.xz) : vec2(1.0, 0.0);
+    vec3 sky_mean = mix(sky_ring_mean(0.355051026, azimuth),
+                        sky_ring_mean(0.844948974, azimuth), 0.636082763);
+    vec3 diffuse = mix(u_sky_fill.rgb, sky_mean, u_sky_fill.a);
+    float cloud_t = textureLod(u_cloud_shadow_tex, u_ground_shadow_uv, 0.0).r;
+    cloud_t = mix(1.0, clamp(cloud_t, 0.08, 1.0), u_cloud_shadow_origin_span.w);
+    return u_ground_sky_factor.rgb * diffuse + u_ground_beam * cloud_t;
+}
+
 void sky() {
     vec3 dir = normalize(EYEDIR);
 
     // Fast cubemap radiance pass for ambient/reflection IBL (zero expensive raymarch!).
     if (AT_CUBEMAP_PASS) {
-        vec3 base_sky = eval_alpine_sky(dir, false);
-        float day_vis = smoothstep(-0.07, 0.10, normalize(u_sun_dir).y);
-        vec3 storm_ibl_floor = vec3(0.045, 0.052, 0.065) * day_vis;
-        vec3 fog_lin = pow(max(u_fog_color, vec3(0.0)), vec3(2.2));
-        vec3 cloud_tint = mix(u_sky_horizon_tint * u_sky_energy_mult, max(fog_lin, storm_ibl_floor), u_storm_dark_t);
-        float cover_w = clamp(u_base_coverage * 0.45 + u_overcast_stratus * 0.35 + u_storm_dark_t * 0.45, 0.0, 0.90);
-        vec3 cubemap_col = mix(base_sky, cloud_tint, cover_w * smoothstep(-0.05, 0.25, dir.y));
-        COLOR = max(cubemap_col, storm_ibl_floor * u_storm_dark_t * smoothstep(-0.20, 0.15, dir.y));
+        float daylight = u_ground_sky_factor.a;
+        vec3 radiance = environment_sky(dir);
+        if (daylight > 0.0) {
+            // Move the isotropic fill into the sky pass without changing
+            // the upper diffuse integral at intermediate solar elevations.
+            float sky_mix = u_sky_fill.a;
+            vec3 probe = dir.y < 0.0 ? ground_radiance() : mix(u_sky_fill.rgb, radiance, sky_mix);
+            radiance = mix(sky_mix * radiance, probe, daylight) / mix(sky_mix, 1.0, daylight);
+        }
+        COLOR = radiance;
         ALPHA = 1.0;
     } else {
         // Native full-resolution sky + high-altitude cirrus + seam-free multi-band volumetric clouds.
@@ -475,9 +531,6 @@ void sky() {
                 }
             }
 
-            vec2 ipix = floor(SCREEN_UV * u_sky_res_size);
-            float dither = fract(textureLod(u_blue_noise_tex, (mod(ipix, 128.0) + 0.5) / 128.0, 0.0).r + u_frame_jitter);
-
             // 3-octave Oz / Schneider multi-scattering phase lobes (punchy forward silver-lining).
             float phase_0 = dual_hg_phase(cos_theta, 0.82, -0.28, 0.72);
             float phase_1 = dual_hg_phase(cos_theta, 0.42, -0.15, 0.62);
@@ -512,7 +565,7 @@ void sky() {
                     float tv1 = intersect_altitude_shell(cam_asl, dir.y, bg_bot_clamped);
                     if (tv0 >= 0.0 && tv1 > tv0) {
                         march_cloud_segment(
-                            dir, max(min(tv0, max_dist), t_conv_min), min(min(tv1, max_dist), t_conv_max), 24.0, 0.15, dither,
+                            dir, max(min(tv0, max_dist), t_conv_min), min(min(tv1, max_dist), t_conv_max), 24.0, 0.15,
                             sun_d, cos_theta, day_vis, golden_t, base_sun_rad, amb_top, amb_bot,
                             phase_0, phase_1, phase_2, accum_light, trans, weighted_dist, airlight_weight);
                     }
@@ -526,7 +579,7 @@ void sky() {
                 if (tb0 >= 0.0 && tb1 > tb0) {
                     float bg_steps = mix(112.0, 88.0, smoothstep(0.18, 0.48, dir.y));
                     march_cloud_segment(
-                        dir, min(tb0, max_dist), min(tb1, max_dist), bg_steps, 0.36, dither,
+                        dir, min(tb0, max_dist), min(tb1, max_dist), bg_steps, 0.36,
                         sun_d, cos_theta, day_vis, golden_t, base_sun_rad, amb_top, amb_bot,
                         phase_0, phase_1, phase_2, accum_light, trans, weighted_dist, airlight_weight);
                 }
@@ -538,14 +591,14 @@ void sky() {
                 float tt1 = intersect_altitude_shell(cam_asl, dir.y, max(cam_asl + 80.0, conv_tower_top));
                 if (tt0 >= 0.0 && tt1 > tt0) {
                     march_cloud_segment(
-                        dir, max(min(tt0, max_dist), t_conv_min), min(min(tt1, max_dist), t_conv_max), 88.0, 0.10, dither,
+                        dir, max(min(tt0, max_dist), t_conv_min), min(min(tt1, max_dist), t_conv_max), 88.0, 0.10,
                         sun_d, cos_theta, day_vis, golden_t, base_sun_rad, amb_top, amb_bot,
                             phase_0, phase_1, phase_2, accum_light, trans, weighted_dist, airlight_weight);
                 }
             }
 
             float opacity = clamp(1.0 - trans, 0.0, 1.0);
-            if (opacity > 0.002) {
+            if (opacity > 0.0) {
                 float mean_dist = weighted_dist / opacity;
                 float dist_fade = 1.0 - smoothstep(42000.0, 92000.0, mean_dist);
                 float horiz_fade = smoothstep(-0.015, 0.045, dir.y) * dist_fade;

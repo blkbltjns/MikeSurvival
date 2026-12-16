@@ -1,5 +1,6 @@
 using System;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Threading;
 using MikeSurvival.Model;
@@ -136,21 +137,25 @@ public sealed partial class GpuWatershedCompute
         writer.Write(d.PourPointL3Iz);
         writer.Write(d.PourPointCellX);
         writer.Write(d.PourPointCellZ);
-        writer.Write(d.OutletStepX);
-        writer.Write(d.OutletStepZ);
         writer.Write(d.PublicationSector.HasValue);
         if (d.PublicationSector is { } sector)
         {
             writer.Write(sector.X);
             writer.Write(sector.Z);
         }
-        writer.Write(d.OutletControlAslMeters.HasValue);
-        if (d.OutletControlAslMeters is Meter control)
+        writer.Write(d.OutletFaces.Count);
+        foreach (var face in d.OutletFaces)
         {
-            writer.Write(control.Meters().ToDisplayDouble());
-            writer.Write(d.OutletControlDistanceMeters.Meters().ToDisplayDouble());
+            writer.Write(face.LogicalCell);
+            writer.Write(face.StepX);
+            writer.Write(face.StepZ);
+            writer.Write(face.ControlAslMeters.HasValue);
+            if (face.ControlAslMeters is Meter control)
+            {
+                writer.Write(control.Meters().ToDisplayDouble());
+                writer.Write(face.ControlDistanceMeters.Meters().ToDisplayDouble());
+            }
         }
-        WriteArray(writer,d.OutflowCells);
         writer.Write(d.InteriorL3Cells.Length);
         foreach(var (x,z) in d.InteriorL3Cells) { writer.Write(x); writer.Write(z); }
         WriteArray(writer,b.Directory);
@@ -323,9 +328,9 @@ public sealed partial class GpuWatershedCompute
             if ((statics[pi].PackedBioFlags & 0x01000000u) == 0u)
                 throw new InvalidDataException("Out-of-basin parent owns active surface cells.");
             uint lvl = entry >> 29;
-            uint clk = (entry >> 26) & 7u;
+            uint reserved = (entry >> 26) & 7u;
             uint baseId = entry & 0x03ffffffu;
-            if (lvl > 5u || clk > 4u || baseId == 0u)
+            if (lvl > 5u || reserved != 0u || baseId == 0u)
                 throw new InvalidDataException("Invalid AMR directory entry.");
             uint subCount = lvl == 0u ? 16u : (lvl == 1u ? 4u : 1u);
             if ((long)baseId + subCount - 1L > activeCells)
@@ -368,13 +373,12 @@ public sealed partial class GpuWatershedCompute
             }
         }
 
-        // Validate exact 2:1 spatial and clock balance on adjacent active parents.
+        // Validate exact 2:1 spatial balance on adjacent active parents.
         for (int pi = 0; pi < cells; pi++)
         {
             uint entry = dir[pi];
             if (entry == 0u) continue;
             int lvl = (int)(entry >> 29);
-            int clk = (int)((entry >> 26) & 7u);
             int logical = LogicalOf(pi);
             int px = logical % w, pz = logical / w;
             if (px + 1 < w)
@@ -383,8 +387,8 @@ public sealed partial class GpuWatershedCompute
                 if (pe >= 0 && dir[pe] != 0u)
                 {
                     uint ee = dir[pe];
-                    if (Math.Abs(lvl - (int)(ee >> 29)) > 1 || Math.Abs(clk - (int)((ee >> 26) & 7u)) > 1)
-                        throw new InvalidDataException("AMR directory violates 2:1 spatial or clock balance.");
+                    if (Math.Abs(lvl - (int)(ee >> 29)) > 1)
+                        throw new InvalidDataException("AMR directory violates 2:1 spatial balance.");
                 }
             }
             if (pz + 1 < h)
@@ -393,8 +397,8 @@ public sealed partial class GpuWatershedCompute
                 if (ps >= 0 && dir[ps] != 0u)
                 {
                     uint es = dir[ps];
-                    if (Math.Abs(lvl - (int)(es >> 29)) > 1 || Math.Abs(clk - (int)((es >> 26) & 7u)) > 1)
-                        throw new InvalidDataException("AMR directory violates 2:1 spatial or clock balance.");
+                    if (Math.Abs(lvl - (int)(es >> 29)) > 1)
+                        throw new InvalidDataException("AMR directory violates 2:1 spatial balance.");
                 }
             }
         }
@@ -446,19 +450,20 @@ public sealed partial class GpuWatershedCompute
         long originX=r.ReadInt64(),originZ=r.ReadInt64();
         long minX=r.ReadInt64(),maxX=r.ReadInt64(),minZ=r.ReadInt64(),maxZ=r.ReadInt64();
         long pourX=r.ReadInt64(),pourZ=r.ReadInt64();
-        int x=r.ReadInt32(), z=r.ReadInt32(), sx=r.ReadInt32(), sz=r.ReadInt32();
+        int x=r.ReadInt32(), z=r.ReadInt32();
         (long X,long Z)? sector = r.ReadBoolean() ? (r.ReadInt64(),r.ReadInt64()) : null;
-        if (dx!=WorldGrid.L0Meters || (uint)x>=w || (uint)z>=h ||
-            Math.Abs(sx)+Math.Abs(sz)>1 || max<min) return null;
-        Meter? control=null;
-        Meter distance=Meter.Zero;
-        if (r.ReadBoolean())
+        if (dx!=WorldGrid.L0Meters || (uint)x>=w || (uint)z>=h || max<min) return null;
+        int faceCount=r.ReadInt32();
+        if ((uint)faceCount>cells || 13L*faceCount>r.BaseStream.Length-r.BaseStream.Position) return null;
+        var faces=new UnifiedOutletFace[faceCount];
+        for (int i=0;i<faceCount;i++)
         {
-            control=Meter.Create(Scalar());
-            distance=Meter.Create(Scalar());
+            int logical=r.ReadInt32(), sx=r.ReadInt32(), sz=r.ReadInt32();
+            if ((uint)logical>=w*h || (i>0 && logical<=faces[i-1].LogicalCell)) return null;
+            bool controlled=r.ReadBoolean();
+            faces[i]=new UnifiedOutletFace(logical,sx,sz,controlled ? Meter.Create(Scalar()) : null,
+                controlled ? Meter.Create(Scalar()) : Meter.Zero);
         }
-        int[] outlets=ReadArray<int>(r,0,cells);
-        foreach (int outlet in outlets) if ((uint)outlet>=w*h) return null;
         int pages=r.ReadInt32();
         int pitch=checked((w+26)/27), pageRows=checked((h+26)/27);
         if (pages<0 || pages>(long)pitch*pageRows || pages*16L>r.BaseStream.Length-r.BaseStream.Position)
@@ -479,23 +484,23 @@ public sealed partial class GpuWatershedCompute
                 if ((ulong)column>=(ulong)(w/27) || (ulong)row>=(ulong)(h/27) ||
                     directory[row*pitch+column]!=i*729+1) return null;
             }
-            foreach (int outlet in outlets)
-                if (directory[outlet/w/27*pitch+(outlet%w)/27]==0) return null;
         }
+        // A single laboratory outfall may be distributed or have a free drop.
+        var single=faces.Length==1 ? faces[0] : default;
         var descriptor=new UnifiedSubBasinDescriptor(id,ox,oz,w,h,dx,area,area,owned,
             x,z,min,max,pour,
             minX,maxX,minZ,maxZ,originX,originZ,land,pourX,pourZ,runoff,
-            outflowCells:outlets,outletControlAslMeters:control,outletControlDistanceMeters:distance,
-            outletStepX:sx,outletStepZ:sz,publicationSector:sector);
+            outflowCells:faces.Length==1 ? [single.LogicalCell] : null,
+            outletControlAslMeters:single.ControlAslMeters,outletControlDistanceMeters:single.ControlDistanceMeters,
+            outletStepX:single.StepX,outletStepZ:single.StepZ,publicationSector:sector,
+            outletFaces:faces.Length==1 ? null : faces);
         if (requested is { } target &&
             (target.PublicationSector!=sector || target.GridWidth!=w || target.GridHeight!=h ||
              target.OriginXMeters!=ox || target.OriginZMeters!=oz || target.CellSizeMeters!=dx ||
              target.OriginL3Ix!=originX || target.OriginL3Iz!=originZ || target.InBasinCellCount!=owned ||
              target.PourPointL3Ix!=pourX || target.PourPointL3Iz!=pourZ ||
              target.PourPointCellX!=x || target.PourPointCellZ!=z ||
-             target.OutletStepX!=sx || target.OutletStepZ!=sz ||
-             target.OutletControlAslMeters!=control || target.OutletControlDistanceMeters!=distance ||
-             !target.OutflowCells.AsSpan().SequenceEqual(outlets) ||
+             !target.OutletFaces.SequenceEqual(faces) ||
              !target.InteriorL3Cells.AsSpan().SequenceEqual(land))) return null;
         if (focus is { } point)
         {
@@ -506,10 +511,26 @@ public sealed partial class GpuWatershedCompute
             if (directory.Length!=0 && directory[fz/27*pitch+fx/27]==0) return null;
         }
         // Only the ranked hydraulic relief table must fit a device descriptor.
-        // The full CPU profile has one offset plus up to 177 words per cell.
-        var profiles=ReadArray<uint>(r,1,178L*cells);
-        ChannelHypsometry.Validate(profiles,cells);
+        // The full CPU profile has one offset plus up to 193 words per cell.
+        var profiles=ReadArray<uint>(r,1,194L*cells);
         var statics=ReadArray<GpuStaticCell>(r,cells,cells);
+        int Pack(int logical)
+        {
+            if (directory.Length==0) return logical;
+            int col=logical%w,row=logical/w;
+            int entry=directory[row/27*pitch+col/27];
+            return entry==0 ? -1 : entry-1+row%27*27+col%27;
+        }
+        foreach (var face in faces)
+        {
+            int pi=Pack(face.LogicalCell);
+            if (pi<0 || (statics[pi].PackedBioFlags&0x03000000u)!=0x03000000u) return null;
+            int neighbor=face.ReceiverCell(w,h);
+            if (neighbor<0) continue;
+            int next=Pack(neighbor);
+            if (next>=0 && (statics[next].PackedBioFlags&0x01000000u)!=0) return null;
+        }
+        ChannelHypsometry.Validate(profiles,statics);
         int stride=Marshal.SizeOf<GpuDynCell>();
         long dynamicBytes=(long)stride*cells;
         if (r.ReadInt32()!=cells || dynamicBytes>r.BaseStream.Length-r.BaseStream.Position) return null;
@@ -531,6 +552,7 @@ public sealed partial class GpuWatershedCompute
         if (slots<0 || bedHeader+64L*slots!=bedLength) return null;
         byte[] chunk=new byte[stride*Math.Min(ChunkElements,cells)];
         var seen=new bool[slots+1];
+        int markedOutlets=0;
         r.BaseStream.Position=bedOffset+8L*cells;
         for(int i=0;i<cells;)
         {
@@ -539,13 +561,15 @@ public sealed partial class GpuWatershedCompute
             r.BaseStream.ReadExactly(data);
             foreach (var slot in MemoryMarshal.Cast<byte,int>(data))
             {
-                bool valid=(statics[i++].PackedBioFlags&0x01000000u)!=0;
+                uint flags=statics[i++].PackedBioFlags;
+                if ((flags&0x02000000u)!=0) markedOutlets++;
+                bool valid=(flags&0x01000000u)!=0;
                 if (slot==0) continue;
                 if (!valid || (uint)slot>slots || seen[slot]) return null;
                 seen[slot]=true;
             }
         }
-        if (Array.IndexOf(seen,false,1)>=0) return null;
+        if (markedOutlets!=faceCount || Array.IndexOf(seen,false,1)>=0) return null;
         r.BaseStream.Position = bedOffset + bedLength;
         long maxRangeCells = (long)(_vk.MaxStorageBufferRange & ~3u) / (long)AmrCellBytes - 1;
         var (wet, dirOffset, cellsOffset) = ReadCachedWet(r, w, h, directory, statics, owned, maxRangeCells, chunk);

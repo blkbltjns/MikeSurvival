@@ -25,5 +25,7 @@ void clastPass(uint c)
     clasts[i+1u] = floatBitsToUint(broken);
     clasts[i+2u] = floatBitsToUint(F[FI(F_FRACW,c)]);
     clasts[i+3u] = floatBitsToUint(hs);
-    clasts[i+4u] = d >= 0 && d < 8 ? uint(int(c)+DX8[d]+DZ8[d]*int(sp.W)) : 0xffffffffu;
+    // Only the selected exterior edge exports a competent block.
+    bool leaves = (U[packedCell]&FLAG_POUR_THROAT)!=0u && d==controlAxis(controlFor(c));
+    clasts[i+4u] = d<8 && !leaves ? adjacent(c,d) : 0xffffffffu;
 }

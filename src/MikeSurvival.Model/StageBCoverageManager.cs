@@ -13,8 +13,31 @@ namespace MikeSurvival.Model;
 /// and residency. The complete mapped drainage determines each geological history.
 /// Only committed storage pages invoke SubBasinCommitted.
 /// </summary>
-public sealed class StageBCoverageManager : IDisposable
+public sealed partial class StageBCoverageManager : IDisposable
 {
+    // A synchronous observer can sample every published corner, but must release its
+    // own lock before a missing page starts or joins a complete watershed solve.
+    [ThreadStatic] private static StageBCoverageManager? _publishedReader;
+
+    internal readonly struct PublishedRead : IDisposable
+    {
+        private readonly StageBCoverageManager? _outer;
+
+        internal PublishedRead(StageBCoverageManager stage)
+        {
+            _outer = _publishedReader;
+            _publishedReader = stage;
+        }
+
+        public void Dispose() => _publishedReader = _outer;
+    }
+
+    internal sealed class PageRequiredException : Exception
+    {
+        internal readonly long X, Z;
+        internal PageRequiredException(long x, long z) { X = x; Z = z; }
+    }
+
     public const int DefaultMaxCachedSubBasins = 64;
     public const int DefaultMaxCachedL3Containers = 131_072;
     private const int BatchFlushThreshold = 4;
@@ -90,7 +113,12 @@ public sealed class StageBCoverageManager : IDisposable
         internal readonly StageBSubBasinOutput Surface;
         internal readonly ConcurrentDictionary<(long X,long Z), StageBL3Container> Pages = new();
         internal long LastUse = Stopwatch.GetTimestamp();
-        internal Publication(StageBSubBasinOutput surface) => Surface = surface;
+        private readonly StageBCoverageManager _owner;
+        internal Publication(StageBSubBasinOutput surface, StageBCoverageManager owner)
+        {
+            Surface = surface;
+            _owner = owner;
+        }
         internal void Touch()
         {
             long now = Stopwatch.GetTimestamp();
@@ -101,7 +129,10 @@ public sealed class StageBCoverageManager : IDisposable
         internal StageBL3Container Page((long X,long Z) key)
         {
             Touch();
-            return Pages.GetOrAdd(key, static (p,s) => s.ReadPage!(p.X,p.Z,s.Basin.Id), Surface);
+            if (Pages.TryGetValue(key,out var page)) return page;
+            page = Surface.ReadPage!(key.X,key.Z,Surface.Basin.Id);
+            if (Pages.TryAdd(key,page)) _owner.RetainPage(this,key);
+            return page;
         }
     }
 
@@ -453,13 +484,12 @@ public sealed class StageBCoverageManager : IDisposable
     {
         while (true)
         {
+            NeighborhoodFocus? focus = null;
             lock (_queueLock)
             {
-                while (Volatile.Read(ref _disposed) == 0
-                    && (_solveQueue.Count == 0 || _drainRunning))
-                {
+                while (Volatile.Read(ref _disposed) == 0 &&
+                       (_drainRunning || (_solveQueue.Count == 0 && (!_pendingNeighborhood || _urgent.Count!=0))))
                     Monitor.Wait(_queueLock);
-                }
 
                 if (Volatile.Read(ref _disposed) != 0)
                 {
@@ -468,9 +498,16 @@ public sealed class StageBCoverageManager : IDisposable
                 }
 
                 _drainRunning = true;
+                _activeDrainCancelGen = _cancelGeneration;
+                if (_solveQueue.Count == 0)
+                {
+                    focus = _focus;
+                    _pendingNeighborhood = false;
+                }
             }
 
-            DrainCoverageQueueLoop(stopAfter: null);
+            if (focus == null) DrainCoverageQueueLoop(stopAfter: null);
+            else RunNeighborhoodTurn(focus);
         }
     }
 
@@ -548,6 +585,8 @@ public sealed class StageBCoverageManager : IDisposable
         lock (_queueLock)
         {
             targetGen = Interlocked.Increment(ref _cancelGeneration);
+            _focus = null;
+            _pendingNeighborhood = false;
             while (_solveQueue.Count > 0)
             {
                 CoverageRequest dropped = _solveQueue.Dequeue();
@@ -599,6 +638,7 @@ public sealed class StageBCoverageManager : IDisposable
             _residentBasins.Clear();
             _pages.Clear();
             _residentPageCount=0;
+            _hotPages.Clear();
         }
     }
 
@@ -950,6 +990,8 @@ public sealed class StageBCoverageManager : IDisposable
             TouchAccess(cached);
             return cached;
         }
+        if (ReferenceEquals(_publishedReader, this))
+            throw new PageRequiredException(l3x, l3z);
 
         UnifiedWatershedPartitionResult partition = GetCanonicalSurvey(l3x,l3z);
 
@@ -1412,6 +1454,40 @@ public sealed class StageBCoverageManager : IDisposable
 
     private Publication Publish(UnifiedWatershedPartitionResult partition,UnifiedSubBasinDescriptor desc,out bool changed)
     {
+        if (_residentBasins.TryGetValue(desc.Id,out var present) && ReferenceEquals(present.Surface.Basin,desc))
+        {
+            changed=false;
+            present.Touch();
+            return present;
+        }
+        lock (_queueLock)
+        {
+            _urgent.TryGetValue(desc.Id,out int count);
+            _urgent[desc.Id]=count+1;
+            Monitor.PulseAll(_queueLock);
+        }
+        try
+        {
+            while (true)
+            {
+                try { return PublishCore(partition,desc,out changed,null); }
+                catch (PreemptedException) { }
+                if (Volatile.Read(ref _disposed)!=0) throw new ObjectDisposedException(nameof(StageBCoverageManager));
+            }
+        }
+        finally
+        {
+            lock (_queueLock)
+            {
+                if (--_urgent[desc.Id]==0) _urgent.Remove(desc.Id);
+                Monitor.PulseAll(_queueLock);
+            }
+        }
+    }
+
+    private Publication PublishCore(UnifiedWatershedPartitionResult partition,UnifiedSubBasinDescriptor desc,
+        out bool changed,Func<bool>? backgroundPending)
+    {
         if (Volatile.Read(ref _disposed) != 0)
             throw new ObjectDisposedException(nameof(StageBCoverageManager));
         if (!partition.TryGetSubBasin(desc.Id,out var canonical) || !ReferenceEquals(desc,canonical))
@@ -1432,11 +1508,18 @@ public sealed class StageBCoverageManager : IDisposable
                 if (_residentBasins.TryGetValue(desc.Id,out var ready)) return ready;
                 var backend=_gpuCompute ?? throw new InvalidOperationException(
                     "Geological evolution requires the attached GPU backend.");
-                var solved=backend.SolveSubBasin(new StageBSubBasinInput(desc,_voronoi,_geology,_valleyDatumAslMeters)
-                    { PublishPages=true, MapPublishedFields=true });
+                StageBSubBasinOutput solved;
+                Volatile.Write(ref _inProgress,desc.Id.Value);
+                Interlocked.Increment(ref _initiated);
+                try
+                {
+                    solved=backend.SolveSubBasin(new StageBSubBasinInput(desc,_voronoi,_geology,_valleyDatumAslMeters)
+                        { PublishPages=true, MapPublishedFields=true, BackgroundPending=backgroundPending });
+                }
+                finally { Volatile.Write(ref _inProgress,0L); }
                 if (solved.ReadPage==null || !ReferenceEquals(solved.Basin,desc))
                     throw new InvalidOperationException("No matching compact geological surface was returned.");
-                var owner=new Publication(solved);
+                var owner=new Publication(solved,this);
                 lock (_evictLock)
                 {
                     if (Volatile.Read(ref _disposed) != 0)
@@ -1445,6 +1528,7 @@ public sealed class StageBCoverageManager : IDisposable
                         if (OwnsPublicPage(desc,key.Ix,key.Iz)) _pages[key]=owner;
                     _residentPageCount+=desc.InteriorL3Cells.Length;
                     _residentBasins[desc.Id]=owner;
+                    Interlocked.Increment(ref _published);
                 }
                 installed=true;
                 return owner;
@@ -1453,9 +1537,18 @@ public sealed class StageBCoverageManager : IDisposable
         var pending=_inFlightSolves.GetOrAdd(desc,created);
         Publication publication;
         try { publication=pending.Value; }
+        catch (StageBDeferredException) when (backgroundPending==null && !ReferenceEquals(pending,created))
+        {
+            // A joined speculative job was already releasing its workspace.
+            // Retry at foreground priority. Never suppress a foreground failure.
+            throw new PreemptedException();
+        }
         finally
         {
-            if (ReferenceEquals(pending,created)) _inFlightSolves.TryRemove(desc,out _);
+            // Remove this exact entry after completion, including when a
+            // foreground joiner observes an interruption before the producer.
+            ((ICollection<KeyValuePair<UnifiedSubBasinDescriptor,Lazy<Publication>>>)_inFlightSolves)
+                .Remove(new KeyValuePair<UnifiedSubBasinDescriptor,Lazy<Publication>>(desc,pending));
         }
         changed=ReferenceEquals(created,pending) && installed;
         if (changed) NotifySubBasinCommitted(desc);
@@ -1522,7 +1615,8 @@ public sealed class StageBCoverageManager : IDisposable
         {
             var candidates=new List<(long LastUse, Publication Owner)>();
             foreach (var entry in _residentBasins)
-                if (!_protectedIds.Contains(entry.Key) && (!excludeBasinId.HasValue || entry.Key!=excludeBasinId.Value))
+                if (!_protectedIds.Contains(entry.Key) && !InNeighborhood(entry.Value.Surface.Basin)
+                    && (!excludeBasinId.HasValue || entry.Key!=excludeBasinId.Value))
                     candidates.Add((Volatile.Read(ref entry.Value.LastUse),entry.Value));
             candidates.Sort((a,b)=>a.LastUse.CompareTo(b.LastUse));
             foreach (var (_,publication) in candidates)

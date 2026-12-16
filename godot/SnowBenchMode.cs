@@ -553,7 +553,7 @@ public sealed class SnowBenchMode
         Clods3D.Update(Tracks, focusX, focusZ, 0.0, 0.0, _sampleElevDelegate, snowFreshness, Tracks3D);
         DeformMesh3D.SetAtmosphere(_lastSunDir, _sunDirectFrac, snowFreshness, _snowMelt);
         DeformMesh3D.SetClodShadowEnabled(Clods3D.Tuning.Enabled);
-        DeformMesh3D.Update(focusX, focusZ, 0.0, 0.0, Tracks3D, _terrainMat, _sampleDeformSurfaceDelegate);
+        DeformMesh3D.Update(focusX, focusZ, 0.0, 0.0, Tracks3D, _terrainMat, _sampleDeformSurfaceDelegate, benchMesh: _benchTerrainInst);
     }
 
     private void ApplySun(float hour)

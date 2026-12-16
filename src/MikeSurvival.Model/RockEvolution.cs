@@ -236,7 +236,8 @@ public sealed class RockHistory
     private readonly StageBSubBasinInput _input;
     private readonly UnifiedSubBasinDescriptor _basin;
     private readonly Func<int,bool> _owned;
-    private readonly int _width, _seed, _outlet;
+    private readonly int _width, _seed;
+    private readonly HashSet<int> _outletParents = new();
     private readonly Meter _dx, _diagonal;
     private readonly RockInventory _inventory = new();
     private readonly List<Particle> _particles = new();
@@ -251,7 +252,7 @@ public sealed class RockHistory
         _width = _basin.GridWidth;
         _dx = _basin.CellSizeMeters;
         _diagonal = _dx * Fraction.Of(2).Sqrt();
-        _outlet = _basin.PourPointCellZ * _width + _basin.PourPointCellX;
+        foreach (var face in _basin.OutletFaces) _outletParents.Add(face.LogicalCell);
     }
 
     private Meter X(int i) => _basin.CellCenterWorldXMeters(i % _width);
@@ -457,7 +458,7 @@ public sealed class RockHistory
                 while (competent.TryGetValue(p.Cell, out var edge) && edge.ShearHeadMeters > p.Threshold)
                 {
                     p.Mode |= RockTransport.Bedload;
-                    if (p.Cell == _outlet)
+                    if (edge.Receiver == -1 && _outletParents.Contains(p.Cell))
                     {
                         p.Cell = -1;
                         break;

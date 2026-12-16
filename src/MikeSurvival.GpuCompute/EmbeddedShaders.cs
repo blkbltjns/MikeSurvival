@@ -21,6 +21,8 @@ internal static class EmbeddedShaders
         var source = reader.ReadToEnd();
         const string terrain = "// @watershed_terrain";
         if (source.Contains(terrain)) source=source.Replace(terrain, Load("watershed_terrain.glsl"));
+        const string profiles = "// @watershed_profiles";
+        if (source.Contains(profiles)) source=source.Replace(profiles, Load("watershed_profiles.glsl"));
         const string active = "// @active_surface";
         if (source.Contains(active)) source=source.Replace(active, Load("watershed_active.glsl"));
         const string wet = "// @wet_records";
