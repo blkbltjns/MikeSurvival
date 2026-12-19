@@ -108,7 +108,7 @@ def variants(groups, project):
                 require(CELL.fullmatch(name[5:]) and 0 < path.stat().st_size <= MAX_MESH, "Invalid mesh id or size")
                 values[name] = path.read_bytes()
             else:
-                require(re.fullmatch("[a-z0-9_]+", name) and name not in ("hydrology_water", "hydrology_stream"),
+                require(re.fullmatch("[a-z0-9_]+", name) and name not in ("water", "hydrology_stream", "stream", "lake"),
                         "Use a canonical shader target")
                 code = expand(path.read_text(encoding="utf-8-sig"), path.parent, project, {path})
                 require(code.strip() and len(json.dumps(code)) < 4*1024*1024-256, "Empty or oversized shader")
@@ -250,7 +250,10 @@ class Replay:
                 if name not in self.sources:
                     self.sources[name] = self.shader(name)
                     (self.args.out / (name + ".original.gdshader")).write_bytes(self.sources[name])
-                require(self.sources[name] != data, "Unchanged shader. Use --verify for a control")
+                expanded_original = expand(
+                    self.sources[name].decode(), self.args.project / "Shaders", self.args.project, set()
+                ).encode()
+                require(expanded_original != data, "Unchanged shader. Use --verify for a control")
                 self.post("shader/code", target=name, code=data.decode())
                 require(self.shader(name).replace(b"\r\n", b"\n") == data, f"Shader readback failed for {name}")
             edits[name] = digest

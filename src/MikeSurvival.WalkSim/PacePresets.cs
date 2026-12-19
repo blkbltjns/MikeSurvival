@@ -1,23 +1,44 @@
+using System;
+using System.Collections.Generic;
+using MikeSurvival.Model;
+
 namespace MikeSurvival.WalkSim;
 
-/// <summary>The pace presets behind keys 1-5, in metres per second, with
-/// stand at the bottom and fast-march at the top. The presets are the dev
-/// walk's own data: the world takes a pace, it does not know about keys.</summary>
+/// <summary>One named pace preset for the 3D shell's pace selector.</summary>
+public readonly record struct PacePreset
+{
+    public string Name { get; }
+    public SpeedMps SpeedMps { get; }
+
+    public PacePreset(string name, SpeedMps speedMps)
+    {
+        Name = name;
+        SpeedMps = speedMps;
+    }
+}
+
+/// <summary>Pace presets behind keys 1-5, ordered from standing still to fast
+/// march. Owned by the 3D shell's read-model bridge: the world takes any pace
+/// and does not know about key bindings.</summary>
 public static class PacePresets
 {
-    public const double StandMps = 0.0;
-    public const double SlowMps = 1.0;
-    public const double WalkMps = 1.4;
-    public const double BriskMps = 1.8;
-    public const double FastMarchMps = 2.4;
+    public const int StandIndex = 0;
+    public const int WalkIndex = 2;
 
-    /// <summary>The presets in HUD order, name and speed.</summary>
-    public static readonly (string Name, double SpeedMps)[] Ordered =
-    {
-        ("stand", StandMps),
-        ("slow", SlowMps),
-        ("walk", WalkMps),
-        ("brisk", BriskMps),
-        ("fast-march", FastMarchMps),
-    };
+    private static readonly SpeedMps StandSpeed = SpeedMps.Zero;
+    private static readonly SpeedMps SlowSpeed = SpeedMps.Mps(1.0);
+    private static readonly SpeedMps WalkSpeed = SpeedMps.Mps(1.4);
+    private static readonly SpeedMps BriskSpeed = SpeedMps.Mps(1.8);
+    private static readonly SpeedMps FastMarchSpeed = SpeedMps.Mps(2.4);
+
+    /// <summary>Ordered pace presets (keys 1-5), from standing to fast march.</summary>
+    public static IReadOnlyList<PacePreset> Ordered { get; } = Array.AsReadOnly(
+        new[]
+        {
+            new PacePreset("stand", StandSpeed),
+            new PacePreset("slow", SlowSpeed),
+            new PacePreset("walk", WalkSpeed),
+            new PacePreset("brisk", BriskSpeed),
+            new PacePreset("fast-march", FastMarchSpeed),
+        });
 }

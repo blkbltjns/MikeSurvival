@@ -12,7 +12,7 @@ For the [creek](./creek.json), use a real watershed in a dedicated cache,
 1280×720 and the following game arguments after the Godot separator.
 
 ```text
---live-bridge <port> --visual-replay --profile-cache-dir <private-cache> --no-llm --no-play-assets --start-x -5340 --start-z 3384 --yaw 0 --hour 7.5 --doy 121
+--live-bridge <port> --visual-replay --profile-cache-dir <private-cache> --no-play-assets --start-x -5340 --start-z 3384 --yaw 0 --hour 7.5 --doy 121
 ```
 
 Wait for completed loading, idle terrain uploads and wet blocks. From the
@@ -26,7 +26,7 @@ if ($LASTEXITCODE) { throw "Inspect stderr, session state and readiness" }
 ```
 
 The four poses are measured world camera positions. Add
-`--scenario "$skill/creek-woods.json"` in the same call to include two
+`--scenario "$skill/creek-woods.json"` in the same call to include four
 outlooks from this station. Custom profiles have the same JSON shape.
 Use projected X/Z and camera Y above the local render datum in metres,
 then yaw, pitch and vertical FOV in degrees. All views stay within 32 m

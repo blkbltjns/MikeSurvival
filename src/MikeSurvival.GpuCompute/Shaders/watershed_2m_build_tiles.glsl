@@ -1,75 +1,77 @@
 #version 450
 
-// Compacts active 16x16 tiles (plus 1-tile halo so expanding flood fronts never leave active tiles)
-// into tile_list[] and writes DispatchIndirect {activeTileCount, 1, 1} into IndirectBuf.
-// IMPORTANT (Godot 4.7 RenderingDeviceGraph rule): IndirectBuf is NEVER bound as SHADER_READ inside
-// the indirectly-dispatched ComputeList so Vulkan VK_ACCESS_INDIRECT_COMMAND_READ_BIT is strictly preserved!
+// Standalone Vulkan active-tile compaction shader.
+// Scans read-only 16x16 parent tile flags (including an 8-neighbor 1-tile halo so expanding
+// wet fronts are discovered on the next tick) and compacts active in-basin tile coordinates
+// into `tile_list[]` using workgroup shared-memory compaction (1 global atomic per workgroup).
+// `tile_list[0]` stores the active tile count and is read back on the host.
 
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
-layout(set = 0, binding = 0, std430) buffer TileFlagsBuf {
+const uint TILE_FLAG_WET      = 1u; // bit 0: tile contains active water/supply
+const uint TILE_FLAG_IN_BASIN = 4u; // bit 2: tile contains >= 1 in-basin parent
+
+layout(set = 0, binding = 0, std430) readonly buffer TileFlagsBuf {
     uint tile_active[];
 };
 
 layout(set = 0, binding = 1, std430) buffer TileListBuf {
-    uint tile_list[]; // packed (ty << 16) | tx
+    uint tile_list[]; // tile_list[0] = active tile count; tile_list[1..] = packed (tileZ << 16) | tileX
 };
 
-layout(set = 0, binding = 2, std430) buffer IndirectBuf {
-    uint group_count_x;
-    uint group_count_y;
-    uint group_count_z;
-    uint tile_count;
-};
-
-layout(set = 0, binding = 3, std430) readonly buffer TileParamsBuf {
+layout(set = 0, binding = 2, std430) readonly buffer TileParamsBuf {
     uint tiles_x;
-    uint tiles_y;
+    uint tiles_z;
     uint pad0;
     uint pad1;
 };
 
+shared uint s_wgTileCount;
+shared uint s_wgBaseSlot;
+
 void main() {
-    uint tx = gl_GlobalInvocationID.x;
-    uint ty = gl_GlobalInvocationID.y;
-    if (tx >= tiles_x || ty >= tiles_y) {
-        return;
+    if (gl_LocalInvocationIndex == 0u) {
+        s_wgTileCount = 0u;
+    }
+    barrier();
+
+    uint tileX = gl_GlobalInvocationID.x;
+    uint tileZ = gl_GlobalInvocationID.y;
+    bool isActive = false;
+
+    if (tileX < tiles_x && tileZ < tiles_z) {
+        int ix = int(tileX);
+        int iz = int(tileZ);
+        int tw = int(tiles_x);
+        int th = int(tiles_z);
+        int tileIdx = iz * tw + ix;
+        uint flags = tile_active[tileIdx];
+
+        if ((flags & TILE_FLAG_IN_BASIN) != 0u) {
+            isActive = (flags & TILE_FLAG_WET) != 0u;
+            if (!isActive && ix > 0) isActive = (tile_active[tileIdx - 1] & TILE_FLAG_WET) != 0u;
+            if (!isActive && ix + 1 < tw) isActive = (tile_active[tileIdx + 1] & TILE_FLAG_WET) != 0u;
+            if (!isActive && iz > 0) isActive = (tile_active[tileIdx - tw] & TILE_FLAG_WET) != 0u;
+            if (!isActive && iz + 1 < th) isActive = (tile_active[tileIdx + tw] & TILE_FLAG_WET) != 0u;
+
+            // A front at a corner reaches a diagonal tile within two substeps.
+            if (!isActive && iz > 0 && ix > 0) isActive = (tile_active[tileIdx - tw - 1] & TILE_FLAG_WET) != 0u;
+            if (!isActive && iz > 0 && ix + 1 < tw) isActive = (tile_active[tileIdx - tw + 1] & TILE_FLAG_WET) != 0u;
+            if (!isActive && iz + 1 < th && ix > 0) isActive = (tile_active[tileIdx + tw - 1] & TILE_FLAG_WET) != 0u;
+            if (!isActive && iz + 1 < th && ix + 1 < tw) isActive = (tile_active[tileIdx + tw + 1] & TILE_FLAG_WET) != 0u;
+        }
     }
 
-    int ix = int(tx);
-    int iy = int(ty);
-    int tw = int(tiles_x);
-    int th = int(tiles_y);
-    int tidx = iy * tw + ix;
-    // Adjacent invocations update the halo bit in this same word.
-    // The wet bit stays fixed throughout list construction.
-    uint cur = atomicAdd(tile_active[tidx], 0u);
-    // Bit 2 (4u) = in-basin tile: never add completely out-of-basin padding tiles to the SWE halo!
-    if ((cur & 4u) == 0u) {
-        return;
+    uint localSlot = isActive ? atomicAdd(s_wgTileCount, 1u) : 0u;
+    barrier();
+
+    if (gl_LocalInvocationIndex == 0u && s_wgTileCount > 0u) {
+        s_wgBaseSlot = atomicAdd(tile_list[0], s_wgTileCount);
     }
+    barrier();
 
-    bool selfWet = (cur & 1u) != 0u;
-    bool act = selfWet;
-    if (!act && ix > 0) act = (atomicAdd(tile_active[tidx - 1], 0u) & 1u) != 0u;
-    if (!act && ix + 1 < tw) act = (atomicAdd(tile_active[tidx + 1], 0u) & 1u) != 0u;
-    if (!act && iy > 0) act = (atomicAdd(tile_active[tidx - tw], 0u) & 1u) != 0u;
-    if (!act && iy + 1 < th) act = (atomicAdd(tile_active[tidx + tw], 0u) & 1u) != 0u;
-
-    // A front at a corner reaches a diagonal tile within two substeps.
-    if (!act && iy > 0 && ix > 0) act = (atomicAdd(tile_active[tidx - tw - 1], 0u) & 1u) != 0u;
-    if (!act && iy > 0 && ix + 1 < tw) act = (atomicAdd(tile_active[tidx - tw + 1], 0u) & 1u) != 0u;
-    if (!act && iy + 1 < th && ix > 0) act = (atomicAdd(tile_active[tidx + tw - 1], 0u) & 1u) != 0u;
-    if (!act && iy + 1 < th && ix + 1 < tw) act = (atomicAdd(tile_active[tidx + tw + 1], 0u) & 1u) != 0u;
-
-    if (act) {
-        atomicExchange(tile_active[tidx], selfWet ? 5u : 6u);
-        uint slot = atomicAdd(tile_count, 1u);
-        tile_list[slot+1u] = (ty << 16u) | tx;
-        atomicMax(tile_list[0],slot+1u);
-        atomicMax(group_count_x,min(32768u,slot+1u));
-        atomicMax(group_count_y,slot/32768u+1u);
-    } else {
-        atomicExchange(tile_active[tidx], 4u);
+    if (isActive) {
+        uint globalSlot = s_wgBaseSlot + localSlot;
+        tile_list[globalSlot + 1u] = (tileZ << 16u) | tileX;
     }
 }

@@ -1,24 +1,27 @@
 // Shared struct definitions, bit-packing, constants, and pure physical helpers
-// for the six-level (0.5..16 m) Compact AMR surface-water solver.
-// Included after `#version 450` and local_size.
+// for the six-level (W0 = 0.5 m .. W5 = 16 m) adaptive surface-water solver.
+// Included via `// @watershed_amr_common` (NEVER `#include`) after `#version 450` and local_size.
+//
+// Level convention:
+//   W0 = 0.5 m, W1 = 1.0 m, W2 = 2.0 m, W3 = 4.0 m, W4 = 8.0 m, W5 = 16.0 m.
+//   (WorldGrid levels L0..L9 are strictly reserved for the world tile hierarchy.)
 
 // ============================================================================
-// 1. Unified 32-bit per-2m-parent directory `dir[P(i)]` (26 + 3 + 3 packing)
+// 1. Unified 32-bit per-2m-parent directory `dir[packedParentIndex]` (26 + 3 + 3 packing)
 //    - 0u          : dry / inactive parent
 //    - bits  0..25 : 1-based baseId (1 .. 67,108,863 -> full 4 GiB 64 B SSBO)
 //    - bits 26..28 : reserved (zero)
-//    - bits 29..31 : spatial level L in 0..5 (width w = 0.5 * 2^L = 0.5..16 m)
+//    - bits 29..31 : adaptive water level W in 0..5 (width = 0.5 * 2^W = 0.5..16 m)
 // ============================================================================
-const uint AMR_DIR_BASE_MASK = 0x03ffffffu;
-const uint AMR_MAX_CELL_ID   = 0x03ffffffu;
-const uint AMR_DRY_LEVEL     = 255u;
+const uint ADAPTIVE_DIR_BASE_MASK = 0x03ffffffu;
+const uint ADAPTIVE_DRY_LEVEL     = 255u;
 
-uint packDir(uint baseId, uint lvl) {
-    return ((lvl & 7u) << 29u) | (baseId & AMR_DIR_BASE_MASK);
+uint packDir(uint baseId, uint waterLevel) {
+    return ((waterLevel & 7u) << 29u) | (baseId & ADAPTIVE_DIR_BASE_MASK);
 }
 
 uint dirLevel(uint entry) { return entry >> 29u; }
-uint dirBase(uint entry)  { return entry & AMR_DIR_BASE_MASK; }
+uint dirBase(uint entry)  { return entry & ADAPTIVE_DIR_BASE_MASK; }
 
 uint resolveDirCellId(uint entry, uint fx, uint fz) {
     if (entry == 0u) return 0u;
@@ -31,23 +34,22 @@ uint resolveDirCellId(uint entry, uint fx, uint fz) {
 
 // ============================================================================
 // 2. Compact 64-byte active surface-water cell (4 x 16 B, divides 16 MiB pages)
-//    - meta.x : 15-bit fx (0..32767) | (15-bit fz << 15) -> covers 8192x8192 2m parents
-//    - meta.y : logical 2m parent index i = pz * width + px (origin parent for L3..L5)
-//    - meta.z : bits 0..2=level, 3..5=reserved, 6=outlet(0x40), 7=dryCollar(0x80),
-//               8=mobilized(0x100), 9..14=rockCode(6b), 15=hasRelief(0x8000), 16=inBasin(0x10000)
-//    - meta.w : bedStamp / donorSlot (bedload)
+//    - meta.x : 15-bit fx (0..32767) | (15-bit fz << 15) -> covers up to 8192x8192 2m parents
+//    - meta.y : logical 2 m parent index i = pz * width + px (origin parent for W3..W5)
+//    - meta.z : bits 0..2=waterLevel (W0..W5), 3..5=reserved, 6=outlet(0x40),
+//               7=dryCollar(0x80), 9..14=rockCode(6b)
+//    - meta.w : donorSlot (bedload donor list index for W0 base cell; bedStamps[] is a separate SSBO)
+//    - pred   : Predict -> Resist carries (pQxE, pQzS, pQW_mix, pQN_mix);
+//               Continuity -> SoilReduce aliases pred.xyz to (soilTake, outletDh, outletMom) for W0/W1.
 // ============================================================================
-const uint AMR_META_OUTLET    = 0x0040u;
-const uint AMR_META_DRYCOLLAR = 0x0080u;
-const uint AMR_META_MOBILIZED = 0x0100u;
-const uint AMR_META_RELIEF    = 0x8000u;
-const uint AMR_META_INBASIN   = 0x10000u;
+const uint CELL_META_OUTLET    = 0x0040u;
+const uint CELL_META_DRYCOLLAR = 0x0080u;
 
 struct Cell {
-    vec4  geom; // x=zBed_rel_datum_m, y=h_m, z=carry_m, w=stress_excess (L0)
+    vec4  geom; // x=zBed_rel_datum_m, y=depth_m, z=kahanCarry_m, w=shieldsExcess (W0)
     uvec4 flux; // bit-packed FP32 for atomic face limiting: x=qxE, y=qzS, z=qW_mix, w=qN_mix
-    vec4  pred; // x=pQxE (also tempSoilTake L0/L1 between SWE Phase 4 and 5), y=pQzS, z=pQW_mix, w=pQN_mix
-    uvec4 meta; // x=fx15|(fz15<<15), y=logicalParentIdx, z=packedMetaZ, w=bedStamp/donorSlot
+    vec4  pred; // Predict->Resist: (pQxE, pQzS, pQW_mix, pQN_mix); Continuity->SoilReduce (W0/W1): (soilTake, outletDh, outletMom, -)
+    uvec4 meta; // x=fx15|(fz15<<15), y=logicalParentIdx, z=packedMetaZ, w=donorSlot
 };
 
 uint packFineCoord(uint fx, uint fz) {
@@ -57,93 +59,86 @@ uint packFineCoord(uint fx, uint fz) {
 uint unpackFx(uint metaX) { return metaX & 0x7fffu; }
 uint unpackFz(uint metaX) { return (metaX >> 15u) & 0x7fffu; }
 
-uint packCellMetaZ(uint lvl, uint flags, uint rockCode) {
-    return (lvl & 7u) | (flags & 0x181c0u) | ((rockCode & 0x3fu) << 9u);
+uint packCellMetaZ(uint waterLevel, uint flags, uint rockCode) {
+    return (waterLevel & 7u) | (flags & 0x00c0u) | ((rockCode & 0x3fu) << 9u);
 }
 
 uint cellLevel(uint metaZ)       { return metaZ & 7u; }
 uint cellRockCode(uint metaZ)    { return (metaZ >> 9u) & 0x3fu; }
-bool cellIsOutlet(uint metaZ)    { return (metaZ & AMR_META_OUTLET) != 0u; }
-bool cellIsDryCollar(uint metaZ) { return (metaZ & AMR_META_DRYCOLLAR) != 0u; }
-bool cellIsMobilized(uint metaZ) { return (metaZ & AMR_META_MOBILIZED) != 0u; }
-bool cellHasRelief(uint metaZ)   { return (metaZ & AMR_META_RELIEF) != 0u; }
+bool cellIsOutlet(uint metaZ)    { return (metaZ & CELL_META_OUTLET) != 0u; }
+bool cellIsDryCollar(uint metaZ) { return (metaZ & CELL_META_DRYCOLLAR) != 0u; }
 
 // ============================================================================
-// 3. Per-2m-parent working state (`ParentWork`, 32 B) and classification scratch
-//    (`ParentClass`, 16 B) indexed by packed parent P(i)
+// 3. Per-2m-parent working state (`ParentWork`, 24 B = 3 x vec2, 8 B std430 aligned)
+//    and classification scratch (`ParentClass`, 16 B) indexed by packed parent.
 // ============================================================================
 struct ParentWork {
-    vec4 soil; // x=soilWater_m, y=cumInfil_m, z=soilCarryX, w=soilCarryY
-    vec4 prev; // x=prevH_m, y=prevQ_m2ps, z=supply_m, w=surfaceDepth_m (meanH synced)
+    vec2 soilWaterAndInfil; // x = soilWater_m, y = cumInfil_m
+    vec2 soilKahanCarry;    // x = soilWaterCarry_m, y = cumInfilCarry_m
+    vec2 supplyAndDepth;    // x = signedIntervalSupply_m, y = meanSurfaceDepth_m
 };
 
-// Ping-pong words `stateA` and `stateB` occupy distinct 32-bit words so all
-// neighbor reads and self writes across reclassify stages are 100% race-free.
-//   stateA: bits 0..7=lvlA, 8..15=reserved, 16..23=mobA, 24..31=maxSpeed8 (outward speed m/s)
-//   stateB: bits 0..7=lvlB, 8..15=reserved, 16..23=mobB, 24..31=minHRatio8 (0..255 -> minH/maxH)
+// Ping-pong words `stateA` and `stateB` occupy distinct 32-bit words so neighbor reads
+// and self writes across reclassify stages are race-free:
+//   bits  0..7  : adaptive water level W in 0..5, or ADAPTIVE_DRY_LEVEL (255)
+//   bits  8..15 : reserved
+//   bits 16..23 : PARENT_FLAG_* bitmask
+//   bits 24..31 : minHRatio8 (0..255 -> minH / maxH for smooth W3..W5 merge test)
 struct ParentClass {
     uint  stateA;
     uint  stateB;
-    float maxH; // parent max subcell depth (m)
-    float maxQ; // parent max incident unit discharge (m^2/s)
+    float maxDepthMeters;       // parent peak subcell depth (m)
+    float maxIncidentFluxM2ps;  // parent peak incident unit discharge (m^2/s)
 };
 
-const uint AMR_MOB_GRAIN    = 0x01u; // bit 0: Shields >= 0.60 * 0.0495 or stress > 0
-const uint AMR_MOB_WET      = 0x02u; // bit 1: wet or will pond in upcoming window
-const uint AMR_MOB_HARD_L0  = 0x04u; // bit 2: mandatory L0 safety guard
-const uint AMR_MOB_NB_MOB   = 0x10u; // bit 4: cardinal neighbor mobilizing
-const uint AMR_MOB_PARTWET  = 0x20u; // bit 5: partly wet (meanH > 0 && minH == 0)
-const uint AMR_MOB_ERODING = 0x40u; // bit 6: active/near-critical erosion (stress > 0 or Shields >= 0.85 * 0.0495)
+const uint PARENT_FLAG_GRAIN_MOB     = 0x01u; // bit 0: Shields >= 0.60 * 0.0495 or stress > 0
+const uint PARENT_FLAG_WET           = 0x02u; // bit 1: wet or will pond in upcoming window
+const uint PARENT_FLAG_FORCE_W0_FINE = 0x04u; // bit 2: mandatory W0 (0.5 m) safety guard
+const uint PARENT_FLAG_FAST_FLOW     = 0x08u; // bit 3: outward advective speed >= 0.5 m/s
+const uint PARENT_FLAG_PARTWET       = 0x20u; // bit 5: partly wet (meanH > 0 && minH == 0)
+const uint PARENT_FLAG_ERODING       = 0x40u; // bit 6: active/near-critical erosion (>= 0.85 * 0.0495)
 
 uint classLevel(uint stateWord) { return stateWord & 0xffu; }
-uint classMob(uint stateWord)   { return (stateWord >> 16u) & 0xffu; }
+uint classFlags(uint stateWord) { return (stateWord >> 16u) & 0xffu; }
 uint classExtra(uint stateWord) { return stateWord >> 24u; }
 
-uint packClassState(uint lvl, uint mob, uint extra) {
-    return (lvl & 0xffu) | ((mob & 0xffu) << 16u) | ((extra & 0xffu) << 24u);
+uint packClassState(uint waterLevel, uint parentFlags, uint extra) {
+    return (waterLevel & 0xffu) | ((parentFlags & 0xffu) << 16u) | ((extra & 0xffu) << 24u);
 }
 
-uint encodeMinHRatio8(float minH, float maxH) {
-    if (maxH <= 0.0 || minH <= 0.0) return 0u;
-    return uint(clamp(round((minH / maxH) * 255.0), 1.0, 255.0));
+uint encodeMinHRatio8(float minDepthMeters, float maxDepthMeters) {
+    if (maxDepthMeters <= 0.0 || minDepthMeters <= 0.0) return 0u;
+    return uint(clamp(round((minDepthMeters / maxDepthMeters) * 255.0), 1.0, 255.0));
 }
 
-float decodeMinH(uint stateB, float maxH) {
-    return maxH * (float(stateB >> 24u) * (1.0 / 255.0));
-}
-
-// Conservative 8-bit encoding for parent peak subcell outward advective speed (m/s) in stateA[24..31].
-uint encodeMaxSpeed8(float maxSpeed) {
-    if (maxSpeed <= 0.0) return 0u;
-    return uint(clamp(ceil(sqrt(maxSpeed) * 60.0), 1.0, 255.0));
-}
-
-float decodeMaxSpeed(uint stateA) {
-    float s = float(stateA >> 24u) * (1.0 / 60.0);
-    return s * s;
+float decodeMinH(uint stateWord, float maxDepthMeters) {
+    return maxDepthMeters * (float(stateWord >> 24u) * (1.0 / 255.0));
 }
 
 // ============================================================================
-// 4. Indirect dispatch + histogram control block (`AmrControl`, 176 B)
-//    Exact byte-for-byte mirror of C# `GpuAmrControl` (`BufAmrCtrl`, indirect).
+// 4. Indirect dispatch + histogram control block (`AdaptiveControl`, 176 B)
+//    Exact byte-for-byte mirror of C# `GpuAdaptiveControl` (`BufAdaptiveCtrl`, indirect).
 // ============================================================================
-struct AmrControl {
-    uvec4 sweDisp;             // @0  : indirect (wgX, wgY, 1, count) for surface water & remap
-    uvec4 soilDisp;            // @16 : L0/L1 soil reduce
+const uint OVERFLOW_BED_POOL  = 1u; // bit 0: persistent 4x4 mobile-bed patch pool exhausted
+const uint OVERFLOW_BED_DONOR = 2u; // bit 1: per-tick bedload donor list capacity exhausted
+
+struct AdaptiveControl {
+    uvec4 surfaceFlowDisp;     // @0  : indirect (wgX, wgY, 1, count) for surface flow & remap
+    uvec4 soilDisp;            // @16 : W0/W1 soil reduce
     uvec4 bedDonorDisp;        // @32 : 8 parents/wg
     uvec4 bedGatherDisp;       // @48 : 128 parents/wg
     uint  cellCursor;          // @64
     uint  fineParentCount;     // @68
     uint  fineParentCursor;    // @72
     uint  pad76;               // @76
-    uint  levelCounts[6];      // @80 (24 B): active cells per spatial level L0..L5
+    uint  levelCounts[6];      // @80 (24 B): active cells per water level W0..W5
     uint  activeCells;         // @104
     uint  totalCellsNeeded;    // @108
     uint  bedDonorCount;       // @112
     uint  bedGatherCount;      // @116
     uint  activeParents;       // @120
     uint  changedParents;      // @124
-    uint  urgentChanges;       // @128
+    uint  pad128;              // @128
     uint  dryCollarWetted;     // @132
     uint  deepestBits;         // @136
     uint  newPeak;             // @140
@@ -151,20 +146,20 @@ struct AmrControl {
     uint  tickOffset;          // @148
     uint  bedEpoch;            // @152
     uint  bedRequests;         // @156
-    uint  erodibleL0Parents;   // @160 (L0 parents with soil > 0, bedSlot != 0, or outlet)
+    uint  erodibleW0Parents;   // @160 (W0 parents with soil > 0, bedSlot != 0, or outlet)
     uint  bedSlotsUsed;        // @164 (bedWords[3 * storageCount] mirrored on GPU)
-    uint  maxWaveCflBits;      // @168
+    uint  overflowFlags;       // @168 (OVERFLOW_BED_POOL | OVERFLOW_BED_DONOR)
     uint  dryFrontierHits;     // @172 (total = 176 bytes)
 };
 
 // ============================================================================
-// 5b. Compact reclassification indirect-dispatch control (`ReclassControl`, 112 B)
-//     Exact byte-for-byte mirror of C# `GpuReclassControl` (`BufReclassCtrl`, indirect).
+// 5. Compact reclassification indirect-dispatch control (`ReclassControl`, 112 B)
+//    Exact byte-for-byte mirror of C# `GpuReclassControl` (`BufReclassCtrl`, indirect).
 // ============================================================================
 struct ReclassControl {
     uvec4 parentDisp;        // @0  (16 B): indirect (wgX, wgY, 1, parentCount)
     uvec4 blockDisp;         // @16 (16 B): indirect (wgX, wgY, 1, blockCount) for 8x8 blocks
-    uvec4 superBlockDisp;    // @32 (16 B): indirect (wgX, wgY, 1, superBlockCount) for L3..L5 8x8 blocks
+    uvec4 superBlockDisp;    // @32 (16 B): indirect (wgX, wgY, 1, superBlockCount) for W3..W5 8x8 blocks
     uvec4 balParentDisp;     // @48 (16 B): indirect dispatch for 2:1 balance passes (0 when converged)
     uvec4 balSuperBlockDisp; // @64 (16 B): indirect dispatch for superblock balance sync (0 when converged)
     uint  parentCount;       // @80
@@ -178,85 +173,82 @@ struct ReclassControl {
 };
 
 // ============================================================================
-// 5. Hydraulic & AMR parameters (`SweAmrParams`, 128 B)
-//    Exact byte-for-byte mirror of C# `GpuSweAmrParams` (`BufSweParams`).
+// 6. Hydraulic & adaptive grid parameters (`SurfaceFlowParams`, 80 B)
+//    Exact byte-for-byte mirror of C# `GpuAdaptiveSurfaceFlowParams` (`BufSurfaceFlowParams`).
 // ============================================================================
-const uint AMR_FLAG_PROTECT_EROSION   = 0x01u;
-const uint AMR_FLAG_BANK_GUARD        = 0x02u;
-const uint AMR_FLAG_DRY_COLLAR_2RINGS = 0x04u;
-const uint AMR_FLAG_SPARSE_BED        = 0x10u;
+const uint ADAPTIVE_FLAG_BANK_GUARD        = 0x02u;
+const uint ADAPTIVE_FLAG_DRY_COLLAR_2RINGS = 0x04u;
+const uint ADAPTIVE_FLAG_SPARSE_BED        = 0x10u;
 
-struct SweAmrParams {
-    uint  width;              // @0
-    uint  height;             // @4
-    float dx;                 // @8   (2.0 m)
-    float dt_sec;             // @12  (active baseDt after wave refinement)
-    float manning_n;          // @16
-    float k_sat_vert_mps;     // @20
-    float psi_f_m;            // @24
-    float gravity;            // @28  (9.80665 m/s^2)
-    float theta_e;            // @32  (0.412)
-    float datumMeters;        // @36  (integer basin elevation datum, m ASL)
-    uint  pad40, pad44, pad48, pad52; // @40..52
-    float nominalDt;          // @56
-    uint  nominalTicks;       // @60
-    uint  maxLevel;           // @64  (5 -> 0.5..16 m)
-    uint  pad68;              // @68
-    float varT;               // @72  (0.002 m^2/s Fast setting [D])
-    float varCGrad;           // @76  (0.5 m/s [D])
-    float epsZ;               // @80  (0.15 m [D])
-    uint  pad84;              // @84
-    uint  pad88;              // @88
-    uint  flags;              // @92  (AMR_FLAG_* bitmask)
-    uint  cellCapacity;       // @96
-    uint  pad100;             // @100
-    uint  bedCapacity;        // @104
-    uint  bedDonorCapacity;   // @108
-    uint  cellCount;          // @112 (packed 2m parent count)
-    uint  dirLen;             // @116 (directory.Length for packedParentLogical)
-    uint  pad1;               // @120
-    uint  pad2;               // @124 (total = 128 bytes)
+struct SurfaceFlowParams {
+    uint  width;                  // @0
+    uint  height;                 // @4
+    float dx_m;                   // @8   (2.0 m)
+    float dt_sec;                 // @12  (active base substep after wave refinement)
+    float manning_n;              // @16
+    float k_sat_vert_mps;         // @20
+    float psi_f_m;                // @24
+    float gravity_mps2;           // @28  (9.80665 m/s^2)
+    float theta_e;                // @32  (0.412)
+    float datum_asl_m;            // @36  (integer basin elevation datum, m ASL)
+    float nominal_dt_sec;         // @40
+    uint  nominal_ticks;          // @44
+    uint  max_level;              // @48  (5 -> W0..W5 = 0.5..16 m)
+    float flow_refine_threshold;  // @52  (0.002 m^2/s [D] W1 threshold; W0 = 10x)
+    float depth_grad_weight_mps;  // @56  (0.5 m/s [D] cardinal depth-gradient weight)
+    float merge_plane_tol_m;      // @60  (0.15 m [D] planar elevation residual limit for W3..W5 merge)
+    uint  flags;                  // @64  (ADAPTIVE_FLAG_* bitmask)
+    uint  cell_capacity;          // @68
+    uint  bed_donor_capacity;     // @72
+    uint  cell_count;             // @76  (packed 2 m parent count; total = 80 bytes)
 };
 
 // ============================================================================
-// 6. Fast variation constants & pure physical / dispatch helpers
+// 7. Physical constants & pure hydraulic / dispatch helpers
 // ============================================================================
-const float AMR_VAR_T_FAST      = 0.002;    // m^2/s [D] Fast variation L1 threshold (L0 = 10x = 0.02)
-const float AMR_VAR_C_GRAD      = 0.5;      // m/s [D] cardinal depth-gradient weight
-const float AMR_VAR_DEADBAND    = 0.75;     // [D] downward coarsening deadband
-const float AMR_EPS_Z           = 0.15;     // m [D] planar elevation residual limit for L3..L5 merge
-const float AMR_SHIELDS_CRIT    = 0.0495;   // Wong & Parker (2006) critical Shields stress
-const float AMR_SHIELDS_PROMOTE = 0.0297;   // 0.60 * 0.0495 pre-mobilization L0 promotion threshold (~0.77x v_crit)
-const float AMR_SHIELDS_NEAR  = 0.042075; // 0.85 * 0.0495 near-critical threshold (~0.92x v_crit)
-const float AMR_PARTWET_DEPTH_MIN = 0.01;   // m [D] minimum peak depth for partly-wet L0 promotion
+const float COARSEN_DEADBAND_FRAC = 0.75;     // [D] downward coarsening deadband
+const float SHIELDS_CRIT          = 0.0495;   // Wong & Parker (2006) critical Shields stress
+const float SHIELDS_PROMOTE       = 0.0297;   // 0.60 * 0.0495 pre-mobilization W0 promotion (~0.77x v_crit)
+const float SHIELDS_NEAR_CRIT     = 0.042075; // 0.85 * 0.0495 near-critical threshold (~0.92x v_crit)
+const float PARTWET_DEPTH_MIN_M   = 0.01;     // m [D] minimum peak depth for partly-wet W0 promotion
 
-float cellWidthM(uint lvl) {
-    return 0.5 * float(1u << lvl);
+float cellWidthMeters(uint waterLevel) {
+    return 0.5 * float(1u << waterLevel);
 }
 
 // Audusse et al. (2004) hydrostatic face depth reconstruction relative to higher bed.
-float faceDepthHydro(float zL, float hL, float zR, float hR, out float dz) {
-    dz = zL - zR;
-    return dz > 0.0 ? max(hL, hR - dz) : max(hR, hL + dz);
+float faceDepthHydro(float zLeftMeters, float hLeftMeters, float zRightMeters, float hRightMeters, out float bedDiffMeters) {
+    bedDiffMeters = zLeftMeters - zRightMeters;
+    return bedDiffMeters > 0.0
+        ? max(hLeftMeters, hRightMeters - bedDiffMeters)
+        : max(hRightMeters, hLeftMeters + bedDiffMeters);
 }
 
-// Exact rock obstacle frontal area for 6-bit log-binned (width3 | height3 << 3) code.
-float frontalArea(uint rockCode, float depth) {
+// Exact rock obstacle frontal area (m^2) for 6-bit log-binned (width3 | height3 << 3) code.
+float rockFrontalAreaM2(uint rockCode, float depthMeters) {
     if (rockCode == 0u) return 0.0;
-    float totalWidth = exp2(float(rockCode & 7u) - 4.0);
-    float effHeight = exp2(float(rockCode >> 3u) - 4.0);
-    return 0.78539816 * totalWidth * min(effHeight, depth);
+    float totalWidthMeters = exp2(float(rockCode & 7u) - 4.0);
+    float effHeightMeters = exp2(float(rockCode >> 3u) - 4.0);
+    return 0.78539816 * totalWidthMeters * min(effHeightMeters, depthMeters);
 }
 
 // Exact Green-Ampt infiltration capacity over elapsed interval (m).
-float infiltrationCapacity(float reg, float soil, float cumulative, float interval, float kSat, float psiF, float thetaE) {
-    float cap = reg * thetaE;
-    if (soil >= cap || kSat <= 0.0 || interval <= 0.0) return 0.0;
-    float kdt = kSat * interval;
-    float capillary = psiF * thetaE * (1.0 - soil / cap);
-    float sum = cumulative + kdt;
+float infiltrationCapacityMeters(
+    float regolithMeters,
+    float soilWaterMeters,
+    float cumulativeInfilMeters,
+    float intervalSec,
+    float kSatVertMps,
+    float psiFMeters,
+    float thetaE)
+{
+    float poreCapMeters = regolithMeters * thetaE;
+    if (soilWaterMeters >= poreCapMeters || kSatVertMps <= 0.0 || intervalSec <= 0.0) return 0.0;
+    float kdt = kSatVertMps * intervalSec;
+    float capillary = psiFMeters * thetaE * (1.0 - soilWaterMeters / poreCapMeters);
+    float sum = cumulativeInfilMeters + kdt;
     float root = sqrt(sum * sum + 4.0 * kdt * capillary);
-    return min(cap - soil, kdt + 2.0 * kdt * capillary / (root + sum));
+    return min(poreCapMeters - soilWaterMeters, kdt + 2.0 * kdt * capillary / (root + sum));
 }
 
 // Split large 1D dispatch counts (> 65,535 workgroups) across (wgX, wgY, 1, count).
@@ -276,15 +268,17 @@ uint flatGlobalId1D() {
     return flatGroupId1D() * gl_WorkGroupSize.x + gl_LocalInvocationID.x;
 }
 
-// One distinct exterior control and its per-minute water and sediment totals.
+// One distinct exterior outlet control and its per-minute water/sediment totals (160 B).
+// `boundary[16]` stores per-0.5m-subcell (outflow unit discharge m^2/s, pre-outlet depth m)
+// written during Continuity (Phase 3) and consumed by Bedload (Phase 0) for sediment export.
 struct Outlet {
-    uint idx;
-    float volume;
-    float momentum;
-    float sediment_m3;
-    int stepX;
-    int stepZ;
-    float receiver;
-    float distanceM;
-    vec2 boundary[16];
+    uint  logicalCellIdx;
+    float volumeM3;
+    float momentumM4PerSec;
+    float sedimentM3;
+    int   stepX;
+    int   stepZ;
+    float receiverElevAslMeters;
+    float controlDistanceMeters;
+    vec2  boundary[16];
 };

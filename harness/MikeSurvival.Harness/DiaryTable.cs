@@ -13,27 +13,37 @@ public static class DiaryTable
         lines.AppendLine("|---|---|---|---|---|---|---|");
     }
 
-    public static void WriteHourRow(StringBuilder lines, string timeLabel, string terrain,
-        LoadKg PackKg, double DistanceKm, double movingMinutes, string food,
-        string legs, string note = "")
+    public static void WriteHourRow(
+        StringBuilder lines,
+        string timeLabel,
+        string terrain,
+        LoadKg packLoadKg,
+        double distanceKm,
+        double movingMinutes,
+        string food,
+        string legs,
+        string note = "")
     {
-        double paceKmh = movingMinutes > 0
-            ? DistanceKm / (movingMinutes / 60.0) : 0.0;
-        string distanceText = movingMinutes > 0
-            ? $"{DistanceKm:0.00} km" : $"{DistanceKm:0.0} km";
-        lines.AppendLine($"| {timeLabel} | {terrain} | {PackKg:0} kg | " +
-                         $"{(movingMinutes > 0 ? $"{paceKmh:0.0} km/h" : "—")} | " +
-                         $"{distanceText} " +
-                         $"| {food} | {legs}{(note.Length > 0 ? $"; {note}" : "")} |");
+        double paceKmh = movingMinutes > 0.0
+            ? distanceKm / (movingMinutes / 60.0)
+            : 0.0;
+        string distanceText = movingMinutes > 0.0
+            ? FormattableString.Invariant($"{distanceKm:0.00} km")
+            : FormattableString.Invariant($"{distanceKm:0.0} km");
+        string paceText = movingMinutes > 0.0
+            ? FormattableString.Invariant($"{paceKmh:0.0} km/h")
+            : "—";
+        string suffix = note.Length > 0 ? $"; {note}" : "";
+        lines.AppendLine(FormattableString.Invariant(
+            $"| {timeLabel} | {terrain} | {packLoadKg.Kg():0} kg | {paceText} | {distanceText} | {food} | {legs}{suffix} |"));
     }
 
-    public static void WriteSleepRow(StringBuilder lines, string fromLabel,
-        string toLabel, string legs)
+    public static void WriteSleepRow(
+        StringBuilder lines,
+        string fromLabel,
+        string toLabel,
+        string legs)
     {
-        lines.AppendLine($"| {fromLabel}–{toLabel} | slept | " +
-                         $"— | — | — | — | {legs} |");
+        lines.AppendLine($"| {fromLabel}–{toLabel} | slept | — | — | — | — | {legs} |");
     }
-
-    public static string FoodFor(string Meal, int HourOfBlock)
-        => HourOfBlock == 0 ? Meal : "—";
 }

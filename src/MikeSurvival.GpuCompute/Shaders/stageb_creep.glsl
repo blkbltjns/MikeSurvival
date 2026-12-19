@@ -6,46 +6,7 @@ layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 
 layout(set = 0, binding = 0, std430) buffer FBuf { float F[]; };
 layout(set = 0, binding = 1, std430) readonly buffer UBuf { uint U[]; };
-layout(set = 0, binding = 3, std430) readonly buffer StepParamsBuf
-{
-    uint W;
-    uint H;
-    uint total;
-    uint tilesX;
-    uint tilesY;
-    float dx;
-    float invDx;
-    float cellArea;
-    float dtYears;
-    float invHStarWeath;
-    float wallRetreatMeters;
-    float rockSoilDensityRatio;
-    float minBedRel;
-    float invHillScSq;
-    float hillMaxAngle;
-    float invRefRunoffScale;
-    float invAlluvHStar;
-    float manningN;
-    float rhoG;
-    float invSubmergedRhoG;
-    float critShields;
-    float soilK;
-    float depRatioG;
-    float baseAslMeters;
-    float strikeCos;
-    float strikeSin;
-    uint outletAxis;
-    float outletControl;
-    float outletDistance;
-    float baseQ;
-    float rockK;
-    float bareProduction;
-    float depletionBase;
-    float depletionFault;
-    float substrate;
-    float hillDiff;
-    uint inBasinTileCount;
-} sp;
+// @stageb_common
 layout(set = 0, binding = 4, std430) readonly buffer TileMetaBuf { uint TileMeta[]; };
 layout(set = 0, binding = 7, std430) buffer ColBuf { vec4 columns[]; };
 layout(set = 0, binding = 9, std430) buffer WorkBuf { uint work[]; };
@@ -59,63 +20,26 @@ layout(push_constant, std430) uniform PC
     uint pad0;
 } pc;
 
-#define F_ZBED 0u
-#define F_HREG 1u
-#define F_D50  7u
-#define FLAG_IN_BASIN 1u
-
-float mixGrain(float retained, float oldSize, float added, float incomingSize)
-{
-    if (added <= 0.0) return oldSize;
-    if (retained <= 0.0) return incomingSize;
-    return oldSize * exp((added / (retained + added)) * log(incomingSize / oldSize));
-}
-
-float relaxedDrop(float drop, float duration, float spacing)
-{
-    float critical = spacing * inversesqrt(sp.invHillScSq);
-    float d = min(drop, critical);
-    float r = d / critical;
-    float halfSquare = 0.5 * r * r;
-    float u = duration + halfSquare;
-    for (int k = 0; k < 16; ++k)
-    {
-        float endTerm = halfSquare * exp(-2.0 * u);
-        float correction = ((u - duration) - (halfSquare - endTerm)) / (1.0 - 2.0 * endTerm);
-        float next = u - correction;
-        if (next >= u) break;
-        u = next;
-    }
-    return d * exp(-u);
-}
-
-uint sideCount(uint flags)
-{
-    return (flags >> 6u) == 0u ? 1u : ((flags & 32u) != 0u ? 8u : 4u);
-}
-
-uint firstColumn(uint flags) { return ((flags >> 6u) - 1u) * 16u; }
-
 // Use four temporary planes after the weathering survey and before routing.
 // Every 16-column chunk has one owner, including all four chunks of an 8x8.
 void mapChunks(uint p)
 {
-    uint flags = U[p], n = sideCount(flags);
+    uint flags = U[p], n = resolution(flags);
     if ((flags & FLAG_IN_BASIN) == 0u || n == 1u) return;
-    uint offset = 5u * sp.total + (flags >> 6u) - 1u;
-    for (uint k = 0u; k < n*n/16u; ++k) work[offset+k] = 4u*p+k;
+    uint offset = 5u * sp.total + columnChunkIndex(flags);
+    for (uint k = 0u; k < (n * n) / 16u; ++k) work[offset + k] = 4u * p + k;
 }
 
-// Signed volume divided by parent area, in metres. A coarse strip and its
+// Signed volume divided by parent area, in meters. A coarse strip and its
 // fine neighbor have area fractions 1/(n*m) and 1/(m*m) respectively.
 float stripTransfer(float drop, float ha, float hb, float n, float m)
 {
     if (drop == 0.0 || (drop > 0.0 ? ha : hb) <= 0.0) return 0.0;
-    float duration = sp.hillDiff * n * m * (pc.checkChange == 0u ? 1.0 : 2.0);
-    float spacing = sp.dx * (0.5 * (1.0/n + 1.0/m));
+    float duration = sp.creepTimeRatio * n * m * (pc.checkChange == 0u ? 1.0 : 2.0);
+    float spacing = sp.dx * (0.5 * (1.0 / n + 1.0 / m));
     float end = relaxedDrop(abs(drop), duration, spacing);
     float q = (abs(drop) - end) / (m * (n + m));
-    return drop > 0.0 ? min(q, ha/(n*m)) : -min(q, hb/(m*m));
+    return drop > 0.0 ? min(q, ha / (n * m)) : -min(q, hb / (m * m));
 }
 
 void internalFace(uint groupIndex)
@@ -123,16 +47,16 @@ void internalFace(uint groupIndex)
     uint id = groupIndex * 128u + gl_LocalInvocationIndex;
     uint chunk = id >> 4u;
     if (chunk >= pc.chunkCount) return;
-    uint owner = work[5u*sp.total + chunk];
-    uint flags = U[owner >> 2u], n = sideCount(flags);
-    uint k = (owner & 3u)*16u + (id & 15u);
-    uint i = pc.ping < 6u ? k%n : k/n;
-    if (i+1u == n || ((i+1u)&1u) != (pc.ping&1u)) return;
+    uint owner = work[5u * sp.total + chunk];
+    uint flags = U[owner >> 2u], n = resolution(flags);
+    uint k = (owner & 3u) * 16u + (id & 15u);
+    uint i = pc.ping < 6u ? k % n : k / n;
+    if (i + 1u == n || ((i + 1u) & 1u) != (pc.ping & 1u)) return;
     uint a = firstColumn(flags) + k;
     uint b = a + (pc.ping < 6u ? 1u : n);
     vec2 left = columns[a].xy, right = columns[b].xy;
     float drop = (left.x - right.x) + (left.y - right.y);
-    float dh = stripTransfer(drop, left.y, right.y, float(n), float(n)) * float(n*n);
+    float dh = stripTransfer(drop, left.y, right.y, float(n), float(n)) * float(n * n);
     columns[a].y = left.y - dh;
     columns[b].y = right.y + dh;
 }
@@ -147,7 +71,7 @@ void mixedTransfers(uint offset, uint stride, uint ratio, vec2 left, float bedDr
     float ss = 0.0, sx = 0.0;
     for (uint k = 0u; k < ratio; ++k)
     {
-        vec2 right = columns[offset+k*stride].xy;
+        vec2 right = columns[offset + k * stride].xy;
         float drop = bedDrop + (left.x - right.x) + (left.y - right.y);
         float f = float(k) - mid;
         sx += drop * f;
@@ -158,15 +82,15 @@ void mixedTransfers(uint offset, uint stride, uint ratio, vec2 left, float bedDr
     float feasible[8];
     for (uint k = 0u; k < ratio; ++k)
     {
-        vec2 right = columns[offset+k*stride].xy;
+        vec2 right = columns[offset + k * stride].xy;
         float drop = bedDrop + (left.x - right.x) + (left.y - right.y);
         float normal = drop - (float(k) - mid) * slope;
         float q = stripTransfer(normal, left.y, right.y, n, m);
-        float b = q * drop > 0.0 ? sign(q) * min(abs(q), abs(drop)/response) : 0.0;
+        float b = q * drop > 0.0 ? sign(q) * min(abs(q), abs(drop) / response) : 0.0;
         transfer[k] = q;
         feasible[k] = b;
-        debt += q * (response*q - drop);
-        margin += b * (drop - response*b);
+        debt += q * (response * q - drop);
+        margin += b * (drop - response * b);
     }
     if (debt <= 0.0) return;
     margin = max(0.0, margin);
@@ -179,25 +103,27 @@ void mixedTransfers(uint offset, uint stride, uint ratio, vec2 left, float bedDr
 // face. Imported material is unavailable for re-export within this exchange.
 void boundaryFace(uint a, uint b, bool alongX, bool positive)
 {
-    uint na = sideCount(U[a]), nb = sideCount(U[b]);
+    uint na = resolution(U[a]), nb = resolution(U[b]);
     float n = float(na), m = float(nb);
-    uint ratio = nb/na, da = alongX ? na : 1u, db = alongX ? nb : 1u;
-    uint a0 = na == 1u ? 0u : firstColumn(U[a]) + (positive ? (na-1u)*(alongX ? 1u : na) : 0u);
-    uint b0 = firstColumn(U[b]) + (positive ? 0u : (nb-1u)*(alongX ? 1u : nb));
-    uint soil = F_HREG * sp.total, grain = F_D50 * sp.total;
-    float bedDrop = F[a] - F[b];
-    float ha = F[soil+a], hb = F[soil+b], ga = F[grain+a], gb = F[grain+b];
+    uint ratio = nb / na, da = alongX ? na : 1u, db = alongX ? nb : 1u;
+    uint a0 = na == 1u ? 0u : firstColumn(U[a]) + (positive ? (na - 1u) * (alongX ? 1u : na) : 0u);
+    uint b0 = firstColumn(U[b]) + (positive ? 0u : (nb - 1u) * (alongX ? 1u : nb));
+    uint bedOffset = F_ZBED * sp.total;
+    uint soilOffset = F_HREG * sp.total;
+    uint grainOffset = F_D50 * sp.total;
+    float bedDrop = F[bedOffset + a] - F[bedOffset + b];
+    float ha = F[soilOffset + a], hb = F[soilOffset + b], ga = F[grainOffset + a], gb = F[grainOffset + b];
     float incomingA = 0.0, incomingB = 0.0;
     for (uint i = 0u; i < na; ++i)
     {
-        uint u = a0+i*da, offset = b0+ratio*i*db;
+        uint u = a0 + i * da, offset = b0 + ratio * i * db;
         vec2 left = na > 1u ? columns[u].xy : vec2(0.0, ha);
         float transfer[8];
         if (ratio > 1u) mixedTransfers(offset, db, ratio, left, bedDrop, n, m, transfer);
         float remaining = 0.0;
         for (uint k = 0u; k < ratio; ++k)
         {
-            uint v = offset+k*db;
+            uint v = offset + k * db;
             vec2 right = columns[v].xy;
             float drop = bedDrop + (left.x - right.x) + (left.y - right.y);
             float q = ratio == 1u ? stripTransfer(drop, left.y, right.y, n, m) : transfer[k];
@@ -205,34 +131,34 @@ void boundaryFace(uint a, uint b, bool alongX, bool positive)
             q = clamp(q, -hb, ha);
             if (q > 0.0) { ha -= q; incomingB += q; }
             else { hb += q; incomingA -= q; }
-            remaining += left.y - q*n*m;
-            columns[v].y = right.y + q*m*m;
+            remaining += left.y - q * n * m;
+            columns[v].y = right.y + q * m * m;
         }
         if (na > 1u) columns[u].y = remaining / float(ratio);
     }
-    F[soil+a] = ha + incomingA;
-    F[soil+b] = hb + incomingB;
-    F[grain+a] = ha + incomingA == 0.0 ? sp.substrate : mixGrain(ha,ga,incomingA,gb);
-    F[grain+b] = hb + incomingB == 0.0 ? sp.substrate : mixGrain(hb,gb,incomingB,ga);
+    F[soilOffset + a] = ha + incomingA;
+    F[soilOffset + b] = hb + incomingB;
+    F[grainOffset + a] = ha + incomingA == 0.0 ? sp.substrate : mixGrain(ha, ga, incomingA, gb);
+    F[grainOffset + b] = hb + incomingB == 0.0 ? sp.substrate : mixGrain(hb, gb, incomingB, ga);
 }
 
 void main()
 {
     uint wgIdx = gl_WorkGroupID.y * gl_NumWorkGroups.x + gl_WorkGroupID.x;
-    if (pc.ping >= 4u && pc.ping < 8u) { internalFace(wgIdx); return; }
+    if (pc.ping >= CREEP_PASS_INTERIOR_MIN && pc.ping < CREEP_PASS_INTERIOR_MAX) { internalFace(wgIdx); return; }
     if (wgIdx >= sp.inBasinTileCount) return;
 
-    uint T = sp.tilesX * sp.tilesY;
+    uint T = sp.tilesX * sp.tilesZ;
     uint tile = TileLists[2u * T + wgIdx];
     uint tx = tile % sp.tilesX;
-    uint ty = tile / sp.tilesX;
+    uint tz = tile / sp.tilesX;
 
     uint lid = gl_LocalInvocationIndex;
-    if (pc.ping == 8u)
+    if (pc.ping == CREEP_PASS_MAP_CHUNKS)
     {
-        uint p = (TileMeta[tile] & 0xffffff00u) + lid;
+        uint p = tileBase(TileMeta[tile]) + lid;
         mapChunks(p);
-        mapChunks(p+128u);
+        mapChunks(p + 128u);
         return;
     }
     bool alongX = pc.ping < 2u;
@@ -250,7 +176,7 @@ void main()
     }
 
     uint x = (tx << 4u) + lx;
-    uint z = (ty << 4u) + lz;
+    uint z = (tz << 4u) + lz;
     if (alongX)
     {
         if (x + 1u >= sp.W || z >= sp.H) return;
@@ -260,20 +186,20 @@ void main()
         if (x >= sp.W || z + 1u >= sp.H) return;
     }
 
-    uint baseA = TileMeta[tile] & 0xffffff00u;
+    uint baseA = tileBase(TileMeta[tile]);
     uint pa = baseA + (lz << 4u) + lx;
     uint pb;
     if (alongX)
-        pb = lx < 15u ? (pa + 1u) : ((TileMeta[tile + 1u] & 0xffffff00u) + (lz << 4u));
+        pb = lx < 15u ? (pa + 1u) : (tileBase(TileMeta[tile + 1u]) + (lz << 4u));
     else
-        pb = lz < 15u ? (pa + 16u) : ((TileMeta[tile + sp.tilesX] & 0xffffff00u) + lx);
+        pb = lz < 15u ? (pa + 16u) : (tileBase(TileMeta[tile + sp.tilesX]) + lx);
 
     if (((U[pa] & U[pb]) & FLAG_IN_BASIN) == 0u) return;
 
-    if (((U[pa] | U[pb]) >> 6u) != 0u)
+    if (hasColumns(U[pa]) || hasColumns(U[pb]))
     {
-        if (sideCount(U[pa]) <= sideCount(U[pb])) boundaryFace(pa,pb,alongX,true);
-        else boundaryFace(pb,pa,alongX,false);
+        if (resolution(U[pa]) <= resolution(U[pb])) boundaryFace(pa, pb, alongX, true);
+        else boundaryFace(pb, pa, alongX, false);
         return;
     }
 
@@ -286,7 +212,7 @@ void main()
     float supply = drop > 0.0 ? ha : hb;
     if (drop == 0.0 || supply <= 0.0) return;
 
-    float duration = 2.0 * sp.hillDiff;
+    float duration = 2.0 * sp.creepTimeRatio;
     if (pc.checkChange == 0u) duration *= 0.5;
     if (duration <= 0.0) return;
 

@@ -170,13 +170,19 @@ def main():
     variants = []
     original = {}
     aliases = {"hydrology_water": "water", "hydrology_stream": "water", "stream": "water",
-               "lake": "water", "clouds": "sky", "ground_seam": "ground_seam_back",
+               "lake": "water", "clouds": "sky",
                "precip": "precipitation_3d", "precipitation": "precipitation_3d", "spindrift": "spindrift_3d"}
+    retired_seam_targets = {"ground_seam", "ground_seam_back", "ground_seam_double"}
     for settings in args.variant:
         variant = {}
         for spec in settings:
             key, _, value = spec.partition("=")
             key = aliases.get(key, key)
+            if key in retired_seam_targets:
+                parser.error(
+                    f"Target '{key}' was split into rock_seam, tree_bark_seam, deadwood_seam, "
+                    "and deadwood_seam_double; specify the domain target explicitly."
+                )
             if not re.fullmatch("[a-z0-9_]+", key) or not value or key in variant:
                 parser.error(f"Expected one TARGET=FILE per target in this variant, got {spec}")
             path = Path(value).resolve()

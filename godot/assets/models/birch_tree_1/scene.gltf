@@ -3,7 +3,7 @@
     {
       "bufferView": 2,
       "componentType": 5126,
-      "count": 9818,
+      "count": 11328,
       "max": [
         2.1311299800872803,
         1.930799961090088,
@@ -18,17 +18,17 @@
     },
     {
       "bufferView": 2,
-      "byteOffset": 117816,
+      "byteOffset": 135936,
       "componentType": 5126,
-      "count": 9818,
+      "count": 11328,
       "max": [
-        0.9909595847129822,
+        0.9993006587028503,
         0.9999561905860901,
         0.9998720288276672
       ],
       "min": [
         -0.9999964833259583,
-        -0.9999601244926453,
+        -0.9999600648880005,
         -0.9997044205665588
       ],
       "type": "VEC3"
@@ -36,7 +36,7 @@
     {
       "bufferView": 1,
       "componentType": 5126,
-      "count": 9818,
+      "count": 11328,
       "max": [
         0.9951300024986267,
         0.9994300007820129
@@ -50,12 +50,12 @@
     {
       "bufferView": 0,
       "componentType": 5125,
-      "count": 47592,
+      "count": 55152,
       "type": "SCALAR"
     },
     {
       "bufferView": 2,
-      "byteOffset": 235632,
+      "byteOffset": 271872,
       "componentType": 5126,
       "count": 26292,
       "max": [
@@ -72,7 +72,7 @@
     },
     {
       "bufferView": 2,
-      "byteOffset": 551136,
+      "byteOffset": 587376,
       "componentType": 5126,
       "count": 26292,
       "max": [
@@ -89,7 +89,7 @@
     },
     {
       "bufferView": 1,
-      "byteOffset": 78544,
+      "byteOffset": 90624,
       "componentType": 5126,
       "count": 26292,
       "max": [
@@ -104,7 +104,7 @@
     },
     {
       "bufferView": 0,
-      "byteOffset": 190368,
+      "byteOffset": 220608,
       "componentType": 5125,
       "count": 39438,
       "type": "SCALAR"
@@ -123,22 +123,22 @@
   "bufferViews": [
     {
       "buffer": 0,
-      "byteLength": 348120,
+      "byteLength": 378360,
       "name": "floatBufferViews",
       "target": 34963
     },
     {
       "buffer": 0,
-      "byteLength": 288880,
-      "byteOffset": 348120,
+      "byteLength": 300960,
+      "byteOffset": 378360,
       "byteStride": 8,
       "name": "floatBufferViews",
       "target": 34962
     },
     {
       "buffer": 0,
-      "byteLength": 866640,
-      "byteOffset": 637000,
+      "byteLength": 902880,
+      "byteOffset": 679320,
       "byteStride": 12,
       "name": "floatBufferViews",
       "target": 34962
@@ -146,7 +146,7 @@
   ],
   "buffers": [
     {
-      "byteLength": 1503640,
+      "byteLength": 1582200,
       "uri": "scene.bin"
     }
   ],

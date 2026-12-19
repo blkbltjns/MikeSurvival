@@ -2,11 +2,6 @@
 
   <PropertyGroup>
     <TargetFramework>netstandard2.1</TargetFramework>
-    <Nullable>enable</Nullable>
-    <!-- netstandard2.1 templates default to C# 8; file-scoped namespaces and
-         init accessors (with the IsExternalInit shim) need 9+. The API
-         surface stays .NET Standard 2.1 for Godot/Unity portability. -->
-    <LangVersion>10.0</LangVersion>
   </PropertyGroup>
 
   <ItemGroup>
@@ -14,16 +9,16 @@
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The instrument tier: the model's own suite, the scenario harness,
-         the agent run, and the dev-walk bridge read the state machinery
-         directly. The shell-facing public API is Body. -->
+    <!-- Internal state access: tests, scenario harness, agent runner, and
+         the WalkSim read-model bridge read internal state directly via
+         InternalsVisibleTo. The shell-facing public API is Body. -->
     <InternalsVisibleTo Include="MikeSurvival.Model.Tests" />
     <InternalsVisibleTo Include="MikeSurvival.Harness" />
     <InternalsVisibleTo Include="MikeSurvival.AgentRun" />
     <InternalsVisibleTo Include="MikeSurvival.WalkSim" />
   </ItemGroup>
 
-  <!-- Compile-time Units-system gate: blocks ToDisplayDouble() in all model files outside the shrink-only cap map. -->
+  <!-- Compile-time Units-system gate: blocks ToDisplayDouble() in all model files. -->
   <UsingTask TaskName="EnforceNoModelToDisplayDouble"
              TaskFactory="RoslynCodeTaskFactory"
              AssemblyFile="$(MSBuildToolsPath)\Microsoft.Build.Tasks.Core.dll">
@@ -32,15 +27,10 @@
     </ParameterGroup>
     <Task>
       <Using Namespace="System" />
-      <Using Namespace="System.Collections.Generic" />
       <Using Namespace="System.IO" />
       <Using Namespace="System.Text.RegularExpressions" />
       <Code Type="Fragment" Language="cs">
         <![CDATA[
-        var toDisplayDoubleCaps = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase)
-        {
-            ["DynamicWaterField.cs"] = 226,
-        };
         var rx = new Regex(@"\bToDisplayDouble\s*\(", RegexOptions.Compiled);
         bool ok = true;
         foreach (var item in SourceFiles)
@@ -48,7 +38,6 @@
             string fullPath = item.GetMetadata("FullPath");
             if (string.IsNullOrEmpty(fullPath) || !File.Exists(fullPath)) continue;
             string name = Path.GetFileName(fullPath);
-            int cap = toDisplayDoubleCaps.TryGetValue(name, out int allowed) ? allowed : 0;
             string[] lines = File.ReadAllLines(fullPath);
             int count = 0;
             int firstLine = 0;
@@ -61,15 +50,11 @@
                     count += m;
                 }
             }
-            if (count > cap)
+            if (count > 0)
             {
                 ok = false;
-                if (cap == 0)
-                    Log.LogError(null, "MSU001", null, fullPath, firstLine, 1, 0, 0,
-                        $"ToDisplayDouble() is forbidden in MikeSurvival.Model ({name} has {count} call(s)). Compose through MikeSurvival.Units operators instead.");
-                else
-                    Log.LogError(null, "MSU002", null, fullPath, firstLine, 1, 0, 0,
-                        $"ToDisplayDouble() cap exceeded in {name}: found {count}, max allowed {cap}. Do not add new ToDisplayDouble() calls in MikeSurvival.Model.");
+                Log.LogError(null, "MSU001", null, fullPath, firstLine, 1, 0, 0,
+                    $"ToDisplayDouble() is forbidden in MikeSurvival.Model ({name} has {count} call(s)). Compose through MikeSurvival.Units operators instead.");
             }
         }
         Success = ok;

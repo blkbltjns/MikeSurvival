@@ -1,5 +1,0 @@
-<Solution>
-  <Project Path="DynamicWater.Sim/DynamicWater.Sim.csproj" />
-  <Project Path="DynamicWater.Sim.Tests/DynamicWater.Sim.Tests.csproj" />
-  <Project Path="godot/DynamicWaterSandbox.csproj" />
-</Solution>

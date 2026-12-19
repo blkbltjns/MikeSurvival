@@ -10,7 +10,7 @@ launch is unavailable, give the user this desktop PowerShell command with
 the desired starting view substituted and wait until they can see it.
 
 ```powershell
-& "E:\dev\tools\godot-4.7.2\Godot_v4.7.2-stable_mono_win64\Godot_v4.7.2-stable_mono_win64.exe" --path "E:\dev\MikeSurvival\godot" --windowed --resolution 1600x900 -- --live-bridge 19876 --no-llm --start-x 7.2 --start-z 0.7 --yaw -110 --hour 8
+& "E:\dev\tools\godot-4.7.2\Godot_v4.7.2-stable_mono_win64\Godot_v4.7.2-stable_mono_win64.exe" --path "E:\dev\MikeSurvival\godot" --windowed --resolution 1600x900 -- --live-bridge 19876 --start-x 7.2 --start-z 0.7 --yaw -110 --hour 8
 ```
 
 Use the [bridge reference](./bridge-api.md) for live changes. Inspect

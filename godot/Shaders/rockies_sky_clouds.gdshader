@@ -1,56 +1,46 @@
 shader_type sky;
 
 // 100% Deterministic Procedural 3D Volumetric Rockies Clouds & High-Altitude Atmospheric Sky.
-// Driven 1:1 by RockiesWeatherModel (Espy LCL, 6 advected 3-stage convective Cumulonimbus cells,
+// Driven 1:1 by RockiesWeatherModel (cloud base, 6 advected 3-stage convective Cumulonimbus cells,
 // sweeping baroclinic cold-front plane, standing Chinook arch / lenticular mountain waves,
-// pressure-scaled Colorado Rayleigh/Mie sky, subtle 9,200 m ice cirrus, sidereal night starfield,
+// pressure-scaled Colorado Rayleigh/Mie sky, high ice cirrus, sidereal night starfield,
 // and in-cloud CG/IC flashes).
 
 uniform float u_cloud_pixel_angle = 0.0017;
-uniform sampler2D u_star_catalog_tex : filter_nearest, repeat_enable;
 
-// Atmospheric optics & palette synchronized with Main.UpdateAtmosphere & RockiesWeatherModel.
+// Atmospheric optics & linear RGB palette synchronized with Main.Environment & RockiesWeatherModel.
 uniform vec3 u_sun_dir = vec3(0.45, 0.72, 0.52);
 uniform vec3 u_sun_color = vec3(1.0, 0.96, 0.88);
 uniform float u_sun_energy = 1.4;
-uniform float u_pressure_ratio = 0.70; // StationPressureKpa / 101.325 (deep cobalt Rockies sky at ~3,000 m ASL)
+uniform float u_pressure_ratio = 0.70;
 uniform vec3 u_sky_top_tint = vec3(0.05, 0.19, 0.58);
 uniform vec3 u_sky_horizon_tint = vec3(0.42, 0.62, 0.85);
 uniform vec3 u_ground_horizon_col = vec3(0.42, 0.48, 0.54);
 uniform vec3 u_ground_bottom_col = vec3(0.18, 0.20, 0.24);
 uniform vec3 u_fog_color = vec3(0.50, 0.62, 0.76);
-uniform float u_clear_air_sigma = 0.000024; // clear-air extinction (1/m) from PrecipitationPhysics.ComputeClearAirExtinction (Rayleigh + aerosol)
+uniform float u_fog_density = 0.000024;
+uniform float u_clear_air_sigma = 0.000024;
 uniform float u_sky_energy_mult = 1.0;
-// Environment probe. The shadow UV lies on the map's reference plane.
 global uniform sampler2D u_cloud_shadow_tex;
 global uniform vec4 u_cloud_shadow_origin_span;
 uniform vec2 u_ground_shadow_uv;
-uniform vec4 u_sky_fill = vec4(0.0, 0.0, 0.0, 1.0); // linear diffuse color and analytical sky weight
-uniform vec4 u_ground_sky_factor = vec4(0.0); // reflected sky fraction and daylight blend
-uniform vec3 u_ground_beam = vec3(0.0); // projected reflected sunlight before local cloud extinction
+uniform vec4 u_sky_fill = vec4(0.0, 0.0, 0.0, 1.0);
+uniform vec4 u_ground_sky_factor = vec4(0.0);
+uniform vec3 u_ground_beam = vec3(0.0);
 uniform float u_flash_boost = 0.0;
-uniform float u_star_visibility = 0.0;
-uniform float u_lst_rad = 0.0;
-uniform vec3 u_moon_dir = vec3(0.0, -1.0, 0.0);
-uniform float u_moon_illum = 0.0;
-uniform float u_moon_flux = 0.0;
-uniform float u_star_limiting_mag = 6.2;
-uniform float u_local_adaptation_lux = 0.0;
+uniform float u_rain_mist_t = 0.0;
 
 // Up to 4 live CG/IC lightning flash points illuminating storm clouds from within.
 uniform int u_lightning_count = 0;
 uniform vec4 u_lightning_flashes[4]; // xyz = world pos (X, ASL Y, Z), w = flash intensity [0..1]
 
 const float EARTH_RADIUS_M = 6371000.0;
-const float CLEAR_AIR_SCALE_HEIGHT_M = 2100.0; // [D] equivalent aerosol scale height (matches PrecipitationPhysics (P/Pref)^4)
+const float CLEAR_AIR_SCALE_HEIGHT_M = 2100.0;
 const float MOLECULAR_SCALE_HEIGHT_M = 8430.0;
-const float PI_F = 3.14159265359;
-const float TWO_PI_F = 6.28318530718;
+
 #include "res://Shaders/rockies_cloud_density.gdshaderinc"
 #include "res://Shaders/rockies_celestial.gdshaderinc"
 
-// Decompose the model's 550 nm extinction at the camera, retaining the measured
-// green-channel value. Use the standard-temperature air density estimate [D].
 float molecular_sigma() {
     return min(u_clear_air_sigma, 1.154e-5 * u_pressure_ratio);
 }
@@ -64,11 +54,9 @@ vec3 clear_path_transmission(float distance_m, float elev) {
     float rayleigh = molecular_sigma();
     float air = rayleigh * column_fraction(ascent / MOLECULAR_SCALE_HEIGHT_M);
     float aerosol = (u_clear_air_sigma - rayleigh) * column_fraction(ascent / CLEAR_AIR_SCALE_HEIGHT_M);
-    // (550 / lambda)^4 for representative wavelengths 680, 550 and 440 nm [D].
     return exp(-distance_m * (vec3(0.428, 1.0, 2.441) * air + aerosol));
 }
 
-// Unit-mean normalized dual-lobe Henyey-Greenstein phase function (isotropic = 1.0, crisp silver-lining peak = 3.5..5.0).
 float dual_hg_phase(float cos_theta, float g_fwd, float g_back, float blend_w) {
     float g1_2 = g_fwd * g_fwd;
     float p1 = (1.0 - g1_2) / pow(max(1.0 + g1_2 - 2.0 * g_fwd * cos_theta, 0.03), 1.5);
@@ -95,25 +83,36 @@ float intersect_altitude_shell(float cam_asl, float dir_y, float target_asl) {
 
 float aerosol_phase(float cosine, float g) {
     float denom = (1.0 - g) * (1.0 - g) + 2.0 * g * (1.0 - min(cosine, 1.0));
-    return (1.0 - g * g) / (4.0 * PI_F * denom * sqrt(denom));
+    return (1.0 - g * g) / (4.0 * PI * denom * sqrt(denom));
 }
 
-// Pressure-scaled high-altitude Colorado Rayleigh + Mie analytical sky + solar disc + crisp sidereal starfield.
-vec3 eval_alpine_sky(vec3 dir, bool include_sun_and_stars) {
+float kasten_young_airmass(float mu) {
+    float mu_c = clamp(mu, 0.0, 1.0);
+    float z_deg = degrees(acos(mu_c));
+    return 1.0 / (mu_c + 0.50572 * pow(max(96.07995 - z_deg, 1.0), -1.6364));
+}
+
+float ozone_shell_airmass(float mu) {
+    float mu_c = clamp(mu, 0.0, 1.0);
+    // Effective 25 km stratospheric ozone layer on spherical Earth (Hillaire 2020).
+    return inversesqrt(mu_c * mu_c + 2.0 * 25000.0 / EARTH_RADIUS_M);
+}
+
+vec3 eval_alpine_sky(vec3 dir, bool include_sun_and_stars, float pixel_angle) {
     vec3 sun_d = normalize(u_sun_dir);
     float mu = dot(dir, sun_d);
     float elev = dir.y;
     float sun_elev = sun_d.y;
 
     float day_t = smoothstep(-0.08, 0.16, sun_elev);
-    float twilight_t = smoothstep(-0.14, 0.02, sun_elev) * (1.0 - smoothstep(0.02, 0.24, sun_elev));
+    float twilight_t = smoothstep(-0.14, 0.02, sun_elev) * (1.0 - smoothstep(0.02, 0.30, sun_elev));
+    float golden_hour_t = smoothstep(-0.06, 0.04, sun_elev) * (1.0 - smoothstep(0.06, 0.30, sun_elev))
+                        * (1.0 - u_overcast_stratus * 0.82) * (1.0 - u_storm_dark_t * 0.92);
 
-    // Pressure scaling: AgX-calibrated crisp high-altitude Colorado Rockies cerulean/cobalt zenith & bright Rayleigh+Mie horizon.
     float p_scale = clamp(u_pressure_ratio, 0.55, 1.05);
     float clear_day = day_t * (1.0 - u_overcast_stratus * 0.85) * (1.0 - u_storm_dark_t * 0.92);
     vec3 rockies_cobalt = vec3(0.012, 0.095, 0.48);
     vec3 rockies_horiz = vec3(0.28, 0.52, 0.86);
-    // Dark slate-charcoal storm sky (~0.050-0.075 linear after u_sky_energy_mult) matching storm fog & cloud bellies.
     vec3 storm_zenith = vec3(0.088, 0.102, 0.128);
     vec3 storm_horiz = vec3(0.115, 0.132, 0.160);
     vec3 overcast_zenith = vec3(0.24, 0.28, 0.34);
@@ -124,13 +123,14 @@ vec3 eval_alpine_sky(vec3 dir, bool include_sun_and_stars) {
     deep_zenith = mix(deep_zenith, storm_zenith, u_storm_dark_t * 0.96 * day_t);
 
     vec3 horizon_col = mix(u_sky_horizon_tint, rockies_horiz, clear_day * 0.94);
+    horizon_col = mix(horizon_col, vec3(0.88, 0.56, 0.28), golden_hour_t * 0.68);
     horizon_col = mix(horizon_col, overcast_horiz, u_overcast_stratus * 0.75 * (1.0 - u_storm_dark_t) * day_t);
     horizon_col = mix(horizon_col, storm_horiz, u_storm_dark_t * 0.96 * day_t);
+    float whiteout_horiz_t = smoothstep(0.0012, 0.0085, u_fog_density) * (1.0 - u_storm_dark_t * 0.85) * (1.0 - u_rain_mist_t);
+    horizon_col = mix(horizon_col, max(horizon_col, u_fog_color / max(u_sky_energy_mult, 0.20)), whiteout_horiz_t);
 
     float zen_pow = mix(mix(0.40, 0.50, 1.0 - p_scale), 0.36, clear_day);
     float up = clamp(elev, 0.0, 1.0);
-    // Clear column relative to the zenith. Use the model extinction and the same
-    // effective scale height as the slant-path airlight in the cloud integrator.
     float aerosol_od = (u_clear_air_sigma - molecular_sigma()) * CLEAR_AIR_SCALE_HEIGHT_M;
     float zenith_od = aerosol_od + molecular_sigma() * MOLECULAR_SCALE_HEIGHT_M;
     float slant_t = exp(-zenith_od * (1.0 - up) / max(up, 0.0001));
@@ -139,23 +139,56 @@ vec3 eval_alpine_sky(vec3 dir, bool include_sun_and_stars) {
     deep_zenith *= mix(1.0, rayleigh_phase, 0.6 * clear_day);
     float horiz_glow = exp(-max(elev, 0.0) * 14.0) * clear_day;
 
-    // Rich golden-amber alpine sunset/sunrise Rayleigh-extinction glow near solar azimuth at low sun elevation.
-    float anti_horiz = pow(1.0 - clamp(elev, 0.0, 1.0), 2.9);
-    float sun_az_glow = pow(max(mu, 0.0), 2.8);
+    float anti_horiz = pow(max(1.0 - clamp(elev, 0.0, 1.0), 1e-4), 2.9);
+    float mu_pos = max(mu, 0.0);
+    float mu2 = mu_pos * mu_pos;
+    float mu4 = mu2 * mu2;
+    float mu8 = mu4 * mu4;
+    float sun_az_glow = mu2 * sqrt(max(mu_pos, 1e-4));
     vec3 sunset_band = vec3(1.85, 0.66, 0.16) * twilight_t * anti_horiz * (0.45 + 0.85 * sun_az_glow) * (1.0 - u_storm_dark_t * 0.85);
+    float golden_aureole = (0.34 * mu4 + 0.95 * mu8 * mu8 + 2.4 * mu8 * mu8 * mu8) * golden_hour_t * (0.45 + 0.55 * anti_horiz);
+    vec3 aureole_col = vec3(1.55, 0.86, 0.34) * golden_aureole;
 
-    // Subtle Mie aerosol aureole around sun disc (attenuated under overcast & thunderstorms).
     float clear_mie = (1.0 - u_overcast_stratus * 0.85) * (1.0 - u_storm_dark_t * 0.90) * day_t;
-    // Normalized Henyey-Greenstein aerosol lobe, extrapolating the finite
-    // horizontal path through an exponential atmosphere on a spherical Earth.
-    // [D] Two lobes matching 6SV continental aerosol at 550 nm. Preserve
-    // g = 0.6577 and the phase function at 0 and 1.71 degrees.
     float hg = mix(aerosol_phase(mu, 0.63614), aerosol_phase(mu, 0.97835), 0.063);
-    float slant_sine = sqrt(up * up + 2.0 * CLEAR_AIR_SCALE_HEIGHT_M / (PI_F * EARTH_RADIUS_M));
+    float slant_sine = sqrt(up * up + 2.0 * CLEAR_AIR_SCALE_HEIGHT_M / (PI * EARTH_RADIUS_M));
     float mie_halo = hg * (1.0 - exp(-aerosol_od / slant_sine)) * clear_mie;
-    vec3 sky_col = mix(horizon_col, deep_zenith, zen_t) + vec3(0.16, 0.20, 0.26) * horiz_glow + sunset_band + u_sun_color * mie_halo;
+    vec3 horiz_tint = mix(vec3(0.16, 0.20, 0.26), vec3(0.42, 0.24, 0.10), golden_hour_t * 0.75);
+    vec3 sky_col = mix(horizon_col, deep_zenith, zen_t) + horiz_tint * horiz_glow + sunset_band + aureole_col + u_sun_color * mie_halo;
 
-    // Smooth lower hemisphere transition matching ground haze without any horizon seam.
+    // Physical clear-sky Kasten & Young (1989) airmass + Rayleigh + Hillaire (2020) Table 1 Chappuis ozone transmittance.
+    // Strictly gated off overcast stratus, thunderstorms, and rain mist so 07 rain and 18 storm branches stay exact.
+    float spectral_w = clear_day * (1.0 - smoothstep(0.30, 0.75, u_overcast_stratus)) * (1.0 - u_storm_dark_t) * (1.0 - u_rain_mist_t);
+    if (spectral_w > 0.001) {
+        float m_sun = kasten_young_airmass(sun_elev);
+        float m_view = kasten_young_airmass(elev);
+        float m_o3_sun = ozone_shell_airmass(sun_elev);
+        float m_o3_view = ozone_shell_airmass(elev);
+        // molecular_sigma() already includes u_pressure_ratio (do not multiply by p_scale a second time).
+        vec3 tau_r0 = vec3(0.428, 1.0, 2.441) * (molecular_sigma() * MOLECULAR_SCALE_HEIGHT_M);
+        float tau_m0 = max(u_clear_air_sigma - molecular_sigma(), 0.0) * CLEAR_AIR_SCALE_HEIGHT_M;
+        // 300 DU 15 km tent integral of Hillaire (2020) Table 1 (680/550/440 nm): 15000 * (0.650, 1.881, 0.085)e-6 [D].
+        vec3 tau_o3 = vec3(0.0098, 0.0282, 0.0013);
+        vec3 t_sun = exp(-(tau_r0 * m_sun + vec3(tau_m0 * m_sun) + tau_o3 * m_o3_sun));
+        float o3_zenith_am = ozone_shell_airmass(1.0);
+        // Excess slant optical depth beyond zenith so horizon glow never bleeds red into pure cobalt zenith.
+        vec3 t_view_slant = exp(-(tau_r0 * max(m_view - 1.0, 0.0) + vec3(tau_m0 * max(m_view - 1.0, 0.0)) + tau_o3 * max(m_o3_view - o3_zenith_am, 0.0)));
+
+        vec3 o3_zenith_tint = exp(-tau_o3 * m_o3_view * 1.4);
+        vec3 ms_zenith = rockies_cobalt * o3_zenith_tint * mix(1.0, rayleigh_phase, 0.55)
+            * mix(0.45, 1.0, smoothstep(-0.04, 0.14, sun_elev));
+        vec3 horiz_sun_norm = t_sun / max(max(t_sun.r, max(t_sun.g, t_sun.b)), 0.08);
+        // Kasten-Young airmass ramp: 0.0 at >=33 deg (m<=1.8), 1.0 at <=9 deg (m>=6.2) [D].
+        float low_sun_w = smoothstep(1.8, 6.2, m_sun) * smoothstep(-0.06, 0.04, sun_elev);
+        vec3 warm_horiz = mix(mix(vec3(0.76, 0.64, 0.56), horiz_sun_norm * 0.82, 0.45), horiz_sun_norm * 1.05, sun_az_glow); // [D]
+        vec3 horiz_rad = mix(rockies_horiz, warm_horiz, low_sun_w);
+        vec3 spectral_sky = mix(ms_zenith, horiz_rad, 1.0 - t_view_slant)
+            + u_sun_color * mie_halo
+            + sunset_band * 0.45
+            + aureole_col * 0.65;
+        sky_col = mix(sky_col, max(spectral_sky, vec3(0.0)), spectral_w);
+    }
+
     if (elev < 0.0) {
         float down_t = pow(clamp(-elev, 0.0, 1.0), 0.35);
         vec3 ground_col = mix(u_ground_horizon_col, u_ground_bottom_col, down_t);
@@ -165,36 +198,27 @@ vec3 eval_alpine_sky(vec3 dir, bool include_sun_and_stars) {
     sky_col *= u_sky_energy_mult;
 
     if (include_sun_and_stars && elev > -0.03) {
-        // Crisp physical solar disc (0.53 deg angular diameter, softened/hidden under dense overcast or storms).
         float disc_vis = smoothstep(-0.02, 0.06, sun_elev) * (1.0 - u_overcast_stratus * 0.92) * (1.0 - u_storm_dark_t * 0.96);
         if (disc_vis > 0.01) {
-            // Unit-sphere chord is well conditioned for angles well below a degree.
             float sun_radius = 2.0 * sin(radians(0.53) * 0.25);
-            float edge_width = 0.5 * u_cloud_pixel_angle;
+            float edge_width = 0.5 * pixel_angle;
             float sun_core = 1.0 - smoothstep(sun_radius - edge_width, sun_radius + edge_width, length(dir - sun_d));
             sky_col += u_sun_color * (sun_core * 35.0) * disc_vis * max(u_sun_energy, 0.45);
         }
 
-        // The geometric mean of the two angular pixel scales follows the
-        // actual camera projection, including foreshortening toward the corners.
-        float pixel_angle = sqrt(length(cross(dFdx(dir), dFdy(dir))));
         sky_col += celestial_light(dir, sun_d, day_t, p_scale, pixel_angle);
     }
 
     return max(sky_col, vec3(0.0));
 }
 
-// 5-tap detail-aware geometric shadow march toward the sun; first 2 short taps resolve individual cauliflower lobe folds.
 float sample_sun_optical_depth(vec3 world_p, vec3 sun_d) {
     float od = 0.0;
     vec3 p = world_p;
     for (int s = 0; s < 5; s++) {
         float ds = (s == 0) ? 32.0 : ((s == 1) ? 88.0 : ((s == 2) ? 200.0 : ((s == 3) ? 430.0 : 880.0)));
         p += sun_d * (ds * 0.5);
-        float d;
-        float hf;
-        float sd;
-        float bf;
+        float d, hf, sd, bf;
         sample_cloud_density(p, ds * 0.5, s >= 2, false, d, hf, sd, bf);
         p += sun_d * (ds * 0.5);
         od += d * ds;
@@ -202,7 +226,6 @@ float sample_sun_optical_depth(vec3 world_p, vec3 sun_d) {
     return od;
 }
 
-// Fast single-intersection high-altitude (~10,200 m ASL) delicate, non-radial powdery ice-crystal cirrus wisps.
 vec4 eval_high_cirrus(vec3 dir, vec3 sun_d, float cos_theta, float day_vis, vec3 golden_sun_tint, float golden_t) {
     if (dir.y <= 0.01) {
         return vec4(0.0);
@@ -215,7 +238,6 @@ vec4 eval_high_cirrus(vec3 dir, vec3 sun_d, float cos_theta, float day_vis, vec3
     vec2 c_cross = mat2(vec2(0.939693, 0.342020), vec2(-0.342020, 0.939693)) * c_pos.xz;
     vec2 q = c_cross / vec2(11500.0, 7800.0) - u_group_phase.xy;
 
-    // Gentle multi-scale curl + soft ~1.8:1 fibrous ice wisps (eliminates radial wind-tunnel streaks).
     float n_u = cloud_lattice_noise(vec3(q * 2.0 + vec2(4.2, 8.7), 11.0)) - 0.5;
     float n_v = cloud_lattice_noise(vec3(q * 2.0 + vec2(15.1, 3.4), 29.0)) - 0.5;
     vec2 p1 = q + vec2(n_u * 0.48, n_v * 0.56);
@@ -258,18 +280,18 @@ vec4 eval_high_cirrus(vec3 dir, vec3 sun_d, float cos_theta, float day_vis, vec3
     vec3 moon_lit = vec3(0.45, 0.55, 0.75) * u_moon_flux * moon_vis * 0.25;
     vec3 cirrus_col = sun_lit + sky_amb + moon_lit + vec3(0.95, 0.48, 0.18) * golden_t * 0.45;
 
-    vec3 horiz_sky = eval_alpine_sky(dir, false);
+    vec3 horiz_sky = eval_alpine_sky(dir, false, 0.0);
     cirrus_col = mix(horiz_sky, cirrus_col, clear_path_transmission(t_cirrus, dir.y));
     return vec4(cirrus_col, alpha);
 }
 
-// Adaptive empty-space raymarch over an altitude shell segment [t0, t1] with zero inter-band discontinuities.
 void march_cloud_segment(
     vec3 dir,
-    float t0,
+    float t0_in,
     float t1,
     float fine_steps,
     float quad_warp,
+    float virga_phase_break,
     vec3 sun_d,
     float cos_theta,
     float day_vis,
@@ -285,22 +307,19 @@ void march_cloud_segment(
     inout float weighted_dist,
     inout vec3 airlight_weight)
 {
+    float t0 = max(t0_in, 1.0);
     float span = t1 - t0;
     if (span <= 30.0 || trans < 0.012) {
         return;
     }
     float du = 1.0 / fine_steps;
-    // Offset each pair by the near boundary's position on a log-distance
-    // grid. The 3 km reference [D] sets phase only. Neither pixel position
-    // nor frame index enters the ray integral.
-    float log_depth = log(t1 / t0);
-    float start_u = -fract(0.5 * fine_steps * log(t0 / 3000.0) / log_depth) * (2.0 * du);
+    float log_phase = fract(log2(max(t0, 1.0)) * 4.0);
+    float virga_break = virga_phase_break * (0.5 + 0.5 * sin(dir.x * 17.0 + dir.z * 23.0 + dir.y * 11.0)) * 0.25;
+    float start_u = -clamp(log_phase * 0.70 + virga_break, 0.0, 0.95) * du;
     float u = start_u;
     bool in_cloud = false;
     int zero_streak = 0;
 
-    // A probe can step back one interval once per three empty fine steps.
-    // The densest grid uses 112 steps plus two partially clipped intervals.
     for (int iter = 0; iter < 232; iter++) {
         if (u >= 1.0 || trans < 0.012) {
             break;
@@ -331,8 +350,6 @@ void march_cloud_segment(
             continue;
         }
 
-        // Three equal subintervals use the same filter footprint. Integrate
-        // extinction over their full length and shade once at its centroid.
         float offset_m = ds / 3.0;
         float near_d, mid_d, far_d;
         float near_h, near_storm, near_fold;
@@ -358,16 +375,16 @@ void march_cloud_segment(
             float step_t = exp(-step_od);
 
             float sun_od = (day_vis > 0.01) ? sample_sun_optical_depth(pos, sun_d) : 10.0;
-            // 3-octave Oz/Schneider multi-scattering + forward-weighted Beer-Powder edge brilliance.
             float powder_raw = 0.42 + 0.58 * (1.0 - exp(-sun_od * 1.9 - step_od * 2.4));
             float powder = mix(1.0, powder_raw, 0.35 + 0.65 * smoothstep(-0.30, 0.75, cos_theta));
             float atten_0 = exp(-sun_od * 1.45);
             float atten_1 = exp(-sun_od * 0.34) * 0.36;
             float atten_2 = exp(-sun_od * 0.10) * 0.14;
 
+            float overcast_fold_w = max(u_storm_dark_t, u_overcast_stratus * 0.78);
             float tower_sun_t = smoothstep(0.35, 0.75, hf);
             float fold_ao = mix(0.60, 1.15, bfold);
-            vec3 local_sun_rad = base_sun_rad * mix(1.25, 2.05, u_overcast_stratus) * fold_ao;
+            vec3 local_sun_rad = base_sun_rad * mix(1.25, 1.48, u_overcast_stratus) * fold_ao;
             float local_sdark = sdark * (1.0 - tower_sun_t * 0.35);
             vec3 oct1_tint = mix(vec3(0.90, 0.94, 1.02), vec3(1.04, 1.01, 0.97), smoothstep(0.0, 0.8, cos_theta));
             vec3 oct2_tint = vec3(0.65, 0.78, 1.02);
@@ -375,19 +392,16 @@ void march_cloud_segment(
                 * (atten_0 * phase_0 * powder + oct1_tint * (atten_1 * phase_1) + oct2_tint * (atten_2 * phase_2))
                 * (1.0 - local_sdark * 0.85);
 
-            // Vertical-height + local-AO ambient sky light for cool slate-blue undersides and crisp sunlit tops.
             float height_light = smoothstep(0.02, 0.76, hf);
-            float amb_ao = (0.28 + 0.72 * pow(height_light, 1.25)) * (0.72 + 0.28 * bfold);
+            float amb_ao = (0.28 + 0.72 * pow(height_light, 1.25)) * mix(0.72 + 0.28 * bfold, 0.48 + 0.52 * bfold, overcast_fold_w);
             float storm_fold = pow(smoothstep(0.12, 0.86, bfold), 1.35);
-            float fold_relief = mix(height_light, clamp(height_light * 0.24 + storm_fold * 0.82, 0.0, 1.0), u_storm_dark_t);
+            float fold_relief = mix(height_light, clamp(height_light * 0.24 + storm_fold * 0.82, 0.0, 1.0), overcast_fold_w);
             vec3 local_amb_top = mix(amb_top, vec3(0.26, 0.30, 0.36) * u_sky_energy_mult, u_storm_dark_t * tower_sun_t * 0.45);
-            float amb_od_floor = mix(0.38, 0.28, u_storm_dark_t);
+            float amb_od_floor = mix(0.38, 0.24, overcast_fold_w);
             vec3 amb = mix(amb_bot, local_amb_top, fold_relief)
                 * amb_ao
                 * mix(1.0, 0.68, local_sdark * (1.0 - bfold * 0.55))
                 * (amb_od_floor + (1.0 - amb_od_floor) * exp(-sun_od * 0.45));
-            // Low solar elevations warm exposed facets. Occluded portions
-            // retain their skylight instead of receiving a uniform sunset tint.
             amb += base_sun_rad * (0.14 * golden_t * atten_1);
 
             vec3 flash_col = vec3(0.0);
@@ -422,16 +436,16 @@ void march_cloud_segment(
 
 vec3 environment_sky(vec3 dir) {
     float day_vis = smoothstep(-0.07, 0.10, normalize(u_sun_dir).y);
-    vec3 storm_ibl_floor = vec3(0.045, 0.052, 0.065) * day_vis;
-    vec3 fog_lin = pow(max(u_fog_color, vec3(0.0)), vec3(2.2));
-    vec3 cloud_tint = mix(u_sky_horizon_tint * u_sky_energy_mult, max(fog_lin, storm_ibl_floor), u_storm_dark_t);
-    float cover_w = clamp(u_base_coverage * 0.45 + u_overcast_stratus * 0.35 + u_storm_dark_t * 0.45, 0.0, 0.90);
-    vec3 cubemap_col = mix(eval_alpine_sky(dir, false), cloud_tint, cover_w * smoothstep(-0.05, 0.25, dir.y));
+    vec3 storm_ibl_floor = vec3(0.085, 0.098, 0.120) * day_vis; // [D]
+    // u_fog_color and u_sky_horizon_tint are both supplied in linear RGB by RockiesSkyClouds3D.
+    float overcast_fog_w = max(u_storm_dark_t, smoothstep(0.35, 0.90, u_overcast_stratus));
+    vec3 cloud_tint = mix(u_sky_horizon_tint * u_sky_energy_mult, max(u_fog_color, storm_ibl_floor * u_storm_dark_t), overcast_fog_w);
+    float cover_w = clamp(u_base_coverage * 0.45 + u_overcast_stratus * 0.55 + u_storm_dark_t * 0.45, 0.0, 1.0);
+    vec3 cubemap_col = mix(eval_alpine_sky(dir, false, 0.0), cloud_tint, cover_w * smoothstep(-0.15, 0.20, dir.y));
     return max(cubemap_col, storm_ibl_floor * u_storm_dark_t * smoothstep(-0.20, 0.15, dir.y));
 }
 
 vec3 sky_ring_mean(float elevation_sine, vec2 sun_azimuth) {
-    // Four azimuths 45 degrees off the solar meridian form two identical pairs.
     vec2 d = sun_azimuth * sqrt(0.5 * (1.0 - elevation_sine * elevation_sine));
     vec2 p = vec2(-d.y, d.x);
     return 0.5 * (environment_sky(vec3(p.x + d.x, elevation_sine, p.y + d.y))
@@ -439,8 +453,6 @@ vec3 sky_ring_mean(float elevation_sine, vec2 sun_azimuth) {
 }
 
 vec3 ground_radiance() {
-    // Gauss quadrature of the horizontal sky irradiance divided by PI:
-    // integral_0^1 (2 u) mean_azimuth(L(u)) du, u = sin(elevation).
     vec2 azimuth = length(u_sun_dir.xz) > 0.0 ? normalize(u_sun_dir.xz) : vec2(1.0, 0.0);
     vec3 sky_mean = mix(sky_ring_mean(0.355051026, azimuth),
                         sky_ring_mean(0.844948974, azimuth), 0.636082763);
@@ -453,13 +465,11 @@ vec3 ground_radiance() {
 void sky() {
     vec3 dir = normalize(EYEDIR);
 
-    // Fast cubemap radiance pass for ambient/reflection IBL (zero expensive raymarch!).
+    // Fast cubemap radiance pass for ambient/reflection IBL (zero expensive raymarch or derivative math).
     if (AT_CUBEMAP_PASS) {
         float daylight = u_ground_sky_factor.a;
         vec3 radiance = environment_sky(dir);
         if (daylight > 0.0) {
-            // Move the isotropic fill into the sky pass without changing
-            // the upper diffuse integral at intermediate solar elevations.
             float sky_mix = u_sky_fill.a;
             vec3 probe = dir.y < 0.0 ? ground_radiance() : mix(u_sky_fill.rgb, radiance, sky_mix);
             radiance = mix(sky_mix * radiance, probe, daylight) / mix(sky_mix, 1.0, daylight);
@@ -467,12 +477,12 @@ void sky() {
         COLOR = radiance;
         ALPHA = 1.0;
     } else {
-        // Native full-resolution sky + high-altitude cirrus + seam-free multi-band volumetric clouds.
-        vec3 base_sky = eval_alpine_sky(dir, true);
+        float pixel_angle = max(sqrt(length(cross(dFdx(dir), dFdy(dir)))), 1e-6);
+        vec3 base_sky = eval_alpine_sky(dir, true, pixel_angle);
         vec3 sun_d = normalize(u_sun_dir);
         float cos_theta = dot(dir, sun_d);
         float day_vis = smoothstep(-0.07, 0.10, sun_d.y);
-        float golden_t = smoothstep(-0.04, 0.03, sun_d.y) * (1.0 - smoothstep(0.06, 0.18, sun_d.y)) * (1.0 - u_storm_dark_t * 0.85);
+        float golden_t = smoothstep(-0.04, 0.03, sun_d.y) * (1.0 - smoothstep(0.06, 0.30, sun_d.y)) * (1.0 - u_storm_dark_t * 0.85);
         vec3 golden_sun_tint = mix(vec3(1.0), vec3(1.42, 0.72, 0.32), golden_t);
 
         if (dir.y > 0.01) {
@@ -487,8 +497,7 @@ void sky() {
             float cam_asl = u_cam_world_pos.y;
             float max_dist = mix(115000.0, 42000.0, smoothstep(0.02, 0.24, dir.y));
 
-            // Global background cloud band is strictly invariant per pixel (prevents convective cylinder seams!).
-            float bg_bottom = u_lcl_asl_m;
+            float bg_bottom = u_cloud_base_asl_m;
             float bg_top = u_cloud_top_asl_m;
             if (u_front_plane.w > 0.001) {
                 bg_bottom = min(bg_bottom - 150.0, 4400.0);
@@ -505,9 +514,9 @@ void sky() {
             float t_conv_min = max_dist;
             float t_conv_max = 0.0;
             float horizontal_speed_sq = dot(dir.xz, dir.xz);
-            for (int i = 0; i < min(u_conv_count, 6); i++) {
-                vec2 offset = u_conv_pos_rad[i].xy - u_cam_world_pos.xz;
-                float radius = max(900.0, u_conv_pos_rad[i].z) * 2.45 * 1.55 + length(u_conv_anvil[i].xy);
+            for (int i = 0; i < min(u_storm_cell_count, 6); i++) {
+                vec2 offset = u_storm_cell_pos_rad[i].xy - u_cam_world_pos.xz;
+                float radius = max(900.0, u_storm_cell_pos_rad[i].z) * 5.40 + length(u_storm_cell_anvil[i].xy);
                 if (horizontal_speed_sq > 1e-8) {
                     float b_c = dot(offset, dir.xz);
                     float c_c = dot(offset, offset) - radius * radius;
@@ -519,19 +528,18 @@ void sky() {
                         if (t_out > t_in) {
                             t_conv_min = min(t_conv_min, t_in);
                             t_conv_max = max(t_conv_max, t_out);
-                            conv_tower_top = max(conv_tower_top, u_conv_meta[i].z + 270.0);
-                            conv_virga_bot = min(conv_virga_bot, u_conv_meta[i].w - 1700.0);
+                            conv_tower_top = max(conv_tower_top, u_storm_cell_meta[i].z + 270.0);
+                            conv_virga_bot = min(conv_virga_bot, u_storm_cell_meta[i].w - 1700.0);
                         }
                     }
                 } else if (dot(offset, offset) <= radius * radius) {
                     t_conv_min = 0.0;
                     t_conv_max = max_dist;
-                    conv_tower_top = max(conv_tower_top, u_conv_meta[i].z + 270.0);
-                    conv_virga_bot = min(conv_virga_bot, u_conv_meta[i].w - 1700.0);
+                    conv_tower_top = max(conv_tower_top, u_storm_cell_meta[i].z + 270.0);
+                    conv_virga_bot = min(conv_virga_bot, u_storm_cell_meta[i].w - 1700.0);
                 }
             }
 
-            // 3-octave Oz / Schneider multi-scattering phase lobes (punchy forward silver-lining).
             float phase_0 = dual_hg_phase(cos_theta, 0.82, -0.28, 0.72);
             float phase_1 = dual_hg_phase(cos_theta, 0.42, -0.15, 0.62);
             float phase_2 = mix(1.0, dual_hg_phase(cos_theta, 0.18, -0.06, 0.55), 0.5);
@@ -540,13 +548,15 @@ void sky() {
 
             vec3 fair_amb_top = vec3(0.68, 0.82, 1.02);
             vec3 fair_amb_bot = vec3(0.11, 0.18, 0.32);
-            vec3 overcast_amb_top = vec3(0.30, 0.35, 0.43);
-            vec3 overcast_amb_bot = vec3(0.10, 0.12, 0.17);
+            vec3 whiteout_floor_amb = u_fog_color / max(u_sky_energy_mult, 0.20);
+            float whiteout_lift = smoothstep(0.0012, 0.0085, u_fog_density) * (1.0 - u_storm_dark_t * 0.80) * (1.0 - u_rain_mist_t);
+            vec3 overcast_amb_top = mix(vec3(0.40, 0.45, 0.53), max(vec3(0.40, 0.45, 0.53), whiteout_floor_amb), whiteout_lift);
+            vec3 overcast_amb_bot = mix(vec3(0.16, 0.19, 0.24), max(vec3(0.16, 0.19, 0.24), whiteout_floor_amb * 0.90), whiteout_lift);
             vec3 storm_amb_top = vec3(0.24, 0.275, 0.33);
             vec3 storm_amb_bot = vec3(0.135, 0.152, 0.180);
-            vec3 amb_top = mix(fair_amb_top, overcast_amb_top, u_overcast_stratus * 0.65);
+            vec3 amb_top = mix(fair_amb_top, overcast_amb_top, u_overcast_stratus * 0.72);
             amb_top = mix(amb_top, storm_amb_top, u_storm_dark_t) * u_sky_energy_mult;
-            vec3 amb_bot = mix(fair_amb_bot, overcast_amb_bot, u_overcast_stratus * 0.65);
+            vec3 amb_bot = mix(fair_amb_bot, overcast_amb_bot, u_overcast_stratus * 0.72);
             amb_bot = mix(amb_bot, storm_amb_bot, u_storm_dark_t) * u_sky_energy_mult;
 
             vec3 accum_light = vec3(0.0);
@@ -554,46 +564,43 @@ void sky() {
             float weighted_dist = 0.0;
             vec3 airlight_weight = vec3(0.0);
 
-            float bg_bot_clamped = max(cam_asl + 80.0, bg_bottom);
-            float bg_top_clamped = max(cam_asl + 80.0, bg_top);
+            // Test camera altitude against physical layer bases BEFORE using the 80 m near-ray start
+            // so near-horizon rays never skip 2.6..31.9 km of virga or in-cloud strata.
 
-            // Band 1: Sub-cloud convective virga/rain shaft strictly below bg_bottom, clamped to cell chord [t_conv_min, t_conv_max].
-            if (conv_virga_bot < bg_bottom && bg_bot_clamped > cam_asl + 90.0 && t_conv_max > t_conv_min) {
-                float v_bot = max(cam_asl + 80.0, conv_virga_bot);
-                if (bg_bot_clamped > v_bot + 20.0) {
-                    float tv0 = (cam_asl < v_bot) ? intersect_altitude_shell(cam_asl, dir.y, v_bot) : 80.0;
-                    float tv1 = intersect_altitude_shell(cam_asl, dir.y, bg_bot_clamped);
-                    if (tv0 >= 0.0 && tv1 > tv0) {
-                        march_cloud_segment(
-                            dir, max(min(tv0, max_dist), t_conv_min), min(min(tv1, max_dist), t_conv_max), 24.0, 0.15,
-                            sun_d, cos_theta, day_vis, golden_t, base_sun_rad, amb_top, amb_bot,
-                            phase_0, phase_1, phase_2, accum_light, trans, weighted_dist, airlight_weight);
-                    }
-                }
-            }
-
-            // Band 2: Uniform global cumulus/stratus/front/lenticular shell (zero cylinder seam).
-            if (bg_top_clamped > bg_bot_clamped + 20.0 && trans >= 0.012) {
-                float tb0 = (cam_asl < bg_bot_clamped) ? intersect_altitude_shell(cam_asl, dir.y, bg_bot_clamped) : 80.0;
-                float tb1 = intersect_altitude_shell(cam_asl, dir.y, bg_top_clamped);
-                if (tb0 >= 0.0 && tb1 > tb0) {
-                    float bg_steps = mix(112.0, 88.0, smoothstep(0.18, 0.48, dir.y));
+            // Band 1: Sub-cloud convective virga/rain shaft strictly below bg_bottom.
+            if (conv_virga_bot < bg_bottom && bg_bottom > cam_asl + 20.0 && t_conv_max > t_conv_min) {
+                float tv0 = (cam_asl < conv_virga_bot) ? intersect_altitude_shell(cam_asl, dir.y, conv_virga_bot) : 80.0;
+                float tv1 = intersect_altitude_shell(cam_asl, dir.y, bg_bottom);
+                if (tv0 >= 0.0 && tv1 > tv0) {
                     march_cloud_segment(
-                        dir, min(tb0, max_dist), min(tb1, max_dist), bg_steps, 0.36,
+                        dir, max(min(tv0, max_dist), t_conv_min), min(min(tv1, max_dist), t_conv_max), 24.0, 0.15, 1.0,
                         sun_d, cos_theta, day_vis, golden_t, base_sun_rad, amb_top, amb_bot,
                         phase_0, phase_1, phase_2, accum_light, trans, weighted_dist, airlight_weight);
                 }
             }
 
-            // Band 3: Upper convective cumulonimbus towers & sheared anvils strictly above bg_top, clamped to cell chord [t_conv_min, t_conv_max].
-            if (conv_tower_top > bg_top && trans >= 0.012 && t_conv_max > t_conv_min) {
-                float tt0 = (cam_asl < bg_top_clamped) ? intersect_altitude_shell(cam_asl, dir.y, bg_top_clamped) : 80.0;
-                float tt1 = intersect_altitude_shell(cam_asl, dir.y, max(cam_asl + 80.0, conv_tower_top));
+            // Band 2: Uniform global cumulus/stratus/front/lenticular shell.
+            if (bg_top > bg_bottom + 20.0 && bg_top > cam_asl + 20.0 && trans >= 0.012) {
+                float tb0 = (cam_asl < bg_bottom) ? intersect_altitude_shell(cam_asl, dir.y, bg_bottom) : 80.0;
+                float tb1 = intersect_altitude_shell(cam_asl, dir.y, bg_top);
+                if (tb0 >= 0.0 && tb1 > tb0) {
+                    float bg_steps = mix(112.0, 88.0, smoothstep(0.18, 0.48, dir.y));
+                    march_cloud_segment(
+                        dir, min(tb0, max_dist), min(tb1, max_dist), bg_steps, 0.36, 0.0,
+                        sun_d, cos_theta, day_vis, golden_t, base_sun_rad, amb_top, amb_bot,
+                        phase_0, phase_1, phase_2, accum_light, trans, weighted_dist, airlight_weight);
+                }
+            }
+
+            // Band 3: Upper convective cumulonimbus towers & sheared anvils strictly above bg_top.
+            if (conv_tower_top > bg_top && conv_tower_top > cam_asl + 20.0 && trans >= 0.012 && t_conv_max > t_conv_min) {
+                float tt0 = (cam_asl < bg_top) ? intersect_altitude_shell(cam_asl, dir.y, bg_top) : 80.0;
+                float tt1 = intersect_altitude_shell(cam_asl, dir.y, conv_tower_top);
                 if (tt0 >= 0.0 && tt1 > tt0) {
                     march_cloud_segment(
-                        dir, max(min(tt0, max_dist), t_conv_min), min(min(tt1, max_dist), t_conv_max), 88.0, 0.10,
+                        dir, max(min(tt0, max_dist), t_conv_min), min(min(tt1, max_dist), t_conv_max), 88.0, 0.10, 0.0,
                         sun_d, cos_theta, day_vis, golden_t, base_sun_rad, amb_top, amb_bot,
-                            phase_0, phase_1, phase_2, accum_light, trans, weighted_dist, airlight_weight);
+                        phase_0, phase_1, phase_2, accum_light, trans, weighted_dist, airlight_weight);
                 }
             }
 
@@ -602,14 +609,19 @@ void sky() {
                 float mean_dist = weighted_dist / opacity;
                 float dist_fade = 1.0 - smoothstep(42000.0, 92000.0, mean_dist);
                 float horiz_fade = smoothstep(-0.015, 0.045, dir.y) * dist_fade;
-                vec3 horiz_sky = eval_alpine_sky(dir, false);
+                vec3 horiz_sky = eval_alpine_sky(dir, false, pixel_angle);
                 vec3 premul_col = accum_light + horiz_sky * airlight_weight;
                 cloud_rgb = premul_col * horiz_fade;
                 cloud_a = clamp(opacity * horiz_fade, 0.0, 1.0);
             }
         }
 
-        COLOR = base_sky * (1.0 - cloud_a) + cloud_rgb;
+        vec3 sky_out = base_sky * (1.0 - cloud_a) + cloud_rgb;
+        float whiteout_fog_t = smoothstep(0.0012, 0.0085, u_fog_density) * (1.0 - smoothstep(-0.04, 0.32, dir.y)) * (1.0 - u_rain_mist_t);
+        sky_out = mix(sky_out, u_fog_color, clamp(whiteout_fog_t, 0.0, 1.0));
+        float rain_horiz_mist = u_rain_mist_t * (1.0 - smoothstep(-0.03, 0.07, dir.y));
+        sky_out = mix(sky_out, u_fog_color, clamp(rain_horiz_mist, 0.0, 1.0));
+        COLOR = sky_out;
         ALPHA = 1.0;
     }
 }

@@ -3,7 +3,6 @@
   <PropertyGroup>
     <TargetFramework>net8.0</TargetFramework>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
-    <Nullable>enable</Nullable>
     <ImplicitUsings>disable</ImplicitUsings>
     <LangVersion>latest</LangVersion>
   </PropertyGroup>
@@ -15,6 +14,10 @@
 
   <ItemGroup>
     <ProjectReference Include="..\MikeSurvival.Model\MikeSurvival.Model.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="MikeSurvival.Model.Tests" />
   </ItemGroup>
 
   <ItemGroup>

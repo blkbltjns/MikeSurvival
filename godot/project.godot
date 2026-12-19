@@ -50,3 +50,11 @@ u_cloud_shadow_ray={
 "type": "vec3",
 "value": Vector3(0, 0, 0)
 }
+u_rain_wetness={
+"type": "float",
+"value": 0.0
+}
+u_wind_dir_xz={
+"type": "vec2",
+"value": Vector2(1, 0)
+}

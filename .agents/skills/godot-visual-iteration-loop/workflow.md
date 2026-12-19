@@ -44,8 +44,9 @@ working state, source keys, hypotheses and reports private to the task.
 ## Blind review
 
 For every new screenshot, including rechecks, give one fresh reviewer
-(`fork_turns="none"`, neutral task name) just one byte-identical image in
-an otherwise empty neutral folder, or its bare path, and exactly this question.
+(new subagent with a neutral `Role`, never resumed) just one byte-identical
+image in an otherwise empty neutral folder, or its bare path, and exactly this
+question.
 
 > Tell me what doesn’t look realistic.
 

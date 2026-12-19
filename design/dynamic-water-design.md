@@ -1,301 +1,63 @@
 # Dynamic water
 
+**Terminology key:**
+- **`control`** — one `0.5 m` finite-volume water cell from the watershed surface-water grid (`WaterControlSample`).
+- **`post`** — one `0.25 m` mesh vertex on the near-field terrain and water grids.
+- **`trace`** — one control cell's reconstructed water-surface and signed-depth value evaluated at a shared vertex.
+- **`supported square`** — one `1 m` world-aligned square containing at least one wet `0.5 m` control cell.
+
 ## One watershed state
 
-Each 2 m footprint uses the same physical rules. Liquid flows across the [adaptive wet mesh](live-watershed.md). The solver prepares empty receiving volumes before a wet front reaches dry ground and releases them when no liquid remains. The GPU owns water depth, signed flow, soil moisture, snow, surface ice and mobile soil. The model queries the published state at the requested world coordinates. Outside that publication the liquid state is unavailable. Geological runoff used to evolve the bed supplies no surface water.
+Each `2 m` footprint uses the same physical rules. Liquid flows across the [adaptive wet mesh](live-watershed.md). The solver prepares empty receiving volumes before a wet front reaches dry ground and releases them when no liquid remains. The GPU owns water depth, signed flow, soil moisture, snow, surface ice, and mobile soil. The model queries the published state at requested world coordinates; outside that publication the liquid state is unavailable. Geological runoff used to evolve the bed supplies no surface water.
 
-A query compares published free surface with the point elevation of the eroded ground, explicit terrain edits and exposed rock geometry. A point reads the containing 0.5 m volume and its signed face flows once the wet mesh has been advanced. The section integral samples those same volumes. The 2 m summary remains the interface for soil and whole-cell budgets. Point Froude number uses local depth. Discharge integrates the signed normal flux across the measured section. Rock profiles come from the geological catalogue whether a display block is present or absent. Explicit obstacles displace water through the watershed bed boundary. Catalogued drag is independent of display registrations.
+A query compares published free surface with point elevation of eroded ground, explicit terrain edits, and exposed rock geometry. A point reads the containing `0.5 m` volume and its signed face flows once the wet mesh has advanced; section integrals sample those same volumes. Point Froude number uses local depth, and discharge integrates signed normal flux across the measured section. Rock profiles come from the geological catalog whether a display block is present or absent; explicit obstacles displace water through the watershed bed boundary.
 
 ## Live display
 
-During real-time routing, each completed group of hydraulic and sediment steps can supply the current basin's display. The worker takes the first available result, samples at most every 200 ms of wall time [D] and takes the final result. A read-only 160 m window [D] covers the retained blocks and their sampling margins. It contains the actual half-metre depth, flow and bed together with the parent state and ice. The renderer projects one immutable view at a time and skips superseded views. The terrain texture uses current values. Each display update reports the basin size and the number of parents scheduled for fast routing, including temporary receivers.
-
-The active footprint advances through each elapsed minute. A paused footprint retains its completed state until [catch-up](live-watershed.md#scheduling-and-recovery). The complete minute supplies the shared environmental state and replaces temporary display windows. Display timing and location never feed back into routing, catch-up or saved state.
+During real-time routing, each completed group of hydraulic and sediment steps can supply the current basin's display. The worker takes the first available result, samples at most every `200 ms` of wall time [D], and takes the final result. A read-only `160 m` window [D] covers retained blocks and their sampling margins, containing the half-meter depth, flow, and bed together with parent state and ice. The renderer projects one immutable view at a time and skips superseded views. The active footprint advances through each elapsed minute; a paused footprint retains its completed state until [catch-up](live-watershed.md#scheduling-and-recovery). Display timing and location never feed back into routing, catch-up, or saved state.
 
 ## Ground at the water margin
 
-The near terrain mesh resolves the bed independently of the liquid surface.
-For each one-metre square with a positive half-metre control and a one-metre
-transition around it, the two near detail tiers sample the eroded point
-elevation at 0.25 m spacing [D]. Odd quarter-metre coordinates are control
-centres. The remaining coordinates include face midpoints and corners.
-The watershed supplies a flag for a measured fine bed patch. Its erosion
-columns are departures from their containing 2 m mean. Adding such a
-departure to an interpolated coarse height would count the coarse grade
-twice. At each refined control centre in a supported square, the display
-therefore uses the natural control bed B. It derives B from centre stage
-minus centre signed depth, excluding the parent-scale solid displacement
-of explicit earthwork and obstacles. This applies equally to dry and wet
-centres. At intervening posts it adds the bilinear interpolant of B minus
-the unedited point elevation at the surrounding centres to the detailed
-local point sample [D]. This retains relief
-below the control spacing. The residual is zero outside supported squares
-and where the bed has no measured patch. A shared halo and unchanged
-unsplit perimeter keep adjacent meshes continuous.
+The near terrain mesh resolves the bed independently of the liquid surface. For each supported square and a `1 m` transition around it, the two near detail tiers sample eroded point elevation at `0.25 m` spacing [D]. Odd quarter-meter coordinates are control centers; remaining coordinates include face midpoints and corners. The watershed supplies a flag for a measured fine bed patch whose erosion columns carry zero-mean missing-macro-slope completion (`RefinedBedPatch.CompletedColumn`, shared identically by `RefinedBed` terrain sampling and `ChannelHypsometry` packing so smooth sloped beds align with zero seam disagreement at refined control centers). At each refined control center in a supported square, the display derives natural control bed $B$ from center stage minus center signed depth (excluding parent-scale solid displacement of explicit earthworks and obstacles), applying equally to dry and wet centers. At intervening posts it adds the bilinear interpolant of $B$ minus unedited point elevation at surrounding centers to the detailed local point sample [D], preserving sub-control relief without double-counting coarse grade. The residual is zero outside supported squares and where the bed has no measured patch.
 
-Natural bed motion and player earthwork enter once. Both displayed meshes
-omit detailed earthwork only while computing the centre residual. The
-full quarter-metre edit remains at each point. Rocks and timber occlude
-through their own geometry. The correction does not depend on whether a particular
-post would be covered by water. It leaves reconstructed liquid volume,
-stage and contact physics unchanged. A gameplay point contact still uses
-its independent height query, so it can differ from the displayed bed.
+Natural bed motion and player earthwork enter once. Both displayed meshes omit detailed earthwork only while computing the center residual; full quarter-meter edits remain at each point. Rocks and timber occlude through their own geometry. The correction leaves reconstructed liquid volume, stage, and contact physics unchanged.
 
-Shared posts use the same world coordinates and centred quarter-metre
-derivatives. At a coarser neighbour the fine strip connects directly to
-the unsplit edge [D]. At a shared refined boundary the downward terrain
-skirt follows every quarter-metre post, including its snow attributes.
-Its faces remain outside the surface triangle lookup. The display's camera and snow contact queries and
-deadfall support fit use the actual triangles, including those transitions.
-The snow repose distance follows the exposed liquid interval over the
-registered bare ground, measured before adding snow. At each post, the
-registered stage minus that ground is at most the native signed depth
-because the translated bed lies on or below ground. The same bound holds
-inside each triangle by linear interpolation. A post on a shared face is
-an open-water contact when at least one incident wet control has more than
-5 mm of exposed water there, the [snow surface exposure threshold](weather-design.md) [D]. The
-test includes centres, edge midpoints and corners. The adjacent dry control
-retains its own dry interior. A shallower film retains its storage without
-removing the overlying snow. This is a surface classification at each
-publication, separate from the energy balance and melt rate. Existing canopy,
-ground cover and obstacle drift fields interpolate over the added posts.
+Shared posts use identical world coordinates and centered quarter-meter derivatives. At a coarser neighbor the fine strip connects directly to the unsplit edge [D]; at a shared refined boundary the downward terrain skirt follows every quarter-meter post (outside surface triangle lookup). Camera, snow-contact, and deadfall support queries use the actual triangles including transitions. Snow repose distance follows the exposed liquid interval over registered bare ground measured before adding snow: a post on a shared face is an open-water contact when at least one incident wet control has more than `5 mm` of exposed water ([weather-design.md](weather-design.md) [D]). The snow toe follows the continuous `5 mm` contour across the eight triangles of each half-meter control; the renderer takes the smaller of Euclidean distance to open posts and exact distance to clipped segments across the `6 m` repose neighborhood [D] (`7 m` sampling halo across cell boundaries).
 
-The snow toe follows the continuous 5 mm contour across the eight triangles
-of each half-metre control. For posts outside the wet footprint the nearest
-point is either on a control edge, at a corner, or on a segment cut by the exposure
-plane. The horizontal or vertical projection onto a straight square edge
-is itself a quarter-metre post whenever it is on the wet part of the edge.
-The renderer therefore takes the smaller of the Euclidean distance to the
-open posts and the exact distance to the clipped segments. The 6 m repose
-neighbourhood [D] uses a 7 m sampling halo, including samples across
-chunk boundaries. A discontinuity between controls remains at their face.
-
-The terrain cache records positive support, open-water posts and clipped
-segments with their sampling halo. A publication with the same contacts
-keeps the terrain mesh while water geometry updates. When the supported
-metres change, the replacement mesh and its anchored features publish
-together. Bed edits and mobile sediment use dedicated dirty-cell updates
-with the same placement rule. This refinement has no effect on hydraulic volume,
-physical snow, collisions in the simulation or saved world state.
+The terrain cache (see [dev-plan.md](dev-plan.md#format-versions)) records positive support, open-water posts, and clipped segments with their sampling halo. When contacts match, the terrain mesh stays while water geometry updates; when supported meters change, the replacement mesh and anchored features publish together.
 
 ## Interactions
 
-The game submits one action to the routing worker for the complete set of
-2 m columns under its footprint. Each affected column must have exactly one
-public owner at the same completed minute. Check the integrated footprint,
-including all occupied columns of a removed object. A storage page edge adds
-no restriction. If support is incomplete, decline the action before changing
-any water, ground sample, inventory or object. Once accepted, the worker
-publishes the entire change together. The terrain retains the detailed edit
-and the worker retains the corresponding [ordered inputs](watershed-streaming-design.md#2-watershed-discovery-and-scheduling).
+The game submits one action to the routing worker for the complete set of `2 m` columns under its footprint. Each affected column must have one public owner at the same completed minute (checking all occupied columns including removed objects). If support is incomplete, decline the action before mutating water, ground, inventory, or objects. Accepted actions publish together, retaining detailed edits on terrain and [ordered inputs](watershed-streaming-design.md#2-watershed-discovery-and-scheduling) on the worker:
 
-- A circular dig or fill uses a smooth radial tool profile. The terrain retains its detailed footprint on world-aligned 0.25 m samples [D]. Each overlapping 2 m cell receives the signed displaced volume divided by its full area. The detailed ground profile and the watershed conveyance bed represent the same excavation. A physical query applies the terrain edit once.
-- Added water is an explicit volume source. Each intersected 2 m cell receives the area-weighted depth. A rectangular fill specifies a target water elevation above the terrain datum. Its footprint fraction controls the fraction of the deficit filled in partially covered cells.
-- A placed boulder occupies a half ellipsoid. A seated cylindrical log occupies the chord through each transverse slice with the specified open fraction removed [D]. Integrating occupied height over the footprint and dividing by the full hydraulic cell area gives solid displacement. Removing the object reverses that displacement without exporting water. Tagged display registrations have no physical effect.
+- Circular dig/fill uses a smooth radial profile on world-aligned `0.25 m` samples [D], feeding signed displaced volume divided by `4 m²` into each overlapping `2 m` cell.
+- Added water supplies area-weighted depth per intersected `2 m` cell; rectangular fill specifies target water elevation above datum weighted by footprint overlap.
+- Placed boulders occupy a half ellipsoid and seated cylindrical logs occupy the transverse chord minus any specified under-gap [D], dividing integrated volume by cell area for solid displacement (reversed on removal without exporting water). Visual-only tags (`AddVisualLogTag` / `VisualObstacleRevision`) have no physical effect.
 
 ## Presentation
 
-The view caches 16 m blocks at 0.25 m spacing [D]. A focus update changes only the requested view. The default request extends 44 m, with a 54 m retention radius [D]. Blocks are reconstructed when the watershed publishes or an explicit interaction changes the geometry. Entering, leaving and revisiting the region have no effect on storage, momentum, sediment or time.
+The view caches `16 m` blocks at `0.25 m` spacing [D] (`44 m` default request, `54 m` retention radius [D]), reconstructed when the watershed publishes (`DynamicWaterBlockSnapshot.Version >= 1` monotonic) or an interaction changes geometry. A [volume-preserving reconstruction](water-surface-reconstruction.md) supplies one-sided stage and signed depth over each half-meter control.
 
-A [volume-preserving reconstruction](water-surface-reconstruction.md) supplies one-sided stage and signed depth over each half-metre control. The point grid supplies rock exposure, ice and ancillary presentation data. Physical point contacts remain independent of the display geometry.
+Each near block spans `16 m` with a separate `3 × 3` patch per `0.5 m` control driven by three named block textures (`u_block_stage_velx_tex` `34 × 34` RGBA stage plane + X velocity, `u_block_depth_velz_tex` `34 × 34` RGBA signed-depth plane + Z velocity, and `u_block_bed_ice_tex` `67 × 67` point bed/turbulence/ice image with continuous `0.25 m` Prandtl mixing-length wake slope in channel `B`). Each `0.25 m` square matches the registered shoreline diagonal; top patches discard geometric dry traces (`min(v_depths.x, v_depths.y) <= 0.0`) after top-level derivatives while fragments evaluate a seamless 4-tap continuous control interpolation across the `34 × 34` halo lattice (bit-identical across `16 m` block boundaries): unweighted bilinear `interp_depth` paired with a wet/dry boundary taper (`smoothstep(0.50, 0.90, wet_cov + bank_noise * 13.0)` [D]) fades wet edges smoothly to zero without seeding positive depth onto dry cells, while hydraulically overlapping corners weight velocity, hydraulic `flow_depth`, and free-surface slope continuously (`normalize(vec3(-2.0 * slope_interp.x, 1.0, -2.0 * slope_interp.y))`). Shoreline `ALPHA` feathers across `interp_depth` (`0.0005..0.020 m` [D]) and continuous terrain-depth `thick_alpha` (`base_thickness` `0.0..0.012 m` modulated by `±0.003 m` derivative-free micro-noise [D]) with un-premultiplied `EMISSION = final_col` under Godot `blend_mix` [D]. A block without a published control field leaves the outer watershed visible. `DynamicWaterRenderer3D` materials render at `RenderPriority = 1` over `HydrologyWaterMaterial` at `RenderPriority = 0`, while `hydrology_water.gdshader` emits un-premultiplied `EMISSION = final_col`, samples `textureLod(u_dyn_mask_tex, d_uv, 0.0)` at mip level zero to hand off across the `16 m` border (`dyn_keep = 1.0 - smoothstep(0.35, 0.85, dyn_mask + seam_jitter * 0.12)`) without dry-bank mipmap halo bleed, and feathers its own shoreline across continuous terrain-depth `thick_alpha` (`base_thickness` `0.0..0.010 m` with `±0.003 m` derivative-free micro-noise) [D].
 
-Each near block spans 16 m. The shared GPU mesh has a separate 3 × 3 patch for
-each 0.5 m control. Two 34 × 34 RGBA floating-point textures cover the
-32 × 32 controls and one neighbor on each side. One holds the free surface
-intercept and two rises with the X velocity, the other the signed depth
-intercept and two rises with the Z velocity. Each 0.25 m square has the
-same diagonal as the registered shoreline mesh. The rasterizer
-interpolates signed depth *before* clipping its nonpositive part, preserving
-the projected control's wet area and integral. The detailed opaque terrain,
-snow, boulders and logs occlude any part below the visible bed. A block
-without a published control field leaves the outer watershed visible.
+For display, register liquid columns to detailed bare ground $G$ [D]: at each shared post, `registered_surface` derives native bed $B = \eta - h$, groups incident traces connected by positive overlap (including transitive overlap), translates each connected component downward by $\max(0, \max(B) - G)$ so all lower ends lie on or below $G$ without raising any free surface or changing head differences within a group, and stitches shared-post elevation together with connected-component surface slope (`out_comp_slope`) so adjacent controls in the same wet component join continuously without faceted creases or reflection-normal seams. Advection continues to use the published hydraulic velocities.
 
-For display, register liquid columns to the detailed bare ground G [D].
-At each post, the native bed is B = η − h. Of the one to four incident
-traces, group wet vertical intervals connected by positive overlap,
-including transitive overlap. Each group translates downward by
-`max(0, max(B) − G)`. This is the smallest common rigid translation that
-puts all lower ends of the group on or below G without raising any free
-surface. The shared displacement preserves head differences within each
-group. Disjoint films remain independent. The piecewise linear translation
-preserves h, including its sign, so each control's integral of positive
-depth is unchanged. The visible fraction can be smaller where terrain or
-snow covers liquid. The registration encodes no additional wave slope:
-reflection normals and advection use the published hydraulic planes and
-velocities. Point interactions and the camera continue to use their own
-contact queries.
+At each east and positive-Z face, one block owns the vertical strip joining differing surface traces, splitting at interior elevation crossings, skipping sub-sliver height steps below `0.0015 m` (sliver guard), and clipping to $h_i + (y - \eta_i) > 0$ for both traces (outward side only, never against dry cells). Vertical strips emit full aeration/foam support (`v_fresnel_mix = 1.0 - smoothstep(0.0015, 0.06, abs(a - b))` [D]) and share the continuous `0.5 m`-centered 4-tap block velocity, depth, and `u_block_bed_ice_tex.b` wake slope with adjacent top patches, smoothly fading in hemispherical mean dielectric Fresnel and isotropic GGX roughness only across genuine free-overfall height steps. On the `67 × 67` point image (`u_block_bed_ice_tex`), two half-floats encode coarse height and residual so absolute elevation never quantizes to decimeters, applying refined-bed offsets only where the world-aligned meter is a supported square, while channel `B` carries the continuous `±0.5 m` centered Prandtl wake slope (`TurbulenceFrac`) and channel `A` carries surface ice thickness.
 
-At each east and positive-Z face, one block owns the vertical strip between
-the two surface traces, including at 16 m boundaries. The strip has zero
-horizontal area. Each 0.25 m segment splits at an interior change of sign of the registered elevation
-difference and collapses where the traces coincide. Both signed depths must
-be positive. At height y the strip must also clear each one-sided bed:
-`hᵢ + (y − ηᵢ) > 0` for both traces i. These two affine tests remain exact
-across a crossing of the bed profiles. The vertical extent therefore cannot
-exceed the higher column's water depth, even at a step in the bed.
-The outward normal points from the
-higher trace towards the lower trace. Only the outward side is visible.
-The upper surface already accounts for transmission over its inside face.
-There are no walls against dry cells.
-The outer mesh uses the same block origin for its mask across origin shifts.
+The near liquid shader uses a local optical approximation [D] to [hydraulic mean depth](https://www.usbr.gov/tsc/techreferences/mands/wmm/chap02_11.html) and [Froude number](https://www.usbr.gov/tsc/techreferences/mands/wmm/chap02_12.html): each neighbor's strip weight scales by overlap fraction and long-wave energy transmission $4 c_1 c_2 / (c_1 + c_2)^2$ ($c_i = \sqrt{g h_i}$; [NOAA long-wave transmission](https://www.pmel.noaa.gov/pubs/PDF/mofj2168/mofj2168.pdf#page=14)) [D], interpolating depth $D = \sum(w_i h_i)/\sum w_i$ and unit discharge $q = \sum(w_i h_i u_i)/\sum w_i$ across triangles. Surface snow depth in `DynamicWaterField` uses Sturm (2010) seasonal bulk density (`RockiesWeatherModel.ComputeSnowBulkDensityKgPerM3`), while GPU terrain shaders and clipmaps use `UnifiedWatershedConstants.SnowDensityKgPerM3 = 310 kg/m³`.
 
-The 67 × 67 point image covers the 65 × 65 world-aligned nodes at 0.25 m
-spacing plus a halo, with texel centers aligned to nodes. One immutable
-block publication supplies ice, point terrain and the hydraulic controls.
-The renderer removes obstacle lift from the point samples and uses the
-same interpolated refined-bed offsets as the shore mesh. Two half-floats
-encode coarse height and its residual so absolute elevation does not
-quantize the contact to decimetres. Each refined centre contributes an
-offset only if its world-aligned metre contains a positive liquid volume.
-The common projection evaluates the four half-metre controls of that metre
-using the publication halo, including dry centres on either side of a
-block boundary.
+Outer watershed water (`hydrology_water.gdshader`) receives a live 2D spatial surface-ice clipmap (`u_surface_ice_tex`, `128 × 128` `Rf` covering `512 m` around the player sampled from `TerrainField.SampleSurfaceIceMeters`, with `u_surface_ice_origin_xz`, `u_surface_ice_span_m`, and `u_surface_ice_enabled`), using physical water-surface ice thickness inside the clipmap and falling back to winter frost outside it.
 
-The near liquid shader uses a local optical approximation [D] to the
-[hydraulic mean depth](https://www.usbr.gov/tsc/techreferences/mands/wmm/chap02_11.html)
-and [Froude number](https://www.usbr.gov/tsc/techreferences/mands/wmm/chap02_12.html).
-At a surface post the incident control traces represent equal-width strips.
-Each occupies the vertical interval from its hydraulic bed to its stage.
-A neighboring strip contributes only where these intervals overlap.
-For a diagonal trace, take the larger common interval through either
-face neighbor. A dry corner cannot carry momentum between channels.
+The geometric normal follows the local free-surface plane. The unresolved vertical join between differing traces uses projected hemispherical mean unpolarized dielectric Fresnel reflectance (`0.066406` for air-to-water `1:1.333` integrated against $2\mu\,d\mu$ [D]). For the sky gradient blending horizon to zenith as $\mu^{0.55}$, integrating $2\mu \cdot \mu^{0.55}\,d\mu$ over $[0, 1]$ gives $2/(2 + 0.55)$. The remaining fraction transmits attenuated bed and scattered light.
 
-The owning wet strip has unit width. Scale each neighbor's width by the
-overlap as a fraction of the thinner column and by
-`4 c₁ c₂ / (c₁ + c₂)²`, with `cᵢ = √(g hᵢ)`. This is the
-[linear long-wave energy transmission at normal incidence over a submerged step](https://www.pmel.noaa.gov/pubs/PDF/mofj2168/mofj2168.pdf#page=14).
-Its use as an optical weight [D] gives full coupling at equal depths
-and stages and tends continuously to zero as either strip dries.
-The face velocity differences used for strain have the same weights.
+Screen-space reflection rays start at `5 cm` [D] using a distance-smoothed reflection ray normal for partially immersed logs and stones, refining the first depth crossing and falling back to the sky gradient or far sky-ray sample (`140–420 m` fade in `hydrology_water.gdshader`) outside the frame (`u_screen_reflection_strength`). Both `dynamic_water.gdshader` and `hydrology_water.gdshader` share unified mountain-creek aeration thresholds: a single flow-depth gate `depth_aer_gate = smoothstep(0.015, 0.065, flow_depth)` applied inside `aeration_mask`, `riffle_foam` ramping across `0.45..0.95`, `rapid_foam` across `0.75..1.35`, `foam_mask <= 0.85`, and subsurface aeration depth weight `aer_depth_w` across `0.015..0.08` so shallow rocky mountain riffles aerate consistently across the near/outer handoff while millimeter-thin runoff and dry edges never spike subsurface scattering or foam [D]; near-field `dynamic_water.gdshader` additionally evaluates `immersed_height`-gated `turb_foam` across `0.18..0.65` from the continuous `0.25 m` `u_block_bed_ice_tex.b` Prandtl wake slope (`hydrology_water.gdshader` applies `riffle_foam`/`rapid_foam` only). The opaque bed retains its wet substrate color and roughness; `2 m` puddle sheen fades out within `1 m` of open water [D]. Spray and whitewater optical roughness scales via Prandtl mixing length (`0.4 * min(depth, spacing) * strainRate / sqrt(g * depth)` over centered `±0.5 m` velocity differences, `0.5 m` one-sided at banks [D]), identifying hydraulic jumps (`CopyJumpEmitters`, capped at `26 m` proximity) without feeding back into transport; `TurbulenceParticles3D` applies rebase-safe world-space fBM mist breakup across `54 m` floating-origin shifts with fast reentry fade [D].
 
-For effective widths `wᵢ`, interpolate both depth `D = Σ(wᵢ hᵢ) / Σwᵢ`
-and unit discharge `q = Σ(wᵢ hᵢ uᵢ) / Σwᵢ` across each triangle.
-Dry posts contribute zero to both. Advection uses `q / D`. For optical
-Froude number, divide its speed by `√(g D f)`, where `f` is the signed
-owning depth divided by the interpolation of its positive vertex depths.
-This factor is one inside fully wet triangles and tends to zero at
-a partially wet triangle's contact line. The owning trace still controls
-coverage, mixing length and foam eligibility. A vertical join carries
-no horizontal area and cannot generate foam.
-The separate physical point diagnostics retain their own depths and
-velocities. Snow uses water equivalent
-and the weather model's bulk density. The terrain overlays show soil,
-moisture and accumulated deposition. No separate armor state evolves
-on the display grid.
-
-The geometric normal follows the local free-surface plane. Adjacent wet
-controls supply horizontal velocity gradients for the resolved strain.
-Subpixel coverage follows the pixel footprint without changing the
-reconstructed elevations. The join between differing surface
-traces is unresolved at subcell scale. Its rough reflection uses the
-projected hemispherical mean of the unpolarized dielectric Fresnel
-reflectance [D]. Integrating against 2μ dμ, where μ is the cosine of
-incidence, gives 0.066406 for an air-to-water index ratio of 1:1.333.
-The same weighting gives 2/(2 + 0.55) for the sky gradient. The remaining
-fraction transmits the attenuated bed and scattered light.
-
-The near surface uses the two Fresnel polarizations for both reflected scene
-radiance and the solar highlight. Its reflection ray starts at 5 cm [D] for
-partially immersed logs and stones, then samples successively larger distances.
-The shader refines the first depth crossing and uses the reflected sky pixel
-where the projected sky direction is visible. Outside the frame it uses the
-weather-dependent sky gradient. Flow perturbs the reflected direction through
-the advected slopes. It does not reduce the reflected intensity a second time.
-The opaque bed keeps its wet substrate color and roughness under the resolved
-water surface. The 2 m puddle sheen fades out within 1 m of open water [D].
-
-Surface roughness for spray and whitewater uses the symmetric horizontal strain rate of wet neighbors. Following Prandtl mixing-length scaling, unresolved velocity is 0.4 times the smaller of depth and sample spacing times the strain rate [D]. Its ratio to shallow-water wave speed is a dimensionless optical roughness. Supercritical to subcritical transitions along the flow identify hydraulic jumps. These visual diagnostics cannot feed back into transport.
-
-The near water blocks and outer water meshes share the same screen-space optics.
-The renderer unprojects the opaque depth buffer in the camera's view coordinates.
-For surface point P and sampled submerged point B, Beer–Lambert transmission in
-each color channel is exp(−k |B−P|), with extinction k in inverse metres [D].
-Both meshes use Snell refraction and unpolarized Fresnel reflection for an air to water
-index ratio of 1/1.333. The transmitted ray intersects a local plane parallel
-to the resolved surface through the opaque sample. One additional depth
-projection [D] refines this estimate at uneven beds and submerged objects.
-Within two projected displacements of the outgoing screen edge [D], a cubic
-smoothstep continuously reduces the displacement to zero at the border.
-The shader rejects off-screen, foreground and above-surface samples and keeps
-the last valid sample, starting with the unshifted ray. Signed camera-axis depth is used for
-occlusion tests and reflection intersections. Water depth, stage, surface
-gradients and hydraulic diagnostics remain those of the published water state.
-
-Reflection and transmission share the velocity-advected surface normal.
-Fresnel partitions radiance once. Pixel coverage is separate [D]. At the
-near waterline, coverage follows the screen derivatives of signed depth
-and the optical path to the opaque surface. This preserves the grazing
-reflection of resolved shallow water. The outer water mesh also uses its
-geometric overlap mask.
+Near and outer water meshes share screen-space optics (`depth_utils.gdshaderinc` and `water_optics.gdshaderinc`): unprojecting opaque depth in camera view coordinates, Pope & Fry clear snowmelt Beer–Lambert transmission $\exp(-k |B - P|)$ (`extinction = mix(vec3(0.40, 0.16, 0.11), vec3(0.75, 0.52, 0.40), silt_t)` /m, with `smoothstep(0.06, 0.35, optical_depth)` mip gating on `silt_t` in both water shaders so shallow cobbles stay sharp and glossy reflections stay rich, snowmelt `water_scatter = vec3(0.013, 0.036, 0.042) * day_scatter`, depth- and sunlight/cloud-shadow-gated `aerated_subsurface = vec3(0.08, 0.095, 0.105)`, `immersed_height`-gated `turb_foam` on near blocks, and cool alpine froth `aerated_tint = vec3(0.56, 0.66, 0.70)` [D]), distance-tapered ripple normal strength (`dist_fade = mix(1.0, 0.25, smoothstep(32.0, 160.0, cam_d))`) clamped to `world_nrm.y >= 0.72` with `na` fading across `0.08..0.35 m/px` and `nb` across `0.025..0.14 m/px` pixel footprints and `rapid_gain²`-weighted Toksvig (`0.008 m` AA scale) / MIP sub-pixel ripple variance filtering on GGX sun-sparkle roughness (`base_rough = 0.042` calm-pool floor up to `0.16` with Froude number [D]), Snell refraction (`1/1.333`, shoreline-tapered via `u_refraction_blend * smoothstep(0.008, 0.07, base_thickness)`) with UV offset capped at `<= 0.022`, one refinement projection, clean fallback to `SCREEN_UV` with a `±2 px` depth-discontinuity `LOD 0.0` guard so foreground obstacles never fringe refracted water, and smooth border fade within two displacements [D], capillary meniscus reflection damping (`shore_refl_damp` across `0.004..0.045 m` vertical depth [D]) so shallow sheet wash blends seamlessly into wet shoreline cobbles without a sharp milky edge, dual-layer projected refracted water caustics (`eval_water_caustics` reconstructing world bed coordinates from `bed_segment`, projecting along the refracted solar ray, evaluating 4-tap `textureLod` wave-slope divergence of `normal_a_tex` and `normal_b_tex` at integer `200 m` periods, attenuating by Beer–Lambert, `(1 - fresnel)`, `(1 - foam_mask)`, `(1 - ice_blend)`, depth envelope `smoothstep(0.0, 0.06, immersed_height) * exp(-immersed_height * 1.15)`, and `sun_vis`, and accumulating into `v_direct_radiance` so directional shadows mask caustics cleanly [D]), distance-filtered surface-ice crystal grain (`cryst_grain` blended to `0.5` across `10–38 m`), translucent cold blue-grey skim-ice shading (`ice_blend <= 0.58` unless thick `ice_solid_t` raises opacity toward `0.92`, gently blending `ice_background * 0.88` into `ice_albedo` with reduced `bank_frost` `0.12`), and unpolarized Fresnel partitioning applied once while pixel coverage stays separate [D].
 
 ### Motion of unresolved surface detail
 
-[Dolcetti et al. (2016)](https://eprints.whiterose.ac.uk/id/eprint/108067/)
-distinguish stationary bed responses from patterns moving with the current
-in shallow rough channels. The resolved surface stays on the published
-stage. Both meshes use the signed horizontal water velocity as a local
-approximation to the transporting velocity of unresolved slopes and
-existing foam [D]. This optical approximation does not resolve a dispersive
-wave spectrum or produce new wakes.
-
-Sample the periodic maps along the local characteristic `x − u (t − tj)`
-from the two adjacent reference times tj. A 0.5 s interval [D] bounds
-deformation in nonuniform flow. Each reference time selects a translation
-of the same tile using integer steps 24243 and 12449 modulo 65521 and
-65519 [D]. These phase indices depend only on elapsed simulation time.
-The optical clock reads `State.ElapsedSeconds + State.PendingSeconds`.
-The pending part is world time already accepted between fixed steps.
-A completed step transfers that duration from pending to elapsed without
-changing their sum. Reading this time advances no physical state.
-The renderer sends the two residues and fractional interval separately
-to retain precision. The outer lake oscillation receives the same time
-reduced modulo its common period `2π / 0.15` seconds. Pausing fixes all
-these phases. A 200 m origin shift spans integer periods of each moving
-texture, including the fine foam basis (109, 82) cycles per 200 m [D].
-
-Normalize the pair of complementary cubic smoothstep weights to unit
-Euclidean length [D] to preserve variance for uncorrelated samples. Each
-reference enters and leaves at zero weight with zero time derivative.
-For a travel distance d over one interval, retain a stationary component
-with weight `r = 2^(−(d/ℓ)²)` and use `sqrt(1 − r²)` for the moving
-component [D]. The half-correlation distance ℓ comes from the first
-half-height crossing of the azimuthally averaged spatial autocorrelation
-of each decoded slope map. The broad and fine distances are 0.10005 m
-and 0.02099 m respectively. At zero velocity the slopes are stationary.
+Following [Dolcetti et al. (2016)](https://eprints.whiterose.ac.uk/id/eprint/108067/), both meshes advect periodic slope and foam maps (`u_water_foam_tex`) along local characteristics `x − u (t − t_j)` over `0.5 s` intervals [D] driven by `State.ElapsedSeconds + State.PendingSeconds` (integer-period aligned across `200 m` origin shifts, including fine foam basis `(109, 82)` cycles per `200 m` [D]). Complementary cubic smoothstep weights normalize to unit Euclidean length [D], retaining a stationary component $r = 2^{-(d/\ell)^2}$ ($\ell = 0.10005\text{ m}$ broad, `0.02099 m` fine) and moving component $\sqrt{1 - r^2}$ [D] so still water stays stationary.
 
 ### Radiance through liquid
 
-The [opaque scene copy](https://docs.godotengine.org/en/stable/tutorials/shaders/screen-reading_shaders.html#behind-the-scenes)
-contains linear light before tone mapping, including shadows and the
-substrate's own wet-soil albedo. Its opaque pass illuminates the ground
-without a liquid interface. For a camera above the surface and a finite
-opaque sample below it, approximate this sample as diffuse bed radiance
-`L₀ = ρwet Eair / π` [D]. The bed is locally horizontal [D]. This also
-approximates submerged portions of rough wood and rocks. The screen copy
-does not separate specular, direct and diffuse light.
-
-Use the [radiance law for refraction](https://pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF)
-with water index `n = 1.333`. At entry the factor n² in radiance cancels
-the contraction of projected solid angle in Snell's window. The bed
-irradiance therefore receives the incident flux transmission. For the
-combined illumination use an isotropic incident hemisphere [D]. With
-`w(μ) = 2μ (1 − F(μ))` and `μt = sqrt(1 − (1 − μ²)/n²)`, integrating over
-μ from 0 to 1 gives `T = ∫w dμ = 0.933594`. The mean refracted path to a
-sample h metres below the surface is `h ∫(w/μt) dμ / T = 1.193033 h`.
-Evaluate the incident Beer–Lambert factor at that mean path [D].
-
-For the return segment of length s, the bed contributes
-`T L₀ exp(−k (1.193033 h + s))` below the surface. Add in-water scattered
-radiance there. The [water-leaving radiance](https://oceandata.sci.gsfc.nasa.gov/files/resources/docs/technical/protocols_ver4_voli.pdf#page=28)
-is this sum times `(1 − Fview)/n²`. The exit factor applies once. Diffuse
-upward flux has escape fraction `T/n² = 0.525409`. The remainder is
-internally reflected. This single bed reflection approximation [D] omits
-subsequent returns, which matter most over bright bottoms.
-
-Keep camera airlight outside both water paths, approximating its contribution
-in the scene copy with the fog at the interface [D]. Surface reflection,
-foam, ice and geometric coverage keep their own terms. The directional
-light pass at the liquid or ice surface applies the engine's shadow visibility
-to direct highlights, sunlit foam and ice. The same sun direction drives
-the cloud-shadow projection and the highlights. Indirect light, resolved
-reflections and the submerged scene retain their own visibility.
+The [opaque scene copy](https://docs.godotengine.org/en/stable/tutorials/shaders/screen-reading_shaders.html#behind-the-scenes) provides pre-tonemap linear exitant bed radiance `L_0 = rho_wet E_air / pi` [D]. Under [dielectric refraction](https://pbr-book.org/4ed/Reflection_Models/Dielectric_BSDF) (`n = 1.333`), downwelling entry transmission blends the exact refracted solar secant `(1 - F(mu_sun)) * exp(-k * h / cos(theta_t))` with the isotropic incident-hemisphere sky mean (`T = 0.933594`, mean refracted depth path `1.193033 h`) weighted by `0.75 * sun_vis` [D]. For return segment length $s$, water-leaving radiance evaluates `max(immersed_height, 0.0)` and applies the physical dielectric radiance compression $1/n^2$ smoothly across a `0..0.08 m` shoreline meniscus ramp (compensating wet-bed darkening at the water margin so thin sheet films match the adjacent wet substrate without a dark step) to the combined attenuated bed and in-water scattered radiance `(bed * entry + scattered)` before adding camera airlight and applying the $(1 - F_{\text{view}})$ surface Fresnel blend [D]. Camera airlight stays outside water paths [D]; directional lighting applies shadow visibility to direct highlights, projected refracted caustics, sunlit foam, and ice.

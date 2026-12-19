@@ -5,9 +5,10 @@ namespace MikeSurvival.Harness;
 
 /// <summary>
 /// High-resolution (seconds-to-minutes) physiological plausibility scenarios
-/// exercising heart-rate rise and HRR60 recovery, breathing-rate onset and EPOC
-/// recovery, W' exhaustion and CP pacing, uphill snow load carriage, and acute
-/// cold-wet shivering onset.
+/// exercising heart-rate rise and 1-minute heart-rate recovery (HRR60),
+/// breathing-rate onset and post-exercise oxygen debt (EPOC) recovery,
+/// anaerobic reserve (W') exhaustion and sustainable power limit (critical power, CP)
+/// pacing, uphill snow load carriage, and acute cold-wet shivering onset.
 /// </summary>
 public static class ShortTimescaleScenarios
 {
@@ -23,12 +24,12 @@ public static class ShortTimescaleScenarios
     private static void RenderUphillSnowPackAndRecovery(StringBuilder sb)
     {
         var body = new Body();
-        body.State.Clothing.DryInsulationClo = Fraction.Of(1.35);
+        body.State.Clothing.DryInsulationClo = ThermalInsulationClo.Clo(1.35);
         body.State.Clothing.WindproofFrac = Fraction.Of(0.55);
         var snowEnv = new EnvironmentState
         {
             AmbientTempC = TempC.C(-4.0),
-            WindSpeedMps = SpeedMps.Mps(Fraction.Of(2.0)),
+            WindSpeedMps = SpeedMps.Mps(2.0),
             RelativeHumidityFrac = Fraction.Of(0.75),
         };
         var ctx = new SimContext
@@ -50,28 +51,18 @@ public static class ShortTimescaleScenarios
         OpenShortTable(sb);
 
         WriteShortRow(sb, 0, "standing at base (25 kg pack)", 0.0, body);
-        int[] sampleSecs = [30, 60, 120, 180, 240, 270, 300, 360, 420, 540, 720];
-        int elapsed = 0;
-        var march = new March(SpeedMps.Mps(Fraction.Of(1.0)), GradePct.Pct(8.0),
-            LoadKg.From(Kilogram.Create(25.0)));
+        int[] sampleSeconds = [30, 60, 120, 180, 240, 270, 300, 360, 420, 540, 720];
+        var march = new March(SpeedMps.Mps(1.0), GradePct.Pct(8.0), LoadKg.Kg(25.0));
 
-        foreach (int target in sampleSecs)
-        {
-            double lastPaceKmh = 0.0;
-            while (elapsed < target)
-            {
-                bool climbing = elapsed < 240;
-                var res = climbing
-                    ? body.Perform(march, ctx, WorldHours.Hours(1.0 / 3600.0))
-                    : body.Perform(new Stand(), ctx, WorldHours.Hours(1.0 / 3600.0));
-                lastPaceKmh = res.CreditedPaceMps.Mps().ToDisplayDouble() * 3.6;
-                elapsed++;
-            }
-            string act = target <= 240
-                ? "climbing +8% snow, 25 kg pack (asked 3.6 km/h)"
-                : $"standing recovery (+{target - 240} s post-climb)";
-            WriteShortRow(sb, target, act, target <= 240 ? lastPaceKmh : 0.0, body);
-        }
+        RunExerciseAndRecovery(
+            sb,
+            body,
+            ctx,
+            sampleSeconds,
+            exerciseDurationSeconds: 240,
+            performExercise: (stepCtx, dt) => body.Perform(march, stepCtx, dt),
+            exerciseLabel: "climbing +8% snow, 25 kg pack (asked 3.6 km/h)",
+            recoveryNoun: "climb");
         sb.AppendLine();
     }
 
@@ -81,7 +72,7 @@ public static class ShortTimescaleScenarios
         var mildEnv = new EnvironmentState
         {
             AmbientTempC = TempC.C(18.0),
-            WindSpeedMps = SpeedMps.Mps(Fraction.Of(0.5)),
+            WindSpeedMps = SpeedMps.Mps(0.5),
             RelativeHumidityFrac = Fraction.Of(0.50),
         };
         var ctx = new SimContext
@@ -98,39 +89,68 @@ public static class ShortTimescaleScenarios
         sb.AppendLine("A baseline healthy 80 kg adult (VO2max 42 mL/kg/min) runs hard on flat");
         sb.AppendLine("road at 16.2 km/h (4.5 m/s) unloaded for 2 minutes until forced to slow");
         sb.AppendLine("to their sustainable pace, then stops and stands still for 8 minutes.");
-        sb.AppendLine("Sampled every 30–120 seconds to inspect heart rate, HRR60, and breathing.");
+        sb.AppendLine("Sampled every 30–120 seconds to inspect heart rate, 1-minute heart-rate");
+        sb.AppendLine("recovery (HRR60), and breathing recovery.");
         sb.AppendLine();
         OpenShortTable(sb);
 
         WriteShortRow(sb, 0, "standing at start (unloaded)", 0.0, body);
-        int[] sampleSecs = [30, 60, 90, 120, 150, 180, 240, 300, 420, 600];
-        int elapsed = 0;
-        var sprint = new Walk(SpeedMps.Mps(Fraction.Of(4.5)), GradePct.Pct(0.0), LoadKg.Zero);
+        int[] sampleSeconds = [30, 60, 90, 120, 150, 180, 240, 300, 420, 600];
+        var sprint = new Walk(SpeedMps.Mps(4.5), GradePct.Pct(0.0), LoadKg.Zero);
 
-        foreach (int target in sampleSecs)
+        RunExerciseAndRecovery(
+            sb,
+            body,
+            ctx,
+            sampleSeconds,
+            exerciseDurationSeconds: 120,
+            performExercise: (stepCtx, dt) => body.Perform(sprint, stepCtx, dt),
+            exerciseLabel: "hard flat run (asked 16.2 km/h)",
+            recoveryNoun: "run");
+        sb.AppendLine();
+    }
+
+    private static void RunExerciseAndRecovery(
+        StringBuilder sb,
+        Body body,
+        SimContext ctx,
+        int[] sampleSeconds,
+        int exerciseDurationSeconds,
+        Func<SimContext, WorldHours, PerformResult> performExercise,
+        string exerciseLabel,
+        string recoveryNoun)
+    {
+        WorldHours oneSecond = WorldHours.Hours(1.0 / 3600.0);
+        int elapsedSeconds = 0;
+
+        foreach (int targetSeconds in sampleSeconds)
         {
             double lastPaceKmh = 0.0;
-            while (elapsed < target)
+            while (elapsedSeconds < targetSeconds)
             {
-                bool running = elapsed < 120;
-                var res = running
-                    ? body.Perform(sprint, ctx, WorldHours.Hours(1.0 / 3600.0))
-                    : body.Perform(new Stand(), ctx, WorldHours.Hours(1.0 / 3600.0));
-                lastPaceKmh = res.CreditedPaceMps.Mps().ToDisplayDouble() * 3.6;
-                elapsed++;
+                bool exercising = elapsedSeconds < exerciseDurationSeconds;
+                PerformResult result = exercising
+                    ? performExercise(ctx, oneSecond)
+                    : body.Perform(new Stand(), ctx, oneSecond);
+                if (exercising && !result.Performed)
+                    result = body.Perform(new Stand(), ctx, oneSecond);
+                lastPaceKmh = result.CreditedPaceMps.Mps().ToDisplayDouble() * 3.6;
+                elapsedSeconds++;
             }
-            string act = target <= 120
-                ? "hard flat run (asked 16.2 km/h)"
-                : $"standing recovery (+{target - 120} s post-run)";
-            WriteShortRow(sb, target, act, target <= 120 ? lastPaceKmh : 0.0, body);
+
+            string activityLabel = targetSeconds <= exerciseDurationSeconds
+                ? exerciseLabel
+                : FormattableString.Invariant(
+                    $"standing recovery (+{targetSeconds - exerciseDurationSeconds} s post-{recoveryNoun})");
+            WriteShortRow(sb, targetSeconds, activityLabel,
+                targetSeconds <= exerciseDurationSeconds ? lastPaceKmh : 0.0, body);
         }
-        sb.AppendLine();
     }
 
     private static void RenderColdWetOnset(StringBuilder sb)
     {
         var body = new Body();
-        body.State.Clothing.DryInsulationClo = Fraction.Of(0.95);
+        body.State.Clothing.DryInsulationClo = ThermalInsulationClo.Clo(0.95);
         body.State.Clothing.WindproofFrac = Fraction.Of(0.25);
         body.State.Clothing.WaterproofFrac = Fraction.Of(0.15);
         body.State.Clothing.WetnessFrac = Fraction.One;
@@ -138,7 +158,7 @@ public static class ShortTimescaleScenarios
         var galeEnv = new EnvironmentState
         {
             AmbientTempC = TempC.C(0.0),
-            WindSpeedMps = SpeedMps.Mps(Fraction.Of(10.0)),
+            WindSpeedMps = SpeedMps.Mps(10.0),
             RelativeHumidityFrac = Fraction.Of(0.85),
             PrecipitationFrac = Fraction.Of(0.75),
         };
@@ -161,45 +181,64 @@ public static class ShortTimescaleScenarios
         OpenShortTable(sb);
 
         WriteShortRow(sb, 0, "entered 0 °C wet gale (soaked)", 0.0, body);
-        int[] sampleSecs = [120, 300, 600, 900, 1200, 1800];
-        int elapsed = 0;
-        foreach (int target in sampleSecs)
+        int[] sampleSeconds = [120, 300, 600, 900, 1200, 1800];
+        int elapsedSeconds = 0;
+        WorldHours fiveSeconds = WorldHours.Hours(5.0 / 3600.0);
+        foreach (int targetSeconds in sampleSeconds)
         {
-            while (elapsed < target)
+            while (elapsedSeconds < targetSeconds)
             {
-                body.Perform(new Stand(), ctx, WorldHours.Hours(5.0 / 3600.0));
-                elapsed += 5;
+                body.Perform(new Stand(), ctx, fiveSeconds);
+                elapsedSeconds += 5;
             }
-            WriteShortRow(sb, target, $"standing soaked in 0 °C 10 m/s gale ({target / 60} min)", 0.0, body);
+            WriteShortRow(sb, targetSeconds,
+                FormattableString.Invariant($"standing soaked in 0 °C 10 m/s gale ({targetSeconds / 60} min)"),
+                0.0, body);
         }
         sb.AppendLine();
     }
 
     private static void OpenShortTable(StringBuilder sb)
     {
-        sb.AppendLine("| Time | Activity | Pace | HR | Breath | Core / Skin | Shiver | Felt Status |");
+        sb.AppendLine("| Time | Activity | Pace | Heart Rate | Breathing | Core / Skin | Shiver | Felt Status |");
         sb.AppendLine("|---|---|---|---|---|---|---|---|");
     }
 
-    private static void WriteShortRow(StringBuilder sb, int sec, string activity,
-        double paceKmh, Body body)
+    private static void WriteShortRow(
+        StringBuilder sb,
+        int elapsedSeconds,
+        string activity,
+        double paceKmh,
+        Body body)
     {
         BodyStatus status = body.GetStatus();
-        double hr = body.State.Cardio.HeartRateBpm.PerMin().ToDisplayDouble();
-        double br = body.State.Cardio.BreathingRateBpm.PerMin().ToDisplayDouble();
-        double core = body.State.Thermal.CoreTempC.Celsius().ToDisplayDouble();
-        double skin = body.State.Thermal.SkinTempC.Celsius().ToDisplayDouble();
-        double shiverW = body.State.Thermal.LastShiveringWatts.W().ToDisplayDouble();
+        double heartRateBpm = body.State.Cardio.HeartRateBpm.PerMin().ToDisplayDouble();
+        double breathingRateBreathsPerMin = body.State.Cardio.BreathingRateBreathsPerMin.BreathsPerMin().ToDisplayDouble();
+        double coreTempC = body.State.Thermal.CoreTempC.Celsius().ToDisplayDouble();
+        double skinTempC = body.State.Thermal.SkinTempC.Celsius().ToDisplayDouble();
+        double shiveringWatts = body.State.Thermal.LastShiveringWatts.W().ToDisplayDouble();
 
         var notes = new List<string>();
-        if (!string.IsNullOrWhiteSpace(status.CardioFelt)) notes.Add(status.CardioFelt);
-        if (!string.IsNullOrWhiteSpace(status.ThermalFelt)) notes.Add(status.ThermalFelt);
-        if (!string.IsNullOrWhiteSpace(status.LegsFelt) && !status.LegsFelt.Contains("fresh"))
+        if (!string.IsNullOrWhiteSpace(status.CardioFelt))
+            notes.Add(status.CardioFelt);
+        if (!string.IsNullOrWhiteSpace(status.ThermalFelt))
+            notes.Add(status.ThermalFelt);
+        FeltAnswer legsFelt = body.State.DescribeFeltOf(GroupKind.Legs);
+        bool legsNotable = body.State.IsOutOfFuel
+            || body.State.ExhaustedOf(GroupKind.Legs)
+            || legsFelt.Muscle.Band > 0
+            || legsFelt.Breath.Band > 0
+            || legsFelt.Sore.Band > 0;
+        if (legsNotable && !string.IsNullOrWhiteSpace(status.LegsFelt))
             notes.Add(status.LegsFelt);
-        if (notes.Count == 0) notes.Add("comfortable / steady");
+        if (notes.Count == 0)
+            notes.Add("comfortable / steady");
 
-        string paceStr = paceKmh > 0.05 ? $"{paceKmh:0.0} km/h" : "0.0 km/h";
-        string timeStr = $"{sec / 60:00}:{sec % 60:00}";
-        sb.AppendLine($"| {timeStr} | {activity} | {paceStr} | {hr:0} bpm | {br:0}/min | {core:0.0} / {skin:0.0} °C | {shiverW:0} W | {string.Join("; ", notes)} |");
+        string paceText = paceKmh > 0.05
+            ? FormattableString.Invariant($"{paceKmh:0.0} km/h")
+            : "0.0 km/h";
+        string timeText = FormattableString.Invariant($"{elapsedSeconds / 60:00}:{elapsedSeconds % 60:00}");
+        sb.AppendLine(FormattableString.Invariant(
+            $"| {timeText} | {activity} | {paceText} | {heartRateBpm:0} bpm | {breathingRateBreathsPerMin:0}/min | {coreTempC:0.0} / {skinTempC:0.0} °C | {shiveringWatts:0} W | {string.Join("; ", notes)} |"));
     }
 }

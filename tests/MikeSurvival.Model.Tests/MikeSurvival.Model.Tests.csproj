@@ -3,7 +3,6 @@
   <PropertyGroup>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
     <IsPackable>false</IsPackable>
   </PropertyGroup>
 
@@ -16,13 +15,18 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
-    <Using Include="MikeSurvival.Model.Tests.TestNums" Static="true" />
+    <Using Include="MikeSurvival.Model.Tests.TestValues" Static="true" />
   </ItemGroup>
 
   <ItemGroup>
     <ProjectReference Include="..\..\src\MikeSurvival.Model\MikeSurvival.Model.csproj" />
-    <ProjectReference Include="..\..\src\MikeSurvival.WalkSim\MikeSurvival.WalkSim.csproj" />
     <ProjectReference Include="..\..\src\MikeSurvival.GpuCompute\MikeSurvival.GpuCompute.csproj" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <Compile Include="..\..\godot\Core\GodotMath.cs" Link="LinkedGodot\GodotMath.cs" />
+    <Compile Include="..\..\godot\DevAndReplay\LiveDevBridgeSecurity.cs" Link="LinkedGodot\LiveDevBridgeSecurity.cs" />
+    <Compile Include="..\..\godot\Terrain\FarRingSpatialDistribution.cs" Link="LinkedGodot\FarRingSpatialDistribution.cs" />
   </ItemGroup>
 
 </Project>

@@ -30,5 +30,6 @@ python -B $tool record --queue $queue --image $neutral --reviewer $reviewerId --
 
 If dispatch failed, `retry --queue $queue --image $neutral` returns an
 unreviewed image to the queue. `index --queue $queue` refreshes the private
-`index.md`. Re-adding identical bytes keeps the original review. Keep
-the original JPEGs available for the duration of the task.
+`index.md`. Re-adding identical bytes keeps the original review. Only JPEG
+files are accepted (PNGs are rejected by `review_queue.py`); keep the
+original JPEGs available for the duration of the task.

@@ -4,6 +4,9 @@
 // initializes rock and mobile stock underneath it at each owned cell.
 layout(local_size_x = 16, local_size_y = 16, local_size_z = 1) in;
 
+#define STAGEB_PREPARE_SHADER
+// @stageb_common
+
 layout(set = 0, binding = 0, std430) buffer FBuf { float F[]; };
 layout(set = 0, binding = 1, std430) readonly buffer UBuf { uint U[]; };
 layout(set = 0, binding = 2, std430) readonly buffer PrepCfgBuf { uint C[]; };
@@ -11,22 +14,7 @@ layout(set = 0, binding = 3, std430) readonly buffer SecBuf { float SG[]; };
 layout(set = 0, binding = 4, std430) readonly buffer SegBuf { float SEG[]; };
 layout(set = 0, binding = 5, std430) readonly buffer TileMetaBuf { uint TileMeta[]; };
 
-// Float field indices (must match stageb_basin_step.glsl and GpuStageBCompute.cs)
-#define F_ZBED     0u
-#define F_HREG     1u
-#define F_ZSURF    2u
-#define F_FRACTURE 3u
-#define F_JOINTS   4u
-#define F_ERODF    5u
-#define F_FRACW    6u
-#define F_D50      7u
-
-// Uint field indices & flags
-#define U_FLAGS 0u
-#define FLAG_IN_BASIN    1u
-#define FLAG_ACTIVE_HALO 2u
-
-// PrepCfg layout (all 4-byte scalars, std430 packed)
+// PrepCfg layout (all 4-byte scalars, std430 packed; mirrored in StageBLayout.cs)
 #define CFG_W                 0u
 #define CFG_H                 1u
 #define CFG_TOTAL             2u
@@ -39,7 +27,6 @@ layout(set = 0, binding = 5, std430) readonly buffer TileMetaBuf { uint TileMeta
 #define CFG_FLT_CNT           9u
 #define CFG_VORONOI_SEED      10u
 #define CFG_DX                12u
-#define CFG_CELL_AREA         13u
 #define CFG_INV_RESAMPLE      14u
 #define CFG_PATCH_GI0X        15u
 #define CFG_PATCH_GF0X        16u
@@ -50,13 +37,23 @@ layout(set = 0, binding = 5, std430) readonly buffer TileMetaBuf { uint TileMeta
 #define CFG_MIN_ELEV_REL      22u
 #define CFG_INITIAL_DEPTH     23u
 #define CFG_INITIAL_GRAIN     24u
+#define CFG_BASE_JOINT_PHASE  25u
 // Arrays:
 // 64..93:   noiseBase[5 * 6] = (Lx.lo, Lx.hi, fx0, Lz.lo, Lz.hi, fz0)
 // 96..111:  gradDirX[16]
 // 112..127: gradDirZ[16]
+// 128..133: strikeCos, strikeSin, panelU0, panelV0, panelPitch, jointRange
+// 136..:    jointTransectGaps[2 * (2 * jointRange + 1)]
 #define CFG_NOISE_BASE        64u
 #define CFG_GDX_BASE          96u
 #define CFG_GDZ_BASE          112u
+#define CFG_STRIKE_COS        128u
+#define CFG_STRIKE_SIN        129u
+#define CFG_PANEL_U0          130u
+#define CFG_PANEL_V0          131u
+#define CFG_PANEL_PITCH       132u
+#define CFG_JOINT_RANGE       133u
+#define CFG_JOINT_TABLE_START 136u
 
 const float PI = 3.141592653589793;
 const float SQRT2 = 1.4142135623730951;
@@ -247,6 +244,10 @@ float segDist(float px, float pz, uint o, float curveAmp, float curvePhase)
 
 // One workgroup visits the complete segment table in 256-entry batches.
 // Stable bit order makes fault overlap independent of GPU scheduling.
+// Symmetrical 16-float segment layout for both ribs and faults:
+//   [0..7] = ax, az, abx, abz, invAbLenSq, nx, nz, invHalfWidth
+//   [8..11] = peakValue, curveAmp, curvePhase, reserved(0)
+//   [12..15] = minX, maxX, minZ, maxZ
 float surveyMaterial(uint offset, uint count, vec2 point, vec2 lower, vec2 upper, bool fault)
 {
     uint lane = gl_LocalInvocationIndex;
@@ -258,8 +259,8 @@ float surveyMaterial(uint offset, uint count, vec2 point, vec2 lower, vec2 upper
         if (base + lane < count)
         {
             uint o = offset + 16u * (base + lane);
-            if (upper.x >= SEG[o+12u] && lower.x <= SEG[o+13u] &&
-                upper.y >= SEG[o+14u] && lower.y <= SEG[o+15u])
+            if (upper.x >= SEG[o + 12u] && lower.x <= SEG[o + 13u] &&
+                upper.y >= SEG[o + 14u] && lower.y <= SEG[o + 15u])
                 atomicOr(candidates[lane >> 5u], 1u << (lane & 31u));
         }
         barrier();
@@ -271,13 +272,12 @@ float surveyMaterial(uint offset, uint count, vec2 point, vec2 lower, vec2 upper
                 uint i = base + 32u * word + uint(findLSB(pending));
                 pending &= pending - 1u;
                 uint o = offset + 16u * i;
-                if (point.x < SEG[o+12u] || point.x > SEG[o+13u] ||
-                    point.y < SEG[o+14u] || point.y > SEG[o+15u]) continue;
-                uint curve = o + (fault ? 9u : 10u);
-                float distance = segDist(point.x, point.y, o, SEG[curve], SEG[curve+1u]);
-                float normalized = distance * SEG[o+7u];
-                float amount = SEG[o+8u] * exp(-normalized * normalized);
-                result = fault ? result + (1.0-result)*amount : max(result,amount);
+                if (point.x < SEG[o + 12u] || point.x > SEG[o + 13u] ||
+                    point.y < SEG[o + 14u] || point.y > SEG[o + 15u]) continue;
+                float distance = segDist(point.x, point.y, o, SEG[o + 9u], SEG[o + 10u]);
+                float normalized = distance * SEG[o + 7u];
+                float amount = SEG[o + 8u] * exp(-normalized * normalized);
+                result = fault ? result + (1.0 - result) * amount : max(result, amount);
             }
         }
         barrier();
@@ -288,46 +288,51 @@ float surveyMaterial(uint offset, uint count, vec2 point, vec2 lower, vec2 upper
 void main()
 {
     uint tile = gl_WorkGroupID.y * CU(CFG_TILES_X) + gl_WorkGroupID.x;
-    if ((TileMeta[tile] & 1u) == 0u) return;
+    if ((TileMeta[tile] & TILE_HAS_HALO) == 0u) return;
     float dx = CF(CFG_DX);
     vec2 point = vec2(gl_GlobalInvocationID.xy) * dx;
     vec2 lower = vec2(gl_WorkGroupID.xy) * (16.0 * dx);
     vec2 upper = lower + vec2(15.0 * dx);
     float strengthening = surveyMaterial(CU(CFG_RIB_OFF), CU(CFG_RIB_CNT), point, lower, upper, false);
-    float damage = surveyMaterial(CU(CFG_FLT_OFF), CU(CFG_FLT_CNT), point, lower, upper, true);
+    float faultWeakness = surveyMaterial(CU(CFG_FLT_OFF), CU(CFG_FLT_CNT), point, lower, upper, true);
 
     uvec2 cell = gl_GlobalInvocationID.xy;
     if (cell.x >= CU(CFG_W) || cell.y >= CU(CFG_H)) return;
     uint t = CU(CFG_TOTAL);
-    uint c = (TileMeta[tile] & 0xffffff00u) + gl_LocalInvocationIndex;
-    if ((U[U_FLAGS*t+c] & FLAG_ACTIVE_HALO) == 0u) return;
+    uint c = tileBase(TileMeta[tile]) + gl_LocalInvocationIndex;
+    if ((U[U_FLAGS * t + c] & FLAG_ACTIVE_HALO) == 0u) return;
 
     int pw = CI(CFG_PATCH_W), ph = CI(CFG_PATCH_H);
-    float survey = postMacroRel(point.x+dx, point.y+dx, CF(CFG_REF_HI), CF(CFG_REF_OFF),
-                                CF(CFG_MIN_ELEV_REL), pw, ph, uint(pw*ph));
+    float survey = postMacroRel(point.x + dx, point.y + dx, CF(CFG_REF_HI), CF(CFG_REF_OFF),
+                                CF(CFG_MIN_ELEV_REL), pw, ph, uint(pw * ph));
     float h = CF(CFG_INITIAL_DEPTH);
     // Preserve the FP32 elevation represented by these two stores even
     // when a compiler can algebraically cancel subtraction and addition.
-    precise float bed = survey-h;
-    precise float ground = bed+h;
-    // Structural survey parameters in MPa. Joint damage is a bounded probability.
+    precise float bed = survey - h;
+    precise float ground = bed + h;
+    // Structural survey parameters in MPa. Fault damage alone lowers intact tensile strength;
+    // world-coordinate background jointing combines with fault damage for joint spacing and F_ROCK_WEAKNESS.
     float host = 9.1;
-    float strength = (host + strengthening) * (1.0 - 0.78 * damage);
+    float strength = (host + strengthening) * (1.0 - 0.78 * faultWeakness);
     float resistanceRatio = host / strength;
     float wear = resistanceRatio * resistanceRatio;
 
-    mat2 axes = mat2(CF(128u), -CF(129u), CF(129u), CF(128u));
-    vec2 uv = vec2(CF(130u), CF(131u)) + axes * point / CF(132u);
-    uvec2 panel = uvec2(ivec2(floor(uv)) + ivec2(CI(133u)));
-    vec2 gaps = vec2(CF(136u + panel.x*2u), CF(137u + panel.y*2u)) / (1.0 + 4.0 * damage);
+    float baseJointing = 0.04 + 0.05 * (0.5 + 0.5 * sin(CF(CFG_BASE_JOINT_PHASE) + 0.025 * point.x + 0.021 * point.y));
+    float rockWeakness = clamp(baseJointing + faultWeakness * (1.0 - baseJointing), 0.0, 1.0);
 
-    F[F_ZBED*t+c] = bed;
-    F[F_HREG*t+c] = h;
-    F[F_ZSURF*t+c] = ground;
+    mat2 axes = mat2(CF(CFG_STRIKE_COS), -CF(CFG_STRIKE_SIN), CF(CFG_STRIKE_SIN), CF(CFG_STRIKE_COS));
+    vec2 uv = vec2(CF(CFG_PANEL_U0), CF(CFG_PANEL_V0)) + axes * point / CF(CFG_PANEL_PITCH);
+    uvec2 panel = uvec2(ivec2(floor(uv)) + ivec2(CI(CFG_JOINT_RANGE)));
+    vec2 gaps = vec2(CF(CFG_JOINT_TABLE_START + panel.x * 2u), CF(CFG_JOINT_TABLE_START + 1u + panel.y * 2u))
+              / (1.0 + 4.0 * rockWeakness);
+
+    F[F_ZBED * t + c] = bed;
+    F[F_HREG * t + c] = h;
+    F[F_ZSURF * t + c] = ground;
     // Log spacing keeps arbitrarily narrow sampled joints positive in half precision.
-    F[F_JOINTS*t+c] = uintBitsToFloat(packHalf2x16(log2(gaps)));
-    F[F_FRACTURE*t+c] = 0.0;
-    F[F_D50*t+c] = CF(CFG_INITIAL_GRAIN);
-    F[F_ERODF*t+c] = wear;
-    F[F_FRACW*t+c] = damage;
+    F[F_JOINTS * t + c] = uintBitsToFloat(packHalf2x16(log2(gaps)));
+    F[F_RETREAT_PROGRESS * t + c] = 0.0;
+    F[F_D50 * t + c] = CF(CFG_INITIAL_GRAIN);
+    F[F_ERODF * t + c] = wear;
+    F[F_ROCK_WEAKNESS * t + c] = rockWeakness;
 }

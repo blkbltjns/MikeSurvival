@@ -1,0 +1,8 @@
+# AGENTS.md — src/MikeSurvival.Model
+
+- Enforce strict `MikeSurvival.Units` purity across every member, private field, helper, lambda, and compiler-generated IL local (`ContractGateTests`); never call `.ToDisplayDouble()`, and keep `SaveCodec.Box` as the sole `.ToSerializedNumber()` site in the assembly.
+- Keep `MikeSurvival.Model` free of direct `System.Text.Json` package dependencies: route all serialization through `SaveCodec` using `Fraction` at codec boundaries and invariant-culture parsing, preserve lossless round-tripping and `IReadOnlyList` contracts, keep backward-compatible fallback readers on key renames, and update `SaveCodecRoundTripTests` on every schema change.
+- Keep simulation deterministic and observer-independent: use centralized `SplitMix64` hashing (never `new Random`), derive physics dynamically from actual site elevation, mass, and weather (never hardcoded reference hacks), and never treat `(0, 0)` as an unset coordinate sentinel.
+- Keep mutable state containers `internal`, protect shared mutable state with private locks, expose immutable or defensively copied read views (`IReadOnlyList`, `ReadOnlySpan`), and keep per-tick stepping loops allocation-free.
+- Maintain a single source of truth for constants and physical formulas across subsystems; reserve the `Frac` suffix strictly for `[0, 1]` dimensionless ratios and never reuse it for `0..100` percentages, `>= 1` multipliers, signed waves, or rates.
+- Keep scientific citations in comments while naming types, properties, and helpers in clear plain English without cryptic acronyms, author-surname method names, or type-name shadowing.

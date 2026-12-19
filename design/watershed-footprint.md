@@ -1,7 +1,7 @@
 # Which land contributes to an L7 sector?
 
 The half-open boundaries of the centered WorldGrid L7 sector enclose
-81 × 81 L3 pages (`6,561` L3 pages). A page represents 54 × 54 m and contains 27 × 27 two-metre
+81 × 81 L3 pages (`6,561` L3 pages). A page represents 54 × 54 m and contains 27 × 27 two-meter
 columns. The sector is 4,374 m wide. Its coordinates determine who can
 publish each page and where to sample the initial survey. A storage edge
 can cross a hillside or a stream. It carries no evidence of a natural divide.
@@ -81,7 +81,7 @@ terrain to supply backwater or sediment return. All upstream river reaches
 within the footprint advance together in both geological and live solves.
 
 Every shared face within an assembled grid uses the physical equations,
-including faces across page edges. The [historical](stage-b-network.md)
+including faces across page edges. The [historical](stage-b-rivers.md)
 and [live](live-watershed.md#physical-exit-faces) solvers also accept
 connected grids with several distinct exterior controls. An exit whose
 receiver belongs to that grid becomes an ordinary interior connection.

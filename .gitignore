@@ -51,3 +51,11 @@ desktop.ini
 
 # Local world startup cache
 .world_cache/
+
+# Baked play assets
+godot/.play_assets/
+godot/.play_assets.bak.*/
+
+# Python
+__pycache__/
+*.pyc

@@ -1,23 +1,28 @@
 """
 Automated Colorado wilderness visual QA workflow for MikeSurvival.
 
+Executes inside Antigravity's `run_workflow` host (which supplies `WORKSPACES`,
+`args`, `log`, `phase`, `agent`, `parallel`, and supports top-level `await`).
+
 Captures a fixed 6-biome set of live Godot Forward+ screenshots into a temporary
-directory, fans out 6 parallel `flash` visual-judge agents that compare each
-render side-by-side against the real Colorado reference photographs under
-`references/colorado/` and the written calibration sheets (`analysis_*.md`),
-aggregates prioritized discrepancies, and removes all temporary screenshots.
+directory with isolated per-shot cache directories, fans out 6 parallel `flash`
+visual-judge agents that compare each render side-by-side against the real
+Colorado reference photographs under `references/colorado/` and the written
+calibration sheets (`analysis_*.md`), aggregates prioritized discrepancies, and
+removes all temporary screenshots.
 """
 
 import concurrent.futures
 import glob
-import json
 import os
 import shutil
 import subprocess
 import tempfile
 
-REPO_ROOT = WORKSPACES[0] if WORKSPACES else r"e:\dev\MikeSurvival"
-GODOT_EXE = r"E:\dev\tools\godot-4.7.2\Godot_v4.7.2-stable_mono_win64\Godot_v4.7.2-stable_mono_win64_console.exe"
+DEFAULT_GODOT_EXE = r"E:\dev\tools\godot-4.7.2\Godot_v4.7.2-stable_mono_win64\Godot_v4.7.2-stable_mono_win64_console.exe"
+WORKFLOW_ARGS = args if isinstance(args, dict) else {}
+REPO_ROOT = WORKSPACES[0] if WORKSPACES else os.getcwd()
+GODOT_EXE = WORKFLOW_ARGS.get("godot_exe") or os.environ.get("MIKESURVIVAL_GODOT_EXE") or shutil.which("godot") or DEFAULT_GODOT_EXE
 GODOT_PROJ = os.path.join(REPO_ROOT, "godot")
 REF_ROOT = os.path.join(REPO_ROOT, "references", "colorado")
 
@@ -78,7 +83,7 @@ SHOTS = [
         "analysis_files": ["analysis_03_plants_water.md"],
         "focus": (
             "Compare close-up understory plants (clean crisp alpha, natural low mountain shrubs/sorrel/grass, zero Voronoi striped cards or oversized weeds), "
-            "weathered silver-grey mossy fallen branches settled into duff, groundcover scale in context with trunks/trails, and non-repeating ground textures."
+            "weathered silver-gray mossy fallen branches settled into duff, groundcover scale in context with trunks/trails, and non-repeating ground textures."
         ),
     },
     {
@@ -141,55 +146,47 @@ def pick_ref_images(ref_dirs, max_total=6):
     return picked
 
 
-def capture_one(shot, out_dir, shot_frames):
+def capture_one(shot, out_dir, shot_frames, shot_timeout_s):
     jpg = os.path.join(out_dir, shot["id"] + ".jpg")
     if os.path.exists(jpg):
         os.remove(jpg)
+    # Isolate watershed and startup caches per worker so concurrent renders do not race on disk.
+    cache_dir = os.path.join(out_dir, f"cache_{shot['id']}")
+    os.makedirs(cache_dir, exist_ok=True)
     cmd = [
-        GODOT_EXE,
-        "--path",
-        GODOT_PROJ,
-        "--resolution",
-        "1280x720",
-        "--",
-        "--shot",
-        jpg,
-        "--shot-frames",
-        str(shot_frames),
-        "--no-llm",
+        GODOT_EXE, "--path", GODOT_PROJ, "--resolution", "1280x720", "--",
+        "--profile-cache-dir", cache_dir, "--shot", jpg, "--shot-frames", str(shot_frames),
     ] + shot["cli"]
-    res = subprocess.run(cmd, capture_output=True, text=True, check=False)
-    if not os.path.exists(jpg):
+    res = subprocess.run(cmd, capture_output=True, text=True, check=False, timeout=shot_timeout_s)
+    if res.returncode != 0 or not os.path.exists(jpg) or os.path.getsize(jpg) == 0:
+        detail = res.stderr.strip() or res.stdout.strip()
         raise RuntimeError(
-            f"Capture failed for {shot['id']} (exit {res.returncode}): {res.stderr.strip() or res.stdout.strip()}"
+            f"Capture failed for {shot['id']} (exit {res.returncode}, "
+            f"exists={os.path.exists(jpg)}, size={os.path.getsize(jpg) if os.path.exists(jpg) else 0}): {detail}"
         )
-    summary_lines = [
-        ln for ln in (res.stdout or "").splitlines()
-        if "Bootstrap LOD1 totals:" in ln or "Far impostors rebuilt:" in ln
-    ]
-    return shot["id"], res.returncode, summary_lines
+    return shot["id"], res.returncode
 
 
-def capture_shots(out_dir, shot_frames, max_workers=3):
+def capture_shots(out_dir, shot_frames, max_workers=3, shot_timeout_s=300):
     with concurrent.futures.ThreadPoolExecutor(max_workers=max_workers) as pool:
-        futs = [pool.submit(capture_one, s, out_dir, shot_frames) for s in SHOTS]
+        futs = [pool.submit(capture_one, s, out_dir, shot_frames, shot_timeout_s) for s in SHOTS]
         for fut in concurrent.futures.as_completed(futs):
-            shot_id, rc, lines = fut.result()
-            for ln in lines:
-                log(f"[{shot_id}] {ln}")
+            shot_id, rc = fut.result()
             log(f"CAPTURED {shot_id} exit={rc}")
 
 
-shot_frames = int(args.get("shot_frames", 80)) if isinstance(args, dict) else 80
-capture_workers = int(args.get("capture_workers", 3)) if isinstance(args, dict) else 3
+shot_frames = int(WORKFLOW_ARGS.get("shot_frames", 80))
+capture_workers = int(WORKFLOW_ARGS.get("capture_workers", 3))
+shot_timeout_s = int(WORKFLOW_ARGS.get("shot_timeout_s", 300))
 tmp_dir = tempfile.mkdtemp(prefix="mikesurvival_vqa_")
 
 try:
     phase("Capture 6 Colorado Biome Renders")
     log(
-        f"Capturing {len(SHOTS)} Forward+ renders ({shot_frames} frames, {capture_workers} concurrent) into {tmp_dir}"
+        f"Capturing {len(SHOTS)} Forward+ renders ({shot_frames} frames, "
+        f"{capture_workers} concurrent, timeout={shot_timeout_s}s) into {tmp_dir}"
     )
-    capture_shots(tmp_dir, shot_frames, max_workers=capture_workers)
+    capture_shots(tmp_dir, shot_frames, max_workers=capture_workers, shot_timeout_s=shot_timeout_s)
 
     phase("Parallel Flash Photo-vs-Render Visual QA")
 

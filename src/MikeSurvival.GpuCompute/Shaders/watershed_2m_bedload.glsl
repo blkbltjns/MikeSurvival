@@ -1,11 +1,11 @@
 #version 450
 // Stress-compacted Wong & Parker (2006) bedload transport and Exner continuity
-// coupled to the six-level Compact AMR surface-water solver.
-// Phases (selected via #define ROUTING_PHASE):
-//   0 : Donor pass over BedDonorList (8 parents x 16 subcells/wg, indirect @160)
-//   1 : Gather + Exner + 4-level binary mean + pore-water expulsion + zBed sync (128 parents/wg, indirect @176)
+// coupled to the six-level (W0..W5) adaptive surface-water solver.
+// Phases (selected via #define BEDLOAD_PHASE):
+//   0 : Donor pass over BedDonorList (8 parents x 16 subcells/wg, indirect @32)
+//   1 : Gather + Exner + 4-level binary mean + pore-water expulsion + zBed sync (128 parents/wg, indirect @48)
 
-#if ROUTING_PHASE == 0
+#if BEDLOAD_PHASE == 0
 layout(local_size_x = 16, local_size_y = 8, local_size_z = 1) in;
 #else
 layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
@@ -14,138 +14,109 @@ layout(local_size_x = 128, local_size_y = 1, local_size_z = 1) in;
 // @watershed_amr_common
 // @watershed_terrain
 
-layout(set = 0, binding = 1, std430) readonly buffer SweParamsBuf     { SweAmrParams params; };
+layout(set = 0, binding = 1, std430) readonly buffer SurfaceFlowParamsBuf { SurfaceFlowParams params; };
 #define PAGE_WIDTH params.width
 #define PAGE_BINDING 2
 // @watershed_pages
-layout(set = 0, binding = 3, std430) readonly buffer Profiles         { uint profile[]; };
-layout(set = 0, binding = 4, std430) buffer Bed                       { uint bedWords[]; };
-layout(set = 0, binding = 5, std430) buffer MouthOutflowBuf           { Outlet mouth[]; };
-layout(set = 0, binding = 6, std430) buffer CellsBuf                  { Cell cells[]; };
-layout(set = 0, binding = 7, std430) readonly buffer DirBuf           { uint dir[]; };
-layout(set = 0, binding = 8, std430) buffer ParentWorkBuf             { ParentWork parentWork[]; };
-layout(set = 0, binding = 9, std430) buffer ControlBuf                { AmrControl ctrl; };
-layout(set = 0, binding = 10, std430) readonly buffer BedDonorBuf     { uint bedDonorList[]; };
-layout(set = 0, binding = 11, std430) readonly buffer BedGatherBuf    { uint bedGatherList[]; };
-layout(set = 0, binding = 12, std430) readonly buffer BedStampBuf     { uvec2 bedStamps[]; };
-layout(set = 0, binding = 13, std430) buffer BedStripsBuf             { float bedStrips[]; };
-
-const uint WALL_IDX = 0xffffffffu;
-
-bool validParent(uint i) {
-    uint pi = P(i);
-    return pi != WALL_IDX && (terrainFlags(pi) & 0x01000000u) != 0u;
-}
-
-uint patchStart(uint slot) {
-    return 3u * storageCount + 1u + 16u * (slot - 1u);
-}
-
-float previousBed(uint slot, uint k) {
-    return slot == 0u ? 0.0 : uintBitsToFloat(bedWords[patchStart(slot) + k]);
-}
+layout(set = 0, binding = 3, std430) readonly buffer ProfilesBuf          { uint profile[]; };
+layout(set = 0, binding = 4, std430) buffer BedBuf                        { uint bedWords[]; };
+layout(set = 0, binding = 5, std430) buffer OutletsBuf                    { Outlet outlets[]; };
+layout(set = 0, binding = 6, std430) buffer CellsBuf                      { Cell cells[]; };
+layout(set = 0, binding = 7, std430) readonly buffer DirBuf               { uint dir[]; };
+layout(set = 0, binding = 8, std430) buffer ParentWorkBuf                 { ParentWork parentWork[]; };
+layout(set = 0, binding = 9, std430) buffer ControlBuf                    { AdaptiveControl ctrl; };
+layout(set = 0, binding = 10, std430) readonly buffer BedDonorBuf         { uint bedDonorList[]; };
+layout(set = 0, binding = 11, std430) readonly buffer BedGatherBuf        { uint bedGatherList[]; };
+layout(set = 0, binding = 12, std430) readonly buffer BedStampBuf         { uvec2 bedStamps[]; };
+layout(set = 0, binding = 13, std430) buffer BedStripsBuf                 { float bedStrips[]; };
 
 // @watershed_profiles
 
-float grade(uint i, uint stride) {
-    uint x = i % params.width;
-    if ((stride == 1u && (x == 0u || x + 1u == params.width)) || i < stride || i + stride >= params.width * params.height ||
-        !validParent(i - stride) || !validParent(i + stride)) return 0.0;
-    float a = terrainHeight(P(i)) - terrainHeight(P(i - stride));
-    float b = terrainHeight(P(i + stride)) - terrainHeight(P(i));
-    return 0.125 * (sign(a) + sign(b)) * min(abs(a), abs(b));
-}
+#if BEDLOAD_PHASE == 1
+#define BED_INCLUDE_SLOPE_HELPERS
+#endif
+// @watershed_bed_common
 
-vec2 grades(uint i, uint base) {
-    return base == 0u ? vec2(grade(i, 1u), grade(i, params.width)) : vec2(0.0);
-}
+// Strip side offsets inside each 16-float donor boundary strip record (bedStrips[donorSlot * 16 + side + j]).
+const uint STRIP_WEST  = 0u;
+const uint STRIP_EAST  = 4u;
+const uint STRIP_NORTH = 8u;
+const uint STRIP_SOUTH = 12u;
 
-float localBed(uint k, uint base, vec2 slope) {
-    return base != 0u ? uintBitsToFloat(profile[base + k]) : dot(slope, vec2(k & 3u, k >> 2u) - vec2(1.5));
+const float BED_SOLID_FRACTION = 0.65; // 1 - bed porosity (0.35)
+
+uint allocBedSlot() {
+    uint cur = bedWords[3u * storageCount];
+    while (cur < bedCapacity) {
+        uint prev = atomicCompSwap(bedWords[3u * storageCount], cur, cur + 1u);
+        if (prev == cur) return cur + 1u;
+        cur = prev;
+    }
+    atomicOr(ctrl.overflowFlags, OVERFLOW_BED_POOL);
+    return bedCapacity + 1u;
 }
 
 // ============================================================================
 // PHASE 0: Stress-compacted donor pass (8 parents x 16 subcells per workgroup)
 // ============================================================================
-#if ROUTING_PHASE == 0
-uint cellAt(int fx, int fz, out uint lvl) {
-    int maxFx = int(params.width * 4u);
-    int maxFz = int(params.height * 4u);
-    if (fx < 0 || fz < 0 || fx >= maxFx || fz >= maxFz) {
-        lvl = 0u;
-        return 0u;
-    }
-    uint logicalP = (uint(fz) >> 2u) * params.width + (uint(fx) >> 2u);
-    uint pi = P(logicalP);
-    if (pi == WALL_IDX) {
-        lvl = 0u;
-        return 0u;
-    }
-    uint entry = dir[pi];
-    if (entry == 0u) {
-        lvl = 0u;
-        return 0u;
-    }
-    lvl = dirLevel(entry);
-    uint base = dirBase(entry);
-    if (lvl >= 2u) return base;
-    if (lvl == 1u) return base + ((uint(fz) & 2u) | ((uint(fx) & 2u) >> 1u));
-    return base + (((uint(fz) & 3u) << 2u) | (uint(fx) & 3u));
+#if BEDLOAD_PHASE == 0
+
+#define AMR_PREFIX amr_
+#define AMR_WIDTH params.width
+#define AMR_HEIGHT params.height
+#define AMR_DIR_BUF dir
+#define AMR_CELLS_BUF cells
+// @watershed_amr_access
+
+float outletSedimentExport(float flowSpeedMps, float depthMeters, float diameterMeters, float grainN, float volumeScale) {
+    if (flowSpeedMps <= 0.0 || depthMeters <= 0.0) return 0.0;
+    float shearScale = grainN * grainN / (1.65 * diameterMeters * pow(depthMeters, 1.0 / 3.0));
+    float excess = shearScale * flowSpeedMps * flowSpeedMps - SHIELDS_CRIT;
+    if (excess <= 0.0) return 0.0;
+    return volumeScale * excess * sqrt(excess);
 }
 
-float getFlux(uint id, uint comp) {
-    return uintBitsToFloat(cells[id].flux[comp]);
-}
-
-float shearScale(float d, float diameter, float grainN) {
-    return grainN * grainN / (1.65 * diameter * pow(d, 1.0 / 3.0));
-}
-
-float transfer(float normal, float transverse, float sScale, float volumeScale) {
-    if (normal <= 0.0) return 0.0;
-    float q2 = normal * normal + transverse * transverse;
-    float excess = sScale * q2 - AMR_SHIELDS_CRIT;
-    if (excess <= 0.0 || q2 == 0.0) return 0.0;
-    return volumeScale * excess * sqrt(excess) * (normal / sqrt(q2));
-}
-
-shared vec4 transport[128];
-shared float exportVolume[128];
-shared uint changedMask[8];
-shared uint destination[8];
+shared vec4  s_transport[128];
+shared float s_exportVolume[128];
+shared uint  s_changedMask[8];
+shared uint  s_destination[8];
 
 void main() {
     uint row = gl_LocalInvocationID.y;
-    uint k = gl_LocalInvocationID.x;
+    uint subcellIdx = gl_LocalInvocationID.x;
     uint pos = flatGroupId1D() * 8u + row;
     uint lane = gl_LocalInvocationIndex;
 
-    uint p = 0u;
-    uint pi = WALL_IDX;
-    uint slot = 0u;
-    int outlet = -1;
-    vec4 face = vec4(0.0); // x=W, y=E, z=N, w=S outward sediment volumes (m^3 solid)
-    float escaped = 0.0;
-    float cover = 0.0;
-    float dl = 0.25 * params.dx;
-    float solidArea = dl * dl * 0.65;
+    if (pos == 0u && subcellIdx == 0u && ctrl.bedDonorCount > params.bed_donor_capacity) {
+        atomicOr(ctrl.overflowFlags, OVERFLOW_BED_DONOR);
+    }
 
-    if (k == 0u) changedMask[row] = 0u;
+    uint logicalParent = 0u;
+    uint packedParent = UNMAPPED_PARENT_IDX;
+    uint bedSlot = 0u;
+    int outletIdx = -1;
+    vec4 faceOutM3 = vec4(0.0); // x=W, y=E, z=N, w=S outward sediment volumes (m^3 solid)
+    float escapedM3 = 0.0;
+    float coverMeters = 0.0;
+    float subcellWidthM = 0.25 * params.dx_m;
+    float solidAreaM2 = subcellWidthM * subcellWidthM * BED_SOLID_FRACTION;
 
-    uint donorLimit = min(ctrl.bedDonorCount, params.bedDonorCapacity);
+    if (subcellIdx == 0u) s_changedMask[row] = 0u;
+
+    uint donorLimit = min(ctrl.bedDonorCount, params.bed_donor_capacity);
     if (pos < donorLimit) {
-        p = bedDonorList[pos];
-        pi = P(p);
-        if (pi != WALL_IDX) {
-            uint px = p % params.width;
-            uint pz = p / params.width;
-            uint entry = dir[pi];
-            slot = bedWords[2u * storageCount + pi];
+        logicalParent = bedDonorList[pos];
+        packedParent = packedParentIndex(logicalParent);
+        if (packedParent != UNMAPPED_PARENT_IDX) {
+            uint px = logicalParent % params.width;
+            uint pz = logicalParent / params.width;
+            uint entry = dir[packedParent];
+            bedSlot = bedSlotAt(packedParent);
 
-            if ((terrainFlags(pi) & 0x02000000u) != 0u) {
-                for (int f = 0; f < mouth.length(); ++f) {
-                    if (mouth[f].idx == p) {
-                        outlet = f;
+            if ((terrainFlags(packedParent) & TERRAIN_FLAG_OUTLET) != 0u) {
+                for (int f = 0; f < outlets.length(); ++f) {
+                    if (outlets[f].logicalCellIdx == logicalParent) {
+                        outletIdx = f;
                         break;
                     }
                 }
@@ -153,99 +124,113 @@ void main() {
 
             if (entry != 0u && dirLevel(entry) == 0u) {
                 uint baseId = dirBase(entry);
-                uint id = baseId + k;
+                uint cellId = baseId + subcellIdx;
 
-                int fx = int(px * 4u + (k & 3u));
-                int fz = int(pz * 4u + (k >> 2u));
+                int fx = int(px * 4u + (subcellIdx & 3u));
+                int fz = int(pz * 4u + (subcellIdx >> 2u));
 
-                float excess = cells[id].geom.w;
-                cover = referenceCover(pi, reliefPi(pi), k);
-                float dzPrev = previousBed(slot, k);
-                float available = max(0.0, cover + dzPrev) * solidArea;
+                float excess = cells[cellId].geom.w;
+                coverMeters = referenceCover(packedParent, reliefOffsetForPackedParent(packedParent), subcellIdx);
+                float dzPrev = bedChangeForSlot(bedSlot, subcellIdx);
+                float availableM3 = max(0.0, coverMeters + dzPrev) * solidAreaM2;
 
-                if ((excess > 0.0 || outlet >= 0) && available > 0.0) {
-                    float diameter = terrainGrain(pi);
-                    float grainN = min(params.manning_n, pow(diameter, 1.0 / 6.0) / 21.1);
-                    float scale = 3.97 * sqrt(1.65 * params.gravity * diameter * diameter * diameter) * params.dt_sec * dl;
+                if ((excess > 0.0 || outletIdx >= 0) && availableM3 > 0.0) {
+                    float diameterMeters = terrainGrain(packedParent);
+                    float grainN = min(params.manning_n, pow(diameterMeters, 1.0 / 6.0) / 21.1);
+                    float volumeScale = 3.97 * sqrt(1.65 * params.gravity_mps2 * diameterMeters * diameterMeters * diameterMeters)
+                                      * params.dt_sec * subcellWidthM;
 
-                    float qe = getFlux(id, 0u);
-                    float qs = getFlux(id, 1u);
+                    float qEast  = amr_getFlux(cellId, 0u);
+                    float qSouth = amr_getFlux(cellId, 1u);
 
                     uint lvlW;
-                    uint nbW = cellAt(fx - 1, fz, lvlW);
-                    float qw = 0.0;
-                    if (nbW != 0u) qw = (lvlW == 0u) ? getFlux(nbW, 0u) : getFlux(id, 2u);
+                    uint nbW = amr_cellAtNear(cellId, fx, fz, 0u, fx - 1, fz, lvlW);
+                    float qWest = 0.0;
+                    if (nbW != 0u) qWest = (lvlW == 0u) ? amr_getFlux(nbW, 0u) : amr_getFlux(cellId, 2u);
 
                     uint lvlN;
-                    uint nbN = cellAt(fx, fz - 1, lvlN);
-                    float qn = 0.0;
-                    if (nbN != 0u) qn = (lvlN == 0u) ? getFlux(nbN, 1u) : getFlux(id, 3u);
+                    uint nbN = amr_cellAtNear(cellId, fx, fz, 0u, fx, fz - 1, lvlN);
+                    float qNorth = 0.0;
+                    if (nbN != 0u) qNorth = (lvlN == 0u) ? amr_getFlux(nbN, 1u) : amr_getFlux(cellId, 3u);
 
                     if (excess > 0.0) {
-                        vec4 outgoing = max(vec4(-qw, qe, -qn, qs), vec4(0.0));
+                        vec4 outgoing = max(vec4(-qWest, qEast, -qNorth, qSouth), vec4(0.0));
                         float norm = length(outgoing);
-                        if (norm > 0.0) face = outgoing * (scale * excess * sqrt(excess) / norm);
+                        if (norm > 0.0) faceOutM3 = outgoing * (volumeScale * excess * sqrt(excess) / norm);
                     }
 
-                    if (outlet >= 0) {
-                        vec2 flow = mouth[outlet].boundary[k];
-                        if (flow.y > 0.0) {
-                            escaped = transfer(flow.x / flow.y, 0.0, shearScale(flow.y, diameter, grainN),
-                                (mouth[outlet].stepX != 0 || mouth[outlet].stepZ != 0) ? scale : scale * 0.25);
+                    if (outletIdx >= 0) {
+                        vec2 outletFlow = outlets[outletIdx].boundary[subcellIdx];
+                        if (outletFlow.y > 0.0) {
+                            float outletScale = (outlets[outletIdx].stepX != 0 || outlets[outletIdx].stepZ != 0)
+                                ? volumeScale
+                                : (volumeScale * 0.25);
+                            escapedM3 = outletSedimentExport(outletFlow.x / outletFlow.y, outletFlow.y,
+                                                             diameterMeters, grainN, outletScale);
                         }
                     }
 
-                    float demand = dot(face, vec4(1.0)) + escaped;
-                    if (demand > available) {
-                        float ratio = available / demand;
-                        face *= ratio;
-                        escaped *= ratio;
+                    float demandM3 = dot(faceOutM3, vec4(1.0)) + escapedM3;
+                    if (demandM3 > availableM3) {
+                        float ratio = availableM3 / demandM3;
+                        faceOutM3 *= ratio;
+                        escapedM3 *= ratio;
                     }
                 }
             }
         }
     }
 
-    transport[lane] = face;
-    exportVolume[lane] = escaped;
+    s_transport[lane] = faceOutM3;
+    s_exportVolume[lane] = escapedM3;
     barrier();
 
     // Exact ascending-donor internal Exner exchange across the 4x4 subcells
-    precise float net = 0.0;
-    if (k >= 4u) net += transport[lane - 4u].w;
-    if ((k & 3u) > 0u) net += transport[lane - 1u].y;
-    net -= dot(face, vec4(1.0)) + escaped;
-    if ((k & 3u) < 3u) net += transport[lane + 1u].x;
-    if (k < 12u) net += transport[lane + 4u].z;
+    precise float netM3 = 0.0;
+    if (subcellIdx >= 4u)         netM3 += s_transport[lane - 4u].w;
+    if ((subcellIdx & 3u) > 0u)   netM3 += s_transport[lane - 1u].y;
+    netM3 -= dot(faceOutM3, vec4(1.0)) + escapedM3;
+    if ((subcellIdx & 3u) < 3u)   netM3 += s_transport[lane + 1u].x;
+    if (subcellIdx < 12u)         netM3 += s_transport[lane + 4u].z;
 
-    if (pos < donorLimit && pi != WALL_IDX) {
-        if (net != 0.0) atomicOr(changedMask[row], 1u);
-        uint sBase = pos * 16u;
-        if ((k & 3u) == 0u) bedStrips[sBase + (k >> 2u)] = face.x;
-        if ((k & 3u) == 3u) bedStrips[sBase + 4u + (k >> 2u)] = face.y;
-        if (k < 4u)         bedStrips[sBase + 8u + k] = face.z;
-        if (k >= 12u)       bedStrips[sBase + k] = face.w;
-        if (outlet >= 0 && k == 0u) {
-            for (uint j = 0u; j < 16u; j++) {
-                mouth[outlet].sediment_m3 += exportVolume[lane + j];
+    if (pos < donorLimit && packedParent != UNMAPPED_PARENT_IDX) {
+        if (netM3 != 0.0) atomicOr(s_changedMask[row], 1u);
+    }
+    barrier();
+
+    if (subcellIdx == 0u && pos < donorLimit && packedParent != UNMAPPED_PARENT_IDX) {
+        uint nextSlot = 0u;
+        if (s_changedMask[row] != 0u) {
+            nextSlot = bedSlot;
+            if (bedSlot == 0u) {
+                nextSlot = allocBedSlot();
+                if (nextSlot <= bedCapacity) bedWords[2u * storageCount + packedParent] = nextSlot;
             }
         }
+        s_destination[row] = nextSlot;
     }
     barrier();
 
-    if (k == 0u && pos < donorLimit && pi != WALL_IDX && changedMask[row] != 0u) {
-        uint next = slot;
-        if (slot == 0u) {
-            next = atomicAdd(bedWords[3u * storageCount], 1u) + 1u;
-            if (next <= bedCapacity) bedWords[2u * storageCount + pi] = next;
+    if (pos < donorLimit && packedParent != UNMAPPED_PARENT_IDX) {
+        uint stripBase = pos * 16u;
+        if (s_changedMask[row] != 0u && s_destination[row] != 0u && s_destination[row] <= bedCapacity) {
+            if ((subcellIdx & 3u) == 0u) bedStrips[stripBase + STRIP_WEST  + (subcellIdx >> 2u)] = faceOutM3.x;
+            if ((subcellIdx & 3u) == 3u) bedStrips[stripBase + STRIP_EAST  + (subcellIdx >> 2u)] = faceOutM3.y;
+            if (subcellIdx < 4u)         bedStrips[stripBase + STRIP_NORTH + subcellIdx]         = faceOutM3.z;
+            if (subcellIdx >= 12u)       bedStrips[stripBase + STRIP_SOUTH + (subcellIdx - 12u)] = faceOutM3.w;
+            if (outletIdx >= 0 && subcellIdx == 0u) {
+                for (uint j = 0u; j < 16u; j++) {
+                    outlets[outletIdx].sedimentM3 += s_exportVolume[lane + j];
+                }
+            }
+            float dz = bedChangeForSlot(bedSlot, subcellIdx) + netM3 / solidAreaM2;
+            bedWords[bedPatchStart(s_destination[row]) + subcellIdx] = floatBitsToUint(max(-coverMeters, dz));
+        } else {
+            if ((subcellIdx & 3u) == 0u) bedStrips[stripBase + STRIP_WEST  + (subcellIdx >> 2u)] = 0.0;
+            if ((subcellIdx & 3u) == 3u) bedStrips[stripBase + STRIP_EAST  + (subcellIdx >> 2u)] = 0.0;
+            if (subcellIdx < 4u)         bedStrips[stripBase + STRIP_NORTH + subcellIdx]         = 0.0;
+            if (subcellIdx >= 12u)       bedStrips[stripBase + STRIP_SOUTH + (subcellIdx - 12u)] = 0.0;
         }
-        destination[row] = next;
-    }
-    barrier();
-
-    if (pos < donorLimit && pi != WALL_IDX && changedMask[row] != 0u && destination[row] <= bedCapacity) {
-        float dz = previousBed(slot, k) + net / solidArea;
-        bedWords[patchStart(destination[row]) + k] = floatBitsToUint(max(-cover, dz));
     }
 }
 #endif
@@ -253,140 +238,143 @@ void main() {
 // ============================================================================
 // PHASE 1: Gather + Exner + 4-level binary mean + pore-water expulsion + zBed
 // ============================================================================
-#if ROUTING_PHASE == 1
-uint donorStripBase(uint nbLogical, uint sideOffset) {
-    uint pNb = P(nbLogical);
-    if (pNb == WALL_IDX) return WALL_IDX;
-    if (bedStamps[pNb].x != ctrl.bedEpoch) return WALL_IDX;
-    uint eNb = dir[pNb];
-    if (eNb == 0u || dirLevel(eNb) != 0u) return WALL_IDX;
-    uint dSlot = cells[dirBase(eNb)].meta.w;
-    if (dSlot >= params.bedDonorCapacity) return WALL_IDX;
-    return dSlot * 16u + sideOffset;
+#if BEDLOAD_PHASE == 1
+
+uint donorStripBase(uint nbrLogical, uint sideOffset) {
+    uint nbrPacked = packedParentIndex(nbrLogical);
+    if (nbrPacked == UNMAPPED_PARENT_IDX) return UNMAPPED_PARENT_IDX;
+    if (bedStamps[nbrPacked].x != ctrl.bedEpoch) return UNMAPPED_PARENT_IDX;
+    uint nbrEntry = dir[nbrPacked];
+    if (nbrEntry == 0u || dirLevel(nbrEntry) != 0u) return UNMAPPED_PARENT_IDX;
+    uint donorSlot = cells[dirBase(nbrEntry)].meta.w;
+    if (donorSlot >= params.bed_donor_capacity) return UNMAPPED_PARENT_IDX;
+    return donorSlot * 16u + sideOffset;
+}
+
+void addCellDepthKahan(uint cellId, float addDepthMeters, float subcellWidthM) {
+    precise float prevH = cells[cellId].geom.y;
+    precise float inc = addDepthMeters - cells[cellId].geom.z;
+    precise float nextH = prevH + inc;
+    precise float nextCarry = (nextH - prevH) - inc;
+    cells[cellId].geom.y = nextH;
+    cells[cellId].geom.z = (nextH > 0.0) ? nextCarry : 0.0;
+    if (2.0 * params.gravity_mps2 * nextH * params.dt_sec * params.dt_sec >= subcellWidthM * subcellWidthM) {
+        atomicMax(ctrl.newPeak, floatBitsToUint(nextH));
+    }
 }
 
 void main() {
     uint pos = flatGlobalId1D();
     if (pos >= ctrl.bedGatherCount) return;
 
-    uint p = bedGatherList[pos];
-    uint pi = P(p);
-    if (pi == WALL_IDX || (terrainFlags(pi) & 0x01000000u) == 0u) return;
+    uint logicalParent = bedGatherList[pos];
+    uint packedParent = packedParentIndex(logicalParent);
+    if (packedParent == UNMAPPED_PARENT_IDX || (terrainFlags(packedParent) & TERRAIN_FLAG_IN_BASIN) == 0u) return;
 
-    uint px = p % params.width;
-    uint pz = p / params.width;
-    uint slot = bedWords[2u * storageCount + pi];
+    uint px = logicalParent % params.width;
+    uint pz = logicalParent / params.width;
+    uint bedSlot = bedSlotAt(packedParent);
 
-    float net[16];
-    for (uint k = 0u; k < 16u; k++) net[k] = 0.0;
+    float netM3[16];
+    for (uint k = 0u; k < 16u; k++) netM3[k] = 0.0;
 
-    uint baseW = (px > 0u) ? donorStripBase(p - 1u, 4u) : WALL_IDX;
-    uint baseE = (px + 1u < params.width) ? donorStripBase(p + 1u, 0u) : WALL_IDX;
-    uint baseN = (pz > 0u) ? donorStripBase(p - params.width, 12u) : WALL_IDX;
-    uint baseS = (pz + 1u < params.height) ? donorStripBase(p + params.width, 8u) : WALL_IDX;
+    uint baseW = (px > 0u)                 ? donorStripBase(logicalParent - 1u, STRIP_EAST)            : UNMAPPED_PARENT_IDX;
+    uint baseE = (px + 1u < params.width)  ? donorStripBase(logicalParent + 1u, STRIP_WEST)            : UNMAPPED_PARENT_IDX;
+    uint baseN = (pz > 0u)                 ? donorStripBase(logicalParent - params.width, STRIP_SOUTH) : UNMAPPED_PARENT_IDX;
+    uint baseS = (pz + 1u < params.height) ? donorStripBase(logicalParent + params.width, STRIP_NORTH) : UNMAPPED_PARENT_IDX;
 
     for (uint j = 0u; j < 4u; j++) {
-        if (baseW != WALL_IDX) net[4u * j]      += bedStrips[baseW + j];
-        if (baseE != WALL_IDX) net[4u * j + 3u] += bedStrips[baseE + j];
-        if (baseN != WALL_IDX) net[j]           += bedStrips[baseN + j];
-        if (baseS != WALL_IDX) net[12u + j]     += bedStrips[baseS + j];
+        if (baseW != UNMAPPED_PARENT_IDX) netM3[4u * j]      += bedStrips[baseW + j];
+        if (baseE != UNMAPPED_PARENT_IDX) netM3[4u * j + 3u] += bedStrips[baseE + j];
+        if (baseN != UNMAPPED_PARENT_IDX) netM3[j]           += bedStrips[baseN + j];
+        if (baseS != UNMAPPED_PARENT_IDX) netM3[12u + j]     += bedStrips[baseS + j];
     }
 
     bool changed = false;
-    for (uint k = 0u; k < 16u; k++) changed = changed || (net[k] != 0.0);
-    if (!changed && slot == 0u) return;
+    for (uint k = 0u; k < 16u; k++) changed = changed || (netM3[k] != 0.0);
+    if (!changed && bedSlot == 0u) return;
 
-    float dl = 0.25 * params.dx;
-    float solidArea = dl * dl * 0.65;
-    float soil0 = terrainSoil(pi);
-    uint base = reliefPi(pi);
+    float subcellWidthM = 0.25 * params.dx_m;
+    float solidAreaM2 = subcellWidthM * subcellWidthM * BED_SOLID_FRACTION;
+    float baseSoilMeters = terrainSoil(packedParent);
+    uint reliefOff = reliefOffsetForPackedParent(packedParent);
 
     if (changed) {
-        uint next = slot;
-        if (slot == 0u) {
-            next = atomicAdd(bedWords[3u * storageCount], 1u) + 1u;
-            if (next <= bedCapacity) bedWords[2u * storageCount + pi] = next;
+        uint nextSlot = bedSlot;
+        if (bedSlot == 0u) {
+            nextSlot = allocBedSlot();
+            if (nextSlot <= bedCapacity) bedWords[2u * storageCount + packedParent] = nextSlot;
         }
-        if (next > bedCapacity) return;
+        if (nextSlot == 0u || nextSlot > bedCapacity) return;
         for (uint k = 0u; k < 16u; k++) {
-            float dz = previousBed(slot, k) + net[k] / solidArea;
-            bedWords[patchStart(next) + k] = floatBitsToUint(max(-referenceCover(pi, base, k), dz));
+            float dz = bedChangeForSlot(bedSlot, k) + netM3[k] / solidAreaM2;
+            bedWords[bedPatchStart(nextSlot) + k] = floatBitsToUint(max(-referenceCover(packedParent, reliefOff, k), dz));
         }
-        slot = next;
+        bedSlot = nextSlot;
     }
 
     // 4-level balanced binary tree mean (span = 8, 4, 2, 1): exact regolith floor on exhaustion
     precise float tree[16];
-    uint dBase = patchStart(slot);
-    for (uint k = 0u; k < 16u; k++) tree[k] = uintBitsToFloat(bedWords[dBase + k]);
+    uint patchBase = bedPatchStart(bedSlot);
+    for (uint k = 0u; k < 16u; k++) tree[k] = uintBitsToFloat(bedWords[patchBase + k]);
     for (uint span = 8u; span > 0u; span >>= 1u) {
         for (uint k = 0u; k < span; k++) {
             tree[k] = 0.5 * (tree[k] + tree[k + span]);
         }
     }
-    float mean = tree[0];
-    bedWords[pi] = floatBitsToUint(mean);
+    float meanDeltaMeters = tree[0];
+    bedWords[packedParent] = floatBitsToUint(meanDeltaMeters);
 
-    // Pore-water expulsion on erosion
-    float regNow = max(0.0, soil0 + mean);
-    float poreCap = regNow * params.theta_e;
-    float excess = max(0.0, parentWork[pi].soil.x - poreCap);
-    uint entry = dir[pi];
+    // Pore-water expulsion on erosion: only clamp soil & clear Kahan carry when a surface cell is credited.
+    float regNowMeters = max(0.0, baseSoilMeters + meanDeltaMeters);
+    float poreCapMeters = regNowMeters * params.theta_e;
+    ParentWork pw = parentWork[packedParent];
+    precise float soilTotal = pw.soilWaterAndInfil.x - pw.soilKahanCarry.x;
+    float excessMeters = max(0.0, soilTotal - poreCapMeters);
+    uint entry = dir[packedParent];
 
-    if (excess > 0.0) {
-        parentWork[pi].soil.x -= excess;
-        if (entry != 0u) {
-            uint L = dirLevel(entry);
+    if (excessMeters > 0.0 && entry != 0u) {
+        uint lvl = dirLevel(entry);
+        if (lvl <= 2u) {
             uint cBase = dirBase(entry);
-            if (L == 0u) {
-                for (uint k = 0u; k < 16u; k++) {
-                    float hNew = cells[cBase + k].geom.y + excess;
-                    cells[cBase + k].geom.y = hNew;
-                    if (2.0 * params.gravity * hNew * params.dt_sec * params.dt_sec >= dl * dl) {
-                        atomicMax(ctrl.newPeak, floatBitsToUint(hNew));
-                    }
-                }
-            } else if (L == 1u) {
-                for (uint k = 0u; k < 4u; k++) {
-                    float hNew = cells[cBase + k].geom.y + excess;
-                    cells[cBase + k].geom.y = hNew;
-                    if (2.0 * params.gravity * hNew * params.dt_sec * params.dt_sec >= dl * dl) {
-                        atomicMax(ctrl.newPeak, floatBitsToUint(hNew));
-                    }
-                }
-            } else if (L == 2u) {
-                float hNew = cells[cBase].geom.y + excess;
-                cells[cBase].geom.y = hNew;
-                if (2.0 * params.gravity * hNew * params.dt_sec * params.dt_sec >= dl * dl) {
-                    atomicMax(ctrl.newPeak, floatBitsToUint(hNew));
-                }
+            pw.soilWaterAndInfil.x = poreCapMeters;
+            pw.soilKahanCarry.x = 0.0;
+            parentWork[packedParent] = pw;
+            if (lvl == 0u) {
+                for (uint k = 0u; k < 16u; k++) addCellDepthKahan(cBase + k, excessMeters, subcellWidthM);
+            } else if (lvl == 1u) {
+                for (uint k = 0u; k < 4u; k++) addCellDepthKahan(cBase + k, excessMeters, subcellWidthM);
+            } else {
+                addCellDepthKahan(cBase, excessMeters, subcellWidthM);
             }
         }
     }
 
     // Immediately sync datum-relative bed elevations for active cell(s)
     if (entry != 0u) {
-        uint L = dirLevel(entry);
+        uint lvl = dirLevel(entry);
         uint cBase = dirBase(entry);
-        float elev0 = terrainHeight(pi) - params.datumMeters;
-        if (L == 0u) {
-            vec2 slopes = grades(p, base);
+        float elevRelDatum = terrainHeight(packedParent) - params.datum_asl_m;
+        if (lvl == 0u) {
+            vec2 slopes = parentGrades(logicalParent, reliefOff);
             for (uint k = 0u; k < 16u; k++) {
-                precise float lb = localBed(k, base, slopes);
-                precise float z0 = elev0 + lb;
-                cells[cBase + k].geom.x = z0 + uintBitsToFloat(bedWords[dBase + k]);
+                precise float localOff = subcellLocalBedOffset(k, reliefOff, slopes);
+                precise float baseElev = elevRelDatum + localOff;
+                cells[cBase + k].geom.x = baseElev + uintBitsToFloat(bedWords[patchBase + k]);
             }
         } else {
-            if (L == 1u) {
-                vec2 slopes = grades(p, 0u);
+            if (lvl == 1u) {
+                vec2 slopes = parentGrades(logicalParent, 0u);
                 for (uint k = 0u; k < 4u; k++) {
-                    cells[cBase + k].geom.x = elev0 + dot(slopes, vec2(float(k & 1u) * 2.0 - 1.0, float(k >> 1u) * 2.0 - 1.0)) + mean;
+                    cells[cBase + k].geom.x = elevRelDatum
+                        + dot(slopes, vec2(float(k & 1u) * 2.0 - 1.0, float(k >> 1u) * 2.0 - 1.0))
+                        + meanDeltaMeters;
                 }
-            } else if (L == 2u) {
-                cells[cBase].geom.x = elev0 + mean;
+            } else if (lvl == 2u) {
+                cells[cBase].geom.x = elevRelDatum + meanDeltaMeters;
             }
             if (changed) {
-                // Promote coarser receiver to L0 on next synchronized reclassify
+                // Promote coarser receiver to W0 on next synchronized reclassify
                 atomicOr(ctrl.dryCollarWetted, 1u);
             }
         }

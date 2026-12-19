@@ -18,30 +18,37 @@ public static class TimelineTable
         lines.AppendLine("|---|---|---|---|---|---|---|---|---|---|---|---|---|---|");
     }
 
-    public static void WriteRow(StringBuilder lines, string timeLabel, string doing,
-        double SpeedKmh, GlycogenPct GlycogenPct, ReserveTankPct CeilingPct, EimdPct EimdPct,
-        ReserveTankPct LegsPct, double LegsWatts, ReserveTankPct ArmsPct, double ArmsWatts,
-        ReserveTankPct BackPct, double BackWatts, StrengthPct StrengthPct, int cappedGroupCount)
+    public static void WriteRow(
+        StringBuilder lines,
+        string timeLabel,
+        string doing,
+        double speedKmh,
+        GlycogenPct glycogenPct,
+        ReserveTankPct ceilingPct,
+        MuscleDamagePct muscleDamagePct,
+        ReserveTankPct legsPct,
+        double legsWatts,
+        PowerW legsLimitWatts,
+        ReserveTankPct armsPct,
+        double armsWatts,
+        PowerW armsLimitWatts,
+        ReserveTankPct backPct,
+        double backWatts,
+        PowerW backLimitWatts,
+        StrengthPct strengthPct,
+        int heldBackGroupCount)
     {
-        lines.AppendLine($"| {timeLabel} | {doing} | " +
-                         $"{SpeedKmh:0.0} | " +
-                         $"{GlycogenPct:0.0} | " +
-                         $"{CeilingPct:0.0} | " +
-                         $"{EimdPct:0.0} | " +
-                         $"{LegsPct:0.0} | " +
-                         $"{WattsAgainstLimit(LegsWatts, GroupKind.Legs)} | " +
-                         $"{ArmsPct:0.0} | " +
-                         $"{WattsAgainstLimit(ArmsWatts, GroupKind.Arms)} | " +
-                         $"{BackPct:0.0} | " +
-                         $"{WattsAgainstLimit(BackWatts, GroupKind.Back)} | " +
-                         $"{StrengthPct:0.0} | " +
-                         $"{(cappedGroupCount > 0 ? cappedGroupCount.ToString() : "—")} |");
+        string heldBackText = heldBackGroupCount > 0
+            ? heldBackGroupCount.ToString(System.Globalization.CultureInfo.InvariantCulture)
+            : "—";
+        lines.AppendLine(FormattableString.Invariant(
+            $"| {timeLabel} | {doing} | {speedKmh:0.0} | {glycogenPct.Percent():0.0} | {ceilingPct.Percent():0.0} | {muscleDamagePct.Percent():0.0} | {legsPct.Percent():0.0} | {WattsAgainstLimit(legsWatts, legsLimitWatts)} | {armsPct.Percent():0.0} | {WattsAgainstLimit(armsWatts, armsLimitWatts)} | {backPct.Percent():0.0} | {WattsAgainstLimit(backWatts, backLimitWatts)} | {strengthPct.Percent():0.0} | {heldBackText} |"));
     }
 
-    public static string WattsAgainstLimit(double Watts, GroupKind Group)
+    public static string WattsAgainstLimit(double watts, PowerW liveLimitWatts)
     {
-        Fraction LineWatts = Energy.GroupLimitWatts[Group].W();
-        string Mark = Fraction.Of(Watts) > LineWatts ? "!" : "";
-        return $"{Watts:0}/{LineWatts:0}{Mark}";
+        double limitWatts = liveLimitWatts.W().ToDisplayDouble();
+        string mark = watts > limitWatts ? "!" : "";
+        return FormattableString.Invariant($"{watts:0}/{limitWatts:0}{mark}");
     }
 }

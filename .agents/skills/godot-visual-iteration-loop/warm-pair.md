@@ -1,11 +1,13 @@
 # Reversible live shader comparison
 
-Set the pose once on a settled bridge. Record the launch and pose. Keep
-the project and includes unchanged while testing scratch candidates.
-Verify which material draws the relevant surface in the
-[bridge reference](../live-godot-visual-tuning/bridge-api.md).
-Keep one writer. Use [frozen replay](./visual-replay.md) on a private
-instance for exact camera or input comparisons.
+Set the pose once on a settled full-world bridge (`warm_pair.py` does not
+support `--snow-bench`, whose `GET /status` omits `viewport_width_px`,
+`dyn_water`, `frames_drawn`, and other telemetry fields). Record the launch
+and pose. Keep the project and includes unchanged while testing scratch
+candidates. Verify which material draws the relevant surface in the
+[bridge reference](../live-godot-visual-tuning/bridge-api.md). Keep one
+writer. Use [frozen replay](./visual-replay.md) on a private instance for
+exact camera or input comparisons.
 
 From the repository root run [warm_pair.py](./warm_pair.py) using the
 active port, the redirected stderr log, a new output directory and the

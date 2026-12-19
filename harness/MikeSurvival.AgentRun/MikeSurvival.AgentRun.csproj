@@ -4,11 +4,14 @@
     <ProjectReference Include="..\..\src\MikeSurvival.Model\MikeSurvival.Model.csproj" />
   </ItemGroup>
 
+  <ItemGroup>
+    <Compile Include="..\Shared\OpenRouterClientHelper.cs" Link="OpenRouterClientHelper.cs" />
+  </ItemGroup>
+
   <PropertyGroup>
     <OutputType>Exe</OutputType>
     <TargetFramework>net10.0</TargetFramework>
     <ImplicitUsings>enable</ImplicitUsings>
-    <Nullable>enable</Nullable>
   </PropertyGroup>
 
 </Project>
